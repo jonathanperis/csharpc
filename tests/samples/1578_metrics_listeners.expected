@@ -1,0 +1,32 @@
+GetAssemblies: CoreLib True, program True, distinct True
+published Demo.Meter/requests Counter`1 unit=req
+published Demo.Meter/latency Histogram`1 unit=ms
+published Demo.Meter/gauge ObservableGauge`1 unit=
+published System.Runtime/dotnet.gc.collections ObservableCounter`1 unit={collection}
+published System.Runtime/dotnet.process.memory.working_set ObservableUpDownCounter`1 unit=By
+published System.Runtime/dotnet.gc.heap.total_allocated ObservableCounter`1 unit=By
+published System.Runtime/dotnet.gc.last_collection.memory.committed_size ObservableUpDownCounter`1 unit=By
+published System.Runtime/dotnet.gc.last_collection.heap.size ObservableUpDownCounter`1 unit=By
+published System.Runtime/dotnet.gc.last_collection.heap.fragmentation.size ObservableUpDownCounter`1 unit=By
+published System.Runtime/dotnet.gc.pause.time ObservableCounter`1 unit=s
+published System.Runtime/dotnet.jit.compiled_il.size ObservableCounter`1 unit=By
+published System.Runtime/dotnet.jit.compiled_methods ObservableCounter`1 unit={method}
+published System.Runtime/dotnet.jit.compilation.time ObservableCounter`1 unit=s
+published System.Runtime/dotnet.monitor.lock_contentions ObservableCounter`1 unit={contention}
+published System.Runtime/dotnet.thread_pool.thread.count ObservableUpDownCounter`1 unit={thread}
+published System.Runtime/dotnet.thread_pool.work_item.count ObservableCounter`1 unit={work_item}
+published System.Runtime/dotnet.thread_pool.queue.length ObservableUpDownCounter`1 unit={work_item}
+published System.Runtime/dotnet.timer.count ObservableUpDownCounter`1 unit={timer}
+published System.Runtime/dotnet.assembly.count ObservableUpDownCounter`1 unit={assembly}
+published System.Runtime/dotnet.exceptions Counter`1 unit={exception}
+published System.Runtime/dotnet.process.cpu.count ObservableUpDownCounter`1 unit={cpu}
+published System.Runtime/dotnet.process.cpu.time ObservableCounter`1 unit=s
+latency 1.5
+sum 14, System.Runtime long measurements observed: True
+event BeginInstrumentReporting Demo.Meter/1.0
+event CollectionStart
+event CollectionStop
+event CounterRateValuePublished Demo.Meter/1.0
+event GaugeValuePublished Demo.Meter/1.0
+event InitialInstrumentEnumerationComplete
+event Version

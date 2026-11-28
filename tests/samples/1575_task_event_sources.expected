@@ -1,0 +1,21 @@
+start: -
+new Task: -
+Status: -
+TaskCompletionSource.SetResult: -
+FromResult(...).Result: -
+CompletedTask.Wait: -
+Delay(0): -
+WhenAll of one: -
+FromCanceled: -
+async method completing synchronously: -
+await of a completed task: -
+QueueUserWorkItem: -
+Timer: -
+Thread: -
+Task.Id: System.Threading.Tasks.TplEventSource
+Task.Run: -
+TaskAwaiter.OnCompleted: System.Runtime.CompilerServices.AsyncProfilerEventSource
+listener: System.Threading.Tasks.TplEventSource, System.Runtime.CompilerServices.AsyncProfilerEventSource
+enabled: False
+2e5dba47-a3d2-4d16-8ee0-6671ffdcd7b5 ok
+7892f2f8-f81d-50d6-aea7-594d846c2274 ok
