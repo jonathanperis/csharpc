@@ -3,7 +3,8 @@
 // distribution point, so Offline can only report that it does not know). Also a custom-root trust store, a missing
 // intermediate, an expired leaf, an application-policy mismatch and the ignore flags. Real .NET answers these with
 // OpenSSL on Linux, CryptoAPI on Windows and Security.framework on macOS (docs/adr/0022-tls.md); the dates are fixed and
-// the keys random, so only facts that do not depend on the keys are printed.
+// the keys random, so only facts that do not depend on the keys are printed. The names carry the sample's number, and nothing is added to
+// a store, so no other test's chain building can find these certificates.
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -23,10 +24,10 @@ X509Certificate2 Make(string name, RSA key, X509Certificate2? issuer, RSA? issue
 }
 
 using RSA rootKey = RSA.Create(2048), midKey = RSA.Create(2048), leafKey = RSA.Create(2048);
-using X509Certificate2 root = Make("CN=csharpc revocation root, O=csharpc", rootKey, null, null, true, 1, notBefore, notAfter);
-using X509Certificate2 mid = Make("CN=csharpc revocation intermediate, O=csharpc", midKey, root, rootKey, true, 2, notBefore, notAfter);
-using X509Certificate2 leaf = Make("CN=leaf.csharpc.test", leafKey, mid, midKey, false, 3, notBefore, notAfter);
-using X509Certificate2 expired = Make("CN=expired.csharpc.test", leafKey, mid, midKey, false, 4, notBefore, new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
+using X509Certificate2 root = Make("CN=csharpc 1600 revocation root, O=csharpc", rootKey, null, null, true, 1, notBefore, notAfter);
+using X509Certificate2 mid = Make("CN=csharpc 1600 revocation intermediate, O=csharpc", midKey, root, rootKey, true, 2, notBefore, notAfter);
+using X509Certificate2 leaf = Make("CN=leaf.1600.csharpc.test", leafKey, mid, midKey, false, 3, notBefore, notAfter);
+using X509Certificate2 expired = Make("CN=expired.1600.csharpc.test", leafKey, mid, midKey, false, 4, notBefore, new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
 string Flags(X509ChainStatus[] statuses)
 {

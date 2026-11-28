@@ -324,7 +324,7 @@ macos 1492_ecc_explicit_parameters  live: X.509, ECC and TLS are Security.framew
 windows 1492_ecc_explicit_parameters  live: X.509, ECC and TLS are CNG and CryptoAPI's on Windows (messages, supported parameters), recorded from real .NET there
 wasi 1492_ecc_explicit_parameters  known gap: no OpenSSL or sockets for TLS on WebAssembly (WASI); csharpc's copies lack these members (#449)
 macos 1520_tls_certificate_request_ecdsa  live: X.509, ECC and TLS are Security.framework's on macOS (messages, supported parameters), recorded from real .NET there
-windows 1520_tls_certificate_request_ecdsa  live: X.509, ECC and TLS are CNG and CryptoAPI's on Windows (messages, supported parameters), recorded from real .NET there
+windows 1520_tls_certificate_request_ecdsa  not repeatable on one machine under real .NET: Windows' SslStreamCertificateContext adds the run's intermediate to a certificate store (SChannel sends only stored intermediates), so the next run's "no intermediate" chain finds a previous run's intermediate (same name, other key) and reports NotSignatureValid
 wasi 1520_tls_certificate_request_ecdsa  known gap: no OpenSSL or sockets for TLS on WebAssembly (WASI); csharpc's copies lack these members (#449)
 macos 1521_x509_rsa_oid_from_il  live: X.509, ECC and TLS are Security.framework's on macOS (messages, supported parameters), recorded from real .NET there
 windows 1521_x509_rsa_oid_from_il  live: X.509, ECC and TLS are CNG and CryptoAPI's on Windows (messages, supported parameters), recorded from real .NET there

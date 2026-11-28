@@ -7,7 +7,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 using RSA key = RSA.Create(2048);
-var req = new CertificateRequest("CN=csharpc key storage, O=csharpc", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+var req = new CertificateRequest("CN=csharpc 1602 key storage, O=csharpc", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 using X509Certificate2 made = req.CreateSelfSigned(new DateTimeOffset(2024, 1, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2045, 1, 1, 0, 0, 0, TimeSpan.Zero));
 byte[] pfx = made.Export(X509ContentType.Pkcs12, "pw");
 byte[] data = [7, 7, 7];
