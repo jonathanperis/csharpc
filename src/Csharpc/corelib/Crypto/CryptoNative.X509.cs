@@ -270,9 +270,11 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_X509StoreSetRevocationFlag", Trigger + "CryptoNative_X509StoreSetRevocationFlag")]
         public static int X509StoreSetRevocationFlag(IntPtr ctx, int revocationFlag)
         {
-            // X509RevocationFlag.EndCertificateOnly is 1.
+            // X509RevocationFlag: EndCertificateOnly 0, EntireChain 1, ExcludeRoot 2 (pal_x509.c checks for EndCertificateOnly). Testing
+            // for 1 swapped EndCertificateOnly and EntireChain: an Offline check reported the whole chain's revocation as unknown
+            // for the leaf-only flag, and only the leaf's for the whole chain (sample 1600).
             ulong verifyFlags = 0x4; // X509_V_FLAG_CRL_CHECK
-            if (revocationFlag != 1) verifyFlags |= 0x8; // X509_V_FLAG_CRL_CHECK_ALL
+            if (revocationFlag != 0) verifyFlags |= 0x8; // X509_V_FLAG_CRL_CHECK_ALL
             return X509_STORE_set_flags(ctx, verifyFlags);
         }
 

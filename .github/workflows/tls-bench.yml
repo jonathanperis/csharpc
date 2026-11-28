@@ -1,0 +1,88 @@
+name: TLS benchmarks
+
+# TLS handshake and RSA-2048 timings, csharpc vs NativeAOT (and the JIT), on the platforms whose TLS is the OS's own
+# (docs/adr/0022-tls.md: SChannel/CNG on Windows, Security.framework on macOS; #143, #144), with Linux for reference
+# (benchmarks/tls/run.sh). Informational: not part of the merge bar. Wall-clock numbers vary between runs; compare engines
+# within one job.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 6 * * 1" # Mondays, after the benchmarks
+  pull_request:
+    paths: ["benchmarks/tls/**", ".github/workflows/tls-bench.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tls-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tls-bench:
+    name: tls-bench (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x86-64
+            os: linux
+            runner: ubuntu-24.04
+          - platform: macos-arm64
+            os: macos
+            runner: macos-15
+          - platform: windows-x64
+            os: windows
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line endings (Windows)
+        if: matrix.os == 'windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: ${{ matrix.os }}
+
+      - name: Install the NativeAOT prerequisites (Linux)
+        if: matrix.os == 'linux'
+        run: sudo apt-get install -y zlib1g-dev
+
+      - name: Handshake and RSA timings (best of 5)
+        run: |
+          benchmarks/tls/run.sh | tee tls-bench.md
+          { echo "## TLS handshake and RSA-2048 (${{ matrix.platform }})"; cat tls-bench.md; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Temporary (#143, #144): which platform-skips entries written for the OpenSSL route still hold now that TLS, X.509 and RSA
+      # are the OS's. Pass 1 compares real .NET here with the Linux recording (tests/check-oracle.sh); pass 2 compares csharpc
+      # with real .NET here (every candidate as a live: entry).
+      - name: Probe the OpenSSL-route platform-skips entries
+        if: matrix.os != 'linux'
+        continue-on-error: true
+        env:
+          CSHARPC_JOBS: 3
+        run: |
+          names="553_rsa 1100_x509_certificates 1101_sslstream_loopback 1102_sslstream_validation 1103_httpclient_https 1231_x509_system_trust 1270_x509_load_pkcs12_collection 1490_crypto_hmac_kdf_from_il 1491_crypto_symmetric_from_il 1492_ecc_explicit_parameters 1520_tls_certificate_request_ecdsa 1521_x509_rsa_oid_from_il 1522_negotiate_gss_from_il 1600_x509_chain_revocation_offline 1601_x509_store_current_user 1602_x509_pkcs12_key_storage_flags"
+          cp tests/platform-skips.txt "$RUNNER_TEMP/skips"
+          for n in $names; do grep -v -E "^${{ matrix.os }} +$n " tests/platform-skips.txt > "$RUNNER_TEMP/s" && cp "$RUNNER_TEMP/s" tests/platform-skips.txt; done
+          for n in $names; do echo "=== oracle $n"; tests/check-oracle.sh -j 1 "$n" 2>&1 | tail -60; done
+          for n in $names; do echo "${{ matrix.os }} $n  live: probe" >> tests/platform-skips.txt; done
+          for n in $names; do echo "=== csharpc $n"; tests/run.sh "$n" 2>&1 | tail -40; done
+          cp "$RUNNER_TEMP/skips" tests/platform-skips.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tls-bench-${{ matrix.platform }}
+          path: tls-bench.md
+          if-no-files-found: ignore
+          retention-days: 30

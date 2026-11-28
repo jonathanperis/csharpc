@@ -1,0 +1,5 @@
+# rsa (#143) is RSA without TLS: System.Security.Cryptography from the framework's IL, over OpenSSL on Linux, CNG on Windows and
+# Security.framework on macOS. Its point is on Windows: RSA.Create() must reach CNG alone, not System.Net.Security (SSPI) or the
+# certificate stores, which the native TLS mode compiles from the same IL. linux-x86_64 measured 352 584 B (NativeAOT 1 570 KiB for the
+# same calls, benchmarks/tls/rsa_sign_verify.cs); budget = measured + max(4 KiB, 3 %).
+linux-x86_64 rsa 363520
