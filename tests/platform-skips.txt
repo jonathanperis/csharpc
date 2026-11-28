@@ -359,3 +359,4 @@ wasi 1601_x509_store_current_user  known gap: no OpenSSL on WebAssembly (WASI): 
 macos 1602_x509_pkcs12_key_storage_flags  live: PKCS#12 keys live in a temporary keychain on macOS, which decides the flags it accepts and what "not exportable" means, recorded from real .NET there
 windows 1602_x509_pkcs12_key_storage_flags  live: PKCS#12 keys live in CNG / CryptoAPI key containers on Windows, which enforce "not exportable", recorded from real .NET there
 wasi 1602_x509_pkcs12_key_storage_flags  known gap: no OpenSSL on WebAssembly (WASI): certificates throw NotSupportedException
+wasi 1603_tcplistener_disposable  opens loopback sockets: WASI preview 1 has none (PlatformNotSupportedException)
