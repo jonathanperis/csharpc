@@ -35,7 +35,7 @@ jobs:
             os: windows
             runner: windows-2025
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 60
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
       DOTNET_NOLOGO: 1
@@ -61,28 +61,6 @@ jobs:
         run: |
           benchmarks/tls/run.sh | tee tls-bench.md
           { echo "## TLS handshake and RSA-2048 (${{ matrix.platform }})"; cat tls-bench.md; } >> "$GITHUB_STEP_SUMMARY"
-
-      # Temporary (#143, #144): which platform-skips entries written for the OpenSSL route still hold now that TLS, X.509 and RSA
-      # are the OS's. Pass 1 compares csharpc with the Linux recording (the candidates' entries removed), pass 2 with real .NET
-      # on this runner (every candidate a live: entry). Passing both means real .NET here prints the Linux recording.
-      - name: Probe the OpenSSL-route platform-skips entries
-        if: matrix.os != 'linux'
-        continue-on-error: true
-        env:
-          CSHARPC_JOBS: 3
-        run: |
-          set +e
-          names="553_rsa 1100_x509_certificates 1101_sslstream_loopback 1102_sslstream_validation 1103_httpclient_https 1231_x509_system_trust 1270_x509_load_pkcs12_collection 1490_crypto_hmac_kdf_from_il 1491_crypto_symmetric_from_il 1492_ecc_explicit_parameters 1520_tls_certificate_request_ecdsa 1521_x509_rsa_oid_from_il 1522_negotiate_gss_from_il 1600_x509_chain_revocation_offline 1601_x509_store_current_user 1602_x509_pkcs12_key_storage_flags 1603_tcplistener_disposable"
-          filter="$(echo $names | tr ' ' '|')"
-          cp tests/platform-skips.txt "$RUNNER_TEMP/skips"
-          for n in $names; do grep -v -E "^${{ matrix.os }} +$n " tests/platform-skips.txt > "$RUNNER_TEMP/s"; cp "$RUNNER_TEMP/s" tests/platform-skips.txt; done
-          echo "=== pass 1: against the Linux recording"
-          tests/run.sh -O2 "$filter" 2>&1 | grep -E '^(PASS|FAIL|SKIP)|passed' 
-          for n in $names; do echo "${{ matrix.os }} $n  live: probe" >> tests/platform-skips.txt; done
-          echo "=== pass 2: against real .NET here"
-          tests/run.sh -O2 "$filter" 2>&1 | grep -E '^(PASS|FAIL|SKIP)|passed|error|^    [-+<>]' | head -300
-          cp "$RUNNER_TEMP/skips" tests/platform-skips.txt
-          exit 0
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
