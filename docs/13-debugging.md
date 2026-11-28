@@ -95,6 +95,40 @@ frame layout of `-g` builds.
   allocation profile of the server under load (`<build>.<test>-<level>.perf.txt` / `.annotate.txt` in
   the measure job's artifact), next to NativeAOT's profiles.
 
+## Porting a large app: `--allow-unsupported`
+
+A large application's first compile can end in hundreds of "not supported by csharpc yet" errors, most of them on paths the
+app never takes at startup, and nothing links until all are fixed. `--allow-unsupported` (MSBuild:
+`-p:CsharpcAllowUnsupported=true` with the SDK integration) links anyway, so the app shows which gaps it actually hits, and
+in what order (#295, after Filip Navara's prototype):
+
+```text
+$ csharpc App.csproj --allow-unsupported -o out/
+Program.cs(11,9): warning CSLLVM0001: not supported by csharpc yet: RuntimeHelpers.RunClassConstructor with a handle that is not typeof(X).TypeHandle
+csharpc: warning : 1 construct(s) not supported by csharpc yet were compiled as stubs (--allow-unsupported): the program may throw NotSupportedException at run time
+```
+
+- Every diagnostic it converts is still printed, as a warning with the same code and text, and the build ends with their count.
+- A method whose lowering fails is compiled as a stub that throws `NotSupportedException` with the diagnostic's exact text
+  when it is called: an ordinary exception, catchable, with the rest of the program unaffected. A lambda or local function
+  fails on its own, without its enclosing method. What a failed lowering left elsewhere (an exception filter's function
+  declared but never given a body, a body cut short) is repaired into the same kind of stub and named in a `CSLLVM0010`
+  warning, so the module always passes the LLVM verifier.
+- The link is refused (`CSLLVM0010` error) when the entry point itself would be a stub: put the unsupported code in a method
+  Main calls.
+- `CSRT_TRACE_THROWS=1` (above) finds a stub's exception when the app catches and drops it.
+
+It is a porting aid, never a shipping mode, and never on by default: `PublishAot`/`PublishCsharpc` don't imply it.
+Its limits:
+
+- The failure surfaces where the *method* is called, not at the unsupported statement: the method's statements before it do
+  not run. An `async` method or iterator throws when it is called, not when its task is awaited or its sequence enumerated.
+- Only failures of one method's body are converted. A type csharpc can't lay out, a method table, a `dynamic` call site and
+  the other diagnostics that are not about one method stay errors.
+- Methods the program cannot reach stay `CSLLVM0007` warnings, and their stubs throw too. The other stubs (`CSLLVM0008`
+  boundaries, method-table slots for signatures csharpc can't represent) still print their reason and end the program.
+- With the flag off nothing changes: same diagnostics, same binaries.
+
 ## Limitations / future work
 
 - No lexical-block scopes (all locals are function-scoped in the debugger).

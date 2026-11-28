@@ -299,6 +299,13 @@ public sealed partial class ModuleCodeGen
     private void ReplaceWithStub(IMethodSymbol method, CompileError error)
     {
         _ilFailures.Add((method, error));
+        if (AllowUnsupported)
+        {
+            // --allow-unsupported: NotSupportedException with the diagnostic's own text (ModuleCodeGen.AllowUnsupported.cs).
+            var old = _functions[method];
+            _functions[method] = new LoweredFunction(ThrowingStub(old, error.Message), old.Type);
+            return;
+        }
         ReplaceWithStub(method, $"'{method}' could not be compiled: {error.Message}");
     }
 
@@ -333,6 +340,8 @@ public sealed partial class ModuleCodeGen
         b.Unreachable();
         return fn;
     }
+
+    private string StubOutcome => AllowUnsupported ? "throws NotSupportedException with this message" : "ends the program";
 
     /// <summary>Errors for failed IL methods the program can reach; warnings (and the stub) for the rest.</summary>
     private void ReportIlFailures()
@@ -418,11 +427,17 @@ public sealed partial class ModuleCodeGen
                 for (int depth = 0; step != null && depth < 60 && why.TryGetValue(step, out var parent); depth++, step = parent)
                     Console.Error.WriteLine($"    <- {(parent == null ? "(program)" : parent.ToString())}");
             }
-            if (reached.Contains(method.OriginalDefinition) && !IsSpeculativeInstance(method)) Errors.Add(error);
+            if (reached.Contains(method.OriginalDefinition) && !IsSpeculativeInstance(method))
+            {
+                // --allow-unsupported: a warning with the same code and text, and the method throws it when called; never for Main.
+                if (!AllowUnsupported) Errors.Add(error);
+                else if (IsProgramEntryPoint(method)) { Errors.Add(error); Errors.Add(EntryPointStubError(method, error.Message, error.Location)); }
+                else ConvertedErrors.Add(error);
+            }
             else if (!reported.Contains((error.Message, error.Location?.ToString()))) Warnings.Add(new CompileError("CSLLVM0007",
                 IsSpeculativeInstance(method)
-                    ? $"{error.Message} — the type is an instantiation made for reflection (MakeGenericType), so the method was compiled as a stub that ends the program if it is ever called"
-                    : $"{error.Message} — the program does not reach this method (class-hierarchy analysis), so it was compiled as a stub that ends the program if it is ever called",
+                    ? $"{error.Message} — the type is an instantiation made for reflection (MakeGenericType), so the method was compiled as a stub that {StubOutcome} if it is ever called"
+                    : $"{error.Message} — the program does not reach this method (class-hierarchy analysis), so it was compiled as a stub that {StubOutcome} if it is ever called",
                 error.Location));
         }
     }
