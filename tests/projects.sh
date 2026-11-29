@@ -139,7 +139,9 @@ au_check() { # name log exe: the warning, the summary, and the run (before/caugh
   if ! grep -q "construct(s) not supported by csharpc yet were compiled as stubs (--allow-unsupported): the program may throw NotSupportedException at run time" "$2"; then
     echo "FAIL $1: no summary line"; sed 's/^/     /' "$2" | head; fail=$((fail+1)); return; fi
   printf 'before: 55\ncaught: %s\nafter: 210\n' "$text" > "$WORK/au.expected"
-  "$3" > "$WORK/au.actual" 2>&1; local code=$?
+  # (Console.WriteLine writes Environment.NewLine, "\r\n" on Windows)
+  "$3" > "$WORK/au.raw" 2>&1; local code=$?
+  tr -d '\r' < "$WORK/au.raw" > "$WORK/au.actual"
   if [[ $code != 0 ]]; then echo "FAIL $1: exit code $code"; sed 's/^/     /' "$WORK/au.actual" | head; fail=$((fail+1)); return; fi
   check "$1" "$WORK/au.expected" "$WORK/au.actual"
 }
