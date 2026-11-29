@@ -44,6 +44,9 @@ sealed class Emitter
         "System.Diagnostics.CodeAnalysis.RequiresUnreferencedCodeAttribute", "System.Diagnostics.CodeAnalysis.FeatureGuardAttribute",
         // What TraceLogging reads by reflection from the payload types it writes (the counters' [EventData] payloads).
         "System.Diagnostics.Tracing.EventDataAttribute", "System.Diagnostics.Tracing.EventFieldAttribute", "System.Diagnostics.Tracing.EventIgnoreAttribute",
+        // The manifest of a framework event source (NativeRuntimeEventSource's, by which ProcessEvent decodes the runtime's events, #455): its
+        // events' ids, versions, levels, keywords and opcodes, the helper overloads that are not events, the source's name and Guid.
+        "System.Diagnostics.Tracing.EventAttribute", "System.Diagnostics.Tracing.NonEventAttribute", "System.Diagnostics.Tracing.EventSourceAttribute",
         // An accessor's body is the runtime's (an extern method): the attributes name its target (EventSourceInitHelper.GetMetricsEventSource reaches
         // System.Diagnostics.DiagnosticSource's MetricsEventSource.GetInstance by name, #455), which csharpc binds at compile time.
         "System.Runtime.CompilerServices.UnsafeAccessorAttribute", "System.Runtime.CompilerServices.UnsafeAccessorTypeAttribute"];
