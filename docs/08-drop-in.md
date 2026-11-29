@@ -53,6 +53,7 @@ Optional knobs:
 | `CsharpcOutputPath` | where `dotnet build` puts the native binary (default: the apphost path) |
 | `CsharpcConfiguration` | override the `-c` passed to csharpc (default `$(Configuration)`) |
 | `CsharpcKeepManagedPublishOutput` | `true` keeps the managed `*.dll` files in the publish dir |
+| `CsharpcAllowUnsupported` | `true` passes `--allow-unsupported`: a porting aid that links methods csharpc can't compile yet as stubs throwing `NotSupportedException` ([13-debugging.md](13-debugging.md#porting-a-large-app---allow-unsupported)); never on by default, never implied by `PublishAot` or `PublishCsharpc` |
 
 You can skip the package by importing the targets directly, which is what the repo's tests do:
 

@@ -328,6 +328,7 @@ public sealed class Compiler(CompilerOptions options)
             LinkedShims = linkedShims,
             GcNursery = options.GcNursery,
             GcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm,
+            AllowUnsupported = options.AllowUnsupported,
         };
         using var debugInfo = options.Debug
             ? codegen.Debug = new DebugInfo(codegen, settings.Files.Count > 0 ? settings.Files[0] : "program.cs", options.OptLevel > 0)
@@ -335,6 +336,7 @@ public sealed class Compiler(CompilerOptions options)
         try
         {
             codegen.Generate();
+            codegen.RepairFailedLowerings(); // --allow-unsupported only
             if (options.GcNursery) codegen.InsertWriteBarriers();
             else if (codegen.GcConcurrent) codegen.InsertConcurrentBarriers();
         }
@@ -359,8 +361,15 @@ public sealed class Compiler(CompilerOptions options)
         if (stackTraces is not null) codegen.Warnings.AddRange(stackTraces.Warnings);
         foreach (var w in codegen.Warnings.DistinctBy(w => w.Format()))
         {
-            var text = w.Format();
-            WriteDiagnostic(text.StartsWith("error ", StringComparison.Ordinal) ? "warning " + text["error ".Length..] : text.Replace(": error ", ": warning "), isError: false);
+            WriteDiagnostic(AsWarning(w.Format()), isError: false);
+        }
+        // --allow-unsupported: the errors it linked anyway, as warnings with the same code and text, and what that means at run time.
+        if (codegen.ConvertedErrors.Count > 0)
+        {
+            var converted = codegen.ConvertedErrors.DistinctBy(e => e.Format()).ToList();
+            foreach (var e in converted) WriteDiagnostic(AsWarning(e.Format()), isError: false);
+            WriteDiagnostic($"csharpc: warning : {converted.Count} construct(s) not supported by csharpc yet were compiled as stubs (--allow-unsupported): "
+                + "the program may throw NotSupportedException at run time", isError: false);
         }
         if (codegen.Errors.Count > 0)
         {
@@ -625,6 +634,10 @@ public sealed class Compiler(CompilerOptions options)
         !Console.IsErrorRedirected && Environment.GetEnvironmentVariable("NO_COLOR") is null && Environment.GetEnvironmentVariable("TERM") != "dumb";
 
     /// <summary>Roslyn-format diagnostics ("path(l,c): error ID: msg"), colored on a terminal like dotnet.</summary>
+    /// <summary>A diagnostic formatted as an error (CompileError.Format), reported as a warning with the same code and text.</summary>
+    private static string AsWarning(string text) =>
+        text.StartsWith("error ", StringComparison.Ordinal) ? "warning " + text["error ".Length..] : text.Replace(": error ", ": warning ");
+
     private static void WriteDiagnostic(string text, bool isError)
     {
         if (!s_color) { Console.Error.WriteLine(text); return; }

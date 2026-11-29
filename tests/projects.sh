@@ -127,6 +127,43 @@ if "$DOTNET" "$CSHARPC_DLL" "$WORK/throws.cs" -o "$WORK/throws$EXE_SUFFIX" > "$W
   else echo "FAIL CSRT_TRACE_THROWS: no trace"; sed 's/^/     /' "$WORK/throws.err" | head; fail=$((fail+1)); fi
 else echo "FAIL CSRT_TRACE_THROWS: compile"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
+# --allow-unsupported (docs/13-debugging.md, #295): tests/projects/allow-unsupported/App has one method csharpc can't compile.
+# Without the flag the build fails with the diagnostic; with it (the driver flag, the CsharpcAllowUnsupported MSBuild property, and
+# the program as IL) it links, the diagnostic is a warning with the same code and text plus a summary, and at run time the method
+# throws NotSupportedException carrying exactly that text, which the program catches and prints while the rest of it runs normally.
+au_check() { # name log exe: the warning, the summary, and the run (before/caught/after) with the warning's text
+  local text
+  # (MSBuild appends the project to each warning it relays: " [.../App.csproj]")
+  text="$(tr -d '\r' < "$2" | sed -n 's/^.*warning CSLLVM0001: \(not supported by csharpc yet: .*\)$/\1/p' | sed 's/ \[[^]]*\.csproj\]$//' | head -1)"
+  if [[ -z "$text" ]]; then echo "FAIL $1: no CSLLVM0001 warning"; sed 's/^/     /' "$2" | head; fail=$((fail+1)); return; fi
+  if ! grep -q "construct(s) not supported by csharpc yet were compiled as stubs (--allow-unsupported): the program may throw NotSupportedException at run time" "$2"; then
+    echo "FAIL $1: no summary line"; sed 's/^/     /' "$2" | head; fail=$((fail+1)); return; fi
+  printf 'before: 55\ncaught: %s\nafter: 210\n' "$text" > "$WORK/au.expected"
+  # (Console.WriteLine writes Environment.NewLine, "\r\n" on Windows)
+  "$3" > "$WORK/au.raw" 2>&1; local code=$?
+  tr -d '\r' < "$WORK/au.raw" > "$WORK/au.actual"
+  if [[ $code != 0 ]]; then echo "FAIL $1: exit code $code"; sed 's/^/     /' "$WORK/au.actual" | head; fail=$((fail+1)); return; fi
+  check "$1" "$WORK/au.expected" "$WORK/au.actual"
+}
+rm -rf "$WORK/au"; cp -r "$ROOT/tests/projects/allow-unsupported" "$WORK/au"; find "$WORK/au" -name bin -o -name obj | xargs rm -rf
+au_proj="$WORK/au/App/App.csproj"
+"$DOTNET" "$CSHARPC_DLL" "$au_proj" -o "$WORK/au-off/" > "$WORK/log" 2>&1; code=$?
+if [[ $code == 1 ]] && grep -q "error CSLLVM0001: not supported by csharpc yet: RuntimeHelpers.RunClassConstructor" "$WORK/log" && ! grep -q "allow-unsupported" "$WORK/log"; then
+  echo "PASS allow-unsupported: without the flag the construct is an error"; pass=$((pass+1))
+else echo "FAIL allow-unsupported: without the flag (exit $code)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+if "$DOTNET" "$CSHARPC_DLL" "$au_proj" --allow-unsupported -o "$WORK/au-on/" > "$WORK/log" 2>&1; then
+  au_check "allow-unsupported: --allow-unsupported" "$WORK/log" "$WORK/au-on/App$EXE_SUFFIX"
+else echo "FAIL allow-unsupported: --allow-unsupported did not link"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+find "$WORK/au" -name bin -o -name obj | xargs rm -rf
+if "$DOTNET" build "$au_proj" -c Release -p:UseCsharpc=true "-p:CustomAfterMicrosoftCommonTargets=$TARGETS" "-p:CsharpcCompilerPath=$CSHARPC_DLL" \
+     -p:CsharpcAllowUnsupported=true > "$WORK/log" 2>&1; then
+  au_check "allow-unsupported: dotnet build -p:CsharpcAllowUnsupported=true" "$WORK/log" "$WORK/au/App/bin/Release/net11.0/App$EXE_SUFFIX"
+  # The same program as IL (the assembly that build produced): the IL front-end's stub carries its own diagnostic text.
+  if "$DOTNET" "$CSHARPC_DLL" "$WORK/au/App/bin/Release/net11.0/App.dll" --allow-unsupported -o "$WORK/au-il/" > "$WORK/log" 2>&1; then
+    au_check "allow-unsupported: program as IL" "$WORK/log" "$WORK/au-il/App$EXE_SUFFIX"
+  else echo "FAIL allow-unsupported: program as IL did not link"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+else echo "FAIL allow-unsupported: dotnet build -p:CsharpcAllowUnsupported=true"; grep -E "error" "$WORK/log" | head | sed 's/^/     /'; fail=$((fail+1)); fi
+
 # NativeAOT's native-linking items (docs/16-interop-io.md, "Static archives and DirectPInvoke"): DirectPInvoke makes a library's
 # [DllImport]s direct calls and NativeLibrary adds a static archive to the link line. tests/projects/native/DirectPInvoke
 # calls a tiny C library, built here as a shared library (`dotnet run` loads it next to the program: the reference output)
