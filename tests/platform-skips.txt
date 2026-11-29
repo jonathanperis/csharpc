@@ -313,10 +313,7 @@ wasi 1442_char_members_from_il       .NET on WASI is globalization-invariant: Cu
 wasi 666_bigint_small_conversions     BigInteger's limbs are nuint (System.Runtime.Numerics' IL): 2^40 is one limb on 64-bit (checked conversion: "Arithmetic operation resulted in an overflow.") and two on wasm32 (Int32's "Value was either too large or too small" message)
 wasi 1443_biginteger_from_il          BigInteger's limbs are nuint: `>>>` of a negative value shifts its two's complement over whole limbs, 3 x 64 bits on 64-bit and 5 x 32 bits on wasm32, so the result differs
 wasi 1396_constrained_hosted_number_members  needs a named culture: WebAssembly runs in globalization-invariant mode, where "de-DE" is a CultureNotFoundException
-macos 1490_crypto_hmac_kdf_from_il  known gap: crypto is served from the framework's IL on Linux only; macOS keeps csharpc's copies, which lack these types (#449)
-windows 1490_crypto_hmac_kdf_from_il  known gap: crypto is served from the framework's IL on Linux only; Windows keeps csharpc's copies, which lack these types (#449)
 wasi 1490_crypto_hmac_kdf_from_il  known gap: no OpenSSL on WebAssembly (WASI); csharpc's copies lack these types (#449)
-macos 1491_crypto_symmetric_from_il  known gap: .NET's macOS AES-GCM and ChaCha20-Poly1305 call the Apple shim through Swift (SwiftError), which csharpc can't lower yet
 wasi 1491_crypto_symmetric_from_il  known gap: no OpenSSL on WebAssembly (WASI); csharpc's copies lack these types (#449)
 macos 1442_char_members_from_il  live: ToUpperInvariant/ToLowerInvariant case through the OS ICU (Apple libicucore on macOS), whose Unicode version differs from the Linux ICU the .expected was recorded with
 wasi 1470_eventcounters_listener  known gap: EventCounter payloads come from CounterGroup's background polling thread; WASI preview 1 has no threads, so no payload is published (the listener times out)
@@ -329,8 +326,6 @@ wasi 1520_tls_certificate_request_ecdsa  known gap: no OpenSSL or sockets for TL
 macos 1521_x509_rsa_oid_from_il  live: X.509, ECC and TLS are Security.framework's on macOS (messages, supported parameters), recorded from real .NET there
 windows 1521_x509_rsa_oid_from_il  live: X.509, ECC and TLS are CNG and CryptoAPI's on Windows (messages, supported parameters), recorded from real .NET there
 wasi 1521_x509_rsa_oid_from_il  known gap: no OpenSSL or sockets for TLS on WebAssembly (WASI); csharpc's copies lack these members (#449)
-macos 1522_negotiate_gss_from_il  known gap: X.509, RSA, ECC and TLS are served from the framework's IL on Linux only; macOS keeps csharpc's copies, which lack these members (#449)
-windows 1522_negotiate_gss_from_il  known gap: X.509, RSA, ECC and TLS are served from the framework's IL on Linux only; Windows keeps csharpc's copies, which lack these members (#449)
 wasi 1522_negotiate_gss_from_il  known gap: no OpenSSL or sockets for TLS on WebAssembly (WASI); csharpc's copies lack these members (#449)
 wasi 1532_monitor_thin_lock_table  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 1540_enum_negative_value_culture_sign  .NET on WASI is globalization-invariant: CultureInfo("sv-SE") throws CultureNotFoundException
@@ -362,3 +357,9 @@ wasi 1602_x509_pkcs12_key_storage_flags  known gap: no OpenSSL on WebAssembly (W
 wasi 1603_tcplistener_disposable  opens loopback sockets: WASI preview 1 has none (PlatformNotSupportedException)
 wasi 1579_runtime_events  known gap: no runtime event session on WASI (its single thread cannot run EventPipe's dispatcher; runtime/events.c is empty there), as 1574
 windows 1575_task_event_sources  live: TplEventSource and AsyncProfilerEventSource are ETW providers on Windows, enabled by any ETW session the machine runs for them (IsEnabled reads the session state)
+macos 1264_sha3  live: Apple's crypto has no SHA-3, so .NET on macOS reports IsSupported false and HashData throws PlatformNotSupportedException (#449)
+macos 1490_crypto_hmac_kdf_from_il  live: .NET on macOS has no SHA-3, SHAKE or KMAC (Apple's crypto), so the sample's SHA-3 lines differ (#449)
+macos 1522_negotiate_gss_from_il  live: .NET on macOS runs Negotiate over GSS.framework (Heimdal), whose statuses differ from Linux's MIT Kerberos (#449)
+windows 1522_negotiate_gss_from_il  live: .NET on Windows runs Negotiate over SSPI, which falls back to NTLM with the logged-on user's credentials (#449)
+macos 1491_crypto_symmetric_from_il  live: .NET on macOS has no AES-CCM (AesCcm.IsSupported is false); AES-GCM and ChaCha20-Poly1305 are CryptoKit's, through Swift calls (#449)
+wasi 1605_crypto_aead_tamper  known gap: no OS cipher on WebAssembly (WASI): AesGcm, ChaCha20Poly1305 and AES key wrap are not there (#449)

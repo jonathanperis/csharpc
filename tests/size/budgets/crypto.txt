@@ -1,0 +1,2 @@
+# crypto (#449) is hashing, HMAC and AES without TLS: SHA-256 one-shot and incremental, HMAC-SHA256 and AES-CBC, from the framework's IL over
+# OpenSSL (Linux), CNG (Windows) and the Apple crypto shim (macOS), and csharpc's managed copies on WASI. Budget = measured + max(4 KiB, 3 %).

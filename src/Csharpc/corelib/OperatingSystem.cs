@@ -1,7 +1,7 @@
 // System.OperatingSystem's platform checks. The compiled program targets one OS (the corelib is parsed
 // with CSHARPC_TARGET_*), so the answers are constants, as they are at run time under .NET. The
-// version checks (IsWindowsVersionAtLeast, ...) need the running OS's version and aren't implemented
-// yet: calling them is the usual "not supported" compile-time error.
+// version checks read the running OS's version on Windows and macOS and are false for the OSes csharpc
+// never targets.
 #nullable disable
 using System;
 
@@ -30,6 +30,15 @@ namespace CsharpcCoreLib
         public static bool IsMacCatalyst() => false;
         public static bool IsTvOS() => false;
         public static bool IsWatchOS() => false;
+
+        // The version checks of the OSes csharpc never targets are false, as under .NET on every other OS (the framework's macOS
+        // crypto asks IsIOSVersionAtLeast/IsTvOSVersionAtLeast next to IsMacOSVersionAtLeast before using CryptoKit).
+        public static bool IsIOSVersionAtLeast(int major, int minor = 0, int build = 0) => false;
+        public static bool IsMacCatalystVersionAtLeast(int major, int minor = 0, int build = 0) => false;
+        public static bool IsTvOSVersionAtLeast(int major, int minor = 0, int build = 0) => false;
+        public static bool IsWatchOSVersionAtLeast(int major, int minor = 0, int build = 0) => false;
+        public static bool IsAndroidVersionAtLeast(int major, int minor = 0, int build = 0, int revision = 0) => false;
+        public static bool IsFreeBSDVersionAtLeast(int major, int minor = 0, int build = 0, int revision = 0) => false;
 
         /// <summary>
         /// OperatingSystem.IsWindowsVersionAtLeast: false off Windows, else the running version (RtlGetVersion, as .NET reads it)
