@@ -161,8 +161,6 @@ public sealed class Compiler(CompilerOptions options)
             return Fail($"NativeLib={options.NativeLib} for '{triple}' is not supported by csharpc yet (Linux only so far)");
         if (options.NativeLib == NativeLibKind.Shared && options.Static)
             return Fail("--static links an executable; a shared library (NativeLib=Shared) links against the host's libc");
-        if (options.UnmanagedEntryPointAssemblies.Count > 0 && (wasm || windows))
-            return Fail($"--generateunmanagedentrypoints for '{triple}' is not supported by csharpc yet");
         if (UsesSystemResourceKeys(settings.RuntimeConfig))
             return Fail(UseSystemResourceKeysUnsupported);
         settings = settings with { RuntimeConfig = WithAotFeatureDefaults(settings.RuntimeConfig) };
@@ -401,6 +399,11 @@ public sealed class Compiler(CompilerOptions options)
             WriteDiagnostic($"csharpc: warning : {converted.Count} construct(s) not supported by csharpc yet were compiled as stubs (--allow-unsupported): "
                 + "the program may throw NotSupportedException at run time", isError: false);
         }
+        // --generateunmanagedentrypoints itself is harmless everywhere (NativeAOT's targets pass System.Private.CoreLib,HIDDEN for
+        // every PublishAot project); an export it actually produces is not supported on these targets yet.
+        if (codegen.NativeExports.Count > 0 && (wasm || windows))
+            codegen.Errors.Add(new CompileError("CSLLVM0011", $"[UnmanagedCallersOnly(EntryPoint = \"{codegen.NativeExports[0].Name}\")] exports for '{triple}' are not supported by csharpc yet",
+                codegen.NativeExports[0].Method.Locations.FirstOrDefault()));
         if (codegen.Errors.Count > 0)
         {
             var distinct = codegen.Errors.DistinctBy(e => e.Format()).ToList();
