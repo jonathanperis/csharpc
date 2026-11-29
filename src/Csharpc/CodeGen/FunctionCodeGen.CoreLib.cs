@@ -176,6 +176,8 @@ public sealed partial class FunctionCodeGen
             "ResourceObjectFromStreamHook" => ProgramHook("ResourceObjectFromStream", target, args),
             "HasConverterResources" => _m.HasConverterResources() ? L.True : L.False,
             "HasNonStringResources" => _m.HasNonStringResources() ? L.True : L.False,
+            "EventSourcesOn" => _m.DefaultEventSourcesOn ? L.True : L.False,
+            "EventSourcesOnFor" => _m.DefaultEventSourcesOn && !IsCsharpcOwn(S(t!)) ? L.True : L.False,
             "NestedTypeTable" => _b.Call(_m.NestedTypesFunction().Type, _m.NestedTypesFunction().Fn, [args[0], args[1]]),
             // A CancellationToken is its source object (null: None), a ValueTask its task (null: default), so these are reinterpretations.
             "TokenSource" or "SourceToken" or "ValueTaskObject" => args[0],

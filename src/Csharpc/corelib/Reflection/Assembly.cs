@@ -110,7 +110,21 @@ namespace CsharpcCoreLib
         /// Assembly.GetAssemblyCount, the System.Runtime counter assembly-count (#455): the assemblies the program has, all of them loaded
         /// from the start in a closed world, as NativeAOT's binder counts the ones compiled in.
         /// </summary>
-        internal static uint GetAssemblyCount() => (uint)CompiledBlob.Fields(CoreIntrinsics.LoadableAssemblies()).Count;
+        internal static uint GetAssemblyCount() => (uint)LoadedAssemblies().Length;
+
+        /// <summary>AppDomain.GetAssemblies: CoreLib's assembly, then those Assembly.Load finds (corelib/RuntimeMembers.cs).</summary>
+        internal static Assembly[] LoadedAssemblies()
+        {
+            var names = CompiledBlob.Fields(CoreIntrinsics.LoadableAssemblies());
+            var coreLib = typeof(object).Assembly;
+            var result = new System.Collections.Generic.List<Assembly>(names.Count + 1) { coreLib };
+            foreach (string fullName in names)
+            {
+                var assembly = ForName(fullName);
+                if (!result.Contains(assembly)) result.Add(assembly);
+            }
+            return result.ToArray();
+        }
 
         /// <summary>Assembly.EntryPoint of a program whose entry method csc bridges (async or Task-returning Main).</summary>
         internal static MethodInfo EntryPointUnsupported() =>

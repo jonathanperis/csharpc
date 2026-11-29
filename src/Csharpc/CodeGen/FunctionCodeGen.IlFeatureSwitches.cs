@@ -43,8 +43,10 @@ public sealed partial class FunctionCodeGen
         method is { IsStatic: true, Parameters.IsEmpty: true, ContainingType.Name: "CoreIntrinsics" } && CoreLib.IsCoreLib(method)
             ? method.Name switch
             {
+                "EventSourcesOnFor" when method.TypeArguments is [var stateMachine] => _m.DefaultEventSourcesOn && !IsCsharpcOwn(S(stateMachine)),
                 "HasNonStringResources" => _m.HasNonStringResources(),
                 "HasConverterResources" => _m.HasConverterResources(),
+                "EventSourcesOn" => _m.DefaultEventSourcesOn,
                 _ => null,
             }
             : null;

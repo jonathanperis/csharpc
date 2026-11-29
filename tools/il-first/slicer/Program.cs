@@ -289,6 +289,9 @@ sealed class Cli
                     // TraceLogging's generic-match test asks every interface of a payload type for its definition; csharpc has no Type for the
                     // definition of a CoreLib-internal interface a primitive implements (IBinaryFloatParseAndFormatInfo<Half>), and such a definition is
                     // never one of the public ones TraceLogging compares with (IEnumerable<>, KeyValuePair<,>, Nullable<>).
+                    // AsyncProfilerEventSource (created on csharpc's tasks' first async suspension, #455) configures AsyncProfiler when a listener
+                    // enables it, which turns on the async instrumentation points of .NET's async methods; csharpc's have none, so nothing is configured.
+                    c.Replace["System.Runtime.CompilerServices.AsyncProfilerEventSource::OnEventCommand"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamTaskEventSources::AsyncProfilerOnEventCommand";
                     c.Replace["System.Diagnostics.Tracing.Statics::IsGenericMatch"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamTracing::IsGenericMatch";
                     c.Replace["System.Diagnostics.Tracing.PropertyValue::GetReferenceTypePropertyGetter"] = "self:System.Diagnostics.Tracing.PropertyValue::GetBoxedValueTypePropertyGetter?nullref";
                     break;

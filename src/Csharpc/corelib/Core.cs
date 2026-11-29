@@ -139,6 +139,16 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool HasConverterResources();
         /// <summary>Whether the program carries any stored non-string resource value (ModuleCodeGen.HasNonStringResources): a compile-time constant.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool HasNonStringResources();
+        /// <summary>
+        /// Whether the program turns event sources on (EventSourceSupport=true, ModuleCodeGen.DefaultEventSourcesOn): a compile-time constant, so
+        /// the task paths' calls that create TplEventSource and AsyncProfilerEventSource (UpstreamTaskEventSources) are not lowered otherwise.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool EventSourcesOn();
+        /// <summary>
+        /// EventSourcesOn, for an async method's state machine that is not csharpc's own corelib's (a compile-time constant per instantiation):
+        /// csharpc's Timer is an async loop, which .NET's Timer is not, so its suspensions create no event source.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool EventSourcesOnFor<TStateMachine>();
         /// <summary>csrt_task_try_fault_async: faults a pending task, or cancels it for an OperationCanceledException.</summary>
         /// <summary>csrt_os_random (runtime/strings.c): OS entropy, or the program stops.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void csrt_os_random(void* buffer, nuint count);

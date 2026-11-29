@@ -168,6 +168,7 @@ namespace CsharpcCoreLib
                 "RunSynchronously may not be called on a task not bound to a delegate, such as the task returned from an asynchronous method.",
                 "RunSynchronously may not be called on a continuation task.");
             var impl = (TaskSchedulerImpl)(object)scheduler;
+            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Tpl(); // (#455: running a task reads TplEventSource.Log)
             TaskSupport.MarkQueued(task);
             // .NET runs it inline when the scheduler lets it (the default one does); its exception stays in the task.
             pending.Work(impl)();

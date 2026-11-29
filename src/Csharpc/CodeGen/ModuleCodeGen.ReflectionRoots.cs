@@ -11,7 +11,10 @@ namespace Csharpc.CodeGen;
 /// argument shapes frameworks build them with, as far as the generic constraints allow:
 ///  * (T): the root itself;
 ///  * (T, its type arguments...) or (array, element): a constructed type and its parts;
-///  * (T, the parameter types of one of its constructors..., object...): a type and what its constructor takes, padded with object.
+///  * (T, the parameter types of one of its constructors..., object...): a type and what its constructor takes, padded with object;
+///  * (the base classes its parameters are constrained to), with or without roots: a framework helper built over a factory's declared type
+///    (System.Diagnostics.Metrics' `typeof(InstrumentState&lt;&gt;).MakeGenericType(typeof(Aggregator))`, the type argument of a
+///    Func&lt;Aggregator?&gt;), which NativeAOT serves from the definition's shared code for reference types.
 /// The instantiations keep their constructors (Activator.CreateInstance). An argument list of another shape stays the explicit
 /// "not supported by csharpc yet" MakeGenericType reports at run time.
 /// </summary>
@@ -31,7 +34,7 @@ public sealed partial class ModuleCodeGen
     internal bool IsSpeculativeInstance(IMethodSymbol method) => method.ContainingType is { } type && _speculativeInstances.Contains(type);
     private readonly HashSet<ITypeSymbol> _reflectionKept = new(SymbolEqualityComparer.Default);
     private readonly List<ITypeSymbol> _programInstantiated = [];
-    private int _rootedRootsScanned, _rootedDefinitionsScanned, _programInstantiatedScanned;
+    private int _rootedRootsScanned, _rootedDefinitionsScanned, _programInstantiatedScanned, _constraintDefinitionsScanned;
     private bool _objectRooted;
 
     /// <summary>
@@ -137,9 +140,13 @@ public sealed partial class ModuleCodeGen
     {
         if (_objectRooted)
             while (_programInstantiatedScanned < _programInstantiated.Count) KeepReflectionType(_programInstantiated[_programInstantiatedScanned++]);
-        if (_makeGenericOrder.Count == 0 || _reflectionRootOrder.Count == 0) return false;
-        if (_rootedRootsScanned >= _reflectionRootOrder.Count && _rootedDefinitionsScanned >= _makeGenericOrder.Count) return false;
-        var any = false;
+        var constrained = false;
+        while (_constraintDefinitionsScanned < _makeGenericOrder.Count)
+            if (ConstraintArguments(_makeGenericOrder[_constraintDefinitionsScanned++]) is { } fromConstraints)
+                constrained |= Instantiate(_makeGenericOrder[_constraintDefinitionsScanned - 1], fromConstraints);
+        if (_makeGenericOrder.Count == 0 || _reflectionRootOrder.Count == 0) return constrained;
+        if (_rootedRootsScanned >= _reflectionRootOrder.Count && _rootedDefinitionsScanned >= _makeGenericOrder.Count) return constrained;
+        var any = constrained;
         for (var d = 0; d < _makeGenericOrder.Count; d++)
         {
             var definition = _makeGenericOrder[d];
@@ -170,6 +177,24 @@ public sealed partial class ModuleCodeGen
             return true;
         }
         catch (CompileError) { return false; } // not representable: MakeGenericType throws NotSupportedException at run time
+    }
+
+    /// <summary>
+    /// The definition instantiated over the classes its type parameters are constrained to (`where TAggregator : Aggregator`), when each
+    /// parameter has one that does not mention a type parameter; null otherwise. A parameter constrained only to an interface or `class`
+    /// has no single type to stand for it.
+    /// </summary>
+    private static ImmutableArray<ITypeSymbol>? ConstraintArguments(INamedTypeSymbol definition)
+    {
+        var arguments = ImmutableArray.CreateBuilder<ITypeSymbol>(definition.Arity);
+        foreach (var parameter in definition.TypeParameters)
+        {
+            if (parameter.HasValueTypeConstraint || parameter.HasUnmanagedTypeConstraint || parameter.AllowsRefLikeType) return null;
+            var baseClass = parameter.ConstraintTypes.FirstOrDefault(c => c.TypeKind == TypeKind.Class);
+            if (baseClass is null || TypeSubstitution.IsOpen(baseClass) || baseClass.IsStatic) return null;
+            arguments.Add(baseClass);
+        }
+        return arguments.MoveToImmutable();
     }
 
     /// <summary>The argument lists of <paramref name="definition"/> built from <paramref name="root"/> in the shapes frameworks use.</summary>

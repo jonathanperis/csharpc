@@ -444,8 +444,13 @@ namespace CsharpcCoreLib
         public Assembly Load(AssemblyName assemblyRef) => Assembly.Load(assemblyRef);
         public Assembly Load(string assemblyString) => Assembly.Load(assemblyString);
 
-        public Assembly[] GetAssemblies() =>
-            throw new NotSupportedException("AppDomain.GetAssemblies (the loaded assemblies) is not supported by csharpc yet.");
+        /// <summary>
+        /// The loaded assemblies of a closed world: every assembly compiled in is loaded from the start, as NativeAOT's binder lists the ones
+        /// with metadata. CoreLib first, then the program's own and its IL assemblies (Assembly.Load's set); which assemblies a runtime lists,
+        /// and in what order, is its own (the JIT lists them as they load, NativeAOT adds its System.Private.* parts). RuntimeMetrics'
+        /// dotnet.assembly.count gauge reads its length (#455), as System.Runtime's assembly-count counter reads Assembly.GetAssemblyCount.
+        /// </summary>
+        public Assembly[] GetAssemblies() => AssemblyImpl.LoadedAssemblies();
     }
 
     /// <summary>
