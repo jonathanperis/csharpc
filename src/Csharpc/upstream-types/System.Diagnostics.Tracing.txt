@@ -24,3 +24,6 @@ System.Diagnostics.Tracing.RuntimeEventSource::LogAppContextSwitch
 # AsyncProfilerEventSource's OnEventCommand is csharpc's (no async instrumentation points to turn on), so AsyncProfiler stays out of the slice.
 System.Threading.Tasks.TplEventSource
 System.Runtime.CompilerServices.AsyncProfilerEventSource
+# NativeRuntimeEventSource whole (#455, phase 2): its event methods (the generated ones for the runtime's events among them) are its manifest, by which
+# ProcessEvent decodes the events of csharpc's runtime sessions (runtime/events.c); only the reached ones would otherwise be cut into the slice.
+System.Diagnostics.Tracing.NativeRuntimeEventSource

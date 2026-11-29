@@ -368,3 +368,55 @@ interim, so they need not wait for this decision.
 - The cost of B in lines or months, and the speed of generated code under B.
 - Resident set size and start-up with a quiet machine; GC behaviour on large heaps and with the server GC.
 - Whether the unity build in `libRuntime.WorkstationGC.a` is gc.cpp (assumed from its size and its place among the members).
+
+## Addendum: runtime events (#455, approved 2026-11-27)
+
+Under boundary A the C runtime now also writes the runtime's own events (provider `Microsoft-Windows-DotNETRuntime`) for in-process
+listeners, as NativeAOT delivers them through EventPipe. This is the only part of the boundary this addendum moves; everything else above
+stays as decided. The contract:
+
+**When.** Only in a program that turns event sources on (`EventSourceSupport=true`). The driver then compiles the runtime with
+`-DCSRT_RUNTIME_EVENTS` (a separately cached runtime); without it `runtime/events.c` is empty and every event point in `gc.c`, `threads.c`
+and `async.c` is compiled out, so a default build (NativeAOT's default) carries no code and pays no branch. On WASI nothing is compiled
+(its single thread cannot run the dispatcher). With the define, an event point costs one relaxed load of the enabled keywords and a branch
+while no session wants it.
+
+**The managed half is the framework's.** `EventListener.EnableEvents(NativeRuntimeEventSource, level, keywords)` makes CoreLib's
+`EventPipeEventDispatcher` call `EventPipeInternal.Enable` with one provider configuration; its dispatch thread loops over
+`GetNextEvent`, `WaitForSessionSignal` and hands each event to `NativeRuntimeEventSource.ProcessEvent`, which decodes the payload by the
+event's manifest (the generated event methods). csharpc's QCall implementations (`corelib/UpstreamTracing.cs`, `UpstreamEventPipe`) call
+the C functions below. File and IPC sessions (an output path, a diagnostics client) are refused (session 0), as before; nothing outside the
+process can open a session or read events.
+
+**What the C runtime exports** (`runtime/events.c`, `runtime/events.h`):
+
+| Function | Contract |
+|---|---|
+| `uint64_t csrt_ev_session_enable(uint64_t keywords, uint32_t level, uint32_t buffer_mb)` | a new session (at most 8), id > 0, or 0. An event is queued when `(event keywords & keywords) != 0` and the session's level is 0 (LogAlways) or at least the event's: EventPipe's test, so keywords 0 deliver nothing, as in NativeAOT. Events past `buffer_mb` MiB are dropped |
+| `void csrt_ev_session_disable(uint64_t id)` | frees the session and its queued events |
+| `int32_t csrt_ev_session_info(uint64_t id, EventPipeSessionInfo*)` | start time as a UTC FILETIME, start time stamp, frequency (time stamps are CLOCK_MONOTONIC nanoseconds: 10^9) |
+| `int32_t csrt_ev_next(uint64_t id, EventPipeEventInstanceData*)` | 1 and the oldest event (provider 2, the handle `GetProvider("Microsoft-Windows-DotNETRuntime")` answers; event id; OS thread id; time stamp; zero activity ids; payload pointer and length), or 0. The payload stays valid until the next call or `Disable` |
+| `int32_t csrt_ev_wait(uint64_t id, int32_t ms)` / `void csrt_ev_signal(uint64_t id)` | blocks until an event is queued or the session is signaled (or the timeout), and clears the signal / signals |
+
+The structs are CoreLib's `EventPipeEventInstanceData` and `EventPipeSessionInfo` (sequential layout). Payloads are the events' templates
+in ClrEtwAll.man, fields packed little-endian without padding, pointers at the target's size: the versions NativeAOT writes.
+
+**Which events, from where** (keywords GC 0x1, Contention 0x4000, Threading 0x10000; all at level Informational):
+
+| Event (id, version) | Written | Payload values |
+|---|---|---|
+| GCSuspendEEBegin_V1 (9), GCSuspendEEEnd_V1 (8), GCTriggered (35), GCStart_V2 (1), GCEnd_V1 (2), GCHeapStats_V2 (4), GCRestartEEBegin_V1 (7), GCRestartEEEnd_V1 (3) | each collection (`gc.c`, `collect_now`), in NativeAOT's order, recorded with their time stamps while the world is stopped and written after it resumes | Reason 1 (Induced) for `GC.Collect`, else 0 (AllocSmall); Count 1-based; Depth 2 (csharpc's one generation is collected as .NET's full collection; 0 for a nursery collection); Type 0 (blocking); GCHeapStats: generation 0 is the whole live heap (GC.GetGenerationSize's contract), everything else 0 |
+| GCFinalizersBegin_V1 (14), GCFinalizersEnd_V1 (13) | the finalizer thread, around each pass over a non-empty queue | the count finalized in the pass |
+| ContentionLockCreated (90), ContentionStart (81, v2), ContentionStop (91, v1) | a contended `Monitor.Enter`/`lock` or `System.Threading.Lock.Enter` that stops spinning and blocks (`threads.c`); LockCreated once per lock | LockID the monitor entry or Lock object, AssociatedObjectID the locked object, LockOwnerThreadID 0, the wait in nanoseconds |
+| ThreadPoolWorkerThreadStart (50), ThreadPoolWorkerThreadWait (57), ThreadPoolMinMaxThreads (59) | a pool worker starting, running out of work and sleeping, the pool starting (`async.c`) | active = workers not idle, retired 0; min = processors, max 32767, I/O 1 and 1000 (ThreadPool's values) |
+
+**Safety.** Events are written only by running threads and never while the world is stopped (a stopped thread may hold the queue's lock or
+malloc's); no event point allocates managed memory; payloads are copied into memory the session owns; the only writes through a caller's
+pointer are the two out-structs above, from the framework's own IL. The queue lock is never taken under a monitor bucket's lock (the
+contention events release it first) and never takes another lock.
+
+**Not written (NativeAOT does), explicit:** the .NET GC's internal events (GCGlobalHeapHistory, GCPerHeapHistory, GCMarkWithType,
+GCDynamicEvent, GCCreateSegment, GCAllocationTick at Verbose, the BGC events) describe that collector's heaps, phases and tuning, which
+csharpc's collector does not have; the thread pool's hill-climbing (ThreadPoolWorkerThreadAdjustment*) and YieldProcessorMeasurement;
+the events of csharpc's opt-in concurrent collector (`--gc-concurrent`); JIT, loader, exception and type events. A listener sees those
+events' names nowhere rather than invented values. Counts and timings naturally differ from NativeAOT's (a different collector and pool).
