@@ -1,0 +1,19 @@
+made: key=True thumbprint length=40
+store My CurrentUser open=False
+opened: open=True handle=False
+before add: 0
+after add: 1
+by subject: 1 same=True
+valid only (self-signed, untrusted): 0
+by time: 1
+read back: key=True signs=True
+after remove: 0
+after second remove: 0
+closed: open=False
+closed store add: CryptographicException: The X509 certificate store has not been opened.
+read-only add: CryptographicException: The X509 certificate store is read-only.
+read-only: 0
+machine root: Root has certificates=True
+named store: True CurrentUser
+named open existing only: CryptographicException: The specified X509 certificate store does not exist.
+machine personal read-write: CryptographicException: Unix LocalMachine X509Stores are read-only for all users.

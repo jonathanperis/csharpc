@@ -162,6 +162,7 @@ public sealed partial class ModuleCodeGen
             ?? throw new CompileError("CSLLVM0003", "program has no entry point (Main method or top-level statements)", null);
 
         Facts.FieldTagsPerDefinition = SharedGenerics; // (shared code accesses the fields of every instantiation it stands for)
+        PrepareUnsupportedStubs();
         CollectTypes(Compilation.Assembly.GlobalNamespace);
 
         // 1. Layouts and method tables for every class (base classes first, via GetLayout recursion).
@@ -271,7 +272,7 @@ public sealed partial class ModuleCodeGen
         while (true)
         {
             if (_pendingNested.TryDequeue(out var nested))
-                Guard(nested.Symbol, () => EmitNestedFunction(nested.Function, nested.Symbol, nested.Subst));
+                Guard(nested.Symbol, () => EmitNestedFunctionOrStub(nested.Function, nested.Symbol, nested.Subst));
             else if (_pendingInstantiations.TryDequeue(out var instance))
                 Guard(instance, () => EmitMethod(instance));
             else break;
@@ -698,6 +699,11 @@ public sealed partial class ModuleCodeGen
         catch (CompileError error) when (!il && !corelib && IsProgramSourceMethod(method) && _functions.ContainsKey(method))
         {
             SourceMethodFailed(method, error);
+        }
+        // --allow-unsupported: any other method with a function (the corelib's, an instantiation's) throws instead.
+        catch (CompileError error) when (AllowUnsupported && _functions.ContainsKey(method))
+        {
+            ConvertFailedMethod(method, error);
         }
         finally
         {

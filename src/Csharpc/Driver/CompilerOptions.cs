@@ -66,6 +66,11 @@ public sealed record CompilerOptions
     /// </summary>
     public bool StackTraces { get; set; }
     /// <summary>
+    /// --allow-unsupported (MSBuild: CsharpcAllowUnsupported=true): a porting aid, never the default (#295). A method csharpc can't
+    /// compile is linked as a stub that throws NotSupportedException with the diagnostic's text, reported as a warning instead.
+    /// </summary>
+    public bool AllowUnsupported { get; set; }
+    /// <summary>
     /// --shared-generics (or CSHARPC_SHARED_GENERICS=1): compile generic code over reference types once per canonical form (ADR 0026).
     /// Being built in steps; off by default, and nothing in the output depends on it yet.
     /// </summary>
@@ -157,6 +162,9 @@ public sealed record CompilerOptions
           --shared-generics      Shared generic code for reference types (ADR 0026; in development, off by default)
           --stack-traces         Record stack traces in every program (default: only programs that print
                                  an exception or read Exception.StackTrace)
+          --allow-unsupported    Porting aid: link even when methods use constructs csharpc can't compile yet; each such
+                                 method throws NotSupportedException with the diagnostic's text when called (the
+                                 diagnostics are printed as warnings). Never on by default
           --hardening <level>    none | default (full RELRO, NX, stack probes, hardened runtime) | max (+ CET IBT/SHSTK or BTI/PAC, SLH)
           --sanitize <list>      Build the runtime with sanitizers, e.g. address,undefined (testing; $CSHARPC_SANITIZE)
           --cc <path>            C compiler used as linker driver (default: $CSHARPC_CC or clang)
@@ -257,6 +265,7 @@ public sealed record CompilerOptions
                 case "--gc-nursery": o.GcNursery = true; break;
                 case "--gc-concurrent": o.GcConcurrent = true; break;
                 case "--stack-traces": o.StackTraces = true; break;
+                case "--allow-unsupported": o.AllowUnsupported = true; break;
                 case "--shared-generics": o.SharedGenerics = true; break;
                 case "--hardening": o.Hardening = Driver.Hardening.Parse(Next()); break;
                 case "--sanitize": o.Sanitize = Next(); break;

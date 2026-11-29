@@ -1,0 +1,61 @@
+leaf issuer=CN=csharpc 1600 revocation intermediate, O=csharpc serial=2003 ca=True
+nocheck: build=True elements=3 status=NoError
+  leaf.1600.csharpc.test: NoError
+  csharpc 1600 revocation intermediate: NoError
+  csharpc 1600 revocation root: NoError
+offline EndCertificateOnly: build=False elements=3 status=RevocationStatusUnknown, OfflineRevocation
+  leaf.1600.csharpc.test: RevocationStatusUnknown, OfflineRevocation
+  csharpc 1600 revocation intermediate: NoError
+  csharpc 1600 revocation root: NoError
+offline EndCertificateOnly, unknown revocation ignored: build=True elements=3 status=RevocationStatusUnknown, OfflineRevocation
+  leaf.1600.csharpc.test: RevocationStatusUnknown, OfflineRevocation
+  csharpc 1600 revocation intermediate: NoError
+  csharpc 1600 revocation root: NoError
+offline EntireChain: build=False elements=3 status=RevocationStatusUnknown, OfflineRevocation
+  leaf.1600.csharpc.test: RevocationStatusUnknown, OfflineRevocation
+  csharpc 1600 revocation intermediate: RevocationStatusUnknown, OfflineRevocation
+  csharpc 1600 revocation root: NoError
+offline EntireChain, unknown revocation ignored: build=True elements=3 status=RevocationStatusUnknown, OfflineRevocation
+  leaf.1600.csharpc.test: RevocationStatusUnknown, OfflineRevocation
+  csharpc 1600 revocation intermediate: RevocationStatusUnknown, OfflineRevocation
+  csharpc 1600 revocation root: NoError
+offline ExcludeRoot: build=False elements=3 status=RevocationStatusUnknown, OfflineRevocation
+  leaf.1600.csharpc.test: RevocationStatusUnknown, OfflineRevocation
+  csharpc 1600 revocation intermediate: RevocationStatusUnknown, OfflineRevocation
+  csharpc 1600 revocation root: NoError
+offline ExcludeRoot, unknown revocation ignored: build=True elements=3 status=RevocationStatusUnknown, OfflineRevocation
+  leaf.1600.csharpc.test: RevocationStatusUnknown, OfflineRevocation
+  csharpc 1600 revocation intermediate: RevocationStatusUnknown, OfflineRevocation
+  csharpc 1600 revocation root: NoError
+no intermediate: build=False elements=1 status=PartialChain
+  leaf.1600.csharpc.test: PartialChain
+expired: build=False elements=3 status=NotTimeValid
+  expired.1600.csharpc.test: NotTimeValid
+  csharpc 1600 revocation intermediate: NoError
+  csharpc 1600 revocation root: NoError
+expired, time ignored: build=True elements=3 status=NotTimeValid
+  expired.1600.csharpc.test: NotTimeValid
+  csharpc 1600 revocation intermediate: NoError
+  csharpc 1600 revocation root: NoError
+before the validity: build=False elements=3 status=NotTimeValid
+  leaf.1600.csharpc.test: NotTimeValid
+  csharpc 1600 revocation intermediate: NotTimeValid
+  csharpc 1600 revocation root: NotTimeValid
+client-auth policy: build=False elements=3 status=NotValidForUsage
+  leaf.1600.csharpc.test: NotValidForUsage
+  csharpc 1600 revocation intermediate: NoError
+  csharpc 1600 revocation root: NoError
+server-auth policy: build=True elements=3 status=NoError
+  leaf.1600.csharpc.test: NoError
+  csharpc 1600 revocation intermediate: NoError
+  csharpc 1600 revocation root: NoError
+untrusted root: build=False elements=3 status=UntrustedRoot
+  leaf.1600.csharpc.test: NoError
+  csharpc 1600 revocation intermediate: NoError
+  csharpc 1600 revocation root: UntrustedRoot
+untrusted root, allowed: build=True elements=3 status=UntrustedRoot
+  leaf.1600.csharpc.test: NoError
+  csharpc 1600 revocation intermediate: NoError
+  csharpc 1600 revocation root: UntrustedRoot
+root itself: build=True elements=1 status=NoError
+  csharpc 1600 revocation root: NoError

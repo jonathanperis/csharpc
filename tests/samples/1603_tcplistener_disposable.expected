@@ -1,0 +1,5 @@
+listening: True
+using statement: disposed
+is IDisposable: True
+accepted: True
+after dispose: InvalidOperationException

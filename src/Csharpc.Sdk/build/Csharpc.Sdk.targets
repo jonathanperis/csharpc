@@ -35,6 +35,13 @@
     <_CsharpcCommand>$(_CsharpcCommand) -p:RuntimeIdentifier=$(RuntimeIdentifier)</_CsharpcCommand>
   </PropertyGroup>
 
+  <!-- CsharpcAllowUnsupported=true: csharpc's porting aid (#295, docs/13-debugging.md), never on by default and never implied by
+       PublishAot or PublishCsharpc. Methods csharpc can't compile yet are linked as stubs that throw NotSupportedException with the
+       diagnostic's text; the diagnostics are printed as warnings. NativeAOT has no such option, so the name is csharpc's own. -->
+  <PropertyGroup Condition="'$(CsharpcAllowUnsupported)' == 'true'">
+    <_CsharpcCommand>$(_CsharpcCommand) --allow-unsupported</_CsharpcCommand>
+  </PropertyGroup>
+
   <PropertyGroup>
     <_CsharpcIsExe Condition="'$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe'">true</_CsharpcIsExe>
   </PropertyGroup>
