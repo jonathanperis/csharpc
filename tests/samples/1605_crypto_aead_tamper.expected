@@ -1,0 +1,18 @@
+AES-GCM 300B93F1C4EF3BCC62895F76ADBAB431E7EBD55BF1736DF70F73F3C03BED 9ADDC40BB6298A2813DD74D728014384
+AES-GCM back attack at dawn, bring the keys
+AES-GCM tampered tag: AuthenticationTagMismatchException: The computed authentication tag did not match the input authentication tag.
+AES-GCM output cleared True
+AES-GCM tampered ciphertext: AuthenticationTagMismatchException: The computed authentication tag did not match the input authentication tag.
+AES-GCM output cleared True
+AES-GCM tampered aad: AuthenticationTagMismatchException: The computed authentication tag did not match the input authentication tag.
+AES-GCM output cleared True
+ChaCha20-Poly1305 10EFF0CB41F1FCECABD961E9E96F92273FA25E56A7DA42A00A4DFD01DBAD A8D8C64360F14D428DF1A44BF55A8A49
+ChaCha20-Poly1305 back attack at dawn, bring the keys
+ChaCha20-Poly1305 tampered tag: AuthenticationTagMismatchException: The computed authentication tag did not match the input authentication tag.
+ChaCha20-Poly1305 output cleared True
+ChaCha20-Poly1305 tampered ciphertext: AuthenticationTagMismatchException: The computed authentication tag did not match the input authentication tag.
+ChaCha20-Poly1305 output cleared True
+ChaCha20-Poly1305 tampered aad: AuthenticationTagMismatchException: The computed authentication tag did not match the input authentication tag.
+ChaCha20-Poly1305 output cleared True
+wrapped 47BE11F377EDC7D311F290C16E380C04E4EE74ABAC7C9D1431DD3F20495FFD3C attack at dawn, brin
+unwrap tampered: CryptographicException

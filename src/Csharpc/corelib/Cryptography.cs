@@ -3,9 +3,10 @@
 // Ported to csharpc from dotnet/runtime (release/11.0), src/libraries/System.Security.Cryptography/src/
 // System/Security/Cryptography/RSAParameters.cs; see THIRD-PARTY-NOTICES.md.
 // RSA's key parameters, passed around without signing anything (strong-name keys); RSA is in Crypto/Rsa.cs.
-// Linux compiles System.Security.Cryptography and System.Net.Security from the framework's IL over the OpenSSL and GSS contracts
-// (Crypto/CryptoNative*.cs, Net/NetSecurityNative.cs; docs/il-first/System.Net.Security.md); the other targets keep this copy (#449).
-#if CSHARPC_TARGET_WINDOWS || CSHARPC_TARGET_MACOS || CSHARPC_TARGET_WASI
+// WebAssembly (WASI) only: Linux, macOS and Windows compile System.Security.Cryptography and System.Net.Security from the framework's IL
+// (over the OpenSSL contract, Crypto/CryptoNative*.cs, on Linux; the NativeAOT pack's Apple crypto shim on macOS; CNG and SSPI on Windows;
+// docs/il-first/System.Security.Cryptography.md, #449). WASI has no OS crypto and NativeAOT does not target it, so it keeps this copy.
+#if CSHARPC_TARGET_WASI
 #nullable disable
 using System;
 using System.Security.Cryptography;
