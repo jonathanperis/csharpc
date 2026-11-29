@@ -20,3 +20,7 @@ System.Diagnostics.Tracing.IncrementingEventCounter
 # The default event sources (#455): EventSource.InitializeDefaultEventSources brings them; System.Runtime's AppContextSwitch event is written by
 # AppContext.LogSwitchValues, which is csharpc's (corelib/Resources.cs), so nothing in the slice calls it.
 System.Diagnostics.Tracing.RuntimeEventSource::LogAppContextSwitch
+# TplEventSource and AsyncProfilerEventSource (#455): created on Task's first use as in .NET (corelib/UpstreamTracing.cs, UpstreamTaskEventSources);
+# AsyncProfilerEventSource's OnEventCommand is csharpc's (no async instrumentation points to turn on), so AsyncProfiler stays out of the slice.
+System.Threading.Tasks.TplEventSource
+System.Runtime.CompilerServices.AsyncProfilerEventSource

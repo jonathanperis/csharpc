@@ -87,6 +87,7 @@ public sealed partial class FunctionCodeGen
         var actionType = compilation.GetTypeByMetadataName("System.Action")!;
         var resume = _m.Runtime("csrt_coro_resume", L.Void, L.Ptr);
         var action = NewDelegate(_m.DelegateMethodTable(actionType), _coro!.Handle, resume.Fn); // Action bound to the frame
+        TaskEventSources("Async");
         var save = CoroSave();
         IlInvoke(onCompleted, receiver, [new IlEntry(IlKind.Ref, action, actionType) { NonNull = true }], isVirtual: !awaiterType.IsValueType, constrained: null);
         Suspend(_coro.Cleanup, save);

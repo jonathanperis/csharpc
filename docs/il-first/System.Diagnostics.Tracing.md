@@ -76,12 +76,48 @@ NativeAOT 3 726 368 B. A default hello world stays 28 544 B.
 
 ## Differences from NativeAOT (explicit, or the runtime's)
 
-Still open after phase 1 (#455): `System.Threading.Tasks.TplEventSource` and `System.Runtime.CompilerServices.AsyncProfilerEventSource`, which
-.NET's Task implementation creates on first use, do not appear (csharpc's tasks are its own scheduler's); a listener enabling
-`System.Diagnostics.Metrics` gets the source's `Error` event with an explicit NotSupportedException (`MakeGenericType` of DiagnosticSource's
-`InstrumentState<TAggregator>`, an instantiation csharpc does not compile), not the meters' values; enabling `Microsoft-Windows-DotNETRuntime`
-starts no session, so the runtime's GC, thread-pool and contention events are not delivered (phase 2).
+### TplEventSource and AsyncProfilerEventSource (#455)
 
+.NET's Task creates `System.Threading.Tasks.TplEventSource` the first time one of its paths reads `TplEventSource.Log`, and
+`System.Runtime.CompilerServices.AsyncProfilerEventSource` (after TplEventSource) the first time `AsyncInstrumentation` loads its flags. Both
+are the framework's classes from the upstream slice; csharpc's tasks are its runtime's (csrt), so the code generator and the corelib's task
+members create them at the same points (`corelib/UpstreamTracing.cs`, `UpstreamTaskEventSources`; `FunctionCodeGen.TaskEventSources.cs`),
+only with event sources on (`CoreIntrinsics.EventSourcesOn`, a compile-time constant: a default build emits nothing). Probed one operation
+per process under .NET and NativeAOT (identical):
+
+- TplEventSource: `Task.Id`, `Start`, `RunSynchronously`, `Task.Run`, `Task.Factory.StartNew`, `ContinueWith`, `Wait`/`Result`/`GetResult`
+  of a task not complete yet, `Task.Delay` other than 0 or with a canceled token, `WhenAll` of more than one task, `WhenAny`,
+  `FromException`, `Task.Yield()`'s awaiter's `OnCompleted`;
+- TplEventSource then AsyncProfilerEventSource: an async method's first real suspension (any awaiter), a `TaskAwaiter`'s (configured or not)
+  `OnCompleted`/`UnsafeOnCompleted`, an async method that faults;
+- neither: `new Task`, `Status`, `TaskCompletionSource.SetResult`, `FromResult`, `FromCanceled`, `Delay(0)`, `WhenAll` of one task, waits
+  on completed tasks, async methods completing synchronously, awaits of completed tasks, `ThreadPool.QueueUserWorkItem`, `Timer`, `Thread`.
+
+csharpc's own corelib builds some of those members from the same runtime calls (its `ContinueWith` and `Timer` register awaiter
+continuations, its scheduler queues with `Task.Run`): there the member .NET implements calls the hook where .NET reads the log, and the
+calls it is made of do not, and an async state machine of csharpc's own corelib (Timer's loop) creates nothing
+(`CoreIntrinsics.EventSourcesOnFor<TStateMachine>`). Samples 1575 to 1577.
+
+Differences that remain, explicit here: the two sources' events are not raised (csharpc's scheduler has no TPL instrumentation points:
+a listener enabling TplEventSource receives nothing; `AsyncProfilerEventSource.OnEventCommand` is csharpc's and configures nothing, since
+csharpc's async methods have no async-profiler instrumentation points, which also keeps `AsyncProfiler` out of the slice); `Parallel`'s
+loops are csharpc's own, so `System.Threading.Tasks.Parallel.EventSource` (System.Threading.Tasks.Parallel's `ParallelEtwProvider`) and the
+TplEventSource its tasks would create do not appear on a `Parallel.For`; an IL async method of csharpc's corelib that faults (a socket or
+crypto stream operation) creates the two sources, which .NET's own implementation of that operation may not.
+
+### System.Diagnostics.Metrics listeners (#455)
+
+A `MeterListener` and an `EventListener` on `System.Diagnostics.Metrics` work as in NativeAOT (sample 1578). Two causes, both general:
+the System.Runtime meter's `dotnet.assembly.count` gauge reads `AppDomain.GetAssemblies()`, which was a "not supported" diagnostic and is
+now the closed world's loaded assemblies (CoreLib's, then the program's own and its IL assemblies; which assemblies a runtime lists and in
+what order is its own: the JIT lists them as they load, NativeAOT adds its `System.Private.*` parts), with `Assembly.GetAssemblyCount` (the
+`assembly-count` counter) its length; and the aggregation's `typeof(InstrumentState<>).MakeGenericType(aggregatorType)`, whose argument is
+the aggregators' base class `Aggregator` (the type argument of a `Func<Aggregator?>`): csharpc's closed-world MakeGenericType now also
+instantiates every definition it sees over the classes its type parameters are constrained to (`ModuleCodeGen.ReflectionRoots.cs`), the
+instantiation NativeAOT serves from the definition's shared code.
+
+Still open: enabling `Microsoft-Windows-DotNETRuntime` starts no session, so the runtime's GC, thread-pool and contention events are not
+delivered (phase 2).
 
 The probe of 2026-11-20 (a listener created at start, `EventSourceSupport=true`): .NET and NativeAOT both show
 `Microsoft-Windows-DotNETRuntime`, `System.Diagnostics.Eventing.FrameworkEventSource`, `System.Buffers.ArrayPoolEventSource`,
