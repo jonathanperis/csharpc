@@ -4,14 +4,23 @@ using Microsoft.CodeAnalysis;
 
 namespace Csharpc.CodeGen;
 
-/// <summary>An assembly whose sources are part of the program (the root project and its project references).</summary>
-public sealed record ProgramAssembly(string Name, string? Version, IReadOnlySet<string> Files, bool IsRoot)
+/// <summary>
+/// An assembly whose sources are part of the program (the root project and its project references). InitOrder: where its module
+/// initializers run (ModuleCodeGen.ModuleInitializers.cs): a project's references before it, the root last.
+/// </summary>
+public sealed record ProgramAssembly(string Name, string? Version, IReadOnlySet<string> Files, bool IsRoot, int InitOrder = 0)
 {
-    public static IReadOnlyList<ProgramAssembly> From(FrontendSettings settings, string assemblyName) =>
-        settings.Projects.Count > 0
-            ? [.. settings.Projects.Select(p => new ProgramAssembly(p.AssemblyName, p.AssemblyVersion,
-                p.Files.Select(Path.GetFullPath).Concat(RoslynFrontend.GeneratedFilesOf(p.ProjectPath)).ToHashSet(StringComparer.Ordinal), p.IsRoot))]
-            : [new ProgramAssembly(assemblyName, settings.AssemblyVersion, new HashSet<string>(), IsRoot: true)];
+    public static IReadOnlyList<ProgramAssembly> From(FrontendSettings settings, string assemblyName)
+    {
+        if (settings.Projects.Count == 0) return [new ProgramAssembly(assemblyName, settings.AssemblyVersion, new HashSet<string>(), IsRoot: true)];
+        var byPath = settings.Projects.ToDictionary(p => Path.GetFullPath(p.ProjectPath), StringComparer.Ordinal);
+        var ordered = ModuleCodeGen.InitializationOrder(settings.Projects.Where(p => p.IsRoot).Concat(settings.Projects),
+            p => p.References.Select(r => byPath.GetValueOrDefault(Path.GetFullPath(r))).OfType<ProjectUnit>());
+        var order = ordered.Select((p, i) => (p, i)).ToDictionary(x => Path.GetFullPath(x.p.ProjectPath), x => x.i, StringComparer.Ordinal);
+        return [.. settings.Projects.Select(p => new ProgramAssembly(p.AssemblyName, p.AssemblyVersion,
+            p.Files.Select(Path.GetFullPath).Concat(RoslynFrontend.GeneratedFilesOf(p.ProjectPath)).ToHashSet(StringComparer.Ordinal), p.IsRoot,
+            order[Path.GetFullPath(p.ProjectPath)]))];
+    }
 }
 
 /// <summary>

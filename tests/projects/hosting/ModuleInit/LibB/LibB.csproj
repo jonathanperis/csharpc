@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <NoWarn>$(NoWarn);CA2255</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Written by tests/hosting.sh with gen-weaved.cs: a module constructor as IL weavers write them. -->
+    <Reference Include="Weaved"><HintPath>$(WeavedPath)</HintPath></Reference>
+  </ItemGroup>
+</Project>

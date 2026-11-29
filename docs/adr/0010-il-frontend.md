@@ -296,8 +296,9 @@ front-end has to take the program's own assembly too: `csharpc app.dll -o app` (
 - **Identity.** `Assembly.GetEntryAssembly()`, `GetExecutingAssembly()`, `Type.Assembly` and
   `Assembly.Load` report the IL assembly's identity; the default output name is its assembly name.
 - **Module initializers.** csc calls them from `<Module>..cctor`, which Roslyn's symbols hide: its IL
-  (a list of `call`s) is read and run before Main, in csc's order. Any other module constructor (IL
-  weavers) is a diagnostic.
+  (a list of `call`s; also `ldnull; call GC.KeepAlive` and `newobj C::.ctor(); call M(C)`, which IL tools
+  emit) is read and run before Main. Every IL assembly's runs, not only the program's, in NativeAOT's order
+  ([04-runtime.md](../04-runtime.md#module-initializers)). Any other module constructor is a diagnostic.
 - **Runtime configuration.** `app.runtimeconfig.json` next to the assembly — what `dotnet app.dll` reads —
   gives AppContext's `configProperties` (`EntryPointFilePath` of a file-based app included), the
   globalization switches (invariant mode, predefined cultures) and `IsReflectionEnabledByDefault`. A
