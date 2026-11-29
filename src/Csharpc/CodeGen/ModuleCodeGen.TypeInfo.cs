@@ -787,7 +787,7 @@ public sealed partial class ModuleCodeGen
                 if (named.TypeKind != TypeKind.Interface && (named.IsSealed || named.IsStatic || named.IsValueType || named.TypeKind == TypeKind.Delegate))
                     f |= TI.Sealed;
                 if (named.ContainingType is null)
-                    f |= named.DeclaredAccessibility == Accessibility.Public ? TI.Public : TI.NotPublic;
+                    f |= IsPublicType(named) ? TI.Public : TI.NotPublic;
                 else
                     f |= TI.Nested | NestedAccessibility(named) switch
                     {
@@ -868,12 +868,19 @@ public sealed partial class ModuleCodeGen
         return type.DeclaredAccessibility;
     }
 
+    /// <summary>
+    /// Public, as .NET declares it: an implementation's type that the reference pack also defines is bound non-public (Frontend/ImplementationTwin.cs)
+    /// and is the public System.Uri all the same.
+    /// </summary>
+    private static bool IsPublicType(INamedTypeSymbol named) => named.DeclaredAccessibility == Accessibility.Public
+        || (named.ContainingType is null && Frontend.ImplementationTwin.Entries.Count > 0 && Frontend.ImplementationTwin.Serves(Mangler.MetadataName(named.OriginalDefinition)));
+
     private static bool IsVisible(ITypeSymbol type) => type switch
     {
         IArrayTypeSymbol array => IsVisible(array.ElementType),
         IPointerTypeSymbol pointer => IsVisible(pointer.PointedAtType),
         ITypeParameterSymbol => true,
-        INamedTypeSymbol named => named.DeclaredAccessibility == Accessibility.Public
+        INamedTypeSymbol named => IsPublicType(named)
             && (named.ContainingType is null || IsVisible(named.ContainingType.OriginalDefinition))
             && named.TypeArguments.All(a => a is ITypeParameterSymbol || IsVisible(a)),
         _ => false,

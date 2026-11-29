@@ -39,6 +39,11 @@ public static partial class FrameworkIl
         public string[] References { get; set; } = [];
         /// <summary>Assemblies it forwards types to (a facade such as System.Xml.ReaderWriter forwards everything).</summary>
         public string[] ForwardsTo { get; set; } = [];
+        /// <summary>
+        /// The types it forwards to a System.Private.* library other than CoreLib, with that library (System.Runtime: System.Uri to
+        /// System.Private.Uri): an assembly naming one of them through this facade uses that library (ImplementationTwin.cs).
+        /// </summary>
+        public Dictionary<string, string> ImplementationForwards { get; } = new(StringComparer.Ordinal);
         /// <summary>The full names of the types it forwards into System.Private.* (only while the index is built).</summary>
         public HashSet<string> ForwardedToPrivate { get; } = new(StringComparer.Ordinal);
         /// <summary>.NET shims it P/Invokes (NativeAotPack.Shims): eligible where their archives can be linked.</summary>
@@ -212,9 +217,12 @@ public static partial class FrameworkIl
             Add(primitives, "the corelib's networking types use its IPAddress and EndPoint types");
 
         // Closure: what the IL assemblies (the program's and the chosen framework ones) reference.
+        // An assembly that names a type through a facade forwarding it to a System.Private.* library (System.Net.Http's
+        // [System.Runtime]System.Uri, System.Private.Uri's) uses that library too: it serves the type (ImplementationTwin.cs).
+        string[] Uses(string path, string[] references) => [.. references, .. ThroughFacades(path, index)];
         var queue = new Queue<(string Name, string[] References)>();
-        foreach (var path in ilPaths.Where(File.Exists)) queue.Enqueue((Path.GetFileNameWithoutExtension(path), ReferencesOf(path)));
-        foreach (var choice in result.ToList()) queue.Enqueue((choice.Name, Followed(index[choice.Name])));
+        foreach (var path in ilPaths.Where(File.Exists)) queue.Enqueue((Path.GetFileNameWithoutExtension(path), Uses(path, ReferencesOf(path))));
+        foreach (var choice in result.ToList()) queue.Enqueue((choice.Name, Uses(choice.Path, Followed(index[choice.Name]))));
         while (queue.Count > 0)
         {
             var (from, references) = queue.Dequeue();
@@ -228,7 +236,7 @@ public static partial class FrameworkIl
                     continue;
                 }
                 Add(a, $"referenced by {from}");
-                queue.Enqueue((a.Name, Followed(a)));
+                queue.Enqueue((a.Name, Uses(Path.Combine(a.Directory, a.Name + ".dll"), Followed(a))));
             }
         }
 
@@ -249,6 +257,34 @@ public static partial class FrameworkIl
 
     private static bool? Switch(IEnumerable<KeyValuePair<string, string>> runtimeConfig, string name) =>
         runtimeConfig.LastOrDefault(c => c.Key == name).Value is { } value && bool.TryParse(value, out var on) ? on : null;
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> s_throughFacades = new(StringComparer.Ordinal);
+
+    /// <summary>The System.Private.* libraries (not CoreLib) the assembly's type references reach through a facade's forwards.</summary>
+    private static string[] ThroughFacades(string path, Dictionary<string, Assembly> index)
+    {
+        if (!index.Values.Any(a => a.ImplementationForwards.Count > 0)) return [];
+        return s_throughFacades.GetOrAdd(path + "|" + index.Count, _ =>
+        {
+            var targets = new SortedSet<string>(StringComparer.Ordinal);
+            try
+            {
+                using var pe = new PEReader(File.OpenRead(path));
+                var md = pe.GetMetadataReader();
+                foreach (var h in md.TypeReferences)
+                {
+                    var t = md.GetTypeReference(h);
+                    if (t.ResolutionScope.Kind != HandleKind.AssemblyReference
+                        || !index.TryGetValue(md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)t.ResolutionScope).Name), out var facade)
+                        || facade.ImplementationForwards.Count == 0) continue;
+                    var name = md.GetString(t.Namespace) is { Length: > 0 } ns ? ns + "." + md.GetString(t.Name) : md.GetString(t.Name);
+                    if (facade.ImplementationForwards.TryGetValue(name, out var target)) targets.Add(target);
+                }
+            }
+            catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException) { }
+            return [.. targets];
+        });
+    }
 
     private static string[] ReferencesOf(string path)
     {
@@ -309,7 +345,7 @@ public static partial class FrameworkIl
         var cacheRoot = Environment.GetEnvironmentVariable("XDG_CACHE_HOME")
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache");
         var build = typeof(FrameworkIl).Assembly.ManifestModule.ModuleVersionId;
-        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{dir}|{build}|5{(IlFirst.On ? "|" + IlFirst.Key : "")}")))[..16];
+        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{dir}|{build}|6{(IlFirst.On ? "|" + IlFirst.Key : "")}")))[..16];
         // Named by build, then by framework directory: an index per framework (Microsoft.NETCore.App's and ASP.NET Core's).
         var buildTag = build.ToString("N")[..8];
         var cache = Path.Combine(cacheRoot, "csharpc", $"framework-il-{buildTag}-{key}.txt");
@@ -355,8 +391,12 @@ public static partial class FrameworkIl
         {
             var e = md.GetExportedType(h);
             if (e.Implementation.Kind == HandleKind.AssemblyReference
-                && md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)e.Implementation).Name).StartsWith("System.Private.", StringComparison.Ordinal))
+                && md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)e.Implementation).Name) is var target
+                && target.StartsWith("System.Private.", StringComparison.Ordinal))
+            {
                 a.ForwardedToPrivate.Add(md.GetString(e.Namespace) + "." + md.GetString(e.Name));
+                if (target != "System.Private.CoreLib") a.ImplementationForwards[md.GetString(e.Namespace) + "." + md.GetString(e.Name)] = target;
+            }
         }
         var types = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var extensions = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -470,6 +510,7 @@ public static partial class FrameworkIl
         yield return $"A\t{a.Name}\t{a.Ineligible}\t{string.Join(' ', a.References)}\t{string.Join(' ', a.ForwardsTo)}\t{string.Join(' ', a.NativeModules)}";
         foreach (var (ns, names) in a.Types) yield return $"T\t{ns}\t{string.Join(' ', names)}";
         foreach (var (ns, names) in a.Extensions) yield return $"E\t{ns}\t{string.Join(' ', names)}";
+        foreach (var (type, target) in a.ImplementationForwards) yield return $"F\t{type}\t{target}";
     }
 
     private static Dictionary<string, Assembly>? ReadIndex(string path)
@@ -494,6 +535,8 @@ public static partial class FrameworkIl
                 }
                 else if (current is not null && parts is ["T" or "E", var ns, var names])
                     (parts[0] == "T" ? current.Types : current.Extensions)[ns] = names.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                else if (current is not null && parts is ["F", var type, var target])
+                    current.ImplementationForwards[type] = target;
                 else return null;
             }
         }

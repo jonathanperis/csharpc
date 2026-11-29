@@ -78,6 +78,14 @@ public sealed class CoreLib
                 _realByShadowName[slice] = real;
             }
         }
+        // Reference-pack types served by an implementation assembly compiled from IL (System.Uri by System.Private.Uri, Frontend/ImplementationTwin.cs):
+        // the same metadata name, resolved in that assembly. A shadow of such a type must not exist.
+        foreach (var (real, assembly) in Frontend.ImplementationTwin.Entries)
+        {
+            shadows.RemoveAll(s => s.Real == real || s.Real.StartsWith(real + "+", StringComparison.Ordinal));
+            _shadowNameByReal[real] = real;
+            _twinAssembly[real] = assembly;
+        }
         foreach (var (membersOnly, real, metadataName) in shadows)
         {
             if (!membersOnly)
@@ -99,9 +107,15 @@ public sealed class CoreLib
     /// <summary>The precompiled corelib assembly, when the corelib isn't part of the compilation's sources.</summary>
     private readonly IAssemblySymbol? _assembly;
 
+    /// <summary>Metadata name -> the implementation assembly that serves the reference-pack type of that name (ImplementationTwin).</summary>
+    private readonly Dictionary<string, string> _twinAssembly = [];
+
     private INamedTypeSymbol? Resolve(string metadataName)
     {
         if (_resolved.TryGetValue(metadataName, out var symbol)) return symbol;
+        if (_twinAssembly.TryGetValue(metadataName, out var twin))
+            return _resolved[metadataName] = _compilation.References.Select(_compilation.GetAssemblyOrModuleSymbol).OfType<IAssemblySymbol>()
+                .FirstOrDefault(a => a.Name == twin)?.GetTypeByMetadataName(metadataName);
         return _resolved[metadataName] = _assembly?.GetTypeByMetadataName(metadataName) ?? _compilation.GetTypeByMetadataName(metadataName);
     }
 
@@ -189,6 +203,8 @@ public sealed class CoreLib
         if (_unmapped.Contains(type)) return null;
         var definition = type.OriginalDefinition;
         if (!_shadowNameByReal.TryGetValue(Mangler.MetadataName(definition), out var shadowName) || Resolve(shadowName) is not { } shadow
+            // The implementation's own type of a twin pair is itself.
+            || SymbolEqualityComparer.Default.Equals(shadow, definition)
             // A framework library compiled from its IL keeps internal copies of CoreLib-internal types under the same names (System.Runtime.
             // Numerics' System.IUtfChar<TSelf>, implemented by its own Utf16Char): those are its own types, not the CoreLib slice's.
             || (shadowName.StartsWith(Namespace + ".Upstream.", StringComparison.Ordinal) && !IsEffectivelyPublic(definition)

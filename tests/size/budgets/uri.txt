@@ -1,0 +1,4 @@
+# System.Uri from System.Private.Uri's IL (ADR 0023, #442). linux-x86_64 measured 441 784 B (the corelib's hand-written Uri: 345 264 B for the
+# same program, which it could not run: user info and percent-encoding were NotSupportedException there; NativeAOT 1 505 464 B). Budget =
+# measured + 3 %, rounded up to 1 KiB. The other platforms print their sizes until a CI round measures them.
+linux-x86_64 uri 455680
