@@ -292,9 +292,24 @@ are roots.
 
 Tested by `tests/hosting.sh` (a C host, `tests/projects/hosting/host.c`, dlopen'ing or linking the library, from its main
 thread and its own thread; a host `main`, `hostmain.c`, calling an export, `__managed__Main` and the export again, on Linux
-and macOS; output compared with NativeAOT builds of the same projects). Not yet: NativeLib on macOS (a dylib:
+and macOS; module initializers across project references and an IL-only assembly, `tests/projects/hosting/ModuleInit`;
+output compared with NativeAOT builds of the same projects). Not yet: NativeLib on macOS (a dylib:
 the collector's roots are image 0's), Windows and WebAssembly (diagnostics); the Apple host contract
 (`libxamarin-dotnet-nativeaot.a`).
+
+### Module initializers
+
+Every assembly's module constructor (`<Module>..cctor`, C#'s `[ModuleInitializer]` methods) runs at startup, before Main,
+as NativeAOT runs them (`ModuleCodeGen.ModuleInitializers.cs`); the JIT runs one lazily, when its module is first touched,
+and NativeAOT is the oracle where the two differ. The order is ILC's (`ModuleInitializerListNode`): the modules in
+breadth-first order of their assembly references from the program, then passes over that list, each taking every module
+whose references are all taken, so references come first and the program last. The IL assemblies (packages, app-local
+libraries, `-r` references, an IL program) are ordered so, then the source projects folded into the program (by their
+project references); the shared framework's assemblies compiled from IL and csharpc's corelib are not included. Two
+differences from NativeAOT remain. Unrelated modules (neither references the other) are ordered without the framework
+modules ILC also counts, and IL assemblies come before source projects: ILC's comment calls its own order "best effort",
+since the specification guarantees none. And NativeAOT leaves out a module its compiled code does not use (one reached
+only through members it inlined), where csharpc runs it, as the JIT would once the module is touched.
 
 ## GC
 

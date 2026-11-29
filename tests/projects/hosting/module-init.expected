@@ -1,0 +1,11 @@
+module constructor: new Weaved.Registrar()
+module constructor: Registry.Register
+module initializer: Weaved
+module initializer: LibB.First
+module initializer: LibB.Second
+module initializer: LibA
+module initializer: LibC
+module initializer: App
+Main
+init: LibB static field, 1 registration(s)
+LibC 46

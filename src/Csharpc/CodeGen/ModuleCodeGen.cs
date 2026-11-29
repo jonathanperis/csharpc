@@ -195,14 +195,9 @@ public sealed partial class ModuleCodeGen
         if (IlSurvey) QueueIlSurveyMethods();
         // A program given as IL has no eager methods: Main (and what it reaches) must be lowered before
         // main() registers the builtin types' interfaces, as source Mains are.
-        if (MainIl is not null)
-            Guard(anchor, () =>
-            {
-                if (entryPoint is not null) GetFunction(entryPoint);
-                // (a module constructor csharpc can't run is reported by EmitNativeMain)
-                try { foreach (var initializer in MainIl.ModuleConstructorCalls()) GetFunction(initializer); }
-                catch (Frontend.Il.IlException) { }
-            });
+        if (MainIl is not null && entryPoint is not null) Guard(anchor, () => GetFunction(entryPoint));
+        // The module constructors of the IL assemblies (ModuleCodeGen.ModuleInitializers.cs) run before Main.
+        Guard(anchor, LowerModuleConstructors);
         // [UnmanagedCallersOnly(EntryPoint)] exports (ModuleCodeGen.NativeHosting.cs) are roots too.
         CollectNativeExports();
 
@@ -1651,17 +1646,10 @@ public sealed partial class ModuleCodeGen
             .Select(p => p.method)
             .Distinct<IMethodSymbol>(SymbolEqualityComparer.Default)
             .ToList();
-        // A program given as IL: its module constructor calls them (in csc's order).
-        if (MainIl is not null)
-        {
-            try { moduleInitializers.AddRange(MainIl.ModuleConstructorCalls()); }
-            catch (Frontend.Il.IlException e) { throw new CompileError("CSLLVM0001", "not supported by csharpc yet: " + e.Message, IlSyntax(MainIl).Plain.GetLocation()); }
-        }
-        foreach (var initializer in moduleInitializers)
-        {
-            var initializerFunction = GetFunction(initializer);
-            b.Call(initializerFunction.Type, initializerFunction.Fn, []);
-        }
+        // Every assembly's module constructor runs at startup, referenced assemblies first and the program last, as NativeAOT
+        // runs them (ModuleCodeGen.ModuleInitializers.cs): the IL assemblies', the source projects' in the same order, and an IL
+        // program's own.
+        EmitModuleConstructors(b, OrderSourceModuleInitializers(moduleInitializers));
 
         if (separate)
         {
