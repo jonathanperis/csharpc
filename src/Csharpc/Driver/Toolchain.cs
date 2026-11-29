@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using Csharpc.Frontend;
 
 namespace Csharpc.Driver;
 
@@ -115,7 +116,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         {
             var tmp = merged + "." + Environment.ProcessId + ".tmp";
             RuntimeLto.Merge(parts, tmp);
-            File.Move(tmp, merged, overwrite: true);
+            CoreLibAssembly.Publish(tmp, merged);
         }
         return [merged];
     }
@@ -164,7 +165,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         if (File.Exists(output)) return output;
         var tmp = output + "." + Environment.ProcessId + "." + Environment.CurrentManagedThreadId + ".tmp";
         Run(CC, ["-c", "-O2", "-ffreestanding", "-fno-stack-protector", $"--target={triple}", source, "-o", tmp]);
-        File.Move(tmp, output, overwrite: true);
+        CoreLibAssembly.Publish(tmp, output);
         return output;
     }
 
@@ -176,7 +177,9 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         // the code then handles, such as ICU failing to open a string search).
         string[] ported = Path.GetDirectoryName(source) != RuntimeDir.TrimEnd(Path.DirectorySeparatorChar) ? PortedCFlags : [];
         Run(CC, [.. mode, .. RuntimeCFlags, .. ported, $"--target={triple}", source, "-o", tmp]);
-        File.Move(tmp, output, overwrite: true);
+        // Concurrent compiles that miss the cache build the same file; on Windows one that another compile has open
+        // can't be replaced, so the existing one is kept (CoreLibAssembly.Publish).
+        CoreLibAssembly.Publish(tmp, output);
     }
 
     /// <summary>~/.cache/csharpc (or $XDG_CACHE_HOME/csharpc): the runtime objects and the corelib assembly.</summary>
@@ -203,7 +206,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         {
             var tmp = path + "." + Environment.ProcessId + ".tmp";
             File.WriteAllText(tmp, Hardening.SegmentOrder);
-            File.Move(tmp, path, overwrite: true);
+            CoreLibAssembly.Publish(tmp, path);
         }
         return path;
     }

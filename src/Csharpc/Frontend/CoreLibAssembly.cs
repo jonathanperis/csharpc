@@ -167,7 +167,7 @@ public static partial class CoreLibAssembly
     /// Moves a finished file into place. Concurrent compiles that missed the cache build the same bytes;
     /// on Windows the destination can't be replaced while another compile reads it, so an existing one is kept.
     /// </summary>
-    private static void Publish(string temporary, string destination)
+    internal static void Publish(string temporary, string destination)
     {
         try { File.Move(temporary, destination, overwrite: true); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException && File.Exists(destination))
