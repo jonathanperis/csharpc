@@ -4,6 +4,8 @@
 #   tests/projects/hosting/NativeExports   a library (NativeLib=Shared) whose [UnmanagedCallersOnly(EntryPoint)] methods the
 #                                          host calls (tests/projects/hosting/host.c): before anything initialized the
 #                                          runtime, from the host's main thread and from a thread of its own
+#   tests/projects/hosting/SplitInitApp    CustomNativeMain (--splitinit): the host's main (hostmain.c) calls the program's
+#                                          export, then __managed__Main, then the export again
 #
 # Each output is compared with tests/projects/hosting/<name>.expected, recorded from a NativeAOT publish of the same project
 # run by the same host (tests/hosting.sh --regen re-records them; it needs the NativeAOT toolchain). Linux only for now.
@@ -17,7 +19,8 @@ source "$ROOT/tests/platform.sh"
 HOSTING="$ROOT/tests/projects/hosting"
 REGEN=0; [[ "${1:-}" == "--regen" ]] && REGEN=1
 
-if [[ $HOST_OS != linux ]]; then echo "SKIP native hosting: Linux only so far (NativeLib is a diagnostic elsewhere)"; exit 0; fi
+# NativeLib: Linux only so far (a diagnostic elsewhere); CustomNativeMain also on macOS.
+if [[ $HOST_OS != linux && $HOST_OS != macos ]]; then echo "SKIP native hosting: Linux and macOS only so far"; exit 0; fi
 if ! command -v clang > /dev/null; then echo "SKIP native hosting: no clang to build the host"; exit 0; fi
 
 WORK="$(cd "$(mktemp -d)" && pwd -P)"
@@ -35,7 +38,14 @@ fresh() { # a clean copy of the hosting projects
   rm -rf "$WORK/src"; cp -r "$HOSTING" "$WORK/src"; find "$WORK/src" -name bin -o -name obj | xargs rm -rf
 }
 
-clang -O1 -DHOST_DLOPEN "$HOSTING/host.c" -o "$WORK/host-dlopen" -ldl -pthread || { echo "FAIL native hosting: building the host"; exit 1; }
+if [[ $HOST_OS == linux ]]; then
+  clang -O1 -DHOST_DLOPEN "$HOSTING/host.c" -o "$WORK/host-dlopen" -ldl -pthread || { echo "FAIL native hosting: building the host"; exit 1; }
+fi
+clang -O1 -c "$HOSTING/hostmain.c" -o "$WORK/hostmain.o" || { echo "FAIL native hosting: building the host's main"; exit 1; }
+# The CustomNativeMain program, run with two arguments; its exit code is the host's (Main's + 10).
+run_split() { # output-file program
+  "$2" first second > "$1" 2>&1; echo "exit code $?" >> "$1"
+}
 
 if [[ $REGEN == 1 ]]; then
   # The oracle: NativeAOT's library, loaded by the same host.
@@ -44,6 +54,11 @@ if [[ $REGEN == 1 ]]; then
     || { echo "FAIL regen: NativeAOT publish"; tail -20 "$WORK/log"; exit 1; }
   "$WORK/host-dlopen" "$WORK/aot/libNativeExports.so" > "$HOSTING/native-exports.expected"
   echo "recorded tests/projects/hosting/native-exports.expected (NativeAOT, exit $?)"
+  "$DOTNET" publish "$WORK/src/SplitInitApp/SplitInitApp.csproj" -c Release -r "$("$DOTNET" --info 2>/dev/null | sed -n "s/^ *RID: *//p" | head -1)" \
+    -p:PublishAot=true -p:HostMainObject="$WORK/hostmain.o" -o "$WORK/aot-split" -v quiet > "$WORK/log" 2>&1 \
+    || { echo "FAIL regen: NativeAOT publish (CustomNativeMain)"; tail -20 "$WORK/log"; exit 1; }
+  run_split "$HOSTING/split-init.expected" "$WORK/aot-split/SplitInitApp"
+  echo "recorded tests/projects/hosting/split-init.expected (NativeAOT)"
   exit 0
 fi
 
@@ -51,6 +66,24 @@ fi
 CSHARPC_DLL="$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll"
 TARGETS="$ROOT/src/Csharpc.Sdk/build/Csharpc.Sdk.targets"
 EXPECTED="$HOSTING/native-exports.expected"
+SPLIT_EXPECTED="$HOSTING/split-init.expected"
+
+# CustomNativeMain (--splitinit): the project, and the program as IL with ILC's options.
+fresh
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/src/SplitInitApp/SplitInitApp.csproj" -p:HostMainObject="$WORK/hostmain.o" -o "$WORK/split/" > "$WORK/log" 2>&1; then
+  run_split "$WORK/actual" "$WORK/split/SplitInitApp"; check "CustomNativeMain: the host's main calls __managed__Main and an export" "$SPLIT_EXPECTED" "$WORK/actual"
+else echo "FAIL CustomNativeMain: csharpc <project>"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
+fresh
+if (cd "$WORK/src/SplitInitApp" && "$DOTNET" build -c Release -v quiet > "$WORK/log" 2>&1) \
+   && "$DOTNET" "$CSHARPC_DLL" --splitinit --generateunmanagedentrypoints:SplitInitApp --native-library "$WORK/hostmain.o" -O0 \
+        "$WORK/src/SplitInitApp/bin/Release/net11.0/SplitInitApp.dll" -o "$WORK/split-il/SplitInitApp" >> "$WORK/log" 2>&1; then
+  run_split "$WORK/actual" "$WORK/split-il/SplitInitApp"; check "--splitinit from IL (-O0)" "$SPLIT_EXPECTED" "$WORK/actual"
+else echo "FAIL --splitinit from IL"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
+
+if [[ $HOST_OS != linux ]]; then
+  echo; echo "$pass passed, $fail failed (NativeLib: Linux only)"
+  [[ $fail == 0 ]]; exit
+fi
 linked_view "$EXPECTED" > "$WORK/expected-linked"
 
 run_dlopen() { # name library

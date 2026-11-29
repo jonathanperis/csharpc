@@ -60,6 +60,8 @@ public sealed record ProjectInfo
     /// </summary>
     public string? NativeLib { get; init; }
     public string? ExportsFile { get; init; }
+    /// <summary>CustomNativeMain=true: --splitinit.</summary>
+    public bool CustomNativeMain { get; init; }
     public List<string> UnmanagedEntryPointsAssemblies { get; } = [];
     public string ProjectDirectory => Path.GetDirectoryName(ProjectPath)!;
 }
@@ -80,7 +82,7 @@ public static class ProjectLoader
         "AssemblyVersion", "Version", "GenerateAssemblyInfo", "GenerateAssemblyVersionAttribute", "SignAssembly",
         "Optimize", "DebugType", "DebugSymbols", "PathMap", "CopyDebugSymbolFilesFromPackages", "RuntimeIdentifier",
         "TargetFrameworkMoniker", "TargetFrameworkMonikerDisplayName", "GenerateTargetFrameworkAttribute",
-        "NativeLib", "ExportsFile",
+        "NativeLib", "ExportsFile", "CustomNativeMain",
     ];
 
     /// <summary>
@@ -443,6 +445,7 @@ public static class ProjectLoader
             PredefinedCulturesOnly = Switch(Prop("PredefinedCulturesOnly")),
             AssemblyVersion = AssemblyVersionOf(Prop),
             NativeLib = Prop("NativeLib") ?? (string.Equals(Prop("OutputType") ?? "Library", "Library", StringComparison.OrdinalIgnoreCase) ? "Shared" : null),
+            CustomNativeMain = string.Equals(Prop("CustomNativeMain"), "true", StringComparison.OrdinalIgnoreCase),
             ExportsFile = Prop("ExportsFile") is { } exports ? Path.GetFullPath(exports, Path.GetDirectoryName(projectPath)!) : null,
             // csc gets /optimize from Optimize, and writes a PDB (which gives stack traces their
             // " in file:line N") for any DebugType but none; DebugSymbols (false in Release) only

@@ -115,7 +115,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         {
             var tmp = merged + "." + Environment.ProcessId + ".tmp";
             RuntimeLto.Merge(parts, tmp);
-            File.Move(tmp, merged, overwrite: true);
+            PublishCached(tmp, merged);
         }
         return [merged];
     }
@@ -164,7 +164,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         if (File.Exists(output)) return output;
         var tmp = output + "." + Environment.ProcessId + "." + Environment.CurrentManagedThreadId + ".tmp";
         Run(CC, ["-c", "-O2", "-ffreestanding", "-fno-stack-protector", $"--target={triple}", source, "-o", tmp]);
-        File.Move(tmp, output, overwrite: true);
+        PublishCached(tmp, output);
         return output;
     }
 
@@ -176,7 +176,21 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         // the code then handles, such as ICU failing to open a string search).
         string[] ported = Path.GetDirectoryName(source) != RuntimeDir.TrimEnd(Path.DirectorySeparatorChar) ? PortedCFlags : [];
         Run(CC, [.. mode, .. RuntimeCFlags, .. ported, $"--target={triple}", source, "-o", tmp]);
-        File.Move(tmp, output, overwrite: true);
+        PublishCached(tmp, output);
+    }
+
+    /// <summary>
+    /// Moves a freshly compiled cache entry into place. Concurrent compilations (parallel test samples) may build the same
+    /// entry at once; on Windows the move then fails while another process has the destination open for linking. The name
+    /// is a hash of everything that affects the content, so an entry another process already wrote is the same: keep it.
+    /// </summary>
+    private static void PublishCached(string tmp, string output)
+    {
+        try { File.Move(tmp, output, overwrite: true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException && File.Exists(output))
+        {
+            try { File.Delete(tmp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 
     /// <summary>~/.cache/csharpc (or $XDG_CACHE_HOME/csharpc): the runtime objects and the corelib assembly.</summary>

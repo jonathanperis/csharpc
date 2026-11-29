@@ -5,7 +5,8 @@ namespace Csharpc.CodeGen;
 
 /// <summary>
 /// How a host enters the program (docs/04-runtime.md, "Native hosting"), with NativeAOT's ILC options:
-/// <c>--nativelib</c> builds a library (no <c>main</c>; a Main is not needed); <c>--generateunmanagedentrypoints:A[,HIDDEN]</c>
+/// <c>--nativelib</c> builds a library (no <c>main</c>; a Main is not needed); <c>--splitinit</c> names the program's entry
+/// <c>__managed__Main</c> for a host's <c>main</c> to call; <c>--generateunmanagedentrypoints:A[,HIDDEN]</c>
 /// names assemblies whose <c>[UnmanagedCallersOnly(EntryPoint = "X")]</c> methods become symbols <c>X</c> (a library's own
 /// assembly always does, as ILC's input module).
 /// </summary>
@@ -15,6 +16,12 @@ public sealed record NativeHosting
 
     /// <summary>--nativelib (MSBuild NativeLib=Shared|Static): a library entered through its exports.</summary>
     public bool NativeLib { get; init; }
+
+    /// <summary>
+    /// --splitinit (MSBuild CustomNativeMain=true): the host owns <c>main</c>; the program's is <c>__managed__Main(argc, argv)</c>,
+    /// which initializes the runtime (unless an export already did), runs Main and returns its exit code.
+    /// </summary>
+    public bool SplitInit { get; init; }
 
     /// <summary>--generateunmanagedentrypoints:&lt;assembly&gt;[,HIDDEN] (MSBuild item UnmanagedEntryPointsAssembly), in order.</summary>
     public IReadOnlyList<(string Assembly, bool Hidden)> EntryPointAssemblies { get; init; } = [];
@@ -46,7 +53,15 @@ public sealed partial class ModuleCodeGen
     private LoweredFunction _runtimeInit;
 
     /// <summary>The initialization runs on its own (guarded) rather than at the top of <c>main</c>.</summary>
-    private bool SeparateRuntimeInit => Hosting.NativeLib || _nativeExports.Count > 0;
+    private bool SeparateRuntimeInit => Hosting.NativeLib || Hosting.SplitInit || _nativeExports.Count > 0;
+
+    /// <summary>The program's entry symbol: <c>main</c>, or <c>__managed__Main</c> under --splitinit (NativeAOT's name).</summary>
+    public const string ManagedMainSymbol = "__managed__Main";
+
+    /// <summary>Symbols a host calls besides the exports (Driver: kept like them): __managed__Main when there is one.</summary>
+    public IReadOnlyList<string> HostEntrySymbols => _emittedManagedMain ? [ManagedMainSymbol] : [];
+
+    private bool _emittedManagedMain;
 
     /// <summary>
     /// The assembly a method's [UnmanagedCallersOnly] export belongs to, by simple name: an IL assembly's, or for the

@@ -158,8 +158,9 @@ public sealed partial class ModuleCodeGen
 
     private void GenerateCore()
     {
-        // A library (--nativelib) needs no Main and ignores one (ILC's): its exports are its entry points.
-        var entryPoint = Hosting.NativeLib ? null : ProgramEntryPoint
+        // A library (--nativelib) needs no Main and ignores one (ILC's): its exports are its entry points; with --splitinit
+        // (CustomNativeMain) its Main is __managed__Main.
+        var entryPoint = Hosting.NativeLib && !Hosting.SplitInit ? null : ProgramEntryPoint
             ?? throw new CompileError("CSLLVM0003", "program has no entry point (Main method or top-level statements)", null);
         // What module-level steps report their errors against.
         ISymbol anchor = (ISymbol?)entryPoint ?? MainIl?.Symbol ?? Compilation.Assembly;
@@ -1552,8 +1553,8 @@ public sealed partial class ModuleCodeGen
         // -g: an artificial subprogram, so code inlined into main (at -O2, usually Main itself) keeps line info.
         Debug?.BeginSynthetic(main, separate ? "csharpc.runtime.init" : "main", anchor)?.SetLocation(b, 0, 0);
 
-        // A library's host owns the process (and its stdio).
-        var init = Runtime(Hosting.NativeLib ? "csrt_init_hosted" : "csrt_init", Llvm.Void, Llvm.I32, Llvm.Ptr);
+        // A library's host, or the host whose main calls __managed__Main, owns the process (and its stdio).
+        var init = Runtime(Hosting.NativeLib || Hosting.SplitInit ? "csrt_init_hosted" : "csrt_init", Llvm.Void, Llvm.I32, Llvm.Ptr);
         b.Call(init.Type, init.Fn, [main.Param(0), main.Param(1)]);
         if (StackTraces is not null)
         {
@@ -1667,11 +1668,21 @@ public sealed partial class ModuleCodeGen
             b.RetVoid();
             EmitRuntimeInitGuard(main);
             if (entryPoint is null) return;
-            // The program's main: the (guarded) initialization, then Main.
-            var processMain = Module.AddFunction("main", Llvm.FunctionType(Llvm.I32, Llvm.I32, Llvm.Ptr));
+            // The program's main (or __managed__Main, which a host's main calls): the (guarded) initialization, then Main.
+            var name = Hosting.SplitInit ? ManagedMainSymbol : "main";
+            if (!Module.GetFunction(name).IsNull)
+                throw new CompileError("CSLLVM0011", $"the program defines '{name}' itself, which csharpc's entry point is named", entryPoint.Locations.FirstOrDefault());
+            var processMain = Module.AddFunction(name, Llvm.FunctionType(Llvm.I32, Llvm.I32, Llvm.Ptr));
             b.PositionAtEnd(b.AppendBlock(processMain, "entry"));
-            Debug?.BeginSynthetic(processMain, "main", entryPoint)?.SetLocation(b, 0, 0);
+            Debug?.BeginSynthetic(processMain, name, entryPoint)?.SetLocation(b, 0, 0);
             b.Call(_runtimeInit.Type, _runtimeInit.Fn, [processMain.Param(0), processMain.Param(1)]);
+            if (Hosting.SplitInit)
+            {
+                // An export may have initialized the runtime first: Main's arguments are still these (NativeAOT's).
+                var setArgs = Runtime("csrt_set_args", Llvm.Void, Llvm.I32, Llvm.Ptr);
+                b.Call(setArgs.Type, setArgs.Fn, [processMain.Param(0), processMain.Param(1)]);
+                _emittedManagedMain = true;
+            }
         }
         EmitMainCall(b, entryPoint!);
     }
@@ -1711,7 +1722,8 @@ public sealed partial class ModuleCodeGen
             }
         }
 
-        var shutdown = Runtime("csrt_shutdown", Llvm.Void);
+        // __managed__Main returns to the host's main, whose exports must still work: the runtime stays up.
+        var shutdown = Runtime(Hosting.SplitInit ? "csrt_shutdown_hosted" : "csrt_shutdown", Llvm.Void);
         b.Call(shutdown.Type, shutdown.Fn, []);
         LLVMValueRef exitCode;
         if (returnsVoid)
