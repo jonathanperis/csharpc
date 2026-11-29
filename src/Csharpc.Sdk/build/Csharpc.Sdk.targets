@@ -44,6 +44,19 @@
 
   <PropertyGroup>
     <_CsharpcIsExe Condition="'$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe'">true</_CsharpcIsExe>
+    <!-- NativeAOT's NativeLib (Shared | Static; a library project defaults to Shared, as under PublishAot): csharpc reads it from
+         the project and builds a native library entered through [UnmanagedCallersOnly(EntryPoint)] exports, named as NativeAOT
+         names it (lib<name>.so / .a). ExportsFile and the UnmanagedEntryPointsAssembly items are read from the project too. -->
+    <_CsharpcNativeLib>$(NativeLib)</_CsharpcNativeLib>
+    <_CsharpcNativeLib Condition="'$(_CsharpcNativeLib)' == '' and '$(_CsharpcIsExe)' != 'true'">Shared</_CsharpcNativeLib>
+    <_CsharpcTargetsWindows Condition="('$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('win-'))) or ('$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT')">true</_CsharpcTargetsWindows>
+    <_CsharpcTargetsApple Condition="('$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('osx-'))) or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('OSX')))">true</_CsharpcTargetsApple>
+    <_CsharpcNativeLibPrefix Condition="'$(UseNativeLibPrefix)' != 'false' and '$(_CsharpcTargetsWindows)' != 'true'">lib</_CsharpcNativeLibPrefix>
+    <_CsharpcNativeLibExt Condition="'$(_CsharpcNativeLib)' == 'Static'">.a</_CsharpcNativeLibExt>
+    <_CsharpcNativeLibExt Condition="'$(_CsharpcNativeLib)' == 'Static' and '$(_CsharpcTargetsWindows)' == 'true'">.lib</_CsharpcNativeLibExt>
+    <_CsharpcNativeLibExt Condition="'$(_CsharpcNativeLib)' == 'Shared'">.so</_CsharpcNativeLibExt>
+    <_CsharpcNativeLibExt Condition="'$(_CsharpcNativeLib)' == 'Shared' and '$(_CsharpcTargetsApple)' == 'true'">.dylib</_CsharpcNativeLibExt>
+    <_CsharpcNativeLibExt Condition="'$(_CsharpcNativeLib)' == 'Shared' and '$(_CsharpcTargetsWindows)' == 'true'">.dll</_CsharpcNativeLibExt>
   </PropertyGroup>
 
   <Target Name="_CsharpcValidate">
@@ -76,15 +89,15 @@
     <Message Importance="high" Text="$(MSBuildProjectName) -> $(CsharpcOutputPath) (native, csharpc)" />
   </Target>
 
-  <!-- dotnet publish -p:PublishCsharpc=true: like PublishAot, the published app is one native executable. -->
+  <!-- dotnet publish -p:PublishCsharpc=true: like PublishAot, the published app is one native executable, or one native
+       library (NativeLib). -->
   <Target Name="CsharpcPublish"
           AfterTargets="Publish"
           DependsOnTargets="_CsharpcValidate"
           Condition="'$(PublishCsharpc)' == 'true'">
-    <Error Condition="'$(_CsharpcIsExe)' != 'true'"
-           Text="PublishCsharpc requires an executable project (OutputType=Exe); libraries are compiled into the executable that references them." />
     <PropertyGroup>
       <_CsharpcPublishOutput>$(PublishDir)$(AssemblyName)$(_CsharpcExeSuffix)</_CsharpcPublishOutput>
+      <_CsharpcPublishOutput Condition="'$(_CsharpcNativeLib)' != ''">$(PublishDir)$(_CsharpcNativeLibPrefix)$(AssemblyName)$(_CsharpcNativeLibExt)</_CsharpcPublishOutput>
     </PropertyGroup>
     <Exec Command="$(_CsharpcCommand) -o &quot;$(_CsharpcPublishOutput)&quot; $(CsharpcArgs)" />
     <ItemGroup>
@@ -92,6 +105,8 @@
       <_CsharpcManagedPublished Include="$(PublishDir)*.dll;$(PublishDir)*.pdb;$(PublishDir)*.deps.json;$(PublishDir)*.runtimeconfig.json" />
       <!-- ... but not the packages' native libraries (Windows ones are .dll too), which the program loads at run time. -->
       <_CsharpcManagedPublished Remove="@(NativeCopyLocalItems->'$(PublishDir)%(Filename)%(Extension)')" />
+      <!-- ... nor a native library csharpc just wrote (a Windows NativeLib=Shared is a .dll as well). -->
+      <_CsharpcManagedPublished Remove="$(_CsharpcPublishOutput)" />
     </ItemGroup>
     <Delete Files="@(_CsharpcManagedPublished)" Condition="'$(CsharpcKeepManagedPublishOutput)' != 'true'" />
     <Message Importance="high" Text="$(MSBuildProjectName) -> $(_CsharpcPublishOutput) (native, csharpc)" />

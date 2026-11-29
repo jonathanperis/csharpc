@@ -53,6 +53,14 @@ public sealed record ProjectInfo
     public List<string> NativeLibraries { get; } = [];
     public List<string> NativeSystemLibraries { get; } = [];
     public List<string> LinkerArgs { get; } = [];
+    /// <summary>
+    /// NativeAOT's hosting properties (docs/04-runtime.md, "Native hosting"): NativeLib (Shared | Static; a Library project
+    /// defaults to Shared, as NativeAOT's targets do), ExportsFile, and the UnmanagedEntryPointsAssembly items
+    /// (--generateunmanagedentrypoints).
+    /// </summary>
+    public string? NativeLib { get; init; }
+    public string? ExportsFile { get; init; }
+    public List<string> UnmanagedEntryPointsAssemblies { get; } = [];
     public string ProjectDirectory => Path.GetDirectoryName(ProjectPath)!;
 }
 
@@ -72,6 +80,7 @@ public static class ProjectLoader
         "AssemblyVersion", "Version", "GenerateAssemblyInfo", "GenerateAssemblyVersionAttribute", "SignAssembly",
         "Optimize", "DebugType", "DebugSymbols", "PathMap", "CopyDebugSymbolFilesFromPackages", "RuntimeIdentifier",
         "TargetFrameworkMoniker", "TargetFrameworkMonikerDisplayName", "GenerateTargetFrameworkAttribute",
+        "NativeLib", "ExportsFile",
     ];
 
     /// <summary>
@@ -106,7 +115,7 @@ public static class ProjectLoader
     }
 
     private static readonly string[] Items = ["Compile", "Using", "ProjectReference", "PackageReference", "Reference", "RuntimeHostConfigurationOption", "FrameworkReference", "AssemblyAttribute",
-        "DirectPInvoke", "DirectPInvokeList", "NativeLibrary", "NativeSystemLibrary", "LinkerArg"];
+        "DirectPInvoke", "DirectPInvokeList", "NativeLibrary", "NativeSystemLibrary", "LinkerArg", "UnmanagedEntryPointsAssembly"];
 
     /// <summary>Computes the AssemblyAttribute items the SDK's GenerateAssemblyInfo writes (with the git commit SourceLink adds).</summary>
     private const string AssemblyAttributesTarget = "GetAssemblyAttributes";
@@ -433,6 +442,8 @@ public static class ProjectLoader
             InvariantGlobalization = Switch(Prop("InvariantGlobalization")),
             PredefinedCulturesOnly = Switch(Prop("PredefinedCulturesOnly")),
             AssemblyVersion = AssemblyVersionOf(Prop),
+            NativeLib = Prop("NativeLib") ?? (string.Equals(Prop("OutputType") ?? "Library", "Library", StringComparison.OrdinalIgnoreCase) ? "Shared" : null),
+            ExportsFile = Prop("ExportsFile") is { } exports ? Path.GetFullPath(exports, Path.GetDirectoryName(projectPath)!) : null,
             // csc gets /optimize from Optimize, and writes a PDB (which gives stack traces their
             // " in file:line N") for any DebugType but none; DebugSymbols (false in Release) only
             // matters without a DebugType.
@@ -509,6 +520,7 @@ public static class ProjectLoader
                 info.NativeLibraries.Add(File.Exists(Path.GetFullPath(library, info.ProjectDirectory)) ? Path.GetFullPath(library, info.ProjectDirectory) : library);
         foreach (var n in Item("NativeSystemLibrary")) if (Meta(n, "Identity") is { } name) info.NativeSystemLibraries.Add(name);
         foreach (var a in Item("LinkerArg")) if (Meta(a, "Identity") is { } arg) info.LinkerArgs.Add(arg);
+        foreach (var u in Item("UnmanagedEntryPointsAssembly")) if (Meta(u, "Identity") is { } assembly) info.UnmanagedEntryPointsAssemblies.Add(assembly);
 
         foreach (var p in Item("PackageReference"))
             if (!string.Equals(Meta(p, "IsImplicitlyDefined"), "true", StringComparison.OrdinalIgnoreCase))

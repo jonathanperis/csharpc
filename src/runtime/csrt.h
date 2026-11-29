@@ -16,6 +16,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// The runtime's thread-locals: local-exec (a direct thread-pointer-relative access) in an executable, which is where csrt is
+// normally linked; a shared library (NativeLib=Shared, docs/04-runtime.md "Native hosting") is built with
+// -DCSRT_TLS_MODEL="global-dynamic", the model that works however the library is loaded (dlopen included).
+#ifndef CSRT_TLS_MODEL
+#define CSRT_TLS_MODEL "local-exec"
+#endif
+
 // Environment.NewLine of the target: .NET puts it in Console.WriteLine, StringBuilder.AppendLine and
 // multi-line exception messages.
 #ifdef _WIN32
@@ -107,6 +114,8 @@ extern const csrt_BuiltinMethodTable csrt_MulticastDelegate_MT;
 
 // Lifecycle -------------------------------------------------------------------------------
 void csrt_init(int argc, char** argv);
+void csrt_init_hosted(int argc, char** argv);  // NativeLib / --splitinit: the host owns stdio (csrt.c, "Hosted runtime")
+void csrt_init_once(int32_t* state, void (*body)(int, char**), int argc, char** argv);
 void csrt_shutdown(void);
 csrt_Array* csrt_get_args(void);
 
@@ -120,7 +129,7 @@ _Noreturn void csrt_pruned_virtual(void);
 // The execution-context flow (threads.c): one GC object per logical flow, captured when a thread starts,
 // a work item is queued or an await registers its continuation, and current while that code runs.
 // The corelib keeps the current cultures in it (.NET flows them through an AsyncLocal).
-extern _Thread_local __attribute__((tls_model("local-exec"))) void* csrt_tl_flow;
+extern _Thread_local __attribute__((tls_model(CSRT_TLS_MODEL))) void* csrt_tl_flow;
 void* csrt_flow_get(void);
 void csrt_flow_set(void* flow);
 void* csrt_flow_capture(void);   // the flow work queued now carries: none while ExecutionContext.SuppressFlow is in effect

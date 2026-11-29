@@ -17,7 +17,7 @@ public sealed record IlProgram
     public required string Path { get; init; }
     /// <summary>The assembly's simple name: the default output name, Assembly.GetEntryAssembly().GetName().Name.</summary>
     public required string Name { get; init; }
-    /// <summary>The CLI header's EntryPoint (a MethodDef token): for async and top-level Mains, the synthesized sync wrapper.</summary>
+    /// <summary>The CLI header's EntryPoint (a MethodDef token): for async and top-level Mains, the synthesized sync wrapper; 0 for a native library.</summary>
     public required int EntryPointToken { get; init; }
     /// <summary>`app.runtimeconfig.json`'s configProperties, as the host hands them to AppContext (strings).</summary>
     public required IReadOnlyList<KeyValuePair<string, string>> RuntimeConfig { get; init; }
@@ -36,7 +36,8 @@ public sealed record IlProgram
 
     /// <param name="runtimeIdentifier">The target's RID: which `runtimeTargets` of deps.json apply (the host picks the same by its own RID).</param>
     /// <summary>Reads the assembly's identity and entry point; throws <see cref="InvalidOperationException"/> with a user-facing message.</summary>
-    public static IlProgram Read(string path, string? runtimeIdentifier = null)
+    /// <param name="library">A native library's assembly (--nativelib): an entry point is not needed (EntryPointToken 0 without one).</param>
+    public static IlProgram Read(string path, string? runtimeIdentifier = null, bool library = false)
     {
         if (!File.Exists(path)) throw new InvalidOperationException($"'{path}' not found");
         using var stream = File.OpenRead(path);
@@ -52,7 +53,8 @@ public sealed record IlProgram
             if ((cor.Flags & CorFlags.NativeEntryPoint) != 0)
                 throw new InvalidOperationException($"'{path}' has a native entry point (mixed-mode assembly); not supported by csharpc");
             var token = cor.EntryPointTokenOrRelativeVirtualAddress;
-            if (token == 0 || MetadataTokens.EntityHandle(token).Kind != HandleKind.MethodDefinition)
+            if (library) token = 0; // ILC ignores a library's Main
+            else if (token == 0 || MetadataTokens.EntityHandle(token).Kind != HandleKind.MethodDefinition)
                 throw new InvalidOperationException($"'{path}' has no entry point: it is a library, not a program (reference it with -r instead)");
             var runtimeConfig = System.IO.Path.ChangeExtension(path, ".runtimeconfig.json");
             var (managedTargets, nativeTargets) = ReadRuntimeTargets(path, runtimeIdentifier);

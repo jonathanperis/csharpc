@@ -158,8 +158,11 @@ public sealed partial class ModuleCodeGen
 
     private void GenerateCore()
     {
-        var entryPoint = ProgramEntryPoint
+        // A library (--nativelib) needs no Main and ignores one (ILC's): its exports are its entry points.
+        var entryPoint = Hosting.NativeLib ? null : ProgramEntryPoint
             ?? throw new CompileError("CSLLVM0003", "program has no entry point (Main method or top-level statements)", null);
+        // What module-level steps report their errors against.
+        ISymbol anchor = (ISymbol?)entryPoint ?? MainIl?.Symbol ?? Compilation.Assembly;
 
         Facts.FieldTagsPerDefinition = SharedGenerics; // (shared code accesses the fields of every instantiation it stands for)
         PrepareUnsupportedStubs();
@@ -192,20 +195,23 @@ public sealed partial class ModuleCodeGen
         // A program given as IL has no eager methods: Main (and what it reaches) must be lowered before
         // main() registers the builtin types' interfaces, as source Mains are.
         if (MainIl is not null)
-            Guard(entryPoint, () =>
+            Guard(anchor, () =>
             {
-                GetFunction(entryPoint);
+                if (entryPoint is not null) GetFunction(entryPoint);
                 // (a module constructor csharpc can't run is reported by EmitNativeMain)
                 try { foreach (var initializer in MainIl.ModuleConstructorCalls()) GetFunction(initializer); }
                 catch (Frontend.Il.IlException) { }
             });
+        // [UnmanagedCallersOnly(EntryPoint)] exports (ModuleCodeGen.NativeHosting.cs) are roots too.
+        CollectNativeExports();
 
         DrainWorklists();
 
         // 3. Static initialization + the native entry point.
-        Guard(entryPoint, EmitStaticInitializer);
-        Guard(entryPoint, () => EmitNativeMain(entryPoint));
-        Guard(entryPoint, EmitCallCatchingHelpers);
+        Guard(anchor, EmitStaticInitializer);
+        Guard(anchor, () => EmitNativeMain(entryPoint, anchor));
+        EmitNativeExports();
+        Guard(anchor, EmitCallCatchingHelpers);
         // Type metadata describes every method table, and describing one can create more (and queue
         // their methods): iterate to a fixed point.
         do DrainWorklists();
@@ -222,9 +228,9 @@ public sealed partial class ModuleCodeGen
         {
             FinishDynamicTypeNames();
             Timed("finish method tables", FinishMethodTables);
-            Timed("finish reflection metadata", () => Guard(entryPoint, FinishReflectionMetadata));
-            Guard(entryPoint, FinishObjectArrayThunks);
-            Timed("finish type metadata", () => Guard(entryPoint, FinishTypeMetadata));
+            Timed("finish reflection metadata", () => Guard(anchor, FinishReflectionMetadata));
+            Guard(anchor, FinishObjectArrayThunks);
+            Timed("finish type metadata", () => Guard(anchor, FinishTypeMetadata));
             FinishEnumParseTable();
             FinishResourceStrings();
             FinishNestedTypes();
@@ -1529,16 +1535,25 @@ public sealed partial class ModuleCodeGen
         return false;
     }
 
-    private void EmitNativeMain(IMethodSymbol entryPoint)
+    /// <summary>
+    /// The runtime's initialization and the process entry point. A program is its <c>main</c>: the initialization, then Main.
+    /// When a host can enter elsewhere (ModuleCodeGen.NativeHosting.cs) the initialization is its own function, run once from
+    /// whichever entry comes first; a library has no <c>main</c>.
+    /// </summary>
+    private void EmitNativeMain(IMethodSymbol? entryPoint, ISymbol anchor)
     {
-        var type = Llvm.FunctionType(Llvm.I32, Llvm.I32, Llvm.Ptr);
-        var main = Module.AddFunction("main", type);
+        var separate = SeparateRuntimeInit;
+        var main = separate
+            ? Module.AddFunction("csharpc.runtime.init.body", Llvm.FunctionType(Llvm.Void, Llvm.I32, Llvm.Ptr))
+            : Module.AddFunction("main", Llvm.FunctionType(Llvm.I32, Llvm.I32, Llvm.Ptr));
+        if (separate) Native.LLVMSetLinkage(main, LLVMLinkage.Internal);
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(main, "entry"));
         // -g: an artificial subprogram, so code inlined into main (at -O2, usually Main itself) keeps line info.
-        Debug?.BeginSynthetic(main, "main", entryPoint)?.SetLocation(b, 0, 0);
+        Debug?.BeginSynthetic(main, separate ? "csharpc.runtime.init" : "main", anchor)?.SetLocation(b, 0, 0);
 
-        var init = Runtime("csrt_init", Llvm.Void, Llvm.I32, Llvm.Ptr);
+        // A library's host owns the process (and its stdio).
+        var init = Runtime(Hosting.NativeLib ? "csrt_init_hosted" : "csrt_init", Llvm.Void, Llvm.I32, Llvm.Ptr);
         b.Call(init.Type, init.Fn, [main.Param(0), main.Param(1)]);
         if (StackTraces is not null)
         {
@@ -1647,6 +1662,23 @@ public sealed partial class ModuleCodeGen
             b.Call(initializerFunction.Type, initializerFunction.Fn, []);
         }
 
+        if (separate)
+        {
+            b.RetVoid();
+            EmitRuntimeInitGuard(main);
+            if (entryPoint is null) return;
+            // The program's main: the (guarded) initialization, then Main.
+            var processMain = Module.AddFunction("main", Llvm.FunctionType(Llvm.I32, Llvm.I32, Llvm.Ptr));
+            b.PositionAtEnd(b.AppendBlock(processMain, "entry"));
+            Debug?.BeginSynthetic(processMain, "main", entryPoint)?.SetLocation(b, 0, 0);
+            b.Call(_runtimeInit.Type, _runtimeInit.Fn, [processMain.Param(0), processMain.Param(1)]);
+        }
+        EmitMainCall(b, entryPoint!);
+    }
+
+    /// <summary>Calls Main (string[] args, async Main's wait), ends the runtime and returns the exit code.</summary>
+    private void EmitMainCall(IrBuilder b, IMethodSymbol entryPoint)
+    {
         var target = GetFunction(entryPoint);
         LLVMValueRef[] args = [];
         if (entryPoint.Parameters.Length == 1)

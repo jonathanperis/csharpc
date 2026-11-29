@@ -4,6 +4,9 @@ using System.Text;
 
 namespace Csharpc.Driver;
 
+/// <summary>How a hosted output links (docs/04-runtime.md, "Native hosting"): a shared library or not, the export symbols, the exports file.</summary>
+public sealed record NativeLinkOptions(bool Shared, IReadOnlyList<string> Exports, string? ExportsFile);
+
 /// <summary>
 /// Linking. Like rustc and gollvm, csharpc delegates the final link to the system C toolchain
 /// (clang as a linker driver), which knows the platform's crt objects, libc and linker flags.
@@ -19,13 +22,16 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     private static readonly string[] PortedCFlags = ["-DNDEBUG"];
     private string[] RuntimeCFlags => target.IsWasm
         ? [.. WasmRuntimeCFlags, .. Hardening.RuntimeCFlags(options.Hardening, target, lld: false), .. NurseryRuntimeCFlags, .. ExtraRuntimeCFlags]
-        : [.. BaseRuntimeCFlags, .. SysrootFlags, .. (target.IsWindows ? WindowsRuntimeCFlags : []), .. Hardening.RuntimeCFlags(options.Hardening, target, HasLld), .. SanitizerFlags, .. NurseryRuntimeCFlags, .. ExtraRuntimeCFlags];
+        : [.. BaseRuntimeCFlags, .. SysrootFlags, .. (target.IsWindows ? WindowsRuntimeCFlags : []), .. Hardening.RuntimeCFlags(options.Hardening, target, HasLld), .. SanitizerFlags, .. NurseryRuntimeCFlags, .. SharedLibraryRuntimeCFlags, .. ExtraRuntimeCFlags];
 
     /// <summary>$CSHARPC_RUNTIME_CFLAGS: extra flags for the runtime, e.g. -DCSRT_ALLOC_PROFILE (gc.c) when profiling.</summary>
     private static string[] ExtraRuntimeCFlags =>
         Environment.GetEnvironmentVariable("CSHARPC_RUNTIME_CFLAGS")?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? [];
 
     /// <summary>--gc-nursery / CSHARPC_GC_NURSERY=1: runtime defaults the nursery on (still overridable with CSRT_GC_NURSERY=0).</summary>
+    /// <summary>A shared library's runtime: thread-locals that work in a dlopen'ed image (csrt.h, CSRT_TLS_MODEL).</summary>
+    private string[] SharedLibraryRuntimeCFlags => options.NativeLib == NativeLibKind.Shared ? ["-DCSRT_TLS_MODEL=\"global-dynamic\""] : [];
+
     private string[] NurseryRuntimeCFlags => options.GcNursery ? ["-DCSRT_GC_NURSERY_DEFAULT"]
         : options.GcConcurrent && !target.IsWasm ? ["-DCSRT_GC_CONCURRENT"] : [];
 
@@ -191,24 +197,76 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         return path;
     }
 
+    /// <summary>
+    /// The exports file as ILC writes it (--exportsfile): an ELF version script, an Apple exported-symbols list or a Windows
+    /// .def, listing <paramref name="symbols"/> (docs/04-runtime.md, "Native hosting").
+    /// </summary>
+    public void WriteExportsFile(string path, IEnumerable<string> symbols)
+    {
+        var text = new StringBuilder();
+        if (target.IsDarwin) foreach (var name in symbols) text.Append('_').Append(name).Append('\n');
+        else if (target.IsWindows)
+        {
+            text.Append("EXPORTS\n");
+            foreach (var name in symbols) text.Append("   ").Append(name).Append('\n');
+        }
+        else
+        {
+            text.Append("V1.0 {\n");
+            var list = symbols.ToList();
+            if (list.Count > 0)
+            {
+                text.Append("    global:\n");
+                foreach (var name in list) text.Append("        ").Append(name).Append(";\n");
+            }
+            text.Append("    local: *;\n};\n");
+        }
+        if (Path.GetDirectoryName(Path.GetFullPath(path)) is { } directory) Directory.CreateDirectory(directory);
+        File.WriteAllText(path, text.ToString());
+    }
+
+    /// <summary>
+    /// NativeLib=Static: an archive of the program's objects and, unless they are linked into the module, the runtime's
+    /// (NativeAOT's archive holds only its own object and leaves the runtime libraries to the host's link line; csharpc's
+    /// is complete but for the system libraries: libm, pthreads, libdl).
+    /// </summary>
+    public void Archive(string triple, IReadOnlyList<string> programObjects, string output, bool runtimeLinkedIn, IReadOnlyList<string> otherInputs)
+    {
+        if (File.Exists(output)) File.Delete(output); // `ar r` would add to an old archive
+        string[] runtime = runtimeLinkedIn ? [] : RuntimeObjects(triple);
+        var ar = Path.GetDirectoryName(CC) is { Length: > 0 } dir && File.Exists(Path.Combine(dir, "llvm-ar")) ? Path.Combine(dir, "llvm-ar") : "ar";
+        Run(ar, ["rcs", output, .. programObjects, .. runtime]);
+        if (otherInputs.Count > 0)
+            Console.Error.WriteLine($"csharpc: note: the host's link must also include: {string.Join(' ', otherInputs)}");
+    }
+
     /// <param name="programObjects">The program's objects (several when code generation ran in parallel).</param>
     /// <param name="runtimeLinkedIn">The runtime was already linked into the program as bitcode (LTO).</param>
     /// <param name="weakImports">Undefined extern_weak symbols (P/Invoke targets that may be missing).</param>
     /// <param name="archives">Static libraries after the runtime: .NET's native shims (NativeAotPack).</param>
     /// <param name="nativeInputs">The program's own link inputs after those (NativeAOT's NativeLibrary, NativeSystemLibrary and LinkerArg items).</param>
+    /// <param name="hosting">A shared library, or an executable with exports (docs/04-runtime.md, "Native hosting").</param>
     public void Link(string triple, IReadOnlyList<string> programObjects, string output, bool runtimeLinkedIn = false, IReadOnlyList<string>? weakImports = null,
-        IReadOnlyList<string>? archives = null, IReadOnlyList<string>? nativeInputs = null)
+        IReadOnlyList<string>? archives = null, IReadOnlyList<string>? nativeInputs = null, NativeLinkOptions? hosting = null)
     {
         string[] runtime = [.. runtimeLinkedIn ? [] : RuntimeObjects(triple), .. archives ?? [], .. nativeInputs ?? []];
         string[] sanitize = options.Sanitize is { } list ? [$"-fsanitize={list}"] : [];
         // MinGW's linker writes exactly the name it is given; gcc and .NET name executables *.exe.
-        if (target.IsWindows && Path.GetExtension(output).Length == 0) output += ".exe";
+        // Exports stay through --gc-sections / -dead_strip, also in an executable and with hidden visibility (as roots: -u);
+        // a shared library, and an executable with an exports file, export what that file lists (NativeAOT's link).
+        string[] exports = [.. (hosting?.Exports ?? []).Select(name => target.IsDarwin ? "-Wl,-u,_" + name : "-Wl,--undefined=" + name)];
+        string[] exportsFile = hosting?.ExportsFile is not { } file ? []
+            : target.IsDarwin ? ["-Wl,-exported_symbols_list," + file]
+            : target.IsWindows ? [file]
+            : ["-Wl,--version-script=" + file, .. hosting.Shared ? Array.Empty<string>() : ["-Wl,--export-dynamic"]];
+        string[] shared = hosting?.Shared != true ? [] : target.IsDarwin ? ["-dynamiclib"] : ["-shared"];
+        if (target.IsWindows && Path.GetExtension(output).Length == 0 && hosting?.Shared != true) output += ".exe";
         if (target.IsDarwin)
         {
             // Apple's linker rejects undefined symbols even when weak; -U lets each bind to null at
             // run time (EntryPointNotFoundException at the call, as on Linux).
             var weak = (weakImports ?? []).SelectMany(name => new[] { "-Wl,-U,_" + name });
-            Run(CC, [$"--target={triple}", .. SysrootFlags, .. programObjects, .. runtime, .. DarwinLinkFlags(), .. AppleShimLinkFlags(archives), .. weak, .. sanitize, "-o", output]);
+            Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. programObjects, .. runtime, .. DarwinLinkFlags(), .. AppleShimLinkFlags(archives), .. weak, .. exports, .. exportsFile, .. sanitize, "-o", output]);
             // DWARF stays in the object files on macOS (the executable only records where): collect it
             // into output.dSYM before the temporary program object is deleted.
             if (options.Debug) Run(Environment.GetEnvironmentVariable("CSHARPC_DSYMUTIL") ?? "dsymutil", [output]);
@@ -228,10 +286,10 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             string[] shimSupport = archives is { Count: > 0 }
                 ? [WindowsShimSupport(triple), "-Wl,--Xlink=-nodefaultlib:LIBCMT", "-Wl,--Xlink=-nodefaultlib:OLDNAMES", "-Wl,--Xlink=-nodefaultlib:uuid"]
                 : [];
-            Run(CC, [$"--target={triple}", .. programObjects, .. runtime, .. shimSupport, .. WindowsLinkFlags(), .. Hardening.WindowsLinkFlags(options.Hardening), .. sanitize, "-o", output]);
+            Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, .. shimSupport, .. WindowsLinkFlags(), .. Hardening.WindowsLinkFlags(options.Hardening), .. exports, .. exportsFile, .. sanitize, "-o", output]);
             return;
         }
-        Run(CC, [$"--target={triple}", .. programObjects, .. runtime, "-lm", "-pthread", .. LinkFlags(), .. Hardening.LinkFlags(options.Hardening, SegmentOrderFile()), .. sanitize, "-o", output]);
+        Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, "-lm", "-pthread", .. LinkFlags(), .. Hardening.LinkFlags(options.Hardening, SegmentOrderFile()), .. exports, .. exportsFile, .. sanitize, "-o", output]);
     }
 
     /// <summary>

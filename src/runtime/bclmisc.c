@@ -263,7 +263,10 @@ csrt_Array* csrt_environment_command_line_args(void) {
     return arr;
 }
 #else
+extern bool csrt_runtime_hosted;
+csrt_Array* csrt_hosted_command_line_args(void);
 csrt_Array* csrt_environment_command_line_args(void) {
+    if (csrt_runtime_hosted) return csrt_hosted_command_line_args();  // NativeLib / --splitinit: not the host's command line
     FILE* f = fopen("/proc/self/cmdline", "rb");
     char buf[65536];
     size_t n = f ? fread(buf, 1, sizeof buf - 1, f) : 0;

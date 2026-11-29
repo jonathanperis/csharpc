@@ -22,10 +22,11 @@ public static class RuntimeLto
         module.WriteBitcode(output);
     }
 
-    public static void LinkInto(LlvmModule module, LlvmContext context, IEnumerable<string> bitcodeFiles)
+    /// <param name="exports">Symbols a host calls (docs/04-runtime.md, "Native hosting"): they stay external like main.</param>
+    public static void LinkInto(LlvmModule module, LlvmContext context, IEnumerable<string> bitcodeFiles, IReadOnlyCollection<string>? exports = null)
     {
         LinkFiles(module, context, bitcodeFiles);
-        Internalize(module);
+        Internalize(module, exports ?? []);
     }
 
     [ThreadStatic] private static string? s_diagnostic;
@@ -59,10 +60,10 @@ public static class RuntimeLto
 
     /// <summary>Closed world: only the process entry point needs external linkage — and the runtime's
     /// libm gap fillers (win32.c), which the backend may still call as libcalls after optimization.</summary>
-    private static void Internalize(LlvmModule module)
+    private static void Internalize(LlvmModule module, IReadOnlyCollection<string> exports)
     {
         for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
-            if (ShouldInternalize(fn) && NameOf(fn) is not ("main" or "roundeven" or "roundevenf"))
+            if (ShouldInternalize(fn) && NameOf(fn) is var name && name is not ("main" or "roundeven" or "roundevenf") && !exports.Contains(name))
                 LLVMSetLinkage(fn, LLVMLinkage.Internal);
         for (var global = LLVMGetFirstGlobal(module.Ref); !global.IsNull; global = LLVMGetNextGlobal(global))
             if (ShouldInternalize(global) && !NameOf(global).StartsWith("llvm.", StringComparison.Ordinal))

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A native library (NativeLib=Shared, the default for a library under PublishAot): tests/hosting.sh loads it from a C host. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <Nullable>enable</Nullable>
+    <NoWarn>$(NoWarn);CA2255</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../NativeExportsDep/NativeExportsDep.csproj" />
+  </ItemGroup>
+</Project>

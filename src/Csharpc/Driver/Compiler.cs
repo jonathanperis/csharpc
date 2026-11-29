@@ -83,9 +83,21 @@ public sealed class Compiler(CompilerOptions options)
             var (projectSettings, root, all) = ProjectLoader.Load(project, options.Configuration, options.Verbose ? Console.Error : null, options.Properties,
                 RuntimeIdentifiers.FromTriple(triple) ?? (wasm ? null : RuntimeIdentifiers.Host));
             Phase($"evaluate project ({all.Count} project(s), {projectSettings.Files.Count} file(s))");
+            // NativeAOT's hosting properties (NativeLib, ExportsFile, UnmanagedEntryPointsAssembly items); the command line's win.
+            if (options.NativeLib == NativeLibKind.None && root.NativeLib is { } nativeLib)
+                options.NativeLib = nativeLib.ToLowerInvariant() switch
+                {
+                    "shared" => NativeLibKind.Shared,
+                    "static" => NativeLibKind.Static,
+                    _ => NativeLibKind.None,
+                };
+            if (root.NativeLib is { } kind && !kind.Equals("Shared", StringComparison.OrdinalIgnoreCase) && !kind.Equals("Static", StringComparison.OrdinalIgnoreCase))
+                return Fail($"'{Path.GetFileName(project)}': NativeLib={kind}; expected Shared or Static");
+            options.ExportsFile ??= root.ExportsFile;
+            options.UnmanagedEntryPointAssemblies.AddRange(root.UnmanagedEntryPointsAssemblies);
             if (!root.OutputType.Equals("Exe", StringComparison.OrdinalIgnoreCase) && !root.OutputType.Equals("WinExe", StringComparison.OrdinalIgnoreCase)
-                && options.Emit == EmitKind.Exe)
-                return Fail($"'{Path.GetFileName(project)}' has OutputType={root.OutputType}; csharpc builds executables (use --emit obj for a library object)");
+                && options.Emit == EmitKind.Exe && options.NativeLib == NativeLibKind.None)
+                return Fail($"'{Path.GetFileName(project)}' has OutputType={root.OutputType}; csharpc builds executables, or native libraries with NativeLib=Shared|Static (use --emit obj for a library object)");
             foreach (var p in all.Where(p => p.UnresolvedReferences.Count > 0))
                 return Fail($"{Path.GetFileName(p.ProjectPath)}: <Reference> not found: {string.Join(", ", p.UnresolvedReferences)} (build the referenced assembly first, or give it a HintPath)");
             options.DefaultOutputName = root.AssemblyName;
@@ -109,7 +121,7 @@ public sealed class Compiler(CompilerOptions options)
             // reference whose entry point is the program's, and what `dotnet app.dll` would read next to
             // it (app.runtimeconfig.json) configures the runtime. File-based `#:` directives were
             // already applied by the build that produced it.
-            try { mainProgram = IlProgram.Read(mainAssembly, RuntimeIdentifiers.FromTriple(triple)); }
+            try { mainProgram = IlProgram.Read(mainAssembly, RuntimeIdentifiers.FromTriple(triple), library: options.NativeLib != NativeLibKind.None); }
             catch (InvalidOperationException e) { return Fail(e.Message); }
             options.DefaultOutputName = mainProgram.Name;
             settings = new FrontendSettings
@@ -141,6 +153,16 @@ public sealed class Compiler(CompilerOptions options)
                 AssemblyInfo = options.Inputs.Count > 0 ? ProjectLoader.FileBasedAssemblyInfo(options.Inputs[0], options.Configuration) : null,
             };
         }
+        // NativeLib (docs/04-runtime.md, "Native hosting"): a static archive when the output is named like one.
+        if (options.NativeLib == NativeLibKind.Shared && options.Output is { } named
+            && (named.EndsWith(".a", StringComparison.OrdinalIgnoreCase) || named.EndsWith(".lib", StringComparison.OrdinalIgnoreCase)))
+            options.NativeLib = NativeLibKind.Static;
+        if (options.NativeLib != NativeLibKind.None && (wasm || windows || darwin))
+            return Fail($"NativeLib={options.NativeLib} for '{triple}' is not supported by csharpc yet (Linux only so far)");
+        if (options.NativeLib == NativeLibKind.Shared && options.Static)
+            return Fail("--static links an executable; a shared library (NativeLib=Shared) links against the host's libc");
+        if (options.UnmanagedEntryPointAssemblies.Count > 0 && (wasm || windows))
+            return Fail($"--generateunmanagedentrypoints for '{triple}' is not supported by csharpc yet");
         if (UsesSystemResourceKeys(settings.RuntimeConfig))
             return Fail(UseSystemResourceKeysUnsupported);
         settings = settings with { RuntimeConfig = WithAotFeatureDefaults(settings.RuntimeConfig) };
@@ -229,7 +251,7 @@ public sealed class Compiler(CompilerOptions options)
         // Entry-point errors (several Mains, a bad <StartupObject>) are compilation-level diagnostics
         // that the per-tree diagnostics above don't include; only look for them when there's no entry
         // point, since collecting them binds the whole corelib.
-        if (errors == 0 && options.Emit == EmitKind.Exe && mainProgram is null && compilation.GetEntryPoint(CancellationToken.None) is null)
+        if (errors == 0 && options.Emit == EmitKind.Exe && options.NativeLib == NativeLibKind.None && mainProgram is null && compilation.GetEntryPoint(CancellationToken.None) is null)
             foreach (var d in compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && d.Id is "CS0017" or "CS1555" or "CS1556" or "CS1558" or "CS5001" or "CS7022"))
             {
                 WriteDiagnostic(d.ToString(), isError: true);
@@ -267,8 +289,11 @@ public sealed class Compiler(CompilerOptions options)
         if (mainProgram is not null)
         {
             mainIl = il.Assemblies.First(a => string.Equals(a.Path, mainProgram.Path, StringComparison.Ordinal));
-            entryPoint = mainIl.Definition(System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(mainProgram.EntryPointToken)) as IMethodSymbol;
-            if (entryPoint is null) return Fail($"'{mainProgram.Path}': its entry point token 0x{mainProgram.EntryPointToken:X8} is not a method");
+            if (mainProgram.EntryPointToken != 0)
+            {
+                entryPoint = mainIl.Definition(System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(mainProgram.EntryPointToken)) as IMethodSymbol;
+                if (entryPoint is null) return Fail($"'{mainProgram.Path}': its entry point token 0x{mainProgram.EntryPointToken:X8} is not a method");
+            }
         }
         // Stack traces cost a landing pad per call site: only for programs that can look at one.
         StackTraceInfo? stackTraces = null;
@@ -329,6 +354,11 @@ public sealed class Compiler(CompilerOptions options)
             GcNursery = options.GcNursery,
             GcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm,
             AllowUnsupported = options.AllowUnsupported,
+            Hosting = new NativeHosting
+            {
+                NativeLib = options.NativeLib != NativeLibKind.None,
+                EntryPointAssemblies = [.. options.UnmanagedEntryPointAssemblies.Select(ParseEntryPointAssembly)],
+            },
         };
         using var debugInfo = options.Debug
             ? codegen.Debug = new DebugInfo(codegen, settings.Files.Count > 0 ? settings.Files[0] : "program.cs", options.OptLevel > 0)
@@ -400,7 +430,7 @@ public sealed class Compiler(CompilerOptions options)
         var runtimeLto = wasm || (options.Emit == EmitKind.Exe && options.OptLevel > 0 && options.RuntimeLto && options.Sanitize is null);
         if (runtimeLto)
         {
-            RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple));
+            RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. codegen.NativeExports.Select(e => e.Name)]);
             // Everything but main is internal now: drop the runtime code this program never reaches
             // before the (much more expensive) optimization pipeline sees it.
             module.RunPasses("globaldce", target);
@@ -466,6 +496,16 @@ public sealed class Compiler(CompilerOptions options)
 
         var output = options.OutputPath;
         if (Path.GetDirectoryName(Path.GetFullPath(output)) is { } outDir) Directory.CreateDirectory(outDir);
+        // The exports file (ILC's --exportsfile): the exports with default visibility, when they are to be exported dynamically
+        // (--export-unmanaged-entrypoints, as NativeAOT's targets pass for NativeLib=Shared); a shared library always links
+        // with one, so that nothing but its exports is in its dynamic symbol table.
+        var exportDynamic = options.ExportUnmanagedEntryPoints || (options.NativeLib == NativeLibKind.Shared && options.ExportsFile is null);
+        var exportsFile = options.ExportsFile ?? (options.NativeLib == NativeLibKind.Shared && options.Emit == EmitKind.Exe
+            ? Path.Combine(Path.GetTempPath(), $"csharpc-{Environment.ProcessId}-{Path.GetFileNameWithoutExtension(output)}.exports") : null);
+        if (exportsFile is not null)
+            toolchain.WriteExportsFile(exportsFile, exportDynamic ? codegen.NativeExports.Where(e => !e.Hidden).Select(e => e.Name) : []);
+        var hosting = codegen.NativeExports.Count == 0 && options.NativeLib == NativeLibKind.None && options.ExportsFile is null ? null
+            : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. codegen.NativeExports.Select(e => e.Name)], exportsFile);
         switch (options.Emit)
         {
             case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;
@@ -480,7 +520,8 @@ public sealed class Compiler(CompilerOptions options)
                     if (prebuiltObjects is not null)
                     {
                         objects = prebuiltObjects;
-                        toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, prebuiltWeakImports!, ShimArchives(linkedShims, target.Triple), nativeLinkArguments);
+                        if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
+                        else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, prebuiltWeakImports!, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting);
                         Phase("link");
                         break;
                     }
@@ -497,11 +538,13 @@ public sealed class Compiler(CompilerOptions options)
                         target.Emit(module, obj, LLVMCodeGenFileType.Object);
                     }
                     Phase(objects.Count > 1 ? $"codegen (LLVM backend, {objects.Count} partitions)" : "codegen (LLVM backend)");
-                    toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, weakImports, ShimArchives(linkedShims, target.Triple), nativeLinkArguments);
+                    if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
+                    else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, weakImports, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting);
                     Phase("link");
                 }
                 finally
                 {
+                    if (options.ExportsFile is null && exportsFile is not null) File.Delete(exportsFile);
                     var keep = Environment.GetEnvironmentVariable("CSHARPC_KEEP_OBJ");
                     for (var i = 0; i < objects.Count; i++)
                         if (keep is not { Length: > 0 }) File.Delete(objects[i]);
@@ -521,6 +564,14 @@ public sealed class Compiler(CompilerOptions options)
             }
         if (options.Verbose) Console.Error.WriteLine($"csharpc: wrote {output}");
         return 0;
+    }
+
+    /// <summary>"Assembly" or "Assembly,HIDDEN" (ILC's --generateunmanagedentrypoints value).</summary>
+    private static (string Assembly, bool Hidden) ParseEntryPointAssembly(string value)
+    {
+        var comma = value.IndexOf(',');
+        return comma < 0 ? (value.Trim(), false)
+            : (value[..comma].Trim(), value[(comma + 1)..].Trim().Equals("HIDDEN", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>

@@ -820,7 +820,7 @@ csrt_Task* csrt_task_from_exception(void* exception, int32_t payload_size) {
 // SynchronizationContext (corelib/Tasks/SynchronizationContext.cs): while a thread's current context is
 // of a derived type, an await that captures it continues by posting to it. The corelib keeps that
 // context here and gives the hook that turns a continuation into an Action that Posts it.
-_Thread_local __attribute__((tls_model("local-exec"))) void* csrt_tl_sync_context;
+_Thread_local __attribute__((tls_model(CSRT_TLS_MODEL))) void* csrt_tl_sync_context;
 static void* (*s_sync_context_capture)(void* context, void* frame, void* action, void* flow);
 
 void csrt_sync_context_set(void* context) { csrt_tl_sync_context = context; }
