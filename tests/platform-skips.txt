@@ -363,3 +363,4 @@ macos 1522_negotiate_gss_from_il  live: .NET on macOS runs Negotiate over GSS.fr
 windows 1522_negotiate_gss_from_il  live: .NET on Windows runs Negotiate over SSPI, which falls back to NTLM with the logged-on user's credentials (#449)
 macos 1491_crypto_symmetric_from_il  live: .NET on macOS has no AES-CCM (AesCcm.IsSupported is false); AES-GCM and ChaCha20-Poly1305 are CryptoKit's, through Swift calls (#449)
 wasi 1605_crypto_aead_tamper  known gap: no OS cipher on WebAssembly (WASI): AesGcm, ChaCha20Poly1305 and AES key wrap are not there (#449)
+windows 1490_crypto_hmac_kdf_from_il  live: .NET on Windows asks CNG, so an unknown hash name is CNG's "Unknown error (0xc1000225)", as in 467 (#449)
