@@ -252,3 +252,15 @@ void csrt_ev_put(CsrtEvPayload* p, const void* v, uint32_t n) {
 }
 
 #endif
+
+#if defined(__wasi__)
+// WASI: no session ever exists (one thread cannot run EventPipe's dispatcher; corelib/UpstreamTracing.cs answers Enable with 0 there). These
+// exist so the contract's P/Invokes link where csharpc does not fold them away (-O0): each answers "no session", and nothing waits.
+#include <stdint.h>
+uint64_t csrt_ev_session_enable(uint64_t keywords, uint32_t level, uint32_t buffer_mb) { (void)keywords; (void)level; (void)buffer_mb; return 0; }
+void csrt_ev_session_disable(uint64_t id) { (void)id; }
+int32_t csrt_ev_session_info(uint64_t id, void* out) { (void)id; (void)out; return 0; }
+int32_t csrt_ev_next(uint64_t id, void* out) { (void)id; (void)out; return 0; }
+int32_t csrt_ev_wait(uint64_t id, int32_t timeout_ms) { (void)id; (void)timeout_ms; return 0; }
+void csrt_ev_signal(uint64_t id) { (void)id; }
+#endif
