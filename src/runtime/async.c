@@ -23,6 +23,7 @@
 #include "csrt.h"
 
 #include "csrt_pthread.h"
+#include "events.h"
 #ifndef _WIN32
 #include <sched.h>
 #endif
@@ -254,11 +255,28 @@ static bool dequeue_locked(intptr_t* kind, void** a, void** b, void** flow) {
 
 static void run_item(intptr_t kind, void* a, void* b);
 
+#if CSRT_HAS_RUNTIME_EVENTS
+// The Threading keyword's thread-pool events (#455, ADR 0024's addendum): ThreadPoolWorkerThreadStart when a worker starts,
+// ThreadPoolWorkerThreadWait when one runs out of work and sleeps (counts: the workers not idle, none retired: csharpc's workers never exit),
+// ThreadPoolMinMaxThreads when the pool starts (ThreadPool.GetMinThreads' and GetMaxThreads' values, as .NET's pool reports them).
+static void pool_worker_event(uint32_t id, int active) {
+    if (!CSRT_EVENTS_ON(CSRT_EV_KW_THREADING, CSRT_EV_LEVEL_INFORMATIONAL)) return;
+    CsrtEvPayload p = { .length = 0 };
+    csrt_ev_u32(&p, (uint32_t)(active > 0 ? active : 0));
+    csrt_ev_u32(&p, 0);  // RetiredWorkerThreadCount
+    csrt_ev_u16(&p, 0);
+    csrt_ev_write(id, CSRT_EV_KW_THREADING, CSRT_EV_LEVEL_INFORMATIONAL, p.bytes, p.length);
+}
+#endif
+
 void csrt_os_thread_name(const char* name);
 
 static void worker_loop(void) {
     tl_worker = true;
     csrt_os_thread_name(".NET TP Worker");
+#if CSRT_HAS_RUNTIME_EVENTS
+    pool_worker_event(CSRT_EV_TP_WORKER_START, __atomic_load_n(&s_workers, __ATOMIC_RELAXED) - __atomic_load_n(&s_idle, __ATOMIC_RELAXED));
+#endif
     for (;;) {
         intptr_t kind; void* a; void* b; void* flow;
         pthread_mutex_lock(&s_qlock);
@@ -289,6 +307,9 @@ static void worker_loop(void) {
         }
         while (!got) {
             s_idle++;
+#if CSRT_HAS_RUNTIME_EVENTS
+            pool_worker_event(CSRT_EV_TP_WORKER_WAIT, s_workers - s_idle);
+#endif
             pthread_cond_wait(&s_qcond, &s_qlock);
             s_idle--;
             got = dequeue_locked(&kind, &a, &b, &flow);
@@ -323,6 +344,17 @@ static void pool_start_locked(void) {
     const char* spin = getenv("CSRT_POOL_SPIN_US");
     s_pool_spin_ns = n > 1 ? (spin && atol(spin) >= 0 ? (int64_t)atol(spin) * 1000 : 100000) : 0;
     s_pool_spin_budget_ns = s_pool_spin_ns;
+#if CSRT_HAS_RUNTIME_EVENTS
+    if (CSRT_EVENTS_ON(CSRT_EV_KW_THREADING, CSRT_EV_LEVEL_INFORMATIONAL)) {
+        CsrtEvPayload p = { .length = 0 };
+        csrt_ev_u16(&p, (uint16_t)n);  // MinWorkerThreads: one per processor (ThreadPool.GetMinThreads)
+        csrt_ev_u16(&p, 32767);        // MaxWorkerThreads: .NET's portable pool's default
+        csrt_ev_u16(&p, 1);            // MinIOCompletionThreads
+        csrt_ev_u16(&p, 1000);         // MaxIOCompletionThreads
+        csrt_ev_u16(&p, 0);
+        csrt_ev_write(CSRT_EV_TP_MIN_MAX, CSRT_EV_KW_THREADING, CSRT_EV_LEVEL_INFORMATIONAL, p.bytes, p.length);
+    }
+#endif
     if (n < 2) n = 2;
     for (int i = 0; i < n; i++) spawn_worker_locked();
     if (!csrt_start_background_thread(timer_loop)) async_fail("csharpc: could not start the timer thread.");

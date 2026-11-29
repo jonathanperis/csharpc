@@ -790,8 +790,9 @@ public sealed partial class ModuleCodeGen
                 if ((m.IsVirtual || m.IsOverride || m.IsAbstract) && !seen.Add(root)) continue; // overridden lower down
                 MethodRecordData record;
                 try { record = MethodRecord(m, invoker: true, lazy: true); }
-                catch (CompileError)
+                catch (CompileError error)
                 {
+                    if (s_traceDam) Console.Error.WriteLine($"[csharpc] cannot describe {m} of {real}: {error.Message}");
                     // A method csharpc can't describe (a parameter of a type it doesn't support, such as Half in a
                     // Razor slice's Write overloads): listing methods of that visibility throws instead of omitting it.
                     var bit = m.DeclaredAccessibility == Accessibility.Public ? RiPublicMethods : RiNonPublicMethods;
@@ -1436,8 +1437,11 @@ public sealed partial class ModuleCodeGen
         if ((attributes & System.Reflection.ParameterAttributes.In) != 0 && PseudoAttribute("System.Runtime.InteropServices.InAttribute") is { } inAttribute) { list.Add(inAttribute); pseudo++; }
         if ((attributes & System.Reflection.ParameterAttributes.Out) != 0 && PseudoAttribute("System.Runtime.InteropServices.OutAttribute") is { } outAttribute) { list.Add(outAttribute); pseudo++; }
         if ((attributes & System.Reflection.ParameterAttributes.Optional) != 0 && PseudoAttribute("System.Runtime.InteropServices.OptionalAttribute") is { } optional) { list.Add(optional); pseudo++; }
+        // [MarshalAs] (a pseudo-custom attribute csharpc does not build): the parameter's attribute list is unknown, so reading it throws the
+        // "not supported" NotSupportedException at run time, as for a return value with [MarshalAs], while its method stays listed and
+        // describable (NativeRuntimeEventSource's QCall declarations, #455: the source's manifest lists its methods and reads only [Event]s).
         if ((attributes & System.Reflection.ParameterAttributes.HasFieldMarshal) != 0)
-            throw CompileError.Unsupported($"reflection over the [MarshalAs] parameter '{p.Name}' of '{p.ContainingSymbol}'", p);
+            return new AttributeSet(list, pseudo, true);
         return new AttributeSet(list, pseudo, false);
     }
 

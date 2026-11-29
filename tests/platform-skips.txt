@@ -360,4 +360,5 @@ macos 1602_x509_pkcs12_key_storage_flags  live: PKCS#12 keys live in a temporary
 windows 1602_x509_pkcs12_key_storage_flags  live: PKCS#12 keys live in CNG / CryptoAPI key containers on Windows, which enforce "not exportable", recorded from real .NET there
 wasi 1602_x509_pkcs12_key_storage_flags  known gap: no OpenSSL on WebAssembly (WASI): certificates throw NotSupportedException
 wasi 1603_tcplistener_disposable  opens loopback sockets: WASI preview 1 has none (PlatformNotSupportedException)
+wasi 1579_runtime_events  known gap: no runtime event session on WASI (its single thread cannot run EventPipe's dispatcher; runtime/events.c is empty there), as 1574
 windows 1575_task_event_sources  live: TplEventSource and AsyncProfilerEventSource are ETW providers on Windows, enabled by any ETW session the machine runs for them (IsEnabled reads the session state)

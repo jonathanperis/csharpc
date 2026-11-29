@@ -2943,12 +2943,45 @@ static void fin_call(FinEntry* e) {
 
 static void finalizer_loop(void) {
     gc_lock();
+#if CSRT_HAS_RUNTIME_EVENTS
+    uint32_t finalized = 0;  // in this pass: GCFinalizersBegin_V1 before its first finalizer, GCFinalizersEnd_V1 (with the count) once the queue is empty
+    bool in_pass = false;
+#endif
     for (;;) {
         FinEntry e;
         while (!fin_next(&e)) {
+#if CSRT_HAS_RUNTIME_EVENTS
+            if (in_pass) {
+                in_pass = false;
+                if (CSRT_EVENTS_ON(CSRT_EV_KW_GC, CSRT_EV_LEVEL_INFORMATIONAL)) {
+                    gc_unlock();
+                    CsrtEvPayload p = { .length = 0 };
+                    csrt_ev_u32(&p, finalized);
+                    csrt_ev_u16(&p, 0);
+                    csrt_ev_write(CSRT_EV_GC_FINALIZERS_END, CSRT_EV_KW_GC, CSRT_EV_LEVEL_INFORMATIONAL, p.bytes, p.length);
+                    gc_lock();
+                    continue;  // (the queue may have grown meanwhile)
+                }
+            }
+#endif
             pthread_cond_broadcast(&fin.idle);
             pthread_cond_wait(&fin.work, &g.lock);
         }
+#if CSRT_HAS_RUNTIME_EVENTS
+        if (!in_pass) {
+            in_pass = true;
+            finalized = 0;
+            if (CSRT_EVENTS_ON(CSRT_EV_KW_GC, CSRT_EV_LEVEL_INFORMATIONAL)) {
+                fin.running = 1;  // (WaitForPendingFinalizers must not see an empty queue and an idle thread meanwhile)
+                gc_unlock();
+                CsrtEvPayload p = { .length = 0 };
+                csrt_ev_u16(&p, 0);
+                csrt_ev_write(CSRT_EV_GC_FINALIZERS_BEGIN, CSRT_EV_KW_GC, CSRT_EV_LEVEL_INFORMATIONAL, p.bytes, p.length);
+                gc_lock();
+            }
+        }
+        finalized++;
+#endif
         fin.running = 1;
         gc_unlock();
         fin_call(&e);
@@ -3642,6 +3675,32 @@ void csrt_gc_remember(void* obj) {
 
 static void collect_now(void);
 
+#include "events.h"
+#if CSRT_HAS_RUNTIME_EVENTS
+// The GC keyword's events of one collection (#455, ADR 0024's addendum), in NativeAOT's order: GCSuspendEEBegin_V1, GCSuspendEEEnd_V1,
+// GCTriggered, GCStart_V2, GCEnd_V1, GCHeapStats_V2, GCRestartEEBegin_V1, GCRestartEEEnd_V1. Recorded with their time stamps while the world
+// is stopped (a stopped thread may hold the session queue's lock or malloc's) and written once it runs again.
+typedef struct { uint32_t id; int64_t time_stamp; CsrtEvPayload p; } GcEvent;
+static GcEvent gc_events[8];
+static int gc_event_count;
+static bool gc_induced;  // csrt_gc_collect: GC.Collect (reason 1, Induced); otherwise an allocation (reason 0, AllocSmall)
+
+static CsrtEvPayload* gc_event(uint32_t id) {
+    GcEvent* e = &gc_events[gc_event_count++];
+    e->id = id;
+    e->time_stamp = csrt_ev_timestamp();
+    e->p.length = 0;
+    return &e->p;
+}
+
+static void gc_events_write(void) {
+    uint32_t thread = csrt_ev_thread_id();
+    for (int i = 0; i < gc_event_count; i++)
+        csrt_ev_write_at(gc_events[i].id, CSRT_EV_KW_GC, CSRT_EV_LEVEL_INFORMATIONAL, gc_events[i].p.bytes, gc_events[i].p.length, gc_events[i].time_stamp, thread);
+    gc_event_count = 0;
+}
+#endif
+
 /// Every collection starts here. The caller's callee-saved registers are spilled into this frame (the
 /// jmp_buf, and the prologue's saves that __builtin_unwind_init forces), and the collecting thread's
 /// stack is scanned from this frame up (scan_own_stack).
@@ -3693,7 +3752,41 @@ __attribute__((noinline)) static void collect_now(void) {
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);  // GC.GetTotalPauseDuration
 
+#if CSRT_HAS_RUNTIME_EVENTS
+    bool gc_events_on = CSRT_EVENTS_ON(CSRT_EV_KW_GC, CSRT_EV_LEVEL_INFORMATIONAL);
+    uint32_t gc_reason = gc_induced ? 1 : 0;
+    gc_induced = false;
+    // Depth: the generation collected. csharpc's heap is one generation unless the nursery is on (GC.GetGenerationSize's contract), and
+    // that is collected as generation 2, as .NET's full collection; a nursery collection is generation 0.
+#if CSRT_HAS_NURSERY
+    uint32_t gc_depth = g.minor ? 0 : 2;
+#else
+    uint32_t gc_depth = 2;
+#endif
+    uint32_t gc_count = (uint32_t)g.collections + 1;  // GCStart's Count is 1-based, GCSuspendEEBegin's the collections before it
+    if (gc_events_on) {
+        CsrtEvPayload* p = gc_event(CSRT_EV_GC_SUSPEND_EE_BEGIN);
+        csrt_ev_u32(p, 1);  // SUSPEND_FOR_GC
+        csrt_ev_u32(p, gc_count - 1);
+        csrt_ev_u16(p, 0);  // ClrInstanceID
+    }
+#endif
     stop_world();
+#if CSRT_HAS_RUNTIME_EVENTS
+    if (gc_events_on) {
+        csrt_ev_u16(gc_event(CSRT_EV_GC_SUSPEND_EE_END), 0);
+        CsrtEvPayload* p = gc_event(CSRT_EV_GC_TRIGGERED);
+        csrt_ev_u32(p, gc_reason);
+        csrt_ev_u16(p, 0);
+        p = gc_event(CSRT_EV_GC_START);
+        csrt_ev_u32(p, gc_count);
+        csrt_ev_u32(p, gc_depth);
+        csrt_ev_u32(p, gc_reason);
+        csrt_ev_u32(p, 0);  // Type: a blocking collection
+        csrt_ev_u16(p, 0);
+        csrt_ev_u64(p, 0);  // ClientSequenceNumber
+    }
+#endif
     sort_large(g.large, g.large_count);
 #if CSRT_HAS_CONCURRENT
     cm_large = g.large;
@@ -3738,7 +3831,34 @@ __attribute__((noinline)) static void collect_now(void) {
 #else
     g.live_bytes = sweep();
 #endif
+#if CSRT_HAS_RUNTIME_EVENTS
+    if (gc_events_on) {
+        CsrtEvPayload* p = gc_event(CSRT_EV_GC_END);
+        csrt_ev_u32(p, gc_count);
+        csrt_ev_u32(p, gc_depth);
+        csrt_ev_u16(p, 0);
+        // GCHeapStats_V2: generation 0 is csharpc's whole heap (GC.GetGenerationSize's contract), all of it survivors of this collection;
+        // the other generations, the large and pinned object heaps and the counts csharpc does not keep are 0.
+        p = gc_event(CSRT_EV_GC_HEAP_STATS);
+        csrt_ev_u64(p, g.live_bytes);  // GenerationSize0
+        csrt_ev_u64(p, g.live_bytes);  // TotalPromotedSize0
+        for (int i = 0; i < 8; i++) csrt_ev_u64(p, 0);  // generations 1-3 (size, promoted), FinalizationPromotedSize, FinalizationPromotedCount
+        csrt_ev_u32(p, 0);  // PinnedObjectCount
+        csrt_ev_u32(p, 0);  // SinkBlockCount
+        csrt_ev_u32(p, 0);  // GCHandleCount
+        csrt_ev_u16(p, 0);  // ClrInstanceID
+        csrt_ev_u64(p, 0);  // GenerationSize4 (pinned object heap)
+        csrt_ev_u64(p, 0);  // TotalPromotedSize4
+        csrt_ev_u16(gc_event(CSRT_EV_GC_RESTART_EE_BEGIN), 0);
+    }
+#endif
     resume_world();
+#if CSRT_HAS_RUNTIME_EVENTS
+    if (gc_events_on) {
+        csrt_ev_u16(gc_event(CSRT_EV_GC_RESTART_EE_END), 0);
+        gc_events_write();
+    }
+#endif
     finalizer_wake();
     clock_gettime(CLOCK_MONOTONIC, &t1);
     adapt_budget(t0, t1);
@@ -3779,6 +3899,9 @@ void csrt_gc_collect(void) {
     gc_lock();
 #if CSRT_HAS_NURSERY
     g.force_major = true;
+#endif
+#if CSRT_HAS_RUNTIME_EVENTS
+    gc_induced = true;
 #endif
     collect();
     gc_unlock();
