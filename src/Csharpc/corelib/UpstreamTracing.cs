@@ -137,6 +137,60 @@ namespace CsharpcCoreLib
         public static void LogWaitHandleWaitStop(ushort clrInstanceID) { }
     }
 
+    /// <summary>
+    /// TplEventSource and AsyncProfilerEventSource (#455): .NET's Task creates them on first use, from the paths that read TplEventSource.Log
+    /// (a task's id, scheduling or running a task, waiting on one that is not complete, a continuation, Task.Delay, WhenAll/WhenAny, FromException)
+    /// and from AsyncInstrumentation's first flag load (an async method's first real suspension, a TaskAwaiter's OnCompleted, an async method that
+    /// faults), which touches TplEventSource.Log and then AsyncProfilerEventSource.Log. csharpc's tasks are its runtime's (csrt), so the code
+    /// generator and the corelib's task members call these at the same points, only when the program turns event sources on
+    /// (CoreIntrinsics.EventSourcesOn, folded at compile time; the default build calls nothing). The sources are the framework's own classes,
+    /// from the upstream slice; their events are not raised by csharpc's scheduler (docs/il-first/System.Diagnostics.Tracing.md).
+    /// </summary>
+    internal static class UpstreamTaskEventSources
+    {
+        private const string TplType = "CsharpcCoreLib.Upstream.System.Threading.Tasks.TplEventSource, CsharpcUpstream";
+        private const string AsyncProfilerType = "CsharpcCoreLib.Upstream.System.Runtime.CompilerServices.AsyncProfilerEventSource, CsharpcUpstream";
+
+        private static volatile bool s_tpl, s_async;
+
+        // Reading the field runs the class's static constructor, which creates the source (`static readonly ... Log = new ...()`).
+        [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.StaticField, Name = "Log")]
+        private static extern ref object TplLog([System.Runtime.CompilerServices.UnsafeAccessorType(TplType)] object type);
+
+        [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.StaticField, Name = "Log")]
+        private static extern ref object AsyncProfilerLog([System.Runtime.CompilerServices.UnsafeAccessorType(AsyncProfilerType)] object type);
+
+        /// <summary>A path of Task's that reads TplEventSource.Log.</summary>
+        public static void Tpl() { if (!s_tpl) CreateTpl(); }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void CreateTpl() { _ = TplLog(null); s_tpl = true; }
+
+        /// <summary>AsyncInstrumentation's first flag load (SynchronizeFlags): TplEventSource, then AsyncProfilerEventSource.</summary>
+        public static void Async() { if (!s_async) CreateAsync(); }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void CreateAsync() { Tpl(); _ = AsyncProfilerLog(null); s_async = true; }
+
+        /// <summary>Wait, Result, GetResult: Task.InternalWaitCore reads the log only when the task is not complete yet.</summary>
+        public static void TplIfPending(System.Threading.Tasks.Task task) { if (task is not null && !task.IsCompleted) Tpl(); }
+
+        /// <summary>Task.Delay: a DelayPromise (and its log) only for a delay that is not zero and a token not canceled already.</summary>
+        public static void TplIfDelay(int millisecondsDelay, System.Threading.CancellationToken token)
+        {
+            if (millisecondsDelay != 0 && !token.IsCancellationRequested) Tpl();
+        }
+
+        /// <summary>Task.WhenAll over a list: one task is returned as it is (no promise, no log); none is the completed task.</summary>
+        public static void TplIfWhenAll(System.Threading.Tasks.Task[] tasks) { if (tasks is not null && tasks.Length > 1) Tpl(); }
+
+        /// <summary>
+        /// AsyncProfilerEventSource.OnEventCommand: AsyncProfiler's configuration turns on the async instrumentation points of .NET's async
+        /// methods, which csharpc's (LLVM coroutines and its own builders) do not have, so enabling the source records nothing.
+        /// </summary>
+        public static void AsyncProfilerOnEventCommand(object source, System.Diagnostics.Tracing.EventCommandEventArgs command) { }
+    }
+
     /// <summary>The members of the tracing IL csharpc serves as NativeAOT's build of CoreLib has them (tools/il-first/slicer, csharpc profile).</summary>
     internal static class UpstreamTracing
     {

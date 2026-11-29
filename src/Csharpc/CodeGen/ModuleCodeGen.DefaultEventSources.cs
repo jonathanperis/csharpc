@@ -15,7 +15,7 @@ namespace Csharpc.CodeGen;
 /// </summary>
 public sealed partial class ModuleCodeGen
 {
-    private bool DefaultEventSourcesOn => Frontend.FrameworkIl.DefaultEventSourcesOn(RuntimeConfig);
+    internal bool DefaultEventSourcesOn => Frontend.FrameworkIl.DefaultEventSourcesOn(RuntimeConfig);
 
     private void EmitDefaultEventSources(IrBuilder b)
     {

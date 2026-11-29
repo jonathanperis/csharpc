@@ -78,12 +78,15 @@ namespace CsharpcCoreLib
         public static void AwaitOnCompleted<TAwaiter, TStateMachine>(ref object box, ref TAwaiter awaiter, ref TStateMachine stateMachine)
             where TAwaiter : INotifyCompletion where TStateMachine : IAsyncStateMachine
         {
+            // (#455: .NET's builders load the async instrumentation flags at a suspension, creating TplEventSource and AsyncProfilerEventSource)
+            if (CoreIntrinsics.EventSourcesOnFor<TStateMachine>()) UpstreamTaskEventSources.Async();
             awaiter.OnCompleted(GetMoveNext(ref box, ref stateMachine));
         }
 
         public static void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(ref object box, ref TAwaiter awaiter, ref TStateMachine stateMachine)
             where TAwaiter : ICriticalNotifyCompletion where TStateMachine : IAsyncStateMachine
         {
+            if (CoreIntrinsics.EventSourcesOnFor<TStateMachine>()) UpstreamTaskEventSources.Async();
             awaiter.UnsafeOnCompleted(GetMoveNext(ref box, ref stateMachine));
         }
 
@@ -154,6 +157,7 @@ namespace CsharpcCoreLib
         public void SetException(Exception exception)
         {
             if (exception == null) throw new ArgumentNullException("exception");
+            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Async(); // (the faulting method's box loads the flags)
             if (!CoreIntrinsics.TryFaultAsyncTask(Task, exception)) throw new InvalidOperationException(AsyncBuilderCore.AlreadyCompleted);
         }
     }
@@ -207,6 +211,7 @@ namespace CsharpcCoreLib
         public void SetException(Exception exception)
         {
             if (exception == null) throw new ArgumentNullException("exception");
+            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Async(); // (the faulting method's box loads the flags)
             if (!CoreIntrinsics.TryFaultAsyncTask(Task, exception)) throw new InvalidOperationException(AsyncBuilderCore.AlreadyCompleted);
         }
     }

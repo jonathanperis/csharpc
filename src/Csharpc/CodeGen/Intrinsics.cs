@@ -662,6 +662,7 @@ internal static class Intrinsics
     {
         static LLVMValueRef Wait(FunctionCodeGen g, LLVMValueRef task)
         {
+            g.TaskEventSources("TplIfPending", task); // (#455: Task.InternalWaitCore reads TplEventSource.Log for a task not complete yet)
             g.CallRuntime("csrt_task_wait", g.Module.Llvm.Void, [g.Module.Llvm.Ptr], task);
             return task;
         }
@@ -674,6 +675,7 @@ internal static class Intrinsics
         {
             var result = ((INamedTypeSymbol)g.TypeOf(inv)!).TypeArguments.FirstOrDefault();
             var size = result is null ? 0 : (long)g.Module.Types.Target.SizeOf(g.Module.Types.Storage(result));
+            g.TaskEventSources("Tpl");
             return g.StampTask(g.CallRuntime("csrt_task_from_exception", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr, g.Module.Llvm.I32], Arg(g, inv, 0),
                 g.Module.Llvm.ConstInt(g.Module.Llvm.I32, size)), g.TypeOf(inv));
         };
@@ -869,10 +871,20 @@ internal static class Intrinsics
             g.CallRuntime("csrt_token_throw_if_cancellation_requested", g.Module.Llvm.Void, [g.Module.Llvm.Ptr], g.EmitValue(inv.Instance!));
             return default;
         };
+        // (#455: a DelayPromise reads TplEventSource.Log)
         t[$"{Tasks}.Task.Delay(int, {Th}.CancellationToken)"] = (g, inv) =>
-            g.CallRuntime("csrt_task_delay_token", g.Module.Llvm.Ptr, [g.Module.Llvm.I32, g.Module.Llvm.Ptr], Arg(g, inv, 0), Arg(g, inv, 1));
+        {
+            var (delay, token) = (Arg(g, inv, 0), Arg(g, inv, 1));
+            g.TaskEventSources("TplIfDelay", delay, token);
+            return g.CallRuntime("csrt_task_delay_token", g.Module.Llvm.Ptr, [g.Module.Llvm.I32, g.Module.Llvm.Ptr], delay, token);
+        };
 
-        t[$"{Tasks}.Task.Delay(int)"] = (g, inv) => g.CallRuntime("csrt_task_delay", g.Module.Llvm.Ptr, [g.Module.Llvm.I32], Arg(g, inv, 0));
+        t[$"{Tasks}.Task.Delay(int)"] = (g, inv) =>
+        {
+            var delay = Arg(g, inv, 0);
+            g.TaskEventSources("TplIfDelay", delay, LlvmContext.Null(g.Module.Llvm.Ptr));
+            return g.CallRuntime("csrt_task_delay", g.Module.Llvm.Ptr, [g.Module.Llvm.I32], delay);
+        };
         t[$"{Tasks}.Task.Yield()"] = (g, _) => LlvmContext.Null(g.Module.Llvm.Ptr);
         // .NET's cache first (corelib/Tasks/TaskCache.cs: true/false, -1..8, default values share one task), else a new completed task.
         t[$"{Tasks}.Task.FromResult(TResult)"] = (g, inv) => g.CachedOrCompletedTask(Arg(g, inv, 0), ((INamedTypeSymbol)g.TypeOf(inv)!).TypeArguments[0]);
@@ -880,6 +892,7 @@ internal static class Intrinsics
         IntrinsicHandler whenAll = (g, inv) =>
         {
             var tasks = g.TaskArrayArgument(inv.Arguments[0]);
+            g.TaskEventSources("TplIfWhenAll", tasks); // (#455: a WhenAll promise reads TplEventSource.Log)
             var result = ((INamedTypeSymbol)g.TypeOf(inv)!).TypeArguments.FirstOrDefault() is IArrayTypeSymbol array ? array.ElementType : null;
             var size = result is null ? 0 : (long)g.Module.Types.Target.SizeOf(g.Module.Types.Storage(result));
             return g.StampTask(g.CallRuntime("csrt_task_when_all", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr, g.Module.Llvm.I32], tasks, g.Module.Llvm.ConstInt(g.Module.Llvm.I32, size)), g.TypeOf(inv));
@@ -889,11 +902,18 @@ internal static class Intrinsics
         t[$"{Tasks}.Task.WhenAll({Tasks}.Task<TResult>[])"] = whenAll;
         t[$"{Tasks}.Task.WhenAll(System.ReadOnlySpan<{Tasks}.Task<TResult>>)"] = whenAll;
         IntrinsicHandler whenAny = (g, inv) =>
-            g.StampTask(g.CallRuntime("csrt_task_when_any", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr], g.TaskArrayArgument(inv.Arguments[0])), g.TypeOf(inv));
+        {
+            var tasks = g.TaskArrayArgument(inv.Arguments[0]);
+            g.TaskEventSources("Tpl"); // (#455: WhenAny's promise continues on each task, which reads TplEventSource.Log)
+            return g.StampTask(g.CallRuntime("csrt_task_when_any", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr], tasks), g.TypeOf(inv));
+        };
         t[$"{Tasks}.Task.WhenAny({Tasks}.Task[])"] = whenAny;
         IntrinsicHandler whenAnyPair = (g, inv) =>
-            g.StampTask(g.CallRuntime("csrt_task_when_any", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr],
-                g.ObjectArray([.. inv.Arguments.OrderBy(a => a.Parameter!.Ordinal).Select(a => a.Value)])), g.TypeOf(inv));
+        {
+            var tasks = g.ObjectArray([.. inv.Arguments.OrderBy(a => a.Parameter!.Ordinal).Select(a => a.Value)]);
+            g.TaskEventSources("Tpl");
+            return g.StampTask(g.CallRuntime("csrt_task_when_any", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr], tasks), g.TypeOf(inv));
+        };
         t[$"{Tasks}.Task.WhenAny({Tasks}.Task, {Tasks}.Task)"] = whenAnyPair;
         t[$"{Tasks}.Task.WhenAny({Tasks}.Task<TResult>, {Tasks}.Task<TResult>)"] = whenAnyPair;
         t[$"{Tasks}.Task.WhenAny(System.ReadOnlySpan<{Tasks}.Task>)"] = whenAny;
@@ -901,12 +921,22 @@ internal static class Intrinsics
         t[$"{Tasks}.Task.WhenAny(System.ReadOnlySpan<{Tasks}.Task<TResult>>)"] = whenAny;
 
         // Task.Run queues the work on the thread pool (runtime/async.c, docs/10-async.md).
+        // (#455: scheduling and running a task read TplEventSource.Log; UpstreamTaskEventSources creates it then, with event sources on.)
         t[$"{Tasks}.Task.Run(System.Action)"] = (g, inv) =>
-            g.CallRuntime("csrt_task_run_action", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr], Arg(g, inv, 0));
+        {
+            var action = Arg(g, inv, 0);
+            g.TaskEventSources("Tpl");
+            return g.CallRuntime("csrt_task_run_action", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr], action);
+        };
         t[$"{Tasks}.Task.Run(System.Func<{Tasks}.Task>)"] = (g, inv) =>
-            g.CallRuntime("csrt_task_run_func_task", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr, g.Module.Llvm.I32], Arg(g, inv, 0), g.Module.Llvm.ConstInt(g.Module.Llvm.I32, 0));
+        {
+            var function = Arg(g, inv, 0);
+            g.TaskEventSources("Tpl");
+            return g.CallRuntime("csrt_task_run_func_task", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr, g.Module.Llvm.I32], function, g.Module.Llvm.ConstInt(g.Module.Llvm.I32, 0));
+        };
         t[$"{Tasks}.Task.Run(System.Func<{Tasks}.Task<TResult>>)"] = (g, inv) =>
         {
+            g.TaskEventSources("Tpl");
             var result = ((INamedTypeSymbol)g.TypeOf(inv)!).TypeArguments[0];
             var size = (long)g.Module.Types.Target.SizeOf(g.Module.Types.Storage(result));
             return g.StampTask(g.CallRuntime("csrt_task_run_func_task", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr, g.Module.Llvm.I32], Arg(g, inv, 0), g.Module.Llvm.ConstInt(g.Module.Llvm.I32, size)), g.TypeOf(inv));
@@ -918,6 +948,7 @@ internal static class Intrinsics
             var result = ((INamedTypeSymbol)g.TypeOf(inv)!).TypeArguments[0];
             var size = (long)g.Module.Types.Target.SizeOf(g.Module.Types.Storage(result));
             var thunk = g.Module.TaskRunThunk(result);
+            g.TaskEventSources("Tpl");
             return g.StampTask(g.CallRuntime("csrt_task_run_thunk", l.Ptr, [l.Ptr, l.Ptr, l.I32], thunk.Fn, Arg(g, inv, 0), l.ConstInt(l.I32, size)), g.TypeOf(inv));
         };
 
@@ -951,7 +982,9 @@ internal static class Intrinsics
         IntrinsicHandler OnCompleted(string runtime) => (g, inv) =>
         {
             var task = g.EmitValue(inv.Instance!);
-            g.CallRuntime(runtime, g.Module.Llvm.Void, [g.Module.Llvm.Ptr, g.Module.Llvm.Ptr], task, Arg(g, inv, 0));
+            var continuation = Arg(g, inv, 0);
+            g.TaskEventSources("Async"); // (#455: TaskAwaiter.OnCompletedInternal loads the async instrumentation flags)
+            g.CallRuntime(runtime, g.Module.Llvm.Void, [g.Module.Llvm.Ptr, g.Module.Llvm.Ptr], task, continuation);
             return default;
         };
         foreach (var awaiter in TaskAwaiterTypes)
@@ -969,7 +1002,9 @@ internal static class Intrinsics
         IntrinsicHandler queue = (g, inv) =>
         {
             g.EmitValue(inv.Instance!);
-            g.CallRuntime("csrt_yield_action", g.Module.Llvm.Void, [g.Module.Llvm.Ptr], Arg(g, inv, 0));
+            var continuation = Arg(g, inv, 0);
+            g.TaskEventSources("Tpl"); // (#455: YieldAwaiter.QueueContinuation reads TplEventSource.Log)
+            g.CallRuntime("csrt_yield_action", g.Module.Llvm.Void, [g.Module.Llvm.Ptr], continuation);
             return default;
         };
         t[$"{yieldAwaiter}.OnCompleted(System.Action)"] = queue;
@@ -1008,7 +1043,12 @@ internal static class Intrinsics
             g.NullCheck(task); // a null Task throws NullReferenceException (csrt_task_status reads null as a default ValueTask)
             return g.CallRuntime("csrt_task_status", g.Module.Llvm.I32, [g.Module.Llvm.Ptr], task);
         };
-        t[$"{Tasks}.Task.Id"] = (g, p) => g.CallRuntime("csrt_task_id", g.Module.Llvm.I32, [g.Module.Llvm.Ptr], g.EmitValue(p.Instance!));
+        t[$"{Tasks}.Task.Id"] = (g, p) =>
+        {
+            var task = g.EmitValue(p.Instance!);
+            g.TaskEventSources("Tpl"); // (#455: Task.NewId reads TplEventSource.Log)
+            return g.CallRuntime("csrt_task_id", g.Module.Llvm.I32, [g.Module.Llvm.Ptr], task);
+        };
         // AsyncState and CreationOptions: kept for the tasks that have them (corelib/Tasks/TaskState.cs).
         foreach (var name in new[] { "AsyncState", "CreationOptions" })
             t[$"{Tasks}.Task.{name}"] = (g, p) =>
@@ -1040,6 +1080,7 @@ internal static class Intrinsics
         PropertyHandler result = (g, p) =>
         {
             var task = g.EmitValue(p.Instance!);
+            g.TaskEventSources("TplIfPending", task);
             g.CallRuntime("csrt_task_wait", g.Module.Llvm.Void, [g.Module.Llvm.Ptr], task);
             ThrowAggregate(g, task, ResultFrames); // .Result wraps failures in an AggregateException
             return g.TaskResult(task, g.TypeOf(p));
