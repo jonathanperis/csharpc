@@ -6,6 +6,8 @@
 #                                          runtime, from the host's main thread and from a thread of its own
 #   tests/projects/hosting/SplitInitApp    CustomNativeMain (--splitinit): the host's main (hostmain.c) calls the program's
 #                                          export, then __managed__Main, then the export again
+#   tests/projects/hosting/ModuleInit      module initializers of every assembly (project references, an IL-only
+#                                          assembly written by gen-weaved.cs), run at startup in NativeAOT's order
 #
 # Each output is compared with tests/projects/hosting/<name>.expected, recorded from a NativeAOT publish of the same project
 # run by the same host (tests/hosting.sh --regen re-records them; it needs the NativeAOT toolchain). Linux only for now.
@@ -46,6 +48,9 @@ clang -O1 -c "$HOSTING/hostmain.c" -o "$WORK/hostmain.o" || { echo "FAIL native 
 run_split() { # output-file program
   "$2" first second > "$1" 2>&1; echo "exit code $?" >> "$1"
 }
+# An assembly only IL tools write: its module constructor also has `ldnull; call GC.KeepAlive` and `newobj; call M(C)`.
+"$DOTNET" run "$HOSTING/ModuleInit/gen-weaved.cs" -- "$WORK/Weaved.dll" > "$WORK/log" 2>&1 \
+  || { echo "FAIL native hosting: writing Weaved.dll"; sed 's/^/     /' "$WORK/log" | head; exit 1; }
 
 if [[ $REGEN == 1 ]]; then
   # The oracle: NativeAOT's library, loaded by the same host.
@@ -59,6 +64,11 @@ if [[ $REGEN == 1 ]]; then
     || { echo "FAIL regen: NativeAOT publish (CustomNativeMain)"; tail -20 "$WORK/log"; exit 1; }
   run_split "$HOSTING/split-init.expected" "$WORK/aot-split/SplitInitApp"
   echo "recorded tests/projects/hosting/split-init.expected (NativeAOT)"
+  "$DOTNET" publish "$WORK/src/ModuleInit/App/App.csproj" -c Release -r "$("$DOTNET" --info 2>/dev/null | sed -n "s/^ *RID: *//p" | head -1)" \
+    -p:PublishAot=true -p:WeavedPath="$WORK/Weaved.dll" -o "$WORK/aot-init" -v quiet > "$WORK/log" 2>&1 \
+    || { echo "FAIL regen: NativeAOT publish (ModuleInit)"; tail -20 "$WORK/log"; exit 1; }
+  "$WORK/aot-init/App" > "$HOSTING/module-init.expected"
+  echo "recorded tests/projects/hosting/module-init.expected (NativeAOT, exit $?)"
   exit 0
 fi
 
@@ -79,6 +89,18 @@ if (cd "$WORK/src/SplitInitApp" && "$DOTNET" build -c Release -v quiet > "$WORK/
         "$WORK/src/SplitInitApp/bin/Release/net11.0/SplitInitApp.dll" -o "$WORK/split-il/SplitInitApp" >> "$WORK/log" 2>&1; then
   run_split "$WORK/actual" "$WORK/split-il/SplitInitApp"; check "--splitinit from IL (-O0)" "$SPLIT_EXPECTED" "$WORK/actual"
 else echo "FAIL --splitinit from IL"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
+
+# Module initializers of every assembly, in NativeAOT's order: the projects folded into the program, then the program as IL
+# (its references compiled from IL too).
+fresh
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/src/ModuleInit/App/App.csproj" -p:WeavedPath="$WORK/Weaved.dll" -o "$WORK/init/" > "$WORK/log" 2>&1; then
+  "$WORK/init/App" > "$WORK/actual" 2>&1; check "module initializers of every assembly: csharpc <project>" "$HOSTING/module-init.expected" "$WORK/actual"
+else echo "FAIL module initializers: csharpc <project>"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
+fresh
+if (cd "$WORK/src/ModuleInit/App" && "$DOTNET" build -c Release -v quiet -p:WeavedPath="$WORK/Weaved.dll" > "$WORK/log" 2>&1) \
+   && "$DOTNET" "$CSHARPC_DLL" "$WORK/src/ModuleInit/App/bin/Release/net11.0/App.dll" -o "$WORK/init-il/" >> "$WORK/log" 2>&1; then
+  "$WORK/init-il/App" > "$WORK/actual" 2>&1; check "module initializers of every assembly: the program as IL" "$HOSTING/module-init.expected" "$WORK/actual"
+else echo "FAIL module initializers: the program as IL"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
 
 if [[ $HOST_OS != linux ]]; then
   echo; echo "$pass passed, $fail failed (NativeLib: Linux only)"

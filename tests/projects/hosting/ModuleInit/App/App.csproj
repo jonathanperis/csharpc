@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Module initializers of every assembly (tests/hosting.sh, #294): NativeAOT runs them all at startup, references first:
+       here a chain, App -> LibC -> LibA -> LibB -> Weaved (an IL-only assembly), so the order is the references' alone. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <NoWarn>$(NoWarn);CA2255</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LibC/LibC.csproj" />
+  </ItemGroup>
+</Project>

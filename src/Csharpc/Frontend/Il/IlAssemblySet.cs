@@ -280,31 +280,72 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         Reader.GetFieldDefinition(MetadataTokens.FieldDefinitionHandle(MetadataTokens.GetRowNumber(MetadataTokens.EntityHandle(field.OriginalDefinition.MetadataToken))));
 
     /// <summary>
-    /// What the module constructor (`&lt;Module&gt;..cctor`, which Roslyn's symbols hide) calls: for C#, the
-    /// [ModuleInitializer] methods in the order csc chose. A module constructor doing anything else (IL
-    /// weavers) is rejected rather than half run.
+    /// One thing the module constructor (`&lt;Module&gt;..cctor`) does: call a static method, with no argument or with a new
+    /// instance of a class (<c>newobj C::.ctor(); call M(C)</c>, a registration some generators emit).
     /// </summary>
-    public List<IMethodSymbol> ModuleConstructorCalls()
+    public sealed record ModuleConstructorStep(IMethodSymbol Method, IMethodSymbol? NewArgument);
+
+    /// <summary>
+    /// What the module constructor (`&lt;Module&gt;..cctor`, which Roslyn's symbols hide) does: for C#, call the
+    /// [ModuleInitializer] methods in the order csc chose; also <c>newobj C::.ctor(); call M(C)</c>, and
+    /// <c>ldnull; call GC.KeepAlive</c> (nothing). A module constructor doing anything else (IL weavers) is rejected rather
+    /// than half run.
+    /// </summary>
+    public List<ModuleConstructorStep> ModuleConstructorSteps()
     {
-        List<IMethodSymbol> calls = [];
+        List<ModuleConstructorStep> steps = [];
         var module = Reader.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(1)); // <Module> is always row 1
         foreach (var handle in module.GetMethods())
         {
             var definition = Reader.GetMethodDefinition(handle);
             if (!Reader.StringComparer.Equals(definition.Name, ".cctor") || definition.RelativeVirtualAddress == 0) continue;
-            foreach (var instruction in IlDecoder.Decode(Pe.GetMethodBody(definition.RelativeVirtualAddress).GetILReader()))
+            var instructions = IlDecoder.Decode(Pe.GetMethodBody(definition.RelativeVirtualAddress).GetILReader()).Where(i => i.OpCode != ILOpCode.Nop).ToList();
+            IlException Unsupported(IlInstruction instruction) =>
+                new($"the module constructor of {Name} does more than call module initializers ({instruction}); not supported by csharpc yet");
+            for (var k = 0; k < instructions.Count; k++)
+            {
+                var instruction = instructions[k];
                 switch (instruction.OpCode)
                 {
-                    case ILOpCode.Nop or ILOpCode.Ret: break;
+                    case ILOpCode.Ret: break;
                     case ILOpCode.Call when Definition(MetadataTokens.EntityHandle(instruction.Token)) is IMethodSymbol { IsStatic: true, Parameters.Length: 0 } target:
-                        calls.Add(target);
+                        steps.Add(new ModuleConstructorStep(target, null));
+                        break;
+                    // ldnull; call GC.KeepAlive(object): keeps nothing alive.
+                    case ILOpCode.Ldnull when k + 1 < instructions.Count && instructions[k + 1].OpCode == ILOpCode.Call
+                            && ResolveMember(instructions[k + 1].Token, default) is IMethodSymbol { Name: "KeepAlive", IsStatic: true, Parameters.Length: 1, ContainingType: { Name: "GC" } gc }
+                            && gc.ContainingNamespace?.ToDisplayString() == "System":
+                        k++;
+                        break;
+                    // newobj C::.ctor(); call static M(C)
+                    case ILOpCode.Newobj when k + 1 < instructions.Count && instructions[k + 1].OpCode == ILOpCode.Call
+                            && ResolveMember(instruction.Token, default) is IMethodSymbol { MethodKind: MethodKind.Constructor, Parameters.Length: 0, ContainingType: { TypeKind: TypeKind.Class, IsAbstract: false } created } constructor
+                            && ResolveMember(instructions[k + 1].Token, default) is IMethodSymbol { IsStatic: true, Parameters.Length: 1, ReturnsVoid: true } registration
+                            && registration.Parameters[0].RefKind == RefKind.None && !registration.IsGenericMethod
+                            && (registration.Parameters[0].Type.SpecialType == SpecialType.System_Object
+                                || created.AllInterfaces.Contains(registration.Parameters[0].Type, SymbolEqualityComparer.Default)
+                                || InheritsFrom(created, registration.Parameters[0].Type)):
+                        steps.Add(new ModuleConstructorStep(registration, constructor));
+                        k++;
                         break;
                     default:
-                        throw new IlException($"the module constructor of {Name} does more than call module initializers ({instruction}); not supported by csharpc yet");
+                        throw Unsupported(instruction);
                 }
+            }
         }
-        return calls;
+        return steps;
+
+        static bool InheritsFrom(INamedTypeSymbol type, ITypeSymbol baseType)
+        {
+            for (INamedTypeSymbol? t = type; t is not null; t = t.BaseType)
+                if (SymbolEqualityComparer.Default.Equals(t, baseType)) return true;
+            return false;
+        }
     }
+
+    /// <summary>Every method the module constructor calls (<see cref="ModuleConstructorSteps"/>): the roots it adds.</summary>
+    public IEnumerable<IMethodSymbol> ModuleConstructorMethods() =>
+        ModuleConstructorSteps().SelectMany(s => s.NewArgument is { } constructor ? [constructor, s.Method] : new[] { s.Method });
 
     /// <summary>The IL body of a method defined in this assembly (null: abstract, extern, runtime-implemented).</summary>
     public MethodBodyBlock? Body(IMethodSymbol method)
