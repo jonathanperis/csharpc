@@ -152,6 +152,8 @@ public sealed partial class FunctionCodeGen
                 CoroutineKind.Iterator => "csrt_iterator_fault",
                 _ => "csrt_async_iterator_fault",
             };
+            // An async method that faults: .NET's builder creates its task's box there, which loads the async instrumentation flags.
+            if (kind == CoroutineKind.Async) TaskEventSources("Async");
             CallRuntime(faultFn, L.Void, [L.Ptr, L.Ptr], coro.Promise, escaped);
             _b.Br(coro.Cleanup);
         }
@@ -387,6 +389,7 @@ public sealed partial class FunctionCodeGen
         var ready = NewBlock("await.ready");
         _b.CondBr(CallCoreLibGeneric("ValueTaskAwait`1", "IsCompleted", [resultType], value), ready, wait);
         _b.PositionAtEnd(wait);
+        TaskEventSources("Async"); // (.NET's builder loads the async instrumentation flags at a suspension)
         var save = CoroSave();
         CallCoreLibGeneric("ValueTaskAwait`1", "OnCompleted", [resultType], value, _b.Cast(LLVMOpcode.PtrToInt, coro.Handle, T.NativeInt));
         Suspend(coro.Cleanup, save);
@@ -399,6 +402,7 @@ public sealed partial class FunctionCodeGen
     private void AwaitYield()
     {
         var coro = _coro!;
+        TaskEventSources("Async");
         var yieldSave = CoroSave();
         CallRuntime("csrt_async_yield", L.Void, [L.Ptr], coro.Handle);
         Suspend(coro.Cleanup, yieldSave);
@@ -412,6 +416,7 @@ public sealed partial class FunctionCodeGen
         var ready = NewBlock("await.ready");
         _b.CondBr(CallRuntime("csrt_task_is_completed", L.I1, [L.Ptr], task), ready, wait);
         _b.PositionAtEnd(wait);
+        TaskEventSources("Async");
         var awaitSave = CoroSave();
         CallRuntime(onCompleted, L.Void, [L.Ptr, L.Ptr], task, coro.Handle);
         Suspend(coro.Cleanup, awaitSave);

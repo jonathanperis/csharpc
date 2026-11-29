@@ -1,0 +1,8 @@
+start: -
+42
+sync-completing async method, awaited: -
+first suspension: System.Threading.Tasks.TplEventSource, System.Runtime.CompilerServices.AsyncProfilerEventSource
+6
+later awaits: -
+failed
+faulted async method: -

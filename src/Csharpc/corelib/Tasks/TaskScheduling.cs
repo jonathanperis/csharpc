@@ -85,6 +85,7 @@ namespace CsharpcCoreLib
 
         internal void Schedule(Task task, Action work)
         {
+            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Tpl(); // (#455: Task.ScheduleAndStart reads TplEventSource.Log)
             TaskSupport.MarkQueued(task); // Task.Status: WaitingToRun from here, Running once the work starts
             if (this is ThreadPoolTaskSchedulerImpl)
             {
@@ -109,6 +110,7 @@ namespace CsharpcCoreLib
         // TryExecuteTaskInline first and gets the task queued when it declines.
         internal void RunInline(Task task, Action work)
         {
+            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Tpl();
             TaskSupport.MarkQueued(task);
             if (this is ThreadPoolTaskSchedulerImpl)
             {
@@ -354,6 +356,7 @@ namespace CsharpcCoreLib
             if (callback == null) throw new ArgumentNullException(callbackName);
             if (scheduler == null) throw new ArgumentNullException("scheduler");
             TaskCreationOptions creation = CreationOptionsFromContinuationOptions(options);
+            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Tpl(); // (#455: Task.ContinueWithCore reads TplEventSource.Log)
             TaskCompletionSource tcs = new TaskCompletionSource();
             AttachToParent(tcs.Task, creation);
             TaskState.Set(tcs.Task, state, creation);
@@ -368,6 +371,7 @@ namespace CsharpcCoreLib
             if (callback == null) throw new ArgumentNullException("continuationFunction");
             if (scheduler == null) throw new ArgumentNullException("scheduler");
             TaskCreationOptions creation = CreationOptionsFromContinuationOptions(options);
+            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Tpl();
             TaskCompletionSource<TResult> tcs = new TaskCompletionSource<TResult>();
             AttachToParent(tcs.Task, creation);
             TaskState.Set(tcs.Task, state, creation);
@@ -813,6 +817,7 @@ namespace CsharpcCoreLib
         public static bool Wait(Task task, int millisecondsTimeout, CancellationToken cancellationToken)
         {
             if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException("millisecondsTimeout");
+            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.TplIfPending(task); // (#455: InternalWaitCore, for a task not complete yet)
             if (task.IsCompletedSuccessfully) return true;
             if (!task.IsCompleted)
             {
