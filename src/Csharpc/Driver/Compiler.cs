@@ -507,8 +507,12 @@ public sealed class Compiler(CompilerOptions options)
             ? Path.Combine(Path.GetTempPath(), $"csharpc-{Environment.ProcessId}-{Path.GetFileNameWithoutExtension(output)}.exports") : null);
         if (exportsFile is not null)
             toolchain.WriteExportsFile(exportsFile, exportDynamic ? codegen.NativeExports.Where(e => !e.Hidden).Select(e => e.Name) : []);
-        var hosting = codegen.NativeExports.Count == 0 && options.NativeLib == NativeLibKind.None && options.ExportsFile is null ? null
-            : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. codegen.NativeExports.Select(e => e.Name)], exportsFile);
+        // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
+        // PublishAot project, and an executable without exports needs none (on Windows and wasm, where exports are refused, a
+        // version script is not even a linker input).
+        var exports = codegen.NativeExports.Count > 0 || options.NativeLib != NativeLibKind.None;
+        var hosting = !exports ? null
+            : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. codegen.NativeExports.Select(e => e.Name)], windows || wasm ? null : exportsFile);
         switch (options.Emit)
         {
             case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;
