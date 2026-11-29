@@ -1,0 +1,37 @@
+DefaultKeySet:
+  load: key=True
+  sign: 256 verifies=True
+  export pkcs8: round trip=True
+  export pkcs12: key=True same=True
+Exportable:
+  load: key=True
+  sign: 256 verifies=True
+  export pkcs8: round trip=True
+  export pkcs12: key=True same=True
+UserKeySet:
+  load: key=True
+  sign: 256 verifies=True
+  export pkcs8: round trip=True
+  export pkcs12: key=True same=True
+UserKeySet, Exportable:
+  load: key=True
+  sign: 256 verifies=True
+  export pkcs8: round trip=True
+  export pkcs12: key=True same=True
+EphemeralKeySet:
+  load: key=True
+  sign: 256 verifies=True
+  export pkcs8: round trip=True
+  export pkcs12: key=True same=True
+Exportable, EphemeralKeySet:
+  load: key=True
+  sign: 256 verifies=True
+  export pkcs8: round trip=True
+  export pkcs12: key=True same=True
+UserKeySet, MachineKeySet:
+  load: key=True
+  sign: 256 verifies=True
+  export pkcs8: round trip=True
+  export pkcs12: key=True same=True
+PersistKeySet, EphemeralKeySet:
+  load: ArgumentException: The flags 'PersistKeySet, EphemeralKeySet' may not be specified together. (Parameter 'keyStorageFlags')

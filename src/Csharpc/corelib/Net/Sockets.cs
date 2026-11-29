@@ -1270,8 +1270,10 @@ namespace CsharpcCoreLib
         }
     }
 
+    // IDisposable as .NET's (since .NET 8): without it, `using var listener = new TcpListener(...)` compiled to a cast that threw
+    // InvalidCastException at run time (sample 1603).
     [Shadows("System.Net.Sockets.TcpListener")]
-    public class TcpListenerImpl
+    public class TcpListenerImpl : IDisposable
     {
         private readonly IPEndPoint _endPoint;
         private Socket _server;
