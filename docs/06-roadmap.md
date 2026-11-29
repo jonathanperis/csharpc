@@ -521,6 +521,8 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 - Synchronization primitives 4.4x NativeAOT, `sync_throughput` (#428).
 - Ascii and Base64 from CoreLib IL 1.95x slower: the ISA paths are not taken (#434).
 - Tracing from IL: EventSource throughput 1.28x slower (#454).
+- Task tracing: TplEventSource and AsyncProfilerEventSource exist at .NET's first-use points, but csharpc's own task scheduler raises
+  none of their events, and `Parallel` has no `Parallel.EventSource` (#455, #527).
 - BigInteger from IL 1.12x slower despite 26 % fewer instructions (#448).
 - Convert from CoreLib IL 1.10x slower despite fewer instructions (#435).
 - String helpers from CoreLib IL 0.90x–1.06x of NativeAOT despite 21 % fewer instructions (#446).
@@ -540,6 +542,8 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 - Hashtable from the framework's IL: SR.Format in Insert pulls in composite and number formatting (+30 % size, +3 % instructions) (#373).
 - Release bundle: ship only the framework assemblies the IL route can reach (the bundle grew from 59.9 to 92.7 MB) (#379).
 - Do not link the NonBacktracking regex engine when RegexOptions is a constant without NonBacktracking (#214).
+- An `EventSourceSupport=true` hello world is 4 084 760 B against NativeAOT's 3 726 368 B (linux-x64): most of the difference is
+  NativeRuntimeEventSource's manifest metadata, kept for reflection (#455, #529).
 
 ### Types still to serve from the framework's IL (was #475; ADR 0023/0024)
 - Crypto from the framework's IL on macOS, Windows and WASI; Linux is flipped (#449).
