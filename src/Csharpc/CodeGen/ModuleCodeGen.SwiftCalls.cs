@@ -135,13 +135,17 @@ public sealed partial class ModuleCodeGen
         ir.Append("target datalayout = \"").Append(Marshal(Native.LLVMGetDataLayoutStr(Module.Ref))).Append("\"\n");
         ir.Append("target triple = \"").Append(Marshal(Native.LLVMGetTarget(Module.Ref))).Append("\"\n");
         var callee = direct ? $"@\"{entry}\"" : "%fn";
-        if (direct) ir.Append($"declare swiftcc {ret} @\"{entry}\"({string.Join(", ", calleeParams)})\n");
-        ir.Append($"define hidden {(method.ReturnsVoid ? "void" : T(nativeRet))} @\"{name}\"({string.Join(", ", thunkParams)}) {{\nentry:\n");
+        // nounwind: a Swift function reports failure in the error register and never unwinds, so the call is never an invoke, even
+        // where the stub is inlined into a try region. That also keeps it clear of an LLVM 18 AArch64 bug: an invoke of a swifterror
+        // call whose landing pad does not resume loses its end-of-range label, and the exception table cannot be assembled
+        // (".uleb128 expression is not absolute", sample 1605 at -O2).
+        if (direct) ir.Append($"declare swiftcc {ret} @\"{entry}\"({string.Join(", ", calleeParams)}) #0\n");
+        ir.Append($"define hidden {(method.ReturnsVoid ? "void" : T(nativeRet))} @\"{name}\"({string.Join(", ", thunkParams)}) #0 {{\nentry:\n");
         if (errorSlot is not null) ir.Append("  %err = alloca swifterror ptr, align 8\n  store ptr null, ptr %err, align 8\n");
         foreach (var line in body) ir.Append(line).Append('\n');
-        ir.Append(method.ReturnsVoid ? "  " : "  %r = ").Append($"call swiftcc {ret} {callee}({string.Join(", ", callArgs)})\n");
+        ir.Append(method.ReturnsVoid ? "  " : "  %r = ").Append($"call swiftcc {ret} {callee}({string.Join(", ", callArgs)}) #0\n");
         if (errorSlot is not null) ir.Append($"  %e = load ptr, ptr %err, align 8\n  store ptr %e, ptr {errorSlot}, align 8\n");
-        ir.Append(method.ReturnsVoid ? "  ret void\n" : $"  ret {T(nativeRet)} %r\n").Append("}\n");
+        ir.Append(method.ReturnsVoid ? "  ret void\n" : $"  ret {T(nativeRet)} %r\n").Append("}\nattributes #0 = { nounwind }\n");
 
         LinkIrText(ir.ToString(), name);
         var fn = Module.GetFunction(name);
