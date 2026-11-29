@@ -164,6 +164,7 @@ public sealed class Compiler(CompilerOptions options)
         if (UsesSystemResourceKeys(settings.RuntimeConfig))
             return Fail(UseSystemResourceKeysUnsupported);
         settings = settings with { RuntimeConfig = WithAotFeatureDefaults(settings.RuntimeConfig) };
+        options.RuntimeEvents = FrameworkIl.DefaultEventSourcesOn(settings.RuntimeConfig);
         if (options.SharedFrameworks.Count > 0)
             settings = settings with { SharedFrameworks = [.. settings.SharedFrameworks.Concat(options.SharedFrameworks).Distinct(StringComparer.OrdinalIgnoreCase)] };
         // Assemblies without sources: bound against like any reference, compiled from IL (ADR 0010).

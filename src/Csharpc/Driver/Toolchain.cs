@@ -21,14 +21,16 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
 
     private static readonly string[] PortedCFlags = ["-DNDEBUG"];
     private string[] RuntimeCFlags => target.IsWasm
-        ? [.. WasmRuntimeCFlags, .. Hardening.RuntimeCFlags(options.Hardening, target, lld: false), .. NurseryRuntimeCFlags, .. ExtraRuntimeCFlags]
-        : [.. BaseRuntimeCFlags, .. SysrootFlags, .. (target.IsWindows ? WindowsRuntimeCFlags : []), .. Hardening.RuntimeCFlags(options.Hardening, target, SegmentMarkersLinked), .. SanitizerFlags, .. NurseryRuntimeCFlags, .. SharedLibraryRuntimeCFlags, .. ExtraRuntimeCFlags];
+        ? [.. WasmRuntimeCFlags, .. Hardening.RuntimeCFlags(options.Hardening, target, lld: false), .. NurseryRuntimeCFlags, .. EventsRuntimeCFlags, .. ExtraRuntimeCFlags]
+        : [.. BaseRuntimeCFlags, .. SysrootFlags, .. (target.IsWindows ? WindowsRuntimeCFlags : []), .. Hardening.RuntimeCFlags(options.Hardening, target, SegmentMarkersLinked), .. SanitizerFlags, .. NurseryRuntimeCFlags, .. EventsRuntimeCFlags, .. SharedLibraryRuntimeCFlags, .. ExtraRuntimeCFlags];
 
     /// <summary>$CSHARPC_RUNTIME_CFLAGS: extra flags for the runtime, e.g. -DCSRT_ALLOC_PROFILE (gc.c) when profiling.</summary>
     private static string[] ExtraRuntimeCFlags =>
         Environment.GetEnvironmentVariable("CSHARPC_RUNTIME_CFLAGS")?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? [];
 
-    /// <summary>--gc-nursery / CSHARPC_GC_NURSERY=1: runtime defaults the nursery on (still overridable with CSRT_GC_NURSERY=0).</summary>
+    /// <summary>EventSourceSupport=true: the runtime's events for in-process listeners (runtime/events.c, ADR 0024's addendum).</summary>
+    private string[] EventsRuntimeCFlags => options.RuntimeEvents ? ["-DCSRT_RUNTIME_EVENTS"] : [];
+
     /// <summary>
     /// The runtime's page-aligned segment markers (Hardening.AlignsSegments: Linux AArch64 with lld) need csharpc's own lld link and
     /// its symbol-ordering file. A static archive (NativeLib=Static) is linked by the host's linker instead, where an empty 4 KiB-aligned
@@ -40,6 +42,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// <summary>A shared library's runtime: thread-locals that work in a dlopen'ed image (csrt.h, CSRT_TLS_MODEL).</summary>
     private string[] SharedLibraryRuntimeCFlags => options.NativeLib == NativeLibKind.Shared ? ["-DCSRT_TLS_MODEL=\"global-dynamic\""] : [];
 
+    /// <summary>--gc-nursery / CSHARPC_GC_NURSERY=1: runtime defaults the nursery on (still overridable with CSRT_GC_NURSERY=0).</summary>
     private string[] NurseryRuntimeCFlags => options.GcNursery ? ["-DCSRT_GC_NURSERY_DEFAULT"]
         : options.GcConcurrent && !target.IsWasm ? ["-DCSRT_GC_CONCURRENT"] : [];
 

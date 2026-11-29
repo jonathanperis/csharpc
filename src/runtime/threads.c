@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include "csrt.h"
 #include "gc.h"
+#include "events.h"
 
 #include <errno.h>
 #include "csrt_pthread.h"
@@ -557,6 +558,9 @@ typedef struct Monitor {
     MonitorWaiter* waiters;   // waiting threads, oldest first (bucket lock)
     MonitorWaiter* lock_waiters;  // threads in Lock.Wait on a System.Threading.Lock (its own condition, not Monitor.Wait's)
     struct Monitor* next;     // set before the entry is published, never changed afterwards
+#if CSRT_HAS_RUNTIME_EVENTS
+    bool announced;           // ContentionLockCreated was written for the entry's object (bucket lock)
+#endif
 } Monitor;
 
 #define MONITOR_BUCKETS 256
@@ -621,6 +625,9 @@ static Monitor* monitor_find(MonitorBucket* b, void* obj, bool create) {
     __atomic_store_n(&m->owner, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&m->entering, 0, __ATOMIC_RELAXED);
     m->waiters = m->lock_waiters = NULL;
+#if CSRT_HAS_RUNTIME_EVENTS
+    m->announced = false;
+#endif
     __atomic_store_n(&m->obj, obj, __ATOMIC_RELEASE);
     if (!tomb) {
         m->next = b->head;
@@ -658,6 +665,42 @@ void csrt_monitors_prune(void) {
         }
 }
 
+#if CSRT_HAS_RUNTIME_EVENTS
+// The Contention keyword's events (#455, ADR 0024's addendum), as NativeAOT's Lock writes them: ContentionLockCreated the first time a lock
+// is contended, ContentionStart when a thread stops spinning and blocks, ContentionStop (with the wait in nanoseconds) once it has the lock or
+// gave up. LockID is the lock (the monitor entry, or the System.Threading.Lock object); AssociatedObjectID the locked object; the owner's
+// thread id is 0 (csharpc's locks record the owner's lock id, not its OS thread id).
+static int64_t contention_start(uintptr_t lock, uintptr_t object, bool* announced) {
+    if (!CSRT_EVENTS_ON(CSRT_EV_KW_CONTENTION, CSRT_EV_LEVEL_INFORMATIONAL)) return 0;
+    CsrtEvPayload p = { .length = 0 };
+    if (!*announced) {
+        *announced = true;
+        csrt_ev_ptr(&p, lock);
+        csrt_ev_ptr(&p, object);
+        csrt_ev_u16(&p, 0);
+        csrt_ev_write(CSRT_EV_CONTENTION_LOCK_CREATED, CSRT_EV_KW_CONTENTION, CSRT_EV_LEVEL_INFORMATIONAL, p.bytes, p.length);
+        p.length = 0;
+    }
+    csrt_ev_u8(&p, 0);  // ContentionFlags: managed
+    csrt_ev_u16(&p, 0);
+    csrt_ev_ptr(&p, lock);
+    csrt_ev_ptr(&p, object);
+    csrt_ev_u64(&p, 0);  // LockOwnerThreadID
+    csrt_ev_write(CSRT_EV_CONTENTION_START, CSRT_EV_KW_CONTENTION, CSRT_EV_LEVEL_INFORMATIONAL, p.bytes, p.length);
+    int64_t start = csrt_ev_timestamp();
+    return start ? start : 1;
+}
+
+static void contention_stop(int64_t start) {
+    if (!start) return;
+    CsrtEvPayload p = { .length = 0 };
+    csrt_ev_u8(&p, 0);
+    csrt_ev_u16(&p, 0);
+    csrt_ev_f64(&p, (double)(csrt_ev_timestamp() - start));
+    csrt_ev_write(CSRT_EV_CONTENTION_STOP, CSRT_EV_KW_CONTENTION, CSRT_EV_LEVEL_INFORMATIONAL, p.bytes, p.length);
+}
+#endif
+
 static inline bool monitor_try_take(Monitor* m, int32_t self) {
     int32_t expected = 0;
     return __atomic_compare_exchange_n(&m->owner, &expected, self, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
@@ -673,10 +716,25 @@ __attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket* b
     struct timespec deadline;
     if (ms > 0) deadline_after(&deadline, ms);
     pthread_mutex_lock(&b->lock);
+#if CSRT_HAS_RUNTIME_EVENTS
+    int64_t contended = 0;
+    bool taken = false;  // (the attempt before writing the events took it)
+    if (CSRT_EVENTS_ON(CSRT_EV_KW_CONTENTION, CSRT_EV_LEVEL_INFORMATIONAL) && !(taken = monitor_try_take(m, self))) {
+        // (the bucket lock is released while the events are written: the session queue's lock is never taken under it)
+        bool announced = m->announced;
+        m->announced = true;
+        pthread_mutex_unlock(&b->lock);
+        contended = contention_start((uintptr_t)m, (uintptr_t)__atomic_load_n(&m->obj, __ATOMIC_RELAXED), &announced);
+        pthread_mutex_lock(&b->lock);
+    }
+#endif
     // Counted before the last attempt (both sequentially consistent): an Exit that frees the monitor after that attempt fails
     // sees the sleeper and signals, and it can't signal before this thread sleeps, since that needs the bucket lock.
     __atomic_add_fetch(&m->entering, 1, __ATOMIC_SEQ_CST);
     bool acquired = false;
+#if CSRT_HAS_RUNTIME_EVENTS
+    if (taken) acquired = true; else
+#endif
     for (;;) {
         if (monitor_try_take(m, self)) { acquired = true; break; }
         if (ms < 0) pthread_cond_wait(&m->released, &b->lock);
@@ -687,6 +745,9 @@ __attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket* b
     }
     __atomic_sub_fetch(&m->entering, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&b->lock);
+#if CSRT_HAS_RUNTIME_EVENTS
+    contention_stop(contended);
+#endif
     return acquired;
 }
 
@@ -872,6 +933,15 @@ __attribute__((noinline)) static bool lock_enter_contended(LockObject* l, int32_
         MonitorBucket* b = bucket_of(l);
         struct timespec deadline;
         if (ms > 0) deadline_after(&deadline, ms);
+#if CSRT_HAS_RUNTIME_EVENTS
+        int64_t contended = 0;
+        if (CSRT_EVENTS_ON(CSRT_EV_KW_CONTENTION, CSRT_EV_LEVEL_INFORMATIONAL)) {
+            if (lock_try_acquire(l, self)) goto acquired;
+            // LockObject.reserved's low bit: ContentionLockCreated was written for this lock.
+            bool announced = (__atomic_fetch_or(&l->reserved, 1, __ATOMIC_RELAXED) & 1) != 0;
+            contended = contention_start((uintptr_t)l, (uintptr_t)l, &announced);
+        }
+#endif
         pthread_mutex_lock(&b->lock);
         Monitor* m = monitor_find(b, l, true);
         m->interest++;
@@ -890,6 +960,9 @@ __attribute__((noinline)) static bool lock_enter_contended(LockObject* l, int32_
         __atomic_sub_fetch(&l->waiters, 1, __ATOMIC_SEQ_CST);
         monitor_release_interest(b, m);
         pthread_mutex_unlock(&b->lock);
+#if CSRT_HAS_RUNTIME_EVENTS
+        contention_stop(contended);
+#endif
         if (!acquired) return false;
     }
 acquired:

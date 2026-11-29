@@ -3,10 +3,12 @@
 // calls through QCalls are csharpc's, here, bound by name like the libSystem.Native contract ([RuntimeExport] with a "QCall!" trigger,
 // ModuleCodeGen.PInvoke).
 //
-// EventPipe is disabled, as in a NativeAOT program linked without EventPipe: no session ever exists, so EventListener.EnableEvents of the
-// runtime's own provider (Microsoft-Windows-DotNETRuntime) starts nothing (Enable answers with session 0, which the framework's dispatcher
-// takes as "not enabled"), a provider's events are never defined (DefineEvent answers 0, and the framework writes nothing for an event
-// without a handle) and nothing is written. What does not depend on a session is kept: CreateProvider answers with a handle that is never
+// EventPipe serves only the in-process dispatcher of the runtime's own provider (Microsoft-Windows-DotNETRuntime): with event sources on,
+// EventListener.EnableEvents of that provider opens a session of the C runtime's (runtime/events.c, #455), whose GC, contention and thread-pool
+// events the framework's EventPipeEventDispatcher delivers; with them off (or unset) no session exists (Enable answers with session 0, which
+// the framework's dispatcher takes as "not enabled"). A provider's events are never defined (DefineEvent answers 0, and the framework writes
+// nothing for an event without a handle): the program's own sources reach in-process listeners without EventPipe, and nothing outside the
+// process reads a session. What does not depend on a session is kept: CreateProvider answers with a handle that is never
 // dereferenced (0 would make the framework throw OutOfMemoryException from every EventSource constructor, which NativeAOT's disabled
 // EventPipe never reaches because it turns event sources off altogether), and the thread's activity id, which EventPipe keeps per thread
 // (EventSource.CurrentThreadActivityId, SetCurrentThreadActivityId, WriteEventWithRelatedActivityId), is kept per thread here with
@@ -23,11 +25,48 @@ namespace CsharpcCoreLib
 
         [ThreadStatic] private static Guid t_activityId;
 
+        // With event sources on (EventSourceSupport=true), sessions for the runtime's own provider are the C runtime's (runtime/events.c,
+        // ADR 0024's addendum): the collector, the monitors and the thread pool write the GC, Contention and Threading keywords' events
+        // into them, and the framework's EventPipeEventDispatcher reads them and hands them to NativeRuntimeEventSource.ProcessEvent, as in
+        // NativeAOT (#455). Otherwise (and on WASI, whose single thread can't run the dispatcher) no session exists, as before.
+        private static bool RuntimeSessions =>
+#if CSHARPC_TARGET_WASI
+            false;
+#else
+            CoreIntrinsics.EventSourcesOn();
+#endif
+
+        private const string RuntimeProviderName = "Microsoft-Windows-DotNETRuntime";
+        private const nint RuntimeProvider = 2;  // CSRT_EV_RUNTIME_PROVIDER (runtime/events.h): the ProviderID of every event a session hands out
+
+        /// <summary>EventPipeProviderConfigurationNative (CoreLib's EventPipe.cs), sequential.</summary>
+        private struct ProviderConfiguration
+        {
+            public char* ProviderName;
+            public ulong Keywords;
+            public uint LoggingLevel;
+            public char* FilterData;
+        }
+
         [RuntimeExport("EventPipeInternal_Enable", Trigger + "EventPipeInternal_Enable")]
-        public static ulong Enable(char* outputFile, int format, uint circularBufferSizeInMB, void* providers, uint numProviders) => 0;
+        public static ulong Enable(char* outputFile, int format, uint circularBufferSizeInMB, void* providers, uint numProviders)
+        {
+            // A file or IPC session (an output path, a diagnostics client) does not exist in csharpc: only the in-process dispatcher's.
+            if (!RuntimeSessions || outputFile != null) return 0;
+            ulong keywords = 0;
+            uint level = 0;
+            var configurations = (ProviderConfiguration*)providers;
+            for (uint i = 0; i < numProviders; i++)
+                if (configurations[i].ProviderName != null && new string(configurations[i].ProviderName) == RuntimeProviderName)
+                {
+                    keywords |= configurations[i].Keywords;
+                    level = configurations[i].LoggingLevel;
+                }
+            return csrt_ev_session_enable(keywords, level, circularBufferSizeInMB);
+        }
 
         [RuntimeExport("EventPipeInternal_Disable", Trigger + "EventPipeInternal_Disable")]
-        public static void Disable(ulong sessionID) { }
+        public static void Disable(ulong sessionID) { if (RuntimeSessions) csrt_ev_session_disable(sessionID); }
 
         // Never dereferenced: DefineEvent, GetProvider and DeleteProvider below only receive it back.
         [RuntimeExport("EventPipeInternal_CreateProvider", Trigger + "EventPipeInternal_CreateProvider")]
@@ -36,8 +75,10 @@ namespace CsharpcCoreLib
         [RuntimeExport("EventPipeInternal_DefineEvent", Trigger + "EventPipeInternal_DefineEvent")]
         public static nint DefineEvent(nint provHandle, uint eventID, long keywords, uint eventVersion, uint level, void* pMetadata, uint metadataLength) => 0;
 
+        /// <summary>The runtime's provider, whose events the dispatcher forwards (it compares each event's ProviderID with this).</summary>
         [RuntimeExport("EventPipeInternal_GetProvider", Trigger + "EventPipeInternal_GetProvider")]
-        public static nint GetProvider(char* providerName) => 0;
+        public static nint GetProvider(char* providerName) =>
+            RuntimeSessions && providerName != null && new string(providerName) == RuntimeProviderName ? RuntimeProvider : 0;
 
         [RuntimeExport("EventPipeInternal_DeleteProvider", Trigger + "EventPipeInternal_DeleteProvider")]
         public static void DeleteProvider(nint provHandle) { }
@@ -61,20 +102,34 @@ namespace CsharpcCoreLib
             }
         }
 
+        // The program's own event sources reach in-process listeners without EventPipe; nothing outside the process reads a session.
         [RuntimeExport("EventPipeInternal_WriteEventData", Trigger + "EventPipeInternal_WriteEventData")]
         public static void WriteEventData(nint eventHandle, void* pEventData, uint dataCount, Guid* activityId, Guid* relatedActivityId) { }
 
         [RuntimeExport("EventPipeInternal_GetSessionInfo", Trigger + "EventPipeInternal_GetSessionInfo")]
-        public static int GetSessionInfo(ulong sessionID, void* pSessionInfo) => 0;
+        public static int GetSessionInfo(ulong sessionID, void* pSessionInfo) => RuntimeSessions && csrt_ev_session_info(sessionID, pSessionInfo) != 0 ? 1 : 0;
 
         [RuntimeExport("EventPipeInternal_GetNextEvent", Trigger + "EventPipeInternal_GetNextEvent")]
-        public static int GetNextEvent(ulong sessionID, void* pInstance) => 0;
+        public static int GetNextEvent(ulong sessionID, void* pInstance) => RuntimeSessions && csrt_ev_next(sessionID, pInstance) != 0 ? 1 : 0;
 
         [RuntimeExport("EventPipeInternal_SignalSession", Trigger + "EventPipeInternal_SignalSession")]
-        public static int SignalSession(ulong sessionID) => 0;
+        public static int SignalSession(ulong sessionID)
+        {
+            if (!RuntimeSessions) return 0;
+            csrt_ev_signal(sessionID);
+            return 1;
+        }
 
         [RuntimeExport("EventPipeInternal_WaitForSessionSignal", Trigger + "EventPipeInternal_WaitForSessionSignal")]
-        public static int WaitForSessionSignal(ulong sessionID, int timeoutMs) => 0;
+        public static int WaitForSessionSignal(ulong sessionID, int timeoutMs) => RuntimeSessions && csrt_ev_wait(sessionID, timeoutMs) != 0 ? 1 : 0;
+
+        // runtime/events.c (compiled only with event sources on; every call above is behind RuntimeSessions, a compile-time constant).
+        [System.Runtime.InteropServices.DllImport("__Internal")] private static extern ulong csrt_ev_session_enable(ulong keywords, uint level, uint bufferMB);
+        [System.Runtime.InteropServices.DllImport("__Internal")] private static extern void csrt_ev_session_disable(ulong id);
+        [System.Runtime.InteropServices.DllImport("__Internal")] private static extern int csrt_ev_session_info(ulong id, void* info);
+        [System.Runtime.InteropServices.DllImport("__Internal")] private static extern int csrt_ev_next(ulong id, void* instance);
+        [System.Runtime.InteropServices.DllImport("__Internal")] private static extern int csrt_ev_wait(ulong id, int timeoutMs);
+        [System.Runtime.InteropServices.DllImport("__Internal")] private static extern void csrt_ev_signal(ulong id);
     }
 
     /// <summary>
@@ -135,6 +190,14 @@ namespace CsharpcCoreLib
 
         [RuntimeExport("NativeRuntimeEventSource_LogWaitHandleWaitStop", Trigger + "NativeRuntimeEventSource_LogWaitHandleWaitStop")]
         public static void LogWaitHandleWaitStop(ushort clrInstanceID) { }
+
+        // NativeRuntimeEventSource's [NonEvent] overloads over CoreLib's managed Lock and RegisteredWaitHandle (their internal LockIdForEvents and
+        // Repeating): csharpc's Lock, monitors and registered waits are its runtime's, which write the contention events themselves
+        // (runtime/threads.c), so nothing calls these; the slice carries the whole source for its manifest (#455), and they bind here.
+        public static void ContentionLockCreatedForLock(object source, System.Threading.Lock lockObj) { }
+        public static void ContentionStartForLock(object source, System.Threading.Lock lockObj) { }
+        public static void ThreadPoolIOEnqueueForWait(object source, System.Threading.RegisteredWaitHandle registeredWaitHandle) { }
+        public static void ThreadPoolIODequeueForWait(object source, System.Threading.RegisteredWaitHandle registeredWaitHandle) { }
     }
 
     /// <summary>
