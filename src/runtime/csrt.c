@@ -193,6 +193,24 @@ void csrt_shutdown(void) {
     csrt_gc_shutdown();
 }
 
+// __managed__Main (--splitinit) returns to the host's main, which may call exports afterwards (NativeAOT runs them too):
+// the end of Main without stopping the collector.
+void csrt_shutdown_hosted(void) {
+    csrt_threads_wait_foreground();
+    process_exit_raise_once();
+    fflush(stdout);
+}
+
+// __managed__Main's arguments are the program's even when an export initialized the runtime first (NativeAOT's too).
+void csrt_set_args(int argc, char** argv) {
+#ifndef _WIN32
+    s_argc = argc;
+    s_argv = argv;
+#else
+    (void)argc; (void)argv;
+#endif
+}
+
 // ---------------------------------------------------------------------------------------------
 // Allocation
 // ---------------------------------------------------------------------------------------------

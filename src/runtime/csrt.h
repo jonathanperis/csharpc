@@ -117,6 +117,8 @@ void csrt_init(int argc, char** argv);
 void csrt_init_hosted(int argc, char** argv);  // NativeLib / --splitinit: the host owns stdio (csrt.c, "Hosted runtime")
 void csrt_init_once(int32_t* state, void (*body)(int, char**), int argc, char** argv);
 void csrt_shutdown(void);
+void csrt_shutdown_hosted(void);  // the end of __managed__Main: the host's main goes on (csrt.c)
+void csrt_set_args(int argc, char** argv);
 csrt_Array* csrt_get_args(void);
 
 // Allocation (conservative mark-sweep GC in gc.c — see docs/adr/0004-memory-management.md) --

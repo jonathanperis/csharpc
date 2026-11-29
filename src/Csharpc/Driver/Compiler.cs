@@ -94,6 +94,7 @@ public sealed class Compiler(CompilerOptions options)
             if (root.NativeLib is { } kind && !kind.Equals("Shared", StringComparison.OrdinalIgnoreCase) && !kind.Equals("Static", StringComparison.OrdinalIgnoreCase))
                 return Fail($"'{Path.GetFileName(project)}': NativeLib={kind}; expected Shared or Static");
             options.ExportsFile ??= root.ExportsFile;
+            options.SplitInit |= root.CustomNativeMain;
             options.UnmanagedEntryPointAssemblies.AddRange(root.UnmanagedEntryPointsAssemblies);
             if (!root.OutputType.Equals("Exe", StringComparison.OrdinalIgnoreCase) && !root.OutputType.Equals("WinExe", StringComparison.OrdinalIgnoreCase)
                 && options.Emit == EmitKind.Exe && options.NativeLib == NativeLibKind.None)
@@ -161,6 +162,8 @@ public sealed class Compiler(CompilerOptions options)
             return Fail($"NativeLib={options.NativeLib} for '{triple}' is not supported by csharpc yet (Linux only so far)");
         if (options.NativeLib == NativeLibKind.Shared && options.Static)
             return Fail("--static links an executable; a shared library (NativeLib=Shared) links against the host's libc");
+        if (options.SplitInit && (wasm || windows))
+            return Fail($"--splitinit (CustomNativeMain) for '{triple}' is not supported by csharpc yet");
         if (UsesSystemResourceKeys(settings.RuntimeConfig))
             return Fail(UseSystemResourceKeysUnsupported);
         settings = settings with { RuntimeConfig = WithAotFeatureDefaults(settings.RuntimeConfig) };
@@ -356,6 +359,7 @@ public sealed class Compiler(CompilerOptions options)
             Hosting = new NativeHosting
             {
                 NativeLib = options.NativeLib != NativeLibKind.None,
+                SplitInit = options.SplitInit,
                 EntryPointAssemblies = [.. options.UnmanagedEntryPointAssemblies.Select(ParseEntryPointAssembly)],
             },
         };
@@ -434,7 +438,7 @@ public sealed class Compiler(CompilerOptions options)
         var runtimeLto = wasm || (options.Emit == EmitKind.Exe && options.OptLevel > 0 && options.RuntimeLto && options.Sanitize is null);
         if (runtimeLto)
         {
-            RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. codegen.NativeExports.Select(e => e.Name)]);
+            RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. codegen.NativeExports.Select(e => e.Name), .. codegen.HostEntrySymbols]);
             // Everything but main is internal now: drop the runtime code this program never reaches
             // before the (much more expensive) optimization pipeline sees it.
             module.RunPasses("globaldce", target);
@@ -507,13 +511,16 @@ public sealed class Compiler(CompilerOptions options)
         var exportsFile = options.ExportsFile ?? (options.NativeLib == NativeLibKind.Shared && options.Emit == EmitKind.Exe
             ? Path.Combine(Path.GetTempPath(), $"csharpc-{Environment.ProcessId}-{Path.GetFileNameWithoutExtension(output)}.exports") : null);
         if (exportsFile is not null)
-            toolchain.WriteExportsFile(exportsFile, exportDynamic ? codegen.NativeExports.Where(e => !e.Hidden).Select(e => e.Name) : []);
+            // (A shared library's __managed__Main is exported too, as NativeAOT's targets add it for CustomNativeMain.)
+            toolchain.WriteExportsFile(exportsFile, (exportDynamic ? codegen.NativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
+                .Concat(options.NativeLib == NativeLibKind.Shared ? codegen.HostEntrySymbols : []));
         // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
         // PublishAot project, and an executable without exports needs none (on Windows and wasm, where exports are refused, a
         // version script is not even a linker input).
-        var exports = codegen.NativeExports.Count > 0 || options.NativeLib != NativeLibKind.None;
+        var exports = codegen.NativeExports.Count > 0 || codegen.HostEntrySymbols.Count > 0 || options.NativeLib != NativeLibKind.None;
         var hosting = !exports ? null
-            : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. codegen.NativeExports.Select(e => e.Name)], windows || wasm ? null : exportsFile);
+            : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. codegen.NativeExports.Select(e => e.Name), .. codegen.HostEntrySymbols],
+                windows || wasm ? null : exportsFile);
         switch (options.Emit)
         {
             case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;
