@@ -111,6 +111,15 @@ elif grep -q "Unhandled exception" "$WORK/log"; then echo "FAIL cross-target new
 elif grep -q "Environment.NewLine" "$WORK/log"; then echo "PASS cross-target newline: diagnostic for $cross_target, exit code 1"; pass=$((pass+1))
 else echo "FAIL cross-target newline: wrong diagnostic"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
+# --generateunmanagedentrypoints and --exportsfile with nothing to export (NativeAOT's targets pass System.Private.CoreLib,HIDDEN and an
+# ExportsFile for every PublishAot project, #294): an ordinary program on every target; the exports file is written, as ILC writes it.
+echo 'System.Console.WriteLine("no exports");' > "$WORK/noexports.cs"
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/noexports.cs" --generateunmanagedentrypoints:System.Private.CoreLib,HIDDEN --generateunmanagedentrypoints:noexports \
+     --exportsfile:"$WORK/noexports.exports" -o "$WORK/noexports$EXE_SUFFIX" > "$WORK/log" 2>&1 && [[ -f "$WORK/noexports.exports" ]]; then
+  printf 'no exports\n' > "$WORK/noexports.expected"
+  "$WORK/noexports$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/actual"; check "--generateunmanagedentrypoints without exports: an ordinary program" "$WORK/noexports.expected" "$WORK/actual"
+else echo "FAIL --generateunmanagedentrypoints without exports"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+
 # CSRT_TRACE_THROWS=1 (docs/13-debugging.md, #295): every throw is printed to stderr with its ToString() and return addresses,
 # including one the program catches; stdout and the exit code don't change.
 cat > "$WORK/throws.cs" <<'CS'

@@ -1,0 +1,28 @@
+host: start
+host: lib_add exported
+host: lib_cdecl exported
+host: NotExported absent
+host: dep_value absent
+static constructor
+module initializer
+lib_add(2, 3), call 1
+host: add 5
+lib_add(4, 5), call 2
+host: add 9
+host: point 4 3
+host: triple 1000000000000 -2000000000000 3000000000000
+host: args 0
+host: churn 1101
+host: churn 2223
+host: churn 3366
+hello, host #1
+host: greet 0
+caught ArgumentOutOfRangeException
+host: greet -1
+lib_add(10, 20), call 3
+thread: add 30
+thread: churn 4601
+thread: churn 5843
+thread: churn 7086
+host: churn 7950
+host: end

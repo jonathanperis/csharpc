@@ -30,6 +30,7 @@ csrt_GcThread* csrt_gc_thread_prepare(void* managed);
 void csrt_gc_thread_attach(csrt_GcThread* t);
 void csrt_gc_thread_detach(void);
 void csrt_gc_thread_abandon(csrt_GcThread* t);
+void csrt_gc_attach_native_thread(void);  // an export entered on a host thread (NativeLib): register it (gc.c)
 bool csrt_gc_is_multithreaded(void);
 
 void csrt_gc_init(void);

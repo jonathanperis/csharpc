@@ -764,7 +764,7 @@ struct csrt_EhFrame { csrt_EhFrame* prev; const csrt_EhTry* owner; void* values[
 #ifdef __wasm__
 static csrt_EhFrame* tl_eh_frames;
 #else
-static _Thread_local __attribute__((tls_model("local-exec"))) csrt_EhFrame* tl_eh_frames;
+static _Thread_local __attribute__((tls_model(CSRT_TLS_MODEL))) csrt_EhFrame* tl_eh_frames;
 #endif
 
 // wasm32: programs without filters have every call to these deleted (ExceptionLowering), so no
@@ -875,7 +875,7 @@ typedef struct {
 
 // GC root for the exception currently being propagated (unwind headers live in malloc memory,
 // which the conservative collector doesn't scan). Thread-local: the GC scans every thread's TLS.
-static _Thread_local __attribute__((tls_model("local-exec"))) void* volatile s_in_flight;
+static _Thread_local __attribute__((tls_model(CSRT_TLS_MODEL))) void* volatile s_in_flight;
 
 static void throw_cleanup(_Unwind_Reason_Code reason, struct _Unwind_Exception* unwind) {
     (void)reason;
@@ -1026,7 +1026,7 @@ typedef struct { jmp_buf env; uintptr_t frame; void* exception; } csrt_Trap;
 #define TRAP_SETJMP(env) setjmp(env)
 #define TRAP_LONGJMP(env) longjmp(env, 1)
 #endif
-static _Thread_local __attribute__((tls_model("local-exec"))) csrt_Trap* tl_trap;
+static _Thread_local __attribute__((tls_model(CSRT_TLS_MODEL))) csrt_Trap* tl_trap;
 
 static _Unwind_Reason_Code trap_stop(int version, _Unwind_Action actions, uint64_t exception_class,
                                      struct _Unwind_Exception* unwind, struct _Unwind_Context* context, void* parameter) {
@@ -1152,7 +1152,7 @@ void* csrt_object_disposed_exception_new(const char* message) {
 // that a linker map or `nm` of the unstripped binary names them. Useful where the interesting exception is caught and dropped
 // (a callback's IAsyncResult nobody ends, an error reporter that fails itself). Off unless set; nothing else changes.
 static int s_trace_throws = -1;  // -1: not read yet
-static _Thread_local __attribute__((tls_model("local-exec"))) int tl_tracing_throw;  // ToString() may throw itself
+static _Thread_local __attribute__((tls_model(CSRT_TLS_MODEL))) int tl_tracing_throw;  // ToString() may throw itself
 
 #ifndef __wasm__
 #ifdef __APPLE__

@@ -38,6 +38,12 @@ runs:
       shell: bash
       run: tests/projects.sh
 
+    # A C host entering csharpc output through its [UnmanagedCallersOnly(EntryPoint)] exports (NativeLib, #294); Linux only so far.
+    - name: Native hosting (NativeLib exports)
+      if: ${{ (success() || failure()) && inputs.os == 'linux' }}
+      shell: bash
+      run: tests/hosting.sh
+
     # The Windows expectations are derived from the Linux recordings ("\r\n" line ends); check that
     # derivation against real .NET on this machine for every test not listed in platform-skips.txt.
     - name: Real .NET vs derived expectations (Windows)

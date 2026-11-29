@@ -164,11 +164,11 @@ const csrt_BuiltinMethodTable csrt_Thread_MT = {
     { (void*)csrt_object_to_string_default, (void*)csrt_object_equals_default, (void*)csrt_object_get_hash_code_default },
 };
 
-static _Thread_local __attribute__((tls_model("local-exec"))) csrt_Thread* tl_current;  // rooted: the GC scans every thread's TLS
+static _Thread_local __attribute__((tls_model(CSRT_TLS_MODEL))) csrt_Thread* tl_current;  // rooted: the GC scans every thread's TLS
 
 // The execution-context flow (csrt.h). Rooted like every TLS slot; work items and continuations keep
 // their captured flow in GC objects.
-_Thread_local __attribute__((tls_model("local-exec"))) void* csrt_tl_flow;
+_Thread_local __attribute__((tls_model(CSRT_TLS_MODEL))) void* csrt_tl_flow;
 void* csrt_flow_get(void) { return csrt_tl_flow; }
 void csrt_flow_set(void* flow) { csrt_tl_flow = flow; }
 // ExecutionContext.SuppressFlow(): work queued, threads started and awaits registered on this thread
@@ -586,7 +586,7 @@ static inline MonitorBucket* bucket_of(void* obj) {
 }
 
 // A small number per thread (0 = none yet): the owner field of monitors and of System.Threading.Lock objects.
-static _Thread_local __attribute__((tls_model("local-exec"))) int32_t tl_lock_id;
+static _Thread_local __attribute__((tls_model(CSRT_TLS_MODEL))) int32_t tl_lock_id;
 static int32_t s_lock_ids;
 
 static inline int32_t lock_id(void) {

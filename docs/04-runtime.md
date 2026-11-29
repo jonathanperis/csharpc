@@ -177,8 +177,8 @@ pthread subset csrt uses):
 
 | Concern | Linux (glibc) | macOS (arm64) | Windows (x64, MinGW-w64) | WASI (wasm32, wasi-libc) |
 |---|---|---|---|---|
-| GC static roots | writable `PT_LOAD` segments via `dl_iterate_phdr`, minus `PT_GNU_RELRO` (method tables, vtables, the GOT: read-only once relocated) | writable `LC_SEGMENT_64`s of image 0 (`_dyld_get_image_header`) | writable sections of the executable's PE image (`GetModuleHandle(NULL)`) | the data segment, `__global_base` to `__data_end` |
-| GC thread-local roots | the executable's `PT_TLS` block (`dlpi_tls_data`) | the thread's TLV block: a `__thread_vars` descriptor's thunk gives one variable's address, minus its offset = block start; size = `__thread_data` + `__thread_bss` | `TEB.ThreadLocalStoragePointer[_tls_index]`; size from the image's TLS directory | none (`_Thread_local` becomes ordinary globals without the threads proposal) |
+| GC static roots | writable `PT_LOAD` segments via `dl_iterate_phdr` of the image that holds the runtime (the executable, or a NativeLib's shared library), minus `PT_GNU_RELRO` (method tables, vtables, the GOT: read-only once relocated) | writable `LC_SEGMENT_64`s of image 0 (`_dyld_get_image_header`) | writable sections of the executable's PE image (`GetModuleHandle(NULL)`) | the data segment, `__global_base` to `__data_end` |
+| GC thread-local roots | that image's `PT_TLS` block (`dlpi_tls_data`; a `dlopen`ed library's is touched first, so it exists) | the thread's TLV block: a `__thread_vars` descriptor's thunk gives one variable's address, minus its offset = block start; size = `__thread_data` + `__thread_bss` | `TEB.ThreadLocalStoragePointer[_tls_index]`; size from the image's TLS directory | none (`_Thread_local` becomes ordinary globals without the threads proposal) |
 | GC heap chunks | `mmap` + trim to alignment | the same | `VirtualAlloc`: reserve twice the size, release, map at the aligned address | `aligned_alloc` (linear memory only grows) |
 | thread stack bounds | `__libc_stack_end`, `pthread_getattr_np` | `pthread_get_stackaddr_np` | `GetCurrentThreadStackLimits` | the linear-memory stack, up to `__stack_high`; values in wasm locals are spilled there by the compiler (RootSpilling) |
 | stop-the-world | `SIGPWR`/`SIGXCPU`, POSIX semaphore acks | `SIGUSR1`/`SIGXCPU`, Mach semaphore acks (no unnamed POSIX semaphores) | `SuspendThread` + `GetThreadContext` (waits until the thread is stopped; the whole `CONTEXT`, vector registers included, is scanned as roots), `ResumeThread` | not needed (one thread) |
@@ -248,6 +248,45 @@ Measurements (local x86-64 machine, wasmtime 36 including its JIT compilation; b
 
 The module embeds what native executables load from libc at run time (wasi-libc: malloc, stdio,
 math). Hello world is about 65 KiB at -O2.
+
+## Native hosting
+
+A host can enter a csharpc program elsewhere than its `main` (#294), with NativeAOT's options and properties:
+
+| NativeAOT (MSBuild) | csharpc / ILC option | What csharpc builds |
+|---|---|---|
+| `NativeLib=Shared` (default for `OutputType=Library`) | `--nativelib` | `lib<name>.so`: no `main`, a Main is ignored; its exports are its entry points |
+| `NativeLib=Static` | `--nativelib`, `-o lib<name>.a` | an archive of the program's objects and the runtime's; the host links it with `-lm -ldl -pthread` |
+| `UnmanagedEntryPointsAssembly` items | `--generateunmanagedentrypoints:<assembly>[,HIDDEN]` | that assembly's exports too (`HIDDEN`: hidden visibility, not exported dynamically) |
+| `ExportsFile`, `IlcExportUnmanagedEntrypoints` | `--exportsfile:<file>`, `--export-unmanaged-entrypoints` | the exports file as ILC writes it (an ELF version script), used by the link |
+
+**Exports.** Every static, non-generic `[UnmanagedCallersOnly(EntryPoint = "X")]` method of the library's own assembly
+(ILC's input module) and of the assemblies named by `--generateunmanagedentrypoints` becomes a global function `X` with the
+method's C ABI: the entry thunk's signature (`ModuleCodeGen.NativeCalls.cs`; structs by value, `sret`, `byval`). Methods
+without an `EntryPoint` and other assemblies' are not exported, as in NativeAOT. Two methods exporting one name, a symbol
+csharpc defines itself, or an instance or generic method are a `CSLLVM0011` error. The exports stay external through runtime
+LTO and are linker roots (`--undefined`), so `--gc-sections` keeps them, also when hidden. A shared library always links with
+a version script: its dynamic symbol table holds the exports and nothing of the runtime.
+
+**Initialization.** NativeAOT initializes a library on the first reverse P/Invoke, and so does csharpc: the runtime's start
+(csrt, the type registrations, static and module initializers) is `csharpc.runtime.init.body`, and every export first calls
+`csharpc.runtime.init`, which checks a state word inline and otherwise runs the body once (`csrt_init_once`; a second thread
+waits for the first, the initializing thread itself goes on when an initializer calls back into an export). A library's runtime
+leaves the host's stdio alone (no `setvbuf`: the host may have written to `stdout` already; Console still flushes every call).
+`Environment.GetCommandLineArgs()` in a library is empty on Linux, as NativeAOT's (the arguments are the host's); on Apple an
+export that comes first passes `_NSGetArgc`/`_NSGetArgv`. A program without exports keeps everything in `main`, unchanged.
+
+**Threads.** An export entered on a thread the runtime did not start (the host's) registers it with the collector on its
+first entry (`csrt_gc_attach_native_thread`), and a pthread key's destructor unregisters it when the thread exits, as
+NativeAOT's reverse P/Invoke attaches a thread. The thread that initializes the runtime may be any of the host's: on Linux its
+stack is found with `pthread_getattr_np` unless it is the process's main thread (`__libc_stack_end`). The collector's static
+and TLS roots are those of the image holding the runtime (see Platforms), so a shared library's statics and `[ThreadStatic]`s
+are roots.
+
+Tested by `tests/hosting.sh` (a C host, `tests/projects/hosting/host.c`, dlopen'ing or linking the library, from its main
+thread and its own thread; output compared with a NativeAOT build of the same project). Not yet: NativeLib on macOS (a dylib:
+the collector's roots are image 0's), Windows and WebAssembly (diagnostics); the Apple host contract
+(`libxamarin-dotnet-nativeaot.a`).
 
 ## GC
 

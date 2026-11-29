@@ -78,6 +78,7 @@
 #else
 #include <link.h>
 #include <semaphore.h>
+#include <sys/syscall.h>  // SYS_gettid: is the runtime initialized on the process's main thread?
 #endif
 #ifndef __wasi__
 #include <setjmp.h>
@@ -173,8 +174,8 @@ typedef struct {
 #endif
 } AllocCache;
 
-// local-exec: csrt is always linked into the executable, so TLS is a direct %fs-relative access.
-#define CSRT_TLS _Thread_local __attribute__((tls_model("local-exec")))
+// local-exec in an executable: TLS is a direct %fs-relative access (CSRT_TLS_MODEL, csrt.h).
+#define CSRT_TLS _Thread_local __attribute__((tls_model(CSRT_TLS_MODEL)))
 static CSRT_TLS AllocCache tl_cache[17];
 
 /// Shared per-class state (guarded by g.lock).
@@ -800,9 +801,23 @@ static void ack_init(void) { sem_init(&g.ack, 0, 0); }
 static void ack_post(void) { sem_post(&g.ack); }
 static void ack_wait(void) { while (sem_wait(&g.ack) != 0 && errno == EINTR) {} }
 
+/// Does this loaded object hold the runtime (and so the program's static fields and TLS)? The main executable, or the
+/// shared library a NativeLib=Shared build made (docs/04-runtime.md, "Native hosting"), which dl_iterate_phdr lists later.
+static bool holds_runtime(const struct dl_phdr_info* info) {
+    uintptr_t self = (uintptr_t)&holds_runtime;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr)* ph = &info->dlpi_phdr[i];
+        uintptr_t start = (uintptr_t)(info->dlpi_addr + ph->p_vaddr);
+        if (ph->p_type == PT_LOAD && self >= start && self < start + ph->p_memsz) return true;
+    }
+    return false;
+}
+
 static int cache_segments(struct dl_phdr_info* info, size_t size, void* data) {
     (void)size; (void)data;
-    // The first entry is the main executable; static fields live in its writable PT_LOAD segments.
+    if (!holds_runtime(info)) return 0;
+    // The image holding the runtime (the main executable, the first entry, unless this is a shared library); static
+    // fields live in its writable PT_LOAD segments.
     // The RELRO range (method tables, vtables, interface maps, the GOT) is read-only once the loader has
     // relocated it, so it can't point into the heap: it is cut from the segment it starts.
     // In a large program it is most of the writable image (megabytes for an ASP.NET Core app).
@@ -820,19 +835,22 @@ static int cache_segments(struct dl_phdr_info* info, size_t size, void* data) {
     // PT_GNU_RELRO starts a writable segment (and may cover all of it).
     for (size_t i = 0; i < g.segment_count; i++)
         if (relro_lo <= g.segments[i].lo && g.segments[i].lo < relro_hi) g.segments[i].lo = relro_hi < g.segments[i].hi ? relro_hi : g.segments[i].hi;
-    return 1;  // stop after the main executable
+    return 1;  // stop after the runtime's image
 }
 
 static int tls_of_main(struct dl_phdr_info* info, size_t size, void* data) {
     (void)size;
-    *(void**)data = info->dlpi_tls_data;  // the calling thread's copy of the main executable's TLS
-    return 1;                             // first entry = main executable
+    if (!holds_runtime(info)) return 0;
+    *(void**)data = info->dlpi_tls_data;  // the calling thread's copy of the runtime image's TLS
+    return 1;
 }
 
-/// The calling thread's static TLS block for the main executable ([ThreadStatic] fields, csrt TLS).
+/// The calling thread's TLS block for the runtime's image ([ThreadStatic] fields, csrt TLS).
 /// Called at registration, never while the world is stopped (dl_iterate_phdr takes the loader lock).
 static void tls_bounds(csrt_GcThread* t) {
     if (!g.tls_size) return;
+    // A dlopen'ed library's TLS is allocated per thread on its first access: touch it, so the block exists to be found.
+    (void)*(void* volatile*)&tl_self;
     void* block = NULL;
     dl_iterate_phdr(tls_of_main, &block);
     if (!block) return;
@@ -887,6 +905,11 @@ size_t csrt_stack_remaining(void) {
     return here > limit ? here - limit : 0;
 }
 
+#if !defined(_WIN32) && !defined(__wasi__)
+static void note_init_thread(void);
+extern bool csrt_runtime_hosted;  // csrt.c: NativeLib / --splitinit (docs/04-runtime.md, "Native hosting")
+#endif
+
 void csrt_gc_init(void) {
     if (g.initialized) return;
     g.initialized = true;
@@ -914,6 +937,11 @@ void csrt_gc_init(void) {
 #if defined(__GLIBC__)
     extern void* __libc_stack_end;
     g.stack_bottom = __libc_stack_end;
+    // The process's main thread, unless a host first entered a library (NativeLib) on another of its threads.
+    if (csrt_runtime_hosted && getpid() != (pid_t)syscall(SYS_gettid)) {
+        g.stack_bottom = own_stack_bottom();
+        if (!g.stack_bottom) g.stack_bottom = __builtin_frame_address(0);
+    }
 #elif defined(__APPLE__) || defined(_WIN32) || defined(__wasi__)
     g.stack_bottom = own_stack_bottom();
 #else
@@ -939,6 +967,9 @@ void csrt_gc_init(void) {
     g.main_thread.state = THREAD_RUNNING;
     g.threads = &g.main_thread;
     tl_self = &g.main_thread;
+#if !defined(_WIN32) && !defined(__wasi__)
+    if (csrt_runtime_hosted) note_init_thread();
+#endif
 }
 
 #define CALLOC_THRESHOLD ((size_t)128 * 1024)
@@ -2151,6 +2182,47 @@ void csrt_gc_thread_detach(void) {
 #endif
     free(t);
 }
+
+#if !defined(_WIN32) && !defined(__wasi__)
+// A host thread the runtime didn't start entering an [UnmanagedCallersOnly] export (docs/04-runtime.md, "Native
+// hosting"): registered with the collector on its first entry, as NativeAOT's reverse P/Invoke attaches it, so its frames
+// and TLS are scanned, and unregistered when the thread exits (a pthread key's destructor). The thread that initialized
+// the runtime is registered already (g.main_thread); if it is not the process's main thread, it is unregistered the same way.
+static pthread_key_t s_foreign_key;
+static pthread_once_t s_foreign_once = PTHREAD_ONCE_INIT;
+
+static void foreign_thread_exit(void* entry) {
+    csrt_GcThread* t = entry;
+    if (t != &g.main_thread) { tl_self = t; csrt_gc_thread_detach(); return; }
+    pthread_mutex_lock(&g.lock);
+    unlink_thread(t);
+    tl_self = NULL;
+    pthread_mutex_unlock(&g.lock);
+}
+
+static void foreign_key_init(void) { pthread_key_create(&s_foreign_key, foreign_thread_exit); }
+
+/// Called by csrt_gc_init on the thread that initializes the runtime.
+static void note_init_thread(void) {
+#if defined(__APPLE__)
+    bool main_thread = pthread_main_np() != 0;
+#else
+    bool main_thread = getpid() == (pid_t)syscall(SYS_gettid);
+#endif
+    if (main_thread) return;
+    pthread_once(&s_foreign_once, foreign_key_init);
+    pthread_setspecific(s_foreign_key, &g.main_thread);
+}
+
+void csrt_gc_attach_native_thread(void) {
+    if (tl_self) return;
+    csrt_GcThread* t = csrt_gc_thread_prepare(NULL);
+    if (!t) { fputs("csrt: out of memory (registering a thread with the garbage collector)\n", stderr); abort(); }
+    csrt_gc_thread_attach(t);
+    pthread_once(&s_foreign_once, foreign_key_init);
+    pthread_setspecific(s_foreign_key, t);
+}
+#endif
 
 void csrt_gc_thread_abandon(csrt_GcThread* t) {
     pthread_mutex_lock(&g.lock);

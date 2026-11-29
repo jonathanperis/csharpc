@@ -389,6 +389,7 @@ public sealed partial class ModuleCodeGen
         // csharpc generates (method tables, type metadata, main), and by lambdas and local functions
         // (their bodies are reached through closures the graph doesn't follow).
         if (ProgramEntryPoint is { } entry) Reach(entry, null);
+        foreach (var export in _nativeExports) Reach(export.Method, null); // a host calls these
         using (Stats.Time("IL failure reachability/roots"))
         {
             foreach (var root in RuntimeCalledMethods()) Reach(root, null);

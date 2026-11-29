@@ -2,6 +2,9 @@ namespace Csharpc.Driver;
 
 public enum EmitKind { Exe, Obj, Asm, LlvmIr, LlvmBc }
 
+/// <summary>NativeAOT's NativeLib: none (an executable), a shared library, or a static archive (docs/04-runtime.md, "Native hosting").</summary>
+public enum NativeLibKind { None, Shared, Static }
+
 public sealed record CompilerOptions
 {
     public List<string> Inputs { get; } = [];
@@ -41,6 +44,18 @@ public sealed record CompilerOptions
     public List<string> NativeSystemLibraries { get; } = [];
     /// <summary>--linker-arg (MSBuild item LinkerArg): extra arguments for the linker driver.</summary>
     public List<string> LinkerArgs { get; } = [];
+    /// <summary>
+    /// --nativelib (MSBuild NativeLib=Shared|Static): a library entered through its [UnmanagedCallersOnly(EntryPoint)] exports.
+    /// The command line gives a shared library, or a static archive when the output is named *.a / *.lib.
+    /// </summary>
+    public NativeLibKind NativeLib { get; set; }
+    /// <summary>--exportsfile:&lt;file&gt; (MSBuild ExportsFile): where the list of exported symbols is written (an ELF version script,
+    /// an Apple exported-symbols list or a Windows .def), as ILC writes it; the link uses it.</summary>
+    public string? ExportsFile { get; set; }
+    /// <summary>--export-unmanaged-entrypoints (MSBuild IlcExportUnmanagedEntrypoints): the exports go into the exports file.</summary>
+    public bool ExportUnmanagedEntryPoints { get; set; }
+    /// <summary>--generateunmanagedentrypoints:&lt;assembly&gt;[,HIDDEN] (MSBuild item UnmanagedEntryPointsAssembly).</summary>
+    public List<string> UnmanagedEntryPointAssemblies { get; } = [];
     /// <summary>--framework-il: shared-framework assemblies forced to compile from IL (docs/adr/0013-framework-il.md).</summary>
     public List<string> FrameworkIl { get; } = [];
     /// <summary>--il-first (or $CSHARPC_IL_FIRST): shared-framework assemblies whose corelib shadows are dropped so they compile from IL (docs/adr/0023-framework-il-first.md).</summary>
@@ -148,6 +163,13 @@ public sealed record CompilerOptions
           --native-library <file>  Add a static archive, object or library to the link (<NativeLibrary Include="file" />)
           --native-system-library <name>  Link a system library by name, -l<name> (<NativeSystemLibrary Include="name" />)
           --linker-arg <arg>     Pass an extra argument to the linker driver (<LinkerArg Include="arg" />)
+          --nativelib            Build a native library, as NativeAOT's <NativeLib>: a shared library, or a static archive
+                                 when -o names a .a/.lib; entered through [UnmanagedCallersOnly(EntryPoint = "...")] exports
+          --generateunmanagedentrypoints:<assembly>[,HIDDEN]
+                                 Export the [UnmanagedCallersOnly(EntryPoint)] methods of this assembly too
+                                 (<UnmanagedEntryPointsAssembly Include="..." />; HIDDEN: hidden visibility)
+          --exportsfile:<file>   Write the exported symbols there (version script / exported-symbols list) and link with it
+          --export-unmanaged-entrypoints  List the exports in the exports file (default for a shared library)
           --framework-il <names> Compile these shared-framework assemblies from their IL (comma-separated);
                                  'none' turns off the automatic choice (assemblies the program uses that
                                  csharpc's corelib does not implement)
@@ -239,6 +261,15 @@ public sealed record CompilerOptions
                 case var _ when a.StartsWith("--directpinvoke:", StringComparison.Ordinal): o.DirectPInvokes.Add(a["--directpinvoke:".Length..]); break;
                 case "--directpinvokelist": o.DirectPInvokeLists.Add(Path.GetFullPath(Next())); break;
                 case var _ when a.StartsWith("--directpinvokelist:", StringComparison.Ordinal): o.DirectPInvokeLists.Add(Path.GetFullPath(a["--directpinvokelist:".Length..])); break;
+                // NativeAOT's ILC options for hosting (docs/04-runtime.md, "Native hosting"), in its spelling (and with a space).
+                case "--nativelib": o.NativeLib = NativeLibKind.Shared; break;
+                case "--exportsfile": o.ExportsFile = Path.GetFullPath(Next()); break;
+                case var _ when a.StartsWith("--exportsfile:", StringComparison.Ordinal): o.ExportsFile = Path.GetFullPath(a["--exportsfile:".Length..]); break;
+                case "--export-unmanaged-entrypoints": o.ExportUnmanagedEntryPoints = true; break;
+                case "--generateunmanagedentrypoints": o.UnmanagedEntryPointAssemblies.Add(Next()); break;
+                case var _ when a.StartsWith("--generateunmanagedentrypoints:", StringComparison.Ordinal):
+                    o.UnmanagedEntryPointAssemblies.Add(a["--generateunmanagedentrypoints:".Length..]);
+                    break;
                 case "--native-library": o.NativeLibraries.Add(Path.GetFullPath(Next())); break;
                 case "--native-system-library": o.NativeSystemLibraries.Add(Next()); break;
                 case "--linker-arg": o.LinkerArgs.Add(Next()); break;
@@ -346,7 +377,7 @@ public sealed record CompilerOptions
         get
         {
             var name = DefaultOutputName ?? Path.GetFileNameWithoutExtension(Inputs.Count > 0 ? Inputs[0] : Project ?? "program");
-            var file = name + Extension; // not ChangeExtension: "My.App" must stay "My.App"
+            var file = Emit == EmitKind.Exe && NativeLib != NativeLibKind.None ? NativeLibFile(name) : name + Extension; // not ChangeExtension: "My.App" must stay "My.App"
             if (Output is null)
                 // Projects build into <projectdir>/bin/csharpc/<AssemblyName> by default.
                 return Project is not null ? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(Project))!, "bin", "csharpc", file) : file;
@@ -355,6 +386,14 @@ public sealed record CompilerOptions
             return Output;
         }
     }
+
+    private bool TargetsWindows => Target is { } t ? Csharpc.Llvm.TargetMachine.IsWindowsTriple(t) : OperatingSystem.IsWindows();
+    private bool TargetsDarwin => Target is { } t ? Csharpc.Llvm.TargetMachine.IsDarwinTriple(t) : OperatingSystem.IsMacOS();
+
+    /// <summary>A NativeLib's file name, as NativeAOT's targets choose it: lib&lt;name&gt;.so / .dylib / .a, &lt;name&gt;.dll / .lib on Windows.</summary>
+    private string NativeLibFile(string name) => NativeLib == NativeLibKind.Static
+        ? (TargetsWindows ? name + ".lib" : "lib" + name + ".a")
+        : TargetsWindows ? name + ".dll" : "lib" + name + (TargetsDarwin ? ".dylib" : ".so");
 
     private string? Extension => Emit switch
     {
