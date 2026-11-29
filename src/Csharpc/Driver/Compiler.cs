@@ -167,6 +167,7 @@ public sealed class Compiler(CompilerOptions options)
         if (UsesSystemResourceKeys(settings.RuntimeConfig))
             return Fail(UseSystemResourceKeysUnsupported);
         settings = settings with { RuntimeConfig = WithAotFeatureDefaults(settings.RuntimeConfig) };
+        options.RuntimeEvents = FrameworkIl.DefaultEventSourcesOn(settings.RuntimeConfig);
         if (options.SharedFrameworks.Count > 0)
             settings = settings with { SharedFrameworks = [.. settings.SharedFrameworks.Concat(options.SharedFrameworks).Distinct(StringComparer.OrdinalIgnoreCase)] };
         // Assemblies without sources: bound against like any reference, compiled from IL (ADR 0010).
@@ -513,8 +514,13 @@ public sealed class Compiler(CompilerOptions options)
             // (A shared library's __managed__Main is exported too, as NativeAOT's targets add it for CustomNativeMain.)
             toolchain.WriteExportsFile(exportsFile, (exportDynamic ? codegen.NativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
                 .Concat(options.NativeLib == NativeLibKind.Shared ? codegen.HostEntrySymbols : []));
-        var hosting = codegen.NativeExports.Count == 0 && codegen.HostEntrySymbols.Count == 0 && options.NativeLib == NativeLibKind.None && options.ExportsFile is null ? null
-            : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. codegen.NativeExports.Select(e => e.Name), .. codegen.HostEntrySymbols], exportsFile);
+        // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
+        // PublishAot project, and an executable without exports needs none (on Windows and wasm, where exports are refused, a
+        // version script is not even a linker input).
+        var exports = codegen.NativeExports.Count > 0 || codegen.HostEntrySymbols.Count > 0 || options.NativeLib != NativeLibKind.None;
+        var hosting = !exports ? null
+            : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. codegen.NativeExports.Select(e => e.Name), .. codegen.HostEntrySymbols],
+                windows || wasm ? null : exportsFile);
         switch (options.Emit)
         {
             case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;

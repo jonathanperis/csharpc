@@ -105,6 +105,11 @@ public sealed record CompilerOptions
     /// (CSHARPC_GC_NURSERY=1 / --gc-nursery). Off by default: barriers inflate binaries past the
     /// size budgets and slow churn on coarse per-chunk cards (docs/adr/0004).
     /// </summary>
+    /// <summary>
+    /// The program turns event sources on (EventSourceSupport=true): the runtime is compiled with its event points (runtime/events.c,
+    /// -DCSRT_RUNTIME_EVENTS), which a default build never carries. Set by the compiler from the program's runtime configuration.
+    /// </summary>
+    public bool RuntimeEvents { get; set; }
     public bool GcNursery { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_GC_NURSERY") == "1";
     /// <summary>
     /// The concurrent marker's write barrier (CSHARPC_GC_CONCURRENT=1 / --gc-concurrent; docs/adr/0020):

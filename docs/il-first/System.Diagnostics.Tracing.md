@@ -65,8 +65,7 @@ budget, `csrt_gc_budget`), `GC.GetLastGCPercentTimeInGC` (the last pause over th
 `csrt_exception_count`), `Assembly.GetAssemblyCount` (the assemblies compiled in), `AppContext.LogSwitchValues` (the AppContextSwitch events,
 over csharpc's AppContext) and libSystem.Native's `SystemNative_GetCpuUtilization` (pal_time.c's, over getrusage). The JIT counters are zero, as
 in NativeAOT. The runtime events `NativeRuntimeEventSource` hands to the runtime (`NativeRuntimeEventSource_Log*` QCalls: thread pool,
-contention, waits) are bound as no-ops, as NativeAOT's `disabledruntimeeventinternal.cpp` does without EventPipe; delivering them, and the GC's
-events, to listeners is phase 2.
+contention, waits) are bound as no-ops: csharpc's thread pool and locks are its C runtime's, which writes those events itself (phase 2, below).
 
 Samples: 1573 (the sources before Main and as listeners see them), 1574 (the 27 counters' names, kinds, display names and units, the
 ProcessorCount and AppContextSwitch events), recorded from .NET; NativeAOT prints the same.
@@ -116,21 +115,40 @@ the aggregators' base class `Aggregator` (the type argument of a `Func<Aggregato
 instantiates every definition it sees over the classes its type parameters are constrained to (`ModuleCodeGen.ReflectionRoots.cs`), the
 instantiation NativeAOT serves from the definition's shared code.
 
-Still open: enabling `Microsoft-Windows-DotNETRuntime` starts no session, so the runtime's GC, thread-pool and contention events are not
-delivered (phase 2).
+### The runtime's events (#455, phase 2)
+
+With event sources on, an `EventListener` that enables `Microsoft-Windows-DotNETRuntime` gets the runtime's own events, as in NativeAOT:
+the framework's `EventPipeEventDispatcher` opens a session through csharpc's EventPipe contract, whose sessions are the C runtime's
+(`runtime/events.c`), and hands each event to `NativeRuntimeEventSource.ProcessEvent`, which decodes it by the source's manifest. For that manifest the slice
+now carries `NativeRuntimeEventSource` whole and copies `[Event]`, `[NonEvent]` and `[EventSource]` (before, a framework source's events
+got sequential ids, which no listener of one had noticed); its `[NonEvent]` overloads over CoreLib's managed `Lock` and
+`RegisteredWaitHandle` are contract no-ops (csharpc's are its runtime's); and a method whose parameter carries `[MarshalAs]` (its QCall
+declarations) stays listed by reflection, with that parameter's attribute list the run-time "not supported" error, as a `[MarshalAs]`
+return value already was. The contract, what the runtime writes and when, and what it does not write, is the
+addendum to [ADR 0024](../adr/0024-runtime-boundary.md#addendum-runtime-events-455-approved-2026-11-27): each collection's
+GCSuspendEEBegin, GCSuspendEEEnd, GCTriggered, GCStart, GCEnd, GCHeapStats, GCRestartEEBegin, GCRestartEEEnd and the finalizer thread's
+GCFinalizersBegin/End (GC keyword); ContentionLockCreated, ContentionStart and ContentionStop (Contention); ThreadPoolWorkerThreadStart,
+ThreadPoolWorkerThreadWait and ThreadPoolMinMaxThreads (Threading). The runtime is compiled with these event points only for such a program
+(`-DCSRT_RUNTIME_EVENTS`), so a default build carries none of them. Sample 1579 (the order of one induced collection's events and the shape
+of each event, recorded from .NET; NativeAOT prints the same). Not written, explicit in the ADR: the .NET GC's internal events (heap
+histories, mark phases, dynamic events, segments, allocation ticks), hill climbing, and the opt-in concurrent collector's cycles; on WASI no
+session exists.
 
 The probe of 2026-11-20 (a listener created at start, `EventSourceSupport=true`): .NET and NativeAOT both show
 `Microsoft-Windows-DotNETRuntime`, `System.Diagnostics.Eventing.FrameworkEventSource`, `System.Buffers.ArrayPoolEventSource`,
 `System.Runtime` and `System.Diagnostics.Metrics` (later `TplEventSource`), deliver the runtime's GC events through EventPipe and the 27
 `System.Runtime` counters. Before #455 a csharpc listener saw the program's own sources only; the sources and counters are served now
-(above), the runtime's events through EventPipe are phase 2. Out-of-process sessions (EventPipe, the diagnostics port, LTTng, ETW on Linux) do not exist.
+(above), and the runtime's GC, contention and thread-pool events (phase 2). Out-of-process sessions (EventPipe files, the diagnostics port,
+LTTng, ETW on Linux) do not exist.
 
 ## Security review
 
 - **Less attack surface than NativeAOT with `EventSourceSupport=true`**: no EventPipe, no diagnostics IPC socket (`DOTNET_DiagnosticPorts`),
   no LTTng listener driven by environment variables; nothing outside the process can enable a source or read events.
-- **Native boundary**: the only native writes the contract makes are the activity id through the caller's `Guid*`, null-checked;
-  every other export ignores its pointers. `WriteEventCore`'s `EventData` pointers are the caller's, read by the framework's IL exactly as
+- **Native boundary**: the native writes the contract makes are the activity id through the caller's `Guid*`, null-checked, and, for a
+  session of the runtime provider, the framework's own `EventPipeSessionInfo` and `EventPipeEventInstanceData` out-structs (ADR 0024's
+  addendum); a session's events are copied into memory the session owns and are never written while the world is stopped. Every other
+  export ignores its pointers. `WriteEventCore`'s `EventData` pointers are the caller's, read by the framework's IL exactly as
   in .NET (an unsafe API by design; the shadow read them the same way).
 - **Text the framework builds**: the manifest XML is the framework's ManifestBuilder (escaping, string table), not csharpc's.
 - **Reflection exposure**: an event source class's methods, nested types and its enum parameters' fields are visible to reflection, as

@@ -270,6 +270,12 @@ sealed class Cli
                     c.Fold["System.Threading.ThreadPool::get_UseWindowsThreadPool"] = true;
                     // csharpc's tracing serves the program's own EventSources only; the runtime's are never enabled, so their guarded events fold out.
                     c.DisabledEventSources.Add("System.Diagnostics.Tracing.NativeRuntimeEventSource");
+                    // The source's [NonEvent] overloads over CoreLib's managed Lock and RegisteredWaitHandle read their internals; csharpc's are its
+                    // runtime's, which writes those events itself (#455), so the overloads are contract no-ops (corelib/UpstreamTracing.cs).
+                    foreach (var (member, parameter, target) in new[] { ("ContentionLockCreated", "System.Threading.Lock", "ContentionLockCreatedForLock"),
+                        ("ContentionStart", "System.Threading.Lock", "ContentionStartForLock"), ("ThreadPoolIOEnqueue", "System.Threading.RegisteredWaitHandle", "ThreadPoolIOEnqueueForWait"),
+                        ("ThreadPoolIODequeue", "System.Threading.RegisteredWaitHandle", "ThreadPoolIODequeueForWait") })
+                        c.Replace[$"System.Diagnostics.Tracing.NativeRuntimeEventSource::{member}({parameter})"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamNativeRuntimeEvents::" + target;
                     c.Redirect["System.Threading.ThreadPoolCallbackWrapper"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamThreadPoolCallbackWrapper";
                     // Tracing (#423): EventPipe's QCalls are csharpc's disabled-EventPipe contract (corelib/UpstreamTracing.cs, bound by name like
                     // libSystem.Native's). LTTng's persistent listener (FEATURE_EVENTSOURCE_XPLAT, CoreCLR on Linux) does not exist, as in NativeAOT: EventSource's
@@ -648,6 +654,11 @@ sealed class Slice
         // them for NativeAOT), so their accessors are kept although no IL calls them (the event counters' payloads).
         if (d.CustomAttributes.Any(a => a.AttributeType.FullName == "System.Diagnostics.Tracing.EventDataAttribute"))
             KeepPublicProperties(d);
+        // An event source's manifest reads the constants of its nested Keywords, Tasks and Opcodes classes by reflection (EventSource's
+        // annotation keeps its nested types for NativeAOT) to check and name what its [Event]s use; no IL names them (the constants are inlined).
+        if (DerivesFrom(d, "System.Diagnostics.Tracing.EventSource"))
+            foreach (var nested in d.NestedTypes.Where(n => n.Name is "Keywords" or "Tasks" or "Opcodes"))
+                UseType(nested, force: true);
     }
 
     static bool DerivesFrom(TypeDefinition d, string baseName)
