@@ -551,10 +551,10 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 - Windows: System.Net.Sockets from IL needs IOCP (ThreadPoolBoundHandle) in the runtime (#441).
 - System.Uri (System.Private.Uri behind System.Runtime) (#442).
 - TimeSpan formatting through CoreLib's TimeSpanFormat instead of the corelib's formatter (#447).
-- Vector2/3/4, Plane and Quaternion (#451); System.Half (#410); BFloat16 and Decimal32/64/128 (#405).
+- Vector2/3/4, Plane and Quaternion (#451); System.Half (#410).
 - System.Diagnostics.Process (it would also give #102's other-process lookups).
 - Done since the tracker opened: Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
-  ArrayList and BitArray (#372).
+  ArrayList and BitArray (#372); BFloat16 and Decimal32/64/128 (#405, docs/il-first/System.Numerics.IeeeTypes.md).
 
 ### Native hosting (after #294: #528, #532, #534)
 - Exports (`[UnmanagedCallersOnly(EntryPoint)]`) and `--splitinit` on Windows (COFF/MinGW) and WebAssembly: "not supported by csharpc yet" today.
