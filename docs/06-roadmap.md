@@ -555,6 +555,13 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 - Done since the tracker opened: Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
   ArrayList and BitArray (#372).
 
+### Native hosting (after #294: #528, #532, #534)
+- Exports (`[UnmanagedCallersOnly(EntryPoint)]`) and `--splitinit` on Windows (COFF/MinGW) and WebAssembly: "not supported by csharpc yet" today.
+- `NativeLib=Shared|Static` on macOS (a dylib), Windows and WebAssembly.
+- Linking into the .NET for macOS/iOS host (`libxamarin-dotnet-nativeaot.a`, the registrar object, the MonoBundle rpath), with a macOS project test.
+- NativeAOT leaves out the module initializer of a module whose code it only inlined; csharpc runs it, as the JIT does (docs/04-runtime.md,
+  "Module initializers").
+
 ### Stack allocation (was #476; after #457, #461)
 - Small arrays that do not escape (#458).
 - Allocations inside try regions, as `invoke`s (#459).
