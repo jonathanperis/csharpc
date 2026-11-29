@@ -362,3 +362,6 @@ wasi 1602_x509_pkcs12_key_storage_flags  known gap: no OpenSSL on WebAssembly (W
 wasi 1603_tcplistener_disposable  opens loopback sockets: WASI preview 1 has none (PlatformNotSupportedException)
 wasi 1579_runtime_events  known gap: no runtime event session on WASI (its single thread cannot run EventPipe's dispatcher; runtime/events.c is empty there), as 1574
 windows 1575_task_event_sources  live: TplEventSource and AsyncProfilerEventSource are ETW providers on Windows, enabled by any ETW session the machine runs for them (IsEnabled reads the session state)
+wasi 1604_timespan_format_edges        no ICU on WASI (invariant globalization mode): the sample uses specific cultures (1605 covers TimeSpan formatting in invariant mode)
+macos 1604_timespan_format_edges       live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
+windows 1604_timespan_format_edges     live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74

@@ -1,4 +1,5 @@
-// DateTime, DateTimeOffset, DateOnly and TimeOnly formatting and parsing are CoreLib's own DateTimeFormat and DateTimeParse, served from
+// DateTime, DateTimeOffset, DateOnly and TimeOnly formatting and parsing are CoreLib's own DateTimeFormat and DateTimeParse (and TimeSpan's
+// compiler entry points CoreLib's TimeSpanFormat, #447), served from
 // the framework's IL with the rest of globalization (#426, src/Csharpc/upstream-types/System.Globalization.txt). The corelib keeps those
 // types' representation and their thin public members, which call the framework's code through these accessors (bound at compile time:
 // CodeGen/FunctionCodeGen.UnsafeAccessor.cs). The signatures are CoreLib's.
@@ -69,6 +70,23 @@ namespace CsharpcCoreLib.Globalization
         internal static bool IsValidCustomDateOnlyFormat(ReadOnlySpan<char> format, bool throwOnError) => UpstreamIsValidCustomDateOnlyFormat(null, format, throwOnError);
 
         internal static bool IsValidCustomTimeOnlyFormat(ReadOnlySpan<char> format, bool throwOnError) => UpstreamIsValidCustomTimeOnlyFormat(null, format, throwOnError);
+    }
+
+    /// <summary>CoreLib's TimeSpanFormat (#447): TimeSpan's own ToString/TryFormat are hosted from their IL; these serve the compiler's
+    /// entry points (interpolation holes, boxed TimeSpans in composite formatting, Stopwatch.ToString).</summary>
+    internal static class TimeSpanFormat
+    {
+        private const string Type = "CsharpcCoreLib.Upstream.System.Globalization.TimeSpanFormat, CsharpcUpstream";
+
+        [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "FormatC")]
+        private static extern string UpstreamFormatC([UnsafeAccessorType(Type)] object? type, TimeSpan value);
+
+        [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "Format")]
+        private static extern string UpstreamFormat([UnsafeAccessorType(Type)] object? type, TimeSpan value, string? format, IFormatProvider? formatProvider);
+
+        internal static string FormatC(TimeSpan value) => UpstreamFormatC(null, value);
+
+        internal static string Format(TimeSpan value, string? format, IFormatProvider? formatProvider) => UpstreamFormat(null, value, format, formatProvider);
     }
 
     internal static class DateTimeParse
