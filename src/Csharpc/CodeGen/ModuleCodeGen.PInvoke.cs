@@ -157,11 +157,27 @@ public sealed partial class ModuleCodeGen
         }
         var direct = shim || directPInvoke || nativeContract || (Types.Target.IsWindows ? runtimeSymbol || coreLibSystemImport
             : s_directLinkLibraries.Contains(library) && !(Types.Target.IsDarwin && library.Contains(".so", StringComparison.Ordinal)));
+        // Swift's calling convention (ModuleCodeGen.SwiftCalls.cs): through a thunk with the error register, or an explicit diagnostic.
+        LoweredFunction? swiftThunk = null;
+        if (IsSwiftCall(method))
+        {
+            var why = SwiftUnsupported(method, parameters, retKind, sret)
+                ?? (direct && !shim && !directPInvoke ? $"a Swift call into '{library}', which is bound by name at link time" : null);
+            if (why is not null)
+            {
+                var message = $"'{method}' calls {entry} with {why}: not supported by csharpc yet";
+                if (!IsIlMethod(method)) throw CompileError.Unsupported(why, method);
+                _ilBoundaries.Add((method, message));
+                UnsupportedBody(stub, message);
+                return lowered;
+            }
+            swiftThunk = SwiftThunk(method, entry, parameters, nativeRet, direct);
+        }
         // WASI has no dynamic loading: libc/libm (wasi-libc, linked statically) and the runtime bind
         // directly; any other library fails to load at the call, with .NET's DllNotFoundException.
         var nativeAttributes = NativeAttributes(parameters, retKind, method, sret, retStruct);
         LLVMValueRef native = default;
-        if (direct)
+        if (direct && swiftThunk is null)
         {
             native = Module.GetFunction(entry);
             if (native.IsNull)
@@ -292,7 +308,7 @@ public sealed partial class ModuleCodeGen
 
         // ---- call ----
         LLVMValueRef callee = native;
-        if (direct && Native.LLVMGetLinkage(native) == (LLVMLinkage)12)
+        if (direct && swiftThunk is null && Native.LLVMGetLinkage(native) == (LLVMLinkage)12)
         {
             var missing = b.AppendBlock(stub, "missing");
             var present = b.AppendBlock(stub, "present");
@@ -332,8 +348,14 @@ public sealed partial class ModuleCodeGen
             var clear = Runtime("csrt_pinvoke_clear_errno", Llvm.Void);
             b.Call(clear.Type, clear.Fn, []);
         }
-        var result = b.Call(nativeType, callee, [.. args]);
-        foreach (var (index, attribute) in nativeAttributes) Native.LLVMAddCallSiteAttribute(result, index, attribute);
+        LLVMValueRef result;
+        if (swiftThunk is { } thunk)
+            result = b.Call(thunk.Type, thunk.Fn, direct ? [.. args] : [callee, .. args]);
+        else
+        {
+            result = b.Call(nativeType, callee, [.. args]);
+            foreach (var (index, attribute) in nativeAttributes) Native.LLVMAddCallSiteAttribute(result, index, attribute);
+        }
         if (data.SetLastError)
         {
             var save = Runtime("csrt_pinvoke_save_errno", Llvm.Void);

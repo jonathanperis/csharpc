@@ -2,8 +2,8 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // Ported to csharpc from dotnet/runtime (release/11.0), src/libraries/System.Security.Cryptography/src/
 // System/Security/Cryptography/HashAlgorithmName.cs; see THIRD-PARTY-NOTICES.md.
-// On Linux the framework's IL serves this type (docs/il-first/System.Security.Cryptography.md).
-#if CSHARPC_TARGET_WINDOWS || CSHARPC_TARGET_MACOS || CSHARPC_TARGET_WASI
+// WebAssembly (WASI) only: Linux, macOS and Windows serve this type from the framework's IL (docs/il-first/System.Security.Cryptography.md, #449).
+#if CSHARPC_TARGET_WASI
 #nullable disable
 using System;
 using System.Security.Cryptography;

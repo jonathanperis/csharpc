@@ -526,6 +526,8 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 - Convert from CoreLib IL 1.10x slower despite fewer instructions (#435).
 - String helpers from CoreLib IL 0.90x–1.06x of NativeAOT despite 21 % fewer instructions (#446).
 - Crypto from IL on Linux: hashing throughput 1.05x, the per-call overhead of the OpenSSL contract (#452).
+- AES-CBC decryption from the framework's IL 1.5x-1.9x NativeAOT's time on every OS (`benchmarks/tls/crypto_hash_aes.cs`: 1 MiB, Linux
+  1.92x, macOS 1.51x, Windows 1.57x; `CryptoStream` 1.32x on Windows), while encryption, hashing, HMAC, PBKDF2 and RNG are at parity (#449).
 - IL lowering: List.Add from the framework IL costs 33 % more instructions than the shadow (NoInlining AddWithResize blocks
   promotion of size/version) (#259).
 - ComponentModel (`componentmodel_throughput`) 1.14x after #465 with fewer instructions (1.02 G vs 1.05 G): kernel time from
@@ -545,13 +547,19 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
   NativeRuntimeEventSource's manifest metadata, kept for reflection (#455, #529).
 
 ### Types still to serve from the framework's IL (was #475; ADR 0023/0024)
-- Crypto from the framework's IL on macOS, Windows and WASI; Linux is flipped (#449).
 - Windows: System.Net.Sockets from IL needs IOCP (ThreadPoolBoundHandle) in the runtime (#441).
 - TimeSpan formatting through CoreLib's TimeSpanFormat instead of the corelib's formatter (#447).
 - Vector2/3/4, Plane and Quaternion (#451); System.Half (#410); BFloat16 and Decimal32/64/128 (#405).
 - System.Diagnostics.Process (it would also give #102's other-process lookups).
 - Done since the tracker opened: System.Uri from System.Private.Uri's IL (#442); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
   ArrayList and BitArray (#372).
+
+### Native hosting (after #294: #528, #532, #534)
+- Exports (`[UnmanagedCallersOnly(EntryPoint)]`) and `--splitinit` on Windows (COFF/MinGW) and WebAssembly: "not supported by csharpc yet" today.
+- `NativeLib=Shared|Static` on macOS (a dylib), Windows and WebAssembly.
+- Linking into the .NET for macOS/iOS host (`libxamarin-dotnet-nativeaot.a`, the registrar object, the MonoBundle rpath), with a macOS project test.
+- NativeAOT leaves out the module initializer of a module whose code it only inlined; csharpc runs it, as the JIT does (docs/04-runtime.md,
+  "Module initializers").
 
 ### Stack allocation (was #476; after #457, #461)
 - Small arrays that do not escape (#458).

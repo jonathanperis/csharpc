@@ -235,7 +235,7 @@ each was fixed with a regression sample recorded from `dotnet run`:
 | unreachable unsupported source methods compile as stubs, like IL methods | — | 535 |
 | `[StructLayout(LayoutKind.Explicit)]` / `[FieldOffset]` | — | 536 |
 | `System.IO.Compression` (`BrotliStream`, `ZipArchive`, `ZipFile`) and `System.Formats.Tar` from IL, over .NET's native shims | `zip-tar-best-practices` | 537, 540, 1211 |
-| `Aes`, `CryptoStream`, `RandomNumberGenerator`, HMAC, PBKDF2 over the OS's crypto library (OpenSSL on Linux, CommonCrypto on macOS, CNG on Windows) | `aesencrypt` | 538 |
+| `Aes`, `CryptoStream`, `RandomNumberGenerator`, HMAC, PBKDF2: .NET's own code from the framework's IL over the OS's crypto (OpenSSL on Linux, the Apple crypto shim on macOS, CNG on Windows; csharpc's managed copies on WASI) | `aesencrypt` | 538 |
 | exceptions overriding `GetObjectData` | — | 539 |
 | `StringInfo`, `TextElementEnumerator`, `Rune` text elements | `RuneSamples` | 541 |
 | `Utf8Parser`/`Utf8Formatter` for `DateTime`/`DateTimeOffset` | — | 542 |
@@ -247,7 +247,7 @@ each was fixed with a regression sample recorded from `dotnet run`:
 | `Partitioner`, `Barrier`, `Parallel.ForEach` over enumerables, `AggregateException.Flatten` | `ParallelGrep` | 550 |
 | created tasks (`new Task`, `Start`, `RunSynchronously` — which waits for attached children), `Task.CurrentId` | `RaceConditionExample` | 551 |
 | PLINQ from IL: generic virtual methods overridden in generic classes (dispatched over every instantiation), attached child tasks, `TrySetException(IEnumerable)` | `samples/parallel/PLINQ` (out of scope: NativeAOT differs) | 552, 324 |
-| `RSA` over OpenSSL on Linux and macOS (key generation, `RSAParameters`, PKCS#1/PSS signatures, PKCS#1/OAEP encryption, the signature formatters) | `cryptographic-signatures` | 553 |
+| `RSA` from the framework's IL over OpenSSL (Linux), Security.framework (macOS) and CNG (Windows) (key generation, `RSAParameters`, PKCS#1/PSS signatures, PKCS#1/OAEP encryption, the signature formatters) | `cryptographic-signatures` | 553 |
 
 Along the way: `Monitor.Wait` lost a pulse that met its interrupt-poll timeout (a rare hang of
 `SemaphoreSlim`/`BlockingCollection` producers, sample 555); `Task.RunSynchronously` now waits for attached

@@ -2,9 +2,10 @@
 // which csharpc doesn't bind yet. HttpClient's handler reaches these types when a server answers 401 with a
 // "Negotiate" or "NTLM" challenge and the request carries credentials for that scheme: creating the context
 // is an explicit NotSupportedException (Basic and Digest are managed code and work).
-// Linux compiles System.Security.Cryptography and System.Net.Security from the framework's IL over the OpenSSL and GSS contracts
-// (Crypto/CryptoNative*.cs, Net/NetSecurityNative.cs; docs/il-first/System.Net.Security.md); the other targets keep this copy (#449).
-#if CSHARPC_TARGET_WINDOWS || CSHARPC_TARGET_MACOS || CSHARPC_TARGET_WASI
+// WebAssembly (WASI) only: Linux, macOS and Windows compile System.Security.Cryptography and System.Net.Security from the framework's IL
+// (over the OpenSSL contract, Crypto/CryptoNative*.cs, on Linux; the NativeAOT pack's Apple crypto shim on macOS; CNG and SSPI on Windows;
+// docs/il-first/System.Security.Cryptography.md, #449). WASI has no OS crypto and NativeAOT does not target it, so it keeps this copy.
+#if CSHARPC_TARGET_WASI
 #nullable disable
 using System;
 using System.Net;

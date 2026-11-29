@@ -3,8 +3,10 @@
 // managed implementation gives the same bytes. Roslyn hashes source text, file identities and PE
 // content with them; HMAC over them is Crypto/Pbkdf2.cs. SHA-384/512 share one 64-bit engine; MD5 is RFC 1321.
 // SHA-3 is Crypto/Sha3.cs.
-// On Linux the framework's IL serves these types over the OpenSSL contract (Crypto/CryptoNative*.cs, docs/il-first/System.Security.Cryptography.md).
-#if CSHARPC_TARGET_WINDOWS || CSHARPC_TARGET_MACOS || CSHARPC_TARGET_WASI
+// WebAssembly (WASI) only: Linux, macOS and Windows compile System.Security.Cryptography and System.Net.Security from the framework's IL
+// (over the OpenSSL contract, Crypto/CryptoNative*.cs, on Linux; the NativeAOT pack's Apple crypto shim on macOS; CNG and SSPI on Windows;
+// docs/il-first/System.Security.Cryptography.md, #449). WASI has no OS crypto and NativeAOT does not target it, so it keeps this copy.
+#if CSHARPC_TARGET_WASI
 #nullable disable
 using System;
 using System.IO;
@@ -34,12 +36,7 @@ namespace CsharpcCoreLib
             if (name.Name == "SHA3-256") return new Sha3Engine(32);
             if (name.Name == "SHA3-384") return new Sha3Engine(48);
             if (name.Name == "SHA3-512") return new Sha3Engine(64);
-#if CSHARPC_TARGET_WINDOWS
-            // .NET on Windows asks CNG, whose NTE_BAD_ALGID surfaces as this message.
-            throw new CryptographicException("Unknown error (0xc1000225)");
-#else
             throw new CryptographicException("'" + name.Name + "' is not a known hash algorithm.");
-#endif
         }
     }
 

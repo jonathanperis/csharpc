@@ -1,7 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // Ported to csharpc from dotnet/runtime (release/11.0), src/libraries/Common/src/System/Security/Cryptography/KeySizeHelpers.cs.
-// Used by the corelib's symmetric ciphers (macOS, Windows, WASI) and its RSA (every target, until RSA is served from IL on Linux).
+// Used by the corelib's symmetric ciphers and RSA, which only WebAssembly (WASI) compiles (#449).
+#if CSHARPC_TARGET_WASI
 #nullable disable
 using System.Security.Cryptography;
 
@@ -70,3 +71,4 @@ namespace CsharpcCoreLib
         }
     }
 }
+#endif

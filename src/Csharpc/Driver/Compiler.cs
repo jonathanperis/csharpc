@@ -44,12 +44,10 @@ public sealed class Compiler(CompilerOptions options)
             return Fail($"compiling for '{triple}' on a {(OperatingSystem.IsWindows() ? "Windows" : "non-Windows")} host is not supported by csharpc yet: "
                 + "the framework code it compiles comes from this host, whose Environment.NewLine (\\r\\n on Windows, \\n elsewhere) is built into it; "
                 + "build on a host of the target's OS family");
-        // Before the corelib index or the framework index is read: they depend on which shadows are mapped. The Windows
-        // native-TLS mode is the same mechanism with a hand-picked family of shadows (NativeTls).
+        // Before the corelib index or the framework index is read: they depend on which shadows are mapped.
         try
         {
             IlFirst.Configure(options.IlFirst);
-            if (NativeTls.On) NativeTls.Apply();
         }
         catch (InvalidOperationException e) { return Fail(e.Message); }
         if (wasm && WasmTargetError(triple) is { } wasmError) return Fail(wasmError);
@@ -67,9 +65,6 @@ public sealed class Compiler(CompilerOptions options)
         if (darwin && options.Static)
             return Fail("--static is not supported on macOS: Apple does not support statically linked executables (libSystem is always linked dynamically)");
         string[] coreLibDefines = [wasm ? "CSHARPC_TARGET_WASI" : windows ? "CSHARPC_TARGET_WINDOWS" : darwin ? "CSHARPC_TARGET_MACOS" : "CSHARPC_TARGET_LINUX",
-            // The native route (docs/adr/0022-tls.md, "Windows/macOS without OpenSSL"): the TLS/X.509/RSA shadows are left out of the shadow
-            // index and System.Net.Security / System.Security.Cryptography are compiled from the shared framework's IL.
-            .. (NativeTls.On ? new[] { "CSHARPC_NATIVE_TLS" } : Array.Empty<string>()),
             // The architecture (RuntimeInformation.ProcessArchitecture, the runtime identifier).
             wasm ? "CSHARPC_TARGET_WASM32" : triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal) ? "CSHARPC_TARGET_ARM64" : "CSHARPC_TARGET_X64"];
         FrontendSettings settings;

@@ -4,9 +4,10 @@
 // (a property bag) are real, after dotnet/runtime's sources (release/11.0, MIT).
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
-// Linux compiles System.Security.Cryptography and System.Net.Security from the framework's IL over the OpenSSL and GSS contracts
-// (Crypto/CryptoNative*.cs, Net/NetSecurityNative.cs; docs/il-first/System.Net.Security.md); the other targets keep this copy (#449).
-#if CSHARPC_TARGET_WINDOWS || CSHARPC_TARGET_MACOS || CSHARPC_TARGET_WASI
+// WebAssembly (WASI) only: Linux, macOS and Windows compile System.Security.Cryptography and System.Net.Security from the framework's IL
+// (over the OpenSSL contract, Crypto/CryptoNative*.cs, on Linux; the NativeAOT pack's Apple crypto shim on macOS; CNG and SSPI on Windows;
+// docs/il-first/System.Security.Cryptography.md, #449). WASI has no OS crypto and NativeAOT does not target it, so it keeps this copy.
+#if CSHARPC_TARGET_WASI
 #nullable disable
 #pragma warning disable SYSLIB5006 // CompositeMLDsa is [Experimental]: named here only to refuse it
 using System;
@@ -20,9 +21,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-#if CSHARPC_NATIVE_TLS
-// Marker: the symbol is part of the corelib cache key (the shadow index differs, Frontend/NativeTls.cs).
-#endif
 namespace CsharpcCoreLib
 {
     internal static class Tls

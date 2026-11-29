@@ -2,10 +2,11 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // Ported to csharpc from dotnet/runtime (release/11.0), src/libraries/System.Security.Cryptography/src/System/
 // Security/Cryptography/RandomNumberGenerator{,Implementation}.cs and CryptographicOperations.cs; see
-// THIRD-PARTY-NOTICES.md. The bytes come from the OS (getentropy; BCryptGenRandom-equivalent on Windows),
-// as .NET's do.
-// On Linux the framework's IL serves these types over the OpenSSL contract (Crypto/CryptoNative*.cs, docs/il-first/System.Security.Cryptography.md).
-#if CSHARPC_TARGET_WINDOWS || CSHARPC_TARGET_MACOS || CSHARPC_TARGET_WASI
+// THIRD-PARTY-NOTICES.md. The bytes come from the OS (WASI's random_get through getentropy).
+// WebAssembly (WASI) only: Linux, macOS and Windows compile System.Security.Cryptography and System.Net.Security from the framework's IL
+// (over the OpenSSL contract, Crypto/CryptoNative*.cs, on Linux; the NativeAOT pack's Apple crypto shim on macOS; CNG and SSPI on Windows;
+// docs/il-first/System.Security.Cryptography.md, #449). WASI has no OS crypto and NativeAOT does not target it, so it keeps this copy.
+#if CSHARPC_TARGET_WASI
 #nullable disable
 using System;
 using System.Runtime.CompilerServices;

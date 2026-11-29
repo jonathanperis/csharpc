@@ -301,6 +301,9 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef CallFunctionPointer(IMethodSymbol signature, LLVMValueRef fn, LLVMValueRef[] args)
     {
         if (!ModuleCodeGen.IsUnmanagedConvention(signature.CallingConvention)) return _b.Call(FunctionPointerType(signature), fn, args);
+        // Swift's convention (error and self registers) is lowered for P/Invokes only (ModuleCodeGen.SwiftCalls.cs): never a C call in its place.
+        if (signature.UnmanagedCallingConventionTypes.Any(t => t.Name == "CallConvSwift"))
+            throw CompileError.Unsupported("calling a 'delegate* unmanaged[Swift]' function pointer");
         // Through S(): `delegate* unmanaged<T, T>` in generic code has the instantiation's types.
         var types = signature.Parameters.Select(p => S(p.Type)).ToArray();
         var returnType = S(signature.ReturnType);

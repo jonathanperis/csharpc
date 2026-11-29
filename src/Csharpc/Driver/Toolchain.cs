@@ -350,7 +350,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         // CoTaskMemAlloc/CoTaskMemFree: P/Invoke string returns and Marshal.*CoTaskMem*, as in .NET.
         yield return "-lole32";
         yield return "-lws2_32";  // System.Net.Sockets over Winsock
-        yield return "-lbcrypt";  // CNG: Aes.Create() (referenced imports only, so programs without it carry nothing)
+        yield return "-lbcrypt";  // CNG, for the corelib's and CoreLib's direct imports (referenced imports only, so programs without them carry nothing)
         if (options.Strip ?? !options.Debug) yield return "-s";
     }
 

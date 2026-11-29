@@ -200,10 +200,9 @@ counts as redirected unless it is a console, as in .NET; `Console.Clear` on redi
 `File`/`Directory.SetLastWriteTime[Utc]` open the entry with write access, all sharing and backup semantics
 (directories too) and call `SetFileTime`, as .NET's `FileSystem.SetLastWriteTime`; on Unix `utimensat` leaves the
 access time alone (`UTIME_OMIT`). Both go through `Posix.SetWriteTime` (sample 1230), which ZipFile and Tar extraction use.
-`Aes.Create()` on Windows is CNG (`bcrypt.dll`, linked directly by `-lbcrypt`, which only costs a program that
-references it): an `AES` algorithm provider per cipher with `ChainingModeECB`/`CBC`/`CFB` (`MessageBlockLength` for the
-CFB feedback size) and `BCryptEncrypt`/`BCryptDecrypt` without CNG padding, under the same managed transforms as the
-other OSes (`corelib/Crypto/AesNative.cs`).
+`Aes.Create()`, the hashes, HMAC and the rest of `System.Security.Cryptography` are .NET's own code from the framework's
+IL on Windows (CNG, `bcrypt.dll`), macOS (the NativeAOT pack's Apple crypto shim) and Linux (OpenSSL through the corelib's
+C# contract), as under NativeAOT; only WebAssembly keeps csharpc's managed copies (docs/il-first/System.Security.Cryptography.md, #449).
 
 | Area | Types |
 |---|---|
