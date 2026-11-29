@@ -257,6 +257,7 @@ A host can enter a csharpc program elsewhere than its `main` (#294), with Native
 |---|---|---|
 | `NativeLib=Shared` (default for `OutputType=Library`) | `--nativelib` | `lib<name>.so`: no `main`, a Main is ignored; its exports are its entry points |
 | `NativeLib=Static` | `--nativelib`, `-o lib<name>.a` | an archive of the program's objects and the runtime's; the host links it with `-lm -ldl -pthread` |
+| `CustomNativeMain=true` | `--splitinit` | the program's entry is `int __managed__Main(int argc, char** argv)`, not `main`: the host's objects (`NativeLibrary` items, `--native-library`) provide `main` and call it |
 | `UnmanagedEntryPointsAssembly` items | `--generateunmanagedentrypoints:<assembly>[,HIDDEN]` | that assembly's exports too (`HIDDEN`: hidden visibility, not exported dynamically) |
 | `ExportsFile`, `IlcExportUnmanagedEntrypoints` | `--exportsfile:<file>`, `--export-unmanaged-entrypoints` | the exports file as ILC writes it (an ELF version script), used by the link |
 
@@ -276,6 +277,12 @@ leaves the host's stdio alone (no `setvbuf`: the host may have written to `stdou
 `Environment.GetCommandLineArgs()` in a library is empty on Linux, as NativeAOT's (the arguments are the host's); on Apple an
 export that comes first passes `_NSGetArgc`/`_NSGetArgv`. A program without exports keeps everything in `main`, unchanged.
 
+**`__managed__Main`** (`--splitinit`) is what a host's `main` calls, NativeAOT's split initialization: the guarded
+initialization (a no-op when an export came first), then Main with the arguments it was given (they are also what
+`GetCommandLineArgs()` returns, even when an export initialized the runtime), the end of Main (foreground threads,
+`ProcessExit`) and Main's exit code as its result. The runtime stays up afterwards: the host may still call exports, as
+under NativeAOT. A shared library built with `CustomNativeMain` exports `__managed__Main` too.
+
 **Threads.** An export entered on a thread the runtime did not start (the host's) registers it with the collector on its
 first entry (`csrt_gc_attach_native_thread`), and a pthread key's destructor unregisters it when the thread exits, as
 NativeAOT's reverse P/Invoke attaches a thread. The thread that initializes the runtime may be any of the host's: on Linux its
@@ -284,7 +291,8 @@ and TLS roots are those of the image holding the runtime (see Platforms), so a s
 are roots.
 
 Tested by `tests/hosting.sh` (a C host, `tests/projects/hosting/host.c`, dlopen'ing or linking the library, from its main
-thread and its own thread; output compared with a NativeAOT build of the same project). Not yet: NativeLib on macOS (a dylib:
+thread and its own thread; a host `main`, `hostmain.c`, calling an export, `__managed__Main` and the export again, on Linux
+and macOS; output compared with NativeAOT builds of the same projects). Not yet: NativeLib on macOS (a dylib:
 the collector's roots are image 0's), Windows and WebAssembly (diagnostics); the Apple host contract
 (`libxamarin-dotnet-nativeaot.a`).
 

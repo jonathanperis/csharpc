@@ -49,6 +49,8 @@ public sealed record CompilerOptions
     /// The command line gives a shared library, or a static archive when the output is named *.a / *.lib.
     /// </summary>
     public NativeLibKind NativeLib { get; set; }
+    /// <summary>--splitinit (MSBuild CustomNativeMain=true): the program's entry is __managed__Main, the host's main calls it.</summary>
+    public bool SplitInit { get; set; }
     /// <summary>--exportsfile:&lt;file&gt; (MSBuild ExportsFile): where the list of exported symbols is written (an ELF version script,
     /// an Apple exported-symbols list or a Windows .def), as ILC writes it; the link uses it.</summary>
     public string? ExportsFile { get; set; }
@@ -163,6 +165,8 @@ public sealed record CompilerOptions
           --generateunmanagedentrypoints:<assembly>[,HIDDEN]
                                  Export the [UnmanagedCallersOnly(EntryPoint)] methods of this assembly too
                                  (<UnmanagedEntryPointsAssembly Include="..." />; HIDDEN: hidden visibility)
+          --splitinit            The host provides main (<CustomNativeMain>true</CustomNativeMain>): the program's entry is
+                                 int __managed__Main(int argc, char** argv), linked with the host's objects (--native-library)
           --exportsfile:<file>   Write the exported symbols there (version script / exported-symbols list) and link with it
           --export-unmanaged-entrypoints  List the exports in the exports file (default for a shared library)
           --framework-il <names> Compile these shared-framework assemblies from their IL (comma-separated);
@@ -258,6 +262,7 @@ public sealed record CompilerOptions
                 case var _ when a.StartsWith("--directpinvokelist:", StringComparison.Ordinal): o.DirectPInvokeLists.Add(Path.GetFullPath(a["--directpinvokelist:".Length..])); break;
                 // NativeAOT's ILC options for hosting (docs/04-runtime.md, "Native hosting"), in its spelling (and with a space).
                 case "--nativelib": o.NativeLib = NativeLibKind.Shared; break;
+                case "--splitinit": o.SplitInit = true; break;
                 case "--exportsfile": o.ExportsFile = Path.GetFullPath(Next()); break;
                 case var _ when a.StartsWith("--exportsfile:", StringComparison.Ordinal): o.ExportsFile = Path.GetFullPath(a["--exportsfile:".Length..]); break;
                 case "--export-unmanaged-entrypoints": o.ExportUnmanagedEntryPoints = true; break;

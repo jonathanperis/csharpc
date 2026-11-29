@@ -38,9 +38,10 @@ runs:
       shell: bash
       run: tests/projects.sh
 
-    # A C host entering csharpc output through its [UnmanagedCallersOnly(EntryPoint)] exports (NativeLib, #294); Linux only so far.
-    - name: Native hosting (NativeLib exports)
-      if: ${{ (success() || failure()) && inputs.os == 'linux' }}
+    # A C host entering csharpc output through its [UnmanagedCallersOnly(EntryPoint)] exports and __managed__Main (#294):
+    # NativeLib on Linux, CustomNativeMain on Linux and macOS.
+    - name: Native hosting (NativeLib exports, CustomNativeMain)
+      if: ${{ (success() || failure()) && (inputs.os == 'linux' || inputs.os == 'macos') }}
       shell: bash
       run: tests/hosting.sh
 

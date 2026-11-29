@@ -1,0 +1,10 @@
+host: start
+static initializer
+app_callback(1), call 1, ready
+host: callback 2
+Main: [first, second], 3 command-line args
+ProcessExit
+host: __managed__Main returned 3
+app_callback(2), call 2, ready
+host: callback 4
+exit code 13
