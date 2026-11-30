@@ -420,3 +420,54 @@ GCDynamicEvent, GCCreateSegment, GCAllocationTick at Verbose, the BGC events) de
 csharpc's collector does not have; the thread pool's hill-climbing (ThreadPoolWorkerThreadAdjustment*) and YieldProcessorMeasurement;
 the events of csharpc's opt-in concurrent collector (`--gc-concurrent`); JIT, loader, exception and type events. A listener sees those
 events' names nowhere rather than invented values. Counts and timings naturally differ from NativeAOT's (a different collector and pool).
+
+## Addendum: I/O completion ports on Windows (#441, approved 2026-11-30)
+
+Under boundary A the C runtime now also owns Windows' I/O completion port: the packets of overlapped I/O, and the completion routines
+some Windows APIs call on threads of their own, reach managed code on csharpc's thread pool. This is what the Windows builds of CoreLib's
+file I/O and of System.Net.Sockets, System.Net.NameResolution and System.Net.NetworkInformation need to be the framework's IL. Everything
+else stays as decided. The code is `runtime/iocp.c` (compiled on Windows only: an empty unit elsewhere, so Linux, macOS and WASI binaries
+do not change), with a work-item kind in `runtime/async.c` and the C# bindings named below.
+
+**What is the framework's IL, and what is csharpc's.** `ThreadPoolBoundHandle`, `NativeOverlapped`, `PreAllocatedOverlapped`, the
+`IOCompletionCallback` they call and `Win32ThreadPoolNativeOverlapped` (their memory: pinned buffers, the captured execution context, the
+overlapped's state) are CoreLib's IL (`upstream-types/System.IO.txt`), on the Windows thread pool's path that NativeAOT compiles there
+(`ThreadPool.UseWindowsThreadPool` folded to true by the slicer). That path calls four kernel32 functions; csharpc binds those P/Invokes
+to its own contract by name (`corelib/UpstreamThreadPoolIo.cs`, `[RuntimeExport]` with a `kernel32.dll!` trigger), which calls the
+runtime. Allocation and freeing of `NativeOverlapped` (exactly once: `FreeNativeOverlapped`, or the IL's own completion path), pinning,
+`GetNativeOverlappedState`, and the "already bound" / "in use" / disposed checks are therefore .NET's own code.
+
+**What the C runtime exports** (`runtime/iocp.c`; Windows only):
+
+| Function | Contract |
+|---|---|
+| `void* csrt_tpio_create(HANDLE file, void* callback, void* context)` | `CreateThreadpoolIo`: binds `file` to the process's completion port (created with its poller on first use). NULL with the thread's last error: an invalid handle (`ERROR_INVALID_HANDLE`) or one already bound to a port (`ERROR_INVALID_PARAMETER`), which `ThreadPoolBoundHandle.BindHandle` turns into .NET's `ArgumentException`s |
+| `void csrt_tpio_start(void* io)` / `csrt_tpio_cancel` / `csrt_tpio_close` | `StartThreadpoolIo` before each operation; `CancelThreadpoolIo` when that operation failed without queueing a packet; `CloseThreadpoolIo` when the bound handle is disposed. The object is reference-counted (one for the caller, one per started operation) and freed after its last packet has run |
+| `OVERLAPPED* csrt_iocp_routine_begin(OVERLAPPED* caller, void* callback, void** routine)`, `void csrt_iocp_routine_abandon(OVERLAPPED*)` | a call completed through an `LPLOOKUPSERVICE_COMPLETION_ROUTINE` (`GetAddrInfoExW`): Windows gets the runtime's OVERLAPPED (with the caller's `hEvent`) and routine instead of the caller's; `callback(error, bytes, caller)` runs on a pool thread. Abandon when the call did not pend |
+| `void* csrt_iocp_context_begin(void* callback, void* context, int32_t one_shot, size_t extra, void** routine, void** extra_out)`, `csrt_iocp_context_end`, `csrt_iocp_context_bind(record, HANDLE)`, `csrt_iocp_context_unbind(HANDLE)` | a call completed through a `(context, argument)` routine (`DnsQueryEx`: one shot; `NotifyStableUnicastIpAddressTable`: repeating until `CancelMibChangeNotify2`): Windows gets the record as the context; `callback(context, argument)` runs on a pool thread. `extra` zeroed bytes (a copied request) live as long as the record. A repeating registration is bound to its cancel handle and ends when the cancel returns (no routine call is then running or will start) |
+
+**Threading.** One completion port per process and one poller, a csharpc background thread named ".NET IOCP Poller", which dequeues up to
+64 packets at a time (`GetQueuedCompletionStatusEx`) and queues each to csharpc's thread pool as a work item without an execution-context
+flow; the managed callback runs on a pool thread, and
+the IL restores the operation's captured context itself. A callback that blocks (a continuation waiting for another operation) never
+stops the dequeueing. The routines Windows calls on its own threads (`GetAddrInfoExW`'s, `DnsQueryEx`'s, the address-table one) run no
+managed code there: they record their arguments and post a packet. An exception that escapes a callback (an `[UnmanagedCallersOnly]`
+method) is unhandled, as in .NET.
+
+**Error mapping.** A packet's result is its OVERLAPPED's IO_STATUS_BLOCK: an NTSTATUS that is negative (an error or a warning) becomes
+`RtlNtStatusToDosError`'s Win32 code, anything else `NO_ERROR`, and the byte count is `InternalHigh`: what `GetQueuedCompletionStatus`
+reports, and how .NET's own I/O completion poller reads it. So a cancelled operation (`CancelIoEx`) completes with
+`ERROR_OPERATION_ABORTED`, a read at the end of a file with `ERROR_HANDLE_EOF`, a broken pipe with `ERROR_BROKEN_PIPE`, a reset connection
+with the Winsock error the IL maps to `SocketError`. A forwarded routine passes on exactly the arguments Windows gave it.
+
+**Lifetimes and security.** Every record is native memory of `iocp.c`, freed exactly once, after the last packet that can name it has run;
+completion keys are those records' addresses and the port's handle never leaves the file, so no other code can post a packet csharpc would
+run. Cancellation needs nothing of the runtime: `CancelIoEx` is the IL's P/Invoke, and a cancelled operation completes through the port
+like any other. Nothing in the file allocates managed memory or holds a lock while a callback runs. At process exit the poller is a
+background thread and stops with the process, as .NET's.
+
+**Not provided, explicit.** `ThreadPool.BindHandle`, `ThreadPool.UnsafeQueueNativeOverlapped` and the `Overlapped` class (the portable
+thread pool's path, which the slicer folds out) are not part of this contract; they stay outside it until a program needs them. A
+P/Invoke of the program's own that hands Windows an `[UnmanagedCallersOnly]` callback which Windows runs on a thread of its own is not
+forwarded (only the framework's calls named above are). WASI, Linux and macOS have no completion port (their socket engines are epoll and
+kqueue under the libSystem.Native contract).
