@@ -455,6 +455,12 @@ public sealed class Compiler(CompilerOptions options)
             module.RunPasses("coro-early,cgscc(coro-split),coro-cleanup,globaldce", target);
             Phase("coroutine lowering");
         }
+        if (options.OptLevel == 0 && !NanFolding.NegativeDefaultFor(target.Triple))
+        {
+            // Arm64: x * -y stays FNEG then FMUL, as under RyuJIT, not FNMUL, which negates the product's NaN (#538).
+            var kept = NanFolding.KeepNegationBeforeProduct(module.Ref);
+            Phase($"keep {kept} negation(s) before their product (Arm64)");
+        }
         List<string>? prebuiltObjects = null, prebuiltWeakImports = null;
         string? prebuiltObjectBase = null;
         if (options.OptLevel > 0)

@@ -382,5 +382,5 @@ public enum LLVMOpcode
     Add = 8, FAdd = 9, Sub = 10, FSub = 11, Mul = 12, FMul = 13, UDiv = 14, SDiv = 15, FDiv = 16,
     URem = 17, SRem = 18, FRem = 19, Shl = 20, LShr = 21, AShr = 22, And = 23, Or = 24, Xor = 25,
     Trunc = 30, ZExt = 31, SExt = 32, FPToUI = 33, FPToSI = 34, UIToFP = 35, SIToFP = 36, FPTrunc = 37, FPExt = 38,
-    PtrToInt = 39, IntToPtr = 40, BitCast = 41,
+    PtrToInt = 39, IntToPtr = 40, BitCast = 41, FNeg = 66, Freeze = 68,
 }

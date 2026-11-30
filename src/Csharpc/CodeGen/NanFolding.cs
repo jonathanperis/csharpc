@@ -166,6 +166,42 @@ public static class NanFolding
         return bits;
     }
 
+    /// <summary>
+    /// Arm64 at -O0: a scalar product with a negated operand (x * -y) keeps its negation before the multiplication. AArch64's
+    /// instruction selection turns fmul(x, fneg y) into FNMUL, which negates the product, so an invalid 0 * -inf gives the default
+    /// NaN with its sign flipped (FFF8000000000000) where RyuJIT's FNEG then FMUL gives the default NaN (7FF8000000000000). A freeze
+    /// of the negated operand hides it from that pattern; it costs two register moves at -O0. With optimization InstCombine
+    /// canonicalizes fmul(fneg x, y) to fneg(fmul x, y) whatever we do: a NaN computed at run time from a negated operand may come
+    /// out with the other sign there (LLVM's sign-agnostic rewrites, see the type's summary); constants go through the guard.
+    /// </summary>
+    public static int KeepNegationBeforeProduct(LLVMModuleRef module)
+    {
+        var targets = new List<(LLVMValueRef Inst, uint Operand)>();
+        for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+            for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                {
+                    if (LLVMGetInstructionOpcode(inst) != LLVMOpcode.FMul || inst.Type.Kind is not (LLVMTypeKind.Float or LLVMTypeKind.Double))
+                        continue;
+                    for (var i = 0u; i < 2; i++)
+                        if (LLVMGetOperand(inst, i) is var operand && !LLVMIsAInstruction(operand).IsNull
+                            && LLVMGetInstructionOpcode(operand) == LLVMOpcode.FNeg)
+                            targets.Add((inst, i));
+                }
+        if (targets.Count == 0) return 0;
+        var builder = LLVMCreateBuilderInContext(LLVMGetModuleContext(module));
+        try
+        {
+            foreach (var (inst, i) in targets)
+            {
+                LLVMPositionBuilderBefore(builder, inst);
+                LLVMSetOperand(inst, i, LLVMBuildFreeze(builder, LLVMGetOperand(inst, i), ""));
+            }
+        }
+        finally { LLVMDisposeBuilder(builder); }
+        return targets.Count;
+    }
+
     /// <summary>Guards every floating-point operation that could fold to a NaN (see the type's summary); before the optimizer.</summary>
     public static int Guard(LLVMModuleRef module)
     {
