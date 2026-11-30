@@ -15,9 +15,8 @@ namespace Csharpc.Frontend;
 /// builds the missing piece: an assembly with System.Private.CoreLib's identity that only forwards each
 /// of its public types to the reference assembly defining it — the shared framework's System.Runtime
 /// forwards the other way — so both names unify to the reference pack's types (or the corelib's, for
-/// the few public CoreLib types the pack leaves out). The same holds for the other implementation assemblies
-/// csharpc doesn't compile from IL because the corelib serves their types (System.Private.Uri: System.Data.Common
-/// names System.Uri there).
+/// the few public CoreLib types the pack leaves out). The same holds for any other System.Private.* assembly an IL
+/// reference names that is not compiled from IL.
 /// </summary>
 internal static class CoreLibFacade
 {

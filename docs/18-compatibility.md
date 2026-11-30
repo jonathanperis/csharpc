@@ -207,7 +207,7 @@ each was fixed with a regression sample recorded from `dotnet run`:
 | small-integer `CompareTo` returns the difference (`(byte)200` vs `0` is 200), in every form — a silent difference | — | 494 |
 | `TaskExtensions.Unwrap`, `ConfigureAwait(IAsyncDisposable)` | `ContinueWith-comparison`, `dispose-async` | 495 |
 | async `TextReader`/`TextWriter` members, `File` token overloads, `StartsWith(string, bool, CultureInfo)`, `Index`/`Range` formatting | `FileReader`, `consoleasync`, `turkish` | 496 |
-| `System.Uri` (simple absolute URIs; anything else is `NotSupportedException`) | `explicitargs` | 497 |
+| `System.Uri` (since #442 the framework's own, from System.Private.Uri's IL) | `explicitargs` | 497, 1612 |
 | `UriFormatException`'s message and inner exception were dropped (its parameters are `textString`, `e`) — a silent difference | — | 498 |
 | partial properties with `field` / semi-auto accessors | `PartialClassesAndMethods` | 499 |
 | `CancellationTokenSource(TimeSpan)`, `CancelAfter(TimeSpan)` | `CoalescingCancellationTokensFromTimeouts` | 513 |

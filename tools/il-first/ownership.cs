@@ -294,7 +294,7 @@ static class Rules
         ["System.ComponentModel.TypeConverter"] = Above("componentmodel", "System.ComponentModel.TypeConverter: managed upstream, reflection-heavy", "REFLECT,APPCTX"),
         ["System.Threading"] = Above("sync-asm", "System.Threading (Barrier, CountdownEvent): managed upstream", "THREAD"),
         ["System.Threading.Tasks.Parallel"] = Above("parallel", "System.Threading.Tasks.Parallel: managed upstream over Task and the thread pool; Parallel.For of arrays goes to the runtime today", "TASK,THREAD"),
-        ["System.Private.Uri"] = Above("uri", "System.Uri: upstream's is complete; csharpc's models only part (no escaping, no user info)", "ICU,RES"),
+        ["System.Private.Uri"] = Above("uri", "System.Uri: from IL (ADR 0023, #442)", "NONE"),
         ["System.Security.Cryptography"] = Above("crypto", "System.Security.Cryptography: managed algorithms plus the OpenSSL shim upstream; csharpc ports the managed layers over libcrypto", "OPENSSL,RES"),
         ["System.Net.Security"] = Above("net", "System.Net.Security (SslStream, TLS): managed upstream over libSystem.Net.Security.Native and OpenSSL", "OPENSSL,SYSNATIVE"),
         ["System.Net.Sockets"] = Above("net", "System.Net.Sockets: managed upstream over libSystem.Native (epoll, sockaddr shims)", "SYSNATIVE,THREAD"),
