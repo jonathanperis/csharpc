@@ -1,0 +1,349 @@
+HTTP://WWW.Example.COM:80/A/./B/../C?Q=1#F:
+  abs=http://www.example.com/A/C?Q=1#F str=http://www.example.com/A/C?Q=1#F
+  scheme=http host=www.example.com idn=www.example.com dns=www.example.com type=Dns port=80 default=True
+  user= path=/A/C query=?Q=1 frag=#F loopback=False unc=False file=False
+  segments=/|A/|C local=/A/C
+  safe=/A/C?Q=1 unescaped=/A/C?Q=1
+http://b\u00fccher.example/stra\u00dfe?\u00e4=\u00f6#\u00fc:
+  abs=http://b\u00fccher.example/stra%C3%9Fe?%C3%A4=%C3%B6#%C3%BC str=http://b\u00fccher.example/stra\u00dfe?\u00e4=\u00f6#\u00fc
+  scheme=http host=b\u00fccher.example idn=xn--bcher-kva.example dns=b\u00fccher.example type=Dns port=80 default=True
+  user= path=/stra%C3%9Fe query=?%C3%A4=%C3%B6 frag=#%C3%BC loopback=False unc=False file=False
+  segments=/|stra%C3%9Fe local=/stra\u00dfe
+  safe=/stra\u00dfe?\u00e4=\u00f6 unescaped=/stra\u00dfe?\u00e4=\u00f6
+http://xn--bcher-kva.example/:
+  abs=http://xn--bcher-kva.example/ str=http://xn--bcher-kva.example/
+  scheme=http host=xn--bcher-kva.example idn=xn--bcher-kva.example dns=xn--bcher-kva.example type=Dns port=80 default=True
+  user= path=/ query= frag= loopback=False unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://127.1/:
+  abs=http://127.0.0.1/ str=http://127.0.0.1/
+  scheme=http host=127.0.0.1 idn=127.0.0.1 dns=127.0.0.1 type=IPv4 port=80 default=True
+  user= path=/ query= frag= loopback=True unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://0x7f.0.0.1/:
+  abs=http://127.0.0.1/ str=http://127.0.0.1/
+  scheme=http host=127.0.0.1 idn=127.0.0.1 dns=127.0.0.1 type=IPv4 port=80 default=True
+  user= path=/ query= frag= loopback=True unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://2130706433/:
+  abs=http://127.0.0.1/ str=http://127.0.0.1/
+  scheme=http host=127.0.0.1 idn=127.0.0.1 dns=127.0.0.1 type=IPv4 port=80 default=True
+  user= path=/ query= frag= loopback=True unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://017700000001/:
+  abs=http://127.0.0.1/ str=http://127.0.0.1/
+  scheme=http host=127.0.0.1 idn=127.0.0.1 dns=127.0.0.1 type=IPv4 port=80 default=True
+  user= path=/ query= frag= loopback=True unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://256.1.1.1/:
+  abs=http://256.1.1.1/ str=http://256.1.1.1/
+  scheme=http host=256.1.1.1 idn=256.1.1.1 dns=256.1.1.1 type=Dns port=80 default=True
+  user= path=/ query= frag= loopback=False unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://[::1]:8080/x:
+  abs=http://[::1]:8080/x str=http://[::1]:8080/x
+  scheme=http host=[::1] idn=::1 dns=::1 type=IPv6 port=8080 default=False
+  user= path=/x query= frag= loopback=True unc=False file=False
+  segments=/|x local=/x
+  safe=/x unescaped=/x
+http://[fe80::1%25eth0]/:
+  abs=http://[fe80::1]/ str=http://[fe80::1]/
+  scheme=http host=[fe80::1] idn=fe80::1%25eth0 dns=fe80::1%25eth0 type=IPv6 port=80 default=True
+  user= path=/ query= frag= loopback=False unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://[2001:DB8::0:1]/:
+  abs=http://[2001:db8::1]/ str=http://[2001:db8::1]/
+  scheme=http host=[2001:db8::1] idn=2001:db8::1 dns=2001:db8::1 type=IPv6 port=80 default=True
+  user= path=/ query= frag= loopback=False unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://[::ffff:192.168.1.1]/:
+  abs=http://[::ffff:192.168.1.1]/ str=http://[::ffff:192.168.1.1]/
+  scheme=http host=[::ffff:192.168.1.1] idn=::ffff:192.168.1.1 dns=::ffff:192.168.1.1 type=IPv6 port=80 default=True
+  user= path=/ query= frag= loopback=False unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://[::1/: rejected
+http://user:p%40ss@host.example:65535/:
+  abs=http://user:p%40ss@host.example:65535/ str=http://user:p%40ss@host.example:65535/
+  scheme=http host=host.example idn=host.example dns=host.example type=Dns port=65535 default=False
+  user=user:p%40ss path=/ query= frag= loopback=False unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://host.example:65536/: rejected
+http://host.example:-1/: rejected
+http://host.example:/:
+  abs=http://host.example/ str=http://host.example/
+  scheme=http host=host.example idn=host.example dns=host.example type=Dns port=80 default=True
+  user= path=/ query= frag= loopback=False unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://host.example/%41%42%43/%7e%2F%2f%25:
+  abs=http://host.example/ABC/~%2F%2f%25 str=http://host.example/ABC/~%2F%2f%25
+  scheme=http host=host.example idn=host.example dns=host.example type=Dns port=80 default=True
+  user= path=/ABC/~%2F%2f%25 query= frag= loopback=False unc=False file=False
+  segments=/|ABC/|~%2F%2f%25 local=/ABC/~//%
+  safe=/ABC/~%2F%2f%25 unescaped=/ABC/~//%
+http://host.example/a%2e%2E/b:
+  abs=http://host.example/a../b str=http://host.example/a../b
+  scheme=http host=host.example idn=host.example dns=host.example type=Dns port=80 default=True
+  user= path=/a../b query= frag= loopback=False unc=False file=False
+  segments=/|a../|b local=/a../b
+  safe=/a../b unescaped=/a../b
+http://host.example/a/b/../../../../c:
+  abs=http://host.example/c str=http://host.example/c
+  scheme=http host=host.example idn=host.example dns=host.example type=Dns port=80 default=True
+  user= path=/c query= frag= loopback=False unc=False file=False
+  segments=/|c local=/c
+  safe=/c unescaped=/c
+http://host.example\a\b\..\c: rejected
+http://host.example/a b?c d#e f:
+  abs=http://host.example/a%20b?c%20d#e%20f str=http://host.example/a b?c d#e f
+  scheme=http host=host.example idn=host.example dns=host.example type=Dns port=80 default=True
+  user= path=/a%20b query=?c%20d frag=#e%20f loopback=False unc=False file=False
+  segments=/|a%20b local=/a b
+  safe=/a b?c d unescaped=/a b?c d
+http://host.example/\u0001\u007f:
+  abs=http://host.example/%01%7F str=http://host.example/\u0001\u007f
+  scheme=http host=host.example idn=host.example dns=host.example type=Dns port=80 default=True
+  user= path=/%01%7F query= frag= loopback=False unc=False file=False
+  segments=/|%01%7F local=/\u0001\u007f
+  safe=/%01%7F unescaped=/\u0001\u007f
+http://host.example/%zz%4:
+  abs=http://host.example/%25zz%254 str=http://host.example/%25zz%254
+  scheme=http host=host.example idn=host.example dns=host.example type=Dns port=80 default=True
+  user= path=/%25zz%254 query= frag= loopback=False unc=False file=False
+  segments=/|%25zz%254 local=/%zz%4
+  safe=/%25zz%254 unescaped=/%zz%4
+http://host.example/%C3%A9%E2%82%AC%F0%9F%98%80:
+  abs=http://host.example/%C3%A9%E2%82%AC%F0%9F%98%80 str=http://host.example/\u00e9\u20ac\ud83d\ude00
+  scheme=http host=host.example idn=host.example dns=host.example type=Dns port=80 default=True
+  user= path=/%C3%A9%E2%82%AC%F0%9F%98%80 query= frag= loopback=False unc=False file=False
+  segments=/|%C3%A9%E2%82%AC%F0%9F%98%80 local=/\u00e9\u20ac\ud83d\ude00
+  safe=/\u00e9\u20ac\ud83d\ude00 unescaped=/\u00e9\u20ac\ud83d\ude00
+http://host.example/%C3%28:
+  abs=http://host.example/%C3%28 str=http://host.example/%C3%28
+  scheme=http host=host.example idn=host.example dns=host.example type=Dns port=80 default=True
+  user= path=/%C3%28 query= frag= loopback=False unc=False file=False
+  segments=/|%C3%28 local=/%C3(
+  safe=/%C3%28 unescaped=/%C3(
+http://ho st.example/: rejected
+http://host..example/: rejected
+http://-host.example/:
+  abs=http://-host.example/ str=http://-host.example/
+  scheme=http host=-host.example idn=-host.example dns=-host.example type=Basic port=80 default=True
+  user= path=/ query= frag= loopback=False unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http://host_name.example/:
+  abs=http://host_name.example/ str=http://host_name.example/
+  scheme=http host=host_name.example idn=host_name.example dns=host_name.example type=Dns port=80 default=True
+  user= path=/ query= frag= loopback=False unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+http:///path: rejected
+https://example.com:443/:
+  abs=https://example.com/ str=https://example.com/
+  scheme=https host=example.com idn=example.com dns=example.com type=Dns port=443 default=True
+  user= path=/ query= frag= loopback=False unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+ftp://ftp.example.com:21/pub:
+  abs=ftp://ftp.example.com/pub str=ftp://ftp.example.com/pub
+  scheme=ftp host=ftp.example.com idn=ftp.example.com dns=ftp.example.com type=Dns port=21 default=True
+  user= path=/pub query= frag= loopback=False unc=False file=False
+  segments=/|pub local=/pub
+  safe=/pub unescaped=/pub
+ws://example.com:80/chat:
+  abs=ws://example.com/chat str=ws://example.com/chat
+  scheme=ws host=example.com idn=example.com dns=example.com type=Dns port=80 default=True
+  user= path=/chat query= frag= loopback=False unc=False file=False
+  segments=/|chat local=/chat
+  safe=/chat unescaped=/chat
+wss://example.com:443/:
+  abs=wss://example.com/ str=wss://example.com/
+  scheme=wss host=example.com idn=example.com dns=example.com type=Dns port=443 default=True
+  user= path=/ query= frag= loopback=False unc=False file=False
+  segments=/ local=/
+  safe=/ unescaped=/
+mailto:someone@example.com?subject=hi:
+  abs=mailto:someone@example.com?subject=hi str=mailto:someone@example.com?subject=hi
+  scheme=mailto host=example.com idn=example.com dns=example.com type=Dns port=25 default=True
+  user=someone path= query=?subject=hi frag= loopback=False unc=False file=False
+  segments= local=
+  safe=?subject=hi unescaped=?subject=hi
+urn:isbn:0451450523:
+  abs=urn:isbn:0451450523 str=urn:isbn:0451450523
+  scheme=urn host= idn= dns= type=Unknown port=-1 default=True
+  user= path=isbn:0451450523 query= frag= loopback=False unc=False file=False
+  segments=isbn:0451450523 local=isbn:0451450523
+  safe=isbn:0451450523 unescaped=isbn:0451450523
+news:comp.lang.c:
+  abs=news:comp.lang.c str=news:comp.lang.c
+  scheme=news host= idn= dns= type=Unknown port=-1 default=True
+  user= path=comp.lang.c query= frag= loopback=False unc=False file=False
+  segments=comp.lang.c local=comp.lang.c
+  safe=comp.lang.c unescaped=comp.lang.c
+tel:+1-816-555-1212:
+  abs=tel:+1-816-555-1212 str=tel:+1-816-555-1212
+  scheme=tel host= idn= dns= type=Unknown port=-1 default=True
+  user= path=+1-816-555-1212 query= frag= loopback=False unc=False file=False
+  segments=+1-816-555-1212 local=+1-816-555-1212
+  safe=+1-816-555-1212 unescaped=+1-816-555-1212
+custom-scheme://Authority/Path?Q:
+  abs=custom-scheme://authority/Path?Q str=custom-scheme://authority/Path?Q
+  scheme=custom-scheme host=authority idn=authority dns=authority type=Dns port=-1 default=True
+  user= path=/Path query=?Q frag= loopback=False unc=False file=False
+  segments=/|Path local=/Path
+  safe=/Path?Q unescaped=/Path?Q
+file:///etc/passwd:
+  abs=file:///etc/passwd str=file:///etc/passwd
+  scheme=file host= idn= dns= type=Basic port=-1 default=True
+  user= path=/etc/passwd query= frag= loopback=True unc=False file=True
+  segments=/|etc/|passwd local=/etc/passwd
+  safe=/etc/passwd unescaped=/etc/passwd
+file://server/share/file.txt:
+  abs=file://server/share/file.txt str=file://server/share/file.txt
+  scheme=file host=server idn=server dns=server type=Dns port=-1 default=True
+  user= path=/share/file.txt query= frag= loopback=False unc=True file=True
+  segments=/|share/|file.txt local=\\server\share\file.txt
+  safe=/share/file.txt unescaped=/share/file.txt
+file:///C:/dir/../x.txt:
+  abs=file:///C:/x.txt str=file:///C:/x.txt
+  scheme=file host= idn= dns= type=Basic port=-1 default=True
+  user= path=C:/x.txt query= frag= loopback=True unc=False file=True
+  segments=/|C:/|x.txt local=C:\x.txt
+  safe=/C:/x.txt unescaped=/C:/x.txt
+javascript:alert(1):
+  abs=javascript:alert(1) str=javascript:alert(1)
+  scheme=javascript host= idn= dns= type=Unknown port=-1 default=True
+  user= path=alert(1) query= frag= loopback=False unc=False file=False
+  segments=alert(1) local=alert(1)
+  safe=alert(1) unescaped=alert(1)
+data:text/plain;base64,SGVsbG8=:
+  abs=data:text/plain;base64,SGVsbG8= str=data:text/plain;base64,SGVsbG8=
+  scheme=data host= idn= dns= type=Unknown port=-1 default=True
+  user= path=text/plain;base64,SGVsbG8= query= frag= loopback=False unc=False file=False
+  segments=text/|plain;base64,SGVsbG8= local=text/plain;base64,SGVsbG8=
+  safe=text/plain;base64,SGVsbG8= unescaped=text/plain;base64,SGVsbG8=
+http://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:
+  abs=http://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa str=http://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  scheme=http host=example.com idn=example.com dns=example.com type=Dns port=80 default=True
+  user= path=/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa query= frag= loopback=False unc=False file=False
+  segments=/|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa local=/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  safe=/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa unescaped=/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+: relative  -> 
+ : relative   ->  
+http://: rejected
+http:: relative http: -> http:
+//example.com/path: relative //example.com/path -> //example.com/path
+/relative/path: relative /relative/path -> /relative/path
+relative/../path: relative relative/../path -> relative/../path
+?query: relative ?query -> ?query
+#frag: relative #frag -> #frag
+http://example.com/path?%:
+  abs=http://example.com/path?%25 str=http://example.com/path?%25
+  scheme=http host=example.com idn=example.com dns=example.com type=Dns port=80 default=True
+  user= path=/path query=?%25 frag= loopback=False unc=False file=False
+  segments=/|path local=/path
+  safe=/path?%25 unescaped=/path?%
+http://example.com/\ud800:
+  abs=http://example.com/%EF%BF%BD str=http://example.com/%EF%BF%BD
+  scheme=http host=example.com idn=example.com dns=example.com type=Dns port=80 default=True
+  user= path=/%EF%BF%BD query= frag= loopback=False unc=False file=False
+  segments=/|%EF%BF%BD local=/\ufffd
+  safe=/%EF%BF%BD unescaped=/\ufffd
+http://[v1.fe80::a]/: rejected
+http://example.com:8080:9090/: rejected
+well-formed Absolute http://example.com/a b: False
+well-formed Absolute http://example.com/a%20b: True
+well-formed Absolute a b: False
+well-formed Absolute a%20b: False
+well-formed Absolute http://exa mple.com/: False
+well-formed Relative http://example.com/a b: False
+well-formed Relative http://example.com/a%20b: False
+well-formed Relative a b: False
+well-formed Relative a%20b: True
+well-formed Relative http://exa mple.com/: False
+resolve g:h -> rejected
+resolve g -> http://a/b/c/g
+resolve ./g -> http://a/b/c/g
+resolve g/ -> http://a/b/c/g/
+resolve /g -> http://a/g
+resolve //g -> http://g/
+resolve ?y -> http://a/b/c/d;p?y
+resolve g?y -> http://a/b/c/g?y
+resolve #s -> http://a/b/c/d;p?q#s
+resolve g#s -> http://a/b/c/g#s
+resolve g?y#s -> http://a/b/c/g?y#s
+resolve ;x -> http://a/b/c/;x
+resolve g;x -> http://a/b/c/g;x
+resolve  -> http://a/b/c/d;p?q
+resolve . -> http://a/b/c/
+resolve ./ -> http://a/b/c/
+resolve .. -> http://a/b/
+resolve ../ -> http://a/b/
+resolve ../g -> http://a/b/g
+resolve ../.. -> http://a/
+resolve ../../ -> http://a/
+resolve ../../g -> http://a/g
+resolve ../../../g -> http://a/g
+resolve ../../../../g -> http://a/g
+resolve /./g -> http://a/g
+resolve /../g -> http://a/g
+resolve g. -> http://a/b/c/g.
+resolve .g -> http://a/b/c/.g
+resolve g.. -> http://a/b/c/g..
+resolve ..g -> http://a/b/c/..g
+resolve ./../g -> http://a/b/g
+resolve ./g/. -> http://a/b/c/g/
+resolve g/./h -> http://a/b/c/g/h
+resolve g/../h -> http://a/b/c/h
+resolve g;x=1/./y -> http://a/b/c/g;x=1/y
+resolve g;x=1/../y -> http://a/b/c/y
+resolve g?y/./x -> http://a/b/c/g?y/./x
+resolve g?y/../x -> http://a/b/c/g?y/../x
+resolve g#s/./x -> http://a/b/c/g#s/./x
+resolve g#s/../x -> http://a/b/c/g#s/../x
+resolve http:g -> http://a/b/c/g
+escape a b+c&d=e/f?g#h: a%20b%2Bc%26d%3De%2Ff%3Fg%23h
+escape \u00e9\u20ac\ud83d\ude00: %C3%A9%E2%82%AC%F0%9F%98%80
+escape \ud800x: %EF%BF%BDx
+escape x\udc00: x%EF%BF%BD
+escape ~-._: ~-._
+escape %41: %2541
+unescape %41%42: AB
+unescape %zz: %zz
+unescape %4: %4
+unescape %C3%A9: \u00e9
+unescape %C3%28: %C3(
+unescape %F0%9F%98%80: \ud83d\ude00
+unescape %E2%82: %E2%82
+unescape +%2B: ++
+check host example.com: Dns
+check host 127.0.0.1: IPv4
+check host ::1: IPv6
+check host [::1]: IPv6
+check host ex ample: Unknown
+check host : Unknown
+check host b\u00fccher.example: Dns
+check host a_b: Dns
+check scheme http: True
+check scheme h+t.t-p: True
+check scheme 1http: False
+check scheme : False
+check scheme ht tp: False
+UriFormatException: Invalid URI: Invalid port specified.
+UriFormatException: Invalid URI: The format of the URI could not be determined.
+UriFormatException: A relative URI cannot be created because the 'uriString' parameter represents an absolute URI.
+../x/y.html
+True
+0
+True

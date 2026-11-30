@@ -40,10 +40,16 @@ public sealed class IlAssemblySet : IDisposable
     public static IlAssemblySet Load(IEnumerable<string> paths)
     {
         var set = new IlAssemblySet();
+        var images = new List<(string Path, byte[] Image)>();
         foreach (var path in paths.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal))
         {
             if (!File.Exists(path)) throw new InvalidOperationException($"referenced assembly '{path}' not found");
-            var bytes = File.ReadAllBytes(path);
+            images.Add((path, File.ReadAllBytes(path)));
+        }
+        // An implementation whose types the reference pack keeps in System.Runtime (System.Private.Uri) binds with them hidden (ImplementationTwin.cs).
+        ImplementationTwin.Prepare(images);
+        foreach (var (path, bytes) in images)
+        {
             var pe = new PEReader(ImmutableArray.Create(bytes));
             if (!pe.HasMetadata) throw new InvalidOperationException($"'{path}' is not a .NET assembly");
             // ReadyToRun images (the shared framework) carry native code next to complete IL (ILLibrary);
@@ -833,8 +839,10 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     /// </summary>
     private static bool SliceTwins(INamedTypeSymbol a, INamedTypeSymbol b)
     {
-        if (a.Name != b.Name || UpstreamSlice.Entries.Count == 0) return false;
+        if (a.Name != b.Name || (UpstreamSlice.Entries.Count == 0 && ImplementationTwin.Entries.Count == 0)) return false;
         var (na, nb) = (FullMetadataName(a), FullMetadataName(b));
+        // A reference-pack type and the implementation's of the same name (System.Uri of System.Runtime and of System.Private.Uri).
+        if (na == nb && ImplementationTwin.Serves(na)) return true;
         foreach (var (real, slice) in UpstreamSlice.Entries)
             if ((real == na && slice == nb) || (real == nb && slice == na)) return true;
         return false;

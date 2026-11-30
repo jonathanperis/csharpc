@@ -1,0 +1,29 @@
+ArgumentException: Value does not fall within the expected range. (Parameter 'digit')
+ArgumentException: Value does not fall within the expected range.
+ArgumentNullException: Value cannot be null. (Parameter 'p')
+ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'p')
+InvalidOperationException: Operation is not valid due to the current state of the object.
+FormatException: One of the identified items was in an invalid format.
+NotSupportedException: Specified method is not supported.
+NotImplementedException: The method or operation is not implemented.
+KeyNotFoundException: The given key was not present in the dictionary.
+OverflowException: Arithmetic operation resulted in an overflow.
+InvalidCastException: Specified cast is not valid.
+IndexOutOfRangeException: Index was outside the bounds of the array.
+NullReferenceException: Object reference not set to an instance of an object.
+DivideByZeroException: Attempted to divide by zero.
+ArithmeticException: Overflow or underflow in the arithmetic operation.
+UnauthorizedAccessException: Attempted to perform an unauthorized operation.
+TimeoutException: The operation has timed out.
+UriFormatException: One of the identified items was in an invalid format.
+OperationCanceledException: The operation was canceled.
+PlatformNotSupportedException: Operation is not supported on this platform.
+ObjectDisposedException: Cannot access a disposed object.
+Object name: 'name'.
+Exception: Exception of type 'System.Exception' was thrown.
+SystemException: Exception of type 'System.SystemException' was thrown.
+ApplicationException: Exception of type 'System.ApplicationException' was thrown.
+IOException: Exception of type 'System.IO.IOException' was thrown.
+ArgumentException: given (Parameter 'digit')
+InvalidOperationException: given
+FromHex: Value does not fall within the expected range. (Parameter 'digit')
