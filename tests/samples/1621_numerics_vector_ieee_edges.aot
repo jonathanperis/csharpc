@@ -1,0 +1,1 @@
+MultiplyAddEstimate (Lerp, the transforms): RyuJIT fuses it where the instruction set has FMA; NativeAOT's default x64 set has none

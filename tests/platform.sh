@@ -31,10 +31,14 @@ platform_env() { [[ -f "$1/$2.env" ]] && grep -Ev '^\s*(#|$)' "$1/$2.env" | tr '
 # Linux (there is no .NET for plain WASI to record with); tests/platform-skips.txt lists, under "wasi",
 # what WebAssembly can't do (threads, processes, ...). TARGET_OS names the platform the tests run on.
 TARGET_OS=$HOST_OS
+# The target's architecture, for tests/platform-skips.txt rows keyed "arm64" (results NativeAOT computes differently there, such as
+# MultiplyAddEstimate, fused on arm64 and not by x64's default instruction set).
+case "$(uname -m)" in aarch64|arm64) TARGET_ARCH=arm64 ;; *) TARGET_ARCH=x86-64 ;; esac
 TARGET_FLAGS=()
 RUN_PREFIX=()
 if [[ "${CSHARPC_TEST_TARGET:-}" == wasm32* ]]; then
   TARGET_OS=wasi
+  TARGET_ARCH=wasm32
   EXE_SUFFIX=".wasm"
   TARGET_FLAGS=(--target "$CSHARPC_TEST_TARGET")
   RUN_PREFIX=("$ROOT/tests/wasm-run.sh")
@@ -124,7 +128,7 @@ platform_live_expected() {
 }
 
 # Prints the reason if test $1 (sample name, program name or conformance path) is listed in
-# tests/platform-skips.txt for this OS.
+# tests/platform-skips.txt for this OS or architecture.
 platform_skip() {
-  awk -v os="${TARGET_OS:-$HOST_OS}" -v t="$1" '$1 == os && $2 == t { $1 = $2 = ""; sub(/^ +/, ""); print; exit }' "$ROOT/tests/platform-skips.txt"
+  awk -v os="${TARGET_OS:-$HOST_OS}" -v arch="${TARGET_ARCH:-}" -v t="$1" '($1 == os || $1 == arch) && $2 == t { $1 = $2 = ""; sub(/^ +/, ""); print; exit }' "$ROOT/tests/platform-skips.txt"
 }

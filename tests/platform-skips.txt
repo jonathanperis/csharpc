@@ -2,7 +2,8 @@
 # on the listed OS behaves differently too, so csharpc can't be compared against these expectations
 # there. Never list a test here because csharpc differs from .NET; fix csharpc instead.
 #
-# <os: linux | macos | windows | wasi>  <test name (sample, program or conformance path)>  <reason>
+# <os: linux | macos | windows | wasi, or arch: arm64>  <test name (sample, program or conformance path)>  <reason>
+# (an arm64 row applies on Linux and macOS arm64, for results NativeAOT itself computes differently there)
 #
 # A reason starting with "live:" doesn't skip the test: on that OS its expected stdout and exit
 # status are recorded by running it with real .NET (`dotnet run`, invariant culture like the
@@ -364,3 +365,5 @@ windows 1522_negotiate_gss_from_il  live: .NET on Windows runs Negotiate over SS
 macos 1491_crypto_symmetric_from_il  live: .NET on macOS has no AES-CCM (AesCcm.IsSupported is false); AES-GCM and ChaCha20-Poly1305 are CryptoKit's, through Swift calls (#449)
 wasi 1605_crypto_aead_tamper  known gap: no OS cipher on WebAssembly (WASI): AesGcm, ChaCha20Poly1305 and AES key wrap are not there (#449)
 windows 1490_crypto_hmac_kdf_from_il  live: .NET on Windows asks CNG, so an unknown hash name is CNG's "Unknown error (0xc1000225)", as in 467 (#449)
+arm64 1620_numerics_matrix_quaternion_plane live: MultiplyAddEstimate (Lerp, the transforms) is fused on arm64, by NativeAOT and the JIT alike; the recording is x64 NativeAOT's, whose default instruction set has no FMA
+arm64 1621_numerics_vector_ieee_edges     live: MultiplyAddEstimate and Lerp are fused on arm64, by NativeAOT and the JIT alike; the recording is x64 NativeAOT's, whose default instruction set has no FMA
