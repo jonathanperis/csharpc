@@ -93,7 +93,9 @@ class Program
         Console.WriteLine((a + b) + " " + (a - b) + " " + (a * b) + " " + (a / b) + " " + (a % (Half)0.4f) + " " + (-a) + " " + (+c));
         Console.WriteLine((a == b) + " " + (a != b) + " " + (a < b) + " " + (a > b) + " " + (a <= a) + " " + (a >= b));
         Console.WriteLine((Half.NaN == Half.NaN) + " " + (Half.NaN != Half.NaN) + " " + Half.NaN.Equals(Half.NaN) + " " + ((Half)0 == Half.NegativeZero) + " " + (Half.NaN < a));
-        Console.WriteLine(a.CompareTo(b) + " " + b.CompareTo(a) + " " + a.CompareTo(a) + " " + Half.NaN.CompareTo(a) + " " + a.CompareTo(Half.NaN) + " " + Half.NaN.CompareTo(Half.NaN) + " " + a.CompareTo(null));
+        // Half.CompareTo's magnitude depends on the hardware under .NET (float.CompareTo's ±1 where AVX2 is available, the difference of the
+        // compare keys elsewhere and under NativeAOT): its sign is the contract.
+        Console.WriteLine(Math.Sign(a.CompareTo(b)) + " " + Math.Sign(b.CompareTo(a)) + " " + a.CompareTo(a) + " " + Half.NaN.CompareTo(a) + " " + a.CompareTo(Half.NaN) + " " + Half.NaN.CompareTo(Half.NaN) + " " + a.CompareTo(null));
         Console.WriteLine(Half.MaxValue + " " + Half.MinValue + " " + Half.Epsilon + " " + Half.PositiveInfinity + " " + Half.NegativeInfinity + " " + Half.NaN + " " + Half.NegativeZero);
         Console.WriteLine(Half.IsNaN(Half.NaN) + " " + Half.IsInfinity(Half.PositiveInfinity) + " " + Half.IsFinite(a) + " " + Half.IsNegative(c) + " " + Half.IsNormal(a) + " " + Half.IsSubnormal(Half.Epsilon) + " " + Half.IsPositiveInfinity(a) + " " + Half.IsInteger((Half)3) + " " + Half.IsEvenInteger((Half)4) + " " + Half.IsOddInteger((Half)4));
         Console.WriteLine(Half.Abs(c) + " " + Half.Max(a, b) + " " + Half.Min(a, b) + " " + Half.Clamp((Half)5, a, (Half)3) + " " + Half.Sign(c) + " " + Half.Floor((Half)2.5f) + " " + Half.Ceiling((Half)2.5f) + " " + Half.Truncate((Half)(-2.5f)) + " " + Half.Round((Half)2.5f) + " " + Half.Sqrt((Half)2) + " " + Half.CopySign(a, c));

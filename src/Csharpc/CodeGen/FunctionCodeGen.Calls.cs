@@ -134,6 +134,10 @@ public sealed partial class FunctionCodeGen
         // Last: a built-in type's member from its own CoreLib IL (every lowering above keeps priority).
         if (HostedBuiltinMember(target, inv.ConstrainedToType) is { } hosted)
             return target.IsStatic || inv.Instance is null ? EmitUserCall(hosted, default, true, inv.Arguments, isVirtual: false) : EmitHostedInstanceCall(hosted, target, inv.Instance, inv.Arguments);
+        // A generic-math member a built-in type takes from the interface's default body (`T.CreateSaturating(x)` with T = char or decimal and
+        // x a Half or BFloat16: neither primitive overrides INumberBase's Create*, which call its TryConvertFrom* and then x's TryConvertTo*).
+        if (inv.ConstrainedToType is not null && HostedDefaultInterfaceMember(target) is { } hostedDefault)
+            return EmitUserCall(hostedDefault, default, true, inv.Arguments, isVirtual: false);
         throw CompileError.MissingIntrinsic(target, inv);
     }
 
@@ -281,7 +285,7 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>
-    /// A corelib shadow of a BCL struct (Half, ...) implements the interface members generic code constrains on as
+    /// A corelib shadow of a BCL struct implements the interface members generic code constrains on as
     /// plain public statics of the BCL type, without naming the interfaces (it can't declare the operators INumberBase asks of
     /// the type it shadows): the static member of the same name and signature. A member the shadow lacks stays unimplemented.
     /// </summary>

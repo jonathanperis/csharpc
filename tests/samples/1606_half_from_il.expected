@@ -1,0 +1,152 @@
+-- edges
+0/0x0000 | False False False False False True True 0 0 0 0 0 0 0 0 0 0 1 -2147483648 -6E-08 6E-08 | 0.5
+-0/0x8000 | False False True False False True True 0 0 -0 -0 -0 -0 -0 0 0 -0 -1 -2147483648 -6E-08 6E-08 | 0.5
+1/0x3C00 | False False False False True True False 1 1 1 1 1 1 1 1 1 1 1 0 0.9995 1.001 | 0.6665
+-1/0xBC00 | False False True False True True False 1 -1 -1 -1 -1 -1 -1 1 0 -1 -1 0 -1.001 -0.9995 | 2
+6E-08/0x0001 | False False False True False False False 6E-08 1 0 0 0 1 0 0.0002441 6E-08 6E-08 1 -24 0 1E-07 | 0.5
+-6E-08/0x8001 | False False True True False False False 6E-08 -1 -0 -0 -1 -0 -0 0.0002441 0 -6E-08 -1 -24 -1E-07 -0 | 0.5
+6.1E-05/0x03FF | False False False True False False False 6.1E-05 1 0 0 0 1 0 0.00781 6.1E-05 6.1E-05 1 -15 6.09E-05 6.104E-05 | 0.5
+6.104E-05/0x0400 | False False False False True False False 6.104E-05 1 0 0 0 1 0 0.007812 6.104E-05 6.104E-05 1 -14 6.1E-05 6.11E-05 | 0.5
+65500/0x7BFF | False False False False True True True 65500 1 65500 65500 65500 65500 65500 255.9 65500 1 1 15 65470 Infinity | Infinity
+-65500/0xFBFF | False False True False True True True 65500 -1 -65500 -65500 -65500 -65500 -65500 255.9 0 1 -1 15 -Infinity -65470 | -Infinity
+Infinity/0x7C00 | False True False False False False False Infinity 1 Infinity Infinity Infinity Infinity Infinity Infinity Infinity 1 1 2147483647 65500 Infinity | NaN
+-Infinity/0xFC00 | False True True False False False False Infinity -1 -Infinity -Infinity -Infinity -Infinity -Infinity Infinity 0 1 -1 2147483647 -Infinity -65500 | NaN
+NaN/0xFE00 | True False True False False False False NaN 0 NaN NaN NaN NaN NaN NaN NaN NaN -1 2147483647 NaN NaN | NaN
+NaN/0x7C01 | True False False False False False False NaN 0 NaN NaN NaN NaN NaN NaN NaN NaN 1 2147483647 NaN NaN | NaN
+NaN/0xFE7F | True False True False False False False NaN 0 NaN NaN NaN NaN NaN NaN NaN NaN -1 2147483647 NaN NaN | NaN
+0.5/0x3800 | False False False False True False False 0.5 1 0 1 0 1 0 0.707 0.5 0.5 1 -1 0.4998 0.5005 | 0.5
+1.5/0x3E00 | False False False False True False False 1.5 1 2 2 1 2 1 1.225 1.5 1 1 0 1.499 1.501 | 0.9287
+2.5/0x4100 | False False False False True False False 2.5 1 2 3 2 3 2 1.581 2.5 1 1 1 2.498 2.502 | 1.611
+-2.5/0xC100 | False False True False True False False 2.5 -1 -2 -3 -3 -2 -2 1.581 0 1 -1 1 -2.502 -2.498 | -14.5
+3.14/0x4248 | False False False False True False False 3.14 1 3 3 3 4 3 1.772 3.14 1 1 1 3.139 3.143 | 2.113
+65500/0x7BFF | False False False False True True True 65500 1 65500 65500 65500 65500 65500 255.9 65500 1 1 15 65470 Infinity | Infinity
+0.1/0x2E66 | False False False False True False False 0.1 1 0 0 0 1 0 0.3162 0.1 0.1 1 -4 0.0999 0.10004 | 0.481
+1E-05/0x00A8 | False False False True False False False 1E-05 1 0 0 0 1 0 0.003164 1E-05 1E-05 1 -17 9.95E-06 1.01E-05 | 0.5
+2048/0x6800 | False False False False True True True 2048 1 2048 2048 2048 2048 2048 45.25 2048 1 1 11 2047 2050 | Infinity
+2048/0x6800 | False False False False True True True 2048 1 2048 2048 2048 2048 2048 45.25 2048 1 1 11 2047 2050 | Infinity
+4096/0x6C00 | False False False False True True True 4096 1 4096 4096 4096 4096 4096 64 4096 1 1 12 4094 4100 | Infinity
+-- formats
+R=1234 G=1234 G3=1.23E+03 G5=1234 E=1.234000E+003 E2=1.23E+003 e10=1.2340000000e+003 F2=1234.00 F0=1234 N1=1,234.0 P0=123,400 % 0.###=1234 00.00E+0=12.34E+2 #,##0.0=1,234.0 R6=1234
+  utf8 True 1.2340E+003 utf16 True 1234 small False 0
+R=0.00012 G=0.00012 G3=0.00012 G5=0.00011998 E=1.199841E-004 E2=1.20E-004 e10=1.1998414993e-004 F2=0.00 F0=0 N1=0.0 P0=0 % 0.###=0 00.00E+0=12.00E-5 #,##0.0=0.0 R6=0.00012
+  utf8 True 1.1998E-004 utf16 True 0.00012 small False 0
+R=-0.333 G=-0.333 G3=-0.333 G5=-0.33301 E=-3.330078E-001 E2=-3.33E-001 e10=-3.3300781250e-001 F2=-0.33 F0=-0 N1=-0.3 P0=-33 % 0.###=-0.333 00.00E+0=-33.30E-2 #,##0.0=-0.3 R6=-0.333
+  utf8 True -3.3301E-001 utf16 True -0.333 small False 0
+R=65500 G=65500 G3=6.55E+04 G5=65504 E=6.550400E+004 E2=6.55E+004 e10=6.5504000000e+004 F2=65504.00 F0=65504 N1=65,504.0 P0=6,550,400 % 0.###=65504 00.00E+0=65.50E+3 #,##0.0=65,504.0 R6=65500
+  utf8 True 6.5504E+004 utf16 True 65500 small False 0
+R=6E-08 G=6E-08 G3=5.96E-08 G5=5.9605E-08 E=5.960464E-008 E2=5.96E-008 e10=5.9604644775e-008 F2=0.00 F0=0 N1=0.0 P0=0 % 0.###=0 00.00E+0=59.61E-9 #,##0.0=0.0 R6=6E-08
+  utf8 True 5.9605E-008 utf16 True 6E-08 small False 0
+R=-0 G=-0 G3=-0 G5=-0 E=-0.000000E+000 E2=-0.00E+000 e10=-0.0000000000e+000 F2=-0.00 F0=-0 N1=-0.0 P0=-0 % 0.###=-0 00.00E+0=-00.00E+0 #,##0.0=-0.0 R6=-0
+  utf8 True -0.0000E+000 utf16 True -0 small False 0
+R=NaN G=NaN G3=NaN G5=NaN E=NaN E2=NaN e10=NaN F2=NaN F0=NaN N1=NaN P0=NaN 0.###=NaN 00.00E+0=NaN #,##0.0=NaN R6=NaN
+  utf8 True NaN utf16 True NaN small False 0
+R=-Infinity G=-Infinity G3=-Infinity G5=-Infinity E=-Infinity E2=-Infinity e10=-Infinity F2=-Infinity F0=-Infinity N1=-Infinity P0=-Infinity 0.###=-Infinity 00.00E+0=-Infinity #,##0.0=-Infinity R6=-Infinity
+  utf8 True -Infinity utf16 True -Infinity small False 0
+interp 1.25 -7.000   1.0E+004|
+-- parsing
+'0' True 0/0x0000 utf8 True 0/0x0000
+'-0' True -0/0x8000 utf8 True -0/0x8000
+'1' True 1/0x3C00 utf8 True 1/0x3C00
+'1.5' True 1.5/0x3E00 utf8 True 1.5/0x3E00
+'65504' True 65500/0x7BFF utf8 True 65500/0x7BFF
+'65519.99' True 65500/0x7BFF utf8 True 65500/0x7BFF
+'65520' True Infinity/0x7C00 utf8 True Infinity/0x7C00
+'1e5' True Infinity/0x7C00 utf8 True Infinity/0x7C00
+'-1e5' True -Infinity/0xFC00 utf8 True -Infinity/0xFC00
+'6e-8' True 6E-08/0x0001 utf8 True 6E-08/0x0001
+'5.96e-8' True 6E-08/0x0001 utf8 True 6E-08/0x0001
+'2.98e-8' True 0/0x0000 utf8 True 0/0x0000
+'2.9802322387695312e-8' True 0/0x0000 utf8 True 0/0x0000
+'2.98023223876953125e-8' True 0/0x0000 utf8 True 0/0x0000
+'2.980232238769531250001e-8' True 6E-08/0x0001 utf8 True 6E-08/0x0001
+'0.000061035156' True 6.104E-05/0x0400 utf8 True 6.104E-05/0x0400
+'2049' True 2048/0x6800 utf8 True 2048/0x6800
+'2051' True 2052/0x6802 utf8 True 2052/0x6802
+'2050.9999999999999999999' True 2050/0x6801 utf8 True 2050/0x6801
+'  12.5  ' True 12.5/0x4A40 utf8 True 12.5/0x4A40
+'1,234.5' True 1234/0x64D2 utf8 True 1234/0x64D2
+'NaN' True NaN/0xFE00 utf8 True NaN/0xFE00
+'-NaN' True NaN/0xFE00 utf8 True NaN/0xFE00
+'Infinity' True Infinity/0x7C00 utf8 True Infinity/0x7C00
+'-Infinity' True -Infinity/0xFC00 utf8 True -Infinity/0xFC00
+'∞' False 0/0x0000 utf8 False 0/0x0000
+'abc' False 0/0x0000 utf8 False 0/0x0000
+'' False 0/0x0000 utf8 False 0/0x0000
+'1e' False 0/0x0000 utf8 False 0/0x0000
+'0x10' False 0/0x0000 utf8 False 0/0x0000
+'1.0000000000000000000000000000000000001' True 1/0x3C00 utf8 True 1/0x3C00
+'3.140625000000000000000000000000000000000000000000000000000001' True 3.14/0x4248 utf8 True 3.14/0x4248
+Parse abc: FormatException: The input string 'abc' was not in a correct format.
+Parse null: ArgumentNullException: Value cannot be null. (Parameter 's')
+Parse hex: FormatException: The input string '3C00' was not in a correct format.
+Parse utf8: -0.0025/0x991F
+ISpanParsable: 42.12/0x5144
+-- round trip
+R mismatches 0
+-- conversions with the IEEE types
+1.5/0x3E00 -> bf16 1.5 1.5 d32 1.5 d64 1.5 d128 1.5
+-1234/0xE4D2 -> bf16 -1230 -1230 d32 -1234 d64 -1234 d128 -1234
+65500/0x7BFF -> bf16 6.55E+04 6.55E+04 d32 65504 d64 65504 d128 65504
+6E-08/0x0001 -> bf16 5.96E-08 5.96E-08 d32 5.960464E-08 d64 5.960464477539062E-08 d128 5.9604644775390625E-08
+-0/0x8000 -> bf16 -0 -0 d32 -0 d64 -0 d128 -0
+NaN/0xFE00 -> bf16 NaN NaN d32 NaN d64 NaN d128 NaN
+Infinity/0x7C00 -> bf16 Infinity Infinity d32 Infinity d64 Infinity d128 Infinity
+0.1/0x2E66 -> bf16 0.1 0.1 d32 0.09997559 d64 0.0999755859375 d128 0.0999755859375
+bf16 1.5 -> 1.5/0x3E00 1.5/0x3E00 1.5
+bf16 7E+04 -> Infinity/0x7C00 Infinity/0x7C00 Infinity
+bf16 -1E-06 -> -1E-06/0x8011 -1E-06/0x8011 -1E-06
+bf16 1E+30 -> Infinity/0x7C00 Infinity/0x7C00 Infinity
+bf16 NaN -> NaN/0xFE00 NaN/0xFE00 NaN
+bf16 -0 -> -0/0x8000 -0/0x8000 -0
+bf16 3 -> 3/0x4200 3/0x4200 3
+d128 1.5 -> 1.5/0x3E00 1.5/0x3E00 1.5
+d128 65520 -> Infinity/0x7C00 Infinity/0x7C00 Infinity
+d128 -1E+300 -> -Infinity/0xFC00 -Infinity/0xFC00 -Infinity
+d128 1E-10 -> 0/0x0000 0/0x0000 0
+d128 2049 -> 2048/0x6800 2048/0x6800 2048
+d128 2051 -> 2052/0x6802 2052/0x6802 2052
+d128 0.1 -> 0.1/0x2E66 0.1/0x2E66 0.1
+d128 -0 -> -0/0x8000 -0/0x8000 -0
+d32 3.14159 -> 3.14/0x4248 3.14/0x4248
+d32 9.999999E+96 -> Infinity/0x7C00 Infinity/0x7C00
+d32 -6E-08 -> -6E-08/0x8001 -6E-08/0x8001
+d64 65504 -> 65500/0x7BFF 65500/0x7BFF
+d64 -65536 -> -Infinity/0xFC00 -Infinity/0xFC00
+d64 2.980232238769531E-08 -> 0/0x0000 0/0x0000
+-- conversions with the primitives
+300.8/0x5CB3 byte 255/255/OverflowException sbyte 127 short 300 ushort 300 int 300/300 uint 300 long 300 ulong 300 i128 300 u128 300 nint 300 char 300 float 300.75 double 300.75 decimal 300.75
+-300.8/0xDCB3 byte 0/0/OverflowException sbyte -128 short -300 ushort 0 int -300/-300 uint 0 long -300 ulong 0 i128 -300 u128 0 nint -300 char 0 float -300.75 double -300.75 decimal -300.75
+65500/0x7BFF byte 255/255/OverflowException sbyte 127 short 32767 ushort 65504 int 65504/65504 uint 65504 long 65504 ulong 65504 i128 65504 u128 65504 nint 65504 char 65504 float 65504 double 65504 decimal 65504
+-65500/0xFBFF byte 0/0/OverflowException sbyte -128 short -32768 ushort 0 int -65504/-65504 uint 0 long -65504 ulong 0 i128 -65504 u128 0 nint -65504 char 0 float -65504 double -65504 decimal -65504
+NaN/0xFE00 byte 0/0/OverflowException sbyte 0 short 0 ushort 0 int 0/OverflowException uint 0 long 0 ulong 0 i128 0 u128 0 nint 0 char 0 float NaN double NaN decimal 0.0
+-Infinity/0xFC00 byte 0/0/OverflowException sbyte -128 short -32768 ushort 0 int -2147483648/OverflowException uint 0 long -9223372036854775808 ulong 0 i128 -170141183460469231731687303715884105728 u128 0 nint -9223372036854775808 char 0 float -Infinity double -Infinity decimal -79228162514264337593543950335
+-0.5/0xB800 byte 0/0/0 sbyte 0 short 0 ushort 0 int 0/0 uint 0 long 0 ulong 0 i128 0 u128 0 nint 0 char 0 float -0.5 double -0.5 decimal -0.5
+Infinity/0x7C00 -Infinity/0xFC00 200/0x5A40 -Infinity/0xFC00 Infinity/0x7C00 65500/0x7BFF 2048/0x6800 2052/0x6802 65/0x5410 7/0x4700
+decimal 2049 -> 2048/0x6800 2048/0x6800 2048 back 2048
+decimal 2051 -> 2052/0x6802 2052/0x6802 2052 back 2052
+decimal -2050.0000000000000000000001 -> -2050/0xE801 -2050/0xE801 -2050 back -2050
+decimal 65519.99 -> 65500/0x7BFF 65500/0x7BFF 65500 back 65504
+decimal 65520 -> Infinity/0x7C00 Infinity/0x7C00 Infinity back OverflowException
+decimal -65536 -> -Infinity/0xFC00 -Infinity/0xFC00 -Infinity back OverflowException
+decimal 79228162514264337593543950335 -> Infinity/0x7C00 Infinity/0x7C00 Infinity back OverflowException
+decimal -79228162514264337593543950335 -> -Infinity/0xFC00 -Infinity/0xFC00 -Infinity back OverflowException
+decimal 0.1 -> 0.1/0x2E66 0.1/0x2E66 0.1 back 0.0999755859375
+decimal 0.0 -> -0/0x8000 -0/0x8000 -0 back 0
+decimal 0.0000000000000000000000000001 -> 0/0x0000 0/0x0000 0 back 0
+decimal 0.0000000596046447753906 -> 6E-08/0x0001 6E-08/0x0001 6E-08 back 0.000000059604644775390625
+decimal 0.0000000298023223876953125 -> 0/0x0000 0/0x0000 0 back 0
+decimal 0.0000000298023223876953125001 -> 6E-08/0x0001 6E-08/0x0001 6E-08 back 0.000000059604644775390625
+decimal 0.00006103515625 -> 6.104E-05/0x0400 6.104E-05/0x0400 6.104E-05 back 0.00006103515625
+decimal 0.0000610351562499999999 -> 6.104E-05/0x0400 6.104E-05/0x0400 6.104E-05 back 0.00006103515625
+decimal 0.000060975551605224609375 -> 6.1E-05/0x03FF 6.1E-05/0x03FF 6.1E-05 back 0.000060975551605224609375
+decimal 3.14159265358979323846264338 -> 3.14/0x4248 3.14/0x4248 3.14 back 3.140625
+65500/0x7BFF Infinity/0x7C00 6E-08/0x0001 0/0x0000 0/0x0000 NaN/0xFE00 NaN/0x7E00
+NaN FFEAA000 3E70000000000000 0.0999755859375
+-- arithmetic and comparison
+1000.5 999.5 300 3332 0.2373 -1000 1001 1000 Infinity -Infinity NaN -Infinity
+False True True True -1 1 0 False False True True
+0 3.14 2.719 6.28 5 1.5 5 7.39 2.303 0.8413 1024 3 6E-08 0.3333 2.355
+Clamp bad: ArgumentException: '2' cannot be greater than 1.
+Sign NaN: ArithmeticException: Function does not accept floating point Not-a-Number values.
+CompareTo object: ArgumentException: Object must be of type Half.
+2.5 System.Half True 2.5E+000 True

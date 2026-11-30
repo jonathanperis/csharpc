@@ -46,7 +46,7 @@ of the milestone below says where it is tracked.
 | Feature | Status | Notes |
 |---|---|---|
 | Primitives, enums (incl. names in `ToString`) | ✅ | |
-| `decimal`, `DateTime`, `TimeSpan`, `BigInteger`, `Half`, `Int128`/`UInt128` | ✅ | explicit `NotSupportedException` for `Half.Parse` of text within a double's precision of a rounding midpoint, and for `Int128`/`UInt128` format strings, culture-specific signs and parse styles beyond sign and white space |
+| `decimal`, `DateTime`, `TimeSpan`, `BigInteger`, `Half`, `Int128`/`UInt128` | ✅ | explicit `NotSupportedException` for `Int128`/`UInt128` format strings, culture-specific signs and parse styles beyond sign and white space |
 | Strings, `StringBuilder`, string library, `char` | ✅ | culture-aware comparison and casing via ICU; `StringBuilder` is .NET's chunked builder |
 | Cultures (`CultureInfo`, `RegionInfo`, calendars), invariant mode | ✅ | .NET's ICU implementation ([19](19-globalization.md)); no NLS on Windows |
 | Arrays (1-D, jagged, multi-dimensional), `Index`/`Range` | ✅ | |
@@ -551,10 +551,11 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 - Windows: System.Net.Sockets from IL needs IOCP (ThreadPoolBoundHandle) in the runtime (#441).
 - System.Uri (System.Private.Uri behind System.Runtime) (#442).
 - TimeSpan formatting through CoreLib's TimeSpanFormat instead of the corelib's formatter (#447).
-- Vector2/3/4, Plane and Quaternion (#451); System.Half (#410).
+- Vector2/3/4, Plane and Quaternion (#451).
 - System.Diagnostics.Process (it would also give #102's other-process lookups).
 - Done since the tracker opened: Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
-  ArrayList and BitArray (#372); BFloat16 and Decimal32/64/128 (#405, docs/il-first/System.Numerics.IeeeTypes.md).
+  ArrayList and BitArray (#372); BFloat16 and Decimal32/64/128 (#405, docs/il-first/System.Numerics.IeeeTypes.md);
+  System.Half (#410, docs/il-first/System.Half.md).
 
 ### Native hosting (after #294: #528, #532, #534)
 - Exports (`[UnmanagedCallersOnly(EntryPoint)]`) and `--splitinit` on Windows (COFF/MinGW) and WebAssembly: "not supported by csharpc yet" today.
