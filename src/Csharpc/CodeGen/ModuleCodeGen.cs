@@ -973,7 +973,9 @@ public sealed partial class ModuleCodeGen
                     ? GetCancellationSourceLayout(type)
                     : IsRuntimeTaskSource(type)
                         ? GetTaskSourceLayout(type)
-                        : throw CompileError.Unsupported($"instances of library class '{type}'", type);
+                        : IsRuntimeWaitHandleBase(type)
+                            ? GetWaitHandleLayout(type)
+                            : throw CompileError.Unsupported($"instances of library class '{type}'", type);
         if (TypeSubstitution.IsOpen(type)) throw CompileError.Unsupported($"open generic type '{type}'", type);
         NoteDynamicallyAccessedInstantiation(type);
         RejectCustomLayout(type);
@@ -1021,7 +1023,8 @@ public sealed partial class ModuleCodeGen
         if (type.BaseType is { SpecialType: not SpecialType.System_Object } declaredBase)
         {
             var baseType = CoreLib.TryMap(declaredBase) ?? declaredBase; // e.g. `class ByLength : Comparer<string>`
-            if (!IsUserType(baseType) && !IsLibraryException(baseType) && !IsRuntimeCancellationSource(baseType) && !IsRuntimeTaskSource(baseType))
+            if (!IsUserType(baseType) && !IsLibraryException(baseType) && !IsRuntimeCancellationSource(baseType) && !IsRuntimeTaskSource(baseType)
+                && !IsRuntimeWaitHandleBase(baseType))
                 throw CompileError.Unsupported($"deriving from library class '{baseType}'", type);
             baseLayout = GetLayout(baseType);
         }
@@ -1081,6 +1084,7 @@ public sealed partial class ModuleCodeGen
             {
                 if (!layout.SlotOf.TryGetValue(root, out var slot))
                 {
+                    RejectWaitHandleOverride(m);
                     if (IsUndispatchedLibraryVirtual(root)) continue;
                     throw CompileError.Unsupported($"overriding library member '{root}'", m);
                 }
@@ -1206,6 +1210,8 @@ public sealed partial class ModuleCodeGen
         "csrt_object_get_hash_code_default" => Runtime(name, Llvm.I32, Llvm.Ptr).Fn,
         "csrt_cts_dispose_virtual" => Runtime(name, Llvm.Void, Llvm.Ptr).Fn,
         "csrt_cts_dispose_bool" => Runtime(name, Llvm.Void, Llvm.Ptr, Llvm.I1).Fn,
+        "csrt_wait_handle_dispose" => Runtime(name, Llvm.Void, Llvm.Ptr).Fn,
+        "csrt_wait_handle_dispose_bool" => Runtime(name, Llvm.Void, Llvm.Ptr, Llvm.I1).Fn,
         _ => Runtime(name, Llvm.Ptr, Llvm.Ptr).Fn,
     };
 

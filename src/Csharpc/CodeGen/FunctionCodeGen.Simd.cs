@@ -222,6 +222,7 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef EmitSimd(IMethodSymbol target, ITypeSymbol? elementType, LLVMValueRef instance, LLVMValueRef[] a, IOperation at)
     {
         var name = target.Name;
+        if (TrySimdNumericsConversion(target, a, at) is { } numerics) return numerics;
         // Members that name no element type: conversions between element views are the identity on the raw bytes.
         if (name is "As" or "AsByte" or "AsSByte" or "AsUInt16" or "AsInt16" or "AsUInt32" or "AsInt32" or "AsUInt64" or "AsInt64" or "AsSingle" or "AsDouble" or "AsNInt" or "AsNUInt"
             || name.StartsWith("AsVector", StringComparison.Ordinal)) // Vector.AsVectorInt32 ...
@@ -362,14 +363,7 @@ public sealed partial class FunctionCodeGen
                 for (var i = 0; i < 8; i++) half = _b.InsertValue(half, _b.ExtractElement(a[0], L.ConstInt(L.I32, (name == "GetLower" ? 0 : 8) + i)), (uint)i);
                 return half;
             }
-            case "Sum" when a.Length == 1:
-            {
-                // Lanes added pairwise ((a0 + a1) + (a2 + a3)), as the hardware's horizontal add does: the order is only visible for floats.
-                var lanes = Enumerable.Range(0, e.Count).Select(i => _b.ExtractElement(View(a[0], e), L.ConstInt(L.I32, i))).ToList();
-                while (lanes.Count > 1)
-                    lanes = [.. Enumerable.Range(0, lanes.Count / 2).Select(i => _b.BinOp(e.IsFloat ? LLVMOpcode.FAdd : LLVMOpcode.Add, lanes[2 * i], lanes[2 * i + 1]))];
-                return lanes[0];
-            }
+            case "Sum" when a.Length == 1: return PairwiseSum(View(a[0], e), e); // the order is only visible for floats
             case "CopyTo" when a.Length == (target.IsStatic ? 2 : 1) && a[^1].Type.Kind == LLVMTypeKind.Struct: // CopyTo(Span<T> destination), as an instance (Vector<T>) or an extension (Vector128)
             {
                 var (vectorValue, destination) = target.IsStatic ? (a[0], a[1]) : (instance, a[0]);
@@ -491,7 +485,8 @@ public sealed partial class FunctionCodeGen
             case "ToScalar": return _b.ExtractElement(View(a[0], e), L.ConstInt(L.I32, 0));
             case "GetElementUnsafe": return _b.ExtractElement(View(_b.Load(RawVector, a[0]), e), a[1]);
             default:
-                throw CompileError.Unsupported($"'{target}' (Vector128 is lowered for the operations the framework's span helpers use)", at);
+                return TrySimdFloat(name, target, e, a, at)
+                    ?? throw CompileError.Unsupported($"'{target}' (Vector128 is lowered for the operations the framework's span helpers and System.Numerics use)", at);
         }
     }
 
@@ -593,14 +588,17 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef Select(LLVMValueRef rawMask, LLVMValueRef rawA, LLVMValueRef rawB) =>
         _b.BinOp(LLVMOpcode.Or, _b.BinOp(LLVMOpcode.And, rawA, rawMask), _b.BinOp(LLVMOpcode.And, rawB, _b.Not(rawMask)));
 
-    /// <summary>GetElement / WithElement throw ArgumentOutOfRangeException for an index outside the vector, as .NET's.</summary>
+    /// <summary>
+    /// GetElement / WithElement throw ArgumentOutOfRangeException for an index outside the vector: RyuJIT expands them with its range-check
+    /// helper (the parameterless exception, "Specified argument was out of the range of valid values."), on the JIT and NativeAOT alike.
+    /// </summary>
     private void CheckLane(LLVMValueRef index, SimdElement e)
     {
         var bad = NewBlock("simd.lane.bad");
         var ok = NewBlock("simd.lane.ok");
         _b.CondBr(_b.ICmp(LLVMIntPredicate.ULT, index, L.ConstInt(index.Type, e.Count)), ok, bad);
         _b.PositionAtEnd(bad);
-        ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')");
+        ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values.");
         _b.PositionAtEnd(ok);
     }
 }

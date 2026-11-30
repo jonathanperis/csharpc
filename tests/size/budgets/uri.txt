@@ -1,4 +1,9 @@
 # System.Uri from System.Private.Uri's IL (ADR 0023, #442). linux-x86_64 measured 441 784 B (the corelib's hand-written Uri: 345 264 B for the
 # same program, which it could not run: user info and percent-encoding were NotSupportedException there; NativeAOT 1 505 464 B). Budget =
-# measured + 3 %, rounded up to 1 KiB. The other platforms print their sizes until a CI round measures them.
+# measured + 3 %, rounded up to 1 KiB. The other platforms measured on #546's CI (head 7f1ba134), budget = measured + max(4 KiB, 3 %), rounded up to 1 KiB:
+# linux-aarch64 417 328, windows-x86_64 443 392, macos-arm64 434 960, wasi-wasm32 486 215 B.
 linux-x86_64 uri 455680
+linux-aarch64 uri 430080
+windows-x86_64 uri 456704
+macos-arm64 uri 448512
+wasi-wasm32 uri 501760
