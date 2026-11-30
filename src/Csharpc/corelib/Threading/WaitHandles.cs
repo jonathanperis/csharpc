@@ -63,7 +63,15 @@ namespace CsharpcCoreLib
             if (checkForDuplicates)
                 for (int i = 1; i < waitHandles.Length; i++)
                     for (int j = 0; j < i; j++)
-                        if (ReferenceEquals(waitHandles[i], waitHandles[j])) throw new DuplicateWaitObjectException("waitHandles[" + i + "]");
+                        if (ReferenceEquals(waitHandles[i], waitHandles[j]) || SameHandle(waitHandles[i], waitHandles[j]))
+                            throw new DuplicateWaitObjectException("waitHandles[" + i + "]");
+        }
+
+        // .NET compares the handles: two objects sharing one SafeWaitHandle (#552) are the same wait object.
+        private static bool SameHandle(WaitHandle a, WaitHandle b)
+        {
+            nint state = CoreIntrinsics.csrt_wait_handle_identity(a);
+            return state != 0 && state == CoreIntrinsics.csrt_wait_handle_identity(b);
         }
 
         // How long one blocking slice lasts: short at first (a signal usually follows soon), then longer.
