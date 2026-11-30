@@ -1,8 +1,8 @@
 // System.Net.NetworkInformation.NetworkChange. csharpc has no netlink/route-socket listener: subscribing
 // works (HttpClient subscribes to drop its Alt-Svc cache on a network change), but the events are never raised.
-// Windows and macOS only: on Linux these types are the framework's IL over the libSystem.Native contract
-// (corelib/Net/SystemNative.NetworkInformation.cs, docs/il-first/System.Net.Sockets.md).
-#if CSHARPC_TARGET_WINDOWS || CSHARPC_TARGET_MACOS
+// macOS only: on Linux this type is the framework's IL over the libSystem.Native contract
+// (corelib/Net/SystemNative.NetworkInformation.cs), on Windows the framework's IL over Winsock (docs/il-first/System.Net.Sockets.md).
+#if CSHARPC_TARGET_MACOS
 #nullable disable
 using System;
 using System.Net.NetworkInformation;

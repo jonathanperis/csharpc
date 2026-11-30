@@ -1,0 +1,82 @@
+name: Socket benchmarks
+
+# Loopback socket timings, csharpc vs NativeAOT (and the JIT), with the pull request's base compiler as a third column so a change to
+# the socket stack is measured against what it replaces (benchmarks/sockets/run.sh; #441: on Windows, the framework's IL over the
+# runtime's I/O completion port, against the corelib's Winsock shadows before it). Informational: not part of the merge bar.
+# Wall-clock numbers vary between runs; compare engines within one job.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Commit or branch whose compiler is the base column (empty: none)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "45 6 * * 1" # Mondays, after the TLS benchmarks
+  pull_request:
+    paths: ["benchmarks/sockets/**", ".github/workflows/sockets-bench.yml", "src/runtime/iocp.c", "src/Csharpc/corelib/Net/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sockets-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sockets-bench:
+    name: sockets-bench (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x86-64
+            os: linux
+            runner: ubuntu-24.04
+          - platform: windows-x64
+            os: windows
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line endings (Windows)
+        if: matrix.os == 'windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check out the base compiler
+        if: github.event_name == 'pull_request' || inputs.base != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || inputs.base }}
+          path: base-checkout
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: ${{ matrix.os }}
+
+      - name: Install the NativeAOT prerequisites (Linux)
+        if: matrix.os == 'linux'
+        run: sudo apt-get install -y zlib1g-dev
+
+      - name: Loopback socket timings (best of 5)
+        run: |
+          base=""
+          [[ -d base-checkout ]] && base="$PWD/base-checkout"
+          BASE="$base" benchmarks/sockets/run.sh | tee sockets-bench.md
+          { echo "## Loopback sockets (${{ matrix.platform }})"; cat sockets-bench.md; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sockets-bench-${{ matrix.platform }}
+          path: sockets-bench.md
+          if-no-files-found: ignore
+          retention-days: 30
