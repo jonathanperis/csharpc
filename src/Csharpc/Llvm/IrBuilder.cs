@@ -58,12 +58,15 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
         LLVMBuildICmp(Ref, op, lhs, rhs, name);
     public LLVMValueRef FCmp(LLVMRealPredicate op, LLVMValueRef lhs, LLVMValueRef rhs, string name = "") =>
         LLVMBuildFCmp(Ref, op, lhs, rhs, name);
-    public LLVMValueRef Cast(LLVMOpcode op, LLVMValueRef value, LLVMTypeRef dest) => LLVMBuildCast(Ref, op, value, dest, "");
+    // A float the builder folds from constant bits is held as .NET holds a float constant: a signaling NaN quieted (#551).
+    public LLVMValueRef Cast(LLVMOpcode op, LLVMValueRef value, LLVMTypeRef dest) => op == LLVMOpcode.BitCast && value.Type.Kind == LLVMTypeKind.Integer
+        ? Csharpc.CodeGen.NanFolding.QuietScalarFloat(LLVMBuildCast(Ref, op, value, dest, "")) : LLVMBuildCast(Ref, op, value, dest, "");
     public LLVMValueRef Select(LLVMValueRef cond, LLVMValueRef then, LLVMValueRef @else) =>
         LLVMBuildSelect(Ref, cond, then, @else, "");
 
     // Vectors
-    public LLVMValueRef ExtractElement(LLVMValueRef vector, LLVMValueRef index) => LLVMBuildExtractElement(Ref, vector, index, "");
+    public LLVMValueRef ExtractElement(LLVMValueRef vector, LLVMValueRef index) =>
+        Csharpc.CodeGen.NanFolding.QuietScalarFloat(LLVMBuildExtractElement(Ref, vector, index, ""));
     public LLVMValueRef InsertElement(LLVMValueRef vector, LLVMValueRef element, LLVMValueRef index) => LLVMBuildInsertElement(Ref, vector, element, index, "");
     public LLVMValueRef ShuffleVector(LLVMValueRef v1, LLVMValueRef v2, LLVMValueRef mask) => LLVMBuildShuffleVector(Ref, v1, v2, mask, "");
 

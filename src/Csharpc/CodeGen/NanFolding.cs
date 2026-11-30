@@ -144,6 +144,34 @@ public static class NanFolding
         return bits;
     }
 
+    /// <summary>
+    /// A scalar float constant as .NET holds it (#551): RyuJIT keeps a float constant as a double (GenTreeDblCon), so the
+    /// float-double-float round trip quiets a signaling NaN; NativeAOT does this for every scalar float it knows at compile time
+    /// (a folded Int32BitsToSingle or Unsafe.BitCast of a constant, a lane read from a constant vector, a propagated constant). A
+    /// vector constant is held as bytes and keeps its bits, and so do doubles. Anything else is returned as it is.
+    /// </summary>
+    public static LLVMValueRef QuietScalarFloat(LLVMValueRef value)
+    {
+        if (!LLVMIsAInstruction(value).IsNull || value.Type.Kind != LLVMTypeKind.Float || LaneBits(value, 0, false) is not [{ } bits]
+            || !IsNaN(bits, false) || (bits & QuietBit(false)) != 0)
+            return value;
+        var integer = LLVMIntTypeInContext(LLVMGetTypeContext(value.Type), 32);
+        return LLVMConstBitCast(LLVMConstInt(integer, bits | QuietBit(false), 0), value.Type);
+    }
+
+    /// <summary>
+    /// The instructions whose scalar float result becomes a constant only when the optimizer finds its operand constant: a bit
+    /// cast from an integer (BitConverter.Int32BitsToSingle, Unsafe.BitCast) and a lane read from a vector. The guard quiets
+    /// such a result once it is folded (<see cref="QuietScalarFloat"/>); at run time the bits stay exactly the program's.
+    /// </summary>
+    private static bool BecomesScalarFloat(LLVMOpcode opcode, LLVMValueRef inst) =>
+        inst.Type.Kind == LLVMTypeKind.Float && opcode switch
+        {
+            LLVMOpcode.BitCast => LLVMGetOperand(inst, 0).Type.Kind == LLVMTypeKind.Integer,
+            LLVMOpcode.ExtractElement => true,
+            _ => false,
+        };
+
     /// <summary>Guards every floating-point operation that could fold to a NaN (see the type's summary); before the optimizer.</summary>
     public static int Guard(LLVMModuleRef module)
     {
@@ -164,6 +192,8 @@ public static class NanFolding
                         && LLVMGetCalledValue(inst) is var callee && !LLVMIsAFunction(callee).IsNull
                         && TakeName(callee) is var name && (name.StartsWith("llvm.fma.", StringComparison.Ordinal) || name.StartsWith("llvm.fmuladd.", StringComparison.Ordinal)))
                         targets.Add((inst, 3));
+                    else if (BecomesScalarFloat(opcode, inst))
+                        targets.Add((inst, 0)); // #551: no operands to recompute from, only the quieting of the value itself
                 }
         if (targets.Count == 0) return 0;
         var context = LLVMGetModuleContext(module);
@@ -210,7 +240,8 @@ public static class NanFolding
                     var operand = Gate(operands[i]);
                     hardware = LLVMBuildSelect(builder, IsNaN(operand), Quiet(operand), hardware, "");
                 }
-                var fixedResult = LLVMBuildSelect(builder, IsNaN(result), hardware, result, "");
+                // A scalar float that becomes a constant (count 0): RyuJIT holds it as a double, which quiets it (#551).
+                var fixedResult = LLVMBuildSelect(builder, IsNaN(result), count == 0 ? Quiet(result) : hardware, result, "");
                 var guarded = LLVMBuildSelect(builder, call, fixedResult, inst, "");
                 LLVMReplaceAllUsesWith(inst, guarded);
                 // The guard's own reads of the operation: back from the guard to the operation.
