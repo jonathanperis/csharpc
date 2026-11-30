@@ -2,7 +2,8 @@
 # on the listed OS behaves differently too, so csharpc can't be compared against these expectations
 # there. Never list a test here because csharpc differs from .NET; fix csharpc instead.
 #
-# <os: linux | macos | windows | wasi, or linux-arm64 for Linux on Arm64 only>  <test name (sample, program or conformance path)>  <reason>
+# <os: linux | macos | windows | wasi; arch: arm64; or both, e.g. linux-arm64>  <test name (sample, program or conformance path)>  <reason>
+# (an arm64 row applies on Linux and macOS arm64, for results NativeAOT itself computes differently there)
 #
 # A reason starting with "live:" doesn't skip the test: on that OS its expected stdout and exit
 # status are recorded by running it with real .NET (`dotnet run`, invariant culture like the
@@ -370,3 +371,6 @@ macos 1610_timespan_format_edges       live: culture data comes from the OS's IC
 windows 1610_timespan_format_edges     live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
 linux-arm64 1640_nan_folded_invalid_operations  live: an invalid operation's default NaN is the hardware's, positive on Arm64 (7FC00000), negative on x64
 macos 1640_nan_folded_invalid_operations        live: an invalid operation's default NaN is the hardware's, positive on Arm64 (7FC00000), negative on x64
+windows 1640_nan_folded_invalid_operations      live: double % 0 is computed at run time by the C runtime's fmod, whose NaN sign is the OS library's (MinGW/UCRT on Windows, glibc on Linux): compared with real .NET on the runner
+arm64 1620_numerics_matrix_quaternion_plane live: MultiplyAddEstimate (Lerp, the transforms) is fused on arm64, by NativeAOT and the JIT alike; the recording is x64 NativeAOT's, whose default instruction set has no FMA
+arm64 1621_numerics_vector_ieee_edges     live: MultiplyAddEstimate and Lerp are fused on arm64, by NativeAOT and the JIT alike; the recording is x64 NativeAOT's, whose default instruction set has no FMA

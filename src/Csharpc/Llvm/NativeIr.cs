@@ -106,4 +106,5 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetAggregateElement(LLVMValueRef constant, uint index);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAConstantFP(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMContextRef LLVMGetTypeContext(LLVMTypeRef type);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial LLVMValueRef LLVMBuildFreeze(LLVMBuilderRef b, LLVMValueRef value, string name);
 }

@@ -455,6 +455,12 @@ public sealed class Compiler(CompilerOptions options)
             module.RunPasses("coro-early,cgscc(coro-split),coro-cleanup,globaldce", target);
             Phase("coroutine lowering");
         }
+        if (options.OptLevel == 0 && !NanFolding.NegativeDefaultFor(target.Triple))
+        {
+            // Arm64: x * -y stays FNEG then FMUL, as under RyuJIT, not FNMUL, which negates the product's NaN (#538).
+            var kept = NanFolding.KeepNegationBeforeProduct(module.Ref);
+            Phase($"keep {kept} negation(s) before their product (Arm64)");
+        }
         List<string>? prebuiltObjects = null, prebuiltWeakImports = null;
         string? prebuiltObjectBase = null;
         if (options.OptLevel > 0)
@@ -466,7 +472,7 @@ public sealed class Compiler(CompilerOptions options)
             if (options.SizeLevel > 0) Optimizations.MarkOptimizeForSize(module, llvm, minimize: options.SizeLevel == 2);
             if (codegen.HasCoroutines) Optimizations.KeepStackAddressAggregatesOutOfInliner(module, llvm);
             // Operations the optimizer may fold to a NaN keep the target's NaN rules (#538).
-            NanFolding.NegativeDefault = NanFolding.NegativeDefaultFor(target.Triple);
+            NanFolding.SetTarget(target.Triple);
             var guardedNaNs = NanFolding.Guard(module.Ref);
             Phase($"guard {guardedNaNs} floating-point operation(s) against NaN folding");
             // The type data's function pointers stay out of the inliner's call graph (TypeDataDetach).

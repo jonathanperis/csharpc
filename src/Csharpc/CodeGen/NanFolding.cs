@@ -34,6 +34,23 @@ public static class NanFolding
     public static bool NegativeDefaultFor(string triple) =>
         !(triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal));
 
+    /// <summary>
+    /// The NaN of an invalid double remainder (x % 0, inf % y) is positive: on Windows .NET computes a double % with the C runtime's
+    /// fmod (UCRT), whose NaN is 7FF8000000000000 rather than the CPU's default NaN (measured with real .NET on the Windows runner,
+    /// sample 1640). A float % keeps the default NaN there.
+    /// </summary>
+    public static bool PositiveDoubleRemainder { get; set; }
+
+    public static bool PositiveDoubleRemainderFor(string triple) =>
+        triple.Contains("windows", StringComparison.Ordinal) || triple.Contains("mingw", StringComparison.Ordinal);
+
+    /// <summary>Sets the target's NaN rules (<see cref="NegativeDefault"/>, <see cref="PositiveDoubleRemainder"/>).</summary>
+    public static void SetTarget(string triple)
+    {
+        NegativeDefault = NegativeDefaultFor(triple);
+        PositiveDoubleRemainder = PositiveDoubleRemainderFor(triple);
+    }
+
     private static bool IsFloatingBinary(LLVMOpcode op) =>
         op is LLVMOpcode.FAdd or LLVMOpcode.FSub or LLVMOpcode.FMul or LLVMOpcode.FDiv or LLVMOpcode.FRem;
 
@@ -51,8 +68,9 @@ public static class NanFolding
     }
 
     private static ulong QuietBit(bool isDouble) => isDouble ? 1UL << 51 : 1UL << 22;
-    private static ulong DefaultNaN(bool isDouble) =>
-        isDouble ? (NegativeDefault ? 0xFFF8000000000000UL : 0x7FF8000000000000UL) : (NegativeDefault ? 0xFFC00000UL : 0x7FC00000UL);
+    private static ulong DefaultNaN(bool isDouble, bool remainder = false) =>
+        isDouble ? (NegativeDefault && !(remainder && PositiveDoubleRemainder) ? 0xFFF8000000000000UL : 0x7FF8000000000000UL)
+            : (NegativeDefault ? 0xFFC00000UL : 0x7FC00000UL);
     private static bool IsNaN(ulong bits, bool isDouble) => isDouble
         ? (bits & 0x7FF0000000000000UL) == 0x7FF0000000000000UL && (bits & 0x000FFFFFFFFFFFFFUL) != 0
         : (bits & 0x7F800000UL) == 0x7F800000UL && (bits & 0x007FFFFFUL) != 0;
@@ -61,7 +79,11 @@ public static class NanFolding
     /// A floating-point operation the builder folded (all operands constants): its NaN lanes as the hardware computes them, the
     /// first NaN operand quieted, or the default NaN for an invalid operation.
     /// </summary>
-    public static LLVMValueRef FixFolded(LLVMValueRef result, params ReadOnlySpan<LLVMValueRef> operands)
+    public static LLVMValueRef FixFolded(LLVMValueRef result, params ReadOnlySpan<LLVMValueRef> operands) =>
+        FixFolded(result, remainder: false, operands);
+
+    /// <summary><see cref="FixFolded(LLVMValueRef, ReadOnlySpan{LLVMValueRef})"/> for a remainder (its NaN, see <see cref="PositiveDoubleRemainder"/>).</summary>
+    public static LLVMValueRef FixFolded(LLVMValueRef result, bool remainder, params ReadOnlySpan<LLVMValueRef> operands)
     {
         if (!LLVMIsAInstruction(result).IsNull || LLVMIsConstant(result) == 0 || !FloatingShape(result.Type, out var element, out var lanes))
             return result;
@@ -78,7 +100,7 @@ public static class NanFolding
         for (var lane = 0; lane < r.Length; lane++)
         {
             if (r[lane] is not { } bits || !IsNaN(bits, isDouble)) continue;
-            ulong? nan = DefaultNaN(isDouble);
+            ulong? nan = DefaultNaN(isDouble, remainder);
             foreach (var op in ops)
             {
                 if (op[lane] is not { } o) { nan = null; break; } // an undef operand: leave LLVM's choice
@@ -172,10 +194,46 @@ public static class NanFolding
             _ => false,
         };
 
+    /// <summary>
+    /// Arm64 at -O0: a scalar product with a negated operand (x * -y) keeps its negation before the multiplication. AArch64's
+    /// instruction selection turns fmul(x, fneg y) into FNMUL, which negates the product, so an invalid 0 * -inf gives the default
+    /// NaN with its sign flipped (FFF8000000000000) where RyuJIT's FNEG then FMUL gives the default NaN (7FF8000000000000). A freeze
+    /// of the negated operand hides it from that pattern; it costs two register moves at -O0. With optimization InstCombine
+    /// canonicalizes fmul(fneg x, y) to fneg(fmul x, y) whatever we do: a NaN computed at run time from a negated operand may come
+    /// out with the other sign there (LLVM's sign-agnostic rewrites, see the type's summary); constants go through the guard.
+    /// </summary>
+    public static int KeepNegationBeforeProduct(LLVMModuleRef module)
+    {
+        var targets = new List<(LLVMValueRef Inst, uint Operand)>();
+        for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+            for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                {
+                    if (LLVMGetInstructionOpcode(inst) != LLVMOpcode.FMul || inst.Type.Kind is not (LLVMTypeKind.Float or LLVMTypeKind.Double))
+                        continue;
+                    for (var i = 0u; i < 2; i++)
+                        if (LLVMGetOperand(inst, i) is var operand && !LLVMIsAInstruction(operand).IsNull
+                            && LLVMGetInstructionOpcode(operand) == LLVMOpcode.FNeg)
+                            targets.Add((inst, i));
+                }
+        if (targets.Count == 0) return 0;
+        var builder = LLVMCreateBuilderInContext(LLVMGetModuleContext(module));
+        try
+        {
+            foreach (var (inst, i) in targets)
+            {
+                LLVMPositionBuilderBefore(builder, inst);
+                LLVMSetOperand(inst, i, LLVMBuildFreeze(builder, LLVMGetOperand(inst, i), ""));
+            }
+        }
+        finally { LLVMDisposeBuilder(builder); }
+        return targets.Count;
+    }
+
     /// <summary>Guards every floating-point operation that could fold to a NaN (see the type's summary); before the optimizer.</summary>
     public static int Guard(LLVMModuleRef module)
     {
-        var targets = new List<(LLVMValueRef Inst, uint Operands)>();
+        var targets = new List<(LLVMValueRef Inst, uint Operands, bool Remainder)>();
         for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
             for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
                 for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
@@ -186,14 +244,14 @@ public static class NanFolding
                         if (!FloatingShape(inst.Type, out _, out _)) continue;
                         // Even x * 3: InstCombine rewrites -(x) * 3 to x * -3, which folds a NaN x with the other sign. The
                         // guard recomputes from the operation's own operands, so it is right whatever LLVM turned it into.
-                        targets.Add((inst, 2));
+                        targets.Add((inst, 2, opcode == LLVMOpcode.FRem));
                     }
                     else if (opcode == LLVMOpcode.Call && FloatingShape(inst.Type, out _, out _)
                         && LLVMGetCalledValue(inst) is var callee && !LLVMIsAFunction(callee).IsNull
                         && TakeName(callee) is var name && (name.StartsWith("llvm.fma.", StringComparison.Ordinal) || name.StartsWith("llvm.fmuladd.", StringComparison.Ordinal)))
-                        targets.Add((inst, 3));
+                        targets.Add((inst, 3, false));
                     else if (BecomesScalarFloat(opcode, inst))
-                        targets.Add((inst, 0)); // #551: no operands to recompute from, only the quieting of the value itself
+                        targets.Add((inst, 0, false)); // #551: no operands to recompute from, only the quieting of the value itself
                 }
         if (targets.Count == 0) return 0;
         var context = LLVMGetModuleContext(module);
@@ -202,7 +260,7 @@ public static class NanFolding
         {
             var i1 = LLVMInt1TypeInContext(context);
             var isConstant = new Dictionary<nint, (LLVMValueRef Fn, LLVMTypeRef Type)>();
-            foreach (var (inst, count) in targets)
+            foreach (var (inst, count, remainder) in targets)
             {
                 // Read now, not when collected: an operand that is itself a guarded operation is read through its guard.
                 var operands = new LLVMValueRef[count];
@@ -223,7 +281,7 @@ public static class NanFolding
                 LLVMValueRef Splat(LLVMValueRef c) => lanes == 0 ? c : LLVMConstVector([.. Enumerable.Repeat(c, (int)lanes)], lanes);
                 var zero = Splat(LLVMConstReal(element, 0));
                 var quietBit = Splat(LLVMConstInt(integer, QuietBit(isDouble), 0));
-                var defaultNaN = Splat(LLVMConstBitCast(LLVMConstInt(integer, DefaultNaN(isDouble), 0), element));
+                var defaultNaN = Splat(LLVMConstBitCast(LLVMConstInt(integer, DefaultNaN(isDouble, remainder), 0), element));
 
                 LLVMPositionBuilderBefore(builder, LLVMGetNextInstruction(inst));
                 var call = LLVMBuildCall2(builder, intrinsic.Type, intrinsic.Fn, [inst], 1, "");

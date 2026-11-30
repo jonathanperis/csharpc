@@ -1,0 +1,9 @@
+# System.Numerics' vector, plane, quaternion and matrix structs, served from the framework's CoreLib IL (#451; docs/il-first/System.Numerics.Vectors.md).
+# Their IL goes through Vector128<float> (CodeGen/FunctionCodeGen.Simd.cs lowers it to LLVM vectors).
+System.Numerics.Vector2
+System.Numerics.Vector3
+System.Numerics.Vector4
+System.Numerics.Plane
+System.Numerics.Quaternion
+System.Numerics.Matrix3x2
+System.Numerics.Matrix4x4
