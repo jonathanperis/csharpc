@@ -88,12 +88,24 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
         return false;
     }
 
+    // Vector128<T> (<16 x i8>), or a struct that holds one, is accessed unaligned, as RyuJIT does (MOVUPS): objects are 8-aligned, the
+    // framework's vector loops read at any element address, and CoreLib reinterprets 4-aligned structs as vector ones (Matrix4x4 as its Impl
+    // of four Vector128<float>, through Unsafe.As).
+    private static bool HoldsVector(LLVMTypeRef type)
+    {
+        if (type.Kind == LLVMTypeKind.Vector) return true;
+        if (type.Kind == LLVMTypeKind.Array) return HoldsVector(LLVMGetElementType(type));
+        if (type.Kind != LLVMTypeKind.Struct) return false;
+        for (uint i = 0, n = LLVMCountStructElementTypes(type); i < n; i++)
+            if (HoldsVector(LLVMStructGetTypeAtIndex(type, i))) return true;
+        return false;
+    }
+
     public LLVMValueRef Load(LLVMTypeRef type, LLVMValueRef ptr, string name = "")
     {
         var load = LLVMBuildLoad2(Ref, type, ptr, name);
-        if (HoldsInt128(type)) LLVMSetAlignment(load, 8);
-        // Vector128<T> (<16 x i8>): objects are 8-aligned, and the framework's vector loops read at any element address.
-        else if (type.Kind == LLVMTypeKind.Vector) LLVMSetAlignment(load, 1);
+        if (HoldsVector(type)) LLVMSetAlignment(load, 1);
+        else if (HoldsInt128(type)) LLVMSetAlignment(load, 8);
         return load;
     }
 
@@ -101,8 +113,8 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     public LLVMValueRef Store(LLVMValueRef value, LLVMValueRef ptr)
     {
         var store = LLVMBuildStore(Ref, value, ptr);
-        if (HoldsInt128(value.Type)) LLVMSetAlignment(store, 8);
-        else if (value.Type.Kind == LLVMTypeKind.Vector) LLVMSetAlignment(store, 1);
+        if (HoldsVector(value.Type)) LLVMSetAlignment(store, 1);
+        else if (HoldsInt128(value.Type)) LLVMSetAlignment(store, 8);
         return store;
     }
     public LLVMValueRef StructGep(LLVMTypeRef type, LLVMValueRef ptr, uint index, string name = "") =>

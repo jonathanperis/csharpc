@@ -1,0 +1,344 @@
+using Csharpc.Llvm;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Csharpc.CodeGen;
+
+/// <summary>
+/// The floating-point side of <c>Vector128&lt;T&gt;</c> that CoreLib's System.Numerics structs (<c>Vector2/3/4</c>, <c>Plane</c>, <c>Quaternion</c>,
+/// <c>Matrix3x2</c>, <c>Matrix4x4</c>; served from its IL, upstream-types/System.Numerics.Vectors.txt, #451) are written on: the reinterpretations
+/// between those structs and a vector (<c>AsVector2</c>... and <c>AsVector128</c>), the arithmetic RyuJIT expands to single instructions (sqrt, abs,
+/// fused multiply-add, the IEEE 754 min/max family, rounding, dot products) and the lane permutations of the matrix code. Each is the LLVM vector
+/// operation with .NET's semantics on x64 and arm64, so -O2 code is SIMD. Members whose .NET results depend on the host's vector width
+/// (the transcendental functions, Hypot, DegreesToRadians, which widen to <c>Vector256&lt;double&gt;</c> where AVX is present) stay explicit diagnostics.
+/// </summary>
+public sealed partial class FunctionCodeGen
+{
+    private static bool IsNumericsStruct(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Arity: 0, ContainingType: null, Name: "Vector2" or "Vector3" or "Vector4" or "Plane" or "Quaternion" } n && InNumericsNamespace(n);
+
+    /// <summary>The float fields of a System.Numerics struct value, in layout order (Plane is a Vector3 and a float).</summary>
+    private void FloatLeaves(LLVMValueRef value, List<LLVMValueRef> into, IOperation at)
+    {
+        var type = value.Type;
+        if (type.Kind == LLVMTypeKind.Float) { into.Add(value); return; }
+        if (type.Kind != LLVMTypeKind.Struct) throw CompileError.Unsupported($"a System.Numerics struct of LLVM type {type} as a vector", at);
+        for (uint i = 0, n = Native.LLVMCountStructElementTypes(type); i < n; i++) FloatLeaves(_b.ExtractValue(value, i), into, at);
+    }
+
+    /// <summary>The struct of LLVM type <paramref name="type"/> whose float fields are the vector's first lanes, in order.</summary>
+    private LLVMValueRef FromLanes(LLVMTypeRef type, LLVMValueRef lanes, ref int next, IOperation at)
+    {
+        if (type.Kind == LLVMTypeKind.Float) return _b.ExtractElement(lanes, L.ConstInt(L.I32, next++));
+        if (type.Kind != LLVMTypeKind.Struct) throw CompileError.Unsupported($"a vector as a System.Numerics struct of LLVM type {type}", at);
+        var result = Native.LLVMGetPoison(type);
+        for (uint i = 0, n = Native.LLVMCountStructElementTypes(type); i < n; i++)
+            result = _b.InsertValue(result, FromLanes(Native.LLVMStructGetTypeAtIndex(type, i), lanes, ref next, at), i);
+        return result;
+    }
+
+    private SimdElement Floats => new(_m.Compilation.GetSpecialType(SpecialType.System_Single), L.F32, 32, true, true);
+
+    /// <summary>
+    /// <c>Vector128.AsVector2/3/4/AsPlane/AsQuaternion</c> (the struct is the vector's first lanes) and <c>AsVector128/AsVector128Unsafe</c> of those
+    /// structs (the struct's floats, then zeros: what .NET's AsVector128 gives; AsVector128Unsafe leaves the rest undefined, zero is one such value and
+    /// lets LLVM drop the lanes no one reads), or null for any other member.
+    /// </summary>
+    private LLVMValueRef? TrySimdNumericsConversion(IMethodSymbol target, LLVMValueRef[] a, IOperation at)
+    {
+        if (target.Name is "AsVector2" or "AsVector3" or "AsVector4" or "AsPlane" or "AsQuaternion" && a.Length == 1 && IsNumericsStruct(target.ReturnType)
+            && IsVector128Struct(target.Parameters[0].Type))
+        {
+            var next = 0;
+            return FromLanes(T.Storage(S(target.ReturnType)), View(a[0], Floats), ref next, at);
+        }
+        if (target.Name is "AsVector128" or "AsVector128Unsafe" && a.Length == 1 && IsNumericsStruct(target.Parameters[0].Type))
+        {
+            if (VectorLoadOf(a[0]) is { } loaded) return loaded;
+            var leaves = new List<LLVMValueRef>();
+            FloatLeaves(a[0], leaves, at);
+            var v = LlvmContext.Null(VectorOf(Floats));
+            for (var i = 0; i < leaves.Count; i++) v = _b.InsertElement(v, leaves[i], L.ConstInt(L.I32, i));
+            return Raw(v);
+        }
+        // System.Numerics.Vector's internal helpers over the structs (the indexers, Vector4.AsPlane...), as their IL: a lane index checked
+        // against the struct's own lane count (ThrowHelper's ArgumentOutOfRangeException for "index"), a reinterpretation between same-sized structs.
+        if (target.ContainingType is { Name: "Vector", Arity: 0 } && a.Length >= 1 && target.Parameters.Length >= 1 && IsNumericsStruct(target.Parameters[0].Type))
+        {
+            var leaves = new List<LLVMValueRef>();
+            FloatLeaves(a[0], leaves, at);
+            LLVMValueRef Lanes()
+            {
+                var v = LlvmContext.Null(VectorOf(Floats));
+                for (var i = 0; i < leaves.Count; i++) v = _b.InsertElement(v, leaves[i], L.ConstInt(L.I32, i));
+                return v;
+            }
+            void CheckIndex(LLVMValueRef index)
+            {
+                var bad = NewBlock("numerics.lane.bad");
+                var ok = NewBlock("numerics.lane.ok");
+                _b.CondBr(_b.ICmp(LLVMIntPredicate.ULT, index, L.ConstInt(index.Type, leaves.Count)), ok, bad);
+                _b.PositionAtEnd(bad);
+                ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values. (Parameter 'index')");
+                _b.PositionAtEnd(ok);
+            }
+            switch (target.Name)
+            {
+                case "ToScalar" when a.Length == 1: return leaves[0];
+                // (Vector.AsVector4(Vector2) is the vector with zeros after it; AsVector2(Vector4) its first lanes)
+                case "AsPlane" or "AsQuaternion" or "AsVector4" or "AsVector3" or "AsVector2" or "AsVector4Unsafe" or "AsVector3Unsafe" when a.Length == 1 && IsNumericsStruct(target.ReturnType):
+                {
+                    var next = 0;
+                    return FromLanes(T.Storage(S(target.ReturnType)), Lanes(), ref next, at);
+                }
+                case "GetElement" when a.Length == 2:
+                    CheckIndex(a[1]);
+                    return _b.ExtractElement(Lanes(), a[1]);
+                case "WithElement" when a.Length == 3:
+                {
+                    CheckIndex(a[1]);
+                    var next = 0;
+                    return FromLanes(a[0].Type, _b.InsertElement(Lanes(), a[2], a[1]), ref next, at);
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The struct of floats a load just read (a Vector3 array element, a field), read again as one vector: 16 bytes for Vector4/Quaternion/Plane,
+    /// 8 and 4 for a Vector3, 8 for a Vector2, the lanes after it zero. Built from the struct's fields instead, a Vector3 became a scalar load
+    /// and a pair load put together with two shuffles (LLVM's split of the aggregate), which made Vector3 arithmetic 1.5x-2x slower than scalar
+    /// code. Only when the load is in the current block and nothing after it may write memory, so the second read sees the same bytes.
+    /// </summary>
+    private LLVMValueRef? VectorLoadOf(LLVMValueRef value)
+    {
+        if (Native.LLVMIsAInstruction(value).Handle == IntPtr.Zero || Native.LLVMGetInstructionOpcode(value) != LLVMOpcode.Load
+            || Native.LLVMGetInstructionParent(value).Handle != _b.InsertBlock.Handle || value.Type.Kind != LLVMTypeKind.Struct)
+            return null;
+        for (var i = Native.LLVMGetNextInstruction(value); i.Handle != IntPtr.Zero; i = Native.LLVMGetNextInstruction(i))
+            if (Native.LLVMGetInstructionOpcode(i) is LLVMOpcode.Store or LLVMOpcode.Call or LLVMOpcode.Invoke or LLVMOpcode.AtomicRMW
+                or LLVMOpcode.AtomicCmpXchg or LLVMOpcode.Fence or LLVMOpcode.CallBr)
+                return null;
+        var size = _m.Types.Target.SizeOf(value.Type);
+        if (size is not (8 or 12 or 16) || !AllFloats(value.Type)) return null;
+        var pointer = Native.LLVMGetOperand(value, 0);
+        var f = Floats;
+        var v4 = VectorOf(f);
+        if (size == 16) return Raw(_b.Load(v4, pointer));
+        var pairType = Native.LLVMVectorType(L.F32, 2);
+        var pair = _b.Load(pairType, pointer);
+        Native.LLVMSetAlignment(pair, 4);
+        // the pair in lanes 0 and 1, zeros after it
+        var widened = _b.ShuffleVector(pair, LlvmContext.Null(pairType), Native.LLVMConstVector([.. new[] { 0, 1, 2, 3 }.Select(i => L.ConstInt(L.I32, i))], 4));
+        if (size == 12)
+        {
+            var z = _b.Load(L.F32, _b.Gep(L.I8, pointer, [L.ConstInt(L.I64, 8)]));
+            Native.LLVMSetAlignment(z, 4);
+            widened = _b.InsertElement(widened, z, L.ConstInt(L.I32, 2));
+        }
+        return Raw(widened);
+    }
+
+    private static bool AllFloats(LLVMTypeRef type)
+    {
+        if (type.Kind == LLVMTypeKind.Float) return true;
+        if (type.Kind != LLVMTypeKind.Struct) return false;
+        for (uint i = 0, n = Native.LLVMCountStructElementTypes(type); i < n; i++)
+            if (!AllFloats(Native.LLVMStructGetTypeAtIndex(type, i))) return false;
+        return true;
+    }
+
+    private bool TargetIsX86 => _m.Types.Target.Triple.StartsWith("x86_64", StringComparison.Ordinal) || _m.Types.Target.Triple.StartsWith("i686", StringComparison.Ordinal);
+
+    private LLVMValueRef VectorIntrinsic(string name, SimdElement e, params LLVMValueRef[] typed)
+    {
+        var vector = VectorOf(e);
+        var f = _m.Intrinsic($"llvm.{name}.v{e.Count}f{e.Bits}", vector, [.. typed.Select(_ => vector)]);
+        return _b.Call(f.Type, f.Fn, typed);
+    }
+
+    /// <summary>A float constant in every lane, from its bits (so NaN keeps .NET's payload: float.NaN is 0xFFC00000).</summary>
+    private LLVMValueRef SplatBits(SimdElement e, long bits) =>
+        Raw(Splat(_b.Cast(LLVMOpcode.BitCast, L.ConstInt(e.Bits == 32 ? L.I32 : L.I64, bits), e.Llvm), e));
+
+    /// <summary>The lanes added pairwise ((a0 + a1) + (a2 + a3)), as the hardware's horizontal add (DPPS, FADDP) does.</summary>
+    private LLVMValueRef PairwiseSum(LLVMValueRef typed, SimdElement e)
+    {
+        var lanes = Enumerable.Range(0, e.Count).Select(i => _b.ExtractElement(typed, L.ConstInt(L.I32, i))).ToList();
+        while (lanes.Count > 1)
+            lanes = [.. Enumerable.Range(0, lanes.Count / 2).Select(i => _b.BinOp(e.IsFloat ? LLVMOpcode.FAdd : LLVMOpcode.Add, lanes[2 * i], lanes[2 * i + 1]))];
+        return lanes[0];
+    }
+
+    private LLVMValueRef Dot(LLVMValueRef rawA, LLVMValueRef rawB, SimdElement e) =>
+        PairwiseSum(_b.BinOp(e.IsFloat ? LLVMOpcode.FMul : LLVMOpcode.Mul, View(rawA, e), View(rawB, e)), e);
+
+    private LLVMValueRef ScalarSqrt(LLVMValueRef x, SimdElement e)
+    {
+        var f = _m.Intrinsic($"llvm.sqrt.f{e.Bits}", e.Llvm, e.Llvm);
+        return _b.Call(f.Type, f.Fn, [x]);
+    }
+
+    private LLVMValueRef Mask(LLVMValueRef lanes, SimdElement e) => Raw(_b.Cast(LLVMOpcode.SExt, lanes, IntVectorOf(e)));
+
+    private LLVMValueRef FloatMask(LLVMRealPredicate predicate, LLVMValueRef typedA, LLVMValueRef typedB, SimdElement e) => Mask(_b.FCmp(predicate, typedA, typedB), e);
+
+    private LLVMValueRef IsNaNMask(LLVMValueRef raw, SimdElement e) => FloatMask(LLVMRealPredicate.UNO, View(raw, e), View(raw, e), e);
+
+    /// <summary>The lanes whose sign bit is set (negative zero and negative NaNs included), as IsNegative is in .NET.</summary>
+    private LLVMValueRef SignMask(LLVMValueRef raw, SimdElement e) =>
+        Mask(_b.ICmp(LLVMIntPredicate.SLT, IntView(raw, e), LlvmContext.Null(IntVectorOf(e))), e);
+
+    /// <summary>A shuffle of two vectors' lanes by constant indices (0..Count-1 the first's, Count.. the second's).</summary>
+    private LLVMValueRef Permute(LLVMValueRef rawA, LLVMValueRef rawB, SimdElement e, params int[] indices) =>
+        Raw(_b.ShuffleVector(View(rawA, e), View(rawB, e), Native.LLVMConstVector([.. indices.Select(i => L.ConstInt(L.I32, i))], (uint)indices.Length)));
+
+    /// <summary>The floating-point (and generic) Vector128 members the System.Numerics IL reaches, or null for the others.</summary>
+    private LLVMValueRef? TrySimdFloat(string name, IMethodSymbol target, SimdElement e, LLVMValueRef[] a, IOperation at)
+    {
+        LLVMValueRef Typed(int i) => View(a[i], e);
+        LLVMValueRef Float(string intrinsic, params int[] operands) => Raw(VectorIntrinsic(intrinsic, e, [.. operands.Select(Typed)]));
+        LLVMValueRef Minimum(LLVMValueRef x, LLVMValueRef y) => Raw(VectorIntrinsic("minimum", e, View(x, e), View(y, e)));
+        LLVMValueRef Maximum(LLVMValueRef x, LLVMValueRef y) => Raw(VectorIntrinsic("maximum", e, View(x, e), View(y, e)));
+        // MinNative/MaxNative are the platform's instruction: MINPS/MAXPS on x64 (the second operand unless the first is strictly smaller/greater,
+        // which is CoreLib's portable IL too), FMIN/FMAX (IEEE 754 minimum/maximum) on arm64.
+        LLVMValueRef MinNative(LLVMValueRef x, LLVMValueRef y) =>
+            !TargetIsX86 && !_m.Types.Target.Triple.StartsWith("wasm", StringComparison.Ordinal) ? Minimum(x, y) : Select(FloatMask(LLVMRealPredicate.OLT, View(x, e), View(y, e), e), x, y);
+        LLVMValueRef MaxNative(LLVMValueRef x, LLVMValueRef y) =>
+            !TargetIsX86 && !_m.Types.Target.Triple.StartsWith("wasm", StringComparison.Ordinal) ? Maximum(x, y) : Select(FloatMask(LLVMRealPredicate.OGT, View(x, e), View(y, e), e), x, y);
+        LLVMValueRef IntMinMax(bool min, LLVMValueRef x, LLVMValueRef y) => Select(Compare(e, min ? "lt" : "gt", x, y), x, y);
+        LLVMValueRef Fma(LLVMValueRef x, LLVMValueRef y, LLVMValueRef z) =>
+            e.IsFloat ? Raw(VectorIntrinsic("fma", e, View(x, e), View(y, e), View(z, e)))
+                : Raw(_b.BinOp(LLVMOpcode.Add, _b.BinOp(LLVMOpcode.Mul, View(x, e), View(y, e)), View(z, e)));
+        LLVMValueRef MultiplyAddEstimate(LLVMValueRef x, LLVMValueRef y, LLVMValueRef z) =>
+            !e.IsFloat || _m.Types.Target.FusedMultiplyAddEstimate ? Fma(x, y, z)
+                : Raw(_b.BinOp(LLVMOpcode.FAdd, _b.BinOp(LLVMOpcode.FMul, View(x, e), View(y, e)), View(z, e)));
+        LLVMValueRef One() => e.IsFloat ? Raw(Splat(LlvmContext.ConstReal(e.Llvm, 1), e)) : Raw(Splat(L.ConstInt(e.Llvm, 1), e));
+        LLVMValueRef Bits(long single, long dbl) => SplatBits(e, e.Bits == 32 ? single : dbl);
+        LLVMValueRef Abs(LLVMValueRef x) => e.IsFloat ? Raw(VectorIntrinsic("fabs", e, View(x, e)))
+            : !e.IsSigned ? x : Select(Compare(e, "lt", x, LlvmContext.Null(RawVector)), Raw(_b.Neg(View(x, e))), x);
+        // The magnitude family, lane-wise as CoreLib's scalar and VectorMath code: the smaller (larger) magnitude, the negative (positive) one of
+        // equal magnitudes, NaN propagated (Min/MaxMagnitude) or ignored (the *Number forms).
+        LLVMValueRef Magnitude(bool min, bool number)
+        {
+            var (x, y) = (a[0], a[1]);
+            var (ax, ay) = (View(Abs(x), e), View(Abs(y), e));
+            var pickX = FloatMask(min ? LLVMRealPredicate.OLT : LLVMRealPredicate.OGT, ax, ay, e);
+            pickX = _b.BinOp(LLVMOpcode.Or, pickX, number ? IsNaNMask(y, e) : IsNaNMask(x, e));
+            var equal = FloatMask(LLVMRealPredicate.OEQ, ax, ay, e);
+            // equal magnitudes: Min takes x when x is negative, Max takes x when x is not negative
+            var tie = min ? SignMask(x, e) : _b.Not(SignMask(x, e));
+            pickX = _b.BinOp(LLVMOpcode.Or, pickX, _b.BinOp(LLVMOpcode.And, equal, tie));
+            return Select(pickX, x, y);
+        }
+        // MinNumber/MaxNumber: IEEE 754 minimumNumber/maximumNumber: a NaN operand gives the other, -0 is smaller than +0.
+        LLVMValueRef Number(bool min)
+        {
+            var r = min ? Minimum(a[0], a[1]) : Maximum(a[0], a[1]);
+            r = Select(IsNaNMask(a[0], e), a[1], r);
+            return Select(IsNaNMask(a[1], e), a[0], r);
+        }
+
+        if (!e.IsFloat)
+        {
+            switch (name)
+            {
+                case "Abs" when a.Length == 1: return Abs(a[0]);
+                case "MinNative" or "MinNumber" when a.Length == 2: return IntMinMax(true, a[0], a[1]);
+                case "MaxNative" or "MaxNumber" when a.Length == 2: return IntMinMax(false, a[0], a[1]);
+                case "Clamp" or "ClampNative" when a.Length == 3: return IntMinMax(true, IntMinMax(false, a[0], a[1]), a[2]);
+                case "MultiplyAddEstimate" or "FusedMultiplyAdd" when a.Length == 3: return Fma(a[0], a[1], a[2]); // integers: a * b + c
+                case "Dot" when a.Length == 2: return Dot(a[0], a[1], e);
+                case "get_One": return One();
+                case "ConcatLowerLower" or "ConcatUpperUpper" or "ZipLower" or "ZipUpper" or "UnzipEven" or "UnzipOdd" when e.Count == 4: break;
+                default: return null;
+            }
+        }
+        switch (name)
+        {
+            case "get_One": return One();
+            case "get_NaN": return Bits(unchecked((int)0xFFC00000), unchecked((long)0xFFF8000000000000));
+            case "get_PositiveInfinity": return Bits(0x7F800000, 0x7FF0000000000000);
+            case "get_NegativeInfinity": return Bits(unchecked((int)0xFF800000), unchecked((long)0xFFF0000000000000));
+            case "get_NegativeZero": return Bits(unchecked((int)0x80000000), unchecked((long)0x8000000000000000));
+            case "get_Epsilon": return Bits(1, 1);
+            case "get_E": return Bits(BitConverter.SingleToInt32Bits(MathF.E), BitConverter.DoubleToInt64Bits(Math.E));
+            case "get_Pi": return Bits(BitConverter.SingleToInt32Bits(MathF.PI), BitConverter.DoubleToInt64Bits(Math.PI));
+            case "get_Tau": return Bits(BitConverter.SingleToInt32Bits(MathF.Tau), BitConverter.DoubleToInt64Bits(Math.Tau));
+            case "Abs" when a.Length == 1: return Abs(a[0]);
+            case "Sqrt" when a.Length == 1: return Float("sqrt", 0);
+            case "Floor" when a.Length == 1: return Float("floor", 0);
+            case "Ceiling" when a.Length == 1: return Float("ceil", 0);
+            case "Truncate" when a.Length == 1: return Float("trunc", 0);
+            case "Round" when a.Length == 1: return Float("roundeven", 0); // ROUNDPS / FRINTN: to nearest, ties to even
+            case "CopySign" when a.Length == 2: return Float("copysign", 0, 1);
+            case "FusedMultiplyAdd" when a.Length == 3: return Fma(a[0], a[1], a[2]);
+            // Fused where NativeAOT's instruction set has FMA (arm64; x64 only with a CPU named by --cpu/--features), a multiply then an add
+            // elsewhere, as the scalar float/double.MultiplyAddEstimate (Intrinsics.cs, TargetMachine.FusedMultiplyAddEstimate).
+            case "MultiplyAddEstimate" when a.Length == 3: return MultiplyAddEstimate(a[0], a[1], a[2]);
+            case "Lerp" when a.Length == 3: // VectorMath.Lerp: MultiplyAddEstimate(x, One - amount, y * amount)
+                return MultiplyAddEstimate(a[0], Raw(_b.BinOp(LLVMOpcode.FSub, View(One(), e), Typed(2))), Raw(_b.BinOp(LLVMOpcode.FMul, Typed(1), Typed(2))));
+            case "Min" when a.Length == 2: return Minimum(a[0], a[1]);
+            case "Max" when a.Length == 2: return Maximum(a[0], a[1]);
+            case "MinNative" when a.Length == 2: return MinNative(a[0], a[1]);
+            case "MaxNative" when a.Length == 2: return MaxNative(a[0], a[1]);
+            case "MinNumber" when a.Length == 2: return Number(true);
+            case "MaxNumber" when a.Length == 2: return Number(false);
+            case "MinMagnitude" when a.Length == 2: return Magnitude(true, false);
+            case "MaxMagnitude" when a.Length == 2: return Magnitude(false, false);
+            case "MinMagnitudeNumber" when a.Length == 2: return Magnitude(true, true);
+            case "MaxMagnitudeNumber" when a.Length == 2: return Magnitude(false, true);
+            case "Clamp" when a.Length == 3: return Minimum(Maximum(a[0], a[1]), a[2]);
+            case "ClampNative" when a.Length == 3: return MinNative(MaxNative(a[0], a[1]), a[2]);
+            case "Dot" when a.Length == 2: return Dot(a[0], a[1], e);
+            case "LengthSquared" when a.Length == 1: return Dot(a[0], a[0], e);
+            case "Length" when a.Length == 1: return ScalarSqrt(Dot(a[0], a[0], e), e);
+            case "DistanceSquared" or "Distance" when a.Length == 2:
+            {
+                var d = Raw(_b.BinOp(LLVMOpcode.FSub, Typed(0), Typed(1)));
+                var squared = Dot(d, d, e);
+                return name == "Distance" ? ScalarSqrt(squared, e) : squared;
+            }
+            case "Normalize" when a.Length == 1: return Raw(_b.BinOp(LLVMOpcode.FDiv, Typed(0), Splat(ScalarSqrt(Dot(a[0], a[0], e), e), e)));
+            case "Divide" or "op_Division" when a.Length == 2 && a[1].Type == e.Llvm: return Raw(_b.BinOp(LLVMOpcode.FDiv, Typed(0), Splat(a[1], e)));
+            case "IsNaN" when a.Length == 1: return IsNaNMask(a[0], e);
+            case "IsNegative" when a.Length == 1: return SignMask(a[0], e);
+            case "IsPositive" when a.Length == 1: return _b.Not(SignMask(a[0], e));
+            case "IsZero" when a.Length == 1: return FloatMask(LLVMRealPredicate.OEQ, Typed(0), LlvmContext.Null(VectorOf(e)), e);
+            case "IsFinite" when a.Length == 1:
+                return FloatMask(LLVMRealPredicate.OLT, View(Abs(a[0]), e), View(Bits(0x7F800000, 0x7FF0000000000000), e), e);
+            case "IsInfinity" when a.Length == 1:
+                return FloatMask(LLVMRealPredicate.OEQ, View(Abs(a[0]), e), View(Bits(0x7F800000, 0x7FF0000000000000), e), e);
+            case "IsPositiveInfinity" when a.Length == 1: return FloatMask(LLVMRealPredicate.OEQ, Typed(0), View(Bits(0x7F800000, 0x7FF0000000000000), e), e);
+            case "IsNegativeInfinity" when a.Length == 1:
+                return FloatMask(LLVMRealPredicate.OEQ, Typed(0), View(Bits(unchecked((int)0xFF800000), unchecked((long)0xFFF0000000000000)), e), e);
+            case "IsInteger" when a.Length == 1: // finite and equal to its truncation
+                return _b.BinOp(LLVMOpcode.And, FloatMask(LLVMRealPredicate.OEQ, VectorIntrinsic("trunc", e, Typed(0)), Typed(0), e),
+                    FloatMask(LLVMRealPredicate.OLT, View(Abs(a[0]), e), View(Bits(0x7F800000, 0x7FF0000000000000), e), e));
+            case "IsNormal" or "IsSubnormal" when a.Length == 1:
+            {
+                var magnitude = View(Abs(a[0]), e);
+                var smallestNormal = View(Bits(0x00800000, 0x0010000000000000), e);
+                var infinity = View(Bits(0x7F800000, 0x7FF0000000000000), e);
+                return name == "IsNormal"
+                    ? _b.BinOp(LLVMOpcode.And, FloatMask(LLVMRealPredicate.OGE, magnitude, smallestNormal, e), FloatMask(LLVMRealPredicate.OLT, magnitude, infinity, e))
+                    : _b.BinOp(LLVMOpcode.And, FloatMask(LLVMRealPredicate.OLT, magnitude, smallestNormal, e), FloatMask(LLVMRealPredicate.ONE, magnitude, LlvmContext.Null(VectorOf(e)), e));
+            }
+            case "op_LeftShift" or "op_RightShift" or "op_UnsignedRightShift" or "ShiftLeft" or "ShiftRightArithmetic" or "ShiftRightLogical" when a.Length == 2:
+                return null; // shifts of float lanes: no lowering (explicit diagnostic)
+        }
+        if (e.Count != 4) return null;
+        return name switch
+        {
+            // the lane permutations Matrix4x4's transpose and inverse use
+            "ConcatLowerLower" => Permute(a[0], a[1], e, 0, 1, 4, 5),
+            "ConcatUpperUpper" => Permute(a[0], a[1], e, 2, 3, 6, 7),
+            "ZipLower" => Permute(a[0], a[1], e, 0, 4, 1, 5),
+            "ZipUpper" => Permute(a[0], a[1], e, 2, 6, 3, 7),
+            "UnzipEven" => Permute(a[0], a[1], e, 0, 2, 4, 6),
+            "UnzipOdd" => Permute(a[0], a[1], e, 1, 3, 5, 7),
+            _ => null,
+        };
+    }
+}
