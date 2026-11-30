@@ -49,7 +49,7 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
         var result = LLVMBuildBinOp(Ref, op, lhs, rhs, name);
         // Two constant operands: LLVM folded it, with its own NaN rules rather than the target's (#538).
         return op is LLVMOpcode.FAdd or LLVMOpcode.FSub or LLVMOpcode.FMul or LLVMOpcode.FDiv or LLVMOpcode.FRem && LLVMIsAInstruction(result).IsNull
-            ? Csharpc.CodeGen.NanFolding.FixFolded(result, lhs, rhs) : result;
+            ? Csharpc.CodeGen.NanFolding.FixFolded(result, op == LLVMOpcode.FRem, lhs, rhs) : result;
     }
     public LLVMValueRef Neg(LLVMValueRef v) => LLVMBuildNeg(Ref, v, "");
     public LLVMValueRef FNeg(LLVMValueRef v) => LLVMBuildFNeg(Ref, v, "");
