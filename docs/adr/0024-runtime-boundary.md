@@ -448,7 +448,7 @@ runtime. Allocation and freeing of `NativeOverlapped` (exactly once: `FreeNative
 
 **Threading.** One completion port per process and one poller, a csharpc background thread named ".NET IOCP Poller", which dequeues up to
 64 packets at a time (`GetQueuedCompletionStatusEx`) and queues each to csharpc's thread pool as a work item without an execution-context
-flow; the managed callback runs on a pool thread (`Thread.IsThreadPoolThread` is true there, as on .NET's I/O completion threads), and
+flow; the managed callback runs on a pool thread, and
 the IL restores the operation's captured context itself. A callback that blocks (a continuation waiting for another operation) never
 stops the dequeueing. The routines Windows calls on its own threads (`GetAddrInfoExW`'s, `DnsQueryEx`'s, the address-table one) run no
 managed code there: they record their arguments and post a packet. An exception that escapes a callback (an `[UnmanagedCallersOnly]`

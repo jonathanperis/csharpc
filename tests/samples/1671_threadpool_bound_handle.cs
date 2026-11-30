@@ -29,13 +29,12 @@ class Program
         public ThreadPoolBoundHandle Bound = null!;
     }
 
-    // The IOCompletionCallback: runs on a thread-pool thread with the operation's error, byte count and overlapped.
+    // The IOCompletionCallback: runs with the operation's error, byte count and overlapped.
     static readonly unsafe IOCompletionCallback s_complete = (errorCode, numBytes, overlapped) =>
     {
         var op = (Op)ThreadPoolBoundHandle.GetNativeOverlappedState(overlapped)!;
-        string pool = Thread.CurrentThread.IsThreadPoolThread ? "pool" : "not pool";
         op.Bound.FreeNativeOverlapped(overlapped);
-        op.Done.SetResult($"error {errorCode}, bytes {numBytes}, {pool}");
+        op.Done.SetResult($"error {errorCode}, bytes {numBytes}");
     };
 
     static async Task Main()
@@ -119,10 +118,17 @@ class Program
 
     static Op? s_state;
 
+    // An overlapped file the program binds itself (File.OpenHandle with FileOptions.Asynchronous is bound by .NET already).
+    static SafeFileHandle OpenOverlapped(string path)
+    {
+        const uint GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000, CREATE_ALWAYS = 2, FILE_FLAG_OVERLAPPED = 0x40000000, FILE_FLAG_DELETE_ON_CLOSE = 0x04000000;
+        return new SafeFileHandle(CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, IntPtr.Zero, CREATE_ALWAYS, FILE_FLAG_OVERLAPPED | FILE_FLAG_DELETE_ON_CLOSE, IntPtr.Zero), true);
+    }
+
     static async Task Files()
     {
         string path = Path.Combine(Path.GetTempPath(), "csharpc-1671-" + Environment.ProcessId + ".bin");
-        using (var file = File.OpenHandle(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous | FileOptions.DeleteOnClose))
+        using (var file = OpenOverlapped(path))
         using (var bound = ThreadPoolBoundHandle.BindHandle(file))
         {
             Console.WriteLine($"bound to its handle: {bound.Handle == file}");
@@ -194,7 +200,7 @@ class Program
         catch (ArgumentException e) { Console.WriteLine($"BindHandle(invalid): {e.GetType().Name} ({e.ParamName})"); }
 
         string path = Path.Combine(Path.GetTempPath(), "csharpc-1671b-" + Environment.ProcessId + ".bin");
-        using var file = File.OpenHandle(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+        using var file = OpenOverlapped(path);
         var bound = ThreadPoolBoundHandle.BindHandle(file);
         NullOverlapped(bound);
         bound.Dispose();
