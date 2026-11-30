@@ -1,0 +1,3 @@
+registered wait: callback timedOut=False, unregister: True, signaled: True
+timed out: timeout timedOut=True
+event after the borrower's Dispose: True

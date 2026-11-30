@@ -368,3 +368,4 @@ windows 1490_crypto_hmac_kdf_from_il  live: .NET on Windows asks CNG, so an unkn
 wasi 1610_timespan_format_edges        no ICU on WASI (invariant globalization mode): the sample uses specific cultures (1611 covers TimeSpan formatting in invariant mode)
 macos 1610_timespan_format_edges       live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
 windows 1610_timespan_format_edges     live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
+wasi 1654_waithandle_derived_registered_wait  needs threads: ThreadPool.RegisterWaitForSingleObject throws PlatformNotSupportedException on WebAssembly, as in .NET

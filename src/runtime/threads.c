@@ -1076,7 +1076,12 @@ bool csrt_lock_is_held(void* lock) {
 // CountdownEvent. One runtime object kind with a count and a mode.
 // ---------------------------------------------------------------------------------------------
 enum { EVENT_MANUAL, EVENT_AUTO, EVENT_SEMAPHORE, EVENT_COUNTDOWN, EVENT_MUTEX };
-enum { EVENT_THIN = 1 /* a handle onto a named mutex's shared state */, EVENT_DISPOSED = 2 };
+enum { EVENT_THIN = 1 /* a handle onto a named mutex's shared state */, EVENT_DISPOSED = 2,
+       // An alias (#552): the object waits on the state of `target`, the event its SafeWaitHandle names (WaitHandle.SafeWaitHandle's
+       // setter, and every object of a class deriving from WaitHandle, laid out over this struct: ModuleCodeGen.WaitHandles.cs).
+       // `name` then holds that SafeWaitHandle object (null: none, as .NET's _waitHandle). ALIAS_INVALID: the SafeWaitHandle is an
+       // invalid handle (what the getter makes for an object that has none).
+       EVENT_ALIAS = 4, EVENT_ALIAS_INVALID = 8 };
 
 typedef struct csrt_Event {
     const csrt_MethodTable* mt;
@@ -1097,7 +1102,7 @@ typedef struct csrt_Event {
     struct csrt_Event* next_owned;  // the owner's list of owned mutexes (tl_owned)
     struct csrt_Event* target; // a thin handle: the shared state it stands for
     struct csrt_Event* next_named;  // the registry of named mutexes
-    csrt_String* name;
+    csrt_String* name;         // named state: the name; an alias (EVENT_ALIAS): its SafeWaitHandle object
 } csrt_Event;
 
 #define EVENT_MT(sym, name) \
@@ -1122,13 +1127,23 @@ EVENT_MT_DISPOSE(csrt_Mutex_MT, "System.Threading.Mutex")
 // Type tests against WaitHandle and EventWaitHandle (#97): the events, mutexes and semaphores are runtime objects whose tables
 // have no base chain, so the test is "one of these tables" (EventWaitHandle: the two events). The name-only tables let a failed
 // cast report .NET's InvalidCastException through csrt_castclass.
-const csrt_MethodTable csrt_WaitHandle_MT = { NULL, "System.Threading.WaitHandle", 0, 0, NULL, 0, 0 };
+// WaitHandle is also the base of classes deriving from it (#552), whose tables chain to it: an abstract class over System.Object.
+const csrt_MethodTable csrt_WaitHandle_MT = { &csrt_Object_MT.header, "System.Threading.WaitHandle", sizeof(csrt_Event), CSRT_MT_ABSTRACT, NULL, 0, 0 };
 const csrt_MethodTable csrt_EventWaitHandle_MT = { NULL, "System.Threading.EventWaitHandle", 0, 0, NULL, 0, 0 };
+static inline bool is_runtime_wait_handle_mt(const csrt_MethodTable* mt) {
+    return mt == &csrt_ManualResetEvent_MT.header || mt == &csrt_AutoResetEvent_MT.header || mt == &csrt_Mutex_MT.header
+        || mt == &csrt_Semaphore_MT.header;
+}
+
 void* csrt_isinst_wait_handle(void* obj, bool events_only) {
     if (!obj) return NULL;
     const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)obj;
     if (mt == &csrt_ManualResetEvent_MT.header || mt == &csrt_AutoResetEvent_MT.header) return obj;
-    if (!events_only && (mt == &csrt_Mutex_MT.header || mt == &csrt_Semaphore_MT.header)) return obj;
+    if (events_only) return NULL;
+    if (mt == &csrt_Mutex_MT.header || mt == &csrt_Semaphore_MT.header) return obj;
+    // A class deriving from WaitHandle: its method table chains to csrt_WaitHandle_MT (ModuleCodeGen.WaitHandles.cs).
+    for (const csrt_MethodTable* m = mt->base; m; m = m->base)
+        if (m == &csrt_WaitHandle_MT) return obj;
     return NULL;
 }
 
@@ -1137,11 +1152,25 @@ static CSRT_THROWS void throw_object_disposed(void) {
     csrt_throw(&mt, csrt_object_disposed_message(NULL, csrt_string_from_utf8("Microsoft.Win32.SafeHandles.SafeWaitHandle")));
 }
 
+/// .NET's ObjectDisposedException.ThrowIf(_waitHandle is null, this): an alias without a SafeWaitHandle, named by its own type.
+static CSRT_THROWS void throw_no_handle(csrt_Event* e) {
+    static const csrt_MethodTable mt = { NULL, "System.ObjectDisposedException", 0, 0, NULL, 0, 0 };
+    csrt_throw(&mt, csrt_object_disposed_message(NULL, csrt_string_from_utf8(e->mt->name)));
+}
+
+/// The slow path of event_resolve; NULL once it has thrown (on wasm32 a throw returns: callers stop there).
 static csrt_Event* event_resolve_slow(csrt_Event* e) {
-    if (e->flags & EVENT_DISPOSED) throw_object_disposed();
+    if (e->flags & EVENT_ALIAS) {
+        if (e->flags & EVENT_ALIAS_INVALID) { throw_msg(&mt_invalid_operation, "The handle is invalid."); return NULL; }
+        csrt_Event* t = e->target;
+        if (!t) { throw_no_handle(e); return NULL; }
+        return t->flags ? event_resolve_slow(t) : t;  // the named state, or a closed handle's ObjectDisposedException
+    }
+    if (e->flags & EVENT_DISPOSED) { throw_object_disposed(); return NULL; }
     return e->target ? e->target : e;
 }
-/// The state an operation applies to: a handle onto a named mutex stands for the shared state; a disposed handle throws.
+/// The state an operation applies to: a handle onto a named mutex stands for the shared state, an alias for the event its
+/// SafeWaitHandle names; a disposed handle throws. One test of `flags` on the common path.
 static inline csrt_Event* event_resolve(csrt_Event* e) { return __builtin_expect(e->flags != 0, 0) ? event_resolve_slow(e) : e; }
 
 /// Is the event signaled for the calling thread? (`mutex` locked.) A mutex also admits the thread that owns it.
@@ -1181,7 +1210,7 @@ csrt_Event* csrt_event_new(int32_t kind, int32_t count, int32_t max) {
 /// Set (events) / Release (semaphore, returns the previous count).
 int32_t csrt_event_set(csrt_Event* e, int32_t n) {
     if (!e) csrt_throw_null_reference();
-    e = event_resolve(e);
+    if (!(e = event_resolve(e))) return 0;
     if (e->kind == EVENT_MUTEX) return (int32_t)s_mutex_op(MUTEX_RELEASE, e);  // ReleaseMutex
     pthread_mutex_lock(e->mutex);
     int32_t previous = e->count;
@@ -1211,11 +1240,13 @@ int32_t csrt_event_set(csrt_Event* e, int32_t n) {
 /// (corelib/Threading/WaitHandles.cs) gives back what a failed attempt took from auto-reset events and semaphores.
 int32_t csrt_event_kind(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
+    if (!(e = event_resolve(e))) return 0;
     return e->kind;
 }
 
 void csrt_event_reset(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
+    if (!(e = event_resolve(e))) return;
     pthread_mutex_lock(e->mutex);
     e->count = e->kind == EVENT_COUNTDOWN ? e->initial : 0;
     pthread_mutex_unlock(e->mutex);
@@ -1276,7 +1307,7 @@ void csrt_pool_leave_blocking_wait(void);
 /// Wait(timeout ms, -1 = infinite) / WaitOne: true when signalled.
 bool csrt_event_wait(csrt_Event* e, int32_t ms) {
     if (!e) csrt_throw_null_reference();
-    e = event_resolve(e);
+    if (!(e = event_resolve(e))) return false;
 #ifdef __wasi__
     return wasi_event_wait(e, ms, NULL) == 1;
 #endif
@@ -1322,7 +1353,7 @@ bool csrt_event_wait(csrt_Event* e, int32_t ms) {
 /// event (csrt_event_kick), so a waiter sees the cancellation as soon as Cancel runs it.
 int32_t csrt_event_wait_token(csrt_Event* e, int32_t ms, const int32_t* source) {
     if (!e) csrt_throw_null_reference();
-    e = event_resolve(e);
+    if (!(e = event_resolve(e))) return 0;
 #ifdef __wasi__
     return wasi_event_wait(e, ms, source);
 #endif
@@ -1370,6 +1401,7 @@ int32_t csrt_event_wait_token(csrt_Event* e, int32_t ms, const int32_t* source) 
 
 /// Wakes the event's waiters without signalling it (they re-check their cancellation token).
 void csrt_event_kick(csrt_Event* e) {
+    if (e->flags & EVENT_ALIAS) { if (!(e->flags & EVENT_ALIAS_INVALID) && e->target) csrt_event_kick(e->target); return; }
     pthread_mutex_lock(e->mutex);
     pthread_cond_broadcast(e->cond);
     pthread_mutex_unlock(e->mutex);
@@ -1596,16 +1628,85 @@ int32_t csrt_mutex_created_new(void) { return tl_created_new; }
 /// Is the wait handle a handle onto a named mutex? (WaitAny/WaitAll refuse those together with other handles.)
 bool csrt_event_named(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
+    if ((e->flags & (EVENT_ALIAS | EVENT_ALIAS_INVALID)) == EVENT_ALIAS && e->target) return csrt_event_named(e->target);
     return (e->flags & EVENT_THIN) != 0;
 }
 
-/// IDisposable.Dispose of a mutex or semaphore: later use throws ObjectDisposedException.
+/// Closing the event's handle (Dispose/Close of a ManualResetEvent, AutoResetEvent, Mutex or Semaphore, or of the SafeWaitHandle
+/// naming it): later use throws ObjectDisposedException, as .NET's closed SafeWaitHandle does, through every object sharing it.
+/// An alias (a class deriving from WaitHandle, or a handle whose SafeWaitHandle was replaced) closes nothing here: its Dispose is
+/// csrt_wait_handle_dispose.
 void csrt_event_dispose(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
-    if (e->kind != EVENT_MUTEX && e->kind != EVENT_SEMAPHORE) return;
-    if (e->flags & EVENT_DISPOSED) return;
+    if (e->flags & (EVENT_DISPOSED | EVENT_ALIAS)) return;
+    if (e->kind == EVENT_COUNTDOWN || !is_runtime_wait_handle_mt(e->mt)) return;  // ManualResetEventSlim, CountdownEvent: no handle
     e->flags |= EVENT_DISPOSED;
     if (e->target) s_mutex_op(MUTEX_CLOSE, e);
+}
+
+// ---- WaitHandle's SafeWaitHandle and classes deriving from WaitHandle (#552; corelib/Threading/WaitRegistrations.cs) ----------
+
+/// `: base()` of a class deriving from WaitHandle: an alias without a handle (the allocation is zeroed).
+void csrt_wait_handle_init(csrt_Event* e) { e->flags = EVENT_ALIAS; }
+
+/// WaitHandle.SafeWaitHandle's setter: from now on the object waits on `target` (the event `safe` names; NULL with `safe`
+/// null: no handle; `invalid`: an invalid handle). A runtime event whose handle is replaced becomes an alias of the new one.
+void csrt_wait_handle_set(csrt_Event* e, void* safe, csrt_Event* target, bool invalid) {
+    if (!e) csrt_throw_null_reference();
+    CSRT_STORE_REF(e->target, target);
+    CSRT_STORE_REF(e->name, (csrt_String*)safe);
+    __atomic_store_n(&e->flags, EVENT_ALIAS | (invalid ? EVENT_ALIAS_INVALID : 0), __ATOMIC_RELEASE);
+}
+
+/// The SafeWaitHandle object an alias holds (NULL: none, or not an alias), for WaitHandle.SafeWaitHandle's getter.
+void* csrt_wait_handle_safe(csrt_Event* e) {
+    if (!e) csrt_throw_null_reference();
+    return (e->flags & EVENT_ALIAS) ? (void*)e->name : NULL;
+}
+
+/// Is it an alias? (Its SafeWaitHandle is the one it holds; a runtime event's is made on demand.)
+bool csrt_wait_handle_is_alias(csrt_Event* e) {
+    if (!e) csrt_throw_null_reference();
+    return (e->flags & EVENT_ALIAS) != 0;
+}
+
+/// The state a wait on the handle uses, without throwing (NULL: no usable handle): WaitAll's duplicate check compares these.
+void* csrt_wait_handle_identity(csrt_Event* e) {
+    if (!e) return NULL;
+    for (int i = 0; i < 4 && e->flags; i++) {
+        if (e->flags & EVENT_ALIAS) { if (e->flags & EVENT_ALIAS_INVALID) return NULL; e = e->target; if (!e) return NULL; }
+        else if (e->flags & EVENT_DISPOSED) return NULL;
+        else return e->target ? e->target : e;
+    }
+    return e;
+}
+
+/// Dispose(bool) of WaitHandle itself, the base implementation a deriving class's override calls: _waitHandle?.Close()
+/// (the SafeWaitHandle stays referenced, closed, as in .NET). Closing it is the corelib's (a SafeHandle).
+// Weak fallbacks: the corelib exports these (WaitHandleBridge) once the program references the functions below that call them.
+__attribute__((weak)) void csrt_safe_wait_handle_close(void* safe) { (void)safe; }
+void csrt_wait_handle_dispose_bool(csrt_Event* e, bool disposing) {
+    if (!e) csrt_throw_null_reference();
+    (void)disposing;
+    if ((e->flags & EVENT_ALIAS) && e->name) csrt_safe_wait_handle_close(e->name);
+}
+
+/// Dispose(bool) through the vtable (slot 4 of a class deriving from WaitHandle).
+void csrt_wait_handle_dispose_bool_virtual(csrt_Event* e, bool disposing) {
+    if (!e) csrt_throw_null_reference();
+    if (is_runtime_wait_handle_mt(e->mt)) { if (disposing) csrt_event_dispose(e); return; }
+    void (*dispose)(csrt_Event*, bool) = (void (*)(csrt_Event*, bool))((void* const*)(e->mt + 1))[4];
+    dispose(e, disposing);
+}
+
+/// WaitHandle.Dispose() / Close(): Dispose(true) through the vtable for a class deriving from WaitHandle; a runtime event closes its
+/// handle (through its SafeWaitHandle when one was made: corelib, csrt_safe_wait_handle_close), an alias closes the one it holds.
+__attribute__((weak)) void csrt_wait_handle_close_runtime(csrt_Event* e) { csrt_event_dispose(e); }
+void csrt_wait_handle_dispose(csrt_Event* e) {
+    if (!e) csrt_throw_null_reference();
+    if (!is_runtime_wait_handle_mt(e->mt)) { csrt_wait_handle_dispose_bool_virtual(e, true); return; }
+    if (e->flags & EVENT_ALIAS) { csrt_wait_handle_dispose_bool(e, true); return; }
+    csrt_wait_handle_close_runtime(e);
 }
 
 // ---------------------------------------------------------------------------------------------
