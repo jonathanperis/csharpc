@@ -1439,7 +1439,8 @@ internal static class Intrinsics
             t[$"{type}.ConvertToIntegerNative({type})"] = (g, inv) => g.ConvertToIntegerNative(inv, Arg(g, inv, 0));
         // [Intrinsic] members whose CoreLib IL only calls itself (RyuJIT expands them; the slicer refuses to copy such a body). .NET leaves
         // the precision of the estimates open (RCPSS / FRECPE where the hardware has them, 1 / x elsewhere); the exact quotient is always within
-        // it. MultiplyAddEstimate is a fused multiply-add, which RyuJIT emits on every x64 and ARM64 csharpc targets.
+        // it. MultiplyAddEstimate is a fused multiply-add where NativeAOT's instruction set has FMA (arm64, or an x64 CPU named with --cpu /
+        // --features) and a multiply then an add elsewhere (TargetMachine.FusedMultiplyAddEstimate); FusedMultiplyAdd is always fused.
         foreach (var (type, suffix, math) in new[] { ("double", "f64", "System.Math"), ("float", "f32", "System.MathF") })
         {
             LLVMTypeRef F(FunctionCodeGen g) => suffix == "f64" ? g.Module.Llvm.F64 : g.Module.Llvm.F32;
@@ -1448,8 +1449,9 @@ internal static class Intrinsics
                 g.Builder.BinOp(LLVMOpcode.FDiv, One(g), Arg(g, inv, 0));
             t[$"{math}.ReciprocalSqrtEstimate({type})"] = t[$"{type}.ReciprocalSqrtEstimate({type})"] = (g, inv) =>
                 g.Builder.BinOp(LLVMOpcode.FDiv, One(g), CallUnary(g, $"llvm.sqrt.{suffix}", F(g), Arg(g, inv, 0)));
-            t[$"{type}.MultiplyAddEstimate({type}, {type}, {type})"] = (g, inv) =>
-                CallTernary(g, $"llvm.fma.{suffix}", F(g), Arg(g, inv, 0), Arg(g, inv, 1), Arg(g, inv, 2));
+            t[$"{type}.MultiplyAddEstimate({type}, {type}, {type})"] = (g, inv) => g.Module.Types.Target.FusedMultiplyAddEstimate
+                ? CallTernary(g, $"llvm.fma.{suffix}", F(g), Arg(g, inv, 0), Arg(g, inv, 1), Arg(g, inv, 2))
+                : g.Builder.BinOp(LLVMOpcode.FAdd, g.Builder.BinOp(LLVMOpcode.FMul, Arg(g, inv, 0), Arg(g, inv, 1)), Arg(g, inv, 2));
         }
     }
 
