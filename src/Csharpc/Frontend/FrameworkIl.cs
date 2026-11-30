@@ -220,10 +220,14 @@ public static partial class FrameworkIl
         // Closure: what the IL assemblies (the program's and the chosen framework ones) reference.
         // An assembly that names a type through a facade forwarding it to a System.Private.* library (System.Net.Http's
         // [System.Runtime]System.Uri, System.Private.Uri's) uses that library too: it serves the type (ImplementationTwin.cs).
-        string[] Uses(string path, string[] references) => [.. references, .. ThroughFacades(path, index)];
+        // The facades an assembly's SkippedReferences leave out are not followed this way either (System.ComponentModel.TypeConverter names
+        // [System.Xml.XDocument]XDocument, which would bring System.Private.Xml.Linq, System.Private.Xml, System.Net.Http and their native shims
+        // into every program).
+        string[] Uses(string name, string path, string[] references) =>
+            [.. references, .. ThroughFacades(path, index, SkippedReferences.GetValueOrDefault(name) ?? [])];
         var queue = new Queue<(string Name, string[] References)>();
-        foreach (var path in ilPaths.Where(File.Exists)) queue.Enqueue((Path.GetFileNameWithoutExtension(path), Uses(path, ReferencesOf(path))));
-        foreach (var choice in result.ToList()) queue.Enqueue((choice.Name, Uses(choice.Path, Followed(index[choice.Name]))));
+        foreach (var path in ilPaths.Where(File.Exists)) queue.Enqueue((Path.GetFileNameWithoutExtension(path), Uses(Path.GetFileNameWithoutExtension(path), path, ReferencesOf(path))));
+        foreach (var choice in result.ToList()) queue.Enqueue((choice.Name, Uses(choice.Name, choice.Path, Followed(index[choice.Name]))));
         while (queue.Count > 0)
         {
             var (from, references) = queue.Dequeue();
@@ -237,7 +241,7 @@ public static partial class FrameworkIl
                     continue;
                 }
                 Add(a, $"referenced by {from}");
-                queue.Enqueue((a.Name, Uses(Path.Combine(a.Directory, a.Name + ".dll"), Followed(a))));
+                queue.Enqueue((a.Name, Uses(a.Name, Path.Combine(a.Directory, a.Name + ".dll"), Followed(a))));
             }
         }
 
@@ -262,10 +266,10 @@ public static partial class FrameworkIl
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> s_throughFacades = new(StringComparer.Ordinal);
 
     /// <summary>The System.Private.* libraries (not CoreLib) the assembly's type references reach through a facade's forwards.</summary>
-    private static string[] ThroughFacades(string path, Dictionary<string, Assembly> index)
+    private static string[] ThroughFacades(string path, Dictionary<string, Assembly> index, string[] skipped)
     {
         if (!index.Values.Any(a => a.ImplementationForwards.Count > 0)) return [];
-        return s_throughFacades.GetOrAdd(path + "|" + index.Count, _ =>
+        return s_throughFacades.GetOrAdd(path + "|" + index.Count + "|" + string.Join(",", skipped), _ =>
         {
             var targets = new SortedSet<string>(StringComparer.Ordinal);
             try
@@ -276,7 +280,9 @@ public static partial class FrameworkIl
                 {
                     var t = md.GetTypeReference(h);
                     if (t.ResolutionScope.Kind != HandleKind.AssemblyReference
-                        || !index.TryGetValue(md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)t.ResolutionScope).Name), out var facade)
+                        || md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)t.ResolutionScope).Name) is var scope
+                            && skipped.Contains(scope, StringComparer.OrdinalIgnoreCase)
+                        || !index.TryGetValue(scope, out var facade)
                         || facade.ImplementationForwards.Count == 0) continue;
                     var name = md.GetString(t.Namespace) is { Length: > 0 } ns ? ns + "." + md.GetString(t.Name) : md.GetString(t.Name);
                     if (facade.ImplementationForwards.TryGetValue(name, out var target)) targets.Add(target);
