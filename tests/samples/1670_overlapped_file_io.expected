@@ -1,0 +1,14 @@
+written: 100000, position 100000
+read back: 100000 bytes in 13 reads, equal True
+read at end: 0
+length after 64 concurrent writes: 262144
+concurrent reads: 262144 bytes, every block intact True
+gathered: 4096, first 2, last 2
+read straddling the end: 4 (6789)
+read at the end: 0
+read past the end: 0
+empty read: 0
+canceled read: TaskCanceledException, token matches True
+read after the canceled one: 4
+chained completions: sum 36
+read on a disposed handle: ObjectDisposedException

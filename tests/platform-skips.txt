@@ -371,3 +371,9 @@ macos 1610_timespan_format_edges       live: culture data comes from the OS's IC
 windows 1610_timespan_format_edges     live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
 arm64 1620_numerics_matrix_quaternion_plane live: MultiplyAddEstimate (Lerp, the transforms) is fused on arm64, by NativeAOT and the JIT alike; the recording is x64 NativeAOT's, whose default instruction set has no FMA
 arm64 1621_numerics_vector_ieee_edges     live: MultiplyAddEstimate and Lerp are fused on arm64, by NativeAOT and the JIT alike; the recording is x64 NativeAOT's, whose default instruction set has no FMA
+# Overlapped I/O through the runtime's I/O completion port (#441, ADR 0024's addendum).
+windows 1670_overlapped_file_io  live: FileStream and RandomAccess on an asynchronous handle are overlapped I/O on Windows, compared with real .NET there
+windows 1671_threadpool_bound_handle  live: ThreadPoolBoundHandle, ReadFile/WriteFile/CancelIoEx on a file and a named pipe: Windows-only APIs, recorded from real .NET on Windows
+linux 1671_threadpool_bound_handle  Windows-only: .NET has no overlapped I/O elsewhere (BindHandle throws PlatformNotSupportedException before any of it runs)
+macos 1671_threadpool_bound_handle  Windows-only: .NET has no overlapped I/O elsewhere (BindHandle throws PlatformNotSupportedException before any of it runs)
+wasi 1671_threadpool_bound_handle  Windows-only: .NET has no overlapped I/O elsewhere (BindHandle throws PlatformNotSupportedException before any of it runs)
