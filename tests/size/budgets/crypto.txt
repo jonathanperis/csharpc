@@ -1,0 +1,9 @@
+# crypto (#449) is hashing, HMAC and AES without TLS: SHA-256 one-shot and incremental, HMAC-SHA256 and AES-CBC, from the framework's IL over
+# OpenSSL (Linux), CNG (Windows) and the Apple crypto shim (macOS), and csharpc's managed copies on WASI. Budget = measured + max(4 KiB, 3 %).
+# Measured on PR #531's first CI round (head 036d8ab0): linux-x86_64 378 704 B, linux-aarch64 362 280, windows-x86_64 396 288, wasi-wasm32 401 608
+# (WASI: csharpc's managed copies), macos-arm64 446 440 (the Apple crypto shim's archive and Swift glue included).
+linux-x86_64 crypto 390144
+linux-aarch64 crypto 373760
+windows-x86_64 crypto 408576
+wasi-wasm32 crypto 413696
+macos-arm64 crypto 460800

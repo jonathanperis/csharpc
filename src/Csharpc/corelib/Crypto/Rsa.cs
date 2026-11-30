@@ -5,11 +5,11 @@
 // AsymmetricSignature(De)Formatter.cs, RSAPKCS1Signature(De)Formatter.cs and Common/.../RSAOpenSsl.cs;
 // see THIRD-PARTY-NOTICES.md.
 // RSA's abstract surface for WASI (argument checks in .NET's order); WASI has no implementation yet, so
-// RSA.Create() isn't there (a compile-time error). Linux, macOS and Windows compile .NET's own RSA from
-// the framework's IL (Linux over the OpenSSL contract, macOS over the Apple crypto shim, Windows over CNG).
-// Linux compiles System.Security.Cryptography and System.Net.Security from the framework's IL over the OpenSSL and GSS contracts
-// (Crypto/CryptoNative*.cs, Net/NetSecurityNative.cs; docs/il-first/System.Net.Security.md); the other targets keep this copy (#449).
-#if CSHARPC_TARGET_WINDOWS || CSHARPC_TARGET_MACOS || CSHARPC_TARGET_WASI
+// RSA.Create() isn't there (a compile-time error).
+// WebAssembly (WASI) only: Linux, macOS and Windows compile System.Security.Cryptography and System.Net.Security from the framework's IL
+// (over the OpenSSL contract, Crypto/CryptoNative*.cs, on Linux; the NativeAOT pack's Apple crypto shim on macOS; CNG and SSPI on Windows;
+// docs/il-first/System.Security.Cryptography.md, #449). WASI has no OS crypto and NativeAOT does not target it, so it keeps this copy.
+#if CSHARPC_TARGET_WASI
 #nullable disable
 using System;
 using System.IO;

@@ -85,10 +85,11 @@ public static partial class FrameworkIl
     /// </summary>
     public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> NotCompiledFromIl = new(StringComparer.OrdinalIgnoreCase);
 
-    // System.Security.Cryptography and System.Net.Security on Linux are the framework's IL whole, over the OpenSSL and GSS-API contracts
-    // (corelib/Crypto/CryptoNative*.cs, corelib/Net/NetSecurityNative.cs): their shadow files are compiled only for the other targets (#449).
+    // System.Security.Cryptography and System.Net.Security are the framework's IL whole on every target but WASI (their shadow files are
+    // WASI-only, #449): over the OpenSSL and GSS-API contracts on Linux (corelib/Crypto/CryptoNative*.cs, corelib/Net/NetSecurityNative.cs),
+    // over the OS (Windows) or the pack's shims (macOS, Linux's native TLS mode) in the native TLS mode, which takes them whatever they call.
     public static bool IsMixedWithShadows(string? assembly) => assembly is not null && (MixedWithShadows.Contains(assembly, StringComparer.OrdinalIgnoreCase)
-        || IlFirst.IsPartial(assembly));
+        || NativeTls.On && NativeTls.Family.Contains(assembly, StringComparer.OrdinalIgnoreCase));
 
     /// <summary>Shared frameworks a project can reference besides Microsoft.NETCore.App.</summary>
     public static readonly string[] SupportedFrameworks = ["Microsoft.AspNetCore.App"];
@@ -309,7 +310,7 @@ public static partial class FrameworkIl
         var cacheRoot = Environment.GetEnvironmentVariable("XDG_CACHE_HOME")
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache");
         var build = typeof(FrameworkIl).Assembly.ManifestModule.ModuleVersionId;
-        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{dir}|{build}|5{(IlFirst.On ? "|" + IlFirst.Key : "")}")))[..16];
+        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{dir}|{build}|5{(IlFirst.On ? "|" + IlFirst.Key : "")}{(NativeTls.On ? "|native-tls" : "")}")))[..16];
         // Named by build, then by framework directory: an index per framework (Microsoft.NETCore.App's and ASP.NET Core's).
         var buildTag = build.ToString("N")[..8];
         var cache = Path.Combine(cacheRoot, "csharpc", $"framework-il-{buildTag}-{key}.txt");
@@ -408,8 +409,8 @@ public static partial class FrameworkIl
         // System.Private.CoreLib is the runtime's own code (FCalls, intrinsics, the type system); the other
         // System.Private.* assemblies (Xml, Xml.Linq, DataContractSerialization, Uri) are ordinary libraries
         // behind facades and get the same checks as any other assembly.
-        // A mixed assembly of the native TLS mode still P/Invokes its shim (the Apple crypto shim on macOS): recorded, whatever else it calls.
-        if (NativeTls.On && IlFirst.IsPartial(a.Name)) _ = ModuleOfRuntime();
+        // An assembly of the native TLS mode P/Invokes its shim (the Apple crypto shim on macOS): recorded, whatever else it calls.
+        if (NativeTls.On && NativeTls.Family.Contains(a.Name, StringComparer.OrdinalIgnoreCase)) _ = ModuleOfRuntime();
         a.Ineligible = a.Name.Equals("System.Private.CoreLib", StringComparison.OrdinalIgnoreCase) ? "it is part of the runtime itself"
             : IsMixedWithShadows(a.Name) ? null
             : ModuleOfRuntime() is { } native ? $"it calls native code of the .NET runtime ({native})"

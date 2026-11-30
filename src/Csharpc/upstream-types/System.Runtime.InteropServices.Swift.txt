@@ -1,0 +1,8 @@
+# Swift interop's marker types served from CoreLib's IL (ADR 0023): .NET 11's macOS System.Security.Cryptography passes a SwiftError* to
+# the Apple crypto shim's throwing CryptoKit entry points (AES-GCM, ChaCha20-Poly1305, AES key wrap); the P/Invoke lowering puts it in
+# Swift's error register (CodeGen/ModuleCodeGen.SwiftCalls.cs). SwiftSelf and SwiftIndirectResult are typed for completeness; a call
+# that passes them is an explicit diagnostic.
+System.Runtime.InteropServices.Swift.SwiftError
+System.Runtime.InteropServices.Swift.SwiftSelf
+System.Runtime.InteropServices.Swift.SwiftSelf`1
+System.Runtime.InteropServices.Swift.SwiftIndirectResult

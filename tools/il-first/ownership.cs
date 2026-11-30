@@ -222,7 +222,7 @@ static class Rules
     //  SIMD     upstream's vectorized paths (Vector128/256/512, SpanHelpers); today's searches/sums go to src/runtime/span.c
     //  ICU      libSystem.Globalization.Native imports (csharpc links its own port of the shim, src/runtime/globalization)
     //  SYSNATIVE libSystem.Native imports (Interop.Sys: files, env, time, process, sockets, epoll); csharpc calls libc through Posix.cs
-    //  OPENSSL  libSystem.Security.Cryptography.Native.OpenSsl imports; csharpc calls libcrypto/libssl directly (OpenSsl.cs, AesNative.cs)
+    //  OPENSSL  libSystem.Security.Cryptography.Native.OpenSsl imports; served on Linux by the corelib's C# contract (Crypto/CryptoNative*.cs)
     //  THREAD   Thread, Monitor, Interlocked, thread statics, ExecutionContext: the runtime's threads (docs/14-threading.md)
     //  TASK     Task and the async builders are runtime objects of the coroutine lowering (docs/10-async.md, src/runtime/async.c)
     //  REFLECT  reflection metadata (ADR 0018): upstream's RuntimeType/RuntimeMethodInfo sit on the CLR's MethodTable
@@ -318,7 +318,7 @@ static class Rules
     public static readonly HashSet<string> Read = new(StringComparer.Ordinal)
     {
         "ArrayExtras.cs", "Buffers/ReadOnlySequence.cs", "Queue.cs", "Concurrent/ConcurrentDictionary.cs", "Convert.cs", "Core.cs",
-        "Crypto/AesNative.cs", "Dictionary.cs", "ExceptionData.cs", "FloatingPointMath.cs", "Globalization/CultureData.cs", "Globalization/IcuLocaleData.cs",
+        "Dictionary.cs", "ExceptionData.cs", "FloatingPointMath.cs", "Globalization/CultureData.cs", "Globalization/IcuLocaleData.cs",
         "Globalization/Interop.Globalization.cs", "Guid.cs", "HashSet.cs", "IO/Posix.cs", "IO/Streams.cs", "List.cs", "Net/NetNative.cs",
         "Net/UriRelative.cs", "Number.Formatting.cs", "Regex/RegexCaseEquivalences.Data.cs", "Resources.cs", "Rune.cs", "StringBuilder.cs", "StringExtras.cs",
         "Tasks/AsyncGate.cs", "Tasks/TaskState.cs", "Text/Encoding.cs", "Text/Latin1BestFit.cs", "Threading/ReaderWriterLockSlim.cs", "Tracing/EventSource.cs",
@@ -332,7 +332,6 @@ static class Rules
         void Add(string path, Fam fam) => d[path] = fam;
         var glueRt = F("compiler-hooks", ClGlue, "keep", "csharpc-specific support called by the code generator (shadow infrastructure, CoreIntrinsics, synthesized bodies)", "");
         var osGlue = F("os-boundary", ClGlue, "keep", "csharpc's OS boundary in C#: libc / Win32 / Winsock P/Invokes and errno mapping; upstream's equivalent is its native shims (libSystem.Native), which csharpc could build instead", "SYSNATIVE");
-        var cryptoGlue = F("crypto-glue", ClGlue, "keep", "libcrypto/libssl/CommonCrypto/CNG bindings; upstream's equivalent is libSystem.Security.Cryptography.Native.OpenSsl", "OPENSSL");
         var ported = F("ports-glue", ClGlue, "delete", "stand-ins for internals that ports of upstream code call (ValueStringBuilder, Debug.Assert, GetRandomBytes); go with the ports", "NONE");
 
         Preamble["Core.cs"] = glueRt;
@@ -399,7 +398,6 @@ static class Rules
         Add("IO/PathWindows.cs", IoPure);
         Add("IO/Posix.cs", osGlue);
         Add("IO/Win32.cs", osGlue);
-        Add("Crypto/AesNative.cs", cryptoGlue);
         Add("Net/NetNative.cs", osGlue);
         Add("Net/SocketEngine.cs", osGlue);
         Add("Net/SocketAddressPal.cs", osGlue);
