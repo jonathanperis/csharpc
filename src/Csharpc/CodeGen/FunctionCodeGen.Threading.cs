@@ -162,6 +162,14 @@ public sealed partial class FunctionCodeGen
     private bool TryThreadingPropertySet(IPropertyReferenceOperation p, Func<LLVMValueRef> value, ITypeSymbol? valueType, out LLVMValueRef result)
     {
         result = default;
+        // WaitHandle.SafeWaitHandle's setter (#552, corelib/Threading/WaitRegistrations.cs).
+        if (IsRuntimeWaitHandle(p.Property.ContainingType) && p.Property.Name == "SafeWaitHandle" && p.Instance is not null)
+        {
+            var handle = EmitValue(p.Instance);
+            result = Coerce(value(), valueType, p.Property.Type);
+            CallCoreLib("WaitHandleBridge", "Set", handle, result);
+            return true;
+        }
         if (!IsThreading(p.Property.ContainingType, "Thread")) return false;
         var self = EmitValue(p.Instance!);
         var v = Coerce(value(), valueType, p.Property.Type);
@@ -291,7 +299,12 @@ public sealed partial class FunctionCodeGen
                 case "ReleaseMutex": Rt("csrt_event_set", L.I32, [L.Ptr, L.I32], self, I32(1)); return true;
                 // Mutexes and semaphores are really disposable (ObjectDisposedException afterwards, a named mutex's name
                 // is dropped with its last handle); for the other handles it does nothing.
-                case "Dispose" or "Close" when n == 0: Rt("csrt_event_dispose", L.Void, [L.Ptr], self); return true;
+                // WaitHandle.Dispose()/Close(): Dispose(true) through the vtable for a class deriving from WaitHandle (#552).
+                case "Dispose" or "Close" when n == 0: Rt("csrt_wait_handle_dispose", L.Void, [L.Ptr], self); return true;
+                // Dispose(bool) of WaitHandle: `base.Dispose(disposing)` from an override is the base implementation; other calls dispatch.
+                case "Dispose" when n == 1 && owner.Name == "WaitHandle":
+                    Rt(inv.IsVirtual ? "csrt_wait_handle_dispose_bool_virtual" : "csrt_wait_handle_dispose_bool", L.Void, [L.Ptr, L.I1], self, arg0);
+                    return true;
             }
             return false;
         }

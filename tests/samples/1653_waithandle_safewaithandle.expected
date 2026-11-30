@@ -1,0 +1,40 @@
+borrowed, unset: False
+borrowed, set: True
+borrowed, timeout overload: True
+borrowed, reset again: False
+same SafeWaitHandle each time: True
+shared SafeWaitHandle: True
+closed, invalid: False False
+same handle value: True
+auto-reset through the derived object: True
+then through the event: False
+is WaitHandle: True
+is EventWaitHandle: False
+is IDisposable: True
+cast to EventWaitHandle: InvalidCastException: Unable to cast object of type 'SharedHandle' to type 'System.Threading.EventWaitHandle'.
+type: SharedHandle
+WaitAny, none: 258
+WaitAny, the semaphore through a derived object: 2
+WaitAny, the auto-reset event: 1
+WaitAll: DuplicateWaitObjectException: Duplicate objects in argument. (Parameter 'waitHandles[1]')
+WaitAll, one unset: DuplicateWaitObjectException: Duplicate objects in argument. (Parameter 'waitHandles[1]')
+no handle: SafeWaitHandle: a handle
+no handle: WaitOne: InvalidOperationException: The handle is invalid.
+no handle: WaitAny: InvalidOperationException: The handle is invalid.
+disposed borrower: WaitOne: ObjectDisposedException: Cannot access a disposed object. | Object name: 'BorrowingHandle'.
+disposed borrower: event still works: True
+disposed borrower: handle open: False
+closer: Dispose(bool) ran: True
+closer: handle closed: True
+closer: WaitOne on it: ObjectDisposedException: Cannot access a disposed object. | Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+closer: WaitOne on the event: ObjectDisposedException: Cannot access a disposed object. | Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+closer: Set on the event: ObjectDisposedException: Cannot access a disposed object. | Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+closer: Dispose again: ok
+disposed event: WaitOne: ObjectDisposedException: Cannot access a disposed object. | Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+disposed event: Set: ObjectDisposedException: Cannot access a disposed object. | Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+disposed event: Reset: ObjectDisposedException: Cannot access a disposed object. | Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+disposed event: its handle: True
+disposed event: SafeWaitHandle: a handle
+closed event: WaitOne: ObjectDisposedException: Cannot access a disposed object. | Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+mutex through a derived object: True
+disposed semaphore through a derived object: ObjectDisposedException: Cannot access a disposed object. | Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.

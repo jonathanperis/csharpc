@@ -117,6 +117,9 @@ public sealed partial class FunctionCodeGen
             return EmitCancellationSourceBaseConstructor(target, inv);
         if (target.MethodKind == MethodKind.Constructor && inv.Instance is not null && ModuleCodeGen.IsRuntimeTaskSource(target.ContainingType))
             return EmitTaskSourceBaseConstructor(target, inv);
+        // `: base()` of a class deriving from WaitHandle (ModuleCodeGen.WaitHandles.cs).
+        if (target.MethodKind == MethodKind.Constructor && inv.Instance is not null && ModuleCodeGen.IsRuntimeWaitHandleBase(target.ContainingType))
+            return EmitWaitHandleBaseConstructor(inv);
         if (_m.IsUserMethod(target))
         {
             var arguments = inv.Arguments;
