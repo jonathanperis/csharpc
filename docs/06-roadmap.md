@@ -550,10 +550,9 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 ### Types still to serve from the framework's IL (was #475; ADR 0023/0024)
 - Windows: System.Net.Sockets from IL needs IOCP (ThreadPoolBoundHandle) in the runtime (#441).
 - System.Uri (System.Private.Uri behind System.Runtime) (#442).
-- TimeSpan formatting through CoreLib's TimeSpanFormat instead of the corelib's formatter (#447).
 - Vector2/3/4, Plane and Quaternion (#451); System.Half (#410).
 - System.Diagnostics.Process (it would also give #102's other-process lookups).
-- Done since the tracker opened: Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
+- Done since the tracker opened: TimeSpan formatting through CoreLib's TimeSpanFormat (#447); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
   ArrayList and BitArray (#372); BFloat16 and Decimal32/64/128 (#405, docs/il-first/System.Numerics.IeeeTypes.md).
 
 ### Native hosting (after #294: #528, #532, #534)

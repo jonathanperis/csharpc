@@ -44,6 +44,10 @@ System.Globalization.TimeSpanParse
 # representation. DateTime's and DateTimeOffset's corelib members call DateTimeParse and DateTimeFormat through
 # corelib/Globalization/DateTimeFormatting.cs.
 host:System.DateOnly,System.TimeOnly,System.TimeSpan::Parse,TryParse,ParseExact,TryParseExact
+# TimeSpan's formatting members (#447): ToString (every overload) and TryFormat (UTF-16 and UTF-8), from TimeSpan's own IL over
+# TimeSpanFormat. The compiler's entry points (interpolation holes, boxed TimeSpans, Stopwatch.ToString) call TimeSpanFormat through
+# corelib/Globalization/DateTimeFormatting.cs.
+host:System.TimeSpan::this.ToString,this.TryFormat
 # CoreLib-internal helpers of reference-pack types that the code above calls, hosted from their own IL: the internal Vector128 load
 # from a char reference (Ordinal's vector paths; the generic loads stay the compiler's own), BitOperations.ResetLowestSetBit, and
 # ArgumentNullException's internal overloads.
