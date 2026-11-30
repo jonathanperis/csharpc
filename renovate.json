@@ -12,12 +12,13 @@
   ],
   "packageRules": [
     {
-      "description": "Roslyn is csharpc's front-end: one PR for all Microsoft.CodeAnalysis packages, always reviewed by hand",
+      "description": "Roslyn is csharpc's front-end: one PR for all Microsoft.CodeAnalysis packages, always reviewed by hand. Only builds the .NET SDK ships (the dotnet/dotnet product build, build numbers ending in a three-digit 1xx, e.g. 5.12.0-1.26576.113) or stable releases: the dotnet-tools feed also carries builds of the dotnet/roslyn repository alone (e.g. 5.12.0-1.26579.1), which no SDK's csc runs, and csharpc must bind C# exactly as the pinned SDK does (nuget.config)",
       "matchPackageNames": [
         "Microsoft.CodeAnalysis*"
       ],
       "groupName": "Roslyn",
-      "automerge": false
+      "automerge": false,
+      "allowedVersions": "/^\\d+\\.\\d+\\.\\d+(-\\d+\\.\\d+\\.1\\d\\d)?$/"
     },
     {
       "description": ".NET SDK pin in global.json: .NET 11 GA only, never prereleases (patch versions roll forward through rollForward latestPatch); reviewed by hand",
