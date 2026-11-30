@@ -140,6 +140,9 @@ public sealed partial class ModuleCodeGen
         // A class deriving from CancellationTokenSource: IDisposable.Dispose is Dispose(true) through its vtable.
         if (!IsUserMethod(impl) && IsRuntimeCancellationSource(impl.ContainingType) && impl.Name == "Dispose" && impl.Parameters.IsEmpty)
             return RuntimeSlotFunction("csrt_cts_dispose_virtual");
+        // A class deriving from WaitHandle: IDisposable.Dispose is Dispose(true) through its vtable (ModuleCodeGen.WaitHandles.cs).
+        if (!IsUserMethod(impl) && IsRuntimeWaitHandleBase(impl.ContainingType) && impl.Name == "Dispose" && impl.Parameters.IsEmpty)
+            return RuntimeSlotFunction("csrt_wait_handle_dispose");
         if (!IsUserMethod(impl)) return LlvmContext.Null(Llvm.Ptr); // e.g. object.ToString satisfying an interface
         return SlotFunction(impl);
     }

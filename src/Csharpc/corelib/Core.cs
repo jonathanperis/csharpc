@@ -257,6 +257,12 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_mutex_open(string name, int scope, bool create);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_mutex_created_new();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_event_named(object handle);
+        // WaitHandle's SafeWaitHandle and classes deriving from WaitHandle (#552, runtime/threads.c; Threading/WaitRegistrations.cs).
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_dispose(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_wait_handle_set(object handle, object safe, object target, bool invalid);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_wait_handle_safe(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_wait_handle_is_alias(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint csrt_wait_handle_identity(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_cts_link(System.Threading.CancellationTokenSource linked, System.Threading.CancellationToken token);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_cts_token(System.Threading.CancellationTokenSource source);
     }

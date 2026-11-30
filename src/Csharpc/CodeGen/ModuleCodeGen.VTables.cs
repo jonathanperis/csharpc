@@ -178,7 +178,8 @@ public sealed partial class ModuleCodeGen
         var runtimeBase = LibraryBaseOf(layout);
         var keepMessage = runtimeBase is not null && IsLibraryException(runtimeBase);
         // Classes deriving from CancellationTokenSource: csrt calls Dispose(bool) (CancellationTokenSource.Dispose()).
-        var keepDispose = runtimeBase is not null && IsRuntimeCancellationSource(runtimeBase);
+        // Classes deriving from WaitHandle: csrt calls Dispose(bool) too (WaitHandle.Dispose(), csrt_wait_handle_dispose).
+        var keepDispose = runtimeBase is not null && (IsRuntimeCancellationSource(runtimeBase) || IsRuntimeWaitHandleBase(runtimeBase));
         var rootsBySlot = layout.SlotOf.GroupBy(kv => kv.Value).ToDictionary(g => g.Key, g => g.Select(kv => kv.Key).ToList());
         for (var i = 0; i < layout.VTable.Count; i++)
         {
