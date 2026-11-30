@@ -465,6 +465,10 @@ public sealed class Compiler(CompilerOptions options)
             var pipeline = options.SizeLevel switch { 1 => "default<Os>", 2 => "default<Oz>", _ => $"default<O{options.OptLevel}>" };
             if (options.SizeLevel > 0) Optimizations.MarkOptimizeForSize(module, llvm, minimize: options.SizeLevel == 2);
             if (codegen.HasCoroutines) Optimizations.KeepStackAddressAggregatesOutOfInliner(module, llvm);
+            // Operations the optimizer may fold to a NaN keep the target's NaN rules (#538).
+            NanFolding.NegativeDefault = NanFolding.NegativeDefaultFor(target.Triple);
+            var guardedNaNs = NanFolding.Guard(module.Ref);
+            Phase($"guard {guardedNaNs} floating-point operation(s) against NaN folding");
             // The type data's function pointers stay out of the inliner's call graph (TypeDataDetach).
             var detached = TypeDataDetach.Detach(module, llvm);
             // Large executables: optimization and the backend run per partition, on several threads

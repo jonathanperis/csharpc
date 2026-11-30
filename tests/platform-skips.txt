@@ -2,7 +2,7 @@
 # on the listed OS behaves differently too, so csharpc can't be compared against these expectations
 # there. Never list a test here because csharpc differs from .NET; fix csharpc instead.
 #
-# <os: linux | macos | windows | wasi>  <test name (sample, program or conformance path)>  <reason>
+# <os: linux | macos | windows | wasi, or linux-arm64 for Linux on Arm64 only>  <test name (sample, program or conformance path)>  <reason>
 #
 # A reason starting with "live:" doesn't skip the test: on that OS its expected stdout and exit
 # status are recorded by running it with real .NET (`dotnet run`, invariant culture like the
@@ -367,3 +367,5 @@ windows 1490_crypto_hmac_kdf_from_il  live: .NET on Windows asks CNG, so an unkn
 wasi 1610_timespan_format_edges        no ICU on WASI (invariant globalization mode): the sample uses specific cultures (1611 covers TimeSpan formatting in invariant mode)
 macos 1610_timespan_format_edges       live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
 windows 1610_timespan_format_edges     live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
+linux-arm64 1640_nan_folded_invalid_operations  live: an invalid operation's default NaN is the hardware's, positive on Arm64 (7FC00000), negative on x64
+macos 1640_nan_folded_invalid_operations        live: an invalid operation's default NaN is the hardware's, positive on Arm64 (7FC00000), negative on x64

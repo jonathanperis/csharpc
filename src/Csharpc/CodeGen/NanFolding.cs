@@ -1,0 +1,225 @@
+using Csharpc.Llvm;
+using static Csharpc.Llvm.Native;
+
+namespace Csharpc.CodeGen;
+
+/// <summary>
+/// The NaN that a floating-point operation folded at compile time produces (#538). .NET has the hardware's NaN semantics: an
+/// invalid operation (0/0, inf-inf, 0*inf, x%0, fma(0, inf, c)) gives the target's default NaN, which is negative on x64
+/// (FFC00000 / FFF8000000000000) and positive on Arm64 (7FC00000 / 7FF8...), and an operation with a NaN operand gives that
+/// operand, quieted. RyuJIT folds constant operands with the compile host's arithmetic, which is that hardware's. LLVM treats NaN
+/// bits as unspecified: its folds give APFloat's positive NaN for an invalid operation, and its identities (x - 0 → x, x * 1 → x,
+/// -0 - x → -x) skip the quieting of a signaling NaN, so a folded constant can differ from what the hardware computes at run time.
+///
+/// Two places see such a fold. The IR builder folds an operation whose operands are both constants as it builds it
+/// (<see cref="FixFolded"/> recomputes the NaN lanes of the result). The optimizer folds operations whose operands only become
+/// constants later (inlining, constant propagation): before the pipeline, <see cref="Guard"/> follows every operation that could
+/// give a NaN with <c>select(llvm.is.constant(r), nanfix(r), r)</c>. If the optimizer folds r to a constant, is.constant becomes
+/// true and nanfix recomputes its NaN lanes from the operands; otherwise LowerConstantIntrinsics (before the vectorizers) turns it
+/// into false and the guard is gone, so run-time code is unchanged. The inliner's cost model folds is.constant of a non-constant
+/// to false as well, and every instruction of nanfix reads its inputs through a select on that condition, so the guard costs a
+/// function nothing in its inlining decisions.
+///
+/// An identity with a literal operand (x - 0f, x * 1d) is RyuJIT's too: its morph folds it whatever x is, so NativeAOT hands a
+/// signaling NaN x back unquieted. <see cref="LiteralIdentity"/> folds those as csharpc lowers them, at every optimization level.
+/// What stays as LLVM does: an identity whose constant only appears after optimization, with the other operand known only at run
+/// time (x - 0 folds to x, unquieted; RyuJIT's value numbering folds such a case too), the sign LLVM's sign-agnostic rewrites
+/// give a run-time NaN (-0 - x to -x), and which operand's payload wins when both are NaNs.
+/// </summary>
+public static class NanFolding
+{
+    /// <summary>The target's default NaN is negative (x64; wasm32, whose engines run on x64 hosts and don't canonicalize NaNs).</summary>
+    public static bool NegativeDefault { get; set; } = true;
+
+    public static bool NegativeDefaultFor(string triple) =>
+        !(triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal));
+
+    private static bool IsFloatingBinary(LLVMOpcode op) =>
+        op is LLVMOpcode.FAdd or LLVMOpcode.FSub or LLVMOpcode.FMul or LLVMOpcode.FDiv or LLVMOpcode.FRem;
+
+    /// <summary>Float or double, or a fixed vector of them: (element type, lane count; 0 for a scalar).</summary>
+    private static bool FloatingShape(LLVMTypeRef type, out LLVMTypeRef element, out uint lanes)
+    {
+        lanes = 0;
+        element = type;
+        if (type.Kind == LLVMTypeKind.Vector)
+        {
+            lanes = LLVMGetVectorSize(type);
+            element = LLVMGetElementType(type);
+        }
+        return element.Kind is LLVMTypeKind.Float or LLVMTypeKind.Double;
+    }
+
+    private static ulong QuietBit(bool isDouble) => isDouble ? 1UL << 51 : 1UL << 22;
+    private static ulong DefaultNaN(bool isDouble) =>
+        isDouble ? (NegativeDefault ? 0xFFF8000000000000UL : 0x7FF8000000000000UL) : (NegativeDefault ? 0xFFC00000UL : 0x7FC00000UL);
+    private static bool IsNaN(ulong bits, bool isDouble) => isDouble
+        ? (bits & 0x7FF0000000000000UL) == 0x7FF0000000000000UL && (bits & 0x000FFFFFFFFFFFFFUL) != 0
+        : (bits & 0x7F800000UL) == 0x7F800000UL && (bits & 0x007FFFFFUL) != 0;
+
+    /// <summary>
+    /// A floating-point operation the builder folded (all operands constants): its NaN lanes as the hardware computes them, the
+    /// first NaN operand quieted, or the default NaN for an invalid operation.
+    /// </summary>
+    public static LLVMValueRef FixFolded(LLVMValueRef result, params ReadOnlySpan<LLVMValueRef> operands)
+    {
+        if (!LLVMIsAInstruction(result).IsNull || LLVMIsConstant(result) == 0 || !FloatingShape(result.Type, out var element, out var lanes))
+            return result;
+        var isDouble = element.Kind == LLVMTypeKind.Double;
+        var r = LaneBits(result, lanes, isDouble);
+        if (r is null) return result;
+        var ops = new ulong?[operands.Length][];
+        for (var i = 0; i < operands.Length; i++)
+        {
+            if (LaneBits(operands[i], lanes, isDouble) is not { } bits) return result;
+            ops[i] = bits;
+        }
+        var changed = false;
+        for (var lane = 0; lane < r.Length; lane++)
+        {
+            if (r[lane] is not { } bits || !IsNaN(bits, isDouble)) continue;
+            ulong? nan = DefaultNaN(isDouble);
+            foreach (var op in ops)
+            {
+                if (op[lane] is not { } o) { nan = null; break; } // an undef operand: leave LLVM's choice
+                if (IsNaN(o, isDouble)) { nan = o | QuietBit(isDouble); break; }
+            }
+            if (nan is { } fixedBits && fixedBits != bits) { r[lane] = fixedBits; changed = true; }
+        }
+        if (!changed) return result;
+        var integer = LLVMIntTypeInContext(LLVMGetTypeContext(element), isDouble ? 64u : 32u);
+        LLVMValueRef Lane(int i) => r[i] is { } b ? LLVMConstBitCast(LLVMConstInt(integer, b, 0), element) : LLVMGetAggregateElement(result, (uint)i);
+        if (lanes == 0) return Lane(0);
+        var elements = new LLVMValueRef[lanes];
+        for (var i = 0; i < lanes; i++) elements[i] = Lane(i);
+        return LLVMConstVector(elements, lanes);
+    }
+
+    /// <summary>
+    /// RyuJIT's identities with a constant operand (morph and value numbering: x + -0, -0 + x, x - 0, x * 1, 1 * x, x / 1, and
+    /// x * -1 as -x for scalars), which NativeAOT applies whenever it sees the constant, before the operation could run and quiet
+    /// a signaling NaN x: csharpc folds them as it lowers, at every optimization level, so a literal identity gives NativeAOT's
+    /// bits. (The operand to return, and whether to negate it; a null operand when there is no identity.)
+    /// </summary>
+    public static (LLVMValueRef Operand, bool Negate) LiteralIdentity(LLVMOpcode op, LLVMValueRef lhs, LLVMValueRef rhs)
+    {
+        bool lc = LLVMIsConstant(lhs) != 0, rc = LLVMIsConstant(rhs) != 0;
+        if (lc == rc || !FloatingShape(lhs.Type, out var element, out var lanes)) return default;
+        var isDouble = element.Kind == LLVMTypeKind.Double;
+        ulong? Splat(LLVMValueRef c)
+        {
+            if (LaneBits(c, lanes, isDouble) is not { } bits || bits[0] is not { } first) return null;
+            foreach (var b in bits) if (b != first) return null;
+            return first;
+        }
+        ulong sign = isDouble ? 1UL << 63 : 1UL << 31, one = isDouble ? 0x3FF0000000000000UL : 0x3F800000UL;
+        var constant = Splat(lc ? lhs : rhs);
+        var other = lc ? rhs : lhs;
+        return op switch
+        {
+            LLVMOpcode.FAdd when constant == sign => (other, false),
+            LLVMOpcode.FSub when rc && constant == 0 => (other, false),
+            LLVMOpcode.FMul when constant == one => (other, false),
+            LLVMOpcode.FMul when lanes == 0 && constant == (one | sign) => (other, true),
+            LLVMOpcode.FDiv when rc && constant == one => (other, false),
+            _ => default,
+        };
+    }
+
+    /// <summary>Each lane's bits; null for an undef or poison lane; null overall when the value isn't a plain constant.</summary>
+    private static ulong?[]? LaneBits(LLVMValueRef value, uint lanes, bool isDouble)
+    {
+        var bits = new ulong?[Math.Max(lanes, 1)];
+        for (var i = 0; i < bits.Length; i++)
+        {
+            var lane = lanes == 0 ? value : LLVMGetAggregateElement(value, (uint)i);
+            if (lane.IsNull) return null;
+            if (!LLVMIsAUndefValue(lane).IsNull) continue; // poison is an undef value too
+            if (LLVMIsAConstantFP(lane).IsNull) return null;
+            var integer = LLVMIntTypeInContext(LLVMGetTypeContext(lane.Type), isDouble ? 64u : 32u);
+            var asInteger = LLVMConstBitCast(lane, integer);
+            if (LLVMIsAConstantInt(asInteger).IsNull) return null;
+            bits[i] = LLVMConstIntGetZExtValue(asInteger);
+        }
+        return bits;
+    }
+
+    /// <summary>Guards every floating-point operation that could fold to a NaN (see the type's summary); before the optimizer.</summary>
+    public static int Guard(LLVMModuleRef module)
+    {
+        var targets = new List<(LLVMValueRef Inst, uint Operands)>();
+        for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+            for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                {
+                    var opcode = LLVMGetInstructionOpcode(inst);
+                    if (IsFloatingBinary(opcode))
+                    {
+                        if (!FloatingShape(inst.Type, out _, out _)) continue;
+                        // Even x * 3: InstCombine rewrites -(x) * 3 to x * -3, which folds a NaN x with the other sign. The
+                        // guard recomputes from the operation's own operands, so it is right whatever LLVM turned it into.
+                        targets.Add((inst, 2));
+                    }
+                    else if (opcode == LLVMOpcode.Call && FloatingShape(inst.Type, out _, out _)
+                        && LLVMGetCalledValue(inst) is var callee && !LLVMIsAFunction(callee).IsNull
+                        && TakeName(callee) is var name && (name.StartsWith("llvm.fma.", StringComparison.Ordinal) || name.StartsWith("llvm.fmuladd.", StringComparison.Ordinal)))
+                        targets.Add((inst, 3));
+                }
+        if (targets.Count == 0) return 0;
+        var context = LLVMGetModuleContext(module);
+        var builder = LLVMCreateBuilderInContext(context);
+        try
+        {
+            var i1 = LLVMInt1TypeInContext(context);
+            var isConstant = new Dictionary<nint, (LLVMValueRef Fn, LLVMTypeRef Type)>();
+            foreach (var (inst, count) in targets)
+            {
+                // Read now, not when collected: an operand that is itself a guarded operation is read through its guard.
+                var operands = new LLVMValueRef[count];
+                for (var i = 0u; i < count; i++) operands[i] = LLVMGetOperand(inst, i);
+                var type = inst.Type;
+                FloatingShape(type, out var element, out var lanes);
+                var isDouble = element.Kind == LLVMTypeKind.Double;
+                if (!isConstant.TryGetValue(type.Handle, out var intrinsic))
+                {
+                    var suffix = (lanes == 0 ? "" : $"v{lanes}") + (isDouble ? "f64" : "f32");
+                    var fnType = LLVMFunctionType(i1, [type], 1, 0);
+                    var fn = LLVMGetNamedFunction(module, "llvm.is.constant." + suffix);
+                    if (fn.IsNull) fn = LLVMAddFunction(module, "llvm.is.constant." + suffix, fnType);
+                    isConstant[type.Handle] = intrinsic = (fn, fnType);
+                }
+                var integer = LLVMIntTypeInContext(context, isDouble ? 64u : 32u);
+                var intType = lanes == 0 ? integer : LLVMVectorType(integer, lanes);
+                LLVMValueRef Splat(LLVMValueRef c) => lanes == 0 ? c : LLVMConstVector([.. Enumerable.Repeat(c, (int)lanes)], lanes);
+                var zero = Splat(LLVMConstReal(element, 0));
+                var quietBit = Splat(LLVMConstInt(integer, QuietBit(isDouble), 0));
+                var defaultNaN = Splat(LLVMConstBitCast(LLVMConstInt(integer, DefaultNaN(isDouble), 0), element));
+
+                LLVMPositionBuilderBefore(builder, LLVMGetNextInstruction(inst));
+                var call = LLVMBuildCall2(builder, intrinsic.Type, intrinsic.Fn, [inst], 1, "");
+                if (LLVMInstructionGetDebugLoc(inst) is var loc && loc.Handle != 0) LLVMInstructionSetDebugLoc(call, loc);
+                // Everything below reads its inputs through select(c, x, 0): the inliner's cost model, seeing c false, folds it all.
+                LLVMValueRef Gate(LLVMValueRef v) => LLVMBuildSelect(builder, call, v, zero, "");
+                LLVMValueRef IsNaN(LLVMValueRef v) => LLVMBuildFCmp(builder, LLVMRealPredicate.UNO, v, v, "");
+                LLVMValueRef Quiet(LLVMValueRef v) => LLVMBuildCast(builder, LLVMOpcode.BitCast,
+                    LLVMBuildBinOp(builder, LLVMOpcode.Or, LLVMBuildCast(builder, LLVMOpcode.BitCast, v, intType, ""), quietBit, ""), type, "");
+                var result = Gate(inst);
+                var hardware = defaultNaN;
+                for (var i = operands.Length - 1; i >= 0; i--)
+                {
+                    var operand = Gate(operands[i]);
+                    hardware = LLVMBuildSelect(builder, IsNaN(operand), Quiet(operand), hardware, "");
+                }
+                var fixedResult = LLVMBuildSelect(builder, IsNaN(result), hardware, result, "");
+                var guarded = LLVMBuildSelect(builder, call, fixedResult, inst, "");
+                LLVMReplaceAllUsesWith(inst, guarded);
+                // The guard's own reads of the operation: back from the guard to the operation.
+                LLVMSetOperand(call, 0, inst);
+                LLVMSetOperand(result, 1, inst);
+                LLVMSetOperand(guarded, 2, inst);
+            }
+        }
+        finally { LLVMDisposeBuilder(builder); }
+        return targets.Count;
+    }
+}
