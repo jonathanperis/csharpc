@@ -4,7 +4,8 @@
 // daylight-saving occurrence of an ambiguous hour), so every entry point here that takes a DateTime
 // takes that whole word. The codegen (BclValueTypes.cs) still asks for the csrt_timespan_* /
 // csrt_datetime_* entry points, which CoreLibRuntime redirects here. Calendar math is the CLR's own
-// algorithm (proleptic Gregorian, years 1..9999); formatting follows the invariant culture. The
+// algorithm (proleptic Gregorian, years 1..9999); formatting is CoreLib's DateTimeFormat and TimeSpanFormat, from
+// the framework's IL (#426, #447). The
 // clocks (UtcNow, Stopwatch) stay in C; the local time zone is libc's (TZ / tzdata, as .NET reads).
 #nullable disable
 using System;
@@ -114,177 +115,14 @@ namespace CsharpcCoreLib
             return FromDoubleTicks(Math.Round(ticks / divisor));
         }
 
-        private static void AppendNumber(ref CharBuilder sb, long value, int width)
-        {
-            int digits = Number.CountDigits((ulong)value);
-            sb.Append('0', width - digits);
-            Span<char> tmp = stackalloc char[20];
-            Number.WriteDigits(tmp.Slice(0, digits), (ulong)value);
-            for (int i = 0; i < digits; i++) sb.Append(tmp[i]);
-        }
-
-        private static void AppendFraction(ref CharBuilder sb, long fraction, int digits, bool trim)
-        {
-            Span<char> t = stackalloc char[7];
-            long v = fraction;  // < 10^7
-            for (int i = 6; i >= 0; i--) { t[i] = (char)('0' + (int)(v % 10)); v /= 10; }
-            int n = digits;
-            if (trim) while (n > 0 && t[n - 1] == '0') n--;
-            for (int i = 0; i < n; i++) sb.Append(t[i]);
-        }
-
-        private static void TimeSpanStandard(ref CharBuilder sb, long ticks, char f, string decimalSeparator = ".")
-        {
-            bool negative = ticks < 0;
-            ulong magnitude = negative ? 0UL - (ulong)ticks : (ulong)ticks;  // survives MinValue
-            ulong days = magnitude / TicksPerDay, rem = magnitude % TicksPerDay;
-            int hours = (int)(rem / TicksPerHour), minutes = (int)(rem / TicksPerMinute % 60), seconds = (int)(rem / TicksPerSecond % 60);
-            long fraction = (long)(rem % TicksPerSecond);
-            if (negative) sb.Append('-');
-            if (f == 'g')
-            {
-                if (days != 0) { AppendNumber(ref sb, (long)days, 1); sb.Append(':'); }
-                AppendNumber(ref sb, hours, 1); sb.Append(':'); AppendNumber(ref sb, minutes, 2); sb.Append(':'); AppendNumber(ref sb, seconds, 2);
-                if (fraction != 0) { sb.Append(decimalSeparator); AppendFraction(ref sb, fraction, 7, true); }
-            }
-            else if (f == 'G')
-            {
-                AppendNumber(ref sb, (long)days, 1); sb.Append(':'); AppendNumber(ref sb, hours, 2); sb.Append(':');
-                AppendNumber(ref sb, minutes, 2); sb.Append(':'); AppendNumber(ref sb, seconds, 2); sb.Append(decimalSeparator);
-                AppendFraction(ref sb, fraction, 7, false);
-            }
-            else  // 'c', the constant format
-            {
-                if (days != 0) { AppendNumber(ref sb, (long)days, 1); sb.Append('.'); }
-                AppendNumber(ref sb, hours, 2); sb.Append(':'); AppendNumber(ref sb, minutes, 2); sb.Append(':'); AppendNumber(ref sb, seconds, 2);
-                if (fraction != 0) { sb.Append('.'); AppendFraction(ref sb, fraction, 7, false); }
-            }
-        }
-
+        // TimeSpan formatting is CoreLib's own TimeSpanFormat, served from the framework's IL (#447,
+        // src/Csharpc/upstream-types/System.Globalization.txt); TimeSpan's ToString/TryFormat members are hosted from their IL. These are
+        // the compiler's remaining entry points (interpolation holes, boxed values, Stopwatch.ToString).
         [RuntimeExport("csrt_timespan_to_string", "csrt_Boxed_TimeSpan_MT")]
         [RuntimeExport("csrt_timespan_to_string", "csrt_Stopwatch_MT")]
-        internal static string TimeSpanToString(long ticks)
-        {
-            Span<char> chars = stackalloc char[32];
-            var sb = new CharBuilder(chars);
-            TimeSpanStandard(ref sb, ticks, 'c');
-            return sb.Build();
-        }
+        internal static string TimeSpanToString(long ticks) => Globalization.TimeSpanFormat.FormatC(new TimeSpan(ticks));
 
-        private static int RunLength(string f, int i)
-        {
-            int n = 1;
-            while (i + n < f.Length && f[i + n] == f[i]) n++;
-            return n;
-        }
-
-        private static void ThrowInvalidFormat() => throw new FormatException("Input string was not in a correct format.");
-
-        /// <summary>
-        /// .NET's DateTimeFormat.ParseQuoteString: copies a quoted literal (backslash escapes inside it)
-        /// and returns its length including both quotes; an unterminated quote is an error.
-        /// </summary>
-        private static int ParseQuoteString(ref CharBuilder sb, string f, int pos)
-        {
-            int begin = pos;
-            char quote = f[pos++];
-            while (pos < f.Length)
-            {
-                char ch = f[pos++];
-                if (ch == quote) return pos - begin;
-                if (ch == '\\')
-                {
-                    if (pos >= f.Length) ThrowInvalidFormat();
-                    sb.Append(f[pos++]);
-                }
-                else sb.Append(ch);
-            }
-            throw new FormatException("Cannot find a matching quote character for the character '" + quote.ToString() + "'.");
-        }
-
-        /// <summary>The character after a '%' or '\\'; a format ending there is an error.</summary>
-        private static char NextFormatChar(string f, int i)
-        {
-            if (i + 1 >= f.Length) ThrowInvalidFormat();
-            return f[i + 1];
-        }
-
-        internal static string TimeSpanFormat(long ticks, string format) => TimeSpanFormatWith(ticks, format, null);
-
-        /// <summary>TimeSpan.ToString(format, provider): only "g"/"G" depend on the culture (its decimal separator).</summary>
-        internal static string TimeSpanFormatWith(long ticks, string format, IFormatProvider provider)
-        {
-            Span<char> chars = stackalloc char[64];
-            var sb = new CharBuilder(chars);
-            string f = format ?? "";
-            if (f.Length == 0 || (f.Length == 1 && (f[0] == 'c' || f[0] == 't' || f[0] == 'T' || f[0] == 'g' || f[0] == 'G')))
-            {
-                char standard = f.Length == 0 ? 'c' : f[0] == 'g' ? 'g' : f[0] == 'G' ? 'G' : 'c';
-                TimeSpanStandard(ref sb, ticks, standard,
-                    standard == 'c' ? "." : Globalization.DateTimeFormatInfoInternals.DecimalSeparator(System.Globalization.DateTimeFormatInfo.GetInstance(provider)));
-                return sb.Build();
-            }
-            // Any other single character is an unknown standard format, not a custom one.
-            if (f.Length == 1) ThrowInvalidFormat();
-            TimeSpanCustom(ref sb, ticks, f);
-            return sb.Build();
-        }
-
-        /// <summary>.NET's TimeSpanFormat.FormatCustomized: anything but a known specifier, a quote or an escape is an error.</summary>
-        private static void TimeSpanCustom(ref CharBuilder sb, long ticks, string f)
-        {
-            ulong magnitude = ticks < 0 ? 0UL - (ulong)ticks : (ulong)ticks;
-            ulong days = magnitude / TicksPerDay, rem = magnitude % TicksPerDay;
-            int hours = (int)(rem / TicksPerHour), minutes = (int)(rem / TicksPerMinute % 60), seconds = (int)(rem / TicksPerSecond % 60);
-            long fraction = (long)(rem % TicksPerSecond);
-            for (int i = 0; i < f.Length;)
-            {
-                char c = f[i];
-                int n;
-                switch (c)
-                {
-                    case 'h':
-                    case 'm':
-                    case 's':
-                        n = RunLength(f, i);
-                        if (n > 2) ThrowInvalidFormat();
-                        AppendNumber(ref sb, c == 'h' ? hours : c == 'm' ? minutes : seconds, n);
-                        break;
-                    case 'f':
-                    case 'F':
-                        n = RunLength(f, i);
-                        if (n > 7) ThrowInvalidFormat();
-                        AppendFraction(ref sb, fraction, n, c == 'F');
-                        break;
-                    case 'd':
-                        n = RunLength(f, i);
-                        if (n > 8) ThrowInvalidFormat();
-                        AppendNumber(ref sb, (long)days, n);
-                        break;
-                    case '\'':
-                    case '"':
-                        n = ParseQuoteString(ref sb, f, i);
-                        break;
-                    case '%':
-                    {
-                        char next = NextFormatChar(f, i);
-                        if (next == '%') ThrowInvalidFormat();
-                        TimeSpanCustom(ref sb, ticks, next.ToString());
-                        n = 2;
-                        break;
-                    }
-                    case '\\':
-                        sb.Append(NextFormatChar(f, i));
-                        n = 2;
-                        break;
-                    default:
-                        ThrowInvalidFormat();
-                        n = 0;
-                        break;
-                }
-                i += n;
-            }
-        }
+        internal static string TimeSpanFormat(long ticks, string format) => Globalization.TimeSpanFormat.Format(new TimeSpan(ticks), format, null);
 
         // ==========================================================================================
         // DateTime (the CLR's calendar algorithms)
@@ -674,7 +512,8 @@ namespace CsharpcCoreLib
         internal static string BoxedDateTimeFormatWith(long data, string format, IFormatProvider provider) => FormatWith(data, format, provider);
 
         [RuntimeExport("csrt_timespan_format_with", "csrt_Boxed_TimeSpan_MT")]
-        internal static string BoxedTimeSpanFormatWith(long ticks, string format, IFormatProvider provider) => TimeSpanFormatWith(ticks, format, provider);
+        internal static string BoxedTimeSpanFormatWith(long ticks, string format, IFormatProvider provider) =>
+            Globalization.TimeSpanFormat.Format(new TimeSpan(ticks), format, provider);
 
         [RuntimeExport("csrt_datetime_to_string", "csrt_Boxed_DateTime_MT")]
         internal static string DateTimeToString(long data) => FormatWith(data, null, null);

@@ -1,4 +1,4 @@
-// ISpanFormattable / IUtf8SpanFormattable of char, DateTime and TimeSpan (decimal's is the framework's, #426), for constrained calls through
+// ISpanFormattable / IUtf8SpanFormattable of char and DateTime (decimal's and TimeSpan's are the framework's, #426, #447), for constrained calls through
 // those interfaces (RazorSlices' Write overloads format values this way): exactly ToString(format, provider)'s
 // text, copied when it fits (charsWritten/bytesWritten 0 otherwise), as .NET's TryFormat produce the same text.
 #nullable disable
@@ -14,16 +14,6 @@ namespace CsharpcCoreLib
             NumberTryFormat.Copy(value.ToString(NumberTryFormat.Format(format), provider), destination, out charsWritten);
 
         [ShadowInstance] public static bool TryFormat(DateTime value, Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format = default, IFormatProvider provider = null) =>
-            NumberTryFormat.CopyUtf8(value.ToString(NumberTryFormat.Format(format), provider), utf8Destination, out bytesWritten);
-    }
-
-    [ShadowMembers("System.TimeSpan")]
-    internal static class TimeSpanTryFormat
-    {
-        [ShadowInstance] public static bool TryFormat(TimeSpan value, Span<char> destination, out int charsWritten, ReadOnlySpan<char> format = default, IFormatProvider provider = null) =>
-            NumberTryFormat.Copy(value.ToString(NumberTryFormat.Format(format), provider), destination, out charsWritten);
-
-        [ShadowInstance] public static bool TryFormat(TimeSpan value, Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format = default, IFormatProvider provider = null) =>
             NumberTryFormat.CopyUtf8(value.ToString(NumberTryFormat.Format(format), provider), utf8Destination, out bytesWritten);
     }
 

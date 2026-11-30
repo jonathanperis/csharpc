@@ -357,7 +357,7 @@ wasi 1602_x509_pkcs12_key_storage_flags  known gap: no OpenSSL on WebAssembly (W
 wasi 1603_tcplistener_disposable  opens loopback sockets: WASI preview 1 has none (PlatformNotSupportedException)
 wasi 1579_runtime_events  known gap: no runtime event session on WASI (its single thread cannot run EventPipe's dispatcher; runtime/events.c is empty there), as 1574
 windows 1575_task_event_sources  live: TplEventSource and AsyncProfilerEventSource are ETW providers on Windows, enabled by any ETW session the machine runs for them (IsEnabled reads the session state)
-windows 1610_uri_untrusted_parsing  live: file URIs and rooted paths are the platform's ("/relative/path" is an implicit file path on Unix only, LocalPath uses "\\" on Windows), recorded from real .NET there
+windows 1612_uri_untrusted_parsing  live: file URIs and rooted paths are the platform's ("/relative/path" is an implicit file path on Unix only, LocalPath uses "\\" on Windows), recorded from real .NET there
 macos 1264_sha3  live: Apple's crypto has no SHA-3, so .NET on macOS reports IsSupported false and HashData throws PlatformNotSupportedException (#449)
 macos 1490_crypto_hmac_kdf_from_il  live: .NET on macOS has no SHA-3, SHAKE or KMAC (Apple's crypto), so the sample's SHA-3 lines differ (#449)
 macos 1522_negotiate_gss_from_il  live: .NET on macOS runs Negotiate over GSS.framework (Heimdal), whose statuses differ from Linux's MIT Kerberos (#449)
@@ -365,3 +365,6 @@ windows 1522_negotiate_gss_from_il  live: .NET on Windows runs Negotiate over SS
 macos 1491_crypto_symmetric_from_il  live: .NET on macOS has no AES-CCM (AesCcm.IsSupported is false); AES-GCM and ChaCha20-Poly1305 are CryptoKit's, through Swift calls (#449)
 wasi 1605_crypto_aead_tamper  known gap: no OS cipher on WebAssembly (WASI): AesGcm, ChaCha20Poly1305 and AES key wrap are not there (#449)
 windows 1490_crypto_hmac_kdf_from_il  live: .NET on Windows asks CNG, so an unknown hash name is CNG's "Unknown error (0xc1000225)", as in 467 (#449)
+wasi 1610_timespan_format_edges        no ICU on WASI (invariant globalization mode): the sample uses specific cultures (1611 covers TimeSpan formatting in invariant mode)
+macos 1610_timespan_format_edges       live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
+windows 1610_timespan_format_edges     live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74

@@ -610,9 +610,6 @@ internal static partial class BclValueTypes
                     g.Builder.Cast(LLVMOpcode.Trunc, g.Builder.BinOp(LLVMOpcode.AShr, s, I64(g, 32)), g.Llvm.I32));
             };
         }
-        t[$"{TS}.ToString()"] = (g, _, self, _, _) => Rt(g, "csrt_timespan_to_string", g.Llvm.Ptr, (self, g.Llvm.I64));
-        t[$"{TS}.ToString(string)"] = (g, _, self, a, _) => Rt(g, "csrt_timespan_format", g.Llvm.Ptr, (self, g.Llvm.I64), (a[0], g.Llvm.Ptr));
-        t[$"{TS}.ToString(string, System.IFormatProvider)"] = (g, _, self, a, _) => g.CallCoreLib("DateTimeOps", "TimeSpanFormatWith", self, a[0], a[1]);
 
         // ===== System.DateTime (i64 _dateData: ticks | Kind << 62; more members in corelib DateTimeMembers) =====
         const string DT = "System.DateTime";
