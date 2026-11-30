@@ -105,6 +105,23 @@ types the implementation does not forward are made non-public in the copy, and t
 `List<T>` for the program, the implementation and every other IL assembly. Nothing in it is library-specific; the list of assemblies that use it
 (`TwinReference.Supported`) is a validation list, as `MixedWithShadows` is.
 
+**Implementation assemblies whose types the reference pack keeps in System.Runtime (System.Private.Uri, #442).** `System.Uri`, `UriBuilder`,
+`UriKind`, `UriParser` and the rest are defined by System.Private.Uri, but the reference pack declares them in System.Runtime, which stays bound
+(its implementation is a facade of CoreLib, served by the corelib and the slice). Taking System.Private.Uri as IL as it is gave CS0433 (each type
+twice). Two routes were weighed: the slicer taking a second source assembly, and a System.Runtime twin forwarding those types to the implementation.
+Neither is used. The slicer is CoreLib's by construction (one prefix, `CsharpcCoreLib.Upstream`, and the stop-type rule of the reference pack): a second
+source would bring internal copies (`System.SR`, `HexConverter`, `ValueStringBuilder`, `IPv4AddressHelper`) that clash with CoreLib's under the same
+prefix, and a cut of a whole assembly that has no runtime coupling buys nothing over compiling it from IL like any other library. A System.Runtime twin
+means rewriting the reference assembly that defines `System.Object` (adding ExportedType rows cannot be done by patching in place) and moving the
+identity of every core type to the copy. The route taken (`Frontend/ImplementationTwin.cs`) is the mirror of `TwinReference`: the *implementation's*
+image that Roslyn binds against has the public types a kept reference assembly also defines made non-public (the visibility bits of their TypeDef rows),
+so the program and every other IL assembly (System.Net.Http names `[System.Runtime]System.Uri`) bind to the reference pack's type, and codegen maps that
+type to the implementation's of the same metadata name, as it maps a CoreLib type to its slice (`CoreLib.Map`, `IlAssemblySet.SliceTwins`). The IL is
+not touched. An assembly that names such a type through a facade's forward (System.Runtime forwards `System.Uri` to System.Private.Uri) uses the library
+(`FrameworkIl.ThroughFacades`), so an HttpClient program takes System.Private.Uri without naming `Uri`. It applies to any System.Private.* assembly
+of the shared framework other than CoreLib; an implementation whose reference twin is replaced by its facade (System.Private.Xml behind
+System.Xml.ReaderWriter) has nothing to hide and is unchanged.
+
 **The texts of an IL library's exceptions as literals (#272).** Each shared-framework library has an internal `SR` class whose getters read its embedded
 string resources (`internal static string Arg_X => GetResourceString("Arg_X");`). The framework-IL route used to compile every library's whole
 `FxResources.X.SR` table into the binary (for a `CollectionBase` program 440 KB of the 707 KB: ResourceManager, culture and formatting code, plus the

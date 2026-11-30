@@ -357,6 +357,7 @@ wasi 1602_x509_pkcs12_key_storage_flags  known gap: no OpenSSL on WebAssembly (W
 wasi 1603_tcplistener_disposable  opens loopback sockets: WASI preview 1 has none (PlatformNotSupportedException)
 wasi 1579_runtime_events  known gap: no runtime event session on WASI (its single thread cannot run EventPipe's dispatcher; runtime/events.c is empty there), as 1574
 windows 1575_task_event_sources  live: TplEventSource and AsyncProfilerEventSource are ETW providers on Windows, enabled by any ETW session the machine runs for them (IsEnabled reads the session state)
+windows 1612_uri_untrusted_parsing  live: file URIs and rooted paths are the platform's ("/relative/path" is an implicit file path on Unix only, LocalPath uses "\\" on Windows), recorded from real .NET there
 macos 1264_sha3  live: Apple's crypto has no SHA-3, so .NET on macOS reports IsSupported false and HashData throws PlatformNotSupportedException (#449)
 macos 1490_crypto_hmac_kdf_from_il  live: .NET on macOS has no SHA-3, SHAKE or KMAC (Apple's crypto), so the sample's SHA-3 lines differ (#449)
 macos 1522_negotiate_gss_from_il  live: .NET on macOS runs Negotiate over GSS.framework (Heimdal), whose statuses differ from Linux's MIT Kerberos (#449)

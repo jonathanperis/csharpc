@@ -190,8 +190,7 @@ if [[ -z "$FILTER" || "framework-il" == *"$FILTER"* ]]; then
   }
   metadata="$WORK/il/IlMetadataApp/Program.cs"
   expect_failure "--framework-il none" "'System.Reflection.PortableExecutable.PEReader" "$metadata" --framework-il none
-  # (System.Uri stays csharpc's until #442; System.Runtime.Numerics, BigInteger and Complex, comes from the framework's IL since #423)
-  expect_failure "--framework-il System.Private.Uri" "--framework-il: 'System.Private.Uri' can't be compiled from IL: csharpc implements its type" "$metadata" --framework-il System.Private.Uri
+  # (System.Runtime.Numerics, BigInteger and Complex, comes from the framework's IL since #423; System.Private.Uri since #442)
   if "$DOTNET" "$CSHARPC_DLL" "$metadata" --framework-il System.Runtime.Numerics -O0 -o "$WORK/fwil" > "$WORK/log" 2>&1; then echo "PASS --framework-il System.Runtime.Numerics (from IL)"; pass=$((pass+1))
   else echo "FAIL --framework-il System.Runtime.Numerics: no longer compiles from IL"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
   # (native shims on Unix, its csharpc intrinsics on Windows, where it calls kernel32 directly)
