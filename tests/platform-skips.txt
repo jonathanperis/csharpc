@@ -369,6 +369,7 @@ windows 1490_crypto_hmac_kdf_from_il  live: .NET on Windows asks CNG, so an unkn
 wasi 1610_timespan_format_edges        no ICU on WASI (invariant globalization mode): the sample uses specific cultures (1611 covers TimeSpan formatting in invariant mode)
 macos 1610_timespan_format_edges       live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
 windows 1610_timespan_format_edges     live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
+wasi 1654_waithandle_derived_registered_wait  needs threads: ThreadPool.RegisterWaitForSingleObject throws PlatformNotSupportedException on WebAssembly, as in .NET
 arm64 1620_numerics_matrix_quaternion_plane live: MultiplyAddEstimate (Lerp, the transforms) is fused on arm64, by NativeAOT and the JIT alike; the recording is x64 NativeAOT's, whose default instruction set has no FMA
 arm64 1621_numerics_vector_ieee_edges     live: MultiplyAddEstimate and Lerp are fused on arm64, by NativeAOT and the JIT alike; the recording is x64 NativeAOT's, whose default instruction set has no FMA
 # Overlapped I/O through the runtime's I/O completion port (#441, ADR 0024's addendum).
