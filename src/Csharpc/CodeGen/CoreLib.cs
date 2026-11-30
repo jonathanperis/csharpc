@@ -309,6 +309,11 @@ public sealed class CoreLib
         if (property.ContainingType is { } type && TryMap(type) is { } shadowType
             && MatchDefinition(property.OriginalDefinition, shadowType.OriginalDefinition) is IPropertySymbol match)
             result = InConstructed(match, shadowType);
+        // An override the mapped type doesn't declare, as for methods above: the reference pack's SafeFileHandle overrides IsInvalid
+        // (the Unix implementation does), the Windows one inherits SafeHandleZeroOrMinusOneIsInvalid's. Bind to the base property; the
+        // call still dispatches virtually to whatever the mapped hierarchy overrides.
+        else if (property.OverriddenProperty is { } overridden && property.ContainingType is { } derived && TryMap(derived) is not null)
+            result = Map(overridden);
         else if (property.IsStatic && property.ContainingType is { } owner
                  && _memberShadowNames.TryGetValue(Mangler.MetadataName(owner.OriginalDefinition), out var extensions))
         {
