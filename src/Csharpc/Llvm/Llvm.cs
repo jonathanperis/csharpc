@@ -247,12 +247,42 @@ public sealed class TargetMachine : IDisposable
 
     private readonly (LLVMTargetRef Target, string Cpu, string Features, LLVMCodeGenOptLevel Level, LLVMRelocMode Reloc) _settings;
 
-    private TargetMachine(LLVMTargetMachineRef machine, string triple, (LLVMTargetRef, string, string, LLVMCodeGenOptLevel, LLVMRelocMode) settings)
+    private TargetMachine(LLVMTargetMachineRef machine, string triple, (LLVMTargetRef, string, string, LLVMCodeGenOptLevel, LLVMRelocMode) settings, bool fusedMultiplyAddEstimate)
     {
         Ref = machine;
         Triple = triple;
         DataLayout = LLVMCreateTargetDataLayout(machine);
         _settings = settings;
+        FusedMultiplyAddEstimate = fusedMultiplyAddEstimate;
+    }
+
+    /// <summary>
+    /// Whether <c>MultiplyAddEstimate</c> (and what CoreLib builds on it: <c>Lerp</c>, the System.Numerics transforms) is a fused multiply-add,
+    /// as NativeAOT compiles it: RyuJIT emits FMA only when the instruction set it targets has it. That is every arm64; on x64 NativeAOT's
+    /// default instruction set has no FMA (a separate multiply and add), and csharpc's default CPU (the host's best x86-64 level, chosen for
+    /// speed) must not change results, so x64 fuses only when the CPU or the features were named (<c>--cpu</c>, <c>--features</c>), as
+    /// <c>IlcInstructionSet</c> does for NativeAOT. WebAssembly has no FMA instruction (unfused). <c>FusedMultiplyAdd</c> is always exact.
+    /// </summary>
+    public bool FusedMultiplyAddEstimate { get; }
+
+    /// <summary>The x86-64 CPUs LLVM knows that lack FMA (everything from Haswell and Piledriver on, and x86-64-v3/v4, has it).</summary>
+    private static readonly HashSet<string> s_x86WithoutFma = new(StringComparer.Ordinal)
+    {
+        "generic", "x86-64", "x86-64-v2", "i386", "i486", "i586", "i686", "pentium", "pentium-mmx", "pentiumpro", "pentium2", "pentium3", "pentium3m",
+        "pentium-m", "pentium4", "pentium4m", "prescott", "nocona", "core2", "penryn", "bonnell", "atom", "silvermont", "slm", "goldmont",
+        "goldmont-plus", "tremont", "nehalem", "corei7", "westmere", "sandybridge", "corei7-avx", "ivybridge", "core-avx-i", "k8", "k8-sse3",
+        "opteron", "opteron-sse3", "athlon64", "athlon64-sse3", "athlon-fx", "amdfam10", "barcelona", "btver1", "btver2", "lakemont", "geode",
+    };
+
+    private static bool FusesMultiplyAddEstimate(string triple, string resolvedCpu, string? explicitCpu, string? explicitFeatures, string hostCpu)
+    {
+        if (triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal)) return true;
+        if (!triple.StartsWith("x86_64", StringComparison.Ordinal) || explicitCpu is null && explicitFeatures is null) return false;
+        var features = (explicitFeatures ?? "").Split(',');
+        if (features.Contains("-fma")) return false;
+        if (features.Contains("+fma")) return true;
+        if (resolvedCpu == hostCpu && explicitCpu is "native") return (TakeMessage(LLVMGetHostCPUFeatures()) ?? "").Split(',').Contains("+fma");
+        return !s_x86WithoutFma.Contains(resolvedCpu);
     }
 
     /// <summary>
@@ -262,7 +292,7 @@ public sealed class TargetMachine : IDisposable
     public TargetMachine CreateSibling()
     {
         var (target, cpu, features, level, reloc) = _settings;
-        return new TargetMachine(LLVMCreateTargetMachine(target, Triple, cpu, features, level, reloc, LLVMCodeModel.Default), Triple, _settings);
+        return new TargetMachine(LLVMCreateTargetMachine(target, Triple, cpu, features, level, reloc, LLVMCodeModel.Default), Triple, _settings, FusedMultiplyAddEstimate);
     }
 
     private static bool s_initialized;
@@ -321,6 +351,7 @@ public sealed class TargetMachine : IDisposable
         if (LLVMGetTargetFromTriple(triple, out var target, out var error) != 0)
             throw new InvalidOperationException($"unknown target '{triple}': {TakeMessage(error)}");
         var hostCpu = TakeMessage(LLVMGetHostCPUName())!;
+        var (explicitCpu, explicitFeatures) = (cpu, features);
         if (cpu is "native") cpu = hostCpu;
         cpu ??= host ? DefaultHostCpu(triple, hostCpu) : "generic";
         features ??= host && cpu == hostCpu ? TakeMessage(LLVMGetHostCPUFeatures())! : "";
@@ -337,7 +368,7 @@ public sealed class TargetMachine : IDisposable
         // WebAssembly executables are statically linked (PIC there means dynamic linking: GOT imports).
         var reloc = IsWasmTriple(triple) ? LLVMRelocMode.Static : LLVMRelocMode.PIC;
         var machine = LLVMCreateTargetMachine(target, triple, cpu, features, level, reloc, LLVMCodeModel.Default);
-        return new TargetMachine(machine, triple, (target, cpu, features, level, reloc));
+        return new TargetMachine(machine, triple, (target, cpu, features, level, reloc), FusesMultiplyAddEstimate(triple, cpu, explicitCpu, explicitFeatures, hostCpu));
     }
 
     /// <summary>

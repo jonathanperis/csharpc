@@ -604,6 +604,16 @@ public sealed partial class FunctionCodeGen
                     () => CallRuntime("csrt_string_get_hash_code", i32, [L.Ptr], a));
         }
         if (TypeMapper.IsMemory(t)) return MemoryHash(a);
+        // Vector128<T>.GetHashCode: HashCode.Add of each element in .NET (seeded per process, so no program depends on the number); here each
+        // element's own hash, mixed: lanes Equals treats as equal (NaN and NaN, +0 and -0) hash alike, as the element's hash does.
+        if (IsVector128Struct(t))
+        {
+            var e = ElementOf(((INamedTypeSymbol)t).TypeArguments[0], at);
+            LLVMValueRef h = L.ConstInt(i32, 17);
+            for (var i = 0; i < e.Count; i++)
+                h = _b.BinOp(LLVMOpcode.Add, _b.BinOp(LLVMOpcode.Mul, h, L.ConstInt(i32, 31)), HashOf(e.Type, _b.ExtractElement(View(a, e), L.ConstInt(i32, i)), at));
+            return h;
+        }
         // A pointer hashes as its address, like nint (SRM's MemoryBlock { byte* _pointer; int Length }).
         if (IsPointerElement(t))
         {
