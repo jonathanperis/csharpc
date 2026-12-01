@@ -122,7 +122,7 @@ public sealed partial class FunctionCodeGen
                 "Name" => Rt("csrt_thread_get_name", L.Ptr, [L.Ptr], Self()),
                 "IsBackground" => Rt("csrt_thread_get_background", L.I1, [L.Ptr], Self()),
                 "Priority" => Rt("csrt_thread_get_priority", L.I32, [L.Ptr], Self()),
-                "IsThreadPoolThread" => L.False,
+                "IsThreadPoolThread" => Rt("csrt_thread_is_threadpool", L.I1, [L.Ptr], Self()),
                 "CurrentCulture" or "CurrentUICulture" => CallCoreLib("CultureStrings", "GetThreadCulture",
                     _b.ICmp(LLVMIntPredicate.EQ, Self(), Rt("csrt_thread_current", L.Ptr, [])), name == "CurrentUICulture" ? L.True : L.False),
                 _ => default,

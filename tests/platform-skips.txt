@@ -378,3 +378,4 @@ windows 1671_threadpool_bound_handle  live: ThreadPoolBoundHandle, ReadFile/Writ
 linux 1671_threadpool_bound_handle  Windows-only: .NET has no overlapped I/O elsewhere (BindHandle throws PlatformNotSupportedException before any of it runs)
 macos 1671_threadpool_bound_handle  Windows-only: .NET has no overlapped I/O elsewhere (BindHandle throws PlatformNotSupportedException before any of it runs)
 wasi 1671_threadpool_bound_handle  Windows-only: .NET has no overlapped I/O elsewhere (BindHandle throws PlatformNotSupportedException before any of it runs)
+wasi 1680_thread_pool_thread_state     needs threads: WebAssembly runs work items on its one thread (IsThreadPoolThread false there, as .NET's single-threaded WASI), and Thread.Start throws PlatformNotSupportedException
