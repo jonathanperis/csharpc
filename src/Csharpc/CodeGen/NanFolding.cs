@@ -26,7 +26,7 @@ namespace Csharpc.CodeGen;
 /// time (x - 0 folds to x, unquieted; RyuJIT's value numbering folds such a case too), the sign LLVM's sign-agnostic rewrites
 /// give a run-time NaN (-0 - x to -x), and which operand's payload wins when both are NaNs.
 /// </summary>
-public static class NanFolding
+public static partial class NanFolding
 {
     /// <summary>The target's default NaN is negative (x64; wasm32, whose engines run on x64 hosts and don't canonicalize NaNs).</summary>
     public static bool NegativeDefault { get; set; } = true;
@@ -190,10 +190,11 @@ public static class NanFolding
     /// Only when the source is a parameter of the function: a constant that reaches it by inlining or argument propagation, as a
     /// constant reaches RyuJIT's cast. A source read from memory or returned by a call (BitConverter.ToSingle's ToInt32 of the
     /// GetBytes array) becomes a constant only where LLVM forwards a store to a load, which differs by target (the array is folded
-    /// on Arm64, not on x64) and which NativeAOT doesn't do: such a value keeps its bits on every target.
+    /// on Arm64, not on x64) and which NativeAOT doesn't do: such a value keeps its bits on every target. Not in a NoInlining
+    /// method (<see cref="SeesCallersConstants"/>).
     /// </remarks>
-    private static bool BecomesScalarFloat(LLVMOpcode opcode, LLVMValueRef inst) =>
-        inst.Type.Kind == LLVMTypeKind.Float && opcode switch
+    private static bool BecomesScalarFloat(LLVMOpcode opcode, LLVMValueRef inst, bool seesCallersConstants) =>
+        seesCallersConstants && inst.Type.Kind == LLVMTypeKind.Float && opcode switch
         {
             LLVMOpcode.BitCast => LLVMGetOperand(inst, 0) is var bits && bits.Type.Kind == LLVMTypeKind.Integer && !LLVMIsAArgument(bits).IsNull,
             LLVMOpcode.ExtractElement => !LLVMIsAArgument(LLVMGetOperand(inst, 0)).IsNull,
@@ -241,6 +242,8 @@ public static class NanFolding
     {
         var targets = new List<(LLVMValueRef Inst, uint Operands, bool Remainder)>();
         for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+        {
+            var seesCallersConstants = SeesCallersConstants(fn);
             for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
                 for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
                 {
@@ -256,9 +259,10 @@ public static class NanFolding
                         && LLVMGetCalledValue(inst) is var callee && !LLVMIsAFunction(callee).IsNull
                         && TakeName(callee) is var name && (name.StartsWith("llvm.fma.", StringComparison.Ordinal) || name.StartsWith("llvm.fmuladd.", StringComparison.Ordinal)))
                         targets.Add((inst, 3, false));
-                    else if (BecomesScalarFloat(opcode, inst))
+                    else if (BecomesScalarFloat(opcode, inst, seesCallersConstants))
                         targets.Add((inst, 0, false)); // #551: no operands to recompute from, only the quieting of the value itself
                 }
+        }
         if (targets.Count == 0) return 0;
         var context = LLVMGetModuleContext(module);
         var builder = LLVMCreateBuilderInContext(context);
