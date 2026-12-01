@@ -1,0 +1,15 @@
+id: True, by id: True
+name: True, by id: True
+machine: ., has exited: False, responding: True
+start time: True, same by id: True
+cpu: True
+memory: True, peak: True, virtual: True
+threads: True, modules: True, main module: True
+session: True, priority: True
+window: [] 0
+to string: True
+by name has this one: True
+by an unknown name: 0
+exit code of a running process: Process must exit before requested information can be determined.
+wait 0 on itself: returned
+after refresh: True

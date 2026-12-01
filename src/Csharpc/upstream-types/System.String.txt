@@ -9,3 +9,7 @@ host:System.String::Compare,CompareOrdinal,Join,Concat,Create,Format,IsNullOrWhi
 host:System.Char::GetNumericValue,GetUnicodeCategory,IsAscii,IsAsciiDigit,IsAsciiHexDigit,IsAsciiHexDigitLower,IsAsciiHexDigitUpper,IsAsciiLetter,IsAsciiLetterLower,IsAsciiLetterOrDigit,IsAsciiLetterUpper,IsBetween,IsControl,IsDigit,IsHighSurrogate,IsLetter,IsLetterOrDigit,IsLowSurrogate,IsLower,IsNumber,IsPunctuation,IsSeparator,IsSurrogate,IsSurrogatePair,IsSymbol,IsUpper,IsWhiteSpace,Parse,ToLower,ToLowerInvariant,ToUpper,ToUpperInvariant,TryParse,ConvertFromUtf32,ConvertToUtf32,ToString,this.ToString
 # String's private holder of the newline SearchValues that ReplaceLineEndings and IndexOfNewlineChar read.
 System.String/SearchValuesStorage
+# MemoryExtensions.EnumerateLines (span and string overloads) and its enumerator, which reads the same newline SearchValues
+# (System.Diagnostics.Process's /proc/<pid>/status parser on Linux, #102).
+host:System.MemoryExtensions::EnumerateLines
+System.Text.SpanLineEnumerator

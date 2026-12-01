@@ -363,6 +363,12 @@ windows 1490_crypto_hmac_kdf_from_il  live: .NET on Windows asks CNG, so an unkn
 wasi 1610_timespan_format_edges        no ICU on WASI (invariant globalization mode): the sample uses specific cultures (1611 covers TimeSpan formatting in invariant mode)
 macos 1610_timespan_format_edges       live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
 windows 1610_timespan_format_edges     live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
+windows 1650_process_redirected_io     runs a POSIX sh; csharpc's Process.Start on Windows is an explicit NotSupportedException (the framework's Windows Process IL is not compiled yet)
+wasi 1650_process_redirected_io        WASI has no processes to start
+windows 1651_process_current_properties known gap: on Windows csharpc's own Process has no StartTime, Threads, Modules or lookups by name (explicit NotSupportedExceptions) until the framework's Windows Process IL is compiled
+wasi 1651_process_current_properties   WASI has no processes to look up
+windows 1652_process_run               runs a POSIX sh; csharpc's Process.Run on Windows is an explicit NotSupportedException (the framework's Windows Process IL is not compiled yet)
+wasi 1652_process_run                  WASI has no processes to start
 linux-arm64 1640_nan_folded_invalid_operations  live: an invalid operation's default NaN is the hardware's, positive on Arm64 (7FC00000), negative on x64
 macos 1640_nan_folded_invalid_operations        live: an invalid operation's default NaN is the hardware's, positive on Arm64 (7FC00000), negative on x64
 windows 1640_nan_folded_invalid_operations      live: double % 0 is computed at run time by the C runtime's fmod, whose NaN sign is the OS library's (MinGW/UCRT on Windows, glibc on Linux): compared with real .NET on the runner

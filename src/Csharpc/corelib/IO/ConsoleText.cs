@@ -96,6 +96,21 @@ namespace CsharpcCoreLib
         public static Stream OpenStandardOutput() => new FileStream("/dev/stdout", FileMode.Append, FileAccess.Write);
         public static Stream OpenStandardInput() => new FileStream("/dev/stdin", FileMode.Open, FileAccess.Read);
 
+        // .NET 11's standard handles (ConsolePal.Unix/Windows.OpenStandardHandle): the descriptor (Windows: GetStdHandle's handle), not owned.
+        public static Microsoft.Win32.SafeHandles.SafeFileHandle OpenStandardInputHandle() => StandardHandle(0);
+        public static Microsoft.Win32.SafeHandles.SafeFileHandle OpenStandardOutputHandle() => StandardHandle(1);
+        public static Microsoft.Win32.SafeHandles.SafeFileHandle OpenStandardErrorHandle() => StandardHandle(2);
+
+#if CSHARPC_TARGET_WINDOWS
+        [System.Runtime.InteropServices.DllImport("kernel32")] private static extern IntPtr GetStdHandle(int handleType);
+        // STD_INPUT_HANDLE -10, STD_OUTPUT_HANDLE -11, STD_ERROR_HANDLE -12.
+        private static Microsoft.Win32.SafeHandles.SafeFileHandle StandardHandle(int fd) =>
+            new Microsoft.Win32.SafeHandles.SafeFileHandle(GetStdHandle(-10 - fd), ownsHandle: false);
+#else
+        private static Microsoft.Win32.SafeHandles.SafeFileHandle StandardHandle(int fd) =>
+            new Microsoft.Win32.SafeHandles.SafeFileHandle(new IntPtr(fd), ownsHandle: false);
+#endif
+
         // A null buffer writes nothing (new string((char[])null) is "").
         public static void Write(char[] buffer) => Console.Write(new string(buffer));
         public static void WriteLine(char[] buffer) => Console.WriteLine(new string(buffer));

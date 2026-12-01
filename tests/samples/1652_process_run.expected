@@ -1,0 +1,6 @@
+run: exit 4, canceled False, signal none
+killed: exit 137, signal SIGKILL
+captured: [out|more|] [err|] exit 2
+timeout: canceled True, signal SIGKILL
+async captured: [a|b] exit 0
+async run: exit 9
