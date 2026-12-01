@@ -133,6 +133,18 @@ public sealed class CoreLib
     }
 
     /// <summary>"System.Collections.Generic.List`1" for a shadow definition, else null.</summary>
+    /// <summary>
+    /// The [ShadowMembers] classes that add members to a library type (given as the library type or its corelib shadow), e.g. the
+    /// corelib's SerializationGuardMembers for SerializationInfo's CoreLib-internal ThrowIfDeserializationInProgress.
+    /// </summary>
+    public IEnumerable<INamedTypeSymbol> MemberShadowsOf(INamedTypeSymbol type)
+    {
+        var real = RealNameOf(type) ?? Mangler.MetadataName(type.OriginalDefinition);
+        if (!_memberShadowNames.TryGetValue(real, out var names)) yield break;
+        foreach (var name in names)
+            if (Resolve(name) is { } shadow) yield return shadow;
+    }
+
     public string? RealNameOf(INamedTypeSymbol type) =>
         _realByShadowName.Count == 0 || !IsCoreLib(type) ? null : _realByShadowName.GetValueOrDefault(PlainMetadataName(type.OriginalDefinition));
 

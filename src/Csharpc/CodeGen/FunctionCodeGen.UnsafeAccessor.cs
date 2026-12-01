@@ -85,9 +85,13 @@ public sealed partial class FunctionCodeGen
                 return StaticFieldAddress(staticField);
             }
             var staticParameters = target.Parameters.Skip(1).ToArray();
-            if (FindMember<IMethodSymbol>(staticOwner, name, m => m.IsStatic && m.Arity == 0 && m.Parameters.Length == staticParameters.Length
-                    && m.Parameters.Zip(staticParameters).All(x => x.First.RefKind == x.Second.RefKind && SymbolEqualityComparer.Default.Equals(S(x.First.Type), S(x.Second.Type)))
-                    && SymbolEqualityComparer.Default.Equals(S(m.ReturnType), S(target.ReturnType))) is { } staticMethod)
+            bool Matches(IMethodSymbol m) => m.IsStatic && m.Arity == 0 && m.Parameters.Length == staticParameters.Length
+                && m.Parameters.Zip(staticParameters).All(x => x.First.RefKind == x.Second.RefKind && SymbolEqualityComparer.Default.Equals(S(x.First.Type), S(x.Second.Type)))
+                && SymbolEqualityComparer.Default.Equals(S(m.ReturnType), S(target.ReturnType));
+            // A CoreLib-internal static the corelib supplies in a [ShadowMembers] class (SerializationInfo.ThrowIfDeserializationInProgress,
+            // which libraries' SerializationGuard reaches through an accessor: System.Diagnostics.Process's Start, #102).
+            if ((FindMember<IMethodSymbol>(staticOwner, name, Matches)
+                 ?? _m.CoreLib.MemberShadowsOf(staticOwner).Select(shadow => FindMember<IMethodSymbol>(shadow, name, Matches)).FirstOrDefault(m => m is not null)) is { } staticMethod)
                 return DirectCall(staticMethod, [.. args.Skip(1).Select(a => EmitArgument(a, target))]);
         }
         if (kind is 0 or 1 or 2 && (HasAccessorTypeName(target.GetReturnTypeAttributes()) || target.Parameters.Any(p => HasAccessorTypeName(p.GetAttributes())))
