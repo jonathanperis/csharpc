@@ -421,6 +421,10 @@ public sealed class Compiler(CompilerOptions options)
             return 70;
         }
         Phase("verify");
+        // A float read back from a local filled with integer bits: decided here, on the managed code alone (before the runtime's C
+        // is linked in) and at every optimization level, not by what LLVM folds on this target (#551).
+        var forwarded = NanFolding.ForwardLocalStores(module.Ref, target.DataLayout, forwardParameters: options.OptLevel > 0);
+        Phase($"forward {forwarded} local store(s) to float reads");
 
         // Whole-program LTO with the runtime (exe builds at -O1+): csrt's allocation fast path etc.
         // inline into user code. --no-runtime-lto links the runtime as ordinary objects instead.
