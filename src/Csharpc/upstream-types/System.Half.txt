@@ -1,0 +1,5 @@
+# System.Half (IEEE 754 binary16) served from the framework's CoreLib IL (ADR 0023, #410; docs/il-first/System.Half.md): .NET's own
+# arithmetic, conversions (generic math with BFloat16 and Decimal32/64/128 included), parsing and formatting.
+System.Half
+# BitConverter's Half bit casts read and write Half's private _value, so they come with it.
+host:System.BitConverter::HalfToInt16Bits,HalfToUInt16Bits,Int16BitsToHalf,UInt16BitsToHalf

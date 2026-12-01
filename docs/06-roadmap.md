@@ -46,7 +46,7 @@ of the milestone below says where it is tracked.
 | Feature | Status | Notes |
 |---|---|---|
 | Primitives, enums (incl. names in `ToString`) | ✅ | |
-| `decimal`, `DateTime`, `TimeSpan`, `BigInteger`, `Half`, `Int128`/`UInt128` | ✅ | explicit `NotSupportedException` for `Half.Parse` of text within a double's precision of a rounding midpoint, and for `Int128`/`UInt128` format strings, culture-specific signs and parse styles beyond sign and white space |
+| `decimal`, `DateTime`, `TimeSpan`, `BigInteger`, `Half`, `Int128`/`UInt128` | ✅ | explicit `NotSupportedException` for `Int128`/`UInt128` format strings, culture-specific signs and parse styles beyond sign and white space |
 | Strings, `StringBuilder`, string library, `char` | ✅ | culture-aware comparison and casing via ICU; `StringBuilder` is .NET's chunked builder |
 | Cultures (`CultureInfo`, `RegionInfo`, calendars), invariant mode | ✅ | .NET's ICU implementation ([19](19-globalization.md)); no NLS on Windows |
 | Arrays (1-D, jagged, multi-dimensional), `Index`/`Range` | ✅ | |
@@ -551,14 +551,13 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
   NativeRuntimeEventSource's manifest metadata, kept for reflection (#455, #529).
 
 ### Types still to serve from the framework's IL (was #475; ADR 0023/0024)
-- System.Half (#410).
 - The vectorized math of Vector2/3/4 (`Sin`, `Cos`, `SinCos`, `Exp`, `Log`, `Log2`, `Hypot`, `DegreesToRadians`, `RadiansToDegrees`, `Round` with a
   `MidpointRounding`) and `Quaternion`/`Matrix4x4.CreateFromYawPitchRoll`, which go through `Vector128.SinCos`: CoreLib's generic `VectorMath`
   from IL (its `ISimdVector` surface on `Vector128<double>`/`<long>`); an explicit diagnostic until then (#451).
 - System.Diagnostics.Process (it would also give #102's other-process lookups).
 - Done since the tracker opened: System.Net.Sockets, NameResolution and NetworkInformation from the Windows framework IL over the runtime's I/O completion port (#441, ADR 0024's addendum); System.Uri from System.Private.Uri's IL (#442); TimeSpan formatting through CoreLib's TimeSpanFormat (#447); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
   ArrayList and BitArray (#372); BFloat16 and Decimal32/64/128 (#405, docs/il-first/System.Numerics.IeeeTypes.md); Vector2/3/4, Plane,
-  Quaternion, Matrix3x2 and Matrix4x4 (#451, docs/il-first/System.Numerics.Vectors.md).
+  Quaternion, Matrix3x2 and Matrix4x4 (#451, docs/il-first/System.Numerics.Vectors.md); System.Half (#410, docs/il-first/System.Half.md).
 
 ### Native hosting (after #294: #528, #532, #534)
 - Exports (`[UnmanagedCallersOnly(EntryPoint)]`) and `--splitinit` on Windows (COFF/MinGW) and WebAssembly: "not supported by csharpc yet" today.

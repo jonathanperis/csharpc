@@ -68,8 +68,12 @@ internal static class Int128Support
                 handler = (g, m, _, a, _) => g.Builder.BinOp(m.Name == "op_Increment" ? LLVMOpcode.Add : LLVMOpcode.Sub, a[0], g.Module.Llvm.ConstInt(a[0].Type, 1));
                 return true;
             case "op_Implicit" or "op_Explicit" or "op_CheckedExplicit" when method.Parameters.Length == 1:
-                // Integral <-> 128-bit: sign/zero extension or truncation by the source's signedness.
-                handler = (g, m, _, a, at) => g.ConvertNumeric(a[0], m.Parameters[0].Type, m.ReturnType, at, isChecked: m.Name == "op_CheckedExplicit");
+                // Integral <-> 128-bit: sign/zero extension or truncation by the source's signedness. To Half (declared on Int128/UInt128;
+                // Half, served from CoreLib's IL, has no SpecialType): upstream's (Half)(double)value. Int128's IL negates, converts the
+                // magnitude and negates back, which is the same as converting the signed value, round-to-nearest being symmetric.
+                handler = (g, m, _, a, at) => m.ReturnType is INamedTypeSymbol { Name: "Half", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } half
+                    ? g.LibraryFloatFromDouble(g.ConvertNumeric(a[0], m.Parameters[0].Type, g.Module.Compilation.GetSpecialType(SpecialType.System_Double), at), half, at)
+                    : g.ConvertNumeric(a[0], m.Parameters[0].Type, m.ReturnType, at, isChecked: m.Name == "op_CheckedExplicit");
                 return true;
             case "ToString" when method.Parameters.IsEmpty:
                 handler = (g, m, s, _, _) => Format(g, s, TypeMapper.IsSigned(m.ContainingType));
