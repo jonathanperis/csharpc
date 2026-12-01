@@ -128,7 +128,9 @@ platform_live_expected() {
 }
 
 # Prints the reason if test $1 (sample name, program name or conformance path) is listed in
-# tests/platform-skips.txt for this OS or architecture.
+# tests/platform-skips.txt for this OS, for this architecture ("arm64"), or for this OS on this architecture
+# ("linux-arm64": what real .NET computes differs by architecture, e.g. the default NaN, negative on x64 and positive on Arm64).
 platform_skip() {
-  awk -v os="${TARGET_OS:-$HOST_OS}" -v arch="${TARGET_ARCH:-}" -v t="$1" '($1 == os || $1 == arch) && $2 == t { $1 = $2 = ""; sub(/^ +/, ""); print; exit }' "$ROOT/tests/platform-skips.txt"
+  awk -v os="${TARGET_OS:-$HOST_OS}" -v arch="${TARGET_ARCH:-}" -v t="$1" \
+    '($1 == os || $1 == arch || $1 == os "-" arch) && $2 == t { $1 = $2 = ""; sub(/^ +/, ""); print; exit }' "$ROOT/tests/platform-skips.txt"
 }
