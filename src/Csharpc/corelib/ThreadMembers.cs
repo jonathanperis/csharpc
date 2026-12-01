@@ -11,9 +11,9 @@ namespace CsharpcCoreLib
     internal static class ThreadMembers
     {
         /// <summary>
-        /// Thread.OptimalMaxSpinWaitsPerSpinIteration (internal upstream; the framework's SpinWait reads it): the most pauses one
-        /// SpinOnce spins. .NET measures its normalized pause on the machine; csharpc's Thread.SpinWait is one PAUSE/YIELD per
-        /// iteration, and 8 keeps a spin step at a few hundred cycles, the order .NET's normalization aims for.
+        /// Thread.OptimalMaxSpinWaitsPerSpinIteration (internal upstream; the framework's SpinWait reads it): the most iterations
+        /// of Thread.SpinWait one SpinOnce spins. 8, NativeAOT's constant (Thread.NativeAot.cs); an iteration is a normalized yield
+        /// of about 37 ns, measured on the machine (csrt_thread_spin_wait), so a spin step stays near .NET's 272 ns.
         /// </summary>
         internal static int OptimalMaxSpinWaitsPerSpinIteration => 8;
 
