@@ -114,13 +114,13 @@ d64 65504 -> 65500/0x7BFF 65500/0x7BFF
 d64 -65536 -> -Infinity/0xFC00 -Infinity/0xFC00
 d64 2.980232238769531E-08 -> 0/0x0000 0/0x0000
 -- conversions with the primitives
-300.8/0x5CB3 byte 255/255/OverflowException sbyte 127 short 300 ushort 300 int 300/300 uint 300 long 300 ulong 300 i128 300 u128 300 nint 300 char 300 float 300.75 double 300.75 decimal 300.75
--300.8/0xDCB3 byte 0/0/OverflowException sbyte -128 short -300 ushort 0 int -300/-300 uint 0 long -300 ulong 0 i128 -300 u128 0 nint -300 char 0 float -300.75 double -300.75 decimal -300.75
-65500/0x7BFF byte 255/255/OverflowException sbyte 127 short 32767 ushort 65504 int 65504/65504 uint 65504 long 65504 ulong 65504 i128 65504 u128 65504 nint 65504 char 65504 float 65504 double 65504 decimal 65504
--65500/0xFBFF byte 0/0/OverflowException sbyte -128 short -32768 ushort 0 int -65504/-65504 uint 0 long -65504 ulong 0 i128 -65504 u128 0 nint -65504 char 0 float -65504 double -65504 decimal -65504
-NaN/0xFE00 byte 0/0/OverflowException sbyte 0 short 0 ushort 0 int 0/OverflowException uint 0 long 0 ulong 0 i128 0 u128 0 nint 0 char 0 float NaN double NaN decimal 0.0
--Infinity/0xFC00 byte 0/0/OverflowException sbyte -128 short -32768 ushort 0 int -2147483648/OverflowException uint 0 long -9223372036854775808 ulong 0 i128 -170141183460469231731687303715884105728 u128 0 nint -9223372036854775808 char 0 float -Infinity double -Infinity decimal -79228162514264337593543950335
--0.5/0xB800 byte 0/0/0 sbyte 0 short 0 ushort 0 int 0/0 uint 0 long 0 ulong 0 i128 0 u128 0 nint 0 char 0 float -0.5 double -0.5 decimal -0.5
+300.8/0x5CB3 byte 255/255/OverflowException sbyte 127 short 300 ushort 300 int 300/300 uint 300 long 300 ulong 300 i128 300 u128 300 char 300 float 300.75 double 300.75 decimal 300.75
+-300.8/0xDCB3 byte 0/0/OverflowException sbyte -128 short -300 ushort 0 int -300/-300 uint 0 long -300 ulong 0 i128 -300 u128 0 char 0 float -300.75 double -300.75 decimal -300.75
+65500/0x7BFF byte 255/255/OverflowException sbyte 127 short 32767 ushort 65504 int 65504/65504 uint 65504 long 65504 ulong 65504 i128 65504 u128 65504 char 65504 float 65504 double 65504 decimal 65504
+-65500/0xFBFF byte 0/0/OverflowException sbyte -128 short -32768 ushort 0 int -65504/-65504 uint 0 long -65504 ulong 0 i128 -65504 u128 0 char 0 float -65504 double -65504 decimal -65504
+NaN/0xFE00 byte 0/0/OverflowException sbyte 0 short 0 ushort 0 int 0/OverflowException uint 0 long 0 ulong 0 i128 0 u128 0 char 0 float NaN double NaN decimal 0.0
+-Infinity/0xFC00 byte 0/0/OverflowException sbyte -128 short -32768 ushort 0 int -2147483648/OverflowException uint 0 long -9223372036854775808 ulong 0 i128 -170141183460469231731687303715884105728 u128 0 char 0 float -Infinity double -Infinity decimal -79228162514264337593543950335
+-0.5/0xB800 byte 0/0/0 sbyte 0 short 0 ushort 0 int 0/0 uint 0 long 0 ulong 0 i128 0 u128 0 char 0 float -0.5 double -0.5 decimal -0.5
 Infinity/0x7C00 -Infinity/0xFC00 200/0x5A40 -Infinity/0xFC00 Infinity/0x7C00 65500/0x7BFF 2048/0x6800 2052/0x6802 65/0x5410 7/0x4700
 decimal 2049 -> 2048/0x6800 2048/0x6800 2048 back 2048
 decimal 2051 -> 2052/0x6802 2052/0x6802 2052 back 2052

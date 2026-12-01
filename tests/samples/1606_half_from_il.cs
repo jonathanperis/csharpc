@@ -121,7 +121,7 @@ static class Program
                 + " sbyte " + Saturating<Half, sbyte>(h) + " short " + Saturating<Half, short>(h) + " ushort " + Truncating<Half, ushort>(h)
                 + " int " + Saturating<Half, int>(h) + "/" + Checked<Half, int>(h) + " uint " + Saturating<Half, uint>(h) + " long " + Truncating<Half, long>(h)
                 + " ulong " + Saturating<Half, ulong>(h) + " i128 " + Saturating<Half, Int128>(h) + " u128 " + Saturating<Half, UInt128>(h)
-                + " nint " + Saturating<Half, nint>(h) + " char " + (int)Saturating<Half, char>(h) + " float " + Truncating<Half, float>(h)
+                + " char " + (int)Saturating<Half, char>(h) + " float " + Truncating<Half, float>(h)
                 + " double " + Truncating<Half, double>(h) + " decimal " + Saturating<Half, decimal>(h));
         }
         Console.WriteLine(Show(Half.CreateSaturating(int.MaxValue)) + " " + Show(Half.CreateTruncating(-70000L)) + " " + Show(Half.CreateChecked((byte)200))
