@@ -568,6 +568,11 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 
 ### Stack allocation (was #476; after #457, #461)
 - Small arrays that do not escape (#458).
+- Signaling-NaN floats NativeAOT quiets through those optimizations (#551, #558, #561): a float read from a small heap array
+  (`BitConverter.ToSingle(new byte[]{...})`, `BinaryPrimitives`/`MemoryMarshal.Read` over a new array, `Unsafe.As` into a new `int[]`),
+  a `ReadOnlySpan<byte>` data property, or a `static readonly` int field keeps a signaling NaN's bits under csharpc (the same on every
+  platform), where NativeAOT stack-allocates the array or preinitializes the static and quiets it. Matching follows from that work
+  (and static preinitialization); `1690_float_signaling_nan_local_reinterpret` covers the forms that already match.
 - Allocations inside try regions, as `invoke`s (#459).
 - wasm32, and under `--gc-nursery` / `--gc-concurrent` (#460).
 
