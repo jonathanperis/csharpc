@@ -890,6 +890,19 @@ public sealed partial class FunctionCodeGen
         FailIf(fail, "csrt_throw_overflow");
     }
 
+    /// <summary>
+    /// A double converted to a floating-point type served from CoreLib's IL (Half) by that type's own explicit conversion from double,
+    /// the compiled IL operator.
+    /// </summary>
+    internal LLVMValueRef LibraryFloatFromDouble(LLVMValueRef value, INamedTypeSymbol to, IOperation? at)
+    {
+        var type = _m.CoreLib.Map(to) as INamedTypeSymbol ?? to;
+        var conversion = type.GetMembers("op_Explicit").OfType<IMethodSymbol>().FirstOrDefault(m => m.IsStatic && m.Parameters is [{ Type.SpecialType: SpecialType.System_Double }]
+            && SymbolEqualityComparer.Default.Equals(m.ReturnType, type));
+        if (conversion is null || !_m.IsUserMethod(conversion)) throw CompileError.Unsupported($"conversion from 'double' to '{to}'", at);
+        return DirectCall(conversion, [value]);
+    }
+
     internal LLVMValueRef ConvertNumeric(LLVMValueRef value, ITypeSymbol from, ITypeSymbol to, IOperation? at, bool isChecked = false)
     {
         if (BclValueTypes.IsDecimal(from) || BclValueTypes.IsDecimal(to)) return DecimalConvert(value, from, to, at);
