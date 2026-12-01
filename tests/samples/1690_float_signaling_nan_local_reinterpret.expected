@@ -1,0 +1,26 @@
+pointer 7FE00001 7FE00001
+Unsafe.As 7FE00002 7FE00002
+ReadUnaligned 7FE00003
+union FFE00004
+struct 7FE00005 7FE00006
+pair 7FE00007 7FA00008
+union at offset 4 7FE00015
+field address 7FE00017 7FE00017
+union by arithmetic 7FE00018
+scalar by arithmetic of 0 7FE0001F 7FE00020
+one field, union by arithmetic of 0 7FA00021 7FE00022
+stackalloc by index 7FE00019 7FE0001A
+stackalloc 7FE00009
+float written as int 7FC00001
+copy 7FE0000A 7FE0000A FFE0000A
+quiet 7FC0000B
+struct by arithmetic 7FA0001C 7FA0001C 7FA0001C
+struct by arithmetic of 0 7FA0001D
+struct by arithmetic, held 7FA00024
+low half of a long 7FA0000C
+span 7FA0000D
+span of stackalloc 7FA0000E
+read back as int 7FA0000F 7FA0000F
+NoInlining 7FA00010 7FA00011
+run time 7FA00012 7FA00012
+merged 7FA00013

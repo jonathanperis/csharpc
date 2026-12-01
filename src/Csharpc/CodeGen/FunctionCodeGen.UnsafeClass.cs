@@ -117,8 +117,11 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef ExtendTo64(LLVMValueRef value, bool signed) =>
         value.Type.IntWidth == 64 ? value : _b.Cast(signed ? LLVMOpcode.SExt : LLVMOpcode.ZExt, value, L.I64);
 
-    /// <summary>The same address as a new SSA value, so it carries no data-access tag (see <see cref="MemoryFacts"/>).</summary>
-    private LLVMValueRef UnsafeUntagged(LLVMValueRef address) => _b.Gep(L.I8, address, [L.ConstInt(L.I64, 0)]);
+    /// <summary>
+    /// The same address as a new SSA value, so it carries no data-access tag (see <see cref="MemoryFacts"/>). Marked as a
+    /// reinterpretation, not pointer arithmetic, for <see cref="NanFolding.ForwardLocalStores"/> (#551).
+    /// </summary>
+    private LLVMValueRef UnsafeUntagged(LLVMValueRef address) => NanFolding.MarkReinterpretation(_b.Gep(L.I8, address, [L.ConstInt(L.I64, 0)]));
 
     /// <summary>`address ± count * sizeof(T)`: Unsafe.Add/Subtract. Not `inbounds`: a ref may be null or leave its object.</summary>
     private LLVMValueRef UnsafeElementAddress(LLVMValueRef address, LLVMValueRef count64, ITypeSymbol elementType, bool subtract)
