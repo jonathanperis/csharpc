@@ -1,0 +1,21 @@
+main: pool=False background=False name=<null>
+Task.Run: pool=True background=True name=.NET TP Worker
+main thread seen from the pool: pool=False background=False name=<null>
+QueueUserWorkItem: pool=True background=True name=.NET TP Worker
+Parallel.For bodies on neither the pool nor the calling thread: 0
+Timer: pool=True background=True name=.NET TP Worker
+after await Task.Delay: pool=True background=True name=.NET TP Worker
+new Thread, unstarted: pool=False background=False name=<null>
+new Thread, running: pool=False background=False name=<null>
+pool thread seen from main: pool=True background=True name=.NET TP Worker
+seen from a new thread: pool=True background=True name=.NET TP Worker / pool=False background=False name=<null>
+changed inside the work item: renamed False Lowest
+after the work item: pool=True background=True name=.NET TP Worker priority=Normal
+renamed: second
+cleared: <null>
+finished IsThreadPoolThread: ThreadStateException: Thread is dead; state cannot be accessed.
+finished Name: <null>
+finished IsAlive: False
+finished IsBackground: ThreadStateException: Thread is dead; state cannot be accessed.
+finished IsBackground set: ThreadStateException: Thread is dead; state cannot be accessed.
+ThreadCount > 0: True

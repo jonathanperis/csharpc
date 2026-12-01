@@ -271,9 +271,12 @@ static void pool_worker_event(uint32_t id, int active) {
 #endif
 
 void csrt_os_thread_name(const char* name);
+bool* csrt_thread_mark_threadpool(void);  // threads.c
+void csrt_thread_threadpool_reset(void);
 
 static void worker_loop(void) {
     tl_worker = true;
+    bool* dirty = csrt_thread_mark_threadpool();  // Thread.IsThreadPoolThread, Name, IsBackground
     csrt_os_thread_name(".NET TP Worker");
 #if CSRT_HAS_RUNTIME_EVENTS
     pool_worker_event(CSRT_EV_TP_WORKER_START, __atomic_load_n(&s_workers, __ATOMIC_RELAXED) - __atomic_load_n(&s_idle, __ATOMIC_RELAXED));
@@ -320,6 +323,7 @@ static void worker_loop(void) {
         pthread_mutex_unlock(&s_qlock);
         csrt_tl_flow = flow;
         run_item(kind, a, b);
+        if (*dirty) csrt_thread_threadpool_reset();
         csrt_tl_flow = NULL;
         a = b = flow = NULL;  // don't keep finished work reachable from this stack
     }
