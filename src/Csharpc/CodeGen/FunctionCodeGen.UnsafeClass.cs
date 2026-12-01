@@ -174,9 +174,14 @@ public sealed partial class FunctionCodeGen
     /// <summary>Unsafe.BitCast between same-size value types: the bits go through memory.</summary>
     private LLVMValueRef UnsafeBitCast(LLVMValueRef value, ITypeSymbol from, ITypeSymbol to)
     {
+        // A float from integer bits is a bit cast, as BitConverter.Int32BitsToSingle is: RyuJIT folds it to a constant and holds
+        // that as a double, so a signaling NaN of constant bits comes out quieted (#551; IrBuilder.Cast, NanFolding.Guard).
+        var (fromStorage, toStorage) = (ToStorage(value, from), T.Storage(to));
+        if (toStorage.Kind == LLVMTypeKind.Float && fromStorage.Type.Kind == LLVMTypeKind.Integer)
+            return _b.Cast(LLVMOpcode.BitCast, fromStorage, toStorage);
         // The slot has the destination's alignment; the source value's store is conservative.
         var slot = NewTemp(T.Storage(to), "bitcast");
-        Native.LLVMSetAlignment(_b.Store(ToStorage(value, from), slot), 1);
+        Native.LLVMSetAlignment(_b.Store(fromStorage, slot), 1);
         return LoadValue(slot, to);
     }
 }

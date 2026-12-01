@@ -2,7 +2,7 @@
 # on the listed OS behaves differently too, so csharpc can't be compared against these expectations
 # there. Never list a test here because csharpc differs from .NET; fix csharpc instead.
 #
-# <os: linux | macos | windows | wasi, or arch: arm64>  <test name (sample, program or conformance path)>  <reason>
+# <os: linux | macos | windows | wasi; arch: arm64; or both, e.g. linux-arm64>  <test name (sample, program or conformance path)>  <reason>
 # (an arm64 row applies on Linux and macOS arm64, for results NativeAOT itself computes differently there)
 #
 # A reason starting with "live:" doesn't skip the test: on that OS its expected stdout and exit
@@ -363,9 +363,13 @@ windows 1490_crypto_hmac_kdf_from_il  live: .NET on Windows asks CNG, so an unkn
 wasi 1610_timespan_format_edges        no ICU on WASI (invariant globalization mode): the sample uses specific cultures (1611 covers TimeSpan formatting in invariant mode)
 macos 1610_timespan_format_edges       live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
 windows 1610_timespan_format_edges     live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
+linux-arm64 1640_nan_folded_invalid_operations  live: an invalid operation's default NaN is the hardware's, positive on Arm64 (7FC00000), negative on x64
+macos 1640_nan_folded_invalid_operations        live: an invalid operation's default NaN is the hardware's, positive on Arm64 (7FC00000), negative on x64
+windows 1640_nan_folded_invalid_operations      live: double % 0 is computed at run time by the C runtime's fmod, whose NaN sign is the OS library's (MinGW/UCRT on Windows, glibc on Linux): compared with real .NET on the runner
 wasi 1654_waithandle_derived_registered_wait  needs threads: ThreadPool.RegisterWaitForSingleObject throws PlatformNotSupportedException on WebAssembly, as in .NET
 arm64 1620_numerics_matrix_quaternion_plane live: MultiplyAddEstimate (Lerp, the transforms) is fused on arm64, by NativeAOT and the JIT alike; the recording is x64 NativeAOT's, whose default instruction set has no FMA
 arm64 1621_numerics_vector_ieee_edges     live: MultiplyAddEstimate and Lerp are fused on arm64, by NativeAOT and the JIT alike; the recording is x64 NativeAOT's, whose default instruction set has no FMA
+wasi 1641_nan_signaling_folded_quieting  WebAssembly leaves the payload of an operation on two NaN operands to the engine (the spec's NaN propagation is nondeterministic): wasmtime returns the first operand's where x64 returns the second's, so real .NET on WASI differs from the x64 recording too
 # Overlapped I/O through the runtime's I/O completion port (#441, ADR 0024's addendum).
 windows 1670_overlapped_file_io  live: FileStream and RandomAccess on an asynchronous handle are overlapped I/O on Windows, compared with real .NET there
 windows 1671_threadpool_bound_handle  live: ThreadPoolBoundHandle, ReadFile/WriteFile/CancelIoEx on a file and a named pipe: Windows-only APIs, recorded from real .NET on Windows

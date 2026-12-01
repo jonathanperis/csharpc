@@ -1,0 +1,1 @@
+A signaling-NaN float constant: NativeAOT folds Int32BitsToSingle of a literal to a (quieted) constant; the Debug JIT calls it and keeps the bits
