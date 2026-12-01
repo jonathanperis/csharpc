@@ -1,0 +1,1 @@
+Reinterpreting a local as float: NativeAOT folds the local and quiets a signaling-NaN constant stored there; the Debug JIT keeps its bits

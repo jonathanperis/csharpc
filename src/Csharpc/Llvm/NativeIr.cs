@@ -61,6 +61,8 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAInstruction(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAArgument(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAAllocaInst(LLVMValueRef value);
+    [LibraryImport(Lib)] public static partial LLVMTypeRef LLVMGetGEPSourceElementType(LLVMValueRef gep);
+    [LibraryImport(Lib)] public static partial ulong LLVMStoreSizeOfType(LLVMTargetDataRef td, LLVMTypeRef type);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAGlobalAlias(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMAliasGetAliasee(LLVMValueRef alias);
     [LibraryImport(Lib)] public static partial uint LLVMGetIntrinsicID(LLVMValueRef fn);
@@ -96,6 +98,7 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial uint LLVMGetTailCallKind(LLVMValueRef call); // 0 none, 1 tail, 2 musttail, 3 notail
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAConstantInt(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial ulong LLVMConstIntGetZExtValue(LLVMValueRef value);
+    [LibraryImport(Lib)] public static partial long LLVMConstIntGetSExtValue(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial void LLVMSetOperand(LLVMValueRef user, uint index, LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMContextRef LLVMGetModuleContext(LLVMModuleRef m);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMBuildMemSet(LLVMBuilderRef b, LLVMValueRef ptr, LLVMValueRef value, LLVMValueRef length, uint align);
