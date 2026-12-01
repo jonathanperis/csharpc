@@ -97,7 +97,8 @@ _Static_assert(offsetof(csrt_Iterator, state) == sizeof(void*), "iterator state 
 enum { K_RESUME = 1, K_WHEN_ALL = 2, K_CHAIN = 3, K_WHEN_ANY = 4, K_RUN_ACTION = 5, K_RUN_FUNC_TASK = 6,
        K_TIMER_TASK = 7, K_TIMER_CANCEL = 8, K_RUN_THUNK = 9,
        K_INVOKE = 10 /* an Action continuation (awaiter.OnCompleted) */, K_RESUME_FLOW = 11,
-       K_INVOKE_STATE = 12 /* a one-argument delegate and its argument (ThreadPool work items) */ };
+       K_INVOKE_STATE = 12 /* a one-argument delegate and its argument (ThreadPool work items) */,
+       K_IO = 13 /* an I/O completion port packet: its completion key and OVERLAPPED (iocp.c, Windows) */ };
 
 // An await continuation registered while a non-default execution-context flow was current (csrt.h):
 // the coroutine resumes with that flow, as .NET restores the captured ExecutionContext.
@@ -270,9 +271,12 @@ static void pool_worker_event(uint32_t id, int active) {
 #endif
 
 void csrt_os_thread_name(const char* name);
+bool* csrt_thread_mark_threadpool(void);  // threads.c
+void csrt_thread_threadpool_reset(void);
 
 static void worker_loop(void) {
     tl_worker = true;
+    bool* dirty = csrt_thread_mark_threadpool();  // Thread.IsThreadPoolThread, Name, IsBackground
     csrt_os_thread_name(".NET TP Worker");
 #if CSRT_HAS_RUNTIME_EVENTS
     pool_worker_event(CSRT_EV_TP_WORKER_START, __atomic_load_n(&s_workers, __ATOMIC_RELAXED) - __atomic_load_n(&s_idle, __ATOMIC_RELAXED));
@@ -319,6 +323,7 @@ static void worker_loop(void) {
         pthread_mutex_unlock(&s_qlock);
         csrt_tl_flow = flow;
         run_item(kind, a, b);
+        if (*dirty) csrt_thread_threadpool_reset();
         csrt_tl_flow = NULL;
         a = b = flow = NULL;  // don't keep finished work reachable from this stack
     }
@@ -962,6 +967,18 @@ void csrt_pool_queue_state(void* action, void* state, int32_t flowContext) {
     enqueue_flow(K_INVOKE_STATE, action, state, flowContext ? csrt_flow_capture() : NULL);
 }
 
+#ifdef _WIN32
+// Installed by iocp.c when it creates the completion port, so a program without overlapped I/O links none of it.
+static void (*s_io_dispatch)(void* key, void* packet);
+
+/// A packet dequeued from the I/O completion port (iocp.c): run on a pool thread by `dispatch`, without an execution-context flow (the
+/// managed callback restores the operation's own, as in .NET).
+void csrt_pool_queue_io(void (*dispatch)(void*, void*), void* key, void* packet) {
+    s_io_dispatch = dispatch;
+    enqueue_flow(K_IO, key, packet, NULL);
+}
+#endif
+
 typedef struct { const csrt_MethodTable* mt; void* target; void* fn; csrt_Array* list; } MulticastDelegate;
 typedef struct { MulticastDelegate* d; void* state; } StateCall;
 
@@ -1580,6 +1597,9 @@ static void run_item(intptr_t kind, void* a, void* b) {
             else csrt_task_complete(b);
             break;
         }
+#ifdef _WIN32
+        case K_IO: s_io_dispatch(a, b); break;
+#endif
         case K_TIMER_TASK: csrt_task_try_complete(a); break;
         // Timer thread already transitioned the source; only run registrations here.
         case K_TIMER_CANCEL: csrt_cts_notify(a, 0); break;

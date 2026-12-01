@@ -58,11 +58,11 @@ public static partial class FrameworkIl
     /// Assemblies with some types csharpc implements itself (corelib shadows) and the rest portable IL:
     /// eligible anyway. Every member of a shadowed type is redirected to its shadow (the IL of those types
     /// is never lowered, so the native calls in them are not either), and the other types are compiled
-    /// from IL. System.Net.Primitives: on Windows SocketException and SocketAddressPal are shadows (the Winsock socket engine);
-    /// elsewhere the whole assembly is IL over the libSystem.Native contract (corelib/Net/SystemNative.Net.cs).
-    /// System.Net.NetworkInformation: on Windows and macOS NetworkInterface and its property types are shadows (GetAdaptersAddresses /
-    /// getifaddrs in the corelib) and PhysicalAddress, NetworkInformationException and the rest the program may name (a
-    /// List&lt;PhysicalAddress&gt; in ASP.NET Core) come from IL; on Linux all of it is IL over the contract.
+    /// from IL. System.Net.Primitives: the whole assembly is IL (over the libSystem.Native contract, corelib/Net/SystemNative.Net.cs, on
+    /// Linux and macOS; over iphlpapi on Windows); it had Windows shadows until #441 and stays listed, so its eligibility is unchanged.
+    /// System.Net.NetworkInformation: on macOS NetworkInterface and its property types are shadows (getifaddrs in the corelib) and
+    /// PhysicalAddress, NetworkInformationException and the rest the program may name (a List&lt;PhysicalAddress&gt; in ASP.NET Core)
+    /// come from IL; on Linux all of it is IL over the contract, on Windows over iphlpapi and Winsock (#441).
     /// </summary>
     private static readonly string[] MixedWithShadows = ["System.Net.Primitives", "System.Net.NetworkInformation"];
 

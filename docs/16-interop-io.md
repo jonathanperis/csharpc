@@ -83,8 +83,8 @@ generic delegate types are a `NotSupportedException` / `ArgumentException`. A po
   CNG directly). A shim is added to the link line only when the IL of a chosen assembly P/Invokes it, so a program that reaches
   none links nothing (`hello` is byte-identical with the archives on the link line). `libSystem.Native` is admitted for
   System.Formats.Tar, System.IO.Compression.ZipFile and, in the opt-in native TLS mode, System.Security.Cryptography and
-  System.Net.Security; the other callers (Console, Process, Pipes, sockets, the file system watcher) are corelib shadows,
-  and `Posix.cs`, `Win32.cs`, `NetNative.cs` and `SocketEngine.cs` stay until those flip.
+  System.Net.Security; the other callers (Console, Process, Pipes, the file system watcher) are corelib shadows,
+  and `Posix.cs` and `Win32.cs` stay until those flip (sockets bind csharpc's C# contract, or Winsock on Windows).
 
 ### Static archives and `DirectPInvoke` (NativeAOT's names)
 
@@ -230,24 +230,21 @@ to a method expecting one) is the corelib object and dispatches virtually.
 
 ## System.Net (sockets)
 
-`src/Csharpc/corelib/Net/` implements the basic networking types in C# over the OS's BSD socket API
-(libc on Linux and macOS, Winsock/`ws2_32` on Windows): `Socket` (TCP and UDP; `new
-Socket(SocketType, ProtocolType)` and `new TcpClient()` are dual-mode IPv6 sockets, so IPv4 peers
-appear as `::ffff:a.b.c.d`, as in .NET), `NetworkStream`, `TcpListener`, `TcpClient`, `UdpClient`
-and `Dns.GetHostAddresses`/`GetHostName` (getaddrinfo). `IPAddress`, `IPEndPoint`, `IPNetwork` and `SocketAddress`
-are System.Net.Primitives' own code, compiled from the framework's IL (ADR 0023, #326); its two internal classes that
-call libSystem.Native are served by the corelib over the same `sockaddr` layout (`corelib/Net/SocketAddressPal.cs`:
-`SocketAddressPal`, and `InterfaceInfoPal`, whose `if_nametoindex` resolves a scope such as `fe80::1%eth0`). Constants, `sockaddr` layouts (macOS has a
-length byte first) and errno values are per target OS. Errors are `SocketException`s with .NET's
-`SocketErrorCode` (Winsock numbering, mapped from errno), the native error as `ErrorCode`/
-`NativeErrorCode`, the OS's message text, and — for failed connects — the endpoint appended, as .NET
-does; `SocketException` derives from `Win32Exception` and `ExternalException` like in .NET. The
-`*Async` methods are operations of the socket engine (`corelib/Net/SocketEngine.cs`) on Linux, which polls with epoll
-(`src/runtime/sockets.c`) and honours cancellation; on macOS and Windows they are blocking calls on the thread pool (no
-kqueue/IOCP engine), so a pending one cannot be canceled. `Socket.Select`/`Poll` are implemented. `HttpClient` (HTTP/1.1,
-with system proxies) and TLS (`SslStream`, X.509, `https://`; over OpenSSL 3 on Linux, macOS and Windows,
-[ADR 0022](adr/0022-tls.md)) are built on these. Socket flags and most socket options are not implemented (other
-members are compile-time "not supported" diagnostics). Samples `195_ip_addresses` and `196_sockets_loopback`.
+System.Net.Sockets, System.Net.NameResolution, System.Net.NetworkInformation and System.Net.Primitives are the framework's own
+IL on every target that has sockets (ADR 0023; [il-first/System.Net.Sockets.md](il-first/System.Net.Sockets.md)):
+
+- **Linux and macOS**: over csharpc's C# libSystem.Native socket contract (`corelib/Net/SystemNative.Net.cs`): epoll or kqueue
+  under the framework's own `SocketAsyncEngine`. On macOS `NetworkInterface` and `NetworkChange` are still the corelib's
+  (`corelib/Net/NetworkInterfaces.cs`, `NetworkChange.cs`).
+- **Windows**: the framework's Windows IL, which calls Winsock, iphlpapi and dnsapi directly; its asynchronous operations are
+  overlapped I/O completed through the runtime's I/O completion port (`runtime/iocp.c`, ADR 0024's addendum "I/O completion ports",
+  #441). The three calls that complete through a routine Windows runs on a thread of its own (`GetAddrInfoExW`, `DnsQueryEx`,
+  `NotifyStableUnicastIpAddressTable`) are forwarded through that port (`corelib/Net/WindowsCompletionRoutines.cs`).
+- **WASI**: preview 1 has no sockets; the contract throws .NET's `PlatformNotSupportedException`.
+
+Errors, messages, cancellation and stack traces are therefore .NET's own; the samples that print OS texts are compared with real
+.NET on each OS (`live:` in `tests/platform-skips.txt`). `HttpClient` and `SslStream` are built on these. Samples
+`195_ip_addresses` and `196_sockets_loopback`.
 Disposing a `NetworkStream` that owns its socket, or a `TcpClient`, shuts the connection down (both directions, errors ignored)
 before closing the descriptor, as .NET does: a bare `close()` with unread received data sends an RST, and the peer's kernel
 then drops what it had received but not read, such as a TLS `close_notify` (a client that never read the server's TLS 1.3

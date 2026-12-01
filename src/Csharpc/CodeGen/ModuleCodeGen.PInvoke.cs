@@ -40,6 +40,15 @@ public sealed partial class ModuleCodeGen
     private static readonly HashSet<string> s_coreLibDirectLibrariesWindows =
         new(["", "libc", "libm", "kernel32", "kernel32.dll", "ole32", "ole32.dll", "ws2_32", "ws2_32.dll", "bcrypt", "bcrypt.dll"], StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// The Windows framework assemblies whose calls that complete through a routine Windows runs on a thread of its own (GetAddrInfoExW,
+    /// DnsQueryEx, NotifyStableUnicastIpAddressTable and its cancel) bind to csharpc's contract, which forwards the routine through the
+    /// runtime's I/O completion port (corelib/Net/WindowsCompletionRoutines.cs, runtime/iocp.c).
+    /// </summary>
+    private static readonly HashSet<string> s_forwardedRoutineAssembliesWindows =
+        new(["System.Net.NameResolution", "System.Net.NetworkInformation"], StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> s_forwardedRoutineLibrariesWindows = new(["ws2_32.dll", "dnsapi.dll", "iphlpapi.dll"], StringComparer.OrdinalIgnoreCase);
+
     public static bool IsPInvoke(IMethodSymbol method) => method.OriginalDefinition.GetDllImportData() is not null;
 
     private enum ParamKind { Direct, Bool, Char, String, Array, ByRef, Struct, StructByVal, SafeHandle, Delegate }
@@ -136,7 +145,9 @@ public sealed partial class ModuleCodeGen
             && TryRequestNativeContract(library, entry)
             // Kernel32's thread-pool I/O objects, which the Windows CoreLib's overlapped file I/O calls, are csharpc's contract too
             // (corelib/UpstreamThreadPoolIo.cs): their callbacks must run on threads csharpc's runtime knows.
-            || coreLibSystemImport && TryRequestNativeContract("kernel32.dll", entry);
+            || coreLibSystemImport && TryRequestNativeContract("kernel32.dll", entry)
+            || Types.Target.IsWindows && s_forwardedRoutineLibrariesWindows.Contains(library)
+                && s_forwardedRoutineAssembliesWindows.Contains(method.ContainingAssembly?.Name ?? "") && TryRequestNativeContract(library.ToLowerInvariant(), entry);
         if (library == "QCall" && !nativeContract)
         {
             // A runtime QCall without a contract: never a dlopen of "QCall" (a DllNotFoundException .NET never throws), but the explicit
