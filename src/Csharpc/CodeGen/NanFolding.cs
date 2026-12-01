@@ -186,11 +186,17 @@ public static class NanFolding
     /// cast from an integer (BitConverter.Int32BitsToSingle, Unsafe.BitCast) and a lane read from a vector. The guard quiets
     /// such a result once it is folded (<see cref="QuietScalarFloat"/>); at run time the bits stay exactly the program's.
     /// </summary>
+    /// <remarks>
+    /// Only when the source is a parameter of the function: a constant that reaches it by inlining or argument propagation, as a
+    /// constant reaches RyuJIT's cast. A source read from memory or returned by a call (BitConverter.ToSingle's ToInt32 of the
+    /// GetBytes array) becomes a constant only where LLVM forwards a store to a load, which differs by target (the array is folded
+    /// on Arm64, not on x64) and which NativeAOT doesn't do: such a value keeps its bits on every target.
+    /// </remarks>
     private static bool BecomesScalarFloat(LLVMOpcode opcode, LLVMValueRef inst) =>
         inst.Type.Kind == LLVMTypeKind.Float && opcode switch
         {
-            LLVMOpcode.BitCast => LLVMGetOperand(inst, 0).Type.Kind == LLVMTypeKind.Integer,
-            LLVMOpcode.ExtractElement => true,
+            LLVMOpcode.BitCast => LLVMGetOperand(inst, 0) is var bits && bits.Type.Kind == LLVMTypeKind.Integer && !LLVMIsAArgument(bits).IsNull,
+            LLVMOpcode.ExtractElement => !LLVMIsAArgument(LLVMGetOperand(inst, 0)).IsNull,
             _ => false,
         };
 
