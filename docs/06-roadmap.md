@@ -526,6 +526,10 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 - Convert from CoreLib IL 1.10x slower despite fewer instructions (#435).
 - String helpers from CoreLib IL 0.90x–1.06x of NativeAOT despite 21 % fewer instructions (#446).
 - Crypto from IL on Linux: hashing throughput 1.05x, the per-call overhead of the OpenSSL contract (#452).
+- Windows sockets from the framework's IL over the runtime's I/O completion port (#441, `benchmarks/sockets/socket_loopback.cs`, Windows CI
+  runner): a 64 KiB stream 1.57x NativeAOT's time (32.07 against 20.38 us), and `Dns` for localhost 1.10x (480 against 438 us; 2.07x csharpc's
+  former Winsock copy, which called getaddrinfo directly where .NET's GetAddrInfoExW completes through the port). Async round trips 0.96x,
+  connect/accept 0.84x. Executable 1 600 KiB against the copy's 715 and NativeAOT's 1 997.
 - AES-CBC decryption from the framework's IL 1.5x-1.9x NativeAOT's time on every OS (`benchmarks/tls/crypto_hash_aes.cs`: 1 MiB, Linux
   1.92x, macOS 1.51x, Windows 1.57x; `CryptoStream` 1.32x on Windows), while encryption, hashing, HMAC, PBKDF2 and RNG are at parity (#449).
 - IL lowering: List.Add from the framework IL costs 33 % more instructions than the shadow (NoInlining AddWithResize blocks
@@ -547,13 +551,12 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
   NativeRuntimeEventSource's manifest metadata, kept for reflection (#455, #529).
 
 ### Types still to serve from the framework's IL (was #475; ADR 0023/0024)
-- Windows: System.Net.Sockets from IL needs IOCP (ThreadPoolBoundHandle) in the runtime (#441).
 - System.Half (#410).
 - The vectorized math of Vector2/3/4 (`Sin`, `Cos`, `SinCos`, `Exp`, `Log`, `Log2`, `Hypot`, `DegreesToRadians`, `RadiansToDegrees`, `Round` with a
   `MidpointRounding`) and `Quaternion`/`Matrix4x4.CreateFromYawPitchRoll`, which go through `Vector128.SinCos`: CoreLib's generic `VectorMath`
   from IL (its `ISimdVector` surface on `Vector128<double>`/`<long>`); an explicit diagnostic until then (#451).
 - System.Diagnostics.Process (it would also give #102's other-process lookups).
-- Done since the tracker opened: System.Uri from System.Private.Uri's IL (#442); TimeSpan formatting through CoreLib's TimeSpanFormat (#447); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
+- Done since the tracker opened: System.Net.Sockets, NameResolution and NetworkInformation from the Windows framework IL over the runtime's I/O completion port (#441, ADR 0024's addendum); System.Uri from System.Private.Uri's IL (#442); TimeSpan formatting through CoreLib's TimeSpanFormat (#447); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
   ArrayList and BitArray (#372); BFloat16 and Decimal32/64/128 (#405, docs/il-first/System.Numerics.IeeeTypes.md); Vector2/3/4, Plane,
   Quaternion, Matrix3x2 and Matrix4x4 (#451, docs/il-first/System.Numerics.Vectors.md).
 

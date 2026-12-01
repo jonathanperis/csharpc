@@ -319,7 +319,7 @@ static class Rules
     {
         "ArrayExtras.cs", "Buffers/ReadOnlySequence.cs", "Queue.cs", "Concurrent/ConcurrentDictionary.cs", "Convert.cs", "Core.cs",
         "Dictionary.cs", "ExceptionData.cs", "FloatingPointMath.cs", "Globalization/CultureData.cs", "Globalization/IcuLocaleData.cs",
-        "Globalization/Interop.Globalization.cs", "Guid.cs", "HashSet.cs", "IO/Posix.cs", "IO/Streams.cs", "List.cs", "Net/NetNative.cs",
+        "Globalization/Interop.Globalization.cs", "Guid.cs", "HashSet.cs", "IO/Posix.cs", "IO/Streams.cs", "List.cs",
         "Net/UriRelative.cs", "Number.Formatting.cs", "Regex/RegexCaseEquivalences.Data.cs", "Resources.cs", "Rune.cs", "StringBuilder.cs", "StringExtras.cs",
         "Tasks/AsyncGate.cs", "Tasks/TaskState.cs", "Text/Encoding.cs", "Text/Latin1BestFit.cs", "Threading/ReaderWriterLockSlim.cs", "Tracing/EventSource.cs",
         "UnicodeData.g.cs", "AggregateExceptionSupport.cs", "ArrayInterfaces.cs", "BigNum.cs", "DecimalOps.cs", "DelegateThunks.cs",
@@ -398,9 +398,6 @@ static class Rules
         Add("IO/PathWindows.cs", IoPure);
         Add("IO/Posix.cs", osGlue);
         Add("IO/Win32.cs", osGlue);
-        Add("Net/NetNative.cs", osGlue);
-        Add("Net/SocketEngine.cs", osGlue);
-        Add("Net/SocketAddressPal.cs", osGlue);
         Add("Net/UriRelative.cs", Above("uri", "System.Uri's relative-URI half, ported from upstream", "ICU,RES"));
         return d;
     }
