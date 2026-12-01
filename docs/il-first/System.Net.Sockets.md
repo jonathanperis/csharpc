@@ -55,9 +55,31 @@ hands `recvmsg` the platform's `MSG_DONTWAIT | MSG_ERRQUEUE` where `pal_networki
 the error queue never blocks either way); `GetSocketType` on macOS reads `proc_pidfdinfo` into a 1 KiB buffer and requires only the
 fields it reads, instead of comparing with the full `socket_fdinfo` size.
 
-### Windows
+### Windows (#441)
 
-The Windows build of System.Net.Sockets is overlapped I/O over an I/O completion port (`ThreadPoolBoundHandle`, `NativeOverlapped`),
-which csharpc's thread pool does not implement yet: Windows keeps the corelib's Winsock shadows (`Net/Sockets.cs`, `SocketEngine.cs`,
-`NetNative.cs`, `SocketAsyncEventArgs.cs`, `SocketAddressPal.cs`, `UnixDomainSocketEndPoint.cs`, `NetworkInterfaces.cs`, `NetworkChange.cs`,
-now compiled into the Windows corelib only; `FrameworkIl` ignores a shadow file whose whole content is for other targets).
+On Windows the same assemblies are the framework's Windows IL: System.Net.Sockets, System.Net.NameResolution, System.Net.NetworkInformation
+and System.Net.Primitives call Winsock (`ws2_32`, `mswsock`), `iphlpapi`, `dnsapi` and kernel32 directly, as under NativeAOT. Their
+asynchronous operations are overlapped I/O: `SafeSocketHandle` binds the socket with `ThreadPoolBoundHandle` (CoreLib's IL, on the Windows
+thread pool's path), `SocketAsyncEventArgs` reuses a `PreAllocatedOverlapped`, `AcceptEx`/`ConnectEx` come from `WSAIoctl`, cancellation is
+`CancelIoEx`, and every completion goes through the runtime's I/O completion port (`runtime/iocp.c`) to a csharpc pool thread. The contract
+is ADR 0024's addendum "I/O completion ports on Windows". The corelib's Winsock shadows (`Net/Sockets.cs`, `SocketEngine.cs`,
+`NetNative.cs`, `SocketAsyncEventArgs.cs`, `SocketAddressPal.cs`, `UnixDomainSocketEndPoint.cs`: about 2 900 lines) and the Windows branches of
+`NetworkInterfaces.cs` and `NetworkChange.cs` (macOS keeps those two) are deleted, with their known gaps: a pending asynchronous operation
+is now cancelable (samples 613 and 1002 run on Windows).
+
+Three calls of that IL hand Windows an `[UnmanagedCallersOnly]` method that Windows runs on a thread of its own, which csharpc's collector
+does not know: `GetAddrInfoExW` (`Dns.GetHostAddressesAsync`), `DnsQueryEx` (`DnsResolver`) and `NotifyStableUnicastIpAddressTable`
+(`IPGlobalProperties`' Teredo wait, until `CancelMibChangeNotify2`). Those P/Invokes of those two assemblies bind to
+`corelib/Net/WindowsCompletionRoutines.cs`, which passes Windows the runtime's routine instead; that routine only posts a packet, and the
+framework's method runs on a pool thread with the arguments Windows gave. Security review:
+
+- **No managed code on a foreign thread.** The routines record their arguments in native memory of `iocp.c` and post; nothing else runs
+  there. The framework's three methods were checked to be the only `[UnmanagedCallersOnly]` methods of the Windows System.Net assemblies.
+- **Lifetimes.** Each forwarding record is freed exactly once: after its packet ran (one-shot), when the call did not pend, or after
+  `CancelMibChangeNotify2` returned (repeating), which guarantees no routine call is running or will start. `DnsQueryEx`'s request is copied
+  into the record (version 1, the one the framework passes; any other version with a callback is refused with `ERROR_NOT_SUPPORTED`, never
+  copied blind) and lives as long as it. The thread's last error after the call is Windows', not the bookkeeping's.
+- **No self-binding.** The contract resolves Windows' functions with `LoadLibraryExW(LOAD_LIBRARY_SEARCH_SYSTEM32)` and `GetProcAddress`: a
+  direct import of `GetAddrInfoExW` would bind by name to the contract itself.
+- **Completion keys** are the runtime's own records and the port's handle never leaves `iocp.c`, so nothing else can post a packet csharpc
+  would run.
