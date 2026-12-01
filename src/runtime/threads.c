@@ -151,7 +151,9 @@ typedef struct csrt_Thread {
     bool background;
     bool parameterized;
     int32_t priority_xor_normal; // Thread.Priority ^ ThreadPriority.Normal (2): the zero-initialised object reads Normal
-    bool pool;               // a pool worker (always background)
+    bool pool;               // a Parallel.For pool worker (always background)
+    bool threadpool;         // Thread.IsThreadPoolThread: an async.c pool worker or a Parallel.For pool worker
+    bool pool_dirty;         // a pool thread's Name, IsBackground or Priority changed: restored after the work item, as .NET does
     void* flow;              // the starting thread's execution-context flow (csrt_tl_flow), captured by Start
     atomic_bool interrupted; // Thread.Interrupt pending (consumed by the next interruptible wait)
     pthread_cond_t* wait_cond;    // the interruptible wait in progress (under wait_guard), or NULL
@@ -476,6 +478,7 @@ void csrt_thread_set_priority(csrt_Thread* t, int32_t priority) {
     if ((uint32_t)priority > 4) throw_msg(&mt_argument_out_of_range, "Value of flags is invalid.");
     priority_check_alive(t);
     t->priority_xor_normal = priority ^ 2;
+    if (t->threadpool) t->pool_dirty = true;
 }
 csrt_String* csrt_thread_get_name(csrt_Thread* t) { if (!t) csrt_throw_null_reference(); return t->name; }
 /// The OS-level name of the calling thread (what top, perf and debuggers show), as .NET sets it on
@@ -497,19 +500,69 @@ static void os_thread_name_from(csrt_String* name) {
     csrt_os_thread_name(buf);
 }
 
+// .NET (Core 3.0+) lets Thread.Name be set again, null included.
 void csrt_thread_set_name(csrt_Thread* t, csrt_String* name) {
     if (!t) csrt_throw_null_reference();
-    if (t->name) throw_msg(&mt_invalid_operation, "This property has already been set and cannot be modified.");
+    if (t->name == name) return;
     CSRT_STORE_REF(t->name, name);
+    if (t->threadpool) t->pool_dirty = true;
     if (t == tl_current) os_thread_name_from(name);
 }
-bool csrt_thread_get_background(csrt_Thread* t) { if (!t) csrt_throw_null_reference(); return t->background; }
+// A finished thread's IsBackground and IsThreadPoolThread throw in .NET (getter and setter alike).
+static void background_check_alive(csrt_Thread* t) {
+    if (atomic_load(&t->state) == THREAD_STOPPED) throw_msg(&mt_thread_state, "Thread is dead; state cannot be accessed.");
+}
+// Read from the Thread object, not the calling thread: someOtherThread.IsThreadPoolThread is that thread's flag.
+bool csrt_thread_is_threadpool(csrt_Thread* t) {
+    if (!t) csrt_throw_null_reference();
+    background_check_alive(t);
+    return t->threadpool;
+}
+void csrt_thread_set_background(csrt_Thread* t, bool background);
+
+static void threadpool_name(csrt_Thread* t) {
+    static csrt_String* s_pool_name;  // shared by every pool thread (.bss is a GC root)
+    csrt_String* name = __atomic_load_n(&s_pool_name, __ATOMIC_ACQUIRE);
+    if (!name) {
+        name = csrt_string_from_utf8(".NET TP Worker");
+        __atomic_store_n(&s_pool_name, name, __ATOMIC_RELEASE);
+    }
+    CSRT_STORE_REF(t->name, name);
+}
+
+/// Makes the calling thread a thread-pool worker as .NET's pool does: IsThreadPoolThread, background, named ".NET TP Worker".
+/// Returns its "changed by the work item" flag, which the worker checks after each item (csrt_thread_threadpool_reset).
+bool* csrt_thread_mark_threadpool(void) {
+    csrt_Thread* t = csrt_thread_current();
+    t->threadpool = true;
+    t->background = true;
+    threadpool_name(t);
+    return &t->pool_dirty;
+}
+
+/// .NET's ResetThreadPoolThread: what a work item changed on its pool thread is undone before the next one.
+void csrt_thread_threadpool_reset(void) {
+    csrt_Thread* t = tl_current;
+    t->pool_dirty = false;
+    threadpool_name(t);
+    csrt_os_thread_name(".NET TP Worker");
+    if (!t->background) csrt_thread_set_background(t, true);
+    t->priority_xor_normal = 0;
+    t->pool_dirty = false;
+}
+bool csrt_thread_get_background(csrt_Thread* t) {
+    if (!t) csrt_throw_null_reference();
+    background_check_alive(t);
+    return t->background;
+}
 void csrt_thread_set_background(csrt_Thread* t, bool background) {
     if (!t) csrt_throw_null_reference();
+    background_check_alive(t);
     pthread_mutex_lock(&s_join_lock);
     if (t->background != background && atomic_load(&t->state) == THREAD_RUNNING && t->id != 1)
         s_foreground += background ? -1 : 1;
     t->background = background;
+    if (t->threadpool) t->pool_dirty = true;
     pthread_cond_broadcast(&s_join_cond);
     pthread_mutex_unlock(&s_join_lock);
 }
@@ -1868,6 +1921,8 @@ static void* pool_worker(void* arg) {
     csrt_GcThread* gt = arg;
     csrt_gc_thread_attach(gt);
     tl_current = gt->managed;
+    bool* dirty = csrt_thread_mark_threadpool();
+    csrt_os_thread_name(".NET TP Worker");
     uint64_t seen = 0;
     for (;;) {
         pthread_mutex_lock(&s_pool_lock);
@@ -1878,6 +1933,7 @@ static void* pool_worker(void* arg) {
         pthread_mutex_unlock(&s_pool_lock);
         if (!job) continue;
         run_worker_share(job);
+        if (*dirty) csrt_thread_threadpool_reset();
         job_leave(job);
     }
     return NULL;
@@ -1888,7 +1944,7 @@ static void ensure_pool(int workers) {
     while (s_pool_size < workers) {
         csrt_Thread* t = thread_alloc();
         t->background = true;
-        t->pool = true;
+        t->pool = true;  // .NET runs Parallel.For bodies on thread-pool threads: pool_worker marks it one
         atomic_store(&t->state, THREAD_RUNNING);
         csrt_GcThread* gt = csrt_gc_thread_prepare(t);
         pthread_attr_t attr;
