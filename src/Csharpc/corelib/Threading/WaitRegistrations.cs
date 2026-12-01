@@ -167,15 +167,43 @@ namespace CsharpcCoreLib
         }
     }
 
-    /// <summary>A handle to a wait object (WaitHandle.SafeWaitHandle): closes the operating-system event it wraps.</summary>
+    /// <summary>
+    /// A handle to a wait object (WaitHandle.SafeWaitHandle, #552): it names a runtime event (`_event`, the object a wait through any
+    /// WaitHandle sharing this handle uses), and closing it closes that event: later waits, sets and resets throw
+    /// ObjectDisposedException, as through a closed handle in .NET. On Windows it also wraps an operating-system event (see the top).
+    /// One per runtime event (WaitHandleBridge), so two objects sharing a handle share this object, as in .NET.
+    /// </summary>
     [Shadows("Microsoft.Win32.SafeHandles.SafeWaitHandle")]
     public sealed class SafeWaitHandleImpl : SafeHandleZeroOrMinusOneIsInvalidImpl
     {
+        internal object _event;
+
         public SafeWaitHandleImpl() : base(true) { }
 
         public SafeWaitHandleImpl(IntPtr existingHandle, bool ownsHandle) : base(ownsHandle) => SetHandle(existingHandle);
 
-        protected override bool ReleaseHandle() => WaitHandleBridge.Release(handle);
+        protected override bool ReleaseHandle()
+        {
+            if (_event != null) CoreIntrinsics.csrt_event_dispose(_event);
+            return WaitHandleBridge.Release(handle);
+        }
+    }
+
+    /// <summary>WaitHandleExtensions.GetSafeWaitHandle/SetSafeWaitHandle: the property, as .NET's are.</summary>
+    [ShadowMembers("System.Threading.WaitHandleExtensions")]
+    internal static class WaitHandleExtensionsMembers
+    {
+        public static SafeWaitHandle GetSafeWaitHandle(WaitHandle waitHandle)
+        {
+            ArgumentNullException.ThrowIfNull(waitHandle);
+            return waitHandle.SafeWaitHandle;
+        }
+
+        public static void SetSafeWaitHandle(WaitHandle waitHandle, SafeWaitHandle value)
+        {
+            ArgumentNullException.ThrowIfNull(waitHandle);
+            waitHandle.SafeWaitHandle = value;
+        }
     }
 
     internal static class EventHandles
@@ -224,25 +252,18 @@ namespace CsharpcCoreLib
             }
         }
 
-        public static SafeWaitHandle Get(WaitHandle handle)
+        /// <summary>A runtime event's SafeWaitHandle: an operating-system event bridged to it (called under s_lock).</summary>
+        private static SafeWaitHandle Create(WaitHandle handle, nint state)
         {
-            if (handle == null) throw new NullReferenceException();
-            lock (s_lock)
-            {
-                s_handles ??= new ConditionalWeakTable<object, SafeWaitHandle>();
-                s_bridges ??= new Dictionary<IntPtr, Bridge>();
-                if (s_handles.TryGetValue(handle, out SafeWaitHandle existing)) return existing;
-                IntPtr os = CreateEventW(null, 0, 0, null);
-                if (os == IntPtr.Zero) throw new OutOfMemoryException("CreateEvent failed (error " + Marshal.GetLastPInvokeError() + ").");
-                var bridge = new Bridge(handle, os);
-                var thread = new Thread(bridge.Run);
-                thread.IsBackground = true;
-                thread.Start();
-                var safe = new SafeWaitHandle(os, true);
-                s_bridges[os] = bridge;
-                s_handles.Add(handle, safe);
-                return safe;
-            }
+            s_bridges ??= new Dictionary<IntPtr, Bridge>();
+            IntPtr os = CreateEventW(null, 0, 0, null);
+            if (os == IntPtr.Zero) throw new OutOfMemoryException("CreateEvent failed (error " + Marshal.GetLastPInvokeError() + ").");
+            var bridge = new Bridge(handle, os);
+            var thread = new Thread(bridge.Run);
+            thread.IsBackground = true;
+            thread.Start();
+            s_bridges[os] = bridge;
+            return new SafeWaitHandle(os, true);
         }
 
         public static bool Release(IntPtr handle)
@@ -262,10 +283,75 @@ namespace CsharpcCoreLib
 #else
         private sealed class Bridge { }
 
-        public static SafeWaitHandle Get(WaitHandle handle) =>
-            throw new NotSupportedException("WaitHandle.SafeWaitHandle is not supported by csharpc yet: a runtime event has no operating-system handle on this platform.");
+        /// <summary>A runtime event's SafeWaitHandle: its handle value is the event's address (no operating-system object behind it).</summary>
+        private static SafeWaitHandle Create(WaitHandle handle, nint state) => new SafeWaitHandle(state, true);
 
         public static bool Release(IntPtr handle) => true;
 #endif
+
+        /// <summary>
+        /// WaitHandle.SafeWaitHandle's getter. An alias (a class deriving from WaitHandle, or a handle whose SafeWaitHandle was replaced)
+        /// returns the one it holds, or, holding none, an invalid handle it keeps from then on (.NET's
+        /// `_waitHandle ??= new SafeWaitHandle(InvalidHandle, false)`); a runtime event gets one SafeWaitHandle for its lifetime.
+        /// </summary>
+        public static SafeWaitHandle Get(WaitHandle handle)
+        {
+            if (handle == null) throw new NullReferenceException();
+            if (CoreIntrinsics.csrt_wait_handle_is_alias(handle))
+            {
+                var held = (SafeWaitHandle)CoreIntrinsics.csrt_wait_handle_safe(handle);
+                if (held != null) return held;
+                held = new SafeWaitHandle(new IntPtr(-1), false);
+                CoreIntrinsics.csrt_wait_handle_set(handle, held, null, true);
+                return held;
+            }
+            lock (s_lock)
+            {
+                s_handles ??= new ConditionalWeakTable<object, SafeWaitHandle>();
+                if (s_handles.TryGetValue(handle, out SafeWaitHandle existing)) return existing;
+                nint state = CoreIntrinsics.csrt_wait_handle_identity(handle);
+                var safe = Create(handle, state != 0 ? state : new IntPtr(-1));
+                ((SafeWaitHandleImpl)(object)safe)._event = handle;
+                s_handles.Add(handle, safe);
+                // The handle of an event that was already disposed is a closed one, as .NET keeps it.
+                if (state == 0) safe.Dispose();
+                return safe;
+            }
+        }
+
+        /// <summary>
+        /// WaitHandle.SafeWaitHandle's setter (and SetSafeWaitHandle): the object waits on the event `value` names from now on; null
+        /// leaves it without a handle (a wait throws ObjectDisposedException), an invalid handle makes waits throw "The handle is
+        /// invalid.". The previous handle is not closed, as in .NET.
+        /// </summary>
+        public static void Set(WaitHandle handle, SafeWaitHandle value)
+        {
+            if (handle == null) throw new NullReferenceException();
+            if (value == null) { CoreIntrinsics.csrt_wait_handle_set(handle, null, null, false); return; }
+            object target = ((SafeWaitHandleImpl)(object)value)._event;
+            if (ReferenceEquals(target, handle)) return; // its own handle back: nothing changes
+            if (target == null)
+            {
+                if (value.IsInvalid) { CoreIntrinsics.csrt_wait_handle_set(handle, value, null, true); return; }
+                throw new NotSupportedException("A SafeWaitHandle that was not obtained from a WaitHandle (new SafeWaitHandle(handle, ownsHandle)) is not supported by csharpc yet.");
+            }
+            CoreIntrinsics.csrt_wait_handle_set(handle, value, target, false);
+        }
+
+        /// <summary>Called by the runtime (WaitHandle.Dispose() of a runtime event, threads.c): close its handle, through its SafeWaitHandle if it has one.</summary>
+        [RuntimeExport("csrt_wait_handle_close_runtime", "csrt_wait_handle_dispose")]
+        public static void CloseRuntime(object handle)
+        {
+            SafeWaitHandle safe = null;
+            lock (s_lock) s_handles?.TryGetValue(handle, out safe);
+            if (safe != null) safe.Dispose();
+            else CoreIntrinsics.csrt_event_dispose(handle);
+        }
+
+        /// <summary>Called by the runtime: WaitHandle.Dispose(bool)'s `_waitHandle?.Close()` for an alias.</summary>
+        [RuntimeExport("csrt_safe_wait_handle_close", "csrt_wait_handle_dispose")]
+        [RuntimeExport("csrt_safe_wait_handle_close", "csrt_wait_handle_dispose_bool")]
+        [RuntimeExport("csrt_safe_wait_handle_close", "csrt_wait_handle_dispose_bool_virtual")]
+        public static void CloseSafe(object safe) => ((SafeWaitHandle)safe).Close();
     }
 }

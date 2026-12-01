@@ -294,7 +294,7 @@ static class Rules
         ["System.ComponentModel.TypeConverter"] = Above("componentmodel", "System.ComponentModel.TypeConverter: managed upstream, reflection-heavy", "REFLECT,APPCTX"),
         ["System.Threading"] = Above("sync-asm", "System.Threading (Barrier, CountdownEvent): managed upstream", "THREAD"),
         ["System.Threading.Tasks.Parallel"] = Above("parallel", "System.Threading.Tasks.Parallel: managed upstream over Task and the thread pool; Parallel.For of arrays goes to the runtime today", "TASK,THREAD"),
-        ["System.Private.Uri"] = Above("uri", "System.Uri: upstream's is complete; csharpc's models only part (no escaping, no user info)", "ICU,RES"),
+        ["System.Private.Uri"] = Above("uri", "System.Uri: from IL (ADR 0023, #442)", "NONE"),
         ["System.Security.Cryptography"] = Above("crypto", "System.Security.Cryptography: managed algorithms plus the OpenSSL shim upstream; csharpc ports the managed layers over libcrypto", "OPENSSL,RES"),
         ["System.Net.Security"] = Above("net", "System.Net.Security (SslStream, TLS): managed upstream over libSystem.Net.Security.Native and OpenSSL", "OPENSSL,SYSNATIVE"),
         ["System.Net.Sockets"] = Above("net", "System.Net.Sockets: managed upstream over libSystem.Native (epoll, sockaddr shims)", "SYSNATIVE,THREAD"),
@@ -319,7 +319,7 @@ static class Rules
     {
         "ArrayExtras.cs", "Buffers/ReadOnlySequence.cs", "Queue.cs", "Concurrent/ConcurrentDictionary.cs", "Convert.cs", "Core.cs",
         "Dictionary.cs", "ExceptionData.cs", "FloatingPointMath.cs", "Globalization/CultureData.cs", "Globalization/IcuLocaleData.cs",
-        "Globalization/Interop.Globalization.cs", "Guid.cs", "HashSet.cs", "IO/Posix.cs", "IO/Streams.cs", "List.cs", "Net/NetNative.cs",
+        "Globalization/Interop.Globalization.cs", "Guid.cs", "HashSet.cs", "IO/Posix.cs", "IO/Streams.cs", "List.cs",
         "Net/UriRelative.cs", "Number.Formatting.cs", "Regex/RegexCaseEquivalences.Data.cs", "Resources.cs", "Rune.cs", "StringBuilder.cs", "StringExtras.cs",
         "Tasks/AsyncGate.cs", "Tasks/TaskState.cs", "Text/Encoding.cs", "Text/Latin1BestFit.cs", "Threading/ReaderWriterLockSlim.cs", "Tracing/EventSource.cs",
         "UnicodeData.g.cs", "AggregateExceptionSupport.cs", "ArrayInterfaces.cs", "BigNum.cs", "DecimalOps.cs", "DelegateThunks.cs",
@@ -398,9 +398,6 @@ static class Rules
         Add("IO/PathWindows.cs", IoPure);
         Add("IO/Posix.cs", osGlue);
         Add("IO/Win32.cs", osGlue);
-        Add("Net/NetNative.cs", osGlue);
-        Add("Net/SocketEngine.cs", osGlue);
-        Add("Net/SocketAddressPal.cs", osGlue);
         Add("Net/UriRelative.cs", Above("uri", "System.Uri's relative-URI half, ported from upstream", "ICU,RES"));
         return d;
     }

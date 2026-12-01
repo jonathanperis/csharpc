@@ -432,6 +432,9 @@ public sealed partial class FunctionCodeGen
         ["System.Runtime.CompilerServices.SwitchExpressionException"] = "Non-exhaustive switch expression failed to match its input.",
     };
 
+    /// <summary>The exceptions of <see cref="s_defaultMessages"/> whose (string message) constructor keeps a null message (Message is "Exception of type 'X' was thrown.") or makes a text of its own.</summary>
+    private static readonly HashSet<string> s_nullMessageKept = ["System.SystemException", "System.ApplicationException", "System.IO.IOException", "System.BadImageFormatException"];
+
     private LLVMValueRef EmitLibraryExceptionCreation(IObjectCreationOperation creation)
     {
         var layout = _m.GetLayout((INamedTypeSymbol)creation.Type!);
@@ -502,8 +505,15 @@ public sealed partial class FunctionCodeGen
             message = CallCoreLib("AggregateExceptionSupport", "OrDefault", given); // AggregateException((string)null)
         if (objectName is { } name)  // ObjectDisposedException: "\nObject name: 'X'." is part of Message
             message = CallRuntime("csrt_object_disposed_message", L.Ptr, [L.Ptr, L.Ptr], message ?? LlvmContext.Null(L.Ptr), name);
-        if (message is null && s_defaultMessages.TryGetValue(Mangler.MetadataName(constructor.ContainingType), out var text))
-            message = _m.StringLiteral(text);
+        if (s_defaultMessages.TryGetValue(Mangler.MetadataName(constructor.ContainingType), out var text))
+        {
+            // A message argument that is null at run time gets the default text too (ArgumentException(null, "digit") is "Value does not fall
+            // within the expected range. (Parameter 'digit')": the constructors pass `message ?? SR.Arg_...` to their base), except where .NET's
+            // constructor passes it on as it is, and Message then says "Exception of type 'X' was thrown." (measured on .NET 11).
+            if (message is null) message = _m.StringLiteral(text);
+            else if (!aggregate && objectName is null && !s_nullMessageKept.Contains(Mangler.MetadataName(constructor.ContainingType)))
+                message = _b.Select(_b.ICmp(LLVMIntPredicate.EQ, message.Value, LlvmContext.Null(L.Ptr)), _m.StringLiteral(text), message.Value);
+        }
         var none = LlvmContext.Null(L.Ptr);
         CallRuntime("csrt_exception_init", L.Void, [L.Ptr, L.Ptr, L.Ptr, L.Ptr], exception, message ?? none, inner ?? none, paramName ?? none);
         // AggregateException keeps every inner exception (InnerExceptions, ToString's "(Inner Exception #i)").

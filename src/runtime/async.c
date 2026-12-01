@@ -97,7 +97,8 @@ _Static_assert(offsetof(csrt_Iterator, state) == sizeof(void*), "iterator state 
 enum { K_RESUME = 1, K_WHEN_ALL = 2, K_CHAIN = 3, K_WHEN_ANY = 4, K_RUN_ACTION = 5, K_RUN_FUNC_TASK = 6,
        K_TIMER_TASK = 7, K_TIMER_CANCEL = 8, K_RUN_THUNK = 9,
        K_INVOKE = 10 /* an Action continuation (awaiter.OnCompleted) */, K_RESUME_FLOW = 11,
-       K_INVOKE_STATE = 12 /* a one-argument delegate and its argument (ThreadPool work items) */ };
+       K_INVOKE_STATE = 12 /* a one-argument delegate and its argument (ThreadPool work items) */,
+       K_IO = 13 /* an I/O completion port packet: its completion key and OVERLAPPED (iocp.c, Windows) */ };
 
 // An await continuation registered while a non-default execution-context flow was current (csrt.h):
 // the coroutine resumes with that flow, as .NET restores the captured ExecutionContext.
@@ -962,6 +963,18 @@ void csrt_pool_queue_state(void* action, void* state, int32_t flowContext) {
     enqueue_flow(K_INVOKE_STATE, action, state, flowContext ? csrt_flow_capture() : NULL);
 }
 
+#ifdef _WIN32
+// Installed by iocp.c when it creates the completion port, so a program without overlapped I/O links none of it.
+static void (*s_io_dispatch)(void* key, void* packet);
+
+/// A packet dequeued from the I/O completion port (iocp.c): run on a pool thread by `dispatch`, without an execution-context flow (the
+/// managed callback restores the operation's own, as in .NET).
+void csrt_pool_queue_io(void (*dispatch)(void*, void*), void* key, void* packet) {
+    s_io_dispatch = dispatch;
+    enqueue_flow(K_IO, key, packet, NULL);
+}
+#endif
+
 typedef struct { const csrt_MethodTable* mt; void* target; void* fn; csrt_Array* list; } MulticastDelegate;
 typedef struct { MulticastDelegate* d; void* state; } StateCall;
 
@@ -1580,6 +1593,9 @@ static void run_item(intptr_t kind, void* a, void* b) {
             else csrt_task_complete(b);
             break;
         }
+#ifdef _WIN32
+        case K_IO: s_io_dispatch(a, b); break;
+#endif
         case K_TIMER_TASK: csrt_task_try_complete(a); break;
         // Timer thread already transitioned the source; only run registrations here.
         case K_TIMER_CANCEL: csrt_cts_notify(a, 0); break;
