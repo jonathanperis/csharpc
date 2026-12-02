@@ -6,7 +6,11 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace CsharpcCoreLib
 {
@@ -75,7 +79,49 @@ namespace CsharpcCoreLib
         /// <summary>Membership by code unit (byte or char value); codes past the end are not members.</summary>
         internal readonly bool[] Map;
 
-        internal SearchValuesImpl(bool[] map) => Map = map;
+        /// <summary>
+        /// For a byte set of ASCII values only: bit (v >> 4) of entry (v &amp; 15) set for each value v, the table .NET's IndexOfAnyAsciiSearcher
+        /// shuffles with Ssse3 (Base64's validation and the HTTP parsers' sets are such sets).
+        /// </summary>
+        internal readonly Vector128<byte> AsciiBitmap;
+        internal readonly bool AsciiBytes;
+
+        internal SearchValuesImpl(bool[] map)
+        {
+            Map = map;
+            if (typeof(T) != typeof(byte) || map == null || !Ssse3.IsSupported) return;
+            for (int v = 128; v < map.Length; v++) if (map[v]) return;
+            Span<byte> table = stackalloc byte[16];
+            table.Clear();
+            for (int v = 0; v < 128 && v < map.Length; v++) if (map[v]) table[v & 15] |= (byte)(1 << (v >> 4));
+            AsciiBitmap = Vector128.Create((ReadOnlySpan<byte>)table);
+            AsciiBytes = true;
+        }
+
+        /// <summary>
+        /// The first index whose byte is (<paramref name="member"/>) or is not a member, 16 bytes at a time: each byte's low nibble picks its
+        /// bitmap row, its high nibble the bit (zero for bytes from 128 on, never members). The same answers as the scalar loop.
+        /// </summary>
+        internal static int IndexOfAsciiBytes(ReadOnlySpan<T> span, SearchValuesImpl<T> values, bool member)
+        {
+            ref byte start = ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(span));
+            int n = span.Length, i = 0;
+            Vector128<byte> bitmap = values.AsciiBitmap;
+            Vector128<byte> bits = Vector128.Create((byte)1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0);
+            Vector128<byte> nibble = Vector128.Create((byte)15);
+            for (; i + 16 <= n; i += 16)
+            {
+                Vector128<byte> v = Vector128.LoadUnsafe(ref start, (nuint)i);
+                Vector128<byte> high = Sse2.And(Sse2.ShiftRightLogical(v.AsUInt16(), 4).AsByte(), nibble);
+                Vector128<byte> found = Sse2.And(Ssse3.Shuffle(bitmap, Sse2.And(v, nibble)), Ssse3.Shuffle(bits, high));
+                int outside = Sse2.MoveMask(Sse2.CompareEqual(found, Vector128<byte>.Zero));
+                int hits = member ? ~outside & 0xFFFF : outside;
+                if (hits != 0) return i + BitOperations.TrailingZeroCount(hits);
+            }
+            bool[] map = values.Map;
+            for (; i < n; i++) if (map[Unsafe.Add(ref start, i)] == member) return i;
+            return -1;
+        }
 
         public bool Contains(T value) => ContainsValue(value);
 
@@ -97,6 +143,7 @@ namespace CsharpcCoreLib
 
         private int IndexOf(ReadOnlySpan<T> span, bool member)
         {
+            if (typeof(T) == typeof(byte) && AsciiBytes) return IndexOfAsciiBytes(span, this, member);
             for (int i = 0; i < span.Length; i++)
                 if (Has(Code(span[i])) == member) return i;
             return -1;
@@ -144,6 +191,7 @@ namespace CsharpcCoreLib
 
         private static int IndexOf<T>(ReadOnlySpan<T> span, SearchValuesImpl<T> values, bool member) where T : IEquatable<T>
         {
+            if (typeof(T) == typeof(byte) && values.AsciiBytes) return SearchValuesImpl<T>.IndexOfAsciiBytes(span, values, member);
             for (int i = 0; i < span.Length; i++)
                 if (values.Has(SearchValuesImpl<T>.Code(span[i])) == member) return i;
             return -1;

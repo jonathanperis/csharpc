@@ -1,0 +1,1 @@
+IsSupported/IsHardwareAccelerated: the JIT reports the host CPU's instruction sets; NativeAOT's default x64 target fixes x86-64-v2 at compile time
