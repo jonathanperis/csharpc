@@ -517,7 +517,12 @@ that the issue list holds only bugs and decisions. Each item links the issue (cl
 before working on one (`tools/il-first/measure-aot.sh`), since earlier changes move them. A new loss or follow-up is added here.
 
 ### Run time against NativeAOT (was #473)
-- Synchronization primitives 4.4x NativeAOT, `sync_throughput` (#428).
+- Synchronization primitives, `sync_throughput` (#428): the phase loss is gone since #461 (stack-allocated SpinUntil delegates). Run concurrently in pairs with NativeAOT
+  (both under the same host load, median of 15), csharpc/NativeAOT is 1.00 on ManualResetEventSlim, 0.52-0.66 on ping-pong, 0.11 on
+  CountdownEvent, 1.19-1.21 on Barrier and 0.78-1.00 on SpinUntil; the whole program 1.16-1.18, with quartiles 0.84-1.79. Both make the
+  same system calls (sched_yield, futex) in the same numbers, and their threads are off the CPU most of the time, so the wall time
+  measures the scheduler slices other processes take on a loaded 4-core host. Re-measure on a quiet machine before treating Barrier as
+  a loss. Thread.SpinWait spins .NET's normalized yield (about 37 ns) since #564.
 - Tracing from IL: EventSource throughput 1.28x slower (#454).
 - Task tracing: TplEventSource and AsyncProfilerEventSource exist at .NET's first-use points, but csharpc's own task scheduler raises
   none of their events, and `Parallel` has no `Parallel.EventSource` (#455, #527).
@@ -553,8 +558,8 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 - The vectorized math of Vector2/3/4 (`Sin`, `Cos`, `SinCos`, `Exp`, `Log`, `Log2`, `Hypot`, `DegreesToRadians`, `RadiansToDegrees`, `Round` with a
   `MidpointRounding`) and `Quaternion`/`Matrix4x4.CreateFromYawPitchRoll`, which go through `Vector128.SinCos`: CoreLib's generic `VectorMath`
   from IL (its `ISimdVector` surface on `Vector128<double>`/`<long>`); an explicit diagnostic until then (#451).
-- System.Diagnostics.Process (it would also give #102's other-process lookups).
-- Done since the tracker opened: System.Net.Sockets, NameResolution and NetworkInformation from the Windows framework IL over the runtime's I/O completion port (#441, ADR 0024's addendum); System.Uri from System.Private.Uri's IL (#442); TimeSpan formatting through CoreLib's TimeSpanFormat (#447); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
+- Done since the tracker opened: System.Diagnostics.Process from the framework's IL on Linux and macOS over the libSystem.Native process
+  contract (#102, docs/il-first/System.Diagnostics.Process.md; Windows keeps csharpc's copy until the Windows Process IL is compiled); System.Net.Sockets, NameResolution and NetworkInformation from the Windows framework IL over the runtime's I/O completion port (#441, ADR 0024's addendum); System.Uri from System.Private.Uri's IL (#442); TimeSpan formatting through CoreLib's TimeSpanFormat (#447); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
   ArrayList and BitArray (#372); BFloat16 and Decimal32/64/128 (#405, docs/il-first/System.Numerics.IeeeTypes.md); Vector2/3/4, Plane,
   Quaternion, Matrix3x2 and Matrix4x4 (#451, docs/il-first/System.Numerics.Vectors.md); System.Half (#410, docs/il-first/System.Half.md).
 

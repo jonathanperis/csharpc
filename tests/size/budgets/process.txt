@@ -1,0 +1,5 @@
+# System.Diagnostics.Process from the framework's IL on Linux and macOS (#102): start a child with redirected output, wait, read the exit
+# code. linux-x86_64 measured 1 143 816 B (csharpc's own Process for the same program: 441 288 B; NativeAOT 2 196 784 B): the framework's
+# Process brings its SIGCHLD wait states, the asynchronous stream readers and /proc parsing that the copy did not have. Budget =
+# measured + 3 %, rounded up to 1 KiB. The other platforms print their sizes until a CI round measures them.
+linux-x86_64 process 1178624

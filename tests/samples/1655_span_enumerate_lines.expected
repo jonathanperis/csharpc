@@ -1,0 +1,13 @@
+lf: 3 [a][b][c]
+crlf: 3 [a][b][]
+cr: 2 [a][b]
+mixed: 8 [one][][two][three][done][nel][ls][ps]
+empty lines: 3 [][][]
+empty: 1 []
+no newline: 1 [single line]
+tab is not one: 1 [a	bc]
+before MoveNext: []
+current: [x]
+current: [y]
+exhausted: False
+11
