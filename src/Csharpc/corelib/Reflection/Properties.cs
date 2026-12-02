@@ -57,9 +57,13 @@ namespace CsharpcCoreLib
 
         internal RuntimePropertyInfoImpl(byte* record) { _record = record; }
 
+        private MethodInfo _getter, _setter;
+
         private MethodInfo Accessor(byte* record) => record == null ? null : (MethodInfo)ReflectionRuntime.Member(record, false);
-        private MethodInfo Getter => Accessor(ReflectionRecords.PropertyGetter(_record));
-        private MethodInfo Setter => Accessor(ReflectionRecords.PropertySetter(_record));
+        // Kept once found: Member hands out one MethodInfo per method (== holds), but under a lock and a dictionary lookup, which
+        // every GetValue paid (TraceLogging's Write<T> reads each payload property through GetValue, #454).
+        private MethodInfo Getter => _getter ??= Accessor(ReflectionRecords.PropertyGetter(_record));
+        private MethodInfo Setter => _setter ??= Accessor(ReflectionRecords.PropertySetter(_record));
 
         public override string Name => _name ??= Utf8.FromNative(ReflectionRecords.PropertyName(_record));
         public override Type PropertyType => ReflectionRuntime.TypeOf(ReflectionRecords.PropertyType(_record));

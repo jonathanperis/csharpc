@@ -6,8 +6,8 @@
 // EventPipe serves only the in-process dispatcher of the runtime's own provider (Microsoft-Windows-DotNETRuntime): with event sources on,
 // EventListener.EnableEvents of that provider opens a session of the C runtime's (runtime/events.c, #455), whose GC, contention and thread-pool
 // events the framework's EventPipeEventDispatcher delivers; with them off (or unset) no session exists (Enable answers with session 0, which
-// the framework's dispatcher takes as "not enabled"). A provider's events are never defined (DefineEvent answers 0, and the framework writes
-// nothing for an event without a handle): the program's own sources reach in-process listeners without EventPipe, and nothing outside the
+// the framework's dispatcher takes as "not enabled"). A provider's events are never defined (DefineEvent answers a placeholder handle, and
+// WriteEventData writes nothing): the program's own sources reach in-process listeners without EventPipe, and nothing outside the
 // process reads a session. What does not depend on a session is kept: CreateProvider answers with a handle that is never
 // dereferenced (0 would make the framework throw OutOfMemoryException from every EventSource constructor, which NativeAOT's disabled
 // EventPipe never reaches because it turns event sources off altogether), and the thread's activity id, which EventPipe keeps per thread
@@ -73,7 +73,11 @@ namespace CsharpcCoreLib
         public static nint CreateProvider(char* providerName, void* callbackFunc, void* callbackContext) => 1;
 
         [RuntimeExport("EventPipeInternal_DefineEvent", Trigger + "EventPipeInternal_DefineEvent")]
-        public static nint DefineEvent(nint provHandle, uint eventID, long keywords, uint eventVersion, uint level, void* pMetadata, uint metadataLength) => 0;
+        // A handle that is never dereferenced either (WriteEventData below only receives it back), and never 0: TraceLogging's
+        // NameInfo.GetOrCreateEventHandle caches the handle per event and asks again while it is 0, so a 0 made every Write<T> generate the
+        // event's EventPipe metadata anew under a lock (#454), where NativeAOT defines each event once. With a handle the framework
+        // calls WriteEventData for the program's events too (it skipped them at 0): an empty function here, as it finds no session there.
+        public static nint DefineEvent(nint provHandle, uint eventID, long keywords, uint eventVersion, uint level, void* pMetadata, uint metadataLength) => 1;
 
         /// <summary>The runtime's provider, whose events the dispatcher forwards (it compares each event's ProviderID with this).</summary>
         [RuntimeExport("EventPipeInternal_GetProvider", Trigger + "EventPipeInternal_GetProvider")]

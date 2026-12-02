@@ -1,0 +1,58 @@
+int 1
+long 2
+string s
+double 1.5
+float 2.5
+byte 7
+Small B
+Wide X
+Point 1,2
+ValueType Other
+Guid 00000000-0000-0000-0000-000000000000
+decimal 1.25
+DateTime 5
+ValueType Int16
+ValueType Char
+ValueType Boolean
+ValueType UInt32
+int 5
+null
+other Object
+other List`1
+Int32: int True Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+Int64: int False Small False long True Point False IEquatable<Point> False ValueType True Enum False IComparable True
+String: int False Small False long False Point False IEquatable<Point> False ValueType False Enum False IComparable True
+Double: int False Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+Single: int False Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+Byte: int False Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+Small: int False Small True long False Point False IEquatable<Point> False ValueType True Enum True IComparable True
+Wide: int False Small False long False Point False IEquatable<Point> False ValueType True Enum True IComparable True
+Point: int False Small False long False Point True IEquatable<Point> True ValueType True Enum False IComparable False
+Other: int False Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable False
+Guid: int False Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+Decimal: int False Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+DateTime: int False Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+Int16: int False Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+Char: int False Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+Boolean: int False Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+UInt32: int False Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+Int32: int True Small False long False Point False IEquatable<Point> False ValueType True Enum False IComparable True
+null: int False Small False long False Point False IEquatable<Point> False ValueType False Enum False IComparable False
+Object: int False Small False long False Point False IEquatable<Point> False ValueType False Enum False IComparable False
+List`1: int False Small False long False Point False IEquatable<Point> False ValueType False Enum False IComparable False
+(int) 1
+InvalidCastException: Unable to cast object of type 'System.Int32' to type 'Point'.
+(int) 1
+InvalidCastException: Unable to cast object of type 'Small' to type 'Point'.
+InvalidCastException: Unable to cast object of type 'System.Int64' to type 'System.Int32'.
+InvalidCastException: Unable to cast object of type 'System.Int64' to type 'Point'.
+InvalidCastException: Unable to cast object of type 'System.String' to type 'System.Int32'.
+InvalidCastException: Unable to cast object of type 'System.String' to type 'Point'.
+InvalidCastException: Unable to cast object of type 'Point' to type 'System.Int32'.
+(Point) 0
+NullReferenceException
+True
+5
+-1
+False True True False
+33000

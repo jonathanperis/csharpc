@@ -523,7 +523,6 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
   same system calls (sched_yield, futex) in the same numbers, and their threads are off the CPU most of the time, so the wall time
   measures the scheduler slices other processes take on a loaded 4-core host. Re-measure on a quiet machine before treating Barrier as
   a loss. Thread.SpinWait spins .NET's normalized yield (about 37 ns) since #564.
-- Tracing from IL: EventSource throughput 1.28x slower (#454).
 - Task tracing: TplEventSource and AsyncProfilerEventSource exist at .NET's first-use points, but csharpc's own task scheduler raises
   none of their events, and `Parallel` has no `Parallel.EventSource` (#455, #527).
 - BigInteger from IL 1.12x slower despite 26 % fewer instructions (#448).
@@ -540,6 +539,9 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
   promotion of size/version) (#259).
 - ComponentModel (`componentmodel_throughput`) 1.14x after #465 with fewer instructions (1.02 G vs 1.05 G): kernel time from
   first-touch page faults (8 903 vs 2 601; sys 37 vs 16 ms) as the heap grows to the first collection at 32 MiB.
+- Done since the tracker opened: tracing from IL, `tracing_throughput` 1.08x to 0.86x NativeAOT's time (307 against 355 ms, 2 506 M
+  against 3 026 M instructions; #454, docs/il-first/System.Diagnostics.Tracing.md): EventPipe's `DefineEvent` placeholder handle, value-type
+  type tests that stop at the exact table, and `PropertyInfo` keeping its accessors.
 
 ### Size and compile cost (was #474)
 - Every program that prints a number carries CoreLib's culture start-up (~80 KB) (#431).
