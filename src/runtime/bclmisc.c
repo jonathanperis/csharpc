@@ -475,3 +475,36 @@ void csrt_array_introsort(csrt_Array* a, int64_t index, int64_t length, int64_t 
 }
 
 static int32_t kind_cmp(void* ctx, const void* a, const void* b) { return ((CmpFn)ctx)(a, b); }
+
+// x86 CPU identification: X86Base.CpuId, and the instruction sets NativeAOT's default x64 target tests at run time rather than
+// assuming (its g_cpuFeatures bits): AES with PCLMULQDQ (one bit, as minipal's cpufeatures.c sets it), GFNI and SERIALIZE. The
+// rest of what csharpc reports (SSE through SSE4.2, POPCNT) is fixed at compile time from the target, as NativeAOT does.
+#if defined(__x86_64__) || defined(_M_X64)
+#include <cpuid.h>
+
+void csrt_x86_cpuid(int32_t leaf, int32_t subleaf, int32_t* out) {
+    unsigned a, b, c, d;
+    __cpuid_count((unsigned)leaf, (unsigned)subleaf, a, b, c, d);
+    out[0] = (int32_t)a; out[1] = (int32_t)b; out[2] = (int32_t)c; out[3] = (int32_t)d;
+}
+
+// Bit 0: AES and PCLMULQDQ, 1: GFNI, 2: SERIALIZE; bit 31 marks the cached answer.
+static volatile int32_t s_x86_isa;
+
+int32_t csrt_x86_isa(void) {
+    int32_t isa = s_x86_isa;
+    if (isa) return isa;
+    unsigned a, b, c, d, max;
+    __cpuid(0, max, b, c, d);
+    isa = (int32_t)0x80000000u;
+    __cpuid(1, a, b, c, d);
+    if ((c & (1u << 25)) && (c & (1u << 1))) isa |= 1;
+    if (max >= 7) {
+        __cpuid_count(7, 0, a, b, c, d);
+        if (c & (1u << 8)) isa |= 2;
+        if (d & (1u << 14)) isa |= 4;
+    }
+    s_x86_isa = isa;
+    return isa;
+}
+#endif
