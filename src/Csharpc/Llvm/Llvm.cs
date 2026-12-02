@@ -265,6 +265,46 @@ public sealed class TargetMachine : IDisposable
     /// </summary>
     public bool FusedMultiplyAddEstimate { get; }
 
+    /// <summary>The LLVM feature string the machine was created with (the host's for native builds, else the named ones).</summary>
+    public string Features => _settings.Features;
+
+    /// <summary>
+    /// Which of x86-64-v2's extensions (<c>sse3</c>, <c>ssse3</c>, <c>sse4.1</c>, <c>sse4.2</c>, <c>popcnt</c>) the target has: its CPU's, then the
+    /// feature string's <c>+f</c>/<c>-f</c> in order (a later SSE level implies the earlier ones, removing one removes the later ones, as in LLVM).
+    /// The Sse3..Sse42/Popcnt classes report these; SSE and SSE2 are every x86-64's.
+    /// </summary>
+    public bool HasX86Feature(string feature)
+    {
+        if (!IsX86_64) return false;
+        var (_, cpu, features, _, _) = _settings;
+        string[] chain = ["sse3", "ssse3", "sse4.1", "sse4.2"];
+        var (level, popcnt) = s_x86OldCpus.TryGetValue(cpu, out var old) ? old : (4, true);
+        foreach (var f in features.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var name = f[1..];
+            var at = Array.IndexOf(chain, name) + 1;
+            if (f[0] == '+' && at > 0) level = Math.Max(level, at);
+            else if (f[0] == '-' && at > 0) level = Math.Min(level, at - 1);
+            else if (name == "popcnt") popcnt = f[0] == '+';
+            else if (f[0] == '-' && name is "sse" or "sse2") level = 0;
+        }
+        return feature == "popcnt" ? popcnt : Array.IndexOf(chain, feature) is var i and >= 0 && i < level;
+    }
+
+    /// <summary>The x86 CPUs LLVM knows below x86-64-v2: how many of SSE3, SSSE3, SSE4.1, SSE4.2 they have, and POPCNT (every other has all).</summary>
+    private static readonly Dictionary<string, (int Level, bool Popcnt)> s_x86OldCpus = new(StringComparer.Ordinal)
+    {
+        ["generic"] = (0, false), ["x86-64"] = (0, false), ["i386"] = (0, false), ["i486"] = (0, false), ["i586"] = (0, false), ["i686"] = (0, false),
+        ["pentium"] = (0, false), ["pentium-mmx"] = (0, false), ["pentiumpro"] = (0, false), ["pentium2"] = (0, false), ["pentium3"] = (0, false),
+        ["pentium3m"] = (0, false), ["pentium-m"] = (0, false), ["pentium4"] = (0, false), ["pentium4m"] = (0, false), ["k6"] = (0, false),
+        ["k6-2"] = (0, false), ["k6-3"] = (0, false), ["athlon"] = (0, false), ["athlon-tbird"] = (0, false), ["athlon-xp"] = (0, false),
+        ["athlon-mp"] = (0, false), ["athlon-4"] = (0, false), ["k8"] = (0, false), ["opteron"] = (0, false), ["athlon64"] = (0, false),
+        ["athlon-fx"] = (0, false), ["lakemont"] = (0, false), ["geode"] = (0, false), ["winchip-c6"] = (0, false), ["winchip2"] = (0, false),
+        ["c3"] = (0, false), ["c3-2"] = (0, false), ["yonah"] = (1, false), ["prescott"] = (1, false), ["nocona"] = (1, false),
+        ["k8-sse3"] = (1, false), ["opteron-sse3"] = (1, false), ["athlon64-sse3"] = (1, false), ["amdfam10"] = (1, true), ["barcelona"] = (1, true),
+        ["core2"] = (2, false), ["bonnell"] = (2, false), ["atom"] = (2, false), ["btver1"] = (2, true), ["penryn"] = (3, false),
+    };
+
     /// <summary>The x86-64 CPUs LLVM knows that lack FMA (everything from Haswell and Piledriver on, and x86-64-v3/v4, has it).</summary>
     private static readonly HashSet<string> s_x86WithoutFma = new(StringComparer.Ordinal)
     {
@@ -353,7 +393,9 @@ public sealed class TargetMachine : IDisposable
         var hostCpu = TakeMessage(LLVMGetHostCPUName())!;
         var (explicitCpu, explicitFeatures) = (cpu, features);
         if (cpu is "native") cpu = hostCpu;
-        cpu ??= host ? DefaultHostCpu(triple, hostCpu) : "generic";
+        // A cross build for x86-64 targets NativeAOT's baseline (x86-64-v2): its SSE4.2 and POPCNT are what the framework's Sse42/Popcnt
+        // paths, reported supported as under NativeAOT (FunctionCodeGen.X86Isa.cs), compile to.
+        cpu ??= host ? DefaultHostCpu(triple, hostCpu) : triple.StartsWith("x86_64", StringComparison.Ordinal) ? "x86-64-v2" : "generic";
         features ??= host && cpu == hostCpu ? TakeMessage(LLVMGetHostCPUFeatures())! : "";
         // AArch64 selects -O0 code with GlobalISel, falling back to SelectionDAG per function for what it
         // can't select (e.g. a saturating double -> long conversion). With LLVM 18 on Darwin the two lay

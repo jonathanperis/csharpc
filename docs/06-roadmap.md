@@ -523,7 +523,6 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
   same system calls (sched_yield, futex) in the same numbers, and their threads are off the CPU most of the time, so the wall time
   measures the scheduler slices other processes take on a loaded 4-core host. Re-measure on a quiet machine before treating Barrier as
   a loss. Thread.SpinWait spins .NET's normalized yield (about 37 ns) since #564.
-- Ascii and Base64 from CoreLib IL 1.95x slower: the ISA paths are not taken (#434).
 - Tracing from IL: EventSource throughput 1.28x slower (#454).
 - Task tracing: TplEventSource and AsyncProfilerEventSource exist at .NET's first-use points, but csharpc's own task scheduler raises
   none of their events, and `Parallel` has no `Parallel.EventSource` (#455, #527).
@@ -580,6 +579,17 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
   (and static preinitialization); `1690_float_signaling_nan_local_reinterpret` covers the forms that already match.
 - Allocations inside try regions, as `invoke`s (#459).
 - wasm32, and under `--gc-nursery` / `--gc-concurrent` (#460).
+
+### Hardware intrinsics (after #434)
+- arm64: every ISA class reports unsupported, where NativeAOT's arm64 default compiles AdvSimd, AdvSimd.Arm64, ArmBase and
+  Vector64.IsHardwareAccelerated as true, Crc32, Dp and Rdm as true on macOS and tested at run time on Linux, and Aes, Sha1 and Sha256 at
+  run time; the framework there takes its portable Vector128 paths. Matching needs the AdvSimd members those paths use (sample 1700 is
+  x86-64 only until then).
+- `--cpu` / `--features` above x86-64-v2 keep the x86-64-v2 answers: NativeAOT's `IlcInstructionSet` with AVX2 also reports Avx, Avx2, Fma,
+  Bmi1/2, Lzcnt and Vector256 accelerated (and a 32-byte `Vector<T>`), which needs Vector256 lowered.
+- The x86 members the framework never calls but a program may (the scalar `CompareScalar*` family, `DotProduct`,
+  `MultipleSumAbsoluteDifferences`, `MaskMove`, the scalar rounding and reciprocal forms, `Sse41.Insert` of a float) are an explicit
+  diagnostic.
 
 ### Shared generics (was #477; ADR 0026)
 - Step 4: a hidden instantiating argument for generic structs, static and generic methods (#369).
