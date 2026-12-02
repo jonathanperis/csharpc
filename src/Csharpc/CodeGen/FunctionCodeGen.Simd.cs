@@ -11,8 +11,8 @@ namespace Csharpc.CodeGen;
 /// <c>Vector128.IsHardwareAccelerated</c> and then run their vector path, which this serves for both front-ends: <see cref="TrySimdCall"/>
 /// (the <c>Vector128</c> statics, the operators and instance members of <c>Vector128&lt;T&gt;</c>) and <see cref="TrySimdProperty"/>
 /// (<c>Zero</c>, <c>AllBitsSet</c>, <c>Count</c>). Vector64/256/512 stay opaque bytes and their <c>IsHardwareAccelerated</c> false (the baseline
-/// of x86-64 and arm64 is 128 bits; NativeAOT's default x64 target is the same), as do the ISA classes. A member without a lowering is an
-/// explicit diagnostic.
+/// of x86-64 and arm64 is 128 bits; NativeAOT's default x64 target is the same). The ISA classes are FunctionCodeGen.X86Isa.cs. A member
+/// without a lowering is an explicit diagnostic.
 /// </summary>
 public sealed partial class FunctionCodeGen
 {
@@ -136,7 +136,11 @@ public sealed partial class FunctionCodeGen
         if (property.IsIndexer && IsVector128Struct(property.ContainingType) && p.Instance is not null)
             return EmitSimd(property.GetMethod!, property.ContainingType.TypeArguments[0], EmitValue(p.Instance), [EmitValue(p.Arguments[0].Value)], p);
         if (!property.IsStatic) return null;
+        if (property.Name == "IsSupported" && IsHardwareIntrinsicClass(property.ContainingType)) return IsaSupportedValue(property.ContainingType);
         if (IsVector128Class(property.ContainingType) && property.Name == "IsHardwareAccelerated") return Vector128Accelerated ? L.True : L.False;
+        // Vector64/256/512.IsHardwareAccelerated: false, as NativeAOT's default x64 target answers (IlFeatureSwitches folds the same in IL)
+        if (property.Name == "IsHardwareAccelerated" && property.ContainingType is { Name: "Vector64" or "Vector256" or "Vector512", Arity: 0 } other
+            && InIntrinsicsNamespace(other)) return L.False;
         // Vector64/256/512<T>.Count: their lane count, a constant, which the framework's code reads next to an IsHardwareAccelerated test
         // (false here) to size buffers and loop bounds (BitArray.CreateArray); their operations stay opaque.
         if (property.Name == "Count" && property.ContainingType is INamedTypeSymbol { Name: "Vector64" or "Vector256" or "Vector512", Arity: 1 } wide

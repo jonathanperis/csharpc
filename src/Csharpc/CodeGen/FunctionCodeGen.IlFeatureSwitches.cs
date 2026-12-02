@@ -67,9 +67,9 @@ public sealed partial class FunctionCodeGen
             // csharpc has no QUIC: false, as .NET answers without MsQuic; the getter itself still runs and stops
             // the program where MsQuic is installed (IsCheckedFeatureGuard). Kestrel's UseQuic tests it on start.
             ("System.Net.Quic.QuicListener" or "System.Net.Quic.QuicConnection", "get_IsSupported") => false,
-            // csharpc has no hardware intrinsics yet: the framework's scalar fallbacks run (same results by
-            // design). Ssse3.IsSupported, AdvSimd.Arm64.IsSupported, Vector128.IsHardwareAccelerated, ...
-            (_, "get_IsSupported") when IsHardwareIntrinsicClass(method.ContainingType) => false,
+            // Sse2.IsSupported, AdvSimd.Arm64.IsSupported...: what NativeAOT compiles for the target (FunctionCodeGen.X86Isa.cs); null for
+            // the classes it tests at run time (Aes, Gfni...), whose getter is then lowered to that test.
+            (_, "get_IsSupported") when IsHardwareIntrinsicClass(method.ContainingType) => IsaSupportedConstant(method.ContainingType),
             // Vector128 and Vector<T> (16 bytes, NativeAOT's default) are on LLVM vectors where the target has a 128-bit unit
             // (FunctionCodeGen.Simd.cs); Vector64/256/512 are not.
             ("System.Runtime.Intrinsics.Vector128" or "System.Numerics.Vector", "get_IsHardwareAccelerated") => Vector128Accelerated,

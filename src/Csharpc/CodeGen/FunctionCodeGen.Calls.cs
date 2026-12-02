@@ -34,6 +34,7 @@ public sealed partial class FunctionCodeGen
         if (inv.Instance is { } shadowReceiver && _m.CoreLib.MapForReceiver(target, TypeOf(shadowReceiver)) is { } shadowMember) target = shadowMember;
         if (IsCoreIntrinsic(target)) return EmitCoreIntrinsic(target, inv);
         if (TrySimdCall(inv, target) is { } simd) return simd;
+        if (TryIsaCall(inv, target) is { } isa) return isa; // Sse2.X, Ssse3.Shuffle... (FunctionCodeGen.X86Isa.cs)
         if (target is { Name: "RunClassConstructor", IsStatic: true, ContainingType: { Name: "RuntimeHelpers", ContainingNamespace.Name: "CompilerServices" } } && inv.Arguments.Length == 1)
         {
             // Static initialization is lazy per type with compile-time triggers (ModuleCodeGen.StaticInit.cs), so only a handle

@@ -114,6 +114,7 @@ public sealed partial class ModuleCodeGen
         Module = module;
         Types = new TypeMapper(llvm, target);
         FunctionCodeGen.Vector128Accelerated = FunctionCodeGen.TargetHasVector128(target.Triple); // folded into the framework's IsHardwareAccelerated tests
+        FunctionCodeGen.ConfigureIsa(target); // the ISA classes' IsSupported, as NativeAOT answers for the target
         NanFolding.SetTarget(target.Triple);
         Facts = new MemoryFacts(llvm);
         Types.StructType = ResolveStructType;
@@ -643,7 +644,7 @@ public sealed partial class ModuleCodeGen
         "csrt_object_get_hash_code_default", "csrt_exception_init", "csrt_environment_tick_count64",
         "csrt_environment_exit", "csrt_trace_frame", "csrt_trace_init", "csrt_exception_get_stack_trace",
         "csrt_exception_capture_trace", "csrt_trace_finally", "csrt_trace_new_stack", "csrt_trace_preset", "csrt_trace_append_library",
-        "csrt_eh_push", "csrt_eh_enter", "csrt_eh_pop", "csrt_eh_selected",
+        "csrt_eh_push", "csrt_eh_enter", "csrt_eh_pop", "csrt_eh_selected", "csrt_x86_cpuid", "csrt_x86_isa",
     ];
 
     /// <summary>False for callees known not to unwind (LLVM intrinsics, libm, most of csrt): no invoke needed.</summary>

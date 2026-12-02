@@ -1,0 +1,8 @@
+set of 64: Contains('A') True, Contains(200) False
+set of 3: Contains('A') False, Contains(200) False
+set of 2: Contains('A') False, Contains(200) False
+set of 0: Contains('A') False, Contains(200) False
+set of 1: Contains('A') True, Contains(200) False
+checksum 8410090756125454162
+mismatches 0
+Base64 valid True False

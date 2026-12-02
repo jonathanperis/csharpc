@@ -400,6 +400,13 @@ namespace CsharpcCoreLib
         /// <summary>CoreLib-internal: whether T's equality is its bits (the framework's span helpers pick their vector path on it).</summary>
         public static bool IsBitwiseEquatable<T>() => CoreIntrinsics.IsBitwiseEquatable<T>();
 
+        // CoreLib-internal JIT hints ("is the argument a constant at this call site?"): false is always a correct answer, the general path
+        // follows. The framework's span helpers ask on their SSE2 paths (SpanHelpers.IndexOfAnyValueType's packed search, #434).
+        public static bool IsKnownConstant<T>(T t) where T : struct => false;
+        public static bool IsKnownConstant(char t) => false;
+        public static bool IsKnownConstant(string t) => false;
+        public static bool IsKnownConstant(Type t) => false;
+
         /// <summary>array[range] (the compiler's RuntimeHelpers.GetSubArray): a copy of the slice.</summary>
         public static T[] GetSubArray<T>(T[] array, Range range)
         {
