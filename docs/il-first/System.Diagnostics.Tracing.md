@@ -7,7 +7,7 @@ A CoreLib library served from the framework's IL: its row of the per-library tab
 
 | Library (switch) | Correctness (samples from IL) | Binary size, IL / shadow | Compile cpu, IL / shadow | Speed, IL / shadow (time) | Lines removed on a flip | Decision | NativeAOT on the same host, csharpc / NativeAOT (`tools/il-first/measure-aot.sh`: stripped size; compile cpu; run, median of 7; instructions) |
 |---|---|---|---|---|---|---|---|
-| System.Diagnostics.Tracing (`src/Csharpc/upstream-types/System.Diagnostics.Tracing.txt`, #423): `EventSource` with the manifest, `WriteEvent*`, `Write<T>` (TraceLogging), `GenerateManifest`, `SendCommand`, `GetSources`; `EventListener` and its event args; `EventCounter`, `IncrementingEventCounter`, `PollingCounter`, `IncrementingPollingCounter` with the counters' polling thread; the attributes | the tracing samples (446, 447, 1040 to 1044, 1210, 1211, 846) and the two new ones byte-identical to real .NET at -O0 and -O2 (24 runs) and via IL (12); `tests/size.sh` 12 of 12, none grown (hello 28 544 B, exceptions 36 928 and typeinfo 43 784 unchanged, async 266 128 to 266 032, json 1 661 656 to 1 661 224); `tests/slicer.sh` (see the commit). New samples, recorded from .NET: 1470 (event counters delivered to a listener: the four counter kinds' payloads, metadata, the polling thread), **silently different on the shadow** (`EventCounter.ToString` printed `Mean NaN`, and no counter payload ever arrived); 1471 (`GenerateManifest` with keywords, tasks, opcodes, enum maps and the string table, the Strict errors, `SendCommand`, `GetSources`), a compile error on the shadow (CSLLVM0002) | `tracing_throughput` 1 072 456 to 2 337 640 B (2.18x: the framework's manifest builder, TraceLogging's type analysis and the counters, the reflection metadata of the event source's methods; **NativeAOT 3 788 432**). Programs that never touch EventSource do not grow (above) | 22.9 / 47.7 s user (the framework's EventSource is 4 300 lines of IL against the shadow's 1 450) | `tracing_throughput`: median of 7 0.57 to 0.50 s, **4 524 M to 3 826 M instructions (0.85x)** | 1 579 (`corelib/Tracing/*`, the compile-time event blob); the whole change 1 642 deleted, 1 107 added | **From IL, flipped.** What the IL asks of the runtime is csharpc's (below): reflection over the event source class, EventPipe's QCalls as a disabled EventPipe, and four small contract members | `tracing_throughput`: 2 337 680 / 3 788 432 B; compile cpu 45.1 / 18.9 s; run **454 / 354 ms (1.28x)** (median of 3, loaded host; follow-up #454) |
+| System.Diagnostics.Tracing (`src/Csharpc/upstream-types/System.Diagnostics.Tracing.txt`, #423): `EventSource` with the manifest, `WriteEvent*`, `Write<T>` (TraceLogging), `GenerateManifest`, `SendCommand`, `GetSources`; `EventListener` and its event args; `EventCounter`, `IncrementingEventCounter`, `PollingCounter`, `IncrementingPollingCounter` with the counters' polling thread; the attributes | the tracing samples (446, 447, 1040 to 1044, 1210, 1211, 846) and the two new ones byte-identical to real .NET at -O0 and -O2 (24 runs) and via IL (12); `tests/size.sh` 12 of 12, none grown (hello 28 544 B, exceptions 36 928 and typeinfo 43 784 unchanged, async 266 128 to 266 032, json 1 661 656 to 1 661 224); `tests/slicer.sh` (see the commit). New samples, recorded from .NET: 1470 (event counters delivered to a listener: the four counter kinds' payloads, metadata, the polling thread), **silently different on the shadow** (`EventCounter.ToString` printed `Mean NaN`, and no counter payload ever arrived); 1471 (`GenerateManifest` with keywords, tasks, opcodes, enum maps and the string table, the Strict errors, `SendCommand`, `GetSources`), a compile error on the shadow (CSLLVM0002) | `tracing_throughput` 1 072 456 to 2 337 640 B (2.18x: the framework's manifest builder, TraceLogging's type analysis and the counters, the reflection metadata of the event source's methods; **NativeAOT 3 788 432**). Programs that never touch EventSource do not grow (above) | 22.9 / 47.7 s user (the framework's EventSource is 4 300 lines of IL against the shadow's 1 450) | `tracing_throughput`: median of 7 0.57 to 0.50 s, **4 524 M to 3 826 M instructions (0.85x)** | 1 579 (`corelib/Tracing/*`, the compile-time event blob); the whole change 1 642 deleted, 1 107 added | **From IL, flipped.** What the IL asks of the runtime is csharpc's (below): reflection over the event source class, EventPipe's QCalls as a disabled EventPipe, and four small contract members | `tracing_throughput`: 2 337 680 / 3 788 432 B; compile cpu 45.1 / 18.9 s; run 454 / 354 ms (1.28x) (median of 3, loaded host); after #454 (below) **307 / 355 ms (0.86x)**, 2 506 M / 3 026 M instructions |
 
 ## What stays csharpc's (the contract)
 
@@ -20,8 +20,9 @@ A CoreLib library served from the framework's IL: its row of the per-library tab
   and TraceLogging's `[EventData]`/`[EventField]`/`[EventIgnore]`, keeps an `[EventData]` type's property accessors and what a
   `[DynamicDependency(PublicProperties)]` names; the slice's own types answer the framework's attribute queries with the attributes kept.
 - **EventPipe** (`corelib/UpstreamTracing.cs`): CoreLib's QCalls bind by name to C# exports, like the libSystem.Native contract. No session
-  ever exists (`Enable` answers 0, which the framework's dispatcher takes as "not enabled"), events are never defined or written,
-  `CreateProvider` answers a handle that is never dereferenced, and the thread's activity id is kept per thread with
+  ever exists (`Enable` answers 0, which the framework's dispatcher takes as "not enabled"), events are never written (`WriteEventData`
+  does nothing), `CreateProvider` and `DefineEvent` answer handles that are never dereferenced (`DefineEvent`'s is non-zero, so
+  TraceLogging defines each `Write<T>` event once, #454), and the thread's activity id is kept per thread with
   `eventpipeinternal.cpp`'s semantics. A QCall without a contract is now a stub that ends the program with the "not supported by csharpc
   yet" diagnostic, never a dlopen of "QCall".
 - **Contract members** (slicer profile): `GetHelperCallFirstArg` answers -1 (NativeAOT's CoreLib has no IL to read for the WriteEvent id
@@ -140,6 +141,40 @@ The probe of 2026-11-20 (a listener created at start, `EventSourceSupport=true`)
 `System.Runtime` counters. Before #455 a csharpc listener saw the program's own sources only; the sources and counters are served now
 (above), and the runtime's GC, contention and thread-pool events (phase 2). Out-of-process sessions (EventPipe files, the diagnostics port,
 LTTng, ETW on Linux) do not exist.
+
+## Throughput against NativeAOT (#454)
+
+`tracing_throughput` (`tools/il-first/bench/`), x86-64 Linux, median of 15 runs, csharpc at the same main commit before and after
+interleaved with NativeAOT's build (`EventSourceSupport=true`), instructions by callgrind. The host is shared: another round, with load,
+gave 475 / 411 / 412 ms (after: 1.00x). The instruction counts do not move.
+
+| | before | after | NativeAOT |
+|---|---|---|---|
+| run, median of 15 | 383 ms (1.08x) | 307 ms (0.86x) | 355 ms |
+| instructions | 3 037 M | 2 506 M | 3 026 M |
+| stripped size | 4 286 056 B | 4 281 960 B | 3 788 432 B |
+
+The two binaries ran about as many instructions (NativeAOT spends 12 % of its own clearing allocation contexts, csharpc's collector
+does not), but csharpc spent them in three places NativeAOT does not, each fixed in general:
+
+- `EventSource.Write<T>`: TraceLogging's `NameInfo.GetOrCreateEventHandle` keeps each event's EventPipe handle and defines it again while
+  the handle is 0, which csharpc's `DefineEvent` answered, so every self-describing event generated its EventPipe metadata anew under a lock
+  (188 M, 6 %). `DefineEvent` now answers a placeholder handle and each event is defined once, as in NativeAOT. The framework now calls
+  `WriteEventData` for these events, which it skipped at handle 0: an empty function, where NativeAOT's finds no session.
+- Type tests against a value type (`value switch { int i => .., long l => .., string s => .. }` over the payload in the listener): a failed
+  test walked the object's base chain and called the runtime's out-of-line `isinst_slow` (198 M, of which 176 M from the listener's
+  switch and 22 M from the repeated metadata generation above). A box is only ever its own type's (struct,
+  enum and primitive tables have no subclasses, and `System.ValueType`/`System.Enum` are abstract tables without the value-type flag), so
+  `csrt_isinst_class` now answers after the exact compare when the target is a value type; casts (`csrt_castclass`) share it.
+- `PropertyInfo.GetValue` (TraceLogging reads each payload property of a `Write<T>` through it): every call looked its getter's `MethodInfo`
+  up in the reflection layer's member table under a lock (116 M). `RuntimePropertyInfo` now keeps its accessors once found (the same
+  instances, so `==` between `GetGetMethod()` results still holds).
+
+Other programs, before to after: `json_throughput` 414.2 M instructions unchanged, `linq_throughput` 15 292 to 15 289 M,
+`collections_throughput` 2 820.9 to 2 821.9 M (+0.04 %, the added flag test); their times and sizes are the same.
+
+Samples: 1740 (type tests and casts over boxes of every kind, also through generic code), 1741 (repeated `Write<T>` of interleaved
+events and sources, a name reused with another payload type, `PropertyInfo` accessor identity), recorded from .NET.
 
 ## Security review
 

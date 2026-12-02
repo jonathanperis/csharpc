@@ -852,6 +852,10 @@ void* csrt_isinst_class(void* obj, const csrt_MethodTable* type) {
     if (!obj) return NULL;
     const csrt_MethodTable* objmt = ((csrt_Object*)obj)->mt;
     if (objmt == type) return obj;
+    // A boxed struct, enum or primitive is only ever its own table (nothing derives from one, and System.ValueType / System.Enum
+    // are abstract tables without the flag), so a failed exact compare is the answer: `o switch { int i => .., long l => .. }`
+    // over a payload of mixed boxes fails most tests, which used to walk the base chain and go through isinst_slow (#454).
+    if (type->flags & CSRT_MT_VALUE_TYPE) return NULL;
     if (type->flags & CSRT_MT_INTERFACE) {
         // The object's own interface map (exact_interface_slots' first step); the rest out of line.
         const csrt_InterfaceMapEntry* map = objmt->interfaces;
