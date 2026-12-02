@@ -222,14 +222,14 @@ namespace CsharpcCoreLib
     internal sealed class SharedArrayPoolImpl<T> : ArrayPool<T>
     {
         private const int NumBuckets = 27;
-        /// <summary>Buckets above this one (arrays over 1 Mi elements) are not kept: a server's RSS would hold them.</summary>
-        private const int MaxPooledBucket = 16;
+        /// <summary>Buckets above this one (arrays over 1 Mi elements) are kept in the thread's slot only, not in the shared stacks.</summary>
+        private const int MaxSharedBucket = 16;
         private const int ArraysPerSharedBucket = 32;
 
         // One array per bucket per thread, the first place Rent looks and Return fills (no lock); then the shared stacks.
         [ThreadStatic] private static T[][] t_cache;
-        private readonly T[][][] _shared = new T[MaxPooledBucket + 1][][];
-        private readonly int[] _sharedCounts = new int[MaxPooledBucket + 1];
+        private readonly T[][][] _shared = new T[MaxSharedBucket + 1][][];
+        private readonly int[] _sharedCounts = new int[MaxSharedBucket + 1];
 
         // .NET's Utilities.SelectBucketIndex: Log2((uint)size - 1 | 15) - 3.
         internal static int SelectBucketIndex(int size)
@@ -243,7 +243,7 @@ namespace CsharpcCoreLib
         private T[][] ThreadCache(bool create)
         {
             T[][] cache = t_cache;
-            if (cache == null && create) t_cache = cache = new T[MaxPooledBucket + 1][];
+            if (cache == null && create) t_cache = cache = new T[NumBuckets][];
             return cache;
         }
 
@@ -252,14 +252,14 @@ namespace CsharpcCoreLib
             int bucket = SelectBucketIndex(minimumLength);
             if ((uint)bucket < NumBuckets)
             {
-                if (bucket <= MaxPooledBucket)
+                T[][] cache = ThreadCache(create: false);
+                if (cache != null && cache[bucket] is { } cached)
                 {
-                    T[][] cache = ThreadCache(create: false);
-                    if (cache != null && cache[bucket] is { } cached)
-                    {
-                        cache[bucket] = null;
-                        return cached;
-                    }
+                    cache[bucket] = null;
+                    return cached;
+                }
+                if (bucket <= MaxSharedBucket)
+                {
                     T[][] stack = _shared[bucket];
                     if (stack != null)
                         lock (stack)
@@ -290,13 +290,13 @@ namespace CsharpcCoreLib
                 if (clearArray) Array.Clear(array);
                 if (array.Length != 16 << bucket)
                     throw new ArgumentException("The buffer is not associated with this pool and may not be returned to it.", "array");
-                if (bucket > MaxPooledBucket) return;
                 T[][] cache = ThreadCache(create: true);
                 if (cache != null && cache[bucket] == null)
                 {
                     cache[bucket] = array;
                     return;
                 }
+                if (bucket > MaxSharedBucket) return;
                 T[][] stack = _shared[bucket];
                 if (stack == null)
                 {

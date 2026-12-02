@@ -533,8 +533,12 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
   runner): a 64 KiB stream 1.57x NativeAOT's time (32.07 against 20.38 us), and `Dns` for localhost 1.10x (480 against 438 us; 2.07x csharpc's
   former Winsock copy, which called getaddrinfo directly where .NET's GetAddrInfoExW completes through the port). Async round trips 0.96x,
   connect/accept 0.84x. Executable 1 600 KiB against the copy's 715 and NativeAOT's 1 997.
-- AES-CBC decryption from the framework's IL 1.5x-1.9x NativeAOT's time on every OS (`benchmarks/tls/crypto_hash_aes.cs`: 1 MiB, Linux
-  1.92x, macOS 1.51x, Windows 1.57x; `CryptoStream` 1.32x on Windows), while encryption, hashing, HMAC, PBKDF2 and RNG are at parity (#449).
+- AES-CBC decryption from the framework's IL (`benchmarks/tls/crypto_hash_aes.cs`, 1 MiB, #449): 2.12x NativeAOT's time on Linux, 1.55x
+  once `ArrayPool<T>.Shared` keeps the 2 MiB array it rents (macOS 1.51x and Windows 1.57x were measured before that). What is left is
+  fresh pages for large arrays (about 800 us per MiB on the host measured against 15-40 us to clear resident memory): glibc unmaps a
+  sweep's freed blocks when they are many, so which loops pay depends on where collections fall. That phase also moves the 16-iteration
+  `CryptoStream` row (0.60x to 1.54x with the pool; 0.50x at twice the iterations); a standalone loop costs the same before and after.
+  `ArrayPool<T>.Shared` does not trim its per-thread arrays as .NET does on gen-2 collections.
 - IL lowering: List.Add from the framework IL costs 33 % more instructions than the shadow (NoInlining AddWithResize blocks
   promotion of size/version) (#259).
 - ComponentModel (`componentmodel_throughput`) 1.14x after #465 with fewer instructions (1.02 G vs 1.05 G): kernel time from
