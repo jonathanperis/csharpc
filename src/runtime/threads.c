@@ -1265,6 +1265,11 @@ static csrt_Event* event_resolve_slow(csrt_Event* e, csrt_Event** handle) {
         if (e->flags & EVENT_ALIAS_INVALID) { throw_msg(&mt_invalid_operation, "The handle is invalid."); return NULL; }
         csrt_Event* t = e->target;
         if (!t) { throw_no_handle(e); return NULL; }
+        if (t->flags & EVENT_ALIAS) {  // its handle was replaced since: what the old SafeWaitHandle names is the object's own state
+            if (t->flags & EVENT_DISPOSED) { throw_object_disposed(); return NULL; }
+            *handle = t;
+            return t;
+        }
         *handle = t;
         return t->flags ? event_resolve_slow(t, handle) : t;  // the named state, or a closed handle's ObjectDisposedException
     }
@@ -1295,11 +1300,11 @@ __attribute__((weak)) bool csrt_wait_handle_hold_safe(csrt_Event* e) { (void)e; 
 __attribute__((weak)) void csrt_wait_handle_release_safe(csrt_Event* e) { (void)e; }
 __attribute__((weak)) void csrt_wait_handle_dispose_safe(csrt_Event* e) { (void)e; }
 
-/// The handle's last reference is gone (its SafeWaitHandle's ReleaseHandle, or below). An alias keeps no state of its own to close.
+/// The handle's last reference is gone (its SafeWaitHandle's ReleaseHandle, or below). For an object whose handle was replaced, it is
+/// the one it had first: what the object itself uses is its alias's target.
 void csrt_event_close(csrt_Event* e) {
-    if (__atomic_load_n(&e->flags, __ATOMIC_ACQUIRE) & EVENT_ALIAS) return;
     int32_t old = __atomic_fetch_or(&e->flags, EVENT_DISPOSED, __ATOMIC_ACQ_REL);
-    if (!(old & EVENT_DISPOSED) && e->target) s_mutex_op(MUTEX_CLOSE, e);  // a named mutex's name lives until its last handle is closed
+    if ((old & (EVENT_DISPOSED | EVENT_THIN)) == EVENT_THIN) s_mutex_op(MUTEX_CLOSE, e);  // a named mutex's name lives until its last handle is closed
 }
 
 /// Takes a reference: 1 held, 0 the handle is closed, -1 its SafeWaitHandle counts (handle_hold asks it; the corelib runs then).
@@ -1562,7 +1567,7 @@ int32_t csrt_event_wait_token(csrt_Event* e, int32_t ms, const int32_t* source) 
 /// NULL for an object with an invalid handle. One without a handle gets an invalid one, as .NET's SafeWaitHandle getter gives it.
 csrt_Event* csrt_event_hold(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
-    while (e->flags & EVENT_ALIAS) {
+    if (e->flags & EVENT_ALIAS) {
         if (e->flags & EVENT_ALIAS_INVALID) return NULL;
         if (!e->target) { __atomic_fetch_or(&e->flags, EVENT_ALIAS_INVALID, __ATOMIC_ACQ_REL); return NULL; }
         e = e->target;
@@ -1572,7 +1577,16 @@ csrt_Event* csrt_event_hold(csrt_Event* e) {
 }
 
 /// The state a wait through a handle from csrt_event_hold uses (kept by the registration: the object may be given another handle).
-csrt_Event* csrt_event_state(csrt_Event* handle) { return handle->target ? handle->target : handle; }
+csrt_Event* csrt_event_state(csrt_Event* handle) { return !(handle->flags & EVENT_ALIAS) && handle->target ? handle->target : handle; }
+
+/// The kind of a state (EVENT_MANUAL, ...), and setting an event's, through a handle the caller holds.
+int32_t csrt_event_state_kind(csrt_Event* state) { return state->kind; }
+void csrt_event_state_set(csrt_Event* state) {
+    pthread_mutex_lock(state->mutex);
+    state->count = 1;
+    pthread_cond_broadcast(state->cond);
+    pthread_mutex_unlock(state->mutex);
+}
 
 /// A wait on a state whose handle the caller holds, which csrt_event_cancel_wait ends: results as csrt_event_wait_token's.
 int32_t csrt_event_wait_state(csrt_Event* state, int32_t ms, const int32_t* source) { return event_wait_core(NULL, state, ms, source); }
@@ -1814,7 +1828,7 @@ int32_t csrt_mutex_created_new(void) { return tl_created_new; }
 /// Is the wait handle a handle onto a named mutex? (WaitAny/WaitAll refuse those together with other handles.)
 bool csrt_event_named(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
-    if ((e->flags & (EVENT_ALIAS | EVENT_ALIAS_INVALID)) == EVENT_ALIAS && e->target) return csrt_event_named(e->target);
+    if ((e->flags & (EVENT_ALIAS | EVENT_ALIAS_INVALID)) == EVENT_ALIAS && e->target && !(e->target->flags & EVENT_ALIAS)) return csrt_event_named(e->target);
     return (e->flags & EVENT_THIN) != 0;
 }
 
@@ -1824,7 +1838,7 @@ bool csrt_event_named(csrt_Event* e) {
 /// csrt_wait_handle_dispose.
 void csrt_event_dispose(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
-    if (e->flags & (EVENT_DISPOSED | EVENT_ALIAS)) return;
+    if (e->flags & EVENT_ALIAS) return;
     if (e->kind == EVENT_COUNTDOWN || !is_runtime_wait_handle_mt(e->mt)) return;  // ManualResetEventSlim, CountdownEvent: no handle
     int32_t v = __atomic_load_n(&e->refs, __ATOMIC_ACQUIRE), next;
     do {
@@ -1848,7 +1862,7 @@ void csrt_wait_handle_set(csrt_Event* e, void* safe, csrt_Event* target, bool in
     if (!e) csrt_throw_null_reference();
     CSRT_STORE_REF(e->target, target);
     CSRT_STORE_REF(e->name, (csrt_String*)safe);
-    __atomic_store_n(&e->flags, EVENT_ALIAS | (invalid ? EVENT_ALIAS_INVALID : 0), __ATOMIC_RELEASE);
+    __atomic_store_n(&e->flags, EVENT_ALIAS | (invalid ? EVENT_ALIAS_INVALID : 0) | (e->flags & EVENT_DISPOSED), __ATOMIC_RELEASE);
 }
 
 /// The SafeWaitHandle object an alias holds (NULL: none, or not an alias), for WaitHandle.SafeWaitHandle's getter.
@@ -1867,7 +1881,12 @@ bool csrt_wait_handle_is_alias(csrt_Event* e) {
 void* csrt_wait_handle_identity(csrt_Event* e) {
     if (!e) return NULL;
     for (int i = 0; i < 4 && e->flags; i++) {
-        if (e->flags & EVENT_ALIAS) { if (e->flags & EVENT_ALIAS_INVALID) return NULL; e = e->target; if (!e) return NULL; }
+        if (e->flags & EVENT_ALIAS) {
+            if (e->flags & EVENT_ALIAS_INVALID) return NULL;
+            e = e->target;
+            if (!e) return NULL;
+            if (e->flags & EVENT_ALIAS) return e->flags & EVENT_DISPOSED ? NULL : e;
+        }
         else if (e->flags & EVENT_DISPOSED) return NULL;
         else return e->target ? e->target : e;
     }

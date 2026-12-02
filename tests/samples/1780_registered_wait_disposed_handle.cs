@@ -146,9 +146,20 @@ for (int i = 0; i < 200; i++)
     var e = new ManualResetEvent(false);
     var other = new ManualResetEvent(false);
     var r = ThreadPool.RegisterWaitForSingleObject(e, callback, null, 100, true);
+    var own = e.SafeWaitHandle;
     e.SafeWaitHandle = other.SafeWaitHandle;
     e.Set();
     Console.WriteLine($"replaced: called {called.WaitOne(30000)}, timed out {timedOut}, other {other.WaitOne(0)}, {r.Unregister(null)}");
+    other.Reset();
+    r = ThreadPool.RegisterWaitForSingleObject(e, callback, null, -1, true);
+    e.SafeWaitHandle = own;
+    var sharing = new ManualResetEvent(false) { SafeWaitHandle = own };
+    Console.WriteLine($"own again: {sharing.Set()} {e.WaitOne(0)} {other.WaitOne(0)}, set {other.Set()}, called {called.WaitOne(30000)} {timedOut}, {r.Unregister(null)}");
+    own.Dispose();
+    Console.WriteLine($"own closed: {Closed(e)}, {Closed(sharing)}, {other.WaitOne(0)}");
+    e.SafeWaitHandle = other.SafeWaitHandle;
+    r = ThreadPool.RegisterWaitForSingleObject(new ManualResetEvent(false), callback, null, -1, true);
+    Console.WriteLine($"blocking: {r.Unregister(new Bare())}, bare: {Try(() => new Bare().WaitOne(0))}");
 }
 Console.WriteLine(Try(() => ThreadPool.RegisterWaitForSingleObject(null!, null!, null, -2, true)));
 Console.WriteLine(Try(() => ThreadPool.RegisterWaitForSingleObject(null!, null!, null, 3000000000u, true)));
@@ -156,6 +167,8 @@ Console.WriteLine(Try(() => ThreadPool.RegisterWaitForSingleObject(null!, null!,
 Console.WriteLine(Try(() => ThreadPool.RegisterWaitForSingleObject(null!, null!, null, TimeSpan.FromMilliseconds(-2), true)));
 Console.WriteLine(Try(() => ThreadPool.RegisterWaitForSingleObject(null!, null!, null, TimeSpan.FromDays(40), true)));
 Console.WriteLine(Try(() => ThreadPool.RegisterWaitForSingleObject(called, null!, null, -1, true)));
+
+sealed class Bare : WaitHandle { }
 
 sealed class Borrowed : WaitHandle
 {

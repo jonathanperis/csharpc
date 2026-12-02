@@ -247,6 +247,8 @@ public sealed partial class FunctionCodeGen
             LLVMValueRef[] args = [_this, .. baseCtor.Parameters.Select(p => Constant(p.ExplicitDefaultValue, S(p.Type)))];
             _b.Call(f.Type, f.Fn, args);
         }
+        else if (ModuleCodeGen.IsRuntimeWaitHandleBase(_method.ContainingType.BaseType))
+            CallRuntime("csrt_wait_handle_init", L.Void, [L.Ptr], _this);
         _b.RetVoid();
         Finish();
     }

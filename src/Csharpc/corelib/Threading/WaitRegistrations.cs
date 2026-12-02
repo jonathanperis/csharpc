@@ -62,7 +62,7 @@ namespace CsharpcCoreLib
                     _event = CoreIntrinsics.csrt_event_state(_hold);
                 }
                 MutexWaits.Registered();
-                if (_hold != null && !named && CoreIntrinsics.csrt_event_kind(_event) == 4)
+                if (_hold != null && !named && CoreIntrinsics.csrt_event_state_kind(_event) == 4)
                 {
                     RestartTimeout();
                     MutexWaits.Add(this);
@@ -158,8 +158,9 @@ namespace CsharpcCoreLib
             try
             {
                 // .NET sets an event whatever the object is: a mutex or a semaphore is not one.
-                if (CoreIntrinsics.csrt_event_kind(handle) > 1) throw new InvalidOperationException("The handle is invalid.");
-                CoreIntrinsics.csrt_event_set(handle, 1);
+                object state = CoreIntrinsics.csrt_event_state(handle);
+                if (CoreIntrinsics.csrt_event_state_kind(state) > 1) throw new InvalidOperationException("The handle is invalid.");
+                CoreIntrinsics.csrt_event_state_set(state);
             }
             finally
             {
@@ -499,9 +500,11 @@ namespace CsharpcCoreLib
         public static void Set(WaitHandle handle, SafeWaitHandle value)
         {
             if (handle == null) throw new NullReferenceException();
+            if (CoreIntrinsics.csrt_event_named(handle) && !CoreIntrinsics.csrt_wait_handle_is_alias(handle))
+                throw new NotSupportedException("Replacing the SafeWaitHandle of a named mutex is not supported by csharpc yet.");
             if (value == null) { CoreIntrinsics.csrt_wait_handle_set(handle, null, null, false); return; }
             object target = ((SafeWaitHandleImpl)(object)value)._event;
-            if (ReferenceEquals(target, handle)) return; // its own handle back: nothing changes
+            if (ReferenceEquals(target, handle) && !CoreIntrinsics.csrt_wait_handle_is_alias(handle)) return; // its own handle: nothing changes
             if (target == null)
             {
                 if (value.IsInvalid) { CoreIntrinsics.csrt_wait_handle_set(handle, value, null, true); return; }
