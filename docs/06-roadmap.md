@@ -522,7 +522,7 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
   CountdownEvent, 1.19-1.21 on Barrier and 0.78-1.00 on SpinUntil; the whole program 1.16-1.18, with quartiles 0.84-1.79. Both make the
   same system calls (sched_yield, futex) in the same numbers, and their threads are off the CPU most of the time, so the wall time
   measures the scheduler slices other processes take on a loaded 4-core host. Re-measure on a quiet machine before treating Barrier as
-  a loss. Thread.SpinWait spins .NET's normalized yield (about 37 ns) since #NNN.
+  a loss. Thread.SpinWait spins .NET's normalized yield (about 37 ns) since #564.
 - Ascii and Base64 from CoreLib IL 1.95x slower: the ISA paths are not taken (#434).
 - Tracing from IL: EventSource throughput 1.28x slower (#454).
 - Task tracing: TplEventSource and AsyncProfilerEventSource exist at .NET's first-use points, but csharpc's own task scheduler raises
