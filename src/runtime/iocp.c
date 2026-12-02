@@ -7,13 +7,15 @@
 // csharpc's collector does not know, so these run them on csharpc's thread pool instead. The C# side binds the framework's P/Invokes
 // to these functions by name (corelib/UpstreamThreadPoolIo.cs).
 //
-// One completion port serves the process. Once it exists, csharpc's idle pool workers sleep in it (async.c, csrt_PoolPort; a program
-// without overlapped I/O links none of this) and the kernel hands a packet straight to one of them, as it does to the workers of the
-// Windows thread pool NativeAOT uses: no thread in between. Work queued to the pool wakes a sleeper with a packet whose key is null. A
-// callback that blocks holds only its own worker; when every worker is busy, the pool itself polls the port, so packets keep their place
-// among queued work. A completion runs without an execution-context flow (the managed callback restores the operation's own, as in .NET).
+// One completion port serves the process. One poller thread (a csharpc background thread) dequeues packets in batches
+// (GetQueuedCompletionStatusEx) and hands each to csharpc's thread pool (async.c, csrt_pool_queue_io; a program without overlapped
+// I/O links none of this), so a callback that blocks never
+// stops the dequeueing; .NET's own pool hands completions to its workers the same way. A worker that ran the completion of a bulk
+// transfer waits in the port itself instead (async.c), so that the kernel hands it the next one without a thread in between, as it does to
+// the Windows thread pool's workers; the port releases the thread that waited last first, and the poller takes whatever no worker waits for. A completion runs without an execution-context
+// flow (the managed callback restores the operation's own, as in .NET).
 //
-// Completions are told apart by their completion key, which only this file hands out: the address of an IoKey, whose kind says how to run it.
+// Packets are told apart by their completion key, which only this file hands out: the address of an IoKey, whose kind says how to run it.
 //   - KEY_TPIO, a thread-pool I/O object: the packet is the completion of an operation on a bound handle. Its result and byte count are
 //     the OVERLAPPED's IO_STATUS_BLOCK (Internal, InternalHigh), an NTSTATUS mapped to the Win32 error GetQueuedCompletionStatus would
 //     return (RtlNtStatusToDosError for a failure, 0 for success or an informational status), as .NET's IOCP poller reads it.
@@ -41,7 +43,10 @@
 #include <stdlib.h>
 #include <windows.h>
 
-void csrt_pool_set_port(const csrt_PoolPort* port);  // async.c
+bool csrt_start_background_thread(void (*loop)(void));  // threads.c
+void csrt_pool_queue_io(const csrt_PoolPort* port, void* key, void* packet);  // async.c
+void csrt_pool_wake_returned(void);
+void csrt_os_thread_name(const char* name);
 void* csrt_call_catching_void(void (*fn)(void*), void* arg);
 _Noreturn void csrt_unhandled_exception(void* exception);
 ULONG WINAPI RtlNtStatusToDosError(LONG status);          // ntdll
@@ -87,36 +92,51 @@ static HANDLE s_port;
 static SRWLOCK s_bound_lock = SRWLOCK_INIT;
 static Context* s_bound;
 
-static void dispatch(void* key, void* packet);
+static bool dispatch(void* key, void* packet);
 
-// What the pool (async.c) does with the port. Only this file posts packets: a null key is the pool's wake-up.
-static bool port_take(DWORD timeout, void** key, void** packet) {
-    OVERLAPPED_ENTRY entry;
-    ULONG count = 0;
-    if (!GetQueuedCompletionStatusEx(s_port, &entry, 1, &count, timeout, FALSE) || count == 0) return false;
-    *key = (void*)entry.lpCompletionKey;
-    *packet = entry.lpOverlapped;
-    return true;
-}
+// A completion that moved at least this much: more transfers like it keep the CPUs busy copying, so a thread that polls for work, or one more
+// thread switch, costs them time. Below it (requests, replies) a polling worker takes the next packet sooner than a sleeping one.
+enum { BULK_BYTES = 16384 };
 
 static bool port_wait(void** key, void** packet) {
+    OVERLAPPED_ENTRY entry;
+    ULONG count = 0;
     // Fails only when the port is gone (never, while the process runs).
-    while (!port_take(INFINITE, key, packet)) SwitchToThread();
+    while (!GetQueuedCompletionStatusEx(s_port, &entry, 1, &count, INFINITE, FALSE) || count == 0) SwitchToThread();
+    *key = (void*)entry.lpCompletionKey;
+    *packet = entry.lpOverlapped;
     return *key != NULL;
 }
 
-static bool port_poll(void** key, void** packet) { return port_take(0, key, packet); }
 static bool port_wake(void) { return PostQueuedCompletionStatus(s_port, 0, 0, NULL); }
 
-static const csrt_PoolPort s_pool_port = { port_wait, port_poll, port_wake, dispatch };
+static const csrt_PoolPort s_pool_port = { dispatch, port_wait, port_wake };
+
+static void poll_loop(void) {
+    csrt_os_thread_name(".NET IOCP Poller");
+    OVERLAPPED_ENTRY entries[64];
+    for (;;) {
+        ULONG count = 0;
+        // Fails only when the port is gone (never, while the process runs) or with nothing dequeued.
+        if (!GetQueuedCompletionStatusEx(s_port, entries, 64, &count, INFINITE, FALSE)) continue;
+        for (ULONG i = 0; i < count; i++)
+            if (entries[i].lpCompletionKey) csrt_pool_queue_io(&s_pool_port, (void*)entries[i].lpCompletionKey, entries[i].lpOverlapped);
+            else csrt_pool_wake_returned();  // meant for a worker in the port
+    }
+}
 
 static void port_init(void) {
     // The pool decides how many of its threads run; the port releases any that wait.
-    s_port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0x7FFF);
-    if (s_port) csrt_pool_set_port(&s_pool_port);
+    HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0x7FFF);
+    if (!port) return;
+    s_port = port;
+    if (!csrt_start_background_thread(poll_loop)) {
+        CloseHandle(port);
+        s_port = NULL;
+    }
 }
 
-/// The process's completion port, created on first use; NULL (and the thread's last error) if that failed.
+/// The process's completion port, created with its poller on first use; NULL (and the thread's last error) if that failed.
 static HANDLE port(void) {
     pthread_once(&s_once, port_init);
     if (!s_port) SetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -275,8 +295,9 @@ static void call_packet(void* p) {
 
 /// A dequeued packet, on a pool thread (async.c's run_item). The managed callback is an [UnmanagedCallersOnly] method: an exception
 /// that escapes it is unhandled, as in .NET.
-static void dispatch(void* key, void* packet) {
+static bool dispatch(void* key, void* packet) {
     Call call = { key, packet };
+    bool bulk = call.key->kind == KEY_TPIO && ((OVERLAPPED*)packet)->InternalHigh >= BULK_BYTES;  // before the callback frees it
     void* exception = csrt_call_catching_void(call_packet, &call);
     switch (call.key->kind) {
         case KEY_TPIO: tpio_release((TpIo*)call.key); break;
@@ -289,5 +310,6 @@ static void dispatch(void* key, void* packet) {
         }
     }
     if (exception) csrt_unhandled_exception(exception);
+    return bulk;
 }
 #endif

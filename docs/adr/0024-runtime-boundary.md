@@ -441,18 +441,21 @@ runtime. Allocation and freeing of `NativeOverlapped` (exactly once: `FreeNative
 
 | Function | Contract |
 |---|---|
-| `void* csrt_tpio_create(HANDLE file, void* callback, void* context)` | `CreateThreadpoolIo`: binds `file` to the process's completion port (created on first use). NULL with the thread's last error: an invalid handle (`ERROR_INVALID_HANDLE`) or one already bound to a port (`ERROR_INVALID_PARAMETER`), which `ThreadPoolBoundHandle.BindHandle` turns into .NET's `ArgumentException`s |
+| `void* csrt_tpio_create(HANDLE file, void* callback, void* context)` | `CreateThreadpoolIo`: binds `file` to the process's completion port (created with its poller on first use). NULL with the thread's last error: an invalid handle (`ERROR_INVALID_HANDLE`) or one already bound to a port (`ERROR_INVALID_PARAMETER`), which `ThreadPoolBoundHandle.BindHandle` turns into .NET's `ArgumentException`s |
 | `void csrt_tpio_start(void* io)` / `csrt_tpio_cancel` / `csrt_tpio_close` | `StartThreadpoolIo` before each operation; `CancelThreadpoolIo` when that operation failed without queueing a packet; `CloseThreadpoolIo` when the bound handle is disposed. The object is reference-counted (one for the caller, one per started operation) and freed after its last packet has run |
 | `OVERLAPPED* csrt_iocp_routine_begin(OVERLAPPED* caller, void* callback, void** routine)`, `void csrt_iocp_routine_abandon(OVERLAPPED*)` | a call completed through an `LPLOOKUPSERVICE_COMPLETION_ROUTINE` (`GetAddrInfoExW`): Windows gets the runtime's OVERLAPPED (with the caller's `hEvent`) and routine instead of the caller's; `callback(error, bytes, caller)` runs on a pool thread. Abandon when the call did not pend |
 | `void* csrt_iocp_context_begin(void* callback, void* context, int32_t one_shot, size_t extra, void** routine, void** extra_out)`, `csrt_iocp_context_end`, `csrt_iocp_context_bind(record, HANDLE)`, `csrt_iocp_context_unbind(HANDLE)` | a call completed through a `(context, argument)` routine (`DnsQueryEx`: one shot; `NotifyStableUnicastIpAddressTable`: repeating until `CancelMibChangeNotify2`): Windows gets the record as the context; `callback(context, argument)` runs on a pool thread. `extra` zeroed bytes (a copied request) live as long as the record. A repeating registration is bound to its cancel handle and ends when the cancel returns (no routine call is then running or will start) |
 
-**Threading.** One completion port per process. Once it exists, csharpc's idle pool workers sleep in it
-(`GetQueuedCompletionStatusEx`, one packet at a time; `csrt_PoolPort` in `csrt.h` is the interface between `async.c` and `iocp.c`), so the
-kernel hands a packet straight to a worker, which runs the managed callback without an execution-context flow; the IL restores the
-operation's captured context itself. Work queued to the pool wakes a sleeper with a packet whose key is null. A callback that blocks (a
-continuation waiting for another operation) holds only its own worker; when every worker is busy, they move waiting packets to the pool's
-queue at most once a millisecond, so self-requeueing work can't starve them. (Until the 64 KiB-stream loss was fixed, one poller thread
-dequeued and queued every packet: a second thread switch per completion.) The routines Windows calls on its own threads (`GetAddrInfoExW`'s, `DnsQueryEx`'s, the address-table one) run no
+**Threading.** One completion port per process and one poller, a csharpc background thread named ".NET IOCP Poller", which dequeues up to
+64 packets at a time (`GetQueuedCompletionStatusEx`) and queues each to csharpc's thread pool as a work item without an execution-context
+flow; the managed callback runs on a pool thread, and
+the IL restores the operation's captured context itself. A callback that blocks (a continuation waiting for another operation) never
+stops the dequeueing. A worker that ran the completion of a bulk transfer (16 KiB or more) waits for its next work in the port itself, without
+polling first: the port releases the thread that waited last first, so the kernel hands it the next packet directly, and the poller takes
+whatever no worker waits for. A packet with a null key wakes such a worker for queued work; it runs any packet it is handed, and goes back to
+the pool's queue after one that was not bulk. When every worker is blocked where the pool cannot see it (`Thread.Sleep`, a synchronous
+receive), the poller queues the packets and the pool's starvation check (every 100 ms) adds a worker: at most about 200 ms after the last
+worker took work, plus 100 ms for each further worker needed, as for any queued work. The routines Windows calls on its own threads (`GetAddrInfoExW`'s, `DnsQueryEx`'s, the address-table one) run no
 managed code there: they record their arguments and post a packet. An exception that escapes a callback (an `[UnmanagedCallersOnly]`
 method) is unhandled, as in .NET.
 
@@ -465,8 +468,8 @@ with the Winsock error the IL maps to `SocketError`. A forwarded routine passes 
 **Lifetimes and security.** Every record is native memory of `iocp.c`, freed exactly once, after the last packet that can name it has run;
 completion keys are those records' addresses and the port's handle never leaves the file, so no other code can post a packet csharpc would
 run. Cancellation needs nothing of the runtime: `CancelIoEx` is the IL's P/Invoke, and a cancelled operation completes through the port
-like any other. Nothing in the file allocates managed memory or holds a lock while a callback runs. At process exit the pool's workers
-are background threads and stop with the process, as .NET's.
+like any other. Nothing in the file allocates managed memory or holds a lock while a callback runs. At process exit the poller is a
+background thread and stops with the process, as .NET's.
 
 **Not provided, explicit.** `ThreadPool.BindHandle`, `ThreadPool.UnsafeQueueNativeOverlapped` and the `Overlapped` class (the portable
 thread pool's path, which the slicer folds out) are not part of this contract; they stay outside it until a program needs them. A

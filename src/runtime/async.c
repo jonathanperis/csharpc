@@ -207,19 +207,19 @@ static void pool_start_locked(void);
 static void spawn_worker_locked(void);
 
 #ifdef _WIN32
-// The I/O completion port (iocp.c), installed when the program first creates it, so one without overlapped I/O links none of it. From
-// then on idle workers sleep in the port instead of on s_qcond, and the kernel hands a packet to one of them directly (the last to fall
-// asleep, as the Windows thread pool NativeAOT uses), without a thread in between; a queued item wakes a sleeper with an empty packet.
+// The I/O completion port (iocp.c), installed with its first packet, so a program without overlapped I/O links none of it. A worker that ran
+// a bulk completion sleeps in the port instead of on s_qcond; an empty packet wakes it for queued work.
 static const csrt_PoolPort* s_port;
-static int s_wakes;                  // empty packets posted and not dequeued yet: never more than sleepers
-static int64_t s_port_polled_ms;     // when a worker last looked at the port without sleeping in it
+static int s_port_idle;                    // the workers of s_idle that sleep in the port
+static int s_wakes;                        // empty packets posted to it and not dequeued yet: at most one per sleeper
+static _Thread_local bool tl_bulk;         // the packet this worker ran last moved many bytes
 #endif
 
 /// Wakes one sleeping worker (s_idle > 0).
 static inline void wake_worker_locked(void) {
 #ifdef _WIN32
-    if (s_port) {
-        if (s_wakes >= s_idle) return;
+    if (s_idle == s_port_idle) {
+        if (s_wakes >= s_port_idle) return;
         if (s_port->wake()) s_wakes++;
         else if (s_workers < MAX_WORKERS) spawn_worker_locked();  // no memory for a packet: a new worker finds the item
         return;
@@ -292,24 +292,6 @@ static void pool_worker_event(uint32_t id, int active) {
 }
 #endif
 
-#ifdef _WIN32
-/// At most once a millisecond: a system call per work item would cost the queue more than the packets' wait.
-static void poll_port_locked(void) {
-    int64_t now = now_ms();
-    if (now == s_port_polled_ms) return;
-    s_port_polled_ms = now;
-    pthread_mutex_unlock(&s_qlock);
-    void* key; void* packet;
-    while (s_port->poll(&key, &packet)) {
-        if (key) { enqueue_flow(K_IO, key, packet, NULL); continue; }
-        pthread_mutex_lock(&s_qlock);
-        s_wakes--;
-        pthread_mutex_unlock(&s_qlock);
-    }
-    pthread_mutex_lock(&s_qlock);
-}
-#endif
-
 void csrt_os_thread_name(const char* name);
 bool* csrt_thread_mark_threadpool(void);  // threads.c
 void csrt_thread_threadpool_reset(void);
@@ -321,18 +303,19 @@ static void worker_loop(void) {
 #if CSRT_HAS_RUNTIME_EVENTS
     pool_worker_event(CSRT_EV_TP_WORKER_START, __atomic_load_n(&s_workers, __ATOMIC_RELAXED) - __atomic_load_n(&s_idle, __ATOMIC_RELAXED));
 #endif
-    intptr_t kind = 0;
     for (;;) {
-        void* a; void* b; void* flow;
-        // A worker that ran an I/O packet goes back to sleep in the port without polling: what it waits for next is most likely another
-        // packet, which the port hands to a sleeper at once, while a polling worker burns the CPU that moves the socket's bytes (a 64 KiB
-        // loopback stream on a 4-CPU Windows runner: 27 us with polling, 19 without).
-        bool poll = kind != K_IO;
+        intptr_t kind; void* a; void* b; void* flow;
         pthread_mutex_lock(&s_qlock);
         bool got = dequeue_locked(&kind, &a, &b, &flow);
         // One idle worker at a time polls: it takes the next item, and the others sleep. When every idle
         // worker polled, a start-up that hands each of 10,000 database replies to the pool kept all the
         // server's CPUs spinning for the one that worked (TechEmpower's start-up 0.63 -> 1.4 s).
+        bool poll = true;
+#ifdef _WIN32
+        bool in_port = tl_bulk;  // what this worker waits for next is most likely another bulk completion
+        tl_bulk = false;
+        poll = !in_port;
+#endif
         if (!got && poll && s_pool_spin_ns > 0 && s_spinning == 0) {
             // Poll before sleeping: under load the next item comes within microseconds.
             // Adaptive, as .NET's spin-before-block: a poll that finds work restores the full budget, one that
@@ -341,41 +324,16 @@ static void worker_loop(void) {
             // a CPU the server needed (21.6 % of TechEmpower's fortunes profile, where NativeAOT's workers sleep).
             s_spinning++;
             int64_t budget = s_pool_spin_budget_ns;
-#ifdef _WIN32
-            const csrt_PoolPort* port = s_port;
-#endif
             pthread_mutex_unlock(&s_qlock);
             int64_t deadline = now_ns() + budget;
             bool found = true;
-#ifdef _WIN32
-            bool packet = false;
-#endif
             for (int i = 1; __atomic_load_n(&s_qcount, __ATOMIC_RELAXED) == 0; i++) {
                 pool_cpu_relax();
-#ifdef _WIN32
-                // Nobody sleeps in the port: this worker is the only one who can take a packet now.
-                if ((i & 31) == 0 && port && __atomic_load_n(&s_idle, __ATOMIC_RELAXED) == 0 && port->poll(&a, &b)) {
-                    packet = true;
-                    break;
-                }
-#endif
                 if ((i & 31) == 0 && now_ns() >= deadline) { found = false; break; }
             }
             pthread_mutex_lock(&s_qlock);
             s_spinning--;
-#ifdef _WIN32
-            if (packet && a) {
-                kind = K_IO;
-                flow = NULL;
-                s_dequeued++;
-                got = true;
-            } else {
-                if (packet) s_wakes--;
-                got = dequeue_locked(&kind, &a, &b, &flow);
-            }
-#else
             got = dequeue_locked(&kind, &a, &b, &flow);
-#endif
             if (got && found) s_pool_spin_budget_ns = s_pool_spin_ns;
             else if (!found && budget > s_pool_spin_ns / 16) s_pool_spin_budget_ns = budget / 2;
         }
@@ -385,10 +343,12 @@ static void worker_loop(void) {
             pool_worker_event(CSRT_EV_TP_WORKER_WAIT, s_workers - s_idle);
 #endif
 #ifdef _WIN32
-            if (s_port) {
+            if (in_port) {
+                s_port_idle++;
                 pthread_mutex_unlock(&s_qlock);
                 bool packet = s_port->wait(&a, &b);
                 pthread_mutex_lock(&s_qlock);
+                s_port_idle--;
                 s_idle--;
                 if (packet) {
                     kind = K_IO;
@@ -406,10 +366,6 @@ static void worker_loop(void) {
             s_idle--;
             got = dequeue_locked(&kind, &a, &b, &flow);
         }
-#ifdef _WIN32
-        // Workers kept busy by the queue don't sleep in the port: one of them moves the packets that arrived meanwhile to the queue.
-        if (s_port && kind != K_IO && s_idle == 0) poll_port_locked();
-#endif
         // More work than this thread takes and nobody polling for it: wake the next sleeper.
         if (s_qcount > 0 && s_spinning == 0 && s_idle > 0) wake_worker_locked();
         pthread_mutex_unlock(&s_qlock);
@@ -1060,13 +1016,22 @@ void csrt_pool_queue_state(void* action, void* state, int32_t flowContext) {
 }
 
 #ifdef _WIN32
-/// The I/O completion port exists (iocp.c): the pool's idle workers sleep in it from now on, and run its packets without an
-/// execution-context flow (the managed callback restores the operation's own, as in .NET).
-void csrt_pool_set_port(const csrt_PoolPort* port) {
+/// A packet the poller dequeued from the I/O completion port (iocp.c): run on a pool thread, without an execution-context flow (the
+/// managed callback restores the operation's own, as in .NET).
+void csrt_pool_queue_io(const csrt_PoolPort* port, void* key, void* packet) {
+    if (!s_port) {
+        pthread_mutex_lock(&s_qlock);
+        s_port = port;
+        pthread_mutex_unlock(&s_qlock);
+    }
+    enqueue_flow(K_IO, key, packet, NULL);
+}
+
+/// The poller took a wake-up meant for a worker in the port: one that still sleeps there may be all that can run the item it was posted for.
+void csrt_pool_wake_returned(void) {
     pthread_mutex_lock(&s_qlock);
-    if (!s_pool_started) pool_start_locked();
-    s_port = port;
-    pthread_cond_broadcast(&s_qcond);
+    s_wakes--;
+    if (s_qcount > 0 && s_idle > 0) wake_worker_locked();
     pthread_mutex_unlock(&s_qlock);
 }
 #endif
@@ -1690,7 +1655,7 @@ static void run_item(intptr_t kind, void* a, void* b) {
             break;
         }
 #ifdef _WIN32
-        case K_IO: s_port->run(a, b); break;
+        case K_IO: tl_bulk = s_port->run(a, b); break;
 #endif
         case K_TIMER_TASK: csrt_task_try_complete(a); break;
         // Timer thread already transitioned the source; only run registrations here.

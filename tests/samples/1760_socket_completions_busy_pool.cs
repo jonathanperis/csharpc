@@ -1,5 +1,5 @@
 // Socket completions while the thread pool is kept busy: self-requeueing work items and workers that block on asynchronous I/O must not
-// keep a completion from running (on Windows idle workers sleep in the I/O completion port; busy ones poll it), nor must sockets keep
+// keep a completion from running (on Windows a poller thread queues the completions), nor must sockets keep
 // queued work from running.
 using System.Net;
 using System.Net.Sockets;
