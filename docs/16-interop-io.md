@@ -83,7 +83,8 @@ generic delegate types are a `NotSupportedException` / `ArgumentException`. A po
   CNG directly). A shim is added to the link line only when the IL of a chosen assembly P/Invokes it, so a program that reaches
   none links nothing (`hello` is byte-identical with the archives on the link line). `libSystem.Native` is admitted for
   System.Formats.Tar, System.IO.Compression.ZipFile and, in the opt-in native TLS mode, System.Security.Cryptography and
-  System.Net.Security; the other callers (Console, Process, Pipes, the file system watcher) are corelib shadows,
+  System.Net.Security; the other callers (Console, Pipes, the file system watcher) are corelib shadows (Process is the framework's IL
+  over csharpc's C# contract, corelib/IO/SystemNative.Process.cs: posix_spawn, SIGCHLD through the runtime's signal pipe),
   and `Posix.cs` and `Win32.cs` stay until those flip (sockets bind csharpc's C# contract, or Winsock on Windows).
 
 ### Static archives and `DirectPInvoke` (NativeAOT's names)

@@ -47,18 +47,11 @@ namespace CsharpcCoreLib
             var registration = new PosixSignalRegistrationImpl(signo, signal, handler);
             lock (s_lock)
             {
-                if (s_reader == null)
-                {
-                    int fd = SignalPipe();
-                    if (fd < 0) throw new System.ComponentModel.Win32Exception(-fd);
-                    s_reader = new Thread(() => ReadSignals(fd));
-                    s_reader.IsBackground = true;
-                    s_reader.Name = ".NET Signal Handler";
-                    s_reader.Start();
-                }
+                int error = EnsureSignalReader();
+                if (error != 0) throw new System.ComponentModel.Win32Exception(error);
                 if (!s_registrations.TryGetValue(signo, out var list))
                 {
-                    int error = SignalEnable(signo);
+                    error = signo == SigChld && s_sigChldCallback != null ? 0 : Enable(signo);
                     if (error != 0) throw new System.ComponentModel.Win32Exception(error);
                     s_registrations[signo] = list = new List<PosixSignalRegistrationImpl>();
                 }
@@ -81,7 +74,8 @@ namespace CsharpcCoreLib
                     if (list.Count == 0)
                     {
                         s_registrations.Remove(_signo);
-                        SignalDisable(_signo);
+                        // The framework's Process keeps SIGCHLD for itself once it has registered (RegisterForSigChld).
+                        if (_signo != SigChld || s_sigChldCallback == null) SignalDisable(_signo);
                     }
                 }
             }
@@ -94,6 +88,104 @@ namespace CsharpcCoreLib
         [DllImport("__Internal", EntryPoint = "csrt_signal_disable")] private static extern void SignalDisable(int signo);
         [DllImport("__Internal", EntryPoint = "csrt_signal_default")] private static extern void SignalDefault(int signo);
         [DllImport("libc", SetLastError = true)] private static extern nint read(int fd, byte* buffer, nuint count);
+        [DllImport("libc")] private static extern int sigaction(int signo, void* action, void* oldAction);
+        [DllImport("libc", SetLastError = true)] private static extern int waitpid(int pid, int* status, int options);
+        [DllImport("libc")] private static extern int getpid();
+
+#if CSHARPC_TARGET_MACOS
+        private const int SigChld = 20;
+#else
+        private const int SigChld = 17;
+#endif
+        // libSystem.Native's SIGCHLD contract (corelib/IO/SystemNative.Process.cs), as pal_signal.c keeps it: the framework's Process
+        // callback, whether SIGCHLD was ignored before csharpc installed its handler (children then never became zombies, so every one
+        // is reaped), and whether a callback asked for the delayed console configuration.
+        private static delegate* unmanaged<int, int, int> s_sigChldCallback;
+        private static delegate* unmanaged<void> s_sigChldConsoleConfiguration;
+        private static bool s_sigChldWasIgnored;
+        private static volatile bool s_sigChldConsoleConfigurationDelayed;
+
+        /// <summary>The signal pipe and the thread that reads it, created once (under s_lock or not); 0 or an errno.</summary>
+        internal static int EnsureSignalReader()
+        {
+            lock (s_lock)
+            {
+                if (s_reader != null) return 0;
+                int fd = SignalPipe();
+                if (fd < 0) return -fd;
+                s_reader = new Thread(() => ReadSignals(fd));
+                s_reader.IsBackground = true;
+                s_reader.Name = ".NET Signal Handler";
+                s_reader.Start();
+                return 0;
+            }
+        }
+
+        /// <summary>Routes <paramref name="signo"/> to the pipe, first noting whether SIGCHLD was ignored (pal_signal.c's OrigActionFor).</summary>
+        private static int Enable(int signo)
+        {
+            if (signo == SigChld)
+            {
+                byte* old = stackalloc byte[256]; // struct sigaction: the handler comes first
+                if (sigaction(signo, null, old) == 0) s_sigChldWasIgnored = *(nint*)old == 1; // SIG_IGN
+            }
+            return SignalEnable(signo);
+        }
+
+        /// <summary>SystemNative_RegisterForSigChld: from now on each SIGCHLD calls <paramref name="callback"/> on the reading thread.</summary>
+        internal static void RegisterForSigChld(delegate* unmanaged<int, int, int> callback)
+        {
+            lock (s_lock)
+            {
+                if (EnsureSignalReader() != 0) return;
+                bool installed = s_registrations.ContainsKey(SigChld);
+                s_sigChldCallback = callback;
+                if (!installed) Enable(SigChld);
+            }
+        }
+
+        internal static void SetDelayedSigChildConsoleConfigurationHandler(delegate* unmanaged<void> callback) => s_sigChldConsoleConfiguration = callback;
+
+        /// <summary>
+        /// pal_signal.c's SignalHandlerLoop for SIGCHLD: with no Process callback yet, reap every child where that is csharpc's job (SIGCHLD
+        /// was ignored, or this is pid 1); else let the callback reap the framework's children. True when PosixSignalRegistration
+        /// handlers for SIGCHLD are to run too.
+        /// </summary>
+        private static bool OnSigChld()
+        {
+            bool reapAll = s_sigChldWasIgnored || getpid() == 1;
+            bool registered;
+            lock (s_lock) registered = s_registrations.TryGetValue(SigChld, out var list) && list.Count > 0;
+            var callback = s_sigChldCallback;
+            if (callback == null && reapAll)
+            {
+                lock (s_lock)
+                {
+                    if (s_sigChldCallback == null)
+                    {
+                        int status, pid;
+                        do { while ((pid = waitpid(-1, &status, 1 /* WNOHANG */)) < 0 && Marshal.GetLastPInvokeError() == 4 /* EINTR */) { } }
+                        while (pid > 0);
+                    }
+                    callback = s_sigChldCallback;
+                }
+            }
+            if (callback != null && callback(reapAll ? 1 : 0, registered ? 0 : 1 /* configureConsole */) != 0)
+                s_sigChldConsoleConfigurationDelayed = true;
+            return registered;
+        }
+
+        /// <summary>A signal no handler canceled. SIGCHLD's default is to ignore it (pal_signal.c: then the delayed console configuration).</summary>
+        private static void DefaultAction(int signo)
+        {
+            if (signo != SigChld) { SignalDefault(signo); return; }
+            if (s_sigChldConsoleConfigurationDelayed)
+            {
+                s_sigChldConsoleConfigurationDelayed = false;
+                var configure = s_sigChldConsoleConfiguration;
+                if (configure != null) configure();
+            }
+        }
 
         private static readonly object s_lock = new object();
         private static readonly Dictionary<int, List<PosixSignalRegistrationImpl>> s_registrations = new Dictionary<int, List<PosixSignalRegistrationImpl>>();
@@ -137,6 +229,8 @@ namespace CsharpcCoreLib
                 nint n = read(fd, &signo, 1);
                 if (n != 1) { if (n == 0 || Marshal.GetLastPInvokeError() != 4 /* EINTR */) return; continue; }
                 int number = signo;
+                // The framework's Process callback runs here, on the reading thread, as on .NET's signal handling thread.
+                if (number == SigChld && !OnSigChld()) { DefaultAction(number); continue; }
                 // As .NET: SIGINT, SIGQUIT and SIGTERM get a thread of their own (a busy pool can't delay shutdown).
                 if (number is 2 or 3 or 15)
                 {
@@ -154,7 +248,7 @@ namespace CsharpcCoreLib
             PosixSignalRegistrationImpl[] handlers;
             lock (s_lock)
             {
-                if (!s_registrations.TryGetValue(signo, out var list) || list.Count == 0) { SignalDefault(signo); return; }
+                if (!s_registrations.TryGetValue(signo, out var list) || list.Count == 0) { DefaultAction(signo); return; }
                 handlers = list.ToArray();
             }
             // The newest registration first, all with one context, as .NET runs them.
@@ -167,7 +261,7 @@ namespace CsharpcCoreLib
                 context.Signal = registration._signal;
                 handler((PosixSignalContext)(object)context);
             }
-            if (!context.Cancel) SignalDefault(signo);
+            if (!context.Cancel) DefaultAction(signo);
         }
 #endif
     }

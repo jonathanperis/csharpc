@@ -259,8 +259,6 @@ namespace CsharpcCoreLib
         [DllImport("libc")] private static extern int disconnectx(int fd, uint associd, uint connid);
         [DllImport("libc", EntryPoint = "sendfile")] private static extern int sendfile_bsd(int fd, int s, long offset, long* length, void* headers, int flags);
         [DllImport("libc")] private static extern int proc_pidfdinfo(int pid, int fd, int flavor, void* buffer, int size);
-        [DllImport("libc")] private static extern int getpid();
-        [DllImport("libc")] private static extern long sysconf(int name);
 #else
         [DllImport("libc")] private static extern int accept4(int fd, byte* address, uint* length, int flags);
         [DllImport("libc")] private static extern int getdomainname(byte* name, nuint length);

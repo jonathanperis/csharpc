@@ -441,6 +441,8 @@ public static partial class FrameworkIl
                 var handle = MetadataTokens.ModuleReferenceHandle(i);
                 var module = md.GetString(md.GetModuleReference(handle).Name);
                 if (!(module.StartsWith("libSystem.", StringComparison.Ordinal) || module.StartsWith("System.", StringComparison.Ordinal) || module == "QCall")) continue;
+                // macOS's own libraries (libSystem.dylib: mach_timebase_info in System.Diagnostics.Process's macOS build) are the OS, not .NET's shims.
+                if (module.EndsWith(".dylib", StringComparison.Ordinal)) continue;
                 // libSystem.Native served by csharpc's C# contract (corelib/IO/SystemNative.cs, corelib/Net/SystemNative.Net.cs): no shim to link,
                 // as long as the contract exports every entry point the assembly imports from it.
                 if (module == "libSystem.Native" && ServedByNativeContract(md, handle)) continue;

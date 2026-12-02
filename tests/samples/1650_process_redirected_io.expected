@@ -1,0 +1,19 @@
+started: True
+exit 7, has exited True, exited event True
+output: out:line 0 | out:line 1 | out:line 2 | <end>
+error: err:line 0 | err:line 1 | err:line 2 | <end>
+sync read after async: Cannot mix synchronous and asynchronous operation on process stream.
+exit 0: 0
+exit 42: 42
+kill -TERM $$: 143
+exit 255: 255
+sleeping, has exited: False, wait 50 ms: False
+killed: 137
+name after exit: Cannot process request because the process (<pid>) has exited.
+environment: [a=b c] [] [unset]
+arguments: [one] [two words] ['single'] [with "quote"] [back\slash]
+working directory: /
+bad directory: 2 An error occurred trying to start process '/bin/sh' with working directory '/csharpc-no-such-directory'. No such file or directory
+csharpc-no-such-program: 2 An error occurred trying to start process 'csharpc-no-such-program' with working directory '/'. No such file or directory
+/csharpc/no/such/program: 2 An error occurred trying to start process '/csharpc/no/such/program' with working directory '/'. No such file or directory
+large: 20000 lines, last line19999
