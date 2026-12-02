@@ -205,11 +205,58 @@ static inline void spin_pause(void) {
 #endif
 }
 
-/// Thread.SpinWait(iterations): that many processor pauses (none on WASI's one thread, where nothing else can change what the
-/// caller waits for). The framework's SpinWait spins min(2^count, Thread.OptimalMaxSpinWaitsPerSpinIteration) of them per SpinOnce.
+#ifndef __wasi__
+// Thread.SpinWait's unit is .NET's normalized yield (YieldProcessorNormalization, coreclr/vm/yieldprocessornormalizedshared.cpp,
+// shared by NativeAOT's RhSpinWait): about 37 ns of pauses, however long one pause takes on this processor (a few cycles on older
+// x86, tens on Skylake and Zen 2+, one on ARM64). With one pause per iteration, SpinWait.SpinOnce's spin steps were a fraction of
+// .NET's on this host, so SpinUntil and the framework's spin-then-block waits gave up spinning and fell back to sched_yield and
+// futex sleeps two to three times as often as NativeAOT (#428). Measured once, at the first Thread.SpinWait, as .NET does at
+// start-up: the fastest of 8 short timings of pauses, which a preemption can only make slower.
+#define NS_PER_NORMALIZED_YIELD 37.0
+#define MAX_NS_PER_SPIN_ITERATION 272.0
+static uint32_t s_pauses_per_normalized_yield;  // 0 until measured
+
+static double monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+}
+
+__attribute__((noinline)) static uint32_t measure_pauses_per_normalized_yield(void) {
+    // Each sample runs for at least 1 us, 4 us when reading the clock itself costs a quarter of that (as .NET picks).
+    double clock_cost = monotonic_ns();
+    clock_cost = monotonic_ns() - clock_cost;
+    double sample_ns = clock_cost >= 250 ? 4000 : 1000;
+    double ns_per_pause = MAX_NS_PER_SPIN_ITERATION;
+    for (int sample = 0; sample < 8; sample++) {
+        uint64_t pauses = 0;
+        double start = monotonic_ns(), elapsed;
+        do {
+            for (int i = 0; i < 16; i++) spin_pause();
+            pauses += 16;
+            elapsed = monotonic_ns() - start;
+        } while (elapsed < sample_ns);
+        double ns = elapsed / (double)pauses;
+        if (ns < ns_per_pause) ns_per_pause = ns;
+    }
+    if (ns_per_pause < 0.1) ns_per_pause = 0.1;
+    if (ns_per_pause > MAX_NS_PER_SPIN_ITERATION / 1.5 + 1) ns_per_pause = MAX_NS_PER_SPIN_ITERATION / 1.5 + 1;
+    uint32_t pauses = (uint32_t)(NS_PER_NORMALIZED_YIELD / ns_per_pause + 0.5);
+    if (pauses < 1) pauses = 1;
+    __atomic_store_n(&s_pauses_per_normalized_yield, pauses, __ATOMIC_RELAXED);
+    return pauses;
+}
+#endif
+
+/// Thread.SpinWait(iterations): that many normalized yields (above; none on WASI's one thread, where nothing else can change what
+/// the caller waits for). The framework's SpinWait spins min(2^count, Thread.OptimalMaxSpinWaitsPerSpinIteration) of them per
+/// SpinOnce.
 void csrt_thread_spin_wait(int32_t iterations) {
 #ifndef __wasi__
-    for (int32_t i = 0; i < iterations; i++) spin_pause();
+    if (iterations <= 0) return;
+    uint32_t per = __atomic_load_n(&s_pauses_per_normalized_yield, __ATOMIC_RELAXED);
+    if (__builtin_expect(per == 0, 0)) per = measure_pauses_per_normalized_yield();
+    for (uint64_t i = (uint64_t)iterations * per; i > 0; i--) spin_pause();
 #else
     (void)iterations;
 #endif
