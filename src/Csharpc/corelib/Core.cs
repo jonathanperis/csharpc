@@ -258,7 +258,14 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_mutex_created_new();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_event_named(object handle);
         // WaitHandle's SafeWaitHandle and classes deriving from WaitHandle (#552, runtime/threads.c; Threading/WaitRegistrations.cs).
-        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_dispose(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_close(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_event_hold(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_release(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_event_disposing(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_migrate(object handle, int holds);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_event_state(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_wait_state(object state, int milliseconds, object source);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_cancel_wait(object state, object source);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_wait_handle_set(object handle, object safe, object target, bool invalid);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_wait_handle_safe(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_wait_handle_is_alias(object handle);

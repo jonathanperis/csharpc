@@ -1,0 +1,16 @@
+WaitOne: False, closed False, set True
+True, closed True, ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'., ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+timeout: False, ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+SafeWaitHandle: closed False, set True
+True, closed True, ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+ThreadInterruptedException: Thread was interrupted from a waiting state. / ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+Mutex: released
+True, ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+Semaphore: 0
+True, ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+WaitAny: set True
+1, ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'., ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+WaitAll: set True
+True, ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'., ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+closed: ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+closed: ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.

@@ -106,6 +106,11 @@ checks, name handling and scopes are C# (`corelib/Threading/MutexHandles.cs`); t
   `SemaphoreFullException` above the maximum), the same checks and messages as .NET. Named semaphores and
   `OpenExisting`/`TryOpenExisting` are `PlatformNotSupportedException` ("The named version of this synchronization primitive
   is not supported on this platform."), which is what .NET throws on Linux and macOS.
+* **Disposing a handle in use** (#570). As .NET's `SafeWaitHandle`, a handle counts references: a blocked wait
+  (`WaitOne`/`WaitAny`/`WaitAll`) and a `ThreadPool.RegisterWaitForSingleObject` registration each hold one, and a disposed handle
+  closes (later use throws `ObjectDisposedException`) only once the last is given back; registering on a closed one throws in the
+  caller. The count is `csrt_Event.refs`, or that of the handle's `SafeWaitHandle` object once the program asked for it. Registered
+  waits on mutexes share one thread, which acquires and owns them, as .NET's wait thread does.
 * **Not implemented (explicit diagnostics).** A mutex shared *between processes*: .NET shares it through lock files in
   shared memory; csharpc keeps a per-name `flock`ed file under `$TMPDIR/.csharpc-sync-<uid>` only to notice that another
   process holds the name and then stops with `NotSupportedException` instead of silently not excluding it (a real .NET
