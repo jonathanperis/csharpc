@@ -522,6 +522,17 @@ void csrt_console_newline(void);
 int64_t csrt_environment_tick_count64(void);
 _Noreturn void csrt_environment_exit(int32_t code);
 
+#ifdef _WIN32
+/// The I/O completion port as the thread pool uses it (iocp.c, async.c): `wait` sleeps until a packet arrives (true: a completion, to be
+/// given to `run`; false: the pool's own wake-up), `poll` takes one if there is one (a null key: a wake-up), `wake` posts a wake-up.
+typedef struct {
+    bool (*wait)(void** key, void** packet);
+    bool (*poll)(void** key, void** packet);
+    bool (*wake)(void);
+    void (*run)(void* key, void* packet);
+} csrt_PoolPort;
+#endif
+
 #endif
 
 // Boxing -------------------------------------------------------------------------------------

@@ -83,3 +83,21 @@ framework's method runs on a pool thread with the arguments Windows gave. Securi
   direct import of `GetAddrInfoExW` would bind by name to the contract itself.
 - **Completion keys** are the runtime's own records and the port's handle never leaves `iocp.c`, so nothing else can post a packet csharpc
   would run.
+
+**Run time (`benchmarks/sockets/socket_loopback.cs`, one Windows CI job, 4 interleaved runs, median in us; before = the poller thread that
+queued every packet):**
+
+| operation | before | now | NativeAOT | now / NativeAOT |
+|---|---:|---:|---:|---:|
+| 64 KiB stream | 21.3 (20.3-21.5) | 13.5 (13.5-13.6) | 14.0 (13.9-14.2) | 0.97x |
+| async round trip | 27.0 | 24.8 | 24.7 | 1.00x |
+| SocketAsyncEventArgs round trip | 25.4 | 25.8 | 26.4 | 0.98x |
+| sync round trip | 8.4 | 8.3 | 9.0 | 0.93x |
+| connect/accept | 228 | 234 | 243 | 0.96x |
+| `Dns` localhost, async | 344 | 335 | 314 | 1.07x |
+
+The loss was two things. Each completion woke the poller thread, which woke a pool worker: two thread switches where the Windows thread
+pool has one. And an idle worker polls csharpc's queue before it sleeps, which on the 4-CPU runner took CPU time from the threads
+moving the bytes (27 us with the port alone, 19 without polling, NativeAOT 19.4 on a slower runner). Now idle workers sleep in the port
+(ADR 0024's addendum) and a worker that ran a packet goes back to it without polling. `Dns` keeps one extra thread switch
+(docs/06-roadmap.md): suppressing the worker's redundant wake-up while it runs the routine was measured and changed nothing.
