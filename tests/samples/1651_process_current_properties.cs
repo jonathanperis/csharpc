@@ -11,7 +11,9 @@ Console.WriteLine($"id: {current.Id == Environment.ProcessId}, by id: {byId.Id =
 Console.WriteLine($"name: {current.ProcessName == Path.GetFileNameWithoutExtension(Environment.ProcessPath)}, by id: {byId.ProcessName == current.ProcessName}");
 Console.WriteLine($"machine: {current.MachineName}, has exited: {current.HasExited}, responding: {current.Responding}");
 Console.WriteLine($"start time: {current.StartTime <= DateTime.Now && current.StartTime > DateTime.Now.AddHours(-1)}, same by id: {byId.StartTime == current.StartTime}");
-Console.WriteLine($"cpu: {current.TotalProcessorTime >= current.UserProcessorTime && current.UserProcessorTime >= TimeSpan.Zero}");
+// Each property reads the times again: the user time first, so the later total cannot be behind it.
+var userTime = current.UserProcessorTime;
+Console.WriteLine($"cpu: {current.TotalProcessorTime >= userTime && userTime >= TimeSpan.Zero}");
 Console.WriteLine($"memory: {current.WorkingSet64 > 0}, peak: {current.PeakWorkingSet64 >= current.WorkingSet64 || current.PeakWorkingSet64 == 0}, virtual: {current.VirtualMemorySize64 > 0}");
 Console.WriteLine($"threads: {current.Threads.Count > 0}, modules: {current.Modules.Count > 0}, main module: {current.MainModule!.FileName == Environment.ProcessPath}");
 Console.WriteLine($"session: {current.SessionId == byId.SessionId}, priority: {current.BasePriority == byId.BasePriority}");
