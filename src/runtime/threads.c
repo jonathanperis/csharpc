@@ -1563,16 +1563,27 @@ int32_t csrt_event_wait_token(csrt_Event* e, int32_t ms, const int32_t* source) 
 
 // ---- ThreadPool registrations (corelib/Threading/WaitRegistrations.cs): a reference held for as long as the registration waits ----
 
-/// Takes a reference on the runtime handle behind a wait handle and returns that handle; ObjectDisposedException when it is closed,
-/// NULL for an object with an invalid handle. One without a handle gets an invalid one, as .NET's SafeWaitHandle getter gives it.
-csrt_Event* csrt_event_hold(csrt_Event* e) {
+/// The runtime handle behind a wait handle (closed or not); NULL for an object with an invalid handle. One without a handle gets an
+/// invalid one, as .NET's SafeWaitHandle getter gives it.
+csrt_Event* csrt_event_handle(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
     if (e->flags & EVENT_ALIAS) {
         if (e->flags & EVENT_ALIAS_INVALID) return NULL;
         if (!e->target) { __atomic_fetch_or(&e->flags, EVENT_ALIAS_INVALID, __ATOMIC_ACQ_REL); return NULL; }
         e = e->target;
     }
-    if ((e->flags & EVENT_DISPOSED) || !handle_hold(e)) { throw_object_disposed(); return NULL; }
+    return e;
+}
+
+/// Takes a reference on a handle (csrt_event_handle); ObjectDisposedException when it is closed.
+void csrt_event_hold_handle(csrt_Event* e) {
+    if ((e->flags & EVENT_DISPOSED) || !handle_hold(e)) throw_object_disposed();
+}
+
+/// Both: takes a reference on the runtime handle behind a wait handle, if it has one.
+csrt_Event* csrt_event_hold(csrt_Event* e) {
+    e = csrt_event_handle(e);
+    if (e) csrt_event_hold_handle(e);
     return e;
 }
 

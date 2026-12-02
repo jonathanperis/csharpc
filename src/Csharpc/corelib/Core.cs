@@ -259,7 +259,9 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_event_named(object handle);
         // WaitHandle's SafeWaitHandle and classes deriving from WaitHandle (#552, runtime/threads.c; Threading/WaitRegistrations.cs).
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_close(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_event_handle(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_event_hold(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_hold_handle(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_release(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_event_disposing(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_migrate(object handle, int holds);

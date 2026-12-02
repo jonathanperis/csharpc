@@ -4,7 +4,8 @@
 // when a once-only wait is over, or by Unregister. A handle disposed meanwhile stays usable until then, as .NET's SafeWaitHandle (#570).
 // A registration is one background thread that waits on the handle's runtime event with the timeout and queues the callback to the
 // thread pool each time the wait ends; Unregister ends that wait and returns once the thread left it. .NET multiplexes registrations
-// over a few wait threads; the observable behaviour is the same: the callback runs on a pool thread with timedOut, a periodic
+// over a few wait threads (on Windows, NativeAOT's are the Windows thread pool's, whose Unregister and reference lifetime differ:
+// CSHARPC_TARGET_WINDOWS below); the observable behaviour is the same: the callback runs on a pool thread with timedOut, a periodic
 // registration keeps waiting after it, Unregister stops it and signals the optional wait handle once no callback is running.
 //
 // A runtime event has no operating-system handle. On Windows, WaitHandle.SafeWaitHandle creates a real event
@@ -36,11 +37,13 @@ namespace CsharpcCoreLib
         private readonly CancelWord _cancel = new CancelWord();
         private object _hold;                 // the handle a reference is held on; null: an object without a valid one, or released
         private object _event;                // the runtime event it waits on
+#if !CSHARPC_TARGET_WINDOWS
         private long _deadline;               // MutexWaits: when the wait times out (Environment.TickCount64)
+#endif
         private bool _ended;                  // the wait is over: nothing waits any more and the reference is released
         private bool _unregisterCalled;
         private int _running;                 // callbacks queued or running
-        private object _unregisterSignal;     // held, and set once the wait is over and the last callback has finished after Unregister
+        private object _unregisterSignal;     // held (not on Windows), and set once the wait is over and the last callback has finished after Unregister
 
         internal RegisteredWaitHandleImpl(WaitOrTimerCallback callback, object state, int timeout, bool executeOnlyOnce)
         {
@@ -48,6 +51,13 @@ namespace CsharpcCoreLib
             _state = state;
             _timeout = timeout;
             _executeOnlyOnce = executeOnlyOnce;
+        }
+
+        /// <summary>The value of an object's invalid handle: -1, or the 0 a program's own SafeWaitHandle may have.</summary>
+        private static nint InvalidHandleValue(WaitHandle waitObject)
+        {
+            object safe = CoreIntrinsics.csrt_wait_handle_safe(waitObject);
+            return safe == null ? -1 : ((SafeWaitHandle)safe).DangerousGetHandle();
         }
 
         internal void Start(WaitHandle waitObject)
@@ -61,6 +71,15 @@ namespace CsharpcCoreLib
                     named = CoreIntrinsics.csrt_event_named(_hold);
                     _event = CoreIntrinsics.csrt_event_state(_hold);
                 }
+#if CSHARPC_TARGET_WINDOWS
+                // NativeAOT's registered waits are the Windows thread pool's: registering a mutex there ends the process.
+                if (_hold != null && (named || CoreIntrinsics.csrt_event_state_kind(_event) == 4))
+                    throw new NotSupportedException("ThreadPool.RegisterWaitForSingleObject on a Mutex is not supported by csharpc on Windows: the Windows thread pool can't wait on one.");
+                // An invalid handle's value, -1, is the process itself there: the wait times out, or lasts. (Zero is no wait at all.)
+                bool never = _hold == null && InvalidHandleValue(waitObject) == 0;
+                _event ??= CoreIntrinsics.csrt_event_new(0, 0, 1);
+                var thread = new Thread(never ? WaitNever : Wait);
+#else
                 MutexWaits.Registered();
                 if (_hold != null && !named && CoreIntrinsics.csrt_event_state_kind(_event) == 4)
                 {
@@ -69,22 +88,43 @@ namespace CsharpcCoreLib
                     return;
                 }
                 var thread = new Thread(_hold == null ? WaitInvalid : named ? WaitNamed : Wait);
+#endif
                 thread.IsBackground = true;
                 thread.Start();
             }
             catch
             {
+#if !CSHARPC_TARGET_WINDOWS
                 MutexWaits.Ended();
-                if (_hold != null) CoreIntrinsics.csrt_event_release(_hold);
+#endif
+                ReleaseHold();
                 throw;
             }
         }
+
+        private void ReleaseHold()
+        {
+            object hold = _hold;
+            _hold = null;
+            if (hold != null) CoreIntrinsics.csrt_event_release(hold);
+        }
+
+#if !CSHARPC_TARGET_WINDOWS
 
         // What ends the process in .NET (unhandled, on the wait thread) ends it here too: an object whose handle is invalid, and a named
         // mutex, which its wait thread can't wait on together with its other handles.
         private static void WaitInvalid() => throw new InvalidOperationException("The handle is invalid.");
 
         private static void WaitNamed() => throw new PlatformNotSupportedException("Wait operations on multiple wait handles including a named synchronization primitive are not supported on this platform.");
+
+#endif
+#if CSHARPC_TARGET_WINDOWS
+        private void WaitNever()
+        {
+            CoreIntrinsics.csrt_event_wait_state(_event, -1, _cancel);
+            End();
+        }
+#endif
 
         private void Wait()
         {
@@ -109,6 +149,78 @@ namespace CsharpcCoreLib
             return !_executeOnlyOnce;
         }
 
+#if CSHARPC_TARGET_WINDOWS
+        /// <summary>The wait is over. The reference is given back by Unregister, or by the finalizer.</summary>
+        private void End()
+        {
+            lock (_lock)
+            {
+                _ended = true;
+                Monitor.PulseAll(_lock);
+            }
+        }
+
+        private void RunCallback(bool timedOut)
+        {
+            try
+            {
+                _callback(_state, timedOut);
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    _running--;
+                    Monitor.PulseAll(_lock);
+                }
+            }
+        }
+
+        public bool Unregister(WaitHandle waitObject)
+        {
+            lock (_lock)
+            {
+                if (_unregisterCalled) return false;
+                _unregisterCalled = true;
+                if (!_ended) CoreIntrinsics.csrt_event_cancel_wait(_event, _cancel);
+                while (!_ended) Monitor.Wait(_lock);
+                if (waitObject != null) _unregisterSignal = CoreIntrinsics.csrt_event_handle(waitObject);
+                if (waitObject != null && _unregisterSignal == null && InvalidHandleValue(waitObject) != 0)
+                    Finish();
+                else
+                    ThreadPool.QueueUserWorkItem(static registration => ((RegisteredWaitHandleImpl)registration).FinishAndSignal(), this);
+            }
+            return true;
+        }
+
+        /// <summary>Waits for the callbacks (the lock is held; waiting lets it go) and gives the reference back.</summary>
+        private void Finish()
+        {
+            while (_running != 0) Monitor.Wait(_lock);
+            ReleaseHold();
+            GC.SuppressFinalize(this);
+        }
+
+        // The object to signal isn't referenced meanwhile: one closed by now throws here, unhandled, as in .NET. What SetEvent fails for
+        // (a mutex, a semaphore) it ignores.
+        private void FinishAndSignal()
+        {
+            lock (_lock) Finish();
+            object signal = _unregisterSignal;
+            if (signal == null) return;
+            CoreIntrinsics.csrt_event_hold_handle(signal);
+            object state = CoreIntrinsics.csrt_event_state(signal);
+            if (CoreIntrinsics.csrt_event_state_kind(state) <= 1) CoreIntrinsics.csrt_event_state_set(state);
+            CoreIntrinsics.csrt_event_release(signal);
+        }
+
+        /// <summary>A registration whose wait is over (the wait thread keeps it alive until then) and that nobody unregistered.</summary>
+        ~RegisteredWaitHandleImpl()
+        {
+            if (!_unregisterCalled) ReleaseHold();
+        }
+    }
+#else
         /// <summary>The wait is over: gives its reference back and, when Unregister waits for it, lets it go on.</summary>
         private void End()
         {
@@ -180,7 +292,7 @@ namespace CsharpcCoreLib
                 {
                     // A closed one throws, with the wait going on and later calls returning false, as in .NET.
                     _unregisterSignal = CoreIntrinsics.csrt_event_hold(waitObject);
-                    blocking = _unregisterSignal == null; // an invalid handle: wait for the callbacks
+                    blocking = _unregisterSignal == null && InvalidHandleValue(waitObject) != 0; // an invalid handle (-1): wait for the callbacks
                 }
                 signal = TakeSignal();
                 if (!_ended)
@@ -278,6 +390,8 @@ namespace CsharpcCoreLib
             }
         }
     }
+
+#endif
 
     [ShadowMembers("System.Threading.ThreadPool")]
     internal static class ThreadPoolWaits
@@ -517,8 +631,7 @@ namespace CsharpcCoreLib
         {
             lock (s_lock)
             {
-                s_handles.TryGetValue(handle, out SafeWaitHandle safe);
-                return safe;
+                return s_handles.TryGetValue(handle, out SafeWaitHandle safe) ? safe : null;
             }
         }
 
@@ -527,7 +640,7 @@ namespace CsharpcCoreLib
         public static void DisposeRuntime(object handle) => Existing(handle).Dispose();
 
         [RuntimeExport("csrt_wait_handle_release_safe", "csrt_event_migrate")]
-        public static void ReleaseRuntime(object handle) => Existing(handle).DangerousRelease();
+        public static void ReleaseRuntime(object handle) => Existing(handle)?.DangerousRelease(); // (none: a finalizer's, the handle gone with it)
 
         [RuntimeExport("csrt_wait_handle_hold_safe", "csrt_event_migrate")]
         public static bool HoldRuntime(object handle)

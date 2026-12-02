@@ -111,6 +111,10 @@ checks, name handling and scopes are C# (`corelib/Threading/MutexHandles.cs`); t
   closes (later use throws `ObjectDisposedException`) only once the last is given back; registering on a closed one throws in the
   caller. The count is `csrt_Event.refs`, or that of the handle's `SafeWaitHandle` object once the program asked for it. Registered
   waits on mutexes share one thread, which acquires and owns them, as .NET's wait thread does.
+  On Windows registrations behave as NativeAOT's, which are the Windows thread pool's: one keeps its reference until `Unregister` (or its
+  finalizer), `Unregister` finishes on a pool thread and doesn't reference the object it signals (a closed one ends the process, a
+  mutex or semaphore is ignored), and an invalid handle just times out. Registering a mutex, which ends the process there, is an
+  explicit `NotSupportedException`.
 * **Not implemented (explicit diagnostics).** A mutex shared *between processes*: .NET shares it through lock files in
   shared memory; csharpc keeps a per-name `flock`ed file under `$TMPDIR/.csharpc-sync-<uid>` only to notice that another
   process holds the name and then stops with `NotSupportedException` instead of silently not excluding it (a real .NET
