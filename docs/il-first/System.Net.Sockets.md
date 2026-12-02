@@ -101,3 +101,7 @@ pool has one. And an idle worker polls csharpc's queue before it sleeps, which o
 moving the bytes (27 us with the port alone, 19 without polling, NativeAOT 19.4 on a slower runner). Now idle workers sleep in the port
 (ADR 0024's addendum) and a worker that ran a packet goes back to it without polling. `Dns` keeps one extra thread switch
 (docs/06-roadmap.md): suppressing the worker's redundant wake-up while it runs the routine was measured and changed nothing.
+
+On a slower runner model (best of 5, before / now / NativeAOT) the stream is 28.6 / 19.5 / 19.4 and `Dns` 489 / 462 / 455, but the async
+round trip is 38.8 / 45.2 / 50.3 and SocketAsyncEventArgs 38.8 / 45.4 / 46.9: there the former poller often found a pool worker still polling
+the queue, which saved a wake-up per round trip. Both stay ahead of NativeAOT; that lead is the price of the stream.

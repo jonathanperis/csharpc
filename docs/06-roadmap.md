@@ -534,7 +534,8 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
   runner): the 64 KiB stream loss (1.57x NativeAOT's time) is gone since idle pool workers sleep in the port themselves (0.97x, 13.5
   against 14.0 us). Left: `Dns` for localhost 1.07x (335 against 314 us; the synchronous form is 0.98x): GetAddrInfoExW's routine runs on a
   Windows thread, where NativeAOT runs the managed callback at once and csharpc, whose collector does not know that thread, posts to a pool
-  worker (one more thread switch). Closing it means running managed code on foreign threads, a runtime-boundary change (ADR 0024).
+  worker (one more thread switch). Closing it means running managed code on foreign threads, a runtime-boundary change (ADR 0024). The stream cost some of
+  the round-trip lead on a slow runner (async 0.77x to 0.90x NativeAOT's time, SocketAsyncEventArgs 0.83x to 0.97x; docs/il-first).
 - AES-CBC decryption from the framework's IL 1.5x-1.9x NativeAOT's time on every OS (`benchmarks/tls/crypto_hash_aes.cs`: 1 MiB, Linux
   1.92x, macOS 1.51x, Windows 1.57x; `CryptoStream` 1.32x on Windows), while encryption, hashing, HMAC, PBKDF2 and RNG are at parity (#449).
 - IL lowering: List.Add from the framework IL costs 33 % more instructions than the shadow (NoInlining AddWithResize blocks
