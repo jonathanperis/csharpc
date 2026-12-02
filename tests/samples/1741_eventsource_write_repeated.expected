@@ -1,0 +1,22 @@
+Repeat-A/Shape Verbose [Width=0, Name=n0, Area=0]
+Repeat-A/Req Verbose [Url=/0, Status=200]
+Repeat-B/Shape Verbose [Width=0, Name=, Area=0.5]
+Repeat-A/Level Warning [N=0]
+Repeat-A/Shape Verbose [Width=1, Name=n1, Area=2.5]
+Repeat-A/Req Verbose [Url=/1, Status=201]
+Repeat-B/Shape Verbose [Width=-1, Name=, Area=0.5]
+Repeat-A/Level Warning [N=1]
+Repeat-A/Shape Verbose [Width=2, Name=n2, Area=5]
+Repeat-A/Req Verbose [Url=/2, Status=202]
+Repeat-B/Shape Verbose [Width=-2, Name=, Area=0.5]
+Repeat-A/Level Warning [N=2]
+Repeat-A/Shape Verbose [Other=1]
+Repeat-A/Shape Verbose [Other=2]
+4 w
+9 9
+True
+True
+True
+True
+True True
+TargetException: Non-static method requires a target.
