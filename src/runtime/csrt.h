@@ -64,7 +64,7 @@ enum { CSRT_MT_ABSTRACT = 1, CSRT_MT_INTERFACE = 2, CSRT_MT_ITERATOR = 4 /* src/
        CSRT_MT_REFERENCE_ELEMENTS = 512 /* an array type whose elements are references (array covariance) */,
        CSRT_MT_DELEGATE = 1024 /* a delegate type (`is System.Delegate`) */,
        CSRT_MT_PRIMITIVE = 2048 /* a boxed primitive; with CSRT_MT_ENUM: `reserved` is the (underlying) CorElementType */,
-       CSRT_MT_SYNTHESIZED_INTERFACE = 1 << 16 /* made by csrt from a csrt_LazyInterface (type.c) */,
+       CSRT_MT_SYNTHESIZED_INTERFACE = 1 << 16 /* made by csrt from a lazy interface record (type.c) */,
        CSRT_MT_TRACKED_REFERENCE = 1 << 17 /* [ObjectiveCTrackedType] (inherited) and a finalizer: ObjectiveCMarshal tracking (gc.c) */ };
 // Array types of integers and enums: the ECMA-335 reduced element type (4 bits: 1 int8, 2 int16, 3 int32,
 // 4 int64, 5 native int), so int[] and uint[] (and an enum's array) are cast-compatible like in the CLR.
@@ -304,6 +304,7 @@ enum {
 #define CSRT_TI_INTERFACES_INEXACT (1ull << 37)  /* the list misses interfaces .NET reports: GetInterfaces() can't answer */
 #define CSRT_TI_ELEMENT_CLASS_SHIFT 40           /* 4 bits: primitives that share array storage (int[] and uint[], E[]) */
 
+// One type's metadata as the runtime reads it, unpacked from its csrt_TypeRecord the first time it is asked for.
 typedef struct csrt_TypeInfo {
     const csrt_MethodTable* mt;
     const csrt_MethodTable* base;                 // Type.BaseType
@@ -311,7 +312,7 @@ typedef struct csrt_TypeInfo {
     const csrt_MethodTable* definition;           // Type.GetGenericTypeDefinition()
     const csrt_MethodTable* declaring;            // Type.DeclaringType
     const csrt_MethodTable* const* generic_args;  // arguments (constructed types) or parameters (definitions)
-    const csrt_MethodTable* const* interfaces;    // all implemented interfaces
+    const csrt_MethodTable* const* interfaces;    // all implemented interfaces (tagged: see csrt_TypeInfoTable)
     const char* namespace_name;                   // Type.Namespace (NULL: null)
     const char* assembly;                         // Assembly.FullName (NULL: unknown to csharpc)
     uint64_t flags;                               // CSRT_TI_*
@@ -321,18 +322,34 @@ typedef struct csrt_TypeInfo {
     uint32_t variance;                            // 2 bits per generic argument: 1 = out, 2 = in
 } csrt_TypeInfo;
 
-// An interface only Type.GetInterfaces() hands out (IAdditiveIdentity<int, int> on int, IList<T> on an
-// array) has no method table of its own: a type's `interfaces` list points at its description, tagged
-// ((uintptr_t)lazy | 1), and csrt synthesizes the method table (named `name` + "[" + the arguments'
-// names + "]" when generic) and its TypeInfo (`info`, with `mt` set) the first time it is needed.
-typedef struct { csrt_TypeInfo info; const char* name; } csrt_LazyInterface;
+// The same in the executable: no pointers, so it needs no relocation and lives in shared read-only pages (as pointers it was
+// 96 bytes a type plus 8 per argument and interface, all relocated). A type reference is 0 (none) or an index into `types` + 1;
+// in an interface list, type_count + 1 + k is lazy interface k.
+typedef struct csrt_TypeRecord {
+    uint64_t flags;                               // CSRT_TI_*
+    uint32_t base, element, definition, declaring;
+    uint32_t generic_args, interfaces;            // where the lists start in `refs`
+    uint32_t names;                               // into `names`
+    uint16_t generic_count, interface_count;
+    uint32_t rank, variance;
+} csrt_TypeRecord;
+typedef struct { const char* namespace_name; const char* assembly; } csrt_TypeNames;
 
-// `count`: the number of entries in its low 32 bits, of csrt_LazyInterfaces in its high ones; the lazy
-// interfaces follow the entries in the same object (CSRT_TYPEINFO_COUNT / CSRT_TYPEINFO_LAZY).
-typedef struct { int64_t count; const csrt_TypeInfo* entries; } csrt_TypeInfoTable;
-#define CSRT_TYPEINFO_COUNT(table) ((table)->count & 0xffffffff)
-#define CSRT_TYPEINFO_LAZY_COUNT(table) ((table)->count >> 32)
-#define CSRT_TYPEINFO_LAZY(table) ((const csrt_LazyInterface*)((table)->entries + CSRT_TYPEINFO_COUNT(table)))
+// An interface only Type.GetInterfaces() hands out (IAdditiveIdentity<int, int> on int, IList<T> on an
+// array) has no method table of its own: its record (after the types' records) is referenced by number, and csrt
+// synthesizes the method table (named lazy_names[k] + "[" + the arguments' names + "]" when generic) and its
+// TypeInfo the first time it is needed. In a csrt_TypeInfo's `interfaces`, (k << 1 | 1).
+typedef struct {
+    uint32_t count;                               // types with a record: types[i] is described by records[i]
+    uint32_t type_count;                          // all of `types`; those after `count` are only referred to
+    uint32_t lazy_count;
+    uint32_t reserved;
+    const csrt_MethodTable* const* types;
+    const csrt_TypeRecord* records;               // `count`, then `lazy_count` of them
+    const uint32_t* refs;
+    const csrt_TypeNames* names;
+    const char* const* lazy_names;
+} csrt_TypeInfoTable;
 
 // Member metadata (constructors, methods, parameters, custom attributes): generated at compile time
 // by ModuleCodeGen.Reflection.cs for the types the program hands to [DynamicallyAccessedMembers]
@@ -455,19 +472,20 @@ typedef struct { int64_t count; const csrt_DelegateMethodEntry* entries; } csrt_
 
 // Type.FullName where it differs from the method table's name (generic instantiations print
 // assembly-qualified arguments, generic parameters have none); `unknown`: csharpc can't tell.
-// With argument_count > 0, `name` is a csrt_TypeNameComposition and the name is composed at run time:
-// "Definition[[Arg1FullName, Arg1Assembly],...]" (each argument's FullName looked up the same way),
-// instead of storing every instantiation's expanded name (a third of an expression-tree program's
-// strings); otherwise it is the FullName string (NULL: a null FullName, or `unknown`).
-typedef struct { const csrt_MethodTable* mt; const char* assembly; } csrt_TypeNameArgument;
-typedef struct { const char* definition; csrt_TypeNameArgument arguments[]; } csrt_TypeNameComposition;
+// A generic instantiation's name is composed at run time, "Definition[[Arg1FullName, Arg1Assembly],...]" (each argument's
+// FullName looked up the same way), instead of storing every instantiation's expanded name (a third of an expression-tree
+// program's strings). codes[i] describes types[i]: 0 no FullName (null), 1 unknown, (s << 2 | 2) strings[s], (c << 2 | 3) the
+// composition at compositions[c]: the definition (a string), the argument count, then (type, assembly string) per argument.
+// Only `types` and `strings` hold pointers (relocated); the rest is indices.
+enum { CSRT_TYPE_NAME_NULL = 0, CSRT_TYPE_NAME_UNKNOWN = 1, CSRT_TYPE_NAME_STRING = 2, CSRT_TYPE_NAME_COMPOSED = 3 };
 typedef struct {
-    const csrt_MethodTable* mt;
-    const void* name;               // const char* full name, or a csrt_TypeNameComposition
-    uint32_t unknown;
-    uint32_t argument_count;
-} csrt_TypeNameEntry;
-typedef struct { int64_t count; const csrt_TypeNameEntry* entries; } csrt_TypeNameTable;
+    uint32_t count;                         // types with a code
+    uint32_t reserved;
+    const csrt_MethodTable* const* types;   // `count` of them, then those only used as arguments (named by their method tables)
+    const uint32_t* codes;
+    const char* const* strings;
+    const uint32_t* compositions;
+} csrt_TypeNameTable;
 
 // Type system -------------------------------------------------------------------------------
 void* csrt_isinst_class(void* obj, const csrt_MethodTable* type);   // obj if it is a `type`, else null
