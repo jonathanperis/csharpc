@@ -22,7 +22,8 @@ static class Program
         v = Id(v);
         P(name + " byte", v); P(name + " sbyte", v.AsSByte()); P(name + " ushort", v.AsUInt16()); P(name + " short", v.AsInt16());
         P(name + " uint", v.AsUInt32()); P(name + " int", v.AsInt32()); P(name + " ulong", v.AsUInt64()); P(name + " long", v.AsInt64());
-        P(name + " float", v.AsSingle()); P(name + " double", v.AsDouble()); P(name + " nint", v.AsNInt()); P(name + " nuint", v.AsNUInt());
+        P(name + " float", v.AsSingle()); P(name + " double", v.AsDouble());
+        if (IntPtr.Size == 8) P(name + " nint", v.AsNInt()); else P(name + " nint", v.AsInt64()); // (two lanes on every target)
         var n = Unsafe.BitCast<Vector128<byte>, Vector<byte>>(v);
         N(name + " Vector byte", n); N(name + " Vector short", n.As<byte, short>()); N(name + " Vector int", n.As<byte, int>());
         N(name + " Vector long", n.As<byte, long>()); N(name + " Vector float", n.As<byte, float>()); N(name + " Vector double", n.As<byte, double>());

@@ -10,3 +10,195 @@ ones float: 4 0 3 True True False
 ones double: 2 0 1 True True False
 ones nint: 2 0 1 True True False
 ones nuint: 2 0 1 True True False
+ones Vector byte: 16 0 15 True True False
+ones Vector short: 8 0 7 True True False
+ones Vector int: 4 0 3 True True False
+ones Vector long: 2 0 1 True True False
+ones Vector float: 4 0 3 True True False
+ones Vector double: 2 0 1 True True False
+zero byte: 0 -1 -1 False False True
+zero sbyte: 0 -1 -1 False False True
+zero ushort: 0 -1 -1 False False True
+zero short: 0 -1 -1 False False True
+zero uint: 0 -1 -1 False False True
+zero int: 0 -1 -1 False False True
+zero ulong: 0 -1 -1 False False True
+zero long: 0 -1 -1 False False True
+zero float: 0 -1 -1 False False True
+zero double: 0 -1 -1 False False True
+zero nint: 0 -1 -1 False False True
+zero nuint: 0 -1 -1 False False True
+zero Vector byte: 0 -1 -1 False False True
+zero Vector short: 0 -1 -1 False False True
+zero Vector int: 0 -1 -1 False False True
+zero Vector long: 0 -1 -1 False False True
+zero Vector float: 0 -1 -1 False False True
+zero Vector double: 0 -1 -1 False False True
+sign bits byte: 0 -1 -1 False False True
+sign bits sbyte: 0 -1 -1 False False True
+sign bits ushort: 0 -1 -1 False False True
+sign bits short: 0 -1 -1 False False True
+sign bits uint: 0 -1 -1 False False True
+sign bits int: 0 -1 -1 False False True
+sign bits ulong: 0 -1 -1 False False True
+sign bits long: 0 -1 -1 False False True
+sign bits float: 0 -1 -1 False False True
+sign bits double: 0 -1 -1 False False True
+sign bits nint: 0 -1 -1 False False True
+sign bits nuint: 0 -1 -1 False False True
+sign bits Vector byte: 0 -1 -1 False False True
+sign bits Vector short: 0 -1 -1 False False True
+sign bits Vector int: 0 -1 -1 False False True
+sign bits Vector long: 0 -1 -1 False False True
+sign bits Vector float: 0 -1 -1 False False True
+sign bits Vector double: 0 -1 -1 False False True
+minus two byte: 12 1 15 True False False
+minus two sbyte: 12 1 15 True False False
+minus two ushort: 4 1 7 True False False
+minus two short: 4 1 7 True False False
+minus two uint: 0 -1 -1 False False True
+minus two int: 0 -1 -1 False False True
+minus two ulong: 0 -1 -1 False False True
+minus two long: 0 -1 -1 False False True
+minus two float: 0 -1 -1 False False True
+minus two double: 0 -1 -1 False False True
+minus two nint: 0 -1 -1 False False True
+minus two nuint: 0 -1 -1 False False True
+minus two Vector byte: 12 1 15 True False False
+minus two Vector short: 4 1 7 True False False
+minus two Vector int: 0 -1 -1 False False True
+minus two Vector long: 0 -1 -1 False False True
+minus two Vector float: 0 -1 -1 False False True
+minus two Vector double: 0 -1 -1 False False True
+mixed byte: 7 0 7 True False False
+mixed sbyte: 7 0 7 True False False
+mixed ushort: 3 0 3 True False False
+mixed short: 3 0 3 True False False
+mixed uint: 1 0 0 True False False
+mixed int: 1 0 0 True False False
+mixed ulong: 0 -1 -1 False False True
+mixed long: 0 -1 -1 False False True
+mixed float: 1 0 0 True False False
+mixed double: 0 -1 -1 False False True
+mixed nint: 0 -1 -1 False False True
+mixed nuint: 0 -1 -1 False False True
+mixed Vector byte: 7 0 7 True False False
+mixed Vector short: 3 0 3 True False False
+mixed Vector int: 1 0 0 True False False
+mixed Vector long: 0 -1 -1 False False True
+mixed Vector float: 1 0 0 True False False
+mixed Vector double: 0 -1 -1 False False True
+last byte: 4 12 15 True False False
+last sbyte: 4 12 15 True False False
+last ushort: 2 6 7 True False False
+last short: 2 6 7 True False False
+last uint: 1 3 3 True False False
+last int: 1 3 3 True False False
+last ulong: 0 -1 -1 False False True
+last long: 0 -1 -1 False False True
+last float: 1 3 3 True False False
+last double: 0 -1 -1 False False True
+last nint: 0 -1 -1 False False True
+last nuint: 0 -1 -1 False False True
+last Vector byte: 4 12 15 True False False
+last Vector short: 2 6 7 True False False
+last Vector int: 1 3 3 True False False
+last Vector long: 0 -1 -1 False False True
+last Vector float: 1 3 3 True False False
+last Vector double: 0 -1 -1 False False True
+low half byte: 15 0 14 True False False
+low half sbyte: 15 0 14 True False False
+low half ushort: 7 0 6 True False False
+low half short: 7 0 6 True False False
+low half uint: 3 0 2 True False False
+low half int: 3 0 2 True False False
+low half ulong: 1 0 0 True False False
+low half long: 1 0 0 True False False
+low half float: 3 0 2 True False False
+low half double: 1 0 0 True False False
+low half nint: 1 0 0 True False False
+low half nuint: 1 0 0 True False False
+low half Vector byte: 15 0 14 True False False
+low half Vector short: 7 0 6 True False False
+low half Vector int: 3 0 2 True False False
+low half Vector long: 1 0 0 True False False
+low half Vector float: 3 0 2 True False False
+low half Vector double: 1 0 0 True False False
+negative zero byte: 0 -1 -1 False False True
+negative zero sbyte: 0 -1 -1 False False True
+negative zero ushort: 0 -1 -1 False False True
+negative zero short: 0 -1 -1 False False True
+negative zero uint: 0 -1 -1 False False True
+negative zero int: 0 -1 -1 False False True
+negative zero ulong: 0 -1 -1 False False True
+negative zero long: 0 -1 -1 False False True
+negative zero float: 0 -1 -1 False False True
+negative zero double: 0 -1 -1 False False True
+negative zero nint: 0 -1 -1 False False True
+negative zero nuint: 0 -1 -1 False False True
+negative zero Vector byte: 0 -1 -1 False False True
+negative zero Vector short: 0 -1 -1 False False True
+negative zero Vector int: 0 -1 -1 False False True
+negative zero Vector long: 0 -1 -1 False False True
+negative zero Vector float: 0 -1 -1 False False True
+negative zero Vector double: 0 -1 -1 False False True
+NaN byte: 1 7 7 True False False
+NaN sbyte: 1 7 7 True False False
+NaN ushort: 0 -1 -1 False False True
+NaN short: 0 -1 -1 False False True
+NaN uint: 0 -1 -1 False False True
+NaN int: 0 -1 -1 False False True
+NaN ulong: 0 -1 -1 False False True
+NaN long: 0 -1 -1 False False True
+NaN float: 0 -1 -1 False False True
+NaN double: 0 -1 -1 False False True
+NaN nint: 0 -1 -1 False False True
+NaN nuint: 0 -1 -1 False False True
+NaN Vector byte: 1 7 7 True False False
+NaN Vector short: 0 -1 -1 False False True
+NaN Vector int: 0 -1 -1 False False True
+NaN Vector long: 0 -1 -1 False False True
+NaN Vector float: 0 -1 -1 False False True
+NaN Vector double: 0 -1 -1 False False True
+float NaN byte: 2 3 11 True False False
+float NaN sbyte: 2 3 11 True False False
+float NaN ushort: 0 -1 -1 False False True
+float NaN short: 0 -1 -1 False False True
+float NaN uint: 0 -1 -1 False False True
+float NaN int: 0 -1 -1 False False True
+float NaN ulong: 0 -1 -1 False False True
+float NaN long: 0 -1 -1 False False True
+float NaN float: 0 -1 -1 False False True
+float NaN double: 0 -1 -1 False False True
+float NaN nint: 0 -1 -1 False False True
+float NaN nuint: 0 -1 -1 False False True
+float NaN Vector byte: 2 3 11 True False False
+float NaN Vector short: 0 -1 -1 False False True
+float NaN Vector int: 0 -1 -1 False False True
+float NaN Vector long: 0 -1 -1 False False True
+float NaN Vector float: 0 -1 -1 False False True
+float NaN Vector double: 0 -1 -1 False False True
+sequence byte: 10 1 15 True False False
+sequence sbyte: 10 1 15 True False False
+sequence ushort: 3 4 7 True False False
+sequence short: 3 4 7 True False False
+sequence uint: 1 2 2 True False False
+sequence int: 1 2 2 True False False
+sequence ulong: 0 -1 -1 False False True
+sequence long: 0 -1 -1 False False True
+sequence float: 1 2 2 True False False
+sequence double: 0 -1 -1 False False True
+sequence nint: 0 -1 -1 False False True
+sequence nuint: 0 -1 -1 False False True
+sequence Vector byte: 10 1 15 True False False
+sequence Vector short: 3 4 7 True False False
+sequence Vector int: 1 2 2 True False False
+sequence Vector long: 0 -1 -1 False False True
+sequence Vector float: 1 2 2 True False False
+sequence Vector double: 0 -1 -1 False False True
+mask ==: 2 0 2 True False False
+mask >: 2 2 3 True False False
+mask float: 2 0 2 True False False
+mask |: 2 0 3 True False False
+shifted: 0 -1 -1 False False True
+False
