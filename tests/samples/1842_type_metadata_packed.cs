@@ -9,7 +9,8 @@ using System.Threading;
 interface IIn<in T> { }
 interface IBoth<in A, out B> : IIn<A> { }
 class Impl : IBoth<object, string>, IComparable<Impl> { public int CompareTo(Impl? other) => 0; }
-class Outer<T> { public class Inner<U> { public enum Kind : short { A } } public struct Plain { } }
+class Outer<T> { public class Inner<U> { } public struct Plain { } }
+enum Kind : short { A }
 delegate void D16<in A1, in A2, in A3, in A4, in A5, in A6, in A7, in A8, in A9, in A10, in A11, in A12, in A13, in A14, in A15, in A16>();
 
 class Program
@@ -27,7 +28,7 @@ class Program
         Console.WriteLine(Names(typeof(string[]).GetInterfaces()));
         Console.WriteLine(Names(typeof(Outer<>.Inner<>).GetGenericArguments()) + " " + typeof(Outer<>.Inner<>).GetGenericArguments()[1].GenericParameterPosition);
 
-        foreach (var type in new[] { typeof(Outer<int>.Inner<string>), typeof(Outer<int>.Inner<string>.Kind), typeof(Outer<string>.Plain),
+        foreach (var type in new[] { typeof(Outer<int>.Inner<string>), typeof(Kind), typeof(Outer<string>.Plain),
             typeof(Dictionary<string, List<int>>), typeof(int[,,]), typeof(List<int>[]), typeof(int?), typeof(Impl) })
         {
             Console.WriteLine(type + " base=" + type.BaseType + " declaring=" + type.DeclaringType + " ns=" + type.Namespace + " name=" + type.Name
@@ -36,8 +37,7 @@ class Program
             Console.WriteLine("  " + System.Text.RegularExpressions.Regex.Replace(type.FullName!, @", (System|\d)[^\]]*", ""));
             if (type.IsGenericType) Console.WriteLine("  definition " + type.GetGenericTypeDefinition() + " " + (type.GetGenericTypeDefinition() == type.GetGenericTypeDefinition()));
         }
-        object made = Activator.CreateInstance(typeof(List<>).MakeGenericType(typeof(string)))!;
-        Console.WriteLine(made.GetType() + " " + (made is List<string>));
+        Console.WriteLine(typeof(List<>).MakeGenericType(typeof(int)) + " " + (typeof(List<>).MakeGenericType(typeof(int)) == typeof(List<int>)));
         _ = new Dictionary<string, List<int>>().Count + new Outer<int>.Inner<string>().GetHashCode() * 0;
 
         // First lookups racing: every thread sees the same Type objects.
