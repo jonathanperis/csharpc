@@ -395,3 +395,4 @@ wasi 1782_wait_in_progress_disposed_handle  needs threads: WebAssembly runs work
 wasi 1783_registered_wait_platform     needs threads: WebAssembly runs work items on its one thread, and RegisterWaitForSingleObject's thread can't start (PlatformNotSupportedException, as .NET's single-threaded WASI)
 wasi 1784_registered_wait_mutex        needs threads: WebAssembly runs work items on its one thread, and RegisterWaitForSingleObject's thread can't start (PlatformNotSupportedException, as .NET's single-threaded WASI)
 windows 1784_registered_wait_mutex     NativeAOT's registered waits are the Windows thread pool's, and registering a mutex there ends the process; csharpc throws an explicit NotSupportedException
+wasi 1820_pool_wakeups                 needs concurrent pool threads (work items meet at a barrier); WebAssembly runs work items one after another
