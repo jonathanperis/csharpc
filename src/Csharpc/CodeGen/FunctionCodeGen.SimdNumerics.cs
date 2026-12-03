@@ -47,7 +47,7 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef? TrySimdNumericsConversion(IMethodSymbol target, LLVMValueRef[] a, IOperation at)
     {
         if (target.Name is "AsVector2" or "AsVector3" or "AsVector4" or "AsPlane" or "AsQuaternion" && a.Length == 1 && IsNumericsStruct(target.ReturnType)
-            && IsVector128Struct(target.Parameters[0].Type))
+            && IsSimdStruct(target.Parameters[0].Type))
         {
             var next = 0;
             return FromLanes(T.Storage(S(target.ReturnType)), View(a[0], Floats), ref next, at);

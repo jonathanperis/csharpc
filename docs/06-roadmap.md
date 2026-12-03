@@ -612,10 +612,11 @@ after the other; instructions by callgrind), largest first:
 - wasm32, and under `--gc-nursery` / `--gc-concurrent` (#460).
 
 ### Hardware intrinsics (after #434)
-- arm64: every ISA class reports unsupported, where NativeAOT's arm64 default compiles AdvSimd, AdvSimd.Arm64, ArmBase and
-  Vector64.IsHardwareAccelerated as true, Crc32, Dp and Rdm as true on macOS and tested at run time on Linux, and Aes, Sha1 and Sha256 at
-  run time; the framework there takes its portable Vector128 paths. Matching needs the AdvSimd members those paths use (sample 1700 is
-  x86-64 only until then).
+- arm64 answers as NativeAOT's default does (AdvSimd, ArmBase and Vector64 at compile time; Aes, Sha1, Sha256, and Crc32, Dp, Rdm except on
+  macOS, at run time) and every member of those classes is lowered; samples 1800 and 1801. Left over NativeAOT on arm64: `ascii_base64_throughput`
+  1.11x on Linux (0.89x on macOS; docs/il-first/System.Text.Ascii.md). Not done: `Vector64`/`Vector128` members that need
+  boxing (`ToString`, a type test of a boxed vector), their `GetHashCode` by name and the integer `IsZero` family are explicit diagnostics; the
+  `*WhereAllBitsSet` members of `Vector128` test the sign bit (right for a comparison mask, wrong for any other vector; `Vector64`'s are exact).
 - `--cpu` / `--features` above x86-64-v2 keep the x86-64-v2 answers: NativeAOT's `IlcInstructionSet` with AVX2 also reports Avx, Avx2, Fma,
   Bmi1/2, Lzcnt and Vector256 accelerated (and a 32-byte `Vector<T>`), which needs Vector256 lowered.
 - The x86 members the framework never calls but a program may (the scalar `CompareScalar*` family, `DotProduct`,

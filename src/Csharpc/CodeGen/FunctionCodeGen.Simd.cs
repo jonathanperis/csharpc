@@ -22,9 +22,18 @@ public sealed partial class FunctionCodeGen
     internal static bool TargetHasVector128(string triple) =>
         triple.StartsWith("x86_64", StringComparison.Ordinal) || triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal);
 
-    private readonly record struct SimdElement(ITypeSymbol Type, LLVMTypeRef Llvm, int Bits, bool IsFloat, bool IsSigned)
+    /// <summary>
+    /// Whether Vector64&lt;T&gt; is an 8-byte LLVM vector with the same operations as Vector128 (arm64, whose NativeAOT default reports it accelerated),
+    /// rather than opaque bytes with the few operations of <see cref="TryVector64"/>.
+    /// </summary>
+    internal static bool Vector64Accelerated { get; set; }
+
+    internal static bool TargetHasVector64(string triple) =>
+        triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal);
+
+    private readonly record struct SimdElement(ITypeSymbol Type, LLVMTypeRef Llvm, int Bits, bool IsFloat, bool IsSigned, int Width = 128)
     {
-        public int Count => 128 / Bits;
+        public int Count => Width / Bits;
     }
 
     private static bool InIntrinsicsNamespace(INamedTypeSymbol type) =>
@@ -34,12 +43,17 @@ public sealed partial class FunctionCodeGen
     internal static bool InNumericsNamespace(INamedTypeSymbol type) =>
         type.ContainingNamespace is { Name: "Numerics", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
 
-    private static bool IsVector128Struct(ITypeSymbol? type) =>
+    internal static bool IsVector64Struct(ITypeSymbol? type) => type is INamedTypeSymbol { Name: "Vector64", Arity: 1 } n && InIntrinsicsNamespace(n);
+
+    /// <summary>Vector128&lt;T&gt;, Vector&lt;T&gt;, and on arm64 Vector64&lt;T&gt;: the types on LLVM vectors.</summary>
+    private static bool IsSimdStruct(ITypeSymbol? type) =>
         type is INamedTypeSymbol { Name: "Vector128", Arity: 1 } n && InIntrinsicsNamespace(n)
+        || Vector64Accelerated && IsVector64Struct(type)
         || type is INamedTypeSymbol { Name: "Vector", Arity: 1, ContainingType: null } v && InNumericsNamespace(v);
 
-    private static bool IsVector128Class(ITypeSymbol? type) =>
+    private static bool IsSimdClass(ITypeSymbol? type) =>
         type is INamedTypeSymbol { Name: "Vector128", Arity: 0 } n && InIntrinsicsNamespace(n)
+        || Vector64Accelerated && IsVector64Class(type)
         || type is INamedTypeSymbol { Name: "Vector", Arity: 0, ContainingType: null } v && InNumericsNamespace(v);
 
     private SimdElement ElementOf(ITypeSymbol type, IOperation? at = null)
@@ -64,16 +78,28 @@ public sealed partial class FunctionCodeGen
         };
     }
 
+    /// <summary>The element of a vector type (<see cref="IsSimdStruct"/>), with the vector's width.</summary>
+    private SimdElement ElementOfVector(INamedTypeSymbol vector, IOperation? at = null)
+    {
+        var e = ElementOf(vector.TypeArguments[0], at);
+        return IsVector64Struct(vector) ? e with { Width = 64 } : e;
+    }
+
     private LLVMTypeRef VectorOf(SimdElement e) => Native.LLVMVectorType(e.Llvm, (uint)e.Count);
     private LLVMTypeRef IntVectorOf(SimdElement e) => Native.LLVMVectorType(e.Bits switch { 8 => L.I8, 16 => L.I16, 32 => L.I32, _ => L.I64 }, (uint)e.Count);
     private LLVMTypeRef RawVector => Native.LLVMVectorType(L.I8, 16);
+    private LLVMTypeRef RawVector64 => Native.LLVMVectorType(L.I8, 8);
+    private LLVMTypeRef RawOf(SimdElement e) => e.Width == 64 ? RawVector64 : RawVector;
 
     private LLVMValueRef View(LLVMValueRef raw, SimdElement e) => _b.Cast(LLVMOpcode.BitCast, raw, VectorOf(e));
     private LLVMValueRef IntView(LLVMValueRef raw, SimdElement e) => _b.Cast(LLVMOpcode.BitCast, raw, IntVectorOf(e));
-    private LLVMValueRef Raw(LLVMValueRef typed) => _b.Cast(LLVMOpcode.BitCast, typed, RawVector);
+    private LLVMValueRef Raw(LLVMValueRef typed) => _b.Cast(LLVMOpcode.BitCast, typed, Vector64Accelerated && T.Target.SizeOf(typed.Type) == 8 ? RawVector64 : RawVector);
 
     private LLVMValueRef Splat(LLVMValueRef scalar, SimdElement e)
     {
+        // LLVM 18's GlobalISel (arm64 at -O0) selects an 8 x i8 splat of a loaded byte to LD1R without the load's offset: splat 16 and take half.
+        if (e is { Width: 64, Bits: 8 })
+            return ShuffleConst(Splat(scalar, e with { Width = 128 }), Native.LLVMGetPoison(RawVector), Enumerable.Range(0, 8));
         var vector = VectorOf(e);
         var one = _b.InsertElement(Native.LLVMGetPoison(vector), scalar, L.ConstInt(L.I32, 0));
         return _b.ShuffleVector(one, Native.LLVMGetPoison(vector), LlvmContext.Null(Native.LLVMVectorType(L.I32, (uint)e.Count)));
@@ -121,9 +147,11 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef AnySet(LLVMValueRef rawMask, SimdElement e) =>
         _b.ICmp(LLVMIntPredicate.NE, MaskBits(rawMask, e), L.ConstInt(L.IntType(e.Count), 0));
 
-    private LLVMValueRef Load128(LLVMValueRef address)
+    private LLVMValueRef Load128(LLVMValueRef address) => LoadRaw(address, RawVector);
+
+    private LLVMValueRef LoadRaw(LLVMValueRef address, LLVMTypeRef type)
     {
-        var load = _b.Load(RawVector, address);
+        var load = _b.Load(type, address);
         Native.LLVMSetAlignment(load, 1);
         return load;
     }
@@ -133,12 +161,12 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef? TrySimdProperty(IPropertyReferenceOperation p, IPropertySymbol property)
     {
-        if (property.IsIndexer && IsVector128Struct(property.ContainingType) && p.Instance is not null)
-            return EmitSimd(property.GetMethod!, property.ContainingType.TypeArguments[0], EmitValue(p.Instance), [EmitValue(p.Arguments[0].Value)], p);
+        if (property.IsIndexer && IsSimdStruct(property.ContainingType) && p.Instance is not null)
+            return EmitSimd(property.GetMethod!, property.ContainingType, EmitValue(p.Instance), [EmitValue(p.Arguments[0].Value)], p);
         if (!property.IsStatic) return null;
         if (property.Name == "IsSupported" && IsHardwareIntrinsicClass(property.ContainingType)) return IsaSupportedValue(property.ContainingType);
-        if (IsVector128Class(property.ContainingType) && property.Name == "IsHardwareAccelerated") return Vector128Accelerated ? L.True : L.False;
-        // Vector64/256/512.IsHardwareAccelerated: false, as NativeAOT's default x64 target answers (IlFeatureSwitches folds the same in IL)
+        if (IsSimdClass(property.ContainingType) && property.Name == "IsHardwareAccelerated") return Vector128Accelerated ? L.True : L.False;
+        // Vector64 (x64) /256/512.IsHardwareAccelerated: false, as NativeAOT's default targets answer (IlFeatureSwitches folds the same in IL)
         if (property.Name == "IsHardwareAccelerated" && property.ContainingType is { Name: "Vector64" or "Vector256" or "Vector512", Arity: 0 } other
             && InIntrinsicsNamespace(other)) return L.False;
         // Vector64/256/512<T>.Count: their lane count, a constant, which the framework's code reads next to an IsHardwareAccelerated test
@@ -152,12 +180,12 @@ public sealed partial class FunctionCodeGen
         var vector = SimdVectorOf(property.ContainingType, p.ConstrainedToType);
         if (vector is null) return null;
         if (property.Name == "IsHardwareAccelerated") return Vector128Accelerated ? L.True : L.False;
-        var element = ElementOf(vector.TypeArguments[0], p);
+        var element = ElementOfVector(vector, p);
         return property.Name switch
         {
-            "Zero" => LlvmContext.Null(RawVector),
+            "Zero" => LlvmContext.Null(RawOf(element)),
             "One" => Raw(Splat(element.IsFloat ? LlvmContext.ConstReal(element.Llvm, 1) : L.ConstInt(element.Llvm, 1), element)),
-            "AllBitsSet" => ConstAllOnes(),
+            "AllBitsSet" => ConstAllOnes(element),
             "Count" or "ElementCount" => L.ConstInt(L.I32, element.Count),
             "Indices" => Raw(Native.LLVMConstVector([.. Enumerable.Range(0, element.Count).Select(i => element.IsFloat ? LlvmContext.ConstReal(element.Llvm, i) : L.ConstInt(element.Llvm, i))], (uint)element.Count)),
             "IsSupported" => L.True,
@@ -168,14 +196,14 @@ public sealed partial class FunctionCodeGen
     /// <summary>Vector128&lt;T&gt; itself, or the one a constrained call on the internal ISimdVector&lt;TSelf, T&gt; (the framework's generic span code) names.</summary>
     private INamedTypeSymbol? SimdVectorOf(INamedTypeSymbol owner, ITypeSymbol? constrainedTo)
     {
-        if (IsVector128Struct(owner)) return owner;
+        if (IsSimdStruct(owner)) return owner;
         // A constrained call on any interface Vector128<T> implements (ISimdVector<TSelf, T>, and the generic-math operator interfaces:
         // `constrained. TVector call IBitwiseOperators<...>::op_BitwiseAnd` in BitArray's IL) is the vector's own member of that name.
-        if (owner.TypeKind == TypeKind.Interface && constrainedTo is not null && S(constrainedTo) is INamedTypeSymbol concrete && IsVector128Struct(concrete)) return concrete;
+        if (owner.TypeKind == TypeKind.Interface && constrainedTo is not null && S(constrainedTo) is INamedTypeSymbol concrete && IsSimdStruct(concrete)) return concrete;
         return null;
     }
 
-    private LLVMValueRef ConstAllOnes() => Native.LLVMConstAllOnes(RawVector);
+    private LLVMValueRef ConstAllOnes(SimdElement e) => Native.LLVMConstAllOnes(RawOf(e));
 
     /// <summary>
     /// <c>new Vector&lt;T&gt;(T value)</c> (every lane the value) and <c>new Vector&lt;T&gt;(ReadOnlySpan&lt;T&gt; / Span&lt;T&gt; values)</c> (the first 16 bytes; a span
@@ -183,9 +211,9 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     private LLVMValueRef? TrySimdCreation(IObjectCreationOperation creation, INamedTypeSymbol type)
     {
-        if (!IsVector128Struct(type) || creation.Constructor is not { Parameters.Length: 1 } constructor) return null;
+        if (!IsSimdStruct(type) || creation.Constructor is not { Parameters.Length: 1 } constructor) return null;
         var parameter = S(constructor.Parameters[0].Type);
-        var element = ElementOf(type.TypeArguments[0], creation);
+        var element = ElementOfVector(type, creation);
         if (SymbolEqualityComparer.Default.Equals(parameter, element.Type))
             return Raw(Splat(EmitArgumentValue(creation.Arguments[0]), element));
         if (parameter is INamedTypeSymbol { Name: "ReadOnlySpan" or "Span", TypeArguments: [var spanElement] } && TypeMapper.IsSpan(parameter))
@@ -198,7 +226,7 @@ public sealed partial class FunctionCodeGen
             _b.PositionAtEnd(tooShort);
             ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values. (Parameter 'values')");
             _b.PositionAtEnd(ok);
-            return Load128(SpanPointer(span));
+            return LoadRaw(SpanPointer(span), RawOf(element));
         }
         return null;
     }
@@ -206,24 +234,26 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef? TrySimdCall(IInvocationOperation inv, IMethodSymbol target)
     {
         var owner = target.ContainingType;
-        if (IsVector64Class(owner) && target.IsStatic)
+        if (IsVector64Class(owner) && target.IsStatic && !Vector64Accelerated)
             return TryVector64(target, inv.Arguments.OrderBy(a => a.Parameter!.Ordinal).Select(a => EmitArgument(a, target)).ToArray(), inv);
         // A C# generic method instantiated with a Vector128 (`a.Equals(b)` with T : IEquatable<T>) names no constrained type: the receiver's is it.
         var constrained = SimdVectorOf(owner, inv.ConstrainedToType ?? (owner.TypeKind == TypeKind.Interface && inv.Instance is { } receiver ? TypeOf(receiver) : null));
-        if (!IsVector128Class(owner) && constrained is null) return null;
+        if (!IsSimdClass(owner) && constrained is null) return null;
         var arguments = inv.Arguments.OrderBy(a => a.Parameter!.Ordinal).Select(a => EmitArgument(a, target)).ToArray();
         // The element type: the vector the operation produces or takes first, else its type argument.
-        ITypeSymbol? elementType;
-        if (constrained is not null) elementType = constrained.TypeArguments[0];
-        else if (IsVector128Struct(target.ReturnType)) elementType = ((INamedTypeSymbol)target.ReturnType).TypeArguments[0];
-        else
-            elementType = target.Parameters.Select(p => p.Type).OfType<INamedTypeSymbol>().FirstOrDefault(IsVector128Struct)?.TypeArguments[0]
-                ?? (target.IsGenericMethod ? target.TypeArguments[0] : null);
+        var vector = constrained
+            ?? (IsSimdStruct(target.ReturnType) ? (INamedTypeSymbol)target.ReturnType
+                : target.Parameters.Select(p => p.Type).OfType<INamedTypeSymbol>().FirstOrDefault(IsSimdStruct));
         var instance = inv.Instance is null ? default : EmitValue(inv.Instance);
-        return EmitSimd(target, elementType, instance, arguments, inv);
+        if (vector is not null) return EmitSimd(target, vector, instance, arguments, inv);
+        var generic = target.IsGenericMethod ? target.TypeArguments[0] : null;
+        return EmitSimd(target, generic is null ? null : ElementOf(generic, inv) with { Width = IsVector64Class(owner) ? 64 : 128 }, instance, arguments, inv);
     }
 
-    private LLVMValueRef EmitSimd(IMethodSymbol target, ITypeSymbol? elementType, LLVMValueRef instance, LLVMValueRef[] a, IOperation at)
+    private LLVMValueRef EmitSimd(IMethodSymbol target, INamedTypeSymbol vector, LLVMValueRef instance, LLVMValueRef[] a, IOperation at) =>
+        EmitSimd(target, ElementOfVector(vector, at), instance, a, at);
+
+    private LLVMValueRef EmitSimd(IMethodSymbol target, SimdElement? element, LLVMValueRef instance, LLVMValueRef[] a, IOperation at)
     {
         var name = target.Name;
         if (TrySimdNumericsConversion(target, a, at) is { } numerics) return numerics;
@@ -231,9 +261,9 @@ public sealed partial class FunctionCodeGen
         if (name is "As" or "AsByte" or "AsSByte" or "AsUInt16" or "AsInt16" or "AsUInt32" or "AsInt32" or "AsUInt64" or "AsInt64" or "AsSingle" or "AsDouble" or "AsNInt" or "AsNUInt"
             || name.StartsWith("AsVector", StringComparison.Ordinal)) // Vector.AsVectorInt32 ...
             return a[0];
-        if (elementType is null) throw CompileError.Unsupported($"'{target}'", at);
-        var e = ElementOf(elementType, at);
-        LLVMValueRef Zero() => LlvmContext.Null(RawVector);
+        if (element is not { } e) throw CompileError.Unsupported($"'{target}'", at);
+        var raw = RawOf(e);
+        LLVMValueRef Zero() => LlvmContext.Null(raw);
         LLVMValueRef Ints(Func<LLVMValueRef, LLVMValueRef, LLVMValueRef> op, int x, int y) => Raw(op(View(a[x], e), View(a[y], e)));
         LLVMValueRef Arith(LLVMOpcode integer, LLVMOpcode floating) => Ints((x, y) => _b.BinOp(e.IsFloat ? floating : integer, x, y), 0, 1);
         LLVMValueRef Shift(LLVMOpcode opcode, LLVMValueRef count)
@@ -243,12 +273,14 @@ public sealed partial class FunctionCodeGen
             var lane = e.Bits == 64 ? _b.Cast(LLVMOpcode.ZExt, masked, L.I64) : e.Bits == 32 ? masked : _b.Cast(LLVMOpcode.Trunc, masked, e.Llvm);
             return Raw(_b.BinOp(opcode, View(a[0], e), Splat(lane, e)));
         }
+        // The *WhereAllBitsSet helpers' lanes: any vector for Vector64; Vector128's take the comparison masks the span code passes them as they are.
+        LLVMValueRef AllBits() => e.Width != 64 ? a[0] : Raw(_b.Cast(LLVMOpcode.SExt, _b.ICmp(LLVMIntPredicate.EQ, IntView(a[0], e), Native.LLVMConstAllOnes(IntVectorOf(e))), IntVectorOf(e)));
         LLVMOpcode RightShift() => e.IsSigned && !e.IsFloat ? LLVMOpcode.AShr : LLVMOpcode.LShr;
 
         switch (name)
         {
             case "get_Zero": return Zero();
-            case "get_AllBitsSet": return ConstAllOnes();
+            case "get_AllBitsSet": return ConstAllOnes(e);
             case "get_Count" or "get_ElementCount": return L.ConstInt(L.I32, e.Count);
             case "Create" when a.Length == 1 && a[0].Type.Kind == LLVMTypeKind.Struct: // Create(ReadOnlySpan<T>): the first vector's worth
             {
@@ -258,11 +290,11 @@ public sealed partial class FunctionCodeGen
                 _b.PositionAtEnd(tooShort);
                 ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values. (Parameter 'values')");
                 _b.PositionAtEnd(ok);
-                return Load128(SpanPointer(a[0]));
+                return LoadRaw(SpanPointer(a[0]), raw);
             }
             case "Widen" when a.Length == 3: // Widen(source, out low, out high): the lower and upper half, each lane twice as wide
             {
-                var wide = ElementOf(((INamedTypeSymbol)target.Parameters[1].Type).TypeArguments[0], at);
+                var wide = ElementOfVector((INamedTypeSymbol)target.Parameters[1].Type, at);
                 var source = View(a[0], e);
                 var half = e.Count / 2;
                 LLVMValueRef Half(int start)
@@ -310,27 +342,27 @@ public sealed partial class FunctionCodeGen
                     Throw(_b.ICmp(LLVMIntPredicate.SLT, room, count), "System.ArgumentException", "Destination is too short. (Parameter 'destination')");
                 }
                 var start = Offset(_b.StructGep(T.ArrayHeader(L.I8), array, 2), index, e);
-                if (create) return Load128(start);
+                if (create) return LoadRaw(start, raw);
                 Native.LLVMSetAlignment(_b.Store(vector, start), 1);
                 return default;
             }
             case "WidenLower" or "WidenUpper" when a.Length == 1:
             {
                 // (the element type taken above is the result's; the lanes come from the source's)
-                var source = ElementOf(((INamedTypeSymbol)target.Parameters[0].Type).TypeArguments[0], at);
+                var source = ElementOfVector((INamedTypeSymbol)target.Parameters[0].Type, at);
                 return WidenHalf(a[0], source, e, name == "WidenLower" ? 0 : source.Count / 2);
             }
             case "Widen" when a.Length == 1: // Widen(source): (Lower, Upper), each lane twice as wide
             {
                 var tuple = (INamedTypeSymbol)target.ReturnType;
-                var wide = ElementOf(((INamedTypeSymbol)tuple.TupleElements[0].Type).TypeArguments[0], at);
+                var wide = ElementOfVector((INamedTypeSymbol)tuple.TupleElements[0].Type, at);
                 var pair = Native.LLVMGetPoison(T.Storage(tuple));
                 pair = _b.InsertValue(pair, WidenHalf(a[0], e, wide, 0), 0);
                 return _b.InsertValue(pair, WidenHalf(a[0], e, wide, e.Count / 2), 1);
             }
             case "Narrow" when a.Length == 2: // Narrow(lower, upper): each lane truncated to half its width, lower's lanes first (not saturating, as .NET's)
             {
-                var wide = ElementOf(((INamedTypeSymbol)target.Parameters[0].Type).TypeArguments[0], at);
+                var wide = ElementOfVector((INamedTypeSymbol)target.Parameters[0].Type, at);
                 var both = _b.ShuffleVector(View(a[0], wide), View(a[1], wide),
                     Native.LLVMConstVector([.. Enumerable.Range(0, wide.Count * 2).Select(i => L.ConstInt(L.I32, i))], (uint)(wide.Count * 2)));
                 return Raw(_b.Cast(wide.IsFloat ? LLVMOpcode.FPTrunc : LLVMOpcode.Trunc, both, Native.LLVMVectorType(e.Llvm, (uint)(wide.Count * 2))));
@@ -354,13 +386,22 @@ public sealed partial class FunctionCodeGen
                 }
                 return AllSet(equal, e);
             }
-            case "get_Alignment": return L.ConstInt(L.I32, 16); // ISimdVector<Vector128<T>, T>.Alignment: the vector's size
+            case "get_Alignment": return L.ConstInt(L.I32, e.Width / 8); // ISimdVector<Vector128<T>, T>.Alignment: the vector's size
             case "Create" when a.Length == 2 && a[0].Type.Kind == LLVMTypeKind.Array: // Create(Vector64<T> lower, Vector64<T> upper)
             {
                 var bytes = Native.LLVMGetPoison(RawVector);
                 for (var i = 0; i < 16; i++) bytes = _b.InsertElement(bytes, _b.ExtractValue(a[i / 8], (uint)(i % 8)), L.ConstInt(L.I32, i));
                 return bytes;
             }
+            case "Create" when a.Length == 2 && Vector64Accelerated && a[0].Type == RawVector64 && e.Width == 128: return ArmConcat(a[0], a[1]);
+            case "GetLower" or "GetUpper" when a.Length == 1 && Vector64Accelerated:
+                return ShuffleConst(a[0], Native.LLVMGetPoison(RawVector), Enumerable.Range(name == "GetLower" ? 0 : 8, 8));
+            case "WithLower" or "WithUpper" when a.Length == 2 && Vector64Accelerated: // the other half kept
+            {
+                var halves = VecType(L.I64, 2);
+                return Raw(_b.InsertElement(_b.Cast(LLVMOpcode.BitCast, a[0], halves), _b.Cast(LLVMOpcode.BitCast, a[1], L.I64), L.ConstInt(L.I32, name == "WithLower" ? 0 : 1)));
+            }
+            case "ToVector128" or "ToVector128Unsafe" when a.Length == 1 && a[0].Type == RawVector64: return ArmToVector128(a[0]); // (Unsafe leaves the upper half undefined)
             case "GetLower" or "GetUpper" when a.Length == 1:
             {
                 var half = Native.LLVMGetPoison(LlvmContext.Array(L.I8, 8));
@@ -390,7 +431,7 @@ public sealed partial class FunctionCodeGen
                 return Raw(v);
             }
             case "LoadUnsafe" or "Load" or "LoadAligned" or "LoadAlignedNonTemporal":
-                return Load128(a.Length == 2 ? Offset(a[0], a[1], e) : a[0]);
+                return LoadRaw(a.Length == 2 ? Offset(a[0], a[1], e) : a[0], raw);
             case "StoreUnsafe" or "Store" or "StoreAligned" or "StoreAlignedNonTemporal":
             {
                 var store = _b.Store(a[0], a.Length == 3 ? Offset(a[1], a[2], e) : a[1]);
@@ -423,7 +464,7 @@ public sealed partial class FunctionCodeGen
             case "Subtract" or "op_Subtraction": return Arith(LLVMOpcode.Sub, LLVMOpcode.FSub);
             case "Multiply" or "op_Multiply" when a[0].Type == a[1].Type: return Arith(LLVMOpcode.Mul, LLVMOpcode.FMul);
             case "Multiply" or "op_Multiply":
-                return a[0].Type == RawVector ? Raw(_b.BinOp(e.IsFloat ? LLVMOpcode.FMul : LLVMOpcode.Mul, View(a[0], e), Splat(a[1], e)))
+                return a[0].Type == raw ? Raw(_b.BinOp(e.IsFloat ? LLVMOpcode.FMul : LLVMOpcode.Mul, View(a[0], e), Splat(a[1], e)))
                     : Raw(_b.BinOp(e.IsFloat ? LLVMOpcode.FMul : LLVMOpcode.Mul, Splat(a[0], e), View(a[1], e)));
             case "Divide" or "op_Division" when e.IsFloat && a[0].Type == a[1].Type: return Arith(LLVMOpcode.SDiv, LLVMOpcode.FDiv);
             case "Negate" or "op_UnaryNegation":
@@ -439,19 +480,19 @@ public sealed partial class FunctionCodeGen
             case "ExtractMostSignificantBits":
                 return _b.Cast(LLVMOpcode.ZExt, MaskBits(a[0], e), L.I32);
             // ISimdVector's helpers over a comparison mask (every lane all ones or zero), which the generic span code uses:
-            case "AnyWhereAllBitsSet": return AnySet(a[0], e);
-            case "AllWhereAllBitsSet": return AllSet(a[0], e);
-            case "NoneWhereAllBitsSet": return _b.Not(AnySet(a[0], e));
-            case "CountWhereAllBitsSet": return BitCount("ctpop", MaskBits(a[0], e), false);
+            case "AnyWhereAllBitsSet": return AnySet(AllBits(), e);
+            case "AllWhereAllBitsSet": return AllSet(AllBits(), e);
+            case "NoneWhereAllBitsSet": return _b.Not(AnySet(AllBits(), e));
+            case "CountWhereAllBitsSet": return BitCount("ctpop", MaskBits(AllBits(), e), false);
             case "IndexOfWhereAllBitsSet":
             {
-                var bits = MaskBits(a[0], e);
+                var bits = MaskBits(AllBits(), e);
                 var none = _b.ICmp(LLVMIntPredicate.EQ, bits, LlvmContext.Null(bits.Type));
                 return _b.Select(none, L.ConstInt(L.I32, -1), BitCount("cttz", bits, true));
             }
             case "LastIndexOfWhereAllBitsSet":
             {
-                var bits = MaskBits(a[0], e);
+                var bits = MaskBits(AllBits(), e);
                 var none = _b.ICmp(LLVMIntPredicate.EQ, bits, LlvmContext.Null(bits.Type));
                 return _b.Select(none, L.ConstInt(L.I32, -1), _b.BinOp(LLVMOpcode.Sub, L.ConstInt(L.I32, e.Count - 1), BitCount("ctlz", bits, true)));
             }
@@ -468,6 +509,9 @@ public sealed partial class FunctionCodeGen
             case "WithElement":
                 CheckLane(a[1], e);
                 return Raw(_b.InsertElement(View(a[0], e), a[2], a[1]));
+            // arm64, bytes by run-time indices: TBL, which also gives zero for an index outside the table
+            case "Shuffle" or "ShuffleNative" when Vector64Accelerated && e.Bits == 8 && Native.LLVMIsConstant(a[1]) == 0:
+                return ArmIntrinsic($"neon.tbl1.v{e.Count}i8", raw, e.Width == 64 ? ArmToVector128(a[0]) : a[0], a[1]);
             case "Shuffle" or "ShuffleNative":
             {
                 // lane i = vector[indices[i]], or zero when the index is outside 0..Count-1 (negative included), for constant and run-time indices:
@@ -487,7 +531,7 @@ public sealed partial class FunctionCodeGen
                 return Raw(result);
             }
             case "ToScalar": return _b.ExtractElement(View(a[0], e), L.ConstInt(L.I32, 0));
-            case "GetElementUnsafe": return _b.ExtractElement(View(_b.Load(RawVector, a[0]), e), a[1]);
+            case "GetElementUnsafe": return _b.ExtractElement(View(_b.Load(raw, a[0]), e), a[1]);
             default:
                 return TrySimdFloat(name, target, e, a, at)
                     ?? throw CompileError.Unsupported($"'{target}' (Vector128 is lowered for the operations the framework's span helpers and System.Numerics use)", at);
