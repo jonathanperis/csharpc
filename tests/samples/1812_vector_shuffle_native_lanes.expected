@@ -1,0 +1,14 @@
+01100000000000000002030400000000 01100102100110000002030401000500
+00000000000000000000000000000000 010201020f1000000000050600000000
+0d0e0f10000000000000000000000000 0d0e0f100102030400000000090a0b0c
+00000000010203040000000000000000 05060708010203040d0e0f1000000000
+090a0b0c0d0e0f100000000000000000 090a0b0c0d0e0f100102030405060708
+00000000000000000102030405060708 090a0b0c0d0e0f100000000000000000
+Vector.WithElement: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+Vector.GetElement: ArgumentOutOfRangeException: Specified argument was out of the range of valid values.
+Vector4 GetElement: ArgumentOutOfRangeException: Specified argument was out of the range of valid values.
+Vector4 WithElement: ArgumentOutOfRangeException: Specified argument was out of the range of valid values.
+Vector3 GetElement: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+Vector2 WithElement: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+Vector128 GetElement: ArgumentOutOfRangeException: Specified argument was out of the range of valid values.
+Vector128 WithElement: ArgumentOutOfRangeException: Specified argument was out of the range of valid values.

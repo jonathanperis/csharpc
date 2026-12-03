@@ -1,0 +1,12 @@
+ones byte: 16 0 15 True True False
+ones sbyte: 16 0 15 True True False
+ones ushort: 8 0 7 True True False
+ones short: 8 0 7 True True False
+ones uint: 4 0 3 True True False
+ones int: 4 0 3 True True False
+ones ulong: 2 0 1 True True False
+ones long: 2 0 1 True True False
+ones float: 4 0 3 True True False
+ones double: 2 0 1 True True False
+ones nint: 2 0 1 True True False
+ones nuint: 2 0 1 True True False
