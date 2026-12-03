@@ -273,8 +273,9 @@ public sealed partial class FunctionCodeGen
             var lane = e.Bits == 64 ? _b.Cast(LLVMOpcode.ZExt, masked, L.I64) : e.Bits == 32 ? masked : _b.Cast(LLVMOpcode.Trunc, masked, e.Llvm);
             return Raw(_b.BinOp(opcode, View(a[0], e), Splat(lane, e)));
         }
-        // The *WhereAllBitsSet helpers' lanes: any vector for Vector64; Vector128's take the comparison masks the span code passes them as they are.
-        LLVMValueRef AllBits() => e.Width != 64 ? a[0] : Raw(_b.Cast(LLVMOpcode.SExt, _b.ICmp(LLVMIntPredicate.EQ, IntView(a[0], e), Native.LLVMConstAllOnes(IntVectorOf(e))), IntVectorOf(e)));
+        // The *WhereAllBitsSet helpers' lanes: those with every bit set (bits, not values: float lanes too). The operand need not be a comparison mask;
+        // where it is one (sext of <N x i1>), InstCombine folds this comparison back to it.
+        LLVMValueRef AllBits() => Raw(_b.Cast(LLVMOpcode.SExt, _b.ICmp(LLVMIntPredicate.EQ, IntView(a[0], e), Native.LLVMConstAllOnes(IntVectorOf(e))), IntVectorOf(e)));
         LLVMOpcode RightShift() => e.IsSigned && !e.IsFloat ? LLVMOpcode.AShr : LLVMOpcode.LShr;
 
         switch (name)
@@ -479,7 +480,7 @@ public sealed partial class FunctionCodeGen
             case "ConditionalSelect": return _b.BinOp(LLVMOpcode.Or, _b.BinOp(LLVMOpcode.And, a[1], a[0]), _b.BinOp(LLVMOpcode.And, a[2], _b.Not(a[0])));
             case "ExtractMostSignificantBits":
                 return _b.Cast(LLVMOpcode.ZExt, MaskBits(a[0], e), L.I32);
-            // ISimdVector's helpers over a comparison mask (every lane all ones or zero), which the generic span code uses:
+            // ISimdVector's helpers, which the generic span code uses over comparison masks:
             case "AnyWhereAllBitsSet": return AnySet(AllBits(), e);
             case "AllWhereAllBitsSet": return AllSet(AllBits(), e);
             case "NoneWhereAllBitsSet": return _b.Not(AnySet(AllBits(), e));
