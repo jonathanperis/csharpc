@@ -1,0 +1,41 @@
+1500
+1048577
+1: 0 16 16 17 32 33 128 129 1024 1025 3000
+16: 0 16 16 17 32 33 128 129 1024 1025 3000
+17: 0 16 32 32 32 33 128 129 1024 1025 3000
+100: 0 16 32 64 32 128 128 129 1024 1025 3000
+1024: 0 16 32 64 32 128 256 512 1024 1025 3000
+4194304: 0 16 32 64 32 128 256 512 1024 2048 4096
+2147483647: 0 16 32 64 32 128 256 512 1024 2048 4096
+4194304 True 4194305
+7 False
+over, foreign: ok
+32 32 64 64 32 32 32 32 
+32/1/0 32/0/1 64/3/4 64/2/3 32/-1/0 32/-1/0 32/-1/0 32/-1/0 
+False
+True
+70 50
+create 0,1: ArgumentOutOfRangeException: maxArrayLength ('0') must be a non-negative and non-zero value. (Parameter 'maxArrayLength')
+Actual value was 0.
+create 1,0: ArgumentOutOfRangeException: maxArraysPerBucket ('0') must be a non-negative and non-zero value. (Parameter 'maxArraysPerBucket')
+Actual value was 0.
+create -1,-1: ArgumentOutOfRangeException: maxArrayLength ('-1') must be a non-negative and non-zero value. (Parameter 'maxArrayLength')
+Actual value was -1.
+shared rent -1: ArgumentOutOfRangeException: minimumLength ('-1') must be a non-negative value. (Parameter 'minimumLength')
+Actual value was -1.
+shared rent min: ArgumentOutOfRangeException: minimumLength ('-2147483648') must be a non-negative value. (Parameter 'minimumLength')
+Actual value was -2147483648.
+shared return null: ArgumentNullException: Value cannot be null. (Parameter 'array')
+shared return empty: ok
+shared return 5: ArgumentException: The buffer is not associated with this pool and may not be returned to it. (Parameter 'array')
+shared return 20: ArgumentException: The buffer is not associated with this pool and may not be returned to it. (Parameter 'array')
+0
+created rent -1: ArgumentOutOfRangeException: minimumLength ('-1') must be a non-negative value. (Parameter 'minimumLength')
+Actual value was -1.
+created rent min: ArgumentOutOfRangeException: minimumLength ('-2147483648') must be a non-negative value. (Parameter 'minimumLength')
+Actual value was -2147483648.
+created return null: ArgumentNullException: Value cannot be null. (Parameter 'array')
+created return empty: ok
+created return 5: ArgumentException: The buffer is not associated with this pool and may not be returned to it. (Parameter 'array')
+created return 20: ArgumentException: The buffer is not associated with this pool and may not be returned to it. (Parameter 'array')
+0

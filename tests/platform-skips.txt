@@ -389,3 +389,9 @@ wasi 1700_isa_is_supported             x86-64 only: .NET on WASI reports no x86 
 arm64 1701_x86_sse_intrinsics          live: an x86-64 program: elsewhere .NET reports Sse42 unsupported and the sample prints "no SSE4.2"
 wasi 1701_x86_sse_intrinsics           x86-64 only: .NET on WASI reports no x86 instruction set (the sample prints "no SSE4.2")
 wasi 1761_socket_completions_blocked_workers  opens loopback sockets: WASI preview 1 has none (PlatformNotSupportedException)
+wasi 1780_registered_wait_disposed_handle  needs threads: WebAssembly runs work items on its one thread, and RegisterWaitForSingleObject's thread can't start (PlatformNotSupportedException, as .NET's single-threaded WASI)
+wasi 1781_registered_wait_unregister   needs threads: WebAssembly runs work items on its one thread, and RegisterWaitForSingleObject's thread can't start (PlatformNotSupportedException, as .NET's single-threaded WASI)
+wasi 1782_wait_in_progress_disposed_handle  needs threads: WebAssembly runs work items on its one thread, and Thread.Start throws PlatformNotSupportedException
+wasi 1783_registered_wait_platform     needs threads: WebAssembly runs work items on its one thread, and RegisterWaitForSingleObject's thread can't start (PlatformNotSupportedException, as .NET's single-threaded WASI)
+wasi 1784_registered_wait_mutex        needs threads: WebAssembly runs work items on its one thread, and RegisterWaitForSingleObject's thread can't start (PlatformNotSupportedException, as .NET's single-threaded WASI)
+windows 1784_registered_wait_mutex     NativeAOT's registered waits are the Windows thread pool's, and registering a mutex there ends the process; csharpc throws an explicit NotSupportedException

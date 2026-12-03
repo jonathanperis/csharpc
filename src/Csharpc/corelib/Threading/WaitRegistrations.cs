@@ -1,10 +1,12 @@
 // ThreadPool.RegisterWaitForSingleObject and RegisteredWaitHandle, and WaitHandle.SafeWaitHandle's OS handle.
 //
-// A registration is one background thread that waits on the wait handle (a runtime event) with the timeout and
-// queues the callback to the thread pool each time the wait ends; Unregister interrupts the thread, which is
-// blocked in that wait. .NET multiplexes registrations over a few wait threads; the observable behaviour is the
-// same: the callback runs on a pool thread with timedOut, a periodic registration keeps waiting after it,
-// Unregister stops it and signals the optional wait handle once no callback is running.
+// A registration holds a reference on the wait handle (taken by the registering call, so a closed handle throws there), released once:
+// when a once-only wait is over, or by Unregister. A handle disposed meanwhile stays usable until then, as .NET's SafeWaitHandle (#570).
+// A registration is one background thread that waits on the handle's runtime event with the timeout and queues the callback to the
+// thread pool each time the wait ends; Unregister ends that wait and returns once the thread left it. .NET multiplexes registrations
+// over a few wait threads (on Windows, NativeAOT's are the Windows thread pool's, whose Unregister and reference lifetime differ:
+// CSHARPC_TARGET_WINDOWS below); the observable behaviour is the same: the callback runs on a pool thread with timedOut, a periodic
+// registration keeps waiting after it, Unregister stops it and signals the optional wait handle once no callback is running.
 //
 // A runtime event has no operating-system handle. On Windows, WaitHandle.SafeWaitHandle creates a real event
 // (CreateEvent, auto-reset) and a background thread that sets the runtime event whenever the OS event is
@@ -24,53 +26,137 @@ namespace CsharpcCoreLib
     [Shadows("System.Threading.RegisteredWaitHandle")]
     public sealed class RegisteredWaitHandleImpl : MarshalByRefObject
     {
-        private readonly WaitHandle _waitObject;
+        /// <summary>Ends the registration's wait: the runtime reads (and csrt_event_cancel_wait sets) the first field.</summary>
+        private sealed class CancelWord { internal volatile int Canceled; }
+
         private readonly WaitOrTimerCallback _callback;
         private readonly object _state;
         private readonly int _timeout;
         private readonly bool _executeOnlyOnce;
         private readonly object _lock = new object();
-        private Thread _thread;
+        private readonly CancelWord _cancel = new CancelWord();
+        private object _hold;                 // the handle a reference is held on; null: an object without a valid one, or released
+        private object _event;                // the runtime event it waits on
+#if !CSHARPC_TARGET_WINDOWS
+        private long _deadline;               // MutexWaits: when the wait times out (Environment.TickCount64)
+#endif
+        private bool _ended;                  // the wait is over: nothing waits any more and the reference is released
         private bool _unregisterCalled;
         private int _running;                 // callbacks queued or running
-        private WaitHandle _unregisterSignal; // set once the last callback has finished after Unregister
+        private object _unregisterSignal;     // held (not on Windows), and set once the wait is over and the last callback has finished after Unregister
 
-        internal RegisteredWaitHandleImpl(WaitHandle waitObject, WaitOrTimerCallback callback, object state, int timeout, bool executeOnlyOnce)
+        internal RegisteredWaitHandleImpl(WaitOrTimerCallback callback, object state, int timeout, bool executeOnlyOnce)
         {
-            _waitObject = waitObject;
             _callback = callback;
             _state = state;
             _timeout = timeout;
             _executeOnlyOnce = executeOnlyOnce;
         }
 
-        internal void Start()
+        /// <summary>The value of an object's invalid handle: -1, or the 0 a program's own SafeWaitHandle may have.</summary>
+        private static nint InvalidHandleValue(WaitHandle waitObject)
         {
-            _thread = new Thread(Wait);
-            _thread.IsBackground = true;
-            _thread.Start();
+            object safe = CoreIntrinsics.csrt_wait_handle_safe(waitObject);
+            return safe == null ? -1 : ((SafeWaitHandle)safe).DangerousGetHandle();
         }
+
+        internal void Start(WaitHandle waitObject)
+        {
+            _hold = CoreIntrinsics.csrt_event_hold(waitObject);
+            try
+            {
+                bool named = false;
+                if (_hold != null)
+                {
+                    named = CoreIntrinsics.csrt_event_named(_hold);
+                    _event = CoreIntrinsics.csrt_event_state(_hold);
+                }
+#if CSHARPC_TARGET_WINDOWS
+                // NativeAOT's registered waits are the Windows thread pool's: registering a mutex there ends the process.
+                if (_hold != null && (named || CoreIntrinsics.csrt_event_state_kind(_event) == 4))
+                    throw new NotSupportedException("ThreadPool.RegisterWaitForSingleObject on a Mutex is not supported by csharpc on Windows: the Windows thread pool can't wait on one.");
+                // An invalid handle's value, -1, is the process itself there: the wait times out, or lasts. (Zero is no wait at all.)
+                bool never = _hold == null && InvalidHandleValue(waitObject) == 0;
+                _event ??= CoreIntrinsics.csrt_event_new(0, 0, 1);
+                var thread = new Thread(never ? WaitNever : Wait);
+#else
+                MutexWaits.Registered();
+                if (_hold != null && !named && CoreIntrinsics.csrt_event_state_kind(_event) == 4)
+                {
+                    RestartTimeout();
+                    MutexWaits.Add(this);
+                    return;
+                }
+                var thread = new Thread(_hold == null ? WaitInvalid : named ? WaitNamed : Wait);
+#endif
+                thread.IsBackground = true;
+                thread.Start();
+            }
+            catch
+            {
+#if !CSHARPC_TARGET_WINDOWS
+                MutexWaits.Ended();
+#endif
+                ReleaseHold();
+                throw;
+            }
+        }
+
+        private void ReleaseHold()
+        {
+            object hold = _hold;
+            _hold = null;
+            if (hold != null) CoreIntrinsics.csrt_event_release(hold);
+        }
+
+#if !CSHARPC_TARGET_WINDOWS
+
+        // What ends the process in .NET (unhandled, on the wait thread) ends it here too: an object whose handle is invalid, and a named
+        // mutex, which its wait thread can't wait on together with its other handles.
+        private static void WaitInvalid() => throw new InvalidOperationException("The handle is invalid.");
+
+        private static void WaitNamed() => throw new PlatformNotSupportedException("Wait operations on multiple wait handles including a named synchronization primitive are not supported on this platform.");
+
+#endif
+#if CSHARPC_TARGET_WINDOWS
+        private void WaitNever()
+        {
+            CoreIntrinsics.csrt_event_wait_state(_event, -1, _cancel);
+            End();
+        }
+#endif
 
         private void Wait()
         {
-            try
+            // A wait that was satisfied runs its callback whatever Unregister does meanwhile: its signal is never lost.
+            while (_cancel.Canceled == 0)
             {
-                while (true)
-                {
-                    bool signaled = _waitObject.WaitOne(_timeout);
-                    lock (_lock)
-                    {
-                        if (_unregisterCalled) return;
-                        _running++;
-                    }
-                    bool timedOut = !signaled;
-                    ThreadPool.QueueUserWorkItem(_ => RunCallback(timedOut));
-                    if (_executeOnlyOnce) return;
-                }
+                int result = CoreIntrinsics.csrt_event_wait_state(_event, _timeout, _cancel);
+                if (result == 2 || !Complete(result == 0)) break;
             }
-            catch (ThreadInterruptedException)
+            End();
+        }
+
+        /// <summary>The wait was satisfied or timed out: queues the callback. Is there another wait to do?</summary>
+        private bool Complete(bool timedOut)
+        {
+            lock (_lock)
             {
-                // Unregister: this registration is over.
+                if (timedOut && _cancel.Canceled != 0) return false;
+                _running++;
+            }
+            ThreadPool.QueueUserWorkItem(_ => RunCallback(timedOut));
+            return !_executeOnlyOnce;
+        }
+
+#if CSHARPC_TARGET_WINDOWS
+        /// <summary>The wait is over. The reference is given back by Unregister, or by the finalizer.</summary>
+        private void End()
+        {
+            lock (_lock)
+            {
+                _ended = true;
+                Monitor.PulseAll(_lock);
             }
         }
 
@@ -82,66 +168,260 @@ namespace CsharpcCoreLib
             }
             finally
             {
-                SignalIfDone(decrement: true);
-            }
-        }
-
-        private void SignalIfDone(bool decrement)
-        {
-            WaitHandle signal = null;
-            lock (_lock)
-            {
-                if (decrement) _running--;
-                if (_unregisterCalled && _running == 0)
+                lock (_lock)
                 {
-                    signal = _unregisterSignal;
-                    _unregisterSignal = null;
+                    _running--;
+                    Monitor.PulseAll(_lock);
                 }
             }
-            if (signal != null) SignalHandle(signal);
         }
-
-        // The runtime's events are all one kind of object: Set is a runtime call whatever the declared type.
-        private static void SignalHandle(WaitHandle handle) => CoreIntrinsics.ReinterpretAs<EventWaitHandle>(handle).Set();
 
         public bool Unregister(WaitHandle waitObject)
         {
-            Thread thread;
             lock (_lock)
             {
                 if (_unregisterCalled) return false;
                 _unregisterCalled = true;
-                _unregisterSignal = waitObject;
-                thread = _thread;
+                if (!_ended) CoreIntrinsics.csrt_event_cancel_wait(_event, _cancel);
+                while (!_ended) Monitor.Wait(_lock);
+                if (waitObject != null) _unregisterSignal = CoreIntrinsics.csrt_event_handle(waitObject);
+                if (waitObject != null && _unregisterSignal == null && InvalidHandleValue(waitObject) != 0)
+                    Finish();
+                else
+                    ThreadPool.QueueUserWorkItem(static registration => ((RegisteredWaitHandleImpl)registration).FinishAndSignal(), this);
             }
-            // The waiting thread is blocked in WaitOne: interrupting it ends the registration.
-            if (thread != null && thread != Thread.CurrentThread) thread.Interrupt();
-            SignalIfDone(decrement: false);
             return true;
         }
+
+        /// <summary>Waits for the callbacks (the lock is held; waiting lets it go) and gives the reference back.</summary>
+        private void Finish()
+        {
+            while (_running != 0) Monitor.Wait(_lock);
+            ReleaseHold();
+            GC.SuppressFinalize(this);
+        }
+
+        // The object to signal isn't referenced meanwhile: one closed by now throws here, unhandled, as in .NET. What SetEvent fails for
+        // (a mutex, a semaphore) it ignores.
+        private void FinishAndSignal()
+        {
+            lock (_lock) Finish();
+            object signal = _unregisterSignal;
+            if (signal == null) return;
+            CoreIntrinsics.csrt_event_hold_handle(signal);
+            object state = CoreIntrinsics.csrt_event_state(signal);
+            if (CoreIntrinsics.csrt_event_state_kind(state) <= 1) CoreIntrinsics.csrt_event_state_set(state);
+            CoreIntrinsics.csrt_event_release(signal);
+        }
+
+        /// <summary>A registration whose wait is over (the wait thread keeps it alive until then) and that nobody unregistered.</summary>
+        ~RegisteredWaitHandleImpl()
+        {
+            if (!_unregisterCalled) ReleaseHold();
+        }
     }
+#else
+        /// <summary>The wait is over: gives its reference back and, when Unregister waits for it, lets it go on.</summary>
+        private void End()
+        {
+            MutexWaits.Ended();
+            CoreIntrinsics.csrt_event_release(_hold);
+            object signal;
+            lock (_lock)
+            {
+                _ended = true;
+                _hold = null;
+                _event = null;
+                signal = TakeSignal();
+                Monitor.PulseAll(_lock);
+            }
+            if (signal != null) Signal(signal);
+        }
+
+        private void RunCallback(bool timedOut)
+        {
+            try
+            {
+                _callback(_state, timedOut);
+            }
+            finally
+            {
+                object signal;
+                lock (_lock)
+                {
+                    _running--;
+                    signal = TakeSignal();
+                    Monitor.PulseAll(_lock);
+                }
+                if (signal != null) Signal(signal);
+            }
+        }
+
+        private object TakeSignal()
+        {
+            if (!_ended || _running != 0) return null;
+            object signal = _unregisterSignal;
+            _unregisterSignal = null;
+            return signal;
+        }
+
+        private static void Signal(object handle)
+        {
+            try
+            {
+                // .NET sets an event whatever the object is: a mutex or a semaphore is not one.
+                object state = CoreIntrinsics.csrt_event_state(handle);
+                if (CoreIntrinsics.csrt_event_state_kind(state) > 1) throw new InvalidOperationException("The handle is invalid.");
+                CoreIntrinsics.csrt_event_state_set(state);
+            }
+            finally
+            {
+                CoreIntrinsics.csrt_event_release(handle);
+            }
+        }
+
+        public bool Unregister(WaitHandle waitObject)
+        {
+            bool blocking = false;
+            object signal;
+            lock (_lock)
+            {
+                if (_unregisterCalled) return false;
+                _unregisterCalled = true;
+                if (waitObject != null)
+                {
+                    // A closed one throws, with the wait going on and later calls returning false, as in .NET.
+                    _unregisterSignal = CoreIntrinsics.csrt_event_hold(waitObject);
+                    blocking = _unregisterSignal == null && InvalidHandleValue(waitObject) != 0; // an invalid handle (-1): wait for the callbacks
+                }
+                signal = TakeSignal();
+                if (!_ended)
+                {
+                    if (_event != null) CoreIntrinsics.csrt_event_cancel_wait(_event, _cancel);
+                    while (!_ended) Monitor.Wait(_lock);
+                }
+                if (blocking)
+                    while (_running != 0) Monitor.Wait(_lock);
+            }
+            if (signal == null) return true;
+            try
+            {
+                Signal(signal);
+            }
+            catch
+            {
+                // .NET's rollback releases the reference Signal gave back already, which closes the program's handle.
+                CoreIntrinsics.csrt_event_release(signal);
+                throw;
+            }
+            return true;
+        }
+
+        private void RestartTimeout() => _deadline = Environment.TickCount64 + _timeout;
+
+        /// <summary>
+        /// Registered waits on mutexes: one thread serves them all, since the thread that waits acquires them and owns them from then on,
+        /// as .NET's wait thread does (a later registration on the same mutex is satisfied at once; other threads don't get it). It
+        /// polls: the runtime has no multi-object wait. Idle for 20 seconds without any registration, it exits, like .NET's, and
+        /// the mutexes it owns are abandoned.
+        /// </summary>
+        private static class MutexWaits
+        {
+            private const int IdleTimeout = 20000;
+            private static readonly object s_lock = new object();
+            private static readonly List<RegisteredWaitHandleImpl> s_waits = new List<RegisteredWaitHandleImpl>();
+            private static bool s_started;
+            private static int s_registered; // registrations of every kind
+
+            public static void Registered() => Interlocked.Increment(ref s_registered);
+            public static void Ended() => Interlocked.Decrement(ref s_registered);
+
+            public static void Add(RegisteredWaitHandleImpl wait)
+            {
+                lock (s_lock)
+                {
+                    if (!s_started)
+                    {
+                        var thread = new Thread(Run);
+                        thread.IsBackground = true;
+                        thread.Start();
+                        s_started = true;
+                    }
+                    s_waits.Add(wait);
+                    Monitor.Pulse(s_lock);
+                }
+            }
+
+            private static void Run()
+            {
+                var ended = new List<RegisteredWaitHandleImpl>();
+                for (int rounds = 0; ; rounds++)
+                {
+                    lock (s_lock)
+                    {
+                        while (s_waits.Count == 0)
+                        {
+                            rounds = 0;
+                            if (Monitor.Wait(s_lock, IdleTimeout) || s_waits.Count != 0 || s_registered != 0) continue;
+                            s_started = false;
+                            return;
+                        }
+                        foreach (RegisteredWaitHandleImpl wait in s_waits)
+                            if (!Poll(wait)) ended.Add(wait);
+                        foreach (RegisteredWaitHandleImpl wait in ended) s_waits.Remove(wait);
+                    }
+                    foreach (RegisteredWaitHandleImpl wait in ended) wait.End();
+                    ended.Clear();
+                    Thread.Sleep(rounds < 100 ? 1 : 4);
+                }
+            }
+
+            /// <summary>One attempt: does the registration go on waiting?</summary>
+            private static bool Poll(RegisteredWaitHandleImpl wait)
+            {
+                if (wait._cancel.Canceled != 0) return false;
+                bool signaled;
+                try { signaled = CoreIntrinsics.csrt_event_wait_state(wait._event, 0, null) == 1; }
+                catch (AbandonedMutexException) { signaled = true; }
+                if (!signaled && (wait._timeout < 0 || Environment.TickCount64 < wait._deadline)) return true;
+                if (!wait.Complete(!signaled)) return false;
+                wait.RestartTimeout();
+                return true;
+            }
+        }
+    }
+
+#endif
 
     [ShadowMembers("System.Threading.ThreadPool")]
     internal static class ThreadPoolWaits
     {
-        public static RegisteredWaitHandle RegisterWaitForSingleObject(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, int millisecondsTimeOutInterval, bool executeOnlyOnce) =>
-            Register(waitObject, callBack, state, millisecondsTimeOutInterval, executeOnlyOnce, "millisecondsTimeOutInterval");
+        public static RegisteredWaitHandle RegisterWaitForSingleObject(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, int millisecondsTimeOutInterval, bool executeOnlyOnce)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(millisecondsTimeOutInterval, -1);
+            return Register(waitObject, callBack, state, millisecondsTimeOutInterval, executeOnlyOnce);
+        }
 
-        public static RegisteredWaitHandle RegisterWaitForSingleObject(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, uint millisecondsTimeOutInterval, bool executeOnlyOnce) =>
-            Register(waitObject, callBack, state, millisecondsTimeOutInterval == uint.MaxValue ? -1 : checked((int)millisecondsTimeOutInterval), executeOnlyOnce, "millisecondsTimeOutInterval");
+        public static RegisteredWaitHandle RegisterWaitForSingleObject(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, uint millisecondsTimeOutInterval, bool executeOnlyOnce)
+        {
+            if (millisecondsTimeOutInterval > int.MaxValue && millisecondsTimeOutInterval != uint.MaxValue)
+                throw new ArgumentOutOfRangeException("millisecondsTimeOutInterval", "Argument must be less than or equal to 2^31 - 1 milliseconds.");
+            return Register(waitObject, callBack, state, (int)millisecondsTimeOutInterval, executeOnlyOnce);
+        }
 
         public static RegisteredWaitHandle RegisterWaitForSingleObject(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, long millisecondsTimeOutInterval, bool executeOnlyOnce)
         {
-            if (millisecondsTimeOutInterval < -1) throw new ArgumentOutOfRangeException("millisecondsTimeOutInterval", "Number must be either non-negative and less than or equal to Int32.MaxValue or -1.");
-            return Register(waitObject, callBack, state, millisecondsTimeOutInterval > int.MaxValue ? int.MaxValue : (int)millisecondsTimeOutInterval, executeOnlyOnce, "millisecondsTimeOutInterval");
+            ArgumentOutOfRangeException.ThrowIfLessThan(millisecondsTimeOutInterval, -1L);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(millisecondsTimeOutInterval, (long)int.MaxValue);
+            return Register(waitObject, callBack, state, (int)millisecondsTimeOutInterval, executeOnlyOnce);
         }
 
         public static RegisteredWaitHandle RegisterWaitForSingleObject(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, TimeSpan timeout, bool executeOnlyOnce)
         {
             long milliseconds = (long)timeout.TotalMilliseconds;
-            if (milliseconds < -1) throw new ArgumentOutOfRangeException("timeout", "Number must be either non-negative and less than or equal to Int32.MaxValue or -1.");
-            if (milliseconds > int.MaxValue) throw new ArgumentOutOfRangeException("timeout", "Argument must be less than or equal to 2^31 - 1 milliseconds.");
-            return Register(waitObject, callBack, state, (int)milliseconds, executeOnlyOnce, "timeout");
+            ArgumentOutOfRangeException.ThrowIfLessThan(milliseconds, -1L, "timeout");
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(milliseconds, (long)int.MaxValue, "timeout");
+            return Register(waitObject, callBack, state, (int)milliseconds, executeOnlyOnce);
         }
 
         public static RegisteredWaitHandle UnsafeRegisterWaitForSingleObject(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, int millisecondsTimeOutInterval, bool executeOnlyOnce) =>
@@ -156,13 +436,12 @@ namespace CsharpcCoreLib
         public static RegisteredWaitHandle UnsafeRegisterWaitForSingleObject(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, TimeSpan timeout, bool executeOnlyOnce) =>
             RegisterWaitForSingleObject(waitObject, callBack, state, timeout, executeOnlyOnce);
 
-        private static RegisteredWaitHandle Register(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, int timeout, bool executeOnlyOnce, string timeoutName)
+        private static RegisteredWaitHandle Register(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, int timeout, bool executeOnlyOnce)
         {
             if (waitObject == null) throw new ArgumentNullException("waitObject");
             if (callBack == null) throw new ArgumentNullException("callBack");
-            if (timeout < -1) throw new ArgumentOutOfRangeException(timeoutName, "Number must be either non-negative and less than or equal to Int32.MaxValue or -1.");
-            var registration = new RegisteredWaitHandleImpl(waitObject, callBack, state, timeout, executeOnlyOnce);
-            registration.Start();
+            var registration = new RegisteredWaitHandleImpl(callBack, state, timeout, executeOnlyOnce);
+            registration.Start(waitObject);
             return (RegisteredWaitHandle)(object)registration;
         }
     }
@@ -184,7 +463,7 @@ namespace CsharpcCoreLib
 
         protected override bool ReleaseHandle()
         {
-            if (_event != null) CoreIntrinsics.csrt_event_dispose(_event);
+            if (_event != null) CoreIntrinsics.csrt_event_close(_event);
             return WaitHandleBridge.Release(handle);
         }
     }
@@ -312,9 +591,17 @@ namespace CsharpcCoreLib
                 nint state = CoreIntrinsics.csrt_wait_handle_identity(handle);
                 var safe = Create(handle, state != 0 ? state : new IntPtr(-1));
                 ((SafeWaitHandleImpl)(object)safe)._event = handle;
+                // It takes over the references waits and registrations hold on the event ("Handle references", threads.c).
+                int holds = 0;
+                for (int off; (off = CoreIntrinsics.csrt_event_migrate(handle, holds)) != 0; holds += off)
+                {
+                    bool added = false;
+                    for (int i = 0; i < off; i++) safe.DangerousAddRef(ref added);
+                    for (int i = off; i < 0; i++) safe.DangerousRelease();
+                }
                 s_handles.Add(handle, safe);
-                // The handle of an event that was already disposed is a closed one, as .NET keeps it.
-                if (state == 0) safe.Dispose();
+                // The handle of an event that was already disposed is a disposed one, as .NET keeps it: closed unless something holds it.
+                if (state == 0 || CoreIntrinsics.csrt_event_disposing(handle)) safe.Dispose();
                 return safe;
             }
         }
@@ -327,9 +614,11 @@ namespace CsharpcCoreLib
         public static void Set(WaitHandle handle, SafeWaitHandle value)
         {
             if (handle == null) throw new NullReferenceException();
+            if (CoreIntrinsics.csrt_event_named(handle) && !CoreIntrinsics.csrt_wait_handle_is_alias(handle))
+                throw new NotSupportedException("Replacing the SafeWaitHandle of a named mutex is not supported by csharpc yet.");
             if (value == null) { CoreIntrinsics.csrt_wait_handle_set(handle, null, null, false); return; }
             object target = ((SafeWaitHandleImpl)(object)value)._event;
-            if (ReferenceEquals(target, handle)) return; // its own handle back: nothing changes
+            if (ReferenceEquals(target, handle) && !CoreIntrinsics.csrt_wait_handle_is_alias(handle)) return; // its own handle: nothing changes
             if (target == null)
             {
                 if (value.IsInvalid) { CoreIntrinsics.csrt_wait_handle_set(handle, value, null, true); return; }
@@ -338,14 +627,30 @@ namespace CsharpcCoreLib
             CoreIntrinsics.csrt_wait_handle_set(handle, value, target, false);
         }
 
-        /// <summary>Called by the runtime (WaitHandle.Dispose() of a runtime event, threads.c): close its handle, through its SafeWaitHandle if it has one.</summary>
-        [RuntimeExport("csrt_wait_handle_close_runtime", "csrt_wait_handle_dispose")]
-        public static void CloseRuntime(object handle)
+        private static SafeWaitHandle Existing(object handle)
         {
-            SafeWaitHandle safe = null;
-            lock (s_lock) s_handles?.TryGetValue(handle, out safe);
-            if (safe != null) safe.Dispose();
-            else CoreIntrinsics.csrt_event_dispose(handle);
+            lock (s_lock)
+            {
+                return s_handles.TryGetValue(handle, out SafeWaitHandle safe) ? safe : null;
+            }
+        }
+
+        // Called by the runtime for an event whose SafeWaitHandle was made (HANDLE_SAFE, threads.c): its references are that object's.
+        [RuntimeExport("csrt_wait_handle_dispose_safe", "csrt_event_migrate")]
+        public static void DisposeRuntime(object handle) => Existing(handle).Dispose();
+
+        [RuntimeExport("csrt_wait_handle_release_safe", "csrt_event_migrate")]
+        public static void ReleaseRuntime(object handle) => Existing(handle)?.DangerousRelease(); // (none: a finalizer's, the handle gone with it)
+
+        [RuntimeExport("csrt_wait_handle_hold_safe", "csrt_event_migrate")]
+        public static bool HoldRuntime(object handle)
+        {
+            SafeWaitHandle safe = Existing(handle);
+            if (safe.IsClosed) return false;
+            bool added = false;
+            try { safe.DangerousAddRef(ref added); }
+            catch (ObjectDisposedException) { } // closed meanwhile
+            return added;
         }
 
         /// <summary>Called by the runtime: WaitHandle.Dispose(bool)'s `_waitHandle?.Close()` for an alias.</summary>

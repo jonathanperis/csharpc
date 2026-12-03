@@ -1,0 +1,9 @@
+ManualResetEvent: True, pending False
+signaled, timed out False
+after: closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+AutoResetEvent: True, pending False
+signaled, timed out False
+after: closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+idle: True, True, again False, False
+semaphore: 0, True, True, closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+True True, True, 0, True

@@ -1,0 +1,32 @@
+timed out after dispose: True 50
+signaled then disposed: True 50
+disposed: wait False, closed False, register True
+set True, called True, timed out False, unregister True False
+ended: closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.; set ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.; closed True; register ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+repeat: set True, called True, timed out False
+repeat: set True, called True, timed out False
+repeat: set True, called True, timed out False
+unregister: True, closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+repeat: called True, timed out True
+repeat: called True, timed out True
+repeat: called True, timed out True
+unregister: True, closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+lost: 0
+safe: closed False, wait False, add True, set True, called True False
+own reference: closed False, wait True
+released: closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'., True
+late: closed False, True, closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'. True, ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+closed: ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+borrower disposed: ObjectDisposedException: Cannot access a disposed object. / Object name: 'Borrowed'., source False, set True, called True False, True, source True
+source disposed: False, set True, called True False, True, closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+register: ObjectDisposedException: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+replaced: called True, timed out True, other True, True
+own again: True True False, set True, called True False, True
+own closed: closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'., closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'., True
+blocking: True, bare: ObjectDisposedException: Cannot access a disposed object. / Object name: 'Bare'.
+ArgumentOutOfRangeException: millisecondsTimeOutInterval ('-2') must be greater than or equal to '-1'. (Parameter 'millisecondsTimeOutInterval') / Actual value was -2.
+ArgumentOutOfRangeException: Argument must be less than or equal to 2^31 - 1 milliseconds. (Parameter 'millisecondsTimeOutInterval')
+ArgumentOutOfRangeException: millisecondsTimeOutInterval ('3000000000') must be less than or equal to '2147483647'. (Parameter 'millisecondsTimeOutInterval') / Actual value was 3000000000.
+ArgumentOutOfRangeException: timeout ('-2') must be greater than or equal to '-1'. (Parameter 'timeout') / Actual value was -2.
+ArgumentOutOfRangeException: timeout ('3456000000') must be less than or equal to '2147483647'. (Parameter 'timeout') / Actual value was 3456000000.
+ArgumentNullException: Value cannot be null. (Parameter 'callBack')

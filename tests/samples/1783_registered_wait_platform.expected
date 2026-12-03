@@ -1,0 +1,18 @@
+fired: as expected
+True False closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+Semaphore: as expected
+False
+wait: as expected
+dispose: as expected
+Mutex: as expected
+False
+wait: as expected
+dispose: as expected
+signaled True
+inside: as expected
+closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+no handle: as expected
+invalid handle: as expected
+idle: as expected
+closed: as expected
+disposed: as expected
