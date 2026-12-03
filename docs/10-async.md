@@ -149,8 +149,8 @@ Left out: the type identity of the returned tasks (`GetType()` names `Continuati
   (processor-count workers, minimum 2; the count is the process's CPU affinity, as .NET's), concurrently
   with the caller. Pool threads never keep the process alive: when `Main` returns, the process exits.
   As in .NET, wake-ups are rationed: a worker that runs out of work polls the queue for up to 100 µs
-  before sleeping, queueing wakes a sleeper only when no worker is polling, and a worker that takes an
-  item while more wait wakes the next one. `ThreadPool.QueueUserWorkItem` & co. queue a one-argument
+  before sleeping, queueing wakes a sleeper only when no worker is polling or being woken, and a worker that takes an
+  item while more wait wakes the next one. The worker that slept last wakes first, and is signalled after the queue's lock is released. `ThreadPool.QueueUserWorkItem` & co. queue a one-argument
   delegate and its reference argument as they are (no closure).
 - **Continuations.** An `await` on an already-completed task continues synchronously. Otherwise the
   coroutine registers itself as a continuation (the first one is stored in the task itself, further

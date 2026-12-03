@@ -524,18 +524,18 @@ fixed inside the boundary stays open at any ratio.
 Linux rows re-measured 2026-12-02 on #573 (linux-x64, shared 4-core host; medians and quartiles of 15 pairs, run concurrently and then one
 after the other; instructions by callgrind), largest first:
 
-- Linux sockets, connect/accept (`benchmarks/sockets/socket_loopback.cs`): 1.32x NativeAOT's time run concurrently [1.27-1.36] and 1.40x one
-  after the other [1.22-1.53] (299 against 225 us, the phase alone at 6 000 connections; CI's runner 1.17x); 1.20x pinned to one CPU. Both make the same
-  socket system calls; csharpc makes 9.8 futex calls per connection against 5.5 and 1.45x the context switches: thread-pool wake-ups.
 - ComponentModel (`componentmodel_throughput`): 1.16x concurrent [1.12-1.23], 1.21x sequential [1.12-1.23], with fewer instructions (1.03 G
   against 1.05 G) and equal user time: first-touch page faults (8 940 against 2 600; kernel time 35-40 against 17 ms) as the heap grows to the
   first collection at 32 MiB. A first budget of 16 MiB closes it (147 to 126 ms, NativeAOT 137; RSS 38 to 22 MiB; Convert 0.82x, memory 0.81x,
   exprtree 0.74x of today's CPU) but moves AES-CBC decryption at `crypto_hash_aes` scale 2 from 320 to 553 us and at scale 4 from 537 to 908
   (scale 1 1 496 to 1 076, scale 8 911 to 576), so it was not merged; populating chunks ahead (`MADV_POPULATE_WRITE`) saves only about 9 of
   the 28 ms that faulting in 32 MiB costs.
-- Linux sockets, `Dns` for localhost: 1.10x concurrent [1.02-1.13], 1.19x sequential [1.12-1.24] (3 000 lookups alone, 162 against 144 us);
-  two CI runs at 1.54x-1.55x (36 against 23 us, where `getaddrinfo` itself is cheaper). Both take it through `Task.Run` and call `getaddrinfo`
-  once; csharpc makes 8.5 futex calls per lookup against 2.3: the same thread-pool wake-ups, so it is not bound to the boundary.
+- Linux sockets, connect/accept (`benchmarks/sockets/socket_loopback.cs`): 1.10x NativeAOT's time [1.07-1.13] (196 against 181 us, the phase
+  alone at 6 000 connections; 1.14x pinned to one CPU). It was 1.32x: the pool's workers were woken while the waker held the queue's lock, one
+  for every item and a different one each time. The futex calls are NativeAOT's now (9.8 to 5.7 per connection, NativeAOT 5.4) and the context
+  switches 1.06x its (1.5x before). What is left is not
+  attributed; a worker's polling time before it sleeps, which adapts down to 6 us, is the first thing to look at (TechEmpower's fortunes and
+  /db levels set it).
 - `SocketAsyncEventArgs` round trips on Linux: 1.05x concurrent [1.02-1.13] and 1.05x sequential [0.96-1.17]: at the edge of the spread, no
   verdict. The 64 KiB stream is at parity (0.94x [0.88-1.00], 0.93x [0.87-1.15]; CI 1.02x), the 1.22x of CI run 46897216978 did not reproduce;
   async and synchronous round trips 1.04x and 0.88x concurrent, 0.84x and 1.01x sequential, no loss.
@@ -564,6 +564,8 @@ after the other; instructions by callgrind), largest first:
   slows `CryptoStream` at scales 2 and 4. `ArrayPool.Create`, found on the way, is fixed (#573).
 - IL lowering: List.Add from the framework IL costs 33 % more instructions than the shadow (NoInlining AddWithResize blocks
   promotion of size/version) (#259).
+- Gone: Linux `Dns` for localhost, 1.10x-1.19x before the pool's wake-ups were rationed, 0.95x [0.94-0.98] now (123 against 128 us; 8.6 to 3.8
+  futex calls per lookup). `SocketAsyncEventArgs` round trips 0.86x of before (concurrent pairs).
 - Gone when re-measured 2026-12-02 (concurrent / sequential medians of 15 pairs, instructions): BigInteger 0.82x / 0.79x, 314 M against 460 M
   (#448); Convert 0.91x / 0.90x, 551 M against 880 M (#435); string helpers 0.95x [0.89-0.99] / 1.00x [0.96-1.12], 930 M against 1 174 M (#446);
   Guid 1.00x / 1.02x [0.97-1.09], 2 141 M against 2 238 M (the 1.08x of #565); Linux crypto hashing 0.94x [0.92-0.97] / 0.96x [0.93-1.05]
