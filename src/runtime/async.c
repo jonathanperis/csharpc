@@ -174,10 +174,23 @@ static int64_t now_ms(void) {
 // Wake-ups are what a busy pool pays for (a futex wake and a context switch each), so, as .NET's
 // pool does, a worker that runs out of work polls the queue for a few microseconds before sleeping,
 // and queueing wakes a sleeper only when no worker is polling. A worker that takes an item while
-// more are queued and nobody polls wakes the next sleeper, so a burst still fans out.
+// more are queued and nobody polls wakes the next sleeper, so a burst still fans out. As in .NET, at most
+// one wake-up is under way at a time (s_waking): the woken worker takes an item and wakes the next one if
+// more are queued, so an item queued meanwhile is never lost. The last worker to sleep wakes first (its
+// stack and caches are warm, as .NET's LIFO semaphore), and is signalled after the lock is released: a
+// worker woken while its waker still holds the lock sleeps a second time, on the lock.
 // ---------------------------------------------------------------------------------------------
+#if defined(__GLIBC__) && defined(PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP)
+// Held for a few instructions, and the polling worker takes it the moment it sees an item, while the thread
+// that queued it is still inside: spin before sleeping in the kernel.
+static pthread_mutex_t s_qlock = PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP;
+#else
 static pthread_mutex_t s_qlock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t s_qcond = PTHREAD_COND_INITIALIZER;
+#endif
+typedef struct Sleeper Sleeper;            // a worker asleep (on its own stack: workers never exit)
+struct Sleeper { Sleeper* next; bool woken; pthread_cond_t cond; };
+static Sleeper* s_sleepers;                // last in, first out; s_idle of them (and s_port_idle in the port)
+static int s_waking;                       // workers taken off s_sleepers that have not taken the lock yet
 static csrt_Array* s_queue;     // ring buffer of (kind, a, b, flow)
 static int64_t s_qhead, s_qcount;
 static int s_workers, s_idle, s_blocked;   // pool workers; idle (waiting for work); blocked in Wait
@@ -208,24 +221,35 @@ static void spawn_worker_locked(void);
 
 #ifdef _WIN32
 // The I/O completion port (iocp.c), installed with its first packet, so a program without overlapped I/O links none of it. A worker that ran
-// a bulk completion sleeps in the port instead of on s_qcond; an empty packet wakes it for queued work.
+// a bulk completion sleeps in the port instead of on s_sleepers; an empty packet wakes it for queued work.
 static const csrt_PoolPort* s_port;
 static int s_port_idle;                    // the workers of s_idle that sleep in the port
 static int s_wakes;                        // empty packets posted to it and not dequeued yet: at most one per sleeper
 static _Thread_local bool tl_bulk;         // the packet this worker ran last moved many bytes
 #endif
 
-/// Wakes one sleeping worker (s_idle > 0).
-static inline void wake_worker_locked(void) {
+/// Takes the sleeping worker to wake off the list, if one sleeps and no wake-up is under way; the caller signals it once the lock is released.
+static inline Sleeper* wake_worker_locked(void) {
+    if (s_idle <= 0 || s_waking > 0) return NULL;
 #ifdef _WIN32
-    if (s_idle == s_port_idle) {
-        if (s_wakes >= s_port_idle) return;
+    if (!s_sleepers) {  // every idle worker sleeps in the port
+        if (s_wakes >= s_port_idle) return NULL;
         if (s_port->wake()) s_wakes++;
         else if (s_workers < MAX_WORKERS) spawn_worker_locked();  // no memory for a packet: a new worker finds the item
-        return;
+        return NULL;
     }
 #endif
-    pthread_cond_signal(&s_qcond);
+    Sleeper* sleeper = s_sleepers;
+    s_sleepers = sleeper->next;
+    s_idle--;
+    s_waking++;
+    sleeper->woken = true;
+    return sleeper;
+}
+
+static inline void unlock_and_signal(Sleeper* sleeper) {
+    pthread_mutex_unlock(&s_qlock);
+    if (sleeper) pthread_cond_signal(&sleeper->cond);
 }
 
 static void enqueue_flow(intptr_t kind, void* a, void* b, void* flow) {
@@ -251,11 +275,12 @@ static void enqueue_flow(intptr_t kind, void* a, void* b, void* flow) {
     words(s_queue)[at + 2] = b;
     words(s_queue)[at + 3] = flow;
     __atomic_store_n(&s_qcount, s_qcount + 1, __ATOMIC_RELAXED);
+    Sleeper* sleeper = NULL;
     if (s_spinning == 0) {
-        if (s_idle > 0) wake_worker_locked();
-        else if (s_workers - s_blocked <= 0 && s_workers < MAX_WORKERS) spawn_worker_locked();
+        sleeper = wake_worker_locked();
+        if (!sleeper && s_idle == 0 && s_workers - s_blocked <= 0 && s_workers < MAX_WORKERS) spawn_worker_locked();
     }
-    pthread_mutex_unlock(&s_qlock);
+    unlock_and_signal(sleeper);
 }
 
 /// Queues work with the calling code's execution-context flow.
@@ -303,6 +328,7 @@ static void worker_loop(void) {
 #if CSRT_HAS_RUNTIME_EVENTS
     pool_worker_event(CSRT_EV_TP_WORKER_START, __atomic_load_n(&s_workers, __ATOMIC_RELAXED) - __atomic_load_n(&s_idle, __ATOMIC_RELAXED));
 #endif
+    Sleeper self = { NULL, false, PTHREAD_COND_INITIALIZER };
     for (;;) {
         intptr_t kind; void* a; void* b; void* flow;
         pthread_mutex_lock(&s_qlock);
@@ -362,13 +388,15 @@ static void worker_loop(void) {
                 continue;
             }
 #endif
-            pthread_cond_wait(&s_qcond, &s_qlock);
-            s_idle--;
+            self.woken = false;
+            self.next = s_sleepers;
+            s_sleepers = &self;
+            while (!self.woken) pthread_cond_wait(&self.cond, &s_qlock);
+            s_waking--;
             got = dequeue_locked(&kind, &a, &b, &flow);
         }
         // More work than this thread takes and nobody polling for it: wake the next sleeper.
-        if (s_qcount > 0 && s_spinning == 0 && s_idle > 0) wake_worker_locked();
-        pthread_mutex_unlock(&s_qlock);
+        unlock_and_signal(s_qcount > 0 && s_spinning == 0 ? wake_worker_locked() : NULL);
         csrt_tl_flow = flow;
         run_item(kind, a, b);
         if (*dirty) csrt_thread_threadpool_reset();
@@ -1031,8 +1059,7 @@ void csrt_pool_queue_io(const csrt_PoolPort* port, void* key, void* packet) {
 void csrt_pool_wake_returned(void) {
     pthread_mutex_lock(&s_qlock);
     s_wakes--;
-    if (s_qcount > 0 && s_idle > 0) wake_worker_locked();
-    pthread_mutex_unlock(&s_qlock);
+    unlock_and_signal(s_qcount > 0 ? wake_worker_locked() : NULL);
 }
 #endif
 

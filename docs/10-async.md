@@ -148,7 +148,7 @@ Left out: the type identity of the returned tasks (`GetType()` names `Continuati
 - **Thread pool.** `Task.Run` work items run on a pool of background worker threads
   (processor-count workers, minimum 2; the count is the process's CPU affinity, as .NET's), concurrently
   with the caller. Pool threads never keep the process alive: when `Main` returns, the process exits.
-  As in .NET, wake-ups are rationed: a worker that runs out of work polls the queue for up to 30 µs
+  As in .NET, wake-ups are rationed: a worker that runs out of work polls the queue for up to 100 µs
   before sleeping, queueing wakes a sleeper only when no worker is polling, and a worker that takes an
   item while more wait wakes the next one. `ThreadPool.QueueUserWorkItem` & co. queue a one-argument
   delegate and its reference argument as they are (no closure).
