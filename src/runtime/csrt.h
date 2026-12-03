@@ -302,6 +302,7 @@ enum {
 #define CSRT_TI_ARRAY_INTERFACE (1ull << 35)     /* IList<T>, ICollection<T>, IEnumerable<T>, IReadOnlyList<T>, IReadOnlyCollection<T> */
 #define CSRT_TI_NO_INTERFACES (1ull << 36)       /* implemented interfaces not described (open generic types) */
 #define CSRT_TI_INTERFACES_INEXACT (1ull << 37)  /* the list misses interfaces .NET reports: GetInterfaces() can't answer */
+#define CSRT_TI_RANK_SHIFT 48                    /* csrt_TypeRecord only */
 #define CSRT_TI_ELEMENT_CLASS_SHIFT 40           /* 4 bits: primitives that share array storage (int[] and uint[], E[]) */
 
 // One type's metadata as the runtime reads it, unpacked from its csrt_TypeRecord the first time it is asked for.
@@ -326,13 +327,13 @@ typedef struct csrt_TypeInfo {
 // 96 bytes a type plus 8 per argument and interface, all relocated). A type reference is 0 (none) or an index into `types` + 1;
 // in an interface list, type_count + 1 + k is lazy interface k.
 typedef struct csrt_TypeRecord {
-    uint64_t flags;                               // CSRT_TI_*
+    uint32_t flags_low, flags_high;               // CSRT_TI_*, and from CSRT_TI_RANK_SHIFT the rank
     uint32_t base, element, definition, declaring;
-    uint32_t generic_args, interfaces;            // where the lists start in `refs`
+    uint32_t generic_args, interfaces;            // where the lists start in `refs`: their length, then their items; the
+                                                  // arguments' variance follows them
     uint32_t names;                               // into `names`
-    uint16_t generic_count, interface_count;
-    uint32_t rank, variance;
 } csrt_TypeRecord;
+#define CSRT_TYPE_RECORD_FLAGS(r) ((uint64_t)(r)->flags_high << 32 | (r)->flags_low)
 typedef struct { const char* namespace_name; const char* assembly; } csrt_TypeNames;
 
 // An interface only Type.GetInterfaces() hands out (IAdditiveIdentity<int, int> on int, IList<T> on an

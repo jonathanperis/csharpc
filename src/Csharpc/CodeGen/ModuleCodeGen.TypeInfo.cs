@@ -542,14 +542,20 @@ public sealed partial class ModuleCodeGen
         // Every reference first: a lazy interface's number follows all of the types'.
         const uint LazyTag = 0x80000000;
         var lists = new List<uint>();
+        var lazyPositions = new List<int>(); // a variance word may have any bit set: only these words are lazy interfaces
         var listStarts = new Dictionary<string, uint>(StringComparer.Ordinal);
-        uint List(List<uint> items)
+        uint List(List<uint> items, uint? variance)
         {
-            if (items.Count == 0) return 0;
-            var key = string.Join(',', items);
+            var key = string.Join(',', items) + "|" + variance;
             if (listStarts.TryGetValue(key, out var start)) return start;
             listStarts[key] = start = (uint)lists.Count;
-            lists.AddRange(items);
+            lists.Add((uint)items.Count);
+            foreach (var item in items)
+            {
+                if ((item & LazyTag) != 0) lazyPositions.Add(lists.Count);
+                lists.Add(item);
+            }
+            if (variance is { } v) lists.Add(v);
             return start;
         }
         uint? InterfaceRef(object entry)
@@ -571,22 +577,23 @@ public sealed partial class ModuleCodeGen
             names.Add(Llvm.ConstStruct(ns, assembly));
             return nameIndex[(ns.Handle, assembly.Handle)] = names.Count - 1;
         }
+        List([], 0); // no arguments (and, when interfaces refer to it, no interfaces)
         var packed = new List<LLVMValueRef>();
         foreach (var record in records)
         {
             var arguments = record.Arguments.Select(Ref).ToList();
             var interfaces = record.Interfaces.Select(InterfaceRef).OfType<uint>().ToList();
+            var flags = record.Flags | (ulong)checked((ushort)record.Rank) << TI.RankShift;
             LLVMValueRef Word(uint value) => Llvm.ConstUInt(Llvm.I32, value);
-            packed.Add(Llvm.ConstStruct(Llvm.ConstUInt(Llvm.I64, record.Flags),
+            packed.Add(Llvm.ConstStruct(Word((uint)flags), Word((uint)(flags >> 32)),
                 Word(Ref(record.Fields[1])), Word(Ref(record.Fields[2])), Word(Ref(record.Fields[3])), Word(Ref(record.Fields[4])),
-                Word(List(arguments)), Word(List(interfaces)), Word((uint)Names(record.Namespace, record.Assembly)),
-                Llvm.ConstUInt(Llvm.I16, checked((ushort)arguments.Count)), Llvm.ConstUInt(Llvm.I16, checked((ushort)interfaces.Count)),
-                Word((uint)record.Rank), Word((uint)record.Variance)));
+                Word(List(arguments, (uint)record.Variance)), Word(interfaces.Count == 0 ? 0 : List(interfaces, null)), Word((uint)Names(record.Namespace, record.Assembly))));
         }
-        var refs = lists.Select(r => (r & LazyTag) != 0 ? (uint)types.Count + 1 + (r & ~LazyTag) : r).Select(r => Llvm.ConstUInt(Llvm.I32, r)).ToList();
+        foreach (var position in lazyPositions) lists[position] = (uint)types.Count + 1 + (lists[position] & ~LazyTag);
+        var refs = lists.Select(r => Llvm.ConstUInt(Llvm.I32, r)).ToList();
         var lazyNames = lazyOrder.Select(lazy => CString(lazy is HiddenInterface hidden ? hidden.FullName
             : Mangler.MetadataName(((INamedTypeSymbol)lazy).IsGenericType ? ((INamedTypeSymbol)lazy).OriginalDefinition : (INamedTypeSymbol)lazy))).ToList();
-        var recordType = Llvm.Struct(Llvm.I64, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I16, Llvm.I16, Llvm.I32, Llvm.I32);
+        var recordType = Llvm.Struct([.. Enumerable.Repeat(Llvm.I32, 9)]);
         return Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, _typeInfoRecords.Count), Llvm.ConstInt(Llvm.I32, types.Count), Llvm.ConstInt(Llvm.I32, lazyOrder.Count),
             Llvm.ConstInt(Llvm.I32, 0), TablePart("csharpc.typeinfo.types", Llvm.Ptr, types), TablePart("csharpc.typeinfo.records", recordType, packed), TablePart("csharpc.typeinfo.refs", Llvm.I32, refs),
             TablePart("csharpc.typeinfo.names", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), names), TablePart("csharpc.typeinfo.lazynames", Llvm.Ptr, lazyNames));
@@ -796,7 +803,7 @@ public sealed partial class ModuleCodeGen
             HasElementType = 1 << 29;
         public const ulong ReferenceType = 1UL << 32, NoHierarchy = 1UL << 33, Serializable = 1UL << 34,
             ArrayInterface = 1UL << 35, NoInterfaces = 1UL << 36, InterfacesInexact = 1UL << 37;
-        public const int ElementClassShift = 40;
+        public const int ElementClassShift = 40, RankShift = 48;
     }
 
     /// <summary>The Type property a flag answers, by getter name (BclValueTypes.Reflection.cs).</summary>
