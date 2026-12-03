@@ -226,7 +226,15 @@ run_sample() { # name opt rep workdir
   if [[ -n "$reason" ]]; then
     # Recorded live from real .NET on this machine (once per run; a sample is in one pass at a time,
     # so a parallel pass never records the same name twice at once).
-    [[ -f "$OUT/$name.live" ]] || platform_live_expected "$SAMPLES" "$name.cs" "$stdin_file" "$OUT/$name.live" "${test_env[@]}" > "$OUT/$name.livecode"
+    # A NAME.aot sample's oracle is NativeAOT here too: its PublishAot build on this machine.
+    if [[ ! -f "$OUT/$name.live" ]]; then
+      if platform_is_aot "$SAMPLES" "$name"; then
+        platform_aot_run "$SAMPLES" "$name" "$stdin_file" "$OUT/$name.live" "${test_env[@]}" > "$OUT/$name.livecode" 2> "$OUT/$name.livelog"
+        [[ "$(cat "$OUT/$name.livecode")" != 125 ]] || { echo "FAIL $label (its PublishAot oracle did not build)"; sed 's/^/     /' "$OUT/$name.livelog" | tail -8; rm -f "$OUT/$name.live"; return 1; }
+      else
+        platform_live_expected "$SAMPLES" "$name.cs" "$stdin_file" "$OUT/$name.live" "${test_env[@]}" > "$OUT/$name.livecode"
+      fi
+    fi
     cp "$OUT/$name.live" "$w/$name.want"
     want_code="$(cat "$OUT/$name.livecode")"
   else

@@ -10,6 +10,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace CsharpcCoreLib
@@ -81,7 +82,7 @@ namespace CsharpcCoreLib
 
         /// <summary>
         /// For a byte set of ASCII values only: bit (v >> 4) of entry (v &amp; 15) set for each value v, the table .NET's IndexOfAnyAsciiSearcher
-        /// shuffles with Ssse3 (Base64's validation and the HTTP parsers' sets are such sets).
+        /// shuffles with Ssse3 or AdvSimd (Base64's validation and the HTTP parsers' sets are such sets).
         /// </summary>
         internal readonly Vector128<byte> AsciiBitmap;
         internal readonly bool AsciiBytes;
@@ -89,7 +90,7 @@ namespace CsharpcCoreLib
         internal SearchValuesImpl(bool[] map)
         {
             Map = map;
-            if (typeof(T) != typeof(byte) || map == null || !Ssse3.IsSupported) return;
+            if (typeof(T) != typeof(byte) || map == null || !Ssse3.IsSupported && !AdvSimd.Arm64.IsSupported) return;
             for (int v = 128; v < map.Length; v++) if (map[v]) return;
             Span<byte> table = stackalloc byte[16];
             table.Clear();
@@ -107,6 +108,7 @@ namespace CsharpcCoreLib
             ref byte start = ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(span));
             int n = span.Length, i = 0;
             Vector128<byte> bitmap = values.AsciiBitmap;
+            if (AdvSimd.Arm64.IsSupported) return IndexOfAsciiBytesAdvSimd(ref start, n, bitmap, values.Map, member);
             Vector128<byte> bits = Vector128.Create((byte)1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0);
             Vector128<byte> nibble = Vector128.Create((byte)15);
             for (; i + 16 <= n; i += 16)
@@ -119,6 +121,26 @@ namespace CsharpcCoreLib
                 if (hits != 0) return i + BitOperations.TrailingZeroCount(hits);
             }
             bool[] map = values.Map;
+            for (; i < n; i++) if (map[Unsafe.Add(ref start, i)] == member) return i;
+            return -1;
+        }
+
+        private static int IndexOfAsciiBytesAdvSimd(ref byte start, int n, Vector128<byte> bitmap, bool[] map, bool member)
+        {
+            Vector128<byte> bits = Vector128.Create((byte)1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0);
+            Vector128<byte> nibble = Vector128.Create((byte)15);
+            Vector128<byte> flip = member ? Vector128.Create((byte)255) : Vector128<byte>.Zero;
+            int i = 0;
+            for (; i + 16 <= n; i += 16)
+            {
+                Vector128<byte> v = Vector128.LoadUnsafe(ref start, (nuint)i);
+                Vector128<byte> found = AdvSimd.And(AdvSimd.Arm64.VectorTableLookup(bitmap, AdvSimd.And(v, nibble)), AdvSimd.Arm64.VectorTableLookup(bits, AdvSimd.ShiftRightLogical(v, 4)));
+                Vector128<byte> hits = AdvSimd.Xor(AdvSimd.CompareEqual(found, Vector128<byte>.Zero), flip);
+                // four bits a byte (SHRN): arm64 has no move-mask instruction
+                Vector64<byte> narrow = AdvSimd.ShiftRightLogicalNarrowingLower(hits.AsUInt16(), 4);
+                ulong mask = Vector128.Create(narrow, narrow).AsUInt64().GetElement(0);
+                if (mask != 0) return i + (BitOperations.TrailingZeroCount(mask) >> 2);
+            }
             for (; i < n; i++) if (map[Unsafe.Add(ref start, i)] == member) return i;
             return -1;
         }

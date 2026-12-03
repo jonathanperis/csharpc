@@ -291,6 +291,12 @@ public sealed class TargetMachine : IDisposable
         return feature == "popcnt" ? popcnt : Array.IndexOf(chain, feature) is var i and >= 0 && i < level;
     }
 
+    /// <summary>
+    /// Whether the feature string names an arm64 extension (<c>crc</c>, <c>dotprod</c>, <c>rdm</c>, <c>aes</c>, <c>sha2</c>): every function may then use
+    /// it. A CPU's own extensions count only when they are listed (a native build's host features are).
+    /// </summary>
+    public bool HasArm64Feature(string feature) => IsAArch64 && Array.IndexOf(_settings.Features.Split(','), "+" + feature) >= 0;
+
     /// <summary>The x86 CPUs LLVM knows below x86-64-v2: how many of SSE3, SSSE3, SSE4.1, SSE4.2 they have, and POPCNT (every other has all).</summary>
     private static readonly Dictionary<string, (int Level, bool Popcnt)> s_x86OldCpus = new(StringComparer.Ordinal)
     {
