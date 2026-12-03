@@ -530,9 +530,11 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 - String helpers from CoreLib IL 0.90x–1.06x of NativeAOT despite 21 % fewer instructions (#446).
 - Crypto from IL on Linux: hashing throughput 1.05x, the per-call overhead of the OpenSSL contract (#452).
 - Windows sockets from the framework's IL over the runtime's I/O completion port (#441, `benchmarks/sockets/socket_loopback.cs`, Windows CI
-  runner): a 64 KiB stream 1.57x NativeAOT's time (32.07 against 20.38 us), and `Dns` for localhost 1.10x (480 against 438 us; 2.07x csharpc's
-  former Winsock copy, which called getaddrinfo directly where .NET's GetAddrInfoExW completes through the port). Async round trips 0.96x,
-  connect/accept 0.84x. Executable 1 600 KiB against the copy's 715 and NativeAOT's 1 997.
+  runners; #568): the 64 KiB stream loss (1.4x-1.6x NativeAOT's time) is gone, 0.97x-1.00x on every CPU model the runners have. Left, as before
+  #568: async round trips 1.01x-1.15x on EPYC 9V74 (27 against 24 us; 1.02x on 9V45; 0.81x-0.91x on Xeon 8573C and EPYC 7763), SocketAsyncEventArgs
+  1.16x on EPYC 9V45 (0.90x-1.00x elsewhere), `Dns` for localhost 1.05x-1.13x (GetAddrInfoExW's routine runs on a Windows thread, where
+  NativeAOT runs the managed callback at once and csharpc, whose collector does not know that thread, posts it to the pool; closing that
+  means managed code on foreign threads, a runtime-boundary change). Executable 1 602 KiB against the former copy's 715 and NativeAOT's 1 997.
 - AES-CBC decryption from the framework's IL 1.5x-1.9x NativeAOT's time on every OS (`benchmarks/tls/crypto_hash_aes.cs`: 1 MiB, Linux
   1.92x, macOS 1.51x, Windows 1.57x; `CryptoStream` 1.32x on Windows), while encryption, hashing, HMAC, PBKDF2 and RNG are at parity (#449).
 - IL lowering: List.Add from the framework IL costs 33 % more instructions than the shadow (NoInlining AddWithResize blocks

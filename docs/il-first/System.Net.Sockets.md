@@ -83,3 +83,21 @@ framework's method runs on a pool thread with the arguments Windows gave. Securi
   direct import of `GetAddrInfoExW` would bind by name to the contract itself.
 - **Completion keys** are the runtime's own records and the port's handle never leaves `iocp.c`, so nothing else can post a packet csharpc
   would run.
+
+**Run time on Windows** (`benchmarks/sockets/socket_loopback.cs`'s stream and round trips, 8 Windows CI jobs, 15 interleaved runs each, medians
+in us; a range is over the jobs; before / now / NativeAOT):
+
+| CPU (jobs) | 64 KiB stream | async round trip | SocketAsyncEventArgs round trip |
+|---|---|---|---|
+| EPYC 9V74 (5) | 20.3-21.1 / 13.5-14.2 / 13.9-14.3 | 26.7-28.3 / 26.8-28.0 / 23.4-27.6 | 25.0-26.4 / 25.1-26.4 / 25.2-27.8 |
+| EPYC 7763 (1) | 31.7 / 20.2 / 20.3 | 44.0 / 42.8 / 47.0 | 39.5 / 39.6 / 44.2 |
+| Xeon 8573C (1) | 16.6 / 13.9 / 14.3 | 35.6 / 35.8 / 44.3 | 41.1 / 41.9 / 43.1 |
+| EPYC 9V45 (1) | 13.8 / 10.3 / 10.6 | 17.2 / 17.2 / 16.8 | 19.9 / 20.0 / 17.3 |
+
+The stream's loss was two things. An idle worker polls csharpc's queue before it sleeps, which on the runners' two physical cores takes CPU
+time from the threads that copy the bytes; and each completion woke the poller thread, which woke a worker: two thread switches where the
+Windows thread pool has one. Both help round trips (the polling worker takes the next packet sooner than a sleeping one), so only the
+completion of a bulk transfer (16 KiB or more) changes: the worker that ran it waits in the port, without polling (ADR 0024's addendum). Measured
+and not taken: every idle worker in the port (the stream the same; async round trips 20 % slower on Xeon 8573C, SocketAsyncEventArgs 3-9 % on EPYC
+7763; and completions lost to workers blocked out of the pool's sight, sample 1761), no polling after any completion (SocketAsyncEventArgs 1.5x-1.7x
+slower), and no polling after bulk ones with every packet still through the poller (the stream 1.13x-1.38x NativeAOT's time on EPYC 7763).

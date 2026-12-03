@@ -450,7 +450,12 @@ runtime. Allocation and freeing of `NativeOverlapped` (exactly once: `FreeNative
 64 packets at a time (`GetQueuedCompletionStatusEx`) and queues each to csharpc's thread pool as a work item without an execution-context
 flow; the managed callback runs on a pool thread, and
 the IL restores the operation's captured context itself. A callback that blocks (a continuation waiting for another operation) never
-stops the dequeueing. The routines Windows calls on its own threads (`GetAddrInfoExW`'s, `DnsQueryEx`'s, the address-table one) run no
+stops the dequeueing. A worker that ran the completion of a bulk transfer (16 KiB or more) waits for its next work in the port itself, without
+polling first: the port releases the thread that waited last first, so the kernel hands it the next packet directly, and the poller takes
+whatever no worker waits for. A packet with a null key wakes such a worker for queued work; it runs any packet it is handed, and goes back to
+the pool's queue after one that was not bulk. When every worker is blocked where the pool cannot see it (`Thread.Sleep`, a synchronous
+receive), the poller queues the packets and the pool's starvation check (every 100 ms) adds a worker: at most about 200 ms after the last
+worker took work, plus 100 ms for each further worker needed, as for any queued work. The routines Windows calls on its own threads (`GetAddrInfoExW`'s, `DnsQueryEx`'s, the address-table one) run no
 managed code there: they record their arguments and post a packet. An exception that escapes a callback (an `[UnmanagedCallersOnly]`
 method) is unhandled, as in .NET.
 
