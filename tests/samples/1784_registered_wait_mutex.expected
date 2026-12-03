@@ -1,0 +1,7 @@
+mutex: True False, True, here False, ApplicationException: Object synchronization method was called from an unsynchronized block of code.
+again: True False, True
+disposed: released, True False, True, closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+owned: True True, True
+never: True, closed: Cannot access a disposed object. / Object name: 'Microsoft.Win32.SafeHandles.SafeWaitHandle'.
+abandoned: True False, True
+repeating: True, True

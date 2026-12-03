@@ -77,29 +77,67 @@ namespace CsharpcCoreLib
         // How long one blocking slice lasts: short at first (a signal usually follows soon), then longer.
         private static int Slice(int rounds) => rounds < 100 ? 1 : 4;
 
+        // .NET takes a reference on every handle first: a closed one throws even when another is signaled.
+        private static void CheckOpen(WaitHandle[] waitHandles)
+        {
+            foreach (WaitHandle handle in waitHandles) CoreIntrinsics.csrt_event_kind(handle);
+        }
+
+        // A wait that blocks holds a reference on every handle, as in .NET: one disposed meanwhile can still be signaled (#570).
+        private static object[] Hold(WaitHandle[] waitHandles)
+        {
+            var held = new object[waitHandles.Length];
+            int i = 0;
+            try
+            {
+                for (; i < held.Length; i++) held[i] = CoreIntrinsics.csrt_event_hold(waitHandles[i]);
+            }
+            catch
+            {
+                Release(held);
+                throw;
+            }
+            return held;
+        }
+
+        private static void Release(object[] held)
+        {
+            foreach (object handle in held)
+                if (handle != null) CoreIntrinsics.csrt_event_release(handle);
+        }
+
         private static int WaitAnyCore(WaitHandle[] waitHandles, int millisecondsTimeout)
         {
             Validate(waitHandles, false);
+            CheckOpen(waitHandles);
             int found = FirstSignaled(waitHandles, 0);
             if (found >= 0) return found;
             if (millisecondsTimeout == 0) return WaitTimeout;
-            long start = Environment.TickCount64;
-            for (int rounds = 0; ; rounds++)
+            object[] held = Hold(waitHandles);
+            try
             {
-                int slice = Slice(rounds);
-                if (millisecondsTimeout != Timeout.Infinite)
+                long start = Environment.TickCount64;
+                for (int rounds = 0; ; rounds++)
                 {
-                    long remaining = millisecondsTimeout - (Environment.TickCount64 - start);
-                    if (remaining <= 0)
+                    int slice = Slice(rounds);
+                    if (millisecondsTimeout != Timeout.Infinite)
                     {
-                        found = FirstSignaled(waitHandles, 0);
-                        return found >= 0 ? found : WaitTimeout;
+                        long remaining = millisecondsTimeout - (Environment.TickCount64 - start);
+                        if (remaining <= 0)
+                        {
+                            found = FirstSignaled(waitHandles, 0);
+                            return found >= 0 ? found : WaitTimeout;
+                        }
+                        if (remaining < slice) slice = (int)remaining;
                     }
-                    if (remaining < slice) slice = (int)remaining;
+                    if (WaitOneAt(waitHandles, 0, slice)) return 0;
+                    found = FirstSignaled(waitHandles, 1);
+                    if (found >= 0) return found;
                 }
-                if (WaitOneAt(waitHandles, 0, slice)) return 0;
-                found = FirstSignaled(waitHandles, 1);
-                if (found >= 0) return found;
+            }
+            finally
+            {
+                Release(held);
             }
         }
 
@@ -128,23 +166,32 @@ namespace CsharpcCoreLib
         private static bool WaitAllCore(WaitHandle[] waitHandles, int millisecondsTimeout)
         {
             Validate(waitHandles, true);
+            CheckOpen(waitHandles);
             bool abandoned = false;
             if (TryTakeAll(waitHandles, ref abandoned)) return Finish(abandoned);
             if (millisecondsTimeout == 0) return false;
-            long start = Environment.TickCount64;
-            for (int rounds = 0; ; rounds++)
+            object[] held = Hold(waitHandles);
+            try
             {
-                int slice = Slice(rounds);
-                if (millisecondsTimeout != Timeout.Infinite)
+                long start = Environment.TickCount64;
+                for (int rounds = 0; ; rounds++)
                 {
-                    long remaining = millisecondsTimeout - (Environment.TickCount64 - start);
-                    if (remaining <= 0) return TryTakeAll(waitHandles, ref abandoned) && Finish(abandoned);
-                    if (remaining < slice) slice = (int)remaining;
+                    int slice = Slice(rounds);
+                    if (millisecondsTimeout != Timeout.Infinite)
+                    {
+                        long remaining = millisecondsTimeout - (Environment.TickCount64 - start);
+                        if (remaining <= 0) return TryTakeAll(waitHandles, ref abandoned) && Finish(abandoned);
+                        if (remaining < slice) slice = (int)remaining;
+                    }
+                    // Sleep on the first handle that isn't signaled yet; an auto-reset event that woke it was consumed: signaled again.
+                    WaitHandle sleeper = waitHandles[FirstUnsignaled(waitHandles)];
+                    if (TakeOne(sleeper, slice, ref abandoned) && IsConsumed(sleeper)) Restore(sleeper);
+                    if (TryTakeAll(waitHandles, ref abandoned)) return Finish(abandoned);
                 }
-                // Sleep on the first handle that isn't signaled yet; an auto-reset event that woke it was consumed: signaled again.
-                WaitHandle sleeper = waitHandles[FirstUnsignaled(waitHandles)];
-                if (TakeOne(sleeper, slice, ref abandoned) && IsConsumed(sleeper)) Restore(sleeper);
-                if (TryTakeAll(waitHandles, ref abandoned)) return Finish(abandoned);
+            }
+            finally
+            {
+                Release(held);
             }
         }
 

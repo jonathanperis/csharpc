@@ -1,0 +1,1 @@
+Registered waits on Windows: NativeAOT's are the Windows thread pool's (UseWindowsThreadPool), the JIT's the portable pool's wait threads, with other reference lifetimes and Unregister errors

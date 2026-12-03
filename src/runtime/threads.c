@@ -1195,7 +1195,7 @@ typedef struct csrt_Event {
     int32_t flags;             // EVENT_THIN, EVENT_DISPOSED
     int32_t recursion;         // times the owner has acquired it
     int32_t abandoned;         // its owner exited without releasing it
-    int32_t refs;              // named state: handles open on it
+    int32_t refs;              // named state: handles open on it; a runtime wait handle: HANDLE_* ("Handle references" below)
     int32_t scope;             // named state: current-user / current-session bits
     int32_t lock_fd;           // named state: the lock file that marks the name as taken by this process (-1: none)
     void* owner;               // the owning thread's tl_owner_tag (not a heap pointer)
@@ -1258,20 +1258,93 @@ static CSRT_THROWS void throw_no_handle(csrt_Event* e) {
     csrt_throw(&mt, csrt_object_disposed_message(NULL, csrt_string_from_utf8(e->mt->name)));
 }
 
-/// The slow path of event_resolve; NULL once it has thrown (on wasm32 a throw returns: callers stop there).
-static csrt_Event* event_resolve_slow(csrt_Event* e) {
+/// The slow path of event_resolve; NULL once it has thrown (on wasm32 a throw returns: callers stop there). `handle`: the runtime
+/// handle the operation goes through (an alias's target), what a wait holds a reference on.
+static csrt_Event* event_resolve_slow(csrt_Event* e, csrt_Event** handle) {
     if (e->flags & EVENT_ALIAS) {
         if (e->flags & EVENT_ALIAS_INVALID) { throw_msg(&mt_invalid_operation, "The handle is invalid."); return NULL; }
         csrt_Event* t = e->target;
         if (!t) { throw_no_handle(e); return NULL; }
-        return t->flags ? event_resolve_slow(t) : t;  // the named state, or a closed handle's ObjectDisposedException
+        if (t->flags & EVENT_ALIAS) {  // its handle was replaced since: what the old SafeWaitHandle names is the object's own state
+            if (t->flags & EVENT_DISPOSED) { throw_object_disposed(); return NULL; }
+            *handle = t;
+            return t;
+        }
+        *handle = t;
+        return t->flags ? event_resolve_slow(t, handle) : t;  // the named state, or a closed handle's ObjectDisposedException
     }
     if (e->flags & EVENT_DISPOSED) { throw_object_disposed(); return NULL; }
+    *handle = e;
     return e->target ? e->target : e;
 }
 /// The state an operation applies to: a handle onto a named mutex stands for the shared state, an alias for the event its
 /// SafeWaitHandle names; a disposed handle throws. One test of `flags` on the common path.
-static inline csrt_Event* event_resolve(csrt_Event* e) { return __builtin_expect(e->flags != 0, 0) ? event_resolve_slow(e) : e; }
+static inline csrt_Event* event_resolve_handle(csrt_Event* e, csrt_Event** handle) {
+    *handle = e;
+    return __builtin_expect(e->flags != 0, 0) ? event_resolve_slow(e, handle) : e;
+}
+static inline csrt_Event* event_resolve(csrt_Event* e) {
+    csrt_Event* handle;
+    return event_resolve_handle(e, &handle);
+}
+
+// Handle references (#570). .NET's SafeWaitHandle counts references: a blocked wait and a ThreadPool registration each hold one, and
+// disposing the handle closes it once the last one is gone. Until then every operation on it still works, and only then does one throw
+// ObjectDisposedException. A runtime wait handle counts in `refs` (the holds, HANDLE_DISPOSING once it was disposed, HANDLE_CLOSED);
+// closing sets EVENT_DISPOSED, so an operation that doesn't block keeps its one test of `flags`. Once a SafeWaitHandle object was made
+// for the handle (HANDLE_SAFE, corelib WaitHandleBridge), that object's own count is the one used, so a program sees the holds in it.
+enum { HANDLE_CLOSED = 1 << 30, HANDLE_DISPOSING = 1 << 29, HANDLE_SAFE = 1 << 28, HANDLE_HOLDS = HANDLE_SAFE - 1 };
+
+// Weak fallbacks: the corelib exports these (WaitHandleBridge) in programs that make SafeWaitHandle objects (csrt_event_migrate).
+__attribute__((weak)) bool csrt_wait_handle_hold_safe(csrt_Event* e) { (void)e; return false; }
+__attribute__((weak)) void csrt_wait_handle_release_safe(csrt_Event* e) { (void)e; }
+__attribute__((weak)) void csrt_wait_handle_dispose_safe(csrt_Event* e) { (void)e; }
+
+/// The handle's last reference is gone (its SafeWaitHandle's ReleaseHandle, or below). For an object whose handle was replaced, it is
+/// the one it had first: what the object itself uses is its alias's target.
+void csrt_event_close(csrt_Event* e) {
+    int32_t old = __atomic_fetch_or(&e->flags, EVENT_DISPOSED, __ATOMIC_ACQ_REL);
+    if ((old & (EVENT_DISPOSED | EVENT_THIN)) == EVENT_THIN) s_mutex_op(MUTEX_CLOSE, e);  // a named mutex's name lives until its last handle is closed
+}
+
+/// Takes a reference: 1 held, 0 the handle is closed, -1 its SafeWaitHandle counts (handle_hold asks it; the corelib runs then).
+static int handle_try_hold(csrt_Event* e) {
+    int32_t v = __atomic_load_n(&e->refs, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (v & HANDLE_SAFE) return -1;
+        if (v & HANDLE_CLOSED) return 0;
+        if (__atomic_compare_exchange_n(&e->refs, &v, v + 1, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+    }
+}
+static bool handle_hold(csrt_Event* e) {
+    int held = handle_try_hold(e);
+    return held < 0 ? csrt_wait_handle_hold_safe(e) : held != 0;
+}
+
+/// Gives a reference back; the last one closes a handle disposed meanwhile.
+void csrt_event_release(csrt_Event* e) {
+    int32_t v = __atomic_load_n(&e->refs, __ATOMIC_ACQUIRE), next;
+    do {
+        if (v & HANDLE_SAFE) { csrt_wait_handle_release_safe(e); return; }
+        // (No hold left: the handle's own reference goes, see RegisteredWaitHandle.Unregister.)
+        next = v & HANDLE_HOLDS ? v - 1 : v | HANDLE_CLOSED;
+        if (next == HANDLE_DISPOSING) next |= HANDLE_CLOSED;
+    } while (!__atomic_compare_exchange_n(&e->refs, &v, next, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    if (next & HANDLE_CLOSED) csrt_event_close(e);
+}
+
+/// From now on the handle's SafeWaitHandle counts its references (called under the corelib's lock): 0 when it took over `holds`, the
+/// number outstanding; otherwise by how many `holds` is off, with nothing changed.
+int32_t csrt_event_migrate(csrt_Event* e, int32_t holds) {
+    int32_t v = __atomic_load_n(&e->refs, __ATOMIC_ACQUIRE);
+    do {
+        if ((v & HANDLE_HOLDS) != holds) return (v & HANDLE_HOLDS) - holds;
+    } while (!__atomic_compare_exchange_n(&e->refs, &v, v | HANDLE_SAFE, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    return 0;
+}
+
+/// Was the handle disposed (closed or not yet)?
+bool csrt_event_disposing(csrt_Event* e) { return (__atomic_load_n(&e->refs, __ATOMIC_ACQUIRE) & HANDLE_DISPOSING) != 0; }
 
 /// Is the event signaled for the calling thread? (`mutex` locked.) A mutex also admits the thread that owns it.
 static inline bool event_ready(csrt_Event* e) {
@@ -1404,48 +1477,78 @@ static int32_t wasi_event_wait(csrt_Event* e, int32_t ms, const int32_t* source)
 void csrt_pool_enter_blocking_wait(void);
 void csrt_pool_leave_blocking_wait(void);
 
-/// Wait(timeout ms, -1 = infinite) / WaitOne: true when signalled.
-bool csrt_event_wait(csrt_Event* e, int32_t ms) {
-    if (!e) csrt_throw_null_reference();
-    if (!(e = event_resolve(e))) return false;
+/// A wait on the state `e`: 1 signalled, 0 timed out, 2 when `source` was canceled first. `handle`: what a wait that blocks holds a
+/// reference on while it does (NULL: the caller holds one), as .NET's WaitOne: a handle disposed meanwhile can still be signaled.
+static int32_t event_wait_core(csrt_Event* handle, csrt_Event* e, int32_t ms, const int32_t* source) {
 #ifdef __wasi__
-    return wasi_event_wait(e, ms, NULL) == 1;
+    if (ms != 0 && handle) {
+        if (!handle_hold(handle)) { throw_object_disposed(); return 0; }
+        int32_t result = wasi_event_wait(e, ms, source);
+        csrt_event_release(handle);
+        return result;
+    }
+    return wasi_event_wait(e, ms, source);
 #endif
     struct timespec deadline;
     if (ms > 0) deadline_after(&deadline, ms);
-    pthread_mutex_lock(e->mutex);
     bool entered = false;
+    int32_t result;
+    pthread_mutex_lock(e->mutex);
     for (;;) {
         if (event_ready(e)) {
             int taken = event_consume(e);
             pthread_mutex_unlock(e->mutex);
-            if (entered) csrt_pool_leave_blocking_wait();
-            if (taken == 2) s_mutex_op(MUTEX_THROW_ABANDONED, NULL);
-            return true;
+            result = taken == 2 ? -2 : 1;
+            break;
+        }
+        // The source's `canceled` word follows its method-table pointer (async.c, CancellationSource).
+        if (source && __atomic_load_n((const int32_t*)((const char*)source + sizeof(void*)), __ATOMIC_ACQUIRE)) {
+            pthread_mutex_unlock(e->mutex);
+            result = 2;
+            break;
         }
         if (ms == 0) {
             pthread_mutex_unlock(e->mutex);
-            if (entered) csrt_pool_leave_blocking_wait();
-            return false;
+            result = 0;
+            break;
         }
-        if (!entered) { csrt_pool_enter_blocking_wait(); entered = true; }
-        // single: every poll slice returns so the ready predicate is re-checked. With a Thread
-        // object, interruptible_wait's internal slices only watch Thread.Interrupt — a swallowed
-        // Set/kick broadcast then parked forever (macOS 544).
-        int rc = interruptible_wait_core(e->cond, e->mutex, ms > 0 ? &deadline : NULL, true, true);
-        if (rc == EINTR) {
-            pthread_mutex_unlock(e->mutex);
-            if (entered) csrt_pool_leave_blocking_wait();
-            throw_interrupted();
-        }
-        if (rc == ETIMEDOUT) {
-            if (!event_ready(e)) {
+        if (!entered) {
+            int held = handle ? handle_try_hold(handle) : 1;
+            if (held != 1) {  // (the corelib never runs under the event's lock)
                 pthread_mutex_unlock(e->mutex);
-                if (entered) csrt_pool_leave_blocking_wait();
-                return false;
+                if (held == 0 || !handle_hold(handle)) throw_object_disposed();
+                pthread_mutex_lock(e->mutex);
             }
+            csrt_pool_enter_blocking_wait();
+            entered = true;
+            if (held != 1) continue;  // the event may have been signaled while it was unlocked
+        }
+        // single: every poll slice returns so the ready predicate and source->canceled are re-checked. With a Thread
+        // object, interruptible_wait's internal slices only watch Thread.Interrupt — a swallowed Set/kick broadcast then
+        // parked forever (macOS 544); CancelAfter sets `canceled` on the timer thread, and a lost kick must not leave
+        // Wait(token) parked until the process timeout.
+        int rc = interruptible_wait_core(e->cond, e->mutex, ms > 0 ? &deadline : NULL, true, true);
+        if (rc == EINTR || (rc == ETIMEDOUT && !event_ready(e))) {
+            pthread_mutex_unlock(e->mutex);
+            result = rc == EINTR ? -1 : 0;
+            break;
         }
     }
+    if (entered) {
+        csrt_pool_leave_blocking_wait();
+        if (handle) csrt_event_release(handle);
+    }
+    if (result == -1) throw_interrupted();
+    if (result == -2) { s_mutex_op(MUTEX_THROW_ABANDONED, NULL); return 1; }
+    return result;
+}
+
+/// Wait(timeout ms, -1 = infinite) / WaitOne: true when signalled.
+bool csrt_event_wait(csrt_Event* e, int32_t ms) {
+    if (!e) csrt_throw_null_reference();
+    csrt_Event* handle;
+    if (!(e = event_resolve_handle(e, &handle))) return false;
+    return event_wait_core(handle, e, ms, NULL) == 1;
 }
 
 /// Wait(timeout, CancellationToken) (corelib/Threading/CancelableWaits.cs): 1 when signalled, 0 on timeout,
@@ -1453,50 +1556,58 @@ bool csrt_event_wait(csrt_Event* e, int32_t ms) {
 /// event (csrt_event_kick), so a waiter sees the cancellation as soon as Cancel runs it.
 int32_t csrt_event_wait_token(csrt_Event* e, int32_t ms, const int32_t* source) {
     if (!e) csrt_throw_null_reference();
-    if (!(e = event_resolve(e))) return 0;
-#ifdef __wasi__
-    return wasi_event_wait(e, ms, source);
-#endif
-    struct timespec deadline;
-    if (ms > 0) deadline_after(&deadline, ms);
-    pthread_mutex_lock(e->mutex);
-    bool entered = false;
-    for (;;) {
-        if (event_ready(e)) {
-            int taken = event_consume(e);
-            pthread_mutex_unlock(e->mutex);
-            if (entered) csrt_pool_leave_blocking_wait();
-            if (taken == 2) s_mutex_op(MUTEX_THROW_ABANDONED, NULL);
-            return 1;
-        }
-        // The source's `canceled` word follows its method-table pointer (async.c, CancellationSource).
-        if (source && __atomic_load_n((const int32_t*)((const char*)source + sizeof(void*)), __ATOMIC_ACQUIRE)) {
-            pthread_mutex_unlock(e->mutex);
-            if (entered) csrt_pool_leave_blocking_wait();
-            return 2;
-        }
-        if (ms == 0) {
-            pthread_mutex_unlock(e->mutex);
-            if (entered) csrt_pool_leave_blocking_wait();
-            return 0;
-        }
-        if (!entered) { csrt_pool_enter_blocking_wait(); entered = true; }
-        // single: re-check source->canceled every poll slice. CancelAfter sets that flag on the
-        // timer thread; a lost kick must not leave Wait(token) parked until the process timeout.
-        int rc = interruptible_wait_core(e->cond, e->mutex, ms > 0 ? &deadline : NULL, true, true);
-        if (rc == EINTR) {
-            pthread_mutex_unlock(e->mutex);
-            if (entered) csrt_pool_leave_blocking_wait();
-            throw_interrupted();
-        }
-        if (rc == ETIMEDOUT) {
-            if (!event_ready(e)) {
-                pthread_mutex_unlock(e->mutex);
-                if (entered) csrt_pool_leave_blocking_wait();
-                return 0;
-            }
-        }
+    csrt_Event* handle;
+    if (!(e = event_resolve_handle(e, &handle))) return 0;
+    return event_wait_core(handle, e, ms, source);
+}
+
+// ---- ThreadPool registrations (corelib/Threading/WaitRegistrations.cs): a reference held for as long as the registration waits ----
+
+/// The runtime handle behind a wait handle (closed or not); NULL for an object with an invalid handle. One without a handle gets an
+/// invalid one, as .NET's SafeWaitHandle getter gives it.
+csrt_Event* csrt_event_handle(csrt_Event* e) {
+    if (!e) csrt_throw_null_reference();
+    if (e->flags & EVENT_ALIAS) {
+        if (e->flags & EVENT_ALIAS_INVALID) return NULL;
+        if (!e->target) { __atomic_fetch_or(&e->flags, EVENT_ALIAS_INVALID, __ATOMIC_ACQ_REL); return NULL; }
+        e = e->target;
     }
+    return e;
+}
+
+/// Takes a reference on a handle (csrt_event_handle); ObjectDisposedException when it is closed.
+void csrt_event_hold_handle(csrt_Event* e) {
+    if ((e->flags & EVENT_DISPOSED) || !handle_hold(e)) throw_object_disposed();
+}
+
+/// Both: takes a reference on the runtime handle behind a wait handle, if it has one.
+csrt_Event* csrt_event_hold(csrt_Event* e) {
+    e = csrt_event_handle(e);
+    if (e) csrt_event_hold_handle(e);
+    return e;
+}
+
+/// The state a wait through a handle from csrt_event_hold uses (kept by the registration: the object may be given another handle).
+csrt_Event* csrt_event_state(csrt_Event* handle) { return !(handle->flags & EVENT_ALIAS) && handle->target ? handle->target : handle; }
+
+/// The kind of a state (EVENT_MANUAL, ...), and setting an event's, through a handle the caller holds.
+int32_t csrt_event_state_kind(csrt_Event* state) { return state->kind; }
+void csrt_event_state_set(csrt_Event* state) {
+    pthread_mutex_lock(state->mutex);
+    state->count = 1;
+    pthread_cond_broadcast(state->cond);
+    pthread_mutex_unlock(state->mutex);
+}
+
+/// A wait on a state whose handle the caller holds, which csrt_event_cancel_wait ends: results as csrt_event_wait_token's.
+int32_t csrt_event_wait_state(csrt_Event* state, int32_t ms, const int32_t* source) { return event_wait_core(NULL, state, ms, source); }
+
+/// Ends the wait on `state` whose source is `source` (its first field is the `canceled` word).
+void csrt_event_cancel_wait(csrt_Event* state, int32_t* source) {
+    pthread_mutex_lock(state->mutex);
+    __atomic_store_n((int32_t*)((char*)source + sizeof(void*)), 1, __ATOMIC_RELEASE);
+    pthread_cond_broadcast(state->cond);
+    pthread_mutex_unlock(state->mutex);
 }
 
 /// Wakes the event's waiters without signalling it (they re-check their cancellation token).
@@ -1728,20 +1839,27 @@ int32_t csrt_mutex_created_new(void) { return tl_created_new; }
 /// Is the wait handle a handle onto a named mutex? (WaitAny/WaitAll refuse those together with other handles.)
 bool csrt_event_named(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
-    if ((e->flags & (EVENT_ALIAS | EVENT_ALIAS_INVALID)) == EVENT_ALIAS && e->target) return csrt_event_named(e->target);
+    if ((e->flags & (EVENT_ALIAS | EVENT_ALIAS_INVALID)) == EVENT_ALIAS && e->target && !(e->target->flags & EVENT_ALIAS)) return csrt_event_named(e->target);
     return (e->flags & EVENT_THIN) != 0;
 }
 
 /// Closing the event's handle (Dispose/Close of a ManualResetEvent, AutoResetEvent, Mutex or Semaphore, or of the SafeWaitHandle
-/// naming it): later use throws ObjectDisposedException, as .NET's closed SafeWaitHandle does, through every object sharing it.
-/// An alias (a class deriving from WaitHandle, or a handle whose SafeWaitHandle was replaced) closes nothing here: its Dispose is
+/// naming it): later use throws ObjectDisposedException, as .NET's closed SafeWaitHandle does, through every object sharing it,
+/// once no wait or registration holds a reference on it ("Handle references" above). An alias (a class deriving from WaitHandle, or a handle whose SafeWaitHandle was replaced) closes nothing here: its Dispose is
 /// csrt_wait_handle_dispose.
 void csrt_event_dispose(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
-    if (e->flags & (EVENT_DISPOSED | EVENT_ALIAS)) return;
+    if (e->flags & EVENT_ALIAS) return;
     if (e->kind == EVENT_COUNTDOWN || !is_runtime_wait_handle_mt(e->mt)) return;  // ManualResetEventSlim, CountdownEvent: no handle
-    e->flags |= EVENT_DISPOSED;
-    if (e->target) s_mutex_op(MUTEX_CLOSE, e);
+    int32_t v = __atomic_load_n(&e->refs, __ATOMIC_ACQUIRE), next;
+    do {
+        if (v & HANDLE_SAFE) { csrt_wait_handle_dispose_safe(e); return; }
+        if (v & HANDLE_DISPOSING) return;
+        if (v & HANDLE_CLOSED) { throw_object_disposed(); return; }  // closed by a release too many: .NET's SafeHandle.Dispose
+        next = v | HANDLE_DISPOSING;
+        if (!(v & HANDLE_HOLDS)) next |= HANDLE_CLOSED;
+    } while (!__atomic_compare_exchange_n(&e->refs, &v, next, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    if (next & HANDLE_CLOSED) csrt_event_close(e);
 }
 
 // ---- WaitHandle's SafeWaitHandle and classes deriving from WaitHandle (#552; corelib/Threading/WaitRegistrations.cs) ----------
@@ -1755,7 +1873,7 @@ void csrt_wait_handle_set(csrt_Event* e, void* safe, csrt_Event* target, bool in
     if (!e) csrt_throw_null_reference();
     CSRT_STORE_REF(e->target, target);
     CSRT_STORE_REF(e->name, (csrt_String*)safe);
-    __atomic_store_n(&e->flags, EVENT_ALIAS | (invalid ? EVENT_ALIAS_INVALID : 0), __ATOMIC_RELEASE);
+    __atomic_store_n(&e->flags, EVENT_ALIAS | (invalid ? EVENT_ALIAS_INVALID : 0) | (e->flags & EVENT_DISPOSED), __ATOMIC_RELEASE);
 }
 
 /// The SafeWaitHandle object an alias holds (NULL: none, or not an alias), for WaitHandle.SafeWaitHandle's getter.
@@ -1774,7 +1892,12 @@ bool csrt_wait_handle_is_alias(csrt_Event* e) {
 void* csrt_wait_handle_identity(csrt_Event* e) {
     if (!e) return NULL;
     for (int i = 0; i < 4 && e->flags; i++) {
-        if (e->flags & EVENT_ALIAS) { if (e->flags & EVENT_ALIAS_INVALID) return NULL; e = e->target; if (!e) return NULL; }
+        if (e->flags & EVENT_ALIAS) {
+            if (e->flags & EVENT_ALIAS_INVALID) return NULL;
+            e = e->target;
+            if (!e) return NULL;
+            if (e->flags & EVENT_ALIAS) return e->flags & EVENT_DISPOSED ? NULL : e;
+        }
         else if (e->flags & EVENT_DISPOSED) return NULL;
         else return e->target ? e->target : e;
     }
@@ -1800,13 +1923,12 @@ void csrt_wait_handle_dispose_bool_virtual(csrt_Event* e, bool disposing) {
 }
 
 /// WaitHandle.Dispose() / Close(): Dispose(true) through the vtable for a class deriving from WaitHandle; a runtime event closes its
-/// handle (through its SafeWaitHandle when one was made: corelib, csrt_safe_wait_handle_close), an alias closes the one it holds.
-__attribute__((weak)) void csrt_wait_handle_close_runtime(csrt_Event* e) { csrt_event_dispose(e); }
+/// handle (through its SafeWaitHandle when one was made: csrt_event_dispose), an alias closes the one it holds.
 void csrt_wait_handle_dispose(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
     if (!is_runtime_wait_handle_mt(e->mt)) { csrt_wait_handle_dispose_bool_virtual(e, true); return; }
     if (e->flags & EVENT_ALIAS) { csrt_wait_handle_dispose_bool(e, true); return; }
-    csrt_wait_handle_close_runtime(e);
+    csrt_event_dispose(e);
 }
 
 // ---------------------------------------------------------------------------------------------
