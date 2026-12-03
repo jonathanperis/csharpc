@@ -512,25 +512,27 @@ public sealed partial class FunctionCodeGen
                 return _b.ExtractElement(View(vector, e), index);
             }
             case "WithElement":
-                CheckLane(a[1], e, target.ContainingType.Name == "Vector" ? " (Parameter 'index')" : ""); // Vector<T>'s is not expanded: the IL's own throw helper
+                // (RyuJIT does not expand Vector<T>'s, nor any on arm64: the message is the IL's own throw helper's there)
+                CheckLane(a[1], e, target.ContainingType.Name == "Vector" || Vector64Accelerated ? " (Parameter 'index')" : "");
                 return Raw(_b.InsertElement(View(a[0], e), a[2], a[1]));
             // arm64, bytes by run-time indices: TBL, which also gives zero for an index outside the table
-            case "Shuffle" or "ShuffleNative" when Vector64Accelerated && e.Bits == 8 && Native.LLVMIsConstant(a[1]) == 0:
+            case "Shuffle" when Vector64Accelerated && e.Bits == 8 && Native.LLVMIsConstant(a[1]) == 0:
                 return ArmIntrinsic($"neon.tbl1.v{e.Count}i8", raw, e.Width == 64 ? ArmToVector128(a[0]) : a[0], a[1]);
-            // x64: PSHUFB, as NativeAOT. The control bytes are the index's low byte scaled to bytes, plus the byte's place in its lane: an index past the
-            // end wraps, unless the scaled byte has its high bit set (zero).
-            case "ShuffleNative" when e.Width == 128 && _m.Types.Target.HasX86Feature("ssse3"):
+            // The platform's instruction, as NativeAOT: each lane's low index byte scaled to bytes, plus the byte's place in its lane. x64's PSHUFB then
+            // gives zero for a byte with its high bit set and wraps the others; arm64's TBL gives zero past the table.
+            case "ShuffleNative" when Vector64Accelerated || e.Width == 128 && _m.Types.Target.HasX86Feature("ssse3"):
             {
-                var size = e.Bits / 8;
+                var (size, bytes) = (e.Bits / 8, e.Width / 8);
                 var control = a[1];
                 if (size > 1)
                 {
-                    LLVMValueRef Bytes(Func<int, int> value) => Native.LLVMConstVector([.. Enumerable.Range(0, 16).Select(i => L.ConstInt(L.I8, value(i)))], 16);
-                    control = ShuffleConst(control, Native.LLVMGetPoison(raw), Enumerable.Range(0, 16).Select(i => i / size * size));
+                    LLVMValueRef Bytes(Func<int, int> value) => Native.LLVMConstVector([.. Enumerable.Range(0, bytes).Select(i => L.ConstInt(L.I8, value(i)))], (uint)bytes);
+                    control = ShuffleConst(control, Native.LLVMGetPoison(raw), Enumerable.Range(0, bytes).Select(i => i / size * size));
                     control = _b.BinOp(LLVMOpcode.Shl, control, Bytes(_ => System.Numerics.BitOperations.Log2((uint)size)));
                     control = _b.BinOp(LLVMOpcode.Or, control, Bytes(i => i % size));
                 }
-                return X86Intrinsic("llvm.x86.ssse3.pshuf.b.128", raw, a[0], control);
+                return Vector64Accelerated ? ArmIntrinsic($"neon.tbl1.v{bytes}i8", raw, e.Width == 64 ? ArmToVector128(a[0]) : a[0], control)
+                    : X86Intrinsic("llvm.x86.ssse3.pshuf.b.128", raw, a[0], control);
             }
             case "Shuffle" or "ShuffleNative":
             {

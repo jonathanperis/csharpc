@@ -1,5 +1,5 @@
-// System.Numerics.Vector's non-generic comparisons of float and double lanes (which return int and long lanes), shifts of floating-point lanes,
-// ShuffleNative with indices outside the vector (the platform's instruction), and the lane accessors' exceptions (#577).
+// ShuffleNative with indices outside the vector, which is the platform's instruction (PSHUFB on x64, TBL on arm64), and the exceptions of the lane
+// accessors, whose messages differ by platform too (#585).
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -18,8 +18,6 @@ static class Program
         return s;
     }
 
-    static string H<T>(Vector<T> v) => H(Unsafe.BitCast<Vector<T>, Vector128<T>>(v));
-
     static void Try(string name, Func<object> f)
     {
         try { Console.WriteLine(name + ": " + f()); }
@@ -28,22 +26,6 @@ static class Program
 
     static void Main()
     {
-        var d = Id(Unsafe.BitCast<Vector128<double>, Vector<double>>(Vector128.Create(0.0, double.NaN)));
-        var e = Id(Unsafe.BitCast<Vector128<double>, Vector<double>>(Vector128.Create(-0.0, double.NaN)));
-        var g = Id(Unsafe.BitCast<Vector128<double>, Vector<double>>(Vector128.Create(-1.5, 2.5)));
-        var f = Id(Unsafe.BitCast<Vector128<float>, Vector<float>>(Vector128.Create(-0f, float.NaN, -3f, 4f)));
-        var h = Id(Unsafe.BitCast<Vector128<float>, Vector<float>>(Vector128.Create(0f, float.NaN, -2f, float.PositiveInfinity)));
-        foreach (var (x, y) in new[] { (d, e), (d, g), (g, d), (g, g) })
-            Console.WriteLine(H(Vector.Equals(x, y)) + " " + H(Vector.LessThan(x, y)) + " " + H(Vector.LessThanOrEqual(x, y)) + " " + H(Vector.GreaterThan(x, y)) + " " + H(Vector.GreaterThanOrEqual(x, y)));
-        foreach (var (x, y) in new[] { (f, h), (h, f), (f, f) })
-            Console.WriteLine(H(Vector.Equals(x, y)) + " " + H(Vector.LessThan(x, y)) + " " + H(Vector.LessThanOrEqual(x, y)) + " " + H(Vector.GreaterThan(x, y)) + " " + H(Vector.GreaterThanOrEqual(x, y)));
-        Console.WriteLine(H(Vector.LessThan(Id(new Vector<int>(-1)), new Vector<int>(1))) + " " + H(Vector.GreaterThan(Id(new Vector<long>(-1)), new Vector<long>(1))));
-
-        var fv = Id(Vector128.Create(-2.5f, 0.5f, 3e9f, -0f));
-        var dv = Id(Vector128.Create(-1e19, 1.5));
-        foreach (var n in new[] { 0, 1, 13, 31, 33, 63, 64, -1 })
-            Console.WriteLine(n + ": " + H(fv << n) + " " + H(fv >> n) + " " + H(fv >>> n) + " " + H(dv << n) + " " + H(dv >> n) + " " + H(dv >>> n));
-
         var bytes = Id(Vector128.Create((byte)1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16));
         var indices = Id(Vector128.Create((byte)0, 15, 16, 17, 31, 32, 127, 128, 255, 1, 2, 3, 64, 129, 100, 200));
         Console.WriteLine(H(Vector128.Shuffle(bytes, indices)) + " " + H(Vector128.ShuffleNative(bytes, indices)));

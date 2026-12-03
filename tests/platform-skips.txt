@@ -397,3 +397,5 @@ wasi 1782_wait_in_progress_disposed_handle  needs threads: WebAssembly runs work
 wasi 1783_registered_wait_platform     needs threads: WebAssembly runs work items on its one thread, and RegisterWaitForSingleObject's thread can't start (PlatformNotSupportedException, as .NET's single-threaded WASI)
 wasi 1784_registered_wait_mutex        needs threads: WebAssembly runs work items on its one thread, and RegisterWaitForSingleObject's thread can't start (PlatformNotSupportedException, as .NET's single-threaded WASI)
 windows 1784_registered_wait_mutex     NativeAOT's registered waits are the Windows thread pool's, and registering a mutex there ends the process; csharpc throws an explicit NotSupportedException
+arm64 1812_vector_shuffle_native_lanes live: ShuffleNative is TBL on arm64 (zero for an index outside the vector) and PSHUFB on x64 (wraps); WithElement's exception message names the parameter on arm64 only
+wasi 1812_vector_shuffle_native_lanes  ShuffleNative is the platform's shuffle: the recording is x64's PSHUFB, which wraps an index outside the vector
