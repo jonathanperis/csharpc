@@ -224,8 +224,8 @@ public sealed partial class FunctionCodeGen
                 return EmitUserCall(impl, AddressOrSpill(concrete), selfIsNonNull: true, arguments, isVirtual: false, extra.Length > 0 ? extra : null);
             if (invocation is not null && Intrinsics.TryGet(impl, out var handler)) return handler(this, invocation);
             // Vector128<T> through an interface it implements (IEquatable<Vector128<T>>.Equals over a TVector in generic code): its own lowering.
-            if (invocation is not null && IsVector128Struct(staticType))
-                return EmitSimd(impl, ((INamedTypeSymbol)staticType).TypeArguments[0], EmitValue(concrete),
+            if (invocation is not null && IsSimdStruct(staticType))
+                return EmitSimd(impl, (INamedTypeSymbol)staticType, EmitValue(concrete),
                     [.. invocation.Arguments.OrderBy(a => a.Parameter!.Ordinal).Select(a => EmitArgument(a, impl))], invocation);
             if (invocation is not null && BclValueTypes.TryGet(impl, out var bcl)) return CallBcl(bcl, impl, concrete, invocation.Arguments, invocation);
             // A corelib [ShadowInstance] member implementing it (int.TryFormat for ISpanFormattable...).

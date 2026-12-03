@@ -352,10 +352,10 @@ hashing helpers), most of it for Dictionary and HashSet.
 8. **SIMD (#252).** `Vector128<T>` is now a `<16 x i8>` LLVM vector in both front-ends (`FunctionCodeGen.Simd.cs`): construction, loads and
    stores, comparisons and masks, bitwise and arithmetic operators, shifts, `ConditionalSelect`, `ExtractMostSignificantBits`, element access, the
    `As*` views, and the `ISimdVector<TSelf,T>` members the framework's generic span code calls on it (`TVector.Equals`, `IndexOfWhereAllBitsSet`...).
-   `Vector128.IsHardwareAccelerated` is true on x86-64 and arm64 (wasm32 keeps the scalar paths); Vector64/256/512 stay false. The ISA classes
+   `Vector128.IsHardwareAccelerated` is true on x86-64 and arm64 (wasm32 keeps the scalar paths); Vector256/512 stay false, and Vector64 except on arm64 (an `<8 x i8>` there). The ISA classes
    answer what NativeAOT's default target compiles (#434, `FunctionCodeGen.X86Isa.cs`): on x86-64, X86Base, Sse to Sse42 and Popcnt are
    supported (x86-64-v2), Aes/Pclmulqdq, Gfni and X86Serialize are tested at run time, everything AVX-encoded is not; their members lower to
-   the instructions .NET emits, so the framework takes its SSE paths. On arm64 every ISA class is still unsupported (a roadmap follow-up). With `MemoryExtensions` taken from the framework IL (`tests/slicer.sh`), 130 518
+   the instructions .NET emits, so the framework takes its SSE paths. On arm64 (`FunctionCodeGen.Arm64Isa.cs`) AdvSimd and ArmBase are supported and Aes, Sha1, Sha256, Crc32, Dp and Rdm tested at run time (the last three fixed as supported on macOS), so it takes its AdvSimd paths. With `MemoryExtensions` taken from the framework IL (`tests/slicer.sh`), 130 518
    searches of sample 1301 give the recorded answers. Instructions for 5 searches over 200 000 elements, shadow (the runtime's C search) / framework
    IL on Vector128: `IndexOf` int 2.3 M / 3.8 M, byte 0.24 M / 1.0 M, short 1.0 M / 1.2 M, `IndexOfAny` 0.66 M / 0.72 M, `SequenceEqual` 0.03 M
    (libc `memcmp`) / 0.44 M, and `LastIndexOf` 15.0 M / 2.2 M (the shadow's is scalar). The runtime's search still wins `IndexOf` and

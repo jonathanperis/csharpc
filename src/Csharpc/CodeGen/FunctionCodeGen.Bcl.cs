@@ -53,10 +53,10 @@ public sealed partial class FunctionCodeGen
             // The concrete type's operator is compiled code (a type served from the framework's IL, BFloat16's unary minus): call it.
             if (_m.IsUserMethod(method)) return EmitDirectCall(method, operands);
         }
-        if (IsVector128Struct(method.ContainingType))
+        if (IsSimdStruct(method.ContainingType))
         {
             var vectorArguments = operands.Select((o, i) => Coerce(EmitValue(o), TypeOf(o), S(method.Parameters[i].Type))).ToArray();
-            return EmitSimd(method, method.ContainingType.TypeArguments[0], default, vectorArguments, at);
+            return EmitSimd(method, method.ContainingType, default, vectorArguments, at);
         }
         if (!BclValueTypes.TryGet(method, out var handler))
             throw CompileError.Unsupported($"operator '{method}'", at);
