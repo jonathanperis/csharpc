@@ -269,9 +269,11 @@ public sealed partial class FunctionCodeGen
         LLVMValueRef Shift(LLVMOpcode opcode, LLVMValueRef count)
         {
             // The count is taken modulo the element width, as the hardware shifts and .NET's do.
+            // A floating-point lane is shifted as its bits.
+            var bits = e.IsFloat ? e with { Llvm = e.Bits == 32 ? L.I32 : L.I64, IsFloat = false } : e;
             var masked = _b.BinOp(LLVMOpcode.And, count.Type.IntWidth == 32 ? count : _b.Cast(LLVMOpcode.Trunc, count, L.I32), L.ConstInt(L.I32, e.Bits - 1));
             var lane = e.Bits == 64 ? _b.Cast(LLVMOpcode.ZExt, masked, L.I64) : e.Bits == 32 ? masked : _b.Cast(LLVMOpcode.Trunc, masked, e.Llvm);
-            return Raw(_b.BinOp(opcode, View(a[0], e), Splat(lane, e)));
+            return Raw(_b.BinOp(opcode, View(a[0], bits), Splat(lane, bits)));
         }
         // The *WhereAllBitsSet helpers' lanes: those with every bit set (bits, not values: float lanes too). The operand need not be a comparison mask;
         // where it is one (sext of <N x i1>), InstCombine folds this comparison back to it.
