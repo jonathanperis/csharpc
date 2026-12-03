@@ -95,7 +95,9 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     public LLVMValueRef EnumMethodTable(INamedTypeSymbol enumType)
     {
-        enumType = enumType.OriginalDefinition;
+        // An enum nested in a generic type is a type per instantiation, as any nested type (typeof(G<int>.E) != typeof(G<string>.E), and a
+        // boxed one is not the other); a definition of its own otherwise.
+        enumType = (INamedTypeSymbol)TypeSubstitution.EraseTupleNames(enumType, Compilation);
         if (_enumMethodTables.TryGetValue(enumType, out var existing)) return existing;
         var underlying = enumType.EnumUnderlyingType!;
         var valueType = Types.Value(underlying);
@@ -163,7 +165,7 @@ public sealed partial class ModuleCodeGen
                 constant: true, linkage: LLVMLinkage.Internal);
             Native.LLVMSetInitializer(global, Llvm.ConstStruct(
                 ExternalGlobal("csrt_Object_MT"),
-                CString(Mangler.MetadataName(enumType)),
+                CString(DescribedName(enumType)),
                 Llvm.ConstInt(Llvm.I32, 8 + (long)Types.Target.SizeOf(valueType)),
                 Llvm.ConstInt(Llvm.I32, 64 | 128 /* CSRT_MT_VALUE_TYPE | CSRT_MT_ENUM */),
                 map, Llvm.ConstInt(Llvm.I32, entries.Length), Llvm.ConstInt(Llvm.I32, ElementKind(underlying)),
@@ -370,12 +372,15 @@ public sealed partial class ModuleCodeGen
         // Type.ToString prints it; definitions list their parameters ("System.Collections.Generic.List`1[T]").
         // One table per constructed type: List<int> and List<string> are different types for typeof and
         // for the type arguments generic variance compares at run time.
-        var name = Mangler.MetadataName(type);
-        if (IsDef(type) && ChainArguments(type) is { Count: > 0 } parameters)
-            name += "[" + string.Join(",", parameters.Select(p => p.Name)) + "]";
+        var name = DescribedName(type);
         var key = "type:" + IdentityKey(CoreLib.Map(TypeSubstitution.EraseTupleNames(type, Compilation)));
         return NameOnlyMethodTable(key, name, type.TypeKind == TypeKind.Interface ? 2 /* CSRT_MT_INTERFACE */ : 0, type);
     }
+
+    /// <summary>The name a method table carries: the CLR name, a generic definition's with its parameters.</summary>
+    private static string DescribedName(INamedTypeSymbol type) =>
+        IsDef(type) && ChainArguments(type) is { Count: > 0 } parameters
+            ? Mangler.MetadataName(type) + "[" + string.Join(",", parameters.Select(p => p.Name)) + "]" : Mangler.MetadataName(type);
 
     private LLVMValueRef NameOnlyMethodTable(string key, string name, int flags, ITypeSymbol type)
     {
