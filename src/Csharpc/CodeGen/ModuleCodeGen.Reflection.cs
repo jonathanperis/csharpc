@@ -1360,7 +1360,7 @@ public sealed partial class ModuleCodeGen
             ArrayMethodTable(type);
             var key = AttributeKey(instance);
             if (!_attributeFactories.TryGetValue(key, out var factories))
-                _attributeFactories[key] = factories = (AttributeFactory(instance), AttributeDataFactory(instance));
+                _attributeFactories[key] = factories = (AttributeFactory(instance), AttributeData(instance));
             list.Add(new AttributeRecordData(MetadataMethodTable(type), factories.Create, factories.Data));
         }
         return list;
@@ -1538,8 +1538,8 @@ public sealed partial class ModuleCodeGen
         public ITypeSymbol GetSZArrayType(ITypeSymbol elementType) => m.Compilation.CreateArrayTypeSymbol(elementType);
         public ITypeSymbol GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => il.GetTypeFromDefinition(reader, handle, rawTypeKind).Type;
         public ITypeSymbol GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => il.GetTypeFromReference(reader, handle, rawTypeKind).Type;
-        public ITypeSymbol GetTypeFromSerializedName(string name) =>
-            ResolveSerialized(name) ?? throw new NotSupportedException($"type '{name}' in a custom attribute");
+        public ITypeSymbol GetTypeFromSerializedName(string? name) => name is null ? null! // a null Type argument
+            : ResolveSerialized(name) ?? throw new NotSupportedException($"type '{name}' in a custom attribute");
         public PrimitiveTypeCode GetUnderlyingEnumType(ITypeSymbol type) => ((INamedTypeSymbol)type).EnumUnderlyingType!.SpecialType switch
         {
             SpecialType.System_SByte => PrimitiveTypeCode.SByte, SpecialType.System_Byte => PrimitiveTypeCode.Byte,
@@ -1563,6 +1563,8 @@ public sealed partial class ModuleCodeGen
             var start = pos;
             while (pos < s.Length && s[pos] != '[' && s[pos] != ',' && s[pos] != ']') pos++;
             var typeName = s[start..pos].Trim();
+            var pointers = typeName.Length - typeName.TrimEnd('*').Length; // "System.Int32*"
+            typeName = typeName[..^pointers];
             List<ITypeSymbol> arguments = [];
             List<int> ranks = [];
             while (pos < s.Length && s[pos] == '[')
@@ -1616,6 +1618,7 @@ public sealed partial class ModuleCodeGen
                 if (definition.Arity != arguments.Count) return null;
                 type = definition.Construct([.. arguments]);
             }
+            for (; pointers > 0; pointers--) type = m.Compilation.CreatePointerTypeSymbol(type);
             foreach (var rank in ranks) type = m.Compilation.CreateArrayTypeSymbol(type, rank);
             return type;
         }
@@ -1678,10 +1681,6 @@ public sealed partial class ModuleCodeGen
             return SyntheticFunction(name, Llvm.FunctionType(Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message));
         }
     }
-
-    private LLVMValueRef AttributeDataFactory(AttributeInstance instance) =>
-        SyntheticFunction(Mangler.Method(instance.Constructor) + "$attributedata", Llvm.FunctionType(Llvm.Ptr),
-            (g, syntax) => g.EmitAttributeDataFactory(instance, syntax));
 
     private LLVMValueRef DefaultValueFactory(IParameterSymbol p) =>
         SyntheticFunction(Mangler.Method((IMethodSymbol)p.ContainingSymbol) + "$default" + p.Ordinal, Llvm.FunctionType(Llvm.Ptr),
@@ -1758,7 +1757,8 @@ public sealed partial class ModuleCodeGen
     }
 
     private LLVMValueRef AttributeArray(List<AttributeRecordData> attributes) =>
-        ConstTable("csharpc.reflection.attributes", AttributeRecordType, attributes.Select(a => Llvm.ConstStruct(Checked(a.Type, "attribute type"), Checked(a.Create, "attribute factory"), Checked(a.Data, "attribute data"))).ToList());
+        ConstTable("csharpc.reflection.attributes", AttributeRecordType, attributes.Select(a => Llvm.ConstStruct(Checked(a.Type, "attribute type"), Checked(a.Create, "attribute factory"),
+            _attributeDataUsed ? Checked(a.Data, "attribute data") : LlvmContext.Null(Llvm.Ptr))).ToList());
 
     private static LLVMValueRef Checked(LLVMValueRef value, string what) =>
         value.IsNull ? throw new InvalidOperationException("reflection metadata: missing " + what) : value;
