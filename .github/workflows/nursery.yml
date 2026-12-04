@@ -74,16 +74,18 @@ jobs:
       # A collection (a minor, with a major every 32) at every 50th allocation slow path, on the
       # samples that keep references in coroutine frames, collections, spans and threads. Not the
       # allocation benchmarks 20_gc_binary_trees and 125_gc_under_threads: at this rate they outrun
-      # the 300 s limit with or without the nursery (the differential jobs run them).
+      # the 300 s limit with or without the nursery (the differential jobs run them). 21_gc_churn gets 600 s:
+      # its 406 002 collections took 126 s on the runners of 2026-11-10 and take 250-290 s on today's
+      # (Xeon Platinum 8573C, image 20261129), also when built by the csharpc of 2026-11-10 (#590).
       - name: GC stress (collection-heavy samples)
         if: success() || failure()
         env:
           CSRT_GC_STRESS: 50
-          CSHARPC_TEST_TIMEOUT: 300
         run: |
           failed=0
           for filter in nursery 21_gc_churn 310_gc_roots async await iterator yield span dictionary collection task \
                         120_threads threadstatic threadpool threading_timer thread_interrupt culture_threads threadlocal; do
-            tests/run.sh --all-opts "$filter" || failed=1
+            timeout=300; [[ $filter == 21_gc_churn ]] && timeout=600
+            CSHARPC_TEST_TIMEOUT=$timeout tests/run.sh --all-opts "$filter" || failed=1
           done
           exit $failed
