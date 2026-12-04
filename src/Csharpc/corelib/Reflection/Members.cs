@@ -708,7 +708,7 @@ namespace CsharpcCoreLib
             {
                 CheckNotGenericDefinition("MethodInfo.ReturnType");
                 nint mt = ReflectionRecords.MethodReturnType(_record);
-                return mt == 0 ? typeof(void) : ReflectionRuntime.TypeOf(mt);
+                return mt == 0 ? typeof(void) : ReflectionRuntime.SignatureType(mt, (ReflectionRecords.MethodExtraFlags(_record) & 8) != 0); // CSRT_METHOD_BYREF_RETURN
             }
         }
 
@@ -790,9 +790,6 @@ namespace CsharpcCoreLib
             else AttrsImpl = ParameterAttributes.None;
         }
 
-        /// <summary>A ref, in or out parameter: ParameterType is the element type (csharpc has no Type objects for by-ref types).</summary>
-        internal bool IsByRefParameter => _record != null && (ReflectionRecords.ParameterFlags(_record) & (1 << 17)) != 0;
-
         private bool HasConstant => _record != null && (ReflectionRecords.ParameterFlags(_record) & (1 << 16)) != 0;
 
         public override bool HasDefaultValue => HasConstant;
@@ -811,7 +808,7 @@ namespace CsharpcCoreLib
         {
             get
             {
-                if (HasConstant && ParameterType.IsEnum)
+                if (HasConstant && ReflectionRuntime.WithoutByRef(ParameterType).IsEnum)
                     throw new NotSupportedException("ParameterInfo.RawDefaultValue of an enum parameter is not supported by csharpc yet.");
                 return DefaultValue;
             }
@@ -901,12 +898,17 @@ namespace CsharpcCoreLib
             if ((flags & BindingFlags.NonPublic) != 0 && (described & nonPublicBit) == 0) throw NotKept(type, "non-public " + what);
         }
 
-        /// <summary>csharpc has no Type objects for by-ref types (an explicit error, never a wrong type).</summary>
         public static Type MakeByRefType(Type type)
         {
-            ArgumentNullException.ThrowIfNull(type);
-            throw new NotSupportedException("Type.MakeByRefType() ('" + type + "&') is not supported by csharpc yet.");
+            if (type == null) throw new NullReferenceException();
+            return CoreIntrinsics.csrt_type_make_byref(type, CoreIntrinsics.TypeInfoTableAddress());
         }
+
+        /// <summary>The type a by-ref one refers to; any other type is itself.</summary>
+        internal static Type WithoutByRef(Type type) => type.IsByRef ? type.GetElementType() : type;
+
+        /// <summary>The type a parameter, return value or property record describes: by-ref ones list their element type.</summary>
+        internal static Type SignatureType(nint mt, bool byRef) => byRef ? MakeByRefType(TypeOf(mt)) : TypeOf(mt);
 
         /// <summary>TypeInfo.GenericTypeParameters: a definition's parameters, no types for anything else.</summary>
         public static Type[] GenericTypeParameters(Type type)
@@ -1063,7 +1065,7 @@ namespace CsharpcCoreLib
             for (int i = 0; i < count; i++)
             {
                 byte* p = records + i * ReflectionRecords.ParameterSize;
-                parameters[i] = new RuntimeParameterInfoImpl(p, member, i, TypeOf(ReflectionRecords.ParameterType(p)));
+                parameters[i] = new RuntimeParameterInfoImpl(p, member, i, SignatureType(ReflectionRecords.ParameterType(p), (ReflectionRecords.ParameterFlags(p) & (1 << 17)) != 0));
             }
             Interlocked.CompareExchange(ref cache, parameters, null);
             return Volatile.Read(ref cache);
@@ -1237,7 +1239,11 @@ namespace CsharpcCoreLib
             for (int i = 0; i < parameters.Length; i++)
             {
                 if (i > 0) sb.Append(", ");
-                sb.Append(FormatTypeName(parameters[i].ParameterType));
+                Type type = parameters[i].ParameterType;
+                string typeName = FormatTypeName(type);
+                // MethodBase.AppendParameters: a by-ref parameter prints as "Int32 ByRef".
+                if (type.IsByRef) sb.Append(typeName, 0, typeName.Length - 1).Append(" ByRef");
+                else sb.Append(typeName);
             }
             return sb.Append(')').ToString();
         }
@@ -1572,7 +1578,10 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(typeName);
             string normalized = NormalizeTypeName(typeName);
+            bool byRef = normalized != null && normalized.EndsWith('&');
+            if (byRef) normalized = normalized.Substring(0, normalized.Length - 1);
             Type found = normalized == null ? null : CoreIntrinsics.csrt_type_find(normalized, ignoreCase, CoreIntrinsics.TypeInfoTableAddress());
+            if (byRef && found != null) found = MakeByRefType(found);
             if (found == null && throwOnError)
                 throw new TypeLoadException("Could not resolve type '" + StripAssembly(typeName) + "' in assembly '" + System.Reflection.Assembly.GetEntryAssembly()?.FullName + "'.");
             return found;
@@ -1621,7 +1630,7 @@ namespace CsharpcCoreLib
         {
             for (int i = 0; i < parameters.Length && i < args.Length; i++)
             {
-                Type parameterType = parameters[i].ParameterType;
+                Type parameterType = WithoutByRef(parameters[i].ParameterType);
                 bool fits = args[i] == null ? !parameterType.IsValueType || Nullable.GetUnderlyingType(parameterType) != null : parameterType.IsInstanceOfType(args[i]);
                 if (!fits) return false;
             }
@@ -1814,7 +1823,7 @@ namespace CsharpcCoreLib
                 bool fits = true;
                 for (int i = 0; i < parameters.Length && fits; i++)
                 {
-                    Type p = parameters[i].ParameterType;
+                    Type p = WithoutByRef(parameters[i].ParameterType);
                     fits = args[i] == null ? !p.IsValueType || Nullable.GetUnderlyingType(p) != null : p.IsInstanceOfType(args[i]);
                 }
                 if (!fits) continue;

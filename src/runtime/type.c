@@ -122,6 +122,7 @@ csrt_String* csrt_type_namespace(TypeObject* t) {
     const char* n = full_name(t);
     if (t && __atomic_load_n(&s_table, __ATOMIC_ACQUIRE)) {
         const csrt_TypeInfo* info = lookup_info(t->target);
+        if (info && (info->flags & CSRT_TI_BYREF)) return csrt_type_namespace(csrt_type_from_mt(info->element));
         if (info && (info->flags & CSRT_TI_GENERIC_PARAMETER))
             return info->namespace_name ? csrt_string_from_utf8(info->namespace_name) : NULL;
     }
@@ -546,6 +547,8 @@ static bool assignable(const csrt_TypeInfo* to, const csrt_TypeInfo* from) {
     }
     if (to->flags & CSRT_TI_GENERIC_DEFINITION) return false;  // nothing derives from an open definition
     if (from->flags & CSRT_TI_POINTER) return false;
+    if ((to->flags | from->flags) & CSRT_TI_BYREF)
+        return (to->flags & from->flags & CSRT_TI_BYREF) && element_compatible(to->element, from->element);
     if (to->mt == &csrt_Object_MT.header) return true;
     // typeof(int?).IsAssignableFrom(typeof(int)): boxing an int gives something an int? unboxes.
     if ((to->flags & CSRT_TI_NULLABLE) && (to->flags & CSRT_TI_CONSTRUCTED_GENERIC)) return from->mt == to->generic_args[0];
@@ -741,7 +744,10 @@ static const char* synthesized_full_name(const csrt_TypeNameTable* names, Synthe
     return built;
 }
 
+static const char* byref_full_name(const csrt_MethodTable* mt, const csrt_TypeNameTable* names, const char* what);
+
 static const char* full_name_of(TypeObject* t, const csrt_TypeNameTable* names, const char* what) {
+    if (t->target->flags & CSRT_MT_BYREF) return byref_full_name(t->target, names, what);
     build_index(&s_name_index, names->entries, names->count, sizeof(csrt_TypeNameEntry));
     const csrt_TypeNameEntry* entry = index_find(&s_name_index, t->target);
     if (!entry && (t->target->flags & CSRT_MT_SYNTHESIZED_INTERFACE) && ((const SynthesizedInterface*)t->target)->info.generic_count) {
@@ -858,7 +864,74 @@ static SynthesizedArray** s_synth_arrays;
 static size_t s_synth_arrays_count, s_synth_arrays_cap;
 static pthread_mutex_t s_synth_arrays_mu = PTHREAD_MUTEX_INITIALIZER;
 
+/// By-ref types ("System.Int32&") exist only for reflection: csrt makes one per element type that is asked for.
+typedef struct SynthesizedByRef {
+    csrt_MethodTable mt;
+    csrt_TypeInfo info;
+    struct SynthesizedByRef* next;
+    const char* full_name;  // Type.FullName, composed on first use
+} SynthesizedByRef;
+static SynthesizedByRef* s_byrefs[256];  // by element, chained; entries are only added
+
+/// Type.FullName of a by-ref type: its element's and "&" (NULL when the element has none, and after throwing), cached in it.
+static const char* byref_full_name(const csrt_MethodTable* mt, const csrt_TypeNameTable* names, const char* what) {
+    SynthesizedByRef* byref = (SynthesizedByRef*)mt;
+    const char* known = __atomic_load_n(&byref->full_name, __ATOMIC_ACQUIRE);
+    if (known) return known;
+    const char* element = full_name_of(csrt_type_from_mt(byref->info.element), names, what);
+    if (!element) return NULL;
+    size_t n = strlen(element);
+    char* built = malloc(n + 2);
+    if (!built) { csrt_throw_out_of_memory(NULL); return NULL; }
+    memcpy(built, element, n);
+    memcpy(built + n, "&", 2);
+    const char* expected = NULL;
+    if (!__atomic_compare_exchange_n(&byref->full_name, &expected, built, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { free(built); return expected; }
+    return built;
+}
+
+bool csrt_type_is_byref(TypeObject* t) {
+    if (!t) { csrt_throw_null_reference(); return false; }
+    return (t->target->flags & CSRT_MT_BYREF) != 0;
+}
+
+/// Type.MakeByRefType(), and the type of a by-ref parameter, return value or property.
+TypeObject* csrt_type_make_byref(TypeObject* t, const csrt_TypeInfoTable* table) {
+    const csrt_TypeInfo* element = info_of(t, table);
+    if (!element) return NULL;
+    if (element->flags & CSRT_TI_BYREF) { throw_unsupported(element->mt, "Type.MakeByRefType()"); return NULL; }
+    SynthesizedByRef** bucket = &s_byrefs[((uintptr_t)element->mt >> 4) & 255];
+    SynthesizedByRef* made = NULL;
+    for (SynthesizedByRef* head = __atomic_load_n(bucket, __ATOMIC_ACQUIRE);;) {
+        for (SynthesizedByRef* b = head; b; b = b->next)
+            if (b->info.element == element->mt) {
+                if (made) { free((char*)made->mt.name); free(made); }
+                return csrt_type_from_mt(&b->mt);
+            }
+        if (!made) {
+            const char* name = element->mt->name ? element->mt->name : "?";
+            size_t n = strlen(name);
+            char* text = malloc(n + 2);
+            made = calloc(1, sizeof *made);
+            if (!text || !made) { free(text); free(made); csrt_throw_out_of_memory(NULL); return NULL; }
+            memcpy(text, name, n);
+            memcpy(text + n, "&", 2);
+            made->mt.name = text;
+            made->mt.flags = CSRT_MT_BYREF;
+            made->info.mt = &made->mt;
+            made->info.element = element->mt;
+            made->info.assembly = element->assembly;
+            made->info.flags = CSRT_TI_CLASS | CSRT_TI_PUBLIC | CSRT_TI_HAS_ELEMENT_TYPE | CSRT_TI_BYREF
+                | (element->flags & CSRT_TI_VISIBLE)
+                | (element->flags & CSRT_TI_GENERIC_DEFINITION ? 0 : element->flags & CSRT_TI_CONTAINS_GENERIC_PARAMETERS);  // as NativeAOT
+        }
+        made->next = head;
+        if (__atomic_compare_exchange_n(bucket, &head, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return csrt_type_from_mt(&made->mt);
+    }
+}
+
 static const csrt_TypeInfo* synthesized_info_for(const csrt_MethodTable* mt) {
+    if (mt && (mt->flags & CSRT_MT_BYREF)) return &((const SynthesizedByRef*)mt)->info;
     pthread_mutex_lock(&s_synth_arrays_mu);
     const csrt_TypeInfo* found = NULL;
     for (size_t i = 0; i < s_synth_arrays_count; i++)

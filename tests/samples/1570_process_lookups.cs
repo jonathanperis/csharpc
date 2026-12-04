@@ -4,6 +4,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 using var current = Process.GetCurrentProcess();
 using var byId = Process.GetProcessById(current.Id);
@@ -26,6 +27,13 @@ foreach (var p in all) p.Dispose();
 var start = new ProcessStartInfo("/bin/sleep") { ArgumentList = { "30" } };
 using (var child = Process.Start(start)!)
 {
+    // Linux lets the parent of a vfork-style spawn run once the child's execve has replaced its memory, a moment before it
+    // renames the child (exec_mmap, then __set_task_comm): a name read at once can still be this program's, under .NET too.
+    for (var deadline = Environment.TickCount64 + 10_000; Environment.TickCount64 < deadline; Thread.Sleep(10))
+    {
+        using var probe = Process.GetProcessById(child.Id);
+        if (probe.ProcessName != current.ProcessName) break;
+    }
     using var found = Process.GetProcessById(child.Id);
     Console.WriteLine($"child: {child.ProcessName}, by id: {found.ProcessName}");
     child.Kill();
