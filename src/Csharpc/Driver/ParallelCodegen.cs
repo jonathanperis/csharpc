@@ -104,7 +104,8 @@ public static class ParallelCodegen
         module.Context.Dispose();
         log?.Invoke($"program module and context freed, rss {Rss()} MB");
         if (MemoryBudget.ReturnFreedMemory()) log?.Invoke($"freed memory returned to the system, rss {Rss()} MB");
-        threads = MemoryBudget.Workers(threads, image.Size, log);
+        threads = MemoryBudget.Workers(threads, image.Size, log,
+            target.IsWasm ? MemoryBudget.WasmWorkerBytesPerImageByte : MemoryBudget.WorkerBytesPerImageByte);
         var objects = Enumerable.Range(0, count).Select(i => $"{objectPathBase}.{i}.o").ToList();
         var next = -1;
         var failures = new ConcurrentQueue<Exception>();
