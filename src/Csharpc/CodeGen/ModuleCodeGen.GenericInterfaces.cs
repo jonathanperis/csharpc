@@ -177,8 +177,10 @@ public sealed partial class ModuleCodeGen
     private (List<INamedTypeSymbol> Classes, List<INamedTypeSymbol> Structs) CandidatesOf(IMethodSymbol target)
     {
         IndexImplementers();
-        if (target.ContainingType.TypeKind != TypeKind.Interface) return (_classSequence, []);
         var itf = TypeSubstitution.EraseTupleNames(target.ContainingType, Compilation);
+        // A generic virtual method of a class: the classes deriving from it (every concrete class made a dispatcher per such method
+        // scan the whole program, dispatchers x classes, which Linq's iterator classes from the framework's IL turned into hours).
+        if (target.ContainingType.TypeKind != TypeKind.Interface) return (_classesByBase.GetValueOrDefault(itf) ?? [], []);
         return (_classesByInterface.GetValueOrDefault(itf) ?? [], _structsByInterface.GetValueOrDefault(itf) ?? []);
     }
 
@@ -254,6 +256,8 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _classesByInterface = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _structsByInterface = new(SymbolEqualityComparer.Default);
     private readonly List<INamedTypeSymbol> _classSequence = [];
+    /// <summary>Concrete classes in layout order, under the class itself and each of its base classes (tuple names erased, as a dispatcher's target is).</summary>
+    private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _classesByBase = new(SymbolEqualityComparer.Default);
     private readonly HashSet<INamedTypeSymbol> _indexedImplementers = new(SymbolEqualityComparer.Default);
     // What IndexImplementers has seen (#209: it ran over every layout once per dispatcher per round). _layouts and _structs only lose
     // an entry when its layout fails to build (BuildOrForget, a compile error). A Dictionary that never had a removal enumerates in
@@ -277,6 +281,8 @@ public sealed partial class ModuleCodeGen
             if (type is not { TypeKind: TypeKind.Class, IsAbstract: false } || IsCanonDependent(type) || !_indexedImplementers.Add(type)) continue;
             _classSequence.Add(type);
             foreach (var itf in type.AllInterfaces) AddImplementer(_classesByInterface, itf, type);
+            for (INamedTypeSymbol? t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+                AddImplementer(_classesByBase, TypeSubstitution.EraseTupleNames(t, Compilation), type);
         }
         foreach (var (type, _) in rescan ? _structs : _structs.Skip(_indexedStructCount))
         {
