@@ -20,6 +20,8 @@ public sealed partial class ModuleCodeGen
         public required LLVMValueRef Tail { get; set; }
         public int Rounds { get; set; }
         public bool Closed { get; set; }
+        /// <summary>How many of <c>_delegateTypes</c> (append-only) this test has classified: a conversion's answer never changes.</summary>
+        public int Examined { get; set; }
         public HashSet<INamedTypeSymbol> Covered { get; } = new(SymbolEqualityComparer.Default);
     }
 
@@ -40,8 +42,10 @@ public sealed partial class ModuleCodeGen
     }
 
     private IEnumerable<INamedTypeSymbol> DelegatesConvertibleTo(INamedTypeSymbol target) =>
-        _delegateTypes.Where(d => SymbolEqualityComparer.Default.Equals(d, target)
-            || Compilation.ClassifyCommonConversion(d, target) is { IsImplicit: true, IsReference: true });
+        _delegateTypes.Where(d => IsConvertibleDelegate(d, target));
+
+    private bool IsConvertibleDelegate(INamedTypeSymbol d, INamedTypeSymbol target) =>
+        SymbolEqualityComparer.Default.Equals(d, target) || Compilation.ClassifyCommonConversion(d, target) is { IsImplicit: true, IsReference: true };
 
     private bool EmitVariantDelegateTests(bool final)
     {
@@ -49,7 +53,14 @@ public sealed partial class ModuleCodeGen
         foreach (var t in _variantDelegateTests.Values.ToList())
         {
             if (t.Closed) continue;
-            var cases = DelegatesConvertibleTo(t.Target).Where(d => !t.Covered.Contains(d)).ToList();
+            // Only the delegate types added since this test's last round: classifying every type again each round made the
+            // rounds x tests x delegate types Roslyn conversions that stalled a large program for hours.
+            var cases = new List<INamedTypeSymbol>();
+            for (; t.Examined < _delegateTypes.Count; t.Examined++)
+            {
+                var d = _delegateTypes[t.Examined];
+                if (!t.Covered.Contains(d) && IsConvertibleDelegate(d, t.Target)) cases.Add(d);
+            }
             if (cases.Count == 0 && !final) continue;
             changed |= cases.Count > 0;
             using var b = new IrBuilder(Llvm);
