@@ -77,7 +77,9 @@ backend, which works function by function, is split:
 
 The partitioning depends on the module only, never on the thread count: a program compiles to the same
 executable at every `-j`. Not used with `-g` (one DWARF compile unit per program, as the debugger tests
-expect), for wasm32 (exception lowering and root spilling are whole-module), or for `--emit obj|asm`.
+expect), or for `--emit obj|asm`. On wasm32 it runs after exception lowering and root spilling, which need the whole module;
+its code generator holds some 14 bytes per bitcode-image byte per worker (3.5 elsewhere), so fewer workers fit the memory budget:
+one object for 325_json_types took the backend past 5.5 GB at -O0, eight partitions on one worker peak at 3.8 GB (#590).
 `CSHARPC_CODEGEN_UNITS=N` forces a partition count (for testing).
 
 ### 4. Roslyn's memory is released before LLVM runs
