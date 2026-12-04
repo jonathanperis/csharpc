@@ -86,7 +86,8 @@ public sealed partial class ModuleCodeGen
             if (name == "System.Runtime.InteropServices.DefaultParameterValueAttribute") { unknown = true; continue; }
             if (derivesInOutOptional && name is InAttributeName or OutAttributeName or OptionalAttributeName) continue;
             if (FromAttributeData(a) is not { } instance) { unknown = true; continue; }
-            if (s_pseudoAttributes.Contains(name)) { pseudo.Add(instance); pseudoNames.Add(name); }
+            if (name == DllImportName) { } // NativeAOT keeps no [DllImport] in a method's attributes (the JIT rebuilds it), only its PreserveSig
+            else if (s_pseudoAttributes.Contains(name)) { pseudo.Add(instance); pseudoNames.Add(name); }
             else real.Add(instance);
             // [DllImport] implies PreserveSig unless it says otherwise: CoreCLR lists it right after.
             if (name == DllImportName)
@@ -105,8 +106,8 @@ public sealed partial class ModuleCodeGen
                 pseudo.Add(d);
                 pseudoNames.Add(d.Constructor.ContainingType.ToDisplayString());
             }
-        // The order of several pseudo attributes among themselves is known only for [DllImport] + its PreserveSig.
-        if (pseudo.Count > 1 && !(pseudo.Count == 2 && pseudoNames[0] == DllImportName && pseudoNames[1] == PreserveSigName)) unknown = true;
+        // The order of several pseudo attributes among themselves is not known.
+        if (pseudo.Count > 1) unknown = true;
         var instances = real;
         instances.AddRange(pseudo);
         return new AttributeSet(instances, pseudo.Count, unknown);
@@ -190,8 +191,9 @@ public sealed partial class ModuleCodeGen
     {
         ITypeParameterSymbol tp => !(tp.HasValueTypeConstraint || tp.HasUnmanagedTypeConstraint),
         IArrayTypeSymbol or IDynamicTypeSymbol or IFunctionPointerTypeSymbol => true,
-        IPointerTypeSymbol => false,
-        INamedTypeSymbol n => n.IsReferenceType || n.TypeArguments.Any(NullableRelevant),
+        IPointerTypeSymbol => true, // a 0 byte, as a generic struct's
+        INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } n => NullableRelevant(n.TypeArguments[0]),
+        INamedTypeSymbol n => n.IsReferenceType || IsGenericContext(n),
         _ => false,
     };
 

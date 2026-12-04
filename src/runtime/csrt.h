@@ -304,6 +304,12 @@ enum {
 #define CSRT_TI_ARRAY_INTERFACE (1ull << 35)     /* IList<T>, ICollection<T>, IEnumerable<T>, IReadOnlyList<T>, IReadOnlyCollection<T> */
 #define CSRT_TI_NO_INTERFACES (1ull << 36)       /* implemented interfaces not described (open generic types) */
 #define CSRT_TI_INTERFACES_INEXACT (1ull << 37)  /* the list misses interfaces .NET reports: GetInterfaces() can't answer */
+#define CSRT_TI_METADATA_SERIALIZABLE (1ull << 31) /* TypeAttributes.Serializable, which an enum or delegate type need not carry */
+#define CSRT_TI_BEFORE_FIELD_INIT (1ull << 38)   /* TypeAttributes.BeforeFieldInit */
+#define CSRT_TI_SEQUENTIAL_LAYOUT (1ull << 39)
+#define CSRT_TI_EXPLICIT_LAYOUT (1ull << 44)
+#define CSRT_TI_STRING_FORMAT_SHIFT 45           /* 2 bits: TypeAttributes.StringFormatMask >> 16 */
+#define CSRT_TI_SPECIAL_NAME (1ull << 47)
 #define CSRT_TI_ELEMENT_CLASS_SHIFT 40           /* 4 bits: primitives that share array storage (int[] and uint[], E[]) */
 
 typedef struct csrt_TypeInfo {
@@ -362,7 +368,7 @@ typedef struct csrt_AttributeRecord {
     const csrt_AttributeData* data; // its CustomAttributeData; NULL in a program that never asks for one
 } csrt_AttributeRecord;
 
-enum { CSRT_PARAM_HAS_DEFAULT = 1 << 16, CSRT_PARAM_BYREF = 1 << 17 };  // above ParameterAttributes' 16 bits
+enum { CSRT_PARAM_HAS_DEFAULT = 1 << 16, CSRT_PARAM_BYREF = 1 << 17, CSRT_PARAM_MODREQ_IN = 1 << 18 };  // above ParameterAttributes' 16 bits
 typedef struct csrt_ParameterRecord {
     const char* name;               // UTF-8; NULL: unnamed
     const csrt_MethodTable* type;   // the parameter type (the element type for by-ref parameters)
@@ -374,6 +380,8 @@ typedef struct csrt_ParameterRecord {
 
 enum { CSRT_METHOD_SOURCE_LAMBDA = 1 /* a lambda/local function lowered by csharpc: no .NET name */,
        CSRT_METHOD_NO_INHERITED_ATTRIBUTES = 2 /* an override whose overridden methods have no inheritable attributes */,
+       CSRT_METHOD_INIT_ONLY = 16 /* an init accessor: modreq(IsExternalInit) on its return */, CSRT_METHOD_RETURN_MODREQ_IN = 32,
+       CSRT_METHOD_RETURN_ROW = 64 /* the return value has a parameter row (its ParameterInfo's name is "", not null) */,
        CSRT_METHOD_BYREF_RETURN = 8 /* return_type is the element type of a by-ref return */,
        CSRT_METHOD_GENERIC_DEFINITION = 4 /* a generic method definition: its signature's method type parameters are not described */ };
 typedef struct csrt_MethodRecord {
@@ -394,7 +402,7 @@ typedef struct csrt_MethodRecord {
                                                // interface (an open instance delegate, MethodInfo.CreateDelegate); NULL: none
     const csrt_AttributeRecord* return_attributes;  // the attributes of the return parameter (MethodInfo.ReturnParameter)
     uint32_t return_attribute_count;
-    uint32_t reserved;
+    uint32_t impl_attributes;                  // MethodImplAttributes
 } csrt_MethodRecord;
 
 // MethodInfo.CreateDelegate: the Invoke signatures of the delegate types the program names.
@@ -410,7 +418,7 @@ enum { CSRT_RI_PUBLIC_CONSTRUCTORS = 1, CSRT_RI_NONPUBLIC_CONSTRUCTORS = 2, CSRT
        CSRT_RI_PUBLIC_FIELDS = 256, CSRT_RI_NONPUBLIC_FIELDS = 512,
        CSRT_RI_PUBLIC_EVENTS = 1024, CSRT_RI_NONPUBLIC_EVENTS = 2048,
        CSRT_RI_FIELDS_HIDDEN = 8192 /* a reference-assembly type in the chain hides its non-public fields */ };
-enum { CSRT_PROPERTY_PUBLIC = 1 /* an accessor is public */, CSRT_PROPERTY_STATIC = 2, CSRT_PROPERTY_BYREF = 4 /* type is the element type */ };
+enum { CSRT_PROPERTY_PUBLIC = 1 /* an accessor is public */, CSRT_PROPERTY_STATIC = 2, CSRT_PROPERTY_BYREF = 4 /* type is the element type */, CSRT_PROPERTY_MODREQ_IN = 8 };
 typedef struct csrt_PropertyRecord {
     const char* name;
     const csrt_MethodTable* type;
@@ -430,7 +438,7 @@ typedef struct csrt_FieldRecord {
     uint32_t attribute_count;
     uint32_t field_attributes;                 // FieldAttributes | CSRT_FIELD_*
 } csrt_FieldRecord;
-enum { CSRT_FIELD_ATTRIBUTES_UNKNOWN = 1 << 30 /* the field's attributes can't be listed exactly: querying them throws */ };
+enum { CSRT_FIELD_VOLATILE = 1 << 29, CSRT_FIELD_ATTRIBUTES_UNKNOWN = 1 << 30 /* the field's attributes can't be listed exactly: querying them throws */ };
 enum { CSRT_EVENT_PUBLIC = 1 /* an accessor is public */, CSRT_EVENT_STATIC = 2,
        CSRT_EVENT_ATTRIBUTES_UNKNOWN = 4 /* the event's attributes can't be listed exactly: querying them throws */,
        CSRT_EVENT_HAS_OTHER_METHODS = 8 /* IL `.other` accessors, not described: GetOtherMethods throws */ };
