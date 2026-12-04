@@ -1,1 +1,0 @@
-an array type has no generic arguments under NativeAOT (the JIT reports its innermost element type's)

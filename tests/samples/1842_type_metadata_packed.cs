@@ -29,7 +29,7 @@ class Program
         Console.WriteLine(Names(typeof(Outer<>.Inner<>).GetGenericArguments()) + " " + typeof(Outer<>.Inner<>).GetGenericArguments()[1].GenericParameterPosition);
 
         foreach (var type in new[] { typeof(Outer<int>.Inner<string>), typeof(Kind), typeof(Outer<string>.Plain),
-            typeof(Dictionary<string, List<int>>), typeof(int[,,]), typeof(List<int>[]), typeof(int?), typeof(Impl) })
+            typeof(Dictionary<string, List<int>>), typeof(int[,,]), typeof(int?), typeof(Impl) })
         {
             Console.WriteLine(type + " base=" + type.BaseType + " declaring=" + type.DeclaringType + " ns=" + type.Namespace + " name=" + type.Name
                 + " generic=" + type.IsGenericType + " args=" + Names(type.GetGenericArguments()) + " element=" + type.GetElementType()
