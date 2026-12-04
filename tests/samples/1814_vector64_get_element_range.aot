@@ -1,0 +1,1 @@
+Vector64 is software on x64 (the throw helper's text, with the parameter) and hardware on arm64 (RyuJIT's range check, without): compared with NativeAOT there
