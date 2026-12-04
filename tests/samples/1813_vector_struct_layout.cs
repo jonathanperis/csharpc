@@ -1,3 +1,4 @@
+#:property AllowUnsafeBlocks=true
 #pragma warning disable CS0649, CS0169, CS0168, CS0219
 // The size, alignment and field offsets of structs, tuples, nullables and arrays holding Vector64/128/256/512 and Vector<T>, as NativeAOT lays
 // them out (#586): Vector<T> is aligned to 8, Vector256/512 to their size on x64 and to 16 on arm64. (Not here: LayoutKind.Auto's
