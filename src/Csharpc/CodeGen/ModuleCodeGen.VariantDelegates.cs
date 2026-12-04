@@ -53,7 +53,59 @@ public sealed partial class ModuleCodeGen
         DelegateFamily(target).Where(d => IsConvertibleDelegate(d, target));
 
     private bool IsConvertibleDelegate(INamedTypeSymbol d, INamedTypeSymbol target) =>
-        SymbolEqualityComparer.Default.Equals(d, target) || Compilation.ClassifyCommonConversion(d, target) is { IsImplicit: true, IsReference: true };
+        SymbolEqualityComparer.Default.Equals(d, target)
+        || !CannotConvertByVariance(d, target) && Compilation.ClassifyCommonConversion(d, target) is { IsImplicit: true, IsReference: true };
+
+    /// <summary>
+    /// True when <paramref name="d"/> certainly has no variance conversion to <paramref name="target"/> (a construction of the same
+    /// definition), decided without Roslyn's conversion classification, which a large program asked millions of times here:
+    /// at some position a value type (or a tuple) differs from the target's, or two classes are not in the base-class relation
+    /// the parameter's variance needs (out: the target's class is a base of the candidate's; in: the reverse). Interfaces,
+    /// delegates, arrays and type parameters convert by variance themselves: those positions are left to Roslyn.
+    /// </summary>
+    private bool CannotConvertByVariance(INamedTypeSymbol d, INamedTypeSymbol target)
+    {
+        var parameters = target.OriginalDefinition.TypeParameters;
+        var from = d.TypeArguments;
+        var to = target.TypeArguments;
+        if (from.Length != to.Length || to.Length != parameters.Length) return false;
+        for (var i = 0; i < to.Length; i++)
+        {
+            ITypeSymbol a = TypeSubstitution.EraseTupleNames(from[i], Compilation), b = TypeSubstitution.EraseTupleNames(to[i], Compilation);
+            if (SymbolEqualityComparer.Default.Equals(a, b)) continue;
+            // Identities the symbol comparer does not see (nint and IntPtr; dynamic and object, also inside type arguments): Roslyn decides.
+            if (a.SpecialType != SpecialType.None && a.SpecialType == b.SpecialType || MentionsDynamic(a) || MentionsDynamic(b)) return false;
+            if (a.IsValueType && a.TypeKind != TypeKind.TypeParameter || b.IsValueType && b.TypeKind != TypeKind.TypeParameter) return true;
+            if (a is INamedTypeSymbol { TypeKind: TypeKind.Class } ca && b is INamedTypeSymbol { TypeKind: TypeKind.Class } cb)
+            {
+                switch (parameters[i].Variance)
+                {
+                    case VarianceKind.Out when !DerivesFrom(ca, cb):
+                    case VarianceKind.In when !DerivesFrom(cb, ca):
+                    case VarianceKind.None:
+                        return true;
+                }
+            }
+        }
+        return false;
+
+        static bool MentionsDynamic(ITypeSymbol type) => type switch
+        {
+            { TypeKind: TypeKind.Dynamic } => true,
+            IArrayTypeSymbol array => MentionsDynamic(array.ElementType),
+            IPointerTypeSymbol pointer => MentionsDynamic(pointer.PointedAtType),
+            INamedTypeSymbol named => named.TypeArguments.Any(MentionsDynamic) || named.ContainingType is { } outer && MentionsDynamic(outer),
+            _ => false,
+        };
+
+        bool DerivesFrom(INamedTypeSymbol type, INamedTypeSymbol baseType)
+        {
+            if (baseType.SpecialType == SpecialType.System_Object) return true;
+            for (var t = type.BaseType; t is not null; t = t.BaseType)
+                if (SymbolEqualityComparer.Default.Equals(TypeSubstitution.EraseTupleNames(t, Compilation), baseType)) return true;
+            return false;
+        }
+    }
 
     private bool EmitVariantDelegateTests(bool final)
     {
