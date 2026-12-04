@@ -20,7 +20,7 @@ public sealed partial class ModuleCodeGen
         public required LLVMValueRef Tail { get; set; }
         public int Rounds { get; set; }
         public bool Closed { get; set; }
-        /// <summary>How many of <c>_delegateTypes</c> (append-only) this test has classified: a conversion's answer never changes.</summary>
+        /// <summary>How many of its target's family (append-only) this test has classified: a conversion's answer never changes.</summary>
         public int Examined { get; set; }
         public HashSet<INamedTypeSymbol> Covered { get; } = new(SymbolEqualityComparer.Default);
     }
@@ -28,6 +28,14 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<INamedTypeSymbol, VariantDelegateTest> _variantDelegateTests = new(SymbolEqualityComparer.Default);
     /// <summary>Delegate types with a method table (DelegateMethodTable), in creation order.</summary>
     private readonly List<INamedTypeSymbol> _delegateTypes = [];
+    /// <summary>
+    /// The same, by generic definition. Another delegate type converts to a delegate type only by variance, between two
+    /// constructions of one definition (or by identity, the same definition too), so a test only looks at its target's family.
+    /// </summary>
+    private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _delegateTypesByDefinition = new(SymbolEqualityComparer.Default);
+
+    private List<INamedTypeSymbol> DelegateFamily(INamedTypeSymbol target) =>
+        _delegateTypesByDefinition.TryGetValue(target.OriginalDefinition, out var family) ? family : [];
 
     private LLVMTypeRef VariantTestType => Llvm.FunctionType(Llvm.Ptr, Llvm.Ptr);
 
@@ -42,7 +50,7 @@ public sealed partial class ModuleCodeGen
     }
 
     private IEnumerable<INamedTypeSymbol> DelegatesConvertibleTo(INamedTypeSymbol target) =>
-        _delegateTypes.Where(d => IsConvertibleDelegate(d, target));
+        DelegateFamily(target).Where(d => IsConvertibleDelegate(d, target));
 
     private bool IsConvertibleDelegate(INamedTypeSymbol d, INamedTypeSymbol target) =>
         SymbolEqualityComparer.Default.Equals(d, target) || Compilation.ClassifyCommonConversion(d, target) is { IsImplicit: true, IsReference: true };
@@ -53,12 +61,13 @@ public sealed partial class ModuleCodeGen
         foreach (var t in _variantDelegateTests.Values.ToList())
         {
             if (t.Closed) continue;
-            // Only the delegate types added since this test's last round: classifying every type again each round made the
-            // rounds x tests x delegate types Roslyn conversions that stalled a large program for hours.
+            // Only the delegate types of the target's family added since this test's last round: classifying every delegate type
+            // again each round made the rounds x tests x delegate types Roslyn conversions that stalled a large program for hours.
+            var family = DelegateFamily(t.Target);
             var cases = new List<INamedTypeSymbol>();
-            for (; t.Examined < _delegateTypes.Count; t.Examined++)
+            for (; t.Examined < family.Count; t.Examined++)
             {
-                var d = _delegateTypes[t.Examined];
+                var d = family[t.Examined];
                 if (!t.Covered.Contains(d) && IsConvertibleDelegate(d, t.Target)) cases.Add(d);
             }
             if (cases.Count == 0 && !final) continue;
