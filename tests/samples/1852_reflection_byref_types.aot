@@ -1,0 +1,1 @@
+a by-ref type is no subclass of object and one of a generic definition contains no generic parameters under NativeAOT (the JIT: both)

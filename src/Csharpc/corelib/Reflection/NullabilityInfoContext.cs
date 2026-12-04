@@ -115,10 +115,6 @@ namespace CsharpcCoreLib
         {
             CoreIntrinsics.NullabilityQueried();
             ArgumentNullException.ThrowIfNull(parameterInfo);
-            // NullabilityInfo.Type of a ref/in/out parameter is its by-ref type, which csharpc has no Type object for.
-            if (parameterInfo is RuntimeParameterInfoImpl { IsByRefParameter: true })
-                throw new NotSupportedException("NullabilityInfoContext.Create of the by-ref parameter '" + parameterInfo.Name + "' is not supported by csharpc yet (by-ref types are not described).");
-
             IList<CustomAttributeData> attributes = DataOf(parameterInfo);
             NullableAttributeStateParser parser = parameterInfo.Member is MethodBase method && IsPrivateOrInternalMethodAndAnnotationDisabled(method)
                 ? NullableAttributeStateParser.Unknown
