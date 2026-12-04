@@ -527,6 +527,16 @@ after the other; instructions by callgrind), largest first:
 - Linux sockets, connect/accept (`benchmarks/sockets/socket_loopback.cs`): 1.32x NativeAOT's time run concurrently [1.27-1.36] and 1.40x one
   after the other [1.22-1.53] (299 against 225 us, the phase alone at 6 000 connections; CI's runner 1.17x); 1.20x pinned to one CPU. Both make the same
   socket system calls; csharpc makes 9.8 futex calls per connection against 5.5 and 1.45x the context switches: thread-pool wake-ups.
+- Database-style queries over loopback sockets (a client sending 64-byte queries and reading 256-byte replies on N connections at once,
+  server process on 2 CPUs; 2026-12-04, linux-x64 shared host, 15 interleaved pairs): wall time 1.30x NativeAOT's [1.27-1.38] with 1 connection,
+  1.15x [0.96-1.26] with 4, 1.20x [1.03-1.28] with 8, 0.88x [0.84-1.11] with 16; CPU time 0.62x, 0.94x, 1.06x and 0.97x. On the CI runners'
+  Xeon 6975P main is 1.06x-1.15x with 4 connections, 1.45x-1.65x with 8 and 1.28x-1.32x with 16 (run 47129464220). Not code: with 8 connections
+  csharpc executes 690 M instructions against NativeAOT's 1 023 M, and monitor enter/exit (64 M against 68 M), the socket calls and SafeHandle
+  cost the same. The cause is wake-up latency in the thread pool: with one connection NativeAOT's worker spins and spends twice the CPU to
+  answer sooner; with 4-16 its idle worker's poll and the epoll thread share the 2 CPUs. #581 (one wake-up at a time, last sleeper first,
+  signalled after the queue's lock) took connect/accept to 0.82x-1.0x and `Dns` to 0.45x-0.72x of main's time on 5 CPU models, but 4
+  connections on the Xeon 6975P to 1.4x-1.6x, and no fixed poll budget (`CSRT_POOL_SPIN_US`) avoided a regression elsewhere, so it was closed
+  unmerged. Open, inside the boundary: a pool policy that passes the no-regression rule.
 - ComponentModel (`componentmodel_throughput`): 1.16x concurrent [1.12-1.23], 1.21x sequential [1.12-1.23], with fewer instructions (1.03 G
   against 1.05 G) and equal user time: first-touch page faults (8 940 against 2 600; kernel time 35-40 against 17 ms) as the heap grows to the
   first collection at 32 MiB. A first budget of 16 MiB closes it (147 to 126 ms, NativeAOT 137; RSS 38 to 22 MiB; Convert 0.82x, memory 0.81x,
@@ -539,6 +549,9 @@ after the other; instructions by callgrind), largest first:
 - `SocketAsyncEventArgs` round trips on Linux: 1.05x concurrent [1.02-1.13] and 1.05x sequential [0.96-1.17]: at the edge of the spread, no
   verdict. The 64 KiB stream is at parity (0.94x [0.88-1.00], 0.93x [0.87-1.15]; CI 1.02x), the 1.22x of CI run 46897216978 did not reproduce;
   async and synchronous round trips 1.04x and 0.88x concurrent, 0.84x and 1.01x sequential, no loss.
+- Guid formatting and parsing on macOS arm64 (`guid_throughput` phases, `macos-15` runner, 17 interleaved pairs): formatting in the five
+  formats 1.62x-1.69x NativeAOT's time (11.7-14.5 against 7.2-8.6 ms per million), parsing 1.34x-1.44x (47.5-62.9 against 35.5-43.6 ms). The
+  whole benchmark is 0.94x since #607.
 - Synchronization primitives, `sync_throughput` (#428): the phase loss is gone since #461 (stack-allocated SpinUntil delegates). Run concurrently in pairs with NativeAOT
   (both under the same host load, median of 15), csharpc/NativeAOT is 1.00 on ManualResetEventSlim, 0.52-0.66 on ping-pong, 0.11 on
   CountdownEvent, 1.19-1.21 on Barrier and 0.78-1.00 on SpinUntil; the whole program 1.16-1.18, with quartiles 0.84-1.79. Both make the
@@ -564,6 +577,9 @@ after the other; instructions by callgrind), largest first:
   slows `CryptoStream` at scales 2 and 4. `ArrayPool.Create`, found on the way, is fixed (#573).
 - IL lowering: List.Add from the framework IL costs 33 % more instructions than the shadow (NoInlining AddWithResize blocks
   promotion of size/version) (#259).
+- Gone: `Guid` on macOS arm64, 1.97x NativeAOT's time to 0.94x (#607): `Guid.NewGuid` took one `getentropy` system call per GUID (616
+  against 285 ms per million, 9.5 of 12.4 s in the kernel for 20 million); the runtime now takes `arc4random_buf` on Apple platforms, as
+  .NET's libSystem.Native does (300 against 352 ms).
 - Gone when re-measured 2026-12-02 (concurrent / sequential medians of 15 pairs, instructions): BigInteger 0.82x / 0.79x, 314 M against 460 M
   (#448); Convert 0.91x / 0.90x, 551 M against 880 M (#435); string helpers 0.95x [0.89-0.99] / 1.00x [0.96-1.12], 930 M against 1 174 M (#446);
   Guid 1.00x / 1.02x [0.97-1.09], 2 141 M against 2 238 M (the 1.08x of #565); Linux crypto hashing 0.94x [0.92-0.97] / 0.96x [0.93-1.05]
