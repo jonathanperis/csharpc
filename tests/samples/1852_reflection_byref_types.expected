@@ -1,0 +1,69 @@
+Boolean Mixed(Int32, Color ByRef, Int32[] ByRef, Point ByRef, System.Collections.Generic.Dictionary`2[System.String,System.Collections.Generic.List`1[System.Int32]] ByRef, System.Nullable`1[System.Int32] ByRef) returns System.Boolean False System.Boolean
+  Int32 a | System.Int32 | False False  False
+  Color& b | Color& | True True Color False
+  Int32[]& c | System.Int32[]& | True True System.Int32[] True
+  Point& d | Point& | True True Point False
+  System.Collections.Generic.Dictionary`2[System.String,System.Collections.Generic.List`1[System.Int32]]& e | System.Collections.Generic.Dictionary`2[[System.String | True True System.Collections.Generic.Dictionary`2[System.String,System.Collections.Generic.List`1[System.Int32]] False
+  System.Nullable`1[System.Int32]& f | System.Nullable`1[[System.Int32 | True True System.Nullable`1[System.Int32] False
+Int32& RefReturn() returns System.Int32& True System.Int32&
+Int32& get_Item(Int32) returns System.Int32& True System.Int32&
+  Int32 i | System.Int32 | False False  False
+Int32& get_Property() returns System.Int32& True System.Int32&
+System.String Over(Int32 ByRef) returns System.String False System.String
+  Int32& a | System.Int32& | True True System.Int32 False
+System.String Over(Int32) returns System.String False System.String
+  Int32 a | System.Int32 | False False  False
+System.String Over(System.String ByRef) returns System.String False System.String
+  System.String& a | System.String& | True True System.String True
+System.String Over(System.String) returns System.String False System.String
+  System.String a | System.String | False False  False
+System.String& ArrayElement(System.String[]) returns System.String& True System.String&
+  System.String[] a | System.String[] | False True System.String False
+Void Nested(Generic`1[System.Int32] ByRef, C ByRef) returns System.Void False System.Void
+  Generic`1[System.Int32]& a | Generic`1[[System.Int32 | True True Generic`1[System.Int32] False
+  C& b | C& | True True C False
+Void Out(System.String ByRef) returns System.Void False System.Void
+  System.String& a | System.String& | True True System.String True
+Void Ref(Int32 ByRef) returns System.Void False System.Void
+  Int32& a | System.Int32& | True True System.Int32 False
+Int32& Invoke(Int32 ByRef, System.String ByRef, Point ByRef) returns System.Int32& True System.Int32&
+  Int32& a | System.Int32& | True True System.Int32 False
+  System.String& b | System.String& | True True System.String True
+  Point& c | Point& | True True Point False
+Int32& Item(Int32 ByRef, Int32[], System.Collections.Generic.List`1[System.Int32] ByRef) returns System.Int32& True System.Int32&
+  Int32& a | System.Int32& | True True System.Int32 False
+  Int32[] b | System.Int32[] | False True System.Int32 False
+  System.Collections.Generic.List`1[System.Int32]& c | System.Collections.Generic.List`1[[System.Int32 | True True System.Collections.Generic.List`1[System.Int32] True
+System.String& Item(System.String ByRef, System.String[], System.Collections.Generic.List`1[System.String] ByRef) returns System.String& True System.String&
+  System.String& a | System.String& | True True System.String False
+  System.String[] b | System.String[] | False True System.String False
+  System.Collections.Generic.List`1[System.String]& c | System.Collections.Generic.List`1[[System.String | True True System.Collections.Generic.List`1[System.String] True
+Boolean TryGet(System.String, System.Object ByRef) returns System.Boolean False System.Boolean
+  System.String key | System.String | False False  False
+  System.Object& value | System.Object& | True True System.Object True
+Int32 Increment(Int32 ByRef) returns System.Int32 False System.Int32
+  Int32& location | System.Int32& | True True System.Int32 False
+Int64 Increment(Int64 ByRef) returns System.Int64 False System.Int64
+  Int64& location | System.Int64& | True True System.Int64 False
+UInt32 Increment(UInt32 ByRef) returns System.UInt32 False System.UInt32
+  UInt32& location | System.UInt32& | True True System.UInt32 False
+UInt64 Increment(UInt64 ByRef) returns System.UInt64 False System.UInt64
+  UInt64& location | System.UInt64& | True True System.UInt64 False
+Int32& Item [Int32] | System.Int32& True
+Int32& Property | System.Int32& True
+System.Int32& | Int32& | System | System.Int32 |  | 1110000000000000001
+System.String& | String& | System | System.String |  | 1110000000000000001
+Color& | Color& |  | Color |  | 1110000000000000000
+System.Int32[]& | Int32[]& | System | System.Int32[] |  | 1110000000000000001
+System.Collections.Generic.List`1[System.Int32]& | List`1& | System.Collections.Generic | System.Collections.Generic.List`1[System.Int32] |  | 1110000000000000001
+System.Collections.Generic.Dictionary`2[TKey,TValue]& | Dictionary`2& | System.Collections.Generic | System.Collections.Generic.Dictionary`2[TKey,TValue] |  | 1110000000000100001
+IRef& | IRef& |  | IRef |  | 1110000000000000000
+True True False False True True
+False False False True False True True
+System.Int32 Object 0 System.Private.CoreLib True
+System.String Over(Int32)
+System.String Over(Int32 ByRef)
+System.String Over(System.String)
+System.String Over(System.String ByRef)
+value True
+True

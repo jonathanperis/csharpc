@@ -65,6 +65,7 @@ enum { CSRT_MT_ABSTRACT = 1, CSRT_MT_INTERFACE = 2, CSRT_MT_ITERATOR = 4 /* src/
        CSRT_MT_DELEGATE = 1024 /* a delegate type (`is System.Delegate`) */,
        CSRT_MT_PRIMITIVE = 2048 /* a boxed primitive; with CSRT_MT_ENUM: `reserved` is the (underlying) CorElementType */,
        CSRT_MT_SYNTHESIZED_INTERFACE = 1 << 16 /* made by csrt from a csrt_LazyInterface (type.c) */,
+       CSRT_MT_BYREF = 1 << 18 /* a by-ref type ("System.Int32&"), made by csrt for reflection (type.c): no instances */,
        CSRT_MT_TRACKED_REFERENCE = 1 << 17 /* [ObjectiveCTrackedType] (inherited) and a finalizer: ObjectiveCMarshal tracking (gc.c) */ };
 // Array types of integers and enums: the ECMA-335 reduced element type (4 bits: 1 int8, 2 int16, 3 int32,
 // 4 int64, 5 native int), so int[] and uint[] (and an enum's array) are cast-compatible like in the CLR.
@@ -294,6 +295,7 @@ enum {
     CSRT_TI_GENERIC_PARAMETER = 1 << 21, CSRT_TI_CONTAINS_GENERIC_PARAMETERS = 1 << 22, CSRT_TI_POINTER = 1 << 23,
     CSRT_TI_SZARRAY = 1 << 24, CSRT_TI_VARIABLE_BOUND_ARRAY = 1 << 25, CSRT_TI_TYPE_DEFINITION = 1 << 26,
     CSRT_TI_BYREF_LIKE = 1 << 27, CSRT_TI_NULLABLE = 1 << 28, CSRT_TI_HAS_ELEMENT_TYPE = 1 << 29,
+    CSRT_TI_BYREF = 1 << 30, /* CSRT_MT_BYREF types only */
 };
 // Bits above 31 (uint64_t flags).
 #define CSRT_TI_REFERENCE_TYPE (1ull << 32)      /* for variance and array covariance */
@@ -356,6 +358,7 @@ typedef struct csrt_ParameterRecord {
 
 enum { CSRT_METHOD_SOURCE_LAMBDA = 1 /* a lambda/local function lowered by csharpc: no .NET name */,
        CSRT_METHOD_NO_INHERITED_ATTRIBUTES = 2 /* an override whose overridden methods have no inheritable attributes */,
+       CSRT_METHOD_BYREF_RETURN = 8 /* return_type is the element type of a by-ref return */,
        CSRT_METHOD_GENERIC_DEFINITION = 4 /* a generic method definition: its signature's method type parameters are not described */ };
 typedef struct csrt_MethodRecord {
     const char* name;                          // ".ctor" for constructors
@@ -391,7 +394,7 @@ enum { CSRT_RI_PUBLIC_CONSTRUCTORS = 1, CSRT_RI_NONPUBLIC_CONSTRUCTORS = 2, CSRT
        CSRT_RI_PUBLIC_FIELDS = 256, CSRT_RI_NONPUBLIC_FIELDS = 512,
        CSRT_RI_PUBLIC_EVENTS = 1024, CSRT_RI_NONPUBLIC_EVENTS = 2048,
        CSRT_RI_FIELDS_HIDDEN = 8192 /* a reference-assembly type in the chain hides its non-public fields */ };
-enum { CSRT_PROPERTY_PUBLIC = 1 /* an accessor is public */, CSRT_PROPERTY_STATIC = 2 };
+enum { CSRT_PROPERTY_PUBLIC = 1 /* an accessor is public */, CSRT_PROPERTY_STATIC = 2, CSRT_PROPERTY_BYREF = 4 /* type is the element type */ };
 typedef struct csrt_PropertyRecord {
     const char* name;
     const csrt_MethodTable* type;

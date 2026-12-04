@@ -829,7 +829,7 @@ public sealed partial class ModuleCodeGen
                 var attributes = il is not null
                     ? new AttributeSet(DecodeAttributes(il, il.PropertyDefinitionOf(definition).GetCustomAttributes(), IlGenericContext.For(definition.ContainingType)).ToList(), 0, false)
                     : SourcePropertyAttributes(definition);
-                uint flags = (isPublic ? 1u : 0u) | (p.IsStatic ? 2u : 0u);
+                uint flags = (isPublic ? 1u : 0u) | (p.IsStatic ? 2u : 0u) | (p.RefKind != RefKind.None ? 4u /* CSRT_PROPERTY_BYREF */ : 0u);
                 entry.Properties.Add(new PropertyRecordData(p, CString(p.MetadataName), MetadataMethodTable(p.Type),
                     p.GetMethod is { } getter ? MethodRecord(getter, invoker: true) : null,
                     p.SetMethod is { } setter ? MethodRecord(setter, invoker: true) : null, Attributes(attributes), flags));
@@ -1232,7 +1232,8 @@ public sealed partial class ModuleCodeGen
             ReturnAttributes = Attributes(ReturnAttributeSet(method, il, ilParameters)),
             MethodAttributes = MethodAttributesOf(method),
             Flags = (method.IsOverride && InheritsNoAttributes(method) ? 2u /* CSRT_METHOD_NO_INHERITED_ATTRIBUTES */ : 0)
-                | (genericDefinition ? 4u /* CSRT_METHOD_GENERIC_DEFINITION */ : 0),
+                | (genericDefinition ? 4u /* CSRT_METHOD_GENERIC_DEFINITION */ : 0)
+                | (method.RefKind != RefKind.None ? 8u /* CSRT_METHOD_BYREF_RETURN */ : 0),
         };
         // The reflection stub is a root of the program: what it calls is reachable (IL failures there are errors).
         if (invokable && !deferred) NoteReference(method, virtualCall: method.MethodKind != MethodKind.Constructor);
