@@ -16,6 +16,7 @@ System.Collections.Generic.Dictionary`2[System.String,System.Collections.Generic
   definition System.Collections.Generic.Dictionary`2[TKey,TValue] True
 System.Int32[,,] base=System.Array declaring= ns=System name=Int32[,,] generic=False args= element=System.Int32 rank=3 enum=-
   System.Int32[,,]
+System.Nullable`1[System.Int32] base=System.ValueType declaring= ns=System name=Nullable`1 generic=True args=System.Int32 element= rank=0 enum=-
   System.Nullable`1[[System.Int32]]
   definition System.Nullable`1[T] True
 Impl base=System.Object declaring= ns= name=Impl generic=False args= element= rank=0 enum=-
