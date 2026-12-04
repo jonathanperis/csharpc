@@ -53,83 +53,86 @@ public static class RootSpilling
             if (MayHoldReference(v)) { index[v.Handle] = values.Count; values.Add(v); }
         }
         for (var i = 0u; i < LLVMCountParams(fn); i++) Consider(LLVMGetParam(fn, i));
-        var hasSafepoint = false;
-        foreach (var bb in blocks)
-            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
-            {
-                Consider(inst);
-                if (Ir.Opcode(inst) == LLVMOpcode.Call && mayCollect(inst)) hasSafepoint = true;
-            }
-        if (!hasSafepoint || values.Count == 0) return;
-
-        // Liveness (backward dataflow over the blocks; phi operands are live at the end of their
-        // incoming block, not at the start of the phi's block).
-        var n = values.Count;
-        var blockIndex = blocks.Select((bb, i) => (bb, i)).ToDictionary(p => p.bb.Handle, p => p.i);
-        var use = new BitArray[blocks.Count];
-        var def = new BitArray[blocks.Count];
-        var phiUses = new List<(int From, int Value)>[blocks.Count];
+        // Positions of the instructions in their blocks, and each block's safepoints (ascending).
+        var blockIndex = new Dictionary<nint, int>(blocks.Count);
+        for (var i = 0; i < blocks.Count; i++) blockIndex[blocks[i].Handle] = i;
+        var safepoints = new List<int>?[blocks.Count];
+        List<(int Block, int Position)> definition = [];
+        for (var i = 0; i < values.Count; i++) definition.Add((0, -1)); // arguments
         for (var i = 0; i < blocks.Count; i++)
         {
-            use[i] = new BitArray(n);
-            def[i] = new BitArray(n);
-            phiUses[i] = [];
+            var position = 0;
+            for (var inst = LLVMGetFirstInstruction(blocks[i]); !inst.IsNull; inst = LLVMGetNextInstruction(inst), position++)
+            {
+                var before = values.Count;
+                Consider(inst);
+                if (values.Count > before) definition.Add((i, position));
+                if (Ir.Opcode(inst) == LLVMOpcode.Call && mayCollect(inst)) (safepoints[i] ??= []).Add(position);
+            }
         }
+        var n = values.Count;
+        if (n == 0 || Array.TrueForAll(safepoints, s => s is null)) return;
+
+        bool SafepointBetween(int block, int after, int before) // strictly between the two positions
+        {
+            if (safepoints[block] is not { } list) return false;
+            var k = list.BinarySearch(after + 1);
+            if (k < 0) k = ~k;
+            return k < list.Count && list[k] < before;
+        }
+
+        // The uses of every value; a phi's operand is used at the end of its incoming block (position int.MaxValue).
+        var uses = new List<(int Block, int Position)>?[n];
+        var predecessors = new List<int>[blocks.Count];
+        for (var i = 0; i < blocks.Count; i++) predecessors[i] = [];
         for (var i = 0; i < blocks.Count; i++)
-            for (var inst = LLVMGetFirstInstruction(blocks[i]); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+        {
+            foreach (var s in Ir.Successors(blocks[i])) predecessors[blockIndex[s.Handle]].Add(i);
+            var position = 0;
+            for (var inst = LLVMGetFirstInstruction(blocks[i]); !inst.IsNull; inst = LLVMGetNextInstruction(inst), position++)
             {
                 if (Ir.Opcode(inst) == LLVMOpcode.PHI)
                 {
                     for (var k = 0u; k < LLVMCountIncoming(inst); k++)
                         if (index.TryGetValue(LLVMGetIncomingValue(inst, k).Handle, out var v)
                             && blockIndex.TryGetValue(LLVMGetIncomingBlock(inst, k).Handle, out var from))
-                            phiUses[i].Add((from, v));
+                            (uses[v] ??= []).Add((from, int.MaxValue));
                 }
                 else
                     foreach (var operand in Ir.Operands(inst))
-                        if (index.TryGetValue(operand.Handle, out var v) && !def[i][v]) use[i][v] = true;
-                if (index.TryGetValue(inst.Handle, out var d)) def[i][d] = true;
-            }
-        var liveIn = new BitArray[blocks.Count];
-        var liveOut = new BitArray[blocks.Count];
-        for (var i = 0; i < blocks.Count; i++) { liveIn[i] = new BitArray(n); liveOut[i] = new BitArray(n); }
-        var successors = blocks.Select(bb => Ir.Successors(bb).Select(s => blockIndex[s.Handle]).ToArray()).ToArray();
-        for (var changed = true; changed;)
-        {
-            changed = false;
-            for (var i = blocks.Count - 1; i >= 0; i--)
-            {
-                var outSet = new BitArray(n);
-                foreach (var s in successors[i])
-                {
-                    outSet.Or(liveIn[s]);
-                    foreach (var (from, v) in phiUses[s]) if (from == i) outSet[v] = true;
-                }
-                var inSet = new BitArray(outSet).And(new BitArray(def[i]).Not()).Or(use[i]);
-                if (!SameBits(inSet, liveIn[i]) || !SameBits(outSet, liveOut[i]))
-                {
-                    liveIn[i] = inSet;
-                    liveOut[i] = outSet;
-                    changed = true;
-                }
+                        if (index.TryGetValue(operand.Handle, out var v)) (uses[v] ??= []).Add((i, position));
             }
         }
 
-        // Values live across a call that may collect.
+        // Values live across a call that may collect. Each value's live range is walked from its uses back to its definition, up
+        // to the first safepoint in it. Nothing is kept per block and value: bit sets of every value per block took gigabytes on
+        // the large functions of reflection-based serializers (#590).
         var spill = new BitArray(n);
-        for (var i = 0; i < blocks.Count; i++)
+        var visited = new int[blocks.Count]; // the last value (+ 1) that was live into the block
+        var work = new Stack<int>();
+        bool IsLiveAcrossSafepoint(int v)
         {
-            var live = new BitArray(liveOut[i]);
-            for (var inst = LLVMGetLastInstruction(blocks[i]); !inst.IsNull; inst = LLVMGetPreviousInstruction(inst))
+            if (uses[v] is not { } list) return false;
+            var (defBlock, defPosition) = definition[v];
+            work.Clear();
+            bool Reaches(int block, int position) // live in the block up to the position: true at a safepoint
             {
-                var isPhi = Ir.Opcode(inst) == LLVMOpcode.PHI;
-                if (index.TryGetValue(inst.Handle, out var d)) live[d] = false;
-                if (Ir.Opcode(inst) == LLVMOpcode.Call && mayCollect(inst)) spill.Or(live);
-                if (!isPhi)
-                    foreach (var operand in Ir.Operands(inst))
-                        if (index.TryGetValue(operand.Handle, out var v)) live[v] = true;
+                if (block == defBlock && position > defPosition) return SafepointBetween(block, defPosition, position);
+                if (SafepointBetween(block, -1, position)) return true;
+                if (visited[block] != v + 1)
+                {
+                    visited[block] = v + 1;
+                    foreach (var p in predecessors[block]) work.Push(p);
+                }
+                return false;
             }
+            foreach (var (block, position) in list)
+                if (Reaches(block, position)) return true;
+            while (work.TryPop(out var block))
+                if (Reaches(block, int.MaxValue)) return true;
+            return false;
         }
+        for (var v = 0; v < n; v++) spill[v] = IsLiveAcrossSafepoint(v);
 
         // One slot per spilled value, in the entry block; a volatile store where the value is defined.
         var entry = LLVMGetEntryBasicBlock(fn);
@@ -157,12 +160,6 @@ public static class RootSpilling
         var inst = LLVMGetFirstInstruction(bb);
         while (Ir.Opcode(inst) == LLVMOpcode.PHI) inst = LLVMGetNextInstruction(inst);
         return inst;
-    }
-
-    private static bool SameBits(BitArray a, BitArray b)
-    {
-        for (var i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
-        return true;
     }
 
     private static bool MayHoldReference(LLVMValueRef value)
