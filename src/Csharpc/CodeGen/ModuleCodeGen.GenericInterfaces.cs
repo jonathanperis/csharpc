@@ -261,6 +261,9 @@ public sealed partial class ModuleCodeGen
     // freed slot in the middle, so from then on every call scans everything (the compilation is failing anyway).
     private int _indexedLayoutCount, _indexedStructCount;
     private int _layoutRemovals;
+    // The layout tables as the last rescan saw them: after a removal every call used to walk every layout again, once per dispatcher
+    // per round, which --allow-unsupported (a failed layout is a warning there, and the compilation goes on) made the bulk of lowering.
+    private (int Layouts, int Structs, int Removals) _rescanned = (-1, -1, -1);
 
     /// <summary>
     /// Files the concrete classes and structs with a layout, in the order their layouts appeared, in one list and under
@@ -270,6 +273,9 @@ public sealed partial class ModuleCodeGen
     {
         bool rescan = _layoutRemovals != 0;
         if (!rescan && _layouts.Count == _indexedLayoutCount && _structs.Count == _indexedStructCount) return;
+        // Every change to the tables is an addition (a count goes up) or a removal (counted): unchanged since the last rescan, nothing to do.
+        if (rescan && _rescanned == (_layouts.Count, _structs.Count, _layoutRemovals)) return;
+        if (rescan) _rescanned = (_layouts.Count, _structs.Count, _layoutRemovals);
         using var timer = Stats.Time("generic interface dispatchers/index");
         foreach (var (type, _) in rescan ? _layouts : _layouts.Skip(_indexedLayoutCount))
         {
