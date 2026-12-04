@@ -1,0 +1,23 @@
+False False True True False True False
+Outer`1+Kind[System.Int32] Outer`1+Kind[System.String] False False True True
+True False False True False
+True False True False True False True False
+B no B other 9
+unbox: B
+unbox other: B
+unbox other value argument: B
+unbox underlying: 5
+unbox to enum of underlying: B
+as: B
+as other: null
+compare: 5
+compare other: ArgumentException
+has flag other: ArgumentException
+Outer`1+Kind[System.Int32] B True 2 Outer`1+Kind[System.String] A True 2 Outer`1+Kind[System.Int64] 7 False 2 Outer`1+Deep`1+F[System.Int32,System.String] X, Y False 3 Holder`1+Mode[System.Int32] On True 2
+Outer`1+Kind[System.Int32][] True True True True True
+array cast: 2
+b 2 True False -5
+B 5 0005 B 5 B A|B
+B Outer`1+Kind[System.String] TrueX, Y B Outer`1+Kind[System.String] A,B
+Outer`1+Deep`1+F[System.Int32,System.String] F Int32,String True True Outer`1+Deep`1+F[T,V] True True Outer`1+Deep`1[T,V] True System.Enum System.Byte Byte
+Off On True

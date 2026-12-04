@@ -62,10 +62,13 @@ namespace CsharpcCoreLib
         public override Type FieldType => ReflectionRuntime.TypeOf(ReflectionRecords.FieldType(_record));
         public override Type DeclaringType => ReflectionRuntime.TypeOf(ReflectionRecords.FieldDeclaring(_record));
         public override Type ReflectedType => DeclaringType;
-        public override FieldAttributes Attributes => (FieldAttributes)(ReflectionRecords.FieldFlags(_record) & ~AttributesUnknown);
+        public override FieldAttributes Attributes => (FieldAttributes)(ReflectionRecords.FieldFlags(_record) & ~(AttributesUnknown | Volatile));
+        public override Type[] GetRequiredCustomModifiers() =>
+            (ReflectionRecords.FieldFlags(_record) & Volatile) != 0 ? new Type[] { typeof(System.Runtime.CompilerServices.IsVolatile) } : new Type[0];
 
         // CSRT_FIELD_ATTRIBUTES_UNKNOWN: csc synthesizes attributes csharpc can't reproduce exactly (the [Nullable] of an event's backing field).
         private const int AttributesUnknown = 1 << 30;
+        private const int Volatile = 1 << 29; // CSRT_FIELD_VOLATILE
         public override RuntimeFieldHandle FieldHandle => throw new NotSupportedException("FieldInfo.FieldHandle is not supported by csharpc yet.");
 
         public override object GetValue(object obj)

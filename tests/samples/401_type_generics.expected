@@ -44,7 +44,7 @@ System.Int32[]
 System.Collections.Generic.List`1[System.Int32][]
   Name=List`1[] FullName=System.Collections.Generic.List`1[[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]][]
   generic=False definition=False constructed=False containsParameters=False parameter=False
-  arguments=[System.Int32] typeArguments=0
+  arguments=[] typeArguments=0
 System.Collections.Generic.KeyValuePair`2[System.String,System.Int32]
   Name=KeyValuePair`2 FullName=System.Collections.Generic.KeyValuePair`2[[System.String, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]
   generic=True definition=False constructed=True containsParameters=False parameter=False
