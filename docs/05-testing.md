@@ -50,7 +50,8 @@ so the shared runtime/corelib cache in `~/.cache/csharpc` is filled once, and th
 `tests/serial-samples.txt` run alone too: those that observe their neighbours (connecting to a port that
 was just closed on purpose, wall-clock windows of a few tens of milliseconds, inotify). Add a sample
 there if it flakes only when run next to others. At most one sample of `tests/heavy-samples.txt` compiles at a time (reflection-based
-JSON: 3-4 GiB each for wasm32, and three at once cost CI its runner, #590); others run beside it. `--repeat` and `--via-il` always run one sample at a
+JSON: 3-4 GiB each for wasm32, and three at once cost CI its runner, #590); others run beside it, and its compiler sizes its
+code-generation workers to an 8 GB budget (`CSHARPC_HEAVY_MEMORY_MB`) instead of the whole machine. `--repeat` and `--via-il` always run one sample at a
 time. CI uses 3 on every platform (`jobs_for_platform` in `tools/ci-plan.sh`).
 
 `--via-il` runs the same samples against the same recordings through csc first, as the dotnet pipeline

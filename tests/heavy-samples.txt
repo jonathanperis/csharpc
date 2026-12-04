@@ -1,6 +1,8 @@
 # Samples whose compilation needs gigabytes (reflection-based System.Text.Json): tests/run.sh runs at most one of them at once when
 # CSHARPC_JOBS > 1, next to ordinary samples. Measured on linux-x64 for wasm32-wasip1 at -O2 (#590): 325_json_types 4.0 GiB and
-# 317_json_deserialize 3.1 GiB, both still growing at 500 s; three at once exhausted a 16 GB CI runner. One name per line, '#' starts a comment.
+# 317_json_deserialize 3.1 GiB, both still growing at 500 s; three at once exhausted a 16 GB CI runner. The growth was wasm's code
+# generator emitting the program as one object (325_json_types past 6.5 GB at -O0); it now emits partitions in a memory budget, which
+# tests/run.sh sets to 8 GB for these samples (CSHARPC_HEAVY_MEMORY_MB): 3.8 GB at -O0, 4.4 GB at -O2. One name per line, '#' starts a comment.
 1160_json_private_nested_types
 1250_json_culture_real
 1251_json_culture_synthetic
