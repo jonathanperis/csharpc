@@ -328,6 +328,9 @@ run_pass() { # opt rep
     fi
     mkdir -p "$res/w$i"
     (
+      # A heavy sample's compiler sizes its code-generation workers to a share of the machine, not all of it: the other
+      # samples beside it need the rest (CSHARPC_MEMORY_MB, Driver/MemoryBudget.cs; #590).
+      [[ "$HEAVY" == *" $name "* && -z "${CSHARPC_MEMORY_MB:-}" ]] && export CSHARPC_MEMORY_MB="${CSHARPC_HEAVY_MEMORY_MB:-8192}"
       run_sample "$name" "$opt" "$rep" "$res/w$i" > "$res/$i.out.tmp" 2>&1
       echo $? > "$res/$i.rc.tmp"
       mv "$res/$i.out.tmp" "$res/$i.out"; mv "$res/$i.rc.tmp" "$res/$i.rc"
