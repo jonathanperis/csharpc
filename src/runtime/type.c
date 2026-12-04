@@ -33,6 +33,10 @@ const struct { csrt_MethodTable header; void* vtable[3 + TYPE_MEMBERINFO_SLOTS];
       [3 ... 3 + TYPE_MEMBERINFO_SLOTS - 1] = (void*)type_virtual_unsupported },
 };
 
+// Method tables sit at addresses whose low bits follow their sizes, so the bits above the alignment collide in runs
+// (a probe sequence per run): a multiplicative hash spreads them, and the probes no longer depend on the layout.
+static inline size_t mt_hash(const void* mt) { return (size_t)(((uint64_t)(uintptr_t)mt * 0x9E3779B97F4A7C15ull) >> 40); }
+
 // Open-addressing cache in .bss — the conservative GC scans the executable's data segments, so
 // the Type objects referenced from here stay alive.
 #define TYPE_CACHE_SIZE 4096
@@ -43,7 +47,7 @@ static struct { const csrt_MethodTable* key; TypeObject* value; } s_types[TYPE_C
 // once could see a key whose value was still NULL, or create two Type objects for one type
 // (typeof(X) != typeof(X)).
 TypeObject* csrt_type_from_mt(const csrt_MethodTable* mt) {
-    size_t h = ((uintptr_t)mt >> 4) & (TYPE_CACHE_SIZE - 1);
+    size_t h = mt_hash(mt) & (TYPE_CACHE_SIZE - 1);
     for (size_t probe = 0; probe < TYPE_CACHE_SIZE;) {
         const csrt_MethodTable* key = __atomic_load_n(&s_types[h].key, __ATOMIC_ACQUIRE);
         if (!key) {
@@ -183,7 +187,7 @@ static void build_index(Index* index, const void* entries, int64_t count, size_t
     for (int64_t i = 0; i < count; i++) {
         const void* entry = (const char*)entries + (size_t)i * stride;
         const csrt_MethodTable* key = *(const csrt_MethodTable* const*)entry;
-        size_t h = ((uintptr_t)key >> 4) & (size - 1);
+        size_t h = mt_hash(key) & (size - 1);
         while (slots[h]) h = (h + 1) & (size - 1);
         slots[h] = entry;
     }
@@ -197,7 +201,7 @@ static void build_index(Index* index, const void* entries, int64_t count, size_t
 static const void* index_find(const Index* index, const csrt_MethodTable* mt) {
     const void** slots = __atomic_load_n(&index->slots, __ATOMIC_ACQUIRE);
     if (!slots) return NULL;
-    for (size_t h = ((uintptr_t)mt >> 4) & index->mask;; h = (h + 1) & index->mask) {
+    for (size_t h = mt_hash(mt) & index->mask;; h = (h + 1) & index->mask) {
         const void* entry = __atomic_load_n(&slots[h], __ATOMIC_ACQUIRE);
         if (!entry || *(const csrt_MethodTable* const*)entry == mt) return entry;
     }
@@ -336,7 +340,7 @@ CSRT_ONCE_PER_TYPE static const csrt_TypeInfo* unpack_type(const csrt_TypeInfoTa
     csrt_TypeInfo* info = calloc(1, sizeof *info + unpacked_lists(table, record) * sizeof(csrt_MethodTable*));
     if (!info) { csrt_throw_out_of_memory(NULL); return NULL; }
     unpack(table, record, mt, info, (const csrt_MethodTable**)(info + 1));
-    for (size_t h = ((uintptr_t)mt >> 4) & mask;; h = (h + 1) & mask) {
+    for (size_t h = mt_hash(mt) & mask;; h = (h + 1) & mask) {
         const void* published = NULL;
         if (__atomic_compare_exchange_n(&slots[h], &published, info, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return info;
         if (((const csrt_TypeInfo*)published)->mt == mt) { free(info); return published; }  // another thread's
