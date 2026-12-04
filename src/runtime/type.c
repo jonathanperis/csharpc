@@ -511,10 +511,17 @@ static bool element_compatible(const csrt_MethodTable* to_mt, const csrt_MethodT
     return (from->flags & CSRT_TI_REFERENCE_TYPE) && assignable(to, from);
 }
 
+/// The variance of a generic argument past the 16 whose bits a csrt_TypeInfo holds: its definition's parameter says.
+static uint32_t parameter_variance(const csrt_TypeInfo* info, uint32_t k) {
+    const csrt_TypeInfo* definition = info->definition ? lookup_info(info->definition) : NULL;
+    const csrt_TypeInfo* parameter = definition && k < definition->generic_count ? lookup_info(definition->generic_args[k]) : NULL;
+    return parameter && (parameter->flags & CSRT_TI_GENERIC_PARAMETER) ? parameter->variance & 3 : 0;
+}
+
 /// `from` converts to `to` through generic variance: the same definition, and every argument
 /// identical or related as its parameter's variance allows (reference types only).
 static bool variant_compatible(const csrt_TypeInfo* to, const csrt_TypeInfo* from) {
-    if (!to->variance || !(to->flags & CSRT_TI_CONSTRUCTED_GENERIC) || to->definition != from->definition
+    if ((!to->variance && to->generic_count <= 16) || !(to->flags & CSRT_TI_CONSTRUCTED_GENERIC) || to->definition != from->definition
         || !(from->flags & CSRT_TI_CONSTRUCTED_GENERIC))
         return false;
     for (uint32_t k = 0; k < to->generic_count; k++) {
@@ -522,7 +529,7 @@ static bool variant_compatible(const csrt_TypeInfo* to, const csrt_TypeInfo* fro
         const csrt_TypeInfo* a = info_for(to->generic_args[k]);
         const csrt_TypeInfo* b = a ? info_for(from->generic_args[k]) : NULL;
         if (!b) return false;
-        uint32_t v = (to->variance >> (2 * k)) & 3;
+        uint32_t v = k < 16 ? (to->variance >> (2 * k)) & 3 : parameter_variance(to, k);
         if (v == 1 && (b->flags & CSRT_TI_REFERENCE_TYPE) && assignable(a, b)) continue;
         if (v == 2 && (a->flags & CSRT_TI_REFERENCE_TYPE) && assignable(b, a)) continue;
         return false;

@@ -1,0 +1,34 @@
+top: True True False False True
+top invariant: False False False False False
+top interface: True True False False False
+nested: True True False False True
+nested wrong: False False False False False
+nested delegate: True True False False True
+in generic: True True False False True
+in other generic: False False False False False
+in generic invariant outer: False False False False False
+in generic delegate: True True False False False
+16: True True False False True
+17: True True False False False
+18: True True False False True
+18 invariant: False False False False False
+framework: True True False False True
+value argument: False False False False False
+nested variance: True True False False True
+Func: True True False False True
+Func value: False False False False False
+definition: False False False False False
+IVar`3: A=1@0 B=2@1 C=0@2
+INested`2: T=1@0 U=2@1
+IInner`1: T=0@0 U=1@1
+GOuter`1: T=0@0
+D17`17: A1=2@0 A2=2@1 A3=2@2 A4=2@3 A5=2@4 A6=2@5 A7=2@6 A8=2@7 A9=2@8 A10=2@9 A11=2@10 A12=2@11 A13=2@12 A14=2@13 A15=2@14 A16=2@15 R=1@16
+Con`6: A=20@0 B=24@1 C=0@2 D=0@3 E=0@4 F=24@5
+Stack`1: T=32@0
+IEnumerable`1: T=33@0
+Func`2: T=34@0 TResult=33@1
+Dictionary`2: TKey=0@0 TValue=0@1
+Nullable`1: T=24@0
+IComparable`1: T=34@0
+Lazy`1: T=0@0
+WeakReference`1: T=4@0

@@ -316,9 +316,7 @@ public sealed partial class ModuleCodeGen
                 var itf = (INamedTypeSymbol)entry;
                 var interfaces = InterfaceList(ClrInterfaceOrder(itf), out var interfaceCount);
                 var arguments = itf.TypeArguments;
-                var variance = 0;
-                for (var k = 0; k < itf.TypeParameters.Length; k++)
-                    variance |= itf.OriginalDefinition.TypeParameters[k].Variance switch { VarianceKind.Out => 1, VarianceKind.In => 2, _ => 0 } << (2 * k);
+                var variance = VarianceBits(itf.OriginalDefinition, 0);
                 var info = Llvm.ConstStruct(none, none, none, itf.IsGenericType ? MetadataMethodTable(itf.OriginalDefinition) : none, none,
                     arguments.Length == 0 ? none : MtArray("args", [.. arguments.Select(MetadataMethodTable)]), interfaces,
                     NamespaceOf(itf) is { } ns ? CString(ns) : none, AssemblyOf(itf) is { } assembly ? CString(assembly) : none,
@@ -516,7 +514,7 @@ public sealed partial class ModuleCodeGen
     {
         var none = LlvmContext.Null(Llvm.Ptr);
         var variance = 0;
-        for (var k = 0; k < hidden.Variances.Count && k < hidden.Arguments.Count; k++) variance |= (hidden.Variances[k] & 3) << (2 * k);
+        for (var k = 0; k < hidden.Variances.Count && k < hidden.Arguments.Count && k < 16; k++) variance |= (hidden.Variances[k] & 3) << (2 * k);
         var flags = TI.Interface | TI.Abstract | TI.NotPublic | TI.ReferenceType
             | (hidden.Arguments.Count > 0 ? TI.GenericType | TI.ConstructedGeneric : TI.TypeDefinition);
         var assembly = AssemblyOf(Compilation.GetSpecialType(SpecialType.System_Object)) is { } coreLib && hidden.Assembly == "System.Private.CoreLib"
@@ -642,6 +640,7 @@ public sealed partial class ModuleCodeGen
             else baseMt = MetadataMethodTable(constraint);
             declaring = MetadataMethodTable(gp.Owner);
             rank = gp.Position;
+            variance = GenericParameterAttributes((ITypeParameterSymbol)ChainArguments((INamedTypeSymbol)CoreLib.Unmap(gp.Owner))[gp.Position]);
             namespaceName = Str(NamespaceOf(gp.Owner));
             assembly = Str(AssemblyOf(gp.Owner));
         }
@@ -705,12 +704,7 @@ public sealed partial class ModuleCodeGen
                             ? [.. chain.Select((_, i) => GenericParameterMethodTable(owner, i))]
                             : [.. chain.Select(MetadataMethodTable)]);
                         argumentCount = chain.Count;
-                        if (!IsDef(named) && named.ContainingType is null)
-                            for (var k = 0; k < named.TypeParameters.Length; k++)
-                                variance |= named.OriginalDefinition.TypeParameters[k].Variance switch
-                                {
-                                    VarianceKind.Out => 1, VarianceKind.In => 2, _ => 0,
-                                } << (2 * k);
+                        if (!IsDef(named)) variance = VarianceBits(named.OriginalDefinition, chain.Count - named.TypeParameters.Length);
                     }
                     if (named.ContainingType is { } outer) declaring = MetadataMethodTable(outer.OriginalDefinition);
                     break;
@@ -724,6 +718,26 @@ public sealed partial class ModuleCodeGen
             ArgumentCount = argumentCount, Rank = rank, Variance = variance, Interfaces = interfaces,
         };
     }
+
+    /// <summary>
+    /// csrt_TypeInfo.variance of an instantiation: 2 bits for each of the first 16 arguments (the type's own follow
+    /// <paramref name="offset"/> of its declaring types'); csrt asks the definition's parameters about the rest.
+    /// </summary>
+    private static int VarianceBits(INamedTypeSymbol definition, int offset)
+    {
+        var variance = 0;
+        for (var k = 0; k < definition.TypeParameters.Length && offset + k < 16; k++)
+            variance |= definition.TypeParameters[k].Variance switch { VarianceKind.Out => 1, VarianceKind.In => 2, _ => 0 } << (2 * (offset + k));
+        return variance;
+    }
+
+    /// <summary>System.Reflection.GenericParameterAttributes as the compiler writes them in metadata.</summary>
+    private static int GenericParameterAttributes(ITypeParameterSymbol p) =>
+        p.Variance switch { VarianceKind.Out => 1, VarianceKind.In => 2, _ => 0 }
+        | (p.HasReferenceTypeConstraint ? 4 : 0)
+        | (p.HasValueTypeConstraint || p.HasUnmanagedTypeConstraint ? 8 | 16 : 0) // struct (and unmanaged) also says new()
+        | (p.HasConstructorConstraint ? 16 : 0)
+        | (p.AllowsRefLikeType ? 32 : 0);
 
     private static readonly string[] s_arrayInterfaces =
     [
