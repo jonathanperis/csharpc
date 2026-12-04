@@ -412,32 +412,54 @@ namespace CsharpcCoreLib
         }
 
         /// <summary>
-        /// Called by the generated data factories (FunctionCodeGen.Reflection.cs): enums and primitives arrive
-        /// boxed as their underlying primitive, arrays as object[] of their elements; named argument names are
-        /// prefixed "F:" (field) or "P:" (property).
+        /// The CustomAttributeData a csrt_AttributeData describes (csrt.h, written by ModuleCodeGen.AttributeData.cs): enums and
+        /// primitives are boxed as their underlying primitive, arrays are object[] of their elements.
         /// </summary>
-        public static CustomAttributeData Create(Type attributeType, Type[] parameterTypes, Type[] argumentTypes, object[] argumentValues,
-            string[] namedNames, Type[] namedTypes, object[] namedValues)
+        internal static unsafe CustomAttributeData Create(nint data)
         {
-            var arguments = new CustomAttributeTypedArgument[argumentTypes.Length];
-            for (int i = 0; i < arguments.Length; i++) arguments[i] = Typed(argumentTypes[i], argumentValues[i]);
-            var named = new CustomAttributeNamedArgument[namedNames.Length];
-            for (int i = 0; i < named.Length; i++)
-                named[i] = (CustomAttributeNamedArgument)(object)new CustomAttributeNamedArgumentImpl(namedNames[i].Substring(2), namedNames[i][0] == 'F', namedTypes[i], Typed(namedTypes[i], namedValues[i]));
-            return new RuntimeCustomAttributeDataImpl(attributeType, parameterTypes,
+            int p = ReflectionRecords.P;
+            byte* shape = (byte*)*(nint*)data;
+            byte* values = (byte*)data + p;
+            int parameterCount = *(int*)(shape + p), fixedCount = *(int*)(shape + p + 4), namedCount = *(int*)(shape + p + 8);
+            byte* items = shape + p + 16;
+            var parameterTypes = new Type[parameterCount];
+            for (int i = 0; i < parameterTypes.Length; i++, items += p) parameterTypes[i] = ReflectionRuntime.TypeOf(*(nint*)items);
+            var arguments = new CustomAttributeTypedArgument[fixedCount];
+            for (int i = 0; i < arguments.Length; i++, items += p, values += p)
+                arguments[i] = Typed(ReflectionRuntime.TypeOf(*(nint*)items), *(nint*)values);
+            var named = new CustomAttributeNamedArgument[namedCount];
+            for (int i = 0; i < named.Length; i++, items += 2 * p, values += p)
+            {
+                string name = (string)CoreIntrinsics.PointerToObject(*(nint*)items);
+                Type type = ReflectionRuntime.TypeOf(*(nint*)(items + p));
+                named[i] = (CustomAttributeNamedArgument)(object)new CustomAttributeNamedArgumentImpl(name.Substring(2), name[0] == 'F', type, Typed(type, *(nint*)values));
+            }
+            return new RuntimeCustomAttributeDataImpl(ReflectionRuntime.TypeOf(*(nint*)shape), parameterTypes,
                 new ReadOnlyCollection<CustomAttributeTypedArgument>(arguments), new ReadOnlyCollection<CustomAttributeNamedArgument>(named));
         }
 
-        private static CustomAttributeTypedArgument Typed(Type type, object value)
+        private static unsafe CustomAttributeTypedArgument Typed(Type type, nint value)
         {
-            if (value is object[] elements && type.IsArray)
+            if (value == 0) return new CustomAttributeTypedArgument(type, null);
+            int kind = (int)(value & 3);
+            if (kind == 1) return new CustomAttributeTypedArgument(type, ReflectionRuntime.TypeOf(value - 1));
+            if (kind != 0)
             {
-                Type elementType = type.GetElementType();
-                var items = new CustomAttributeTypedArgument[elements.Length];
-                for (int i = 0; i < items.Length; i++) items[i] = Typed(elementType, elements[i]);
-                value = new ReadOnlyCollection<CustomAttributeTypedArgument>(items);
+                byte* array = (byte*)(value - kind);
+                int p = ReflectionRecords.P;
+                Type elementType = kind == 2 ? type.GetElementType() : null;
+                var items = new CustomAttributeTypedArgument[(int)*(nint*)array];
+                array += p;
+                for (int i = 0; i < items.Length; i++, array += p)
+                {
+                    Type itemType = elementType;
+                    if (kind == 3) { itemType = ReflectionRuntime.TypeOf(*(nint*)array); array += p; }
+                    items[i] = Typed(itemType, *(nint*)array);
+                }
+                return new CustomAttributeTypedArgument(type, new ReadOnlyCollection<CustomAttributeTypedArgument>(items));
             }
-            return new CustomAttributeTypedArgument(type, value);
+            object constant = CoreIntrinsics.PointerToObject(value);
+            return new CustomAttributeTypedArgument(type, constant is string ? constant : CoreIntrinsics.csrt_object_memberwise_clone(constant)); // a new box each time, as in .NET
         }
 
         public override Type AttributeType => _attributeType;
@@ -1190,13 +1212,14 @@ namespace CsharpcCoreLib
         internal static IList<CustomAttributeData> AttributeData(byte* records, int raw)
         {
             if (UnknownForReader(raw)) throw UnknownAttributes();
+            _ = CoreIntrinsics.AttributeDataUsed();
             int count = raw & 0xFFFFFF;
             int pseudo = (raw >> 24) & 0x3F;
             var list = new CustomAttributeData[count];
             for (int i = 0; i < count; i++)
             {
                 int slot = i < pseudo ? count - pseudo + i : i - pseudo;
-                list[i] = (CustomAttributeData)CallFactory(ReflectionRecords.AttributeData(records + slot * ReflectionRecords.AttributeSize));
+                list[i] = RuntimeCustomAttributeDataImpl.Create(ReflectionRecords.AttributeData(records + slot * ReflectionRecords.AttributeSize));
             }
             return new ReadOnlyCollection<CustomAttributeData>(list);
         }

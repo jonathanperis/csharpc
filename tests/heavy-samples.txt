@@ -1,0 +1,20 @@
+# Samples whose compilation needs gigabytes (reflection-based System.Text.Json): tests/run.sh runs at most one of them at once when
+# CSHARPC_JOBS > 1, next to ordinary samples. Measured on linux-x64 for wasm32-wasip1 at -O2 (#590): 325_json_types 4.0 GiB and
+# 317_json_deserialize 3.1 GiB, both still growing at 500 s; three at once exhausted a 16 GB CI runner. One name per line, '#' starts a comment.
+1160_json_private_nested_types
+1250_json_culture_real
+1251_json_culture_synthetic
+1295_json_reflection_bcl_member_types
+1296_json_reflection_dateonly_timeonly
+1301_json_reflection_roots
+1313_json_reflection_disabled
+315_json_node
+316_json_serialize
+317_json_deserialize
+318_json_options
+319_json_converters
+320_json_polymorphism
+321_json_references
+323_json_anonymous_and_file_local
+325_json_types
+740_json_internal_types

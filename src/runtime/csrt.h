@@ -340,10 +340,26 @@ typedef struct { int64_t count; const csrt_TypeInfo* entries; } csrt_TypeInfoTab
 // by ModuleCodeGen.Reflection.cs for the types the program hands to [DynamicallyAccessedMembers]
 // locations (NativeAOT's model, docs/adr/0018-reflection-metadata.md), read by the corelib
 // (corelib/Reflection/Members.cs). Only programs that reflect over members carry the table.
+// CustomAttributeData of one attribute application: its shape, then one csrt_AttributeValue per constructor argument and per
+// named argument. The corelib builds the object (RuntimeCustomAttributeDataImpl.Create). A shape is shared by the applications
+// with the same constructor, argument types and named members, so an application costs its values only.
+typedef struct csrt_AttributeShape {
+    const csrt_MethodTable* type;   // the attribute class
+    uint32_t parameter_count, fixed_count, named_count, reserved;
+    const void* items[];            // the parameter types, the fixed arguments' types, then per named argument its name
+                                    // (a string object, "F:" or "P:" and the member's name) and its type
+} csrt_AttributeShape;
+// The low two bits tell the kinds apart:
+//   0: null, a string object, or a boxed primitive to copy (a constant { method table, 64-bit value }; enums: the underlying value)
+//   1: a method table: its Type object    2: an array of values: { uintptr_t count; csrt_AttributeValue items[]; }
+//   3: an object[]: the same with each element's method table before its value
+typedef uintptr_t csrt_AttributeValue;
+typedef struct csrt_AttributeData { const csrt_AttributeShape* shape; csrt_AttributeValue values[]; } csrt_AttributeData;
+
 typedef struct csrt_AttributeRecord {
     const csrt_MethodTable* type;   // the attribute class
     void* (*create)(void);          // a new instance of the attribute, as GetCustomAttributes returns it
-    void* (*data)(void);            // a new CustomAttributeData describing it
+    const csrt_AttributeData* data; // its CustomAttributeData; NULL in a program that never asks for one
 } csrt_AttributeRecord;
 
 enum { CSRT_PARAM_HAS_DEFAULT = 1 << 16, CSRT_PARAM_BYREF = 1 << 17 };  // above ParameterAttributes' 16 bits

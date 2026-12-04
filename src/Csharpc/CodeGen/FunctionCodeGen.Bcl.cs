@@ -221,12 +221,18 @@ public sealed partial class FunctionCodeGen
     /// <summary>The canonical Type object for a statically known type.</summary>
     internal LLVMValueRef TypeObject(ITypeSymbol type, IOperation at)
     {
-        // typeof(SomeAttribute) may reach GetCustomAttributes(typeof(A)), which returns an A[]: keep that array type.
-        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false } named && DerivesFromAttribute(named)) _m.ArrayMethodTable(named);
-        if (type is INamedTypeSymbol { TypeKind: TypeKind.Delegate } delegateType) _m.NoteDelegateType(delegateType);
+        NoteTypeObject(_m, type);
         var typeObject = CallRuntime("csrt_type_from_mt", L.Ptr, [L.Ptr], SharedHandleOf(SharedHandle.TypeOf, type) ?? _m.TypeMethodTable(type, at));
         _eraseIfUnused.Add(typeObject);
         return typeObject;
+    }
+
+    /// <summary>The program can get the Type object of <paramref name="type"/>: what reflection over it needs besides its method table.</summary>
+    internal static void NoteTypeObject(ModuleCodeGen module, ITypeSymbol type)
+    {
+        // typeof(SomeAttribute) may reach GetCustomAttributes(typeof(A)), which returns an A[]: keep that array type.
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false } named && DerivesFromAttribute(named)) module.ArrayMethodTable(named);
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Delegate } delegateType) module.NoteDelegateType(delegateType);
     }
 
     /// <summary>
