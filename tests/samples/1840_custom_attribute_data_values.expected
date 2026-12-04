@@ -1,0 +1,42 @@
+Primitives
+  (System.Boolean:System.Boolean True, System.Char:'65535', System.SByte:System.SByte -128, System.Byte:System.Byte 255, System.Int16:System.Int16 -32768, System.UInt16:System.UInt16 65535, System.Int32:System.Int32 -2147483648, System.UInt32:System.UInt32 4294967295, System.Int64:System.Int64 -9223372036854775808, System.UInt64:System.UInt64 18446744073709551615)
+  (System.Boolean:System.Boolean False, System.Char:'0', System.SByte:System.SByte 0, System.Byte:System.Byte 0, System.Int16:System.Int16 0, System.UInt16:System.UInt16 0, System.Int32:System.Int32 0, System.UInt32:System.UInt32 0, System.Int64:System.Int64 0, System.UInt64:System.UInt64 0)
+Floats
+  (System.Single:ff800000, System.Double:0000000000000001)
+  (System.Single:80000000, System.Double:fff8000000000000)
+Strings
+  (System.String:null, System.Type:null)
+  (System.String:"", System.Type:System.RuntimeType Target)
+  (System.String:"h\u00e9llo\u0000\u4e16", System.Type:System.RuntimeType System.Collections.Generic.List`1[T])
+  (System.String:"x", System.Type:System.RuntimeType System.Collections.Generic.Dictionary`2[System.String,System.Int32[]])
+  (System.String:"x", System.Type:System.RuntimeType Handler)
+Objects
+  (System.String:null)
+  (System.Int32:System.Int32 42)
+  (System.String:"text")
+  (E64:System.Int64 -9223372036854775808)
+  (System.Type:System.RuntimeType System.Int32*)
+  (System.Object[]:[System.Type:System.RuntimeType System.Int32, System.String:null])
+  (System.Int32[]:[System.Int32:System.Int32 1, System.Int32:System.Int32 2, System.Int32:System.Int32 3])
+  (System.Object[]:[System.Object[]:[System.String:null, System.Int64:System.Int64 1, System.Object[]:[]], System.Int32[]:[System.Int32:System.Int32 1, System.Int32:System.Int32 2], System.String[]:[System.String:null, System.String:"s"], E8:System.Byte 255, System.Object[]:[System.Type:System.RuntimeType E8], E64[]:[E64:System.Int64 -9223372036854775808]])
+  (System.Object[]:[System.Int32:System.Int32 1, System.String:"two", System.String:null, System.Type:System.RuntimeType System.Void, System.Char:'99', System.Double:4016000000000000])
+Enums
+  (E8:System.Byte 255, E64:System.Int64 -9223372036854775808, EU64:System.UInt64 18446744073709551615)
+  (E8:System.Byte 7, E64:System.Int64 0, EU64:System.UInt64 0)
+Arrays
+  (System.Int32:System.Int32 1, System.String[]:[])
+  (System.Int32:System.Int32 2, System.String[]:null)
+  (System.Int32:System.Int32 3, System.String[]:[System.String:"a"])
+  (System.Int32:System.Int32 4, System.String[]:[System.String:"a", System.String:null, System.String:""])
+  (System.Type[]:[System.Type:System.RuntimeType System.Int32, System.Type:System.RuntimeType AllAttribute], System.Object[]:[])
+Named
+  () field Field=System.Int32:System.Int32 1 property Text=System.String:"one" property Type=System.Type:System.RuntimeType System.String property Enum=E8:System.Byte 255 property Numbers=System.Int32[]:[System.Int32:System.Int32 4, System.Int32:System.Int32 5] field ObjectField=System.Byte[]:[System.Byte:System.Byte 1]
+  () field Field=System.Int32:System.Int32 2 property Text=System.String:null property Type=System.Type:null property Enum=E8:System.Byte 0 property Numbers=System.Int32[]:null field ObjectField=System.Int64:System.Int64 2
+  () property Text=System.String:"order" field Field=System.Int32:System.Int32 3
+  () field ObjectField=System.Object[]:[System.Type:System.RuntimeType System.Int32, System.String:null]
+  () field ObjectField=System.String:null
+  () field ObjectField=System.Object[]:[System.String:null, System.String:"s", E8:System.Byte 255, System.Object[]:[System.String:null, System.Int32:System.Int32 2]]
+False
+False
+True
+42000

@@ -160,6 +160,7 @@ public sealed partial class FunctionCodeGen
             "AssemblyReferencesAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.AssemblyReferencesTable(), T.NativeInt),
             "NullabilityQueried" => NoteNullabilityQueried(),
             "EnumParseTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.EnumParseTable(), T.NativeInt),
+            "AttributeDataUsed" => _m.NoteAttributeDataUsed(),
             "ReflectionTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.ReflectionTable(), T.NativeInt),
             "DelegateMethodTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.DelegateMethodTable(), T.NativeInt),
             "IsExactClass" => IsExactClass(S(t!), args[0], inv),

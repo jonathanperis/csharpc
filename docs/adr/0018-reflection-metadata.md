@@ -55,7 +55,9 @@ csharpc keeps reflection metadata the same way, generated at compile time by
    `csrt_PropertyRecord` (name, type, accessor records, attributes), and `csrt_FieldRecord` (name, declaring
    type, type, a getter and setter stub, attributes, `FieldAttributes`; listed in CoreCLR's order: instance
    fields, static fields, constants, then the non-private fields of base types). Attributes are factories that
-   construct the attribute object on demand. The layouts are in `src/runtime/csrt.h`, mirrored by
+   construct the attribute object on demand; their `CustomAttributeData` is a constant table the corelib reads
+   (`csrt_AttributeData`, `ModuleCodeGen.AttributeData.cs`: a shape shared by the applications with the same constructor and named
+   members, then one value each), kept only in programs that ask for one. The layouts are in `src/runtime/csrt.h`, mirrored by
    `ReflectionRecords` in the corelib.
 3. **Invocation.** Each invokable method gets a generated stub `object Invoke(object target, object[] args)`
    that unboxes the arguments, calls the method and boxes the result. `MethodBase.Invoke`,

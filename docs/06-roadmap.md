@@ -582,6 +582,9 @@ after the other; instructions by callgrind), largest first:
 - Hashtable from the framework's IL: SR.Format in Insert pulls in composite and number formatting (+30 % size, +3 % instructions) (#373).
 - Release bundle: ship only the framework assemblies the IL route can reach (the bundle grew from 59.9 to 92.7 MB) (#379).
 - Do not link the NonBacktracking regex engine when RegexOptions is a constant without NonBacktracking (#214).
+- Done: `CustomAttributeData` as constant tables (#578): linux-x64 `tracing_throughput` 4 282 048 to 4 029 768 B, `tls_handshake` 7 493 176
+  to 7 136 208 B, `componentmodel_throughput` 3 579 600 to 3 495 320 B, `exprtree` 3 173 352 to 3 105 952 B (NativeAOT 3 788 432, 6 229 200,
+  3 378 736 and 2 992 432 B).
 - An `EventSourceSupport=true` hello world is 4 084 760 B against NativeAOT's 3 726 368 B (linux-x64): most of the difference is
   NativeRuntimeEventSource's manifest metadata, kept for reflection (#455, #529).
 
