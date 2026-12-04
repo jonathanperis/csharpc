@@ -562,6 +562,14 @@ after the other; instructions by callgrind), largest first:
   (1 472 / 1 076 / 693 us) and 8 (924 / 510 / 569) but regresses `CryptoStream` at scale 1 (386 / 980 / 638) and decryption at scale 4
   (519 / 701 / 632). A GC cache of large blocks was not pursued: it keeps dead blocks' contents longer (weaker against use-after-free) and
   slows `CryptoStream` at scales 2 and 4. `ArrayPool.Create`, found on the way, is fixed (#573).
+- Linux sockets, what was tried for connect/accept and `Dns` (#581, not merged): one pool wake-up under way at a time, the last worker to sleep
+  first, signalled after the queue's lock is released, the lock an adaptive mutex. connect/accept 0.82x-1.0x of main's time and `Dns` 0.45x-0.72x on
+  5 CPU models (0.95x-1.0x and 0.92x-1.1x NativeAOT), the interim TechEmpower app unchanged or 1 % faster, but a database-style client with 4
+  connections on 2 CPUs of a Xeon 6975P takes 1.4x-1.6x (0.8x-0.97x on the other four models): there the idle worker's 100 us poll competes with
+  the epoll thread. Main has that state too and usually misses it because its slow wake-ups put the poller to sleep. A shorter poll
+  (`CSRT_POOL_SPIN_US=25`) is 1.0x at 4 connections and 0.65x-0.8x at 8 and 16, but 1.2x-2.9x with one connection and on SocketAsyncEventArgs.
+- Database-style queries over sockets on a Xeon 6975P with 2 CPUs: main takes 1.06x-1.15x NativeAOT's time with 4 connections, 1.45x-1.65x with 8
+  and 1.28x-1.32x with 16 (run 47129464220), the same poll; 0.5x-0.6x with one.
 - IL lowering: List.Add from the framework IL costs 33 % more instructions than the shadow (NoInlining AddWithResize blocks
   promotion of size/version) (#259).
 - Gone when re-measured 2026-12-02 (concurrent / sequential medians of 15 pairs, instructions): BigInteger 0.82x / 0.79x, 314 M against 460 M
@@ -575,6 +583,10 @@ after the other; instructions by callgrind), largest first:
 
 ### Size and compile cost (was #474)
 - Every program that prints a number carries CoreLib's culture start-up (~80 KB) (#431).
+- Executables that grew since their docs/il-first rows were recorded, re-measured on #573: `componentmodel_throughput` 2 800 312 B (2026-11-11,
+  19f86828) to 3 579 320 (NativeAOT 3 378 736), `convert_throughput` 681 944 (2026-11-15, afb28b46) to 1 073 296, `biginteger_throughput` 424 248 to
+  440 536 and `string_throughput` 279 528 to 291 752 (2026-11-20). `crypto_hashing_throughput` (900 840 to 530 592) and
+  `io_filesystem_throughput` (947 808 to 570 472) shrank. The commits are not bisected.
 - Struct method tables lower ToString/Equals/GetHashCode and dispatched interface slots for typeof-only structs (#420).
 - Fold EventSource.IsEnabled() when the program can have no EventListener: Barrier pulls in 190 KB (#429).
 - TLS/X.509 from IL on Linux: executables 1.5x–3.3x the copies' size, compile CPU 3.4x NativeAOT's (#456).
@@ -596,6 +608,11 @@ after the other; instructions by callgrind), largest first:
   contract (#102, docs/il-first/System.Diagnostics.Process.md; Windows keeps csharpc's copy until the Windows Process IL is compiled); System.Net.Sockets, NameResolution and NetworkInformation from the Windows framework IL over the runtime's I/O completion port (#441, ADR 0024's addendum); System.Uri from System.Private.Uri's IL (#442); TimeSpan formatting through CoreLib's TimeSpanFormat (#447); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
   ArrayList and BitArray (#372); BFloat16 and Decimal32/64/128 (#405, docs/il-first/System.Numerics.IeeeTypes.md); Vector2/3/4, Plane,
   Quaternion, Matrix3x2 and Matrix4x4 (#451, docs/il-first/System.Numerics.Vectors.md); System.Half (#410, docs/il-first/System.Half.md).
+
+- `DataTable.Clone()`, `Copy()` and `DataSet.Clone()` (an instance of the same class through reflection, which keeps the serialization constructors,
+  as in NativeAOT) compile System.Private.Xml's reflection-based XmlSerializer, which needs `Array.Copy` on `System.Array`,
+  `AssemblyLoadContext.EnterContextualReflection`, `Type.GetDefaultMembers` and a delegate's `Invoke` as a method body: an explicit diagnostic
+  until then (#583).
 
 ### Native hosting (after #294: #528, #532, #534)
 - Exports (`[UnmanagedCallersOnly(EntryPoint)]`) and `--splitinit` on Windows (COFF/MinGW) and WebAssembly: "not supported by csharpc yet" today.
