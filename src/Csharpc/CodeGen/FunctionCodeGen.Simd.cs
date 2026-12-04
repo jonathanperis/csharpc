@@ -628,7 +628,8 @@ public sealed partial class FunctionCodeGen
                 var ok = NewBlock("simd64.lane.ok");
                 _b.CondBr(_b.ICmp(LLVMIntPredicate.ULT, a[1], L.ConstInt(a[1].Type, 64 / e.Bits)), ok, bad);
                 _b.PositionAtEnd(bad);
-                ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')");
+                // (software on x64: the IL's ThrowHelper)
+                ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values. (Parameter 'index')");
                 _b.PositionAtEnd(ok);
                 return _b.ExtractElement(ToLanes(a[0], lanes), a[1]);
             }
