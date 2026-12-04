@@ -154,6 +154,9 @@ gave 475 / 411 / 412 ms (after: 1.00x). The instruction counts do not move.
 | instructions | 3 037 M | 2 506 M | 3 026 M |
 | stripped size | 4 286 056 B | 4 281 960 B | 3 788 432 B |
 
+Since #578's change (the events' `CustomAttributeData` as constant tables instead of a generated function per attribute, about 1 KB
+each) the stripped size is 4 029 768 B.
+
 The two binaries ran about as many instructions (NativeAOT spends 12 % of its own clearing allocation contexts, csharpc's collector
 does not), but csharpc spent them in three places NativeAOT does not, each fixed in general:
 

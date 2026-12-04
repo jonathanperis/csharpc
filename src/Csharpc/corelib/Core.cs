@@ -176,6 +176,8 @@ namespace CsharpcCoreLib
         /// <summary>The run-time Enum.Parse table (ModuleCodeGen.Enums.cs, EnumParseTable).</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint EnumParseTableAddress();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint ReflectionTableAddress();
+        /// <summary>Always true; a program that lowers this call keeps its attributes' CustomAttributeData descriptions (csrt_AttributeData).</summary>
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool AttributeDataUsed();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint DelegateMethodTableAddress();
         /// <summary>`obj` is non-null and exactly of class T: one method-table compare, inline (no base-type walk).</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool IsExactClass<T>(object obj) where T : class;
