@@ -1,58 +1,58 @@
-Plain 1048576 False TrueFalseFalseFalseFalse
-WithCctor 0 False TrueFalseFalseFalseFalse
-FieldInit 1048576 False TrueFalseFalseFalseFalse
-StaticClass 1048960 False TrueFalseFalseFalseFalse
-AbstractClass 1048704 False TrueFalseFalseFalseFalse
-SealedClass 1048832 False TrueFalseFalseFalseFalse
-SerializableClass 1056768 True TrueFalseFalseFalseFalse
-Struct 1048840 False FalseTrueFalseFalseFalse
-ExplicitStruct 1048848 False FalseFalseTrueFalseFalse
-AutoStruct 1048832 False TrueFalseFalseFalseFalse
-SequentialClass 1114120 False FalseTrueFalseTrueFalse
-AutoCharStruct 1179912 False FalseTrueFalseFalseTrue
-IPlain 1048736 False TrueFalseFalseFalseFalse
-Enum1 256 True TrueFalseFalseFalseFalse
-Delegate1 256 True TrueFalseFalseFalseFalse
-Record 1048576 False TrueFalseFalseFalseFalse
-RecordStruct 1048840 False FalseTrueFalseFalseFalse
-ReadOnly 1048840 False FalseTrueFalseFalseFalse
-Generic`1 1048576 False TrueFalseFalseFalseFalse
-Generic`1 1048576 False TrueFalseFalseFalseFalse
-Nested 1048578 False TrueFalseFalseFalseFalse
-Nested 1048578 False TrueFalseFalseFalseFalse
-Int32 1057033 True FalseTrueFalseFalseFalse
-String 1057025 True TrueFalseFalseFalseFalse
-Object 1056769 True TrueFalseFalseFalseFalse
-Decimal 1057033 True FalseTrueFalseFalseFalse
-DateTime 1057025 True TrueFalseFalseFalseFalse
-List`1 1056769 True TrueFalseFalseFalseFalse
-Dictionary`2 1056769 True TrueFalseFalseFalseFalse
-Nullable`1 1057033 True FalseTrueFalseFalseFalse
-DayOfWeek 257 True TrueFalseFalseFalseFalse
-Action 257 True TrueFalseFalseFalseFalse
-IDisposable 1048737 False TrueFalseFalseFalseFalse
-Exception 1056769 True TrueFalseFalseFalseFalse
-Guid 1057033 True FalseTrueFalseFalseFalse
-TimeSpan 1057033 True FalseTrueFalseFalseFalse
-KeyValuePair`2 1057033 True FalseTrueFalseFalseFalse
-ValueTuple`2 1057025 True TrueFalseFalseFalseFalse
-Math 1048961 False TrueFalseFalseFalseFalse
-Uri 1056769 True TrueFalseFalseFalseFalse
-BindingFlags 257 True TrueFalseFalseFalseFalse
-Int32 GetPid() | Public, Static, HideBySig, PinvokeImpl | 128 | Standard | False | null | 
-Int32 Overload(Int32) | Public, HideBySig | 0 | Standard, HasThis | False | null | Int32 a None False
-Int32 Overload(System.String) | Public, HideBySig | 0 | Standard, HasThis | False | null | System.String a None False
-Int32 Returns() | Public, HideBySig | 0 | Standard, HasThis | False |  | 
-System.Collections.Generic.List`1[System.Object] get_DynamicProperty() | Public, HideBySig, SpecialName | 0 | Standard, HasThis | False |  | 
-System.Object Dynamic(System.Object, System.Collections.Generic.List`1[System.Object], System.Collections.Generic.Dictionary`2[System.String,System.Object[]]) | Public, HideBySig | 0 | Standard, HasThis | False |  | System.Object a None False, System.Collections.Generic.List`1[System.Object] b None False, System.Collections.Generic.Dictionary`2[System.String,System.Object[]] c None False
-Void Defaults(System.DateTime, System.Decimal, Int32, System.String, Struct, System.Nullable`1[Enum1]) | Public, HideBySig | 0 | Standard, HasThis | False | null | System.DateTime d Optional, HasDefault True, System.Decimal m Optional True, Int32 i Optional, HasDefault True, System.String s Optional, HasDefault True, Struct v Optional, HasDefault True, System.Nullable`1[Enum1] e Optional, HasDefault True
-Void NoInlining() | Public, HideBySig | 8 | Standard, HasThis | False | null | 
-Void Static() | Public, Static, HideBySig | 0 | Standard | False | null | 
-Void Synchronized() | Public, HideBySig | 288 | Standard, HasThis | False | null | 
-Void Virtual() | Public, Virtual, HideBySig, VtableLayoutMask | 0 | Standard, HasThis | False | null | 
-Void set_DynamicProperty(System.Collections.Generic.List`1[System.Object]) | Public, HideBySig, SpecialName | 0 | Standard, HasThis | False | null | System.Collections.Generic.List`1[System.Object] value None False
-Void .ctor() True Standard, HasThis 0 False
-Void .ctor(Int32) True Standard, HasThis 0 False
+Plain 1048576 False TrueFalseFalse0
+WithCctor 0 False TrueFalseFalse0
+FieldInit 1048576 False TrueFalseFalse0
+StaticClass 1048960 False TrueFalseFalse0
+AbstractClass 1048704 False TrueFalseFalse0
+SealedClass 1048832 False TrueFalseFalse0
+SerializableClass 1056768 True TrueFalseFalse0
+Struct 1048840 False FalseTrueFalse0
+ExplicitStruct 1048848 False FalseFalseTrue0
+AutoStruct 1048832 False TrueFalseFalse0
+SequentialClass 1114120 False FalseTrueFalse65536
+AutoCharStruct 1179912 False FalseTrueFalse131072
+IPlain 1048736 False TrueFalseFalse0
+Enum1 256 True TrueFalseFalse0
+Delegate1 256 True TrueFalseFalse0
+Record 1048576 False TrueFalseFalse0
+RecordStruct 1048840 False FalseTrueFalse0
+ReadOnly 1048840 False FalseTrueFalse0
+Generic`1 1048576 False TrueFalseFalse0
+Generic`1 1048576 False TrueFalseFalse0
+Nested 1048578 False TrueFalseFalse0
+Nested 1048578 False TrueFalseFalse0
+Int32 1057033 True FalseTrueFalse0
+String 1057025 True TrueFalseFalse0
+Object 1056769 True TrueFalseFalse0
+Decimal 1057033 True FalseTrueFalse0
+DateTime 1057025 True TrueFalseFalse0
+List`1 1056769 True TrueFalseFalse0
+Dictionary`2 1056769 True TrueFalseFalse0
+Nullable`1 1057033 True FalseTrueFalse0
+DayOfWeek 257 True TrueFalseFalse0
+Action 257 True TrueFalseFalse0
+IDisposable 1048737 False TrueFalseFalse0
+Exception 1056769 True TrueFalseFalse0
+Guid 1057033 True FalseTrueFalse0
+TimeSpan 1057033 True FalseTrueFalse0
+KeyValuePair`2 1057033 True FalseTrueFalse0
+ValueTuple`2 1057025 True TrueFalseFalse0
+Math 1048961 False TrueFalseFalse0
+Uri 1056769 True TrueFalseFalse0
+BindingFlags 257 True TrueFalseFalse0
+Int32 GetPid() | Public, Static, HideBySig, PinvokeImpl | 128 | 0 | False | null | 
+Int32 Overload(Int32) | Public, HideBySig | 0 | HasThis | False | null | Int32 a None False
+Int32 Overload(System.String) | Public, HideBySig | 0 | HasThis | False | null | System.String a None False
+Int32 Returns() | Public, HideBySig | 0 | HasThis | False |  | 
+System.Collections.Generic.List`1[System.Object] get_DynamicProperty() | Public, HideBySig, SpecialName | 0 | HasThis | False |  | 
+System.Object Dynamic(System.Object, System.Collections.Generic.List`1[System.Object], System.Collections.Generic.Dictionary`2[System.String,System.Object[]]) | Public, HideBySig | 0 | HasThis | False |  | System.Object a None False, System.Collections.Generic.List`1[System.Object] b None False, System.Collections.Generic.Dictionary`2[System.String,System.Object[]] c None False
+Void Defaults(System.DateTime, System.Decimal, Int32, System.String, Struct, System.Nullable`1[Enum1]) | Public, HideBySig | 0 | HasThis | False | null | System.DateTime d Optional, HasDefault True, System.Decimal m Optional True, Int32 i Optional, HasDefault True, System.String s Optional, HasDefault True, Struct v Optional, HasDefault True, System.Nullable`1[Enum1] e Optional, HasDefault True
+Void NoInlining() | Public, HideBySig | 8 | HasThis | False | null | 
+Void Static() | Public, Static, HideBySig | 0 | 0 | False | null | 
+Void Synchronized() | Public, HideBySig | 288 | HasThis | False | null | 
+Void Virtual() | Public, Virtual, HideBySig, VtableLayoutMask | 0 | HasThis | False | null | 
+Void set_DynamicProperty(System.Collections.Generic.List`1[System.Object]) | Public, HideBySig, SpecialName | 0 | HasThis | False | null | System.Collections.Generic.List`1[System.Object] value None False
+Void .ctor() True HasThis 0 False
+Void .ctor(Int32) True HasThis 0 False
 Int32 Get() Public, Static, Virtual, HideBySig, Abstract
 Int32 Instance() Public, Virtual, HideBySig, VtableLayoutMask, Abstract
 Int32 Virtual() Public, Static, Virtual, HideBySig
