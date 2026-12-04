@@ -1423,9 +1423,11 @@ public sealed partial class ModuleCodeGen
         var definition = method.OriginalDefinition;
         if (il is null) return SourceMethodAttributes(definition);
         var row = il.MethodDefinitionOf(definition);
-        // [DllImport] and [PreserveSig] are pseudo-custom attributes CoreCLR adds from the method's flags.
-        var pseudoFlags = (row.Attributes & System.Reflection.MethodAttributes.PinvokeImpl) != 0 || (row.ImplAttributes & System.Reflection.MethodImplAttributes.PreserveSig) != 0;
-        return new AttributeSet(DecodeAttributes(il, row.GetCustomAttributes(), IlGenericContext.For(definition)).ToList(), 0, pseudoFlags);
+        // [PreserveSig] is a pseudo-custom attribute taken from the method's flags ([DllImport] is another in CoreCLR; NativeAOT keeps none).
+        var list = DecodeAttributes(il, row.GetCustomAttributes(), IlGenericContext.For(definition)).ToList();
+        var pseudo = (row.ImplAttributes & System.Reflection.MethodImplAttributes.PreserveSig) != 0 && PseudoAttribute(PreserveSigName) is { } preserve ? preserve : null;
+        if (pseudo is not null) list.Add(pseudo);
+        return new AttributeSet(list, pseudo is null ? 0 : 1, false);
     }
 
     private IEnumerable<AttributeInstance> MemberAttributeInstances(IMethodSymbol method, IlAssembly? il) => MethodAttributeSet(method, il).Instances;
