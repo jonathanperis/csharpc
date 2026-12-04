@@ -397,3 +397,4 @@ wasi 1782_wait_in_progress_disposed_handle  needs threads: WebAssembly runs work
 wasi 1783_registered_wait_platform     needs threads: WebAssembly runs work items on its one thread, and RegisterWaitForSingleObject's thread can't start (PlatformNotSupportedException, as .NET's single-threaded WASI)
 wasi 1784_registered_wait_mutex        needs threads: WebAssembly runs work items on its one thread, and RegisterWaitForSingleObject's thread can't start (PlatformNotSupportedException, as .NET's single-threaded WASI)
 windows 1784_registered_wait_mutex     NativeAOT's registered waits are the Windows thread pool's, and registering a mutex there ends the process; csharpc throws an explicit NotSupportedException
+arm64 1813_vector_struct_layout        live: Vector256 and Vector512 are aligned to 16 on arm64 (to their size on x64)

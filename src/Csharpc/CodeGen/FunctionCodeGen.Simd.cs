@@ -93,7 +93,7 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef View(LLVMValueRef raw, SimdElement e) => _b.Cast(LLVMOpcode.BitCast, raw, VectorOf(e));
     private LLVMValueRef IntView(LLVMValueRef raw, SimdElement e) => _b.Cast(LLVMOpcode.BitCast, raw, IntVectorOf(e));
-    private LLVMValueRef Raw(LLVMValueRef typed) => _b.Cast(LLVMOpcode.BitCast, typed, Vector64Accelerated && T.Target.SizeOf(typed.Type) == 8 ? RawVector64 : RawVector);
+    private LLVMValueRef Raw(LLVMValueRef typed) => _b.Cast(LLVMOpcode.BitCast, typed, T.Target.SizeOf(typed.Type) == 8 ? RawVector64 : RawVector);
 
     private LLVMValueRef Splat(LLVMValueRef scalar, SimdElement e)
     {
@@ -387,27 +387,15 @@ public sealed partial class FunctionCodeGen
                 return AllSet(equal, e);
             }
             case "get_Alignment": return L.ConstInt(L.I32, e.Width / 8); // ISimdVector<Vector128<T>, T>.Alignment: the vector's size
-            case "Create" when a.Length == 2 && a[0].Type.Kind == LLVMTypeKind.Array: // Create(Vector64<T> lower, Vector64<T> upper)
-            {
-                var bytes = Native.LLVMGetPoison(RawVector);
-                for (var i = 0; i < 16; i++) bytes = _b.InsertElement(bytes, _b.ExtractValue(a[i / 8], (uint)(i % 8)), L.ConstInt(L.I32, i));
-                return bytes;
-            }
-            case "Create" when a.Length == 2 && Vector64Accelerated && a[0].Type == RawVector64 && e.Width == 128: return ArmConcat(a[0], a[1]);
-            case "GetLower" or "GetUpper" when a.Length == 1 && Vector64Accelerated:
+            case "Create" when a.Length == 2 && a[0].Type == RawVector64 && e.Width == 128: return ArmConcat(a[0], a[1]); // Create(Vector64<T> lower, Vector64<T> upper)
+            case "GetLower" or "GetUpper" when a.Length == 1:
                 return ShuffleConst(a[0], Native.LLVMGetPoison(RawVector), Enumerable.Range(name == "GetLower" ? 0 : 8, 8));
-            case "WithLower" or "WithUpper" when a.Length == 2 && Vector64Accelerated: // the other half kept
+            case "WithLower" or "WithUpper" when a.Length == 2: // the other half kept
             {
                 var halves = VecType(L.I64, 2);
                 return Raw(_b.InsertElement(_b.Cast(LLVMOpcode.BitCast, a[0], halves), _b.Cast(LLVMOpcode.BitCast, a[1], L.I64), L.ConstInt(L.I32, name == "WithLower" ? 0 : 1)));
             }
             case "ToVector128" or "ToVector128Unsafe" when a.Length == 1 && a[0].Type == RawVector64: return ArmToVector128(a[0]); // (Unsafe leaves the upper half undefined)
-            case "GetLower" or "GetUpper" when a.Length == 1:
-            {
-                var half = Native.LLVMGetPoison(LlvmContext.Array(L.I8, 8));
-                for (var i = 0; i < 8; i++) half = _b.InsertValue(half, _b.ExtractElement(a[0], L.ConstInt(L.I32, (name == "GetLower" ? 0 : 8) + i)), (uint)i);
-                return half;
-            }
             case "Sum" when a.Length == 1: return PairwiseSum(View(a[0], e), e); // the order is only visible for floats
             case "CopyTo" when a.Length == (target.IsStatic ? 2 : 1) && a[^1].Type.Kind == LLVMTypeKind.Struct: // CopyTo(Span<T> destination), as an instance (Vector<T>) or an extension (Vector128)
             {
@@ -552,24 +540,12 @@ public sealed partial class FunctionCodeGen
     /// <summary>
     /// The Vector64 statics the framework's 128-bit paths use where an ISA class would (Ascii's widening loader without Sse2:
     /// <c>Vector64.LoadUnsafe</c>, then <c>Vector64.Widen</c> and <c>Vector128.Create(lower, upper)</c>). A Vector64&lt;T&gt; stays 8 bytes
-    /// (<c>[8 x i8]</c>); its lanes are viewed as an LLVM vector for the operation. Other members are an explicit diagnostic.
+    /// (<c>&lt;8 x i8&gt;</c>, aligned to 8 as .NET's); its lanes are viewed as an LLVM vector for the operation. Other members are an explicit diagnostic.
     /// </summary>
     private LLVMValueRef TryVector64(IMethodSymbol target, LLVMValueRef[] a, IOperation at)
     {
-        var bytes = LlvmContext.Array(L.I8, 8);
-        LLVMValueRef ToLanes(LLVMValueRef value, SimdElement e)
-        {
-            var v = Native.LLVMGetPoison(Native.LLVMVectorType(L.I8, 8));
-            for (var i = 0; i < 8; i++) v = _b.InsertElement(v, _b.ExtractValue(value, (uint)i), L.ConstInt(L.I32, i));
-            return _b.Cast(LLVMOpcode.BitCast, v, Native.LLVMVectorType(e.Llvm, (uint)(64 / e.Bits)));
-        }
-        LLVMValueRef FromLanes(LLVMValueRef lanes)
-        {
-            var v = _b.Cast(LLVMOpcode.BitCast, lanes, Native.LLVMVectorType(L.I8, 8));
-            var r = Native.LLVMGetPoison(bytes);
-            for (var i = 0; i < 8; i++) r = _b.InsertValue(r, _b.ExtractElement(v, L.ConstInt(L.I32, i)), (uint)i);
-            return r;
-        }
+        LLVMValueRef ToLanes(LLVMValueRef value, SimdElement e) => _b.Cast(LLVMOpcode.BitCast, value, Native.LLVMVectorType(e.Llvm, (uint)(64 / e.Bits)));
+        LLVMValueRef FromLanes(LLVMValueRef lanes) => _b.Cast(LLVMOpcode.BitCast, lanes, RawVector64);
         ITypeSymbol? elementType = target.IsGenericMethod ? target.TypeArguments[0]
             : target.Parameters.Select(p => p.Type).OfType<INamedTypeSymbol>().FirstOrDefault(t => t.Name == "Vector64")?.TypeArguments[0]
                 ?? (target.ReturnType is INamedTypeSymbol { Name: "Vector64", Arity: 1 } result ? result.TypeArguments[0] : null);
@@ -589,9 +565,7 @@ public sealed partial class FunctionCodeGen
             {
                 var load = _b.Load(Native.LLVMVectorType(L.I8, 8), a.Length == 2 ? Offset(a[0], a[1], e) : a[0]);
                 Native.LLVMSetAlignment(load, 1);
-                var r = Native.LLVMGetPoison(bytes);
-                for (var i = 0; i < 8; i++) r = _b.InsertValue(r, _b.ExtractElement(load, L.ConstInt(L.I32, i)), (uint)i);
-                return r;
+                return load;
             }
             case "Create" when a.Length == 1 && a[0].Type == e.Llvm: // every lane the value
             {

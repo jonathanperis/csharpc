@@ -70,9 +70,12 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
         // Vector64/128/256<T>: opaque bytes. csharpc has no SIMD operations yet (their IsHardwareAccelerated
         // and the ISA classes' IsSupported fold to false); locals and fields of these types still need a size.
         // Vector128<T> is <16 x i8> whatever T (FunctionCodeGen.Simd.cs); the others stay bytes.
-        // (so is Vector64<T> as <8 x i8> on arm64)
+        // The others are bytes with .NET's alignment, which a struct holding one lays out by (#586): Vector64 is <8 x i8> (8 bytes, aligned to 8);
+        // Vector256/512 are vectors aligned to their size on x64, as NativeAOT lays them out there, and 16-byte vectors elsewhere (aligned to 16,
+        // as on arm64).
         INamedTypeSymbol n when SimdVectorBytes(n) is { } bytes => n.Name is "Vector128" or "Vector" ? Native.LLVMVectorType(Llvm.I8, 16)
-            : bytes == 8 && Target.IsAArch64 ? Native.LLVMVectorType(Llvm.I8, 8) : LlvmContext.Array(Llvm.I8, bytes),
+            : bytes == 8 ? Native.LLVMVectorType(Llvm.I8, 8)
+            : Target.IsX86_64 ? Native.LLVMVectorType(Llvm.I8, bytes) : LlvmContext.Array(Native.LLVMVectorType(Llvm.I8, 16), bytes / 16),
         { TypeKind: TypeKind.Struct } => throw CompileError.Unsupported($"struct '{type}'", type),
         { TypeKind: TypeKind.TypeParameter } => throw CompileError.Unsupported($"generic type parameter '{type}'", type),
         _ => throw CompileError.Unsupported($"type '{type}'", type),
