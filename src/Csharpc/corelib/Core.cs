@@ -176,6 +176,8 @@ namespace CsharpcCoreLib
         /// <summary>The run-time Enum.Parse table (ModuleCodeGen.Enums.cs, EnumParseTable).</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint EnumParseTableAddress();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint ReflectionTableAddress();
+        /// <summary>Always true; a program that lowers this call keeps its attributes' CustomAttributeData descriptions (csrt_AttributeData).</summary>
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool AttributeDataUsed();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint DelegateMethodTableAddress();
         /// <summary>`obj` is non-null and exactly of class T: one method-table compare, inline (no base-type walk).</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool IsExactClass<T>(object obj) where T : class;
@@ -212,6 +214,7 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint csrt_type_handle(Type type);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_object_memberwise_clone(object o);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe Type csrt_type_from_mt(void* mt);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern Type csrt_type_make_byref(Type element, nint typeInfoTable);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern Array csrt_array_create_instance(Type element, long length, nint table);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_type_uninitialized_object(Type type, nint table);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern Type csrt_type_find(string name, bool ignoreCase, nint table);
