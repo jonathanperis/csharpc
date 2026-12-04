@@ -399,3 +399,7 @@ wasi 1784_registered_wait_mutex        needs threads: WebAssembly runs work item
 windows 1784_registered_wait_mutex     NativeAOT's registered waits are the Windows thread pool's, and registering a mutex there ends the process; csharpc throws an explicit NotSupportedException
 arm64 1813_vector_struct_layout        live: Vector256 and Vector512 are aligned to 16 on arm64 (to their size on x64)
 wasi 1813_vector_struct_layout         the recording is x64 NativeAOT's, which aligns Vector256/512 to their size; on wasm32 csharpc aligns them to 16 as on arm64 (not verified against .NET on WASI)
+arm64 1812_vector_shuffle_native_lanes live: ShuffleNative is TBL on arm64 (zero for an index outside the vector) and PSHUFB on x64 (wraps); WithElement's exception message names the parameter on arm64 only
+wasi 1812_vector_shuffle_native_lanes  ShuffleNative is the platform's shuffle: the recording is x64's PSHUFB, which wraps an index outside the vector
+arm64 1225_numerics_vectors            live: the Vector4 indexer's exception names its parameter on arm64 (WithElement's throw helper), not on x64 (RyuJIT's range check); compared with the PublishAot build there
+arm64 1814_vector64_get_element_range  live: Vector64 is hardware on arm64, where RyuJIT's range check names no parameter (the recording is x64's software throw helper)

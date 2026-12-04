@@ -241,8 +241,10 @@ public sealed partial class FunctionCodeGen
         if (!IsSimdClass(owner) && constrained is null) return null;
         var arguments = inv.Arguments.OrderBy(a => a.Parameter!.Ordinal).Select(a => EmitArgument(a, target)).ToArray();
         // The element type: the vector the operation produces or takes first, else its type argument.
+        // (Vector.Equals(Vector<double>, Vector<double>) and its siblings return Vector<long>: they compare the operands' lanes)
+        var comparison = target.Name is "Equals" or "GreaterThan" or "GreaterThanOrEqual" or "LessThan" or "LessThanOrEqual";
         var vector = constrained
-            ?? (IsSimdStruct(target.ReturnType) ? (INamedTypeSymbol)target.ReturnType
+            ?? (IsSimdStruct(target.ReturnType) && !comparison ? (INamedTypeSymbol)target.ReturnType
                 : target.Parameters.Select(p => p.Type).OfType<INamedTypeSymbol>().FirstOrDefault(IsSimdStruct));
         var instance = inv.Instance is null ? default : EmitValue(inv.Instance);
         if (vector is not null) return EmitSimd(target, vector, instance, arguments, inv);
@@ -269,13 +271,16 @@ public sealed partial class FunctionCodeGen
         LLVMValueRef Shift(LLVMOpcode opcode, LLVMValueRef count)
         {
             // The count is taken modulo the element width, as the hardware shifts and .NET's do.
+            // A floating-point lane is shifted as its bits.
+            var bits = e.IsFloat ? e with { Llvm = e.Bits == 32 ? L.I32 : L.I64, IsFloat = false } : e;
             var masked = _b.BinOp(LLVMOpcode.And, count.Type.IntWidth == 32 ? count : _b.Cast(LLVMOpcode.Trunc, count, L.I32), L.ConstInt(L.I32, e.Bits - 1));
             var lane = e.Bits == 64 ? _b.Cast(LLVMOpcode.ZExt, masked, L.I64) : e.Bits == 32 ? masked : _b.Cast(LLVMOpcode.Trunc, masked, e.Llvm);
-            return Raw(_b.BinOp(opcode, View(a[0], e), Splat(lane, e)));
+            return Raw(_b.BinOp(opcode, View(a[0], bits), Splat(lane, bits)));
         }
-        // The *WhereAllBitsSet helpers' lanes: any vector for Vector64; Vector128's take the comparison masks the span code passes them as they are.
-        LLVMValueRef AllBits() => e.Width != 64 ? a[0] : Raw(_b.Cast(LLVMOpcode.SExt, _b.ICmp(LLVMIntPredicate.EQ, IntView(a[0], e), Native.LLVMConstAllOnes(IntVectorOf(e))), IntVectorOf(e)));
-        LLVMOpcode RightShift() => e.IsSigned && !e.IsFloat ? LLVMOpcode.AShr : LLVMOpcode.LShr;
+        // The *WhereAllBitsSet helpers' lanes: those with every bit set (bits, not values: float lanes too). The operand need not be a comparison mask;
+        // where it is one (sext of <N x i1>), InstCombine folds this comparison back to it.
+        LLVMValueRef AllBits() => Raw(_b.Cast(LLVMOpcode.SExt, _b.ICmp(LLVMIntPredicate.EQ, IntView(a[0], e), Native.LLVMConstAllOnes(IntVectorOf(e))), IntVectorOf(e)));
+        LLVMOpcode RightShift() => e.IsSigned ? LLVMOpcode.AShr : LLVMOpcode.LShr; // (a floating-point lane's bits too, as RyuJIT's)
 
         switch (name)
         {
@@ -467,7 +472,7 @@ public sealed partial class FunctionCodeGen
             case "ConditionalSelect": return _b.BinOp(LLVMOpcode.Or, _b.BinOp(LLVMOpcode.And, a[1], a[0]), _b.BinOp(LLVMOpcode.And, a[2], _b.Not(a[0])));
             case "ExtractMostSignificantBits":
                 return _b.Cast(LLVMOpcode.ZExt, MaskBits(a[0], e), L.I32);
-            // ISimdVector's helpers over a comparison mask (every lane all ones or zero), which the generic span code uses:
+            // ISimdVector's helpers, which the generic span code uses over comparison masks:
             case "AnyWhereAllBitsSet": return AnySet(AllBits(), e);
             case "AllWhereAllBitsSet": return AllSet(AllBits(), e);
             case "NoneWhereAllBitsSet": return _b.Not(AnySet(AllBits(), e));
@@ -495,11 +500,28 @@ public sealed partial class FunctionCodeGen
                 return _b.ExtractElement(View(vector, e), index);
             }
             case "WithElement":
-                CheckLane(a[1], e);
+                // (RyuJIT does not expand Vector<T>'s, nor any on arm64: the message is the IL's own throw helper's there)
+                CheckLane(a[1], e, target.ContainingType.Name == "Vector" || Vector64Accelerated ? " (Parameter 'index')" : "");
                 return Raw(_b.InsertElement(View(a[0], e), a[2], a[1]));
             // arm64, bytes by run-time indices: TBL, which also gives zero for an index outside the table
-            case "Shuffle" or "ShuffleNative" when Vector64Accelerated && e.Bits == 8 && Native.LLVMIsConstant(a[1]) == 0:
+            case "Shuffle" when Vector64Accelerated && e.Bits == 8 && Native.LLVMIsConstant(a[1]) == 0:
                 return ArmIntrinsic($"neon.tbl1.v{e.Count}i8", raw, e.Width == 64 ? ArmToVector128(a[0]) : a[0], a[1]);
+            // The platform's instruction, as NativeAOT: each lane's low index byte scaled to bytes, plus the byte's place in its lane. x64's PSHUFB then
+            // gives zero for a byte with its high bit set and wraps the others; arm64's TBL gives zero past the table.
+            case "ShuffleNative" when Vector64Accelerated || e.Width == 128 && _m.Types.Target.HasX86Feature("ssse3"):
+            {
+                var (size, bytes) = (e.Bits / 8, e.Width / 8);
+                var control = a[1];
+                if (size > 1)
+                {
+                    LLVMValueRef Bytes(Func<int, int> value) => Native.LLVMConstVector([.. Enumerable.Range(0, bytes).Select(i => L.ConstInt(L.I8, value(i)))], (uint)bytes);
+                    control = ShuffleConst(control, Native.LLVMGetPoison(raw), Enumerable.Range(0, bytes).Select(i => i / size * size));
+                    control = _b.BinOp(LLVMOpcode.Shl, control, Bytes(_ => System.Numerics.BitOperations.Log2((uint)size)));
+                    control = _b.BinOp(LLVMOpcode.Or, control, Bytes(i => i % size));
+                }
+                return Vector64Accelerated ? ArmIntrinsic($"neon.tbl1.v{bytes}i8", raw, e.Width == 64 ? ArmToVector128(a[0]) : a[0], control)
+                    : X86Intrinsic("llvm.x86.ssse3.pshuf.b.128", raw, a[0], control);
+            }
             case "Shuffle" or "ShuffleNative":
             {
                 // lane i = vector[indices[i]], or zero when the index is outside 0..Count-1 (negative included), for constant and run-time indices:
@@ -580,7 +602,8 @@ public sealed partial class FunctionCodeGen
                 var ok = NewBlock("simd64.lane.ok");
                 _b.CondBr(_b.ICmp(LLVMIntPredicate.ULT, a[1], L.ConstInt(a[1].Type, 64 / e.Bits)), ok, bad);
                 _b.PositionAtEnd(bad);
-                ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')");
+                // (software on x64: the IL's ThrowHelper)
+                ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values. (Parameter 'index')");
                 _b.PositionAtEnd(ok);
                 return _b.ExtractElement(ToLanes(a[0], lanes), a[1]);
             }
@@ -614,13 +637,13 @@ public sealed partial class FunctionCodeGen
     /// GetElement / WithElement throw ArgumentOutOfRangeException for an index outside the vector: RyuJIT expands them with its range-check
     /// helper (the parameterless exception, "Specified argument was out of the range of valid values."), on the JIT and NativeAOT alike.
     /// </summary>
-    private void CheckLane(LLVMValueRef index, SimdElement e)
+    private void CheckLane(LLVMValueRef index, SimdElement e, string parameter = "")
     {
         var bad = NewBlock("simd.lane.bad");
         var ok = NewBlock("simd.lane.ok");
         _b.CondBr(_b.ICmp(LLVMIntPredicate.ULT, index, L.ConstInt(index.Type, e.Count)), ok, bad);
         _b.PositionAtEnd(bad);
-        ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values.");
+        ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values." + parameter);
         _b.PositionAtEnd(ok);
     }
 }

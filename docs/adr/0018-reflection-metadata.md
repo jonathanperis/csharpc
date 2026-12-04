@@ -118,6 +118,13 @@ csharpc keeps reflection metadata the same way, generated at compile time by
   direct `typeof` initializers and assignments count, not `cond ? typeof(A) : typeof(B)` (which ILLink merges); fields and
   `obj.GetType()` aren't followed by ILLink either. A local captured by a lambda is followed in source but not in IL (the
   closure field). Test: `tests/samples/993_reflection_typeof_local_flow`.
+- Accepted difference (owner's decision, 2026-12-03, #589): `Type.GetInterfaces()` lists every interface the type implements, in the
+  JIT's order. NativeAOT trims the list to the interfaces the program uses and reorders it (6 for `typeof(int)`), which depends on the
+  whole program.
+- Where NativeAOT and the JIT differ, csharpc answers as NativeAOT (#588, #589): `MethodBase.CallingConvention` without `Standard`, no
+  `[DllImport]` in a P/Invoke's attribute lists, no generic arguments on an array type, a by-ref type that is no subclass of object.
+  `GetCustomAttributes()` (and `GetCustomAttributesData()`) of all attributes of a CoreLib type is an explicit error: csharpc keeps only
+  some of them.
 - Attributes csc synthesizes (2026-11-06, `ModuleCodeGen.SourceAttributes.cs`): Roslyn's symbols list the attributes the
   source writes (pseudo-custom ones like `[MethodImpl]` included) and omit those csc adds to metadata, so a list taken from
   them differs from the JIT's. Source members now list what csharpc reproduces exactly: `[CompilerGenerated]` (with
