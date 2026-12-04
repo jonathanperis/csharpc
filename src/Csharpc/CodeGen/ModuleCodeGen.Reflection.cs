@@ -1237,7 +1237,8 @@ public sealed partial class ModuleCodeGen
             Flags = (method.IsOverride && InheritsNoAttributes(method) ? 2u /* CSRT_METHOD_NO_INHERITED_ATTRIBUTES */ : 0)
                 | (genericDefinition ? 4u /* CSRT_METHOD_GENERIC_DEFINITION */ : 0)
                 | (method.RefKind != RefKind.None ? 8u /* CSRT_METHOD_BYREF_RETURN */ : 0)
-                | (method.IsInitOnly ? 16u /* CSRT_METHOD_INIT_ONLY */ : 0) | (HasModReqIn(method.RefCustomModifiers) ? 32u /* CSRT_METHOD_RETURN_MODREQ_IN */ : 0),
+                | (method.IsInitOnly ? 16u /* CSRT_METHOD_INIT_ONLY */ : 0) | (HasModReqIn(method.RefCustomModifiers) ? 32u /* CSRT_METHOD_RETURN_MODREQ_IN */ : 0)
+                | (HasReturnRow(definition, ilParameters) ? 64u /* CSRT_METHOD_RETURN_ROW */ : 0),
         };
         // The reflection stub is a root of the program: what it calls is reachable (IL failures there are errors).
         if (invokable && !deferred) NoteReference(method, virtualCall: method.MethodKind != MethodKind.Constructor);
@@ -1338,6 +1339,14 @@ public sealed partial class ModuleCodeGen
         }
         return rows;
     }
+
+    /// <summary>
+    /// Whether the return value has a parameter row: an IL method's table says; csc writes one for declared or synthesized attributes
+    /// ([IsReadOnly], [Dynamic]...). One only [Nullable] may call for is the list's own "unknown" bit.
+    /// </summary>
+    private static bool HasReturnRow(IMethodSymbol method, Dictionary<int, (IlAssembly Assembly, Parameter Row)>? ilParameters) =>
+        ilParameters is not null ? ilParameters.ContainsKey(0)
+            : !method.GetReturnTypeAttributes().IsEmpty || method.RefKind == RefKind.RefReadOnly || NeedsTypeAttribute(method.ReturnType);
 
     /// <summary>modreq(InAttribute): ref readonly returns, and in parameters of virtual, interface and delegate methods.</summary>
     private static bool HasModReqIn(ImmutableArray<CustomModifier> modifiers) => modifiers.Any(m => m is { IsOptional: false, Modifier.Name: "InAttribute" });

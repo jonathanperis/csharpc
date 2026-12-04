@@ -792,7 +792,18 @@ namespace CsharpcCoreLib
             {
                 AttrsImpl = ParameterAttributes.None;
                 // A return value with a parameter row (its attributes hang off one) has the row's empty name; one without has none.
-                if (methodRecord != null && (ReflectionRecords.MethodReturnAttributeCount(methodRecord) & 0xFFFFFF) != 0) NameImpl = "";
+                if (methodRecord != null && ((ReflectionRecords.MethodExtraFlags(methodRecord) & 64) != 0 || (ReflectionRecords.MethodReturnAttributeCount(methodRecord) & 0xFFFFFF) != 0))
+                    NameImpl = "";
+            }
+        }
+
+        public override string Name
+        {
+            get
+            {
+                if (_record == null && NameImpl == null && _methodRecord != null && (ReflectionRecords.MethodReturnAttributeCount(_methodRecord) & ReflectionRuntime.AttributesUnknown) != 0)
+                    throw new NotSupportedException("The name of the return parameter of '" + Member + "' is not supported by csharpc yet (it depends on attributes csharpc can't reproduce exactly).");
+                return NameImpl;
             }
         }
 

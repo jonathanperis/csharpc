@@ -381,6 +381,7 @@ typedef struct csrt_ParameterRecord {
 enum { CSRT_METHOD_SOURCE_LAMBDA = 1 /* a lambda/local function lowered by csharpc: no .NET name */,
        CSRT_METHOD_NO_INHERITED_ATTRIBUTES = 2 /* an override whose overridden methods have no inheritable attributes */,
        CSRT_METHOD_INIT_ONLY = 16 /* an init accessor: modreq(IsExternalInit) on its return */, CSRT_METHOD_RETURN_MODREQ_IN = 32,
+       CSRT_METHOD_RETURN_ROW = 64 /* the return value has a parameter row (its ParameterInfo's name is "", not null) */,
        CSRT_METHOD_BYREF_RETURN = 8 /* return_type is the element type of a by-ref return */,
        CSRT_METHOD_GENERIC_DEFINITION = 4 /* a generic method definition: its signature's method type parameters are not described */ };
 typedef struct csrt_MethodRecord {
