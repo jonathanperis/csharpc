@@ -1,0 +1,1 @@
+Vector128.ShuffleNative is the platform's instruction: the JIT picks AVX ones on a CPU that has them, NativeAOT's default x64 target PSHUFB

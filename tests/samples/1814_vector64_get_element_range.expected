@@ -1,0 +1,21 @@
+byte GetElement 0: 1
+int GetElement 0: 10
+double GetElement 0: 1.5
+byte GetElement 1: 2
+int GetElement 1: 10
+double GetElement 1: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+byte GetElement 2: 3
+int GetElement 2: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+double GetElement 2: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+byte GetElement 7: 8
+int GetElement 7: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+double GetElement 7: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+byte GetElement 8: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+int GetElement 8: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+double GetElement 8: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+byte GetElement -1: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+int GetElement -1: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+double GetElement -1: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+byte GetElement 2147483647: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+int GetElement 2147483647: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
+double GetElement 2147483647: ArgumentOutOfRangeException: Specified argument was out of the range of valid values. (Parameter 'index')
