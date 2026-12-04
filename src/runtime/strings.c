@@ -27,7 +27,7 @@ int32_t csrt_string_compare_ordinal(csrt_String* a, csrt_String* b) {
     return a->length - b->length;
 }
 
-/// Bytes from the OS random number generator. A failing generator stops the program: carrying on with a predictable value would hand
+/// Bytes from the OS's cryptographically secure random number generator. A failing generator stops the program: carrying on with a predictable value would hand
 /// an attacker the seed of every string hash (hash flooding).
 void csrt_os_random(void* buffer, size_t count) {
     uint8_t* bytes = buffer;
@@ -40,6 +40,11 @@ void csrt_os_random(void* buffer, size_t count) {
 #elif defined(__wasi__)
     // WASI preview 1 random_get (wasi-libc's headers declare no getentropy)
     if (__wasi_random_get(bytes, count) != 0) abort();
+#elif defined(__APPLE__)
+    // What .NET's libSystem.Native takes on Apple platforms (pal_random.c, HAVE_ARC4RANDOM_BUF): the system's ChaCha20 generator,
+    // seeded and reseeded from the kernel's entropy and safe across fork, documented by Apple as cryptographically secure. It cannot
+    // fail and costs no system call per request; getentropy cost one per Guid.NewGuid (2.16x NativeAOT's time on macOS arm64).
+    arc4random_buf(bytes, count);
 #else
     while (count > 0) {
         size_t n = count > 256 ? 256 : count; // getentropy's limit
