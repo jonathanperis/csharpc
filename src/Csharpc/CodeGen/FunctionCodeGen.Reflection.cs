@@ -274,7 +274,9 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>The primitive a constant value is (int for 5, double for 1.5).</summary>
-    private ITypeSymbol ConstantTypeOf(object value) => _m.Compilation.GetSpecialType(value switch
+    private ITypeSymbol ConstantTypeOf(object value) => ConstantTypeOf(_m.Compilation, value);
+
+    internal static ITypeSymbol ConstantTypeOf(Compilation compilation, object value) => compilation.GetSpecialType(value switch
     {
         bool => SpecialType.System_Boolean, char => SpecialType.System_Char, sbyte => SpecialType.System_SByte,
         byte => SpecialType.System_Byte, short => SpecialType.System_Int16, ushort => SpecialType.System_UInt16,
@@ -351,44 +353,5 @@ public sealed partial class FunctionCodeGen
                 return Box(raw, source, at);
             }
         }
-    }
-
-    /// <summary>The CustomAttributeData of an attribute (corelib RuntimeCustomAttributeDataImpl.Create).</summary>
-    internal void EmitAttributeDataFactory(ModuleCodeGen.AttributeInstance instance, SyntaxNode syntax)
-    {
-        var at = new IlValueOperation(syntax, ObjectType, () => default);
-        var typeType = _m.Compilation.GetTypeByMetadataName("System.Type")!;
-        var ctor = instance.Constructor;
-        LLVMValueRef Types(IEnumerable<ITypeSymbol> types)
-        {
-            var list = types.ToList();
-            var array = NewArray(typeType, L.ConstInt(L.I64, list.Count));
-            for (var i = 0; i < list.Count; i++) StoreObjectElement(array, i, TypeObject(S(list[i]), at));
-            return array;
-        }
-        LLVMValueRef Objects(IReadOnlyList<ModuleCodeGen.AttributeValue> values)
-        {
-            var array = NewArray(ObjectType, L.ConstInt(L.I64, values.Count));
-            for (var i = 0; i < values.Count; i++) StoreObjectElement(array, i, TypedValue(values[i]));
-            return array;
-        }
-        // Enums and primitives are kept boxed as their underlying primitive; arrays as object[] of elements.
-        LLVMValueRef TypedValue(ModuleCodeGen.AttributeValue v) => v.Value switch
-        {
-            null => LlvmContext.Null(L.Ptr),
-            string s => _m.StringLiteral(s),
-            ITypeSymbol t => TypeObject(S(t), at),
-            ImmutableArray<ModuleCodeGen.AttributeValue> elements => Objects(elements),
-            var primitive => Box(Constant(primitive, ConstantTypeOf(primitive), at), ConstantTypeOf(primitive), at),
-        };
-        var names = NewArray(_m.Compilation.GetSpecialType(SpecialType.System_String), L.ConstInt(L.I64, instance.Named.Length));
-        for (var i = 0; i < instance.Named.Length; i++)
-            StoreObjectElement(names, i, _m.StringLiteral((instance.Named[i].IsField ? "F:" : "P:") + instance.Named[i].Name));
-        var result = CallCoreLib("RuntimeCustomAttributeDataImpl", "Create",
-            TypeObject(S(ctor.ContainingType), at), Types(ctor.Parameters.Select(p => p.Type)),
-            Types(instance.Fixed.Select(f => f.Type)), Objects(instance.Fixed),
-            names, Types(instance.Named.Select(n => n.Value.Type)), Objects(instance.Named.Select(n => n.Value).ToList()));
-        _b.Ret(result);
-        Finish();
     }
 }

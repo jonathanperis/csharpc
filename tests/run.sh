@@ -279,19 +279,24 @@ JOBS="${CSHARPC_JOBS:-1}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "bad CSHARPC_JOBS '$JOBS'" >&2; exit 2; }
 # --repeat is for flake hunts, where concurrent neighbours would change what is measured; --via-il has its own build pool.
 (( REPEAT > 1 || VIA_IL == 1 )) && JOBS=1
-SERIAL=" "
+SERIAL=" " HEAVY=" "
 if (( JOBS > 1 )); then
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%%#*}"; line="${line//[[:space:]]/}"
     [[ -n "$line" ]] && SERIAL+="$line "
   done < "$ROOT/tests/serial-samples.txt"
+  # At most one of these compiles at a time: three at once run a 16 GB runner out of memory (#590).
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"; line="${line//[[:space:]]/}"
+    [[ -n "$line" ]] && HEAVY+="$line "
+  done < "$ROOT/tests/heavy-samples.txt"
   # The oracle hook (macOS and Windows) is built into a shared directory on first use: build it
   # before several samples need it at once.
   platform_oracle_hook || exit 1
 fi
 
 run_pass() { # opt rep
-  local opt="$1" rep="$2" name i n=${#selected[@]} next=0 running=0 res
+  local opt="$1" rep="$2" name i n=${#selected[@]} next=0 running=0 res heavy=
   if (( JOBS <= 1 )); then
     for name in "${selected[@]}"; do
       run_sample "$name" "$opt" "$rep" "$OUT"
@@ -316,6 +321,10 @@ run_pass() { # opt rep
       while (( running > 0 )); do reap; done
     else
       while (( running >= JOBS )); do reap; done
+      if [[ "$HEAVY" == *" $name "* ]]; then
+        while [[ -n "$heavy" && ! -f "$res/$heavy.rc" && -d "$res/w$heavy" ]] && (( running > 0 )); do reap; done
+        heavy=$i
+      fi
     fi
     mkdir -p "$res/w$i"
     (
