@@ -47,7 +47,7 @@ static struct { const csrt_MethodTable* key; TypeObject* value; } s_types[TYPE_C
 // once could see a key whose value was still NULL, or create two Type objects for one type
 // (typeof(X) != typeof(X)).
 TypeObject* csrt_type_from_mt(const csrt_MethodTable* mt) {
-    size_t h = mt_hash(mt) & (TYPE_CACHE_SIZE - 1);
+    size_t h = ((uintptr_t)mt >> 4) & (TYPE_CACHE_SIZE - 1);  // the hot path: a shift (the indexes below spread better, once per type)
     for (size_t probe = 0; probe < TYPE_CACHE_SIZE;) {
         const csrt_MethodTable* key = __atomic_load_n(&s_types[h].key, __ATOMIC_ACQUIRE);
         if (!key) {
