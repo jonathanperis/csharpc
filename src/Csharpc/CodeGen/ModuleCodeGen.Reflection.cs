@@ -829,7 +829,8 @@ public sealed partial class ModuleCodeGen
                 var attributes = il is not null
                     ? new AttributeSet(DecodeAttributes(il, il.PropertyDefinitionOf(definition).GetCustomAttributes(), IlGenericContext.For(definition.ContainingType)).ToList(), 0, false)
                     : SourcePropertyAttributes(definition);
-                uint flags = (isPublic ? 1u : 0u) | (p.IsStatic ? 2u : 0u) | (p.RefKind != RefKind.None ? 4u /* CSRT_PROPERTY_BYREF */ : 0u);
+                uint flags = (isPublic ? 1u : 0u) | (p.IsStatic ? 2u : 0u) | (p.RefKind != RefKind.None ? 4u /* CSRT_PROPERTY_BYREF */ : 0u)
+                    | (HasModReqIn(p.RefCustomModifiers) ? 8u /* CSRT_PROPERTY_MODREQ_IN */ : 0u);
                 entry.Properties.Add(new PropertyRecordData(p, CString(p.MetadataName), MetadataMethodTable(DynamicErasure.Erase(p.Type, Compilation)),
                     p.GetMethod is { } getter ? MethodRecord(getter, invoker: true) : null,
                     p.SetMethod is { } setter ? MethodRecord(setter, invoker: true) : null, Attributes(attributes), flags));
@@ -1134,6 +1135,7 @@ public sealed partial class ModuleCodeGen
                 throw CompileError.Unsupported($"reflection over the compiler-generated field '{field}'", field);
             set = SourceFieldAttributes(definition);
         }
+        if (field.IsVolatile) attributes |= 1u << 29; // CSRT_FIELD_VOLATILE
         return new FieldRecordData(CString(field.MetadataName), MetadataMethodTable(field.ContainingType), MetadataMethodTable(DynamicErasure.Erase(field.Type, Compilation)),
             FieldAccessor(field, set: false), FieldAccessor(field, set: true), Attributes(set), attributes);
     }
@@ -1201,6 +1203,7 @@ public sealed partial class ModuleCodeGen
             (IlAssembly, Parameter)? row = ilParameters is not null && ilParameters.TryGetValue(p.Ordinal + 1, out var r) ? r : null;
             uint flags = ParameterAttributesOf(p, row);
             if (p.RefKind != RefKind.None) flags |= 1u << 17; // CSRT_PARAM_BYREF
+            if (HasModReqIn(p.RefCustomModifiers)) flags |= 1u << 18; // CSRT_PARAM_MODREQ_IN
             var defaultValue = none;
             if (p.HasExplicitDefaultValue)
             {
@@ -1233,7 +1236,8 @@ public sealed partial class ModuleCodeGen
             MethodAttributes = MethodAttributesOf(method),
             Flags = (method.IsOverride && InheritsNoAttributes(method) ? 2u /* CSRT_METHOD_NO_INHERITED_ATTRIBUTES */ : 0)
                 | (genericDefinition ? 4u /* CSRT_METHOD_GENERIC_DEFINITION */ : 0)
-                | (method.RefKind != RefKind.None ? 8u /* CSRT_METHOD_BYREF_RETURN */ : 0),
+                | (method.RefKind != RefKind.None ? 8u /* CSRT_METHOD_BYREF_RETURN */ : 0)
+                | (method.IsInitOnly ? 16u /* CSRT_METHOD_INIT_ONLY */ : 0) | (HasModReqIn(method.RefCustomModifiers) ? 32u /* CSRT_METHOD_RETURN_MODREQ_IN */ : 0),
         };
         // The reflection stub is a root of the program: what it calls is reachable (IL failures there are errors).
         if (invokable && !deferred) NoteReference(method, virtualCall: method.MethodKind != MethodKind.Constructor);
@@ -1334,6 +1338,9 @@ public sealed partial class ModuleCodeGen
         }
         return rows;
     }
+
+    /// <summary>modreq(InAttribute): ref readonly returns, and in parameters of virtual, interface and delegate methods.</summary>
+    private static bool HasModReqIn(ImmutableArray<CustomModifier> modifiers) => modifiers.Any(m => m is { IsOptional: false, Modifier.Name: "InAttribute" });
 
     private static uint ParameterAttributesOf(IParameterSymbol p, (IlAssembly Assembly, Parameter Row)? row)
     {

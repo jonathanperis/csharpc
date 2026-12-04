@@ -70,6 +70,8 @@ namespace CsharpcCoreLib
         public override Type DeclaringType => (Getter ?? Setter).DeclaringType;
         public override Type ReflectedType => DeclaringType;
         public override PropertyAttributes Attributes => PropertyAttributes.None;
+        public override Type[] GetRequiredCustomModifiers() =>
+            (ReflectionRecords.PropertyFlags(_record) & 8) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0]; // CSRT_PROPERTY_MODREQ_IN
         public override bool CanRead => Getter != null;
         public override bool CanWrite => Setter != null;
 

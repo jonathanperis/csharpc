@@ -796,6 +796,16 @@ namespace CsharpcCoreLib
             }
         }
 
+        // Bits csc's required custom modifiers are recorded in: 18 of a parameter's flags, 4 and 5 of a method's (csrt.h).
+        public override Type[] GetRequiredCustomModifiers()
+        {
+            if (_record != null)
+                return (ReflectionRecords.ParameterFlags(_record) & (1 << 18)) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0];
+            int flags = _methodRecord == null ? 0 : ReflectionRecords.MethodExtraFlags(_methodRecord);
+            return (flags & 16) != 0 ? new Type[] { typeof(IsExternalInit) }
+                : (flags & 32) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0];
+        }
+
         private bool HasConstant => _record != null && (ReflectionRecords.ParameterFlags(_record) & (1 << 16)) != 0;
 
         public override bool HasDefaultValue => HasConstant;
@@ -1452,7 +1462,24 @@ namespace CsharpcCoreLib
             catch (NotSupportedException) { return false; }
         }
 
-        public static object[] TypeAttributesAll(Type type, bool inherit) => GetTypeCustomAttributes(type, typeof(object), inherit);
+        public static object[] TypeAttributesAll(Type type, bool inherit)
+        {
+            RequireExactList(type);
+            return GetTypeCustomAttributes(type, typeof(object), inherit);
+        }
+
+        /// <summary>
+        /// A CoreLib type compiled from the slice (Dictionary, List's enumerator...) describes the attributes the slicer keeps, not the list
+        /// .NET reports: the program's query for all of them is an explicit error (a typed query of those, and the framework's own, are exact).
+        /// </summary>
+        private static void RequireExactList(Type type)
+        {
+            if (type.IsArray || type.IsGenericParameter || !IsCoreLibType(type)) return;
+            byte* info = InfoOf(type, "custom attributes");
+            if (info != null && (ReflectionRecords.InfoDescribed(info) & 16) != 0)
+                throw new NotSupportedException("The custom attributes of '" + type + "' are not supported by csharpc yet: it can't reproduce the list .NET reports for this type.");
+        }
+
         public static object[] TypeAttributesOf(Type type, Type attributeType, bool inherit) => GetTypeCustomAttributes(type, attributeType, inherit);
 
         public static bool IsTypeDefined(Type type, Type attributeType, bool inherit)
@@ -1496,6 +1523,7 @@ namespace CsharpcCoreLib
 
         public static IList<CustomAttributeData> GetTypeCustomAttributesData(Type type)
         {
+            if (s_partialReads == 0 && s_nullabilityReads == 0) RequireExactList(type);
             byte* info = TypeAttributeInfo(type);
             return info == null ? AttributeData(null, 0) : AttributeData(ReflectionRecords.InfoAttributes(info), ReflectionRecords.InfoAttributeCount(info));
         }

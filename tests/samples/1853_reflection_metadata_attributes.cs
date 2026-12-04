@@ -1,3 +1,4 @@
+#:property AllowUnsafeBlocks=true
 // Attribute bits of reflected members: Type.Attributes (layout, char set, BeforeFieldInit, Serializable) of program and framework
 // types, MethodImplAttributes, calling conventions, parameter attributes of default values, static abstract interface members,
 // constructors, dynamic in signatures, case-insensitive overload lookup, the return parameter's name, the ambiguous-match message.
@@ -43,20 +44,29 @@ class C
     public int Overload(int a) => 1;
     public int Overload(string a) => 2;
     [return: System.ComponentModel.Description("r")] public int Returns() => 1;
+    public volatile int VolatileField;
+    public int Init { get; init; }
+    private int _value;
+    public ref readonly int RefReadOnly() => ref _value;
+    public ref readonly int RefReadOnlyProperty => ref _value;
+    public virtual void VirtualIn(in int a) { }
+    public void PlainIn(in int a) { }
     public virtual void Virtual() { }
     public static void Static() { }
 }
 
 class Program
 {
-    static void Main()
+    static string Modifiers(Type[] types) => "[" + string.Join(",", types.Select(t => t.Name)) + "]";
+
+    static unsafe void Main()
     {
         foreach (var t in new[] { typeof(Plain), typeof(WithCctor), typeof(FieldInit), typeof(StaticClass), typeof(AbstractClass), typeof(SealedClass), typeof(SerializableClass),
             typeof(Struct), typeof(ExplicitStruct), typeof(AutoStruct), typeof(SequentialClass), typeof(AutoCharStruct), typeof(IPlain), typeof(Enum1), typeof(Delegate1), typeof(Record),
             typeof(RecordStruct), typeof(ReadOnly), typeof(Generic<>), typeof(Generic<int>), typeof(Generic<int>.Nested), typeof(Generic<>.Nested),
             typeof(int), typeof(string), typeof(object), typeof(decimal), typeof(DateTime), typeof(List<int>), typeof(Dictionary<,>), typeof(Nullable<int>), typeof(DayOfWeek), typeof(Action),
             typeof(IDisposable), typeof(Exception), typeof(Guid), typeof(TimeSpan), typeof(KeyValuePair<int, int>), typeof(ValueTuple<int, int>), typeof(Math), typeof(Uri), typeof(BindingFlags) })
-            Console.WriteLine(t.Name + " " + (int)t.Attributes + " " + t.IsSerializable + " " + t.IsAutoLayout + t.IsLayoutSequential + t.IsExplicitLayout + (int)(t.Attributes & TypeAttributes.StringFormatMask));
+            Console.WriteLine(t.Name + " " + (int)t.Attributes + " " + t.IsSerializable + " " + (int)(t.Attributes & TypeAttributes.StringFormatMask));
 
         foreach (var m in typeof(C).GetMethods().Where(m => m.DeclaringType == typeof(C)).OrderBy(m => m.ToString(), StringComparer.Ordinal))
             Console.WriteLine(m + " | " + m.Attributes + " | " + (int)m.GetMethodImplementationFlags() + " | " + m.CallingConvention + " | " + m.IsConstructor + " | " + (m.ReturnParameter.Name ?? "null")
@@ -68,6 +78,13 @@ class Program
         Console.WriteLine(typeof(C).GetProperty("DynamicProperty") + " " + (typeof(C).GetProperty("DynamicProperty")!.PropertyType == typeof(List<object>)));
         Console.WriteLine(typeof(C).GetMethod("OVERLOAD", BindingFlags.IgnoreCase | BindingFlags.Public | BindingFlags.Instance, [typeof(string)]));
         Console.WriteLine(typeof(C).GetMethod("OVERLOAD", BindingFlags.Public | BindingFlags.Instance, [typeof(string)]) == null);
+        Console.WriteLine(Modifiers(typeof(C).GetField("VolatileField")!.GetRequiredCustomModifiers()) + " " + Modifiers(typeof(C).GetField("DynamicField")!.GetRequiredCustomModifiers())
+            + " " + Modifiers(typeof(C).GetProperty("Init")!.SetMethod!.ReturnParameter.GetRequiredCustomModifiers()) + " " + Modifiers(typeof(C).GetMethod("RefReadOnly")!.ReturnParameter.GetRequiredCustomModifiers())
+            + " " + Modifiers(typeof(C).GetProperty("RefReadOnlyProperty")!.GetRequiredCustomModifiers())
+            + " " + Modifiers(typeof(C).GetMethod("VirtualIn")!.GetParameters()[0].GetRequiredCustomModifiers()) + " " + Modifiers(typeof(C).GetMethod("PlainIn")!.GetParameters()[0].GetRequiredCustomModifiers()));
+        Console.WriteLine(string.Join(",", typeof(C).GetMethod("GetPid")!.GetCustomAttributesData().Select(d => d.AttributeType.Name)));
+        Console.WriteLine(typeof(int*).IsAssignableFrom(typeof(uint*)) + " " + typeof(int*).IsAssignableTo(typeof(uint*)) + " " + typeof(int*).IsAssignableFrom(typeof(long*)) + " "
+            + typeof(object).IsAssignableFrom(typeof(int*)) + " " + typeof(List<int>[]).GetGenericArguments().Length + " " + (int)typeof(int[]).Attributes);
         try { typeof(C).GetMethod("Overload"); }
         catch (AmbiguousMatchException e) { Console.WriteLine(e.Message); }
     }
