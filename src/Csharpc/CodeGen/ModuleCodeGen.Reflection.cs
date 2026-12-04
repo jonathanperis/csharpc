@@ -830,7 +830,7 @@ public sealed partial class ModuleCodeGen
                     ? new AttributeSet(DecodeAttributes(il, il.PropertyDefinitionOf(definition).GetCustomAttributes(), IlGenericContext.For(definition.ContainingType)).ToList(), 0, false)
                     : SourcePropertyAttributes(definition);
                 uint flags = (isPublic ? 1u : 0u) | (p.IsStatic ? 2u : 0u);
-                entry.Properties.Add(new PropertyRecordData(p, CString(p.MetadataName), MetadataMethodTable(p.Type),
+                entry.Properties.Add(new PropertyRecordData(p, CString(p.MetadataName), MetadataMethodTable(DynamicErasure.Erase(p.Type, Compilation)),
                     p.GetMethod is { } getter ? MethodRecord(getter, invoker: true) : null,
                     p.SetMethod is { } setter ? MethodRecord(setter, invoker: true) : null, Attributes(attributes), flags));
             }
@@ -992,7 +992,7 @@ public sealed partial class ModuleCodeGen
                     .Any(d => d.AttributeLists.Any(l => l.Target?.Identifier.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.FieldKeyword) == true))))
                 attributes |= FieldAttributesUnknown;
         }
-        return new FieldRecordData(CString(e.MetadataName), MetadataMethodTable(e.ContainingType), MetadataMethodTable(e.Type),
+        return new FieldRecordData(CString(e.MetadataName), MetadataMethodTable(e.ContainingType), MetadataMethodTable(DynamicErasure.Erase(e.Type, Compilation)),
             EventFieldAccessor(e, set: false), EventFieldAccessor(e, set: true), Attributes(instances), attributes);
     }
 
@@ -1134,7 +1134,7 @@ public sealed partial class ModuleCodeGen
                 throw CompileError.Unsupported($"reflection over the compiler-generated field '{field}'", field);
             set = SourceFieldAttributes(definition);
         }
-        return new FieldRecordData(CString(field.MetadataName), MetadataMethodTable(field.ContainingType), MetadataMethodTable(field.Type),
+        return new FieldRecordData(CString(field.MetadataName), MetadataMethodTable(field.ContainingType), MetadataMethodTable(DynamicErasure.Erase(field.Type, Compilation)),
             FieldAccessor(field, set: false), FieldAccessor(field, set: true), Attributes(set), attributes);
     }
 
@@ -1195,7 +1195,7 @@ public sealed partial class ModuleCodeGen
         // for method type parameters, so the types that mention one stay undescribed and the record is flagged
         // (CSRT_METHOD_GENERIC_DEFINITION): reading its signature, invoking it or MakeGenericMethod throws.
         var genericDefinition = method.IsGenericMethod && method.TypeArguments.Any(t => t is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method });
-        LLVMValueRef SignatureType(ITypeSymbol type) => genericDefinition && MentionsMethodTypeParameter(type) ? none : MetadataMethodTable(type);
+        LLVMValueRef SignatureType(ITypeSymbol type) => genericDefinition && MentionsMethodTypeParameter(type) ? none : MetadataMethodTable(DynamicErasure.Erase(type, Compilation));
         foreach (var p in method.Parameters)
         {
             (IlAssembly, Parameter)? row = ilParameters is not null && ilParameters.TryGetValue(p.Ordinal + 1, out var r) ? r : null;
@@ -1303,7 +1303,7 @@ public sealed partial class ModuleCodeGen
         if (definition.IsVirtual || definition.IsAbstract || definition.IsOverride || implementsInterface)
         {
             flags |= 0x40;
-            if (!definition.IsOverride) flags |= 0x100; // newslot
+            if (!definition.IsOverride && !definition.IsStatic) flags |= 0x100; // newslot
             if (definition.IsSealed || (implementsInterface && !definition.IsVirtual && !definition.IsAbstract && !definition.IsOverride)) flags |= 0x20; // final
         }
         if (definition.IsAbstract) flags |= 0x400;
@@ -1341,7 +1341,8 @@ public sealed partial class ModuleCodeGen
         if (p.RefKind == RefKind.Out) flags |= 0x2;                                // Out
         if (p.RefKind is RefKind.In or RefKind.RefReadOnlyParameter) flags |= 0x1; // In
         if (p.IsOptional) flags |= 0x10;                                           // Optional
-        if (p.HasExplicitDefaultValue && p.Type.SpecialType is not (SpecialType.System_Decimal or SpecialType.System_DateTime)) flags |= 0x1000; // HasDefault
+        if (p.HasExplicitDefaultValue && (p.Type.SpecialType is not (SpecialType.System_Decimal or SpecialType.System_DateTime)
+            || p.Type.SpecialType == SpecialType.System_DateTime && p.ExplicitDefaultValue is null)) flags |= 0x1000; // HasDefault (a decimal's is an attribute)
         return flags;
     }
 
@@ -1775,7 +1776,7 @@ public sealed partial class ModuleCodeGen
             Llvm.ConstInt(Llvm.I32, m.Parameters.Count), AttributeCount(m.Attributes),
             Llvm.ConstUInt(Llvm.I32, m.MethodAttributes), Llvm.ConstUInt(Llvm.I32, m.Flags), m.Function.IsNull ? LlvmContext.Null(Llvm.Ptr) : m.Function,
             MemberIdentity(m.Method), m.OpenFunction.IsNull ? LlvmContext.Null(Llvm.Ptr) : m.OpenFunction,
-            AttributeArray(m.ReturnAttributes), AttributeCount(m.ReturnAttributes), Llvm.ConstInt(Llvm.I32, 0));
+            AttributeArray(m.ReturnAttributes), AttributeCount(m.ReturnAttributes), Llvm.ConstUInt(Llvm.I32, (uint)m.Method.OriginalDefinition.MethodImplementationFlags));
     }
 
     private readonly Dictionary<ISymbol, LLVMValueRef> _memberIdentities = new(SymbolEqualityComparer.Default);

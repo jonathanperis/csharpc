@@ -302,6 +302,12 @@ enum {
 #define CSRT_TI_ARRAY_INTERFACE (1ull << 35)     /* IList<T>, ICollection<T>, IEnumerable<T>, IReadOnlyList<T>, IReadOnlyCollection<T> */
 #define CSRT_TI_NO_INTERFACES (1ull << 36)       /* implemented interfaces not described (open generic types) */
 #define CSRT_TI_INTERFACES_INEXACT (1ull << 37)  /* the list misses interfaces .NET reports: GetInterfaces() can't answer */
+#define CSRT_TI_METADATA_SERIALIZABLE (1ull << 31) /* TypeAttributes.Serializable, which an enum or delegate type need not carry */
+#define CSRT_TI_BEFORE_FIELD_INIT (1ull << 38)   /* TypeAttributes.BeforeFieldInit */
+#define CSRT_TI_SEQUENTIAL_LAYOUT (1ull << 39)
+#define CSRT_TI_EXPLICIT_LAYOUT (1ull << 44)
+#define CSRT_TI_STRING_FORMAT_SHIFT 45           /* 2 bits: TypeAttributes.StringFormatMask >> 16 */
+#define CSRT_TI_SPECIAL_NAME (1ull << 47)
 #define CSRT_TI_ELEMENT_CLASS_SHIFT 40           /* 4 bits: primitives that share array storage (int[] and uint[], E[]) */
 
 typedef struct csrt_TypeInfo {
@@ -375,7 +381,7 @@ typedef struct csrt_MethodRecord {
                                                // interface (an open instance delegate, MethodInfo.CreateDelegate); NULL: none
     const csrt_AttributeRecord* return_attributes;  // the attributes of the return parameter (MethodInfo.ReturnParameter)
     uint32_t return_attribute_count;
-    uint32_t reserved;
+    uint32_t impl_attributes;                  // MethodImplAttributes
 } csrt_MethodRecord;
 
 // MethodInfo.CreateDelegate: the Invoke signatures of the delegate types the program names.

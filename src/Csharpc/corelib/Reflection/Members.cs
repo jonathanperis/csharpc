@@ -60,7 +60,7 @@ namespace CsharpcCoreLib
         public abstract MethodImplAttributes GetMethodImplementationFlags();
         public virtual CallingConventions CallingConvention => CallingConventions.Standard;
         public bool IsAbstract => (Attributes & MethodAttributes.Abstract) != 0;
-        public bool IsConstructor => this is ConstructorInfo && !IsStatic && (Attributes & MethodAttributes.RTSpecialName) == MethodAttributes.RTSpecialName;
+        public bool IsConstructor => (object)this is ConstructorInfo && !IsStatic && (Attributes & MethodAttributes.RTSpecialName) == MethodAttributes.RTSpecialName;
         public bool IsFinal => (Attributes & MethodAttributes.Final) != 0;
         public bool IsHideBySig => (Attributes & MethodAttributes.HideBySig) != 0;
         public bool IsSpecialName => (Attributes & MethodAttributes.SpecialName) != 0;
@@ -464,6 +464,7 @@ namespace CsharpcCoreLib
         internal static byte* MethodAttributes(byte* m) => (byte*)*(nint*)(m + 5 * P);
         internal static byte* MethodReturnAttributes(byte* m) => (byte*)*(nint*)(m + 9 * P + 16);
         internal static int MethodReturnAttributeCount(byte* m) => *(int*)(m + 10 * P + 16);
+        internal static int MethodImplFlags(byte* m) => *(int*)(m + 10 * P + 20);
         internal static int MethodParameterCount(byte* m) => *(int*)(m + 6 * P);
         internal static int MethodAttributeCount(byte* m) => *(int*)(m + 6 * P + 4);
         internal static int MethodFlags(byte* m) => *(int*)(m + 6 * P + 8);
@@ -544,8 +545,8 @@ namespace CsharpcCoreLib
         public override Type DeclaringType => ReflectionRuntime.TypeOf(ReflectionRecords.MethodDeclaring(_record));
         public override Type ReflectedType => DeclaringType;
         public override MethodAttributes Attributes => (MethodAttributes)ReflectionRecords.MethodFlags(_record);
-        public override MethodImplAttributes GetMethodImplementationFlags() => MethodImplAttributes.IL;
-        public override CallingConventions CallingConvention => IsStatic ? CallingConventions.Standard : CallingConventions.Standard | CallingConventions.HasThis;
+        public override MethodImplAttributes GetMethodImplementationFlags() => (MethodImplAttributes)ReflectionRecords.MethodImplFlags(_record);
+        public override CallingConventions CallingConvention => IsStatic ? 0 : CallingConventions.HasThis; // NativeAOT's (the JIT adds Standard)
         public override ParameterInfo[] GetParameters() => (ParameterInfo[])ReflectionRuntime.Parameters(_record, this, ref _parameters).Clone();
         internal ParameterInfo[] ParametersNoCopy => ReflectionRuntime.Parameters(_record, this, ref _parameters);
         public override object Invoke(object obj, BindingFlags invokeAttr, Binder binder, object[] parameters, CultureInfo culture) =>
@@ -678,8 +679,8 @@ namespace CsharpcCoreLib
         public override Type DeclaringType => ReflectionRuntime.TypeOf(ReflectionRecords.MethodDeclaring(_record));
         public override Type ReflectedType => DeclaringType;
         public override MethodAttributes Attributes => (MethodAttributes)ReflectionRecords.MethodFlags(_record);
-        public override MethodImplAttributes GetMethodImplementationFlags() => MethodImplAttributes.IL;
-        public override CallingConventions CallingConvention => IsStatic ? CallingConventions.Standard : CallingConventions.Standard | CallingConventions.HasThis;
+        public override MethodImplAttributes GetMethodImplementationFlags() => (MethodImplAttributes)ReflectionRecords.MethodImplFlags(_record);
+        public override CallingConventions CallingConvention => IsStatic ? 0 : CallingConventions.HasThis; // NativeAOT's (the JIT adds Standard)
         public override Type ReturnType
         {
             get
@@ -765,7 +766,12 @@ namespace CsharpcCoreLib
                 NameImpl = name == null ? null : Utf8.FromNative(name);
                 AttrsImpl = (ParameterAttributes)(ReflectionRecords.ParameterFlags(record) & 0xFFFF);
             }
-            else AttrsImpl = ParameterAttributes.None;
+            else
+            {
+                AttrsImpl = ParameterAttributes.None;
+                // A return value with a parameter row (its attributes hang off one) has the row's empty name; one without has none.
+                if (methodRecord != null && (ReflectionRecords.MethodReturnAttributeCount(methodRecord) & 0xFFFFFF) != 0) NameImpl = "";
+            }
         }
 
         /// <summary>A ref, in or out parameter: ParameterType is the element type (csharpc has no Type objects for by-ref types).</summary>
@@ -1013,7 +1019,7 @@ namespace CsharpcCoreLib
             foreach (var m in GetMethods(type, flags))
             {
                 if (!string.Equals(m.Name, name, (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
-                if (found != null) throw new AmbiguousMatchException("Ambiguous match found for '" + type + " " + m + "'.");
+                if (found != null) throw new AmbiguousMatchException("Ambiguous match found for '" + type + " " + found + "'.");
                 found = m;
             }
             return found;
@@ -1027,7 +1033,7 @@ namespace CsharpcCoreLib
             ArgumentNullException.ThrowIfNull(types);
             if (NoOperator(type, name)) return null;
             foreach (var m in GetMethods(type, flags))
-                if (m.Name == name && SameParameterTypes(((RuntimeMethodInfoImpl)(object)m).ParametersNoCopy, types)) return m;
+                if (string.Equals(m.Name, name, (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) && SameParameterTypes(((RuntimeMethodInfoImpl)(object)m).ParametersNoCopy, types)) return m;
             return null;
         }
 
