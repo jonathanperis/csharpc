@@ -43,15 +43,16 @@ class Program
         // First lookups racing: every thread sees the same Type objects.
         var results = new Type?[8][];
         var go = new ManualResetEventSlim();
-        var threads = Enumerable.Range(0, results.Length).Select(i => new Thread(() =>
+        Type?[] Ask() => [typeof(HashSet<long>).BaseType, typeof(SortedList<byte, char>).GetGenericTypeDefinition(), typeof(Queue<Impl>).GetGenericArguments()[0],
+            typeof(Stack<short>).GetInterfaces()[0], typeof(LinkedList<float>).BaseType];
+        if (OperatingSystem.IsWasi()) for (int i = 0; i < results.Length; i++) results[i] = Ask(); // no threads there
+        else
         {
-            go.Wait();
-            results[i] = [typeof(HashSet<long>).BaseType, typeof(SortedList<byte, char>).GetGenericTypeDefinition(), typeof(Queue<Impl>).GetGenericArguments()[0],
-                typeof(Stack<short>).GetInterfaces()[0], typeof(LinkedList<float>).BaseType];
-        })).ToList();
-        threads.ForEach(t => t.Start());
-        go.Set();
-        threads.ForEach(t => t.Join());
+            var threads = Enumerable.Range(0, results.Length).Select(i => new Thread(() => { go.Wait(); results[i] = Ask(); })).ToList();
+            threads.ForEach(t => t.Start());
+            go.Set();
+            threads.ForEach(t => t.Join());
+        }
         Console.WriteLine(results.All(r => r.SequenceEqual(results[0])) + " " + Names(results[0]!));
     }
 }
