@@ -508,3 +508,46 @@ int32_t csrt_x86_isa(void) {
     return isa;
 }
 #endif
+
+// arm64: the instruction sets NativeAOT's default arm64 target tests at run time, with the bits and the queries of its own
+// minipal_getcpufeatures (cpufeatures.c). AdvSimd is every arm64's; on macOS NativeAOT also fixes Crc32, Dp and Rdm at compile time.
+// Bit 0: Aes, 1: Crc32, 2: Dp, 3: Rdm, 4: Sha1, 5: Sha256; bit 31 marks the cached answer.
+#if defined(__aarch64__)
+#if defined(__linux__)
+#include <sys/auxv.h>
+#elif defined(__APPLE__)
+int sysctlbyname(const char* name, void* old, size_t* old_size, void* new_value, size_t new_size); // <sys/sysctl.h>, without its BSD types
+
+static int sysctl_flag(const char* name) {
+    int64_t value = 0;
+    size_t size = sizeof value;
+    return sysctlbyname(name, &value, &size, NULL, 0) == 0 && value != 0;
+}
+#endif
+
+static volatile int32_t s_arm64_isa;
+
+int32_t csrt_arm64_isa(void) {
+    int32_t isa = s_arm64_isa;
+    if (isa) return isa;
+    isa = (int32_t)0x80000000u;
+#if defined(__linux__)
+    unsigned long caps = getauxval(AT_HWCAP); // the bits of <asm/hwcap.h>, part of the kernel's ABI
+    if (caps & (1ul << 3)) isa |= 1;          // HWCAP_AES
+    if (caps & (1ul << 7)) isa |= 2;          // HWCAP_CRC32
+    if (caps & (1ul << 20)) isa |= 4;         // HWCAP_ASIMDDP
+    if (caps & (1ul << 12)) isa |= 8;         // HWCAP_ASIMDRDM
+    if (caps & (1ul << 5)) isa |= 16;         // HWCAP_SHA1
+    if (caps & (1ul << 6)) isa |= 32;         // HWCAP_SHA2
+#elif defined(__APPLE__)
+    if (sysctl_flag("hw.optional.arm.FEAT_AES")) isa |= 1;
+    if (sysctl_flag("hw.optional.armv8_crc32")) isa |= 2;
+    if (sysctl_flag("hw.optional.arm.FEAT_DotProd")) isa |= 4;
+    if (sysctl_flag("hw.optional.arm.FEAT_RDM")) isa |= 8;
+    if (sysctl_flag("hw.optional.arm.FEAT_SHA1")) isa |= 16;
+    if (sysctl_flag("hw.optional.arm.FEAT_SHA256")) isa |= 32;
+#endif
+    s_arm64_isa = isa;
+    return isa;
+}
+#endif

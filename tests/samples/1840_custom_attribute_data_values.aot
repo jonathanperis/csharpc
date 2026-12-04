@@ -1,0 +1,1 @@
+NativeAOT lists an attribute's named arguments in source order (the JIT: fields, then properties) and reads a Type[] given as object back as object[]

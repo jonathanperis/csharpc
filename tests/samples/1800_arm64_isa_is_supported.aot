@@ -1,0 +1,1 @@
+IsSupported/IsHardwareAccelerated: the JIT reports the host CPU's instruction sets; NativeAOT's default arm64 target fixes AdvSimd at compile time and tests a fixed list at run time

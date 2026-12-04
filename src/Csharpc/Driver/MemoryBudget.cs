@@ -50,6 +50,13 @@ internal static class MemoryBudget
     internal const double WorkerBytesPerImageByte = 3.5;
 
     /// <summary>
+    /// The same for WebAssembly's code generator, which holds far more per partition: 325_json_types at -O0 (139 MB image,
+    /// 8 partitions, one worker) went from 1.5 GB pruned to 3.3 GB after emitting each partition, some 13 bytes per image byte;
+    /// three workers sized with <see cref="WorkerBytesPerImageByte"/> took it past 5.5 GB (#590).
+    /// </summary>
+    internal const double WasmWorkerBytesPerImageByte = 14.0;
+
+    /// <summary>
     /// Workers to run: <paramref name="wanted"/>, or fewer (at least one) when the rest of the memory budget
     /// does not hold them. Only one worker at a time holds the whole parsed image (<see cref="ParseGate"/>), charged once
     /// (<see cref="BytesPerImageByte"/>): `used` is measured after the freed memory went back to the system, so that parse
@@ -57,7 +64,7 @@ internal static class MemoryBudget
     /// constants survive the pruning) and its optimizer's or code generator's data: <see cref="WorkerBytesPerImageByte"/>.
     /// The budget is 90 % of the memory the process may use (the machine's, or its container's), or CSHARPC_MEMORY_MB.
     /// </summary>
-    public static int Workers(int wanted, long imageBytes, Action<string>? log)
+    public static int Workers(int wanted, long imageBytes, Action<string>? log, double workerBytesPerImageByte = WorkerBytesPerImageByte)
     {
         if (wanted <= 1) return 1;
         var budget = Environment.GetEnvironmentVariable("CSHARPC_MEMORY_MB") is { Length: > 0 } text && long.TryParse(text, out var mb) && mb > 0
@@ -65,7 +72,7 @@ internal static class MemoryBudget
             : (long)(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes * 0.9);
         var used = Environment.WorkingSet;
         var parse = (long)(imageBytes * BytesPerImageByte);
-        var each = (long)(imageBytes * WorkerBytesPerImageByte);
+        var each = (long)(imageBytes * workerBytesPerImageByte);
         var fit = each <= 0 ? wanted : (int)Math.Clamp((budget - used - parse) / each, 1, wanted);
         if (fit < wanted)
             log?.Invoke($"memory: {fit} of {wanted} worker(s) ({budget >> 20} MB budget, {used >> 20} MB in use, ~{parse >> 20} MB for the parse, ~{each >> 20} MB per worker)");

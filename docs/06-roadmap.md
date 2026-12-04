@@ -517,30 +517,58 @@ that the issue list holds only bugs and decisions. Each item links the issue (cl
 before working on one (`tools/il-first/measure-aot.sh`), since earlier changes move them. A new loss or follow-up is added here.
 
 ### Run time against NativeAOT (was #473)
+Accepted losses: the runtime boundary (ADR 0024) does not move for small speed gains. A loss whose only fix is a boundary move is marked
+"accepted, boundary" while it is below 2.0x NativeAOT's time, and is not open work; at 2.0x or more it goes to the owner. A loss that can be
+fixed inside the boundary stays open at any ratio.
+
+Linux rows re-measured 2026-12-02 on #573 (linux-x64, shared 4-core host; medians and quartiles of 15 pairs, run concurrently and then one
+after the other; instructions by callgrind), largest first:
+
+- Linux sockets, connect/accept (`benchmarks/sockets/socket_loopback.cs`): 1.32x NativeAOT's time run concurrently [1.27-1.36] and 1.40x one
+  after the other [1.22-1.53] (299 against 225 us, the phase alone at 6 000 connections; CI's runner 1.17x); 1.20x pinned to one CPU. Both make the same
+  socket system calls; csharpc makes 9.8 futex calls per connection against 5.5 and 1.45x the context switches: thread-pool wake-ups.
+- ComponentModel (`componentmodel_throughput`): 1.16x concurrent [1.12-1.23], 1.21x sequential [1.12-1.23], with fewer instructions (1.03 G
+  against 1.05 G) and equal user time: first-touch page faults (8 940 against 2 600; kernel time 35-40 against 17 ms) as the heap grows to the
+  first collection at 32 MiB. A first budget of 16 MiB closes it (147 to 126 ms, NativeAOT 137; RSS 38 to 22 MiB; Convert 0.82x, memory 0.81x,
+  exprtree 0.74x of today's CPU) but moves AES-CBC decryption at `crypto_hash_aes` scale 2 from 320 to 553 us and at scale 4 from 537 to 908
+  (scale 1 1 496 to 1 076, scale 8 911 to 576), so it was not merged; populating chunks ahead (`MADV_POPULATE_WRITE`) saves only about 9 of
+  the 28 ms that faulting in 32 MiB costs.
+- Linux sockets, `Dns` for localhost: 1.10x concurrent [1.02-1.13], 1.19x sequential [1.12-1.24] (3 000 lookups alone, 162 against 144 us);
+  two CI runs at 1.54x-1.55x (36 against 23 us, where `getaddrinfo` itself is cheaper). Both take it through `Task.Run` and call `getaddrinfo`
+  once; csharpc makes 8.5 futex calls per lookup against 2.3: the same thread-pool wake-ups, so it is not bound to the boundary.
+- `SocketAsyncEventArgs` round trips on Linux: 1.05x concurrent [1.02-1.13] and 1.05x sequential [0.96-1.17]: at the edge of the spread, no
+  verdict. The 64 KiB stream is at parity (0.94x [0.88-1.00], 0.93x [0.87-1.15]; CI 1.02x), the 1.22x of CI run 46897216978 did not reproduce;
+  async and synchronous round trips 1.04x and 0.88x concurrent, 0.84x and 1.01x sequential, no loss.
 - Synchronization primitives, `sync_throughput` (#428): the phase loss is gone since #461 (stack-allocated SpinUntil delegates). Run concurrently in pairs with NativeAOT
   (both under the same host load, median of 15), csharpc/NativeAOT is 1.00 on ManualResetEventSlim, 0.52-0.66 on ping-pong, 0.11 on
   CountdownEvent, 1.19-1.21 on Barrier and 0.78-1.00 on SpinUntil; the whole program 1.16-1.18, with quartiles 0.84-1.79. Both make the
   same system calls (sched_yield, futex) in the same numbers, and their threads are off the CPU most of the time, so the wall time
   measures the scheduler slices other processes take on a loaded 4-core host. Re-measure on a quiet machine before treating Barrier as
   a loss. Thread.SpinWait spins .NET's normalized yield (about 37 ns) since #564.
+  Re-measured 2026-12-02: 1.11x [0.87-1.55], CPU time 0.87x [0.75-1.17]: still no verdict on this host.
 - Task tracing: TplEventSource and AsyncProfilerEventSource exist at .NET's first-use points, but csharpc's own task scheduler raises
   none of their events, and `Parallel` has no `Parallel.EventSource` (#455, #527).
-- BigInteger from IL 1.12x slower despite 26 % fewer instructions (#448).
-- Convert from CoreLib IL 1.10x slower despite fewer instructions (#435).
-- String helpers from CoreLib IL 0.90x–1.06x of NativeAOT despite 21 % fewer instructions (#446).
-- Crypto from IL on Linux: hashing throughput 1.05x, the per-call overhead of the OpenSSL contract (#452).
 - Windows sockets from the framework's IL over the runtime's I/O completion port (#441, `benchmarks/sockets/socket_loopback.cs`, Windows CI
   runners; #568): the 64 KiB stream loss (1.4x-1.6x NativeAOT's time) is gone, 0.97x-1.00x on every CPU model the runners have. Left, as before
   #568: async round trips 1.01x-1.15x on EPYC 9V74 (27 against 24 us; 1.02x on 9V45; 0.81x-0.91x on Xeon 8573C and EPYC 7763), SocketAsyncEventArgs
-  1.16x on EPYC 9V45 (0.90x-1.00x elsewhere), `Dns` for localhost 1.05x-1.13x (GetAddrInfoExW's routine runs on a Windows thread, where
-  NativeAOT runs the managed callback at once and csharpc, whose collector does not know that thread, posts it to the pool; closing that
-  means managed code on foreign threads, a runtime-boundary change). Executable 1 602 KiB against the former copy's 715 and NativeAOT's 1 997.
+  1.16x on EPYC 9V45 (0.90x-1.00x elsewhere), `Dns` for localhost 1.01x-1.13x: accepted, boundary (GetAddrInfoExW's routine runs on a
+  Windows thread, where NativeAOT runs the managed callback at once and csharpc, whose collector does not know that thread, posts it to the
+  pool; closing that means managed code on foreign threads). Executable 1 602 KiB against the former copy's 715 and NativeAOT's 1 997.
 - AES-CBC decryption from the framework's IL 1.5x-1.9x NativeAOT's time on every OS (`benchmarks/tls/crypto_hash_aes.cs`: 1 MiB, Linux
   1.92x, macOS 1.51x, Windows 1.57x; `CryptoStream` 1.32x on Windows), while encryption, hashing, HMAC, PBKDF2 and RNG are at parity (#449).
+  The cause is collection timing plus the first-touch page faults of fresh large arrays (a 1 MiB decryption rents 1 MiB + 16 bytes, which
+  `ArrayPool<T>.Shared` does not keep), not the decryptor or the native shim, and the ratio depends on how many collections the phases
+  before it caused. Not merged (#571, best of 5, base / change / NativeAOT): keeping such arrays in the shared pool gains decryption at scale 1
+  (1 472 / 1 076 / 693 us) and 8 (924 / 510 / 569) but regresses `CryptoStream` at scale 1 (386 / 980 / 638) and decryption at scale 4
+  (519 / 701 / 632). A GC cache of large blocks was not pursued: it keeps dead blocks' contents longer (weaker against use-after-free) and
+  slows `CryptoStream` at scales 2 and 4. `ArrayPool.Create`, found on the way, is fixed (#573).
 - IL lowering: List.Add from the framework IL costs 33 % more instructions than the shadow (NoInlining AddWithResize blocks
   promotion of size/version) (#259).
-- ComponentModel (`componentmodel_throughput`) 1.14x after #465 with fewer instructions (1.02 G vs 1.05 G): kernel time from
-  first-touch page faults (8 903 vs 2 601; sys 37 vs 16 ms) as the heap grows to the first collection at 32 MiB.
+- Gone when re-measured 2026-12-02 (concurrent / sequential medians of 15 pairs, instructions): BigInteger 0.82x / 0.79x, 314 M against 460 M
+  (#448); Convert 0.91x / 0.90x, 551 M against 880 M (#435); string helpers 0.95x [0.89-0.99] / 1.00x [0.96-1.12], 930 M against 1 174 M (#446);
+  Guid 1.00x / 1.02x [0.97-1.09], 2 141 M against 2 238 M (the 1.08x of #565); Linux crypto hashing 0.94x [0.92-0.97] / 0.96x [0.93-1.05]
+  (25 pairs; #452); the file system is at parity with NativeAOT, 1.01x [0.98-1.04] / 0.99x [0.94-1.03], kernel time 0.99x (its 1.31x was
+  against the deleted shadows, #438).
 - Done since the tracker opened: tracing from IL, `tracing_throughput` 1.08x to 0.86x NativeAOT's time (307 against 355 ms, 2 506 M
   against 3 026 M instructions; #454, docs/il-first/System.Diagnostics.Tracing.md): EventPipe's `DefineEvent` placeholder handle, value-type
   type tests that stop at the exact table, and `PropertyInfo` keeping its accessors.
@@ -550,11 +578,13 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 - Struct method tables lower ToString/Equals/GetHashCode and dispatched interface slots for typeof-only structs (#420).
 - Fold EventSource.IsEnabled() when the program can have no EventListener: Barrier pulls in 190 KB (#429).
 - TLS/X.509 from IL on Linux: executables 1.5x–3.3x the copies' size, compile CPU 3.4x NativeAOT's (#456).
-- File system from the framework's IL: 1.31x slower (kernel time) and 2.67x larger than the deleted shadows; at parity with
-  NativeAOT (#438).
+- File system from the framework's IL: 2.67x larger than the deleted shadows (#438).
 - Hashtable from the framework's IL: SR.Format in Insert pulls in composite and number formatting (+30 % size, +3 % instructions) (#373).
 - Release bundle: ship only the framework assemblies the IL route can reach (the bundle grew from 59.9 to 92.7 MB) (#379).
 - Do not link the NonBacktracking regex engine when RegexOptions is a constant without NonBacktracking (#214).
+- Done: `CustomAttributeData` as constant tables (#578): linux-x64 `tracing_throughput` 4 282 048 to 4 029 768 B, `tls_handshake` 7 493 176
+  to 7 136 208 B, `componentmodel_throughput` 3 579 600 to 3 495 320 B, `exprtree` 3 173 352 to 3 105 952 B (NativeAOT 3 788 432, 6 229 200,
+  3 378 736 and 2 992 432 B).
 - An `EventSourceSupport=true` hello world is 4 084 760 B against NativeAOT's 3 726 368 B (linux-x64): most of the difference is
   NativeRuntimeEventSource's manifest metadata, kept for reflection (#455, #529).
 
@@ -585,10 +615,11 @@ before working on one (`tools/il-first/measure-aot.sh`), since earlier changes m
 - wasm32, and under `--gc-nursery` / `--gc-concurrent` (#460).
 
 ### Hardware intrinsics (after #434)
-- arm64: every ISA class reports unsupported, where NativeAOT's arm64 default compiles AdvSimd, AdvSimd.Arm64, ArmBase and
-  Vector64.IsHardwareAccelerated as true, Crc32, Dp and Rdm as true on macOS and tested at run time on Linux, and Aes, Sha1 and Sha256 at
-  run time; the framework there takes its portable Vector128 paths. Matching needs the AdvSimd members those paths use (sample 1700 is
-  x86-64 only until then).
+- arm64 answers as NativeAOT's default does (AdvSimd, ArmBase and Vector64 at compile time; Aes, Sha1, Sha256, and Crc32, Dp, Rdm except on
+  macOS, at run time) and every member of those classes is lowered; samples 1800 and 1801. Left over NativeAOT on arm64: `ascii_base64_throughput`
+  1.11x on Linux (0.89x on macOS; docs/il-first/System.Text.Ascii.md). Not done: `Vector64`/`Vector128` members that need
+  boxing (`ToString`, a type test of a boxed vector), their `GetHashCode` by name and the integer `IsZero` family are explicit diagnostics; the
+  `*WhereAllBitsSet` members of `Vector128` test the sign bit (right for a comparison mask, wrong for any other vector; `Vector64`'s are exact).
 - `--cpu` / `--features` above x86-64-v2 keep the x86-64-v2 answers: NativeAOT's `IlcInstructionSet` with AVX2 also reports Avx, Avx2, Fma,
   Bmi1/2, Lzcnt and Vector256 accelerated (and a 32-byte `Vector<T>`), which needs Vector256 lowered.
 - The x86 members the framework never calls but a program may (the scalar `CompareScalar*` family, `DotProduct`,

@@ -24,3 +24,7 @@ Compiler work this flip needed, each general and covered by a regression sample:
 - A boxed BigInteger answers its interfaces (`IFormattable`, `ISpanFormattable`, `IComparable`...), which the framework's IL tests (#433).
   Sample 1404.
 - A CoreLib-internal member hosted from its own IL: `Vector128.StoreLowerUnsafe`.
+- arm64 (after the AdvSimd classes were lowered, CI runners, median of 25, csharpc / NativeAOT): `ascii_base64_throughput` 87 / 35 ms to
+  38 / 35 ms (2.52x to 1.11x) on Linux arm64 and 91 / 29 ms to 22 / 24 ms (3.08x to 0.89x) on macOS (shared runners: compare the ratios, not
+  the times); stripped size on Linux 275 544 to 283 640 B. `guid_throughput` 0.98x to 0.96x on Linux (2 233 M to 2 032 M instructions;
+  NativeAOT 2 046 M); encoding, string, convert, rune, regex, number format/parse, BitArray and matrix within 1 % on Linux.

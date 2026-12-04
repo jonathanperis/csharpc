@@ -160,6 +160,7 @@ public sealed partial class FunctionCodeGen
             "AssemblyReferencesAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.AssemblyReferencesTable(), T.NativeInt),
             "NullabilityQueried" => NoteNullabilityQueried(),
             "EnumParseTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.EnumParseTable(), T.NativeInt),
+            "AttributeDataUsed" => _m.NoteAttributeDataUsed(),
             "ReflectionTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.ReflectionTable(), T.NativeInt),
             "DelegateMethodTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.DelegateMethodTable(), T.NativeInt),
             "IsExactClass" => IsExactClass(S(t!), args[0], inv),
@@ -606,9 +607,9 @@ public sealed partial class FunctionCodeGen
         if (TypeMapper.IsMemory(t)) return MemoryHash(a);
         // Vector128<T>.GetHashCode: HashCode.Add of each element in .NET (seeded per process, so no program depends on the number); here each
         // element's own hash, mixed: lanes Equals treats as equal (NaN and NaN, +0 and -0) hash alike, as the element's hash does.
-        if (IsVector128Struct(t))
+        if (IsSimdStruct(t))
         {
-            var e = ElementOf(((INamedTypeSymbol)t).TypeArguments[0], at);
+            var e = ElementOfVector((INamedTypeSymbol)t, at);
             LLVMValueRef h = L.ConstInt(i32, 17);
             for (var i = 0; i < e.Count; i++)
                 h = _b.BinOp(LLVMOpcode.Add, _b.BinOp(LLVMOpcode.Mul, h, L.ConstInt(i32, 31)), HashOf(e.Type, _b.ExtractElement(View(a, e), L.ConstInt(i32, i)), at));

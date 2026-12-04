@@ -71,10 +71,10 @@ public sealed partial class FunctionCodeGen
             // the classes it tests at run time (Aes, Gfni...), whose getter is then lowered to that test.
             (_, "get_IsSupported") when IsHardwareIntrinsicClass(method.ContainingType) => IsaSupportedConstant(method.ContainingType),
             // Vector128 and Vector<T> (16 bytes, NativeAOT's default) are on LLVM vectors where the target has a 128-bit unit
-            // (FunctionCodeGen.Simd.cs); Vector64/256/512 are not.
+            // (FunctionCodeGen.Simd.cs), and Vector64 on arm64; Vector256/512 are not.
             ("System.Runtime.Intrinsics.Vector128" or "System.Numerics.Vector", "get_IsHardwareAccelerated") => Vector128Accelerated,
-            ("System.Runtime.Intrinsics.Vector64" or "System.Runtime.Intrinsics.Vector256"
-                or "System.Runtime.Intrinsics.Vector512", "get_IsHardwareAccelerated") => false,
+            ("System.Runtime.Intrinsics.Vector64", "get_IsHardwareAccelerated") => Vector64Accelerated,
+            ("System.Runtime.Intrinsics.Vector256" or "System.Runtime.Intrinsics.Vector512", "get_IsHardwareAccelerated") => false,
             _ => null,
         };
 

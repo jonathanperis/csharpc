@@ -226,7 +226,15 @@ run_sample() { # name opt rep workdir
   if [[ -n "$reason" ]]; then
     # Recorded live from real .NET on this machine (once per run; a sample is in one pass at a time,
     # so a parallel pass never records the same name twice at once).
-    [[ -f "$OUT/$name.live" ]] || platform_live_expected "$SAMPLES" "$name.cs" "$stdin_file" "$OUT/$name.live" "${test_env[@]}" > "$OUT/$name.livecode"
+    # A NAME.aot sample's oracle is NativeAOT here too: its PublishAot build on this machine.
+    if [[ ! -f "$OUT/$name.live" ]]; then
+      if platform_is_aot "$SAMPLES" "$name"; then
+        platform_aot_run "$SAMPLES" "$name" "$stdin_file" "$OUT/$name.live" "${test_env[@]}" > "$OUT/$name.livecode" 2> "$OUT/$name.livelog"
+        [[ "$(cat "$OUT/$name.livecode")" != 125 ]] || { echo "FAIL $label (its PublishAot oracle did not build)"; sed 's/^/     /' "$OUT/$name.livelog" | tail -8; rm -f "$OUT/$name.live"; return 1; }
+      else
+        platform_live_expected "$SAMPLES" "$name.cs" "$stdin_file" "$OUT/$name.live" "${test_env[@]}" > "$OUT/$name.livecode"
+      fi
+    fi
     cp "$OUT/$name.live" "$w/$name.want"
     want_code="$(cat "$OUT/$name.livecode")"
   else
@@ -271,19 +279,24 @@ JOBS="${CSHARPC_JOBS:-1}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "bad CSHARPC_JOBS '$JOBS'" >&2; exit 2; }
 # --repeat is for flake hunts, where concurrent neighbours would change what is measured; --via-il has its own build pool.
 (( REPEAT > 1 || VIA_IL == 1 )) && JOBS=1
-SERIAL=" "
+SERIAL=" " HEAVY=" "
 if (( JOBS > 1 )); then
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%%#*}"; line="${line//[[:space:]]/}"
     [[ -n "$line" ]] && SERIAL+="$line "
   done < "$ROOT/tests/serial-samples.txt"
+  # At most one of these compiles at a time: three at once run a 16 GB runner out of memory (#590).
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"; line="${line//[[:space:]]/}"
+    [[ -n "$line" ]] && HEAVY+="$line "
+  done < "$ROOT/tests/heavy-samples.txt"
   # The oracle hook (macOS and Windows) is built into a shared directory on first use: build it
   # before several samples need it at once.
   platform_oracle_hook || exit 1
 fi
 
 run_pass() { # opt rep
-  local opt="$1" rep="$2" name i n=${#selected[@]} next=0 running=0 res
+  local opt="$1" rep="$2" name i n=${#selected[@]} next=0 running=0 res heavy=
   if (( JOBS <= 1 )); then
     for name in "${selected[@]}"; do
       run_sample "$name" "$opt" "$rep" "$OUT"
@@ -308,9 +321,16 @@ run_pass() { # opt rep
       while (( running > 0 )); do reap; done
     else
       while (( running >= JOBS )); do reap; done
+      if [[ "$HEAVY" == *" $name "* ]]; then
+        while [[ -n "$heavy" && ! -f "$res/$heavy.rc" && -d "$res/w$heavy" ]] && (( running > 0 )); do reap; done
+        heavy=$i
+      fi
     fi
     mkdir -p "$res/w$i"
     (
+      # A heavy sample's compiler sizes its code-generation workers to a share of the machine, not all of it: the other
+      # samples beside it need the rest (CSHARPC_MEMORY_MB, Driver/MemoryBudget.cs; #590).
+      [[ "$HEAVY" == *" $name "* && -z "${CSHARPC_MEMORY_MB:-}" ]] && export CSHARPC_MEMORY_MB="${CSHARPC_HEAVY_MEMORY_MB:-8192}"
       run_sample "$name" "$opt" "$rep" "$res/w$i" > "$res/$i.out.tmp" 2>&1
       echo $? > "$res/$i.rc.tmp"
       mv "$res/$i.out.tmp" "$res/$i.out"; mv "$res/$i.rc.tmp" "$res/$i.rc"

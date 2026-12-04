@@ -487,7 +487,7 @@ public sealed partial class ModuleCodeGen
     {
         var none = LlvmContext.Null(Llvm.Ptr);
         var variance = 0;
-        for (var k = 0; k < hidden.Variances.Count && k < hidden.Arguments.Count; k++) variance |= (hidden.Variances[k] & 3) << (2 * k);
+        for (var k = 0; k < hidden.Variances.Count && k < hidden.Arguments.Count && k < 16; k++) variance |= (hidden.Variances[k] & 3) << (2 * k);
         var flags = TI.Interface | TI.Abstract | TI.NotPublic | TI.ReferenceType
             | (hidden.Arguments.Count > 0 ? TI.GenericType | TI.ConstructedGeneric : TI.TypeDefinition);
         var assembly = AssemblyOf(Compilation.GetSpecialType(SpecialType.System_Object)) is { } coreLib && hidden.Assembly == "System.Private.CoreLib"
@@ -503,9 +503,7 @@ public sealed partial class ModuleCodeGen
     private TypeInfoRecord LazyInterfaceRecord(INamedTypeSymbol itf)
     {
         var none = LlvmContext.Null(Llvm.Ptr);
-        var variance = 0;
-        for (var k = 0; k < itf.TypeParameters.Length; k++)
-            variance |= itf.OriginalDefinition.TypeParameters[k].Variance switch { VarianceKind.Out => 1, VarianceKind.In => 2, _ => 0 } << (2 * k);
+        var variance = VarianceBits(itf.OriginalDefinition, 0);
         return new TypeInfoRecord
         {
             Fields = [none, none, none, itf.IsGenericType ? MetadataMethodTable(itf.OriginalDefinition) : none, none],
@@ -704,6 +702,7 @@ public sealed partial class ModuleCodeGen
             else baseMt = MetadataMethodTable(constraint);
             declaring = MetadataMethodTable(gp.Owner);
             rank = gp.Position;
+            variance = GenericParameterAttributes((ITypeParameterSymbol)ChainArguments((INamedTypeSymbol)CoreLib.Unmap(gp.Owner))[gp.Position]);
             namespaceName = Str(NamespaceOf(gp.Owner));
             assembly = Str(AssemblyOf(gp.Owner));
         }
@@ -729,14 +728,7 @@ public sealed partial class ModuleCodeGen
                                      SpecialType.System_Collections_Generic_IEnumerable_T, SpecialType.System_Collections_Generic_IReadOnlyList_T,
                                      SpecialType.System_Collections_Generic_IReadOnlyCollection_T })
                             interfaces.Add(Compilation.GetSpecialType(generic).Construct(array.ElementType));
-                    // .NET quirk: an array reports its innermost element type's generic arguments
-                    // (typeof(List<int>[]).GetGenericArguments() is [Int32]); GenericTypeArguments stays empty.
-                    var inner = array.ElementType;
-                    while (inner is IArrayTypeSymbol nestedArray) inner = nestedArray.ElementType;
-                    if (inner is INamedTypeSymbol innerNamed && !IsDef(innerNamed) && ChainArguments(innerNamed) is { Count: > 0 } innerArguments)
-                    {
-                        arguments = [.. innerArguments.Select(MetadataMethodTable)];
-                    }
+                    // No generic arguments, as NativeAOT (the JIT reports the innermost element type's).
                     break;
                 case IPointerTypeSymbol pointer:
                     element = MetadataMethodTable(pointer.PointedAtType);
@@ -765,12 +757,7 @@ public sealed partial class ModuleCodeGen
                         arguments = IsDef(named)
                             ? [.. chain.Select((_, i) => GenericParameterMethodTable(owner, i))]
                             : [.. chain.Select(MetadataMethodTable)];
-                        if (!IsDef(named) && named.ContainingType is null)
-                            for (var k = 0; k < named.TypeParameters.Length; k++)
-                                variance |= named.OriginalDefinition.TypeParameters[k].Variance switch
-                                {
-                                    VarianceKind.Out => 1, VarianceKind.In => 2, _ => 0,
-                                } << (2 * k);
+                        if (!IsDef(named)) variance = VarianceBits(named.OriginalDefinition, chain.Count - named.TypeParameters.Length);
                     }
                     if (named.ContainingType is { } outer) declaring = MetadataMethodTable(outer.OriginalDefinition);
                     break;
@@ -784,6 +771,26 @@ public sealed partial class ModuleCodeGen
             Rank = rank, Variance = variance, Interfaces = interfaces,
         };
     }
+
+    /// <summary>
+    /// csrt_TypeInfo.variance of an instantiation: 2 bits for each of the first 16 arguments (the type's own follow
+    /// <paramref name="offset"/> of its declaring types'); csrt asks the definition's parameters about the rest.
+    /// </summary>
+    private static int VarianceBits(INamedTypeSymbol definition, int offset)
+    {
+        var variance = 0;
+        for (var k = 0; k < definition.TypeParameters.Length && offset + k < 16; k++)
+            variance |= definition.TypeParameters[k].Variance switch { VarianceKind.Out => 1, VarianceKind.In => 2, _ => 0 } << (2 * (offset + k));
+        return variance;
+    }
+
+    /// <summary>System.Reflection.GenericParameterAttributes as the compiler writes them in metadata.</summary>
+    private static int GenericParameterAttributes(ITypeParameterSymbol p) =>
+        p.Variance switch { VarianceKind.Out => 1, VarianceKind.In => 2, _ => 0 }
+        | (p.HasReferenceTypeConstraint ? 4 : 0)
+        | (p.HasValueTypeConstraint || p.HasUnmanagedTypeConstraint ? 8 | 16 : 0) // struct (and unmanaged) also says new()
+        | (p.HasConstructorConstraint ? 16 : 0)
+        | (p.AllowsRefLikeType ? 32 : 0);
 
     private static readonly string[] s_arrayInterfaces =
     [
@@ -803,7 +810,8 @@ public sealed partial class ModuleCodeGen
             HasElementType = 1 << 29;
         public const ulong ReferenceType = 1UL << 32, NoHierarchy = 1UL << 33, Serializable = 1UL << 34,
             ArrayInterface = 1UL << 35, NoInterfaces = 1UL << 36, InterfacesInexact = 1UL << 37;
-        public const int ElementClassShift = 40, RankShift = 48;
+        public const ulong MetadataSerializable = 1UL << 31, BeforeFieldInit = 1UL << 38, SequentialLayout = 1UL << 39, ExplicitLayout = 1UL << 44, SpecialName = 1UL << 47;
+        public const int ElementClassShift = 40, StringFormatShift = 45, RankShift = 48;
     }
 
     /// <summary>The Type property a flag answers, by getter name (BclValueTypes.Reflection.cs).</summary>
@@ -827,7 +835,7 @@ public sealed partial class ModuleCodeGen
         switch (type)
         {
             case IArrayTypeSymbol array:
-                return TI.Class | TI.Public | TI.Sealed | TI.Array | TI.HasElementType | TI.ReferenceType | TI.Serializable
+                return TI.Class | TI.Public | TI.Sealed | TI.Array | TI.HasElementType | TI.ReferenceType | TI.Serializable | TI.MetadataSerializable
                     | (array.IsSZArray ? TI.SZArray : TI.VariableBoundArray) | (IsVisible(array.ElementType) ? TI.Visible : 0);
             case IPointerTypeSymbol pointer:
                 return TI.Class | TI.Public | TI.Pointer | TI.HasElementType | (IsVisible(pointer.PointedAtType) ? TI.Visible : 0);
@@ -868,6 +876,7 @@ public sealed partial class ModuleCodeGen
                 if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) f |= TI.Nullable;
                 if (named.IsReferenceType) f |= TI.ReferenceType;
                 if (IsSerializable(named)) f |= TI.Serializable;
+                f |= MetadataFlags(named);
                 if (!IsDef(named) && s_arrayInterfaces.Contains(Mangler.MetadataName(named.OriginalDefinition))) f |= TI.ArrayInterface;
                 f |= (ulong)ElementClass(named) << TI.ElementClassShift;
                 return f;
@@ -875,6 +884,58 @@ public sealed partial class ModuleCodeGen
             default:
                 return 0;
         }
+    }
+
+    /// <summary>
+    /// The TypeAttributes bits no other flag answers: from metadata for a type that has it (an IL type's own, a framework type's
+    /// implementation), as the C# compiler writes them for a source type.
+    /// </summary>
+    private ulong MetadataFlags(INamedTypeSymbol type)
+    {
+        var definition = type.OriginalDefinition;
+        System.Reflection.TypeAttributes attributes = 0;
+        if (definition.DeclaringSyntaxReferences.IsEmpty)
+        {
+            if (Il.OwnerOf(definition) is { } il && definition.MetadataToken != 0)
+                attributes = il.Reader.GetTypeDefinition((System.Reflection.Metadata.TypeDefinitionHandle)System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(definition.MetadataToken)).Attributes;
+            else if (definition.ContainingAssembly is { } assembly
+                && Frontend.FrameworkAttributes.TypeAttributesOf(assembly.Name, MetadataFullName(definition)) is { } framework)
+                attributes = framework;
+            else if (definition is { IsValueType: true, TypeKind: not TypeKind.Enum }) attributes = System.Reflection.TypeAttributes.SequentialLayout;
+        }
+        else
+        {
+            if (definition.TypeKind is TypeKind.Class or TypeKind.Struct or TypeKind.Interface && !definition.StaticConstructors.Any(c => !c.IsImplicitlyDeclared))
+                attributes |= System.Reflection.TypeAttributes.BeforeFieldInit;
+            if (definition.IsSerializable) attributes |= System.Reflection.TypeAttributes.Serializable;
+            if (definition.TypeKind == TypeKind.Struct) attributes |= System.Reflection.TypeAttributes.SequentialLayout;
+            foreach (var attribute in definition.GetAttributes())
+                switch (attribute.AttributeClass?.ToDisplayString())
+                {
+                    case "System.Runtime.InteropServices.StructLayoutAttribute" when attribute.ConstructorArguments is [{ Value: { } kind }]:
+                        attributes &= ~System.Reflection.TypeAttributes.LayoutMask;
+                        attributes |= Convert.ToInt32(kind, System.Globalization.CultureInfo.InvariantCulture) switch
+                        {
+                            0 => System.Reflection.TypeAttributes.SequentialLayout, 2 => System.Reflection.TypeAttributes.ExplicitLayout, _ => 0,
+                        };
+                        attributes |= attribute.NamedArguments.FirstOrDefault(n => n.Key == "CharSet").Value.Value switch
+                        {
+                            3 => System.Reflection.TypeAttributes.UnicodeClass, 4 => System.Reflection.TypeAttributes.AutoClass, _ => 0,
+                        };
+                        break;
+                    case "System.Runtime.CompilerServices.SpecialNameAttribute": attributes |= System.Reflection.TypeAttributes.SpecialName; break;
+                }
+        }
+        return ((attributes & System.Reflection.TypeAttributes.Serializable) != 0 ? TI.MetadataSerializable : 0)
+            | ((attributes & System.Reflection.TypeAttributes.BeforeFieldInit) != 0 ? TI.BeforeFieldInit : 0)
+            | ((attributes & System.Reflection.TypeAttributes.SpecialName) != 0 ? TI.SpecialName : 0)
+            | ((attributes & System.Reflection.TypeAttributes.LayoutMask) switch
+            {
+                System.Reflection.TypeAttributes.SequentialLayout => TI.SequentialLayout,
+                System.Reflection.TypeAttributes.ExplicitLayout => TI.ExplicitLayout,
+                _ => 0UL,
+            })
+            | (ulong)((int)(attributes & System.Reflection.TypeAttributes.StringFormatMask) >> 16) << TI.StringFormatShift;
     }
 
     /// <summary>

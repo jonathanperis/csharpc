@@ -551,8 +551,10 @@ public sealed class Compiler(CompilerOptions options)
                     }
                     var weakImports = WeakImports(module);
                     // Large programs: the backend runs on several threads, one object per partition
-                    // (not with -g: one compile unit per program keeps the DWARF as gdb/lldb expect it).
-                    var parallel = !wasm && !options.Debug
+                    // (not with -g: one compile unit per program keeps the DWARF as gdb/lldb expect it). WebAssembly too: its
+                    // whole-program passes ran above, and one object for a closed world of reflection-based serializers took
+                    // the backend past 5 GB at -O0 (325_json_types, #590), where the partitions run in a memory budget.
+                    var parallel = !options.Debug
                         ? ParallelCodegen.TryEmit(module, target, Path.ChangeExtension(obj, null), options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null)
                         : null;
                     if (parallel is not null) objects = parallel;
