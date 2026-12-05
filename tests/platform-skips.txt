@@ -401,3 +401,4 @@ arm64 1812_vector_shuffle_native_lanes live: ShuffleNative is TBL on arm64 (zero
 wasi 1812_vector_shuffle_native_lanes  ShuffleNative is the platform's shuffle: the recording is x64's PSHUFB, which wraps an index outside the vector
 arm64 1225_numerics_vectors            live: the Vector4 indexer's exception names its parameter on arm64 (WithElement's throw helper), not on x64 (RyuJIT's range check); compared with the PublishAot build there
 arm64 1814_vector64_get_element_range  live: Vector64 is hardware on arm64, where RyuJIT's range check names no parameter (the recording is x64's software throw helper)
+wasi 1856_thread_start_while_collecting  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
