@@ -1,0 +1,1 @@
+MethodBase.CallingConvention is HasThis or 0 under NativeAOT (the JIT adds Standard), a P/Invoke lists no DllImport attribute and an array has no generic arguments

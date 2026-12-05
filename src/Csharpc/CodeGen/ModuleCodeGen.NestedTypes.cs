@@ -8,7 +8,7 @@ namespace Csharpc.CodeGen;
 /// [DynamicallyAccessedMembers(PublicNestedTypes | NonPublicNestedTypes)] location keeps them, and each of them whole (its
 /// members of every kind), as ILLink keeps the nested types it marks for NativeAOT. EventSource's manifest reads the
 /// constants of an event source's nested Keywords, Tasks and Opcodes classes this way (EventSource carries the annotation
-/// on the class, so every event source keeps them, ModuleCodeGen.NoteAnnotatedHierarchy). <c>csharpc.nestedtypes(Type, which)</c>
+/// on the class and calls GetType() on itself, so every event source keeps them, ModuleCodeGen.NoteAnnotatedHierarchy). <c>csharpc.nestedtypes(Type, which)</c>
 /// answers with a null-terminated array of the method tables of the kept public (which 0) or non-public (1) nested types, or
 /// null for a type whose nested types were not kept (the corelib's query is then an explicit NotSupportedException, corelib/Reflection/NestedTypes.cs). Its
 /// body is generated last, once every marked type is known; a program that never asks has no such function.
@@ -46,13 +46,38 @@ public sealed partial class ModuleCodeGen
         }
     }
 
+    // Classes the program lays out below an annotated class or interface, and the annotated static types GetType() is called on.
+    private readonly List<(INamedTypeSymbol Type, int Kinds)> _annotatedClasses = [];
+    private readonly HashSet<ITypeSymbol> _annotatedGetTypes = new(SymbolEqualityComparer.Default);
+
     /// <summary>
-    /// [DynamicallyAccessedMembers] on a class or interface applies to every class derived from it (or implementing it), as ILLink
-    /// and NativeAOT treat an annotated type hierarchy: `GetType()` on any instance is then a Type whose members are known.
+    /// [DynamicallyAccessedMembers] on a class or interface applies to the classes derived from it (or implementing it) once the program calls
+    /// GetType() on a value of the annotated type (NoteAnnotatedGetType), as ILLink and NativeAOT treat an annotated type hierarchy: that Type's
+    /// members are then known, whatever the instance is. Without such a call nothing is kept: DataTable is annotated for its Clone(), and keeping
+    /// the serialization constructor of every program that has a DataTable would compile System.Xml's serializers into it (#583).
     /// </summary>
     private void NoteAnnotatedHierarchy(INamedTypeSymbol type)
     {
-        if (IsCanonDependent(type) || TypeSubstitution.IsOpen(type)) return;
+        if (IsCanonDependent(type) || TypeSubstitution.IsOpen(type) || AnnotatedHierarchyKinds(type) is not (not 0 and var kinds)) return;
+        _annotatedClasses.Add((type, kinds));
+        foreach (var receiver in _annotatedGetTypes)
+            if (IsBelow(type, receiver)) { KeepAnnotated(type, kinds); break; }
+    }
+
+    /// <summary>GetType() on a value of static type <paramref name="receiver"/>: what its annotation names is kept of every class below it.</summary>
+    internal void NoteAnnotatedGetType(ITypeSymbol? receiver)
+    {
+        // (a canonical form's value is of an exact class, laid out and noted itself)
+        if (receiver is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface } named || AnnotatedHierarchyKinds(named) == 0) return;
+        var key = CoreLib.Unmap(named.OriginalDefinition).OriginalDefinition;
+        if (!_annotatedGetTypes.Add(key)) return;
+        foreach (var (type, kinds) in _annotatedClasses.ToArray())
+            if (IsBelow(type, key)) KeepAnnotated(type, kinds);
+    }
+
+    /// <summary>What the [DynamicallyAccessedMembers] annotations on the type, its base classes and its interfaces name.</summary>
+    private int AnnotatedHierarchyKinds(INamedTypeSymbol type)
+    {
         var kinds = 0;
         for (INamedTypeSymbol? t = type; t is not null; t = t.BaseType)
         {
@@ -60,7 +85,20 @@ public sealed partial class ModuleCodeGen
             if (CoreLib.TryMap(t) is INamedTypeSymbol mapped && !SymbolEqualityComparer.Default.Equals(mapped, t)) kinds |= DamKindsOf(mapped.OriginalDefinition.GetAttributes());
         }
         foreach (var itf in type.AllInterfaces) kinds |= DamKindsOf(itf.OriginalDefinition.GetAttributes());
-        if (kinds == 0) return;
+        return kinds;
+    }
+
+    /// <summary>Whether <paramref name="type"/> is, derives from or implements the (library) definition <paramref name="receiver"/>.</summary>
+    private bool IsBelow(INamedTypeSymbol type, ITypeSymbol receiver)
+    {
+        bool Is(INamedTypeSymbol t) => SymbolEqualityComparer.Default.Equals(CoreLib.Unmap(t.OriginalDefinition).OriginalDefinition, receiver);
+        for (INamedTypeSymbol? t = type; t is not null; t = t.BaseType)
+            if (Is(t)) return true;
+        return type.AllInterfaces.Any(Is);
+    }
+
+    private void KeepAnnotated(INamedTypeSymbol type, int kinds)
+    {
         MarkDynamicallyAccessed(type, kinds);
         // An enum parameter of a kept method: its constants are reflectable too (NativeAOT keeps an enum's fields whenever the enum is visible
         // to reflection; EventSource's manifest maps each enum parameter's values by Type.GetFields).

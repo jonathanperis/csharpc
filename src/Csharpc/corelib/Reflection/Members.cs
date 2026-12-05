@@ -60,7 +60,7 @@ namespace CsharpcCoreLib
         public abstract MethodImplAttributes GetMethodImplementationFlags();
         public virtual CallingConventions CallingConvention => CallingConventions.Standard;
         public bool IsAbstract => (Attributes & MethodAttributes.Abstract) != 0;
-        public bool IsConstructor => this is ConstructorInfo && !IsStatic && (Attributes & MethodAttributes.RTSpecialName) == MethodAttributes.RTSpecialName;
+        public bool IsConstructor => (object)this is ConstructorInfo && !IsStatic && (Attributes & MethodAttributes.RTSpecialName) == MethodAttributes.RTSpecialName;
         public bool IsFinal => (Attributes & MethodAttributes.Final) != 0;
         public bool IsHideBySig => (Attributes & MethodAttributes.HideBySig) != 0;
         public bool IsSpecialName => (Attributes & MethodAttributes.SpecialName) != 0;
@@ -486,6 +486,7 @@ namespace CsharpcCoreLib
         internal static byte* MethodAttributes(byte* m) => (byte*)*(nint*)(m + 5 * P);
         internal static byte* MethodReturnAttributes(byte* m) => (byte*)*(nint*)(m + 9 * P + 16);
         internal static int MethodReturnAttributeCount(byte* m) => *(int*)(m + 10 * P + 16);
+        internal static int MethodImplFlags(byte* m) => *(int*)(m + 10 * P + 20);
         internal static int MethodParameterCount(byte* m) => *(int*)(m + 6 * P);
         internal static int MethodAttributeCount(byte* m) => *(int*)(m + 6 * P + 4);
         internal static int MethodFlags(byte* m) => *(int*)(m + 6 * P + 8);
@@ -566,8 +567,8 @@ namespace CsharpcCoreLib
         public override Type DeclaringType => ReflectionRuntime.TypeOf(ReflectionRecords.MethodDeclaring(_record));
         public override Type ReflectedType => DeclaringType;
         public override MethodAttributes Attributes => (MethodAttributes)ReflectionRecords.MethodFlags(_record);
-        public override MethodImplAttributes GetMethodImplementationFlags() => MethodImplAttributes.IL;
-        public override CallingConventions CallingConvention => IsStatic ? CallingConventions.Standard : CallingConventions.Standard | CallingConventions.HasThis;
+        public override MethodImplAttributes GetMethodImplementationFlags() => (MethodImplAttributes)ReflectionRecords.MethodImplFlags(_record);
+        public override CallingConventions CallingConvention => IsStatic ? 0 : CallingConventions.HasThis; // NativeAOT's (the JIT adds Standard)
         public override ParameterInfo[] GetParameters() => (ParameterInfo[])ReflectionRuntime.Parameters(_record, this, ref _parameters).Clone();
         internal ParameterInfo[] ParametersNoCopy => ReflectionRuntime.Parameters(_record, this, ref _parameters);
         public override object Invoke(object obj, BindingFlags invokeAttr, Binder binder, object[] parameters, CultureInfo culture) =>
@@ -700,8 +701,8 @@ namespace CsharpcCoreLib
         public override Type DeclaringType => ReflectionRuntime.TypeOf(ReflectionRecords.MethodDeclaring(_record));
         public override Type ReflectedType => DeclaringType;
         public override MethodAttributes Attributes => (MethodAttributes)ReflectionRecords.MethodFlags(_record);
-        public override MethodImplAttributes GetMethodImplementationFlags() => MethodImplAttributes.IL;
-        public override CallingConventions CallingConvention => IsStatic ? CallingConventions.Standard : CallingConventions.Standard | CallingConventions.HasThis;
+        public override MethodImplAttributes GetMethodImplementationFlags() => (MethodImplAttributes)ReflectionRecords.MethodImplFlags(_record);
+        public override CallingConventions CallingConvention => IsStatic ? 0 : CallingConventions.HasThis; // NativeAOT's (the JIT adds Standard)
         public override Type ReturnType
         {
             get
@@ -787,7 +788,33 @@ namespace CsharpcCoreLib
                 NameImpl = name == null ? null : Utf8.FromNative(name);
                 AttrsImpl = (ParameterAttributes)(ReflectionRecords.ParameterFlags(record) & 0xFFFF);
             }
-            else AttrsImpl = ParameterAttributes.None;
+            else
+            {
+                AttrsImpl = ParameterAttributes.None;
+                // A return value with a parameter row (its attributes hang off one) has the row's empty name; one without has none.
+                if (methodRecord != null && ((ReflectionRecords.MethodExtraFlags(methodRecord) & 64) != 0 || (ReflectionRecords.MethodReturnAttributeCount(methodRecord) & 0xFFFFFF) != 0))
+                    NameImpl = "";
+            }
+        }
+
+        public override string Name
+        {
+            get
+            {
+                if (_record == null && NameImpl == null && _methodRecord != null && (ReflectionRecords.MethodReturnAttributeCount(_methodRecord) & ReflectionRuntime.AttributesUnknown) != 0)
+                    throw new NotSupportedException("The name of the return parameter of '" + Member + "' is not supported by csharpc yet (it depends on attributes csharpc can't reproduce exactly).");
+                return NameImpl;
+            }
+        }
+
+        // Bits csc's required custom modifiers are recorded in: 18 of a parameter's flags, 4 and 5 of a method's (csrt.h).
+        public override Type[] GetRequiredCustomModifiers()
+        {
+            if (_record != null)
+                return (ReflectionRecords.ParameterFlags(_record) & (1 << 18)) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0];
+            int flags = _methodRecord == null ? 0 : ReflectionRecords.MethodExtraFlags(_methodRecord);
+            return (flags & 16) != 0 ? new Type[] { typeof(IsExternalInit) }
+                : (flags & 32) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0];
         }
 
         private bool HasConstant => _record != null && (ReflectionRecords.ParameterFlags(_record) & (1 << 16)) != 0;
@@ -1037,7 +1064,7 @@ namespace CsharpcCoreLib
             foreach (var m in GetMethods(type, flags))
             {
                 if (!string.Equals(m.Name, name, (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
-                if (found != null) throw new AmbiguousMatchException("Ambiguous match found for '" + type + " " + m + "'.");
+                if (found != null) throw new AmbiguousMatchException("Ambiguous match found for '" + type + " " + found + "'.");
                 found = m;
             }
             return found;
@@ -1051,7 +1078,7 @@ namespace CsharpcCoreLib
             ArgumentNullException.ThrowIfNull(types);
             if (NoOperator(type, name)) return null;
             foreach (var m in GetMethods(type, flags))
-                if (m.Name == name && SameParameterTypes(((RuntimeMethodInfoImpl)(object)m).ParametersNoCopy, types)) return m;
+                if (string.Equals(m.Name, name, (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) && SameParameterTypes(((RuntimeMethodInfoImpl)(object)m).ParametersNoCopy, types)) return m;
             return null;
         }
 
@@ -1446,7 +1473,24 @@ namespace CsharpcCoreLib
             catch (NotSupportedException) { return false; }
         }
 
-        public static object[] TypeAttributesAll(Type type, bool inherit) => GetTypeCustomAttributes(type, typeof(object), inherit);
+        public static object[] TypeAttributesAll(Type type, bool inherit)
+        {
+            RequireExactList(type);
+            return GetTypeCustomAttributes(type, typeof(object), inherit);
+        }
+
+        /// <summary>
+        /// A CoreLib type compiled from the slice (Dictionary, List's enumerator...) describes the attributes the slicer keeps, not the list
+        /// .NET reports: the program's query for all of them is an explicit error (a typed query of those, and the framework's own, are exact).
+        /// </summary>
+        private static void RequireExactList(Type type)
+        {
+            if (type.IsArray || type.IsGenericParameter || !IsCoreLibType(type)) return;
+            byte* info = InfoOf(type, "custom attributes");
+            if (info != null && (ReflectionRecords.InfoDescribed(info) & 16) != 0)
+                throw new NotSupportedException("The custom attributes of '" + type + "' are not supported by csharpc yet: it can't reproduce the list .NET reports for this type.");
+        }
+
         public static object[] TypeAttributesOf(Type type, Type attributeType, bool inherit) => GetTypeCustomAttributes(type, attributeType, inherit);
 
         public static bool IsTypeDefined(Type type, Type attributeType, bool inherit)
@@ -1490,6 +1534,7 @@ namespace CsharpcCoreLib
 
         public static IList<CustomAttributeData> GetTypeCustomAttributesData(Type type)
         {
+            if (s_partialReads == 0 && s_nullabilityReads == 0) RequireExactList(type);
             byte* info = TypeAttributeInfo(type);
             return info == null ? AttributeData(null, 0) : AttributeData(ReflectionRecords.InfoAttributes(info), ReflectionRecords.InfoAttributeCount(info));
         }

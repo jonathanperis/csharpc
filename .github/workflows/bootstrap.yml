@@ -19,10 +19,10 @@ name: Bootstrap
 # first two.
 on:
   pull_request:
-    paths: ['src/**', 'global.json', 'tests/projects/il/IlRoslynHostApp/**', 'tests/il.sh', 'tools/bootstrap/**', '.github/workflows/bootstrap.yml']
+    paths: ['src/**', 'global.json', 'benchmarks/techempower/app/**', 'tests/projects/il/IlRoslynHostApp/**', 'tests/il.sh', 'tools/bootstrap/**', '.github/workflows/bootstrap.yml']
   push:
     branches: [main, "ci/m6-**"]
-    paths: ['src/**', 'global.json', 'tests/projects/il/IlRoslynHostApp/**', 'tests/il.sh', 'tools/bootstrap/**', '.github/workflows/bootstrap.yml']
+    paths: ['src/**', 'global.json', 'benchmarks/techempower/app/**', 'tests/projects/il/IlRoslynHostApp/**', 'tests/il.sh', 'tools/bootstrap/**', '.github/workflows/bootstrap.yml']
   workflow_dispatch:
   schedule:
     - cron: "0 6 * * *"
@@ -56,6 +56,16 @@ jobs:
 
       - name: tests/il.sh IlRoslynHostApp (-O0)
         run: CSHARPC_HEAVY_IL=1 /usr/bin/time -v tests/il.sh IlRoslynHostApp 2>&1 | tee host.log; grep -q "0 failed" host.log
+
+      # The TechEmpower Platform entry (benchmarks/techempower/app) compiled the way the harness builds it, to bitcode (no machine code or link): its
+      # failure was seen only in the weekly TechEmpower run for two weeks (#583).
+      - name: TechEmpower Platform app compiles (IL, -O0, bitcode only)
+        if: success() || failure()
+        run: |
+          dotnet build benchmarks/techempower/app/Platform.csproj -c Release -o "$RUNNER_TEMP/platform-il" -p:PublishAot=true -p:DatabaseProvider=Npgsql \
+            -p:OptimizationPreference=Speed -p:GarbageCollectionAdaptationMode=0 -v quiet -nologo
+          /usr/bin/time -v dotnet src/Csharpc/bin/Release/net11.0/csharpc.dll "$RUNNER_TEMP/platform-il/Platform.dll" -O0 --emit bc -o "$RUNNER_TEMP/platform.bc" 2>&1 \
+            | tee platform.log | grep -E "error|Elapsed \(wall|Maximum resident"; test "${PIPESTATUS[0]}" -eq 0
 
       - name: Report
         if: always()

@@ -186,7 +186,7 @@ public sealed partial class ModuleCodeGen
     {
         if ((kinds & DamNestedTypes) != 0 && name is null && type is INamedTypeSymbol owner && !TypeSubstitution.IsOpen(owner)) MarkNestedTypes(owner, kinds);
         kinds &= DamConstructors | DamMethods | DamProperties | DamFields | DamEvents;
-        if (s_traceDam) Console.Error.WriteLine($"[csharpc] keep {kinds:x} {(name is null ? "(all)" : name)} of {type}");
+        if (s_traceDam) Console.Error.WriteLine($"[csharpc] keep {kinds:x} {(name is null ? "(all)" : name)} of {type} by {_currentCaller?.ToDisplayString() ?? _whyContext}");
         if (kinds == 0 || type is ITypeParameterSymbol || type.TypeKind == TypeKind.Error) return;
         if (type is INamedTypeSymbol named && (named.IsUnboundGenericType || TypeSubstitution.IsOpen(named)))
         {
@@ -829,8 +829,9 @@ public sealed partial class ModuleCodeGen
                 var attributes = il is not null
                     ? new AttributeSet(DecodeAttributes(il, il.PropertyDefinitionOf(definition).GetCustomAttributes(), IlGenericContext.For(definition.ContainingType)).ToList(), 0, false)
                     : SourcePropertyAttributes(definition);
-                uint flags = (isPublic ? 1u : 0u) | (p.IsStatic ? 2u : 0u) | (p.RefKind != RefKind.None ? 4u /* CSRT_PROPERTY_BYREF */ : 0u);
-                entry.Properties.Add(new PropertyRecordData(p, CString(p.MetadataName), MetadataMethodTable(p.Type),
+                uint flags = (isPublic ? 1u : 0u) | (p.IsStatic ? 2u : 0u) | (p.RefKind != RefKind.None ? 4u /* CSRT_PROPERTY_BYREF */ : 0u)
+                    | (HasModReqIn(p.RefCustomModifiers) ? 8u /* CSRT_PROPERTY_MODREQ_IN */ : 0u);
+                entry.Properties.Add(new PropertyRecordData(p, CString(p.MetadataName), MetadataMethodTable(DynamicErasure.Erase(p.Type, Compilation)),
                     p.GetMethod is { } getter ? MethodRecord(getter, invoker: true) : null,
                     p.SetMethod is { } setter ? MethodRecord(setter, invoker: true) : null, Attributes(attributes), flags));
             }
@@ -992,7 +993,7 @@ public sealed partial class ModuleCodeGen
                     .Any(d => d.AttributeLists.Any(l => l.Target?.Identifier.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.FieldKeyword) == true))))
                 attributes |= FieldAttributesUnknown;
         }
-        return new FieldRecordData(CString(e.MetadataName), MetadataMethodTable(e.ContainingType), MetadataMethodTable(e.Type),
+        return new FieldRecordData(CString(e.MetadataName), MetadataMethodTable(e.ContainingType), MetadataMethodTable(DynamicErasure.Erase(e.Type, Compilation)),
             EventFieldAccessor(e, set: false), EventFieldAccessor(e, set: true), Attributes(instances), attributes);
     }
 
@@ -1134,7 +1135,8 @@ public sealed partial class ModuleCodeGen
                 throw CompileError.Unsupported($"reflection over the compiler-generated field '{field}'", field);
             set = SourceFieldAttributes(definition);
         }
-        return new FieldRecordData(CString(field.MetadataName), MetadataMethodTable(field.ContainingType), MetadataMethodTable(field.Type),
+        if (field.IsVolatile) attributes |= 1u << 29; // CSRT_FIELD_VOLATILE
+        return new FieldRecordData(CString(field.MetadataName), MetadataMethodTable(field.ContainingType), MetadataMethodTable(DynamicErasure.Erase(field.Type, Compilation)),
             FieldAccessor(field, set: false), FieldAccessor(field, set: true), Attributes(set), attributes);
     }
 
@@ -1195,12 +1197,13 @@ public sealed partial class ModuleCodeGen
         // for method type parameters, so the types that mention one stay undescribed and the record is flagged
         // (CSRT_METHOD_GENERIC_DEFINITION): reading its signature, invoking it or MakeGenericMethod throws.
         var genericDefinition = method.IsGenericMethod && method.TypeArguments.Any(t => t is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method });
-        LLVMValueRef SignatureType(ITypeSymbol type) => genericDefinition && MentionsMethodTypeParameter(type) ? none : MetadataMethodTable(type);
+        LLVMValueRef SignatureType(ITypeSymbol type) => genericDefinition && MentionsMethodTypeParameter(type) ? none : MetadataMethodTable(DynamicErasure.Erase(type, Compilation));
         foreach (var p in method.Parameters)
         {
             (IlAssembly, Parameter)? row = ilParameters is not null && ilParameters.TryGetValue(p.Ordinal + 1, out var r) ? r : null;
             uint flags = ParameterAttributesOf(p, row);
             if (p.RefKind != RefKind.None) flags |= 1u << 17; // CSRT_PARAM_BYREF
+            if (HasModReqIn(p.RefCustomModifiers)) flags |= 1u << 18; // CSRT_PARAM_MODREQ_IN
             var defaultValue = none;
             if (p.HasExplicitDefaultValue)
             {
@@ -1233,7 +1236,9 @@ public sealed partial class ModuleCodeGen
             MethodAttributes = MethodAttributesOf(method),
             Flags = (method.IsOverride && InheritsNoAttributes(method) ? 2u /* CSRT_METHOD_NO_INHERITED_ATTRIBUTES */ : 0)
                 | (genericDefinition ? 4u /* CSRT_METHOD_GENERIC_DEFINITION */ : 0)
-                | (method.RefKind != RefKind.None ? 8u /* CSRT_METHOD_BYREF_RETURN */ : 0),
+                | (method.RefKind != RefKind.None ? 8u /* CSRT_METHOD_BYREF_RETURN */ : 0)
+                | (method.IsInitOnly ? 16u /* CSRT_METHOD_INIT_ONLY */ : 0) | (HasModReqIn(method.RefCustomModifiers) ? 32u /* CSRT_METHOD_RETURN_MODREQ_IN */ : 0)
+                | (HasReturnRow(definition, ilParameters) ? 64u /* CSRT_METHOD_RETURN_ROW */ : 0),
         };
         // The reflection stub is a root of the program: what it calls is reachable (IL failures there are errors).
         if (invokable && !deferred) NoteReference(method, virtualCall: method.MethodKind != MethodKind.Constructor);
@@ -1304,7 +1309,7 @@ public sealed partial class ModuleCodeGen
         if (definition.IsVirtual || definition.IsAbstract || definition.IsOverride || implementsInterface)
         {
             flags |= 0x40;
-            if (!definition.IsOverride) flags |= 0x100; // newslot
+            if (!definition.IsOverride && !definition.IsStatic) flags |= 0x100; // newslot
             if (definition.IsSealed || (implementsInterface && !definition.IsVirtual && !definition.IsAbstract && !definition.IsOverride)) flags |= 0x20; // final
         }
         if (definition.IsAbstract) flags |= 0x400;
@@ -1335,6 +1340,17 @@ public sealed partial class ModuleCodeGen
         return rows;
     }
 
+    /// <summary>
+    /// Whether the return value has a parameter row: an IL method's table says; csc writes one for declared or synthesized attributes
+    /// ([IsReadOnly], [Dynamic]...). One only [Nullable] may call for is the list's own "unknown" bit.
+    /// </summary>
+    private static bool HasReturnRow(IMethodSymbol method, Dictionary<int, (IlAssembly Assembly, Parameter Row)>? ilParameters) =>
+        ilParameters is not null ? ilParameters.ContainsKey(0)
+            : !method.GetReturnTypeAttributes().IsEmpty || method.RefKind == RefKind.RefReadOnly || NeedsTypeAttribute(method.ReturnType);
+
+    /// <summary>modreq(InAttribute): ref readonly returns, and in parameters of virtual, interface and delegate methods.</summary>
+    private static bool HasModReqIn(ImmutableArray<CustomModifier> modifiers) => modifiers.Any(m => m is { IsOptional: false, Modifier.Name: "InAttribute" });
+
     private static uint ParameterAttributesOf(IParameterSymbol p, (IlAssembly Assembly, Parameter Row)? row)
     {
         if (row is { } r) return (uint)r.Row.Attributes & 0xFFFF;
@@ -1342,7 +1358,8 @@ public sealed partial class ModuleCodeGen
         if (p.RefKind == RefKind.Out) flags |= 0x2;                                // Out
         if (p.RefKind is RefKind.In or RefKind.RefReadOnlyParameter) flags |= 0x1; // In
         if (p.IsOptional) flags |= 0x10;                                           // Optional
-        if (p.HasExplicitDefaultValue && p.Type.SpecialType is not (SpecialType.System_Decimal or SpecialType.System_DateTime)) flags |= 0x1000; // HasDefault
+        if (p.HasExplicitDefaultValue && (p.Type.SpecialType is not (SpecialType.System_Decimal or SpecialType.System_DateTime)
+            || p.Type.SpecialType == SpecialType.System_DateTime && p.ExplicitDefaultValue is null)) flags |= 0x1000; // HasDefault (a decimal's is an attribute)
         return flags;
     }
 
@@ -1406,9 +1423,11 @@ public sealed partial class ModuleCodeGen
         var definition = method.OriginalDefinition;
         if (il is null) return SourceMethodAttributes(definition);
         var row = il.MethodDefinitionOf(definition);
-        // [DllImport] and [PreserveSig] are pseudo-custom attributes CoreCLR adds from the method's flags.
-        var pseudoFlags = (row.Attributes & System.Reflection.MethodAttributes.PinvokeImpl) != 0 || (row.ImplAttributes & System.Reflection.MethodImplAttributes.PreserveSig) != 0;
-        return new AttributeSet(DecodeAttributes(il, row.GetCustomAttributes(), IlGenericContext.For(definition)).ToList(), 0, pseudoFlags);
+        // [PreserveSig] is a pseudo-custom attribute taken from the method's flags ([DllImport] is another in CoreCLR; NativeAOT keeps none).
+        var list = DecodeAttributes(il, row.GetCustomAttributes(), IlGenericContext.For(definition)).ToList();
+        var pseudo = (row.ImplAttributes & System.Reflection.MethodImplAttributes.PreserveSig) != 0 && PseudoAttribute(PreserveSigName) is { } preserve ? preserve : null;
+        if (pseudo is not null) list.Add(pseudo);
+        return new AttributeSet(list, pseudo is null ? 0 : 1, false);
     }
 
     private IEnumerable<AttributeInstance> MemberAttributeInstances(IMethodSymbol method, IlAssembly? il) => MethodAttributeSet(method, il).Instances;
@@ -1776,7 +1795,7 @@ public sealed partial class ModuleCodeGen
             Llvm.ConstInt(Llvm.I32, m.Parameters.Count), AttributeCount(m.Attributes),
             Llvm.ConstUInt(Llvm.I32, m.MethodAttributes), Llvm.ConstUInt(Llvm.I32, m.Flags), m.Function.IsNull ? LlvmContext.Null(Llvm.Ptr) : m.Function,
             MemberIdentity(m.Method), m.OpenFunction.IsNull ? LlvmContext.Null(Llvm.Ptr) : m.OpenFunction,
-            AttributeArray(m.ReturnAttributes), AttributeCount(m.ReturnAttributes), Llvm.ConstInt(Llvm.I32, 0));
+            AttributeArray(m.ReturnAttributes), AttributeCount(m.ReturnAttributes), Llvm.ConstUInt(Llvm.I32, (uint)m.Method.OriginalDefinition.MethodImplementationFlags));
     }
 
     private readonly Dictionary<ISymbol, LLVMValueRef> _memberIdentities = new(SymbolEqualityComparer.Default);

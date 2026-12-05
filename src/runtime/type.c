@@ -328,8 +328,7 @@ bool csrt_type_flag(TypeObject* t, const csrt_TypeInfoTable* table, uint64_t mas
     return info && (info->flags & mask) != 0;
 }
 
-/// Type.Attributes (System.Reflection.TypeAttributes) from the flags the compiler records: the visibility, interface/abstract/sealed, and the
-/// sequential layout of structs. Bits csharpc does not track (BeforeFieldInit, Serializable, SpecialName, string format) are 0.
+/// Type.Attributes (System.Reflection.TypeAttributes) from the flags the compiler records.
 int32_t csrt_type_attributes(TypeObject* t, const csrt_TypeInfoTable* table) {
     const csrt_TypeInfo* info = info_of(t, table);
     if (!info) return 0;
@@ -342,7 +341,12 @@ int32_t csrt_type_attributes(TypeObject* t, const csrt_TypeInfoTable* table) {
     if (f & CSRT_TI_INTERFACE) a |= 0x20 | 0x80;
     if (f & CSRT_TI_ABSTRACT) a |= 0x80;
     if (f & CSRT_TI_SEALED) a |= 0x100;
-    if ((f & CSRT_TI_VALUE_TYPE) && !(f & CSRT_TI_ENUM)) a |= 0x8;
+    if (f & CSRT_TI_SEQUENTIAL_LAYOUT) a |= 0x8;
+    if (f & CSRT_TI_EXPLICIT_LAYOUT) a |= 0x10;
+    if (f & CSRT_TI_SPECIAL_NAME) a |= 0x400;
+    if (f & CSRT_TI_METADATA_SERIALIZABLE) a |= 0x2000;
+    if (f & CSRT_TI_BEFORE_FIELD_INIT) a |= 0x100000;
+    a |= (int32_t)((f >> CSRT_TI_STRING_FORMAT_SHIFT) & 3) << 16;
     return a;
 }
 
@@ -546,7 +550,13 @@ static bool assignable(const csrt_TypeInfo* to, const csrt_TypeInfo* from) {
         return false;
     }
     if (to->flags & CSRT_TI_GENERIC_DEFINITION) return false;  // nothing derives from an open definition
-    if (from->flags & CSRT_TI_POINTER) return false;
+    if (from->flags & CSRT_TI_POINTER) {
+        // int* and uint*: the pointed-at types' reduced forms are the same.
+        if (!(to->flags & CSRT_TI_POINTER)) return false;
+        const csrt_TypeInfo* a = info_for(to->element);
+        const csrt_TypeInfo* b = a ? info_for(from->element) : NULL;
+        return b && element_class(a) && element_class(a) == element_class(b);
+    }
     if ((to->flags | from->flags) & CSRT_TI_BYREF)
         return (to->flags & from->flags & CSRT_TI_BYREF) && element_compatible(to->element, from->element);
     if (to->mt == &csrt_Object_MT.header) return true;
@@ -823,7 +833,7 @@ TypeObject* csrt_type_make_generic(TypeObject* t, csrt_Array* arguments, const c
     for (int64_t i = 0; i < arguments->length; i++)
         if (!args[i]) { throw_utf8(&mt_argument_null, "Value cannot be null."); return NULL; }
     if (arguments->length != (int64_t)definition->generic_count) {
-        throw_utf8(&mt_argument, "The number of generic arguments provided doesn't equal the arity of the generic type definition. (Parameter 'typeArguments')");
+        throw_utf8(&mt_argument, "The number of generic arguments provided doesn't equal the arity of the generic type definition.");
         return NULL;
     }
     for (int64_t e = 0; e < CSRT_TYPEINFO_COUNT(table); e++) {
