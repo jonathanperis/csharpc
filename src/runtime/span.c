@@ -37,6 +37,27 @@ typedef uint16_t u16x8 __attribute__((vector_size(16), aligned(16)));
 typedef bool b16 __attribute__((ext_vector_type(16)));
 typedef bool b8 __attribute__((ext_vector_type(8)));
 
+// Each block's hits as a bit mask, (1 << LANE_BITS_LOG2) bits per lane. NEON has no movemask: there the lane mask is narrowed
+// to 64 bits (xtn, or shrn #4 for bytes: a nibble per lane), where LLVM's lowering of the i1-vector bitcast weights the lanes
+// and adds them across the vector (addv), a long-latency step on every block (Guid parsing 1.23x NativeAOT on Neoverse-N2).
+#if defined(__aarch64__)
+typedef uint8_t u8x8 __attribute__((vector_size(8)));
+static inline uint64_t hit_bits_u8(u8x16 hit) {
+    u8x8 narrow = __builtin_convertvector((u16x8)hit >> 4, u8x8);
+    return __builtin_bit_cast(uint64_t, narrow);
+}
+static inline uint64_t hit_bits_u16(u16x8 hit) {
+    return __builtin_bit_cast(uint64_t, __builtin_convertvector(hit, u8x8));
+}
+#define LANE_BITS_LOG2_U8 2
+#define LANE_BITS_LOG2_U16 3
+#else
+static inline uint64_t hit_bits_u8(u8x16 hit) { return __builtin_bit_cast(uint16_t, __builtin_convertvector(hit, b16)); }
+static inline uint64_t hit_bits_u16(u16x8 hit) { return __builtin_bit_cast(uint8_t, __builtin_convertvector(hit, b8)); }
+#define LANE_BITS_LOG2_U8 0
+#define LANE_BITS_LOG2_U16 0
+#endif
+
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)
 #define CSRT_NO_ASAN __attribute__((no_sanitize("address")))
@@ -54,10 +75,10 @@ CSRT_NO_ASAN int32_t csrt_span_index_of_any_u8(const uint8_t* p, int32_t length,
         u8x16 v = *(const u8x16*)block;
         u8x16 hit = (u8x16)((v == a) | (v == b) | (v == c));
         if (except) hit = ~hit;
-        uint32_t mask = __builtin_bit_cast(uint16_t, __builtin_convertvector(hit, b16)) >> first << first;
+        uint64_t mask = hit_bits_u8(hit) >> (first << LANE_BITS_LOG2_U8) << (first << LANE_BITS_LOG2_U8);
         first = 0;
         if (mask) {
-            int64_t index = block - p + __builtin_ctz(mask);
+            int64_t index = block - p + (__builtin_ctzll(mask) >> LANE_BITS_LOG2_U8);
             return index < length ? (int32_t)index : -1;
         }
     }
@@ -80,10 +101,10 @@ CSRT_NO_ASAN int32_t csrt_span_index_of_any_u16(const uint16_t* p, int32_t lengt
         u16x8 v = *(const u16x8*)block;
         u16x8 hit = (u16x8)((v == a) | (v == b) | (v == c));
         if (except) hit = ~hit;
-        uint32_t mask = (uint32_t)__builtin_bit_cast(uint8_t, __builtin_convertvector(hit, b8)) >> first << first;
+        uint64_t mask = hit_bits_u16(hit) >> (first << LANE_BITS_LOG2_U16) << (first << LANE_BITS_LOG2_U16);
         first = 0;
         if (mask) {
-            int64_t index = block - p + __builtin_ctz(mask);
+            int64_t index = block - p + (__builtin_ctzll(mask) >> LANE_BITS_LOG2_U16);
             return index < length ? (int32_t)index : -1;
         }
     }
