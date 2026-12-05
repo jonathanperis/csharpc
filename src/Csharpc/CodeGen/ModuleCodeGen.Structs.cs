@@ -137,6 +137,10 @@ public sealed partial class ModuleCodeGen
         }
 
         if (custom is not null && ByteOffsetLayout(type, custom) is { } bytesLayout) return bytesLayout;
+        // A Vector<T> field: 16 bytes aligned to 8 in .NET, which no LLVM vector type is (#586); placed by byte offset like the layouts above.
+        if (custom is null && InstanceFields(type).Any(f => IsNumericsVector(f.Type))
+            && ByteOffsetLayout(type, new CustomLayout(false, 0, 0, [], CompileError.Unsupported($"a struct holding Vector<T> and references, '{type}'", type))) is { } vectorLayout)
+            return vectorLayout;
 
         // Explicit offsets that don't overlap (`[FieldOffset(0)] int A; [FieldOffset(8)] long B;`): the
         // fields in offset order with byte padding between them (and up to Size), checked against LLVM's
@@ -248,6 +252,7 @@ public sealed partial class ModuleCodeGen
         if (fields.Count == 0 || fields.Any(f => f.IsFixedSizeBuffer || Optimizations.IsReferenceOrContainsReferences(f.Type))) return null;
         var target = Types.Target;
         var storage = fields.ToDictionary(f => f, FieldStorage, SymbolEqualityComparer.Default);
+        ulong Align(IFieldSymbol f) => IsNumericsVector(f.Type) ? 8 : target.AlignOf(storage[f]);
         var offsets = new Dictionary<IFieldSymbol, uint>(SymbolEqualityComparer.Default);
         ulong end = 0, align = 1;
         if (custom.Explicit)
@@ -263,19 +268,20 @@ public sealed partial class ModuleCodeGen
             foreach (var f in fields)
             {
                 var offset = (ulong)custom.Offsets[f];
-                if (offset % target.AlignOf(storage[f]) != 0) return null; // a misaligned field: refused
+                if (offset % Align(f) != 0) return null; // a misaligned field: refused
                 offsets[f] = (uint)offset;
                 end = Math.Max(end, offset + target.SizeOf(storage[f]));
-                align = Math.Max(align, custom.Pack == 0 ? target.AlignOf(storage[f]) : Math.Min(target.AlignOf(storage[f]), (ulong)custom.Pack));
+                align = Math.Max(align, custom.Pack == 0 ? Align(f) : Math.Min(Align(f), (ulong)custom.Pack));
             }
         }
         else
         {
-            // Sequential with Pack: each field at the next multiple of min(its alignment, Pack) (ECMA-335 II.10.7).
-            if (custom.Pack == 0 || fields.All(f => target.AlignOf(storage[f]) <= (ulong)custom.Pack)) return null;
+            // Sequential with Pack: each field at the next multiple of min(its alignment, Pack) (ECMA-335 II.10.7); without one, its alignment.
+            var vectors = custom.Pack == 0 && fields.Any(f => IsNumericsVector(f.Type));
+            if (!vectors && (custom.Pack == 0 || fields.All(f => target.AlignOf(storage[f]) <= (ulong)custom.Pack))) return null;
             foreach (var f in fields)
             {
-                var fieldAlign = Math.Min(target.AlignOf(storage[f]), (ulong)custom.Pack);
+                var fieldAlign = custom.Pack == 0 ? Align(f) : Math.Min(Align(f), (ulong)custom.Pack);
                 end = (end + fieldAlign - 1) / fieldAlign * fieldAlign;
                 offsets[f] = (uint)end;
                 end += target.SizeOf(storage[f]);
@@ -292,6 +298,9 @@ public sealed partial class ModuleCodeGen
         if (target.SizeOf(layout.LlvmType) != size || target.AlignOf(layout.LlvmType) != align) throw custom.Rejection;
         return layout;
     }
+
+    private static bool IsNumericsVector(ITypeSymbol type) =>
+        type is INamedTypeSymbol { Name: "Vector", Arity: 1, ContainingType: null } v && FunctionCodeGen.InNumericsNamespace(v);
 
     private static IEnumerable<IFieldSymbol> InstanceFields(INamedTypeSymbol type) =>
         type.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst);
