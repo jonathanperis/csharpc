@@ -673,7 +673,7 @@ after the other; instructions by callgrind), largest first:
 - Default-on audit: run-time type checks and observable identity in shared code (#422).
 
 ### Collector and threads (after #609)
-- A thread waiting to start (or exit) can starve on macOS while two threads call `GC.Collect` back to back: the collector's lock
+- A thread waiting to start (or exit) can starve on macOS while two threads call `GC.Collect` back to back (#616): the collector's lock
   (`g.lock`, which thread registration takes too) is a first-fit mutex there, and a collecting thread that releases it and collects again
   at once wins it every time. Seen once in 400 runs of a variant of sample 1856 with no pause between collections (the main thread waited
   over 60 s for `csrt_gc_thread_prepare`); not seen with collections a few microseconds apart, nor on Linux. A program that collects in a
