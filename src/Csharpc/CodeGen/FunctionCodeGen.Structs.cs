@@ -115,10 +115,10 @@ public sealed partial class FunctionCodeGen
                 if (i == 7 && args.Length == 8 && elementType is INamedTypeSymbol { IsTupleType: true } rest)
                 {
                     for (var j = 0; j < rest.TupleElements.Length; j++)
-                        tuple = _b.InsertValue(tuple, _b.ExtractValue(value, (uint)j), (uint)(7 + j));
+                        tuple = TupleSet(tuple, type, 7 + j, TupleGet(value, rest, j));
                     break;
                 }
-                tuple = _b.InsertValue(tuple, value, (uint)i);
+                tuple = TupleSet(tuple, type, i, value);
             }
             return tuple;
         }
@@ -155,7 +155,7 @@ public sealed partial class FunctionCodeGen
         _b.ICmp(LLVMIntPredicate.NE, _b.ExtractValue(nullable, 0, "has"), L.ConstInt(L.I8, 0));
 
     internal LLVMValueRef NullablePayload(LLVMValueRef nullable, ITypeSymbol underlying) =>
-        FromStorage(_b.ExtractValue(nullable, 1, "value"), underlying);
+        FromStorage(Reinterpret(_b.ExtractValue(nullable, 1, "value"), T.Storage(underlying)), underlying);
 
     internal LLVMValueRef MakeNullable(ITypeSymbol nullableType, LLVMValueRef has, LLVMValueRef value)
     {
@@ -164,7 +164,7 @@ public sealed partial class FunctionCodeGen
         var payload = ToStorage(value, underlying);
         payload = _b.Select(has, payload, LlvmContext.Null(payload.Type)); // keep the "zero when empty" invariant
         var result = _b.InsertValue(LlvmContext.Null(llvmType), _b.Cast(LLVMOpcode.ZExt, has, L.I8), 0);
-        return _b.InsertValue(result, payload, 1);
+        return _b.InsertValue(result, Reinterpret(payload, Native.LLVMStructGetTypeAtIndex(llvmType, 1)), 1);
     }
 
     /// <summary>Splits a possibly-nullable operand into (hasValue, payload, payload type).</summary>
@@ -407,7 +407,7 @@ public sealed partial class FunctionCodeGen
                 { Type: null } => Constant(null, elementType, element),
                 _ => Coerce(EmitValue(element), TypeOf(element), elementType),
             };
-            result = _b.InsertValue(result, ToStorage(value, elementType), (uint)i);
+            result = TupleSet(result, type, i, ToStorage(value, elementType));
         }
         return result;
     }
@@ -419,14 +419,40 @@ public sealed partial class FunctionCodeGen
         for (var i = 0; i < to.TupleElements.Length; i++)
         {
             var (source, target) = (from.TupleElements[i].Type, to.TupleElements[i].Type);
-            var element = Coerce(FromStorage(_b.ExtractValue(value, (uint)i), source), source, target);
-            result = _b.InsertValue(result, ToStorage(element, target), (uint)i);
+            var element = Coerce(TupleElement(value, from, i), source, target);
+            result = TupleSet(result, to, i, ToStorage(element, target));
         }
         return result;
     }
 
     private LLVMValueRef TupleElement(LLVMValueRef tuple, INamedTypeSymbol type, int index) =>
-        FromStorage(_b.ExtractValue(tuple, (uint)index), type.TupleElements[index].Type);
+        FromStorage(TupleGet(tuple, type, index), type.TupleElements[index].Type);
+
+    /// <summary>Element <paramref name="index"/> of a tuple value, in its storage type (TypeMapper.TupleLayout: the slot may store it differently).</summary>
+    internal LLVMValueRef TupleGet(LLVMValueRef tuple, INamedTypeSymbol type, int index) =>
+        Reinterpret(_b.ExtractValue(tuple, T.TupleLayout((INamedTypeSymbol)S(type)).Slots[index]), T.Storage(S(type.TupleElements[index].Type)));
+
+    /// <summary>The tuple value with element <paramref name="index"/> replaced by <paramref name="storage"/> (the element's storage type).</summary>
+    internal LLVMValueRef TupleSet(LLVMValueRef tuple, INamedTypeSymbol type, int index, LLVMValueRef storage)
+    {
+        var slot = T.TupleLayout((INamedTypeSymbol)S(type)).Slots[index];
+        return _b.InsertValue(tuple, Reinterpret(storage, Native.LLVMStructGetTypeAtIndex(tuple.Type, slot)), slot);
+    }
+
+    /// <summary>
+    /// A value as another LLVM type of the same size and bytes: an element and the slot that stores it at the runtime's offset (an Int128 as
+    /// two i64, a 16-aligned struct as its 8-aligned twin). Through a stack temporary, which LLVM folds away.
+    /// </summary>
+    internal LLVMValueRef Reinterpret(LLVMValueRef value, LLVMTypeRef type)
+    {
+        if (value.Type.Handle == type.Handle) return value;
+        // Same size or nothing: a wider load would read past the temporary.
+        if (T.Target.SizeOf(value.Type) != T.Target.SizeOf(type))
+            throw new InvalidOperationException($"csharpc internal error: reinterpreting {T.Target.SizeOf(value.Type)} bytes as {T.Target.SizeOf(type)}");
+        var temp = NewTemp(T.Target.AlignOf(value.Type) >= T.Target.AlignOf(type) ? value.Type : type, "reinterpret");
+        _b.Store(value, temp);
+        return _b.Load(type, temp);
+    }
 
     private LLVMValueRef EmitTupleBinary(ITupleBinaryOperation op)
     {

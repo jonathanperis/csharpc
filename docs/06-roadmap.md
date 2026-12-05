@@ -660,6 +660,21 @@ after the other; instructions by callgrind), largest first:
   `MultipleSumAbsoluteDifferences`, `MaskMove`, the scalar rounding and reciprocal forms, `Sse41.Insert` of a float) are an explicit
   diagnostic.
 
+### Struct layout (after #603)
+- Ref structs keep their declared field order: where the runtime's automatic layout puts a byref (`ref T`) field relative to references
+  and primitives is unmeasured, so csharpc doesn't reorder a ref struct (docs/03-lowering.md, "Structs").
+- On wasm32 the automatic-layout rule (#603) is applied as measured on x64 and arm64 (nested structs and Int128 capped at 8 in a
+  reference-holding struct), unmeasured against a 32-bit NativeAOT target.
+- Boxing a struct with a `Vector<T>` field (its generated `Equals`) is still an explicit diagnostic ("type test against
+  System.Numerics.Vector<T>").
+
 ### Shared generics (was #477; ADR 0026)
 - Step 4: a hidden instantiating argument for generic structs, static and generic methods (#369).
 - Default-on audit: run-time type checks and observable identity in shared code (#422).
+
+### Collector and threads (after #609)
+- A thread waiting to start (or exit) can starve on macOS while two threads call `GC.Collect` back to back (#616): the collector's lock
+  (`g.lock`, which thread registration takes too) is a first-fit mutex there, and a collecting thread that releases it and collects again
+  at once wins it every time. Seen once in 400 runs of a variant of sample 1856 with no pause between collections (the main thread waited
+  over 60 s for `csrt_gc_thread_prepare`); not seen with collections a few microseconds apart, nor on Linux. A program that collects in a
+  loop on two threads is unusual; a fair hand-off of the lock (or registration that doesn't take it) would close it.

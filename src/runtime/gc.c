@@ -2164,6 +2164,14 @@ void csrt_gc_thread_attach(csrt_GcThread* t) {
     thread_handles(t);
 #endif
     tl_self = t;
+#if defined(__APPLE__)
+    // The creating thread held the suspend signal back around pthread_create (csrt_pthread_create below), and a new thread
+    // starts with its creator's mask: take it back before the collector may signal this thread.
+    sigset_t suspend;
+    sigemptyset(&suspend);
+    sigaddset(&suspend, SIG_SUSPEND);
+    pthread_sigmask(SIG_UNBLOCK, &suspend, NULL);
+#endif
     t->state = THREAD_RUNNING;
     pthread_mutex_unlock(&g.lock);
 }
@@ -4016,3 +4024,36 @@ void csrt_gc_shutdown(void) {
     csrt_dispatch_print();
 #endif
 }
+
+#if defined(__APPLE__)
+// pthread_create and pthread_detach with the collector's suspend signal held back (csrt_pthread.h, #609). Both take Darwin's
+// thread-list lock, which the collector's pthread_kill needs for every thread it stops: a thread suspended while holding it
+// deadlocked the collection (seen as 1532_monitor_thin_lock_table hanging in about 1 % of macOS runs, the main thread stopped
+// in _pthread_create starting a thread while a worker collected). Held back, the signal waits until the call has returned and
+// the lock is free; the collector waits for the acknowledgement as for any thread. Neither call needs anything a stopped
+// thread could hold (the stack and thread structure come from the kernel, not malloc).
+#undef pthread_create
+#undef pthread_detach
+static void suspend_held(sigset_t* saved) {
+    sigset_t suspend;
+    sigemptyset(&suspend);
+    sigaddset(&suspend, SIG_SUSPEND);
+    pthread_sigmask(SIG_BLOCK, &suspend, saved);
+}
+
+int csrt_pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*start)(void*), void* arg) {
+    sigset_t saved;
+    suspend_held(&saved);
+    int rc = pthread_create(thread, attr, start, arg);
+    pthread_sigmask(SIG_SETMASK, &saved, NULL);
+    return rc;
+}
+
+int csrt_pthread_detach(pthread_t thread) {
+    sigset_t saved;
+    suspend_held(&saved);
+    int rc = pthread_detach(thread);
+    pthread_sigmask(SIG_SETMASK, &saved, NULL);
+    return rc;
+}
+#endif

@@ -1,0 +1,1 @@
+Vector<T> is 32 bytes under the JIT on a CPU with AVX2; 16 under NativeAOT's default x64 target, which csharpc matches

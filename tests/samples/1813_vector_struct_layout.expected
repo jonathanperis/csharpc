@@ -1,0 +1,10 @@
+Vector64byte: size 8 A 24@8,16 P 10@1 Q 16@8 N 32@8 t 16 t2 16 nu 16 stride 24
+Vector64double: size 8 A 24@8,16 P 10@1 Q 16@8 N 32@8 t 16 t2 16 nu 16 stride 24
+Vector128byte: size 16 A 48@16,32 P 18@1 Q 24@8 N 64@16 t 32 t2 32 nu 32 stride 48
+Vector128double: size 16 A 48@16,32 P 18@1 Q 24@8 N 64@16 t 32 t2 32 nu 32 stride 48
+Vector256byte: size 32 A 96@32,64 P 34@1 Q 40@8 N 128@32 t 64 t2 64 nu 64 stride 96
+Vector256double: size 32 A 96@32,64 P 34@1 Q 40@8 N 128@32 t 64 t2 64 nu 64 stride 96
+Vector512byte: size 64 A 192@64,128 P 66@1 Q 72@8 N 256@64 t 128 t2 128 nu 128 stride 192
+Vector512double: size 64 A 192@64,128 P 66@1 Q 72@8 N 256@64 t 128 t2 128 nu 128 stride 192
+Vectorbyte: size 16 A 32@8,24 P 18@1 Q 24@8 N 40@8 stride 32
+Vectordouble: size 16 A 32@8,24 P 18@1 Q 24@8 N 40@8 stride 32

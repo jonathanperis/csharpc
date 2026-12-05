@@ -174,6 +174,9 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private void EmitNativeExports()
     {
+        // No runtime init: emitting main failed, and that error is already reported. Each export calls the init first, and a call
+        // through its null function would crash LLVM before the diagnostic is printed.
+        if (_runtimeInit.Fn.IsNull) return;
         foreach (var export in _nativeExports)
             Guard(export.Method, () =>
             {
