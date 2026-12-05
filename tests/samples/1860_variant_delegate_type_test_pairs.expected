@@ -1,0 +1,17 @@
+Func<Dog>: True True True False False False False False False False False False False False False False False False False True False False
+Func<Puppy>: True True True False False False False False False False False False False False False False False False False True False False
+Func<Cat>: True False True False False False False False False False False False False False False False False False False True False False
+Action<Animal>: False False False True True True False False False False False False False False False False False False False False False False
+Action<object>: False False False True True True False False False False False False False False False False False False False False False False
+Func<Thing>: False False True False False False True False False False False False False False False False False False False True False False
+Func<int>: False False False False False False False True False False False False False False False False False False False False False False
+Func<(int a, string b)>: False False False False False False False False False True False False False False False False False False False False False False
+Func<IntPtr>: False False False False False False False False False False True True False False False False False False False False False False
+Func<BigBox<Dog>>: False False True False False False False False False False False False True False False False False False False True False False
+Func<List<Dog>>: False False True False False False False False False False False False False False True False False False False True False False
+Func<Dog[]>: False False True False False False False False False False False False False False True True True False False True False False
+Func<string[]>: False False True False False False False False False False False False False False False True False False False True False False
+Converter<Animal, Dog>: False False False False False False False False False False False False False False False False False True True False False False
+Func<object>: False False True False False False False False False False False False False False False False False False False True False False
+Func<List<object>>: False False True False False False False False False False False False False False False False False False False True True True
+Func<List<dynamic>>: False False True False False False False False False False False False False False False False False False False True True True

@@ -917,6 +917,9 @@ public sealed partial class ModuleCodeGen
         g = Module.AddGlobal("csrt.dmt." + name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         RegisterTypeMethodTable(g, type);
         _delegateTypes.Add(type);
+        if (!_delegateTypesByDefinition.TryGetValue(type.OriginalDefinition, out var family))
+            _delegateTypesByDefinition[type.OriginalDefinition] = family = [];
+        family.Add(type);
         return _globals[key] = g;
     }
 
