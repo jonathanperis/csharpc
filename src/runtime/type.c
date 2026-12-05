@@ -22,6 +22,7 @@
 typedef struct { const csrt_MethodTable* mt; const csrt_MethodTable* target; const struct csrt_TypeInfo* info; } TypeObject;
 
 static csrt_String* type_to_string(void* o);
+int32_t csrt_type_get_hash_code(void* o);
 static void* type_virtual_unsupported(void);
 // Type members reach the runtime through the compiler's Type handlers, not this vtable. A MemberInfo
 // virtual called on a Type through a MemberInfo-typed reference lands in the slots after Object's:
@@ -29,7 +30,7 @@ static void* type_virtual_unsupported(void);
 #define TYPE_MEMBERINFO_SLOTS 61
 const struct { csrt_MethodTable header; void* vtable[3 + TYPE_MEMBERINFO_SLOTS]; } csrt_Type_MT = {
     { &csrt_Object_MT.header, "System.RuntimeType", sizeof(TypeObject), 0 },
-    { (void*)type_to_string, (void*)csrt_object_equals_default, (void*)csrt_object_get_hash_code_default,
+    { (void*)type_to_string, (void*)csrt_object_equals_default, (void*)csrt_type_get_hash_code,
       [3 ... 3 + TYPE_MEMBERINFO_SLOTS - 1] = (void*)type_virtual_unsupported },
 };
 
@@ -133,6 +134,14 @@ csrt_String* csrt_type_namespace(TypeObject* t) {
 }
 
 static csrt_String* type_to_string(void* o) { return csrt_type_full_name(o); }
+
+/// Type.GetHashCode(): Type objects are canonical per method table, so the method table's address identifies one as well as the
+/// object's would. Mixed (Fibonacci hashing) rather than taken as is: Dictionary<Type, ...> and Hashtable buckets then don't depend
+/// on where the program's method tables and Type objects happen to lie (aligned addresses collide in runs). Only the program's own
+/// types reach it, never an input. NativeAOT's differs from RuntimeHelpers.GetHashCode(type) too (the JIT's is that).
+int32_t csrt_type_get_hash_code(void* o) {
+    return (int32_t)(((uint64_t)(uintptr_t)((TypeObject*)o)->target * 0x9E3779B97F4A7C15ull) >> 32);
+}
 
 static bool mt_is_assignable(const csrt_MethodTable* mt, const csrt_MethodTable* target) {
     for (const csrt_MethodTable* m = mt; m; m = m->base)
