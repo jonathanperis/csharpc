@@ -1,0 +1,51 @@
+SeqRef1 16 a@8 o@0 b@9
+SeqRef2 24 a@22 s@0 i@16 o@8 h@20
+SeqRefV 32 a@8 o@0 v@16 b@9
+SeqRefV128 32 a@8 o@0 v@16 b@9
+SeqNoRef 24 a@0 l@8 b@16
+SeqNested 24 a@0 n@8 b@1
+Auto1 16 a@8 l@0 b@9
+Auto2 8 a@6 i@0 b@7 h@4
+Auto3 24 a@22 d@8 i@16 o@0 h@20 b@23
+Auto4 24 h@12 a@16 i@8 b@17 l@0 c@14 z@18
+Auto5 32 a@8 v@16 b@9 l@0
+Auto6 32 a@8 v@16 b@9 l@0
+Auto7 32 a@4 s@8 b@5 i@0
+Auto8 24 a@0 m@8 b@1
+Auto9 32 i@24 o@0 a@28 s@8 l@16
+Auto10 32 a@10 g@12 h@8 n@0
+Auto11 24 a@0 x@8 b@1
+Auto12 24 f@8 d@0 g@12 a@16
+Seq12 24 f@0 d@8 g@16 a@20
+AutoRefStruct 32 a@8 r@16 b@9 l@0
+(byte,long,byte) 16 1@8 2@0 3@9
+(byte,int,short,byte) 8 1@6 2@0 3@4 4@7
+(object,byte,long) 24 1@0 2@16 3@8
+(byte,object) 16 1@8 2@0
+(long,byte,object,int) 24 1@8 2@20 3@0 4@16
+(byte,Vector<int>) 24 1@0 2@8
+(Vector<int>,byte) 24 1@8 2@0
+(byte,Vector128<int>,byte) 32 1@0 2@16 3@1
+(byte,double,byte,float) 16 1@12 2@0 3@13 4@8
+(byte,byte,int,long,short) 16 1@14 2@15 3@8 4@0 5@12
+(int,(byte,long),byte) 24 1@0 2@8
+(byte,decimal) 24 1@0 2@8
+Nullable<Vector<int>> 24
+Nullable<Vector128<int>> 32
+WithInt128 32 a@8 o@0 x@16 b@9
+HoldsWide 48 o@0 a@8 w@16
+PackedRef 16 a@12 o@0 i@8
+(byte,Int128,DateTime) 48 1@0 2@16 3@32
+10-tuple 56 1@30 2@0 3@28 4@16 5@8 6@24 7@31 8@40 9@48 10@32 rest@32
+8-tuple 16 1@0 7@6 8@8 rest@8
+(byte,Vector128<int>,object) 32 1@8 2@16 3@0
+(byte,(byte,Vector128<int>),byte) 48 1@0 2@16 3@1
+Nullable<(string,int)> 24
+Nullable<SeqRefV128> 40
+Nullable<WithInt128> 40
+arrays 16 16 32
+Nullable<long> 16
+Nullable<byte> 2
+Nullable<SeqNoRef> 32
+Nullable<decimal> 24
+Nullable<(byte,long)> 24

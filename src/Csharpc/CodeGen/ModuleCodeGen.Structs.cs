@@ -136,6 +136,10 @@ public sealed partial class ModuleCodeGen
             return unionLayout;
         }
 
+        // LayoutKind.Auto, and any struct holding a reference (#603): the runtime's automatic layout, which ignores Pack.
+        if (custom is null or { Explicit: false, Size: 0 } && (IsAutoLayout(type) || Optimizations.IsReferenceOrContainsReferences(type))
+            && AutomaticLayout(type) is { } automatic)
+            return automatic;
         if (custom is not null && ByteOffsetLayout(type, custom) is { } bytesLayout) return bytesLayout;
         // A Vector<T> field: 16 bytes aligned to 8 in .NET, which no LLVM vector type is (#586); placed by byte offset like the layouts above.
         if (custom is null && InstanceFields(type).Any(f => IsNumericsVector(f.Type))
@@ -299,6 +303,78 @@ public sealed partial class ModuleCodeGen
         return layout;
     }
 
+    /// <summary>[StructLayout(LayoutKind.Auto)] in source, or an IL struct declared without sequential or explicit layout.</summary>
+    private bool IsAutoLayout(INamedTypeSymbol type)
+    {
+        if (Il.OwnerOf(type) is { } owner)
+            return (owner.TypeDefinitionOf(type).Attributes & TypeAttributes.LayoutMask) == TypeAttributes.AutoLayout;
+        return type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.StructLayoutAttribute"
+            && a.ConstructorArguments.FirstOrDefault().Value is 3 /* LayoutKind.Auto */);
+    }
+
+    /// <summary>
+    /// The runtime's automatic layout of a struct (CoreCLR's and NativeAOT's alike, measured with NativeAOT on x64 and arm64 over 700 random
+    /// structs, #603): references first in declaration order, then the primitives (enums, pointers, bool and char included) by size, largest
+    /// first and in declaration order within a size, then the other value types in declaration order. Pack is ignored. Alignments are
+    /// TypeMapper.AutomaticLayoutSlot's: in a struct holding a reference, a nested struct is aligned to at most 8 and Int128 aligns the struct
+    /// to 8 only. The LLVM struct holds the fields in that order with explicit padding, so its layout is the runtime's; where LLVM would
+    /// still place a field elsewhere, an explicit diagnostic rather than a different layout.
+    /// </summary>
+    private StructLayout? AutomaticLayout(INamedTypeSymbol type)
+    {
+        var fields = InstanceFields(type).ToList();
+        // A ref struct's byref fields aren't references in the sense of the rule; their layout stays the declared one.
+        if (fields.Count == 0 || type.IsRefLikeType) return null;
+        var target = Types.Target;
+        var holdsReferences = Optimizations.IsReferenceOrContainsReferences(type);
+        var pointer = holdsReferences ? TypeMapper.NestedAlignLimit : ulong.MaxValue;
+        int Class(IFieldSymbol f) => f.IsFixedSizeBuffer ? 2 : TypeMapper.AutomaticLayoutClass(f.Type);
+        ulong PrimitiveSize(IFieldSymbol f) => target.SizeOf(FieldStorage(f));
+        var ordered = fields.Where(f => Class(f) == 0)
+            .Concat(fields.Where(f => Class(f) == 1).OrderByDescending(PrimitiveSize)) // OrderBy is stable: declaration order within a size
+            .Concat(fields.Where(f => Class(f) == 2)).ToList();
+        var layout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
+        _structs[type] = layout; // register first: field types may mention other structs
+        // The runtime's offsets; the LLVM struct gets byte padding wherever its own placement would fall short of them.
+        ulong end = 0, align = 1;
+        List<LLVMTypeRef> elements = [];
+        var offsets = new List<(int Element, ulong Offset)>();
+        foreach (var f in ordered)
+        {
+            LLVMTypeRef slot;
+            ulong place, fieldAlign;
+            if (f is { IsFixedSizeBuffer: true, Type: IPointerTypeSymbol bufferPointer })
+            {
+                slot = LlvmContext.Array(Types.Storage(bufferPointer.PointedAtType), (uint)f.FixedSize);
+                place = fieldAlign = Math.Min(target.AlignOf(slot), pointer);
+            }
+            else
+                (slot, place, fieldAlign) = AutomaticLayoutSlot(f, Class(f), holdsReferences);
+            var start = (end + place - 1) / place * place;
+            if (start > end) elements.Add(LlvmContext.Array(Llvm.I8, (uint)(start - end)));
+            layout.FieldIndex[f] = (uint)elements.Count;
+            layout.FieldIndex[f.OriginalDefinition] = (uint)elements.Count;
+            offsets.Add((elements.Count, start));
+            elements.Add(slot);
+            end = start + target.SizeOf(slot);
+            align = Math.Max(align, fieldAlign);
+        }
+        var size = (end + align - 1) / align * align;
+        if (size > end) elements.Add(LlvmContext.Array(Llvm.I8, (uint)(size - end)));
+        LlvmContext.SetBody(layout.LlvmType, [.. elements]);
+        if (target.SizeOf(layout.LlvmType) != size
+            || offsets.Any(o => target.OffsetOf(layout.LlvmType, (uint)o.Element) != o.Offset))
+            throw CompileError.Unsupported($"the automatic layout of struct '{type}' (a nested struct that LLVM aligns more strictly than the runtime does)", type);
+        return layout;
+    }
+
+    // TypeMapper.AutomaticLayoutSlot, with an unsupported field type reported at the field, as FieldStorage does.
+    private (LLVMTypeRef Slot, ulong Place, ulong Align) AutomaticLayoutSlot(IFieldSymbol field, int fieldClass, bool holdsReferences)
+    {
+        _ = FieldStorage(field);
+        return Types.AutomaticLayoutSlot(field.Type, fieldClass, holdsReferences);
+    }
+
     private static bool IsNumericsVector(ITypeSymbol type) =>
         type is INamedTypeSymbol { Name: "Vector", Arity: 1, ContainingType: null } v && FunctionCodeGen.InNumericsNamespace(v);
 
@@ -332,21 +408,16 @@ public sealed partial class ModuleCodeGen
             : "System.ValueTuple`8[" + string.Join(",", elements.Take(7).Select(ClrName)) + "," + TupleClrName([.. elements.Skip(7)]) + "]";
 
     /// <summary>
-    /// csc reaches Item8 and up as `ldflda Rest; ldfld ItemN`. The elements are stored flat, so the address of Rest is the
-    /// address of the eighth element, which is also the rest tuple's address when its elements sit at the same relative
-    /// offsets in both (alignment padding can differ).
+    /// csc reaches Item8 and up as `ldflda Rest; ldfld ItemN`. The elements are stored flat, Rest's at Rest's offset plus their own
+    /// (TypeMapper.TupleLayout), so the address of Rest is that of the rest element its layout puts first, at offset 0.
     /// </summary>
     private (LLVMTypeRef Type, uint Index) RestOf(INamedTypeSymbol tuple, ITypeSymbol restType, IFieldSymbol field)
     {
-        var outer = Types.Value(tuple);
-        var rest = Types.Value(restType);
-        var target = Types.Target;
-        var count = restType is INamedTypeSymbol { IsTupleType: true } r ? r.TupleElements.Length : 1;
-        var aligned = target.OffsetOf(outer, 7) % target.AlignOf(rest) == 0;
-        for (uint i = 0; aligned && i < count; i++)
-            aligned = target.OffsetOf(outer, 7 + i) - target.OffsetOf(outer, 7) == target.OffsetOf(rest, i);
-        if (!aligned) throw CompileError.Unsupported($"the Rest of tuple '{tuple}' (its elements are laid out differently in csharpc's flat tuple)", field);
-        return (outer, 7);
+        var outer = Types.TupleLayout(tuple);
+        var rest = restType is INamedTypeSymbol { IsTupleType: true } r ? Types.TupleLayout(r) : Types.TupleLayout([((INamedTypeSymbol)restType).TypeArguments[0]]);
+        for (var e = 0; e < rest.Slots.Length; e++)
+            if (rest.Offsets[(int)rest.Slots[e]] == 0) return (outer.Type, outer.Slots[7 + e]);
+        throw CompileError.Unsupported($"the Rest of tuple '{tuple}'", field);
     }
 
     /// <summary>LLVM struct type + element index of an instance field of a struct or tuple.</summary>
@@ -372,7 +443,7 @@ public sealed partial class ModuleCodeGen
             var name = (field.CorrespondingTupleField ?? field).Name;
             if (!name.StartsWith("Item", StringComparison.Ordinal) || !uint.TryParse(name.AsSpan(4), out var n) || n == 0 || n > owner.TupleElements.Length)
                 throw CompileError.Unsupported($"tuple field '{field.Name}'" + (name == "Rest" ? " (csharpc flattens tuples of more than seven elements)" : ""), field);
-            return (Types.Value(owner), n - 1);
+            return (Types.Value(owner), Types.TupleLayout(owner).Slots[n - 1]);
         }
         var layout = GetStructLayout(owner);
         return layout.FieldIndex.TryGetValue(field.OriginalDefinition, out var index)

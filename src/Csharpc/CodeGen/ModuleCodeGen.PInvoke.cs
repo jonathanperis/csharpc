@@ -631,7 +631,8 @@ public sealed partial class ModuleCodeGen
             or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64
             or SpecialType.System_IntPtr or SpecialType.System_UIntPtr or SpecialType.System_Single or SpecialType.System_Double } => true,
         INamedTypeSymbol { TypeKind: TypeKind.Enum } => true,
-        INamedTypeSymbol { TypeKind: TypeKind.Struct } s when IsUserType(s) =>
+        // LayoutKind.Auto: .NET refuses to marshal it (MarshalDirectiveException), its runtime-chosen order being no native layout (#603).
+        INamedTypeSymbol { TypeKind: TypeKind.Struct } s when IsUserType(s) => !IsAutoLayout(s) &&
             s.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst).All(f => IsBlittable(f.Type)),
         // Guid's corelib shadow has .NET's own fields (corelib/Guid.cs), so COM interop's `ref Guid` is
         // blittable as in .NET. Other shadows may lay their fields out differently from .NET: not blittable.

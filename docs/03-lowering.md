@@ -53,7 +53,7 @@ fields, array elements, statics).
 | classes, `string`, arrays, delegates, interfaces, pointers | `ptr` | `ptr` | — |
 | user structs, record structs | named struct `%struct.S` | same | — |
 | `T?` (`Nullable<T>`) | `{ i8 hasValue, T }` | same | — |
-| `ValueTuple` (up to 7 elements) | `{ T1, ..., Tn }` (flattened) | same | — |
+| `ValueTuple` | its elements flattened (Rest's too), in the runtime's automatic layout order with explicit padding | same | — |
 | `decimal` | `{ i32 flags, i32 hi32, i64 lo64 }` (the CLR layout) | same | — |
 | `TimeSpan`, `DateTime` | `i64` (ticks / `_dateData`) | same | — |
 | `Int128` / `UInt128` | `i128` | same | signed / unsigned |
@@ -376,6 +376,20 @@ scalarizes it again at `-O1+`.
   (`ModuleCodeGen.StructEquality.cs`), unless the struct overrides them.
 - `Nullable<T>` is `{ i8 hasValue, T value }`. Lifted operators, `??`, `GetValueOrDefault` and
   boxing (`null` for no value) follow the spec.
+- **Field order is the runtime's** (#603). A sequential struct without references keeps its declaration
+  order. `[StructLayout(LayoutKind.Auto)]` structs, `ValueTuple` (declared Auto) and every struct holding a
+  reference, whatever its declared layout or Pack, get CoreCLR/NativeAOT's automatic layout, measured with
+  NativeAOT on x64 and arm64 over 700 random structs: references first in declaration order, then the
+  primitives (enums, pointers, `bool`, `char`) by size, largest first, then the other value types in
+  declaration order. `Vector<T>` is aligned to 8 and the hardware vectors to their own alignment; in a
+  struct holding a reference, a nested struct is aligned to at most 8 and `Int128` sits at a multiple of 16
+  but aligns the struct only to 8 (without references both keep their alignment)
+  (`ModuleCodeGen.AutomaticLayout`, `TypeMapper.TupleLayout`). The LLVM struct holds the fields in that
+  order with explicit byte padding; `Int128` and `Vector<T>` are stored as `[2 x i64]` there, and a nested
+  struct LLVM aligns to 16 as an 8-aligned twin with the same offsets (`TypeMapper.AlignedAtMost`).
+  Tuple elements are reached through `TupleGet`/`TupleSet`, which map an element to its slot. A struct
+  with the Auto layout can't be marshalled, as in .NET: P/Invoke reports it, `Marshal.SizeOf` throws.
+  Ref structs keep their declared order.
 
 ## Boxing
 
