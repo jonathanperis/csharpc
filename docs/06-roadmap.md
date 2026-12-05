@@ -527,6 +527,16 @@ after the other; instructions by callgrind), largest first:
 - Linux sockets, connect/accept (`benchmarks/sockets/socket_loopback.cs`): 1.32x NativeAOT's time run concurrently [1.27-1.36] and 1.40x one
   after the other [1.22-1.53] (299 against 225 us, the phase alone at 6 000 connections; CI's runner 1.17x); 1.20x pinned to one CPU. Both make the same
   socket system calls; csharpc makes 9.8 futex calls per connection against 5.5 and 1.45x the context switches: thread-pool wake-ups.
+- Database-style queries over loopback sockets (a client sending 64-byte queries and reading 256-byte replies on N connections at once,
+  server process on 2 CPUs; 2026-12-04, linux-x64 shared host, 15 interleaved pairs): wall time 1.30x NativeAOT's [1.27-1.38] with 1 connection,
+  1.15x [0.96-1.26] with 4, 1.20x [1.03-1.28] with 8, 0.88x [0.84-1.11] with 16; CPU time 0.62x, 0.94x, 1.06x and 0.97x. On the CI runners'
+  Xeon 6975P main is 1.06x-1.15x with 4 connections, 1.45x-1.65x with 8 and 1.28x-1.32x with 16 (run 47129464220). Not code: with 8 connections
+  csharpc executes 690 M instructions against NativeAOT's 1 023 M, and monitor enter/exit (64 M against 68 M), the socket calls and SafeHandle
+  cost the same. The cause is wake-up latency in the thread pool: with one connection NativeAOT's worker spins and spends twice the CPU to
+  answer sooner; with 4-16 its idle worker's poll and the epoll thread share the 2 CPUs. #581 (one wake-up at a time, last sleeper first,
+  signalled after the queue's lock) took connect/accept to 0.82x-1.0x and `Dns` to 0.45x-0.72x of main's time on 5 CPU models, but 4
+  connections on the Xeon 6975P to 1.4x-1.6x, and no fixed poll budget (`CSRT_POOL_SPIN_US`) avoided a regression elsewhere, so it was closed
+  unmerged. Open, inside the boundary: a pool policy that passes the no-regression rule.
 - ComponentModel (`componentmodel_throughput`): 1.16x concurrent [1.12-1.23], 1.21x sequential [1.12-1.23], with fewer instructions (1.03 G
   against 1.05 G) and equal user time: first-touch page faults (8 940 against 2 600; kernel time 35-40 against 17 ms) as the heap grows to the
   first collection at 32 MiB. A first budget of 16 MiB closes it (147 to 126 ms, NativeAOT 137; RSS 38 to 22 MiB; Convert 0.82x, memory 0.81x,
@@ -539,6 +549,9 @@ after the other; instructions by callgrind), largest first:
 - `SocketAsyncEventArgs` round trips on Linux: 1.05x concurrent [1.02-1.13] and 1.05x sequential [0.96-1.17]: at the edge of the spread, no
   verdict. The 64 KiB stream is at parity (0.94x [0.88-1.00], 0.93x [0.87-1.15]; CI 1.02x), the 1.22x of CI run 46897216978 did not reproduce;
   async and synchronous round trips 1.04x and 0.88x concurrent, 0.84x and 1.01x sequential, no loss.
+- Guid formatting and parsing on macOS arm64 (`guid_throughput` phases, `macos-15` runner, 17 interleaved pairs): formatting in the five
+  formats 1.62x-1.69x NativeAOT's time (11.7-14.5 against 7.2-8.6 ms per million), parsing 1.34x-1.44x (47.5-62.9 against 35.5-43.6 ms). The
+  whole benchmark is 0.94x since #607.
 - Synchronization primitives, `sync_throughput` (#428): the phase loss is gone since #461 (stack-allocated SpinUntil delegates). Run concurrently in pairs with NativeAOT
   (both under the same host load, median of 15), csharpc/NativeAOT is 1.00 on ManualResetEventSlim, 0.52-0.66 on ping-pong, 0.11 on
   CountdownEvent, 1.19-1.21 on Barrier and 0.78-1.00 on SpinUntil; the whole program 1.16-1.18, with quartiles 0.84-1.79. Both make the
@@ -562,8 +575,19 @@ after the other; instructions by callgrind), largest first:
   (1 472 / 1 076 / 693 us) and 8 (924 / 510 / 569) but regresses `CryptoStream` at scale 1 (386 / 980 / 638) and decryption at scale 4
   (519 / 701 / 632). A GC cache of large blocks was not pursued: it keeps dead blocks' contents longer (weaker against use-after-free) and
   slows `CryptoStream` at scales 2 and 4. `ArrayPool.Create`, found on the way, is fixed (#573).
+- Linux sockets, what was tried for connect/accept and `Dns` (#581, not merged): one pool wake-up under way at a time, the last worker to sleep
+  first, signalled after the queue's lock is released, the lock an adaptive mutex. connect/accept 0.82x-1.0x of main's time and `Dns` 0.45x-0.72x on
+  5 CPU models (0.95x-1.0x and 0.92x-1.1x NativeAOT), the interim TechEmpower app unchanged or 1 % faster, but a database-style client with 4
+  connections on 2 CPUs of a Xeon 6975P takes 1.4x-1.6x (0.8x-0.97x on the other four models): there the idle worker's 100 us poll competes with
+  the epoll thread. Main has that state too and usually misses it because its slow wake-ups put the poller to sleep. A shorter poll
+  (`CSRT_POOL_SPIN_US=25`) is 1.0x at 4 connections and 0.65x-0.8x at 8 and 16, but 1.2x-2.9x with one connection and on SocketAsyncEventArgs.
+- Database-style queries over sockets on a Xeon 6975P with 2 CPUs: main takes 1.06x-1.15x NativeAOT's time with 4 connections, 1.45x-1.65x with 8
+  and 1.28x-1.32x with 16 (run 47129464220), the same poll; 0.5x-0.6x with one.
 - IL lowering: List.Add from the framework IL costs 33 % more instructions than the shadow (NoInlining AddWithResize blocks
   promotion of size/version) (#259).
+- Gone: `Guid` on macOS arm64, 1.97x NativeAOT's time to 0.94x (#607): `Guid.NewGuid` took one `getentropy` system call per GUID (616
+  against 285 ms per million, 9.5 of 12.4 s in the kernel for 20 million); the runtime now takes `arc4random_buf` on Apple platforms, as
+  .NET's libSystem.Native does (300 against 352 ms).
 - Gone when re-measured 2026-12-02 (concurrent / sequential medians of 15 pairs, instructions): BigInteger 0.82x / 0.79x, 314 M against 460 M
   (#448); Convert 0.91x / 0.90x, 551 M against 880 M (#435); string helpers 0.95x [0.89-0.99] / 1.00x [0.96-1.12], 930 M against 1 174 M (#446);
   Guid 1.00x / 1.02x [0.97-1.09], 2 141 M against 2 238 M (the 1.08x of #565); Linux crypto hashing 0.94x [0.92-0.97] / 0.96x [0.93-1.05]
@@ -575,6 +599,10 @@ after the other; instructions by callgrind), largest first:
 
 ### Size and compile cost (was #474)
 - Every program that prints a number carries CoreLib's culture start-up (~80 KB) (#431).
+- Executables that grew since their docs/il-first rows were recorded, re-measured on #573: `componentmodel_throughput` 2 800 312 B (2026-11-11,
+  19f86828) to 3 579 320 (NativeAOT 3 378 736), `convert_throughput` 681 944 (2026-11-15, afb28b46) to 1 073 296, `biginteger_throughput` 424 248 to
+  440 536 and `string_throughput` 279 528 to 291 752 (2026-11-20). `crypto_hashing_throughput` (900 840 to 530 592) and
+  `io_filesystem_throughput` (947 808 to 570 472) shrank. The commits are not bisected.
 - Struct method tables lower ToString/Equals/GetHashCode and dispatched interface slots for typeof-only structs (#420).
 - Fold EventSource.IsEnabled() when the program can have no EventListener: Barrier pulls in 190 KB (#429).
 - TLS/X.509 from IL on Linux: executables 1.5x–3.3x the copies' size, compile CPU 3.4x NativeAOT's (#456).
@@ -596,6 +624,11 @@ after the other; instructions by callgrind), largest first:
   contract (#102, docs/il-first/System.Diagnostics.Process.md; Windows keeps csharpc's copy until the Windows Process IL is compiled); System.Net.Sockets, NameResolution and NetworkInformation from the Windows framework IL over the runtime's I/O completion port (#441, ADR 0024's addendum); System.Uri from System.Private.Uri's IL (#442); TimeSpan formatting through CoreLib's TimeSpanFormat (#447); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
   ArrayList and BitArray (#372); BFloat16 and Decimal32/64/128 (#405, docs/il-first/System.Numerics.IeeeTypes.md); Vector2/3/4, Plane,
   Quaternion, Matrix3x2 and Matrix4x4 (#451, docs/il-first/System.Numerics.Vectors.md); System.Half (#410, docs/il-first/System.Half.md).
+
+- `DataTable.Clone()`, `Copy()` and `DataSet.Clone()` (an instance of the same class through reflection, which keeps the serialization constructors,
+  as in NativeAOT) compile System.Private.Xml's reflection-based XmlSerializer, which needs `Array.Copy` on `System.Array`,
+  `AssemblyLoadContext.EnterContextualReflection`, `Type.GetDefaultMembers` and a delegate's `Invoke` as a method body: an explicit diagnostic
+  until then (#583).
 
 ### Native hosting (after #294: #528, #532, #534)
 - Exports (`[UnmanagedCallersOnly(EntryPoint)]`) and `--splitinit` on Windows (COFF/MinGW) and WebAssembly: "not supported by csharpc yet" today.
