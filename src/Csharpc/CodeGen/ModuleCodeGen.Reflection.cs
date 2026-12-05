@@ -186,7 +186,7 @@ public sealed partial class ModuleCodeGen
     {
         if ((kinds & DamNestedTypes) != 0 && name is null && type is INamedTypeSymbol owner && !TypeSubstitution.IsOpen(owner)) MarkNestedTypes(owner, kinds);
         kinds &= DamConstructors | DamMethods | DamProperties | DamFields | DamEvents;
-        if (s_traceDam) Console.Error.WriteLine($"[csharpc] keep {kinds:x} {(name is null ? "(all)" : name)} of {type}");
+        if (s_traceDam) Console.Error.WriteLine($"[csharpc] keep {kinds:x} {(name is null ? "(all)" : name)} of {type} by {_currentCaller?.ToDisplayString() ?? _whyContext}");
         if (kinds == 0 || type is ITypeParameterSymbol || type.TypeKind == TypeKind.Error) return;
         if (type is INamedTypeSymbol named && (named.IsUnboundGenericType || TypeSubstitution.IsOpen(named)))
         {

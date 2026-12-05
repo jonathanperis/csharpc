@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using Csharpc.Llvm;
+using System.Reflection.Metadata;
+using Csharpc.Frontend.Il;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -308,9 +310,35 @@ public sealed partial class FunctionCodeGen
             EmitValue(instance); // keep side effects
             return TypeObject(valueType, inv);
         }
+        if (!OnlyComparedType(inv))
+        {
+            _m.NoteAnnotatedGetType(TypeOf(instance));
+            if (instance is IlValueOperation { EntryType: { } entryType }) _m.NoteAnnotatedGetType(S(entryType));
+        }
         // The object may be a task: GetType() must name its Task<T> (ModuleCodeGen.TaskTypes.cs).
         if (MayBeTask(TypeOf(instance))) _m.ObserveTaskTypes();
         return CallRuntime("csrt_type_of_object", L.Ptr, [L.Ptr], EmitValue(inv.Instance!));
+    }
+
+    /// <summary>
+    /// Whether the Type a GetType() call answers is an operand of `==`/`!=` and nothing else (`GetType() == typeof(DataTable)`): no member of it is
+    /// reachable that way.
+    /// </summary>
+    private bool OnlyComparedType(IInvocationOperation inv)
+    {
+        if (_il is null || inv is not IlOperation)
+        {
+            IOperation? user = inv.Parent;
+            while (user is IConversionOperation { Conversion.IsImplicit: true }) user = user.Parent;
+            return user is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals };
+        }
+        var instructions = IlBody.Instructions;
+        var at = _ilIndex + 1;
+        // (the other operand: `typeof(X)`, or it was pushed before)
+        if (at + 1 < instructions.Length && instructions[at].OpCode == ILOpCode.Ldtoken && instructions[at + 1].OpCode == ILOpCode.Call) at += 2;
+        if (at >= instructions.Length || instructions[at].OpCode != ILOpCode.Call) return false;
+        try { return IlAssembly.ResolveMember(instructions[at].Token, IlBody.Context) is IMethodSymbol { Name: "op_Equality" or "op_Inequality", ContainingType: { Name: "Type", ContainingNamespace.Name: "System" } }; }
+        catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return false; }
     }
 
     /// <summary>Whether a value of this static type can be a task: object, an interface (IAsyncResult, IDisposable...), Task and its sources.</summary>

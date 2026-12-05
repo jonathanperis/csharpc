@@ -14,6 +14,16 @@
 
 #ifndef _WIN32
 #include <pthread.h>
+#if defined(__APPLE__)
+// Darwin's pthread_kill takes libpthread's process-wide thread-list lock, which pthread_create and pthread_detach hold too: a
+// thread the collector stopped inside one of them (its suspend signal lands there) would hold that lock while the collector,
+// signalling the next thread, waits for it (#609). The runtime's own calls go through gc.c's versions, which hold the suspend
+// signal back until the call returns.
+#define pthread_create csrt_pthread_create
+#define pthread_detach csrt_pthread_detach
+int pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*start)(void*), void* arg);
+int pthread_detach(pthread_t thread);
+#endif
 #else
 #include <stddef.h>
 #include <stdint.h>

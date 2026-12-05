@@ -434,6 +434,8 @@ public sealed partial class FunctionCodeGen
         return op.OperatorKind == BinaryOperatorKind.Equals ? L.False : L.True;
     }
 
+    internal IMethodSymbol ObjectGetHashCode => ObjectMethod("GetHashCode", 0);
+
     private IMethodSymbol ObjectMethod(string name, int parameters) =>
         _m.Compilation.GetSpecialType(SpecialType.System_Object).GetMembers(name).OfType<IMethodSymbol>()
             .First(m => !m.IsStatic && m.Parameters.Length == parameters);

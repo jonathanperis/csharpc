@@ -28,3 +28,6 @@ Compiler work this flip needed, each general and covered by a regression sample:
   38 / 35 ms (2.52x to 1.11x) on Linux arm64 and 91 / 29 ms to 22 / 24 ms (3.08x to 0.89x) on macOS (shared runners: compare the ratios, not
   the times); stripped size on Linux 275 544 to 283 640 B. `guid_throughput` 0.98x to 0.96x on Linux (2 233 M to 2 032 M instructions;
   NativeAOT 2 046 M); encoding, string, convert, rune, regex, number format/parse, BitArray and matrix within 1 % on Linux.
+- arm64 vector mask tests (`==`, `!=`, `*All`, `*Any`, `*WhereAllBitsSet` reduced to a bool): the pairwise `uminp`/`umaxp` fold to 64 bits
+  RyuJIT emits, instead of LLVM's narrowing and across-lanes `umaxv` on every exit test of `EqualsIgnoreCase`'s loop:
+  `ascii_base64_throughput` 38.8 to 31.8 ms on Linux arm64 (NativeAOT 35.1 ms: 1.11x to 0.91x; 3.5 % fewer instructions).
