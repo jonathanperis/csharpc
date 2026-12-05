@@ -549,9 +549,10 @@ after the other; instructions by callgrind), largest first:
 - `SocketAsyncEventArgs` round trips on Linux: 1.05x concurrent [1.02-1.13] and 1.05x sequential [0.96-1.17]: at the edge of the spread, no
   verdict. The 64 KiB stream is at parity (0.94x [0.88-1.00], 0.93x [0.87-1.15]; CI 1.02x), the 1.22x of CI run 46897216978 did not reproduce;
   async and synchronous round trips 1.04x and 0.88x concurrent, 0.84x and 1.01x sequential, no loss.
-- Guid formatting and parsing on macOS arm64 (`guid_throughput` phases, `macos-15` runner, 17 interleaved pairs): formatting in the five
-  formats 1.62x-1.69x NativeAOT's time (11.7-14.5 against 7.2-8.6 ms per million), parsing 1.34x-1.44x (47.5-62.9 against 35.5-43.6 ms). The
-  whole benchmark is 0.94x since #607.
+- Guid parsing on arm64 (`guid_throughput` phases, 11 interleaved runs): 1.33x NativeAOT's time on macOS (50.3 against 37.8 ms), 1.17x on
+  Linux Neoverse-N2 (49.3 against 42.3 ms; 1.27x before the narrowed lane masks of `csrt_span_index_of_any_*`). Formatting is faster than
+  NativeAOT since the struct-to-vector `BitCast` went through an integer slot: macOS 12.1 to 7.0 ms against 8.1 (1.49x to 0.86x), Linux arm64
+  13.2 to 9.0 ms against 10.0 (1.32x to 0.90x); the whole benchmark is 0.94x on macOS since #607.
 - Synchronization primitives, `sync_throughput` (#428): the phase loss is gone since #461 (stack-allocated SpinUntil delegates). Run concurrently in pairs with NativeAOT
   (both under the same host load, median of 15), csharpc/NativeAOT is 1.00 on ManualResetEventSlim, 0.52-0.66 on ping-pong, 0.11 on
   CountdownEvent, 1.19-1.21 on Barrier and 0.78-1.00 on SpinUntil; the whole program 1.16-1.18, with quartiles 0.84-1.79. Both make the
@@ -649,8 +650,9 @@ after the other; instructions by callgrind), largest first:
 
 ### Hardware intrinsics (after #434)
 - arm64 answers as NativeAOT's default does (AdvSimd, ArmBase and Vector64 at compile time; Aes, Sha1, Sha256, and Crc32, Dp, Rdm except on
-  macOS, at run time) and every member of those classes is lowered; samples 1800 and 1801. Left over NativeAOT on arm64: `ascii_base64_throughput`
-  1.11x on Linux (0.89x on macOS; docs/il-first/System.Text.Ascii.md). Not done: `Vector64`/`Vector128` members that need
+  macOS, at run time) and every member of those classes is lowered; samples 1800 and 1801. `ascii_base64_throughput` on arm64 is
+  0.91x NativeAOT's time on Linux (1.11x before AllSet/AnySet took RyuJIT's pairwise uminp/umaxp fold) and 0.89x on macOS
+  (docs/il-first/System.Text.Ascii.md). Not done: `Vector64`/`Vector128` members that need
   boxing (`ToString`, a type test of a boxed vector), their `GetHashCode` by name and the integer `IsZero` family are explicit diagnostics.
 - `--cpu` / `--features` above x86-64-v2 keep the x86-64-v2 answers: NativeAOT's `IlcInstructionSet` with AVX2 also reports Avx, Avx2, Fma,
   Bmi1/2, Lzcnt and Vector256 accelerated (and a 32-byte `Vector<T>`), which needs Vector256 lowered.

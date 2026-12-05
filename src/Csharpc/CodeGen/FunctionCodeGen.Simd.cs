@@ -142,10 +142,35 @@ public sealed partial class FunctionCodeGen
     }
 
     private LLVMValueRef AllSet(LLVMValueRef rawMask, SimdElement e) =>
-        _b.ICmp(LLVMIntPredicate.EQ, MaskBits(rawMask, e), L.ConstInt(L.IntType(e.Count), -1));
+        ArmMaskTest(rawMask, e, all: true) ?? _b.ICmp(LLVMIntPredicate.EQ, MaskBits(rawMask, e), L.ConstInt(L.IntType(e.Count), -1));
 
     private LLVMValueRef AnySet(LLVMValueRef rawMask, SimdElement e) =>
-        _b.ICmp(LLVMIntPredicate.NE, MaskBits(rawMask, e), L.ConstInt(L.IntType(e.Count), 0));
+        ArmMaskTest(rawMask, e, all: false) ?? _b.ICmp(LLVMIntPredicate.NE, MaskBits(rawMask, e), L.ConstInt(L.IntType(e.Count), 0));
+
+    /// <summary>
+    /// On arm64, AllSet/AnySet as RyuJIT emits them: the 128-bit mask folded to 64 bits by a pairwise min (all) or max (any) of
+    /// its 32-bit words, then compared in a general register. LLVM lowers the i1-vector bitcast to a narrowing and an across-lanes
+    /// reduction (xtn + uminv/umaxv), a longer chain on every exit test of the vectorized span and ASCII loops (ascii_base64 1.11x
+    /// NativeAOT on Neoverse-N2). Valid for comparison masks only (every lane all ones or zero), which is what every caller passes.
+    /// </summary>
+    private LLVMValueRef? ArmMaskTest(LLVMValueRef rawMask, SimdElement e, bool all)
+    {
+        if (!Vector64Accelerated) return null; // arm64 targets
+        var bits = IntView(rawMask, e);
+        LLVMValueRef word;
+        if (e.Width == 64)
+            word = _b.Cast(LLVMOpcode.BitCast, bits, L.I64);
+        else if (e.Width == 128)
+        {
+            var words = Native.LLVMVectorType(L.I32, 4);
+            var m = _b.Cast(LLVMOpcode.BitCast, bits, words);
+            var f = _m.Intrinsic(all ? "llvm.aarch64.neon.uminp.v4i32" : "llvm.aarch64.neon.umaxp.v4i32", words, words, words);
+            var folded = _b.Cast(LLVMOpcode.BitCast, _b.Call(f.Type, f.Fn, [m, m]), Native.LLVMVectorType(L.I64, 2));
+            word = _b.ExtractElement(folded, L.ConstInt(L.I32, 0));
+        }
+        else return null;
+        return _b.ICmp(all ? LLVMIntPredicate.EQ : LLVMIntPredicate.NE, word, L.ConstInt(L.I64, all ? -1 : 0));
+    }
 
     private LLVMValueRef Load128(LLVMValueRef address) => LoadRaw(address, RawVector);
 

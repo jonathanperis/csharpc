@@ -182,6 +182,17 @@ public sealed partial class FunctionCodeGen
         var (fromStorage, toStorage) = (ToStorage(value, from), T.Storage(to));
         if (toStorage.Kind == LLVMTypeKind.Float && fromStorage.Type.Kind == LLVMTypeKind.Integer)
             return _b.Cast(LLVMOpcode.BitCast, fromStorage, toStorage);
+        // A struct read as a vector (Guid's formatting: Unsafe.BitCast<Guid, Vector128<byte>>) goes through an integer slot of the
+        // same width. Through a vector-typed slot SROA rebuilds the vector from the struct's fields, lane by lane (16 dependent
+        // lane inserts for Guid on arm64, its formatting 1.33x NativeAOT's); through an integer one the field loads combine
+        // into wide loads, as NativeAOT's single 16-byte load.
+        if (fromStorage.Type.Kind == LLVMTypeKind.Struct && toStorage.Kind == LLVMTypeKind.Vector)
+        {
+            var bits = L.IntType((int)T.Target.SizeOf(toStorage) * 8);
+            var wide = NewTemp(bits, "bitcast");
+            Native.LLVMSetAlignment(_b.Store(fromStorage, wide), 1);
+            return _b.Cast(LLVMOpcode.BitCast, _b.Load(bits, wide), toStorage);
+        }
         // The slot has the destination's alignment; the source value's store is conservative.
         var slot = NewTemp(T.Storage(to), "bitcast");
         Native.LLVMSetAlignment(_b.Store(fromStorage, slot), 1);
