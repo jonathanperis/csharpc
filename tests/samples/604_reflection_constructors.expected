@@ -16,7 +16,7 @@ Object of type 'System.Int32' cannot be converted to type 'System.String'.
 Exception has been thrown by the target of an invocation. -> InvalidOperationException: negative: -1
 unwrapped: negative: -2
 Repository`1[System.String] Void .ctor(Clock) Clock -> Repository<String> at 42
-The number of generic arguments provided doesn't equal the arity of the generic type definition. (Parameter 'typeArguments')
+The number of generic arguments provided doesn't equal the arity of the generic type definition.
 Clock is not a GenericTypeDefinition. MakeGenericType may only be called on a type for which Type.IsGenericTypeDefinition is true.
 Service[] 2 in-arrayx3 True
 Object cannot be stored in an array of this type.
