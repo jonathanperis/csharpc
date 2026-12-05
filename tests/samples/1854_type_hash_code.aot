@@ -1,0 +1,1 @@
+NativeAOT's Type.GetHashCode() is not RuntimeHelpers.GetHashCode(type) (the JIT's is)
