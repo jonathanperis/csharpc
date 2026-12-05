@@ -105,8 +105,14 @@ public sealed partial class ModuleCodeGen
             // (#93) Roslyn's conversion classification costs more than every other step here, once per (array, interface) pair. For a
             // target whose only implicit reference conversions are identity and inheritance (a class, a non-generic or invariant
             // interface), the answer is whether it is the element, one of its base types or interfaces, or object: a set lookup.
-            if (IsInheritanceOnlyTarget(u) && ReferenceSupertypes(element) is { } supertypes)
-                return supertypes.Contains(u);
+            if (ReferenceSupertypes(element) is { } supertypes)
+            {
+                if (IsInheritanceOnlyTarget(u)) return supertypes.Contains(u);
+                // A variant interface or a delegate: a conversion to it by variance starts at a supertype constructed from the same
+                // generic definition (IEnumerable<string> for IEnumerable<object>, Func<string> for Func<object>), and a non-generic one
+                // takes only identity and inheritance. Most pairs have neither, and need no classification.
+                if (u is INamedTypeSymbol named && !SupertypeDefinitions(element, supertypes).Contains(named.OriginalDefinition)) return false;
+            }
             return Compilation.ClassifyCommonConversion(element, u) is { IsImplicit: true, IsReference: true };
         }
         // The CLR's array-element compatibility (ECMA-335 I.8.7.1): enums reduce to their underlying
@@ -143,6 +149,17 @@ public sealed partial class ModuleCodeGen
         for (var t = element.BaseType; t is not null; t = t.BaseType) set.Add(t);
         foreach (var i in element.AllInterfaces) set.Add(i);
         return _referenceSupertypes[element] = set;
+    }
+
+    private readonly Dictionary<ITypeSymbol, HashSet<ITypeSymbol>> _supertypeDefinitions = new(SymbolEqualityComparer.Default);
+
+    /// <summary>The generic definitions (or the types themselves, when not generic) of an element's <see cref="ReferenceSupertypes"/>.</summary>
+    private HashSet<ITypeSymbol> SupertypeDefinitions(ITypeSymbol element, HashSet<ITypeSymbol> supertypes)
+    {
+        if (_supertypeDefinitions.TryGetValue(element, out var set)) return set;
+        set = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var t in supertypes) set.Add(t.OriginalDefinition);
+        return _supertypeDefinitions[element] = set;
     }
 
     private static string? ReducedElementType(ITypeSymbol type)
