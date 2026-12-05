@@ -79,7 +79,9 @@ public sealed partial class FunctionCodeGen
                 var ok = NewBlock("numerics.lane.ok");
                 _b.CondBr(_b.ICmp(LLVMIntPredicate.ULT, index, L.ConstInt(index.Type, leaves.Count)), ok, bad);
                 _b.PositionAtEnd(bad);
-                ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values. (Parameter 'index')");
+                // (Vector4's is a full vector, which RyuJIT expands with its range-check helper: no parameter name)
+                ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values."
+                    + (target.Parameters[0].Type.Name == "Vector4" && (target.Name == "GetElement" || !Vector64Accelerated) ? "" : " (Parameter 'index')"));
                 _b.PositionAtEnd(ok);
             }
             switch (target.Name)

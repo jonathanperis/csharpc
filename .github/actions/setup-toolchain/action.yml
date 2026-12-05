@@ -17,7 +17,7 @@ runs:
     - name: Install LLVM 18, clang and lld (Linux)
       if: inputs.os == 'linux'
       shell: bash
-      run: sudo apt-get update && sudo apt-get install -y llvm-18 clang-18 libllvm18 lld-18 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+      run: sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y llvm-18 clang-18 libllvm18 lld-18 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
 
     # Homebrew's clang 18 (not Apple clang) compiles the runtime, so its LTO bitcode matches the
     # LLVM 18 that csharpc links it into; Apple's ld still links. The test scripts use bash 4+ and
@@ -60,7 +60,7 @@ runs:
     - name: Install LLVM 18 (WebAssembly host)
       if: inputs.os == 'wasm'
       shell: bash
-      run: sudo apt-get update && sudo apt-get install -y llvm-18 libllvm18
+      run: sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y llvm-18 libllvm18
 
     # Pinned releases and checksums: the WASI SDK (clang 18, wasm-ld, wasi-libc, compiler-rt) and the
     # wasmtime LTS line. csharpc and the SDK must both be LLVM 18 (wasi-sdk 24).

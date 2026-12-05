@@ -66,10 +66,12 @@ namespace CsharpcCoreLib
         private MethodInfo Setter => _setter ??= Accessor(ReflectionRecords.PropertySetter(_record));
 
         public override string Name => _name ??= Utf8.FromNative(ReflectionRecords.PropertyName(_record));
-        public override Type PropertyType => ReflectionRuntime.TypeOf(ReflectionRecords.PropertyType(_record));
+        public override Type PropertyType => ReflectionRuntime.SignatureType(ReflectionRecords.PropertyType(_record), (ReflectionRecords.PropertyFlags(_record) & 4) != 0); // CSRT_PROPERTY_BYREF
         public override Type DeclaringType => (Getter ?? Setter).DeclaringType;
         public override Type ReflectedType => DeclaringType;
         public override PropertyAttributes Attributes => PropertyAttributes.None;
+        public override Type[] GetRequiredCustomModifiers() =>
+            (ReflectionRecords.PropertyFlags(_record) & 8) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0]; // CSRT_PROPERTY_MODREQ_IN
         public override bool CanRead => Getter != null;
         public override bool CanWrite => Setter != null;
 
