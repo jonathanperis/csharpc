@@ -149,13 +149,31 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
             end = at + Target.SizeOf(slot);
             align = Math.Max(align, alignment);
         }
-        if (count == 0) elements.Add(Llvm.I8);
-        var size = Math.Max((end + align - 1) / align * align, 1);
+        if (count == 0)
+        {
+            // No fields: one byte, as the runtime sizes an empty struct (the running end moves with it, or the padding below doubles it).
+            elements.Add(Llvm.I8);
+            end = 1;
+        }
+        var size = AutomaticSize(end, align);
         Pad(size);
         var type = Llvm.Struct([.. elements]);
         if (Target.SizeOf(type) != size || placed.Any(p => Target.OffsetOf(type, p.Element) != p.Offset))
             throw CompileError.Unsupported($"the layout of tuple ({string.Join(", ", types)}) (a field LLVM aligns more strictly than the runtime does)");
         return _tuples[key] = new TupleShape(type, slots, [.. elements], [.. Enumerable.Range(0, elements.Count).Select(e => Target.OffsetOf(type, (uint)e))], size, align);
+    }
+
+    /// <summary>
+    /// The size of an automatic layout whose fields end at <paramref name="end"/>: up to the pointer size, the next power of two (CoreCLR's
+    /// MethodTableBuilder: the JIT copies whole machine words; `(byte, byte, byte)` is 4, a short and a 3-byte struct 8), beyond it a multiple
+    /// of the alignment. Measured with NativeAOT on x64 and arm64 (#603).
+    /// </summary>
+    public ulong AutomaticSize(ulong end, ulong align)
+    {
+        if (end > PointerSize) return (end + align - 1) / align * align;
+        ulong size = 1;
+        while (size < end) size *= 2;
+        return size;
     }
 
     /// <summary>The automatic layout's class of a field type: 0 a reference, 1 a primitive (enums and pointers too), 2 another value type.</summary>

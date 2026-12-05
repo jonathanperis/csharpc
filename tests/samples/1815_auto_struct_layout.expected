@@ -1,51 +1,82 @@
-SeqRef1 16 a@8 o@0 b@9
-SeqRef2 24 a@22 s@0 i@16 o@8 h@20
-SeqRefV 32 a@8 o@0 v@16 b@9
-SeqRefV128 32 a@8 o@0 v@16 b@9
-SeqNoRef 24 a@0 l@8 b@16
-SeqNested 24 a@0 n@8 b@1
-Auto1 16 a@8 l@0 b@9
-Auto2 8 a@6 i@0 b@7 h@4
-Auto3 24 a@22 d@8 i@16 o@0 h@20 b@23
-Auto4 24 h@12 a@16 i@8 b@17 l@0 c@14 z@18
-Auto5 32 a@8 v@16 b@9 l@0
-Auto6 32 a@8 v@16 b@9 l@0
-Auto7 32 a@4 s@8 b@5 i@0
-Auto8 24 a@0 m@8 b@1
-Auto9 32 i@24 o@0 a@28 s@8 l@16
-Auto10 32 a@10 g@12 h@8 n@0
-Auto11 24 a@0 x@8 b@1
-Auto12 24 f@8 d@0 g@12 a@16
-Seq12 24 f@0 d@8 g@16 a@20
-AutoRefStruct 32 a@8 r@16 b@9 l@0
-(byte,long,byte) 16 1@8 2@0 3@9
-(byte,int,short,byte) 8 1@6 2@0 3@4 4@7
-(object,byte,long) 24 1@0 2@16 3@8
-(byte,object) 16 1@8 2@0
-(long,byte,object,int) 24 1@8 2@20 3@0 4@16
-(byte,Vector<int>) 24 1@0 2@8
-(Vector<int>,byte) 24 1@8 2@0
-(byte,Vector128<int>,byte) 32 1@0 2@16 3@1
-(byte,double,byte,float) 16 1@12 2@0 3@13 4@8
-(byte,byte,int,long,short) 16 1@14 2@15 3@8 4@0 5@12
-(int,(byte,long),byte) 24 1@0 2@8
-(byte,decimal) 24 1@0 2@8
-Nullable<Vector<int>> 24
-Nullable<Vector128<int>> 32
-WithInt128 32 a@8 o@0 x@16 b@9
-HoldsWide 48 o@0 a@8 w@16
-PackedRef 16 a@12 o@0 i@8
-(byte,Int128,DateTime) 48 1@0 2@16 3@32
-10-tuple 56 1@30 2@0 3@28 4@16 5@8 6@24 7@31 8@40 9@48 10@32 rest@32
-8-tuple 16 1@0 7@6 8@8 rest@8
-(byte,Vector128<int>,object) 32 1@8 2@16 3@0
-(byte,(byte,Vector128<int>),byte) 48 1@0 2@16 3@1
-Nullable<(string,int)> 24
-Nullable<SeqRefV128> 40
-Nullable<WithInt128> 40
-arrays 16 16 32
-Nullable<long> 16
-Nullable<byte> 2
-Nullable<SeqNoRef> 32
-Nullable<decimal> 24
-Nullable<(byte,long)> 24
+SeqRef1 order o,a,b
+SeqRef2 order s,o,i,h,a
+SeqRefV order o,a,b,v
+SeqRefV128 order o,a,b,v
+SeqNoRef order a,l,b
+SeqNested order a,b,n
+Auto1 order l,a,b
+Auto2 order i,h,a,b
+Auto3 order o,d,i,h,a,b
+Auto4 order l,i,h,c,a,b,z
+Auto5 order l,a,b,v
+Auto6 order l,a,b,v
+Auto7 order i,a,b,s
+Auto8 order a,b,m
+Auto9 order o,s,l,i,a
+Auto10 order n,h,a,g
+Auto11 order a,b,x
+Auto12 order d,f,g,a
+Seq12 order f,d,g,a
+AutoRefStruct order l,a,b,r
+(byte,long,byte) order 2,1,3
+(byte,int,short,byte) order 2,3,1,4
+(object,byte,long) order 1,3,2
+(byte,object) order 2,1
+(long,byte,object,int) order 3,1,4,2
+(byte,Vector<int>) order 1,2
+(Vector<int>,byte) order 2,1
+(byte,Vector128<int>,byte) order 1,3,2
+(byte,double,byte,float) order 2,4,1,3
+(byte,byte,int,long,short) order 4,3,5,1,2
+(int,(byte,long),byte) order 1,2
+(byte,decimal) order 1,2
+Nullable<Vector<int>>
+Nullable<Vector128<int>>
+WithInt128 order o,a,b,x
+HoldsWide order o,a,w
+PackedRef order o,i,a
+(byte,Int128,DateTime) order 1,2,3
+10-tuple order 2,5,4,6,3,1,7,10,rest,8,9
+8-tuple order 1,7,8,rest
+(byte,Vector128<int>,object) order 3,1,2
+(byte,(byte,Vector128<int>),byte) order 1,3,2
+Nullable<(string,int)>
+Nullable<SeqRefV128>
+Nullable<WithInt128>
+arrays
+Nullable<long>
+Nullable<byte>
+Nullable<SeqNoRef>
+Nullable<decimal>
+Nullable<(byte,long)>
+SeqRefSmall order o,i,a
+SeqRefLarge order o,i,a
+SeqRefOdd order o,h,a
+AutoSmall order l,a,b
+AutoLarge order l,a,b
+AutoRefLarge order s,l,a
+SeqRefPackSize order o,i,a
+HoldsLarge order x,y,n
+SeqRefLarge[]
+SeqRefSmall[]
+ValueTuple
+WithEmpty order a,e,b
+RefWithEmpty order o,b,e
+(byte,ValueTuple,byte) order 1,3,2
+(ValueTuple,long) order 2,1
+ValueTuple?
+()
+A3B order a,b,c
+ABS order s,a
+ABE order a,e
+ABEB order a,b,e
+ABOne order a,b,o
+ABThree order a,t
+AEE order e,f
+AShortThree order s,t
+AIntOne order i,o
+(b,b,b) order 1,2,3
+(b,VT) order 1,2
+(b,One,b) order 1,3,2
+(VT,VT) order 1,2
+(s,Three) order 1,2

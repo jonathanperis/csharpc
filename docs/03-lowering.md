@@ -378,12 +378,13 @@ scalarizes it again at `-O1+`.
   boxing (`null` for no value) follow the spec.
 - **Field order is the runtime's** (#603). A sequential struct without references keeps its declaration
   order. `[StructLayout(LayoutKind.Auto)]` structs, `ValueTuple` (declared Auto) and every struct holding a
-  reference, whatever its declared layout or Pack, get CoreCLR/NativeAOT's automatic layout, measured with
+  reference, whatever its declared layout, Pack or Size, get CoreCLR/NativeAOT's automatic layout, measured with
   NativeAOT on x64 and arm64 over 700 random structs: references first in declaration order, then the
   primitives (enums, pointers, `bool`, `char`) by size, largest first, then the other value types in
   declaration order. `Vector<T>` is aligned to 8 and the hardware vectors to their own alignment; in a
   struct holding a reference, a nested struct is aligned to at most 8 and `Int128` sits at a multiple of 16
-  but aligns the struct only to 8 (without references both keep their alignment)
+  but aligns the struct only to 8 (without references both keep their alignment). Pack and Size are ignored; a layout of at
+  most the pointer size is rounded up to the next power of two (`(byte, byte, byte)` is 4), a larger one to its alignment
   (`ModuleCodeGen.AutomaticLayout`, `TypeMapper.TupleLayout`). The LLVM struct holds the fields in that
   order with explicit byte padding; `Int128` and `Vector<T>` are stored as `[2 x i64]` there, and a nested
   struct LLVM aligns to 16 as an 8-aligned twin with the same offsets (`TypeMapper.AlignedAtMost`).

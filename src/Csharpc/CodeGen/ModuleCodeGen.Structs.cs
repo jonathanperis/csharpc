@@ -136,8 +136,9 @@ public sealed partial class ModuleCodeGen
             return unionLayout;
         }
 
-        // LayoutKind.Auto, and any struct holding a reference (#603): the runtime's automatic layout, which ignores Pack.
-        if (custom is null or { Explicit: false, Size: 0 } && (IsAutoLayout(type) || Optimizations.IsReferenceOrContainsReferences(type))
+        // LayoutKind.Auto, and any struct holding a reference (#603): the runtime's automatic layout, which ignores Pack and Size (measured
+        // with NativeAOT on x64 and arm64: a Size below or above the natural size leaves the layout and sizeof as without it).
+        if (custom is null or { Explicit: false } && (IsAutoLayout(type) || Optimizations.IsReferenceOrContainsReferences(type))
             && AutomaticLayout(type) is { } automatic)
             return automatic;
         if (custom is not null && ByteOffsetLayout(type, custom) is { } bytesLayout) return bytesLayout;
@@ -359,7 +360,7 @@ public sealed partial class ModuleCodeGen
             end = start + target.SizeOf(slot);
             align = Math.Max(align, fieldAlign);
         }
-        var size = (end + align - 1) / align * align;
+        var size = Types.AutomaticSize(end, align);
         if (size > end) elements.Add(LlvmContext.Array(Llvm.I8, (uint)(size - end)));
         LlvmContext.SetBody(layout.LlvmType, [.. elements]);
         if (target.SizeOf(layout.LlvmType) != size
