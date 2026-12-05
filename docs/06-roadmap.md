@@ -661,3 +661,10 @@ after the other; instructions by callgrind), largest first:
 ### Shared generics (was #477; ADR 0026)
 - Step 4: a hidden instantiating argument for generic structs, static and generic methods (#369).
 - Default-on audit: run-time type checks and observable identity in shared code (#422).
+
+### Collector and threads (after #609)
+- A thread waiting to start (or exit) can starve on macOS while two threads call `GC.Collect` back to back: the collector's lock
+  (`g.lock`, which thread registration takes too) is a first-fit mutex there, and a collecting thread that releases it and collects again
+  at once wins it every time. Seen once in 400 runs of a variant of sample 1856 with no pause between collections (the main thread waited
+  over 60 s for `csrt_gc_thread_prepare`); not seen with collections a few microseconds apart, nor on Linux. A program that collects in a
+  loop on two threads is unusual; a fair hand-off of the lock (or registration that doesn't take it) would close it.
