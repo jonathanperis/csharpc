@@ -122,6 +122,7 @@ csrt_String* csrt_type_namespace(TypeObject* t) {
     const char* n = full_name(t);
     if (t && __atomic_load_n(&s_table, __ATOMIC_ACQUIRE)) {
         const csrt_TypeInfo* info = lookup_info(t->target);
+        if (info && (info->flags & CSRT_TI_BYREF)) return csrt_type_namespace(csrt_type_from_mt(info->element));
         if (info && (info->flags & CSRT_TI_GENERIC_PARAMETER))
             return info->namespace_name ? csrt_string_from_utf8(info->namespace_name) : NULL;
     }
@@ -327,8 +328,7 @@ bool csrt_type_flag(TypeObject* t, const csrt_TypeInfoTable* table, uint64_t mas
     return info && (info->flags & mask) != 0;
 }
 
-/// Type.Attributes (System.Reflection.TypeAttributes) from the flags the compiler records: the visibility, interface/abstract/sealed, and the
-/// sequential layout of structs. Bits csharpc does not track (BeforeFieldInit, Serializable, SpecialName, string format) are 0.
+/// Type.Attributes (System.Reflection.TypeAttributes) from the flags the compiler records.
 int32_t csrt_type_attributes(TypeObject* t, const csrt_TypeInfoTable* table) {
     const csrt_TypeInfo* info = info_of(t, table);
     if (!info) return 0;
@@ -341,7 +341,12 @@ int32_t csrt_type_attributes(TypeObject* t, const csrt_TypeInfoTable* table) {
     if (f & CSRT_TI_INTERFACE) a |= 0x20 | 0x80;
     if (f & CSRT_TI_ABSTRACT) a |= 0x80;
     if (f & CSRT_TI_SEALED) a |= 0x100;
-    if ((f & CSRT_TI_VALUE_TYPE) && !(f & CSRT_TI_ENUM)) a |= 0x8;
+    if (f & CSRT_TI_SEQUENTIAL_LAYOUT) a |= 0x8;
+    if (f & CSRT_TI_EXPLICIT_LAYOUT) a |= 0x10;
+    if (f & CSRT_TI_SPECIAL_NAME) a |= 0x400;
+    if (f & CSRT_TI_METADATA_SERIALIZABLE) a |= 0x2000;
+    if (f & CSRT_TI_BEFORE_FIELD_INIT) a |= 0x100000;
+    a |= (int32_t)((f >> CSRT_TI_STRING_FORMAT_SHIFT) & 3) << 16;
     return a;
 }
 
@@ -511,10 +516,17 @@ static bool element_compatible(const csrt_MethodTable* to_mt, const csrt_MethodT
     return (from->flags & CSRT_TI_REFERENCE_TYPE) && assignable(to, from);
 }
 
+/// The variance of a generic argument past the 16 whose bits a csrt_TypeInfo holds: its definition's parameter says.
+static uint32_t parameter_variance(const csrt_TypeInfo* info, uint32_t k) {
+    const csrt_TypeInfo* definition = info->definition ? lookup_info(info->definition) : NULL;
+    const csrt_TypeInfo* parameter = definition && k < definition->generic_count ? lookup_info(definition->generic_args[k]) : NULL;
+    return parameter && (parameter->flags & CSRT_TI_GENERIC_PARAMETER) ? parameter->variance & 3 : 0;
+}
+
 /// `from` converts to `to` through generic variance: the same definition, and every argument
 /// identical or related as its parameter's variance allows (reference types only).
 static bool variant_compatible(const csrt_TypeInfo* to, const csrt_TypeInfo* from) {
-    if (!to->variance || !(to->flags & CSRT_TI_CONSTRUCTED_GENERIC) || to->definition != from->definition
+    if ((!to->variance && to->generic_count <= 16) || !(to->flags & CSRT_TI_CONSTRUCTED_GENERIC) || to->definition != from->definition
         || !(from->flags & CSRT_TI_CONSTRUCTED_GENERIC))
         return false;
     for (uint32_t k = 0; k < to->generic_count; k++) {
@@ -522,7 +534,7 @@ static bool variant_compatible(const csrt_TypeInfo* to, const csrt_TypeInfo* fro
         const csrt_TypeInfo* a = info_for(to->generic_args[k]);
         const csrt_TypeInfo* b = a ? info_for(from->generic_args[k]) : NULL;
         if (!b) return false;
-        uint32_t v = (to->variance >> (2 * k)) & 3;
+        uint32_t v = k < 16 ? (to->variance >> (2 * k)) & 3 : parameter_variance(to, k);
         if (v == 1 && (b->flags & CSRT_TI_REFERENCE_TYPE) && assignable(a, b)) continue;
         if (v == 2 && (a->flags & CSRT_TI_REFERENCE_TYPE) && assignable(b, a)) continue;
         return false;
@@ -538,7 +550,15 @@ static bool assignable(const csrt_TypeInfo* to, const csrt_TypeInfo* from) {
         return false;
     }
     if (to->flags & CSRT_TI_GENERIC_DEFINITION) return false;  // nothing derives from an open definition
-    if (from->flags & CSRT_TI_POINTER) return false;
+    if (from->flags & CSRT_TI_POINTER) {
+        // int* and uint*: the pointed-at types' reduced forms are the same.
+        if (!(to->flags & CSRT_TI_POINTER)) return false;
+        const csrt_TypeInfo* a = info_for(to->element);
+        const csrt_TypeInfo* b = a ? info_for(from->element) : NULL;
+        return b && element_class(a) && element_class(a) == element_class(b);
+    }
+    if ((to->flags | from->flags) & CSRT_TI_BYREF)
+        return (to->flags & from->flags & CSRT_TI_BYREF) && element_compatible(to->element, from->element);
     if (to->mt == &csrt_Object_MT.header) return true;
     // typeof(int?).IsAssignableFrom(typeof(int)): boxing an int gives something an int? unboxes.
     if ((to->flags & CSRT_TI_NULLABLE) && (to->flags & CSRT_TI_CONSTRUCTED_GENERIC)) return from->mt == to->generic_args[0];
@@ -734,7 +754,10 @@ static const char* synthesized_full_name(const csrt_TypeNameTable* names, Synthe
     return built;
 }
 
+static const char* byref_full_name(const csrt_MethodTable* mt, const csrt_TypeNameTable* names, const char* what);
+
 static const char* full_name_of(TypeObject* t, const csrt_TypeNameTable* names, const char* what) {
+    if (t->target->flags & CSRT_MT_BYREF) return byref_full_name(t->target, names, what);
     build_index(&s_name_index, names->entries, names->count, sizeof(csrt_TypeNameEntry));
     const csrt_TypeNameEntry* entry = index_find(&s_name_index, t->target);
     if (!entry && (t->target->flags & CSRT_MT_SYNTHESIZED_INTERFACE) && ((const SynthesizedInterface*)t->target)->info.generic_count) {
@@ -810,7 +833,7 @@ TypeObject* csrt_type_make_generic(TypeObject* t, csrt_Array* arguments, const c
     for (int64_t i = 0; i < arguments->length; i++)
         if (!args[i]) { throw_utf8(&mt_argument_null, "Value cannot be null."); return NULL; }
     if (arguments->length != (int64_t)definition->generic_count) {
-        throw_utf8(&mt_argument, "The number of generic arguments provided doesn't equal the arity of the generic type definition. (Parameter 'typeArguments')");
+        throw_utf8(&mt_argument, "The number of generic arguments provided doesn't equal the arity of the generic type definition.");
         return NULL;
     }
     for (int64_t e = 0; e < CSRT_TYPEINFO_COUNT(table); e++) {
@@ -851,7 +874,74 @@ static SynthesizedArray** s_synth_arrays;
 static size_t s_synth_arrays_count, s_synth_arrays_cap;
 static pthread_mutex_t s_synth_arrays_mu = PTHREAD_MUTEX_INITIALIZER;
 
+/// By-ref types ("System.Int32&") exist only for reflection: csrt makes one per element type that is asked for.
+typedef struct SynthesizedByRef {
+    csrt_MethodTable mt;
+    csrt_TypeInfo info;
+    struct SynthesizedByRef* next;
+    const char* full_name;  // Type.FullName, composed on first use
+} SynthesizedByRef;
+static SynthesizedByRef* s_byrefs[256];  // by element, chained; entries are only added
+
+/// Type.FullName of a by-ref type: its element's and "&" (NULL when the element has none, and after throwing), cached in it.
+static const char* byref_full_name(const csrt_MethodTable* mt, const csrt_TypeNameTable* names, const char* what) {
+    SynthesizedByRef* byref = (SynthesizedByRef*)mt;
+    const char* known = __atomic_load_n(&byref->full_name, __ATOMIC_ACQUIRE);
+    if (known) return known;
+    const char* element = full_name_of(csrt_type_from_mt(byref->info.element), names, what);
+    if (!element) return NULL;
+    size_t n = strlen(element);
+    char* built = malloc(n + 2);
+    if (!built) { csrt_throw_out_of_memory(NULL); return NULL; }
+    memcpy(built, element, n);
+    memcpy(built + n, "&", 2);
+    const char* expected = NULL;
+    if (!__atomic_compare_exchange_n(&byref->full_name, &expected, built, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { free(built); return expected; }
+    return built;
+}
+
+bool csrt_type_is_byref(TypeObject* t) {
+    if (!t) { csrt_throw_null_reference(); return false; }
+    return (t->target->flags & CSRT_MT_BYREF) != 0;
+}
+
+/// Type.MakeByRefType(), and the type of a by-ref parameter, return value or property.
+TypeObject* csrt_type_make_byref(TypeObject* t, const csrt_TypeInfoTable* table) {
+    const csrt_TypeInfo* element = info_of(t, table);
+    if (!element) return NULL;
+    if (element->flags & CSRT_TI_BYREF) { throw_unsupported(element->mt, "Type.MakeByRefType()"); return NULL; }
+    SynthesizedByRef** bucket = &s_byrefs[((uintptr_t)element->mt >> 4) & 255];
+    SynthesizedByRef* made = NULL;
+    for (SynthesizedByRef* head = __atomic_load_n(bucket, __ATOMIC_ACQUIRE);;) {
+        for (SynthesizedByRef* b = head; b; b = b->next)
+            if (b->info.element == element->mt) {
+                if (made) { free((char*)made->mt.name); free(made); }
+                return csrt_type_from_mt(&b->mt);
+            }
+        if (!made) {
+            const char* name = element->mt->name ? element->mt->name : "?";
+            size_t n = strlen(name);
+            char* text = malloc(n + 2);
+            made = calloc(1, sizeof *made);
+            if (!text || !made) { free(text); free(made); csrt_throw_out_of_memory(NULL); return NULL; }
+            memcpy(text, name, n);
+            memcpy(text + n, "&", 2);
+            made->mt.name = text;
+            made->mt.flags = CSRT_MT_BYREF;
+            made->info.mt = &made->mt;
+            made->info.element = element->mt;
+            made->info.assembly = element->assembly;
+            made->info.flags = CSRT_TI_CLASS | CSRT_TI_PUBLIC | CSRT_TI_HAS_ELEMENT_TYPE | CSRT_TI_BYREF
+                | (element->flags & CSRT_TI_VISIBLE)
+                | (element->flags & CSRT_TI_GENERIC_DEFINITION ? 0 : element->flags & CSRT_TI_CONTAINS_GENERIC_PARAMETERS);  // as NativeAOT
+        }
+        made->next = head;
+        if (__atomic_compare_exchange_n(bucket, &head, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return csrt_type_from_mt(&made->mt);
+    }
+}
+
 static const csrt_TypeInfo* synthesized_info_for(const csrt_MethodTable* mt) {
+    if (mt && (mt->flags & CSRT_MT_BYREF)) return &((const SynthesizedByRef*)mt)->info;
     pthread_mutex_lock(&s_synth_arrays_mu);
     const csrt_TypeInfo* found = NULL;
     for (size_t i = 0; i < s_synth_arrays_count; i++)

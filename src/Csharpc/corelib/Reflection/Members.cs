@@ -60,7 +60,7 @@ namespace CsharpcCoreLib
         public abstract MethodImplAttributes GetMethodImplementationFlags();
         public virtual CallingConventions CallingConvention => CallingConventions.Standard;
         public bool IsAbstract => (Attributes & MethodAttributes.Abstract) != 0;
-        public bool IsConstructor => this is ConstructorInfo && !IsStatic && (Attributes & MethodAttributes.RTSpecialName) == MethodAttributes.RTSpecialName;
+        public bool IsConstructor => (object)this is ConstructorInfo && !IsStatic && (Attributes & MethodAttributes.RTSpecialName) == MethodAttributes.RTSpecialName;
         public bool IsFinal => (Attributes & MethodAttributes.Final) != 0;
         public bool IsHideBySig => (Attributes & MethodAttributes.HideBySig) != 0;
         public bool IsSpecialName => (Attributes & MethodAttributes.SpecialName) != 0;
@@ -486,6 +486,7 @@ namespace CsharpcCoreLib
         internal static byte* MethodAttributes(byte* m) => (byte*)*(nint*)(m + 5 * P);
         internal static byte* MethodReturnAttributes(byte* m) => (byte*)*(nint*)(m + 9 * P + 16);
         internal static int MethodReturnAttributeCount(byte* m) => *(int*)(m + 10 * P + 16);
+        internal static int MethodImplFlags(byte* m) => *(int*)(m + 10 * P + 20);
         internal static int MethodParameterCount(byte* m) => *(int*)(m + 6 * P);
         internal static int MethodAttributeCount(byte* m) => *(int*)(m + 6 * P + 4);
         internal static int MethodFlags(byte* m) => *(int*)(m + 6 * P + 8);
@@ -566,8 +567,8 @@ namespace CsharpcCoreLib
         public override Type DeclaringType => ReflectionRuntime.TypeOf(ReflectionRecords.MethodDeclaring(_record));
         public override Type ReflectedType => DeclaringType;
         public override MethodAttributes Attributes => (MethodAttributes)ReflectionRecords.MethodFlags(_record);
-        public override MethodImplAttributes GetMethodImplementationFlags() => MethodImplAttributes.IL;
-        public override CallingConventions CallingConvention => IsStatic ? CallingConventions.Standard : CallingConventions.Standard | CallingConventions.HasThis;
+        public override MethodImplAttributes GetMethodImplementationFlags() => (MethodImplAttributes)ReflectionRecords.MethodImplFlags(_record);
+        public override CallingConventions CallingConvention => IsStatic ? 0 : CallingConventions.HasThis; // NativeAOT's (the JIT adds Standard)
         public override ParameterInfo[] GetParameters() => (ParameterInfo[])ReflectionRuntime.Parameters(_record, this, ref _parameters).Clone();
         internal ParameterInfo[] ParametersNoCopy => ReflectionRuntime.Parameters(_record, this, ref _parameters);
         public override object Invoke(object obj, BindingFlags invokeAttr, Binder binder, object[] parameters, CultureInfo culture) =>
@@ -700,15 +701,15 @@ namespace CsharpcCoreLib
         public override Type DeclaringType => ReflectionRuntime.TypeOf(ReflectionRecords.MethodDeclaring(_record));
         public override Type ReflectedType => DeclaringType;
         public override MethodAttributes Attributes => (MethodAttributes)ReflectionRecords.MethodFlags(_record);
-        public override MethodImplAttributes GetMethodImplementationFlags() => MethodImplAttributes.IL;
-        public override CallingConventions CallingConvention => IsStatic ? CallingConventions.Standard : CallingConventions.Standard | CallingConventions.HasThis;
+        public override MethodImplAttributes GetMethodImplementationFlags() => (MethodImplAttributes)ReflectionRecords.MethodImplFlags(_record);
+        public override CallingConventions CallingConvention => IsStatic ? 0 : CallingConventions.HasThis; // NativeAOT's (the JIT adds Standard)
         public override Type ReturnType
         {
             get
             {
                 CheckNotGenericDefinition("MethodInfo.ReturnType");
                 nint mt = ReflectionRecords.MethodReturnType(_record);
-                return mt == 0 ? typeof(void) : ReflectionRuntime.TypeOf(mt);
+                return mt == 0 ? typeof(void) : ReflectionRuntime.SignatureType(mt, (ReflectionRecords.MethodExtraFlags(_record) & 8) != 0); // CSRT_METHOD_BYREF_RETURN
             }
         }
 
@@ -787,11 +788,34 @@ namespace CsharpcCoreLib
                 NameImpl = name == null ? null : Utf8.FromNative(name);
                 AttrsImpl = (ParameterAttributes)(ReflectionRecords.ParameterFlags(record) & 0xFFFF);
             }
-            else AttrsImpl = ParameterAttributes.None;
+            else
+            {
+                AttrsImpl = ParameterAttributes.None;
+                // A return value with a parameter row (its attributes hang off one) has the row's empty name; one without has none.
+                if (methodRecord != null && ((ReflectionRecords.MethodExtraFlags(methodRecord) & 64) != 0 || (ReflectionRecords.MethodReturnAttributeCount(methodRecord) & 0xFFFFFF) != 0))
+                    NameImpl = "";
+            }
         }
 
-        /// <summary>A ref, in or out parameter: ParameterType is the element type (csharpc has no Type objects for by-ref types).</summary>
-        internal bool IsByRefParameter => _record != null && (ReflectionRecords.ParameterFlags(_record) & (1 << 17)) != 0;
+        public override string Name
+        {
+            get
+            {
+                if (_record == null && NameImpl == null && _methodRecord != null && (ReflectionRecords.MethodReturnAttributeCount(_methodRecord) & ReflectionRuntime.AttributesUnknown) != 0)
+                    throw new NotSupportedException("The name of the return parameter of '" + Member + "' is not supported by csharpc yet (it depends on attributes csharpc can't reproduce exactly).");
+                return NameImpl;
+            }
+        }
+
+        // Bits csc's required custom modifiers are recorded in: 18 of a parameter's flags, 4 and 5 of a method's (csrt.h).
+        public override Type[] GetRequiredCustomModifiers()
+        {
+            if (_record != null)
+                return (ReflectionRecords.ParameterFlags(_record) & (1 << 18)) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0];
+            int flags = _methodRecord == null ? 0 : ReflectionRecords.MethodExtraFlags(_methodRecord);
+            return (flags & 16) != 0 ? new Type[] { typeof(IsExternalInit) }
+                : (flags & 32) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0];
+        }
 
         private bool HasConstant => _record != null && (ReflectionRecords.ParameterFlags(_record) & (1 << 16)) != 0;
 
@@ -811,7 +835,7 @@ namespace CsharpcCoreLib
         {
             get
             {
-                if (HasConstant && ParameterType.IsEnum)
+                if (HasConstant && ReflectionRuntime.WithoutByRef(ParameterType).IsEnum)
                     throw new NotSupportedException("ParameterInfo.RawDefaultValue of an enum parameter is not supported by csharpc yet.");
                 return DefaultValue;
             }
@@ -901,12 +925,17 @@ namespace CsharpcCoreLib
             if ((flags & BindingFlags.NonPublic) != 0 && (described & nonPublicBit) == 0) throw NotKept(type, "non-public " + what);
         }
 
-        /// <summary>csharpc has no Type objects for by-ref types (an explicit error, never a wrong type).</summary>
         public static Type MakeByRefType(Type type)
         {
-            ArgumentNullException.ThrowIfNull(type);
-            throw new NotSupportedException("Type.MakeByRefType() ('" + type + "&') is not supported by csharpc yet.");
+            if (type == null) throw new NullReferenceException();
+            return CoreIntrinsics.csrt_type_make_byref(type, CoreIntrinsics.TypeInfoTableAddress());
         }
+
+        /// <summary>The type a by-ref one refers to; any other type is itself.</summary>
+        internal static Type WithoutByRef(Type type) => type.IsByRef ? type.GetElementType() : type;
+
+        /// <summary>The type a parameter, return value or property record describes: by-ref ones list their element type.</summary>
+        internal static Type SignatureType(nint mt, bool byRef) => byRef ? MakeByRefType(TypeOf(mt)) : TypeOf(mt);
 
         /// <summary>TypeInfo.GenericTypeParameters: a definition's parameters, no types for anything else.</summary>
         public static Type[] GenericTypeParameters(Type type)
@@ -1035,7 +1064,7 @@ namespace CsharpcCoreLib
             foreach (var m in GetMethods(type, flags))
             {
                 if (!string.Equals(m.Name, name, (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
-                if (found != null) throw new AmbiguousMatchException("Ambiguous match found for '" + type + " " + m + "'.");
+                if (found != null) throw new AmbiguousMatchException("Ambiguous match found for '" + type + " " + found + "'.");
                 found = m;
             }
             return found;
@@ -1049,7 +1078,7 @@ namespace CsharpcCoreLib
             ArgumentNullException.ThrowIfNull(types);
             if (NoOperator(type, name)) return null;
             foreach (var m in GetMethods(type, flags))
-                if (m.Name == name && SameParameterTypes(((RuntimeMethodInfoImpl)(object)m).ParametersNoCopy, types)) return m;
+                if (string.Equals(m.Name, name, (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) && SameParameterTypes(((RuntimeMethodInfoImpl)(object)m).ParametersNoCopy, types)) return m;
             return null;
         }
 
@@ -1063,7 +1092,7 @@ namespace CsharpcCoreLib
             for (int i = 0; i < count; i++)
             {
                 byte* p = records + i * ReflectionRecords.ParameterSize;
-                parameters[i] = new RuntimeParameterInfoImpl(p, member, i, TypeOf(ReflectionRecords.ParameterType(p)));
+                parameters[i] = new RuntimeParameterInfoImpl(p, member, i, SignatureType(ReflectionRecords.ParameterType(p), (ReflectionRecords.ParameterFlags(p) & (1 << 17)) != 0));
             }
             Interlocked.CompareExchange(ref cache, parameters, null);
             return Volatile.Read(ref cache);
@@ -1237,7 +1266,11 @@ namespace CsharpcCoreLib
             for (int i = 0; i < parameters.Length; i++)
             {
                 if (i > 0) sb.Append(", ");
-                sb.Append(FormatTypeName(parameters[i].ParameterType));
+                Type type = parameters[i].ParameterType;
+                string typeName = FormatTypeName(type);
+                // MethodBase.AppendParameters: a by-ref parameter prints as "Int32 ByRef".
+                if (type.IsByRef) sb.Append(typeName, 0, typeName.Length - 1).Append(" ByRef");
+                else sb.Append(typeName);
             }
             return sb.Append(')').ToString();
         }
@@ -1440,7 +1473,24 @@ namespace CsharpcCoreLib
             catch (NotSupportedException) { return false; }
         }
 
-        public static object[] TypeAttributesAll(Type type, bool inherit) => GetTypeCustomAttributes(type, typeof(object), inherit);
+        public static object[] TypeAttributesAll(Type type, bool inherit)
+        {
+            RequireExactList(type);
+            return GetTypeCustomAttributes(type, typeof(object), inherit);
+        }
+
+        /// <summary>
+        /// A CoreLib type compiled from the slice (Dictionary, List's enumerator...) describes the attributes the slicer keeps, not the list
+        /// .NET reports: the program's query for all of them is an explicit error (a typed query of those, and the framework's own, are exact).
+        /// </summary>
+        private static void RequireExactList(Type type)
+        {
+            if (type.IsArray || type.IsGenericParameter || !IsCoreLibType(type)) return;
+            byte* info = InfoOf(type, "custom attributes");
+            if (info != null && (ReflectionRecords.InfoDescribed(info) & 16) != 0)
+                throw new NotSupportedException("The custom attributes of '" + type + "' are not supported by csharpc yet: it can't reproduce the list .NET reports for this type.");
+        }
+
         public static object[] TypeAttributesOf(Type type, Type attributeType, bool inherit) => GetTypeCustomAttributes(type, attributeType, inherit);
 
         public static bool IsTypeDefined(Type type, Type attributeType, bool inherit)
@@ -1484,6 +1534,7 @@ namespace CsharpcCoreLib
 
         public static IList<CustomAttributeData> GetTypeCustomAttributesData(Type type)
         {
+            if (s_partialReads == 0 && s_nullabilityReads == 0) RequireExactList(type);
             byte* info = TypeAttributeInfo(type);
             return info == null ? AttributeData(null, 0) : AttributeData(ReflectionRecords.InfoAttributes(info), ReflectionRecords.InfoAttributeCount(info));
         }
@@ -1572,7 +1623,10 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(typeName);
             string normalized = NormalizeTypeName(typeName);
+            bool byRef = normalized != null && normalized.EndsWith('&');
+            if (byRef) normalized = normalized.Substring(0, normalized.Length - 1);
             Type found = normalized == null ? null : CoreIntrinsics.csrt_type_find(normalized, ignoreCase, CoreIntrinsics.TypeInfoTableAddress());
+            if (byRef && found != null) found = MakeByRefType(found);
             if (found == null && throwOnError)
                 throw new TypeLoadException("Could not resolve type '" + StripAssembly(typeName) + "' in assembly '" + System.Reflection.Assembly.GetEntryAssembly()?.FullName + "'.");
             return found;
@@ -1621,7 +1675,7 @@ namespace CsharpcCoreLib
         {
             for (int i = 0; i < parameters.Length && i < args.Length; i++)
             {
-                Type parameterType = parameters[i].ParameterType;
+                Type parameterType = WithoutByRef(parameters[i].ParameterType);
                 bool fits = args[i] == null ? !parameterType.IsValueType || Nullable.GetUnderlyingType(parameterType) != null : parameterType.IsInstanceOfType(args[i]);
                 if (!fits) return false;
             }
@@ -1814,7 +1868,7 @@ namespace CsharpcCoreLib
                 bool fits = true;
                 for (int i = 0; i < parameters.Length && fits; i++)
                 {
-                    Type p = parameters[i].ParameterType;
+                    Type p = WithoutByRef(parameters[i].ParameterType);
                     fits = args[i] == null ? !p.IsValueType || Nullable.GetUnderlyingType(p) != null : p.IsInstanceOfType(args[i]);
                 }
                 if (!fits) continue;

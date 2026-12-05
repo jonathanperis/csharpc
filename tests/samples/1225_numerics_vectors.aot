@@ -1,0 +1,1 @@
+Vector4's indexer setter is expanded by RyuJIT with its range-check helper on x64 (no parameter name) but goes through WithElement's IL throw helper on arm64, which names the parameter
