@@ -397,9 +397,14 @@ public sealed partial class FunctionCodeGen
             case ("GetHashCode", 0) when TypeMapper.IsMemory(owner):
                 return MemoryHash(span);
             // Memory<T>.Pin(): objects never move (ADR 0004), so the handle is just the data pointer
-            // (corelib MemoryHandleImpl: { _pointer, _handle, _pinnable }, nothing to free).
+            // (corelib MemoryHandleImpl's _pointer, nothing to free; the struct holds a reference, so the runtime's automatic layout
+            // decides where _pointer sits).
             case ("Pin", 0) when TypeMapper.IsMemory(owner):
-                return _b.InsertValue(LlvmContext.Null(T.Value(S(method.ReturnType))), SpanPointer(span), 0);
+            {
+                var handle = (INamedTypeSymbol)_m.CoreLib.Map(S(method.ReturnType));
+                var pointer = handle.GetMembers("_pointer").OfType<IFieldSymbol>().Single();
+                return _b.InsertValue(LlvmContext.Null(T.Value(handle)), SpanPointer(span), _m.GetStructLayout(handle).FieldIndex[pointer.OriginalDefinition]);
+            }
             case ("ToString", 0):
                 return SpanToString(span, owner);
         }
