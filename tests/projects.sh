@@ -120,6 +120,30 @@ if "$DOTNET" "$CSHARPC_DLL" "$WORK/noexports.cs" --generateunmanagedentrypoints:
   "$WORK/noexports$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/actual"; check "--generateunmanagedentrypoints without exports: an ordinary program" "$WORK/noexports.expected" "$WORK/actual"
 else echo "FAIL --generateunmanagedentrypoints without exports"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
+# An export in a program whose main fails to compile: the error is reported, exit code 1. Every export calls the runtime init that
+# main's emission creates, and calling the missing one crashed LLVM (SIGSEGV) before any diagnostic was printed. Here main fails while
+# it registers the variance descriptor of IEnumerable<Bad>: Bad overrides Exception.StackTrace, which csharpc doesn't support yet,
+# so Bad's layout fails.
+cat > "$WORK/exportfail.cs" <<'CS'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+class Bad : Exception { public override string StackTrace => ""; }
+
+static class Program
+{
+    [UnmanagedCallersOnly(EntryPoint = "exportfail_answer")]
+    static int Answer() => 42;
+
+    static void Main() => Console.WriteLine(new List<string>() is IEnumerable<Bad>);
+}
+CS
+"$DOTNET" "$CSHARPC_DLL" "$WORK/exportfail.cs" --generateunmanagedentrypoints:exportfail -o "$WORK/exportfail$EXE_SUFFIX" > "$WORK/log" 2>&1; code=$?
+if [[ $code == 1 ]] && grep -q "error CSLLVM0001: not supported by csharpc yet: overriding library member 'System.Exception.StackTrace.get'" "$WORK/log"; then
+  echo "PASS export with a failing main: the diagnostic, exit code 1"; pass=$((pass+1))
+else echo "FAIL export with a failing main: exit code $code, expected 1 with the diagnostic"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+
 # CSRT_TRACE_THROWS=1 (docs/13-debugging.md, #295): every throw is printed to stderr with its ToString() and return addresses,
 # including one the program catches; stdout and the exit code don't change.
 cat > "$WORK/throws.cs" <<'CS'
