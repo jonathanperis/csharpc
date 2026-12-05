@@ -625,6 +625,14 @@ after the other; instructions by callgrind), largest first:
   `MultipleSumAbsoluteDifferences`, `MaskMove`, the scalar rounding and reciprocal forms, `Sse41.Insert` of a float) are an explicit
   diagnostic.
 
+### Struct layout (after #603)
+- Ref structs keep their declared field order: where the runtime's automatic layout puts a byref (`ref T`) field relative to references
+  and primitives is unmeasured, so csharpc doesn't reorder a ref struct (docs/03-lowering.md, "Structs").
+- On wasm32 the automatic-layout rule (#603) is applied as measured on x64 and arm64 (nested structs and Int128 capped at 8 in a
+  reference-holding struct), unmeasured against a 32-bit NativeAOT target.
+- Boxing a struct with a `Vector<T>` field (its generated `Equals`) is still an explicit diagnostic ("type test against
+  System.Numerics.Vector<T>").
+
 ### Shared generics (was #477; ADR 0026)
 - Step 4: a hidden instantiating argument for generic structs, static and generic methods (#369).
 - Default-on audit: run-time type checks and observable identity in shared code (#422).
