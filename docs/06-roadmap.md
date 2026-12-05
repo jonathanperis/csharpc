@@ -549,8 +549,10 @@ after the other; instructions by callgrind), largest first:
 - `SocketAsyncEventArgs` round trips on Linux: 1.05x concurrent [1.02-1.13] and 1.05x sequential [0.96-1.17]: at the edge of the spread, no
   verdict. The 64 KiB stream is at parity (0.94x [0.88-1.00], 0.93x [0.87-1.15]; CI 1.02x), the 1.22x of CI run 46897216978 did not reproduce;
   async and synchronous round trips 1.04x and 0.88x concurrent, 0.84x and 1.01x sequential, no loss.
-- Guid parsing on arm64 (`guid_throughput` phases, 11 interleaved runs): 1.33x NativeAOT's time on macOS (50.3 against 37.8 ms), 1.17x on
-  Linux Neoverse-N2 (49.3 against 42.3 ms; 1.27x before the narrowed lane masks of `csrt_span_index_of_any_*`). Formatting is faster than
+- Guid parsing on macOS (the parse phase of `guid_throughput`, all five formats, 11 interleaved runs): 1.27x NativeAOT's time (71.4 against
+  56.0 ms), outside the "X" format (44.1 against 41.1 ms). The "X" loss was `IndexOfAnyWhiteSpace` asking `char.IsWhiteSpace` about every
+  character; with its vector prefilter all five formats are faster than NativeAOT on Linux (arm64 37.5 against 38.3 ms, x64 40.0 against
+  41.2), and "X" alone went from 1.28x/1.21x/1.52x to 1.07x/1.05x/1.07x (Linux arm64, x64, macOS). Formatting is faster than
   NativeAOT since the struct-to-vector `BitCast` went through an integer slot: macOS 12.1 to 7.0 ms against 8.1 (1.49x to 0.86x), Linux arm64
   13.2 to 9.0 ms against 10.0 (1.32x to 0.90x); the whole benchmark is 0.94x on macOS since #607.
 - Synchronization primitives, `sync_throughput` (#428): the phase loss is gone since #461 (stack-allocated SpinUntil delegates). Run concurrently in pairs with NativeAOT
