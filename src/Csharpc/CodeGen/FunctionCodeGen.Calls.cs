@@ -466,7 +466,7 @@ public sealed partial class FunctionCodeGen
         {
             var layout = _m.GetLayout(target.ContainingType);
             slot = layout.SlotOf.TryGetValue(root, out var s) ? s : throw CompileError.Unsupported($"virtual call to '{target}'", target);
-            _m.NoteVirtualDispatch(root);
+            _m.NoteVirtualDispatch(root, layout);
             fnType = _m.FunctionTypeOf(target);
         }
         else

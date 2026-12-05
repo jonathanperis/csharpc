@@ -28,11 +28,13 @@ public sealed partial class ModuleCodeGen
     }
 
     private readonly List<PendingMethodTable> _pendingMethodTables = [];
-    private readonly HashSet<IMethodSymbol> _dispatchedVirtuals = new(SymbolEqualityComparer.Default);
+    // Per root: the instantiations of its declaring class dispatched through (VirtualDispatchKey); a null one is any.
+    private readonly Dictionary<IMethodSymbol, HashSet<string?>> _dispatchedVirtuals = new(SymbolEqualityComparer.Default);
     // Per generic definition: the dispatched (slot, instantiation) pairs; a null instantiation is any (InterfaceDispatchKey).
     private readonly Dictionary<INamedTypeSymbol, HashSet<(int Slot, string? Instantiation)>> _dispatchedInterfaceSlots = new(SymbolEqualityComparer.Default);
     // Slots waiting for their root / interface member to be dispatched.
-    private readonly Dictionary<IMethodSymbol, List<(PendingMethodTable Table, int Slot)>> _slotsByRoot = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, List<(PendingMethodTable Table, int Slot, string? Key)>> _slotsByRoot = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<(ClassLayout Layout, INamedTypeSymbol Definition), string?> _virtualDispatchKeys = [];
     private readonly Dictionary<INamedTypeSymbol, InterfaceEntries> _interfaceEntries = new(SymbolEqualityComparer.Default);
     // Per generic definition: the dispatched slots, indexed like InterfaceEntries.
     private readonly Dictionary<INamedTypeSymbol, Keyed<int>> _dispatchedSlotsByKey = new(SymbolEqualityComparer.Default);
@@ -86,13 +88,62 @@ public sealed partial class ModuleCodeGen
     private readonly Queue<(PendingMethodTable Table, int Slot, int Interface)> _slotRequests = new();
     private bool _methodTablesFinished;
 
-    /// <summary>Emitted code dispatches through the vtable slot of <paramref name="root"/> (a SlotOf key).</summary>
-    internal void NoteVirtualDispatch(IMethodSymbol root)
+    /// <summary>
+    /// Emitted code dispatches through the vtable slot of <paramref name="root"/> (a SlotOf key) on a receiver whose static class is
+    /// <paramref name="receiver"/>. Only the method tables deriving from the same instantiation of the root's class are reached
+    /// (VirtualDispatchKey): classes have no variance, so a call through Iterator&lt;R0&gt;.MoveNext never runs an Iterator&lt;R1&gt;'s.
+    /// NativeAOT conditions a slot's implementation on the use of the exact instantiated slot too (EETypeNode: VirtualMethodUse(decl),
+    /// decl from the type's own instantiated slots). Keyed on the definition alone, one MoveNext call kept the slot of every select
+    /// iterator pair Iterator&lt;T&gt;.Select's dispatchers construct (#613).
+    /// </summary>
+    internal void NoteVirtualDispatch(IMethodSymbol root, ClassLayout? receiver)
     {
-        if (!_dispatchedVirtuals.Add(root)) return;
+        var key = receiver is null ? null : VirtualDispatchKey(receiver, root);
+        if (!_dispatchedVirtuals.TryGetValue(root, out var keys)) _dispatchedVirtuals[root] = keys = [];
+        if (keys.Contains(null) || !keys.Add(key)) return;
         CheckNotFinished();
-        if (_slotsByRoot.Remove(root, out var slots))
-            foreach (var (table, slot) in slots) _slotRequests.Enqueue((table, slot, -1));
+        if (!_slotsByRoot.TryGetValue(root, out var slots)) return;
+        List<(PendingMethodTable Table, int Slot, string? Key)> waiting = [];
+        foreach (var entry in slots)
+            if (DispatchReaches((0, key), entry.Key)) _slotRequests.Enqueue((entry.Table, entry.Slot, -1));
+            else waiting.Add(entry);
+        if (waiting.Count == 0) _slotsByRoot.Remove(root); else _slotsByRoot[root] = waiting;
+    }
+
+    /// <summary>
+    /// The instantiation of <paramref name="root"/>'s declaring class that <paramref name="layout"/>'s class derives from, by run-time
+    /// identity (.NET metadata names, which corelib shadows share), or null for any: a non-generic class, an open or canonical (shared generics)
+    /// instantiation, or no such base (conservatively any).
+    /// </summary>
+    private string? VirtualDispatchKey(ClassLayout layout, IMethodSymbol root)
+    {
+        var definition = root.ContainingType.OriginalDefinition;
+        if (!TypeSubstitution.IsGenericContext(definition)) return null;
+        if (_virtualDispatchKeys.TryGetValue((layout, definition), out var key)) return key;
+        var name = Mangler.MetadataName(definition);
+        for (var l = layout; l is not null; l = l.Base)
+        {
+            var type = l.Type;
+            if (Mangler.MetadataName(type.OriginalDefinition) != name) continue;
+            key = TypeSubstitution.IsOpen(type) || IsCanonDependent(type) || type.IsDefinition ? null : RuntimeIdentity(type);
+            break;
+        }
+        return _virtualDispatchKeys[(layout, definition)] = key;
+
+        // A name per run-time type: `dynamic` is object, tuple element names and nullable annotations are not part of it. Types it
+        // cannot tell apart (pointers, function pointers) share a name, which only reaches more tables.
+        static string RuntimeIdentity(ITypeSymbol type) => type switch
+        {
+            IDynamicTypeSymbol => "System.Object",
+            IArrayTypeSymbol a => RuntimeIdentity(a.ElementType) + "[" + new string(',', a.Rank - 1) + "]",
+            IPointerTypeSymbol p => RuntimeIdentity(p.PointedAtType) + "*",
+            INamedTypeSymbol n => Mangler.MetadataName(n.OriginalDefinition)
+                + (n.IsDefinition ? "" : "<" + string.Join(",", AllTypeArguments(n).Select(RuntimeIdentity)) + ">"),
+            _ => "?",
+        };
+
+        static IEnumerable<ITypeSymbol> AllTypeArguments(INamedTypeSymbol n) =>
+            n.ContainingType is { } outer ? AllTypeArguments(outer).Concat(n.TypeArguments) : n.TypeArguments;
     }
 
     /// <summary>
@@ -190,9 +241,10 @@ public sealed partial class ModuleCodeGen
             if (!rootsBySlot.TryGetValue(i, out var roots)) continue;
             foreach (var root in roots)
             {
-                if (_dispatchedVirtuals.Contains(root)) { _slotRequests.Enqueue((table, i, -1)); break; }
+                var key = VirtualDispatchKey(layout, root);
+                if (_dispatchedVirtuals.TryGetValue(root, out var keys) && keys.Any(k => DispatchReaches((0, k), key))) { _slotRequests.Enqueue((table, i, -1)); break; }
                 if (!_slotsByRoot.TryGetValue(root, out var waiting)) _slotsByRoot[root] = waiting = [];
-                waiting.Add((table, i));
+                waiting.Add((table, i, key));
             }
         }
         for (var j = 0; j < table.Interfaces.Count; j++)
