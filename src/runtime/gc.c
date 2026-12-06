@@ -89,7 +89,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #if defined(__GLIBC__)
-#include <malloc.h>  // malloc_trim
+#include <limits.h>
+#include <malloc.h>  // malloc_trim, mallopt
 #endif
 #include <string.h>
 #if !defined(_WIN32) && !defined(__wasi__)
@@ -935,6 +936,16 @@ void csrt_gc_init(void) {
     env = getenv("CSRT_GC_STRESS");
     g.stress = env && atol(env) > 0 ? (size_t)atol(env) : 0;
 #if defined(__GLIBC__)
+    // Large objects (calloc from CALLOC_THRESHOLD up) come from glibc's heap rather than a fresh mapping each, so a sweep's freed blocks
+    // are reused by the next ones, as NativeAOT reuses its large-object heap and as glibc already reuses every smaller block. Mapped
+    // afresh, every large array paid a page fault per 4 KiB on first touch, and the 32 MiB of them a collection cycle frees went back to
+    // the OS and were faulted in again: AES-CBC decryption of 1 MiB took 1.3-1.7 ms against NativeAOT's 0.6-0.7 (#571). The trim threshold
+    // keeps up to two collection budgets of freed top-of-heap memory (the idle trimmer still gives it back once allocation goes quiet);
+    // objects from 32 MiB up stay separate mappings. Not when a host loaded the runtime (NativeLib): its allocator settings are the host's.
+    if (!csrt_runtime_hosted) {
+        mallopt(M_MMAP_THRESHOLD, 32 * 1024 * 1024);
+        mallopt(M_TRIM_THRESHOLD, 2 * g.min_trigger < INT_MAX ? (int)(2 * g.min_trigger) : INT_MAX);
+    }
     extern void* __libc_stack_end;
     g.stack_bottom = __libc_stack_end;
     // The process's main thread, unless a host first entered a library (NativeLib) on another of its threads.
@@ -980,7 +991,7 @@ static void* alloc_large(size_t size, bool clear) {
     size = (size + 15) & ~(size_t)15;
     void* p = NULL;
     if (size >= CALLOC_THRESHOLD) {
-        // glibc serves these with fresh mmap'd pages: zeroed for free, no memset touching every page.
+        // calloc: glibc clears only memory that was used before (a block a sweep freed); fresh heap or mapped pages come zeroed.
         p = calloc(1, size);
         if (!p) return NULL;
     } else {
