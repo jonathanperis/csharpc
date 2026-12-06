@@ -63,7 +63,13 @@ public sealed partial class ModuleCodeGen
 
     public void RequestArrayInterface(INamedTypeSymbol itf)
     {
-        if (IsCanonDependent(itf)) return; // requested for each exact instantiation when its dictionary is filled
+        if (IsCanonDependent(itf))
+        {
+            if (_currentCaller is { ContainingType: { } owner } && SharedGenericsInfo.IsShared(_currentCaller)
+                && SharedGenericsInfo.CanonicalizeArguments(GetLayout(owner).Type) is { } canonicalOwner)
+                NoteSharedArrayInterface(canonicalOwner, itf);
+            return;
+        }
         foreach (var i in (IEnumerable<INamedTypeSymbol>)[itf, .. itf.AllInterfaces])
             if ((i.IsGenericType ? !TypeSubstitution.IsOpen(i) : IsNonGenericArrayInterface(i))
                 && _arrayInterfaces.Add(i))

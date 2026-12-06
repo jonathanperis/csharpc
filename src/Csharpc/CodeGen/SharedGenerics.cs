@@ -552,11 +552,30 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             // compiled over the markers themselves, with no dictionary behind them.
             if (callee.ContainingType.TypeKind == TypeKind.Class && !HasCanonicalFormOverParameters(callee.ContainingType))
                 return new SharingReason("calls into ", callee.ContainingType, " (no canonical form)");
-            if (callee.ContainingType.TypeKind == TypeKind.Delegate) return new SharingReason("delegate over T: ", callee.ContainingType);
+            if (callee.ContainingType.TypeKind == TypeKind.Delegate)
+            {
+                // Step 4: invoking a delegate over T loads its target and function and calls them; nothing depends on the exact T
+                // when every parameter and the result lower identically for every instantiation sharing this canonical form (T itself,
+                // reference types, or types that do not mention T). Check the constructed callee, not OriginalDefinition, so a generic
+                // value type over T (Func<KeyValuePair<T, int>>, Func<T, (T, int)>) and ref returns stay exact.
+                if (callee.MethodKind == MethodKind.DelegateInvoke && UniformSignature(callee)) continue;
+                return new SharingReason("delegate over T: ", callee.ContainingType);
+            }
             // (the callee's own reason is on its own line of the report: nesting it here would grow with the call chain)
             if (ExactReasonOf(callee.OriginalDefinition) is not null) return new SharingReason("calls exact ", callee.OriginalDefinition);
         }
         return null;
+    }
+
+    /// <summary>Does every parameter and the result of the delegate's Invoke lower to the same LLVM type for every instantiation sharing this canonical form?</summary>
+    private static bool UniformSignature(IMethodSymbol method)
+    {
+        if (method.RefKind != RefKind.None) return false;
+        static bool Uniform(ITypeSymbol t) => t is ITypeParameterSymbol || t.IsReferenceType || !MentionsTypeParameter(t);
+        if (!Uniform(method.ReturnType)) return false;
+        foreach (var parameter in method.Parameters)
+            if (!Uniform(parameter.Type)) return false;
+        return true;
     }
 
     private readonly ConcurrentDictionary<IMethodSymbol, HashSet<ITypeSymbol>> _named = new(SymbolEqualityComparer.Default);
