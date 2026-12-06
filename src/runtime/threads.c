@@ -657,7 +657,7 @@ typedef struct Monitor {
     pthread_cond_t lock_released;  // a System.Threading.Lock with waiters parked here was released
     MonitorWaiter* waiters;   // waiting threads, oldest first (bucket lock)
     MonitorWaiter* lock_waiters;  // threads in Lock.Wait on a System.Threading.Lock (its own condition, not Monitor.Wait's)
-    struct Monitor* next;     // set before the entry is published, never changed afterwards
+    struct Monitor* next;     // atomic: set before the entry is published; changed only by monitor_lookup_slow (bucket lock)
 #if CSRT_HAS_RUNTIME_EVENTS
     bool announced;           // ContentionLockCreated was written for the entry's object (bucket lock)
 #endif
@@ -695,13 +695,6 @@ static inline int32_t lock_id(void) {
     return id;
 }
 
-/// The entry of obj, found without the bucket lock; NULL when there is none yet.
-static inline Monitor* monitor_lookup(MonitorBucket* b, void* obj) {
-    for (Monitor* m = __atomic_load_n(&b->head, __ATOMIC_ACQUIRE); m; m = m->next)
-        if (__atomic_load_n(&m->obj, __ATOMIC_ACQUIRE) == obj) return m;
-    return NULL;
-}
-
 /// The entry of obj, added if there is none (bucket locked): a tombstone of the bucket is reused, else a new one is pushed.
 static Monitor* monitor_find(MonitorBucket* b, void* obj, bool create) {
     Monitor* tomb = NULL;
@@ -736,15 +729,48 @@ static Monitor* monitor_find(MonitorBucket* b, void* obj, bool create) {
     return m;
 }
 
-/// The entry of obj, adding it (under the bucket lock) the first time obj is locked.
-static inline Monitor* monitor_get(MonitorBucket* b, void* obj) {
-    Monitor* m = monitor_lookup(b, obj);
-    if (__builtin_expect(m != NULL, 1)) return m;
+/// monitor_lookup when obj's entry is not at the head of its chain. An entry found further down is moved to the front, so that an object
+/// locked again and again is found at once whichever objects its address shares the bucket with: with a few dozen locked objects in 256
+/// buckets, whether a hot lock sat behind another entry depended on heap addresses (componentmodel_throughput took an extra step on 58%
+/// of its lookups in some runs and on none in others). The move needs the bucket lock and is skipped when that is taken: a lookup never
+/// waits for it. Not found, the entry is searched for (and with `create` added) under the bucket lock.
+///
+/// Lookups walk the chain without the lock while an entry moves. It is unlinked first (its own `next` still leads on through the chain,
+/// for a walk standing on it), then pointed at the head, then published as the head: it is never in the chain twice, so a walk always
+/// ends. A walk that read the predecessor's link before the unlink and passes the entry after it misses that entry, and only it: so a
+/// miss is never final without the lock, which every move holds. Entries are never freed (dead objects' entries become tombstones,
+/// reused in place), so a walk never reads freed memory.
+__attribute__((noinline)) static Monitor* monitor_lookup_slow(MonitorBucket* b, void* obj, Monitor* first, bool create) {
+    for (Monitor* m = first; m; m = __atomic_load_n(&m->next, __ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&m->obj, __ATOMIC_ACQUIRE) != obj) continue;
+        if (pthread_mutex_trylock(&b->lock) == 0) {
+            Monitor* head = b->head;
+            Monitor* p = head;
+            while (p && p != m && p->next != m) p = p->next;
+            if (p && p != m) {
+                __atomic_store_n(&p->next, m->next, __ATOMIC_RELEASE);
+                __atomic_store_n(&m->next, head, __ATOMIC_RELEASE);
+                __atomic_store_n(&b->head, m, __ATOMIC_RELEASE);
+            }
+            pthread_mutex_unlock(&b->lock);
+        }
+        return m;
+    }
     pthread_mutex_lock(&b->lock);
-    m = monitor_find(b, obj, true);
+    Monitor* m = monitor_find(b, obj, create);
     pthread_mutex_unlock(&b->lock);
     return m;
 }
+
+/// The entry of obj (NULL when there is none, and `create` is false): the head of its chain without the bucket lock, the common case.
+static inline Monitor* monitor_lookup(MonitorBucket* b, void* obj, bool create) {
+    Monitor* first = __atomic_load_n(&b->head, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(first && __atomic_load_n(&first->obj, __ATOMIC_ACQUIRE) == obj, 1)) return first;
+    return monitor_lookup_slow(b, obj, first, create);
+}
+
+/// The entry of obj, adding it (under the bucket lock) the first time obj is locked.
+static inline Monitor* monitor_get(MonitorBucket* b, void* obj) { return monitor_lookup(b, obj, true); }
 
 /// A System.Threading.Lock parked on this entry no longer needs it (bucket locked). The entry stays: the collector reclaims it.
 static void monitor_release_interest(MonitorBucket* b, Monitor* m) {
@@ -876,7 +902,7 @@ static inline void monitor_release(MonitorBucket* b, Monitor* m) {
 }
 
 static inline Monitor* monitor_owned(MonitorBucket* b, void* obj) {
-    Monitor* m = monitor_lookup(b, obj);
+    Monitor* m = monitor_lookup(b, obj, false);
     return m && __atomic_load_n(&m->owner, __ATOMIC_RELAXED) == lock_id() ? m : NULL;
 }
 

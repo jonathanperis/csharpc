@@ -628,9 +628,18 @@ after the other; instructions by callgrind), largest first:
   type array and unpacks a type's record on first use. On linux-x64, the executables shrink to: `tracing_throughput` 3 736 760 B,
   `componentmodel_throughput` 3 257 608 B and `exprtree` 2 862 464 B (all three now below NativeAOT), and `tls_handshake` 6 698 608 B.
   It does not ship because `componentmodel_throughput` runs 3.39 M instructions slower (callgrind, three interleaved runs on top of #610:
-  1 033.24 / 1 030.66 / 1 033.24 M against 1 029.85 / 1 027.27 / 1 029.85 M). The other benchmarks are within noise. The cause is not
-  found: in a per-function diff against main, `Hashtable.get_Item` costs +2.58 M and `csrt_type_from_mt` +1.6 to 2.9 M, while
-  `lookup_info` saves 1.6 M. The `typeinfo` section also crosses a page: 45 312 B against the 44 032 B budget.
+  1 033.24 / 1 030.66 / 1 033.24 M against 1 029.85 / 1 027.27 / 1 029.85 M). The other benchmarks are within noise. Cause: the
+  difference is in `monitor_acquire` and `monitor_exit` (+2.81 M each), under ConditionalWeakTable's `lock (_lock)`. With the new heap
+  layout, that lock's monitor entry sits behind another one in its chain of the monitor table. Main swings the same way from run to run
+  (1 026.93 / 1 029.57 M), so the chain fix below comes first. The `typeinfo` section also crosses a page: 45 312 B against the
+  44 032 B budget.
+- Done: a monitor entry found behind others in its chain moves to the front, and a lookup checks only the chain's head before its
+  out-of-line walk. With about 35 locked objects in 256 buckets, whether a hot lock took an extra step depended on heap addresses.
+  Native counts for `componentmodel_throughput` over five runs: main took 579 473 / 579 451 / 4 / 2 / 2 extra steps per 1 048 576
+  lookups; now 31 to 76 lookups leave the head. Callgrind, three runs each, main against this change: `componentmodel_throughput`
+  1 026.93 / 1 029.57 / 1 026.93 M to 1 017.64 M three times; `semaphoreslim_throughput` 2 843 / 2 836 / 2 821 M to
+  2 712 / 2 724 / 2 744 M; `sync_throughput` 705 / 681 / 678 M to 690 / 670 / 673 M; `tracing_throughput` 2 523.96 M to 2 522.56 M;
+  `concurrent_throughput` 732 / 730 / 763 M to 733 / 716 / 718 M; `threading_throughput` 4 580 365 820 to 4 580 366 162 (+342).
 - An `EventSourceSupport=true` hello world is 4 084 760 B against NativeAOT's 3 726 368 B (linux-x64): most of the difference is
   NativeRuntimeEventSource's manifest metadata, kept for reflection (#455, #529).
 
