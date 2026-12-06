@@ -1,0 +1,35 @@
+name: large block reuse A/B
+on:
+  push:
+    branches: ["perf/large-block-reuse-ab"]
+permissions:
+  contents: read
+jobs:
+  ab:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-latest]
+        shard: [0, 1]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: linux
+      - name: Build
+        run: |
+          dotnet build src/Csharpc -c Release -v quiet -nologo
+          git fetch -q --depth=1 origin main && git worktree add -q $RUNNER_TEMP/base FETCH_HEAD && dotnet build $RUNNER_TEMP/base/src/Csharpc -c Release -v quiet -nologo
+      - name: AES rows
+        if: matrix.shard == 0
+        run: |
+          dotnet src/Csharpc/bin/Release/net11.0/csharpc.dll ap/crypto_hash_aes.cs -o aes.c
+          dotnet $RUNNER_TEMP/base/src/Csharpc/bin/Release/net11.0/csharpc.dll ap/crypto_hash_aes.cs -o aes.b
+          mkdir -p /tmp/a && cp ap/crypto_hash_aes.cs /tmp/a/ && (cd /tmp/a && dotnet publish crypto_hash_aes.cs -o pub >/dev/null) && cp /tmp/a/pub/crypto_hash_aes aes.a
+          for sc in 1 2 4 8; do for r in 1 2 3 4 5; do for v in b c a; do
+            echo "s$sc $v $(./aes.$v $sc | grep -E 'encrypt_1MiB|decrypt|cryptostream' | awk '{printf "%s=%s ", $2, $3}')"
+          done; done; done | sort
+      - name: A/B
+        run: RUNS=9 ap/abench.sh $RUNNER_TEMP/base ${{ matrix.shard }} 2
