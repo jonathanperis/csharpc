@@ -776,16 +776,8 @@ internal static partial class BclValueTypes
             t[$"{type}.Truncate({type})"] = unary("trunc");
             t[$"{type}.Sqrt({type})"] = unary("sqrt");
             t[$"{type}.Abs({type})"] = unary("fabs");
-            t[$"{type}.Max({type}, {type})"] = (g, _, _, a, _) =>
-            {
-                var f = g.Module.Intrinsic($"llvm.maximum.{suffix}", a[0].Type, a[0].Type, a[0].Type);
-                return g.Builder.Call(f.Type, f.Fn, [a[0], a[1]]);
-            };
-            t[$"{type}.Min({type}, {type})"] = (g, _, _, a, _) =>
-            {
-                var f = g.Module.Intrinsic($"llvm.minimum.{suffix}", a[0].Type, a[0].Type, a[0].Type);
-                return g.Builder.Call(f.Type, f.Fn, [a[0], a[1]]);
-            };
+            t[$"{type}.Max({type}, {type})"] = (g, _, _, a, _) => g.IeeeMinMax(true, a[0], a[1]);
+            t[$"{type}.Min({type}, {type})"] = (g, _, _, a, _) => g.IeeeMinMax(false, a[0], a[1]);
             // MaxNative/MinNative: the platform's instruction where NativeAOT expands the call, FMAX/FMIN on arm64 (a NaN operand gives NaN,
             // -0 is below +0); CoreLib's body, `x > y ? x : y` (`x < y ? x : y`), elsewhere and through a delegate (#626).
             foreach (var (name, max) in new[] { ("MaxNative", true), ("MinNative", false) })
