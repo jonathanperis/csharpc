@@ -1,0 +1,14 @@
+Leaf<String,Int32>
+11
+Leaf<Double,Int32> 11
+Plain(42)
+Mid<Char> 104 Mid:Base<Char>(x)
+Mid<Byte> 0 Mid:Base<Byte>(7)
+105 Mid:Base<Int16>(3)
+Leaf<Int32,Object> Base<Object>(5)
+106 Mid<Object>
+Mid:Base<ValueTuple`2>((1, t))
+Leaf<Boolean,Decimal> 106
+3 3 /1 1.1 (2, 1) 2 3
+2 2 /a 1.1 (b, 1) 1 2
+4 4 /0 1.2 (10, 1) 3 4

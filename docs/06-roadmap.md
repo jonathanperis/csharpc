@@ -616,6 +616,21 @@ after the other; instructions by callgrind), largest first:
 - Done: `CustomAttributeData` as constant tables (#578): linux-x64 `tracing_throughput` 4 282 048 to 4 029 768 B, `tls_handshake` 7 493 176
   to 7 136 208 B, `componentmodel_throughput` 3 579 600 to 3 495 320 B, `exprtree` 3 173 352 to 3 105 952 B (NativeAOT 3 788 432, 6 229 200,
   3 378 736 and 2 992 432 B).
+- Linq from IL instantiates its select iterators for every source × result pair that meets through `Iterator<T>.Select<TResult>` (#613: 4.4 M
+  of 6.1 M lowered methods and a 92 GB peak on a large WinForms app). NativeAOT's generic-virtual-method analysis makes the same pairs (an
+  override for every constructed class deriving from the method's class), but it compiles each canonical form once and builds the exact
+  types at run time. So the pairs themselves are bounded only by sharing the iterator classes (ADR 0026, step 4).
+  Done: class vtable slots are filled per dispatched instantiation, as NativeAOT conditions them (`VirtualMethodUse` of the instantiated
+  slot). A pair now compiles only the members called on its result type. Measured with `-O0` on the issue's repro, varied so that each
+  result type uses a different operation (sample 1862 covers the same forms): 3 328 to 2 057 lowered methods, 1 584 to 502
+  select-iterator methods, and peak RSS 323 to 286 MB.
+- Parked: packed type metadata (branch `perf/packed-type-metadata`). It replaces `csrt_TypeInfo`'s pointers with 32-bit references into a
+  type array and unpacks a type's record on first use. On linux-x64, the executables shrink to: `tracing_throughput` 3 736 760 B,
+  `componentmodel_throughput` 3 257 608 B and `exprtree` 2 862 464 B (all three now below NativeAOT), and `tls_handshake` 6 698 608 B.
+  It does not ship because `componentmodel_throughput` runs 3.39 M instructions slower (callgrind, three interleaved runs on top of #610:
+  1 033.24 / 1 030.66 / 1 033.24 M against 1 029.85 / 1 027.27 / 1 029.85 M). The other benchmarks are within noise. The cause is not
+  found: in a per-function diff against main, `Hashtable.get_Item` costs +2.58 M and `csrt_type_from_mt` +1.6 to 2.9 M, while
+  `lookup_info` saves 1.6 M. The `typeinfo` section also crosses a page: 45 312 B against the 44 032 B budget.
 - An `EventSourceSupport=true` hello world is 4 084 760 B against NativeAOT's 3 726 368 B (linux-x64): most of the difference is
   NativeRuntimeEventSource's manifest metadata, kept for reflection (#455, #529).
 
