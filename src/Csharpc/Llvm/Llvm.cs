@@ -53,7 +53,68 @@ public sealed class LlvmContext : IDisposable
     private LLVMTypeRef _i1, _i8, _i16, _i32, _i64, _f32, _f64, _void, _ptr;
 
     public LLVMTypeRef FunctionType(LLVMTypeRef ret, params LLVMTypeRef[] parameters) =>
-        LLVMFunctionType(ret, parameters, (uint)parameters.Length, 0);
+        LLVMFunctionType(ReturnCarrier(ret), parameters, (uint)parameters.Length, 0);
+
+    /// <summary>
+    /// x86-64 (#619): LLVM returns a first-class aggregate's first two floating-point or vector members in XMM0/XMM1 and the next
+    /// scalar ones on the x87 stack, and loading a float there quiets a signalling NaN, where .NET returns the bits unchanged. With
+    /// this set, a function type returning such an aggregate returns its carrier instead: the same layout with float and double as
+    /// i32 and i64, a named struct (so a genuine integer struct is never taken for one). IrBuilder converts at every call and ret.
+    /// </summary>
+    public bool AvoidX87Returns { get; set; }
+
+    private readonly Dictionary<IntPtr, LLVMTypeRef> _carriers = [];
+    private readonly Dictionary<IntPtr, LLVMTypeRef> _carried = [];
+
+    /// <summary>The carrier a function returning <paramref name="type"/> returns (the type itself when no x87 register is involved).</summary>
+    public LLVMTypeRef ReturnCarrier(LLVMTypeRef type)
+    {
+        if (!AvoidX87Returns || type.Kind is not (LLVMTypeKind.Struct or LLVMTypeKind.Array)) return type;
+        if (_carriers.TryGetValue(type.Handle, out var known)) return known;
+        var (scalars, vectors) = (0, 0);
+        CountFloatingLeaves(type, ref scalars, ref vectors);
+        if (scalars == 0 || scalars + vectors <= 2) return _carriers[type.Handle] = type;
+        var carrier = LLVMStructCreateNamed(Ref, "csharpc.x87free.ret");
+        var body = type.Kind == LLVMTypeKind.Struct
+            ? Enumerable.Range(0, (int)LLVMCountStructElementTypes(type)).Select(i => IntegerTwin(LLVMStructGetTypeAtIndex(type, (uint)i))).ToArray()
+            : [IntegerTwin(type)];
+        LLVMStructSetBody(carrier, body, (uint)body.Length, type.Kind == LLVMTypeKind.Struct ? LLVMIsPackedStruct(type) : 0);
+        _carried[carrier.Handle] = type;
+        return _carriers[type.Handle] = carrier;
+    }
+
+    /// <summary>The type a carrier stands for, if <paramref name="type"/> is one.</summary>
+    public bool TryGetCarried(LLVMTypeRef type, out LLVMTypeRef carried) => _carried.TryGetValue(type.Handle, out carried);
+
+    private static void CountFloatingLeaves(LLVMTypeRef type, ref int scalars, ref int vectors)
+    {
+        switch (type.Kind)
+        {
+            case LLVMTypeKind.Float or LLVMTypeKind.Double: scalars++; break;
+            case LLVMTypeKind.Vector: vectors++; break;
+            case LLVMTypeKind.Struct:
+                for (uint i = 0, n = LLVMCountStructElementTypes(type); i < n; i++) CountFloatingLeaves(LLVMStructGetTypeAtIndex(type, i), ref scalars, ref vectors);
+                break;
+            case LLVMTypeKind.Array:
+                var each = (0, 0);
+                CountFloatingLeaves(LLVMGetElementType(type), ref each.Item1, ref each.Item2);
+                scalars += each.Item1 * (int)Math.Min(LLVMGetArrayLength2(type), 1024);
+                vectors += each.Item2 * (int)Math.Min(LLVMGetArrayLength2(type), 1024);
+                break;
+        }
+    }
+
+    // The same layout with every float and double as an integer of its width.
+    private LLVMTypeRef IntegerTwin(LLVMTypeRef type) => type.Kind switch
+    {
+        LLVMTypeKind.Float => I32,
+        LLVMTypeKind.Double => I64,
+        LLVMTypeKind.Struct => LLVMStructTypeInContext(Ref,
+            Enumerable.Range(0, (int)LLVMCountStructElementTypes(type)).Select(i => IntegerTwin(LLVMStructGetTypeAtIndex(type, (uint)i))).ToArray(),
+            LLVMCountStructElementTypes(type), LLVMIsPackedStruct(type)),
+        LLVMTypeKind.Array => LLVMArrayType2(IntegerTwin(LLVMGetElementType(type)), LLVMGetArrayLength2(type)),
+        _ => type,
+    };
 
     public LLVMTypeRef VarArgFunctionType(LLVMTypeRef ret, params LLVMTypeRef[] parameters) =>
         LLVMFunctionType(ret, parameters, (uint)parameters.Length, 1);

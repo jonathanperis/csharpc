@@ -269,6 +269,8 @@ public sealed class Compiler(CompilerOptions options)
             3 => LLVMCodeGenOptLevel.Aggressive,
             _ => LLVMCodeGenOptLevel.Default,
         }, options.Cpu, options.Features);
+        // x86-64 returns a struct's third and later float members on the x87 stack, which quiets signalling NaNs (#619).
+        llvm.AvoidX87Returns = target.IsX86_64;
         using var module = new LlvmModule(llvm, mainProgram?.Name ?? compilation.AssemblyName ?? "program");
         module.ConfigureFor(target);
         module.SourceFileName = settings.Files.Count > 0 ? settings.Files[0] : mainProgram?.Path ?? "program";
