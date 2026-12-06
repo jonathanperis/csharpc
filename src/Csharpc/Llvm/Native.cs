@@ -186,6 +186,7 @@ internal static unsafe partial class Native
     public static partial LLVMTypeRef LLVMStructTypeInContext(LLVMContextRef c, [In] LLVMTypeRef[] elements, uint count, int packed);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMTypeRef LLVMStructCreateNamed(LLVMContextRef c, string name);
+    [LibraryImport(Lib)] public static partial int LLVMIsPackedStruct(LLVMTypeRef structType);
     [LibraryImport(Lib)]
     public static partial void LLVMStructSetBody(LLVMTypeRef type, [In] LLVMTypeRef[] elements, uint count, int packed);
     [LibraryImport(Lib)] public static partial LLVMTypeRef LLVMArrayType2(LLVMTypeRef element, ulong count);

@@ -26,7 +26,43 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     }
 
     // Control flow
-    public LLVMValueRef Ret(LLVMValueRef value) => LLVMBuildRet(Ref, value);
+    public LLVMValueRef Ret(LLVMValueRef value)
+    {
+        // A function returning an x87-free carrier (LlvmContext.ReturnCarrier, #619) returns its value through it.
+        var returnType = LLVMGetReturnType(LLVMGlobalGetValueType(LLVMGetBasicBlockParent(InsertBlock)));
+        if (Context.TryGetCarried(returnType, out _) && value.Type.Handle != returnType.Handle) value = Recast(value, returnType);
+        return LLVMBuildRet(Ref, value);
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> as <paramref name="type"/>, a type of the same layout whose float and double members are integers of
+    /// their width or the other way round (an x87-free return carrier): member by member, each scalar bitcast, so every bit survives.
+    /// </summary>
+    public LLVMValueRef Recast(LLVMValueRef value, LLVMTypeRef type)
+    {
+        var from = value.Type;
+        if (from.Handle == type.Handle) return value;
+        switch (type.Kind)
+        {
+            case LLVMTypeKind.Struct:
+            {
+                var result = LLVMConstNull(type);
+                for (uint i = 0, n = LLVMCountStructElementTypes(type); i < n; i++)
+                    result = LLVMBuildInsertValue(Ref, result, Recast(LLVMBuildExtractValue(Ref, value, i, ""), LLVMStructGetTypeAtIndex(type, i)), i, "");
+                return result;
+            }
+            case LLVMTypeKind.Array:
+            {
+                var result = LLVMConstNull(type);
+                var element = LLVMGetElementType(type);
+                for (uint i = 0, n = (uint)LLVMGetArrayLength2(type); i < n; i++)
+                    result = LLVMBuildInsertValue(Ref, result, Recast(LLVMBuildExtractValue(Ref, value, i, ""), element), i, "");
+                return result;
+            }
+            default:
+                return LLVMBuildCast(Ref, LLVMOpcode.BitCast, value, type, "");
+        }
+    }
     public LLVMValueRef RetVoid() => LLVMBuildRetVoid(Ref);
     public LLVMValueRef Br(LLVMBasicBlockRef dest) => LLVMBuildBr(Ref, dest);
     public LLVMValueRef CondBr(LLVMValueRef cond, LLVMBasicBlockRef then, LLVMBasicBlockRef @else) =>
@@ -148,15 +184,18 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
 
     public LLVMValueRef Call(LLVMTypeRef fnType, LLVMValueRef fn, LLVMValueRef[] args, string name = "")
     {
-        if (MayThrow?.Invoke(fn) == false)
-            return LLVMBuildCall2(Ref, fnType, fn, args, (uint)args.Length, name);
-        var unwind = UnwindHook is { } hook ? hook(UnwindDest) : UnwindDest;
+        LLVMValueRef result;
+        var unwind = MayThrow?.Invoke(fn) == false ? default : UnwindHook is { } hook ? hook(UnwindDest) : UnwindDest;
         if (unwind.IsNull)
-            return LLVMBuildCall2(Ref, fnType, fn, args, (uint)args.Length, name);
-        var normal = LLVMAppendBasicBlockInContext(Context.Ref, LLVMGetBasicBlockParent(InsertBlock), "invoke.cont");
-        var result = LLVMBuildInvoke2(Ref, fnType, fn, args, (uint)args.Length, normal, unwind, name);
-        LLVMPositionBuilderAtEnd(Ref, normal);
-        return result;
+            result = LLVMBuildCall2(Ref, fnType, fn, args, (uint)args.Length, name);
+        else
+        {
+            var normal = LLVMAppendBasicBlockInContext(Context.Ref, LLVMGetBasicBlockParent(InsertBlock), "invoke.cont");
+            result = LLVMBuildInvoke2(Ref, fnType, fn, args, (uint)args.Length, normal, unwind, name);
+            LLVMPositionBuilderAtEnd(Ref, normal);
+        }
+        // An x87-free return carrier (LlvmContext.ReturnCarrier, #619): the callers get the value it stands for.
+        return Context.TryGetCarried(LLVMGetReturnType(fnType), out var carried) ? Recast(result, carried) : result;
     }
 
     public LLVMValueRef LandingPad(LLVMTypeRef type, LLVMValueRef personality, IReadOnlyList<LLVMValueRef> clauses, bool cleanup)
