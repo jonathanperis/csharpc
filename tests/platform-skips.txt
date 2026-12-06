@@ -405,3 +405,4 @@ arm64 1225_numerics_vectors            live: the Vector4 indexer's exception nam
 arm64 1814_vector64_get_element_range  live: Vector64 is hardware on arm64, where RyuJIT's range check names no parameter (the recording is x64's software throw helper)
 wasi 1856_thread_start_while_collecting  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 arm64 1818_max_native_nan             live: MaxNative/MinNative are FMAX/FMIN on arm64 (NaN propagated, -0 below +0) and MAXPS/MINPS on x64; compared with the PublishAot build there
+arm64 1444_floating_point_math_from_il  live: double.MinNative(NaN, 1) is FMIN (NaN) on arm64 and MINSD (1) on x64 (#626)
