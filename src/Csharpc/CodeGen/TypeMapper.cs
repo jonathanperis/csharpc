@@ -51,11 +51,11 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
         _ when Int128Support.Is128(type) => Llvm.IntTypeOf(128),
         // Value types (docs/03-lowering.md#structs): first-class LLVM aggregates of storage types.
         INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } n =>
-            Llvm.Struct(Llvm.I8, Storage(n.TypeArguments[0])),              // { hasValue, value }
-        INamedTypeSymbol { IsTupleType: true } t =>
-            Llvm.Struct([.. t.TupleElements.Select(e => Storage(e.Type))]),  // ValueTuple<...>: flattened, whatever its length (Rest nesting is only a name)
+            Llvm.Struct(Llvm.I8, NullableValueSlot(n.TypeArguments[0])),   // { hasValue, value }
+        // ValueTuple<...>: its elements flattened, whatever its length, at the runtime's automatic-layout offsets (TupleLayout).
+        INamedTypeSymbol { IsTupleType: true } t => TupleLayout(t).Type,
         // ValueTuple<T1> (a Rest of exactly one element: the eighth of an 8-tuple): just its element.
-        INamedTypeSymbol n when IsSystemStruct(n, "ValueTuple`1") => Llvm.Struct(Storage(n.TypeArguments[0])),
+        INamedTypeSymbol n when IsSystemStruct(n, "ValueTuple`1") => TupleLayout([n.TypeArguments[0]]).Type,
         INamedTypeSymbol n when IsSystemStruct(n, "Index") => Llvm.I32,                       // .NET's own encoding: ~n = from end
         INamedTypeSymbol n when IsSystemStruct(n, "Range") => Llvm.Struct(Llvm.I32, Llvm.I32), // { Index start, Index end }
         // StringBuilder.AppendInterpolatedStringHandler: represented by the StringBuilder it appends into.
@@ -70,13 +70,185 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
         // Vector64/128/256<T>: opaque bytes. csharpc has no SIMD operations yet (their IsHardwareAccelerated
         // and the ISA classes' IsSupported fold to false); locals and fields of these types still need a size.
         // Vector128<T> is <16 x i8> whatever T (FunctionCodeGen.Simd.cs); the others stay bytes.
-        // (so is Vector64<T> as <8 x i8> on arm64)
+        // The others are bytes with .NET's alignment, which a struct holding one lays out by (#586): Vector64 is <8 x i8> (8 bytes, aligned to 8);
+        // Vector256/512 are vectors aligned to their size on x64, as NativeAOT lays them out there, and 16-byte vectors elsewhere (aligned to 16,
+        // as on arm64).
         INamedTypeSymbol n when SimdVectorBytes(n) is { } bytes => n.Name is "Vector128" or "Vector" ? Native.LLVMVectorType(Llvm.I8, 16)
-            : bytes == 8 && Target.IsAArch64 ? Native.LLVMVectorType(Llvm.I8, 8) : LlvmContext.Array(Llvm.I8, bytes),
+            : bytes == 8 ? Native.LLVMVectorType(Llvm.I8, 8)
+            : Target.IsX86_64 ? Native.LLVMVectorType(Llvm.I8, bytes) : LlvmContext.Array(Native.LLVMVectorType(Llvm.I8, 16), bytes / 16),
         { TypeKind: TypeKind.Struct } => throw CompileError.Unsupported($"struct '{type}'", type),
         { TypeKind: TypeKind.TypeParameter } => throw CompileError.Unsupported($"generic type parameter '{type}'", type),
         _ => throw CompileError.Unsupported($"type '{type}'", type),
     };
+
+    /// <summary>
+    /// A ValueTuple as the runtime lays it out: ValueTuple is [StructLayout(LayoutKind.Auto)], so its fields follow the automatic layout
+    /// (ModuleCodeGen.AutomaticLayout, #603): references first, then the primitives by size, then the other value types, Rest (a nested tuple)
+    /// among them. csharpc stores the elements flat: Rest's elements sit at Rest's offset plus their own. The LLVM struct holds explicit
+    /// padding, so <see cref="TupleShape.Slots"/> maps an element (0-based, flat) to its LLVM element; a slot's type can differ from the
+    /// element's storage (Int128 and Vector&lt;T&gt; as i64 pairs, a 16-aligned struct as its 8-aligned twin): read and write it through
+    /// FunctionCodeGen.TupleGet / TupleSet.
+    /// </summary>
+    public TupleShape TupleLayout(INamedTypeSymbol tuple) => TupleLayout([.. tuple.TupleElements.Select(e => e.Type)]);
+
+    /// <summary>The automatic layout aligns a nested struct (and Int128) to at most 8, the pointer size on the 64-bit targets it was measured on.</summary>
+    public const ulong NestedAlignLimit = 8;
+
+    public sealed record TupleShape(LLVMTypeRef Type, uint[] Slots, LLVMTypeRef[] Elements, ulong[] Offsets, ulong Size, ulong Align);
+
+    private readonly Dictionary<string, TupleShape> _tuples = [];
+
+    public TupleShape TupleLayout(IReadOnlyList<ITypeSymbol> types)
+    {
+        var key = string.Join("|", types.Select(t => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
+        if (_tuples.TryGetValue(key, out var known)) return known;
+        // Holding a reference caps a nested struct's alignment at 8 (below); a tuple without one keeps natural alignments.
+        var holdsReferences = types.Any(Optimizations.IsReferenceOrContainsReferences);
+        var pointer = holdsReferences ? NestedAlignLimit : ulong.MaxValue;
+        // The fields: Item1..Item7, then Rest, a nested tuple of the remaining elements.
+        var rest = types.Count > 7 ? TupleLayout([.. types.Skip(7)]) : null;
+        var count = Math.Min(types.Count, 7) + (rest is null ? 0 : 1);
+        int Class(int i) => i == 7 ? 2 : AutomaticLayoutClass(types[i]);
+        var order = Enumerable.Range(0, count).Where(i => Class(i) == 0)
+            .Concat(Enumerable.Range(0, count).Where(i => Class(i) == 1).OrderByDescending(i => Target.SizeOf(Storage(types[i])))) // stable
+            .Concat(Enumerable.Range(0, count).Where(i => Class(i) == 2)).ToList();
+        List<LLVMTypeRef> elements = [];
+        List<(uint Element, ulong Offset)> placed = [];
+        var slots = new uint[types.Count];
+        ulong end = 0, align = 1;
+        void Pad(ulong to)
+        {
+            if (to > end) elements.Add(LlvmContext.Array(Llvm.I8, (uint)(to - end)));
+            end = to;
+        }
+        foreach (var i in order)
+        {
+            if (i == 7)
+            {
+                var start = (end + Math.Min(rest!.Align, pointer) - 1) / Math.Min(rest.Align, pointer) * Math.Min(rest.Align, pointer);
+                Pad(start);
+                var first = (uint)elements.Count;
+                for (var e = 0; e < rest.Elements.Length; e++)
+                {
+                    Pad(start + rest.Offsets[e]);
+                    placed.Add(((uint)elements.Count, start + rest.Offsets[e]));
+                    elements.Add(AlignedAtMost(rest.Elements[e], Math.Min(rest.Align, pointer)));
+                    end = start + rest.Offsets[e] + Target.SizeOf(rest.Elements[e]);
+                }
+                for (var e = 0; e < rest.Slots.Length; e++) slots[7 + e] = first + rest.Slots[e];
+                Pad(start + rest.Size);
+                align = Math.Max(align, Math.Min(rest.Align, pointer));
+                continue;
+            }
+            var (slot, place, alignment) = AutomaticLayoutSlot(types[i], Class(i), holdsReferences);
+            var at = (end + place - 1) / place * place;
+            Pad(at);
+            slots[i] = (uint)elements.Count;
+            placed.Add(((uint)elements.Count, at));
+            elements.Add(slot);
+            end = at + Target.SizeOf(slot);
+            align = Math.Max(align, alignment);
+        }
+        if (count == 0)
+        {
+            // No fields: one byte, as the runtime sizes an empty struct (the running end moves with it, or the padding below doubles it).
+            elements.Add(Llvm.I8);
+            end = 1;
+        }
+        var size = AutomaticSize(end, align);
+        Pad(size);
+        var type = Llvm.Struct([.. elements]);
+        if (Target.SizeOf(type) != size || placed.Any(p => Target.OffsetOf(type, p.Element) != p.Offset))
+            throw CompileError.Unsupported($"the layout of tuple ({string.Join(", ", types)}) (a field LLVM aligns more strictly than the runtime does)");
+        return _tuples[key] = new TupleShape(type, slots, [.. elements], [.. Enumerable.Range(0, elements.Count).Select(e => Target.OffsetOf(type, (uint)e))], size, align);
+    }
+
+    /// <summary>
+    /// The size of an automatic layout whose fields end at <paramref name="end"/>: up to the pointer size, the next power of two (CoreCLR's
+    /// MethodTableBuilder: the JIT copies whole machine words; `(byte, byte, byte)` is 4, a short and a 3-byte struct 8), beyond it a multiple
+    /// of the alignment. Measured with NativeAOT on x64 and arm64 (#603).
+    /// </summary>
+    public ulong AutomaticSize(ulong end, ulong align)
+    {
+        if (end > PointerSize) return (end + align - 1) / align * align;
+        ulong size = 1;
+        while (size < end) size *= 2;
+        return size;
+    }
+
+    /// <summary>The automatic layout's class of a field type: 0 a reference, 1 a primitive (enums and pointers too), 2 another value type.</summary>
+    public static int AutomaticLayoutClass(ITypeSymbol type) =>
+        !type.IsValueType && type is not IPointerTypeSymbol and not IFunctionPointerTypeSymbol ? 0
+        : type is IPointerTypeSymbol or IFunctionPointerTypeSymbol || type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_Double
+            and not SpecialType.System_Decimal or SpecialType.System_IntPtr or SpecialType.System_UIntPtr || type.TypeKind == TypeKind.Enum ? 1
+        : 2;
+
+    /// <summary>
+    /// How the automatic layout places a field of <paramref name="type"/>: the LLVM type it is stored as, the multiple its offset is
+    /// rounded to, and what it adds to the struct's alignment. Vector&lt;T&gt; is aligned to 8, the hardware vectors to their own alignment.
+    /// In a struct holding a reference, a nested struct is aligned to at most 8 (an 8-aligned twin stands for one LLVM aligns to 16), and
+    /// Int128 sits at a multiple of 16 but aligns the struct to 8 only; without references both keep their alignment. Measured with
+    /// NativeAOT on x64 and arm64 (#603).
+    /// </summary>
+    public (LLVMTypeRef Slot, ulong Place, ulong Align) AutomaticLayoutSlot(ITypeSymbol type, int fieldClass, bool holdsReferences)
+    {
+        var storage = Storage(type);
+        if (type is INamedTypeSymbol n && SimdVectorBytes(n) is not null)
+            return n.Name == "Vector" ? (LlvmContext.Array(Llvm.I64, 2), 8, 8) : (storage, Target.AlignOf(storage), Target.AlignOf(storage));
+        if (!holdsReferences)
+        {
+            var natural = (ulong)Target.AlignOf(storage);
+            return (storage, natural, natural);
+        }
+        if (Int128Support.Is128(type)) return (LlvmContext.Array(Llvm.I64, 2), 16, NestedAlignLimit);
+        if (fieldClass == 2 && Target.AlignOf(storage) > NestedAlignLimit)
+            return (AlignedAtMost(storage, NestedAlignLimit), NestedAlignLimit, NestedAlignLimit);
+        var a = (ulong)Target.AlignOf(storage);
+        return (storage, a, a);
+    }
+
+    /// <summary>
+    /// Nullable&lt;T&gt;'s value field: T's storage, except where the runtime aligns T less strictly than LLVM — Vector&lt;T&gt; (to 8),
+    /// and a T holding references, which makes Nullable's own layout automatic and caps T's alignment at the pointer size.
+    /// </summary>
+    private LLVMTypeRef NullableValueSlot(ITypeSymbol type)
+    {
+        var storage = Storage(type);
+        if (type is INamedTypeSymbol { Name: "Vector", Arity: 1 } n && SimdVectorBytes(n) is not null) return LlvmContext.Array(Llvm.I64, 2);
+        return Optimizations.IsReferenceOrContainsReferences(type) && Target.AlignOf(storage) > NestedAlignLimit ? AlignedAtMost(storage, NestedAlignLimit) : storage;
+    }
+
+    /// <summary>
+    /// <paramref name="type"/> with the same size and the same offsets for every part, aligned to at most <paramref name="limit"/>: a
+    /// nested struct the runtime places at a multiple of the pointer size although LLVM aligns it to 16 (it holds an Int128 or a
+    /// Vector128). Over-aligned leaves become i64 arrays and the gaps explicit bytes; pointers stay pointers for the GC's walk, and the
+    /// fields are still reached through the struct's own type, whose loads and stores assume no more than 8 (IrBuilder.Load).
+    /// </summary>
+    public LLVMTypeRef AlignedAtMost(LLVMTypeRef type, ulong limit)
+    {
+        if (Target.AlignOf(type) <= limit) return type;
+        switch (type.Kind)
+        {
+            case LLVMTypeKind.Struct:
+                List<LLVMTypeRef> parts = [];
+                ulong end = 0;
+                for (uint i = 0, n = Native.LLVMCountStructElementTypes(type); i < n; i++)
+                {
+                    var offset = Target.OffsetOf(type, i);
+                    if (offset > end) parts.Add(LlvmContext.Array(Llvm.I8, (uint)(offset - end)));
+                    var element = Native.LLVMStructGetTypeAtIndex(type, i);
+                    parts.Add(AlignedAtMost(element, limit));
+                    end = offset + Target.SizeOf(element);
+                }
+                var size = Target.SizeOf(type);
+                if (size > end) parts.Add(LlvmContext.Array(Llvm.I8, (uint)(size - end)));
+                return Llvm.Struct([.. parts]);
+            case LLVMTypeKind.Array:
+                return LlvmContext.Array(AlignedAtMost(Native.LLVMGetElementType(type), limit), Native.LLVMGetArrayLength2(type));
+            default:
+                return LlvmContext.Array(Llvm.I64, (uint)(Target.SizeOf(type) / 8));
+        }
+    }
 
     private static uint? SimdVectorBytes(INamedTypeSymbol type) =>
         type is { Name: "Vector", Arity: 1, ContainingType: null } && FunctionCodeGen.InNumericsNamespace(type) ? 16u : // Vector<T>: NativeAOT's default size
