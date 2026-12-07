@@ -302,8 +302,15 @@ public sealed partial class FunctionCodeGen
         && (method.IsStatic || method.ContainingType.IsReferenceType) && !TypeSubstitution.IsOpen(method);
 
     /// <summary>The body of ModuleCodeGen.LibraryDelegateThunk: (target, args...) => method(args...).</summary>
+    /// <summary>
+    /// This function is a delegate's entry point to a library method (EmitLibraryDelegateThunk). NativeAOT compiles such a target from its
+    /// IL rather than expanding it as an intrinsic, so the platform-specific members (MaxNative, MinNative) take CoreLib's portable body.
+    /// </summary>
+    internal bool InLibraryDelegateThunk { get; private set; }
+
     internal void EmitLibraryDelegateThunk(IMethodSymbol method, bool isVirtual, SyntaxNode syntax)
     {
+        InLibraryDelegateThunk = true;
         var instance = method.IsStatic ? null
             : new IlValueOperation(syntax, method.ContainingType, () => _fn.Fn.Param(0), nonNull: true);
         var arguments = method.Parameters.Select((p, i) => (IArgumentOperation)new IlArgumentOperation(syntax, p,

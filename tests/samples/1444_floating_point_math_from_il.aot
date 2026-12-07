@@ -1,0 +1,1 @@
+double.MinNative(NaN, 1) is FMIN (NaN) under NativeAOT on arm64 while RyuJIT Tier0 returns 1 (#626)

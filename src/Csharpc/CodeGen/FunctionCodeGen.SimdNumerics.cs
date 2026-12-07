@@ -204,11 +204,13 @@ public sealed partial class FunctionCodeGen
         LLVMValueRef Minimum(LLVMValueRef x, LLVMValueRef y) => Raw(VectorIntrinsic("minimum", e, View(x, e), View(y, e)));
         LLVMValueRef Maximum(LLVMValueRef x, LLVMValueRef y) => Raw(VectorIntrinsic("maximum", e, View(x, e), View(y, e)));
         // MinNative/MaxNative are the platform's instruction: MINPS/MAXPS on x64 (the second operand unless the first is strictly smaller/greater,
-        // which is CoreLib's portable IL too), FMIN/FMAX (IEEE 754 minimum/maximum) on arm64.
+        // which is CoreLib's portable IL too), FMIN/FMAX (IEEE 754 minimum/maximum) on arm64. Through a delegate (a method group), NativeAOT
+        // runs the method's IL instead, CoreLib's portable body, on arm64 too (#626).
+        var instruction = _m.Types.Target.IsAArch64 && !InLibraryDelegateThunk;
         LLVMValueRef MinNative(LLVMValueRef x, LLVMValueRef y) =>
-            !TargetIsX86 && !_m.Types.Target.Triple.StartsWith("wasm", StringComparison.Ordinal) ? Minimum(x, y) : Select(FloatMask(LLVMRealPredicate.OLT, View(x, e), View(y, e), e), x, y);
+            instruction ? Minimum(x, y) : Select(FloatMask(LLVMRealPredicate.OLT, View(x, e), View(y, e), e), x, y);
         LLVMValueRef MaxNative(LLVMValueRef x, LLVMValueRef y) =>
-            !TargetIsX86 && !_m.Types.Target.Triple.StartsWith("wasm", StringComparison.Ordinal) ? Maximum(x, y) : Select(FloatMask(LLVMRealPredicate.OGT, View(x, e), View(y, e), e), x, y);
+            instruction ? Maximum(x, y) : Select(FloatMask(LLVMRealPredicate.OGT, View(x, e), View(y, e), e), x, y);
         LLVMValueRef IntMinMax(bool min, LLVMValueRef x, LLVMValueRef y) => Select(Compare(e, min ? "lt" : "gt", x, y), x, y);
         LLVMValueRef Fma(LLVMValueRef x, LLVMValueRef y, LLVMValueRef z) =>
             e.IsFloat ? Raw(VectorIntrinsic("fma", e, View(x, e), View(y, e), View(z, e)))
