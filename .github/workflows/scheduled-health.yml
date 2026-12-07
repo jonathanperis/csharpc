@@ -1,0 +1,49 @@
+name: Scheduled workflows health
+
+# Maintains one tracking issue ("Scheduled workflows health", label `ci`) when any scheduled
+# workflow on main fails or is cut off by a timeout, and closes it automatically once every
+# tracked scheduled workflow passes again (#590).
+#
+# Runs only on `workflow_run` completions from `schedule` on `main` (never on PRs or forks),
+# or manually via `workflow_dispatch`.
+on:
+  workflow_run:
+    workflows:
+      - "CI"
+      - "Bootstrap"
+      - "Compatibility"
+      - "Benchmarks"
+      - "TLS benchmarks"
+      - "Socket benchmarks"
+      - "TechEmpower"
+      - "GC concurrent"
+      - "GC nursery"
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: scheduled-health
+  cancel-in-progress: false
+
+jobs:
+  update-health:
+    name: Update scheduled workflows tracking issue
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Reconcile scheduled workflows tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/scheduled-health.py

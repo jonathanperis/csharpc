@@ -1,6 +1,6 @@
-# Samples the Bootstrap native suite runs in their own job (native-heavy), not in the 8 regular shards.
-# They opt into reflection-based System.Text.Json; compiling that serializer with the self-compiled
-# csharpc takes 30-75 minutes per sample, and three in one shard exceeded the 180-minute job limit (#394).
+# Samples the Bootstrap native suite runs in their own sharded jobs (native-heavy, 4 shards per native opt),
+# not in the 8 regular shards. They opt into reflection-based System.Text.Json; compiling them with the
+# self-compiled csharpc takes too long to share a regular shard (#394) or fit all 17 in one job (#590).
 1160_json_private_nested_types
 1250_json_culture_real
 1251_json_culture_synthetic
