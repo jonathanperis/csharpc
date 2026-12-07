@@ -57,7 +57,8 @@ jobs:
   suites:
     name: concurrent conformance and repeated threaded samples
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # Reached 100-113 min on recent scheduled runs (Nov 23/30); 180 min keeps headroom as samples grow (#590).
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash

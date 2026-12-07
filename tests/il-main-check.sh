@@ -26,6 +26,10 @@ total=${#ran[@]} failing=${#failed[@]}
 echo "### Program as IL ${label:+($label)}"
 echo
 echo "$((total - failing))/$total samples pass through csc -> IL -> csharpc ($failing failing, $((failing - ${#regressions[@]})) of them known)."
+if ((total == 0)); then
+  echo
+  echo "**Error**: no samples ran (empty log or crashed runner)."
+fi
 if ((${#regressions[@]} > 0)); then
   echo
   echo "**Regressions** (failing, not in $(basename "$known_file")):"
@@ -36,4 +40,4 @@ if ((${#fixed[@]} > 0)); then
   echo "**Now passing** (remove from $(basename "$known_file")):"
   printf -- '- `%s`\n' $(printf '%s\n' "${fixed[@]}" | LC_ALL=C sort)
 fi
-((${#regressions[@]} == 0 && ${#fixed[@]} == 0))
+((total > 0 && ${#regressions[@]} == 0 && ${#fixed[@]} == 0))
