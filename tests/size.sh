@@ -27,7 +27,9 @@ PLATFORM="$TARGET_OS-$(uname -m)"
 
 "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "build failed"; exit 1; }
 CSHARPC=("$DOTNET" "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll")
-OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
+JOBS="${CSHARPC_JOBS:-1}"
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "bad CSHARPC_JOBS '$JOBS'" >&2; exit 2; }
+OUT="$(mktemp -d)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$OUT"' EXIT
 
 failed=0; checked=0; exes=()
 BUDGETS="$ROOT/tests/size/budgets"
@@ -38,24 +40,72 @@ for f in "$BUDGETS"/*.txt; do
   [[ -z "$bad" ]] || { echo "FAIL tests/size/budgets/$n.txt: lines not of the form \"<platform> $n <bytes>\":"; echo "$bad"; failed=1; }
 done
 [[ $PRINT == 0 ]] && printf '%-14s %10s %10s\n' program bytes budget
-for src in "$ROOT"/tests/size/*.cs; do
+
+srcs=()
+while IFS= read -r src; do
+  [[ -n "$src" ]] && srcs+=("$src")
+done < <(printf '%s\n' "$ROOT"/tests/size/*.cs | LC_ALL=C sort)
+
+run_size_one() { # idx src
+  local idx="$1" src="$2" name exe size budget="" rc=0 chk=0
   name="$(basename "$src" .cs)"
   exe="$OUT/$name$EXE_SUFFIX"
   if ! "${CSHARPC[@]}" "${TARGET_FLAGS[@]}" "$src" -o "$exe" > "$OUT/$name.log" 2>&1; then
-    echo "FAIL $name: compile error"; cat "$OUT/$name.log"; failed=1; continue
+    echo "FAIL $name: compile error"
+    cat "$OUT/$name.log"
+    printf '1 0\n' > "$OUT/$idx.meta"
+    return
   fi
-  exes+=("$exe")
+  echo "$exe" > "$OUT/$idx.exe"
   size=$(wc -c < "$exe" | tr -d ' ')
-  if [[ $PRINT == 1 ]]; then echo "$PLATFORM $name $size"; continue; fi
-  budget=""
+  if [[ $PRINT == 1 ]]; then
+    echo "$PLATFORM $name $size"
+    printf '0 0\n' > "$OUT/$idx.meta"
+    return
+  fi
   [[ -f "$BUDGETS/$name.txt" ]] && budget=$(awk -v p="$PLATFORM" -v n="$name" '$1 == p && $2 == n { print $3 }' "$BUDGETS/$name.txt")
   printf '%-14s %10s %10s' "$name" "$size" "${budget:--}"
   if [[ -n "$budget" ]]; then
-    checked=$((checked + 1))
-    if (( size > budget )); then printf '  OVER by %d bytes' $((size - budget)); failed=1; fi
+    chk=1
+    if (( size > budget )); then printf '  OVER by %d bytes' $((size - budget)); rc=1; fi
   fi
   echo
+  printf '%d %d\n' "$rc" "$chk" > "$OUT/$idx.meta"
+}
+
+n=${#srcs[@]}
+running=0; next=0
+flush_size() {
+  local rc chk
+  while (( next < n )) && [[ -f "$OUT/$next.done" ]]; do
+    cat "$OUT/$next.out"
+    read -r rc chk < "$OUT/$next.meta"
+    [[ "$rc" != 0 ]] && failed=1
+    checked=$((checked + chk))
+    [[ -f "$OUT/$next.exe" ]] && exes+=("$(<"$OUT/$next.exe")")
+    next=$((next + 1))
+  done
+}
+for ((i = 0; i < n; i++)); do
+  if (( JOBS <= 1 )); then
+    run_size_one "$i" "${srcs[i]}" > "$OUT/$i.out"
+    : > "$OUT/$i.done"
+    flush_size
+  else
+    while (( running >= JOBS )); do wait -n 2>/dev/null; running=$((running - 1)); flush_size; done
+    (
+      run_size_one "$i" "${srcs[i]}" > "$OUT/$i.out"
+      : > "$OUT/$i.done"
+    ) &
+    running=$((running + 1))
+    # First compile warms ~/.cache/csharpc once before the remaining jobs run in parallel.
+    if (( i == 0 )); then while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); flush_size; done; fi
+    flush_size
+  fi
 done
+while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); flush_size; done
+flush_size
+
 [[ $PRINT == 1 ]] && exit 0
 echo "$checked budgets checked on $PLATFORM"
 if [[ $TARGET_OS == linux && ${#exes[@]} -gt 0 ]]; then

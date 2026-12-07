@@ -15,8 +15,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 40-75 min shards against the 100 min job limit (#403, main runs at 5b790596 and f98a33e6).
 shard_count() {
   case "$1" in
-    x86-64|windows-x64) echo 4 ;;
-    arm64|macos-arm64|wasm32-wasi) echo 3 ;;
+    x86-64|windows-x64|wasm32-wasi) echo 4 ;;
+    arm64|macos-arm64) echo 3 ;;
     *) echo "unknown platform: $1" >&2; return 1 ;;
   esac
 }
@@ -384,6 +384,64 @@ find_green_tree() {
   return 1
 }
 
+# tests/check-oracle.sh compares real .NET on Windows against recorded expectations; it never runs csharpc.
+# On pull requests, scope it to tests touched by the PR (full if oracle scripts/helpers changed, none if no
+# expectations or skips changed). Pushes to main, nightly runs and dispatches always run the full check.
+windows_oracle_scope() {
+  local event="$1" base="$2" sha="$3"
+  if [[ "$event" != pull_request || -z "$base" || -z "$sha" ]]; then
+    echo "full"; return 0
+  fi
+  git cat-file -e "${base}^{commit}" 2>/dev/null || { echo "full"; return 0; }
+  git cat-file -e "${sha}^{commit}" 2>/dev/null || { echo "full"; return 0; }
+  local files line name
+  files="$(git diff --no-renames --name-only "$base" "$sha" 2>/dev/null || true)"
+  local -a filters=()
+  local seen=" "
+  add_filter() {
+    local f="$1"
+    [[ -n "$f" && "$seen" != *" $f "* ]] || return 0
+    seen+="$f "
+    filters+=("$f")
+  }
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    case "$line" in
+      tests/check-oracle.sh|tests/platform.sh|tests/oracle-hook|tests/oracle-hook/*)
+        echo "full"; return 0 ;;
+      tests/samples/*)
+        name="${line#tests/samples/}"
+        name="${name%%.*}"
+        add_filter "$name" ;;
+      tests/conformance/*/*)
+        name="${line#tests/conformance/}"
+        name="${name%.*}"
+        add_filter "$name" ;;
+      tests/programs/*/*)
+        name="${line#tests/programs/}"
+        name="${name%%/*}"
+        add_filter "$name" ;;
+      tests/platform-skips.txt)
+        local dline
+        while IFS= read -r dline; do
+          [[ "$dline" == [+-]* && "$dline" != "+++"* && "$dline" != "---"* ]] || continue
+          dline="${dline:1}"
+          dline="${dline%%#*}"
+          read -r _ name _ <<< "$dline" || true
+          [[ -n "$name" ]] && add_filter "$name"
+        done < <(git diff -U0 "$base" "$sha" -- tests/platform-skips.txt 2>/dev/null || true)
+        ;;
+    esac
+  done <<< "$files"
+  if (( ${#filters[@]} == 0 )); then
+    echo "none"
+  elif (( ${#filters[@]} > 30 )); then
+    echo "full"
+  else
+    printf '%s\n' "${filters[@]}" | LC_ALL=C sort | paste -sd ' ' -
+  fi
+}
+
 emit_outputs() {
   local dest="${GITHUB_OUTPUT:-}"
   local diff_json suites_json
@@ -415,6 +473,7 @@ emit_outputs() {
     echo "EOF_REASON"
     echo "parent_sha=${DOCS_PARENT:-}"
     echo "reduced_platforms=$(reduced_platforms)"
+    echo "windows_oracle=${WINDOWS_ORACLE:-full}"
     echo "diff_matrix<<EOF_DIFF"
     printf '%s\n' "$diff_json"
     echo "EOF_DIFF"
@@ -433,6 +492,7 @@ emit_outputs() {
       echo "- opt: \`$OPT\`"
       echo "- repeat: \`$REPEAT\`"
       echo "- skip other suites: \`$SKIP_OTHER\`"
+      echo "- windows oracle: \`${WINDOWS_ORACLE:-full}\`"
     } >>"$GITHUB_STEP_SUMMARY"
   fi
 }
@@ -451,6 +511,7 @@ cmd_emit() {
   NARROWING=0
   RUN_SUITES=true
   DOCS_PARENT=""
+  WINDOWS_ORACLE="full"
   local event="${CI_EVENT:?}"
   local ref="${CI_REF:-}"
 
@@ -528,6 +589,10 @@ cmd_emit() {
         REASON="identical tree: commit $TREE_TWIN has the same files as this push and already has a green test (*) gate on a tree that contains main's previous tip. Compiler suite skipped; the five merge-bar checks report success."
       fi
     fi
+  fi
+
+  if [[ "$RUN_SUITES" == true ]]; then
+    WINDOWS_ORACLE="$(windows_oracle_scope "$event" "${CI_BASE:-}" "${CI_SHA:-}")"
   fi
 
   emit_outputs
@@ -831,8 +896,9 @@ EOF
   pairs="$(wc -l <"$tmp/man")"
   [[ "$pairs" == $((listed * 2)) ]] || { echo "manifest pair count $pairs vs $listed"; fail=1; }
 
-  # Every platform has a parallelism, and every name in tests/serial-samples.txt is a real sample.
-  local p line
+  # Every platform has a parallelism, every name in serial/heavy/weight lists is a real sample, and
+  # heavy samples are not also in serial-samples.txt (which would defeat heavy-sample concurrency).
+  local p line serial_set=" "
   for p in $ALL_PLATFORMS; do
     [[ "$(jobs_for_platform "$p")" =~ ^[1-9][0-9]*$ ]] || { echo "no sample parallelism for $p"; fail=1; }
   done
@@ -840,9 +906,24 @@ EOF
     line="${line%%#*}"; line="${line//[[:space:]]/}"
     [[ -z "$line" ]] && continue
     [[ -f "$ROOT/tests/samples/$line.cs" ]] || { echo "tests/serial-samples.txt names a missing sample: $line"; fail=1; }
+    serial_set+="$line "
   done < "$ROOT/tests/serial-samples.txt"
+  while IFS= read -r line; do
+    line="${line%%#*}"; line="${line//[[:space:]]/}"
+    [[ -z "$line" ]] && continue
+    [[ -f "$ROOT/tests/samples/$line.cs" ]] || { echo "tests/heavy-samples.txt names a missing sample: $line"; fail=1; }
+    [[ "$serial_set" != *" $line "* ]] || { echo "sample in both serial-samples.txt and heavy-samples.txt: $line"; fail=1; }
+  done < "$ROOT/tests/heavy-samples.txt"
+  while IFS= read -r line; do
+    line="${line%%#*}"
+    local wname wval
+    read -r wname wval _ <<< "$line" || true
+    [[ -z "$wname" ]] && continue
+    [[ -f "$ROOT/tests/samples/$wname.cs" ]] || { echo "tests/sample-weights.txt names a missing sample: $wname"; fail=1; }
+    [[ "$wval" =~ ^[1-9][0-9]*$ ]] || { echo "tests/sample-weights.txt bad weight for $wname: $wval"; fail=1; }
+  done < "$ROOT/tests/sample-weights.txt"
 
-  # Identical-tree skip, on a scratch repository with the gate lookup stubbed to a list of green commits.
+  # Identical-tree skip and Windows oracle scoping, on a scratch repository.
   # `main` is A; the PR forks at A with P (one file changed).
   parent_gate_green() { grep -qx "$1" "$tmp/green"; }
   local g="git -c user.name=t -c user.email=t@t -c commit.gpgsign=false" repo="$tmp/repo"
@@ -882,6 +963,20 @@ EOF
     expect "twin behind main" 1 "$M3" "$B" || rc=1
     # No previous tip (new branch, force push) never skips.
     expect "no before" 1 "$M1" "0000000000000000000000000000000000000000" || rc=1
+
+    # Windows oracle scoping on pull_request vs push.
+    [[ "$(windows_oracle_scope pull_request "$A" "$P")" == "none" ]] || { echo "oracle scope src-only PR should be none"; rc=1; }
+    [[ "$(windows_oracle_scope push "$A" "$P")" == "full" ]] || { echo "oracle scope push should be full"; rc=1; }
+    $g checkout -q -b oracle-sample "$A"
+    mkdir -p tests/samples && echo x > tests/samples/99_foo.cs && $g add tests/samples/99_foo.cs && $g commit -q -m S
+    S="$(git rev-parse HEAD)"
+    [[ "$(windows_oracle_scope pull_request "$A" "$S")" == "99_foo" ]] || { echo "oracle scope sample PR failed"; rc=1; }
+    echo "windows 88_bar live: reason" > tests/platform-skips.txt && $g add tests/platform-skips.txt && $g commit -q -m K
+    K="$(git rev-parse HEAD)"
+    [[ "$(windows_oracle_scope pull_request "$S" "$K")" == "88_bar" ]] || { echo "oracle scope platform-skips PR failed"; rc=1; }
+    echo hi > tests/platform.sh && $g add tests/platform.sh && $g commit -q -m H
+    H="$(git rev-parse HEAD)"
+    [[ "$(windows_oracle_scope pull_request "$A" "$H")" == "full" ]] || { echo "oracle scope platform.sh PR should be full"; rc=1; }
     exit "$rc"
   ) || fail=1
 

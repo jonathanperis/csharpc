@@ -53,6 +53,7 @@ jobs:
       reason: ${{ steps.plan.outputs.reason }}
       parent_sha: ${{ steps.plan.outputs.parent_sha }}
       reduced_platforms: ${{ steps.plan.outputs.reduced_platforms }}
+      windows_oracle: ${{ steps.plan.outputs.windows_oracle }}
       diff_matrix: ${{ steps.plan.outputs.diff_matrix }}
       suites_matrix: ${{ steps.plan.outputs.suites_matrix }}
     steps:
@@ -169,6 +170,7 @@ jobs:
         id: suites
         with:
           os: ${{ matrix.os }}
+          windows-oracle: ${{ needs.plan.outputs.windows_oracle }}
 
       - name: Record suites result
         if: always()

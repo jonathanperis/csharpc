@@ -4,6 +4,10 @@ inputs:
   os:
     description: "linux, macos, windows, or wasm"
     required: true
+  windows-oracle:
+    description: "full, none, or space-separated test filters for tests/check-oracle.sh on Windows"
+    required: false
+    default: "full"
 runs:
   using: composite
   steps:
@@ -13,6 +17,8 @@ runs:
 
     - name: Binary-size budgets
       shell: bash
+      env:
+        CSHARPC_JOBS: 3
       run: tests/size.sh
 
     - name: Conformance corpus
@@ -31,11 +37,15 @@ runs:
     - name: Real-world programs
       if: success() || failure()
       shell: bash
+      env:
+        CSHARPC_JOBS: 3
       run: tests/programs.sh
 
     - name: Projects and dotnet build/run/publish integration
       if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
       shell: bash
+      env:
+        CSHARPC_JOBS: 3
       run: tests/projects.sh
 
     # A C host entering csharpc output through its [UnmanagedCallersOnly(EntryPoint)] exports and __managed__Main (#294):
@@ -47,10 +57,21 @@ runs:
 
     # The Windows expectations are derived from the Linux recordings ("\r\n" line ends); check that
     # derivation against real .NET on this machine for every test not listed in platform-skips.txt.
+    # check-oracle.sh never runs csharpc, so pull requests only check tests touched by the PR (full run on main/nightly).
     - name: Real .NET vs derived expectations (Windows)
       if: ${{ (success() || failure()) && inputs.os == 'windows' }}
       shell: bash
-      run: tests/check-oracle.sh -j 4
+      env:
+        ORACLE_SCOPE: ${{ inputs.windows-oracle }}
+      run: |
+        if [[ "$ORACLE_SCOPE" == "none" ]]; then
+          echo "No oracle-relevant files changed in this PR; full Windows oracle runs on main and nightly."
+        elif [[ "$ORACLE_SCOPE" == "full" || -z "$ORACLE_SCOPE" ]]; then
+          tests/check-oracle.sh -j 4
+        else
+          # shellcheck disable=SC2086
+          tests/check-oracle.sh -j 4 $ORACLE_SCOPE
+        fi
 
     # The runtime's C compiler must match libLLVM (Homebrew llvm@18 / apt llvm-18); skips without one.
     - name: Toolchain discovery
@@ -73,6 +94,8 @@ runs:
     - name: IL front-end (libraries consumed as DLLs and NuGet packages)
       if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
       shell: bash
+      env:
+        CSHARPC_JOBS: 3
       run: tests/il.sh
 
     # Root discovery under pressure: a collection at every allocation (CSRT_GC_STRESS=1). Without the
