@@ -242,7 +242,9 @@ public sealed partial class ModuleCodeGen
     {
         // A canonical form stands for instantiations, each noted itself (GetFunction notes the exact method before it redirects to the
         // shared one, GetLayout every exact class): [DynamicallyAccessedMembers] on a marker would describe nothing real.
-        if (symbol is ITypeSymbol canonicalType ? IsCanonDependent(canonicalType) : symbol.ContainingType is { } owner0 && IsCanonDependent(owner0)) return;
+        if (symbol is ITypeSymbol canonicalType ? IsCanonDependent(canonicalType)
+            : symbol is IMethodSymbol canonicalMethod ? IsCanonDependentMethod(canonicalMethod)
+            : symbol.ContainingType is { } owner0 && IsCanonDependent(owner0)) return;
         switch (symbol)
         {
             case IMethodSymbol { IsGenericMethod: true } method when !method.IsDefinition && !TypeSubstitution.IsOpen(method):

@@ -193,16 +193,18 @@ public sealed partial class FunctionCodeGen
             // A static method closed over its first argument (IL's `ldarg x; ldftn Ext; newobj D` for
             // `Func<T> f = x.Ext`): the delegate calls fn(target, rest...), which is the method itself when
             // its first parameter is a reference (the target's representation).
+            // (shared code, ADR 0026 step 4: a method named over the markers is bound through the dictionary, which holds the exact
+            // instantiation's function and has described it to Delegate.Method)
             case IMethodReferenceOperation { Method.IsStatic: true, Instance: { } closedOver } group
                 when _m.IsUserMethod(S(group.Method)) && S(group.Method).Parameters is [{ RefKind: RefKind.None, Type.IsReferenceType: true }, ..]:
                 target = EmitValue(closedOver);
-                fn = _m.GetFunction(S(group.Method)).Fn;
-                described = S(group.Method);
+                if (_m.IsCanonDependentMethod(S(group.Method))) fn = LoadSharedHandle(SharedHandle.DelegateTarget, _m.CoreLib.Map(S(group.Method)));
+                else (fn, described) = (_m.GetFunction(S(group.Method)).Fn, S(group.Method));
                 break;
             case IMethodReferenceOperation { Method.IsStatic: true } group when _m.IsUserMethod(S(group.Method)):
                 target = LlvmContext.Null(L.Ptr);
-                fn = _m.StaticThunk(S(group.Method));
-                described = S(group.Method);
+                if (_m.IsCanonDependentMethod(S(group.Method))) fn = LoadSharedHandle(SharedHandle.DelegateStaticThunk, _m.CoreLib.Map(S(group.Method)));
+                else (fn, described) = (_m.StaticThunk(S(group.Method)), S(group.Method));
                 break;
             // An instance method of a struct (`Action<T> a = state.Register`, IL: `box S; ldftn S::M; newobj D`): the
             // delegate's target is a boxed copy (an object), while the method takes `this` as a pointer to the struct,
@@ -230,8 +232,12 @@ public sealed partial class FunctionCodeGen
                 if (dispatched) NullCheck(target);
                 else if (group.Instance is not IInstanceReferenceOperation) DelegateTargetCheck(target);
                 var isVirtual = dispatched && !method.IsSealed && !method.ContainingType.IsSealed;
-                fn = isVirtual ? LoadVirtualFunction(method, target) : _m.DelegateEntry(method, _m.GetFunction(method));
-                if (!isVirtual) described = method;
+                if (!isVirtual && _m.IsCanonDependentMethod(method)) fn = LoadSharedHandle(SharedHandle.DelegateTarget, _m.CoreLib.Map(method));
+                else
+                {
+                    fn = isVirtual ? LoadVirtualFunction(method, target) : _m.DelegateEntry(method, _m.GetFunction(method));
+                    if (!isVirtual) described = method;
+                }
                 break;
             }
             // A library method (Path.GetFullPath, set.Contains, char.IsAscii...): a thunk with the delegate's
@@ -256,7 +262,7 @@ public sealed partial class FunctionCodeGen
         }
         if (described is not null) _m.NoteDelegateMethod(fn, described, sourceLambda);
         var delegateType = (INamedTypeSymbol)TypeOf(creation)!;
-        var mt = _m.DelegateMethodTable(delegateType);
+        var mt = SharedHandleOf(SharedHandle.DelegateType, delegateType) ?? _m.DelegateMethodTable(delegateType);
         // C# 11+ caches a static method group's delegate in a static field of the converting type (Roslyn's
         // <>O container), so two conversions of M there are the same object: ReferenceEquals sees it.
         // IL has that cache spelled out (a static field); its `newobj` is always a new delegate.

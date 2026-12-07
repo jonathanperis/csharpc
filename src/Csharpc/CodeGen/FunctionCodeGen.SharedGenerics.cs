@@ -16,16 +16,42 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef? SharedHandleOf(SharedHandle kind, ITypeSymbol type)
     {
         if (!_m.IsCanonDependent(type)) return null;
+        return LoadSharedHandle(kind, type);
+    }
+
+    /// <summary>
+    /// A handle from this shared body's dictionary: the hidden argument of a static or generic method (step 4), else the dictionary of
+    /// the object it runs on.
+    /// </summary>
+    private LLVMValueRef LoadSharedHandle(SharedHandle kind, ISymbol symbol)
+    {
+        if (!_instantiatingArgument.IsNull && _nested is null && _filterParent is null)
+        {
+            var at = _m.MethodSharedSlot(_method!, kind, symbol);
+            return _b.Load(L.Ptr, _b.InBoundsGep(L.I8, _instantiatingArgument, [L.ConstUInt(L.I64, (ulong)at * T.PointerSize)]), "shared.handle");
+        }
         if (_method is not { IsStatic: false, ContainingType: { TypeKind: TypeKind.Class } owner } || _nested is not null || _filterParent is not null || _this.IsNull
             || !_m.IsCanonDependent(owner))
-            throw new CompileError("CSLLVM0004", $"internal error: '{_method}' needs the {kind} handle of '{type}' and has no generic dictionary", null);
+            throw new CompileError("CSLLVM0004", $"internal error: '{_method}' needs the {kind} handle of '{symbol}' and has no generic dictionary", null);
         var layout = _m.GetLayout(owner);
-        var index = _m.SharedSlot(layout.Type, _method, kind, type);
+        var index = _m.SharedSlot(layout.Type, _method, kind, symbol);
         var mt = _b.Load(L.Ptr, _this, "shared.mt");
         _m.Facts.MethodTableLoad(mt);
         var slot = T.Target.SizeOf(T.MethodTableHeader) + (ulong)layout.DictionarySlots[layout.Type.OriginalDefinition] * T.PointerSize;
         var dictionary = _b.Load(L.Ptr, _b.InBoundsGep(L.I8, mt, [L.ConstUInt(L.I64, slot)]), "shared.dictionary");
         return _b.Load(L.Ptr, _b.InBoundsGep(L.I8, dictionary, [L.ConstUInt(L.I64, (ulong)index * T.PointerSize)]), "shared.handle");
+    }
+
+    /// <summary>
+    /// The arguments of a call from shared code to a canonical static or generic method (ADR 0026, step 4): the callee's dictionary,
+    /// for the instantiation this body runs for, comes from this body's own dictionary and is passed last.
+    /// </summary>
+    internal LLVMValueRef[] WithInstantiatingArgument(IMethodSymbol target, LLVMValueRef[] args)
+    {
+        if (!_m.IsCanonDependentMethod(target)) return args;
+        var mapped = _m.CoreLib.Map(target);
+        if (!_m.SharedGenericsInfo.NeedsInstantiatingArgument(_m.SharedGenericsInfo.Canonicalize(mapped))) return args;
+        return [.. args, LoadSharedHandle(SharedHandle.MethodDictionary, mapped)];
     }
 
     /// <summary>

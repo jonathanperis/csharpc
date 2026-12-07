@@ -540,6 +540,8 @@ public sealed partial class ModuleCodeGen
     /// </param>
     internal LLVMValueRef UnboxingThunk(IMethodSymbol method, bool slot = false)
     {
+        if (IsCanonDependentMethod(method))
+            throw new CompileError("CSLLVM0004", $"internal error: unboxing thunk requested for canonical method '{method}'", null);
         var outerSlot = _slotReference;
         if (slot) _slotReference = true;
         LoweredFunction target;
