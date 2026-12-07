@@ -176,10 +176,10 @@ samples defaulting to 180 and ordinary samples to 10; `tests/run.sh --shard INDE
 reflection-JSON and networking samples spread evenly across shards.
 
 Each shard compiles and runs several samples at once (`CSHARPC_JOBS`, 3 on every platform), starting
-`tests/heavy-samples.txt` early (at most one active at a time, under `CSHARPC_HEAVY_MEMORY_MB` — 8 GB
-on 16 GB Linux/Windows runners, 3.5 GB with one concurrent ordinary sample on 7 GB macOS runners) and
-running `tests/serial-samples.txt` alone at the end of each pass. Shard counts (`tools/ci-plan.sh`):
-x86-64, windows-x64 and wasm32-wasi 4; arm64 and macos-arm64 3 (2 on pull requests for macOS). The
+`tests/heavy-samples.txt` early (at most one active at a time, under `CSHARPC_HEAVY_MEMORY_MB=8192`
+on 16 GB Linux/Windows runners; kept in the end-of-pass serial drain on 7 GB macOS runners to avoid
+memory pressure) and running `tests/serial-samples.txt` alone at the end of each pass. Shard counts
+(`tools/ci-plan.sh`): x86-64, windows-x64 and wasm32-wasi 4; arm64 and macos-arm64 3 (2 on pull requests for macOS). The
 `suites` jobs also pass `CSHARPC_JOBS=3` to `size.sh`, `programs.sh`, `projects.sh` and `il.sh`, and
 on pull requests `tests/check-oracle.sh` (which never invokes `csharpc`) checks only the tests whose
 files or `tests/platform-skips.txt` entries the PR touched (full runs remain on `main` pushes and the

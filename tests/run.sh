@@ -118,17 +118,18 @@ else
             close(weight_file)
           }
           {
-            w = ($1 in weight) ? weight[$1] : (($1 in heavy) ? 180 : 10)
-            printf "%d\t%s\n", w, $1
+            is_h = ($1 in heavy) ? 0 : 1
+            w = ($1 in weight) ? weight[$1] : (is_h == 0 ? 180 : 10)
+            printf "%d\t%d\t%s\n", is_h, w, $1
           }' \
-      | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2 \
+      | LC_ALL=C sort -t $'\t' -k1,1n -k2,2nr -k3,3 \
       | awk -F '\t' -v n="$SHARD_COUNT" -v want="$SHARD_INDEX" '
           BEGIN { for (i = 0; i < n; i++) load[i] = 0 }
           {
             best = 0
             for (i = 1; i < n; i++) if (load[i] < load[best]) best = i
-            load[best] += $1
-            if (best == want) print $2
+            load[best] += $2
+            if (best == want) print $3
           }' \
       | LC_ALL=C sort
   )
@@ -356,15 +357,13 @@ run_pass() { # opt rep
     if (( running > 0 )); then wait -n 2>/dev/null; running=$((running - 1)); fi
     flush
   }
-  launch_idx() { # idx is_heavy
-    local idx="$1" is_heavy="$2" sname="${selected[$1]}" default_heavy=8192
-    [[ $HOST_OS == macos ]] && default_heavy=3584
+  launch_idx() { # idx is_heavy_concurrent
+    local idx="$1" is_heavy="$2" sname="${selected[$1]}"
     mkdir -p "$res/w$idx"
     (
-      # A heavy sample's compiler sizes its code-generation workers to a share of the machine, not all of it: the other
-      # samples beside it need the rest (CSHARPC_MEMORY_MB, Driver/MemoryBudget.cs; #590). macOS runners have 7 GB RAM
-      # (vs 16 GB on Linux/Windows), so default their heavy budget lower.
-      [[ "$is_heavy" == 1 && -z "${CSHARPC_MEMORY_MB:-}" ]] && export CSHARPC_MEMORY_MB="${CSHARPC_HEAVY_MEMORY_MB:-$default_heavy}"
+      # A heavy sample compiling alongside other samples sizes its code-generation workers to a share
+      # of the machine, not all of it (CSHARPC_MEMORY_MB, Driver/MemoryBudget.cs; #590).
+      [[ "$is_heavy" == 1 && -z "${CSHARPC_MEMORY_MB:-}" ]] && export CSHARPC_MEMORY_MB="${CSHARPC_HEAVY_MEMORY_MB:-8192}"
       run_sample "$sname" "$opt" "$rep" "$res/w$idx" > "$res/$idx.out.tmp" 2>&1
       local rc=$?
       rm -rf "$res/w$idx"
@@ -375,18 +374,18 @@ run_pass() { # opt rep
   }
 
   # Sample 0 runs alone so the shared runtime/corelib cache in ~/.cache/csharpc is populated once.
-  local is_heavy_0=0
-  [[ "$HEAVY" == *" ${selected[0]} "* ]] && is_heavy_0=1
-  launch_idx 0 "$is_heavy_0"
+  launch_idx 0 0
   while (( running > 0 )); do reap; done
 
   # Partition the remaining samples into heavy (at most one active at a time, started early so
   # ordinary samples overlap with them instead of leaving a tail), ordinary, and serial (run alone
-  # after a single pool drain at the end of the pass).
+  # after a single pool drain at the end of the pass). macOS runners have only 7 GB RAM / 3 vCPUs,
+  # where overlapping a heavy sample with ordinary ones triggers memory pressure and slows both down,
+  # so keep heavy samples in the serial drain on macOS.
   local -a h_q=() o_q=() s_q=()
   for ((i = 1; i < n; i++)); do
     name="${selected[i]}"
-    if [[ "$SERIAL" == *" $name "* ]]; then
+    if [[ "$SERIAL" == *" $name "* ]] || { [[ $HOST_OS == macos ]] && [[ "$HEAVY" == *" $name "* ]]; }; then
       s_q+=("$i")
     elif [[ "$HEAVY" == *" $name "* ]]; then
       h_q+=("$i")
@@ -395,20 +394,15 @@ run_pass() { # opt rep
     fi
   done
 
-  local hi=0 oi=0 hn=${#h_q[@]} on=${#o_q[@]} limit
+  local hi=0 oi=0 hn=${#h_q[@]} on=${#o_q[@]}
   while (( hi < hn || oi < on )); do
     # flush() deletes $res/$heavy.rc once next advances past heavy, so check both conditions.
     if [[ -n "$heavy" ]] && { (( heavy < next )) || [[ -f "$res/$heavy.rc" ]]; }; then heavy=""; fi
-    limit="$JOBS"
-    # macOS runners have 3 vCPUs and 7 GB RAM: run at most one ordinary sample alongside a heavy one.
-    if [[ $HOST_OS == macos && $JOBS -gt 2 ]] && { [[ -n "$heavy" ]] || (( hi < hn )); }; then
-      limit=$((JOBS - 1))
-    fi
-    if (( running < limit )) && [[ -z "$heavy" ]] && (( hi < hn )); then
+    if (( running < JOBS )) && [[ -z "$heavy" ]] && (( hi < hn )); then
       heavy="${h_q[hi]}"
       launch_idx "$heavy" 1
       hi=$((hi + 1))
-    elif (( running < limit && oi < on )); then
+    elif (( running < JOBS && oi < on )); then
       launch_idx "${o_q[oi]}" 0
       oi=$((oi + 1))
     else
@@ -418,9 +412,7 @@ run_pass() { # opt rep
   while (( running > 0 )); do reap; done
 
   for i in "${s_q[@]}"; do
-    is_heavy_0=0
-    [[ "$HEAVY" == *" ${selected[i]} "* ]] && is_heavy_0=1
-    launch_idx "$i" "$is_heavy_0"
+    launch_idx "$i" 0
     while (( running > 0 )); do reap; done
   done
   flush
