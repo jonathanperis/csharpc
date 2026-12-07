@@ -1,6 +1,9 @@
 // System.Math members of double that were missing (Acosh/Asinh/Atanh, BitIncrement/BitDecrement, FusedMultiplyAdd, ILogB,
 // MaxMagnitude/MinMagnitude, SinCos, Sign's NaN error) and the NaN bits Log, Log2 and double.IsNegative report.
 using System;
+using System.Globalization;
+
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
 static string F(double v) => v.ToString("R");
 static string Bits(double v) => BitConverter.DoubleToInt64Bits(v).ToString("X16");
@@ -22,14 +25,10 @@ foreach (var x in values)
 double a = 1 + Math.Pow(2, -30), b = 1 - Math.Pow(2, -30);
 Console.WriteLine(F(Math.FusedMultiplyAdd(a, b, -1)) + " " + F(a * b - 1));
 
-// Log and Log2 of a negative number: .NET answers the positive quiet NaN, whatever the C library does
+// Log and Log2 of a negative number return the target C runtime's NaN (negative default NaN on x64, positive on arm64), matching NativeAOT (#625)
 double negative = -1;
-// (Windows' C runtime answers with the sign-set NaN and .NET passes it on there: only the other platforms are compared)
-if (!OperatingSystem.IsWindows())
-{
-    Console.WriteLine(Bits(Math.Log(negative)) + " " + Bits(Math.Log2(negative)));
-    Console.WriteLine(Bits(Math.Log(-0.0)) + " " + Bits(Math.Log(0.0)) + " " + Bits(Math.Log(double.NegativeInfinity)) + " " + Bits(Math.Log2(double.NegativeInfinity)));
-}
+Console.WriteLine(Bits(Math.Log(negative)) + " " + Bits(Math.Log2(negative)));
+Console.WriteLine(Bits(Math.Log(-0.0)) + " " + Bits(Math.Log(0.0)) + " " + Bits(Math.Log(double.NegativeInfinity)) + " " + Bits(Math.Log2(double.NegativeInfinity)));
 double negativeNaN = BitConverter.Int64BitsToDouble(unchecked((long)0xFFF8000000000000UL)), positiveNaN = BitConverter.Int64BitsToDouble(0x7FF8000000000000L);
 Console.WriteLine(double.IsNegative(negativeNaN) + " " + double.IsNegative(positiveNaN) + " " + double.IsNegative(-0.0) + " " + double.IsNegative(0.0));
 Console.WriteLine(Bits(Math.Log(negativeNaN)) + " " + Bits(Math.Log(positiveNaN)) + " " + Bits(Math.Log2(negativeNaN)));
