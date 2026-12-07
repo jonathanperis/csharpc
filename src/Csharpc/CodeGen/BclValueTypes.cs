@@ -786,6 +786,18 @@ internal static partial class BclValueTypes
                 var f = g.Module.Intrinsic($"llvm.minimum.{suffix}", a[0].Type, a[0].Type, a[0].Type);
                 return g.Builder.Call(f.Type, f.Fn, [a[0], a[1]]);
             };
+            // MaxNative/MinNative: the platform's instruction where NativeAOT expands the call, FMAX/FMIN on arm64 (a NaN operand gives NaN,
+            // -0 is below +0); CoreLib's body, `x > y ? x : y` (`x < y ? x : y`), elsewhere and through a delegate (#626).
+            foreach (var (name, max) in new[] { ("MaxNative", true), ("MinNative", false) })
+                t[$"{type}.{name}({type}, {type})"] = (g, _, _, a, _) =>
+                {
+                    if (g.Module.Types.Target.IsAArch64 && !g.InLibraryDelegateThunk)
+                    {
+                        var f = g.Module.Intrinsic($"llvm.{(max ? "maximum" : "minimum")}.{suffix}", a[0].Type, a[0].Type, a[0].Type);
+                        return g.Builder.Call(f.Type, f.Fn, [a[0], a[1]]);
+                    }
+                    return g.Builder.Select(g.Builder.FCmp(max ? LLVMRealPredicate.OGT : LLVMRealPredicate.OLT, a[0], a[1]), a[0], a[1]);
+                };
         }
         foreach (var (type, signed) in new[] { ("int", true), ("long", true), ("uint", false), ("ulong", false), ("short", true), ("byte", false) })
         {
