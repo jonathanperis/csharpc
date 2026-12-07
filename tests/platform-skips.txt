@@ -274,7 +274,6 @@ windows 553_rsa  live: RSA is CNG's on Windows (legal key sizes and some message
 wasi 1230_file_set_last_write_time  known gap: File/Directory.SetLastWriteTime[Utc] have no WASI implementation yet (wasi-libc utimensat / path_filestat_set_times is not bound)
 windows 1237_file_attributes   Unix permission bits: real .NET on Windows throws PlatformNotSupportedException from File.SetUnixFileMode and reports no Unix modes
 wasi 1237_file_attributes      known gap: WASI has no permission bits to change (File.SetAttributes and the Unix modes are a PlatformNotSupportedException there)
-windows 1229_math_double_members       live: the sign of the NaN Log/Log2 return for a negative number is the C runtime's on Windows (the sample prints those lines elsewhere only)
 windows 1261_process_wait_for_exit_async  runs a POSIX sh; csharpc's Process.Start on Windows is an explicit NotSupportedException (not implemented yet)
 wasi 1261_process_wait_for_exit_async     WASI has no processes to start
 wasi 1268_appdomain_process_exit    needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly (1269 covers ProcessExit there)
@@ -407,4 +406,6 @@ wasi 1856_thread_start_while_collecting  needs threads: Thread.Start throws Plat
 wasi 1863_monitor_chain_move_to_front  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 arm64 1818_max_native_nan             live: MaxNative/MinNative are FMAX/FMIN on arm64 (NaN propagated, -0 below +0) and MAXPS/MINPS on x64; compared with the PublishAot build there
 arm64 1444_floating_point_math_from_il  live: double.MinNative(NaN, 1) is FMIN (NaN) on arm64 and MINSD (1) on x64 (#626)
+arm64 1229_math_double_members        live: Math.Log and Math.Log2 of a negative number return the hardware's default NaN (positive on arm64, negative on x64); compared with the PublishAot build there (#625)
+arm64 1866_log_negative_nan           live: Math.Log and Math.Log2 of a negative number return the hardware's default NaN (positive on arm64, negative on x64); compared with the PublishAot build there (#625)
 arm64 1865_fma_nan_propagation        live: FusedMultiplyAdd propagates NaNs in FMADD/FMLA order (z, y, x; default NaN positive) on arm64 and vfmadd213 order (y, x, z; default NaN negative) on x64 (#624)

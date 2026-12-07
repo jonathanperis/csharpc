@@ -152,6 +152,24 @@ public sealed partial class FunctionCodeGen
     }
 
     private bool TargetIsX86 => _m.Types.Target.Triple.StartsWith("x86_64", StringComparison.Ordinal) || _m.Types.Target.Triple.StartsWith("i686", StringComparison.Ordinal);
+    private bool TargetIsWasm => _m.Types.Target.Triple.StartsWith("wasm", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Math.Max/Min, MathF.Max/Min, float/double.Max/Min and Vector*.Max/Min on a float scalar or vector: IEEE 754-2019 maximum/minimum
+    /// (a NaN operand gives NaN, -0 is below +0) with .NET's choice of NaN when both operands are one, the first (#623). arm64's FMAX/FMIN
+    /// give the first; LLVM's x86 expansion of llvm.maximum gives the second (and WebAssembly's f32/f64.max leaves the choice to the engine,
+    /// which is the second on x64 hosts), so on x86 and wasm a NaN first operand is selected over the result.
+    /// </summary>
+    internal LLVMValueRef IeeeMinMax(bool max, LLVMValueRef x, LLVMValueRef y)
+    {
+        var type = x.Type;
+        var element = type.Kind == LLVMTypeKind.Vector ? Native.LLVMGetElementType(type) : type;
+        var bits = element.Kind == LLVMTypeKind.Double ? 64 : 32;
+        var suffix = type.Kind == LLVMTypeKind.Vector ? $"v{Native.LLVMGetVectorSize(type)}f{bits}" : $"f{bits}";
+        var f = _m.Intrinsic($"llvm.{(max ? "maximum" : "minimum")}.{suffix}", type, type, type);
+        var result = _b.Call(f.Type, f.Fn, [x, y]);
+        return TargetIsX86 || TargetIsWasm ? _b.Select(_b.FCmp(LLVMRealPredicate.UNO, x, x), x, result) : result;
+    }
 
     private LLVMValueRef VectorIntrinsic(string name, SimdElement e, params LLVMValueRef[] typed)
     {
@@ -263,8 +281,8 @@ public sealed partial class FunctionCodeGen
     {
         LLVMValueRef Typed(int i) => View(a[i], e);
         LLVMValueRef Float(string intrinsic, params int[] operands) => Raw(VectorIntrinsic(intrinsic, e, [.. operands.Select(Typed)]));
-        LLVMValueRef Minimum(LLVMValueRef x, LLVMValueRef y) => Raw(VectorIntrinsic("minimum", e, View(x, e), View(y, e)));
-        LLVMValueRef Maximum(LLVMValueRef x, LLVMValueRef y) => Raw(VectorIntrinsic("maximum", e, View(x, e), View(y, e)));
+        LLVMValueRef Minimum(LLVMValueRef x, LLVMValueRef y) => Raw(IeeeMinMax(false, View(x, e), View(y, e)));
+        LLVMValueRef Maximum(LLVMValueRef x, LLVMValueRef y) => Raw(IeeeMinMax(true, View(x, e), View(y, e)));
         // MinNative/MaxNative are the platform's instruction: MINPS/MAXPS on x64 (the second operand unless the first is strictly smaller/greater,
         // which is CoreLib's portable IL too), FMIN/FMAX (IEEE 754 minimum/maximum) on arm64. Through a delegate (a method group), NativeAOT
         // runs the method's IL instead, CoreLib's portable body, on arm64 too (#626).

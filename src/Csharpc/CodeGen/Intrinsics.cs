@@ -499,19 +499,9 @@ internal static class Intrinsics
                 var l = g.Module.Llvm;
                 return g.Builder.Cast(LLVMOpcode.BitCast, Arg(g, inv, 0), to switch { "i64" => l.I64, "f64" => l.F64, "i32" => l.I32, _ => l.F32 });
             };
-        // On Unix .NET's runtime wrappers answer a negative argument of Log and Log2 with the positive quiet NaN; glibc's log(-1) is
-        // the sign-set one that the hardware produces (the bits show through BitConverter and double.IsNegative). Windows' C
-        // runtime returns the sign-set one and .NET passes it on.
-        LLVMValueRef logOf(FunctionCodeGen g, IInvocationOperation inv, string function)
-        {
-            var b = g.Builder;
-            var x = Arg(g, inv, 0);
-            if (g.Types.Target.IsWindows) return CallUnaryF64(g, function, x);
-            var nan = LlvmContext.ConstReal(g.Module.Llvm.F64, BitConverter.Int64BitsToDouble(0x7FF8000000000000));
-            return b.Select(b.FCmp(LLVMRealPredicate.OLT, x, LlvmContext.ConstReal(g.Module.Llvm.F64, 0)), nan, CallUnaryF64(g, function, x));
-        }
-        t["System.Math.Log(double)"] = (g, inv) => logOf(g, inv, "log");
-        t["System.Math.Log2(double)"] = (g, inv) => logOf(g, inv, "llvm.log2.f64");
+        // Math.Log(double) is registered in the libm loop above; Math.Log2 lowers through llvm.log2.f64 (matching MathF.Log2).
+        // Both return the target C runtime's NaN for negative inputs (negative default NaN on x64, positive on arm64), matching NativeAOT (#625).
+        t["System.Math.Log2(double)"] = (g, inv) => CallUnaryF64(g, "llvm.log2.f64", Arg(g, inv, 0));
         // Math.Sign(double/float) is corelib C# (FloatingPointMath.cs): NaN throws ArithmeticException with .NET's message.
         // (nint at the target's pointer width: the comparisons are on the value's own LLVM type.)
         foreach (var type in new[] { "int", "long", "short", "sbyte", "nint" })
@@ -524,13 +514,13 @@ internal static class Intrinsics
                 var (gt, lt) = (b.ICmp(LLVMIntPredicate.SGT, v, zero), b.ICmp(LLVMIntPredicate.SLT, v, zero));
                 return b.BinOp(LLVMOpcode.Sub, b.Cast(LLVMOpcode.ZExt, gt, l.I32), b.Cast(LLVMOpcode.ZExt, lt, l.I32));
             };
-        t["System.Math.Max(float, float)"] = (g, inv) => CallBinary(g, "llvm.maximum.f32", g.Module.Llvm.F32, Arg(g, inv, 0), Arg(g, inv, 1));
-        t["System.Math.Min(float, float)"] = (g, inv) => CallBinary(g, "llvm.minimum.f32", g.Module.Llvm.F32, Arg(g, inv, 0), Arg(g, inv, 1));
+        t["System.Math.Max(float, float)"] = (g, inv) => g.IeeeMinMax(true, Arg(g, inv, 0), Arg(g, inv, 1));
+        t["System.Math.Min(float, float)"] = (g, inv) => g.IeeeMinMax(false, Arg(g, inv, 0), Arg(g, inv, 1));
         AddMathF(t);
 
-        // IEEE 754-2019 maximum/minimum: NaN-propagating and -0 < +0, exactly .NET Core 3.0+ Math.Max/Min.
-        t["System.Math.Max(double, double)"] = (g, inv) => CallBinaryF64(g, "llvm.maximum.f64", Arg(g, inv, 0), Arg(g, inv, 1));
-        t["System.Math.Min(double, double)"] = (g, inv) => CallBinaryF64(g, "llvm.minimum.f64", Arg(g, inv, 0), Arg(g, inv, 1));
+        // IEEE 754-2019 maximum/minimum: NaN-propagating (the first NaN when both are, #623) and -0 < +0, exactly .NET Core 3.0+ Math.Max/Min.
+        t["System.Math.Max(double, double)"] = (g, inv) => g.IeeeMinMax(true, Arg(g, inv, 0), Arg(g, inv, 1));
+        t["System.Math.Min(double, double)"] = (g, inv) => g.IeeeMinMax(false, Arg(g, inv, 0), Arg(g, inv, 1));
 
         // Math.Clamp: ArgumentException when min > max (FunctionCodeGen.ClampBounds.cs, #392), then value < min ? min : value > max ? max : value.
         foreach (var (type, signed) in new[] { ("int", true), ("long", true), ("short", true), ("sbyte", true), ("uint", false), ("ulong", false), ("byte", false), ("ushort", false),
@@ -1421,8 +1411,8 @@ internal static class Intrinsics
         t["System.MathF.FusedMultiplyAdd(float, float, float)"] = (g, inv) => g.EmitFma(Arg(g, inv, 0), Arg(g, inv, 1), Arg(g, inv, 2));
         t["System.MathF.CopySign(float, float)"] = (g, inv) => CallBinary(g, "llvm.copysign.f32", g.Module.Llvm.F32, Arg(g, inv, 0), Arg(g, inv, 1));
         // IEEE 754-2019 maximum/minimum, as Math.Max/Min above.
-        t["System.MathF.Max(float, float)"] = (g, inv) => CallBinary(g, "llvm.maximum.f32", g.Module.Llvm.F32, Arg(g, inv, 0), Arg(g, inv, 1));
-        t["System.MathF.Min(float, float)"] = (g, inv) => CallBinary(g, "llvm.minimum.f32", g.Module.Llvm.F32, Arg(g, inv, 0), Arg(g, inv, 1));
+        t["System.MathF.Max(float, float)"] = (g, inv) => g.IeeeMinMax(true, Arg(g, inv, 0), Arg(g, inv, 1));
+        t["System.MathF.Min(float, float)"] = (g, inv) => g.IeeeMinMax(false, Arg(g, inv, 0), Arg(g, inv, 1));
         // Math.SinCos / MathF.SinCos: the IL is `IsKnownConstant(x) ? (Sin(x), Cos(x)) : SinCos(x)`, a call RyuJIT expands to the C runtime's
         // sincos; csharpc computes the pair with the same libm sin and cos as Math.Sin and Math.Cos. ConvertToIntegerNative<TInteger> calls
         // itself for a primitive TInteger (FunctionCodeGen.NativeConversions.cs).
@@ -1465,13 +1455,6 @@ internal static class Intrinsics
     {
         var f = g.Module.Intrinsic(name, g.Module.Llvm.F64, g.Module.Llvm.F64);
         return g.Builder.Call(f.Type, f.Fn, [x]);
-    }
-
-    private static LLVMValueRef CallBinaryF64(FunctionCodeGen g, string name, LLVMValueRef x, LLVMValueRef y)
-    {
-        var l = g.Module.Llvm;
-        var f = g.Module.Intrinsic(name, l.F64, l.F64, l.F64);
-        return g.Builder.Call(f.Type, f.Fn, [x, y]);
     }
 
     private static LLVMValueRef CallBinary(FunctionCodeGen g, string name, LLVMTypeRef type, LLVMValueRef x, LLVMValueRef y)

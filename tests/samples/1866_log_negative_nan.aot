@@ -1,0 +1,1 @@
+Math.Log and Math.Log2 of a negative number return libm's NaN under NativeAOT (negative on x64), where the JIT's older glibc wrappers return positive NaN (#625)
