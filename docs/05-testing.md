@@ -170,15 +170,20 @@ A full run (push to `main` or `ci/**`, a pull request, or a manual dispatch of t
 the differential suite across shards and runs size, conformance, programs, projects, the Windows
 oracle and the IL front-end beside them. Each `test (<platform>)` job is only the aggregate: it
 fails if any shard or the suites job failed, or if the shard manifests do not list every sample at
-`-O0` and at `-O2` exactly once (`tools/ci-plan.sh coverage`). Shards are a round-robin over the
-`LC_ALL=C` sorted sample names (`tests/run.sh --shard INDEX/COUNT`).
+`-O0` and at `-O2` exactly once (`tools/ci-plan.sh coverage`). Shards are assigned deterministically
+by longest-processing-time (LPT) bin-packing using `tests/sample-weights.txt` (with unlisted heavy
+samples defaulting to 180 and ordinary samples to 10; `tests/run.sh --shard INDEX/COUNT`) so slow
+reflection-JSON and networking samples spread evenly across shards.
 
-Each shard compiles and runs several samples at once (`CSHARPC_JOBS`, 3 on every platform),
-which makes it 2-3x faster than a sequential shard, so a platform needs fewer of them: x86-64 and windows-x64 4, the other platforms 3
-(17 differential jobs; raised from 3/2 in #403, when the grown suite made shards take 40-75 minutes
-against the 100-minute job limit). The queue, not the work, is the usual delay (runner minutes are capped across the repository),
-so the counts aim at finishing near the platform's `suites` job rather than at the shortest shard. The `suites` jobs
-(size, conformance, programs, projects, IL; 11-21 minutes) set the wall clock of an unqueued gate.
+Each shard compiles and runs several samples at once (`CSHARPC_JOBS`, 3 on every platform), starting
+`tests/heavy-samples.txt` early (at most one active at a time, under `CSHARPC_HEAVY_MEMORY_MB=8192`
+on 16 GB Linux/Windows runners; kept in the end-of-pass serial drain on 7 GB macOS runners to avoid
+memory pressure) and running `tests/serial-samples.txt` alone at the end of each pass. Shard counts
+(`tools/ci-plan.sh`): x86-64, windows-x64 and wasm32-wasi 4; arm64 and macos-arm64 3 (2 on pull requests for macOS). The
+`suites` jobs also pass `CSHARPC_JOBS=3` to `size.sh`, `programs.sh`, `projects.sh` and `il.sh`, and
+on pull requests `tests/check-oracle.sh` (which never invokes `csharpc`) checks only the tests whose
+files or `tests/platform-skips.txt` entries the PR touched (full runs remain on `main` pushes and the
+nightly schedule).
 
 macOS runners are the scarce ones: the account gets only a few at once, and every full run needs several, so with a handful of
 pull requests open the macOS shards queued for hours (2026-11-25). A **pull request** therefore runs the macOS differential suite

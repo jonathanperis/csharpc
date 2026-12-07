@@ -52,52 +52,101 @@ OUT="$(mktemp -d)"
 if ! CSHARPC_CHECK_CORELIB=1 "${CSHARPC[@]}" --emit obj "$ROOT/tests/samples/01_hello.cs" -o "$OUT/corelib-check.o" 2> "$OUT/corelib.err"; then
   echo "corelib check FAILED:"; head -20 "$OUT/corelib.err"; exit 1
 fi
-trap 'rm -rf "$OUT"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$OUT"' EXIT
+
+JOBS="${CSHARPC_JOBS:-1}"
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "bad CSHARPC_JOBS '$JOBS'" >&2; exit 2; }
+(( BENCH == 1 )) && JOBS=1
+if (( JOBS > 1 )); then platform_oracle_hook || exit 1; fi
 
 pass=0; fail=0; failed=()
 printf '%-24s %-5s %-6s %9s %9s\n' program opt result compile_ms size_kb
-for name in "${names[@]}"; do
-  dir="$PROGRAMS/$name"
-  stdin_file=/dev/null; [[ -f "$dir/input.txt" ]] && stdin_file="$dir/input.txt"
-  want_code=0; [[ -f "$dir/exitcode" ]] && want_code="$(platform_exit_code "$(cat "$dir/exitcode")")"
+
+run_program_one() { # idx name
+  local idx="$1" name="$2" dir="$PROGRAMS/$2" w="$OUT/w$1"
+  local stdin_file=/dev/null want_code=0 reason opt exe start ms size code p=0 f=0 fl=""
+  mkdir -p "$w"
+  [[ -f "$dir/input.txt" ]] && stdin_file="$dir/input.txt"
+  [[ -f "$dir/exitcode" ]] && want_code="$(platform_exit_code "$(cat "$dir/exitcode")")"
   reason="$(platform_skip "$name")"
-  [[ -n "$reason" ]] && ! platform_is_live "$reason" && { printf '%-24s %-5s %-6s (platform-dependent on %s: %s)\n' "$name" "" SKIP "$TARGET_OS" "$reason"; continue; }
+  if [[ -n "$reason" ]] && ! platform_is_live "$reason"; then
+    printf '%-24s %-5s %-6s (platform-dependent on %s: %s)\n' "$name" "" SKIP "$TARGET_OS" "$reason"
+    printf '0 0\n' > "$OUT/$idx.meta"; : > "$OUT/$idx.failed"
+    return
+  fi
   if [[ -n "$reason" ]]; then  # recorded live from real .NET on this machine
-    want_code="$(platform_live_expected "$dir" Program.cs "$stdin_file" "$OUT/$name.want")"
+    want_code="$(platform_live_expected "$dir" Program.cs "$stdin_file" "$w/$name.want")"
   else
-    platform_expected < "$dir/expected.txt" > "$OUT/$name.want"
+    platform_expected < "$dir/expected.txt" > "$w/$name.want"
   fi
   for opt in -O0 -O2; do
-    exe="$OUT/$name$opt$EXE_SUFFIX"
+    exe="$w/$name$opt$EXE_SUFFIX"
     start=$(now_ms)
-    if ! "${CSHARPC[@]}" "${TARGET_FLAGS[@]}" "$opt" "$dir/Program.cs" "${CULTURE_PIN[@]}" -o "$exe" 2> "$OUT/$name.compile"; then
-      printf '%-24s %-5s %-6s\n' "$name" "$opt" FAIL; sed 's/^/     /' "$OUT/$name.compile" | head -6
-      fail=$((fail + 1)); failed+=("$name[$opt]"); continue
+    if ! "${CSHARPC[@]}" "${TARGET_FLAGS[@]}" "$opt" "$dir/Program.cs" "${CULTURE_PIN[@]}" -o "$exe" 2> "$w/$name.compile"; then
+      printf '%-24s %-5s %-6s\n' "$name" "$opt" FAIL; sed 's/^/     /' "$w/$name.compile" | head -6
+      f=$((f + 1)); fl+="$name[$opt]"$'\n'; continue
     fi
     ms=$(( $(now_ms) - start ))
     size=$(( $(wc -c < "$exe") / 1024 ))
     bash -c 'ulimit -c 0 2>/dev/null; out="$1" err="$2" in="$3"; shift 3; timeout 120 "$@" > "$out" 2> "$err" < "$in"' _ \
-      "$OUT/$name.out" "$OUT/$name.err" "$stdin_file" "${RUN_PREFIX[@]}" "$exe" 2>/dev/null
+      "$w/$name.out" "$w/$name.err" "$stdin_file" "${RUN_PREFIX[@]}" "$exe" 2>/dev/null
     code=$?
-    if diff -u "$OUT/$name.want" "$OUT/$name.out" > "$OUT/$name.diff" && [[ $code == "$want_code" ]]; then
-      printf '%-24s %-5s %-6s %9s %9s\n' "$name" "$opt" PASS "$ms" "$size"; pass=$((pass + 1))
+    if diff -u "$w/$name.want" "$w/$name.out" > "$w/$name.diff" && [[ $code == "$want_code" ]]; then
+      printf '%-24s %-5s %-6s %9s %9s\n' "$name" "$opt" PASS "$ms" "$size"; p=$((p + 1))
     else
       printf '%-24s %-5s %-6s (exit %s, expected %s)\n' "$name" "$opt" FAIL "$code" "$want_code"
-      sed 's/^/     /' "$OUT/$name.diff" | head -12; head -3 "$OUT/$name.err" | sed 's/^/     /'
-      fail=$((fail + 1)); failed+=("$name[$opt]")
+      sed 's/^/     /' "$w/$name.diff" | head -12; head -3 "$w/$name.err" | sed 's/^/     /'
+      f=$((f + 1)); fl+="$name[$opt]"$'\n'
     fi
   done
-  if [[ $BENCH == 1 && -x "$OUT/$name-O2$EXE_SUFFIX" ]]; then
+  if [[ $BENCH == 1 && -x "$w/$name-O2$EXE_SUFFIX" ]]; then
     TIMEFORMAT=%R
-    t_native=$( { time "$OUT/$name-O2$EXE_SUFFIX" > /dev/null 2>&1 < "$stdin_file"; } 2>&1 | tail -1 )
-    (cd "$dir" && "$DOTNET" build Program.cs -c Release -p:WarningLevel=0 -o "$OUT/jit-$name" > /dev/null 2>&1)
-    dll="$OUT/jit-$name/Program.dll"
+    local t_native t_jit dll
+    t_native=$( { time "$w/$name-O2$EXE_SUFFIX" > /dev/null 2>&1 < "$stdin_file"; } 2>&1 | tail -1 )
+    (cd "$dir" && "$DOTNET" build Program.cs -c Release -p:WarningLevel=0 -o "$w/jit-$name" > /dev/null 2>&1)
+    dll="$w/jit-$name/Program.dll"
     if [[ -f "$dll" ]]; then
       t_jit=$( { time "$DOTNET" "$dll" > /dev/null 2>&1 < "$stdin_file"; } 2>&1 | tail -1 )
       printf '    bench %-20s csharpc=%ss  jit=%ss\n' "$name" "$t_native" "$t_jit"
     fi
   fi
+  rm -rf "$w"
+  printf '%d %d\n' "$p" "$f" > "$OUT/$idx.meta"
+  printf '%s' "$fl" > "$OUT/$idx.failed"
+}
+
+n=${#names[@]}
+running=0; next=0
+flush_prog() {
+  local p f item
+  while (( next < n )) && [[ -f "$OUT/$next.done" ]]; do
+    cat "$OUT/$next.out"
+    read -r p f < "$OUT/$next.meta"
+    pass=$((pass + p)); fail=$((fail + f))
+    while IFS= read -r item; do [[ -n "$item" ]] && failed+=("$item"); done < "$OUT/$next.failed"
+    next=$((next + 1))
+  done
+}
+for ((i = 0; i < n; i++)); do
+  if (( JOBS <= 1 )); then
+    run_program_one "$i" "${names[i]}" > "$OUT/$i.out"
+    : > "$OUT/$i.done"
+    flush_prog
+  else
+    while (( running >= JOBS )); do wait -n 2>/dev/null; running=$((running - 1)); flush_prog; done
+    (
+      run_program_one "$i" "${names[i]}" > "$OUT/$i.out"
+      : > "$OUT/$i.done"
+    ) &
+    running=$((running + 1))
+    # First program warms the -O0 cache before the remaining programs compile in parallel.
+    if (( i == 0 )); then while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); flush_prog; done; fi
+    flush_prog
+  fi
 done
+while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); flush_prog; done
+flush_prog
+
 echo
 echo "$pass passed, $fail failed${failed:+: ${failed[*]}}"
 [[ $fail == 0 ]]

@@ -79,22 +79,61 @@ source "$ROOT/tests/platform.sh"
 
 # LC_ALL=C so every runner slices the same names the same way. The test runs themselves keep the
 # culture pin from platform.sh; this sort is a separate process.
-selected=()
-index=0
+# When sharded (SHARD_COUNT > 1), assign samples by deterministic longest-processing-time (LPT)
+# bin-packing using tests/sample-weights.txt (default 180 for tests/heavy-samples.txt, 10 otherwise)
+# so slow reflection-JSON and networking samples spread evenly instead of clustering in one shard.
+filtered=()
 while IFS= read -r src; do
   [[ -z "$src" ]] && continue
-  name="$(basename "$src" .cs)"
+  name="${src##*/}"
+  name="${name%.cs}"
   if [[ -n "$FILTER" ]]; then
     matched=0
     IFS='|' read -ra alternatives <<< "$FILTER"
     for alternative in "${alternatives[@]}"; do [[ "$name" == *"$alternative"* ]] && { matched=1; break; }; done
     [[ $matched == 1 ]] || continue
   fi
-  if (( index % SHARD_COUNT == SHARD_INDEX )); then
-    selected+=("$name")
-  fi
-  index=$((index + 1))
+  filtered+=("$name")
 done < <(printf '%s\n' "$SAMPLES"/*.cs | LC_ALL=C sort)
+
+selected=()
+if (( SHARD_COUNT == 1 || ${#filtered[@]} == 0 )); then
+  selected=("${filtered[@]}")
+else
+  while IFS= read -r name; do
+    [[ -n "$name" ]] && selected+=("$name")
+  done < <(
+    printf '%s\n' "${filtered[@]}" \
+      | awk -v heavy_file="$ROOT/tests/heavy-samples.txt" -v weight_file="$ROOT/tests/sample-weights.txt" '
+          BEGIN {
+            while ((getline line < heavy_file) > 0) {
+              sub(/#.*/, "", line); gsub(/[[:space:]]/, "", line)
+              if (line != "") heavy[line] = 1
+            }
+            close(heavy_file)
+            while ((getline line < weight_file) > 0) {
+              sub(/#.*/, "", line); sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
+              if (line != "" && split(line, f, /[[:space:]]+/) >= 2) weight[f[1]] = f[2] + 0
+            }
+            close(weight_file)
+          }
+          {
+            is_h = ($1 in heavy) ? 0 : 1
+            w = ($1 in weight) ? weight[$1] : (is_h == 0 ? 180 : 10)
+            printf "%d\t%d\t%s\n", is_h, w, $1
+          }' \
+      | LC_ALL=C sort -t $'\t' -k1,1n -k2,2nr -k3,3 \
+      | awk -F '\t' -v n="$SHARD_COUNT" -v want="$SHARD_INDEX" '
+          BEGIN { for (i = 0; i < n; i++) load[i] = 0 }
+          {
+            best = 0
+            for (i = 1; i < n; i++) if (load[i] < load[best]) best = i
+            load[best] += $2
+            if (best == want) print $3
+          }' \
+      | LC_ALL=C sort
+  )
+fi
 
 if [[ $LIST_ONLY == 1 ]]; then
   if ((${#selected[@]} > 0)); then printf '%s\n' "${selected[@]}"; fi
@@ -296,7 +335,7 @@ if (( JOBS > 1 )); then
 fi
 
 run_pass() { # opt rep
-  local opt="$1" rep="$2" name i n=${#selected[@]} next=0 running=0 res heavy=
+  local opt="$1" rep="$2" name i n=${#selected[@]} next=0 running=0 res heavy=""
   if (( JOBS <= 1 )); then
     for name in "${selected[@]}"; do
       run_sample "$name" "$opt" "$rep" "$OUT"
@@ -314,32 +353,68 @@ run_pass() { # opt rep
       next=$((next + 1))
     done
   }
-  reap() { wait -n 2>/dev/null; running=$((running - 1)); flush; }
-  for ((i = 0; i < n; i++)); do
-    name="${selected[i]}"
-    if (( i == 0 )) || [[ "$SERIAL" == *" $name "* ]]; then
-      while (( running > 0 )); do reap; done
-    else
-      while (( running >= JOBS )); do reap; done
-      if [[ "$HEAVY" == *" $name "* ]]; then
-        while [[ -n "$heavy" && ! -f "$res/$heavy.rc" && -d "$res/w$heavy" ]] && (( running > 0 )); do reap; done
-        heavy=$i
-      fi
-    fi
-    mkdir -p "$res/w$i"
+  reap() {
+    if (( running > 0 )); then wait -n 2>/dev/null; running=$((running - 1)); fi
+    flush
+  }
+  launch_idx() { # idx is_heavy_concurrent
+    local idx="$1" is_heavy="$2" sname="${selected[$1]}"
+    mkdir -p "$res/w$idx"
     (
-      # A heavy sample's compiler sizes its code-generation workers to a share of the machine, not all of it: the other
-      # samples beside it need the rest (CSHARPC_MEMORY_MB, Driver/MemoryBudget.cs; #590).
-      [[ "$HEAVY" == *" $name "* && -z "${CSHARPC_MEMORY_MB:-}" ]] && export CSHARPC_MEMORY_MB="${CSHARPC_HEAVY_MEMORY_MB:-8192}"
-      run_sample "$name" "$opt" "$rep" "$res/w$i" > "$res/$i.out.tmp" 2>&1
-      echo $? > "$res/$i.rc.tmp"
-      mv "$res/$i.out.tmp" "$res/$i.out"; mv "$res/$i.rc.tmp" "$res/$i.rc"
+      # A heavy sample compiling alongside other samples sizes its code-generation workers to a share
+      # of the machine, not all of it (CSHARPC_MEMORY_MB, Driver/MemoryBudget.cs; #590).
+      [[ "$is_heavy" == 1 && -z "${CSHARPC_MEMORY_MB:-}" ]] && export CSHARPC_MEMORY_MB="${CSHARPC_HEAVY_MEMORY_MB:-8192}"
+      run_sample "$sname" "$opt" "$rep" "$res/w$idx" > "$res/$idx.out.tmp" 2>&1
+      local rc=$?
+      rm -rf "$res/w$idx"
+      echo "$rc" > "$res/$idx.rc.tmp"
+      mv "$res/$idx.out.tmp" "$res/$idx.out"; mv "$res/$idx.rc.tmp" "$res/$idx.rc"
     ) &
     running=$((running + 1))
-    if (( i == 0 )) || [[ "$SERIAL" == *" $name "* ]]; then while (( running > 0 )); do reap; done; fi
-    flush
+  }
+
+  # Sample 0 runs alone so the shared runtime/corelib cache in ~/.cache/csharpc is populated once.
+  launch_idx 0 0
+  while (( running > 0 )); do reap; done
+
+  # Partition the remaining samples into heavy (at most one active at a time, started early so
+  # ordinary samples overlap with them instead of leaving a tail), ordinary, and serial (run alone
+  # after a single pool drain at the end of the pass). macOS runners have only 7 GB RAM / 3 vCPUs,
+  # where overlapping a heavy sample with ordinary ones triggers memory pressure and slows both down,
+  # so keep heavy samples in the serial drain on macOS.
+  local -a h_q=() o_q=() s_q=()
+  for ((i = 1; i < n; i++)); do
+    name="${selected[i]}"
+    if [[ "$SERIAL" == *" $name "* ]] || { [[ $HOST_OS == macos ]] && [[ "$HEAVY" == *" $name "* ]]; }; then
+      s_q+=("$i")
+    elif [[ "$HEAVY" == *" $name "* ]]; then
+      h_q+=("$i")
+    else
+      o_q+=("$i")
+    fi
+  done
+
+  local hi=0 oi=0 hn=${#h_q[@]} on=${#o_q[@]}
+  while (( hi < hn || oi < on )); do
+    # flush() deletes $res/$heavy.rc once next advances past heavy, so check both conditions.
+    if [[ -n "$heavy" ]] && { (( heavy < next )) || [[ -f "$res/$heavy.rc" ]]; }; then heavy=""; fi
+    if (( running < JOBS )) && [[ -z "$heavy" ]] && (( hi < hn )); then
+      heavy="${h_q[hi]}"
+      launch_idx "$heavy" 1
+      hi=$((hi + 1))
+    elif (( running < JOBS && oi < on )); then
+      launch_idx "${o_q[oi]}" 0
+      oi=$((oi + 1))
+    else
+      reap
+    fi
   done
   while (( running > 0 )); do reap; done
+
+  for i in "${s_q[@]}"; do
+    launch_idx "$i" 0
+    while (( running > 0 )); do reap; done
+  done
   flush
 }
 

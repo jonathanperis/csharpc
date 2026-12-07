@@ -14,7 +14,7 @@ export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 NuGetAudit=false
 # Resolved path: on macOS mktemp's /var/folders/... is a symlinked path, and MSBuild's incremental clean
 # deletes outputs it recorded under the other spelling (/private/var/...) of the same directory.
 WORK="$(cd "$(mktemp -d)" && pwd -P)"
-trap 'rm -rf "$WORK"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$WORK"' EXIT
 source "$ROOT/tests/platform.sh"
 pass=0; fail=0
 
@@ -76,17 +76,66 @@ done
 
 # Project-level semantics (tests/projects/cli/<Name>/<Name>.csproj; other projects there are only
 # referenced): `csharpc <project>` against `dotnet run`, both in their default (Debug) configuration.
+JOBS="${CSHARPC_JOBS:-1}"
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "bad CSHARPC_JOBS '$JOBS'" >&2; exit 2; }
+cli_apps=()
 for proj_src in "$ROOT"/tests/projects/cli/*/*.csproj; do
   app="$(basename "$proj_src" .csproj)"
   [[ "$(basename "$(dirname "$proj_src")")" == "$app" ]] && grep -q '<OutputType>Exe' "$proj_src" || continue
-  rm -rf "$WORK/cli-samples"; cp -r "$ROOT/tests/projects/cli" "$WORK/cli-samples"; find "$WORK/cli-samples" -name bin -o -name obj | xargs rm -rf
-  proj="$WORK/cli-samples/$app/$app.csproj"
-  (cd "$WORK/cli-samples/$app" && "$DOTNET" run -v quiet 2>/dev/null) > "$WORK/expected" || { echo "FAIL $app: dotnet run failed"; fail=$((fail+1)); continue; }
-  find "$WORK/cli-samples" -name bin -o -name obj | xargs rm -rf
-  if "$DOTNET" "$CSHARPC_DLL" "$proj" -o "$WORK/cli/" > "$WORK/log" 2>&1; then
-    "$WORK/cli/$app$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "$app: csharpc <project>" "$WORK/expected" "$WORK/actual"
-  else echo "FAIL $app: csharpc <project>"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+  cli_apps+=("$app")
 done
+run_cli_app() { # idx app
+  local idx="$1" app="$2" w="$WORK/cli-job-$1" proj p=0 f=0
+  mkdir -p "$w"
+  cp -r "$ROOT/tests/projects/cli" "$w/cli-samples"
+  find "$w/cli-samples" -name bin -o -name obj | xargs rm -rf
+  proj="$w/cli-samples/$app/$app.csproj"
+  if ! (cd "$w/cli-samples/$app" && "$DOTNET" run -v quiet 2>/dev/null) > "$w/expected"; then
+    echo "FAIL $app: dotnet run failed"
+    printf '0 1\n' > "$WORK/cli-job-$idx.meta"
+    rm -rf "$w"
+    return
+  fi
+  find "$w/cli-samples" -name bin -o -name obj | xargs rm -rf
+  if "$DOTNET" "$CSHARPC_DLL" "$proj" -o "$w/cli/" > "$w/log" 2>&1; then
+    "$w/cli/$app$EXE_SUFFIX" > "$w/actual" 2>&1
+    if diff -u "$w/expected" "$w/actual" > "$w/diff"; then echo "PASS $app: csharpc <project>"; p=1
+    else echo "FAIL $app: csharpc <project>"; sed 's/^/     /' "$w/diff" | head -20; f=1; fi
+  else echo "FAIL $app: csharpc <project>"; sed 's/^/     /' "$w/log" | head; f=1; fi
+  printf '%d %d\n' "$p" "$f" > "$WORK/cli-job-$idx.meta"
+  rm -rf "$w"
+}
+# Launch the slowest project (GeneratorsPerProjectApp) early when parallel so it overlaps with the others.
+cli_order=()
+for ((i = 0; i < ${#cli_apps[@]}; i++)); do [[ "${cli_apps[i]}" == "GeneratorsPerProjectApp" ]] && cli_order+=("$i"); done
+for ((i = 0; i < ${#cli_apps[@]}; i++)); do [[ "${cli_apps[i]}" != "GeneratorsPerProjectApp" ]] && cli_order+=("$i"); done
+running=0; next=0; n_cli=${#cli_apps[@]}
+flush_cli() {
+  local p f
+  while (( next < n_cli )) && [[ -f "$WORK/cli-job-$next.done" ]]; do
+    cat "$WORK/cli-job-$next.out"
+    read -r p f < "$WORK/cli-job-$next.meta"
+    pass=$((pass + p)); fail=$((fail + f))
+    next=$((next + 1))
+  done
+}
+for idx in "${cli_order[@]}"; do
+  if (( JOBS <= 1 )); then
+    run_cli_app "$idx" "${cli_apps[idx]}" > "$WORK/cli-job-$idx.out"
+    : > "$WORK/cli-job-$idx.done"
+    flush_cli
+  else
+    while (( running >= JOBS )); do wait -n 2>/dev/null; running=$((running - 1)); flush_cli; done
+    (
+      run_cli_app "$idx" "${cli_apps[idx]}" > "$WORK/cli-job-$idx.out"
+      : > "$WORK/cli-job-$idx.done"
+    ) &
+    running=$((running + 1))
+    flush_cli
+  fi
+done
+while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); flush_cli; done
+flush_cli
 
 # Projects csharpc must refuse with a diagnostic and exit code 1 (tests/projects/cli-errors/<Name>/expect-error
 # holds the text; App/App.csproj is compiled): a failing referenced project is a diagnostic, never a crash.

@@ -41,55 +41,128 @@ CSHARPC_DLL="$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll"
 cp -r "$ROOT/tests/projects/il" "$WORK/il"
 find "$WORK/il" -name bin -o -name obj | xargs rm -rf
 
+JOBS="${CSHARPC_JOBS:-1}"
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "bad CSHARPC_JOBS '$JOBS'" >&2; exit 2; }
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$WORK"' EXIT
+
 # 1. Libraries: everything that is not an executable.
+libs=()
 for proj in "$WORK"/il/*/*.csproj; do
   grep -q '<OutputType>Exe' "$proj" && continue
-  if ! "$DOTNET" build "$proj" -c Release -v quiet -nologo > "$WORK/log" 2>&1; then
-    echo "FAIL $(basename "$proj" .csproj): dotnet build of the library failed"; sed 's/^/     /' "$WORK/log" | grep -E "error" | head; fail=$((fail+1))
+  libs+=("$proj")
+done
+running=0
+for ((i = 0; i < ${#libs[@]}; i++)); do
+  proj="${libs[i]}"
+  if (( JOBS <= 1 )); then
+    if ! "$DOTNET" build "$proj" -c Release -v quiet -nologo > "$WORK/lib-$i.log" 2>&1; then
+      echo "FAIL $(basename "$proj" .csproj): dotnet build of the library failed"; sed 's/^/     /' "$WORK/lib-$i.log" | grep -E "error" | head; fail=$((fail+1))
+    fi
+  else
+    while (( running >= JOBS )); do wait -n 2>/dev/null; running=$((running - 1)); done
+    (
+      if ! "$DOTNET" build "$proj" -c Release -v quiet -nologo > "$WORK/lib-$i.log" 2>&1; then
+        echo 1 > "$WORK/lib-$i.fail"
+      fi
+    ) &
+    running=$((running + 1))
+  fi
+done
+while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); done
+for ((i = 0; i < ${#libs[@]}; i++)); do
+  if [[ -f "$WORK/lib-$i.fail" ]]; then
+    echo "FAIL $(basename "${libs[i]}" .csproj): dotnet build of the library failed"; sed 's/^/     /' "$WORK/lib-$i.log" | grep -E "error" | head; fail=$((fail+1))
   fi
 done
 
 # 2. Apps.
+apps=()
 for proj in "$WORK"/il/*/*.csproj; do
   grep -q '<OutputType>Exe' "$proj" || continue
   app="$(basename "$proj" .csproj)"
-  dir="$(dirname "$proj")"
   [[ -n "$FILTER" && "$app" != *"$FILTER"* ]] && continue
+  apps+=("$proj")
+done
+
+run_il_app() { # idx proj
+  local idx="$1" proj="$2" app dir levels opt expected_code code w="$WORK/app-$1" p=0 f=0
+  app="$(basename "$proj" .csproj)"
+  dir="$(dirname "$proj")"
+  mkdir -p "$w"
   if [[ -s "$dir/os" ]] && ! grep -qw "$HOST_OS" "$dir/os"; then
-    echo "SKIP $app (runs on $(tr '\n' ' ' < "$dir/os")only)"; continue
+    echo "SKIP $app (runs on $(tr '\n' ' ' < "$dir/os")only)"
+    printf '0 0\n' > "$WORK/app-$idx.meta"; rm -rf "$w"; return
   fi
   levels="-O0 -O2"
   [[ -s "$dir/levels" ]] && levels="$(cat "$dir/levels")"
   if [[ -f "$dir/heavy" ]]; then
-    [[ -n "${CSHARPC_HEAVY_IL:-}" ]] || { echo "SKIP $app (heavy: CSHARPC_HEAVY_IL=1 runs it; .github/workflows/bootstrap.yml)"; continue; }
+    if [[ -z "${CSHARPC_HEAVY_IL:-}" ]]; then
+      echo "SKIP $app (heavy: CSHARPC_HEAVY_IL=1 runs it; .github/workflows/bootstrap.yml)"
+      printf '0 0\n' > "$WORK/app-$idx.meta"; rm -rf "$w"; return
+    fi
     [[ -s "$dir/heavy" ]] && levels="$(cat "$dir/heavy")"
     levels="${CSHARPC_HEAVY_LEVELS:-$levels}"
   fi
 
   if [[ -f "$dir/expect-error" ]]; then
-    if "$DOTNET" "$CSHARPC_DLL" "$proj" -o "$WORK/out/" > "$WORK/log" 2>&1; then
-      echo "FAIL $app: compiled, but a diagnostic was expected"; fail=$((fail+1))
-    elif grep -qF -f "$dir/expect-error" "$WORK/log"; then
-      echo "PASS $app: expected diagnostic"; pass=$((pass+1))
+    if "$DOTNET" "$CSHARPC_DLL" "$proj" -o "$w/out/" > "$w/log" 2>&1; then
+      echo "FAIL $app: compiled, but a diagnostic was expected"; f=$((f+1))
+    elif grep -qF -f "$dir/expect-error" "$w/log"; then
+      echo "PASS $app: expected diagnostic"; p=$((p+1))
     else
-      echo "FAIL $app: wrong diagnostic"; sed 's/^/     /' "$WORK/log" | head; echo "     expected: $(cat "$dir/expect-error")"; fail=$((fail+1))
+      echo "FAIL $app: wrong diagnostic"; sed 's/^/     /' "$w/log" | head; echo "     expected: $(cat "$dir/expect-error")"; f=$((f+1))
     fi
-    continue
+    printf '%d %d\n' "$p" "$f" > "$WORK/app-$idx.meta"; rm -rf "$w"; return
   fi
 
-  (cd "$dir" && "$DOTNET" run -v quiet 2>/dev/null) > "$WORK/expected"; expected_code=$?
+  (cd "$dir" && "$DOTNET" run -v quiet 2>/dev/null) > "$w/expected"; expected_code=$?
   rm -rf "$dir/bin" "$dir/obj" # csharpc must not see the managed build
   for opt in $levels; do
-    if "$DOTNET" "$CSHARPC_DLL" "$proj" "$opt" -o "$WORK/out$opt/" > "$WORK/log" 2>&1; then
+    if "$DOTNET" "$CSHARPC_DLL" "$proj" "$opt" -o "$w/out$opt/" > "$w/log" 2>&1; then
       # Run where `dotnet run` runs (apps may read their sibling libraries by relative path).
-      (cd "$dir" && "$WORK/out$opt/$app") > "$WORK/actual" 2>&1; code=$?
-      check "$app $opt" "$WORK/expected" "$WORK/actual"
-      [[ $code == "$expected_code" ]] || { echo "FAIL $app $opt: exit code $code, .NET exits $expected_code"; fail=$((fail+1)); }
+      (cd "$dir" && "$w/out$opt/$app") > "$w/actual" 2>&1; code=$?
+      if diff -u "$w/expected" "$w/actual" > "$w/diff"; then echo "PASS $app $opt"; p=$((p+1))
+      else echo "FAIL $app $opt"; sed 's/^/     /' "$w/diff" | head -20; f=$((f+1)); fi
+      [[ $code == "$expected_code" ]] || { echo "FAIL $app $opt: exit code $code, .NET exits $expected_code"; f=$((f+1)); }
     else
-      echo "FAIL $app $opt: csharpc <project>"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1))
+      echo "FAIL $app $opt: csharpc <project>"; sed 's/^/     /' "$w/log" | head -20; f=$((f+1))
     fi
   done
+  printf '%d %d\n' "$p" "$f" > "$WORK/app-$idx.meta"
+  rm -rf "$w"
+}
+
+# Start IlKestrelErrorsApp (the slowest IL app) early when parallel so it overlaps with the others.
+app_order=()
+for ((i = 0; i < ${#apps[@]}; i++)); do [[ "$(basename "${apps[i]}" .csproj)" == "IlKestrelErrorsApp" ]] && app_order+=("$i"); done
+for ((i = 0; i < ${#apps[@]}; i++)); do [[ "$(basename "${apps[i]}" .csproj)" != "IlKestrelErrorsApp" ]] && app_order+=("$i"); done
+running=0; next=0; n_apps=${#apps[@]}
+flush_apps() {
+  local p f
+  while (( next < n_apps )) && [[ -f "$WORK/app-$next.done" ]]; do
+    cat "$WORK/app-$next.out"
+    read -r p f < "$WORK/app-$next.meta"
+    pass=$((pass + p)); fail=$((fail + f))
+    next=$((next + 1))
+  done
+}
+for idx in "${app_order[@]}"; do
+  if (( JOBS <= 1 )); then
+    run_il_app "$idx" "${apps[idx]}" > "$WORK/app-$idx.out"
+    : > "$WORK/app-$idx.done"
+    flush_apps
+  else
+    while (( running >= JOBS )); do wait -n 2>/dev/null; running=$((running - 1)); flush_apps; done
+    (
+      run_il_app "$idx" "${apps[idx]}" > "$WORK/app-$idx.out"
+      : > "$WORK/app-$idx.done"
+    ) &
+    running=$((running + 1))
+    flush_apps
+  fi
 done
+while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); flush_apps; done
+flush_apps
 
 # 3. Loose files + -r (the command-line form of an assembly reference).
 if [[ -z "$FILTER" || "IlApp" == *"$FILTER"* ]]; then
