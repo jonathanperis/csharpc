@@ -178,6 +178,68 @@ public sealed partial class FunctionCodeGen
         return _b.Call(f.Type, f.Fn, typed);
     }
 
+    /// <summary>
+    /// IEEE 754 fused multiply-add (<c>x * y + z</c>) for scalar <c>float</c>/<c>double</c> and SIMD float/double vectors, matching NativeAOT's
+    /// NaN propagation on each target at every optimization level (#624):
+    /// <list type="bullet">
+    /// <item>arm64: <c>fmadd Rd, y, x, z</c> / <c>fmla Vd(z), y, x</c> (priority z, y, x), matching RyuJIT's exact instruction and preventing LLVM
+    /// from picking <c>Rn = x</c> or folding <c>fma(1, y, z)</c> into <c>fadd(y, z)</c> (which reverses z/y priority).</item>
+    /// <item>x64 with FMA3: <c>vfmadd213*</c> with <c>op1 = x, op2 = y, op3 = z</c> (priority y, x, z), matching RyuJIT and glibc/UCRT's FMA3 path
+    /// and preventing LLVM from swapping operands at <c>-O0</c> or commuting to <c>vfmadd132/231</c> at <c>-O2</c>.</item>
+    /// <item>wasm32: <c>llvm.fma(y, x, z)</c> plus a <c>z</c>-NaN guard when <c>x</c> and <c>y</c> are ordered (wasi-libc's <c>fma</c> computes
+    /// <c>a * b + c</c> when non-finite, which picks <c>a</c> over <c>b</c> and loses <c>z</c>'s NaN payload on <c>0 * inf + NaN</c>).</item>
+    /// <item>x64 without FMA3: <c>llvm.fma(x, y, z)</c> (lowers to C runtime <c>fma</c>/<c>fmaf</c>; compile-time folds match via <see cref="NanFolding"/>).</item>
+    /// </list>
+    /// </summary>
+    internal LLVMValueRef EmitFma(LLVMValueRef x, LLVMValueRef y, LLVMValueRef z)
+    {
+        var type = x.Type;
+        var lanes = type.Kind == LLVMTypeKind.Vector ? Native.LLVMGetVectorSize(type) : 0u;
+        var element = lanes == 0 ? type : Native.LLVMGetElementType(type);
+        var isDouble = element.Kind == LLVMTypeKind.Double;
+        var target = _m.Types.Target;
+        LLVMValueRef PureAsm(string text, string constraints, LLVMValueRef[] args)
+        {
+            var fnType = L.FunctionType(type, type, type, type);
+            var call = _b.Call(fnType, InlineAssembly(fnType, text, constraints), args);
+            foreach (var attr in (ReadOnlySpan<string>)["memory", "nounwind", "willreturn"])
+                Native.LLVMAddCallSiteAttribute(call, uint.MaxValue, Native.LLVMCreateEnumAttribute(L.Ref, Native.LLVMGetEnumAttributeKindForName(attr, (nuint)attr.Length), 0));
+            return call;
+        }
+        if (target.IsAArch64)
+        {
+            if (lanes <= 1)
+            {
+                var reg = isDouble ? "d" : "s";
+                return PureAsm($"fmadd ${{0:{reg}}}, ${{2:{reg}}}, ${{1:{reg}}}, ${{3:{reg}}}", "=w,w,w,w", [x, y, z]);
+            }
+            var shape = $"{lanes}{(isDouble ? "d" : "s")}";
+            return PureAsm($"fmla $0.{shape}, $2.{shape}, $3.{shape}", "=w,0,w,w", [z, y, x]);
+        }
+        if (target.HasX86Fma)
+        {
+            var suffix = (lanes == 0 ? "s" : "p") + (isDouble ? "d" : "s");
+            return PureAsm($"vfmadd213{suffix} $3, $2, $0", "=x,0,x,x", [x, y, z]);
+        }
+        if (NanFolding.TryFoldFma(x, y, z) is var folded && !folded.IsNull)
+            return folded;
+        var llvmSuffix = (lanes == 0 ? "" : $"v{lanes}") + (isDouble ? "f64" : "f32");
+        var intrinsic = _m.Intrinsic("llvm.fma." + llvmSuffix, type, type, type, type);
+        if (target.IsWasm)
+        {
+            var result = _b.Call(intrinsic.Type, intrinsic.Fn, [y, x, z]);
+            var xyOrdered = _b.FCmp(LLVMRealPredicate.ORD, x, y);
+            var zNaN = _b.FCmp(LLVMRealPredicate.UNO, z, z);
+            var intEl = isDouble ? L.I64 : L.I32;
+            var intType = lanes == 0 ? intEl : Native.LLVMVectorType(intEl, lanes);
+            var quietScalar = L.ConstInt(intEl, isDouble ? 1L << 51 : 1L << 22);
+            var quietBit = lanes == 0 ? quietScalar : Native.LLVMConstVector([.. Enumerable.Repeat(quietScalar, (int)lanes)], lanes);
+            var quietZ = _b.Cast(LLVMOpcode.BitCast, _b.BinOp(LLVMOpcode.Or, _b.Cast(LLVMOpcode.BitCast, z, intType), quietBit), type);
+            return _b.Select(_b.BinOp(LLVMOpcode.And, xyOrdered, zNaN), quietZ, result);
+        }
+        return _b.Call(intrinsic.Type, intrinsic.Fn, [x, y, z]);
+    }
+
     /// <summary>A float constant in every lane, from its bits (so NaN keeps .NET's payload: float.NaN is 0xFFC00000).</summary>
     private LLVMValueRef SplatBits(SimdElement e, long bits) =>
         Raw(Splat(_b.Cast(LLVMOpcode.BitCast, L.ConstInt(e.Bits == 32 ? L.I32 : L.I64, bits), e.Llvm), e));
@@ -231,7 +293,7 @@ public sealed partial class FunctionCodeGen
             instruction ? Maximum(x, y) : Select(FloatMask(LLVMRealPredicate.OGT, View(x, e), View(y, e), e), x, y);
         LLVMValueRef IntMinMax(bool min, LLVMValueRef x, LLVMValueRef y) => Select(Compare(e, min ? "lt" : "gt", x, y), x, y);
         LLVMValueRef Fma(LLVMValueRef x, LLVMValueRef y, LLVMValueRef z) =>
-            e.IsFloat ? Raw(VectorIntrinsic("fma", e, View(x, e), View(y, e), View(z, e)))
+            e.IsFloat ? Raw(EmitFma(View(x, e), View(y, e), View(z, e)))
                 : Raw(_b.BinOp(LLVMOpcode.Add, _b.BinOp(LLVMOpcode.Mul, View(x, e), View(y, e)), View(z, e)));
         LLVMValueRef MultiplyAddEstimate(LLVMValueRef x, LLVMValueRef y, LLVMValueRef z) =>
             !e.IsFloat || _m.Types.Target.FusedMultiplyAddEstimate ? Fma(x, y, z)

@@ -45,11 +45,21 @@ public static partial class NanFolding
     public static bool PositiveDoubleRemainderFor(string triple) =>
         triple.Contains("windows", StringComparison.Ordinal) || triple.Contains("mingw", StringComparison.Ordinal);
 
-    /// <summary>Sets the target's NaN rules (<see cref="NegativeDefault"/>, <see cref="PositiveDoubleRemainder"/>).</summary>
+    /// <summary>
+    /// On x86-64 without FMA3, <c>llvm.fma(x, y, z)</c> lowers to C runtime <c>fma</c>/<c>fmaf</c> (which uses <c>vfmadd213*</c> on FMA3 CPUs,
+    /// propagating <c>y</c> before <c>x</c> before <c>z</c>). Folded constants use that same operand priority (#624).
+    /// </summary>
+    public static bool SwapFmaOperands { get; set; }
+
+    public static bool SwapFmaOperandsFor(string triple) =>
+        triple.StartsWith("x86_64", StringComparison.Ordinal);
+
+    /// <summary>Sets the target's NaN rules (<see cref="NegativeDefault"/>, <see cref="PositiveDoubleRemainder"/>, <see cref="SwapFmaOperands"/>).</summary>
     public static void SetTarget(string triple)
     {
         NegativeDefault = NegativeDefaultFor(triple);
         PositiveDoubleRemainder = PositiveDoubleRemainderFor(triple);
+        SwapFmaOperands = SwapFmaOperandsFor(triple);
     }
 
     private static bool IsFloatingBinary(LLVMOpcode op) =>
@@ -116,6 +126,35 @@ public static partial class NanFolding
         var elements = new LLVMValueRef[lanes];
         for (var i = 0; i < lanes; i++) elements[i] = Lane(i);
         return LLVMConstVector(elements, lanes);
+    }
+
+    /// <summary>
+    /// Folds an <c>llvm.fma(x, y, z)</c> whose operands are all constants using x86 <c>vfmadd213</c> NaN priority (<c>y</c>, then <c>x</c>,
+    /// then <c>z</c>, quieted; else <see cref="DefaultNaN"/>), so SelectionDAG at <c>-O0</c> on non-FMA targets (x86-64-v2, wasm32) cannot
+    /// fold it with APFloat's operand order or positive default NaN (#624).
+    /// </summary>
+    public static LLVMValueRef TryFoldFma(LLVMValueRef x, LLVMValueRef y, LLVMValueRef z)
+    {
+        if (LLVMIsConstant(x) == 0 || LLVMIsConstant(y) == 0 || LLVMIsConstant(z) == 0
+            || !FloatingShape(x.Type, out var element, out var lanes))
+            return default;
+        var isDouble = element.Kind == LLVMTypeKind.Double;
+        if (LaneBits(x, lanes, isDouble) is not { } bx || LaneBits(y, lanes, isDouble) is not { } by || LaneBits(z, lanes, isDouble) is not { } bz)
+            return default;
+        var quiet = QuietBit(isDouble);
+        var integer = LLVMIntTypeInContext(LLVMGetTypeContext(element), isDouble ? 64u : 32u);
+        var values = new LLVMValueRef[bx.Length];
+        for (var i = 0; i < bx.Length; i++)
+        {
+            if (bx[i] is not { } vx || by[i] is not { } vy || bz[i] is not { } vz) return default;
+            ulong bits = isDouble
+                ? BitConverter.DoubleToUInt64Bits(Math.FusedMultiplyAdd(BitConverter.UInt64BitsToDouble(vx), BitConverter.UInt64BitsToDouble(vy), BitConverter.UInt64BitsToDouble(vz)))
+                : BitConverter.SingleToUInt32Bits(MathF.FusedMultiplyAdd(BitConverter.UInt32BitsToSingle((uint)vx), BitConverter.UInt32BitsToSingle((uint)vy), BitConverter.UInt32BitsToSingle((uint)vz)));
+            if (IsNaN(bits, isDouble))
+                bits = IsNaN(vy, isDouble) ? vy | quiet : IsNaN(vx, isDouble) ? vx | quiet : IsNaN(vz, isDouble) ? vz | quiet : DefaultNaN(isDouble);
+            values[i] = LLVMConstBitCast(LLVMConstInt(integer, bits, 0), element);
+        }
+        return lanes == 0 ? values[0] : LLVMConstVector(values, lanes);
     }
 
     /// <summary>
@@ -414,6 +453,7 @@ public static partial class NanFolding
                 // Read now, not when collected: an operand that is itself a guarded operation is read through its guard.
                 var operands = new LLVMValueRef[count];
                 for (var i = 0u; i < count; i++) operands[i] = LLVMGetOperand(inst, i);
+                if (count == 3 && SwapFmaOperands) (operands[0], operands[1]) = (operands[1], operands[0]);
                 var type = inst.Type;
                 FloatingShape(type, out var element, out var lanes);
                 var isDouble = element.Kind == LLVMTypeKind.Double;
