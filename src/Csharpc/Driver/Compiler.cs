@@ -466,6 +466,9 @@ public sealed class Compiler(CompilerOptions options)
             // Arm64: x * -y stays FNEG then FMUL, as under RyuJIT, not FNMUL, which negates the product's NaN (#538).
             var kept = NanFolding.KeepNegationBeforeProduct(module.Ref);
             Phase($"keep {kept} negation(s) before their product (Arm64)");
+            // Arm64: llvm.maximum/minimum stay FMAX/FMIN instructions instead of SelectionDAG's -O1 folder on Darwin, which picks the second NaN (#634).
+            var minMax = NanFolding.KeepMinMaxOrder(module.Ref);
+            Phase($"keep {minMax} min/max NaN order(s) (Arm64)");
         }
         List<string>? prebuiltObjects = null, prebuiltWeakImports = null;
         string? prebuiltObjectBase = null;

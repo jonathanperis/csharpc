@@ -61,5 +61,9 @@ static class Program
         double cd1 = BitConverter.Int64BitsToDouble(0x7ff8000000000123), cd2 = BitConverter.Int64BitsToDouble(unchecked((long)0xfff8000000000456));
         float cf1 = BitConverter.Int32BitsToSingle(0x7fc00123), cf2 = BitConverter.Int32BitsToSingle(unchecked((int)0xffc00456));
         Console.WriteLine(H(Math.Max(cd1, cd2)) + " " + H(Math.Min(cd2, cd1)) + " " + H(MathF.Max(cf1, cf2)) + " " + H(MathF.Min(cf2, cf1)));
+        // Runtime first NaN with a constant second NaN (#634: InstSimplify must not fold llvm.maximum/minimum to the constant).
+        Console.WriteLine(H(Math.Max(Op(D[3]), cd1)) + " " + H(Math.Min(Op(D[2]), cd2)) + " " + H(MathF.Max(Op(F[3]), cf1)) + " " + H(MathF.Min(Op(F[2]), cf2))
+            + " " + H(Vector128.Max(Vector128.Create(Op(D[3])), Vector128.Create(cd1)).GetElement(0))
+            + " " + H(Vector128.Min(Vector128.Create(Op(F[2])), Vector128.Create(cf2)).GetElement(0)));
     }
 }
