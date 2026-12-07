@@ -1,0 +1,1 @@
+FusedMultiplyAdd NaN propagation follows the platform's instruction under NativeAOT (#624)

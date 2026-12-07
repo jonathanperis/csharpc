@@ -352,6 +352,23 @@ public sealed class TargetMachine : IDisposable
         return feature == "popcnt" ? popcnt : Array.IndexOf(chain, feature) is var i and >= 0 && i < level;
     }
 
+    /// <summary>Whether the target x86-64 CPU and feature string include FMA3 (so LLVM can emit <c>vfmadd*</c> directly).</summary>
+    public bool HasX86Fma
+    {
+        get
+        {
+            if (!IsX86_64) return false;
+            var (_, cpu, features, _, _) = _settings;
+            var has = !s_x86WithoutFma.Contains(cpu);
+            foreach (var f in features.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (f == "+fma") has = true;
+                else if (f is "-fma" or "-avx") has = false;
+            }
+            return has;
+        }
+    }
+
     /// <summary>
     /// Whether the feature string names an arm64 extension (<c>crc</c>, <c>dotprod</c>, <c>rdm</c>, <c>aes</c>, <c>sha2</c>): every function may then use
     /// it. A CPU's own extensions count only when they are listed (a native build's host features are).

@@ -1410,7 +1410,7 @@ internal static class Intrinsics
         static string Cap(string name) => char.ToUpperInvariant(name[0]) + name[1..];
         foreach (var name in new[] { "acosh", "asinh", "atanh" })
             t[$"System.Math.{Cap(name)}(double)"] = (g, inv) => CallUnaryF64(g, name, Arg(g, inv, 0));
-        t["System.Math.FusedMultiplyAdd(double, double, double)"] = (g, inv) => CallTernary(g, "llvm.fma.f64", g.Module.Llvm.F64, Arg(g, inv, 0), Arg(g, inv, 1), Arg(g, inv, 2));
+        t["System.Math.FusedMultiplyAdd(double, double, double)"] = (g, inv) => g.EmitFma(Arg(g, inv, 0), Arg(g, inv, 1), Arg(g, inv, 2));
         foreach (var name in new[] { "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "cos", "cosh", "exp", "log", "log10", "sin", "sinh", "tan", "tanh" })
             t[$"System.MathF.{Cap(name)}(float)"] = (g, inv) => CallUnary(g, name + "f", g.Module.Llvm.F32, Arg(g, inv, 0));
         foreach (var name in new[] { "pow", "atan2" })
@@ -1418,7 +1418,7 @@ internal static class Intrinsics
         foreach (var (name, llvm) in new[] { ("Sqrt", "sqrt"), ("Abs", "fabs"), ("Floor", "floor"), ("Ceiling", "ceil"), ("Truncate", "trunc"),
                      ("Round", "roundeven") /* MidpointRounding.ToEven */, ("Log2", "log2") })
             t[$"System.MathF.{name}(float)"] = (g, inv) => CallUnary(g, $"llvm.{llvm}.f32", g.Module.Llvm.F32, Arg(g, inv, 0));
-        t["System.MathF.FusedMultiplyAdd(float, float, float)"] = (g, inv) => CallTernary(g, "llvm.fma.f32", g.Module.Llvm.F32, Arg(g, inv, 0), Arg(g, inv, 1), Arg(g, inv, 2));
+        t["System.MathF.FusedMultiplyAdd(float, float, float)"] = (g, inv) => g.EmitFma(Arg(g, inv, 0), Arg(g, inv, 1), Arg(g, inv, 2));
         t["System.MathF.CopySign(float, float)"] = (g, inv) => CallBinary(g, "llvm.copysign.f32", g.Module.Llvm.F32, Arg(g, inv, 0), Arg(g, inv, 1));
         // IEEE 754-2019 maximum/minimum, as Math.Max/Min above.
         t["System.MathF.Max(float, float)"] = (g, inv) => CallBinary(g, "llvm.maximum.f32", g.Module.Llvm.F32, Arg(g, inv, 0), Arg(g, inv, 1));
@@ -1450,7 +1450,7 @@ internal static class Intrinsics
             t[$"{math}.ReciprocalSqrtEstimate({type})"] = t[$"{type}.ReciprocalSqrtEstimate({type})"] = (g, inv) =>
                 g.Builder.BinOp(LLVMOpcode.FDiv, One(g), CallUnary(g, $"llvm.sqrt.{suffix}", F(g), Arg(g, inv, 0)));
             t[$"{type}.MultiplyAddEstimate({type}, {type}, {type})"] = (g, inv) => g.Module.Types.Target.FusedMultiplyAddEstimate
-                ? CallTernary(g, $"llvm.fma.{suffix}", F(g), Arg(g, inv, 0), Arg(g, inv, 1), Arg(g, inv, 2))
+                ? g.EmitFma(Arg(g, inv, 0), Arg(g, inv, 1), Arg(g, inv, 2))
                 : g.Builder.BinOp(LLVMOpcode.FAdd, g.Builder.BinOp(LLVMOpcode.FMul, Arg(g, inv, 0), Arg(g, inv, 1)), Arg(g, inv, 2));
         }
     }
@@ -1459,12 +1459,6 @@ internal static class Intrinsics
     {
         var f = g.Module.Intrinsic(name, type, type);
         return g.Builder.Call(f.Type, f.Fn, [x]);
-    }
-
-    private static LLVMValueRef CallTernary(FunctionCodeGen g, string name, LLVMTypeRef type, LLVMValueRef x, LLVMValueRef y, LLVMValueRef z)
-    {
-        var f = g.Module.Intrinsic(name, type, type, type, type);
-        return g.Builder.Call(f.Type, f.Fn, [x, y, z]);
     }
 
     private static LLVMValueRef CallUnaryF64(FunctionCodeGen g, string name, LLVMValueRef x)

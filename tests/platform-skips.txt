@@ -407,3 +407,4 @@ wasi 1856_thread_start_while_collecting  needs threads: Thread.Start throws Plat
 wasi 1863_monitor_chain_move_to_front  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 arm64 1818_max_native_nan             live: MaxNative/MinNative are FMAX/FMIN on arm64 (NaN propagated, -0 below +0) and MAXPS/MINPS on x64; compared with the PublishAot build there
 arm64 1444_floating_point_math_from_il  live: double.MinNative(NaN, 1) is FMIN (NaN) on arm64 and MINSD (1) on x64 (#626)
+arm64 1865_fma_nan_propagation        live: FusedMultiplyAdd propagates NaNs in FMADD/FMLA order (z, y, x; default NaN positive) on arm64 and vfmadd213 order (y, x, z; default NaN negative) on x64 (#624)
