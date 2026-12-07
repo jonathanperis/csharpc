@@ -1,3 +1,4 @@
+using System.Text;
 using Csharpc.Llvm;
 using static Csharpc.Llvm.Native;
 
@@ -237,6 +238,139 @@ public static partial class NanFolding
         return targets.Count;
     }
 
+    /// <summary>
+    /// Arm64 at -O0: replaces <c>llvm.maximum.*</c> / <c>llvm.minimum.*</c> with AArch64 <c>fmax</c> / <c>fmin</c> inline
+    /// assembly so SelectionDAG's -O1 folder on Darwin (enabled by <c>TargetMachine.Create</c>) cannot fold constant NaNs to
+    /// the second operand (#634). Kept to -O0 so -O1+ runtime reduction loops still auto-vectorize.
+    /// </summary>
+    public static int KeepMinMaxOrder(LLVMModuleRef module)
+    {
+        var targets = new List<(LLVMValueRef Inst, bool Max)>();
+        for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+            for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                {
+                    if (LLVMGetInstructionOpcode(inst) != LLVMOpcode.Call || !FloatingShape(inst.Type, out _, out _))
+                        continue;
+                    if (LLVMGetCalledValue(inst) is var callee && !LLVMIsAFunction(callee).IsNull && TakeName(callee) is var name)
+                    {
+                        if (name.StartsWith("llvm.maximum.", StringComparison.Ordinal)) targets.Add((inst, true));
+                        else if (name.StartsWith("llvm.minimum.", StringComparison.Ordinal)) targets.Add((inst, false));
+                    }
+                }
+        if (targets.Count == 0) return 0;
+        var context = LLVMGetModuleContext(module);
+        var builder = LLVMCreateBuilderInContext(context);
+        try
+        {
+            var i32 = LLVMIntTypeInContext(context, 32);
+            LLVMAttributeRef Attr(string name) => LLVMCreateEnumAttribute(context, LLVMGetEnumAttributeKindForName(name, (nuint)name.Length), 0);
+            var nounwind = Attr("nounwind");
+            var willreturn = Attr("willreturn");
+            var memoryNone = Attr("memory");
+
+            LLVMValueRef ShuffleMask(uint start, uint count)
+            {
+                var indices = new LLVMValueRef[count];
+                for (var i = 0u; i < count; i++) indices[i] = LLVMConstInt(i32, start + i, 0);
+                return LLVMConstVector(indices, count);
+            }
+
+            LLVMValueRef EmitDirect(LLVMTypeRef opType, bool isDouble, uint opLanes, bool max, LLVMValueRef lhs, LLVMValueRef rhs, LLVMMetadataRef loc)
+            {
+                var op = max ? "fmax" : "fmin";
+                var text = (opLanes, isDouble) switch
+                {
+                    (0, false) => $"{op} ${{0:s}}, ${{1:s}}, ${{2:s}}",
+                    (0 or 1, true) => $"{op} ${{0:d}}, ${{1:d}}, ${{2:d}}",
+                    (2, false) => $"{op} $0.2s, $1.2s, $2.2s",
+                    (4, false) => $"{op} $0.4s, $1.4s, $2.4s",
+                    (2, true) => $"{op} $0.2d, $1.2d, $2.2d",
+                    _ => throw new InvalidOperationException($"Unsupported Arm64 min/max shape: lanes={opLanes}, isDouble={isDouble}"),
+                };
+                var fnType = LLVMFunctionType(opType, [opType, opType], 2, 0);
+                var asmBytes = Encoding.UTF8.GetBytes(text);
+                var constraintBytes = "=w,w,w"u8;
+                LLVMValueRef asm;
+                unsafe
+                {
+                    fixed (byte* tp = asmBytes)
+                    fixed (byte* cp = constraintBytes)
+                        asm = LLVMGetInlineAsm(fnType, tp, (nuint)asmBytes.Length, cp, (nuint)constraintBytes.Length, 0, 0, 0, 0);
+                }
+                var call = LLVMBuildCall2(builder, fnType, asm, [lhs, rhs], 2, "");
+                LLVMAddCallSiteAttribute(call, FunctionAttributeIndex, nounwind);
+                LLVMAddCallSiteAttribute(call, FunctionAttributeIndex, willreturn);
+                LLVMAddCallSiteAttribute(call, FunctionAttributeIndex, memoryNone);
+                if (loc.Handle != 0) LLVMInstructionSetDebugLoc(call, loc);
+                return call;
+            }
+
+            foreach (var (inst, max) in targets)
+            {
+                var type = inst.Type;
+                FloatingShape(type, out var element, out var lanes);
+                var isDouble = element.Kind == LLVMTypeKind.Double;
+                var loc = LLVMInstructionGetDebugLoc(inst);
+                LLVMPositionBuilderBefore(builder, inst);
+                var lhs = LLVMGetOperand(inst, 0);
+                var rhs = LLVMGetOperand(inst, 1);
+                var sliceLanes = isDouble ? 2u : 4u;
+
+                LLVMValueRef replacement;
+                if (lanes == 0 || (lanes == 1 && isDouble) || (lanes == 2 && !isDouble) || lanes == sliceLanes)
+                {
+                    replacement = EmitDirect(type, isDouble, lanes, max, lhs, rhs, loc);
+                }
+                else if (lanes > sliceLanes && lanes % sliceLanes == 0)
+                {
+                    var sliceType = LLVMVectorType(element, sliceLanes);
+                    var poison = LLVMGetPoison(type);
+                    var slices = new List<LLVMValueRef>();
+                    for (var offset = 0u; offset < lanes; offset += sliceLanes)
+                    {
+                        var mask = ShuffleMask(offset, sliceLanes);
+                        var aSlice = LLVMBuildShuffleVector(builder, lhs, poison, mask, "");
+                        var bSlice = LLVMBuildShuffleVector(builder, rhs, poison, mask, "");
+                        slices.Add(EmitDirect(sliceType, isDouble, sliceLanes, max, aSlice, bSlice, loc));
+                    }
+                    while ((slices.Count & (slices.Count - 1)) != 0)
+                        slices.Add(LLVMGetPoison(sliceType));
+                    var width = sliceLanes;
+                    while (slices.Count > 1)
+                    {
+                        var merged = new List<LLVMValueRef>(slices.Count / 2);
+                        var mergeMask = ShuffleMask(0, width * 2);
+                        for (var i = 0; i < slices.Count; i += 2)
+                            merged.Add(LLVMBuildShuffleVector(builder, slices[i], slices[i + 1], mergeMask, ""));
+                        slices = merged;
+                        width *= 2;
+                    }
+                    replacement = width > lanes
+                        ? LLVMBuildShuffleVector(builder, slices[0], LLVMGetPoison(slices[0].Type), ShuffleMask(0, lanes), "")
+                        : slices[0];
+                }
+                else
+                {
+                    var vec = LLVMGetPoison(type);
+                    for (var i = 0u; i < lanes; i++)
+                    {
+                        var index = LLVMConstInt(i32, i, 0);
+                        var aLane = LLVMBuildExtractElement(builder, lhs, index, "");
+                        var bLane = LLVMBuildExtractElement(builder, rhs, index, "");
+                        vec = LLVMBuildInsertElement(builder, vec, EmitDirect(element, isDouble, 0, max, aLane, bLane, loc), index, "");
+                    }
+                    replacement = vec;
+                }
+
+                LLVMReplaceAllUsesWith(inst, replacement);
+                LLVMInstructionEraseFromParent(inst);
+            }
+        }
+        finally { LLVMDisposeBuilder(builder); }
+        return targets.Count;
+    }
+
     /// <summary>Guards every floating-point operation that could fold to a NaN (see the type's summary); before the optimizer.</summary>
     public static int Guard(LLVMModuleRef module)
     {
@@ -257,8 +391,13 @@ public static partial class NanFolding
                     }
                     else if (opcode == LLVMOpcode.Call && FloatingShape(inst.Type, out _, out _)
                         && LLVMGetCalledValue(inst) is var callee && !LLVMIsAFunction(callee).IsNull
-                        && TakeName(callee) is var name && (name.StartsWith("llvm.fma.", StringComparison.Ordinal) || name.StartsWith("llvm.fmuladd.", StringComparison.Ordinal)))
-                        targets.Add((inst, 3, false));
+                        && TakeName(callee) is var name)
+                    {
+                        if (name.StartsWith("llvm.fma.", StringComparison.Ordinal) || name.StartsWith("llvm.fmuladd.", StringComparison.Ordinal))
+                            targets.Add((inst, 3, false));
+                        else if (!NegativeDefault && (name.StartsWith("llvm.maximum.", StringComparison.Ordinal) || name.StartsWith("llvm.minimum.", StringComparison.Ordinal)))
+                            targets.Add((inst, 2, false));
+                    }
                     else if (BecomesScalarFloat(opcode, inst, seesCallersConstants))
                         targets.Add((inst, 0, false)); // #551: no operands to recompute from, only the quieting of the value itself
                 }
