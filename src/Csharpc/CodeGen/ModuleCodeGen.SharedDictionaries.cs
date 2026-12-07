@@ -35,6 +35,9 @@ public sealed partial class ModuleCodeGen
         /// <summary>Interface members over T the canonical bodies dispatch through, with their slot (step 3b-2).</summary>
         public readonly List<(IMethodSymbol Target, int Index)> Dispatches = [];
         public readonly HashSet<(IMethodSymbol, int)> DispatchSet = new(new DispatchComparer());
+        /// <summary>Array interfaces over T a canonical body converts a T[] to (e.g. passing T[] to Func&lt;IEnumerable&lt;T&gt;, int&gt;).</summary>
+        public readonly List<INamedTypeSymbol> ArrayInterfaces = [];
+        public readonly HashSet<INamedTypeSymbol> ArrayInterfaceSet = new(SymbolEqualityComparer.Default);
     }
 
     private sealed class DispatchComparer : IEqualityComparer<(IMethodSymbol, int)>
@@ -114,6 +117,20 @@ public sealed partial class ModuleCodeGen
         dictionary.Instances.Add(instance);
         for (var slot = 0; slot < dictionary.Slots.Count; slot++) _pendingSharedFills.Enqueue((instance, slot));
         foreach (var (target, index) in dictionary.Dispatches) NoteExactInterfaceDispatch(instance, target, index);
+        foreach (var itf in dictionary.ArrayInterfaces) RequestArrayInterface((INamedTypeSymbol)SharedGenericsInfo.Instantiate(itf, instance.Arguments));
+    }
+
+    /// <summary>
+    /// A canonical body of <paramref name="canonicalOwner"/> converts an array over T to <paramref name="itf"/> (such as passing T[]
+    /// to Func&lt;IEnumerable&lt;T&gt;, int&gt;): request the exact interface on arrays for every exact instantiation, now and later.
+    /// </summary>
+    internal void NoteSharedArrayInterface(INamedTypeSymbol canonicalOwner, INamedTypeSymbol itf)
+    {
+        var dictionary = SharedDictionaryOf(canonicalOwner);
+        if (!dictionary.ArrayInterfaceSet.Add(itf)) return;
+        dictionary.ArrayInterfaces.Add(itf);
+        foreach (var instance in dictionary.Instances)
+            RequestArrayInterface((INamedTypeSymbol)SharedGenericsInfo.Instantiate(itf, instance.Arguments));
     }
 
     /// <summary>
