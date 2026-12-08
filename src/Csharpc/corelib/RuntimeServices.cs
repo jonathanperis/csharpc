@@ -220,9 +220,9 @@ namespace CsharpcCoreLib
     }
 
     /// <summary>
-    /// Per-thread GC-cleared cache for byte[] buffers above SharedArrayPoolImpl's 1 Mi-element pooled
-    /// ceiling (buckets 17..26, 2 MiB..1 GiB, e.g. CryptoPool's 1 MiB + 16 B PKCS7 scratch buffer).
-    /// Stored directly on csrt_GcThread so full collections drop idle buffers without pulling WeakSlots.
+    /// GC-cleared cache for byte[] buffers above SharedArrayPoolImpl's 1 Mi-element pooled ceiling
+    /// (buckets 17..26, 2 MiB..1 GiB, e.g. CryptoPool's 1 MiB + 16 B PKCS7 scratch buffer).
+    /// Stored in gc.c so full collections drop idle buffers without pulling WeakSlots or growing csrt_GcThread.
     /// </summary>
     internal static class LargeBytePoolSlots
     {
@@ -233,7 +233,7 @@ namespace CsharpcCoreLib
     internal sealed class SharedArrayPoolImpl<T> : ArrayPool<T>
     {
         private const int NumBuckets = 27;
-        /// <summary>Buckets above this one (arrays over 1 Mi elements) keep byte[] weakly per thread so collections reclaim them.</summary>
+        /// <summary>Buckets above this one (arrays over 1 Mi elements) cache byte[] so collections reclaim them.</summary>
         private const int MaxPooledBucket = 16;
         private const int ArraysPerSharedBucket = 32;
 

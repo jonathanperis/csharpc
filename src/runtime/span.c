@@ -23,7 +23,7 @@ csrt_Array* csrt_span_to_array(const void* data, int32_t length, int64_t element
     return a;
 }
 
-csrt_Array* csrt_span_to_array_primitive(const void* data, int32_t length, int64_t element_size) {
+__attribute__((noinline)) csrt_Array* csrt_span_to_array_primitive(const void* data, int32_t length, int64_t element_size) {
     csrt_Array* a = csrt_new_array_primitive_noclear(element_size, length);
     if (length) memcpy(a->data, data, (size_t)(element_size * length));
     return a;

@@ -286,7 +286,7 @@ csrt_Array* csrt_new_array_primitive(int64_t element_size, int64_t length) {
     return new_array(&csrt_PrimitiveArray_MT.header, element_size, length, true);
 }
 
-csrt_Array* csrt_new_array_primitive_noclear(int64_t element_size, int64_t length) {
+__attribute__((noinline)) csrt_Array* csrt_new_array_primitive_noclear(int64_t element_size, int64_t length) {
     return new_array(&csrt_PrimitiveArray_MT.header, element_size, length, false);
 }
 
