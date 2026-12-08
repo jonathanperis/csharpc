@@ -74,11 +74,16 @@ public sealed class MemoryFacts(LlvmContext llvm)
         LLVMSetMetadata(load, Kind(ref _noundefKind, "noundef"), _empty);
     }
 
-    /// <summary>An i64 load of an array's (total) length.</summary>
-    public void ArrayLengthLoad(LLVMValueRef load)
+    /// <summary>An i64 load of an array's (total) length, optionally marked `!invariant.load` in user code.</summary>
+    public void ArrayLengthLoad(LLVMValueRef load, bool invariant = false)
     {
         SetTbaa(load, ref _arrayLengthTag, "array length");
         SetRange(load, ref _arrayLengthRange, llvm.I64, MaxArrayLength);
+        if (invariant)
+        {
+            if (_empty.Handle == 0) _empty = AsValue(Node());
+            LLVMSetMetadata(load, Kind(ref _invariantKind, "invariant.load"), _empty);
+        }
     }
 
     /// <summary>
