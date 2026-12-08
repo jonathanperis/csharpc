@@ -1024,7 +1024,7 @@ static void* alloc_large(size_t size, bool clear) {
 }
 
 #if CSRT_HAS_NURSERY
-__attribute__((noinline, cold)) static void* alloc_small_slow(uint32_t cls) {
+__attribute__((noinline, cold, malloc)) static void* alloc_small_slow(uint32_t cls) {
     if (!g.initialized) csrt_gc_init();
     gc_lock();
     SizeClass* sc = &g.classes[cls];
@@ -1089,7 +1089,7 @@ static void* alloc_large_locked(size_t size, bool clear) {
 // Keep the single-generation shapes identical to main: a shared `!g.collecting` wrapper around the
 // trigger check grew alloc_small_slow by ~60 bytes on aarch64 and tipped typeinfo's RX LOAD over a
 // 64 KiB file boundary (+4 KiB file size).
-__attribute__((noinline, cold)) static void* alloc_small_slow(uint32_t cls) {
+__attribute__((noinline, cold, malloc)) static void* alloc_small_slow(uint32_t cls) {
     if (!g.initialized) csrt_gc_init();
     gc_lock();
     SizeClass* sc = &g.classes[cls];
@@ -1145,7 +1145,7 @@ static void* alloc_large_locked(size_t size, bool clear) {
 }
 #endif
 
-__attribute__((noinline)) static void* alloc_large_slow(size_t size, bool clear) {
+__attribute__((noinline, malloc)) static void* alloc_large_slow(size_t size, bool clear) {
     if (!g.initialized) csrt_gc_init();
     gc_lock();
     void* result = alloc_large_locked(size, clear);

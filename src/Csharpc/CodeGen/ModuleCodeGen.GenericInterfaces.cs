@@ -83,6 +83,7 @@ public sealed partial class ModuleCodeGen
                 var parameters = Enumerable.Range(0, (int)Native.LLVMCountParams(d.Tail)).Select(i => d.Tail.Param((uint)i)).ToArray();
                 var self = parameters[0];
                 var mt = b.Load(Llvm.Ptr, self, "mt");
+                Facts.MethodTableLoad(mt);
                 var returnsVoid = d.Target.ReturnsVoid;
                 foreach (var (type, methodTable, callee) in cases)
                 {

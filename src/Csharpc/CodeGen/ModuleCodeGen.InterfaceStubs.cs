@@ -99,6 +99,7 @@ public sealed partial class ModuleCodeGen
                 // One direct call per implementation, reached from the compare of every class sharing it
                 // (Http1Connection, Http2Stream and Http3Stream all inherit HttpProtocol's IFeatureCollection).
                 var mt = b.Load(Llvm.Ptr, self, "mt");
+                Facts.MethodTableLoad(mt);
                 var calls = new Dictionary<nint, LLVMBasicBlockRef>();
                 foreach (var (methodTable, callee) in guards)
                 {
@@ -165,6 +166,7 @@ public sealed partial class ModuleCodeGen
             Native.LLVMSetOrdering(word, LLVMAtomicOrdering.Monotonic);
             Native.LLVMSetAlignment(word, 8);
             var mt = b.Load(Llvm.Ptr, args[0], "mt");
+            Facts.MethodTableLoad(mt);
             var mtBits = b.Cast(LLVMOpcode.PtrToInt, mt, Llvm.I64);
             var cached = b.BinOp(LLVMOpcode.And, word, Llvm.ConstInt(Llvm.I64, (1L << 48) - 1));
             var hit = b.AppendBlock(function, "icache.hit");
@@ -187,6 +189,7 @@ public sealed partial class ModuleCodeGen
         }
         var slot = b.InBoundsGep(Llvm.I8, slots, [Llvm.ConstInt(Llvm.I64, (long)((ulong)stub.Index * Types.PointerSize))], "islot");
         var fn = b.Load(Llvm.Ptr, slot, "ifn");
+        Facts.VTableSlotLoad(fn);
         return b.Call(stub.CalleeType, fn, args);
     }
 

@@ -1,0 +1,201 @@
+using Csharpc.Llvm;
+using Microsoft.CodeAnalysis;
+
+namespace Csharpc.CodeGen;
+
+/// <summary>
+/// Guarded closed-world devirtualization for class virtual calls, matching
+/// <see cref="EmitInterfaceCallStubs"/>: a virtual call site on a closed-world user class hierarchy
+/// calls a per-(method-table, slot, function-type) stub whose body is emitted once all constructed
+/// subclasses and slot implementations are known in <see cref="FinishMethodTables"/>.
+///
+/// When only one constructed subclass resolves the slot (RTA monomorphic), the stub becomes an
+/// `alwaysinline` direct call. When a small set of constructed classes resolves to a small set of
+/// distinct implementations, it becomes a guarded `mt == MT_k` dispatch chain calling those
+/// targets directly, eliminating indirect branch predictor / BTB aliasing across code layouts and
+/// allowing LLVM to inline small overrides and CSE `mt` across consecutive virtual calls.
+/// </summary>
+public sealed partial class ModuleCodeGen
+{
+    private const int MaxGuardedVirtualClasses = 8, MaxGuardedVirtualCallees = 4, MaxGuardedCalleeInstructions = 64;
+
+    private sealed class VirtualCallStub
+    {
+        public required ClassLayout Layout { get; init; }
+        public required int Slot { get; init; }
+        public required LLVMTypeRef CalleeType { get; init; }
+        public required LLVMValueRef Fn { get; init; }
+    }
+
+    private readonly Dictionary<(nint MethodTable, int Slot, nint Type), VirtualCallStub> _virtualStubs = [];
+
+    /// <summary>
+    /// Whether a virtual call statically targeting <paramref name="layout"/> can safely go through a
+    /// closed-world virtual call stub (user class hierarchy with closed non-canonical layouts).
+    /// CoreLib callers keep direct vtable dispatch so extra guards never crowd CoreLib inlining budgets.
+    /// </summary>
+    internal bool CanUseVirtualStub(ClassLayout layout, IMethodSymbol? caller)
+    {
+        if (layout.IsLibrary || layout.MethodTable.IsNull || !IsUserType(layout.Type)) return false;
+        if (IsCanonDependent(layout.Type) || TypeSubstitution.IsOpen(layout.Type)) return false;
+        if (LibraryBaseOf(layout) is not null || IsMemberInfoHierarchy(layout)) return false;
+        return caller is null || !CoreLib.IsCoreLib(caller);
+    }
+
+    private bool IsMemberInfoHierarchy(ClassLayout layout)
+    {
+        for (var l = layout; l is not null; l = l.Base)
+            if (CoreLib.Unmap(l.Type) is INamedTypeSymbol
+                {
+                    Name: "MemberInfo",
+                    ContainingNamespace: { Name: "Reflection", ContainingNamespace.Name: "System" }
+                })
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// The stub for virtual calls to slot <paramref name="slot"/> on receivers statically typed as
+    /// <paramref name="layout"/> with function signature <paramref name="calleeType"/>.
+    /// </summary>
+    internal LoweredFunction VirtualCallStubFor(ClassLayout layout, int slot, LLVMTypeRef calleeType)
+    {
+        var key = (layout.MethodTable.Handle, slot, calleeType.Handle);
+        if (_virtualStubs.TryGetValue(key, out var existing)) return new LoweredFunction(existing.Fn, existing.CalleeType);
+        var fn = Module.AddFunction($"csrt.vstub.{_virtualStubs.Count}", calleeType);
+        Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
+        Llvm.AddFunctionAttribute(fn, "uwtable", 2);
+        _virtualStubs[key] = new VirtualCallStub { Layout = layout, Slot = slot, CalleeType = calleeType, Fn = fn };
+        return new LoweredFunction(fn, calleeType);
+    }
+
+    /// <summary>
+    /// Emits bodies for all virtual call stubs once every constructed class and dispatched slot has
+    /// reached its fixed point in <see cref="FinishMethodTables"/>.
+    /// </summary>
+    private void EmitVirtualCallStubs()
+    {
+        if (_virtualStubs.Count == 0) return;
+
+        var byBase = new Dictionary<ClassLayout, List<PendingMethodTable>>();
+        foreach (var table in _pendingMethodTables)
+        {
+            if (!IsConstructed(table.Layout)) continue;
+            for (var l = table.Layout; l is not null; l = l.Base)
+            {
+                if (!byBase.TryGetValue(l, out var list)) byBase[l] = list = [];
+                list.Add(table);
+            }
+        }
+
+        using var b = new IrBuilder(Llvm);
+        foreach (var stub in _virtualStubs.Values)
+        {
+            var count = (int)Native.LLVMCountParams(stub.Fn);
+            var args = Enumerable.Range(0, count).Select(i => stub.Fn.Param((uint)i)).ToArray();
+            var self = args[0];
+            var returnsVoid = Native.LLVMGetTypeKind(Native.LLVMGetReturnType(stub.CalleeType)) == LLVMTypeKind.Void;
+            b.PositionAtEnd(b.AppendBlock(stub.Fn, "entry"));
+
+            var (guards, defaultCallee, distinctCallees) = GuardedVirtualImplementations(stub, byBase);
+            if (guards.Count == 0)
+            {
+                Llvm.AddFunctionAttribute(stub.Fn, "alwaysinline");
+                var mt = b.Load(Llvm.Ptr, self, "mt");
+                Facts.MethodTableLoad(mt);
+                var offset = Types.Target.SizeOf(Types.MethodTableHeader) + (ulong)stub.Slot * Types.PointerSize;
+                var slotAddress = b.InBoundsGep(Llvm.I8, mt, [Llvm.ConstUInt(Llvm.I64, offset)], "slot");
+                var fn = b.Load(Llvm.Ptr, slotAddress, "vfn");
+                Facts.VTableSlotLoad(fn);
+                var result = b.Call(stub.CalleeType, fn, args);
+                if (returnsVoid) b.RetVoid(); else b.Ret(result);
+                continue;
+            }
+
+            if (distinctCallees == 1)
+            {
+                Llvm.AddFunctionAttribute(stub.Fn, "alwaysinline");
+                var result = b.Call(stub.CalleeType, defaultCallee, args);
+                if (returnsVoid) b.RetVoid(); else b.Ret(result);
+                continue;
+            }
+
+            // Multi-target polymorphic stub: omit alwaysinline so LLVM's CGSCC inliner inlines tiny
+            // overrides into the stub and the stub into hot loops without bloating large multi-caller functions.
+            var mtGuard = b.Load(Llvm.Ptr, self, "mt");
+            Facts.MethodTableLoad(mtGuard);
+            var calls = new Dictionary<nint, LLVMBasicBlockRef>();
+            foreach (var (methodTable, callee) in guards)
+            {
+                if (callee.Handle == defaultCallee.Handle) continue;
+                if (!calls.TryGetValue(callee.Handle, out var hit))
+                {
+                    calls[callee.Handle] = hit = b.AppendBlock(stub.Fn, "direct");
+                    using var hb = new IrBuilder(Llvm);
+                    hb.PositionAtEnd(hit);
+                    var direct = hb.Call(stub.CalleeType, callee, args);
+                    if (returnsVoid) hb.RetVoid(); else hb.Ret(direct);
+                }
+                var next = b.AppendBlock(stub.Fn, "next");
+                b.CondBr(b.ICmp(LLVMIntPredicate.EQ, mtGuard, methodTable), hit, next);
+                b.PositionAtEnd(next);
+            }
+            var fallbackResult = b.Call(stub.CalleeType, defaultCallee, args);
+            if (returnsVoid) b.RetVoid(); else b.Ret(fallbackResult);
+        }
+    }
+
+    private (List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> Guards, LLVMValueRef DefaultCallee, int DistinctCallees)
+        GuardedVirtualImplementations(VirtualCallStub stub, Dictionary<ClassLayout, List<PendingMethodTable>> byBase)
+    {
+        if (!byBase.TryGetValue(stub.Layout, out var tables) || tables.Count == 0 || tables.Count > MaxGuardedVirtualClasses)
+            return ([], default, 0);
+
+        List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> guards = [];
+        var calleeCounts = new Dictionary<nint, (LLVMValueRef Callee, int Count)>();
+        foreach (var table in tables)
+        {
+            if (stub.Slot >= table.Layout.VTable.Count || !table.RequestedSlots.Contains(stub.Slot))
+                return ([], default, 0);
+            var impl = table.Layout.VTable[stub.Slot];
+            if (impl is null || impl.IsAbstract) return ([], default, 0);
+            var callee = SlotFunction(impl);
+            if (callee.IsNull || Native.LLVMIsAFunction(callee).IsNull || Native.LLVMGlobalGetValueType(callee).Handle != stub.CalleeType.Handle)
+                return ([], default, 0);
+            guards.Add((table.Global, callee));
+            var count = calleeCounts.TryGetValue(callee.Handle, out var existing) ? existing.Count + 1 : 1;
+            calleeCounts[callee.Handle] = (callee, count);
+            if (calleeCounts.Count > MaxGuardedVirtualCallees) return ([], default, 0);
+        }
+
+        if (calleeCounts.Count > 1)
+        {
+            foreach (var (callee, _) in calleeCounts.Values)
+                if (!IsSmallCallee(callee, MaxGuardedCalleeInstructions))
+                    return ([], default, 0);
+        }
+
+        LLVMValueRef defaultCallee = default;
+        var bestCount = -1;
+        foreach (var (_, callee) in guards)
+        {
+            var count = calleeCounts[callee.Handle].Count;
+            if (count >= bestCount)
+            {
+                bestCount = count;
+                defaultCallee = callee;
+            }
+        }
+        return (guards, defaultCallee, calleeCounts.Count);
+    }
+
+    private static bool IsSmallCallee(LLVMValueRef fn, int limit)
+    {
+        if (Native.LLVMIsDeclaration(fn) != 0) return false;
+        var count = 0;
+        for (var bb = Native.LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = Native.LLVMGetNextBasicBlock(bb))
+            for (var inst = Native.LLVMGetFirstInstruction(bb); !inst.IsNull; inst = Native.LLVMGetNextInstruction(inst))
+                if (++count > limit) return false;
+        return true;
+    }
+}

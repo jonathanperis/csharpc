@@ -468,6 +468,12 @@ public sealed partial class FunctionCodeGen
             slot = layout.SlotOf.TryGetValue(root, out var s) ? s : throw CompileError.Unsupported($"virtual call to '{target}'", target);
             _m.NoteVirtualDispatch(root, layout);
             fnType = _m.FunctionTypeOf(target);
+            if (_m.CanUseVirtualStub(layout, _method))
+            {
+                _m.NoteVirtualCall(target);
+                var stub = _m.VirtualCallStubFor(layout, slot, fnType);
+                return _b.Call(stub.Type, stub.Fn, args);
+            }
         }
         else
         {
@@ -487,9 +493,11 @@ public sealed partial class FunctionCodeGen
         }
         _m.NoteVirtualCall(target);
         var mt = _b.Load(L.Ptr, self, "mt");
+        _m.Facts.MethodTableLoad(mt);
         var offset = T.Target.SizeOf(T.MethodTableHeader) + (ulong)slot * T.PointerSize;
         var slotAddress = _b.InBoundsGep(L.I8, mt, [L.ConstUInt(L.I64, offset)], "slot");
         var fn = _b.Load(L.Ptr, slotAddress, "vfn");
+        _m.Facts.VTableSlotLoad(fn);
         return _b.Call(fnType, fn, args);
     }
 
@@ -1344,7 +1352,8 @@ public sealed partial class FunctionCodeGen
             i = _b.Cast(LLVMOpcode.ZExt, raw, L.I64); // in [0, length) now
         }
         else FailIf(_b.ICmp(LLVMIntPredicate.UGE, i, length), "csrt_throw_index_out_of_range");
-        return DataAddress(_b.InBoundsGep(header, array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), i]), DataKind.ArrayElement);
+        var data = _b.StructGep(header, array, 2);
+        return DataAddress(_b.InBoundsGep(storage, data, [i]), DataKind.ArrayElement);
     }
 
     /// <summary>

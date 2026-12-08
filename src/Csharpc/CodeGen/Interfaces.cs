@@ -312,6 +312,7 @@ public sealed partial class FunctionCodeGen
             var cached = CallRuntime("csrt_interface_slots_cached_shared", L.Ptr, [L.Ptr, L.Ptr, L.Ptr], self, handle, _m.NewInterfaceCallSiteCache());
             var sharedSlot = _b.InBoundsGep(L.I8, cached, [L.ConstUInt(L.I64, (ulong)index * T.PointerSize)], "islot");
             var sharedFn = _b.Load(L.Ptr, sharedSlot, "ifn");
+            _m.Facts.VTableSlotLoad(sharedFn);
             return _b.Call(_m.FunctionTypeOf(target), sharedFn, args);
         }
         _m.NoteInterfaceDispatch(itf, index);
@@ -328,6 +329,7 @@ public sealed partial class FunctionCodeGen
         var slots = InterfaceSlotTable(self, itf);
         var slotAddress = _b.InBoundsGep(L.I8, slots, [L.ConstUInt(L.I64, (ulong)index * T.PointerSize)], "islot");
         var fn = _b.Load(L.Ptr, slotAddress, "ifn");
+        _m.Facts.VTableSlotLoad(fn);
         return _b.Call(_m.FunctionTypeOf(target), fn, args);
     }
 }
