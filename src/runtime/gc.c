@@ -303,29 +303,16 @@ static void cm_pace(void);
 bool csrt_gc_remembered_object(const void* obj);  // async.c
 #endif
 
-static __attribute__((noinline)) uint32_t size_class_of_large(uint32_t size) {
-    if (size <= 192) return size <= 96 ? (size <= 80 ? 7 : 8) : 9 + ((size - 97) >> 5);
-    if (size <= 384) return 12 + ((size - 193) >> 6);
-    if (size <= 512) return 15;
-    if (size <= 1024) return size <= 768 ? 16 : 17;
-    return size <= 1536 ? 18 : 19;
-}
-
-/// Size -> class index. Small sizes (<= 64, including constant allocations after runtime LTO) stay
-/// inline; larger sizes outline to size_class_of_large so dynamic allocators do not duplicate the
-/// branch chain across inlined call sites.
+/// Size -> class index. Written as compact shifts/comparisons so it stays small at dynamic sites
+/// and constant-folds completely for constant sizes after runtime LTO inlines csrt_alloc.
 static inline uint32_t size_class_of(size_t size) {
     uint32_t s = (uint32_t)size;
-    if (__builtin_constant_p(size)) {
-        if (s <= 64) return s <= 16 ? 0 : ((s + 7) >> 3) - 2;
-        if (s <= 192) return s <= 96 ? (s <= 80 ? 7 : 8) : 9 + ((s - 97) >> 5);
-        if (s <= 384) return 12 + ((s - 193) >> 6);
-        if (s <= 512) return 15;
-        if (s <= 1024) return s <= 768 ? 16 : 17;
-        return s <= 1536 ? 18 : 19;
-    }
     if (s <= 64) return s <= 16 ? 0 : ((s + 7) >> 3) - 2;
-    return size_class_of_large(s);
+    if (s <= 192) return s <= 96 ? (s <= 80 ? 7 : 8) : 9 + ((s - 97) >> 5);
+    if (s <= 384) return 12 + ((s - 193) >> 6);
+    if (s <= 512) return 15;
+    if (s <= 1024) return s <= 768 ? 16 : 17;
+    return s <= 1536 ? 18 : 19;
 }
 
 // ---------------------------------------------------------------------------------------------
