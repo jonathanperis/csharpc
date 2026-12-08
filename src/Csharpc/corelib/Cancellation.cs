@@ -42,10 +42,8 @@ namespace CsharpcCoreLib
             return totalMilliseconds > int.MaxValue ? int.MaxValue : (int)totalMilliseconds;
         }
 
-        internal static CancellationTokenRegistrationImpl Register(CancellationToken token, CancellationCallbackNode node)
+        internal static CancellationTokenRegistrationImpl Register(object source, CancellationCallbackNode node)
         {
-            object source = CoreIntrinsics.TokenSource(token);
-            if (source == null) return default; // CancellationToken.None can't be canceled
             node.Source = source;
             switch (CoreIntrinsics.csrt_cts_register_node(source, node))
             {
@@ -146,46 +144,50 @@ namespace CsharpcCoreLib
         public static CancellationTokenRegistrationImpl Register(CancellationToken token, Action callback)
         {
             if (callback == null) throw CancellationRuntime.CallbackNull();
-            CancellationCallbackNode node = new CancellationCallbackNode();
-            node.Plain = callback;
-            return CancellationRuntime.Register(token, node);
+            object source = CoreIntrinsics.TokenSource(token);
+            if (source == null) return default;
+            return CancellationRuntime.Register(source, new CancellationCallbackNode { Plain = callback });
         }
 
         // useSynchronizationContext: the callback runs through the context current now (its Send), as in .NET.
         [ShadowInstance]
         public static CancellationTokenRegistrationImpl Register(CancellationToken token, Action callback, bool useSynchronizationContext)
         {
+            if (callback == null) throw CancellationRuntime.CallbackNull();
+            object source = CoreIntrinsics.TokenSource(token);
+            if (source == null) return default;
             SynchronizationContext context = useSynchronizationContext ? SynchronizationContextImpl.CurrentCustom : null;
-            if (context == null || callback == null) return Register(token, callback);
-            return Register(token, () => context.Send(static s => ((Action)s)(), callback));
+            Action target = context == null ? callback : () => context.Send(static s => ((Action)s)(), callback);
+            return CancellationRuntime.Register(source, new CancellationCallbackNode { Plain = target });
         }
 
         [ShadowInstance]
         public static CancellationTokenRegistrationImpl Register(CancellationToken token, Action<object> callback, object state)
         {
             if (callback == null) throw CancellationRuntime.CallbackNull();
-            CancellationCallbackNode node = new CancellationCallbackNode();
-            node.WithState = callback;
-            node.State = state;
-            return CancellationRuntime.Register(token, node);
+            object source = CoreIntrinsics.TokenSource(token);
+            if (source == null) return default;
+            return CancellationRuntime.Register(source, new CancellationCallbackNode { WithState = callback, State = state });
         }
 
         [ShadowInstance]
         public static CancellationTokenRegistrationImpl Register(CancellationToken token, Action<object> callback, object state, bool useSynchronizationContext)
         {
+            if (callback == null) throw CancellationRuntime.CallbackNull();
+            object source = CoreIntrinsics.TokenSource(token);
+            if (source == null) return default;
             SynchronizationContext context = useSynchronizationContext ? SynchronizationContextImpl.CurrentCustom : null;
-            if (context == null || callback == null) return Register(token, callback, state);
-            return Register(token, () => context.Send(s => callback(s), state));
+            if (context == null) return CancellationRuntime.Register(source, new CancellationCallbackNode { WithState = callback, State = state });
+            return CancellationRuntime.Register(source, new CancellationCallbackNode { Plain = () => context.Send(s => callback(s), state) });
         }
 
         [ShadowInstance]
         public static CancellationTokenRegistrationImpl Register(CancellationToken token, Action<object, CancellationToken> callback, object state)
         {
             if (callback == null) throw CancellationRuntime.CallbackNull();
-            CancellationCallbackNode node = new CancellationCallbackNode();
-            node.WithToken = callback;
-            node.State = state;
-            return CancellationRuntime.Register(token, node);
+            object source = CoreIntrinsics.TokenSource(token);
+            if (source == null) return default;
+            return CancellationRuntime.Register(source, new CancellationCallbackNode { WithToken = callback, State = state });
         }
 
         [ShadowInstance]

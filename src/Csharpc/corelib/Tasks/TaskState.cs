@@ -1,9 +1,10 @@
-// What a runtime task (src/runtime/async.c) doesn't have a field for: Task.AsyncState and
-// Task.CreationOptions (only for the tasks created with a state or non-default options, in a
-// ConditionalWeakTable: the common task pays nothing), the IAsyncResult view of a task (Task implements it:
-// AsyncWaitHandle is a lazily created ManualResetEvent set when the task completes), and Task.Dispose.
-// Called from Intrinsics.cs (the properties, the TaskCompletionSource constructors) and, for IAsyncResult,
-// through the slot table csharpc registers for Task (ModuleCodeGen.TaskAsyncResultSlots).
+// What a runtime task (src/runtime/async.c) needs beyond basic completion: AsyncState and
+// CreationOptions live inline in csrt_Task (optional trailing slot for non-null AsyncState; 7 bits in
+// csrt_Task.flags for CreationOptions), so standard tasks and TaskCompletionSource/ContinueWith/StartNew
+// allocate and read metadata without touching ConditionalWeakTable or gc_lock. Subclasses that lay out
+// their own derived fields after payload[] fall back to s_info for AsyncState (WaitHandle stays lazy here too).
+// Called from Intrinsics.cs (properties, TaskCompletionSource constructors), ModuleCodeGen.TaskSources.cs,
+// and through the IAsyncResult slot table csharpc registers for Task (ModuleCodeGen.TaskAsyncResultSlots).
 #nullable disable
 using System;
 using System.Runtime.CompilerServices;
@@ -18,22 +19,37 @@ namespace CsharpcCoreLib
         private sealed class Info
         {
             internal object State;
-            internal TaskCreationOptions Options;
             internal ManualResetEvent WaitHandle;
         }
 
         private static readonly ConditionalWeakTable<Task, Info> s_info = new ConditionalWeakTable<Task, Info>();
+        private static volatile bool s_hasCwtState;
 
-        [DllImport("__Internal", EntryPoint = "csrt_task_denies_children")]
-        private static extern int DeniesChildren(IntPtr task);
+        [DllImport("__Internal", EntryPoint = "csrt_task_creation_options")]
+        private static extern int GetCreationOptions(IntPtr task);
 
-        /// <summary>Records the state and creation options of a task just created (nothing for the defaults).</summary>
+        [DllImport("__Internal", EntryPoint = "csrt_task_set_creation_options")]
+        private static extern void SetCreationOptions(IntPtr task, int options);
+
+        [DllImport("__Internal", EntryPoint = "csrt_task_async_state")]
+        private static extern IntPtr GetAsyncStateRaw(IntPtr task);
+
+        /// <summary>Records non-default creation options inline on the task.</summary>
+        internal static void SetOptions(Task task, TaskCreationOptions options)
+        {
+            if (options != TaskCreationOptions.None) SetCreationOptions(CoreIntrinsics.ObjectToPointer(task), (int)options);
+        }
+
+        /// <summary>Records the state and creation options of a task just created (inline unless it is a subclass without the trailing slot).</summary>
         internal static void Set(Task task, object state, TaskCreationOptions options)
         {
-            if (state == null && options == TaskCreationOptions.None) return;
-            Info info = s_info.GetValue(task, static _ => new Info());
-            info.State = state;
-            info.Options = options;
+            SetOptions(task, options);
+            if (state != null && GetAsyncStateRaw(CoreIntrinsics.ObjectToPointer(task)) == IntPtr.Zero)
+            {
+                Info info = s_info.GetValue(task, static _ => new Info());
+                info.State = state;
+                s_hasCwtState = true;
+            }
         }
 
         // TaskCompletionSource(object state, TaskCreationOptions): only AttachedToParent and
@@ -46,11 +62,15 @@ namespace CsharpcCoreLib
             Set(task, state, options);
         }
 
-        public static object AsyncState(Task task) => s_info.TryGetValue(task, out Info info) ? info.State : null;
+        public static object AsyncState(Task task)
+        {
+            IntPtr raw = GetAsyncStateRaw(CoreIntrinsics.ObjectToPointer(task));
+            if (raw != IntPtr.Zero) return CoreIntrinsics.PointerToObject(raw);
+            return s_hasCwtState && s_info.TryGetValue(task, out Info info) ? info.State : null;
+        }
 
         public static TaskCreationOptions CreationOptions(Task task) =>
-            s_info.TryGetValue(task, out Info info) ? info.Options
-            : DeniesChildren(CoreIntrinsics.ObjectToPointer(task)) != 0 ? TaskCreationOptions.DenyChildAttach : TaskCreationOptions.None;
+            (TaskCreationOptions)GetCreationOptions(CoreIntrinsics.ObjectToPointer(task));
 
         public static void Dispose(Task task)
         {

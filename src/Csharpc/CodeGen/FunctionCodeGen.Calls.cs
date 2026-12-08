@@ -468,6 +468,12 @@ public sealed partial class FunctionCodeGen
             slot = layout.SlotOf.TryGetValue(root, out var s) ? s : throw CompileError.Unsupported($"virtual call to '{target}'", target);
             _m.NoteVirtualDispatch(root, layout);
             fnType = _m.FunctionTypeOf(target);
+            if (_m.CanUseVirtualStub(layout, _method))
+            {
+                _m.NoteVirtualCall(target);
+                var stub = _m.VirtualCallStubFor(layout, slot, fnType);
+                return _b.Call(stub.Type, stub.Fn, args);
+            }
         }
         else
         {
@@ -627,7 +633,7 @@ public sealed partial class FunctionCodeGen
             if (conversion.IsIdentity && from.IsValueType) return L.True;
             // A value of a (substituted) struct type: `state is IReadOnlyList<...>` with TState = a struct is
             // decided by the type alone (boxing never fails; `is` ignores user-defined conversions).
-            if (from is { IsValueType: true, TypeKind: not TypeKind.TypeParameter })
+            if (from is { IsValueType: true, TypeKind: not TypeKind.TypeParameter } && !_m.IsCanonDependent(from) && !_m.IsCanonDependent(target))
             {
                 // The pattern's matched type comes corelib-mapped (SequencePosition -> its shadow) while T? may
                 // still name the library struct: compare them mapped, or `pos is { } p` on a
@@ -1346,6 +1352,14 @@ public sealed partial class FunctionCodeGen
             i = _b.Cast(LLVMOpcode.ZExt, raw, L.I64); // in [0, length) now
         }
         else FailIf(_b.ICmp(LLVMIntPredicate.UGE, i, length), "csrt_throw_index_out_of_range");
+        // AArch64 lacks [base + index*scale + disp], so hoisting the data base once outside user
+        // loops turns `add + ldr` per access into `ldr w, [xData, xIdx, uxtw #2]`; x86-64 folds the
+        // displacement directly and BCL/framework code avoids the extra code size.
+        if (T.Target.IsAArch64 && _m.IsUserCodeMethod(_method))
+        {
+            var data = _b.StructGep(header, array, 2);
+            return DataAddress(_b.InBoundsGep(storage, data, [i]), DataKind.ArrayElement);
+        }
         return DataAddress(_b.InBoundsGep(header, array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), i]), DataKind.ArrayElement);
     }
 
