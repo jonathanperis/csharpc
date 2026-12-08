@@ -2739,11 +2739,13 @@ CSRT_MINSIZE void* csrt_byte_pool_take(int32_t bucket) {
 CSRT_MINSIZE void csrt_byte_pool_put(int32_t bucket, void* array) {
     uint32_t i = (uint32_t)(bucket - BYTE_POOL_OFFSET);
     if (i >= BYTE_POOL_SLOTS || !array) return;
-    // Store slot before flag so a STW suspend cannot leave a non-null slot with s_byte_pool_any == false.
+    // Store slot before flag unconditionally: the second release store cannot be reordered
+    // before the slot store, and eliminating the conditional load removes any StoreLoad race
+    // across a STW clear. If STW suspends between the two stores while s_byte_pool_any is
+    // false, .bss scanning retains the buffer for that single collection and the resumed
+    // thread immediately sets s_byte_pool_any so the next full collection clears the slot.
     __atomic_store_n(&s_byte_pool[i], array, __ATOMIC_RELEASE);
-    __atomic_signal_fence(__ATOMIC_RELEASE);
-    if (!__atomic_load_n(&s_byte_pool_any, __ATOMIC_RELAXED))
-        __atomic_store_n(&s_byte_pool_any, true, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_byte_pool_any, true, __ATOMIC_RELEASE);
 }
 
 intptr_t csrt_weak_alloc(void* target, void* value, void* owner, int32_t ephemeron) {
