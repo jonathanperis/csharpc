@@ -58,10 +58,11 @@ public sealed partial class ModuleCodeGen
     /// <summary>A csrt_TypeInfo under construction: everything but the interface list, chosen at the end.</summary>
     private sealed class TypeInfoRecord
     {
-        public required LLVMValueRef[] Fields;                  // mt .. declaring, arguments (csrt_TypeInfo order)
+        public required LLVMValueRef[] Fields;                  // mt, base, element, definition, declaring (csrt_TypeInfo order)
+        public IReadOnlyList<LLVMValueRef> Arguments = [];
         public required LLVMValueRef Namespace, Assembly;
         public required ulong Flags;
-        public required int ArgumentCount, Rank, Variance;
+        public required int Rank, Variance;
         public List<object> Interfaces = [];                     // candidates: every interface the type implements (symbols, HiddenInterfaces)
     }
 
@@ -82,13 +83,17 @@ public sealed partial class ModuleCodeGen
         _typeOfMt.TryGetValue(mt.Handle, out var described) && described is ITypeSymbol type && !TypeSubstitution.IsOpen(type)
             ? TypeFlags(RealType(type)) : null;
 
+    /// <summary>csrt_TypeInfoTable.</summary>
+    private LLVMTypeRef TypeInfoTableType => Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+    /// <summary>csrt_TypeNameTable.</summary>
+    private LLVMTypeRef TypeNameTableType => Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
     private LLVMTypeRef TypeTableHeader => Llvm.Struct(Llvm.I64, Llvm.Ptr);
 
     /// <summary>The program's csrt_TypeInfoTable (filled in once codegen is done).</summary>
     internal LLVMValueRef TypeInfoTable()
     {
         if (_typeInfoTable.IsNull)
-            _typeInfoTable = Module.AddGlobal("csharpc.typeinfo", TypeTableHeader, constant: true, linkage: LLVMLinkage.Private);
+            _typeInfoTable = Module.AddGlobal("csharpc.typeinfo", TypeInfoTableType, constant: true, linkage: LLVMLinkage.Private);
         return _typeInfoTable;
     }
 
@@ -96,7 +101,7 @@ public sealed partial class ModuleCodeGen
     internal LLVMValueRef TypeNameTable()
     {
         if (_typeNameTable.IsNull)
-            _typeNameTable = Module.AddGlobal("csharpc.typenames", TypeTableHeader, constant: true, linkage: LLVMLinkage.Private);
+            _typeNameTable = Module.AddGlobal("csharpc.typenames", TypeNameTableType, constant: true, linkage: LLVMLinkage.Private);
         return _typeNameTable;
     }
 
@@ -190,7 +195,7 @@ public sealed partial class ModuleCodeGen
         if (_getInterfacesUsed)
         {
             // Type.GetInterfaces() lists every interface of every described type. One the program has no
-            // method table for is described lazily (csrt_LazyInterface, FinishTypeMetadata): only what its
+            // method table for is described lazily (FinishTypeMetadata): only what its
             // description points at needs a method table — its definition, its arguments, and (the same
             // way) its own interfaces. int's ~30 generic-math interfaces and each array's IList<T> family
             // were a method table, a name and an entry each: ~190 KB of an expression-tree program.
@@ -222,7 +227,7 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>
-    /// Can Type.GetInterfaces() hand out this interface without a method table (csrt_LazyInterface)? csrt
+    /// Can Type.GetInterfaces() hand out this interface without a method table (a lazy interface, csrt.h)? csrt
     /// composes its name from its definition's and its arguments', so not nested types (their arguments
     /// span the declaring types) nor corelib-internal ones (their names aren't .NET's).
     /// </summary>
@@ -233,16 +238,10 @@ public sealed partial class ModuleCodeGen
 
     private void FinishTypeMetadata()
     {
-        LLVMValueRef Table(string name, LLVMTypeRef entryType, IReadOnlyList<LLVMValueRef> entries)
-        {
-            var init = LlvmContext.ConstArray(entryType, [.. entries]);
-            var array = Module.AddGlobal(name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
-            return Llvm.ConstStruct(Llvm.ConstInt(Llvm.I64, entries.Count), array);
-        }
         if (!_typeInfoTable.IsNull)
         {
-            // Interfaces without a method table that GetInterfaces lists: csrt_LazyInterface descriptions,
-            // referenced as tagged pointers (index + 1 byte), numbered before anything points at them.
+            // Interfaces without a method table that GetInterfaces lists: lazy interface records,
+            // numbered before anything refers to them.
             var lazyIndex = new Dictionary<object, int>(InterfaceIdentity.Instance);
             var lazyOrder = new List<object>();
             // What a description points at must be described already (SelectInterfaces made sure of it while
@@ -269,74 +268,23 @@ public sealed partial class ModuleCodeGen
             }
             foreach (var record in _typeInfoRecords)
                 foreach (var itf in record.Interfaces) Collect(itf);
-            // csrt_TypeInfoTable: the count packs both lengths, and the lazy interfaces follow the entries in
-            // one object { [entries], [lazies] } (csrt.h), so programs without them keep the same table.
-            var lazyType = Llvm.Struct(TypeInfoEntryType, Llvm.Ptr);
-            var entriesType = LlvmContext.Array(TypeInfoEntryType, (ulong)_typeInfoRecords.Count);
-            var lazyArrayType = LlvmContext.Array(lazyType, (ulong)lazyOrder.Count);
-            var tableType = lazyOrder.Count == 0 ? entriesType : Llvm.Struct(entriesType, lazyArrayType);
-            var tableGlobal = Module.AddGlobal("csharpc.typeinfo.entries", tableType, constant: true, linkage: LLVMLinkage.Private);
-            var lazyStart = (long)Types.Target.SizeOf(entriesType);
-            var lazySize = (long)Types.Target.SizeOf(lazyType);
-            LLVMValueRef? InterfaceRef(object entry)
-            {
-                object key = entry;
-                if (entry is INamedTypeSymbol itf)
-                {
-                    var symbolKey = InterfaceKey(itf);
-                    if (_interfaceTables.TryGetValue(symbolKey, out var mt)) return mt;
-                    key = symbolKey;
-                }
-                if (!lazyIndex.TryGetValue(key, out var index)) return null;
-                return Native.LLVMConstInBoundsGEP2(Llvm.I8, tableGlobal, [Llvm.ConstInt(Llvm.I64, lazyStart + index * lazySize + 1)], 1);
-            }
-            LLVMValueRef InterfaceList(IEnumerable<object> interfaces, out int count)
-            {
-                var refs = interfaces.Select(InterfaceRef).OfType<LLVMValueRef>().ToList();
-                count = refs.Count;
-                return refs.Count == 0 ? LlvmContext.Null(Llvm.Ptr) : MtArray("ifaces", refs);
-            }
-            var entries = new List<LLVMValueRef>();
-            foreach (var record in _typeInfoRecords)
-            {
-                var interfaces = InterfaceList(record.Interfaces, out var interfaceCount);
-                entries.Add(Llvm.ConstStruct([.. record.Fields, interfaces,
-                    record.Namespace, record.Assembly, Llvm.ConstUInt(Llvm.I64, record.Flags), Llvm.ConstInt(Llvm.I32, record.ArgumentCount),
-                    Llvm.ConstInt(Llvm.I32, interfaceCount), Llvm.ConstInt(Llvm.I32, record.Rank), Llvm.ConstInt(Llvm.I32, record.Variance)]));
-            }
-            var lazies = new List<LLVMValueRef>();
-            var none = LlvmContext.Null(Llvm.Ptr);
-            foreach (var entry in lazyOrder)
-            {
-                if (entry is HiddenInterface hidden)
-                {
-                    lazies.Add(HiddenInterfaceDescription(hidden, InterfaceList(ClrInterfaceOrder(hidden), out var hiddenCount), hiddenCount));
-                    continue;
-                }
-                var itf = (INamedTypeSymbol)entry;
-                var interfaces = InterfaceList(ClrInterfaceOrder(itf), out var interfaceCount);
-                var arguments = itf.TypeArguments;
-                var variance = VarianceBits(itf.OriginalDefinition, 0);
-                var info = Llvm.ConstStruct(none, none, none, itf.IsGenericType ? MetadataMethodTable(itf.OriginalDefinition) : none, none,
-                    arguments.Length == 0 ? none : MtArray("args", [.. arguments.Select(MetadataMethodTable)]), interfaces,
-                    NamespaceOf(itf) is { } ns ? CString(ns) : none, AssemblyOf(itf) is { } assembly ? CString(assembly) : none,
-                    Llvm.ConstUInt(Llvm.I64, TypeFlags(RealType(itf))), Llvm.ConstInt(Llvm.I32, arguments.Length), Llvm.ConstInt(Llvm.I32, interfaceCount),
-                    Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, variance));
-                lazies.Add(Llvm.ConstStruct(info, CString(Mangler.MetadataName(itf.IsGenericType ? itf.OriginalDefinition : itf))));
-            }
-            var entriesInit = LlvmContext.ConstArray(TypeInfoEntryType, [.. entries]);
-            Native.LLVMSetInitializer(tableGlobal, lazyOrder.Count == 0 ? entriesInit
-                : Llvm.ConstStruct(entriesInit, LlvmContext.ConstArray(lazyType, [.. lazies])));
-            Native.LLVMSetInitializer(_typeInfoTable, Llvm.ConstStruct(
-                Llvm.ConstInt(Llvm.I64, entries.Count | ((long)lazyOrder.Count << 32)), tableGlobal));
+            Native.LLVMSetInitializer(_typeInfoTable, PackTypeInfo(lazyIndex, lazyOrder));
         }
         if (!_typeNameTable.IsNull)
         {
             RegisterKnownMethodTables();
-            // csrt_TypeNameEntry { mt, name (a string or a csrt_TypeNameComposition), unknown, argument_count }
-            var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32);
-            var argumentType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
-            var entries = new List<LLVMValueRef>();
+            var types = new List<LLVMValueRef>();
+            var codes = new List<uint>();
+            var compositions = new List<uint>();
+            var strings = new List<LLVMValueRef>();
+            var stringIndex = new Dictionary<string, uint>(StringComparer.Ordinal);
+            uint String(string text)
+            {
+                if (stringIndex.TryGetValue(text, out var known)) return known;
+                strings.Add(CString(text));
+                return stringIndex[text] = (uint)strings.Count - 1;
+            }
+            var arguments = new List<(int Position, LLVMValueRef Mt)>(); // type indices into `types`, once its entries are all known
             // The method table of each described type (by its .NET type), for composed names' arguments.
             var mtOf = new Dictionary<ITypeSymbol, LLVMValueRef>(SymbolEqualityComparer.Default);
             foreach (var (mt, type) in _typeMts)
@@ -352,22 +300,72 @@ public sealed partial class ModuleCodeGen
                 var fullName = real is null ? null : FullNameOf(real, ref unknown);
                 // A generic instantiation whose arguments all have method tables: the runtime composes its
                 // name from the definition's and the arguments' (csrt.h), each long name stored once.
+                types.Add(mt);
                 if (!unknown && fullName is not null && real is INamedTypeSymbol named && !IsDef(named)
-                    && ChainArguments(named) is { Count: > 0 and <= 64 } arguments
-                    && arguments.All(a => mtOf.ContainsKey(a) && AssemblyOf(a) is not null))
+                    && ChainArguments(named) is { Count: > 0 and <= 64 } typeArguments
+                    && typeArguments.All(a => mtOf.ContainsKey(a) && AssemblyOf(a) is not null))
                 {
-                    var parts = arguments.Select(a => Llvm.ConstStruct(mtOf[a], CString(AssemblyOf(a)!))).ToList();
-                    var init = Llvm.ConstStruct(CString(Mangler.MetadataName(named.OriginalDefinition)), LlvmContext.ConstArray(argumentType, [.. parts]));
-                    var composition = Module.AddGlobal("csharpc.typenames.args", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
-                    entries.Add(Llvm.ConstStruct(mt, composition, Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, arguments.Count)));
+                    codes.Add((uint)compositions.Count << 2 | 3);
+                    compositions.Add(String(Mangler.MetadataName(named.OriginalDefinition)));
+                    compositions.Add((uint)typeArguments.Count);
+                    foreach (var argument in typeArguments)
+                    {
+                        arguments.Add((compositions.Count, mtOf[argument]));
+                        compositions.Add(0);
+                        compositions.Add(String(AssemblyOf(argument)!));
+                    }
                     continue;
                 }
                 // An unknown name is never read (csrt reports it as not supported): no string for it.
-                entries.Add(Llvm.ConstStruct(mt, fullName is null || unknown ? LlvmContext.Null(Llvm.Ptr) : CString(fullName),
-                    Llvm.ConstInt(Llvm.I32, unknown ? 1 : 0), Llvm.ConstInt(Llvm.I32, 0)));
+                codes.Add(unknown ? 1u : fullName is null ? 0u : String(fullName) << 2 | 2);
             }
-            Native.LLVMSetInitializer(_typeNameTable, Table("csharpc.typenames.entries", entryType, entries));
+            var typeIndex = new Dictionary<nint, uint>();
+            for (var i = 0; i < types.Count; i++) typeIndex[types[i].Handle] = (uint)i;
+            foreach (var (position, mt) in arguments)
+            {
+                if (!typeIndex.TryGetValue(mt.Handle, out var index))
+                {
+                    typeIndex[mt.Handle] = index = (uint)types.Count;
+                    types.Add(mt);
+                }
+                compositions[position] = index;
+            }
+            var compBytes = new List<byte>();
+            static void WriteUleb(List<byte> dst, uint v)
+            {
+                while (v >= 0x80) { dst.Add((byte)((v & 0x7fu) | 0x80u)); v >>= 7; }
+                dst.Add((byte)v);
+            }
+            for (var i = 0; i < codes.Count; i++)
+            {
+                if ((codes[i] & 3u) != 3u) continue;
+                var pos = (int)(codes[i] >> 2);
+                var offset = (uint)compBytes.Count;
+                var argCount = compositions[pos + 1];
+                WriteUleb(compBytes, compositions[pos]);
+                WriteUleb(compBytes, argCount);
+                for (var k = 0; k < (int)argCount; k++)
+                {
+                    WriteUleb(compBytes, compositions[pos + 2 + 2 * k]);
+                    WriteUleb(compBytes, compositions[pos + 2 + 2 * k + 1]);
+                }
+                codes[i] = (offset << 2) | 3u;
+            }
+            var narrowCodes = codes.All(c => c <= ushort.MaxValue);
+            var encodedCodes = narrowCodes
+                ? TablePart("csharpc.typenames.codes", Llvm.I16, [.. codes.Select(w => Llvm.ConstUInt(Llvm.I16, w))])
+                : TablePart("csharpc.typenames.codes", Llvm.I32, [.. codes.Select(w => Llvm.ConstUInt(Llvm.I32, w))]);
+            var encodedCompositions = TablePart("csharpc.typenames.compositions", Llvm.I8, [.. compBytes.Select(b => Llvm.ConstUInt(Llvm.I8, b))]);
+            Native.LLVMSetInitializer(_typeNameTable, Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, codes.Count), Llvm.ConstInt(Llvm.I32, narrowCodes ? 1 : 0),
+                TablePart("csharpc.typenames.types", Llvm.Ptr, types), encodedCodes, TablePart("csharpc.typenames.strings", Llvm.Ptr, strings), encodedCompositions));
         }
+    }
+
+    private LLVMValueRef TablePart(string name, LLVMTypeRef type, List<LLVMValueRef> entries)
+    {
+        if (entries.Count == 0) return LlvmContext.Null(Llvm.Ptr);
+        var init = LlvmContext.ConstArray(type, [.. entries]);
+        return Module.AddGlobal(name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
     }
 
     /// <summary>
@@ -509,8 +507,8 @@ public sealed partial class ModuleCodeGen
         }
     }
 
-    /// <summary>The csrt_LazyInterface of a HiddenInterface: no definition Type (csrt reports that as not supported).</summary>
-    private LLVMValueRef HiddenInterfaceDescription(HiddenInterface hidden, LLVMValueRef interfaces, int interfaceCount)
+    /// <summary>The record of a HiddenInterface: no definition Type (csrt reports that as not supported).</summary>
+    private TypeInfoRecord HiddenInterfaceRecord(HiddenInterface hidden)
     {
         var none = LlvmContext.Null(Llvm.Ptr);
         var variance = 0;
@@ -519,21 +517,109 @@ public sealed partial class ModuleCodeGen
             | (hidden.Arguments.Count > 0 ? TI.GenericType | TI.ConstructedGeneric : TI.TypeDefinition);
         var assembly = AssemblyOf(Compilation.GetSpecialType(SpecialType.System_Object)) is { } coreLib && hidden.Assembly == "System.Private.CoreLib"
             ? CString(coreLib) : none;
-        var info = Llvm.ConstStruct(none, none, none, none, none,
-            hidden.Arguments.Count == 0 ? none : MtArray("args", [.. hidden.Arguments.Select(MetadataMethodTable)]), interfaces,
-            CString(hidden.Namespace), assembly, Llvm.ConstUInt(Llvm.I64, flags), Llvm.ConstInt(Llvm.I32, hidden.Arguments.Count),
-            Llvm.ConstInt(Llvm.I32, interfaceCount), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, variance));
-        return Llvm.ConstStruct(info, CString(hidden.FullName));
+        return new TypeInfoRecord
+        {
+            Fields = [none, none, none, none, none], Arguments = [.. hidden.Arguments.Select(MetadataMethodTable)],
+            Namespace = CString(hidden.Namespace), Assembly = assembly, Flags = flags, Rank = 0, Variance = variance, Interfaces = ClrInterfaceOrder(hidden),
+        };
     }
 
-    private LLVMTypeRef TypeInfoEntryType => Llvm.Struct(
-        Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr,
-        Llvm.I64, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32);
-
-    private LLVMValueRef MtArray(string suffix, IReadOnlyList<LLVMValueRef> tables)
+    /// <summary>The record of an interface only GetInterfaces lists (CanDescribeLazily).</summary>
+    private TypeInfoRecord LazyInterfaceRecord(INamedTypeSymbol itf)
     {
-        var init = LlvmContext.ConstArray(Llvm.Ptr, [.. tables]);
-        return Module.AddGlobal("csharpc.typeinfo." + suffix, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+        var none = LlvmContext.Null(Llvm.Ptr);
+        var variance = VarianceBits(itf.OriginalDefinition, 0);
+        return new TypeInfoRecord
+        {
+            Fields = [none, none, none, itf.IsGenericType ? MetadataMethodTable(itf.OriginalDefinition) : none, none],
+            Arguments = [.. itf.TypeArguments.Select(MetadataMethodTable)],
+            Namespace = NamespaceOf(itf) is { } ns ? CString(ns) : none, Assembly = AssemblyOf(itf) is { } assembly ? CString(assembly) : none,
+            Flags = TypeFlags(RealType(itf)), Rank = 0, Variance = variance, Interfaces = ClrInterfaceOrder(itf),
+        };
+    }
+
+    /// <summary>
+    /// The csrt_TypeInfoTable (csrt.h): pointer-free records that refer to types by index, with each distinct argument or interface
+    /// list and each namespace/assembly pair stored once.
+    /// </summary>
+    private LLVMValueRef PackTypeInfo(Dictionary<object, int> lazyIndex, List<object> lazyOrder)
+    {
+        var records = _typeInfoRecords.ToList();
+        foreach (var lazy in lazyOrder) records.Add(lazy is HiddenInterface hidden ? HiddenInterfaceRecord(hidden) : LazyInterfaceRecord((INamedTypeSymbol)lazy));
+
+        var types = new List<LLVMValueRef>();
+        var typeIndex = new Dictionary<nint, uint>();
+        foreach (var record in _typeInfoRecords)
+        {
+            types.Add(record.Fields[0]);
+            typeIndex.Add(record.Fields[0].Handle, (uint)types.Count);
+        }
+        uint Ref(LLVMValueRef mt)
+        {
+            if (mt.Handle == LlvmContext.Null(Llvm.Ptr).Handle) return 0;
+            if (typeIndex.TryGetValue(mt.Handle, out var known)) return known;
+            types.Add(mt); // referred to, not described
+            return typeIndex[mt.Handle] = (uint)types.Count;
+        }
+
+        // Every reference first: a lazy interface's number follows all of the types'.
+        const uint LazyTag = 0x80000000;
+        var lists = new List<uint>();
+        var lazyPositions = new List<int>(); // a variance word may have any bit set: only these words are lazy interfaces
+        var listStarts = new Dictionary<string, uint>(StringComparer.Ordinal);
+        uint List(List<uint> items, uint? variance)
+        {
+            var key = string.Join(',', items) + "|" + variance;
+            if (listStarts.TryGetValue(key, out var start)) return start;
+            listStarts[key] = start = (uint)lists.Count;
+            lists.Add((uint)items.Count);
+            foreach (var item in items)
+            {
+                if ((item & LazyTag) != 0) lazyPositions.Add(lists.Count);
+                lists.Add(item);
+            }
+            if (variance is { } v) lists.Add(v);
+            return start;
+        }
+        uint? InterfaceRef(object entry)
+        {
+            object key = entry;
+            if (entry is INamedTypeSymbol itf)
+            {
+                var symbolKey = InterfaceKey(itf);
+                if (_interfaceTables.TryGetValue(symbolKey, out var mt)) return Ref(mt);
+                key = symbolKey;
+            }
+            return lazyIndex.TryGetValue(key, out var index) ? LazyTag | (uint)index : null;
+        }
+        var names = new List<LLVMValueRef>();
+        var nameIndex = new Dictionary<(nint, nint), int>();
+        int Names(LLVMValueRef ns, LLVMValueRef assembly)
+        {
+            if (nameIndex.TryGetValue((ns.Handle, assembly.Handle), out var known)) return known;
+            names.Add(Llvm.ConstStruct(ns, assembly));
+            return nameIndex[(ns.Handle, assembly.Handle)] = names.Count - 1;
+        }
+        List([], 0); // no arguments (and, when interfaces refer to it, no interfaces)
+        var packed = new List<LLVMValueRef>();
+        foreach (var record in records)
+        {
+            var arguments = record.Arguments.Select(Ref).ToList();
+            var interfaces = record.Interfaces.Select(InterfaceRef).OfType<uint>().ToList();
+            var flags = record.Flags | (ulong)checked((ushort)record.Rank) << TI.RankShift;
+            LLVMValueRef Word(uint value) => Llvm.ConstUInt(Llvm.I32, value);
+            packed.Add(Llvm.ConstStruct(Word((uint)flags), Word((uint)(flags >> 32)),
+                Word(Ref(record.Fields[1])), Word(Ref(record.Fields[2])), Word(Ref(record.Fields[3])), Word(Ref(record.Fields[4])),
+                Word(List(arguments, (uint)record.Variance)), Word(interfaces.Count == 0 ? 0 : List(interfaces, null)), Word((uint)Names(record.Namespace, record.Assembly))));
+        }
+        foreach (var position in lazyPositions) lists[position] = (uint)types.Count + 1 + (lists[position] & ~LazyTag);
+        var refs = lists.Select(r => Llvm.ConstUInt(Llvm.I32, r)).ToList();
+        var lazyNames = lazyOrder.Select(lazy => CString(lazy is HiddenInterface hidden ? hidden.FullName
+            : Mangler.MetadataName(((INamedTypeSymbol)lazy).IsGenericType ? ((INamedTypeSymbol)lazy).OriginalDefinition : (INamedTypeSymbol)lazy))).ToList();
+        var recordType = Llvm.Struct([.. Enumerable.Repeat(Llvm.I32, 9)]);
+        return Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, _typeInfoRecords.Count), Llvm.ConstInt(Llvm.I32, types.Count), Llvm.ConstInt(Llvm.I32, lazyOrder.Count),
+            Llvm.ConstInt(Llvm.I32, 0), TablePart("csharpc.typeinfo.types", Llvm.Ptr, types), TablePart("csharpc.typeinfo.records", recordType, packed), TablePart("csharpc.typeinfo.refs", Llvm.I32, refs),
+            TablePart("csharpc.typeinfo.names", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), names), TablePart("csharpc.typeinfo.lazynames", Llvm.Ptr, lazyNames));
     }
 
     private INamedTypeSymbol InterfaceKey(INamedTypeSymbol itf) => (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(itf, Compilation));
@@ -576,10 +662,10 @@ public sealed partial class ModuleCodeGen
         var assembly = AssemblyOf(Compilation.GetSpecialType(SpecialType.System_Object));
         return new TypeInfoRecord
         {
-            Fields = [mt, MetadataMethodTable(typeInfo), none, none, none, none],
+            Fields = [mt, MetadataMethodTable(typeInfo), none, none, none],
             Namespace = CString("System"), Assembly = assembly is null ? none : CString(assembly),
             Flags = TI.Class | TI.Sealed | TI.NotPublic | TI.TypeDefinition | TI.ReferenceType,
-            ArgumentCount = 0, Rank = 0, Variance = 0, Interfaces = ClrInterfaceOrder(typeInfo, out _),
+            Rank = 0, Variance = 0, Interfaces = ClrInterfaceOrder(typeInfo, out _),
         };
     }
 
@@ -621,9 +707,10 @@ public sealed partial class ModuleCodeGen
         if (described is SynthesizedType synthesized) return SynthesizedRecord(mt, synthesized);
         if (described is RuntimeTypeMarker) return RuntimeTypeRecord(mt);
         var none = LlvmContext.Null(Llvm.Ptr);
-        LLVMValueRef baseMt = none, element = none, definition = none, declaring = none, arguments = none;
+        LLVMValueRef baseMt = none, element = none, definition = none, declaring = none;
+        IReadOnlyList<LLVMValueRef> arguments = [];
         LLVMValueRef namespaceName = none, assembly = none;
-        int argumentCount = 0, rank = 0, variance = 0;
+        int rank = 0, variance = 0;
         ulong flags;
         List<object> interfaces = [];
         LLVMValueRef Str(string? s) => s is null ? none : CString(s);
@@ -692,10 +779,9 @@ public sealed partial class ModuleCodeGen
                     {
                         definition = MetadataMethodTable(named.OriginalDefinition);
                         var owner = named.OriginalDefinition;
-                        arguments = MtArray("args", IsDef(named)
+                        arguments = IsDef(named)
                             ? [.. chain.Select((_, i) => GenericParameterMethodTable(owner, i))]
-                            : [.. chain.Select(MetadataMethodTable)]);
-                        argumentCount = chain.Count;
+                            : [.. chain.Select(MetadataMethodTable)];
                         if (!IsDef(named)) variance = VarianceBits(named.OriginalDefinition, chain.Count - named.TypeParameters.Length);
                     }
                     if (named.ContainingType is { } outer) declaring = MetadataMethodTable(outer.OriginalDefinition);
@@ -705,9 +791,9 @@ public sealed partial class ModuleCodeGen
         }
         return new TypeInfoRecord
         {
-            Fields = [mt, baseMt, element, definition, declaring, arguments],
+            Fields = [mt, baseMt, element, definition, declaring], Arguments = arguments,
             Namespace = namespaceName, Assembly = assembly, Flags = flags,
-            ArgumentCount = argumentCount, Rank = rank, Variance = variance, Interfaces = interfaces,
+            Rank = rank, Variance = variance, Interfaces = interfaces,
         };
     }
 
@@ -750,7 +836,7 @@ public sealed partial class ModuleCodeGen
         public const ulong ReferenceType = 1UL << 32, NoHierarchy = 1UL << 33, Serializable = 1UL << 34,
             ArrayInterface = 1UL << 35, NoInterfaces = 1UL << 36, InterfacesInexact = 1UL << 37;
         public const ulong MetadataSerializable = 1UL << 31, BeforeFieldInit = 1UL << 38, SequentialLayout = 1UL << 39, ExplicitLayout = 1UL << 44, SpecialName = 1UL << 47;
-        public const int ElementClassShift = 40, StringFormatShift = 45;
+        public const int ElementClassShift = 40, StringFormatShift = 45, RankShift = 48;
     }
 
     /// <summary>The Type property a flag answers, by getter name (BclValueTypes.Reflection.cs).</summary>

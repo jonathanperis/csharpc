@@ -16,14 +16,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-// `info`: the type's metadata, cached on first use (info_of). A Type object stands for one type for good, and the lookup by method
-// table was most of Type.IsInstanceOfType and Type.BaseType in componentmodel_throughput (#349). The first two fields are what
-// csrt.c's ArrayTypeObject and the compiler read.
-typedef struct { const csrt_MethodTable* mt; const csrt_MethodTable* target; const struct csrt_TypeInfo* info; } TypeObject;
+// `info`: the type's metadata, cached on first use (info_of). `flags`: CSRT_TI_* flags, cached directly by csrt_type_flag
+// and info_of with CSRT_TYPE_FLAGS_KNOWN so repeated flag checks avoid unpacking or locking. A Type object stands for one
+// type for good, and the lookup by method table was most of Type.IsInstanceOfType and Type.BaseType in
+// componentmodel_throughput (#349). The first two fields are what csrt.c's ArrayTypeObject and the compiler read.
+typedef struct { const csrt_MethodTable* mt; const csrt_MethodTable* target; const struct csrt_TypeInfo* info; uint64_t flags; } TypeObject;
+#define CSRT_TYPE_FLAGS_MASK (((uint64_t)1 << CSRT_TI_RANK_SHIFT) - 1)
+#define CSRT_TYPE_FLAGS_KNOWN (1ull << 63)
+#define CSRT_COLD __attribute__((minsize))
 
-static csrt_String* type_to_string(void* o);
+CSRT_COLD static csrt_String* type_to_string(void* o);
 int32_t csrt_type_get_hash_code(void* o);
-static void* type_virtual_unsupported(void);
+CSRT_COLD static void* type_virtual_unsupported(void);
 // Type members reach the runtime through the compiler's Type handlers, not this vtable. A MemberInfo
 // virtual called on a Type through a MemberInfo-typed reference lands in the slots after Object's:
 // they throw instead of running whatever data would follow a three-slot vtable.
@@ -33,6 +37,10 @@ const struct { csrt_MethodTable header; void* vtable[3 + TYPE_MEMBERINFO_SLOTS];
     { (void*)type_to_string, (void*)csrt_object_equals_default, (void*)csrt_type_get_hash_code,
       [3 ... 3 + TYPE_MEMBERINFO_SLOTS - 1] = (void*)type_virtual_unsupported },
 };
+
+// Method tables sit at addresses whose low bits follow their sizes, so the bits above the alignment collide in runs
+// (a probe sequence per run): a multiplicative hash spreads them, and the probes no longer depend on the layout.
+static inline size_t mt_hash(const void* mt) { return (size_t)(((uint64_t)(uintptr_t)mt * 0x9E3779B97F4A7C15ull) >> 40); }
 
 // Open-addressing cache in .bss — the conservative GC scans the executable's data segments, so
 // the Type objects referenced from here stay alive.
@@ -44,7 +52,7 @@ static struct { const csrt_MethodTable* key; TypeObject* value; } s_types[TYPE_C
 // once could see a key whose value was still NULL, or create two Type objects for one type
 // (typeof(X) != typeof(X)).
 TypeObject* csrt_type_from_mt(const csrt_MethodTable* mt) {
-    size_t h = ((uintptr_t)mt >> 4) & (TYPE_CACHE_SIZE - 1);
+    size_t h = ((uintptr_t)mt >> 4) & (TYPE_CACHE_SIZE - 1);  // the hot path: a shift (the indexes below spread better, once per type)
     for (size_t probe = 0; probe < TYPE_CACHE_SIZE;) {
         const csrt_MethodTable* key = __atomic_load_n(&s_types[h].key, __ATOMIC_ACQUIRE);
         if (!key) {
@@ -133,7 +141,7 @@ csrt_String* csrt_type_namespace(TypeObject* t) {
     return end ? from_utf8(n, (size_t)(end - n)) : NULL;
 }
 
-static csrt_String* type_to_string(void* o) { return csrt_type_full_name(o); }
+CSRT_COLD static csrt_String* type_to_string(void* o) { return csrt_type_full_name(o); }
 
 /// Type.GetHashCode(): Type objects are canonical per method table, so the method table's address identifies one as well as the
 /// object's would. Mixed (Fibonacci hashing) rather than taken as is: Dictionary<Type, ...> and Hashtable buckets then don't depend
@@ -179,11 +187,14 @@ static const csrt_MethodTable mt_invalid_operation = { NULL, "System.InvalidOper
 static const csrt_MethodTable mt_argument = { NULL, "System.ArgumentException", 0, 0, NULL, 0, 0 };
 static const csrt_MethodTable mt_argument_null = { NULL, "System.ArgumentNullException", 0, 0, NULL, 0, 0 };
 
+// Runs once per type asked for: small code, not unrolled copies.
+#define CSRT_ONCE_PER_TYPE __attribute__((noinline, minsize))
+
 // mt -> table entry, open addressing over pointers into the constant table. A program has at most
 // one table of each kind, so each index is built once.
 typedef struct { const void** slots; size_t mask; } Index;
 
-static void build_index(Index* index, const void* entries, int64_t count, size_t stride) {
+CSRT_ONCE_PER_TYPE static void build_index_slow(Index* index, const void* entries, int64_t count, size_t stride) {
     if (__atomic_load_n(&index->slots, __ATOMIC_ACQUIRE)) return;
     size_t size = 16;
     while (size < (size_t)count * 2) size <<= 1;
@@ -192,7 +203,7 @@ static void build_index(Index* index, const void* entries, int64_t count, size_t
     for (int64_t i = 0; i < count; i++) {
         const void* entry = (const char*)entries + (size_t)i * stride;
         const csrt_MethodTable* key = *(const csrt_MethodTable* const*)entry;
-        size_t h = ((uintptr_t)key >> 4) & (size - 1);
+        size_t h = mt_hash(key) & (size - 1);
         while (slots[h]) h = (h + 1) & (size - 1);
         slots[h] = entry;
     }
@@ -203,58 +214,111 @@ static void build_index(Index* index, const void* entries, int64_t count, size_t
         free(slots);
 }
 
-static const void* index_find(const Index* index, const csrt_MethodTable* mt) {
+static inline void build_index(Index* index, const void* entries, int64_t count, size_t stride) {
+    if (__builtin_expect(!__atomic_load_n(&index->slots, __ATOMIC_ACQUIRE), 0))
+        build_index_slow(index, entries, count, stride);
+}
+
+static inline const void* index_find(const Index* index, const csrt_MethodTable* mt) {
     const void** slots = __atomic_load_n(&index->slots, __ATOMIC_ACQUIRE);
     if (!slots) return NULL;
-    for (size_t h = ((uintptr_t)mt >> 4) & index->mask;; h = (h + 1) & index->mask) {
-        const void* entry = slots[h];
+    for (size_t h = mt_hash(mt) & index->mask;; h = (h + 1) & index->mask) {
+        const void* entry = __atomic_load_n(&slots[h], __ATOMIC_ACQUIRE);
         if (!entry || *(const csrt_MethodTable* const*)entry == mt) return entry;
     }
 }
 
-static Index s_info_index;
+static Index s_type_index;  // method table -> its place in the metadata table's `types`
+static Index s_info_index;  // method table -> its csrt_TypeInfo: those asked for so far (sized for all of them)
 static Index s_name_index;
 
 static const csrt_TypeInfo* synthesized_info_for(const csrt_MethodTable* mt); // below, with CreateInstance
 
-/// An interface made from a csrt_LazyInterface: its method table, then its metadata.
+/// An interface made from a lazy interface record: its method table, then its metadata.
 typedef struct {
     csrt_MethodTable mt;
     csrt_TypeInfo info;
-    const csrt_LazyInterface* lazy;
+    const char* name;       // lazy_names[k]
     const char* full_name;  // Type.FullName, composed on first use
 } SynthesizedInterface;
 
-static const csrt_MethodTable** s_lazy_mts;  // per csrt_LazyInterface of the program's table
+/// Synthesized T[] TypeInfo entries for Array.CreateInstance / MakeArrayType when the program never
+/// named T[] at compile time (DI / configuration binders). Compile-time tables stay preferred.
+typedef struct { csrt_ArrayMethodTable array_mt; csrt_TypeInfo info; char* name; } SynthesizedArray;
+
+/// By-ref types ("System.Int32&") exist only for reflection: csrt makes one per element type that is asked for.
+typedef struct SynthesizedByRef {
+    csrt_MethodTable mt;
+    csrt_TypeInfo info;
+    struct SynthesizedByRef* next;
+    const char* full_name;  // Type.FullName, composed on first use
+} SynthesizedByRef;
+
+static const csrt_MethodTable** s_lazy_mts;  // per lazy interface of the program's table
+
+static const csrt_MethodTable* type_ref(const csrt_TypeInfoTable* table, uint32_t ref) { return ref ? table->types[ref - 1] : NULL; }
+
+/// How many method table pointers unpack() writes for a record's lists.
+static size_t unpacked_lists(const csrt_TypeInfoTable* table, const csrt_TypeRecord* r) {
+    return (size_t)table->refs[r->generic_args] + table->refs[r->interfaces];
+}
+
+/// `info` from a record; `lists` has room for its lists.
+CSRT_ONCE_PER_TYPE static void unpack(const csrt_TypeInfoTable* table, const csrt_TypeRecord* r, const csrt_MethodTable* mt, csrt_TypeInfo* info, const csrt_MethodTable** lists) {
+    info->mt = mt;
+    info->base = type_ref(table, r->base);
+    info->element = type_ref(table, r->element);
+    info->definition = type_ref(table, r->definition);
+    info->declaring = type_ref(table, r->declaring);
+    info->namespace_name = table->names[r->names].namespace_name;
+    info->assembly = table->names[r->names].assembly;
+    info->flags = CSRT_TYPE_RECORD_FLAGS(r) & CSRT_TYPE_FLAGS_MASK;
+    const uint32_t* args = table->refs + r->generic_args;
+    const uint32_t* interfaces = table->refs + r->interfaces;
+    info->generic_count = *args++;
+    info->interface_count = *interfaces++;
+    info->rank = r->flags_high >> (CSRT_TI_RANK_SHIFT - 32);
+    info->variance = args[info->generic_count];
+    info->generic_args = lists;
+    for (uint32_t k = 0; k < info->generic_count; k++) *lists++ = type_ref(table, args[k]);
+    info->interfaces = lists;
+    for (uint32_t k = 0; k < info->interface_count; k++) {
+        uint32_t ref = interfaces[k];
+        *lists++ = ref > table->type_count ? (const csrt_MethodTable*)(((uintptr_t)(ref - table->type_count - 1) << 1) | 1) : type_ref(table, ref);
+    }
+}
 
 /// The method table of a lazily described interface, made once (NULL when out of memory).
-static const csrt_MethodTable* lazy_interface_mt(const csrt_LazyInterface* lazy) {
+CSRT_ONCE_PER_TYPE static const csrt_MethodTable* lazy_interface_mt(uint32_t index) {
     const csrt_TypeInfoTable* table = __atomic_load_n(&s_table, __ATOMIC_ACQUIRE);
     const csrt_MethodTable** cache = __atomic_load_n(&s_lazy_mts, __ATOMIC_ACQUIRE);
     if (!cache) {
-        const csrt_MethodTable** fresh = calloc((size_t)CSRT_TYPEINFO_LAZY_COUNT(table), sizeof *fresh);
+        const csrt_MethodTable** fresh = calloc(table->lazy_count, sizeof *fresh);
         if (!fresh) return NULL;
         const csrt_MethodTable** expected = NULL;
         if (__atomic_compare_exchange_n(&s_lazy_mts, &expected, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) cache = fresh;
         else { free(fresh); cache = expected; }
     }
-    size_t index = (size_t)(lazy - CSRT_TYPEINFO_LAZY(table));
     const csrt_MethodTable* known = __atomic_load_n(&cache[index], __ATOMIC_ACQUIRE);
     if (known) return known;
+    const csrt_TypeRecord* record = &table->records[table->count + index];
+    const char* definition = table->lazy_names[index];
+    SynthesizedInterface* s = calloc(1, sizeof *s + unpacked_lists(table, record) * sizeof(csrt_MethodTable*));
+    if (!s) return NULL;
+    unpack(table, record, &s->mt, &s->info, (const csrt_MethodTable**)(s + 1));
     // The method table's name, as the compiler spells it (Mangler.MetadataName): "Def`1[Arg1,Arg2]".
-    size_t length = strlen(lazy->name) + 3;
-    for (uint32_t i = 0; i < lazy->info.generic_count; i++) length += strlen(lazy->info.generic_args[i]->name) + 1;
+    size_t length = strlen(definition) + 3;
+    for (uint32_t i = 0; i < s->info.generic_count; i++) length += strlen(s->info.generic_args[i]->name) + 1;
     char* name = malloc(length);
-    SynthesizedInterface* s = calloc(1, sizeof *s);
-    if (!name || !s) { free(name); free(s); return NULL; }
-    size_t used = strlen(lazy->name);
-    memcpy(name, lazy->name, used);
-    if (lazy->info.generic_count) {
+    if (!name) { free(s); return NULL; }
+    size_t used = strlen(definition);
+    memcpy(name, definition, used);
+    if (s->info.generic_count) {
         name[used++] = '[';
-        for (uint32_t i = 0; i < lazy->info.generic_count; i++) {
+        for (uint32_t i = 0; i < s->info.generic_count; i++) {
             if (i) name[used++] = ',';
-            size_t n = strlen(lazy->info.generic_args[i]->name);
-            memcpy(name + used, lazy->info.generic_args[i]->name, n);
+            size_t n = strlen(s->info.generic_args[i]->name);
+            memcpy(name + used, s->info.generic_args[i]->name, n);
             used += n;
         }
         name[used++] = ']';
@@ -262,9 +326,7 @@ static const csrt_MethodTable* lazy_interface_mt(const csrt_LazyInterface* lazy)
     name[used] = 0;
     s->mt.name = name;
     s->mt.flags = CSRT_MT_INTERFACE | CSRT_MT_SYNTHESIZED_INTERFACE;
-    s->info = lazy->info;
-    s->info.mt = &s->mt;
-    s->lazy = lazy;
+    s->name = definition;
     const csrt_MethodTable* expected = NULL;
     if (!__atomic_compare_exchange_n(&cache[index], &expected, &s->mt, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         free(name);
@@ -274,37 +336,68 @@ static const csrt_MethodTable* lazy_interface_mt(const csrt_LazyInterface* lazy)
     return &s->mt;
 }
 
-/// An entry of a csrt_TypeInfo's `interfaces`: a method table, or a tagged csrt_LazyInterface (csrt.h).
+/// An entry of a csrt_TypeInfo's `interfaces`: a method table, or a tagged lazy interface (csrt.h).
 /// NULL after throwing OutOfMemoryException.
 static const csrt_MethodTable* interface_at(const csrt_TypeInfo* info, uint32_t i) {
     const csrt_MethodTable* entry = info->interfaces[i];
     if (!((uintptr_t)entry & 1)) return entry;
-    const csrt_MethodTable* mt = lazy_interface_mt((const csrt_LazyInterface*)((uintptr_t)entry - 1));
+    const csrt_MethodTable* mt = lazy_interface_mt((uint32_t)((uintptr_t)entry >> 1));
     if (!mt) csrt_throw_out_of_memory(NULL);
     return mt;
+}
+
+/// The reference csrt_TypeRecords use for `mt` (0: none does).
+static uint32_t ref_to(const csrt_TypeInfoTable* table, const csrt_MethodTable* mt) {
+    build_index(&s_type_index, table->types, table->type_count, sizeof(void*));
+    const csrt_MethodTable* const* entry = index_find(&s_type_index, mt);
+    return entry ? (uint32_t)(entry - table->types) + 1 : 0;
+}
+
+/// The csrt_TypeInfo of a described type, unpacked and published in s_info_index (NULL: not described, or out of memory after throwing).
+CSRT_ONCE_PER_TYPE static const csrt_TypeInfo* unpack_type(const csrt_TypeInfoTable* table, const csrt_MethodTable* mt) {
+    uint32_t ref = ref_to(table, mt);
+    if (!ref || ref > table->count) return NULL;
+    const void** slots = __atomic_load_n(&s_info_index.slots, __ATOMIC_ACQUIRE);
+    size_t mask = s_type_index.mask;
+    if (!slots) {
+        const void** fresh = calloc(mask + 1, sizeof *fresh);
+        if (!fresh) { csrt_throw_out_of_memory(NULL); return NULL; }
+        s_info_index.mask = mask;  // every thread stores the same value before the slots are published
+        if (__atomic_compare_exchange_n(&s_info_index.slots, &slots, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) slots = fresh;
+        else free(fresh);
+    }
+    const csrt_TypeRecord* record = &table->records[ref - 1];
+    csrt_TypeInfo* info = calloc(1, sizeof *info + unpacked_lists(table, record) * sizeof(csrt_MethodTable*));
+    if (!info) { csrt_throw_out_of_memory(NULL); return NULL; }
+    unpack(table, record, mt, info, (const csrt_MethodTable**)(info + 1));
+    for (size_t h = mt_hash(mt) & mask;; h = (h + 1) & mask) {
+        const void* published = NULL;
+        if (__atomic_compare_exchange_n(&slots[h], &published, info, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return info;
+        if (((const csrt_TypeInfo*)published)->mt == mt) { free(info); return published; }  // another thread's
+    }
 }
 
 static const csrt_TypeInfo* lookup_info(const csrt_MethodTable* mt) {
     const csrt_TypeInfoTable* table = __atomic_load_n(&s_table, __ATOMIC_ACQUIRE);
     if (!table) return NULL;
-    build_index(&s_info_index, table->entries, CSRT_TYPEINFO_COUNT(table), sizeof(csrt_TypeInfo));
     const csrt_TypeInfo* found = index_find(&s_info_index, mt);
     if (found) return found;
-    // Not in the table: an interface csrt made from a csrt_LazyInterface, or a synthesized array.
+    // An interface csrt made from a lazy interface record; a described type not asked for before; a synthesized array.
     if (mt && (mt->flags & CSRT_MT_SYNTHESIZED_INTERFACE)) return &((const SynthesizedInterface*)mt)->info;
+    if ((found = unpack_type(table, mt))) return found;
     return synthesized_info_for(mt);
 }
 
-static void throw_utf8(const csrt_MethodTable* type, const char* message) { csrt_throw(type, csrt_string_from_utf8(message)); }
+CSRT_COLD static void throw_utf8(const csrt_MethodTable* type, const char* message) { csrt_throw(type, csrt_string_from_utf8(message)); }
 
-static void* type_virtual_unsupported(void) {
+CSRT_COLD static void* type_virtual_unsupported(void) {
     throw_utf8(&mt_not_supported, "Calling a MemberInfo member on a System.Type through a MemberInfo-typed reference is not supported by csharpc yet.");
     return NULL;
 }
 
 /// A type or query the compile-time metadata doesn't describe: an explicit NotSupportedException
 /// rather than a wrong answer.
-static void throw_unsupported(const csrt_MethodTable* mt, const char* what) {
+CSRT_COLD static void throw_unsupported(const csrt_MethodTable* mt, const char* what) {
     char message[512];
     snprintf(message, sizeof message, "%s of type '%s' is not supported by csharpc yet.", what, mt && mt->name ? mt->name : "?");
     throw_utf8(&mt_not_supported, message);
@@ -325,16 +418,60 @@ static const csrt_TypeInfo* info_of(TypeObject* t, const csrt_TypeInfoTable* tab
     if (!__atomic_load_n(&s_table, __ATOMIC_ACQUIRE)) __atomic_store_n(&s_table, table, __ATOMIC_RELEASE);
     const csrt_TypeInfo* info = info_for(t->target);
     // Every thread computes the same pointer, so a race only stores it twice.
-    if (info) __atomic_store_n(&t->info, info, __ATOMIC_RELEASE);
+    if (info) {
+        __atomic_store_n(&t->flags, (info->flags & CSRT_TYPE_FLAGS_MASK) | CSRT_TYPE_FLAGS_KNOWN, __ATOMIC_RELEASE);
+        __atomic_store_n(&t->info, info, __ATOMIC_RELEASE);
+    }
     return info;
 }
 
 static TypeObject* type_or_null(const csrt_MethodTable* mt) { return mt ? csrt_type_from_mt(mt) : NULL; }
 
+/// Slow path for csrt_type_flag: reads packed records and synthesized TypeInfos directly without unpacking or
+/// touching s_table so flag-only programs (tests/size/typeinfo.cs) LTO-strip the unpacker, index builder, and refs.
+CSRT_ONCE_PER_TYPE static bool type_flag_slow(TypeObject* t, const csrt_TypeInfoTable* table, uint64_t mask) {
+    if (!t) { csrt_throw_null_reference(); return false; }
+    const csrt_TypeInfo* cached = __atomic_load_n(&t->info, __ATOMIC_ACQUIRE);
+    uint64_t flags;
+    if (cached) {
+        flags = cached->flags;
+    } else {
+        const csrt_MethodTable* mt = t->target;
+        if (mt && (mt->flags & CSRT_MT_SYNTHESIZED_INTERFACE)) {
+            flags = ((const SynthesizedInterface*)mt)->info.flags;
+        } else if (mt && (mt->flags & CSRT_MT_BYREF)) {
+            flags = ((const SynthesizedByRef*)mt)->info.flags;
+        } else if (mt && (mt->flags & CSRT_MT_SYNTHESIZED_ARRAY)) {
+            flags = ((const SynthesizedArray*)mt)->info.flags;
+        } else {
+            const csrt_TypeRecord* record = NULL;
+            if (mt) {
+                if (__atomic_load_n(&s_type_index.slots, __ATOMIC_ACQUIRE)) {
+                    const csrt_MethodTable* const* entry = index_find(&s_type_index, mt);
+                    if (entry && (size_t)(entry - table->types) < table->count)
+                        record = &table->records[entry - table->types];
+                } else {
+                    for (uint32_t i = 0; i < table->count; i++)
+                        if (table->types[i] == mt) { record = &table->records[i]; break; }
+                }
+            }
+            if (!record) { throw_unsupported(mt, "Reflection"); return false; }
+            flags = CSRT_TYPE_RECORD_FLAGS(record) & CSRT_TYPE_FLAGS_MASK;
+        }
+    }
+    __atomic_store_n(&t->flags, (flags & CSRT_TYPE_FLAGS_MASK) | CSRT_TYPE_FLAGS_KNOWN, __ATOMIC_RELEASE);
+    return (flags & CSRT_TYPE_FLAGS_MASK & mask) != 0;
+}
+
 /// Boolean Type properties (IsClass, IsGenericType, ...): one bit each, computed at compile time.
+/// Small enough to inline into hot reflection callers; `mask` is always a CSRT_TI_* bit below CSRT_TI_RANK_SHIFT.
 bool csrt_type_flag(TypeObject* t, const csrt_TypeInfoTable* table, uint64_t mask) {
-    const csrt_TypeInfo* info = info_of(t, table);
-    return info && (info->flags & mask) != 0;
+    if (__builtin_expect(t != NULL, 1)) {
+        uint64_t flags = __atomic_load_n(&t->flags, __ATOMIC_ACQUIRE);
+        if (__builtin_expect((flags & CSRT_TYPE_FLAGS_KNOWN) != 0, 1))
+            return (flags & mask) != 0;
+    }
+    return type_flag_slow(t, table, mask);
 }
 
 /// Type.Attributes (System.Reflection.TypeAttributes) from the flags the compiler records.
@@ -468,13 +605,13 @@ static bool name_equals(const char* n, const uint16_t* s, int32_t length, bool i
 TypeObject* csrt_type_find(csrt_String* name, bool ignore_case, const csrt_TypeInfoTable* table) {
     if (!name) { csrt_throw_null_reference(); return NULL; }
     if (!__atomic_load_n(&s_table, __ATOMIC_ACQUIRE)) __atomic_store_n(&s_table, table, __ATOMIC_RELEASE);
-    for (int64_t i = 0; i < CSRT_TYPEINFO_COUNT(table); i++) {
-        const csrt_TypeInfo* info = &table->entries[i];
-        if (!info->mt || !info->mt->name || (info->flags & CSRT_TI_GENERIC_PARAMETER)) continue;
-        if (name_equals(info->mt->name, name->chars, name->length, ignore_case)) return csrt_type_from_mt(info->mt);
+    for (uint32_t i = 0; i < table->count; i++) {
+        const csrt_MethodTable* mt = table->types[i];
+        if (!mt || !mt->name || (table->records[i].flags_low & CSRT_TI_GENERIC_PARAMETER)) continue;
+        if (name_equals(mt->name, name->chars, name->length, ignore_case)) return csrt_type_from_mt(mt);
     }
-    for (int64_t i = 0; i < CSRT_TYPEINFO_LAZY_COUNT(table); i++) {
-        const csrt_MethodTable* mt = lazy_interface_mt(&CSRT_TYPEINFO_LAZY(table)[i]);
+    for (uint32_t i = 0; i < table->lazy_count; i++) {
+        const csrt_MethodTable* mt = lazy_interface_mt(i);
         if (!mt) { csrt_throw_out_of_memory(NULL); return NULL; }
         if (name_equals(mt->name, name->chars, name->length, ignore_case)) return csrt_type_from_mt(mt);
     }
@@ -658,55 +795,81 @@ csrt_String* csrt_type_assembly_name(TypeObject* t, const csrt_TypeInfoTable* ta
 /// Type.FullName: the method table's name, unless the (small) name table says otherwise — generic
 /// instantiations list assembly-qualified arguments, generic parameters have none.
 /// NULL for a null FullName (and after throwing).
-static const char* composed_full_name(const csrt_TypeNameTable* names, const csrt_TypeNameEntry* entry, int depth);
+CSRT_ONCE_PER_TYPE static const char* composed_full_name(const csrt_TypeNameTable* names, uint32_t index, int depth);
+
+CSRT_COLD static uint32_t read_uleb(const uint8_t** p) {
+    uint32_t v = 0, s = 0;
+    for (;;) {
+        uint8_t b = *(*p)++;
+        v |= (uint32_t)(b & 0x7fu) << s;
+        if (!(b & 0x80u)) return v;
+        s += 7;
+    }
+}
+
+static inline uint32_t name_code(const csrt_TypeNameTable* names, uint32_t index) {
+    return (names->flags & CSRT_TYPE_NAME_CODES16) ? ((const uint16_t*)names->codes)[index] : ((const uint32_t*)names->codes)[index];
+}
+
+/// The index in the name table of a type with a code, or -1.
+CSRT_COLD static int64_t name_index(const csrt_TypeNameTable* names, const csrt_MethodTable* mt) {
+    build_index(&s_name_index, names->types, names->count, sizeof(void*));
+    const csrt_MethodTable* const* entry = index_find(&s_name_index, mt);
+    return entry ? entry - names->types : -1;
+}
 
 /// FullName of a generic argument's type (NULL: unknown, too deep, or out of memory).
-static const char* argument_full_name(const csrt_TypeNameTable* names, const csrt_MethodTable* mt, int depth) {
-    const csrt_TypeNameEntry* entry = index_find(&s_name_index, mt);
-    if (!entry) return mt->name;
-    if (entry->unknown) return NULL;
-    return entry->argument_count ? composed_full_name(names, entry, depth + 1) : (const char*)entry->name;
+CSRT_COLD static inline const char* argument_full_name(const csrt_TypeNameTable* names, const csrt_MethodTable* mt, int depth) {
+    int64_t index = name_index(names, mt);
+    if (index < 0) return mt->name;
+    uint32_t code = name_code(names, (uint32_t)index);
+    switch (code & 3) {
+        case CSRT_TYPE_NAME_STRING: return names->strings[code >> 2];
+        case CSRT_TYPE_NAME_COMPOSED: return composed_full_name(names, (uint32_t)index, depth + 1);
+        default: return NULL;
+    }
 }
 
 static const char** s_composed_names;  // per name-table entry, built on first use
 
-static char* append_cstr(char* to, const char* s) {
+static inline char* append_cstr(char* to, const char* s) {
     size_t n = strlen(s);
     memcpy(to, s, n);
     return to + n;
 }
 
 /// "Def[[Arg, Assembly],...]" for an entry with arguments (csrt.h), cached per entry.
-static const char* composed_full_name(const csrt_TypeNameTable* names, const csrt_TypeNameEntry* entry, int depth) {
+CSRT_ONCE_PER_TYPE static const char* composed_full_name(const csrt_TypeNameTable* names, uint32_t index, int depth) {
     if (depth > 64) return NULL;
     const char** cache = __atomic_load_n(&s_composed_names, __ATOMIC_ACQUIRE);
     if (!cache) {
-        const char** fresh = calloc((size_t)names->count, sizeof *fresh);
+        const char** fresh = calloc(names->count, sizeof *fresh);
         if (!fresh) return NULL;
         const char** expected = NULL;
         if (__atomic_compare_exchange_n(&s_composed_names, &expected, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) cache = fresh;
         else { free(fresh); cache = expected; }
     }
-    size_t index = (size_t)(entry - names->entries);
     const char* known = __atomic_load_n(&cache[index], __ATOMIC_ACQUIRE);
     if (known) return known;
-    const csrt_TypeNameComposition* composition = entry->name;
-    size_t length = strlen(composition->definition) + 3;
+    const uint8_t* cursor = names->compositions + (name_code(names, index) >> 2);
+    const char* definition = names->strings[read_uleb(&cursor)];
+    uint32_t argument_count = read_uleb(&cursor);
+    size_t length = strlen(definition) + 3;
     const char* parts[2 * 64];
-    if (entry->argument_count > 64) return NULL;
-    for (uint32_t i = 0; i < entry->argument_count; i++) {
-        const char* name = argument_full_name(names, composition->arguments[i].mt, depth);
+    if (argument_count > 64) return NULL;
+    for (uint32_t i = 0; i < argument_count; i++) {
+        const char* name = argument_full_name(names, names->types[read_uleb(&cursor)], depth);
         if (!name) return NULL;
         parts[2 * i] = name;
-        parts[2 * i + 1] = composition->arguments[i].assembly;
-        length += strlen(name) + strlen(composition->arguments[i].assembly) + 5;
+        parts[2 * i + 1] = names->strings[read_uleb(&cursor)];
+        length += strlen(name) + strlen(parts[2 * i + 1]) + 5;
     }
     char* built = malloc(length);
     if (!built) return NULL;
     char* p = built;
-    p = append_cstr(p, composition->definition);
+    p = append_cstr(p, definition);
     *p++ = '[';
-    for (uint32_t i = 0; i < entry->argument_count; i++) {
+    for (uint32_t i = 0; i < argument_count; i++) {
         if (i) *p++ = ',';
         *p++ = '[';
         p = append_cstr(p, parts[2 * i]);
@@ -726,13 +889,13 @@ static const char* composed_full_name(const csrt_TypeNameTable* names, const csr
 
 /// Type.FullName of a synthesized generic interface: "Def[[Arg, Assembly],...]" (NULL: an argument csharpc
 /// can't name, or out of memory), cached in it.
-static const char* synthesized_full_name(const csrt_TypeNameTable* names, SynthesizedInterface* s) {
+CSRT_ONCE_PER_TYPE static const char* synthesized_full_name(const csrt_TypeNameTable* names, SynthesizedInterface* s) {
     const char* known = __atomic_load_n(&s->full_name, __ATOMIC_ACQUIRE);
     if (known) return known;
     const csrt_TypeInfo* info = &s->info;
     if (info->generic_count > 64) return NULL;
     const char* parts[2 * 64];
-    size_t length = strlen(s->lazy->name) + 3;
+    size_t length = strlen(s->name) + 3;
     for (uint32_t i = 0; i < info->generic_count; i++) {
         const char* name = argument_full_name(names, info->generic_args[i], 0);
         const csrt_TypeInfo* argument = lookup_info(info->generic_args[i]);
@@ -743,7 +906,7 @@ static const char* synthesized_full_name(const csrt_TypeNameTable* names, Synthe
     }
     char* built = malloc(length);
     if (!built) return NULL;
-    char* p = append_cstr(built, s->lazy->name);
+    char* p = append_cstr(built, s->name);
     *p++ = '[';
     for (uint32_t i = 0; i < info->generic_count; i++) {
         if (i) *p++ = ',';
@@ -763,26 +926,28 @@ static const char* synthesized_full_name(const csrt_TypeNameTable* names, Synthe
     return built;
 }
 
-static const char* byref_full_name(const csrt_MethodTable* mt, const csrt_TypeNameTable* names, const char* what);
+static bool s_has_byref;
+CSRT_ONCE_PER_TYPE static const char* byref_full_name(const csrt_MethodTable* mt, const csrt_TypeNameTable* names, const char* what);
 
-static const char* full_name_of(TypeObject* t, const csrt_TypeNameTable* names, const char* what) {
-    if (t->target->flags & CSRT_MT_BYREF) return byref_full_name(t->target, names, what);
-    build_index(&s_name_index, names->entries, names->count, sizeof(csrt_TypeNameEntry));
-    const csrt_TypeNameEntry* entry = index_find(&s_name_index, t->target);
-    if (!entry && (t->target->flags & CSRT_MT_SYNTHESIZED_INTERFACE) && ((const SynthesizedInterface*)t->target)->info.generic_count) {
+CSRT_COLD static inline const char* full_name_of(TypeObject* t, const csrt_TypeNameTable* names, const char* what) {
+    if (__atomic_load_n(&s_has_byref, __ATOMIC_ACQUIRE) && (t->target->flags & CSRT_MT_BYREF)) return byref_full_name(t->target, names, what);
+    int64_t index = name_index(names, t->target);
+    if (index < 0 && __atomic_load_n(&s_lazy_mts, __ATOMIC_ACQUIRE) && (t->target->flags & CSRT_MT_SYNTHESIZED_INTERFACE) && ((const SynthesizedInterface*)t->target)->info.generic_count) {
         const char* composed = synthesized_full_name(names, (SynthesizedInterface*)t->target);
         if (!composed) throw_unsupported(t->target, what);
         return composed;
     }
-    if (!entry) return full_name(t);
-    if (entry->unknown) { throw_unsupported(t->target, what); return NULL; }
-    if (!entry->argument_count) return entry->name;
-    const char* composed = composed_full_name(names, entry, 0);
+    if (index < 0) return full_name(t);
+    uint32_t code = name_code(names, (uint32_t)index);
+    if (code == CSRT_TYPE_NAME_UNKNOWN) { throw_unsupported(t->target, what); return NULL; }
+    if (code == CSRT_TYPE_NAME_NULL) return NULL;
+    if ((code & 3) == CSRT_TYPE_NAME_STRING) return names->strings[code >> 2];
+    const char* composed = composed_full_name(names, (uint32_t)index, 0);
     if (!composed) { throw_unsupported(t->target, what); return NULL; }
     return composed;
 }
 
-csrt_String* csrt_type_full_name_of(TypeObject* t, const csrt_TypeNameTable* names) {
+CSRT_ONCE_PER_TYPE csrt_String* csrt_type_full_name_of(TypeObject* t, const csrt_TypeNameTable* names) {
     if (!t) { csrt_throw_null_reference(); return NULL; }
     const char* n = full_name_of(t, names, "Type.FullName");
     return n ? csrt_string_from_utf8(n) : NULL;
@@ -845,22 +1010,18 @@ TypeObject* csrt_type_make_generic(TypeObject* t, csrt_Array* arguments, const c
         throw_utf8(&mt_argument, "The number of generic arguments provided doesn't equal the arity of the generic type definition.");
         return NULL;
     }
-    for (int64_t e = 0; e < CSRT_TYPEINFO_COUNT(table); e++) {
-        const csrt_TypeInfo* candidate = &table->entries[e];
-        if (candidate->definition != definition->mt || !(candidate->flags & CSRT_TI_CONSTRUCTED_GENERIC)
-            || candidate->generic_count != definition->generic_count)
+    uint32_t definition_ref = ref_to(table, definition->mt);
+    for (uint32_t e = 0; definition_ref && e < table->count + table->lazy_count; e++) {
+        const csrt_TypeRecord* candidate = &table->records[e];
+        // A type's own definition and arguments, or a lazy interface's (always constructed).
+        if (candidate->definition != definition_ref || table->refs[candidate->generic_args] != definition->generic_count
+            || (e < table->count && !(candidate->flags_low & CSRT_TI_CONSTRUCTED_GENERIC)))
             continue;
         bool same = true;
-        for (uint32_t k = 0; k < candidate->generic_count && same; k++) same = candidate->generic_args[k] == args[k]->target;
-        if (same) return csrt_type_from_mt(candidate->mt);
-    }
-    for (int64_t e = 0; e < CSRT_TYPEINFO_LAZY_COUNT(table); e++) {
-        const csrt_TypeInfo* candidate = &CSRT_TYPEINFO_LAZY(table)[e].info;
-        if (candidate->definition != definition->mt || candidate->generic_count != definition->generic_count) continue;
-        bool same = true;
-        for (uint32_t k = 0; k < candidate->generic_count && same; k++) same = candidate->generic_args[k] == args[k]->target;
+        for (uint32_t k = 0; k < definition->generic_count && same; k++)
+            same = type_ref(table, table->refs[candidate->generic_args + 1 + k]) == args[k]->target;
         if (!same) continue;
-        const csrt_MethodTable* mt = lazy_interface_mt(&CSRT_TYPEINFO_LAZY(table)[e]);
+        const csrt_MethodTable* mt = e < table->count ? table->types[e] : lazy_interface_mt(e - table->count);
         if (!mt) { csrt_throw_out_of_memory(NULL); return NULL; }
         return csrt_type_from_mt(mt);
     }
@@ -876,24 +1037,14 @@ TypeObject* csrt_type_make_generic(TypeObject* t, csrt_Array* arguments, const c
     return NULL;
 }
 
-/// Synthesized T[] TypeInfo entries for Array.CreateInstance / MakeArrayType when the program never
-/// named T[] at compile time (DI / configuration binders). Compile-time tables stay preferred.
-typedef struct { csrt_ArrayMethodTable array_mt; csrt_TypeInfo info; char* name; } SynthesizedArray;
 static SynthesizedArray** s_synth_arrays;
 static size_t s_synth_arrays_count, s_synth_arrays_cap;
 static pthread_mutex_t s_synth_arrays_mu = PTHREAD_MUTEX_INITIALIZER;
 
-/// By-ref types ("System.Int32&") exist only for reflection: csrt makes one per element type that is asked for.
-typedef struct SynthesizedByRef {
-    csrt_MethodTable mt;
-    csrt_TypeInfo info;
-    struct SynthesizedByRef* next;
-    const char* full_name;  // Type.FullName, composed on first use
-} SynthesizedByRef;
 static SynthesizedByRef* s_byrefs[256];  // by element, chained; entries are only added
 
 /// Type.FullName of a by-ref type: its element's and "&" (NULL when the element has none, and after throwing), cached in it.
-static const char* byref_full_name(const csrt_MethodTable* mt, const csrt_TypeNameTable* names, const char* what) {
+CSRT_ONCE_PER_TYPE static const char* byref_full_name(const csrt_MethodTable* mt, const csrt_TypeNameTable* names, const char* what) {
     SynthesizedByRef* byref = (SynthesizedByRef*)mt;
     const char* known = __atomic_load_n(&byref->full_name, __ATOMIC_ACQUIRE);
     if (known) return known;
@@ -945,18 +1096,15 @@ TypeObject* csrt_type_make_byref(TypeObject* t, const csrt_TypeInfoTable* table)
                 | (element->flags & CSRT_TI_GENERIC_DEFINITION ? 0 : element->flags & CSRT_TI_CONTAINS_GENERIC_PARAMETERS);  // as NativeAOT
         }
         made->next = head;
+        __atomic_store_n(&s_has_byref, true, __ATOMIC_RELEASE);
         if (__atomic_compare_exchange_n(bucket, &head, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return csrt_type_from_mt(&made->mt);
     }
 }
 
 static const csrt_TypeInfo* synthesized_info_for(const csrt_MethodTable* mt) {
     if (mt && (mt->flags & CSRT_MT_BYREF)) return &((const SynthesizedByRef*)mt)->info;
-    pthread_mutex_lock(&s_synth_arrays_mu);
-    const csrt_TypeInfo* found = NULL;
-    for (size_t i = 0; i < s_synth_arrays_count; i++)
-        if (&s_synth_arrays[i]->array_mt.header == mt) { found = &s_synth_arrays[i]->info; break; }
-    pthread_mutex_unlock(&s_synth_arrays_mu);
-    return found;
+    if (mt && (mt->flags & CSRT_MT_SYNTHESIZED_ARRAY)) return &((const SynthesizedArray*)mt)->info;
+    return NULL;
 }
 
 static const csrt_TypeInfo* synthesized_array_of_locked(const csrt_MethodTable* element) {
@@ -974,16 +1122,16 @@ static const csrt_TypeInfo* synthesized_array_of(const csrt_MethodTable* element
 
 /// The program's method table for `element[]` (NULL if there is none), including synthesized ones.
 static const csrt_TypeInfo* array_info_of(const csrt_MethodTable* element, const csrt_TypeInfoTable* table) {
-    for (int64_t e = 0; e < CSRT_TYPEINFO_COUNT(table); e++) {
-        const csrt_TypeInfo* candidate = &table->entries[e];
-        if ((candidate->flags & CSRT_TI_SZARRAY) && candidate->element == element) return candidate;
-    }
+    uint32_t ref = ref_to(table, element);
+    for (uint32_t e = 0; ref && e < table->count; e++)
+        if ((table->records[e].flags_low & CSRT_TI_SZARRAY) && table->records[e].element == ref) return lookup_info(table->types[e]);
     return synthesized_array_of(element);
 }
 
 /// Allocate a T[] method table + TypeInfo for a reference-type element the program described but
 /// never allocated as T[]. Locked: binders create many distinct element types concurrently.
-static const csrt_TypeInfo* synthesize_szarray(const csrt_MethodTable* element) {
+static const csrt_TypeInfo* synthesize_szarray(const csrt_TypeInfo* element_info) {
+    const csrt_MethodTable* element = element_info->mt;
     pthread_mutex_lock(&s_synth_arrays_mu);
     const csrt_TypeInfo* existing = synthesized_array_of_locked(element);
     if (existing) { pthread_mutex_unlock(&s_synth_arrays_mu); return existing; }
@@ -1003,7 +1151,7 @@ static const csrt_TypeInfo* synthesize_szarray(const csrt_MethodTable* element) 
     syn->array_mt.header.instance_size = 0;
     // Reference elements, but no element table: the Type's method table may not be the one its instances
     // carry (library types), so stores into these arrays aren't type-checked (csrt_array_store_check).
-    syn->array_mt.header.flags = CSRT_MT_REFERENCE_ELEMENTS;
+    syn->array_mt.header.flags = CSRT_MT_REFERENCE_ELEMENTS | CSRT_MT_SYNTHESIZED_ARRAY;
     syn->array_mt.element = NULL;
     syn->array_mt.header.interfaces = NULL;
     syn->array_mt.header.interface_count = 0;
@@ -1011,12 +1159,13 @@ static const csrt_TypeInfo* synthesize_szarray(const csrt_MethodTable* element) 
     syn->array_mt.vtable[0] = (void*)csrt_object_to_string_default;
     syn->array_mt.vtable[1] = (void*)csrt_object_equals_default;
     syn->array_mt.vtable[2] = (void*)csrt_object_get_hash_code_default;
-    // Match ModuleCodeGen.TypeInfo array flags (Class|Public|Sealed|Array|HasElementType|ReferenceType|SZArray|Visible).
+    // Match ModuleCodeGen.TypeInfo array flags (Class|Public|Sealed|Array|HasElementType|ReferenceType|SZArray|Serializable|MetadataSerializable + element Visible).
     syn->info.mt = &syn->array_mt.header;
     syn->info.base = &csrt_Array_MT.header;
     syn->info.element = element;
     syn->info.flags = CSRT_TI_CLASS | CSRT_TI_PUBLIC | CSRT_TI_SEALED | CSRT_TI_ARRAY | CSRT_TI_HAS_ELEMENT_TYPE
-        | CSRT_TI_SZARRAY | CSRT_TI_VISIBLE | CSRT_TI_REFERENCE_TYPE;
+        | CSRT_TI_SZARRAY | CSRT_TI_REFERENCE_TYPE | CSRT_TI_SERIALIZABLE | CSRT_TI_METADATA_SERIALIZABLE
+        | (element_info->flags & CSRT_TI_VISIBLE);
     syn->info.rank = 1;
 
     if (s_synth_arrays_count == s_synth_arrays_cap) {
@@ -1036,9 +1185,9 @@ static const csrt_TypeInfo* synthesize_szarray(const csrt_MethodTable* element) 
     return &syn->info;
 }
 
-static const csrt_TypeInfo* ensure_szarray(const csrt_MethodTable* element, const csrt_TypeInfoTable* table) {
-    const csrt_TypeInfo* array = array_info_of(element, table);
-    return array ? array : synthesize_szarray(element);
+static const csrt_TypeInfo* ensure_szarray(const csrt_TypeInfo* element_info, const csrt_TypeInfoTable* table) {
+    const csrt_TypeInfo* array = array_info_of(element_info->mt, table);
+    return array ? array : synthesize_szarray(element_info);
 }
 
 /// Type.MakeArrayType().
@@ -1051,7 +1200,7 @@ TypeObject* csrt_type_make_array(TypeObject* t, const csrt_TypeInfoTable* table)
         if (!array) { throw_formatted(&mt_not_supported, "MakeArrayType of '%s' is not supported by csharpc yet: the program has no arrays of it.", full_name(t)); return NULL; }
         return csrt_type_from_mt(array->mt);
     }
-    const csrt_TypeInfo* array = ensure_szarray(t->target, table);
+    const csrt_TypeInfo* array = ensure_szarray(info, table);
     if (!array) return NULL;
     return csrt_type_from_mt(array->mt);
 }
@@ -1072,7 +1221,7 @@ csrt_Array* csrt_array_create_instance(TypeObject* element, int64_t length, cons
         }
         return csrt_array_new_of_type(csrt_type_from_mt(array->mt), (int32_t)length);
     }
-    const csrt_TypeInfo* array = ensure_szarray(element->target, table);
+    const csrt_TypeInfo* array = ensure_szarray(info, table);
     if (!array) return NULL;
     csrt_Array* result = csrt_new_array(sizeof(void*), length);
     result->mt = array->mt;
