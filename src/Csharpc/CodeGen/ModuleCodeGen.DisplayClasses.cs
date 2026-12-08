@@ -82,10 +82,10 @@ public sealed partial class ModuleCodeGen
         LLVMValueRef Str(string? s) => s is null ? none : CString(s);
         return new TypeInfoRecord
         {
-            Fields = [mt, MetadataMethodTable(Compilation.GetSpecialType(SpecialType.System_Object)), none, none, MetadataMethodTable(displayClass.Owner.OriginalDefinition), none],
+            Fields = [mt, MetadataMethodTable(Compilation.GetSpecialType(SpecialType.System_Object)), none, none, MetadataMethodTable(displayClass.Owner.OriginalDefinition)],
             Namespace = Str(NamespaceOf(displayClass.Owner)), Assembly = Str(AssemblyOf(displayClass.Owner)),
             Flags = TI.Class | TI.Sealed | TI.Nested | TI.NestedPrivate | TI.TypeDefinition | TI.ReferenceType,
-            ArgumentCount = 0, Rank = 0, Variance = 0,
+            Rank = 0, Variance = 0,
         };
     }
 }
