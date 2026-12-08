@@ -504,16 +504,17 @@ typedef struct { int64_t count; const csrt_DelegateMethodEntry* entries; } csrt_
 // A generic instantiation's name is composed at run time, "Definition[[Arg1FullName, Arg1Assembly],...]" (each argument's
 // FullName looked up the same way), instead of storing every instantiation's expanded name (a third of an expression-tree
 // program's strings). codes[i] describes types[i]: 0 no FullName (null), 1 unknown, (s << 2 | 2) strings[s], (c << 2 | 3) the
-// composition at compositions[c]: the definition (a string), the argument count, then (type, assembly string) per argument.
-// Only `types` and `strings` hold pointers (relocated); the rest is indices.
+// ULEB128-encoded composition at compositions + c: the definition (a string index), the argument count, then
+// (type index, assembly string index) per argument. Only `types` and `strings` hold pointers (relocated); the rest is indices.
 enum { CSRT_TYPE_NAME_NULL = 0, CSRT_TYPE_NAME_UNKNOWN = 1, CSRT_TYPE_NAME_STRING = 2, CSRT_TYPE_NAME_COMPOSED = 3 };
+enum { CSRT_TYPE_NAME_CODES16 = 1 };
 typedef struct {
     uint32_t count;                         // types with a code
-    uint32_t reserved;
+    uint32_t flags;                         // CSRT_TYPE_NAME_CODES16: codes is uint16_t[count], else uint32_t[count]
     const csrt_MethodTable* const* types;   // `count` of them, then those only used as arguments (named by their method tables)
-    const uint32_t* codes;
+    const void* codes;
     const char* const* strings;
-    const uint32_t* compositions;
+    const uint8_t* compositions;
 } csrt_TypeNameTable;
 
 // Type system -------------------------------------------------------------------------------

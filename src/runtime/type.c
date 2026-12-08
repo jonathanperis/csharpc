@@ -23,10 +23,11 @@
 typedef struct { const csrt_MethodTable* mt; const csrt_MethodTable* target; const struct csrt_TypeInfo* info; uint64_t flags; } TypeObject;
 #define CSRT_TYPE_FLAGS_MASK (((uint64_t)1 << CSRT_TI_RANK_SHIFT) - 1)
 #define CSRT_TYPE_FLAGS_KNOWN (1ull << 63)
+#define CSRT_COLD __attribute__((minsize))
 
-static csrt_String* type_to_string(void* o);
+CSRT_COLD static csrt_String* type_to_string(void* o);
 int32_t csrt_type_get_hash_code(void* o);
-static void* type_virtual_unsupported(void);
+CSRT_COLD static void* type_virtual_unsupported(void);
 // Type members reach the runtime through the compiler's Type handlers, not this vtable. A MemberInfo
 // virtual called on a Type through a MemberInfo-typed reference lands in the slots after Object's:
 // they throw instead of running whatever data would follow a three-slot vtable.
@@ -140,7 +141,7 @@ csrt_String* csrt_type_namespace(TypeObject* t) {
     return end ? from_utf8(n, (size_t)(end - n)) : NULL;
 }
 
-static csrt_String* type_to_string(void* o) { return csrt_type_full_name(o); }
+CSRT_COLD static csrt_String* type_to_string(void* o) { return csrt_type_full_name(o); }
 
 /// Type.GetHashCode(): Type objects are canonical per method table, so the method table's address identifies one as well as the
 /// object's would. Mixed (Fibonacci hashing) rather than taken as is: Dictionary<Type, ...> and Hashtable buckets then don't depend
@@ -218,7 +219,7 @@ static inline void build_index(Index* index, const void* entries, int64_t count,
         build_index_slow(index, entries, count, stride);
 }
 
-static const void* index_find(const Index* index, const csrt_MethodTable* mt) {
+static inline const void* index_find(const Index* index, const csrt_MethodTable* mt) {
     const void** slots = __atomic_load_n(&index->slots, __ATOMIC_ACQUIRE);
     if (!slots) return NULL;
     for (size_t h = mt_hash(mt) & index->mask;; h = (h + 1) & index->mask) {
@@ -387,16 +388,16 @@ static const csrt_TypeInfo* lookup_info(const csrt_MethodTable* mt) {
     return synthesized_info_for(mt);
 }
 
-static void throw_utf8(const csrt_MethodTable* type, const char* message) { csrt_throw(type, csrt_string_from_utf8(message)); }
+CSRT_COLD static void throw_utf8(const csrt_MethodTable* type, const char* message) { csrt_throw(type, csrt_string_from_utf8(message)); }
 
-static void* type_virtual_unsupported(void) {
+CSRT_COLD static void* type_virtual_unsupported(void) {
     throw_utf8(&mt_not_supported, "Calling a MemberInfo member on a System.Type through a MemberInfo-typed reference is not supported by csharpc yet.");
     return NULL;
 }
 
 /// A type or query the compile-time metadata doesn't describe: an explicit NotSupportedException
 /// rather than a wrong answer.
-static void throw_unsupported(const csrt_MethodTable* mt, const char* what) {
+CSRT_COLD static void throw_unsupported(const csrt_MethodTable* mt, const char* what) {
     char message[512];
     snprintf(message, sizeof message, "%s of type '%s' is not supported by csharpc yet.", what, mt && mt->name ? mt->name : "?");
     throw_utf8(&mt_not_supported, message);
@@ -796,18 +797,32 @@ csrt_String* csrt_type_assembly_name(TypeObject* t, const csrt_TypeInfoTable* ta
 /// NULL for a null FullName (and after throwing).
 CSRT_ONCE_PER_TYPE static const char* composed_full_name(const csrt_TypeNameTable* names, uint32_t index, int depth);
 
+CSRT_COLD static uint32_t read_uleb(const uint8_t** p) {
+    uint32_t v = 0, s = 0;
+    for (;;) {
+        uint8_t b = *(*p)++;
+        v |= (uint32_t)(b & 0x7fu) << s;
+        if (!(b & 0x80u)) return v;
+        s += 7;
+    }
+}
+
+static inline uint32_t name_code(const csrt_TypeNameTable* names, uint32_t index) {
+    return (names->flags & CSRT_TYPE_NAME_CODES16) ? ((const uint16_t*)names->codes)[index] : ((const uint32_t*)names->codes)[index];
+}
+
 /// The index in the name table of a type with a code, or -1.
-static int64_t name_index(const csrt_TypeNameTable* names, const csrt_MethodTable* mt) {
+CSRT_COLD static int64_t name_index(const csrt_TypeNameTable* names, const csrt_MethodTable* mt) {
     build_index(&s_name_index, names->types, names->count, sizeof(void*));
     const csrt_MethodTable* const* entry = index_find(&s_name_index, mt);
     return entry ? entry - names->types : -1;
 }
 
 /// FullName of a generic argument's type (NULL: unknown, too deep, or out of memory).
-CSRT_ONCE_PER_TYPE static const char* argument_full_name(const csrt_TypeNameTable* names, const csrt_MethodTable* mt, int depth) {
+CSRT_COLD static inline const char* argument_full_name(const csrt_TypeNameTable* names, const csrt_MethodTable* mt, int depth) {
     int64_t index = name_index(names, mt);
     if (index < 0) return mt->name;
-    uint32_t code = names->codes[index];
+    uint32_t code = name_code(names, (uint32_t)index);
     switch (code & 3) {
         case CSRT_TYPE_NAME_STRING: return names->strings[code >> 2];
         case CSRT_TYPE_NAME_COMPOSED: return composed_full_name(names, (uint32_t)index, depth + 1);
@@ -817,7 +832,7 @@ CSRT_ONCE_PER_TYPE static const char* argument_full_name(const csrt_TypeNameTabl
 
 static const char** s_composed_names;  // per name-table entry, built on first use
 
-static char* append_cstr(char* to, const char* s) {
+static inline char* append_cstr(char* to, const char* s) {
     size_t n = strlen(s);
     memcpy(to, s, n);
     return to + n;
@@ -836,18 +851,17 @@ CSRT_ONCE_PER_TYPE static const char* composed_full_name(const csrt_TypeNameTabl
     }
     const char* known = __atomic_load_n(&cache[index], __ATOMIC_ACQUIRE);
     if (known) return known;
-    const uint32_t* composition = names->compositions + (names->codes[index] >> 2);
-    const char* definition = names->strings[composition[0]];
-    uint32_t argument_count = composition[1];
-    const uint32_t* arguments = composition + 2;  // (type, assembly) each
+    const uint8_t* cursor = names->compositions + (name_code(names, index) >> 2);
+    const char* definition = names->strings[read_uleb(&cursor)];
+    uint32_t argument_count = read_uleb(&cursor);
     size_t length = strlen(definition) + 3;
     const char* parts[2 * 64];
     if (argument_count > 64) return NULL;
     for (uint32_t i = 0; i < argument_count; i++) {
-        const char* name = argument_full_name(names, names->types[arguments[2 * i]], depth);
+        const char* name = argument_full_name(names, names->types[read_uleb(&cursor)], depth);
         if (!name) return NULL;
         parts[2 * i] = name;
-        parts[2 * i + 1] = names->strings[arguments[2 * i + 1]];
+        parts[2 * i + 1] = names->strings[read_uleb(&cursor)];
         length += strlen(name) + strlen(parts[2 * i + 1]) + 5;
     }
     char* built = malloc(length);
@@ -915,7 +929,7 @@ CSRT_ONCE_PER_TYPE static const char* synthesized_full_name(const csrt_TypeNameT
 static bool s_has_byref;
 CSRT_ONCE_PER_TYPE static const char* byref_full_name(const csrt_MethodTable* mt, const csrt_TypeNameTable* names, const char* what);
 
-CSRT_ONCE_PER_TYPE static const char* full_name_of(TypeObject* t, const csrt_TypeNameTable* names, const char* what) {
+CSRT_COLD static inline const char* full_name_of(TypeObject* t, const csrt_TypeNameTable* names, const char* what) {
     if (__atomic_load_n(&s_has_byref, __ATOMIC_ACQUIRE) && (t->target->flags & CSRT_MT_BYREF)) return byref_full_name(t->target, names, what);
     int64_t index = name_index(names, t->target);
     if (index < 0 && __atomic_load_n(&s_lazy_mts, __ATOMIC_ACQUIRE) && (t->target->flags & CSRT_MT_SYNTHESIZED_INTERFACE) && ((const SynthesizedInterface*)t->target)->info.generic_count) {
@@ -924,7 +938,7 @@ CSRT_ONCE_PER_TYPE static const char* full_name_of(TypeObject* t, const csrt_Typ
         return composed;
     }
     if (index < 0) return full_name(t);
-    uint32_t code = names->codes[index];
+    uint32_t code = name_code(names, (uint32_t)index);
     if (code == CSRT_TYPE_NAME_UNKNOWN) { throw_unsupported(t->target, what); return NULL; }
     if (code == CSRT_TYPE_NAME_NULL) return NULL;
     if ((code & 3) == CSRT_TYPE_NAME_STRING) return names->strings[code >> 2];
@@ -933,7 +947,7 @@ CSRT_ONCE_PER_TYPE static const char* full_name_of(TypeObject* t, const csrt_Typ
     return composed;
 }
 
-csrt_String* csrt_type_full_name_of(TypeObject* t, const csrt_TypeNameTable* names) {
+CSRT_ONCE_PER_TYPE csrt_String* csrt_type_full_name_of(TypeObject* t, const csrt_TypeNameTable* names) {
     if (!t) { csrt_throw_null_reference(); return NULL; }
     const char* n = full_name_of(t, names, "Type.FullName");
     return n ? csrt_string_from_utf8(n) : NULL;

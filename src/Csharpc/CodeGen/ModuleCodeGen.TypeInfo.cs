@@ -330,9 +330,34 @@ public sealed partial class ModuleCodeGen
                 }
                 compositions[position] = index;
             }
-            LLVMValueRef Words(List<uint> words) => TablePart("csharpc.typenames.words", Llvm.I32, [.. words.Select(w => Llvm.ConstUInt(Llvm.I32, w))]);
-            Native.LLVMSetInitializer(_typeNameTable, Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, codes.Count), Llvm.ConstInt(Llvm.I32, 0),
-                TablePart("csharpc.typenames.types", Llvm.Ptr, types), Words(codes), TablePart("csharpc.typenames.strings", Llvm.Ptr, strings), Words(compositions)));
+            var compBytes = new List<byte>();
+            static void WriteUleb(List<byte> dst, uint v)
+            {
+                while (v >= 0x80) { dst.Add((byte)((v & 0x7fu) | 0x80u)); v >>= 7; }
+                dst.Add((byte)v);
+            }
+            for (var i = 0; i < codes.Count; i++)
+            {
+                if ((codes[i] & 3u) != 3u) continue;
+                var pos = (int)(codes[i] >> 2);
+                var offset = (uint)compBytes.Count;
+                var argCount = compositions[pos + 1];
+                WriteUleb(compBytes, compositions[pos]);
+                WriteUleb(compBytes, argCount);
+                for (var k = 0; k < (int)argCount; k++)
+                {
+                    WriteUleb(compBytes, compositions[pos + 2 + 2 * k]);
+                    WriteUleb(compBytes, compositions[pos + 2 + 2 * k + 1]);
+                }
+                codes[i] = (offset << 2) | 3u;
+            }
+            var narrowCodes = codes.All(c => c <= ushort.MaxValue);
+            var encodedCodes = narrowCodes
+                ? TablePart("csharpc.typenames.codes", Llvm.I16, [.. codes.Select(w => Llvm.ConstUInt(Llvm.I16, w))])
+                : TablePart("csharpc.typenames.codes", Llvm.I32, [.. codes.Select(w => Llvm.ConstUInt(Llvm.I32, w))]);
+            var encodedCompositions = TablePart("csharpc.typenames.compositions", Llvm.I8, [.. compBytes.Select(b => Llvm.ConstUInt(Llvm.I8, b))]);
+            Native.LLVMSetInitializer(_typeNameTable, Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, codes.Count), Llvm.ConstInt(Llvm.I32, narrowCodes ? 1 : 0),
+                TablePart("csharpc.typenames.types", Llvm.Ptr, types), encodedCodes, TablePart("csharpc.typenames.strings", Llvm.Ptr, strings), encodedCompositions));
         }
     }
 
