@@ -306,6 +306,7 @@ public sealed partial class ModuleCodeGen
         _methodTablesFinished = true;
         FinishBuiltinSlotTables();
         EmitInterfaceCallStubs();
+        EmitVirtualCallStubs();
         var pruned = Runtime("csrt_pruned_virtual", Llvm.Void).Fn;
         string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
         foreach (var table in _pendingMethodTables)

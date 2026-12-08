@@ -2844,7 +2844,7 @@ static FinEntry* fin_find(uintptr_t obj) {
 /// Under g.lock (the mutator side: this allocates).
 static void fin_reserve(void) {
     if ((fin.used + 1) * 10 > fin.cap * 7) {
-        size_t cap = fin.cap ? fin.cap * 2 : 256;
+        size_t cap = fin.cap ? fin.cap : 256;
         while ((fin.live + 1) * 10 > cap * 5) cap *= 2;
         FinEntry* table = calloc(cap, sizeof *table);
         if (!table) { static const char m[] = "csrt: out of memory (finalizer registry)\n"; (void)!write(2, m, sizeof m - 1); abort(); }

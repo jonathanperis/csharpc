@@ -76,9 +76,21 @@ _Static_assert(offsetof(csrt_Task, payload) == (sizeof(void*) == 8 ? 56 : 40), "
 // (TaskStatus.Created). Distinct bits: a created task can also be waited on.
 // The bits from TF_TRACE_SHIFT up: the number of stack-trace frames the exception of a faulted task had
 // when it faulted it (csrt_trace_await).
-// TF_WAIT_CHILDREN: the body has finished but attached children haven't (WaitingForChildrenToComplete).
-// TF_DENY_CHILD: a Task.Run task, whose Task.CreationOptions is DenyChildAttach (corelib TaskState).
-enum { TF_DELEGATE = 1, TF_RUNNING = 2, TF_WAITED = 4, TF_CREATED = 8, TF_DENY_CHILD = 16, TF_WAIT_CHILDREN = 32, TF_CONTINUATION = 64, TF_TRACE_SHIFT = 8 };
+// TF_HAS_STATE: csrt_task_new_with_state appended a pointer-aligned AsyncState slot after payload.
+// TF_OPTIONS_SHIFT..+7: TaskCreationOptions stored inline (7 bits, up to 0x40 RunContinuationsAsynchronously).
+// TF_TRACE_SHIFT up: exception stack-trace frame depth (csrt_trace_await).
+enum {
+    TF_DELEGATE = 1,
+    TF_RUNNING = 2,
+    TF_WAITED = 4,
+    TF_CREATED = 8,
+    TF_HAS_STATE = 16,
+    TF_WAIT_CHILDREN = 32,
+    TF_CONTINUATION = 64,
+    TF_OPTIONS_SHIFT = 8,
+    TF_OPTIONS_MASK = 0x7F,
+    TF_TRACE_SHIFT = 16
+};
 
 typedef struct csrt_Iterator {
     const csrt_MethodTable* mt;
@@ -174,14 +186,30 @@ static int64_t now_ms(void) {
 // Wake-ups are what a busy pool pays for (a futex wake and a context switch each), so, as .NET's
 // pool does, a worker that runs out of work polls the queue for a few microseconds before sleeping,
 // and queueing wakes a sleeper only when no worker is polling. A worker that takes an item while
-// more are queued and nobody polls wakes the next sleeper, so a burst still fans out.
+// more are queued and nobody polls wakes the next sleeper, so a burst still fans out. At most one
+// wake-up is under way at a time (s_waking): the woken worker takes an item and wakes the next one
+// if more are queued, so an item queued meanwhile is never lost. The last worker to sleep wakes
+// first (its stack and caches are warm, as .NET's LIFO semaphore), and is signalled after the lock
+// is released so a woken worker does not sleep again on the lock.
 // ---------------------------------------------------------------------------------------------
+#if defined(__GLIBC__) && defined(PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP)
+// Held for a few instructions, and the polling worker takes it the moment it sees an item, while
+// the thread that queued it is still inside: spin briefly before sleeping in the kernel.
+static pthread_mutex_t s_qlock = PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP;
+#else
 static pthread_mutex_t s_qlock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t s_qcond = PTHREAD_COND_INITIALIZER;
+#endif
+typedef struct Sleeper Sleeper;            // a worker asleep (on its own stack: workers never exit)
+struct Sleeper { Sleeper* next; bool woken; pthread_cond_t cond; };
+static Sleeper* s_sleepers;                // last in, first out; sleeping workers (s_idle - s_port_idle on Windows)
+static int s_waking;                       // workers popped from s_sleepers that have not acquired s_qlock yet
 static csrt_Array* s_queue;     // ring buffer of (kind, a, b, flow)
 static int64_t s_qhead, s_qcount;
 static int s_workers, s_idle, s_blocked;   // pool workers; idle (waiting for work); blocked in Wait
 static int s_spinning;                     // workers polling the queue before they sleep
+static int s_cpus;                         // logical CPUs at pool startup (caps polling when workers already saturate CPUs)
+static void* s_last_worker;                // Sleeper* of the worker that dequeued last
+static int s_solo_streak;                  // consecutive dequeues by the same worker (capped at 16)
 static int64_t s_dequeued;                 // progress counter (starvation detection)
 static bool s_pool_started;
 static int64_t s_pool_spin_ns;             // how long an idle worker polls at most (0 on one CPU)
@@ -208,24 +236,35 @@ static void spawn_worker_locked(void);
 
 #ifdef _WIN32
 // The I/O completion port (iocp.c), installed with its first packet, so a program without overlapped I/O links none of it. A worker that ran
-// a bulk completion sleeps in the port instead of on s_qcond; an empty packet wakes it for queued work.
+// a bulk completion sleeps in the port instead of on s_sleepers; an empty packet wakes it for queued work.
 static const csrt_PoolPort* s_port;
 static int s_port_idle;                    // the workers of s_idle that sleep in the port
 static int s_wakes;                        // empty packets posted to it and not dequeued yet: at most one per sleeper
 static _Thread_local bool tl_bulk;         // the packet this worker ran last moved many bytes
 #endif
 
-/// Wakes one sleeping worker (s_idle > 0).
-static inline void wake_worker_locked(void) {
+/// Pops the sleeping worker to wake, if any sleep and no wake-up is already in flight; the caller signals after unlocking.
+static inline Sleeper* wake_worker_locked(void) {
+    if (s_idle <= 0 || s_waking > 0) return NULL;
 #ifdef _WIN32
-    if (s_idle == s_port_idle) {
-        if (s_wakes >= s_port_idle) return;
+    if (!s_sleepers) {  // every idle worker sleeps in the port
+        if (s_wakes >= s_port_idle) return NULL;
         if (s_port->wake()) s_wakes++;
         else if (s_workers < MAX_WORKERS) spawn_worker_locked();  // no memory for a packet: a new worker finds the item
-        return;
+        return NULL;
     }
 #endif
-    pthread_cond_signal(&s_qcond);
+    Sleeper* sleeper = s_sleepers;
+    s_sleepers = sleeper->next;
+    s_idle--;
+    s_waking++;
+    sleeper->woken = true;
+    return sleeper;
+}
+
+static inline void unlock_and_signal(Sleeper* sleeper) {
+    pthread_mutex_unlock(&s_qlock);
+    if (sleeper) pthread_cond_signal(&sleeper->cond);
 }
 
 static void enqueue_flow(intptr_t kind, void* a, void* b, void* flow) {
@@ -251,11 +290,12 @@ static void enqueue_flow(intptr_t kind, void* a, void* b, void* flow) {
     words(s_queue)[at + 2] = b;
     words(s_queue)[at + 3] = flow;
     __atomic_store_n(&s_qcount, s_qcount + 1, __ATOMIC_RELAXED);
+    Sleeper* sleeper = NULL;
     if (s_spinning == 0) {
-        if (s_idle > 0) wake_worker_locked();
-        else if (s_workers - s_blocked <= 0 && s_workers < MAX_WORKERS) spawn_worker_locked();
+        sleeper = wake_worker_locked();
+        if (!sleeper && s_idle == 0 && s_waking == 0 && s_workers - s_blocked <= 0 && s_workers < MAX_WORKERS) spawn_worker_locked();
     }
-    pthread_mutex_unlock(&s_qlock);
+    unlock_and_signal(sleeper);
 }
 
 /// Queues work with the calling code's execution-context flow.
@@ -303,6 +343,7 @@ static void worker_loop(void) {
 #if CSRT_HAS_RUNTIME_EVENTS
     pool_worker_event(CSRT_EV_TP_WORKER_START, __atomic_load_n(&s_workers, __ATOMIC_RELAXED) - __atomic_load_n(&s_idle, __ATOMIC_RELAXED));
 #endif
+    Sleeper self = { .cond = PTHREAD_COND_INITIALIZER };
     for (;;) {
         intptr_t kind; void* a; void* b; void* flow;
         pthread_mutex_lock(&s_qlock);
@@ -316,7 +357,12 @@ static void worker_loop(void) {
         tl_bulk = false;
         poll = !in_port;
 #endif
-        if (!got && poll && s_pool_spin_ns > 0 && s_spinning == 0) {
+        // Do not spin when active workers already cover all CPUs on concurrent multi-worker workloads
+        // (avoids starving epoll on 2-CPU hosts under concurrent connections), while keeping polling for
+        // solo-worker sequential/roundtrip patterns where one worker stays blocked outside the pool (SAEA).
+        int other_active = s_workers - s_idle - s_blocked - s_spinning - s_waking - 1;
+        bool cpus_busy = other_active + 1 >= s_cpus && s_solo_streak < 16;
+        if (!got && poll && s_pool_spin_ns > 0 && s_spinning == 0 && s_waking == 0 && !cpus_busy) {
             // Poll before sleeping: under load the next item comes within microseconds.
             // Adaptive, as .NET's spin-before-block: a poll that finds work restores the full budget, one that
             // times out halves the next (down to 1/16). Where replies come faster than the budget (the /db
@@ -337,7 +383,9 @@ static void worker_loop(void) {
             if (got && found) s_pool_spin_budget_ns = s_pool_spin_ns;
             else if (!found && budget > s_pool_spin_ns / 16) s_pool_spin_budget_ns = budget / 2;
         }
+        int64_t sleep_start = 0;
         while (!got) {
+            if (!sleep_start && s_pool_spin_ns > 0 && s_pool_spin_budget_ns < s_pool_spin_ns) sleep_start = now_ns();
             s_idle++;
 #if CSRT_HAS_RUNTIME_EVENTS
             pool_worker_event(CSRT_EV_TP_WORKER_WAIT, s_workers - s_idle);
@@ -362,13 +410,22 @@ static void worker_loop(void) {
                 continue;
             }
 #endif
-            pthread_cond_wait(&s_qcond, &s_qlock);
-            s_idle--;
+            self.woken = false;
+            self.next = s_sleepers;
+            s_sleepers = &self;
+            while (!self.woken) pthread_cond_wait(&self.cond, &s_qlock);
+            s_waking--;
             got = dequeue_locked(&kind, &a, &b, &flow);
         }
-        // More work than this thread takes and nobody polling for it: wake the next sleeper.
-        if (s_qcount > 0 && s_spinning == 0 && s_idle > 0) wake_worker_locked();
-        pthread_mutex_unlock(&s_qlock);
+        if (sleep_start && !cpus_busy && now_ns() - sleep_start < s_pool_spin_ns) s_pool_spin_budget_ns = s_pool_spin_ns;
+        if (s_last_worker == &self) {
+            if (s_solo_streak < 16) s_solo_streak++;
+        } else {
+            s_last_worker = &self;
+            s_solo_streak = 1;
+        }
+        // More work than this thread takes and nobody polling for it: wake the next sleeper after unlocking.
+        unlock_and_signal(s_qcount > 0 && s_spinning == 0 ? wake_worker_locked() : NULL);
         csrt_tl_flow = flow;
         run_item(kind, a, b);
         if (*dirty) csrt_thread_threadpool_reset();
@@ -389,6 +446,7 @@ static void pool_start_locked(void) {
     return;  // no threads: blocked callers run the queue (csrt_task_wait, csrt_scheduler_run_until)
 #endif
     int n = csrt_processor_count();
+    s_cpus = n;
     // 100 us: longer than a futex sleep + wake round trip on a VM (30 us was that), and than a
     // database round trip on a local network, so the worker that will run a query's continuation is
     // usually still polling when the reply arrives instead of asleep (TechEmpower's /db at 16-32
@@ -520,6 +578,23 @@ CSRT_PROFILED_ALLOCATOR csrt_Task* csrt_task_new(int32_t payload_size) {
     return t;
 }
 
+static inline int64_t task_state_offset(int32_t payload_size) {
+    int64_t end = (int64_t)sizeof(csrt_Task) + (payload_size > 0 ? payload_size : 0);
+    return (end + (int64_t)sizeof(void*) - 1) & ~((int64_t)sizeof(void*) - 1);
+}
+
+/// A task with a trailing AsyncState slot (when state != NULL), avoiding ConditionalWeakTable and ephemerons.
+CSRT_PROFILED_ALLOCATOR csrt_Task* csrt_task_new_with_state(int32_t payload_size, void* state) {
+    if (!state) return csrt_task_new(payload_size);
+    CSRT_TASK_SITE();
+    int64_t off = task_state_offset(payload_size);
+    csrt_Task* t = csrt_alloc(&csrt_Task_MT.header, off + (int64_t)sizeof(void*));
+    t->payload_size = payload_size;
+    t->flags = TF_HAS_STATE;
+    CSRT_STORE_REF(*(void**)((uint8_t*)t + off), state);
+    return t;
+}
+
 static uint8_t s_zero_payload[64];
 
 static inline int32_t task_state(const csrt_Task* t) { return __atomic_load_n(&t->state, __ATOMIC_ACQUIRE); }
@@ -558,10 +633,23 @@ void csrt_task_mark_queued(csrt_Task* t) {
     __atomic_and_fetch(&t->flags, ~TF_CREATED, __ATOMIC_RELEASE);
     __atomic_or_fetch(&t->flags, TF_DELEGATE, __ATOMIC_RELEASE);
 }
-/// Task.CreationOptions of the tasks the runtime creates itself: Task.Run's are DenyChildAttach (the flag survives completion).
-/// int32_t, not bool: the corelib imports it as a BOOL (i32), and on wasm32 a call whose IR return type (i32) differs from the
-/// callee's (zeroext i1) compiles to `unreachable`, which trapped Task.CreationOptions of every default task (#118).
-int32_t csrt_task_denies_children(csrt_Task* t) { return t && (__atomic_load_n(&t->flags, __ATOMIC_ACQUIRE) & TF_DENY_CHILD) ? 1 : 0; }
+/// Task.CreationOptions and Task.AsyncState stored inline in csrt_Task (7 option bits + optional trailing slot).
+int32_t csrt_task_creation_options(csrt_Task* t) {
+    return t ? ((__atomic_load_n(&t->flags, __ATOMIC_ACQUIRE) >> TF_OPTIONS_SHIFT) & TF_OPTIONS_MASK) : 0;
+}
+void csrt_task_set_creation_options(csrt_Task* t, int32_t options) {
+    if (!t) return;
+    int32_t encoded = (options & TF_OPTIONS_MASK) << TF_OPTIONS_SHIFT;
+    int32_t cur = __atomic_load_n(&t->flags, __ATOMIC_RELAXED);
+    for (;;) {
+        int32_t next = (cur & ~(TF_OPTIONS_MASK << TF_OPTIONS_SHIFT)) | encoded;
+        if (__atomic_compare_exchange_n(&t->flags, &cur, next, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) break;
+    }
+}
+void* csrt_task_async_state(csrt_Task* t) {
+    if (!t || !(__atomic_load_n(&t->flags, __ATOMIC_ACQUIRE) & TF_HAS_STATE)) return NULL;
+    return *(void**)((uint8_t*)t + task_state_offset(t->payload_size));
+}
 void csrt_task_mark_waiting_children(csrt_Task* t) { if (t) __atomic_or_fetch(&t->flags, TF_WAIT_CHILDREN, __ATOMIC_RELEASE); }
 void csrt_task_mark_created(csrt_Task* t) { if (t) __atomic_or_fetch(&t->flags, TF_CREATED, __ATOMIC_RELEASE); }
 void csrt_task_clear_created(csrt_Task* t) { if (t) __atomic_and_fetch(&t->flags, ~TF_CREATED, __ATOMIC_RELEASE); }
@@ -636,7 +724,10 @@ static bool try_finish_aggregate(csrt_Task* t, int32_t state, void* exception, v
         // The stack-trace frames the exception has now are what each await of this task rethrows it
         // with (csrt_trace_await); 0 in programs without stack traces.
         int32_t depth = csrt_trace_depth(exception);
-        if (depth > 0) __atomic_or_fetch(&t->flags, (int32_t)((uint32_t)depth << TF_TRACE_SHIFT), __ATOMIC_RELAXED);
+        if (depth > 0) {
+            uint32_t clamped = (uint32_t)depth > 0xFFFFu ? 0xFFFFu : (uint32_t)depth;
+            __atomic_or_fetch(&t->flags, (int32_t)(clamped << TF_TRACE_SHIFT), __ATOMIC_RELAXED);
+        }
     }
     if (aggregate) CSRT_STORE_REF(t->aggregate, aggregate);
     csrt_Array* conts = t->conts;
@@ -1034,8 +1125,7 @@ void csrt_pool_queue_io(const csrt_PoolPort* port, void* key, void* packet) {
 void csrt_pool_wake_returned(void) {
     pthread_mutex_lock(&s_qlock);
     s_wakes--;
-    if (s_qcount > 0 && s_idle > 0) wake_worker_locked();
-    pthread_mutex_unlock(&s_qlock);
+    unlock_and_signal(s_qcount > 0 ? wake_worker_locked() : NULL);
 }
 #endif
 
@@ -1580,7 +1670,7 @@ csrt_Task* csrt_task_when_any(csrt_Array* tasks) {
 csrt_Task* csrt_task_run_action(void* del) {
     if (!del) csrt_throw_null_reference();
     csrt_Task* t = csrt_task_new(0);
-    t->flags = TF_DELEGATE | TF_DENY_CHILD;
+    t->flags = TF_DELEGATE | (8 /* DenyChildAttach */ << TF_OPTIONS_SHIFT);
     enqueue(K_RUN_ACTION, del, t);
     return t;
 }
@@ -1600,7 +1690,7 @@ typedef struct { const csrt_MethodTable* mt; void* del; csrt_Task* task; void (*
 csrt_Task* csrt_task_run_thunk(void (*thunk)(void*), void* del, int32_t payload_size) {
     if (!del) csrt_throw_null_reference();
     csrt_Task* t = csrt_task_new(payload_size);
-    t->flags = TF_DELEGATE | TF_DENY_CHILD;
+    t->flags = TF_DELEGATE | (8 /* DenyChildAttach */ << TF_OPTIONS_SHIFT);
     RunThunk* pack = csrt_alloc(&csrt_Object_MT.header, sizeof(RunThunk));
     CSRT_STORE_REF(pack->del, del);
     CSRT_STORE_REF(pack->task, t);

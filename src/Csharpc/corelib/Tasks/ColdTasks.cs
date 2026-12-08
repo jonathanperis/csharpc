@@ -60,7 +60,7 @@ namespace CsharpcCoreLib
             var source = new TaskCompletionSource<TResult>();
             if (canceled) source.TrySetCanceled(token);
             else source.TrySetResult(result);
-            TaskState.Set(source.Task, null, options & ValidOptions);
+            TaskState.SetOptions(source.Task, options & ValidOptions);
             return source.Task;
         }
 
@@ -79,9 +79,9 @@ namespace CsharpcCoreLib
         private static Task Build(Action body, CancellationToken token, TaskCreationOptions options, object state)
         {
             CheckOptions(options);
-            var tcs = new TaskCompletionSource();
+            var tcs = new TaskCompletionSource(state);
             TaskSupport.AttachToParent(tcs.Task, options);
-            TaskState.Set(tcs.Task, state, options);
+            TaskState.SetOptions(tcs.Task, options);
             return Register(tcs.Task, scheduler => TaskSupport.Work(body, tcs, token, options, scheduler), () => tcs.TrySetCanceled(), token);
         }
 
@@ -100,9 +100,9 @@ namespace CsharpcCoreLib
         private static Task<TResult> BuildFunc<TResult>(Func<TResult> body, CancellationToken token, TaskCreationOptions options, object state)
         {
             CheckOptions(options);
-            var tcs = new TaskCompletionSource<TResult>();
+            var tcs = new TaskCompletionSource<TResult>(state);
             TaskSupport.AttachToParent(tcs.Task, options);
-            TaskState.Set(tcs.Task, state, options);
+            TaskState.SetOptions(tcs.Task, options);
             Register(tcs.Task, scheduler => TaskSupport.Work(body, tcs, token, options, scheduler), () => tcs.TrySetCanceled(), token);
             return tcs.Task;
         }

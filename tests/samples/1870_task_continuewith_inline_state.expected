@@ -1,0 +1,17 @@
+cont state=localhost opts=DenyChildAttach res=localhost:True
+cont start rejected
+cont<T> state=2 opts=DenyChildAttach tuple=(42,None)
+inline=True inside=outer after=outer
+chain=64
+rca inline=False res=100
+deferred flow=deferred-ctx
+filtered=Canceled contOpts=None
+precanceled=Canceled
+lazy early=False final=Canceled
+eager=Canceled
+attached child waited=True
+deny child skipped=True opts=DenyChildAttach
+derived state=sub-state opts=AttachedToParent res=7
+null state opts=RunContinuationsAsynchronously
+currentId ok=True
+null reg rejected

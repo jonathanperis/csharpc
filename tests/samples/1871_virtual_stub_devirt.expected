@@ -1,0 +1,7 @@
+mono=22,25
+shapes=18145
+caught=neg-scale
+poly-null=NullReferenceException
+mono-null=NullReferenceException
+many=21
+gen=int-only|str-A|str-B
