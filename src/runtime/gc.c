@@ -139,7 +139,7 @@
 // 8-byte steps through 64 keep distinct small-object sizes (e.g. 24 B objects, 40 B StringBuilder
 // chunks, 48 B char[16] buffers, 56 B Tasks) from aliasing in the same slabs; larger classes stay
 // 16-byte-aligned. Any request whose size is a multiple of 16 still lands in a 16-byte-aligned class.
-static const uint32_t k_size_classes[20] = {16, 24, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048};
+static const uint16_t k_size_classes[20] = {16, 24, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048};
 #define NUM_CLASSES (sizeof k_size_classes / sizeof k_size_classes[0])
 
 typedef struct Chunk Chunk;
@@ -303,23 +303,29 @@ static void cm_pace(void);
 bool csrt_gc_remembered_object(const void* obj);  // async.c
 #endif
 
-/// Size -> class index. Written as comparisons (not a table) so it constant-folds when the
-/// allocation size is a compile-time constant, which it is after LTO inlines csrt_alloc.
-static inline uint32_t size_class_of(size_t size) {
-    if (size <= 64) return size <= 16 ? 0 : (uint32_t)((size + 7) / 8) - 2;
-    if (size <= 80) return 7;
-    if (size <= 96) return 8;
-    if (size <= 128) return 9;
-    if (size <= 160) return 10;
-    if (size <= 192) return 11;
-    if (size <= 256) return 12;
-    if (size <= 320) return 13;
-    if (size <= 384) return 14;
+static __attribute__((noinline)) uint32_t size_class_of_large(uint32_t size) {
+    if (size <= 192) return size <= 96 ? (size <= 80 ? 7 : 8) : 9 + ((size - 97) >> 5);
+    if (size <= 384) return 12 + ((size - 193) >> 6);
     if (size <= 512) return 15;
-    if (size <= 768) return 16;
-    if (size <= 1024) return 17;
-    if (size <= 1536) return 18;
-    return 19;
+    if (size <= 1024) return size <= 768 ? 16 : 17;
+    return size <= 1536 ? 18 : 19;
+}
+
+/// Size -> class index. Small sizes (<= 64, including constant allocations after runtime LTO) stay
+/// inline; larger sizes outline to size_class_of_large so dynamic allocators do not duplicate the
+/// branch chain across inlined call sites.
+static inline uint32_t size_class_of(size_t size) {
+    uint32_t s = (uint32_t)size;
+    if (__builtin_constant_p(size)) {
+        if (s <= 64) return s <= 16 ? 0 : ((s + 7) >> 3) - 2;
+        if (s <= 192) return s <= 96 ? (s <= 80 ? 7 : 8) : 9 + ((s - 97) >> 5);
+        if (s <= 384) return 12 + ((s - 193) >> 6);
+        if (s <= 512) return 15;
+        if (s <= 1024) return s <= 768 ? 16 : 17;
+        return s <= 1536 ? 18 : 19;
+    }
+    if (s <= 64) return s <= 16 ? 0 : ((s + 7) >> 3) - 2;
+    return size_class_of_large(s);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2326,10 +2332,7 @@ CSRT_GC_NO_SANITIZE static void scan_cards(void) {
 #if CSRT_HAS_NURSERY
 static size_t sweep(bool major) {
     size_t live = 0;
-    for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
-        g.classes[cls].chunk = NULL;
-        g.classes[cls].partial = NULL;
-    }
+    memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
 
     for (Chunk* c = g.chunks; c; c = c->next) {
@@ -2406,10 +2409,7 @@ static size_t sweep(bool major) {
 #else
 static size_t sweep(void) {
     size_t live = 0;
-    for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
-        g.classes[cls].chunk = NULL;
-        g.classes[cls].partial = NULL;
-    }
+    memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
 
     for (Chunk* c = g.chunks; c; c = c->next) {
@@ -3403,10 +3403,7 @@ static size_t cm_sweep_live;
 
 /// Under g.lock, at the remark: start sweeping. Large objects are swept now (their table is small).
 static void sweep_begin(void) {
-    for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
-        g.classes[cls].chunk = NULL;
-        g.classes[cls].partial = NULL;
-    }
+    memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
     size_t live = 0, kept = 0, sorted_kept = 0;
     for (size_t i = 0; i < g.large_count; i++) {
