@@ -62,8 +62,8 @@ namespace CsharpcCoreLib
 
         private const int GSS_C_INITIATE = 1, GSS_C_ACCEPT = 2, GSS_C_GSS_CODE = 1, GSS_C_MECH_CODE = 2;
         private const uint GSS_C_INDEFINITE = 0xFFFFFFFF, GSS_C_QOP_DEFAULT = 0, GSS_S_COMPLETE = 0, GSS_S_BAD_NAME = 2u << 16,
-            GSS_S_BAD_BINDINGS = 4u << 16, GSS_C_IDENTIFY_FLAG = 0x2000;
-        private const uint PAL_GSS_NTLM = 1, PAL_GSS_KERBEROS = 2;
+            GSS_S_BAD_BINDINGS = 4u << 16, GSS_S_UNAVAILABLE = 16u << 16, GSS_C_IDENTIFY_FLAG = 0x2000;
+        private const uint PAL_GSS_NEGOTIATE = 0, PAL_GSS_NTLM = 1, PAL_GSS_KERBEROS = 2;
 
         // MIT krb5 has no GSS_SPNEGO_MECHANISM: the shim's own SPNEGO (RFC 4178), NTLM and krb5 principal-name OIDs.
         private static readonly byte* s_spnegoOid = Bytes(new byte[] { 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02 });
@@ -107,6 +107,8 @@ namespace CsharpcCoreLib
         private static delegate* unmanaged<uint*, void*, int, uint, GssBufferDesc*, int*, GssBufferDesc*, uint> gss_wrap;
         private static delegate* unmanaged<uint*, void*, uint, GssBufferDesc*, GssBufferDesc*, uint> gss_get_mic;
         private static delegate* unmanaged<uint*, void*, GssBufferDesc*, GssBufferDesc*, uint*, uint> gss_verify_mic;
+        // Optional RFC 6680 extension (loaded without aborting if libgssapi_krb5 lacks it, matching the shim).
+        private static delegate* unmanaged<uint*, void*, GssBufferDesc*, int*, int*, GssBufferDesc*, GssBufferDesc*, int*, uint> gss_get_name_attribute;
         // Data symbols: each holds a gss_OID.
         private static GssOidDesc* GSS_C_NT_USER_NAME, GSS_C_NT_HOSTBASED_SERVICE, gss_mech_krb5;
 
@@ -157,6 +159,9 @@ namespace CsharpcCoreLib
                 gss_verify_mic = (delegate* unmanaged<uint*, void*, GssBufferDesc*, GssBufferDesc*, uint*, uint>)Symbol("gss_verify_mic");
                 GSS_C_NT_USER_NAME = *(GssOidDesc**)Symbol("GSS_C_NT_USER_NAME");
                 GSS_C_NT_HOSTBASED_SERVICE = *(GssOidDesc**)Symbol("GSS_C_NT_HOSTBASED_SERVICE");
+                gss_get_name_attribute = NativeLibrary.TryGetExport(s_gssLib, "gss_get_name_attribute", out IntPtr getNameAttribute)
+                    ? (delegate* unmanaged<uint*, void*, GssBufferDesc*, int*, int*, GssBufferDesc*, GssBufferDesc*, int*, uint>)getNameAttribute
+                    : null;
                 s_spnegoOidDesc = Oid(s_spnegoOid, 6);
                 s_ntlmOidDesc = Oid(s_ntlmOid, 10);
                 s_krb5PrincipalNameOidDesc = Oid(s_krb5PrincipalNameOid, 10);
@@ -244,8 +249,16 @@ namespace CsharpcCoreLib
         public static uint ReleaseName(uint* minorStatus, void** inputName) => gss_release_name(minorStatus, inputName);
 
         [RuntimeExport("NetSecurityNative_AcquireAcceptorCred", Trigger + "NetSecurityNative_AcquireAcceptorCred")]
-        public static uint AcquireAcceptorCred(uint* minorStatus, void** outputCredHandle) =>
-            gss_acquire_cred(minorStatus, null, GSS_C_INDEFINITE, null, GSS_C_ACCEPT, outputCredHandle, null, null);
+        public static uint AcquireAcceptorCred(uint* minorStatus, int packageType, void** outputCredHandle)
+        {
+            var set = new GssOidSetDesc { Count = 1, Elements = (uint)packageType == PAL_GSS_NTLM ? s_ntlmOidDesc : gss_mech_krb5 };
+            return gss_acquire_cred(minorStatus, null, GSS_C_INDEFINITE, (uint)packageType == PAL_GSS_NEGOTIATE ? null : &set, GSS_C_ACCEPT, outputCredHandle, null, null);
+        }
+
+        // .NET 11.0.0 declared NetSecurityNative_AcquireAcceptorCred without packageType (added in 11.0.1, dotnet/runtime #137245).
+        [RuntimeExport("NetSecurityNative_AcquireAcceptorCred", Trigger + "NetSecurityNative_AcquireAcceptorCred")]
+        public static uint AcquireAcceptorCredLegacy(uint* minorStatus, void** outputCredHandle) =>
+            AcquireAcceptorCred(minorStatus, (int)PAL_GSS_NEGOTIATE, outputCredHandle);
 
         [RuntimeExport("NetSecurityNative_InitiateCredSpNego", Trigger + "NetSecurityNative_InitiateCredSpNego")]
         public static uint InitiateCredSpNego(uint* minorStatus, void* desiredName, void** outputCredHandle)
@@ -345,6 +358,53 @@ namespace CsharpcCoreLib
             if (srcName != null) majorStatus = gss_release_name(minorStatus, &srcName);
             return majorStatus;
         }
+
+        [RuntimeExport("NetSecurityNative_GetNameAttribute", Trigger + "NetSecurityNative_GetNameAttribute")]
+        public static uint GetNameAttribute(uint* minorStatus, void* contextHandle, byte* attributeName, uint attributeNameLen,
+            int* isAvailable, int* isAuthenticated, PalGssBuffer* outBuffer)
+        {
+            *minorStatus = 0;
+            *isAvailable = 0;
+            *isAuthenticated = 0;
+            outBuffer->Length = 0;
+            outBuffer->Data = null;
+            if (gss_get_name_attribute == null) return GSS_S_COMPLETE;
+
+            void* srcName = null;
+            uint majorStatus = gss_inquire_context(minorStatus, contextHandle, &srcName, null, null, null, null, null, null);
+            if (majorStatus == GSS_S_COMPLETE)
+            {
+                var attrBuffer = new GssBufferDesc { Length = attributeNameLen, Value = attributeName };
+                var value = new GssBufferDesc();
+                var displayValue = new GssBufferDesc();
+                int authenticated = 0, complete = 0, more = -1;
+                majorStatus = gss_get_name_attribute(minorStatus, srcName, &attrBuffer, &authenticated, &complete, &value, &displayValue, &more);
+                if (majorStatus == GSS_S_UNAVAILABLE)
+                {
+                    *minorStatus = 0;
+                    majorStatus = GSS_S_COMPLETE;
+                }
+                else if (majorStatus == GSS_S_COMPLETE && complete != 0)
+                {
+                    *isAvailable = 1;
+                    *isAuthenticated = authenticated != 0 ? 1 : 0;
+                    MoveBuffer(&value, outBuffer);
+                    value = default;
+                }
+                uint releaseMinor;
+                gss_release_buffer(&releaseMinor, &value);
+                gss_release_buffer(&releaseMinor, &displayValue);
+            }
+            if (srcName != null)
+            {
+                uint releaseMinor;
+                gss_release_name(&releaseMinor, &srcName);
+            }
+            return majorStatus;
+        }
+
+        [RuntimeExport("NetSecurityNative_IsGetNameAttributeSupported", Trigger + "NetSecurityNative_IsGetNameAttributeSupported")]
+        public static int IsGetNameAttributeSupported() => gss_get_name_attribute != null ? 1 : 0;
 
         [RuntimeExport("NetSecurityNative_Wrap", Trigger + "NetSecurityNative_Wrap")]
         public static uint Wrap(uint* minorStatus, void* contextHandle, int* isEncrypt, byte* inputBytes, int count, PalGssBuffer* outBuffer)
