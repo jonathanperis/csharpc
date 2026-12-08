@@ -23,6 +23,12 @@ csrt_Array* csrt_span_to_array(const void* data, int32_t length, int64_t element
     return a;
 }
 
+csrt_Array* csrt_span_to_array_primitive(const void* data, int32_t length, int64_t element_size) {
+    csrt_Array* a = csrt_new_array_primitive_noclear(element_size, length);
+    if (length) memcpy(a->data, data, (size_t)(element_size * length));
+    return a;
+}
+
 // Searches over bytes and chars, 16 bytes at a time with portable vector extensions (SSE2 / NEON /
 // wasm simd128 when enabled, scalar code otherwise): Kestrel's HTTP parser looks for CR, LF, ':' and
 // friends in every header with MemoryExtensions.IndexOf/IndexOfAny. `except` finds the first element

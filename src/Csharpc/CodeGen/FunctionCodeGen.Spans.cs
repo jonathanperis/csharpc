@@ -359,7 +359,8 @@ public sealed partial class FunctionCodeGen
             case ("ToArray", 0):
             {
                 // A T[] (its GetType(), casts and covariance checks), as NewArray makes them.
-                var array = CallRuntime("csrt_span_to_array", L.Ptr, [L.Ptr, L.I32, L.I64], SpanPointer(span), SpanLength(span), ElementSize(element));
+                var helper = Optimizations.HoldsNoReferences(element) ? "csrt_span_to_array_primitive" : "csrt_span_to_array";
+                var array = CallRuntime(helper, L.Ptr, [L.Ptr, L.I32, L.I64], SpanPointer(span), SpanLength(span), ElementSize(element));
                 TagArray(array, element);
                 return array;
             }

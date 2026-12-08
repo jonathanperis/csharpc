@@ -5,6 +5,7 @@
 #nullable disable
 using System;
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -219,10 +220,52 @@ namespace CsharpcCoreLib
         }
     }
 
+    /// <summary>
+    /// Per-thread weak cache for byte[] buffers above SharedArrayPoolImpl's 1 Mi-element pooled ceiling
+    /// (buckets 17..26, 2 MiB..1 GiB, e.g. CryptoPool's 1 MiB + 16 B PKCS7 scratch buffer). Stored in
+    /// WeakSlots owned by the thread's int[] handle table so collections reclaim idle buffers and thread
+    /// exit frees the slots, without adding a new array type or pulling WeakSlots into char/other pools.
+    /// </summary>
+    internal static class LargeBytePoolSlots
+    {
+        private const int Offset = 17;
+        private const int Count = 27 - Offset;
+        [ThreadStatic] private static int[] t_handles;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static byte[] TryRent(int bucket)
+        {
+            int[] handles = t_handles;
+            if (handles == null) return null;
+            int h = handles[bucket - Offset];
+            if (h != 0)
+            {
+                object target = WeakSlots.Target((IntPtr)h);
+                if (target != null)
+                {
+                    WeakSlots.Set((IntPtr)h, null, null);
+                    return Unsafe.As<byte[]>(target);
+                }
+            }
+            return null;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void Return(int bucket, byte[] array)
+        {
+            int[] handles = t_handles;
+            if (handles == null) t_handles = handles = new int[Count];
+            int idx = bucket - Offset;
+            int h = handles[idx];
+            if (h == 0) handles[idx] = (int)WeakSlots.Alloc(array, handles);
+            else WeakSlots.Set((IntPtr)h, array, null);
+        }
+    }
+
     internal sealed class SharedArrayPoolImpl<T> : ArrayPool<T>
     {
         private const int NumBuckets = 27;
-        /// <summary>Buckets above this one (arrays over 1 Mi elements) are not kept: a server's RSS would hold them.</summary>
+        /// <summary>Buckets above this one (arrays over 1 Mi elements) keep byte[] weakly per thread so collections reclaim them.</summary>
         private const int MaxPooledBucket = 16;
         private const int ArraysPerSharedBucket = 32;
 
@@ -274,6 +317,11 @@ namespace CsharpcCoreLib
                             }
                         }
                 }
+                else if (typeof(T) == typeof(byte))
+                {
+                    byte[] cached = LargeBytePoolSlots.TryRent(bucket);
+                    if (cached != null) return Unsafe.As<T[]>(cached);
+                }
                 return new T[16 << bucket];
             }
             if (minimumLength == 0) return Array.Empty<T>();
@@ -290,7 +338,11 @@ namespace CsharpcCoreLib
                 if (clearArray) Array.Clear(array);
                 if (array.Length != 16 << bucket)
                     throw new ArgumentException("The buffer is not associated with this pool and may not be returned to it.", "array");
-                if (bucket > MaxPooledBucket) return;
+                if (bucket > MaxPooledBucket)
+                {
+                    if (typeof(T) == typeof(byte)) LargeBytePoolSlots.Return(bucket, Unsafe.As<byte[]>(array));
+                    return;
+                }
                 T[][] cache = ThreadCache(create: true);
                 if (cache != null && cache[bucket] == null)
                 {
