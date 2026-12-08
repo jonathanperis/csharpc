@@ -90,9 +90,7 @@ public sealed partial class FunctionCodeGen
             FailIf(_b.ICmp(LLVMIntPredicate.UGE, indices[d], length), "csrt_throw_index_out_of_range");
             linear = _b.BinOp(LLVMOpcode.Add, _b.BinOp(LLVMOpcode.Mul, linear, length), indices[d]);
         }
-        var storage = T.Storage(arrayType.ElementType);
-        var data = _b.StructGep(header, array, 3);
-        return DataAddress(_b.InBoundsGep(storage, data, [linear]), DataKind.ArrayElement);
+        return DataAddress(_b.InBoundsGep(header, array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 3), linear]), DataKind.ArrayElement);
     }
 
     /// <summary>array.GetLength(d) / GetUpperBound(d) for any rank (T[] has rank 1, length at offset 8).</summary>

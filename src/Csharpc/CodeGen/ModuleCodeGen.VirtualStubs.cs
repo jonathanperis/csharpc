@@ -30,16 +30,34 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<(nint MethodTable, int Slot, nint Type), VirtualCallStub> _virtualStubs = [];
 
     /// <summary>
+    /// True for types belonging to the program or non-framework user IL libraries, excluding CoreLib
+    /// (source or precompiled), the CsharpcUpstream CoreLib slice, and shared-framework IL assemblies.
+    /// </summary>
+    internal bool IsUserCodeType(INamedTypeSymbol type)
+    {
+        var def = type.OriginalDefinition;
+        if (CoreLib.IsCoreLib(def)) return false;
+        if (SymbolEqualityComparer.Default.Equals(def.ContainingAssembly, Compilation.Assembly)) return true;
+        return Il.OwnerOf(def) is { IsFramework: false, IsCoreLib: false } owner && owner.Name != "CsharpcUpstream";
+    }
+
+    internal bool IsUserCodeMethod(IMethodSymbol? method) =>
+        method?.ContainingType is { } owner && IsUserCodeType(owner);
+
+    /// <summary>
     /// Whether a virtual call statically targeting <paramref name="layout"/> can safely go through a
-    /// closed-world virtual call stub (user class hierarchy with closed non-canonical layouts).
-    /// CoreLib callers keep direct vtable dispatch so extra guards never crowd CoreLib inlining budgets.
+    /// closed-world virtual call stub (program/package class hierarchy with closed non-canonical layouts).
+    /// CoreLib, CsharpcUpstream, and shared-framework IL hierarchies and callers stay on direct vtable dispatch
+    /// so dead constant-folded framework subclasses (such as SymbolicRegexRunnerFactory) remain strippable
+    /// by globaldce and BCL/crypto code avoids stub/inlining growth.
     /// </summary>
     internal bool CanUseVirtualStub(ClassLayout layout, IMethodSymbol? caller)
     {
         if (layout.IsLibrary || layout.MethodTable.IsNull || !IsUserType(layout.Type)) return false;
+        if (!IsUserCodeType(layout.Type)) return false;
         if (IsCanonDependent(layout.Type) || TypeSubstitution.IsOpen(layout.Type)) return false;
         if (LibraryBaseOf(layout) is not null || IsMemberInfoHierarchy(layout)) return false;
-        return caller is null || !CoreLib.IsCoreLib(caller);
+        return IsUserCodeMethod(caller);
     }
 
     private bool IsMemberInfoHierarchy(ClassLayout layout)
@@ -106,7 +124,6 @@ public sealed partial class ModuleCodeGen
                 var offset = Types.Target.SizeOf(Types.MethodTableHeader) + (ulong)stub.Slot * Types.PointerSize;
                 var slotAddress = b.InBoundsGep(Llvm.I8, mt, [Llvm.ConstUInt(Llvm.I64, offset)], "slot");
                 var fn = b.Load(Llvm.Ptr, slotAddress, "vfn");
-                Facts.VTableSlotLoad(fn);
                 var result = b.Call(stub.CalleeType, fn, args);
                 if (returnsVoid) b.RetVoid(); else b.Ret(result);
                 continue;

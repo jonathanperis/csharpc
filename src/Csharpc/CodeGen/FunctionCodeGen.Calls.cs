@@ -493,11 +493,9 @@ public sealed partial class FunctionCodeGen
         }
         _m.NoteVirtualCall(target);
         var mt = _b.Load(L.Ptr, self, "mt");
-        _m.Facts.MethodTableLoad(mt);
         var offset = T.Target.SizeOf(T.MethodTableHeader) + (ulong)slot * T.PointerSize;
         var slotAddress = _b.InBoundsGep(L.I8, mt, [L.ConstUInt(L.I64, offset)], "slot");
         var fn = _b.Load(L.Ptr, slotAddress, "vfn");
-        _m.Facts.VTableSlotLoad(fn);
         return _b.Call(fnType, fn, args);
     }
 
@@ -1352,8 +1350,15 @@ public sealed partial class FunctionCodeGen
             i = _b.Cast(LLVMOpcode.ZExt, raw, L.I64); // in [0, length) now
         }
         else FailIf(_b.ICmp(LLVMIntPredicate.UGE, i, length), "csrt_throw_index_out_of_range");
-        var data = _b.StructGep(header, array, 2);
-        return DataAddress(_b.InBoundsGep(storage, data, [i]), DataKind.ArrayElement);
+        // AArch64 lacks [base + index*scale + disp], so hoisting the data base once outside user
+        // loops turns `add + ldr` per access into `ldr w, [xData, xIdx, uxtw #2]`; x86-64 folds the
+        // displacement directly and BCL/framework code avoids the extra code size.
+        if (T.Target.IsAArch64 && _m.IsUserCodeMethod(_method))
+        {
+            var data = _b.StructGep(header, array, 2);
+            return DataAddress(_b.InBoundsGep(storage, data, [i]), DataKind.ArrayElement);
+        }
+        return DataAddress(_b.InBoundsGep(header, array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), i]), DataKind.ArrayElement);
     }
 
     /// <summary>

@@ -42,7 +42,7 @@ public sealed class MemoryFacts(LlvmContext llvm)
     /// instantiation would tell LLVM that the shared body's accesses never alias the exact code's, and -O2 would reorder them.
     /// </summary>
     public bool FieldTagsPerDefinition { get; set; }
-    private LLVMValueRef _arrayLengthTag, _methodTableTag, _vtableSlotTag, _stringLengthTag, _dataTag, _elementTag, _stringCharTag, _arrayLengthRange, _stringLengthRange, _empty;
+    private LLVMValueRef _arrayLengthTag, _methodTableTag, _stringLengthTag, _dataTag, _elementTag, _stringCharTag, _arrayLengthRange, _stringLengthRange, _empty;
 
     private uint Kind(ref uint? cache, string name) => cache ??= LLVMGetMDKindIDInContext(llvm.Ref, name, (uint)name.Length);
 
@@ -74,13 +74,16 @@ public sealed class MemoryFacts(LlvmContext llvm)
         LLVMSetMetadata(load, Kind(ref _noundefKind, "noundef"), _empty);
     }
 
-    /// <summary>An i64 load of an array's (total) length (fixed at allocation, so `!invariant.load`).</summary>
-    public void ArrayLengthLoad(LLVMValueRef load)
+    /// <summary>An i64 load of an array's (total) length, optionally marked `!invariant.load` in user code.</summary>
+    public void ArrayLengthLoad(LLVMValueRef load, bool invariant = false)
     {
         SetTbaa(load, ref _arrayLengthTag, "array length");
         SetRange(load, ref _arrayLengthRange, llvm.I64, MaxArrayLength);
-        if (_empty.Handle == 0) _empty = AsValue(Node());
-        LLVMSetMetadata(load, Kind(ref _invariantKind, "invariant.load"), _empty);
+        if (invariant)
+        {
+            if (_empty.Handle == 0) _empty = AsValue(Node());
+            LLVMSetMetadata(load, Kind(ref _invariantKind, "invariant.load"), _empty);
+        }
     }
 
     /// <summary>
@@ -106,14 +109,6 @@ public sealed class MemoryFacts(LlvmContext llvm)
     public void MethodTableLoad(LLVMValueRef load)
     {
         SetTbaa(load, ref _methodTableTag, "method table");
-        if (_empty.Handle == 0) _empty = AsValue(Node());
-        LLVMSetMetadata(load, Kind(ref _invariantKind, "invariant.load"), _empty);
-    }
-
-    /// <summary>A load of a function pointer from a constant vtable or interface slot table.</summary>
-    public void VTableSlotLoad(LLVMValueRef load)
-    {
-        SetTbaa(load, ref _vtableSlotTag, "vtable slot");
         if (_empty.Handle == 0) _empty = AsValue(Node());
         LLVMSetMetadata(load, Kind(ref _invariantKind, "invariant.load"), _empty);
     }

@@ -60,7 +60,7 @@ public sealed partial class FunctionCodeGen
         _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, array, LlvmContext.Null(L.Ptr)), nullArray, nonNull);
         _b.PositionAtEnd(nonNull);
         if (writable) ArrayExactTypeCheck(array, _m.Compilation.CreateArrayTypeSymbol(element));
-        var count = _b.Cast(LLVMOpcode.Trunc, LoadArrayLength(array), L.I32);
+        var count = _b.Cast(LLVMOpcode.Trunc, _b.Load(L.I64, _b.StructGep(header, array, 1)), L.I32);
         var data = _b.StructGep(header, array, 2);
         LLVMValueRef span;
         if (start is { } s)
@@ -90,7 +90,7 @@ public sealed partial class FunctionCodeGen
         // string -> ReadOnlySpan<char>; a null string gives an empty span.
         var isNull = _b.ICmp(LLVMIntPredicate.EQ, str, LlvmContext.Null(L.Ptr));
         var safe = _b.Select(isNull, _m.StringLiteral(""), str);
-        var length = LoadStringLength(safe);
+        var length = _b.Load(L.I32, _b.StructGep(T.StringHeader, safe, 1));
         return MakeSpan(_b.StructGep(T.StringHeader, safe, 2), length);
     }
 

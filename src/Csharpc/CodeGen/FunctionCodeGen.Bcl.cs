@@ -372,12 +372,8 @@ public sealed partial class FunctionCodeGen
         _b.PositionAtEnd(done);
     }
 
-    internal LLVMValueRef ArrayElementAddress(LLVMValueRef array, ITypeSymbol elementType, LLVMValueRef index)
-    {
-        var storage = T.Storage(elementType);
-        var data = _b.StructGep(T.ArrayHeader(storage), array, 2);
-        return _b.InBoundsGep(storage, data, [index]);
-    }
+    internal LLVMValueRef ArrayElementAddress(LLVMValueRef array, ITypeSymbol elementType, LLVMValueRef index) =>
+        _b.InBoundsGep(T.ArrayHeader(T.Storage(elementType)), array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), index]);
 
     internal LLVMValueRef NewTypedArray(ITypeSymbol elementType, LLVMValueRef length)
     {

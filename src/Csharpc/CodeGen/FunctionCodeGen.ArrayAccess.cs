@@ -16,7 +16,7 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef LoadArrayLength(LLVMValueRef array)
     {
         var load = _b.Load(L.I64, _b.StructGep(T.ArrayHeader(L.I8), array, 1), "len");
-        _m.Facts.ArrayLengthLoad(load);
+        _m.Facts.ArrayLengthLoad(load, invariant: _m.IsUserCodeMethod(_method));
         return load;
     }
 
@@ -31,8 +31,7 @@ public sealed partial class FunctionCodeGen
     /// <summary>The char at a (checked) index of a non-null string.</summary>
     internal LLVMValueRef LoadStringChar(LLVMValueRef str, LLVMValueRef index)
     {
-        var chars = _b.StructGep(T.StringHeader, str, 2);
-        var load = _b.Load(L.I16, _b.InBoundsGep(L.I16, chars, [index]));
+        var load = _b.Load(L.I16, _b.InBoundsGep(T.StringHeader, str, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), index]));
         _m.Facts.StringCharLoad(load);
         return load;
     }
