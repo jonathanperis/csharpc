@@ -1196,7 +1196,7 @@ static void* alloc_large_locked(size_t size, bool clear) {
         result = alloc_large(size, clear);
     }
     if (result) {
-        size_t charged = (size + 15) & ~(size_t)15;
+        size_t charged = g.large[g.large_count - 1].size;
         g.allocated_since_gc += charged;
         g.total_allocated += charged;
         size_t heap = g.live_bytes + g.allocated_since_gc;
@@ -1256,7 +1256,7 @@ static void* alloc_large_locked(size_t size, bool clear) {
     void* result = alloc_large(size, clear);
     if (!result && g.enabled) { collect(); result = alloc_large(size, clear); }
     if (result) {
-        size_t charged = (size + 15) & ~(size_t)15;
+        size_t charged = g.large[g.large_count - 1].size;
         g.allocated_since_gc += charged;
         g.total_allocated += charged;
         size_t heap = g.live_bytes + g.allocated_since_gc;
@@ -1599,7 +1599,8 @@ static inline __attribute__((always_inline)) void scan_object(uint8_t* start, si
     // arrays of primitives hold no references, so they have nothing to scan at all.
     // (The compiler also emits element-typed array method tables, e.g. "System.Int32[]", with the flag.)
     const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
-    if (mt && (mt->flags & CSRT_MT_NO_REFERENCES)) return;
+    // mt == NULL: freshly allocated block whose caller has not stored the method table yet (no fields written; unzeroed noclear large blocks hold malloc data until then).
+    if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) return;
     scan_range(start + sizeof(void*), start + size);
 }
 
@@ -1822,7 +1823,7 @@ CSRT_GC_NO_SANITIZE static void scan_object_owned(MarkBuf* b, uint8_t* start, si
         return;
     }
     const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
-    if (mt && (mt->flags & CSRT_MT_NO_REFERENCES)) return;
+    if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) return;
     // One worker walking a multi-megabyte reference array is the serial bottleneck (every element
     // is a pointer into some other chunk). Hand each worker an aligned slice of the word range.
     if (size >= 8192 && g_nworkers > 1) {
@@ -2475,7 +2476,7 @@ CSRT_GC_NO_SANITIZE static void scan_cards(void) {
     for (size_t i = 0; i < g.large_count; i++) {
         LargeObject* obj = &g.large[i];
         const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)obj->start;
-        if (mt && (mt->flags & CSRT_MT_NO_REFERENCES)) continue;
+        if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) continue;
         bool frame = csrt_gc_remembered_object(obj->start);
         any |= frame;
         if (all || frame) scan_range(obj->start + sizeof(void*), obj->start + obj->size);

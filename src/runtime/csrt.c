@@ -260,7 +260,9 @@ void* csrt_object_memberwise_clone(void* obj) {
 }
 
 void* csrt_alloc_noclear(const csrt_MethodTable* mt, int64_t size) {
-    csrt_Object* obj = csrt_gc_alloc_noclear((size_t)size);
+    csrt_Object* obj = (mt->flags & CSRT_MT_NO_REFERENCES)
+        ? csrt_gc_alloc_noclear((size_t)size)
+        : csrt_gc_alloc((size_t)size);
     if (!obj) out_of_memory();
     obj->mt = mt;
     return obj;
