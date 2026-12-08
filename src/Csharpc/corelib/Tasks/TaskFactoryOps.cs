@@ -142,9 +142,9 @@ namespace CsharpcCoreLib
             if (endMethod == null) throw new ArgumentNullException("endMethod");
             if (scheduler == null) throw new ArgumentNullException("scheduler");
             CheckOptions(options, false);
-            var tcs = new TaskCompletionSource();
+            var tcs = new TaskCompletionSource(asyncResult.AsyncState);
             TaskSupport.AttachToParent(tcs.Task, options);
-            TaskState.Set(tcs.Task, asyncResult.AsyncState, options);
+            TaskState.SetOptions(tcs.Task, options);
             Action work = TaskSupport.Work(() =>
             {
                 try { endMethod(asyncResult); }
@@ -160,9 +160,9 @@ namespace CsharpcCoreLib
             if (endMethod == null) throw new ArgumentNullException("endMethod");
             if (scheduler == null) throw new ArgumentNullException("scheduler");
             CheckOptions(options, false);
-            var tcs = new TaskCompletionSource<TResult>();
+            var tcs = new TaskCompletionSource<TResult>(asyncResult.AsyncState);
             TaskSupport.AttachToParent(tcs.Task, options);
-            TaskState.Set(tcs.Task, asyncResult.AsyncState, options);
+            TaskState.SetOptions(tcs.Task, options);
             Action work = TaskSupport.Work<TResult>(() =>
             {
                 try { return endMethod(asyncResult); }
@@ -215,9 +215,9 @@ namespace CsharpcCoreLib
             if (beginMethod == null) throw new ArgumentNullException("beginMethod");
             if (endMethod == null) throw new ArgumentNullException("endMethod");
             CheckOptions(options, true);
-            var tcs = new TaskCompletionSource();
+            var tcs = new TaskCompletionSource(state);
             TaskSupport.AttachToParent(tcs.Task, options);
-            TaskState.Set(tcs.Task, state, options);
+            TaskState.SetOptions(tcs.Task, options);
             int completed = 0;
             Action<IAsyncResult> complete = iar =>
             {
@@ -236,9 +236,9 @@ namespace CsharpcCoreLib
             if (beginMethod == null) throw new ArgumentNullException("beginMethod");
             if (endMethod == null) throw new ArgumentNullException("endMethod");
             CheckOptions(options, true);
-            var tcs = new TaskCompletionSource<TResult>();
+            var tcs = new TaskCompletionSource<TResult>(state);
             TaskSupport.AttachToParent(tcs.Task, options);
-            TaskState.Set(tcs.Task, state, options);
+            TaskState.SetOptions(tcs.Task, options);
             int completed = 0;
             Action<IAsyncResult> complete = iar =>
             {

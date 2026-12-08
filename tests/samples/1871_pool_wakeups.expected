@@ -1,0 +1,8 @@
+waves ok=True
+cont sum=27280
+sem=16
+vt sync ok
+vt async ok
+vt fault=src-err
+vt cancel ok
+localhost resolved=True
