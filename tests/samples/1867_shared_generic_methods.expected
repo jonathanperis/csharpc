@@ -1,0 +1,29 @@
+Animal(rex)
+c
+x
+String[] tom,rex
+Animal[] Animal(x),Animal(y)
+Object[] p
+ArrayTypeMismatchException
+3 2 1 1
+l,r Animal[]
+Box`1[System.String] Box`1[Dog] Box<Plant>(Plant)
+Plant:Animal(rex) Animal:hi
+2 3
+Identity String/String Animal False m True Animal(rex)
+animal Animal(rex) / plant Plant
+True False True
+True False
+Box<String>(rex) Box<Int32>(3) Animal(rex!)
+Box<Animal>(Animal(rex)) Box<String>(n7)
+Animal:[k, 9]
+String[] 3 Animal(tom)
+Box<String>(o) Box<Plant>(Plant)
+Tracked<String>#1(s) Tracked<Plant>#1(Plant) Tracked<String>#1(s2)
+ListConverter List`1<Dog> 2 3 True True t
+CountingConverter List`1<Dog> 1 1 True True t
+5
+fp Animal(rex) genfp Plant
+Animal(tom) Animal(rex)
+11 1 Animal(Dog)
+10 2 Animal(Plant)

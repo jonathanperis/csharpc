@@ -194,7 +194,7 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef EmitAddressOf(IAddressOfOperation op)
     {
-        if (op.Reference is IMethodReferenceOperation method) return FunctionPointerTo(method.Method, op);
+        if (op.Reference is IMethodReferenceOperation method) return FunctionPointerTo(S(method.Method), op);
         return AddressOf(op.Reference);
     }
 
@@ -246,6 +246,12 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef FunctionPointerTo(IMethodSymbol method, IOperation at)
     {
+        if (_m.IsCanonDependentMethod(method))
+        {
+            if (!_m.IsUserMethod(method) || ModuleCodeGen.IsNestedFunction(method) || ModuleCodeGen.IsUnmanagedCallersOnly(method))
+                throw new CompileError("CSLLVM0004", $"internal error: cannot take function pointer to canonical method '{method}'", at?.Syntax.GetLocation());
+            return LoadSharedHandle(SharedHandle.DelegateTarget, _m.CoreLib.Map(method));
+        }
         if (!_m.IsUserMethod(method)) return _m.LibraryFunctionPointer(method, at);
         var target = _m.GetFunction(method);
         // An [UnmanagedCallersOnly] method is entered with the C ABI.

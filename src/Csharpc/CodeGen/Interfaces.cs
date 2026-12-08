@@ -280,8 +280,7 @@ public sealed partial class FunctionCodeGen
         args[0] = self;
         foreach (var argument in arguments) args[1 + argument.Parameter!.Ordinal] = EmitArgument(argument, target);
         for (var i = 0; i < extra.Length; i++) args[args.Length - extra.Length + i] = extra[i];
-        var f = _m.GetFunction(helper);
-        return _b.Call(f.Type, f.Fn, args);
+        return DirectCall(helper, args);
     }
 
     /// <summary>A generic interface method: a closed-world type switch (ModuleCodeGen.GenericInterfaces.cs).</summary>
@@ -308,7 +307,8 @@ public sealed partial class FunctionCodeGen
         if (_m.IsCanonDependent(itf))
         {
             var handle = SharedHandleOf(SharedHandle.Interface, itf)!.Value;
-            _m.NoteSharedInterfaceDispatch(_m.GetLayout(_method!.ContainingType).Type, target, index);
+            if (!_instantiatingArgument.IsNull) _m.NoteSharedMethodInterfaceDispatch(_method!, target, index);
+            else _m.NoteSharedInterfaceDispatch(_m.GetLayout(_method!.ContainingType).Type, target, index);
             var cached = CallRuntime("csrt_interface_slots_cached_shared", L.Ptr, [L.Ptr, L.Ptr, L.Ptr], self, handle, _m.NewInterfaceCallSiteCache());
             var sharedSlot = _b.InBoundsGep(L.I8, cached, [L.ConstUInt(L.I64, (ulong)index * T.PointerSize)], "islot");
             var sharedFn = _b.Load(L.Ptr, sharedSlot, "ifn");

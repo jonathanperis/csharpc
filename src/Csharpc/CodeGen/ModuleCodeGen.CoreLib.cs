@@ -65,9 +65,14 @@ public sealed partial class ModuleCodeGen
     {
         if (IsCanonDependent(itf))
         {
-            if (_currentCaller is { ContainingType: { } owner } && SharedGenericsInfo.IsShared(_currentCaller)
-                && SharedGenericsInfo.CanonicalizeArguments(GetLayout(owner).Type) is { } canonicalOwner)
-                NoteSharedArrayInterface(canonicalOwner, itf);
+            if (_currentCaller is not null && SharedGenericsInfo.IsShared(_currentCaller))
+            {
+                if (NeedsInstantiatingArgument(_currentCaller))
+                    NoteSharedMethodArrayInterface(_currentCaller, itf);
+                else if (_currentCaller.ContainingType is { } owner
+                    && SharedGenericsInfo.CanonicalizeArguments(GetLayout(owner).Type) is { } canonicalOwner)
+                    NoteSharedArrayInterface(canonicalOwner, itf);
+            }
             return;
         }
         foreach (var i in (IEnumerable<INamedTypeSymbol>)[itf, .. itf.AllInterfaces])
