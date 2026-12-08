@@ -22,8 +22,8 @@ namespace CsharpcCoreLib
         private static int s_taskSchedulerIdCounter;
         private volatile int m_taskSchedulerId;
 
-        // Tasks queued to this (custom) scheduler, with their work item until it runs.
-        private readonly List<KeyValuePair<Task, Action>> _pending = new List<KeyValuePair<Task, Action>>();
+        // Tasks queued to this (custom) scheduler, with their work item (Action or TaskWork) until it runs.
+        private readonly List<KeyValuePair<Task, object>> _pending = new List<KeyValuePair<Task, object>>();
 
         protected TaskSchedulerImpl() { }
 
@@ -64,7 +64,7 @@ namespace CsharpcCoreLib
 
         protected bool TryExecuteTask(Task task)
         {
-            Action work = null;
+            object work = null;
             bool known = false;
             lock (_pending)
             {
@@ -73,26 +73,32 @@ namespace CsharpcCoreLib
                     {
                         known = true;
                         work = _pending[i].Value;
-                        if (work != null) _pending[i] = new KeyValuePair<Task, Action>(task, null);
+                        if (work != null) _pending[i] = new KeyValuePair<Task, object>(task, null);
                         break;
                     }
             }
             if (!known) throw new InvalidOperationException("ExecuteTask may not be called for a task which was previously queued to a different TaskScheduler.");
             if (work == null) return false; // ran already (the entry stays: the task was queued here)
-            work();
+            if (work is Action action) action();
+            else ((TaskWork)work).Execute();
             return true;
         }
 
-        internal void Schedule(Task task, Action work)
+        internal void Schedule(Task task, Action work) => ScheduleCore(task, work);
+
+        internal void Schedule(Task task, TaskWork work) => ScheduleCore(task, work);
+
+        private void ScheduleCore(Task task, object work)
         {
             if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Tpl(); // (#455: Task.ScheduleAndStart reads TplEventSource.Log)
             TaskSupport.MarkQueued(task); // Task.Status: WaitingToRun from here, Running once the work starts
             if (this is ThreadPoolTaskSchedulerImpl)
             {
-                Task.Run(work);
+                if (work is TaskWork tw) ThreadPoolImpl.QueueStateFlow(TaskWork.s_execute, tw);
+                else ThreadPoolImpl.QueueActionFlow((Action)work);
                 return;
             }
-            lock (_pending) _pending.Add(new KeyValuePair<Task, Action>(task, work));
+            lock (_pending) _pending.Add(new KeyValuePair<Task, object>(task, work));
             // .NET (Task.ScheduleAndStart): a scheduler that refuses the task makes Start/StartNew throw a
             // TaskSchedulerException wrapping its exception.
             try { QueueTask(task); }
@@ -105,19 +111,24 @@ namespace CsharpcCoreLib
             }
         }
 
-        // Task.InternalRunSynchronously(scheduler, waitForCompletion: false), which TaskFactory.FromAsync uses for
-        // its end method: the default scheduler runs it on the calling thread; a custom one is asked through
-        // TryExecuteTaskInline first and gets the task queued when it declines.
-        internal void RunInline(Task task, Action work)
+        // Task.InternalRunSynchronously(scheduler, waitForCompletion: false), which TaskFactory.FromAsync and
+        // synchronous ContinueWith use: the default scheduler runs inline on the calling thread; a custom one
+        // is asked through TryExecuteTaskInline first and gets the task queued when it declines.
+        internal void RunInline(Task task, Action work) => RunInlineCore(task, work);
+
+        internal void RunInline(Task task, TaskWork work) => RunInlineCore(task, work);
+
+        private void RunInlineCore(Task task, object work)
         {
             if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Tpl();
             TaskSupport.MarkQueued(task);
             if (this is ThreadPoolTaskSchedulerImpl)
             {
-                work();
+                if (work is TaskWork tw) tw.Execute();
+                else ((Action)work)();
                 return;
             }
-            lock (_pending) _pending.Add(new KeyValuePair<Task, Action>(task, work));
+            lock (_pending) _pending.Add(new KeyValuePair<Task, object>(task, work));
             try
             {
                 if (!TryExecuteTaskInline(task, false)) QueueTask(task);
@@ -239,7 +250,7 @@ namespace CsharpcCoreLib
             }
         }
 
-        [ThreadStatic] private static ParentScope t_parent;
+        [ThreadStatic] internal static ParentScope t_parent;
 
         /// <summary>A task just created with `options`: attached to the running parent task, if it asks to be and there is one.</summary>
         internal static void AttachToParent(Task child, TaskCreationOptions options)
@@ -273,8 +284,10 @@ namespace CsharpcCoreLib
                 ParentScope savedParent = t_parent;
                 t_currentScheduler = (options & TaskCreationOptions.HideScheduler) != 0 || scheduler is ThreadPoolTaskSchedulerImpl ? null : scheduler;
                 TResult result = default;
-                var scope = new ParentScope((exceptions, canceled) => finish(exceptions, canceled, result)) { Task = task };
-                t_parent = (options & TaskCreationOptions.DenyChildAttach) == 0 ? scope : null;
+                ParentScope scope = (options & TaskCreationOptions.DenyChildAttach) == 0
+                    ? new ParentScope((exceptions, canceled) => finish(exceptions, canceled, result)) { Task = task }
+                    : null;
+                t_parent = scope;
                 IntPtr savedTask = ColdTasks.SwapCurrent(CoreIntrinsics.ObjectToPointer(task)); // Task.CurrentId
                 Exception error = null;
                 bool canceled = false;
@@ -295,31 +308,59 @@ namespace CsharpcCoreLib
                     t_parent = savedParent;
                     ColdTasks.SwapCurrent(savedTask);
                 }
-                scope.BodyDone(error, canceled);
+                if (scope != null) scope.BodyDone(error, canceled);
+                else finish(error == null ? null : new List<Exception>(1) { error }, canceled, result);
             };
         }
 
-        internal static Task StartNew(object callback, Action body, CancellationToken token, TaskCreationOptions options, TaskSchedulerImpl scheduler, object state = null)
+        [ThreadStatic] private static int t_inlineDepth;
+        private const int MaxInlineDepth = 16;
+
+        internal static Task StartNew(Action action, CancellationToken token, TaskCreationOptions options, TaskSchedulerImpl scheduler)
         {
             if (scheduler == null) throw new ArgumentNullException("scheduler");
-            if (callback == null) throw new ArgumentNullException("action");
+            if (action == null) throw new ArgumentNullException("action");
             CheckCreationOptions(options);
-            TaskCompletionSource tcs = new TaskCompletionSource();
+            var tcs = new TaskCompletionSource();
             AttachToParent(tcs.Task, options);
-            TaskState.Set(tcs.Task, state, options);
-            scheduler.Schedule(tcs.Task, Work(body, tcs, token, options, scheduler)); // canceled when it would run
+            TaskState.SetOptions(tcs.Task, options);
+            scheduler.Schedule(tcs.Task, new ActionWork(tcs.Task, null, action, token, options, 0, scheduler));
             return tcs.Task;
         }
 
-        internal static Task<TResult> StartNew<TResult>(object callback, Func<TResult> body, CancellationToken token, TaskCreationOptions options, TaskSchedulerImpl scheduler, object state = null)
+        internal static Task StartNew(Action<object> action, object state, CancellationToken token, TaskCreationOptions options, TaskSchedulerImpl scheduler)
         {
             if (scheduler == null) throw new ArgumentNullException("scheduler");
-            if (callback == null) throw new ArgumentNullException("function");
+            if (action == null) throw new ArgumentNullException("action");
             CheckCreationOptions(options);
-            TaskCompletionSource<TResult> tcs = new TaskCompletionSource<TResult>();
+            var tcs = new TaskCompletionSource(state);
             AttachToParent(tcs.Task, options);
-            TaskState.Set(tcs.Task, state, options);
-            scheduler.Schedule(tcs.Task, Work(body, tcs, token, options, scheduler)); // canceled when it would run
+            TaskState.SetOptions(tcs.Task, options);
+            scheduler.Schedule(tcs.Task, new StateActionWork(tcs.Task, null, action, state, token, options, 0, scheduler));
+            return tcs.Task;
+        }
+
+        internal static Task<TResult> StartNew<TResult>(Func<TResult> function, CancellationToken token, TaskCreationOptions options, TaskSchedulerImpl scheduler)
+        {
+            if (scheduler == null) throw new ArgumentNullException("scheduler");
+            if (function == null) throw new ArgumentNullException("function");
+            CheckCreationOptions(options);
+            var tcs = new TaskCompletionSource<TResult>();
+            AttachToParent(tcs.Task, options);
+            TaskState.SetOptions(tcs.Task, options);
+            scheduler.Schedule(tcs.Task, new FuncWork<TResult>(tcs.Task, null, function, token, options, 0, scheduler));
+            return tcs.Task;
+        }
+
+        internal static Task<TResult> StartNew<TResult>(Func<object, TResult> function, object state, CancellationToken token, TaskCreationOptions options, TaskSchedulerImpl scheduler)
+        {
+            if (scheduler == null) throw new ArgumentNullException("scheduler");
+            if (function == null) throw new ArgumentNullException("function");
+            CheckCreationOptions(options);
+            var tcs = new TaskCompletionSource<TResult>(state);
+            AttachToParent(tcs.Task, options);
+            TaskState.SetOptions(tcs.Task, options);
+            scheduler.Schedule(tcs.Task, new StateFuncWork<TResult>(tcs.Task, null, function, state, token, options, 0, scheduler));
             return tcs.Task;
         }
 
@@ -343,7 +384,7 @@ namespace CsharpcCoreLib
             return (TaskCreationOptions)(continuationOptions & CreationOptionsMask);
         }
 
-        private static bool Excluded(Task antecedent, TaskContinuationOptions options) =>
+        internal static bool Excluded(Task antecedent, TaskContinuationOptions options) =>
             antecedent.IsCanceled ? (options & TaskContinuationOptions.NotOnCanceled) != 0
             : antecedent.IsFaulted ? (options & TaskContinuationOptions.NotOnFaulted) != 0
             : (options & TaskContinuationOptions.NotOnRanToCompletion) != 0;
@@ -351,50 +392,358 @@ namespace CsharpcCoreLib
         [System.Runtime.InteropServices.DllImport("__Internal", EntryPoint = "csrt_task_mark_continuation")]
         private static extern void MarkContinuation(IntPtr task);
 
-        internal static Task ContinueWith(Task antecedent, Action body, object callback, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler, string callbackName, object state = null)
+        private static TaskCreationOptions ValidateContinueWith(object callback, string callbackName, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
         {
             if (callback == null) throw new ArgumentNullException(callbackName);
             if (scheduler == null) throw new ArgumentNullException("scheduler");
-            TaskCreationOptions creation = CreationOptionsFromContinuationOptions(options);
-            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Tpl(); // (#455: Task.ContinueWithCore reads TplEventSource.Log)
-            TaskCompletionSource tcs = new TaskCompletionSource();
-            AttachToParent(tcs.Task, creation);
-            TaskState.Set(tcs.Task, state, creation);
-            MarkContinuation(CoreIntrinsics.ObjectToPointer(tcs.Task));
-            Action work = Work(body, tcs, token, creation, scheduler);
-            Hook(antecedent, () => tcs.TrySetCanceled(), tcs.Task, work, token, options, scheduler);
-            return tcs.Task;
+            return CreationOptionsFromContinuationOptions(options);
         }
 
-        internal static Task<TResult> ContinueWith<TResult>(Task antecedent, Func<TResult> body, object callback, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler, object state = null)
+        private static Task LaunchContinuation(Task antecedent, Task continuation, TaskWork work, TaskCreationOptions creation, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
         {
-            if (callback == null) throw new ArgumentNullException("continuationFunction");
-            if (scheduler == null) throw new ArgumentNullException("scheduler");
-            TaskCreationOptions creation = CreationOptionsFromContinuationOptions(options);
-            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Tpl();
-            TaskCompletionSource<TResult> tcs = new TaskCompletionSource<TResult>();
-            AttachToParent(tcs.Task, creation);
-            TaskState.Set(tcs.Task, state, creation);
-            MarkContinuation(CoreIntrinsics.ObjectToPointer(tcs.Task));
-            Action work = Work(body, tcs, token, creation, scheduler);
-            Hook(antecedent, () => tcs.TrySetCanceled(), tcs.Task, work, token, options, scheduler);
-            return tcs.Task;
+            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Tpl(); // (#455: Task.ContinueWithCore reads TplEventSource.Log)
+            AttachToParent(continuation, creation);
+            TaskState.SetOptions(continuation, creation);
+            MarkContinuation(CoreIntrinsics.ObjectToPointer(continuation));
+            Hook(antecedent, continuation, work, token, options, scheduler);
+            return continuation;
         }
 
-        private static void Hook(Task antecedent, Action cancel, Task continuation, Action work, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
+        internal static Task ContinueWith(Task antecedent, Action body, object callback, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler, string callbackName)
+        {
+            TaskCreationOptions creation = ValidateContinueWith(callback, callbackName, options, scheduler);
+            var tcs = new TaskCompletionSource();
+            return LaunchContinuation(antecedent, tcs.Task, new ActionWork(tcs.Task, antecedent, body, token, creation, options, scheduler), creation, token, options, scheduler);
+        }
+
+        internal static Task<TResult> ContinueWith<TResult>(Task antecedent, Func<TResult> body, object callback, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
+        {
+            TaskCreationOptions creation = ValidateContinueWith(callback, "continuationFunction", options, scheduler);
+            var tcs = new TaskCompletionSource<TResult>();
+            return (Task<TResult>)LaunchContinuation(antecedent, tcs.Task, new FuncWork<TResult>(tcs.Task, antecedent, body, token, creation, options, scheduler), creation, token, options, scheduler);
+        }
+
+        internal static Task ContinueWith(Task antecedent, Action<Task> continuationAction, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
+        {
+            TaskCreationOptions creation = ValidateContinueWith(continuationAction, "continuationAction", options, scheduler);
+            var tcs = new TaskCompletionSource();
+            return LaunchContinuation(antecedent, tcs.Task, new ContinueActionWork(tcs.Task, antecedent, continuationAction, token, creation, options, scheduler), creation, token, options, scheduler);
+        }
+
+        internal static Task ContinueWith(Task antecedent, Action<Task, object> continuationAction, object state, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
+        {
+            TaskCreationOptions creation = ValidateContinueWith(continuationAction, "continuationAction", options, scheduler);
+            var tcs = new TaskCompletionSource(state);
+            return LaunchContinuation(antecedent, tcs.Task, new ContinueStateActionWork(tcs.Task, antecedent, continuationAction, state, token, creation, options, scheduler), creation, token, options, scheduler);
+        }
+
+        internal static Task<TResult> ContinueWith<TResult>(Task antecedent, Func<Task, TResult> continuationFunction, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
+        {
+            TaskCreationOptions creation = ValidateContinueWith(continuationFunction, "continuationFunction", options, scheduler);
+            var tcs = new TaskCompletionSource<TResult>();
+            return (Task<TResult>)LaunchContinuation(antecedent, tcs.Task, new ContinueFuncWork<TResult>(tcs.Task, antecedent, continuationFunction, token, creation, options, scheduler), creation, token, options, scheduler);
+        }
+
+        internal static Task<TResult> ContinueWith<TResult>(Task antecedent, Func<Task, object, TResult> continuationFunction, object state, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
+        {
+            TaskCreationOptions creation = ValidateContinueWith(continuationFunction, "continuationFunction", options, scheduler);
+            var tcs = new TaskCompletionSource<TResult>(state);
+            return (Task<TResult>)LaunchContinuation(antecedent, tcs.Task, new ContinueStateFuncWork<TResult>(tcs.Task, antecedent, continuationFunction, state, token, creation, options, scheduler), creation, token, options, scheduler);
+        }
+
+        internal static Task ContinueWithResult<TAntecedent>(Task<TAntecedent> antecedent, Action<Task<TAntecedent>> continuationAction, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
+        {
+            TaskCreationOptions creation = ValidateContinueWith(continuationAction, "continuationAction", options, scheduler);
+            var tcs = new TaskCompletionSource();
+            return LaunchContinuation(antecedent, tcs.Task, new ContinueResultActionWork<TAntecedent>(tcs.Task, antecedent, continuationAction, token, creation, options, scheduler), creation, token, options, scheduler);
+        }
+
+        internal static Task ContinueWithResult<TAntecedent>(Task<TAntecedent> antecedent, Action<Task<TAntecedent>, object> continuationAction, object state, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
+        {
+            TaskCreationOptions creation = ValidateContinueWith(continuationAction, "continuationAction", options, scheduler);
+            var tcs = new TaskCompletionSource(state);
+            return LaunchContinuation(antecedent, tcs.Task, new ContinueResultStateActionWork<TAntecedent>(tcs.Task, antecedent, continuationAction, state, token, creation, options, scheduler), creation, token, options, scheduler);
+        }
+
+        internal static Task<TNewResult> ContinueWithResult<TAntecedent, TNewResult>(Task<TAntecedent> antecedent, Func<Task<TAntecedent>, TNewResult> continuationFunction, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
+        {
+            TaskCreationOptions creation = ValidateContinueWith(continuationFunction, "continuationFunction", options, scheduler);
+            var tcs = new TaskCompletionSource<TNewResult>();
+            return (Task<TNewResult>)LaunchContinuation(antecedent, tcs.Task, new ContinueResultFuncWork<TAntecedent, TNewResult>(tcs.Task, antecedent, continuationFunction, token, creation, options, scheduler), creation, token, options, scheduler);
+        }
+
+        internal static Task<TNewResult> ContinueWithResult<TAntecedent, TNewResult>(Task<TAntecedent> antecedent, Func<Task<TAntecedent>, object, TNewResult> continuationFunction, object state, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
+        {
+            TaskCreationOptions creation = ValidateContinueWith(continuationFunction, "continuationFunction", options, scheduler);
+            var tcs = new TaskCompletionSource<TNewResult>(state);
+            return (Task<TNewResult>)LaunchContinuation(antecedent, tcs.Task, new ContinueResultStateFuncWork<TAntecedent, TNewResult>(tcs.Task, antecedent, continuationFunction, state, token, creation, options, scheduler), creation, token, options, scheduler);
+        }
+
+        internal static void DispatchContinuation(Task antecedent, Task continuation, TaskWork work, TaskContinuationOptions options, TaskSchedulerImpl scheduler, bool checkAsyncParent)
+        {
+            if ((options & TaskContinuationOptions.ExecuteSynchronously) != 0
+                && (!checkAsyncParent || (antecedent.CreationOptions & TaskCreationOptions.RunContinuationsAsynchronously) == 0)
+                && t_inlineDepth < MaxInlineDepth)
+            {
+                t_inlineDepth++;
+                try { scheduler.RunInline(continuation, work); }
+                finally { t_inlineDepth--; }
+                return;
+            }
+            scheduler.Schedule(continuation, work);
+        }
+
+        private static void Hook(Task antecedent, Task continuation, TaskWork work, CancellationToken token, TaskContinuationOptions options, TaskSchedulerImpl scheduler)
         {
             bool lazy = (options & TaskContinuationOptions.LazyCancellation) != 0;
-            if (!lazy && token.IsCancellationRequested) { cancel(); return; }
-            // Canceling the token cancels the continuation at once, before its antecedent completes.
-            CancellationTokenRegistration registration = lazy ? default(CancellationTokenRegistration) : token.Register(cancel);
-            antecedent.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() =>
+            if (!lazy && token.IsCancellationRequested) { work.Cancel(); return; }
+            if (antecedent.IsCompleted)
             {
-                registration.Dispose();
-                if (continuation.IsCompleted) return; // canceled early
-                if (Excluded(antecedent, options) || (lazy && token.IsCancellationRequested)) { cancel(); return; }
-                scheduler.Schedule(continuation, work);
-            });
+                if (Excluded(antecedent, options) || (lazy && token.IsCancellationRequested)) { work.Cancel(); return; }
+                DispatchContinuation(antecedent, continuation, work, options, scheduler, checkAsyncParent: false);
+                return;
+            }
+            work.CaptureFlow();
+            if (!lazy && token.CanBeCanceled)
+            {
+                work._registration = token.UnsafeRegister(TaskWork.s_cancel, work);
+                if (continuation.IsCompleted) return;
+            }
+            antecedent.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(work.OnAntecedentCompleted);
         }
+    }
+
+    internal abstract class TaskWork
+    {
+        internal static readonly Action<object> s_execute = static state => ((TaskWork)state).Execute();
+        internal static readonly Action<object> s_cancel = static state => ((TaskWork)state).Cancel();
+
+        protected readonly Task _task;
+        protected readonly Task _antecedent;
+        protected readonly CancellationToken _token;
+        private readonly TaskCreationOptions _creationOptions;
+        private readonly TaskContinuationOptions _continuationOptions;
+        private readonly TaskSchedulerImpl _scheduler;
+        internal CancellationTokenRegistration _registration;
+        private bool _hasFlow;
+        private object _flow;
+
+        protected TaskWork(Task task, Task antecedent, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+        {
+            _task = task;
+            _antecedent = antecedent;
+            _token = token;
+            _creationOptions = creationOptions;
+            _continuationOptions = continuationOptions;
+            _scheduler = scheduler;
+        }
+
+        internal void CaptureFlow()
+        {
+            _hasFlow = true;
+            _flow = ExecutionFlow.CaptureObject();
+        }
+
+        internal void OnAntecedentCompleted()
+        {
+            _registration.Dispose();
+            if (_task.IsCompleted) return; // canceled early
+            if (TaskSupport.Excluded(_antecedent, _continuationOptions) || ((_continuationOptions & TaskContinuationOptions.LazyCancellation) != 0 && _token.IsCancellationRequested))
+            {
+                Cancel();
+                return;
+            }
+            TaskSupport.DispatchContinuation(_antecedent, _task, this, _continuationOptions, _scheduler, checkAsyncParent: true);
+        }
+
+        internal abstract void Cancel();
+        protected abstract void RunBody();
+        protected abstract void Complete(Exception exception, List<Exception> exceptions, bool canceled);
+
+        private sealed class ParentFinish
+        {
+            private readonly TaskWork _work;
+            internal ParentFinish(TaskWork work) { _work = work; }
+            internal void Complete(List<Exception> exceptions, bool canceled) => _work.Complete(null, exceptions, canceled);
+        }
+
+        internal void Execute()
+        {
+            TaskSchedulerImpl savedScheduler = TaskSupport.t_currentScheduler;
+            TaskSupport.ParentScope savedParent = TaskSupport.t_parent;
+            TaskSupport.t_currentScheduler = (_creationOptions & TaskCreationOptions.HideScheduler) != 0 || _scheduler is ThreadPoolTaskSchedulerImpl ? null : _scheduler;
+            IntPtr savedFlow = ExecutionFlow.RawCurrent;
+            if (_hasFlow)
+            {
+                IntPtr desired = _flow == null ? IntPtr.Zero : CoreIntrinsics.ObjectToPointer(_flow);
+                if (desired != savedFlow) ExecutionFlow.RawCurrent = desired;
+            }
+            TaskSupport.ParentScope scope = (_creationOptions & TaskCreationOptions.DenyChildAttach) == 0
+                ? new TaskSupport.ParentScope(new ParentFinish(this).Complete) { Task = _task }
+                : null;
+            TaskSupport.t_parent = scope;
+            IntPtr savedTask = ColdTasks.SwapCurrent(CoreIntrinsics.ObjectToPointer(_task)); // Task.CurrentId
+            Exception error = null;
+            bool canceled = false;
+            try
+            {
+                if (_token.IsCancellationRequested) canceled = true;
+                else
+                {
+                    TaskSupport.MarkRunning(_task);
+                    RunBody();
+                }
+            }
+            catch (OperationCanceledException) when (_token.IsCancellationRequested) { canceled = true; }
+            catch (Exception e) { error = e; }
+            finally
+            {
+                TaskSupport.t_currentScheduler = savedScheduler;
+                TaskSupport.t_parent = savedParent;
+                ColdTasks.SwapCurrent(savedTask);
+                if (ExecutionFlow.RawCurrent != savedFlow) ExecutionFlow.RawCurrent = savedFlow;
+            }
+            if (scope != null) scope.BodyDone(error, canceled);
+            else Complete(error, null, canceled);
+        }
+    }
+
+    internal abstract class VoidTaskWork : TaskWork
+    {
+        protected VoidTaskWork(Task task, Task antecedent, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) { }
+
+        internal sealed override void Cancel() => CoreIntrinsics.ReinterpretAs<TaskCompletionSource>(_task).TrySetCanceled();
+
+        protected sealed override void Complete(Exception exception, List<Exception> exceptions, bool canceled)
+        {
+            var tcs = CoreIntrinsics.ReinterpretAs<TaskCompletionSource>(_task);
+            if (exceptions != null) tcs.TrySetException(exceptions);
+            else if (exception != null) tcs.TrySetException(exception);
+            else if (canceled) tcs.TrySetCanceled();
+            else tcs.TrySetResult();
+        }
+    }
+
+    internal abstract class ResultTaskWork<TResult> : TaskWork
+    {
+        protected TResult _result;
+
+        protected ResultTaskWork(Task task, Task antecedent, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) { }
+
+        internal sealed override void Cancel() => CoreIntrinsics.ReinterpretAs<TaskCompletionSource<TResult>>(_task).TrySetCanceled();
+
+        protected sealed override void Complete(Exception exception, List<Exception> exceptions, bool canceled)
+        {
+            var tcs = CoreIntrinsics.ReinterpretAs<TaskCompletionSource<TResult>>(_task);
+            if (exceptions != null) tcs.TrySetException(exceptions);
+            else if (exception != null) tcs.TrySetException(exception);
+            else if (canceled) tcs.TrySetCanceled();
+            else tcs.TrySetResult(_result);
+        }
+    }
+
+    internal sealed class ActionWork : VoidTaskWork
+    {
+        private readonly Action _action;
+        internal ActionWork(Task task, Task antecedent, Action action, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) => _action = action;
+        protected override void RunBody() => _action();
+    }
+
+    internal sealed class StateActionWork : VoidTaskWork
+    {
+        private readonly Action<object> _action;
+        private readonly object _state;
+        internal StateActionWork(Task task, Task antecedent, Action<object> action, object state, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) { _action = action; _state = state; }
+        protected override void RunBody() => _action(_state);
+    }
+
+    internal sealed class ContinueActionWork : VoidTaskWork
+    {
+        private readonly Action<Task> _action;
+        internal ContinueActionWork(Task task, Task antecedent, Action<Task> action, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) => _action = action;
+        protected override void RunBody() => _action(_antecedent);
+    }
+
+    internal sealed class ContinueStateActionWork : VoidTaskWork
+    {
+        private readonly Action<Task, object> _action;
+        private readonly object _state;
+        internal ContinueStateActionWork(Task task, Task antecedent, Action<Task, object> action, object state, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) { _action = action; _state = state; }
+        protected override void RunBody() => _action(_antecedent, _state);
+    }
+
+    internal sealed class ContinueResultActionWork<TAntecedent> : VoidTaskWork
+    {
+        private readonly Action<Task<TAntecedent>> _action;
+        internal ContinueResultActionWork(Task task, Task<TAntecedent> antecedent, Action<Task<TAntecedent>> action, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) => _action = action;
+        protected override void RunBody() => _action((Task<TAntecedent>)_antecedent);
+    }
+
+    internal sealed class ContinueResultStateActionWork<TAntecedent> : VoidTaskWork
+    {
+        private readonly Action<Task<TAntecedent>, object> _action;
+        private readonly object _state;
+        internal ContinueResultStateActionWork(Task task, Task<TAntecedent> antecedent, Action<Task<TAntecedent>, object> action, object state, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) { _action = action; _state = state; }
+        protected override void RunBody() => _action((Task<TAntecedent>)_antecedent, _state);
+    }
+
+    internal sealed class FuncWork<TResult> : ResultTaskWork<TResult>
+    {
+        private readonly Func<TResult> _func;
+        internal FuncWork(Task task, Task antecedent, Func<TResult> func, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) => _func = func;
+        protected override void RunBody() => _result = _func();
+    }
+
+    internal sealed class StateFuncWork<TResult> : ResultTaskWork<TResult>
+    {
+        private readonly Func<object, TResult> _func;
+        private readonly object _state;
+        internal StateFuncWork(Task task, Task antecedent, Func<object, TResult> func, object state, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) { _func = func; _state = state; }
+        protected override void RunBody() => _result = _func(_state);
+    }
+
+    internal sealed class ContinueFuncWork<TResult> : ResultTaskWork<TResult>
+    {
+        private readonly Func<Task, TResult> _func;
+        internal ContinueFuncWork(Task task, Task antecedent, Func<Task, TResult> func, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) => _func = func;
+        protected override void RunBody() => _result = _func(_antecedent);
+    }
+
+    internal sealed class ContinueStateFuncWork<TResult> : ResultTaskWork<TResult>
+    {
+        private readonly Func<Task, object, TResult> _func;
+        private readonly object _state;
+        internal ContinueStateFuncWork(Task task, Task antecedent, Func<Task, object, TResult> func, object state, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) { _func = func; _state = state; }
+        protected override void RunBody() => _result = _func(_antecedent, _state);
+    }
+
+    internal sealed class ContinueResultFuncWork<TAntecedent, TResult> : ResultTaskWork<TResult>
+    {
+        private readonly Func<Task<TAntecedent>, TResult> _func;
+        internal ContinueResultFuncWork(Task task, Task<TAntecedent> antecedent, Func<Task<TAntecedent>, TResult> func, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) => _func = func;
+        protected override void RunBody() => _result = _func((Task<TAntecedent>)_antecedent);
+    }
+
+    internal sealed class ContinueResultStateFuncWork<TAntecedent, TResult> : ResultTaskWork<TResult>
+    {
+        private readonly Func<Task<TAntecedent>, object, TResult> _func;
+        private readonly object _state;
+        internal ContinueResultStateFuncWork(Task task, Task<TAntecedent> antecedent, Func<Task<TAntecedent>, object, TResult> func, object state, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
+            : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) { _func = func; _state = state; }
+        protected override void RunBody() => _result = _func((Task<TAntecedent>)_antecedent, _state);
     }
 
     [Shadows("System.Threading.Tasks.TaskFactory")]
@@ -431,33 +780,29 @@ namespace CsharpcCoreLib
 
         private TaskSchedulerImpl DefaultScheduler => m_defaultScheduler ?? TaskSchedulerImpl.Current;
 
-        public Task StartNew(Action action) => TaskSupport.StartNew(action, action, m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler);
-        public Task StartNew(Action action, CancellationToken cancellationToken) => TaskSupport.StartNew(action, action, cancellationToken, m_defaultCreationOptions, DefaultScheduler);
-        public Task StartNew(Action action, TaskCreationOptions creationOptions) => TaskSupport.StartNew(action, action, m_defaultCancellationToken, creationOptions, DefaultScheduler);
+        public Task StartNew(Action action) => TaskSupport.StartNew(action, m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task StartNew(Action action, CancellationToken cancellationToken) => TaskSupport.StartNew(action, cancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task StartNew(Action action, TaskCreationOptions creationOptions) => TaskSupport.StartNew(action, m_defaultCancellationToken, creationOptions, DefaultScheduler);
         public Task StartNew(Action action, CancellationToken cancellationToken, TaskCreationOptions creationOptions, TaskScheduler scheduler) =>
-            TaskSupport.StartNew(action, action, cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler);
+            TaskSupport.StartNew(action, cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler);
 
-        public Task StartNew(Action<object> action, object state) => TaskSupport.StartNew(action, () => action(state), m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler, state);
-        public Task StartNew(Action<object> action, object state, CancellationToken cancellationToken) => TaskSupport.StartNew(action, () => action(state), cancellationToken, m_defaultCreationOptions, DefaultScheduler, state);
-        public Task StartNew(Action<object> action, object state, TaskCreationOptions creationOptions) => TaskSupport.StartNew(action, () => action(state), m_defaultCancellationToken, creationOptions, DefaultScheduler, state);
-        public Task StartNew(Action<object> action, object state, CancellationToken cancellationToken, TaskCreationOptions creationOptions, TaskScheduler scheduler)
-        {
-            return TaskSupport.StartNew(action, () => action(state), cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler, state);
-        }
+        public Task StartNew(Action<object> action, object state) => TaskSupport.StartNew(action, state, m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task StartNew(Action<object> action, object state, CancellationToken cancellationToken) => TaskSupport.StartNew(action, state, cancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task StartNew(Action<object> action, object state, TaskCreationOptions creationOptions) => TaskSupport.StartNew(action, state, m_defaultCancellationToken, creationOptions, DefaultScheduler);
+        public Task StartNew(Action<object> action, object state, CancellationToken cancellationToken, TaskCreationOptions creationOptions, TaskScheduler scheduler) =>
+            TaskSupport.StartNew(action, state, cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler);
 
-        public Task<TResult> StartNew<TResult>(Func<TResult> function) => TaskSupport.StartNew(function, function, m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler);
-        public Task<TResult> StartNew<TResult>(Func<TResult> function, CancellationToken cancellationToken) => TaskSupport.StartNew(function, function, cancellationToken, m_defaultCreationOptions, DefaultScheduler);
-        public Task<TResult> StartNew<TResult>(Func<TResult> function, TaskCreationOptions creationOptions) => TaskSupport.StartNew(function, function, m_defaultCancellationToken, creationOptions, DefaultScheduler);
+        public Task<TResult> StartNew<TResult>(Func<TResult> function) => TaskSupport.StartNew(function, m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task<TResult> StartNew<TResult>(Func<TResult> function, CancellationToken cancellationToken) => TaskSupport.StartNew(function, cancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task<TResult> StartNew<TResult>(Func<TResult> function, TaskCreationOptions creationOptions) => TaskSupport.StartNew(function, m_defaultCancellationToken, creationOptions, DefaultScheduler);
         public Task<TResult> StartNew<TResult>(Func<TResult> function, CancellationToken cancellationToken, TaskCreationOptions creationOptions, TaskScheduler scheduler) =>
-            TaskSupport.StartNew(function, function, cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler);
+            TaskSupport.StartNew(function, cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler);
 
-        public Task<TResult> StartNew<TResult>(Func<object, TResult> function, object state) => TaskSupport.StartNew(function, () => function(state), m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler, state);
-        public Task<TResult> StartNew<TResult>(Func<object, TResult> function, object state, CancellationToken cancellationToken) => TaskSupport.StartNew(function, () => function(state), cancellationToken, m_defaultCreationOptions, DefaultScheduler, state);
-        public Task<TResult> StartNew<TResult>(Func<object, TResult> function, object state, TaskCreationOptions creationOptions) => TaskSupport.StartNew(function, () => function(state), m_defaultCancellationToken, creationOptions, DefaultScheduler, state);
-        public Task<TResult> StartNew<TResult>(Func<object, TResult> function, object state, CancellationToken cancellationToken, TaskCreationOptions creationOptions, TaskScheduler scheduler)
-        {
-            return TaskSupport.StartNew(function, () => function(state), cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler, state);
-        }
+        public Task<TResult> StartNew<TResult>(Func<object, TResult> function, object state) => TaskSupport.StartNew(function, state, m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task<TResult> StartNew<TResult>(Func<object, TResult> function, object state, CancellationToken cancellationToken) => TaskSupport.StartNew(function, state, cancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task<TResult> StartNew<TResult>(Func<object, TResult> function, object state, TaskCreationOptions creationOptions) => TaskSupport.StartNew(function, state, m_defaultCancellationToken, creationOptions, DefaultScheduler);
+        public Task<TResult> StartNew<TResult>(Func<object, TResult> function, object state, CancellationToken cancellationToken, TaskCreationOptions creationOptions, TaskScheduler scheduler) =>
+            TaskSupport.StartNew(function, state, cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler);
     }
 
     [Shadows("System.Threading.Tasks.TaskFactory`1")]
@@ -497,19 +842,17 @@ namespace CsharpcCoreLib
 
         private TaskSchedulerImpl DefaultScheduler => m_defaultScheduler ?? TaskSchedulerImpl.Current;
 
-        public Task<TResult> StartNew(Func<TResult> function) => TaskSupport.StartNew(function, function, m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler);
-        public Task<TResult> StartNew(Func<TResult> function, CancellationToken cancellationToken) => TaskSupport.StartNew(function, function, cancellationToken, m_defaultCreationOptions, DefaultScheduler);
-        public Task<TResult> StartNew(Func<TResult> function, TaskCreationOptions creationOptions) => TaskSupport.StartNew(function, function, m_defaultCancellationToken, creationOptions, DefaultScheduler);
+        public Task<TResult> StartNew(Func<TResult> function) => TaskSupport.StartNew(function, m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task<TResult> StartNew(Func<TResult> function, CancellationToken cancellationToken) => TaskSupport.StartNew(function, cancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task<TResult> StartNew(Func<TResult> function, TaskCreationOptions creationOptions) => TaskSupport.StartNew(function, m_defaultCancellationToken, creationOptions, DefaultScheduler);
         public Task<TResult> StartNew(Func<TResult> function, CancellationToken cancellationToken, TaskCreationOptions creationOptions, TaskScheduler scheduler) =>
-            TaskSupport.StartNew(function, function, cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler);
+            TaskSupport.StartNew(function, cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler);
 
-        public Task<TResult> StartNew(Func<object, TResult> function, object state) => TaskSupport.StartNew(function, () => function(state), m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler, state);
-        public Task<TResult> StartNew(Func<object, TResult> function, object state, CancellationToken cancellationToken) => TaskSupport.StartNew(function, () => function(state), cancellationToken, m_defaultCreationOptions, DefaultScheduler, state);
-        public Task<TResult> StartNew(Func<object, TResult> function, object state, TaskCreationOptions creationOptions) => TaskSupport.StartNew(function, () => function(state), m_defaultCancellationToken, creationOptions, DefaultScheduler, state);
-        public Task<TResult> StartNew(Func<object, TResult> function, object state, CancellationToken cancellationToken, TaskCreationOptions creationOptions, TaskScheduler scheduler)
-        {
-            return TaskSupport.StartNew(function, () => function(state), cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler, state);
-        }
+        public Task<TResult> StartNew(Func<object, TResult> function, object state) => TaskSupport.StartNew(function, state, m_defaultCancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task<TResult> StartNew(Func<object, TResult> function, object state, CancellationToken cancellationToken) => TaskSupport.StartNew(function, state, cancellationToken, m_defaultCreationOptions, DefaultScheduler);
+        public Task<TResult> StartNew(Func<object, TResult> function, object state, TaskCreationOptions creationOptions) => TaskSupport.StartNew(function, state, m_defaultCancellationToken, creationOptions, DefaultScheduler);
+        public Task<TResult> StartNew(Func<object, TResult> function, object state, CancellationToken cancellationToken, TaskCreationOptions creationOptions, TaskScheduler scheduler) =>
+            TaskSupport.StartNew(function, state, cancellationToken, creationOptions, (TaskSchedulerImpl)(object)scheduler);
     }
 
     internal static class TaskFactoryChecks
@@ -636,25 +979,25 @@ namespace CsharpcCoreLib
         public static Task Run(Action action, CancellationToken cancellationToken)
         {
             if (action == null) throw new ArgumentNullException("action");
-            return TaskSupport.StartNew(action, action, cancellationToken, TaskCreationOptions.DenyChildAttach, TaskSchedulerImpl.Default);
+            return TaskSupport.StartNew(action, cancellationToken, TaskCreationOptions.DenyChildAttach, TaskSchedulerImpl.Default);
         }
 
         public static Task<TResult> Run<TResult>(Func<TResult> function, CancellationToken cancellationToken)
         {
             if (function == null) throw new ArgumentNullException("function");
-            return TaskSupport.StartNew(function, function, cancellationToken, TaskCreationOptions.DenyChildAttach, TaskSchedulerImpl.Default);
+            return TaskSupport.StartNew(function, cancellationToken, TaskCreationOptions.DenyChildAttach, TaskSchedulerImpl.Default);
         }
 
         public static Task Run(Func<Task> function, CancellationToken cancellationToken)
         {
             if (function == null) throw new ArgumentNullException("function");
-            return Unwrap(TaskSupport.StartNew(function, function, cancellationToken, TaskCreationOptions.DenyChildAttach, TaskSchedulerImpl.Default));
+            return Unwrap(TaskSupport.StartNew(function, cancellationToken, TaskCreationOptions.DenyChildAttach, TaskSchedulerImpl.Default));
         }
 
         public static Task<TResult> Run<TResult>(Func<Task<TResult>> function, CancellationToken cancellationToken)
         {
             if (function == null) throw new ArgumentNullException("function");
-            return Unwrap(TaskSupport.StartNew(function, function, cancellationToken, TaskCreationOptions.DenyChildAttach, TaskSchedulerImpl.Default));
+            return Unwrap(TaskSupport.StartNew(function, cancellationToken, TaskCreationOptions.DenyChildAttach, TaskSchedulerImpl.Default));
         }
 
         /// <summary>
@@ -847,7 +1190,7 @@ namespace CsharpcCoreLib
         [ShadowInstance] public static Task ContinueWith(Task task, Action<Task> continuationAction, TaskContinuationOptions continuationOptions) =>
             ContinueWith(task, continuationAction, CancellationToken.None, continuationOptions, TaskScheduler.Current);
         [ShadowInstance] public static Task ContinueWith(Task task, Action<Task> continuationAction, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) =>
-            TaskSupport.ContinueWith(task, () => continuationAction(task), continuationAction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler, "continuationAction");
+            TaskSupport.ContinueWith(task, continuationAction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
 
         [ShadowInstance] public static Task ContinueWith(Task task, Action<Task, object> continuationAction, object state) =>
             ContinueWith(task, continuationAction, state, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Current);
@@ -858,7 +1201,7 @@ namespace CsharpcCoreLib
         [ShadowInstance] public static Task ContinueWith(Task task, Action<Task, object> continuationAction, object state, TaskContinuationOptions continuationOptions) =>
             ContinueWith(task, continuationAction, state, CancellationToken.None, continuationOptions, TaskScheduler.Current);
         [ShadowInstance] public static Task ContinueWith(Task task, Action<Task, object> continuationAction, object state, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) =>
-            TaskSupport.ContinueWith(task, () => continuationAction(task, state), continuationAction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler, "continuationAction", state: state);
+            TaskSupport.ContinueWith(task, continuationAction, state, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
 
         [ShadowInstance] public static Task<TResult> ContinueWith<TResult>(Task task, Func<Task, TResult> continuationFunction) =>
             ContinueWith(task, continuationFunction, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Current);
@@ -869,7 +1212,7 @@ namespace CsharpcCoreLib
         [ShadowInstance] public static Task<TResult> ContinueWith<TResult>(Task task, Func<Task, TResult> continuationFunction, TaskContinuationOptions continuationOptions) =>
             ContinueWith(task, continuationFunction, CancellationToken.None, continuationOptions, TaskScheduler.Current);
         [ShadowInstance] public static Task<TResult> ContinueWith<TResult>(Task task, Func<Task, TResult> continuationFunction, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) =>
-            TaskSupport.ContinueWith(task, () => continuationFunction(task), continuationFunction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
+            TaskSupport.ContinueWith(task, continuationFunction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
 
         [ShadowInstance] public static Task<TResult> ContinueWith<TResult>(Task task, Func<Task, object, TResult> continuationFunction, object state) =>
             ContinueWith(task, continuationFunction, state, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Current);
@@ -880,7 +1223,7 @@ namespace CsharpcCoreLib
         [ShadowInstance] public static Task<TResult> ContinueWith<TResult>(Task task, Func<Task, object, TResult> continuationFunction, object state, TaskContinuationOptions continuationOptions) =>
             ContinueWith(task, continuationFunction, state, CancellationToken.None, continuationOptions, TaskScheduler.Current);
         [ShadowInstance] public static Task<TResult> ContinueWith<TResult>(Task task, Func<Task, object, TResult> continuationFunction, object state, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) =>
-            TaskSupport.ContinueWith(task, () => continuationFunction(task, state), continuationFunction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler, state: state);
+            TaskSupport.ContinueWith(task, continuationFunction, state, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
     }
 
     /// <summary>Task&lt;TResult&gt;.ContinueWith: Intrinsics.cs forwards each overload here with all five arguments.</summary>
@@ -910,15 +1253,15 @@ namespace CsharpcCoreLib
         }
 
         public static Task ContinueWithAction<TResult>(Task<TResult> task, Action<Task<TResult>> continuationAction, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) =>
-            TaskSupport.ContinueWith(task, () => continuationAction(task), continuationAction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler, "continuationAction");
+            TaskSupport.ContinueWithResult(task, continuationAction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
 
         public static Task ContinueWithStateAction<TResult>(Task<TResult> task, Action<Task<TResult>, object> continuationAction, object state, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) =>
-            TaskSupport.ContinueWith(task, () => continuationAction(task, state), continuationAction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler, "continuationAction", state: state);
+            TaskSupport.ContinueWithResult(task, continuationAction, state, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
 
         public static Task<TNewResult> ContinueWithFunction<TResult, TNewResult>(Task<TResult> task, Func<Task<TResult>, TNewResult> continuationFunction, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) =>
-            TaskSupport.ContinueWith(task, () => continuationFunction(task), continuationFunction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
+            TaskSupport.ContinueWithResult(task, continuationFunction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
 
         public static Task<TNewResult> ContinueWithStateFunction<TResult, TNewResult>(Task<TResult> task, Func<Task<TResult>, object, TNewResult> continuationFunction, object state, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) =>
-            TaskSupport.ContinueWith(task, () => continuationFunction(task, state), continuationFunction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler, state: state);
+            TaskSupport.ContinueWithResult(task, continuationFunction, state, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
     }
 }

@@ -28,6 +28,17 @@ namespace CsharpcCoreLib
         [DllImport("__Internal", EntryPoint = "csrt_flow_set")]
         private static extern void FlowSet(IntPtr flow);
 
+        [DllImport("__Internal", EntryPoint = "csrt_flow_capture")]
+        private static extern IntPtr FlowCapture();
+
+        internal static IntPtr RawCurrent { get => FlowGet(); set => FlowSet(value); }
+
+        internal static object CaptureObject()
+        {
+            IntPtr flow = FlowCapture();
+            return flow == IntPtr.Zero ? null : CoreIntrinsics.PointerToObject(flow);
+        }
+
         internal static ExecutionFlow Current
         {
             get
@@ -142,6 +153,11 @@ namespace CsharpcCoreLib
         private static extern void QueueState(IntPtr action, IntPtr state, int flowContext);
 
         private static Action<IThreadPoolWorkItem> s_execute;
+
+        internal static void QueueActionFlow(Action action) => QueueAction(CoreIntrinsics.ObjectToPointer(action), 1);
+
+        internal static void QueueStateFlow(Action<object> action, object state) =>
+            QueueState(CoreIntrinsics.ObjectToPointer(action), CoreIntrinsics.ObjectToPointer(state), 1);
 
         private static void Queue(Action action, bool flowContext) => QueueAction(CoreIntrinsics.ObjectToPointer(action), flowContext ? 1 : 0);
 

@@ -285,17 +285,16 @@ namespace CsharpcCoreLib
     }
 
     /// <summary>new ValueTask(IValueTaskSource, short) as a csrt task.</summary>
-    internal sealed class ValueTaskSourceBridge
+    internal static unsafe class ValueTaskSourceBridge
     {
-        /// <summary>A pending csrt task with a payload of this many bytes (ValueTaskSourceBridge&lt;T&gt;).</summary>
+        /// <summary>A pending csrt task with a payload of this many bytes (also used by ValueTaskSourceBridge&lt;T&gt;).</summary>
         [System.Runtime.InteropServices.DllImport("__Internal", EntryPoint = "csrt_task_new")]
         internal static extern IntPtr NewTask(int payloadSize);
 
-        private IValueTaskSource _source;
-        private short _token;
-        private TaskCompletionSource _promise;
+        // csrt_Task's payload offset (async.c; FunctionCodeGen.Async.cs TaskPayloadOffset): stores (source, token).
+        private static int ExtraOffset => IntPtr.Size == 8 ? 56 : 40;
 
-        private static readonly Action<object> s_complete = static state => ((ValueTaskSourceBridge)state).Complete();
+        private static readonly Action<object> s_complete = static state => Complete(state);
 
         public static Task Create(IValueTaskSource source, short token)
         {
@@ -311,19 +310,25 @@ namespace CsharpcCoreLib
                 }
                 return Task.CompletedTask;
             }
-            var bridge = new ValueTaskSourceBridge();
-            bridge._source = source;
-            bridge._token = token;
-            bridge._promise = new TaskCompletionSource();
-            source.OnCompleted(s_complete, bridge, token, ValueTaskSourceOnCompletedFlags.None);
-            return bridge._promise.Task;
+            IntPtr task = NewTask(2 * IntPtr.Size);
+            byte* extra = (byte*)task + ExtraOffset;
+            *(IntPtr*)extra = CoreIntrinsics.ObjectToPointer(source);
+            *(short*)(extra + IntPtr.Size) = token;
+            object promise = CoreIntrinsics.PointerToObject(task);
+            source.OnCompleted(s_complete, promise, token, ValueTaskSourceOnCompletedFlags.None);
+            return CoreIntrinsics.ReinterpretAs<Task>(promise);
         }
 
-        private void Complete()
+        private static void Complete(object state)
         {
-            try { _source.GetResult(_token); }
-            catch (Exception e) { CoreIntrinsics.TryFaultAsyncTask(_promise.Task, e); return; }
-            _promise.SetResult();
+            byte* extra = (byte*)CoreIntrinsics.ObjectToPointer(state) + ExtraOffset;
+            var source = (IValueTaskSource)CoreIntrinsics.PointerToObject(*(IntPtr*)extra);
+            short token = *(short*)(extra + IntPtr.Size);
+            *(IntPtr*)extra = IntPtr.Zero; // the completed task no longer keeps the source alive
+            var promise = CoreIntrinsics.ReinterpretAs<TaskCompletionSource>(state);
+            try { source.GetResult(token); }
+            catch (Exception e) { CoreIntrinsics.TryFaultAsyncTask(promise.Task, e); return; }
+            promise.SetResult();
         }
     }
 

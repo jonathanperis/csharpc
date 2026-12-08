@@ -409,4 +409,5 @@ arm64 1444_floating_point_math_from_il  live: double.MinNative(NaN, 1) is FMIN (
 arm64 1229_math_double_members        live: Math.Log and Math.Log2 of a negative number return the hardware's default NaN (positive on arm64, negative on x64); compared with the PublishAot build there (#625)
 arm64 1866_log_negative_nan           live: Math.Log and Math.Log2 of a negative number return the hardware's default NaN (positive on arm64, negative on x64); compared with the PublishAot build there (#625)
 arm64 1865_fma_nan_propagation        live: FusedMultiplyAdd propagates NaNs in FMADD/FMLA order (z, y, x; default NaN positive) on arm64 and vfmadd213 order (y, x, z; default NaN negative) on x64 (#624)
+wasi 1871_pool_wakeups                  needs concurrent pool threads (workers meet at a CountdownEvent barrier) and sockets (Dns); WebAssembly runs a single thread without sockets
 wasi 1875_gc_collect_back_to_back_fairness  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
