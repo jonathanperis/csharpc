@@ -136,7 +136,10 @@
 #define FRESH(p) ((void)0)
 #endif
 
-static const uint32_t k_size_classes[17] = {16, 32, 48, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048};
+// 8-byte steps through 64 keep distinct small-object sizes (e.g. 24 B objects, 40 B StringBuilder
+// chunks, 48 B char[16] buffers, 56 B Tasks) from aliasing in the same slabs; larger classes stay
+// 16-byte-aligned. Any request whose size is a multiple of 16 still lands in a 16-byte-aligned class.
+static const uint16_t k_size_classes[20] = {16, 24, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048};
 #define NUM_CLASSES (sizeof k_size_classes / sizeof k_size_classes[0])
 
 typedef struct Chunk Chunk;
@@ -176,7 +179,7 @@ typedef struct {
 
 // local-exec in an executable: TLS is a direct %fs-relative access (CSRT_TLS_MODEL, csrt.h).
 #define CSRT_TLS _Thread_local __attribute__((tls_model(CSRT_TLS_MODEL)))
-static CSRT_TLS AllocCache tl_cache[17];
+static CSRT_TLS AllocCache tl_cache[NUM_CLASSES];
 
 /// Shared per-class state (guarded by g.lock).
 typedef struct {
@@ -310,21 +313,16 @@ static void cm_pace(void);
 bool csrt_gc_remembered_object(const void* obj);  // async.c
 #endif
 
-/// Size -> class index. Written as comparisons (not a table) so it constant-folds when the
-/// allocation size is a compile-time constant, which it is after LTO inlines csrt_alloc.
+/// Size -> class index. Written as compact shifts/comparisons so it stays small at dynamic sites
+/// and constant-folds completely for constant sizes after runtime LTO inlines csrt_alloc.
 static inline uint32_t size_class_of(size_t size) {
-    if (size <= 96) return size <= 16 ? 0 : (uint32_t)((size + 15) / 16) - 1;
-    if (size <= 128) return 6;
-    if (size <= 160) return 7;
-    if (size <= 192) return 8;
-    if (size <= 256) return 9;
-    if (size <= 320) return 10;
-    if (size <= 384) return 11;
-    if (size <= 512) return 12;
-    if (size <= 768) return 13;
-    if (size <= 1024) return 14;
-    if (size <= 1536) return 15;
-    return 16;
+    uint32_t s = (uint32_t)size;
+    if (s <= 64) return s <= 16 ? 0 : ((s + 7) >> 3) - 2;
+    if (s <= 192) return s <= 96 ? (s <= 80 ? 7 : 8) : 9 + ((s - 97) >> 5);
+    if (s <= 384) return 12 + ((s - 193) >> 6);
+    if (s <= 512) return 15;
+    if (s <= 1024) return s <= 768 ? 16 : 17;
+    return s <= 1536 ? 18 : 19;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2348,10 +2346,7 @@ CSRT_GC_NO_SANITIZE static void scan_cards(void) {
 #if CSRT_HAS_NURSERY
 static size_t sweep(bool major) {
     size_t live = 0;
-    for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
-        g.classes[cls].chunk = NULL;
-        g.classes[cls].partial = NULL;
-    }
+    memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
 
     for (Chunk* c = g.chunks; c; c = c->next) {
@@ -2428,10 +2423,7 @@ static size_t sweep(bool major) {
 #else
 static size_t sweep(void) {
     size_t live = 0;
-    for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
-        g.classes[cls].chunk = NULL;
-        g.classes[cls].partial = NULL;
-    }
+    memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
 
     for (Chunk* c = g.chunks; c; c = c->next) {
@@ -2852,7 +2844,7 @@ static struct {
     pthread_cond_t work, idle;
 } fin = { .work = PTHREAD_COND_INITIALIZER, .idle = PTHREAD_COND_INITIALIZER };
 
-static inline size_t fin_hash(uintptr_t obj, size_t cap) { return (size_t)(((obj >> 4) * (uintptr_t)0x9E3779B97F4A7C15ull) >> 20) & (cap - 1); }
+static inline size_t fin_hash(uintptr_t obj, size_t cap) { return (size_t)(((obj >> 3) * (uintptr_t)0x9E3779B97F4A7C15ull) >> 20) & (cap - 1); }
 
 static FinEntry* fin_find(uintptr_t obj) {
     if (!fin.cap) return NULL;
@@ -3425,10 +3417,7 @@ static size_t cm_sweep_live;
 
 /// Under g.lock, at the remark: start sweeping. Large objects are swept now (their table is small).
 static void sweep_begin(void) {
-    for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
-        g.classes[cls].chunk = NULL;
-        g.classes[cls].partial = NULL;
-    }
+    memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
     size_t live = 0, kept = 0, sorted_kept = 0;
     for (size_t i = 0; i < g.large_count; i++) {
