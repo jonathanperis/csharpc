@@ -7,8 +7,8 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
 Version v = Environment.Version;
-Console.WriteLine($"Version: major {v.Major}, minor {v.Minor}, build {v.Build}, revision {v.Revision}");
-Console.WriteLine($"FrameworkDescription starts with '.NET {v}': {RuntimeInformation.FrameworkDescription.StartsWith(".NET " + v, StringComparison.Ordinal)}");
+Console.WriteLine($"Version: major {v.Major}, minor {v.Minor}, patch non-negative: {v.Build >= 0}, revision {v.Revision}");
+Console.WriteLine($"FrameworkDescription starts with '.NET <version>': {RuntimeInformation.FrameworkDescription.StartsWith(".NET " + v, StringComparison.Ordinal)}");
 
 string os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : OperatingSystem.IsWasi() ? "wasi" : "linux";
 string rid = os == "wasi" ? "wasi-wasm" : os + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
