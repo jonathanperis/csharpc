@@ -208,7 +208,7 @@ typedef struct {
 } LargeObject;
 
 static struct {
-    bool enabled, stats, initialized, collecting, multithreaded;
+    bool enabled, stats, initialized, collecting;
 #if CSRT_HAS_CONCURRENT
     bool large_remembered; // a large coroutine frame may exist (csrt_gc_remember)
 #endif
@@ -220,12 +220,6 @@ static struct {
     bool large_remembered; // a large coroutine frame may exist (csrt_gc_remember)
 #endif
     pthread_mutex_t lock;  // allocation slow paths, collections, thread registry
-#if !defined(__wasi__)
-    pthread_cond_t collect_cv;         // csrt_gc_collect yields here when non-collector waiters are queued (#616)
-    _Atomic uint32_t non_gc_waiters;   // non-collector threads currently waiting to acquire g.lock
-    uint32_t collect_waiters;          // csrt_gc_collect threads currently sleeping on collect_cv (under g.lock)
-    uint64_t non_gc_served;            // non-collector acquisitions completed (under g.lock)
-#endif
 
     csrt_GcThread main_thread;
     csrt_GcThread* threads;           // registry (includes main_thread)
@@ -288,6 +282,16 @@ static struct {
     double total_gc_seconds;
     int32_t last_gc_percent;          // the last collection's share of the time since the one before it (csrt_gc_last_percent_time_in_gc)
 } g;
+
+// Kept outside `g` (whose address escapes) so LTO folds it to false in single-threaded programs
+// and strips the lock/fairness slow paths and condition variable completely.
+static bool s_multithreaded;
+#if !defined(__wasi__)
+static pthread_cond_t s_collect_cv = PTHREAD_COND_INITIALIZER;  // csrt_gc_collect yields here when non-collector waiters are queued (#616)
+static _Atomic uint32_t s_non_gc_waiters;                       // non-collector threads currently waiting to acquire g.lock
+static uint32_t s_collect_waiters;                              // csrt_gc_collect threads currently sleeping on s_collect_cv (under g.lock)
+static uint64_t s_non_gc_served;                                // non-collector acquisitions completed (under g.lock)
+#endif
 #if CSRT_HAS_CONCURRENT
 // The large-object table marking searches: g.large as sorted when the cycle (or collection) began.
 static LargeObject* cm_large;
@@ -663,26 +667,26 @@ static void protect_caches(void) {
 __attribute__((noinline)) void csrt_gc_collect_now(void);
 #define collect csrt_gc_collect_now
 
-// The lock only matters once a second thread exists. g.multithreaded flips once, set by the only
+// The lock only matters once a second thread exists. s_multithreaded flips once, set by the only
 // running thread (in csrt_gc_thread_prepare, before the new thread starts), and never resets.
 #if !defined(__wasi__)
-// Non-collector callers advertise themselves before taking g.lock and bump non_gc_served once they
+// Non-collector callers advertise themselves before taking g.lock and bump s_non_gc_served once they
 // hold it, so csrt_gc_collect yields at least one turn when waiters are queued (#616: unfair
 // first-fit mutexes such as macOS pthread_mutex otherwise let back-to-back collections starve them).
 // Kept noinline so slow-path call sites (notably alloc_small_slow) stay compact.
 __attribute__((noinline)) static void gc_lock_non_gc(void) {
-    atomic_fetch_add_explicit(&g.non_gc_waiters, 1, memory_order_acq_rel);
+    atomic_fetch_add_explicit(&s_non_gc_waiters, 1, memory_order_acq_rel);
     pthread_mutex_lock(&g.lock);
-    atomic_fetch_sub_explicit(&g.non_gc_waiters, 1, memory_order_acq_rel);
-    g.non_gc_served++;
-    if (__builtin_expect(g.collect_waiters > 0, 0)) pthread_cond_broadcast(&g.collect_cv);
+    atomic_fetch_sub_explicit(&s_non_gc_waiters, 1, memory_order_acq_rel);
+    s_non_gc_served++;
+    if (__builtin_expect(s_collect_waiters > 0, 0)) pthread_cond_broadcast(&s_collect_cv);
 }
-static inline void gc_lock(void) { if (g.multithreaded) gc_lock_non_gc(); }
-static inline void gc_unlock(void) { if (g.multithreaded) pthread_mutex_unlock(&g.lock); }
+static inline void gc_lock(void) { if (s_multithreaded) gc_lock_non_gc(); }
+static inline void gc_unlock(void) { if (s_multithreaded) pthread_mutex_unlock(&g.lock); }
 #else
 static inline void gc_lock_non_gc(void) { pthread_mutex_lock(&g.lock); }
-static inline void gc_lock(void) { if (g.multithreaded) pthread_mutex_lock(&g.lock); }
-static inline void gc_unlock(void) { if (g.multithreaded) pthread_mutex_unlock(&g.lock); }
+static inline void gc_lock(void) { if (s_multithreaded) pthread_mutex_lock(&g.lock); }
+static inline void gc_unlock(void) { if (s_multithreaded) pthread_mutex_unlock(&g.lock); }
 #endif
 
 #if defined(_WIN32)
@@ -1986,7 +1990,7 @@ static void resume_world(void) {}
 static void install_signal_handlers(void) {}
 
 static int stop_world(void) {
-    if (!g.multithreaded) return 0;
+    if (!s_multithreaded) return 0;
     int stopped = 0;
     for (csrt_GcThread* t = g.threads; t; t = t->next) {
         if (t->state != THREAD_RUNNING || t == tl_self) continue;
@@ -2005,7 +2009,7 @@ fail:
 }
 
 static void resume_world(void) {
-    if (!g.multithreaded) return;
+    if (!s_multithreaded) return;
     for (csrt_GcThread* t = g.threads; t; t = t->next)
         if (t->state == THREAD_RUNNING && t != tl_self) ResumeThread(t->handle);
 }
@@ -2044,7 +2048,7 @@ static void install_signal_handlers(void) {
 }
 
 static int stop_world(void) {
-    if (!g.multithreaded) return 0;
+    if (!s_multithreaded) return 0;
     atomic_fetch_add(&g.stop_epoch, 1);
     atomic_store(&g.world_stopped, 1);
     int signalled = 0;
@@ -2055,7 +2059,7 @@ static int stop_world(void) {
 }
 
 static void resume_world(void) {
-    if (!g.multithreaded) return;
+    if (!s_multithreaded) return;
     atomic_store(&g.world_stopped, 0);
     for (csrt_GcThread* t = g.threads; t; t = t->next)
         if (t->state == THREAD_RUNNING && t != tl_self) pthread_kill(t->thread, SIG_RESUME);
@@ -2164,13 +2168,7 @@ csrt_GcThread* csrt_gc_thread_prepare(void* managed) {
     t->managed = managed;
     t->state = THREAD_STARTING;
     gc_lock_non_gc();
-    if (!g.multithreaded) {
-        install_signal_handlers();
-#if !defined(__wasi__)
-        pthread_cond_init(&g.collect_cv, NULL);
-#endif
-        g.multithreaded = true;
-    }
+    if (!s_multithreaded) { install_signal_handlers(); s_multithreaded = true; }
     t->next = g.threads;
     g.threads = t;
     pthread_mutex_unlock(&g.lock);
@@ -2208,7 +2206,7 @@ void csrt_gc_thread_attach(csrt_GcThread* t) {
 void csrt_gc_thread_detach(void) {
     csrt_GcThread* t = tl_self;
     if (!t || t == &g.main_thread) return;
-    gc_lock_non_gc();
+    if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
     release_cache(tl_cache);
     unlink_thread(t);
     tl_self = NULL;
@@ -2231,7 +2229,7 @@ static pthread_once_t s_foreign_once = PTHREAD_ONCE_INIT;
 static void foreign_thread_exit(void* entry) {
     csrt_GcThread* t = entry;
     if (t != &g.main_thread) { tl_self = t; csrt_gc_thread_detach(); return; }
-    gc_lock_non_gc();
+    if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
     unlink_thread(t);
     tl_self = NULL;
     pthread_mutex_unlock(&g.lock);
@@ -2268,7 +2266,7 @@ void csrt_gc_thread_abandon(csrt_GcThread* t) {
     free(t);
 }
 
-bool csrt_gc_is_multithreaded(void) { return g.multithreaded; }
+bool csrt_gc_is_multithreaded(void) { return s_multithreaded; }
 
 // ---------------------------------------------------------------------------------------------
 // Sweeping
@@ -3416,7 +3414,7 @@ static bool concurrent_wanted(void) {
         const char* m = getenv("CSRT_GC_CONCURRENT_MIN_MB");
         min_live = (m ? (size_t)atol(m) : 8) * 1024 * 1024;
     }
-    return setting != 0 && !g.stress && g.multithreaded && csrt_processor_count() > 1 && g.live_bytes >= min_live;
+    return setting != 0 && !g.stress && s_multithreaded && csrt_processor_count() > 1 && g.live_bytes >= min_live;
 }
 
 // Sweeping after the remark, outside the pause: chunks are swept a batch at a time under g.lock, by the
@@ -3698,7 +3696,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     for (bool more = true; more; ) {
         gc_lock();
         more = sweep_some(32);
-        if (!more && g.multithreaded) pthread_cond_broadcast(&cm_done);
+        if (!more && s_multithreaded) pthread_cond_broadcast(&cm_done);
         gc_unlock();
     }
     presort_large();
@@ -4006,15 +4004,15 @@ void csrt_gc_collect(void) {
     if (!g.initialized) csrt_gc_init();
     if (!g.enabled) return;
 #if !defined(__wasi__)
-    bool locked = g.multithreaded;
+    bool locked = s_multithreaded;
     if (locked) {
         pthread_mutex_lock(&g.lock);
-        if (atomic_load_explicit(&g.non_gc_waiters, memory_order_acquire) > 0) {
-            uint64_t seen = g.non_gc_served;
-            g.collect_waiters++;
-            while (g.non_gc_served == seen && atomic_load_explicit(&g.non_gc_waiters, memory_order_acquire) > 0)
-                pthread_cond_wait(&g.collect_cv, &g.lock);
-            g.collect_waiters--;
+        if (atomic_load_explicit(&s_non_gc_waiters, memory_order_acquire) > 0) {
+            uint64_t seen = s_non_gc_served;
+            s_collect_waiters++;
+            while (s_non_gc_served == seen && atomic_load_explicit(&s_non_gc_waiters, memory_order_acquire) > 0)
+                pthread_cond_wait(&s_collect_cv, &g.lock);
+            s_collect_waiters--;
         }
     }
 #else
