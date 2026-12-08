@@ -1,0 +1,20 @@
+kvp:11:Alpha(a1)|22:Beta(b1)|[11, Alpha(a1)]|[22, Beta(b1)]|Alpha(a1):Beta(b2)
+tuple:kA,3,Alpha(tA)|kB,4,Beta(tB)
+bigtuple:1,Alpha(h1),Beta(h2),Gamma(h3)
+enum:Alpha(l1);Alpha(l2)|Beta(l3);Beta(l4)
+span:Alpha(s1),Alpha(repA)|before=Alpha(s2)|len=2|eq=True|rom=2
+span:Beta(s3),Beta(repB)|before=Beta(s4)|len=2|eq=True|rom=2
+spantostr:System.Span<Alpha>[2]|System.Span<Beta>[2]
+covariant-span:mismatch
+covariant-span:ok:1
+nullable:val:Alpha(nA):7|null:True:0
+nullable:val:Beta(nB):7|null:True:0
+select:11:a1;12:a2|22:b1;23:b3
+iface:101:Alpha(boxA)|202:Beta(boxB)
+vt:PlainPair`1[Alpha]|PlainPair`1[Beta]|eqSame=True|eqDiff=False|hashEq=True
+gc:Alpha(gcA1),Alpha(gcA3)|Beta(gcB1),Beta(gcB2)
+del:101:Alpha(boxA)|202:Beta(boxB)|eqI=False|diffI=False|mI=Describe
+sdel:Alpha=Alpha(s1)#7|Beta=Beta(s3)#8|eqS=True|diffS=False|mS=StaticJoin
+typeof:Alpha|Alpha|Beta|Beta
+exact:Zero:One|42:Alpha(d)|4:Alpha(m)|Alpha(1)-Beta(5)-Beta(9)|Alpha(x),Alpha(r)
+scenE:Alpha|Beta
