@@ -292,7 +292,7 @@ public sealed partial class ModuleCodeGen
         }
         foreach (var (type, _) in rescan ? _structs : _structs.Skip(_indexedStructCount))
         {
-            if (!_indexedImplementers.Add(type)) continue;
+            if (IsCanonDependent(type) || !_indexedImplementers.Add(type)) continue;
             foreach (var itf in type.AllInterfaces) AddImplementer(_structsByInterface, itf, type);
         }
         (_indexedLayoutCount, _indexedStructCount) = (_layouts.Count, _structs.Count);

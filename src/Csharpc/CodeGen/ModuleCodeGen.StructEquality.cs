@@ -19,6 +19,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>bool ValueType.Equals semantics on two unboxed values of <paramref name="type"/> (by address).</summary>
     public LoweredFunction StructDefaultEquals(INamedTypeSymbol type)
     {
+        CheckNotCanonical(type, "ValueType.Equals");
         var layout = GetStructLayout(type);
         if (layout.DefaultEquals is { } existing) return existing;
         var fnType = Llvm.FunctionType(Llvm.I1, Llvm.Ptr, Llvm.Ptr);
@@ -33,6 +34,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>int ValueType.GetHashCode semantics on an unboxed value of <paramref name="type"/> (by address).</summary>
     public LoweredFunction StructDefaultHash(INamedTypeSymbol type)
     {
+        CheckNotCanonical(type, "ValueType.GetHashCode");
         var layout = GetStructLayout(type);
         if (layout.DefaultHash is { } existing) return existing;
         var fnType = Llvm.FunctionType(Llvm.I32, Llvm.Ptr);

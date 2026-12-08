@@ -630,10 +630,7 @@ public sealed partial class FunctionCodeGen
         {
             var toString = user.GetMembers("ToString").OfType<IMethodSymbol>().FirstOrDefault(m => m.IsOverride && m.Parameters.IsEmpty);
             if (toString is not null)
-            {
-                var f = _m.GetFunction(toString);
-                return _b.Call(f.Type, f.Fn, [Spill(value)]);
-            }
+                return DirectCall(toString, [Spill(value)]);
             return ObjectToString(Box(value, type, at)); // ValueType.ToString(): the type name
         }
         if (IsIndexType(type)) return FormatIndex(value, at);
@@ -646,7 +643,7 @@ public sealed partial class FunctionCodeGen
             var length = _b.ExtractValue(value, 1);
             if (element.SpecialType == SpecialType.System_Char)
                 return CallRuntime("csrt_string_new_from_utf16", L.Ptr, [L.Ptr, L.I32], _b.ExtractValue(value, 0), length);
-            if (element is INamedTypeSymbol { IsGenericType: false } named)
+            if (element is INamedTypeSymbol { IsGenericType: false } named && !_m.IsCanonDependent(named))
             {
                 var prefix = _m.StringLiteral($"System.{span.MetadataName[..^2]}<{named.MetadataName}>[");
                 var count = FormatValue(length, _m.Compilation.GetSpecialType(SpecialType.System_Int32), at);
@@ -656,6 +653,7 @@ public sealed partial class FunctionCodeGen
         // A library struct that does not override ToString formats as ValueType.ToString(): its full name, known here for a
         // non-generic one (System.IO.Pipes interpolates a CancellationToken into a message).
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct, IsGenericType: false } plain
+            && !_m.IsCanonDependent(plain)
             && !plain.GetMembers("ToString").OfType<IMethodSymbol>().Any(m => m.IsOverride && m.Parameters.IsEmpty))
             return _m.StringLiteral(Mangler.MetadataName(plain)); // (Outer+Inner, as Type.FullName)
         throw CompileError.Unsupported($"formatting '{type}'", at);

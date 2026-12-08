@@ -39,7 +39,37 @@ public sealed partial class ModuleCodeGen
         if (!TypeSubstitution.IsGenericContext(type)) type = type.OriginalDefinition;
         if (_structs.TryGetValue(type, out var existing)) return existing;
         if (TypeSubstitution.IsOpen(type)) throw CompileError.Unsupported($"open generic struct '{type}'", type);
+        if (SharedGenerics && SharedGenericsInfo.Active
+            && SharedGenericsInfo.CanonicalizeArguments(type) is { } canonical
+            && !SymbolEqualityComparer.Default.Equals(canonical, type))
+            return BuildOrForget(_structs, type, t => BuildSharedStructLayout(t, canonical));
         return BuildOrForget(_structs, type, BuildStructLayout);
+    }
+
+    private StructLayout BuildSharedStructLayout(INamedTypeSymbol exact, INamedTypeSymbol canonical)
+    {
+        var canonicalLayout = GetStructLayout(canonical);
+        var layout = new StructLayout { Type = exact, LlvmType = canonicalLayout.LlvmType };
+        _structs[exact] = layout;
+        if (canonicalLayout.ByteOffset is { } canonicalOffsets)
+        {
+            var offsets = new Dictionary<IFieldSymbol, uint>(SymbolEqualityComparer.Default);
+            foreach (var field in InstanceFields(exact))
+            {
+                var offset = canonicalOffsets[field.OriginalDefinition];
+                offsets[field] = offset;
+                offsets[field.OriginalDefinition] = offset;
+            }
+            layout.ByteOffset = offsets;
+            return layout;
+        }
+        foreach (var field in InstanceFields(exact))
+        {
+            var index = canonicalLayout.FieldIndex[field.OriginalDefinition];
+            layout.FieldIndex[field] = index;
+            layout.FieldIndex[field.OriginalDefinition] = index;
+        }
+        return layout;
     }
 
     /// <summary>

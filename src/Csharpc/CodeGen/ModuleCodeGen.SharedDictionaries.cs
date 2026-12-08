@@ -103,7 +103,7 @@ public sealed partial class ModuleCodeGen
     internal bool IsCanonDependentMethod(IMethodSymbol method) => SharedGenerics && SharedGenericsInfo.Active
         && ((method.ContainingType is { } owner && SharedGenericsInfo.MentionsMarker(owner)) || method.TypeArguments.Any(SharedGenericsInfo.MentionsMarker));
 
-    /// <summary>Is the method a canonical static or generic method, which takes its dictionary as a hidden last argument?</summary>
+    /// <summary>Is the method a canonical static, generic, or generic-struct method, which takes its dictionary as a hidden last argument?</summary>
     internal bool NeedsInstantiatingArgument(IMethodSymbol method) => IsCanonDependentMethod(method) && SharedGenericsInfo.NeedsInstantiatingArgument(method);
 
     /// <summary>The 0-based index of a handle in the dictionary of a canonical static or generic method.</summary>
@@ -139,7 +139,7 @@ public sealed partial class ModuleCodeGen
     {
         if (SharedGenericsInfo.CanonicalizeArguments(layout.Type) is not { } canonical) return;
         var dictionary = SharedDictionaryOf(canonical);
-        var instance = new SharedInstance(layout, null, dictionary, CodeGen.SharedGenerics.FlatArguments(layout.Type));
+        var instance = new SharedInstance(layout, null, dictionary, SharedGenericsInfo.MarkerArguments(layout.Type));
         _sharedInstances[layout.Type] = instance;
         AddSharedInstance(instance);
     }
@@ -156,15 +156,15 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<IMethodSymbol, SharedDictionary> _methodSharedDictionaries = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IMethodSymbol, SharedInstance> _methodSharedInstances = new(SymbolEqualityComparer.Default);
 
-    /// <summary>The dictionary layout every exact instantiation of a canonical static or generic method shares.</summary>
+    /// <summary>The dictionary layout every exact instantiation of a canonical static, generic, or generic-struct method shares.</summary>
     private SharedDictionary MethodSharedDictionaryOf(IMethodSymbol canonical) =>
         _methodSharedDictionaries.TryGetValue(canonical, out var dictionary) ? dictionary : _methodSharedDictionaries[canonical] = new SharedDictionary();
 
     /// <summary>
-    /// The generic dictionary of an exact static or generic method compiled as its canonical form (ADR 0026, step 4): the hidden argument
-    /// its callers pass. One constant per exact instantiation, holding the entry of each 0-based slot its canonical body asks for (or null
-    /// when the canonical body has 0 slots). Until the slots are all known it is a placeholder global, replaced when dictionaries are emitted
-    /// (<see cref="FinishMethodDictionaries"/>).
+    /// The generic dictionary of an exact static, generic, or generic-struct method compiled as its canonical form (ADR 0026, step 4): the
+    /// hidden argument its callers pass. One constant per exact instantiation, holding the entry of each 0-based slot its canonical body
+    /// asks for (or null when the canonical body has 0 slots). Until the slots are all known it is a placeholder global, replaced when
+    /// dictionaries are emitted (<see cref="FinishMethodDictionaries"/>).
     /// </summary>
     internal LLVMValueRef MethodDictionary(IMethodSymbol exact, IMethodSymbol canonical)
     {
@@ -175,7 +175,7 @@ public sealed partial class ModuleCodeGen
             throw new CompileError("CSLLVM0004", $"internal error: the generic dictionary of '{exact}' is requested after the dictionaries were emitted", null);
         CheckGenericDepth(exact);
         NoteDynamicallyAccessedInstantiation(exact);
-        var instance = new SharedInstance(null, exact, MethodSharedDictionaryOf(canonical), CodeGen.SharedGenerics.FlatArguments(exact))
+        var instance = new SharedInstance(null, exact, MethodSharedDictionaryOf(canonical), SharedGenericsInfo.MarkerArguments(exact))
         {
             Pending = Module.AddGlobal(Mangler.Method(exact) + "$GDICT.pending", Llvm.I8, constant: true, linkage: LLVMLinkage.External),
         };
@@ -185,9 +185,9 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>
-    /// The exact entry of a static or generic method compiled as its canonical form: a function with the exact method's own signature
-    /// that calls the canonical body with the instantiation's dictionary. It is what exact code calls, what a delegate binds (so
-    /// Delegate.Method and delegate equality see the exact method) and what a generic virtual method's dispatcher calls; LLVM inlines it.
+    /// The exact entry of a static, generic, or generic-struct method compiled as its canonical form: a function with the exact method's
+    /// own signature that calls the canonical body with the instantiation's dictionary. It is what exact code calls, what a delegate binds
+    /// (so Delegate.Method and delegate equality see the exact method) and what a generic virtual method's dispatcher calls; LLVM inlines it.
     /// </summary>
     private LoweredFunction InstantiatingStub(IMethodSymbol exact, IMethodSymbol canonical)
     {
@@ -317,7 +317,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>Is the type one the canonical method's body names (SharedGenerics.NamedTypes), as lowering sees types: corelib-redirected?</summary>
     private bool BodyNames(IMethodSymbol method, ITypeSymbol type)
     {
-        ITypeSymbol Lowered(ITypeSymbol t) => CoreLib.Map(TypeSubstitution.EraseTupleNames(t, Compilation));
+        ITypeSymbol Lowered(ITypeSymbol t) => CoreLib.Map(CoreLib.Unmap(TypeSubstitution.EraseTupleNames(t, Compilation)));
         if (!_sharedNamedTypes.TryGetValue(method, out var named))
         {
             named = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);

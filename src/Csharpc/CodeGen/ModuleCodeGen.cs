@@ -380,7 +380,8 @@ public sealed partial class ModuleCodeGen
         }
         // (step 4: a static or generic method over the markers is lowered only as its canonical form, whose dictionary layout its callers
         // fill; any other spelling of it would read a dictionary nobody fills)
-        if (generic && NeedsInstantiatingArgument(method) && !SymbolEqualityComparer.Default.Equals(SharedGenericsInfo.Canonicalize(method), method))
+        if (generic && NeedsInstantiatingArgument(method)
+            && (SharedGenericsInfo.TryCanonicalize(method) is not { } canonicalSelf || !SymbolEqualityComparer.Default.Equals(canonicalSelf, method)))
             throw new CompileError("CSLLVM0004", $"internal error: '{method}' is shared code named over markers that is not its canonical form", null);
         // (a canonical body, reached through an instantiation or called from another canonical body, reads its class's dictionary)
         if (generic && SharedGenerics && method.ContainingType is { } owner && IsCanonDependent(owner) && !NeedsInstantiatingArgument(method))

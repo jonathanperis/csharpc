@@ -20,8 +20,8 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>
-    /// A handle from this shared body's dictionary: the hidden argument of a static or generic method (step 4), else the dictionary of
-    /// the object it runs on.
+    /// A handle from this shared body's dictionary: the hidden argument of a static, generic, or generic-struct method (step 4), else the
+    /// dictionary of the object it runs on.
     /// </summary>
     private LLVMValueRef LoadSharedHandle(SharedHandle kind, ISymbol symbol)
     {
@@ -43,8 +43,8 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>
-    /// The arguments of a call from shared code to a canonical static or generic method (ADR 0026, step 4): the callee's dictionary,
-    /// for the instantiation this body runs for, comes from this body's own dictionary and is passed last.
+    /// The arguments of a call from shared code to a canonical static, generic, or generic-struct method (ADR 0026, step 4): the callee's
+    /// dictionary, for the instantiation this body runs for, comes from this body's own dictionary and is passed last.
     /// </summary>
     internal LLVMValueRef[] WithInstantiatingArgument(IMethodSymbol target, LLVMValueRef[] args)
     {

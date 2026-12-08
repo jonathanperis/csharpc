@@ -627,7 +627,7 @@ public sealed partial class FunctionCodeGen
             if (conversion.IsIdentity && from.IsValueType) return L.True;
             // A value of a (substituted) struct type: `state is IReadOnlyList<...>` with TState = a struct is
             // decided by the type alone (boxing never fails; `is` ignores user-defined conversions).
-            if (from is { IsValueType: true, TypeKind: not TypeKind.TypeParameter })
+            if (from is { IsValueType: true, TypeKind: not TypeKind.TypeParameter } && !_m.IsCanonDependent(from) && !_m.IsCanonDependent(target))
             {
                 // The pattern's matched type comes corelib-mapped (SequencePosition -> its shadow) while T? may
                 // still name the library struct: compare them mapped, or `pos is { } p` on a
