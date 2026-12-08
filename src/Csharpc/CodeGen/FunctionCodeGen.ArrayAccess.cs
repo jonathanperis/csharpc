@@ -16,7 +16,7 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef LoadArrayLength(LLVMValueRef array)
     {
         var load = _b.Load(L.I64, _b.StructGep(T.ArrayHeader(L.I8), array, 1), "len");
-        _m.Facts.ArrayLengthLoad(load);
+        _m.Facts.ArrayLengthLoad(load, invariant: _m.IsUserCodeMethod(_method));
         return load;
     }
 

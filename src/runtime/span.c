@@ -308,40 +308,114 @@ int64_t csrt_linq_min_max_i64(const int64_t* p, int32_t length, int32_t max) {
 /// Enumerable.Min (max = 0) / Max (max = 1) over a non-empty span of doubles or floats, with .NET's span
 /// MinFloat / MaxFloat results: Min returns the first NaN after the first element, else the first element
 /// if it is NaN; Max skips NaNs (all NaN: the last element). With all_nan_first (MemoryExtensions.Min/Max,
-/// which order by CompareTo), Min returns the first NaN and an all-NaN Max the first element. Otherwise the extreme value, and of equal extremes the first, which only matters for -0.0 and
-/// 0.0 (equal, distinct bits): a zero result is the first zero of the span. Two lanes, 16 bytes at a time.
-#define LINQ_MIN_MAX_FLOAT(name, T, VT, LANES)                                                              \
-    T name(const T* p, int32_t length, int32_t max, int32_t all_nan_first) {                                  \
-        typedef T vec __attribute__((vector_size(16)));                                                       \
-        int32_t i = all_nan_first ? 0 : 1, start = 0;                                                         \
-        if (!max) {                                                                                           \
-            for (; i + LANES <= length; i += LANES) {                                                         \
-                vec x; memcpy(&x, p + i, sizeof x);                                                           \
-                if (__builtin_reduce_or((VT)(x != x))) break;                                                 \
-            }                                                                                                 \
-            for (; i < length; i++) if (p[i] != p[i]) return p[i];                                            \
-            if (p[0] != p[0]) return p[0];                                                                    \
-        } else {                                                                                              \
-            while (start < length && p[start] != p[start]) start++;                                           \
-            if (start == length) return p[all_nan_first ? 0 : length - 1];                                    \
-        }                                                                                                     \
-        T m = p[start];                                                                                       \
-        vec acc = m - (vec){0};                                                                               \
-        for (i = start; i + LANES <= length; i += LANES) {                                                    \
-            vec x; memcpy(&x, p + i, sizeof x);                                                               \
-            acc = max ? __builtin_elementwise_max(acc, x) : __builtin_elementwise_min(acc, x);                \
-        }                                                                                                     \
-        for (int32_t l = 0; l < LANES; l++) m = max ? (acc[l] > m ? acc[l] : m) : (acc[l] < m ? acc[l] : m);  \
-        for (; i < length; i++) {                                                                             \
-            T x = p[i];                                                                                       \
-            if (max ? x > m : x < m) m = x;                                                                   \
-        }                                                                                                     \
-        if (m == 0)                                                                                           \
-            for (i = start; i < length; i++) if (p[i] == 0) return p[i];                                      \
-        return m;                                                                                             \
+/// which order by CompareTo), Min returns the first NaN and an all-NaN Max the first element. Otherwise the
+/// extreme value, and of equal extremes the first, which only matters for -0.0 and 0.0 (equal, distinct bits):
+/// a zero result is the first zero of the span.
+///
+/// `if (!max)` is hoisted outside the vector loops (at -O2 on AArch64, conditional min/max inside the loop
+/// if-converts into both fmaxnm + fminnm + bif), Min tracks ordered elements in a single pass with no horizontal
+/// reduction inside the loop, and four accumulators break the serial reduction dependency chain.
+/// On x86-64, acc is guaranteed non-NaN so `(x > acc ? x : acc)` / `(x < acc ? x : acc)` emits a single
+/// vmax/vmin instruction without vcmpunord/vblendv.
+#if defined(__x86_64__)
+#define CSRT_VMAX(acc, x) ((x) > (acc) ? (x) : (acc))
+#define CSRT_VMIN(acc, x) ((x) < (acc) ? (x) : (acc))
+#else
+#define CSRT_VMAX(acc, x) __builtin_elementwise_max((acc), (x))
+#define CSRT_VMIN(acc, x) __builtin_elementwise_min((acc), (x))
+#endif
+
+#define LINQ_MIN_MAX_FLOAT(name, T, IT, LANES)                                                               \
+    T name(const T* p, int32_t length, int32_t max, int32_t all_nan_first) {                                 \
+        typedef T vec __attribute__((ext_vector_type(LANES)));                                               \
+        typedef IT ivec __attribute__((ext_vector_type(LANES)));                                             \
+        size_t len = (size_t)length;                                                                         \
+        if (!max) {                                                                                          \
+            if (p[0] != p[0]) {                                                                              \
+                if (all_nan_first) return p[0];                                                              \
+                for (size_t k = 1; k < len; k++) if (p[k] != p[k]) return p[k];                              \
+                return p[0];                                                                                 \
+            }                                                                                                \
+            T m = p[0];                                                                                      \
+            vec acc0 = (vec)m, acc1 = acc0, acc2 = acc0, acc3 = acc0;                                        \
+            ivec all_ord0 = (ivec)(IT)-1, all_ord1 = all_ord0;                                               \
+            size_t i = 0;                                                                                    \
+            for (; i + (size_t)(4 * LANES) <= len; i += (size_t)(4 * LANES)) {                               \
+                vec x0, x1, x2, x3;                                                                          \
+                memcpy(&x0, p + i, sizeof x0);                                                               \
+                memcpy(&x1, p + i + LANES, sizeof x1);                                                       \
+                memcpy(&x2, p + i + 2 * LANES, sizeof x2);                                                   \
+                memcpy(&x3, p + i + 3 * LANES, sizeof x3);                                                   \
+                all_ord0 &= (x0 == x0) & (x1 == x1);                                                         \
+                all_ord1 &= (x2 == x2) & (x3 == x3);                                                         \
+                acc0 = CSRT_VMIN(acc0, x0);                                                                  \
+                acc1 = CSRT_VMIN(acc1, x1);                                                                  \
+                acc2 = CSRT_VMIN(acc2, x2);                                                                  \
+                acc3 = CSRT_VMIN(acc3, x3);                                                                  \
+            }                                                                                                \
+            all_ord0 &= all_ord1;                                                                            \
+            for (; i + (size_t)LANES <= len; i += (size_t)LANES) {                                           \
+                vec x;                                                                                       \
+                memcpy(&x, p + i, sizeof x);                                                                 \
+                all_ord0 &= (x == x);                                                                        \
+                acc0 = CSRT_VMIN(acc0, x);                                                                   \
+            }                                                                                                \
+            if (__builtin_expect(__builtin_reduce_and(all_ord0) == 0, 0)) {                                  \
+                for (size_t k = all_nan_first ? 0 : 1; k < len; k++)                                         \
+                    if (p[k] != p[k]) return p[k];                                                           \
+                return p[0];                                                                                 \
+            }                                                                                                \
+            acc0 = CSRT_VMIN(CSRT_VMIN(acc0, acc1), CSRT_VMIN(acc2, acc3));                                  \
+            for (int32_t l = 0; l < LANES; l++) if (acc0[l] < m) m = acc0[l];                                \
+            for (; i < len; i++) {                                                                           \
+                T x = p[i];                                                                                  \
+                if (x != x) return x;                                                                        \
+                if (x < m) m = x;                                                                            \
+            }                                                                                                \
+            if (m == 0)                                                                                      \
+                for (size_t k = 0; k < len; k++) if (p[k] == 0) return p[k];                                 \
+            return m;                                                                                        \
+        } else {                                                                                             \
+            size_t start = 0;                                                                                \
+            while (start < len && p[start] != p[start]) start++;                                             \
+            if (start == len) return p[all_nan_first ? 0 : len - 1];                                         \
+            T m = p[start];                                                                                  \
+            vec acc0 = (vec)m, acc1 = acc0, acc2 = acc0, acc3 = acc0;                                        \
+            size_t i = start;                                                                                \
+            for (; i + (size_t)(4 * LANES) <= len; i += (size_t)(4 * LANES)) {                               \
+                vec x0, x1, x2, x3;                                                                          \
+                memcpy(&x0, p + i, sizeof x0);                                                               \
+                memcpy(&x1, p + i + LANES, sizeof x1);                                                       \
+                memcpy(&x2, p + i + 2 * LANES, sizeof x2);                                                   \
+                memcpy(&x3, p + i + 3 * LANES, sizeof x3);                                                   \
+                acc0 = CSRT_VMAX(acc0, x0);                                                                  \
+                acc1 = CSRT_VMAX(acc1, x1);                                                                  \
+                acc2 = CSRT_VMAX(acc2, x2);                                                                  \
+                acc3 = CSRT_VMAX(acc3, x3);                                                                  \
+            }                                                                                                \
+            for (; i + (size_t)LANES <= len; i += (size_t)LANES) {                                           \
+                vec x;                                                                                       \
+                memcpy(&x, p + i, sizeof x);                                                                 \
+                acc0 = CSRT_VMAX(acc0, x);                                                                   \
+            }                                                                                                \
+            acc0 = CSRT_VMAX(CSRT_VMAX(acc0, acc1), CSRT_VMAX(acc2, acc3));                                  \
+            for (int32_t l = 0; l < LANES; l++) if (acc0[l] > m) m = acc0[l];                                \
+            for (; i < len; i++) {                                                                           \
+                T x = p[i];                                                                                  \
+                if (x > m) m = x;                                                                            \
+            }                                                                                                \
+            if (m == 0)                                                                                      \
+                for (size_t k = start; k < len; k++) if (p[k] == 0) return p[k];                             \
+            return m;                                                                                        \
+        }                                                                                                    \
     }
 
-typedef int64_t i64x2v __attribute__((vector_size(16)));
-typedef int32_t i32x4v __attribute__((vector_size(16)));
-LINQ_MIN_MAX_FLOAT(csrt_linq_min_max_f64, double, i64x2v, 2)
-LINQ_MIN_MAX_FLOAT(csrt_linq_min_max_f32, float, i32x4v, 4)
+#if defined(__AVX__)
+LINQ_MIN_MAX_FLOAT(csrt_linq_min_max_f64, double, int64_t, 4)
+LINQ_MIN_MAX_FLOAT(csrt_linq_min_max_f32, float, int32_t, 8)
+#else
+LINQ_MIN_MAX_FLOAT(csrt_linq_min_max_f64, double, int64_t, 2)
+LINQ_MIN_MAX_FLOAT(csrt_linq_min_max_f32, float, int32_t, 4)
+#endif
+#undef CSRT_VMAX
+#undef CSRT_VMIN

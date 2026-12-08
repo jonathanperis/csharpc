@@ -36,7 +36,7 @@ bool csrt_gc_is_multithreaded(void);
 void csrt_gc_init(void);
 void csrt_gc_shutdown(void);
 
-// Returns zeroed memory of at least `size` bytes, 16-byte aligned, or NULL when out of memory.
+// Returns zeroed memory of at least `size` bytes, 8-byte aligned (16-byte aligned when `size` is a multiple of 16), or NULL when out of memory.
 void* csrt_gc_alloc(size_t size);
 
 // Like csrt_gc_alloc, but small blocks are NOT zeroed: only for objects the caller fully

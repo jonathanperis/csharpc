@@ -44,9 +44,23 @@ public sealed partial class ModuleCodeGen
                 || (_globals.ContainsKey(trigger) && !_registrationOnlyGlobals.Contains(trigger)) || !Module.GetFunction(trigger).IsNull
                 || (trigger.EndsWith("MTE", StringComparison.Ordinal) && !Native.LLVMGetNamedGlobal(Module.Ref, trigger).IsNull); // a class's method table
             if (!referenced || !_emittedExports.Add(symbol)) continue;
-            var target = GetFunction(method);
             // A native contract's symbol is already declared by the P/Invoke that binds to it (ModuleCodeGen.PInvoke): define that declaration.
+            // When the corelib exports multiple arities for a shim symbol across .NET servicing releases (e.g. NetSecurityNative_AcquireAcceptorCred
+            // in 11.0.0 vs 11.0.1+), pick the overload matching the P/Invoke's parameter count so the unused one is not lowered.
             var wrapper = Module.GetFunction(symbol);
+            var selected = method;
+            if (!wrapper.IsNull)
+            {
+                var declaredParamCount = (int)Native.LLVMCountParamTypes(Native.LLVMGlobalGetValueType(wrapper));
+                if (selected.Parameters.Length != declaredParamCount)
+                    foreach (var (candidate, candidateSymbol, candidateTrigger) in _runtimeExports)
+                        if (candidateSymbol == symbol && candidateTrigger == trigger && candidate.Parameters.Length == declaredParamCount)
+                        {
+                            selected = candidate;
+                            break;
+                        }
+            }
+            var target = GetFunction(selected);
             if (wrapper.IsNull) wrapper = Module.AddFunction(symbol, target.Type);
             else Native.LLVMSetLinkage(wrapper, LLVMLinkage.Internal);
             Llvm.AddFunctionAttribute(wrapper, "uwtable", 2);
@@ -66,7 +80,7 @@ public sealed partial class ModuleCodeGen
             var result = b.Call(target.Type, target.Fn, args);
             var declaredReturn = Native.LLVMGetReturnType(wrapperType);
             if (declaredReturn.Kind == LLVMTypeKind.Void) b.RetVoid();
-            else if (method.ReturnsVoid) b.Ret(LlvmContext.Null(declaredReturn));
+            else if (selected.ReturnsVoid) b.Ret(LlvmContext.Null(declaredReturn));
             else b.Ret(Adapt(b, result, declaredReturn));
             emitted = true;
         }
