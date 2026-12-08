@@ -18,6 +18,7 @@ struct csrt_GcThread {
     uintptr_t tls_lo, tls_hi;   // static TLS block of the executable
     void* cache;                // the thread's allocation caches
     void* managed;              // GC root: the System.Threading.Thread object
+    void* large_byte_pool[10];  // per-thread large ArrayPool<byte> slots (buckets 17..26), cleared before scan_roots on full GC
 #ifdef _WIN32
     void* handle;               // HANDLE for SuspendThread / GetThreadContext
     void* context;              // CONTEXT: the registers of the stopped thread (scanned as roots)
