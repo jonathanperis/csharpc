@@ -25,7 +25,8 @@ internal sealed class SharingReason(string text, ISymbol? subject = null, string
     public override string ToString() => text + inner + subject?.ToDisplayString() + suffix;
 }
 
-internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il, Func<IMethodSymbol, IMethodSymbol>? redirect = null, Func<IMethodSymbol, bool>? isUserMethod = null)
+internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il, Func<IMethodSymbol, IMethodSymbol>? redirect = null,
+    Func<IMethodSymbol, bool>? isUserMethod = null, Func<ITypeSymbol, bool>? isUserType = null, Func<IFieldSymbol, IFieldSymbol>? redirectField = null)
 {
     /// <summary>The most type parameters (flattened) a shared class may have; classes with more stay exact.</summary>
     public const int MarkerCount = 8;
@@ -599,6 +600,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             || (method.ContainingType is { } owner && MentionsTypeParameter(owner)
                 && (method.IsStatic || owner.TypeKind == TypeKind.Struct || opCode is ILOpCode.Newobj or ILOpCode.Ldftn)),
         IFieldSymbol field => field.IsStatic && MentionsTypeParameter(field.ContainingType),
+        IEventSymbol ev => ev.IsStatic && MentionsTypeParameter(ev.ContainingType),
         _ => false,
     };
 
@@ -607,6 +609,13 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         if (redirect is null) return method;
         try { return redirect(method) is { ContainingType: not null } mapped ? mapped : method; }
         catch (Exception e) when (e is InvalidOperationException or ArgumentException) { return method; }
+    }
+
+    private IFieldSymbol Redirected(IFieldSymbol field)
+    {
+        if (redirectField is null) return field;
+        try { return redirectField(field) is { ContainingType: not null } mapped ? mapped : field; }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException) { return field; }
     }
 
     private static bool IsCheckedArrayCopy(IMethodSymbol method) =>
@@ -733,12 +742,6 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 or MethodKind.ExplicitInterfaceImplementation or MethodKind.EventAdd or MethodKind.EventRemove))
             return "method kind " + definition.MethodKind;
         if (Coroutines.KindOf(definition) != CoroutineKind.None) return "coroutine";
-        // A constructor (and any member of a struct) runs its type's static constructor first, and a canonical form has no statics of its
-        // own to initialize (step 3c). So does a static method of a generic class: its class initializer is per exact instantiation too.
-        if ((definition.MethodKind == MethodKind.Constructor || definition.ContainingType.IsValueType
-                || (definition.IsStatic && MentionsTypeParameter(definition.ContainingType)))
-            && definition.ContainingType.StaticConstructors.Length > 0)
-            return "class initializer";
         for (var t = definition.ContainingType; t is not null; t = t.ContainingType)
             if (s_exactDefinitions.Contains(MetadataNameOf(t.OriginalDefinition))) return "hot path " + MetadataNameOf(t.OriginalDefinition);
         // The signature must lower identically for every instantiation: T itself and reference types are pointers, and canonicalizable
@@ -837,6 +840,10 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 or "IsNullRef" or "NullRef" or "AreSame" or "AsRef" or "As" or "SizeOf" or "SkipInit"
                 or "ReadUnaligned" or "WriteUnaligned" or "CopyBlock" or "CopyBlockUnaligned"
                 or "InitBlock" or "InitBlockUnaligned" or "ByteOffset" or "AsPointer",
+            "System.Threading.Interlocked" => callee.Name is "Exchange" or "CompareExchange"
+                && callee.TypeArguments is [var it] && (it is ITypeParameterSymbol || it.IsReferenceType),
+            "System.Threading.Volatile" => callee.Name is "Read" or "Write"
+                && callee.TypeArguments is [var vt] && (vt is ITypeParameterSymbol || vt.IsReferenceType),
             _ => false,
         };
     }
@@ -1026,6 +1033,8 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                             return new SharingReason("pattern over ", spn);
                         break;
                     }
+                    case IFieldReferenceOperation { Field.IsStatic: true } f when WithoutCanonicalSubst(f.Field) is { } sfUn:
+                        return new SharingReason("uses ", sfUn, " (no canonical form)");
                 }
             }
         }
@@ -1287,6 +1296,83 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         return false;
     }
 
+    private static bool IsThreadStatic(IFieldSymbol field) =>
+        field.OriginalDefinition.GetAttributes().Any(a => a.AttributeClass is { Name: "ThreadStaticAttribute", ContainingNamespace.Name: "System" });
+
+    private bool UniformFieldStorage(ITypeSymbol type) =>
+        !MentionsTypeParameter(type)
+        || type is ITypeParameterSymbol
+        || type.IsReferenceType
+        || (type is INamedTypeSymbol named && IsCanonicalizableStruct(named) && HasCanonicalFormOverParameters(named));
+
+    private SharingReason? StaticFieldExactReason(IFieldSymbol field)
+    {
+        if (field.IsConst) return null;
+        if (FunctionCodeGen.IsCallSiteField(field)) return "dynamic call site";
+        var mapped = Redirected(field);
+        if (IsThreadStatic(field) || IsThreadStatic(mapped))
+            return new SharingReason("thread-static field ", field);
+        if (isUserType is not null && !isUserType(mapped.ContainingType))
+            return new SharingReason("library static field ", field);
+        if (!HasCanonicalFormOverParameters(mapped.ContainingType))
+            return new SharingReason("static field ", field);
+        if (!UniformFieldStorage(mapped.Type))
+            return new SharingReason("static field ", field);
+        return null;
+    }
+
+    /// <summary>Does the canonical method's body reference a static field of this definition? The check behind a static-field slot.</summary>
+    public bool BodyUsesStaticField(IMethodSymbol canonicalMethod, IFieldSymbol field)
+    {
+        var targetDef = field.OriginalDefinition;
+        var mappedTargetDef = Redirected(field).OriginalDefinition;
+        bool Matches(IFieldSymbol f) =>
+            SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, targetDef)
+            || SymbolEqualityComparer.Default.Equals(Redirected(f).OriginalDefinition, targetDef)
+            || SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, mappedTargetDef)
+            || SymbolEqualityComparer.Default.Equals(Redirected(f).OriginalDefinition, mappedTargetDef);
+        var definition = canonicalMethod.OriginalDefinition;
+        if (IlCodeOf(definition) is { } code)
+        {
+            foreach (var (_, symbol) in code.Steps)
+                if (symbol is IFieldSymbol f && f.IsStatic && Matches(f)) return true;
+            return false;
+        }
+        if (SourceOf(definition) is { } operations)
+        {
+            foreach (var op in operations.SelectMany(o => o.DescendantsAndSelf()))
+            {
+                if (op is IFieldReferenceOperation { Field.IsStatic: true } f && Matches(f.Field)) return true;
+                if (op is IPropertyReferenceOperation { Property.IsStatic: true } p
+                    && p.Property.ContainingType.GetMembers().OfType<IFieldSymbol>()
+                        .FirstOrDefault(bf => SymbolEqualityComparer.Default.Equals(bf.AssociatedSymbol, p.Property)) is { } bf
+                    && Matches(bf))
+                    return true;
+            }
+        }
+        if (definition.AssociatedSymbol is IPropertySymbol { IsStatic: true } prop
+            && prop.ContainingType.GetMembers().OfType<IFieldSymbol>()
+                .FirstOrDefault(bf => SymbolEqualityComparer.Default.Equals(bf.AssociatedSymbol, prop)) is { } propField
+            && Matches(propField))
+            return true;
+        return false;
+    }
+
+    private static bool IsNonCanonicalRunClassConstructor(List<IlStep> steps, int callIndex, Func<INamedTypeSymbol, bool> hasCanonical)
+    {
+        for (var j = callIndex - 1; j >= 0; j--)
+        {
+            var (op, sym) = steps[j];
+            if (op == ILOpCode.Nop) continue;
+            if (op is ILOpCode.Call or ILOpCode.Callvirt && sym is IMethodSymbol { ContainingType.Name: "Type", Name: "get_TypeHandle" or "GetTypeFromHandle" })
+                continue;
+            if (op == ILOpCode.Ldtoken && sym is ITypeSymbol tok)
+                return tok is ITypeParameterSymbol || (MentionsTypeParameter(tok) && (tok is not INamedTypeSymbol nt || !hasCanonical(nt)));
+            break;
+        }
+        return false;
+    }
+
     /// <summary>
     /// What a definition's body needs that step 3b-1's dictionaries do not supply yet (null: nothing). Supplied: the method tables for casts
     /// and type tests against reference types over T, typeof (IL bodies), arrays of types over T and `new` of classes over T. Not yet:
@@ -1337,7 +1423,16 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                             if (type is not ITypeParameterSymbol && !IsPlainReference(type)) return new SharingReason("cast to ", type);
                         }
                         break;
-                    case IFieldSymbol field when field.IsStatic && MentionsTypeParameter(field.ContainingType): return new SharingReason("static field ", field);
+                    case IFieldSymbol field when field.IsStatic && MentionsTypeParameter(field.ContainingType):
+                        if (StaticFieldExactReason(field) is { } sfReason) return sfReason;
+                        break;
+                    case IEventSymbol ev when ev.IsStatic && MentionsTypeParameter(ev.ContainingType):
+                        return new SharingReason("static event ", ev);
+                    case IMethodSymbol rcc when op is ILOpCode.Call
+                        && rcc is { Name: "RunClassConstructor", IsStatic: true, ContainingType: { Name: "RuntimeHelpers", ContainingNamespace.Name: "CompilerServices" } }:
+                        if (IsNonCanonicalRunClassConstructor(steps, i, HasCanonicalFormOverParameters))
+                            return "RunClassConstructor over T";
+                        break;
                     // (Array.Copy to a System.Array, CopyTo and SetValue are lowered as a generic helper over the source element type: not yet)
                     case IMethodSymbol copy when IsCheckedArrayCopy(copy): return "array copy";
                     case IMethodSymbol clone when holdsArrayOverT && op is ILOpCode.Call or ILOpCode.Callvirt
@@ -1396,7 +1491,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     case IInvocationOperation copy when IsCheckedArrayCopy(copy.TargetMethod): return "array copy";
                     case IInvocationOperation clone when clone.TargetMethod is { Name: "Clone", ContainingType.SpecialType: SpecialType.System_Array }
                         && clone.Instance?.Type is IArrayTypeSymbol arrClone && MentionsTypeParameter(arrClone): return "array clone";
-                    case IFieldReferenceOperation { Field.IsStatic: true } f when MentionsTypeParameter(f.Field.ContainingType): return new SharingReason("static field ", f.Field);
+                    case IFieldReferenceOperation { Field.IsStatic: true } f when MentionsTypeParameter(f.Field.ContainingType):
+                        if (StaticFieldExactReason(f.Field) is { } sfReason) return sfReason;
+                        break;
                     case IObjectCreationOperation { Type: INamedTypeSymbol created } when MentionsTypeParameter(created) && created.TypeKind == TypeKind.Class && HasFinalizer(created):
                         return new SharingReason("finalizable ", created);
                     case IAnonymousObjectCreationOperation when op.Type is { } t && MentionsTypeParameter(t): return "anonymous type over T";
