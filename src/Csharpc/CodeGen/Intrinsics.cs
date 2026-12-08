@@ -1107,20 +1107,26 @@ internal static class Intrinsics
                 return g.Builder.BinOp(LLVMOpcode.Or, upper, g.Builder.Cast(LLVMOpcode.ZExt, arguments[1], i128));
             };
         t[$"{Tasks}.ValueTask..ctor({Tasks}.Task)"] = (g, c) => CtorArg(g, c, 0);
-        // The state and creation options are kept in corelib/Tasks/TaskState.cs (checked there: only
-        // AttachedToParent and RunContinuationsAsynchronously are legal); continuations are always queued.
+        // The state and creation options are stored inline in csrt_Task (runtime/async.c) and checked in
+        // corelib/Tasks/TaskState.cs (only AttachedToParent and RunContinuationsAsynchronously are legal
+        // on TaskCompletionSource); continuations are always queued.
         ConstructorHandler newTcs = (g, c) =>
         {
             var l = g.Module.Llvm;
-            LLVMValueRef Named(string name, LLVMValueRef fallback) =>
-                c.Arguments.FirstOrDefault(a => a.Parameter!.Name == name) is { } argument
-                    ? g.Coerce(g.EmitValue(argument.Value), g.TypeOf(argument.Value), g.S(argument.Parameter!.Type)) : fallback;
-            var state = Named("state", LlvmContext.Null(l.Ptr));
-            var options = Named("creationOptions", l.ConstInt(l.I32, 0));
+            LLVMValueRef state = default, options = default;
+            foreach (var argument in c.Arguments)
+            {
+                var value = g.Coerce(g.EmitValue(argument.Value), g.TypeOf(argument.Value), g.S(argument.Parameter!.Type));
+                if (argument.Parameter!.Name == "state") state = value;
+                else if (argument.Parameter.Name == "creationOptions") options = value;
+            }
             var result = ((INamedTypeSymbol)g.TypeOf(c)!).TypeArguments.FirstOrDefault();
             var size = result is null ? 0 : (long)g.Module.Types.Target.SizeOf(g.Module.Types.Storage(result));
-            var task = g.StampTask(g.CallRuntime("csrt_task_new", l.Ptr, [l.I32], l.ConstInt(l.I32, size)), g.TypeOf(c));
-            if (c.Arguments.Length > 0) g.CallCoreLib("TaskState", "Promise", task, state, options);
+            var rawTask = state.Handle != 0
+                ? g.CallRuntime("csrt_task_new_with_state", l.Ptr, [l.I32, l.Ptr], l.ConstInt(l.I32, size), state)
+                : g.CallRuntime("csrt_task_new", l.Ptr, [l.I32], l.ConstInt(l.I32, size));
+            var task = g.StampTask(rawTask, g.TypeOf(c));
+            if (options.Handle != 0) g.CallCoreLib("TaskState", "Promise", task, LlvmContext.Null(l.Ptr), options);
             return task;
         };
         foreach (var tcs in new[] { $"{Tasks}.TaskCompletionSource", $"{Tasks}.TaskCompletionSource<TResult>" })
