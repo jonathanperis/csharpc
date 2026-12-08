@@ -422,10 +422,12 @@ static void pool_start_locked(void) {
 /// from the resume function's code: frames whose code bytes happen to say "no references" were never
 /// scanned, and everything only they kept alive (the tasks they await) was swept while still in use.
 /// The frame pointer is an interior pointer, which the conservative collector maps to its object. The
-/// offset keeps the frame 16-byte aligned (heap objects are), as optimized code may assume of its spills.
+/// offset and rounding to 16 keep the frame 16-byte aligned (multiple-of-16 allocations stay 16-byte
+/// aligned in gc.c), as optimized code may assume of its spills.
 #define CORO_FRAME_OFFSET 16
 void* csrt_coro_alloc(int64_t size) {
-    void* frame = csrt_alloc(&csrt_CoroFrame_MT.header, size + CORO_FRAME_OFFSET);
+    int64_t total = (size + CORO_FRAME_OFFSET + 15) & ~(int64_t)15;
+    void* frame = csrt_alloc(&csrt_CoroFrame_MT.header, total);
 #if defined(CSRT_GC_NURSERY_DEFAULT) || (defined(CSRT_GC_CONCURRENT) && !defined(__wasi__))
     // LLVM's coroutine lowering spills locals into the frame with plain stores (after csharpc's write
     // barriers were placed): every minor collection scans the frame instead (gc.c, "remembered").
@@ -498,7 +500,8 @@ void csrt_task_sites_print(void) {
 CSRT_PROFILED_ALLOCATOR void* csrt_coro_alloc_task(int64_t size, int32_t payload_size, csrt_Task** task) {
     CSRT_TASK_SITE();
     int64_t head = ((int64_t)sizeof(csrt_Task) + (payload_size > 0 ? payload_size : 0) + 15) & ~(int64_t)15;
-    csrt_Task* t = csrt_alloc(&csrt_Task_MT.header, head + size);
+    int64_t total = (head + size + 15) & ~(int64_t)15;
+    csrt_Task* t = csrt_alloc(&csrt_Task_MT.header, total);
 #if defined(CSRT_GC_NURSERY_DEFAULT) || (defined(CSRT_GC_CONCURRENT) && !defined(__wasi__))
     csrt_gc_remember(t);  // the frame part: see csrt_coro_alloc
 #endif
