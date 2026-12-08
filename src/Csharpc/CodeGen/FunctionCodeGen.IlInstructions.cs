@@ -689,7 +689,8 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     private bool? BoxedIsInstance(ITypeSymbol boxed, ITypeSymbol target)
     {
-        if (boxed is not { IsValueType: true } || TypeMapper.IsNullable(boxed) || boxed is ITypeParameterSymbol || TypeMapper.IsNullable(target)) return null;
+        if (boxed is not { IsValueType: true } || TypeMapper.IsNullable(boxed) || boxed is ITypeParameterSymbol || TypeMapper.IsNullable(target)
+            || _m.IsCanonDependent(boxed) || _m.IsCanonDependent(target)) return null;
         if (target is not INamedTypeSymbol { TypeKind: TypeKind.Interface or TypeKind.Class or TypeKind.Struct or TypeKind.Enum } named) return null;
         // (`decoder is Base64DecoderByte` in Base64Helper's generic decoder: a struct target is the boxed type itself or nothing)
         if (named.TypeKind is TypeKind.Struct or TypeKind.Enum) return SymbolEqualityComparer.Default.Equals(boxed, named);

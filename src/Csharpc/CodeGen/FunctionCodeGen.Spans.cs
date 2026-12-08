@@ -414,6 +414,7 @@ public sealed partial class FunctionCodeGen
     /// <summary>Span/Memory ToString: the characters of a char span, else "System.Span&lt;Int32&gt;[3]".</summary>
     private LLVMValueRef SpanToString(LLVMValueRef span, INamedTypeSymbol owner)
     {
+        _m.CheckNotCanonical(owner, "Span.ToString()");
         var element = SpanElement(owner);
         if (element.SpecialType == SpecialType.System_Char)
             return CallRuntime("csrt_string_from_chars", L.Ptr, [L.Ptr, L.I32], SpanPointer(span), SpanLength(span));

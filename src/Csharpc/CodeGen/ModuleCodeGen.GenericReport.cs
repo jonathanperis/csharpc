@@ -46,7 +46,7 @@ public sealed partial class ModuleCodeGen
             var canonical = shared.Canonicalize(method);
             var name = _functions.TryGetValue(method, out var lowered) ? Native.LLVMGetValueName(lowered.Fn) : "";
             // (with --shared-generics: whether step 3 compiles it as its canonical form, and why not)
-            var sharing = !SharedGenerics ? "" : shared.ShareAs(method) is not null ? "\tcompiled shared" : $"\tcompiled exact: {shared.NotSharedReason(method) ?? shared.ExactReason(method.OriginalDefinition) ?? "signature"}";
+            var sharing = !SharedGenerics ? "" : shared.ShareAs(method) is not null ? "\tcompiled shared" : $"\tcompiled exact: {shared.NotSharedReason(method) ?? shared.ExactReason(method) ?? "signature"}";
             writer.WriteLine($"{definition}\t{method.ToDisplayString()}\t{canonical.ToDisplayString()}\t{(shared.IsShared(canonical) ? "shared" : "exact")}"
                 + $"\t{shared.DictionarySlots(method)}\t{name}{sharing}");
         }
