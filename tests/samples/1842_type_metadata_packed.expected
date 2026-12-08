@@ -1,0 +1,44 @@
+System.Collections.Generic.List`1[System.Int32] flags=10000000001001101000001 eq=True
+System.Int32 flags=01000010101001000000001 eq=True
+System.Int32[] flags=10011000101001000000011 eq=True
+System.Int32[,,] flags=10010100101001000000011 eq=True
+System.Int32* flags=10000000001001000001010 eq=True
+Kind flags=01100000100100000000001 eq=True
+Outer`1+Inner`1[T,U] flags=10000000000010110010000 eq=True
+Outer`1+Inner`1[System.Int32,System.String] flags=10000000000010101000000 eq=True
+System.Nullable`1[System.Int32] flags=01000000101001101000001 eq=True
+Impl flags=10000000000100000000000 eq=True
+SynthInternal[] flags=10011000101000000000011 eq=True
+SynthPublic[] flags=10011000101001000000011 eq=True
+System.Int32[] flags=10011000101001000000011 eq=True
+System.Int32& flags=10000000001001000000110 eq=True
+SynthInternal& flags=10000000001000000000110 eq=True
+System.Collections.Generic.List`1[System.Int32]& flags=10000000001001000000110 eq=True
+System.Collections.Generic.IList`1[System.String] flags=00000001011001101000000 eq=True
+T flags=10000000001011000110000 eq=True
+null-flag-nre
+True False 16
+True True False
+IBoth`2[System.Object,System.String] | IIn`1[System.Object] | System.IComparable`1[Impl]
+System.ICloneable | System.Collections.IList | System.Collections.ICollection | System.Collections.IEnumerable | System.Collections.IStructuralComparable | System.Collections.IStructuralEquatable | System.Collections.Generic.IList`1[System.String] | System.Collections.Generic.ICollection`1[System.String] | System.Collections.Generic.IEnumerable`1[System.String] | System.Collections.Generic.IReadOnlyList`1[System.String] | System.Collections.Generic.IReadOnlyCollection`1[System.String]
+T | U 1
+Outer`1+Inner`1[System.Int32,System.String] base=System.Object declaring=Outer`1[T] ns= name=Inner`1 generic=True args=System.Int32 | System.String element= rank=0 enum=-
+  Outer`1+Inner`1[[System.Int32],[System.String]]
+  definition Outer`1+Inner`1[T,U] True
+Kind base=System.Enum declaring= ns= name=Kind generic=False args= element= rank=0 enum=System.Int16
+  Kind
+Outer`1+Plain[System.String] base=System.ValueType declaring=Outer`1[T] ns= name=Plain generic=True args=System.String element= rank=0 enum=-
+  Outer`1+Plain[[System.String]]
+  definition Outer`1+Plain[T] True
+System.Collections.Generic.Dictionary`2[System.String,System.Collections.Generic.List`1[System.Int32]] base=System.Object declaring= ns=System.Collections.Generic name=Dictionary`2 generic=True args=System.String | System.Collections.Generic.List`1[System.Int32] element= rank=0 enum=-
+  System.Collections.Generic.Dictionary`2[[System.String],[System.Collections.Generic.List`1[[System.Int32]]]]
+  definition System.Collections.Generic.Dictionary`2[TKey,TValue] True
+System.Int32[,,] base=System.Array declaring= ns=System name=Int32[,,] generic=False args= element=System.Int32 rank=3 enum=-
+  System.Int32[,,]
+System.Nullable`1[System.Int32] base=System.ValueType declaring= ns=System name=Nullable`1 generic=True args=System.Int32 element= rank=0 enum=-
+  System.Nullable`1[[System.Int32]]
+  definition System.Nullable`1[T] True
+Impl base=System.Object declaring= ns= name=Impl generic=False args= element= rank=0 enum=-
+  Impl
+System.Collections.Generic.List`1[System.Int32] True
+True System.Object | System.Collections.Generic.SortedList`2[TKey,TValue] | Impl | System.Collections.Generic.IEnumerable`1[System.Int16] | System.Object

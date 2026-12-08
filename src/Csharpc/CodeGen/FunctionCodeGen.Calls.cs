@@ -419,7 +419,7 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef DirectCall(IMethodSymbol target, LLVMValueRef[] args)
     {
         var f = _m.GetFunction(target);
-        return _b.Call(f.Type, f.Fn, args);
+        return _b.Call(f.Type, f.Fn, WithInstantiatingArgument(target, args));
     }
 
     /// <summary>Static call to a user-defined operator/conversion with operand expressions as arguments.</summary>

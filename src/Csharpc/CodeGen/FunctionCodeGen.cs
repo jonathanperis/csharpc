@@ -26,6 +26,7 @@ public sealed partial class FunctionCodeGen
     private readonly LLVMBasicBlockRef _entry;
     private readonly LLVMBasicBlockRef _start;
     private LLVMValueRef _this; // set per case in dynamic-site functions (FunctionCodeGen.Dynamic.cs)
+    private LLVMValueRef _instantiatingArgument; // shared static and generic methods: their generic dictionary (ADR 0026, step 4)
     /// <summary>Set when this is a lambda / local function: its closure-tree node and incoming env.</summary>
     private readonly ClosureFunction? _nested;
     private LLVMValueRef _incomingEnv; // a filter function (FunctionCodeGen.Filters.cs) loads its parent's
@@ -162,6 +163,12 @@ public sealed partial class FunctionCodeGen
             _allocas.Store(value, slot);
             _slots[p.OriginalDefinition] = slot;
             _dbg?.Owner.DeclareVariable(_dbg, slot, p.Name, pType, p.Locations.FirstOrDefault(), index, _entry);
+        }
+
+        if (method is not null && _m.NeedsInstantiatingArgument(method))
+        {
+            _instantiatingArgument = fn.Fn.Param(index++);
+            _instantiatingArgument.SetName("generic.dictionary");
         }
 
         // Partial members: the implementation part's parameters are distinct symbols — alias them.

@@ -25,7 +25,7 @@ internal sealed class SharingReason(string text, ISymbol? subject = null, string
     public override string ToString() => text + inner + subject?.ToDisplayString() + suffix;
 }
 
-internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il, Func<IMethodSymbol, IMethodSymbol>? redirect = null)
+internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il, Func<IMethodSymbol, IMethodSymbol>? redirect = null, Func<IMethodSymbol, bool>? isUserMethod = null)
 {
     /// <summary>The most type parameters (flattened) a shared class may have; classes with more stay exact.</summary>
     public const int MarkerCount = 8;
@@ -140,8 +140,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     }
 
     /// <summary>
-    /// The canonical form of a method of a generic class (its own type arguments are kept: generic methods are not shared yet), or the
-    /// method itself when its class has no canonical form.
+    /// The canonical form of a method: its class's canonical form, and its own reference-type type arguments replaced by the markers that
+    /// follow its class's flattened parameters (Enumerable.Select&lt;string, Customer&gt; is Select&lt;__Canon0, __Canon1&gt;,
+    /// Box&lt;string&gt;.Map&lt;Customer&gt; is Box&lt;__Canon0&gt;.Map&lt;__Canon1&gt;). The method itself when it has no canonical form.
     /// </summary>
     public IMethodSymbol Canonicalize(IMethodSymbol method)
     {
@@ -151,10 +152,71 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
 
     private IMethodSymbol ComputeCanonical(IMethodSymbol method)
     {
-        if (!HasMarkers || method.ContainingType is not { } owner || CanonicalizeArguments(owner) is not { } canonicalOwner
-            || SymbolEqualityComparer.Default.Equals(canonicalOwner, owner)) return method;
-        var inOwner = canonicalOwner.GetMembers(method.Name).OfType<IMethodSymbol>().First(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, method.OriginalDefinition));
-        return method.IsGenericMethod ? inOwner.ConstructedFrom.Construct([.. method.TypeArguments]) : inOwner;
+        if (!HasMarkers || method.ContainingType is not { } owner || CanonicalizeArguments(owner) is not { } canonicalOwner) return method;
+        var ownerSame = SymbolEqualityComparer.Default.Equals(canonicalOwner, owner);
+        var arguments = method.TypeArguments;
+        var argsChanged = false;
+        if (method.IsGenericMethod)
+        {
+            if (CanonicalizeMethodArguments(method, FlatArguments(owner).Count, out argsChanged) is not { } canonicalArguments)
+                return method;
+            arguments = canonicalArguments;
+        }
+        if (ownerSame && !argsChanged) return method;
+        var inOwner = ownerSame ? (method.IsGenericMethod ? method.ConstructedFrom : method)
+            : canonicalOwner.GetMembers(method.Name).OfType<IMethodSymbol>().First(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, method.OriginalDefinition));
+        return method.IsGenericMethod ? inOwner.ConstructedFrom.Construct([.. arguments]) : inOwner;
+    }
+
+    /// <summary>
+    /// A generic method's own type arguments in canonical form, numbered after its class's <paramref name="offset"/> flattened parameters;
+    /// null when any argument has no canonical form (a generic value type over a reference type, a delegate or multi-dimensional array
+    /// argument, or more markers than there are).
+    /// </summary>
+    private System.Collections.Immutable.ImmutableArray<ITypeSymbol>? CanonicalizeMethodArguments(IMethodSymbol method, int offset, out bool changed)
+    {
+        changed = false;
+        var arguments = new ITypeSymbol[method.Arity];
+        for (var i = 0; i < arguments.Length; i++)
+        {
+            var argument = method.TypeArguments[i];
+            if (argument is ITypeParameterSymbol) arguments[i] = argument;
+            else if (argument.IsReferenceType)
+            {
+                if (offset + i >= MarkerCount || _markers[offset + i] is not { } marker || !IsPlainReference(argument)) return null;
+                if (!SymbolEqualityComparer.Default.Equals(argument, marker)) changed = true;
+                arguments[i] = marker;
+            }
+            else if (MentionsReferenceArgument(argument)) return null;
+            else arguments[i] = argument;
+        }
+        return [.. arguments];
+    }
+
+    /// <summary>
+    /// Is this canonical method shared code that takes its generic dictionary as a hidden trailing argument (ADR 0026, step 4): a static
+    /// method of a shared generic class, or a generic method over reference-type arguments? Instance methods of shared classes find
+    /// theirs through `this`.
+    /// </summary>
+    public bool NeedsInstantiatingArgument(IMethodSymbol canonical) =>
+        HasMarkers && (canonical.IsStatic || canonical.IsGenericMethod) && IsShared(canonical);
+
+    /// <summary>The flattened type arguments of a method: its class's (outermost first), then its own. Marker N stands for argument N.</summary>
+    public static List<ITypeSymbol> FlatArguments(IMethodSymbol method)
+    {
+        var arguments = method.ContainingType is { } owner ? FlatArguments(owner) : [];
+        arguments.AddRange(method.TypeArguments);
+        return arguments;
+    }
+
+    /// <summary>The exact method a canonical method (named in a shared body's terms) stands for in one instantiation.</summary>
+    public IMethodSymbol Instantiate(IMethodSymbol canonical, List<ITypeSymbol> arguments)
+    {
+        var owner = (INamedTypeSymbol)Instantiate(canonical.ContainingType, arguments);
+        var inOwner = SymbolEqualityComparer.Default.Equals(owner, canonical.ContainingType)
+            ? (canonical.IsGenericMethod ? canonical.ConstructedFrom : canonical)
+            : owner.GetMembers(canonical.Name).OfType<IMethodSymbol>().First(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, canonical.OriginalDefinition));
+        return canonical.IsGenericMethod ? inOwner.ConstructedFrom.Construct([.. canonical.TypeArguments.Select(a => Instantiate(a, arguments))]) : inOwner;
     }
 
     /// <summary>
@@ -163,11 +225,21 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     /// </summary>
     public string? NotSharedReason(IMethodSymbol method)
     {
-        if (method.IsStatic) return "static";
         if (method.ContainingType is not { } owner) return "no class";
+        if (method.IsStatic || method.IsGenericMethod)
+        {
+            if (owner.TypeKind is not (TypeKind.Class or TypeKind.Struct) || (!method.IsStatic && owner.TypeKind != TypeKind.Class))
+                return owner.TypeKind == TypeKind.Struct ? "struct (step 4)" : owner.TypeKind.ToString().ToLowerInvariant();
+            if (IsShared(Canonicalize(method))) return null;
+            return CannotShareArgumentsReason(FlatArguments(method));
+        }
         if (owner.TypeKind != TypeKind.Class) return owner.TypeKind == TypeKind.Struct ? "struct (step 4)" : owner.TypeKind.ToString().ToLowerInvariant();
         if (IsSharedType(owner)) return null;
-        var arguments = FlatArguments(owner);
+        return CannotShareArgumentsReason(FlatArguments(owner));
+    }
+
+    private static string CannotShareArgumentsReason(List<ITypeSymbol> arguments)
+    {
         if (arguments.Count > MarkerCount) return "more than " + MarkerCount + " type parameters";
         foreach (var argument in arguments)
         {
@@ -183,7 +255,8 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         && CanonicalizeArguments(type) is { } canonical && MentionsMarker(canonical);
 
     /// <summary>Is this method's canonical form shared code, i.e. does it stand for more than its own exact instantiation?</summary>
-    public bool IsShared(IMethodSymbol canonical) => HasMarkers && canonical.ContainingType is { } owner && MentionsMarker(owner);
+    public bool IsShared(IMethodSymbol canonical) =>
+        HasMarkers && canonical.ContainingType is { } owner && (MentionsMarker(owner) || AnyArgument(canonical.TypeArguments, MentionsMarker));
 
     /// <summary>Does the type name a canonical marker (as itself, a type argument, a containing type's argument or an array element)?</summary>
     public bool MentionsMarker(ITypeSymbol type)
@@ -198,6 +271,11 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 return named.ContainingType is { } outer && MentionsMarker(outer);
             case IArrayTypeSymbol array: return MentionsMarker(array.ElementType);
             case IPointerTypeSymbol pointer: return MentionsMarker(pointer.PointedAtType);
+            case IFunctionPointerTypeSymbol fp:
+                if (MentionsMarker(fp.Signature.ReturnType)) return true;
+                foreach (var parameter in fp.Signature.Parameters)
+                    if (MentionsMarker(parameter.Type)) return true;
+                return false;
             default: return false;
         }
     }
@@ -422,6 +500,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         INamedTypeSymbol named => AnyArgument(named.TypeArguments, MentionsTypeParameter) || (named.ContainingType is { } outer && MentionsTypeParameter(outer)),
         IArrayTypeSymbol array => MentionsTypeParameter(array.ElementType),
         IPointerTypeSymbol pointer => MentionsTypeParameter(pointer.PointedAtType),
+        IFunctionPointerTypeSymbol fp => MentionsTypeParameter(fp.Signature.ReturnType) || AnyArgument([.. fp.Signature.Parameters.Select(p => p.Type)], MentionsTypeParameter),
         _ => false,
     };
 
@@ -444,13 +523,22 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
 
     /// <summary>
     /// The canonical form this exact method is compiled as, or null when it is compiled exact (its own instantiation). Shared: a
-    /// non-generic instance method of a generic class whose canonical form is shared, whose definition needs nothing a dictionary would
-    /// have to supply (step 3a) and whose calls into other generic code reach only methods that are shared too.
+    /// method of a generic class or a generic method whose canonical form is shared, whose definition needs nothing a dictionary would
+    /// have to supply and whose calls into other generic code reach only methods that are shared too.
     /// </summary>
     public IMethodSymbol? ShareAs(IMethodSymbol method)
     {
-        if (!Active || method.IsStatic || method.IsGenericMethod || method.ContainingType is not { TypeKind: TypeKind.Class } owner
-            || !IsSharedType(owner) || ExactReasonOf(method.OriginalDefinition) is not null || !SameSignature(method)) return null;
+        if (!Active || method.ContainingType is not { } owner) return null;
+        if (method.IsStatic || method.IsGenericMethod)
+        {
+            // Step 4: compiled once per canonical form, with the dictionary of the exact instantiation as a hidden argument. A generic
+            // instance method of a struct (no method table to dispatch on, a `this` by reference) stays exact for now (#369).
+            if (owner.TypeKind is not (TypeKind.Class or TypeKind.Struct) || (!method.IsStatic && owner.TypeKind != TypeKind.Class)) return null;
+            var canonical = Canonicalize(method);
+            if (!IsShared(canonical) || ExactReasonOf(method.OriginalDefinition) is not null || !SameSignature(method)) return null;
+            return canonical;
+        }
+        if (owner.TypeKind != TypeKind.Class || !IsSharedType(owner) || ExactReasonOf(method.OriginalDefinition) is not null || !SameSignature(method)) return null;
         return Canonicalize(method);
     }
 
@@ -511,15 +599,20 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     private SharingReason? ComputeExactReason(IMethodSymbol definition)
     {
         if (s_excluded.Length > 0 && s_excluded.Any(definition.ToDisplayString().Contains)) return "excluded (CSHARPC_SHARED_GENERICS_EXCLUDE)";
-        if (definition.IsStatic) return "static";
-        if (definition.IsGenericMethod) return "generic method";
+        // Static and generic methods take their dictionary as a hidden argument (step 4); non-static methods of structs, and
+        // members of interfaces, stay exact.
+        if (definition.ContainingType.TypeKind is not (TypeKind.Class or TypeKind.Struct)) return "member of " + definition.ContainingType.TypeKind.ToString().ToLowerInvariant();
+        if (!definition.IsStatic && definition.ContainingType.TypeKind != TypeKind.Class) return "struct (step 4)";
         if (definition.IsAbstract || definition.IsExtern) return "no body";
         if (definition.MethodKind is not (MethodKind.Ordinary or MethodKind.Constructor or MethodKind.PropertyGet or MethodKind.PropertySet
                 or MethodKind.ExplicitInterfaceImplementation or MethodKind.EventAdd or MethodKind.EventRemove))
             return "method kind " + definition.MethodKind;
+        if (Coroutines.KindOf(definition) != CoroutineKind.None) return "coroutine";
         // A constructor (and any member of a struct) runs its type's static constructor first, and a canonical form has no statics of its
-        // own to initialize (step 3c).
-        if ((definition.MethodKind == MethodKind.Constructor || definition.ContainingType.IsValueType) && definition.ContainingType.StaticConstructors.Length > 0)
+        // own to initialize (step 3c). So does a static method of a generic class: its class initializer is per exact instantiation too.
+        if ((definition.MethodKind == MethodKind.Constructor || definition.ContainingType.IsValueType
+                || (definition.IsStatic && MentionsTypeParameter(definition.ContainingType)))
+            && definition.ContainingType.StaticConstructors.Length > 0)
             return "class initializer";
         for (var t = definition.ContainingType; t is not null; t = t.ContainingType)
             if (s_exactDefinitions.Contains(MetadataNameOf(t.OriginalDefinition))) return "hot path " + MetadataNameOf(t.OriginalDefinition);
@@ -531,9 +624,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         if (Calls(definition, dependentOnly: false).FirstOrDefault(IsMethodObserver) is { } observer)
             return "observes its own method: " + observer.ContainingType.Name + "." + observer.Name;
         if (!HasReadableBody(definition)) return "body not readable";
-        // Step 3b-1: an instance method of a class reads type handles (casts, typeof, new T[], new C<T>) from the dictionary its `this`
-        // carries. A struct's method has no dictionary (step 4), so it is shared only when it needs none.
-        if (definition.ContainingType.TypeKind != TypeKind.Class && FirstDependent(definition) is { } need) return new SharingReason("needs dictionary (no dictionary in a struct): ", inner: need);
+        if (IlCodeOf(definition) is { Owner: var ilOwner } && FunctionCodeGen.IsRuntimeAsync(ilOwner, definition)) return "runtime async";
         if (UnsupportedNeed(definition) is { } unsupported) return new SharingReason("needs ", inner: unsupported);
         foreach (var named in Calls(definition, dependentOnly: true))
         {
@@ -547,7 +638,18 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 if (!HasCanonicalFormOverParameters(callee.ContainingType)) return new SharingReason("interface over T with no canonical form: ", callee.ContainingType);
                 continue;
             }
-            if (callee.IsGenericMethod || callee.IsStatic) return new SharingReason("calls ", callee);
+            // Step 4: a static or generic method whose exact instantiations are all one canonical form is called with the dictionary
+            // of the instantiation this body runs for (a slot of its own dictionary). A generic virtual method (a dispatcher per exact
+            // instantiation) and a callee whose type arguments have no canonical form stay exact.
+            if (callee.IsGenericMethod || callee.IsStatic)
+            {
+                if (callee.IsGenericMethod && !callee.IsStatic && (callee.IsVirtual || callee.IsAbstract || callee.IsOverride)) return new SharingReason("generic virtual call ", callee);
+                if (callee.ContainingType.TypeKind is not (TypeKind.Class or TypeKind.Struct)
+                    || (!callee.IsStatic && callee.ContainingType.TypeKind != TypeKind.Class)
+                    || !HasCanonicalFormOverParameters(callee.ContainingType) || !AllCanonical(callee.TypeArguments)
+                    || FlatArguments(callee).Count > MarkerCount)
+                    return new SharingReason("calls ", callee);
+            }
             // The callee's own class must have a canonical form whatever T is: List<KeyValuePair<T, int>> or Wrapper<Func<T>> would be
             // compiled over the markers themselves, with no dictionary behind them.
             if (callee.ContainingType.TypeKind == TypeKind.Class && !HasCanonicalFormOverParameters(callee.ContainingType))
@@ -559,6 +661,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 // reference types, or types that do not mention T). Check the constructed callee, not OriginalDefinition, so a generic
                 // value type over T (Func<KeyValuePair<T, int>>, Func<T, (T, int)>) and ref returns stay exact.
                 if (callee.MethodKind == MethodKind.DelegateInvoke && UniformSignature(callee)) continue;
+                if (callee.MethodKind == MethodKind.Constructor && CanShareDelegateCreation(callee.ContainingType)) continue;
                 return new SharingReason("delegate over T: ", callee.ContainingType);
             }
             // (the callee's own reason is on its own line of the report: nesting it here would grow with the call chain)
@@ -649,11 +752,53 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         return named;
     });
 
+    private static bool CanShareDelegateCreation(INamedTypeSymbol delegateType) =>
+        delegateType.TypeKind == TypeKind.Delegate && delegateType.ContainingType is null
+        && AllCanonical(delegateType.TypeArguments)
+        && delegateType.DelegateInvokeMethod is { } invoke && UniformSignature(invoke);
+
+    /// <summary>
+    /// Can shared code bind a delegate to this method (`ldftn` feeding `newobj D`)? A user/IL static or non-virtually bound
+    /// class method whose class and type arguments canonicalize: the exact entry of each instantiation comes from the dictionary.
+    /// Non-user/library methods use LibraryDelegateThunk, which is not dictionary-backed, so they stay exact.
+    /// </summary>
+    private bool DelegateTargetShares(IMethodSymbol method)
+    {
+        var mapped = Redirected(method);
+        if (isUserMethod is null || !isUserMethod(mapped) || (!method.IsStatic && !isUserMethod(method))) return false;
+        return mapped.ContainingType is { TypeKind: TypeKind.Class } owner
+            && HasCanonicalFormOverParameters(owner) && AllCanonical(mapped.TypeArguments)
+            && FlatArguments(mapped).Count <= MarkerCount
+            && mapped.MethodKind is MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation
+            && !ModuleCodeGen.IsUnmanagedCallersOnly(mapped);
+    }
+
+    private static bool IsCanonicalizableArgument(ITypeSymbol a) =>
+        a is ITypeParameterSymbol
+        || (a.IsReferenceType ? IsPlainReference(a) : !MentionsTypeParameter(a) && !MentionsReferenceArgument(a));
+
+    /// <summary>Do these type arguments, named in terms of type parameters, canonicalize for every (shareable) choice of them?</summary>
+    private static bool AllCanonical(System.Collections.Immutable.ImmutableArray<ITypeSymbol> arguments)
+    {
+        foreach (var a in arguments)
+            if (!IsCanonicalizableArgument(a)) return false;
+        return true;
+    }
+
+    /// <summary>Does the canonical method's body call (or create through) a method of this definition? The check behind a method slot.</summary>
+    public bool BodyCalls(IMethodSymbol canonicalMethod, IMethodSymbol callee)
+    {
+        foreach (var called in Calls(canonicalMethod.OriginalDefinition, dependentOnly: true))
+            if (SymbolEqualityComparer.Default.Equals(Redirected(called).OriginalDefinition, callee.OriginalDefinition)
+                || SymbolEqualityComparer.Default.Equals(called.OriginalDefinition, callee.OriginalDefinition)) return true;
+        return false;
+    }
+
     /// <summary>Does a class named in terms of type parameters canonicalize for every (shareable) choice of them?</summary>
     private static bool HasCanonicalFormOverParameters(INamedTypeSymbol type)
     {
         var arguments = FlatArguments(type);
-        return arguments.Count <= MarkerCount && arguments.All(a => a is ITypeParameterSymbol || !MentionsTypeParameter(a) || (a.IsReferenceType && IsPlainReference(a)));
+        return arguments.Count <= MarkerCount && arguments.All(IsCanonicalizableArgument);
     }
 
     /// <summary>
@@ -747,8 +892,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     && steps[i + 1].Symbol is IMethodSymbol { ContainingType: { TypeKind: TypeKind.Interface } calledInterface }
                     && ConstrainedThroughOtherParameter(constrainedOn, calledInterface))
                     return new SharingReason("constrained call on a type parameter through ", calledInterface);
-            foreach (var (op, symbol) in steps)
+            for (var i = 0; i < steps.Count; i++)
             {
+                var (op, symbol) = steps[i];
                 if (op is ILOpCode.Mkrefany or ILOpCode.Refanyval or ILOpCode.Refanytype) return "typed references";
                 if (symbol is null) continue;
                 // `constrained. S<T>; callvirt I.M`: lowering calls S<T>'s own method, which the token does not name (the call names I.M).
@@ -767,10 +913,20 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     case IFieldSymbol field when field.IsStatic && MentionsTypeParameter(field.ContainingType): return new SharingReason("static field ", field);
                     // (Array.Copy to a System.Array, CopyTo and SetValue are lowered as a generic helper over the source element type: not yet)
                     case IMethodSymbol copy when IsCheckedArrayCopy(copy): return "array copy";
+                    case IMethodSymbol clone when holdsArrayOverT && op is ILOpCode.Call or ILOpCode.Callvirt
+                        && clone is { Name: "Clone", ContainingType.SpecialType: SpecialType.System_Array }: return "array clone";
                     case IFieldSymbol field when op is ILOpCode.Ldtoken && MentionsTypeParameter(field.ContainingType): return "field handle";
                     case IMethodSymbol method when CallsDependent(method):
+                        // Step 4: `ldftn M; newobj D` over T binds the exact instantiation's M (a function per instantiation, from the
+                        // dictionary) into the exact D (its method table, from the dictionary). Other `ldftn` uses (e.g. `delegate*`),
+                        // `ldvirtftn` and method handles stay exact.
+                        if (op is ILOpCode.Ldftn && FeedsDelegateCreation(steps, i) && DelegateTargetShares(method)) break;
                         if (op is ILOpCode.Ldftn or ILOpCode.Ldvirtftn or ILOpCode.Ldtoken) return new SharingReason("address of ", method);
-                        if (op is ILOpCode.Newobj && method.ContainingType.TypeKind == TypeKind.Delegate) return new SharingReason("delegate ", method.ContainingType);
+                        if (op is ILOpCode.Newobj && method.ContainingType.TypeKind == TypeKind.Delegate)
+                        {
+                            if (CanShareDelegateCreation(method.ContainingType)) break;
+                            return new SharingReason("delegate ", method.ContainingType);
+                        }
                         if (op is ILOpCode.Newobj && method.ContainingType.TypeKind == TypeKind.Class && HasFinalizer(method.ContainingType))
                             return new SharingReason("finalizable ", method.ContainingType);
                         break;
@@ -797,11 +953,24 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 switch (op)
                 {
                     case ITypeOfOperation t when MentionsTypeParameter(t.TypeOperand): return "typeof in a source body";
+                    case ITypeParameterObjectCreationOperation: return "new T()";
+                    case IAddressOfOperation { Reference: IMethodReferenceOperation addrMethod } when CallsDependent(addrMethod.Method):
+                        return new SharingReason("address of ", addrMethod.Method);
+                    case IFunctionPointerInvocationOperation fp when fp.Target.Type is { } fpType && MentionsTypeParameter(fpType):
+                        return "function pointer over T";
+                    case IEventReferenceOperation { Event.IsStatic: true } ev when MentionsTypeParameter(ev.Event.ContainingType):
+                        return new SharingReason("static event ", ev.Event);
+                    case ITupleBinaryOperation tb when (tb.LeftOperand.Type is { } lt && MentionsTypeParameter(lt))
+                        || (tb.RightOperand.Type is { } rt && MentionsTypeParameter(rt)):
+                        return "tuple comparison over T";
                     case IInvocationOperation copy when IsCheckedArrayCopy(copy.TargetMethod): return "array copy";
+                    case IInvocationOperation clone when clone.TargetMethod is { Name: "Clone", ContainingType.SpecialType: SpecialType.System_Array }
+                        && clone.Instance?.Type is IArrayTypeSymbol arrClone && MentionsTypeParameter(arrClone): return "array clone";
                     case IFieldReferenceOperation { Field.IsStatic: true } f when MentionsTypeParameter(f.Field.ContainingType): return new SharingReason("static field ", f.Field);
                     case IObjectCreationOperation { Type: INamedTypeSymbol created } when MentionsTypeParameter(created) && created.TypeKind == TypeKind.Class && HasFinalizer(created):
                         return new SharingReason("finalizable ", created);
                     case IAnonymousObjectCreationOperation or ITupleOperation when op.Type is { } t && MentionsTypeParameter(t): return "anonymous type or tuple over T";
+                    case ICatchClauseOperation c when c.Filter is not null: return "an exception filter";
                     case ICatchClauseOperation c when MentionsTypeParameter(c.ExceptionType): return "catch over T";
                     case IConversionOperation c when c.Type is { } to && c.Operand.Type is { } from && (MentionsTypeParameter(to) || MentionsTypeParameter(from)):
                         if (c.OperatorMethod is not null) return "user-defined conversion over T";
@@ -841,6 +1010,16 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     private static string MetadataNameOf(INamedTypeSymbol type) =>
         (type.ContainingNamespace is { IsGlobalNamespace: false } ns ? Frontend.UpstreamSlice.RealNamespace(ns.ToDisplayString()) + "." : "") + type.MetadataName;
 
+    private static bool FeedsDelegateCreation(List<IlStep> steps, int ldftnIndex)
+    {
+        for (var j = ldftnIndex + 1; j < steps.Count; j++)
+        {
+            if (steps[j].OpCode == ILOpCode.Nop) continue;
+            return steps[j].OpCode == ILOpCode.Newobj && steps[j].Symbol is IMethodSymbol { ContainingType.TypeKind: TypeKind.Delegate };
+        }
+        return false;
+    }
+
     /// <summary>
     /// MethodBase.GetCurrentMethod() reports the method it is called from, exactly (`Holder`1[System.String].Get`); a shared body would report
     /// its canonical form, so a method that calls it stays exact (ADR 0026: __Canon is never observable).
@@ -856,26 +1035,35 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     private List<IMethodSymbol> Calls(IMethodSymbol definition, bool dependentOnly)
     {
         var callees = new List<IMethodSymbol>();
+        void Add(IMethodSymbol? m)
+        {
+            if (m is not null && (!dependentOnly || CallsDependent(m))) callees.Add(m);
+        }
         if (IlCodeOf(definition) is { } code)
         {
             foreach (var (op, symbol) in code.Steps)
                 if (op is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj or ILOpCode.Ldftn or ILOpCode.Ldvirtftn
-                    && symbol is IMethodSymbol m && (!dependentOnly || CallsDependent(m)))
-                    callees.Add(m);
+                    && symbol is IMethodSymbol m)
+                    Add(m);
         }
         else if (SourceOf(definition) is { } operations)
         {
             foreach (var op in operations.SelectMany(o => o.DescendantsAndSelf()))
             {
-                var target = op switch
+                switch (op)
                 {
-                    IInvocationOperation inv => inv.TargetMethod,
-                    IObjectCreationOperation { Constructor: { } ctor } => ctor,
-                    IPropertyReferenceOperation { Property: var p } => p.GetMethod ?? p.SetMethod,
-                    IMethodReferenceOperation r => r.Method,
-                    _ => null,
-                };
-                if (target is not null && (!dependentOnly || CallsDependent(target))) callees.Add(target);
+                    case IInvocationOperation inv: Add(inv.TargetMethod); break;
+                    case IObjectCreationOperation { Constructor: { } ctor }: Add(ctor); break;
+                    case IPropertyReferenceOperation { Property: var p }:
+                        Add(p.GetMethod);
+                        Add(p.SetMethod);
+                        break;
+                    case IMethodReferenceOperation r: Add(r.Method); break;
+                    case IBinaryOperation { OperatorMethod: { } opMethod }: Add(opMethod); break;
+                    case IUnaryOperation { OperatorMethod: { } opMethod }: Add(opMethod); break;
+                    case ICompoundAssignmentOperation { OperatorMethod: { } opMethod }: Add(opMethod); break;
+                    case IIncrementOrDecrementOperation { OperatorMethod: { } opMethod }: Add(opMethod); break;
+                }
             }
         }
         return callees;

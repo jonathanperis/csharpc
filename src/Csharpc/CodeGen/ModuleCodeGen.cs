@@ -234,6 +234,7 @@ public sealed partial class ModuleCodeGen
             FinishNestedTypes();
             FinishPInvokeResolver();
             ResolveTaskMethodTables();
+            FinishMethodDictionaries();
             CheckSharedGenericLeaks();
         }
         finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); }
@@ -371,10 +372,19 @@ public sealed partial class ModuleCodeGen
         if (generic && SharedGenerics && SharedGenericsInfo.ShareAs(method) is { } canonical && !SymbolEqualityComparer.Default.Equals(canonical, method))
         {
             NoteDynamicallyAccessedInstantiation(method); // (the exact instantiation's [DynamicallyAccessedMembers] arguments, as exact code notes them)
-            return _functions[method] = GetFunction(canonical);
+            // (step 4: a static or generic method's canonical body takes its dictionary as a hidden argument; the exact entry passes it.
+            // A canonical form reached from another canonical body is that body's own function: the caller passes the dictionary.)
+            return _functions[method] = SharedGenericsInfo.NeedsInstantiatingArgument(canonical) && !IsCanonDependentMethod(method)
+                ? InstantiatingStub(method, canonical)
+                : GetFunction(canonical);
         }
+        // (step 4: a static or generic method over the markers is lowered only as its canonical form, whose dictionary layout its callers
+        // fill; any other spelling of it would read a dictionary nobody fills)
+        if (generic && NeedsInstantiatingArgument(method) && !SymbolEqualityComparer.Default.Equals(SharedGenericsInfo.Canonicalize(method), method))
+            throw new CompileError("CSLLVM0004", $"internal error: '{method}' is shared code named over markers that is not its canonical form", null);
         // (a canonical body, reached through an instantiation or called from another canonical body, reads its class's dictionary)
-        if (generic && SharedGenerics && method.ContainingType is { } owner && IsCanonDependent(owner)) _classesWithSharedCode.Add(owner.OriginalDefinition);
+        if (generic && SharedGenerics && method.ContainingType is { } owner && IsCanonDependent(owner) && !NeedsInstantiatingArgument(method))
+            _classesWithSharedCode.Add(owner.OriginalDefinition);
         if (method is { MethodKind: MethodKind.PropertyGet, ContainingType.IsAnonymousType: true }) return _functions[method] = AnonymousGetter(method);
         if (method is { MethodKind: MethodKind.Constructor, ContainingType.IsAnonymousType: true }) return _functions[method] = AnonymousConstructor(method);
         if (generic && TypeSubstitution.IsOpen(method))
@@ -575,12 +585,15 @@ public sealed partial class ModuleCodeGen
     {
         subst ??= TypeSubstitution.Identity;
         List<LLVMTypeRef> parameters = [];
+        // (shared code, ADR 0026 step 4: a canonical static or generic method takes its generic dictionary as a hidden last argument)
+        var instantiating = NeedsInstantiatingArgument(method);
         if (IsNestedFunction(method)) parameters.Add(Llvm.Ptr); // closure environment (may be null)
         else if (HasThis(method)) parameters.Add(Llvm.Ptr);
         else if (HasExtensionReceiver(method) && method.ContainingType.ExtensionParameter is { } receiver)
             parameters.Add(receiver.RefKind == RefKind.None ? Types.Value(subst.Apply(receiver.Type)) : Llvm.Ptr);
         foreach (var p in method.Parameters)
             parameters.Add(p.RefKind == RefKind.None ? Types.Value(subst.Apply(p.Type)) : Llvm.Ptr);
+        if (instantiating) parameters.Add(Llvm.Ptr);
         var returnType = method.MethodKind == MethodKind.Constructor ? Llvm.Void
             : method.RefKind != RefKind.None ? Llvm.Ptr // `ref T M()` returns the address
             : Types.Value(subst.Apply(method.ReturnType));
@@ -865,6 +878,8 @@ public sealed partial class ModuleCodeGen
     /// <summary>A delegate entry point (ptr target, args...) for a library method (FunctionCodeGen.EmitLibraryDelegateThunk).</summary>
     public LLVMValueRef LibraryDelegateThunk(IMethodSymbol method, bool isVirtual, SyntaxNode syntax)
     {
+        if (IsCanonDependentMethod(method))
+            throw new CompileError("CSLLVM0004", $"internal error: library delegate thunk requested for canonical method '{method}'", null);
         var key = "libthunk:" + (isVirtual ? "v:" : "") + Mangler.Method(method);
         if (_globals.TryGetValue(key, out var existing)) return existing;
         List<LLVMTypeRef> parameters = [Llvm.Ptr];
@@ -887,6 +902,8 @@ public sealed partial class ModuleCodeGen
 
     public LLVMValueRef StaticThunk(IMethodSymbol method)
     {
+        if (IsCanonDependentMethod(method))
+            throw new CompileError("CSLLVM0004", $"internal error: static delegate thunk requested for canonical method '{method}'", null);
         var key = "thunk:" + Mangler.Method(method);
         if (_globals.TryGetValue(key, out var existing)) return existing;
         var target = GetFunction(method);
