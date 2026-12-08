@@ -24,6 +24,8 @@ internal enum IlKind
 internal sealed record IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Type)
 {
     public ISymbol? Symbol { get; init; }         // MethodPtr: the method; Token: the type/field
+    /// <summary>Canonical generic type carried solely for typeof(C&lt;T&gt;).TypeHandle -> RuntimeHelpers.RunClassConstructor in shared IL.</summary>
+    public INamedTypeSymbol? CanonClassInitType { get; init; }
     public IlEntry? Target { get; init; }         // ldvirtftn: the receiver
     /// <summary>The local a System.Type value was loaded from: the `typeof`s stored into it count for reflection (FunctionCodeGen.TypeofLocals.cs).</summary>
     public int? FromLocal { get; init; }
