@@ -18,6 +18,7 @@ public sealed partial class FunctionCodeGen
     private bool TryEmitIlBuiltinPrivateField(System.Reflection.Metadata.ILOpCode op, int token, Stack<IlEntry> stack)
     {
         if (IlAssembly.IsSpanPrivateField(token, IlBody.Context, out var span, out var isReference)) return EmitIlSpanField(op, (INamedTypeSymbol)S(span!), isReference, stack);
+        if (IlAssembly.IsVector128PrivateField(token, IlBody.Context, out var vec128, out var isUpper)) return EmitIlVector128Field(op, (INamedTypeSymbol)S(vec128!), isUpper, stack);
         if (!IlAssembly.IsBuiltinPrivateField(token, IlBody.Context, out var fieldOffset, out var special, out var afterHeader)) return false;
         long offset = fieldOffset + (afterHeader ? (long)T.PointerSize : 0);
         var fieldType = Special(special);
@@ -78,6 +79,42 @@ public sealed partial class FunctionCodeGen
                 break;
             default:
                 stack.Push(isReference ? new IlEntry(IlKind.ByRef, _b.Load(L.Ptr, address), element) : IlPush(LoadValue(address, lengthType), lengthType));
+                break;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Vector128&lt;T&gt;'s _lower (bytes 0..7) and _upper (bytes 8..15) halves as Vector64&lt;T&gt;.
+    /// </summary>
+    private bool EmitIlVector128Field(System.Reflection.Metadata.ILOpCode op, INamedTypeSymbol vec128, bool isUpper, Stack<IlEntry> stack)
+    {
+        var halfType = _m.Compilation.GetTypeByMetadataName("System.Runtime.Intrinsics.Vector64`1")!.Construct(vec128.TypeArguments[0]);
+        var value = op == System.Reflection.Metadata.ILOpCode.Stfld ? stack.Pop() : null;
+        var instance = stack.Pop();
+        if (op == System.Reflection.Metadata.ILOpCode.Ldfld && instance.Kind == IlKind.Value)
+        {
+            var half = ShuffleConst(instance.Value, Native.LLVMGetPoison(RawVector), Enumerable.Range(isUpper ? 8 : 0, 8));
+            stack.Push(IlPush(half, halfType));
+            return true;
+        }
+        var baseAddress = instance.Kind switch
+        {
+            IlKind.Value => Spill(instance.Value),
+            IlKind.ByRef or IlKind.Pointer or IlKind.NativeInt => IlAddress(instance),
+            _ => throw new IlException($"a Vector128's field accessed through a {instance.Kind} value"),
+        };
+        var address = isUpper ? _b.InBoundsGep(L.I8, baseAddress, [L.ConstInt(L.I64, 8)]) : baseAddress;
+        switch (op)
+        {
+            case System.Reflection.Metadata.ILOpCode.Ldflda:
+                stack.Push(new IlEntry(IlKind.ByRef, address, halfType));
+                break;
+            case System.Reflection.Metadata.ILOpCode.Stfld:
+                Native.LLVMSetAlignment(_b.Store(IlTyped(value!, halfType), address), 1);
+                break;
+            default:
+                stack.Push(IlPush(LoadRaw(address, RawVector64), halfType));
                 break;
         }
         return true;

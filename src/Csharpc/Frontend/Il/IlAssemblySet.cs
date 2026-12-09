@@ -554,6 +554,26 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         return true;
     }
 
+    /// <summary>
+    /// Vector128&lt;T&gt;'s private halves (_lower, _upper), which CoreLib's Vector128 math IL reads when Vector128.IsHardwareAccelerated is false
+    /// (wasm32): csharpc represents Vector128&lt;T&gt; as &lt;16 x i8&gt; and Vector64&lt;T&gt; as &lt;8 x i8&gt;, so the halves are bytes 0..7 and 8..15.
+    /// </summary>
+    public bool IsVector128PrivateField(int token, IlGenericContext context, out INamedTypeSymbol? vector128, out bool isUpper)
+    {
+        (vector128, isUpper) = (null, false);
+        var handle = MetadataTokens.EntityHandle(token);
+        if (handle.Kind != HandleKind.MemberReference) return false;
+        var reference = Reader.GetMemberReference((MemberReferenceHandle)handle);
+        if (reference.GetKind() != MemberReferenceKind.Field || reference.Parent.Kind != HandleKind.TypeSpecification) return false;
+        var name = Reader.GetString(reference.Name);
+        if (name is not ("_lower" or "_upper")) return false;
+        if (ResolveType(reference.Parent, context).Type is not INamedTypeSymbol { MetadataName: "Vector128`1", ContainingType: null } owner
+            || owner.ContainingNamespace?.ToDisplayString() != "System.Runtime.Intrinsics")
+            return false;
+        (vector128, isUpper) = (owner, name == "_upper");
+        return true;
+    }
+
     /// <summary>A field, method or constructor token (FieldDef, MethodDef, MemberRef, MethodSpec).</summary>
     public ISymbol ResolveMember(int token, IlGenericContext context)
     {

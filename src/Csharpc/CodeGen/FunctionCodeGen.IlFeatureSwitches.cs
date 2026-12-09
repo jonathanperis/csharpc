@@ -181,15 +181,98 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>
-    /// For brtrue/brfalse on a constant: the block the branch always goes to (its target or fall-through).
+    /// An int32 constant pushed by the instruction sequence ending at <paramref name="endIndex"/> in <paramref name="block"/>:
+    /// an integer literal or a compile-time SIMD <c>Count</c>/<c>ElementCount</c> property getter (including a constrained
+    /// <c>ISimdVector&lt;TSelf, T&gt;.get_ElementCount</c>).
+    /// </summary>
+    private int? IlConstantIntAt(IlBlock block, int endIndex, out int startIndex)
+    {
+        startIndex = endIndex;
+        if (endIndex < block.First) return null;
+        var instructions = IlBody.Instructions;
+        var ins = instructions[endIndex];
+        switch (ins.OpCode)
+        {
+            case ILOpCode.Ldc_i4_m1 or ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_2 or ILOpCode.Ldc_i4_3
+                or ILOpCode.Ldc_i4_4 or ILOpCode.Ldc_i4_5 or ILOpCode.Ldc_i4_6 or ILOpCode.Ldc_i4_7 or ILOpCode.Ldc_i4_8:
+                return (int)ins.OpCode - (int)ILOpCode.Ldc_i4_0;
+            case ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4:
+                return (int)ins.Int;
+            case ILOpCode.Call:
+                try
+                {
+                    if (IlAssembly.ResolveMember(ins.Token, IlBody.Context) is not IMethodSymbol { IsStatic: true, Parameters.IsEmpty: true, Name: "get_ElementCount" or "get_Count" } method)
+                        return null;
+                    var hasConstrained = endIndex - 1 >= block.First && instructions[endIndex - 1].OpCode == ILOpCode.Constrained;
+                    var vectorType = hasConstrained ? S(ResolveIlType(instructions[endIndex - 1].Token)) : S(method.ContainingType);
+                    if (vectorType is not INamedTypeSymbol { Arity: 1, ContainingType: null } named) return null;
+                    int? totalBits = named.Name switch
+                    {
+                        "Vector64" when InIntrinsicsNamespace(named) => 64,
+                        "Vector128" when InIntrinsicsNamespace(named) => 128,
+                        "Vector256" when InIntrinsicsNamespace(named) => 256,
+                        "Vector512" when InIntrinsicsNamespace(named) => 512,
+                        "Vector" when InNumericsNamespace(named) => 128,
+                        _ => null,
+                    };
+                    if (totalBits is null) return null;
+                    int? elemBits = S(named.TypeArguments[0]).SpecialType switch
+                    {
+                        SpecialType.System_Byte or SpecialType.System_SByte => 8,
+                        SpecialType.System_Int16 or SpecialType.System_UInt16 => 16,
+                        SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Single => 32,
+                        SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Double => 64,
+                        SpecialType.System_IntPtr or SpecialType.System_UIntPtr => (int)T.PointerSize * 8,
+                        _ => null,
+                    };
+                    if (elemBits is null) return null;
+                    if (hasConstrained) startIndex = endIndex - 1;
+                    return totalBits.Value / elemBits.Value;
+                }
+                catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return null; }
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>
+    /// For brtrue/brfalse on a constant, or a binary comparison branch over compile-time int32 constants
+    /// (such as <c>ISimdVector.ElementCount</c> in CoreLib's <c>VectorMath</c>): the block the branch always goes to.
     /// </summary>
     private int? IlFoldedBranch(IlBlock block, int index)
     {
         var instruction = IlBody.Instructions[index];
-        if (instruction.OpCode is not (ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s)) return null;
-        if (IlConstantCondition(block, index) is not { } value) return null;
-        var jumpsWhenTrue = instruction.OpCode is ILOpCode.Brtrue or ILOpCode.Brtrue_s;
-        return value == jumpsWhenTrue ? instruction.Target : instruction.Next;
+        if (instruction.OpCode is ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s)
+        {
+            if (IlConstantCondition(block, index) is not { } value) return null;
+            var jumpsWhenTrue = instruction.OpCode is ILOpCode.Brtrue or ILOpCode.Brtrue_s;
+            return value == jumpsWhenTrue ? instruction.Target : instruction.Next;
+        }
+        bool? taken = instruction.OpCode switch
+        {
+            ILOpCode.Beq or ILOpCode.Beq_s or ILOpCode.Bne_un or ILOpCode.Bne_un_s or ILOpCode.Bge or ILOpCode.Bge_s
+                or ILOpCode.Bge_un or ILOpCode.Bge_un_s or ILOpCode.Bgt or ILOpCode.Bgt_s or ILOpCode.Bgt_un or ILOpCode.Bgt_un_s
+                or ILOpCode.Ble or ILOpCode.Ble_s or ILOpCode.Ble_un or ILOpCode.Ble_un_s or ILOpCode.Blt or ILOpCode.Blt_s
+                or ILOpCode.Blt_un or ILOpCode.Blt_un_s
+                when index - 1 >= block.First && IlConstantIntAt(block, index - 1, out var rightStart) is { } r
+                     && rightStart - 1 >= block.First && IlConstantIntAt(block, rightStart - 1, out _) is { } l =>
+                instruction.OpCode switch
+                {
+                    ILOpCode.Beq or ILOpCode.Beq_s => l == r,
+                    ILOpCode.Bne_un or ILOpCode.Bne_un_s => l != r,
+                    ILOpCode.Bge or ILOpCode.Bge_s => l >= r,
+                    ILOpCode.Bge_un or ILOpCode.Bge_un_s => (uint)l >= (uint)r,
+                    ILOpCode.Bgt or ILOpCode.Bgt_s => l > r,
+                    ILOpCode.Bgt_un or ILOpCode.Bgt_un_s => (uint)l > (uint)r,
+                    ILOpCode.Ble or ILOpCode.Ble_s => l <= r,
+                    ILOpCode.Ble_un or ILOpCode.Ble_un_s => (uint)l <= (uint)r,
+                    ILOpCode.Blt or ILOpCode.Blt_s => l < r,
+                    ILOpCode.Blt_un or ILOpCode.Blt_un_s => (uint)l < (uint)r,
+                    _ => (bool?)null,
+                },
+            _ => null,
+        };
+        return taken is { } branchTaken ? (branchTaken ? instruction.Target : instruction.Next) : null;
     }
 
     /// <summary>

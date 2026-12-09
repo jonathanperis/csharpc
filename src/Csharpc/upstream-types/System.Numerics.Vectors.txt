@@ -7,3 +7,7 @@ System.Numerics.Plane
 System.Numerics.Quaternion
 System.Numerics.Matrix3x2
 System.Numerics.Matrix4x4
+# VectorMath-backed Vector128 members (and Vector64 for targets where Vector128 is not hardware-accelerated, such as wasm32; #654).
+# Round/2 keeps 1-arg Vector128.Round(v) on the compiler's SIMD roundeven lowering while hosting Round(v, MidpointRounding).
+host:System.Runtime.Intrinsics.Vector128::Sin,Cos,SinCos,Exp,Log,Log2,Hypot,DegreesToRadians,RadiansToDegrees,Round/2
+host:System.Runtime.Intrinsics.Vector64::Sin,Cos,SinCos,Exp,Log,Log2,Hypot,DegreesToRadians,RadiansToDegrees

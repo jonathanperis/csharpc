@@ -531,7 +531,8 @@ sealed class Slice
                 if (Core.GetType("Interop")?.NestedTypes.Any(n => n.Name == "Sys") == true) continue;
             }
             // "host:System.Int32,System.Int64::Log2,PopCount": static members of built-in types the slice carries in their host classes
-            // (DeclareHosted), every overload, public ones and explicit interface implementations alike ("...INumberBase<System.Int32>.IsNegative").
+            // (DeclareHosted), every overload, public ones and explicit interface implementations alike ("...INumberBase<System.Int32>.IsNegative"),
+            // optionally restricted by parameter count with `/N` (e.g. `Round/2`).
             // The compiler calls them where it has no lowering of its own (FunctionCodeGen.BuiltinInterfaceMembers.cs).
             if (name.StartsWith("host:", StringComparison.Ordinal))
             {
@@ -544,10 +545,22 @@ sealed class Slice
                     // "this.ToString": an instance member of a built-in value type, hosted as a static whose first parameter is `ref T` (the
                     // receiver's address, which `this` is in the member's IL); the compiler passes the receiver's address (#426). Of a built-in
                     // reference type (string.Split), the first parameter is the receiver itself, which the compiler null-checks first (#423).
-                    var found = stop.Methods.Where(m => m.HasBody && !m.IsConstructor && members.Any(n =>
-                        n.StartsWith("this.", StringComparison.Ordinal)
-                            ? !m.IsStatic && (m.Name == n[5..] || m.Name.EndsWith("." + n[5..], StringComparison.Ordinal))
-                            : m.IsStatic && (m.Name == n || m.Name.EndsWith("." + n, StringComparison.Ordinal)))).ToList();
+                    static bool MatchHosted(MethodDefinition m, string spec)
+                    {
+                        var instance = spec.StartsWith("this.", StringComparison.Ordinal);
+                        if (instance) spec = spec[5..];
+                        var arity = -1;
+                        var slash = spec.LastIndexOf('/');
+                        if (slash > 0 && int.TryParse(spec[(slash + 1)..], out var parsed))
+                        {
+                            arity = parsed;
+                            spec = spec[..slash];
+                        }
+                        return m.IsStatic != instance
+                            && (arity < 0 || m.Parameters.Count == arity)
+                            && (m.Name == spec || m.Name.EndsWith("." + spec, StringComparison.Ordinal));
+                    }
+                    var found = stop.Methods.Where(m => m.HasBody && !m.IsConstructor && members.Any(n => MatchHosted(m, n))).ToList();
                     if (found.Count == 0) throw new ArgumentException($"host: {typeName} has none of {parts[1]}");
                     if (!Hosted.TryGetValue(stop, out var list)) Hosted[stop] = list = [];
                     foreach (var m in found.Where(m => !list.Contains(m))) { list.Add(m); methodRoots.Add(m); }

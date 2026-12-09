@@ -180,6 +180,8 @@ public sealed partial class FunctionCodeGen
         // A float from integer bits is a bit cast, as BitConverter.Int32BitsToSingle is: RyuJIT folds it to a constant and holds
         // that as a double, so a signaling NaN of constant bits comes out quieted (#551; IrBuilder.Cast, NanFolding.Guard).
         var (fromStorage, toStorage) = (ToStorage(value, from), T.Storage(to));
+        if (fromStorage.Type == toStorage && toStorage.Kind == LLVMTypeKind.Vector)
+            return fromStorage;
         if (toStorage.Kind == LLVMTypeKind.Float && fromStorage.Type.Kind == LLVMTypeKind.Integer)
             return _b.Cast(LLVMOpcode.BitCast, fromStorage, toStorage);
         // A struct read as a vector (Guid's formatting: Unsafe.BitCast<Guid, Vector128<byte>>) goes through an integer slot of the

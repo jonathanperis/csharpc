@@ -568,8 +568,9 @@ public sealed partial class FunctionCodeGen
             case "ToScalar": return _b.ExtractElement(View(a[0], e), L.ConstInt(L.I32, 0));
             case "GetElementUnsafe": return _b.ExtractElement(View(_b.Load(raw, a[0]), e), a[1]);
             default:
-                return TrySimdFloat(name, target, e, a, at)
-                    ?? throw CompileError.Unsupported($"'{target}' (Vector128 is lowered for the operations the framework's span helpers and System.Numerics use)", at);
+                if (TrySimdFloat(name, target, e, a, at) is { } floatResult) return floatResult;
+                if (target.IsStatic && HostedBuiltinMember(target, (at as IInvocationOperation)?.ConstrainedToType) is { } hosted) return DirectCall(hosted, a);
+                throw CompileError.Unsupported($"'{target}' (Vector128 is lowered for the operations the framework's span helpers and System.Numerics use)", at);
         }
     }
 
@@ -643,6 +644,7 @@ public sealed partial class FunctionCodeGen
                 return _b.InsertValue(pair, Widened(64 / e.Bits / 2, wide), 1);
             }
             default:
+                if (HostedBuiltinMember(target, null) is { } hosted) return DirectCall(hosted, a);
                 throw CompileError.Unsupported($"'{target}' (Vector64 is lowered for the loads and widenings the framework's 128-bit paths use)", at);
         }
     }
