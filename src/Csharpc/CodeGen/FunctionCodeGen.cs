@@ -194,6 +194,30 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     internal void EnsureClassInitialized(INamedTypeSymbol type, bool onEntry = false)
     {
+        if (_m.IsCanonDependent(type))
+        {
+            if (_m.SharedGenericsInfo.IsMarker(type))
+                throw new CompileError("CSLLVM0004", $"internal error: class initializer for canonical marker '{type}'", null);
+            var mappedType = (INamedTypeSymbol)(_m.CoreLib.TryMap(type) ?? type);
+            var (needed, _) = _m.CanonicalClassInitKind(mappedType);
+            if (!needed) return;
+            if (!onEntry && _method is { } cm && SymbolEqualityComparer.Default.Equals(cm.ContainingType, mappedType)
+                && _m.TriggersClassInitOnEntry(cm)) return;
+            var statePtr = SharedHandleOf(SharedHandle.ClassInitState, mappedType)!.Value;
+            var canonStateType = L.Struct(L.I32, L.I32, L.Ptr, L.Ptr);
+            var canonState = _b.Load(L.I32, _b.StructGep(canonStateType, statePtr, 0), "cctor.state");
+            Native.LLVMSetOrdering(canonState, LLVMAtomicOrdering.Acquire);
+            Native.LLVMSetAlignment(canonState, 4);
+            var canonSlow = NewBlock("cctor.run");
+            var canonCont = NewBlock("cctor.done");
+            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, canonState, L.ConstInt(L.I32, 2)), canonCont, canonSlow);
+            _b.PositionAtEnd(canonSlow);
+            var checkFn = SharedHandleOf(SharedHandle.ClassInitCheck, mappedType)!.Value;
+            _b.Call(L.FunctionType(L.Void), checkFn, []);
+            _b.Br(canonCont);
+            _b.PositionAtEnd(canonCont);
+            return;
+        }
         if (_m.ClassInitFor(type) is not { } init) return;
         _m.NoteClassInit(init.Type);
         if (SymbolEqualityComparer.Default.Equals(_initializingType, init.Type)) return;
@@ -216,6 +240,12 @@ public sealed partial class FunctionCodeGen
     /// <summary>Address of a static field, after its type's lazy static initialization.</summary>
     internal LLVMValueRef StaticFieldAddress(IFieldSymbol field)
     {
+        if (_m.IsCanonDependent(field.ContainingType))
+        {
+            var mapped = _m.CoreLib.Map(field);
+            EnsureClassInitialized(mapped.ContainingType);
+            return LoadSharedHandle(SharedHandle.StaticField, mapped);
+        }
         EnsureClassInitialized(field.ContainingType);
         return _m.StaticField(field);
     }

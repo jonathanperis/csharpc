@@ -39,9 +39,10 @@ public sealed partial class FunctionCodeGen
         {
             // Static initialization is lazy per type with compile-time triggers (ModuleCodeGen.StaticInit.cs), so only a handle
             // that names its type in the program (typeof(X).TypeHandle) can be run; a handle in a variable is an explicit diagnostic.
-            if (inv.Arguments[0].Value is IPropertyReferenceOperation { Property.Name: "TypeHandle", Instance: ITypeOfOperation known })
+            if (inv.Arguments[0].Value is IPropertyReferenceOperation { Property.Name: "TypeHandle", Instance: ITypeOfOperation known }
+                && S(known.TypeOperand) is var knownType && !_m.SharedGenericsInfo.IsMarker(knownType))
             {
-                if (S(known.TypeOperand) is INamedTypeSymbol named) EnsureClassInitialized(named);
+                if (knownType is INamedTypeSymbol named) EnsureClassInitialized(named);
                 return default;
             }
             throw CompileError.Unsupported("RuntimeHelpers.RunClassConstructor with a handle that is not typeof(X).TypeHandle", inv);
@@ -594,7 +595,13 @@ public sealed partial class FunctionCodeGen
     /// <summary>The runtime creates instances of this class (RuntimeHelpers.GetUninitializedObject(typeof(C))).</summary>
     internal void NoteConstructedType(ITypeSymbol type)
     {
-        if (S(type) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsStatic: false } named && _m.IsUserType(named)
+        var substituted = S(type);
+        if (_m.IsCanonDependent(substituted))
+        {
+            if (!_m.TryNoteSharedConstructedType(substituted)) _m.CheckNotCanonical(substituted, "a constructed type");
+            return;
+        }
+        if (substituted is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsStatic: false } named && _m.IsUserType(named)
             && !TypeSubstitution.IsOpen(named))
             _m.NoteConstructed(_m.GetLayout(named).MethodTable);
     }
@@ -1099,7 +1106,7 @@ public sealed partial class FunctionCodeGen
                 if (BclValueTypes.TryGet(concreteGetter, out var concreteBcl)) return CallBcl(concreteBcl, concreteGetter, null, [], p);
             }
         }
-        if (property.ContainingType.TypeKind == TypeKind.Interface && !property.IsStatic && !IsArrayEnumeration(p.Instance!))
+        if (property.ContainingType.TypeKind == TypeKind.Interface && !property.IsStatic && !TryArrayEnumerator(p.Instance!, out _))
             return EmitInterfaceCall(property.GetMethod!, p.Instance!, p.Arguments, [], null);
         if (_m.IsUserType(property.ContainingType))
         {
@@ -1273,11 +1280,13 @@ public sealed partial class FunctionCodeGen
         return obj;
     }
 
-    internal LLVMValueRef NewArray(ITypeSymbol elementType, LLVMValueRef length)
+    internal LLVMValueRef NewArray(ITypeSymbol elementType, LLVMValueRef length, bool clear = true)
     {
         var elementSize = T.Target.SizeOf(T.Storage(elementType));
         // Arrays of primitives/enums hold no references: a distinct method table lets the GC skip them.
-        var helper = Optimizations.HoldsNoReferences(elementType) ? "csrt_new_array_primitive" : "csrt_new_array";
+        var helper = Optimizations.HoldsNoReferences(elementType)
+            ? (clear ? "csrt_new_array_primitive" : "csrt_new_array_primitive_noclear")
+            : "csrt_new_array";
         var array = CallRuntime(helper, L.Ptr, [L.I64, L.I64], L.ConstInt(L.I64, (long)elementSize), length);
         TagArray(array, elementType); // "System.Int32[]" for GetType()/ToString(); keeps the no-references flag
         return array;

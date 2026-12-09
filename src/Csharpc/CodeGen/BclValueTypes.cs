@@ -265,7 +265,10 @@ internal static partial class BclValueTypes
         if (de is null && IsSystemArray(g, at, dstOrdinal))
         {
             // The destination's element type is only known at run time (ICollection.CopyTo(Array, int)).
-            g.CallCoreLibGenericMethod("ArrayChecks", "CopyToUntyped", [e], src, srcIndex, dst, dstIndex, length, longLength ? g.Llvm.True : g.Llvm.False);
+            if (g.Module.IsCanonDependent(e) && e.IsReferenceType)
+                g.CallCoreLib("ArrayChecks", "CopyToUntypedRef", src, srcIndex, dst, dstIndex, length, longLength ? g.Llvm.True : g.Llvm.False);
+            else
+                g.CallCoreLibGenericMethod("ArrayChecks", "CopyToUntyped", [e], src, srcIndex, dst, dstIndex, length, longLength ? g.Llvm.True : g.Llvm.False);
             return default;
         }
         if (de is null) throw CompileError.Unsupported($"'{m}' on a non-array argument", at);
@@ -300,7 +303,11 @@ internal static partial class BclValueTypes
             throw CompileError.Unsupported($"Array.Copy from {e}[] to {de}[] (element conversion of an enum)", at);
         g.CallCoreLib("ArrayChecks", "Copy", src, srcIndex, dst, dstIndex, length, longLength ? g.Llvm.True : g.Llvm.False);
         var conversion = Microsoft.CodeAnalysis.CSharp.CSharpExtensions.ClassifyConversion(g.Module.Compilation, e, de);
-        if (e.IsValueType && de.IsReferenceType && conversion.IsBoxing && NullableAssignable(e, de))
+        if (e.IsValueType && de.IsReferenceType && g.Module.IsCanonDependent(de))
+            g.CallCoreLibGenericMethod("ArrayChecks", "CopyBoxingChecked", [e], src, srcIndex, dst, dstIndex, length);
+        else if (e.IsReferenceType && de.IsValueType && g.Module.IsCanonDependent(e))
+            g.CallCoreLibGenericMethod("ArrayChecks", "CopyUnboxingChecked", [de], src, srcIndex, dst, dstIndex, length);
+        else if (e.IsValueType && de.IsReferenceType && conversion.IsBoxing && NullableAssignable(e, de))
             g.CallCoreLibGenericMethod("ArrayChecks", "CopyBoxing", [e, de], src, srcIndex, dst, dstIndex, length);
         else if (e.IsReferenceType && de.IsValueType && conversion.IsUnboxing && NullableAssignable(de, e))
             g.CallCoreLibGenericMethod("ArrayChecks", "CopyUnboxing", [e, de], src, srcIndex, dst, dstIndex, length);
@@ -316,6 +323,47 @@ internal static partial class BclValueTypes
             });
         else
             g.CallCoreLib("ArrayChecks", "ThrowArrayTypeMismatch");
+        return default;
+    }
+
+    private static LLVMValueRef ArrayConstrainedCopy(FunctionCodeGen g, IMethodSymbol m, IOperation at,
+        LLVMValueRef src, LLVMValueRef srcIndex, LLVMValueRef dst, LLVMValueRef dstIndex, LLVMValueRef length)
+    {
+        var e = ElementOrThrow(g, m, at, 0);
+        var de = ArrayElementOf(g, at, 2);
+        if (de is null && IsSystemArray(g, at, 2))
+        {
+            if (e.IsReferenceType)
+                g.CallCoreLib("ArrayChecks", "ConstrainedCopyUntypedRef", src, srcIndex, dst, dstIndex, length);
+            else
+                g.CallCoreLibGenericMethod("ArrayChecks", "ConstrainedCopyUntyped", [e], src, srcIndex, dst, dstIndex, length);
+            return default;
+        }
+        if (de is null) throw CompileError.Unsupported($"'{m}' on a non-array argument", at);
+        g.CallCoreLib("ArrayChecks", "Copy", src, srcIndex, dst, dstIndex, length, g.Llvm.False);
+        if (e.IsReferenceType && de.IsReferenceType)
+        {
+            if (!FunctionCodeGen.NeedsCovarianceCheck(de)
+                && g.Module.Compilation.ClassifyCommonConversion(e, de) is { IsImplicit: true, IsReference: true } or { IsIdentity: true })
+                Rt(g, "csrt_array_copy", g.Llvm.Void, (src, g.Llvm.Ptr), (srcIndex, g.Llvm.I64), (dst, g.Llvm.Ptr), (dstIndex, g.Llvm.I64),
+                    (length, g.Llvm.I64), (I64(g, (long)g.Types.Target.SizeOf(g.Types.Storage(e))), g.Llvm.I64));
+            else
+                g.CallCoreLib("ArrayChecks", "ConstrainedCopyRef", src, srcIndex, dst, dstIndex, length);
+            return default;
+        }
+        if (SymbolEqualityComparer.Default.Equals(e, de))
+        {
+            Rt(g, "csrt_array_copy", g.Llvm.Void, (src, g.Llvm.Ptr), (srcIndex, g.Llvm.I64), (dst, g.Llvm.Ptr), (dstIndex, g.Llvm.I64),
+                (length, g.Llvm.I64), (I64(g, (long)g.Types.Target.SizeOf(g.Types.Storage(e))), g.Llvm.I64));
+            return default;
+        }
+        if (e.IsValueType && de.IsValueType && PrimitiveArrayCopy(e, de) == PrimitiveCopy.Reinterpret)
+        {
+            Rt(g, "csrt_array_copy", g.Llvm.Void, (src, g.Llvm.Ptr), (srcIndex, g.Llvm.I64), (dst, g.Llvm.Ptr), (dstIndex, g.Llvm.I64),
+                (length, g.Llvm.I64), (I64(g, (long)g.Types.Target.SizeOf(g.Types.Storage(e))), g.Llvm.I64));
+            return default;
+        }
+        g.CallCoreLib("ArrayChecks", "ThrowArrayTypeMismatch");
         return default;
     }
 
@@ -1001,6 +1049,8 @@ internal static partial class BclValueTypes
             ArrayCopy(g, m, at, a[0], I64(g, 0), a[1], I64(g, 0), ToI64(g, a[2]), longLength: true);
         t[$"{A}.Copy({A}, int, {A}, int, int)"] = (g, m, _, a, at) =>
             ArrayCopy(g, m, at, a[0], ToI64(g, a[1]), a[2], ToI64(g, a[3]), ToI64(g, a[4]), longLength: false);
+        t[$"{A}.ConstrainedCopy({A}, int, {A}, int, int)"] = (g, m, _, a, at) =>
+            ArrayConstrainedCopy(g, m, at, a[0], ToI64(g, a[1]), a[2], ToI64(g, a[3]), ToI64(g, a[4]));
         t[$"{A}.Fill(T[], T)"] = (g, m, _, a, at) =>
         {
             var e = ElementOrThrow(g, m, at, 0);

@@ -260,7 +260,9 @@ void* csrt_object_memberwise_clone(void* obj) {
 }
 
 void* csrt_alloc_noclear(const csrt_MethodTable* mt, int64_t size) {
-    csrt_Object* obj = csrt_gc_alloc_noclear((size_t)size);
+    csrt_Object* obj = (mt->flags & CSRT_MT_NO_REFERENCES)
+        ? csrt_gc_alloc_noclear((size_t)size)
+        : csrt_gc_alloc((size_t)size);
     if (!obj) out_of_memory();
     obj->mt = mt;
     return obj;
@@ -286,7 +288,7 @@ csrt_Array* csrt_new_array_primitive(int64_t element_size, int64_t length) {
     return new_array(&csrt_PrimitiveArray_MT.header, element_size, length, true);
 }
 
-csrt_Array* csrt_new_array_primitive_noclear(int64_t element_size, int64_t length) {
+__attribute__((noinline)) csrt_Array* csrt_new_array_primitive_noclear(int64_t element_size, int64_t length) {
     return new_array(&csrt_PrimitiveArray_MT.header, element_size, length, false);
 }
 

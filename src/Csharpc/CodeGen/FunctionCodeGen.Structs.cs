@@ -522,7 +522,7 @@ public sealed partial class FunctionCodeGen
             {
                 // Get-only auto-property assigned in a constructor: the backing field.
                 var field = BackingField(property);
-                return new TupleTargetPlan(e, field.IsStatic ? _m.StaticField(field) : FieldAddressOn(self, field), null);
+                return new TupleTargetPlan(e, field.IsStatic ? (_m.IsCanonDependent(field.ContainingType) ? StaticFieldAddress(field) : _m.StaticField(field)) : FieldAddressOn(self, field), null);
             }
             Dictionary<IArgumentOperation, LLVMValueRef>? arguments = null;
             if (!p.Arguments.IsEmpty)

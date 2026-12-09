@@ -1261,6 +1261,7 @@ public sealed partial class ModuleCodeGen
     public LLVMValueRef StaticField(IFieldSymbol field)
     {
         field = CoreLib.Map(field);
+        CheckNotCanonical(field.ContainingType, "static field");
         if (!TypeSubstitution.IsGenericContext(field.ContainingType)) field = field.OriginalDefinition;
         if (_staticFields.TryGetValue(field, out var global)) return global;
         if (!IsUserType(field.ContainingType)) throw CompileError.Unsupported($"static field '{field}' of a library type", field);
@@ -1285,6 +1286,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>Delegate slot of a static field-like event.</summary>
     public LLVMValueRef StaticEventField(IEventSymbol e)
     {
+        CheckNotCanonical(e.ContainingType, "static event");
         var name = Mangler.TypeSymbol(e.ContainingType, e.Name + "$event");
         if (_globals.TryGetValue(name, out var g)) return g;
         return _globals[name] = Module.AddGlobal(name, Llvm.Ptr, LlvmContext.Null(Llvm.Ptr), linkage: LLVMLinkage.Internal);
