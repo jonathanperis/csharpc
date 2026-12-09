@@ -472,7 +472,7 @@ public sealed partial class FunctionCodeGen
         for (var x = t; x is not null; x = x.Outer)
             foreach (var c in x.Clauses)
                 if (c.Kind == ExceptionRegionKind.Filter) clauses.Add(IlEhTryOf(x).ClauseOf(c)); // the personality runs it
-                else if (c.Kind == ExceptionRegionKind.Catch && IsCatchAllType(S(c.CatchType!)))
+                else if (c.Kind == ExceptionRegionKind.Catch && (IsCatchAllType(S(c.CatchType!)) || _m.IsCanonDependent(S(c.CatchType!))))
                     clauses.Add(LlvmContext.Null(L.Ptr));
                 else if (c.Kind == ExceptionRegionKind.Catch)
                     clauses.Add(IlCatchTypeInfo(c.CatchType!));
@@ -528,7 +528,8 @@ public sealed partial class FunctionCodeGen
                     if (IsCatchAllType(S(clause.CatchType!))) _b.Br(enter);
                     else
                     {
-                        var matched = CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], exception, IlCatchTypeInfo(clause.CatchType!));
+                        var catchMt = SharedHandleOf(SharedHandle.Cast, S(clause.CatchType!)) ?? IlCatchTypeInfo(clause.CatchType!);
+                        var matched = CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], exception, catchMt);
                         _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, matched, LlvmContext.Null(L.Ptr)), enter, next);
                     }
                     _b.PositionAtEnd(enter);

@@ -121,7 +121,10 @@ public sealed partial class ModuleCodeGen
         return null;
     }
 
-    private LLVMValueRef ImplementationFor(ClassLayout layout, IMethodSymbol member)
+    private LLVMValueRef ImplementationFor(ClassLayout layout, IMethodSymbol member) =>
+        ResolveInterfaceImplementation(layout, member).Fn;
+
+    private (IMethodSymbol? Method, LLVMValueRef Fn) ResolveInterfaceImplementation(ClassLayout layout, IMethodSymbol member)
     {
         var impl = layout.Type.FindImplementationForInterfaceMember(member) as IMethodSymbol;
         if (impl is not null) impl = CoreLib.Map(impl); // implemented by a shadowed library base class
@@ -131,20 +134,20 @@ public sealed partial class ModuleCodeGen
             && shadowBase.FindImplementationForInterfaceMember(member) is IMethodSymbol shadowImpl)
             impl = shadowImpl;
         if (impl is null)
-            return member.IsAbstract ? LlvmContext.Null(Llvm.Ptr) : GetFunction(member).Fn; // default interface method
+            return member.IsAbstract ? (null, LlvmContext.Null(Llvm.Ptr)) : (member, GetFunction(member).Fn); // default interface method
         // A virtual implementation may be overridden further down: take this class's vtable entry.
         if (impl.ContainingType.TypeKind != TypeKind.Interface && (impl.IsVirtual || impl.IsOverride || impl.IsAbstract)
             && layout.SlotOf.TryGetValue(RootOf(impl), out var slot))
             impl = layout.VTable[slot];
-        if (impl is null || impl.IsAbstract) return LlvmContext.Null(Llvm.Ptr);
+        if (impl is null || impl.IsAbstract) return (null, LlvmContext.Null(Llvm.Ptr));
         // A class deriving from CancellationTokenSource: IDisposable.Dispose is Dispose(true) through its vtable.
         if (!IsUserMethod(impl) && IsRuntimeCancellationSource(impl.ContainingType) && impl.Name == "Dispose" && impl.Parameters.IsEmpty)
-            return RuntimeSlotFunction("csrt_cts_dispose_virtual");
+            return (impl, RuntimeSlotFunction("csrt_cts_dispose_virtual"));
         // A class deriving from WaitHandle: IDisposable.Dispose is Dispose(true) through its vtable (ModuleCodeGen.WaitHandles.cs).
         if (!IsUserMethod(impl) && IsRuntimeWaitHandleBase(impl.ContainingType) && impl.Name == "Dispose" && impl.Parameters.IsEmpty)
-            return RuntimeSlotFunction("csrt_wait_handle_dispose");
-        if (!IsUserMethod(impl)) return LlvmContext.Null(Llvm.Ptr); // e.g. object.ToString satisfying an interface
-        return SlotFunction(impl);
+            return (impl, RuntimeSlotFunction("csrt_wait_handle_dispose"));
+        if (!IsUserMethod(impl)) return (null, LlvmContext.Null(Llvm.Ptr)); // e.g. object.ToString satisfying an interface
+        return (impl, SlotFunction(impl));
     }
 }
 
@@ -204,6 +207,7 @@ public sealed partial class FunctionCodeGen
         // Devirtualize when the receiver's type is known to be a class / primitive.
         // Not when a subclass re-implements the interface: its implementation replaces the static type's for those objects.
         if (staticType is not null && !canonicalReceiver && staticType.TypeKind is not (TypeKind.Interface or TypeKind.TypeParameter)
+            && !(target.IsGenericMethod && _m.IsCanonDependentMethod(target))
             && !(staticType is INamedTypeSymbol { TypeKind: TypeKind.Class } receiverClass && _m.InterfaceReimplementedBelow(receiverClass, target.ContainingType))
             && (staticType.FindImplementationForInterfaceMember(target) as IMethodSymbol
                 ?? (staticType.IsValueType ? PatternImplementation(staticType, target) : null)) is IMethodSymbol impl)
@@ -289,6 +293,11 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef GenericInterfaceCall(IMethodSymbol target, LLVMValueRef self, LLVMValueRef[] args)
     {
         _m.NoteVirtualCall(target);
+        if (_m.IsCanonDependentMethod(target))
+        {
+            var dispatcherFn = LoadSharedHandle(SharedHandle.GenericVirtualDispatcher, target);
+            return _b.Call(_m.FunctionTypeOf(target, includeInstantiating: false), dispatcherFn, args);
+        }
         var dispatcher = _m.GenericInterfaceDispatcherFor(target);
         return _b.Call(dispatcher.Type, dispatcher.Fn, args);
     }

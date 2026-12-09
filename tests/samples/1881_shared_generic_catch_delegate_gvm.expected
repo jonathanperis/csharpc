@@ -1,0 +1,33 @@
+caught:AlphaException:AlphaException:direct
+caught:AlphaException:SubAlphaException:sub-deep
+caught:OtherException:OtherException:other
+propagate-finally;outer:same=True:OtherException:unmatched-prop
+inner-finally;matched-AlphaException:SubAlphaException:fb-match
+inner-finally;fallback:OtherException:fb-miss
+instance-myex:Alpha:MyEx`1:A:a1:m-a
+instance-myex:Alpha:DerivedMyEx`1:A:a2:dm-a
+instance-myex:Beta:DerivedMyEx`1:B:b1:dm-b
+cross:same=True:wrong-inst
+static-myex:Alpha:DerivedMyEx`1:A:a1:st-a
+static-myex:Beta:MyEx`1:B:b1:st-b
+seen-AlphaException:SubAlphaException;rethrow:same=True:rethrow-orig
+Pair<String,Alpha>(k1):A:a1 | Pair<String,Beta>(k3):B:b1
+pairA1=Produce|Pair`2[String,Alpha]|sameRefl=True pairB=Produce|Pair`2[String,Beta]|sameRefl=True
+eqPairSame=True eqPairDiff=False eqPairIfA=True eqPairIfB=True
+BaseBox<Alpha>(bb):A:a1 | DerivedBox<Alpha>(db):A:a1 | DerivedBox<Alpha>(ib):A:a1 | DerivedBox<Alpha>(ib):A:a1 | DerivedBox<Beta>(ibb):B:b1
+inh=Produce|DerivedBox`1[Alpha]|sameRefl=True inhB=Produce|DerivedBox`1[Beta]|sameRefl=True
+eqBaseDer=False eqDerInh=True eqInhBase=True eqInhIf=True eqInhAB=False
+StructProducer<Alpha>(sa):A:a1 | StructProducer<Beta>(sb):B:b1
+spA=Produce|StructProducer`1[Alpha]|sameRefl=True spB=Produce|StructProducer`1[Beta]|sameRefl=True eqSp=False
+multi=DerivedBox<Alpha>(ib):A:a1 eqLast=True
+ToStringBase<Alpha>(ib) | ToStringBase<Beta>(ibb) eqToStr=False
+BaseMap<Alpha,Beta>(bmA):A:a1+B:b1|BaseMap<Alpha,Beta>(bmA):A:a1+B:b1
+DerivedMap[BaseMap<Alpha,Beta>(dmA):A:a1+B:b1]|DerivedMap[BaseMap<Alpha,Beta>(dmA):A:a1+B:b1]
+DerivedMap[BaseMap<Beta,Alpha>(dmB):B:b1+A:a1]|DerivedMap[BaseMap<Beta,Alpha>(dmB):B:b1+A:a1]
+SealedMap<String,Alpha>(smS):s0+A:a1|SealedMap<String,Alpha>(smS):s0+A:a1
+DerivedMap[BaseMap<Alpha,Int32>(dmA):A:a1+42]|DerivedMap[BaseMap<Alpha,Int32>(dmA):A:a1+42]
+DerivedMap[BaseMap<Int32,Alpha>(dmI):7+A:a1]|DerivedMap[BaseMap<Int32,Alpha>(dmI):7+A:a1]
+BaseTr<Alpha,Beta>(bmA):A:a1+B:b1 || False:str-cand || False:99
+DerivedTr<Alpha,Beta>(dmA):A:a1+B:b1 || True:str-cand || True:99
+StructTr<Alpha,Beta>(stA):A:a1+B:b1 || True:str-cand || True:99
+StructTr<Beta,String>(stB):B:b1+z || True:A:a1

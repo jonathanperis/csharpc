@@ -76,7 +76,7 @@ public sealed partial class FunctionCodeGen
     {
         if (_ehTrys.TryGetValue(tryRegion, out var known)) return known;
         var handlers = Handlers(tryRegion.EnclosingRegion!)
-            .Select(h => ((object)h, h.Kind == ControlFlowRegionKind.FilterAndHandler, IsCatchAll(h.ExceptionType) ? LlvmContext.Null(L.Ptr) : CatchTypeInfo(h.ExceptionType!)))
+            .Select(h => ((object)h, h.Kind == ControlFlowRegionKind.FilterAndHandler, IsCatchAll(h.ExceptionType) || _m.IsCanonDependent(S(h.ExceptionType!)) ? LlvmContext.Null(L.Ptr) : CatchTypeInfo(h.ExceptionType!)))
             .ToList();
         return _ehTrys[tryRegion] = NewEhTry(tryRegion, _cfg!.Graph, handlers);
     }
@@ -419,7 +419,7 @@ public sealed partial class FunctionCodeGen
             .Where(c => c.Kind is System.Reflection.Metadata.ExceptionRegionKind.Catch or System.Reflection.Metadata.ExceptionRegionKind.Filter)
             .Select(c => ((object)c, c.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter,
                 // A filter gets any object: its own code tests the type.
-                c.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter || IsCatchAllType(S(c.CatchType!)) ? LlvmContext.Null(L.Ptr) : IlCatchTypeInfo(c.CatchType!)))
+                c.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter || IsCatchAllType(S(c.CatchType!)) || _m.IsCanonDependent(S(c.CatchType!)) ? LlvmContext.Null(L.Ptr) : IlCatchTypeInfo(c.CatchType!)))
             .ToList();
         return _ehTrys[t] = NewEhTry(t, graph: null, handlers);
     }

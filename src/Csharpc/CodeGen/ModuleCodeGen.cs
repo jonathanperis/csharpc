@@ -582,12 +582,12 @@ public sealed partial class ModuleCodeGen
     /// env (nested functions) or this (instance) + parameters (by-ref as ptr) -> return; constructors
     /// return void. <paramref name="subst"/> maps type parameters when the signature mentions them.
     /// </summary>
-    public LLVMTypeRef FunctionTypeOf(IMethodSymbol method, TypeSubstitution? subst = null)
+    public LLVMTypeRef FunctionTypeOf(IMethodSymbol method, TypeSubstitution? subst = null, bool includeInstantiating = true)
     {
         subst ??= TypeSubstitution.Identity;
         List<LLVMTypeRef> parameters = [];
         // (shared code, ADR 0026 step 4: a canonical static or generic method takes its generic dictionary as a hidden last argument)
-        var instantiating = NeedsInstantiatingArgument(method);
+        var instantiating = includeInstantiating && NeedsInstantiatingArgument(method);
         if (IsNestedFunction(method)) parameters.Add(Llvm.Ptr); // closure environment (may be null)
         else if (HasThis(method)) parameters.Add(Llvm.Ptr);
         else if (HasExtensionReceiver(method) && method.ContainingType.ExtensionParameter is { } receiver)

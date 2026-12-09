@@ -210,7 +210,7 @@ public sealed partial class FunctionCodeGen
             if (t.EnclosingRegion!.Kind == ControlFlowRegionKind.TryAndCatch)
                 foreach (var handler in Handlers(t.EnclosingRegion))
                     clauses.Add(handler.Kind == ControlFlowRegionKind.FilterAndHandler ? EhTryOf(t).ClauseOf(handler) // the personality runs it
-                        : IsCatchAll(handler.ExceptionType) ? LlvmContext.Null(L.Ptr) : CatchTypeInfo(handler.ExceptionType!));
+                        : IsCatchAll(handler.ExceptionType) || _m.IsCanonDependent(S(handler.ExceptionType!)) ? LlvmContext.Null(L.Ptr) : CatchTypeInfo(handler.ExceptionType!));
         // A coroutine body catches everything at its outermost level (the exception goes into the task).
         if (_coro is not null) clauses.Add(CoroutineCatchClause);
 
@@ -289,7 +289,8 @@ public sealed partial class FunctionCodeGen
                 else if (IsCatchAll(handler.ExceptionType)) _b.Br(enter);
                 else
                 {
-                    var matched = CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], exception, CatchTypeInfo(handler.ExceptionType!));
+                    var catchMt = SharedHandleOf(SharedHandle.Cast, S(handler.ExceptionType!)) ?? CatchTypeInfo(handler.ExceptionType!);
+                    var matched = CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], exception, catchMt);
                     _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, matched, LlvmContext.Null(L.Ptr)), enter, next);
                 }
                 _b.PositionAtEnd(enter);

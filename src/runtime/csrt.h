@@ -501,6 +501,10 @@ typedef struct { int64_t count; const csrt_ReflectionInfo* entries; } csrt_Refle
 // Delegate.Method: the method a delegate's function pointer stands for.
 typedef struct { const void* fn; const csrt_MethodRecord* method; } csrt_DelegateMethodEntry;
 typedef struct { int64_t count; const csrt_DelegateMethodEntry* entries; } csrt_DelegateMethodTable;
+// Virtual / interface delegates: (target_mt, fn) identifies the exact override on the receiver's runtime type
+// (under --shared-generics several instantiations share one canonical fn in their vtables/interface maps).
+typedef struct { const csrt_MethodTable* target_mt; const void* fn; const csrt_MethodRecord* method; } csrt_VirtualDelegateMethodEntry;
+typedef struct { int64_t count; const csrt_VirtualDelegateMethodEntry* entries; } csrt_VirtualDelegateMethodTable;
 
 // Type.FullName where it differs from the method table's name (generic instantiations print
 // assembly-qualified arguments, generic parameters have none); `unknown`: csharpc can't tell.

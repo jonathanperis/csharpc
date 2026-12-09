@@ -30,6 +30,8 @@ internal enum SharedHandle
     ClassInitState,
     /// <summary>The exact generic type's __csharpc_cctor_check function.</summary>
     ClassInitCheck,
+    /// <summary>The closed-world dispatcher (GenericInterfaceDispatcherFor) of a generic virtual or generic interface method over T.</summary>
+    GenericVirtualDispatcher,
 }
 
 /// <summary>
@@ -49,6 +51,9 @@ public sealed partial class ModuleCodeGen
         /// <summary>Interface members over T the canonical bodies dispatch through, with their slot (step 3b-2).</summary>
         public readonly List<(IMethodSymbol Target, int Index)> Dispatches = [];
         public readonly HashSet<(IMethodSymbol, int)> DispatchSet = new(new DispatchComparer());
+        /// <summary>Interface slots over T bound as delegates (ldvirtftn) by canonical bodies.</summary>
+        public readonly List<(INamedTypeSymbol Interface, int Index)> InterfaceDelegateSlots = [];
+        public readonly HashSet<(INamedTypeSymbol, int)> InterfaceDelegateSlotSet = new(new InterfaceSlotComparer());
         /// <summary>Array interfaces over T a canonical body converts a T[] to (e.g. passing T[] to Func&lt;IEnumerable&lt;T&gt;, int&gt;).</summary>
         public readonly List<INamedTypeSymbol> ArrayInterfaces = [];
         public readonly HashSet<INamedTypeSymbol> ArrayInterfaceSet = new(SymbolEqualityComparer.Default);
@@ -70,6 +75,12 @@ public sealed partial class ModuleCodeGen
     {
         public bool Equals((IMethodSymbol, int) a, (IMethodSymbol, int) b) => a.Item2 == b.Item2 && SymbolEqualityComparer.Default.Equals(a.Item1, b.Item1);
         public int GetHashCode((IMethodSymbol, int) d) => HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(d.Item1), d.Item2);
+    }
+
+    private sealed class InterfaceSlotComparer : IEqualityComparer<(INamedTypeSymbol, int)>
+    {
+        public bool Equals((INamedTypeSymbol, int) a, (INamedTypeSymbol, int) b) => a.Item2 == b.Item2 && SymbolEqualityComparer.Default.Equals(a.Item1, b.Item1);
+        public int GetHashCode((INamedTypeSymbol, int) d) => HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(d.Item1), d.Item2);
     }
 
     private sealed class DynamicallyAccessedComparer : IEqualityComparer<(ITypeSymbol, int, string?)>
@@ -185,6 +196,8 @@ public sealed partial class ModuleCodeGen
         for (var slot = 0; slot < dictionary.Slots.Count; slot++) _pendingSharedFills.Enqueue((instance, slot));
         for (var i = 0; i < dictionary.Dispatches.Count; i++)
             NoteExactInterfaceDispatch(instance, dictionary.Dispatches[i].Target, dictionary.Dispatches[i].Index);
+        for (var i = 0; i < dictionary.InterfaceDelegateSlots.Count; i++)
+            NoteInterfaceDelegateSlot((INamedTypeSymbol)SharedGenericsInfo.Instantiate(dictionary.InterfaceDelegateSlots[i].Interface, instance.Arguments), dictionary.InterfaceDelegateSlots[i].Index);
         for (var i = 0; i < dictionary.ArrayInterfaces.Count; i++)
             RequestArrayInterface((INamedTypeSymbol)SharedGenericsInfo.Instantiate(dictionary.ArrayInterfaces[i], instance.Arguments));
         for (var i = 0; i < dictionary.DynamicallyAccessed.Count; i++)
@@ -406,6 +419,20 @@ public sealed partial class ModuleCodeGen
         foreach (var instance in dictionary.Instances) NoteExactInterfaceDispatch(instance, target, index);
     }
 
+    internal void NoteSharedInterfaceDelegateSlot(INamedTypeSymbol canonicalOwner, INamedTypeSymbol itf, int index) =>
+        NoteSharedInterfaceDelegateSlot(SharedDictionaryOf(canonicalOwner), itf, index);
+
+    internal void NoteSharedMethodInterfaceDelegateSlot(IMethodSymbol canonical, INamedTypeSymbol itf, int index) =>
+        NoteSharedInterfaceDelegateSlot(MethodSharedDictionaryOf(canonical), itf, index);
+
+    private void NoteSharedInterfaceDelegateSlot(SharedDictionary dictionary, INamedTypeSymbol itf, int index)
+    {
+        if (!dictionary.InterfaceDelegateSlotSet.Add((itf, index))) return;
+        dictionary.InterfaceDelegateSlots.Add((itf, index));
+        foreach (var instance in dictionary.Instances)
+            NoteInterfaceDelegateSlot((INamedTypeSymbol)SharedGenericsInfo.Instantiate(itf, instance.Arguments), index);
+    }
+
     private void NoteExactInterfaceDispatch(SharedInstance instance, IMethodSymbol target, int index)
     {
         var exactInterface = (INamedTypeSymbol)SharedGenericsInfo.Instantiate(target.ContainingType, instance.Arguments);
@@ -498,6 +525,20 @@ public sealed partial class ModuleCodeGen
                     var fn = kind == SharedHandle.DelegateStaticThunk ? StaticThunk(exactTarget) : DelegateEntry(exactTarget, GetFunction(exactTarget));
                     NoteDelegateMethod(fn, exactTarget, sourceLambda: false);
                     instance.Entries[slot] = fn;
+                    continue;
+                }
+                if (canonical is IMethodSymbol gvmTarget && kind == SharedHandle.GenericVirtualDispatcher)
+                {
+                    var exactTarget = CoreLib.Map(SharedGenericsInfo.Instantiate(gvmTarget, instance.Arguments));
+                    CheckGenericDepth(exactTarget);
+                    NoteVirtualCall(exactTarget);
+                    if (exactTarget.ContainingType.TypeKind == TypeKind.Interface)
+                    {
+                        if (Compilation.GetSpecialType(SpecialType.System_String).AllInterfaces.Contains(exactTarget.ContainingType, SymbolEqualityComparer.Default))
+                            RequestStringInterface(exactTarget.ContainingType);
+                        RequestArrayInterface(exactTarget.ContainingType);
+                    }
+                    instance.Entries[slot] = GenericInterfaceDispatcherFor(exactTarget).Fn;
                     continue;
                 }
                 if (canonical is IMethodSymbol callee)

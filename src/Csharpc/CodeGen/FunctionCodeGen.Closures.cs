@@ -221,7 +221,11 @@ public sealed partial class FunctionCodeGen
                 described = structMethod;
                 break;
             }
-            case IMethodReferenceOperation group when _m.IsUserMethod(group.Method):
+            case IMethodReferenceOperation group when _m.IsUserMethod(group.Method)
+                || (group.IsVirtual && group.Instance is not null
+                    && S(group.Method) is { ContainingType.SpecialType: SpecialType.System_Object, Name: "ToString" or "Equals" or "GetHashCode", IsVirtual: true }
+                    && TypeOf(group.Instance) is { } instType && S(instType) is INamedTypeSymbol { TypeKind: TypeKind.Class } recvClass
+                    && (_m.IsUserType(recvClass) || _m.IsLibraryException(recvClass))):
             {
                 // obj.Method: the receiver is the target; virtual methods are resolved now, as in .NET.
                 target = EmitValue(group.Instance!);
@@ -235,7 +239,9 @@ public sealed partial class FunctionCodeGen
                 if (!isVirtual && _m.IsCanonDependentMethod(method)) fn = LoadSharedHandle(SharedHandle.DelegateTarget, _m.CoreLib.Map(method));
                 else
                 {
-                    fn = isVirtual ? LoadVirtualFunction(method, target) : _m.DelegateEntry(method, _m.GetFunction(method));
+                    var virtualReceiver = !(_m.IsUserType(method.ContainingType) || _m.IsLibraryException(method.ContainingType))
+                        && TypeOf(group.Instance!) is { } vrType && S(vrType) is INamedTypeSymbol { TypeKind: TypeKind.Class } rc ? rc : null;
+                    fn = isVirtual ? LoadVirtualFunction(method, target, virtualReceiver) : _m.DelegateEntry(method, _m.GetFunction(method));
                     if (!isVirtual) described = method;
                 }
                 break;
@@ -364,7 +370,7 @@ public sealed partial class FunctionCodeGen
         value.Type.Handle == T.Value(type).Handle ? value : Coerce(value, type, type);
 
     /// <summary>Resolves a user virtual method on <paramref name="self"/> via its vtable (delegate binding).</summary>
-    private LLVMValueRef LoadVirtualFunction(IMethodSymbol method, LLVMValueRef self)
+    private LLVMValueRef LoadVirtualFunction(IMethodSymbol method, LLVMValueRef self, INamedTypeSymbol? receiverClass = null)
     {
         _m.NoteVirtualCall(method);
         if (method.ContainingType.TypeKind == TypeKind.Interface)
@@ -374,14 +380,34 @@ public sealed partial class FunctionCodeGen
             if (method.IsGenericMethod) throw CompileError.Unsupported($"delegate to generic interface method '{method}'", method);
             var itf = method.ContainingType;
             var index = ModuleCodeGen.InterfaceSlotIndex(itf, method);
+            if (_m.IsCanonDependent(itf))
+            {
+                var handle = SharedHandleOf(SharedHandle.Interface, itf)!.Value;
+                if (!_instantiatingArgument.IsNull)
+                {
+                    _m.NoteSharedMethodInterfaceDispatch(_method!, method, index);
+                    _m.NoteSharedMethodInterfaceDelegateSlot(_method!, itf, index);
+                }
+                else
+                {
+                    var canonicalOwner = _m.GetLayout(_method!.ContainingType).Type;
+                    _m.NoteSharedInterfaceDispatch(canonicalOwner, method, index);
+                    _m.NoteSharedInterfaceDelegateSlot(canonicalOwner, itf, index);
+                }
+                var cached = CallRuntime("csrt_interface_slots_cached_shared", L.Ptr, [L.Ptr, L.Ptr, L.Ptr], self, handle, _m.NewInterfaceCallSiteCache());
+                return _b.Load(L.Ptr, _b.InBoundsGep(L.I8, cached, [L.ConstUInt(L.I64, (ulong)index * T.PointerSize)], "islot"), "ifn");
+            }
             _m.NoteInterfaceDispatch(itf, index);
+            _m.NoteInterfaceDelegateSlot(itf, index);
             var slots = InterfaceSlotTable(self, itf);
             return _b.Load(L.Ptr, _b.InBoundsGep(L.I8, slots, [L.ConstUInt(L.I64, (ulong)index * T.PointerSize)], "islot"), "ifn");
         }
-        var layout = _m.GetLayout(method.ContainingType);
-        if (!layout.SlotOf.TryGetValue(_m.RootOf(method), out var slot))
+        var layout = _m.GetLayout(receiverClass ?? method.ContainingType);
+        var root = _m.RootOf(method);
+        if (!layout.SlotOf.TryGetValue(root, out var slot))
             throw CompileError.Unsupported($"delegate to virtual method '{method}'", method);
-        _m.NoteVirtualDispatch(_m.RootOf(method), layout);
+        _m.NoteVirtualDispatch(root, layout);
+        _m.NoteVirtualDelegateSlot(root, layout);
         var mt = _b.Load(L.Ptr, self, "mt");
         var offset = T.Target.SizeOf(T.MethodTableHeader) + (ulong)slot * T.PointerSize;
         return _b.Load(L.Ptr, _b.InBoundsGep(L.I8, mt, [L.ConstUInt(L.I64, offset)], "slot"), "vfn");
