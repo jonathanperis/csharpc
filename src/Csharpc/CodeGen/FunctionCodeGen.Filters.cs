@@ -64,19 +64,30 @@ public sealed partial class FunctionCodeGen
     private static bool HasFilter(ControlFlowRegion tryAndCatch) =>
         tryAndCatch.NestedRegions.Any(r => r.Kind == ControlFlowRegionKind.FilterAndHandler);
 
+    private bool IsSharedCatch(ControlFlowRegion handler) =>
+        handler.Kind == ControlFlowRegionKind.Catch && !IsCatchAll(handler.ExceptionType) && _m.IsCanonDependent(S(handler.ExceptionType!));
+
+    private bool HasSharedCatch(ControlFlowRegion tryAndCatch) =>
+        Handlers(tryAndCatch).Any(IsSharedCatch);
+
+    private bool IsIlSharedCatch(IlClause clause) =>
+        clause.Kind == System.Reflection.Metadata.ExceptionRegionKind.Catch
+        && clause.CatchType is { } catchType && !IsCatchAllType(S(catchType)) && _m.IsCanonDependent(S(catchType));
+
     /// <summary>
-    /// A try region with a frame record: its statement has a `when` clause, or (wasm32, where the
-    /// runtime's first pass walks the records) any catch clause.
+    /// A try region with a frame record: its statement has a `when` clause, a shared-generic catch over T
+    /// (tested in the first pass like a filter), or (wasm32, where the runtime's first pass walks the records) any catch clause.
     /// </summary>
     private bool NeedsEhFrame(ControlFlowRegion region) =>
         region is { Kind: ControlFlowRegionKind.Try, EnclosingRegion: { Kind: ControlFlowRegionKind.TryAndCatch } statement }
-        && !ReferenceEquals(region, _cfg?.Graph.Root) && (T.Target.IsWasm || HasFilter(statement));
+        && !ReferenceEquals(region, _cfg?.Graph.Root) && (T.Target.IsWasm || HasFilter(statement) || HasSharedCatch(statement));
 
     private EhTry EhTryOf(ControlFlowRegion tryRegion)
     {
         if (_ehTrys.TryGetValue(tryRegion, out var known)) return known;
         var handlers = Handlers(tryRegion.EnclosingRegion!)
-            .Select(h => ((object)h, h.Kind == ControlFlowRegionKind.FilterAndHandler, IsCatchAll(h.ExceptionType) ? LlvmContext.Null(L.Ptr) : CatchTypeInfo(h.ExceptionType!)))
+            .Select(h => ((object)h, h.Kind == ControlFlowRegionKind.FilterAndHandler || IsSharedCatch(h),
+                IsCatchAll(h.ExceptionType) || IsSharedCatch(h) ? LlvmContext.Null(L.Ptr) : CatchTypeInfo(h.ExceptionType!)))
             .ToList();
         return _ehTrys[tryRegion] = NewEhTry(tryRegion, _cfg!.Graph, handlers);
     }
@@ -215,10 +226,50 @@ public sealed partial class FunctionCodeGen
         {
             foreach (var (handler, _, filter) in eh.Handlers)
                 if (filter is { } f)
-                    new FunctionCodeGen(_m, _method, f, _nested, _subst, _initializingType, filterParent: this, filterTry: eh)
-                        .EmitFilter(graph, (ControlFlowRegion)handler, state);
+                {
+                    var region = (ControlFlowRegion)handler;
+                    var child = new FunctionCodeGen(_m, _method, f, _nested, _subst, _initializingType, filterParent: this, filterTry: eh);
+                    if (region.Kind == ControlFlowRegionKind.FilterAndHandler) child.EmitFilter(graph, region, state);
+                    else { PreventInliningForSharedCatch(); child.EmitSharedCatchFilter(S(region.ExceptionType!)); }
+                }
             FinishEhTry(eh);
         }
+    }
+
+    private void PreventInliningForSharedCatch()
+    {
+        // Recursive canonical calls share the same csrt_EhTry owner; distinct frames prevent eh_find_frame from stalling on one CFA.
+        Native.LLVMRemoveEnumAttributeAtIndex(_fn.Fn, Native.FunctionAttributeIndex, Native.LLVMGetEnumAttributeKindForName("alwaysinline", 12));
+        L.AddFunctionAttribute(_fn.Fn, "noinline");
+    }
+
+    /// <summary>First-pass type check for a shared-generic catch clause whose method table comes from the generic dictionary.</summary>
+    private void EmitSharedCatchFilter(ITypeSymbol catchType)
+    {
+        var parent = _filterParent!;
+        LLVMValueRef catchMt;
+        if (!parent._instantiatingArgument.IsNull)
+        {
+            var dict = ParentValue(parent._instantiatingArgument);
+            var at = _m.MethodSharedSlot(parent._method!, SharedHandle.Cast, catchType);
+            catchMt = _b.Load(L.Ptr, _b.InBoundsGep(L.I8, dict, [L.ConstUInt(L.I64, (ulong)at * T.PointerSize)]), "shared.handle");
+        }
+        else if (parent._method is { IsStatic: false, ContainingType: { TypeKind: TypeKind.Class } owner } && !parent._this.IsNull)
+        {
+            var self = ParentValue(parent._this);
+            var layout = _m.GetLayout(owner);
+            var index = _m.SharedSlot(layout.Type, parent._method, SharedHandle.Cast, catchType);
+            var mt = _b.Load(L.Ptr, self, "shared.mt");
+            _m.Facts.MethodTableLoad(mt);
+            var slot = T.Target.SizeOf(T.MethodTableHeader) + (ulong)layout.DictionarySlots[layout.Type.OriginalDefinition] * T.PointerSize;
+            var dict = _b.Load(L.Ptr, _b.InBoundsGep(L.I8, mt, [L.ConstUInt(L.I64, slot)]), "shared.dictionary");
+            catchMt = _b.Load(L.Ptr, _b.InBoundsGep(L.I8, dict, [L.ConstUInt(L.I64, (ulong)index * T.PointerSize)]), "shared.handle");
+        }
+        else
+            throw new CompileError("CSLLVM0004", $"internal error: '{parent._method}' needs shared catch type '{catchType}' and has no generic dictionary", null);
+        var matched = CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], _fn.Fn.Param(1), catchMt);
+        _b.Ret(_b.Cast(LLVMOpcode.ZExt, _b.ICmp(LLVMIntPredicate.NE, matched, LlvmContext.Null(L.Ptr)), L.I32));
+        FinishFilter();
     }
 
     // ======================================================================================
@@ -409,7 +460,7 @@ public sealed partial class FunctionCodeGen
     // ======================================================================================
 
     private bool IlNeedsEhFrame(IlTry t) =>
-        t.Clauses.Any(c => c.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter)
+        t.Clauses.Any(c => c.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter || IsIlSharedCatch(c))
         || (T.Target.IsWasm && t.Clauses.Any(c => c.Kind == System.Reflection.Metadata.ExceptionRegionKind.Catch));
 
     private EhTry IlEhTryOf(IlTry t)
@@ -417,9 +468,9 @@ public sealed partial class FunctionCodeGen
         if (_ehTrys.TryGetValue(t, out var known)) return known;
         var handlers = t.Clauses
             .Where(c => c.Kind is System.Reflection.Metadata.ExceptionRegionKind.Catch or System.Reflection.Metadata.ExceptionRegionKind.Filter)
-            .Select(c => ((object)c, c.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter,
-                // A filter gets any object: its own code tests the type.
-                c.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter || IsCatchAllType(S(c.CatchType!)) ? LlvmContext.Null(L.Ptr) : IlCatchTypeInfo(c.CatchType!)))
+            .Select(c => ((object)c, c.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter || IsIlSharedCatch(c),
+                // A filter or shared catch gets any object: its own code tests the type.
+                c.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter || IsCatchAllType(S(c.CatchType!)) || IsIlSharedCatch(c) ? LlvmContext.Null(L.Ptr) : IlCatchTypeInfo(c.CatchType!)))
             .ToList();
         return _ehTrys[t] = NewEhTry(t, graph: null, handlers);
     }
@@ -434,8 +485,12 @@ public sealed partial class FunctionCodeGen
         {
             foreach (var (handler, _, filter) in eh.Handlers)
                 if (filter is { } f)
-                    new FunctionCodeGen(_m, _method, f, _nested, _subst, _initializingType, filterParent: this, filterTry: eh)
-                        .EmitIlFilter(body, _il!.Clauses.IndexOf((IlClause)handler));
+                {
+                    var clause = (IlClause)handler;
+                    var child = new FunctionCodeGen(_m, _method, f, _nested, _subst, _initializingType, filterParent: this, filterTry: eh);
+                    if (clause.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter) child.EmitIlFilter(body, _il!.Clauses.IndexOf(clause));
+                    else { PreventInliningForSharedCatch(); child.EmitSharedCatchFilter(S(clause.CatchType!)); }
+                }
             FinishEhTry(eh);
         }
     }

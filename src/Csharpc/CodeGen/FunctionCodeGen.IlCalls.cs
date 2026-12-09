@@ -75,7 +75,8 @@ public sealed partial class FunctionCodeGen
         // `box T; callvirt IFace::M` once T is known (the framework's AppendFormattedWithTempSpace<T>: ((ISpanFormattable)value).TryFormat): the
         // target is T's implementation, called as `constrained. T callvirt` would, not a look-up of the boxed value's interface table.
         if (op == ILOpCode.Callvirt && constrained is null && receiver is { Kind: IlKind.Ref, Unboxed: { Type: { } boxedType } boxedEntry } && !boxedEntry.Value.IsNull
-            && method.ContainingType.TypeKind == TypeKind.Interface && S(boxedType) is { IsValueType: true } boxedValue && !TypeMapper.IsNullable(boxedValue)
+            && method.ContainingType.TypeKind == TypeKind.Interface && !(method.IsGenericMethod && _m.IsCanonDependentMethod(S(method)))
+            && S(boxedType) is { IsValueType: true } boxedValue && !TypeMapper.IsNullable(boxedValue)
             && ImplementsInterface(boxedValue, (INamedTypeSymbol)S(method.ContainingType)))
         {
             var home = Spill(IlTyped(boxedEntry, boxedValue));

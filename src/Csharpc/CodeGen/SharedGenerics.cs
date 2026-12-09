@@ -537,7 +537,11 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         foreach (var region in body.ExceptionRegions)
         {
             if (region.Kind != ExceptionRegionKind.Catch || region.CatchType.IsNil) continue;
-            try { if (MentionsTypeParameter(owner.ResolveType(MetadataTokens.GetToken(region.CatchType), context))) needed.Add("catch"); }
+            try
+            {
+                var catchType = owner.ResolveType(MetadataTokens.GetToken(region.CatchType), context);
+                if (MentionsTypeParameter(catchType)) needed.Add("catch:" + catchType.ToDisplayString());
+            }
             catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { needed.Add("catch"); }
         }
         foreach (var (op, symbol) in steps)
@@ -596,9 +600,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         // Array.Copy, CopyTo and SetValue check (or cast) each element against the arrays' exact element types.
         IMethodSymbol method when IsCheckedArrayCopy(method) => true,
         IMethodSymbol method => method.TypeArguments.Any(MentionsTypeParameter)
-            // an instance method of a generic class is reached through `this`; a static one, a generic struct's method, or another type's needs the dictionary
+            // an instance method of a generic class is reached through `this`; a static one, a generic method, a generic struct/interface's method, or another type's needs the dictionary
             || (method.ContainingType is { } owner && MentionsTypeParameter(owner)
-                && (method.IsStatic || owner.TypeKind == TypeKind.Struct || opCode is ILOpCode.Newobj or ILOpCode.Ldftn)),
+                && (method.IsStatic || method.IsGenericMethod || owner.TypeKind is TypeKind.Struct or TypeKind.Interface || opCode is ILOpCode.Newobj or ILOpCode.Ldftn)),
         IFieldSymbol field => field.IsStatic && MentionsTypeParameter(field.ContainingType),
         IEventSymbol ev => ev.IsStatic && MentionsTypeParameter(ev.ContainingType),
         _ => false,
@@ -756,7 +760,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         if (!HasReadableBody(definition)) return "body not readable";
         if (IlCodeOf(definition) is { Owner: var ilOwner } && FunctionCodeGen.IsRuntimeAsync(ilOwner, definition)) return "runtime async";
         if (UnsupportedNeed(definition) is { } unsupported) return new SharingReason("needs ", inner: unsupported);
-        foreach (var named in Calls(definition, dependentOnly: true))
+        foreach (var (named, isVirtual, isDelegateRef) in CallSites(definition, dependentOnly: true))
         {
             // What lowering calls: a library member served by the corelib (List<T> from the framework's IL, a shadow) is that code.
             var callee = Redirected(named);
@@ -765,19 +769,35 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 if (!TryCountMethodLeaves(callee, out _)) return new SharingReason("calls ", callee);
                 continue;
             }
-            // Step 3b-2: a call through an interface over T dispatches on the interface its dictionary names. A generic interface method
-            // (a closed-world type switch per exact instantiation) and an interface with no canonical form stay exact.
+            // Step 3b-2 / 4.4c: interface calls (including generic interface methods, via GenericVirtualDispatcher)
+            // when the interface and any method type arguments canonicalize cleanly.
             if (callee.ContainingType.TypeKind == TypeKind.Interface)
             {
-                if (callee.IsGenericMethod || callee.IsStatic) return new SharingReason("calls ", callee);
+                if (callee.IsStatic) return new SharingReason("calls ", callee);
                 if (!HasCanonicalFormOverParameters(callee.ContainingType)) return new SharingReason("interface over T with no canonical form: ", callee.ContainingType);
+                if (callee.IsGenericMethod && (isDelegateRef || !TryCountMethodLeaves(callee, out _) || !UniformCallSignature(callee)))
+                    return new SharingReason("calls ", callee);
                 continue;
             }
+            // Step 4.4c: dispatched generic virtual methods and ldvirtftn on non-sealed virtual class methods.
+            var isDispatchedVirtual = isVirtual && (callee.IsVirtual || callee.IsAbstract || callee.IsOverride)
+                && !callee.IsSealed && !callee.ContainingType.IsSealed;
+            if (isDispatchedVirtual && !isDelegateRef && callee.IsGenericMethod && !callee.IsStatic)
+            {
+                if (callee.ContainingType.TypeKind != TypeKind.Class
+                    || !HasCanonicalFormOverParameters(callee.ContainingType)
+                    || !TryCountMethodLeaves(callee, out _)
+                    || !UniformCallSignature(callee))
+                    return new SharingReason("generic virtual call ", callee);
+                continue;
+            }
+            if (isDispatchedVirtual && isDelegateRef && !callee.IsGenericMethod && !callee.IsStatic
+                && callee.ContainingType.TypeKind == TypeKind.Class && HasCanonicalFormOverParameters(callee.ContainingType))
+                continue;
             // Step 4: a static, generic, or generic-struct method whose exact instantiations are all one canonical form is called with the
             // dictionary of the instantiation this body runs for (a slot of its own dictionary).
             if (callee.IsGenericMethod || callee.IsStatic || callee.ContainingType.TypeKind == TypeKind.Struct)
             {
-                if (callee.IsGenericMethod && !callee.IsStatic && (callee.IsVirtual || callee.IsAbstract || callee.IsOverride)) return new SharingReason("generic virtual call ", callee);
                 if (callee.ContainingType.TypeKind is not (TypeKind.Class or TypeKind.Struct)
                     || !TryCountMethodLeaves(callee, out _))
                     return new SharingReason("calls ", callee);
@@ -988,6 +1008,18 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     if (a.ElementType.IsValueType && MentionsMarker(a.ElementType)) canonicalValueElement ??= a.ElementType;
                 }
             }
+            foreach (var region in code.Body.ExceptionRegions)
+            {
+                if (region.Kind != ExceptionRegionKind.Catch || region.CatchType.IsNil) continue;
+                try
+                {
+                    var ct = code.Owner.ResolveType(MetadataTokens.GetToken(region.CatchType), code.Context);
+                    if (WithoutCanonicalSubst(ct) is { } unCatch) return new SharingReason("uses ", unCatch, " (no canonical form)");
+                    var sct = subst.Apply(ct);
+                    if (sct.IsValueType && MentionsMarker(sct)) return new SharingReason("catch of ", sct);
+                }
+                catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return "catch type not readable"; }
+            }
             foreach (var parameter in definition.Parameters) RecordArrayOperandType(subst.Apply(parameter.Type));
             foreach (var (op, symbol) in code.Steps)
             {
@@ -1093,11 +1125,18 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     }
                     case IFieldReferenceOperation { Field.IsStatic: true } f when WithoutCanonicalSubst(f.Field) is { } sfUn:
                         return new SharingReason("uses ", sfUn, " (no canonical form)");
+                    case ICatchClauseOperation catchOp when catchOp.ExceptionType is { } cet:
+                    {
+                        if (WithoutCanonicalSubst(cet) is { } unCatch) return new SharingReason("uses ", unCatch, " (no canonical form)");
+                        var scet = subst.Apply(cet);
+                        if (scet.IsValueType && MentionsMarker(scet)) return new SharingReason("catch of ", scet);
+                        break;
+                    }
                 }
             }
         }
 
-        foreach (var named in Calls(definition, dependentOnly: true))
+        foreach (var (named, isVirtual, isDelegateRef) in CallSites(definition, dependentOnly: true))
         {
             var substituted = subst.Apply(named);
             var callee = Redirected(substituted);
@@ -1109,9 +1148,24 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             }
             if (callee.ContainingType.TypeKind == TypeKind.Interface)
             {
+                if (callee.IsStatic) return new SharingReason("calls ", callee);
                 if (!HasCanonicalFormOverParameters(callee.ContainingType)) return new SharingReason("interface with no canonical form: ", callee.ContainingType);
+                if (callee.IsGenericMethod && (isDelegateRef || !TryCountMethodLeaves(callee, out _) || !SameCallSignature(callee)))
+                    return new SharingReason("calls ", callee);
                 continue;
             }
+            var isDispatchedVirtual = isVirtual && (callee.IsVirtual || callee.IsAbstract || callee.IsOverride)
+                && !callee.IsSealed && !callee.ContainingType.IsSealed;
+            if (isDispatchedVirtual && !isDelegateRef && callee.IsGenericMethod && !callee.IsStatic)
+            {
+                if (callee.ContainingType.TypeKind != TypeKind.Class || !HasCanonicalFormOverParameters(callee.ContainingType)
+                    || !TryCountMethodLeaves(callee, out _) || !SameCallSignature(callee))
+                    return new SharingReason("generic virtual call ", callee);
+                continue;
+            }
+            if (isDispatchedVirtual && isDelegateRef && !callee.IsGenericMethod && !callee.IsStatic
+                && callee.ContainingType.TypeKind == TypeKind.Class && HasCanonicalFormOverParameters(callee.ContainingType))
+                continue;
             if (callee.ContainingType.TypeKind == TypeKind.Delegate)
             {
                 if (callee.MethodKind == MethodKind.DelegateInvoke && callee.RefKind == RefKind.None && SameSignature(callee)) continue;
@@ -1132,11 +1186,28 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     private bool UniformSignature(IMethodSymbol method)
     {
         if (method.RefKind != RefKind.None) return false;
+        return UniformCallSignature(method);
+    }
+
+    private bool UniformCallSignature(IMethodSymbol method)
+    {
         bool Uniform(ITypeSymbol t) => !MentionsTypeParameter(t) || t is ITypeParameterSymbol || t.IsReferenceType
             || (t is INamedTypeSymbol named && IsCanonicalizableStruct(named) && HasCanonicalFormOverParameters(named));
-        if (!Uniform(method.ReturnType)) return false;
+        if (method.RefKind == RefKind.None && !Uniform(method.ReturnType)) return false;
         foreach (var parameter in method.Parameters)
-            if (!Uniform(parameter.Type)) return false;
+            if (parameter.RefKind == RefKind.None && !Uniform(parameter.Type)) return false;
+        return true;
+    }
+
+    private bool SameCallSignature(IMethodSymbol canonical)
+    {
+        bool Same(ITypeSymbol t) =>
+            !MentionsMarker(t)
+            || t.IsReferenceType
+            || (t is INamedTypeSymbol named && IsCanonicalizableStruct(named) && CanonicalizeArguments(named) is not null);
+        if (canonical.RefKind == RefKind.None && !Same(canonical.ReturnType)) return false;
+        foreach (var parameter in canonical.Parameters)
+            if (parameter.RefKind == RefKind.None && !Same(parameter.Type)) return false;
         return true;
     }
 
@@ -1187,6 +1258,12 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             foreach (var field in t.GetMembers().OfType<IFieldSymbol>()) AddSymbol(field.Type);
         if (IlCodeOf(definition) is { } code)
         {
+            foreach (var region in code.Body.ExceptionRegions)
+            {
+                if (region.Kind != ExceptionRegionKind.Catch || region.CatchType.IsNil) continue;
+                try { AddSymbol(code.Owner.ResolveType(MetadataTokens.GetToken(region.CatchType), code.Context)); }
+                catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
+            }
             foreach (var step in code.Steps) AddSymbol(step.Symbol);
         }
         else if (SourceOf(definition) is { } operations)
@@ -1204,6 +1281,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     IIsTypeOperation isType => isType.TypeOperand,
                     IPatternOperation pattern => pattern.NarrowedType,
                     IVariableDeclaratorOperation declarator => declarator.Symbol,
+                    ICatchClauseOperation catchClause => catchClause.ExceptionType,
                     IForEachLoopOperation loop when InterfaceEnumerableOf(loop) is { } enumerable => EnumeratorOf(enumerable),
                     _ => null,
                 });
@@ -1335,19 +1413,23 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     /// I&lt;X&gt;, which a body over the marker cannot name. An interface over P alone is exact whenever P is a struct, and shared code
     /// dispatches it when P is a reference type; a reference-type constraint on P makes every receiver an object.
     /// </summary>
-    private static bool ConstrainedThroughOtherParameter(ITypeParameterSymbol constrainedOn, INamedTypeSymbol calledInterface)
+    private static bool ConstrainedThroughOtherParameter(ITypeParameterSymbol constrainedOn, ITypeSymbol type)
     {
         if (constrainedOn.IsReferenceType) return false; // (a class or base-class constraint)
-        static bool Other(ITypeSymbol type, ITypeParameterSymbol p) => type switch
+        static bool Other(ITypeSymbol t, ITypeParameterSymbol p) => t switch
         {
-            ITypeParameterSymbol t => !SymbolEqualityComparer.Default.Equals(t, p),
+            ITypeParameterSymbol tp => !SymbolEqualityComparer.Default.Equals(tp, p),
             INamedTypeSymbol named => named.TypeArguments.Any(a => Other(a, p)) || (named.ContainingType is { } outer && Other(outer, p)),
             IArrayTypeSymbol array => Other(array.ElementType, p),
             IPointerTypeSymbol pointer => Other(pointer.PointedAtType, p),
             _ => false,
         };
-        return Other(calledInterface, constrainedOn);
+        return Other(type, constrainedOn);
     }
+
+    private static bool ConstrainedThroughOtherParameter(ITypeParameterSymbol constrainedOn, IMethodSymbol calledMethod) =>
+        ConstrainedThroughOtherParameter(constrainedOn, calledMethod.ContainingType)
+        || calledMethod.TypeArguments.Any(a => ConstrainedThroughOtherParameter(constrainedOn, a));
 
     private static IOperation Receiver(IOperation operation)
     {
@@ -1422,6 +1504,18 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             && Matches(propField))
             return true;
         return false;
+    }
+
+    private bool VirtualDelegateTargetShares(IMethodSymbol method)
+    {
+        if (method.IsStatic || method.IsGenericMethod || method.ContainingType is not { } owner) return false;
+        if (owner.TypeKind == TypeKind.Interface) return HasCanonicalFormOverParameters(owner);
+        var mapped = Redirected(method);
+        if (mapped.ContainingType?.TypeKind != TypeKind.Class || !HasCanonicalFormOverParameters(mapped.ContainingType)) return false;
+        if (isUserMethod is null || !isUserMethod(mapped) || !isUserMethod(method)) return false;
+        if (!(mapped.IsVirtual || mapped.IsAbstract || mapped.IsOverride)) return false;
+        if (mapped.IsSealed || mapped.ContainingType.IsSealed) return DelegateTargetShares(method);
+        return true;
     }
 
     private static bool IsNonCanonicalRunClassConstructor(List<IlStep> steps, int callIndex, Func<INamedTypeSymbol, bool> hasCanonical)
@@ -1511,6 +1605,11 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             Unwrap(copy.Arguments.FirstOrDefault(a => a.Parameter!.Ordinal == dstOrdinal)?.Value));
     }
 
+    private bool CanShareCatchType(ITypeSymbol? type) =>
+        type is null || !MentionsTypeParameter(type)
+        || type is ITypeParameterSymbol
+        || (type is INamedTypeSymbol named && !named.IsValueType && IsPlainReference(named) && HasCanonicalFormOverParameters(named));
+
     private SharingReason? UnsupportedNeed(IMethodSymbol definition)
     {
         if (IlCodeOf(definition) is { } code)
@@ -1520,22 +1619,28 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 if (region.Kind == ExceptionRegionKind.Filter) return "an exception filter"; // (a filter is a function of its own, without `this`)
                 else if (region.Kind == ExceptionRegionKind.Catch && !region.CatchType.IsNil)
                 {
-                    try { if (MentionsTypeParameter(owner.ResolveType(MetadataTokens.GetToken(region.CatchType), context))) return "catch over T"; }
+                    try
+                    {
+                        var catchType = owner.ResolveType(MetadataTokens.GetToken(region.CatchType), context);
+                        if (!CanShareCatchType(catchType)) return "catch over T";
+                    }
                     catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return "catch type not readable"; }
                 }
             var hasTypeofOverT = steps.Any(st => st.OpCode == ILOpCode.Ldtoken && st.Symbol is ITypeSymbol t && MentionsTypeParameter(t));
             for (var i = 0; i + 1 < steps.Count; i++)
                 if (steps[i] is { OpCode: ILOpCode.Constrained, Symbol: ITypeParameterSymbol constrainedOn }
-                    && steps[i + 1].Symbol is IMethodSymbol { ContainingType: { TypeKind: TypeKind.Interface } calledInterface }
-                    && ConstrainedThroughOtherParameter(constrainedOn, calledInterface))
-                    return new SharingReason("constrained call on a type parameter through ", calledInterface);
+                    && steps[i + 1].Symbol is IMethodSymbol { ContainingType.TypeKind: TypeKind.Interface } calledMethod
+                    && ConstrainedThroughOtherParameter(constrainedOn, calledMethod))
+                    return new SharingReason("constrained call on a type parameter through ", calledMethod.ContainingType);
             for (var i = 0; i < steps.Count; i++)
             {
                 var (op, symbol) = steps[i];
                 if (op is ILOpCode.Mkrefany or ILOpCode.Refanyval or ILOpCode.Refanytype) return "typed references";
                 if (symbol is null) continue;
                 // `constrained. S<T>; callvirt I.M`: lowering calls S<T>'s own method, which the token does not name (the call names I.M).
-                if (op is ILOpCode.Constrained && symbol is ITypeSymbol { IsValueType: true } constrainedType && MentionsTypeParameter(constrainedType))
+                if (op is ILOpCode.Constrained && symbol is ITypeSymbol { IsValueType: true } constrainedType
+                    && (MentionsTypeParameter(constrainedType)
+                        || (i + 1 < steps.Count && steps[i + 1].Symbol is IMethodSymbol { IsGenericMethod: true, ContainingType.TypeKind: TypeKind.Interface } gic && CallsDependent(gic))))
                     return new SharingReason("constrained call on ", constrainedType);
                 if (WithoutCanonicalForm(symbol) is { } uncanonical) return new SharingReason("uses ", uncanonical, " (no canonical form)");
                 if (hasTypeofOverT && op is ILOpCode.Call or ILOpCode.Callvirt && symbol is IMethodSymbol exactConsumer
@@ -1577,6 +1682,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                         // dictionary) into the exact D (its method table, from the dictionary). Other `ldftn` uses (e.g. `delegate*`),
                         // `ldvirtftn` and method handles stay exact.
                         if (op is ILOpCode.Ldftn && FeedsDelegateCreation(steps, i) && DelegateTargetShares(method)) break;
+                        if (op is ILOpCode.Ldvirtftn && FeedsDelegateCreation(steps, i) && VirtualDelegateTargetShares(method)) break;
                         if (op is ILOpCode.Ldftn or ILOpCode.Ldvirtftn or ILOpCode.Ldtoken) return new SharingReason("address of ", method);
                         if (op is ILOpCode.Newobj && method.ContainingType.TypeKind == TypeKind.Delegate)
                         {
@@ -1598,11 +1704,11 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             {
                 if (op is IAnonymousFunctionOperation or ILocalFunctionOperation or IDelegateCreationOperation) return "closure or delegate";
                 if (op.Type is { } opType && WithoutCanonicalForm(opType) is { } uncanonical) return new SharingReason("uses ", uncanonical, " (no canonical form)");
-                if (op is IInvocationOperation { TargetMethod.ContainingType: { TypeKind: TypeKind.Interface } invokedInterface, Instance: { } typed }
-                    && Receiver(typed).Type is ITypeParameterSymbol constrainedOn && ConstrainedThroughOtherParameter(constrainedOn, invokedInterface))
-                    return new SharingReason("constrained call on a type parameter through ", invokedInterface);
+                if (op is IInvocationOperation { TargetMethod: { ContainingType.TypeKind: TypeKind.Interface } invokedMethod, Instance: { } typed }
+                    && Receiver(typed).Type is ITypeParameterSymbol constrainedOn && ConstrainedThroughOtherParameter(constrainedOn, invokedMethod))
+                    return new SharingReason("constrained call on a type parameter through ", invokedMethod.ContainingType);
                 if (op is IPropertyReferenceOperation { Property.ContainingType: { TypeKind: TypeKind.Interface } propertyInterface, Instance: { } typedProperty }
-                    && Receiver(typedProperty).Type is ITypeParameterSymbol propertyOn && ConstrainedThroughOtherParameter(propertyOn, propertyInterface))
+                    && Receiver(typedProperty).Type is ITypeParameterSymbol propertyOn && ConstrainedThroughOtherParameter(propertyOn, (ITypeSymbol)propertyInterface))
                     return new SharingReason("constrained call on a type parameter through ", propertyInterface);
                 if (hasTypeofOverT && op is IInvocationOperation exactConsumer
                     && (RequiresExactTypeOf(exactConsumer.TargetMethod) || RequiresExactTypeOf(Redirected(exactConsumer.TargetMethod))))
@@ -1654,16 +1760,18 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     case ITupleOperation when op.Type is { } t && MentionsTypeParameter(t)
                         && !(t is INamedTypeSymbol tn && IsCanonicalizableStruct(tn) && HasCanonicalFormOverParameters(tn)): return "tuple over T";
                     case IInvocationOperation inv when inv.Instance is { } inst && Receiver(inst).Type is { IsValueType: true } recvType
-                        && recvType is not ITypeParameterSymbol && MentionsTypeParameter(recvType)
-                        && (inv.TargetMethod.ContainingType.TypeKind == TypeKind.Interface
-                            || inv.TargetMethod.ContainingType.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType):
+                        && recvType is not ITypeParameterSymbol
+                        && ((MentionsTypeParameter(recvType)
+                            && (inv.TargetMethod.ContainingType.TypeKind == TypeKind.Interface
+                                || inv.TargetMethod.ContainingType.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType))
+                            || (inv.TargetMethod.ContainingType.TypeKind == TypeKind.Interface && inv.TargetMethod.IsGenericMethod && CallsDependent(inv.TargetMethod))):
                         return new SharingReason("constrained call on ", recvType);
                     case IPropertyReferenceOperation prop when prop.Instance is { } pinst && Receiver(pinst).Type is { IsValueType: true } precv
                         && precv is not ITypeParameterSymbol && MentionsTypeParameter(precv)
                         && prop.Property.ContainingType.TypeKind == TypeKind.Interface:
                         return new SharingReason("constrained call on ", precv);
                     case ICatchClauseOperation c when c.Filter is not null: return "an exception filter";
-                    case ICatchClauseOperation c when MentionsTypeParameter(c.ExceptionType): return "catch over T";
+                    case ICatchClauseOperation c when !CanShareCatchType(c.ExceptionType): return "catch over T";
                     case IConversionOperation c when c.Type is { } to && c.Operand.Type is { } from && (MentionsTypeParameter(to) || MentionsTypeParameter(from)):
                         if (c.OperatorMethod is not null && !IsShareableIntrinsic(c.OperatorMethod)) return "user-defined conversion over T";
                         if ((to.IsValueType && to is not ITypeParameterSymbol) != (from.IsValueType && from is not ITypeParameterSymbol)) return "boxing of a value type over T";
@@ -1747,19 +1855,30 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     // definition's). Delegates: Delegate.Method answers from the function a delegate holds, and a delegate to a shared method holds an
     // exact entry of its own (ModuleCodeGen.DelegateEntry).
     /// <summary>The methods a definition's body calls (dependentOnly: only those of type-parameter-dependent types or with dependent type arguments).</summary>
-    private List<IMethodSymbol> Calls(IMethodSymbol definition, bool dependentOnly)
+    private readonly record struct CallSite(IMethodSymbol Method, bool IsVirtual, bool IsDelegateRef);
+
+    private List<IMethodSymbol> Calls(IMethodSymbol definition, bool dependentOnly) =>
+        CallSites(definition, dependentOnly).ConvertAll(c => c.Method);
+
+    private List<CallSite> CallSites(IMethodSymbol definition, bool dependentOnly)
     {
-        var callees = new List<IMethodSymbol>();
-        void Add(IMethodSymbol? m)
+        var callees = new List<CallSite>();
+        void Add(IMethodSymbol? m, bool isVirtual, bool isDelegateRef)
         {
-            if (m is not null && (!dependentOnly || CallsDependent(m))) callees.Add(m);
+            if (m is not null && (!dependentOnly || CallsDependent(m))) callees.Add(new CallSite(m, isVirtual, isDelegateRef));
         }
         if (IlCodeOf(definition) is { } code)
         {
             foreach (var (op, symbol) in code.Steps)
-                if (op is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj or ILOpCode.Ldftn or ILOpCode.Ldvirtftn
-                    && symbol is IMethodSymbol m)
-                    Add(m);
+                if (symbol is IMethodSymbol m)
+                    switch (op)
+                    {
+                        case ILOpCode.Call: Add(m, isVirtual: false, isDelegateRef: false); break;
+                        case ILOpCode.Callvirt: Add(m, isVirtual: true, isDelegateRef: false); break;
+                        case ILOpCode.Newobj: Add(m, isVirtual: false, isDelegateRef: false); break;
+                        case ILOpCode.Ldftn: Add(m, isVirtual: false, isDelegateRef: true); break;
+                        case ILOpCode.Ldvirtftn: Add(m, isVirtual: true, isDelegateRef: true); break;
+                    }
         }
         else if (SourceOf(definition) is { } operations)
         {
@@ -1767,17 +1886,24 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             {
                 switch (op)
                 {
-                    case IInvocationOperation inv: Add(inv.TargetMethod); break;
-                    case IObjectCreationOperation { Constructor: { } ctor }: Add(ctor); break;
-                    case IPropertyReferenceOperation { Property: var p }:
-                        Add(p.GetMethod);
-                        Add(p.SetMethod);
+                    case IInvocationOperation inv:
+                        Add(inv.TargetMethod, inv.IsVirtual && inv.Instance?.Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.BaseExpressionSyntax, isDelegateRef: false);
                         break;
-                    case IMethodReferenceOperation r: Add(r.Method); break;
-                    case IBinaryOperation { OperatorMethod: { } opMethod }: Add(opMethod); break;
-                    case IUnaryOperation { OperatorMethod: { } opMethod }: Add(opMethod); break;
-                    case ICompoundAssignmentOperation { OperatorMethod: { } opMethod }: Add(opMethod); break;
-                    case IIncrementOrDecrementOperation { OperatorMethod: { } opMethod }: Add(opMethod); break;
+                    case IObjectCreationOperation { Constructor: { } ctor }:
+                        Add(ctor, isVirtual: false, isDelegateRef: false);
+                        break;
+                    case IPropertyReferenceOperation propRef:
+                        var propVirtual = !propRef.Property.IsStatic && propRef.Instance?.Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.BaseExpressionSyntax;
+                        Add(propRef.Property.GetMethod, propVirtual, isDelegateRef: false);
+                        Add(propRef.Property.SetMethod, propVirtual, isDelegateRef: false);
+                        break;
+                    case IMethodReferenceOperation r:
+                        Add(r.Method, r.IsVirtual, isDelegateRef: true);
+                        break;
+                    case IBinaryOperation { OperatorMethod: { } opMethod }: Add(opMethod, isVirtual: false, isDelegateRef: false); break;
+                    case IUnaryOperation { OperatorMethod: { } opMethod }: Add(opMethod, isVirtual: false, isDelegateRef: false); break;
+                    case ICompoundAssignmentOperation { OperatorMethod: { } opMethod }: Add(opMethod, isVirtual: false, isDelegateRef: false); break;
+                    case IIncrementOrDecrementOperation { OperatorMethod: { } opMethod }: Add(opMethod, isVirtual: false, isDelegateRef: false); break;
                 }
             }
         }

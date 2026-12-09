@@ -164,6 +164,7 @@ public sealed partial class FunctionCodeGen
             "AttributeDataUsed" => _m.NoteAttributeDataUsed(),
             "ReflectionTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.ReflectionTable(), T.NativeInt),
             "DelegateMethodTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.DelegateMethodTable(), T.NativeInt),
+            "VirtualDelegateMethodTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.VirtualDelegateMethodTable(), T.NativeInt),
             "IsExactClass" => IsExactClass(S(t!), args[0], inv),
             "IsBitwiseEquatable" => IsBitwiseEquatable(S(t!)) ? L.True : L.False,
             "DelegateSignatureTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.DelegateSignatureTable(), T.NativeInt),

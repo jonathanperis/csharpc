@@ -1912,6 +1912,12 @@ namespace CsharpcCoreLib
             nint fn = CoreIntrinsics.DelegateFunction(d);
             byte* record = CoreIntrinsics.csrt_reflection_delegate_method(fn, CoreIntrinsics.DelegateMethodTableAddress());
             if (record == null)
+            {
+                nint virtualTable = CoreIntrinsics.VirtualDelegateMethodTableAddress();
+                if (*(long*)virtualTable != 0)
+                    record = CoreIntrinsics.csrt_reflection_virtual_delegate_method(CoreIntrinsics.DelegateTargetObject(d), fn, virtualTable);
+            }
+            if (record == null)
                 throw new NotSupportedException("Delegate.Method of a delegate to a virtual method (or one csharpc doesn't describe) is not supported by csharpc yet.");
             return (MethodInfo)Member(record, false);
         }

@@ -1364,3 +1364,45 @@ const csrt_MethodRecord* csrt_reflection_delegate_method(const void* fn, const c
     const csrt_DelegateMethodEntry* entry = index_find(&s_delegate_index, (const csrt_MethodTable*)fn);
     return entry ? entry->method : NULL;
 }
+
+typedef struct { const csrt_VirtualDelegateMethodEntry** slots; size_t mask; } VirtualDelegateIndex;
+static VirtualDelegateIndex s_virtual_delegate_index;
+
+static inline size_t vdel_hash(const csrt_MethodTable* mt, const void* fn) {
+    uint64_t h = ((uint64_t)(uintptr_t)mt * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)(uintptr_t)fn * 0xBF58476D1CE4E5B9ull);
+    return (size_t)(h >> 32);
+}
+
+CSRT_ONCE_PER_TYPE static void build_virtual_delegate_index_slow(const csrt_VirtualDelegateMethodTable* table) {
+    if (__atomic_load_n(&s_virtual_delegate_index.slots, __ATOMIC_ACQUIRE)) return;
+    size_t size = 16;
+    while (size < (size_t)table->count * 2) size <<= 1;
+    const csrt_VirtualDelegateMethodEntry** slots = calloc(size, sizeof *slots);
+    if (!slots) { csrt_throw_out_of_memory(NULL); return; }
+    for (int64_t i = 0; i < table->count; i++) {
+        const csrt_VirtualDelegateMethodEntry* entry = &table->entries[i];
+        size_t h = vdel_hash(entry->target_mt, entry->fn) & (size - 1);
+        while (slots[h]) h = (h + 1) & (size - 1);
+        slots[h] = entry;
+    }
+    __atomic_store_n(&s_virtual_delegate_index.mask, size - 1, __ATOMIC_RELAXED);
+    const csrt_VirtualDelegateMethodEntry** expected = NULL;
+    if (!__atomic_compare_exchange_n(&s_virtual_delegate_index.slots, &expected, slots, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        free(slots);
+}
+
+/// The method record of a virtual/interface delegate, keyed by (target->mt, fn) (NULL: not described).
+const csrt_MethodRecord* csrt_reflection_virtual_delegate_method(const void* target, const void* fn, const csrt_VirtualDelegateMethodTable* table) {
+    if (!target || !table || table->count == 0) return NULL;
+    if (__builtin_expect(!__atomic_load_n(&s_virtual_delegate_index.slots, __ATOMIC_ACQUIRE), 0))
+        build_virtual_delegate_index_slow(table);
+    const csrt_VirtualDelegateMethodEntry* const* slots = __atomic_load_n(&s_virtual_delegate_index.slots, __ATOMIC_ACQUIRE);
+    if (!slots) return NULL;
+    const csrt_MethodTable* mt = ((const csrt_Object*)target)->mt;
+    size_t mask = __atomic_load_n(&s_virtual_delegate_index.mask, __ATOMIC_RELAXED);
+    for (size_t h = vdel_hash(mt, fn) & mask;; h = (h + 1) & mask) {
+        const csrt_VirtualDelegateMethodEntry* entry = __atomic_load_n(&slots[h], __ATOMIC_ACQUIRE);
+        if (!entry) return NULL;
+        if (entry->target_mt == mt && entry->fn == fn) return entry->method;
+    }
+}

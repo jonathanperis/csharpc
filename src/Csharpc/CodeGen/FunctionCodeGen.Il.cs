@@ -471,7 +471,7 @@ public sealed partial class FunctionCodeGen
         List<LLVMValueRef> clauses = [];
         for (var x = t; x is not null; x = x.Outer)
             foreach (var c in x.Clauses)
-                if (c.Kind == ExceptionRegionKind.Filter) clauses.Add(IlEhTryOf(x).ClauseOf(c)); // the personality runs it
+                if (c.Kind == ExceptionRegionKind.Filter || IsIlSharedCatch(c)) clauses.Add(IlEhTryOf(x).ClauseOf(c)); // the personality runs it
                 else if (c.Kind == ExceptionRegionKind.Catch && IsCatchAllType(S(c.CatchType!)))
                     clauses.Add(LlvmContext.Null(L.Ptr));
                 else if (c.Kind == ExceptionRegionKind.Catch)
@@ -526,6 +526,11 @@ public sealed partial class FunctionCodeGen
                 {
                     var enter = NewBlock("il.catch");
                     if (IsCatchAllType(S(clause.CatchType!))) _b.Br(enter);
+                    else if (IsIlSharedCatch(clause))
+                    {
+                        var chosen = CallRuntime("csrt_eh_selected", L.I32, [L.Ptr, L.Ptr, L.Ptr], exception, eh!.Record, eh.ClauseOf(clause));
+                        _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, chosen, L.ConstInt(L.I32, 0)), enter, next);
+                    }
                     else
                     {
                         var matched = CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], exception, IlCatchTypeInfo(clause.CatchType!));

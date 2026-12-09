@@ -45,7 +45,7 @@ public sealed partial class ModuleCodeGen
     // Open generic registrations: service definition -> implementation definitions (with what they keep).
     private readonly Dictionary<INamedTypeSymbol, List<(INamedTypeSymbol Implementation, int Kinds)>> _openGenericPairs = new(SymbolEqualityComparer.Default);
     private int _closedServicesScanned;
-    private LLVMValueRef _reflectionTable, _delegateMethodTable, _delegateSignatureTable, _defaultMemberTable;
+    private LLVMValueRef _reflectionTable, _delegateMethodTable, _virtualDelegateMethodTable, _delegateSignatureTable, _defaultMemberTable;
     // Delegate types the program names (typeof(D)): MethodInfo.CreateDelegate checks a method against their Invoke.
     private readonly HashSet<INamedTypeSymbol> _delegateSignatureTypes = new(SymbolEqualityComparer.Default);
     private readonly Queue<INamedTypeSymbol> _delegateSignatureQueue = new();
@@ -55,6 +55,10 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<nint, (LLVMValueRef Fn, IMethodSymbol Method, bool SourceLambda, string Name)> _delegateCreations = [];
     private readonly Dictionary<nint, (string Fn, MethodRecordData Record)> _delegateMethods = [];
     private readonly HashSet<nint> _delegateDescribed = [];
+    private readonly Dictionary<IMethodSymbol, List<ClassLayout>> _virtualDelegateRoots = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, HashSet<(int Slot, string? Instantiation)>> _interfaceDelegateSlots = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<(nint TargetMt, string Fn), (LLVMValueRef TargetMt, string Fn, MethodRecordData Record)> _virtualDelegateMethods = [];
+    private readonly HashSet<(nint TargetMt, string Fn)> _virtualDelegateDescribed = [];
     private SyntaxNode? _reflectionSyntax;
 
     private sealed class ReflectionEntry
@@ -170,6 +174,14 @@ public sealed partial class ModuleCodeGen
         if (_delegateMethodTable.IsNull)
             _delegateMethodTable = Module.AddGlobal("csharpc.delegatemethods", TypeTableHeader, constant: true, linkage: LLVMLinkage.Private);
         return _delegateMethodTable;
+    }
+
+    /// <summary>The csrt_VirtualDelegateMethodTable behind Delegate.Method for virtual/interface slots (only emitted when Delegate.Method is read).</summary>
+    internal LLVMValueRef VirtualDelegateMethodTable()
+    {
+        if (_virtualDelegateMethodTable.IsNull)
+            _virtualDelegateMethodTable = Module.AddGlobal("csharpc.virtualdelegatemethods", TypeTableHeader, constant: true, linkage: LLVMLinkage.Private);
+        return _virtualDelegateMethodTable;
     }
 
     // ======================================================================================
@@ -405,7 +417,7 @@ public sealed partial class ModuleCodeGen
     private bool EmitReflectionMetadata()
     {
         var rooted = CloseReflectionInstantiations();
-        if (_reflectionTable.IsNull && _delegateMethodTable.IsNull) return DescribeDelegateSignatures() | rooted;
+        if (_reflectionTable.IsNull && _delegateMethodTable.IsNull && _virtualDelegateMethodTable.IsNull) return DescribeDelegateSignatures() | rooted;
         var any = rooted | CloseOpenGenericRegistrations() | DescribeDelegateMethods() | DescribeDelegateSignatures();
         if (_reflectionTable.IsNull) return any;
         any |= DescribeTypeAttributes();
@@ -1752,6 +1764,106 @@ public sealed partial class ModuleCodeGen
             }
             catch (CompileError error) { Errors.Add(error); }
         }
+        any |= DescribeVirtualDelegateMethods();
+        return any;
+    }
+
+    internal void NoteVirtualDelegateSlot(IMethodSymbol root, ClassLayout receiver)
+    {
+        if (!_virtualDelegateRoots.TryGetValue(root, out var receivers)) _virtualDelegateRoots[root] = receivers = [];
+        if (!receivers.Contains(receiver)) receivers.Add(receiver);
+    }
+
+    internal void NoteInterfaceDelegateSlot(INamedTypeSymbol itf, int index)
+    {
+        var definition = itf.OriginalDefinition;
+        if (!_interfaceDelegateSlots.TryGetValue(definition, out var slots)) _interfaceDelegateSlots[definition] = slots = [];
+        slots.Add((index, InterfaceDispatchKey(itf)));
+    }
+
+    private bool VirtualDelegateMatches(ClassLayout tableLayout, ClassLayout receiverLayout)
+    {
+        var target = receiverLayout.Type;
+        if (!IsCanonDependent(target))
+        {
+            for (var l = tableLayout; l is not null; l = l.Base)
+                if (SymbolEqualityComparer.Default.Equals(l.Type, target)) return true;
+            return false;
+        }
+        var targetDef = target.OriginalDefinition;
+        for (var l = tableLayout; l is not null; l = l.Base)
+            if (SymbolEqualityComparer.Default.Equals(l.Type.OriginalDefinition, targetDef)
+                && SharedGenericsInfo.CanonicalizeArguments(l.Type) is { } canonical
+                && SymbolEqualityComparer.Default.Equals(canonical, target))
+                return true;
+        return false;
+    }
+
+    private bool DescribeVirtualDelegateMethods()
+    {
+        if (_virtualDelegateMethodTable.IsNull || (_virtualDelegateRoots.Count == 0 && _interfaceDelegateSlots.Count == 0)) return false;
+        var any = false;
+        void Record(LLVMValueRef targetMt, LLVMValueRef fn, IMethodSymbol impl)
+        {
+            if (fn.IsNull) return;
+            var fnName = Native.LLVMGetValueName(fn);
+            var key = (targetMt.Handle, fnName);
+            if (!_virtualDelegateDescribed.Add(key)) return;
+            any = true;
+            try { _virtualDelegateMethods[key] = (targetMt, fnName, MethodRecord(impl, invoker: false)); }
+            catch (CompileError error) { Errors.Add(error); }
+        }
+        foreach (var table in _pendingMethodTables.ToList())
+        {
+            if (!IsConstructed(table.Layout) || IsCanonDependent(table.Layout.Type)) continue;
+            if (_virtualDelegateRoots.Count > 0)
+                foreach (var (root, slot) in table.Layout.SlotOf)
+                    if (table.RequestedSlots.Contains(slot)
+                        && _virtualDelegateRoots.TryGetValue(root, out var receivers)
+                        && receivers.Any(r => VirtualDelegateMatches(table.Layout, r)))
+                    {
+                        if (table.Layout.VTable[slot] is { IsAbstract: false } impl)
+                            Record(table.Global, SlotFunction(impl), impl);
+                        else if (table.Layout.VTable[slot] is null && slot < ClassLayout.ObjectSlotCount)
+                            Record(table.Global, RuntimeSlotFunction(slot switch
+                            {
+                                ClassLayout.ToStringSlot => "csrt_object_to_string_default",
+                                ClassLayout.EqualsSlot => "csrt_object_equals_default",
+                                _ => "csrt_object_get_hash_code_default",
+                            }), root);
+                    }
+            if (_interfaceDelegateSlots.Count > 0)
+                for (var j = 0; j < table.Interfaces.Count; j++)
+                {
+                    var (itf, members, _) = table.Interfaces[j];
+                    if (!_interfaceDelegateSlots.TryGetValue(itf.OriginalDefinition, out var slots)) continue;
+                    var dispatchKey = InterfaceDispatchKey(itf);
+                    foreach (var (slot, slotKey) in slots)
+                        if (slot < members.Count && table.RequestedInterfaceSlots.Contains((j, slot))
+                            && DispatchReaches((slot, slotKey), dispatchKey))
+                        {
+                            var (impl, fn) = ResolveInterfaceImplementation(table.Layout, members[slot]);
+                            if (impl is not null) Record(table.Global, fn, impl);
+                        }
+                }
+        }
+        if (_interfaceDelegateSlots.Count > 0)
+            foreach (var (structType, sl) in _structs.ToList())
+            {
+                if (sl.MethodTable.IsNull || IsCanonDependent(structType)) continue;
+                foreach (var itf in structType.AllInterfaces)
+                {
+                    if (!_interfaceDelegateSlots.TryGetValue(itf.OriginalDefinition, out var slots)) continue;
+                    var dispatchKey = InterfaceDispatchKey(itf);
+                    var members = InterfaceSlots(itf);
+                    foreach (var (slot, slotKey) in slots)
+                        if (slot < members.Count && DispatchReaches((slot, slotKey), dispatchKey)
+                            && structType.FindImplementationForInterfaceMember(members[slot]) is IMethodSymbol impl
+                            && !impl.IsAbstract
+                            && (IsUserMethod(impl) || (IsPointerLibraryStruct(structType) && !SymbolEqualityComparer.Default.Equals(CoreLib.Map(impl), impl))))
+                            Record(sl.MethodTable, UnboxingThunk(impl, slot: true), impl);
+                }
+            }
         return any;
     }
 
@@ -1990,6 +2102,18 @@ public sealed partial class ModuleCodeGen
                 entries.Add(Llvm.ConstStruct(Checked(Module.GetFunction(fn), "delegate function of " + record.Method), global));
             }
             Native.LLVMSetInitializer(_delegateMethodTable, Header(ConstTable("csharpc.delegatemethods.entries", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), entries), entries.Count));
+        }
+        if (!_virtualDelegateMethodTable.IsNull)
+        {
+            var entries = new List<LLVMValueRef>();
+            var recordGlobals = new Dictionary<MethodRecordData, LLVMValueRef>(ReferenceEqualityComparer.Instance);
+            foreach (var (targetMt, fn, record) in _virtualDelegateMethods.Values)
+            {
+                if (!recordGlobals.TryGetValue(record, out var global))
+                    recordGlobals[record] = global = Module.AddGlobal("csharpc.reflection.method", MethodRecordType, MethodRecordConstant(record), constant: true, linkage: LLVMLinkage.Private);
+                entries.Add(Llvm.ConstStruct(targetMt, Checked(Module.GetFunction(fn), "virtual delegate function of " + record.Method), global));
+            }
+            Native.LLVMSetInitializer(_virtualDelegateMethodTable, Header(ConstTable("csharpc.virtualdelegatemethods.entries", Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr), entries), entries.Count));
         }
         if (!_defaultMemberTable.IsNull)
         {

@@ -412,6 +412,12 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef GenericVirtualCall(IMethodSymbol target, LLVMValueRef self, LLVMValueRef[] args)
     {
         _m.NoteVirtualCall(target);
+        if (_m.IsCanonDependentMethod(target))
+        {
+            var dispatcherFn = LoadSharedHandle(SharedHandle.GenericVirtualDispatcher, target);
+            var sharedCall = _b.Call(_m.FunctionTypeOf(target, includeInstantiating: false), dispatcherFn, args);
+            return target.ReturnsVoid ? default : sharedCall;
+        }
         var dispatcher = _m.GenericInterfaceDispatcherFor(target);
         var call = _b.Call(dispatcher.Type, dispatcher.Fn, args);
         return target.ReturnsVoid ? default : call;
