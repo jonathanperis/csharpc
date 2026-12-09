@@ -76,7 +76,7 @@ public sealed partial class ModuleCodeGen
             return;
         }
         foreach (var i in (IEnumerable<INamedTypeSymbol>)[itf, .. itf.AllInterfaces])
-            if ((i.IsGenericType ? !TypeSubstitution.IsOpen(i) : IsNonGenericArrayInterface(i))
+            if ((i.IsGenericType ? IsGenericArrayInterface(i) : IsNonGenericArrayInterface(i))
                 && _arrayInterfaces.Add(i))
             {
                 _arrayInterfaceOrder.Add(i);
@@ -84,6 +84,10 @@ public sealed partial class ModuleCodeGen
                 if (s_whyLowered is not null) Console.Error.WriteLine($"array interface {i.ToDisplayString()} (as {itf.ToDisplayString()}) by {_currentCaller?.ToDisplayString() ?? _whyContext}");
             }
     }
+
+    private static bool IsGenericArrayInterface(INamedTypeSymbol itf) =>
+        itf.IsGenericType && itf.TypeArguments.Length == 1 && !TypeSubstitution.IsOpen(itf)
+        && s_arrayGenericInterfaces.Contains(itf.OriginalDefinition.ToDisplayString());
 
     private static readonly HashSet<string> s_arrayGenericInterfaces =
     [

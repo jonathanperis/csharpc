@@ -88,10 +88,10 @@ public sealed record CompilerOptions
     /// </summary>
     public bool AllowUnsupported { get; set; }
     /// <summary>
-    /// --shared-generics (or CSHARPC_SHARED_GENERICS=1): compile generic code over reference types once per canonical form (ADR 0026).
-    /// Being built in steps; off by default, and nothing in the output depends on it yet.
+    /// --shared-generics / --no-shared-generics (or CSHARPC_SHARED_GENERICS=0 to disable): compile generic code over reference
+    /// types once per canonical form (ADR 0026). On by default; --no-shared-generics stays for one release as a way back.
     /// </summary>
-    public bool SharedGenerics { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_SHARED_GENERICS") == "1";
+    public bool SharedGenerics { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_SHARED_GENERICS") != "0";
     public bool ShowWarnings { get; set; }
     public bool ImplicitUsings { get; set; } = true;
     public HardeningLevel Hardening { get; set; } = HardeningLevel.Default;
@@ -190,7 +190,8 @@ public sealed record CompilerOptions
           --gc-concurrent        Emit the concurrent marker's write barrier (experimental, docs/adr/0020)
           --gc-nursery           Emit heap write barriers and enable the non-moving nursery by default
                                  (also CSHARPC_GC_NURSERY=1; off by default — see docs/adr/0004)
-          --shared-generics      Shared generic code for reference types (ADR 0026; in development, off by default)
+          --shared-generics      Shared generic code for reference types (ADR 0026; default)
+          --no-shared-generics   Compile every reference-type generic instantiation separately
           --stack-traces         Record stack traces in every program (default: only programs that print
                                  an exception or read Exception.StackTrace)
           --allow-unsupported    Porting aid: link even when methods use constructs csharpc can't compile yet; each such
@@ -308,6 +309,7 @@ public sealed record CompilerOptions
                 case "--stack-traces": o.StackTraces = true; break;
                 case "--allow-unsupported": o.AllowUnsupported = true; break;
                 case "--shared-generics": o.SharedGenerics = true; break;
+                case "--no-shared-generics": o.SharedGenerics = false; break;
                 case "--hardening": o.Hardening = Driver.Hardening.Parse(Next()); break;
                 case "--sanitize": o.Sanitize = Next(); break;
                 case var _ when a.StartsWith("--sanitize="): o.Sanitize = a["--sanitize=".Length..]; break;

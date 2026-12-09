@@ -203,7 +203,8 @@ public sealed partial class FunctionCodeGen
         // Shared generic code (ADR 0026): a receiver typed by a canonical form (List<__Canon0>, __Canon0[]) is some exact instantiation at
         // run time, so the call is dispatched through the object it is, never bound to the canonical form's own implementation (which may
         // be a method the eligibility analysis kept exact: List<T>'s IEnumerable<T>.GetEnumerator boxes its struct enumerator).
-        if (canonicalReceiver && staticType is IArrayTypeSymbol && !_m.IsCanonDependent(target.ContainingType)) _m.RequestArrayInterface(target.ContainingType);
+        if (canonicalReceiver && (staticType is IArrayTypeSymbol || _m.SharedGenericsInfo.IsMarker(staticType!)) && !_m.IsCanonDependent(target.ContainingType))
+            _m.RequestArrayInterface(target.ContainingType);
         // Devirtualize when the receiver's type is known to be a class / primitive.
         // Not when a subclass re-implements the interface: its implementation replaces the static type's for those objects.
         if (staticType is not null && !canonicalReceiver && staticType.TypeKind is not (TypeKind.Interface or TypeKind.TypeParameter)

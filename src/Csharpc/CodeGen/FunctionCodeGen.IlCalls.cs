@@ -188,8 +188,10 @@ public sealed partial class FunctionCodeGen
         // An interface call on an array (IL converts T[] / Array to IList implicitly, without an instruction):
         // the arrays' interface maps must include it, as for a source conversion.
         if (receiver is { Type: { } receiverType } && !method.IsStatic && method.ContainingType.TypeKind == TypeKind.Interface
-            // (An `object` receiver: a stack slot that merged an array with another type, IlMergeEntryTypes.)
-            && S(receiverType) is IArrayTypeSymbol or { SpecialType: SpecialType.System_Array or SpecialType.System_Object }
+            // (An `object` receiver: a stack slot that merged an array with another type, IlMergeEntryTypes; a canonical marker may hold T[].)
+            && (S(receiverType) is IArrayTypeSymbol or { SpecialType: SpecialType.System_Array or SpecialType.System_Object }
+                || _m.SharedGenericsInfo.IsMarker(S(receiverType))
+                || (constrained is not null && _m.SharedGenericsInfo.IsMarker(S(constrained))))
             && S(method.ContainingType) is INamedTypeSymbol arrayInterface)
             _m.RequestArrayInterface(arrayInterface);
         if (args is [{ Constant: string typeName }, ..] && IsGetTypeByName(method)) _m.NoteTypeByName(typeName);
@@ -534,6 +536,9 @@ public sealed partial class FunctionCodeGen
             case ("System.Type", "op_Equality" or "op_Inequality") when _il?.CurrentBlock is { } current && IlTypeEqualityConstant(current, _ilIndex, method) is { } equal
                 && IlTypeofFoldedAt(_ilIndex - 1):
                 return I4(equal ? 1 : 0);
+            case ("System.Type", "get_IsValueType" or "get_IsEnum") when _il?.CurrentBlock is { } current && IlTypeQueryConstant(current, _ilIndex, method) is { } queryResult
+                && IlTypeofFoldedAt(_ilIndex - 1):
+                return I4(queryResult ? 1 : 0);
             case ("System.Type", "GetTypeFromHandle") when args is [{ Kind: IlKind.Token, Symbol: ITypeSymbol type }]:
             {
                 var st = S(type);

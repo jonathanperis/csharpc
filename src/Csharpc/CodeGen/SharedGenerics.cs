@@ -1024,6 +1024,10 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             foreach (var (op, symbol) in code.Steps)
             {
                 if (symbol is null) continue;
+                var dynamicOwner = symbol as ITypeSymbol ?? symbol.ContainingType;
+                if (dynamicOwner is INamedTypeSymbol { Name: "Binder", ContainingNamespace: { Name: "RuntimeBinder", ContainingNamespace: { Name: "CSharp", ContainingNamespace.Name: "Microsoft" } } }
+                    or INamedTypeSymbol { Name: "CallSite", ContainingNamespace: { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace.Name: "System" } } })
+                    return "dynamic operation";
                 if (op == ILOpCode.Newarr && symbol is ITypeSymbol newarrElement)
                 {
                     var el = subst.Apply(newarrElement);
@@ -1114,13 +1118,19 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     {
                         var si = subst.Apply(i.TypeOperand);
                         if (si.IsValueType && MentionsMarker(si)) return new SharingReason("type test against ", si);
+                        if (i.ValueOperand.Type is { } ivt && subst.Apply(ivt) is { IsValueType: true } svt && MentionsMarker(svt)
+                            && !SymbolEqualityComparer.Default.Equals(svt, si))
+                            return new SharingReason("boxing of ", svt);
                         break;
                     }
-                    case IPatternOperation p when p.NarrowedType is { } pn:
+                    case IPatternOperation p:
                     {
-                        var spn = subst.Apply(pn);
-                        if (spn.IsValueType && MentionsMarker(spn) && !SymbolEqualityComparer.Default.Equals(spn, subst.Apply(p.InputType)))
+                        var sin = p.InputType is { } pit ? subst.Apply(pit) : null;
+                        var spn = p.NarrowedType is { } pn ? subst.Apply(pn) : null;
+                        if (spn is { IsValueType: true } && MentionsMarker(spn) && !SymbolEqualityComparer.Default.Equals(spn, sin))
                             return new SharingReason("pattern over ", spn);
+                        if (sin is { IsValueType: true } && MentionsMarker(sin) && spn is not null && !spn.IsValueType)
+                            return new SharingReason("boxing of ", sin);
                         break;
                     }
                     case IFieldReferenceOperation { Field.IsStatic: true } f when WithoutCanonicalSubst(f.Field) is { } sfUn:
@@ -1628,15 +1638,25 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 }
             var hasTypeofOverT = steps.Any(st => st.OpCode == ILOpCode.Ldtoken && st.Symbol is ITypeSymbol t && MentionsTypeParameter(t));
             for (var i = 0; i + 1 < steps.Count; i++)
+            {
+                if (steps[i] is { OpCode: ILOpCode.Constrained, Symbol: ITypeSymbol staticConstrained }
+                    && MentionsTypeParameter(staticConstrained)
+                    && steps[i + 1].Symbol is IMethodSymbol { IsStatic: true, ContainingType.TypeKind: TypeKind.Interface } staticInterfaceMethod)
+                    return new SharingReason("static abstract interface call ", staticInterfaceMethod);
                 if (steps[i] is { OpCode: ILOpCode.Constrained, Symbol: ITypeParameterSymbol constrainedOn }
                     && steps[i + 1].Symbol is IMethodSymbol { ContainingType.TypeKind: TypeKind.Interface } calledMethod
                     && ConstrainedThroughOtherParameter(constrainedOn, calledMethod))
                     return new SharingReason("constrained call on a type parameter through ", calledMethod.ContainingType);
+            }
             for (var i = 0; i < steps.Count; i++)
             {
                 var (op, symbol) = steps[i];
                 if (op is ILOpCode.Mkrefany or ILOpCode.Refanyval or ILOpCode.Refanytype) return "typed references";
                 if (symbol is null) continue;
+                var dynamicOwner = symbol as ITypeSymbol ?? symbol.ContainingType;
+                if (dynamicOwner is INamedTypeSymbol { Name: "Binder", ContainingNamespace: { Name: "RuntimeBinder", ContainingNamespace: { Name: "CSharp", ContainingNamespace.Name: "Microsoft" } } }
+                    or INamedTypeSymbol { Name: "CallSite", ContainingNamespace: { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace.Name: "System" } } })
+                    return "dynamic operation";
                 // `constrained. S<T>; callvirt I.M`: lowering calls S<T>'s own method, which the token does not name (the call names I.M).
                 if (op is ILOpCode.Constrained && symbol is ITypeSymbol { IsValueType: true } constrainedType
                     && (MentionsTypeParameter(constrainedType)
@@ -1704,6 +1724,27 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             {
                 if (op is IAnonymousFunctionOperation or ILocalFunctionOperation or IDelegateCreationOperation) return "closure or delegate";
                 if (op.Type is { } opType && WithoutCanonicalForm(opType) is { } uncanonical) return new SharingReason("uses ", uncanonical, " (no canonical form)");
+                if (op is IInvocationOperation { ConstrainedToType: { } staticInvConstrained, TargetMethod: { IsStatic: true, ContainingType.TypeKind: TypeKind.Interface } staticInv }
+                    && MentionsTypeParameter(staticInvConstrained))
+                    return new SharingReason("static abstract interface call ", staticInv);
+                if (op is IPropertyReferenceOperation { ConstrainedToType: { } staticPropConstrained, Property: { IsStatic: true, ContainingType.TypeKind: TypeKind.Interface } staticProp }
+                    && MentionsTypeParameter(staticPropConstrained))
+                    return new SharingReason("static abstract interface call ", staticProp);
+                if (op is IBinaryOperation { ConstrainedToType: { } staticBinConstrained, OperatorMethod: { IsStatic: true, ContainingType.TypeKind: TypeKind.Interface } staticBin }
+                    && MentionsTypeParameter(staticBinConstrained))
+                    return new SharingReason("static abstract interface call ", staticBin);
+                if (op is IUnaryOperation { ConstrainedToType: { } staticUnConstrained, OperatorMethod: { IsStatic: true, ContainingType.TypeKind: TypeKind.Interface } staticUn }
+                    && MentionsTypeParameter(staticUnConstrained))
+                    return new SharingReason("static abstract interface call ", staticUn);
+                if (op is IConversionOperation { ConstrainedToType: { } staticConvConstrained, OperatorMethod: { IsStatic: true, ContainingType.TypeKind: TypeKind.Interface } staticConv }
+                    && MentionsTypeParameter(staticConvConstrained))
+                    return new SharingReason("static abstract interface call ", staticConv);
+                if (op is IIncrementOrDecrementOperation { ConstrainedToType: { } staticIncConstrained, OperatorMethod: { IsStatic: true, ContainingType.TypeKind: TypeKind.Interface } staticInc }
+                    && MentionsTypeParameter(staticIncConstrained))
+                    return new SharingReason("static abstract interface call ", staticInc);
+                if (op is ICompoundAssignmentOperation { ConstrainedToType: { } staticCompConstrained, OperatorMethod: { IsStatic: true, ContainingType.TypeKind: TypeKind.Interface } staticComp }
+                    && MentionsTypeParameter(staticCompConstrained))
+                    return new SharingReason("static abstract interface call ", staticComp);
                 if (op is IInvocationOperation { TargetMethod: { ContainingType.TypeKind: TypeKind.Interface } invokedMethod, Instance: { } typed }
                     && Receiver(typed).Type is ITypeParameterSymbol constrainedOn && ConstrainedThroughOtherParameter(constrainedOn, invokedMethod))
                     return new SharingReason("constrained call on a type parameter through ", invokedMethod.ContainingType);
@@ -1713,8 +1754,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 if (hasTypeofOverT && op is IInvocationOperation exactConsumer
                     && (RequiresExactTypeOf(exactConsumer.TargetMethod) || RequiresExactTypeOf(Redirected(exactConsumer.TargetMethod))))
                     return new SharingReason("exact typeof consumer ", exactConsumer.TargetMethod);
-                if (op.Kind is OperationKind.DynamicInvocation or OperationKind.DynamicMemberReference or OperationKind.DynamicObjectCreation
-                    or OperationKind.DynamicIndexerAccess) return "dynamic operation";
+                if (op.Type?.TypeKind == TypeKind.Dynamic
+                    || op.Kind is OperationKind.DynamicInvocation or OperationKind.DynamicMemberReference or OperationKind.DynamicObjectCreation
+                        or OperationKind.DynamicIndexerAccess) return "dynamic operation";
                 switch (op)
                 {
                     case ITypeOfOperation t when MentionsTypeParameter(t.TypeOperand):

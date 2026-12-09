@@ -83,6 +83,26 @@ public sealed partial class ModuleCodeGen
         _typeOfMt.TryGetValue(mt.Handle, out var described) && described is ITypeSymbol type && !TypeSubstitution.IsOpen(type)
             ? TypeFlags(RealType(type)) : null;
 
+    /// <summary>
+    /// Compile-time Type flag answer for a canonical-dependent type in shared generic code: a marker stands only for
+    /// closed plain reference types (never value types, enums, primitives, pointers, by-ref-like, open generics, or MD arrays),
+    /// and a constructed generic/array over markers fixes every flag except argument-dependent visibility/serializability.
+    /// </summary>
+    internal bool? KnownCanonicalTypeFlag(ITypeSymbol type, ulong mask)
+    {
+        if (!IsCanonDependent(type) || TypeSubstitution.IsOpen(type)) return null;
+        if (SharedGenericsInfo.IsMarker(type))
+        {
+            const ulong markerAlwaysFalse = TI.ValueType | TI.Enum | TI.Primitive | TI.Pointer | TI.ByRefLike
+                | TI.Nullable | TI.GenericParameter | TI.GenericDefinition | TI.ContainsGenericParameters
+                | TI.VariableBoundArray;
+            return (mask & markerAlwaysFalse) == mask ? false : null;
+        }
+        const ulong argDependent = TI.Visible | TI.Serializable | TI.MetadataSerializable;
+        if ((mask & argDependent) != 0) return null;
+        return (TypeFlags(RealType(type)) & mask) != 0;
+    }
+
     /// <summary>csrt_TypeInfoTable.</summary>
     private LLVMTypeRef TypeInfoTableType => Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
     /// <summary>csrt_TypeNameTable.</summary>

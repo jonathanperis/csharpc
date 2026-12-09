@@ -1,0 +1,32 @@
+arr.is=2
+list.is=3
+str.is=-1
+arr.as=2
+arr.constrained=2
+list.constrained=4
+String:val=False,enum=False,cls=True,itf=False,arr=False,arrT=True,listG=True,isStr=True
+Alpha:val=False,enum=False,cls=True,itf=False,arr=False,arrT=True,listG=True,isStr=False
+IMarked:val=False,enum=False,cls=False,itf=True,arr=False,arrT=True,listG=True,isStr=False
+String[]:val=False,enum=False,cls=True,itf=False,arr=True,arrT=True,listG=True,isStr=False
+cast.alpha=A1
+cast.null=True
+cast.iface=M:A1
+cast.arr=2
+cast.cov=2
+as.ok=A1
+as.no=True
+cast.fail=True
+id.a=Alpha:Alpha:M:A1 m=IdentityProbe`1.Describe canon=False
+id.b=Beta:Beta:M:B1 m=IdentityProbe`1.Describe canon=False
+trace.msg=boom:M:A1 hasCanon=False
+static.a=TA:11
+static.b=TB:22
+boxpat.alpha=S(M:A1)
+boxpat.beta=S(M:B1)
+dyn=hi-there
+del.cov=deleg-ok
+del.contra=act:v1
+dual.a=dualA:A1
+dual.b=dualB:B1
+str.enum=5
+arr.list=A1
