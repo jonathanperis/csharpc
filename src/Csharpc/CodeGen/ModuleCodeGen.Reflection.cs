@@ -132,6 +132,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>typeof(D) for a delegate type D: its Invoke signature may be needed by CreateDelegate.</summary>
     internal void NoteDelegateType(INamedTypeSymbol type)
     {
+        if (IsCanonDependent(type)) return;
         if (type.TypeKind == TypeKind.Delegate && type.DelegateInvokeMethod is not null && !TypeSubstitution.IsOpen(type) && _delegateSignatureTypes.Add(type))
             _delegateSignatureQueue.Enqueue(type);
     }
@@ -184,6 +185,11 @@ public sealed partial class ModuleCodeGen
     /// <summary>Keeps metadata for the members of <paramref name="type"/> that <paramref name="kinds"/> names.</summary>
     internal void MarkDynamicallyAccessed(ITypeSymbol type, int kinds, string? name = null)
     {
+        if (IsCanonDependent(type))
+        {
+            if (!TryNoteSharedDynamicallyAccessed(type, kinds, name)) CheckNotCanonical(type, "dynamically-accessed reflection metadata");
+            return;
+        }
         if ((kinds & DamNestedTypes) != 0 && name is null && type is INamedTypeSymbol owner && !TypeSubstitution.IsOpen(owner)) MarkNestedTypes(owner, kinds);
         kinds &= DamConstructors | DamMethods | DamProperties | DamFields | DamEvents;
         if (s_traceDam) Console.Error.WriteLine($"[csharpc] keep {kinds:x} {(name is null ? "(all)" : name)} of {type} by {_currentCaller?.ToDisplayString() ?? _whyContext}");

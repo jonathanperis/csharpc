@@ -532,8 +532,8 @@ public sealed partial class FunctionCodeGen
                 && IlTypeofFoldedAt(_ilIndex - 1):
                 return I4(equal ? 1 : 0);
             case ("System.Type", "GetTypeFromHandle") when args is [{ Kind: IlKind.Token, Symbol: ITypeSymbol type }]:
-                // (in shared generic code typeof(T) is a run-time value: nothing may resolve reflection against the marker)
-                return new IlEntry(IlKind.Ref, TypeObject(S(type), IlAt()), method.ReturnType) { NonNull = true, Symbol = _m.IsCanonDependent(S(type)) ? null : S(type) };
+                // Exact reflection consumers and intrinsics guard against canonical markers themselves; keeping Symbol lets DAM tracking see typeof(T).
+                return new IlEntry(IlKind.Ref, TypeObject(S(type), IlAt()), method.ReturnType) { NonNull = true, Symbol = S(type) };
             // typeof(X).GetTypeInfo() is the Type object itself: X stays known for the reflection that follows.
             case ("System.Reflection.IntrospectionExtensions", "GetTypeInfo") when args is [{ Kind: IlKind.Ref, NonNull: true, Symbol: ITypeSymbol known } typeObject]:
                 return new IlEntry(IlKind.Ref, IlRef(typeObject), method.ReturnType) { NonNull = true, Symbol = known };
@@ -562,15 +562,15 @@ public sealed partial class FunctionCodeGen
             }
             // typeof(T).IsValueType after monomorphization (ImmutableExtensions.IsValueType<T>(), generic fast paths).
             // typeof(X).TypeHandle: the handle keeps X known, for RuntimeHelpers.RunClassConstructor next.
-            case ("System.Type", "get_TypeHandle") when receiver is { Kind: IlKind.Ref, Symbol: ITypeSymbol handled0 } && handled0 is not ITypeParameterSymbol:
+            case ("System.Type", "get_TypeHandle") when receiver is { Kind: IlKind.Ref, Symbol: ITypeSymbol handled0 } && handled0 is not ITypeParameterSymbol && !_m.IsCanonDependent(S(handled0)):
                 return IlPush(CallCoreLib("TypeHandles", "HandleOf", IlRef(receiver)), method.ReturnType) with { Symbol = S(handled0) };
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Value, Symbol: INamedTypeSymbol cctorOfHandle }]:
+            case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Value, Symbol: INamedTypeSymbol cctorOfHandle }] && !_m.IsCanonDependent(S(cctorOfHandle)):
                 EnsureClassInitialized(cctorOfHandle);
                 return handled;
-            case ("System.Type", "get_IsValueType") when receiver is { Symbol: ITypeSymbol known } && known is not ITypeParameterSymbol:
+            case ("System.Type", "get_IsValueType") when receiver is { Symbol: ITypeSymbol known } && known is not ITypeParameterSymbol && !_m.IsCanonDependent(S(known)):
                 return I4(known.IsValueType ? 1 : 0);
             // RuntimeHelpers.RunClassConstructor(typeof(X).TypeHandle): X's static initialization, now.
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Token, Symbol: ITypeSymbol cctorType }]:
+            case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Token, Symbol: ITypeSymbol cctorType }] && !_m.IsCanonDependent(S(cctorType)):
                 if (S(cctorType) is INamedTypeSymbol cctorNamed) EnsureClassInitialized(cctorNamed);
                 return handled;
             case ("System.Runtime.CompilerServices.RuntimeHelpers", "InitializeArray") when args is [var array, { Kind: IlKind.Token, Symbol: IFieldSymbol field }]:

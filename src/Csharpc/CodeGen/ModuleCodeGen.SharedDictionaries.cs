@@ -46,12 +46,40 @@ public sealed partial class ModuleCodeGen
         /// <summary>Array interfaces over T a canonical body converts a T[] to (e.g. passing T[] to Func&lt;IEnumerable&lt;T&gt;, int&gt;).</summary>
         public readonly List<INamedTypeSymbol> ArrayInterfaces = [];
         public readonly HashSet<INamedTypeSymbol> ArrayInterfaceSet = new(SymbolEqualityComparer.Default);
+        /// <summary>Dynamically accessed reflection requests over marker-dependent types, replayed per exact instantiation.</summary>
+        public readonly List<(ITypeSymbol Type, int Kinds, string? Name)> DynamicallyAccessed = [];
+        public readonly HashSet<(ITypeSymbol, int, string?)> DynamicallyAccessedSet = new(new DynamicallyAccessedComparer());
+        /// <summary>Reflection root types mentioning markers, replayed per exact instantiation.</summary>
+        public readonly List<(ITypeSymbol Type, bool FrameworkCaller)> ReflectionRoots = [];
+        public readonly HashSet<(ITypeSymbol, bool)> ReflectionRootSet = new(new ReflectionRootComparer());
+        /// <summary>Program instantiations mentioning markers created in canonical user code, replayed per exact instantiation.</summary>
+        public readonly List<ITypeSymbol> ProgramInstantiations = [];
+        public readonly HashSet<ITypeSymbol> ProgramInstantiationSet = new(SymbolEqualityComparer.Default);
+        /// <summary>Constructed user class types mentioning markers, replayed per exact instantiation.</summary>
+        public readonly List<ITypeSymbol> ConstructedTypes = [];
+        public readonly HashSet<ITypeSymbol> ConstructedTypeSet = new(SymbolEqualityComparer.Default);
     }
 
     private sealed class DispatchComparer : IEqualityComparer<(IMethodSymbol, int)>
     {
         public bool Equals((IMethodSymbol, int) a, (IMethodSymbol, int) b) => a.Item2 == b.Item2 && SymbolEqualityComparer.Default.Equals(a.Item1, b.Item1);
         public int GetHashCode((IMethodSymbol, int) d) => HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(d.Item1), d.Item2);
+    }
+
+    private sealed class DynamicallyAccessedComparer : IEqualityComparer<(ITypeSymbol, int, string?)>
+    {
+        public bool Equals((ITypeSymbol, int, string?) a, (ITypeSymbol, int, string?) b) =>
+            a.Item2 == b.Item2 && string.Equals(a.Item3, b.Item3, StringComparison.Ordinal) && SymbolEqualityComparer.Default.Equals(a.Item1, b.Item1);
+        public int GetHashCode((ITypeSymbol, int, string?) d) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(d.Item1), d.Item2, d.Item3);
+    }
+
+    private sealed class ReflectionRootComparer : IEqualityComparer<(ITypeSymbol, bool)>
+    {
+        public bool Equals((ITypeSymbol, bool) a, (ITypeSymbol, bool) b) =>
+            a.Item2 == b.Item2 && SymbolEqualityComparer.Default.Equals(a.Item1, b.Item1);
+        public int GetHashCode((ITypeSymbol, bool) d) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(d.Item1), d.Item2);
     }
 
     /// <summary>
@@ -149,8 +177,105 @@ public sealed partial class ModuleCodeGen
         var dictionary = instance.Dictionary;
         dictionary.Instances.Add(instance);
         for (var slot = 0; slot < dictionary.Slots.Count; slot++) _pendingSharedFills.Enqueue((instance, slot));
-        foreach (var (target, index) in dictionary.Dispatches) NoteExactInterfaceDispatch(instance, target, index);
-        foreach (var itf in dictionary.ArrayInterfaces) RequestArrayInterface((INamedTypeSymbol)SharedGenericsInfo.Instantiate(itf, instance.Arguments));
+        for (var i = 0; i < dictionary.Dispatches.Count; i++)
+            NoteExactInterfaceDispatch(instance, dictionary.Dispatches[i].Target, dictionary.Dispatches[i].Index);
+        for (var i = 0; i < dictionary.ArrayInterfaces.Count; i++)
+            RequestArrayInterface((INamedTypeSymbol)SharedGenericsInfo.Instantiate(dictionary.ArrayInterfaces[i], instance.Arguments));
+        for (var i = 0; i < dictionary.DynamicallyAccessed.Count; i++)
+        {
+            var (type, kinds, name) = dictionary.DynamicallyAccessed[i];
+            ReplaySharedDynamicallyAccessed(instance, type, kinds, name);
+        }
+        for (var i = 0; i < dictionary.ReflectionRoots.Count; i++)
+        {
+            var (type, frameworkCaller) = dictionary.ReflectionRoots[i];
+            ReplaySharedReflectionRoot(instance, type, frameworkCaller);
+        }
+        for (var i = 0; i < dictionary.ProgramInstantiations.Count; i++)
+            ReplaySharedProgramInstantiation(instance, dictionary.ProgramInstantiations[i]);
+        for (var i = 0; i < dictionary.ConstructedTypes.Count; i++)
+            ReplaySharedConstructedType(instance, dictionary.ConstructedTypes[i]);
+    }
+
+    private SharedDictionary? CurrentSharedDictionary()
+    {
+        if (!SharedGenerics || !SharedGenericsInfo.Active || _currentCaller is null || !SharedGenericsInfo.IsShared(_currentCaller)) return null;
+        if (NeedsInstantiatingArgument(_currentCaller)) return MethodSharedDictionaryOf(_currentCaller);
+        if (_currentCaller.ContainingType is { TypeKind: TypeKind.Class } owner
+            && SharedGenericsInfo.CanonicalizeArguments(GetLayout(owner).Type) is { } canonicalOwner)
+            return SharedDictionaryOf(canonicalOwner);
+        return null;
+    }
+
+    internal bool TryNoteSharedDynamicallyAccessed(ITypeSymbol type, int kinds, string? name)
+    {
+        if (CurrentSharedDictionary() is not { } dictionary) return false;
+        if (!dictionary.DynamicallyAccessedSet.Add((type, kinds, name))) return true;
+        dictionary.DynamicallyAccessed.Add((type, kinds, name));
+        var count = dictionary.Instances.Count;
+        for (var i = 0; i < count; i++) ReplaySharedDynamicallyAccessed(dictionary.Instances[i], type, kinds, name);
+        return true;
+    }
+
+    internal bool TryNoteSharedReflectionRoot(ITypeSymbol type, bool frameworkCaller)
+    {
+        if (CurrentSharedDictionary() is not { } dictionary) return false;
+        if (!dictionary.ReflectionRootSet.Add((type, frameworkCaller))) return true;
+        dictionary.ReflectionRoots.Add((type, frameworkCaller));
+        var count = dictionary.Instances.Count;
+        for (var i = 0; i < count; i++) ReplaySharedReflectionRoot(dictionary.Instances[i], type, frameworkCaller);
+        return true;
+    }
+
+    internal bool TryNoteSharedProgramInstantiation(ITypeSymbol type)
+    {
+        if (CurrentSharedDictionary() is not { } dictionary) return false;
+        if (!dictionary.ProgramInstantiationSet.Add(type)) return true;
+        dictionary.ProgramInstantiations.Add(type);
+        var count = dictionary.Instances.Count;
+        for (var i = 0; i < count; i++) ReplaySharedProgramInstantiation(dictionary.Instances[i], type);
+        return true;
+    }
+
+    internal bool TryNoteSharedConstructedType(ITypeSymbol type)
+    {
+        if (CurrentSharedDictionary() is not { } dictionary) return false;
+        if (!dictionary.ConstructedTypeSet.Add(type)) return true;
+        dictionary.ConstructedTypes.Add(type);
+        var count = dictionary.Instances.Count;
+        for (var i = 0; i < count; i++) ReplaySharedConstructedType(dictionary.Instances[i], type);
+        return true;
+    }
+
+    private void ReplaySharedDynamicallyAccessed(SharedInstance instance, ITypeSymbol type, int kinds, string? name)
+    {
+        var exact = SharedGenericsInfo.Instantiate(type, instance.Arguments);
+        if (GenericDepth(exact) - 1 > MaxGenericDepth) return;
+        MarkDynamicallyAccessed(exact, kinds, name);
+    }
+
+    private void ReplaySharedReflectionRoot(SharedInstance instance, ITypeSymbol type, bool frameworkCaller)
+    {
+        var exact = SharedGenericsInfo.Instantiate(type, instance.Arguments);
+        if (GenericDepth(exact) - 1 > MaxGenericDepth) return;
+        if (frameworkCaller && !MentionsProgramOrPackageType(exact)) return;
+        KeepReflectionType(exact);
+    }
+
+    private void ReplaySharedProgramInstantiation(SharedInstance instance, ITypeSymbol type)
+    {
+        var exact = SharedGenericsInfo.Instantiate(type, instance.Arguments);
+        if (GenericDepth(exact) - 1 > MaxGenericDepth) return;
+        NoteProgramInstantiation(exact);
+    }
+
+    private void ReplaySharedConstructedType(SharedInstance instance, ITypeSymbol type)
+    {
+        var exact = SharedGenericsInfo.Instantiate(type, instance.Arguments);
+        if (GenericDepth(exact) - 1 > MaxGenericDepth) return;
+        if (exact is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsStatic: false } named && IsUserType(named)
+            && !TypeSubstitution.IsOpen(named))
+            NoteConstructed(GetLayout(named).MethodTable);
     }
 
     private readonly Dictionary<IMethodSymbol, SharedDictionary> _methodSharedDictionaries = new(SymbolEqualityComparer.Default);
@@ -401,7 +526,7 @@ public sealed partial class ModuleCodeGen
                 if (exact is INamedTypeSymbol { TypeKind: TypeKind.Interface } itf) RequestArrayInterface(itf);
                 return FunctionCodeGen.MethodTableFor(this, exact, null!);
             case SharedHandle.TypeOf:
-                if (exact is INamedTypeSymbol { TypeKind: TypeKind.Delegate } delegateType) NoteDelegateType(delegateType);
+                FunctionCodeGen.NoteTypeObject(this, exact);
                 return TypeMethodTable(exact, null!);
             case SharedHandle.Array:
                 return ArrayMethodTable(exact);
