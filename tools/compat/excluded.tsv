@@ -9,6 +9,7 @@ dotnet/samples	core/tutorials/using-on-mac-vs-full-solution/WordCounter/TestLibr
 dotnet/samples	core/tutorials/using-on-mac-vs-full-solution/WordCounter/TextUtils/TextUtils.csproj	not an executable
 dotnet/samples	csharp/expression-trees/expression-trees.csproj	NuGet package reference
 dotnet/samples	csharp/getting-started/console-webapiclient/webapiclient.csproj	network
+dotnet/samples	csharp/parallel/PLINQ/PLINQ.csproj	output depends on thread scheduling
 dotnet/samples	csharp/parallel/ParallelExtensionsExtras/ParallelExtensionsExtras.csproj	not an executable
 dotnet/samples	csharp/parallel/Raytracer/Raytracer.csproj	SDK Microsoft.NET.Sdk.WindowsDesktop
 dotnet/samples	csharp/parallel/Raytracer.Wpf/Raytracer.Wpf.csproj	SDK Microsoft.NET.Sdk.WindowsDesktop

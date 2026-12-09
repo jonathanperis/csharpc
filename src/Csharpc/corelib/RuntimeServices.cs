@@ -219,10 +219,21 @@ namespace CsharpcCoreLib
         }
     }
 
+    /// <summary>
+    /// GC-cleared cache for byte[] buffers above SharedArrayPoolImpl's 1 Mi-element pooled ceiling
+    /// (buckets 17..26, 2 MiB..1 GiB, e.g. CryptoPool's 1 MiB + 16 B PKCS7 scratch buffer).
+    /// Stored in gc.c so full collections drop idle buffers without pulling WeakSlots or growing csrt_GcThread.
+    /// </summary>
+    internal static class LargeBytePoolSlots
+    {
+        [DllImport("__Internal")] public static extern IntPtr csrt_byte_pool_take(int bucket);
+        [DllImport("__Internal")] public static extern void csrt_byte_pool_put(int bucket, IntPtr array);
+    }
+
     internal sealed class SharedArrayPoolImpl<T> : ArrayPool<T>
     {
         private const int NumBuckets = 27;
-        /// <summary>Buckets above this one (arrays over 1 Mi elements) are not kept: a server's RSS would hold them.</summary>
+        /// <summary>Buckets above this one (arrays over 1 Mi elements) cache byte[] so collections reclaim them.</summary>
         private const int MaxPooledBucket = 16;
         private const int ArraysPerSharedBucket = 32;
 
@@ -274,6 +285,11 @@ namespace CsharpcCoreLib
                             }
                         }
                 }
+                else if (typeof(T) == typeof(byte))
+                {
+                    IntPtr cached = LargeBytePoolSlots.csrt_byte_pool_take(bucket);
+                    if (cached != IntPtr.Zero) return CoreIntrinsics.ReinterpretAs<T[]>(CoreIntrinsics.PointerToObject(cached));
+                }
                 return new T[16 << bucket];
             }
             if (minimumLength == 0) return Array.Empty<T>();
@@ -290,7 +306,11 @@ namespace CsharpcCoreLib
                 if (clearArray) Array.Clear(array);
                 if (array.Length != 16 << bucket)
                     throw new ArgumentException("The buffer is not associated with this pool and may not be returned to it.", "array");
-                if (bucket > MaxPooledBucket) return;
+                if (bucket > MaxPooledBucket)
+                {
+                    if (typeof(T) == typeof(byte)) LargeBytePoolSlots.csrt_byte_pool_put(bucket, CoreIntrinsics.ObjectToPointer(array));
+                    return;
+                }
                 T[][] cache = ThreadCache(create: true);
                 if (cache != null && cache[bucket] == null)
                 {

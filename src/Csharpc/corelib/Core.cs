@@ -40,6 +40,8 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int CompareStringsWith(string a, string b, int comparison);
         /// <summary>A new string of `length` chars whose contents are NOT initialized: write every char before use.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern string FastAllocateString(int length);
+        /// <summary>A new T[] whose contents are NOT zeroed when T holds no references; reference types and reference-containing structs still zero.</summary>
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern T[] NewPrimitiveArrayNoClear<T>(int length);
         /// <summary>The chars of a string as a writable span — only for strings that haven't escaped yet.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern Span<char> StringChars(string s);
         /// <summary>The object's address (its method-table header): GCHandle.AddrOfPinnedObject; objects never move.</summary>
