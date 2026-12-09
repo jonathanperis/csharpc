@@ -8,9 +8,10 @@ namespace Csharpc.CodeGen;
 /// The floating-point side of <c>Vector128&lt;T&gt;</c> that CoreLib's System.Numerics structs (<c>Vector2/3/4</c>, <c>Plane</c>, <c>Quaternion</c>,
 /// <c>Matrix3x2</c>, <c>Matrix4x4</c>; served from its IL, upstream-types/System.Numerics.Vectors.txt, #451) are written on: the reinterpretations
 /// between those structs and a vector (<c>AsVector2</c>... and <c>AsVector128</c>), the arithmetic RyuJIT expands to single instructions (sqrt, abs,
-/// fused multiply-add, the IEEE 754 min/max family, rounding, dot products) and the lane permutations of the matrix code. Each is the LLVM vector
-/// operation with .NET's semantics on x64 and arm64, so -O2 code is SIMD. Members whose .NET results depend on the host's vector width
-/// (the transcendental functions, Hypot, DegreesToRadians, which widen to <c>Vector256&lt;double&gt;</c> where AVX is present) stay explicit diagnostics.
+/// fused multiply-add, the IEEE 754 min/max family, rounding, dot products, integer-to-float conversions) and the lane permutations of the matrix
+/// code. Each is the LLVM vector operation with .NET's semantics on x64 and arm64, so -O2 code is SIMD. The <c>VectorMath</c>-backed members
+/// (transcendental functions, Hypot, DegreesToRadians, RadiansToDegrees, Round with MidpointRounding, and CreateFromYawPitchRoll) are hosted from
+/// CoreLib IL (<c>upstream-types/System.Numerics.Vectors.txt</c>, #654).
 /// </summary>
 public sealed partial class FunctionCodeGen
 {
@@ -301,7 +302,7 @@ public sealed partial class FunctionCodeGen
         LLVMValueRef One() => e.IsFloat ? Raw(Splat(LlvmContext.ConstReal(e.Llvm, 1), e)) : Raw(Splat(L.ConstInt(e.Llvm, 1), e));
         LLVMValueRef Bits(long single, long dbl) => SplatBits(e, e.Bits == 32 ? single : dbl);
         LLVMValueRef Abs(LLVMValueRef x) => e.IsFloat ? Raw(VectorIntrinsic("fabs", e, View(x, e)))
-            : !e.IsSigned ? x : Select(Compare(e, "lt", x, LlvmContext.Null(RawVector)), Raw(_b.Neg(View(x, e))), x);
+            : !e.IsSigned ? x : Select(Compare(e, "lt", x, LlvmContext.Null(RawOf(e))), Raw(_b.Neg(View(x, e))), x);
         // The magnitude family, lane-wise as CoreLib's scalar and VectorMath code: the smaller (larger) magnitude, the negative (positive) one of
         // equal magnitudes, NaN propagated (Min/MaxMagnitude) or ignored (the *Number forms).
         LLVMValueRef Magnitude(bool min, bool number)
@@ -335,6 +336,14 @@ public sealed partial class FunctionCodeGen
                 case "MultiplyAddEstimate" or "FusedMultiplyAdd" when a.Length == 3: return Fma(a[0], a[1], a[2]); // integers: a * b + c
                 case "Dot" when a.Length == 2: return Dot(a[0], a[1], e);
                 case "get_One": return One();
+                case "IsZero" when a.Length == 1: return Compare(e, "eq", a[0], LlvmContext.Null(RawOf(e)));
+                case "IsNegative" when a.Length == 1: return e.IsSigned ? SignMask(a[0], e) : LlvmContext.Null(RawOf(e));
+                case "IsPositive" when a.Length == 1: return e.IsSigned ? _b.Not(SignMask(a[0], e)) : ConstAllOnes(e);
+                case "IsNaN" or "IsInfinity" or "IsPositiveInfinity" or "IsNegativeInfinity" or "IsSubnormal" when a.Length == 1: return LlvmContext.Null(RawOf(e));
+                case "IsFinite" or "IsInteger" when a.Length == 1: return ConstAllOnes(e);
+                case "IsNormal" when a.Length == 1: return _b.Not(Compare(e, "eq", a[0], LlvmContext.Null(RawOf(e))));
+                case "IsEvenInteger" when a.Length == 1: return Compare(e, "eq", _b.BinOp(LLVMOpcode.And, a[0], One()), LlvmContext.Null(RawOf(e)));
+                case "IsOddInteger" when a.Length == 1: return Compare(e, "eq", _b.BinOp(LLVMOpcode.And, a[0], One()), One());
                 case "ConcatLowerLower" or "ConcatUpperUpper" or "ZipLower" or "ZipUpper" or "UnzipEven" or "UnzipOdd" when e.Count == 4: break;
                 default: return null;
             }
@@ -408,6 +417,16 @@ public sealed partial class FunctionCodeGen
                 return name == "IsNormal"
                     ? _b.BinOp(LLVMOpcode.And, FloatMask(LLVMRealPredicate.OGE, magnitude, smallestNormal, e), FloatMask(LLVMRealPredicate.OLT, magnitude, infinity, e))
                     : _b.BinOp(LLVMOpcode.And, FloatMask(LLVMRealPredicate.OLT, magnitude, smallestNormal, e), FloatMask(LLVMRealPredicate.ONE, magnitude, LlvmContext.Null(VectorOf(e)), e));
+            }
+            case "ConvertToDouble" or "ConvertToSingle" when a.Length == 1 && target.Parameters[0].Type is INamedTypeSymbol srcVec
+                && (IsSimdStruct(srcVec) || IsVector64Struct(srcVec)):
+            {
+                var source = ElementOfVector(srcVec, at);
+                if (source.Count != e.Count) return null;
+                if (source.IsFloat && source.Bits == e.Bits) return a[0];
+                var opcode = source.IsFloat ? (source.Bits < e.Bits ? LLVMOpcode.FPExt : LLVMOpcode.FPTrunc)
+                    : (source.IsSigned ? LLVMOpcode.SIToFP : LLVMOpcode.UIToFP);
+                return Raw(_b.Cast(opcode, View(a[0], source), VectorOf(e)));
             }
             case "op_LeftShift" or "op_RightShift" or "op_UnsignedRightShift" or "ShiftLeft" or "ShiftRightArithmetic" or "ShiftRightLogical" when a.Length == 2:
                 return null; // shifts of float lanes: no lowering (explicit diagnostic)

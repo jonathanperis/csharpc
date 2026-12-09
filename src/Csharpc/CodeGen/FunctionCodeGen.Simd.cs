@@ -568,8 +568,9 @@ public sealed partial class FunctionCodeGen
             case "ToScalar": return _b.ExtractElement(View(a[0], e), L.ConstInt(L.I32, 0));
             case "GetElementUnsafe": return _b.ExtractElement(View(_b.Load(raw, a[0]), e), a[1]);
             default:
-                return TrySimdFloat(name, target, e, a, at)
-                    ?? throw CompileError.Unsupported($"'{target}' (Vector128 is lowered for the operations the framework's span helpers and System.Numerics use)", at);
+                if (TrySimdFloat(name, target, e, a, at) is { } floatResult) return floatResult;
+                if (target.IsStatic && HostedBuiltinMember(target, (at as IInvocationOperation)?.ConstrainedToType) is { } hosted) return DirectCall(hosted, a);
+                throw CompileError.Unsupported($"'{target}' (Vector128 is lowered for the operations the framework's span helpers and System.Numerics use)", at);
         }
     }
 
@@ -642,7 +643,19 @@ public sealed partial class FunctionCodeGen
                 pair = _b.InsertValue(pair, Widened(0, wide), 0);
                 return _b.InsertValue(pair, Widened(64 / e.Bits / 2, wide), 1);
             }
+            case "ConvertToDouble" or "ConvertToSingle" when a.Length == 1 && target.Parameters[0].Type is INamedTypeSymbol srcVec && IsVector64Struct(srcVec)
+                && target.ReturnType is INamedTypeSymbol dstVec && IsVector64Struct(dstVec):
+            {
+                var source = ElementOfVector(srcVec, at);
+                var dst = ElementOfVector(dstVec, at);
+                if (source.Count != dst.Count) goto default;
+                if (source.IsFloat && source.Bits == dst.Bits) return a[0];
+                var opcode = source.IsFloat ? (source.Bits < dst.Bits ? LLVMOpcode.FPExt : LLVMOpcode.FPTrunc)
+                    : (source.IsSigned ? LLVMOpcode.SIToFP : LLVMOpcode.UIToFP);
+                return FromLanes(_b.Cast(opcode, ToLanes(a[0], source), VectorOf(dst)));
+            }
             default:
+                if (HostedBuiltinMember(target, null) is { } hosted) return DirectCall(hosted, a);
                 throw CompileError.Unsupported($"'{target}' (Vector64 is lowered for the loads and widenings the framework's 128-bit paths use)", at);
         }
     }
