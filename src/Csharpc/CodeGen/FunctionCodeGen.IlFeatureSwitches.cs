@@ -79,7 +79,7 @@ public sealed partial class FunctionCodeGen
         };
 
     /// <summary>A known feature switch whose getter must still be called for its checks (it may throw).</summary>
-    private static bool IsCheckedFeatureGuard(IMethodSymbol method) =>
+    internal static bool IsCheckedFeatureGuard(IMethodSymbol method) =>
         method.Name == "get_IsSupported" && method.ContainingType.ToDisplayString() is "System.Net.Quic.QuicListener" or "System.Net.Quic.QuicConnection";
 
     private static bool IsHardwareIntrinsicClass(INamedTypeSymbol type)
@@ -105,6 +105,11 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Isinst when index - 2 >= block.First && IlBody.Instructions[index - 2].OpCode == ILOpCode.Box:
                 try { return BoxedIsInstance(S(ResolveIlType(IlBody.Instructions[index - 2].Token)), S(ResolveIlType(previous.Token))); }
                 catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return null; }
+            case ILOpCode.Ceq when index - 2 >= block.First
+                && IlConstantIntAt(block, index - 2, out var ceqRightStart) is { } ceqR
+                && ceqRightStart - 1 >= block.First
+                && IlConstantIntAt(block, ceqRightStart - 1, out _) is { } ceqL:
+                return ceqL == ceqR;
             case ILOpCode.Call or ILOpCode.Callvirt:
                 try
                 {
@@ -180,10 +185,26 @@ public sealed partial class FunctionCodeGen
         return query.Name == "get_IsEnum" ? type.TypeKind == TypeKind.Enum : type.IsValueType;
     }
 
+    internal static int? IlConstInt(IlInstruction instr) => instr.OpCode switch
+    {
+        ILOpCode.Ldc_i4_m1 => -1,
+        ILOpCode.Ldc_i4_0 => 0,
+        ILOpCode.Ldc_i4_1 => 1,
+        ILOpCode.Ldc_i4_2 => 2,
+        ILOpCode.Ldc_i4_3 => 3,
+        ILOpCode.Ldc_i4_4 => 4,
+        ILOpCode.Ldc_i4_5 => 5,
+        ILOpCode.Ldc_i4_6 => 6,
+        ILOpCode.Ldc_i4_7 => 7,
+        ILOpCode.Ldc_i4_8 => 8,
+        ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4 => (int)instr.Int,
+        _ => null,
+    };
+
     /// <summary>
     /// An int32 constant pushed by the instruction sequence ending at <paramref name="endIndex"/> in <paramref name="block"/>:
-    /// an integer literal or a compile-time SIMD <c>Count</c>/<c>ElementCount</c> property getter (including a constrained
-    /// <c>ISimdVector&lt;TSelf, T&gt;.get_ElementCount</c>).
+    /// an integer literal, a compile-time SIMD <c>Count</c>/<c>ElementCount</c> property getter (including a constrained
+    /// <c>ISimdVector&lt;TSelf, T&gt;.get_ElementCount</c>), or a compile-time int/bool feature-switch getter.
     /// </summary>
     private int? IlConstantIntAt(IlBlock block, int endIndex, out int startIndex)
     {
@@ -191,53 +212,57 @@ public sealed partial class FunctionCodeGen
         if (endIndex < block.First) return null;
         var instructions = IlBody.Instructions;
         var ins = instructions[endIndex];
-        switch (ins.OpCode)
+        if (IlConstInt(ins) is { } c) return c;
+        if (ins.OpCode is ILOpCode.Call or ILOpCode.Callvirt)
         {
-            case ILOpCode.Ldc_i4_m1 or ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_2 or ILOpCode.Ldc_i4_3
-                or ILOpCode.Ldc_i4_4 or ILOpCode.Ldc_i4_5 or ILOpCode.Ldc_i4_6 or ILOpCode.Ldc_i4_7 or ILOpCode.Ldc_i4_8:
-                return (int)ins.OpCode - (int)ILOpCode.Ldc_i4_0;
-            case ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4:
-                return (int)ins.Int;
-            case ILOpCode.Call:
-                try
+            try
+            {
+                if (IlAssembly.ResolveMember(ins.Token, IlBody.Context) is not IMethodSymbol { IsStatic: true, Parameters.IsEmpty: true } method)
+                    return null;
+                var hasConstrained = endIndex - 1 >= block.First && instructions[endIndex - 1].OpCode == ILOpCode.Constrained;
+                if (ins.OpCode == ILOpCode.Call && method.Name is "get_ElementCount" or "get_Count")
                 {
-                    if (IlAssembly.ResolveMember(ins.Token, IlBody.Context) is not IMethodSymbol { IsStatic: true, Parameters.IsEmpty: true, Name: "get_ElementCount" or "get_Count" } method)
-                        return null;
-                    var hasConstrained = endIndex - 1 >= block.First && instructions[endIndex - 1].OpCode == ILOpCode.Constrained;
                     var vectorType = hasConstrained ? S(ResolveIlType(instructions[endIndex - 1].Token)) : S(method.ContainingType);
-                    if (vectorType is not INamedTypeSymbol { Arity: 1, ContainingType: null } named) return null;
-                    int? totalBits = named.Name switch
+                    if (vectorType is INamedTypeSymbol { Arity: 1, ContainingType: null } named)
                     {
-                        "Vector64" when InIntrinsicsNamespace(named) => 64,
-                        "Vector128" when InIntrinsicsNamespace(named) => 128,
-                        "Vector256" when InIntrinsicsNamespace(named) => 256,
-                        "Vector512" when InIntrinsicsNamespace(named) => 512,
-                        "Vector" when InNumericsNamespace(named) => 128,
-                        _ => null,
-                    };
-                    if (totalBits is null) return null;
-                    int? elemBits = S(named.TypeArguments[0]).SpecialType switch
-                    {
-                        SpecialType.System_Byte or SpecialType.System_SByte => 8,
-                        SpecialType.System_Int16 or SpecialType.System_UInt16 => 16,
-                        SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Single => 32,
-                        SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Double => 64,
-                        SpecialType.System_IntPtr or SpecialType.System_UIntPtr => (int)T.PointerSize * 8,
-                        _ => null,
-                    };
-                    if (elemBits is null) return null;
-                    if (hasConstrained) startIndex = endIndex - 1;
-                    return totalBits.Value / elemBits.Value;
+                        int? totalBits = named.Name switch
+                        {
+                            "Vector64" when InIntrinsicsNamespace(named) => 64,
+                            "Vector128" when InIntrinsicsNamespace(named) => 128,
+                            "Vector256" when InIntrinsicsNamespace(named) => 256,
+                            "Vector512" when InIntrinsicsNamespace(named) => 512,
+                            "Vector" when InNumericsNamespace(named) => 128,
+                            _ => null,
+                        };
+                        int? elemBits = totalBits is not null
+                            ? S(named.TypeArguments[0]).SpecialType switch
+                            {
+                                SpecialType.System_Byte or SpecialType.System_SByte => 8,
+                                SpecialType.System_Int16 or SpecialType.System_UInt16 => 16,
+                                SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Single => 32,
+                                SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Double => 64,
+                                SpecialType.System_IntPtr or SpecialType.System_UIntPtr => (int)T.PointerSize * 8,
+                                _ => null,
+                            }
+                            : null;
+                        if (totalBits is not null && elemBits is not null)
+                        {
+                            if (hasConstrained) startIndex = endIndex - 1;
+                            return totalBits.Value / elemBits.Value;
+                        }
+                    }
                 }
-                catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return null; }
-            default:
-                return null;
+                if (!hasConstrained && !IsCheckedFeatureGuard(method))
+                    return _m.ConstantIntFeatureSwitch(method) ?? (FeatureSwitchValue(method) is { } b ? (b ? 1 : 0) : null);
+            }
+            catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return null; }
         }
+        return null;
     }
 
     /// <summary>
     /// For brtrue/brfalse on a constant, or a binary comparison branch over compile-time int32 constants
-    /// (such as <c>ISimdVector.ElementCount</c> in CoreLib's <c>VectorMath</c>): the block the branch always goes to.
+    /// (such as <c>ISimdVector.ElementCount</c> in CoreLib's <c>VectorMath</c> or folded feature switches): the block the branch always goes to.
     /// </summary>
     private int? IlFoldedBranch(IlBlock block, int index)
     {

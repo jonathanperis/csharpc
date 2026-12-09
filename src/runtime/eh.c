@@ -1367,6 +1367,10 @@ void csrt_throw_array_type_mismatch(void) {
 void csrt_throw_array_copy_mismatch(void) {
     csrt_throw_object(new_exception(&csrt_MT_System_ArrayTypeMismatchException, "Source array type cannot be assigned to destination array type."));
 }
+void csrt_throw_invalid_cast_copy(void) {
+    csrt_throw_object(new_exception(&csrt_MT_System_InvalidCastException,
+        "At least one element in the source array could not be cast down to the destination array type."));
+}
 void csrt_throw_invalid_cast_from(const csrt_MethodTable* from, const csrt_MethodTable* to) {
     char buffer[1024];
     snprintf(buffer, sizeof buffer, "Unable to cast object of type '%s' to type '%s'.", from->name, to->name);

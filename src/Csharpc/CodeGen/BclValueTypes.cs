@@ -260,18 +260,27 @@ internal static partial class BclValueTypes
         LLVMValueRef dst, LLVMValueRef dstIndex, LLVMValueRef length, bool longLength, ITypeSymbol? sourceElement = null, int? destinationOrdinal = null)
     {
         var dstOrdinal = destinationOrdinal ?? (m.Parameters.Length == 3 ? 1 : 2);
-        var e = sourceElement ?? ElementOrThrow(g, m, at, 0);
+        var e = sourceElement ?? ArrayElementOf(g, at, 0);
         var de = ArrayElementOf(g, at, dstOrdinal);
-        if (de is null && IsSystemArray(g, at, dstOrdinal))
+        if (e is null)
+        {
+            if (de is not null && !(g.Module.IsCanonDependent(de) && de.IsReferenceType))
+                g.CallCoreLibGenericMethod("ArrayChecks", "CopyFromUntyped", [de], src, srcIndex, dst, dstIndex, length, longLength ? g.Llvm.True : g.Llvm.False);
+            else
+                g.CallCoreLib("ArrayChecks", "CopyUntyped", src, srcIndex, dst, dstIndex, length, longLength ? g.Llvm.True : g.Llvm.False);
+            return default;
+        }
+        if (de is null)
         {
             // The destination's element type is only known at run time (ICollection.CopyTo(Array, int)).
             if (g.Module.IsCanonDependent(e) && e.IsReferenceType)
                 g.CallCoreLib("ArrayChecks", "CopyToUntypedRef", src, srcIndex, dst, dstIndex, length, longLength ? g.Llvm.True : g.Llvm.False);
+            else if (e.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum || e.TypeKind == TypeKind.Interface)
+                g.CallCoreLib("ArrayChecks", "CopyUntyped", src, srcIndex, dst, dstIndex, length, longLength ? g.Llvm.True : g.Llvm.False);
             else
                 g.CallCoreLibGenericMethod("ArrayChecks", "CopyToUntyped", [e], src, srcIndex, dst, dstIndex, length, longLength ? g.Llvm.True : g.Llvm.False);
             return default;
         }
-        if (de is null) throw CompileError.Unsupported($"'{m}' on a non-array argument", at);
         var references = e.IsReferenceType && de.IsReferenceType;
         if (!SymbolEqualityComparer.Default.Equals(e, de) && !references)
             return ConvertingArrayCopy(g, at, e, de, src, srcIndex, dst, dstIndex, length, longLength);
@@ -1049,6 +1058,8 @@ internal static partial class BclValueTypes
             ArrayCopy(g, m, at, a[0], I64(g, 0), a[1], I64(g, 0), ToI64(g, a[2]), longLength: true);
         t[$"{A}.Copy({A}, int, {A}, int, int)"] = (g, m, _, a, at) =>
             ArrayCopy(g, m, at, a[0], ToI64(g, a[1]), a[2], ToI64(g, a[3]), ToI64(g, a[4]), longLength: false);
+        t[$"{A}.Copy({A}, long, {A}, long, long)"] = (g, m, _, a, at) =>
+            ArrayCopy(g, m, at, a[0], a[1], a[2], a[3], a[4], longLength: true);
         t[$"{A}.ConstrainedCopy({A}, int, {A}, int, int)"] = (g, m, _, a, at) =>
             ArrayConstrainedCopy(g, m, at, a[0], ToI64(g, a[1]), a[2], ToI64(g, a[3]), ToI64(g, a[4]));
         t[$"{A}.Fill(T[], T)"] = (g, m, _, a, at) =>
