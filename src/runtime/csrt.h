@@ -75,7 +75,7 @@ enum { CSRT_MT_ABSTRACT = 1, CSRT_MT_INTERFACE = 2, CSRT_MT_ITERATOR = 4 /* src/
 struct csrt_MethodTable {
     const csrt_MethodTable* base;   // null for System.Object and interfaces
     const char* name;               // fully qualified type name, UTF-8
-    uint32_t instance_size;         // bytes, including the header
+    uint32_t instance_size;         // bytes, including the header (CSRT_MT_MDARRAY: element size)
     uint32_t flags;                 // CSRT_MT_*
     const csrt_InterfaceMapEntry* interfaces;  // all implemented interfaces (flattened)
     uint32_t interface_count;
@@ -284,6 +284,7 @@ csrt_String* csrt_string_alloc_zeroed(int64_t length);   // zero-filled; OOM abo
 CSRT_THROWS void csrt_throw_invalid_cast(void);
 CSRT_THROWS void csrt_throw_array_type_mismatch(void);  // "Attempted to access an element as a type incompatible with the array."
 CSRT_THROWS void csrt_throw_array_copy_mismatch(void);  // Array.Copy's "Source array type cannot be assigned to destination array type."
+CSRT_THROWS void csrt_throw_invalid_cast_copy(void);    // Array.Copy's "At least one element in the source array could not be cast down to the destination array type."
 
 // Type metadata (System.Type reflection, src/runtime/type.c; emitted by ModuleCodeGen.TypeInfo.cs) ---
 // Generated at compile time, only for programs that use a Type member needing it: one entry per
@@ -334,6 +335,9 @@ typedef struct csrt_TypeInfo {
     uint32_t rank;                                // arrays: rank; generic parameters: position
     uint32_t variance;                            // 2 bits per generic argument: 1 = out, 2 = in
 } csrt_TypeInfo;
+
+// Synthesized T[] TypeInfo entry (type.c, Array.CreateInstance / MakeArrayType for a T[] not named at compile time).
+typedef struct { csrt_ArrayMethodTable array_mt; csrt_TypeInfo info; char* name; } csrt_SynthesizedArray;
 
 // The same in the executable: no pointers, so it needs no relocation and lives in shared read-only pages (as pointers it was
 // 96 bytes a type plus 8 per argument and interface, all relocated). A type reference is 0 (none) or an index into `types` + 1;
@@ -533,9 +537,12 @@ void* const* csrt_interface_slots(void* obj, const csrt_MethodTable* interface_t
 // ldelema's / new Span<T>(T[])'s (the element type must be exactly the static one's).
 void csrt_array_store_check(void* array, void* value);
 void csrt_array_exact_check(void* array, const csrt_MethodTable* expected);
-// Array.Copy between arrays of reference types whose runtime element types may need a cast per element.
+// Array.Copy between arrays of reference types whose runtime element types may need a cast per element,
+// and untyped System.Array copies / value-type assignability checks.
 void csrt_array_copy_checked(void* source, int64_t source_index, void* destination, int64_t destination_index, int64_t length,
                              const csrt_MethodTable* destination_type);
+bool csrt_array_accepts_value_type(void* array, const csrt_MethodTable* value_mt, bool is_nullable);
+int32_t csrt_array_copy_untyped(void* source, int64_t source_index, void* destination, int64_t destination_index, int64_t length);
 // The same through a call site's cache (a zero-initialized uint64_t per site).
 void* const* csrt_interface_slots_cached(void* obj, const csrt_MethodTable* interface_type, uint64_t* site);
 void* const* csrt_interface_slots_cached_shared(void* obj, const csrt_MethodTable* interface_type, uint64_t* site);

@@ -349,7 +349,8 @@ public sealed partial class ModuleCodeGen
             | (array.ElementType.IsReferenceType ? 512 /* CSRT_MT_REFERENCE_ELEMENTS */ : 0);
         var name = ClrName(array);
         var element = LlvmContext.Null(Llvm.Ptr);
-        LLVMValueRef Init(LLVMValueRef map, int count) => Llvm.ConstStruct(ExternalGlobal("csrt_Array_MT"), CString(name), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, flags),
+        LLVMValueRef Init(LLVMValueRef map, int count) => Llvm.ConstStruct(ExternalGlobal("csrt_Array_MT"), CString(name),
+            Llvm.ConstInt(Llvm.I32, (long)Types.Target.SizeOf(Types.Storage(array.ElementType))), Llvm.ConstInt(Llvm.I32, flags),
             map, Llvm.ConstInt(Llvm.I32, count), Llvm.ConstInt(Llvm.I32, array.Rank) /* reserved = rank */,
             LlvmContext.ConstArray(Llvm.Ptr, slots), element);
         var init = Init(LlvmContext.Null(Llvm.Ptr), 0);

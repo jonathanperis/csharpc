@@ -42,6 +42,8 @@ public sealed partial class FunctionCodeGen
     private static int TraceFrameOf(ModuleCodeGen module, IMethodSymbol? method)
     {
         if (module.StackTraces is not { } traces || method is null || !module.IsUserMethod(method)) return -1;
+        // Runtime-implemented delegate Invoke thunks have no source or IL body of their own.
+        if (method.ContainingType.TypeKind == TypeKind.Delegate && method.Name == "Invoke") return -1;
         // Methods compiled from IL (ADR 0010: the program given as IL, its libraries, framework IL) are frames
         // named from their assembly's metadata; the corelib stands in for .NET's own library code, whose frames
         // it lists only where it reproduces them (CoreIntrinsics.LibraryFrames).

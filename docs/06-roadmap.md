@@ -4,7 +4,7 @@ Status legend: ✅ supported (differential-tested against .NET 11) · 🟡 parti
 
 The measuring stick is the conformance corpus ([09-conformance.md](09-conformance.md)): **100 %** of its 195
 feature programs, with **zero wrong-output cases** — every failure is a clean "not supported by csharpc yet"
-diagnostic. The differential suite (`tests/samples`, 663 programs recorded from real .NET) runs at -O0 and -O2 on
+diagnostic. The differential suite (`tests/samples`, 959 programs recorded from real .NET) runs at -O0 and -O2 on
 five platforms in CI ([05-testing.md](05-testing.md)).
 
 ## Milestone status
@@ -17,12 +17,12 @@ of the milestone below says where it is tracked.
 |---|---|---|
 | M0 Spike | ✅ done | |
 | M1 Real programs | ✅ done | |
-| M2 Library in C# | 🟡 open | BCL surface ranked by the NuGet survey (#146: #152 `MathF` PR #156, #157 PR #158, #159, #162); TLS and X.509 on macOS and Windows run over .NET's own code and the OS's TLS and crypto as in NativeAOT (#144, #143); the gap lists #89, #95–#104 |
+| M2 Library in C# | 🟡 open | remaining platform-specific framework-IL flips (`docs/il-first/remaining-flips.md`: Windows IO/Process, macOS/Windows/WASI crypto/TLS copies) and documented platform limits (closed: #89, #95–#104, #143, #144, #146, #152, #157, #159, #162, #451, #654) |
 | M3 Platforms | ✅ done | per-platform limits are documented, see M3 below |
-| M4 Real-world validation | 🟡 open | parity is 98.4 % (242 of 246) in the latest Compatibility run, down from 100 % (#163) |
-| M5 Binary packages and the program as IL | 🟡 open | the BCL surface packages use (#146) |
-| M6 Bootstrapping | 🟡 open | quadratic lowering on very large programs (#93) |
-| M7 TechEmpower with the `csharpc` CLI | ⏸ on hold (owner) | started 2026-10-31 before M2–M6 were done, against the owner's rule; on hold since 2026-11-05. Last good measurement 288 of 456 metrics ahead of NativeAOT; on `main` today csharpc does not build the entry (#164) |
+| M4 Real-world validation | 🟡 open | parity is 99.2 % (247 of 249) in the 2026-12-06 Compatibility run; remaining 2 in-scope items fixed on `main` (#657, #658), awaiting the next scheduled Compatibility run to confirm 100 % |
+| M5 Binary packages and the program as IL | ✅ done | all #146 NuGet survey items closed; out-of-scope IL opcodes decided in #168 |
+| M6 Bootstrapping | 🟡 open | shared generics for large-app scaling (#613 / ADR 0026: Steps 4.4a #651 and 4.4b #659 merged; Step 4.4c and Steps 5–6 default-on remain; #93 closed) |
+| M7 TechEmpower with the `csharpc` CLI | ⏸ on hold (owner) | started 2026-10-31 before M2–M6 were done, against the owner's rule; on hold since 2026-11-05. Last good measurement 288 of 456 metrics ahead of NativeAOT (#164 closed) |
 | M8 The dotnet fork | ⬜ not started | |
 | M9 TechEmpower through the fork | ⬜ not started | |
 
@@ -38,7 +38,7 @@ of the milestone below says where it is tracked.
 | Multi-file programs, `.csproj` input, `ProjectReference` | ✅ | whole-program, see [08-drop-in.md](08-drop-in.md); each referenced project's source generators run on that project's own compilation, with its options and additional files |
 | `dotnet build -p:UseCsharpc=true`, `dotnet publish -p:PublishCsharpc=true` | ✅ | `Csharpc.Sdk` package |
 | File-based apps (`#:property` directives) | ✅ | |
-| Assemblies without sources: `-r X.dll`, `<Reference>`, NuGet `PackageReference` | 🟡 | IL front-end (M5): the IL side is complete except TypedReference, `jmp` and `ckfinite` (explicit diagnostics, no package needs them); RID-specific assemblies and native assets are selected for the target; packages can still hit BCL gaps (#146) |
+| Assemblies without sources: `-r X.dll`, `<Reference>`, NuGet `PackageReference` | ✅ | IL front-end (M5): complete except TypedReference, `jmp` and `ckfinite` (explicit diagnostics decided in #168, no package needs them); RID-specific assemblies and native assets are selected for the target; #146 closed |
 | The program as IL: `csharpc app.dll` (csc's output, the dotnet pipeline's input) | ✅ | every sample passes through `tests/run.sh --via-il` (`tests/il-main-known-failures.txt` is empty); gaps between the two front-ends are bugs |
 
 ### Types
@@ -105,10 +105,10 @@ of the milestone below says where it is tracked.
 | `System.Collections.Generic` (`List`, `Dictionary`, `HashSet`, ...), concurrent collections, `BlockingCollection`, `Partitioner` | ✅ | shadow corelib in C# |
 | `System.Linq` | ✅ | the framework's IL (ADR 0023) |
 | `System.Text.RegularExpressions` | ✅ | the framework's IL (all engines, `[GeneratedRegex]` by the SDK's generator), [12-corelib.md](12-corelib.md#regular-expressions) |
-| `System.Text.Json` | ✅ | writer, reader, DOM, nodes, `JsonSchemaExporter`; serializer over source-generated metadata, reflection-style calls included ([12-corelib.md](12-corelib.md#systemtextjson)); gaps in #89, #100 |
+| `System.Text.Json` | ✅ | writer, reader, DOM, nodes, `JsonSchemaExporter`; serializer over source-generated metadata, reflection-style calls included ([12-corelib.md](12-corelib.md#systemtextjson)); #89, #100 closed |
 | `Task`, `TaskFactory`, `EventSource`/`EventListener` | ✅ | [10-async.md](10-async.md), [12-corelib.md](12-corelib.md) |
-| File I/O, sockets, `HttpClient` | ✅ | System.IO, sockets (TCP/UDP, `TcpListener`/`TcpClient`, `Dns`), `HttpClient` over HTTP/1.1 with system proxies and gzip/deflate/brotli ([16-interop-io.md](16-interop-io.md)); gaps in #102 |
-| TLS: `SslStream`, X.509, `https://` | 🟡 | Linux over OpenSSL 3 ([ADR 0022](adr/0022-tls.md)); macOS and Windows over .NET's own code and the OS's TLS and crypto, as in NativeAOT (#144, #143); not on WebAssembly; gaps in #101 |
+| File I/O, sockets, `HttpClient` | ✅ | System.IO, sockets (TCP/UDP, `TcpListener`/`TcpClient`, `Dns`), `HttpClient` over HTTP/1.1 with system proxies and gzip/deflate/brotli ([16-interop-io.md](16-interop-io.md)); #102 closed |
+| TLS: `SslStream`, X.509, `https://` | 🟡 | Linux over OpenSSL 3 ([ADR 0022](adr/0022-tls.md)); macOS and Windows over .NET's own code and the OS's TLS and crypto, as in NativeAOT (#144, #143 closed); #101 closed; not on WebAssembly |
 
 ## Standing goal: better than .NET in every area, always
 
@@ -144,8 +144,8 @@ Evidence comes from CI ([benchmarks/RESULTS.md](../benchmarks/RESULTS.md), the c
 claims. Known gaps: NativeAOT is ahead on `asyncfanout` (x86-64 and arm64) and on `fileio`,
 `quicksort`, `shapes` and `spectralnorm` on arm64; macOS executables have a ~50 KiB floor (three
 16 KiB-page segments: code, read-only-after-binding data, data); benchmarks run on Linux only so far;
-compile time: in the latest Compatibility run (2026-11-01) the median is 10.3 s against NativeAOT's 8.6 s (csharpc faster in 53
-of 242 programs; earlier runs measured it the other way, 5.7 s against 7.1 s, so part of the difference may be the
+compile time: in the 2026-12-06 Compatibility run the median is 8.9 s against NativeAOT's 6.5 s (csharpc faster in 32
+of 247 programs; earlier runs measured it the other way, 5.7 s against 7.1 s, so part of the difference may be the
 runner), and async- and generic-heavy programs are the slowest to compile;
 culture-sensitive formatting (any number, even a negative `int` written with `Console.WriteLine`) links the culture
 model and the ICU shim (~85 KiB; formatting dates ~210 KiB, all calendars included) and adds 3–4 s of compile time
@@ -201,15 +201,7 @@ streams, `HttpClient` decompression and `ZipArchive`/`ZipFile` (`Aes.Create()` o
 and Windows `HttpClient`'s system-proxy code is .NET's own, compiled from the shared framework's IL.
 
 Open:
-- The library surface the NuGet survey ranks (#146; its small members and the `System.Numerics` vector structs are
-  done): `MathF` and the floating-point generic-math statics (#152, PR #156), the
-  reflection lookups (#157, PR #158; #159) and a generic local-function codegen bug (#162). (The `System.Xml.Linq` members the survey listed
-  were an artifact of its consumer: the framework's own `System.Xml.Linq` is compiled from IL and behaves as .NET, sample 1235.)
-- TLS and X.509 on macOS and Windows use the native routes by default, as in NativeAOT (owner, 2026-11-27): macOS the runtime
-  pack's Apple crypto shim and .NET's code from IL (#144), Windows .NET's SSPI/CNG code from IL (#143); no OpenSSL on either.
-- The gap lists from a large WinForms/macOS application: #89 (JSON numbers written with the current culture), #95
-  (`Container`/`ComponentResourceManager`), #96–#99 (tasks, threading primitives, `TimeZoneInfo`, interop), #100–#104
-  (JSON, cryptography/TLS, IO/process/networking, text, reflection/collections).
+- Remaining platform-specific framework-IL flips ([docs/il-first/remaining-flips.md](il-first/remaining-flips.md)): Windows Process/IO and macOS/Windows/WASI crypto/TLS copies, pending ADR 0025 Phase 2 (`--shared-generics` default-on) and owner sign-off where noted. (Closed: the `#146` NuGet survey items `#152`, `#157`, `#159`, `#162`; `Vector2`/`3`/`4`, `Plane`, `Quaternion`, matrices, and `VectorMath` `#451`/`#654`; macOS/Windows native TLS/X.509 `#144`/`#143`; and gap lists `#89`, `#95–#104`.)
 - Platform limits that are explicit diagnostics: asynchronous socket operations are blocking calls on the thread pool on macOS and
   Windows (no kqueue/IOCP engine, so a pending one can't be canceled); `FileSystemWatcher` only on Linux;
   `PosixSignalRegistration` on Windows; on WebAssembly no sockets, TLS, compression or OS ciphers.
@@ -232,7 +224,7 @@ Per-platform gaps that remain are listed with their reason in `tests/platform-sk
 platform limits named under M2.
 
 ### M4 — Real-world validation
-**Status:** 🟡 open (#163).
+**Status:** 🟡 open (awaiting next scheduled `Compatibility` run to confirm `100 %` after `#657`, `#658`).
 
 Compile unmodified open-source C# console applications and tools, publish a compatibility report
 (what builds, what matches .NET, what is missing and why), and turn every gap into a regression test.
@@ -242,19 +234,10 @@ The corpus is 320 programs from dotnet/samples and dotnet/docs; the harness is `
 NativeAOT can't build or run identically are out of scope, and parity is the share of NativeAOT-working programs csharpc
 matches (target: 100 %).
 
-State: 249 of 249 (100 %) on 2026-10-30, **242 of 246 (98.4 %)** in the latest run (2026-11-01, scheduled), with no wrong
-output and no crash among the in-scope programs. The four in-scope programs that failed to compile had three causes, all
-fixed in #163 (the next Compatibility run confirms it): the built-in regex generator wrote `#nullable` into a file even for
-a program without `[GeneratedRegex]` members (an error under `LangVersion` 6/7.x: `ref-readonly-struct`, `csharp6-*`);
-the projects of a solution carried different `/features` (the root's configuration-binding generator adds
-`InterceptorsNamespaces`), which Roslyn rejects as "Inconsistent syntax tree features" (`ConsoleApp1`); and the SDK's
-older generators of a `net8.0` project were bound to the newer `Microsoft.Interop.SourceGeneration` linked into csharpc.
-csharpc also passes 22 of the 29 programs NativeAOT can't run. Against NativeAOT on the 242: executables a tenth of the
-size (143 KiB vs 1,338 KiB median); compile time is the open comparison (see the standing goal). M4 is done when a
-Compatibility run is at 100 % again.
+State: 249 of 249 (100 %) on 2026-10-30, 242 of 246 (98.4 %) on 2026-11-01 (regressed on old-`LangVersion` regex generator output and `ConsoleApp1`, both fixed in #163, closed), and **247 of 249 (99.2 %)** in the 2026-12-06 run, with `0` `COMPILE-ERROR`, `COMPILE-CRASH`, or `RUNTIME-CRASH` among the in-scope programs. Both remaining in-scope failures from 2026-12-06 are now fixed on `main`: `docs-standard-serialization-system-text-json-how-to-SystemTextJsonSamples` (#655, PR #658, verified `PASS NATIVEAOT-OK`) and `samples-parallel-PLINQ-PLINQ` (#656, PR #657, excluded as scheduling-dependent). csharpc also passes 12 of the 27 programs NativeAOT can't run. Against NativeAOT on the 247: executables under a quarter of the size (286 KiB vs 1,338 KiB median, smaller on 237 of 247); compile time is the open comparison (see the standing goal). M4 is done when the next scheduled `Compatibility` run confirms 100 %.
 
 ### M5 — Drop-in: binary packages and the program as IL
-**Status:** 🟡 open (#146).
+**Status:** ✅ done (#146 closed, #168 decided).
 
 An IL front-end (IL → the same lowering) so NuGet packages that ship only assemblies can be linked
 into the closed-world program, and so the program itself can come as IL — the input csharpc gets inside
@@ -324,13 +307,10 @@ file-local and other compiler-generated types stays a diagnostic: PublishAot dis
 (`InvalidOperationException`), and with it enabled serializes such types as `{}` (their members are trimmed), which csharpc refuses
 instead of printing. ([ADR 0010](adr/0010-il-frontend.md), "Out of scope".)
 
-**Open (#146):** the BCL surface
-packages use — the sharded IL survey of all 52 packages (#146) ranked the small members and the `System.Numerics` vector
-structs (26 packages) first, both done; next are `MathF` and the reflection lookups (`Type.GetMember`,
-`TypeInfo.GetDeclaredProperty`).
+**Status (#146 closed):** all 52 survey packages and the ranked BCL surface (#152 `MathF`, #157/#159 reflection lookups, #162 generic local-function fix, #451/#654 `System.Numerics` vectors & `VectorMath`) are closed; the remaining excluded IL opcodes (`jmp`, TypedReference, `ckfinite`) were decided in #168.
 
 ### M6 — Bootstrapping
-**Status:** 🟡 open (#93).
+**Status:** 🟡 open (#613).
 
 csharpc compiles csharpc (and Roslyn) — the strongest possible proof of maturity.
 
@@ -380,8 +360,7 @@ the end ([18-compatibility.md](18-compatibility.md#roslyn-and-csharpc)); the rem
 decision, not an open item** (owner, 2026-11-06; [ADR 0014](adr/0014-compile-time.md), "Next hot spots"): deferred, the
 measured saving is about 35 s of a 238 s (-O0) and 577 s (-O2) self-compile.
 
-**Open (#93):** lowering scales quadratically on a very large program (#93: a ~250-assembly application, the
-builtin interface tables are the largest step left).
+**Open (#613, ADR 0026):** `#93` is closed; shared generics for reference-type instantiations (`--shared-generics`, #613) has Steps 4.1 (#630), 4.2 (#639), 4.3 (#646), 4.4a (#651), and 4.4b (#659) merged, with Step 4.4c, Steps 5–6 (default-on), and any remaining large-app compile-time/RSS scaling left before M6 closes.
 
 ### Runtime tiers — C# for library code, C where it is the right tool
 [ADR 0017](adr/0017-runtime-tiers.md); a C-free runtime is not a goal (owner, 2026-10-30). **Tier 1 (alongside
@@ -447,8 +426,7 @@ full run takes about 50 minutes of wall time in 13 jobs. The plaintext/JSON app 
   types verified. Ahead: start-up to the first response (521 vs 611 ms), plaintext latency, JSON, multiple queries and
   fortunes. Worse: idle RSS (42.4 vs 37.6 MiB), executable size (18.3 vs 16.4 MiB), build time (134 vs 29 s), container
   image (34.6 vs 32.7 MiB), plaintext at 256 connections (0.93 of NativeAOT's requests/s), 12 of 61 cached-query metrics.
-- **Today csharpc does not build the entry on `main`** (workflow run of 2026-11-07: 0 of 456, 456 without a csharpc result):
-  four methods fail to compile, a regression since 2026-11-02 (#164).
+- **`main` build restored (#164 closed):** M7 stays on hold until M2–M6 finish (no M7 work runs).
 - Tried and kept off by default, because speed comes first and they cost speed elsewhere: the concurrent marker
   (`--gc-concurrent`, [ADR 0020](adr/0020-concurrent-marking.md): pauses p50 0.4 ms instead of 13–23 ms, about 5 % of
   plaintext throughput and 13–23 % wall time on arm64's allocation-heavy programs) and the generational nursery.
@@ -456,8 +434,7 @@ full run takes about 50 minutes of wall time in 13 jobs. The plaintext/JSON app 
   logging, `System.IO.Pipelines`, the HTTP/1.1 parser, `System.Text.Json` source generation), the entry's libraries
   (Npgsql, RazorSlices, `Microsoft.Extensions.Caching.Memory`) and, for the project input, the source generators its build
   runs (Razor, RazorSlices), the thread pool, sockets and async I/O at production throughput on Linux (epoll), and
-  allocation/GC behaviour under sustained load. All of it builds and answers like NativeAOT's build when #164 is not in
-  the way ([18-compatibility.md](18-compatibility.md#aspnet-core-and-the-techempower-app)).
+  `ConcurrentExclusiveSchedulerPair`, `ArrayPool` (including large-block reuse / byte pooling in #640, PR #647), `Unsafe.SkipInit` / non-ref zeroing bypass, and async/IO work keep M7 buildable without changing M7's on-hold status. ([18-compatibility.md](18-compatibility.md#aspnet-core-and-the-techempower-app)).
 
 **History.** 2026-10-24: csharpc builds the first TechEmpower app (plaintext and JSON on Kestrel) at half of NativeAOT's
 throughput; profile-driven fixes (task completion wake-ups, `Monitor`/`Lock` entries, interface-call caches, thread-pool
@@ -572,12 +549,7 @@ after the other; instructions by callgrind), largest first:
   pool; closing that means managed code on foreign threads). Executable 1 602 KiB against the former copy's 715 and NativeAOT's 1 997.
 - AES-CBC decryption from the framework's IL 1.5x-1.9x NativeAOT's time on every OS (`benchmarks/tls/crypto_hash_aes.cs`: 1 MiB, Linux
   1.92x, macOS 1.51x, Windows 1.57x; `CryptoStream` 1.32x on Windows), while encryption, hashing, HMAC, PBKDF2 and RNG are at parity (#449).
-  The cause is collection timing plus the first-touch page faults of fresh large arrays (a 1 MiB decryption rents 1 MiB + 16 bytes, which
-  `ArrayPool<T>.Shared` does not keep), not the decryptor or the native shim, and the ratio depends on how many collections the phases
-  before it caused. Not merged (#571, best of 5, base / change / NativeAOT): keeping such arrays in the shared pool gains decryption at scale 1
-  (1 472 / 1 076 / 693 us) and 8 (924 / 510 / 569) but regresses `CryptoStream` at scale 1 (386 / 980 / 638) and decryption at scale 4
-  (519 / 701 / 632). A GC cache of large blocks was not pursued: it keeps dead blocks' contents longer (weaker against use-after-free) and
-  slows `CryptoStream` at scales 2 and 4. `ArrayPool.Create`, found on the way, is fixed (#573).
+  Update: `#640` (PR `#647`) merged large GC block reuse + weak large `byte[]` pooling + primitive array zeroing bypass. Earlier unmerged tries (#571) also tested pooling in `ArrayPool<T>.Shared`. `ArrayPool.Create`, found on the way, is fixed (#573).
 - Linux sockets, what was tried for connect/accept and `Dns` (#581, not merged): one pool wake-up under way at a time, the last worker to sleep
   first, signalled after the queue's lock is released, the lock an adaptive mutex. connect/accept 0.82x-1.0x of main's time and `Dns` 0.45x-0.72x on
   5 CPU models (0.95x-1.0x and 0.92x-1.1x NativeAOT), the interim TechEmpower app unchanged or 1 % faster, but a database-style client with 4
@@ -619,20 +591,9 @@ after the other; instructions by callgrind), largest first:
 - Linq from IL instantiates its select iterators for every source × result pair that meets through `Iterator<T>.Select<TResult>` (#613: 4.4 M
   of 6.1 M lowered methods and a 92 GB peak on a large WinForms app). NativeAOT's generic-virtual-method analysis makes the same pairs (an
   override for every constructed class deriving from the method's class), but it compiles each canonical form once and builds the exact
-  types at run time. So the pairs themselves are bounded only by sharing the iterator classes (ADR 0026, step 4).
-  Done: class vtable slots are filled per dispatched instantiation, as NativeAOT conditions them (`VirtualMethodUse` of the instantiated
-  slot). A pair now compiles only the members called on its result type. Measured with `-O0` on the issue's repro, varied so that each
-  result type uses a different operation (sample 1862 covers the same forms): 3 328 to 2 057 lowered methods, 1 584 to 502
-  select-iterator methods, and peak RSS 323 to 286 MB.
-- Parked: packed type metadata (branch `perf/packed-type-metadata`). It replaces `csrt_TypeInfo`'s pointers with 32-bit references into a
-  type array and unpacks a type's record on first use. On linux-x64, the executables shrink to: `tracing_throughput` 3 736 760 B,
-  `componentmodel_throughput` 3 257 608 B and `exprtree` 2 862 464 B (all three now below NativeAOT), and `tls_handshake` 6 698 608 B.
-  It does not ship because `componentmodel_throughput` runs 3.39 M instructions slower (callgrind, three interleaved runs on top of #610:
-  1 033.24 / 1 030.66 / 1 033.24 M against 1 029.85 / 1 027.27 / 1 029.85 M). The other benchmarks are within noise. Cause: the
-  difference is in `monitor_acquire` and `monitor_exit` (+2.81 M each), under ConditionalWeakTable's `lock (_lock)`. With the new heap
-  layout, that lock's monitor entry sits behind another one in its chain of the monitor table. Main swings the same way from run to run
-  (1 026.93 / 1 029.57 M), so the chain fix below comes first. The `typeinfo` section also crosses a page: 45 312 B against the
-  44 032 B budget.
+  types at run time. So the pairs themselves are bounded only by sharing the iterator classes (ADR 0026).
+  Done: class vtable slots are filled per dispatched instantiation (`VirtualMethodUse` of the instantiated slot: 3 328 to 2 057 lowered methods, 1 584 to 502 select-iterator methods, peak RSS 323 to 286 MB on sample 1862), plus `--shared-generics` Steps 4.1 (#630), 4.2 (#639), 4.3 (#646), 4.4a (#651), and 4.4b (#659) merged. Remaining under #613: Step 4.4c and Steps 5–6 (default-on).
+- Done (#638, PR #644): packed `System.Type` metadata records, ULEB128 compositions, `CODES16`, and `typeinfo` trim (followed #627's monitor hash-chain move-to-front fix).
 - Done: a monitor entry found behind others in its chain moves to the front, and a lookup checks only the chain's head before its
   out-of-line walk. With about 35 locked objects in 256 buckets, whether a hot lock took an extra step depended on heap addresses.
   Native counts for `componentmodel_throughput` over five runs: main took 579 473 / 579 451 / 4 / 2 / 2 extra steps per 1 048 576
@@ -644,18 +605,14 @@ after the other; instructions by callgrind), largest first:
   NativeRuntimeEventSource's manifest metadata, kept for reflection (#455, #529).
 
 ### Types still to serve from the framework's IL (was #475; ADR 0023/0024)
-- The vectorized math of Vector2/3/4 (`Sin`, `Cos`, `SinCos`, `Exp`, `Log`, `Log2`, `Hypot`, `DegreesToRadians`, `RadiansToDegrees`, `Round` with a
-  `MidpointRounding`) and `Quaternion`/`Matrix4x4.CreateFromYawPitchRoll`, which go through `Vector128.SinCos`: CoreLib's generic `VectorMath`
-  from IL (its `ISimdVector` surface on `Vector128<double>`/`<long>`); an explicit diagnostic until then (#451).
-- Done since the tracker opened: System.Diagnostics.Process from the framework's IL on Linux and macOS over the libSystem.Native process
+- Done since the tracker opened: the `VectorMath`-backed members of `Vector2`/`3`/`4`, `Quaternion`, and `Matrix4x4` (`Sin`, `Cos`, `SinCos`, `Exp`, `Log`, `Log2`, `Hypot`, `DegreesToRadians`, `RadiansToDegrees`, `Round(..., MidpointRounding)`, `CreateFromYawPitchRoll`; #654); System.Diagnostics.Process from the framework's IL on Linux and macOS over the libSystem.Native process
   contract (#102, docs/il-first/System.Diagnostics.Process.md; Windows keeps csharpc's copy until the Windows Process IL is compiled); System.Net.Sockets, NameResolution and NetworkInformation from the Windows framework IL over the runtime's I/O completion port (#441, ADR 0024's addendum); System.Uri from System.Private.Uri's IL (#442); TimeSpan formatting through CoreLib's TimeSpanFormat (#447); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
   ArrayList and BitArray (#372); BFloat16 and Decimal32/64/128 (#405, docs/il-first/System.Numerics.IeeeTypes.md); Vector2/3/4, Plane,
   Quaternion, Matrix3x2 and Matrix4x4 (#451, docs/il-first/System.Numerics.Vectors.md); System.Half (#410, docs/il-first/System.Half.md).
 
 - `DataTable.Clone()`, `Copy()` and `DataSet.Clone()` (an instance of the same class through reflection, which keeps the serialization constructors,
-  as in NativeAOT) compile System.Private.Xml's reflection-based XmlSerializer, which needs `Array.Copy` on `System.Array`,
-  `AssemblyLoadContext.EnterContextualReflection`, `Type.GetDefaultMembers` and a delegate's `Invoke` as a method body: an explicit diagnostic
-  until then (#583).
+  as in NativeAOT) compile System.Private.Xml's reflection-based XmlSerializer. The four underlying prerequisites (`Array.Copy` on `System.Array`,
+  `AssemblyLoadContext.EnterContextualReflection`, `Type.GetDefaultMembers`, and a delegate's `Invoke` as a method body) landed in #655 (PR #658); `DataTable.Clone()`/`DataSet.Clone()` (#583) remains to re-verify.
 
 ### Native hosting (after #294: #528, #532, #534)
 - Exports (`[UnmanagedCallersOnly(EntryPoint)]`) and `--splitinit` on Windows (COFF/MinGW) and WebAssembly: "not supported by csharpc yet" today.
@@ -695,12 +652,7 @@ after the other; instructions by callgrind), largest first:
   System.Numerics.Vector<T>").
 
 ### Shared generics (was #477; ADR 0026)
-- Step 4: a hidden instantiating argument for generic structs, static and generic methods (#369).
-- Default-on audit: run-time type checks and observable identity in shared code (#422).
+- Steps 4.1 (#630), 4.2 (#639), 4.3 (#646), 4.4a (#651), and 4.4b (#659) merged behind `--shared-generics`; remaining under #613: Step 4.4c and Steps 5–6 (hot-path heuristic and default-on, #422 audit).
 
 ### Collector and threads (after #609)
-- A thread waiting to start (or exit) can starve on macOS while two threads call `GC.Collect` back to back (#616): the collector's lock
-  (`g.lock`, which thread registration takes too) is a first-fit mutex there, and a collecting thread that releases it and collects again
-  at once wins it every time. Seen once in 400 runs of a variant of sample 1856 with no pause between collections (the main thread waited
-  over 60 s for `csrt_gc_thread_prepare`); not seen with collections a few microseconds apart, nor on Linux. A program that collects in a
-  loop on two threads is unusual; a fair hand-off of the lock (or registration that doesn't take it) would close it.
+- Done (#616, PR #650): fair `g.lock` hand-off against back-to-back `GC.Collect` starvation on macOS.

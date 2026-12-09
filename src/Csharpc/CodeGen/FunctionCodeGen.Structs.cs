@@ -189,6 +189,31 @@ public sealed partial class FunctionCodeGen
         return NullablePayload(nullable, TypeMapper.NullableUnderlying(nullableType));
     }
 
+    /// <summary>Unboxes <paramref name="obj"/> to <paramref name="nullableType"/> (null -> empty; non-null -> exact underlying unbox).</summary>
+    internal LLVMValueRef UnboxNullable(ITypeSymbol nullableType, LLVMValueRef obj, LLVMValueRef underlyingMt, bool isTryCast = false)
+    {
+        var underlying = TypeMapper.NullableUnderlying(nullableType);
+        var result = NewTemp(T.Value(nullableType), "unbox.nullable");
+        _b.Store(LlvmContext.Null(T.Value(nullableType)), result);
+        var unbox = NewBlock("unbox");
+        var done = NewBlock("unbox.done");
+        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, obj, LlvmContext.Null(L.Ptr)), done, unbox);
+        _b.PositionAtEnd(unbox);
+        if (isTryCast)
+        {
+            // `o as int?`: a box of another type gives null instead of throwing (csrt_unbox's exact check).
+            var matches = NewBlock("unbox.match");
+            var mt = _b.Load(L.Ptr, obj, "mt");
+            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, mt, underlyingMt), matches, done);
+            _b.PositionAtEnd(matches);
+        }
+        var payload = CallRuntime("csrt_unbox_exact", L.Ptr, [L.Ptr, L.Ptr], obj, underlyingMt);
+        _b.Store(MakeNullable(nullableType, L.True, LoadValue(payload, underlying)), result);
+        _b.Br(done);
+        _b.PositionAtEnd(done);
+        return _b.Load(T.Value(nullableType), result);
+    }
+
     /// <summary>Conversions with a nullable side: wrapping, lifting, unwrapping, boxing, unboxing.</summary>
     private LLVMValueRef? TryNullableConversion(IConversionOperation c, ITypeSymbol from, ITypeSymbol to)
     {
@@ -199,28 +224,9 @@ public sealed partial class FunctionCodeGen
             return Coerce(NullableValueOrThrow(EmitValue(c.Operand), from), TypeMapper.NullableUnderlying(from), to); // (T)x
         if (from.IsReferenceType)
         {
-            // Unboxing to T?: null -> empty, otherwise unbox the T payload.
             var underlying = TypeMapper.NullableUnderlying(to);
-            var obj = EmitValue(c.Operand);
-            var result = NewTemp(T.Value(to), "unbox.nullable");
-            _b.Store(LlvmContext.Null(T.Value(to)), result);
-            var unbox = NewBlock("unbox");
-            var done = NewBlock("unbox.done");
-            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, obj, LlvmContext.Null(L.Ptr)), done, unbox);
-            _b.PositionAtEnd(unbox);
-            if (c.IsTryCast)
-            {
-                // `o as int?`: a box of another type gives null instead of throwing (csrt_unbox's exact check).
-                var matches = NewBlock("unbox.match");
-                var mt = _b.Load(L.Ptr, obj, "mt");
-                _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, mt, MethodTableFor(underlying, c)), matches, done);
-                _b.PositionAtEnd(matches);
-            }
-            var payload = CallRuntime("csrt_unbox_exact", L.Ptr, [L.Ptr, L.Ptr], obj, TypeTestMethodTable(underlying) ?? MethodTableFor(underlying, c));
-            _b.Store(MakeNullable(to, L.True, LoadValue(payload, underlying)), result);
-            _b.Br(done);
-            _b.PositionAtEnd(done);
-            return _b.Load(T.Value(to), result);
+            var mt = c.IsTryCast ? MethodTableFor(underlying, c) : (TypeTestMethodTable(underlying) ?? MethodTableFor(underlying, c));
+            return UnboxNullable(to, EmitValue(c.Operand), mt, c.IsTryCast);
         }
         return Coerce(EmitValue(c.Operand), from, to);
     }

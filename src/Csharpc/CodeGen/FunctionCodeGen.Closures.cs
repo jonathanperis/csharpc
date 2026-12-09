@@ -431,4 +431,33 @@ public sealed partial class FunctionCodeGen
             return _b.Call(fnType, fn, args);
         });
     }
+
+    /// <summary>
+    /// Body of a runtime-implemented delegate Invoke method (an IL delegate's `Invoke` with
+    /// MethodImplAttributes.Runtime, or a source delegate's `Invoke` bound via method group / ldftn):
+    /// dispatches through the delegate's target/fn or multicast invocation list.
+    /// </summary>
+    internal void EmitDelegateInvokeThunk()
+    {
+        var invoke = _method!;
+        var d = _this;
+        NullCheck(d);
+        List<LLVMTypeRef> parameters = [L.Ptr];
+        var args = new LLVMValueRef[1 + invoke.Parameters.Length];
+        foreach (var p in invoke.Parameters)
+        {
+            parameters.Add(p.RefKind == RefKind.None ? T.Value(S(p.Type)) : L.Ptr);
+            args[1 + p.Ordinal] = ParamOf((uint)(1 + p.Ordinal));
+        }
+        var returnType = invoke.RefKind != RefKind.None ? L.Ptr : T.Value(S(invoke.ReturnType));
+        var fnType = L.FunctionType(returnType, [.. parameters]);
+        var result = InvokeDelegate(d, returnType, (target, fn) =>
+        {
+            args[0] = target;
+            return _b.Call(fnType, fn, args);
+        });
+        if (returnType.IsVoid) _b.RetVoid();
+        else _b.Ret(result);
+        Finish();
+    }
 }
