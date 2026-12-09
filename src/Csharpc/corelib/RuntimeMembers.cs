@@ -555,8 +555,8 @@ namespace CsharpcCoreLib
             return (int)Collections(generation);
         }
 
-        // csharpc's collector never moves objects: every array is pinned, and fresh memory is zeroed anyway.
-        public static T[] AllocateUninitializedArray<T>(int length, bool pinned = false) => new T[length];
+        // csharpc's collector never moves objects: every array is pinned; skip zeroing only for reference-free primitive arrays.
+        public static T[] AllocateUninitializedArray<T>(int length, bool pinned = false) => CoreIntrinsics.NewPrimitiveArrayNoClear<T>(length);
         public static T[] AllocateArray<T>(int length, bool pinned = false) => new T[length];
     }
 

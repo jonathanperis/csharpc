@@ -89,7 +89,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #if defined(__GLIBC__)
-#include <malloc.h>  // malloc_trim
+#include <limits.h>
+#include <malloc.h>  // malloc_trim, mallopt
 #endif
 #include <string.h>
 #if !defined(_WIN32) && !defined(__wasi__)
@@ -126,6 +127,38 @@
 #define CSRT_HAS_CONCURRENT 1
 #else
 #define CSRT_HAS_CONCURRENT 0
+#endif
+#define CALLOC_THRESHOLD ((size_t)128 * 1024)
+#ifdef __clang__
+#define CSRT_MINSIZE __attribute__((minsize))
+#else
+#define CSRT_MINSIZE
+#endif
+#define BYTE_POOL_OFFSET 17
+#define BYTE_POOL_SLOTS  10
+
+// On glibc, mallopt keeps blocks < 32 MiB in the coalescing arena; other native targets (Windows NT Heap > 508 KiB,
+// macOS libmalloc medium/large) use a small bounded, zeroed-on-recycle cache for freed large blocks.
+#ifndef CSRT_HAS_LARGE_CACHE
+#if !defined(__GLIBC__) && !defined(__wasi__)
+#define CSRT_HAS_LARGE_CACHE 1
+#else
+#define CSRT_HAS_LARGE_CACHE 0
+#endif
+#endif
+#if CSRT_HAS_LARGE_CACHE
+#define LARGE_CACHE_SLOTS 64
+#define LARGE_CACHE_MAX   ((size_t)8 * 1024 * 1024)
+#define LARGE_CACHE_ALIGN ((size_t)4096)
+#ifdef _WIN32
+// Windows NT Heap already reuses blocks <= 508 KiB; only larger blocks go straight to VirtualAlloc/VirtualFree.
+#define LARGE_CACHE_MIN   ((size_t)512 * 1024)
+#else
+#define LARGE_CACHE_MIN   CALLOC_THRESHOLD
+#endif
+typedef struct { void* ptr; size_t size; } DeferredLarge;
+// Pointers are stored bit-inverted so conservative scanning of .bss (g) never pins cached or recycled blocks alive.
+typedef struct { uintptr_t ptr_inv; size_t size; } LargeCacheEntry;
 #endif
 // A new object, as the compiler sees it after the allocator is inlined (runtime LTO): an empty asm that
 // ConcurrentBarrierElision.cs recognizes, after the optimizer, to drop the barriers of stores of objects
@@ -243,7 +276,11 @@ static struct {
 #endif
 
     // Large blocks freed by a sweep, released after the world restarts (malloc locks!).
+#if CSRT_HAS_LARGE_CACHE
+    DeferredLarge* deferred_free;
+#else
     void** deferred_free;
+#endif
     size_t deferred_count, deferred_capacity;
 
     Chunk* chunks;
@@ -289,6 +326,10 @@ static struct {
 // Kept outside `g` (whose address escapes) so LTO folds it to false in single-threaded programs
 // and strips the lock/fairness slow paths and condition variable completely.
 static bool s_multithreaded;
+#if CSRT_HAS_LARGE_CACHE
+static LargeCacheEntry s_large_cache[LARGE_CACHE_SLOTS];
+static size_t s_large_cache_count, s_large_cache_bytes;
+#endif
 #if !defined(__wasi__)
 static pthread_cond_t s_collect_cv = PTHREAD_COND_INITIALIZER;  // csrt_gc_collect yields here when non-collector waiters are queued (#616)
 static _Atomic uint32_t s_non_gc_waiters;                       // non-collector threads currently waiting to acquire g.lock
@@ -679,12 +720,12 @@ __attribute__((noinline)) static void gc_lock_non_gc(void) {
     s_non_gc_served++;
     if (__builtin_expect(s_collect_waiters > 0, 0)) pthread_cond_broadcast(&s_collect_cv);
 }
-static inline void gc_lock(void) { if (s_multithreaded) gc_lock_non_gc(); }
-static inline void gc_unlock(void) { if (s_multithreaded) pthread_mutex_unlock(&g.lock); }
+static inline __attribute__((always_inline)) void gc_lock(void) { if (s_multithreaded) gc_lock_non_gc(); }
+static inline __attribute__((always_inline)) void gc_unlock(void) { if (s_multithreaded) pthread_mutex_unlock(&g.lock); }
 #else
 static inline void gc_lock_non_gc(void) { pthread_mutex_lock(&g.lock); }
-static inline void gc_lock(void) { if (s_multithreaded) pthread_mutex_lock(&g.lock); }
-static inline void gc_unlock(void) { if (s_multithreaded) pthread_mutex_unlock(&g.lock); }
+static inline __attribute__((always_inline)) void gc_lock(void) { if (s_multithreaded) pthread_mutex_lock(&g.lock); }
+static inline __attribute__((always_inline)) void gc_unlock(void) { if (s_multithreaded) pthread_mutex_unlock(&g.lock); }
 #endif
 
 #if defined(_WIN32)
@@ -695,7 +736,7 @@ static const IMAGE_NT_HEADERS* image_headers(const uint8_t** base) {
 }
 
 /// The executable's writable sections (.data, .bss: static fields) and the size of its TLS block.
-static void cache_segments(void) {
+CSRT_MINSIZE static void cache_segments(void) {
     const uint8_t* base;
     const IMAGE_NT_HEADERS* nt = image_headers(&base);
     const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
@@ -730,7 +771,7 @@ static void* own_stack_bottom(void) {
 }
 
 /// A handle that can suspend the calling thread and read its registers, plus a buffer for them.
-static void thread_handles(csrt_GcThread* t) {
+CSRT_MINSIZE static void thread_handles(csrt_GcThread* t) {
     HANDLE self;
     if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self,
                          THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0)) {
@@ -753,7 +794,7 @@ struct TlvDescriptor {
 };
 
 /// The executable's writable segments (static fields) and its TLV template, from its load commands.
-static void cache_segments(void) {
+CSRT_MINSIZE static void cache_segments(void) {
     const struct mach_header_64* header = (const struct mach_header_64*)_dyld_get_image_header(0);  // image 0 = executable
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     uintptr_t tls_lo = UINTPTR_MAX, tls_hi = 0;
@@ -812,7 +853,7 @@ static void ack_wait(void) { while (semaphore_wait(g.ack) == KERN_ABORTED) {} }
 // without the threads proposal (the compiler turns _Thread_local into ordinary globals).
 extern char __stack_high, __global_base, __data_end;
 
-static void cache_segments(void) {
+CSRT_MINSIZE static void cache_segments(void) {
     g.segments[0].lo = (uintptr_t)&__global_base;
     g.segments[0].hi = (uintptr_t)&__data_end;
     g.segment_count = 1;
@@ -828,7 +869,7 @@ static void ack_wait(void) { while (sem_wait(&g.ack) != 0 && errno == EINTR) {} 
 
 /// Does this loaded object hold the runtime (and so the program's static fields and TLS)? The main executable, or the
 /// shared library a NativeLib=Shared build made (docs/04-runtime.md, "Native hosting"), which dl_iterate_phdr lists later.
-static bool holds_runtime(const struct dl_phdr_info* info) {
+CSRT_MINSIZE static bool holds_runtime(const struct dl_phdr_info* info) {
     uintptr_t self = (uintptr_t)&holds_runtime;
     for (int i = 0; i < info->dlpi_phnum; i++) {
         const ElfW(Phdr)* ph = &info->dlpi_phdr[i];
@@ -838,7 +879,7 @@ static bool holds_runtime(const struct dl_phdr_info* info) {
     return false;
 }
 
-static int cache_segments(struct dl_phdr_info* info, size_t size, void* data) {
+CSRT_MINSIZE static int cache_segments(struct dl_phdr_info* info, size_t size, void* data) {
     (void)size; (void)data;
     if (!holds_runtime(info)) return 0;
     // The image holding the runtime (the main executable, the first entry, unless this is a shared library); static
@@ -863,7 +904,7 @@ static int cache_segments(struct dl_phdr_info* info, size_t size, void* data) {
     return 1;  // stop after the runtime's image
 }
 
-static int tls_of_main(struct dl_phdr_info* info, size_t size, void* data) {
+CSRT_MINSIZE static int tls_of_main(struct dl_phdr_info* info, size_t size, void* data) {
     (void)size;
     if (!holds_runtime(info)) return 0;
     *(void**)data = info->dlpi_tls_data;  // the calling thread's copy of the runtime image's TLS
@@ -935,7 +976,7 @@ static void note_init_thread(void);
 extern bool csrt_runtime_hosted;  // csrt.c: NativeLib / --splitinit (docs/04-runtime.md, "Native hosting")
 #endif
 
-void csrt_gc_init(void) {
+CSRT_MINSIZE void csrt_gc_init(void) {
     if (g.initialized) return;
     g.initialized = true;
     const char* env = getenv("CSRT_GC");
@@ -960,6 +1001,18 @@ void csrt_gc_init(void) {
     env = getenv("CSRT_GC_STRESS");
     g.stress = env && atol(env) > 0 ? (size_t)atol(env) : 0;
 #if defined(__GLIBC__)
+#if !CSRT_HAS_LARGE_CACHE
+    // Large objects (calloc from CALLOC_THRESHOLD up) come from glibc's heap rather than a fresh mapping each, so a sweep's freed blocks
+    // are reused by the next ones, as NativeAOT reuses its large-object heap and as glibc already reuses every smaller block. Mapped
+    // afresh, every large array paid a page fault per 4 KiB on first touch, and the 32 MiB of them a collection cycle frees went back to
+    // the OS and were faulted in again. The trim threshold keeps up to two collection budgets of freed top-of-heap memory (the idle
+    // trimmer still gives it back once allocation goes quiet); objects from 32 MiB up stay separate mappings. Not when a host loaded the
+    // runtime (NativeLib): its allocator settings are the host's.
+    if (!csrt_runtime_hosted) {
+        mallopt(M_MMAP_THRESHOLD, 32 * 1024 * 1024);
+        mallopt(M_TRIM_THRESHOLD, 2 * g.min_trigger < INT_MAX ? (int)(2 * g.min_trigger) : INT_MAX);
+    }
+#endif
     extern void* __libc_stack_end;
     g.stack_bottom = __libc_stack_end;
     // The process's main thread, unless a host first entered a library (NativeLib) on another of its threads.
@@ -997,29 +1050,72 @@ void csrt_gc_init(void) {
 #endif
 }
 
-#define CALLOC_THRESHOLD ((size_t)128 * 1024)
+#if CSRT_HAS_LARGE_CACHE
+__attribute__((noinline, cold)) CSRT_MINSIZE static void large_cache_drain(void) {
+#ifdef __clang__
+#pragma clang loop unroll(disable) vectorize(disable)
+#endif
+    for (size_t i = 0; i < s_large_cache_count; i++) {
+        free((void*)~s_large_cache[i].ptr_inv);
+        s_large_cache[i].ptr_inv = 0;
+    }
+    s_large_cache_count = 0;
+    s_large_cache_bytes = 0;
+}
+#endif
 
 static void* alloc_large_locked(size_t size, bool clear);
 
-static void* alloc_large(size_t size, bool clear) {
-    size = (size + 15) & ~(size_t)15;
+__attribute__((noinline)) CSRT_MINSIZE static void* alloc_large(size_t size, bool clear) {
     void* p = NULL;
-    if (size >= CALLOC_THRESHOLD) {
-        // glibc serves these with fresh mmap'd pages: zeroed for free, no memset touching every page.
-        p = calloc(1, size);
-        if (!p) return NULL;
-    } else {
-#ifdef _WIN32
-        p = malloc(size);  // 16-byte aligned on Win64 (MEMORY_ALLOCATION_ALIGNMENT)
-        if (!p) return NULL;
-#else
-        if (posix_memalign(&p, 16, size) != 0) return NULL;
+#if CSRT_HAS_LARGE_CACHE
+    if (size >= LARGE_CACHE_MIN && size <= LARGE_CACHE_MAX) {
+        size = (size + LARGE_CACHE_ALIGN - 1) & ~(LARGE_CACHE_ALIGN - 1);
+        size_t max_size = size + (size >> 2);
+#ifdef __clang__
+#pragma clang loop unroll(disable) vectorize(disable)
 #endif
-        if (clear) memset(p, 0, size);
-        // A collection can run before the caller stores the method table (after the lock is released):
-        // the block is registered and the caller's registers point at it, so marking reads its first word,
-        // which is malloc's free-list data until then.
-        else *(void**)p = NULL;
+        for (size_t i = s_large_cache_count; i-- > 0; ) {
+            size_t es = s_large_cache[i].size;
+            if (es >= size && es <= max_size) {
+                p = (void*)~s_large_cache[i].ptr_inv;
+                size = es;
+                s_large_cache_bytes -= es;
+                s_large_cache[i] = s_large_cache[--s_large_cache_count];
+                s_large_cache[s_large_cache_count].ptr_inv = 0;
+                break;
+            }
+        }
+    } else {
+        size = (size + 15) & ~(size_t)15;
+    }
+#else
+    size = (size + 15) & ~(size_t)15;
+#endif
+    while (!p) {
+        if (clear && size >= CALLOC_THRESHOLD) {
+            // calloc: glibc clears only memory that was used before (a block a sweep freed); fresh heap or mapped pages come zeroed.
+            p = calloc(1, size);
+        } else {
+#ifdef _WIN32
+            p = malloc(size);  // 16-byte aligned on Win64 (MEMORY_ALLOCATION_ALIGNMENT)
+#else
+            if (posix_memalign(&p, 16, size) != 0) p = NULL;
+#endif
+            if (p) {
+                if (clear) memset(p, 0, size);
+                // A collection can run before the caller stores the method table (after the lock is released):
+                // the block is registered and the caller's registers point at it, so marking reads its first word,
+                // which is malloc's free-list data until then.
+                else *(void**)p = NULL;
+            }
+        }
+        if (!p) {
+#if CSRT_HAS_LARGE_CACHE
+            if (s_large_cache_count) { large_cache_drain(); continue; }
+#endif
+            return NULL;
+        }
     }
     if (g.large_count == g.large_capacity) {
         size_t capacity = g.large_capacity ? g.large_capacity * 2 : 64;
@@ -1100,7 +1196,7 @@ static void* alloc_large_locked(size_t size, bool clear) {
         result = alloc_large(size, clear);
     }
     if (result) {
-        size_t charged = (size + 15) & ~(size_t)15;
+        size_t charged = g.large[g.large_count - 1].size;
         g.allocated_since_gc += charged;
         g.total_allocated += charged;
         size_t heap = g.live_bytes + g.allocated_since_gc;
@@ -1160,7 +1256,7 @@ static void* alloc_large_locked(size_t size, bool clear) {
     void* result = alloc_large(size, clear);
     if (!result && g.enabled) { collect(); result = alloc_large(size, clear); }
     if (result) {
-        size_t charged = (size + 15) & ~(size_t)15;
+        size_t charged = g.large[g.large_count - 1].size;
         g.allocated_since_gc += charged;
         g.total_allocated += charged;
         size_t heap = g.live_bytes + g.allocated_since_gc;
@@ -1170,7 +1266,7 @@ static void* alloc_large_locked(size_t size, bool clear) {
 }
 #endif
 
-__attribute__((noinline)) static void* alloc_large_slow(size_t size, bool clear) {
+__attribute__((noinline)) CSRT_MINSIZE static void* alloc_large_slow(size_t size, bool clear) {
     if (!g.initialized) csrt_gc_init();
     gc_lock();
     void* result = alloc_large_locked(size, clear);
@@ -1256,7 +1352,7 @@ int64_t csrt_gc_total_memory(void) {
 // ---------------------------------------------------------------------------------------------
 // Marking
 // ---------------------------------------------------------------------------------------------
-static void* mmap_grow(void* old, size_t old_bytes, size_t new_bytes) {
+__attribute__((noinline, cold)) CSRT_MINSIZE static void* mmap_grow(void* old, size_t old_bytes, size_t new_bytes) {
 #if defined(__wasi__)
     // One thread: nothing can hold the allocator's lock while the collector runs.
     (void)old_bytes;
@@ -1274,7 +1370,49 @@ static void* mmap_grow(void* old, size_t old_bytes, size_t new_bytes) {
     return grown;
 }
 
-__attribute__((noinline, cold)) static void mark_stack_grow(void) {
+static void defer_large(void* ptr, size_t size) {
+    if (g.deferred_count == g.deferred_capacity) {
+        size_t capacity = g.deferred_capacity ? g.deferred_capacity * 2 : 1024;
+        g.deferred_free = mmap_grow(g.deferred_free, g.deferred_capacity * sizeof *g.deferred_free, capacity * sizeof *g.deferred_free);
+        g.deferred_capacity = capacity;
+    }
+#if CSRT_HAS_LARGE_CACHE
+    g.deferred_free[g.deferred_count++] = (DeferredLarge){ ptr, size };
+#else
+    (void)size;
+    g.deferred_free[g.deferred_count++] = ptr;
+#endif
+}
+
+CSRT_MINSIZE static void flush_deferred_large(bool evict_stale) {
+#if CSRT_HAS_LARGE_CACHE
+    // Every entry still in large_cache survived an entire mutator phase unused; evict it before caching newly freed blocks.
+    if (evict_stale && s_large_cache_count) large_cache_drain();
+#ifdef __clang__
+#pragma clang loop unroll(disable) vectorize(disable)
+#endif
+    for (size_t i = 0; i < g.deferred_count; i++) {
+        void* p = g.deferred_free[i].ptr;
+        size_t sz = g.deferred_free[i].size;
+        if (sz >= LARGE_CACHE_MIN && sz <= LARGE_CACHE_MAX
+            && s_large_cache_count < LARGE_CACHE_SLOTS
+            && s_large_cache_bytes + sz <= g.min_trigger) {
+            // Wipe dead object contents before caching so no stale data lingers in recycled blocks.
+            memset(p, 0, sz);
+            s_large_cache[s_large_cache_count++] = (LargeCacheEntry){ ~(uintptr_t)p, sz };
+            s_large_cache_bytes += sz;
+        } else {
+            free(p);
+        }
+    }
+#else
+    (void)evict_stale;
+    for (size_t i = 0; i < g.deferred_count; i++) free(g.deferred_free[i]);
+#endif
+    g.deferred_count = 0;
+}
+
+__attribute__((noinline, cold)) CSRT_MINSIZE static void mark_stack_grow(void) {
     // mmap, not realloc: this runs with the world stopped.
     size_t capacity = g.mark_capacity ? g.mark_capacity * 2 : 4096;
     g.mark_stack = mmap_grow(g.mark_stack, g.mark_capacity * sizeof *g.mark_stack, capacity * sizeof *g.mark_stack);
@@ -1290,7 +1428,7 @@ static inline __attribute__((always_inline)) void mark_push(uint8_t* start, size
 }
 
 /// Heapsort by start address (in place, no allocation: glibc's qsort may malloc).
-static void sort_large(LargeObject* a, size_t n) {
+CSRT_MINSIZE static void sort_large(LargeObject* a, size_t n) {
     if (n < 2) return;
     // Between collections the table is almost sorted (survivors stay in order, new objects are
     // appended, malloc mostly hands out rising addresses): then an insertion sort is a few passes
@@ -1461,7 +1599,8 @@ static inline __attribute__((always_inline)) void scan_object(uint8_t* start, si
     // arrays of primitives hold no references, so they have nothing to scan at all.
     // (The compiler also emits element-typed array method tables, e.g. "System.Int32[]", with the flag.)
     const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
-    if (mt && (mt->flags & CSRT_MT_NO_REFERENCES)) return;
+    // mt == NULL: freshly allocated block whose caller has not stored the method table yet (no fields written; unzeroed noclear large blocks hold malloc data until then).
+    if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) return;
     scan_range(start + sizeof(void*), start + size);
 }
 
@@ -1469,7 +1608,7 @@ static inline __attribute__((always_inline)) void scan_object(uint8_t* start, si
 /// prefetched when they enter it, so each is in cache by the time it is scanned: the marker is
 /// bound by misses on the objects it visits (OpenJDK's and Boehm's prefetch-on-grey).
 #define MARK_PREFETCH 8
-static void drain(void) {
+__attribute__((noinline)) static void drain(void) {
     struct { uint8_t* start; size_t size; } fifo[MARK_PREFETCH];
     size_t head = 0, filled = 0;
     for (;;) {
@@ -1684,7 +1823,7 @@ CSRT_GC_NO_SANITIZE static void scan_object_owned(MarkBuf* b, uint8_t* start, si
         return;
     }
     const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
-    if (mt && (mt->flags & CSRT_MT_NO_REFERENCES)) return;
+    if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) return;
     // One worker walking a multi-megabyte reference array is the serial bottleneck (every element
     // is a pointer into some other chunk). Hand each worker an aligned slice of the word range.
     if (size >= 8192 && g_nworkers > 1) {
@@ -2012,7 +2151,7 @@ static void resume_world(void) {
         if (t->state == THREAD_RUNNING && t != tl_self) ResumeThread(t->handle);
 }
 #else
-static void suspend_handler(int sig) {
+CSRT_MINSIZE static void suspend_handler(int sig) {
     (void)sig;
     int saved_errno = errno;
     csrt_GcThread* me = tl_self;
@@ -2142,7 +2281,7 @@ static void trim_free_pages(void) {
 
 /// Called by the task scheduler's timer thread (async.c) every TRIM_PERIOD_MS: trims once the allocation
 /// of the last period was under TRIM_QUIET_BYTES and something was freed since the last trim.
-void csrt_gc_idle_trim(void) {
+CSRT_MINSIZE void csrt_gc_idle_trim(void) {
     static size_t seen, trimmed_at;
     size_t now = __atomic_load_n(&g.total_allocated, __ATOMIC_RELAXED);
     size_t recent = now - seen;
@@ -2151,6 +2290,9 @@ void csrt_gc_idle_trim(void) {
     if (recent >= TRIM_QUIET_BYTES || now == trimmed_at || __atomic_load_n(&g.collections, __ATOMIC_RELAXED) == 0) return;
     gc_lock();
     trim_free_pages();
+#if CSRT_HAS_LARGE_CACHE
+    large_cache_drain();
+#endif
     gc_unlock();
 #if defined(__GLIBC__)
     malloc_trim(0);  // large objects freed by sweeps are glibc's free memory
@@ -2159,7 +2301,7 @@ void csrt_gc_idle_trim(void) {
 }
 #endif
 
-csrt_GcThread* csrt_gc_thread_prepare(void* managed) {
+CSRT_MINSIZE csrt_GcThread* csrt_gc_thread_prepare(void* managed) {
     if (!g.initialized) csrt_gc_init();
     csrt_GcThread* t = calloc(1, sizeof *t);
     if (!t) return NULL;
@@ -2178,7 +2320,7 @@ static void unlink_thread(csrt_GcThread* t) {
         if (*p == t) { *p = t->next; break; }
 }
 
-void csrt_gc_thread_attach(csrt_GcThread* t) {
+CSRT_MINSIZE void csrt_gc_thread_attach(csrt_GcThread* t) {
     void* bottom = own_stack_bottom();
     gc_lock_non_gc();  // never attach in the middle of a collection
     t->thread = pthread_self();
@@ -2201,7 +2343,7 @@ void csrt_gc_thread_attach(csrt_GcThread* t) {
     pthread_mutex_unlock(&g.lock);
 }
 
-void csrt_gc_thread_detach(void) {
+CSRT_MINSIZE void csrt_gc_thread_detach(void) {
     csrt_GcThread* t = tl_self;
     if (!t || t == &g.main_thread) return;
     if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
@@ -2224,7 +2366,7 @@ void csrt_gc_thread_detach(void) {
 static pthread_key_t s_foreign_key;
 static pthread_once_t s_foreign_once = PTHREAD_ONCE_INIT;
 
-static void foreign_thread_exit(void* entry) {
+CSRT_MINSIZE static void foreign_thread_exit(void* entry) {
     csrt_GcThread* t = entry;
     if (t != &g.main_thread) { tl_self = t; csrt_gc_thread_detach(); return; }
     if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
@@ -2257,7 +2399,7 @@ void csrt_gc_attach_native_thread(void) {
 }
 #endif
 
-void csrt_gc_thread_abandon(csrt_GcThread* t) {
+CSRT_MINSIZE void csrt_gc_thread_abandon(csrt_GcThread* t) {
     gc_lock_non_gc();
     unlink_thread(t);
     pthread_mutex_unlock(&g.lock);
@@ -2334,7 +2476,7 @@ CSRT_GC_NO_SANITIZE static void scan_cards(void) {
     for (size_t i = 0; i < g.large_count; i++) {
         LargeObject* obj = &g.large[i];
         const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)obj->start;
-        if (mt && (mt->flags & CSRT_MT_NO_REFERENCES)) continue;
+        if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) continue;
         bool frame = csrt_gc_remembered_object(obj->start);
         any |= frame;
         if (all || frame) scan_range(obj->start + sizeof(void*), obj->start + obj->size);
@@ -2344,7 +2486,7 @@ CSRT_GC_NO_SANITIZE static void scan_cards(void) {
 #endif
 
 #if CSRT_HAS_NURSERY
-static size_t sweep(bool major) {
+__attribute__((noinline)) static size_t sweep(bool major) {
     size_t live = 0;
     memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
@@ -2399,12 +2541,7 @@ static size_t sweep(bool major) {
                 g.large[kept++] = obj;
                 live += obj.size;
             } else {
-                if (g.deferred_count == g.deferred_capacity) {
-                    size_t capacity = g.deferred_capacity ? g.deferred_capacity * 2 : 1024;
-                    g.deferred_free = mmap_grow(g.deferred_free, g.deferred_capacity * sizeof(void*), capacity * sizeof(void*));
-                    g.deferred_capacity = capacity;
-                }
-                g.deferred_free[g.deferred_count++] = obj.start;
+                defer_large(obj.start, obj.size);
 #ifdef CSRT_ALLOC_PROFILE
                 profile_dead(obj.start, obj.size);
 #endif
@@ -2421,7 +2558,7 @@ static size_t sweep(bool major) {
     return live;
 }
 #else
-static size_t sweep(void) {
+__attribute__((noinline)) static size_t sweep(void) {
     size_t live = 0;
     memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
@@ -2462,12 +2599,7 @@ static size_t sweep(void) {
             g.large[kept++] = obj;
             live += obj.size;
         } else {
-            if (g.deferred_count == g.deferred_capacity) {
-                size_t capacity = g.deferred_capacity ? g.deferred_capacity * 2 : 1024;
-                g.deferred_free = mmap_grow(g.deferred_free, g.deferred_capacity * sizeof(void*), capacity * sizeof(void*));
-                g.deferred_capacity = capacity;
-            }
-            g.deferred_free[g.deferred_count++] = obj.start;
+            defer_large(obj.start, obj.size);
 #ifdef CSRT_ALLOC_PROFILE
             profile_dead(obj.start, obj.size);
 #endif
@@ -2583,6 +2715,37 @@ static void weak_process_long(void) {
         if (s->kind != 3) continue;
         if (s->target && !weak_is_marked(s->target)) { s->target = 0; s->value = 0; }
     }
+}
+
+// Separate from `g` (whose address escapes) so runtime LTO folds large_byte_pool_clear away
+// completely in programs that never call csrt_byte_pool_put (e.g. hello).
+static void* s_byte_pool[BYTE_POOL_SLOTS];
+static bool s_byte_pool_any;
+
+/// Drops cached large ArrayPool<byte> buffers while the world is stopped, before scan_roots
+/// runs, so full collections reclaim idle 2 MiB+ buffers without WeakSlots or growing csrt_GcThread.
+CSRT_MINSIZE static void large_byte_pool_clear(void) {
+    if (!s_byte_pool_any) return;
+    memset(s_byte_pool, 0, sizeof s_byte_pool);
+    s_byte_pool_any = false;
+}
+
+CSRT_MINSIZE void* csrt_byte_pool_take(int32_t bucket) {
+    uint32_t i = (uint32_t)(bucket - BYTE_POOL_OFFSET);
+    if (i >= BYTE_POOL_SLOTS) return NULL;
+    return __atomic_exchange_n(&s_byte_pool[i], NULL, __ATOMIC_ACQ_REL);
+}
+
+CSRT_MINSIZE void csrt_byte_pool_put(int32_t bucket, void* array) {
+    uint32_t i = (uint32_t)(bucket - BYTE_POOL_OFFSET);
+    if (i >= BYTE_POOL_SLOTS || !array) return;
+    // Store slot before flag unconditionally: the second release store cannot be reordered
+    // before the slot store, and eliminating the conditional load removes any StoreLoad race
+    // across a STW clear. If STW suspends between the two stores while s_byte_pool_any is
+    // false, .bss scanning retains the buffer for that single collection and the resumed
+    // thread immediately sets s_byte_pool_any so the next full collection clears the slot.
+    __atomic_store_n(&s_byte_pool[i], array, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_byte_pool_any, true, __ATOMIC_RELEASE);
 }
 
 intptr_t csrt_weak_alloc(void* target, void* value, void* owner, int32_t ephemeron) {
@@ -3428,12 +3591,7 @@ static void sweep_begin(void) {
             if (i < cm_large_count) sorted_kept = kept;
             live += obj.size;
         } else {
-            if (g.deferred_count == g.deferred_capacity) {
-                size_t capacity = g.deferred_capacity ? g.deferred_capacity * 2 : 1024;
-                g.deferred_free = mmap_grow(g.deferred_free, g.deferred_capacity * sizeof(void*), capacity * sizeof(void*));
-                g.deferred_capacity = capacity;
-            }
-            g.deferred_free[g.deferred_count++] = obj.start;
+            defer_large(obj.start, obj.size);
         }
     }
     g.large_count = kept;
@@ -3590,6 +3748,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
             if (handed) mark_candidate((uintptr_t)(ac->word_base + (size_t)(63 - __builtin_clzll(handed)) * c->object_size));
         }
     }
+    large_byte_pool_clear();
     scan_roots();
     cm_alloc_at_start = g.allocated_since_gc;
     cm_active = true;
@@ -3632,6 +3791,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     cm_full = NULL;
     drain();
     clock_gettime(CLOCK_MONOTONIC, &tp[1]);
+    large_byte_pool_clear();
     scan_roots();
     drain();
     clock_gettime(CLOCK_MONOTONIC, &tp[2]);
@@ -3671,8 +3831,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
         for (int k = 0; k < 5; k++) cm_phase_ms[k] = elapsed_ms(tp[k], tp[k + 1]);
     }
     adapt_budget(t0, t1);
-    for (size_t i = 0; i < g.deferred_count; i++) free(g.deferred_free[i]);
-    g.deferred_count = 0;
+    flush_deferred_large(true);
     for (size_t i = 0; i < cm_old_count; i++) free(cm_old_tables[i]);
     cm_old_count = 0;
     cm_cycle_alloc = g.allocated_since_gc - cm_alloc_at_start;
@@ -3824,7 +3983,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) void csrt_gc_collect_now(void) {
 #endif
 }
 
-__attribute__((noinline)) static void collect_now(void) {
+__attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
     g.collecting = true;
 #if CSRT_HAS_NURSERY
     // Stress and explicit Collect always major. Many minors without a major would never sweep
@@ -3887,6 +4046,11 @@ __attribute__((noinline)) static void collect_now(void) {
 #if CSRT_HAS_CONCURRENT
     cm_large = g.large;
     cm_large_count = g.large_count;
+#endif
+#if CSRT_HAS_NURSERY
+    if (!g.minor) large_byte_pool_clear();
+#else
+    large_byte_pool_clear();
 #endif
     scan_roots();
 #if CSRT_HAS_NURSERY
@@ -3958,11 +4122,14 @@ __attribute__((noinline)) static void collect_now(void) {
     finalizer_wake();
     clock_gettime(CLOCK_MONOTONIC, &t1);
     adapt_budget(t0, t1);
-    for (size_t i = 0; i < g.deferred_count; i++) free(g.deferred_free[i]);
-    g.deferred_count = 0;
     g.allocated_since_gc = 0;
     size_t grown = g.live_bytes / 100 * g.growth_pct;
     g.trigger = grown > g.budget_floor ? grown : g.budget_floor;
+#if CSRT_HAS_NURSERY
+    flush_deferred_large(!was_minor);
+#else
+    flush_deferred_large(true);
+#endif
 #if CSRT_HAS_CONCURRENT
     cm_pace();
 #endif
@@ -3989,7 +4156,7 @@ __attribute__((noinline)) static void collect_now(void) {
     g.collecting = false;
 }
 
-void csrt_gc_collect(void) {
+CSRT_MINSIZE void csrt_gc_collect(void) {
     if (!g.initialized) csrt_gc_init();
     if (!g.enabled) return;
 #if !defined(__wasi__)
@@ -4021,7 +4188,7 @@ void csrt_gc_collect(void) {
 #endif
 }
 
-void csrt_gc_shutdown(void) {
+CSRT_MINSIZE void csrt_gc_shutdown(void) {
 #if defined(CSRT_GC_PARALLEL_MARK) && !defined(__wasi__)
     pool_shutdown();
 #endif
