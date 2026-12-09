@@ -105,6 +105,7 @@ public sealed partial class FunctionCodeGen
             "Unbox" => UnboxOrThrow(t!, args[0], inv),
             "CastOrThrow" => CastOrThrow(t!, args[0], inv),
             "FastAllocateString" => FastAllocateString(args[0]),
+            "NewPrimitiveArrayNoClear" => NewArray(S(t!), _b.Cast(LLVMOpcode.SExt, args[0], L.I64), clear: false),
             "ObjectAddress" => args[0],
             "MdArrayElement" => MdArrayElement(S(t!), args[0], args[1]),
             "StringChars" => MakeSpan(_b.StructGep(T.StringHeader, args[0], 2), LoadStringLength(args[0])),

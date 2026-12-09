@@ -1,0 +1,10 @@
+large rent len=2097152
+large reuse same=True head=5A mid=A5 tail=7E
+cleared reuse same=True head=0 mid=0 tail=0
+wrong length threw ArgumentException
+small reuse=True len=1024 val=33 zero=0
+uninit byte type=True len=1048592 small=11+11 sample=3,2
+uninit enum type=True vals=One,Two
+uninit refs zeroed=True structs zeroed=True
+toArray large=1048592:True:3,2 slice=131100:36,239 empty=0 strs=alpha,beta:True
+churn checksum=16940

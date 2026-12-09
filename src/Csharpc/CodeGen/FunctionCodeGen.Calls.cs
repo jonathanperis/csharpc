@@ -40,9 +40,9 @@ public sealed partial class FunctionCodeGen
             // Static initialization is lazy per type with compile-time triggers (ModuleCodeGen.StaticInit.cs), so only a handle
             // that names its type in the program (typeof(X).TypeHandle) can be run; a handle in a variable is an explicit diagnostic.
             if (inv.Arguments[0].Value is IPropertyReferenceOperation { Property.Name: "TypeHandle", Instance: ITypeOfOperation known }
-                && !_m.IsCanonDependent(S(known.TypeOperand)))
+                && S(known.TypeOperand) is var knownType && !_m.SharedGenericsInfo.IsMarker(knownType))
             {
-                if (S(known.TypeOperand) is INamedTypeSymbol named) EnsureClassInitialized(named);
+                if (knownType is INamedTypeSymbol named) EnsureClassInitialized(named);
                 return default;
             }
             throw CompileError.Unsupported("RuntimeHelpers.RunClassConstructor with a handle that is not typeof(X).TypeHandle", inv);
@@ -1280,11 +1280,13 @@ public sealed partial class FunctionCodeGen
         return obj;
     }
 
-    internal LLVMValueRef NewArray(ITypeSymbol elementType, LLVMValueRef length)
+    internal LLVMValueRef NewArray(ITypeSymbol elementType, LLVMValueRef length, bool clear = true)
     {
         var elementSize = T.Target.SizeOf(T.Storage(elementType));
         // Arrays of primitives/enums hold no references: a distinct method table lets the GC skip them.
-        var helper = Optimizations.HoldsNoReferences(elementType) ? "csrt_new_array_primitive" : "csrt_new_array";
+        var helper = Optimizations.HoldsNoReferences(elementType)
+            ? (clear ? "csrt_new_array_primitive" : "csrt_new_array_primitive_noclear")
+            : "csrt_new_array";
         var array = CallRuntime(helper, L.Ptr, [L.I64, L.I64], L.ConstInt(L.I64, (long)elementSize), length);
         TagArray(array, elementType); // "System.Int32[]" for GetType()/ToString(); keeps the no-references flag
         return array;

@@ -84,7 +84,8 @@ internal static class Optimizations
     }
 
     private static readonly HashSet<string> s_allocators =
-        ["csrt_alloc", "csrt_new_array", "csrt_new_array_primitive", "csrt_alloc_noclear"];
+        ["csrt_alloc", "csrt_new_array", "csrt_new_array_primitive", "csrt_alloc_noclear",
+         "csrt_new_array_primitive_noclear", "csrt_span_to_array", "csrt_span_to_array_primitive"];
 
     /// <summary>
     /// Primitive and enum values contain no object references, so containers of them (arrays)

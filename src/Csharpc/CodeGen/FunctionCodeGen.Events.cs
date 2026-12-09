@@ -143,7 +143,7 @@ public sealed partial class FunctionCodeGen
     {
         var e = (IEventSymbol)_method!.AssociatedSymbol!;
         LLVMValueRef address;
-        if (e.IsStatic) address = EventBackingField(e) is { } staticField ? _m.StaticField(staticField) : StaticEventSlot(e);
+        if (e.IsStatic) address = EventBackingField(e) is { } staticField ? (_m.IsCanonDependent(staticField.ContainingType) ? StaticFieldAddress(staticField) : _m.StaticField(staticField)) : StaticEventSlot(e);
         else if (EventBackingField(e) is { } field) address = FieldAddressOn(_this, field);
         else
         {

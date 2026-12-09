@@ -18,7 +18,7 @@ public sealed partial class ModuleCodeGen
     private SharedGenerics? _sharedGenerics;
 
     /// <summary>Canonical forms and dictionary layouts (ADR 0026); created on first use.</summary>
-    internal SharedGenerics SharedGenericsInfo => _sharedGenerics ??= new SharedGenerics(Compilation, Il, CoreLib.Map, IsUserMethod);
+    internal SharedGenerics SharedGenericsInfo => _sharedGenerics ??= new SharedGenerics(Compilation, Il, CoreLib.Map, IsUserMethod, IsUserType, CoreLib.Map);
 
     private void NoteGenericLowered(ISymbol symbol)
     {

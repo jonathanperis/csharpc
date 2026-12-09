@@ -24,6 +24,12 @@ internal enum SharedHandle
     DelegateTarget,
     /// <summary>The same for a static method bound with a null target: its thunk with the delegate's calling convention.</summary>
     DelegateStaticThunk,
+    /// <summary>The address of an exact static field of a generic type over T.</summary>
+    StaticField,
+    /// <summary>The address of an exact generic type's csrt_ClassInit state global.</summary>
+    ClassInitState,
+    /// <summary>The exact generic type's __csharpc_cctor_check function.</summary>
+    ClassInitCheck,
 }
 
 /// <summary>
@@ -38,7 +44,7 @@ public sealed partial class ModuleCodeGen
     private sealed class SharedDictionary
     {
         public readonly List<(SharedHandle Kind, ISymbol Symbol)> Slots = [];
-        public readonly Dictionary<ISymbol, int>[] Index = [.. Enumerable.Range(0, 9).Select(_ => new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default))];
+        public readonly Dictionary<ISymbol, int>[] Index = [.. Enumerable.Range(0, Enum.GetValues<SharedHandle>().Length).Select(_ => new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default))];
         public readonly List<SharedInstance> Instances = [];
         /// <summary>Interface members over T the canonical bodies dispatch through, with their slot (step 3b-2).</summary>
         public readonly List<(IMethodSymbol Target, int Index)> Dispatches = [];
@@ -426,7 +432,14 @@ public sealed partial class ModuleCodeGen
     private int SharedSlot(SharedDictionary dictionary, IMethodSymbol method, SharedHandle kind, ISymbol type)
     {
         if (dictionary.Index[(int)kind].TryGetValue(type, out var known)) return known;
-        if (type is ITypeSymbol named ? !BodyNames(method, named) : type is not IMethodSymbol callee || !SharedGenericsInfo.BodyCalls(method, callee))
+        var valid = type switch
+        {
+            ITypeSymbol named => BodyNames(method, named),
+            IFieldSymbol field when kind == SharedHandle.StaticField => SharedGenericsInfo.BodyUsesStaticField(method, field),
+            IMethodSymbol callee => SharedGenericsInfo.BodyCalls(method, callee),
+            _ => false,
+        };
+        if (!valid)
             throw new CompileError("CSLLVM0004", $"internal error: shared generic code '{method.OriginalDefinition}' asks its dictionary for the {kind} handle of '{type}', which its body does not name", null);
         if (_sharedDictionariesEmitted)
             throw new CompileError("CSLLVM0004", $"internal error: shared generic code '{method.OriginalDefinition}' lowered after the generic dictionaries were emitted", null);
@@ -461,8 +474,22 @@ public sealed partial class ModuleCodeGen
             var (instance, slot) = fill;
             var (kind, canonical) = instance.Dictionary.Slots[slot];
             while (instance.Entries.Count <= slot) instance.Entries.Add(default);
+            var outerCaller = _currentCaller;
+            if (instance.Method is not null) _currentCaller = instance.Method;
             try
             {
+                if (canonical is IFieldSymbol canonicalField && kind == SharedHandle.StaticField)
+                {
+                    var exactOwner = (INamedTypeSymbol)SharedGenericsInfo.Instantiate(canonicalField.ContainingType, instance.Arguments);
+                    if (GenericDepth(exactOwner) - 1 > MaxGenericDepth)
+                        throw CompileError.Unsupported(
+                            $"generic instantiations nested more than {MaxGenericDepth} levels deep (recursive generic expansion in '{exactOwner.OriginalDefinition}')",
+                            exactOwner.OriginalDefinition);
+                    var exactField = exactOwner.GetMembers(canonicalField.Name).OfType<IFieldSymbol>()
+                        .First(f => SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, canonicalField.OriginalDefinition));
+                    instance.Entries[slot] = StaticField(CoreLib.Map(exactField));
+                    continue;
+                }
                 if (canonical is IMethodSymbol target && kind is SharedHandle.DelegateTarget or SharedHandle.DelegateStaticThunk)
                 {
                     // What exact code binds (FunctionCodeGen.EmitDelegateCreation), for the exact method this instantiation names.
@@ -501,6 +528,7 @@ public sealed partial class ModuleCodeGen
                 }
                 else Errors.Add(error);
             }
+            finally { _currentCaller = outerCaller; }
         }
         return true;
     }
@@ -534,6 +562,16 @@ public sealed partial class ModuleCodeGen
                 return InterfaceMethodTable((INamedTypeSymbol)exact);
             case SharedHandle.DelegateType:
                 return DelegateMethodTable((INamedTypeSymbol)exact);
+            case SharedHandle.ClassInitState:
+            case SharedHandle.ClassInitCheck:
+            {
+                var exactNamed = (INamedTypeSymbol)exact;
+                exactNamed = CoreLib.TryMap(exactNamed) ?? exactNamed;
+                var init = ClassInitFor(exactNamed)
+                    ?? throw new CompileError("CSLLVM0004", $"internal error: shared generic code requested {kind} for '{exactNamed}', which has no class initializer", null);
+                NoteClassInit(init.Type);
+                return kind == SharedHandle.ClassInitState ? init.State : init.Check.Fn;
+            }
             default:
                 var layout = GetLayout((INamedTypeSymbol)exact);
                 NoteConstructed(layout.MethodTable); // objects of it exist: its vtable slots can be dispatched

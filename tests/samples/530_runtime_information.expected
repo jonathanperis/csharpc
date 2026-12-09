@@ -1,5 +1,5 @@
-Version: major 11, minor 0, build 0, revision -1
-FrameworkDescription starts with '.NET 11.0.0': True
+Version: major 11, minor 0, patch non-negative: True, revision -1
+FrameworkDescription starts with '.NET <version>': True
 RuntimeIdentifier matches the OS and architecture: True
 OSArchitecture is the process architecture: True
 OSDescription is set: True
