@@ -31,3 +31,5 @@ dual.b=dualB:B1
 str.enum=5
 arr.list=A1
 seg.copy=S(M:A1),S(M:A2)
+md=2:2x2:A1
+async.nested=42:7:M:A1

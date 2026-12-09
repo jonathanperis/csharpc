@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 // 1. Array-as-interface through canonical T (isinst, as, cast, constrained call).
 var words = "hello, world".Split(", ");
@@ -89,6 +90,14 @@ var seg = new SegmentedBox<MarkedStruct<Alpha>>([[new MarkedStruct<Alpha>(alpha)
 Array untypedDst = new MarkedStruct<Alpha>[2];
 seg.CopyTo(untypedDst, 0);
 Console.WriteLine($"seg.copy={((MarkedStruct<Alpha>)untypedDst.GetValue(0)!).Mark},{((MarkedStruct<Alpha>)untypedDst.GetValue(1)!).Mark}");
+
+// 12. Multi-dimensional array over generic T (Npgsql ArrayBasedArrayConverter<T, TElement>.CreateCollection pattern).
+var md = new MdFactory<Alpha>().Make2D(2, 2, alpha);
+Console.WriteLine($"md={md.Rank}:{md.GetLength(0)}x{md.GetLength(1)}:{md[1, 1].Name}");
+
+// 13. Generic async method inside a generic class with value-type outer T and reference-type method U (System.Text.Json JsonTypeInfo<T>.DeserializeAsync pattern).
+var asyncRes = new OuterAsync<int>(42).RunAsync<int, Alpha>(7, alpha).GetAwaiter().GetResult();
+Console.WriteLine($"async.nested={asyncRes}");
 
 static class Ops
 {
@@ -208,5 +217,26 @@ sealed class SegmentedBox<T>(T[][] segments)
             Array.Copy(s, 0, destination, index, s.Length);
             index += s.Length;
         }
+    }
+}
+
+sealed class MdFactory<T>
+{
+    public T[,] Make2D(int rows, int cols, T fill)
+    {
+        var arr = new T[rows, cols];
+        arr[rows - 1, cols - 1] = fill;
+        return arr;
+    }
+}
+
+sealed class OuterAsync<T>(T seed)
+{
+    public async ValueTask<string> RunAsync<TState, TItem>(TState state, TItem item)
+        where TState : struct
+        where TItem : IMarked
+    {
+        await Task.Yield();
+        return $"{seed}:{state}:{item.Mark}";
     }
 }

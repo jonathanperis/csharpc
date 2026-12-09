@@ -134,7 +134,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         }
         changed = outerChanged || argsChanged;
         if (!changed) return type;
-        var definition = !outerChanged ? source.OriginalDefinition
+        var definition = !outerChanged ? source.ConstructedFrom
             : outer!.GetTypeMembers(source.Name, source.Arity)
                 .First(t => SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, source.OriginalDefinition));
         return definition.Construct(arguments);
@@ -441,7 +441,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     {
                         symbol = handle.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification
                             ? owner.ResolveType(instruction.Token, context)
-                            : owner.ResolveMember(instruction.Token, context);
+                            : owner.TryArrayAccessor(instruction.Token, context, out var mdArray, out _, out _)
+                                ? mdArray
+                                : owner.ResolveMember(instruction.Token, context);
                     }
                     catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
                 }
@@ -926,7 +928,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 argsChanged |= !SymbolEqualityComparer.Default.Equals(r, source.TypeArguments[i]);
             }
             if (!outerChanged && !argsChanged) return rawNamed;
-            var def = !outerChanged ? source.OriginalDefinition
+            var def = !outerChanged ? source.ConstructedFrom
                 : outer!.GetTypeMembers(source.Name, source.Arity)
                     .First(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, source.OriginalDefinition));
             return def.Construct(args);
@@ -977,6 +979,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         {
             ITypeSymbol? Check(ITypeSymbol? t) => t switch
             {
+                IArrayTypeSymbol { Rank: > 1 } md when MentionsMarker(md) => md,
                 IArrayTypeSymbol array => Check(array.ElementType),
                 INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface or TypeKind.Struct or TypeKind.Enum } named
                     when MentionsMarker(named) && !HasCanonicalFormOverParameters(named) => named,
@@ -1401,6 +1404,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     {
         ITypeSymbol? Check(ITypeSymbol? type) => type switch
         {
+            IArrayTypeSymbol { Rank: > 1 } md when MentionsTypeParameter(md) => md,
             IArrayTypeSymbol array => Check(array.ElementType),
             INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface or TypeKind.Struct or TypeKind.Enum } named
                 when MentionsTypeParameter(named) && !HasCanonicalFormOverParameters(named) => named,
