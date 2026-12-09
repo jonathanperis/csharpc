@@ -111,8 +111,12 @@ public sealed partial class FunctionCodeGen
                 stack.Push(new IlEntry(IlKind.ByRef, address, halfType));
                 break;
             case System.Reflection.Metadata.ILOpCode.Stfld:
-                Native.LLVMSetAlignment(_b.Store(IlTyped(value!, halfType), address), 1);
+            {
+                var stored = ToStorage(IlTyped(value!, halfType), halfType);
+                if (stored.Type.Handle != RawVector64.Handle) stored = _b.Cast(LLVMOpcode.BitCast, stored, RawVector64);
+                Native.LLVMSetAlignment(_b.Store(stored, address), 1);
                 break;
+            }
             default:
                 stack.Push(IlPush(LoadRaw(address, RawVector64), halfType));
                 break;

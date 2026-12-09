@@ -17,7 +17,10 @@ static class Program
     static string N(Vector2 v) => $"{N(v.X)} {N(v.Y)}";
     static string N(Vector3 v) => $"{N(v.X)} {N(v.Y)} {N(v.Z)}";
     static string N(Vector4 v) => $"{N(v.X)} {N(v.Y)} {N(v.Z)} {N(v.W)}";
+    static string N(Vector128<float> v) => $"{N(v[0])} {N(v[1])} {N(v[2])} {N(v[3])}";
     static string N(Vector128<double> v) => $"{N(v[0])} {N(v[1])}";
+    static string N(Vector64<float> v) => $"{N(Vector64.GetElement(v, 0))} {N(Vector64.GetElement(v, 1))}";
+    static string N(Vector64<double> v) => N(Vector64.GetElement(v, 0));
 
     static string F(float f) => float.IsNaN(f) ? "NaN" : f.ToString("G5", Inv);
     static string F(double d) => double.IsNaN(d) ? "NaN" : d.ToString("G12", Inv);
@@ -159,5 +162,13 @@ static class Program
         {
             Console.WriteLine($"v128d-round-{mode} " + N(Vector128.Round(vdr, mode)) + " | " + N(Vector128.Round(vdrEdge, mode)) + " | " + N(Vector128.Round(vdrSpec, mode)));
         }
+
+        // ---- Vector128 / Vector64 integer -> floating conversions (Bugbot PR #660 regression coverage)
+        int[] convI32 = { -9, 16777219 };
+        uint[] convU32 = { 0u, 0x80000001u };
+        Console.WriteLine("conv-128d " + N(Vector128.ConvertToDouble(Vector128.Create(-7L, 42L))) + " | " + N(Vector128.ConvertToDouble(Vector128.Create(0UL, (1UL << 55) + 3))));
+        Console.WriteLine("conv-128s " + N(Vector128.ConvertToSingle(Vector128.Create(-12, 0, 12345679, int.MaxValue))) + " | " + N(Vector128.ConvertToSingle(Vector128.Create(0u, 7u, 16777217u, uint.MaxValue))));
+        Console.WriteLine("conv-64s " + N(Vector64.ConvertToSingle(Vector64.LoadUnsafe(ref convI32[0]))) + " | " + N(Vector64.ConvertToSingle(Vector64.LoadUnsafe(ref convU32[0]))));
+        Console.WriteLine("conv-64d " + N(Vector64.ConvertToDouble(Vector64.Create(-99L))) + " | " + N(Vector64.ConvertToDouble(Vector64.Create(1UL << 60))));
     }
 }
