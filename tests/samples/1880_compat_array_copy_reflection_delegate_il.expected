@@ -23,6 +23,41 @@ untyped object->int unbox fail: InvalidCastException: At least one element in th
 untyped object->int unbox null: InvalidCastException: At least one element in the source array could not be cast down to the destination array type. [4,0]
 untyped object->int? unbox: [4,null,6]
 untyped object->Point unbox: [(5,6),(7,8)]
+typed int->untyped Type[] len 2: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed int->untyped Type[] len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed int->untyped Task[] len 1: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed int->untyped Task[] len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed int->untyped Delegate[] len 1: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed int->untyped Delegate[] len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed int->untyped Enum[] len 1: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed int->untyped Enum[] len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed Point->untyped Enum[]: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed Color?->untyped Enum[]: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed Color->untyped Enum[]: [Red,Blue]
+typed Color->untyped ValueType[]: [Red,Blue]
+typed Type->untyped int[] len 2: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed Type->untyped int[] len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+untyped Type->untyped int[] len 2: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+untyped Type->untyped int[] len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+untyped Type->typed int[] len 2: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+untyped Type->typed int[] len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed Enum->untyped Color[]: [Red,Green]
+typed mixed Enum->untyped Color[]: InvalidCastException: At least one element in the source array could not be cast down to the destination array type. [Red,0]
+typed Enum->untyped int[] len 2: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed Enum->untyped int[] len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed Enum->untyped Point[] len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+untyped Color->typed Enum[]: [Red,Blue]
+untyped int->typed Enum[]: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+untyped Point->typed Enum[]: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+untyped Enum->typed Color[]: [Red]
+typed ValueType->untyped int[]: [11]
+typed ValueType->untyped Point[]: [(3,4)]
+typed int->synth Type[] len 2: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed int->synth Type[] len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+synth Type->typed int[] len 2: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+synth Type->typed int[] len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+typed Color->synth Enum[]: [Red,Blue]
+typed int->synth Enum[]: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
 untyped 2d->2d: 2,3
 rank mismatch: RankException(-): The specified arrays must have the same number of dimensions.
 long sourceIndex > int.MaxValue: ArgumentOutOfRangeException(sourceIndex): Arrays larger than 2GB are not supported. (Parameter 'sourceIndex')

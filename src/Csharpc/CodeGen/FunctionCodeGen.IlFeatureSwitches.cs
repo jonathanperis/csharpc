@@ -79,7 +79,7 @@ public sealed partial class FunctionCodeGen
         };
 
     /// <summary>A known feature switch whose getter must still be called for its checks (it may throw).</summary>
-    private static bool IsCheckedFeatureGuard(IMethodSymbol method) =>
+    internal static bool IsCheckedFeatureGuard(IMethodSymbol method) =>
         method.Name == "get_IsSupported" && method.ContainingType.ToDisplayString() is "System.Net.Quic.QuicListener" or "System.Net.Quic.QuicConnection";
 
     private static bool IsHardwareIntrinsicClass(INamedTypeSymbol type)

@@ -16,6 +16,9 @@ using System.Xml.Serialization;
 
 static class Program
 {
+    enum Color { Red = 1, Green = 2, Blue = 3 }
+    enum Size { Small = 1, Large = 2 }
+
     struct Point
     {
         public int X;
@@ -74,6 +77,8 @@ static class Program
     {
         public PluginContext(string name) : base(name, isCollectible: true) { }
     }
+
+    static Array AsArray(Array a) => a;
 
     static string Show(Array a)
     {
@@ -202,6 +207,79 @@ static class Program
         Array uUnboxPoint = new Point[2];
         Array.Copy((Array)new object[] { new Point(5, 6), new Point(7, 8) }, uUnboxPoint, 2);
         Console.WriteLine("untyped object->Point unbox: " + Show(uUnboxPoint));
+
+        // Typed/untyped copies involving Type[], Task[], Delegate[], Enum[], ValueType[], and synthesized arrays
+        int[] tIntsBox = { 1, 2 };
+        Point[] tPointsBox = { new Point(1, 2) };
+        Color[] tColors = { Color.Red, Color.Blue };
+        Color?[] tNullableColors = { Color.Green };
+        Type[] tTypes = { typeof(int), typeof(string) };
+        Task[] tTasks = { Task.CompletedTask };
+        Action[] tActions = { () => { } };
+        Delegate[] tDelegates = tActions;
+        Enum[] tEnums = { Color.Red, Color.Green };
+        Enum[] tMixedEnums = { Color.Red, Size.Small };
+        ValueType[] tValues = { 11, new Point(3, 4) };
+
+        Try("typed int->untyped Type[] len 2", () => Array.Copy(tIntsBox, AsArray(new Type[2]), 2));
+        Try("typed int->untyped Type[] len 0", () => Array.Copy(tIntsBox, AsArray(new Type[2]), 0));
+        Try("typed int->untyped Task[] len 1", () => Array.Copy(tIntsBox, AsArray(new Task[1]), 1));
+        Try("typed int->untyped Task[] len 0", () => Array.Copy(tIntsBox, AsArray(new Task[1]), 0));
+        Try("typed int->untyped Delegate[] len 1", () => Array.Copy(tIntsBox, AsArray(new Delegate[1]), 1));
+        Try("typed int->untyped Delegate[] len 0", () => Array.Copy(tIntsBox, AsArray(new Delegate[1]), 0));
+        Try("typed int->untyped Enum[] len 1", () => Array.Copy(tIntsBox, AsArray(new Enum[1]), 1));
+        Try("typed int->untyped Enum[] len 0", () => Array.Copy(tIntsBox, AsArray(new Enum[1]), 0));
+        Try("typed Point->untyped Enum[]", () => Array.Copy(tPointsBox, AsArray(new Enum[1]), 1));
+        Try("typed Color?->untyped Enum[]", () => Array.Copy(tNullableColors, AsArray(new Enum[1]), 1));
+
+        Array uEnumDst = new Enum[2];
+        Array.Copy(tColors, uEnumDst, 2);
+        Console.WriteLine("typed Color->untyped Enum[]: " + Show(uEnumDst));
+        Array uValDst = new ValueType[2];
+        Array.Copy(tColors, uValDst, 2);
+        Console.WriteLine("typed Color->untyped ValueType[]: " + Show(uValDst));
+
+        Try("typed Type->untyped int[] len 2", () => Array.Copy(tTypes, AsArray(new int[2]), 2));
+        Try("typed Type->untyped int[] len 0", () => Array.Copy(tTypes, AsArray(new int[2]), 0));
+        Try("untyped Type->untyped int[] len 2", () => Array.Copy(AsArray(tTypes), AsArray(new int[2]), 2));
+        Try("untyped Type->untyped int[] len 0", () => Array.Copy(AsArray(tTypes), AsArray(new int[2]), 0));
+        Try("untyped Type->typed int[] len 2", () => Array.Copy(AsArray(tTypes), new int[2], 2));
+        Try("untyped Type->typed int[] len 0", () => Array.Copy(AsArray(tTypes), new int[2], 0));
+
+        Color[] uColorUnbox = new Color[2];
+        Array.Copy(tEnums, AsArray(uColorUnbox), 2);
+        Console.WriteLine("typed Enum->untyped Color[]: " + Show(uColorUnbox));
+        Color[] partialMixedColors = new Color[2];
+        TryShow("typed mixed Enum->untyped Color[]", partialMixedColors, () => Array.Copy(tMixedEnums, AsArray(partialMixedColors), 2));
+        Try("typed Enum->untyped int[] len 2", () => Array.Copy(tEnums, AsArray(new int[2]), 2));
+        Try("typed Enum->untyped int[] len 0", () => Array.Copy(tEnums, AsArray(new int[2]), 0));
+        Try("typed Enum->untyped Point[] len 0", () => Array.Copy(tEnums, AsArray(new Point[1]), 0));
+
+        Enum[] tEnumDst = new Enum[2];
+        Array.Copy(AsArray(tColors), tEnumDst, 2);
+        Console.WriteLine("untyped Color->typed Enum[]: " + Show(tEnumDst));
+        Try("untyped int->typed Enum[]", () => Array.Copy(AsArray(tIntsBox), new Enum[2], 2));
+        Try("untyped Point->typed Enum[]", () => Array.Copy(AsArray(tPointsBox), new Enum[1], 1));
+        Color[] tColorDst = new Color[1];
+        Array.Copy(AsArray(tEnums), tColorDst, 1);
+        Console.WriteLine("untyped Enum->typed Color[]: " + Show(tColorDst));
+
+        int[] uValUnboxInts = new int[1];
+        Array.Copy(tValues, AsArray(uValUnboxInts), 1);
+        Console.WriteLine("typed ValueType->untyped int[]: " + Show(uValUnboxInts));
+        Point[] uValUnboxPoints = new Point[1];
+        Array.Copy(tValues, 1, AsArray(uValUnboxPoints), 0, 1);
+        Console.WriteLine("typed ValueType->untyped Point[]: " + Show(uValUnboxPoints));
+
+        Array synthTypes = Array.CreateInstance(typeof(Type), 2);
+        Try("typed int->synth Type[] len 2", () => Array.Copy(tIntsBox, synthTypes, 2));
+        Try("typed int->synth Type[] len 0", () => Array.Copy(tIntsBox, synthTypes, 0));
+        Try("synth Type->typed int[] len 2", () => Array.Copy(synthTypes, new int[2], 2));
+        Try("synth Type->typed int[] len 0", () => Array.Copy(synthTypes, new int[2], 0));
+        Array synthEnums = Array.CreateInstance(typeof(Enum), 2);
+        Array.Copy(tColors, synthEnums, 2);
+        Console.WriteLine("typed Color->synth Enum[]: " + Show(synthEnums));
+        Try("typed int->synth Enum[]", () => Array.Copy(tIntsBox, synthEnums, 2));
 
         int[,] m2dSrc = new int[2, 2] { { 1, 2 }, { 3, 4 } };
         int[,] m2dDst = new int[2, 2];

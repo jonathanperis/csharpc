@@ -927,9 +927,29 @@ enum { CSRT_KIND_Boolean = 2, CSRT_KIND_Char = 3, CSRT_KIND_SByte = 4, CSRT_KIND
        CSRT_KIND_Single = 12, CSRT_KIND_Double = 13, CSRT_KIND_IntPtr = 0x18, CSRT_KIND_UIntPtr = 0x19 };
 #define BOX_PAYLOAD(obj) ((void*)((char*)(obj) + 8))
 
+static const csrt_MethodTable* ref_array_element_for_value_copy(const csrt_MethodTable* mt) {
+    const csrt_MethodTable* elem = array_element(mt);
+    if (elem) return elem;
+    if (mt->flags & CSRT_MT_SYNTHESIZED_ARRAY) return ((const csrt_SynthesizedArray*)mt)->info.element;
+    if (mt->name) {
+        if (strcmp(mt->name, "System.Object[]") == 0) return &csrt_Object_MT.header;
+        if (strcmp(mt->name, "System.ValueType[]") == 0) return &csrt_ValueType_MT.header;
+        if (strcmp(mt->name, "System.Enum[]") == 0) return &csrt_Enum_MT.header;
+    }
+    return NULL;
+}
+
+static bool ref_element_can_hold_any_value_type(const csrt_MethodTable* elem) {
+    return elem && (elem == &csrt_Object_MT.header || elem == &csrt_ValueType_MT.header
+        || elem == &csrt_Enum_MT.header || (elem->flags & CSRT_MT_INTERFACE));
+}
+
 bool csrt_array_accepts_value_type(void* array, const csrt_MethodTable* value_mt, bool is_nullable) {
-    const csrt_MethodTable* de = array_element(((csrt_Object*)array)->mt);
-    if (!de || de == &csrt_Object_MT.header || de == &csrt_ValueType_MT.header) return true;
+    const csrt_MethodTable* arr_mt = ((csrt_Object*)array)->mt;
+    if (arr_mt == &csrt_Array_MT.header) return true;
+    const csrt_MethodTable* de = ref_array_element_for_value_copy(arr_mt);
+    if (!de) return false;
+    if (de == &csrt_Object_MT.header || de == &csrt_ValueType_MT.header) return true;
     if (is_nullable) return false;
     if (!value_mt) return (de->flags & CSRT_MT_INTERFACE) != 0;
     csrt_Object dummy = { .mt = value_mt };
@@ -1095,20 +1115,30 @@ int32_t csrt_array_copy_untyped(void* source, int64_t source_index, void* destin
         return 0;
     }
     if (!from_ref && to_ref) {
-        const csrt_MethodTable* de = array_element(to);
-        if (de && !(de->flags & CSRT_MT_INTERFACE) && de != &csrt_Object_MT.header && de != &csrt_ValueType_MT.header) {
-            csrt_throw_array_copy_mismatch();
-            return 0;
+        if (to != &csrt_Array_MT.header) {
+            const csrt_MethodTable* de = ref_array_element_for_value_copy(to);
+            if (!ref_element_can_hold_any_value_type(de)) {
+                csrt_throw_array_copy_mismatch();
+                return 0;
+            }
+            if (de == &csrt_Enum_MT.header && array_primitive_kind(from) != 0) {
+                csrt_throw_array_copy_mismatch();
+                return 0;
+            }
         }
         return 1;
     }
-    const csrt_MethodTable* se = array_element(from);
-    if (se && !(se->flags & CSRT_MT_INTERFACE) && se != &csrt_Object_MT.header && se != &csrt_ValueType_MT.header) {
+    const csrt_MethodTable* se = from == &csrt_Array_MT.header ? &csrt_Object_MT.header : ref_array_element_for_value_copy(from);
+    if (!ref_element_can_hold_any_value_type(se)) {
         csrt_throw_array_copy_mismatch();
         return 0;
     }
     uint32_t dk = array_primitive_kind(to);
-    if (dk != 0 && to->reserved != 0 && (!se || !(se->flags & CSRT_MT_INTERFACE))) {
+    if (se == &csrt_Enum_MT.header && dk != 0) {
+        csrt_throw_array_copy_mismatch();
+        return 0;
+    }
+    if (dk != 0 && to->reserved != 0 && (se == &csrt_Object_MT.header || se == &csrt_ValueType_MT.header)) {
         size_t elem = to->reserved;
         void** src_ptrs = (void**)((csrt_Array*)source)->data + source_index;
         uint8_t* dst_bytes = ((csrt_Array*)destination)->data + (size_t)destination_index * elem;

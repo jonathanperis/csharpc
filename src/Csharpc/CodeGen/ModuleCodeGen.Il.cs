@@ -32,7 +32,8 @@ public sealed partial class ModuleCodeGen
         try
         {
             if (owner.Body(method) is { } body && body.GetILBytes() is [0x28, var t0, var t1, var t2, var t3, 0x2A]
-                && owner.ResolveMember(t0 | t1 << 8 | t2 << 16 | t3 << 24, IlGenericContext.For(method)) is IMethodSymbol target)
+                && owner.ResolveMember(t0 | t1 << 8 | t2 << 16 | t3 << 24, IlGenericContext.For(method)) is IMethodSymbol target
+                && !FunctionCodeGen.IsCheckedFeatureGuard(target))
                 value = FunctionCodeGen.KnownFeatureSwitch(target) ?? SubstitutedSwitch(target) ?? FeatureSwitchDefinitionValue(target) ?? ForwardingFeatureSwitch(target, depth + 1);
         }
         catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
@@ -70,7 +71,7 @@ public sealed partial class ModuleCodeGen
                             && instructions[i + 1].OpCode is System.Reflection.Metadata.ILOpCode.Brtrue or System.Reflection.Metadata.ILOpCode.Brtrue_s
                                 or System.Reflection.Metadata.ILOpCode.Brfalse or System.Reflection.Metadata.ILOpCode.Brfalse_s)
                         {
-                            if (owner.ResolveMember(instr.Token, ctx) is not IMethodSymbol target) break;
+                            if (owner.ResolveMember(instr.Token, ctx) is not IMethodSymbol target || FunctionCodeGen.IsCheckedFeatureGuard(target)) break;
                             var sw = FunctionCodeGen.KnownFeatureSwitch(target) ?? SubstitutedSwitch(target)
                                 ?? FeatureSwitchDefinitionValue(target) ?? ForwardingFeatureSwitch(target, 0);
                             if (sw is not { } flag) break;

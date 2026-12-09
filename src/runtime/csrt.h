@@ -336,6 +336,9 @@ typedef struct csrt_TypeInfo {
     uint32_t variance;                            // 2 bits per generic argument: 1 = out, 2 = in
 } csrt_TypeInfo;
 
+// Synthesized T[] TypeInfo entry (type.c, Array.CreateInstance / MakeArrayType for a T[] not named at compile time).
+typedef struct { csrt_ArrayMethodTable array_mt; csrt_TypeInfo info; char* name; } csrt_SynthesizedArray;
+
 // The same in the executable: no pointers, so it needs no relocation and lives in shared read-only pages (as pointers it was
 // 96 bytes a type plus 8 per argument and interface, all relocated). A type reference is 0 (none) or an index into `types` + 1;
 // in an interface list, type_count + 1 + k is lazy interface k.

@@ -272,7 +272,7 @@ internal static partial class BclValueTypes
         }
         if (de is null)
         {
-            if (e.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType || e.TypeKind == TypeKind.Interface)
+            if (e.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum || e.TypeKind == TypeKind.Interface)
                 g.CallCoreLib("ArrayChecks", "CopyUntyped", src, srcIndex, dst, dstIndex, length, longLength ? g.Llvm.True : g.Llvm.False);
             else
                 g.CallCoreLibGenericMethod("ArrayChecks", "CopyToUntyped", [e], src, srcIndex, dst, dstIndex, length, longLength ? g.Llvm.True : g.Llvm.False);
