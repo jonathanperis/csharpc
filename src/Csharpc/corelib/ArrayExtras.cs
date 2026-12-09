@@ -547,6 +547,8 @@ namespace CsharpcCoreLib
             for (long i = 0; i < length; i++) destination[destinationIndex + i] = CoreIntrinsics.Box(source[sourceIndex + i]);
         }
 
+        private const string InvalidCastCopy = "At least one element in the source array could not be cast down to the destination array type.";
+
         public static void CopyUnboxing<TSource, T>(object[] source, long sourceIndex, T[] destination, long destinationIndex, long length)
         {
             if (source.GetType() != typeof(TSource[])
@@ -558,7 +560,7 @@ namespace CsharpcCoreLib
                 // Array.CopyImpl unboxes the exact type only; a null element is a Nullable<T>'s null, else the copy stops here.
                 if (o is T value) destination[destinationIndex + i] = value;
                 else if (o == null && default(T) == null) destination[destinationIndex + i] = default;
-                else throw new InvalidCastException("At least one element in the source array could not be cast down to the destination array type.");
+                else throw new InvalidCastException(InvalidCastCopy);
             }
         }
 
@@ -571,17 +573,120 @@ namespace CsharpcCoreLib
         public static void ThrowArrayTypeMismatch() =>
             throw new ArrayTypeMismatchException("Source array type cannot be assigned to destination array type.");
 
+        private static void CopyLongBounds(long sourceIndex, long destinationIndex, long length)
+        {
+            if (sourceIndex > int.MaxValue || sourceIndex < int.MinValue)
+                throw new ArgumentOutOfRangeException("sourceIndex", "Arrays larger than 2GB are not supported.");
+            if (destinationIndex > int.MaxValue || destinationIndex < int.MinValue)
+                throw new ArgumentOutOfRangeException("destinationIndex", "Arrays larger than 2GB are not supported.");
+            if (length > int.MaxValue || length < int.MinValue)
+                throw new ArgumentOutOfRangeException("length", "Arrays larger than 2GB are not supported.");
+        }
+
         public static void CopyToUntyped<T>(T[] source, long sourceIndex, Array destination, long destinationIndex, long length, bool longLength)
         {
-            Copy(source, sourceIndex, destination, destinationIndex, length, longLength);
-            int from = (int)sourceIndex, to = (int)destinationIndex, count = (int)length;
-            if (destination is T[] typed) { Array.Copy(source, from, typed, to, count); return; }
+            if (longLength) CopyLongBounds(sourceIndex, destinationIndex, length);
+            if (source != null && destination != null && source.Rank != destination.Rank)
+                throw new RankException("The specified arrays must have the same number of dimensions.");
+            Copy(source, sourceIndex, destination, destinationIndex, length, false);
+            if (!CoreIntrinsics.IsValueType<T>())
+            {
+                if (destination is object[])
+                {
+                    CoreIntrinsics.csrt_array_copy_checked(source, sourceIndex, destination, destinationIndex, length, null);
+                    return;
+                }
+                if (CoreIntrinsics.csrt_array_copy_untyped(source, sourceIndex, destination, destinationIndex, length) == 0) return;
+                throw new NotSupportedException("csharpc: Array.Copy unboxing into an untyped non-primitive value-type array is not supported yet.");
+            }
             if (destination is object[] objects)
             {
+                if (!CoreIntrinsics.ArrayAcceptsValueType<T>(destination)) ThrowArrayTypeMismatch();
+                int from = (int)sourceIndex, to = (int)destinationIndex, count = (int)length;
                 for (int i = 0; i < count; i++) objects[to + i] = CoreIntrinsics.Box(source[from + i]);
                 return;
             }
+            if (CoreIntrinsics.csrt_array_copy_untyped(source, sourceIndex, destination, destinationIndex, length) == 0) return;
             throw new NotSupportedException("csharpc: Array.Copy into an array of another element type is not supported yet.");
+        }
+
+        public static void CopyFromUntyped<T>(Array source, long sourceIndex, T[] destination, long destinationIndex, long length, bool longLength)
+        {
+            if (longLength) CopyLongBounds(sourceIndex, destinationIndex, length);
+            if (source != null && destination != null && source.Rank != destination.Rank)
+                throw new RankException("The specified arrays must have the same number of dimensions.");
+            Copy(source, sourceIndex, destination, destinationIndex, length, false);
+            if (CoreIntrinsics.IsValueType<T>() && source is object[] objects)
+            {
+                if (!CoreIntrinsics.ArrayAcceptsValueType<T>(source)) ThrowArrayTypeMismatch();
+                int from = (int)sourceIndex, to = (int)destinationIndex, count = (int)length;
+                for (int i = 0; i < count; i++)
+                {
+                    object o = objects[from + i];
+                    if (o is T value) destination[to + i] = value;
+                    else if (o == null && default(T) == null) destination[to + i] = default;
+                    else throw new InvalidCastException(InvalidCastCopy);
+                }
+                return;
+            }
+            int mode = CoreIntrinsics.csrt_array_copy_untyped(source, sourceIndex, destination, destinationIndex, length);
+            if (mode == 0) return;
+            if (mode == 1) { CopyUntypedBox(source, sourceIndex, destination, destinationIndex, length); return; }
+            throw new NotSupportedException("csharpc: Array.Copy from this array type is not supported yet.");
+        }
+
+        public static void CopyUntyped(Array source, long sourceIndex, Array destination, long destinationIndex, long length, bool longLength)
+        {
+            if (longLength) CopyLongBounds(sourceIndex, destinationIndex, length);
+            if (source != null && destination != null && source.Rank != destination.Rank)
+                throw new RankException("The specified arrays must have the same number of dimensions.");
+            Copy(source, sourceIndex, destination, destinationIndex, length, false);
+            int mode = CoreIntrinsics.csrt_array_copy_untyped(source, sourceIndex, destination, destinationIndex, length);
+            if (mode == 0) return;
+            if (mode == 1) { CopyUntypedBox(source, sourceIndex, destination, destinationIndex, length); return; }
+            if (mode == 2) { CopyUntypedUnbox(source, sourceIndex, destination, destinationIndex, length); return; }
+            throw new NotSupportedException("csharpc: Array.Copy between multi-dimensional arrays of different element types is not supported yet.");
+        }
+
+        private static void CopyUntypedBox(Array source, long sourceIndex, Array destination, long destinationIndex, long length)
+        {
+            Type srcElem = source.GetType().GetElementType();
+            Type dstElem = destination.GetType().GetElementType();
+            if (srcElem != null && dstElem != null && !AcceptsElement(dstElem, srcElem))
+                ThrowArrayTypeMismatch();
+            var srcList = (System.Collections.IList)source;
+            var dstObjs = (object[])destination;
+            int from = (int)sourceIndex, to = (int)destinationIndex, count = (int)length;
+            for (int i = 0; i < count; i++) dstObjs[to + i] = srcList[from + i];
+        }
+
+        private static void CopyUntypedUnbox(Array source, long sourceIndex, Array destination, long destinationIndex, long length)
+        {
+            Type srcElem = source.GetType().GetElementType();
+            Type dstElem = destination.GetType().GetElementType();
+            if (srcElem != null && dstElem != null && !AcceptsElement(srcElem, dstElem))
+                ThrowArrayTypeMismatch();
+            Type expected = dstElem == null ? null : (Nullable.GetUnderlyingType(dstElem) ?? dstElem);
+            bool nullable = expected != dstElem;
+            var srcObjs = (object[])source;
+            var dstList = (System.Collections.IList)destination;
+            int from = (int)sourceIndex, to = (int)destinationIndex, count = (int)length;
+            for (int i = 0; i < count; i++)
+            {
+                object o = srcObjs[from + i];
+                if (o == null)
+                {
+                    if (!nullable) throw new InvalidCastException(InvalidCastCopy);
+                    dstList[to + i] = null;
+                }
+                else if (expected != null && o.GetType() != expected)
+                    throw new InvalidCastException(InvalidCastCopy);
+                else
+                {
+                    try { dstList[to + i] = o; }
+                    catch (InvalidCastException) { throw new InvalidCastException(InvalidCastCopy); }
+                }
+            }
         }
 
         public static void CopyBoxingChecked<T>(T[] source, long sourceIndex, object[] destination, long destinationIndex, long length)
@@ -600,7 +705,7 @@ namespace CsharpcCoreLib
                 object o = source[sourceIndex + i];
                 if (o is T value) destination[destinationIndex + i] = value;
                 else if (o == null && default(T) == null) destination[destinationIndex + i] = default;
-                else throw new InvalidCastException("At least one element in the source array could not be cast down to the destination array type.");
+                else throw new InvalidCastException(InvalidCastCopy);
             }
         }
 
@@ -650,8 +755,7 @@ namespace CsharpcCoreLib
 
         public static void Copy(Array sourceArray, long sourceIndex, Array destinationArray, long destinationIndex, long length, bool longLength)
         {
-            if (longLength && (length > int.MaxValue || length < int.MinValue))
-                throw new ArgumentOutOfRangeException("length", "Arrays larger than 2GB are not supported.");
+            if (longLength) CopyLongBounds(sourceIndex, destinationIndex, length);
             // The frames are .NET 11's (Array.Copy's overloads all check in CopyImpl).
             if (sourceArray == null)
                 throw CoreIntrinsics.LibraryFrames(new ArgumentNullException("sourceArray"), "System.ArgumentNullException.Throw(String paramName)\nSystem.Array.CopyImpl(Array sourceArray, Int32 sourceIndex, Array destinationArray, Int32 destinationIndex, Int32 length, Boolean reliable)");

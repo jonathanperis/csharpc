@@ -155,6 +155,15 @@ public sealed partial class FunctionCodeGen
                 or ILOpCode.Ble or ILOpCode.Ble_s or ILOpCode.Ble_un or ILOpCode.Ble_un_s or ILOpCode.Blt or ILOpCode.Blt_s
                 or ILOpCode.Blt_un or ILOpCode.Blt_un_s:
             {
+                if (IlFoldedBranch(block, _ilIndex) is { } only)
+                {
+                    Pop();
+                    Pop();
+                    var target = IlTarget(only);
+                    IlTransfer(target, stack);
+                    _b.Br(target.Llvm);
+                    return true;
+                }
                 var r = Pop();
                 var l = Pop();
                 // C# compilers branch *around* a `then` block on the negated condition. Branching on the

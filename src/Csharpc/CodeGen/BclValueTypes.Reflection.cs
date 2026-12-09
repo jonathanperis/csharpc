@@ -175,6 +175,7 @@ internal static partial class BclValueTypes
         t[$"{Type}.GetMember(string, System.Reflection.MemberTypes, System.Reflection.BindingFlags)"] = lookup("GetMemberTypesFlags");
         t[$"{Type}.GetMembers()"] = lookup("GetMembersAll");
         t[$"{Type}.GetMembers(System.Reflection.BindingFlags)"] = lookup("GetMembersFlags");
+        t[$"{Type}.GetDefaultMembers()"] = lookup("GetDefaultMembers");
         foreach (var name in new[] { "GetDeclaredProperty", "GetDeclaredField", "GetDeclaredEvent", "GetDeclaredNestedType" })
             t[$"System.Reflection.TypeInfo.{name}(string)"] = lookup(name);
         foreach (var name in new[] { "DeclaredProperties", "DeclaredFields", "DeclaredEvents", "DeclaredMethods", "DeclaredNestedTypes", "DeclaredMembers" })

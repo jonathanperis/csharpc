@@ -244,7 +244,7 @@ typedef struct {
 
 /// Synthesized T[] TypeInfo entries for Array.CreateInstance / MakeArrayType when the program never
 /// named T[] at compile time (DI / configuration binders). Compile-time tables stay preferred.
-typedef struct { csrt_ArrayMethodTable array_mt; csrt_TypeInfo info; char* name; } SynthesizedArray;
+typedef csrt_SynthesizedArray SynthesizedArray;
 
 /// By-ref types ("System.Int32&") exist only for reflection: csrt makes one per element type that is asked for.
 typedef struct SynthesizedByRef {

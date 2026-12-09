@@ -415,10 +415,12 @@ public sealed partial class ModuleCodeGen
         }
         MarkIfCoroutine(method, fn);
         // Generic instantiations, corelib and IL methods are lowered on demand, when first referenced.
-        if ((generic || CoreLib.IsCoreLib(method) || IsIlMethod(method)) && IsUserMethod(method) && !method.IsAbstract && !IsExternal(method))
+        if ((generic || CoreLib.IsCoreLib(method) || IsIlMethod(method)
+                || (method.ContainingType.TypeKind == TypeKind.Delegate && method.Name == "Invoke"))
+            && IsUserMethod(method) && !method.IsAbstract && !IsExternal(method))
         {
             _pendingInstantiations.Enqueue(method);
-            if (!IsIlMethod(method)) PrefetchCfg(method);
+            if (!IsIlMethod(method) && method.ContainingType.TypeKind != TypeKind.Delegate) PrefetchCfg(method);
         }
         return _functions[method] = new LoweredFunction(fn, type);
     }
@@ -743,6 +745,11 @@ public sealed partial class ModuleCodeGen
         if (Il.OwnerOf(method) is { } ilAssembly)
         {
             EmitIlMethod(ilAssembly, method);
+            return;
+        }
+        if (method.ContainingType.TypeKind == TypeKind.Delegate && method.Name == "Invoke")
+        {
+            new FunctionCodeGen(this, method, GetFunction(method)).EmitDelegateInvokeThunk();
             return;
         }
         if (method.IsPartialDefinition && method.PartialImplementationPart is null)

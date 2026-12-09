@@ -23,6 +23,28 @@ namespace CsharpcCoreLib
 
         public static MemberInfo[] GetMembersFlags(Type type, BindingFlags flags) => Collect(type, null, MemberTypes.All, flags);
 
+        public static MemberInfo[] GetDefaultMembers(Type type)
+        {
+            if (type == null) throw new NullReferenceException();
+            string name = FindDefaultMemberName(type);
+            if (name == null) return Array.Empty<MemberInfo>();
+            return GetMemberAll(type, name);
+        }
+
+        private static unsafe string FindDefaultMemberName(Type type)
+        {
+            byte* table = (byte*)CoreIntrinsics.DefaultMemberTableAddress();
+            long count = *(long*)table;
+            byte* entries = (byte*)*(nint*)(table + 8);
+            nint mt = CoreIntrinsics.csrt_type_handle(type);
+            int p = ReflectionRecords.P;
+            int stride = 2 * p;
+            for (long i = 0; i < count; i++)
+                if (*(nint*)(entries + i * stride) == mt)
+                    return Utf8.FromNative(*(byte**)(entries + i * stride + p));
+            return null;
+        }
+
         public static MemberInfo[] GetMemberTypesFlags(Type type, string name, MemberTypes memberTypes, BindingFlags flags)
         {
             if (name == null) throw new ArgumentNullException("name");
