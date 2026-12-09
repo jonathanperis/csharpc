@@ -199,6 +199,8 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern long ConvertToInt64Native(float value);
         /// <summary>The delegate types' Invoke signatures (MethodInfo.CreateDelegate): { count, { mt, return, parameters, count, 0 }[] }.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint DelegateSignatureTableAddress();
+        /// <summary>Types with [DefaultMember]: { count, { mt, memberName }[] }.</summary>
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint DefaultMemberTableAddress();
         /// <summary>The object-array thunks of the program's delegate types (ObjectArrayDelegates): { count, { mt, thunk }[] }.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint ObjectArrayThunkTableAddress();
         /// <summary>The program keeps every operator method of its types (it uses System.Linq.Expressions).</summary>
@@ -237,6 +239,8 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern Array csrt_array_new_of_type(Type type, int length);
         // Array.Copy's element copy between reference arrays, with the CLR's covariance rules (runtime/csrt.c).
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_array_copy_checked(Array source, long sourceIndex, Array destination, long destinationIndex, long length, object destinationType);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_array_copy_untyped(Array source, long sourceIndex, Array destination, long destinationIndex, long length);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool ArrayAcceptsValueType<T>(Array array);
         // Waits of the runtime's events/semaphores that a CancellationToken can end (runtime/threads.c).
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_wait_token(object e, int milliseconds, object source);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_kick(object e);

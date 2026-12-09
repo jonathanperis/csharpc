@@ -166,6 +166,7 @@ public sealed partial class FunctionCodeGen
             "IsExactClass" => IsExactClass(S(t!), args[0], inv),
             "IsBitwiseEquatable" => IsBitwiseEquatable(S(t!)) ? L.True : L.False,
             "DelegateSignatureTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.DelegateSignatureTable(), T.NativeInt),
+            "DefaultMemberTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.DefaultMemberTable(), T.NativeInt),
             "ObjectArrayThunkTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.ObjectArrayThunkTable(), T.NativeInt),
             "OperatorsKept" => _b.ICmp(LLVMIntPredicate.NE, _b.Load(L.I8, _m.OperatorsKeptFlag()), L.ConstInt(L.I8, 0)),
             "DelegateFunction" => _b.Cast(LLVMOpcode.PtrToInt, LastDelegateField(args[0], 2), T.NativeInt),
@@ -182,11 +183,25 @@ public sealed partial class FunctionCodeGen
             "NestedTypeTable" => _b.Call(_m.NestedTypesFunction().Type, _m.NestedTypesFunction().Fn, [args[0], args[1]]),
             // A CancellationToken is its source object (null: None), a ValueTask its task (null: default), so these are reinterpretations.
             "TokenSource" or "SourceToken" or "ValueTaskObject" => args[0],
+            "ArrayAcceptsValueType" => EmitArrayAcceptsValueType(S(t!), args[0], inv),
             // `extern R csrt_name(...)`: a direct call of that C runtime function (runtime/*.c).
             _ when target.Name.StartsWith("csrt_", StringComparison.Ordinal) => CallRuntime(target.Name,
                 target.ReturnsVoid ? L.Void : T.Value(target.ReturnType), [.. target.Parameters.Select(p => T.Value(p.Type))], args),
             _ => throw CompileError.Unsupported($"corelib intrinsic '{target.Name}'", inv),
         };
+    }
+
+    /// <summary>CoreIntrinsics.ArrayAcceptsValueType&lt;T&gt;: whether a reference-element array can store boxed T values.</summary>
+    private LLVMValueRef EmitArrayAcceptsValueType(ITypeSymbol type, LLVMValueRef array, IOperation inv)
+    {
+        var isNullable = TypeMapper.IsNullable(type);
+        LLVMValueRef mt = LlvmContext.Null(L.Ptr);
+        if (!isNullable)
+        {
+            try { mt = TypeTestMethodTable(type) ?? MethodTableFor(type, inv); }
+            catch (CompileError) { }
+        }
+        return CallRuntime("csrt_array_accepts_value_type", L.I1, [L.Ptr, L.Ptr, L.I1], array, mt, isNullable ? L.True : L.False);
     }
 
     /// <summary>CoreIntrinsics.IsExactClass&lt;T&gt;: obj is non-null and its method table is T's.</summary>
@@ -406,6 +421,18 @@ public sealed partial class FunctionCodeGen
     {
         if (IsPointerElement(t)) { PointerElementNotSupported(); return LlvmContext.Null(T.Value(t)); }
         if (!t.IsValueType) return obj; // reference types: the corelib only uses this where the type is known
+        if (TypeMapper.IsNullable(t))
+        {
+            var underlying = TypeMapper.NullableUnderlying(t);
+            LLVMValueRef underlyingMt;
+            try { underlyingMt = TypeTestMethodTable(underlying) ?? MethodTableFor(underlying, at); }
+            catch (CompileError)
+            {
+                ThrowAndContinue("System.NotSupportedException", $"csharpc: unboxing '{t}' is not supported yet.");
+                return LlvmContext.Null(T.Value(t));
+            }
+            return UnboxNullable(t, obj, underlyingMt);
+        }
         try
         {
             var payload = CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], obj, TypeTestMethodTable(t) ?? MethodTableFor(t, at));

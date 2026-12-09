@@ -919,6 +919,210 @@ void csrt_array_copy_checked(void* source, int64_t source_index, void* destinati
     }
 }
 
+// CorElementType of each boxed primitive (csrt_unbox: enums unbox as their underlying primitive).
+enum { CSRT_KIND_Boolean = 2, CSRT_KIND_Char = 3, CSRT_KIND_SByte = 4, CSRT_KIND_Byte = 5, CSRT_KIND_Int16 = 6,
+       CSRT_KIND_UInt16 = 7, CSRT_KIND_Int32 = 8, CSRT_KIND_UInt32 = 9, CSRT_KIND_Int64 = 10, CSRT_KIND_UInt64 = 11,
+       CSRT_KIND_Single = 12, CSRT_KIND_Double = 13, CSRT_KIND_IntPtr = 0x18, CSRT_KIND_UIntPtr = 0x19 };
+#define BOX_PAYLOAD(obj) ((void*)((char*)(obj) + 8))
+
+bool csrt_array_accepts_value_type(void* array, const csrt_MethodTable* value_mt, bool is_nullable) {
+    const csrt_MethodTable* de = array_element(((csrt_Object*)array)->mt);
+    if (!de || de == &csrt_Object_MT.header || de == &csrt_ValueType_MT.header) return true;
+    if (is_nullable) return false;
+    if (!value_mt) return (de->flags & CSRT_MT_INTERFACE) != 0;
+    csrt_Object dummy = { .mt = value_mt };
+    return csrt_isinst_class(&dummy, de) != NULL;
+}
+
+static uint32_t array_primitive_kind(const csrt_MethodTable* mt) {
+    if (!mt->name) return 0;
+    const char* n = mt->name;
+    if (strcmp(n, "System.Boolean[]") == 0) return CSRT_KIND_Boolean;
+    if (strcmp(n, "System.Char[]") == 0) return CSRT_KIND_Char;
+    if (strcmp(n, "System.SByte[]") == 0) return CSRT_KIND_SByte;
+    if (strcmp(n, "System.Byte[]") == 0) return CSRT_KIND_Byte;
+    if (strcmp(n, "System.Int16[]") == 0) return CSRT_KIND_Int16;
+    if (strcmp(n, "System.UInt16[]") == 0) return CSRT_KIND_UInt16;
+    if (strcmp(n, "System.Int32[]") == 0) return CSRT_KIND_Int32;
+    if (strcmp(n, "System.UInt32[]") == 0) return CSRT_KIND_UInt32;
+    if (strcmp(n, "System.Int64[]") == 0) return CSRT_KIND_Int64;
+    if (strcmp(n, "System.UInt64[]") == 0) return CSRT_KIND_UInt64;
+    if (strcmp(n, "System.Single[]") == 0) return CSRT_KIND_Single;
+    if (strcmp(n, "System.Double[]") == 0) return CSRT_KIND_Double;
+    if (strcmp(n, "System.IntPtr[]") == 0) return CSRT_KIND_IntPtr;
+    if (strcmp(n, "System.UIntPtr[]") == 0) return CSRT_KIND_UIntPtr;
+    return 0;
+}
+
+static bool is_primitive_reinterpret(uint32_t s, uint32_t d) {
+    return (s == CSRT_KIND_SByte && d == CSRT_KIND_Byte) || (s == CSRT_KIND_Byte && d == CSRT_KIND_SByte)
+        || (s == CSRT_KIND_Int16 && d == CSRT_KIND_UInt16) || (s == CSRT_KIND_UInt16 && d == CSRT_KIND_Int16)
+        || (s == CSRT_KIND_Char && d == CSRT_KIND_UInt16) || (s == CSRT_KIND_UInt16 && d == CSRT_KIND_Char)
+        || (s == CSRT_KIND_Int32 && d == CSRT_KIND_UInt32) || (s == CSRT_KIND_UInt32 && d == CSRT_KIND_Int32)
+        || (s == CSRT_KIND_Int64 && d == CSRT_KIND_UInt64) || (s == CSRT_KIND_UInt64 && d == CSRT_KIND_Int64)
+        || (s == CSRT_KIND_IntPtr && d == CSRT_KIND_UIntPtr) || (s == CSRT_KIND_UIntPtr && d == CSRT_KIND_IntPtr);
+}
+
+static bool is_primitive_widen(uint32_t s, uint32_t d) {
+    switch (s) {
+        case CSRT_KIND_Char:
+            return d == CSRT_KIND_Int32 || d == CSRT_KIND_UInt32 || d == CSRT_KIND_Int64 || d == CSRT_KIND_UInt64
+                || d == CSRT_KIND_Single || d == CSRT_KIND_Double;
+        case CSRT_KIND_SByte:
+            return d == CSRT_KIND_Int16 || d == CSRT_KIND_Int32 || d == CSRT_KIND_Int64
+                || d == CSRT_KIND_Single || d == CSRT_KIND_Double;
+        case CSRT_KIND_Byte:
+            return d == CSRT_KIND_Char || d == CSRT_KIND_Int16 || d == CSRT_KIND_UInt16
+                || d == CSRT_KIND_Int32 || d == CSRT_KIND_UInt32 || d == CSRT_KIND_Int64 || d == CSRT_KIND_UInt64
+                || d == CSRT_KIND_Single || d == CSRT_KIND_Double;
+        case CSRT_KIND_Int16:
+            return d == CSRT_KIND_Int32 || d == CSRT_KIND_Int64 || d == CSRT_KIND_Single || d == CSRT_KIND_Double;
+        case CSRT_KIND_UInt16:
+            return d == CSRT_KIND_Int32 || d == CSRT_KIND_UInt32 || d == CSRT_KIND_Int64 || d == CSRT_KIND_UInt64
+                || d == CSRT_KIND_Single || d == CSRT_KIND_Double;
+        case CSRT_KIND_Int32:
+            return d == CSRT_KIND_Int64 || d == CSRT_KIND_Single || d == CSRT_KIND_Double;
+        case CSRT_KIND_UInt32:
+            return d == CSRT_KIND_Int64 || d == CSRT_KIND_UInt64 || d == CSRT_KIND_Single || d == CSRT_KIND_Double;
+        case CSRT_KIND_Int64:
+        case CSRT_KIND_UInt64:
+            return d == CSRT_KIND_Single || d == CSRT_KIND_Double;
+        case CSRT_KIND_Single:
+            return d == CSRT_KIND_Double;
+        default:
+            return false;
+    }
+}
+
+static void widen_primitive_elements(const uint8_t* src, uint32_t sk, uint8_t* dst, uint32_t dk, int64_t length) {
+    if (sk == CSRT_KIND_Single) {
+        for (int64_t i = 0; i < length; i++) {
+            float v;
+            memcpy(&v, src + (size_t)i * 4, 4);
+            double r = (double)v;
+            memcpy(dst + (size_t)i * 8, &r, 8);
+        }
+        return;
+    }
+    bool is_signed = sk == CSRT_KIND_SByte || sk == CSRT_KIND_Int16 || sk == CSRT_KIND_Int32 || sk == CSRT_KIND_Int64;
+    if (is_signed) {
+        for (int64_t i = 0; i < length; i++) {
+            int64_t sv = 0;
+            if (sk == CSRT_KIND_SByte) { int8_t v; memcpy(&v, src + i, 1); sv = v; }
+            else if (sk == CSRT_KIND_Int16) { int16_t v; memcpy(&v, src + (size_t)i * 2, 2); sv = v; }
+            else if (sk == CSRT_KIND_Int32) { int32_t v; memcpy(&v, src + (size_t)i * 4, 4); sv = v; }
+            else { memcpy(&sv, src + (size_t)i * 8, 8); }
+            if (dk == CSRT_KIND_Int16) { int16_t r = (int16_t)sv; memcpy(dst + (size_t)i * 2, &r, 2); }
+            else if (dk == CSRT_KIND_Int32) { int32_t r = (int32_t)sv; memcpy(dst + (size_t)i * 4, &r, 4); }
+            else if (dk == CSRT_KIND_Int64) { memcpy(dst + (size_t)i * 8, &sv, 8); }
+            else if (dk == CSRT_KIND_Single) { float r = (float)sv; memcpy(dst + (size_t)i * 4, &r, 4); }
+            else { double r = (double)sv; memcpy(dst + (size_t)i * 8, &r, 8); }
+        }
+        return;
+    }
+    for (int64_t i = 0; i < length; i++) {
+        uint64_t uv = 0;
+        if (sk == CSRT_KIND_Byte) { uv = src[i]; }
+        else if (sk == CSRT_KIND_Char || sk == CSRT_KIND_UInt16) { uint16_t v; memcpy(&v, src + (size_t)i * 2, 2); uv = v; }
+        else if (sk == CSRT_KIND_UInt32) { uint32_t v; memcpy(&v, src + (size_t)i * 4, 4); uv = v; }
+        else { memcpy(&uv, src + (size_t)i * 8, 8); }
+        if (dk == CSRT_KIND_Char || dk == CSRT_KIND_UInt16) { uint16_t r = (uint16_t)uv; memcpy(dst + (size_t)i * 2, &r, 2); }
+        else if (dk == CSRT_KIND_Int16) { int16_t r = (int16_t)uv; memcpy(dst + (size_t)i * 2, &r, 2); }
+        else if (dk == CSRT_KIND_Int32) { int32_t r = (int32_t)uv; memcpy(dst + (size_t)i * 4, &r, 4); }
+        else if (dk == CSRT_KIND_UInt32) { uint32_t r = (uint32_t)uv; memcpy(dst + (size_t)i * 4, &r, 4); }
+        else if (dk == CSRT_KIND_Int64) { int64_t r = (int64_t)uv; memcpy(dst + (size_t)i * 8, &r, 8); }
+        else if (dk == CSRT_KIND_UInt64) { memcpy(dst + (size_t)i * 8, &uv, 8); }
+        else if (dk == CSRT_KIND_Single) { float r = (float)uv; memcpy(dst + (size_t)i * 4, &r, 4); }
+        else { double r = (double)uv; memcpy(dst + (size_t)i * 8, &r, 8); }
+    }
+}
+
+/// Array.Copy when at least one operand's static type is System.Array.
+/// Returns 0 if handled (or threw), 1 for 1D value-type -> reference-type boxing,
+/// 2 for 1D reference-type -> value-type unboxing not handled here, 3 for unsupported MD copy.
+int32_t csrt_array_copy_untyped(void* source, int64_t source_index, void* destination, int64_t destination_index, int64_t length) {
+    const csrt_MethodTable* from = ((csrt_Object*)source)->mt;
+    const csrt_MethodTable* to = ((csrt_Object*)destination)->mt;
+    if ((from->flags & CSRT_MT_MDARRAY) || (to->flags & CSRT_MT_MDARRAY)) {
+        if (from != to) return 3;
+        size_t elem = from->instance_size;
+        if (elem == 0) elem = (from->flags & CSRT_MT_REFERENCE_ELEMENTS) ? sizeof(void*) : 0;
+        if (elem == 0) return 3;
+        uint8_t* s = (uint8_t*)csrt_array_data(source) + (size_t)source_index * elem;
+        uint8_t* d = (uint8_t*)csrt_array_data(destination) + (size_t)destination_index * elem;
+        size_t bytes = (size_t)length * elem;
+        if (!(to->flags & CSRT_MT_NO_REFERENCES)) CSRT_DIRTY(d, bytes);
+        if (bytes) memmove(d, s, bytes);
+        return 0;
+    }
+    if (from == to) {
+        size_t elem = from->reserved ? (size_t)from->reserved : ((from->flags & CSRT_MT_REFERENCE_ELEMENTS) ? sizeof(void*) : 0);
+        if (elem == 0) return 3;
+        uint8_t* s = ((csrt_Array*)source)->data + (size_t)source_index * elem;
+        uint8_t* d = ((csrt_Array*)destination)->data + (size_t)destination_index * elem;
+        size_t bytes = (size_t)length * elem;
+        if (!(to->flags & CSRT_MT_NO_REFERENCES)) CSRT_DIRTY(d, bytes);
+        if (bytes) memmove(d, s, bytes);
+        return 0;
+    }
+    bool from_ref = (from->flags & CSRT_MT_REFERENCE_ELEMENTS) != 0;
+    bool to_ref = (to->flags & CSRT_MT_REFERENCE_ELEMENTS) != 0;
+    if (from_ref && to_ref) {
+        csrt_array_copy_checked(source, source_index, destination, destination_index, length, NULL);
+        return 0;
+    }
+    if (!from_ref && !to_ref) {
+        if (!from->reserved || !to->reserved) return 3;
+        uint32_t sk = array_primitive_kind(from);
+        uint32_t dk = array_primitive_kind(to);
+        uint32_t scls = (from->flags >> CSRT_MT_ELEMENT_CLASS_SHIFT) & 15u;
+        uint32_t dcls = (to->flags >> CSRT_MT_ELEMENT_CLASS_SHIFT) & 15u;
+        if (is_primitive_reinterpret(sk, dk) || ((sk == 0) != (dk == 0) && scls != 0 && scls == dcls)) {
+            size_t elem = from->reserved;
+            size_t bytes = (size_t)length * elem;
+            if (bytes) memmove(((csrt_Array*)destination)->data + (size_t)destination_index * elem,
+                               ((csrt_Array*)source)->data + (size_t)source_index * elem, bytes);
+            return 0;
+        }
+        if (sk && dk && is_primitive_widen(sk, dk)) {
+            widen_primitive_elements(((csrt_Array*)source)->data + (size_t)source_index * from->reserved, sk,
+                                     ((csrt_Array*)destination)->data + (size_t)destination_index * to->reserved, dk, length);
+            return 0;
+        }
+        csrt_throw_array_copy_mismatch();
+        return 0;
+    }
+    if (!from_ref && to_ref) {
+        const csrt_MethodTable* de = array_element(to);
+        if (de && !(de->flags & CSRT_MT_INTERFACE) && de != &csrt_Object_MT.header && de != &csrt_ValueType_MT.header) {
+            csrt_throw_array_copy_mismatch();
+            return 0;
+        }
+        return 1;
+    }
+    const csrt_MethodTable* se = array_element(from);
+    if (se && !(se->flags & CSRT_MT_INTERFACE) && se != &csrt_Object_MT.header && se != &csrt_ValueType_MT.header) {
+        csrt_throw_array_copy_mismatch();
+        return 0;
+    }
+    uint32_t dk = array_primitive_kind(to);
+    if (dk != 0 && to->reserved != 0 && (!se || !(se->flags & CSRT_MT_INTERFACE))) {
+        size_t elem = to->reserved;
+        void** src_ptrs = (void**)((csrt_Array*)source)->data + source_index;
+        uint8_t* dst_bytes = ((csrt_Array*)destination)->data + (size_t)destination_index * elem;
+        for (int64_t i = 0; i < length; i++) {
+            void* o = src_ptrs[i];
+            if (!o || !(((csrt_Object*)o)->mt->flags & CSRT_MT_PRIMITIVE) || ((csrt_Object*)o)->mt->reserved != dk) {
+                csrt_throw_invalid_cast_copy();
+                return 0;
+            }
+            memcpy(dst_bytes + (size_t)i * elem, BOX_PAYLOAD(o), elem);
+        }
+        return 0;
+    }
+    return 2;
+}
+
 _Noreturn void csrt_unsupported_method(const char* message) {
     fflush(stdout);
     fprintf(stderr, "csharpc: fatal: %s\n", message);
@@ -1075,7 +1279,6 @@ int64_t csrt_environment_tick_count64(void) {
 // ---------------------------------------------------------------------------------------------
 // Boxing
 // ---------------------------------------------------------------------------------------------
-#define BOX_PAYLOAD(obj) ((void*)((char*)(obj) + 8))
 
 static csrt_String* box_to_string_Int32(void* o) { return csrt_string_from_i32(*(int32_t*)BOX_PAYLOAD(o)); }
 static csrt_String* box_to_string_Int64(void* o) { return csrt_string_from_i64(*(int64_t*)BOX_PAYLOAD(o)); }
@@ -1133,11 +1336,6 @@ static int32_t box_h_Char(uint16_t v) { return (int32_t)v | ((int32_t)v << 16); 
 // nint/nuint hash like the integer of their size (long/ulong on 64-bit targets).
 static int32_t box_h_IntPtr(intptr_t v) { return sizeof v == 8 ? (int32_t)v ^ (int32_t)((int64_t)v >> 32) : (int32_t)v; }
 static int32_t box_h_UIntPtr(uintptr_t v) { return sizeof v == 8 ? (int32_t)v ^ (int32_t)((uint64_t)v >> 32) : (int32_t)v; }
-
-// CorElementType of each boxed primitive (csrt_unbox: enums unbox as their underlying primitive).
-enum { CSRT_KIND_Boolean = 2, CSRT_KIND_Char = 3, CSRT_KIND_SByte = 4, CSRT_KIND_Byte = 5, CSRT_KIND_Int16 = 6,
-       CSRT_KIND_UInt16 = 7, CSRT_KIND_Int32 = 8, CSRT_KIND_UInt32 = 9, CSRT_KIND_Int64 = 10, CSRT_KIND_UInt64 = 11,
-       CSRT_KIND_Single = 12, CSRT_KIND_Double = 13, CSRT_KIND_IntPtr = 0x18, CSRT_KIND_UIntPtr = 0x19 };
 
 #define DEFINE_BOXED(Name, CType) \
     static bool box_equals_##Name(void* self, void* other) { \

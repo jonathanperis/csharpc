@@ -1,0 +1,68 @@
+=== Array.Copy ===
+typed 5-arg long: bcd
+untyped->typed 5-arg long: [0,20,30,0]
+untyped->untyped 3-arg long: [10,20,30,0]
+untyped overlap: [1,1,2,3]
+untyped struct->struct: [(1,2),(3,4)]
+untyped string->object: [x,y]
+untyped object->string ok: [p,null,q]
+untyped object->string bad: InvalidCastException: Unable to cast object of type 'System.Int32' to type 'System.String'. [p,null,null]
+untyped Customer->string len 0: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+untyped int->uint: [1,2,3]
+untyped char->ushort: [65,66]
+untyped int->long widen: [2,3,0]
+untyped byte->char widen: AB
+untyped int->double widen: [1,2]
+untyped int->short narrow: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+untyped int->object box: [2,3]
+untyped int->IComparable box: [1,2]
+untyped Point->object box: [(1,2),(3,4)]
+untyped int->string mismatch: ArrayTypeMismatchException(-): Source array type cannot be assigned to destination array type.
+untyped object->int unbox: [9,10]
+untyped object->int unbox fail: InvalidCastException: At least one element in the source array could not be cast down to the destination array type. [4,0,0]
+untyped object->int unbox null: InvalidCastException: At least one element in the source array could not be cast down to the destination array type. [4,0]
+untyped object->int? unbox: [4,null,6]
+untyped object->Point unbox: [(5,6),(7,8)]
+untyped 2d->2d: 2,3
+rank mismatch: RankException(-): The specified arrays must have the same number of dimensions.
+long sourceIndex > int.MaxValue: ArgumentOutOfRangeException(sourceIndex): Arrays larger than 2GB are not supported. (Parameter 'sourceIndex')
+long destinationIndex > int.MaxValue: ArgumentOutOfRangeException(destinationIndex): Arrays larger than 2GB are not supported. (Parameter 'destinationIndex')
+long length > int.MaxValue: ArgumentOutOfRangeException(length): Arrays larger than 2GB are not supported. (Parameter 'length')
+long negative sourceIndex: ArgumentOutOfRangeException(sourceIndex): sourceIndex ('-1') must be greater than or equal to '0'. (Parameter 'sourceIndex')
+Actual value was -1.
+long negative length: ArgumentOutOfRangeException(length): length ('-1') must be a non-negative value. (Parameter 'length')
+Actual value was -1.
+null source: ArgumentNullException(sourceArray): Value cannot be null. (Parameter 'sourceArray')
+null dest: ArgumentNullException(destinationArray): Value cannot be null. (Parameter 'destinationArray')
+=== GetDefaultMembers ===
+SingleIndexer: [Property:Item(1)]
+OverloadedIndexers: [Property:Item(1), Property:Item(1)]
+NamedIndexer: [Property:Values(1)]
+BaseDefault: [Method:Compute(1), Method:Compute(1)]
+DerivedInherited: [Method:Compute(1), Method:Compute(1)]
+DerivedOverridden: [Property:Replaced(0)]
+DerivedCleared: []
+NoDefault: []
+String: [Property:Chars(1)]
+List<int>: [Property:Item(1)]
+int: []
+int[]: []
+Direct typeof: 1 Item
+=== EnterContextualReflection ===
+initial null: True
+after default dispose null: True
+in c1: c1
+in c2: c2
+after await in c2: c2
+in asm: Default
+in null: True
+restored asm: Default
+restored c2: c2
+restored c1: c1
+restored null: True
+=== Delegate Invoke ===
+fixup1:list:elem
+fixup1:col:it
+fixup2:col:it
+source single: a:3
+source multi: b#8

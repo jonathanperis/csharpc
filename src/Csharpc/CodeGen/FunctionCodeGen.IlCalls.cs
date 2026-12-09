@@ -473,6 +473,8 @@ public sealed partial class FunctionCodeGen
             if (IsCheckedFeatureGuard(method)) EmitValue(new IlInvocationOperation(_il!.Syntax, method, null, isVirtual: false, [], null));
             return I4(feature ? 1 : 0) with { Constant = feature ? 1 : 0 };
         }
+        if (args.Length == 0 && receiver is null && _m.ConstantIntFeatureSwitch(method) is { } intFeature)
+            return I4Value(L.ConstInt(L.I32, intFeature), S(method.ReturnType)) with { Constant = intFeature };
         // Vector<T>.Count: framework IL reads it next to its Vector.IsHardwareAccelerated test. 16 bytes, NativeAOT's default
         // for x64 and arm64 (Vector<T> is Vector128<T> here, FunctionCodeGen.Simd.cs).
         if (method is { Name: "get_Count", Parameters.IsEmpty: true } && receiver is null

@@ -45,7 +45,7 @@ public sealed partial class ModuleCodeGen
     // Open generic registrations: service definition -> implementation definitions (with what they keep).
     private readonly Dictionary<INamedTypeSymbol, List<(INamedTypeSymbol Implementation, int Kinds)>> _openGenericPairs = new(SymbolEqualityComparer.Default);
     private int _closedServicesScanned;
-    private LLVMValueRef _reflectionTable, _delegateMethodTable, _delegateSignatureTable;
+    private LLVMValueRef _reflectionTable, _delegateMethodTable, _delegateSignatureTable, _defaultMemberTable;
     // Delegate types the program names (typeof(D)): MethodInfo.CreateDelegate checks a method against their Invoke.
     private readonly HashSet<INamedTypeSymbol> _delegateSignatureTypes = new(SymbolEqualityComparer.Default);
     private readonly Queue<INamedTypeSymbol> _delegateSignatureQueue = new();
@@ -122,6 +122,13 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>The delegate signatures behind MethodInfo.CreateDelegate (programs that call it have one).</summary>
+    internal LLVMValueRef DefaultMemberTable()
+    {
+        if (_defaultMemberTable.IsNull)
+            _defaultMemberTable = Module.AddGlobal("csharpc.defaultmembers", TypeTableHeader, constant: true, linkage: LLVMLinkage.Private);
+        return _defaultMemberTable;
+    }
+
     internal LLVMValueRef DelegateSignatureTable()
     {
         if (_delegateSignatureTable.IsNull)
@@ -1854,6 +1861,89 @@ public sealed partial class ModuleCodeGen
         Native.LLVMSetInitializer(_assemblyReferencesTable, CString(text.ToString()));
     }
 
+    private string? DefaultMemberNameOf(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? cur = type; cur is not null && cur.SpecialType != SpecialType.System_Object; cur = cur.BaseType)
+        {
+            var def = cur.OriginalDefinition;
+            var real = RealType(def) as INamedTypeSymbol ?? def;
+            if (TryDeclaredDefaultMemberName(real, out var name)
+                || (!SymbolEqualityComparer.Default.Equals(real, def) && TryDeclaredDefaultMemberName(def, out name)))
+                return name;
+            if (cur.TypeKind == TypeKind.Interface) break;
+        }
+        return null;
+    }
+
+    private bool TryDeclaredDefaultMemberName(INamedTypeSymbol def, out string? name)
+    {
+        foreach (var attr in def.GetAttributes())
+            if (attr.AttributeClass is { Name: "DefaultMemberAttribute" } c
+                && c.ContainingNamespace?.ToDisplayString() == "System.Reflection")
+            {
+                name = attr.ConstructorArguments.Length == 1 ? attr.ConstructorArguments[0].Value as string : null;
+                return true;
+            }
+        if (def.MetadataToken != 0 && Il.OwnerOf(def) is { } il
+            && TryReadDefaultMemberAttribute(il.Reader, il.TypeDefinitionOf(def), out name))
+            return true;
+        if (IsFrameworkReferenceType(def) && FrameworkTypeDefinition(def) is var (fwAsm, fwHandle)
+            && TryReadDefaultMemberAttribute(fwAsm.Reader, fwAsm.Reader.GetTypeDefinition(fwHandle), out name))
+            return true;
+        if (def.Locations.Any(l => l.IsInSource) || IsFrameworkReferenceType(def))
+        {
+            foreach (var m in def.GetMembers())
+                if (m is IPropertySymbol { IsIndexer: true, ExplicitInterfaceImplementations.IsEmpty: true } indexer)
+                {
+                    name = indexer.MetadataName;
+                    return true;
+                }
+        }
+        name = null;
+        return false;
+    }
+
+    private static bool TryReadDefaultMemberAttribute(MetadataReader reader, TypeDefinition typeDef, out string? name)
+    {
+        foreach (var handle in typeDef.GetCustomAttributes())
+        {
+            var attr = reader.GetCustomAttribute(handle);
+            string attrName, attrNs;
+            if (attr.Constructor.Kind == HandleKind.MemberReference)
+            {
+                var parent = reader.GetMemberReference((MemberReferenceHandle)attr.Constructor).Parent;
+                if (parent.Kind == HandleKind.TypeReference)
+                {
+                    var tr = reader.GetTypeReference((TypeReferenceHandle)parent);
+                    (attrName, attrNs) = (reader.GetString(tr.Name), reader.GetString(tr.Namespace));
+                }
+                else if (parent.Kind == HandleKind.TypeDefinition)
+                {
+                    var td = reader.GetTypeDefinition((TypeDefinitionHandle)parent);
+                    (attrName, attrNs) = (reader.GetString(td.Name), reader.GetString(td.Namespace));
+                }
+                else continue;
+            }
+            else if (attr.Constructor.Kind == HandleKind.MethodDefinition)
+            {
+                var decl = reader.GetMethodDefinition((MethodDefinitionHandle)attr.Constructor).GetDeclaringType();
+                if (decl.IsNil) continue;
+                var td = reader.GetTypeDefinition(decl);
+                (attrName, attrNs) = (reader.GetString(td.Name), reader.GetString(td.Namespace));
+            }
+            else continue;
+            if (attrName != "DefaultMemberAttribute" || attrNs != "System.Reflection") continue;
+            var blob = reader.GetBlobReader(attr.Value);
+            if (blob.RemainingBytes >= 3 && blob.ReadUInt16() == 0x0001)
+            {
+                name = blob.ReadSerializedString();
+                return true;
+            }
+        }
+        name = null;
+        return false;
+    }
+
     private void FinishReflectionMetadata()
     {
         FinishLazyInvokers();
@@ -1894,6 +1984,15 @@ public sealed partial class ModuleCodeGen
                 entries.Add(Llvm.ConstStruct(Checked(Module.GetFunction(fn), "delegate function of " + record.Method), global));
             }
             Native.LLVMSetInitializer(_delegateMethodTable, Header(ConstTable("csharpc.delegatemethods.entries", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), entries), entries.Count));
+        }
+        if (!_defaultMemberTable.IsNull)
+        {
+            var entries = new List<LLVMValueRef>();
+            var seen = new HashSet<nint>();
+            foreach (var (mt, type) in _typeMts)
+                if (type is INamedTypeSymbol named && seen.Add(mt.Handle) && DefaultMemberNameOf(named) is { } name)
+                    entries.Add(Llvm.ConstStruct(Checked(mt, "default member type " + named), CString(name)));
+            Native.LLVMSetInitializer(_defaultMemberTable, Header(ConstTable("csharpc.defaultmembers.entries", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), entries), entries.Count));
         }
     }
 }

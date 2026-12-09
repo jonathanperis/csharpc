@@ -105,6 +105,8 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Isinst when index - 2 >= block.First && IlBody.Instructions[index - 2].OpCode == ILOpCode.Box:
                 try { return BoxedIsInstance(S(ResolveIlType(IlBody.Instructions[index - 2].Token)), S(ResolveIlType(previous.Token))); }
                 catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return null; }
+            case ILOpCode.Ceq when index - 3 >= block.First:
+                return IlConstantIntAt(block, index - 3) is { } l && IlConstantIntAt(block, index - 2) is { } r ? l == r : null;
             case ILOpCode.Call or ILOpCode.Callvirt:
                 try
                 {
@@ -180,12 +182,54 @@ public sealed partial class FunctionCodeGen
         return query.Name == "get_IsEnum" ? type.TypeKind == TypeKind.Enum : type.IsValueType;
     }
 
+    internal static int? IlConstInt(IlInstruction instr) => instr.OpCode switch
+    {
+        ILOpCode.Ldc_i4_m1 => -1,
+        ILOpCode.Ldc_i4_0 => 0,
+        ILOpCode.Ldc_i4_1 => 1,
+        ILOpCode.Ldc_i4_2 => 2,
+        ILOpCode.Ldc_i4_3 => 3,
+        ILOpCode.Ldc_i4_4 => 4,
+        ILOpCode.Ldc_i4_5 => 5,
+        ILOpCode.Ldc_i4_6 => 6,
+        ILOpCode.Ldc_i4_7 => 7,
+        ILOpCode.Ldc_i4_8 => 8,
+        ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4 => (int)instr.Int,
+        _ => null,
+    };
+
+    private int? IlConstantIntAt(IlBlock block, int index)
+    {
+        var instr = IlBody.Instructions[index];
+        if (IlConstInt(instr) is { } c) return c;
+        if (instr.OpCode is ILOpCode.Call or ILOpCode.Callvirt)
+        {
+            try
+            {
+                if (IlAssembly.ResolveMember(instr.Token, IlBody.Context) is IMethodSymbol { IsStatic: true, Parameters.IsEmpty: true } m
+                    && !IsCheckedFeatureGuard(m))
+                    return _m.ConstantIntFeatureSwitch(m) ?? (FeatureSwitchValue(m) is { } b ? (b ? 1 : 0) : null);
+            }
+            catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
+        }
+        return null;
+    }
+
     /// <summary>
-    /// For brtrue/brfalse on a constant: the block the branch always goes to (its target or fall-through).
+    /// For brtrue/brfalse or beq/bne.un on constants: the block the branch always goes to (its target or fall-through).
     /// </summary>
     private int? IlFoldedBranch(IlBlock block, int index)
     {
         var instruction = IlBody.Instructions[index];
+        if (instruction.OpCode is ILOpCode.Beq or ILOpCode.Beq_s or ILOpCode.Bne_un or ILOpCode.Bne_un_s)
+        {
+            if (index - 2 >= block.First && IlConstantIntAt(block, index - 2) is { } l && IlConstantIntAt(block, index - 1) is { } r)
+            {
+                var jumpsWhenEqual = instruction.OpCode is ILOpCode.Beq or ILOpCode.Beq_s;
+                return (l == r) == jumpsWhenEqual ? instruction.Target : instruction.Next;
+            }
+            return null;
+        }
         if (instruction.OpCode is not (ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s)) return null;
         if (IlConstantCondition(block, index) is not { } value) return null;
         var jumpsWhenTrue = instruction.OpCode is ILOpCode.Brtrue or ILOpCode.Brtrue_s;

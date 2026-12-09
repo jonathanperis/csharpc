@@ -40,6 +40,79 @@ public sealed partial class ModuleCodeGen
         return value;
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<IMethodSymbol, int?> _intFeatureSwitches = new(SymbolEqualityComparer.Default);
+
+    /// <summary>
+    /// A static, parameterless int/enum getter of an IL assembly whose value depends only on folded feature
+    /// switches (e.g. `XmlSerializer.Mode`: `RuntimeFeature.IsDynamicCodeSupported ? s_mode : SerializationMode.ReflectionOnly`),
+    /// evaluated to that constant so guarded RefEmit branches are skipped at compile time.
+    /// </summary>
+    internal int? ConstantIntFeatureSwitch(IMethodSymbol method)
+    {
+        if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod
+            || !(method.ReturnType.SpecialType == SpecialType.System_Int32
+                || method.ReturnType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType.SpecialType: SpecialType.System_Int32 })
+            || Il.OwnerOf(method) is not { } owner) return null;
+        if (_intFeatureSwitches.TryGetValue(method.OriginalDefinition, out var cached)) return cached;
+        int? value = null;
+        try
+        {
+            if (owner.Body(method) is { } body && body.ExceptionRegions.IsEmpty)
+            {
+                var instructions = IlDecoder.Decode(body.GetILReader());
+                if (instructions.Length is > 0 and <= 16)
+                {
+                    var ctx = IlGenericContext.For(method);
+                    for (int i = 0, steps = 0; i < instructions.Length && steps++ < 16;)
+                    {
+                        var instr = instructions[i];
+                        if (instr.OpCode == System.Reflection.Metadata.ILOpCode.Call && i + 1 < instructions.Length
+                            && instructions[i + 1].OpCode is System.Reflection.Metadata.ILOpCode.Brtrue or System.Reflection.Metadata.ILOpCode.Brtrue_s
+                                or System.Reflection.Metadata.ILOpCode.Brfalse or System.Reflection.Metadata.ILOpCode.Brfalse_s)
+                        {
+                            if (owner.ResolveMember(instr.Token, ctx) is not IMethodSymbol target) break;
+                            var sw = FunctionCodeGen.KnownFeatureSwitch(target) ?? SubstitutedSwitch(target)
+                                ?? FeatureSwitchDefinitionValue(target) ?? ForwardingFeatureSwitch(target, 0);
+                            if (sw is not { } flag) break;
+                            var branch = instructions[i + 1];
+                            var jumpsWhenTrue = branch.OpCode is System.Reflection.Metadata.ILOpCode.Brtrue or System.Reflection.Metadata.ILOpCode.Brtrue_s;
+                            if (flag == jumpsWhenTrue)
+                            {
+                                var targetOffset = branch.Target;
+                                var targetIndex = -1;
+                                for (var k = 0; k < instructions.Length; k++)
+                                    if (instructions[k].Offset == targetOffset) { targetIndex = k; break; }
+                                if (targetIndex < 0) break;
+                                i = targetIndex;
+                            }
+                            else i += 2;
+                            continue;
+                        }
+                        if (instr.OpCode is System.Reflection.Metadata.ILOpCode.Br or System.Reflection.Metadata.ILOpCode.Br_s)
+                        {
+                            var targetOffset = instr.Target;
+                            var targetIndex = -1;
+                            for (var k = 0; k < instructions.Length; k++)
+                                if (instructions[k].Offset == targetOffset) { targetIndex = k; break; }
+                            if (targetIndex < 0) break;
+                            i = targetIndex;
+                            continue;
+                        }
+                        if (FunctionCodeGen.IlConstInt(instr) is { } constant && i + 1 < instructions.Length
+                            && instructions[i + 1].OpCode == System.Reflection.Metadata.ILOpCode.Ret)
+                        {
+                            value = constant;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
+        _intFeatureSwitches[method.OriginalDefinition] = value;
+        return value;
+    }
+
     /// <summary>--dump-il: where to print the decoded IL of lowered methods.</summary>
     public TextWriter? IlDump { get; init; }
 
@@ -185,6 +258,14 @@ public sealed partial class ModuleCodeGen
             if (method.OriginalDefinition.MetadataToken == 0)
                 throw new CompileError("CSLLVM0001", $"not supported by csharpc yet: '{method}' has no metadata definition (synthesized by Roslyn) [in {assembly.Name}.dll]", location);
             var block = assembly.Body(method);
+            // Runtime-implemented delegate Invoke (ECMA-335 II.14.6: RVA 0, MethodImplAttributes.Runtime),
+            // e.g. System.Xml.Serialization.XmlSerializationCollectionFixupCallback.Invoke when bound via ldftn/newobj.
+            if (block is null && method.ContainingType.TypeKind == TypeKind.Delegate && method.Name == "Invoke"
+                && (method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.Runtime) != 0)
+            {
+                new FunctionCodeGen(this, method, _functions[method]).EmitDelegateInvokeThunk();
+                return;
+            }
             // C#'s `extern` without [DllImport] or any other implementation: .NET loads the program and throws
             // BadImageFormatException when the method is called, as the source path does (EmitBodylessExternStub).
             if (block is null && !assembly.IsCoreLib && !method.IsAbstract
