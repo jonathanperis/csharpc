@@ -53,6 +53,7 @@ def sources_of(proj_dir):
 # Programs whose output order depends on thread scheduling: two .NET runs can agree by chance (the
 # run-twice check in run.sh), so they're left out here rather than reported as differences.
 SCHEDULING_DEPENDENT = (
+    "csharp/parallel/PLINQ/",
     "docs/csharp/asynchronous-programming/snippets/index/AsyncBreakfast-V2/",
     "docs/csharp/asynchronous-programming/snippets/index/AsyncBreakfast-V3/",
     "docs/csharp/asynchronous-programming/snippets/index/AsyncBreakfast-final/",
