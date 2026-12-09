@@ -101,6 +101,21 @@ static class Catcher
             throw;
         }
     }
+
+    public static string CatchRecursive<T>(int depth) where T : Exception
+    {
+        try
+        {
+            if (depth > 0)
+                return CatchRecursive<OtherException>(depth - 1);
+            ThrowDeep(new AlphaException("rec"));
+            return "none";
+        }
+        catch (T ex)
+        {
+            return "rec:" + typeof(T).Name + ":" + ex.GetType().Name + ":" + ex.Message;
+        }
+    }
 }
 
 class GenericCatcher<T>
@@ -231,6 +246,12 @@ static class GvmRunner
 
 static class Program
 {
+    static bool RecordFilter(ref string trace)
+    {
+        trace += "filter;";
+        return true;
+    }
+
     static string FormatMethod(MethodInfo m)
     {
         Type? decl = m.DeclaringType;
@@ -303,6 +324,22 @@ static class Program
         {
             Console.WriteLine(rtTrace + "rethrow:same=" + ReferenceEquals(ex, rethrowEx) + ":" + ex.Message);
         }
+
+        string twoPassTrace = "";
+        try
+        {
+            Catcher.CatchExact<AlphaException>(() =>
+            {
+                try { Catcher.ThrowDeep(new OtherException("two-pass")); }
+                finally { twoPassTrace += "finally;"; }
+            });
+        }
+        catch (OtherException ex) when (RecordFilter(ref twoPassTrace))
+        {
+            Console.WriteLine(twoPassTrace + "two-pass:" + ex.Message);
+        }
+
+        Console.WriteLine(Catcher.CatchRecursive<AlphaException>(1));
 
         // 2. Per-slot virtual Delegate.Method records + shared ldvirtftn
         var pairAlpha1 = new Pair<string, Alpha>("k1");
