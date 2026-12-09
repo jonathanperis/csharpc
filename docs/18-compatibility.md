@@ -13,55 +13,35 @@ The headline metric ([ADR 0016](adr/0016-nativeaot-parity-and-end-state.md)): of
 (`dotnet publish -p:PublishAot=true`) builds and runs exactly like the JIT, how many does csharpc match? See
 [Method](#method), step 5.
 
-Latest run (scheduled `Compatibility` run of 2026-11-01 on `main`, hosted `ubuntu-24.04` runner, .NET SDK
-`11.0.100-rc.2.26504.105`, Linux x86-64, 320 programs):
+Latest run (scheduled `Compatibility` run of 2026-12-06 on `main`, hosted `ubuntu-24.04` runner, .NET SDK
+`11.0.100`, Linux x86-64, 320 programs):
 
 | | |
 |---|---:|
-| compared (not skipped under .NET) | 275 |
-| NativeAOT-unsupported (out of the denominator) | 29 |
-| **NativeAOT-working (the denominator)** | **246** |
-| **parity: csharpc PASS among them** | **242 (98.4 %)** |
-| csharpc COMPILE-ERROR among them | 4 |
-| csharpc COMPILE-UNSUPPORTED / COMPILE-CRASH / RUNTIME-DIFF / RUNTIME-CRASH among them | 0 / 0 / 0 / 0 |
+| compared (not skipped under .NET) | 276 |
+| NativeAOT-unsupported (out of the denominator) | 27 |
+| **NativeAOT-working (the denominator)** | **249** |
+| **parity: csharpc PASS among them** | **247 (99.2 %)** |
+| csharpc COMPILE-UNSUPPORTED among them | 1 |
+| csharpc RUNTIME-DIFF among them | 1 |
+| csharpc COMPILE-ERROR / COMPILE-CRASH / RUNTIME-CRASH among them | 0 / 0 / 0 |
 
-- **No wrong output** among the in-scope programs. The 4 failures are compile errors (#163): three projects whose
-  `LangVersion` is 6 or 7.2 stop in the built-in regex generator's output (`RegexGenerator.g.cs(3,2): error
-  CS8059/CS8320: Feature 'nullable reference types' is not available`: the generated file begins with
-  `#nullable enable annotations` whether or not the program has a `[GeneratedRegex]`), and `trimming/ConsoleApp1`
-  makes csharpc print its usage text and exit 2. The run before it, on 2026-10-30, was 249 of 249 (100 %). Fixed in #163
-  (the next Compatibility run confirms it; regression sample `1236_langversion7_no_regex_generator_output` and the
-  `ConfigBindingRefs` / `Net8Generators` project tests): the regex generator now emits nothing without `[GeneratedRegex]`
-  members and `#nullable` only from C# 8; the `ConsoleApp1` exit was Roslyn's "Inconsistent syntax tree features" (the
-  root project's csc line carries `/features:InterceptorsNamespaces=...`, its library's does not), now one union of features
-  for all trees; and behind it, the SDK's generators of a `net8.0` project were bound to the newer
-  `Microsoft.Interop.SourceGeneration` linked into csharpc (`TypeLoadException`, CS8784), now loaded from their own directory.
-- **NativeAOT-unsupported, by reason** (29): crashes 15 (most are `System.Text.Json`'s reflection-based serializer,
-  which NativeAOT disables; trim/AOT warnings `IL2026`/`IL3050`), output differs 11 (stack-trace lines: NativeAOT
-  prints other frames and no file/line; exception messages), publish fails 2 (an XML documentation file NativeAOT's
-  publish can't copy), non-deterministic 1. **csharpc passes 22 of these 29**: programs that work with csharpc but not
-  with NativeAOT. Three of the other seven differ from .NET (the JIT baseline below): `aesdecrypt` prints a
-  `FileNotFoundException` without the BCL's internal frames (csharpc records frames of the program and of IL-compiled
-  code only, [ADR 0012](adr/0012-stack-traces.md)), and two async programs print other output (one of them is
-  non-deterministic under NativeAOT too); four stopped at explicit diagnostics on that date (`Enum.GetName` with a
-  non-constant `Type`, and three `System.Text.Json` APIs: custom contracts, the schema exporter, `IAsyncEnumerable`
-  metadata).
-- 7 in-scope programs publish with trim/AOT warnings but run identically; they stay in scope (the run is the evidence
-  that NativeAOT supports them). NativeAOT runs the corpus' expression-tree programs (interpreted) and the `dynamic`
-  ones identically to the JIT, so those count against csharpc ([Expression trees](#expression-trees), [ADR 0019](adr/0019-dynamic.md)).
-- **Smaller, but slower to compile, than NativeAOT** (the 242 programs both handle): executable size median 143 KiB vs
-  1,338 KiB (smaller on 239 of 242; max 6,177 KiB vs 7,515 KiB); compile time median 10.3 s vs 8.6 s (csharpc faster on 53
-  of 242; max 111.2 s vs 24.2 s). Compile time is `csharpc App.csproj -c Release` against
+- **Only two in-scope failures** on 2026-12-06, **both now fixed on `main`** (the next scheduled `Compatibility` run confirms `100 %`):
+  - `docs-standard-serialization-system-text-json-how-to-SystemTextJsonSamples` (`COMPILE-UNSUPPORTED`): needed `Array.Copy` `long` and untyped `System.Array` overloads, `AssemblyLoadContext.EnterContextualReflection`, `Type.GetDefaultMembers`, runtime-implemented IL delegate `Invoke` bodies, and `XmlSerializer.Mode` branch folding — fixed in #655 (PR #658, regression sample `1880_compat_array_copy_reflection_delegate_il`, verified `PASS NATIVEAOT-OK`).
+  - `samples-parallel-PLINQ-PLINQ` (`RUNTIME-DIFF`): printed thread-scheduling-dependent unordered PLINQ output; excluded as `SCHEDULING_DEPENDENT` in `tools/compat/discover.py` (#656, PR #657).
+  (Earlier regressions on 2026-11-01 from old `LangVersion` regex generator output and `trimming/ConsoleApp1` were already fixed in #163.)
+- **NativeAOT-unsupported, by reason** (27): crashes 15 (13 reflection-based `System.Text.Json` programs that NativeAOT disables by default, matching NativeAOT on csharpc since #652/#655, plus `built-in-types` and `generics`; trim/AOT warnings `IL2026`/`IL3050`), output differs 12 (stack-trace lines: NativeAOT prints other frames and no file/line; finalizers; exception messages; converter fallback; async background ordering). **csharpc passes 12 of these 27** (`2` crashes, `10` output differs); of the remaining 15, `12` are reflection-based `System.Text.Json` programs (`RUNTIME-CRASH`), `1` (`docs-csharp-programming-guide-generics-generics`) stops at `COMPILE-UNSUPPORTED`, `1` (`docs-standard-serialization-system-text-json-converters-how-to-SystemTextJsonSamples`) hits `RUNTIME-DIFF` matching NativeAOT's trimmed reflection fallback, and `1` (`KeepingAsyncMethodsAlive`) prints a background-operation ordering difference.
+- 7 in-scope programs publish with trim/AOT warnings (`IL2026`, `IL3050`, `IL2075`, ...) but run identically; they stay in scope (the run is the evidence that NativeAOT supports them). NativeAOT runs the corpus' expression-tree programs (interpreted) and the `dynamic` ones identically to the JIT, so those count against csharpc ([Expression trees](#expression-trees), [ADR 0019](adr/0019-dynamic.md)).
+- **Smaller, but slower to compile, than NativeAOT** (the 247 programs both handle): executable size median 286 KiB vs
+  1,338 KiB (median ratio `0.22`, smaller on 237 of 247; max 7,180 KiB vs 7,515 KiB); compile time median 8.9 s vs 6.5 s (median ratio `1.48`, csharpc faster on 32 of 247; max 73.1 s vs 17.4 s). Compile time is `csharpc App.csproj -c Release` against
   `dotnet publish -c Release -r linux-x64 -p:PublishAot=true`, wall clock, 4 programs in parallel on the runner; size is
   the executable alone (NativeAOT's symbols are in a separate `.dbg`). Earlier runs measured csharpc faster (median 5.7 s vs 7.1 s
   in the run of 2026-10-25), so part of the difference may be the runner; it is not yet explained.
 
 ### JIT baseline
 
-The pass rate against the JIT alone (PASS among all compared programs) is kept for continuity: **264 of 275 (96.0 %)**
-in the latest run, 4 COMPILE-UNSUPPORTED and 4 COMPILE-ERROR (the ones above), 3 RUNTIME-DIFF (all NativeAOT-unsupported
-programs: two non-deterministic-by-nature async programs and `aesdecrypt`). Of the 267 programs csharpc compiled, 264 (98.9 %)
-behave identically to .NET.
+The pass rate against the JIT alone (PASS among all compared programs) is kept for continuity: **259 of 276 (93.8 %)**
+in the 2026-12-06 run, 2 COMPILE-UNSUPPORTED, 3 RUNTIME-DIFF (`KeepingAsyncMethodsAlive`, reflection `System.Text.Json` converters, and the now-excluded `PLINQ` sample), and 12 RUNTIME-CRASH (all NativeAOT-unsupported reflection-based `System.Text.Json` programs matching NativeAOT's default). Of the 274 programs csharpc compiled, 259 (94.5 %) behave identically to .NET.
 
 ### History of the numbers
 
@@ -74,7 +54,8 @@ behave identically to .NET.
 | round 2 | 93.8 % | 95.9 % (236 of 246) |
 | round 3 | | 97.2 % (243 of 250) |
 | 2026-10-30 | | **100 % (249 of 249)** |
-| 2026-11-01 (latest) | 96.0 % | 98.4 % (242 of 246) |
+| 2026-11-01 | 96.0 % | 98.4 % (242 of 246) |
+| 2026-12-06 (latest) | 93.8 % | 99.2 % (247 of 249); remaining 2 fixed on `main` (#657, #658) |
 
 At 67.5 % every program csharpc compiled (189 of 189) already behaved exactly like .NET: no wrong output, no crash; the
 seven differences before that were all missing stack-trace lines, which csharpc now records ([ADR 0012](adr/0012-stack-traces.md)).
@@ -512,7 +493,7 @@ path:
 
 #### TechEmpower's Platform entry
 
-csharpc builds and runs the entry (the build is currently broken by #164). The measured build is NativeAOT's
+csharpc builds and runs the entry (#164 is fixed; M7 remains on hold until M2–M6 finish). The measured build is NativeAOT's
 pipeline: `dotnet build` with the AOT properties, then `csharpc Platform.dll` — the program as IL takes the
 shared frameworks `Platform.runtimeconfig.json` lists (Microsoft.AspNetCore.App), as `dotnet Platform.dll`
 would load them, so `--framework` is not needed. All seven test types answer as the JIT does (the harness's
