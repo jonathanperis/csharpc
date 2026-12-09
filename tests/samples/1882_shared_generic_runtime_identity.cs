@@ -84,6 +84,12 @@ Console.WriteLine($"dual.b={Ops.DispatchProbe<Beta>(dual, beta)}");
 Console.WriteLine($"str.enum={Ops.CountEnumerable<char>("hello")}");
 Console.WriteLine($"arr.list={Ops.FirstOfList<Alpha>([alpha, new Alpha("A2")]).Name}");
 
+// 11. Jagged array of canonical value types copied to untyped System.Array (Roslyn SegmentedArray<Entry>.CopyTo pattern).
+var seg = new SegmentedBox<MarkedStruct<Alpha>>([[new MarkedStruct<Alpha>(alpha), new MarkedStruct<Alpha>(new Alpha("A2"))]]);
+Array untypedDst = new MarkedStruct<Alpha>[2];
+seg.CopyTo(untypedDst, 0);
+Console.WriteLine($"seg.copy={((MarkedStruct<Alpha>)untypedDst.GetValue(0)!).Mark},{((MarkedStruct<Alpha>)untypedDst.GetValue(1)!).Mark}");
+
 static class Ops
 {
     public static int ConstrainedCount<T>(T value) where T : ICollection => value.Count;
@@ -191,4 +197,16 @@ sealed class DualProbe : IProbe<Alpha>, IProbe<Beta>
 {
     string IProbe<Alpha>.Probe(Alpha value) => $"dualA:{value.Name}";
     string IProbe<Beta>.Probe(Beta value) => $"dualB:{value.Name}";
+}
+
+sealed class SegmentedBox<T>(T[][] segments)
+{
+    public void CopyTo(Array destination, int index)
+    {
+        foreach (var s in segments)
+        {
+            Array.Copy(s, 0, destination, index, s.Length);
+            index += s.Length;
+        }
+    }
 }

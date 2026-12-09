@@ -1006,6 +1006,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 {
                     arrayElements.Add(a.ElementType);
                     if (a.ElementType.IsValueType && MentionsMarker(a.ElementType)) canonicalValueElement ??= a.ElementType;
+                    RecordArrayOperandType(a.ElementType);
                 }
             }
             foreach (var region in code.Body.ExceptionRegions)
@@ -1021,6 +1022,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return "catch type not readable"; }
             }
             foreach (var parameter in definition.Parameters) RecordArrayOperandType(subst.Apply(parameter.Type));
+            foreach (var local in IlMethodBody.For(code.Owner, definition, code.Body).Locals) RecordArrayOperandType(subst.Apply(local.Type));
             foreach (var (op, symbol) in code.Steps)
             {
                 if (symbol is null) continue;
@@ -1564,6 +1566,44 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         return TryCountLeaves(element, ref count);
     }
 
+    private bool HasCanonicalValueTypeUntypedArrayCopy(IMethodSymbol definition, IlCode code)
+    {
+        var hasSystemArray = false;
+        var hasValueTypeElement = false;
+        var arrayElements = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        void Record(ITypeSymbol? t)
+        {
+            if (t is null) return;
+            if (t.SpecialType == SpecialType.System_Array) hasSystemArray = true;
+            else if (t is IArrayTypeSymbol a)
+            {
+                arrayElements.Add(a.ElementType);
+                if (a.ElementType.IsValueType && MentionsTypeParameter(a.ElementType)) hasValueTypeElement = true;
+                Record(a.ElementType);
+            }
+        }
+        foreach (var p in definition.Parameters) Record(p.Type);
+        foreach (var local in IlMethodBody.For(code.Owner, definition, code.Body).Locals) Record(local.Type);
+        foreach (var (op, symbol) in code.Steps)
+        {
+            if (symbol is null) continue;
+            if (op == ILOpCode.Newarr && symbol is ITypeSymbol newarrEl)
+            {
+                arrayElements.Add(newarrEl);
+                if (newarrEl.IsValueType && MentionsTypeParameter(newarrEl)) hasValueTypeElement = true;
+                Record(newarrEl);
+            }
+            if (symbol is ITypeSymbol ts) Record(ts);
+            else if (symbol is IFieldSymbol fs) Record(fs.Type);
+            else if (symbol is IMethodSymbol ms && !(op is ILOpCode.Call or ILOpCode.Callvirt && IsCheckedArrayCopy(ms) && ms.Name != "SetValue"))
+            {
+                Record(ms.ReturnType);
+                foreach (var mp in ms.Parameters) Record(mp.Type);
+            }
+        }
+        return hasValueTypeElement && (hasSystemArray || arrayElements.Count > 1);
+    }
+
     private bool HasUncanonicalizableArrayElement(IMethodSymbol definition, IlCode code)
     {
         bool Bad(ITypeSymbol? t) => t is IArrayTypeSymbol a && (a.Rank != 1 || (MentionsTypeParameter(a.ElementType) && !CanCanonicalizeArrayElement(a.ElementType)));
@@ -1687,7 +1727,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                             return "RunClassConstructor over T";
                         break;
                     case IMethodSymbol copy when IsCheckedArrayCopy(copy):
-                        if (copy.Name != "SetValue" && HasUncanonicalizableArrayElement(definition, code)) return "array copy";
+                        if (copy.Name != "SetValue" && (HasUncanonicalizableArrayElement(definition, code) || HasCanonicalValueTypeUntypedArrayCopy(definition, code))) return "array copy";
                         break;
                     case IMethodSymbol clone when op is ILOpCode.Call or ILOpCode.Callvirt
                         && clone is { Name: "Clone", ContainingType.SpecialType: SpecialType.System_Array }:
@@ -1779,6 +1819,11 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                             var (srcOp, dstOp) = ArrayCopyOperands(copy);
                             if ((srcOp?.Type is IArrayTypeSymbol sa && MentionsTypeParameter(sa) && (sa.Rank != 1 || !CanCanonicalizeArrayElement(sa.ElementType)))
                                 || (dstOp?.Type is IArrayTypeSymbol da && MentionsTypeParameter(da) && (da.Rank != 1 || !CanCanonicalizeArrayElement(da.ElementType))))
+                                return "array copy";
+                            var srcVt = srcOp?.Type is IArrayTypeSymbol { Rank: 1 } sva && sva.ElementType.IsValueType && MentionsTypeParameter(sva.ElementType);
+                            var dstVt = dstOp?.Type is IArrayTypeSymbol { Rank: 1 } dva && dva.ElementType.IsValueType && MentionsTypeParameter(dva.ElementType);
+                            if ((srcVt || dstVt) && (srcOp?.Type is not IArrayTypeSymbol { Rank: 1 } sArr || dstOp?.Type is not IArrayTypeSymbol { Rank: 1 } dArr
+                                || !SymbolEqualityComparer.Default.Equals(sArr.ElementType, dArr.ElementType)))
                                 return "array copy";
                         }
                         break;

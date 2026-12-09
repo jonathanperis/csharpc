@@ -30,3 +30,4 @@ dual.a=dualA:A1
 dual.b=dualB:B1
 str.enum=5
 arr.list=A1
+seg.copy=S(M:A1),S(M:A2)
