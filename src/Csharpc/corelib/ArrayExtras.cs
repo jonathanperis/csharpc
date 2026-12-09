@@ -689,6 +689,70 @@ namespace CsharpcCoreLib
             }
         }
 
+        public static void CopyBoxingChecked<T>(T[] source, long sourceIndex, object[] destination, long destinationIndex, long length)
+        {
+            if (!AcceptsElement(destination.GetType().GetElementType(), typeof(T)))
+                ThrowArrayTypeMismatch();
+            for (long i = 0; i < length; i++) destination[destinationIndex + i] = CoreIntrinsics.Box(source[sourceIndex + i]);
+        }
+
+        public static void CopyUnboxingChecked<T>(object[] source, long sourceIndex, T[] destination, long destinationIndex, long length)
+        {
+            if (!AcceptsElement(source.GetType().GetElementType(), typeof(T)))
+                ThrowArrayTypeMismatch();
+            for (long i = 0; i < length; i++)
+            {
+                object o = source[sourceIndex + i];
+                if (o is T value) destination[destinationIndex + i] = value;
+                else if (o == null && default(T) == null) destination[destinationIndex + i] = default;
+                else throw new InvalidCastException(InvalidCastCopy);
+            }
+        }
+
+        public static void CopyToUntypedRef(Array source, long sourceIndex, Array destination, long destinationIndex, long length, bool longLength)
+        {
+            Copy(source, sourceIndex, destination, destinationIndex, length, longLength);
+            if (destination is object[])
+            {
+                CoreIntrinsics.csrt_array_copy_checked(source, sourceIndex, destination, destinationIndex, length, null);
+                return;
+            }
+            if (destination.Rank == 1 && !AcceptsElement(source.GetType().GetElementType(), destination.GetType().GetElementType()))
+                ThrowArrayTypeMismatch();
+            throw new NotSupportedException("csharpc: Array.Copy into an array of another element type is not supported yet.");
+        }
+
+        public static void ConstrainedCopyRef(Array source, long sourceIndex, Array destination, long destinationIndex, long length)
+        {
+            Type srcElem = source.GetType().GetElementType();
+            Type dstElem = destination.GetType().GetElementType();
+            if (srcElem == null || dstElem == null || srcElem.IsValueType != dstElem.IsValueType || (srcElem != dstElem && !dstElem.IsAssignableFrom(srcElem)))
+                ThrowArrayTypeMismatch();
+            CoreIntrinsics.csrt_array_copy_checked(source, sourceIndex, destination, destinationIndex, length, null);
+        }
+
+        public static void ConstrainedCopyUntypedRef(Array source, long sourceIndex, Array destination, long destinationIndex, long length)
+        {
+            Copy(source, sourceIndex, destination, destinationIndex, length, false);
+            if (destination is object[])
+            {
+                ConstrainedCopyRef(source, sourceIndex, destination, destinationIndex, length);
+                return;
+            }
+            ThrowArrayTypeMismatch();
+        }
+
+        public static void ConstrainedCopyUntyped<T>(T[] source, long sourceIndex, Array destination, long destinationIndex, long length)
+        {
+            Copy(source, sourceIndex, destination, destinationIndex, length, false);
+            if (destination is T[] typed)
+            {
+                Array.Copy(source, (int)sourceIndex, typed, (int)destinationIndex, (int)length);
+                return;
+            }
+            ThrowArrayTypeMismatch();
+        }
+
         public static void Copy(Array sourceArray, long sourceIndex, Array destinationArray, long destinationIndex, long length, bool longLength)
         {
             if (longLength) CopyLongBounds(sourceIndex, destinationIndex, length);

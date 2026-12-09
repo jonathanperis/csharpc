@@ -16,7 +16,7 @@ public sealed partial class FunctionCodeGen
     private IlEntry? IlCreateInstanceForAnotherGenericParameter(IMethodSymbol method, IlEntry[] args)
     {
         if (method is not { Name: "CreateInstanceForAnotherGenericParameter", IsStatic: true } || method.ContainingType.ToDisplayString() != "CsharpcCoreLib.RuntimeTypeHandleMembers") return null; // (the corelib member that stands for RuntimeTypeHandle's)
-        if (args.Length is not (2 or 3) || args.Any(a => a.Symbol is not ITypeSymbol))
+        if (args.Length is not (2 or 3) || args.Any(a => a.Symbol is not ITypeSymbol t || _m.IsCanonDependent(S(t))))
             throw new IlException("RuntimeTypeHandle.CreateInstanceForAnotherGenericParameter with a type that is not a typeof constant: csharpc instantiates generic types at compile time");
         // (The symbols are the IL's own, in the caller's generic context: the object creation substitutes them like any newobj.)
         if (args[0].Symbol is not INamedTypeSymbol { IsGenericType: true } generic || generic.OriginalDefinition.TypeParameters.Length != args.Length - 1)

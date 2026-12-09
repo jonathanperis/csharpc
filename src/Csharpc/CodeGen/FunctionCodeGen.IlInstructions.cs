@@ -1283,7 +1283,7 @@ public sealed partial class FunctionCodeGen
     private void NoteDynamicallyAccessedField(IFieldSymbol field, IlEntry value)
     {
         if (value is not { Kind: IlKind.Ref, Symbol: ITypeSymbol type }) return;
-        if (ModuleCodeGen.DamKindsOf(field.OriginalDefinition.GetAttributes()) is var kinds and not 0) _m.MarkDynamicallyAccessed(type, kinds);
+        if (ModuleCodeGen.DamKindsOf(field.OriginalDefinition.GetAttributes()) is var kinds and not 0) _m.MarkDynamicallyAccessed(S(type), kinds);
     }
 
     /// <summary>Instance fields csharpc does not lay out (library classes): read through the IOperation path.</summary>
