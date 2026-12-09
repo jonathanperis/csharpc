@@ -545,7 +545,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         return needed;
     }
 
-    private static HashSet<string> SourceSlotKeys(IOperation[] bodies)
+    private HashSet<string> SourceSlotKeys(IOperation[] bodies)
     {
         var needed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var op in bodies.SelectMany(b => b.DescendantsAndSelf()))
@@ -574,7 +574,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 IArrayElementReferenceOperation { ArrayReference.Type: IArrayTypeSymbol array } => array,
                 ICatchClauseOperation c => c.ExceptionType,
                 // (foreach over IEnumerable<T>: the shared body dispatches on IEnumerator<T>, an interface the dictionary supplies)
-                IForEachLoopOperation loop when IsInterfaceEnumeration(loop) => EnumeratorOf(loop).ReturnType,
+                IForEachLoopOperation loop when InterfaceEnumerableOf(loop) is { } enumerable => EnumeratorOf(enumerable).ReturnType,
                 _ => null,
             };
             if (symbol is not null && Dependent(symbol, ILOpCode.Nop)) needed.Add(op.Kind + ":" + symbol.ToDisplayString());
@@ -840,6 +840,8 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 or "IsNullRef" or "NullRef" or "AreSame" or "AsRef" or "As" or "SizeOf" or "SkipInit"
                 or "ReadUnaligned" or "WriteUnaligned" or "CopyBlock" or "CopyBlockUnaligned"
                 or "InitBlock" or "InitBlockUnaligned" or "ByteOffset" or "AsPointer",
+            "CsharpcCoreLib.CoreIntrinsics" => callee.Name == "IsValueType"
+                || (callee.Name == "Box" && callee.TypeArguments is [var boxed] && !boxed.IsValueType),
             "System.Threading.Interlocked" => callee.Name is "Exchange" or "CompareExchange"
                 && callee.TypeArguments is [var it] && (it is ITypeParameterSymbol || it.IsReferenceType),
             "System.Threading.Volatile" => callee.Name is "Read" or "Write"
@@ -972,9 +974,42 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
 
         if (IlCodeOf(definition) is { } code)
         {
+            var hasCheckedArrayCopy = false;
+            var hasSystemArray = false;
+            var arrayElements = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            ITypeSymbol? canonicalValueElement = null;
+            void RecordArrayOperandType(ITypeSymbol? t)
+            {
+                if (t is null) return;
+                if (t.SpecialType == SpecialType.System_Array) hasSystemArray = true;
+                else if (t is IArrayTypeSymbol a)
+                {
+                    arrayElements.Add(a.ElementType);
+                    if (a.ElementType.IsValueType && MentionsMarker(a.ElementType)) canonicalValueElement ??= a.ElementType;
+                }
+            }
+            foreach (var parameter in definition.Parameters) RecordArrayOperandType(subst.Apply(parameter.Type));
             foreach (var (op, symbol) in code.Steps)
             {
                 if (symbol is null) continue;
+                if (op == ILOpCode.Newarr && symbol is ITypeSymbol newarrElement)
+                {
+                    var el = subst.Apply(newarrElement);
+                    arrayElements.Add(el);
+                    if (el.IsValueType && MentionsMarker(el)) canonicalValueElement ??= el;
+                }
+                if (symbol is ITypeSymbol ts) RecordArrayOperandType(subst.Apply(ts));
+                else if (symbol is IFieldSymbol fs) RecordArrayOperandType(subst.Apply(fs.Type));
+                else if (symbol is IMethodSymbol ms)
+                {
+                    if (op is ILOpCode.Call or ILOpCode.Callvirt && IsCheckedArrayCopy(ms) && ms.Name != "SetValue")
+                        hasCheckedArrayCopy = true;
+                    else
+                    {
+                        RecordArrayOperandType(subst.Apply(ms.ReturnType));
+                        foreach (var mp in ms.Parameters) RecordArrayOperandType(subst.Apply(mp.Type));
+                    }
+                }
                 if (op is ILOpCode.Constrained && symbol is ITypeSymbol ct)
                 {
                     var sct = subst.Apply(ct);
@@ -987,6 +1022,8 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     if (sbt.IsValueType && MentionsMarker(sbt)) return new SharingReason("boxing of ", sbt);
                 }
             }
+            if (hasCheckedArrayCopy && canonicalValueElement is not null && (hasSystemArray || arrayElements.Count > 1))
+                return new SharingReason("array copy of ", canonicalValueElement);
         }
         else if (SourceOf(definition) is { } operations)
         {
@@ -995,15 +1032,36 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 if (op.Type is { } ot && WithoutCanonicalSubst(ot) is { } un) return new SharingReason("uses ", un, " (no canonical form)");
                 switch (op)
                 {
-                    case IInvocationOperation inv when inv.Instance is { } inst && Receiver(inst).Type is { } rt:
+                    case IInvocationOperation copy when IsCheckedArrayCopy(copy.TargetMethod) && copy.TargetMethod.Name != "SetValue":
                     {
-                        var srt = subst.Apply(rt);
-                        if (srt.IsValueType && MentionsMarker(srt)
-                            && (inv.TargetMethod.ContainingType.TypeKind == TypeKind.Interface
-                                || inv.TargetMethod.ContainingType.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType))
-                            return new SharingReason("constrained call on ", srt);
+                        var (srcOp, dstOp) = ArrayCopyOperands(copy);
+                        var srcType = srcOp?.Type is { } st ? subst.Apply(st) : null;
+                        var dstType = dstOp?.Type is { } dt ? subst.Apply(dt) : null;
+                        ITypeSymbol? cv = srcType is IArrayTypeSymbol { Rank: 1 } sa && sa.ElementType.IsValueType && MentionsMarker(sa.ElementType) ? sa.ElementType
+                            : dstType is IArrayTypeSymbol { Rank: 1 } da && da.ElementType.IsValueType && MentionsMarker(da.ElementType) ? da.ElementType
+                            : null;
+                        if (cv is not null && (srcType is not IArrayTypeSymbol { Rank: 1 } sArr || dstType is not IArrayTypeSymbol { Rank: 1 } dArr
+                            || !SymbolEqualityComparer.Default.Equals(sArr.ElementType, dArr.ElementType)))
+                            return new SharingReason("array copy of ", cv);
+                        goto default;
+                    }
+                    case IForEachLoopOperation loop when IsNonGenericInterfaceLoop(loop):
+                    {
+                        if (subst.Apply(Receiver(loop.Collection).Type!) is IArrayTypeSymbol arr
+                            && arr.ElementType.IsValueType && MentionsMarker(arr.ElementType))
+                            return new SharingReason("boxing of ", arr.ElementType);
                         break;
                     }
+                    default:
+                        if (op is IInvocationOperation inv && inv.Instance is { } inst && Receiver(inst).Type is { } rt)
+                        {
+                            var srt = subst.Apply(rt);
+                            if (srt.IsValueType && MentionsMarker(srt)
+                                && (inv.TargetMethod.ContainingType.TypeKind == TypeKind.Interface
+                                    || inv.TargetMethod.ContainingType.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType))
+                                return new SharingReason("constrained call on ", srt);
+                        }
+                        break;
                     case IPropertyReferenceOperation prop when prop.Instance is { } pinst && Receiver(pinst).Type is { } prt:
                     {
                         var sprt = subst.Apply(prt);
@@ -1146,7 +1204,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     IIsTypeOperation isType => isType.TypeOperand,
                     IPatternOperation pattern => pattern.NarrowedType,
                     IVariableDeclaratorOperation declarator => declarator.Symbol,
-                    IForEachLoopOperation loop when IsInterfaceEnumeration(loop) => EnumeratorOf(loop),
+                    IForEachLoopOperation loop when InterfaceEnumerableOf(loop) is { } enumerable => EnumeratorOf(enumerable),
                     _ => null,
                 });
             }
@@ -1226,6 +1284,14 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         foreach (var called in Calls(canonicalMethod.OriginalDefinition, dependentOnly: true))
             if (SymbolEqualityComparer.Default.Equals(Redirected(called).OriginalDefinition, callee.OriginalDefinition)
                 || SymbolEqualityComparer.Default.Equals(called.OriginalDefinition, callee.OriginalDefinition)) return true;
+        if (callee.ContainingType is { Name: "ArrayChecks" } owner && CoreLib.IsCoreLib(owner))
+        {
+            var allCalls = Calls(canonicalMethod.OriginalDefinition, dependentOnly: false);
+            if (callee.Name == "CloneArray" && allCalls.Any(m => m is { Name: "Clone", ContainingType.SpecialType: SpecialType.System_Array }))
+                return true;
+            if (callee.Name is "CopyToUntyped" or "ConstrainedCopyUntyped" && allCalls.Any(IsCheckedArrayCopy))
+                return true;
+        }
         return false;
     }
 
@@ -1379,6 +1445,72 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     /// boxing and unboxing generic value types over T, delegates over T, statics of generic types and method addresses (step 3c), classes
     /// with finalizers, catch clauses over T, and in source bodies closures, dynamic operations and typeof (lowered against the static type).
     /// </summary>
+    private static bool MentionsPointer(ITypeSymbol type) => type switch
+    {
+        IPointerTypeSymbol or IFunctionPointerTypeSymbol => true,
+        IArrayTypeSymbol array => MentionsPointer(array.ElementType),
+        INamedTypeSymbol named => AnyArgument(named.TypeArguments, MentionsPointer) || (named.ContainingType is { } outer && MentionsPointer(outer)),
+        _ => false,
+    };
+
+    private bool CanCanonicalizeArrayElement(ITypeSymbol element)
+    {
+        if (!MentionsTypeParameter(element)) return true;
+        var count = 0;
+        return TryCountLeaves(element, ref count);
+    }
+
+    private bool HasUncanonicalizableArrayElement(IMethodSymbol definition, IlCode code)
+    {
+        bool Bad(ITypeSymbol? t) => t is IArrayTypeSymbol a && (a.Rank != 1 || (MentionsTypeParameter(a.ElementType) && !CanCanonicalizeArrayElement(a.ElementType)));
+        if (definition.Parameters.Any(p => Bad(p.Type))) return true;
+        foreach (var (_, symbol) in code.Steps)
+            switch (symbol)
+            {
+                case ITypeSymbol t when Bad(t): return true;
+                case IFieldSymbol f when Bad(f.Type): return true;
+                case IMethodSymbol m when Bad(m.ReturnType) || m.Parameters.Any(p => Bad(p.Type)): return true;
+            }
+        return false;
+    }
+
+    private static bool RequiresExactTypeOf(IMethodSymbol method)
+    {
+        var def = method.OriginalDefinition;
+        if (def.ContainingType is not { } owner) return false;
+        var ns = owner.ContainingNamespace is { IsGlobalNamespace: false } n
+            ? Frontend.UpstreamSlice.RealNamespace(n.ToDisplayString())
+            : "";
+        var fullName = (ns.Length > 0 ? ns + "." : "") + owner.Name;
+        static bool IsSystemType(ITypeSymbol t) => t is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
+        return fullName switch
+        {
+            "System.RuntimeTypeHandle" or "CsharpcCoreLib.RuntimeTypeHandleMembers" => def.Name == "CreateInstanceForAnotherGenericParameter",
+            "System.Reflection.Assembly" => def.Name == "GetCustomAttributes"
+                && def.Parameters.Length == 2 && IsSystemType(def.Parameters[0].Type),
+            "System.Enum" => def.Name is "GetName" or "GetNames" or "GetValues"
+                && def.Parameters.Length >= 1 && IsSystemType(def.Parameters[0].Type),
+            "System.Runtime.InteropServices.Marshal" => def.Name is "SizeOf" or "OffsetOf" or "PtrToStructure" or "StructureToPtr" or "DestroyStructure"
+                && def.Parameters.Any(p => IsSystemType(p.Type)),
+            _ => false,
+        };
+    }
+
+    private static (IOperation? Src, IOperation? Dst) ArrayCopyOperands(IInvocationOperation copy)
+    {
+        static IOperation? Unwrap(IOperation? op)
+        {
+            while (op is IConversionOperation c) op = c.Operand;
+            return op;
+        }
+        var m = copy.TargetMethod;
+        if (m.Name == "CopyTo")
+            return (Unwrap(copy.Instance), Unwrap(copy.Arguments.FirstOrDefault(a => a.Parameter!.Ordinal == 0)?.Value));
+        var dstOrdinal = m.Parameters.Length == 3 ? 1 : 2;
+        return (Unwrap(copy.Arguments.FirstOrDefault(a => a.Parameter!.Ordinal == 0)?.Value),
+            Unwrap(copy.Arguments.FirstOrDefault(a => a.Parameter!.Ordinal == dstOrdinal)?.Value));
+    }
+
     private SharingReason? UnsupportedNeed(IMethodSymbol definition)
     {
         if (IlCodeOf(definition) is { } code)
@@ -1391,15 +1523,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     try { if (MentionsTypeParameter(owner.ResolveType(MetadataTokens.GetToken(region.CatchType), context))) return "catch over T"; }
                     catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return "catch type not readable"; }
                 }
-            // An interface call on an array over T is lowered through the array helpers, generic over the element type
-            // (ArrayChecks.CopyToUntyped<T>): in a canonical body that would be one of them over a marker, with no dictionary behind it.
-            // The receiver's type is not in the token, so a body that holds such an array and calls through an interface stays exact.
-            var holdsArrayOverT = definition.Parameters.Any(p => p.Type is IArrayTypeSymbol a && MentionsTypeParameter(a))
-                || steps.Any(st => st.Symbol is IArrayTypeSymbol a && MentionsTypeParameter(a)
-                    || st.Symbol is IFieldSymbol { Type: IArrayTypeSymbol fa } && MentionsTypeParameter(fa)
-                    || st.Symbol is IMethodSymbol { ReturnType: IArrayTypeSymbol ra } && MentionsTypeParameter(ra));
-            if (holdsArrayOverT && steps.Any(st => st.Symbol is IMethodSymbol { ContainingType.TypeKind: TypeKind.Interface }))
-                return "interface call where an array over T may be the receiver";
+            var hasTypeofOverT = steps.Any(st => st.OpCode == ILOpCode.Ldtoken && st.Symbol is ITypeSymbol t && MentionsTypeParameter(t));
             for (var i = 0; i + 1 < steps.Count; i++)
                 if (steps[i] is { OpCode: ILOpCode.Constrained, Symbol: ITypeParameterSymbol constrainedOn }
                     && steps[i + 1].Symbol is IMethodSymbol { ContainingType: { TypeKind: TypeKind.Interface } calledInterface }
@@ -1414,9 +1538,13 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 if (op is ILOpCode.Constrained && symbol is ITypeSymbol { IsValueType: true } constrainedType && MentionsTypeParameter(constrainedType))
                     return new SharingReason("constrained call on ", constrainedType);
                 if (WithoutCanonicalForm(symbol) is { } uncanonical) return new SharingReason("uses ", uncanonical, " (no canonical form)");
+                if (hasTypeofOverT && op is ILOpCode.Call or ILOpCode.Callvirt && symbol is IMethodSymbol exactConsumer
+                    && (RequiresExactTypeOf(exactConsumer) || RequiresExactTypeOf(Redirected(exactConsumer))))
+                    return new SharingReason("exact typeof consumer ", exactConsumer);
                 switch (symbol)
                 {
                     case ITypeSymbol type when MentionsTypeParameter(type):
+                        if (op is ILOpCode.Ldtoken && MentionsPointer(type)) return new SharingReason("pointer type ", type);
                         if (op is ILOpCode.Box or ILOpCode.Unbox or ILOpCode.Unbox_any or ILOpCode.Castclass or ILOpCode.Isinst)
                         {
                             if (type.IsValueType) return new SharingReason("boxing of ", type);
@@ -1433,10 +1561,13 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                         if (IsNonCanonicalRunClassConstructor(steps, i, HasCanonicalFormOverParameters))
                             return "RunClassConstructor over T";
                         break;
-                    // (Array.Copy to a System.Array, CopyTo and SetValue are lowered as a generic helper over the source element type: not yet)
-                    case IMethodSymbol copy when IsCheckedArrayCopy(copy): return "array copy";
-                    case IMethodSymbol clone when holdsArrayOverT && op is ILOpCode.Call or ILOpCode.Callvirt
-                        && clone is { Name: "Clone", ContainingType.SpecialType: SpecialType.System_Array }: return "array clone";
+                    case IMethodSymbol copy when IsCheckedArrayCopy(copy):
+                        if (copy.Name != "SetValue" && HasUncanonicalizableArrayElement(definition, code)) return "array copy";
+                        break;
+                    case IMethodSymbol clone when op is ILOpCode.Call or ILOpCode.Callvirt
+                        && clone is { Name: "Clone", ContainingType.SpecialType: SpecialType.System_Array }:
+                        if (HasUncanonicalizableArrayElement(definition, code)) return "array clone";
+                        break;
                     case IFieldSymbol field when op is ILOpCode.Ldtoken && MentionsTypeParameter(field.ContainingType): return "field handle";
                     case IMethodSymbol method when op == ILOpCode.Call && definition.ContainingType.IsValueType
                         && method.ContainingType.SpecialType is SpecialType.System_ValueType or SpecialType.System_Object:
@@ -1460,7 +1591,10 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             return null;
         }
         if (SourceOf(definition) is { } operations)
-            foreach (var op in operations.SelectMany(o => o.DescendantsAndSelf()))
+        {
+            var allOps = operations.SelectMany(o => o.DescendantsAndSelf()).ToArray();
+            var hasTypeofOverT = allOps.Any(o => o is ITypeOfOperation t && MentionsTypeParameter(t.TypeOperand));
+            foreach (var op in allOps)
             {
                 if (op is IAnonymousFunctionOperation or ILocalFunctionOperation or IDelegateCreationOperation) return "closure or delegate";
                 if (op.Type is { } opType && WithoutCanonicalForm(opType) is { } uncanonical) return new SharingReason("uses ", uncanonical, " (no canonical form)");
@@ -1470,14 +1604,17 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 if (op is IPropertyReferenceOperation { Property.ContainingType: { TypeKind: TypeKind.Interface } propertyInterface, Instance: { } typedProperty }
                     && Receiver(typedProperty).Type is ITypeParameterSymbol propertyOn && ConstrainedThroughOtherParameter(propertyOn, propertyInterface))
                     return new SharingReason("constrained call on a type parameter through ", propertyInterface);
-                if (op is IInvocationOperation { TargetMethod.ContainingType.TypeKind: TypeKind.Interface, Instance: { } receiver }
-                    && Receiver(receiver).Type is IArrayTypeSymbol receiverArray && MentionsTypeParameter(receiverArray))
-                    return "interface call on an array over T";
+                if (hasTypeofOverT && op is IInvocationOperation exactConsumer
+                    && (RequiresExactTypeOf(exactConsumer.TargetMethod) || RequiresExactTypeOf(Redirected(exactConsumer.TargetMethod))))
+                    return new SharingReason("exact typeof consumer ", exactConsumer.TargetMethod);
                 if (op.Kind is OperationKind.DynamicInvocation or OperationKind.DynamicMemberReference or OperationKind.DynamicObjectCreation
                     or OperationKind.DynamicIndexerAccess) return "dynamic operation";
                 switch (op)
                 {
-                    case ITypeOfOperation t when MentionsTypeParameter(t.TypeOperand): return "typeof in a source body";
+                    case ITypeOfOperation t when MentionsTypeParameter(t.TypeOperand):
+                        if (MentionsPointer(t.TypeOperand)) return new SharingReason("pointer type ", t.TypeOperand);
+                        if (WithoutCanonicalForm(t.TypeOperand) is { } badTypeof) return new SharingReason("uses ", badTypeof, " (no canonical form)");
+                        break;
                     case ITypeParameterObjectCreationOperation: return "new T()";
                     case IAddressOfOperation { Reference: IMethodReferenceOperation addrMethod } when CallsDependent(addrMethod.Method):
                         return new SharingReason("address of ", addrMethod.Method);
@@ -1488,11 +1625,28 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     case ITupleBinaryOperation tb when (tb.LeftOperand.Type is { } lt && MentionsTypeParameter(lt))
                         || (tb.RightOperand.Type is { } rt && MentionsTypeParameter(rt)):
                         return "tuple comparison over T";
-                    case IInvocationOperation copy when IsCheckedArrayCopy(copy.TargetMethod): return "array copy";
+                    case IInvocationOperation copy when IsCheckedArrayCopy(copy.TargetMethod):
+                        if (copy.TargetMethod.Name != "SetValue")
+                        {
+                            var (srcOp, dstOp) = ArrayCopyOperands(copy);
+                            if ((srcOp?.Type is IArrayTypeSymbol sa && MentionsTypeParameter(sa) && (sa.Rank != 1 || !CanCanonicalizeArrayElement(sa.ElementType)))
+                                || (dstOp?.Type is IArrayTypeSymbol da && MentionsTypeParameter(da) && (da.Rank != 1 || !CanCanonicalizeArrayElement(da.ElementType))))
+                                return "array copy";
+                        }
+                        break;
                     case IInvocationOperation clone when clone.TargetMethod is { Name: "Clone", ContainingType.SpecialType: SpecialType.System_Array }
-                        && clone.Instance?.Type is IArrayTypeSymbol arrClone && MentionsTypeParameter(arrClone): return "array clone";
+                        && clone.Instance?.Type is IArrayTypeSymbol arrClone && MentionsTypeParameter(arrClone):
+                        if (arrClone.Rank != 1 || !CanCanonicalizeArrayElement(arrClone.ElementType)) return "array clone";
+                        break;
                     case IFieldReferenceOperation { Field.IsStatic: true } f when MentionsTypeParameter(f.Field.ContainingType):
                         if (StaticFieldExactReason(f.Field) is { } sfReason) return sfReason;
+                        break;
+                    case IInvocationOperation rcc when rcc.TargetMethod is { Name: "RunClassConstructor", IsStatic: true, ContainingType: { Name: "RuntimeHelpers", ContainingNamespace.Name: "CompilerServices" } }
+                        && rcc.Arguments.Length == 1:
+                        if (rcc.Arguments[0].Value is IPropertyReferenceOperation { Property.Name: "TypeHandle", Instance: ITypeOfOperation rccType }
+                            && MentionsTypeParameter(rccType.TypeOperand)
+                            && (rccType.TypeOperand is not INamedTypeSymbol rccNamed || !HasCanonicalFormOverParameters(rccNamed)))
+                            return "RunClassConstructor over T";
                         break;
                     case IObjectCreationOperation { Type: INamedTypeSymbol created } when MentionsTypeParameter(created) && created.TypeKind == TypeKind.Class && HasFinalizer(created):
                         return new SharingReason("finalizable ", created);
@@ -1520,10 +1674,8 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     case IPatternOperation p when p.NarrowedType is { } narrowed && MentionsTypeParameter(narrowed) && narrowed is not ITypeParameterSymbol
                         && (narrowed.IsValueType || !IsPlainReference(narrowed)) && !SymbolEqualityComparer.Default.Equals(narrowed, p.InputType):
                         return new SharingReason("pattern over ", narrowed);
-                    // Step 3b-2: foreach over an IEnumerable<X> interface whose element is the loop variable's own type is GetEnumerator,
-                    // MoveNext, Current and Dispose through interfaces, which shared code dispatches on its dictionary. Other shapes (a
-                    // struct enumerator over T, a cast per element, deconstruction) stay exact.
-                    case IForEachLoopOperation f when IsInterfaceEnumeration(f):
+                    // Step 3b-2: foreach over IEnumerable<T> (or sub-interfaces / arrays / IEnumerable) dispatches through interfaces or array loop lowering.
+                    case IForEachLoopOperation f when InterfaceEnumerableOf(f) is not null || IsArrayLoop(f) || IsNonGenericInterfaceLoop(f):
                         break;
                     case IForEachLoopOperation or IUsingOperation or IUsingDeclarationOperation or IAwaitOperation or IInterpolatedStringOperation or IRangeOperation
                         or IDeconstructionAssignmentOperation or IWithOperation or ICollectionExpressionOperation or ISpreadOperation or IEventAssignmentOperation
@@ -1531,18 +1683,43 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                         return op.Kind + " over T in a source body";
                 }
             }
+        }
         return null;
     }
 
-    /// <summary>IEnumerable&lt;X&gt;.GetEnumerator of an interface enumeration (IsInterfaceEnumeration): its return type is IEnumerator&lt;X&gt;.</summary>
-    private static IMethodSymbol EnumeratorOf(IForEachLoopOperation loop) =>
-        ((INamedTypeSymbol)loop.Collection.Type!).GetMembers("GetEnumerator").OfType<IMethodSymbol>().First(m => m.Parameters.IsEmpty);
+    /// <summary>IEnumerable&lt;X&gt;.GetEnumerator of an interface enumeration: its return type is IEnumerator&lt;X&gt;.</summary>
+    private static IMethodSymbol EnumeratorOf(INamedTypeSymbol enumerable) =>
+        enumerable.GetMembers("GetEnumerator").OfType<IMethodSymbol>().First(m => m.Parameters.IsEmpty);
 
-    private static bool IsInterfaceEnumeration(IForEachLoopOperation loop) =>
+    private INamedTypeSymbol? InterfaceEnumerableOf(IForEachLoopOperation loop)
+    {
+        if (loop is not { IsAsynchronous: false, LoopControlVariable: IVariableDeclaratorOperation { Symbol: { RefKind: RefKind.None } variable } })
+            return null;
+        if (loop.Collection.Type is not INamedTypeSymbol { TypeKind: TypeKind.Interface } itf)
+            return null;
+        var enumerable = itf is { IsGenericType: true, OriginalDefinition.SpecialType: SpecialType.System_Collections_Generic_IEnumerable_T }
+            ? itf
+            : itf.AllInterfaces.FirstOrDefault(i => i is { IsGenericType: true, OriginalDefinition.SpecialType: SpecialType.System_Collections_Generic_IEnumerable_T });
+        if (enumerable is null) return null;
+        return SymbolEqualityComparer.Default.Equals(enumerable.TypeArguments[0], variable.Type)
+            && HasCanonicalFormOverParameters(enumerable)
+            ? enumerable
+            : null;
+    }
+
+    private bool IsArrayLoop(IForEachLoopOperation loop) =>
         loop is { IsAsynchronous: false, LoopControlVariable: IVariableDeclaratorOperation { Symbol: { RefKind: RefKind.None } variable } }
-        && loop.Collection.Type is INamedTypeSymbol { TypeKind: TypeKind.Interface, IsGenericType: true } enumerable
-        && enumerable.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T
-        && SymbolEqualityComparer.Default.Equals(enumerable.TypeArguments[0], variable.Type);
+        && Receiver(loop.Collection).Type is IArrayTypeSymbol { Rank: 1 } array
+        && SymbolEqualityComparer.Default.Equals(array.ElementType, variable.Type)
+        && CanCanonicalizeArrayElement(array.ElementType);
+
+    private static bool IsNonGenericInterfaceLoop(IForEachLoopOperation loop) =>
+        loop is { IsAsynchronous: false, LoopControlVariable: IVariableDeclaratorOperation { Symbol: { RefKind: RefKind.None } variable } }
+        && variable.Type.SpecialType == SpecialType.System_Object
+        && loop.Collection.Type is INamedTypeSymbol { TypeKind: TypeKind.Interface, IsGenericType: false } itf
+        && (itf.SpecialType == SpecialType.System_Collections_IEnumerable
+            || itf.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_Collections_IEnumerable))
+        && !(Receiver(loop.Collection).Type is IArrayTypeSymbol { ElementType: { IsValueType: true } el } && el is not ITypeParameterSymbol && MentionsTypeParameter(el));
 
     // (types served from the framework's IL are named as their real types: the slice's namespaces carry a prefix, Frontend.UpstreamSlice)
     private static string MetadataNameOf(INamedTypeSymbol type) =>

@@ -253,9 +253,11 @@ public sealed partial class FunctionCodeGen
 
         // Arrays / strings statically known: call the corelib helper directly (no runtime lookup).
         if (!canonicalReceiver && staticType is IArrayTypeSymbol { Rank: 1 } staticArray && target.ContainingType is { } arrayItf
+            && !_m.IsCanonDependent(arrayItf)
             && _m.ArrayInterfaceHelper(arrayItf, target, staticArray.ElementType) is { } arrayHelper)
             return CallBuiltinHelper(arrayHelper, concrete, arguments, extra, target);
-        if (staticType?.SpecialType == SpecialType.System_String && _m.StringInterfaceHelper(target.ContainingType, target) is { } stringHelper)
+        if (staticType?.SpecialType == SpecialType.System_String && !_m.IsCanonDependent(target.ContainingType)
+            && _m.StringInterfaceHelper(target.ContainingType, target) is { } stringHelper)
             return CallBuiltinHelper(stringHelper, concrete, arguments, extra, target);
 
         var receiverValue = boxed ?? EmitValue(receiver);

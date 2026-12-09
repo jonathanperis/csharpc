@@ -44,6 +44,11 @@ public sealed partial class ModuleCodeGen
     internal void NoteProgramInstantiation(ITypeSymbol type)
     {
         if (type is ITypeParameterSymbol || TypeSubstitution.IsOpen(type) || type is INamedTypeSymbol { IsGenericType: false }) return;
+        if (IsCanonDependent(type))
+        {
+            if (!TryNoteSharedProgramInstantiation(type)) CheckNotCanonical(type, "a program reflection instantiation");
+            return;
+        }
         // The collections and arrays of the BCL: a value of one of those is what an object-typed member holds. A library's own generic helper types
         // (what a JSON source generator's code builds) and the program's own generics are not values to serialize.
         if (type is INamedTypeSymbol named && (IsProgramOrPackageType(named) || CoreLib.TryMap(named) is null)) return;
@@ -52,7 +57,11 @@ public sealed partial class ModuleCodeGen
 
     internal void KeepReflectionType(ITypeSymbol type)
     {
-        CheckNotCanonical(type, "a reflection root");
+        if (IsCanonDependent(type))
+        {
+            if (!TryNoteSharedReflectionRoot(type, frameworkCaller: false)) CheckNotCanonical(type, "a reflection root");
+            return;
+        }
         if (type is ITypeParameterSymbol || !_reflectionKept.Add(type)) return;
         NoteReflectionRoot(type);
         // object: the resolver asks for its (public, parameterless) constructor too, to create the instances of an object-typed value.

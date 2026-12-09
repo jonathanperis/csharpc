@@ -50,6 +50,11 @@ public sealed partial class FunctionCodeGen
         // Rooting them all would keep every constructor of those types, and lower whatever the constructors reach (Server.IIS).
         void Root(ITypeSymbol type)
         {
+            if (_m.IsCanonDependent(type))
+            {
+                if (!_m.TryNoteSharedReflectionRoot(type, frameworkCaller: InFrameworkIl)) _m.CheckNotCanonical(type, "a reflection root");
+                return;
+            }
             if (InFrameworkIl && !_m.MentionsProgramOrPackageType(type)) return;
             _m.KeepReflectionType(type);
         }
