@@ -1,0 +1,18 @@
+started: True
+filter: exit 7, hasExited True, exitedEvent True
+output: out:line 0 | out:line 1 | out:line 2 | <end>
+error: err:line 0 | err:line 1 | err:line 2 | <end>
+exit 0: 0
+exit 42: 42
+exit 255: 255
+sleeper: hasExited False, wait50 False
+killed: hasExited True, nonZeroExit True
+env: [val 1] [unset]
+pwd match: True
+echo: one|two words|three
+run: exit 4, canceled False
+capture: [out1|out2|] [err1|] exit 2
+timeout: canceled True
+async capture: [async|ok] exit 0
+async run: exit 9
+missing: Win32Exception

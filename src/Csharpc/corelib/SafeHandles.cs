@@ -35,6 +35,26 @@ namespace CsharpcCoreLib
         }
 
         internal bool OwnsHandle => _ownsHandle;
+#if CSHARPC_TARGET_WINDOWS
+        internal bool IsSingleRefDisposed => (_state & (RefCount | Disposed | Closed)) == (RefCountOne | Disposed);
+
+        /// <summary>
+        /// Adds a reference unless the handle is closed, or (when an OsWaitBridge holds the sole remaining reference on a
+        /// disposed handle) logically closed and awaiting bridge teardown.
+        /// </summary>
+        internal bool TryAddRefIfActive(bool hasBridgeRef)
+        {
+            int oldState, newState;
+            do
+            {
+                oldState = _state;
+                if ((oldState & Closed) != 0) return false;
+                if (hasBridgeRef && (oldState & (RefCount | Disposed)) == (RefCountOne | Disposed)) return false;
+                newState = oldState + RefCountOne;
+            } while (Interlocked.CompareExchange(ref _state, newState, oldState) != oldState);
+            return true;
+        }
+#endif
         protected internal void SetHandle(IntPtr handle) => this.handle = handle;
         public IntPtr DangerousGetHandle() => handle;
         public bool IsClosed => (_state & Closed) == Closed;
@@ -100,6 +120,12 @@ namespace CsharpcCoreLib
                 ReleaseHandle();
                 Marshal.SetLastPInvokeError(lastError);
             }
+#if CSHARPC_TARGET_WINDOWS
+            else if ((newState & (RefCount | Disposed | Closed)) == (RefCountOne | Disposed) && this is SafeWaitHandleImpl waitHandle)
+            {
+                waitHandle.OnSingleRefDisposed();
+            }
+#endif
         }
     }
 

@@ -456,10 +456,18 @@ namespace CsharpcCoreLib
     public sealed class SafeWaitHandleImpl : SafeHandleZeroOrMinusOneIsInvalidImpl
     {
         internal object _event;
+#if CSHARPC_TARGET_WINDOWS
+        internal WaitHandleBridge.OsWaitBridge _osBridge;
+#endif
 
         public SafeWaitHandleImpl() : base(true) { }
 
         public SafeWaitHandleImpl(IntPtr existingHandle, bool ownsHandle) : base(ownsHandle) => SetHandle(existingHandle);
+
+#if CSHARPC_TARGET_WINDOWS
+        // Stops the OS wait bridge only once the handle is disposed and no wait/P/Invoke reference remains besides the bridge's own.
+        internal void OnSingleRefDisposed() => _osBridge?.Stop(wait: true);
+#endif
 
         protected override bool ReleaseHandle()
         {
@@ -508,6 +516,170 @@ namespace CsharpcCoreLib
         [DllImport("kernel32", SetLastError = true)] private static extern int SetEvent(IntPtr handle);
         [DllImport("kernel32", SetLastError = true)] private static extern int CloseHandle(IntPtr handle);
         [DllImport("kernel32")] private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+        [DllImport("kernel32")] private static extern uint WaitForMultipleObjects(uint count, IntPtr* handles, int waitAll, uint milliseconds);
+
+        /// <summary>
+        /// Bridges a Win32 OS waitable handle (e.g. ProcessWaitHandle wrapping a child process handle) into a runtime
+        /// ManualResetEvent so WaitOne, WaitAny/WaitAll, and ThreadPool.RegisterWaitForSingleObject work on it.
+        /// Holds a SafeHandle reference until WaitForMultipleObjects returns so CloseHandle cannot race with the wait.
+        /// </summary>
+        internal sealed class OsWaitBridge
+        {
+            private readonly object _lock = new object();
+            private readonly SafeWaitHandle _safe;
+            private readonly ManualResetEvent _mre;
+            private readonly IntPtr _os;
+            private readonly IntPtr _stop;
+            private Thread _thread;
+            private bool _closed;
+            private bool _finished;
+            private volatile bool _hasRef = true;
+            private volatile bool _signaled;
+
+            public OsWaitBridge(SafeWaitHandle safe, ManualResetEvent mre, IntPtr os, IntPtr stop)
+            {
+                _safe = safe;
+                _mre = mre;
+                _os = os;
+                _stop = stop;
+            }
+
+            public bool HasRef => _hasRef;
+
+            public void SetThread(Thread thread) => _thread = thread;
+
+            public void Run()
+            {
+                try
+                {
+                    IntPtr* handles = stackalloc IntPtr[2];
+                    handles[0] = _os;
+                    handles[1] = _stop;
+                    if (WaitForMultipleObjects(2, handles, 0, 0xFFFFFFFF) == 0 || WaitForSingleObject(_os, 0) == 0)
+                    {
+                        _signaled = true;
+                        try { _mre.Set(); }
+                        catch (ObjectDisposedException) { }
+                    }
+                }
+                finally
+                {
+                    lock (_lock)
+                    {
+                        _closed = true;
+                        CloseHandle(_stop);
+                    }
+                    // Release before clearing _hasRef so TryAddRefIfActive cannot resurrect a handle whose sole ref was the bridge.
+                    _safe.DangerousRelease();
+                    _hasRef = false;
+                    lock (_lock)
+                    {
+                        _finished = true;
+                        Monitor.PulseAll(_lock);
+                    }
+                }
+            }
+
+            public bool Poll()
+            {
+                if (_signaled) return true;
+                var impl = (SafeWaitHandleImpl)(object)_safe;
+                if (!impl.TryAddRefIfActive(_hasRef)) return _signaled;
+                try
+                {
+                    if (WaitForSingleObject(_os, 0) != 0) return _signaled;
+                    _signaled = true;
+                    try { _mre.Set(); }
+                    catch (ObjectDisposedException) { }
+                    return true;
+                }
+                finally
+                {
+                    _safe.DangerousRelease();
+                }
+            }
+
+            public void Stop(bool wait)
+            {
+                lock (_lock)
+                {
+                    if (!_closed) SetEvent(_stop);
+                    if (!wait || ReferenceEquals(Thread.CurrentThread, _thread)) return;
+                    while (!_finished) Monitor.Wait(_lock);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Attaches a runtime ManualResetEvent to a foreign Win32 SafeWaitHandle (new SafeWaitHandle(osHandle, ownsHandle)).
+        /// Returns null when the OS handle is closed (invalid=false) or invalid (invalid=true).
+        /// </summary>
+        private static object AttachOsHandle(SafeWaitHandle value, out bool invalid)
+        {
+            invalid = false;
+            var impl = (SafeWaitHandleImpl)(object)value;
+            lock (s_lock)
+            {
+                if (impl._event != null) return impl._event;
+                if (value.IsClosed) return null;
+                bool added = false;
+                try { value.DangerousAddRef(ref added); }
+                catch (ObjectDisposedException) { return null; }
+
+                s_handles ??= new ConditionalWeakTable<object, SafeWaitHandle>();
+                IntPtr os = value.DangerousGetHandle();
+                uint poll = WaitForSingleObject(os, 0);
+                if (poll == 0)
+                {
+                    var signaled = new ManualResetEvent(true);
+                    impl._event = signaled;
+                    s_handles.Add(signaled, value);
+                    CoreIntrinsics.csrt_event_migrate(signaled, 0);
+                    value.DangerousRelease();
+                    return signaled;
+                }
+                if (poll == 0xFFFFFFFF)
+                {
+                    value.DangerousRelease();
+                    invalid = true;
+                    return null;
+                }
+
+                IntPtr stop = CreateEventW(null, 1, 0, null);
+                if (stop == IntPtr.Zero)
+                {
+                    value.DangerousRelease();
+                    throw new OutOfMemoryException("CreateEvent failed (error " + Marshal.GetLastPInvokeError() + ").");
+                }
+                ManualResetEvent mre = null;
+                OsWaitBridge bridge;
+                try
+                {
+                    mre = new ManualResetEvent(false);
+                    bridge = new OsWaitBridge(value, mre, os, stop);
+                    var thread = new Thread(bridge.Run);
+                    thread.IsBackground = true;
+                    bridge.SetThread(thread);
+                    impl._event = mre;
+                    impl._osBridge = bridge;
+                    s_handles.Add(mre, value);
+                    CoreIntrinsics.csrt_event_migrate(mre, 0);
+                    thread.Start();
+                }
+                catch
+                {
+                    impl._event = null;
+                    impl._osBridge = null;
+                    if (mre != null) s_handles.Remove(mre);
+                    CloseHandle(stop);
+                    value.DangerousRelease();
+                    throw;
+                }
+                // If Dispose raced between DangerousAddRef and publishing _osBridge, wake the bridge without waiting under s_lock.
+                if (impl.IsSingleRefDisposed) bridge.Stop(wait: false);
+                return mre;
+            }
+        }
 
         private sealed class Bridge
         {
@@ -622,7 +794,12 @@ namespace CsharpcCoreLib
             if (target == null)
             {
                 if (value.IsInvalid) { CoreIntrinsics.csrt_wait_handle_set(handle, value, null, true); return; }
+#if CSHARPC_TARGET_WINDOWS
+                target = AttachOsHandle(value, out bool invalid);
+                if (target == null) { CoreIntrinsics.csrt_wait_handle_set(handle, value, null, invalid); return; }
+#else
                 throw new NotSupportedException("A SafeWaitHandle that was not obtained from a WaitHandle (new SafeWaitHandle(handle, ownsHandle)) is not supported by csharpc yet.");
+#endif
             }
             CoreIntrinsics.csrt_wait_handle_set(handle, value, target, false);
         }
@@ -631,7 +808,7 @@ namespace CsharpcCoreLib
         {
             lock (s_lock)
             {
-                return s_handles.TryGetValue(handle, out SafeWaitHandle safe) ? safe : null;
+                return s_handles != null && s_handles.TryGetValue(handle, out SafeWaitHandle safe) ? safe : null;
             }
         }
 
@@ -646,12 +823,30 @@ namespace CsharpcCoreLib
         public static bool HoldRuntime(object handle)
         {
             SafeWaitHandle safe = Existing(handle);
-            if (safe.IsClosed) return false;
+            if (safe == null || safe.IsClosed) return false;
+#if CSHARPC_TARGET_WINDOWS
+            var impl = (SafeWaitHandleImpl)(object)safe;
+            return impl.TryAddRefIfActive(impl._osBridge?.HasRef == true);
+#else
             bool added = false;
             try { safe.DangerousAddRef(ref added); }
             catch (ObjectDisposedException) { } // closed meanwhile
             return added;
+#endif
         }
+
+#if CSHARPC_TARGET_WINDOWS
+        /// <summary>
+        /// Non-blocking fallback check for an OS-bridged handle (e.g. ProcessWaitHandle) before a wait returns timed-out,
+        /// so WaitForExit(0) / WaitOne(0) sees a process exit even before the background bridge thread calls _mre.Set().
+        /// </summary>
+        [RuntimeExport("csrt_wait_handle_poll_safe", "csrt_event_migrate")]
+        public static bool PollOsHandle(object handle)
+        {
+            SafeWaitHandle safe = Existing(handle);
+            return safe != null && ((SafeWaitHandleImpl)(object)safe)._osBridge is OsWaitBridge bridge && bridge.Poll();
+        }
+#endif
 
         /// <summary>Called by the runtime: WaitHandle.Dispose(bool)'s `_waitHandle?.Close()` for an alias.</summary>
         [RuntimeExport("csrt_safe_wait_handle_close", "csrt_wait_handle_dispose")]
