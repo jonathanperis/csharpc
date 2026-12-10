@@ -61,9 +61,10 @@ catch (InvalidOperationException e)
 Console.WriteLine($"static.a={Ops.ReadTag<TagA>()}");
 Console.WriteLine($"static.b={Ops.ReadTag<TagB>()}");
 
-// 7. Boxing of canonical value type in pattern matching.
+// 7. Boxing of canonical value type in pattern matching (both reference and value-type pattern targets).
 Console.WriteLine($"boxpat.alpha={Ops.CheckBoxedPattern(alpha)}");
 Console.WriteLine($"boxpat.beta={Ops.CheckBoxedPattern(beta)}");
+Console.WriteLine($"boxpat.vt={Ops.IsIntPattern((1, alpha))},{Ops.IsIntPattern(42)}");
 
 // 8. Dynamic operation inside a generic method over reference T.
 Console.WriteLine($"dyn={Ops.DynAdd("hi-", "there")}");
@@ -110,6 +111,8 @@ static class Ops
         var pair = new MarkedStruct<T>(item);
         return pair is IMarked m ? m.Mark : "no";
     }
+
+    public static bool IsIntPattern<T>(T value) => value is int n && n > 0;
 
     public static T DynAdd<T>(T a, T b) => (T)((dynamic)a! + (dynamic)b!);
 

@@ -1134,7 +1134,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                         var spn = p.NarrowedType is { } pn ? subst.Apply(pn) : null;
                         if (spn is { IsValueType: true } && MentionsMarker(spn) && !SymbolEqualityComparer.Default.Equals(spn, sin))
                             return new SharingReason("pattern over ", spn);
-                        if (sin is { IsValueType: true } && MentionsMarker(sin) && spn is not null && !spn.IsValueType)
+                        if (sin is { IsValueType: true } && MentionsMarker(sin) && spn is not null && !SymbolEqualityComparer.Default.Equals(sin, spn))
                             return new SharingReason("boxing of ", sin);
                         break;
                     }

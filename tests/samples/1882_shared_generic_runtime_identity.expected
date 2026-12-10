@@ -23,6 +23,7 @@ static.a=TA:11
 static.b=TB:22
 boxpat.alpha=S(M:A1)
 boxpat.beta=S(M:B1)
+boxpat.vt=False,True
 dyn=hi-there
 del.cov=deleg-ok
 del.contra=act:v1
