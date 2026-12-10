@@ -452,7 +452,8 @@ public sealed class Compiler(CompilerOptions options)
             Phase("lower exceptions to explicit propagation (wasm)");
         }
 
-        if (options.OptLevel == 0 && codegen.HasCoroutines)
+        var deferCoroutines = options.OptLevel == 0 && codegen.HasCoroutines && options.Emit == EmitKind.Exe && !wasm && !options.Debug;
+        if (options.OptLevel == 0 && codegen.HasCoroutines && !deferCoroutines)
         {
             // async methods / iterators are LLVM coroutines: CoroSplit must run even at -O0. Only the coroutine passes of LLVM's O0
             // pipeline (buildO0DefaultPipeline), not its always-inliner: -O0 inlines nothing in a program without coroutines either, and
@@ -560,11 +561,21 @@ public sealed class Compiler(CompilerOptions options)
                     // whole-program passes ran above, and one object for a closed world of reflection-based serializers took
                     // the backend past 5 GB at -O0 (325_json_types, #590), where the partitions run in a memory budget.
                     var parallel = !options.Debug
-                        ? ParallelCodegen.TryEmit(module, target, Path.ChangeExtension(obj, null), options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null)
+                        ? ParallelCodegen.TryEmit(module, target, Path.ChangeExtension(obj, null), options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, lowerCoroutines: deferCoroutines)
                         : null;
                     if (parallel is not null) objects = parallel;
                     else
                     {
+                        if (deferCoroutines)
+                        {
+                            module.RunPasses("coro-early,cgscc(coro-split),coro-cleanup,globaldce", target);
+                            if (!NanFolding.NegativeDefaultFor(target.Triple))
+                            {
+                                NanFolding.KeepNegationBeforeProduct(module.Ref);
+                                NanFolding.KeepMinMaxOrder(module.Ref);
+                            }
+                            Phase("coroutine lowering");
+                        }
                         objects = [obj];
                         target.Emit(module, obj, LLVMCodeGenFileType.Object);
                     }
