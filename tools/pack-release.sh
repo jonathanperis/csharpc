@@ -119,12 +119,25 @@ if [[ ! -d $PUBLISH ]]; then
   PUBLISH="$OUT_ROOT/staging-$RID"
   rm -rf "$PUBLISH"
   mkdir -p "$PUBLISH"
+  rm -rf "$OUT_ROOT/nupkg-extract-$RID"
   if command -v unzip >/dev/null 2>&1; then
     unzip -q -o "$NUPKG" "tools/*" -d "$OUT_ROOT/nupkg-extract-$RID"
   elif command -v 7z >/dev/null 2>&1; then
-    7z x -y -bd "$NUPKG" "tools/*" "-o$OUT_ROOT/nupkg-extract-$RID" >/dev/null
+    nupkg_src="$NUPKG"
+    nupkg_extract="$OUT_ROOT/nupkg-extract-$RID"
+    if command -v cygpath >/dev/null 2>&1; then
+      nupkg_src="$(cygpath -w "$nupkg_src")"
+      nupkg_extract="$(cygpath -w "$nupkg_extract")"
+    fi
+    7z x -y -bd "$nupkg_src" "-o$nupkg_extract" >/dev/null
   else
-    pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$NUPKG")' -DestinationPath '$(cygpath -w "$OUT_ROOT/nupkg-extract-$RID")' -Force"
+    nupkg_src="$NUPKG"
+    nupkg_extract="$OUT_ROOT/nupkg-extract-$RID"
+    if command -v cygpath >/dev/null 2>&1; then
+      nupkg_src="$(cygpath -w "$nupkg_src")"
+      nupkg_extract="$(cygpath -w "$nupkg_extract")"
+    fi
+    pwsh -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('$nupkg_src', '$nupkg_extract')"
   fi
   # tools/any/<rid>/...
   src="$(find "$OUT_ROOT/nupkg-extract-$RID/tools" -type d -name "$RID" | head -1)"
