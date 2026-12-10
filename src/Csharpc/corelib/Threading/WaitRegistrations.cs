@@ -534,6 +534,7 @@ namespace CsharpcCoreLib
             private bool _closed;
             private bool _finished;
             private volatile bool _hasRef = true;
+            private volatile bool _signaled;
 
             public OsWaitBridge(SafeWaitHandle safe, ManualResetEvent mre, IntPtr os, IntPtr stop)
             {
@@ -554,8 +555,9 @@ namespace CsharpcCoreLib
                     IntPtr* handles = stackalloc IntPtr[2];
                     handles[0] = _os;
                     handles[1] = _stop;
-                    if (WaitForMultipleObjects(2, handles, 0, 0xFFFFFFFF) == 0)
+                    if (WaitForMultipleObjects(2, handles, 0, 0xFFFFFFFF) == 0 || WaitForSingleObject(_os, 0) == 0)
                     {
+                        _signaled = true;
                         try { _mre.Set(); }
                         catch (ObjectDisposedException) { }
                     }
@@ -580,11 +582,13 @@ namespace CsharpcCoreLib
 
             public bool Poll()
             {
+                if (_signaled) return true;
                 var impl = (SafeWaitHandleImpl)(object)_safe;
-                if (!impl.TryAddRefIfActive(_hasRef)) return false;
+                if (!impl.TryAddRefIfActive(_hasRef)) return _signaled;
                 try
                 {
-                    if (WaitForSingleObject(_os, 0) != 0) return false;
+                    if (WaitForSingleObject(_os, 0) != 0) return _signaled;
+                    _signaled = true;
                     try { _mre.Set(); }
                     catch (ObjectDisposedException) { }
                     return true;
