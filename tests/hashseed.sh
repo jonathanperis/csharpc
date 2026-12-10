@@ -18,7 +18,8 @@ var empty = "".GetHashCode();
 System.Console.WriteLine($"{a} {(a == b ? "same" : "DIFFERENT")} {empty}");
 EOF
 
-"$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "compiler build failed"; exit 1; }
+[[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]] \
+  || "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "compiler build failed"; exit 1; }
 "$DOTNET" "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" "$WORK/seed.cs" -o "$WORK/seed" > "$WORK/compile.log" 2>&1 \
   || { cat "$WORK/compile.log"; echo "FAIL hashseed: does not compile"; exit 1; }
 

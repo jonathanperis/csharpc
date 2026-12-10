@@ -37,7 +37,9 @@ concurrency:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 1
   DOTNET_NOLOGO: 1
-  CSHARPC_THREADS: 2
+  # Allow up to 4 threads on 4-vCPU runners; MemoryBudget.Workers dynamically bounds parallel
+  # partition workers to fit within 16 GB RAM (#666, #670, #675). native-suite overrides to 2.
+  CSHARPC_THREADS: 4
 
 jobs:
   roslyn-host:
