@@ -664,6 +664,17 @@ public sealed partial class FunctionCodeGen
                 var (has, _, underlying) = NullableParts(value, from); // a null T? boxes to null
                 return Boxes(underlying) ? has : L.False;
             }
+            if (from is { IsValueType: true, TypeKind: not TypeKind.TypeParameter })
+            {
+                var fromBase = TypeMapper.IsNullable(from) ? TypeMapper.NullableUnderlying(from) : from;
+                if (target.IsValueType && target is not ITypeParameterSymbol)
+                {
+                    var targetBase = TypeMapper.IsNullable(target) ? TypeMapper.NullableUnderlying(target) : target;
+                    if (!SymbolEqualityComparer.Default.Equals(_m.CoreLib.Unmap(fromBase).OriginalDefinition, _m.CoreLib.Unmap(targetBase).OriginalDefinition))
+                        return L.False;
+                }
+                value = Box(value, from, at);
+            }
             if (from.IsReferenceType && conversion is { IsImplicit: true, IsReference: true } or { IsIdentity: true })
                 return _b.ICmp(LLVMIntPredicate.NE, value, LlvmContext.Null(L.Ptr));
         }
@@ -702,6 +713,7 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     private LLVMValueRef? TypeTestMethodTable(ITypeSymbol target)
     {
+        if (SharedHandleOf(SharedHandle.Cast, target) is { } shared) return shared;
         var name = IsBoxablePrimitive(target) ? $"csrt_Boxed_{target.MetadataName}_MT"
             : BclValueTypes.IsDecimal(target) ? "csrt_Boxed_Decimal_MT"
             : BclValueTypes.IsDateTime(target) ? "csrt_Boxed_DateTime_MT"
@@ -798,7 +810,7 @@ public sealed partial class FunctionCodeGen
             _b.PositionAtEnd(done);
             return _b.Load(L.Ptr, result);
         }
-        var mt = MethodTableFor(type, at);
+        var mt = SharedHandleOf(SharedHandle.Cast, type) ?? MethodTableFor(type, at);
         var storage = T.Storage(type);
         var box = Allocate(mt, L.ConstInt(L.I64, 8 + (long)T.Target.SizeOf(storage)));
         StoreValue(ToStorage(value, type), _b.InBoundsGep(L.I8, box, [L.ConstInt(L.I64, 8)]));
@@ -1726,6 +1738,13 @@ public sealed partial class FunctionCodeGen
                     }
                     else if (inputType is { IsValueType: true, TypeKind: not TypeKind.TypeParameter } && !localType.IsValueType)
                         StoreValue(Box(value, inputType, pattern), LocalSlot(local)); // `state is IList<T> list` with a struct TState
+                    else if (inputType is { IsValueType: true } && localType.IsValueType
+                        && T.Value(S(inputType)).Handle != T.Value(localType).Handle
+                        && !(TypeMapper.IsNullable(inputType) && SymbolEqualityComparer.Default.Equals(S(TypeMapper.NullableUnderlying(inputType)), localType)))
+                    {
+                        // Distinct value types (e.g. canonical tuple vs int): test is false, keep local zeroed.
+                        StoreValue(LlvmContext.Null(T.Storage(localType)), LocalSlot(local));
+                    }
                     else StoreValue(ToStorage(Coerce(value, inputType, localType), localType), LocalSlot(local));
                 }
                 return test;
