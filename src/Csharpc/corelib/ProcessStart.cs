@@ -1,9 +1,8 @@
-#if CSHARPC_TARGET_WINDOWS || CSHARPC_TARGET_WASI
-// System.Diagnostics.Process on Windows and WASI. Linux and macOS compile the framework's own System.Diagnostics.Process from IL
-// over the libSystem.Native contract (corelib/IO/SystemNative.Process.cs; docs/il-first/System.Diagnostics.Process.md). Here the
-// current process (GetCurrentProcess, GetProcessById of its own id: Id, ProcessName, CPU times) works; starting processes and
-// looking up others are explicit NotSupportedExceptions (WASI has no processes; Windows waits for the framework's Windows IL).
-// ProcessStartInfo is a property bag, as in .NET.
+#if CSHARPC_TARGET_WASI
+// System.Diagnostics.Process on WASI. Linux, macOS, and Windows compile the framework's own System.Diagnostics.Process from IL
+// (over corelib/IO/SystemNative.Process.cs on Unix, and over Win32 kernel32/advapi32/ntdll/user32/shell32 on Windows;
+// docs/il-first/System.Diagnostics.Process.md). WASI has no processes: starting processes and looking up others are explicit
+// NotSupportedExceptions; GetCurrentProcess and ProcessStartInfo work as a property bag, as in .NET.
 #nullable disable
 using System;
 using System.Collections.Generic;

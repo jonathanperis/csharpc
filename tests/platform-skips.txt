@@ -38,8 +38,8 @@ windows 176_pinvoke_struct_abi          live: loads the Linux soname "libm.so.6"
 windows 162_pinvoke_libraryimport       live: imports from "libc", which doesn't exist on Windows
 windows 728_failfast                    live: .NET ends FailFast with COR_E_FAILFAST (0x80131623) on Windows, SIGABRT (134) elsewhere
 windows 729_dllimport_resolver           live: .NET names the library kind "DLL" on Windows ("shared library" elsewhere) in EntryPointNotFoundException
-windows 731_process_start                runs a POSIX sh; csharpc's Process.Start on Windows is an explicit NotSupportedException (not implemented yet)
-windows 860_console_autoflush_pipe       starts itself with Process.Start, an explicit NotSupportedException on Windows in csharpc (not implemented yet); SIGPIPE is POSIX
+windows 731_process_start                runs a POSIX /bin/sh (1884_process_start_cross_platform covers Process.Start on Windows)
+windows 860_console_autoflush_pipe       tests POSIX SIGPIPE handling on a closed pipe
 windows 286_pinvoke_portable_abi        live: imports from "libc", which doesn't exist on Windows
 windows 1348_pinvoke_safehandle_parameters live: imports from "libc", which doesn't exist on Windows
 windows 1347_pinvoke_delegate_parameters live: imports from "libc", which doesn't exist on Windows
@@ -274,7 +274,7 @@ windows 553_rsa  live: RSA is CNG's on Windows (legal key sizes and some message
 wasi 1230_file_set_last_write_time  known gap: File/Directory.SetLastWriteTime[Utc] have no WASI implementation yet (wasi-libc utimensat / path_filestat_set_times is not bound)
 windows 1237_file_attributes   Unix permission bits: real .NET on Windows throws PlatformNotSupportedException from File.SetUnixFileMode and reports no Unix modes
 wasi 1237_file_attributes      known gap: WASI has no permission bits to change (File.SetAttributes and the Unix modes are a PlatformNotSupportedException there)
-windows 1261_process_wait_for_exit_async  runs a POSIX sh; csharpc's Process.Start on Windows is an explicit NotSupportedException (not implemented yet)
+windows 1261_process_wait_for_exit_async  runs a POSIX /bin/sh (1884_process_start_cross_platform covers WaitForExitAsync on Windows)
 wasi 1261_process_wait_for_exit_async     WASI has no processes to start
 wasi 1268_appdomain_process_exit    needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly (1269 covers ProcessExit there)
 wasi 1250_json_culture_real            no ICU on WASI (invariant globalization mode): the sample uses specific cultures (1251 covers the same scenario with cultures built from the invariant one)
@@ -332,7 +332,7 @@ macos 1562_special_folders        live: macOS takes the user folders from NSFile
 windows 1562_special_folders      known gap: Environment.GetFolderPath on Windows (the known folders) is not supported by csharpc yet; an explicit NotSupportedException
 wasi 1567_named_pipes             WASI has no Unix domain sockets or pipes: System.IO.Pipes does not work there
 wasi 1570_process_lookups         WASI has no processes to look up or start: Process.GetProcesses and Process.Start are explicit NotSupportedExceptions
-windows 1570_process_lookups      known gap: looking up and naming processes on Windows (GetProcessById, GetProcesses, Modules) is not supported by csharpc yet; an explicit NotSupportedException
+windows 1570_process_lookups      runs a POSIX /bin/sleep and Unix kill(0, 0) (1651_process_current_properties and 1884_process_start_cross_platform cover lookups on Windows)
 wasi 1574_runtime_event_counters  known gap: the counters are published by CounterGroup's background polling thread; WASI preview 1 has no threads (as 1470)
 wasi 1345_memorymapped_read_write  WASI has no memory mapping (no mmap): MemoryMappedFile throws PlatformNotSupportedException, as in .NET on WASI
 windows 1573_default_event_sources  live: Microsoft-Windows-DotNETRuntime is the runtime's ETW provider on Windows, enabled by any ETW session the machine runs for it (IsEnabled reads the session state)
@@ -361,11 +361,10 @@ windows 1490_crypto_hmac_kdf_from_il  live: .NET on Windows asks CNG, so an unkn
 wasi 1610_timespan_format_edges        no ICU on WASI (invariant globalization mode): the sample uses specific cultures (1611 covers TimeSpan formatting in invariant mode)
 macos 1610_timespan_format_edges       live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
 windows 1610_timespan_format_edges     live: culture data comes from the OS's ICU (libicucore / icu.dll), not Linux's ICU 74
-windows 1650_process_redirected_io     runs a POSIX sh; csharpc's Process.Start on Windows is an explicit NotSupportedException (the framework's Windows Process IL is not compiled yet)
+windows 1650_process_redirected_io     runs a POSIX /bin/sh and /bin/sleep (1884_process_start_cross_platform covers redirected I/O, Exited, Kill, Environment and WorkingDirectory on Windows)
 wasi 1650_process_redirected_io        WASI has no processes to start
-windows 1651_process_current_properties known gap: on Windows csharpc's own Process has no StartTime, Threads, Modules or lookups by name (explicit NotSupportedExceptions) until the framework's Windows Process IL is compiled
 wasi 1651_process_current_properties   WASI has no processes to look up
-windows 1652_process_run               runs a POSIX sh; csharpc's Process.Run on Windows is an explicit NotSupportedException (the framework's Windows Process IL is not compiled yet)
+windows 1652_process_run               runs a POSIX /bin/sh and /bin/sleep (1884_process_start_cross_platform covers Process.Run and RunAndCaptureText on Windows)
 wasi 1652_process_run                  WASI has no processes to start
 linux-arm64 1640_nan_folded_invalid_operations  live: an invalid operation's default NaN is the hardware's, positive on Arm64 (7FC00000), negative on x64
 macos 1640_nan_folded_invalid_operations        live: an invalid operation's default NaN is the hardware's, positive on Arm64 (7FC00000), negative on x64
@@ -411,3 +410,4 @@ arm64 1865_fma_nan_propagation        live: FusedMultiplyAdd propagates NaNs in 
 wasi 1871_pool_wakeups                  needs concurrent pool threads (workers meet at a CountdownEvent barrier) and sockets (Dns); WebAssembly runs a single thread without sockets
 wasi 1875_gc_collect_back_to_back_fairness  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 1876_shared_generic_statics        needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
+wasi 1884_process_start_cross_platform  WASI has no processes to start
