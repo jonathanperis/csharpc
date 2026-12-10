@@ -4,7 +4,7 @@ Status legend: ✅ supported (differential-tested against .NET 11) · 🟡 parti
 
 The measuring stick is the conformance corpus ([09-conformance.md](09-conformance.md)): **100 %** of its 195
 feature programs, with **zero wrong-output cases** — every failure is a clean "not supported by csharpc yet"
-diagnostic. The differential suite (`tests/samples`, 962 programs recorded from real .NET) runs at -O0 and -O2 on
+diagnostic. The differential suite (`tests/samples`, 964 programs recorded from real .NET) runs at -O0 and -O2 on
 five platforms in CI ([05-testing.md](05-testing.md)).
 
 ## Milestone status
@@ -17,12 +17,12 @@ of the milestone below says where it is tracked.
 |---|---|---|
 | M0 Spike | ✅ done | |
 | M1 Real programs | ✅ done | |
-| M2 Library in C# | 🟡 open | remaining Windows-only framework-IL shadows (`ProcessStart.cs` for `System.Diagnostics.Process`, `IO/Pipes.cs` for `System.IO.Pipes`; WASI keeps `#if CSHARPC_TARGET_WASI` crypto/TLS/process stubs) and documented platform limits (closed: #89, #95–#104, #143, #144, #146, #152, #157, #159, #162, #423, #449, #451, #654, #673) |
+| M2 Library in C# | ✅ done | all desktop/server libraries served from framework IL across Linux, macOS, and Windows including Windows `System.IO.Pipes` (#679/#680) and `System.Diagnostics.Process` (#681/#682); WASI keeps `#if CSHARPC_TARGET_WASI` crypto/TLS/process stubs and documented platform limits stay explicit diagnostics (closed: #89, #95–#104, #143, #144, #146, #152, #157, #159, #162, #423, #449, #451, #654, #673, #679, #681) |
 | M3 Platforms | ✅ done | per-platform limits are documented, see M3 below |
 | M4 Real-world validation | 🟡 open | parity is 99.2 % (247 of 249) in the 2026-12-06 Compatibility run; remaining 2 in-scope items fixed on `main` (#657, #658; plus `DataTable.Copy()`/`Clone()`/`DataSet.Clone()` in #673/#674), awaiting the next scheduled Compatibility run to confirm 100 % |
 | M5 Binary packages and the program as IL | ✅ done | all #146 NuGet survey items closed; out-of-scope IL opcodes decided in #168 |
 | M6 Bootstrapping | ✅ done | shared generics default-ON across all 5 targets (#613 / PR #664, #422 audit), `-O0` partitioned coroutine lowering (#665 / PR #666), pre-LLVM memory release (#667 / PR #670), and 4-thread Bootstrap (#675 / PR #676); `-O0` self-compile `4:25 / 11.64 GB`, `-O2` `14:49 / 11.80 GB` (`3.09x` faster than ADR 0026 baseline); #93 closed |
-| M7 TechEmpower with the `csharpc` CLI | ⏸ on hold (owner) | started 2026-10-31 before M2–M6 were done, against the owner's rule; on hold since 2026-11-05. Last good measurement 288 of 456 metrics ahead of NativeAOT (#164 closed) |
+| M7 TechEmpower with the `csharpc` CLI | 🟡 open | un-held by owner after M1–M6 closed (M4 awaiting scheduled confirmation); last scheduled run (2026-12-07, pre-shared-generics-default `e680f71`) measured 206 of 456 metrics ahead of NativeAOT (149 ties, 101 worse, 0 errors across all 37 levels); work now resuming to reach 456/456 |
 | M8 The dotnet fork | ⬜ not started | |
 | M9 TechEmpower through the fork | ⬜ not started | |
 
@@ -174,7 +174,7 @@ drop-in MSBuild integration, conformance corpus, threads, debug info; benchmarks
 on every program and of NativeAOT on nearly all ([benchmarks/RESULTS.md](../benchmarks/RESULTS.md)).
 
 ### M2 — Library in C#
-**Status:** 🟡 open (bullets below).
+**Status:** ✅ done (#679/#680, #681/#682 closed the last Windows-only shadows).
 
 The BCL surface written in C# and compiled by csharpc together with the program; library symbols that
 Roslyn binds against the real reference assemblies are redirected to it
@@ -198,13 +198,13 @@ Windows catches up with the other platforms case by case: .NET's zlib-ng and bro
 NativeAOT win-x64 pack (lld over the MSVC libraries plus `src/runtime/windows-shims`), so gzip/deflate/zlib/Brotli
 streams, `HttpClient` decompression and `ZipArchive`/`ZipFile` (`Aes.Create()` over CNG) work there
 ([16-interop-io.md](16-interop-io.md#binding)); `Uri` is the framework's own there too, with .NET's Windows rules for file paths. On macOS
-and Windows `HttpClient`'s system-proxy code is .NET's own, compiled from the shared framework's IL.
+and Windows `HttpClient`'s system-proxy code is .NET's own, compiled from the shared framework's IL. Windows `System.IO.Pipes` (#679/#680) and `System.Diagnostics.Process` (#681/#682, with Win32 OS `SafeWaitHandle` bridging and `GCHandleExtensions`) are also compiled from the framework's IL.
 
-Open:
-- Remaining Windows-only framework-IL shadows (`ProcessStart.cs` for `System.Diagnostics.Process`, `IO/Pipes.cs` for `System.IO.Pipes`); Windows file-system IO and macOS/Windows crypto/TLS are already served from framework IL (`SymmetricCrypto.cs` and `Tls.cs` are `#if CSHARPC_TARGET_WASI` only). (Closed: the `#146` NuGet survey items `#152`, `#157`, `#159`, `#162`; `Vector2`/`3`/`4`, `Plane`, `Quaternion`, matrices, and `VectorMath` `#451`/`#654`; macOS/Windows native TLS/X.509 `#144`/`#143`; `#423`/`#449`; `string`/`T[]` `ICloneable` unblocking `DataTable.Copy()` `#673`; and gap lists `#89`, `#95–#104`.)
-- Platform limits that are explicit diagnostics: asynchronous socket operations are blocking calls on the thread pool on macOS and
+Documented platform limits (explicit diagnostics):
+- Asynchronous socket operations are blocking calls on the thread pool on macOS and
   Windows (no kqueue/IOCP engine, so a pending one can't be canceled); `FileSystemWatcher` only on Linux;
-  `PosixSignalRegistration` on Windows; on WebAssembly no sockets, TLS, compression or OS ciphers.
+  `PosixSignalRegistration` on Windows; on WebAssembly no sockets, TLS, compression, OS ciphers or processes (`SymmetricCrypto.cs`, `Tls.cs`, and `ProcessStart.cs` are `#if CSHARPC_TARGET_WASI` only).
+- Closed M2 issues: `#89`, `#95–#104`, `#143`, `#144`, `#146`, `#152`, `#157`, `#159`, `#162`, `#423`, `#449`, `#451`, `#654`, `#673`, `#679`, `#681`.
 
 ### M3 — Platforms and per-platform evidence
 **Status:** ✅ done.
@@ -376,7 +376,7 @@ faster and as safe on the benchmarks, the GC stress run and dotnet's own AOT tes
 (`System.Native`, `System.Globalization.Native`), as NativeAOT does.
 
 ### M7 — TechEmpower: the csharpc CLI beats NativeAOT
-**Status:** ⏸ on hold (owner).
+**Status:** 🟡 open (un-held by owner after M1–M6 closed).
 
 The ASP.NET Core entries of the
 [TechEmpower Framework Benchmarks](https://github.com/TechEmpower/FrameworkBenchmarks) that .NET runs
