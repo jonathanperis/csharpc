@@ -53,6 +53,48 @@ public static class ParallelOptimize
         var m = module.Ref;
         if (!LLVMGetFirstGlobalAlias(m).IsNull || !LLVMGetFirstGlobalIFunc(m).IsNull) return null;
 
+        if (BuildPlans(m) is not var (plans, count, total, importedCount)) return null;
+        var detachedNames = detached.Names();
+        var threads = Math.Min(count, Parallelism.Threads);
+        log?.Invoke($"optimize in {count} partitions ({total} instructions, {importedCount} imported functions), {threads} thread(s)");
+
+        using var image = BitcodeImage.Write(m);
+        log?.Invoke($"bitcode image {image.Size >> 20} MB, rss {Rss()} MB");
+        module.Dispose();
+        // The context's types, constants and metadata outlive the module and, for a closed world, take gigabytes (#463, #667);
+        // nothing in the program's context is used after this point (linking follows), and the partitions parse into contexts of their own.
+        module.Context.Dispose();
+        // Reclaim the temporary planning graphs built by BuildPlans before sizing the worker pool.
+        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        log?.Invoke($"program module and context freed, rss {Rss()} MB");
+        if (MemoryBudget.ReturnFreedMemory()) log?.Invoke($"freed memory returned to the system, rss {Rss()} MB");
+        threads = MemoryBudget.Workers(threads, image.Size, log);
+        var objects = Enumerable.Range(0, count).Select(i => $"{objectPathBase}.{i}.o").ToList();
+        var nextPartition = -1;
+        var failures = new ConcurrentQueue<Exception>();
+        void Work()
+        {
+            for (int i; (i = Interlocked.Increment(ref nextPartition)) < count && failures.IsEmpty;)
+                try { RunPartition(image, i, plans[i], detachedNames, pipeline, target, objects[i], log, heapToStack); }
+                catch (Exception e) { failures.Enqueue(e); }
+        }
+        // The optimizer and the backend recurse deeply: helper threads get the main thread's stack size.
+        var helpers = Enumerable.Range(1, threads - 1)
+            .Select(_ => new Thread(Work, maxStackSize: 16 << 20) { IsBackground = true, Name = "csharpc-optimize" }).ToList();
+        foreach (var helper in helpers) helper.Start();
+        Work();
+        foreach (var helper in helpers) helper.Join();
+        if (failures.TryDequeue(out var failure))
+        {
+            foreach (var o in objects) File.Delete(o);
+            throw failure;
+        }
+        return objects;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (PartitionPlan[] Plans, int Count, long Total, int ImportedCount)? BuildPlans(LLVMModuleRef m)
+    {
         // 0. Partitions refer to symbols by name: unnamed definitions get one (they stay internal).
         var unnamed = 0;
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
@@ -193,37 +235,7 @@ public static class ParallelOptimize
             foreach (var (g, o) in globalOwner) if (o == p) plan.Owned.Add(TakeName(g));
             foreach (var g in copies[p]) plan.Imported.Add(TakeName(g));
         }
-        var detachedNames = detached.Names();
-        var threads = Math.Min(count, Parallelism.Threads);
-        log?.Invoke($"optimize in {count} partitions ({total} instructions, {imports.Sum(s => s.Count)} imported functions), {threads} thread(s)");
-
-        using var image = BitcodeImage.Write(m);
-        log?.Invoke($"bitcode image {image.Size >> 20} MB, rss {Rss()} MB");
-        module.Dispose();
-        log?.Invoke($"program module freed, rss {Rss()} MB");
-        if (MemoryBudget.ReturnFreedMemory()) log?.Invoke($"freed memory returned to the system, rss {Rss()} MB");
-        threads = MemoryBudget.Workers(threads, image.Size, log);
-        var objects = Enumerable.Range(0, count).Select(i => $"{objectPathBase}.{i}.o").ToList();
-        var nextPartition = -1;
-        var failures = new ConcurrentQueue<Exception>();
-        void Work()
-        {
-            for (int i; (i = Interlocked.Increment(ref nextPartition)) < count && failures.IsEmpty;)
-                try { RunPartition(image, i, plans[i], detachedNames, pipeline, target, objects[i], log, heapToStack); }
-                catch (Exception e) { failures.Enqueue(e); }
-        }
-        // The optimizer and the backend recurse deeply: helper threads get the main thread's stack size.
-        var helpers = Enumerable.Range(1, threads - 1)
-            .Select(_ => new Thread(Work, maxStackSize: 16 << 20) { IsBackground = true, Name = "csharpc-optimize" }).ToList();
-        foreach (var helper in helpers) helper.Start();
-        Work();
-        foreach (var helper in helpers) helper.Join();
-        if (failures.TryDequeue(out var failure))
-        {
-            foreach (var o in objects) File.Delete(o);
-            throw failure;
-        }
-        return objects;
+        return (plans, count, total, imports.Sum(s => s.Count));
     }
 
     private sealed class PartitionPlan
