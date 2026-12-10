@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Text;
+using Csharpc.CodeGen;
 using Csharpc.Llvm;
+using Csharpc.Wasm;
 using static Csharpc.Llvm.Native;
 
 namespace Csharpc.Driver;
@@ -39,24 +41,34 @@ public static class ParallelCodegen
     /// <summary>
     /// Emits the module as several objects in parallel, or returns null when it is too small to be
     /// worth splitting (or uses something the split doesn't handle: aliases, ifuncs). When it splits,
-    /// the module is disposed once serialized.
+    /// the module is disposed once serialized. When <paramref name="lowerCoroutines"/> is set (-O0 with
+    /// coroutines), presplitcoroutine functions are placed in a small dedicated partition and lowered
+    /// after pruning so LLVM's cgscc(coro-split) does not build a call graph over the whole module.
     /// </summary>
-    public static List<string>? TryEmit(LlvmModule module, TargetMachine target, string objectPathBase, Action<string>? log)
+    public static List<string>? TryEmit(LlvmModule module, TargetMachine target, string objectPathBase, Action<string>? log, bool lowerCoroutines = false)
     {
         var m = module.Ref;
         if (!LLVMGetFirstGlobalAlias(m).IsNull || !LLVMGetFirstGlobalIFunc(m).IsNull) return null;
 
         // 1. Sizes, in module order.
-        List<(LLVMValueRef Fn, int Size)> functions = [];
+        List<(LLVMValueRef Fn, int Size, bool IsCoro)> functions = [];
         long total = 0;
+        var coroCount = 0;
         for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
         {
             if (LLVMIsDeclaration(fn) != 0) continue;
             var size = 0;
+            var isCoro = lowerCoroutines && Ir.HasEnumAttribute(fn, "presplitcoroutine");
             for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
                 for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                {
                     size++;
-            functions.Add((fn, size));
+                    if (lowerCoroutines && !isCoro && Ir.IsCall(inst) && Ir.DirectCallee(inst) is { IsNull: false } callee
+                        && TakeName(callee).StartsWith("llvm.coro.", StringComparison.Ordinal))
+                        isCoro = true;
+                }
+            if (isCoro) coroCount++;
+            functions.Add((fn, size, isCoro));
             total += size;
         }
         var count = Environment.GetEnvironmentVariable("CSHARPC_CODEGEN_UNITS") is { Length: > 0 } forced && int.TryParse(forced, out var n)
@@ -69,16 +81,42 @@ public static class ParallelCodegen
         // llvm.compiler.used and the constructor lists name stays with the globals, in partition 0,
         // under its own name (the linker may look for it: lld's symbol ordering file places
         // csrt_code_start/csrt_data_start, Hardening.SegmentOrder).
+        // Non-pinned coroutines (-O0) go into a dedicated small partition so coro-split only builds a
+        // LazyCallGraph over them instead of every function in the program (#665).
         HashSet<LLVMValueRef> pinned = [];
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
             if (IsLlvmGlobal(g) && LLVMIsDeclaration(g) == 0)
                 CollectGlobals(LLVMGetInitializer(g), pinned);
-        var owner = new Dictionary<LLVMValueRef, int>();
-        long done = 0;
-        foreach (var (fn, size) in functions)
+        var nonPinnedCoroCount = 0;
+        var regularFnCount = 0;
+        long regularTotal = 0, coroTotal = 0;
+        foreach (var (fn, size, isCoro) in functions)
         {
-            owner[fn] = pinned.Contains(fn) ? 0 : (int)Math.Min(count - 1, done * count / Math.Max(1, total));
-            done += size;
+            if (isCoro && !pinned.Contains(fn)) { nonPinnedCoroCount++; coroTotal += size; }
+            else { regularFnCount++; regularTotal += size; }
+        }
+        var coroPartitions = nonPinnedCoroCount == 0 ? 0
+            : regularFnCount == 0 ? count
+            : (int)Math.Clamp((coroTotal * count + Math.Max(1, total) - 1) / Math.Max(1, total), 1, Math.Min(count - 1, nonPinnedCoroCount));
+        var regularCount = count - coroPartitions;
+        var partitionHasCoro = new bool[count];
+        var owner = new Dictionary<LLVMValueRef, int>();
+        long done = 0, coroDone = 0;
+        foreach (var (fn, size, isCoro) in functions)
+        {
+            int p;
+            if (isCoro && !pinned.Contains(fn) && coroPartitions > 0)
+            {
+                p = regularCount + (int)Math.Min(coroPartitions - 1, coroDone * coroPartitions / Math.Max(1, coroTotal));
+                coroDone += size;
+            }
+            else
+            {
+                p = pinned.Contains(fn) ? 0 : (int)Math.Min(regularCount - 1, done * regularCount / Math.Max(1, regularTotal));
+                done += size;
+            }
+            owner[fn] = p;
+            if (isCoro) partitionHasCoro[p] = true;
         }
 
         // 3. Internal symbols become hidden externals, named (unnamed constants too) and prefixed.
@@ -88,12 +126,12 @@ public static class ParallelCodegen
             if (!IsLlvmGlobal(g)) Externalize(g, pinned, ref anonymous);
         var owned = new HashSet<string>[count];
         for (var i = 0; i < count; i++) owned[i] = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (fn, _) in functions) owned[owner[fn]].Add(TakeName(fn));
+        foreach (var (fn, _, _) in functions) owned[owner[fn]].Add(TakeName(fn));
         functions.Clear();
         owner.Clear();
 
         var threads = Math.Min(count, Parallelism.Threads);
-        log?.Invoke($"split into {count} partitions ({total} instructions), {threads} thread(s)");
+        log?.Invoke($"split into {count} partitions ({total} instructions{(coroCount > 0 ? $", {coroCount} coroutine(s)" : "")}), {threads} thread(s)");
         // 4. One bitcode image of the whole program; each partition parses it into its own context
         // and prunes it. The program module is freed first: the partitions reuse its memory.
         using var image = BitcodeImage.Write(m);
@@ -112,7 +150,7 @@ public static class ParallelCodegen
         void Work()
         {
             for (int i; (i = Interlocked.Increment(ref next)) < count && failures.IsEmpty;)
-                try { EmitPartition(image, i, owned[i], target, objects[i], log); }
+                try { EmitPartition(image, i, owned[i], partitionHasCoro[i], target, objects[i], log); }
                 catch (Exception e) { failures.Enqueue(e); }
         }
         // The calling thread is one of the workers; the others get a stack as large as the main
@@ -130,7 +168,7 @@ public static class ParallelCodegen
         return objects;
     }
 
-    private static void EmitPartition(BitcodeImage image, int partition, HashSet<string> owned, TargetMachine target, string path, Action<string>? log)
+    private static void EmitPartition(BitcodeImage image, int partition, HashSet<string> owned, bool hasCoroutines, TargetMachine target, string path, Action<string>? log)
     {
         var context = LLVMContextCreate();
         try
@@ -151,6 +189,17 @@ public static class ParallelCodegen
             }
             try
             {
+                if (hasCoroutines)
+                {
+                    clock.Restart();
+                    LlvmModule.RunPasses(m, "coro-early,cgscc(coro-split),coro-cleanup,globaldce", machine);
+                    if (!NanFolding.NegativeDefaultFor(machine.Triple))
+                    {
+                        NanFolding.KeepNegationBeforeProduct(m);
+                        NanFolding.KeepMinMaxOrder(m);
+                    }
+                    log?.Invoke($"partition {partition} coroutines lowered in {clock.ElapsedMilliseconds} ms, rss {Rss()} MB");
+                }
                 clock.Restart();
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)
                     throw new InvalidOperationException($"LLVM code generation failed: {TakeMessage(error)}");
