@@ -15,20 +15,22 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 40-75 min shards against the 100 min job limit (#403, main runs at 5b790596 and f98a33e6).
 shard_count() {
   case "$1" in
-    x86-64|windows-x64|wasm32-wasi) echo 4 ;;
-    arm64|macos-arm64) echo 3 ;;
+    x86-64|windows-x64) echo 6 ;;
+    arm64|wasm32-wasi) echo 5 ;;
+    macos-arm64) echo 4 ;;
     *) echo "unknown platform: $1" >&2; return 1 ;;
   esac
 }
 
 # Samples a shard compiles and runs at once (tests/run.sh, CSHARPC_JOBS). GitHub's hosted runners
-# have 4 vCPUs (ubuntu, windows, ubuntu-24.04-arm) and 3 on macOS (macos-15 arm64); a compilation
-# is itself multi-threaded, so about one sample per core already keeps the cores busy while others
-# wait for the linker and the sample's own run. macOS: 2 at once took 19-25 min a shard (run
-# 42269384295), 3 took 16-19 min (run 42308195548); sequential it was 28-35.
+# have 4 vCPUs / 16 GB RAM (ubuntu, windows, ubuntu-24.04-arm) and 3 vCPUs / 7 GB RAM on macOS
+# (macos-15 arm64). Ordinary samples spend substantial wall time in single-threaded linking and process
+# execution, so 4 concurrent jobs keep 4-vCPU runners saturated while tests/run.sh still caps heavy
+# reflection-JSON samples to 1 active at a time under CSHARPC_HEAVY_MEMORY_MB (#671).
 jobs_for_platform() {
   case "$1" in
-    x86-64|arm64|windows-x64|wasm32-wasi|macos-arm64) echo 3 ;;
+    x86-64|arm64|windows-x64|wasm32-wasi) echo 4 ;;
+    macos-arm64) echo 3 ;;
     *) echo 1 ;;
   esac
 }
@@ -245,8 +247,9 @@ write_matrix_lines() {
     runner="$(platform_runner "$p")"
     shards="$(shard_count "$p")"
     local opt=all
-    # A reduced platform runs half the pairs (-O2 only), so it needs fewer shards for the same shard length.
-    if is_reduced_platform "$p"; then opt=-O2; shards=2; fi
+    # A reduced platform runs -O2 only on pull requests; keep 4 shards (4 diff + 1 suites = 5 concurrent macOS runners)
+    # so macOS diff shards finish near suites (macos-arm64) (~20 min) instead of stretching to 45 min (#671).
+    if is_reduced_platform "$p"; then opt=-O2; shards=4; fi
     shard=0
     while (( shard < shards )); do
       job="diff ($p $shard/$shards)"
@@ -785,7 +788,7 @@ cmd_self_check() {
   all="$(bash "$ROOT/tests/run.sh" --list | LC_ALL=C sort)"
   : >"$tmp/union"
   local i n
-  for n in 2 3 4; do
+  for n in 2 3 4 5 6; do
     : >"$tmp/union"
     for ((i = 0; i < n; i++)); do
       bash "$ROOT/tests/run.sh" --list --shard "$i/$n" >>"$tmp/union"

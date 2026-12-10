@@ -104,13 +104,18 @@ else
     [[ -n "$name" ]] && selected+=("$name")
   done < <(
     printf '%s\n' "${filtered[@]}" \
-      | awk -v heavy_file="$ROOT/tests/heavy-samples.txt" -v weight_file="$ROOT/tests/sample-weights.txt" '
+      | awk -v heavy_file="$ROOT/tests/heavy-samples.txt" -v serial_file="$ROOT/tests/serial-samples.txt" -v weight_file="$ROOT/tests/sample-weights.txt" '
           BEGIN {
             while ((getline line < heavy_file) > 0) {
               sub(/#.*/, "", line); gsub(/[[:space:]]/, "", line)
               if (line != "") heavy[line] = 1
             }
             close(heavy_file)
+            while ((getline line < serial_file) > 0) {
+              sub(/#.*/, "", line); gsub(/[[:space:]]/, "", line)
+              if (line != "") serial[line] = 1
+            }
+            close(serial_file)
             while ((getline line < weight_file) > 0) {
               sub(/#.*/, "", line); sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
               if (line != "" && split(line, f, /[[:space:]]+/) >= 2) weight[f[1]] = f[2] + 0
@@ -118,9 +123,11 @@ else
             close(weight_file)
           }
           {
-            is_h = ($1 in heavy) ? 0 : 1
-            w = ($1 in weight) ? weight[$1] : (is_h == 0 ? 180 : 10)
-            printf "%d\t%d\t%s\n", is_h, w, $1
+            tier = ($1 in heavy) ? 0 : (($1 in serial) ? 1 : 2)
+            base_w = ($1 in weight) ? weight[$1] : (tier == 0 ? 180 : 10)
+            # Serial samples run alone (1x concurrency instead of 3-4x), so weight them 3x for shard wall-time balance (#671).
+            w = (tier == 1) ? base_w * 3 : base_w
+            printf "%d\t%d\t%s\n", tier, w, $1
           }' \
       | LC_ALL=C sort -t $'\t' -k1,1n -k2,2nr -k3,3 \
       | awk -F '\t' -v n="$SHARD_COUNT" -v want="$SHARD_INDEX" '
@@ -319,20 +326,46 @@ JOBS="${CSHARPC_JOBS:-1}"
 # --repeat is for flake hunts, where concurrent neighbours would change what is measured; --via-il has its own build pool.
 (( REPEAT > 1 || VIA_IL == 1 )) && JOBS=1
 SERIAL=" " HEAVY=" "
+declare -A SAMPLE_WEIGHT=()
 if (( JOBS > 1 )); then
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%%#*}"; line="${line//[[:space:]]/}"
     [[ -n "$line" ]] && SERIAL+="$line "
   done < "$ROOT/tests/serial-samples.txt"
+  # Load weights so h_q and o_q launch heaviest-first inside each pass (eliminating single-core tails, #671).
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    read -r _wname _wval _ <<< "$line" || true
+    [[ -n "${_wname:-}" && -n "${_wval:-}" ]] && SAMPLE_WEIGHT["$_wname"]="$_wval"
+  done < "$ROOT/tests/sample-weights.txt"
   # At most one of these compiles at a time: three at once run a 16 GB runner out of memory (#590).
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%%#*}"; line="${line//[[:space:]]/}"
-    [[ -n "$line" ]] && HEAVY+="$line "
+    if [[ -n "$line" ]]; then
+      HEAVY+="$line "
+      [[ -z "${SAMPLE_WEIGHT[$line]:-}" ]] && SAMPLE_WEIGHT["$line"]=180
+    fi
   done < "$ROOT/tests/heavy-samples.txt"
   # The oracle hook (macOS and Windows) is built into a shared directory on first use: build it
   # before several samples need it at once.
   platform_oracle_hook || exit 1
 fi
+
+sort_queue_by_weight() { # queue array name -> reorder elements heaviest-first (tie-broken by index)
+  local -n _q=$1
+  (( ${#_q[@]} > 1 )) || return 0
+  local _idx _sname _w _sorted=()
+  while IFS= read -r _idx; do
+    [[ -n "$_idx" ]] && _sorted+=("$_idx")
+  done < <(
+    for _idx in "${_q[@]}"; do
+      _sname="${selected[_idx]}"
+      _w="${SAMPLE_WEIGHT[$_sname]:-10}"
+      printf '%d\t%d\n' "$_w" "$_idx"
+    done | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2n | cut -f2
+  )
+  _q=("${_sorted[@]}")
+}
 
 run_pass() { # opt rep
   local opt="$1" rep="$2" name i n=${#selected[@]} next=0 running=0 res heavy=""
@@ -393,6 +426,8 @@ run_pass() { # opt rep
       o_q+=("$i")
     fi
   done
+  sort_queue_by_weight h_q
+  sort_queue_by_weight o_q
 
   local hi=0 oi=0 hn=${#h_q[@]} on=${#o_q[@]}
   while (( hi < hn || oi < on )); do
