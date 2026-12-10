@@ -24,7 +24,8 @@ done
 if [[ -z "$lib" || "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then echo "SKIP toolchain: no LLVM 18 install with a clang next to libLLVM"; exit 0; fi
 real_clang="$(cd "$(dirname "$lib")/../bin" && pwd)/clang"
 
-"$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "compiler build failed"; exit 1; }
+[[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]] \
+  || "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "compiler build failed"; exit 1; }
 CSHARPC_DLL="$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll"
 echo 'System.Console.WriteLine("hi");' > "$WORK/hello.cs"
 

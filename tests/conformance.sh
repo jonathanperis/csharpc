@@ -120,10 +120,11 @@ if args.regen:
     sys.exit(1 if bad else 0)
 
 # ------------------------------------------------------------------------------------- run suite
-if not args.no_build:
+CSHARPC_DLL = os.path.join(ROOT, "src", "Csharpc", "bin", "Release", "net11.0", "csharpc.dll")
+if not (args.no_build or (os.environ.get("CSHARPC_NO_BUILD") == "1" and os.path.isfile(CSHARPC_DLL))):
     code, out, err = run([DOTNET, "build", os.path.join(ROOT, "src", "Csharpc"), "-c", "Release", "-v", "quiet", "-nologo"])
     if code != 0: print(out + err); sys.exit("csharpc build failed")
-CSHARPC = [DOTNET, os.path.join(ROOT, "src", "Csharpc", "bin", "Release", "net11.0", "csharpc.dll")]
+CSHARPC = [DOTNET, CSHARPC_DLL]
 
 UNSUPPORTED = re.compile(r"error CSLLVM0001: not supported by csharpc yet: (.*)")
 MISSING = re.compile(r"error CSLLVM0002: '(.*?)' has no implementation in the csharpc runtime yet")

@@ -189,7 +189,8 @@ if [[ -n "${CSHARPC_NATIVE:-}" ]]; then
   [[ -x "$CSHARPC_NATIVE" ]] || { echo "CSHARPC_NATIVE=$CSHARPC_NATIVE is not an executable"; exit 1; }
   CSHARPC=("$CSHARPC_NATIVE")
 else
-  "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "build failed"; exit 1; }
+  [[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]] \
+    || "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "build failed"; exit 1; }
   CSHARPC=("$DOTNET" "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll")
 fi
 

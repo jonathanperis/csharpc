@@ -13,12 +13,14 @@ runs:
   steps:
     - name: Build
       shell: bash
-      run: dotnet build src/Csharpc -c Release
+      run: |
+        dotnet build src/Csharpc -c Release
+        echo "CSHARPC_NO_BUILD=1" >> "$GITHUB_ENV"
 
     - name: Binary-size budgets
       shell: bash
       env:
-        CSHARPC_JOBS: 3
+        CSHARPC_JOBS: ${{ inputs.os == 'macos' && 3 || 4 }}
       run: tests/size.sh
 
     - name: Conformance corpus
@@ -38,14 +40,14 @@ runs:
       if: success() || failure()
       shell: bash
       env:
-        CSHARPC_JOBS: 3
+        CSHARPC_JOBS: ${{ inputs.os == 'macos' && 3 || 4 }}
       run: tests/programs.sh
 
     - name: Projects and dotnet build/run/publish integration
       if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
       shell: bash
       env:
-        CSHARPC_JOBS: 3
+        CSHARPC_JOBS: ${{ inputs.os == 'macos' && 3 || 4 }}
       run: tests/projects.sh
 
     # A C host entering csharpc output through its [UnmanagedCallersOnly(EntryPoint)] exports and __managed__Main (#294):
@@ -95,7 +97,7 @@ runs:
       if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
       shell: bash
       env:
-        CSHARPC_JOBS: 3
+        CSHARPC_JOBS: ${{ inputs.os == 'macos' && 3 || 4 }}
       run: tests/il.sh
 
     # Root discovery under pressure: a collection at every allocation (CSRT_GC_STRESS=1). Without the
