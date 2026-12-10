@@ -1,0 +1,11 @@
+str clone same=True val=hello
+str cmp null=1 same=0 lt=-1 gt=1
+str cmp bad=ArgumentException: Object must be of type String.
+str enum=hello
+int[] clone=10,20,30 same=False
+string[] clone=one,two type=String[] same=False
+dt clone: people cols=3 rows=0
+dt copy: people cols=3 rows=2
+  1 Ada [1,2]
+  2 Grace [3,4]
+ds clone: org tables=1 t0=people rows=0

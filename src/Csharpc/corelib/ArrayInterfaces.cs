@@ -21,10 +21,13 @@ namespace CsharpcCoreLib
             throw new NotSupportedException("csharpc: non-generic enumeration of an array created by the runtime is not supported yet.");
         public static void ICollection_CopyTo(Array a, Array array, int index) =>
             throw new NotSupportedException("csharpc: ICollection.CopyTo of an array created by the runtime is not supported yet.");
+        public static object ICloneable_Clone(Array a) =>
+            throw new NotSupportedException("csharpc: ICloneable.Clone of an array created by the runtime is not supported yet.");
     }
 
     internal static class SZArrayHelper<T>
     {
+        public static object ICloneable_Clone(T[] a) => a.Clone();
         // Non-generic ICollection over T[] (Array's implementation: CopyTo is Array.Copy into any array).
         public static int ICollection_get_Count(T[] a) => a.Length;
         public static bool ICollection_get_IsSynchronized(T[] a) => false;
@@ -246,8 +249,16 @@ namespace CsharpcCoreLib
     internal static class StringInterfaces
     {
         public static IEnumerator<char> IEnumerable1_GetEnumerator(string s) => new StringEnumerator(s);
+        public static IEnumerator IEnumerable_GetEnumerator(string s) => new StringEnumerator(s);
+        public static object ICloneable_Clone(string s) => s;
 
-        // IComparable<string> and IEquatable<string>: String's own CompareTo (culture-sensitive, as .NET's) and Equals (ordinal).
+        // IComparable, IComparable<string>, and IEquatable<string>: String's own CompareTo (culture-sensitive, as .NET's) and Equals (ordinal).
+        public static int IComparable_CompareTo(string s, object value)
+        {
+            if (value == null) return 1;
+            if (value is not string other) throw new ArgumentException("Object must be of type String.");
+            return s.CompareTo(other);
+        }
         public static int IComparable1_CompareTo(string s, string other) => s.CompareTo(other);
         public static bool IEquatable1_Equals(string s, string other) => s.Equals(other);
 

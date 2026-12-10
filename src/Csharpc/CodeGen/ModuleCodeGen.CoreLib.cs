@@ -54,12 +54,14 @@ public sealed partial class ModuleCodeGen
     /// <summary>Non-generic interfaces of T[] (System.Array) that csharpc implements.</summary>
     private static bool IsNonGenericArrayInterface(INamedTypeSymbol itf) =>
         itf.ToDisplayString() is "System.Collections.ICollection" or "System.Collections.IEnumerable" or "System.Collections.IList"
-            or "System.Collections.IStructuralComparable" or "System.Collections.IStructuralEquatable";
+            or "System.Collections.IStructuralComparable" or "System.Collections.IStructuralEquatable"
+            or "System.ICloneable";
 
     /// <summary>Non-generic interfaces whose members depend on the element type (boxing).</summary>
     private static bool NeedsElementTable(INamedTypeSymbol itf) =>
         !itf.IsGenericType && itf.ToDisplayString() is "System.Collections.IEnumerable" or "System.Collections.IList" or "System.Collections.ICollection"
-            or "System.Collections.IStructuralComparable" or "System.Collections.IStructuralEquatable";
+            or "System.Collections.IStructuralComparable" or "System.Collections.IStructuralEquatable"
+            or "System.ICloneable";
 
     public void RequestArrayInterface(INamedTypeSymbol itf)
     {
@@ -245,9 +247,11 @@ public sealed partial class ModuleCodeGen
 
     public void RequestStringInterface(INamedTypeSymbol itf)
     {
-        // Generic interfaces (IEnumerable<char> ...) and IConvertible have corelib helpers (StringInterfaces).
+        // Generic interfaces (IEnumerable<char> ...) and non-generic string interfaces have corelib helpers (StringInterfaces).
         foreach (var i in (IEnumerable<INamedTypeSymbol>)[itf, .. itf.AllInterfaces])
-            if ((i.IsGenericType || i.ToDisplayString() == "System.IConvertible") && _stringInterfaces.Add(i)) _pendingBuiltinInterfaces.Enqueue(i);
+            if ((i.IsGenericType || i.ToDisplayString() is "System.IConvertible" or "System.ICloneable" or "System.IComparable" or "System.Collections.IEnumerable")
+                && _stringInterfaces.Add(i))
+                _pendingBuiltinInterfaces.Enqueue(i);
     }
 
     /// <summary>Corelib helper implementing <paramref name="member"/> of <paramref name="itf"/> for arrays, if any.</summary>
