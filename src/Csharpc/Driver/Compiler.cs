@@ -67,351 +67,26 @@ public sealed class Compiler(CompilerOptions options)
         string[] coreLibDefines = [wasm ? "CSHARPC_TARGET_WASI" : windows ? "CSHARPC_TARGET_WINDOWS" : darwin ? "CSHARPC_TARGET_MACOS" : "CSHARPC_TARGET_LINUX",
             // The architecture (RuntimeInformation.ProcessArchitecture, the runtime identifier).
             wasm ? "CSHARPC_TARGET_WASM32" : triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal) ? "CSHARPC_TARGET_ARM64" : "CSHARPC_TARGET_X64"];
-        FrontendSettings settings;
-        IlProgram? mainProgram = null;
-        // NativeAOT's native-linking inputs (DirectPInvoke, DirectPInvokeList, NativeLibrary, NativeSystemLibrary, LinkerArg): the command
-        // line's and, for a project, those of every project in the compilation.
-        List<string> directPInvokeEntries = [.. options.DirectPInvokes], directPInvokeLists = [.. options.DirectPInvokeLists];
-        List<string> nativeLibraries = [.. options.NativeLibraries], nativeSystemLibraries = [.. options.NativeSystemLibraries], linkerArgs = [.. options.LinkerArgs];
-        if (options.Project is { } project)
-        {
-            var (projectSettings, root, all) = ProjectLoader.Load(project, options.Configuration, options.Verbose ? Console.Error : null, options.Properties,
-                RuntimeIdentifiers.FromTriple(triple) ?? (wasm ? null : RuntimeIdentifiers.Host));
-            Phase($"evaluate project ({all.Count} project(s), {projectSettings.Files.Count} file(s))");
-            // NativeAOT's hosting properties (NativeLib, ExportsFile, UnmanagedEntryPointsAssembly items); the command line's win.
-            if (options.NativeLib == NativeLibKind.None && root.NativeLib is { } nativeLib)
-                options.NativeLib = nativeLib.ToLowerInvariant() switch
-                {
-                    "shared" => NativeLibKind.Shared,
-                    "static" => NativeLibKind.Static,
-                    _ => NativeLibKind.None,
-                };
-            if (root.NativeLib is { } kind && !kind.Equals("Shared", StringComparison.OrdinalIgnoreCase) && !kind.Equals("Static", StringComparison.OrdinalIgnoreCase))
-                return Fail($"'{Path.GetFileName(project)}': NativeLib={kind}; expected Shared or Static");
-            options.ExportsFile ??= root.ExportsFile;
-            options.SplitInit |= root.CustomNativeMain;
-            options.UnmanagedEntryPointAssemblies.AddRange(root.UnmanagedEntryPointsAssemblies);
-            if (!root.OutputType.Equals("Exe", StringComparison.OrdinalIgnoreCase) && !root.OutputType.Equals("WinExe", StringComparison.OrdinalIgnoreCase)
-                && options.Emit == EmitKind.Exe && options.NativeLib == NativeLibKind.None)
-                return Fail($"'{Path.GetFileName(project)}' has OutputType={root.OutputType}; csharpc builds executables, or native libraries with NativeLib=Shared|Static (use --emit obj for a library object)");
-            foreach (var p in all.Where(p => p.UnresolvedReferences.Count > 0))
-                return Fail($"{Path.GetFileName(p.ProjectPath)}: <Reference> not found: {string.Join(", ", p.UnresolvedReferences)} (build the referenced assembly first, or give it a HintPath)");
-            options.DefaultOutputName = root.AssemblyName;
-            foreach (var p in all)
-            {
-                directPInvokeEntries.AddRange(p.DirectPInvokes);
-                directPInvokeLists.AddRange(p.DirectPInvokeLists);
-                nativeLibraries.AddRange(p.NativeLibraries);
-                nativeSystemLibraries.AddRange(p.NativeSystemLibraries);
-                linkerArgs.AddRange(p.LinkerArgs);
-            }
-            settings = projectSettings with
-            {
-                Defines = [.. projectSettings.Defines, .. options.Defines],
-                CoreLibDefines = [.. coreLibDefines, .. ProjectLoader.GlobalizationDefines(root.InvariantGlobalization, root.PredefinedCulturesOnly)],
-            };
-        }
-        else if (options.MainAssembly is { } mainAssembly)
-        {
-            // A program built by csc (ADR 0010, "The program as IL"): no sources; the assembly is an IL
-            // reference whose entry point is the program's, and what `dotnet app.dll` would read next to
-            // it (app.runtimeconfig.json) configures the runtime. File-based `#:` directives were
-            // already applied by the build that produced it.
-            try { mainProgram = IlProgram.Read(mainAssembly, RuntimeIdentifiers.FromTriple(triple), library: options.NativeLib != NativeLibKind.None); }
-            catch (InvalidOperationException e) { return Fail(e.Message); }
-            options.DefaultOutputName = mainProgram.Name;
-            settings = new FrontendSettings
-            {
-                Files = [],
-                Defines = [.. ProjectLoader.ImplicitDefines(options.Configuration), .. options.Defines],
-                CoreLibDefines = [.. coreLibDefines, .. ProjectLoader.GlobalizationDefines(
-                    mainProgram.Switch("System.Globalization.Invariant"), mainProgram.Switch("System.Globalization.PredefinedCulturesOnly"))],
-                RuntimeConfig = mainProgram.RuntimeConfig,
-                // The Roslyn compilation only binds; its name must not clash with the program assembly's.
-                AssemblyName = mainProgram.Name + ".csharpc",
-                AssemblyVersion = null,
-                IlReferencePaths = [mainAssembly, .. mainProgram.AppLocalAssemblies],
-                NativeAssets = mainProgram.NativeAssets,
-                // The shared frameworks the host would run it on (Microsoft.AspNetCore.App), as --framework adds them.
-                SharedFrameworks = mainProgram.Frameworks,
-            };
-        }
-        else
-        {
-            settings = new FrontendSettings
-            {
-                Files = options.Inputs,
-                Defines = [.. ProjectLoader.ImplicitDefines(options.Configuration), .. options.Defines],
-                GlobalUsings = options.ImplicitUsings ? RoslynFrontend.DefaultImplicitUsings : null,
-                CoreLibDefines = [.. coreLibDefines, .. FileGlobalization(options.Inputs)],
-                RuntimeConfig = options.Inputs.Count > 0 ? [.. ProjectLoader.FileBasedRuntimeConfig(options.Inputs[0])] : [],
-                AssemblyVersion = options.Inputs.Count > 0 ? ProjectLoader.FileBasedAssemblyVersion(options.Inputs[0]) : "1.0.0.0",
-                AssemblyInfo = options.Inputs.Count > 0 ? ProjectLoader.FileBasedAssemblyInfo(options.Inputs[0], options.Configuration) : null,
-            };
-        }
-        // NativeLib (docs/04-runtime.md, "Native hosting"): a static archive when the output is named like one.
-        if (options.NativeLib == NativeLibKind.Shared && options.Output is { } named
-            && (named.EndsWith(".a", StringComparison.OrdinalIgnoreCase) || named.EndsWith(".lib", StringComparison.OrdinalIgnoreCase)))
-            options.NativeLib = NativeLibKind.Static;
-        if (options.NativeLib != NativeLibKind.None && (wasm || windows || darwin))
-            return Fail($"NativeLib={options.NativeLib} for '{triple}' is not supported by csharpc yet (Linux only so far)");
-        if (options.NativeLib == NativeLibKind.Shared && options.Static)
-            return Fail("--static links an executable; a shared library (NativeLib=Shared) links against the host's libc");
-        if (options.SplitInit && (wasm || windows))
-            return Fail($"--splitinit (CustomNativeMain) for '{triple}' is not supported by csharpc yet");
-        if (UsesSystemResourceKeys(settings.RuntimeConfig))
-            return Fail(UseSystemResourceKeysUnsupported);
-        settings = settings with { RuntimeConfig = WithAotFeatureDefaults(settings.RuntimeConfig) };
-        options.RuntimeEvents = FrameworkIl.DefaultEventSourcesOn(settings.RuntimeConfig);
-        if (options.SharedFrameworks.Count > 0)
-            settings = settings with { SharedFrameworks = [.. settings.SharedFrameworks.Concat(options.SharedFrameworks).Distinct(StringComparer.OrdinalIgnoreCase)] };
-        // Assemblies without sources: bound against like any reference, compiled from IL (ADR 0010).
-        List<string> ilPaths = [.. settings.IlReferencePaths, .. options.References];
-        // .NET's native shims the framework IL calls, linked from the NativeAOT runtime pack (NativeAotPack).
-        var linkedShims = new SortedSet<string>(StringComparer.Ordinal);
-        // The types a preserialized .resx holds (System.Drawing.Point ...): converted at run time by their TypeConverter.
-        settings = settings with { ResourceTypes = mainProgram is null ? ResourceConverters.TypeNames(settings.EmbeddedResources)
-            : ResourceConverters.TypeNamesOfAssemblies([mainProgram.Path, .. mainProgram.AppLocalAssemblies]) };
-        try
-        {
-            var framework = FrameworkIl.Select(settings, ilPaths, options.FrameworkIl, options.FrameworkIlAutomatic, triple);
-            foreach (var choice in framework)
-            {
-                ilPaths.Add(choice.Path);
-                linkedShims.UnionWith(choice.NativeModules);
-                if (options.Verbose) Console.Error.WriteLine($"  framework IL: {choice.Name} ({choice.Reason})");
-            }
-            Phase($"choose framework IL ({framework.Count} assembl{(framework.Count == 1 ? "y" : "ies")})");
-        }
-        catch (InvalidOperationException e) { return Fail(e.Message); }
-        // The types of System.Private.CoreLib served from the framework's IL (CsharpcUpstream.dll, ADR 0023): IL assemblies of every compilation.
-        foreach (var upstream in UpstreamSlice.ShippedAssemblies)
-            if (!ilPaths.Contains(upstream, StringComparer.Ordinal)) ilPaths.Add(upstream);
-        // The corelib as a precompiled assembly (ADR 0015): after the framework choice, which must not
-        // follow the corelib's own references.
-        if (options.CoreLibIl && RoslynFrontend.CoreLibFiles() is { Count: > 0 } coreLibFiles)
-        {
-            try
-            {
-                var built = CoreLibAssembly.Ensure(coreLibFiles, ["CSHARPC", .. settings.Defines, .. settings.CoreLibDefines],
-                    RoslynFrontend.ReferenceAssemblies(), options.Verbose ? Console.Error : null);
-                ilPaths.Add(built.Path);
-                settings = settings with { CoreLibAsIl = true };
-            }
-            catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
-            {
-                return Fail(e.Message);
-            }
-            Phase("corelib assembly");
-        }
-        IlAssemblySet il;
-        try { il = IlAssemblySet.Load(ilPaths); }
-        catch (Exception e) when (e is InvalidOperationException or IOException or BadImageFormatException) { return Fail(e.Message); }
-        using var ilScope = il;
-        if (!il.IsEmpty)
-        {
-            var programIl = mainProgram is null ? null : il.Assemblies.First(a => string.Equals(a.Path, Path.GetFullPath(mainProgram.Path), StringComparison.Ordinal));
-            // Converter hooks for the program's resources are generated in the binding compilation, which must see the program's internals: before any binding.
-            var convertersFromIl = programIl is not null && settings.ResourceTypes.Count > 0
-                && IlInternals.GrantInternalsAccess(programIl.Reference, settings.AssemblyName!);
-            settings = settings with { IlReferences = il.References, IlSet = il, ProgramIl = programIl, ConvertersFromIl = convertersFromIl };
-            Phase($"load {il.Assemblies.Count} IL assembl{(il.Assemblies.Count == 1 ? "y" : "ies")}");
-        }
-        // Nullable analysis only produces warnings, never different code. Lowering uses a compilation
-        // with the nullable context disabled: with it enabled, Roslyn's CFG for `lock (System.Threading.Lock)`
-        // inside lambdas degrades to an Invalid operation. Warnings (-W) still come from the real settings.
-        var analyzed = RoslynFrontend.Analyze(settings);
-        var compilation = (Microsoft.CodeAnalysis.CSharp.CSharpCompilation)analyzed.WithOptions(
-            analyzed.Options.WithNullableContextOptions(Microsoft.CodeAnalysis.NullableContextOptions.Disable));
-        var diagnostics = RoslynFrontend.UserDiagnostics(options.ShowWarnings ? analyzed : compilation);
-        if (settings.Projects.Count > 1)
-        {
-            // Referenced projects are folded into one compilation for codegen (ADR 0006), but C#
-            // checks each project on its own, as `dotnet build` does.
-            var perProject = RoslynFrontend.ProjectDiagnostics(settings);
-            var mergedOnly = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error && !RoslynFrontend.DefiniteAssignmentErrors.Contains(d.Id)).ToList();
-            diagnostics = options.ShowWarnings ? perProject : [.. perProject.Where(d => d.Severity == DiagnosticSeverity.Error)];
-            if (!perProject.Any(d => d.Severity == DiagnosticSeverity.Error) && mergedOnly.Count > 0)
-            {
-                foreach (var d in mergedOnly) WriteDiagnostic(d.ToString(), isError: true);
-                return Fail("these errors only appear when the referenced projects are compiled together; csharpc folds ProjectReferences into one program and can't compile this combination yet");
-            }
-        }
-        Phase("parse + bind (Roslyn)");
-
-        var errors = 0;
-        foreach (var d in diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error || (options.ShowWarnings && d.Severity == DiagnosticSeverity.Warning)))
-        {
-            WriteDiagnostic(d.ToString(), d.Severity == DiagnosticSeverity.Error);
-            if (d.Severity == DiagnosticSeverity.Error) errors++;
-        }
-        // Entry-point errors (several Mains, a bad <StartupObject>) are compilation-level diagnostics
-        // that the per-tree diagnostics above don't include; only look for them when there's no entry
-        // point, since collecting them binds the whole corelib.
-        if (errors == 0 && options.Emit == EmitKind.Exe && options.NativeLib == NativeLibKind.None && mainProgram is null && compilation.GetEntryPoint(CancellationToken.None) is null)
-            foreach (var d in compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && d.Id is "CS0017" or "CS1555" or "CS1556" or "CS1558" or "CS5001" or "CS7022"))
-            {
-                WriteDiagnostic(d.ToString(), isError: true);
-                errors++;
-            }
-        if (errors > 0) return Fail($"{errors} error(s) from the C# front-end");
-
-        using var llvm = new LlvmContext();
-        // Local value names ("%add", "%call3", block labels) only matter to someone reading the IR: they
-        // cost a string-map entry per value in the program's memory and again in every partition's copy.
-        // Globals keep theirs; --emit llvm-ir|llvm-bc, or CSHARPC_KEEP_VALUE_NAMES=1, keeps the rest.
-        if (options.Emit is not (EmitKind.LlvmIr or EmitKind.LlvmBc) && Environment.GetEnvironmentVariable("CSHARPC_KEEP_VALUE_NAMES") != "1")
-            Native.LLVMContextSetDiscardValueNames(llvm.Ref, 1);
-        using var target = TargetMachine.Create(options.Target, options.OptLevel switch
-        {
-            0 => LLVMCodeGenOptLevel.None,
-            1 => LLVMCodeGenOptLevel.Less,
-            3 => LLVMCodeGenOptLevel.Aggressive,
-            _ => LLVMCodeGenOptLevel.Default,
-        }, options.Cpu, options.Features);
-        // x86-64 returns a struct's third and later float members on the x87 stack, which quiets signalling NaNs (#619).
-        llvm.AvoidX87Returns = target.IsX86_64;
-        using var module = new LlvmModule(llvm, mainProgram?.Name ?? compilation.AssemblyName ?? "program");
-        module.ConfigureFor(target);
-        module.SourceFileName = settings.Files.Count > 0 ? settings.Files[0] : mainProgram?.Path ?? "program";
-
-        // Codegen binds against a nullable-oblivious copy of the compilation: nullability never affects
-        // generated code, and Roslyn's nullable re-inference can surface error types in IOperation
-        // (e.g. `Select` over an array of tuples with mixed element names yields `Select<T, ?>`).
-        // IL assemblies are imported with their private and internal members: layouts need every field.
-        var codegenOptions = compilation.Options.WithNullableContextOptions(NullableContextOptions.Disable);
-        if (!il.IsEmpty) codegenOptions = codegenOptions.WithMetadataImportOptions(MetadataImportOptions.All);
-        var codegenCompilation = MethodGroupRewriter.Rewrite(compilation.WithOptions(codegenOptions));
-        if (!il.IsEmpty) il.Bind(codegenCompilation);
-        IlAssembly? mainIl = null;
-        IMethodSymbol? entryPoint = null;
-        if (mainProgram is not null)
-        {
-            mainIl = il.Assemblies.First(a => string.Equals(a.Path, mainProgram.Path, StringComparison.Ordinal));
-            if (mainProgram.EntryPointToken != 0)
-            {
-                entryPoint = mainIl.Definition(System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(mainProgram.EntryPointToken)) as IMethodSymbol;
-                if (entryPoint is null) return Fail($"'{mainProgram.Path}': its entry point token 0x{mainProgram.EntryPointToken:X8} is not a method");
-            }
-        }
-        // Stack traces cost a landing pad per call site: only for programs that can look at one.
-        StackTraceInfo? stackTraces = null;
-        if (mainIl is not null)
-        {
-            // The program as IL: names from its metadata, lines from the PDB csc wrote beside it.
-            if (options.StackTraces || StackTraceInfo.IlMayObserve(mainIl.Reader))
-            {
-                stackTraces = new StackTraceInfo(mainIl);
-                Phase($"stack-trace metadata (IL + PDB, {(stackTraces.HasPdb ? "ok" : "no PDB")})");
-            }
-        }
-        else if (options.StackTraces || StackTraceInfo.FindObservation(compilation) is not null)
-        {
-            var symbols = settings.Symbols ?? new DebugSymbolSettings { Optimize = options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase) };
-            stackTraces = new StackTraceInfo(compilation, symbols);
-            Phase($"stack-trace metadata (emit + PDB, {(stackTraces.HasPdb ? "ok" : "failed")})");
-        }
-        // DirectPInvoke entries, and the files that satisfy them (NativeLibrary items, and static archives among the packages'
-        // native assets named like a DirectPInvoke library: lib<name>.a, <name>.a, <name>.lib).
-        HashSet<string> directPInvokes = new(StringComparer.Ordinal);
-        foreach (var entry in directPInvokeEntries) if (entry.Trim() is { Length: > 0 } trimmed) directPInvokes.Add(trimmed);
-        foreach (var list in directPInvokeLists)
-        {
-            if (!File.Exists(list)) return Fail($"DirectPInvokeList: file '{list}' not found");
-            foreach (var line in File.ReadLines(list))
-                if (line.Trim() is { Length: > 0 } entry && !entry.StartsWith('#')) directPInvokes.Add(entry);
-        }
-        var nativeAssetArchives = settings.NativeAssets.Where(IsStaticArchive).ToList();
-        foreach (var archive in nativeAssetArchives)
-            if (NativeArchiveNames(Path.GetFileName(archive)).Any(name => directPInvokes.Contains(name) || directPInvokes.Any(d => d.StartsWith(name + "!", StringComparison.Ordinal)))
-                && !nativeLibraries.Contains(archive))
-                nativeLibraries.Add(archive);
-        foreach (var library in nativeLibraries)
-            if ((IsNativeLibraryFile(library) || library.Contains(Path.DirectorySeparatorChar) || library.Contains('/')) && !File.Exists(library))
-                return Fail($"NativeLibrary: file '{library}' not found");
-        string[] nativeLinkArguments = [.. nativeLibraries, .. nativeSystemLibraries.Select(n => "-l" + n), .. linkerArgs];
-        var codegen = new ModuleCodeGen(codegenCompilation, llvm, module, target)
-        {
-            DirectPInvokes = directPInvokes,
-            StackTraces = stackTraces,
-            SharedGenerics = options.SharedGenerics,
-            ProgramCompilation = mainIl is null ? compilation : null,
-            SourceOptimized = settings.Symbols?.Optimize ?? options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase),
-            CfgDump = options.DumpCfg ? Console.Out : null,
-            IlDump = options.DumpIl ? Console.Out : null,
-            Il = il,
-            MainIl = mainIl,
-            EntryPoint = entryPoint,
-            IlSurvey = options.IlSurvey,
-            IlSurveyAssemblies = options.IlSurveyAssemblies,
-            IlSurveyShard = options.IlSurveyShard,
-            RuntimeConfig = settings.RuntimeConfig,
-            ProjectAnnotations = path => RoslynFrontend.NullableOf(settings.Projects.FirstOrDefault(p => p.Files.Any(f => string.Equals(Path.GetFullPath(f), path, StringComparison.Ordinal)))?.Nullable ?? settings.Nullable).AnnotationsEnabled(),
-            ProgramResources = [.. settings.EmbeddedResources.Select(r => new ProgramResourceData(r.Assembly, r.Name, File.ReadAllBytes(r.Path)))],
-            ProgramAssemblies = mainIl is null ? ProgramAssembly.From(settings, codegenCompilation.AssemblyName ?? "program") : [],
-            LinkedShims = linkedShims,
-            GcNursery = options.GcNursery,
-            GcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm,
-            AllowUnsupported = options.AllowUnsupported,
-            Hosting = new NativeHosting
-            {
-                NativeLib = options.NativeLib != NativeLibKind.None,
-                SplitInit = options.SplitInit,
-                EntryPointAssemblies = [.. options.UnmanagedEntryPointAssemblies.Select(ParseEntryPointAssembly)],
-            },
-        };
-        using var debugInfo = options.Debug
-            ? codegen.Debug = new DebugInfo(codegen, settings.Files.Count > 0 ? settings.Files[0] : "program.cs", options.OptLevel > 0)
-            : null;
-        try
-        {
-            codegen.Generate();
-            codegen.RepairFailedLowerings(); // --allow-unsupported only
-            if (options.GcNursery) codegen.InsertWriteBarriers();
-            else if (codegen.GcConcurrent) codegen.InsertConcurrentBarriers();
-        }
-        catch (CompileError e)
-        {
-            if (Environment.GetEnvironmentVariable("CSHARPC_TRACE") == "1") Console.Error.WriteLine(e.StackTrace);
-            codegen.Errors.Add(e);
-        }
-        debugInfo?.Finish();
-        Phase("lower CFG -> LLVM IR");
-        if (options.Verbose) Console.Error.WriteLine($"             {codegen.Stats}");
-        // The managed heap peaks with lowering (Roslyn's bound bodies and CFGs, released by Generate):
-        // when there were many, hand the memory back before LLVM allocates its own peak (a full
-        // compacting collection costs ~0.1 s, so not for small programs).
-        // Programs lowered from IL (Roslyn hosted from its package: ~120 000 IL methods, 2 Roslyn CFGs) peak there too.
-        if (codegen.Stats.CfgBuilt + codegen.Stats.IlMethods >= 500)
+        var lowered = Lower(triple, darwin, windows, wasm, coreLibDefines, out var exitCode);
+        if (lowered is null) return exitCode;
+        using var llvm = lowered.Llvm;
+        using var target = lowered.Target;
+        using var module = lowered.Module;
+        var hasCoroutines = lowered.HasCoroutines;
+        var nativeExports = lowered.NativeExports;
+        var hostEntrySymbols = lowered.HostEntrySymbols;
+        var linkedShims = lowered.LinkedShims;
+        var nativeLinkArguments = lowered.NativeLinkArguments;
+        var nativeAssets = lowered.NativeAssets;
+        // Front-end and lowering state (Roslyn compilations, IL assemblies, ModuleCodeGen) is now out of scope
+        // and disposed; collect before LLVM allocates its own peak (#667).
+        if (lowered.ReleaseMemory)
         {
             GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            MemoryBudget.ReturnFreedMemory();
             Phase("release front-end memory");
         }
-
-        if (stackTraces is not null) codegen.Warnings.AddRange(stackTraces.Warnings);
-        foreach (var w in codegen.Warnings.DistinctBy(w => w.Format()))
-        {
-            WriteDiagnostic(AsWarning(w.Format()), isError: false);
-        }
-        // --allow-unsupported: the errors it linked anyway, as warnings with the same code and text, and what that means at run time.
-        if (codegen.ConvertedErrors.Count > 0)
-        {
-            var converted = codegen.ConvertedErrors.DistinctBy(e => e.Format()).ToList();
-            foreach (var e in converted) WriteDiagnostic(AsWarning(e.Format()), isError: false);
-            WriteDiagnostic($"csharpc: warning : {converted.Count} construct(s) not supported by csharpc yet were compiled as stubs (--allow-unsupported): "
-                + "the program may throw NotSupportedException at run time", isError: false);
-        }
-        // --generateunmanagedentrypoints itself is harmless everywhere (NativeAOT's targets pass System.Private.CoreLib,HIDDEN for
-        // every PublishAot project); an export it actually produces is not supported on these targets yet.
-        if (codegen.NativeExports.Count > 0 && (wasm || windows))
-            codegen.Errors.Add(new CompileError("CSLLVM0011", $"[UnmanagedCallersOnly(EntryPoint = \"{codegen.NativeExports[0].Name}\")] exports for '{triple}' are not supported by csharpc yet",
-                codegen.NativeExports[0].Method.Locations.FirstOrDefault()));
-        if (codegen.Errors.Count > 0)
-        {
-            var distinct = codegen.Errors.DistinctBy(e => e.Format()).ToList();
-            foreach (var e in distinct) WriteDiagnostic(e.Format(), isError: true);
-            return Fail($"{distinct.Count} construct(s) not supported by csharpc yet");
-        }
+        lowered = null;
 
         if (!module.Verify(out var verifyError))
         {
@@ -439,7 +114,7 @@ public sealed class Compiler(CompilerOptions options)
         var runtimeLto = wasm || (options.Emit == EmitKind.Exe && options.OptLevel > 0 && options.RuntimeLto && options.Sanitize is null);
         if (runtimeLto)
         {
-            RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. codegen.NativeExports.Select(e => e.Name), .. codegen.HostEntrySymbols]);
+            RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols]);
             // Everything but main is internal now: drop the runtime code this program never reaches
             // before the (much more expensive) optimization pipeline sees it.
             module.RunPasses("globaldce", target);
@@ -452,7 +127,7 @@ public sealed class Compiler(CompilerOptions options)
             Phase("lower exceptions to explicit propagation (wasm)");
         }
 
-        if (options.OptLevel == 0 && codegen.HasCoroutines)
+        if (options.OptLevel == 0 && hasCoroutines)
         {
             // async methods / iterators are LLVM coroutines: CoroSplit must run even at -O0. Only the coroutine passes of LLVM's O0
             // pipeline (buildO0DefaultPipeline), not its always-inliner: -O0 inlines nothing in a program without coroutines either, and
@@ -479,7 +154,7 @@ public sealed class Compiler(CompilerOptions options)
             var heapToStack = options.StackAllocation && !wasm && !options.GcNursery && !options.GcConcurrent;
             var pipeline = options.SizeLevel switch { 1 => "default<Os>", 2 => "default<Oz>", _ => $"default<O{options.OptLevel}>" };
             if (options.SizeLevel > 0) Optimizations.MarkOptimizeForSize(module, llvm, minimize: options.SizeLevel == 2);
-            if (codegen.HasCoroutines) Optimizations.KeepStackAddressAggregatesOutOfInliner(module, llvm);
+            if (hasCoroutines) Optimizations.KeepStackAddressAggregatesOutOfInliner(module, llvm);
             // Operations the optimizer may fold to a NaN keep the target's NaN rules (#538).
             NanFolding.SetTarget(target.Triple);
             var guardedNaNs = NanFolding.Guard(module.Ref);
@@ -526,14 +201,14 @@ public sealed class Compiler(CompilerOptions options)
             ? Path.Combine(Path.GetTempPath(), $"csharpc-{Environment.ProcessId}-{Path.GetFileNameWithoutExtension(output)}.exports") : null);
         if (exportsFile is not null)
             // (A shared library's __managed__Main is exported too, as NativeAOT's targets add it for CustomNativeMain.)
-            toolchain.WriteExportsFile(exportsFile, (exportDynamic ? codegen.NativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
-                .Concat(options.NativeLib == NativeLibKind.Shared ? codegen.HostEntrySymbols : []));
+            toolchain.WriteExportsFile(exportsFile, (exportDynamic ? nativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
+                .Concat(options.NativeLib == NativeLibKind.Shared ? hostEntrySymbols : []));
         // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
         // PublishAot project, and an executable without exports needs none (on Windows and wasm, where exports are refused, a
         // version script is not even a linker input).
-        var exports = codegen.NativeExports.Count > 0 || codegen.HostEntrySymbols.Count > 0 || options.NativeLib != NativeLibKind.None;
+        var exports = nativeExports.Count > 0 || hostEntrySymbols.Count > 0 || options.NativeLib != NativeLibKind.None;
         var hosting = !exports ? null
-            : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. codegen.NativeExports.Select(e => e.Name), .. codegen.HostEntrySymbols],
+            : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols],
                 windows || wasm ? null : exportsFile);
         switch (options.Emit)
         {
@@ -586,8 +261,8 @@ public sealed class Compiler(CompilerOptions options)
         if (options.Emit != EmitKind.Exe) Phase("emit");
         // The packages' native libraries for the target (NuGet's runtimes/<rid>/native) go next to the executable, where
         // P/Invoke probing looks first (csrt_pinvoke_load_library), as `dotnet publish` places them for the host.
-        if (options.Emit == EmitKind.Exe && settings.NativeAssets.Count > 0 && Path.GetDirectoryName(Path.GetFullPath(output)) is { } assetDirectory)
-            foreach (var asset in settings.NativeAssets.Where(a => !IsStaticArchive(a)))
+        if (options.Emit == EmitKind.Exe && nativeAssets.Length > 0 && Path.GetDirectoryName(Path.GetFullPath(output)) is { } assetDirectory)
+            foreach (var asset in nativeAssets.Where(a => !IsStaticArchive(a)))
             {
                 var destination = Path.Combine(assetDirectory, Path.GetFileName(asset));
                 if (!string.Equals(Path.GetFullPath(asset), destination, StringComparison.Ordinal)) File.Copy(asset, destination, overwrite: true);
@@ -595,6 +270,420 @@ public sealed class Compiler(CompilerOptions options)
             }
         if (options.Verbose) Console.Error.WriteLine($"csharpc: wrote {output}");
         return 0;
+    }
+
+    private sealed record LoweredProgram(
+        LlvmContext Llvm,
+        TargetMachine Target,
+        LlvmModule Module,
+        bool HasCoroutines,
+        List<(string Name, bool Hidden)> NativeExports,
+        List<string> HostEntrySymbols,
+        SortedSet<string> LinkedShims,
+        string[] NativeLinkArguments,
+        string[] NativeAssets,
+        bool ReleaseMemory);
+
+    /// <summary>
+    /// Runs the front-end (project evaluation, IL loading, Roslyn binding) and CFG/IL -> LLVM IR lowering
+    /// in its own frame so every front-end and codegen object becomes unreachable before LLVM optimizes
+    /// or code-generates the module (#667).
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private LoweredProgram? Lower(string triple, bool darwin, bool windows, bool wasm, string[] coreLibDefines, out int exitCode)
+    {
+        exitCode = 0;
+        FrontendSettings settings;
+        IlProgram? mainProgram = null;
+        // NativeAOT's native-linking inputs (DirectPInvoke, DirectPInvokeList, NativeLibrary, NativeSystemLibrary, LinkerArg): the command
+        // line's and, for a project, those of every project in the compilation.
+        List<string> directPInvokeEntries = [.. options.DirectPInvokes], directPInvokeLists = [.. options.DirectPInvokeLists];
+        List<string> nativeLibraries = [.. options.NativeLibraries], nativeSystemLibraries = [.. options.NativeSystemLibraries], linkerArgs = [.. options.LinkerArgs];
+        if (options.Project is { } project)
+        {
+            var (projectSettings, root, all) = ProjectLoader.Load(project, options.Configuration, options.Verbose ? Console.Error : null, options.Properties,
+                RuntimeIdentifiers.FromTriple(triple) ?? (wasm ? null : RuntimeIdentifiers.Host));
+            Phase($"evaluate project ({all.Count} project(s), {projectSettings.Files.Count} file(s))");
+            // NativeAOT's hosting properties (NativeLib, ExportsFile, UnmanagedEntryPointsAssembly items); the command line's win.
+            if (options.NativeLib == NativeLibKind.None && root.NativeLib is { } nativeLib)
+                options.NativeLib = nativeLib.ToLowerInvariant() switch
+                {
+                    "shared" => NativeLibKind.Shared,
+                    "static" => NativeLibKind.Static,
+                    _ => NativeLibKind.None,
+                };
+            if (root.NativeLib is { } kind && !kind.Equals("Shared", StringComparison.OrdinalIgnoreCase) && !kind.Equals("Static", StringComparison.OrdinalIgnoreCase))
+            {
+                exitCode = Fail($"'{Path.GetFileName(project)}': NativeLib={kind}; expected Shared or Static");
+                return null;
+            }
+            options.ExportsFile ??= root.ExportsFile;
+            options.SplitInit |= root.CustomNativeMain;
+            options.UnmanagedEntryPointAssemblies.AddRange(root.UnmanagedEntryPointsAssemblies);
+            if (!root.OutputType.Equals("Exe", StringComparison.OrdinalIgnoreCase) && !root.OutputType.Equals("WinExe", StringComparison.OrdinalIgnoreCase)
+                && options.Emit == EmitKind.Exe && options.NativeLib == NativeLibKind.None)
+            {
+                exitCode = Fail($"'{Path.GetFileName(project)}' has OutputType={root.OutputType}; csharpc builds executables, or native libraries with NativeLib=Shared|Static (use --emit obj for a library object)");
+                return null;
+            }
+            foreach (var p in all.Where(p => p.UnresolvedReferences.Count > 0))
+            {
+                exitCode = Fail($"{Path.GetFileName(p.ProjectPath)}: <Reference> not found: {string.Join(", ", p.UnresolvedReferences)} (build the referenced assembly first, or give it a HintPath)");
+                return null;
+            }
+            options.DefaultOutputName = root.AssemblyName;
+            foreach (var p in all)
+            {
+                directPInvokeEntries.AddRange(p.DirectPInvokes);
+                directPInvokeLists.AddRange(p.DirectPInvokeLists);
+                nativeLibraries.AddRange(p.NativeLibraries);
+                nativeSystemLibraries.AddRange(p.NativeSystemLibraries);
+                linkerArgs.AddRange(p.LinkerArgs);
+            }
+            settings = projectSettings with
+            {
+                Defines = [.. projectSettings.Defines, .. options.Defines],
+                CoreLibDefines = [.. coreLibDefines, .. ProjectLoader.GlobalizationDefines(root.InvariantGlobalization, root.PredefinedCulturesOnly)],
+            };
+        }
+        else if (options.MainAssembly is { } mainAssembly)
+        {
+            // A program built by csc (ADR 0010, "The program as IL"): no sources; the assembly is an IL
+            // reference whose entry point is the program's, and what `dotnet app.dll` would read next to
+            // it (app.runtimeconfig.json) configures the runtime. File-based `#:` directives were
+            // already applied by the build that produced it.
+            try { mainProgram = IlProgram.Read(mainAssembly, RuntimeIdentifiers.FromTriple(triple), library: options.NativeLib != NativeLibKind.None); }
+            catch (InvalidOperationException e) { exitCode = Fail(e.Message); return null; }
+            options.DefaultOutputName = mainProgram.Name;
+            settings = new FrontendSettings
+            {
+                Files = [],
+                Defines = [.. ProjectLoader.ImplicitDefines(options.Configuration), .. options.Defines],
+                CoreLibDefines = [.. coreLibDefines, .. ProjectLoader.GlobalizationDefines(
+                    mainProgram.Switch("System.Globalization.Invariant"), mainProgram.Switch("System.Globalization.PredefinedCulturesOnly"))],
+                RuntimeConfig = mainProgram.RuntimeConfig,
+                // The Roslyn compilation only binds; its name must not clash with the program assembly's.
+                AssemblyName = mainProgram.Name + ".csharpc",
+                AssemblyVersion = null,
+                IlReferencePaths = [mainAssembly, .. mainProgram.AppLocalAssemblies],
+                NativeAssets = mainProgram.NativeAssets,
+                // The shared frameworks the host would run it on (Microsoft.AspNetCore.App), as --framework adds them.
+                SharedFrameworks = mainProgram.Frameworks,
+            };
+        }
+        else
+        {
+            settings = new FrontendSettings
+            {
+                Files = options.Inputs,
+                Defines = [.. ProjectLoader.ImplicitDefines(options.Configuration), .. options.Defines],
+                GlobalUsings = options.ImplicitUsings ? RoslynFrontend.DefaultImplicitUsings : null,
+                CoreLibDefines = [.. coreLibDefines, .. FileGlobalization(options.Inputs)],
+                RuntimeConfig = options.Inputs.Count > 0 ? [.. ProjectLoader.FileBasedRuntimeConfig(options.Inputs[0])] : [],
+                AssemblyVersion = options.Inputs.Count > 0 ? ProjectLoader.FileBasedAssemblyVersion(options.Inputs[0]) : "1.0.0.0",
+                AssemblyInfo = options.Inputs.Count > 0 ? ProjectLoader.FileBasedAssemblyInfo(options.Inputs[0], options.Configuration) : null,
+            };
+        }
+        // NativeLib (docs/04-runtime.md, "Native hosting"): a static archive when the output is named like one.
+        if (options.NativeLib == NativeLibKind.Shared && options.Output is { } named
+            && (named.EndsWith(".a", StringComparison.OrdinalIgnoreCase) || named.EndsWith(".lib", StringComparison.OrdinalIgnoreCase)))
+            options.NativeLib = NativeLibKind.Static;
+        if (options.NativeLib != NativeLibKind.None && (wasm || windows || darwin))
+        {
+            exitCode = Fail($"NativeLib={options.NativeLib} for '{triple}' is not supported by csharpc yet (Linux only so far)");
+            return null;
+        }
+        if (options.NativeLib == NativeLibKind.Shared && options.Static)
+        {
+            exitCode = Fail("--static links an executable; a shared library (NativeLib=Shared) links against the host's libc");
+            return null;
+        }
+        if (options.SplitInit && (wasm || windows))
+        {
+            exitCode = Fail($"--splitinit (CustomNativeMain) for '{triple}' is not supported by csharpc yet");
+            return null;
+        }
+        if (UsesSystemResourceKeys(settings.RuntimeConfig))
+        {
+            exitCode = Fail(UseSystemResourceKeysUnsupported);
+            return null;
+        }
+        settings = settings with { RuntimeConfig = WithAotFeatureDefaults(settings.RuntimeConfig) };
+        options.RuntimeEvents = FrameworkIl.DefaultEventSourcesOn(settings.RuntimeConfig);
+        if (options.SharedFrameworks.Count > 0)
+            settings = settings with { SharedFrameworks = [.. settings.SharedFrameworks.Concat(options.SharedFrameworks).Distinct(StringComparer.OrdinalIgnoreCase)] };
+        // Assemblies without sources: bound against like any reference, compiled from IL (ADR 0010).
+        List<string> ilPaths = [.. settings.IlReferencePaths, .. options.References];
+        // .NET's native shims the framework IL calls, linked from the NativeAOT runtime pack (NativeAotPack).
+        var linkedShims = new SortedSet<string>(StringComparer.Ordinal);
+        // The types a preserialized .resx holds (System.Drawing.Point ...): converted at run time by their TypeConverter.
+        settings = settings with { ResourceTypes = mainProgram is null ? ResourceConverters.TypeNames(settings.EmbeddedResources)
+            : ResourceConverters.TypeNamesOfAssemblies([mainProgram.Path, .. mainProgram.AppLocalAssemblies]) };
+        try
+        {
+            var framework = FrameworkIl.Select(settings, ilPaths, options.FrameworkIl, options.FrameworkIlAutomatic, triple);
+            foreach (var choice in framework)
+            {
+                ilPaths.Add(choice.Path);
+                linkedShims.UnionWith(choice.NativeModules);
+                if (options.Verbose) Console.Error.WriteLine($"  framework IL: {choice.Name} ({choice.Reason})");
+            }
+            Phase($"choose framework IL ({framework.Count} assembl{(framework.Count == 1 ? "y" : "ies")})");
+        }
+        catch (InvalidOperationException e) { exitCode = Fail(e.Message); return null; }
+        // The types of System.Private.CoreLib served from the framework's IL (CsharpcUpstream.dll, ADR 0023): IL assemblies of every compilation.
+        foreach (var upstream in UpstreamSlice.ShippedAssemblies)
+            if (!ilPaths.Contains(upstream, StringComparer.Ordinal)) ilPaths.Add(upstream);
+        // The corelib as a precompiled assembly (ADR 0015): after the framework choice, which must not
+        // follow the corelib's own references.
+        if (options.CoreLibIl && RoslynFrontend.CoreLibFiles() is { Count: > 0 } coreLibFiles)
+        {
+            try
+            {
+                var built = CoreLibAssembly.Ensure(coreLibFiles, ["CSHARPC", .. settings.Defines, .. settings.CoreLibDefines],
+                    RoslynFrontend.ReferenceAssemblies(), options.Verbose ? Console.Error : null);
+                ilPaths.Add(built.Path);
+                settings = settings with { CoreLibAsIl = true };
+            }
+            catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                exitCode = Fail(e.Message);
+                return null;
+            }
+            Phase("corelib assembly");
+        }
+        IlAssemblySet il;
+        try { il = IlAssemblySet.Load(ilPaths); }
+        catch (Exception e) when (e is InvalidOperationException or IOException or BadImageFormatException) { exitCode = Fail(e.Message); return null; }
+        using var ilScope = il;
+        if (!il.IsEmpty)
+        {
+            var programIl = mainProgram is null ? null : il.Assemblies.First(a => string.Equals(a.Path, Path.GetFullPath(mainProgram.Path), StringComparison.Ordinal));
+            // Converter hooks for the program's resources are generated in the binding compilation, which must see the program's internals: before any binding.
+            var convertersFromIl = programIl is not null && settings.ResourceTypes.Count > 0
+                && IlInternals.GrantInternalsAccess(programIl.Reference, settings.AssemblyName!);
+            settings = settings with { IlReferences = il.References, IlSet = il, ProgramIl = programIl, ConvertersFromIl = convertersFromIl };
+            Phase($"load {il.Assemblies.Count} IL assembl{(il.Assemblies.Count == 1 ? "y" : "ies")}");
+        }
+        // Nullable analysis only produces warnings, never different code. Lowering uses a compilation
+        // with the nullable context disabled: with it enabled, Roslyn's CFG for `lock (System.Threading.Lock)`
+        // inside lambdas degrades to an Invalid operation. Warnings (-W) still come from the real settings.
+        var analyzed = RoslynFrontend.Analyze(settings);
+        var compilation = (Microsoft.CodeAnalysis.CSharp.CSharpCompilation)analyzed.WithOptions(
+            analyzed.Options.WithNullableContextOptions(Microsoft.CodeAnalysis.NullableContextOptions.Disable));
+        var diagnostics = RoslynFrontend.UserDiagnostics(options.ShowWarnings ? analyzed : compilation);
+        if (settings.Projects.Count > 1)
+        {
+            // Referenced projects are folded into one compilation for codegen (ADR 0006), but C#
+            // checks each project on its own, as `dotnet build` does.
+            var perProject = RoslynFrontend.ProjectDiagnostics(settings);
+            var mergedOnly = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error && !RoslynFrontend.DefiniteAssignmentErrors.Contains(d.Id)).ToList();
+            diagnostics = options.ShowWarnings ? perProject : [.. perProject.Where(d => d.Severity == DiagnosticSeverity.Error)];
+            if (!perProject.Any(d => d.Severity == DiagnosticSeverity.Error) && mergedOnly.Count > 0)
+            {
+                foreach (var d in mergedOnly) WriteDiagnostic(d.ToString(), isError: true);
+                exitCode = Fail("these errors only appear when the referenced projects are compiled together; csharpc folds ProjectReferences into one program and can't compile this combination yet");
+                return null;
+            }
+        }
+        Phase("parse + bind (Roslyn)");
+
+        var errors = 0;
+        foreach (var d in diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error || (options.ShowWarnings && d.Severity == DiagnosticSeverity.Warning)))
+        {
+            WriteDiagnostic(d.ToString(), d.Severity == DiagnosticSeverity.Error);
+            if (d.Severity == DiagnosticSeverity.Error) errors++;
+        }
+        // Entry-point errors (several Mains, a bad <StartupObject>) are compilation-level diagnostics
+        // that the per-tree diagnostics above don't include; only look for them when there's no entry
+        // point, since collecting them binds the whole corelib.
+        if (errors == 0 && options.Emit == EmitKind.Exe && options.NativeLib == NativeLibKind.None && mainProgram is null && compilation.GetEntryPoint(CancellationToken.None) is null)
+            foreach (var d in compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && d.Id is "CS0017" or "CS1555" or "CS1556" or "CS1558" or "CS5001" or "CS7022"))
+            {
+                WriteDiagnostic(d.ToString(), isError: true);
+                errors++;
+            }
+        if (errors > 0) { exitCode = Fail($"{errors} error(s) from the C# front-end"); return null; }
+
+        var llvm = new LlvmContext();
+        TargetMachine? target = null;
+        LlvmModule? module = null;
+        try
+        {
+            // Local value names ("%add", "%call3", block labels) only matter to someone reading the IR: they
+            // cost a string-map entry per value in the program's memory and again in every partition's copy.
+            // Globals keep theirs; --emit llvm-ir|llvm-bc, or CSHARPC_KEEP_VALUE_NAMES=1, keeps the rest.
+            if (options.Emit is not (EmitKind.LlvmIr or EmitKind.LlvmBc) && Environment.GetEnvironmentVariable("CSHARPC_KEEP_VALUE_NAMES") != "1")
+                Native.LLVMContextSetDiscardValueNames(llvm.Ref, 1);
+            target = TargetMachine.Create(options.Target, options.OptLevel switch
+            {
+                0 => LLVMCodeGenOptLevel.None,
+                1 => LLVMCodeGenOptLevel.Less,
+                3 => LLVMCodeGenOptLevel.Aggressive,
+                _ => LLVMCodeGenOptLevel.Default,
+            }, options.Cpu, options.Features);
+            // x86-64 returns a struct's third and later float members on the x87 stack, which quiets signalling NaNs (#619).
+            llvm.AvoidX87Returns = target.IsX86_64;
+            module = new LlvmModule(llvm, mainProgram?.Name ?? compilation.AssemblyName ?? "program");
+            module.ConfigureFor(target);
+            module.SourceFileName = settings.Files.Count > 0 ? settings.Files[0] : mainProgram?.Path ?? "program";
+
+            // Codegen binds against a nullable-oblivious copy of the compilation: nullability never affects
+            // generated code, and Roslyn's nullable re-inference can surface error types in IOperation
+            // (e.g. `Select` over an array of tuples with mixed element names yields `Select<T, ?>`).
+            // IL assemblies are imported with their private and internal members: layouts need every field.
+            var codegenOptions = compilation.Options.WithNullableContextOptions(NullableContextOptions.Disable);
+            if (!il.IsEmpty) codegenOptions = codegenOptions.WithMetadataImportOptions(MetadataImportOptions.All);
+            var codegenCompilation = MethodGroupRewriter.Rewrite(compilation.WithOptions(codegenOptions));
+            if (!il.IsEmpty) il.Bind(codegenCompilation);
+            IlAssembly? mainIl = null;
+            IMethodSymbol? entryPoint = null;
+            if (mainProgram is not null)
+            {
+                mainIl = il.Assemblies.First(a => string.Equals(a.Path, mainProgram.Path, StringComparison.Ordinal));
+                if (mainProgram.EntryPointToken != 0)
+                {
+                    entryPoint = mainIl.Definition(System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(mainProgram.EntryPointToken)) as IMethodSymbol;
+                    if (entryPoint is null) { exitCode = Fail($"'{mainProgram.Path}': its entry point token 0x{mainProgram.EntryPointToken:X8} is not a method"); return null; }
+                }
+            }
+            // Stack traces cost a landing pad per call site: only for programs that can look at one.
+            StackTraceInfo? stackTraces = null;
+            if (mainIl is not null)
+            {
+                // The program as IL: names from its metadata, lines from the PDB csc wrote beside it.
+                if (options.StackTraces || StackTraceInfo.IlMayObserve(mainIl.Reader))
+                {
+                    stackTraces = new StackTraceInfo(mainIl);
+                    Phase($"stack-trace metadata (IL + PDB, {(stackTraces.HasPdb ? "ok" : "no PDB")})");
+                }
+            }
+            else if (options.StackTraces || StackTraceInfo.FindObservation(compilation) is not null)
+            {
+                var symbols = settings.Symbols ?? new DebugSymbolSettings { Optimize = options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase) };
+                stackTraces = new StackTraceInfo(compilation, symbols);
+                Phase($"stack-trace metadata (emit + PDB, {(stackTraces.HasPdb ? "ok" : "failed")})");
+            }
+            // DirectPInvoke entries, and the files that satisfy them (NativeLibrary items, and static archives among the packages'
+            // native assets named like a DirectPInvoke library: lib<name>.a, <name>.a, <name>.lib).
+            HashSet<string> directPInvokes = new(StringComparer.Ordinal);
+            foreach (var entry in directPInvokeEntries) if (entry.Trim() is { Length: > 0 } trimmed) directPInvokes.Add(trimmed);
+            foreach (var list in directPInvokeLists)
+            {
+                if (!File.Exists(list)) { exitCode = Fail($"DirectPInvokeList: file '{list}' not found"); return null; }
+                foreach (var line in File.ReadLines(list))
+                    if (line.Trim() is { Length: > 0 } entry && !entry.StartsWith('#')) directPInvokes.Add(entry);
+            }
+            var nativeAssetArchives = settings.NativeAssets.Where(IsStaticArchive).ToList();
+            foreach (var archive in nativeAssetArchives)
+                if (NativeArchiveNames(Path.GetFileName(archive)).Any(name => directPInvokes.Contains(name) || directPInvokes.Any(d => d.StartsWith(name + "!", StringComparison.Ordinal)))
+                    && !nativeLibraries.Contains(archive))
+                    nativeLibraries.Add(archive);
+            foreach (var library in nativeLibraries)
+                if ((IsNativeLibraryFile(library) || library.Contains(Path.DirectorySeparatorChar) || library.Contains('/')) && !File.Exists(library))
+                {
+                    exitCode = Fail($"NativeLibrary: file '{library}' not found");
+                    return null;
+                }
+            string[] nativeLinkArguments = [.. nativeLibraries, .. nativeSystemLibraries.Select(n => "-l" + n), .. linkerArgs];
+            var codegen = new ModuleCodeGen(codegenCompilation, llvm, module, target)
+            {
+                DirectPInvokes = directPInvokes,
+                StackTraces = stackTraces,
+                SharedGenerics = options.SharedGenerics,
+                ProgramCompilation = mainIl is null ? compilation : null,
+                SourceOptimized = settings.Symbols?.Optimize ?? options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase),
+                CfgDump = options.DumpCfg ? Console.Out : null,
+                IlDump = options.DumpIl ? Console.Out : null,
+                Il = il,
+                MainIl = mainIl,
+                EntryPoint = entryPoint,
+                IlSurvey = options.IlSurvey,
+                IlSurveyAssemblies = options.IlSurveyAssemblies,
+                IlSurveyShard = options.IlSurveyShard,
+                RuntimeConfig = settings.RuntimeConfig,
+                ProjectAnnotations = path => RoslynFrontend.NullableOf(settings.Projects.FirstOrDefault(p => p.Files.Any(f => string.Equals(Path.GetFullPath(f), path, StringComparison.Ordinal)))?.Nullable ?? settings.Nullable).AnnotationsEnabled(),
+                ProgramResources = [.. settings.EmbeddedResources.Select(r => new ProgramResourceData(r.Assembly, r.Name, File.ReadAllBytes(r.Path)))],
+                ProgramAssemblies = mainIl is null ? ProgramAssembly.From(settings, codegenCompilation.AssemblyName ?? "program") : [],
+                LinkedShims = linkedShims,
+                GcNursery = options.GcNursery,
+                GcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm,
+                AllowUnsupported = options.AllowUnsupported,
+                Hosting = new NativeHosting
+                {
+                    NativeLib = options.NativeLib != NativeLibKind.None,
+                    SplitInit = options.SplitInit,
+                    EntryPointAssemblies = [.. options.UnmanagedEntryPointAssemblies.Select(ParseEntryPointAssembly)],
+                },
+            };
+            using var debugInfo = options.Debug
+                ? codegen.Debug = new DebugInfo(codegen, settings.Files.Count > 0 ? settings.Files[0] : "program.cs", options.OptLevel > 0)
+                : null;
+            try
+            {
+                codegen.Generate();
+                codegen.RepairFailedLowerings(); // --allow-unsupported only
+                if (options.GcNursery) codegen.InsertWriteBarriers();
+                else if (codegen.GcConcurrent) codegen.InsertConcurrentBarriers();
+            }
+            catch (CompileError e)
+            {
+                if (Environment.GetEnvironmentVariable("CSHARPC_TRACE") == "1") Console.Error.WriteLine(e.StackTrace);
+                codegen.Errors.Add(e);
+            }
+            debugInfo?.Finish();
+            Phase("lower CFG -> LLVM IR");
+            if (options.Verbose) Console.Error.WriteLine($"             {codegen.Stats}");
+
+            if (stackTraces is not null) codegen.Warnings.AddRange(stackTraces.Warnings);
+            foreach (var w in codegen.Warnings.DistinctBy(w => w.Format()))
+            {
+                WriteDiagnostic(AsWarning(w.Format()), isError: false);
+            }
+            // --allow-unsupported: the errors it linked anyway, as warnings with the same code and text, and what that means at run time.
+            if (codegen.ConvertedErrors.Count > 0)
+            {
+                var converted = codegen.ConvertedErrors.DistinctBy(e => e.Format()).ToList();
+                foreach (var e in converted) WriteDiagnostic(AsWarning(e.Format()), isError: false);
+                WriteDiagnostic($"csharpc: warning : {converted.Count} construct(s) not supported by csharpc yet were compiled as stubs (--allow-unsupported): "
+                    + "the program may throw NotSupportedException at run time", isError: false);
+            }
+            // --generateunmanagedentrypoints itself is harmless everywhere (NativeAOT's targets pass System.Private.CoreLib,HIDDEN for
+            // every PublishAot project); an export it actually produces is not supported on these targets yet.
+            if (codegen.NativeExports.Count > 0 && (wasm || windows))
+                codegen.Errors.Add(new CompileError("CSLLVM0011", $"[UnmanagedCallersOnly(EntryPoint = \"{codegen.NativeExports[0].Name}\")] exports for '{triple}' are not supported by csharpc yet",
+                    codegen.NativeExports[0].Method.Locations.FirstOrDefault()));
+            if (codegen.Errors.Count > 0)
+            {
+                var distinct = codegen.Errors.DistinctBy(e => e.Format()).ToList();
+                foreach (var e in distinct) WriteDiagnostic(e.Format(), isError: true);
+                exitCode = Fail($"{distinct.Count} construct(s) not supported by csharpc yet");
+                return null;
+            }
+
+            var result = new LoweredProgram(
+                llvm,
+                target,
+                module,
+                codegen.HasCoroutines,
+                [.. codegen.NativeExports.Select(e => (e.Name, e.Hidden))],
+                [.. codegen.HostEntrySymbols],
+                linkedShims,
+                nativeLinkArguments,
+                [.. settings.NativeAssets],
+                ReleaseMemory: codegen.Stats.CfgBuilt + codegen.Stats.IlMethods >= 500);
+            // Ownership transfers to the caller; prevent finally from disposing them.
+            llvm = null!;
+            target = null;
+            module = null;
+            return result;
+        }
+        finally
+        {
+            module?.Dispose();
+            target?.Dispose();
+            llvm?.Dispose();
+        }
     }
 
     /// <summary>"Assembly" or "Assembly,HIDDEN" (ILC's --generateunmanagedentrypoints value).</summary>
