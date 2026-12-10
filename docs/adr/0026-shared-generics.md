@@ -1,7 +1,6 @@
 # ADR 0026 — Shared generic code for reference-type instantiations
 
-- **Status:** Accepted (2026-11-11): implements ADR 0025 Phase 2, item 1. Design note before any code. Issue
-  [#314](https://github.com/jonathanperis/csharpc/issues/314).
+- **Status:** Implemented and enabled by default (2026-12-10, PR #664, `--no-shared-generics` opt-out): completes ADR 0025 Phase 2, item 1. Issues [#314](https://github.com/jonathanperis/csharpc/issues/314), [#422](https://github.com/jonathanperis/csharpc/issues/422), and [#613](https://github.com/jonathanperis/csharpc/issues/613) closed.
 - **Context:** [03-lowering.md "Generics (monomorphization)"](../03-lowering.md#generics-monomorphization),
   [ADR 0025](0025-optimizer-before-flips.md) (the compiler catches up before flips resume),
   [ADR 0024](0024-runtime-boundary.md) (boundary A: csharpc owns the code generator and the runtime),
@@ -242,6 +241,29 @@ What the baseline says: on the measured programs csharpc is already smaller than
 (at most about 2 %). Where csharpc loses is compile time on generic-heavy programs (json, jsonwriter and regexoptions take 3 to 4 times
 NativeAOT's publish CPU) and the self-compile's memory: the `-O0` peak of 14.1 GB leaves about 2 GB on the CI runner. Three quarters of the
 self-compile's generic functions are copies sharing would remove, which is the reason to do step 2 onwards.
+
+## Post-default-on results (2026-12-10, #613 closed)
+
+Shared generics became the default in PR #664 (`d2275cf0`, `--no-shared-generics` opt-out), after Steps 4.1 (#630), 4.2 (#639), 4.3 (#646), 4.4a (#651), 4.4b (#659), and 4.4c (#663) closed every §8 staging blocker and completed the `#422` runtime-identity audit (`1882_shared_generic_runtime_identity`). Combined with `#638` packed type metadata, `#665` (`-O0` partitioned coroutine lowering), `#667` (pre-LLVM front-end/codegen/`LLVMContext` memory release), and `#675` (4-thread Bootstrap):
+
+**Size & compile-time programs** (measured on `2facfc3d`, `-O2`, stripped, linux-x86_64):
+
+| program | baseline size (`46d0b194`) | default-on size (`2facfc3d`) | NativeAOT size | baseline peak RSS | default-on peak RSS | default-on wall |
+|---|---:|---:|---:|---:|---:|---:|
+| hello | 28 544 | 28 536 | 1 332 984 | 203 MB | 212 MB | 1.5 s |
+| typeinfo | 43 784 | 41 072 | 1 332 984 | 202 MB | — | — |
+| jsonwriter | 801 272 | 497 800 (-37.9 %) | 1 567 208 | 359 MB | 305 MB | 11.2 s |
+| regex | 818 024 | 765 464 (-6.4 %) | 2 301 032 | 340 MB | 306 MB | 14.8 s |
+| json | 1 572 032 | 1 278 280 (-18.7 %) | 1 989 368 | 457 MB | 389 MB | 22.5 s |
+| regexoptions | 2 045 928 | 944 960 (-53.8 %) | 2 765 320 | 520 MB | 373 MB | 23.6 s |
+
+**The self-compile** (csharpc compiling `csharpc.dll` on GitHub's 16 GB Linux runner):
+
+| | baseline (`f37498d6`) | after `#664 + #666 + #670` (2 threads, run `48578290449`) | after `#675` (4 threads, run `48590972122`) |
+|---|---|---|---|
+| `-O0` wall / peak RSS | `6:59` (`419 s`) / `14.1 GB` | `5:22` (`322 s`) / `9.32 GB` | **`4:25` (`264 s`, -37.0 %) / `11.64 GB`** (4/4 workers) |
+| `-O2` wall / peak RSS | `45:44` (`2 744 s`) / `9.7 GB` | `16:58` (`1 018 s`) / `9.93 GB` | **`14:49` (`889 s`, 3.09x faster) / `11.80 GB`** (3/4 workers) |
+| `-O2` optimize + codegen | `2 464 s` | `860.4 s` | **`747.2 s` (3.30x faster)** |
 
 ## Alternatives considered
 
