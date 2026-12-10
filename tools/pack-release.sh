@@ -119,7 +119,13 @@ if [[ ! -d $PUBLISH ]]; then
   PUBLISH="$OUT_ROOT/staging-$RID"
   rm -rf "$PUBLISH"
   mkdir -p "$PUBLISH"
-  unzip -q -o "$NUPKG" "tools/*" -d "$OUT_ROOT/nupkg-extract-$RID"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q -o "$NUPKG" "tools/*" -d "$OUT_ROOT/nupkg-extract-$RID"
+  elif command -v 7z >/dev/null 2>&1; then
+    7z x -y -bd "$NUPKG" "tools/*" "-o$OUT_ROOT/nupkg-extract-$RID" >/dev/null
+  else
+    pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$NUPKG")' -DestinationPath '$(cygpath -w "$OUT_ROOT/nupkg-extract-$RID")' -Force"
+  fi
   # tools/any/<rid>/...
   src="$(find "$OUT_ROOT/nupkg-extract-$RID/tools" -type d -name "$RID" | head -1)"
   cp -a "$src"/. "$PUBLISH"/
