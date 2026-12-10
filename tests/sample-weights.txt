@@ -17,6 +17,8 @@
 320_json_polymorphism 130
 1001_httpclient_post 100
 1007_httpclient_concurrency 95
+1210_eventsource_write_payload 95
+1880_compat_array_copy_reflection_delegate_il 90
 1103_httpclient_https 80
 1000_httpclient_get 75
 1182_httpclient_localhost_ipv4_server 70
@@ -44,6 +46,7 @@
 1344_uri_paths_with_spaces 45
 1576_task_event_sources_async 45
 1042_eventsource_manifest_errors 40
+1231_x509_system_trust 40
 1575_task_event_sources 40
 315_json_node 40
 533_idn_mapping_invariant 40
@@ -65,3 +68,6 @@
 1180_socket_dns_endpoint_fallback 30
 546_xml_linq 30
 903_stack_trace_socket_connect 30
+1879_vector_math 30
+1881_shared_generic_catch_delegate_gvm 30
+1882_shared_generic_runtime_identity 30
