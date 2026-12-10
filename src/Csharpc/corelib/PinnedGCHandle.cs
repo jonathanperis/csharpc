@@ -4,6 +4,7 @@
 // Shape after dotnet/runtime (release/11.0) src/libraries/System.Private.CoreLib/src/System/Runtime/InteropServices/PinnedGCHandle.cs, MIT.
 #nullable disable
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace CsharpcCoreLib
@@ -52,5 +53,27 @@ namespace CsharpcCoreLib
         public override bool Equals(object obj) => obj is PinnedGCHandle<T> other && Equals(other);
         public bool Equals(PinnedGCHandle<T> other) => _handle == PinnedGCHandle<T>.ToIntPtr(other);
         public override int GetHashCode() => _handle.GetHashCode();
+    }
+
+    [Shadows("System.Runtime.InteropServices.GCHandleExtensions")]
+    public static unsafe class GCHandleExtensionsImpl
+    {
+#pragma warning disable CS8500
+        public static T* GetAddressOfArrayData<T>(this PinnedGCHandle<T[]> handle)
+        {
+            if (!handle.IsAllocated) throw new NullReferenceException();
+            T[] target = handle.Target;
+            if (target == null) return null;
+            return (T*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(target));
+        }
+#pragma warning restore CS8500
+
+        public static char* GetAddressOfStringData(this PinnedGCHandle<string> handle)
+        {
+            if (!handle.IsAllocated) throw new NullReferenceException();
+            string target = handle.Target;
+            if (target == null) return null;
+            fixed (char* chars = target) return chars;
+        }
     }
 }
