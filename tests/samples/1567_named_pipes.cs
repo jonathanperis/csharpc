@@ -15,17 +15,21 @@ using (var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, Pi
     Console.WriteLine($"connected: server {server.IsConnected}, client {client.IsConnected}");
     Console.WriteLine($"can read/write: {client.CanRead}/{client.CanWrite}, transmission {client.TransmissionMode}");
 
+    // Windows named pipes with default (0) buffer sizes pend WriteAsync until the peer posts ReadAsync.
     var request = Encoding.UTF8.GetBytes("ping from client");
-    await client.WriteAsync(request);
+    var write = client.WriteAsync(request);
     var buffer = new byte[64];
     var read = await server.ReadAsync(buffer);
+    await write;
     Console.WriteLine($"server got: {Encoding.UTF8.GetString(buffer, 0, read)}");
 
     using (var writer = new StreamWriter(server, leaveOpen: true) { AutoFlush = true })
     using (var reader = new StreamReader(client, leaveOpen: true))
     {
-        await writer.WriteLineAsync("pong from server");
-        Console.WriteLine($"client got: {await reader.ReadLineAsync()}");
+        var send = writer.WriteLineAsync("pong from server");
+        var reply = await reader.ReadLineAsync();
+        await send;
+        Console.WriteLine($"client got: {reply}");
     }
 
     server.Disconnect();
