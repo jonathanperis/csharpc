@@ -1325,6 +1325,9 @@ enum { HANDLE_CLOSED = 1 << 30, HANDLE_DISPOSING = 1 << 29, HANDLE_SAFE = 1 << 2
 __attribute__((weak)) bool csrt_wait_handle_hold_safe(csrt_Event* e) { (void)e; return false; }
 __attribute__((weak)) void csrt_wait_handle_release_safe(csrt_Event* e) { (void)e; }
 __attribute__((weak)) void csrt_wait_handle_dispose_safe(csrt_Event* e) { (void)e; }
+#ifdef _WIN32
+__attribute__((weak)) bool csrt_wait_handle_poll_safe(csrt_Event* e) { (void)e; return false; }
+#endif
 
 /// The handle's last reference is gone (its SafeWaitHandle's ReleaseHandle, or below). For an object whose handle was replaced, it is
 /// the one it had first: what the object itself uses is its alias's target.
@@ -1560,6 +1563,10 @@ static int32_t event_wait_core(csrt_Event* handle, csrt_Event* e, int32_t ms, co
             break;
         }
     }
+#ifdef _WIN32
+    if (result == 0 && (__atomic_load_n(&e->refs, __ATOMIC_ACQUIRE) & HANDLE_SAFE) && csrt_wait_handle_poll_safe(e))
+        result = 1;
+#endif
     if (entered) {
         csrt_pool_leave_blocking_wait();
         if (handle) csrt_event_release(handle);
