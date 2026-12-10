@@ -1563,14 +1563,14 @@ static int32_t event_wait_core(csrt_Event* handle, csrt_Event* e, int32_t ms, co
             break;
         }
     }
-#ifdef _WIN32
-    if (result == 0 && (__atomic_load_n(&e->refs, __ATOMIC_ACQUIRE) & HANDLE_SAFE) && csrt_wait_handle_poll_safe(e))
-        result = 1;
-#endif
     if (entered) {
         csrt_pool_leave_blocking_wait();
         if (handle) csrt_event_release(handle);
     }
+#ifdef _WIN32
+    if (result == 0 && (__atomic_load_n(&e->refs, __ATOMIC_ACQUIRE) & HANDLE_SAFE) && csrt_wait_handle_poll_safe(e))
+        result = 1;
+#endif
     if (result == -1) throw_interrupted();
     if (result == -2) { s_mutex_op(MUTEX_THROW_ABANDONED, NULL); return 1; }
     return result;

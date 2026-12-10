@@ -647,24 +647,26 @@ namespace CsharpcCoreLib
                     value.DangerousRelease();
                     throw new OutOfMemoryException("CreateEvent failed (error " + Marshal.GetLastPInvokeError() + ").");
                 }
-                var mre = new ManualResetEvent(false);
-                var bridge = new OsWaitBridge(value, mre, os, stop);
-                var thread = new Thread(bridge.Run);
-                thread.IsBackground = true;
-                bridge.SetThread(thread);
-                impl._event = mre;
-                impl._osBridge = bridge;
-                s_handles.Add(mre, value);
-                CoreIntrinsics.csrt_event_migrate(mre, 0);
+                ManualResetEvent mre = null;
+                OsWaitBridge bridge;
                 try
                 {
+                    mre = new ManualResetEvent(false);
+                    bridge = new OsWaitBridge(value, mre, os, stop);
+                    var thread = new Thread(bridge.Run);
+                    thread.IsBackground = true;
+                    bridge.SetThread(thread);
+                    impl._event = mre;
+                    impl._osBridge = bridge;
+                    s_handles.Add(mre, value);
+                    CoreIntrinsics.csrt_event_migrate(mre, 0);
                     thread.Start();
                 }
                 catch
                 {
                     impl._event = null;
                     impl._osBridge = null;
-                    s_handles.Remove(mre);
+                    if (mre != null) s_handles.Remove(mre);
                     CloseHandle(stop);
                     value.DangerousRelease();
                     throw;
