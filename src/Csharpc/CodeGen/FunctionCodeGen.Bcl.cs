@@ -220,11 +220,14 @@ public sealed partial class FunctionCodeGen
     // System.Type
     // ======================================================================================
 
+    private readonly Dictionary<nint, ITypeSymbol> _typeObjectSymbols = [];
+
     /// <summary>The canonical Type object for a statically known type.</summary>
     internal LLVMValueRef TypeObject(ITypeSymbol type, IOperation at)
     {
         NoteTypeObject(_m, type);
         var typeObject = CallRuntime("csrt_type_from_mt", L.Ptr, [L.Ptr], SharedHandleOf(SharedHandle.TypeOf, type) ?? _m.TypeMethodTable(type, at));
+        _typeObjectSymbols[typeObject.Handle] = type;
         _eraseIfUnused.Add(typeObject);
         return typeObject;
     }
@@ -274,9 +277,13 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     internal LLVMValueRef? KnownTypeFlag(LLVMValueRef type, ulong mask)
     {
-        if (TypeObjectSource(type) is not { IsNull: false } mt || _m.KnownTypeFlags(mt) is not { } flags) return null;
+        if (TypeObjectSource(type) is not { IsNull: false } mt) return null;
+        bool? known = _m.KnownTypeFlags(mt) is { } flags ? (flags & mask) != 0
+            : _typeObjectSymbols.TryGetValue(type.Handle, out var sym) ? _m.KnownCanonicalTypeFlag(sym, mask)
+            : null;
+        if (known is null) return null;
         if (Native.LLVMGetFirstUse(type) == 0) { _eraseIfUnused.Remove(type); Native.LLVMInstructionEraseFromParent(type); }
-        return (flags & mask) != 0 ? L.True : L.False;
+        return known.Value ? L.True : L.False;
     }
 
     /// <summary>The method table a Type value was looked up from (a direct csrt_type_from_mt call), or null.</summary>

@@ -626,12 +626,12 @@ public sealed partial class FunctionCodeGen
 
     /// <summary>`obj is T` for classes: walk the method-table base chain in the runtime.</summary>
     /// <summary>
-    /// Can a value of this static type be a T[] at run time (object, System.Array, an interface)? Then a
-    /// test or cast to a collection interface must make the arrays' interface maps include it.
+    /// Can a value of this static type be a T[] at run time (object, System.Array, an interface, or a canonical
+    /// type marker)? Then a test or cast to a collection interface must make the arrays' interface maps include it.
     /// </summary>
-    private static bool MayHoldArray(ITypeSymbol? from) =>
+    private bool MayHoldArray(ITypeSymbol? from) =>
         from is null or IArrayTypeSymbol { Rank: 1 } || from.SpecialType is SpecialType.System_Object or SpecialType.System_Array
-        || from.TypeKind == TypeKind.Interface;
+        || from.TypeKind == TypeKind.Interface || _m.SharedGenericsInfo.IsMarker(from);
 
     private LLVMValueRef IsInstance(LLVMValueRef value, ITypeSymbol? from, ITypeSymbol target, IOperation at)
     {

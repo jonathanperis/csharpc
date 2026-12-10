@@ -102,7 +102,7 @@ public sealed class TypeSubstitution
                 if (!containerChanged && !argsChanged) return named;
                 var definition = containerChanged
                     ? container!.GetTypeMembers(named.Name, named.Arity).First()
-                    : named.OriginalDefinition;
+                    : named.ConstructedFrom;
                 return args.Length > 0 ? definition.Construct(args) : definition;
             }
             default:
@@ -174,7 +174,7 @@ public sealed class TypeSubstitution
             {
                 var args = named.TypeArguments.Select(a => EraseTupleNames(a, compilation)).ToArray();
                 return args.Where((a, i) => !ReferenceEquals(a, named.TypeArguments[i])).Any()
-                    ? named.OriginalDefinition.Construct(args)
+                    ? named.ConstructedFrom.Construct(args)
                     : named;
             }
             // A type nested in a generic one (ImmutableArray<(int a, int b)>.Enumerator): the names live in the

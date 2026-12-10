@@ -157,6 +157,16 @@ public sealed partial class FunctionCodeGen
     {
         if (_il?.CurrentBlock is not { } block) return false;
         var instructions = IlBody.Instructions;
+        if (getIndex + 1 <= block.Last && instructions[getIndex + 1].OpCode is ILOpCode.Call or ILOpCode.Callvirt)
+        {
+            try
+            {
+                if (IlAssembly.ResolveMember(instructions[getIndex + 1].Token, IlBody.Context) is IMethodSymbol query
+                    && IlTypeQueryConstant(block, getIndex + 1, query) is not null)
+                    return true;
+            }
+            catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
+        }
         bool CallAt(int i) => i <= block.Last && instructions[i].OpCode == ILOpCode.Call;
         // the left operand's call (ldtoken; call; ldtoken; call; op_Equality; br) or the right one's (... call; op_Equality; br)
         var equalityIndex = CallAt(getIndex + 3) && instructions[getIndex + 1].OpCode == ILOpCode.Ldtoken && CallAt(getIndex + 2) ? getIndex + 3
