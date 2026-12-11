@@ -1796,7 +1796,7 @@ public sealed partial class ModuleCodeGen
             if (_interfaceDelegateSlots.Count > 0)
                 for (var j = 0; j < table.Interfaces.Count; j++)
                 {
-                    var (itf, members, _) = table.Interfaces[j];
+                    var (itf, members) = table.Interfaces[j];
                     if (!_interfaceDelegateSlots.TryGetValue(itf.OriginalDefinition, out var slots)) continue;
                     var dispatchKey = InterfaceDispatchKey(itf);
                     foreach (var (slot, slotKey) in slots)
@@ -1947,7 +1947,7 @@ public sealed partial class ModuleCodeGen
             if (_interfaceDelegateSlots.Count > 0)
                 for (var j = 0; j < table.Interfaces.Count; j++)
                 {
-                    var (itf, members, _) = table.Interfaces[j];
+                    var (itf, members) = table.Interfaces[j];
                     if (!_interfaceDelegateSlots.TryGetValue(itf.OriginalDefinition, out var slots)) continue;
                     var dispatchKey = InterfaceDispatchKey(itf);
                     foreach (var (slot, slotKey) in slots)
