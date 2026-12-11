@@ -76,6 +76,8 @@ public sealed partial class FunctionCodeGen
         /// <summary>Entry values that carry compile-time facts across the branch (dynamic call sites, `typeof` operands of them).</summary>
         public IlEntry?[]? Carried { get; set; }
         public bool Emitted { get; set; }
+        /// <summary>True when reachable from any backward branch: stack constants are not carried into this block.</summary>
+        public bool NoConstantCarry { get; set; }
         public IlTry? Try { get; set; }
         public IlClause? Handler { get; set; }
     }
@@ -120,6 +122,14 @@ public sealed partial class FunctionCodeGen
         public IlBlock? CurrentBlock { get; set; }
         public List<IlClause> Clauses { get; } = [];
         public LLVMValueRef[] Locals { get; set; } = [];
+        /// <summary>Locals with a single non-address-taken int32/bool store (candidates for constant propagation).</summary>
+        public bool[]? ConstantLocalTrackable { get; set; }
+        /// <summary>Method-wide constant value of a trackable local (0 anywhere, or entry-block constant).</summary>
+        public int?[]? ConstantLocals { get; set; }
+        /// <summary>Block-local constant value of a trackable local after its store in the current block.</summary>
+        public int?[]? BlockConstantLocals { get; set; }
+        /// <summary>Reachable blocks waiting to be emitted in ascending IL offset order.</summary>
+        public SortedSet<int>? PendingBlocks { get; set; }
         /// <summary>Why a local has no slot: its type can't be laid out (reported only if an instruction uses it).</summary>
         public CompileError?[] LocalErrors { get; set; } = [];
         public List<(LLVMBasicBlockRef Block, IlClause Clause)> FinallyEnds { get; } = [];
@@ -176,18 +186,31 @@ public sealed partial class FunctionCodeGen
         foreach (var t in il.Trys) IlLandingPad(t);
         il.Blocks[0].Entry = [];
         _b.Br(il.Blocks[0].Llvm);
-        var reachable = IlReachableBlocks(il);
+        MarkIlBackEdgeReachable(il);
+        il.ConstantLocalTrackable = IlTrackableConstantLocals(il);
+        il.ConstantLocals = new int?[body.Locals.Length];
+        il.PendingBlocks = [il.Blocks[0].Start];
+        foreach (var region in body.Regions)
+        {
+            if (il.BlockAt.ContainsKey(region.HandlerOffset)) il.PendingBlocks.Add(region.HandlerOffset);
+            if (region.Kind == ExceptionRegionKind.Filter && il.BlockAt.ContainsKey(region.FilterOffset))
+                il.PendingBlocks.Add(region.FilterOffset);
+        }
+        while (il.PendingBlocks.Count > 0)
+        {
+            var start = il.PendingBlocks.Min;
+            il.PendingBlocks.Remove(start);
+            var block = il.BlockAt[start];
+            // A filter's code is a function of its own (FunctionCodeGen.Filters.cs).
+            if (!block.Emitted && !IlInFilter(block)) EmitIlBlock(block);
+        }
         foreach (var block in il.Blocks)
         {
-            // A filter's code is a function of its own (FunctionCodeGen.Filters.cs).
-            if (reachable.Contains(block.Start) && !IlInFilter(block)) EmitIlBlock(block);
-            else
-            {
-                // Only behind a folded feature switch (or dead code): nothing it calls is compiled.
-                block.Emitted = true;
-                _b.PositionAtEnd(block.Llvm);
-                _b.Unreachable();
-            }
+            if (block.Emitted) continue;
+            // Only behind a folded feature switch (or dead code): nothing it calls is compiled.
+            block.Emitted = true;
+            _b.PositionAtEnd(block.Llvm);
+            _b.Unreachable();
         }
 
         // End of each finally: resume wherever the code that entered it continues.
@@ -316,6 +339,7 @@ public sealed partial class FunctionCodeGen
         var il = _il!;
         block.Emitted = true;
         il.CurrentBlock = block;
+        il.BlockConstantLocals = null;
         _b.PositionAtEnd(block.Llvm);
         // Inside a filter (a function of its own), an exception means "this handler doesn't match" (ECMA-335 II.19).
         _b.UnwindDest = _filterTry is not null ? FilterCatchAllPad()
@@ -357,6 +381,7 @@ public sealed partial class FunctionCodeGen
             IlTransfer(next, stack);
             _b.Br(next.Llvm);
         }
+        il.BlockConstantLocals = null;
     }
 
     /// <summary>A diagnostic naming the method, IL offset and opcode (never a silent guess).</summary>
@@ -427,13 +452,14 @@ public sealed partial class FunctionCodeGen
                 var type = Native.LLVMTypeOf(v.Value);
                 return (v.Kind, v.Type, type, _allocas.Alloca(type, "stack"));
             })];
-            target.Carried = IlCarry(values);
+            target.Carried = IlCarry(target, values);
         }
         else
         {
             IlCheckCarried(target, values);
             if (!target.Emitted && target.Entry.Count == values.Count) IlMergeEntryTypes(target, values);
         }
+        if (!target.Emitted && !IlInFilter(target)) _il!.PendingBlocks?.Add(target.Start);
         if (target.Entry.Count != values.Count)
             throw new IlException($"stack depth {values.Count} at a branch to IL_{target.Start:X4}, which expects {target.Entry.Count}");
         for (var i = 0; i < values.Count; i++)

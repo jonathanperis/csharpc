@@ -1,5 +1,6 @@
 using System.Reflection.Metadata;
 using Csharpc.Frontend.Il;
+using Csharpc.Llvm;
 using Microsoft.CodeAnalysis;
 
 namespace Csharpc.CodeGen;
@@ -21,7 +22,71 @@ public sealed partial class FunctionCodeGen
     /// RuntimeFeature.IsDynamicCodeSupported` in System.Linq.Expressions, without which Compile() would
     /// reach the LambdaCompiler (Reflection.Emit) and CallInstruction its ~20,000 generic fast paths.
     /// </summary>
-    private bool? FeatureSwitchValue(IMethodSymbol method) => KnownFeatureSwitch(method) ?? CoreIntrinsicConstant(method) ?? DisabledEventSourceIsEnabled(method) ?? _m.SubstitutedSwitch(method) ?? _m.FeatureSwitchDefinitionValue(method) ?? _m.ForwardingFeatureSwitch(method, 0);
+    private bool? FeatureSwitchValue(IMethodSymbol method) => KnownFeatureSwitch(method) ?? TargetFeatureSwitch(method, _m.Types) ?? CoreIntrinsicConstant(method) ?? DisabledEventSourceIsEnabled(method) ?? _m.SubstitutedSwitch(method) ?? _m.FeatureSwitchDefinitionValue(method) ?? _m.ForwardingFeatureSwitch(method, 0);
+
+    /// <summary>Target-constant platform/architecture bool queries (OperatingSystem.Is*, Environment.Is64BitProcess), matching NativeAOT's compile-time target folding.</summary>
+    internal static bool? TargetFeatureSwitch(IMethodSymbol method, TypeMapper types)
+    {
+        if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod) return null;
+        var target = types.Target;
+        var owner = method.ContainingType.ToDisplayString();
+        if (owner is "System.OperatingSystem" or "CsharpcCoreLib.OperatingSystemImpl")
+            return method.Name switch
+            {
+                "IsWindows" => target.IsWindows,
+                "IsLinux" => !target.IsWindows && !target.IsDarwin && !target.IsWasm,
+                "IsMacOS" => target.IsDarwin,
+                "IsWasi" => target.IsWasm,
+                "IsBrowser" or "IsFreeBSD" or "IsAndroid" or "IsIOS" or "IsMacCatalyst" or "IsTvOS" or "IsWatchOS" => false,
+                _ => null,
+            };
+        if (owner is "System.Environment" or "CsharpcCoreLib.EnvironmentImpl" && method.Name == "get_Is64BitProcess")
+            return types.PointerSize == 8;
+        return null;
+    }
+
+    /// <summary>Target-constant int/enum getters (IntPtr.Size, UIntPtr.Size, RuntimeInformation.ProcessArchitecture).</summary>
+    internal static int? TargetIntFeatureSwitch(IMethodSymbol method, TypeMapper types)
+    {
+        if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod) return null;
+        var target = types.Target;
+        return (method.ContainingType.ToDisplayString(), method.Name) switch
+        {
+            ("System.IntPtr" or "System.UIntPtr" or "nint" or "nuint", "get_Size") => (int)types.PointerSize,
+            ("System.Runtime.InteropServices.RuntimeInformation" or "CsharpcCoreLib.RuntimeInformationMembers", "get_ProcessArchitecture") =>
+                target.IsX86_64 ? (int)System.Runtime.InteropServices.Architecture.X64
+                : target.IsWasm ? (int)System.Runtime.InteropServices.Architecture.Wasm
+                : target.IsAArch64 ? (int)System.Runtime.InteropServices.Architecture.Arm64
+                : null,
+            _ => null,
+        };
+    }
+
+    /// <summary>Target-constant answer for RuntimeInformation.IsOSPlatform(OSPlatform.X).</summary>
+    internal static bool? TargetOSPlatformValue(IMethodSymbol platformGetter, TargetMachine target)
+    {
+        if (!platformGetter.IsStatic || !platformGetter.Parameters.IsEmpty
+            || platformGetter.ContainingType.ToDisplayString() is not ("System.Runtime.InteropServices.OSPlatform" or "CsharpcCoreLib.OSPlatformImpl"))
+            return null;
+        return platformGetter.Name switch
+        {
+            "get_Windows" => target.IsWindows,
+            "get_Linux" => !target.IsWindows && !target.IsDarwin && !target.IsWasm,
+            "get_OSX" => target.IsDarwin,
+            "get_FreeBSD" => false,
+            _ => null,
+        };
+    }
+
+    internal static bool? TargetOSPlatformName(string platform, TargetMachine target) => platform.ToUpperInvariant() switch
+    {
+        "WINDOWS" => target.IsWindows,
+        "LINUX" => !target.IsWindows && !target.IsDarwin && !target.IsWasm,
+        "OSX" or "MACOS" => target.IsDarwin,
+        "WASI" => target.IsWasm,
+        "BROWSER" or "FREEBSD" or "ANDROID" or "IOS" or "MACCATALYST" or "TVOS" or "WATCHOS" => false,
+        _ => null,
+    };
 
     /// <summary>
     /// EventSource.IsEnabled() (each overload) when the program turns event sources off (EventSourceSupport=false, the file-based and PublishAot
@@ -100,6 +165,15 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Ldc_i4_1: return true;
             // csc's guard around a dynamic call site's creation: csharpc binds the site, there is nothing to create.
             case ILOpCode.Ldsfld when IlIsDynamicGuard(previous.Token): return true;
+            // All supported targets (x86_64, arm64, macos-arm64, windows-x64, wasm32) are little-endian.
+            case ILOpCode.Ldsfld:
+                try
+                {
+                    if (IlAssembly.ResolveMember(previous.Token, IlBody.Context) is IFieldSymbol { IsStatic: true, Name: "IsLittleEndian", ContainingType: { Name: "BitConverter", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
+                        return true;
+                }
+                catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
+                return null;
             // `box T; isinst X; brtrue` once T is a known value type (Base64Helper's `decoder is Base64DecoderByte`): the branch it does not
             // take is not lowered, so the code only the other instantiation reaches is not compiled.
             case ILOpCode.Isinst when index - 2 >= block.First && IlBody.Instructions[index - 2].OpCode == ILOpCode.Box:
@@ -114,7 +188,8 @@ public sealed partial class FunctionCodeGen
                 try
                 {
                     if (IlAssembly.ResolveMember(previous.Token, IlBody.Context) is not IMethodSymbol m) return null;
-                    return IlTypeEqualityConstant(block, index - 1, m) ?? IlTypeQueryConstant(block, index - 1, m) ?? FeatureSwitchValue(m);
+                    return IlTypeEqualityConstant(block, index - 1, m) ?? IlTypeQueryConstant(block, index - 1, m)
+                        ?? IlTargetPlatformCondition(block, index - 1, m) ?? FeatureSwitchValue(m);
                 }
                 catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return null; }
             default: return null;
@@ -195,6 +270,43 @@ public sealed partial class FunctionCodeGen
         return query.Name == "get_IsEnum" ? type.TypeKind == TypeKind.Enum : type.IsValueType;
     }
 
+    /// <summary>
+    /// Target-constant platform checks with pure constant arguments: <c>RuntimeInformation.IsOSPlatform(OSPlatform.Windows)</c>,
+    /// <c>OperatingSystem.IsOSPlatform("WINDOWS")</c>, and <c>OperatingSystem.Is*VersionAtLeast(c1, ...)</c> for non-target OSes.
+    /// </summary>
+    private bool? IlTargetPlatformCondition(IlBlock block, int callIndex, IMethodSymbol method)
+    {
+        if (!method.IsStatic) return null;
+        var instructions = IlBody.Instructions;
+        var owner = method.ContainingType.ToDisplayString();
+        if (owner is "System.Runtime.InteropServices.RuntimeInformation" or "CsharpcCoreLib.RuntimeInformationMembers"
+            && method.Name == "IsOSPlatform" && method.Parameters.Length == 1 && callIndex - 1 >= block.First
+            && instructions[callIndex - 1].OpCode == ILOpCode.Call
+            && IlAssembly.ResolveMember(instructions[callIndex - 1].Token, IlBody.Context) is IMethodSymbol getter)
+            return TargetOSPlatformValue(getter, _m.Types.Target);
+        if (owner is "System.OperatingSystem" or "CsharpcCoreLib.OperatingSystemImpl")
+        {
+            if (method.Name == "IsOSPlatform" && method.Parameters.Length == 1 && callIndex - 1 >= block.First
+                && instructions[callIndex - 1].OpCode == ILOpCode.Ldstr)
+                return TargetOSPlatformName(IlAssembly.UserString(instructions[callIndex - 1].Token), _m.Types.Target);
+            bool alwaysFalse = method.Name switch
+            {
+                "IsWindowsVersionAtLeast" => !_m.Types.Target.IsWindows,
+                "IsMacOSVersionAtLeast" => !_m.Types.Target.IsDarwin,
+                "IsIOSVersionAtLeast" or "IsMacCatalystVersionAtLeast" or "IsTvOSVersionAtLeast"
+                    or "IsWatchOSVersionAtLeast" or "IsAndroidVersionAtLeast" or "IsFreeBSDVersionAtLeast" => true,
+                _ => false,
+            };
+            if (alwaysFalse && method.Parameters.Length > 0 && callIndex - method.Parameters.Length >= block.First)
+            {
+                for (var k = 1; k <= method.Parameters.Length; k++)
+                    if (IlConstInt(instructions[callIndex - k]) is not >= 0) return null;
+                return false;
+            }
+        }
+        return null;
+    }
+
     internal static int? IlConstInt(IlInstruction instr) => instr.OpCode switch
     {
         ILOpCode.Ldc_i4_m1 => -1,
@@ -263,7 +375,7 @@ public sealed partial class FunctionCodeGen
                     }
                 }
                 if (!hasConstrained && !IsCheckedFeatureGuard(method))
-                    return _m.ConstantIntFeatureSwitch(method) ?? (FeatureSwitchValue(method) is { } b ? (b ? 1 : 0) : null);
+                    return TargetIntFeatureSwitch(method, _m.Types) ?? _m.ConstantIntFeatureSwitch(method) ?? (FeatureSwitchValue(method) is { } b ? (b ? 1 : 0) : null);
             }
             catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return null; }
         }
@@ -341,5 +453,125 @@ public sealed partial class FunctionCodeGen
             if (!IlDecoder.EndsBlock(last.OpCode)) Reach(block.End);
         }
         return reachable;
+    }
+
+    /// <summary>
+    /// Target-constant platform call result evaluated during IL lowering (so its constant propagates across
+    /// <c>dup</c>, <c>stloc</c>, <c>ceq</c>, and forward branches): <c>RuntimeInformation.IsOSPlatform(OSPlatform.X)</c>,
+    /// <c>OperatingSystem.IsOSPlatform("...")</c>, and <c>OperatingSystem.Is*VersionAtLeast(nonNegConsts...)</c>.
+    /// </summary>
+    private bool? IlTargetPlatformCallConstant(IMethodSymbol method, IlEntry[] args)
+    {
+        if (!method.IsStatic) return null;
+        if (_il?.CurrentBlock is { } block && IlTargetPlatformCondition(block, _ilIndex, method) is { } byPattern)
+            return byPattern;
+        var owner = method.ContainingType.ToDisplayString();
+        if (owner is "System.OperatingSystem" or "CsharpcCoreLib.OperatingSystemImpl")
+        {
+            if (method.Name == "IsOSPlatform" && args is [{ Constant: string plat }])
+                return TargetOSPlatformName(plat, _m.Types.Target);
+            bool alwaysFalse = method.Name switch
+            {
+                "IsWindowsVersionAtLeast" => !_m.Types.Target.IsWindows,
+                "IsMacOSVersionAtLeast" => !_m.Types.Target.IsDarwin,
+                "IsIOSVersionAtLeast" or "IsMacCatalystVersionAtLeast" or "IsTvOSVersionAtLeast"
+                    or "IsWatchOSVersionAtLeast" or "IsAndroidVersionAtLeast" or "IsFreeBSDVersionAtLeast" => true,
+                _ => false,
+            };
+            if (alwaysFalse && args.Length > 0 && args.All(a => a.Constant is int v && v >= 0))
+                return false;
+        }
+        return null;
+    }
+
+    /// <summary>Folds a binary comparison branch when the top two stack entries carry compile-time int32 constants.</summary>
+    private static int? IlFoldedCompareStack(ILOpCode op, Stack<IlEntry> stack, IlInstruction instruction)
+    {
+        if (stack.Count < 2) return null;
+        using var e = stack.GetEnumerator();
+        if (!e.MoveNext() || e.Current is not { Kind: IlKind.Int32, Constant: int r }) return null;
+        if (!e.MoveNext() || e.Current is not { Kind: IlKind.Int32, Constant: int l }) return null;
+        bool? taken = op switch
+        {
+            ILOpCode.Beq or ILOpCode.Beq_s => l == r,
+            ILOpCode.Bne_un or ILOpCode.Bne_un_s => l != r,
+            ILOpCode.Bge or ILOpCode.Bge_s => l >= r,
+            ILOpCode.Bge_un or ILOpCode.Bge_un_s => (uint)l >= (uint)r,
+            ILOpCode.Bgt or ILOpCode.Bgt_s => l > r,
+            ILOpCode.Bgt_un or ILOpCode.Bgt_un_s => (uint)l > (uint)r,
+            ILOpCode.Ble or ILOpCode.Ble_s => l <= r,
+            ILOpCode.Ble_un or ILOpCode.Ble_un_s => (uint)l <= (uint)r,
+            ILOpCode.Blt or ILOpCode.Blt_s => l < r,
+            ILOpCode.Blt_un or ILOpCode.Blt_un_s => (uint)l < (uint)r,
+            _ => null,
+        };
+        return taken is { } branchTaken ? (branchTaken ? instruction.Target : instruction.Next) : null;
+    }
+
+    /// <summary>
+    /// Marks every block reachable from any backward branch (<c>target &lt;= block.Start</c>) with
+    /// <see cref="IlBlock.NoConstantCarry"/>. Any block not marked is guaranteed to have all reachable
+    /// predecessors emitted before it in ascending offset order, so carried stack constants merge soundly.
+    /// </summary>
+    private static void MarkIlBackEdgeReachable(IlState il)
+    {
+        var work = new Stack<IlBlock>();
+        void Mark(int offset)
+        {
+            if (il.BlockAt.TryGetValue(offset, out var b) && !b.NoConstantCarry)
+            {
+                b.NoConstantCarry = true;
+                work.Push(b);
+            }
+        }
+        foreach (var block in il.Blocks)
+        {
+            var last = il.Body.Instructions[block.Last];
+            if (last.Targets is { } targets)
+                foreach (var t in targets)
+                    if (t <= block.Start) Mark(t);
+        }
+        while (work.Count > 0)
+        {
+            var block = work.Pop();
+            var last = il.Body.Instructions[block.Last];
+            if (last.Targets is { } targets)
+                foreach (var t in targets) Mark(t);
+            if (!IlDecoder.EndsBlock(last.OpCode)) Mark(block.End);
+        }
+    }
+
+    /// <summary>Locals with exactly one <c>stloc</c>, no <c>ldloca</c>, and bool/int32/int32-enum type.</summary>
+    private bool[] IlTrackableConstantLocals(IlState il)
+    {
+        var locals = il.Body.Locals;
+        if (locals.IsEmpty) return [];
+        var writes = new int[locals.Length];
+        var bad = new bool[locals.Length];
+        foreach (var ins in il.Body.Instructions)
+        {
+            switch (ins.OpCode)
+            {
+                case ILOpCode.Stloc_0 or ILOpCode.Stloc_1 or ILOpCode.Stloc_2 or ILOpCode.Stloc_3:
+                    writes[ins.OpCode - ILOpCode.Stloc_0]++;
+                    break;
+                case ILOpCode.Stloc_s or ILOpCode.Stloc:
+                    writes[(int)ins.Int]++;
+                    break;
+                case ILOpCode.Ldloca_s or ILOpCode.Ldloca:
+                    bad[(int)ins.Int] = true;
+                    break;
+            }
+        }
+        var trackable = new bool[locals.Length];
+        for (var i = 0; i < locals.Length; i++)
+        {
+            if (bad[i] || writes[i] != 1 || locals[i].IsByRef) continue;
+            var t = S(locals[i].Type);
+            if (t.SpecialType is SpecialType.System_Boolean or SpecialType.System_Int32
+                || t is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType.SpecialType: SpecialType.System_Int32 })
+                trackable[i] = true;
+        }
+        return trackable;
     }
 }

@@ -108,10 +108,10 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Neg:
             {
                 var v = Pop();
-                Push(v with { Value = v.Kind == IlKind.Float ? _b.FNeg(v.Value) : _b.Neg(IlInt(v).Value), Symbol = null, NonNull = false });
+                Push(v with { Value = v.Kind == IlKind.Float ? _b.FNeg(v.Value) : _b.Neg(IlInt(v).Value), Symbol = null, NonNull = false, Constant = null });
                 return false;
             }
-            case ILOpCode.Not: { var v = IlInt(Pop()); Push(v with { Value = _b.Not(v.Value) }); return false; }
+            case ILOpCode.Not: { var v = IlInt(Pop()); Push(v with { Value = _b.Not(v.Value), Constant = null }); return false; }
 
             // ---- comparisons ----
             case ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un:
@@ -123,7 +123,17 @@ public sealed partial class FunctionCodeGen
                     ILOpCode.Ceq => ILOpCode.Beq, ILOpCode.Cgt => ILOpCode.Bgt, ILOpCode.Cgt_un => ILOpCode.Bgt_un,
                     ILOpCode.Clt => ILOpCode.Blt, _ => ILOpCode.Blt_un,
                 }, l, r);
-                Push(I4Value(_b.Cast(LLVMOpcode.ZExt, result, L.I32), Special(SpecialType.System_Boolean)));
+                int? cmpConst = l is { Kind: IlKind.Int32, Constant: int lc } && r is { Kind: IlKind.Int32, Constant: int rc }
+                    ? (op switch
+                    {
+                        ILOpCode.Ceq => lc == rc,
+                        ILOpCode.Cgt => lc > rc,
+                        ILOpCode.Cgt_un => (uint)lc > (uint)rc,
+                        ILOpCode.Clt => lc < rc,
+                        _ => (uint)lc < (uint)rc,
+                    } ? 1 : 0)
+                    : null;
+                Push(I4Value(_b.Cast(LLVMOpcode.ZExt, result, L.I32), Special(SpecialType.System_Boolean)) with { Constant = cmpConst });
                 return false;
             }
 
@@ -137,7 +147,10 @@ public sealed partial class FunctionCodeGen
             }
             case ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s:
             {
-                if (IlFoldedBranch(block, _ilIndex) is { } only) // a feature switch: the other way is never lowered
+                var folded = IlFoldedBranch(block, _ilIndex);
+                if (folded is null && stack.Count > 0 && stack.Peek() is { Kind: IlKind.Int32, Constant: int cv })
+                    folded = (cv != 0) == (op is ILOpCode.Brtrue or ILOpCode.Brtrue_s) ? instruction.Target : instruction.Next;
+                if (folded is { } only) // a feature switch or target constant: the other way is never lowered
                 {
                     Pop();
                     var target = IlTarget(only);
@@ -155,7 +168,7 @@ public sealed partial class FunctionCodeGen
                 or ILOpCode.Ble or ILOpCode.Ble_s or ILOpCode.Ble_un or ILOpCode.Ble_un_s or ILOpCode.Blt or ILOpCode.Blt_s
                 or ILOpCode.Blt_un or ILOpCode.Blt_un_s:
             {
-                if (IlFoldedBranch(block, _ilIndex) is { } only)
+                if ((IlFoldedBranch(block, _ilIndex) ?? IlFoldedCompareStack(op, stack, instruction)) is { } only)
                 {
                     Pop();
                     Pop();
@@ -332,6 +345,12 @@ public sealed partial class FunctionCodeGen
             {
                 var field = IlField(instruction.Token);
                 if (IlDynamicSiteLoad(field) is { } site) { Push(site); return false; }
+                // All supported targets (x86_64, arm64, macos-arm64, windows-x64, wasm32) are little-endian.
+                if (field is { IsStatic: true, Name: "IsLittleEndian", ContainingType: { Name: "BitConverter", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
+                {
+                    Push(I4Value(L.ConstInt(L.I32, 1), Special(SpecialType.System_Boolean)) with { Constant = 1 });
+                    return false;
+                }
                 if (!_m.IsUserType(_m.CoreLib.Map(S(field)).ContainingType))
                 {
                     Push(IlPush(EmitValue(new IlFieldReferenceOperation(il.Syntax, field, null)), field.Type));
@@ -987,6 +1006,8 @@ public sealed partial class FunctionCodeGen
         var slot = IlLocalSlot(index);
         if (local.IsByRef) return new IlEntry(IlKind.ByRef, _b.Load(L.Ptr, slot), local.Type);
         var loaded = IlPush(LoadValue(slot, S(local.Type)), local.Type);
+        if (loaded.Kind == IlKind.Int32 && (_il!.ConstantLocals?[index] ?? _il.BlockConstantLocals?[index]) is { } constVal)
+            loaded = loaded with { Constant = constVal };
         if (loaded.Kind == IlKind.Ref && IlExactLocal(index) is { } exact) loaded = loaded with { ExactClass = exact };
         return IsSystemType(local.Type) ? loaded with { FromLocal = index } : loaded;
     }
@@ -997,6 +1018,14 @@ public sealed partial class FunctionCodeGen
         var slot = IlLocalSlot(index);
         if (local.IsByRef) { _b.Store(IlAddress(value), slot); return; }
         StoreValue(ToStorage(IlTyped(value, local.Type), S(local.Type)), slot);
+        if (_il!.ConstantLocalTrackable?[index] == true && value is { Kind: IlKind.Int32, Constant: int c })
+        {
+            if (S(local.Type).SpecialType == SpecialType.System_Boolean) c = c != 0 ? 1 : 0;
+            if (c == 0 || (_il.CurrentBlock == _il.Blocks[0] && _il.CurrentBlock.Try is null))
+                _il.ConstantLocals![index] = c;
+            else
+                (_il.BlockConstantLocals ??= new int?[_il.Locals.Length])[index] = c;
+        }
     }
 
     private IParameterSymbol IlParameter(int index)
