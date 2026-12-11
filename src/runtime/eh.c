@@ -313,9 +313,10 @@ typedef struct {
     uint32_t names_length;       // inflated bytes
     uint32_t method_count;
     uint32_t inlined_count;
+    uint32_t inlined_size;       // compressed bytes of delta-encoded little-endian uint64_t pairs
     const char* const* files;    // document paths, as the PDB records them
-    const uint64_t* inlined;     // inlinee << 32 | inliner, sorted: framework methods .NET's ReadyToRun code inlined into
-                                 // another (CodeGen/ReadyToRunInlines.cs), whose frames .NET therefore doesn't print
+    const uint8_t* inlined;      // DEFLATE-compressed deltas of sorted (inlinee << 32 | inliner) pairs: framework
+                                 // methods .NET's ReadyToRun code inlined into another (CodeGen/ReadyToRunInlines.cs)
 } csrt_TraceTables;
 
 // preset: the frames are library frames set before the throw (csrt_trace_preset), kept by it.
@@ -631,17 +632,57 @@ static void trace_check_first_pass(csrt_Exception* e) {
 static void trace_check_first_pass(csrt_Exception* e) { (void)e; }
 #endif
 
+static const uint64_t* s_trace_inlined;
+
+static const uint64_t* trace_inlined(void) {
+    const uint64_t* pairs = __atomic_load_n(&s_trace_inlined, __ATOMIC_ACQUIRE);
+    if (pairs) return pairs;
+    uint32_t count = s_trace->inlined_count;
+    if ((size_t)count > SIZE_MAX / sizeof(uint64_t)) abort();
+    size_t bytes = (size_t)count * sizeof(uint64_t);
+    uint64_t* buf = malloc(bytes ? bytes : 1);
+    if (!buf) abort();
+    if (!csrt_inflate(s_trace->inlined, s_trace->inlined_size, (uint8_t*)buf, bytes)) {
+        free(buf);
+        fflush(stdout);
+        fputs("csharpc: the stack-trace inline table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    uint64_t acc = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint8_t b[8];
+        memcpy(b, &buf[i], 8);
+        uint64_t delta = (uint64_t)b[0]
+            | ((uint64_t)b[1] << 8)
+            | ((uint64_t)b[2] << 16)
+            | ((uint64_t)b[3] << 24)
+            | ((uint64_t)b[4] << 32)
+            | ((uint64_t)b[5] << 40)
+            | ((uint64_t)b[6] << 48)
+            | ((uint64_t)b[7] << 56);
+        acc += delta;
+        buf[i] = acc;
+    }
+    const uint64_t* expected = NULL;
+    if (!__atomic_compare_exchange_n(&s_trace_inlined, &expected, (const uint64_t*)buf, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        free(buf);
+        return expected;
+    }
+    return buf;
+}
+
 /// Whether `inlinee`'s code was inlined into `inliner` in .NET's precompiled framework (csrt_TraceTables.inlined).
 static bool trace_inlined_into(uint32_t inlinee, uint32_t inliner) {
-    uint64_t key = (uint64_t)inlinee << 32 | inliner;
     if (s_trace->inlined_count == 0) return false;
+    const uint64_t* pairs = trace_inlined();
+    uint64_t key = (uint64_t)inlinee << 32 | inliner;
     uint32_t lo = 0, hi = s_trace->inlined_count;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
-        if (s_trace->inlined[mid] < key) lo = mid + 1;
+        if (pairs[mid] < key) lo = mid + 1;
         else hi = mid;
     }
-    return lo < s_trace->inlined_count && s_trace->inlined[lo] == key;
+    return lo < s_trace->inlined_count && pairs[lo] == key;
 }
 
 /// Which frames .NET's stack doesn't have (hidden[i]): walking from the outermost frame inward, the nearest frame that is on .NET's

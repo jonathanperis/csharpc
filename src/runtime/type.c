@@ -257,11 +257,224 @@ typedef struct SynthesizedByRef {
 
 static const csrt_MethodTable** s_lazy_mts;  // per lazy interface of the program's table
 
+// Inflated copy of compressed TypeInfo records and refs (ModuleCodeGen.TypeInfo.cs). Small binaries
+// emit uncompressed tables and never call csrt_typeinfo_enable_compression(), so LTO strips the inflater.
+typedef struct {
+    const csrt_TypeRecord* records;
+    const uint32_t* refs;
+} InflatedTypeInfo;
+
+static const InflatedTypeInfo* s_inflated_ti;
+static const InflatedTypeInfo* (*s_ti_inflater)(const csrt_TypeInfoTable* table);
+
+static inline uint32_t ti_read_le32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+CSRT_COLD static const InflatedTypeInfo* inflate_typeinfo_data(const csrt_TypeInfoTable* table) {
+    const InflatedTypeInfo* cached = __atomic_load_n(&s_inflated_ti, __ATOMIC_ACQUIRE);
+    if (cached) return cached;
+    if (table->comp_size < 4 || !table->records) {
+        fflush(stdout);
+        fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    const uint8_t* blob = (const uint8_t*)table->records;
+    uint32_t refs_count = ti_read_le32(blob);
+    size_t total_records = (size_t)table->count + (size_t)table->lazy_count;
+    if (total_records > SIZE_MAX / 9u) abort();
+    size_t record_words = total_records * 9u;
+    if (record_words > SIZE_MAX - (size_t)refs_count) abort();
+    size_t total_words = record_words + (size_t)refs_count;
+    if (total_words > SIZE_MAX / 4u) abort();
+    size_t raw_bytes = total_words * 4u;
+    uint8_t* raw = malloc(raw_bytes ? raw_bytes : 1);
+    if (!raw) abort();
+    if (!csrt_inflate(blob + 4, (size_t)table->comp_size - 4u, raw, raw_bytes)) {
+        free(raw);
+        fflush(stdout);
+        fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    if (total_records > SIZE_MAX / sizeof(csrt_TypeRecord)) abort();
+    size_t records_bytes = total_records * sizeof(csrt_TypeRecord);
+    if ((size_t)refs_count > SIZE_MAX / sizeof(uint32_t)) abort();
+    size_t refs_bytes = (size_t)refs_count * sizeof(uint32_t);
+    size_t hdr_size = (sizeof(InflatedTypeInfo) + 7u) & ~(size_t)7u;
+    if (records_bytes > SIZE_MAX - hdr_size || refs_bytes > SIZE_MAX - hdr_size - records_bytes) abort();
+    uint8_t* mem = malloc(hdr_size + records_bytes + refs_bytes);
+    if (!mem) { free(raw); abort(); }
+    InflatedTypeInfo* out = (InflatedTypeInfo*)mem;
+    csrt_TypeRecord* dst_records = (csrt_TypeRecord*)(mem + hdr_size);
+    uint32_t* dst_refs = (uint32_t*)(mem + hdr_size + records_bytes);
+    size_t stride = total_records * 4u;
+    for (size_t i = 0; i < total_records; i++) {
+        size_t off = i * 4u;
+        dst_records[i].flags_low    = ti_read_le32(raw + 0u * stride + off);
+        dst_records[i].flags_high   = ti_read_le32(raw + 1u * stride + off);
+        dst_records[i].base         = ti_read_le32(raw + 2u * stride + off);
+        dst_records[i].element      = ti_read_le32(raw + 3u * stride + off);
+        dst_records[i].definition   = ti_read_le32(raw + 4u * stride + off);
+        dst_records[i].declaring    = ti_read_le32(raw + 5u * stride + off);
+        dst_records[i].generic_args = ti_read_le32(raw + 6u * stride + off);
+        dst_records[i].interfaces   = ti_read_le32(raw + 7u * stride + off);
+        dst_records[i].names        = ti_read_le32(raw + 8u * stride + off);
+    }
+    const uint8_t* raw_refs = raw + record_words * 4u;
+    for (size_t i = 0; i < (size_t)refs_count; i++)
+        dst_refs[i] = ti_read_le32(raw_refs + i * 4u);
+    free(raw);
+    out->records = total_records ? dst_records : NULL;
+    out->refs = refs_count ? dst_refs : NULL;
+    const InflatedTypeInfo* expected = NULL;
+    if (!__atomic_compare_exchange_n(&s_inflated_ti, &expected, out, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        free(mem);
+        return expected;
+    }
+    return out;
+}
+
+typedef struct {
+    const void* codes;
+    const char* const* strings;
+    const uint8_t* compositions;
+} InflatedTypeNames;
+
+static const InflatedTypeNames* s_inflated_names;
+static const InflatedTypeNames* (*s_typename_inflater)(const csrt_TypeNameTable* names);
+
+static inline uint16_t ti_read_le16(const uint8_t* p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+CSRT_COLD static const InflatedTypeNames* inflate_typename_table(const csrt_TypeNameTable* names) {
+    const InflatedTypeNames* cached = __atomic_load_n(&s_inflated_names, __ATOMIC_ACQUIRE);
+    if (cached) return cached;
+    const csrt_CompressedTypeNames* comp = (const csrt_CompressedTypeNames*)names->codes;
+    if (!comp || !names->compositions || !(names->flags & CSRT_TYPE_NAME_COMPRESSED)) {
+        fflush(stdout);
+        fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    bool codes16 = (names->flags & CSRT_TYPE_NAME_CODES16) != 0;
+    size_t code_elem = codes16 ? 2u : 4u;
+    if ((size_t)names->count > SIZE_MAX / code_elem) abort();
+    size_t codes_bytes = (size_t)names->count * code_elem;
+    if (codes_bytes > (size_t)comp->raw_size || (size_t)comp->comp_bytes > (size_t)comp->raw_size - codes_bytes) {
+        fflush(stdout);
+        fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    size_t str_bytes = (size_t)comp->raw_size - codes_bytes - (size_t)comp->comp_bytes;
+    uint8_t* raw = malloc(comp->raw_size ? comp->raw_size : 1u);
+    if (!raw) abort();
+    if (comp->raw_size && !csrt_inflate(names->compositions, comp->comp_size, raw, comp->raw_size)) {
+        free(raw);
+        fflush(stdout);
+        fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    if (str_bytes > 0 && raw[codes_bytes + comp->comp_bytes + str_bytes - 1u] != '\0') {
+        free(raw);
+        fflush(stdout);
+        fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    size_t hdr_size = (sizeof(InflatedTypeNames) + 7u) & ~(size_t)7u;
+    if ((size_t)comp->string_count > SIZE_MAX / sizeof(const char*)) { free(raw); abort(); }
+    size_t str_ptrs_bytes = (((size_t)comp->string_count * sizeof(const char*)) + 7u) & ~(size_t)7u;
+    size_t codes_alloc = (codes_bytes + 7u) & ~(size_t)7u;
+    if (hdr_size > SIZE_MAX - str_ptrs_bytes
+        || hdr_size + str_ptrs_bytes > SIZE_MAX - codes_alloc
+        || hdr_size + str_ptrs_bytes + codes_alloc > SIZE_MAX - (size_t)comp->comp_bytes
+        || hdr_size + str_ptrs_bytes + codes_alloc + (size_t)comp->comp_bytes > SIZE_MAX - str_bytes) {
+        free(raw);
+        abort();
+    }
+    size_t total = hdr_size + str_ptrs_bytes + codes_alloc + (size_t)comp->comp_bytes + str_bytes;
+    uint8_t* mem = malloc(total ? total : 1u);
+    if (!mem) { free(raw); abort(); }
+    InflatedTypeNames* out = (InflatedTypeNames*)mem;
+    const char** dst_strings = (const char**)(mem + hdr_size);
+    uint8_t* dst_codes = mem + hdr_size + str_ptrs_bytes;
+    uint8_t* dst_comp = dst_codes + codes_alloc;
+    char* dst_strbuf = (char*)(dst_comp + comp->comp_bytes);
+    if (codes16) {
+        uint16_t* c16 = (uint16_t*)dst_codes;
+        for (uint32_t i = 0; i < names->count; i++) c16[i] = ti_read_le16(raw + (size_t)i * 2u);
+    } else {
+        uint32_t* c32 = (uint32_t*)dst_codes;
+        for (uint32_t i = 0; i < names->count; i++) c32[i] = ti_read_le32(raw + (size_t)i * 4u);
+    }
+    if (comp->comp_bytes) memcpy(dst_comp, raw + codes_bytes, comp->comp_bytes);
+    if (str_bytes) memcpy(dst_strbuf, raw + codes_bytes + comp->comp_bytes, str_bytes);
+    free(raw);
+    size_t pos = 0;
+    for (uint32_t i = 0; i < comp->string_count; i++) {
+        if (pos >= str_bytes) {
+            free(mem);
+            fflush(stdout);
+            fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
+            abort();
+        }
+        dst_strings[i] = dst_strbuf + pos;
+        const char* nul = memchr(dst_strbuf + pos, '\0', str_bytes - pos);
+        if (!nul) {
+            free(mem);
+            fflush(stdout);
+            fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
+            abort();
+        }
+        pos = (size_t)(nul - dst_strbuf) + 1u;
+    }
+    if (pos != str_bytes) {
+        free(mem);
+        fflush(stdout);
+        fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    out->codes = names->count ? (const void*)dst_codes : NULL;
+    out->strings = comp->string_count ? (const char* const*)dst_strings : NULL;
+    out->compositions = comp->comp_bytes ? (const uint8_t*)dst_comp : NULL;
+    const InflatedTypeNames* expected = NULL;
+    if (!__atomic_compare_exchange_n(&s_inflated_names, &expected, out, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        free(mem);
+        return expected;
+    }
+    return out;
+}
+
+void csrt_typeinfo_enable_compression(void) {
+    s_ti_inflater = inflate_typeinfo_data;
+    s_typename_inflater = inflate_typename_table;
+}
+
+static inline const csrt_TypeRecord* typeinfo_records(const csrt_TypeInfoTable* table) {
+    if (!table->comp_size) return table->records;
+    const InflatedTypeInfo* inf = __atomic_load_n(&s_inflated_ti, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(!inf, 0)) {
+        if (!s_ti_inflater) abort();
+        inf = s_ti_inflater(table);
+    }
+    return inf->records;
+}
+
+static inline const uint32_t* typeinfo_refs(const csrt_TypeInfoTable* table) {
+    if (!table->comp_size) return table->refs;
+    const InflatedTypeInfo* inf = __atomic_load_n(&s_inflated_ti, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(!inf, 0)) {
+        if (!s_ti_inflater) abort();
+        inf = s_ti_inflater(table);
+    }
+    return inf->refs;
+}
+
 static const csrt_MethodTable* type_ref(const csrt_TypeInfoTable* table, uint32_t ref) { return ref ? table->types[ref - 1] : NULL; }
 
 /// How many method table pointers unpack() writes for a record's lists.
 static size_t unpacked_lists(const csrt_TypeInfoTable* table, const csrt_TypeRecord* r) {
-    return (size_t)table->refs[r->generic_args] + table->refs[r->interfaces];
+    const uint32_t* refs = typeinfo_refs(table);
+    return (size_t)refs[r->generic_args] + refs[r->interfaces];
 }
 
 /// `info` from a record; `lists` has room for its lists.
@@ -274,8 +487,9 @@ CSRT_ONCE_PER_TYPE static void unpack(const csrt_TypeInfoTable* table, const csr
     info->namespace_name = table->names[r->names].namespace_name;
     info->assembly = table->names[r->names].assembly;
     info->flags = CSRT_TYPE_RECORD_FLAGS(r) & CSRT_TYPE_FLAGS_MASK;
-    const uint32_t* args = table->refs + r->generic_args;
-    const uint32_t* interfaces = table->refs + r->interfaces;
+    const uint32_t* refs = typeinfo_refs(table);
+    const uint32_t* args = refs + r->generic_args;
+    const uint32_t* interfaces = refs + r->interfaces;
     info->generic_count = *args++;
     info->interface_count = *interfaces++;
     info->rank = r->flags_high >> (CSRT_TI_RANK_SHIFT - 32);
@@ -302,7 +516,7 @@ CSRT_ONCE_PER_TYPE static const csrt_MethodTable* lazy_interface_mt(uint32_t ind
     }
     const csrt_MethodTable* known = __atomic_load_n(&cache[index], __ATOMIC_ACQUIRE);
     if (known) return known;
-    const csrt_TypeRecord* record = &table->records[table->count + index];
+    const csrt_TypeRecord* record = &typeinfo_records(table)[table->count + index];
     const char* definition = table->lazy_names[index];
     SynthesizedInterface* s = calloc(1, sizeof *s + unpacked_lists(table, record) * sizeof(csrt_MethodTable*));
     if (!s) return NULL;
@@ -368,7 +582,7 @@ CSRT_ONCE_PER_TYPE static const csrt_TypeInfo* unpack_type(const csrt_TypeInfoTa
         if (__atomic_compare_exchange_n(&s_info_index.slots, &slots, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) slots = fresh;
         else free(fresh);
     }
-    const csrt_TypeRecord* record = &table->records[ref - 1];
+    const csrt_TypeRecord* record = &typeinfo_records(table)[ref - 1];
     csrt_TypeInfo* info = calloc(1, sizeof *info + unpacked_lists(table, record) * sizeof(csrt_MethodTable*));
     if (!info) { csrt_throw_out_of_memory(NULL); return NULL; }
     unpack(table, record, mt, info, (const csrt_MethodTable**)(info + 1));
@@ -452,10 +666,10 @@ CSRT_ONCE_PER_TYPE static bool type_flag_slow(TypeObject* t, const csrt_TypeInfo
                 if (__atomic_load_n(&s_type_index.slots, __ATOMIC_ACQUIRE)) {
                     const csrt_MethodTable* const* entry = index_find(&s_type_index, mt);
                     if (entry && (size_t)(entry - table->types) < table->count)
-                        record = &table->records[entry - table->types];
+                        record = &typeinfo_records(table)[entry - table->types];
                 } else {
                     for (uint32_t i = 0; i < table->count; i++)
-                        if (table->types[i] == mt) { record = &table->records[i]; break; }
+                        if (table->types[i] == mt) { record = &typeinfo_records(table)[i]; break; }
                 }
             }
             if (!record) { throw_unsupported(mt, "Reflection"); return false; }
@@ -608,10 +822,11 @@ static bool name_equals(const char* n, const uint16_t* s, int32_t length, bool i
 TypeObject* csrt_type_find(csrt_String* name, bool ignore_case, const csrt_TypeInfoTable* table) {
     if (!name) { csrt_throw_null_reference(); return NULL; }
     if (!__atomic_load_n(&s_table, __ATOMIC_ACQUIRE)) __atomic_store_n(&s_table, table, __ATOMIC_RELEASE);
+    const csrt_TypeRecord* records = table->count ? typeinfo_records(table) : NULL;
     for (uint32_t i = 0; i < table->count; i++) {
         const csrt_MethodTable* mt = table->types[i];
         const char* mt_name = csrt_mt_name(mt);
-        if (!mt_name || (table->records[i].flags_low & CSRT_TI_GENERIC_PARAMETER)) continue;
+        if (!mt_name || (records[i].flags_low & CSRT_TI_GENERIC_PARAMETER)) continue;
         if (name_equals(mt_name, name->chars, name->length, ignore_case)) return csrt_type_from_mt(mt);
     }
     for (uint32_t i = 0; i < table->lazy_count; i++) {
@@ -811,8 +1026,26 @@ CSRT_COLD static uint32_t read_uleb(const uint8_t** p) {
     }
 }
 
-static inline uint32_t name_code(const csrt_TypeNameTable* names, uint32_t index) {
-    return (names->flags & CSRT_TYPE_NAME_CODES16) ? ((const uint16_t*)names->codes)[index] : ((const uint32_t*)names->codes)[index];
+static inline void resolved_type_names(const csrt_TypeNameTable* names, const void** codes,
+                                       const char* const** strings, const uint8_t** compositions) {
+    if (__builtin_expect((names->flags & CSRT_TYPE_NAME_COMPRESSED) != 0, 0)) {
+        const InflatedTypeNames* inf = __atomic_load_n(&s_inflated_names, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!inf, 0)) {
+            if (!s_typename_inflater) abort();
+            inf = s_typename_inflater(names);
+        }
+        *codes = inf->codes;
+        *strings = inf->strings;
+        *compositions = inf->compositions;
+        return;
+    }
+    *codes = names->codes;
+    *strings = names->strings;
+    *compositions = names->compositions;
+}
+
+static inline uint32_t name_code_from(const void* codes, uint32_t flags, uint32_t index) {
+    return (flags & CSRT_TYPE_NAME_CODES16) ? ((const uint16_t*)codes)[index] : ((const uint32_t*)codes)[index];
 }
 
 /// The index in the name table of a type with a code, or -1.
@@ -826,9 +1059,11 @@ CSRT_COLD static int64_t name_index(const csrt_TypeNameTable* names, const csrt_
 CSRT_COLD static inline const char* argument_full_name(const csrt_TypeNameTable* names, const csrt_MethodTable* mt, int depth) {
     int64_t index = name_index(names, mt);
     if (index < 0) return csrt_mt_name(mt);
-    uint32_t code = name_code(names, (uint32_t)index);
+    const void* codes; const char* const* strings; const uint8_t* compositions;
+    resolved_type_names(names, &codes, &strings, &compositions);
+    uint32_t code = name_code_from(codes, names->flags, (uint32_t)index);
     switch (code & 3) {
-        case CSRT_TYPE_NAME_STRING: return names->strings[code >> 2];
+        case CSRT_TYPE_NAME_STRING: return strings[code >> 2];
         case CSRT_TYPE_NAME_COMPOSED: return composed_full_name(names, (uint32_t)index, depth + 1);
         default: return NULL;
     }
@@ -855,8 +1090,10 @@ CSRT_ONCE_PER_TYPE static const char* composed_full_name(const csrt_TypeNameTabl
     }
     const char* known = __atomic_load_n(&cache[index], __ATOMIC_ACQUIRE);
     if (known) return known;
-    const uint8_t* cursor = names->compositions + (name_code(names, index) >> 2);
-    const char* definition = names->strings[read_uleb(&cursor)];
+    const void* codes; const char* const* strings; const uint8_t* compositions;
+    resolved_type_names(names, &codes, &strings, &compositions);
+    const uint8_t* cursor = compositions + (name_code_from(codes, names->flags, index) >> 2);
+    const char* definition = strings[read_uleb(&cursor)];
     uint32_t argument_count = read_uleb(&cursor);
     size_t length = strlen(definition) + 3;
     const char* parts[2 * 64];
@@ -865,7 +1102,7 @@ CSRT_ONCE_PER_TYPE static const char* composed_full_name(const csrt_TypeNameTabl
         const char* name = argument_full_name(names, names->types[read_uleb(&cursor)], depth);
         if (!name) return NULL;
         parts[2 * i] = name;
-        parts[2 * i + 1] = names->strings[read_uleb(&cursor)];
+        parts[2 * i + 1] = strings[read_uleb(&cursor)];
         length += strlen(name) + strlen(parts[2 * i + 1]) + 5;
     }
     char* built = malloc(length);
@@ -942,10 +1179,13 @@ CSRT_COLD static inline const char* full_name_of(TypeObject* t, const csrt_TypeN
         return composed;
     }
     if (index < 0) return full_name(t);
-    uint32_t code = name_code(names, (uint32_t)index);
+    const void* codes; const char* const* strings; const uint8_t* compositions;
+    resolved_type_names(names, &codes, &strings, &compositions);
+    (void)compositions;
+    uint32_t code = name_code_from(codes, names->flags, (uint32_t)index);
     if (code == CSRT_TYPE_NAME_UNKNOWN) { throw_unsupported(t->target, what); return NULL; }
     if (code == CSRT_TYPE_NAME_NULL) return NULL;
-    if ((code & 3) == CSRT_TYPE_NAME_STRING) return names->strings[code >> 2];
+    if ((code & 3) == CSRT_TYPE_NAME_STRING) return strings[code >> 2];
     const char* composed = composed_full_name(names, (uint32_t)index, 0);
     if (!composed) { throw_unsupported(t->target, what); return NULL; }
     return composed;
@@ -1015,17 +1255,20 @@ TypeObject* csrt_type_make_generic(TypeObject* t, csrt_Array* arguments, const c
         return NULL;
     }
     uint32_t definition_ref = ref_to(table, definition->mt);
-    for (uint32_t e = 0; definition_ref && e < table->count + table->lazy_count; e++) {
-        const csrt_TypeRecord* candidate = &table->records[e];
+    size_t total = (size_t)table->count + (size_t)table->lazy_count;
+    const csrt_TypeRecord* records = (definition_ref && total) ? typeinfo_records(table) : NULL;
+    const uint32_t* refs = records ? typeinfo_refs(table) : NULL;
+    for (size_t e = 0; definition_ref && e < total; e++) {
+        const csrt_TypeRecord* candidate = &records[e];
         // A type's own definition and arguments, or a lazy interface's (always constructed).
-        if (candidate->definition != definition_ref || table->refs[candidate->generic_args] != definition->generic_count
+        if (candidate->definition != definition_ref || refs[candidate->generic_args] != definition->generic_count
             || (e < table->count && !(candidate->flags_low & CSRT_TI_CONSTRUCTED_GENERIC)))
             continue;
         bool same = true;
         for (uint32_t k = 0; k < definition->generic_count && same; k++)
-            same = type_ref(table, table->refs[candidate->generic_args + 1 + k]) == args[k]->target;
+            same = type_ref(table, refs[candidate->generic_args + 1 + k]) == args[k]->target;
         if (!same) continue;
-        const csrt_MethodTable* mt = e < table->count ? table->types[e] : lazy_interface_mt(e - table->count);
+        const csrt_MethodTable* mt = e < table->count ? table->types[e] : lazy_interface_mt((uint32_t)(e - table->count));
         if (!mt) { csrt_throw_out_of_memory(NULL); return NULL; }
         return csrt_type_from_mt(mt);
     }
@@ -1128,8 +1371,9 @@ static const csrt_TypeInfo* synthesized_array_of(const csrt_MethodTable* element
 /// The program's method table for `element[]` (NULL if there is none), including synthesized ones.
 static const csrt_TypeInfo* array_info_of(const csrt_MethodTable* element, const csrt_TypeInfoTable* table) {
     uint32_t ref = ref_to(table, element);
+    const csrt_TypeRecord* records = (ref && table->count) ? typeinfo_records(table) : NULL;
     for (uint32_t e = 0; ref && e < table->count; e++)
-        if ((table->records[e].flags_low & CSRT_TI_SZARRAY) && table->records[e].element == ref) return lookup_info(table->types[e]);
+        if ((records[e].flags_low & CSRT_TI_SZARRAY) && records[e].element == ref) return lookup_info(table->types[e]);
     return synthesized_array_of(element);
 }
 
@@ -1357,16 +1601,436 @@ void* csrt_type_uninitialized_object(TypeObject* t, const csrt_TypeInfoTable* ta
 static Index s_reflection_index;
 static Index s_delegate_index;
 
+static const csrt_ReflectionInfo* s_inflated_refl;
+static const csrt_ReflectionInfo* (*s_refl_inflater)(const csrt_ReflectionTable* table);
+static const csrt_DelegateMethodEntry* s_inflated_del;
+static const csrt_DelegateMethodEntry* (*s_del_inflater)(const csrt_DelegateMethodTable* table);
+static const csrt_VirtualDelegateMethodEntry* s_inflated_vdel;
+static const csrt_VirtualDelegateMethodEntry* (*s_vdel_inflater)(const csrt_VirtualDelegateMethodTable* table);
+
+static inline size_t refl_align8(size_t n) { return (n + 7u) & ~(size_t)7u; }
+
+static inline const void* refl_ptr(const void* const* ptrs, uint32_t ptr_count, uint32_t idx) {
+    if (!idx) return NULL;
+    if (idx > ptr_count) abort();
+    return ptrs[idx - 1u];
+}
+
+static inline const char* refl_str(const char* names, uint32_t names_bytes, uint32_t off) {
+    if (!off) return NULL;
+    if (off > names_bytes) abort();
+    return names + (off - 1u);
+}
+
+#define REFL_SLICE(T, base, count, idx) ((idx) == 0u ? (const T*)NULL : ((idx) <= (count) ? &(base)[(idx) - 1u] : (abort(), (const T*)NULL)))
+
+static bool refl_add_size(size_t* acc, size_t n, size_t elem) {
+    if (elem && n > SIZE_MAX / elem) return false;
+    size_t bytes = refl_align8(n * elem);
+    if (bytes < n * elem || bytes > SIZE_MAX - *acc) return false;
+    *acc += bytes;
+    return true;
+}
+
+CSRT_COLD static void refl_decode_attrs_params_methods(
+    const void* const* ptrs, uint32_t pc, const char* names, uint32_t names_bytes,
+    const uint8_t* raw_attrs, uint32_t attr_count, csrt_AttributeRecord* attrs,
+    const uint8_t* raw_params, uint32_t param_count, csrt_ParameterRecord* params,
+    const uint8_t* raw_methods, uint32_t method_count, csrt_MethodRecord* methods) {
+    size_t s_attr = (size_t)attr_count * 4u;
+    for (uint32_t i = 0; i < attr_count; i++) {
+        size_t o = (size_t)i * 4u;
+        attrs[i].type   = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_attrs + 0u * s_attr + o));
+        attrs[i].create = (void* (*)(void))refl_ptr(ptrs, pc, ti_read_le32(raw_attrs + 1u * s_attr + o));
+        attrs[i].data   = (const csrt_AttributeData*)refl_ptr(ptrs, pc, ti_read_le32(raw_attrs + 2u * s_attr + o));
+    }
+
+    size_t s_param = (size_t)param_count * 4u;
+    for (uint32_t i = 0; i < param_count; i++) {
+        size_t o = (size_t)i * 4u;
+        params[i].name            = refl_str(names, names_bytes, ti_read_le32(raw_params + 0u * s_param + o));
+        params[i].type            = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_params + 1u * s_param + o));
+        params[i].default_value   = (void* (*)(void))refl_ptr(ptrs, pc, ti_read_le32(raw_params + 2u * s_param + o));
+        params[i].attributes      = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_params + 3u * s_param + o));
+        params[i].attribute_count = ti_read_le32(raw_params + 4u * s_param + o);
+        params[i].flags           = ti_read_le32(raw_params + 5u * s_param + o);
+    }
+
+    size_t s_method = (size_t)method_count * 4u;
+    for (uint32_t i = 0; i < method_count; i++) {
+        size_t o = (size_t)i * 4u;
+        methods[i].name                   = refl_str(names, names_bytes, ti_read_le32(raw_methods + 0u * s_method + o));
+        methods[i].declaring              = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 1u * s_method + o));
+        methods[i].return_type            = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 2u * s_method + o));
+        methods[i].invoke                 = (void* (*)(void*, void*))refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 3u * s_method + o));
+        methods[i].parameters             = REFL_SLICE(csrt_ParameterRecord, params, param_count, ti_read_le32(raw_methods + 4u * s_method + o));
+        methods[i].attributes             = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_methods + 5u * s_method + o));
+        methods[i].parameter_count        = ti_read_le32(raw_methods + 6u * s_method + o);
+        methods[i].attribute_count        = ti_read_le32(raw_methods + 7u * s_method + o);
+        methods[i].method_attributes      = ti_read_le32(raw_methods + 8u * s_method + o);
+        methods[i].flags                  = ti_read_le32(raw_methods + 9u * s_method + o);
+        methods[i].function               = refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 10u * s_method + o));
+        methods[i].identity               = refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 11u * s_method + o));
+        methods[i].open_function          = refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 12u * s_method + o));
+        methods[i].return_attributes      = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_methods + 13u * s_method + o));
+        methods[i].return_attribute_count = ti_read_le32(raw_methods + 14u * s_method + o);
+        methods[i].impl_attributes        = ti_read_le32(raw_methods + 15u * s_method + o);
+    }
+}
+
+CSRT_COLD static const csrt_ReflectionInfo* inflate_reflection_table(const csrt_ReflectionTable* table) {
+    const csrt_ReflectionInfo* cached = __atomic_load_n(&s_inflated_refl, __ATOMIC_ACQUIRE);
+    if (cached) return cached;
+    const csrt_CompressedReflection* comp = (const csrt_CompressedReflection*)table->entries;
+    if (!comp || !comp->blob || comp->raw_size < 32u || table->count >= 0) {
+        fflush(stdout);
+        fputs("csharpc: the reflection table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    uint64_t expected_entries = (uint64_t)(-(table->count + 1)) + 1u;
+    uint8_t* raw = malloc(comp->raw_size);
+    if (!raw) abort();
+    if (!csrt_inflate(comp->blob, comp->comp_size, raw, comp->raw_size)) {
+        free(raw);
+        fflush(stdout);
+        fputs("csharpc: the reflection table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    uint32_t entry_count  = ti_read_le32(raw + 0u);
+    uint32_t method_count = ti_read_le32(raw + 4u);
+    uint32_t param_count  = ti_read_le32(raw + 8u);
+    uint32_t prop_count   = ti_read_le32(raw + 12u);
+    uint32_t field_count  = ti_read_le32(raw + 16u);
+    uint32_t event_count  = ti_read_le32(raw + 20u);
+    uint32_t attr_count   = ti_read_le32(raw + 24u);
+    uint32_t names_bytes  = ti_read_le32(raw + 28u);
+    uint64_t words = (uint64_t)entry_count * 17u
+        + (uint64_t)method_count * 16u
+        + (uint64_t)param_count * 6u
+        + (uint64_t)prop_count * 7u
+        + (uint64_t)field_count * 8u
+        + (uint64_t)event_count * 10u
+        + (uint64_t)attr_count * 3u;
+    if ((uint64_t)entry_count != expected_entries
+        || words > (SIZE_MAX - 32u) / 4u
+        || 32u + words * 4u + (uint64_t)names_bytes != (uint64_t)comp->raw_size) {
+        free(raw);
+        fflush(stdout);
+        fputs("csharpc: the reflection table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    const uint8_t* p = raw + 32u;
+    const uint8_t* raw_entries = p; p += (size_t)entry_count * 17u * 4u;
+    const uint8_t* raw_methods = p; p += (size_t)method_count * 16u * 4u;
+    const uint8_t* raw_params  = p; p += (size_t)param_count * 6u * 4u;
+    const uint8_t* raw_props   = p; p += (size_t)prop_count * 7u * 4u;
+    const uint8_t* raw_fields  = p; p += (size_t)field_count * 8u * 4u;
+    const uint8_t* raw_events  = p; p += (size_t)event_count * 10u * 4u;
+    const uint8_t* raw_attrs   = p; p += (size_t)attr_count * 3u * 4u;
+    const uint8_t* raw_names   = p;
+    if (names_bytes && raw_names[names_bytes - 1u] != '\0') {
+        free(raw);
+        fflush(stdout);
+        fputs("csharpc: the reflection table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+
+    size_t total = 0;
+    size_t off_entries = total; if (!refl_add_size(&total, entry_count, sizeof(csrt_ReflectionInfo))) abort();
+    size_t off_methods = total; if (!refl_add_size(&total, method_count, sizeof(csrt_MethodRecord))) abort();
+    size_t off_params  = total; if (!refl_add_size(&total, param_count, sizeof(csrt_ParameterRecord))) abort();
+    size_t off_props   = total; if (!refl_add_size(&total, prop_count, sizeof(csrt_PropertyRecord))) abort();
+    size_t off_fields  = total; if (!refl_add_size(&total, field_count, sizeof(csrt_FieldRecord))) abort();
+    size_t off_events  = total; if (!refl_add_size(&total, event_count, sizeof(csrt_EventRecord))) abort();
+    size_t off_attrs   = total; if (!refl_add_size(&total, attr_count, sizeof(csrt_AttributeRecord))) abort();
+    size_t off_names   = total; if (!refl_add_size(&total, names_bytes, 1u)) abort();
+    uint8_t* mem = calloc(1, total ? total : 1u);
+    if (!mem) { free(raw); abort(); }
+
+    csrt_ReflectionInfo*  entries = (csrt_ReflectionInfo*)(mem + off_entries);
+    csrt_MethodRecord*    methods = (csrt_MethodRecord*)(mem + off_methods);
+    csrt_ParameterRecord* params  = (csrt_ParameterRecord*)(mem + off_params);
+    csrt_PropertyRecord*  props   = (csrt_PropertyRecord*)(mem + off_props);
+    csrt_FieldRecord*     fields  = (csrt_FieldRecord*)(mem + off_fields);
+    csrt_EventRecord*     events  = (csrt_EventRecord*)(mem + off_events);
+    csrt_AttributeRecord* attrs   = (csrt_AttributeRecord*)(mem + off_attrs);
+    char*                 names   = (char*)(mem + off_names);
+    if (names_bytes) memcpy(names, raw_names, names_bytes);
+
+    const void* const* ptrs = comp->ptrs;
+    uint32_t pc = comp->ptr_count;
+    refl_decode_attrs_params_methods(ptrs, pc, names, names_bytes,
+        raw_attrs, attr_count, attrs, raw_params, param_count, params, raw_methods, method_count, methods);
+
+    size_t s_prop = (size_t)prop_count * 4u;
+    for (uint32_t i = 0; i < prop_count; i++) {
+        size_t o = (size_t)i * 4u;
+        props[i].name            = refl_str(names, names_bytes, ti_read_le32(raw_props + 0u * s_prop + o));
+        props[i].type            = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_props + 1u * s_prop + o));
+        props[i].getter          = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_props + 2u * s_prop + o));
+        props[i].setter          = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_props + 3u * s_prop + o));
+        props[i].attributes      = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_props + 4u * s_prop + o));
+        props[i].attribute_count = ti_read_le32(raw_props + 5u * s_prop + o);
+        props[i].flags           = ti_read_le32(raw_props + 6u * s_prop + o);
+    }
+
+    size_t s_field = (size_t)field_count * 4u;
+    for (uint32_t i = 0; i < field_count; i++) {
+        size_t o = (size_t)i * 4u;
+        fields[i].name             = refl_str(names, names_bytes, ti_read_le32(raw_fields + 0u * s_field + o));
+        fields[i].declaring        = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_fields + 1u * s_field + o));
+        fields[i].type             = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_fields + 2u * s_field + o));
+        fields[i].get              = (void* (*)(void*))refl_ptr(ptrs, pc, ti_read_le32(raw_fields + 3u * s_field + o));
+        fields[i].set              = (void (*)(void*, void*))refl_ptr(ptrs, pc, ti_read_le32(raw_fields + 4u * s_field + o));
+        fields[i].attributes       = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_fields + 5u * s_field + o));
+        fields[i].attribute_count  = ti_read_le32(raw_fields + 6u * s_field + o);
+        fields[i].field_attributes = ti_read_le32(raw_fields + 7u * s_field + o);
+    }
+
+    size_t s_event = (size_t)event_count * 4u;
+    for (uint32_t i = 0; i < event_count; i++) {
+        size_t o = (size_t)i * 4u;
+        events[i].name             = refl_str(names, names_bytes, ti_read_le32(raw_events + 0u * s_event + o));
+        events[i].declaring        = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_events + 1u * s_event + o));
+        events[i].type             = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_events + 2u * s_event + o));
+        events[i].add              = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_events + 3u * s_event + o));
+        events[i].remove           = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_events + 4u * s_event + o));
+        events[i].raise            = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_events + 5u * s_event + o));
+        events[i].attributes       = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_events + 6u * s_event + o));
+        events[i].attribute_count  = ti_read_le32(raw_events + 7u * s_event + o);
+        events[i].flags            = ti_read_le32(raw_events + 8u * s_event + o);
+        events[i].event_attributes = ti_read_le32(raw_events + 9u * s_event + o);
+    }
+
+    size_t s_entry = (size_t)entry_count * 4u;
+    for (uint32_t i = 0; i < entry_count; i++) {
+        size_t o = (size_t)i * 4u;
+        entries[i].mt                        = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_entries + 0u * s_entry + o));
+        entries[i].constructors              = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_entries + 1u * s_entry + o));
+        entries[i].methods                   = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_entries + 2u * s_entry + o));
+        entries[i].attributes                = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_entries + 3u * s_entry + o));
+        entries[i].properties                = REFL_SLICE(csrt_PropertyRecord, props, prop_count, ti_read_le32(raw_entries + 4u * s_entry + o));
+        entries[i].constructor_count         = ti_read_le32(raw_entries + 5u * s_entry + o);
+        entries[i].method_count              = ti_read_le32(raw_entries + 6u * s_entry + o);
+        entries[i].attribute_count           = ti_read_le32(raw_entries + 7u * s_entry + o);
+        entries[i].described                 = ti_read_le32(raw_entries + 8u * s_entry + o);
+        entries[i].property_count            = ti_read_le32(raw_entries + 9u * s_entry + o);
+        entries[i].field_count               = ti_read_le32(raw_entries + 10u * s_entry + o);
+        entries[i].fields                    = REFL_SLICE(csrt_FieldRecord, fields, field_count, ti_read_le32(raw_entries + 11u * s_entry + o));
+        entries[i].events                    = REFL_SLICE(csrt_EventRecord, events, event_count, ti_read_le32(raw_entries + 12u * s_entry + o));
+        entries[i].event_count               = ti_read_le32(raw_entries + 13u * s_entry + o);
+        entries[i].inherited_attributes      = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_entries + 14u * s_entry + o));
+        entries[i].inherited_attribute_count = ti_read_le32(raw_entries + 15u * s_entry + o);
+        entries[i].inherited_known           = ti_read_le32(raw_entries + 16u * s_entry + o);
+    }
+
+    free(raw);
+    const csrt_ReflectionInfo* expected = NULL;
+    if (!__atomic_compare_exchange_n(&s_inflated_refl, &expected, entries, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        free(mem);
+        return expected;
+    }
+    return entries;
+}
+
+CSRT_COLD static const csrt_DelegateMethodEntry* inflate_delegate_method_table(const csrt_DelegateMethodTable* table) {
+    const csrt_DelegateMethodEntry* cached = __atomic_load_n(&s_inflated_del, __ATOMIC_ACQUIRE);
+    if (cached) return cached;
+    const csrt_CompressedReflection* comp = (const csrt_CompressedReflection*)table->entries;
+    if (!comp || !comp->blob || comp->raw_size < 20u || table->count >= 0) {
+        fflush(stdout);
+        fputs("csharpc: the delegate method table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    uint64_t expected_entries = (uint64_t)(-(table->count + 1)) + 1u;
+    uint8_t* raw = malloc(comp->raw_size);
+    if (!raw) abort();
+    if (!csrt_inflate(comp->blob, comp->comp_size, raw, comp->raw_size)) {
+        free(raw);
+        fflush(stdout);
+        fputs("csharpc: the delegate method table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    uint32_t entry_count  = ti_read_le32(raw + 0u);
+    uint32_t method_count = ti_read_le32(raw + 4u);
+    uint32_t param_count  = ti_read_le32(raw + 8u);
+    uint32_t attr_count   = ti_read_le32(raw + 12u);
+    uint32_t names_bytes  = ti_read_le32(raw + 16u);
+    uint64_t words = (uint64_t)entry_count * 2u
+        + (uint64_t)method_count * 16u
+        + (uint64_t)param_count * 6u
+        + (uint64_t)attr_count * 3u;
+    if ((uint64_t)entry_count != expected_entries
+        || words > (SIZE_MAX - 20u) / 4u
+        || 20u + words * 4u + (uint64_t)names_bytes != (uint64_t)comp->raw_size) {
+        free(raw);
+        fflush(stdout);
+        fputs("csharpc: the delegate method table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    const uint8_t* p = raw + 20u;
+    const uint8_t* raw_entries = p; p += (size_t)entry_count * 2u * 4u;
+    const uint8_t* raw_methods = p; p += (size_t)method_count * 16u * 4u;
+    const uint8_t* raw_params  = p; p += (size_t)param_count * 6u * 4u;
+    const uint8_t* raw_attrs   = p; p += (size_t)attr_count * 3u * 4u;
+    const uint8_t* raw_names   = p;
+    if (names_bytes && raw_names[names_bytes - 1u] != '\0') { free(raw); abort(); }
+
+    size_t total = 0;
+    size_t off_entries = total; if (!refl_add_size(&total, entry_count, sizeof(csrt_DelegateMethodEntry))) abort();
+    size_t off_methods = total; if (!refl_add_size(&total, method_count, sizeof(csrt_MethodRecord))) abort();
+    size_t off_params  = total; if (!refl_add_size(&total, param_count, sizeof(csrt_ParameterRecord))) abort();
+    size_t off_attrs   = total; if (!refl_add_size(&total, attr_count, sizeof(csrt_AttributeRecord))) abort();
+    size_t off_names   = total; if (!refl_add_size(&total, names_bytes, 1u)) abort();
+    uint8_t* mem = calloc(1, total ? total : 1u);
+    if (!mem) { free(raw); abort(); }
+
+    csrt_DelegateMethodEntry* entries = (csrt_DelegateMethodEntry*)(mem + off_entries);
+    csrt_MethodRecord*        methods = (csrt_MethodRecord*)(mem + off_methods);
+    csrt_ParameterRecord*     params  = (csrt_ParameterRecord*)(mem + off_params);
+    csrt_AttributeRecord*     attrs   = (csrt_AttributeRecord*)(mem + off_attrs);
+    char*                     names   = (char*)(mem + off_names);
+    if (names_bytes) memcpy(names, raw_names, names_bytes);
+
+    refl_decode_attrs_params_methods(comp->ptrs, comp->ptr_count, names, names_bytes,
+        raw_attrs, attr_count, attrs, raw_params, param_count, params, raw_methods, method_count, methods);
+
+    size_t s_entry = (size_t)entry_count * 4u;
+    for (uint32_t i = 0; i < entry_count; i++) {
+        size_t o = (size_t)i * 4u;
+        entries[i].fn     = refl_ptr(comp->ptrs, comp->ptr_count, ti_read_le32(raw_entries + 0u * s_entry + o));
+        entries[i].method = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_entries + 1u * s_entry + o));
+    }
+    free(raw);
+    const csrt_DelegateMethodEntry* expected = NULL;
+    if (!__atomic_compare_exchange_n(&s_inflated_del, &expected, entries, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        free(mem);
+        return expected;
+    }
+    return entries;
+}
+
+CSRT_COLD static const csrt_VirtualDelegateMethodEntry* inflate_virtual_delegate_method_table(const csrt_VirtualDelegateMethodTable* table) {
+    const csrt_VirtualDelegateMethodEntry* cached = __atomic_load_n(&s_inflated_vdel, __ATOMIC_ACQUIRE);
+    if (cached) return cached;
+    const csrt_CompressedReflection* comp = (const csrt_CompressedReflection*)table->entries;
+    if (!comp || !comp->blob || comp->raw_size < 20u || table->count >= 0) {
+        fflush(stdout);
+        fputs("csharpc: the virtual delegate method table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    uint64_t expected_entries = (uint64_t)(-(table->count + 1)) + 1u;
+    uint8_t* raw = malloc(comp->raw_size);
+    if (!raw) abort();
+    if (!csrt_inflate(comp->blob, comp->comp_size, raw, comp->raw_size)) {
+        free(raw);
+        fflush(stdout);
+        fputs("csharpc: the virtual delegate method table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    uint32_t entry_count  = ti_read_le32(raw + 0u);
+    uint32_t method_count = ti_read_le32(raw + 4u);
+    uint32_t param_count  = ti_read_le32(raw + 8u);
+    uint32_t attr_count   = ti_read_le32(raw + 12u);
+    uint32_t names_bytes  = ti_read_le32(raw + 16u);
+    uint64_t words = (uint64_t)entry_count * 3u
+        + (uint64_t)method_count * 16u
+        + (uint64_t)param_count * 6u
+        + (uint64_t)attr_count * 3u;
+    if ((uint64_t)entry_count != expected_entries
+        || words > (SIZE_MAX - 20u) / 4u
+        || 20u + words * 4u + (uint64_t)names_bytes != (uint64_t)comp->raw_size) {
+        free(raw);
+        fflush(stdout);
+        fputs("csharpc: the virtual delegate method table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    const uint8_t* p = raw + 20u;
+    const uint8_t* raw_entries = p; p += (size_t)entry_count * 3u * 4u;
+    const uint8_t* raw_methods = p; p += (size_t)method_count * 16u * 4u;
+    const uint8_t* raw_params  = p; p += (size_t)param_count * 6u * 4u;
+    const uint8_t* raw_attrs   = p; p += (size_t)attr_count * 3u * 4u;
+    const uint8_t* raw_names   = p;
+    if (names_bytes && raw_names[names_bytes - 1u] != '\0') { free(raw); abort(); }
+
+    size_t total = 0;
+    size_t off_entries = total; if (!refl_add_size(&total, entry_count, sizeof(csrt_VirtualDelegateMethodEntry))) abort();
+    size_t off_methods = total; if (!refl_add_size(&total, method_count, sizeof(csrt_MethodRecord))) abort();
+    size_t off_params  = total; if (!refl_add_size(&total, param_count, sizeof(csrt_ParameterRecord))) abort();
+    size_t off_attrs   = total; if (!refl_add_size(&total, attr_count, sizeof(csrt_AttributeRecord))) abort();
+    size_t off_names   = total; if (!refl_add_size(&total, names_bytes, 1u)) abort();
+    uint8_t* mem = calloc(1, total ? total : 1u);
+    if (!mem) { free(raw); abort(); }
+
+    csrt_VirtualDelegateMethodEntry* entries = (csrt_VirtualDelegateMethodEntry*)(mem + off_entries);
+    csrt_MethodRecord*               methods = (csrt_MethodRecord*)(mem + off_methods);
+    csrt_ParameterRecord*            params  = (csrt_ParameterRecord*)(mem + off_params);
+    csrt_AttributeRecord*            attrs   = (csrt_AttributeRecord*)(mem + off_attrs);
+    char*                            names   = (char*)(mem + off_names);
+    if (names_bytes) memcpy(names, raw_names, names_bytes);
+
+    refl_decode_attrs_params_methods(comp->ptrs, comp->ptr_count, names, names_bytes,
+        raw_attrs, attr_count, attrs, raw_params, param_count, params, raw_methods, method_count, methods);
+
+    size_t s_entry = (size_t)entry_count * 4u;
+    for (uint32_t i = 0; i < entry_count; i++) {
+        size_t o = (size_t)i * 4u;
+        entries[i].target_mt = (const csrt_MethodTable*)refl_ptr(comp->ptrs, comp->ptr_count, ti_read_le32(raw_entries + 0u * s_entry + o));
+        entries[i].fn        = refl_ptr(comp->ptrs, comp->ptr_count, ti_read_le32(raw_entries + 1u * s_entry + o));
+        entries[i].method    = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_entries + 2u * s_entry + o));
+    }
+    free(raw);
+    const csrt_VirtualDelegateMethodEntry* expected = NULL;
+    if (!__atomic_compare_exchange_n(&s_inflated_vdel, &expected, entries, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        free(mem);
+        return expected;
+    }
+    return entries;
+}
+
+void csrt_reflection_enable_compression(void) {
+    s_refl_inflater = inflate_reflection_table;
+    s_del_inflater = inflate_delegate_method_table;
+    s_vdel_inflater = inflate_virtual_delegate_method_table;
+}
+
 /// The member metadata of a type (NULL: none was generated).
 const csrt_ReflectionInfo* csrt_reflection_info(TypeObject* t, const csrt_ReflectionTable* table) {
     if (!t) { csrt_throw_null_reference(); return NULL; }
-    build_index(&s_reflection_index, table->entries, table->count, sizeof(csrt_ReflectionInfo));
+    const csrt_ReflectionInfo* entries = table->entries;
+    int64_t count = table->count;
+    size_t n;
+    if (count < 0) {
+        entries = __atomic_load_n(&s_inflated_refl, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!entries, 0)) {
+            if (!s_refl_inflater) abort();
+            entries = s_refl_inflater(table);
+        }
+        n = (size_t)((uint64_t)(-(count + 1)) + 1u);
+    } else {
+        n = (size_t)count;
+    }
+    build_index(&s_reflection_index, entries, n, sizeof(csrt_ReflectionInfo));
     return index_find(&s_reflection_index, t->target);
 }
 
 /// The method record of a delegate's function (NULL: not described).
 const csrt_MethodRecord* csrt_reflection_delegate_method(const void* fn, const csrt_DelegateMethodTable* table) {
-    build_index(&s_delegate_index, table->entries, table->count, sizeof(csrt_DelegateMethodEntry));
+    if (!table || table->count == 0) return NULL;
+    const csrt_DelegateMethodEntry* entries = table->entries;
+    int64_t count = table->count;
+    size_t n;
+    if (count < 0) {
+        entries = __atomic_load_n(&s_inflated_del, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!entries, 0)) {
+            if (!s_del_inflater) abort();
+            entries = s_del_inflater(table);
+        }
+        n = (size_t)((uint64_t)(-(count + 1)) + 1u);
+    } else {
+        n = (size_t)count;
+    }
+    build_index(&s_delegate_index, entries, n, sizeof(csrt_DelegateMethodEntry));
     const csrt_DelegateMethodEntry* entry = index_find(&s_delegate_index, (const csrt_MethodTable*)fn);
     return entry ? entry->method : NULL;
 }
@@ -1381,12 +2045,25 @@ static inline size_t vdel_hash(const csrt_MethodTable* mt, const void* fn) {
 
 CSRT_ONCE_PER_TYPE static void build_virtual_delegate_index_slow(const csrt_VirtualDelegateMethodTable* table) {
     if (__atomic_load_n(&s_virtual_delegate_index.slots, __ATOMIC_ACQUIRE)) return;
+    const csrt_VirtualDelegateMethodEntry* entries = table->entries;
+    int64_t count = table->count;
+    size_t n;
+    if (count < 0) {
+        entries = __atomic_load_n(&s_inflated_vdel, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!entries, 0)) {
+            if (!s_vdel_inflater) abort();
+            entries = s_vdel_inflater(table);
+        }
+        n = (size_t)((uint64_t)(-(count + 1)) + 1u);
+    } else {
+        n = (size_t)count;
+    }
     size_t size = 16;
-    while (size < (size_t)table->count * 2) size <<= 1;
+    while (size < n * 2) size <<= 1;
     const csrt_VirtualDelegateMethodEntry** slots = calloc(size, sizeof *slots);
     if (!slots) { csrt_throw_out_of_memory(NULL); return; }
-    for (int64_t i = 0; i < table->count; i++) {
-        const csrt_VirtualDelegateMethodEntry* entry = &table->entries[i];
+    for (size_t i = 0; i < n; i++) {
+        const csrt_VirtualDelegateMethodEntry* entry = &entries[i];
         size_t h = vdel_hash(entry->target_mt, entry->fn) & (size - 1);
         while (slots[h]) h = (h + 1) & (size - 1);
         slots[h] = entry;

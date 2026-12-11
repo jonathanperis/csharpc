@@ -1378,6 +1378,8 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>A NUL-terminated UTF-8 constant (for type names in method tables).</summary>
+    private readonly Dictionary<nint, string> _cStringText = [];
+
     public LLVMValueRef CString(string text)
     {
         var key = "c:" + text;
@@ -1385,6 +1387,7 @@ public sealed partial class ModuleCodeGen
         var init = Llvm.ConstCString(text);
         g = Module.AddGlobal(".str.c", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         Native.LLVMSetUnnamedAddress(g, 2);
+        _cStringText[g.Handle] = text;
         return _globals[key] = g;
     }
 
@@ -1657,7 +1660,7 @@ public sealed partial class ModuleCodeGen
         if (StackTraces is not null)
         {
             // csrt_TraceTables (src/runtime/eh.c); filled in once codegen has seen every call site.
-            var tablesType = Llvm.Struct(Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr);
+            var tablesType = Llvm.Struct(Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr);
             _traceTables = Module.AddGlobal("csharpc.trace.tables", tablesType, LlvmContext.Null(tablesType), constant: true, linkage: LLVMLinkage.Internal);
             var register = Runtime("csrt_trace_init", Llvm.Void, Llvm.Ptr);
             b.Call(register.Type, register.Fn, [_traceTables]);
