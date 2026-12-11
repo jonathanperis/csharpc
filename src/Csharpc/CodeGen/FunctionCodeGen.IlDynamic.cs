@@ -250,17 +250,8 @@ public sealed partial class FunctionCodeGen
     private bool IlCarries(IlEntry e) => e.Dynamic is not null
         || ((e is { Kind: IlKind.Ref, Symbol: ITypeSymbol } || e.Constant is not null) && IlHasDynamicSites);
 
-    private IlEntry?[]? IlCarry(IlBlock target, List<IlEntry> values)
-    {
-        IlEntry? CarriedOf(IlEntry v) => IlCarries(v) ? v
-            : !target.NoConstantCarry && v is { Kind: IlKind.Int32, Constant: int c } ? new IlEntry(v.Kind, default, v.Type) { Constant = c }
-            : null;
-        IlEntry?[]? carried = null;
-        for (var i = 0; i < values.Count; i++)
-            if (CarriedOf(values[i]) is { } c)
-                (carried ??= new IlEntry?[values.Count])[i] = c;
-        return carried;
-    }
+    private IlEntry?[]? IlCarry(List<IlEntry> values) =>
+        values.Any(IlCarries) ? [.. values.Select(v => IlCarries(v) ? v : null)] : null;
 
     private void IlCheckCarried(IlBlock target, List<IlEntry> values)
     {
@@ -276,12 +267,7 @@ public sealed partial class FunctionCodeGen
             }
             if (expected is not null && (!SymbolEqualityComparer.Default.Equals(expected.Symbol, actual.Symbol) || !Equals(expected.Constant, actual.Constant)))
             {
-                if (target.Emitted)
-                {
-                    if (IlHasDynamicSites && IlCarries(expected))
-                        throw new IlException($"a constant or 'typeof' operand of a dynamic call merged with another value at IL_{target.Start:X4}");
-                    continue;
-                }
+                if (target.Emitted) throw new IlException($"a constant or 'typeof' operand of a dynamic call merged with another value at IL_{target.Start:X4}");
                 target.Carried![i] = null;
             }
         }

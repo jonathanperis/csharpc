@@ -325,22 +325,58 @@ public sealed partial class FunctionCodeGen
 
     /// <summary>
     /// An int32 constant pushed by the instruction sequence ending at <paramref name="endIndex"/> in <paramref name="block"/>:
-    /// an integer literal, a compile-time SIMD <c>Count</c>/<c>ElementCount</c> property getter (including a constrained
-    /// <c>ISimdVector&lt;TSelf, T&gt;.get_ElementCount</c>), or a compile-time int/bool feature-switch getter.
+    /// an integer literal, a constant local, a compile-time comparison, a duplicated constant, a SIMD <c>Count</c>/<c>ElementCount</c>
+    /// property getter, or a compile-time int/bool feature-switch / target-platform query.
     /// </summary>
-    private int? IlConstantIntAt(IlBlock block, int endIndex, out int startIndex)
+    private int? IlConstantIntAt(IlBlock block, int endIndex, out int startIndex, int?[]? entryLocals = null, int?[]? blockLocals = null)
     {
         startIndex = endIndex;
         if (endIndex < block.First) return null;
         var instructions = IlBody.Instructions;
         var ins = instructions[endIndex];
         if (IlConstInt(ins) is { } c) return c;
+        if (IlLocalIndex(ins, isStore: false) is { } loadLoc)
+            return blockLocals?[loadLoc] ?? entryLocals?[loadLoc];
+        if (ins.OpCode == ILOpCode.Dup && endIndex - 1 >= block.First)
+            return IlConstantIntAt(block, endIndex - 1, out _, entryLocals, blockLocals);
+        if (ins.OpCode == ILOpCode.Ldsfld)
+        {
+            try
+            {
+                if (IlAssembly.ResolveMember(ins.Token, IlBody.Context) is IFieldSymbol { IsStatic: true, Name: "IsLittleEndian", ContainingType: { Name: "BitConverter", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
+                    return 1;
+            }
+            catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
+            return null;
+        }
+        if (ins.OpCode is ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un
+            && endIndex - 1 >= block.First
+            && IlConstantIntAt(block, endIndex - 1, out var cmpRightStart, entryLocals, blockLocals) is { } cmpR
+            && cmpRightStart - 1 >= block.First
+            && IlConstantIntAt(block, cmpRightStart - 1, out var cmpLeftStart, entryLocals, blockLocals) is { } cmpL)
+        {
+            startIndex = cmpLeftStart;
+            return ins.OpCode switch
+            {
+                ILOpCode.Ceq => cmpL == cmpR,
+                ILOpCode.Cgt => cmpL > cmpR,
+                ILOpCode.Cgt_un => (uint)cmpL > (uint)cmpR,
+                ILOpCode.Clt => cmpL < cmpR,
+                _ => (uint)cmpL < (uint)cmpR,
+            } ? 1 : 0;
+        }
         if (ins.OpCode is ILOpCode.Call or ILOpCode.Callvirt)
         {
             try
             {
-                if (IlAssembly.ResolveMember(ins.Token, IlBody.Context) is not IMethodSymbol { IsStatic: true, Parameters.IsEmpty: true } method)
+                if (IlAssembly.ResolveMember(ins.Token, IlBody.Context) is not IMethodSymbol { IsStatic: true } method)
                     return null;
+                if (IlTargetPlatformCondition(block, endIndex, method) is { } plat)
+                {
+                    startIndex = endIndex - method.Parameters.Length;
+                    return plat ? 1 : 0;
+                }
+                if (!method.Parameters.IsEmpty) return null;
                 var hasConstrained = endIndex - 1 >= block.First && instructions[endIndex - 1].OpCode == ILOpCode.Constrained;
                 if (ins.OpCode == ILOpCode.Call && method.Name is "get_ElementCount" or "get_Count")
                 {
@@ -382,18 +418,35 @@ public sealed partial class FunctionCodeGen
         return null;
     }
 
+    private static int? IlLocalIndex(IlInstruction ins, bool isStore) => isStore
+        ? ins.OpCode switch
+        {
+            ILOpCode.Stloc_0 => 0, ILOpCode.Stloc_1 => 1, ILOpCode.Stloc_2 => 2, ILOpCode.Stloc_3 => 3,
+            ILOpCode.Stloc_s or ILOpCode.Stloc => (int)ins.Int,
+            _ => null,
+        }
+        : ins.OpCode switch
+        {
+            ILOpCode.Ldloc_0 => 0, ILOpCode.Ldloc_1 => 1, ILOpCode.Ldloc_2 => 2, ILOpCode.Ldloc_3 => 3,
+            ILOpCode.Ldloc_s or ILOpCode.Ldloc => (int)ins.Int,
+            _ => null,
+        };
+
     /// <summary>
     /// For brtrue/brfalse on a constant, or a binary comparison branch over compile-time int32 constants
     /// (such as <c>ISimdVector.ElementCount</c> in CoreLib's <c>VectorMath</c> or folded feature switches): the block the branch always goes to.
     /// </summary>
-    private int? IlFoldedBranch(IlBlock block, int index)
+    private int? IlFoldedBranch(IlBlock block, int index, int?[]? entryLocals = null, int?[]? blockLocals = null)
     {
         var instruction = IlBody.Instructions[index];
         if (instruction.OpCode is ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s)
         {
-            if (IlConstantCondition(block, index) is not { } value) return null;
+            bool? value = IlConstantCondition(block, index);
+            if (value is null && index > block.First && IlConstantIntAt(block, index - 1, out _, entryLocals, blockLocals) is { } cv)
+                value = cv != 0;
+            if (value is not { } v) return null;
             var jumpsWhenTrue = instruction.OpCode is ILOpCode.Brtrue or ILOpCode.Brtrue_s;
-            return value == jumpsWhenTrue ? instruction.Target : instruction.Next;
+            return v == jumpsWhenTrue ? instruction.Target : instruction.Next;
         }
         bool? taken = instruction.OpCode switch
         {
@@ -401,8 +454,8 @@ public sealed partial class FunctionCodeGen
                 or ILOpCode.Bge_un or ILOpCode.Bge_un_s or ILOpCode.Bgt or ILOpCode.Bgt_s or ILOpCode.Bgt_un or ILOpCode.Bgt_un_s
                 or ILOpCode.Ble or ILOpCode.Ble_s or ILOpCode.Ble_un or ILOpCode.Ble_un_s or ILOpCode.Blt or ILOpCode.Blt_s
                 or ILOpCode.Blt_un or ILOpCode.Blt_un_s
-                when index - 1 >= block.First && IlConstantIntAt(block, index - 1, out var rightStart) is { } r
-                     && rightStart - 1 >= block.First && IlConstantIntAt(block, rightStart - 1, out _) is { } l =>
+                when index - 1 >= block.First && IlConstantIntAt(block, index - 1, out var rightStart, entryLocals, blockLocals) is { } r
+                     && rightStart - 1 >= block.First && IlConstantIntAt(block, rightStart - 1, out _, entryLocals, blockLocals) is { } l =>
                 instruction.OpCode switch
                 {
                     ILOpCode.Beq or ILOpCode.Beq_s => l == r,
@@ -424,33 +477,299 @@ public sealed partial class FunctionCodeGen
 
     /// <summary>
     /// Block starts reachable from the entry and from every handler and filter (entered by exceptions),
-    /// following folded branches only one way.
+    /// following folded branches only one way. Records each folded block's single taken target in
+    /// <see cref="IlState.FoldedBranches"/> so lowering and reachability agree identically while preserving
+    /// linear IL-offset block emission order.
     /// </summary>
     private HashSet<int> IlReachableBlocks(IlState il)
     {
+        MarkIlBackEdgeReachable(il);
+        var trackable = IlTrackableConstantLocals(il);
+        var entryLocals = new int?[il.Body.Locals.Length];
         var reachable = new HashSet<int>();
-        var work = new Stack<int>();
-        void Reach(int offset)
+        var pending = new SortedSet<int>();
+        // Abstract stack of carried int32 constants per block (null = stack shape unknown or back-edge-reachable).
+        var entryStacks = new Dictionary<int, int?[]?>();
+        void Reach(int offset, int?[]? carried = null)
         {
-            if (il.BlockAt.ContainsKey(offset) && reachable.Add(offset)) work.Push(offset);
+            if (!il.BlockAt.TryGetValue(offset, out var target)) return;
+            if (target.NoConstantCarry) carried = null;
+            if (!entryStacks.TryGetValue(offset, out var prev))
+                entryStacks[offset] = carried is null ? null : (int?[])carried.Clone();
+            else if (prev is not null)
+            {
+                if (carried is null || carried.Length != prev.Length) entryStacks[offset] = null;
+                else
+                    for (var i = 0; i < prev.Length; i++)
+                        if (prev[i] != carried[i]) prev[i] = null;
+            }
+            if (reachable.Add(offset)) pending.Add(offset);
         }
-        Reach(il.Blocks[0].Start);
+        Reach(il.Blocks[0].Start, []);
         foreach (var region in il.Body.Regions)
         {
-            Reach(region.HandlerOffset);
-            if (region.Kind == ExceptionRegionKind.Filter) Reach(region.FilterOffset);
+            Reach(region.HandlerOffset, null);
+            if (region.Kind == ExceptionRegionKind.Filter) Reach(region.FilterOffset, null);
         }
-        while (work.Count > 0)
+        var instructions = IlBody.Instructions;
+        // A trackable local whose single write stores 0 is 0 everywhere (locals are zero-initialized).
+        if (trackable.Length > 0)
+            foreach (var b in il.Blocks)
+                for (var i = b.First; i <= b.Last; i++)
+                {
+                    if (IlLocalIndex(instructions[i], isStore: true) is not { } loc || loc >= trackable.Length || !trackable[loc]) continue;
+                    int? stored = i > b.First
+                        ? IlConstantIntAt(b, i - 1, out _, entryLocals, null)
+                          ?? (IlConstantCondition(b, i) is { } cb ? (cb ? 1 : 0) : null)
+                        : null;
+                    if (stored == 0) entryLocals[loc] = 0;
+                }
+        var stack = new List<int?>();
+        while (pending.Count > 0)
         {
-            var block = il.BlockAt[work.Pop()];
-            var last = IlBody.Instructions[block.Last];
-            if (IlFoldedBranch(block, block.Last) is { } only)
+            var start = pending.Min;
+            pending.Remove(start);
+            var block = il.BlockAt[start];
+            int?[]? blockLocals = null;
+            stack.Clear();
+            var entryStack = entryStacks.GetValueOrDefault(start);
+            var stackExact = entryStack is not null;
+            if (entryStack is not null) stack.AddRange(entryStack);
+
+            void InvalidateStack() { stack.Clear(); stackExact = false; }
+            int? PopOne()
             {
-                Reach(only);
+                if (stack.Count == 0) { stackExact = false; return null; }
+                var v = stack[^1];
+                stack.RemoveAt(stack.Count - 1);
+                return v;
+            }
+            void PopN(int n)
+            {
+                if (n <= 0) return;
+                if (stack.Count < n) { InvalidateStack(); return; }
+                stack.RemoveRange(stack.Count - n, n);
+            }
+
+            // Simulate instructions up to block.Last - 1 (block.Last is handled below for branches).
+            var hasConstrained = false;
+            for (var i = block.First; i < block.Last; i++)
+            {
+                var ins = instructions[i];
+                var op = ins.OpCode;
+                if (op is ILOpCode.Nop or ILOpCode.Volatile or ILOpCode.Readonly or ILOpCode.Tail or ILOpCode.Unaligned) continue;
+                if (op == ILOpCode.Constrained) { hasConstrained = true; continue; }
+                var constrained = hasConstrained;
+                hasConstrained = false;
+
+                if (IlConstInt(ins) is { } ci) { stack.Add(ci); continue; }
+                if (IlLocalIndex(ins, isStore: false) is { } ldLoc) { stack.Add(blockLocals?[ldLoc] ?? entryLocals[ldLoc]); continue; }
+                if (IlLocalIndex(ins, isStore: true) is { } stLoc)
+                {
+                    var cv = PopOne();
+                    if (cv is { } val && stLoc < trackable.Length && trackable[stLoc])
+                    {
+                        if (S(il.Body.Locals[stLoc].Type).SpecialType == SpecialType.System_Boolean) val = val != 0 ? 1 : 0;
+                        (blockLocals ??= new int?[il.Body.Locals.Length])[stLoc] = val;
+                        if (val == 0 || (block == il.Blocks[0] && block.Try is null)) entryLocals[stLoc] = val;
+                    }
+                    continue;
+                }
+                switch (op)
+                {
+                    case ILOpCode.Ldarg_0 or ILOpCode.Ldarg_1 or ILOpCode.Ldarg_2 or ILOpCode.Ldarg_3 or ILOpCode.Ldarg_s or ILOpCode.Ldarg
+                        or ILOpCode.Ldarga_s or ILOpCode.Ldarga or ILOpCode.Ldloca_s or ILOpCode.Ldloca
+                        or ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8 or ILOpCode.Ldnull or ILOpCode.Ldstr
+                        or ILOpCode.Ldtoken or ILOpCode.Ldftn or ILOpCode.Ldsflda or ILOpCode.Sizeof:
+                        stack.Add(null);
+                        break;
+                    case ILOpCode.Ldsfld:
+                        stack.Add(IlConstantIntAt(block, i, out _, entryLocals, blockLocals));
+                        break;
+                    case ILOpCode.Dup:
+                        if (stack.Count == 0) { stackExact = false; stack.Add(null); }
+                        else stack.Add(stack[^1]);
+                        break;
+                    case ILOpCode.Pop or ILOpCode.Starg_s or ILOpCode.Starg or ILOpCode.Stsfld or ILOpCode.Initobj:
+                        PopOne();
+                        break;
+                    case ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Ldlen or ILOpCode.Box or ILOpCode.Unbox or ILOpCode.Unbox_any
+                        or ILOpCode.Castclass or ILOpCode.Isinst or ILOpCode.Newarr or ILOpCode.Ldobj or ILOpCode.Ldvirtftn
+                        or ILOpCode.Ldind_i1 or ILOpCode.Ldind_u1 or ILOpCode.Ldind_i2 or ILOpCode.Ldind_u2 or ILOpCode.Ldind_i4
+                        or ILOpCode.Ldind_u4 or ILOpCode.Ldind_i8 or ILOpCode.Ldind_i or ILOpCode.Ldind_r4 or ILOpCode.Ldind_r8 or ILOpCode.Ldind_ref
+                        or ILOpCode.Conv_i1 or ILOpCode.Conv_i2 or ILOpCode.Conv_i4 or ILOpCode.Conv_i8 or ILOpCode.Conv_u1
+                        or ILOpCode.Conv_u2 or ILOpCode.Conv_u4 or ILOpCode.Conv_u8 or ILOpCode.Conv_i or ILOpCode.Conv_u
+                        or ILOpCode.Conv_r4 or ILOpCode.Conv_r8 or ILOpCode.Conv_r_un or ILOpCode.Neg or ILOpCode.Not:
+                        PopOne();
+                        stack.Add(null);
+                        break;
+                    case ILOpCode.Stfld or ILOpCode.Stobj
+                        or ILOpCode.Stind_ref or ILOpCode.Stind_i1 or ILOpCode.Stind_i2 or ILOpCode.Stind_i4
+                        or ILOpCode.Stind_i8 or ILOpCode.Stind_r4 or ILOpCode.Stind_r8 or ILOpCode.Stind_i:
+                        PopN(2);
+                        break;
+                    case ILOpCode.Ldelem or ILOpCode.Ldelema or ILOpCode.Ldelem_i1 or ILOpCode.Ldelem_u1 or ILOpCode.Ldelem_i2
+                        or ILOpCode.Ldelem_u2 or ILOpCode.Ldelem_i4 or ILOpCode.Ldelem_u4 or ILOpCode.Ldelem_i8
+                        or ILOpCode.Ldelem_i or ILOpCode.Ldelem_r4 or ILOpCode.Ldelem_r8 or ILOpCode.Ldelem_ref
+                        or ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul or ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un
+                        or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor or ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un:
+                        PopN(2);
+                        stack.Add(null);
+                        break;
+                    case ILOpCode.Stelem or ILOpCode.Stelem_i or ILOpCode.Stelem_i1 or ILOpCode.Stelem_i2 or ILOpCode.Stelem_i4
+                        or ILOpCode.Stelem_i8 or ILOpCode.Stelem_r4 or ILOpCode.Stelem_r8 or ILOpCode.Stelem_ref:
+                        PopN(3);
+                        break;
+                    case ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un:
+                    {
+                        var r = PopOne();
+                        var l = PopOne();
+                        int? cmp = l is { } lv && r is { } rv
+                            ? (op switch
+                            {
+                                ILOpCode.Ceq => lv == rv,
+                                ILOpCode.Cgt => lv > rv,
+                                ILOpCode.Cgt_un => (uint)lv > (uint)rv,
+                                ILOpCode.Clt => lv < rv,
+                                _ => (uint)lv < (uint)rv,
+                            } ? 1 : 0)
+                            : null;
+                        stack.Add(cmp);
+                        break;
+                    }
+                    case ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj:
+                        try
+                        {
+                            if (IlAssembly.ResolveMember(ins.Token, IlBody.Context) is not IMethodSymbol callee)
+                            {
+                                InvalidateStack();
+                                break;
+                            }
+                            var popCount = callee.Parameters.Length + (op != ILOpCode.Newobj && !callee.IsStatic ? 1 : 0);
+                            int? callConst = null;
+                            if (op != ILOpCode.Newobj && !constrained && callee.IsStatic)
+                                callConst = IlConstantIntAt(block, i, out _, entryLocals, blockLocals);
+                            PopN(popCount);
+                            if (op == ILOpCode.Newobj || !callee.ReturnsVoid) stack.Add(callConst);
+                        }
+                        catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException)
+                        {
+                            InvalidateStack();
+                        }
+                        break;
+                    default:
+                        InvalidateStack();
+                        break;
+                }
+            }
+
+            var last = instructions[block.Last];
+            int?[]? OutStack() => stackExact ? [.. stack] : null;
+            if (last.OpCode is ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s)
+            {
+                var top = PopOne();
+                var condVal = top ?? (IlConstantCondition(block, block.Last) is { } cb ? (cb ? 1 : 0) : (int?)null);
+                if (condVal is { } cv)
+                {
+                    var jumpsWhenTrue = last.OpCode is ILOpCode.Brtrue or ILOpCode.Brtrue_s;
+                    var only = (cv != 0) == jumpsWhenTrue ? last.Target : last.Next;
+                    il.FoldedBranches[block.Start] = only;
+                    Reach(only, OutStack());
+                    continue;
+                }
+                var outStack = OutStack();
+                Reach(last.Target, outStack);
+                Reach(last.Next, outStack);
                 continue;
             }
-            if (last.Targets is { } targets) foreach (var t in targets) Reach(t);
-            if (!IlDecoder.EndsBlock(last.OpCode)) Reach(block.End);
+            if (last.OpCode is ILOpCode.Beq or ILOpCode.Beq_s or ILOpCode.Bne_un or ILOpCode.Bne_un_s or ILOpCode.Bge or ILOpCode.Bge_s
+                or ILOpCode.Bge_un or ILOpCode.Bge_un_s or ILOpCode.Bgt or ILOpCode.Bgt_s or ILOpCode.Bgt_un or ILOpCode.Bgt_un_s
+                or ILOpCode.Ble or ILOpCode.Ble_s or ILOpCode.Ble_un or ILOpCode.Ble_un_s or ILOpCode.Blt or ILOpCode.Blt_s
+                or ILOpCode.Blt_un or ILOpCode.Blt_un_s)
+            {
+                var r = PopOne();
+                var l = PopOne();
+                int? folded = null;
+                if (l is { } lv && r is { } rv)
+                {
+                    var taken = last.OpCode switch
+                    {
+                        ILOpCode.Beq or ILOpCode.Beq_s => lv == rv,
+                        ILOpCode.Bne_un or ILOpCode.Bne_un_s => lv != rv,
+                        ILOpCode.Bge or ILOpCode.Bge_s => lv >= rv,
+                        ILOpCode.Bge_un or ILOpCode.Bge_un_s => (uint)lv >= (uint)rv,
+                        ILOpCode.Bgt or ILOpCode.Bgt_s => lv > rv,
+                        ILOpCode.Bgt_un or ILOpCode.Bgt_un_s => (uint)lv > (uint)rv,
+                        ILOpCode.Ble or ILOpCode.Ble_s => lv <= rv,
+                        ILOpCode.Ble_un or ILOpCode.Ble_un_s => (uint)lv <= (uint)rv,
+                        ILOpCode.Blt or ILOpCode.Blt_s => lv < rv,
+                        _ => (uint)lv < (uint)rv,
+                    };
+                    folded = taken ? last.Target : last.Next;
+                }
+                else folded = IlFoldedBranch(block, block.Last, entryLocals, blockLocals);
+                if (folded is { } only)
+                {
+                    il.FoldedBranches[block.Start] = only;
+                    Reach(only, OutStack());
+                    continue;
+                }
+                var outStack = OutStack();
+                Reach(last.Target, outStack);
+                Reach(last.Next, outStack);
+                continue;
+            }
+            if (last.OpCode is ILOpCode.Br or ILOpCode.Br_s)
+            {
+                Reach(last.Target, OutStack());
+                continue;
+            }
+            if (last.OpCode == ILOpCode.Switch)
+            {
+                PopOne();
+                var outStack = OutStack();
+                if (last.Targets is { } swTargets) foreach (var t in swTargets) Reach(t, outStack);
+                Reach(block.End, outStack);
+                continue;
+            }
+            // Fallthrough block (or leave/throw/ret): simulate last instruction if it doesn't end control flow.
+            if (!IlDecoder.EndsBlock(last.OpCode))
+            {
+                // Apply last instruction's stack effect if it is a simple fallthrough instruction.
+                if (last.OpCode == ILOpCode.Pop) PopOne();
+                else if (IlLocalIndex(last, isStore: true) is { } stLast)
+                {
+                    var cv = PopOne();
+                    if (cv is { } val && stLast < trackable.Length && trackable[stLast])
+                    {
+                        if (S(il.Body.Locals[stLast].Type).SpecialType == SpecialType.System_Boolean) val = val != 0 ? 1 : 0;
+                        if (val == 0 || (block == il.Blocks[0] && block.Try is null)) entryLocals[stLast] = val;
+                    }
+                }
+                else if (IlConstInt(last) is { } ciLast) stack.Add(ciLast);
+                else if (IlLocalIndex(last, isStore: false) is { } ldLast) stack.Add(blockLocals?[ldLast] ?? entryLocals[ldLast]);
+                else if (last.OpCode is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj)
+                {
+                    try
+                    {
+                        if (IlAssembly.ResolveMember(last.Token, IlBody.Context) is IMethodSymbol callee)
+                        {
+                            var popCount = callee.Parameters.Length + (last.OpCode != ILOpCode.Newobj && !callee.IsStatic ? 1 : 0);
+                            int? callConst = last.OpCode != ILOpCode.Newobj && !hasConstrained && callee.IsStatic
+                                ? IlConstantIntAt(block, block.Last, out _, entryLocals, blockLocals) : null;
+                            PopN(popCount);
+                            if (last.OpCode == ILOpCode.Newobj || !callee.ReturnsVoid) stack.Add(callConst);
+                        }
+                        else InvalidateStack();
+                    }
+                    catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { InvalidateStack(); }
+                }
+                else if (last.OpCode is not (ILOpCode.Nop or ILOpCode.Volatile or ILOpCode.Readonly or ILOpCode.Tail or ILOpCode.Unaligned))
+                    InvalidateStack();
+                Reach(block.End, OutStack());
+            }
+            else if (last.Targets is { } targets)
+                foreach (var t in targets) Reach(t, null);
         }
         return reachable;
     }
@@ -482,30 +801,6 @@ public sealed partial class FunctionCodeGen
                 return false;
         }
         return null;
-    }
-
-    /// <summary>Folds a binary comparison branch when the top two stack entries carry compile-time int32 constants.</summary>
-    private static int? IlFoldedCompareStack(ILOpCode op, Stack<IlEntry> stack, IlInstruction instruction)
-    {
-        if (stack.Count < 2) return null;
-        using var e = stack.GetEnumerator();
-        if (!e.MoveNext() || e.Current is not { Kind: IlKind.Int32, Constant: int r }) return null;
-        if (!e.MoveNext() || e.Current is not { Kind: IlKind.Int32, Constant: int l }) return null;
-        bool? taken = op switch
-        {
-            ILOpCode.Beq or ILOpCode.Beq_s => l == r,
-            ILOpCode.Bne_un or ILOpCode.Bne_un_s => l != r,
-            ILOpCode.Bge or ILOpCode.Bge_s => l >= r,
-            ILOpCode.Bge_un or ILOpCode.Bge_un_s => (uint)l >= (uint)r,
-            ILOpCode.Bgt or ILOpCode.Bgt_s => l > r,
-            ILOpCode.Bgt_un or ILOpCode.Bgt_un_s => (uint)l > (uint)r,
-            ILOpCode.Ble or ILOpCode.Ble_s => l <= r,
-            ILOpCode.Ble_un or ILOpCode.Ble_un_s => (uint)l <= (uint)r,
-            ILOpCode.Blt or ILOpCode.Blt_s => l < r,
-            ILOpCode.Blt_un or ILOpCode.Blt_un_s => (uint)l < (uint)r,
-            _ => null,
-        };
-        return taken is { } branchTaken ? (branchTaken ? instruction.Target : instruction.Next) : null;
     }
 
     /// <summary>

@@ -40,7 +40,7 @@ class Program
 
         // Pointer size, 64-bitness, endianness, and architecture are self-consistent across all targets.
         bool is64 = Environment.Is64BitProcess;
-        Console.WriteLine($"ptrSizeMatch={IntPtr.Size == (is64 ? 8 : 4) && UIntPtr.Size == IntPtr.Size}");
+        Console.WriteLine($"ptrSizeMatch={IntPtr.Size == (is64 ? 8 : 4) && UIntPtr.Size == IntPtr.Size && Environment.Is64BitOperatingSystem == is64}");
         Console.WriteLine($"littleEndian={BitConverter.IsLittleEndian}");
         var arch = RuntimeInformation.ProcessArchitecture;
         bool archValid = is64

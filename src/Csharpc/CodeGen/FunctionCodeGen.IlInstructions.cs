@@ -147,10 +147,7 @@ public sealed partial class FunctionCodeGen
             }
             case ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s:
             {
-                var folded = IlFoldedBranch(block, _ilIndex);
-                if (folded is null && stack.Count > 0 && stack.Peek() is { Kind: IlKind.Int32, Constant: int cv })
-                    folded = (cv != 0) == (op is ILOpCode.Brtrue or ILOpCode.Brtrue_s) ? instruction.Target : instruction.Next;
-                if (folded is { } only) // a feature switch or target constant: the other way is never lowered
+                if (_ilIndex == block.Last && il.FoldedBranches.TryGetValue(block.Start, out var only)) // a feature switch or target constant: the other way is never lowered
                 {
                     Pop();
                     var target = IlTarget(only);
@@ -168,7 +165,7 @@ public sealed partial class FunctionCodeGen
                 or ILOpCode.Ble or ILOpCode.Ble_s or ILOpCode.Ble_un or ILOpCode.Ble_un_s or ILOpCode.Blt or ILOpCode.Blt_s
                 or ILOpCode.Blt_un or ILOpCode.Blt_un_s:
             {
-                if ((IlFoldedBranch(block, _ilIndex) ?? IlFoldedCompareStack(op, stack, instruction)) is { } only)
+                if (_ilIndex == block.Last && il.FoldedBranches.TryGetValue(block.Start, out var only))
                 {
                     Pop();
                     Pop();
@@ -1006,8 +1003,6 @@ public sealed partial class FunctionCodeGen
         var slot = IlLocalSlot(index);
         if (local.IsByRef) return new IlEntry(IlKind.ByRef, _b.Load(L.Ptr, slot), local.Type);
         var loaded = IlPush(LoadValue(slot, S(local.Type)), local.Type);
-        if (loaded.Kind == IlKind.Int32 && (_il!.ConstantLocals?[index] ?? _il.BlockConstantLocals?[index]) is { } constVal)
-            loaded = loaded with { Constant = constVal };
         if (loaded.Kind == IlKind.Ref && IlExactLocal(index) is { } exact) loaded = loaded with { ExactClass = exact };
         return IsSystemType(local.Type) ? loaded with { FromLocal = index } : loaded;
     }
@@ -1018,14 +1013,6 @@ public sealed partial class FunctionCodeGen
         var slot = IlLocalSlot(index);
         if (local.IsByRef) { _b.Store(IlAddress(value), slot); return; }
         StoreValue(ToStorage(IlTyped(value, local.Type), S(local.Type)), slot);
-        if (_il!.ConstantLocalTrackable?[index] == true && value is { Kind: IlKind.Int32, Constant: int c })
-        {
-            if (S(local.Type).SpecialType == SpecialType.System_Boolean) c = c != 0 ? 1 : 0;
-            if (c == 0 || (_il.CurrentBlock == _il.Blocks[0] && _il.CurrentBlock.Try is null))
-                _il.ConstantLocals![index] = c;
-            else
-                (_il.BlockConstantLocals ??= new int?[_il.Locals.Length])[index] = c;
-        }
     }
 
     private IParameterSymbol IlParameter(int index)
