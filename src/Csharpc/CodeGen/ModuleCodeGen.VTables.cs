@@ -307,7 +307,7 @@ public sealed partial class ModuleCodeGen
         Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
             ExternalGlobal("csrt_Object_MT"),
             CString(Mangler.MetadataName(layout.Type)),
-            Llvm.ConstInt(Llvm.I32, (long)table.Size),
+            Llvm.ConstInt(Llvm.I32, table.Constructed ? (long)table.Size : 0),
             Llvm.ConstInt(Llvm.I32, 64 /* CSRT_MT_VALUE_TYPE */),
             map, Llvm.ConstInt(Llvm.I32, count), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.ConstArray(Llvm.Ptr, entries)));

@@ -615,7 +615,7 @@ public sealed partial class ModuleCodeGen
 
     public LoweredFunction Runtime(string name, LLVMTypeRef ret, params LLVMTypeRef[] parameters)
     {
-        if (name == "csrt_array_get_value") NoteArrayGetValueUsed();
+        if (name is "csrt_array_get_value" or "csrt_array_set_value") NoteArrayGetValueUsed();
         if (_runtime.TryGetValue(name, out var existing)) return existing;
         var type = Llvm.FunctionType(ret, parameters);
         var fn = Module.GetOrDeclare(name, type);

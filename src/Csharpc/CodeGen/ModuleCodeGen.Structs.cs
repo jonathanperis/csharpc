@@ -514,7 +514,11 @@ public sealed partial class ModuleCodeGen
             Size = size,
         };
         foreach (var itf in layout.Type.AllInterfaces)
+        {
+            // Register each interface's MT before EmitTypeMetadata so Type.GetInterfaces() finds its TypeInfo.
+            InterfaceMethodTable(itf);
             table.Interfaces.Add((itf, InterfaceSlots(itf)));
+        }
         AddPendingStructTable(table);
         return global;
     }

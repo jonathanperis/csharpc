@@ -4,8 +4,8 @@ using System.Runtime.CompilerServices;
 
 // Lazy struct method tables (RTA + lazy interface slots) and shared canonical ValueType equality/hash.
 
-// 1. Type.IsAssignableFrom on an UNBOXED struct (interface map must preserve assignability without boxing).
-Console.WriteLine($"assign.unboxed={typeof(IUnused).IsAssignableFrom(typeof(UnboxedStruct))},{typeof(IDisposable).IsAssignableFrom(typeof(UnboxedStruct))}");
+// 1. Type.IsAssignableFrom and Type.GetInterfaces on an UNBOXED struct (interface map must preserve assignability and TypeInfo without boxing).
+Console.WriteLine($"assign.unboxed={typeof(IUnused).IsAssignableFrom(typeof(UnboxedStruct))},{typeof(IDisposable).IsAssignableFrom(typeof(UnboxedStruct))},{typeof(UnboxedStruct).GetInterfaces().Length}");
 
 // 2. Boxed struct with partially dispatched interfaces (only IUsed.Run is dispatched, IUnused.Never is pruned).
 object boxedUsed = new BoxedStruct(42);
@@ -23,11 +23,16 @@ Console.WriteLine($"canon.eq={ba1.Equals(ba2)},{ba1.Equals(ba3)},{ba1.Equals(bb1
 Console.WriteLine($"canon.hash={ba1.GetHashCode() == ba2.GetHashCode()}");
 Console.WriteLine($"canon.unboxed={EqualityComparer<GenericPair<TagA, string>>.Default.Equals(a1, a2)},{EqualityComparer<GenericPair<TagA, string>>.Default.Equals(a1, a3)}");
 
-// 4. Null reference fields inside canonical generic structs.
+// 4. Null reference fields and base.Equals/base.GetHashCode inside canonical generic structs.
 var n1 = new GenericPair<TagA?, string?>(null, null, 3);
 var n2 = new GenericPair<TagA?, string?>(null, null, 3);
 var n3 = new GenericPair<TagA?, string?>(new TagA("z"), null, 3);
 Console.WriteLine($"canon.null={((object)n1).Equals((object)n2)},{((object)n1).Equals((object)n3)},{((object)n1).GetHashCode() == ((object)n2).GetHashCode()}");
+
+var be1 = new BaseEqStruct<TagA>(new TagA("m"), 5);
+var be2 = new BaseEqStruct<TagA>(new TagA("m"), 5);
+var be3 = new BaseEqStruct<TagB>(new TagB("m"), 5);
+Console.WriteLine($"base.eq={be1.Equals(be2)},{be1.Equals(be3)},{be1.Equals(null)},{be1.GetHashCode() == be2.GetHashCode()}");
 
 // 5. RuntimeHelpers.GetUninitializedObject & Activator.CreateInstance on structs.
 var u = RuntimeHelpers.GetUninitializedObject(typeof(UninitializedStruct));
@@ -79,6 +84,14 @@ struct GenericPair<T1, T2>(T1 first, T2 second, int code)
     public T1 First = first;
     public T2 Second = second;
     public int Code = code;
+}
+
+struct BaseEqStruct<T>(T value, int tag) where T : class
+{
+    public T Value = value;
+    public int Tag = tag;
+    public override bool Equals(object? obj) => base.Equals(obj);
+    public override int GetHashCode() => base.GetHashCode();
 }
 
 sealed class TagA(string name)
