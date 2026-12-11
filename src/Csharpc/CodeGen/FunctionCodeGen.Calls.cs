@@ -1678,7 +1678,7 @@ public sealed partial class FunctionCodeGen
             var boxed = type is { IsValueType: true } ? Box(value, type, hole) : value;
             _b.Store(boxed, ArrayElementAddress(array, objectType, L.ConstInt(L.I64, i)));
         }
-        return CallCoreLib("FormattableStringFactoryImpl", "Create", _m.StringLiteral(format.ToString()), array);
+        return CallCoreLib("FormattableStringFactoryImpl", "Create", _m.LoadStringLiteral(_b, format.ToString()), array);
     }
 
     private LLVMValueRef EmitInterpolatedString(IInterpolatedStringOperation s)
