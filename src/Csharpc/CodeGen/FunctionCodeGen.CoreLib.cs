@@ -196,12 +196,17 @@ public sealed partial class FunctionCodeGen
     /// <summary>CoreIntrinsics.ArrayAcceptsValueType&lt;T&gt;: whether a reference-element array can store boxed T values.</summary>
     private LLVMValueRef EmitArrayAcceptsValueType(ITypeSymbol type, LLVMValueRef array, IOperation inv)
     {
+        if (!type.IsValueType) return L.False;
         var isNullable = TypeMapper.IsNullable(type);
         LLVMValueRef mt = LlvmContext.Null(L.Ptr);
         if (!isNullable)
         {
-            try { mt = TypeTestMethodTable(type) ?? MethodTableFor(type, inv); }
-            catch (CompileError) { }
+            if (SharedHandleOf(SharedHandle.CastOrNull, type) is { } shared) mt = shared;
+            else
+            {
+                try { mt = TypeTestMethodTable(type) ?? MethodTableFor(type, inv); }
+                catch (CompileError e) when (e.Id != "CSLLVM0004") { }
+            }
         }
         return CallRuntime("csrt_array_accepts_value_type", L.I1, [L.Ptr, L.Ptr, L.I1], array, mt, isNullable ? L.True : L.False);
     }
@@ -209,7 +214,7 @@ public sealed partial class FunctionCodeGen
     /// <summary>CoreIntrinsics.IsExactClass&lt;T&gt;: obj is non-null and its method table is T's.</summary>
     private LLVMValueRef IsExactClass(ITypeSymbol type, LLVMValueRef obj, IOperation at)
     {
-        var mt = MethodTableFor(type, at);
+        var mt = SharedHandleOf(SharedHandle.Cast, type) ?? MethodTableFor(type, at);
         var entry = _b.InsertBlock;
         var load = NewBlock("exact.load");
         var done = NewBlock("exact.done");
@@ -359,12 +364,56 @@ public sealed partial class FunctionCodeGen
     {
         if (IsPointerElement(t)) { PointerElementNotSupported(); return LlvmContext.Null(L.Ptr); }
         if (!t.IsValueType) return value;
+        var boxType = TypeMapper.IsNullable(t) ? TypeMapper.NullableUnderlying(t) : t;
+        if (SharedHandleOf(SharedHandle.CastOrNull, boxType) is { } sharedMt)
+            return WithSharedMethodTableOrThrow(sharedMt, "csharpc: boxing this type is not supported yet.", L.Ptr,
+                () => BoxWithMethodTable(value, t, sharedMt));
         try { return Box(value, t, at); }
-        catch (CompileError)
+        catch (CompileError e) when (e.Id != "CSLLVM0004")
         {
             ThrowAndContinue("System.NotSupportedException", $"csharpc: boxing '{t}' is not supported yet.");
             return LlvmContext.Null(L.Ptr);
         }
+    }
+
+    private LLVMValueRef BoxWithMethodTable(LLVMValueRef value, ITypeSymbol type, LLVMValueRef mt)
+    {
+        if (TypeMapper.IsNullable(type))
+        {
+            var (has, payload, underlying) = NullableParts(value, type);
+            var result = NewTemp(L.Ptr, "box.nullable");
+            _b.Store(LlvmContext.Null(L.Ptr), result);
+            var boxBlock = NewBlock("box");
+            var done = NewBlock("box.done");
+            _b.CondBr(has, boxBlock, done);
+            _b.PositionAtEnd(boxBlock);
+            _b.Store(BoxWithMethodTable(payload, underlying, mt), result);
+            _b.Br(done);
+            _b.PositionAtEnd(done);
+            return _b.Load(L.Ptr, result);
+        }
+        var storage = T.Storage(type);
+        var box = Allocate(mt, L.ConstInt(L.I64, 8 + (long)T.Target.SizeOf(storage)));
+        StoreValue(ToStorage(value, type), _b.InBoundsGep(L.I8, box, [L.ConstInt(L.I64, 8)]));
+        return box;
+    }
+
+    private LLVMValueRef WithSharedMethodTableOrThrow(LLVMValueRef mt, string message, LLVMTypeRef resultType, Func<LLVMValueRef> body)
+    {
+        var ok = NewBlock("shared.mt.ok");
+        var bad = NewBlock("shared.mt.missing");
+        var done = NewBlock("shared.mt.done");
+        var slot = NewTemp(resultType, "shared.mt.res");
+        _b.Store(LlvmContext.Null(resultType), slot);
+        _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, mt, LlvmContext.Null(L.Ptr)), ok, bad);
+        _b.PositionAtEnd(ok);
+        _b.Store(body(), slot);
+        _b.Br(done);
+        _b.PositionAtEnd(bad);
+        ThrowAndContinue("System.NotSupportedException", message);
+        _b.Br(done);
+        _b.PositionAtEnd(done);
+        return _b.Load(resultType, slot);
     }
 
     /// <summary>
@@ -411,8 +460,11 @@ public sealed partial class FunctionCodeGen
     {
         if (IsPointerElement(t)) { PointerElementNotSupported(); return LlvmContext.Null(T.Value(t)); }
         if (t.IsValueType) return UnboxOrThrow(t, obj, at);
+        if (SharedHandleOf(SharedHandle.CastOrNull, t) is { } sharedMt)
+            return WithSharedMethodTableOrThrow(sharedMt, "csharpc: casting to this type is not supported yet.", L.Ptr,
+                () => CallRuntime("csrt_castclass", L.Ptr, [L.Ptr, L.Ptr], obj, sharedMt));
         try { return CastClass(obj, t, at); }
-        catch (CompileError)
+        catch (CompileError e) when (e.Id != "CSLLVM0004")
         {
             ThrowAndContinue("System.NotSupportedException", $"csharpc: casting to '{t}' is not supported yet.");
             return LlvmContext.Null(L.Ptr);
@@ -426,21 +478,27 @@ public sealed partial class FunctionCodeGen
         if (TypeMapper.IsNullable(t))
         {
             var underlying = TypeMapper.NullableUnderlying(t);
+            if (SharedHandleOf(SharedHandle.CastOrNull, underlying) is { } sharedMt)
+                return WithSharedMethodTableOrThrow(sharedMt, "csharpc: unboxing this type is not supported yet.", T.Value(t),
+                    () => UnboxNullable(t, obj, sharedMt));
             LLVMValueRef underlyingMt;
             try { underlyingMt = TypeTestMethodTable(underlying) ?? MethodTableFor(underlying, at); }
-            catch (CompileError)
+            catch (CompileError e) when (e.Id != "CSLLVM0004")
             {
                 ThrowAndContinue("System.NotSupportedException", $"csharpc: unboxing '{t}' is not supported yet.");
                 return LlvmContext.Null(T.Value(t));
             }
             return UnboxNullable(t, obj, underlyingMt);
         }
+        if (SharedHandleOf(SharedHandle.CastOrNull, t) is { } sharedUnboxMt)
+            return WithSharedMethodTableOrThrow(sharedUnboxMt, "csharpc: unboxing this type is not supported yet.", T.Value(t),
+                () => LoadValue(CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], obj, sharedUnboxMt), t));
         try
         {
             var payload = CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], obj, TypeTestMethodTable(t) ?? MethodTableFor(t, at));
             return LoadValue(payload, t);
         }
-        catch (CompileError)
+        catch (CompileError e) when (e.Id != "CSLLVM0004")
         {
             ThrowAndContinue("System.NotSupportedException", $"csharpc: unboxing '{t}' is not supported yet.");
             return LlvmContext.Null(T.Value(t));
@@ -515,8 +573,16 @@ public sealed partial class FunctionCodeGen
     // Equality
     // ======================================================================================
 
+    internal void EmitRefEqualsHelper(ITypeSymbol exact)
+    {
+        _b.Ret(EqualsOf(exact, ParamOf(0), ParamOf(1), null!));
+        Finish();
+    }
+
     private LLVMValueRef EqualsOf(ITypeSymbol t, LLVMValueRef a, LLVMValueRef b, IOperation at)
     {
+        if (!t.IsValueType && SharedHandleOf(SharedHandle.EqualsFn, t) is { } equalsFn)
+            return _b.Call(L.FunctionType(L.I1, L.Ptr, L.Ptr), equalsFn, [a, b]);
         t = _m.CoreLib.Map(t);
         t = EnumBase(t);
         if (IsIntegral(t) || Int128Support.Is128(t)) return _b.ICmp(LLVMIntPredicate.EQ, a, b);
