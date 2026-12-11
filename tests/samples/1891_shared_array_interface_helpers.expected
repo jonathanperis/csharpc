@@ -15,6 +15,8 @@ enum:10,20,30:reset=10:clone=10:isGen=False
 struct-eq:True,False
 struct-cmp:0,-1
 struct-hc:True
+cross-eq:True,False,False
+cross-cmp:0,-1
 gen-pt:2,True,2,(3,4)
 gen-clear:NotSupportedException
 gen-removeat:NotSupportedException
