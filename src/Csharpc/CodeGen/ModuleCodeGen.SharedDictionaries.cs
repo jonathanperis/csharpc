@@ -336,6 +336,9 @@ public sealed partial class ModuleCodeGen
         return instance.Pending;
     }
 
+    private readonly List<(LLVMValueRef Stub, nint TypeHandle, IMethodSymbol Canonical, IMethodSymbol Exact)> _instantiatingStubs = [];
+    private readonly Dictionary<IMethodSymbol, LLVMValueRef> _resolvedMethodDictionaries = new(SymbolEqualityComparer.Default);
+
     /// <summary>
     /// The exact entry of a static, generic, or generic-struct method compiled as its canonical form: a function with the exact method's
     /// own signature that calls the canonical body with the instantiation's dictionary. It is what exact code calls, what a delegate binds
@@ -348,6 +351,7 @@ public sealed partial class ModuleCodeGen
         var type = FunctionTypeOf(exact);
         var stub = Module.AddFunction(Mangler.Method(exact), type);
         var lowered = _functions[exact] = new LoweredFunction(stub, type);
+        _instantiatingStubs.Add((stub, type.Handle, canonical, exact));
         Native.LLVMSetLinkage(stub, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(stub, "uwtable", 2);
         Llvm.AddFunctionAttribute(stub, "alwaysinline");
@@ -385,18 +389,86 @@ public sealed partial class ModuleCodeGen
                 throw new CompileError("CSLLVM0004", $"internal error: the generic dictionary of '{exact}' is emitted before it is filled", null);
             if (instance.Entries.Count == 0)
             {
-                emitted.Add((instance.Pending, LlvmContext.Null(Llvm.Ptr)));
+                var nullDict = LlvmContext.Null(Llvm.Ptr);
+                _resolvedMethodDictionaries[exact] = nullDict;
+                emitted.Add((instance.Pending, nullDict));
                 continue;
             }
             var init = LlvmContext.ConstArray(Llvm.Ptr, [.. instance.Entries]);
             var global = Module.AddGlobal(Mangler.Method(exact) + "$GDICT", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
             Native.LLVMSetUnnamedAddress(global, 2);
+            _resolvedMethodDictionaries[exact] = global;
             emitted.Add((instance.Pending, global));
         }
         foreach (var (pending, global) in emitted)
         {
             Native.LLVMReplaceAllUsesWith(pending, global);
             Native.LLVMDeleteGlobal(pending);
+        }
+    }
+
+    private readonly record struct InstantiatingStubKey(IMethodSymbol Canonical, nint TypeHandle, nint DictHandle);
+
+    private sealed class InstantiatingStubKeyComparer : IEqualityComparer<InstantiatingStubKey>
+    {
+        public static readonly InstantiatingStubKeyComparer Instance = new();
+        public bool Equals(InstantiatingStubKey x, InstantiatingStubKey y) =>
+            x.TypeHandle == y.TypeHandle && x.DictHandle == y.DictHandle
+            && SymbolEqualityComparer.Default.Equals(x.Canonical, y.Canonical);
+        public int GetHashCode(InstantiatingStubKey obj) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Canonical), obj.TypeHandle, obj.DictHandle);
+    }
+
+    /// <summary>
+    /// Collapses non-address-significant instantiating stubs (and their unboxing thunks) that call the same
+    /// canonical body with the same resolved dictionary value (notably <c>ptr null</c> for 0-slot shared generic
+    /// struct/static methods such as <c>List&lt;T&gt;.Enumerator</c>) before module verification and optimization.
+    /// </summary>
+    private void CollapseIdenticalInstantiatingStubs()
+    {
+        if (_instantiatingStubs.Count == 0) return;
+        var stubReps = new Dictionary<InstantiatingStubKey, LLVMValueRef>(InstantiatingStubKeyComparer.Instance);
+        var unboxReps = new Dictionary<InstantiatingStubKey, LLVMValueRef>(InstantiatingStubKeyComparer.Instance);
+        foreach (var (stub, typeHandle, canonical, exact) in _instantiatingStubs)
+        {
+            if (!_resolvedMethodDictionaries.TryGetValue(exact, out var dict)) continue;
+            var key = new InstantiatingStubKey(canonical, typeHandle, dict.Handle);
+            var stubAddrSig = _addressSignificantFunctions.Contains(stub.Handle);
+            var hasUnbox = _unboxingThunks.TryGetValue(stub.Handle, out var unbox);
+            var unboxAddrSig = hasUnbox && _addressSignificantFunctions.Contains(unbox.Handle);
+
+            if (!stubAddrSig)
+            {
+                if (stubReps.TryGetValue(key, out var repStub))
+                {
+                    if (hasUnbox && !unboxAddrSig)
+                    {
+                        if (unboxReps.TryGetValue(key, out var repUnbox))
+                        {
+                            Native.LLVMReplaceAllUsesWith(unbox, repUnbox);
+                            Native.LLVMDeleteFunction(unbox);
+                        }
+                        else
+                            unboxReps[key] = unbox;
+                    }
+                    Native.LLVMReplaceAllUsesWith(stub, repStub);
+                    Native.LLVMDeleteFunction(stub);
+                    continue;
+                }
+                stubReps[key] = stub;
+                if (hasUnbox && !unboxAddrSig && !unboxReps.ContainsKey(key))
+                    unboxReps[key] = unbox;
+            }
+            else if (hasUnbox && !unboxAddrSig)
+            {
+                if (unboxReps.TryGetValue(key, out var repUnbox))
+                {
+                    Native.LLVMReplaceAllUsesWith(unbox, repUnbox);
+                    Native.LLVMDeleteFunction(unbox);
+                }
+                else
+                    unboxReps[key] = unbox;
+            }
         }
     }
 

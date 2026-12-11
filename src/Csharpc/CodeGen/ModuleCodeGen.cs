@@ -238,6 +238,7 @@ public sealed partial class ModuleCodeGen
             FinishStringPool();
             FinishMtNames();
             MarkVirtualDelegateAddressSignificant();
+            CollapseIdenticalInstantiatingStubs();
             MarkUnnamedAddrFunctions();
             CheckSharedGenericLeaks();
         }
