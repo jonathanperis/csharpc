@@ -1,0 +1,11 @@
+assign.unboxed=True,False,1
+iface.used=84
+iface.assign=True,True
+canon.eq=True,False,False,False
+canon.hash=True
+canon.unboxed=True,False
+canon.null=True,False,True
+base.eq=True,False,False,True
+uninit=UninitializedStruct,5
+activ=ActivatedStruct,9
+arr.get=ArrayElementStruct,122,True

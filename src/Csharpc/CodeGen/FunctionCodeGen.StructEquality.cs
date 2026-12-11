@@ -91,7 +91,7 @@ public sealed partial class FunctionCodeGen
             return ShortCircuit(isAnd: true,
             [
                 () => _b.ICmp(LLVMIntPredicate.NE, other, LlvmContext.Null(L.Ptr)),
-                () => _b.ICmp(LLVMIntPredicate.EQ, _b.Load(L.Ptr, other), _m.StructMethodTable(s)),
+                () => _b.ICmp(LLVMIntPredicate.EQ, _b.Load(L.Ptr, other), SharedHandleOf(SharedHandle.Cast, s) ?? _m.StructMethodTable(s)),
                 () => _b.Call(eq.Type, eq.Fn, [self, _b.InBoundsGep(L.I8, other, [L.ConstInt(L.I64, 8)])]),
             ]);
         }
