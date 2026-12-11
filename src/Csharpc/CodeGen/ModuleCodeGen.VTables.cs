@@ -27,7 +27,22 @@ public sealed partial class ModuleCodeGen
         public LLVMValueRef InterfaceMap { get; set; }
     }
 
+    private sealed class PendingStructTable
+    {
+        public required StructLayout Layout { get; init; }
+        public required LLVMValueRef Global { get; init; }
+        public required ulong Size { get; init; }
+        public List<(INamedTypeSymbol Interface, IReadOnlyList<IMethodSymbol> Members)> Interfaces { get; } = [];
+        public bool Constructed { get; set; }
+        public bool ObjectSlotsRequested { get; set; }
+        public HashSet<(int Interface, int Slot)> RequestedInterfaceSlots { get; } = [];
+    }
+
     private readonly List<PendingMethodTable> _pendingMethodTables = [];
+    private readonly List<PendingStructTable> _pendingStructTables = [];
+    private readonly Dictionary<nint, PendingStructTable> _unconstructedStructTables = [];
+    private readonly Dictionary<INamedTypeSymbol, Keyed<(PendingStructTable Table, int Interface)>> _structInterfaceEntries = new(SymbolEqualityComparer.Default);
+    private readonly Queue<(PendingStructTable Table, int Slot, int Interface)> _structSlotRequests = new();
     // Per root: the instantiations of its declaring class dispatched through (VirtualDispatchKey); a null one is any.
     private readonly Dictionary<IMethodSymbol, HashSet<string?>> _dispatchedVirtuals = new(SymbolEqualityComparer.Default);
     // Per generic definition: the dispatched (slot, instantiation) pairs; a null instantiation is any (InterfaceDispatchKey).
@@ -176,6 +191,8 @@ public sealed partial class ModuleCodeGen
         slots.Add(_keyedOrder++, dispatch.Item2, index);
         if (_interfaceEntries.TryGetValue(definition, out var entries))
             foreach (var (table, entry) in entries.Entries.Reached(dispatch.Item2)) _slotRequests.Enqueue((table, index, entry));
+        if (_structInterfaceEntries.TryGetValue(definition, out var structEntries))
+            foreach (var (table, entry) in structEntries.Reached(dispatch.Item2)) _structSlotRequests.Enqueue((table, index, entry));
         NoteBuiltinInterfaceDispatch(definition, dispatch);
     }
 
@@ -208,11 +225,104 @@ public sealed partial class ModuleCodeGen
             if (s_whyLowered is not null) Console.Error.WriteLine($"constructed {table.Layout.Type.ToDisplayString()} by {_currentCaller?.ToDisplayString()}");
             RegisterMethodTableSlots(table);
         }
+        if (_unconstructedStructTables.Remove(methodTable.Handle, out var structTable))
+        {
+            if (s_whyLowered is not null) Console.Error.WriteLine($"boxed {structTable.Layout.Type.ToDisplayString()} by {_currentCaller?.ToDisplayString()}");
+            RegisterStructTableSlots(structTable);
+        }
     }
 
     /// <summary>Can an object with this class layout's method table exist at run time (as far as lowering has seen)?</summary>
     internal bool IsConstructed(ClassLayout layout) =>
         !layout.MethodTable.IsNull && _constructedMethodTables.Contains(layout.MethodTable.Handle);
+
+    /// <summary>Registers a struct method table: its slots and interface maps stay pruned until the struct is boxed.</summary>
+    private void AddPendingStructTable(PendingStructTable table)
+    {
+        if (_methodTablesFinished)
+        {
+            FinalizeStructTable(table, Runtime("csrt_pruned_virtual", Llvm.Void).Fn);
+            return;
+        }
+        _pendingStructTables.Add(table);
+        if (_constructedMethodTables.Contains(table.Global.Handle)) RegisterStructTableSlots(table);
+        else _unconstructedStructTables[table.Global.Handle] = table;
+    }
+
+    private void RegisterStructTableSlots(PendingStructTable table)
+    {
+        CheckNotFinished();
+        table.Constructed = true;
+        _structSlotRequests.Enqueue((table, -1, -1));
+        if (table.Layout.Type.IsRefLikeType) return;
+        for (var j = 0; j < table.Interfaces.Count; j++)
+        {
+            var definition = table.Interfaces[j].Interface.OriginalDefinition;
+            if (!_structInterfaceEntries.TryGetValue(definition, out var entries))
+                _structInterfaceEntries[definition] = entries = new Keyed<(PendingStructTable, int)>();
+            var key = InterfaceDispatchKey(table.Interfaces[j].Interface);
+            entries.Add(_keyedOrder++, key, (table, j));
+            if (_dispatchedSlotsByKey.TryGetValue(definition, out var slots))
+                foreach (var slot in slots.Reached(key)) _structSlotRequests.Enqueue((table, slot, j));
+        }
+    }
+
+    private void FinalizeStructTable(PendingStructTable table, LLVMValueRef pruned)
+    {
+        var layout = table.Layout;
+        LLVMValueRef[] entries = table.Constructed ? EmitStructObjectSlots(layout) : [pruned, pruned, pruned];
+        LLVMValueRef map;
+        var count = table.Interfaces.Count;
+        if (count == 0)
+        {
+            map = LlvmContext.Null(Llvm.Ptr);
+        }
+        else
+        {
+            var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
+            List<LLVMValueRef> mapEntries = new(count);
+            for (var j = 0; j < count; j++)
+            {
+                var (itf, members) = table.Interfaces[j];
+                LLVMValueRef slotTable;
+                if (!table.Constructed || layout.Type.IsRefLikeType)
+                {
+                    // Unboxed structs keep their interface list for mt_is_assignable / variant_compatible with null slot tables.
+                    slotTable = LlvmContext.Null(Llvm.Ptr);
+                }
+                else
+                {
+                    var slots = members.Select((member, index) =>
+                        table.RequestedInterfaceSlots.Contains((j, index)) ? StructInterfaceSlotFunction(layout.Type, member) : pruned).ToArray();
+                    var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, slots);
+                    slotTable = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "ITBL" + j), Native.LLVMTypeOf(slotsInit), slotsInit,
+                        constant: true, linkage: LLVMLinkage.Internal);
+                }
+                mapEntries.Add(LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(itf), slotTable));
+            }
+            var mapInit = LlvmContext.ConstArray(entryType, [.. mapEntries]);
+            map = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "IMAP"), Native.LLVMTypeOf(mapInit), mapInit,
+                constant: true, linkage: LLVMLinkage.Internal);
+        }
+        Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
+            ExternalGlobal("csrt_Object_MT"),
+            CString(Mangler.MetadataName(layout.Type)),
+            Llvm.ConstInt(Llvm.I32, table.Constructed ? (long)table.Size : 0),
+            Llvm.ConstInt(Llvm.I32, 64 /* CSRT_MT_VALUE_TYPE */),
+            map, Llvm.ConstInt(Llvm.I32, count), Llvm.ConstInt(Llvm.I32, 0),
+            LlvmContext.ConstArray(Llvm.Ptr, entries)));
+    }
+
+    internal void NoteStructBoxed(ITypeSymbol type)
+    {
+        if (TypeMapper.IsNullable(type)) type = TypeMapper.NullableUnderlying(type);
+        var mapped = type is INamedTypeSymbol nt ? CoreLib.TryMap(nt) ?? nt : type;
+        if (mapped is INamedTypeSymbol { TypeKind: TypeKind.Struct, IsRefLikeType: false } s
+            && !s.IsUnboundGenericType && !TypeSubstitution.IsOpen(s) && !IsCanonDependent(s)
+            && !s.IsTupleType && !TypeMapper.IsNullable(s) && !TypeMapper.IsSpan(s) && !TypeMapper.IsMemory(s)
+            && (IsUserType(s) || IsPointerLibraryStruct(s)))
+            NoteConstructed(StructMethodTable(s));
+    }
 
     /// <summary>Registers a class method table: its slots are filled as dispatches through them appear, once it is constructed.</summary>
     private void AddPendingMethodTable(PendingMethodTable table)
@@ -296,6 +406,31 @@ public sealed partial class ModuleCodeGen
             catch (CompileError error) { Errors.Add(error); }
             _whyContext = null;
         }
+        while (_structSlotRequests.TryDequeue(out var sreq))
+        {
+            var (table, slot, entry) = sreq;
+            if (s_whyLowered is not null)
+                _whyContext = $"struct slot of {table.Layout.Type.ToDisplayString()}" + (entry < 0 ? "" : $" for {table.Interfaces[entry].Interface.ToDisplayString()}");
+            try
+            {
+                if (entry < 0)
+                {
+                    if (!table.ObjectSlotsRequested)
+                    {
+                        table.ObjectSlotsRequested = true;
+                        EmitStructObjectSlots(table.Layout);
+                        requested = true;
+                    }
+                }
+                else if (slot < table.Interfaces[entry].Members.Count && table.RequestedInterfaceSlots.Add((entry, slot)))
+                {
+                    if (!StructInterfaceSlotFunction(table.Layout.Type, table.Interfaces[entry].Members[slot]).IsNull)
+                        requested = true;
+                }
+            }
+            catch (CompileError error) { Errors.Add(error); }
+            _whyContext = null;
+        }
         return requested;
     }
 
@@ -343,5 +478,7 @@ public sealed partial class ModuleCodeGen
                 Llvm.ConstInt(Llvm.I32, 0),
                 LlvmContext.ConstArray(Llvm.Ptr, slots)));
         }
+        foreach (var structTable in _pendingStructTables)
+            FinalizeStructTable(structTable, pruned);
     }
 }
