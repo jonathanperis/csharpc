@@ -30,7 +30,7 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     internal (LLVMValueRef Name, uint Flag) MtNameField(string name)
     {
-        if (_mtNameRegister.IsNull || name.Length < MtNameMinLength || _mtNames.Count >= 1_000_000)
+        if (name.Length < MtNameMinLength || _mtNames.Count >= 1_000_000)
             return (CString(name), 0u);
         if (_globals.TryGetValue("c:" + name, out var existing))
             return (existing, 0u);
@@ -51,7 +51,12 @@ public sealed partial class ModuleCodeGen
     /// <summary>Compresses all pooled <c>MethodTable.name</c> entries into 16 KiB DEFLATE chunks and registers the pool at startup.</summary>
     private void FinishMtNames()
     {
-        if (_mtNames.Count == 0 || _mtNameRegister.IsNull) return;
+        if (_mtNames.Count == 0) return;
+        if (_mtNameRegister.IsNull)
+        {
+            if (Errors.Count > 0) return;
+            throw new InvalidOperationException("MethodTable name pool emitted without a native runtime initializer.");
+        }
 
         var chunkRaw = new MemoryStream(MtNameChunkTarget);
         var compData = new MemoryStream();
