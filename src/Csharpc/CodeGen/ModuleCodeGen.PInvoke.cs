@@ -220,7 +220,8 @@ public sealed partial class ModuleCodeGen
             var initialized = b.AppendBlock(stub, "cctor.done");
             b.CondBr(b.ICmp(LLVMIntPredicate.EQ, state, Llvm.ConstInt(Llvm.I32, 2)), initialized, run);
             b.PositionAtEnd(run);
-            b.Call(init.Check.Type, init.Check.Fn, []);
+            var slow = ClassInitSlow();
+            b.Call(slow.Type, slow.Fn, [init.State, init.Body, init.Arg, init.Message]);
             b.Br(initialized);
             b.PositionAtEnd(initialized);
         }

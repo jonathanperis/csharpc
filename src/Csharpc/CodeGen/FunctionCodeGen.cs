@@ -82,7 +82,7 @@ public sealed partial class FunctionCodeGen
         TypeSubstitution? substitution, INamedTypeSymbol? initializingType, FunctionCodeGen? filterParent, EhTry? filterTry)
     {
         _m = module;
-        _initializingType = initializingType;
+        _initializingType = initializingType ?? (method?.MethodKind == MethodKind.StaticConstructor ? method.ContainingType : null);
         _nested = nested;
         _method = method;
         _subst = substitution ?? TypeSubstitution.For(method, module.Compilation);
@@ -202,8 +202,10 @@ public sealed partial class FunctionCodeGen
             var (needed, _) = _m.CanonicalClassInitKind(mappedType);
             if (!needed) return;
             if (!onEntry && _method is { } cm && SymbolEqualityComparer.Default.Equals(cm.ContainingType, mappedType)
-                && _m.TriggersClassInitOnEntry(cm)) return;
-            var statePtr = SharedHandleOf(SharedHandle.ClassInitState, mappedType)!.Value;
+                && (cm.MethodKind == MethodKind.StaticConstructor || _m.TriggersClassInitOnEntry(cm))) return;
+            if (SymbolEqualityComparer.Default.Equals(_initializingType, mappedType)) return;
+            var descPtr = SharedHandleOf(SharedHandle.ClassInitDesc, mappedType)!.Value;
+            var statePtr = _b.Load(L.Ptr, _b.StructGep(_m.ClassInitDescType, descPtr, 0), "cctor.state.ptr");
             var canonStateType = L.Struct(L.I32, L.I32, L.Ptr, L.Ptr);
             var canonState = _b.Load(L.I32, _b.StructGep(canonStateType, statePtr, 0), "cctor.state");
             Native.LLVMSetOrdering(canonState, LLVMAtomicOrdering.Acquire);
@@ -212,8 +214,8 @@ public sealed partial class FunctionCodeGen
             var canonCont = NewBlock("cctor.done");
             _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, canonState, L.ConstInt(L.I32, 2)), canonCont, canonSlow);
             _b.PositionAtEnd(canonSlow);
-            var checkFn = SharedHandleOf(SharedHandle.ClassInitCheck, mappedType)!.Value;
-            _b.Call(L.FunctionType(L.Void), checkFn, []);
+            var slowDesc = _m.ClassInitSlowDesc();
+            _b.Call(slowDesc.Type, slowDesc.Fn, [descPtr]);
             _b.Br(canonCont);
             _b.PositionAtEnd(canonCont);
             return;
@@ -232,7 +234,8 @@ public sealed partial class FunctionCodeGen
         var cont = NewBlock("cctor.done");
         _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, state, L.ConstInt(L.I32, 2)), cont, slow);
         _b.PositionAtEnd(slow);
-        _b.Call(init.Check.Type, init.Check.Fn, []);
+        var slowFn = _m.ClassInitSlow();
+        _b.Call(slowFn.Type, slowFn.Fn, [init.State, init.Body, init.Arg, init.Message]);
         _b.Br(cont);
         _b.PositionAtEnd(cont);
     }
@@ -346,8 +349,17 @@ public sealed partial class FunctionCodeGen
         LowerPrologue(initializers);
         foreach (var cctor in staticConstructors)
         {
-            var f = _m.GetFunction(cctor);
-            _b.Call(f.Type, f.Fn, []);
+            var mapped = _m.CoreLib.Map(cctor);
+            if (_m.SharedGenerics && _m.SharedGenericsInfo.ShareAs(mapped) is { } canonical)
+            {
+                var f = _m.GetFunction(canonical);
+                _b.Call(f.Type, f.Fn, [_m.MethodDictionary(mapped, canonical)]);
+            }
+            else
+            {
+                var f = _m.GetFunction(mapped);
+                _b.Call(f.Type, f.Fn, [LlvmContext.Null(L.Ptr)]);
+            }
         }
         _b.RetVoid();
         Finish();
