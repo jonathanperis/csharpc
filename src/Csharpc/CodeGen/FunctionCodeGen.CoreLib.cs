@@ -106,6 +106,8 @@ public sealed partial class FunctionCodeGen
             "CastOrThrow" => CastOrThrow(t!, args[0], inv),
             "FastAllocateString" => FastAllocateString(args[0]),
             "NewPrimitiveArrayNoClear" => NewArray(S(t!), _b.Cast(LLVMOpcode.SExt, args[0], L.I64), clear: false),
+            "ClearTaggedArray" => ClearTaggedArray(args[0]),
+            "CloneTaggedArray" => CloneTaggedArray(args[0]),
             "ObjectAddress" => args[0],
             "MdArrayElement" => MdArrayElement(S(t!), args[0], args[1]),
             "StringChars" => MakeSpan(_b.StructGep(T.StringHeader, args[0], 2), LoadStringLength(args[0])),
@@ -341,6 +343,41 @@ public sealed partial class FunctionCodeGen
     /// OutOfMemoryException for negative lengths and above .NET's maximum string length, so no size
     /// computation in the corelib can turn into an undersized allocation.
     /// </summary>
+    private LLVMValueRef ClearTaggedArray(LLVMValueRef array)
+    {
+        NullCheck(array);
+        var mt = _b.Load(L.Ptr, array, "array.mt");
+        var elem = _b.Cast(LLVMOpcode.ZExt, _b.Load(L.I32, _b.StructGep(T.MethodTableHeader, mt, 6), "array.elem"), L.I64);
+        CallRuntime("csrt_array_clear", L.Void, [L.Ptr, L.I64, L.I64, L.I64], array, L.ConstInt(L.I64, 0), L.ConstInt(L.I64, -1), elem);
+        return default;
+    }
+
+    private LLVMValueRef CloneTaggedArray(LLVMValueRef array)
+    {
+        NullCheck(array);
+        var mt = _b.Load(L.Ptr, array, "array.mt");
+        var elem = _b.Cast(LLVMOpcode.ZExt, _b.Load(L.I32, _b.StructGep(T.MethodTableHeader, mt, 6), "array.elem"), L.I64);
+        var flags = _b.Load(L.I32, _b.StructGep(T.MethodTableHeader, mt, 3), "array.flags");
+        var noRefs = _b.ICmp(LLVMIntPredicate.NE, _b.BinOp(LLVMOpcode.And, flags, L.ConstInt(L.I32, 8 /* CSRT_MT_NO_REFERENCES */)), L.ConstInt(L.I32, 0));
+        var len = LoadArrayLength(array);
+        var slot = NewTemp(L.Ptr, "clone.arr");
+        var primBlock = NewBlock("clone.prim");
+        var refBlock = NewBlock("clone.ref");
+        var doneBlock = NewBlock("clone.done");
+        _b.CondBr(noRefs, primBlock, refBlock);
+        _b.PositionAtEnd(primBlock);
+        _b.Store(CallRuntime("csrt_new_array_primitive_noclear", L.Ptr, [L.I64, L.I64], elem, len), slot);
+        _b.Br(doneBlock);
+        _b.PositionAtEnd(refBlock);
+        _b.Store(CallRuntime("csrt_new_array", L.Ptr, [L.I64, L.I64], elem, len), slot);
+        _b.Br(doneBlock);
+        _b.PositionAtEnd(doneBlock);
+        var copy = _b.Load(L.Ptr, slot, "clone");
+        _b.Store(mt, copy);
+        CallRuntime("csrt_array_copy", L.Void, [L.Ptr, L.I64, L.Ptr, L.I64, L.I64, L.I64], array, L.ConstInt(L.I64, 0), copy, L.ConstInt(L.I64, 0), len, elem);
+        return copy;
+    }
+
     internal LLVMValueRef FastAllocateString(LLVMValueRef length)
         => CallRuntime("csrt_string_alloc_checked", L.Ptr, [L.I64], _b.Cast(LLVMOpcode.SExt, length, L.I64));
 
