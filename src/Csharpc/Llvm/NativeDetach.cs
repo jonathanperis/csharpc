@@ -7,6 +7,7 @@ internal static unsafe partial class Native
 {
     [LibraryImport(Lib)] public static partial int LLVMIsGlobalConstant(LLVMValueRef global);
     [LibraryImport(Lib)] public static partial int LLVMIsThreadLocal(LLVMValueRef global);
+    [LibraryImport(Lib)] public static partial int LLVMIsConstantString(LLVMValueRef constant);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetPersonalityFn(LLVMValueRef fn);
     [LibraryImport(Lib)] public static partial nint LLVMGetSection(LLVMValueRef global);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
