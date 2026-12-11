@@ -364,13 +364,15 @@ typedef struct {
     uint32_t count;                               // types with a record: types[i] is described by records[i]
     uint32_t type_count;                          // all of `types`; those after `count` are only referred to
     uint32_t lazy_count;
-    uint32_t reserved;
+    uint32_t comp_size;                           // 0: uncompressed records & refs; >0: records is [refs_count_le32][DEFLATE(SoA records, refs)]
     const csrt_MethodTable* const* types;
-    const csrt_TypeRecord* records;               // `count`, then `lazy_count` of them
-    const uint32_t* refs;
+    const csrt_TypeRecord* records;               // `count`, then `lazy_count` of them (or compressed blob when comp_size > 0)
+    const uint32_t* refs;                         // NULL when comp_size > 0
     const csrt_TypeNames* names;
     const char* const* lazy_names;
 } csrt_TypeInfoTable;
+
+void csrt_typeinfo_enable_compression(void);
 
 // Member metadata (constructors, methods, parameters, custom attributes): generated at compile time
 // by ModuleCodeGen.Reflection.cs for the types the program hands to [DynamicallyAccessedMembers]
