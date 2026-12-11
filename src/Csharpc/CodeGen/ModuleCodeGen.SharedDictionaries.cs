@@ -390,6 +390,7 @@ public sealed partial class ModuleCodeGen
             }
             var init = LlvmContext.ConstArray(Llvm.Ptr, [.. instance.Entries]);
             var global = Module.AddGlobal(Mangler.Method(exact) + "$GDICT", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
+            Native.LLVMSetUnnamedAddress(global, 2);
             emitted.Add((instance.Pending, global));
         }
         foreach (var (pending, global) in emitted)
@@ -708,6 +709,7 @@ public sealed partial class ModuleCodeGen
         }
         var init = LlvmContext.ConstArray(Llvm.Ptr, [.. entries]);
         var global = Module.AddGlobal(Mangler.TypeSymbol(exact.Type, "GDICT"), Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
+        Native.LLVMSetUnnamedAddress(global, 2);
         return _genericDictionaries[exact.Type] = global;
     }
 
