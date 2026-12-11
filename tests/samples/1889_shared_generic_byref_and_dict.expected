@@ -17,3 +17,5 @@ hs-box:False,True,2
 del-act:same=False,calls=11
 del-fn:True,False
 variant-test:True,True,True
+mi-type:True:Box
+mi-prop:True:Label

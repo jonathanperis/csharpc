@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 
 sealed class Box(string label) : IEquatable<Box>, IComparable<Box>
 {
@@ -52,6 +53,20 @@ static class ByRefAndComparerOps<T>
     public static int CompareDefault(T left, T right) => Comparer<T>.Default.Compare(left, right);
 
     public static bool CastFuncTest(object obj) => obj is Func<T>;
+}
+
+static class MemberInfoOps<T> where T : MemberInfo
+{
+    public static bool TryDescribe(T member, out string name)
+    {
+        if (member.IsCollectible)
+        {
+            name = "collectible";
+            return false;
+        }
+        name = member.Name;
+        return true;
+    }
 }
 
 class Holder<T>(T value)
@@ -136,5 +151,9 @@ class Program
         Func<Box> boxFactory = () => new Box("made");
         Func<object> objFactory = boxFactory;
         Console.WriteLine($"variant-test:{ByRefAndComparerOps<Box>.CastFuncTest(boxFactory)},{ByRefAndComparerOps<object>.CastFuncTest(boxFactory)},{ByRefAndComparerOps<Box>.CastFuncTest(objFactory)}");
+
+        // 6. MemberInfo/Type constraint in shared generic method with out parameter (CollectibleKeyConcurrentHashtable pattern).
+        Console.WriteLine($"mi-type:{MemberInfoOps<Type>.TryDescribe(typeof(Box), out var tName)}:{tName}");
+        Console.WriteLine($"mi-prop:{MemberInfoOps<PropertyInfo>.TryDescribe(typeof(Box).GetProperty("Label")!, out var pName)}:{pName}");
     }
 }

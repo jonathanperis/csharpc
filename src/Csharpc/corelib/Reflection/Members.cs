@@ -585,6 +585,8 @@ namespace CsharpcCoreLib
 
         internal RuntimeConstructorInfoImpl(byte* record) { _record = record; }
 
+        public override bool IsCollectible => false;
+
         public override RuntimeMethodHandle MethodHandle => throw new NotSupportedException("MethodBase.MethodHandle is not supported by csharpc yet.");
 
         public override string Name => IsStatic ? ".cctor" : ".ctor";
@@ -623,6 +625,8 @@ namespace CsharpcCoreLib
         private string _name;
 
         internal RuntimeMethodInfoImpl(byte* record) { _record = record; }
+
+        public override bool IsCollectible => false;
 
         public override Delegate CreateDelegate(Type delegateType) => CreateDelegate(delegateType, null);
 

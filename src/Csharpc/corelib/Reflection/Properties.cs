@@ -57,6 +57,8 @@ namespace CsharpcCoreLib
 
         internal RuntimePropertyInfoImpl(byte* record) { _record = record; }
 
+        public override bool IsCollectible => false;
+
         private MethodInfo _getter, _setter;
 
         private MethodInfo Accessor(byte* record) => record == null ? null : (MethodInfo)ReflectionRuntime.Member(record, false);
