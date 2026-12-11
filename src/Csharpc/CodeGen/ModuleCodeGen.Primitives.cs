@@ -65,6 +65,7 @@ public sealed partial class ModuleCodeGen
             if (!_globals.ContainsKey(mt) || _registrationOnlyGlobals.Contains(mt)) continue;
             _deferredPrimitiveSlots.RemoveAt(i);
             var slots = InterfaceSlots(itf).Select(m => PrimitiveSlot(primitive, itf, m)).ToArray();
+            RecordExtraInterfaceSlots(itf, slots);
             Native.LLVMSetInitializer(global, LlvmContext.ConstArray(Llvm.Ptr, [.. slots.Select(s => s.IsNull ? LlvmContext.Null(Llvm.Ptr) : s)]));
             any = true;
         }

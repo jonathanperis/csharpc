@@ -149,6 +149,7 @@ public sealed partial class ModuleCodeGen
         {
             var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, slot);
             var slotTable = Module.AddGlobal(Mangler.TypeSymbol(enumType, suffix), Native.LLVMTypeOf(slotsInit), slotsInit, constant: true, linkage: LLVMLinkage.Internal);
+            Native.LLVMSetUnnamedAddress(slotTable, 2);
             return LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(itf), slotTable);
         }
         // IConvertible, as System.Enum's (Convert.ToX of the underlying value; System.Data's connection string
@@ -163,6 +164,7 @@ public sealed partial class ModuleCodeGen
             var mapInit = LlvmContext.ConstArray(entryType, entries);
             var map = Module.AddGlobal(Mangler.TypeSymbol(enumType, entries.Length == baseEntries.Length ? "BoxIMAP" : "BoxIMAPS"), Native.LLVMTypeOf(mapInit), mapInit,
                 constant: true, linkage: LLVMLinkage.Internal);
+            Native.LLVMSetUnnamedAddress(map, 2);
             Native.LLVMSetInitializer(global, Llvm.ConstStruct(
                 ExternalGlobal("csrt_Object_MT"),
                 CString(DescribedName(enumType)),
