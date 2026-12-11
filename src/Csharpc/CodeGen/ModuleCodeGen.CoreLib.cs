@@ -228,11 +228,8 @@ public sealed partial class ModuleCodeGen
             using (Stats.Time("builtin interface tables/array map order"))
                 interfaces = array.Implemented.OrderBy(DisplayNameOf, StringComparer.Ordinal).ToList();
             changed = true;
-            var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
-            var entries = interfaces.Select(i => LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(i), ArraySlotTable(i, array))).ToArray();
-            var mapInit = LlvmContext.ConstArray(entryType, entries);
-            var map = Module.AddGlobal($"csrt.arraymap.{array.Name}.{interfaces.Count}", Native.LLVMTypeOf(mapInit), mapInit,
-                constant: true, linkage: LLVMLinkage.Private);
+            var entries = interfaces.Select(i => (InterfaceMethodTable(i), ArraySlotTable(i, array))).ToArray();
+            var map = InternInterfaceMap(entries, $"csrt.arraymap.{array.Name}.{interfaces.Count}");
             Native.LLVMSetInitializer(array.Global, ArrayMethodTableInit(array, map, interfaces.Count));
             array.InterfaceCount = interfaces.Count;
         }
@@ -247,11 +244,11 @@ public sealed partial class ModuleCodeGen
                 if (BuiltinHelper("MdArrayHelper", enumerable, InterfaceSlots(enumerable)[0], shared) is not { } helper) continue;
                 changed = true;
                 md.HasMap = true;
-                var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, [GetFunction(helper).Fn]);
-                var slots = Module.AddGlobal($"csrt.mdarraytbl.{md.Name}", Native.LLVMTypeOf(slotsInit), slotsInit, constant: true, linkage: LLVMLinkage.Private);
-                var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
-                var mapInit = LlvmContext.ConstArray(entryType, [LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(enumerable), slots)]);
-                md.SetInterfaceMap(Module.AddGlobal($"csrt.mdarraymap.{md.Name}", Native.LLVMTypeOf(mapInit), mapInit, constant: true, linkage: LLVMLinkage.Private), 1);
+                var helperFn = GetFunction(helper).Fn;
+                RecordExtraInterfaceSlots(enumerable, [helperFn]);
+                var slots = InternSlotTable([helperFn], default, $"csrt.mdarraytbl.{md.Name}");
+                var mdMap = InternInterfaceMap([(InterfaceMethodTable(enumerable), slots)], $"csrt.mdarraymap.{md.Name}");
+                md.SetInterfaceMap(mdMap, 1);
             }
         return changed;
     }
@@ -380,7 +377,15 @@ public sealed partial class ModuleCodeGen
 
     private readonly List<PendingBuiltinSlotTable> _builtinSlotTables = [];
     private readonly Dictionary<INamedTypeSymbol, List<PendingBuiltinSlotTable>> _builtinSlotTablesByInterface = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, List<(string? Instantiation, LLVMValueRef[] Slots)>> _extraInterfaceSlotTables = new(SymbolEqualityComparer.Default);
     private readonly Queue<(PendingBuiltinSlotTable Table, int Slot)> _builtinSlotRequests = new();
+
+    private void RecordExtraInterfaceSlots(INamedTypeSymbol itf, LLVMValueRef[] slots)
+    {
+        var definition = itf.OriginalDefinition;
+        if (!_extraInterfaceSlotTables.TryGetValue(definition, out var list)) _extraInterfaceSlotTables[definition] = list = [];
+        list.Add((InterfaceDispatchKey(itf), slots));
+    }
 
     private LLVMValueRef BuiltinSlotTable(INamedTypeSymbol itf, string name, LLVMLinkage linkage, Func<IMethodSymbol, IMethodSymbol?> helper)
     {
@@ -388,6 +393,7 @@ public sealed partial class ModuleCodeGen
         var type = LlvmContext.Array(Llvm.Ptr, (ulong)helpers.Length);
         var table = new PendingBuiltinSlotTable { Global = Module.AddGlobal(name, type, constant: true, linkage: linkage), Helpers = helpers, Name = name,
             Instantiation = InterfaceDispatchKey(itf), Interface = itf };
+        Native.LLVMSetUnnamedAddress(table.Global, 2);
         _builtinSlotTables.Add(table);
         var definition = itf.OriginalDefinition;
         if (!_builtinSlotTablesByInterface.TryGetValue(definition, out var tables)) _builtinSlotTablesByInterface[definition] = tables = [];

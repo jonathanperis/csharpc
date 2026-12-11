@@ -49,6 +49,7 @@ public sealed partial class ModuleCodeGen
             {
                 var slot = i;
                 var thunk = SyntheticFunction($"{name}.thunk{i}", fnType, (g, syntax) => g.EmitReverseThunk(type, shape, table, slot, syntax));
+                MarkAddressSignificant(thunk);
                 if (abi is null)
                 {
                     AddNativeAbiAttributes(thunk, shape);
@@ -82,6 +83,7 @@ public sealed partial class ModuleCodeGen
         var managedReturn = invoke.ReturnsVoid ? Llvm.Void : Types.Value(invoke.ReturnType);
         var fnType = Llvm.FunctionType(managedReturn, [.. managed]);
         var thunk = SyntheticFunction("csharpc.nativeinvoke." + Mangler.MetadataName(type), fnType, (g, syntax) => g.EmitNativeInvokeThunk(type, shape, syntax));
+        MarkAddressSignificant(thunk);
         _nativeInvokeThunks[type] = thunk;
         return thunk;
     }
@@ -141,6 +143,7 @@ public sealed partial class ModuleCodeGen
     {
         var adapter = Module.AddFunction(name, NativeFunctionType(abi));
         Native.LLVMSetLinkage(adapter, LLVMLinkage.Internal);
+        MarkAddressSignificant(adapter);
         foreach (var (index, attribute) in NativeAttributes(abi, invoke)) Native.LLVMAddAttributeAtIndex(adapter, index, attribute);
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(adapter, "entry"));
@@ -207,6 +210,7 @@ public sealed partial class ModuleCodeGen
         var fnType = Llvm.FunctionType(invoke.ReturnsVoid ? Llvm.Void : Types.Value(invoke.ReturnType), [.. managed]);
         var thunk = Module.AddFunction("csharpc.nativeinvoke." + Mangler.MetadataName(type), fnType);
         Native.LLVMSetLinkage(thunk, LLVMLinkage.Internal);
+        MarkAddressSignificant(thunk);
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(thunk, "entry"));
         // The box holds the native pointer after its method-table word (see EmitNativeInvokeThunk).

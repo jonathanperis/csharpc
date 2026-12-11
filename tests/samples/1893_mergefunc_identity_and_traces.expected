@@ -1,0 +1,11 @@
+static_del_diff=True same=True names=StaticA,StaticB val=21,21
+inst_del_diff=True names=InstA,InstB val=13,13
+virt_del_diff=True names=VirtA,VirtB val=22,22
+itf_del_diff=True names=First,Second val=31,31
+fnptr_diff=True fnptr_same=True call=22,22
+refl_del_diff=True same=True vals=x!,x!
+traceA_ok=True
+traceB_ok=True
+type_diff=True vals=43,43
+arr_itf_del_diff=True vals=1,1
+iter_itf_del_diff=True vals=10,10

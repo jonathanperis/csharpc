@@ -72,6 +72,7 @@ public sealed partial class ModuleCodeGen
         var bases = itf.AllInterfaces.Select(InterfaceMethodTable).ToArray();
         var listInit = LlvmContext.ConstArray(Llvm.Ptr, bases);
         var list = Module.AddGlobal(Mangler.TypeSymbol(itf, "IBASES"), Native.LLVMTypeOf(listInit), listInit, constant: true, linkage: LLVMLinkage.Internal);
+        Native.LLVMSetUnnamedAddress(list, 2);
         var register = Runtime("csrt_register_interface_bases", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32);
         b.Call(register.Type, register.Fn, [InterfaceMethodTable(itf), list, Llvm.ConstInt(Llvm.I32, bases.Length)]);
     }
@@ -90,8 +91,9 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>
-    /// A class method table's interface map, whose slot tables FinishMethodTables fills: the interface
-    /// method tables are created now, so the builtin-type and variance registrations in main see them.
+    /// Records a class method table's interfaces and creates their interface method tables now so the
+    /// builtin-type and variance registrations in main see them; slot tables and interface maps are
+    /// materialized and deduplicated in FinishMethodTables once construction and dispatch reach a fixed point.
     /// </summary>
     private void EmitInterfaceMap(PendingMethodTable table)
     {
@@ -100,19 +102,11 @@ public sealed partial class ModuleCodeGen
         if (interfaces.IsEmpty) return;
         // The runtime's interface cache keeps a map index in 16 bits (csrt_interface_slots).
         if (interfaces.Length >= 0x10000) throw CompileError.Unsupported($"type '{layout.Type}' implementing {interfaces.Length} interfaces", layout.Type);
-        var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
-        List<LLVMValueRef> entries = [];
         foreach (var itf in interfaces)
         {
-            var members = InterfaceSlots(itf);
-            var slotTable = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "ITBL" + entries.Count),
-                LlvmContext.Array(Llvm.Ptr, (ulong)members.Count), constant: true, linkage: LLVMLinkage.Internal);
-            table.Interfaces.Add((itf, members, slotTable));
-            entries.Add(LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(itf), slotTable));
+            InterfaceMethodTable(itf);
+            table.Interfaces.Add((itf, InterfaceSlots(itf)));
         }
-        var mapInit = LlvmContext.ConstArray(entryType, [.. entries]);
-        table.InterfaceMap = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "IMAP"), Native.LLVMTypeOf(mapInit), mapInit,
-            constant: true, linkage: LLVMLinkage.Internal);
     }
 
     private INamedTypeSymbol? ShadowedBaseOf(INamedTypeSymbol type)

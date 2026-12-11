@@ -34,8 +34,8 @@ public static class ParallelOptimize
     private const long UnitInstructions = 200_000;
     private const int MaxPartitions = 8;
     /// <summary>Callees up to this size are copied into the partitions that call them.</summary>
-    private const int ImportInstructions = 80;
-    private const int ImportDepth = 3;
+    private const int ImportInstructions = 40;
+    private const int ImportDepth = 2;
     private const string Prefix = "__csp_";
     private const LLVMLinkage AvailableExternally = (LLVMLinkage)1;
 
@@ -246,7 +246,8 @@ public static class ParallelOptimize
 
     private static bool Importable(LLVMValueRef fn, int size) =>
         !Ir.HasEnumAttribute(fn, "presplitcoroutine") && !Ir.HasEnumAttribute(fn, "noinline") && !Ir.HasEnumAttribute(fn, "optnone")
-        && (size <= ImportInstructions || Ir.HasEnumAttribute(fn, "alwaysinline"));
+        && (Ir.HasEnumAttribute(fn, "alwaysinline")
+            || (!Ir.HasEnumAttribute(fn, "cold") && !Ir.HasEnumAttribute(fn, "minsize") && size <= ImportInstructions));
 
     private static bool IsCopyableConstant(LLVMValueRef g) =>
         !LLVMIsAFunction(g).IsNull ? false
@@ -285,7 +286,7 @@ public static class ParallelOptimize
                 if (stackAllocation) log?.Invoke($"partition {partition}: {Csharpc.CodeGen.HeapToStack.Run(m, machine)} allocation(s) on the stack");
                 Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
                 if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached);
-                LlvmModule.RunPasses(m, "globaldce", machine);
+                LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
                 DropUnusedDeclarations(m);
                 if (target.Triple.Contains("linux", StringComparison.Ordinal)) SectionPerFunction(m);
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)
