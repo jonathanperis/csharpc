@@ -449,6 +449,7 @@ public sealed partial class ModuleCodeGen
         foreach (var table in _pendingMethodTables)
         {
             var layout = table.Layout;
+            var constructed = IsConstructed(layout);
             // An abstract override (`public abstract override string ToString()`) leaves its slot without a body.
             var slots = layout.VTable.Select((m, i) => m is not null
                 ? table.RequestedSlots.Contains(i) && !m.IsAbstract ? SlotFunction(m) : pruned
@@ -456,7 +457,7 @@ public sealed partial class ModuleCodeGen
                     ? RuntimeSlotFunction(runtimeSlot)
                 : i < ClassLayout.ObjectSlotCount
                     ? Runtime(defaults[i], Llvm.Ptr, Llvm.Ptr).Fn
-                : DictionaryForSlot(layout, i) is { } dictionary
+                : constructed && DictionaryForSlot(layout, i) is { } dictionary
                     ? dictionary
                     : LlvmContext.Null(Llvm.Ptr)).ToArray();
 
@@ -473,7 +474,7 @@ public sealed partial class ModuleCodeGen
             Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
                 baseMt,
                 CString(Mangler.MetadataName(layout.Type)),
-                Llvm.ConstInt(Llvm.I32, IsConstructed(layout) ? (long)layout.InstanceSize : 0),
+                Llvm.ConstInt(Llvm.I32, constructed ? (long)layout.InstanceSize : 0),
                 Llvm.ConstInt(Llvm.I32, (layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)),
                 map,
                 Llvm.ConstInt(Llvm.I32, table.Interfaces.Count),
