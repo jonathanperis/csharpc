@@ -157,6 +157,7 @@ static bool mt_is_assignable(const csrt_MethodTable* mt, const csrt_MethodTable*
         if (m == target) return true;
     for (uint32_t i = 0; i < mt->interface_count; i++)
         if (mt->interfaces[i].interface_type == target) return true;
+    if ((target->flags & CSRT_MT_INTERFACE) && csrt_builtin_interface_slots(mt, target)) return true;
     return target == &csrt_Object_MT.header;
 }
 

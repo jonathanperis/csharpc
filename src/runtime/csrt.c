@@ -656,12 +656,34 @@ static void* const s_unsupported_slots[64] = {
 #undef U8
 };
 
-static void* const* builtin_interface_slots(const csrt_MethodTable* objmt, const csrt_MethodTable* itf) {
+// Shared non-generic interface slot tables for one-dimensional tagged/synthesized T[] arrays
+// (IEnumerable, ICollection, IStructuralComparable, IStructuralEquatable, ICloneable, and IList
+// for reference-element arrays): registered once at startup instead of repeated in every T[] map.
+typedef struct { const csrt_MethodTable* itf; void* const* slots; bool ref_only; } TaggedArrayInterface;
+static TaggedArrayInterface s_tagged_array_itfs[8];
+static int s_tagged_array_itf_count;
+
+void csrt_register_tagged_array_interface(const csrt_MethodTable* itf, void* const* slots, int32_t ref_only) {
+    bool only_ref = ref_only != 0;
+    for (int i = 0; i < s_tagged_array_itf_count; i++)
+        if (s_tagged_array_itfs[i].itf == itf && s_tagged_array_itfs[i].ref_only == only_ref) return;
+    if (s_tagged_array_itf_count < 8)
+        s_tagged_array_itfs[s_tagged_array_itf_count++] = (TaggedArrayInterface){ itf, slots, only_ref };
+}
+
+void* const* csrt_builtin_interface_slots(const csrt_MethodTable* objmt, const csrt_MethodTable* itf) {
     // A Task<T> has its own table (derived from csrt_Task_MT); its interfaces are the plain task's.
     if (objmt->base == &csrt_Task_MT.header) objmt = &csrt_Task_MT.header;
+    // Element-agnostic non-generic interfaces of one-dimensional tagged/synthesized T[] arrays.
+    if (objmt->base == &csrt_Array_MT.header && !(objmt->flags & CSRT_MT_MDARRAY)) {
+        for (int i = 0; i < s_tagged_array_itf_count; i++)
+            if (s_tagged_array_itfs[i].itf == itf
+                && (!s_tagged_array_itfs[i].ref_only || (objmt->flags & CSRT_MT_REFERENCE_ELEMENTS)))
+                return s_tagged_array_itfs[i].slots;
+    }
     // Arrays allocated by generated code have a per-element-type MT ("System.Int32[]") whose
-    // interface map lists exactly the interfaces of that element type; the shared tables only serve
-    // untagged arrays (made by the runtime), whose element type is unknown.
+    // interface map lists the element-dependent interfaces of that element type; the shared tables
+    // on itf->interfaces only serve untagged arrays (made by the runtime), whose element type is unknown.
     // Rectangular arrays implement only System.Array's non-generic interfaces, never IEnumerable<T> & co.
     if ((objmt->flags & CSRT_MT_MDARRAY) && strchr(csrt_mt_name(itf), '`')) return NULL;
     if (is_untyped_array_mt(objmt)) return (void* const*)itf->interfaces;
@@ -679,6 +701,10 @@ static void* const* builtin_interface_slots(const csrt_MethodTable* objmt, const
     if ((objmt->flags & CSRT_MT_DISPOSABLE) && strcmp(csrt_mt_name(itf), "System.IDisposable") == 0)
         return (objmt->flags & CSRT_MT_DISPOSE_SLOT) ? (void* const*)(objmt + 1) + 3 : s_noop_dispose_slots;
     return NULL;
+}
+
+static inline void* const* builtin_interface_slots(const csrt_MethodTable* objmt, const csrt_MethodTable* itf) {
+    return csrt_builtin_interface_slots(objmt, itf);
 }
 
 // Generic variance (IEnumerable<string> usable as IEnumerable<object>, Action<object> as
