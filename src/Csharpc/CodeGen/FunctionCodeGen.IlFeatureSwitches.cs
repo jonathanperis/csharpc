@@ -648,7 +648,8 @@ public sealed partial class FunctionCodeGen
                             var popCount = callee.Parameters.Length + (op != ILOpCode.Newobj && !callee.IsStatic ? 1 : 0);
                             int? callConst = null;
                             if (op != ILOpCode.Newobj && !constrained && callee.IsStatic)
-                                callConst = IlConstantIntAt(block, i, out _, entryLocals, blockLocals);
+                                callConst = IlConstantIntAt(block, i, out _, entryLocals, blockLocals)
+                                    ?? (FeatureSwitchValue(callee) is { } fb ? (int?)(fb ? 1 : 0) : null);
                             PopN(popCount);
                             if (op == ILOpCode.Newobj || !callee.ReturnsVoid) stack.Add(callConst);
                         }
@@ -756,7 +757,9 @@ public sealed partial class FunctionCodeGen
                         {
                             var popCount = callee.Parameters.Length + (last.OpCode != ILOpCode.Newobj && !callee.IsStatic ? 1 : 0);
                             int? callConst = last.OpCode != ILOpCode.Newobj && !hasConstrained && callee.IsStatic
-                                ? IlConstantIntAt(block, block.Last, out _, entryLocals, blockLocals) : null;
+                                ? IlConstantIntAt(block, block.Last, out _, entryLocals, blockLocals)
+                                    ?? (FeatureSwitchValue(callee) is { } fb ? (int?)(fb ? 1 : 0) : null)
+                                : null;
                             PopN(popCount);
                             if (last.OpCode == ILOpCode.Newobj || !callee.ReturnsVoid) stack.Add(callConst);
                         }
