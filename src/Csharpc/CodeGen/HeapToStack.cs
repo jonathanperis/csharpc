@@ -27,10 +27,16 @@ internal static class HeapToStack
     private const string Wrapper = "csharpc.alloc.h2s";
     private const ulong MaxObjectBytes = 128, MaxFrameBytes = 512;
 
+    private static LLVMValueRef NamedFunction(LLVMModuleRef m, string name)
+    {
+        var fn = LLVMGetNamedFunction(m, name);
+        return !fn.IsNull ? fn : LLVMGetNamedFunction(m, "__csp_" + name);
+    }
+
     /// <summary>Before the pipeline: managed functions call csrt_alloc through a noinline wrapper. False when nothing allocates.</summary>
     public static bool Prepare(LLVMModuleRef m)
     {
-        var alloc = LLVMGetNamedFunction(m, "csrt_alloc");
+        var alloc = NamedFunction(m, "csrt_alloc");
         if (alloc.IsNull) return false;
         List<LLVMValueRef> calls = [];
         for (var use = LLVMGetFirstUse(alloc); use != 0; use = LLVMGetNextUse(use))
@@ -47,7 +53,7 @@ internal static class HeapToStack
         // attributes, not function ones: marking the functions alwaysinline forced the fast path into every runtime caller as well
         // and grew every executable by about 12 KB. Inlined into the callers afterwards, the constant size folds the size class again.
         var alwaysInline = LLVMCreateEnumAttribute(context, LLVMGetEnumAttributeKindForName("alwaysinline", 12), 0);
-        if (LLVMIsDeclaration(alloc) == 0 && LLVMGetNamedFunction(m, "csrt_gc_alloc") is { IsNull: false } gcAlloc)
+        if (LLVMIsDeclaration(alloc) == 0 && NamedFunction(m, "csrt_gc_alloc") is { IsNull: false } gcAlloc)
             for (var bb = LLVMGetFirstBasicBlock(alloc); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
                 for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
                     if (LLVMGetInstructionOpcode(inst) == LLVMOpcode.Call && LLVMGetCalledValue(inst) == gcAlloc)
@@ -99,6 +105,7 @@ internal static class HeapToStack
             list.Add(user);
         }
         var rewritten = 0;
+        HashSet<LLVMValueRef> rewrittenFunctions = [];
         var b = LLVMCreateBuilderInContext(context);
         try
         {
@@ -129,6 +136,7 @@ internal static class HeapToStack
                     LLVMReplaceAllUsesWith(call, slot);
                     LLVMInstructionEraseFromParent(call);
                     rewritten++;
+                    rewrittenFunctions.Add(fn);
                 }
                 // A tail call promises the callee touches none of the caller's stack slots; the ones that now receive one can't keep it.
                 foreach (var receiver in passedTo)
@@ -137,17 +145,34 @@ internal static class HeapToStack
         }
         finally { LLVMDisposeBuilder(b); }
         var noinline = LLVMGetEnumAttributeKindForName("noinline", 8);
-        LLVMRemoveEnumAttributeAtIndex(wrapper, FunctionAttributeIndex, noinline);
+        // When the allocator fast path was not inlined into the wrapper (e.g. a partition that only declares gc_alloc),
+        // leave the tiny linkonce_odr wrapper out of line (avoiding code bloat and redundant re-optimization of
+        // thousands of non-rewritten callers) and run the cleanup pipeline only on functions that got stack allocas.
+        var wrapperInsts = 0;
+        for (var bb = LLVMGetFirstBasicBlock(wrapper); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                wrapperInsts++;
+        var hasFastPath = wrapperInsts > 20;
+        if (hasFastPath)
+            LLVMRemoveEnumAttributeAtIndex(wrapper, FunctionAttributeIndex, noinline);
+        else
+        {
+            if (LLVMGetFirstUse(wrapper) == 0) { LLVMDeleteFunction(wrapper); wrapper = default; }
+            if (rewrittenFunctions.Count == 0) return 0;
+        }
         // The wrapper's body is csrt_alloc's inlined fast path, and the regular inliner decides per call site whether it goes into the
         // caller, as it decided for csrt_alloc: forcing it everywhere (alwaysinline) put the fast path into every cold allocation too,
         // exception construction included, and grew every executable by about 12 KB. The pipeline used to optimize the inlined path
         // together with the code around it: the size class folds for a constant size, DSE drops the zeroing that the constructor's
         // stores overwrite, GVN knows the fresh object's fields are zero, LICM hoists the allocation cache's TLS address out of loops.
         // Without that, allocation-heavy programs ran up to 1.7x slower (churn, binarytrees, output). So the functions that allocate
-        // get those passes again. Meanwhile every other function is fenced off with optnone, and every function but the wrapper is
-        // noinline, so this inliner can only inline the wrapper and the cost stays with the code that needs it.
+        // get those passes again (skipping cold/minsize functions that received no stack rewrites, where the inliner keeps the call).
+        // Meanwhile every other function is fenced off with optnone, and every function but the wrapper is noinline, so this inliner
+        // can only inline the wrapper and the cost stays with the code that needs it.
         var optnone = LLVMGetEnumAttributeKindForName("optnone", 7);
         var alwaysinline = LLVMGetEnumAttributeKindForName("alwaysinline", 12);
+        var cold = LLVMGetEnumAttributeKindForName("cold", 4);
+        var minsize = LLVMGetEnumAttributeKindForName("minsize", 7);
         List<(LLVMValueRef Fn, bool HadNoinline, bool Fenced)> marked = [];
         for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
         {
@@ -156,12 +181,19 @@ internal static class HeapToStack
                 || LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, alwaysinline).Handle != 0) continue;
             var hadNoinline = LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, noinline).Handle != 0;
             if (!hadNoinline) AddFunctionAttribute(context, fn, "noinline");
-            var fence = !byFunction.ContainsKey(fn);
+            var isCold = LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, cold).Handle != 0
+                || LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, minsize).Handle != 0;
+            var fence = !hasFastPath
+                ? !rewrittenFunctions.Contains(fn)
+                : !byFunction.ContainsKey(fn) || (isCold && !rewrittenFunctions.Contains(fn));
             if (fence) AddFunctionAttribute(context, fn, "optnone");
             marked.Add((fn, hadNoinline, fence));
         }
-        LlvmModule.RunPasses(m, "cgscc(inline),function(sroa,early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg,"
-            + "loop-mssa(licm<allowspeculation>),gvn,dse,instcombine<no-verify-fixpoint>,simplifycfg)", target);
+        var postPass = hasFastPath
+            ? "cgscc(inline),function(sroa,early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg,"
+              + "loop-mssa(licm<allowspeculation>),gvn,dse,instcombine<no-verify-fixpoint>,simplifycfg)"
+            : "function(sroa,early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg,dse,simplifycfg)";
+        LlvmModule.RunPasses(m, postPass, target);
         foreach (var (fn, hadNoinline, fence) in marked)
         {
             if (fence) LLVMRemoveEnumAttributeAtIndex(fn, FunctionAttributeIndex, optnone);
@@ -257,7 +289,12 @@ internal static class HeapToStack
         }
     }
 
-    private static bool Managed(LLVMValueRef fn) => TakeName(fn).StartsWith("_CN", StringComparison.Ordinal);
+    private static bool Managed(LLVMValueRef fn)
+    {
+        var name = TakeName(fn);
+        if (name.StartsWith("__csp_", StringComparison.Ordinal)) name = name[6..];
+        return name.StartsWith("_CN", StringComparison.Ordinal);
+    }
 
     private static void AddFunctionAttribute(LLVMContextRef context, LLVMValueRef fn, string name)
     {
