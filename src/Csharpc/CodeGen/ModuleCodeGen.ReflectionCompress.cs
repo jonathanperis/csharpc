@@ -121,6 +121,8 @@ public sealed partial class ModuleCodeGen
                 row = default;
                 return false;
             }
+            m.MarkAddressSignificant(r.Function);
+            m.MarkAddressSignificant(r.OpenFunction);
             row = (
                 nameOff,
                 PtrIdx(r.Declaring),

@@ -31,10 +31,32 @@ public sealed partial class ModuleCodeGen
         bool? value = null;
         try
         {
-            if (owner.Body(method) is { } body && body.GetILBytes() is [0x28, var t0, var t1, var t2, var t3, 0x2A]
-                && owner.ResolveMember(t0 | t1 << 8 | t2 << 16 | t3 << 24, IlGenericContext.For(method)) is IMethodSymbol target
-                && !FunctionCodeGen.IsCheckedFeatureGuard(target))
-                value = FunctionCodeGen.KnownFeatureSwitch(target) ?? SubstitutedSwitch(target) ?? FeatureSwitchDefinitionValue(target) ?? ForwardingFeatureSwitch(target, depth + 1);
+            if (owner.Body(method) is { } body)
+            {
+                var il = body.GetILBytes();
+                var ctx = IlGenericContext.For(method);
+                bool noPreciseCctor = !HasExplicitStaticConstructor(method.ContainingType) || IlBeforeFieldInit(method.ContainingType);
+                if (il is [0x16, 0x2A] or [0x17, 0x2A] && noPreciseCctor)
+                    value = il[0] == 0x17;
+                else if (il is [0x28, var t0, var t1, var t2, var t3, 0x2A]
+                    && owner.ResolveMember(t0 | t1 << 8 | t2 << 16 | t3 << 24, ctx) is IMethodSymbol target
+                    && !target.ContainingType.IsGenericType
+                    && !FunctionCodeGen.IsCheckedFeatureGuard(target))
+                    value = FunctionCodeGen.KnownFeatureSwitch(target)
+                        ?? (noPreciseCctor ? FunctionCodeGen.TargetFeatureSwitch(target, Types) : null)
+                        ?? SubstitutedSwitch(target) ?? FeatureSwitchDefinitionValue(target) ?? ForwardingFeatureSwitch(target, depth + 1);
+                else if (noPreciseCctor && il is [0x28, var n0, var n1, var n2, var n3, 0x16, 0xFE, 0x01, 0x2A]
+                    && owner.ResolveMember(n0 | n1 << 8 | n2 << 16 | n3 << 24, ctx) is IMethodSymbol negTarget
+                    && !negTarget.ContainingType.IsGenericType
+                    && !FunctionCodeGen.IsCheckedFeatureGuard(negTarget))
+                    value = (FunctionCodeGen.KnownFeatureSwitch(negTarget) ?? FunctionCodeGen.TargetFeatureSwitch(negTarget, Types)
+                        ?? SubstitutedSwitch(negTarget) ?? FeatureSwitchDefinitionValue(negTarget) ?? ForwardingFeatureSwitch(negTarget, depth + 1)) is { } neg ? !neg : null;
+                else if (noPreciseCctor && il is [0x28, var a0, var a1, var a2, var a3, 0x28, var b0, var b1, var b2, var b3, 0x2A]
+                    && owner.ResolveMember(a0 | a1 << 8 | a2 << 16 | a3 << 24, ctx) is IMethodSymbol getter
+                    && owner.ResolveMember(b0 | b1 << 8 | b2 << 16 | b3 << 24, ctx) is IMethodSymbol { IsStatic: true, Name: "IsOSPlatform", Parameters.Length: 1 } isOs
+                    && isOs.ContainingType.ToDisplayString() is "System.Runtime.InteropServices.RuntimeInformation" or "CsharpcCoreLib.RuntimeInformationMembers")
+                    value = FunctionCodeGen.TargetOSPlatformValue(getter, Types.Target);
+            }
         }
         catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
         _forwardingSwitches[method.OriginalDefinition] = value;
@@ -72,8 +94,8 @@ public sealed partial class ModuleCodeGen
                                 or System.Reflection.Metadata.ILOpCode.Brfalse or System.Reflection.Metadata.ILOpCode.Brfalse_s)
                         {
                             if (owner.ResolveMember(instr.Token, ctx) is not IMethodSymbol target || FunctionCodeGen.IsCheckedFeatureGuard(target)) break;
-                            var sw = FunctionCodeGen.KnownFeatureSwitch(target) ?? SubstitutedSwitch(target)
-                                ?? FeatureSwitchDefinitionValue(target) ?? ForwardingFeatureSwitch(target, 0);
+                            var sw = FunctionCodeGen.KnownFeatureSwitch(target) ?? FunctionCodeGen.TargetFeatureSwitch(target, Types)
+                                ?? SubstitutedSwitch(target) ?? FeatureSwitchDefinitionValue(target) ?? ForwardingFeatureSwitch(target, 0);
                             if (sw is not { } flag) break;
                             var branch = instructions[i + 1];
                             var jumpsWhenTrue = branch.OpCode is System.Reflection.Metadata.ILOpCode.Brtrue or System.Reflection.Metadata.ILOpCode.Brtrue_s;
@@ -412,8 +434,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>Gives <paramref name="fn"/> a body that ends the program with <paramref name="message"/>.</summary>
     internal LLVMValueRef UnsupportedBody(LLVMValueRef fn, string message)
     {
-        Llvm.AddFunctionAttribute(fn, "cold");
-        Llvm.AddFunctionAttribute(fn, "noinline");
+        MarkColdForSize(fn);
         var fail = Runtime("csrt_unsupported_method", Llvm.Void, Llvm.Ptr);
         Llvm.AddFunctionAttribute(fail.Fn, "noreturn");
         using var b = new IrBuilder(Llvm);

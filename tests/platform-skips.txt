@@ -411,3 +411,4 @@ wasi 1871_pool_wakeups                  needs concurrent pool threads (workers m
 wasi 1875_gc_collect_back_to_back_fairness  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 1876_shared_generic_statics        needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 1884_process_start_cross_platform  WASI has no processes to start
+wasi 165_environment                    prints Environment.Is64BitProcess: False on wasm32
