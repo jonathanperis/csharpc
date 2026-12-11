@@ -5,6 +5,7 @@
 #nullable disable
 using System;
 using System.Buffers;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -230,97 +231,78 @@ namespace CsharpcCoreLib
         [DllImport("__Internal")] public static extern void csrt_byte_pool_put(int bucket, IntPtr array);
     }
 
-    internal sealed class SharedArrayPoolImpl<T> : ArrayPool<T>
+    /// <summary>
+    /// Non-generic bucket storage and locking shared by every SharedArrayPoolImpl&lt;T&gt;, using Array[]/Array[][]
+    /// instead of T[][]/T[][][] so pooled types do not emit jagged array method tables or duplicate Rent/Return bodies.
+    /// </summary>
+    internal sealed class SharedArrayPoolCore
     {
-        private const int NumBuckets = 27;
+        internal const int NumBuckets = 27;
         /// <summary>Buckets above this one (arrays over 1 Mi elements) cache byte[] so collections reclaim them.</summary>
         private const int MaxPooledBucket = 16;
         private const int ArraysPerSharedBucket = 32;
 
-        // One array per bucket per thread, the first place Rent looks and Return fills (no lock); then the shared stacks.
-        [ThreadStatic] private static T[][] t_cache;
-        private readonly T[][][] _shared = new T[MaxPooledBucket + 1][][];
+        private readonly Array[][] _shared = new Array[MaxPooledBucket + 1][];
         private readonly int[] _sharedCounts = new int[MaxPooledBucket + 1];
 
         // .NET's Utilities.SelectBucketIndex: Log2((uint)size - 1 | 15) - 3.
-        internal static int SelectBucketIndex(int size)
-        {
-            uint v = (uint)size - 1 | 15;
-            int log = 0;
-            while ((v >>= 1) != 0) log++;
-            return log - 3;
-        }
+        internal static int SelectBucketIndex(int size) => BitOperations.Log2((uint)size - 1 | 15) - 3;
 
-        private T[][] ThreadCache(bool create)
+        internal Array TryRent(Array[] cache, int bucket, bool isByte)
         {
-            T[][] cache = t_cache;
-            if (cache == null && create) t_cache = cache = new T[MaxPooledBucket + 1][];
-            return cache;
-        }
-
-        public override T[] Rent(int minimumLength)
-        {
-            int bucket = SelectBucketIndex(minimumLength);
-            if ((uint)bucket < NumBuckets)
+            if (bucket <= MaxPooledBucket)
             {
-                if (bucket <= MaxPooledBucket)
+                if (cache != null && cache[bucket] is { } cached)
                 {
-                    T[][] cache = ThreadCache(create: false);
-                    if (cache != null && cache[bucket] is { } cached)
+                    cache[bucket] = null;
+                    return cached;
+                }
+                Array[] stack = _shared[bucket];
+                if (stack != null)
+                    lock (stack)
                     {
-                        cache[bucket] = null;
-                        return cached;
-                    }
-                    T[][] stack = _shared[bucket];
-                    if (stack != null)
-                        lock (stack)
+                        int count = _sharedCounts[bucket];
+                        if (count > 0)
                         {
-                            int count = _sharedCounts[bucket];
-                            if (count > 0)
-                            {
-                                T[] array = stack[--count];
-                                stack[count] = null;
-                                _sharedCounts[bucket] = count;
-                                return array;
-                            }
+                            Array array = stack[--count];
+                            stack[count] = null;
+                            _sharedCounts[bucket] = count;
+                            return array;
                         }
-                }
-                else if (typeof(T) == typeof(byte))
-                {
-                    IntPtr cached = LargeBytePoolSlots.csrt_byte_pool_take(bucket);
-                    if (cached != IntPtr.Zero) return CoreIntrinsics.ReinterpretAs<T[]>(CoreIntrinsics.PointerToObject(cached));
-                }
-                return new T[16 << bucket];
+                    }
             }
-            if (minimumLength == 0) return Array.Empty<T>();
-            ArgumentOutOfRangeException.ThrowIfNegative(minimumLength);
-            return new T[minimumLength];
+            else if (isByte)
+            {
+                IntPtr cached = LargeBytePoolSlots.csrt_byte_pool_take(bucket);
+                if (cached != IntPtr.Zero) return CoreIntrinsics.ReinterpretAs<Array>(CoreIntrinsics.PointerToObject(cached));
+            }
+            return null;
         }
 
-        public override void Return(T[] array, bool clearArray = false)
+        internal Array[] Return(Array[] cache, Array array, bool clearArray, bool isByte)
         {
             if (array == null) throw new ArgumentNullException("array");
             int bucket = SelectBucketIndex(array.Length);
             if ((uint)bucket < NumBuckets)
             {
-                if (clearArray) Array.Clear(array);
+                if (clearArray) CoreIntrinsics.ClearTaggedArray(array);
                 if (array.Length != 16 << bucket)
                     throw new ArgumentException("The buffer is not associated with this pool and may not be returned to it.", "array");
                 if (bucket > MaxPooledBucket)
                 {
-                    if (typeof(T) == typeof(byte)) LargeBytePoolSlots.csrt_byte_pool_put(bucket, CoreIntrinsics.ObjectToPointer(array));
-                    return;
+                    if (isByte) LargeBytePoolSlots.csrt_byte_pool_put(bucket, CoreIntrinsics.ObjectToPointer(array));
+                    return cache;
                 }
-                T[][] cache = ThreadCache(create: true);
-                if (cache != null && cache[bucket] == null)
+                if (cache == null) cache = new Array[MaxPooledBucket + 1];
+                if (cache[bucket] == null)
                 {
                     cache[bucket] = array;
-                    return;
+                    return cache;
                 }
-                T[][] stack = _shared[bucket];
+                Array[] stack = _shared[bucket];
                 if (stack == null)
                 {
-                    Interlocked.CompareExchange(ref _shared[bucket], new T[ArraysPerSharedBucket][], null);
+                    Interlocked.CompareExchange(ref _shared[bucket], new Array[ArraysPerSharedBucket], null);
                     stack = _shared[bucket];
                 }
                 lock (stack)
@@ -333,6 +315,95 @@ namespace CsharpcCoreLib
                     }
                 }
             }
+            return cache;
+        }
+    }
+
+    internal sealed class SharedArrayPoolImpl<T> : ArrayPool<T>
+    {
+        // One array per bucket per thread, the first place Rent looks and Return fills (no lock); then the shared stacks.
+        [ThreadStatic] private static Array[] t_cache;
+        private readonly SharedArrayPoolCore _core = new SharedArrayPoolCore();
+
+        public override T[] Rent(int minimumLength)
+        {
+            int bucket = SharedArrayPoolCore.SelectBucketIndex(minimumLength);
+            if ((uint)bucket < SharedArrayPoolCore.NumBuckets)
+            {
+                Array cached = _core.TryRent(t_cache, bucket, typeof(T) == typeof(byte));
+                if (cached != null) return CoreIntrinsics.ReinterpretAs<T[]>(cached);
+                return new T[16 << bucket];
+            }
+            if (minimumLength == 0) return Array.Empty<T>();
+            ArgumentOutOfRangeException.ThrowIfNegative(minimumLength);
+            return new T[minimumLength];
+        }
+
+        public override void Return(T[] array, bool clearArray = false)
+        {
+            Array[] cache = t_cache;
+            Array[] updated = _core.Return(cache, array, clearArray, typeof(T) == typeof(byte));
+            if (updated != cache) t_cache = updated;
+        }
+    }
+
+    /// <summary>Non-generic bucket storage shared by every ConfigurableArrayPoolImpl&lt;T&gt;.</summary>
+    internal sealed class ConfigurableArrayPoolCore
+    {
+        private const int MinimumArrayLength = 16, MaximumArrayLength = 1 << 30, BucketsToTry = 2;
+        private readonly Array[][] _buckets;
+        private readonly int[] _next; // per bucket, the first slot not handed out
+
+        internal ConfigurableArrayPoolCore(int maxArrayLength, int maxArraysPerBucket)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxArrayLength);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxArraysPerBucket);
+            int max = Math.Clamp(maxArrayLength, MinimumArrayLength, MaximumArrayLength);
+            _buckets = new Array[SharedArrayPoolCore.SelectBucketIndex(max) + 1][];
+            _next = new int[_buckets.Length];
+            for (int i = 0; i < _buckets.Length; i++) _buckets[i] = new Array[maxArraysPerBucket];
+        }
+
+        internal Array TryRent(int minimumLength, out int allocLength)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(minimumLength);
+            if (minimumLength == 0) { allocLength = 0; return null; }
+            int bucket = SharedArrayPoolCore.SelectBucketIndex(minimumLength);
+            if (bucket >= _buckets.Length) { allocLength = minimumLength; return null; }
+            for (int i = bucket; i < _buckets.Length && i < bucket + BucketsToTry; i++)
+            {
+                Array[] slots = _buckets[i];
+                Array array;
+                lock (slots)
+                {
+                    int next = _next[i];
+                    if (next == slots.Length) continue;
+                    array = slots[next];
+                    slots[next] = null;
+                    _next[i] = next + 1;
+                }
+                if (array != null) { allocLength = 0; return array; }
+                allocLength = 16 << i;
+                return null;
+            }
+            allocLength = 16 << bucket;
+            return null;
+        }
+
+        internal void Return(Array array, bool clearArray)
+        {
+            ArgumentNullException.ThrowIfNull(array);
+            if (array.Length == 0) return;
+            int bucket = SharedArrayPoolCore.SelectBucketIndex(array.Length);
+            if (bucket >= _buckets.Length) return;
+            if (clearArray) CoreIntrinsics.ClearTaggedArray(array);
+            if (array.Length != 16 << bucket)
+                throw new ArgumentException("The buffer is not associated with this pool and may not be returned to it.", "array");
+            Array[] slots = _buckets[bucket];
+            lock (slots)
+            {
+                if (_next[bucket] != 0) slots[--_next[bucket]] = array;
+            }
         }
     }
 
@@ -344,58 +415,19 @@ namespace CsharpcCoreLib
     /// </summary>
     internal sealed class ConfigurableArrayPoolImpl<T> : ArrayPool<T>
     {
-        private const int MinimumArrayLength = 16, MaximumArrayLength = 1 << 30, BucketsToTry = 2;
-        private readonly T[][][] _buckets;
-        private readonly int[] _next; // per bucket, the first slot not handed out
+        private readonly ConfigurableArrayPoolCore _core;
 
-        internal ConfigurableArrayPoolImpl(int maxArrayLength, int maxArraysPerBucket)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxArrayLength);
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxArraysPerBucket);
-            int max = Math.Clamp(maxArrayLength, MinimumArrayLength, MaximumArrayLength);
-            _buckets = new T[SharedArrayPoolImpl<T>.SelectBucketIndex(max) + 1][][];
-            _next = new int[_buckets.Length];
-            for (int i = 0; i < _buckets.Length; i++) _buckets[i] = new T[maxArraysPerBucket][];
-        }
+        internal ConfigurableArrayPoolImpl(int maxArrayLength, int maxArraysPerBucket) =>
+            _core = new ConfigurableArrayPoolCore(maxArrayLength, maxArraysPerBucket);
 
         public override T[] Rent(int minimumLength)
         {
-            ArgumentOutOfRangeException.ThrowIfNegative(minimumLength);
-            if (minimumLength == 0) return Array.Empty<T>();
-            int bucket = SharedArrayPoolImpl<T>.SelectBucketIndex(minimumLength);
-            if (bucket >= _buckets.Length) return new T[minimumLength];
-            for (int i = bucket; i < _buckets.Length && i < bucket + BucketsToTry; i++)
-            {
-                T[][] slots = _buckets[i];
-                T[] array;
-                lock (slots)
-                {
-                    int next = _next[i];
-                    if (next == slots.Length) continue;
-                    array = slots[next];
-                    slots[next] = null;
-                    _next[i] = next + 1;
-                }
-                return array ?? new T[16 << i];
-            }
-            return new T[16 << bucket];
+            Array array = _core.TryRent(minimumLength, out int allocLength);
+            if (array != null) return CoreIntrinsics.ReinterpretAs<T[]>(array);
+            return allocLength == 0 ? Array.Empty<T>() : new T[allocLength];
         }
 
-        public override void Return(T[] array, bool clearArray = false)
-        {
-            ArgumentNullException.ThrowIfNull(array);
-            if (array.Length == 0) return;
-            int bucket = SharedArrayPoolImpl<T>.SelectBucketIndex(array.Length);
-            if (bucket >= _buckets.Length) return;
-            if (clearArray) Array.Clear(array);
-            if (array.Length != 16 << bucket)
-                throw new ArgumentException("The buffer is not associated with this pool and may not be returned to it.", "array");
-            T[][] slots = _buckets[bucket];
-            lock (slots)
-            {
-                if (_next[bucket] != 0) slots[--_next[bucket]] = array;
-            }
-        }
+        public override void Return(T[] array, bool clearArray = false) => _core.Return(array, clearArray);
     }
 
     /// <summary>ReferenceEqualityComparer: identity equality and RuntimeHelpers.GetHashCode (one shared instance).</summary>
