@@ -151,8 +151,10 @@ public sealed partial class FunctionCodeGen
             "ManifestResourceData" => _m.ManifestResourceData(),
             // The shared framework the program was compiled against ("11.0.0"; "11.0.0-rc.2.26504.105" for an RC), as NativeAOT
             // bakes in its System.Private.CoreLib's version.
-            "TargetArchitecture" => L.ConstInt(L.I32, _m.Types.Target.Triple.StartsWith("x86_64") ? 1 : _m.Types.Target.Triple.StartsWith("wasm32") ? 5
-                : _m.Types.Target.Triple.StartsWith("aarch64") || _m.Types.Target.Triple.StartsWith("arm64") ? 3 : 1),
+            "TargetArchitecture" => L.ConstInt(L.I32, _m.Types.Target.IsX86_64 ? (int)System.Runtime.InteropServices.Architecture.X64
+                : _m.Types.Target.IsWasm ? (int)System.Runtime.InteropServices.Architecture.Wasm
+                : _m.Types.Target.IsAArch64 ? (int)System.Runtime.InteropServices.Architecture.Arm64
+                : (int)System.Runtime.InteropServices.Architecture.X64),
             "HasNativeIntegerConversion" => NativeIntegerConversionArch() is not null ? L.True : L.False,
             "ConvertToInt32Native" => NativeIntegerConversion(args[0], L.I32),
             "ConvertToInt64Native" => NativeIntegerConversion(args[0], L.I64),
