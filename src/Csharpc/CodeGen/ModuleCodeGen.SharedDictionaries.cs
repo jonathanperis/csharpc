@@ -605,7 +605,7 @@ public sealed partial class ModuleCodeGen
                 return FunctionCodeGen.MethodTableFor(this, exact, null!);
             case SharedHandle.CastOrNull:
                 if (exact is INamedTypeSymbol { TypeKind: TypeKind.Interface } itf2) RequestArrayInterface(itf2);
-                try { NoteStructBoxed(exact); return FunctionCodeGen.MethodTableFor(this, exact, null!); }
+                try { return FunctionCodeGen.MethodTableFor(this, exact, null!); }
                 catch (CompileError e) when (e.Id != "CSLLVM0004") { return LlvmContext.Null(Llvm.Ptr); }
             case SharedHandle.TypeOf:
                 FunctionCodeGen.NoteTypeObject(this, exact);
