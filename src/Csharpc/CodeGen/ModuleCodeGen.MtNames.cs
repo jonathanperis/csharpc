@@ -30,7 +30,7 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     internal (LLVMValueRef Name, uint Flag) MtNameField(string name)
     {
-        if (name.Length < MtNameMinLength || _mtNames.Count >= 1_000_000)
+        if (_mtNameRegister.IsNull || name.Length < MtNameMinLength || _mtNames.Count >= 1_000_000)
             return (CString(name), 0u);
         if (_globals.TryGetValue("c:" + name, out var existing))
             return (existing, 0u);

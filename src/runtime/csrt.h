@@ -15,6 +15,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 // The runtime's thread-locals: local-exec (a direct thread-pointer-relative access) in an executable, which is where csrt is
 // normally linked; a shared library (NativeLib=Shared, docs/04-runtime.md "Native hosting") is built with
@@ -621,8 +622,10 @@ extern const char* (*csrt_mt_name_resolver)(uint32_t id);
 
 static inline const char* csrt_mt_name(const csrt_MethodTable* mt) {
     if (!mt) return NULL;
-    if ((mt->flags & CSRT_MT_COMPRESSED_NAME) && csrt_mt_name_resolver)
+    if (mt->flags & CSRT_MT_COMPRESSED_NAME) {
+        if (!csrt_mt_name_resolver) abort();
         return csrt_mt_name_resolver((uint32_t)(uintptr_t)mt->name);
+    }
     return mt->name;
 }
 
