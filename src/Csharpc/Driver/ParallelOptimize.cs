@@ -246,8 +246,8 @@ public static class ParallelOptimize
 
     private static bool Importable(LLVMValueRef fn, int size) =>
         !Ir.HasEnumAttribute(fn, "presplitcoroutine") && !Ir.HasEnumAttribute(fn, "noinline") && !Ir.HasEnumAttribute(fn, "optnone")
-        && !Ir.HasEnumAttribute(fn, "cold") && !Ir.HasEnumAttribute(fn, "minsize")
-        && (size <= ImportInstructions || Ir.HasEnumAttribute(fn, "alwaysinline"));
+        && (Ir.HasEnumAttribute(fn, "alwaysinline")
+            || (!Ir.HasEnumAttribute(fn, "cold") && !Ir.HasEnumAttribute(fn, "minsize") && size <= ImportInstructions));
 
     private static bool IsCopyableConstant(LLVMValueRef g) =>
         !LLVMIsAFunction(g).IsNull ? false
