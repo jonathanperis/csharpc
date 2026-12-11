@@ -24,4 +24,10 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void LLVMContextSetDiscardValueNames(LLVMContextRef c, int discard);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMMemoryBufferRef LLVMCreateMemoryBufferWithMemoryRange(byte* data, nuint length, string name, int requiresNullTerminator);
+    [LibraryImport(Lib)] public static partial int LLVMGetBitcodeModuleInContext2(LLVMContextRef c, LLVMMemoryBufferRef buffer, out LLVMModuleRef module);
+    [LibraryImport(Lib)] public static partial nint LLVMCreateFunctionPassManagerForModule(LLVMModuleRef m);
+    [LibraryImport(Lib)] public static partial int LLVMInitializeFunctionPassManager(nint fpm);
+    [LibraryImport(Lib)] public static partial int LLVMRunFunctionPassManager(nint fpm, LLVMValueRef fn);
+    [LibraryImport(Lib)] public static partial int LLVMFinalizeFunctionPassManager(nint fpm);
+    [LibraryImport(Lib)] public static partial void LLVMDisposePassManager(nint pm);
 }

@@ -215,6 +215,7 @@ namespace CsharpcCoreLib
         /// <summary>The object a delegate is bound to (the last one of a multicast delegate).</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object DelegateTargetObject(Delegate d);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe byte* csrt_reflection_info(Type type, nint table);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe bool csrt_type_flag(Type type, void* table, ulong mask);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe byte* csrt_reflection_delegate_method(nint fn, nint table);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe byte* csrt_reflection_virtual_delegate_method(object target, nint fn, nint table);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint csrt_type_handle(Type type);

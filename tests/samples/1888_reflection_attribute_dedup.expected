@@ -1,0 +1,12 @@
+gen.int.false=[gen-box]|[gen-box]|True|1
+gen.str.false=[gen-box]|[gen-box]|True|1
+gen.open.false=[gen-box]|[gen-box]|True|1
+plain.int.false=[]|[]|False|0
+plain.str.true=[]|[]|False|0
+derived.str.false=[]|[]|False|0
+derived.str.true=[gen-box]|[gen-box]|True|0
+emptyOwn.false=[]|[]|False|0
+emptyOwn.true=[]|[]|False|0
+emptySub.true=[]|[]|False|0
+plainStruct.false=[]|[]|False|0
+taggedStruct.str.false=[struct-tag]|[struct-tag]|True|1

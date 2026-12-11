@@ -95,6 +95,7 @@ internal static partial class BclValueTypes
                 g.Module.MarkDynamicallyAccessed(g.S(known.TypeOperand), ModuleCodeGen.DamConstructors);
             return core("DeclaredConstructors")(g, m, self, a, at);
         };
+        t[$"{Type}.get_DefaultBinder()"] = (g, _, _, _, _) => g.CallCoreLib("ReflectionRuntime", "GetDefaultBinder");
         t[$"{Type}.GetConstructors()"] = core("GetConstructorsAll");
         t[$"{Type}.GetConstructors(System.Reflection.BindingFlags)"] = core("GetConstructorsFlags");
         t[$"{Type}.GetConstructor(System.Type[])"] = core("GetConstructorTypes");

@@ -309,7 +309,9 @@ enum {
 #define CSRT_TI_ARRAY_INTERFACE (1ull << 35)     /* IList<T>, ICollection<T>, IEnumerable<T>, IReadOnlyList<T>, IReadOnlyCollection<T> */
 #define CSRT_TI_NO_INTERFACES (1ull << 36)       /* implemented interfaces not described (open generic types) */
 #define CSRT_TI_INTERFACES_INEXACT (1ull << 37)  /* the list misses interfaces .NET reports: GetInterfaces() can't answer */
-#define CSRT_TI_RANK_SHIFT 48                    /* csrt_TypeRecord only */
+#define CSRT_TI_ATTRIBUTES_EMPTY (1ull << 48)    /* type's own custom attribute list is described and empty (omitted from csrt_ReflectionTable) */
+#define CSRT_TI_ATTRIBUTES_EMPTY_INHERITED (1ull << 49) /* type's inherited custom attribute list is also exact and empty */
+#define CSRT_TI_RANK_SHIFT 50                    /* csrt_TypeRecord only */
 #define CSRT_TI_METADATA_SERIALIZABLE (1ull << 31) /* TypeAttributes.Serializable, which an enum or delegate type need not carry */
 #define CSRT_TI_BEFORE_FIELD_INIT (1ull << 38)   /* TypeAttributes.BeforeFieldInit */
 #define CSRT_TI_SEQUENTIAL_LAYOUT (1ull << 39)
