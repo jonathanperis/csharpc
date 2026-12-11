@@ -90,6 +90,8 @@ namespace CsharpcCoreLib
 
         internal RuntimeEventInfoImpl(byte* record, Type reflected) { _record = record; _reflected = reflected; }
 
+        public override bool IsCollectible => false;
+
         private static MethodInfo Accessor(byte* record) => record == null ? null : (MethodInfo)ReflectionRuntime.Member(record, false);
 
         public override string Name => _name ??= Utf8.FromNative(ReflectionRecords.EventName(_record));

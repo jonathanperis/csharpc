@@ -58,6 +58,8 @@ namespace CsharpcCoreLib
 
         internal RuntimeFieldInfoImpl(byte* record) { _record = record; }
 
+        public override bool IsCollectible => false;
+
         public override string Name => _name ??= Utf8.FromNative(ReflectionRecords.FieldName(_record));
         public override Type FieldType => ReflectionRuntime.TypeOf(ReflectionRecords.FieldType(_record));
         public override Type DeclaringType => ReflectionRuntime.TypeOf(ReflectionRecords.FieldDeclaring(_record));

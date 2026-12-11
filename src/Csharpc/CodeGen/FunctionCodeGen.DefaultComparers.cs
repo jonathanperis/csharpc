@@ -44,7 +44,7 @@ public sealed partial class FunctionCodeGen
         if (shape is not (("Equals", 2, true) or ("GetHashCode", 1, true) or ("Compare", 2, false))) return false;
         // (The object overloads of the non-generic interfaces are explicit implementations: not members a call on the class names.)
         element = S(method.ContainingType.TypeArguments[0]);
-        return element is not ITypeParameterSymbol;
+        return element is not ITypeParameterSymbol && !_m.IsCanonDependent(element);
     }
 
     private LLVMValueRef DefaultComparerOperation(IMethodSymbol method, ITypeSymbol element, LLVMValueRef[] arguments, IOperation at) => method.Name switch
@@ -94,11 +94,16 @@ public sealed partial class FunctionCodeGen
         if (!(target is { Name: "Equals", Parameters.Length: 2 } or { Name: "GetHashCode", Parameters.Length: 1 })) return null;
         var element = S(itf.TypeArguments[0]);
         if (element is ITypeParameterSymbol) return null;
-        // Shared generic code: EqualityComparer<__Canon0>.Default names no instantiation's static; the call dispatches (ADR 0026, 3b-2).
-        if (_m.IsCanonDependent(element)) return null;
-        var comparerType = _m.Compilation.GetTypeByMetadataName("System.Collections.Generic.EqualityComparer`1")?.Construct(element);
-        if (comparerType is null || _m.CoreLib.Map(comparerType) is not INamedTypeSymbol mapped
-            || mapped.GetMembers("get_Default").OfType<IMethodSymbol>().FirstOrDefault(m => m.IsStatic && m.Parameters.IsEmpty) is not { } getter) return null;
+        var isCanonMarker = _m.SharedGenericsInfo.IsMarker(element);
+        if (_m.IsCanonDependent(element) && !isCanonMarker) return null;
+        IMethodSymbol? getter = null;
+        if (!isCanonMarker)
+        {
+            var comparerType = _m.Compilation.GetTypeByMetadataName("System.Collections.Generic.EqualityComparer`1")?.Construct(element);
+            if (comparerType is null || _m.CoreLib.Map(comparerType) is not INamedTypeSymbol mapped
+                || mapped.GetMembers("get_Default").OfType<IMethodSymbol>().FirstOrDefault(m => m.IsStatic && m.Parameters.IsEmpty) is not { } found) return null;
+            getter = found;
+        }
 
         var self = EmitValue(receiver);
         var args = new LLVMValueRef[1 + target.Parameters.Length];
@@ -107,27 +112,41 @@ public sealed partial class FunctionCodeGen
 
         var returnType = target.Name == "Equals" ? L.I1 : L.I32;
         var result = NewTemp(returnType, "defcmp");
-        var fast = NewBlock("defcmp.fast");
         var slow = NewBlock("defcmp.slow");
         var done = NewBlock("defcmp.done");
         var isString = element.SpecialType == SpecialType.System_String;
-        var wrapped = isString ? NewBlock("defcmp.wrapped") : default;
-        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, self, CallMethod(getter, [])), fast, isString ? wrapped : slow);
-
-        _b.PositionAtEnd(fast);
-        _b.Store(target.Name == "Equals" ? EqualsOf(element, args[1], args[2], invocation) : HashOf(element, args[1], invocation), result);
-        _b.Br(done);
-
-        if (isString)
+        if (isCanonMarker)
         {
-            // The string collections of the framework's IL hold a wrapper around the default comparer (UpstreamNonRandomizedStringEqualityComparer: the
-            // fast unseeded hash until too many collisions, and the alternate-key side of AlternateLookup); it compares as the default does.
+            // Shared generic collections (Dictionary<__Canon0, ...>, HashSet<__Canon0>): IEqualityComparer<T> is invariant, so a
+            // receiver pointer-equal to the string wrapper singleton proves T == string and keeps string hashing/equality inline.
+            var stringType = _m.Compilation.GetSpecialType(SpecialType.System_String);
             var wrappedFast = NewBlock("defcmp.wrapped.fast");
-            _b.PositionAtEnd(wrapped);
             _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, self, CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "WrappedDefault")), wrappedFast, slow);
             _b.PositionAtEnd(wrappedFast);
-            _b.Store(target.Name == "Equals" ? EqualsOf(element, args[1], args[2], invocation) : CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "HashDefault", args[1]), result);
+            _b.Store(target.Name == "Equals" ? EqualsOf(stringType, args[1], args[2], invocation) : CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "HashDefault", args[1]), result);
             _b.Br(done);
+        }
+        else
+        {
+            var fast = NewBlock("defcmp.fast");
+            var wrapped = isString ? NewBlock("defcmp.wrapped") : default;
+            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, self, CallMethod(getter!, [])), fast, isString ? wrapped : slow);
+
+            _b.PositionAtEnd(fast);
+            _b.Store(target.Name == "Equals" ? EqualsOf(element, args[1], args[2], invocation) : HashOf(element, args[1], invocation), result);
+            _b.Br(done);
+
+            if (isString)
+            {
+                // The string collections of the framework's IL hold a wrapper around the default comparer (UpstreamNonRandomizedStringEqualityComparer: the
+                // fast unseeded hash until too many collisions, and the alternate-key side of AlternateLookup); it compares as the default does.
+                var wrappedFast = NewBlock("defcmp.wrapped.fast");
+                _b.PositionAtEnd(wrapped);
+                _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, self, CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "WrappedDefault")), wrappedFast, slow);
+                _b.PositionAtEnd(wrappedFast);
+                _b.Store(target.Name == "Equals" ? EqualsOf(element, args[1], args[2], invocation) : CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "HashDefault", args[1]), result);
+                _b.Br(done);
+            }
         }
 
         _b.PositionAtEnd(slow);

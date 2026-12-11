@@ -36,6 +36,8 @@ internal enum SharedHandle
     TaskTable,
     /// <summary>An i1 (ptr, ptr) equality function for a reference type T (CoreIntrinsics.AreEqual in shared code).</summary>
     EqualsFn,
+    /// <summary>The 0-arg ptr () get_Default() function of EqualityComparer&lt;T&gt; or Comparer&lt;T&gt;.</summary>
+    DefaultComparer,
 }
 
 /// <summary>
@@ -627,6 +629,12 @@ public sealed partial class ModuleCodeGen
                 return TaskMethodTable(TaskTypeOf(exact)!, observed: false);
             case SharedHandle.EqualsFn:
                 return RefEqualsFunction(exact);
+            case SharedHandle.DefaultComparer:
+            {
+                var mappedComparer = CoreLib.Map((INamedTypeSymbol)exact);
+                var getter = mappedComparer.GetMembers("get_Default").OfType<IMethodSymbol>().First(m => m.IsStatic && m.Parameters.IsEmpty);
+                return GetFunction(getter).Fn;
+            }
             case SharedHandle.ClassInitDesc:
             {
                 var exactNamed = (INamedTypeSymbol)exact;

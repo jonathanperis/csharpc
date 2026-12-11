@@ -200,9 +200,25 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     private static bool IsPlainReference(ITypeSymbol type) => type switch
     {
         IArrayTypeSymbol array => array.IsSZArray,
-        { TypeKind: TypeKind.Delegate } or { SpecialType: SpecialType.System_Delegate or SpecialType.System_MulticastDelegate } => false,
+        { SpecialType: SpecialType.System_Delegate or SpecialType.System_MulticastDelegate } => false,
+        INamedTypeSymbol { TypeKind: TypeKind.Delegate } d => !MayBeVariantInShared(d),
+        { TypeKind: TypeKind.Delegate } => false,
         _ => true,
     };
+
+    /// <summary>
+    /// Like FunctionCodeGen.MayBeVariant, plus treats an open non-struct type parameter in a variant slot as
+    /// potentially variant so open-definition scans reject casts/isinst against e.g. Func&lt;T&gt; before lowering.
+    /// </summary>
+    private static bool MayBeVariantInShared(INamedTypeSymbol type)
+    {
+        var definition = type.OriginalDefinition;
+        for (var i = 0; i < definition.TypeParameters.Length; i++)
+            if (definition.TypeParameters[i].Variance != VarianceKind.None
+                && (type.TypeArguments[i].IsReferenceType || type.TypeArguments[i] is ITypeParameterSymbol { IsValueType: false }))
+                return true;
+        return false;
+    }
 
     /// <summary>The type arguments of a class and of the classes that contain it, outermost first: marker N stands for argument N.</summary>
     public static List<ITypeSymbol> FlatArguments(INamedTypeSymbol type)
@@ -647,7 +663,6 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     /// </summary>
     private static readonly HashSet<string> s_exactDefinitions = new(StringComparer.Ordinal)
     {
-        "System.Collections.Generic.Dictionary`2", "System.Collections.Generic.HashSet`1",
         "System.Collections.Generic.EqualityComparer`1", "System.Collections.Generic.Comparer`1",
         "CsharpcCoreLib.EqualityComparerImpl`1", "CsharpcCoreLib.DefaultEqualityComparer`1", "CsharpcCoreLib.ComparerImpl`1", "CsharpcCoreLib.DefaultComparer`1",
     };
@@ -751,12 +766,11 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         for (var t = definition.ContainingType; t is not null; t = t.ContainingType)
             if (s_exactDefinitions.Contains(MetadataNameOf(t.OriginalDefinition))) return "hot path " + MetadataNameOf(t.OriginalDefinition);
         // The signature must lower identically for every instantiation: T itself and reference types are pointers, and canonicalizable
-        // generic structs share canonical LLVM struct types.
+        // generic structs share canonical LLVM struct types. By-ref parameters (ref/out/in) over T or canonicalizable structs lower to ptr.
         foreach (var type in definition.Parameters.Select(p => p.Type).Append(definition.ReturnType))
             if (MentionsTypeParameter(type) && type is not ITypeParameterSymbol && !type.IsReferenceType
                 && !(type is INamedTypeSymbol named && IsCanonicalizableStruct(named) && HasCanonicalFormOverParameters(named)))
                 return new SharingReason("signature ", type);
-        if (definition.Parameters.Any(p => p.RefKind != RefKind.None && MentionsTypeParameter(p.Type))) return "by-ref over T";
         if (Calls(definition, dependentOnly: false).FirstOrDefault(IsMethodObserver) is { } observer)
             return "observes its own method: " + observer.ContainingType.Name + "." + observer.Name;
         if (!HasReadableBody(definition)) return "body not readable";
@@ -848,6 +862,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     private bool IsShareableIntrinsic(IMethodSymbol callee)
     {
         if (callee.ContainingType is not { } owner) return false;
+        if (FunctionCodeGen.IsDefaultComparerGetter(callee))
+            return owner.TypeArguments is [var cmpArg]
+                && (cmpArg is ITypeParameterSymbol || IsPlainReference(cmpArg) || CanShareValueTypeBox(cmpArg));
         if (TypeMapper.IsSpan(owner))
         {
             if (callee.MethodKind == MethodKind.Constructor) return true;
@@ -1107,6 +1124,8 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 {
                     var sbt = subst.Apply(bt);
                     if (sbt.IsValueType && MentionsMarker(sbt) && !CanShareValueTypeBox(sbt)) return new SharingReason("boxing of ", sbt);
+                    if (op is ILOpCode.Castclass or ILOpCode.Isinst && sbt.IsReferenceType && MentionsMarker(sbt) && !IsPlainReference(sbt))
+                        return new SharingReason("type test against ", sbt);
                 }
             }
             if (hasCheckedArrayCopy && canonicalValueElement is not null && (hasSystemArray || arrayElements.Count > 1))

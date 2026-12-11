@@ -54,8 +54,8 @@ public sealed partial class FunctionCodeGen
         if (inv is IlOperation && InFrameworkIl && inv.Instance is { } attributeReceiver && FrameworkAttributeQuery(inv.TargetMethod) is { } attributeQuery)
             return CallCoreLib("ReflectionRuntime", attributeQuery, [EmitValue(attributeReceiver), .. inv.Arguments.OrderBy(a => a.Parameter!.Ordinal).Select(EmitArgumentValue)]);
         if (inv is IlOperation && InFrameworkIl && FrameworkStaticAttributeQuery(inv) is { } staticAttributes) return staticAttributes;
-        if (!_memberInfoDispatch && (inv is IlOperation || IsSimpleAttributeProviderReceiver(inv.Instance)) && inv.Instance is { } memberInfoReceiver && inv.TargetMethod is { IsStatic: false, IsVirtual: true } or { IsStatic: false, IsAbstract: true }
-            && IsMemberInfoReference(memberInfoReceiver) && BclValueTypes.TryGetForType(inv.TargetMethod, out var typeOrMemberInfo))
+        if (!_memberInfoDispatch && (inv is IlOperation || IsSimpleMemberInfoReceiver(inv.Instance, inv.TargetMethod)) && inv.Instance is { } memberInfoReceiver && inv.TargetMethod is { IsStatic: false, IsVirtual: true } or { IsStatic: false, IsAbstract: true }
+            && IsMemberInfoReference(memberInfoReceiver, inv.TargetMethod) && BclValueTypes.TryGetForType(inv.TargetMethod, out var typeOrMemberInfo))
             return EmitTypeOrMemberInfo(inv.TargetMethod, memberInfoReceiver, inv.Arguments, typeOrMemberInfo, inv, () => EmitInvocation(inv));
         if (UnsafeAccessorOf(target) is { } unsafeAccessor) return EmitUnsafeAccessor(target, unsafeAccessor, inv);
         if (target.IsStatic && (TryUnsafeMethod(target, inv) ?? TryMemoryMarshalReference(target, inv) ?? TryMarshalLayoutMethod(target, inv)) is { } unsafeResult) return unsafeResult;
@@ -368,6 +368,9 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef EmitUserCall(IMethodSymbol target, LLVMValueRef self, bool selfIsNonNull,
         ImmutableArray<IArgumentOperation> arguments, bool isVirtual, LLVMValueRef[]? extraArgs = null, IOperation? receiver = null)
     {
+        if (IsDefaultComparerGetter(target) && _m.IsCanonDependent(target.ContainingType)
+            && SharedHandleOf(SharedHandle.DefaultComparer, target.ContainingType) is { } comparerGetter)
+            return _b.Call(L.FunctionType(L.Ptr), comparerGetter, []);
         var hasThis = ModuleCodeGen.HasThis(target);
         // A corelib [ShadowInstance] static implementing a library instance method: the receiver is its
         // first parameter, and the call site's arguments (ordinals of the library method) shift by one.
@@ -995,11 +998,13 @@ public sealed partial class FunctionCodeGen
     /// interface), whose members the Type handlers answer. Other receivers would be evaluated twice by that dispatch, so they are
     /// left to the interface call.
     /// </summary>
-    private bool IsSimpleAttributeProviderReceiver(IOperation? instance)
+    private bool IsSimpleMemberInfoReceiver(IOperation? instance, IMethodSymbol target)
     {
         while (instance is IConversionOperation { IsImplicit: true } conversion) instance = conversion.Operand;
-        return instance is IParameterReferenceOperation or ILocalReferenceOperation && IsMemberInfoReference(instance)
-            && TypeOf(instance) is INamedTypeSymbol { Name: "ICustomAttributeProvider" };
+        if (instance is not (IParameterReferenceOperation or ILocalReferenceOperation)) return false;
+        if (TypeOf(instance) is not INamedTypeSymbol named) return false;
+        return (named.Name == "ICustomAttributeProvider" && IsMemberInfoReference(instance, target))
+            || (_m.SharedGenericsInfo.IsMarker(named) && IsMemberInfoMember(target));
     }
 
     /// <summary>
@@ -1051,9 +1056,15 @@ public sealed partial class FunctionCodeGen
         return CallCoreLib("ReflectionRuntime", helper, [.. arguments]);
     }
 
-    /// <summary>A receiver typed MemberInfo (not Type): at run time it may be one of csharpc's Type objects, which have no MemberInfo vtable.</summary>
-    private bool IsMemberInfoReference(IOperation instance) =>
-        TypeOf(instance) is INamedTypeSymbol named && _m.CoreLib.Unmap(named) is INamedTypeSymbol { Name: "MemberInfo" or "ICustomAttributeProvider", ContainingNamespace: { Name: "Reflection", ContainingNamespace.Name: "System" } };
+    private bool IsMemberInfoMember(IMethodSymbol method) =>
+        _m.CoreLib.Unmap(method.ContainingType) is INamedTypeSymbol { Name: "MemberInfo" or "ICustomAttributeProvider", ContainingNamespace: { Name: "Reflection", ContainingNamespace.Name: "System" } };
+
+    /// <summary>A receiver typed MemberInfo (not Type), or a canonical generic marker calling a MemberInfo/ICustomAttributeProvider member:
+    /// at run time it may be one of csharpc's Type objects, which have no MemberInfo vtable.</summary>
+    private bool IsMemberInfoReference(IOperation instance, IMethodSymbol? target = null) =>
+        TypeOf(instance) is INamedTypeSymbol named
+        && (_m.CoreLib.Unmap(named) is INamedTypeSymbol { Name: "MemberInfo" or "ICustomAttributeProvider", ContainingNamespace: { Name: "Reflection", ContainingNamespace.Name: "System" } }
+            || (_m.SharedGenericsInfo.IsMarker(named) && target is not null && IsMemberInfoMember(target)));
 
     /// <summary>
     /// A MemberInfo member called through a MemberInfo-typed reference (System.Text.Json reads attributes of a Type or a PropertyInfo
@@ -1108,8 +1119,9 @@ public sealed partial class FunctionCodeGen
             foreach (var known in KnownTypeofValues(infoInstance)) NoteReflectedType(S(infoGetter), S(known), null);
         if (p.Property.GetMethod is { } typeGetter && TypeObjectMember(typeGetter, p.Instance) is { } typeMember)
             return CallBcl(typeMember, typeGetter, p.Instance, p.Arguments, p);
-        if (!_memberInfoDispatch && p is IlOperation && p.Instance is { } memberInfoReceiver && p.Property.GetMethod is ({ IsStatic: false, IsVirtual: true } or { IsStatic: false, IsAbstract: true }) and var memberInfoGetter
-            && IsMemberInfoReference(memberInfoReceiver) && BclValueTypes.TryGetForType(memberInfoGetter, out var typeOrMemberInfo))
+        if (!_memberInfoDispatch && p.Instance is { } memberInfoReceiver && p.Property.GetMethod is ({ IsStatic: false, IsVirtual: true } or { IsStatic: false, IsAbstract: true }) and var memberInfoGetter
+            && (p is IlOperation || IsSimpleMemberInfoReceiver(memberInfoReceiver, memberInfoGetter))
+            && IsMemberInfoReference(memberInfoReceiver, memberInfoGetter) && BclValueTypes.TryGetForType(memberInfoGetter, out var typeOrMemberInfo))
             return EmitTypeOrMemberInfo(memberInfoGetter, memberInfoReceiver, p.Arguments, typeOrMemberInfo, p, () => EmitPropertyGet(p));
         var property = S(p.Property);
         if (TypeMapper.IsNullable(property.ContainingType)) return EmitNullableMember(p);
