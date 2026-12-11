@@ -899,8 +899,8 @@ public sealed partial class ModuleCodeGen
                 // The enum's instance field: Roslyn has no symbol for it.
                 var underlying = t.EnumUnderlyingType!;
                 var message = $"Reading 'value__' of '{t.ToDisplayString()}' through reflection is not supported by csharpc yet.";
-                var stub = SyntheticFunction(Mangler.TypeSymbol(t, "value__$reflectget"), Llvm.FunctionType(Llvm.Ptr, Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message));
-                var setStub = SyntheticFunction(Mangler.TypeSymbol(t, "value__$reflectset"), Llvm.FunctionType(Llvm.Void, Llvm.Ptr, Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message));
+                var stub = SyntheticFunction(Mangler.TypeSymbol(t, "value__$reflectget"), Llvm.FunctionType(Llvm.Ptr, Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message), cold: true);
+                var setStub = SyntheticFunction(Mangler.TypeSymbol(t, "value__$reflectset"), Llvm.FunctionType(Llvm.Void, Llvm.Ptr, Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message), cold: true);
                 entry.Fields.Add(new FieldRecordData(CString("value__"), MetadataMethodTable(t), MetadataMethodTable(underlying), stub, setStub, [], 0x606));
             }
             // CoreCLR's order: instance fields, then static ones (its FieldDescs), then constants (metadata only).
@@ -1055,11 +1055,11 @@ public sealed partial class ModuleCodeGen
     {
         var name = Mangler.TypeSymbol(e.ContainingType, e.Name + (set ? "$eventfield$reflectset" : "$eventfield$reflectget"));
         var type = set ? Llvm.FunctionType(Llvm.Void, Llvm.Ptr, Llvm.Ptr) : Llvm.FunctionType(Llvm.Ptr, Llvm.Ptr);
-        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitEventFieldAccessor(e, set, syntax)); }
+        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitEventFieldAccessor(e, set, syntax), cold: true); }
         catch (CompileError)
         {
             var message = $"{(set ? "Setting" : "Reading")} the backing field of the event '{e.ToDisplayString()}' through reflection is not supported by csharpc yet.";
-            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message));
+            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message), cold: true);
         }
     }
 
@@ -1202,13 +1202,13 @@ public sealed partial class ModuleCodeGen
         if (TypeSubstitution.IsOpen(field.ContainingType))
         {
             var openMessage = $"{(set ? "Setting" : "Reading")} the field '{field.ToDisplayString()}' of an open generic type through reflection is not possible.";
-            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(openMessage));
+            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(openMessage), cold: true);
         }
-        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitFieldAccessor(field, set, syntax)); }
+        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitFieldAccessor(field, set, syntax), cold: true); }
         catch (CompileError)
         {
             var message = $"{(set ? "Setting" : "Reading")} the field '{field.ToDisplayString()}' through reflection is not supported by csharpc yet.";
-            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message));
+            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message), cold: true);
         }
     }
 
@@ -1689,11 +1689,12 @@ public sealed partial class ModuleCodeGen
     private SyntaxNode ReflectionSyntax => _reflectionSyntax ??=
         Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.Create(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.IdentifierName("Reflection"), path: "<reflection>").GetRoot();
 
-    private LLVMValueRef SyntheticFunction(string name, LLVMTypeRef type, Action<FunctionCodeGen, SyntaxNode> body)
+    private LLVMValueRef SyntheticFunction(string name, LLVMTypeRef type, Action<FunctionCodeGen, SyntaxNode> body, bool cold = false)
     {
         var fn = Module.AddFunction(name, type);
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2);
+        if (cold) MarkColdForSize(fn);
         try { body(new FunctionCodeGen(this, null, new LoweredFunction(fn, type)), ReflectionSyntax); }
         catch
         {
@@ -1715,12 +1716,12 @@ public sealed partial class ModuleCodeGen
     {
         var name = Mangler.Method(method) + "$invoke";
         var type = Llvm.FunctionType(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
-        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitReflectionInvoker(method, syntax)); }
+        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitReflectionInvoker(method, syntax), cold: true); }
         catch (CompileError error)
         {
             if (Environment.GetEnvironmentVariable("CSHARPC_TRACE") == "1") Console.Error.WriteLine($"[csharpc] no reflection invoker for {method}: {error.Message}");
             var message = $"Invoking '{method.ToDisplayString()}' through reflection is not supported by csharpc yet.";
-            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message));
+            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message), cold: true);
         }
     }
 
@@ -1732,25 +1733,125 @@ public sealed partial class ModuleCodeGen
     private LLVMValueRef AttributeFactory(AttributeInstance instance)
     {
         var name = Mangler.Method(instance.Constructor) + "$attribute";
-        try { return SyntheticFunction(name, Llvm.FunctionType(Llvm.Ptr), (g, syntax) => g.EmitAttributeFactory(instance, syntax)); }
+        try { return SyntheticFunction(name, Llvm.FunctionType(Llvm.Ptr), (g, syntax) => g.EmitAttributeFactory(instance, syntax), cold: true); }
         catch (CompileError)
         {
             var message = $"Creating the custom attribute '{instance.Constructor.ContainingType}' is not supported by csharpc yet.";
-            return SyntheticFunction(name, Llvm.FunctionType(Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message));
+            return SyntheticFunction(name, Llvm.FunctionType(Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message), cold: true);
         }
     }
 
     private LLVMValueRef DefaultValueFactory(IParameterSymbol p) =>
         SyntheticFunction(Mangler.Method((IMethodSymbol)p.ContainingSymbol) + "$default" + p.Ordinal, Llvm.FunctionType(Llvm.Ptr),
-            (g, syntax) => g.EmitDefaultValueFactory(p, syntax));
+            (g, syntax) => g.EmitDefaultValueFactory(p, syntax), cold: true);
 
     // ======================================================================================
     // Delegate.Method
     // ======================================================================================
 
+    private readonly HashSet<nint> _addressSignificantFunctions = [];
+
+    /// <summary>
+    /// Marks a function whose code pointer identity is observable (delegate targets, function pointers,
+    /// reflection MethodInfo.CreateDelegate targets, reverse P/Invoke thunks) so it stays address-significant.
+    /// </summary>
+    internal void MarkAddressSignificant(LLVMValueRef fn)
+    {
+        if (!fn.IsNull && !Native.LLVMIsAFunction(fn).IsNull) _addressSignificantFunctions.Add(fn.Handle);
+    }
+
+    /// <summary>
+    /// Marks every internal/private managed function whose code address is not observable as <c>unnamed_addr</c>,
+    /// allowing LLVM's <c>mergefunc</c> pass to fold identical bodies cleanly without leaving trampoline stubs.
+    /// </summary>
+    private void MarkUnnamedAddrFunctions()
+    {
+        for (var fn = Native.LLVMGetFirstFunction(Module.Ref); !fn.IsNull; fn = Native.LLVMGetNextFunction(fn))
+        {
+            if (Native.LLVMIsDeclaration(fn) != 0) continue;
+            var linkage = Native.LLVMGetLinkage(fn);
+            if (linkage is not (LLVMLinkage.Internal or LLVMLinkage.Private)) continue;
+            if (_addressSignificantFunctions.Contains(fn.Handle)) continue;
+            Native.LLVMSetUnnamedAddress(fn, 2);
+        }
+    }
+
+    /// <summary>
+    /// Marks concrete implementations of virtual/interface slots targeted by delegate creation (`ldvirtftn`) as
+    /// address-significant even when `Delegate.Method` is never read, so `Delegate.Equals` keeps distinct slots apart.
+    /// </summary>
+    private void MarkVirtualDelegateAddressSignificant()
+    {
+        if (_virtualDelegateRoots.Count == 0 && _interfaceDelegateSlots.Count == 0) return;
+        foreach (var table in _pendingMethodTables)
+        {
+            if (!IsConstructed(table.Layout) || IsCanonDependent(table.Layout.Type)) continue;
+            if (_virtualDelegateRoots.Count > 0)
+                foreach (var (root, slot) in table.Layout.SlotOf)
+                    if (table.RequestedSlots.Contains(slot)
+                        && _virtualDelegateRoots.TryGetValue(root, out var receivers)
+                        && receivers.Any(r => VirtualDelegateMatches(table.Layout, r))
+                        && table.Layout.VTable[slot] is { IsAbstract: false } impl)
+                        MarkAddressSignificant(SlotFunction(impl));
+            if (_interfaceDelegateSlots.Count > 0)
+                for (var j = 0; j < table.Interfaces.Count; j++)
+                {
+                    var (itf, members, _) = table.Interfaces[j];
+                    if (!_interfaceDelegateSlots.TryGetValue(itf.OriginalDefinition, out var slots)) continue;
+                    var dispatchKey = InterfaceDispatchKey(itf);
+                    foreach (var (slot, slotKey) in slots)
+                        if (slot < members.Count && table.RequestedInterfaceSlots.Contains((j, slot))
+                            && DispatchReaches((slot, slotKey), dispatchKey))
+                        {
+                            var (impl, fn) = ResolveInterfaceImplementation(table.Layout, members[slot]);
+                            if (impl is not null) MarkAddressSignificant(fn);
+                        }
+                }
+        }
+        if (_interfaceDelegateSlots.Count > 0)
+        {
+            foreach (var (structType, sl) in _structs)
+            {
+                if (sl.MethodTable.IsNull || IsCanonDependent(structType)) continue;
+                foreach (var itf in structType.AllInterfaces)
+                {
+                    if (!_interfaceDelegateSlots.TryGetValue(itf.OriginalDefinition, out var slots)) continue;
+                    var dispatchKey = InterfaceDispatchKey(itf);
+                    var members = InterfaceSlots(itf);
+                    foreach (var (slot, slotKey) in slots)
+                        if (slot < members.Count && DispatchReaches((slot, slotKey), dispatchKey)
+                            && structType.FindImplementationForInterfaceMember(members[slot]) is IMethodSymbol impl
+                            && !impl.IsAbstract
+                            && (IsUserMethod(impl) || (IsPointerLibraryStruct(structType) && !SymbolEqualityComparer.Default.Equals(CoreLib.Map(impl), impl))))
+                            MarkAddressSignificant(UnboxingThunk(impl, slot: true));
+                }
+            }
+            // Builtin (array, string, task, boxed enum/primitive) and extra (iterator, primitive, mdarray) interface slot tables.
+            foreach (var (itfDef, slots) in _interfaceDelegateSlots)
+            {
+                if (_builtinSlotTablesByInterface.TryGetValue(itfDef, out var builtinTables))
+                    foreach (var table in builtinTables)
+                        foreach (var (slot, slotKey) in slots)
+                            if (slot < table.Helpers.Length && table.Requested.Contains(slot)
+                                && table.Helpers[slot] is { } helper
+                                && DispatchReaches((slot, slotKey), table.Instantiation))
+                                MarkAddressSignificant(GetFunction(helper).Fn);
+                if (_extraInterfaceSlotTables.TryGetValue(itfDef, out var extraTables))
+                    foreach (var (instantiation, extraSlots) in extraTables)
+                        foreach (var (slot, slotKey) in slots)
+                            if (slot < extraSlots.Length && !extraSlots[slot].IsNull
+                                && DispatchReaches((slot, slotKey), instantiation))
+                                MarkAddressSignificant(extraSlots[slot]);
+            }
+        }
+    }
+
     /// <summary>A delegate over <paramref name="fn"/> was created: Delegate.Method can answer for it, if asked.</summary>
-    internal void NoteDelegateMethod(LLVMValueRef fn, IMethodSymbol method, bool sourceLambda) =>
+    internal void NoteDelegateMethod(LLVMValueRef fn, IMethodSymbol method, bool sourceLambda)
+    {
+        MarkAddressSignificant(fn);
         _delegateCreations.TryAdd(fn.Handle, (fn, method, sourceLambda, Native.LLVMGetValueName(fn)));
+    }
 
     /// <summary>The records of the delegate targets (once Delegate.Method is lowered).</summary>
     private bool DescribeDelegateMethods()
@@ -1911,7 +2012,9 @@ public sealed partial class ModuleCodeGen
     {
         if (entries.Count == 0) return LlvmContext.Null(Llvm.Ptr);
         var init = LlvmContext.ConstArray(entryType, [.. entries]);
-        return Module.AddGlobal(name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+        var g = Module.AddGlobal(name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+        Native.LLVMSetUnnamedAddress(g, 2);
+        return g;
     }
 
     private readonly Dictionary<string, LLVMValueRef> _attributeArrays = new(StringComparer.Ordinal);
@@ -1965,6 +2068,8 @@ public sealed partial class ModuleCodeGen
         foreach (var p in m.Parameters)
             if (p.Name.IsNull || p.Type.IsNull || p.DefaultValue.IsNull) throw new InvalidOperationException($"reflection record of '{m.Method}' has an incomplete parameter");
         var parameters = ParameterArray(m.Parameters);
+        MarkAddressSignificant(m.Function);
+        MarkAddressSignificant(m.OpenFunction);
         return Llvm.ConstStruct(m.Name, m.Declaring, m.ReturnType, m.Invoke, parameters, AttributeArray(m.Attributes),
             Llvm.ConstInt(Llvm.I32, m.Parameters.Count), AttributeCount(m.Attributes),
             Llvm.ConstUInt(Llvm.I32, m.MethodAttributes), Llvm.ConstUInt(Llvm.I32, m.Flags), m.Function.IsNull ? LlvmContext.Null(Llvm.Ptr) : m.Function,
