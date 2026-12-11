@@ -270,6 +270,21 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<string, LLVMValueRef> _dedupInterfaceMaps = new(StringComparer.Ordinal);
     private LLVMValueRef _sharedPrunedItbl;
     private int _sharedPrunedItblLen;
+    private LLVMValueRef _emptySlotTable;
+
+    private LLVMValueRef EmptySlotTable()
+    {
+        // exact_interface_slots / variant_interface_slots return entry->slots and callers treat NULL as
+        // "not implemented", so 0-slot interfaces and unconstructed classes/structs need a non-null sentinel.
+        if (!_sharedPrunedItbl.IsNull) return _sharedPrunedItbl;
+        if (_emptySlotTable.IsNull)
+        {
+            var init = LlvmContext.ConstArray(Llvm.I8, [Llvm.ConstInt(Llvm.I8, 0)]);
+            _emptySlotTable = Module.AddGlobal("csharpc.itbl.empty", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+            Native.LLVMSetUnnamedAddress(_emptySlotTable, 2);
+        }
+        return _emptySlotTable;
+    }
 
     private static string SlotTableKey(ReadOnlySpan<LLVMValueRef> slots)
     {
@@ -297,7 +312,7 @@ public sealed partial class ModuleCodeGen
 
     internal LLVMValueRef InternSlotTable(LLVMValueRef[] slots, LLVMValueRef pruned, string name)
     {
-        if (slots.Length == 0) return LlvmContext.Null(Llvm.Ptr);
+        if (slots.Length == 0) return EmptySlotTable();
         if (!_sharedPrunedItbl.IsNull && slots.Length <= _sharedPrunedItblLen)
         {
             var allPruned = true;
@@ -347,8 +362,9 @@ public sealed partial class ModuleCodeGen
                 LLVMValueRef slotTable;
                 if (!table.Constructed || layout.Type.IsRefLikeType || members.Count == 0)
                 {
-                    // Unboxed structs keep their interface list for mt_is_assignable / variant_compatible with null slot tables.
-                    slotTable = LlvmContext.Null(Llvm.Ptr);
+                    // Unboxed structs and 0-slot interfaces keep a non-null sentinel slot table so
+                    // exact_interface_slots / variant_interface_slots still report the interface as implemented.
+                    slotTable = EmptySlotTable();
                 }
                 else
                 {
@@ -565,8 +581,9 @@ public sealed partial class ModuleCodeGen
                     LLVMValueRef slotTable;
                     if (!constructed || members.Count == 0)
                     {
-                        // Unconstructed classes keep their interface list for mt_is_assignable / variant_compatible with null slot tables.
-                        slotTable = LlvmContext.Null(Llvm.Ptr);
+                        // Unconstructed classes and 0-slot interfaces keep a non-null sentinel slot table so
+                        // exact_interface_slots / variant_interface_slots still report the interface as implemented.
+                        slotTable = EmptySlotTable();
                     }
                     else
                     {
