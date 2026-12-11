@@ -567,7 +567,7 @@ namespace CsharpcCoreLib
         // Whether a reference array of `element` and a value-type array of `valueType` can be copied into each other (CanAssignArrayType):
         // the value type is assignable to the element type. Nullable<T> is assignable only to its base classes, object and ValueType: it
         // implements none of T's interfaces (an int?[] doesn't copy to an IComparable[]), unlike C#'s boxing conversion.
-        private static bool AcceptsElement(Type element, Type valueType) =>
+        internal static bool AcceptsElement(Type element, Type valueType) =>
             Nullable.GetUnderlyingType(valueType) != null ? element == typeof(object) || element == typeof(ValueType) : element.IsAssignableFrom(valueType);
 
         public static void ThrowArrayTypeMismatch() =>
