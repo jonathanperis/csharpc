@@ -665,19 +665,22 @@ public sealed partial class ModuleCodeGen
         exact = CoreLib.Map(exact);
         if (exact.SpecialType == SpecialType.System_String)
             return Runtime("csrt_string_equals", Llvm.I1, Llvm.Ptr, Llvm.Ptr).Fn;
-        var hasEquatable = Compilation.GetTypeByMetadataName("System.IEquatable`1") is { } eqDef
-            && exact.AllInterfaces.Contains(eqDef.Construct(exact), SymbolEqualityComparer.Default)
-            && exact.FindImplementationForInterfaceMember(eqDef.Construct(exact).GetMembers("Equals").OfType<IMethodSymbol>().First()) is IMethodSymbol impl
-            && IsUserMethod(impl);
-        if (!hasEquatable)
+        if (!exact.IsValueType)
         {
-            if (!_defaultRefEqualsFn.IsNull) return _defaultRefEqualsFn;
-            var fnType = Llvm.FunctionType(Llvm.I1, Llvm.Ptr, Llvm.Ptr);
-            var fn = Module.AddFunction("__csharpc_ref_equals", fnType);
-            Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
-            _defaultRefEqualsFn = fn;
-            new FunctionCodeGen(this, null, new LoweredFunction(fn, fnType)).EmitRefEqualsHelper(Compilation.GetSpecialType(SpecialType.System_Object));
-            return fn;
+            var hasEquatable = Compilation.GetTypeByMetadataName("System.IEquatable`1") is { } eqDef
+                && exact.AllInterfaces.Contains(eqDef.Construct(exact), SymbolEqualityComparer.Default)
+                && exact.FindImplementationForInterfaceMember(eqDef.Construct(exact).GetMembers("Equals").OfType<IMethodSymbol>().First()) is IMethodSymbol impl
+                && IsUserMethod(impl);
+            if (!hasEquatable)
+            {
+                if (!_defaultRefEqualsFn.IsNull) return _defaultRefEqualsFn;
+                var fnType = Llvm.FunctionType(Llvm.I1, Llvm.Ptr, Llvm.Ptr);
+                var fn = Module.AddFunction("__csharpc_ref_equals", fnType);
+                Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
+                _defaultRefEqualsFn = fn;
+                new FunctionCodeGen(this, null, new LoweredFunction(fn, fnType)).EmitRefEqualsHelper(Compilation.GetSpecialType(SpecialType.System_Object));
+                return fn;
+            }
         }
         if (_refEqualsFns.TryGetValue(exact, out var existing)) return existing;
         var eqType = Llvm.FunctionType(Llvm.I1, Llvm.Ptr, Llvm.Ptr);
