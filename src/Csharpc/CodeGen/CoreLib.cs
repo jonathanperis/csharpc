@@ -37,6 +37,15 @@ public sealed class CoreLib
     private readonly Dictionary<ISymbol, ISymbol> _cache = new(SymbolEqualityComparer.Default);
     /// <summary>Library types without a shadow (most of them, and every type of an IL assembly): asked on every S()/TypeOf().</summary>
     private readonly HashSet<INamedTypeSymbol> _unmapped = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, INamedTypeSymbol?> _defShadow = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, INamedTypeSymbol?> _unmapDef = new(SymbolEqualityComparer.Default);
+    // Reference-identity fast paths: Roslyn reuses symbol instances across operations and IL metadata, so a pointer lookup
+    // bypasses DynamicErasure, IsLibrary, and recursive SymbolEqualityComparer hashing without conflating tuple-named symbols.
+    private readonly Dictionary<ITypeSymbol, ITypeSymbol> _mapTypeRef = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IMethodSymbol, IMethodSymbol> _mapMethodRef = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IPropertySymbol, IPropertySymbol> _mapPropertyRef = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IFieldSymbol, IFieldSymbol> _mapFieldRef = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<ITypeSymbol, ITypeSymbol> _unmapRef = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<(ISymbol Real, ISymbol Shadow), ISymbol?> _definitionMatch = [];
     private INamedTypeSymbol? _intrinsics;
     private bool _intrinsicsResolved;
@@ -160,9 +169,13 @@ public sealed class CoreLib
         return true;
     }
 
-    private bool IsLibrary(ISymbol symbol) =>
-        !SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, _compilation.Assembly)
-        && (_assembly is null || !SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, _assembly));
+    private bool IsLibrary(ISymbol symbol)
+    {
+        var asm = symbol.ContainingAssembly;
+        if (ReferenceEquals(asm, _compilation.Assembly) || (_assembly is not null && ReferenceEquals(asm, _assembly))) return false;
+        return !SymbolEqualityComparer.Default.Equals(asm, _compilation.Assembly)
+            && (_assembly is null || !SymbolEqualityComparer.Default.Equals(asm, _assembly));
+    }
 
     // ======================================================================================
     // Types
@@ -170,8 +183,10 @@ public sealed class CoreLib
 
     public ITypeSymbol Map(ITypeSymbol type)
     {
-        type = DynamicErasure.Erase(type, _compilation); // dynamic is object at run time (DynamicErasure.cs)
-        return type is INamedTypeSymbol named && TryMap(named) is { } mapped ? mapped : type;
+        if (_mapTypeRef.TryGetValue(type, out var cached)) return cached;
+        var erased = DynamicErasure.Erase(type, _compilation); // dynamic is object at run time (DynamicErasure.cs)
+        var result = erased is INamedTypeSymbol named && TryMap(named) is { } mapped ? mapped : erased;
+        return _mapTypeRef[type] = result;
     }
 
     /// <summary>
@@ -182,30 +197,65 @@ public sealed class CoreLib
     public ITypeSymbol Unmap(ITypeSymbol type)
     {
         if (!HasShadows) return type;
+        if (_unmapRef.TryGetValue(type, out var cached)) return cached;
+        ITypeSymbol result;
         switch (type)
         {
             case IArrayTypeSymbol array:
             {
                 var element = Unmap(array.ElementType);
-                return ReferenceEquals(element, array.ElementType) ? array : _compilation.CreateArrayTypeSymbol(element, array.Rank);
+                result = ReferenceEquals(element, array.ElementType) ? array : _compilation.CreateArrayTypeSymbol(element, array.Rank);
+                break;
             }
             case INamedTypeSymbol named:
             {
-                var args = named.TypeArguments.Select(Unmap).ToArray();
+                if (named.ContainingType is not null) { result = named; break; }
                 var definition = named.OriginalDefinition;
-                var rawName = definition.ContainingNamespace is { IsGlobalNamespace: false } ns
-                    ? ns.ToDisplayString() + "." + definition.MetadataName : definition.MetadataName;
-                if (named.ContainingType is null && _realByShadowName.TryGetValue(rawName, out var realName)
-                    && _compilation.GetTypeByMetadataName(realName) is { } real && real.Arity == definition.Arity)
-                    return args.Length > 0 ? real.Construct(args) : real;
-                if (args.Length > 0 && args.Where((a, i) => !ReferenceEquals(a, named.TypeArguments[i])).Any()
-                    && named.ContainingType is null)
-                    return definition.Construct(args);
-                return named;
+                if (!_unmapDef.TryGetValue(definition, out var real))
+                {
+                    real = null;
+                    if (IsCoreLib(definition))
+                    {
+                        var rawName = definition.ContainingNamespace is { IsGlobalNamespace: false } ns
+                            ? ns.ToDisplayString() + "." + definition.MetadataName : definition.MetadataName;
+                        if (_realByShadowName.TryGetValue(rawName, out var realName)
+                            && _compilation.GetTypeByMetadataName(realName) is { } r && r.Arity == definition.Arity)
+                            real = r;
+                    }
+                    _unmapDef[definition] = real;
+                }
+                var typeArgs = named.TypeArguments;
+                if (typeArgs.Length == 0)
+                {
+                    result = real ?? named;
+                    break;
+                }
+                ITypeSymbol[]? newArgs = null;
+                for (var i = 0; i < typeArgs.Length; i++)
+                {
+                    var orig = typeArgs[i];
+                    var unmapped = Unmap(orig);
+                    if (newArgs is not null) newArgs[i] = unmapped;
+                    else if (!ReferenceEquals(unmapped, orig))
+                    {
+                        newArgs = new ITypeSymbol[typeArgs.Length];
+                        for (var j = 0; j < i; j++) newArgs[j] = typeArgs[j];
+                        newArgs[i] = unmapped;
+                    }
+                }
+                if (real is not null)
+                    result = real.Construct(newArgs ?? [.. typeArgs]);
+                else if (newArgs is not null)
+                    result = definition.Construct(newArgs);
+                else
+                    result = named;
+                break;
             }
             default:
-                return type;
+                result = type;
+                break;
         }
+        return _unmapRef[type] = result;
     }
 
     public INamedTypeSymbol? TryMap(INamedTypeSymbol type)
@@ -214,13 +264,21 @@ public sealed class CoreLib
         if (_cache.TryGetValue(type, out var cached)) return (INamedTypeSymbol)cached;
         if (_unmapped.Contains(type)) return null;
         var definition = type.OriginalDefinition;
-        if (!_shadowNameByReal.TryGetValue(Mangler.MetadataName(definition), out var shadowName) || Resolve(shadowName) is not { } shadow
-            // The implementation's own type of a twin pair is itself.
-            || SymbolEqualityComparer.Default.Equals(shadow, definition)
-            // A framework library compiled from its IL keeps internal copies of CoreLib-internal types under the same names (System.Runtime.
-            // Numerics' System.IUtfChar<TSelf>, implemented by its own Utf16Char): those are its own types, not the CoreLib slice's.
-            || (shadowName.StartsWith(Namespace + ".Upstream.", StringComparison.Ordinal) && !IsEffectivelyPublic(definition)
-                && definition.ContainingAssembly?.Name != "System.Private.CoreLib"))
+        if (!_defShadow.TryGetValue(definition, out var shadow))
+        {
+            shadow = null;
+            if (_shadowNameByReal.TryGetValue(Mangler.MetadataName(definition), out var shadowName)
+                && Resolve(shadowName) is { } resolved
+                // The implementation's own type of a twin pair is itself.
+                && !SymbolEqualityComparer.Default.Equals(resolved, definition)
+                // A framework library compiled from its IL keeps internal copies of CoreLib-internal types under the same names (System.Runtime.
+                // Numerics' System.IUtfChar<TSelf>, implemented by its own Utf16Char): those are its own types, not the CoreLib slice's.
+                && !(shadowName.StartsWith(Namespace + ".Upstream.", StringComparison.Ordinal) && !IsEffectivelyPublic(definition)
+                    && definition.ContainingAssembly?.Name != "System.Private.CoreLib"))
+                shadow = resolved;
+            _defShadow[definition] = shadow;
+        }
+        if (shadow is null)
         {
             _unmapped.Add(type);
             return null;
@@ -247,13 +305,15 @@ public sealed class CoreLib
 
     public IMethodSymbol Map(IMethodSymbol method)
     {
+        if (_mapMethodRef.TryGetValue(method, out var fast)) return fast;
+        var original = method;
         method = DynamicErasure.Erase(method, _compilation);
-        if (!HasShadows || !IsLibrary(method)) return method;
-        if (_cache.TryGetValue(method, out var cached)) return (IMethodSymbol)cached;
+        if (!HasShadows || !IsLibrary(method)) return _mapMethodRef[original] = method;
+        if (_cache.TryGetValue(method, out var cached)) return _mapMethodRef[original] = (IMethodSymbol)cached;
         var result = method;
         // Hand-written intrinsics (src/runtime/*.c, LLVM intrinsics) take priority over C# shadows.
         if (Intrinsics.TryGet(method, out _) || (method.MethodKind == MethodKind.Constructor && Intrinsics.TryGetConstructor(method, out _)))
-        { _cache[method] = method; return method; }
+        { _cache[method] = method; return _mapMethodRef[original] = method; }
         if (method.ContainingType is { } type && TryMap(type) is { } shadowType
             && MatchDefinition(method.OriginalDefinition, shadowType.OriginalDefinition) is IMethodSymbol match)
         {
@@ -281,7 +341,7 @@ public sealed class CoreLib
             }
         }
         _cache[method] = result;
-        return result;
+        return _mapMethodRef[original] = result;
     }
 
     /// <summary>
@@ -313,11 +373,13 @@ public sealed class CoreLib
 
     public IPropertySymbol Map(IPropertySymbol property)
     {
+        if (_mapPropertyRef.TryGetValue(property, out var fast)) return fast;
+        var original = property;
         property = DynamicErasure.EraseMember(property, _compilation);
-        if (!HasShadows || !IsLibrary(property)) return property;
-        if (_cache.TryGetValue(property, out var cached)) return (IPropertySymbol)cached;
+        if (!HasShadows || !IsLibrary(property)) return _mapPropertyRef[original] = property;
+        if (_cache.TryGetValue(property, out var cached)) return _mapPropertyRef[original] = (IPropertySymbol)cached;
         var result = property;
-        if (Intrinsics.TryGetProperty(property, out _)) { _cache[property] = property; return property; }
+        if (Intrinsics.TryGetProperty(property, out _)) { _cache[property] = property; return _mapPropertyRef[original] = property; }
         if (property.ContainingType is { } type && TryMap(type) is { } shadowType
             && MatchDefinition(property.OriginalDefinition, shadowType.OriginalDefinition) is IPropertySymbol match)
             result = InConstructed(match, shadowType);
@@ -338,20 +400,22 @@ public sealed class CoreLib
                 }
         }
         _cache[property] = result;
-        return result;
+        return _mapPropertyRef[original] = result;
     }
 
     public IFieldSymbol Map(IFieldSymbol field)
     {
+        if (_mapFieldRef.TryGetValue(field, out var fast)) return fast;
+        var original = field;
         field = DynamicErasure.EraseMember(field, _compilation);
-        if (!HasShadows || !IsLibrary(field)) return field;
-        if (_cache.TryGetValue(field, out var cached)) return (IFieldSymbol)cached;
+        if (!HasShadows || !IsLibrary(field)) return _mapFieldRef[original] = field;
+        if (_cache.TryGetValue(field, out var cached)) return _mapFieldRef[original] = (IFieldSymbol)cached;
         var result = field;
         if (field.ContainingType is { } type && TryMap(type) is { } shadowType
             && shadowType.GetMembers(field.Name).OfType<IFieldSymbol>().FirstOrDefault() is { } match)
             result = match;
         _cache[field] = result;
-        return result;
+        return _mapFieldRef[original] = result;
     }
 
     /// <summary>
@@ -391,8 +455,11 @@ public sealed class CoreLib
         if (_definitionMatch.TryGetValue((real, shadow), out var known)) return known;
         var key = Signature(real);
         var name = real.MetadataName;
-        var match = shadow.GetMembers().FirstOrDefault(m => m.Kind == real.Kind && m.MetadataName == name
+        var match = shadow.GetMembers(real.Name).FirstOrDefault(m => m.Kind == real.Kind && m.MetadataName == name
             && m.DeclaredAccessibility != Accessibility.Private && Signature(m) == key);
+        if (match is null && real.Name != name)
+            match = shadow.GetMembers().FirstOrDefault(m => m.Kind == real.Kind && m.MetadataName == name
+                && m.DeclaredAccessibility != Accessibility.Private && Signature(m) == key);
         return _definitionMatch[(real, shadow)] = match;
     }
 

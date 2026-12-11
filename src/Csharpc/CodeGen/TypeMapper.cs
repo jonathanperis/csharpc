@@ -27,6 +27,9 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
     /// <summary>T[]: { mt, i64 length, [0 x T] data } — element data starts at offset 16.</summary>
     public LLVMTypeRef ArrayHeader(LLVMTypeRef element) => Llvm.Struct(Llvm.Ptr, Llvm.I64, LlvmContext.Array(element, 0));
 
+    private readonly Dictionary<ITypeSymbol, LLVMTypeRef> _structValueCache = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<INamedTypeSymbol, TupleShape> _tupleBySymbol = new(ReferenceEqualityComparer.Instance);
+
     public LLVMTypeRef Value(ITypeSymbol type) => type switch
     {
         { SpecialType: SpecialType.System_Void } => Llvm.Void,
@@ -41,45 +44,55 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
         INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying } => Value(underlying),
         IPointerTypeSymbol or IFunctionPointerTypeSymbol => Llvm.Ptr,
         { IsReferenceType: true } => Llvm.Ptr,
-        // Tasks, awaiters and configured awaitables are all a pointer to the csrt task (docs/10-async.md).
-        INamedTypeSymbol t when Coroutines.IsTaskHandleType(t) => Llvm.Ptr,
-        // System.Decimal: the CLR layout { int flags; uint hi32; ulong lo64 } (src/runtime/decimal.c).
-        { SpecialType: SpecialType.System_Decimal } => Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.I64),
-        // TimeSpan: a tick count; DateTime: its _dateData, ticks and Kind (BclValueTypes.cs, corelib DateTimeOps.cs).
-        _ when BclValueTypes.IsTicks(type) => Llvm.I64,
-        // Int128 / UInt128: LLVM's native i128 (CodeGen/Int128Support.cs).
-        _ when Int128Support.Is128(type) => Llvm.IntTypeOf(128),
-        // Value types (docs/03-lowering.md#structs): first-class LLVM aggregates of storage types.
-        INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } n =>
-            Llvm.Struct(Llvm.I8, NullableValueSlot(n.TypeArguments[0])),   // { hasValue, value }
-        // ValueTuple<...>: its elements flattened, whatever its length, at the runtime's automatic-layout offsets (TupleLayout).
-        INamedTypeSymbol { IsTupleType: true } t => TupleLayout(t).Type,
-        // ValueTuple<T1> (a Rest of exactly one element: the eighth of an 8-tuple): just its element.
-        INamedTypeSymbol n when IsSystemStruct(n, "ValueTuple`1") => TupleLayout([n.TypeArguments[0]]).Type,
-        INamedTypeSymbol n when IsSystemStruct(n, "Index") => Llvm.I32,                       // .NET's own encoding: ~n = from end
-        INamedTypeSymbol n when IsSystemStruct(n, "Range") => Llvm.Struct(Llvm.I32, Llvm.I32), // { Index start, Index end }
-        // StringBuilder.AppendInterpolatedStringHandler: represented by the StringBuilder it appends into.
-        INamedTypeSymbol { Name: "AppendInterpolatedStringHandler", ContainingType.Name: "StringBuilder" } when !Frontend.UpstreamSlice.Serves("System.Text.StringBuilder") => Llvm.Ptr,
-        // System.Threading.Lock.Scope: represented by the Lock itself (Scope.Dispose exits it).
-        INamedTypeSymbol { Name: "Scope", ContainingType: { Name: "Lock", ContainingNamespace.Name: "Threading" } } => Llvm.Ptr,
-        INamedTypeSymbol n when IsSpan(n) => Llvm.Struct(Llvm.Ptr, Llvm.I32),                  // { ref T, length }
-        INamedTypeSymbol n when IsSpanEnumerator(n) => Llvm.Struct(Llvm.Ptr, Llvm.I32, Llvm.I32), // { ref T, length, index }
-        // System.Runtime.CompilerServices.InlineArrayN<T> (compiled `params` spans): N consecutive Ts.
-        INamedTypeSymbol n when LibraryInlineArrayLength(n) is { } length => LlvmContext.Array(Storage(n.TypeArguments[0]), (uint)length),
-        INamedTypeSymbol { TypeKind: TypeKind.Struct } s when StructType?.Invoke(s) is { } user => user,
-        // Vector64/128/256<T>: opaque bytes. csharpc has no SIMD operations yet (their IsHardwareAccelerated
-        // and the ISA classes' IsSupported fold to false); locals and fields of these types still need a size.
-        // Vector128<T> is <16 x i8> whatever T (FunctionCodeGen.Simd.cs); the others stay bytes.
-        // The others are bytes with .NET's alignment, which a struct holding one lays out by (#586): Vector64 is <8 x i8> (8 bytes, aligned to 8);
-        // Vector256/512 are vectors aligned to their size on x64, as NativeAOT lays them out there, and 16-byte vectors elsewhere (aligned to 16,
-        // as on arm64).
-        INamedTypeSymbol n when SimdVectorBytes(n) is { } bytes => n.Name is "Vector128" or "Vector" ? Native.LLVMVectorType(Llvm.I8, 16)
-            : bytes == 8 ? Native.LLVMVectorType(Llvm.I8, 8)
-            : Target.IsX86_64 ? Native.LLVMVectorType(Llvm.I8, bytes) : LlvmContext.Array(Native.LLVMVectorType(Llvm.I8, 16), bytes / 16),
-        { TypeKind: TypeKind.Struct } => throw CompileError.Unsupported($"struct '{type}'", type),
-        { TypeKind: TypeKind.TypeParameter } => throw CompileError.Unsupported($"generic type parameter '{type}'", type),
-        _ => throw CompileError.Unsupported($"type '{type}'", type),
+        _ => ValueSlow(type),
     };
+
+    private LLVMTypeRef ValueSlow(ITypeSymbol type)
+    {
+        if (_structValueCache.TryGetValue(type, out var cached)) return cached;
+        var resolved = type switch
+        {
+            // Tasks, awaiters and configured awaitables are all a pointer to the csrt task (docs/10-async.md).
+            INamedTypeSymbol t when Coroutines.IsTaskHandleType(t) => Llvm.Ptr,
+            // System.Decimal: the CLR layout { int flags; uint hi32; ulong lo64 } (src/runtime/decimal.c).
+            { SpecialType: SpecialType.System_Decimal } => Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.I64),
+            // TimeSpan: a tick count; DateTime: its _dateData, ticks and Kind (BclValueTypes.cs, corelib DateTimeOps.cs).
+            _ when BclValueTypes.IsTicks(type) => Llvm.I64,
+            // Int128 / UInt128: LLVM's native i128 (CodeGen/Int128Support.cs).
+            _ when Int128Support.Is128(type) => Llvm.IntTypeOf(128),
+            // Value types (docs/03-lowering.md#structs): first-class LLVM aggregates of storage types.
+            INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } n =>
+                Llvm.Struct(Llvm.I8, NullableValueSlot(n.TypeArguments[0])),   // { hasValue, value }
+            // ValueTuple<...>: its elements flattened, whatever its length, at the runtime's automatic-layout offsets (TupleLayout).
+            INamedTypeSymbol { IsTupleType: true } t => TupleLayout(t).Type,
+            // ValueTuple<T1> (a Rest of exactly one element: the eighth of an 8-tuple): just its element.
+            INamedTypeSymbol n when IsSystemStruct(n, "ValueTuple`1") => TupleLayout([n.TypeArguments[0]]).Type,
+            INamedTypeSymbol n when IsSystemStruct(n, "Index") => Llvm.I32,                       // .NET's own encoding: ~n = from end
+            INamedTypeSymbol n when IsSystemStruct(n, "Range") => Llvm.Struct(Llvm.I32, Llvm.I32), // { Index start, Index end }
+            // StringBuilder.AppendInterpolatedStringHandler: represented by the StringBuilder it appends into.
+            INamedTypeSymbol { Name: "AppendInterpolatedStringHandler", ContainingType.Name: "StringBuilder" } when !Frontend.UpstreamSlice.Serves("System.Text.StringBuilder") => Llvm.Ptr,
+            // System.Threading.Lock.Scope: represented by the Lock itself (Scope.Dispose exits it).
+            INamedTypeSymbol { Name: "Scope", ContainingType: { Name: "Lock", ContainingNamespace.Name: "Threading" } } => Llvm.Ptr,
+            INamedTypeSymbol n when IsSpan(n) => Llvm.Struct(Llvm.Ptr, Llvm.I32),                  // { ref T, length }
+            INamedTypeSymbol n when IsSpanEnumerator(n) => Llvm.Struct(Llvm.Ptr, Llvm.I32, Llvm.I32), // { ref T, length, index }
+            // System.Runtime.CompilerServices.InlineArrayN<T> (compiled `params` spans): N consecutive Ts.
+            INamedTypeSymbol n when LibraryInlineArrayLength(n) is { } length => LlvmContext.Array(Storage(n.TypeArguments[0]), (uint)length),
+            INamedTypeSymbol { TypeKind: TypeKind.Struct } s when StructType?.Invoke(s) is { } user => user,
+            // Vector64/128/256<T>: opaque bytes. csharpc has no SIMD operations yet (their IsHardwareAccelerated
+            // and the ISA classes' IsSupported fold to false); locals and fields of these types still need a size.
+            // Vector128<T> is <16 x i8> whatever T (FunctionCodeGen.Simd.cs); the others stay bytes.
+            // The others are bytes with .NET's alignment, which a struct holding one lays out by (#586): Vector64 is <8 x i8> (8 bytes, aligned to 8);
+            // Vector256/512 are vectors aligned to their size on x64, as NativeAOT lays them out there, and 16-byte vectors elsewhere (aligned to 16,
+            // as on arm64).
+            INamedTypeSymbol n when SimdVectorBytes(n) is { } bytes => n.Name is "Vector128" or "Vector" ? Native.LLVMVectorType(Llvm.I8, 16)
+                : bytes == 8 ? Native.LLVMVectorType(Llvm.I8, 8)
+                : Target.IsX86_64 ? Native.LLVMVectorType(Llvm.I8, bytes) : LlvmContext.Array(Native.LLVMVectorType(Llvm.I8, 16), bytes / 16),
+            { TypeKind: TypeKind.Struct } => throw CompileError.Unsupported($"struct '{type}'", type),
+            { TypeKind: TypeKind.TypeParameter } => throw CompileError.Unsupported($"generic type parameter '{type}'", type),
+            _ => throw CompileError.Unsupported($"type '{type}'", type),
+        };
+        return _structValueCache[type] = resolved;
+    }
 
     /// <summary>
     /// A ValueTuple as the runtime lays it out: ValueTuple is [StructLayout(LayoutKind.Auto)], so its fields follow the automatic layout
@@ -89,7 +102,14 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
     /// element's storage (Int128 and Vector&lt;T&gt; as i64 pairs, a 16-aligned struct as its 8-aligned twin): read and write it through
     /// FunctionCodeGen.TupleGet / TupleSet.
     /// </summary>
-    public TupleShape TupleLayout(INamedTypeSymbol tuple) => TupleLayout([.. tuple.TupleElements.Select(e => e.Type)]);
+    public TupleShape TupleLayout(INamedTypeSymbol tuple)
+    {
+        if (_tupleBySymbol.TryGetValue(tuple, out var known)) return known;
+        var elems = tuple.TupleElements;
+        var types = new ITypeSymbol[elems.Length];
+        for (var i = 0; i < elems.Length; i++) types[i] = elems[i].Type;
+        return _tupleBySymbol[tuple] = TupleLayout(types);
+    }
 
     /// <summary>The automatic layout aligns a nested struct (and Int128) to at most 8, the pointer size on the 64-bit targets it was measured on.</summary>
     public const ulong NestedAlignLimit = 8;
