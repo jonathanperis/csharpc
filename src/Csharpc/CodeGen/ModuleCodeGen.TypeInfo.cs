@@ -621,7 +621,7 @@ public sealed partial class ModuleCodeGen
             return nameIndex[(ns.Handle, assembly.Handle)] = names.Count - 1;
         }
         List([], 0); // no arguments (and, when interfaces refer to it, no interfaces)
-        var packed = new List<LLVMValueRef>();
+        var packedRows = new List<(uint F0, uint F1, uint F2, uint F3, uint F4, uint F5, uint F6, uint F7, uint F8)>(records.Count);
         foreach (var record in records)
         {
             var arguments = record.Arguments.Select(Ref).ToList();
@@ -630,18 +630,80 @@ public sealed partial class ModuleCodeGen
             var emptyAttrFlags = (_emptyAttributeMts.Contains(mtHandle) ? TI.AttributesEmpty : 0UL)
                 | (_emptyInheritedAttributeMts.Contains(mtHandle) ? TI.AttributesEmptyInherited : 0UL);
             var flags = record.Flags | emptyAttrFlags | (ulong)checked((ushort)record.Rank) << TI.RankShift;
-            LLVMValueRef Word(uint value) => Llvm.ConstUInt(Llvm.I32, value);
-            packed.Add(Llvm.ConstStruct(Word((uint)flags), Word((uint)(flags >> 32)),
-                Word(Ref(record.Fields[1])), Word(Ref(record.Fields[2])), Word(Ref(record.Fields[3])), Word(Ref(record.Fields[4])),
-                Word(List(arguments, (uint)record.Variance)), Word(interfaces.Count == 0 ? 0 : List(interfaces, null)), Word((uint)Names(record.Namespace, record.Assembly))));
+            packedRows.Add(((uint)flags, (uint)(flags >> 32),
+                Ref(record.Fields[1]), Ref(record.Fields[2]), Ref(record.Fields[3]), Ref(record.Fields[4]),
+                List(arguments, (uint)record.Variance), interfaces.Count == 0 ? 0 : List(interfaces, null), (uint)Names(record.Namespace, record.Assembly)));
         }
         foreach (var position in lazyPositions) lists[position] = (uint)types.Count + 1 + (lists[position] & ~LazyTag);
-        var refs = lists.Select(r => Llvm.ConstUInt(Llvm.I32, r)).ToList();
         var lazyNames = lazyOrder.Select(lazy => CString(lazy is HiddenInterface hidden ? hidden.FullName
             : Mangler.MetadataName(((INamedTypeSymbol)lazy).IsGenericType ? ((INamedTypeSymbol)lazy).OriginalDefinition : (INamedTypeSymbol)lazy))).ToList();
-        var recordType = Llvm.Struct([.. Enumerable.Repeat(Llvm.I32, 9)]);
+        const int typeInfoCompressThresholdBytes = 8192;
+        var rawBytes = (long)packedRows.Count * 36 + (long)lists.Count * 4;
+        LLVMValueRef recordsGlobal, refsGlobal;
+        uint compSize = 0;
+        if (rawBytes > typeInfoCompressThresholdBytes && !_mtNameRegister.IsNull)
+        {
+            // Column-major (SoA) layout groups identical flag words and sparse columns before DEFLATE.
+            var raw = new byte[checked((int)rawBytes)];
+            var n = packedRows.Count;
+            var stride = n * 4;
+            for (var i = 0; i < n; i++)
+            {
+                var r = packedRows[i];
+                var off = i * 4;
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(0 * stride + off, 4), r.F0);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(1 * stride + off, 4), r.F1);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(2 * stride + off, 4), r.F2);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(3 * stride + off, 4), r.F3);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(4 * stride + off, 4), r.F4);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(5 * stride + off, 4), r.F5);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(6 * stride + off, 4), r.F6);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(7 * stride + off, 4), r.F7);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(8 * stride + off, 4), r.F8);
+            }
+            var refsOff = 9 * stride;
+            for (var i = 0; i < lists.Count; i++)
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(refsOff + i * 4, 4), lists[i]);
+            var blob = new MemoryStream();
+            Span<byte> hdr = stackalloc byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(hdr, (uint)lists.Count);
+            blob.Write(hdr);
+            using (var deflate = new System.IO.Compression.DeflateStream(blob, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
+                deflate.Write(raw, 0, raw.Length);
+            if (blob.Length < rawBytes)
+            {
+                var blobInit = Llvm.ConstBytes(blob.ToArray());
+                recordsGlobal = Module.AddGlobal("csharpc.typeinfo.records", Native.LLVMTypeOf(blobInit), blobInit, constant: true, linkage: LLVMLinkage.Private);
+                Native.LLVMSetUnnamedAddress(recordsGlobal, 2);
+                refsGlobal = LlvmContext.Null(Llvm.Ptr);
+                compSize = checked((uint)blob.Length);
+                using var rb = new IrBuilder(Llvm);
+                rb.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_mtNameRegister)));
+                var enable = Runtime("csrt_typeinfo_enable_compression", Llvm.Void);
+                rb.Call(enable.Type, enable.Fn, []);
+            }
+            else
+            {
+                recordsGlobal = EmitUncompressedRecords();
+                refsGlobal = EmitUncompressedRefs();
+            }
+        }
+        else
+        {
+            recordsGlobal = EmitUncompressedRecords();
+            refsGlobal = EmitUncompressedRefs();
+        }
+        LLVMValueRef EmitUncompressedRecords()
+        {
+            LLVMValueRef Word(uint value) => Llvm.ConstUInt(Llvm.I32, value);
+            var packed = packedRows.Select(r => Llvm.ConstStruct(
+                Word(r.F0), Word(r.F1), Word(r.F2), Word(r.F3), Word(r.F4), Word(r.F5), Word(r.F6), Word(r.F7), Word(r.F8))).ToList();
+            var recordType = Llvm.Struct([.. Enumerable.Repeat(Llvm.I32, 9)]);
+            return TablePart("csharpc.typeinfo.records", recordType, packed);
+        }
+        LLVMValueRef EmitUncompressedRefs() => TablePart("csharpc.typeinfo.refs", Llvm.I32, [.. lists.Select(r => Llvm.ConstUInt(Llvm.I32, r))]);
         return Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, _typeInfoRecords.Count), Llvm.ConstInt(Llvm.I32, types.Count), Llvm.ConstInt(Llvm.I32, lazyOrder.Count),
-            Llvm.ConstInt(Llvm.I32, 0), TablePart("csharpc.typeinfo.types", Llvm.Ptr, types), TablePart("csharpc.typeinfo.records", recordType, packed), TablePart("csharpc.typeinfo.refs", Llvm.I32, refs),
+            Llvm.ConstUInt(Llvm.I32, compSize), TablePart("csharpc.typeinfo.types", Llvm.Ptr, types), recordsGlobal, refsGlobal,
             TablePart("csharpc.typeinfo.names", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), names), TablePart("csharpc.typeinfo.lazynames", Llvm.Ptr, lazyNames));
     }
 

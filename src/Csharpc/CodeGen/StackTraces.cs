@@ -990,12 +990,36 @@ public sealed class StackTraceInfo
             deflate.Write(text.GetBuffer(), 0, (int)text.Length);
         LLVMValueRef Global(string name, LLVMValueRef init) =>
             m.Module.AddGlobal(name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
-        // The inlined frames (InlinedFramePairs): inlinee << 32 | inliner, sorted, for a binary search.
+        // The inlined frames (InlinedFramePairs): delta-encoded sorted (inlinee << 32 | inliner), DEFLATE-compressed.
         var inlined = InlinedFramePairs();
-        var pairs = inlined.Count == 0 ? LlvmContext.Null(l.Ptr)
-            : Global("csharpc.trace.inlined", LlvmContext.ConstArray(l.I64, [.. inlined.Select(p => l.ConstUInt(l.I64, (ulong)(uint)p.Inlinee << 32 | (uint)p.Inliner))]));
-        return l.ConstStruct(Global("csharpc.trace.names", l.ConstBytes(compressed.ToArray())),
+        LLVMValueRef pairs;
+        int inlinedCompressedSize = 0;
+        if (inlined.Count == 0)
+        {
+            pairs = LlvmContext.Null(l.Ptr);
+        }
+        else
+        {
+            var rawInlined = new byte[checked(inlined.Count * 8)];
+            ulong prev = 0;
+            for (var i = 0; i < inlined.Count; i++)
+            {
+                var value = ((ulong)(uint)inlined[i].Inlinee << 32) | (uint)inlined[i].Inliner;
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(rawInlined.AsSpan(i * 8, 8), value - prev);
+                prev = value;
+            }
+            var inlinedCompressed = new MemoryStream();
+            using (var deflate = new System.IO.Compression.DeflateStream(inlinedCompressed, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
+                deflate.Write(rawInlined, 0, rawInlined.Length);
+            inlinedCompressedSize = checked((int)inlinedCompressed.Length);
+            pairs = Global("csharpc.trace.inlined", l.ConstBytes(inlinedCompressed.ToArray()));
+            Native.LLVMSetUnnamedAddress(pairs, 2);
+        }
+        var namesGlobal = Global("csharpc.trace.names", l.ConstBytes(compressed.ToArray()));
+        Native.LLVMSetUnnamedAddress(namesGlobal, 2);
+        return l.ConstStruct(namesGlobal,
             l.ConstInt(l.I32, compressed.Length), l.ConstInt(l.I32, text.Length), l.ConstInt(l.I32, _methods.Count), l.ConstInt(l.I32, inlined.Count),
+            l.ConstInt(l.I32, inlinedCompressedSize),
             Global("csharpc.trace.files", LlvmContext.ConstArray(l.Ptr, [.. _files.Select(m.CString)])), pairs);
     }
 }
