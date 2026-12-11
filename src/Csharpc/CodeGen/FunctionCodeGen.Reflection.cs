@@ -37,6 +37,11 @@ public sealed partial class FunctionCodeGen
         // yet: keep public/non-public properties (and a public parameterless ctor) of the argument's
         // static type so Bind can see [ConfigurationIgnore] and set values like the generator would.
         // The argument is converted to object: walk through the conversion to the concrete operand type.
+        NoteConfigurationBinderBind(target, arguments);
+    }
+
+    private void NoteConfigurationBinderBind(IMethodSymbol target, ImmutableArray<IArgumentOperation> arguments)
+    {
         if (target.Name == "Bind"
             && target.ContainingType?.Name == "ConfigurationBinder"
             && target.ContainingType.ContainingNamespace?.ToDisplayString() == "Microsoft.Extensions.Configuration")

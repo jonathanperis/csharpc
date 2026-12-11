@@ -462,11 +462,12 @@ public sealed partial class FunctionCodeGen
     private IlEntry? IlSpecialCall(IMethodSymbol method, IlEntry? receiver, IlEntry[] args)
     {
         var owner = method.ContainingType;
-        var ownerName = owner.ToDisplayString();
-        var handled = new IlEntry(IlKind.Token, default, null);
-        if (IlCreateInstanceForAnotherGenericParameter(method, args) is { } created) return created;
-        if (ownerName == "System.Runtime.CompilerServices.Unsafe" && IlUnsafeCall(method, args) is { } unsafeResult) return unsafeResult;
-        if (ownerName == "System.Runtime.CompilerServices.AsyncHelpers" && IlRuntimeAsyncCall(method, args) is { } awaited) return awaited;
+        var ownerShortName = owner.Name;
+        if (method.Name == "CreateInstanceForAnotherGenericParameter" && IlCreateInstanceForAnotherGenericParameter(method, args) is { } created) return created;
+        if (ownerShortName == "Unsafe" && owner.ContainingNamespace is { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }
+            && IlUnsafeCall(method, args) is { } unsafeResult) return unsafeResult;
+        if (ownerShortName == "AsyncHelpers" && owner.ContainingNamespace is { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }
+            && IlRuntimeAsyncCall(method, args) is { } awaited) return awaited;
         // EventSource.IsEnabled() with event sources turned off: false, without the call (its receiver has been evaluated).
         if (receiver is not null && DisabledEventSourceIsEnabled(method) is { } disabled) return I4(disabled ? 1 : 0) with { Constant = disabled ? 1 : 0 };
         if (args.Length == 0 && receiver is null && FeatureSwitchValue(method) is { } feature)
@@ -522,7 +523,11 @@ public sealed partial class FunctionCodeGen
             NullCheck(s);
             return new IlEntry(IlKind.ByRef, _b.InBoundsGep(L.I8, s, [L.ConstInt(L.I64, (long)T.PointerSize + 4)]), _m.Compilation.GetSpecialType(SpecialType.System_Char));
         }
-        switch (ownerName, method.Name)
+        if (ownerShortName is "Enum" or "Type" or "IntrospectionExtensions" or "Delegate" or "MethodBase"
+            or "FieldInfo" or "RuntimeHelpers" or "<PrivateImplementationDetails>" or "MemoryMarshal")
+        {
+            var handled = new IlEntry(IlKind.Token, default, null);
+            switch (owner.ToDisplayString(), method.Name)
         {
             // `x.HasFlag(y)` compiles to two boxes: test the enum values (the JIT doesn't allocate either).
             case ("System.Enum", "HasFlag") when receiver is { Unboxed: { Type: INamedTypeSymbol { TypeKind: TypeKind.Enum } e } value }
@@ -669,6 +674,7 @@ public sealed partial class FunctionCodeGen
             }
             case ("System.Runtime.CompilerServices.RuntimeHelpers", "IsReferenceOrContainsReferences") when method.TypeArguments.Length == 1:
                 return I4(Optimizations.IsReferenceOrContainsReferences(S(method.TypeArguments[0])) ? 1 : 0);
+            }
         }
         for (var i = 0; i < args.Length; i++)
             // A type token for a RuntimeTypeHandle parameter (RuntimeHelpers.RunClassConstructor(typeof(X).TypeHandle)) becomes the handle (IlTyped).

@@ -484,8 +484,8 @@ public sealed partial class FunctionCodeGen
     private HashSet<int> IlReachableBlocks(IlState il)
     {
         MarkIlBackEdgeReachable(il);
-        var trackable = IlTrackableConstantLocals(il);
-        var entryLocals = new int?[il.Body.Locals.Length];
+        var trackable = il.Body.Locals.IsEmpty ? [] : IlTrackableConstantLocals(il);
+        var entryLocals = il.Body.Locals.IsEmpty ? [] : new int?[il.Body.Locals.Length];
         var reachable = new HashSet<int>();
         var pending = new SortedSet<int>();
         // Abstract stack of carried int32 constants per block (null = stack shape unknown or back-edge-reachable).
