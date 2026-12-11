@@ -139,7 +139,7 @@ public sealed partial class FunctionCodeGen
             type = S(type);
             if (value is null) return ConstantNode(Null, type);
             var underlying = TypeMapper.IsNullable(type) ? ((INamedTypeSymbol)type).TypeArguments[0] : type;
-            LLVMValueRef boxed = value is string s ? _g._m.StringLiteral(s)
+            LLVMValueRef boxed = value is string s ? _g._m.LoadStringLiteral(_g.Builder, s, cold: true)
                 : _g.Box(_g.Coerce(_g.Constant(value, _g.ConstantTypeOf(value), _at), _g.ConstantTypeOf(value), underlying), underlying, _at);
             return ConstantNode(boxed, type);
         }
@@ -151,7 +151,7 @@ public sealed partial class FunctionCodeGen
             var parameters = new List<LLVMValueRef>();
             foreach (var p in lambda.Symbol.Parameters)
             {
-                var parameter = Factory("Parameter", [_type, _c.GetSpecialType(SpecialType.System_String)], [TypeOf(p.Type), _g._m.StringLiteral(p.Name)]);
+                var parameter = Factory("Parameter", [_type, _c.GetSpecialType(SpecialType.System_String)], [TypeOf(p.Type), _g._m.LoadStringLiteral(_g.Builder, p.Name, cold: true)]);
                 parameters.Add(parameter);
                 _parameters[p] = parameter;
             }
