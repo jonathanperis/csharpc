@@ -238,6 +238,7 @@ public sealed partial class ModuleCodeGen
             FinishStringPool();
             MarkVirtualDelegateAddressSignificant();
             MarkUnnamedAddrFunctions();
+            ShrinkMethodTables();
             CheckSharedGenericLeaks();
         }
         finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); }

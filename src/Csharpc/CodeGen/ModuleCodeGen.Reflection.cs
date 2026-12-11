@@ -2077,17 +2077,18 @@ public sealed partial class ModuleCodeGen
             AttributeArray(m.ReturnAttributes), AttributeCount(m.ReturnAttributes), Llvm.ConstUInt(Llvm.I32, (uint)m.Method.OriginalDefinition.MethodImplementationFlags));
     }
 
-    private readonly Dictionary<ISymbol, LLVMValueRef> _memberIdentities = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ISymbol, uint> _memberIdentities = new(SymbolEqualityComparer.Default);
 
     /// <summary>
-    /// A unique address per member (a writable byte, so LLVM never merges two): the corelib keeps one
-    /// MemberInfo per identity, so the records of one method in different tables compare equal.
+    /// A unique odd non-zero token per member (cannot collide with 0 or aligned <c>csrt_MethodRecord*</c>
+    /// addresses): the corelib keeps one MemberInfo per identity, so the records of one method in different
+    /// tables compare equal without emitting a separate global per reflected member.
     /// </summary>
     internal LLVMValueRef MemberIdentity(ISymbol member)
     {
-        if (_memberIdentities.TryGetValue(member, out var identity)) return identity;
-        identity = Module.AddGlobal("csharpc.reflection.id", Llvm.I8, Llvm.ConstInt(Llvm.I8, 0), constant: false, linkage: LLVMLinkage.Private);
-        return _memberIdentities[member] = identity;
+        if (!_memberIdentities.TryGetValue(member, out var id))
+            _memberIdentities[member] = id = (uint)_memberIdentities.Count + 1u;
+        return Native.LLVMConstIntToPtr(Llvm.ConstUInt(Types.NativeInt, ((ulong)id << 1) | 1ul), Llvm.Ptr);
     }
 
     private LLVMValueRef _assemblyReferencesTable;
