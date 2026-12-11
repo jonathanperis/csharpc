@@ -49,7 +49,7 @@ public sealed partial class ModuleCodeGen
         new(["System.Net.NameResolution", "System.Net.NetworkInformation"], StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> s_forwardedRoutineLibrariesWindows = new(["ws2_32.dll", "dnsapi.dll", "iphlpapi.dll"], StringComparer.OrdinalIgnoreCase);
 
-    public static bool IsPInvoke(IMethodSymbol method) => method.OriginalDefinition.GetDllImportData() is not null;
+    public static bool IsPInvoke(IMethodSymbol method) => method.IsExtern && method.OriginalDefinition.GetDllImportData() is not null;
 
     private enum ParamKind { Direct, Bool, Char, String, Array, ByRef, Struct, StructByVal, SafeHandle, Delegate }
 

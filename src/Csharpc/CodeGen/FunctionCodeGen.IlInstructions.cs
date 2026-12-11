@@ -1039,7 +1039,7 @@ public sealed partial class FunctionCodeGen
         var parameter = IlParameter(index);
         var slot = IlArgSlot(parameter);
         if (parameter.RefKind != RefKind.None)
-            return new IlEntry(IlKind.ByRef, _byRefArgumentSlots.Contains(parameter.OriginalDefinition) ? _b.Load(L.Ptr, slot) : slot, parameter.Type);
+            return new IlEntry(IlKind.ByRef, _byRefArgumentSlots is not null && _byRefArgumentSlots.Contains(parameter.OriginalDefinition) ? _b.Load(L.Ptr, slot) : slot, parameter.Type);
         return IlPush(LoadValue(slot, S(parameter.Type)), parameter.Type);
     }
 
@@ -1066,7 +1066,7 @@ public sealed partial class FunctionCodeGen
         var parameter = IlParameter(index);
         if (parameter.RefKind != RefKind.None)
         {
-            if (!_byRefArgumentSlots.Contains(parameter.OriginalDefinition)) throw new IlException("starg on a by-ref argument");
+            if (_byRefArgumentSlots is null || !_byRefArgumentSlots.Contains(parameter.OriginalDefinition)) throw new IlException("starg on a by-ref argument");
             _b.Store(IlAddress(value), IlArgSlot(parameter));
             return;
         }

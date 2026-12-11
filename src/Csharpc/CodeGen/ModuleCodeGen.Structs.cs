@@ -539,11 +539,27 @@ public sealed partial class ModuleCodeGen
         ];
     }
 
-    private LLVMValueRef StructInterfaceSlotFunction(INamedTypeSymbol type, IMethodSymbol member) =>
-        type.FindImplementationForInterfaceMember(member) is IMethodSymbol impl && !impl.IsAbstract
+    private readonly Dictionary<(INamedTypeSymbol Type, IMethodSymbol Member), LLVMValueRef> _structInterfaceSlotCache = new(new StructInterfaceSlotComparer());
+
+    private sealed class StructInterfaceSlotComparer : IEqualityComparer<(INamedTypeSymbol Type, IMethodSymbol Member)>
+    {
+        public bool Equals((INamedTypeSymbol Type, IMethodSymbol Member) x, (INamedTypeSymbol Type, IMethodSymbol Member) y) =>
+            (ReferenceEquals(x.Type, y.Type) || SymbolEqualityComparer.Default.Equals(x.Type, y.Type))
+            && (ReferenceEquals(x.Member, y.Member) || SymbolEqualityComparer.Default.Equals(x.Member, y.Member));
+        public int GetHashCode((INamedTypeSymbol Type, IMethodSymbol Member) obj) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Type), SymbolEqualityComparer.Default.GetHashCode(obj.Member));
+    }
+
+    private LLVMValueRef StructInterfaceSlotFunction(INamedTypeSymbol type, IMethodSymbol member)
+    {
+        var key = (type, member);
+        if (_structInterfaceSlotCache.TryGetValue(key, out var cached)) return cached;
+        var fn = type.FindImplementationForInterfaceMember(member) is IMethodSymbol impl && !impl.IsAbstract
             && (IsUserMethod(impl) || (IsPointerLibraryStruct(type) && !SymbolEqualityComparer.Default.Equals(CoreLib.Map(impl), impl)))
             ? UnboxingThunk(impl, slot: true)
             : LlvmContext.Null(Llvm.Ptr);
+        return _structInterfaceSlotCache[key] = fn;
+    }
 
     /// <summary>
     /// ValueTask and CancellationToken: library structs csharpc represents as one pointer (the task, the source; null for default), whose

@@ -241,7 +241,7 @@ public sealed partial class ModuleCodeGen
             MarkUnnamedAddrFunctions();
             CheckSharedGenericLeaks();
         }
-        finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); }
+        finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); DisposeBuilderPool(); }
         // Every call site is known now: the stack-trace tables main registers.
         if (StackTraces is { } traces && !_traceTables.IsNull)
             Native.LLVMSetInitializer(_traceTables, traces.EmitTables(this));
@@ -356,6 +356,27 @@ public sealed partial class ModuleCodeGen
     // Functions
     // ======================================================================================
 
+    private readonly Stack<IrBuilder> _builderPool = new();
+
+    internal IrBuilder RentBuilder() => _builderPool.Count > 0 ? _builderPool.Pop() : new IrBuilder(Llvm);
+
+    internal void ReturnBuilder(IrBuilder builder)
+    {
+        builder.UnwindDest = default;
+        builder.MayThrow = null;
+        builder.UnwindHook = null;
+        if (Debug is not null) Native.LLVMSetCurrentDebugLocation2(builder.Ref, default);
+        _builderPool.Push(builder);
+    }
+
+    private void DisposeBuilderPool()
+    {
+        while (_builderPool.Count > 0) _builderPool.Pop().Dispose();
+    }
+
+    private readonly Dictionary<IMethodSymbol, (IMethodSymbol Key, LoweredFunction Fn)> _functionsByRef = new(ReferenceEqualityComparer.Instance);
+    internal readonly Dictionary<IMethodSymbol, bool?> FeatureSwitchCache = new(SymbolEqualityComparer.Default);
+
     public LoweredFunction GetFunction(IMethodSymbol method)
     {
         if (IsPInvoke(method)) return PInvokeStub(method);
@@ -364,6 +385,12 @@ public sealed partial class ModuleCodeGen
             if (!_slotReference) NoteReference(method, virtualCall: false);
             return GetNestedFunction(method, TypeSubstitution.Identity);
         }
+        if (_functionsByRef.TryGetValue(method, out var fast))
+        {
+            if (!_slotReference) NoteReference(fast.Key, virtualCall: false);
+            return fast.Fn;
+        }
+        var original = method;
         method = CoreLib.Map(method);
         if (IsExtensionImplementation(method)) method = ExtensionMemberFor(method);
         // Generic code is keyed by the *constructed* symbol: one function per instantiation.
@@ -371,16 +398,23 @@ public sealed partial class ModuleCodeGen
         if (!generic) method = method.OriginalDefinition;
         if (method.PartialDefinitionPart is { } partialDefinition) method = partialDefinition; // one function per partial member
         if (!_slotReference) NoteReference(method, virtualCall: false);
-        if (_functions.TryGetValue(method, out var existing)) return existing;
+        if (_functions.TryGetValue(method, out var existing))
+        {
+            _functionsByRef[original] = (method, existing);
+            return existing;
+        }
         // --shared-generics (ADR 0026, step 3a): an instantiation compiled once as its canonical form is that form's function.
         if (generic && SharedGenerics && SharedGenericsInfo.ShareAs(method) is { } canonical && !SymbolEqualityComparer.Default.Equals(canonical, method))
         {
             NoteDynamicallyAccessedInstantiation(method); // (the exact instantiation's [DynamicallyAccessedMembers] arguments, as exact code notes them)
             // (step 4: a static or generic method's canonical body takes its dictionary as a hidden argument; the exact entry passes it.
             // A canonical form reached from another canonical body is that body's own function: the caller passes the dictionary.)
-            return _functions[method] = SharedGenericsInfo.NeedsInstantiatingArgument(canonical) && !IsCanonDependentMethod(method)
+            var shared = SharedGenericsInfo.NeedsInstantiatingArgument(canonical) && !IsCanonDependentMethod(method)
                 ? InstantiatingStub(method, canonical)
                 : GetFunction(canonical);
+            _functions[method] = shared;
+            _functionsByRef[original] = (method, shared);
+            return shared;
         }
         // (step 4: a static or generic method over the markers is lowered only as its canonical form, whose dictionary layout its callers
         // fill; any other spelling of it would read a dictionary nobody fills)
@@ -390,8 +424,20 @@ public sealed partial class ModuleCodeGen
         // (a canonical body, reached through an instantiation or called from another canonical body, reads its class's dictionary)
         if (generic && SharedGenerics && method.ContainingType is { } owner && IsCanonDependent(owner) && !NeedsInstantiatingArgument(method))
             _classesWithSharedCode.Add(owner.OriginalDefinition);
-        if (method is { MethodKind: MethodKind.PropertyGet, ContainingType.IsAnonymousType: true }) return _functions[method] = AnonymousGetter(method);
-        if (method is { MethodKind: MethodKind.Constructor, ContainingType.IsAnonymousType: true }) return _functions[method] = AnonymousConstructor(method);
+        if (method is { MethodKind: MethodKind.PropertyGet, ContainingType.IsAnonymousType: true })
+        {
+            var anonGet = AnonymousGetter(method);
+            _functions[method] = anonGet;
+            _functionsByRef[original] = (method, anonGet);
+            return anonGet;
+        }
+        if (method is { MethodKind: MethodKind.Constructor, ContainingType.IsAnonymousType: true })
+        {
+            var anonCtor = AnonymousConstructor(method);
+            _functions[method] = anonCtor;
+            _functionsByRef[original] = (method, anonCtor);
+            return anonCtor;
+        }
         if (generic && TypeSubstitution.IsOpen(method))
             throw CompileError.Unsupported($"open generic instantiation '{method}'", method);
         if (generic) { CheckGenericDepth(method); NoteDynamicallyAccessedInstantiation(method); }
@@ -429,7 +475,10 @@ public sealed partial class ModuleCodeGen
             _pendingInstantiations.Enqueue(method);
             if (!IsIlMethod(method) && method.ContainingType.TypeKind != TypeKind.Delegate) PrefetchCfg(method);
         }
-        return _functions[method] = new LoweredFunction(fn, type);
+        var lowered = new LoweredFunction(fn, type);
+        _functions[method] = lowered;
+        _functionsByRef[original] = (method, lowered);
+        return lowered;
     }
 
     /// <summary>A user source `extern` method with no implementation anywhere (no [DllImport], [UnsafeAccessor] or InternalCall).</summary>
@@ -447,6 +496,7 @@ public sealed partial class ModuleCodeGen
 
     private readonly Dictionary<INamedTypeSymbol, bool> _optimizeForSize = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, bool> _isExceptionType = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, bool> _isColdMethod = new(SymbolEqualityComparer.Default);
 
     /// <summary>Marks a cold function for code size and keeps it out of hot callers and cross-partition imports.</summary>
     internal void MarkColdForSize(LLVMValueRef fn, bool allowInline = false)
@@ -464,19 +514,21 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private bool IsColdMethod(IMethodSymbol method)
     {
-        if (method.MethodKind is MethodKind.StaticConstructor or MethodKind.Destructor) return true;
+        var def = method.OriginalDefinition;
+        if (_isColdMethod.TryGetValue(def, out var cached)) return cached;
+        if (method.MethodKind is MethodKind.StaticConstructor or MethodKind.Destructor) return _isColdMethod[def] = true;
         var owner = method.ContainingType;
         if (owner is { Name: "SR", ContainingType: null, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
-            return true;
-        if (owner is { Name: "ThrowHelper" or "ThrowHelpers" }) return true;
-        if (IsExceptionType(owner)) return true;
+            return _isColdMethod[def] = true;
+        if (owner is { Name: "ThrowHelper" or "ThrowHelpers" }) return _isColdMethod[def] = true;
+        if (IsExceptionType(owner)) return _isColdMethod[def] = true;
         if (method.IsStatic && method.MethodKind == MethodKind.Ordinary && !method.ReturnsVoid
             && method.ReturnType is INamedTypeSymbol ret && IsExceptionType(ret))
-            return true;
-        foreach (var attr in method.OriginalDefinition.GetAttributes())
+            return _isColdMethod[def] = true;
+        foreach (var attr in def.GetAttributes())
             if (attr.AttributeClass is { Name: "DoesNotReturnAttribute", ContainingNamespace: { Name: "CodeAnalysis" } })
-                return true;
-        return false;
+                return _isColdMethod[def] = true;
+        return _isColdMethod[def] = false;
     }
 
     private bool IsExceptionType(INamedTypeSymbol? type)
@@ -1592,10 +1644,17 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>Does the method's IL assign the argument (`starg`)? A by-ref argument then needs a slot holding its address.</summary>
-    internal bool IlStoresArgument(IMethodSymbol method, IParameterSymbol parameter)
+    internal bool IlStoresArgument(IMethodSymbol method, IParameterSymbol parameter, Frontend.Il.IlMethodBody? decodedBody = null)
     {
-        if (Il.OwnerOf(method) is not { } owner || owner.Body(method) is not { } block) return false;
         var index = parameter.Ordinal + (method.IsStatic ? 0 : 1);
+        if (decodedBody is not null)
+        {
+            foreach (var ins in decodedBody.Instructions)
+                if (ins.OpCode is System.Reflection.Metadata.ILOpCode.Starg_s or System.Reflection.Metadata.ILOpCode.Starg && ins.Int == index)
+                    return true;
+            return false;
+        }
+        if (Il.OwnerOf(method) is not { } owner || owner.Body(method) is not { } block) return false;
         return Frontend.Il.IlDecoder.Decode(block.GetILReader()).Any(i =>
             i.OpCode is System.Reflection.Metadata.ILOpCode.Starg_s or System.Reflection.Metadata.ILOpCode.Starg && i.Int == index);
     }
