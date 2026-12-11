@@ -389,6 +389,11 @@ public sealed partial class FunctionCodeGen
             {
                 var method = IlMethod(instruction.Token);
                 var target = op == ILOpCode.Ldvirtftn ? Pop() : null;
+                if (target is { Type: { } receiverType } && !method.IsStatic && method.ContainingType.TypeKind == TypeKind.Interface
+                    && (S(receiverType) is IArrayTypeSymbol or { SpecialType: SpecialType.System_Array or SpecialType.System_Object }
+                        || _m.SharedGenericsInfo.IsMarker(S(receiverType)))
+                    && S(method.ContainingType) is INamedTypeSymbol arrayInterface)
+                    _m.RequestArrayInterface(arrayInterface);
                 Push(new IlEntry(IlKind.MethodPtr, default, null) { Symbol = method, Target = target });
                 return false;
             }

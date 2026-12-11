@@ -297,6 +297,7 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef NewDelegate(LLVMValueRef mt, LLVMValueRef target, LLVMValueRef fn)
     {
+        _m.MarkAddressSignificant(fn);
         var obj = CallRuntime("csrt_alloc", L.Ptr, [L.Ptr, L.I64], mt, L.ConstInt(L.I64, (long)T.Target.SizeOf(DelegateType)));
         _b.Store(target, _b.StructGep(DelegateType, obj, 1));
         _b.Store(fn, _b.StructGep(DelegateType, obj, 2));
