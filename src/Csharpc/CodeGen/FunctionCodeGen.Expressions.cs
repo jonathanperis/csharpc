@@ -141,7 +141,7 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef Constant(object? value, ITypeSymbol? type, IOperation? at = null)
     {
         if (value is null) return LlvmContext.Null(type is null ? L.Ptr : T.Value(type));
-        if (value is string s) return _m.StringLiteral(s);
+        if (value is string s) return _m.LoadStringLiteral(_b, s);
         if (value is decimal dec) return DecimalConstant(dec);
 
         var llvmType = type is not null && type.SpecialType != SpecialType.System_Object ? T.Value(type) : value switch

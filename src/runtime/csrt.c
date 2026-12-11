@@ -299,6 +299,82 @@ const struct __attribute__((aligned(8))) { const csrt_MethodTable* mt; int32_t l
 #define EMPTY_STRING ((csrt_String*)&csrt_string_empty)
 csrt_String* csrt_string_empty_object(void) { return EMPTY_STRING; }
 
+__attribute__((noinline, cold)) csrt_String* csrt_str_pool_materialize(const csrt_StringPool* pool, uint32_t id) {
+    if (!pool || id >= pool->entry_count) abort();
+    csrt_String* cached = __atomic_load_n(&pool->cache[id], __ATOMIC_ACQUIRE);
+    if (cached) return cached;
+
+    if (pool->override_count > 0 && pool->overrides) {
+        uint32_t lo = 0, hi = pool->override_count;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            uint32_t oid = pool->overrides[mid].id;
+            if (oid == id) {
+                csrt_String* str = pool->overrides[mid].str;
+                csrt_String* expected = NULL;
+                __atomic_compare_exchange_n(&pool->cache[id], &expected, str, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+                return str;
+            }
+            if (oid < id) lo = mid + 1;
+            else hi = mid;
+        }
+    }
+
+    csrt_StringPoolEntry entry = pool->entries[id];
+    uint32_t chunk_idx = entry.packed >> 16;
+    uint32_t offset = entry.packed & 0x7FFFu;
+    bool is_utf16 = (entry.packed & 0x8000u) != 0;
+    uint32_t len = entry.length;
+    if (chunk_idx >= pool->chunk_count || len > (uint32_t)CSRT_MAX_STRING_LENGTH) abort();
+    const csrt_StringPoolChunk* chunk = &pool->chunks[chunk_idx];
+    size_t byte_len = is_utf16 ? (size_t)len * 2u : (size_t)len;
+    if ((size_t)offset > (size_t)chunk->uncomp_size || byte_len > (size_t)chunk->uncomp_size - (size_t)offset) abort();
+
+    const uint8_t* src;
+    uint8_t* temp_buf = NULL;
+    if (offset == 0 && byte_len == (size_t)chunk->uncomp_size) {
+        // Dedicated single-string chunk (e.g. large resource blob): free the inflated raw bytes after building csrt_String.
+        temp_buf = malloc(byte_len ? byte_len : 1);
+        if (!temp_buf) abort();
+        if (!csrt_inflate(pool->data + chunk->comp_offset, chunk->comp_size, temp_buf, chunk->uncomp_size)) abort();
+        src = temp_buf;
+    } else {
+        uint8_t* chunk_buf = __atomic_load_n(&pool->chunk_cache[chunk_idx], __ATOMIC_ACQUIRE);
+        if (!chunk_buf) {
+            uint8_t* buf = malloc(chunk->uncomp_size ? chunk->uncomp_size : 1);
+            if (!buf) abort();
+            if (!csrt_inflate(pool->data + chunk->comp_offset, chunk->comp_size, buf, chunk->uncomp_size)) abort();
+            uint8_t* expected_buf = NULL;
+            if (!__atomic_compare_exchange_n(&pool->chunk_cache[chunk_idx], &expected_buf, buf, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                free(buf);
+                chunk_buf = expected_buf;
+            } else {
+                chunk_buf = buf;
+            }
+        }
+        src = chunk_buf + offset;
+    }
+
+    csrt_String* s = malloc(sizeof(csrt_String) + sizeof(uint16_t) * ((size_t)len + 1u));
+    if (!s) abort();
+    s->mt = &csrt_String_MT.header;
+    s->length = (int32_t)len;
+    if (is_utf16) {
+        if (byte_len > 0) memcpy(s->chars, src, byte_len);
+    } else {
+        for (uint32_t i = 0; i < len; i++) s->chars[i] = src[i];
+    }
+    s->chars[len] = 0;
+    if (temp_buf) free(temp_buf);
+
+    csrt_String* expected = NULL;
+    if (!__atomic_compare_exchange_n(&pool->cache[id], &expected, s, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        free(s);
+        return expected;
+    }
+    return s;
+}
+
 /// Every runtime string allocation goes through here. Lengths are 64-bit so callers can pass sums
 /// (a + b, count * n) without wrapping; anything above the CLR limit is an OutOfMemoryException.
 csrt_String* csrt_string_alloc_checked(int64_t length) {

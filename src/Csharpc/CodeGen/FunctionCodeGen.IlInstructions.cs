@@ -62,7 +62,7 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Ldstr:
             {
                 var text = IlAssembly.UserString(instruction.Token);
-                Push(new IlEntry(IlKind.Ref, _m.StringLiteral(text), Special(SpecialType.System_String)) { NonNull = true, Constant = text });
+                Push(new IlEntry(IlKind.Ref, _m.LoadStringLiteral(_b, text), Special(SpecialType.System_String)) { NonNull = true, Constant = text });
                 return false;
             }
 

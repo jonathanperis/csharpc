@@ -235,6 +235,7 @@ public sealed partial class ModuleCodeGen
             FinishPInvokeResolver();
             ResolveTaskMethodTables();
             FinishMethodDictionaries();
+            FinishStringPool();
             MarkVirtualDelegateAddressSignificant();
             MarkUnnamedAddrFunctions();
             CheckSharedGenericLeaks();

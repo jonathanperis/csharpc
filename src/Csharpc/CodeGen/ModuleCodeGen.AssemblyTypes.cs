@@ -51,10 +51,10 @@ public sealed partial class ModuleCodeGen
     /// The type lists of every assembly this program can answer for: (full name, failure or "", "1" when the list is
     /// still right for the public types although incomplete) triples.
     /// </summary>
-    internal LLVMValueRef AssemblyTypeNamesBlob()
+    internal LLVMValueRef AssemblyTypeNamesBlob(IrBuilder b)
     {
         BuildAssemblyTypeTable();
-        return StringLiteral(_assemblyTypeNames!);
+        return LoadStringLiteral(b, _assemblyTypeNames!, cold: true);
     }
 
     /// <summary>The table the names index: per assembly {ptr method tables, i32 count, i32 reserved}.</summary>

@@ -23,16 +23,15 @@ public sealed partial class ModuleCodeGen
     private string? _resourceBlob;
 
     /// <summary>(base name, key, value) triples of every IL assembly's string resources.</summary>
-    internal LLVMValueRef ResourceStringsBlob()
+    internal string ResourceStringsText()
     {
         // Resources an ILLink substitution removes under the program's feature switches stay out (ModuleCodeGen.IlSubstitutions.cs).
         // The texts of a library's SR getters are literals in the getters (ModuleCodeGen.ResourceLiterals.cs); its table is kept only when a lowered
-        // method looks texts up by a key it computes.
-        _resourceBlob ??= Encode(Il.Assemblies.SelectMany(a => a.ReadStringResources().Where(e => !IsResourceRemoved(a, e.BaseName + ".resources")
-                && (_srTablesNeeded || a.IsCoreLib || !IsSrBaseName(e.BaseName))))
+        // method in that assembly looks texts up dynamically.
+        return _resourceBlob ??= Encode(Il.Assemblies.SelectMany(a => a.ReadStringResources().Where(e => !IsResourceRemoved(a, e.BaseName + ".resources")
+                && (_srAssembliesNeeded.Contains(a) || a.IsCoreLib || !IsSrBaseName(e.BaseName))))
             .Concat(ProgramResources.SelectMany(r => Csharpc.Frontend.Il.IlAssembly.StringResources(r.Name, r.Bytes, r.Assembly)))
             .SelectMany(e => new[] { e.BaseName, e.Key, e.Value }));
-        return StringLiteral(_resourceBlob);
     }
 
     private (bool NonString, bool Converter)? _storedResourceKinds;
@@ -69,7 +68,7 @@ public sealed partial class ModuleCodeGen
     /// Full names of the assemblies Assembly.Load can return (corelib/Reflection/Assembly.cs): the program's
     /// own and the IL assemblies, whose code is compiled in.
     /// </summary>
-    internal LLVMValueRef LoadableAssembliesBlob()
+    internal LLVMValueRef LoadableAssembliesBlob(IrBuilder b)
     {
         var names = new List<string>();
         foreach (var unit in ProgramAssemblies)
@@ -81,7 +80,7 @@ public sealed partial class ModuleCodeGen
         if (ProgramAssemblies.Count == 0 && ProgramAssemblyName(null) is { } single) names.Add(single);
         foreach (var assembly in Il.Assemblies)
             if (!assembly.IsCoreLib) names.Add(assembly.Symbol.Identity.GetDisplayName());
-        return StringLiteral(Encode(names.Distinct()));
+        return LoadStringLiteral(b, Encode(names.Distinct()), cold: true);
     }
 
     private string? _manifestIndex;
@@ -93,10 +92,10 @@ public sealed partial class ModuleCodeGen
     /// into one read-only data global. Built only when the program reaches those members, so programs that
     /// don't read resources carry none of the bytes.
     /// </summary>
-    internal LLVMValueRef ManifestResourceIndex()
+    internal LLVMValueRef ManifestResourceIndex(IrBuilder b)
     {
         BuildManifestResources();
-        return StringLiteral(_manifestIndex!);
+        return LoadStringLiteral(b, _manifestIndex!, cold: true);
     }
 
     internal LLVMValueRef ManifestResourceData()
@@ -146,7 +145,7 @@ public sealed partial class ModuleCodeGen
     /// (assembly full name, module name, MVID) of every IL assembly (Assembly.ManifestModule, corelib/Reflection/Assembly.cs):
     /// emitted only when the program reaches ManifestModule.
     /// </summary>
-    internal LLVMValueRef ModuleVersionIdsBlob()
+    internal LLVMValueRef ModuleVersionIdsBlob(IrBuilder b)
     {
         if (_moduleIds is null)
         {
@@ -160,7 +159,7 @@ public sealed partial class ModuleCodeGen
             }
             _moduleIds = Encode(fields);
         }
-        return StringLiteral(_moduleIds);
+        return LoadStringLiteral(b, _moduleIds, cold: true);
     }
 
     private string? _assemblyReferences;
@@ -169,7 +168,7 @@ public sealed partial class ModuleCodeGen
     /// (assembly full name, number of references, their full names...) of every IL assembly, from its AssemblyRef
     /// table in metadata order (Assembly.GetReferencedAssemblies): emitted only when the program reaches it.
     /// </summary>
-    internal LLVMValueRef AssemblyReferencesBlob()
+    internal LLVMValueRef AssemblyReferencesBlob(IrBuilder b)
     {
         if (_assemblyReferences is null)
         {
@@ -192,11 +191,11 @@ public sealed partial class ModuleCodeGen
             }
             _assemblyReferences = Encode(fields);
         }
-        return StringLiteral(_assemblyReferences);
+        return LoadStringLiteral(b, _assemblyReferences, cold: true);
     }
 
     /// <summary>(name, value) pairs of the runtime configuration.</summary>
-    internal LLVMValueRef AppContextBlob() => StringLiteral(Encode(RuntimeConfig.SelectMany(kv => new[] { kv.Key, kv.Value })));
+    internal LLVMValueRef AppContextBlob(IrBuilder b) => LoadStringLiteral(b, Encode(RuntimeConfig.SelectMany(kv => new[] { kv.Key, kv.Value })), cold: true);
 
     /// <summary>Fields as [length high 16 bits][length low 16 bits][chars] (CsharpcCoreLib.Blob decodes it).</summary>
     private static string Encode(IEnumerable<string> fields)

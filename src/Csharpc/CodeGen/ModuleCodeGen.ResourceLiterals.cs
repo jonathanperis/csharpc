@@ -18,8 +18,8 @@ public sealed partial class ModuleCodeGen
 {
     private readonly Dictionary<IlAssembly, Dictionary<string, string>?> _srTexts = [];
 
-    /// <summary>A lowered method asked for a framework library's text by a computed key: the tables of FxResources.*.SR stay in the binary.</summary>
-    private bool _srTablesNeeded;
+    /// <summary>IL assemblies that lowered a dynamic SR lookup: only those assemblies keep their FxResources.*.SR table in the binary.</summary>
+    private readonly HashSet<IlAssembly> _srAssembliesNeeded = [];
 
     private static bool IsSrBaseName(string baseName) =>
         baseName.StartsWith("FxResources.", StringComparison.Ordinal) && baseName.EndsWith(".SR", StringComparison.Ordinal);
@@ -71,29 +71,37 @@ public sealed partial class ModuleCodeGen
         var fn = _functions[method].Fn;
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(fn, "entry"));
-        b.Ret(StringLiteral(text));
+        b.Ret(LoadStringLiteral(b, text, cold: true));
     }
 
-    /// <summary>A lowered library method that looks texts up by a key it computes: the tables must be there.</summary>
+    /// <summary>A lowered library method that looks texts up by a key it computes: keep that assembly's SR table.</summary>
     private void NoteSrLookup(IlAssembly assembly, IMethodSymbol method)
     {
-        if (!assembly.IsCoreLib && method is { IsStatic: true, Name: "GetResourceString" } && method.ContainingType is { Name: "SR", ContainingType: null })
-            _srTablesNeeded = true;
+        if (!assembly.IsCoreLib && method is { IsStatic: true, Name: "GetResourceString" or "get_ResourceManager" } && method.ContainingType is { Name: "SR", ContainingType: null })
+            _srAssembliesNeeded.Add(assembly);
     }
 
-    private LLVMValueRef _resourceSlot;
+    private LoweredFunction? _resourceStringsFn;
 
-    /// <summary>The slot the resource blob is stored in once lowering is done (<see cref="FinishResourceStrings"/>): the tables depend on what was lowered.</summary>
-    internal LLVMValueRef ResourceStringsSlot()
+    /// <summary>Helper returning the resource blob once lowering is done (<see cref="FinishResourceStrings"/>): the tables depend on what was lowered.</summary>
+    internal LoweredFunction ResourceStringsFn()
     {
-        if (_resourceSlot.IsNull)
-            _resourceSlot = Module.AddGlobal("csharpc.resource_strings", Llvm.Ptr, LlvmContext.Null(Llvm.Ptr), constant: false, linkage: LLVMLinkage.Internal);
-        return _resourceSlot;
+        if (_resourceStringsFn is { } existing) return existing;
+        var type = Llvm.FunctionType(Llvm.Ptr);
+        var fn = Module.AddFunction("__csharpc_resource_strings", type);
+        Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
+        Llvm.AddFunctionAttribute(fn, "nounwind");
+        _noThrow.Add(fn.Handle);
+        var lowered = new LoweredFunction(fn, type);
+        _resourceStringsFn = lowered;
+        return lowered;
     }
 
     private void FinishResourceStrings()
     {
-        if (_resourceSlot.IsNull) return;
-        Native.LLVMSetInitializer(_resourceSlot, ResourceStringsBlob());
+        if (_resourceStringsFn is not { } helper) return;
+        using var b = new IrBuilder(Llvm);
+        b.PositionAtEnd(b.AppendBlock(helper.Fn, "entry"));
+        b.Ret(LoadStringLiteral(b, ResourceStringsText(), cold: true));
     }
 }
