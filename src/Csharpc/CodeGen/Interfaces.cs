@@ -40,8 +40,9 @@ public sealed partial class ModuleCodeGen
         itf = (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(itf, Compilation));
         if (_interfaceTables.TryGetValue(itf, out var g)) return g;
         if (TypeSubstitution.IsOpen(itf)) throw CompileError.Unsupported($"open generic interface '{itf}'", itf);
-        var init = Llvm.ConstStruct(LlvmContext.Null(Llvm.Ptr), CString(Mangler.MetadataName(itf)),
-            Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 2 /* CSRT_MT_INTERFACE */),
+        var (itfMtName, itfMtNameFlag) = MtNameField(Mangler.MetadataName(itf));
+        var init = Llvm.ConstStruct(LlvmContext.Null(Llvm.Ptr), itfMtName,
+            Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, 2u /* CSRT_MT_INTERFACE */ | itfMtNameFlag),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0));
         g = Module.AddGlobal(Mangler.TypeSymbol(itf, "IMT"), Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
         Native.LLVMSetAlignment(g, 8);

@@ -2440,8 +2440,9 @@ static void profile_print(void) {
         for (size_t i = 0; i < PROFILE_SLOTS; i++)
             if (s_profile[i].mt && s_profile[i].bytes && (best == PROFILE_SLOTS || s_profile[i].bytes > s_profile[best].bytes)) best = i;
         if (best == PROFILE_SLOTS) break;
+        const char* mt_name = csrt_mt_name(s_profile[best].mt);
         fprintf(stderr, "  %12llu objects %10.1f MiB  %s\n", (unsigned long long)s_profile[best].count,
-                s_profile[best].bytes / 1048576.0, s_profile[best].mt->name ? s_profile[best].mt->name : "?");
+                s_profile[best].bytes / 1048576.0, mt_name ? mt_name : "?");
         s_profile[best].bytes = 0;
     }
 }

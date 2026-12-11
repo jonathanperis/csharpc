@@ -376,11 +376,12 @@ public sealed partial class ModuleCodeGen
             }
             map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(layout.Type, "IMAP"));
         }
+        var (structMtName, structMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
         Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
             ExternalGlobal("csrt_Object_MT"),
-            CString(Mangler.MetadataName(layout.Type)),
+            structMtName,
             Llvm.ConstInt(Llvm.I32, table.Constructed ? (long)table.Size : 0),
-            Llvm.ConstInt(Llvm.I32, 64 /* CSRT_MT_VALUE_TYPE */),
+            Llvm.ConstUInt(Llvm.I32, 64u /* CSRT_MT_VALUE_TYPE */ | structMtNameFlag),
             map, Llvm.ConstInt(Llvm.I32, count), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.ConstArray(Llvm.Ptr, entries)));
     }
@@ -597,11 +598,12 @@ public sealed partial class ModuleCodeGen
             }
 
             var baseMt = layout.Base?.MethodTable ?? ExternalGlobal("csrt_Object_MT");
+            var (classMtName, classMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
             Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
                 baseMt,
-                CString(Mangler.MetadataName(layout.Type)),
+                classMtName,
                 Llvm.ConstInt(Llvm.I32, constructed ? (long)layout.InstanceSize : 0),
-                Llvm.ConstInt(Llvm.I32, (layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)),
+                Llvm.ConstUInt(Llvm.I32, (uint)((layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)) | classMtNameFlag),
                 map,
                 Llvm.ConstInt(Llvm.I32, table.Interfaces.Count),
                 Llvm.ConstInt(Llvm.I32, 0),
