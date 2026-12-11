@@ -285,7 +285,7 @@ public static class ParallelOptimize
                 if (stackAllocation) log?.Invoke($"partition {partition}: {Csharpc.CodeGen.HeapToStack.Run(m, machine)} allocation(s) on the stack");
                 Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
                 if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached);
-                LlvmModule.RunPasses(m, "globaldce", machine);
+                LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
                 DropUnusedDeclarations(m);
                 if (target.Triple.Contains("linux", StringComparison.Ordinal)) SectionPerFunction(m);
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)

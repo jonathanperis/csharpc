@@ -160,6 +160,7 @@ public sealed partial class ModuleCodeGen
             try
             {
                 var thunk = SyntheticFunction("csharpc.objectarraythunk." + Mangler.MetadataName(type), fnType, (g, syntax) => g.EmitObjectArrayThunk(type, syntax));
+                MarkAddressSignificant(thunk);
                 _objectArrayThunks.Add((DelegateMethodTable(type), thunk));
             }
             catch (CompileError) { }

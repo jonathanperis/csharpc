@@ -252,15 +252,24 @@ public sealed partial class FunctionCodeGen
                 throw new CompileError("CSLLVM0004", $"internal error: cannot take function pointer to canonical method '{method}'", at?.Syntax.GetLocation());
             return LoadSharedHandle(SharedHandle.DelegateTarget, _m.CoreLib.Map(method));
         }
-        if (!_m.IsUserMethod(method)) return _m.LibraryFunctionPointer(method, at);
+        if (!_m.IsUserMethod(method))
+        {
+            var libFn = _m.LibraryFunctionPointer(method, at);
+            _m.MarkAddressSignificant(libFn);
+            return libFn;
+        }
         var target = _m.GetFunction(method);
         // An [UnmanagedCallersOnly] method is entered with the C ABI.
         if (ModuleCodeGen.IsUnmanagedCallersOnly(method))
         {
             var managed = ModuleCodeGen.IsNestedFunction(method) ? NestedFunctionThunk(method, target) : target;
-            return _m.NativeEntryThunk(method, managed);
+            var entry = _m.NativeEntryThunk(method, managed);
+            _m.MarkAddressSignificant(entry);
+            return entry;
         }
-        return ModuleCodeGen.IsNestedFunction(method) ? NestedFunctionThunk(method, target).Fn : target.Fn;
+        var fnPtr = ModuleCodeGen.IsNestedFunction(method) ? NestedFunctionThunk(method, target).Fn : target.Fn;
+        _m.MarkAddressSignificant(fnPtr);
+        return fnPtr;
     }
 
     /// <summary>Static local functions use the closure convention (env first): a thunk with the plain signature.</summary>

@@ -79,6 +79,13 @@ class Program
         Console.WriteLine($"struct-eq:{As<IStructuralEquatable>(p1).Equals(p2, EqualityComparer<object>.Default)},{As<IStructuralEquatable>(p1).Equals(p3, EqualityComparer<object>.Default)}");
         Console.WriteLine($"struct-cmp:{Math.Sign(As<IStructuralComparable>(p1).CompareTo(p2, Comparer<object>.Default))},{Math.Sign(As<IStructuralComparable>(p1).CompareTo(p3, Comparer<object>.Default))}");
         Console.WriteLine($"struct-hc:{As<IStructuralEquatable>(p1).GetHashCode(EqualityComparer<object>.Default) == As<IStructuralEquatable>(p2).GetHashCode(EqualityComparer<object>.Default)}");
+        string[] sa = ["a", "b"];
+        object[] oaSame = ["a", "b"];
+        object[] oaDiff = ["a", "c"];
+        int[] ia = [1, 2];
+        long[] la = [1L, 2L];
+        Console.WriteLine($"cross-eq:{As<IStructuralEquatable>(sa).Equals(oaSame, EqualityComparer<object>.Default)},{As<IStructuralEquatable>(sa).Equals(oaDiff, EqualityComparer<object>.Default)},{As<IStructuralEquatable>(ia).Equals(la, EqualityComparer<object>.Default)}");
+        Console.WriteLine($"cross-cmp:{Math.Sign(As<IStructuralComparable>(sa).CompareTo(oaSame, Comparer<object>.Default))},{Math.Sign(As<IStructuralComparable>(sa).CompareTo(oaDiff, Comparer<object>.Default))}");
 
         // 6. Generic value-type array interface shared slots (Count, IsReadOnly, Clear, RemoveAt).
         IList<Pt> gPts = As<IList<Pt>>(p1);

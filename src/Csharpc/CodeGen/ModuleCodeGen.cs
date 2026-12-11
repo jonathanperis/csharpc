@@ -236,6 +236,8 @@ public sealed partial class ModuleCodeGen
             ResolveTaskMethodTables();
             FinishMethodDictionaries();
             FinishStringPool();
+            MarkVirtualDelegateAddressSignificant();
+            MarkUnnamedAddrFunctions();
             CheckSharedGenericLeaks();
         }
         finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); }
@@ -1675,6 +1677,7 @@ public sealed partial class ModuleCodeGen
             }
             var argsInit = LlvmContext.ConstArray(Llvm.Ptr, argTables);
             var argsTable = Module.AddGlobal(Mangler.TypeSymbol(itf, "VARGS"), Native.LLVMTypeOf(argsInit), argsInit, constant: true, linkage: LLVMLinkage.Internal);
+            Native.LLVMSetUnnamedAddress(argsTable, 2);
             var register = Runtime("csrt_register_variant_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.I32);
             b.Call(register.Type, register.Fn, [InterfaceMethodTable(itf), CString("generic:" + Mangler.MetadataName(definition)),
                 Llvm.ConstInt(Llvm.I32, argTables.Length), argsTable, Llvm.ConstUInt(Llvm.I32, mask)]);
