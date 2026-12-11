@@ -71,6 +71,7 @@ public sealed partial class ModuleCodeGen
         var bases = itf.AllInterfaces.Select(InterfaceMethodTable).ToArray();
         var listInit = LlvmContext.ConstArray(Llvm.Ptr, bases);
         var list = Module.AddGlobal(Mangler.TypeSymbol(itf, "IBASES"), Native.LLVMTypeOf(listInit), listInit, constant: true, linkage: LLVMLinkage.Internal);
+        Native.LLVMSetUnnamedAddress(list, 2);
         var register = Runtime("csrt_register_interface_bases", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32);
         b.Call(register.Type, register.Fn, [InterfaceMethodTable(itf), list, Llvm.ConstInt(Llvm.I32, bases.Length)]);
     }
@@ -106,12 +107,14 @@ public sealed partial class ModuleCodeGen
             var members = InterfaceSlots(itf);
             var slotTable = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "ITBL" + entries.Count),
                 LlvmContext.Array(Llvm.Ptr, (ulong)members.Count), constant: true, linkage: LLVMLinkage.Internal);
+            Native.LLVMSetUnnamedAddress(slotTable, 2);
             table.Interfaces.Add((itf, members, slotTable));
             entries.Add(LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(itf), slotTable));
         }
         var mapInit = LlvmContext.ConstArray(entryType, [.. entries]);
         table.InterfaceMap = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "IMAP"), Native.LLVMTypeOf(mapInit), mapInit,
             constant: true, linkage: LLVMLinkage.Internal);
+        Native.LLVMSetUnnamedAddress(table.InterfaceMap, 2);
     }
 
     private INamedTypeSymbol? ShadowedBaseOf(INamedTypeSymbol type)
