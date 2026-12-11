@@ -596,7 +596,7 @@ public sealed partial class ModuleCodeGen
             parameters.Add(receiver.RefKind == RefKind.None ? Types.Value(subst.Apply(receiver.Type)) : Llvm.Ptr);
         foreach (var p in method.Parameters)
             parameters.Add(p.RefKind == RefKind.None ? Types.Value(subst.Apply(p.Type)) : Llvm.Ptr);
-        if (instantiating) parameters.Add(Llvm.Ptr);
+        if (instantiating || method.MethodKind == MethodKind.StaticConstructor) parameters.Add(Llvm.Ptr);
         var returnType = method.MethodKind == MethodKind.Constructor ? Llvm.Void
             : method.RefKind != RefKind.None ? Llvm.Ptr // `ref T M()` returns the address
             : Types.Value(subst.Apply(method.ReturnType));
