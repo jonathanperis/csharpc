@@ -1277,24 +1277,56 @@ namespace CsharpcCoreLib
 
         // ---- Type members over the reflection table ---------------------------------------------
 
+        private const ulong TiAttributesEmpty = 1ul << 48;
+        private const ulong TiAttributesEmptyInherited = 1ul << 49;
+
+        private static byte* AttributeInfoOf(Type type)
+        {
+            byte* info = InfoOf(type, "custom attributes");
+            if ((info == null || (ReflectionRecords.InfoDescribed(info) & (16 | 128)) == 0)
+                && type.IsGenericType && !type.IsGenericTypeDefinition)
+                info = InfoOf(type.GetGenericTypeDefinition(), "custom attributes");
+            return info;
+        }
+
+        private static bool HasEmptyAttributes(Type type)
+        {
+            if (CoreIntrinsics.csrt_type_flag(type, (void*)CoreIntrinsics.TypeInfoTableAddress(), TiAttributesEmpty)) return true;
+            return type.IsGenericType && !type.IsGenericTypeDefinition
+                && CoreIntrinsics.csrt_type_flag(type.GetGenericTypeDefinition(), (void*)CoreIntrinsics.TypeInfoTableAddress(), TiAttributesEmpty);
+        }
+
+        private static bool HasEmptyInheritedAttributes(Type type)
+        {
+            if (CoreIntrinsics.csrt_type_flag(type, (void*)CoreIntrinsics.TypeInfoTableAddress(), TiAttributesEmptyInherited)) return true;
+            return type.IsGenericType && !type.IsGenericTypeDefinition
+                && CoreIntrinsics.csrt_type_flag(type.GetGenericTypeDefinition(), (void*)CoreIntrinsics.TypeInfoTableAddress(), TiAttributesEmptyInherited);
+        }
+
         // A type's own attributes (ModuleCodeGen.DescribeTypeAttributes): once the program asks for them, the
         // program's types, the types kept for [DynamicallyAccessedMembers] and every generic parameter with
         // attributes have an entry listing them (CSRT_RI_ATTRIBUTES); a generic parameter without one has none.
+        // Closed generic instantiations without their own member entries share their generic type definition's
+        // entry, and types with no attributes and no member entries are marked via CSRT_TI_ATTRIBUTES_EMPTY.
         // CSRT_RI_ATTRIBUTES_UNKNOWN marks types whose list csharpc can't reproduce exactly (pseudo-attributes,
         // reference-assembly types, attributes the C# compiler synthesizes). Null: no attributes.
         private static byte* TypeAttributeInfo(Type type)
         {
-            byte* info = InfoOf(type, "custom attributes");
+            byte* info = AttributeInfoOf(type);
             if (info == null)
             {
-                if (type.IsGenericParameter) return null;
+                if (type.IsGenericParameter || HasEmptyAttributes(type)) return null;
                 throw NotKept(type, "custom attributes");
             }
             uint described = (uint)ReflectionRecords.InfoDescribed(info);
             // 4096: incomplete, but its [Nullable] attributes are exact (what NullabilityInfoContext reads).
             if ((described & 128) != 0 && !(s_nullabilityReads > 0 && (described & 4096) != 0))
                 throw new NotSupportedException("The custom attributes of '" + type + "' are not supported by csharpc yet: it can't reproduce the list .NET reports for this type" + "" + ".");
-            if ((described & 16) == 0) throw NotKept(type, "custom attributes");
+            if ((described & 16) == 0)
+            {
+                if (HasEmptyAttributes(type)) return null;
+                throw NotKept(type, "custom attributes");
+            }
             return info;
         }
 
@@ -1308,7 +1340,7 @@ namespace CsharpcCoreLib
                 // demand DynamicallyAccessedMembers metadata for them (Attribute.GetCustomAttributes
                 // defaults to inherit: true; Type.GetCustomAttributes(true) did the same).
                 if (IsCoreLibType(b)) continue; // csharpc keeps no attributes for a CoreLib base
-                byte* info = InfoOf(b, "custom attributes");
+                byte* info = AttributeInfoOf(b);
                 if (info == null) continue;
                 uint described = (uint)ReflectionRecords.InfoDescribed(info);
                 if ((described & 128) != 0)
@@ -1379,6 +1411,8 @@ namespace CsharpcCoreLib
             // inherit: true lists the base classes' inheritable attributes too, which the compiler worked out for the class.
             if (inherit && info != null && ReflectionRecords.InfoInheritedKnown(info))
                 return CreateAttributes(ReflectionRecords.InfoInheritedAttributes(info), ReflectionRecords.InfoInheritedAttributeCount(info), attributeType);
+            if (inherit && info == null && HasEmptyInheritedAttributes(type))
+                return CreateAttributes(null, 0, attributeType);
             CheckInherited(type, inherit);
             return info == null ? CreateAttributes(null, 0, attributeType)
                 : CreateAttributes(ReflectionRecords.InfoAttributes(info), ReflectionRecords.InfoAttributeCount(info), attributeType);
@@ -1390,10 +1424,18 @@ namespace CsharpcCoreLib
         {
             for (Type t = type; t != null && t != typeof(object) && t != typeof(ValueType); t = t.BaseType)
             {
-                byte* info = InfoOf(t, "custom attributes");
-                if (info == null) return -1;
+                byte* info = AttributeInfoOf(t);
+                if (info == null)
+                {
+                    if (HasEmptyAttributes(t)) continue;
+                    return -1;
+                }
                 uint described = (uint)ReflectionRecords.InfoDescribed(info);
-                if ((described & 128) != 0 || (described & 16) == 0) return -1;
+                if ((described & 128) != 0 || (described & 16) == 0)
+                {
+                    if ((described & 128) == 0 && HasEmptyAttributes(t)) continue;
+                    return -1;
+                }
                 byte* records = ReflectionRecords.InfoAttributes(info);
                 int count = ReflectionRecords.InfoAttributeCount(info) & 0xFFFFFF; // the flag bits of ModuleCodeGen.AttributeCount
                 for (int i = 0; i < count; i++)
@@ -1414,7 +1456,7 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(attributeType);
             if (CannotCarry(type, attributeType)) return false;
-            byte* info = InfoOf(type, "custom attributes");
+            byte* info = AttributeInfoOf(type);
             if (info == null) return !(type.IsGenericParameter || IsCoreLibType(type) || !IsProgramAssembly(type)) && IsTypeDefined(type, attributeType, inherit);
             uint described = (uint)ReflectionRecords.InfoDescribed(info);
             if (PartialAnswer(described, type))
@@ -1433,7 +1475,7 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(attributeType);
             if (CannotCarry(type, attributeType)) return CreateAttributes(null, 0, attributeType);
-            byte* info = InfoOf(type, "custom attributes");
+            byte* info = AttributeInfoOf(type);
             // A framework type (or a generic parameter) whose list csharpc cannot give: none when nothing is described, else the part it describes.
             bool framework = type.IsGenericParameter || IsCoreLibType(type) || !IsProgramAssembly(type);
             if (framework)
@@ -1486,7 +1528,7 @@ namespace CsharpcCoreLib
         private static void RequireExactList(Type type)
         {
             if (type.IsArray || type.IsGenericParameter || !IsCoreLibType(type)) return;
-            byte* info = InfoOf(type, "custom attributes");
+            byte* info = AttributeInfoOf(type);
             if (info != null && (ReflectionRecords.InfoDescribed(info) & 16) != 0)
                 throw new NotSupportedException("The custom attributes of '" + type + "' are not supported by csharpc yet: it can't reproduce the list .NET reports for this type.");
         }
@@ -1500,6 +1542,7 @@ namespace CsharpcCoreLib
             byte* info = TypeAttributeInfo(type);
             if (inherit && info != null && ReflectionRecords.InfoInheritedKnown(info))
                 return IsDefined(ReflectionRecords.InfoInheritedAttributes(info), ReflectionRecords.InfoInheritedAttributeCount(info), attributeType);
+            if (inherit && info == null && HasEmptyInheritedAttributes(type)) return false;
             CheckInherited(type, inherit);
             return info != null && IsDefined(ReflectionRecords.InfoAttributes(info), ReflectionRecords.InfoAttributeCount(info), attributeType);
         }
@@ -1510,7 +1553,7 @@ namespace CsharpcCoreLib
             s_partialReads++;
             try
             {
-                byte* info = InfoOf(type, "custom attributes");
+                byte* info = AttributeInfoOf(type);
                 bool framework = type.IsGenericParameter || IsCoreLibType(type) || !IsProgramAssembly(type);
                 if (info == null) return framework ? AttributeData(null, 0) : GetTypeCustomAttributesData(type);
                 uint described = (uint)ReflectionRecords.InfoDescribed(info);
