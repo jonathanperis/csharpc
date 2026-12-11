@@ -236,6 +236,7 @@ public sealed partial class ModuleCodeGen
             ResolveTaskMethodTables();
             FinishMethodDictionaries();
             FinishStringPool();
+            FinishMtNames();
             MarkVirtualDelegateAddressSignificant();
             MarkUnnamedAddrFunctions();
             CheckSharedGenericLeaks();
@@ -404,14 +405,17 @@ public sealed partial class ModuleCodeGen
         Llvm.AddFunctionAttribute(fn, "uwtable", 2); // C# code may throw: keep async unwind tables (ADR 0005)
         // [MethodImpl(NoInlining)] keeps cold paths (growth, throw helpers) out of hot callers: LLVM
         // otherwise inlines every internal function with a single call site, however big.
+        var aggressiveInline = (method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.AggressiveInlining) != 0;
         if ((method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.NoInlining) != 0)
             Llvm.AddFunctionAttribute(fn, "noinline");
         // [MethodImpl(AggressiveInlining)]: inlined wherever it is called, as NativeAOT does (the framework marks its small hot helpers so;
         // LLVM's cost model alone leaves Random.Next's argument check and the like as calls). LLVM still refuses recursive or
         // otherwise uninlinable bodies.
-        else if ((method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.AggressiveInlining) != 0)
+        else if (aggressiveInline)
             Llvm.AddFunctionAttribute(fn, "alwaysinline");
-        if (CoreLib.IsCoreLib(method) && OptimizeForSize(method.ContainingType))
+        if (IsColdMethod(method))
+            MarkColdForSize(fn, allowInline: aggressiveInline);
+        else if (CoreLib.IsCoreLib(method) && OptimizeForSize(method.ContainingType))
         {
             Llvm.AddFunctionAttribute(fn, "optsize");
             Llvm.AddFunctionAttribute(fn, "minsize");
@@ -442,6 +446,48 @@ public sealed partial class ModuleCodeGen
         method.IsExtern || ((method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.InternalCall) != 0 && CoreLib.IsCoreLib(method));
 
     private readonly Dictionary<INamedTypeSymbol, bool> _optimizeForSize = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, bool> _isExceptionType = new(SymbolEqualityComparer.Default);
+
+    /// <summary>Marks a cold function for code size and keeps it out of hot callers and cross-partition imports.</summary>
+    internal void MarkColdForSize(LLVMValueRef fn, bool allowInline = false)
+    {
+        Llvm.AddFunctionAttribute(fn, "cold");
+        Llvm.AddFunctionAttribute(fn, "optsize");
+        Llvm.AddFunctionAttribute(fn, "minsize");
+        if (!allowInline) Llvm.AddFunctionAttribute(fn, "noinline");
+    }
+
+    /// <summary>
+    /// Methods that run only on startup or error paths: static constructors (.cctor), finalizers,
+    /// System.SR resource getters, System.Exception subclass members, exception factories (returning
+    /// an Exception subclass), ThrowHelper classes, and [DoesNotReturn] throw helpers.
+    /// </summary>
+    private bool IsColdMethod(IMethodSymbol method)
+    {
+        if (method.MethodKind is MethodKind.StaticConstructor or MethodKind.Destructor) return true;
+        var owner = method.ContainingType;
+        if (owner is { Name: "SR", ContainingType: null, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
+            return true;
+        if (owner is { Name: "ThrowHelper" or "ThrowHelpers" }) return true;
+        if (IsExceptionType(owner)) return true;
+        if (method.IsStatic && method.MethodKind == MethodKind.Ordinary && !method.ReturnsVoid
+            && method.ReturnType is INamedTypeSymbol ret && IsExceptionType(ret))
+            return true;
+        foreach (var attr in method.OriginalDefinition.GetAttributes())
+            if (attr.AttributeClass is { Name: "DoesNotReturnAttribute", ContainingNamespace: { Name: "CodeAnalysis" } })
+                return true;
+        return false;
+    }
+
+    private bool IsExceptionType(INamedTypeSymbol? type)
+    {
+        if (type is null) return false;
+        var def = type.OriginalDefinition;
+        if (_isExceptionType.TryGetValue(def, out var cached)) return cached;
+        var result = def is { Name: "Exception", ContainingType: null, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } }
+            || IsExceptionType(def.BaseType);
+        return _isExceptionType[def] = result;
+    }
 
     /// <summary>A corelib type (or one nested in it) marked [OptimizeForSize] (corelib/Core.cs).</summary>
     private bool OptimizeForSize(INamedTypeSymbol? type)
@@ -948,7 +994,8 @@ public sealed partial class ModuleCodeGen
         var key = "dmt:" + name;
         if (_globals.TryGetValue(key, out var g)) return g;
         // Delegates compare and hash by invocation list (runtime/delegates.c), as Delegate.Equals does.
-        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), CString(name), Llvm.ConstInt(Llvm.I32, 32), Llvm.ConstInt(Llvm.I32, 1024 /* CSRT_MT_DELEGATE */),
+        var (mtName, mtNameFlag) = MtNameField(name);
+        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), mtName, Llvm.ConstInt(Llvm.I32, 32), Llvm.ConstUInt(Llvm.I32, 1024u /* CSRT_MT_DELEGATE */ | mtNameFlag),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.ConstArray(Llvm.Ptr, Runtime("csrt_object_to_string_default", Llvm.Ptr, Llvm.Ptr).Fn,
                 Runtime("csrt_delegate_equals", Llvm.I1, Llvm.Ptr, Llvm.Ptr).Fn, Runtime("csrt_delegate_get_hash_code", Llvm.I32, Llvm.Ptr).Fn));
@@ -1602,10 +1649,15 @@ public sealed partial class ModuleCodeGen
         // A library's host, or the host whose main calls __managed__Main, owns the process (and its stdio).
         var init = Runtime(Hosting.NativeLib || Hosting.SplitInit ? "csrt_init_hosted" : "csrt_init", Llvm.Void, Llvm.I32, Llvm.Ptr);
         b.Call(init.Type, init.Fn, [main.Param(0), main.Param(1)]);
+        var registerMtNamesType = Llvm.FunctionType(Llvm.Void);
+        _mtNameRegister = Module.AddFunction("csharpc.register.mtnames", registerMtNamesType);
+        Native.LLVMSetLinkage(_mtNameRegister, LLVMLinkage.Internal);
+        using (var mb = new IrBuilder(Llvm)) { mb.PositionAtEnd(mb.AppendBlock(_mtNameRegister, "entry")); mb.RetVoid(); }
+        b.Call(registerMtNamesType, _mtNameRegister, []);
         if (StackTraces is not null)
         {
             // csrt_TraceTables (src/runtime/eh.c); filled in once codegen has seen every call site.
-            var tablesType = Llvm.Struct(Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr);
+            var tablesType = Llvm.Struct(Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr);
             _traceTables = Module.AddGlobal("csharpc.trace.tables", tablesType, LlvmContext.Null(tablesType), constant: true, linkage: LLVMLinkage.Internal);
             var register = Runtime("csrt_trace_init", Llvm.Void, Llvm.Ptr);
             b.Call(register.Type, register.Fn, [_traceTables]);

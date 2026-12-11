@@ -899,8 +899,8 @@ public sealed partial class ModuleCodeGen
                 // The enum's instance field: Roslyn has no symbol for it.
                 var underlying = t.EnumUnderlyingType!;
                 var message = $"Reading 'value__' of '{t.ToDisplayString()}' through reflection is not supported by csharpc yet.";
-                var stub = SyntheticFunction(Mangler.TypeSymbol(t, "value__$reflectget"), Llvm.FunctionType(Llvm.Ptr, Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message));
-                var setStub = SyntheticFunction(Mangler.TypeSymbol(t, "value__$reflectset"), Llvm.FunctionType(Llvm.Void, Llvm.Ptr, Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message));
+                var stub = SyntheticFunction(Mangler.TypeSymbol(t, "value__$reflectget"), Llvm.FunctionType(Llvm.Ptr, Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message), cold: true);
+                var setStub = SyntheticFunction(Mangler.TypeSymbol(t, "value__$reflectset"), Llvm.FunctionType(Llvm.Void, Llvm.Ptr, Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message), cold: true);
                 entry.Fields.Add(new FieldRecordData(CString("value__"), MetadataMethodTable(t), MetadataMethodTable(underlying), stub, setStub, [], 0x606));
             }
             // CoreCLR's order: instance fields, then static ones (its FieldDescs), then constants (metadata only).
@@ -1055,11 +1055,11 @@ public sealed partial class ModuleCodeGen
     {
         var name = Mangler.TypeSymbol(e.ContainingType, e.Name + (set ? "$eventfield$reflectset" : "$eventfield$reflectget"));
         var type = set ? Llvm.FunctionType(Llvm.Void, Llvm.Ptr, Llvm.Ptr) : Llvm.FunctionType(Llvm.Ptr, Llvm.Ptr);
-        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitEventFieldAccessor(e, set, syntax)); }
+        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitEventFieldAccessor(e, set, syntax), cold: true); }
         catch (CompileError)
         {
             var message = $"{(set ? "Setting" : "Reading")} the backing field of the event '{e.ToDisplayString()}' through reflection is not supported by csharpc yet.";
-            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message));
+            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message), cold: true);
         }
     }
 
@@ -1202,13 +1202,13 @@ public sealed partial class ModuleCodeGen
         if (TypeSubstitution.IsOpen(field.ContainingType))
         {
             var openMessage = $"{(set ? "Setting" : "Reading")} the field '{field.ToDisplayString()}' of an open generic type through reflection is not possible.";
-            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(openMessage));
+            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(openMessage), cold: true);
         }
-        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitFieldAccessor(field, set, syntax)); }
+        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitFieldAccessor(field, set, syntax), cold: true); }
         catch (CompileError)
         {
             var message = $"{(set ? "Setting" : "Reading")} the field '{field.ToDisplayString()}' through reflection is not supported by csharpc yet.";
-            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message));
+            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message), cold: true);
         }
     }
 
@@ -1689,11 +1689,12 @@ public sealed partial class ModuleCodeGen
     private SyntaxNode ReflectionSyntax => _reflectionSyntax ??=
         Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.Create(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.IdentifierName("Reflection"), path: "<reflection>").GetRoot();
 
-    private LLVMValueRef SyntheticFunction(string name, LLVMTypeRef type, Action<FunctionCodeGen, SyntaxNode> body)
+    private LLVMValueRef SyntheticFunction(string name, LLVMTypeRef type, Action<FunctionCodeGen, SyntaxNode> body, bool cold = false)
     {
         var fn = Module.AddFunction(name, type);
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2);
+        if (cold) MarkColdForSize(fn);
         try { body(new FunctionCodeGen(this, null, new LoweredFunction(fn, type)), ReflectionSyntax); }
         catch
         {
@@ -1715,12 +1716,12 @@ public sealed partial class ModuleCodeGen
     {
         var name = Mangler.Method(method) + "$invoke";
         var type = Llvm.FunctionType(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
-        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitReflectionInvoker(method, syntax)); }
+        try { return SyntheticFunction(name, type, (g, syntax) => g.EmitReflectionInvoker(method, syntax), cold: true); }
         catch (CompileError error)
         {
             if (Environment.GetEnvironmentVariable("CSHARPC_TRACE") == "1") Console.Error.WriteLine($"[csharpc] no reflection invoker for {method}: {error.Message}");
             var message = $"Invoking '{method.ToDisplayString()}' through reflection is not supported by csharpc yet.";
-            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message));
+            return SyntheticFunction(name, type, (g, _) => g.EmitThrowingFactory(message), cold: true);
         }
     }
 
@@ -1732,17 +1733,17 @@ public sealed partial class ModuleCodeGen
     private LLVMValueRef AttributeFactory(AttributeInstance instance)
     {
         var name = Mangler.Method(instance.Constructor) + "$attribute";
-        try { return SyntheticFunction(name, Llvm.FunctionType(Llvm.Ptr), (g, syntax) => g.EmitAttributeFactory(instance, syntax)); }
+        try { return SyntheticFunction(name, Llvm.FunctionType(Llvm.Ptr), (g, syntax) => g.EmitAttributeFactory(instance, syntax), cold: true); }
         catch (CompileError)
         {
             var message = $"Creating the custom attribute '{instance.Constructor.ContainingType}' is not supported by csharpc yet.";
-            return SyntheticFunction(name, Llvm.FunctionType(Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message));
+            return SyntheticFunction(name, Llvm.FunctionType(Llvm.Ptr), (g, _) => g.EmitThrowingFactory(message), cold: true);
         }
     }
 
     private LLVMValueRef DefaultValueFactory(IParameterSymbol p) =>
         SyntheticFunction(Mangler.Method((IMethodSymbol)p.ContainingSymbol) + "$default" + p.Ordinal, Llvm.FunctionType(Llvm.Ptr),
-            (g, syntax) => g.EmitDefaultValueFactory(p, syntax));
+            (g, syntax) => g.EmitDefaultValueFactory(p, syntax), cold: true);
 
     // ======================================================================================
     // Delegate.Method
@@ -1795,7 +1796,7 @@ public sealed partial class ModuleCodeGen
             if (_interfaceDelegateSlots.Count > 0)
                 for (var j = 0; j < table.Interfaces.Count; j++)
                 {
-                    var (itf, members, _) = table.Interfaces[j];
+                    var (itf, members) = table.Interfaces[j];
                     if (!_interfaceDelegateSlots.TryGetValue(itf.OriginalDefinition, out var slots)) continue;
                     var dispatchKey = InterfaceDispatchKey(itf);
                     foreach (var (slot, slotKey) in slots)
@@ -1946,7 +1947,7 @@ public sealed partial class ModuleCodeGen
             if (_interfaceDelegateSlots.Count > 0)
                 for (var j = 0; j < table.Interfaces.Count; j++)
                 {
-                    var (itf, members, _) = table.Interfaces[j];
+                    var (itf, members) = table.Interfaces[j];
                     if (!_interfaceDelegateSlots.TryGetValue(itf.OriginalDefinition, out var slots)) continue;
                     var dispatchKey = InterfaceDispatchKey(itf);
                     foreach (var (slot, slotKey) in slots)

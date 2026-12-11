@@ -106,6 +106,7 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void LLVMInstructionSetDebugLoc(LLVMValueRef inst, LLVMMetadataRef loc);
     // Target NaN semantics of folded floating-point operations (CodeGen/NanFolding.cs)
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMConstBitCast(LLVMValueRef constant, LLVMTypeRef type);
+    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMConstIntToPtr(LLVMValueRef constant, LLVMTypeRef type);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetAggregateElement(LLVMValueRef constant, uint index);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAConstantFP(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMContextRef LLVMGetTypeContext(LLVMTypeRef type);

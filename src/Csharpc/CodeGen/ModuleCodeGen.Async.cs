@@ -58,9 +58,10 @@ public sealed partial class ModuleCodeGen
         string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
         var vtable = defaults.Select(d => Runtime(d, Llvm.Ptr, Llvm.Ptr).Fn).ToArray();
         var name = $"<{(isAsync ? "async " : "")}iterator of {element.ToDisplayString()}>";
+        var (iterMtName, iterMtNameFlag) = MtNameField(name);
         var init = Llvm.ConstStruct(
-            ExternalGlobal("csrt_Object_MT"), CString(name),
-            Llvm.ConstInt(Llvm.I32, 48), Llvm.ConstInt(Llvm.I32, IteratorMethodTableFlag),
+            ExternalGlobal("csrt_Object_MT"), iterMtName,
+            Llvm.ConstInt(Llvm.I32, 48), Llvm.ConstUInt(Llvm.I32, (uint)IteratorMethodTableFlag | iterMtNameFlag),
             map, Llvm.ConstInt(Llvm.I32, entries.Count), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.ConstArray(Llvm.Ptr, vtable));
         var mt = Module.AddGlobal($"csharpc.iterator{id}.MT", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
