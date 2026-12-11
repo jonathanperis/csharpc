@@ -25,6 +25,143 @@ namespace CsharpcCoreLib
             throw new NotSupportedException("csharpc: ICloneable.Clone of an array created by the runtime is not supported yet.");
     }
 
+    // Element-type-agnostic interface implementations shared by every tagged 1-D array (both reference-type
+    // and value-type elements). Only IList.get_Item, IList.set_Item, and value-type ICollection.CopyTo stay on
+    // SZArrayHelper<T>; every other non-generic array interface member compiles once here.
+    internal static class TaggedSZArrayHelper
+    {
+        public static object ICloneable_Clone(Array a) => CoreIntrinsics.CloneTaggedArray(a);
+        public static int ICollection_get_Count(Array a) => a.Length;
+        public static bool ICollection_get_IsSynchronized(Array a) => false;
+        public static object ICollection_get_SyncRoot(Array a) => a;
+        public static void ICollection_CopyTo(Array a, Array array, int index)
+        {
+            if (array != null && array.Rank != 1) throw new ArgumentException("Only single dimensional arrays are supported for the requested action.", "array");
+            ArrayChecks.Copy(a, 0, array, index, a.Length, false);
+            if (a.GetType() == array.GetType())
+            {
+                if (CoreIntrinsics.csrt_array_copy_untyped(a, 0, array, index, a.Length) == 0) return;
+            }
+            if (array is object[] objects)
+            {
+                Type srcElem = a.GetType().GetElementType();
+                if (!srcElem.IsValueType)
+                {
+                    CoreIntrinsics.csrt_array_copy_checked(a, 0, array, index, a.Length, null);
+                    return;
+                }
+                if (!ArrayChecks.AcceptsElement(array.GetType().GetElementType(), srcElem)) ArrayChecks.ThrowArrayTypeMismatch();
+                IList list = (IList)a;
+                int len = a.Length;
+                for (int i = 0; i < len; i++) objects[index + i] = list[i];
+                return;
+            }
+            if (CoreIntrinsics.csrt_array_copy_untyped(a, 0, array, index, a.Length) == 0) return;
+            throw new NotSupportedException("csharpc: Array.Copy into an array of another element type is not supported yet.");
+        }
+        public static IEnumerator IEnumerable_GetEnumerator(Array a) => new UntypedArrayEnumerator(a);
+
+        public static bool IList_get_IsReadOnly(Array a) => false;
+        public static bool IList_get_IsFixedSize(Array a) => true;
+        public static int IList_Add(Array a, object value) => throw new NotSupportedException("Collection was of a fixed size.");
+        public static bool IList_Contains(Array a, object value) => IList_IndexOf(a, value) >= 0;
+        public static void IList_Clear(Array a) => CoreIntrinsics.ClearTaggedArray(a);
+        public static int IList_IndexOf(Array a, object value)
+        {
+            IList list = (IList)a;
+            int len = a.Length;
+            for (int i = 0; i < len; i++)
+            {
+                object element = list[i];
+                if (element == null ? value == null : element.Equals(value)) return i;
+            }
+            return -1;
+        }
+        public static void IList_Insert(Array a, int index, object value) => throw new NotSupportedException("Collection was of a fixed size.");
+        public static void IList_Remove(Array a, object value) => throw new NotSupportedException("Collection was of a fixed size.");
+        public static void IList_RemoveAt(Array a, int index) => throw new NotSupportedException("Collection was of a fixed size.");
+
+        private static Array OtherOfSameType(Array a, object other)
+        {
+            if (other is Array array)
+            {
+                if (other.GetType() == a.GetType()) return array;
+                throw new NotSupportedException("csharpc: structural comparison of arrays with different element types is not supported yet.");
+            }
+            return null;
+        }
+
+        public static int IStructuralComparable_CompareTo(Array a, object other, IComparer comparer)
+        {
+            if (other == null) return 1;
+            Array o = OtherOfSameType(a, other);
+            if (o == null || a.Length != o.Length)
+                throw new ArgumentException("Object is not a array with the same number of elements as the array to compare it to.", "other");
+            IList la = (IList)a;
+            IList lo = (IList)o;
+            int i = 0, c = 0;
+            while (i < o.Length && c == 0)
+            {
+                c = comparer.Compare(la[i], lo[i]);
+                i++;
+            }
+            return c;
+        }
+
+        public static bool IStructuralEquatable_Equals(Array a, object other, IEqualityComparer comparer)
+        {
+            if (other == null) return false;
+            if (ReferenceEquals(a, other)) return true;
+            Array o = OtherOfSameType(a, other);
+            if (o == null || o.Length != a.Length) return false;
+            IList la = (IList)a;
+            IList lo = (IList)o;
+            for (int i = 0; i < o.Length; i++)
+                if (!comparer.Equals(la[i], lo[i])) return false;
+            return true;
+        }
+
+        public static int IStructuralEquatable_GetHashCode(Array a, IEqualityComparer comparer)
+        {
+            if (comparer == null) throw new ArgumentNullException("comparer");
+            IList la = (IList)a;
+            int hash = 0;
+            for (int i = a.Length >= 8 ? a.Length - 8 : 0; i < a.Length; i++)
+            {
+                uint rol5 = ((uint)hash << 5) | ((uint)hash >> 27);
+                hash = ((int)rol5 + hash) ^ comparer.GetHashCode(la[i]);
+            }
+            return hash;
+        }
+    }
+
+    internal sealed class UntypedArrayEnumerator : IEnumerator, ICloneable
+    {
+        private readonly Array _array;
+        private int _index = -1;
+
+        public UntypedArrayEnumerator(Array array) { _array = array; }
+
+        public bool MoveNext()
+        {
+            if (_index < _array.Length) _index++;
+            return _index < _array.Length;
+        }
+
+        public object Current
+        {
+            get
+            {
+                if (_index < 0) throw new InvalidOperationException("Enumeration has not started. Call MoveNext.");
+                if (_index >= _array.Length) throw new InvalidOperationException("Enumeration already finished.");
+                return ((IList)_array)[_index];
+            }
+        }
+
+        public void Reset() { _index = -1; }
+        public object Clone() => new UntypedArrayEnumerator(_array) { _index = _index };
+    }
+
     internal static class SZArrayHelper<T>
     {
         public static object ICloneable_Clone(T[] a) => a.Clone();
