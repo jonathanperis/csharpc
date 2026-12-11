@@ -337,7 +337,7 @@ namespace CsharpcCoreLib
             }
         }
 
-        public static bool Is64BitProcess => true;
+        public static bool Is64BitProcess => IntPtr.Size == 8;
         public static bool Is64BitOperatingSystem => true;
         public static int SystemPageSize => 4096;
 
