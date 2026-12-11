@@ -163,11 +163,12 @@ public sealed partial class ModuleCodeGen
             var mapInit = LlvmContext.ConstArray(entryType, entries);
             var map = Module.AddGlobal(Mangler.TypeSymbol(enumType, entries.Length == baseEntries.Length ? "BoxIMAP" : "BoxIMAPS"), Native.LLVMTypeOf(mapInit), mapInit,
                 constant: true, linkage: LLVMLinkage.Internal);
+            var (enumMtName, enumMtNameFlag) = MtNameField(DescribedName(enumType));
             Native.LLVMSetInitializer(global, Llvm.ConstStruct(
                 ExternalGlobal("csrt_Object_MT"),
-                CString(DescribedName(enumType)),
+                enumMtName,
                 Llvm.ConstInt(Llvm.I32, 8 + (long)Types.Target.SizeOf(valueType)),
-                Llvm.ConstInt(Llvm.I32, 64 | 128 /* CSRT_MT_VALUE_TYPE | CSRT_MT_ENUM */),
+                Llvm.ConstUInt(Llvm.I32, 64u | 128u /* CSRT_MT_VALUE_TYPE | CSRT_MT_ENUM */ | enumMtNameFlag),
                 map, Llvm.ConstInt(Llvm.I32, entries.Length), Llvm.ConstInt(Llvm.I32, ElementKind(underlying)),
                 LlvmContext.ConstArray(Llvm.Ptr, thunk, Runtime("csrt_valuetype_equals", Llvm.I1, Llvm.Ptr, Llvm.Ptr).Fn,
                     hashThunk)));
@@ -285,8 +286,9 @@ public sealed partial class ModuleCodeGen
         string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
         var slots = defaults.Select(d => Runtime(d, Llvm.Ptr, Llvm.Ptr).Fn).ToArray();
         var elementType = array.ElementType;
-        var flags = (Optimizations.HoldsNoReferences(elementType) ? 8 /* CSRT_MT_NO_REFERENCES */ : 0) | ArrayElementFlags(elementType);
-        return Llvm.ConstStruct(ExternalGlobal("csrt_Array_MT"), CString(array.Name), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, flags),
+        var flags = (uint)((Optimizations.HoldsNoReferences(elementType) ? 8 /* CSRT_MT_NO_REFERENCES */ : 0) | ArrayElementFlags(elementType));
+        var (arrMtName, arrMtNameFlag) = MtNameField(array.Name);
+        return Llvm.ConstStruct(ExternalGlobal("csrt_Array_MT"), arrMtName, Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, flags | arrMtNameFlag),
             // reserved = the element size (Array.CreateInstanceFromArrayType allocates from the Type: csrt.c).
             interfaceMap, Llvm.ConstInt(Llvm.I32, interfaceCount), Llvm.ConstInt(Llvm.I32, (long)Types.Target.SizeOf(Types.Storage(elementType))),
             LlvmContext.ConstArray(Llvm.Ptr, slots), array.Element);
@@ -349,9 +351,10 @@ public sealed partial class ModuleCodeGen
         var flags = 32 /* CSRT_MT_MDARRAY */ | (Optimizations.HoldsNoReferences(array.ElementType) ? 8 /* CSRT_MT_NO_REFERENCES */ : 0)
             | (array.ElementType.IsReferenceType ? 512 /* CSRT_MT_REFERENCE_ELEMENTS */ : 0);
         var name = ClrName(array);
+        var (mdMtName, mdMtNameFlag) = MtNameField(name);
         var element = LlvmContext.Null(Llvm.Ptr);
-        LLVMValueRef Init(LLVMValueRef map, int count) => Llvm.ConstStruct(ExternalGlobal("csrt_Array_MT"), CString(name),
-            Llvm.ConstInt(Llvm.I32, (long)Types.Target.SizeOf(Types.Storage(array.ElementType))), Llvm.ConstInt(Llvm.I32, flags),
+        LLVMValueRef Init(LLVMValueRef map, int count) => Llvm.ConstStruct(ExternalGlobal("csrt_Array_MT"), mdMtName,
+            Llvm.ConstInt(Llvm.I32, (long)Types.Target.SizeOf(Types.Storage(array.ElementType))), Llvm.ConstUInt(Llvm.I32, (uint)flags | mdMtNameFlag),
             map, Llvm.ConstInt(Llvm.I32, count), Llvm.ConstInt(Llvm.I32, array.Rank) /* reserved = rank */,
             LlvmContext.ConstArray(Llvm.Ptr, slots), element);
         var init = Init(LlvmContext.Null(Llvm.Ptr), 0);
@@ -387,7 +390,8 @@ public sealed partial class ModuleCodeGen
     private LLVMValueRef NameOnlyMethodTable(string key, string name, int flags, ITypeSymbol type)
     {
         if (_arrayMethodTables.TryGetValue(key, out var existing)) return existing;
-        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), CString(name), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, flags),
+        var (typeMtName, typeMtNameFlag) = MtNameField(name);
+        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), typeMtName, Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, (uint)flags | typeMtNameFlag),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0));
         var global = Module.AddGlobal("csrt.typemt." + name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         RegisterTypeMethodTable(global, type);

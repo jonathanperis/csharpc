@@ -236,6 +236,7 @@ public sealed partial class ModuleCodeGen
             ResolveTaskMethodTables();
             FinishMethodDictionaries();
             FinishStringPool();
+            FinishMtNames();
             CheckSharedGenericLeaks();
         }
         finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); }
@@ -946,7 +947,8 @@ public sealed partial class ModuleCodeGen
         var key = "dmt:" + name;
         if (_globals.TryGetValue(key, out var g)) return g;
         // Delegates compare and hash by invocation list (runtime/delegates.c), as Delegate.Equals does.
-        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), CString(name), Llvm.ConstInt(Llvm.I32, 32), Llvm.ConstInt(Llvm.I32, 1024 /* CSRT_MT_DELEGATE */),
+        var (mtName, mtNameFlag) = MtNameField(name);
+        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), mtName, Llvm.ConstInt(Llvm.I32, 32), Llvm.ConstUInt(Llvm.I32, 1024u /* CSRT_MT_DELEGATE */ | mtNameFlag),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.ConstArray(Llvm.Ptr, Runtime("csrt_object_to_string_default", Llvm.Ptr, Llvm.Ptr).Fn,
                 Runtime("csrt_delegate_equals", Llvm.I1, Llvm.Ptr, Llvm.Ptr).Fn, Runtime("csrt_delegate_get_hash_code", Llvm.I32, Llvm.Ptr).Fn));
@@ -1600,6 +1602,11 @@ public sealed partial class ModuleCodeGen
         // A library's host, or the host whose main calls __managed__Main, owns the process (and its stdio).
         var init = Runtime(Hosting.NativeLib || Hosting.SplitInit ? "csrt_init_hosted" : "csrt_init", Llvm.Void, Llvm.I32, Llvm.Ptr);
         b.Call(init.Type, init.Fn, [main.Param(0), main.Param(1)]);
+        var registerMtNamesType = Llvm.FunctionType(Llvm.Void);
+        _mtNameRegister = Module.AddFunction("csharpc.register.mtnames", registerMtNamesType);
+        Native.LLVMSetLinkage(_mtNameRegister, LLVMLinkage.Internal);
+        using (var mb = new IrBuilder(Llvm)) { mb.PositionAtEnd(mb.AppendBlock(_mtNameRegister, "entry")); mb.RetVoid(); }
+        b.Call(registerMtNamesType, _mtNameRegister, []);
         if (StackTraces is not null)
         {
             // csrt_TraceTables (src/runtime/eh.c); filled in once codegen has seen every call site.
