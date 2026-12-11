@@ -114,24 +114,72 @@ public sealed record IlType(ITypeSymbol Type, bool IsByRef = false, bool IsPinne
 }
 
 /// <summary>Generic parameters visible in a signature: !n (the type's, outermost first) and !!n (the method's).</summary>
-public readonly record struct IlGenericContext(ImmutableArray<ITypeSymbol> TypeParameters, ImmutableArray<ITypeSymbol> MethodParameters)
+public readonly struct IlGenericContext : IEquatable<IlGenericContext>
 {
+    public ImmutableArray<ITypeSymbol> TypeParameters { get; }
+    public ImmutableArray<ITypeSymbol> MethodParameters { get; }
+    private readonly int _hash;
+
+    public IlGenericContext(ImmutableArray<ITypeSymbol> typeParameters, ImmutableArray<ITypeSymbol> methodParameters)
+    {
+        TypeParameters = typeParameters.IsDefault ? [] : typeParameters;
+        MethodParameters = methodParameters.IsDefault ? [] : methodParameters;
+        if (TypeParameters.IsEmpty && MethodParameters.IsEmpty) { _hash = 0; return; }
+        var hash = new HashCode();
+        hash.Add(TypeParameters.Length);
+        foreach (var t in TypeParameters) hash.Add(t, SymbolEqualityComparer.Default);
+        hash.Add(MethodParameters.Length);
+        foreach (var m in MethodParameters) hash.Add(m, SymbolEqualityComparer.Default);
+        _hash = hash.ToHashCode();
+    }
+
+    public bool Equals(IlGenericContext other) =>
+        _hash == other._hash && SameSequence(TypeParameters, other.TypeParameters) && SameSequence(MethodParameters, other.MethodParameters);
+
+    public override bool Equals(object? obj) => obj is IlGenericContext other && Equals(other);
+
+    public override int GetHashCode() => _hash;
+
+    public static bool operator ==(IlGenericContext left, IlGenericContext right) => left.Equals(right);
+    public static bool operator !=(IlGenericContext left, IlGenericContext right) => !left.Equals(right);
+
+    private static bool SameSequence(ImmutableArray<ITypeSymbol> a, ImmutableArray<ITypeSymbol> b)
+    {
+        if (a.IsDefault) a = [];
+        if (b.IsDefault) b = [];
+        if (a == b) return true;
+        if (a.Length != b.Length) return false;
+        for (var i = 0; i < a.Length; i++)
+            if (!SymbolEqualityComparer.Default.Equals(a[i], b[i])) return false;
+        return true;
+    }
+
     /// <summary>The context inside a definition: its containing types' parameters and its own.</summary>
     public static IlGenericContext For(ISymbol member)
     {
         var method = member as IMethodSymbol;
         var type = member as INamedTypeSymbol ?? member.ContainingType;
+        var methodParams = method is null ? [] : method.OriginalDefinition.TypeParameters;
         return new IlGenericContext(TypeParametersOf(type?.OriginalDefinition),
-            method is null ? [] : [.. method.OriginalDefinition.TypeParameters]);
+            methodParams.IsEmpty ? [] : ImmutableArray<ITypeSymbol>.CastUp(methodParams));
     }
 
     public static ImmutableArray<ITypeSymbol> TypeParametersOf(INamedTypeSymbol? type)
     {
         if (type is null) return [];
+        if (type.ContainingType is null)
+            return type.TypeParameters.IsEmpty ? [] : ImmutableArray<ITypeSymbol>.CastUp(type.TypeParameters);
+        var count = 0;
+        for (var t = type; t is not null; t = t.ContainingType) count += t.TypeParameters.Length;
+        if (count == 0) return [];
+        if (count == type.TypeParameters.Length)
+            return ImmutableArray<ITypeSymbol>.CastUp(type.TypeParameters);
         var chain = new List<INamedTypeSymbol>();
         for (var t = type; t is not null; t = t.ContainingType) chain.Add(t);
-        chain.Reverse();
-        return [.. chain.SelectMany(t => t.TypeParameters)];
+        var builder = ImmutableArray.CreateBuilder<ITypeSymbol>(count);
+        for (var i = chain.Count - 1; i >= 0; i--)
+            foreach (var p in chain[i].TypeParameters) builder.Add(p);
+        return builder.MoveToImmutable();
     }
 }
 
@@ -161,6 +209,7 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     private Dictionary<string, IAssemblySymbol> _referenced = [];
     private Dictionary<int, ISymbol>? _byToken;
     private readonly Dictionary<EntityHandle, INamedTypeSymbol> _typeRefs = [];
+    private readonly Dictionary<(TypeSpecificationHandle, IlGenericContext), IlType> _typeSpecs = [];
     private readonly Dictionary<(EntityHandle, IlGenericContext), ISymbol> _members = [];
 
     internal IlAssembly(string path, PEReader pe, MetadataReader reader, MetadataReference reference)
@@ -181,6 +230,7 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         _referenced = referenced;
         _byToken = null;
         _typeRefs.Clear();
+        _typeSpecs.Clear();
         _members.Clear();
         DecodedBodies.Clear();
     }
@@ -427,7 +477,9 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
             case HandleKind.TypeReference:
                 return new IlType(ResolveTypeReference((TypeReferenceHandle)handle));
             case HandleKind.TypeSpecification:
-                return Reader.GetTypeSpecification((TypeSpecificationHandle)handle).DecodeSignature(this, context);
+                var spec = (TypeSpecificationHandle)handle;
+                if (_typeSpecs.TryGetValue((spec, context), out var cachedSpec)) return cachedSpec;
+                return _typeSpecs[(spec, context)] = Reader.GetTypeSpecification(spec).DecodeSignature(this, context);
             default:
                 throw new IlException($"token 0x{MetadataTokens.GetToken(handle):X8} is not a type");
         }
@@ -578,6 +630,8 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     public ISymbol ResolveMember(int token, IlGenericContext context)
     {
         var handle = MetadataTokens.EntityHandle(token);
+        if (handle.Kind == HandleKind.MethodDefinition)
+            return Definition(handle) ?? throw new IlException($"member 0x{token:X8} has no symbol (unsupported signature?)");
         if (_members.TryGetValue((handle, context), out var cached)) return cached;
         ISymbol result = handle.Kind switch
         {
@@ -670,7 +724,9 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
             foreach (var candidate in t.GetMembers(name).OfType<IMethodSymbol>())
             {
                 if (candidate.Arity != arity || candidate.IsStatic == header.IsInstance) continue;
-                var signature = reference.DecodeMethodSignature(this, typeContext with { MethodParameters = [.. candidate.TypeParameters] });
+                var signature = reference.DecodeMethodSignature(this, candidate.TypeParameters.IsEmpty
+                    ? typeContext
+                    : new IlGenericContext(typeContext.TypeParameters, ImmutableArray<ITypeSymbol>.CastUp(candidate.TypeParameters)));
                 if (Matches(candidate, signature)) return OnConstructed(owner, candidate);
             }
         }
@@ -762,7 +818,9 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
             foreach (var candidate in container.GetMembers(name).OfType<IMethodSymbol>())
             {
                 if (candidate.Arity != arity) continue;
-                var signature = reference.DecodeMethodSignature(this, typeContext with { MethodParameters = [.. candidate.TypeParameters] });
+                var signature = reference.DecodeMethodSignature(this, candidate.TypeParameters.IsEmpty
+                    ? typeContext
+                    : new IlGenericContext(typeContext.TypeParameters, ImmutableArray<ITypeSymbol>.CastUp(candidate.TypeParameters)));
                 if (!header.IsInstance && candidate.IsStatic && Matches(candidate, signature))
                     return container.IsGenericType && owner.IsGenericType ? (IMethodSymbol)OnConstructed(container.Construct([.. owner.TypeArguments]), candidate) : candidate;
                 if (header.IsInstance && !declaration.MembersOnly && !candidate.IsStatic && Matches(candidate, signature))
