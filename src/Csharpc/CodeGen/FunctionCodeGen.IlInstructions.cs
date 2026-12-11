@@ -431,7 +431,7 @@ public sealed partial class FunctionCodeGen
                 var obj = IlRef(Pop());
                 var st = S(type);
                 if (TypeMapper.IsNullable(st)) throw new IlException("unbox to Nullable<T> (by address)");
-                Push(new IlEntry(IlKind.ByRef, CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], obj, TypeTestMethodTable(st) ?? MethodTableFor(st, IlAt())), type));
+                Push(new IlEntry(IlKind.ByRef, CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], obj, SharedHandleOf(SharedHandle.Cast, st) ?? TypeTestMethodTable(st) ?? MethodTableFor(st, IlAt())), type));
                 return false;
             }
             case ILOpCode.Castclass:
