@@ -303,6 +303,8 @@ public sealed partial class ModuleCodeGen
         if (exact is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsStatic: false } named && IsUserType(named)
             && !TypeSubstitution.IsOpen(named))
             NoteConstructed(GetLayout(named).MethodTable);
+        else
+            NoteStructBoxed(exact);
     }
 
     private readonly Dictionary<IMethodSymbol, SharedDictionary> _methodSharedDictionaries = new(SymbolEqualityComparer.Default);
@@ -601,6 +603,7 @@ public sealed partial class ModuleCodeGen
             case SharedHandle.Cast:
                 // (a T[] can be cast to the interfaces arrays implement: IlCastClass / IsInstance request them for a known target)
                 if (exact is INamedTypeSymbol { TypeKind: TypeKind.Interface } itf) RequestArrayInterface(itf);
+                NoteStructBoxed(exact);
                 return FunctionCodeGen.MethodTableFor(this, exact, null!);
             case SharedHandle.CastOrNull:
                 if (exact is INamedTypeSymbol { TypeKind: TypeKind.Interface } itf2) RequestArrayInterface(itf2);

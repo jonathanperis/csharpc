@@ -244,6 +244,7 @@ public sealed partial class ModuleCodeGen
         if ((previous | kinds) == previous) return;
         _damMarks[type] = previous | kinds;
         _damQueue.Enqueue(type);
+        if ((kinds & DamConstructors) != 0) NoteStructBoxed(type);
         if (type is INamedTypeSymbol { IsGenericType: true, IsDefinition: true }) _closedServicesScanned = 0; // its instantiations too
     }
 
@@ -258,7 +259,7 @@ public sealed partial class ModuleCodeGen
         if (comma >= 0 && name.IndexOf('[') < 0) name = name[..comma];
         if (name.IndexOfAny(['[', '*', '&']) >= 0) return;
         if (Compilation.GetTypeByMetadataName(name.Trim()) is not { } type || type.IsGenericType || type.TypeKind == TypeKind.Error) return;
-        try { MetadataMethodTable(type); }
+        try { MetadataMethodTable(type); NoteStructBoxed(type); }
         catch (CompileError) { }
     }
 
