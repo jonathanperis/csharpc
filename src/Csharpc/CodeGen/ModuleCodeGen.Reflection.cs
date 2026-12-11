@@ -2266,7 +2266,7 @@ public sealed partial class ModuleCodeGen
                 ConstTable("csharpc.delegatesignature.parameters", Llvm.Ptr, s.Parameters), Llvm.ConstInt(Llvm.I32, s.Parameters.Count), Llvm.ConstInt(Llvm.I32, 0))).ToList();
             Native.LLVMSetInitializer(_delegateSignatureTable, Header(ConstTable("csharpc.delegatesignatures.entries", DelegateSignatureType, entries), entries.Count));
         }
-        if (!_delegateMethodTable.IsNull)
+        if (!_delegateMethodTable.IsNull && !TryEmitCompressedDelegateMethodTable())
         {
             var entries = new List<LLVMValueRef>();
             foreach (var (fn, record) in _delegateMethods.Values)
@@ -2276,7 +2276,7 @@ public sealed partial class ModuleCodeGen
             }
             Native.LLVMSetInitializer(_delegateMethodTable, Header(ConstTable("csharpc.delegatemethods.entries", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), entries), entries.Count));
         }
-        if (!_virtualDelegateMethodTable.IsNull)
+        if (!_virtualDelegateMethodTable.IsNull && !TryEmitCompressedVirtualDelegateMethodTable())
         {
             var entries = new List<LLVMValueRef>();
             var recordGlobals = new Dictionary<MethodRecordData, LLVMValueRef>(ReferenceEqualityComparer.Instance);

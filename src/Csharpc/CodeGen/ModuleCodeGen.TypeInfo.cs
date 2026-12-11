@@ -296,13 +296,13 @@ public sealed partial class ModuleCodeGen
             var types = new List<LLVMValueRef>();
             var codes = new List<uint>();
             var compositions = new List<uint>();
-            var strings = new List<LLVMValueRef>();
+            var stringTexts = new List<string>();
             var stringIndex = new Dictionary<string, uint>(StringComparer.Ordinal);
             uint String(string text)
             {
                 if (stringIndex.TryGetValue(text, out var known)) return known;
-                strings.Add(CString(text));
-                return stringIndex[text] = (uint)strings.Count - 1;
+                stringTexts.Add(text);
+                return stringIndex[text] = (uint)stringTexts.Count - 1;
             }
             var arguments = new List<(int Position, LLVMValueRef Mt)>(); // type indices into `types`, once its entries are all known
             // The method table of each described type (by its .NET type), for composed names' arguments.
@@ -372,13 +372,76 @@ public sealed partial class ModuleCodeGen
                 codes[i] = (offset << 2) | 3u;
             }
             var narrowCodes = codes.All(c => c <= ushort.MaxValue);
-            var encodedCodes = narrowCodes
-                ? TablePart("csharpc.typenames.codes", Llvm.I16, [.. codes.Select(w => Llvm.ConstUInt(Llvm.I16, w))])
-                : TablePart("csharpc.typenames.codes", Llvm.I32, [.. codes.Select(w => Llvm.ConstUInt(Llvm.I32, w))]);
-            var encodedCompositions = TablePart("csharpc.typenames.compositions", Llvm.I8, [.. compBytes.Select(b => Llvm.ConstUInt(Llvm.I8, b))]);
-            Native.LLVMSetInitializer(_typeNameTable, Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, codes.Count), Llvm.ConstInt(Llvm.I32, narrowCodes ? 1 : 0),
-                TablePart("csharpc.typenames.types", Llvm.Ptr, types), encodedCodes, TablePart("csharpc.typenames.strings", Llvm.Ptr, strings), encodedCompositions));
+            var typesGlobal = TablePart("csharpc.typenames.types", Llvm.Ptr, types);
+            var codesBytes = codes.Count * (narrowCodes ? 2 : 4);
+            var rawStrings = new MemoryStream();
+            foreach (var s in stringTexts)
+            {
+                var utf8 = System.Text.Encoding.UTF8.GetBytes(s);
+                rawStrings.Write(utf8, 0, utf8.Length);
+                rawStrings.WriteByte(0);
+            }
+            var rawTotal = codesBytes + compBytes.Count + (int)rawStrings.Length;
+            var emittedCompressed = false;
+            if (!_mtNameRegister.IsNull && rawTotal > 4096)
+            {
+                var raw = new byte[rawTotal];
+                if (narrowCodes)
+                    for (var i = 0; i < codes.Count; i++)
+                        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(raw.AsSpan(i * 2, 2), (ushort)codes[i]);
+                else
+                    for (var i = 0; i < codes.Count; i++)
+                        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(i * 4, 4), codes[i]);
+                if (compBytes.Count > 0)
+                    compBytes.CopyTo(raw, codesBytes);
+                if (rawStrings.Length > 0)
+                    Buffer.BlockCopy(rawStrings.GetBuffer(), 0, raw, codesBytes + compBytes.Count, (int)rawStrings.Length);
+                var blob = new MemoryStream();
+                using (var deflate = new System.IO.Compression.DeflateStream(blob, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
+                    deflate.Write(raw, 0, raw.Length);
+                if (blob.Length + 16 < rawTotal)
+                {
+                    var blobInit = Llvm.ConstBytes(blob.ToArray());
+                    var blobGlobal = Module.AddGlobal("csharpc.typenames.blob", Native.LLVMTypeOf(blobInit), blobInit, constant: true, linkage: LLVMLinkage.Private);
+                    Native.LLVMSetUnnamedAddress(blobGlobal, 2);
+                    var compInit = Llvm.ConstStruct(
+                        Llvm.ConstUInt(Llvm.I32, checked((uint)blob.Length)),
+                        Llvm.ConstUInt(Llvm.I32, checked((uint)raw.Length)),
+                        Llvm.ConstUInt(Llvm.I32, checked((uint)stringTexts.Count)),
+                        Llvm.ConstUInt(Llvm.I32, checked((uint)compBytes.Count)));
+                    var compGlobal = Module.AddGlobal("csharpc.typenames.compressed", Native.LLVMTypeOf(compInit), compInit, constant: true, linkage: LLVMLinkage.Private);
+                    Native.LLVMSetUnnamedAddress(compGlobal, 2);
+                    Native.LLVMSetInitializer(_typeNameTable, Llvm.ConstStruct(
+                        Llvm.ConstInt(Llvm.I32, codes.Count),
+                        Llvm.ConstInt(Llvm.I32, (narrowCodes ? 1 : 0) | 2),
+                        typesGlobal, compGlobal, LlvmContext.Null(Llvm.Ptr), blobGlobal));
+                    EnableTypeInfoCompression();
+                    emittedCompressed = true;
+                }
+            }
+            if (!emittedCompressed)
+            {
+                var strings = stringTexts.Select(CString).ToList();
+                var encodedCodes = narrowCodes
+                    ? TablePart("csharpc.typenames.codes", Llvm.I16, [.. codes.Select(w => Llvm.ConstUInt(Llvm.I16, w))])
+                    : TablePart("csharpc.typenames.codes", Llvm.I32, [.. codes.Select(w => Llvm.ConstUInt(Llvm.I32, w))]);
+                var encodedCompositions = TablePart("csharpc.typenames.compositions", Llvm.I8, [.. compBytes.Select(b => Llvm.ConstUInt(Llvm.I8, b))]);
+                Native.LLVMSetInitializer(_typeNameTable, Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, codes.Count), Llvm.ConstInt(Llvm.I32, narrowCodes ? 1 : 0),
+                    typesGlobal, encodedCodes, TablePart("csharpc.typenames.strings", Llvm.Ptr, strings), encodedCompositions));
+            }
         }
+    }
+
+    private bool _typeInfoCompressionEnabled;
+
+    private void EnableTypeInfoCompression()
+    {
+        if (_typeInfoCompressionEnabled) return;
+        _typeInfoCompressionEnabled = true;
+        using var rb = new IrBuilder(Llvm);
+        rb.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_mtNameRegister)));
+        var enable = Runtime("csrt_typeinfo_enable_compression", Llvm.Void);
+        rb.Call(enable.Type, enable.Fn, []);
     }
 
     private LLVMValueRef TablePart(string name, LLVMTypeRef type, List<LLVMValueRef> entries)
@@ -677,10 +740,7 @@ public sealed partial class ModuleCodeGen
                 Native.LLVMSetUnnamedAddress(recordsGlobal, 2);
                 refsGlobal = LlvmContext.Null(Llvm.Ptr);
                 compSize = checked((uint)blob.Length);
-                using var rb = new IrBuilder(Llvm);
-                rb.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_mtNameRegister)));
-                var enable = Runtime("csrt_typeinfo_enable_compression", Llvm.Void);
-                rb.Call(enable.Type, enable.Fn, []);
+                EnableTypeInfoCompression();
             }
             else
             {
