@@ -47,10 +47,12 @@ public sealed partial class ModuleCodeGen
             var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, slots);
             var table = Module.AddGlobal($"csharpc.iterator{id}.itbl{entries.Count}", Native.LLVMTypeOf(slotsInit), slotsInit,
                 constant: true, linkage: LLVMLinkage.Internal);
+            Native.LLVMSetUnnamedAddress(table, 2);
             entries.Add(LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(itf), table));
         }
         var mapInit = LlvmContext.ConstArray(entryType, [.. entries]);
         var map = Module.AddGlobal($"csharpc.iterator{id}.imap", Native.LLVMTypeOf(mapInit), mapInit, constant: true, linkage: LLVMLinkage.Internal);
+        Native.LLVMSetUnnamedAddress(map, 2);
 
         string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
         var vtable = defaults.Select(d => Runtime(d, Llvm.Ptr, Llvm.Ptr).Fn).ToArray();

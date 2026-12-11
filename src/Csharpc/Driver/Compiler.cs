@@ -160,6 +160,11 @@ public sealed class Compiler(CompilerOptions options)
             NanFolding.SetTarget(target.Triple);
             var guardedNaNs = NanFolding.Guard(module.Ref);
             Phase($"guard {guardedNaNs} floating-point operation(s) against NaN folding");
+            if (!options.Debug)
+            {
+                module.RunPasses("mergefunc,constmerge,globaldce", target);
+                Phase("merge identical functions and constants (pre-opt)");
+            }
             // The type data's function pointers stay out of the inliner's call graph (TypeDataDetach).
             var detached = TypeDataDetach.Detach(module, llvm);
             // Large executables: optimization and the backend run per partition, on several threads
@@ -178,6 +183,7 @@ public sealed class Compiler(CompilerOptions options)
                 var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
                 Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
                 TypeDataDetach.Reattach(module, detached, target);
+                if (!options.Debug) module.RunPasses("mergefunc,constmerge,globaldce", target);
                 Phase($"optimize ({pipeline}){(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}");
             }
             else Phase($"optimize ({pipeline}) and codegen, {prebuiltObjects.Count} partitions");
