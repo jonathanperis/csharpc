@@ -173,14 +173,17 @@ public static class ParallelCodegen
         var context = LLVMContextCreate();
         try
         {
+            if (Environment.GetEnvironmentVariable("CSHARPC_KEEP_VALUE_NAMES") != "1")
+                LLVMContextSetDiscardValueNames(context, 1);
             // A target machine must not emit two modules at once: one per partition.
             using var machine = target.CreateSibling();
             var clock = System.Diagnostics.Stopwatch.StartNew();
             LLVMModuleRef m;
             lock (MemoryBudget.ParseGate)
             {
-                m = image.Parse(context, "parallel code generation");
-                log?.Invoke($"partition {partition} parsed in {clock.ElapsedMilliseconds} ms, rss {Rss()} MB");
+                clock.Restart();
+                m = image.ParseLazy(context, "parallel code generation");
+                log?.Invoke($"partition {partition} opened in {clock.ElapsedMilliseconds} ms, rss {Rss()} MB");
                 clock.Restart();
                 try { Prune(m, partition, owned, machine); }
                 catch { LLVMDisposeModule(m); throw; }
@@ -217,6 +220,10 @@ public static class ParallelCodegen
     {
         for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
             if (LLVMIsDeclaration(fn) == 0 && !owned.Contains(TakeName(fn))) MakeAvailableExternally(fn);
+        // Strip unowned function bodies before materializing owned functions so their bitcode blocks
+        // are never parsed, while keeping every global alive until BitcodeReader finishes reading.
+        LlvmModule.RunPasses(m, "elim-avail-extern", target);
+        BitcodeImage.MaterializeDefinitions(m);
         if (partition != 0)
         {
             List<LLVMValueRef> llvmGlobals = [];
@@ -228,11 +235,9 @@ public static class ParallelCodegen
             }
             foreach (var g in llvmGlobals) LLVMDeleteGlobal(g);
             unsafe { LLVMSetModuleInlineAsm2(m, null, 0); }
+            LlvmModule.RunPasses(m, "elim-avail-extern", target);
+            DropUnusedDeclarations(m);
         }
-        // Deletes the bodies and initializers in place (definitions become external declarations,
-        // keeping their attributes); the code that refers to them is untouched.
-        LlvmModule.RunPasses(m, "elim-avail-extern", target);
-        if (partition != 0) DropUnusedDeclarations(m);
     }
 
     /// <summary>
