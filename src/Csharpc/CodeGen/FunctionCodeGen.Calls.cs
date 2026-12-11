@@ -368,6 +368,9 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef EmitUserCall(IMethodSymbol target, LLVMValueRef self, bool selfIsNonNull,
         ImmutableArray<IArgumentOperation> arguments, bool isVirtual, LLVMValueRef[]? extraArgs = null, IOperation? receiver = null)
     {
+        if (IsDefaultComparerGetter(target) && _m.IsCanonDependent(target.ContainingType)
+            && SharedHandleOf(SharedHandle.DefaultComparer, target.ContainingType) is { } comparerGetter)
+            return _b.Call(L.FunctionType(L.Ptr), comparerGetter, []);
         var hasThis = ModuleCodeGen.HasThis(target);
         // A corelib [ShadowInstance] static implementing a library instance method: the receiver is its
         // first parameter, and the call site's arguments (ordinals of the library method) shift by one.
