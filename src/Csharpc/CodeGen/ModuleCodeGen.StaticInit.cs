@@ -46,8 +46,7 @@ public sealed partial class ModuleCodeGen
         var fn = Module.AddFunction("__csharpc_class_init_slow", type);
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2);
-        Llvm.AddFunctionAttribute(fn, "noinline");
-        Llvm.AddFunctionAttribute(fn, "cold");
+        MarkColdForSize(fn);
         _pendingClassInitSlow = true;
         return (_classInitSlow = new LoweredFunction(fn, type)).Value;
     }
@@ -61,8 +60,7 @@ public sealed partial class ModuleCodeGen
         var fn = Module.AddFunction("__csharpc_class_init_slow_desc", type);
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2);
-        Llvm.AddFunctionAttribute(fn, "noinline");
-        Llvm.AddFunctionAttribute(fn, "cold");
+        MarkColdForSize(fn);
         _pendingClassInitSlowDesc = true;
         return (_classInitSlowDesc = new LoweredFunction(fn, type)).Value;
     }
@@ -216,6 +214,7 @@ public sealed partial class ModuleCodeGen
             var bodyFn = Module.AddFunction("__csharpc_cctor_body." + name, bodyType);
             Native.LLVMSetLinkage(bodyFn, LLVMLinkage.Internal);
             Llvm.AddFunctionAttribute(bodyFn, "uwtable", 2);
+            MarkColdForSize(bodyFn);
             wrapperBody = new LoweredFunction(bodyFn, bodyType);
             body = bodyFn;
             arg = LlvmContext.Null(Llvm.Ptr);

@@ -34,8 +34,8 @@ public static class ParallelOptimize
     private const long UnitInstructions = 200_000;
     private const int MaxPartitions = 8;
     /// <summary>Callees up to this size are copied into the partitions that call them.</summary>
-    private const int ImportInstructions = 80;
-    private const int ImportDepth = 3;
+    private const int ImportInstructions = 40;
+    private const int ImportDepth = 2;
     private const string Prefix = "__csp_";
     private const LLVMLinkage AvailableExternally = (LLVMLinkage)1;
 
@@ -246,6 +246,7 @@ public static class ParallelOptimize
 
     private static bool Importable(LLVMValueRef fn, int size) =>
         !Ir.HasEnumAttribute(fn, "presplitcoroutine") && !Ir.HasEnumAttribute(fn, "noinline") && !Ir.HasEnumAttribute(fn, "optnone")
+        && !Ir.HasEnumAttribute(fn, "cold") && !Ir.HasEnumAttribute(fn, "minsize")
         && (size <= ImportInstructions || Ir.HasEnumAttribute(fn, "alwaysinline"));
 
     private static bool IsCopyableConstant(LLVMValueRef g) =>
