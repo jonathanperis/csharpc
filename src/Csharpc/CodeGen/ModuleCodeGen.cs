@@ -468,7 +468,7 @@ public sealed partial class ModuleCodeGen
         var owner = method.ContainingType;
         if (owner is { Name: "SR", ContainingType: null, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
             return true;
-        if (owner is { Name: "ThrowHelper" or "ThrowHelpers" }) return true;
+        if (owner is { Name: "ThrowHelper" or "ThrowHelpers" or "LibraryThrowHelper" }) return true;
         if (IsExceptionType(owner)) return true;
         if (method.IsStatic && method.MethodKind == MethodKind.Ordinary && !method.ReturnsVoid
             && method.ReturnType is INamedTypeSymbol ret && IsExceptionType(ret))
