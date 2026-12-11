@@ -184,6 +184,8 @@ public sealed partial class FunctionCodeGen
         if (IlDefaultComparerCall(method, receiver, args) is { } inlined) return inlined;
         // A non-virtual call to a virtual method on `this` is C#'s `base.M()`.
         var baseCall = !isVirtual && receiver is { IsThis: true } && (method.IsVirtual || method.IsOverride || method.IsAbstract);
+        if (constrained is null && TryDirectIlUserCall(method, mapped, receiver, args, isVirtual && !baseCall, baseCall, out var directResult))
+            return directResult;
         var instance = receiver is null ? null : IlReceiver(method, receiver, constrained, baseCall);
         // An interface call on an array (IL converts T[] / Array to IList implicitly, without an instruction):
         // the arrays' interface maps must include it, as for a source conversion.
@@ -263,6 +265,116 @@ public sealed partial class FunctionCodeGen
         if (IsDefaultComparerGetter(method)) { _eraseIfUnused.Add(result); return pushed with { IsDefaultComparer = true }; }
         // Remember Delegate.Combine/Remove results: the cast that follows them cannot fail (see castclass).
         return method is { Name: "Combine" or "Remove", ContainingType.Name: "Delegate", IsStatic: true } ? pushed with { Symbol = method } : pushed;
+    }
+
+    /// <summary>
+    /// Fast path for ordinary user/corelib/IL calls from IL: emits the call directly without allocating
+    /// synthetic IlInvocationOperation / IlArgumentOperation / IlValueOperation wrappers or walking
+    /// EmitInvocation's source/intrinsic pre-dispatch chain. Falls back whenever any special lowering
+    /// (reflection, intrinsics, operators, Nullable/Tuple/Span, [UnsafeAccessor], [RequiresUnreferencedCode],
+    /// [ShadowInstance], or ordinal comparison variants) could apply.
+    /// </summary>
+    private bool TryDirectIlUserCall(IMethodSymbol method, IMethodSymbol mapped, IlEntry? receiver, IlEntry[] args,
+        bool isVirtual, bool baseCall, out IlEntry? result)
+    {
+        result = null;
+        if (method.MethodKind is not (MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet) || method.RefKind != RefKind.None)
+            return false;
+        var origOwner = method.ContainingType;
+        if (origOwner is not { TypeKind: TypeKind.Class or TypeKind.Struct, SpecialType: SpecialType.None, IsTupleType: false })
+            return false;
+        if (mapped.ContainingType is not { TypeKind: TypeKind.Class or TypeKind.Struct, SpecialType: SpecialType.None, IsTupleType: false } owner)
+            return false;
+        if (origOwner.IsValueType != owner.IsValueType) return false;
+        if (TypeMapper.IsNullable(owner) || ModuleCodeGen.IsExtensionMember(mapped)) return false;
+        if (receiver is { Symbol: not null } or { FromLocal: not null }) return false;
+        if (method.Parameters.Length != mapped.Parameters.Length) return false;
+        var methodName = method.Name;
+        if (methodName is "Dispose" or "GetType" or "CreateChecked" or "CreateSaturating" or "CreateTruncating"
+            or "Equals" or "GetHashCode" or "ToString" or "Bind" or "Combine" or "Remove" or "GetTypeByName" or "MakeGenericType")
+            return false;
+        static bool IsSpecialOwnerName(string name) => name is "CoreIntrinsics" or "Vector" or "Vector64" or "Vector128" or "Vector256" or "Vector512"
+            or "RuntimeHelpers" or "Type" or "TypeInfo" or "MemberInfo" or "ICustomAttributeProvider"
+            or "MethodBase" or "PropertyInfo" or "FieldInfo" or "EventInfo" or "ConstructorInfo" or "ParameterInfo"
+            or "Assembly" or "CustomAttributeData" or "Attribute" or "Unsafe" or "MemoryMarshal" or "Marshal"
+            or "Tuple" or "ValueTuple" or "StringBuilder" or "AppendInterpolatedStringHandler" or "Console" or "Exception" or "ConfigurationBinder"
+            or "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate"
+            or "EqualityComparer" or "Comparer" or "EqualityComparerImpl" or "ComparerImpl"
+            or "DefaultEqualityComparer" or "DefaultComparer";
+        if (IsSpecialOwnerName(origOwner.Name) || IsSpecialOwnerName(owner.Name)) return false;
+        if (origOwner.ContainingNamespace?.Name is "X86" or "Arm" or "Intrinsics" || owner.ContainingNamespace?.Name is "X86" or "Arm" or "Intrinsics") return false;
+        if (receiver is { Type: INamedTypeSymbol recNamed } && (IsSpecialOwnerName(recNamed.Name) || _m.SharedGenericsInfo.IsMarker(S(recNamed)))) return false;
+        if (args is [{ Constant: string }, ..] && IsGetTypeByName(method)) return false;
+        if (mapped.Parameters.Length > 0 && mapped.Parameters[^1].Type.Name == "StringComparison" && CoreLib.IsCoreLib(mapped) && IsStringComparison(mapped.Parameters[^1].Type)) return false;
+        if (IsDefaultComparerGetter(mapped)) return false;
+        if (receiver is not null && CoreLib.IsInstanceShadow(mapped)) return false;
+        if (receiver is { Kind: IlKind.Ref, Type: INamedTypeSymbol rt } && !SymbolEqualityComparer.Default.Equals(rt, origOwner))
+        {
+            var srt = S(rt);
+            if (srt.IsReferenceType && _m.CoreLib.MapForReceiver(mapped, srt) is not null) return false;
+        }
+        if (!_m.IsUserMethod(mapped)) return false;
+        if (UnsafeAccessorOf(mapped) is not null) return false;
+        // Cross-assembly calls to [RequiresUnreferencedCode] framework methods must go through NoteReflectionRoots.
+        if (mapped.MethodKind == MethodKind.Ordinary)
+        {
+            var def = mapped.OriginalDefinition;
+            if (!(_method is not null && _m.Il.OwnerOf(_method.OriginalDefinition) is { } caller && caller.Name == def.ContainingAssembly?.Name))
+            {
+                var ilOwner = _m.Il.OwnerOf(def);
+                if ((ilOwner is { IsFramework: true, IsCoreLib: false } || Frontend.IlFirst.Assemblies.Contains(def.ContainingAssembly?.Name ?? "", StringComparer.OrdinalIgnoreCase))
+                    && RequiresUnreferencedCode(mapped))
+                    return false;
+            }
+        }
+        var hasThis = ModuleCodeGen.HasThis(mapped);
+        if (hasThis != (receiver is not null)) return false;
+        if (hasThis && owner.IsValueType && receiver!.Kind is not (IlKind.ByRef or IlKind.Pointer or IlKind.NativeInt or IlKind.Value)) return false;
+        if (hasThis && !owner.IsValueType && receiver!.Kind != IlKind.Ref) return false;
+
+        var offset = hasThis ? 1 : 0;
+        var callArgs = new LLVMValueRef[offset + mapped.Parameters.Length];
+        LLVMValueRef self = default;
+        if (hasThis)
+        {
+            if (owner.IsValueType)
+                self = receiver!.Kind == IlKind.Value ? Spill(IlTyped(receiver, method.ContainingType)) : IlAddress(receiver);
+            else
+            {
+                self = IlRef(receiver!);
+                if (!(baseCall || receiver!.NonNull)) NullCheck(self);
+            }
+            callArgs[0] = self;
+        }
+        for (var i = 0; i < method.Parameters.Length; i++)
+        {
+            var param = method.Parameters[i];
+            var arg = args[i];
+            if (param.RefKind != RefKind.None)
+            {
+                if (arg.Kind is not (IlKind.ByRef or IlKind.Pointer or IlKind.NativeInt))
+                    throw new IlException($"by-ref argument '{param.Name}' passed a {arg.Kind} value");
+                callArgs[offset + i] = IlAddress(arg);
+            }
+            else
+            {
+                var emitted = IlTyped(arg, param.Type);
+                var mappedParamType = mapped.Parameters[i].Type;
+                callArgs[offset + i] = ReferenceEquals(param.Type, mappedParamType)
+                    ? emitted
+                    : Coerce(emitted, S(param.Type), S(mappedParamType));
+            }
+        }
+        var dispatch = isVirtual && hasThis && (mapped.IsVirtual || mapped.IsAbstract || mapped.IsOverride)
+            && !mapped.IsSealed && !owner.IsSealed;
+        LLVMValueRef callValue;
+        if (dispatch && mapped.IsGenericMethod) callValue = GenericVirtualCall(mapped, self, callArgs);
+        else if (dispatch && receiver?.ExactClass is { } exactClass && ExactClassImplementation(mapped, S(exactClass)) is { } exactImpl) callValue = DirectCall(exactImpl, callArgs);
+        else if (dispatch && _m.Devirtualize(mapped) is { } only) callValue = DirectCall(only, callArgs);
+        else callValue = dispatch ? VirtualCall(mapped, self, callArgs) : DirectCall(mapped, callArgs);
+
+        result = method.ReturnsVoid ? null : IlPush(callValue, method.ReturnType);
+        return true;
     }
 
     private IlEntry? IlSpecialConversion(IMethodSymbol method, IMethodSymbol mapped, IlEntry arg)
@@ -379,10 +491,51 @@ public sealed partial class FunctionCodeGen
         var il = _il!;
         var type = constructor.ContainingType;
         if (type.TypeKind == TypeKind.Delegate) return IlNewDelegate(type, args);
+        if (TryDirectIlNewObject(constructor, type, args) is { } direct) return direct;
         var creation = new IlObjectCreationOperation(il.Syntax, constructor, IlArguments(constructor.Parameters, args));
         var value = EmitValue(creation);
         var entry = IlPush(value, type);
         return entry.Kind == IlKind.Ref ? entry with { NonNull = true, ExactClass = type.TypeKind == TypeKind.Class ? type : null } : entry;
+    }
+
+    /// <summary>Fast path for `newobj` on ordinary user/corelib/IL classes, bypassing synthetic IlObjectCreationOperation wrappers.</summary>
+    private IlEntry? TryDirectIlNewObject(IMethodSymbol constructor, INamedTypeSymbol type, IlEntry[] args)
+    {
+        if (type.IsValueType || type.TypeKind != TypeKind.Class || type.SpecialType != SpecialType.None) return null;
+        if (type.Name is "EventArgs" or "Thread" or "Lock" or "ManualResetEvent" or "AutoResetEvent" or "Mutex" or "Semaphore" or "EventWaitHandle")
+            return null;
+        if (S(type) is not INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, SpecialType: SpecialType.None } mappedType) return null;
+        if (!_m.IsUserType(mappedType) || _m.IsLibraryException(mappedType)) return null;
+        var mappedCtor = S(constructor);
+        if (!_m.IsUserMethod(mappedCtor) || constructor.Parameters.Length != mappedCtor.Parameters.Length) return null;
+        if (type.IsGenericType && IsProgramMethod(_method)) _m.NoteProgramInstantiation(_subst.Apply(type));
+        var layout = _m.GetLayout(mappedType);
+        var obj = SharedHandleOf(SharedHandle.Alloc, mappedType) is { } sharedMt
+            ? CallRuntime("csrt_alloc", L.Ptr, [L.Ptr, L.I64], sharedMt, L.ConstInt(L.I64, (long)layout.InstanceSize))
+            : Allocate(layout.MethodTable, L.ConstInt(L.I64, (long)layout.InstanceSize));
+        var callArgs = new LLVMValueRef[1 + mappedCtor.Parameters.Length];
+        callArgs[0] = obj;
+        for (var i = 0; i < constructor.Parameters.Length; i++)
+        {
+            var param = constructor.Parameters[i];
+            var arg = args[i];
+            if (param.RefKind != RefKind.None)
+            {
+                if (arg.Kind is not (IlKind.ByRef or IlKind.Pointer or IlKind.NativeInt))
+                    throw new IlException($"by-ref argument '{param.Name}' passed a {arg.Kind} value");
+                callArgs[1 + i] = IlAddress(arg);
+            }
+            else
+            {
+                var emitted = IlTyped(arg, param.Type);
+                var mappedParamType = mappedCtor.Parameters[i].Type;
+                callArgs[1 + i] = ReferenceEquals(param.Type, mappedParamType)
+                    ? emitted
+                    : Coerce(emitted, S(param.Type), S(mappedParamType));
+            }
+        }
+        DirectCall(mappedCtor, callArgs);
+        return new IlEntry(IlKind.Ref, obj, type) { NonNull = true, ExactClass = type };
     }
 
     /// <summary>`ldftn M` / `ldvirtftn M` + `newobj D::.ctor(object, native int)`: a delegate bound to M.</summary>
