@@ -28,10 +28,8 @@ internal enum SharedHandle
     DelegateStaticThunk,
     /// <summary>The address of an exact static field of a generic type over T.</summary>
     StaticField,
-    /// <summary>The address of an exact generic type's csrt_ClassInit state global.</summary>
-    ClassInitState,
-    /// <summary>The exact generic type's __csharpc_cctor_check function.</summary>
-    ClassInitCheck,
+    /// <summary>The address of an exact generic type's csrt.cctor.desc { state, body, arg, message } constant.</summary>
+    ClassInitDesc,
     /// <summary>The closed-world dispatcher (GenericInterfaceDispatcherFor) of a generic virtual or generic interface method over T.</summary>
     GenericVirtualDispatcher,
     /// <summary>The method table of Task&lt;T&gt; for creation sites (observed: false, preserving pay-for-play).</summary>
@@ -353,10 +351,19 @@ public sealed partial class ModuleCodeGen
         Llvm.AddFunctionAttribute(stub, "alwaysinline");
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(stub, "entry"));
-        var count = (int)Native.LLVMCountParams(stub);
-        var args = new LLVMValueRef[count + 1];
-        for (var i = 0; i < count; i++) args[i] = stub.Param((uint)i);
-        args[count] = MethodDictionary(exact, canonical);
+        LLVMValueRef[] args;
+        if (exact.MethodKind == MethodKind.StaticConstructor)
+        {
+            // Every .cctor takes one ptr (uniform csrt_call_catching_void ABI); forward the exact dictionary directly.
+            args = [MethodDictionary(exact, canonical)];
+        }
+        else
+        {
+            var count = (int)Native.LLVMCountParams(stub);
+            args = new LLVMValueRef[count + 1];
+            for (var i = 0; i < count; i++) args[i] = stub.Param((uint)i);
+            args[count] = MethodDictionary(exact, canonical);
+        }
         var result = b.Call(body.Type, body.Fn, args);
         if (Native.LLVMGetReturnType(type).IsVoid) b.RetVoid(); else b.Ret(result);
         return lowered;
@@ -620,15 +627,14 @@ public sealed partial class ModuleCodeGen
                 return TaskMethodTable(TaskTypeOf(exact)!, observed: false);
             case SharedHandle.EqualsFn:
                 return RefEqualsFunction(exact);
-            case SharedHandle.ClassInitState:
-            case SharedHandle.ClassInitCheck:
+            case SharedHandle.ClassInitDesc:
             {
                 var exactNamed = (INamedTypeSymbol)exact;
                 exactNamed = CoreLib.TryMap(exactNamed) ?? exactNamed;
                 var init = ClassInitFor(exactNamed)
                     ?? throw new CompileError("CSLLVM0004", $"internal error: shared generic code requested {kind} for '{exactNamed}', which has no class initializer", null);
                 NoteClassInit(init.Type);
-                return kind == SharedHandle.ClassInitState ? init.State : init.Check.Fn;
+                return ClassInitDescriptor(init);
             }
             default:
                 var layout = GetLayout((INamedTypeSymbol)exact);

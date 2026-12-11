@@ -25,10 +25,56 @@ namespace Csharpc.CodeGen;
 /// </summary>
 public sealed partial class ModuleCodeGen
 {
-    public sealed record ClassInit(INamedTypeSymbol Type, LLVMValueRef State, LoweredFunction Check, LoweredFunction Body, bool Precise);
+    public sealed record ClassInit(INamedTypeSymbol Type, LLVMValueRef State, LLVMValueRef Body, LLVMValueRef Arg, LLVMValueRef Message, bool Precise, LoweredFunction? WrapperBody);
 
     private readonly Dictionary<INamedTypeSymbol, ClassInit?> _classInits = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ClassInit, LLVMValueRef> _classInitDescs = [];
     private readonly Queue<ClassInit> _pendingClassInits = new();
+    private LoweredFunction? _classInitSlow;
+    private LoweredFunction? _classInitSlowDesc;
+    private bool _pendingClassInitSlow;
+    private bool _pendingClassInitSlowDesc;
+
+    /// <summary>Layout of csrt.cctor.desc: { state, body, arg, message } for shared generic class-init checks.</summary>
+    internal LLVMTypeRef ClassInitDescType => Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+
+    /// <summary>Shared slow path for every class initializer: csrt_class_init_begin -> csrt_call_catching_void(body, arg) -> end / throw TIE.</summary>
+    internal LoweredFunction ClassInitSlow()
+    {
+        if (_classInitSlow is { } existing) return existing;
+        var type = Llvm.FunctionType(Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+        var fn = Module.AddFunction("__csharpc_class_init_slow", type);
+        Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
+        Llvm.AddFunctionAttribute(fn, "uwtable", 2);
+        Llvm.AddFunctionAttribute(fn, "noinline");
+        Llvm.AddFunctionAttribute(fn, "cold");
+        _pendingClassInitSlow = true;
+        return (_classInitSlow = new LoweredFunction(fn, type)).Value;
+    }
+
+    /// <summary>Descriptor-based wrapper around <see cref="ClassInitSlow"/> used by shared generic code (one dictionary slot per type).</summary>
+    internal LoweredFunction ClassInitSlowDesc()
+    {
+        if (_classInitSlowDesc is { } existing) return existing;
+        ClassInitSlow();
+        var type = Llvm.FunctionType(Llvm.Void, Llvm.Ptr);
+        var fn = Module.AddFunction("__csharpc_class_init_slow_desc", type);
+        Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
+        Llvm.AddFunctionAttribute(fn, "uwtable", 2);
+        Llvm.AddFunctionAttribute(fn, "noinline");
+        Llvm.AddFunctionAttribute(fn, "cold");
+        _pendingClassInitSlowDesc = true;
+        return (_classInitSlowDesc = new LoweredFunction(fn, type)).Value;
+    }
+
+    internal LLVMValueRef ClassInitDescriptor(ClassInit init)
+    {
+        if (_classInitDescs.TryGetValue(init, out var existing)) return existing;
+        var desc = Llvm.ConstStruct(init.State, init.Body, init.Arg, init.Message);
+        var g = Module.AddGlobal("csrt.cctor.desc." + Mangler.MetadataName(init.Type), ClassInitDescType, desc, constant: true, linkage: LLVMLinkage.Internal);
+        Native.LLVMSetUnnamedAddress(g, 2);
+        return _classInitDescs[init] = g;
+    }
 
     /// <summary>The lazy-initialization state of a user type, or null if it needs no checks.</summary>
     public ClassInit? ClassInitFor(INamedTypeSymbol type)
@@ -140,32 +186,62 @@ public sealed partial class ModuleCodeGen
     private ClassInit CreateClassInit(INamedTypeSymbol type, bool precise)
     {
         var name = Mangler.MetadataName(type);
-        // csrt_ClassInit { i32 state, i32 pad, ptr owner, ptr exception } — a GC root (writable data).
+        // csrt_ClassInit { i32 state, i32 pad, ptr owner, ptr exception } — a GC root (writable data, .bss).
         var stateType = Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr);
         var state = Module.AddGlobal("csrt.cctor.state." + name, stateType, LlvmContext.Null(stateType), linkage: LLVMLinkage.Internal);
         Native.LLVMSetAlignment(state, 8);
+        var message = StringLiteral($"The type initializer for '{Mangler.MetadataName(type.OriginalDefinition)}' threw an exception."); // .NET names the definition (Broken`1)
 
-        var bodyType = Llvm.FunctionType(Llvm.Void, Llvm.Ptr);
-        var body = Module.AddFunction("__csharpc_cctor_body." + name, bodyType);
-        Native.LLVMSetLinkage(body, LLVMLinkage.Internal);
-        Llvm.AddFunctionAttribute(body, "uwtable", 2);
+        LLVMValueRef body;
+        LLVMValueRef arg;
+        LoweredFunction? wrapperBody = null;
+        var cctors = type.StaticConstructors.Where(c => !c.IsImplicitlyDeclared).ToList();
+        if ((IsIlType(type) || !StaticInitializers(type.OriginalDefinition).Any()) && cctors is [var singleCctor])
+        {
+            var mappedCctor = CoreLib.Map(singleCctor);
+            if (SharedGenerics && SharedGenericsInfo.ShareAs(mappedCctor) is { } canonicalCctor)
+            {
+                body = GetFunction(canonicalCctor).Fn;
+                arg = MethodDictionary(mappedCctor, canonicalCctor);
+            }
+            else
+            {
+                body = GetFunction(mappedCctor).Fn;
+                arg = LlvmContext.Null(Llvm.Ptr);
+            }
+        }
+        else
+        {
+            var bodyType = Llvm.FunctionType(Llvm.Void, Llvm.Ptr);
+            var bodyFn = Module.AddFunction("__csharpc_cctor_body." + name, bodyType);
+            Native.LLVMSetLinkage(bodyFn, LLVMLinkage.Internal);
+            Llvm.AddFunctionAttribute(bodyFn, "uwtable", 2);
+            wrapperBody = new LoweredFunction(bodyFn, bodyType);
+            body = bodyFn;
+            arg = LlvmContext.Null(Llvm.Ptr);
+        }
 
-        var checkType = Llvm.FunctionType(Llvm.Void);
-        var check = Module.AddFunction("__csharpc_cctor_check." + name, checkType);
-        Native.LLVMSetLinkage(check, LLVMLinkage.Internal);
-        Llvm.AddFunctionAttribute(check, "uwtable", 2);
-        Llvm.AddFunctionAttribute(check, "noinline");
-        Llvm.AddFunctionAttribute(check, "cold");
-
-        var init = new ClassInit(type, state, new LoweredFunction(check, checkType), new LoweredFunction(body, bodyType), precise);
-        _pendingClassInits.Enqueue(init);
+        var init = new ClassInit(type, state, body, arg, message, precise, wrapperBody);
+        if (wrapperBody is not null) _pendingClassInits.Enqueue(init);
         return init;
     }
 
-    /// <summary>Emits the bodies of newly referenced class initializers; true if any.</summary>
+    /// <summary>Emits the bodies of newly referenced class initializers and the shared slow-path helpers; true if any.</summary>
     private bool EmitPendingClassInits()
     {
         var any = false;
+        if (_pendingClassInitSlow)
+        {
+            _pendingClassInitSlow = false;
+            any = true;
+            EmitClassInitSlowBody();
+        }
+        if (_pendingClassInitSlowDesc)
+        {
+            _pendingClassInitSlowDesc = false;
+            any = true;
+            EmitClassInitSlowDescBody();
+        }
         while (_pendingClassInits.TryDequeue(out var init))
         {
             any = true;
@@ -180,11 +256,32 @@ public sealed partial class ModuleCodeGen
         var graphs = InitializerGraphs(init.Type, isStatic: true).ToList();
         var cctors = init.Type.StaticConstructors.Where(c => !c.IsImplicitlyDeclared).ToList();
         // Generic instantiations lower their (definition's) initializers under the type's substitution.
-        new FunctionCodeGen(this, null, init.Body, substitution: IsIlType(init.Type) ? null : TypeSubstitution.ForType(init.Type, Compilation),
+        new FunctionCodeGen(this, null, init.WrapperBody!.Value, substitution: IsIlType(init.Type) ? null : TypeSubstitution.ForType(init.Type, Compilation),
             initializingType: init.Type).EmitStaticInit(graphs, cctors);
+    }
 
-        // The slow path.
-        var fn = init.Check.Fn;
+    private void EmitClassInitSlowDescBody()
+    {
+        var fn = _classInitSlowDesc!.Value.Fn;
+        var desc = fn.Param(0);
+        using var b = new IrBuilder(Llvm);
+        b.PositionAtEnd(b.AppendBlock(fn, "entry"));
+        var state = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 0));
+        var body = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 1));
+        var arg = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 2));
+        var message = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 3));
+        var slow = _classInitSlow!.Value;
+        b.Call(slow.Type, slow.Fn, [state, body, arg, message]);
+        b.RetVoid();
+    }
+
+    private void EmitClassInitSlowBody()
+    {
+        var fn = _classInitSlow!.Value.Fn;
+        var state = fn.Param(0);
+        var body = fn.Param(1);
+        var arg = fn.Param(2);
+        var message = fn.Param(3);
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(fn, "entry"));
         var run = b.AppendBlock(fn, "run");
@@ -192,7 +289,7 @@ public sealed partial class ModuleCodeGen
         var failed = b.AppendBlock(fn, "failed");
         var other = b.AppendBlock(fn, "other");
         var begin = Runtime("csrt_class_init_begin", Llvm.I32, Llvm.Ptr);
-        var status = b.Call(begin.Type, begin.Fn, [init.State]);
+        var status = b.Call(begin.Type, begin.Fn, [state]);
         b.CondBr(b.ICmp(LLVMIntPredicate.EQ, status, Llvm.ConstInt(Llvm.I32, 0)), run, other);
         b.PositionAtEnd(other);
         b.CondBr(b.ICmp(LLVMIntPredicate.EQ, status, Llvm.ConstInt(Llvm.I32, 2)), failed, done);
@@ -200,13 +297,13 @@ public sealed partial class ModuleCodeGen
         b.PositionAtEnd(run);
         EmitCallCatchingHelpers(); // the module's definition catches C# exceptions (the runtime's weak one can't)
         var catching = Runtime("csrt_call_catching_void", Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
-        var exception = b.Call(catching.Type, catching.Fn, [init.Body.Fn, LlvmContext.Null(Llvm.Ptr)]);
+        var exception = b.Call(catching.Type, catching.Fn, [body, arg]);
         var end = Runtime("csrt_class_init_end", Llvm.Void, Llvm.Ptr, Llvm.Ptr);
         var threw = b.AppendBlock(fn, "threw");
         var succeeded = b.AppendBlock(fn, "succeeded");
         b.CondBr(b.ICmp(LLVMIntPredicate.EQ, exception, LlvmContext.Null(Llvm.Ptr)), succeeded, threw);
         b.PositionAtEnd(succeeded);
-        b.Call(end.Type, end.Fn, [init.State, LlvmContext.Null(Llvm.Ptr)]);
+        b.Call(end.Type, end.Fn, [state, LlvmContext.Null(Llvm.Ptr)]);
         b.Br(done);
 
         b.PositionAtEnd(threw);
@@ -216,16 +313,15 @@ public sealed partial class ModuleCodeGen
         NoteConstructed(layout.MethodTable);
         var tie = b.Call(alloc.Type, alloc.Fn, [layout.MethodTable, Llvm.ConstInt(Llvm.I64, (long)layout.InstanceSize)]);
         var exceptionInit = Runtime("csrt_exception_init", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
-        b.Call(exceptionInit.Type, exceptionInit.Fn,
-            [tie, StringLiteral($"The type initializer for '{Mangler.MetadataName(init.Type.OriginalDefinition)}' threw an exception."), exception, LlvmContext.Null(Llvm.Ptr)]);  // .NET names the definition (Broken`1)
-        b.Call(end.Type, end.Fn, [init.State, tie]);
+        b.Call(exceptionInit.Type, exceptionInit.Fn, [tie, message, exception, LlvmContext.Null(Llvm.Ptr)]);
+        b.Call(end.Type, end.Fn, [state, tie]);
         var throwObject = Runtime("csrt_throw_object", Llvm.Void, Llvm.Ptr);
         b.Call(throwObject.Type, throwObject.Fn, [tie]);
         b.Unreachable();
 
         b.PositionAtEnd(failed);
         // Every later access rethrows the same TypeInitializationException.
-        var cached = b.Load(Llvm.Ptr, b.StructGep(Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr), init.State, 3));
+        var cached = b.Load(Llvm.Ptr, b.StructGep(Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr), state, 3));
         b.Call(throwObject.Type, throwObject.Fn, [cached]);
         b.Unreachable();
 

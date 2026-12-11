@@ -1,0 +1,15 @@
+direct-alpha:Alpha:0:1
+shared:Alpha:0:1
+shared:Beta:0:1
+direct-beta:Beta:0:1
+direct-int:Int32:0:1
+distinct-empty:True
+after-rcc:1:String
+combined-alpha:cctor-Alpha
+combined-beta:cctor-Beta
+cycle-alpha:A=11,B=1
+cycle-beta:A=11,B=1
+tie[0]:The type initializer for 'BrokenBox`1' threw an exception.:boom-Alpha:attempts=1
+tie[1]:The type initializer for 'BrokenBox`1' threw an exception.:boom-Alpha:attempts=1
+tie[0]:The type initializer for 'BrokenBox`1' threw an exception.:boom-Beta:attempts=2
+tie[1]:The type initializer for 'BrokenBox`1' threw an exception.:boom-Beta:attempts=2
