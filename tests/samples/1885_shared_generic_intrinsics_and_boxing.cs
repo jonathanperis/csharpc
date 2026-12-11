@@ -36,6 +36,8 @@ Console.WriteLine($"box.kvp={BoxUnboxKvp("k", new Item("val", 42))}");
 Console.WriteLine($"box.kvp2={BoxUnboxKvp(new EqItem("ek", 1), "ev")}");
 Console.WriteLine($"box.tuple={BoxUnboxTuple(new Item("ta", 5), new EqItem("tb", 6))}");
 Console.WriteLine($"box.null={BoxUnboxNullableKvp(new Item("nk", 3), true)},{BoxUnboxNullableKvp(new Item("nk", 3), false)}");
+Console.WriteLine($"pat.null={NullablePatternKvp(new Item("pk", 9))}");
+Console.WriteLine($"box.iface={BoxedStructInterface(new Item("bi", 11))}");
 
 // 5. Array.Copy and IList on arrays of reference types and canonical structs.
 Console.WriteLine($"arr.copy={CopyArrayTest(new Item("x1", 1), new Item("x2", 2))}");
@@ -90,6 +92,29 @@ static string BoxUnboxNullableKvp<T>(T v, bool hasValue) where T : class
     return $"{back.HasValue}:{back!.Value.Key}={back.Value.Value}";
 }
 
+static (bool Matched, TOut? Value) PatternAs<TIn, TOut>(TIn input) =>
+    input is TOut bound ? (true, bound) : (false, default);
+
+static string NullablePatternKvp<T>(T v) where T : class
+{
+    var kvp = new KeyValuePair<string, T>("p", v);
+    KeyValuePair<string, T>? opt = kvp;
+    KeyValuePair<string, T>? empty = null;
+    var (a, boundOpt) = PatternAs<KeyValuePair<string, T>, KeyValuePair<string, T>?>(kvp);
+    bool aOk = a && boundOpt.HasValue && boundOpt.Value.Key == "p" && ReferenceEquals(boundOpt.Value.Value, v);
+    bool b = opt is KeyValuePair<string, T> boundVal && boundVal.Key == "p" && ReferenceEquals(boundVal.Value, v);
+    bool c = empty is KeyValuePair<string, T>;
+    object boxed = kvp;
+    bool d = boxed is KeyValuePair<string, T>?;
+    return $"{aOk},{b},{c},{d}";
+}
+
+static string BoxedStructInterface<T>(T v) where T : class
+{
+    var s = new BoxedEnumStruct<T>(v);
+    return ((IEnumerator)s).Current?.ToString() ?? "null";
+}
+
 static string CopyArrayTest<T>(T a, T b) where T : class
 {
     T[] src = [a, b];
@@ -136,4 +161,11 @@ abstract class AbstractBase<T> where T : class
 sealed class DerivedBase<T>(T value) : AbstractBase<T> where T : class
 {
     public override string Describe() => $"derived:{value}";
+}
+
+struct BoxedEnumStruct<T>(T value) : IEnumerator where T : class
+{
+    public object? Current => value;
+    public bool MoveNext() => false;
+    public void Reset() { }
 }

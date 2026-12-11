@@ -645,8 +645,11 @@ public sealed partial class FunctionCodeGen
             var conversion = _m.Compilation.ClassifyCommonConversion(from, target);
             if (conversion.IsIdentity && from.IsValueType) return L.True;
             // A value of a (substituted) struct type: `state is IReadOnlyList<...>` with TState = a struct is
-            // decided by the type alone (boxing never fails; `is` ignores user-defined conversions).
-            if (from is { IsValueType: true, TypeKind: not TypeKind.TypeParameter } && !_m.IsCanonDependent(from) && !_m.IsCanonDependent(target))
+            // decided by the type alone when the static conversion holds (boxing never fails; `is` ignores user-defined conversions).
+            // For canonical value types (`(int, __Canon0)`, `S<__Canon0>`), a positive match on the canonical form still holds for
+            // every exact instantiation (e.g. `S<T> is S<T>?`, `(int, T) is IComparable`), while a negative match falls through to
+            // a runtime test against the exact method table.
+            if (from is { IsValueType: true, TypeKind: not TypeKind.TypeParameter })
             {
                 // The pattern's matched type comes corelib-mapped (SequencePosition -> its shadow) while T? may
                 // still name the library struct: compare them mapped, or `pos is { } p` on a
@@ -660,12 +663,18 @@ public sealed partial class FunctionCodeGen
                     // A framework slice's struct (Guid) implements its interfaces over its own copy of itself (IComparable<its Guid>) while
                     // the tested interface names the real one (IComparable<System.Guid> for T = Guid): decide it on the real types.
                     || ((Microsoft.CodeAnalysis.CSharp.CSharpCompilation)_m.Compilation).ClassifyConversion(_m.CoreLib.Unmap(type), _m.CoreLib.Unmap(target)) is { IsImplicit: true, IsBoxing: true };
-                if (!TypeMapper.IsNullable(from)) return Boxes(from) ? L.True : L.False;
-                var (has, _, underlying) = NullableParts(value, from); // a null T? boxes to null
-                return Boxes(underlying) ? has : L.False;
-            }
-            if (from is { IsValueType: true, TypeKind: not TypeKind.TypeParameter })
-            {
+                var canon = _m.IsCanonDependent(from) || _m.IsCanonDependent(target);
+                if (!TypeMapper.IsNullable(from))
+                {
+                    if (Boxes(from)) return L.True;
+                    if (!canon) return L.False;
+                }
+                else
+                {
+                    var (has, _, underlying) = NullableParts(value, from); // a null T? boxes to null
+                    if (Boxes(underlying)) return has;
+                    if (!canon) return L.False;
+                }
                 var fromBase = TypeMapper.IsNullable(from) ? TypeMapper.NullableUnderlying(from) : from;
                 if (target.IsValueType && target is not ITypeParameterSymbol)
                 {
@@ -685,6 +694,7 @@ public sealed partial class FunctionCodeGen
     /// <summary>isinst: the object if it is a <paramref name="target"/>, else null.</summary>
     internal LLVMValueRef IsInst(LLVMValueRef value, ITypeSymbol target, IOperation at)
     {
+        if (TypeMapper.IsNullable(target)) target = TypeMapper.NullableUnderlying(target);
         if (SharedHandleOf(SharedHandle.Cast, target) is { } shared) return CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], value, shared);
         if (IsDelegateBase(target)) return _b.Select(IsDelegateObject(value), value, LlvmContext.Null(L.Ptr));
         if (IsVariantDelegate(target, out var d))
@@ -1740,7 +1750,8 @@ public sealed partial class FunctionCodeGen
                         StoreValue(Box(value, inputType, pattern), LocalSlot(local)); // `state is IList<T> list` with a struct TState
                     else if (inputType is { IsValueType: true } && localType.IsValueType
                         && T.Value(S(inputType)).Handle != T.Value(localType).Handle
-                        && !(TypeMapper.IsNullable(inputType) && SymbolEqualityComparer.Default.Equals(S(TypeMapper.NullableUnderlying(inputType)), localType)))
+                        && !(TypeMapper.IsNullable(inputType) && T.Value(S(TypeMapper.NullableUnderlying(inputType))).Handle == T.Value(localType).Handle)
+                        && !(TypeMapper.IsNullable(localType) && T.Value(S(TypeMapper.NullableUnderlying(localType))).Handle == T.Value(S(inputType)).Handle))
                     {
                         // Distinct value types (e.g. canonical tuple vs int): test is false, keep local zeroed.
                         StoreValue(LlvmContext.Null(T.Storage(localType)), LocalSlot(local));

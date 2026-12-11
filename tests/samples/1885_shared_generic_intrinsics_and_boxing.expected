@@ -14,5 +14,7 @@ box.kvp=True,False,k=val#42,True
 box.kvp2=True,False,ek@1=ev,True
 box.tuple=True,ta#5+tb@6,True
 box.null=True:n=nk#3,null
+pat.null=True,True,False,True
+box.iface=bi#11
 arr.copy=2:x1#1,x2#2
 arr.kvp=p1:v1#1,p2:v2#2
