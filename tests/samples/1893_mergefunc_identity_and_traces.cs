@@ -1,5 +1,7 @@
 #:property AllowUnsafeBlocks=true
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
@@ -80,6 +82,12 @@ class Program
         Console.WriteLine($"fnptr_diff={p1 != p2} fnptr_same={p1 == p1Again} call={p1(5)},{p2(5)}");
     }
 
+    static IEnumerable<int> YieldSeq()
+    {
+        yield return 10;
+        yield return 20;
+    }
+
     static void Main()
     {
         // Static delegates with identical bodies stay distinct.
@@ -124,5 +132,18 @@ class Program
         object a = new AlphaBox();
         object b = new BetaBox();
         Console.WriteLine($"type_diff={a.GetType() != b.GetType()} vals={((AlphaBox)a).Compute(1)},{((BetaBox)b).Compute(1)}");
+
+        // Builtin array and iterator interface delegates keep distinct method identity.
+        string[] sarr = ["a", "b"];
+        Func<string, int> arrIdx1 = ((IList<string>)sarr).IndexOf;
+        Func<string, int> arrIdx2 = ((IList)sarr).IndexOf;
+        Console.WriteLine($"arr_itf_del_diff={arrIdx1 != arrIdx2} vals={arrIdx1("b")},{arrIdx2("b")}");
+
+        IEnumerable<int> seq = YieldSeq();
+        Func<IEnumerator> iter1 = seq.GetEnumerator;
+        Func<IEnumerator> iter2 = ((IEnumerable)seq).GetEnumerator;
+        var e1 = iter1();
+        var e2 = iter2();
+        Console.WriteLine($"iter_itf_del_diff={iter1 != iter2} vals={(e1.MoveNext() ? e1.Current : -1)},{(e2.MoveNext() ? e2.Current : -1)}");
     }
 }

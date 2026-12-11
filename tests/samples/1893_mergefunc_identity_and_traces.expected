@@ -7,3 +7,5 @@ refl_del_diff=True same=True vals=x!,x!
 traceA_ok=True
 traceB_ok=True
 type_diff=True vals=43,43
+arr_itf_del_diff=True vals=1,1
+iter_itf_del_diff=True vals=10,10

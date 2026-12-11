@@ -44,6 +44,7 @@ public sealed partial class ModuleCodeGen
         foreach (var itf in interfaces)
         {
             var slots = InterfaceSlots(itf).Select(member => IteratorSlot(member, element, id)).ToArray();
+            RecordExtraInterfaceSlots(itf, slots);
             var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, slots);
             var table = Module.AddGlobal($"csharpc.iterator{id}.itbl{entries.Count}", Native.LLVMTypeOf(slotsInit), slotsInit,
                 constant: true, linkage: LLVMLinkage.Internal);

@@ -1808,6 +1808,7 @@ public sealed partial class ModuleCodeGen
                 }
         }
         if (_interfaceDelegateSlots.Count > 0)
+        {
             foreach (var (structType, sl) in _structs)
             {
                 if (sl.MethodTable.IsNull || IsCanonDependent(structType)) continue;
@@ -1824,6 +1825,24 @@ public sealed partial class ModuleCodeGen
                             MarkAddressSignificant(UnboxingThunk(impl, slot: true));
                 }
             }
+            // Builtin (array, string, task, boxed enum/primitive) and extra (iterator, primitive, mdarray) interface slot tables.
+            foreach (var (itfDef, slots) in _interfaceDelegateSlots)
+            {
+                if (_builtinSlotTablesByInterface.TryGetValue(itfDef, out var builtinTables))
+                    foreach (var table in builtinTables)
+                        foreach (var (slot, slotKey) in slots)
+                            if (slot < table.Helpers.Length && table.Requested.Contains(slot)
+                                && table.Helpers[slot] is { } helper
+                                && DispatchReaches((slot, slotKey), table.Instantiation))
+                                MarkAddressSignificant(GetFunction(helper).Fn);
+                if (_extraInterfaceSlotTables.TryGetValue(itfDef, out var extraTables))
+                    foreach (var (instantiation, extraSlots) in extraTables)
+                        foreach (var (slot, slotKey) in slots)
+                            if (slot < extraSlots.Length && !extraSlots[slot].IsNull
+                                && DispatchReaches((slot, slotKey), instantiation))
+                                MarkAddressSignificant(extraSlots[slot]);
+            }
+        }
     }
 
     /// <summary>A delegate over <paramref name="fn"/> was created: Delegate.Method can answer for it, if asked.</summary>

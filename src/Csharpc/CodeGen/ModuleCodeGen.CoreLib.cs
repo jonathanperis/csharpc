@@ -248,7 +248,9 @@ public sealed partial class ModuleCodeGen
                 if (BuiltinHelper("MdArrayHelper", enumerable, InterfaceSlots(enumerable)[0], shared) is not { } helper) continue;
                 changed = true;
                 md.HasMap = true;
-                var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, [GetFunction(helper).Fn]);
+                var helperFn = GetFunction(helper).Fn;
+                RecordExtraInterfaceSlots(enumerable, [helperFn]);
+                var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, [helperFn]);
                 var slots = Module.AddGlobal($"csrt.mdarraytbl.{md.Name}", Native.LLVMTypeOf(slotsInit), slotsInit, constant: true, linkage: LLVMLinkage.Private);
                 Native.LLVMSetUnnamedAddress(slots, 2);
                 var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
@@ -384,7 +386,15 @@ public sealed partial class ModuleCodeGen
 
     private readonly List<PendingBuiltinSlotTable> _builtinSlotTables = [];
     private readonly Dictionary<INamedTypeSymbol, List<PendingBuiltinSlotTable>> _builtinSlotTablesByInterface = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, List<(string? Instantiation, LLVMValueRef[] Slots)>> _extraInterfaceSlotTables = new(SymbolEqualityComparer.Default);
     private readonly Queue<(PendingBuiltinSlotTable Table, int Slot)> _builtinSlotRequests = new();
+
+    private void RecordExtraInterfaceSlots(INamedTypeSymbol itf, LLVMValueRef[] slots)
+    {
+        var definition = itf.OriginalDefinition;
+        if (!_extraInterfaceSlotTables.TryGetValue(definition, out var list)) _extraInterfaceSlotTables[definition] = list = [];
+        list.Add((InterfaceDispatchKey(itf), slots));
+    }
 
     private LLVMValueRef BuiltinSlotTable(INamedTypeSymbol itf, string name, LLVMLinkage linkage, Func<IMethodSymbol, IMethodSymbol?> helper)
     {
