@@ -759,7 +759,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         // Static, generic, and generic-struct methods take their dictionary as a hidden argument (step 4); interface members stay exact.
         if (definition.ContainingType.TypeKind is not (TypeKind.Class or TypeKind.Struct)) return "member of " + definition.ContainingType.TypeKind.ToString().ToLowerInvariant();
         if (definition.IsAbstract || definition.IsExtern) return "no body";
-        if (definition.MethodKind is not (MethodKind.Ordinary or MethodKind.Constructor or MethodKind.PropertyGet or MethodKind.PropertySet
+        if (definition.MethodKind is not (MethodKind.Ordinary or MethodKind.Constructor or MethodKind.StaticConstructor or MethodKind.PropertyGet or MethodKind.PropertySet
                 or MethodKind.ExplicitInterfaceImplementation or MethodKind.EventAdd or MethodKind.EventRemove))
             return "method kind " + definition.MethodKind;
         if (Coroutines.KindOf(definition) != CoroutineKind.None) return "coroutine";
