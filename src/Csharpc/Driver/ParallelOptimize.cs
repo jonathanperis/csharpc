@@ -288,7 +288,11 @@ public static class ParallelOptimize
                 if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached);
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
                 DropUnusedDeclarations(m);
-                if (target.Triple.Contains("linux", StringComparison.Ordinal)) SectionPerFunction(m);
+                if (target.Triple.Contains("linux", StringComparison.Ordinal))
+                {
+                    SectionPerFunction(m);
+                    EmitAddrsig(m);
+                }
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)
                     throw new InvalidOperationException($"LLVM code generation failed: {TakeMessage(error)}");
             }
@@ -378,6 +382,47 @@ public static class ParallelOptimize
         for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
             if (LLVMIsDeclaration(fn) == 0 && LLVMGetSection(fn) is var section && (section == 0 || System.Runtime.InteropServices.Marshal.PtrToStringUTF8(section) is ""))
                 LLVMSetSection(fn, ".text." + TakeName(fn));
+    }
+
+    /// <summary>
+    /// ELF: emit an <c>.llvm_addrsig</c> table naming every function whose address is significant
+    /// (not <c>unnamed_addr</c>), so <c>lld --icf=safe</c> can fold identical <c>unnamed_addr</c>
+    /// functions across partitions while keeping delegates, function pointers, reflection targets,
+    /// and distinct stack-trace LSDAs separate.
+    /// </summary>
+    private static void EmitAddrsig(LLVMModuleRef m)
+    {
+        var sb = new StringBuilder();
+        sb.Append(".addrsig\n");
+        void EmitSymbol(LLVMValueRef value, bool isDecl)
+        {
+            if (isDecl && (LLVMGetFirstUse(value) == 0 || LLVMGetLinkage(value) == LLVMLinkage.ExternalWeak)) return;
+            if (LLVMGetUnnamedAddress(value) == 2 /* LLVMGlobalUnnamedAddr */) return;
+            if (!isDecl && LLVMGetLinkage(value) == LLVMLinkage.Private)
+                LLVMSetLinkage(value, LLVMLinkage.Internal);
+            var name = TakeName(value);
+            if (name.Length == 0) return;
+            if (name[0] == '\x01') name = name[1..];
+            sb.Append(".addrsig_sym \"");
+            foreach (var ch in name)
+            {
+                if (ch is '"' or '\\') sb.Append('\\');
+                sb.Append(ch);
+            }
+            sb.Append("\"\n");
+        }
+        for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+            if (LLVMGetIntrinsicID(fn) == 0) EmitSymbol(fn, LLVMIsDeclaration(fn) != 0);
+        // Non-unnamed_addr globals (method tables, csrt.typeparam.* generic parameters, etc.) carry
+        // pointer identity and must also appear in .llvm_addrsig so lld --icf=safe never folds
+        // byte-identical per-global read-only sections across distinct types.
+        for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
+            if (!IsLlvmGlobal(g) && LLVMIsThreadLocal(g) == 0) EmitSymbol(g, LLVMIsDeclaration(g) != 0);
+        var bytes = Encoding.UTF8.GetBytes(sb.ToString());
+        unsafe
+        {
+            fixed (byte* p = bytes) LLVMAppendModuleInlineAsm(m, p, (nuint)bytes.Length);
+        }
     }
 
     /// <summary>
