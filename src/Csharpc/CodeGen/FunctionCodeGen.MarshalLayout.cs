@@ -230,8 +230,8 @@ public sealed partial class FunctionCodeGen
         {
             // The marshaller's own refusals of SizeOf/OffsetOf are ArgumentExceptions at run time; for the other
             // members its messages differ, so anything it would refuse there is not guessed at.
-            if (e.ParamName is not null) ThrowMarshal("MarshalArgument", _m.StringLiteral(e.Message), _m.StringLiteral(e.ParamName));
-            else if (e.NotMarshalable && target.Name is "SizeOf" or "OffsetOf") ThrowMarshal("MarshalNotMarshalable", _m.StringLiteral(e.Message));
+            if (e.ParamName is not null) ThrowMarshal("MarshalArgument", _m.LoadStringLiteral(_b, e.Message, cold: true), _m.LoadStringLiteral(_b, e.ParamName, cold: true));
+            else if (e.NotMarshalable && target.Name is "SizeOf" or "OffsetOf") ThrowMarshal("MarshalNotMarshalable", _m.LoadStringLiteral(_b, e.Message, cold: true));
             else throw CompileError.Unsupported($"'{target}': {(e.NotMarshalable ? "a type the marshaller refuses" : e.Message)}", inv);
             return target.ReturnsVoid ? default(LLVMValueRef) : LlvmContext.Null(T.Value(S(target.ReturnType)));
         }
@@ -321,7 +321,7 @@ public sealed partial class FunctionCodeGen
         var layout = NativeLayoutOfType(type, sizeOf: true);
         if (layout.Fields.FirstOrDefault(f => f.Field.Name == fieldName) is not { } field)
         {
-            ThrowMarshal("MarshalNotMember", _m.StringLiteral(Mangler.MetadataName((INamedTypeSymbol)layout.Type)));
+            ThrowMarshal("MarshalNotMember", _m.LoadStringLiteral(_b, Mangler.MetadataName((INamedTypeSymbol)layout.Type), cold: true));
             return LlvmContext.Null(native);
         }
         return L.ConstInt(native, field.Offset);

@@ -29,7 +29,7 @@ public sealed partial class FunctionCodeGen
             var matches = attributes.Where(a => DerivesFromOrEquals(a.Class, attributeType)).ToList();
             var hit = NewBlock("attribute.assembly");
             var next = NewBlock("attribute.next");
-            var same = CallRuntime("csrt_string_equals", L.I1, [L.Ptr, L.Ptr], name, _m.StringLiteral(identity));
+            var same = CallRuntime("csrt_string_equals", L.I1, [L.Ptr, L.Ptr], name, _m.LoadStringLiteral(_b, identity, cold: true));
             _b.CondBr(same, hit, next);
             _b.PositionAtEnd(hit);
             if (SynthesizedForProgram(identity, attributeType))
@@ -84,7 +84,7 @@ public sealed partial class FunctionCodeGen
             var matches = attributes.Where(a => DerivesFromOrEquals(a.Class, attributeType)).ToList();
             var hit = NewBlock("attributes.assembly");
             var next = NewBlock("attributes.next");
-            _b.CondBr(CallRuntime("csrt_string_equals", L.I1, [L.Ptr, L.Ptr], name, _m.StringLiteral(identity)), hit, next);
+            _b.CondBr(CallRuntime("csrt_string_equals", L.I1, [L.Ptr, L.Ptr], name, _m.LoadStringLiteral(_b, identity, cold: true)), hit, next);
             _b.PositionAtEnd(hit);
             if (SynthesizedForProgram(identity, attributeType))
                 ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.NotSupportedException")!, ProgramAttributesMessage);
@@ -122,7 +122,7 @@ public sealed partial class FunctionCodeGen
         {
             var hit = NewBlock("attributesdata.assembly");
             var next = NewBlock("attributesdata.next");
-            _b.CondBr(CallRuntime("csrt_string_equals", L.I1, [L.Ptr, L.Ptr], name, _m.StringLiteral(identity)), hit, next);
+            _b.CondBr(CallRuntime("csrt_string_equals", L.I1, [L.Ptr, L.Ptr], name, _m.LoadStringLiteral(_b, identity, cold: true)), hit, next);
             _b.PositionAtEnd(hit);
             var (records, count) = _m.AssemblyAttributeRecords(declared, unknown);
             _b.Store(CallCoreLib("ReflectionRuntime", "AssemblyAttributesData", records, count), result);
@@ -168,7 +168,7 @@ public sealed partial class FunctionCodeGen
         var hit = NewBlock("entrypoint.hit");
         var done = NewBlock("entrypoint.done");
         var name = CallCoreLib("AssemblyImpl", "NameOf", assembly);
-        _b.CondBr(CallRuntime("csrt_string_equals", L.I1, [L.Ptr, L.Ptr], name, _m.StringLiteral(owner)), hit, done);
+        _b.CondBr(CallRuntime("csrt_string_equals", L.I1, [L.Ptr, L.Ptr], name, _m.LoadStringLiteral(_b, owner, cold: true)), hit, done);
         _b.PositionAtEnd(hit);
         var bridged = _m.MainIl is null && (entry.IsAsync || entry.ReturnType.SpecialType is not (SpecialType.System_Void or SpecialType.System_Int32));
         _b.Store(bridged
