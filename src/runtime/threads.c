@@ -1281,7 +1281,7 @@ static CSRT_THROWS void throw_object_disposed(void) {
 /// .NET's ObjectDisposedException.ThrowIf(_waitHandle is null, this): an alias without a SafeWaitHandle, named by its own type.
 static CSRT_THROWS void throw_no_handle(csrt_Event* e) {
     static const csrt_MethodTable mt = { NULL, "System.ObjectDisposedException", 0, 0, NULL, 0, 0 };
-    csrt_throw(&mt, csrt_object_disposed_message(NULL, csrt_string_from_utf8(e->mt->name)));
+    csrt_throw(&mt, csrt_object_disposed_message(NULL, csrt_string_from_utf8(csrt_mt_name(e->mt))));
 }
 
 /// The slow path of event_resolve; NULL once it has thrown (on wasm32 a throw returns: callers stop there). `handle`: the runtime

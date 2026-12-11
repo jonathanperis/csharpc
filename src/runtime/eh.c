@@ -107,7 +107,7 @@ static bool is_exception_of(const csrt_Exception* e, const csrt_MethodTable* typ
 /// FileNotFoundException keeps its FileName in the param_name slot (ArgumentException's ParamName).
 static bool derives_from(const csrt_Exception* e, const char* name) {
     for (const csrt_MethodTable* mt = e->mt; mt; mt = mt->base)
-        if (strcmp(mt->name, name) == 0) return true;
+        if (strcmp(csrt_mt_name(mt), name) == 0) return true;
     return false;
 }
 
@@ -119,7 +119,7 @@ csrt_String* csrt_exception_get_message(void* exception) {
     csrt_String* message = e->message;
     if (!message) {
         char buffer[512];
-        snprintf(buffer, sizeof buffer, "Exception of type '%s' was thrown.", e->mt->name);
+        snprintf(buffer, sizeof buffer, "Exception of type '%s' was thrown.", csrt_mt_name(e->mt));
         message = csrt_string_from_utf8(buffer);
     }
     if (e->param_name && e->param_name->length > 0 && is_exception_of(e, &csrt_MT_System_ArgumentException.header)) {
@@ -163,9 +163,11 @@ int32_t csrt_exception_get_hresult(void* exception) {
         { "System.Threading.AbandonedMutexException", 0x8013152D }, { "System.Threading.WaitHandleCannotBeOpenedException", 0x8013152C },
         { "System.SystemException", 0x80131501 }, { "System.Exception", 0x80131500 },
     };
-    for (const csrt_MethodTable* mt = e->mt; mt; mt = mt->base)
+    for (const csrt_MethodTable* mt = e->mt; mt; mt = mt->base) {
+        const char* mt_name = csrt_mt_name(mt);
         for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; i++)
-            if (strcmp(mt->name, defaults[i].name) == 0) return (int32_t)defaults[i].hresult;
+            if (strcmp(mt_name, defaults[i].name) == 0) return (int32_t)defaults[i].hresult;
+    }
     return (int32_t)0x80131500;
 }
 
@@ -243,7 +245,7 @@ static csrt_String* (*s_aggregate_text)(csrt_Exception* e, csrt_String* s);
 
 csrt_String* csrt_exception_to_string(void* exception) {
     csrt_Exception* e = exception;
-    csrt_String* s = csrt_string_from_utf8(e->mt->name);
+    csrt_String* s = csrt_string_from_utf8(csrt_mt_name(e->mt));
     csrt_String* message = virtual_message(exception);
     if (message && message->length > 0) s = csrt_string_concat(concat_utf8(s, ": "), message);
     bool file = is_file_not_found(e);
@@ -721,7 +723,7 @@ void* csrt_exception_capture_trace(void* exception) {
 // obj.GetType().Name / .FullName, folded by the compiler (no System.Type objects yet).
 csrt_String* csrt_object_type_name(void* obj, bool full) {
     if (!obj) csrt_throw_null_reference();
-    const char* name = ((csrt_Object*)obj)->mt->name;
+    const char* name = csrt_mt_name(((csrt_Object*)obj)->mt);
     if (!full)
         for (const char* p = name; *p; p++)
             if (*p == '.' || *p == '+') name = p + 1;
@@ -1380,7 +1382,7 @@ void csrt_throw_invalid_cast_copy(void) {
 }
 void csrt_throw_invalid_cast_from(const csrt_MethodTable* from, const csrt_MethodTable* to) {
     char buffer[1024];
-    snprintf(buffer, sizeof buffer, "Unable to cast object of type '%s' to type '%s'.", from->name, to->name);
+    snprintf(buffer, sizeof buffer, "Unable to cast object of type '%s' to type '%s'.", csrt_mt_name(from), csrt_mt_name(to));
     csrt_throw_object(new_exception(&csrt_MT_System_InvalidCastException, buffer));
 }
 
@@ -1421,8 +1423,9 @@ void csrt_throw_sync(int32_t which, csrt_String* message) {
 
 void csrt_throw(const csrt_MethodTable* type, csrt_String* message) {
     const csrt_ExceptionMethodTable* mt = &csrt_MT_System_Exception;
-    for (size_t i = 0; type && i < sizeof s_by_name / sizeof *s_by_name; i++)
-        if (strcmp(s_by_name[i]->header.name, type->name) == 0) mt = s_by_name[i];
+    const char* type_name = type ? csrt_mt_name(type) : NULL;
+    for (size_t i = 0; type_name && i < sizeof s_by_name / sizeof *s_by_name; i++)
+        if (strcmp(s_by_name[i]->header.name, type_name) == 0) mt = s_by_name[i];
     void* e = csrt_alloc(&mt->header, sizeof(csrt_Exception));
     // Runtime helpers spell ArgumentException messages out in full ("... (Parameter 'x')"); split
     // the suffix off into ParamName, which .NET sets and Message re-appends.
