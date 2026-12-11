@@ -116,8 +116,10 @@ public sealed class Compiler(CompilerOptions options)
         {
             RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols]);
             // Everything but main is internal now: drop the runtime code this program never reaches
-            // before the (much more expensive) optimization pipeline sees it.
-            module.RunPasses("globaldce", target);
+            // before the (much more expensive) optimization pipeline sees it. Skip when pre-opt
+            // mergefunc,constmerge,globaldce runs immediately after on -O1+ non-debug non-wasm builds.
+            if (wasm || options.OptLevel == 0 || options.Debug)
+                module.RunPasses("globaldce", target);
             Phase("link runtime bitcode (LTO)");
         }
         if (wasm)
@@ -174,14 +176,14 @@ public sealed class Compiler(CompilerOptions options)
                 prebuiltWeakImports = WeakImports(module);
                 prebuiltObjectBase = Path.Combine(Path.GetTempPath(), $"csharpc-{Environment.ProcessId}-{Path.GetFileNameWithoutExtension(options.OutputPath)}");
                 prebuiltObjects = ParallelOptimize.TryRun(module, detached, pipeline, target, prebuiltObjectBase,
-                    options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack);
+                    options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack, options.GcConcurrent);
             }
             if (prebuiltObjects is null)
             {
                 var stackAllocation = heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(module.Ref);
                 module.RunPasses(pipeline, target);
                 var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
-                Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
+                if (options.GcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
                 TypeDataDetach.Reattach(module, detached, target);
                 if (!options.Debug) module.RunPasses("mergefunc,constmerge,globaldce", target);
                 Phase($"optimize ({pipeline}){(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}");

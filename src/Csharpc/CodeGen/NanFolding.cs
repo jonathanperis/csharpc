@@ -234,7 +234,7 @@ public static partial class NanFolding
     /// method (<see cref="SeesCallersConstants"/>).
     /// </remarks>
     private static bool BecomesScalarFloat(LLVMOpcode opcode, LLVMValueRef inst, bool seesCallersConstants) =>
-        seesCallersConstants && inst.Type.Kind == LLVMTypeKind.Float && opcode switch
+        seesCallersConstants && opcode is LLVMOpcode.BitCast or LLVMOpcode.ExtractElement && inst.Type.Kind == LLVMTypeKind.Float && opcode switch
         {
             LLVMOpcode.BitCast => LLVMGetOperand(inst, 0) is var bits && bits.Type.Kind == LLVMTypeKind.Integer && !LLVMIsAArgument(bits).IsNull,
             LLVMOpcode.ExtractElement => !LLVMIsAArgument(LLVMGetOperand(inst, 0)).IsNull,
@@ -414,10 +414,13 @@ public static partial class NanFolding
     public static int Guard(LLVMModuleRef module)
     {
         var targets = new List<(LLVMValueRef Inst, uint Operands, bool Remainder)>();
+        var noinlineKind = LLVMGetEnumAttributeKindForName("noinline", 8);
         for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
         {
-            var seesCallersConstants = SeesCallersConstants(fn);
-            for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+            var firstBb = LLVMGetFirstBasicBlock(fn);
+            if (firstBb.IsNull) continue;
+            var seesCallersConstants = LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, noinlineKind).Handle == 0;
+            for (var bb = firstBb; !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
                 for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
                 {
                     var opcode = LLVMGetInstructionOpcode(inst);
