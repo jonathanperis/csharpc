@@ -110,7 +110,11 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     internal LLVMValueRef StampTask(LLVMValueRef task, ITypeSymbol? type)
     {
-        if (_m.TaskTypeOf(type) is { } taskType) _b.Store(_m.TaskMethodTable(taskType, observed: false), task);
+        if (_m.TaskTypeOf(type) is { } taskType)
+        {
+            var mt = SharedHandleOf(SharedHandle.TaskTable, type!) ?? _m.TaskMethodTable(taskType, observed: false);
+            _b.Store(mt, task);
+        }
         return task;
     }
 

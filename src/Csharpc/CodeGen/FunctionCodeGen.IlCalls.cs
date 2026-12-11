@@ -76,7 +76,7 @@ public sealed partial class FunctionCodeGen
         // target is T's implementation, called as `constrained. T callvirt` would, not a look-up of the boxed value's interface table.
         if (op == ILOpCode.Callvirt && constrained is null && receiver is { Kind: IlKind.Ref, Unboxed: { Type: { } boxedType } boxedEntry } && !boxedEntry.Value.IsNull
             && method.ContainingType.TypeKind == TypeKind.Interface && !(method.IsGenericMethod && _m.IsCanonDependentMethod(S(method)))
-            && S(boxedType) is { IsValueType: true } boxedValue && !TypeMapper.IsNullable(boxedValue)
+            && S(boxedType) is { IsValueType: true } boxedValue && !TypeMapper.IsNullable(boxedValue) && !_m.IsCanonDependent(boxedValue)
             && ImplementsInterface(boxedValue, (INamedTypeSymbol)S(method.ContainingType)))
         {
             var home = Spill(IlTyped(boxedEntry, boxedValue));

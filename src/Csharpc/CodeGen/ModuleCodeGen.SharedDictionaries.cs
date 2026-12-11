@@ -8,6 +8,8 @@ internal enum SharedHandle
 {
     /// <summary>The method table a cast or type test compares against (csrt_isinst_class / csrt_castclass).</summary>
     Cast,
+    /// <summary>Same as Cast, or null when MethodTableFor cannot describe the exact type (for CoreIntrinsics *OrThrow).</summary>
+    CastOrNull,
     /// <summary>The method table that identifies the type to reflection (typeof).</summary>
     TypeOf,
     /// <summary>The method table of the array type whose element is the slot's type (new T[], ldelema's exact-type check).</summary>
@@ -32,6 +34,10 @@ internal enum SharedHandle
     ClassInitCheck,
     /// <summary>The closed-world dispatcher (GenericInterfaceDispatcherFor) of a generic virtual or generic interface method over T.</summary>
     GenericVirtualDispatcher,
+    /// <summary>The method table of Task&lt;T&gt; for creation sites (observed: false, preserving pay-for-play).</summary>
+    TaskTable,
+    /// <summary>An i1 (ptr, ptr) equality function for a reference type T (CoreIntrinsics.AreEqual in shared code).</summary>
+    EqualsFn,
 }
 
 /// <summary>
@@ -594,6 +600,10 @@ public sealed partial class ModuleCodeGen
                 // (a T[] can be cast to the interfaces arrays implement: IlCastClass / IsInstance request them for a known target)
                 if (exact is INamedTypeSymbol { TypeKind: TypeKind.Interface } itf) RequestArrayInterface(itf);
                 return FunctionCodeGen.MethodTableFor(this, exact, null!);
+            case SharedHandle.CastOrNull:
+                if (exact is INamedTypeSymbol { TypeKind: TypeKind.Interface } itf2) RequestArrayInterface(itf2);
+                try { return FunctionCodeGen.MethodTableFor(this, exact, null!); }
+                catch (CompileError e) when (e.Id != "CSLLVM0004") { return LlvmContext.Null(Llvm.Ptr); }
             case SharedHandle.TypeOf:
                 FunctionCodeGen.NoteTypeObject(this, exact);
                 return TypeMethodTable(exact, null!);
@@ -603,6 +613,10 @@ public sealed partial class ModuleCodeGen
                 return InterfaceMethodTable((INamedTypeSymbol)exact);
             case SharedHandle.DelegateType:
                 return DelegateMethodTable((INamedTypeSymbol)exact);
+            case SharedHandle.TaskTable:
+                return TaskMethodTable(TaskTypeOf(exact)!, observed: false);
+            case SharedHandle.EqualsFn:
+                return RefEqualsFunction(exact);
             case SharedHandle.ClassInitState:
             case SharedHandle.ClassInitCheck:
             {
@@ -618,6 +632,42 @@ public sealed partial class ModuleCodeGen
                 NoteConstructed(layout.MethodTable); // objects of it exist: its vtable slots can be dispatched
                 return layout.MethodTable;
         }
+    }
+
+    private readonly Dictionary<ITypeSymbol, LLVMValueRef> _refEqualsFns = new(SymbolEqualityComparer.Default);
+    private LLVMValueRef _defaultRefEqualsFn;
+
+    /// <summary>
+    /// i1 (ptr, ptr) equality helper for a reference type <paramref name="exact"/> (CoreIntrinsics.AreEqual in shared code):
+    /// csrt_string_equals for string, a small cached wrapper for types implementing IEquatable&lt;T&gt;, and one shared
+    /// object.Equals helper for every other reference type.
+    /// </summary>
+    private LLVMValueRef RefEqualsFunction(ITypeSymbol exact)
+    {
+        exact = CoreLib.Map(exact);
+        if (exact.SpecialType == SpecialType.System_String)
+            return Runtime("csrt_string_equals", Llvm.I1, Llvm.Ptr, Llvm.Ptr).Fn;
+        var hasEquatable = Compilation.GetTypeByMetadataName("System.IEquatable`1") is { } eqDef
+            && exact.AllInterfaces.Contains(eqDef.Construct(exact), SymbolEqualityComparer.Default)
+            && exact.FindImplementationForInterfaceMember(eqDef.Construct(exact).GetMembers("Equals").OfType<IMethodSymbol>().First()) is IMethodSymbol impl
+            && IsUserMethod(impl);
+        if (!hasEquatable)
+        {
+            if (!_defaultRefEqualsFn.IsNull) return _defaultRefEqualsFn;
+            var fnType = Llvm.FunctionType(Llvm.I1, Llvm.Ptr, Llvm.Ptr);
+            var fn = Module.AddFunction("__csharpc_ref_equals", fnType);
+            Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
+            _defaultRefEqualsFn = fn;
+            new FunctionCodeGen(this, null, new LoweredFunction(fn, fnType)).EmitRefEqualsHelper(Compilation.GetSpecialType(SpecialType.System_Object));
+            return fn;
+        }
+        if (_refEqualsFns.TryGetValue(exact, out var existing)) return existing;
+        var eqType = Llvm.FunctionType(Llvm.I1, Llvm.Ptr, Llvm.Ptr);
+        var eqFn = Module.AddFunction($"__csharpc_eq.{_refEqualsFns.Count}", eqType);
+        Native.LLVMSetLinkage(eqFn, LLVMLinkage.Internal);
+        _refEqualsFns[exact] = eqFn;
+        new FunctionCodeGen(this, null, new LoweredFunction(eqFn, eqType)).EmitRefEqualsHelper(exact);
+        return eqFn;
     }
 
     /// <summary>Did the canonical bodies of this exact class's canonical form ask for any handle?</summary>

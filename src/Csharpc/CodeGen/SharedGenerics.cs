@@ -793,6 +793,13 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     return new SharingReason("generic virtual call ", callee);
                 continue;
             }
+            if (isDispatchedVirtual && !isDelegateRef && !callee.IsGenericMethod && !callee.IsStatic
+                && callee.ContainingType.TypeKind == TypeKind.Class
+                && (isUserMethod is null || isUserMethod(callee))
+                && HasCanonicalFormOverParameters(callee.ContainingType)
+                && callee.RefKind == RefKind.None
+                && UniformCallSignature(callee))
+                continue;
             if (isDispatchedVirtual && isDelegateRef && !callee.IsGenericMethod && !callee.IsStatic
                 && callee.ContainingType.TypeKind == TypeKind.Class && HasCanonicalFormOverParameters(callee.ContainingType))
                 continue;
@@ -826,7 +833,19 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         return null;
     }
 
-    private static bool IsShareableIntrinsic(IMethodSymbol callee)
+    private bool CanShareValueTypeBox(ITypeSymbol type)
+    {
+        if (TypeMapper.IsNullable(type))
+        {
+            var underlying = TypeMapper.NullableUnderlying(type);
+            if (underlying is ITypeParameterSymbol) return true;
+            type = underlying;
+        }
+        return type is INamedTypeSymbol named && !named.IsRefLikeType && !TypeMapper.IsSpan(named) && !TypeMapper.IsSpanEnumerator(named)
+            && IsCanonicalizableStruct(named) && HasCanonicalFormOverParameters(named);
+    }
+
+    private bool IsShareableIntrinsic(IMethodSymbol callee)
     {
         if (callee.ContainingType is not { } owner) return false;
         if (TypeMapper.IsSpan(owner))
@@ -853,7 +872,10 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             : "";
         if (ns == "System" && owner.Name == "ValueTuple")
             return callee.MethodKind == MethodKind.Constructor;
-        var fullName = (ns.Length > 0 ? ns + "." : "") + owner.Name;
+        if (ns == "System.Runtime.CompilerServices" && owner.Name == "ConfiguredTaskAwaiter"
+            && owner.ContainingType is { Name: "ConfiguredTaskAwaitable", Arity: 1 })
+            return callee.Name is "GetResult" or "get_IsCompleted" or "OnCompleted" or "UnsafeOnCompleted";
+        var fullName = owner.ContainingType is null ? (ns.Length > 0 ? ns + "." : "") + owner.Name : "";
         return fullName switch
         {
             "System.Runtime.CompilerServices.RuntimeHelpers" => callee.Name == "IsReferenceOrContainsReferences",
@@ -862,8 +884,32 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 or "IsNullRef" or "NullRef" or "AreSame" or "AsRef" or "As" or "SizeOf" or "SkipInit"
                 or "ReadUnaligned" or "WriteUnaligned" or "CopyBlock" or "CopyBlockUnaligned"
                 or "InitBlock" or "InitBlockUnaligned" or "ByteOffset" or "AsPointer",
-            "CsharpcCoreLib.CoreIntrinsics" => callee.Name == "IsValueType"
-                || (callee.Name == "Box" && callee.TypeArguments is [var boxed] && !boxed.IsValueType),
+            "CsharpcCoreLib.CoreIntrinsics" => callee.Name switch
+            {
+                "IsValueType" or "IsBitwiseEquatable" or "ReinterpretAs" or "SizeOf"
+                    or "SpanOf" or "ReadOnlySpanOf" or "MemoryOf" or "SpanAddress" or "RefAddress" => true,
+                "AreEqual" => callee.TypeArguments is [var eqT] && (eqT is ITypeParameterSymbol || eqT.IsReferenceType),
+                "Box" or "Unbox" => callee.TypeArguments is [var bt] && (!bt.IsValueType || CanShareValueTypeBox(bt)),
+                "CastOrThrow" or "IsExactClass" or "ArrayAcceptsValueType" => callee.TypeArguments is [var ct]
+                    && (!ct.IsValueType ? (ct is ITypeParameterSymbol || IsPlainReference(ct)) : CanShareValueTypeBox(ct)),
+                "NewPrimitiveArrayNoClear" => callee.TypeArguments is [var nt] && CanCanonicalizeArrayElement(nt),
+                _ => false,
+            },
+            "System.Threading.Tasks.Task" => owner.Arity switch
+            {
+                0 => callee.Name is "FromResult" or "FromException" && callee.TypeArguments.Length == 1,
+                1 => callee.Name is "GetAwaiter" or "ConfigureAwait" or "get_Result"
+                    || (callee.Name == "Wait" && callee.Parameters.IsEmpty),
+                _ => false,
+            },
+            "System.Threading.Tasks.TaskCompletionSource" when owner.Arity == 1 =>
+                callee.MethodKind == MethodKind.Constructor
+                || callee.Name is "get_Task" or "SetResult" or "TrySetResult"
+                    or "SetException" or "TrySetException" or "SetCanceled" or "TrySetCanceled",
+            "System.Runtime.CompilerServices.TaskAwaiter" when owner.Arity == 1 =>
+                callee.Name is "GetResult" or "get_IsCompleted" or "OnCompleted" or "UnsafeOnCompleted",
+            "System.Runtime.CompilerServices.ConfiguredTaskAwaitable" when owner.Arity == 1 =>
+                callee.Name == "GetAwaiter",
             "System.Threading.Interlocked" => callee.Name is "Exchange" or "CompareExchange"
                 && callee.TypeArguments is [var it] && (it is ITypeParameterSymbol || it.IsReferenceType),
             "System.Threading.Volatile" => callee.Name is "Read" or "Write"
@@ -1060,7 +1106,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 if (op is ILOpCode.Box or ILOpCode.Unbox or ILOpCode.Unbox_any or ILOpCode.Castclass or ILOpCode.Isinst && symbol is ITypeSymbol bt)
                 {
                     var sbt = subst.Apply(bt);
-                    if (sbt.IsValueType && MentionsMarker(sbt)) return new SharingReason("boxing of ", sbt);
+                    if (sbt.IsValueType && MentionsMarker(sbt) && !CanShareValueTypeBox(sbt)) return new SharingReason("boxing of ", sbt);
                 }
             }
             if (hasCheckedArrayCopy && canonicalValueElement is not null && (hasSystemArray || arrayElements.Count > 1))
@@ -1089,7 +1135,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     case IForEachLoopOperation loop when IsNonGenericInterfaceLoop(loop):
                     {
                         if (subst.Apply(Receiver(loop.Collection).Type!) is IArrayTypeSymbol arr
-                            && arr.ElementType.IsValueType && MentionsMarker(arr.ElementType))
+                            && arr.ElementType.IsValueType && MentionsMarker(arr.ElementType) && !CanShareValueTypeBox(arr.ElementType))
                             return new SharingReason("boxing of ", arr.ElementType);
                         break;
                     }
@@ -1115,16 +1161,17 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                         var sto = subst.Apply(to);
                         var sfrom = subst.Apply(from);
                         if (sto.IsValueType != sfrom.IsValueType
-                            && ((sto.IsValueType && MentionsMarker(sto)) || (sfrom.IsValueType && MentionsMarker(sfrom))))
+                            && ((sto.IsValueType && MentionsMarker(sto) && !CanShareValueTypeBox(sto))
+                                || (sfrom.IsValueType && MentionsMarker(sfrom) && !CanShareValueTypeBox(sfrom))))
                             return "boxing of a value type over T";
                         break;
                     }
                     case IIsTypeOperation i:
                     {
                         var si = subst.Apply(i.TypeOperand);
-                        if (si.IsValueType && MentionsMarker(si)) return new SharingReason("type test against ", si);
+                        if (si.IsValueType && MentionsMarker(si) && !CanShareValueTypeBox(si)) return new SharingReason("type test against ", si);
                         if (i.ValueOperand.Type is { } ivt && subst.Apply(ivt) is { IsValueType: true } svt && MentionsMarker(svt)
-                            && !SymbolEqualityComparer.Default.Equals(svt, si))
+                            && !SymbolEqualityComparer.Default.Equals(svt, si) && !CanShareValueTypeBox(svt))
                             return new SharingReason("boxing of ", svt);
                         break;
                     }
@@ -1132,9 +1179,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     {
                         var sin = p.InputType is { } pit ? subst.Apply(pit) : null;
                         var spn = p.NarrowedType is { } pn ? subst.Apply(pn) : null;
-                        if (spn is { IsValueType: true } && MentionsMarker(spn) && !SymbolEqualityComparer.Default.Equals(spn, sin))
+                        if (spn is { IsValueType: true } && MentionsMarker(spn) && !SymbolEqualityComparer.Default.Equals(spn, sin) && !CanShareValueTypeBox(spn))
                             return new SharingReason("pattern over ", spn);
-                        if (sin is { IsValueType: true } && MentionsMarker(sin) && spn is not null && !SymbolEqualityComparer.Default.Equals(sin, spn))
+                        if (sin is { IsValueType: true } && MentionsMarker(sin) && spn is not null && !SymbolEqualityComparer.Default.Equals(sin, spn) && !CanShareValueTypeBox(sin))
                             return new SharingReason("boxing of ", sin);
                         break;
                     }
@@ -1178,6 +1225,13 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     return new SharingReason("generic virtual call ", callee);
                 continue;
             }
+            if (isDispatchedVirtual && !isDelegateRef && !callee.IsGenericMethod && !callee.IsStatic
+                && callee.ContainingType.TypeKind == TypeKind.Class
+                && (isUserMethod is null || isUserMethod(callee))
+                && HasCanonicalFormOverParameters(callee.ContainingType)
+                && callee.RefKind == RefKind.None
+                && SameCallSignature(callee))
+                continue;
             if (isDispatchedVirtual && isDelegateRef && !callee.IsGenericMethod && !callee.IsStatic
                 && callee.ContainingType.TypeKind == TypeKind.Class && HasCanonicalFormOverParameters(callee.ContainingType))
                 continue;
@@ -1385,6 +1439,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             if (callee.Name is "CopyToUntyped" or "ConstrainedCopyUntyped" && allCalls.Any(IsCheckedArrayCopy))
                 return true;
         }
+        if (callee is { Name: "Cached", ContainingType.Name: "TaskCache" } && CoreLib.IsCoreLib(callee.ContainingType))
+            return Calls(canonicalMethod.OriginalDefinition, dependentOnly: true)
+                .Any(m => m is { Name: "FromResult", ContainingType: { Name: "Task", Arity: 0, ContainingNamespace: { Name: "Tasks", ContainingNamespace: { Name: "Threading", ContainingNamespace.Name: "System" } } } });
         return false;
     }
 
@@ -1716,8 +1773,8 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                         if (op is ILOpCode.Ldtoken && MentionsPointer(type)) return new SharingReason("pointer type ", type);
                         if (op is ILOpCode.Box or ILOpCode.Unbox or ILOpCode.Unbox_any or ILOpCode.Castclass or ILOpCode.Isinst)
                         {
-                            if (type.IsValueType) return new SharingReason("boxing of ", type);
-                            if (type is not ITypeParameterSymbol && !IsPlainReference(type)) return new SharingReason("cast to ", type);
+                            if (type.IsValueType && !CanShareValueTypeBox(type)) return new SharingReason("boxing of ", type);
+                            if (type is not ITypeParameterSymbol && !type.IsValueType && !IsPlainReference(type)) return new SharingReason("cast to ", type);
                         }
                         break;
                     case IFieldSymbol field when field.IsStatic && MentionsTypeParameter(field.ContainingType):
@@ -1865,13 +1922,18 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                     case ICatchClauseOperation c when !CanShareCatchType(c.ExceptionType): return "catch over T";
                     case IConversionOperation c when c.Type is { } to && c.Operand.Type is { } from && (MentionsTypeParameter(to) || MentionsTypeParameter(from)):
                         if (c.OperatorMethod is not null && !IsShareableIntrinsic(c.OperatorMethod)) return "user-defined conversion over T";
-                        if ((to.IsValueType && to is not ITypeParameterSymbol) != (from.IsValueType && from is not ITypeParameterSymbol)) return "boxing of a value type over T";
+                        if ((to.IsValueType && to is not ITypeParameterSymbol) != (from.IsValueType && from is not ITypeParameterSymbol))
+                        {
+                            var vt = to.IsValueType && to is not ITypeParameterSymbol ? to : from;
+                            if (MentionsTypeParameter(vt) && !CanShareValueTypeBox(vt)) return "boxing of a value type over T";
+                        }
                         if (to is not ITypeParameterSymbol && to.IsReferenceType && !IsPlainReference(to)) return new SharingReason("cast to ", to);
                         break;
-                    case IIsTypeOperation i when MentionsTypeParameter(i.TypeOperand) && i.TypeOperand is not ITypeParameterSymbol && (i.TypeOperand.IsValueType || !IsPlainReference(i.TypeOperand)):
+                    case IIsTypeOperation i when MentionsTypeParameter(i.TypeOperand) && i.TypeOperand is not ITypeParameterSymbol
+                        && (i.TypeOperand.IsValueType ? !CanShareValueTypeBox(i.TypeOperand) : !IsPlainReference(i.TypeOperand)):
                         return new SharingReason("type test against ", i.TypeOperand);
                     case IPatternOperation p when p.NarrowedType is { } narrowed && MentionsTypeParameter(narrowed) && narrowed is not ITypeParameterSymbol
-                        && (narrowed.IsValueType || !IsPlainReference(narrowed)) && !SymbolEqualityComparer.Default.Equals(narrowed, p.InputType):
+                        && (narrowed.IsValueType ? !CanShareValueTypeBox(narrowed) : !IsPlainReference(narrowed)) && !SymbolEqualityComparer.Default.Equals(narrowed, p.InputType):
                         return new SharingReason("pattern over ", narrowed);
                     // Step 3b-2: foreach over IEnumerable<T> (or sub-interfaces / arrays / IEnumerable) dispatches through interfaces or array loop lowering.
                     case IForEachLoopOperation f when InterfaceEnumerableOf(f) is not null || IsArrayLoop(f) || IsNonGenericInterfaceLoop(f):
@@ -1912,13 +1974,13 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         && SymbolEqualityComparer.Default.Equals(array.ElementType, variable.Type)
         && CanCanonicalizeArrayElement(array.ElementType);
 
-    private static bool IsNonGenericInterfaceLoop(IForEachLoopOperation loop) =>
+    private bool IsNonGenericInterfaceLoop(IForEachLoopOperation loop) =>
         loop is { IsAsynchronous: false, LoopControlVariable: IVariableDeclaratorOperation { Symbol: { RefKind: RefKind.None } variable } }
         && variable.Type.SpecialType == SpecialType.System_Object
         && loop.Collection.Type is INamedTypeSymbol { TypeKind: TypeKind.Interface, IsGenericType: false } itf
         && (itf.SpecialType == SpecialType.System_Collections_IEnumerable
             || itf.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_Collections_IEnumerable))
-        && !(Receiver(loop.Collection).Type is IArrayTypeSymbol { ElementType: { IsValueType: true } el } && el is not ITypeParameterSymbol && MentionsTypeParameter(el));
+        && !(Receiver(loop.Collection).Type is IArrayTypeSymbol { ElementType: { IsValueType: true } el } && el is not ITypeParameterSymbol && MentionsTypeParameter(el) && !CanShareValueTypeBox(el));
 
     // (types served from the framework's IL are named as their real types: the slice's namespaces carry a prefix, Frontend.UpstreamSlice)
     private static string MetadataNameOf(INamedTypeSymbol type) =>
