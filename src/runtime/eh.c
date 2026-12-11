@@ -228,6 +228,14 @@ csrt_String* csrt_object_disposed_message(csrt_String* message, csrt_String* obj
     return concat_utf8(message, "'.");
 }
 
+// TypeInitializationException message for a throwing .cctor: built lazily on throw from the UTF-8
+// metadata name so every class initializer does not carry an uncompressed UTF-16 string literal.
+csrt_String* csrt_type_init_message(const char* type_name) {
+    csrt_String* message = csrt_string_from_utf8("The type initializer for '");
+    if (type_name && type_name[0] != '\0') message = concat_utf8(message, type_name);
+    return concat_utf8(message, "' threw an exception.");
+}
+
 typedef csrt_String* (*csrt_MessageFn)(void*);
 
 static csrt_String* virtual_message(void* exception) {
