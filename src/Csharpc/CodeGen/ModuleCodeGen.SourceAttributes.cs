@@ -32,8 +32,11 @@ public sealed partial class ModuleCodeGen
     internal readonly record struct AttributeSet(List<AttributeInstance> Instances, int Pseudo, bool Unknown, bool NullableExplicit = false);
 
     /// <summary>The count word of an attribute list: records in bits 0-23, trailing pseudo-custom attributes in 24-29, "unknown" in bit 30.</summary>
+    private static int AttributeCountValue(List<AttributeRecordData> list) =>
+        list.Count | (list is AttributeRecordList l ? (l.Pseudo << 24) | (l.Unknown ? 0x40000000 : 0) | (l.NullableExplicit ? unchecked((int)0x80000000) : 0) : 0);
+
     private LLVMValueRef AttributeCount(List<AttributeRecordData> list) =>
-        Llvm.ConstInt(Llvm.I32, list.Count | (list is AttributeRecordList l ? (l.Pseudo << 24) | (l.Unknown ? 0x40000000 : 0) | (l.NullableExplicit ? unchecked((int)0x80000000) : 0) : 0));
+        Llvm.ConstInt(Llvm.I32, AttributeCountValue(list));
 
     private AttributeRecordList Attributes(AttributeSet set)
     {
