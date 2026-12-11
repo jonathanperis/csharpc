@@ -572,6 +572,39 @@ csrt_String* csrt_string_from_f32(float v);
 csrt_String* csrt_string_from_bool(bool v);
 csrt_String* csrt_string_from_char(uint16_t v);
 
+// Raw RFC 1951 DEFLATE inflation (eh.c) and compressed string-literal pool (ModuleCodeGen.StringPool.cs).
+bool csrt_inflate(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_len);
+
+typedef struct {
+    uint32_t comp_offset;
+    uint32_t comp_size;
+    uint32_t uncomp_size;
+} csrt_StringPoolChunk;
+
+typedef struct {
+    uint32_t packed;  // bits 0..14: byte offset in chunk; bit 15: 1 = UTF-16LE, 0 = ASCII; bits 16..31: chunk index
+    uint32_t length;  // UTF-16 code units
+} csrt_StringPoolEntry;
+
+typedef struct {
+    uint32_t id;
+    csrt_String* str;
+} csrt_StringPoolOverride;
+
+typedef struct {
+    const uint8_t* data;
+    const csrt_StringPoolChunk* chunks;
+    const csrt_StringPoolEntry* entries;
+    const csrt_StringPoolOverride* overrides;
+    csrt_String** cache;
+    uint8_t** chunk_cache;
+    uint32_t entry_count;
+    uint32_t chunk_count;
+    uint32_t override_count;
+} csrt_StringPool;
+
+csrt_String* csrt_str_pool_materialize(const csrt_StringPool* pool, uint32_t id);
+
 // Console -----------------------------------------------------------------------------------
 void csrt_console_write_string(csrt_String* s);
 void csrt_console_write_i32(int32_t v);

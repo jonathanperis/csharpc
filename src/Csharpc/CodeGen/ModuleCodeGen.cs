@@ -235,6 +235,7 @@ public sealed partial class ModuleCodeGen
             FinishPInvokeResolver();
             ResolveTaskMethodTables();
             FinishMethodDictionaries();
+            FinishStringPool();
             CheckSharedGenericLeaks();
         }
         finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); }

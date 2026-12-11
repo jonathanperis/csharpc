@@ -552,6 +552,13 @@ static bool inflate_all(Inflater* s) {
     return ok && s->out_pos == s->out_length;
 }
 
+bool csrt_inflate(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_len) {
+    if (dst_len == 0) return true;
+    if (!src || !dst) return false;
+    Inflater s = { .in = src, .in_length = src_len, .out = dst, .out_length = dst_len };
+    return inflate_all(&s);
+}
+
 static const char* const* s_trace_names;  // per method, into the inflated text
 
 static const char* const* trace_names(void) {

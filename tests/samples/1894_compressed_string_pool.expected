@@ -1,0 +1,6 @@
+ascii_len=63 ref_eq=True nul=True text=The quick brown fox jumps over the lazy dog near the riverbank.
+unicode_len=49 ref_eq=True nul=True nul_idx=26 end=�✨
+attr_eq=True rt_ref_eq=True
+giant_len=20480 ref_eq=True nul=True head=01234567 tail=89abcdef
+mt_ref_eq=True mt_len=77,72,74,78
+empty_ref_eq=True
