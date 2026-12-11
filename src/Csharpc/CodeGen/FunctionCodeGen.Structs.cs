@@ -225,7 +225,7 @@ public sealed partial class FunctionCodeGen
         if (from.IsReferenceType)
         {
             var underlying = TypeMapper.NullableUnderlying(to);
-            var mt = c.IsTryCast ? MethodTableFor(underlying, c) : (TypeTestMethodTable(underlying) ?? MethodTableFor(underlying, c));
+            var mt = SharedHandleOf(SharedHandle.Cast, underlying) ?? (c.IsTryCast ? MethodTableFor(underlying, c) : (TypeTestMethodTable(underlying) ?? MethodTableFor(underlying, c)));
             return UnboxNullable(to, EmitValue(c.Operand), mt, c.IsTryCast);
         }
         return Coerce(EmitValue(c.Operand), from, to);
