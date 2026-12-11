@@ -198,7 +198,7 @@ namespace CsharpcCoreLib
             GetProperty(type, name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static, returnType, types ?? throw new ArgumentNullException("types"));
         public static PropertyInfo GetPropertyFull(Type type, string name, BindingFlags flags, Binder binder, Type returnType, Type[] types, ParameterModifier[] modifiers)
         {
-            if (binder != null) throw new NotSupportedException("A custom Binder in GetProperty is not supported by csharpc yet.");
+            if (!ReflectionRuntime.IsDefaultBinder(binder)) throw new NotSupportedException("A custom Binder in GetProperty is not supported by csharpc yet.");
             return GetProperty(type, name, flags, returnType, types ?? throw new ArgumentNullException("types"));
         }
 

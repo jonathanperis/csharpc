@@ -261,13 +261,16 @@ public static class ParallelOptimize
         var context = LLVMContextCreate();
         try
         {
+            if (Environment.GetEnvironmentVariable("CSHARPC_KEEP_VALUE_NAMES") != "1")
+                LLVMContextSetDiscardValueNames(context, 1);
             using var machine = target.CreateSibling();
             var clock = System.Diagnostics.Stopwatch.StartNew();
             LLVMModuleRef m;
             lock (MemoryBudget.ParseGate)
             {
-                m = image.Parse(context, "parallel optimization");
-                log?.Invoke($"partition {partition} parsed in {clock.ElapsedMilliseconds} ms, rss {Rss()} MB");
+                clock.Restart();
+                m = image.ParseLazy(context, "parallel optimization");
+                log?.Invoke($"partition {partition} opened in {clock.ElapsedMilliseconds} ms, rss {Rss()} MB");
                 clock.Restart();
                 try { Prune(m, partition, plan, machine); }
                 catch { LLVMDisposeModule(m); throw; }
@@ -310,6 +313,11 @@ public static class ParallelOptimize
             if (plan.Imported.Contains(name)) imported.Add(fn);
             else MakeAvailableExternally(fn);
         }
+        // Strip unowned function bodies before materializing kept functions so their bitcode blocks
+        // are never parsed, while keeping every global alive until BitcodeReader finishes reading.
+        LlvmModule.RunPasses(m, "elim-avail-extern", target);
+        BitcodeImage.MaterializeDefinitions(m);
+
         List<LLVMValueRef> llvmGlobals = [];
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
         {
@@ -326,8 +334,8 @@ public static class ParallelOptimize
         }
         foreach (var g in llvmGlobals) LLVMDeleteGlobal(g);
         if (partition != 0) unsafe { LLVMSetModuleInlineAsm2(m, null, 0); }
-        // Definitions the partition doesn't keep become declarations in place; the imports are marked
-        // only afterwards, so this pass leaves their bodies for the pipeline's inliner.
+        // Strip unowned global initializers now that BitcodeReader will not materialize again;
+        // imports are marked available_externally only afterwards so the inliner keeps their bodies.
         LlvmModule.RunPasses(m, "elim-avail-extern", target);
         foreach (var value in imported) MakeAvailableExternally(value);
         DropUnusedDeclarations(m);

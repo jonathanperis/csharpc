@@ -18,7 +18,7 @@ namespace CsharpcCoreLib
 
         public static MethodInfo GetMethodBinder(Type type, string name, BindingFlags flags, Binder binder, Type[] types, ParameterModifier[] modifiers)
         {
-            if (binder != null) throw new NotSupportedException("A custom Binder in GetMethod is not supported by csharpc yet.");
+            if (!ReflectionRuntime.IsDefaultBinder(binder)) throw new NotSupportedException("A custom Binder in GetMethod is not supported by csharpc yet.");
             return ReflectionRuntime.GetMethodNameFlagsTypes(type, name, flags, types);
         }
 
