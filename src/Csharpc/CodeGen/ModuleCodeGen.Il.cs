@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Metadata;
 using Csharpc.Frontend;
 using Csharpc.Frontend.Il;
 using Csharpc.Llvm;
@@ -61,6 +62,159 @@ public sealed partial class ModuleCodeGen
         catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
         _forwardingSwitches[method.OriginalDefinition] = value;
         return value;
+    }
+
+    private readonly Dictionary<INamedTypeSymbol, Dictionary<IFieldSymbol, INamedTypeSymbol?>> _exactStaticFieldTypes = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, INamedTypeSymbol?> _exactStaticGetters = new(SymbolEqualityComparer.Default);
+
+    /// <summary>
+    /// The exact concrete class a static readonly (or CoreLib private static) reference field always holds (nulls aside),
+    /// when every store to it in its declaring type (and nested types) is `newobj ExactClass` (directly or via
+    /// `newobj ExactClass; dup; stsfld`) or `ldnull`, and its address is never taken via `ldsflda`.
+    /// Covers both `static readonly` singletons (e.g. Random.Shared -> ThreadSafeRandom) and CoreLib lazy
+    /// `[ThreadStatic]` caches (e.g. ThreadSafeRandom.t_random -> XoshiroImpl).
+    /// </summary>
+    internal INamedTypeSymbol? ExactStaticReadOnlyFieldClass(IFieldSymbol field)
+    {
+        if (!field.IsStatic || field.IsConst || field.IsVolatile
+            || field.Type.TypeKind != TypeKind.Class || field.Type.IsSealed
+            || field.ContainingType is not { IsGenericType: false } ownerType
+            || Il.OwnerOf(ownerType) is not { } owner)
+            return null;
+        if (!field.IsReadOnly && !(field.DeclaredAccessibility == Accessibility.Private && owner.IsCoreLib))
+            return null;
+        if (!_exactStaticFieldTypes.TryGetValue(ownerType, out var map))
+        {
+            map = new Dictionary<IFieldSymbol, INamedTypeSymbol?>(SymbolEqualityComparer.Default);
+            _exactStaticFieldTypes[ownerType] = map;
+            var disqualified = new HashSet<IFieldSymbol>(SymbolEqualityComparer.Default);
+            var cctor = ownerType.StaticConstructors.FirstOrDefault();
+            try
+            {
+                void ScanType(INamedTypeSymbol type)
+                {
+                    foreach (var member in type.GetMembers())
+                    {
+                        if (member is INamedTypeSymbol nested) { ScanType(nested); continue; }
+                        if (member is not IMethodSymbol m || owner.Body(m) is not { } mbody) continue;
+                        var isCctor = SymbolEqualityComparer.Default.Equals(m, cctor);
+                        var instructions = IlDecoder.Decode(mbody.GetILReader());
+                        var ctx = IlGenericContext.For(m);
+                        HashSet<int>? targets = null;
+                        for (var i = 0; i < instructions.Length; i++)
+                        {
+                            var inst = instructions[i];
+                            if (inst.OpCode is not (ILOpCode.Stsfld or ILOpCode.Ldsflda)) continue;
+                            if (owner.ResolveMember(inst.Token, ctx) is not IFieldSymbol f
+                                || !SymbolEqualityComparer.Default.Equals(f.ContainingType, ownerType)
+                                || (!f.IsReadOnly && !(f.DeclaredAccessibility == Accessibility.Private && owner.IsCoreLib))) continue;
+                            if (inst.OpCode == ILOpCode.Ldsflda || (f.IsReadOnly && !isCctor)) { disqualified.Add(f); continue; }
+                            if (targets is null)
+                            {
+                                targets = [];
+                                foreach (var x in instructions) if (x.Targets is { } bt) targets.UnionWith(bt);
+                                foreach (var r in mbody.ExceptionRegions) { targets.Add(r.TryOffset); targets.Add(r.HandlerOffset); if (r.FilterOffset >= 0) targets.Add(r.FilterOffset); }
+                            }
+                            if (targets.Contains(inst.Offset)) { disqualified.Add(f); continue; }
+                            var prodIdx = i - 1;
+                            if (prodIdx >= 0 && instructions[prodIdx].OpCode == ILOpCode.Dup && !targets.Contains(instructions[prodIdx].Offset))
+                                prodIdx--;
+                            if (prodIdx >= 0 && instructions[prodIdx].OpCode == ILOpCode.Ldnull)
+                                continue;
+                            INamedTypeSymbol? created = null;
+                            if (prodIdx >= 0 && instructions[prodIdx] is { OpCode: ILOpCode.Newobj, Token: var token }
+                                && !owner.TryArrayAccessor(token, ctx, out _, out _, out _)
+                                && owner.ResolveMember(token, ctx) is IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Class, IsAbstract: false, IsGenericType: false } c }
+                                && CoreLib.Map(c) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsGenericType: false } mapped)
+                                created = mapped;
+                            if (created is null) { disqualified.Add(f); continue; }
+                            if (map.TryGetValue(f, out var prev) && !SymbolEqualityComparer.Default.Equals(prev, created))
+                                disqualified.Add(f);
+                            else
+                                map[f] = created;
+                        }
+                    }
+                }
+                ScanType(ownerType);
+                foreach (var f in disqualified) map.Remove(f);
+            }
+            catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { map.Clear(); }
+        }
+        return map.TryGetValue(field, out var exact) ? exact : null;
+    }
+
+    /// <summary>
+    /// The exact concrete class returned by a parameterless static IL getter/factory whose body returns a proven
+    /// exact static field (`[ldsfld F, ret]`), a freshly constructed class (`[..., newobj C, (dup, stsfld F,) ret]`),
+    /// or a lazy singleton coalesce (`[ldsfld F, dup, brtrue(_s) end, pop, call Factory, ret]`).
+    /// </summary>
+    internal INamedTypeSymbol? ExactStaticGetterClass(IMethodSymbol method, int depth = 0)
+    {
+        if (depth > 2 || !method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod
+            || method.ReturnType.TypeKind != TypeKind.Class || method.ReturnType.IsSealed
+            || method.ContainingType is not { IsGenericType: false }
+            || Il.OwnerOf(method) is not { } owner)
+            return null;
+        if (_exactStaticGetters.TryGetValue(method.OriginalDefinition, out var cached)) return cached;
+        INamedTypeSymbol? result = null;
+        try
+        {
+            if (owner.Body(method) is { } body && body.ExceptionRegions.IsEmpty)
+            {
+                var il = body.GetILBytes();
+                var ctx = IlGenericContext.For(method);
+                if (il is [0x7E, var t0, var t1, var t2, var t3, 0x2A]
+                    && owner.ResolveMember(t0 | t1 << 8 | t2 << 16 | t3 << 24, ctx) is IFieldSymbol f)
+                {
+                    result = ExactStaticReadOnlyFieldClass(CoreLib.Map(f));
+                }
+                else if (il is { Length: <= 32 })
+                {
+                    var instructions = IlDecoder.Decode(body.GetILReader());
+                    if (instructions.Length == 6
+                        && instructions[0].OpCode == ILOpCode.Ldsfld
+                        && instructions[1].OpCode == ILOpCode.Dup
+                        && instructions[2].OpCode is ILOpCode.Brtrue_s or ILOpCode.Brtrue
+                        && instructions[2].Targets is [var targetOff] && targetOff == instructions[5].Offset
+                        && instructions[3].OpCode == ILOpCode.Pop
+                        && instructions[4].OpCode == ILOpCode.Call
+                        && instructions[5].OpCode == ILOpCode.Ret
+                        && owner.ResolveMember(instructions[0].Token, ctx) is IFieldSymbol lf
+                        && owner.ResolveMember(instructions[4].Token, ctx) is IMethodSymbol factory
+                        && ExactStaticReadOnlyFieldClass(CoreLib.Map(lf)) is { } fieldExact
+                        && ExactStaticGetterClass(CoreLib.Map(factory), depth + 1) is { } factoryExact
+                        && SymbolEqualityComparer.Default.Equals(fieldExact, factoryExact))
+                    {
+                        result = fieldExact;
+                    }
+                    else
+                    {
+                        var retCount = 0;
+                        var lastRet = -1;
+                        for (var i = 0; i < instructions.Length; i++)
+                            if (instructions[i].OpCode == ILOpCode.Ret) { retCount++; lastRet = i; }
+                        if (retCount == 1 && lastRet >= 1)
+                        {
+                            var targets = new HashSet<int>();
+                            foreach (var x in instructions) if (x.Targets is { } bt) targets.UnionWith(bt);
+                            var p = lastRet - 1;
+                            if (p >= 2 && instructions[p].OpCode == ILOpCode.Stsfld && !targets.Contains(instructions[p].Offset)
+                                && instructions[p - 1].OpCode == ILOpCode.Dup && !targets.Contains(instructions[p - 1].Offset))
+                                p -= 2;
+                            if (p >= 0 && !targets.Contains(instructions[lastRet].Offset)
+                                && instructions[p] is { OpCode: ILOpCode.Newobj, Token: var ctorToken }
+                                && !owner.TryArrayAccessor(ctorToken, ctx, out _, out _, out _)
+                                && owner.ResolveMember(ctorToken, ctx) is IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Class, IsAbstract: false, IsGenericType: false } created }
+                                && CoreLib.Map(created) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsGenericType: false } mappedCreated)
+                                result = mappedCreated;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
+        _exactStaticGetters[method.OriginalDefinition] = result;
+        return result;
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<IMethodSymbol, int?> _intFeatureSwitches = new(SymbolEqualityComparer.Default);

@@ -83,7 +83,13 @@ public sealed partial class FunctionCodeGen
             if (IlInvoke(method, new IlEntry(IlKind.ByRef, home, boxedValue), args, isVirtual: true, boxedValue) is { } direct) stack.Push(direct);
             return;
         }
-        if (IlInvoke(method, receiver, args, isVirtual: op == ILOpCode.Callvirt, constrained) is { } result) stack.Push(result);
+        if (IlInvoke(method, receiver, args, isVirtual: op == ILOpCode.Callvirt, constrained) is { } result)
+        {
+            if (result.Kind == IlKind.Ref && result.ExactClass is null && method.IsStatic && method.Parameters.IsEmpty && !method.IsGenericMethod
+                && _m.ExactStaticGetterClass(_m.CoreLib.Map(S(method))) is { } exactReturn)
+                result = result with { ExactClass = exactReturn };
+            stack.Push(result);
+        }
     }
 
     /// <summary>

@@ -46,8 +46,12 @@ public sealed partial class FunctionCodeGen
     /// <summary>The class an operand's object is known to be exactly, null if unknown. <paramref name="visiting"/> breaks cycles of copies.</summary>
     private INamedTypeSymbol? ExactClassOf(IOperation operation, HashSet<ILocalSymbol> visiting)
     {
+        if (TypeOf(operation) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sealedBefore)
+            return sealedBefore;
         while (operation is IConversionOperation { OperatorMethod: null, Conversion: { IsIdentity: true } or { IsReference: true } } conversion)
             operation = conversion.Operand;
+        if (TypeOf(operation) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sealedClass)
+            return sealedClass;
         switch (operation)
         {
             case IObjectCreationOperation creation when TypeOf(creation) is INamedTypeSymbol { TypeKind: TypeKind.Class } created:
@@ -58,6 +62,12 @@ public sealed partial class FunctionCodeGen
                 return ExactClassOfLocal(local, visiting);
             case IFlowCaptureReferenceOperation reference when _cfg is not null && !_cfg.LvalueCaptures.Contains(reference.Id):
                 return ExactClassOfAll(Analysis().Captures.GetValueOrDefault(reference.Id), visiting);
+            case IFieldReferenceOperation { Field: { IsStatic: true } sf } when sf.IsReadOnly || sf.DeclaredAccessibility == Accessibility.Private:
+                return _m.ExactStaticReadOnlyFieldClass(_m.CoreLib.Map(S(sf)));
+            case IPropertyReferenceOperation { Property.GetMethod: { IsStatic: true, Parameters.IsEmpty: true } getter }:
+                return _m.ExactStaticGetterClass(_m.CoreLib.Map(S(getter)));
+            case IInvocationOperation { TargetMethod: { IsStatic: true, Parameters.IsEmpty: true } invMethod }:
+                return _m.ExactStaticGetterClass(_m.CoreLib.Map(S(invMethod)));
             default:
                 return null;
         }
