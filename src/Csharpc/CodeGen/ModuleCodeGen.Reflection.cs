@@ -530,7 +530,17 @@ public sealed partial class ModuleCodeGen
             switch (described)
             {
                 case INamedTypeSymbol named when DescribesOwnAttributes(named) && ((IsProgramType(named) && !CoreLib.IsCoreLib(named)) || IsIlLibraryType(named)):
-                    key = named;
+                    // Closed generic types share their open definition's custom attributes (ECMA-335 attaches attributes to TypeDef, not TypeSpec).
+                    // When this closed instantiation has no member-reflection entry of its own, describe its definition once instead.
+                    if (ChainArguments(named).Count > 0 && !IsDef(named) && !_reflectionEntries.ContainsKey(named))
+                    {
+                        var def = named.OriginalDefinition;
+                        if (_reflectionEntries.TryGetValue(def, out var existingDef) && (existingDef.Described & (RiAttributes | RiAttributesUnknown)) != 0)
+                            continue;
+                        key = def;
+                        mt = MetadataMethodTable(def);
+                    }
+                    else key = named;
                     attributes = Decoded(() => { var list = TypeAttributeInstances(named.OriginalDefinition, out var unknown); synthesizedUnknown = unknown; return list; });
                     break;
                 case GenericParameter parameter:
@@ -1903,9 +1913,46 @@ public sealed partial class ModuleCodeGen
         return Module.AddGlobal(name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
     }
 
-    private LLVMValueRef AttributeArray(List<AttributeRecordData> attributes) =>
-        ConstTable("csharpc.reflection.attributes", AttributeRecordType, attributes.Select(a => Llvm.ConstStruct(Checked(a.Type, "attribute type"), Checked(a.Create, "attribute factory"),
-            _attributeDataUsed ? Checked(a.Data, "attribute data") : LlvmContext.Null(Llvm.Ptr))).ToList());
+    private readonly Dictionary<string, LLVMValueRef> _attributeArrays = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LLVMValueRef> _parameterArrays = new(StringComparer.Ordinal);
+    private readonly HashSet<nint> _emptyAttributeMts = [];
+    private readonly HashSet<nint> _emptyInheritedAttributeMts = [];
+
+    private LLVMValueRef AttributeArray(List<AttributeRecordData> attributes)
+    {
+        if (attributes.Count == 0) return LlvmContext.Null(Llvm.Ptr);
+        var key = new System.Text.StringBuilder(attributes.Count * 48);
+        var records = new List<LLVMValueRef>(attributes.Count);
+        foreach (var a in attributes)
+        {
+            var t = Checked(a.Type, "attribute type");
+            var c = Checked(a.Create, "attribute factory");
+            var d = _attributeDataUsed ? Checked(a.Data, "attribute data") : LlvmContext.Null(Llvm.Ptr);
+            key.Append(t.Handle).Append(',').Append(c.Handle).Append(',').Append(d.Handle).Append(';');
+            records.Add(Llvm.ConstStruct(t, c, d));
+        }
+        var k = key.ToString();
+        if (_attributeArrays.TryGetValue(k, out var existing)) return existing;
+        return _attributeArrays[k] = ConstTable("csharpc.reflection.attributes", AttributeRecordType, records);
+    }
+
+    private LLVMValueRef ParameterArray(List<ParameterRecordData> parameters)
+    {
+        if (parameters.Count == 0) return LlvmContext.Null(Llvm.Ptr);
+        var key = new System.Text.StringBuilder(parameters.Count * 64);
+        var records = new List<LLVMValueRef>(parameters.Count);
+        foreach (var p in parameters)
+        {
+            var attrs = AttributeArray(p.Attributes);
+            var attrCount = AttributeCountValue(p.Attributes);
+            key.Append(p.Name.Handle).Append(',').Append(p.Type.Handle).Append(',').Append(p.DefaultValue.Handle)
+                .Append(',').Append(attrs.Handle).Append(',').Append(attrCount).Append(',').Append(p.Flags).Append(';');
+            records.Add(Llvm.ConstStruct(p.Name, p.Type, p.DefaultValue, attrs, Llvm.ConstInt(Llvm.I32, attrCount), Llvm.ConstUInt(Llvm.I32, p.Flags)));
+        }
+        var k = key.ToString();
+        if (_parameterArrays.TryGetValue(k, out var existing)) return existing;
+        return _parameterArrays[k] = ConstTable("csharpc.reflection.parameters", ParameterRecordType, records);
+    }
 
     private static LLVMValueRef Checked(LLVMValueRef value, string what) =>
         value.IsNull ? throw new InvalidOperationException("reflection metadata: missing " + what) : value;
@@ -1916,8 +1963,7 @@ public sealed partial class ModuleCodeGen
             if (value.IsNull) throw new InvalidOperationException($"reflection record of '{m.Method}' has no {what}");
         foreach (var p in m.Parameters)
             if (p.Name.IsNull || p.Type.IsNull || p.DefaultValue.IsNull) throw new InvalidOperationException($"reflection record of '{m.Method}' has an incomplete parameter");
-        var parameters = ConstTable("csharpc.reflection.parameters", ParameterRecordType, m.Parameters.Select(p => Llvm.ConstStruct(
-            p.Name, p.Type, p.DefaultValue, AttributeArray(p.Attributes), AttributeCount(p.Attributes), Llvm.ConstUInt(Llvm.I32, p.Flags))).ToList());
+        var parameters = ParameterArray(m.Parameters);
         return Llvm.ConstStruct(m.Name, m.Declaring, m.ReturnType, m.Invoke, parameters, AttributeArray(m.Attributes),
             Llvm.ConstInt(Llvm.I32, m.Parameters.Count), AttributeCount(m.Attributes),
             Llvm.ConstUInt(Llvm.I32, m.MethodAttributes), Llvm.ConstUInt(Llvm.I32, m.Flags), m.Function.IsNull ? LlvmContext.Null(Llvm.Ptr) : m.Function,
@@ -2070,16 +2116,28 @@ public sealed partial class ModuleCodeGen
         LLVMValueRef Header(LLVMValueRef array, int count) => Llvm.ConstStruct(Llvm.ConstInt(Llvm.I64, count), array);
         if (!_reflectionTable.IsNull)
         {
+            var hasTypeInfo = !_typeInfoTable.IsNull ? _typeInfoRecords.Select(r => r.Fields[0].Handle).ToHashSet() : null;
             var entries = new List<LLVMValueRef>();
             foreach (var e in _reflectionOrder)
             {
+                var mt = Checked(e.Mt, "method table of " + e.Type);
+                if (hasTypeInfo is not null && e.Constructors.Count == 0 && e.Methods.Count == 0
+                    && e.Properties.Count == 0 && e.Fields.Count == 0 && e.Events.Count == 0
+                    && e.Described == RiAttributes && AttributeCountValue(e.Attributes) == 0
+                    && (e.InheritedAttributes is null || AttributeCountValue(e.InheritedAttributes) == 0)
+                    && hasTypeInfo.Contains(mt.Handle))
+                {
+                    _emptyAttributeMts.Add(mt.Handle);
+                    if (e.InheritedAttributes is not null) _emptyInheritedAttributeMts.Add(mt.Handle);
+                    continue;
+                }
                 var ctors = ConstTable("csharpc.reflection.ctors", MethodRecordType, e.Constructors.Select(MethodRecordConstant).ToList());
                 var methods = ConstTable("csharpc.reflection.methods", MethodRecordType, e.Methods.Select(MethodRecordConstant).ToList());
                 var properties = ConstTable("csharpc.reflection.properties", PropertyRecordType, e.Properties.Select(PropertyRecordConstant).ToList());
                 var fields = ConstTable("csharpc.reflection.fields", FieldRecordType, e.Fields.Select(f => Llvm.ConstStruct(f.Name, Checked(f.Declaring, "field declaring type"),
                     Checked(f.Type, "field type"), f.Get, f.Set, AttributeArray(f.Attributes), AttributeCount(f.Attributes), Llvm.ConstUInt(Llvm.I32, f.FieldAttributes))).ToList());
                 var events = ConstTable("csharpc.reflection.events", EventRecordType, e.Events.Select(EventRecordConstant).ToList());
-                entries.Add(Llvm.ConstStruct(Checked(e.Mt, "method table of " + e.Type), ctors, methods, AttributeArray(e.Attributes), properties,
+                entries.Add(Llvm.ConstStruct(mt, ctors, methods, AttributeArray(e.Attributes), properties,
                     Llvm.ConstInt(Llvm.I32, e.Constructors.Count), Llvm.ConstInt(Llvm.I32, e.Methods.Count), AttributeCount(e.Attributes),
                     Llvm.ConstUInt(Llvm.I32, e.Described), Llvm.ConstInt(Llvm.I32, e.Properties.Count), Llvm.ConstInt(Llvm.I32, e.Fields.Count), fields,
                     events, Llvm.ConstInt(Llvm.I32, e.Events.Count),

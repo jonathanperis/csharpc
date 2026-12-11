@@ -626,7 +626,10 @@ public sealed partial class ModuleCodeGen
         {
             var arguments = record.Arguments.Select(Ref).ToList();
             var interfaces = record.Interfaces.Select(InterfaceRef).OfType<uint>().ToList();
-            var flags = record.Flags | (ulong)checked((ushort)record.Rank) << TI.RankShift;
+            var mtHandle = record.Fields[0].Handle;
+            var emptyAttrFlags = (_emptyAttributeMts.Contains(mtHandle) ? TI.AttributesEmpty : 0UL)
+                | (_emptyInheritedAttributeMts.Contains(mtHandle) ? TI.AttributesEmptyInherited : 0UL);
+            var flags = record.Flags | emptyAttrFlags | (ulong)checked((ushort)record.Rank) << TI.RankShift;
             LLVMValueRef Word(uint value) => Llvm.ConstUInt(Llvm.I32, value);
             packed.Add(Llvm.ConstStruct(Word((uint)flags), Word((uint)(flags >> 32)),
                 Word(Ref(record.Fields[1])), Word(Ref(record.Fields[2])), Word(Ref(record.Fields[3])), Word(Ref(record.Fields[4])),
@@ -855,8 +858,9 @@ public sealed partial class ModuleCodeGen
             HasElementType = 1 << 29;
         public const ulong ReferenceType = 1UL << 32, NoHierarchy = 1UL << 33, Serializable = 1UL << 34,
             ArrayInterface = 1UL << 35, NoInterfaces = 1UL << 36, InterfacesInexact = 1UL << 37;
-        public const ulong MetadataSerializable = 1UL << 31, BeforeFieldInit = 1UL << 38, SequentialLayout = 1UL << 39, ExplicitLayout = 1UL << 44, SpecialName = 1UL << 47;
-        public const int ElementClassShift = 40, StringFormatShift = 45, RankShift = 48;
+        public const ulong MetadataSerializable = 1UL << 31, BeforeFieldInit = 1UL << 38, SequentialLayout = 1UL << 39, ExplicitLayout = 1UL << 44, SpecialName = 1UL << 47,
+            AttributesEmpty = 1UL << 48, AttributesEmptyInherited = 1UL << 49;
+        public const int ElementClassShift = 40, StringFormatShift = 45, RankShift = 50;
     }
 
     /// <summary>The Type property a flag answers, by getter name (BclValueTypes.Reflection.cs).</summary>
