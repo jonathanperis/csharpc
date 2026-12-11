@@ -569,7 +569,8 @@ public sealed partial class FunctionCodeGen
                     var cv = PopOne();
                     if (cv is { } val && stLoc < trackable.Length && trackable[stLoc])
                     {
-                        if (S(il.Body.Locals[stLoc].Type).SpecialType == SpecialType.System_Boolean) val = val != 0 ? 1 : 0;
+                        if (S(il.Body.Locals[stLoc].Type).SpecialType == SpecialType.System_Boolean && val is not (0 or 1))
+                            continue;
                         (blockLocals ??= new int?[il.Body.Locals.Length])[stLoc] = val;
                         if (val == 0 || (block == il.Blocks[0] && block.Try is null)) entryLocals[stLoc] = val;
                     }
@@ -743,8 +744,8 @@ public sealed partial class FunctionCodeGen
                     var cv = PopOne();
                     if (cv is { } val && stLast < trackable.Length && trackable[stLast])
                     {
-                        if (S(il.Body.Locals[stLast].Type).SpecialType == SpecialType.System_Boolean) val = val != 0 ? 1 : 0;
-                        if (val == 0 || (block == il.Blocks[0] && block.Try is null)) entryLocals[stLast] = val;
+                        if (S(il.Body.Locals[stLast].Type).SpecialType != SpecialType.System_Boolean || val is 0 or 1)
+                            if (val == 0 || (block == il.Blocks[0] && block.Try is null)) entryLocals[stLast] = val;
                     }
                 }
                 else if (IlConstInt(last) is { } ciLast) stack.Add(ciLast);
