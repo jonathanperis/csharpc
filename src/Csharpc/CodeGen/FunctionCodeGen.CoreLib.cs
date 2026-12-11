@@ -139,20 +139,22 @@ public sealed partial class FunctionCodeGen
             "LibraryFrames" => LibraryFrames(args[0], inv, preset: true),
             "AppendLibraryFrames" => LibraryFrames(args[0], inv, preset: false),
             "ThrowWithStackTrace" => ThrowWithStackTrace(args[0], args[1]),
-            "ResourceStrings" => _b.Load(L.Ptr, _m.ResourceStringsSlot()),
+            "ResourceStrings" => _m.ResourceStringsFn() is var rfn ? _b.Call(rfn.Type, rfn.Fn, []) : default,
             "IsCoroutineIterator" => CallRuntime("csrt_is_iterator", L.I1, [L.Ptr], args[0]),
-            "RuntimeConfig" => _m.AppContextBlob(),
-            "LoadableAssemblies" => _m.LoadableAssembliesBlob(),
-            "ManifestResourceIndex" => _m.ManifestResourceIndex(),
-            "ModuleVersionIds" => _m.ModuleVersionIdsBlob(),
-            "AssemblyReferences" => _m.AssemblyReferencesBlob(),
-            "AssemblyTypeNames" => _m.AssemblyTypeNamesBlob(),
+            "RuntimeConfig" => _m.AppContextBlob(_b),
+            "LoadableAssemblies" => _m.LoadableAssembliesBlob(_b),
+            "ManifestResourceIndex" => _m.ManifestResourceIndex(_b),
+            "ModuleVersionIds" => _m.ModuleVersionIdsBlob(_b),
+            "AssemblyReferences" => _m.AssemblyReferencesBlob(_b),
+            "AssemblyTypeNames" => _m.AssemblyTypeNamesBlob(_b),
             "AssemblyTypeTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.AssemblyTypeTable(), T.NativeInt),
             "ManifestResourceData" => _m.ManifestResourceData(),
             // The shared framework the program was compiled against ("11.0.0"; "11.0.0-rc.2.26504.105" for an RC), as NativeAOT
             // bakes in its System.Private.CoreLib's version.
-            "TargetArchitecture" => L.ConstInt(L.I32, _m.Types.Target.Triple.StartsWith("x86_64") ? 1 : _m.Types.Target.Triple.StartsWith("wasm32") ? 5
-                : _m.Types.Target.Triple.StartsWith("aarch64") || _m.Types.Target.Triple.StartsWith("arm64") ? 3 : 1),
+            "TargetArchitecture" => L.ConstInt(L.I32, _m.Types.Target.IsX86_64 ? (int)System.Runtime.InteropServices.Architecture.X64
+                : _m.Types.Target.IsWasm ? (int)System.Runtime.InteropServices.Architecture.Wasm
+                : _m.Types.Target.IsAArch64 ? (int)System.Runtime.InteropServices.Architecture.Arm64
+                : (int)System.Runtime.InteropServices.Architecture.X64),
             "HasNativeIntegerConversion" => NativeIntegerConversionArch() is not null ? L.True : L.False,
             "ConvertToInt32Native" => NativeIntegerConversion(args[0], L.I32),
             "ConvertToInt64Native" => NativeIntegerConversion(args[0], L.I64),
