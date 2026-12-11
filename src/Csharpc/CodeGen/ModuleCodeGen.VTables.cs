@@ -297,12 +297,14 @@ public sealed partial class ModuleCodeGen
                     var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, slots);
                     slotTable = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "ITBL" + j), Native.LLVMTypeOf(slotsInit), slotsInit,
                         constant: true, linkage: LLVMLinkage.Internal);
+                    Native.LLVMSetUnnamedAddress(slotTable, 2);
                 }
                 mapEntries.Add(LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(itf), slotTable));
             }
             var mapInit = LlvmContext.ConstArray(entryType, [.. mapEntries]);
             map = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "IMAP"), Native.LLVMTypeOf(mapInit), mapInit,
                 constant: true, linkage: LLVMLinkage.Internal);
+            Native.LLVMSetUnnamedAddress(map, 2);
         }
         var (structMtName, structMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
         Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(

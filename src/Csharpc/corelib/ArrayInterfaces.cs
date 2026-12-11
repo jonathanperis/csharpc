@@ -81,12 +81,12 @@ namespace CsharpcCoreLib
         public static void IList_Remove(Array a, object value) => throw new NotSupportedException("Collection was of a fixed size.");
         public static void IList_RemoveAt(Array a, int index) => throw new NotSupportedException("Collection was of a fixed size.");
 
-        private static Array OtherOfSameType(Array a, object other)
+        private static Array OtherOneDimensional(object other)
         {
             if (other is Array array)
             {
-                if (other.GetType() == a.GetType()) return array;
-                throw new NotSupportedException("csharpc: structural comparison of arrays with different element types is not supported yet.");
+                if (array.Rank == 1) return array;
+                throw new NotSupportedException("csharpc: structural comparison with a multi-dimensional array is not supported yet.");
             }
             return null;
         }
@@ -94,7 +94,7 @@ namespace CsharpcCoreLib
         public static int IStructuralComparable_CompareTo(Array a, object other, IComparer comparer)
         {
             if (other == null) return 1;
-            Array o = OtherOfSameType(a, other);
+            Array o = OtherOneDimensional(other);
             if (o == null || a.Length != o.Length)
                 throw new ArgumentException("Object is not a array with the same number of elements as the array to compare it to.", "other");
             IList la = (IList)a;
@@ -112,7 +112,7 @@ namespace CsharpcCoreLib
         {
             if (other == null) return false;
             if (ReferenceEquals(a, other)) return true;
-            Array o = OtherOfSameType(a, other);
+            Array o = OtherOneDimensional(other);
             if (o == null || o.Length != a.Length) return false;
             IList la = (IList)a;
             IList lo = (IList)o;
