@@ -126,8 +126,7 @@ public sealed partial class ModuleCodeGen
             // KeysEqual stopped being inlined into wordfreq's loop: +24 % executed instructions).
             var slow = Module.AddFunction($"csrt.istub.slow.{_interfaceSlowPaths++}", stub.Type);
             Native.LLVMSetLinkage(slow, LLVMLinkage.Internal);
-            Llvm.AddFunctionAttribute(slow, "noinline");
-            Llvm.AddFunctionAttribute(slow, "cold");
+            MarkColdForSize(slow);
             Llvm.AddFunctionAttribute(slow, "uwtable", 2);
             using (var sb = new IrBuilder(Llvm))
             {

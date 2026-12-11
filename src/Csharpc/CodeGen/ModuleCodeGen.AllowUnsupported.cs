@@ -97,8 +97,7 @@ public sealed partial class ModuleCodeGen
 
     private void EmitThrowingBody(LLVMValueRef fn, LLVMTypeRef type, string message)
     {
-        Llvm.AddFunctionAttribute(fn, "cold");
-        Llvm.AddFunctionAttribute(fn, "noinline");
+        MarkColdForSize(fn);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2); // it throws (ADR 0005)
         new FunctionCodeGen(this, null, new LoweredFunction(fn, type)).EmitThrowingFactory(message);
     }
