@@ -62,12 +62,20 @@ public sealed partial class FunctionCodeGen
                 return ExactClassOfLocal(local, visiting);
             case IFlowCaptureReferenceOperation reference when _cfg is not null && !_cfg.LvalueCaptures.Contains(reference.Id):
                 return ExactClassOfAll(Analysis().Captures.GetValueOrDefault(reference.Id), visiting);
-            case IFieldReferenceOperation { Field: { IsStatic: true } sf } when sf.IsReadOnly || sf.DeclaredAccessibility == Accessibility.Private:
+            case IFieldReferenceOperation { Field: { IsStatic: true, DeclaredAccessibility: Accessibility.Private } sf }:
                 return _m.ExactStaticReadOnlyFieldClass(_m.CoreLib.Map(S(sf)));
-            case IPropertyReferenceOperation { Property.GetMethod: { IsStatic: true, Parameters.IsEmpty: true } getter }:
-                return _m.ExactStaticGetterClass(_m.CoreLib.Map(S(getter)));
-            case IInvocationOperation { TargetMethod: { IsStatic: true, Parameters.IsEmpty: true } invMethod }:
-                return _m.ExactStaticGetterClass(_m.CoreLib.Map(S(invMethod)));
+            case IPropertyReferenceOperation { ConstrainedToType: null, Property.GetMethod: { IsStatic: true, Parameters.IsEmpty: true } getter } propRef
+                when TypeObjectMember(getter, propRef.Instance) is null && _m.IsUserType(S(propRef.Property).ContainingType):
+            {
+                var mappedGetter = _m.CoreLib.Map(S(getter));
+                return _m.IsUserMethod(mappedGetter) ? _m.ExactStaticGetterClass(mappedGetter) : null;
+            }
+            case IInvocationOperation { ConstrainedToType: null, TargetMethod: { IsStatic: true, Parameters.IsEmpty: true } invMethod } invOp
+                when InterceptorOf(invOp) is null && TypeObjectMember(invOp.TargetMethod, invOp.Instance) is null:
+            {
+                var mappedInv = _m.CoreLib.Map(S(invMethod));
+                return _m.IsUserMethod(mappedInv) ? _m.ExactStaticGetterClass(mappedInv) : null;
+            }
             default:
                 return null;
         }

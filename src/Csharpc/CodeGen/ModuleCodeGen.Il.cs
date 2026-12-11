@@ -68,20 +68,22 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<IMethodSymbol, INamedTypeSymbol?> _exactStaticGetters = new(SymbolEqualityComparer.Default);
 
     /// <summary>
-    /// The exact concrete class a static readonly (or CoreLib private static) reference field always holds (nulls aside),
-    /// when every store to it in its declaring type (and nested types) is `newobj ExactClass` (directly or via
-    /// `newobj ExactClass; dup; stsfld`) or `ldnull`, and its address is never taken via `ldsflda`.
-    /// Covers both `static readonly` singletons (e.g. Random.Shared -> ThreadSafeRandom) and CoreLib lazy
-    /// `[ThreadStatic]` caches (e.g. ThreadSafeRandom.t_random -> XoshiroImpl).
+    /// The exact concrete class a private static readonly (or CoreLib private static) reference field always holds
+    /// (nulls aside), when every store to it in its declaring type (and nested types) is `newobj ExactClass`
+    /// (directly or via `newobj ExactClass; dup; stsfld`) or `ldnull`, and its address is never taken via `ldsflda`.
+    /// Requiring `private` ensures no type outside the declaring type and its nested types can emit `stsfld` or
+    /// `ldsflda` against the field. Covers both `static readonly` property backing fields (e.g. Random.Shared ->
+    /// ThreadSafeRandom) and CoreLib lazy `[ThreadStatic]` caches (e.g. ThreadSafeRandom.t_random -> XoshiroImpl).
     /// </summary>
     internal INamedTypeSymbol? ExactStaticReadOnlyFieldClass(IFieldSymbol field)
     {
         if (!field.IsStatic || field.IsConst || field.IsVolatile
+            || field.DeclaredAccessibility != Accessibility.Private
             || field.Type.TypeKind != TypeKind.Class || field.Type.IsSealed
             || field.ContainingType is not { IsGenericType: false } ownerType
             || Il.OwnerOf(ownerType) is not { } owner)
             return null;
-        if (!field.IsReadOnly && !(field.DeclaredAccessibility == Accessibility.Private && owner.IsCoreLib))
+        if (!field.IsReadOnly && !owner.IsCoreLib)
             return null;
         if (!_exactStaticFieldTypes.TryGetValue(ownerType, out var map))
         {
@@ -107,7 +109,8 @@ public sealed partial class ModuleCodeGen
                             if (inst.OpCode is not (ILOpCode.Stsfld or ILOpCode.Ldsflda)) continue;
                             if (owner.ResolveMember(inst.Token, ctx) is not IFieldSymbol f
                                 || !SymbolEqualityComparer.Default.Equals(f.ContainingType, ownerType)
-                                || (!f.IsReadOnly && !(f.DeclaredAccessibility == Accessibility.Private && owner.IsCoreLib))) continue;
+                                || f.DeclaredAccessibility != Accessibility.Private
+                                || (!f.IsReadOnly && !owner.IsCoreLib)) continue;
                             if (inst.OpCode == ILOpCode.Ldsflda || (f.IsReadOnly && !isCctor)) { disqualified.Add(f); continue; }
                             if (targets is null)
                             {
