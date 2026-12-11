@@ -201,6 +201,7 @@ public sealed partial class ModuleCodeGen
             { SpecialType: not SpecialType.None } => ExternalGlobal($"csrt_Boxed_{type.MetadataName}_MT"),
             _ => throw CompileError.Unsupported($"non-generic enumeration of an iterator of '{type}'", type),
         };
+        NoteConstructed(mt);
         var alloc = Runtime("csrt_alloc", Llvm.Ptr, Llvm.Ptr, Llvm.I64);
         var box = b.Call(alloc.Type, alloc.Fn, [mt, Llvm.ConstInt(Llvm.I64, 8 + (long)Types.Target.SizeOf(Types.Storage(type)))]);
         b.Store(value, b.InBoundsGep(Llvm.I8, box, [Llvm.ConstInt(Llvm.I64, 8)]));

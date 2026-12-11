@@ -604,8 +604,18 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>Declares (once) an external function implemented by the C runtime (csrt).</summary>
+    private bool _arrayGetValueUsed;
+
+    private void NoteArrayGetValueUsed()
+    {
+        if (_arrayGetValueUsed) return;
+        _arrayGetValueUsed = true;
+        foreach (var tagged in _taggedArrays) NoteStructBoxed(tagged.ElementType);
+    }
+
     public LoweredFunction Runtime(string name, LLVMTypeRef ret, params LLVMTypeRef[] parameters)
     {
+        if (name == "csrt_array_get_value") NoteArrayGetValueUsed();
         if (_runtime.TryGetValue(name, out var existing)) return existing;
         var type = Llvm.FunctionType(ret, parameters);
         var fn = Module.GetOrDeclare(name, type);

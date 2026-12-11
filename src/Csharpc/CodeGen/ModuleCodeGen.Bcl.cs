@@ -266,6 +266,7 @@ public sealed partial class ModuleCodeGen
         var global = Module.AddGlobal("csrt.arraymt." + name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         tagged = tagged with { Global = global };
         _taggedArrays.Add(tagged);
+        if (_arrayGetValueUsed) NoteStructBoxed(elementType);
         RegisterTypeMethodTable(global, Compilation.CreateArrayTypeSymbol(elementType));
         _arrayMethodTables[key] = global;
         // After registering: the element's table may lead back here (arrays of arrays, a class with T[] fields).

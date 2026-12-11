@@ -610,6 +610,8 @@ public sealed partial class FunctionCodeGen
         if (substituted is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsStatic: false } named && _m.IsUserType(named)
             && !TypeSubstitution.IsOpen(named))
             _m.NoteConstructed(_m.GetLayout(named).MethodTable);
+        else
+            _m.NoteStructBoxed(substituted);
     }
 
     private LLVMValueRef Allocate(LLVMValueRef methodTable, LLVMValueRef size)

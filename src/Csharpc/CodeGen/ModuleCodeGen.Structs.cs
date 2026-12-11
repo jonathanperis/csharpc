@@ -20,6 +20,11 @@ public sealed class StructLayout
     /// <summary>Generated ValueType.Equals / GetHashCode on the unboxed value (ModuleCodeGen.StructEquality.cs).</summary>
     public LoweredFunction? DefaultEquals { get; set; }
     public LoweredFunction? DefaultHash { get; set; }
+    /// <summary>Generated boxed-receiver Equals / GetHashCode thunks for the struct's method table.</summary>
+    public LLVMValueRef BoxedEquals { get; set; }
+    public LLVMValueRef BoxedHash { get; set; }
+    /// <summary>Cached Object vtable slots [ToString, Equals, GetHashCode] once boxed.</summary>
+    public LLVMValueRef[]? ObjectSlots { get; set; }
 }
 
 public sealed partial class ModuleCodeGen
@@ -502,10 +507,25 @@ public sealed partial class ModuleCodeGen
         var global = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "MT"), mtType, constant: true, linkage: LLVMLinkage.Internal);
         layout.MethodTable = global;
 
+        var table = new PendingStructTable
+        {
+            Layout = layout,
+            Global = global,
+            Size = size,
+        };
+        foreach (var itf in layout.Type.AllInterfaces)
+            table.Interfaces.Add((itf, InterfaceSlots(itf)));
+        AddPendingStructTable(table);
+        return global;
+    }
+
+    private LLVMValueRef[] EmitStructObjectSlots(StructLayout layout)
+    {
+        if (layout.ObjectSlots is { } cached) return cached;
         // ToString, Equals, GetHashCode: the struct's overrides (through unboxing thunks), else the defaults. A ref struct is never
         // boxed (typeof and reflection only name it), and the field-wise defaults can't compare its span fields: the object's.
         var refLike = layout.Type.IsRefLikeType;
-        LLVMValueRef[] entries =
+        return layout.ObjectSlots =
         [
             StructOverride(layout.Type, "ToString") is { } toString ? UnboxingThunk(toString) : Runtime("csrt_object_to_string_default", Llvm.Ptr, Llvm.Ptr).Fn,
             StructOverride(layout.Type, "Equals") is { } equals ? UnboxingThunk(equals)
@@ -513,17 +533,13 @@ public sealed partial class ModuleCodeGen
             StructOverride(layout.Type, "GetHashCode") is { } hash ? UnboxingThunk(hash)
                 : refLike ? Runtime("csrt_object_get_hash_code_default", Llvm.I32, Llvm.Ptr).Fn : BoxedDefaultHash(layout),
         ];
-
-        var (interfaceMap, interfaceCount) = EmitStructInterfaceMap(layout.Type);
-        Native.LLVMSetInitializer(global, Llvm.ConstStruct(
-            ExternalGlobal("csrt_Object_MT"),
-            CString(Mangler.MetadataName(layout.Type)),
-            Llvm.ConstInt(Llvm.I32, (long)size),
-            Llvm.ConstInt(Llvm.I32, 64 /* CSRT_MT_VALUE_TYPE */),
-            interfaceMap, Llvm.ConstInt(Llvm.I32, interfaceCount), Llvm.ConstInt(Llvm.I32, 0),
-            LlvmContext.ConstArray(Llvm.Ptr, entries)));
-        return global;
     }
+
+    private LLVMValueRef StructInterfaceSlotFunction(INamedTypeSymbol type, IMethodSymbol member) =>
+        type.FindImplementationForInterfaceMember(member) is IMethodSymbol impl && !impl.IsAbstract
+            && (IsUserMethod(impl) || (IsPointerLibraryStruct(type) && !SymbolEqualityComparer.Default.Equals(CoreLib.Map(impl), impl)))
+            ? UnboxingThunk(impl, slot: true)
+            : LlvmContext.Null(Llvm.Ptr);
 
     /// <summary>
     /// ValueTask and CancellationToken: library structs csharpc represents as one pointer (the task, the source; null for default), whose
@@ -532,31 +548,6 @@ public sealed partial class ModuleCodeGen
     internal static bool IsPointerLibraryStruct(INamedTypeSymbol type) =>
         type is { TypeKind: TypeKind.Struct, Arity: 0, ContainingType: null }
         && (type.Name, type.ContainingNamespace?.ToDisplayString()) is ("ValueTask", "System.Threading.Tasks") or ("CancellationToken", "System.Threading");
-
-    /// <summary>Interface map for a boxed struct: slots are unboxing thunks into the struct's methods.</summary>
-    private (LLVMValueRef Map, int Count) EmitStructInterfaceMap(INamedTypeSymbol type)
-    {
-        var interfaces = type.AllInterfaces;
-        if (interfaces.IsEmpty) return (LlvmContext.Null(Llvm.Ptr), 0);
-        var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
-        List<LLVMValueRef> entries = [];
-        foreach (var itf in interfaces)
-        {
-            var slots = InterfaceSlots(itf).Select(member =>
-                type.FindImplementationForInterfaceMember(member) is IMethodSymbol impl && !impl.IsAbstract
-                    && (IsUserMethod(impl) || (IsPointerLibraryStruct(type) && !SymbolEqualityComparer.Default.Equals(CoreLib.Map(impl), impl))) // their corelib shadows
-                    ? UnboxingThunk(impl, slot: true)
-                    : LlvmContext.Null(Llvm.Ptr)).ToArray();
-            var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, slots);
-            var slotTable = Module.AddGlobal(Mangler.TypeSymbol(type, "ITBL" + entries.Count), Native.LLVMTypeOf(slotsInit), slotsInit,
-                constant: true, linkage: LLVMLinkage.Internal);
-            entries.Add(LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(itf), slotTable));
-        }
-        var mapInit = LlvmContext.ConstArray(entryType, [.. entries]);
-        var map = Module.AddGlobal(Mangler.TypeSymbol(type, "IMAP"), Native.LLVMTypeOf(mapInit), mapInit,
-            constant: true, linkage: LLVMLinkage.Internal);
-        return (map, entries.Count);
-    }
 
     private readonly Dictionary<nint, LLVMValueRef> _unboxingThunks = [];
 
