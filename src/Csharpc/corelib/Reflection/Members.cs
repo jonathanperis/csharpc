@@ -19,6 +19,30 @@ using System.Threading;
 
 namespace CsharpcCoreLib
 {
+    [Shadows("System.Reflection.Binder")]
+    public abstract class BinderImpl
+    {
+        protected BinderImpl() { }
+        public abstract FieldInfo BindToField(BindingFlags bindingAttr, FieldInfo[] match, object value, CultureInfo culture);
+        public abstract MethodBase BindToMethod(BindingFlags bindingAttr, MethodBase[] match, ref object[] args, ParameterModifier[] modifiers, CultureInfo culture, string[] names, out object state);
+        public abstract object ChangeType(object value, Type type, CultureInfo culture);
+        public abstract void ReorderArgumentArray(ref object[] args, object state);
+        public abstract MethodBase SelectMethod(BindingFlags bindingAttr, MethodBase[] match, Type[] types, ParameterModifier[] modifiers);
+        public abstract PropertyInfo SelectProperty(BindingFlags bindingAttr, PropertyInfo[] match, Type returnType, Type[] indexes, ParameterModifier[] modifiers);
+    }
+
+    internal sealed class DefaultBinderImpl : Binder
+    {
+        private static NotSupportedException NotSupported(string method) =>
+            new NotSupportedException("Type.DefaultBinder." + method + " is not supported by csharpc yet.");
+        public override FieldInfo BindToField(BindingFlags bindingAttr, FieldInfo[] match, object value, CultureInfo culture) => throw NotSupported(nameof(BindToField));
+        public override MethodBase BindToMethod(BindingFlags bindingAttr, MethodBase[] match, ref object[] args, ParameterModifier[] modifiers, CultureInfo culture, string[] names, out object state) => throw NotSupported(nameof(BindToMethod));
+        public override object ChangeType(object value, Type type, CultureInfo culture) => throw NotSupported(nameof(ChangeType));
+        public override void ReorderArgumentArray(ref object[] args, object state) => throw NotSupported(nameof(ReorderArgumentArray));
+        public override MethodBase SelectMethod(BindingFlags bindingAttr, MethodBase[] match, Type[] types, ParameterModifier[] modifiers) => throw NotSupported(nameof(SelectMethod));
+        public override PropertyInfo SelectProperty(BindingFlags bindingAttr, PropertyInfo[] match, Type returnType, Type[] indexes, ParameterModifier[] modifiers) => throw NotSupported(nameof(SelectProperty));
+    }
+
     [Shadows("System.Reflection.MemberInfo")]
     public abstract class MemberInfoImpl : ICustomAttributeProvider
     {
@@ -877,6 +901,17 @@ namespace CsharpcCoreLib
         /// <summary>Type.EmptyTypes (a static readonly field in .NET, read through BclValueTypes' field table).</summary>
         public static Type[] EmptyTypes() => s_emptyTypes ??= new Type[0];
 
+        private static Binder s_defaultBinder;
+        /// <summary>Type.DefaultBinder singleton, accepted wherever null means the default binder.</summary>
+        public static Binder GetDefaultBinder()
+        {
+            Binder existing = s_defaultBinder;
+            if (existing != null) return existing;
+            Interlocked.CompareExchange(ref s_defaultBinder, new DefaultBinderImpl(), null);
+            return s_defaultBinder;
+        }
+        internal static bool IsDefaultBinder(Binder binder) => binder == null || ReferenceEquals(binder, s_defaultBinder);
+
         internal static byte* Info(Type type, string what) => InfoOf(type, what);
         internal static void Require(byte* info, Type type, BindingFlags flags, int publicBit, int nonPublicBit, string what) =>
             RequireDescribed(info, type, flags, publicBit, nonPublicBit, what);
@@ -1005,7 +1040,7 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(types);
             for (int i = 0; i < types.Length; i++) ArgumentNullException.ThrowIfNull(types[i], "types");
-            if (binder != null) throw new NotSupportedException("A custom Binder in GetConstructor is not supported by csharpc yet.");
+            if (!IsDefaultBinder(binder)) throw new NotSupportedException("A custom Binder in GetConstructor is not supported by csharpc yet.");
             // Arrays (their constructors take the lengths) and string (no default constructor) have no parameterless constructor.
             if (types.Length == 0 && (type.IsArray || type == typeof(string)) && InfoOf(type, "constructors") == null) return null;
             // A struct of the framework (JsonElement, KeyValuePair<,>...) declares no parameterless constructor.
@@ -1685,6 +1720,7 @@ namespace CsharpcCoreLib
         public static object InvokeMember(Type type, string name, BindingFlags invokeAttr, Binder binder, object target, object[] args)
         {
             ArgumentNullException.ThrowIfNull(name);
+            if (!IsDefaultBinder(binder)) throw new NotSupportedException("A custom Binder in InvokeMember is not supported by csharpc yet.");
             const BindingFlags Actions = BindingFlags.InvokeMethod | BindingFlags.CreateInstance | BindingFlags.GetField | BindingFlags.SetField
                 | BindingFlags.GetProperty | BindingFlags.SetProperty;
             if ((invokeAttr & Actions) == 0)
@@ -1852,7 +1888,7 @@ namespace CsharpcCoreLib
         public static object ActivatorCreateInstanceWith(Type type, BindingFlags bindingAttr, Binder binder, object[] args, System.Globalization.CultureInfo culture)
         {
             ArgumentNullException.ThrowIfNull(type);
-            if (binder != null) throw new NotSupportedException("Activator.CreateInstance with a custom Binder is not supported by csharpc yet.");
+            if (!IsDefaultBinder(binder)) throw new NotSupportedException("Activator.CreateInstance with a custom Binder is not supported by csharpc yet.");
             if ((bindingAttr & (BindingFlags.Public | BindingFlags.NonPublic)) == 0) bindingAttr |= BindingFlags.Public;
             bindingAttr = (bindingAttr | BindingFlags.Instance) & ~BindingFlags.Static;
             args ??= Array.Empty<object>();

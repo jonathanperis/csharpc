@@ -1,0 +1,6 @@
+nonnull=True same=True
+prop=Value:Int32
+method=Add:Int32
+ctorVal=35
+actVal=40
+invokeSum=42

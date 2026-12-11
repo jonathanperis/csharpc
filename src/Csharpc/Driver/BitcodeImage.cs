@@ -33,6 +33,38 @@ internal sealed unsafe class BitcodeImage : IDisposable
         return m;
     }
 
+    /// <summary>
+    /// Lazily opens the image into <paramref name="context"/> without parsing function bodies yet.
+    /// Partition pruning turns unowned functions into declarations (elim-avail-extern) without ever
+    /// deserializing their bitcode blocks; <see cref="MaterializeDefinitions"/> then parses only the
+    /// remaining definitions. This <see cref="BitcodeImage"/> must outlive the returned module.
+    /// </summary>
+    public LLVMModuleRef ParseLazy(LLVMContextRef context, string what)
+    {
+        var range = LLVMCreateMemoryBufferWithMemoryRange(LLVMGetBufferStart(_buffer), LLVMGetBufferSize(_buffer), "partition", 0);
+        // LLVMGetBitcodeModuleInContext2 takes ownership of `range` if and only if it succeeds (returns 0).
+        if (LLVMGetBitcodeModuleInContext2(context, range, out var m) != 0)
+        {
+            LLVMDisposeMemoryBuffer(range);
+            throw new InvalidOperationException($"internal compiler error: csharpc could not re-read its own bitcode for {what}");
+        }
+        return m;
+    }
+
+    /// <summary>Materializes every function body still defined in a lazily loaded module.</summary>
+    public static void MaterializeDefinitions(LLVMModuleRef m)
+    {
+        var fpm = LLVMCreateFunctionPassManagerForModule(m);
+        try
+        {
+            LLVMInitializeFunctionPassManager(fpm);
+            for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+                if (LLVMIsDeclaration(fn) == 0) LLVMRunFunctionPassManager(fpm, fn);
+            LLVMFinalizeFunctionPassManager(fpm);
+        }
+        finally { LLVMDisposePassManager(fpm); }
+    }
+
     public void Dispose()
     {
         if (_buffer.Handle == 0) return;

@@ -430,19 +430,30 @@ public sealed partial class ModuleCodeGen
     {
         if (_ilFailures.Count == 0 && _ilBoundaries.Count == 0) return;
         var edgesTimer = Stats.Time("IL failure reachability/edges");
-        var edges = _references.GroupBy(r => (ISymbol?)r.From?.OriginalDefinition, SymbolEqualityComparer.Default)
-            .ToDictionary(g => g.Key ?? Compilation.Assembly, g => g.ToList(), SymbolEqualityComparer.Default);
+        var edges = new Dictionary<ISymbol, List<(IMethodSymbol? From, IMethodSymbol To, bool IsVirtual)>>(SymbolEqualityComparer.Default);
         // The references each instantiation of a generic method or type made: following the definition's merged list would
         // make every instantiation's targets reachable as soon as one instance is (an async corelib method reached through
         // Task.Run made every async method of the program reachable via AsyncTaskMethodBuilder.Start<TStateMachine>, and with them
         // the failures of library code the program never runs).
-        var exactEdges = _references.Where(r => r.From is { } f && !SymbolEqualityComparer.Default.Equals(f, f.OriginalDefinition))
-            .GroupBy(r => (ISymbol)r.From!, SymbolEqualityComparer.Default)
-            .ToDictionary(g => g.Key, g => g.ToList(), SymbolEqualityComparer.Default);
+        var exactEdges = new Dictionary<ISymbol, List<(IMethodSymbol? From, IMethodSymbol To, bool IsVirtual)>>(SymbolEqualityComparer.Default);
         // References made while lowering the open definition itself (not one of its instances).
-        var definitionEdges = _references.Where(r => r.From is { } f && SymbolEqualityComparer.Default.Equals(f, f.OriginalDefinition))
-            .GroupBy(r => (ISymbol)r.From!, SymbolEqualityComparer.Default)
-            .ToDictionary(g => g.Key, g => g.ToList(), SymbolEqualityComparer.Default);
+        var definitionEdges = new Dictionary<ISymbol, List<(IMethodSymbol? From, IMethodSymbol To, bool IsVirtual)>>(SymbolEqualityComparer.Default);
+        static void AddEdge(Dictionary<ISymbol, List<(IMethodSymbol? From, IMethodSymbol To, bool IsVirtual)>> map, ISymbol key, (IMethodSymbol? From, IMethodSymbol To, bool IsVirtual) edge)
+        {
+            if (!map.TryGetValue(key, out var list)) map[key] = list = [];
+            list.Add(edge);
+        }
+        foreach (var r in _references)
+        {
+            if (r.From is not { } from)
+            {
+                AddEdge(edges, Compilation.Assembly, r);
+                continue;
+            }
+            var def = from.OriginalDefinition;
+            AddEdge(edges, def, r);
+            AddEdge(SymbolEqualityComparer.Default.Equals(from, def) ? definitionEdges : exactEdges, from, r);
+        }
         edgesTimer.Dispose();
         var reached = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         var reachedInstances = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
@@ -475,8 +486,18 @@ public sealed partial class ModuleCodeGen
         using (Stats.Time("IL failure reachability/roots"))
         {
             foreach (var root in RuntimeCalledMethods()) Reach(root, null);
+            var isRootFrom = new Dictionary<IMethodSymbol, bool>(SymbolEqualityComparer.Default);
             foreach (var (from, to, isVirtual) in _references)
-                if (from is null || (IsNestedFunction(from) ? !IsCoreLibInstanceOverProgramType(from) : IsIlMethod(from) ? Il.IsCoreLib(from) && !IsCoreLibInstanceOverProgramType(from) : !IsProgramSourceMethod(from))) Follow(from, to, isVirtual);
+            {
+                if (from is null) { Follow(null, to, isVirtual); continue; }
+                if (!isRootFrom.TryGetValue(from, out var isRoot))
+                    isRootFrom[from] = isRoot = IsNestedFunction(from)
+                        ? !IsCoreLibInstanceOverProgramType(from)
+                        : IsIlMethod(from)
+                            ? Il.IsCoreLib(from) && !IsCoreLibInstanceOverProgramType(from)
+                            : !IsProgramSourceMethod(from);
+                if (isRoot) Follow(from, to, isVirtual);
+            }
         }
         using (Stats.Time("IL failure reachability/propagate"))
             while (work.TryDequeue(out var method))
@@ -632,21 +653,29 @@ public sealed partial class ModuleCodeGen
     /// <summary>
     /// Every method of the hierarchy that fills <paramref name="definition"/>'s vtable slot. Roots are compared
     /// through the corelib's shadows: the corelib's StreamReader calls StreamImpl.Read, which DeflateStream (IL)
-    /// overrides as System.IO.Stream.Read.
+    /// overrides as System.IO.Stream.Read. Indexed once (like <see cref="InterfaceImplementers"/>) once the
+    /// hierarchy is fixed instead of scanning every type per virtual root.
     /// </summary>
     private List<IMethodSymbol> ClassOverrides(IMethodSymbol definition)
     {
+        if (_classOverrides is null)
+        {
+            _classOverrides = new(SymbolEqualityComparer.Default);
+            foreach (var type in HierarchyTypes)
+                foreach (var m in type.GetMembers().OfType<IMethodSymbol>())
+                {
+                    if (!m.IsVirtual && !m.IsOverride) continue;
+                    var mRoot = CoreLib.Map(ClassLayout.RootOf(m));
+                    if (!_classOverrides.TryGetValue(mRoot, out var list))
+                        _classOverrides[mRoot] = list = [];
+                    list.Add(m);
+                }
+        }
         var root = CoreLib.Map(ClassLayout.RootOf(definition.OriginalDefinition));
-        if (_classOverrides.TryGetValue(root, out var known)) return known;
-        var found = new List<IMethodSymbol>();
-        foreach (var type in HierarchyTypes)
-            foreach (var m in type.GetMembers(root.Name).OfType<IMethodSymbol>())
-                if ((m.IsVirtual || m.IsOverride) && SymbolEqualityComparer.Default.Equals(CoreLib.Map(ClassLayout.RootOf(m)), root))
-                    found.Add(m);
-        return _classOverrides[root] = found;
+        return _classOverrides.TryGetValue(root, out var found) ? found : [];
     }
 
-    private readonly Dictionary<IMethodSymbol, List<IMethodSymbol>> _classOverrides = new(SymbolEqualityComparer.Default);
+    private Dictionary<IMethodSymbol, List<IMethodSymbol>>? _classOverrides;
 
     /// <summary>beforefieldinit: the type's initializer runs on first static field access, not on first use (ECMA-335 II.10.5.3.3).</summary>
     private bool IlBeforeFieldInit(INamedTypeSymbol type) =>
