@@ -59,6 +59,7 @@ public sealed partial class ModuleCodeGen
         var fn = Module.AddFunction("__csharpc_str", type);
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "nounwind");
+        Llvm.AddFunctionAttribute(fn, "noinline");
         _noThrow.Add(fn.Handle);
         var lowered = new LoweredFunction(fn, type);
         _strPoolGetter = lowered;
