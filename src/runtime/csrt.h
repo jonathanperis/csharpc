@@ -506,6 +506,16 @@ typedef struct csrt_ReflectionInfo {
     uint32_t inherited_known;                  // 1: the list above is exact (otherwise the query reports the base types' attributes as unknown)
 } csrt_ReflectionInfo;
 typedef struct { int64_t count; const csrt_ReflectionInfo* entries; } csrt_ReflectionTable;
+// Compressed csrt_ReflectionTable payload (when count < 0, entries points here and entry count is -count).
+typedef struct {
+    const void* const* ptrs;        // deduplicated pointer pool (MTs, fn pointers, member identities, attribute data)
+    const uint8_t* blob;            // DEFLATE-compressed counts header + SoA uint32 record columns + UTF-8 names
+    uint32_t comp_size;
+    uint32_t raw_size;
+    uint32_t ptr_count;
+    uint32_t reserved;
+} csrt_CompressedReflection;
+void csrt_reflection_enable_compression(void);
 
 // Delegate.Method: the method a delegate's function pointer stands for.
 typedef struct { const void* fn; const csrt_MethodRecord* method; } csrt_DelegateMethodEntry;

@@ -1,0 +1,6 @@
+models=16 totals=96
+title=updated counter=12 sum=19 fired=7
+params=a:False:,b:True:5
+own=derived inh=derived
+propAttr=prop fieldAttr=field paramAttr=param
+getterEq=True
