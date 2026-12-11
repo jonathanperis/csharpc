@@ -76,6 +76,8 @@ public sealed partial class FunctionCodeGen
         /// <summary>Entry values that carry compile-time facts across the branch (dynamic call sites, `typeof` operands of them).</summary>
         public IlEntry?[]? Carried { get; set; }
         public bool Emitted { get; set; }
+        /// <summary>True when reachable from any backward branch: stack constants are not carried into this block.</summary>
+        public bool NoConstantCarry { get; set; }
         public IlTry? Try { get; set; }
         public IlClause? Handler { get; set; }
     }
@@ -120,6 +122,8 @@ public sealed partial class FunctionCodeGen
         public IlBlock? CurrentBlock { get; set; }
         public List<IlClause> Clauses { get; } = [];
         public LLVMValueRef[] Locals { get; set; } = [];
+        /// <summary>Blocks whose terminal conditional branch was folded by <see cref="IlReachableBlocks"/> (block start → only taken target).</summary>
+        public Dictionary<int, int> FoldedBranches { get; } = [];
         /// <summary>Why a local has no slot: its type can't be laid out (reported only if an instruction uses it).</summary>
         public CompileError?[] LocalErrors { get; set; } = [];
         public List<(LLVMBasicBlockRef Block, IlClause Clause)> FinallyEnds { get; } = [];

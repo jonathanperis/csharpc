@@ -1,0 +1,16 @@
+targetCount=1
+unsupported=False
+winMatch=True
+linMatch=True
+macMatch=True
+freebsd=False
+browser=False
+versionUnsupported=False
+ptrSizeMatch=True
+littleEndian=True
+archValid=True
+reused=abcd
+forwarded=ok
+merge0=20 merge1=10
+loop=31
+bitnot=not+neg
