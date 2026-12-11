@@ -49,7 +49,15 @@ public sealed partial class ModuleCodeGen
     }
 
     private readonly List<MdArrayTable> _mdArrays = [];
-    private readonly Dictionary<(INamedTypeSymbol, nint), LLVMValueRef> _elementSlotTables = [];
+    private readonly Dictionary<(INamedTypeSymbol, ITypeSymbol?), LLVMValueRef> _elementSlotTables = new(new ElementSlotTableKeyComparer());
+
+    private sealed class ElementSlotTableKeyComparer : IEqualityComparer<(INamedTypeSymbol Itf, ITypeSymbol? Element)>
+    {
+        public bool Equals((INamedTypeSymbol Itf, ITypeSymbol? Element) x, (INamedTypeSymbol Itf, ITypeSymbol? Element) y) =>
+            SymbolEqualityComparer.Default.Equals(x.Itf, y.Itf) && SymbolEqualityComparer.Default.Equals(x.Element, y.Element);
+        public int GetHashCode((INamedTypeSymbol Itf, ITypeSymbol? Element) obj) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Itf), obj.Element is null ? 0 : SymbolEqualityComparer.Default.GetHashCode(obj.Element));
+    }
 
     /// <summary>Non-generic interfaces of T[] (System.Array) that csharpc implements.</summary>
     private static bool IsNonGenericArrayInterface(INamedTypeSymbol itf) =>
@@ -256,10 +264,17 @@ public sealed partial class ModuleCodeGen
                 _arraySlotTables[itf] = shared = SlotTable(itf, "ATBL", m => ArraySlotHelper(itf, m));
             return shared;
         }
-        if (_elementSlotTables.TryGetValue((itf, array.Global.Handle), out var table)) return table;
-        var element = array.ElementType;
-        table = BuiltinSlotTable(itf, $"csrt.arraytbl.{array.Name}.{itf.Name}", LLVMLinkage.Private, m => ElementHelper(itf, m, element));
-        return _elementSlotTables[(itf, array.Global.Handle)] = table;
+        // Tagged non-generic array interfaces: IEnumerable, ICollection, IStructuralComparable, IStructuralEquatable,
+        // and ICloneable are element-type-agnostic (TaggedSZArrayHelper) and share one slot table across all tagged arrays.
+        // Only IList keeps a shared System.Object table for reference-type arrays and per-value-type tables for
+        // IList.get_Item and IList.set_Item.
+        ITypeSymbol? elementKey = itf.ToDisplayString() == "System.Collections.IList"
+            ? (array.ElementType.IsReferenceType ? Compilation.GetSpecialType(SpecialType.System_Object) : CoreLib.Map(array.ElementType))
+            : null;
+        if (_elementSlotTables.TryGetValue((itf, elementKey), out var table)) return table;
+        var tableSuffix = elementKey is null ? "tagged" : array.ElementType.IsReferenceType ? "System.Object" : array.Name;
+        table = BuiltinSlotTable(itf, $"csrt.arraytbl.{tableSuffix}.{itf.Name}", LLVMLinkage.Private, m => ElementHelper(itf, m, array.ElementType));
+        return _elementSlotTables[(itf, elementKey)] = table;
     }
 
     public void RequestStringInterface(INamedTypeSymbol itf)
@@ -285,9 +300,14 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private IMethodSymbol? ArraySlotHelper(INamedTypeSymbol itf, IMethodSymbol member)
     {
-        if (itf.TypeArguments.FirstOrDefault() is { IsReferenceType: true } element && !TypeSubstitution.IsOpen(element)
-            && member.Name != "GetEnumerator")
-            return BuiltinHelper("SZArrayHelper", itf, member, Compilation.GetSpecialType(SpecialType.System_Object));
+        if (itf.TypeArguments.FirstOrDefault() is { } element && !TypeSubstitution.IsOpen(element))
+        {
+            // Signatures without T (Count, IsReadOnly, Clear, RemoveAt) share SZArrayHelper<object> across value types too.
+            var elementAgnostic = (itf.MetadataName, member.Name) is ("ICollection`1", "get_Count" or "get_IsReadOnly" or "Clear")
+                or ("IList`1", "RemoveAt") or ("IReadOnlyCollection`1", "get_Count");
+            if (elementAgnostic || (element.IsReferenceType && member.Name != "GetEnumerator"))
+                return BuiltinHelper("SZArrayHelper", itf, member, Compilation.GetSpecialType(SpecialType.System_Object));
+        }
         return ArrayInterfaceHelper(itf, member);
     }
 
@@ -296,20 +316,16 @@ public sealed partial class ModuleCodeGen
         NeedsElementTable(itf) ? ElementHelper(itf, member, element) : ArrayInterfaceHelper(itf, member);
 
     /// <summary>
-    /// The SZArrayHelper&lt;T&gt; member behind a non-generic interface slot of T[]. A reference-type
-    /// element is a pointer that boxes to itself, so arrays of every reference type share
-    /// SZArrayHelper&lt;object&gt;'s members (one copy instead of one per element type — 561 array types
-    /// in the TechEmpower app). IList's indexer setter shares too: SZArrayHelper&lt;object&gt;'s store into
-    /// a string[] seen as object[] runs the array covariance check, whose ArrayTypeMismatchException it
-    /// turns into the same InvalidCastException a typed cast would throw. Not ICollection.CopyTo, which
-    /// must check the destination against the real element type (its typed fast path would accept
-    /// any reference array as an object[]).
+    /// The helper behind a non-generic interface slot of a tagged T[]. Element-agnostic members live once on
+    /// TaggedSZArrayHelper; reference-type IList.get_Item / set_Item and ICollection.CopyTo share SZArrayHelper&lt;object&gt;
+    /// (CopyToUntyped&lt;object&gt; checks runtime source/destination method tables via csrt_array_copy_checked / untyped).
+    /// Only value-type IList.get_Item / set_Item and ICollection.CopyTo stay per element type.
     /// </summary>
     private IMethodSymbol? ElementHelper(INamedTypeSymbol itf, IMethodSymbol member, ITypeSymbol element)
     {
-        var typed = (itf.Name, member.Name) is ("ICollection", "CopyTo");
-        var shared = element.IsReferenceType && !typed ? Compilation.GetSpecialType(SpecialType.System_Object) : element;
-        return BuiltinHelper("SZArrayHelper", itf, member, shared);
+        if (BuiltinHelper("TaggedSZArrayHelper", itf, member, null) is { } shared) return shared;
+        var target = element.IsReferenceType ? Compilation.GetSpecialType(SpecialType.System_Object) : element;
+        return BuiltinHelper("SZArrayHelper", itf, member, target);
     }
 
     public IMethodSymbol? StringInterfaceHelper(INamedTypeSymbol itf, IMethodSymbol member) =>
