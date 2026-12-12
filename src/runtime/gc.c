@@ -2354,19 +2354,19 @@ CSRT_MINSIZE void csrt_gc_idle_trim(void) {
     // Before the first collection no slot was ever freed; after a trim, only allocation frees more.
     if (recent >= TRIM_QUIET_BYTES || now == trimmed_at || __atomic_load_n(&g.collections, __ATOMIC_RELAXED) == 0) return;
     gc_lock();
+#if CSRT_HAS_CONCURRENT
+    // A concurrent cycle or lazy sweep is still in flight; leave trimmed_at unchanged so the next
+    // idle tick retries once sweep_end() finishes both page trimming and budget decay.
+    if (cm_active || cm_sweeping) { gc_unlock(); return; }
+#endif
     trim_free_pages();
 #if CSRT_HAS_LARGE_CACHE
     large_cache_drain();
 #endif
     // Decay any burst-elevated budget back to baseline once allocation goes quiet, so a low-load
     // phase after a warm-up or spike starts compact instead of keeping the burst trigger.
-    // Only lower g.trigger (never raise it above a concurrent cycle's discounted trigger), and
-    // leave an active or sweeping concurrent cycle alone.
-#if CSRT_HAS_CONCURRENT
-    if (!g.trigger_pinned && !cm_active && !cm_sweeping) {
-#else
+    // Only lower g.trigger (never raise it above a concurrent cycle's discounted trigger).
     if (!g.trigger_pinned) {
-#endif
         if (g.budget_floor > g.min_trigger) g.budget_floor = g.min_trigger;
         if (g.growth_pct > 100) g.growth_pct = 100;
         size_t grown = g.live_bytes / 100 * g.growth_pct;
