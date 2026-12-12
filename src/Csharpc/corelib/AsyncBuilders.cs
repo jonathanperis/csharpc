@@ -25,14 +25,25 @@ using System.Threading.Tasks.Sources;
 
 namespace CsharpcCoreLib
 {
-    /// <summary>The heap copy of a suspended state machine (.NET's AsyncStateMachineBox, minus the task).</summary>
-    internal sealed class AsyncStateMachineBox<TStateMachine> where TStateMachine : IAsyncStateMachine
+    /// <summary>Non-generic base of AsyncStateMachineBox&lt;TStateMachine&gt; so CaptureFlow and metadata fields compile once.</summary>
+    internal abstract class AsyncStateMachineBoxBase
     {
-        public TStateMachine StateMachine;
         public Action MoveNextAction;
         /// <summary>The execution-context flow captured by the last await (ExecutionContext.Capture() in .NET).</summary>
         public ExecutionFlow Flow;
         public bool FlowSuppressed;
+
+        internal void CaptureFlow()
+        {
+            FlowSuppressed = ExecutionContextImpl.IsFlowSuppressed();
+            Flow = FlowSuppressed ? null : ExecutionFlow.Current;
+        }
+    }
+
+    /// <summary>The heap copy of a suspended state machine (.NET's AsyncStateMachineBox, minus the task).</summary>
+    internal sealed class AsyncStateMachineBox<TStateMachine> : AsyncStateMachineBoxBase where TStateMachine : IAsyncStateMachine
+    {
+        public TStateMachine StateMachine;
 
         // .NET's AsyncStateMachineBox.MoveNext: the continuation runs in the context its await captured
         // (AsyncLocal values, cultures), and the resuming thread gets its own back afterwards.
@@ -56,23 +67,17 @@ namespace CsharpcCoreLib
         /// </summary>
         public static Action GetMoveNext<TStateMachine>(ref object box, ref TStateMachine stateMachine) where TStateMachine : IAsyncStateMachine
         {
-            if (box is AsyncStateMachineBox<TStateMachine> existing)
+            if (box is AsyncStateMachineBoxBase existing)
             {
-                CaptureFlow(existing);
+                existing.CaptureFlow();
                 return existing.MoveNextAction;
             }
             var created = new AsyncStateMachineBox<TStateMachine>();
             box = created;
-            CaptureFlow(created);
+            created.CaptureFlow();
             created.StateMachine = stateMachine;
             created.MoveNextAction = created.MoveNext;
             return created.MoveNextAction;
-        }
-
-        private static void CaptureFlow<TStateMachine>(AsyncStateMachineBox<TStateMachine> box) where TStateMachine : IAsyncStateMachine
-        {
-            box.FlowSuppressed = ExecutionContextImpl.IsFlowSuppressed();
-            box.Flow = box.FlowSuppressed ? null : ExecutionFlow.Current;
         }
 
         public static void AwaitOnCompleted<TAwaiter, TStateMachine>(ref object box, ref TAwaiter awaiter, ref TStateMachine stateMachine)
@@ -98,11 +103,14 @@ namespace CsharpcCoreLib
             ExecutionFlow savedFlow = ExecutionFlow.Current;
             System.Threading.SynchronizationContext savedContext = System.Threading.SynchronizationContext.Current;
             try { stateMachine.MoveNext(); }
-            finally
-            {
-                ExecutionFlow.Current = savedFlow;
-                if (System.Threading.SynchronizationContext.Current != savedContext) System.Threading.SynchronizationContext.SetSynchronizationContext(savedContext);
-            }
+            finally { RestoreContext(savedFlow, savedContext); }
+        }
+
+        internal static void RestoreContext(ExecutionFlow savedFlow, System.Threading.SynchronizationContext savedContext)
+        {
+            ExecutionFlow.Current = savedFlow;
+            if (System.Threading.SynchronizationContext.Current != savedContext)
+                System.Threading.SynchronizationContext.SetSynchronizationContext(savedContext);
         }
 
         public static void CheckStateMachine(IAsyncStateMachine stateMachine)
