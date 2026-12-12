@@ -2,6 +2,9 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace CsharpcCoreLib
@@ -436,18 +439,79 @@ namespace CsharpcCoreLib
 
         public static int SequenceCompareTo<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> other) where T : IComparable<T>
         {
-            int n = span.Length < other.Length ? span.Length : other.Length;
             // .NET's SpanHelpers.SequenceCompareTo: chars and bytes return the difference of the first
             // differing elements, then of the lengths; other types their CompareTo.
-            bool difference = typeof(T) == typeof(char) || typeof(T) == typeof(byte);
+            if (typeof(T) == typeof(byte))
+                return SequenceCompareToBytes(
+                    ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(span)), span.Length,
+                    ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(other)), other.Length);
+            if (typeof(T) == typeof(char))
+                return SequenceCompareToChars(
+                    ref Unsafe.As<T, char>(ref MemoryMarshal.GetReference(span)), span.Length,
+                    ref Unsafe.As<T, char>(ref MemoryMarshal.GetReference(other)), other.Length);
+            int n = span.Length < other.Length ? span.Length : other.Length;
             for (int i = 0; i < n; i++)
             {
-                int c = difference
-                    ? (typeof(T) == typeof(char) ? (char)(object)span[i] - (char)(object)other[i] : (byte)(object)span[i] - (byte)(object)other[i])
-                    : CoreIntrinsics.Compare(span[i], other[i]);
+                int c = CoreIntrinsics.Compare(span[i], other[i]);
                 if (c != 0) return c;
             }
-            return difference ? span.Length - other.Length : span.Length.CompareTo(other.Length);
+            return span.Length.CompareTo(other.Length);
+        }
+
+        private static int SequenceCompareToBytes(ref byte first, int firstLength, ref byte second, int secondLength)
+        {
+            if (Unsafe.AreSame(ref first, ref second)) return firstLength - secondLength;
+            nuint n = (nuint)(firstLength < secondLength ? firstLength : secondLength);
+            if (n == 0) return firstLength - secondLength;
+            int d0 = first - second;
+            if (d0 != 0) return d0;
+            nuint i = 0;
+            while (n - i >= 8)
+            {
+                ulong a = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref first, i));
+                ulong b = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref second, i));
+                if (a != b)
+                {
+                    int shift = BitOperations.TrailingZeroCount(a ^ b) & ~7;
+                    return (int)((a >> shift) & 0xFF) - (int)((b >> shift) & 0xFF);
+                }
+                i += 8;
+            }
+            while (i < n)
+            {
+                int d = Unsafe.Add(ref first, i) - Unsafe.Add(ref second, i);
+                if (d != 0) return d;
+                i++;
+            }
+            return firstLength - secondLength;
+        }
+
+        private static int SequenceCompareToChars(ref char first, int firstLength, ref char second, int secondLength)
+        {
+            if (Unsafe.AreSame(ref first, ref second)) return firstLength - secondLength;
+            nuint n = (nuint)(firstLength < secondLength ? firstLength : secondLength);
+            if (n == 0) return firstLength - secondLength;
+            int d0 = first - second;
+            if (d0 != 0) return d0;
+            nuint i = 0;
+            while (n - i >= 4)
+            {
+                ulong a = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref first, i)));
+                ulong b = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref second, i)));
+                if (a != b)
+                {
+                    int shift = BitOperations.TrailingZeroCount(a ^ b) & ~15;
+                    return (int)((a >> shift) & 0xFFFF) - (int)((b >> shift) & 0xFFFF);
+                }
+                i += 4;
+            }
+            while (i < n)
+            {
+                int d = Unsafe.Add(ref first, i) - Unsafe.Add(ref second, i);
+                if (d != 0) return d;
+                i++;
+            }
+            return firstLength - secondLength;
         }
 
         public static int LastIndexOfAnyExcept<T>(ReadOnlySpan<T> span, T value) where T : IEquatable<T>
@@ -799,7 +863,7 @@ namespace CsharpcCoreLib
         public static bool StartsWith(ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
         {
             if (comparisonType == StringComparison.Ordinal)
-                return value.Length <= span.Length && SequenceEqualAt(span, 0, value);
+                return value.Length <= span.Length && span.Slice(0, value.Length).SequenceEqual(value);
             if (comparisonType == StringComparison.OrdinalIgnoreCase)
                 return value.Length <= span.Length && EqualsOrdinalIgnoreCase(span.Slice(0, value.Length), value);
             return span.ToString().StartsWith(value.ToString(), comparisonType);
@@ -808,7 +872,7 @@ namespace CsharpcCoreLib
         public static bool EndsWith(ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
         {
             if (comparisonType == StringComparison.Ordinal)
-                return value.Length <= span.Length && SequenceEqualAt(span, span.Length - value.Length, value);
+                return value.Length <= span.Length && span.Slice(span.Length - value.Length).SequenceEqual(value);
             if (comparisonType == StringComparison.OrdinalIgnoreCase)
                 return value.Length <= span.Length && EqualsOrdinalIgnoreCase(span.Slice(span.Length - value.Length), value);
             return span.ToString().EndsWith(value.ToString(), comparisonType);
@@ -822,8 +886,14 @@ namespace CsharpcCoreLib
 
         // The ordinal comparisons answer like SpanHelpers.SequenceCompareTo (the difference of the first
         // differing chars, else of the lengths), which string.CompareOrdinal does too.
-        public static int CompareTo(ReadOnlySpan<char> span, ReadOnlySpan<char> other, StringComparison comparisonType) =>
-            string.Compare(span.ToString(), other.ToString(), comparisonType);
+        public static int CompareTo(ReadOnlySpan<char> span, ReadOnlySpan<char> other, StringComparison comparisonType)
+        {
+            if (comparisonType == StringComparison.Ordinal)
+                return SequenceCompareToChars(
+                    ref MemoryMarshal.GetReference(span), span.Length,
+                    ref MemoryMarshal.GetReference(other), other.Length);
+            return string.Compare(span.ToString(), other.ToString(), comparisonType);
+        }
 
         private static bool Contains<T>(ReadOnlySpan<T> values, T value)
         {
