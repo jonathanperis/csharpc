@@ -428,9 +428,22 @@ public static class ParallelOptimize
             if (init.IsNull) continue;
             if (HasGlobalReference(init, relroCache))
                 LLVMSetSection(g, $".data.rel.ro.g{index++}");
-            else if (LLVMIsConstantString(init) == 0)
+            else if (!IsMergeableCString(g, init))
                 LLVMSetSection(g, $".rodata.g{index++}");
         }
+    }
+
+    private static unsafe bool IsMergeableCString(LLVMValueRef global, LLVMValueRef init)
+    {
+        if (LLVMGetUnnamedAddress(global) != 2 /* LLVMGlobalUnnamedAddr */) return false;
+        if (LLVMIsAConstantDataSequential(init).IsNull || LLVMIsConstantString(init) == 0) return false;
+        var data = LLVMGetAsString(init, out var length);
+        if (data == null || length == 0 || data[length - 1] != 0) return false;
+        if (length <= (nuint)int.MaxValue)
+            return new ReadOnlySpan<byte>(data, (int)(length - 1)).IndexOf((byte)0) < 0;
+        for (nuint i = 0; i < length - 1; i++)
+            if (data[i] == 0) return false;
+        return true;
     }
 
     private static bool HasGlobalReference(LLVMValueRef constant, Dictionary<LLVMValueRef, bool> cache)
