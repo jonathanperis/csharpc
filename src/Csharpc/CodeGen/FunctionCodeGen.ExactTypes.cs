@@ -48,8 +48,12 @@ public sealed partial class FunctionCodeGen
     /// <summary>The class an operand's object is known to be exactly, null if unknown. <paramref name="visiting"/> breaks cycles of copies.</summary>
     private INamedTypeSymbol? ExactClassOf(IOperation operation, HashSet<ILocalSymbol> visiting)
     {
+        if (TypeOf(operation) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sealedBefore)
+            return sealedBefore;
         while (operation is IConversionOperation { OperatorMethod: null, Conversion: { IsIdentity: true } or { IsReference: true } } conversion)
             operation = conversion.Operand;
+        if (TypeOf(operation) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sealedClass)
+            return sealedClass;
         switch (operation)
         {
             case IObjectCreationOperation creation when TypeOf(creation) is INamedTypeSymbol { TypeKind: TypeKind.Class } created:
@@ -60,6 +64,20 @@ public sealed partial class FunctionCodeGen
                 return ExactClassOfLocal(local, visiting);
             case IFlowCaptureReferenceOperation reference when _cfg is not null && !_cfg.LvalueCaptures.Contains(reference.Id):
                 return ExactClassOfAll(Analysis().Captures.GetValueOrDefault(reference.Id), visiting);
+            case IFieldReferenceOperation { Field: { IsStatic: true, DeclaredAccessibility: Accessibility.Private } sf }:
+                return _m.ExactStaticReadOnlyFieldClass(_m.CoreLib.Map(S(sf)));
+            case IPropertyReferenceOperation { ConstrainedToType: null, Property.GetMethod: { IsStatic: true, Parameters.IsEmpty: true } getter } propRef
+                when TypeObjectMember(getter, propRef.Instance) is null && _m.IsUserType(S(propRef.Property).ContainingType):
+            {
+                var mappedGetter = _m.CoreLib.Map(S(getter));
+                return _m.IsUserMethod(mappedGetter) ? _m.ExactStaticGetterClass(mappedGetter) : null;
+            }
+            case IInvocationOperation { ConstrainedToType: null, TargetMethod: { IsStatic: true, Parameters.IsEmpty: true } invMethod } invOp
+                when InterceptorOf(invOp) is null && TypeObjectMember(invOp.TargetMethod, invOp.Instance) is null:
+            {
+                var mappedInv = _m.CoreLib.Map(S(invMethod));
+                return _m.IsUserMethod(mappedInv) ? _m.ExactStaticGetterClass(mappedInv) : null;
+            }
             default:
                 return null;
         }
