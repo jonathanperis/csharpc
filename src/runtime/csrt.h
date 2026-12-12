@@ -241,6 +241,7 @@ void* csrt_begin_catch(void* unwind_exception);
 void csrt_exception_init(void* exception, csrt_String* message, void* inner, csrt_String* param_name);
 void csrt_exception_set_actual_value(void* exception, csrt_String* actual_value);
 csrt_String* csrt_object_disposed_message(csrt_String* message, csrt_String* object_name);
+csrt_String* csrt_type_init_message(const char* type_name);
 csrt_String* csrt_exception_get_message(void* exception);
 csrt_String* csrt_exception_to_string(void* exception);
 _Noreturn void csrt_unhandled_exception(void* exception);
@@ -536,14 +537,18 @@ typedef struct { int64_t count; const csrt_VirtualDelegateMethodEntry* entries; 
 // ULEB128-encoded composition at compositions + c: the definition (a string index), the argument count, then
 // (type index, assembly string index) per argument. Only `types` and `strings` hold pointers (relocated); the rest is indices.
 enum { CSRT_TYPE_NAME_NULL = 0, CSRT_TYPE_NAME_UNKNOWN = 1, CSRT_TYPE_NAME_STRING = 2, CSRT_TYPE_NAME_COMPOSED = 3 };
-enum { CSRT_TYPE_NAME_CODES16 = 1, CSRT_TYPE_NAME_COMPRESSED = 2 };
+enum { CSRT_TYPE_NAME_CODES16 = 1, CSRT_TYPE_NAME_COMPRESSED = 2, CSRT_TYPE_NAME_SHARED_TYPES = 4 };
 // Compressed csrt_TypeNameTable header (when CSRT_TYPE_NAME_COMPRESSED is set, `codes` points here,
-// `strings` is NULL, and `compositions` points to the DEFLATE blob of [codes][compositions][NUL-terminated strings]).
+// `compositions` points to the DEFLATE blob of [optional type_indices][codes][compositions][NUL-terminated strings];
+// when CSRT_TYPE_NAME_SHARED_TYPES is also set, `strings` points to the program's csrt_TypeInfoTable
+// and `types` holds only the `extra_types_count` MTs not in TypeInfoTable.types).
 typedef struct {
     uint32_t comp_size;
     uint32_t raw_size;
     uint32_t string_count;
     uint32_t comp_bytes;
+    uint32_t total_types;
+    uint32_t extra_types_count;
 } csrt_CompressedTypeNames;
 typedef struct {
     uint32_t count;                         // types with a code
@@ -569,6 +574,8 @@ void csrt_array_copy_checked(void* source, int64_t source_index, void* destinati
                              const csrt_MethodTable* destination_type);
 bool csrt_array_accepts_value_type(void* array, const csrt_MethodTable* value_mt, bool is_nullable);
 int32_t csrt_array_copy_untyped(void* source, int64_t source_index, void* destination, int64_t destination_index, int64_t length);
+void* csrt_array_box_element(void* array, int32_t index);
+bool csrt_array_unbox_element(void* array, int32_t index, void* value);
 // The same through a call site's cache (a zero-initialized uint64_t per site).
 void* const* csrt_interface_slots_cached(void* obj, const csrt_MethodTable* interface_type, uint64_t* site);
 void* const* csrt_interface_slots_cached_shared(void* obj, const csrt_MethodTable* interface_type, uint64_t* site);

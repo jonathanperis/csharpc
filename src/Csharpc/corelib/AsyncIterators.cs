@@ -62,35 +62,42 @@ namespace CsharpcCoreLib
 
     // Port of .NET's ManualResetValueTaskSourceCore<TResult> (release/11.0): OnCompleted captures the
     // execution context (FlowExecutionContext) and the SynchronizationContext or non-default TaskScheduler
-    // (UseSchedulingContext); the continuation runs inline on the completing thread unless one was captured
-    // or RunContinuationsAsynchronously is set, and is queued when it is registered after completion.
-    // The pooling async builders' boxes are this struct too (AsyncBuilders.cs).
-    [Shadows("System.Threading.Tasks.Sources.ManualResetValueTaskSourceCore`1")]
-    public struct ManualResetValueTaskSourceCoreImpl<TResult>
+    /// <summary>
+    /// Non-generic state machine behind ManualResetValueTaskSourceCoreImpl&lt;TResult&gt;: holds every
+    /// TResult-independent field and method once instead of duplicating continuation/context dispatch
+    /// and its static callback lambda for every instantiated TResult.
+    /// </summary>
+    internal struct ManualResetValueTaskSourceCoreState
     {
+        private static readonly SendOrPostCallback s_postToContext = static s =>
+        {
+            var c = (ValueTaskSourceContinuation)s;
+            c.Continuation(c.State);
+        };
+
         private Action<object> _continuation;
         private object _continuationState;
         private object _capturedContext; // a SynchronizationContext or a TaskScheduler
         private ExecutionFlow _executionFlow; // the captured context's flow (null: the default context)
         private ExceptionDispatchInfo _error;
-        private TResult _result;
         private short _version;
         private bool _completed;
         private bool _hasExecutionContext; // ExecutionContext.Capture() returned non-null (flow not suppressed)
         private bool _runContinuationsAsynchronously;
 
-        public bool RunContinuationsAsynchronously
+        internal bool RunContinuationsAsynchronously
         {
             get => _runContinuationsAsynchronously;
             set => _runContinuationsAsynchronously = value;
         }
 
-        public void Reset()
+        internal short Version => _version;
+
+        internal void Reset()
         {
             _version++;
             _continuation = null;
             _continuationState = null;
-            _result = default(TResult);
             _error = null;
             _executionFlow = null;
             _hasExecutionContext = false;
@@ -98,21 +105,13 @@ namespace CsharpcCoreLib
             _completed = false;
         }
 
-        public void SetResult(TResult result)
-        {
-            _result = result;
-            SignalCompletion();
-        }
-
-        public void SetException(Exception error)
+        internal void SetException(Exception error)
         {
             _error = ExceptionDispatchInfo.Capture(error);
             SignalCompletion();
         }
 
-        public short Version => _version;
-
-        public ValueTaskSourceStatus GetStatus(short token)
+        internal ValueTaskSourceStatus GetStatus(short token)
         {
             ValidateToken(token);
             return Volatile.Read(ref _continuation) == null || !_completed ? ValueTaskSourceStatus.Pending
@@ -121,19 +120,19 @@ namespace CsharpcCoreLib
                 : ValueTaskSourceStatus.Faulted;
         }
 
-        public TResult GetResult(short token)
+        internal void ValidateForGetResult(short token)
         {
             if (token != _version || !_completed || _error != null) ThrowForFailedGetResult(token);
-            return _result;
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         private void ThrowForFailedGetResult(short token)
         {
             if (token != _version || !_completed) ValueTaskSourceSentinel.Invalid();
             _error.Throw();
         }
 
-        public void OnCompleted(Action<object> continuation, object state, short token, ValueTaskSourceOnCompletedFlags flags)
+        internal void OnCompleted(Action<object> continuation, object state, short token, ValueTaskSourceOnCompletedFlags flags)
         {
             if (continuation == null) throw new ArgumentNullException("continuation");
             ValidateToken(token);
@@ -172,18 +171,12 @@ namespace CsharpcCoreLib
             }
         }
 
-        private static readonly SendOrPostCallback s_postToContext = static s =>
-        {
-            var c = (ValueTaskSourceContinuation)s;
-            c.Continuation(c.State);
-        };
-
         private void ValidateToken(short token)
         {
             if (token != _version) ValueTaskSourceSentinel.Invalid();
         }
 
-        private void SignalCompletion()
+        internal void SignalCompletion()
         {
             if (_completed) ValueTaskSourceSentinel.Invalid();
             _completed = true;
@@ -232,6 +225,52 @@ namespace CsharpcCoreLib
                     break;
             }
         }
+    }
+
+    // ManualResetValueTaskSourceCore<TResult>: the state machine backing an IValueTaskSource<TResult>
+    // (channels, pipes, sockets, async iterators). Flows ExecutionContext (FlowExecutionContext) and
+    // honors the registering thread's SynchronizationContext or non-default TaskScheduler
+    // (UseSchedulingContext); the continuation runs inline on the completing thread unless one was captured
+    // or RunContinuationsAsynchronously is set, and is queued when it is registered after completion.
+    // The pooling async builders' boxes are this struct too (AsyncBuilders.cs).
+    [Shadows("System.Threading.Tasks.Sources.ManualResetValueTaskSourceCore`1")]
+    public struct ManualResetValueTaskSourceCoreImpl<TResult>
+    {
+        private ManualResetValueTaskSourceCoreState _state;
+        private TResult _result;
+
+        public bool RunContinuationsAsynchronously
+        {
+            get => _state.RunContinuationsAsynchronously;
+            set => _state.RunContinuationsAsynchronously = value;
+        }
+
+        public void Reset()
+        {
+            _state.Reset();
+            _result = default(TResult);
+        }
+
+        public void SetResult(TResult result)
+        {
+            _result = result;
+            _state.SignalCompletion();
+        }
+
+        public void SetException(Exception error) => _state.SetException(error);
+
+        public short Version => _state.Version;
+
+        public ValueTaskSourceStatus GetStatus(short token) => _state.GetStatus(token);
+
+        public TResult GetResult(short token)
+        {
+            _state.ValidateForGetResult(token);
+            return _result;
+        }
+
+        public void OnCompleted(Action<object> continuation, object state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+            _state.OnCompleted(continuation, state, token, flags);
     }
 
     /// <summary>.NET's TupleSlim&lt;Action&lt;object&gt;, object&gt;: a continuation posted to a SynchronizationContext.</summary>

@@ -364,7 +364,10 @@ public sealed partial class FunctionCodeGen
                         }
                         var address = StaticFieldAddress(sField);
                         var fieldType = S(field.Type);
-                        Push(IlPush(isVolatile || field.IsVolatile ? VolatileLoad(address, fieldType) : LoadValue(address, fieldType), field.Type));
+                        var loadedField = IlPush(isVolatile || field.IsVolatile ? VolatileLoad(address, fieldType) : LoadValue(address, fieldType), field.Type);
+                        if (loadedField.Kind == IlKind.Ref && _m.ExactStaticReadOnlyFieldClass(_m.CoreLib.Map(sField)) is { } exactField)
+                            loadedField = loadedField with { ExactClass = exactField };
+                        Push(loadedField);
                         return false;
                     }
                     case ILOpCode.Ldsflda:

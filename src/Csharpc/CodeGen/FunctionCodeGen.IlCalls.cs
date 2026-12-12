@@ -250,7 +250,10 @@ public sealed partial class FunctionCodeGen
 
         var invocation = new IlInvocationOperation(il.Syntax, method, instance, isVirtual && !baseCall, IlArguments(method.Parameters, args), constrained);
         if (method.RefKind != RefKind.None) return new IlEntry(IlKind.ByRef, EmitInvocation(invocation), method.ReturnType);
+        _lastDirectUserCallTarget = null;
         var result = EmitValue(invocation);
+        var directUserTarget = _lastDirectUserCallTarget;
+        _lastDirectUserCallTarget = null;
         if (method.ReturnsVoid) return null;
         if (result.IsNull)
         {
@@ -261,6 +264,13 @@ public sealed partial class FunctionCodeGen
         }
         var pushed = IlPush(result, method.ReturnType);
         if (IsDefaultComparerGetter(method)) { _eraseIfUnused.Add(result); return pushed with { IsDefaultComparer = true }; }
+        // Only stamp ExactClass when EmitInvocation actually lowered a direct user/IL call to `mapped`
+        // (never when intercepted by a property lowering, intrinsic, or helper rewrite).
+        if (pushed.Kind == IlKind.Ref && pushed.ExactClass is null
+            && directUserTarget is { IsStatic: true, Parameters.IsEmpty: true, IsGenericMethod: false }
+            && SymbolEqualityComparer.Default.Equals(_m.CoreLib.Map(directUserTarget), mapped)
+            && _m.ExactStaticGetterClass(mapped) is { } exactReturn)
+            pushed = pushed with { ExactClass = exactReturn };
         // Remember Delegate.Combine/Remove results: the cast that follows them cannot fail (see castclass).
         return method is { Name: "Combine" or "Remove", ContainingType.Name: "Delegate", IsStatic: true } ? pushed with { Symbol = method } : pushed;
     }
