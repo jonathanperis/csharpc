@@ -57,10 +57,40 @@ public static class NativeAotPack
     public static bool HasShim(string nativeDirectory, string shim) =>
         Shims.TryGetValue(shim, out var archives) && archives.All(a => File.Exists(Path.Combine(nativeDirectory, a)));
 
+    /// <summary>
+    /// --framework-native-path (NativeAOT's IlcFrameworkNativePath): a directory holding the shims' archives (the names in
+    /// <see cref="Shims"/>), taken instead of the NativeAOT runtime pack's. The only source on a target without a pack: WebAssembly,
+    /// with the archives built for wasm32-wasip1 by the WASI SDK (docs/16-interop-io.md).
+    /// </summary>
+    public static string? FrameworkNativePath { get; set; }
+
+    /// <summary>
+    /// The directory the shims' archives for <paramref name="triple"/> come from (<see cref="FrameworkNativePath"/>, else the
+    /// NativeAOT runtime pack's, restored if needed), or null with the reason, worded to follow "it calls .NET's native X, ".
+    /// </summary>
+    public static string? ShimDirectory(string triple, out string reason)
+    {
+        reason = "";
+        if (FrameworkNativePath is { } configured) return configured;
+        if (Rid(triple) is not { } rid)
+        {
+            reason = $"which csharpc can't link for {triple} yet (there is no NativeAOT runtime pack for it: --framework-native-path "
+                + "names a directory of the shim's archives built for the target)";
+            return null;
+        }
+        if (NativeDirectory(rid, out var restore) is { } dir) return dir;
+        reason = "and " + restore;
+        return null;
+    }
+
+    /// <summary>Where <see cref="ShimDirectory"/>'s archives come from, for diagnostics.</summary>
+    public static string ShimSource(string triple) =>
+        FrameworkNativePath is { } configured ? $"--framework-native-path ({configured})" : $"the NativeAOT runtime pack for {Rid(triple)}";
+
     private static readonly Lock s_lock = new();
     private static readonly Dictionary<string, string?> s_directories = new(StringComparer.Ordinal);
 
-    /// <summary>The runtime identifier NativeAOT publishes for on this target, or null where csharpc can't link its archives (Windows on Arm; WebAssembly).</summary>
+    /// <summary>The runtime identifier NativeAOT publishes for on this target, or null where there is no pack whose archives csharpc can link (Windows on Arm; WebAssembly).</summary>
     public static string? Rid(string triple) => triple switch
     {
         _ when triple.Contains("-apple-", StringComparison.Ordinal) => triple.StartsWith("arm64", StringComparison.Ordinal) || triple.StartsWith("aarch64", StringComparison.Ordinal) ? "osx-arm64" : null,

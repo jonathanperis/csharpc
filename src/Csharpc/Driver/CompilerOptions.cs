@@ -45,6 +45,11 @@ public sealed record CompilerOptions
     /// <summary>--linker-arg (MSBuild item LinkerArg): extra arguments for the linker driver.</summary>
     public List<string> LinkerArgs { get; } = [];
     /// <summary>
+    /// --framework-native-path (NativeAOT's IlcFrameworkNativePath): the directory of .NET's native shim archives
+    /// (libSystem.IO.Compression.Native.a, ...) instead of the NativeAOT runtime pack's; the only source on WebAssembly.
+    /// </summary>
+    public string? FrameworkNativePath { get; set; }
+    /// <summary>
     /// --nativelib (MSBuild NativeLib=Shared|Static): a library entered through its [UnmanagedCallersOnly(EntryPoint)] exports.
     /// The command line gives a shared library, or a static archive when the output is named *.a / *.lib.
     /// </summary>
@@ -165,6 +170,9 @@ public sealed record CompilerOptions
           --native-library <file>  Add a static archive, object or library to the link (<NativeLibrary Include="file" />)
           --native-system-library <name>  Link a system library by name, -l<name> (<NativeSystemLibrary Include="name" />)
           --linker-arg <arg>     Pass an extra argument to the linker driver (<LinkerArg Include="arg" />)
+          --framework-native-path <dir>  Link .NET's native shims (libSystem.IO.Compression.Native.a, ...) from this directory
+                                 instead of the NativeAOT runtime pack ($(IlcFrameworkNativePath)); needed on WebAssembly,
+                                 which has no pack: archives built for wasm32-wasip1 with the WASI SDK
           --nativelib            Build a native library, as NativeAOT's <NativeLib>: a shared library, or a static archive
                                  when -o names a .a/.lib; entered through [UnmanagedCallersOnly(EntryPoint = "...")] exports
           --generateunmanagedentrypoints:<assembly>[,HIDDEN]
@@ -279,6 +287,7 @@ public sealed record CompilerOptions
                 case "--native-library": o.NativeLibraries.Add(Path.GetFullPath(Next())); break;
                 case "--native-system-library": o.NativeSystemLibraries.Add(Next()); break;
                 case "--linker-arg": o.LinkerArgs.Add(Next()); break;
+                case "--framework-native-path": o.FrameworkNativePath = Path.GetFullPath(Next()); break;
                 case "--framework-il":
                     foreach (var name in Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                         if (name.Equals("none", StringComparison.OrdinalIgnoreCase)) o.FrameworkIlAutomatic = false;

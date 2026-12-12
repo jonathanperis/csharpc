@@ -75,6 +75,13 @@ runs:
           tests/check-oracle.sh -j 4 $ORACLE_SCOPE
         fi
 
+    # .NET's native shims linked from a directory (--framework-native-path) instead of the NativeAOT runtime pack: how
+    # WebAssembly, which has no pack, gets System.IO.Compression.
+    - name: Framework native path
+      if: ${{ (success() || failure()) && (inputs.os == 'linux' || inputs.os == 'macos' || inputs.os == 'wasm') }}
+      shell: bash
+      run: tests/framework-native.sh
+
     # The runtime's C compiler must match libLLVM (Homebrew llvm@18 / apt llvm-18); skips without one.
     - name: Toolchain discovery
       if: ${{ (success() || failure()) && (inputs.os == 'linux' || inputs.os == 'macos') }}

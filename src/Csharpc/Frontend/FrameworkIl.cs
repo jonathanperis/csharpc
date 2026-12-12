@@ -140,12 +140,10 @@ public static partial class FrameworkIl
         {
             if (a.Ineligible is { } why) return why;
             if (a.NativeModules.Length == 0) return null;
-            if (NativeAotPack.Rid(triple) is not { } rid)
-                return $"it calls .NET's native {string.Join(", ", a.NativeModules)}, which csharpc can't link for {triple} yet";
-            if (NativeAotPack.NativeDirectory(rid, out var reason) is not { } native)
-                return $"it calls .NET's native {string.Join(", ", a.NativeModules)}, and {reason}";
+            if (NativeAotPack.ShimDirectory(triple, out var reason) is not { } native)
+                return $"it calls .NET's native {string.Join(", ", a.NativeModules)}, {reason}";
             return a.NativeModules.FirstOrDefault(m => !NativeAotPack.HasShim(native, m)) is { } missing
-                ? $"it calls .NET's native {missing}, which the NativeAOT runtime pack for {rid} doesn't ship as a static library" : null;
+                ? $"it calls .NET's native {missing}, which {NativeAotPack.ShimSource(triple)} doesn't ship as a static library" : null;
         }
 
         foreach (var name in forced)
