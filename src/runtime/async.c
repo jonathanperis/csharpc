@@ -215,7 +215,40 @@ static bool s_pool_started;
 static int64_t s_pool_spin_ns;             // how long an idle worker polls at most (0 on one CPU)
 static int64_t s_pool_spin_budget_ns;      // how long the next one polls: halved by a poll that found nothing
 static _Thread_local bool tl_worker;       // this thread is a pool worker
-enum { MAX_WORKERS = 512 };
+enum { MAX_WORKERS = 512, LOCAL_CAP = 256, LOCAL_MASK = LOCAL_CAP - 1, LOCAL_FAIRNESS_CAP = 64 };
+enum { POOL_FLAG_FLOW = 1, POOL_FLAG_PREFER_LOCAL = 2 };
+
+// Per-worker work-stealing deque for ThreadPool preferLocal:true (e.g. .NET 11's SocketIOEvent
+// binary-tree fan-out, async iterators, System.IO.Pipelines). Owner pushes/pops LIFO at tail;
+// stealers take FIFO from head with trylock (never blocking on another worker's lock). Backing
+// GC arrays live here in .bss so the conservative collector roots them.
+typedef struct {
+    _Alignas(64) pthread_mutex_t lock;
+    csrt_Array* items;       // LOCAL_CAP * 4 words: (kind, a, b, flow)
+    uint64_t head;           // steal index (FIFO)
+    uint64_t tail;           // owner push/pop index (LIFO)
+    int64_t completed;       // local/stolen dequeues by this worker
+    bool ready;              // atomic release once lock + items initialized
+} LocalQueue;
+
+static LocalQueue s_local_queues[MAX_WORKERS];
+static int s_local_count;
+static int64_t s_local_total;
+static _Thread_local int tl_worker_id = -1;
+
+static inline uint64_t local_count_approx(const LocalQueue* lq) {
+    uint64_t t = __atomic_load_n(&lq->tail, __ATOMIC_RELAXED);
+    uint64_t h = __atomic_load_n(&lq->head, __ATOMIC_ACQUIRE);
+    return t > h ? t - h : 0;
+}
+
+static int64_t total_completed_locked(void) {
+    int64_t sum = s_dequeued;
+    int n = __atomic_load_n(&s_local_count, __ATOMIC_ACQUIRE);
+    if (n > MAX_WORKERS) n = MAX_WORKERS;
+    for (int i = 0; i < n; i++) sum += __atomic_load_n(&s_local_queues[i].completed, __ATOMIC_RELAXED);
+    return sum;
+}
 
 static inline void pool_cpu_relax(void) {
 #if defined(__x86_64__) || defined(__i386__)
@@ -256,8 +289,8 @@ static inline Sleeper* wake_worker_locked(void) {
 #endif
     Sleeper* sleeper = s_sleepers;
     s_sleepers = sleeper->next;
-    s_idle--;
-    s_waking++;
+    __atomic_store_n(&s_idle, s_idle - 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_waking, s_waking + 1, __ATOMIC_RELAXED);
     sleeper->woken = true;
     return sleeper;
 }
@@ -267,7 +300,96 @@ static inline void unlock_and_signal(Sleeper* sleeper) {
     if (sleeper) pthread_cond_signal(&sleeper->cond);
 }
 
-static void enqueue_flow(intptr_t kind, void* a, void* b, void* flow) {
+static void maybe_wake_for_local(void) {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&s_idle, __ATOMIC_SEQ_CST) > 0
+        && __atomic_load_n(&s_spinning, __ATOMIC_ACQUIRE) == 0
+        && __atomic_load_n(&s_waking, __ATOMIC_ACQUIRE) == 0) {
+        pthread_mutex_lock(&s_qlock);
+        unlock_and_signal(s_spinning == 0 ? wake_worker_locked() : NULL);
+    }
+}
+
+static bool local_push(LocalQueue* lq, intptr_t kind, void* a, void* b, void* flow) {
+    pthread_mutex_lock(&lq->lock);
+    uint64_t t = lq->tail;
+    if (t - lq->head >= LOCAL_CAP) {
+        pthread_mutex_unlock(&lq->lock);
+        return false;
+    }
+    int64_t at = (int64_t)(t & LOCAL_MASK) * 4;
+    CSRT_DIRTY(words(lq->items) + at, 4 * sizeof(void*));
+    words(lq->items)[at] = (void*)kind;
+    words(lq->items)[at + 1] = a;
+    words(lq->items)[at + 2] = b;
+    words(lq->items)[at + 3] = flow;
+    __atomic_store_n(&lq->tail, t + 1, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&s_local_total, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&lq->lock);
+    maybe_wake_for_local();
+    return true;
+}
+
+static bool local_pop(LocalQueue* lq, intptr_t* kind, void** a, void** b, void** flow, bool* has_more) {
+    if (local_count_approx(lq) == 0) return false;
+    pthread_mutex_lock(&lq->lock);
+    uint64_t t = lq->tail, h = lq->head;
+    if (t == h) {
+        pthread_mutex_unlock(&lq->lock);
+        return false;
+    }
+    t--;
+    int64_t at = (int64_t)(t & LOCAL_MASK) * 4;
+    *kind = (intptr_t)words(lq->items)[at];
+    *a = words(lq->items)[at + 1];
+    *b = words(lq->items)[at + 2];
+    *flow = words(lq->items)[at + 3];
+    words(lq->items)[at + 1] = words(lq->items)[at + 2] = words(lq->items)[at + 3] = NULL;
+    __atomic_store_n(&lq->tail, t, __ATOMIC_RELEASE);
+    __atomic_fetch_sub(&s_local_total, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&lq->completed, 1, __ATOMIC_RELAXED);
+    *has_more = t > h;
+    pthread_mutex_unlock(&lq->lock);
+    return true;
+}
+
+static bool try_steal(int self_id, int* cursor, intptr_t* kind, void** a, void** b, void** flow) {
+    if (__atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) <= 0) return false;
+    int n = __atomic_load_n(&s_local_count, __ATOMIC_ACQUIRE);
+    if (n > MAX_WORKERS) n = MAX_WORKERS;
+    if (n <= 1) return false;
+    int start = *cursor % n;
+    for (int i = 0; i < n; i++) {
+        int idx = (start + i) % n;
+        if (idx == self_id) continue;
+        LocalQueue* v = &s_local_queues[idx];
+        if (!__atomic_load_n(&v->ready, __ATOMIC_ACQUIRE) || local_count_approx(v) == 0) continue;
+        if (pthread_mutex_trylock(&v->lock) != 0) continue;
+        uint64_t h = v->head, t = v->tail;
+        if (t != h) {
+            int64_t at = (int64_t)(h & LOCAL_MASK) * 4;
+            *kind = (intptr_t)words(v->items)[at];
+            *a = words(v->items)[at + 1];
+            *b = words(v->items)[at + 2];
+            *flow = words(v->items)[at + 3];
+            words(v->items)[at + 1] = words(v->items)[at + 2] = words(v->items)[at + 3] = NULL;
+            __atomic_store_n(&v->head, h + 1, __ATOMIC_RELEASE);
+            __atomic_fetch_sub(&s_local_total, 1, __ATOMIC_RELAXED);
+            pthread_mutex_unlock(&v->lock);
+            if (self_id >= 0 && self_id < MAX_WORKERS)
+                __atomic_fetch_add(&s_local_queues[self_id].completed, 1, __ATOMIC_RELAXED);
+            *cursor = (idx + 1) % n;
+            return true;
+        }
+        pthread_mutex_unlock(&v->lock);
+    }
+    return false;
+}
+
+static void enqueue_flow_opts(intptr_t kind, void* a, void* b, void* flow, bool prefer_local) {
+    if (prefer_local && tl_worker_id >= 0) {
+        if (local_push(&s_local_queues[tl_worker_id], kind, a, b, flow)) return;
+    }
     pthread_mutex_lock(&s_qlock);
     if (!s_pool_started) pool_start_locked();
     int64_t cap = s_queue ? s_queue->length / 4 : 0;
@@ -298,8 +420,11 @@ static void enqueue_flow(intptr_t kind, void* a, void* b, void* flow) {
     unlock_and_signal(sleeper);
 }
 
+/// Queues work to the global FIFO queue with the specified execution-context flow.
+static void enqueue_flow(intptr_t kind, void* a, void* b, void* flow) { enqueue_flow_opts(kind, a, b, flow, false); }
+
 /// Queues work with the calling code's execution-context flow.
-static void enqueue(intptr_t kind, void* a, void* b) { enqueue_flow(kind, a, b, csrt_flow_capture()); }
+static void enqueue(intptr_t kind, void* a, void* b) { enqueue_flow_opts(kind, a, b, csrt_flow_capture(), false); }
 
 static bool dequeue_locked(intptr_t* kind, void** a, void** b, void** flow) {
     if (s_qcount == 0) return false;
@@ -338,6 +463,19 @@ void csrt_thread_threadpool_reset(void);
 
 static void worker_loop(void) {
     tl_worker = true;
+    int self_id = __atomic_fetch_add(&s_local_count, 1, __ATOMIC_RELAXED);
+    LocalQueue* self_lq = NULL;
+    if (self_id < MAX_WORKERS) {
+        self_lq = &s_local_queues[self_id];
+        pthread_mutex_init(&self_lq->lock, NULL);
+        self_lq->items = csrt_new_array(sizeof(void*), LOCAL_CAP * 4);
+        __atomic_store_n(&self_lq->ready, true, __ATOMIC_RELEASE);
+        tl_worker_id = self_id;
+    } else {
+        self_id = -1;
+    }
+    int steal_cursor = self_id >= 0 ? self_id + 1 : 0;
+    int local_streak = 0;
     bool* dirty = csrt_thread_mark_threadpool();  // Thread.IsThreadPoolThread, Name, IsBackground
     csrt_os_thread_name(".NET TP Worker");
 #if CSRT_HAS_RUNTIME_EVENTS
@@ -346,8 +484,26 @@ static void worker_loop(void) {
     Sleeper self = { .cond = PTHREAD_COND_INITIALIZER };
     for (;;) {
         intptr_t kind; void* a; void* b; void* flow;
+        bool has_more_local = false;
+        if (self_lq && (local_streak < LOCAL_FAIRNESS_CAP || __atomic_load_n(&s_qcount, __ATOMIC_RELAXED) == 0)
+            && local_pop(self_lq, &kind, &a, &b, &flow, &has_more_local)) {
+            local_streak++;
+            if (has_more_local) maybe_wake_for_local();
+            csrt_tl_flow = flow;
+            run_item(kind, a, b);
+            if (*dirty) csrt_thread_threadpool_reset();
+            csrt_tl_flow = NULL;
+            a = b = flow = NULL;
+            continue;
+        }
+        local_streak = 0;
         pthread_mutex_lock(&s_qlock);
         bool got = dequeue_locked(&kind, &a, &b, &flow);
+        if (!got && self_lq && local_count_approx(self_lq) > 0) {
+            pthread_mutex_unlock(&s_qlock);
+            continue;
+        }
+        if (!got) got = try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow);
         // One idle worker at a time polls: it takes the next item, and the others sleep. When every idle
         // worker polled, a start-up that hands each of 10,000 database replies to the pool kept all the
         // server's CPUs spinning for the one that worked (TechEmpower's start-up 0.63 -> 1.4 s).
@@ -368,25 +524,34 @@ static void worker_loop(void) {
             // times out halves the next (down to 1/16). Where replies come faster than the budget (the /db
             // levels the polling is for) it stays at 100 us; where they don't, a worker that kept polling burned
             // a CPU the server needed (21.6 % of TechEmpower's fortunes profile, where NativeAOT's workers sleep).
-            s_spinning++;
+            __atomic_store_n(&s_spinning, s_spinning + 1, __ATOMIC_RELEASE);
             int64_t budget = s_pool_spin_budget_ns;
             pthread_mutex_unlock(&s_qlock);
             int64_t deadline = now_ns() + budget;
             bool found = true;
-            for (int i = 1; __atomic_load_n(&s_qcount, __ATOMIC_RELAXED) == 0; i++) {
+            for (int i = 1; __atomic_load_n(&s_qcount, __ATOMIC_RELAXED) == 0 && __atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) == 0; i++) {
                 pool_cpu_relax();
                 if ((i & 31) == 0 && now_ns() >= deadline) { found = false; break; }
             }
             pthread_mutex_lock(&s_qlock);
-            s_spinning--;
+            __atomic_store_n(&s_spinning, s_spinning - 1, __ATOMIC_RELEASE);
             got = dequeue_locked(&kind, &a, &b, &flow);
+            if (!got) got = try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow);
             if (got && found) s_pool_spin_budget_ns = s_pool_spin_ns;
             else if (!found && budget > s_pool_spin_ns / 16) s_pool_spin_budget_ns = budget / 2;
         }
         int64_t sleep_start = 0;
         while (!got) {
             if (!sleep_start && s_pool_spin_ns > 0 && s_pool_spin_budget_ns < s_pool_spin_ns) sleep_start = now_ns();
-            s_idle++;
+            __atomic_store_n(&s_idle, s_idle + 1, __ATOMIC_SEQ_CST);
+            // Dekker check against local_push/local_pop: either the producer sees s_idle > 0 after
+            // unlocking its LocalQueue, or we see s_local_total > 0 and steal here before sleeping.
+            if (__atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST) > 0
+                && try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow)) {
+                __atomic_store_n(&s_idle, s_idle - 1, __ATOMIC_RELAXED);
+                got = true;
+                break;
+            }
 #if CSRT_HAS_RUNTIME_EVENTS
             pool_worker_event(CSRT_EV_TP_WORKER_WAIT, s_workers - s_idle);
 #endif
@@ -397,7 +562,7 @@ static void worker_loop(void) {
                 bool packet = s_port->wait(&a, &b);
                 pthread_mutex_lock(&s_qlock);
                 s_port_idle--;
-                s_idle--;
+                __atomic_store_n(&s_idle, s_idle - 1, __ATOMIC_RELAXED);
                 if (packet) {
                     kind = K_IO;
                     flow = NULL;
@@ -406,6 +571,7 @@ static void worker_loop(void) {
                 } else {
                     s_wakes--;
                     got = dequeue_locked(&kind, &a, &b, &flow);
+                    if (!got) got = try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow);
                 }
                 continue;
             }
@@ -414,8 +580,9 @@ static void worker_loop(void) {
             self.next = s_sleepers;
             s_sleepers = &self;
             while (!self.woken) pthread_cond_wait(&self.cond, &s_qlock);
-            s_waking--;
+            __atomic_store_n(&s_waking, s_waking - 1, __ATOMIC_RELEASE);
             got = dequeue_locked(&kind, &a, &b, &flow);
+            if (!got) got = try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow);
         }
         if (sleep_start && !cpus_busy && now_ns() - sleep_start < s_pool_spin_ns) s_pool_spin_budget_ns = s_pool_spin_ns;
         if (s_last_worker == &self) {
@@ -425,7 +592,7 @@ static void worker_loop(void) {
             s_solo_streak = 1;
         }
         // More work than this thread takes and nobody polling for it: wake the next sleeper after unlocking.
-        unlock_and_signal(s_qcount > 0 && s_spinning == 0 ? wake_worker_locked() : NULL);
+        unlock_and_signal((s_qcount > 0 || __atomic_load_n(&s_local_total, __ATOMIC_RELAXED) > 0) && s_spinning == 0 ? wake_worker_locked() : NULL);
         csrt_tl_flow = flow;
         run_item(kind, a, b);
         if (*dirty) csrt_thread_threadpool_reset();
@@ -1091,22 +1258,32 @@ void csrt_task_on_completed_action_no_context(csrt_Task* t, void* action) {
 
 /// ThreadPool.ThreadCount / PendingWorkItemCount / CompletedWorkItemCount (work items started).
 int32_t csrt_pool_thread_count(void) { pthread_mutex_lock(&s_qlock); int32_t n = s_workers; pthread_mutex_unlock(&s_qlock); return n; }
-int64_t csrt_pool_pending_count(void) { pthread_mutex_lock(&s_qlock); int64_t n = s_qcount; pthread_mutex_unlock(&s_qlock); return n; }
-int64_t csrt_pool_completed_count(void) { pthread_mutex_lock(&s_qlock); int64_t n = s_dequeued; pthread_mutex_unlock(&s_qlock); return n; }
+int64_t csrt_pool_pending_count(void) {
+    pthread_mutex_lock(&s_qlock);
+    int64_t n = s_qcount + __atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE);
+    pthread_mutex_unlock(&s_qlock);
+    return n < 0 ? 0 : n;
+}
+int64_t csrt_pool_completed_count(void) {
+    pthread_mutex_lock(&s_qlock);
+    int64_t n = total_completed_locked();
+    pthread_mutex_unlock(&s_qlock);
+    return n;
+}
 
-/// ThreadPool.QueueUserWorkItem (flowContext: with the caller's execution-context flow) and
-/// UnsafeQueueUserWorkItem (without it): the corelib wraps the work in an Action.
-// flowContext: an int, not a bool — P/Invoke passes bool as a 4-byte BOOL (a signature mismatch on WebAssembly).
-void csrt_pool_queue_action(void* action, int32_t flowContext) {
+/// ThreadPool.QueueUserWorkItem (bit 0: flowContext, bit 1: preferLocal) and
+/// UnsafeQueueUserWorkItem: the corelib wraps the work in an Action.
+// flags: an int, not a bool — P/Invoke passes bool as a 4-byte BOOL (a signature mismatch on WebAssembly).
+void csrt_pool_queue_action(void* action, int32_t flags) {
     if (!action) csrt_throw_null_reference();
-    enqueue_flow(K_INVOKE, action, NULL, flowContext ? csrt_flow_capture() : NULL);
+    enqueue_flow_opts(K_INVOKE, action, NULL, (flags & POOL_FLAG_FLOW) ? csrt_flow_capture() : NULL, (flags & POOL_FLAG_PREFER_LOCAL) != 0);
 }
 
 /// The same for a delegate taking one reference argument and that argument (WaitCallback,
 /// Action<TState> with a reference-type TState, IThreadPoolWorkItem.Execute): no closure to allocate.
-void csrt_pool_queue_state(void* action, void* state, int32_t flowContext) {
+void csrt_pool_queue_state(void* action, void* state, int32_t flags) {
     if (!action) csrt_throw_null_reference();
-    enqueue_flow(K_INVOKE_STATE, action, state, flowContext ? csrt_flow_capture() : NULL);
+    enqueue_flow_opts(K_INVOKE_STATE, action, state, (flags & POOL_FLAG_FLOW) ? csrt_flow_capture() : NULL, (flags & POOL_FLAG_PREFER_LOCAL) != 0);
 }
 
 #ifdef _WIN32
@@ -1125,7 +1302,7 @@ void csrt_pool_queue_io(const csrt_PoolPort* port, void* key, void* packet) {
 void csrt_pool_wake_returned(void) {
     pthread_mutex_lock(&s_qlock);
     s_wakes--;
-    unlock_and_signal(s_qcount > 0 ? wake_worker_locked() : NULL);
+    unlock_and_signal((s_qcount > 0 || __atomic_load_n(&s_local_total, __ATOMIC_RELAXED) > 0) ? wake_worker_locked() : NULL);
 }
 #endif
 
@@ -1297,8 +1474,11 @@ static void timer_loop(void) {
         if (now - last_check >= 100) {
             last_check = now;
             pthread_mutex_lock(&s_qlock);
-            if (s_qcount > 0 && s_idle == 0 && s_dequeued == last_progress && s_workers < MAX_WORKERS) spawn_worker_locked();
-            last_progress = s_dequeued;
+            int64_t progress = total_completed_locked();
+            if ((s_qcount > 0 || __atomic_load_n(&s_local_total, __ATOMIC_RELAXED) > 0)
+                && s_idle == 0 && progress == last_progress && s_workers < MAX_WORKERS)
+                spawn_worker_locked();
+            last_progress = progress;
             pthread_mutex_unlock(&s_qlock);
         }
         // Sleep until the next deadline (at most 100 ms, for the starvation check).
@@ -1830,11 +2010,13 @@ bool csrt_scheduler_yield(void) {
 /// SemaphoreSlim.Wait while consumers sit queued — a hang under load (macOS CI flake on 544).
 void csrt_pool_enter_blocking_wait(void) {
     if (!tl_worker) return;
+    bool has_local = tl_worker_id >= 0 && local_count_approx(&s_local_queues[tl_worker_id]) > 0;
     pthread_mutex_lock(&s_qlock);
     if (!s_pool_started) pool_start_locked();
     s_blocked++;
-    if (s_idle == 0 && s_workers - s_blocked <= 0 && s_workers < MAX_WORKERS) spawn_worker_locked();
-    pthread_mutex_unlock(&s_qlock);
+    Sleeper* sleeper = has_local ? wake_worker_locked() : NULL;
+    if (!sleeper && s_idle == 0 && s_workers - s_blocked <= 0 && s_workers < MAX_WORKERS) spawn_worker_locked();
+    unlock_and_signal(sleeper);
 }
 
 void csrt_pool_leave_blocking_wait(void) {
