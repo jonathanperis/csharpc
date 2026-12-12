@@ -2,7 +2,7 @@
 // sticky nursery (docs/adr/0004-memory-management.md).
 //
 // Design:
-//   * Small objects (<= 2048 bytes) live in 256 KiB chunks, aligned to their size, each serving a
+//   * Small objects (<= 8208 bytes) live in 256 KiB chunks, aligned to their size, each serving a
 //     single size class. A chunk starts with a header holding the per-slot "allocated" and "mark"
 //     bitmaps, so any candidate pointer maps to (chunk, slot) with a mask, a hash lookup and a
 //     division — interior pointers included.
@@ -102,7 +102,7 @@
 #define CHUNK_SIZE   ((size_t)256 * 1024)
 #define CHUNK_HEADER ((size_t)4096)
 #define MAX_SLOTS    ((CHUNK_SIZE - CHUNK_HEADER) / 16)
-#define LARGE_LIMIT  ((size_t)2048)
+#define LARGE_LIMIT  ((size_t)8208)
 // Released slot pages (release_chunk) read as zero when touched again with Linux's MADV_DONTNEED and Windows'
 // decommit + recommit; macOS's MADV_FREE_REUSABLE may leave their old contents.
 #if defined(__APPLE__) || defined(__wasi__)
@@ -171,8 +171,9 @@ typedef struct { uintptr_t ptr_inv; size_t size; } LargeCacheEntry;
 
 // 8-byte steps through 64 keep distinct small-object sizes (e.g. 24 B objects, 40 B StringBuilder
 // chunks, 48 B char[16] buffers, 56 B Tasks) from aliasing in the same slabs; larger classes stay
-// 16-byte-aligned. Any request whose size is a multiple of 16 still lands in a 16-byte-aligned class.
-static const uint16_t k_size_classes[20] = {16, 24, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048};
+// 16-byte-aligned through 8208 B so 4 KiB (4112 B) and 8 KiB (8208 B) byte[] I/O slabs fit exactly
+// in chunks instead of falling through to per-allocation malloc'd large objects.
+static const uint16_t k_size_classes[24] = {16, 24, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048, 3072, 4112, 6144, 8208};
 #define NUM_CLASSES (sizeof k_size_classes / sizeof k_size_classes[0])
 
 typedef struct Chunk Chunk;
@@ -368,7 +369,9 @@ static inline uint32_t size_class_of(size_t size) {
     if (s <= 384) return 12 + ((s - 193) >> 6);
     if (s <= 512) return 15;
     if (s <= 1024) return s <= 768 ? 16 : 17;
-    return s <= 1536 ? 18 : 19;
+    if (s <= 2048) return s <= 1536 ? 18 : 19;
+    if (s <= 4112) return s <= 3072 ? 20 : 21;
+    return s <= 6144 ? 22 : 23;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -638,9 +641,21 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
         }
         size_t words = (c->slots + 63) / 64;
         for (size_t w = sc->word; w < words; w++) {
-            uint64_t free_bits = ~c->allocated[w] & valid_mask(c, w);
-            if (!free_bits) continue;
-            c->allocated[w] |= free_bits;  // claim the whole word for this thread's cache
+            uint64_t avail = ~c->allocated[w] & valid_mask(c, w);
+            if (!avail) continue;
+            uint64_t free_bits = avail;
+            // For 3-8 KiB classes (31-84 slots per chunk), claim at most 8 slots per refill so
+            // multiple threads share a chunk and allocated_since_gc stays within 32-64 KiB/refill.
+            if (c->object_size > 2048) {
+                uint64_t take = 0;
+                for (int k = 0; k < 8 && avail; k++) {
+                    uint64_t lsb = avail & -avail;
+                    take |= lsb;
+                    avail ^= lsb;
+                }
+                free_bits = take;
+            }
+            c->allocated[w] |= free_bits;  // claim the bits for this thread's cache
 #if CSRT_HAS_CONCURRENT
             // Allocation is black while a cycle marks: the cycle never frees what was allocated during it.
             // Not while the chunks are swept: claim_word then only takes swept chunks (the lists are rebuilt
@@ -653,7 +668,7 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
             cache->claimed = free_bits;
 #endif
             cache->word_base = (uint8_t*)c + CHUNK_HEADER + w * 64 * (size_t)c->object_size;
-            sc->word = w + 1;
+            sc->word = (~c->allocated[w] & valid_mask(c, w)) ? w : w + 1;
             size_t bytes = (size_t)__builtin_popcountll(free_bits) * c->object_size;
             g.allocated_since_gc += bytes;
 #if CSRT_HAS_NURSERY
@@ -1511,7 +1526,7 @@ CSRT_MINSIZE static void update_large_bounds(const LargeObject* a, size_t n) {
 }
 
 /// The slot an offset into a chunk's slot area falls in, without a division: exact for offsets below
-/// 2^18 (CHUNK_SIZE) and sizes up to 2048 (the error of the magic multiply stays under 1/size).
+/// 2^18 (CHUNK_SIZE) and sizes up to 8208 (the error of the magic multiply stays under 1/size).
 static inline __attribute__((always_inline)) size_t slot_of(const Chunk* c, size_t offset) {
     return (size_t)(((uint64_t)offset * c->slot_magic) >> 32);
 }
@@ -3360,11 +3375,11 @@ void csrt_gc_wait_for_pending_finalizers(void) {
 
 /// The allocation budget follows what collecting costs. Single-threaded programs step between twice the
 /// live heap (at least min_trigger) and the live heap (at least min_trigger / 2) using a 2 %–4 % overhead
-/// band so batch workloads keep their working set compact. Multi-threaded programs (servers) target a
-/// tighter 0.3 %–0.7 % pause-overhead band and allow budget_floor to grow up to 2x min_trigger (unless
-/// CSRT_GC_TRIGGER_MB pinned it) so STW pause time stays below 1 % and out of p99 tail latency without
-/// bloating steady RSS on smaller live sets, while growth_pct stays capped at 200 % so larger live sets
-/// scale proportionally and low-allocation servers still shrink to their live size.
+/// band so batch workloads keep their working set compact. Multi-threaded programs (servers) keep
+/// budget_floor at least min_trigger, target a 0.2 %–0.5 % pause-overhead band, and allow budget_floor
+/// to grow up to 3x min_trigger (unless CSRT_GC_TRIGGER_MB pinned it) while csrt_gc_idle_trim decays
+/// burst budgets back to min_trigger when allocation goes quiet; growth_pct stays capped at 200 % so
+/// larger live sets scale proportionally and low-allocation servers still shrink to their live size.
 static void adapt_budget(struct timespec start, struct timespec end) {
     double now = (double)end.tv_sec + (double)end.tv_nsec / 1e9;
     double pause = now - ((double)start.tv_sec + (double)start.tv_nsec / 1e9);
@@ -3374,15 +3389,16 @@ static void adapt_budget(struct timespec start, struct timespec end) {
     if (first || since <= pause) return;
     double overhead = pause / since;
     g.last_gc_percent = (int32_t)(overhead * 100);
-    size_t floor_min = g.min_trigger / 2, step = g.min_trigger / 8;
+    size_t step = g.min_trigger / 8;
 #ifdef __wasi__
     bool mt = false;
 #else
     bool mt = s_multithreaded;
 #endif
-    double low = mt ? 0.003 : 0.02;
-    double high = mt ? 0.007 : 0.04;
-    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 2 * g.min_trigger : g.min_trigger;
+    size_t floor_min = mt ? g.min_trigger : g.min_trigger / 2;
+    double low = mt ? 0.002 : 0.02;
+    double high = mt ? 0.005 : 0.04;
+    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 3 * g.min_trigger : g.min_trigger;
     if (overhead < low) {
         if (g.growth_pct > 100) g.growth_pct -= 25;
         g.budget_floor = g.budget_floor > floor_min && g.budget_floor - floor_min > step ? g.budget_floor - step : floor_min;

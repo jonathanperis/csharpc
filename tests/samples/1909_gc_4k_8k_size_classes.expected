@@ -1,0 +1,12 @@
+slice[0]=2500:11
+slice[1]=4096:18
+slice[2]=5500:25
+slice[3]=8192:32
+slice[4]=8200:39
+slice[5]=12000:46
+refs[0]=first:0,last:300
+refs[1]=first:1,last:500
+refs[2]=first:2,last:700
+refs[3]=first:3,last:1020
+refs[4]=first:4,last:1030
+threads=9040,9136,9232,9328
