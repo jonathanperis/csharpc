@@ -242,7 +242,7 @@ public sealed partial class ModuleCodeGen
             FinishMtNames();
             MarkVirtualDelegateAddressSignificant();
             CollapseIdenticalInstantiatingStubs();
-            _functionsByRef.Clear();
+            ClearFunctionCaches();
             MarkUnnamedAddrFunctions();
             ShrinkMethodTables();
             CheckSharedGenericLeaks();
@@ -386,7 +386,14 @@ public sealed partial class ModuleCodeGen
     private void ReplaceFunction(IMethodSymbol method, LoweredFunction replacement)
     {
         _functions[method] = replacement;
+        ClearFunctionCaches();
+    }
+
+    private void ClearFunctionCaches()
+    {
         _functionsByRef.Clear();
+        _interfaceImplCache.Clear();
+        _structInterfaceSlotCache.Clear();
     }
 
     public LoweredFunction GetFunction(IMethodSymbol method)
