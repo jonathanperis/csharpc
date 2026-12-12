@@ -360,7 +360,7 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>Throws a new library exception (e.g. InvalidOperationException) with a fixed message.</summary>
-    internal void ThrowNewLibraryException(INamedTypeSymbol type, string message) => ThrowNewLibraryException(type, _m.StringLiteral(message));
+    internal void ThrowNewLibraryException(INamedTypeSymbol type, string message) => ThrowNewLibraryException(type, _m.LoadStringLiteral(_b, message, cold: true));
 
     /// <summary>The same with a message computed at run time (a string object).</summary>
     internal void ThrowNewLibraryException(INamedTypeSymbol type, LLVMValueRef message)
@@ -497,7 +497,7 @@ public sealed partial class FunctionCodeGen
             // AggregateException(message, innerException) has one inner exception; its Message appends
             // " (inner message)" per inner exception, after the default text when no message is passed.
             inners ??= CallCoreLib("AggregateExceptionSupport", "FromSingle", inner!.Value);
-            var baseMessage = message ?? _m.StringLiteral(s_defaultMessages["System.AggregateException"]);
+            var baseMessage = message ?? _m.LoadStringLiteral(_b, s_defaultMessages["System.AggregateException"], cold: true);
             message = CallCoreLib("AggregateExceptionSupport", "Message", baseMessage, inners.Value);
             inner = CallCoreLib("AggregateExceptionSupport", "First", inners.Value);
         }
@@ -510,9 +510,9 @@ public sealed partial class FunctionCodeGen
             // A message argument that is null at run time gets the default text too (ArgumentException(null, "digit") is "Value does not fall
             // within the expected range. (Parameter 'digit')": the constructors pass `message ?? SR.Arg_...` to their base), except where .NET's
             // constructor passes it on as it is, and Message then says "Exception of type 'X' was thrown." (measured on .NET 11).
-            if (message is null) message = _m.StringLiteral(text);
+            if (message is null) message = _m.LoadStringLiteral(_b, text, cold: true);
             else if (!aggregate && objectName is null && !s_nullMessageKept.Contains(Mangler.MetadataName(constructor.ContainingType)))
-                message = _b.Select(_b.ICmp(LLVMIntPredicate.EQ, message.Value, LlvmContext.Null(L.Ptr)), _m.StringLiteral(text), message.Value);
+                message = _b.Select(_b.ICmp(LLVMIntPredicate.EQ, message.Value, LlvmContext.Null(L.Ptr)), _m.LoadStringLiteral(_b, text, cold: true), message.Value);
         }
         var none = LlvmContext.Null(L.Ptr);
         CallRuntime("csrt_exception_init", L.Void, [L.Ptr, L.Ptr, L.Ptr, L.Ptr], exception, message ?? none, inner ?? none, paramName ?? none);

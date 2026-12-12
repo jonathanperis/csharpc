@@ -419,7 +419,7 @@ public sealed partial class FunctionCodeGen
         var element = SpanElement(owner);
         if (element.SpecialType == SpecialType.System_Char)
             return CallRuntime("csrt_string_from_chars", L.Ptr, [L.Ptr, L.I32], SpanPointer(span), SpanLength(span));
-        var prefix = _m.StringLiteral($"System.{owner.Name}<{element.MetadataName}>[");
+        var prefix = _m.LoadStringLiteral(_b, $"System.{owner.Name}<{element.MetadataName}>[", cold: true);
         var text = ConcatStrings(prefix, FormatPrimitive(SpanLength(span), _m.Compilation.GetSpecialType(SpecialType.System_Int32))!.Value);
         return ConcatStrings(text, _m.StringLiteral("]"));
     }
