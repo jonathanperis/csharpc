@@ -69,14 +69,21 @@ public static class ParallelOptimize
         log?.Invoke($"program module and context freed, rss {Rss()} MB");
         if (MemoryBudget.ReturnFreedMemory()) log?.Invoke($"freed memory returned to the system, rss {Rss()} MB");
         threads = MemoryBudget.Workers(threads, image.Size, log);
+        var parseSlots = MemoryBudget.ParseSlots(threads, image.Size);
+        using var parseGate = new SemaphoreSlim(parseSlots, parseSlots);
         var objects = Enumerable.Range(0, count).Select(i => $"{objectPathBase}.{i}.o").ToList();
-        var nextPartition = -1;
+        // Schedule heaviest partitions first so slow ones never become a tail straggler; link order stays 0..count-1.
+        var schedule = Enumerable.Range(0, count).OrderByDescending(i => plans[i].Weight).ThenBy(i => i).ToArray();
+        var nextSlot = -1;
         var failures = new ConcurrentQueue<Exception>();
         void Work()
         {
-            for (int i; (i = Interlocked.Increment(ref nextPartition)) < count && failures.IsEmpty;)
-                try { RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack); }
+            for (int slot; (slot = Interlocked.Increment(ref nextSlot)) < count && failures.IsEmpty;)
+            {
+                var i = schedule[slot];
+                try { RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, parseGate); }
                 catch (Exception e) { failures.Enqueue(e); }
+            }
         }
         // The optimizer and the backend recurse deeply: helper threads get the main thread's stack size.
         var helpers = Enumerable.Range(1, threads - 1)
@@ -153,11 +160,15 @@ public static class ParallelOptimize
             if (IsLlvmGlobal(g) && LLVMIsDeclaration(g) == 0)
                 foreach (var v in GlobalsIn(LLVMGetInitializer(g), constantRefs)) pinned.Add(v);
         var owner = new Dictionary<LLVMValueRef, int>();
+        // Weight each function by a small per-function constant in addition to its instructions: partitions full of
+        // tiny wrappers/runtime helpers otherwise take ~40 % longer in LLVM's per-function passes and SelectionDAG.
+        const int PerFunctionWeight = 12;
+        long totalWeight = total + (long)functions.Count * PerFunctionWeight;
         long done = 0;
         for (var i = 0; i < functions.Count; i++)
         {
-            owner[functions[i]] = pinned.Contains(functions[i]) ? 0 : (int)Math.Min(count - 1, done * count / total);
-            done += size[i];
+            owner[functions[i]] = pinned.Contains(functions[i]) ? 0 : (int)Math.Min(count - 1, done * count / totalWeight);
+            done += size[i] + PerFunctionWeight;
         }
 
         // 3. Imports: small callees, a few levels down, as available_externally copies.
@@ -238,9 +249,19 @@ public static class ParallelOptimize
         for (var p = 0; p < count; p++)
         {
             var plan = plans[p] = new PartitionPlan();
-            foreach (var fn in functions)
-                if (owner[fn] == p) plan.Owned.Add(TakeName(fn));
-            foreach (var i in imports[p]) plan.Imported.Add(TakeName(functions[i]));
+            long weight = 0;
+            for (var i = 0; i < functions.Count; i++)
+                if (owner[functions[i]] == p)
+                {
+                    plan.Owned.Add(TakeName(functions[i]));
+                    weight += size[i] + PerFunctionWeight;
+                }
+            foreach (var i in imports[p])
+            {
+                plan.Imported.Add(TakeName(functions[i]));
+                weight += size[i] + PerFunctionWeight;
+            }
+            plan.Weight = weight;
             foreach (var (g, o) in globalOwner) if (o == p) plan.Owned.Add(TakeName(g));
             foreach (var g in copies[p]) plan.Imported.Add(TakeName(g));
         }
@@ -251,6 +272,7 @@ public static class ParallelOptimize
     {
         public HashSet<string> Owned { get; } = new(StringComparer.Ordinal);
         public HashSet<string> Imported { get; } = new(StringComparer.Ordinal);
+        public long Weight { get; set; }
     }
 
     private static bool Importable(LLVMValueRef fn, int size) =>
@@ -275,7 +297,7 @@ public static class ParallelOptimize
 
     private static void RunPartition(BitcodeImage image, int partition, PartitionPlan plan,
         (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached, HashSet<string> detachedShared, string pipeline, TargetMachine target, string path, Action<string>? log,
-        bool heapToStack)
+        bool heapToStack, SemaphoreSlim parseGate)
     {
         var context = LLVMContextCreate();
         try
@@ -285,7 +307,8 @@ public static class ParallelOptimize
             using var machine = target.CreateSibling();
             var clock = System.Diagnostics.Stopwatch.StartNew();
             LLVMModuleRef m;
-            lock (MemoryBudget.ParseGate)
+            parseGate.Wait();
+            try
             {
                 clock.Restart();
                 m = image.ParseLazy(context, "parallel optimization");
@@ -296,6 +319,7 @@ public static class ParallelOptimize
                 MemoryBudget.ReturnFreedMemory();
                 log?.Invoke($"partition {partition} pruned in {clock.ElapsedMilliseconds} ms, rss {Rss()} MB");
             }
+            finally { parseGate.Release(); }
             try
             {
                 // Per partition: the wrapper is private to each one, so it survives elim-avail-extern where csrt_alloc is only imported.
@@ -359,7 +383,9 @@ public static class ParallelOptimize
         foreach (var g in llvmGlobals) LLVMDeleteGlobal(g);
         if (partition != 0) unsafe { LLVMSetModuleInlineAsm2(m, null, 0); }
         // Strip unowned global initializers now that BitcodeReader will not materialize again;
-        // imports are marked available_externally only afterwards so the inliner keeps their bodies.
+        // elim-avail-extern also destroys the dropped initializer constants and removes dead constant
+        // users so ReturnFreedMemory can reclaim them and DropUnusedDeclarations sees 0 uses.
+        // Imports are marked available_externally only afterwards so the inliner keeps their bodies.
         LlvmModule.RunPasses(m, "elim-avail-extern", target);
         foreach (var value in imported) MakeAvailableExternally(value);
         DropUnusedDeclarations(m);

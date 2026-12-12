@@ -63,7 +63,7 @@ public sealed partial class ModuleCodeGen
     private static bool DerivesFromException(INamedTypeSymbol type)
     {
         for (var t = type; t is not null; t = t.BaseType)
-            if (t.ContainingNamespace?.ToDisplayString() == "System" && t.MetadataName == "Exception") return true;
+            if (t.MetadataName == "Exception" && t.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true }) return true;
         return false;
     }
     public TextWriter? CfgDump { get; init; }
@@ -238,10 +238,12 @@ public sealed partial class ModuleCodeGen
             ResolveTaskMethodTables();
             FinishMethodDictionaries();
             FinishStringPool();
+            FinishTaggedArrayInterfaces();
             FinishMtNames();
             MarkVirtualDelegateAddressSignificant();
             CollapseIdenticalInstantiatingStubs();
             MarkUnnamedAddrFunctions();
+            ShrinkMethodTables();
             CheckSharedGenericLeaks();
         }
         finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); }
@@ -471,7 +473,7 @@ public sealed partial class ModuleCodeGen
         var owner = method.ContainingType;
         if (owner is { Name: "SR", ContainingType: null, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
             return true;
-        if (owner is { Name: "ThrowHelper" or "ThrowHelpers" }) return true;
+        if (owner is { Name: "ThrowHelper" or "ThrowHelpers" or "LibraryThrowHelper" }) return true;
         if (IsExceptionType(owner)) return true;
         if (method.IsStatic && method.MethodKind == MethodKind.Ordinary && !method.ReturnsVoid
             && method.ReturnType is INamedTypeSymbol ret && IsExceptionType(ret))
@@ -608,7 +610,7 @@ public sealed partial class ModuleCodeGen
     internal static bool IsUnionType(ITypeSymbol? type) =>
         type is INamedTypeSymbol { TypeKind: TypeKind.Struct or TypeKind.Class } named
         && (named.OriginalDefinition.DeclaringSyntaxReferences.Any(r => r.GetSyntax().IsKind(UnionDeclarationKind))
-            || named.OriginalDefinition.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.UnionAttribute"));
+            || named.OriginalDefinition.GetAttributes().Any(a => a.AttributeClass is { Name: "UnionAttribute" } c && c.ToDisplayString() == "System.Runtime.CompilerServices.UnionAttribute"));
 
     /// <summary>Is <paramref name="method"/> a member Roslyn synthesizes for a `union` declaration (no syntax body)?</summary>
     internal static bool IsSynthesizedUnionMember(IMethodSymbol method) =>
@@ -1271,7 +1273,7 @@ public sealed partial class ModuleCodeGen
         if (type is not INamedTypeSymbol named || IsUserType(named)) return false;
         for (var t = named; t is not null; t = t.BaseType)
             if (t.SpecialType == SpecialType.System_Object) return false;
-            else if (t.ContainingNamespace?.ToDisplayString() == "System" && t.MetadataName == "Exception") return true;
+            else if (t.MetadataName == "Exception" && t.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true }) return true;
         return false;
     }
 
@@ -1306,7 +1308,10 @@ public sealed partial class ModuleCodeGen
         _layouts[type] = layout;
 
         if (s_runtimeExceptionTypes.Contains(name))
+        {
             layout.MethodTable = ExternalGlobal("csrt_MT_" + name.Replace('.', '_'));
+            _pendingKnownLayoutMts.Enqueue((layout.MethodTable, layout.Type));
+        }
         else
             EmitMethodTable(layout);
         return layout;
@@ -1332,6 +1337,7 @@ public sealed partial class ModuleCodeGen
         var global = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "MT"), layout.MethodTableType,
             constant: true, linkage: LLVMLinkage.Internal);
         layout.MethodTable = global; // set before initializing: methods may reference it
+        _pendingKnownLayoutMts.Enqueue((global, layout.Type));
         _layoutByMethodTable[global.Handle] = layout;
         // The initializer (vtable and interface slots) is set by FinishMethodTables (ModuleCodeGen.VTables.cs).
         var table = new PendingMethodTable { Layout = layout, Global = global };
