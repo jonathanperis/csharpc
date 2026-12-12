@@ -17,22 +17,27 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef EmitInvocation(IInvocationOperation inv)
     {
+        var isIl = inv is IlOperation;
         // [Conditional] methods are void, so an omitted call has no value (FunctionCodeGen.Conditional.cs).
-        if (IsConditionallyOmitted(inv)) return default;
-        if (InterceptorOf(inv) is { } interceptor) return EmitInterceptedCall(inv, interceptor); // FunctionCodeGen.Interceptors.cs
-        NoteDynamicallyAccessedArguments(S(inv.TargetMethod), inv.Arguments);
-        if (Intrinsics.TryGetConsoleFastPath(inv, out var consoleFastPath)) return consoleFastPath(this, inv);
+        if (!isIl && IsConditionallyOmitted(inv)) return default;
+        if (!isIl && InterceptorOf(inv) is { } interceptor) return EmitInterceptedCall(inv, interceptor); // FunctionCodeGen.Interceptors.cs
         var target = S(inv.TargetMethod);
-        if (inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string typeName } }, ..] && IsGetTypeByName(target)) _m.NoteTypeByName(typeName);
-        // typeof(X).M(...), or typeof(X).GetTypeInfo().M(...) (GetTypeInfo is the identity).
-        var reflectedType = inv.Instance as ITypeOfOperation
-            ?? (inv.Instance as IInvocationOperation is { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: ITypeOfOperation viaInfo }] } ? viaInfo : null);
-        var reflectedName = inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string name } }, ..] ? name : null;
-        if (reflectedType is not null) NoteReflectedType(target, S(reflectedType.TypeOperand), reflectedName);
-        // `var t = typeof(X); t.GetFields()`: a local assigned typeof(X) stands for it (FunctionCodeGen.TypeofLocals.cs).
-        else if (inv.Instance is ILocalReferenceOperation && target.ContainingType is { Name: "Type" or "TypeInfo" })
-            foreach (var known in KnownTypeofValues(inv.Instance)) NoteReflectedType(target, S(known), reflectedName);
-        if (TryDefaultComparerCall(inv, target) is { } defaultComparerResult) return defaultComparerResult;
+        if (!isIl) NoteDynamicallyAccessedArguments(target, inv.Arguments);
+        else if (target.Name == "Bind") NoteConfigurationBinderBind(target, inv.Arguments);
+        if (Intrinsics.TryGetConsoleFastPath(inv, out var consoleFastPath)) return consoleFastPath(this, inv);
+        if (!isIl)
+        {
+            if (inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string typeName } }, ..] && IsGetTypeByName(target)) _m.NoteTypeByName(typeName);
+            // typeof(X).M(...), or typeof(X).GetTypeInfo().M(...) (GetTypeInfo is the identity).
+            var reflectedType = inv.Instance as ITypeOfOperation
+                ?? (inv.Instance as IInvocationOperation is { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: ITypeOfOperation viaInfo }] } ? viaInfo : null);
+            var reflectedName = inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string name } }, ..] ? name : null;
+            if (reflectedType is not null) NoteReflectedType(target, S(reflectedType.TypeOperand), reflectedName);
+            // `var t = typeof(X); t.GetFields()`: a local assigned typeof(X) stands for it (FunctionCodeGen.TypeofLocals.cs).
+            else if (inv.Instance is ILocalReferenceOperation && target.ContainingType is { Name: "Type" or "TypeInfo" })
+                foreach (var known in KnownTypeofValues(inv.Instance)) NoteReflectedType(target, S(known), reflectedName);
+            if (TryDefaultComparerCall(inv, target) is { } defaultComparerResult) return defaultComparerResult;
+        }
         if (inv.Instance is { } shadowReceiver && _m.CoreLib.MapForReceiver(target, TypeOf(shadowReceiver)) is { } shadowMember) target = shadowMember;
         if (IsCoreIntrinsic(target)) return EmitCoreIntrinsic(target, inv);
         if (TrySimdCall(inv, target) is { } simd) return simd;

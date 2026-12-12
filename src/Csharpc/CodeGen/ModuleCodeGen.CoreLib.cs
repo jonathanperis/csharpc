@@ -35,10 +35,25 @@ public sealed partial class ModuleCodeGen
     {
         public int InterfaceCount { get; set; }
         public LLVMValueRef Element { get; set; } // csrt_ArrayMethodTable.element
-        /// <summary>The requested interfaces this array implements, and how many of _arrayInterfaceOrder were tested.</summary>
+        /// <summary>The requested interfaces this array implements.</summary>
         public List<INamedTypeSymbol> Implemented { get; } = [];
-        public int InterfacesTested { get; set; }
+        public HashSet<INamedTypeSymbol> ImplementedSet { get; } = new(SymbolEqualityComparer.Default);
     }
+
+    private int _arrayInterfacesIndexed, _taggedArraysIndexed;
+    private readonly List<INamedTypeSymbol> _alwaysArrayInterfaces = [];
+    private readonly Dictionary<ITypeSymbol, List<INamedTypeSymbol>> _valueArrayInterfacesByElement = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<string, List<INamedTypeSymbol>> _valueArrayInterfacesByReduced = new(StringComparer.Ordinal);
+    private readonly Dictionary<ITypeSymbol, List<INamedTypeSymbol>> _refArrayInterfacesByTarget = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ITypeSymbol, List<INamedTypeSymbol>> _refArrayInterfacesByVariantDef = new(SymbolEqualityComparer.Default);
+    private readonly List<INamedTypeSymbol> _refArrayInterfacesFallback = [];
+    private readonly List<INamedTypeSymbol> _allRefArrayInterfaces = [];
+    private readonly Dictionary<ITypeSymbol, List<TaggedArray>> _taggedArraysByValueElement = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<string, List<TaggedArray>> _taggedArraysByValueReduced = new(StringComparer.Ordinal);
+    private readonly Dictionary<ITypeSymbol, List<TaggedArray>> _taggedArraysByRefSupertype = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ITypeSymbol, List<TaggedArray>> _taggedArraysByRefSupertypeDef = new(SymbolEqualityComparer.Default);
+    private readonly List<TaggedArray> _taggedArraysRefFallback = [];
+    private readonly List<TaggedArray> _allRefTaggedArrays = [];
 
     private readonly List<TaggedArray> _taggedArrays = [];
 
@@ -71,15 +86,14 @@ public sealed partial class ModuleCodeGen
 
     /// <summary>Non-generic interfaces of T[] (System.Array) that csharpc implements.</summary>
     private static bool IsNonGenericArrayInterface(INamedTypeSymbol itf) =>
-        itf.ToDisplayString() is "System.Collections.ICollection" or "System.Collections.IEnumerable" or "System.Collections.IList"
+        itf.Name is "ICollection" or "IEnumerable" or "IList" or "IStructuralComparable" or "IStructuralEquatable" or "ICloneable"
+        && itf.ToDisplayString() is "System.Collections.ICollection" or "System.Collections.IEnumerable" or "System.Collections.IList"
             or "System.Collections.IStructuralComparable" or "System.Collections.IStructuralEquatable"
             or "System.ICloneable";
 
     /// <summary>Non-generic interfaces whose members depend on the element type (boxing).</summary>
     private static bool NeedsElementTable(INamedTypeSymbol itf) =>
-        !itf.IsGenericType && itf.ToDisplayString() is "System.Collections.IEnumerable" or "System.Collections.IList" or "System.Collections.ICollection"
-            or "System.Collections.IStructuralComparable" or "System.Collections.IStructuralEquatable"
-            or "System.ICloneable";
+        !itf.IsGenericType && IsNonGenericArrayInterface(itf);
 
     public void RequestArrayInterface(INamedTypeSymbol itf)
     {
@@ -106,7 +120,9 @@ public sealed partial class ModuleCodeGen
     }
 
     private static bool IsGenericArrayInterface(INamedTypeSymbol itf) =>
-        itf.IsGenericType && itf.TypeArguments.Length == 1 && !TypeSubstitution.IsOpen(itf)
+        itf.IsGenericType && itf.TypeArguments.Length == 1
+        && itf.OriginalDefinition.MetadataName is "IEnumerable`1" or "ICollection`1" or "IList`1" or "IReadOnlyCollection`1" or "IReadOnlyList`1"
+        && !TypeSubstitution.IsOpen(itf)
         && s_arrayGenericInterfaces.Contains(itf.OriginalDefinition.ToDisplayString());
 
     private static readonly HashSet<string> s_arrayGenericInterfaces =
@@ -220,9 +236,18 @@ public sealed partial class ModuleCodeGen
         return name;
     }
 
+    private (bool Always, ITypeSymbol? Element) ArrayInterfaceKindOf(INamedTypeSymbol itf)
+    {
+        if (!_arrayInterfaceKinds.TryGetValue(itf, out var kind))
+            _arrayInterfaceKinds[itf] = kind = !itf.IsGenericType ? (true, null)
+                : itf.TypeArguments.Length == 1 && s_arrayGenericInterfaces.Contains(itf.OriginalDefinition.ToDisplayString()) ? (false, CoreLib.Map(itf.TypeArguments[0]))
+                : (false, null);
+        return kind;
+    }
+
     /// <summary>Whether this non-generic array interface shares one slot table across all (or all reference-element) tagged T[]s.</summary>
     private static bool IsSharedTaggedArrayInterface(INamedTypeSymbol itf, ITypeSymbol element) =>
-        NeedsElementTable(itf) && (itf.ToDisplayString() != "System.Collections.IList" || element.IsReferenceType);
+        NeedsElementTable(itf) && (itf.Name != "IList" || element.IsReferenceType);
 
     private bool RegisterSharedTaggedArrayInterface(INamedTypeSymbol itf, bool refOnly, ITypeSymbol representativeElement)
     {
@@ -244,25 +269,137 @@ public sealed partial class ModuleCodeGen
             b.Call(register.Type, register.Fn, [InterfaceMethodTable(itf), slots, Llvm.ConstInt(Llvm.I32, refOnly ? 1 : 0)]);
     }
 
+    private bool AddImplementedInterface(TaggedArray arr, INamedTypeSymbol itf)
+    {
+        if (IsSharedTaggedArrayInterface(itf, arr.ElementType))
+            return RegisterSharedTaggedArrayInterface(itf, refOnly: itf.Name == "IList", arr.ElementType);
+        if (arr.ImplementedSet.Add(itf)) arr.Implemented.Add(itf);
+        return false;
+    }
+
+    private bool IndexNewArrayInterfaces()
+    {
+        var changed = false;
+        for (; _arrayInterfacesIndexed < _arrayInterfaceOrder.Count; _arrayInterfacesIndexed++)
+        {
+            var itf = _arrayInterfaceOrder[_arrayInterfacesIndexed];
+            var kind = ArrayInterfaceKindOf(itf);
+            if (kind.Always)
+            {
+                _alwaysArrayInterfaces.Add(itf);
+                for (var a = 0; a < _taggedArraysIndexed; a++) changed |= AddImplementedInterface(_taggedArrays[a], itf);
+                continue;
+            }
+            if (kind.Element is not { } u) continue;
+            if (!u.IsReferenceType)
+            {
+                if (!_valueArrayInterfacesByElement.TryGetValue(u, out var byElem)) _valueArrayInterfacesByElement[u] = byElem = [];
+                byElem.Add(itf);
+                if (_taggedArraysByValueElement.TryGetValue(u, out var matchingElem))
+                    foreach (var arr in matchingElem) AddImplementedInterface(arr, itf);
+                if (ReducedElementType(u) is { } ru)
+                {
+                    if (!_valueArrayInterfacesByReduced.TryGetValue(ru, out var byRed)) _valueArrayInterfacesByReduced[ru] = byRed = [];
+                    byRed.Add(itf);
+                    if (_taggedArraysByValueReduced.TryGetValue(ru, out var matchingRed))
+                        foreach (var arr in matchingRed) AddImplementedInterface(arr, itf);
+                }
+            }
+            else
+            {
+                _allRefArrayInterfaces.Add(itf);
+                if (IsInheritanceOnlyTarget(u))
+                {
+                    if (!_refArrayInterfacesByTarget.TryGetValue(u, out var byTarget)) _refArrayInterfacesByTarget[u] = byTarget = [];
+                    byTarget.Add(itf);
+                    if (_taggedArraysByRefSupertype.TryGetValue(u, out var matching))
+                        foreach (var arr in matching) AddImplementedInterface(arr, itf);
+                }
+                else if (u is INamedTypeSymbol named)
+                {
+                    var def = named.OriginalDefinition;
+                    if (!_refArrayInterfacesByVariantDef.TryGetValue(def, out var byDef)) _refArrayInterfacesByVariantDef[def] = byDef = [];
+                    byDef.Add(itf);
+                    if (_taggedArraysByRefSupertypeDef.TryGetValue(def, out var matching))
+                        foreach (var arr in matching)
+                            if (ArrayImplements(arr.ElementType, itf)) AddImplementedInterface(arr, itf);
+                }
+                else
+                {
+                    _refArrayInterfacesFallback.Add(itf);
+                    foreach (var arr in _allRefTaggedArrays)
+                        if (ArrayImplements(arr.ElementType, itf)) AddImplementedInterface(arr, itf);
+                }
+                foreach (var arr in _taggedArraysRefFallback)
+                    if (ArrayImplements(arr.ElementType, itf)) AddImplementedInterface(arr, itf);
+            }
+        }
+        return changed;
+    }
+
     /// <summary>(Re)builds the interface maps of per-element-type array method tables; true if any changed.</summary>
     private bool RefreshArrayInterfaceMaps()
     {
         var changed = false;
+        using (Stats.Time("builtin interface tables/array implements"))
+        {
+            // Two-sided incremental index: newly requested interfaces push to already-indexed arrays,
+            // and newly created arrays match against already-indexed interfaces and join the index.
+            changed |= IndexNewArrayInterfaces();
+            for (; _taggedArraysIndexed < _taggedArrays.Count; _taggedArraysIndexed++)
+            {
+                var array = _taggedArrays[_taggedArraysIndexed];
+                foreach (var itf in _alwaysArrayInterfaces) changed |= AddImplementedInterface(array, itf);
+                if (!_mappedElements.TryGetValue(array.ElementType, out var element)) _mappedElements[array.ElementType] = element = CoreLib.Map(array.ElementType);
+                if (!element.IsReferenceType)
+                {
+                    if (!_taggedArraysByValueElement.TryGetValue(element, out var byElem)) _taggedArraysByValueElement[element] = byElem = [];
+                    byElem.Add(array);
+                    if (_valueArrayInterfacesByElement.TryGetValue(element, out var exact))
+                        foreach (var itf in exact) AddImplementedInterface(array, itf);
+                    if (ReducedElementType(element) is { } re)
+                    {
+                        if (!_taggedArraysByValueReduced.TryGetValue(re, out var byRed)) _taggedArraysByValueReduced[re] = byRed = [];
+                        byRed.Add(array);
+                        if (_valueArrayInterfacesByReduced.TryGetValue(re, out var red))
+                            foreach (var itf in red) AddImplementedInterface(array, itf);
+                    }
+                }
+                else
+                {
+                    _allRefTaggedArrays.Add(array);
+                    if (ReferenceSupertypes(element) is { } supertypes)
+                    {
+                        foreach (var st in supertypes)
+                        {
+                            if (!_taggedArraysByRefSupertype.TryGetValue(st, out var bySt)) _taggedArraysByRefSupertype[st] = bySt = [];
+                            bySt.Add(array);
+                            if (_refArrayInterfacesByTarget.TryGetValue(st, out var list))
+                                foreach (var itf in list) AddImplementedInterface(array, itf);
+                        }
+                        foreach (var def in SupertypeDefinitions(element, supertypes))
+                        {
+                            if (!_taggedArraysByRefSupertypeDef.TryGetValue(def, out var byDef)) _taggedArraysByRefSupertypeDef[def] = byDef = [];
+                            byDef.Add(array);
+                            if (_refArrayInterfacesByVariantDef.TryGetValue(def, out var list))
+                                foreach (var itf in list)
+                                    if (ArrayImplements(array.ElementType, itf)) AddImplementedInterface(array, itf);
+                        }
+                        foreach (var itf in _refArrayInterfacesFallback)
+                            if (ArrayImplements(array.ElementType, itf)) AddImplementedInterface(array, itf);
+                    }
+                    else
+                    {
+                        _taggedArraysRefFallback.Add(array);
+                        foreach (var itf in _allRefArrayInterfaces)
+                            if (ArrayImplements(array.ElementType, itf)) AddImplementedInterface(array, itf);
+                    }
+                }
+            }
+        }
         for (var a = 0; a < _taggedArrays.Count; a++)
         {
             var array = _taggedArrays[a];
-            // Both the arrays and the requested interfaces only grow: test each pair once (every round used to
-            // retest all of them, ~100 s of a Roslyn-sized program's lowering).
-            using (Stats.Time("builtin interface tables/array implements"))
-                for (; array.InterfacesTested < _arrayInterfaceOrder.Count; array.InterfacesTested++)
-                {
-                    var itf = _arrayInterfaceOrder[array.InterfacesTested];
-                    if (!ArrayImplements(array.ElementType, itf)) continue;
-                    if (IsSharedTaggedArrayInterface(itf, array.ElementType))
-                        changed |= RegisterSharedTaggedArrayInterface(itf, refOnly: itf.ToDisplayString() == "System.Collections.IList", array.ElementType);
-                    else
-                        array.Implemented.Add(itf);
-                }
             if (array.Implemented.Count == array.InterfaceCount) continue;
             List<INamedTypeSymbol> interfaces;
             using (Stats.Time("builtin interface tables/array map order"))
