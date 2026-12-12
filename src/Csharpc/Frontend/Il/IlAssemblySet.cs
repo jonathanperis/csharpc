@@ -506,8 +506,13 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         if (handle.Kind != HandleKind.MemberReference) return false;
         var reference = Reader.GetMemberReference((MemberReferenceHandle)handle);
         if (reference.GetKind() != MemberReferenceKind.Field || reference.Parent.Kind is not (HandleKind.TypeReference or HandleKind.TypeDefinition)) return false;
+        var cmp = Reader.StringComparer;
+        if (!cmp.Equals(reference.Name, "_lower") && !cmp.Equals(reference.Name, "_upper")
+            && !cmp.Equals(reference.Name, "_flags") && !cmp.Equals(reference.Name, "_hi32") && !cmp.Equals(reference.Name, "_lo64")
+            && !cmp.Equals(reference.Name, "m_value") && !cmp.Equals(reference.Name, "_dateData") && !cmp.Equals(reference.Name, "_ticks")
+            && !cmp.Equals(reference.Name, "_stringLength") && !cmp.Equals(reference.Name, "_firstChar"))
+            return false;
         var name = Reader.GetString(reference.Name);
-        if (name is not ("_lower" or "_upper" or "_flags" or "_hi32" or "_lo64" or "m_value" or "_dateData" or "_ticks" or "_stringLength" or "_firstChar")) return false;
         var owner = ResolveType(reference.Parent, context).Type;
         if (owner.SpecialType == SpecialType.System_String)
         {
@@ -547,10 +552,11 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         if (handle.Kind != HandleKind.MemberReference) return false;
         var reference = Reader.GetMemberReference((MemberReferenceHandle)handle);
         if (reference.GetKind() != MemberReferenceKind.Field || reference.Parent.Kind != HandleKind.TypeSpecification) return false;
-        var name = Reader.GetString(reference.Name);
-        if (name is not ("_reference" or "_length")) return false;
+        var cmp = Reader.StringComparer;
+        var isRef = cmp.Equals(reference.Name, "_reference");
+        if (!isRef && !cmp.Equals(reference.Name, "_length")) return false;
         if (ResolveType(reference.Parent, context).Type is not INamedTypeSymbol { MetadataName: "Span`1" or "ReadOnlySpan`1", ContainingType: null } owner) return false;
-        (span, isReference) = (owner, name == "_reference");
+        (span, isReference) = (owner, isRef);
         return true;
     }
 
@@ -565,12 +571,13 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         if (handle.Kind != HandleKind.MemberReference) return false;
         var reference = Reader.GetMemberReference((MemberReferenceHandle)handle);
         if (reference.GetKind() != MemberReferenceKind.Field || reference.Parent.Kind != HandleKind.TypeSpecification) return false;
-        var name = Reader.GetString(reference.Name);
-        if (name is not ("_lower" or "_upper")) return false;
+        var cmp = Reader.StringComparer;
+        var upper = cmp.Equals(reference.Name, "_upper");
+        if (!upper && !cmp.Equals(reference.Name, "_lower")) return false;
         if (ResolveType(reference.Parent, context).Type is not INamedTypeSymbol { MetadataName: "Vector128`1", ContainingType: null } owner
             || owner.ContainingNamespace?.ToDisplayString() != "System.Runtime.Intrinsics")
             return false;
-        (vector128, isUpper) = (owner, name == "_upper");
+        (vector128, isUpper) = (owner, upper);
         return true;
     }
 
@@ -614,6 +621,9 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         if (handle.Kind != HandleKind.MemberReference) return false;
         var reference = Reader.GetMemberReference((MemberReferenceHandle)handle);
         if (reference.Parent.Kind != HandleKind.TypeSpecification || reference.GetKind() != MemberReferenceKind.Method) return false;
+        // Fast reject: almost every TypeSpec-parented MemberRef is a GenericInstance (0x15), not an Array (0x14) or SZArray (0x1D).
+        var specBlob = Reader.GetBlobReader(Reader.GetTypeSpecification((TypeSpecificationHandle)reference.Parent).Signature);
+        if (specBlob.Length == 0 || specBlob.ReadByte() is not ((byte)SignatureTypeCode.Array or (byte)SignatureTypeCode.SZArray)) return false;
         if (ResolveType(reference.Parent, context).Type is not IArrayTypeSymbol arrayType) return false;
         array = arrayType;
         name = Reader.GetString(reference.Name);

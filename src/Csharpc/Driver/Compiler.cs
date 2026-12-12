@@ -80,7 +80,7 @@ public sealed class Compiler(CompilerOptions options)
         var nativeAssets = lowered.NativeAssets;
         // Front-end and lowering state (Roslyn compilations, IL assemblies, ModuleCodeGen) is now out of scope
         // and disposed; collect before LLVM allocates its own peak (#667), when working set is significant.
-        if (lowered.ReleaseMemory && Environment.WorkingSet >= MemoryBudget.AvailableBudgetBytes() / 3)
+        if (lowered.ReleaseMemory && Environment.WorkingSet >= MemoryBudget.BudgetBytes() / 3)
         {
             GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
             MemoryBudget.ReturnFreedMemory();

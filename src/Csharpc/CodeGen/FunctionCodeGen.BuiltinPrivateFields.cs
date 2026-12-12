@@ -17,6 +17,7 @@ public sealed partial class FunctionCodeGen
     /// <summary>ldfld / ldflda / stfld of such a field; false when the token is any other field.</summary>
     private bool TryEmitIlBuiltinPrivateField(System.Reflection.Metadata.ILOpCode op, int token, Stack<IlEntry> stack)
     {
+        if (System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(token).Kind != System.Reflection.Metadata.HandleKind.MemberReference) return false;
         if (IlAssembly.IsSpanPrivateField(token, IlBody.Context, out var span, out var isReference)) return EmitIlSpanField(op, (INamedTypeSymbol)S(span!), isReference, stack);
         if (IlAssembly.IsVector128PrivateField(token, IlBody.Context, out var vec128, out var isUpper)) return EmitIlVector128Field(op, (INamedTypeSymbol)S(vec128!), isUpper, stack);
         if (!IlAssembly.IsBuiltinPrivateField(token, IlBody.Context, out var fieldOffset, out var special, out var afterHeader)) return false;
