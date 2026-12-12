@@ -105,6 +105,7 @@ public sealed partial class ModuleCodeGen
             LlvmContext.Array(Llvm.Ptr, ClassLayout.ObjectSlotCount));
         var global = Module.AddGlobal(Mangler.TypeSymbol(enumType, "BoxMT"), mtType, constant: true, linkage: LLVMLinkage.Internal);
         _enumMethodTables[enumType] = global;
+        _pendingKnownEnumMts.Enqueue((global, enumType));
 
         // ToString thunk: (box) => EnumFormatter(*(T*)(box + 8))
         var thunkType = Llvm.FunctionType(Llvm.Ptr, Llvm.Ptr);

@@ -410,7 +410,8 @@ public sealed partial class ModuleCodeGen
     /// stub that ends the program with the message, and a program that can reach it gets a warning.
     /// </summary>
     private static string? IlBoundary(IMethodSymbol method) =>
-        (method.ContainingType.ToDisplayString(), method.Name) switch
+        method.ContainingType.Name is not ("XmlDownloadManager" or "SymUnmanagedFactory") ? null
+        : (method.ContainingType.ToDisplayString(), method.Name) switch
         {
             ("System.Xml.XmlDownloadManager", "GetNonFileStreamAsync") =>
                 "not supported by csharpc yet: System.Xml reading a resource that isn't a file (an http(s) URI needs System.Net.Http)",
@@ -623,11 +624,7 @@ public sealed partial class ModuleCodeGen
         }
         foreach (var r in _references)
         {
-            if (r.From is not { } from)
-            {
-                AddEdge(edges, Compilation.Assembly, r);
-                continue;
-            }
+            if (r.From is not { } from) continue;
             var def = from.OriginalDefinition;
             AddEdge(edges, def, r);
             AddEdge(SymbolEqualityComparer.Default.Equals(from, def) ? definitionEdges : exactEdges, from, r);
@@ -665,14 +662,15 @@ public sealed partial class ModuleCodeGen
         {
             foreach (var root in RuntimeCalledMethods()) Reach(root, null);
             var isRootFrom = new Dictionary<IMethodSymbol, bool>(SymbolEqualityComparer.Default);
+            var mentionsProgramTypeCache = new Dictionary<ITypeSymbol, bool>(SymbolEqualityComparer.Default);
             foreach (var (from, to, isVirtual) in _references)
             {
                 if (from is null) { Follow(null, to, isVirtual); continue; }
                 if (!isRootFrom.TryGetValue(from, out var isRoot))
                     isRootFrom[from] = isRoot = IsNestedFunction(from)
-                        ? !IsCoreLibInstanceOverProgramType(from)
+                        ? !IsCoreLibInstanceOverProgramType(from, mentionsProgramTypeCache)
                         : IsIlMethod(from)
-                            ? Il.IsCoreLib(from) && !IsCoreLibInstanceOverProgramType(from)
+                            ? Il.IsCoreLib(from) && !IsCoreLibInstanceOverProgramType(from, mentionsProgramTypeCache)
                             : !IsProgramSourceMethod(from);
                 if (isRoot) Follow(from, to, isVirtual);
             }
@@ -729,27 +727,49 @@ public sealed partial class ModuleCodeGen
     /// it exists because some method of the program asked for it, so what it references is reachable when that method is,
     /// not a root. (As a root, the instance a failed method asked for before it failed would keep that method reachable.)
     /// </summary>
-    private bool IsCoreLibInstanceOverProgramType(IMethodSymbol method)
+    private bool IsCoreLibInstanceOverProgramType(IMethodSymbol method, Dictionary<ITypeSymbol, bool> mentionsCache)
     {
         if (!Il.IsCoreLib(method)) return false;
         // A lambda or local function is an instance of the method it is in (and of that method's type).
         for (ISymbol? symbol = method; symbol is IMethodSymbol m; symbol = m.ContainingSymbol)
         {
-            if (m.TypeArguments.Any(MentionsProgramType)) return true;
+            var mArgs = m.TypeArguments;
+            for (int i = 0; i < mArgs.Length; i++)
+                if (MentionsProgramType(mArgs[i], mentionsCache)) return true;
             for (INamedTypeSymbol? type = m.ContainingType; type is not null; type = type.ContainingType)
-                if (type.TypeArguments.Any(MentionsProgramType)) return true;
+            {
+                var tArgs = type.TypeArguments;
+                for (int i = 0; i < tArgs.Length; i++)
+                    if (MentionsProgramType(tArgs[i], mentionsCache)) return true;
+            }
         }
         return false;
     }
 
-    private bool MentionsProgramType(ITypeSymbol type) => type switch
+    private bool MentionsProgramType(ITypeSymbol type, Dictionary<ITypeSymbol, bool> cache)
     {
-        IArrayTypeSymbol array => MentionsProgramType(array.ElementType),
-        IPointerTypeSymbol pointer => MentionsProgramType(pointer.PointedAtType),
-        INamedTypeSymbol named => (Il.Contains(named.ContainingAssembly) && !Il.IsCoreLib(named))
-            || named.TypeArguments.Any(MentionsProgramType) || (named.ContainingType is { } outer && MentionsProgramType(outer)),
-        _ => false,
-    };
+        if (cache.TryGetValue(type, out var cached)) return cached;
+        bool result;
+        if (type is IArrayTypeSymbol array)
+            result = MentionsProgramType(array.ElementType, cache);
+        else if (type is IPointerTypeSymbol pointer)
+            result = MentionsProgramType(pointer.PointedAtType, cache);
+        else if (type is INamedTypeSymbol named)
+        {
+            result = Il.Contains(named.ContainingAssembly) && !Il.IsCoreLib(named);
+            if (!result)
+            {
+                var args = named.TypeArguments;
+                for (int i = 0; i < args.Length; i++)
+                    if (MentionsProgramType(args[i], cache)) { result = true; break; }
+            }
+            if (!result && named.ContainingType is { } outer)
+                result = MentionsProgramType(outer, cache);
+        }
+        else
+            result = false;
+        return cache[type] = result;
+    }
 
     /// <summary>
     /// Source methods the runtime or the library may call without a call site in the program: overrides of

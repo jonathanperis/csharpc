@@ -563,6 +563,8 @@ typedef struct {
 void* csrt_isinst_class(void* obj, const csrt_MethodTable* type);   // obj if it is a `type`, else null
 void* csrt_castclass(void* obj, const csrt_MethodTable* type);      // obj, or InvalidCastException
 void* const* csrt_interface_slots(void* obj, const csrt_MethodTable* interface_type);  // obj non-null
+void* const* csrt_tagged_array_interface_slots(const csrt_MethodTable* objmt, const csrt_MethodTable* itf);
+void csrt_register_tagged_array_interface(const csrt_MethodTable* itf, void* const* slots, int32_t ref_only);
 // Array covariance, called when an array's method table isn't the one of its static type (the inline test):
 // stelem.ref's check (ArrayTypeMismatchException unless value is null or fits the element type) and
 // ldelema's / new Span<T>(T[])'s (the element type must be exactly the static one's).
