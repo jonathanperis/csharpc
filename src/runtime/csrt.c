@@ -691,7 +691,7 @@ typedef struct {
     const void* definition;
     int32_t argc;
     const csrt_MethodTable* const* args;
-    uint32_t mask;  // 3 bits per argument
+    uint64_t mask;  // 3 bits per argument (up to 21 type parameters)
 } VariantDescriptor;
 static VariantDescriptor* s_variant;
 static int s_variant_count, s_variant_cap;
@@ -709,7 +709,7 @@ static inline size_t variant_hash(const csrt_MethodTable* itf) {
 
 // Registration runs in main's prologue, before other threads exist.
 __attribute__((noinline)) void csrt_register_variant_interface(const csrt_MethodTable* itf, const void* definition, int32_t argc,
-                                     const csrt_MethodTable* const* args, uint32_t mask) {
+                                     const csrt_MethodTable* const* args, uint64_t mask) {
     if (s_variant_count == s_variant_cap) {
         s_variant_cap = s_variant_cap ? s_variant_cap * 2 : 16;
         s_variant = realloc(s_variant, sizeof *s_variant * (size_t)s_variant_cap);
@@ -783,6 +783,12 @@ static inline const csrt_MethodTable* ref_array_element(const csrt_MethodTable* 
 /// Is a reference of runtime type `src` (a type-argument MT) assignable to type-argument `dst`?
 static bool argument_assignable(const csrt_MethodTable* src, const csrt_MethodTable* dst, int depth) {
     if (src == dst || dst == &csrt_Object_MT.header) return true;
+    if (dst == &csrt_Delegate_MT.header)
+        return (src->flags & CSRT_MT_DELEGATE) != 0 || src == &csrt_MulticastDelegate_MT.header;
+    if (dst == &csrt_MulticastDelegate_MT.header)
+        return (src->flags & CSRT_MT_DELEGATE) != 0;
+    if ((dst->flags & CSRT_MT_DELEGATE) && (src->flags & CSRT_MT_DELEGATE))
+        return variant_compatible(src, dst, depth + 1);
     if (dst->base == &csrt_Array_MT.header && !(dst->flags & CSRT_MT_MDARRAY)) return array_assignable(src, dst, depth);
     if (dst->flags & CSRT_MT_INTERFACE) {
         if (src->flags & CSRT_MT_INTERFACE) {
@@ -814,8 +820,8 @@ static bool variant_compatible(const csrt_MethodTable* from, const csrt_MethodTa
         const csrt_MethodTable* a = f->args[i];
         const csrt_MethodTable* b = t->args[i];
         if (a == b) continue;
-        uint32_t bits = (t->mask >> (3 * i)) & 7u;
-        uint32_t fbits = (f->mask >> (3 * i)) & 7u;
+        uint32_t bits = (uint32_t)((t->mask >> (3 * i)) & 7ull);
+        uint32_t fbits = (uint32_t)((f->mask >> (3 * i)) & 7ull);
         if (!(bits & 4u) || !(fbits & 4u)) return false;               // variance needs reference types
         if ((bits & 1u) && argument_assignable(a, b, depth)) continue; // out T
         if ((bits & 2u) && argument_assignable(b, a, depth)) continue; // in T
@@ -958,6 +964,10 @@ __attribute__((noinline)) static void* isinst_slow(void* obj, const csrt_MethodT
     if (type->base == &csrt_Array_MT.header && !(type->flags & CSRT_MT_MDARRAY)) return array_assignable(objmt, type, 0) ? obj : NULL;
     if (type == &csrt_ValueType_MT.header) return (objmt->flags & CSRT_MT_VALUE_TYPE) ? obj : NULL;
     if (type == &csrt_Enum_MT.header) return (objmt->flags & CSRT_MT_ENUM) ? obj : NULL;
+    if (type == &csrt_Delegate_MT.header || type == &csrt_MulticastDelegate_MT.header)
+        return (objmt->flags & CSRT_MT_DELEGATE) ? obj : NULL;
+    if ((type->flags & CSRT_MT_DELEGATE) && (objmt->flags & CSRT_MT_DELEGATE))
+        return variant_compatible(objmt, type, 0) ? obj : NULL;
     // `is System.Array`: element-typed array tables derive from csrt_Array_MT; arrays the runtime
     // allocated untagged may still carry the GC's primitive-array table.
     if (type == &csrt_Array_MT.header && objmt == &csrt_PrimitiveArray_MT.header) return obj;

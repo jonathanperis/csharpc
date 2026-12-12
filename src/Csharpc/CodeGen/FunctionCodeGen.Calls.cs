@@ -841,6 +841,12 @@ public sealed partial class FunctionCodeGen
         or SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Double or SpecialType.System_Single
         or SpecialType.System_Boolean or SpecialType.System_Char or SpecialType.System_IntPtr or SpecialType.System_UIntPtr;
 
+    private static LLVMValueRef DelegateMethodTableForCast(ModuleCodeGen _m, INamedTypeSymbol d)
+    {
+        _m.NoteVariantDelegateTested(d);
+        return _m.DelegateMethodTable(d);
+    }
+
     private LLVMValueRef MethodTableFor(ITypeSymbol type, IOperation at) => MethodTableFor(_m, type, at);
 
     /// <summary>The method table a type test, cast, box or unbox of <paramref name="type"/> uses (also what a generic dictionary holds for it).</summary>
@@ -904,9 +910,10 @@ public sealed partial class FunctionCodeGen
         INamedTypeSymbol { TypeKind: TypeKind.Interface } itf => _m.InterfaceMethodTable(itf),
         INamedTypeSymbol { IsTupleType: true } tuple => _m.TupleMethodTable(tuple, null!),
         INamedTypeSymbol memory when TypeMapper.IsMemory(memory) => _m.MemoryMethodTable(memory),
-        // Every delegate of a type shares that type's method table (DelegateMethodTable), so a type test is an
-        // identity test — except where generic variance would also accept other instantiations.
-        INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when !MayBeVariant(d) => _m.DelegateMethodTable(d),
+        // Every delegate of a type shares that type's method table (DelegateMethodTable). Non-variant delegates
+        // match by table identity at any arity; variant delegates up to 21 type arguments register variance
+        // descriptors with csrt_isinst_class (ModuleCodeGen.cs).
+        INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when !MayBeVariant(d) || d.TypeArguments.Length <= 21 => DelegateMethodTableForCast(_m, d),
         IArrayTypeSymbol { Rank: 1 } array => _m.ArrayMethodTable(array.ElementType),
         // Reflection.Emit objects never exist (no code generation at run time, as under NativeAOT): the
         // type's name-only table, which no object carries, fails every test.
