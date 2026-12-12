@@ -157,6 +157,7 @@ static bool mt_is_assignable(const csrt_MethodTable* mt, const csrt_MethodTable*
         if (m == target) return true;
     for (uint32_t i = 0; i < mt->interface_count; i++)
         if (mt->interfaces[i].interface_type == target) return true;
+    if ((target->flags & CSRT_MT_INTERFACE) && csrt_tagged_array_interface_slots(mt, target)) return true;
     return target == &csrt_Object_MT.header;
 }
 
@@ -335,6 +336,7 @@ CSRT_COLD static const InflatedTypeInfo* inflate_typeinfo_data(const csrt_TypeIn
 }
 
 typedef struct {
+    const csrt_MethodTable* const* types;
     const void* codes;
     const char* const* strings;
     const uint8_t* compositions;
@@ -357,15 +359,27 @@ CSRT_COLD static const InflatedTypeNames* inflate_typename_table(const csrt_Type
         abort();
     }
     bool codes16 = (names->flags & CSRT_TYPE_NAME_CODES16) != 0;
-    size_t code_elem = codes16 ? 2u : 4u;
-    if ((size_t)names->count > SIZE_MAX / code_elem) abort();
-    size_t codes_bytes = (size_t)names->count * code_elem;
-    if (codes_bytes > (size_t)comp->raw_size || (size_t)comp->comp_bytes > (size_t)comp->raw_size - codes_bytes) {
+    bool shared_types = (names->flags & CSRT_TYPE_NAME_SHARED_TYPES) != 0;
+    const csrt_TypeInfoTable* ti = shared_types ? (const csrt_TypeInfoTable*)names->strings : NULL;
+    if (shared_types && (!ti || comp->total_types < names->count)) {
         fflush(stdout);
         fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
         abort();
     }
-    size_t str_bytes = (size_t)comp->raw_size - codes_bytes - (size_t)comp->comp_bytes;
+    if (shared_types && ((size_t)comp->total_types > SIZE_MAX / 4u || (size_t)comp->total_types > SIZE_MAX / sizeof(const csrt_MethodTable*)))
+        abort();
+    size_t types_raw_bytes = shared_types ? (size_t)comp->total_types * 4u : 0u;
+    size_t code_elem = codes16 ? 2u : 4u;
+    if ((size_t)names->count > SIZE_MAX / code_elem) abort();
+    size_t codes_bytes = (size_t)names->count * code_elem;
+    if (types_raw_bytes > (size_t)comp->raw_size
+        || codes_bytes > (size_t)comp->raw_size - types_raw_bytes
+        || (size_t)comp->comp_bytes > (size_t)comp->raw_size - types_raw_bytes - codes_bytes) {
+        fflush(stdout);
+        fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    size_t str_bytes = (size_t)comp->raw_size - types_raw_bytes - codes_bytes - (size_t)comp->comp_bytes;
     uint8_t* raw = malloc(comp->raw_size ? comp->raw_size : 1u);
     if (!raw) abort();
     if (comp->raw_size && !csrt_inflate(names->compositions, comp->comp_size, raw, comp->raw_size)) {
@@ -374,40 +388,60 @@ CSRT_COLD static const InflatedTypeNames* inflate_typename_table(const csrt_Type
         fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
         abort();
     }
-    if (str_bytes > 0 && raw[codes_bytes + comp->comp_bytes + str_bytes - 1u] != '\0') {
+    if (str_bytes > 0 && raw[types_raw_bytes + codes_bytes + comp->comp_bytes + str_bytes - 1u] != '\0') {
         free(raw);
         fflush(stdout);
         fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
         abort();
     }
     size_t hdr_size = (sizeof(InflatedTypeNames) + 7u) & ~(size_t)7u;
+    size_t type_ptrs_bytes = shared_types ? ((((size_t)comp->total_types * sizeof(const csrt_MethodTable*)) + 7u) & ~(size_t)7u) : 0u;
     if ((size_t)comp->string_count > SIZE_MAX / sizeof(const char*)) { free(raw); abort(); }
     size_t str_ptrs_bytes = (((size_t)comp->string_count * sizeof(const char*)) + 7u) & ~(size_t)7u;
     size_t codes_alloc = (codes_bytes + 7u) & ~(size_t)7u;
-    if (hdr_size > SIZE_MAX - str_ptrs_bytes
-        || hdr_size + str_ptrs_bytes > SIZE_MAX - codes_alloc
-        || hdr_size + str_ptrs_bytes + codes_alloc > SIZE_MAX - (size_t)comp->comp_bytes
-        || hdr_size + str_ptrs_bytes + codes_alloc + (size_t)comp->comp_bytes > SIZE_MAX - str_bytes) {
+    if (hdr_size > SIZE_MAX - type_ptrs_bytes
+        || hdr_size + type_ptrs_bytes > SIZE_MAX - str_ptrs_bytes
+        || hdr_size + type_ptrs_bytes + str_ptrs_bytes > SIZE_MAX - codes_alloc
+        || hdr_size + type_ptrs_bytes + str_ptrs_bytes + codes_alloc > SIZE_MAX - (size_t)comp->comp_bytes
+        || hdr_size + type_ptrs_bytes + str_ptrs_bytes + codes_alloc + (size_t)comp->comp_bytes > SIZE_MAX - str_bytes) {
         free(raw);
         abort();
     }
-    size_t total = hdr_size + str_ptrs_bytes + codes_alloc + (size_t)comp->comp_bytes + str_bytes;
+    size_t total = hdr_size + type_ptrs_bytes + str_ptrs_bytes + codes_alloc + (size_t)comp->comp_bytes + str_bytes;
     uint8_t* mem = malloc(total ? total : 1u);
     if (!mem) { free(raw); abort(); }
     InflatedTypeNames* out = (InflatedTypeNames*)mem;
-    const char** dst_strings = (const char**)(mem + hdr_size);
-    uint8_t* dst_codes = mem + hdr_size + str_ptrs_bytes;
+    const csrt_MethodTable** dst_types = shared_types ? (const csrt_MethodTable**)(mem + hdr_size) : NULL;
+    const char** dst_strings = (const char**)(mem + hdr_size + type_ptrs_bytes);
+    uint8_t* dst_codes = mem + hdr_size + type_ptrs_bytes + str_ptrs_bytes;
     uint8_t* dst_comp = dst_codes + codes_alloc;
     char* dst_strbuf = (char*)(dst_comp + comp->comp_bytes);
+    if (shared_types) {
+        uint32_t ti_count = ti->type_count;
+        for (uint32_t i = 0; i < comp->total_types; i++) {
+            uint32_t idx = ti_read_le32(raw + (size_t)i * 4u);
+            if (idx < ti_count && ti->types) {
+                dst_types[i] = ti->types[idx];
+            } else if (idx >= ti_count && idx - ti_count < comp->extra_types_count && names->types) {
+                dst_types[i] = names->types[idx - ti_count];
+            } else {
+                free(raw);
+                free(mem);
+                fflush(stdout);
+                fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
+                abort();
+            }
+        }
+    }
     if (codes16) {
         uint16_t* c16 = (uint16_t*)dst_codes;
-        for (uint32_t i = 0; i < names->count; i++) c16[i] = ti_read_le16(raw + (size_t)i * 2u);
+        for (uint32_t i = 0; i < names->count; i++) c16[i] = ti_read_le16(raw + types_raw_bytes + (size_t)i * 2u);
     } else {
         uint32_t* c32 = (uint32_t*)dst_codes;
-        for (uint32_t i = 0; i < names->count; i++) c32[i] = ti_read_le32(raw + (size_t)i * 4u);
+        for (uint32_t i = 0; i < names->count; i++) c32[i] = ti_read_le32(raw + types_raw_bytes + (size_t)i * 4u);
     }
-    if (comp->comp_bytes) memcpy(dst_comp, raw + codes_bytes, comp->comp_bytes);
-    if (str_bytes) memcpy(dst_strbuf, raw + codes_bytes + comp->comp_bytes, str_bytes);
+    if (comp->comp_bytes) memcpy(dst_comp, raw + types_raw_bytes + codes_bytes, comp->comp_bytes);
+    if (str_bytes) memcpy(dst_strbuf, raw + types_raw_bytes + codes_bytes + comp->comp_bytes, str_bytes);
     free(raw);
     size_t pos = 0;
     for (uint32_t i = 0; i < comp->string_count; i++) {
@@ -433,6 +467,7 @@ CSRT_COLD static const InflatedTypeNames* inflate_typename_table(const csrt_Type
         fputs("csharpc: the type name table is corrupt" CSRT_NEWLINE, stderr);
         abort();
     }
+    out->types = shared_types ? (comp->total_types ? (const csrt_MethodTable* const*)dst_types : NULL) : names->types;
     out->codes = names->count ? (const void*)dst_codes : NULL;
     out->strings = comp->string_count ? (const char* const*)dst_strings : NULL;
     out->compositions = comp->comp_bytes ? (const uint8_t*)dst_comp : NULL;
@@ -1026,22 +1061,24 @@ CSRT_COLD static uint32_t read_uleb(const uint8_t** p) {
     }
 }
 
-static inline void resolved_type_names(const csrt_TypeNameTable* names, const void** codes,
-                                       const char* const** strings, const uint8_t** compositions) {
+static inline void resolved_type_names(const csrt_TypeNameTable* names, const csrt_MethodTable* const** types,
+                                       const void** codes, const char* const** strings, const uint8_t** compositions) {
     if (__builtin_expect((names->flags & CSRT_TYPE_NAME_COMPRESSED) != 0, 0)) {
         const InflatedTypeNames* inf = __atomic_load_n(&s_inflated_names, __ATOMIC_ACQUIRE);
         if (__builtin_expect(!inf, 0)) {
             if (!s_typename_inflater) abort();
             inf = s_typename_inflater(names);
         }
-        *codes = inf->codes;
-        *strings = inf->strings;
-        *compositions = inf->compositions;
+        if (types) *types = inf->types;
+        if (codes) *codes = inf->codes;
+        if (strings) *strings = inf->strings;
+        if (compositions) *compositions = inf->compositions;
         return;
     }
-    *codes = names->codes;
-    *strings = names->strings;
-    *compositions = names->compositions;
+    if (types) *types = names->types;
+    if (codes) *codes = names->codes;
+    if (strings) *strings = names->strings;
+    if (compositions) *compositions = names->compositions;
 }
 
 static inline uint32_t name_code_from(const void* codes, uint32_t flags, uint32_t index) {
@@ -1050,9 +1087,11 @@ static inline uint32_t name_code_from(const void* codes, uint32_t flags, uint32_
 
 /// The index in the name table of a type with a code, or -1.
 CSRT_COLD static int64_t name_index(const csrt_TypeNameTable* names, const csrt_MethodTable* mt) {
-    build_index(&s_name_index, names->types, names->count, sizeof(void*));
+    const csrt_MethodTable* const* types;
+    resolved_type_names(names, &types, NULL, NULL, NULL);
+    build_index(&s_name_index, types, names->count, sizeof(void*));
     const csrt_MethodTable* const* entry = index_find(&s_name_index, mt);
-    return entry ? entry - names->types : -1;
+    return entry ? entry - types : -1;
 }
 
 /// FullName of a generic argument's type (NULL: unknown, too deep, or out of memory).
@@ -1060,7 +1099,7 @@ CSRT_COLD static inline const char* argument_full_name(const csrt_TypeNameTable*
     int64_t index = name_index(names, mt);
     if (index < 0) return csrt_mt_name(mt);
     const void* codes; const char* const* strings; const uint8_t* compositions;
-    resolved_type_names(names, &codes, &strings, &compositions);
+    resolved_type_names(names, NULL, &codes, &strings, &compositions);
     uint32_t code = name_code_from(codes, names->flags, (uint32_t)index);
     switch (code & 3) {
         case CSRT_TYPE_NAME_STRING: return strings[code >> 2];
@@ -1090,8 +1129,8 @@ CSRT_ONCE_PER_TYPE static const char* composed_full_name(const csrt_TypeNameTabl
     }
     const char* known = __atomic_load_n(&cache[index], __ATOMIC_ACQUIRE);
     if (known) return known;
-    const void* codes; const char* const* strings; const uint8_t* compositions;
-    resolved_type_names(names, &codes, &strings, &compositions);
+    const csrt_MethodTable* const* types; const void* codes; const char* const* strings; const uint8_t* compositions;
+    resolved_type_names(names, &types, &codes, &strings, &compositions);
     const uint8_t* cursor = compositions + (name_code_from(codes, names->flags, index) >> 2);
     const char* definition = strings[read_uleb(&cursor)];
     uint32_t argument_count = read_uleb(&cursor);
@@ -1099,7 +1138,7 @@ CSRT_ONCE_PER_TYPE static const char* composed_full_name(const csrt_TypeNameTabl
     const char* parts[2 * 64];
     if (argument_count > 64) return NULL;
     for (uint32_t i = 0; i < argument_count; i++) {
-        const char* name = argument_full_name(names, names->types[read_uleb(&cursor)], depth);
+        const char* name = argument_full_name(names, types[read_uleb(&cursor)], depth);
         if (!name) return NULL;
         parts[2 * i] = name;
         parts[2 * i + 1] = strings[read_uleb(&cursor)];
@@ -1180,7 +1219,7 @@ CSRT_COLD static inline const char* full_name_of(TypeObject* t, const csrt_TypeN
     }
     if (index < 0) return full_name(t);
     const void* codes; const char* const* strings; const uint8_t* compositions;
-    resolved_type_names(names, &codes, &strings, &compositions);
+    resolved_type_names(names, NULL, &codes, &strings, &compositions);
     (void)compositions;
     uint32_t code = name_code_from(codes, names->flags, (uint32_t)index);
     if (code == CSRT_TYPE_NAME_UNKNOWN) { throw_unsupported(t->target, what); return NULL; }
@@ -1670,7 +1709,8 @@ CSRT_COLD static void refl_decode_attrs_params_methods(
         methods[i].method_attributes      = ti_read_le32(raw_methods + 8u * s_method + o);
         methods[i].flags                  = ti_read_le32(raw_methods + 9u * s_method + o);
         methods[i].function               = refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 10u * s_method + o));
-        methods[i].identity               = refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 11u * s_method + o));
+        uint32_t mid                      = ti_read_le32(raw_methods + 11u * s_method + o);
+        methods[i].identity               = mid ? (const void*)(((uintptr_t)mid << 1) | 1u) : NULL;
         methods[i].open_function          = refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 12u * s_method + o));
         methods[i].return_attributes      = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_methods + 13u * s_method + o));
         methods[i].return_attribute_count = ti_read_le32(raw_methods + 14u * s_method + o);

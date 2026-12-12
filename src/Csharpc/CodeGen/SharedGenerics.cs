@@ -194,15 +194,14 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
 
     /// <summary>
     /// Reference types a shared body can test, cast to and allocate arrays of through one method table from its dictionary
-    /// (csrt_isinst_class): classes, interfaces and single-dimension arrays. Delegates (variance is decided by a test function per delegate
-    /// type, System.Delegate by a flag) and multi-dimensional arrays keep their instantiations exact.
+    /// (csrt_isinst_class): classes, interfaces, single-dimension arrays, System.Delegate/MulticastDelegate, and delegates
+    /// (variance up to 21 type parameters is registered with csrt_register_variant_interface). Multi-dimensional arrays keep
+    /// their instantiations exact.
     /// </summary>
     private static bool IsPlainReference(ITypeSymbol type) => type switch
     {
         IArrayTypeSymbol array => array.IsSZArray,
-        { SpecialType: SpecialType.System_Delegate or SpecialType.System_MulticastDelegate } => false,
-        INamedTypeSymbol { TypeKind: TypeKind.Delegate } d => !MayBeVariantInShared(d),
-        { TypeKind: TypeKind.Delegate } => false,
+        INamedTypeSymbol { TypeKind: TypeKind.Delegate } d => d.TypeArguments.Length <= 21,
         _ => true,
     };
 
@@ -674,9 +673,15 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     /// method of a generic class or a generic method whose canonical form is shared, whose definition needs nothing a dictionary would
     /// have to supply and whose calls into other generic code reach only methods that are shared too.
     /// </summary>
+    private static bool IsCsharpcOwnAsyncAwait(IMethodSymbol method) =>
+        method.OriginalDefinition is { ContainingType.Name: "AsyncBuilderCore", Name: "AwaitOnCompleted" or "AwaitUnsafeOnCompleted" } def
+        && CoreLib.IsCoreLib(def)
+        && method.TypeArguments is [_, var sm] && FunctionCodeGen.IsCsharpcOwn(sm);
+
     public IMethodSymbol? ShareAs(IMethodSymbol method)
     {
         if (!Active || method.ContainingType is not { TypeKind: TypeKind.Class or TypeKind.Struct } owner) return null;
+        if (IsCsharpcOwnAsyncAwait(method)) return null;
         // Step 4: static, generic, and generic-struct methods pass their dictionary as a hidden trailing argument.
         if (TryCanonicalize(method) is not { } canonical || !IsShared(canonical)) return null;
         if (ExactReasonOf(method.OriginalDefinition) is not null || !SameSignature(canonical)) return null;
@@ -703,6 +708,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     /// <summary>Why a definition's or canonical value-type instantiation's callers stay exact (null: they are shared). For the report (CSHARPC_GENERIC_REPORT).</summary>
     public string? ExactReason(IMethodSymbol method)
     {
+        if (IsCsharpcOwnAsyncAwait(method)) return "csharpc corelib async state machine";
         if (ExactReasonOf(method.OriginalDefinition) is { } reason) return reason.ToString();
         if (!SymbolEqualityComparer.Default.Equals(method, method.OriginalDefinition)
             && TryCanonicalize(method) is { } canonical
@@ -904,8 +910,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             "CsharpcCoreLib.CoreIntrinsics" => callee.Name switch
             {
                 "IsValueType" or "IsBitwiseEquatable" or "ReinterpretAs" or "SizeOf"
-                    or "SpanOf" or "ReadOnlySpanOf" or "MemoryOf" or "SpanAddress" or "RefAddress" => true,
-                "AreEqual" => callee.TypeArguments is [var eqT] && (eqT is ITypeParameterSymbol || eqT.IsReferenceType),
+                    or "SpanOf" or "ReadOnlySpanOf" or "MemoryOf" or "SpanAddress" or "RefAddress"
+                    or "EventSourcesOnFor" => true,
+                "AreEqual" => callee.TypeArguments is [var eqT] && (eqT is ITypeParameterSymbol || eqT.IsReferenceType || CanShareValueTypeBox(eqT)),
                 "Box" or "Unbox" => callee.TypeArguments is [var bt] && (!bt.IsValueType || CanShareValueTypeBox(bt)),
                 "CastOrThrow" or "IsExactClass" or "ArrayAcceptsValueType" => callee.TypeArguments is [var ct]
                     && (!ct.IsValueType ? (ct is ITypeParameterSymbol || IsPlainReference(ct)) : CanShareValueTypeBox(ct)),

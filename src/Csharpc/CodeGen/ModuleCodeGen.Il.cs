@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Metadata;
 using Csharpc.Frontend;
 using Csharpc.Frontend.Il;
 using Csharpc.Llvm;
@@ -61,6 +62,162 @@ public sealed partial class ModuleCodeGen
         catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
         _forwardingSwitches[method.OriginalDefinition] = value;
         return value;
+    }
+
+    private readonly Dictionary<INamedTypeSymbol, Dictionary<IFieldSymbol, INamedTypeSymbol?>> _exactStaticFieldTypes = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, INamedTypeSymbol?> _exactStaticGetters = new(SymbolEqualityComparer.Default);
+
+    /// <summary>
+    /// The exact concrete class a private static readonly (or CoreLib private static) reference field always holds
+    /// (nulls aside), when every store to it in its declaring type (and nested types) is `newobj ExactClass`
+    /// (directly or via `newobj ExactClass; dup; stsfld`) or `ldnull`, and its address is never taken via `ldsflda`.
+    /// Requiring `private` ensures no type outside the declaring type and its nested types can emit `stsfld` or
+    /// `ldsflda` against the field. Covers both `static readonly` property backing fields (e.g. Random.Shared ->
+    /// ThreadSafeRandom) and CoreLib lazy `[ThreadStatic]` caches (e.g. ThreadSafeRandom.t_random -> XoshiroImpl).
+    /// </summary>
+    internal INamedTypeSymbol? ExactStaticReadOnlyFieldClass(IFieldSymbol field)
+    {
+        if (!field.IsStatic || field.IsConst || field.IsVolatile
+            || field.DeclaredAccessibility != Accessibility.Private
+            || field.Type.TypeKind != TypeKind.Class || field.Type.IsSealed
+            || field.ContainingType is not { IsGenericType: false } ownerType
+            || Il.OwnerOf(ownerType) is not { } owner)
+            return null;
+        if (!field.IsReadOnly && !owner.IsCoreLib)
+            return null;
+        if (!_exactStaticFieldTypes.TryGetValue(ownerType, out var map))
+        {
+            map = new Dictionary<IFieldSymbol, INamedTypeSymbol?>(SymbolEqualityComparer.Default);
+            _exactStaticFieldTypes[ownerType] = map;
+            var disqualified = new HashSet<IFieldSymbol>(SymbolEqualityComparer.Default);
+            var cctor = ownerType.StaticConstructors.FirstOrDefault();
+            try
+            {
+                void ScanType(INamedTypeSymbol type)
+                {
+                    foreach (var member in type.GetMembers())
+                    {
+                        if (member is INamedTypeSymbol nested) { ScanType(nested); continue; }
+                        if (member is not IMethodSymbol m || owner.Body(m) is not { } mbody) continue;
+                        var isCctor = SymbolEqualityComparer.Default.Equals(m, cctor);
+                        var instructions = IlDecoder.Decode(mbody.GetILReader());
+                        var ctx = IlGenericContext.For(m);
+                        HashSet<int>? targets = null;
+                        for (var i = 0; i < instructions.Length; i++)
+                        {
+                            var inst = instructions[i];
+                            if (inst.OpCode is not (ILOpCode.Stsfld or ILOpCode.Ldsflda)) continue;
+                            if (owner.ResolveMember(inst.Token, ctx) is not IFieldSymbol f
+                                || !SymbolEqualityComparer.Default.Equals(f.ContainingType, ownerType)
+                                || f.DeclaredAccessibility != Accessibility.Private
+                                || (!f.IsReadOnly && !owner.IsCoreLib)) continue;
+                            if (inst.OpCode == ILOpCode.Ldsflda || (f.IsReadOnly && !isCctor)) { disqualified.Add(f); continue; }
+                            if (targets is null)
+                            {
+                                targets = [];
+                                foreach (var x in instructions) if (x.Targets is { } bt) targets.UnionWith(bt);
+                                foreach (var r in mbody.ExceptionRegions) { targets.Add(r.TryOffset); targets.Add(r.HandlerOffset); if (r.FilterOffset >= 0) targets.Add(r.FilterOffset); }
+                            }
+                            if (targets.Contains(inst.Offset)) { disqualified.Add(f); continue; }
+                            var prodIdx = i - 1;
+                            if (prodIdx >= 0 && instructions[prodIdx].OpCode == ILOpCode.Dup && !targets.Contains(instructions[prodIdx].Offset))
+                                prodIdx--;
+                            if (prodIdx >= 0 && instructions[prodIdx].OpCode == ILOpCode.Ldnull)
+                                continue;
+                            INamedTypeSymbol? created = null;
+                            if (prodIdx >= 0 && instructions[prodIdx] is { OpCode: ILOpCode.Newobj, Token: var token }
+                                && !owner.TryArrayAccessor(token, ctx, out _, out _, out _)
+                                && owner.ResolveMember(token, ctx) is IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Class, IsAbstract: false, IsGenericType: false } c }
+                                && CoreLib.Map(c) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsGenericType: false } mapped)
+                                created = mapped;
+                            if (created is null) { disqualified.Add(f); continue; }
+                            if (map.TryGetValue(f, out var prev) && !SymbolEqualityComparer.Default.Equals(prev, created))
+                                disqualified.Add(f);
+                            else
+                                map[f] = created;
+                        }
+                    }
+                }
+                ScanType(ownerType);
+                foreach (var f in disqualified) map.Remove(f);
+            }
+            catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { map.Clear(); }
+        }
+        return map.TryGetValue(field, out var exact) ? exact : null;
+    }
+
+    /// <summary>
+    /// The exact concrete class returned by a parameterless static IL getter/factory whose body returns a proven
+    /// exact static field (`[ldsfld F, ret]`), a freshly constructed class (`[..., newobj C, (dup, stsfld F,) ret]`),
+    /// or a lazy singleton coalesce (`[ldsfld F, dup, brtrue(_s) end, pop, call Factory, ret]`).
+    /// </summary>
+    internal INamedTypeSymbol? ExactStaticGetterClass(IMethodSymbol method, int depth = 0)
+    {
+        if (depth > 2 || !method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod
+            || method.ReturnType.TypeKind != TypeKind.Class || method.ReturnType.IsSealed
+            || method.ContainingType is not { IsGenericType: false }
+            || Il.OwnerOf(method) is not { } owner)
+            return null;
+        if (_exactStaticGetters.TryGetValue(method.OriginalDefinition, out var cached)) return cached;
+        INamedTypeSymbol? result = null;
+        try
+        {
+            if (owner.Body(method) is { } body && body.ExceptionRegions.IsEmpty)
+            {
+                var il = body.GetILBytes();
+                var ctx = IlGenericContext.For(method);
+                if (il is [0x7E, var t0, var t1, var t2, var t3, 0x2A]
+                    && owner.ResolveMember(t0 | t1 << 8 | t2 << 16 | t3 << 24, ctx) is IFieldSymbol f)
+                {
+                    result = ExactStaticReadOnlyFieldClass(CoreLib.Map(f));
+                }
+                else if (il is { Length: <= 32 })
+                {
+                    var instructions = IlDecoder.Decode(body.GetILReader());
+                    if (instructions.Length == 6
+                        && instructions[0].OpCode == ILOpCode.Ldsfld
+                        && instructions[1].OpCode == ILOpCode.Dup
+                        && instructions[2].OpCode is ILOpCode.Brtrue_s or ILOpCode.Brtrue
+                        && instructions[2].Targets is [var targetOff] && targetOff == instructions[5].Offset
+                        && instructions[3].OpCode == ILOpCode.Pop
+                        && instructions[4].OpCode == ILOpCode.Call
+                        && instructions[5].OpCode == ILOpCode.Ret
+                        && owner.ResolveMember(instructions[0].Token, ctx) is IFieldSymbol lf
+                        && owner.ResolveMember(instructions[4].Token, ctx) is IMethodSymbol factory
+                        && ExactStaticReadOnlyFieldClass(CoreLib.Map(lf)) is { } fieldExact
+                        && ExactStaticGetterClass(CoreLib.Map(factory), depth + 1) is { } factoryExact
+                        && SymbolEqualityComparer.Default.Equals(fieldExact, factoryExact))
+                    {
+                        result = fieldExact;
+                    }
+                    else
+                    {
+                        var retCount = 0;
+                        var lastRet = -1;
+                        for (var i = 0; i < instructions.Length; i++)
+                            if (instructions[i].OpCode == ILOpCode.Ret) { retCount++; lastRet = i; }
+                        if (retCount == 1 && lastRet >= 1)
+                        {
+                            var targets = new HashSet<int>();
+                            foreach (var x in instructions) if (x.Targets is { } bt) targets.UnionWith(bt);
+                            var p = lastRet - 1;
+                            if (p >= 2 && instructions[p].OpCode == ILOpCode.Stsfld && !targets.Contains(instructions[p].Offset)
+                                && instructions[p - 1].OpCode == ILOpCode.Dup && !targets.Contains(instructions[p - 1].Offset))
+                                p -= 2;
+                            if (p >= 0 && !targets.Contains(instructions[lastRet].Offset)
+                                && instructions[p] is { OpCode: ILOpCode.Newobj, Token: var ctorToken }
+                                && !owner.TryArrayAccessor(ctorToken, ctx, out _, out _, out _)
+                                && owner.ResolveMember(ctorToken, ctx) is IMethodSymbol { MethodKind: MethodKind.Constructor, ContainingType: { TypeKind: TypeKind.Class, IsAbstract: false, IsGenericType: false } created }
+                                && CoreLib.Map(created) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsGenericType: false } mappedCreated)
+                                result = mappedCreated;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
+        _exactStaticGetters[method.OriginalDefinition] = result;
+        return result;
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<IMethodSymbol, int?> _intFeatureSwitches = new(SymbolEqualityComparer.Default);
@@ -253,7 +410,8 @@ public sealed partial class ModuleCodeGen
     /// stub that ends the program with the message, and a program that can reach it gets a warning.
     /// </summary>
     private static string? IlBoundary(IMethodSymbol method) =>
-        (method.ContainingType.ToDisplayString(), method.Name) switch
+        method.ContainingType.Name is not ("XmlDownloadManager" or "SymUnmanagedFactory") ? null
+        : (method.ContainingType.ToDisplayString(), method.Name) switch
         {
             ("System.Xml.XmlDownloadManager", "GetNonFileStreamAsync") =>
                 "not supported by csharpc yet: System.Xml reading a resource that isn't a file (an http(s) URI needs System.Net.Http)",
@@ -466,11 +624,7 @@ public sealed partial class ModuleCodeGen
         }
         foreach (var r in _references)
         {
-            if (r.From is not { } from)
-            {
-                AddEdge(edges, Compilation.Assembly, r);
-                continue;
-            }
+            if (r.From is not { } from) continue;
             var def = from.OriginalDefinition;
             AddEdge(edges, def, r);
             AddEdge(SymbolEqualityComparer.Default.Equals(from, def) ? definitionEdges : exactEdges, from, r);
@@ -508,14 +662,15 @@ public sealed partial class ModuleCodeGen
         {
             foreach (var root in RuntimeCalledMethods()) Reach(root, null);
             var isRootFrom = new Dictionary<IMethodSymbol, bool>(SymbolEqualityComparer.Default);
+            var mentionsProgramTypeCache = new Dictionary<ITypeSymbol, bool>(SymbolEqualityComparer.Default);
             foreach (var (from, to, isVirtual) in _references)
             {
                 if (from is null) { Follow(null, to, isVirtual); continue; }
                 if (!isRootFrom.TryGetValue(from, out var isRoot))
                     isRootFrom[from] = isRoot = IsNestedFunction(from)
-                        ? !IsCoreLibInstanceOverProgramType(from)
+                        ? !IsCoreLibInstanceOverProgramType(from, mentionsProgramTypeCache)
                         : IsIlMethod(from)
-                            ? Il.IsCoreLib(from) && !IsCoreLibInstanceOverProgramType(from)
+                            ? Il.IsCoreLib(from) && !IsCoreLibInstanceOverProgramType(from, mentionsProgramTypeCache)
                             : !IsProgramSourceMethod(from);
                 if (isRoot) Follow(from, to, isVirtual);
             }
@@ -572,27 +727,49 @@ public sealed partial class ModuleCodeGen
     /// it exists because some method of the program asked for it, so what it references is reachable when that method is,
     /// not a root. (As a root, the instance a failed method asked for before it failed would keep that method reachable.)
     /// </summary>
-    private bool IsCoreLibInstanceOverProgramType(IMethodSymbol method)
+    private bool IsCoreLibInstanceOverProgramType(IMethodSymbol method, Dictionary<ITypeSymbol, bool> mentionsCache)
     {
         if (!Il.IsCoreLib(method)) return false;
         // A lambda or local function is an instance of the method it is in (and of that method's type).
         for (ISymbol? symbol = method; symbol is IMethodSymbol m; symbol = m.ContainingSymbol)
         {
-            if (m.TypeArguments.Any(MentionsProgramType)) return true;
+            var mArgs = m.TypeArguments;
+            for (int i = 0; i < mArgs.Length; i++)
+                if (MentionsProgramType(mArgs[i], mentionsCache)) return true;
             for (INamedTypeSymbol? type = m.ContainingType; type is not null; type = type.ContainingType)
-                if (type.TypeArguments.Any(MentionsProgramType)) return true;
+            {
+                var tArgs = type.TypeArguments;
+                for (int i = 0; i < tArgs.Length; i++)
+                    if (MentionsProgramType(tArgs[i], mentionsCache)) return true;
+            }
         }
         return false;
     }
 
-    private bool MentionsProgramType(ITypeSymbol type) => type switch
+    private bool MentionsProgramType(ITypeSymbol type, Dictionary<ITypeSymbol, bool> cache)
     {
-        IArrayTypeSymbol array => MentionsProgramType(array.ElementType),
-        IPointerTypeSymbol pointer => MentionsProgramType(pointer.PointedAtType),
-        INamedTypeSymbol named => (Il.Contains(named.ContainingAssembly) && !Il.IsCoreLib(named))
-            || named.TypeArguments.Any(MentionsProgramType) || (named.ContainingType is { } outer && MentionsProgramType(outer)),
-        _ => false,
-    };
+        if (cache.TryGetValue(type, out var cached)) return cached;
+        bool result;
+        if (type is IArrayTypeSymbol array)
+            result = MentionsProgramType(array.ElementType, cache);
+        else if (type is IPointerTypeSymbol pointer)
+            result = MentionsProgramType(pointer.PointedAtType, cache);
+        else if (type is INamedTypeSymbol named)
+        {
+            result = Il.Contains(named.ContainingAssembly) && !Il.IsCoreLib(named);
+            if (!result)
+            {
+                var args = named.TypeArguments;
+                for (int i = 0; i < args.Length; i++)
+                    if (MentionsProgramType(args[i], cache)) { result = true; break; }
+            }
+            if (!result && named.ContainingType is { } outer)
+                result = MentionsProgramType(outer, cache);
+        }
+        else
+            result = false;
+        return cache[type] = result;
+    }
 
     /// <summary>
     /// Source methods the runtime or the library may call without a call site in the program: overrides of

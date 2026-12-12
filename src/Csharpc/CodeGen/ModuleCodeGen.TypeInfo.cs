@@ -51,10 +51,17 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<INamedTypeSymbol, bool> _isSerializableDef = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, bool> _canDescribeLazily = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ITypeSymbol, (string? Name, bool Unknown)> _fullNameCache = new(SymbolEqualityComparer.Default);
+    private readonly Queue<(LLVMValueRef Mt, object Type)> _pendingKnownLayoutMts = new();
+    private readonly Queue<(LLVMValueRef Mt, object Type)> _pendingKnownStructMts = new();
+    private readonly Queue<(LLVMValueRef Mt, object Type)> _pendingKnownEnumMts = new();
+    private readonly Queue<(LLVMValueRef Mt, object Type)> _pendingKnownInterfaceMts = new();
+    private readonly List<INamedTypeSymbol> _interfaceTableOrder = [];
+    private int _selectVariantRecordsDone, _selectVariantTablesDone, _selectGetRecordsDone;
     private readonly HashSet<INamedTypeSymbol> _variantInterfaceDefs = new(SymbolEqualityComparer.Default);
-    private int _variantInterfaceTableCount, _variantRecordsScanned;
-    private readonly HashSet<object> _selectedLazySeen = new(InterfaceIdentity.Instance);
-    private int _selectedLazyRecordsScanned;
+    private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _variantInterfacesByDef = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<object> _selectGetSeen = new(InterfaceIdentity.Instance);
+    private readonly Queue<object> _selectGetWork = new();
+    private bool _knownRuntimeMtsRegistered, _knownRuntimeTypeMtRegistered;
     /// <summary>Array.CreateInstance appears: keep T[] for types with reflection member metadata.</summary>
     private bool _arrayCreateInstanceUsed;
 
@@ -216,61 +223,68 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private void SelectInterfaces()
     {
-        var addedVariantDef = false;
-        if (_interfaceTables.Count != _variantInterfaceTableCount)
+        static bool HasVariance(INamedTypeSymbol definition)
         {
-            foreach (var itf in _interfaceTables.Keys)
-                if (itf.IsGenericType && !_variantInterfaceDefs.Contains(itf.OriginalDefinition)
-                    && itf.OriginalDefinition.TypeParameters.Any(p => p.Variance != VarianceKind.None))
+            foreach (var p in definition.TypeParameters)
+                if (p.Variance != VarianceKind.None) return true;
+            return false;
+        }
+        // Incremental variant-interface selection: index newly described records' variant interfaces and
+        // newly created generic interface MTs, materializing MTs for any matching pair once.
+        for (; _selectVariantRecordsDone < _typeInfoRecords.Count; _selectVariantRecordsDone++)
+        {
+            foreach (var entry in _typeInfoRecords[_selectVariantRecordsDone].Interfaces)
+            {
+                if (entry is not INamedTypeSymbol { IsGenericType: true } itf) continue;
+                var def = itf.OriginalDefinition;
+                if (!HasVariance(def)) continue;
+                if (_variantInterfaceDefs.Contains(def)) InterfaceMethodTable(itf);
+                else
                 {
-                    _variantInterfaceDefs.Add(itf.OriginalDefinition);
-                    addedVariantDef = true;
+                    if (!_variantInterfacesByDef.TryGetValue(def, out var list)) _variantInterfacesByDef[def] = list = [];
+                    list.Add(itf);
                 }
-            _variantInterfaceTableCount = _interfaceTables.Count;
+            }
         }
-        if (_variantInterfaceDefs.Count > 0)
+        for (; _selectVariantTablesDone < _interfaceTableOrder.Count; _selectVariantTablesDone++)
         {
-            var start = addedVariantDef ? 0 : _variantRecordsScanned;
-            var count = _typeInfoRecords.Count;
-            for (var i = start; i < count; i++)
-                foreach (var entry in _typeInfoRecords[i].Interfaces)
-                    if (entry is INamedTypeSymbol { IsGenericType: true } itf && _variantInterfaceDefs.Contains(itf.OriginalDefinition))
-                        InterfaceMethodTable(itf);
-            _variantRecordsScanned = count;
-            _variantInterfaceTableCount = _interfaceTables.Count;
+            var i = _interfaceTableOrder[_selectVariantTablesDone];
+            if (!i.IsGenericType) continue;
+            var def = i.OriginalDefinition;
+            if (!HasVariance(def) || !_variantInterfaceDefs.Add(def)) continue;
+            if (_variantInterfacesByDef.Remove(def, out var waiting))
+                foreach (var itf in waiting) InterfaceMethodTable(itf);
         }
-        if (_getInterfacesUsed && _selectedLazyRecordsScanned < _typeInfoRecords.Count)
+        if (_getInterfacesUsed)
         {
             // Type.GetInterfaces() lists every interface of every described type. One the program has no
             // method table for is described lazily (FinishTypeMetadata): only what its
             // description points at needs a method table — its definition, its arguments, and (the same
             // way) its own interfaces. int's ~30 generic-math interfaces and each array's IList<T> family
             // were a method table, a name and an entry each: ~190 KB of an expression-tree program.
-            var work = new Queue<object>();
-            var count = _typeInfoRecords.Count;
-            for (var i = _selectedLazyRecordsScanned; i < count; i++)
-                foreach (var entry in _typeInfoRecords[i].Interfaces) work.Enqueue(entry);
-            _selectedLazyRecordsScanned = count;
-            while (work.TryDequeue(out var next))
+            for (; _selectGetRecordsDone < _typeInfoRecords.Count; _selectGetRecordsDone++)
+                foreach (var entry in _typeInfoRecords[_selectGetRecordsDone].Interfaces)
+                    _selectGetWork.Enqueue(entry);
+            while (_selectGetWork.TryDequeue(out var next))
             {
                 if (next is HiddenInterface hidden)
                 {
                     // A framework-internal interface: always described lazily, from its arguments.
-                    if (!_selectedLazySeen.Add(hidden)) continue;
+                    if (!_selectGetSeen.Add(hidden)) continue;
                     foreach (var argument in hidden.Arguments) MetadataMethodTable(argument);
-                    foreach (var inner in ClrInterfaceOrder(hidden)) work.Enqueue(inner);
+                    foreach (var inner in ClrInterfaceOrder(hidden)) _selectGetWork.Enqueue(inner);
                     continue;
                 }
                 var itf = (INamedTypeSymbol)next;
                 var key = InterfaceKey(itf);
-                if (!_selectedLazySeen.Add(key)) continue;
+                if (!_selectGetSeen.Add(key)) continue;
                 if (_interfaceTables.ContainsKey(key) || !CanDescribeLazily(key)) { InterfaceMethodTable(itf); continue; }
                 if (key.IsGenericType)
                 {
                     MetadataMethodTable(key.OriginalDefinition);
                     foreach (var argument in key.TypeArguments) MetadataMethodTable(argument);
                 }
-                foreach (var inner in ClrInterfaceOrder(key)) work.Enqueue(inner);
+                foreach (var inner in ClrInterfaceOrder(key)) _selectGetWork.Enqueue(inner);
             }
         }
         RegisterKnownMethodTables();
@@ -289,6 +303,8 @@ public sealed partial class ModuleCodeGen
 
     private void FinishTypeMetadata()
     {
+        Dictionary<nint, uint>? tiTypeIndex = null;
+        uint tiTypeCount = 0;
         if (!_typeInfoTable.IsNull)
         {
             // Interfaces without a method table that GetInterfaces lists: lazy interface records,
@@ -322,7 +338,7 @@ public sealed partial class ModuleCodeGen
             }
             foreach (var record in _typeInfoRecords)
                 foreach (var itf in record.Interfaces) Collect(itf);
-            Native.LLVMSetInitializer(_typeInfoTable, PackTypeInfo(lazyIndex, lazyOrder));
+            Native.LLVMSetInitializer(_typeInfoTable, PackTypeInfo(lazyIndex, lazyOrder, out tiTypeIndex, out tiTypeCount));
         }
         if (!_typeNameTable.IsNull)
         {
@@ -406,7 +422,6 @@ public sealed partial class ModuleCodeGen
                 codes[i] = (offset << 2) | 3u;
             }
             var narrowCodes = codes.All(c => c <= ushort.MaxValue);
-            var typesGlobal = TablePart("csharpc.typenames.types", Llvm.Ptr, types);
             var codesBytes = codes.Count * (narrowCodes ? 2 : 4);
             var rawStrings = new MemoryStream();
             foreach (var s in stringTexts)
@@ -415,25 +430,56 @@ public sealed partial class ModuleCodeGen
                 rawStrings.Write(utf8, 0, utf8.Length);
                 rawStrings.WriteByte(0);
             }
-            var rawTotal = codesBytes + compBytes.Count + (int)rawStrings.Length;
+            var rawPayloadBytes = codesBytes + compBytes.Count + (int)rawStrings.Length;
             var emittedCompressed = false;
-            if (!_mtNameRegister.IsNull && rawTotal > 4096)
+            if (!_mtNameRegister.IsNull && rawPayloadBytes > 4096)
             {
+                var shareTypes = tiTypeIndex is not null && tiTypeCount > 0 && types.Count > 0;
+                uint[]? typeIndices = null;
+                List<LLVMValueRef>? extraTypes = null;
+                if (shareTypes)
+                {
+                    typeIndices = new uint[types.Count];
+                    extraTypes = [];
+                    var extraIndex = new Dictionary<nint, uint>();
+                    for (var i = 0; i < types.Count; i++)
+                    {
+                        var mt = types[i];
+                        if (tiTypeIndex!.TryGetValue(mt.Handle, out var tiIdx))
+                            typeIndices[i] = tiIdx - 1u; // PackTypeInfo indices are 1-based
+                        else
+                        {
+                            if (!extraIndex.TryGetValue(mt.Handle, out var exIdx))
+                            {
+                                exIdx = (uint)extraTypes.Count;
+                                extraTypes.Add(mt);
+                                extraIndex[mt.Handle] = exIdx;
+                            }
+                            typeIndices[i] = tiTypeCount + exIdx;
+                        }
+                    }
+                }
+                var typesRawBytes = shareTypes ? types.Count * 4 : 0;
+                var rawTotal = typesRawBytes + rawPayloadBytes;
                 var raw = new byte[rawTotal];
+                if (shareTypes)
+                    for (var i = 0; i < types.Count; i++)
+                        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(i * 4, 4), typeIndices![i]);
                 if (narrowCodes)
                     for (var i = 0; i < codes.Count; i++)
-                        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(raw.AsSpan(i * 2, 2), (ushort)codes[i]);
+                        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(raw.AsSpan(typesRawBytes + i * 2, 2), (ushort)codes[i]);
                 else
                     for (var i = 0; i < codes.Count; i++)
-                        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(i * 4, 4), codes[i]);
+                        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(typesRawBytes + i * 4, 4), codes[i]);
                 if (compBytes.Count > 0)
-                    compBytes.CopyTo(raw, codesBytes);
+                    compBytes.CopyTo(raw, typesRawBytes + codesBytes);
                 if (rawStrings.Length > 0)
-                    Buffer.BlockCopy(rawStrings.GetBuffer(), 0, raw, codesBytes + compBytes.Count, (int)rawStrings.Length);
+                    Buffer.BlockCopy(rawStrings.GetBuffer(), 0, raw, typesRawBytes + codesBytes + compBytes.Count, (int)rawStrings.Length);
                 var blob = new MemoryStream();
                 using (var deflate = new System.IO.Compression.DeflateStream(blob, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
                     deflate.Write(raw, 0, raw.Length);
-                if (blob.Length + 16 < rawTotal)
+                var uncompressedEstimate = rawPayloadBytes + (shareTypes ? (types.Count - extraTypes!.Count) * (int)Types.PointerSize : 0);
+                if (blob.Length + 24 < uncompressedEstimate)
                 {
                     var blobInit = Llvm.ConstBytes(blob.ToArray());
                     var blobGlobal = Module.AddGlobal("csharpc.typenames.blob", Native.LLVMTypeOf(blobInit), blobInit, constant: true, linkage: LLVMLinkage.Private);
@@ -442,19 +488,26 @@ public sealed partial class ModuleCodeGen
                         Llvm.ConstUInt(Llvm.I32, checked((uint)blob.Length)),
                         Llvm.ConstUInt(Llvm.I32, checked((uint)raw.Length)),
                         Llvm.ConstUInt(Llvm.I32, checked((uint)stringTexts.Count)),
-                        Llvm.ConstUInt(Llvm.I32, checked((uint)compBytes.Count)));
+                        Llvm.ConstUInt(Llvm.I32, checked((uint)compBytes.Count)),
+                        Llvm.ConstUInt(Llvm.I32, shareTypes ? checked((uint)types.Count) : 0u),
+                        Llvm.ConstUInt(Llvm.I32, shareTypes ? checked((uint)extraTypes!.Count) : 0u));
                     var compGlobal = Module.AddGlobal("csharpc.typenames.compressed", Native.LLVMTypeOf(compInit), compInit, constant: true, linkage: LLVMLinkage.Private);
                     Native.LLVMSetUnnamedAddress(compGlobal, 2);
+                    var typesField = shareTypes
+                        ? TablePart("csharpc.typenames.extratypes", Llvm.Ptr, extraTypes!)
+                        : TablePart("csharpc.typenames.types", Llvm.Ptr, types);
+                    var stringsField = shareTypes ? _typeInfoTable : LlvmContext.Null(Llvm.Ptr);
                     Native.LLVMSetInitializer(_typeNameTable, Llvm.ConstStruct(
                         Llvm.ConstInt(Llvm.I32, codes.Count),
-                        Llvm.ConstInt(Llvm.I32, (narrowCodes ? 1 : 0) | 2),
-                        typesGlobal, compGlobal, LlvmContext.Null(Llvm.Ptr), blobGlobal));
+                        Llvm.ConstInt(Llvm.I32, (narrowCodes ? 1 : 0) | 2 | (shareTypes ? 4 : 0)),
+                        typesField, compGlobal, stringsField, blobGlobal));
                     EnableTypeInfoCompression();
                     emittedCompressed = true;
                 }
             }
             if (!emittedCompressed)
             {
+                var typesGlobal = TablePart("csharpc.typenames.types", Llvm.Ptr, types);
                 var strings = stringTexts.Select(CString).ToList();
                 var encodedCodes = narrowCodes
                     ? TablePart("csharpc.typenames.codes", Llvm.I16, [.. codes.Select(w => Llvm.ConstUInt(Llvm.I16, w))])
@@ -668,7 +721,8 @@ public sealed partial class ModuleCodeGen
     /// The csrt_TypeInfoTable (csrt.h): pointer-free records that refer to types by index, with each distinct argument or interface
     /// list and each namespace/assembly pair stored once.
     /// </summary>
-    private LLVMValueRef PackTypeInfo(Dictionary<object, int> lazyIndex, List<object> lazyOrder)
+    private LLVMValueRef PackTypeInfo(Dictionary<object, int> lazyIndex, List<object> lazyOrder,
+        out Dictionary<nint, uint> tiTypeIndex, out uint tiTypeCount)
     {
         var records = _typeInfoRecords.ToList();
         foreach (var lazy in lazyOrder) records.Add(lazy is HiddenInterface hidden ? HiddenInterfaceRecord(hidden) : LazyInterfaceRecord((INamedTypeSymbol)lazy));
@@ -805,6 +859,8 @@ public sealed partial class ModuleCodeGen
             return TablePart("csharpc.typeinfo.records", recordType, packed);
         }
         LLVMValueRef EmitUncompressedRefs() => TablePart("csharpc.typeinfo.refs", Llvm.I32, [.. lists.Select(r => Llvm.ConstUInt(Llvm.I32, r))]);
+        tiTypeIndex = typeIndex;
+        tiTypeCount = checked((uint)types.Count);
         return Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, _typeInfoRecords.Count), Llvm.ConstInt(Llvm.I32, types.Count), Llvm.ConstInt(Llvm.I32, lazyOrder.Count),
             Llvm.ConstUInt(Llvm.I32, compSize), TablePart("csharpc.typeinfo.types", Llvm.Ptr, types), recordsGlobal, refsGlobal,
             TablePart("csharpc.typeinfo.names", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), names), TablePart("csharpc.typeinfo.lazynames", Llvm.Ptr, lazyNames));
@@ -815,18 +871,23 @@ public sealed partial class ModuleCodeGen
     /// <summary>Method tables kept in per-kind caches (classes, structs, enums, interfaces) and the runtime's own.</summary>
     private void RegisterKnownMethodTables()
     {
-        foreach (var layout in _layouts.Values)
-            if (!layout.MethodTable.IsNull) RegisterTypeMethodTable(layout.MethodTable, layout.Type);
-        foreach (var layout in _structs.Values)
-            if (!layout.MethodTable.IsNull) RegisterTypeMethodTable(layout.MethodTable, layout.Type);
-        foreach (var (type, mt) in _enumMethodTables) RegisterTypeMethodTable(mt, type);
-        foreach (var (type, mt) in _interfaceTables) RegisterTypeMethodTable(mt, type);
-        RegisterTypeMethodTable(ExternalGlobal("csrt_Object_MT"), Compilation.GetSpecialType(SpecialType.System_Object));
-        RegisterTypeMethodTable(ExternalGlobal("csrt_String_MT"), Compilation.GetSpecialType(SpecialType.System_String));
+        while (_pendingKnownLayoutMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+        while (_pendingKnownStructMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+        while (_pendingKnownEnumMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+        while (_pendingKnownInterfaceMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+        if (!_knownRuntimeMtsRegistered)
+        {
+            _knownRuntimeMtsRegistered = true;
+            RegisterTypeMethodTable(ExternalGlobal("csrt_Object_MT"), Compilation.GetSpecialType(SpecialType.System_Object));
+            RegisterTypeMethodTable(ExternalGlobal("csrt_String_MT"), Compilation.GetSpecialType(SpecialType.System_String));
+        }
         // Type objects themselves, which System.Linq.Expressions reflects over (Expression.Constant(typeof(int),
         // typeof(Type)) checks typeof(Type).IsAssignableFrom(value.GetType())); only its programs pay for the entry.
-        if (UsesLinqExpressions || !_reflectionTable.IsNull) // a Type passed to Invoke as an argument, or tested against Type, is an instance of it too
+        if (!_knownRuntimeTypeMtRegistered && (UsesLinqExpressions || !_reflectionTable.IsNull)) // a Type passed to Invoke as an argument, or tested against Type, is an instance of it too
+        {
+            _knownRuntimeTypeMtRegistered = true;
             RegisterTypeMethodTable(ExternalGlobal("csrt_Type_MT"), RuntimeTypeMarker.Instance);
+        }
         // Boxed primitives the program uses (boxing references these without going through typeof).
         foreach (var special in s_boxedPrimitives)
         {

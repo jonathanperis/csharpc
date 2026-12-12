@@ -135,7 +135,7 @@ public sealed partial class ModuleCodeGen
                 r.MethodAttributes,
                 r.Flags,
                 PtrIdx(r.Function),
-                PtrIdx(m.MemberIdentity(r.Method)),
+                m.MemberIdentityId(r.Method),
                 PtrIdx(r.OpenFunction),
                 AddAttrs(r.ReturnAttributes),
                 (uint)AttributeCountValue(r.ReturnAttributes),
