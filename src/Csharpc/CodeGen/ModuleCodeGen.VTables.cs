@@ -600,7 +600,6 @@ public sealed partial class ModuleCodeGen
                 map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(layout.Type, "IMAP"));
             }
 
-            var constructed = IsConstructed(layout);
             var baseMt = layout.Base?.MethodTable ?? ExternalGlobal("csrt_Object_MT");
             var (classMtName, classMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
             Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
