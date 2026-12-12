@@ -1530,6 +1530,7 @@ void* csrt_array_box_element(void* array, int32_t index) {
     uint32_t size = a->mt->reserved;
     void* box = csrt_alloc(mt, 8 + (int64_t)size);
     if (!box) return NULL;
+    if (!(mt->flags & CSRT_MT_NO_REFERENCES)) CSRT_DIRTY(BOX_PAYLOAD(box), size);
     memcpy(BOX_PAYLOAD(box), a->data + (size_t)index * size, size);
     return box;
 }
@@ -1550,7 +1551,7 @@ bool csrt_array_unbox_element(void* array, int32_t index, void* value) {
     // but not a raw primitive or another enum into an enum array.
     if (vmt != mt && (!((vmt->flags & CSRT_MT_ENUM) && (mt->flags & CSRT_MT_PRIMITIVE)) || !boxed_element_kind(vmt) || boxed_element_kind(vmt) != boxed_element_kind(mt)))
         return false;
-    CSRT_DIRTY(dst, size);
+    if (!(a->mt->flags & CSRT_MT_NO_REFERENCES)) CSRT_DIRTY(dst, size);
     memcpy(dst, BOX_PAYLOAD(value), size);
     return true;
 }
