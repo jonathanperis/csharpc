@@ -302,20 +302,28 @@ public static class ParallelOptimize
 
     private static string PartitionSortKey(string name)
     {
-        // _CN<len><seg>...: group by leading namespace/type segments (up to 3) so same-type methods and generic
-        // instantiations of the same definition stay in the same partition.
+        // _CN<utf8-byte-len><seg>...: group by leading namespace/type segments (up to 3) so same-type methods and
+        // generic instantiations of the same definition stay in the same partition.
         if (!name.StartsWith("_CN", StringComparison.Ordinal)) return name;
         int pos = 3, segs = 0, end = 3;
         while (pos < name.Length && char.IsAsciiDigit(name[pos]) && segs < 3)
         {
-            int len = 0;
+            long bytes = 0;
             while (pos < name.Length && char.IsAsciiDigit(name[pos]))
             {
-                len = len * 10 + (name[pos++] - '0');
-                if (len > name.Length - pos) return segs > 0 ? name[..end] : name;
+                bytes = bytes * 10 + (name[pos++] - '0');
+                if (bytes > (long)(name.Length - pos) * 3) return segs > 0 ? name[..end] : name;
             }
-            if (len <= 0) break;
-            pos += len;
+            if (bytes <= 0) break;
+            while (bytes > 0 && pos < name.Length)
+            {
+                var c = name[pos];
+                if (c < 0x80) { bytes -= 1; pos++; }
+                else if (c < 0x800) { bytes -= 2; pos++; }
+                else if (char.IsHighSurrogate(c) && pos + 1 < name.Length && char.IsLowSurrogate(name[pos + 1])) { bytes -= 4; pos += 2; }
+                else { bytes -= 3; pos++; }
+            }
+            if (bytes != 0) return segs > 0 ? name[..end] : name;
             end = pos;
             segs++;
         }
