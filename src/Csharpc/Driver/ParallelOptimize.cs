@@ -53,8 +53,8 @@ public static class ParallelOptimize
         var m = module.Ref;
         if (!LLVMGetFirstGlobalAlias(m).IsNull || !LLVMGetFirstGlobalIFunc(m).IsNull) return null;
 
-        if (BuildPlans(m) is not var (plans, count, total, importedCount)) return null;
         var detachedNames = detached.Names();
+        if (BuildPlans(m, detachedNames.Globals) is not var (plans, count, total, importedCount, detachedShared)) return null;
         var threads = Math.Min(count, Parallelism.Threads);
         log?.Invoke($"optimize in {count} partitions ({total} instructions, {importedCount} imported functions), {threads} thread(s)");
 
@@ -69,14 +69,21 @@ public static class ParallelOptimize
         log?.Invoke($"program module and context freed, rss {Rss()} MB");
         if (MemoryBudget.ReturnFreedMemory()) log?.Invoke($"freed memory returned to the system, rss {Rss()} MB");
         threads = MemoryBudget.Workers(threads, image.Size, log);
+        var parseSlots = MemoryBudget.ParseSlots(threads, image.Size);
+        using var parseGate = new SemaphoreSlim(parseSlots, parseSlots);
         var objects = Enumerable.Range(0, count).Select(i => $"{objectPathBase}.{i}.o").ToList();
-        var nextPartition = -1;
+        // Schedule heaviest partitions first so slow ones never become a tail straggler; link order stays 0..count-1.
+        var schedule = Enumerable.Range(0, count).OrderByDescending(i => plans[i].Weight).ThenBy(i => i).ToArray();
+        var nextSlot = -1;
         var failures = new ConcurrentQueue<Exception>();
         void Work()
         {
-            for (int i; (i = Interlocked.Increment(ref nextPartition)) < count && failures.IsEmpty;)
-                try { RunPartition(image, i, plans[i], detachedNames, pipeline, target, objects[i], log, heapToStack, gcConcurrent); }
+            for (int slot; (slot = Interlocked.Increment(ref nextSlot)) < count && failures.IsEmpty;)
+            {
+                var i = schedule[slot];
+                try { RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, gcConcurrent, parseGate); }
                 catch (Exception e) { failures.Enqueue(e); }
+            }
         }
         // The optimizer and the backend recurse deeply: helper threads get the main thread's stack size.
         var helpers = Enumerable.Range(1, threads - 1)
@@ -93,7 +100,8 @@ public static class ParallelOptimize
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static (PartitionPlan[] Plans, int Count, long Total, int ImportedCount)? BuildPlans(LLVMModuleRef m)
+    private static (PartitionPlan[] Plans, int Count, long Total, int ImportedCount, HashSet<string> DetachedShared)? BuildPlans(
+        LLVMModuleRef m, List<(string Name, LLVMLinkage Linkage)> detachedGlobals)
     {
         // 0. Partitions refer to symbols by name: unnamed definitions get one (they stay internal).
         var unnamed = 0;
@@ -157,11 +165,15 @@ public static class ParallelOptimize
             .ThenBy(i => i)
             .ToArray();
         var owner = new Dictionary<LLVMValueRef, int>();
+        // Weight each function by a small per-function constant in addition to its instructions: partitions full of
+        // tiny wrappers/runtime helpers otherwise take ~40 % longer in LLVM's per-function passes and SelectionDAG.
+        const int PerFunctionWeight = 12;
+        long totalWeight = total + (long)functions.Count * PerFunctionWeight;
         long done = 0;
         foreach (var i in order)
         {
-            owner[functions[i]] = pinned.Contains(functions[i]) ? 0 : (int)Math.Min(count - 1, done * count / total);
-            done += size[i];
+            owner[functions[i]] = pinned.Contains(functions[i]) ? 0 : (int)Math.Min(count - 1, done * count / totalWeight);
+            done += size[i] + PerFunctionWeight;
         }
 
         // 3. Imports: small callees, a few levels down, as available_externally copies.
@@ -230,23 +242,42 @@ public static class ParallelOptimize
         foreach (var fn in functions) if (Shared(fn)) Externalize(fn, pinned, ref anonymous);
         foreach (var g in globals) if (LLVMIsDeclaration(g) == 0 && !IsLlvmGlobal(g) && Shared(g)) Externalize(g, pinned, ref anonymous);
 
+        var detachedShared = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (name, _) in detachedGlobals)
+        {
+            var g = LLVMGetNamedGlobal(m, name);
+            if (!g.IsNull && referencedIn.TryGetValue(g, out var set) && set.Any(p => p != 0))
+                detachedShared.Add(name);
+        }
+
         var plans = new PartitionPlan[count];
         for (var p = 0; p < count; p++)
         {
             var plan = plans[p] = new PartitionPlan();
-            foreach (var fn in functions)
-                if (owner[fn] == p) plan.Owned.Add(TakeName(fn));
-            foreach (var i in imports[p]) plan.Imported.Add(TakeName(functions[i]));
+            long weight = 0;
+            for (var i = 0; i < functions.Count; i++)
+                if (owner[functions[i]] == p)
+                {
+                    plan.Owned.Add(TakeName(functions[i]));
+                    weight += size[i] + PerFunctionWeight;
+                }
+            foreach (var i in imports[p])
+            {
+                plan.Imported.Add(TakeName(functions[i]));
+                weight += size[i] + PerFunctionWeight;
+            }
+            plan.Weight = weight;
             foreach (var (g, o) in globalOwner) if (o == p) plan.Owned.Add(TakeName(g));
             foreach (var g in copies[p]) plan.Imported.Add(TakeName(g));
         }
-        return (plans, count, total, imports.Sum(s => s.Count));
+        return (plans, count, total, imports.Sum(s => s.Count), detachedShared);
     }
 
     private sealed class PartitionPlan
     {
         public HashSet<string> Owned { get; } = new(StringComparer.Ordinal);
         public HashSet<string> Imported { get; } = new(StringComparer.Ordinal);
+        public long Weight { get; set; }
     }
 
     private static bool Importable(LLVMValueRef fn, int size) =>
@@ -254,9 +285,18 @@ public static class ParallelOptimize
         && (Ir.HasEnumAttribute(fn, "alwaysinline")
             || (!Ir.HasEnumAttribute(fn, "cold") && !Ir.HasEnumAttribute(fn, "minsize") && size <= ImportInstructions));
 
-    private static bool IsCopyableConstant(LLVMValueRef g) =>
-        !LLVMIsAFunction(g).IsNull ? false
-        : LLVMIsDeclaration(g) == 0 && LLVMIsGlobalConstant(g) != 0 && LLVMIsThreadLocal(g) == 0 && !IsLlvmGlobal(g);
+    private static bool IsCopyableConstant(LLVMValueRef g)
+    {
+        if (!LLVMIsAFunction(g).IsNull || LLVMIsDeclaration(g) != 0 || LLVMIsGlobalConstant(g) == 0 || LLVMIsThreadLocal(g) != 0 || IsLlvmGlobal(g))
+            return false;
+        // Generated code never folds constant loads from compiler/runtime metadata tables (method tables,
+        // interface maps, generic dictionaries, stack-trace sites, compressed reflection/typeinfo blobs);
+        // keep only string/RVA/array-init and C runtime constant lookup tables copyable across partitions.
+        var name = TakeName(g);
+        return !name.StartsWith("csharpc.", StringComparison.Ordinal)
+            && !name.StartsWith("csrt.", StringComparison.Ordinal)
+            && !name.StartsWith("_CN", StringComparison.Ordinal);
+    }
 
     private static long Rss() => Environment.WorkingSet >> 20;
 
@@ -269,8 +309,12 @@ public static class ParallelOptimize
         while (pos < name.Length && char.IsAsciiDigit(name[pos]) && segs < 3)
         {
             int len = 0;
-            while (pos < name.Length && char.IsAsciiDigit(name[pos])) len = len * 10 + (name[pos++] - '0');
-            if (len <= 0 || pos + len > name.Length) break;
+            while (pos < name.Length && char.IsAsciiDigit(name[pos]))
+            {
+                len = len * 10 + (name[pos++] - '0');
+                if (len > name.Length - pos) return segs > 0 ? name[..end] : name;
+            }
+            if (len <= 0) break;
             pos += len;
             end = pos;
             segs++;
@@ -279,8 +323,8 @@ public static class ParallelOptimize
     }
 
     private static void RunPartition(BitcodeImage image, int partition, PartitionPlan plan,
-        (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached, string pipeline, TargetMachine target, string path, Action<string>? log,
-        bool heapToStack, bool gcConcurrent)
+        (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached, HashSet<string> detachedShared, string pipeline, TargetMachine target, string path, Action<string>? log,
+        bool heapToStack, bool gcConcurrent, SemaphoreSlim parseGate)
     {
         var context = LLVMContextCreate();
         try
@@ -290,7 +334,8 @@ public static class ParallelOptimize
             using var machine = target.CreateSibling();
             var clock = System.Diagnostics.Stopwatch.StartNew();
             LLVMModuleRef m;
-            lock (MemoryBudget.ParseGate)
+            parseGate.Wait();
+            try
             {
                 clock.Restart();
                 m = image.ParseLazy(context, "parallel optimization");
@@ -301,6 +346,7 @@ public static class ParallelOptimize
                 MemoryBudget.ReturnFreedMemory();
                 log?.Invoke($"partition {partition} pruned in {clock.ElapsedMilliseconds} ms, rss {Rss()} MB");
             }
+            finally { parseGate.Release(); }
             try
             {
                 // Per partition: the wrapper is private to each one, so it survives elim-avail-extern where csrt_alloc is only imported.
@@ -312,12 +358,17 @@ public static class ParallelOptimize
                 var h2sCount = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(m, machine) : 0;
                 var h2sMs = clock.ElapsedMilliseconds;
                 if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
-                if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached);
+                if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached, detachedShared);
                 clock.Restart();
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
                 var mergeMs = clock.ElapsedMilliseconds;
                 DropUnusedDeclarations(m);
-                if (target.Triple.Contains("linux", StringComparison.Ordinal)) SectionPerFunction(m);
+                if (target.Triple.Contains("linux", StringComparison.Ordinal))
+                {
+                    EmitAddrsig(m);
+                    SectionPerFunction(m);
+                    SectionPerGlobal(m);
+                }
                 clock.Restart();
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)
                     throw new InvalidOperationException($"LLVM code generation failed: {TakeMessage(error)}");
@@ -367,26 +418,35 @@ public static class ParallelOptimize
         foreach (var g in llvmGlobals) LLVMDeleteGlobal(g);
         if (partition != 0) unsafe { LLVMSetModuleInlineAsm2(m, null, 0); }
         // Strip unowned global initializers now that BitcodeReader will not materialize again;
-        // imports are marked available_externally only afterwards so the inliner keeps their bodies.
+        // elim-avail-extern also destroys the dropped initializer constants and removes dead constant
+        // users so ReturnFreedMemory can reclaim them and DropUnusedDeclarations sees 0 uses.
+        // Imports are marked available_externally only afterwards so the inliner keeps their bodies.
         LlvmModule.RunPasses(m, "elim-avail-extern", target);
         foreach (var value in imported) MakeAvailableExternally(value);
         DropUnusedDeclarations(m);
     }
 
-    /// <summary>TypeDataDetach.Reattach by name, in partition 0 (the stashes' owner); the type data stays hidden-external.</summary>
-    private static void Reattach(LLVMModuleRef m, LLVMTypeRef ptr, (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached)
+    /// <summary>TypeDataDetach.Reattach by name, in partition 0 (the stashes' owner); only globals shared with other partitions become hidden-external.</summary>
+    private static void Reattach(LLVMModuleRef m, LLVMTypeRef ptr, (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached, HashSet<string> detachedShared)
     {
         if (detached.Globals.Count == 0) return;
         var used = LLVMGetNamedGlobal(m, "llvm.compiler.used");
         if (!used.IsNull) LLVMDeleteGlobal(used);
-        foreach (var (name, _) in detached.Globals)
+        foreach (var (name, linkage) in detached.Globals)
         {
             var g = LLVMGetNamedGlobal(m, name);
             var stash = LLVMGetNamedGlobal(m, name + ".detached");
             if (g.IsNull || stash.IsNull) continue;
             LLVMSetInitializer(g, LLVMGetInitializer(stash));
-            LLVMSetLinkage(g, LLVMLinkage.External);
-            LLVMSetVisibility(g, HiddenVisibility);
+            if (detachedShared.Contains(name))
+            {
+                LLVMSetLinkage(g, LLVMLinkage.External);
+                LLVMSetVisibility(g, HiddenVisibility);
+            }
+            else
+            {
+                LLVMSetLinkage(g, linkage);
+            }
             LLVMDeleteGlobal(stash);
         }
         List<LLVMValueRef> previous = [];
@@ -409,6 +469,124 @@ public static class ParallelOptimize
         for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
             if (LLVMIsDeclaration(fn) == 0 && LLVMGetSection(fn) is var section && (section == 0 || System.Runtime.InteropServices.Marshal.PtrToStringUTF8(section) is ""))
                 LLVMSetSection(fn, ".text." + TakeName(fn));
+    }
+
+    /// <summary>
+    /// ELF: a section per constant global (-fdata-sections) so the linker's --gc-sections drops dead
+    /// metadata tables, string literals, and trace sites whose referencing functions were inlined or
+    /// folded away across partitions, while keeping mergeable byte-string sections (.rodata.str1.1) intact.
+    /// </summary>
+    private static void SectionPerGlobal(LLVMModuleRef m)
+    {
+        var relroCache = new Dictionary<LLVMValueRef, bool>();
+        var index = 0;
+        for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
+        {
+            if (LLVMIsDeclaration(g) != 0 || LLVMIsGlobalConstant(g) == 0 || LLVMIsThreadLocal(g) != 0 || IsLlvmGlobal(g)) continue;
+            if (LLVMGetLinkage(g) == LLVMLinkage.Appending) continue;
+            if (LLVMGetSection(g) is var section && section != 0 && System.Runtime.InteropServices.Marshal.PtrToStringUTF8(section) is { Length: > 0 }) continue;
+            var init = LLVMGetInitializer(g);
+            if (init.IsNull) continue;
+            if (HasGlobalReference(init, relroCache))
+                LLVMSetSection(g, $".data.rel.ro.g{index++}");
+            else if (!IsMergeableCString(g, init))
+                LLVMSetSection(g, $".rodata.g{index++}");
+        }
+    }
+
+    private static unsafe bool IsMergeableCString(LLVMValueRef global, LLVMValueRef init)
+    {
+        if (LLVMGetUnnamedAddress(global) != 2 /* LLVMGlobalUnnamedAddr */) return false;
+        if (LLVMIsAConstantDataSequential(init).IsNull || LLVMIsConstantString(init) == 0) return false;
+        var data = LLVMGetAsString(init, out var length);
+        if (data == null || length == 0 || data[length - 1] != 0) return false;
+        if (length <= (nuint)int.MaxValue)
+            return new ReadOnlySpan<byte>(data, (int)(length - 1)).IndexOf((byte)0) < 0;
+        for (nuint i = 0; i < length - 1; i++)
+            if (data[i] == 0) return false;
+        return true;
+    }
+
+    private static bool HasGlobalReference(LLVMValueRef constant, Dictionary<LLVMValueRef, bool> cache)
+    {
+        if (constant.IsNull) return false;
+        if (!LLVMIsAGlobalValue(constant).IsNull) return true;
+        var operands = LLVMGetNumOperands(constant);
+        if (operands == 0) return false;
+        if (cache.TryGetValue(constant, out var known)) return known;
+        for (var i = 0u; i < operands; i++)
+        {
+            var op = LLVMGetOperand(constant, i);
+            if (!op.IsNull && LLVMIsConstant(op) != 0 && HasGlobalReference(op, cache))
+                return cache[constant] = true;
+        }
+        return cache[constant] = false;
+    }
+
+    /// <summary>
+    /// ELF: emit an <c>.llvm_addrsig</c> table naming every function whose address is significant
+    /// (not <c>unnamed_addr</c>), so <c>lld --icf=safe</c> can fold identical <c>unnamed_addr</c>
+    /// functions across partitions while keeping delegates, function pointers, reflection targets,
+    /// and distinct stack-trace LSDAs separate.
+    /// </summary>
+    private static void EmitAddrsig(LLVMModuleRef m)
+    {
+        var sb = new StringBuilder();
+        sb.Append(".addrsig\n");
+        var unnamed = 0;
+        void EmitSymbol(LLVMValueRef value, bool isDecl)
+        {
+            if (isDecl && (LLVMGetFirstUse(value) == 0 || LLVMGetLinkage(value) == LLVMLinkage.ExternalWeak)) return;
+            if (LLVMGetUnnamedAddress(value) == 2 /* LLVMGlobalUnnamedAddr */) return;
+            var name = TakeName(value);
+            if (name.Length == 0)
+            {
+                if (isDecl) return;
+                SetName(value, $"{Prefix}addrsig.{unnamed++}");
+                name = TakeName(value);
+                if (name.Length == 0) return;
+            }
+            if (!isDecl && LLVMGetLinkage(value) == LLVMLinkage.Private)
+                LLVMSetLinkage(value, LLVMLinkage.Internal);
+            if (name[0] == '\x01') name = name[1..];
+            sb.Append(".addrsig_sym \"");
+            foreach (var ch in name)
+            {
+                if (ch is '"' or '\\') sb.Append('\\');
+                sb.Append(ch);
+            }
+            sb.Append("\"\n");
+        }
+        for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+            if (LLVMGetIntrinsicID(fn) == 0) EmitSymbol(fn, LLVMIsDeclaration(fn) != 0);
+        // Non-unnamed_addr globals (method tables, csrt.typeparam.* generic parameters, etc.) carry
+        // pointer identity and must also appear in .llvm_addrsig so lld --icf=safe never folds
+        // byte-identical per-global read-only sections across distinct types.
+        for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
+            if (!IsLlvmGlobal(g) && LLVMIsThreadLocal(g) == 0) EmitSymbol(g, LLVMIsDeclaration(g) != 0);
+        // mergefunc runs right before EmitAddrsig and can introduce aliases; include non-TLS ones so
+        // lld --icf=safe preserves the address identity of any aliased section too.
+        Dictionary<LLVMValueRef, List<LLVMValueRef>>? aliasCache = null;
+        bool IsThreadLocalAlias(LLVMValueRef alias, HashSet<LLVMValueRef> seen)
+        {
+            var cur = alias;
+            while (!LLVMIsAGlobalAlias(cur).IsNull && seen.Add(cur))
+                cur = LLVMAliasGetAliasee(cur);
+            aliasCache ??= new Dictionary<LLVMValueRef, List<LLVMValueRef>>();
+            foreach (var g in GlobalsIn(cur, aliasCache))
+            {
+                if (!LLVMIsAGlobalAlias(g).IsNull && IsThreadLocalAlias(g, seen)) return true;
+                if (!LLVMIsAGlobalVariable(g).IsNull && LLVMIsThreadLocal(g) != 0) return true;
+            }
+            return false;
+        }
+        for (var a = LLVMGetFirstGlobalAlias(m); !a.IsNull; a = LLVMGetNextGlobalAlias(a))
+            if (!IsThreadLocalAlias(a, [])) EmitSymbol(a, isDecl: false);
+        var bytes = Encoding.UTF8.GetBytes(sb.ToString());
+        unsafe
+        {
+            fixed (byte* p = bytes) LLVMAppendModuleInlineAsm(m, p, (nuint)bytes.Length);
+        }
     }
 
     /// <summary>

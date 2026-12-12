@@ -155,6 +155,7 @@ public sealed class Compiler(CompilerOptions options)
             // Escape analysis (#457): not under the nursery or concurrent collectors, whose barriers take a store target that is no
             // alloca for a heap address, and not on WebAssembly (its GC roots are spilled by RootSpilling, after this point).
             var heapToStack = options.StackAllocation && !wasm && !options.GcNursery && !options.GcConcurrent;
+            var gcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm;
             var pipeline = options.SizeLevel switch { 1 => "default<Os>", 2 => "default<Oz>", _ => $"default<O{options.OptLevel}>" };
             if (options.SizeLevel > 0) Optimizations.MarkOptimizeForSize(module, llvm, minimize: options.SizeLevel == 2);
             if (hasCoroutines) Optimizations.KeepStackAddressAggregatesOutOfInliner(module, llvm);
@@ -176,14 +177,14 @@ public sealed class Compiler(CompilerOptions options)
                 prebuiltWeakImports = WeakImports(module);
                 prebuiltObjectBase = Path.Combine(Path.GetTempPath(), $"csharpc-{Environment.ProcessId}-{Path.GetFileNameWithoutExtension(options.OutputPath)}");
                 prebuiltObjects = ParallelOptimize.TryRun(module, detached, pipeline, target, prebuiltObjectBase,
-                    options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack, options.GcConcurrent);
+                    options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack, gcConcurrent);
             }
             if (prebuiltObjects is null)
             {
                 var stackAllocation = heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(module.Ref);
                 module.RunPasses(pipeline, target);
                 var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
-                if (options.GcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
+                if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
                 TypeDataDetach.Reattach(module, detached, target);
                 if (!options.Debug) module.RunPasses("mergefunc,constmerge,globaldce", target);
                 Phase($"optimize ({pipeline}){(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}");

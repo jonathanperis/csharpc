@@ -506,6 +506,7 @@ public sealed partial class ModuleCodeGen
             LlvmContext.Array(Llvm.Ptr, ClassLayout.ObjectSlotCount));
         var global = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "MT"), mtType, constant: true, linkage: LLVMLinkage.Internal);
         layout.MethodTable = global;
+        _pendingKnownStructMts.Enqueue((global, layout.Type));
 
         var table = new PendingStructTable
         {

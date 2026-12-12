@@ -37,6 +37,7 @@ public sealed class CoreLib
     private readonly Dictionary<ISymbol, ISymbol> _cache = new(SymbolEqualityComparer.Default);
     /// <summary>Library types without a shadow (most of them, and every type of an IL assembly): asked on every S()/TypeOf().</summary>
     private readonly HashSet<INamedTypeSymbol> _unmapped = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, string?> _realNameCache = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<(ISymbol Real, ISymbol Shadow), ISymbol?> _definitionMatch = [];
     private INamedTypeSymbol? _intrinsics;
     private bool _intrinsicsResolved;
@@ -145,8 +146,13 @@ public sealed class CoreLib
             if (Resolve(name) is { } shadow) yield return shadow;
     }
 
-    public string? RealNameOf(INamedTypeSymbol type) =>
-        _realByShadowName.Count == 0 || !IsCoreLib(type) ? null : _realByShadowName.GetValueOrDefault(PlainMetadataName(type.OriginalDefinition));
+    public string? RealNameOf(INamedTypeSymbol type)
+    {
+        if (_realByShadowName.Count == 0 || !IsCoreLib(type)) return null;
+        var def = type.OriginalDefinition;
+        if (_realNameCache.TryGetValue(def, out var cached)) return cached;
+        return _realNameCache[def] = _realByShadowName.GetValueOrDefault(PlainMetadataName(def));
+    }
 
     private static string PlainMetadataName(INamedTypeSymbol type) =>
         type.ContainingType is { } outer
