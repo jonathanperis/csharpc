@@ -461,6 +461,16 @@ void csrt_os_thread_name(const char* name);
 bool* csrt_thread_mark_threadpool(void);  // threads.c
 void csrt_thread_threadpool_reset(void);
 
+static inline void note_active_worker(void* self) {
+    if (__atomic_load_n(&s_last_worker, __ATOMIC_RELAXED) == self) {
+        int streak = __atomic_load_n(&s_solo_streak, __ATOMIC_RELAXED);
+        if (streak < 16) __atomic_store_n(&s_solo_streak, streak + 1, __ATOMIC_RELAXED);
+    } else {
+        __atomic_store_n(&s_last_worker, self, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_solo_streak, 1, __ATOMIC_RELAXED);
+    }
+}
+
 static void worker_loop(void) {
     tl_worker = true;
     int self_id = __atomic_fetch_add(&s_local_count, 1, __ATOMIC_RELAXED);
@@ -488,6 +498,7 @@ static void worker_loop(void) {
         if (self_lq && (local_streak < LOCAL_FAIRNESS_CAP || __atomic_load_n(&s_qcount, __ATOMIC_RELAXED) == 0)
             && local_pop(self_lq, &kind, &a, &b, &flow, &has_more_local)) {
             local_streak++;
+            note_active_worker(&self);
             if (has_more_local) maybe_wake_for_local();
             csrt_tl_flow = flow;
             run_item(kind, a, b);
@@ -517,7 +528,7 @@ static void worker_loop(void) {
         // (avoids starving epoll on 2-CPU hosts under concurrent connections), while keeping polling for
         // solo-worker sequential/roundtrip patterns where one worker stays blocked outside the pool (SAEA).
         int other_active = s_workers - s_idle - s_blocked - s_spinning - s_waking - 1;
-        bool cpus_busy = other_active + 1 >= s_cpus && s_solo_streak < 16;
+        bool cpus_busy = other_active + 1 >= s_cpus && __atomic_load_n(&s_solo_streak, __ATOMIC_RELAXED) < 16;
         if (!got && poll && s_pool_spin_ns > 0 && s_spinning == 0 && s_waking == 0 && !cpus_busy) {
             // Poll before sleeping: under load the next item comes within microseconds.
             // Adaptive, as .NET's spin-before-block: a poll that finds work restores the full budget, one that
@@ -585,12 +596,7 @@ static void worker_loop(void) {
             if (!got) got = try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow);
         }
         if (sleep_start && !cpus_busy && now_ns() - sleep_start < s_pool_spin_ns) s_pool_spin_budget_ns = s_pool_spin_ns;
-        if (s_last_worker == &self) {
-            if (s_solo_streak < 16) s_solo_streak++;
-        } else {
-            s_last_worker = &self;
-            s_solo_streak = 1;
-        }
+        note_active_worker(&self);
         // More work than this thread takes and nobody polling for it: wake the next sleeper after unlocking.
         unlock_and_signal((s_qcount > 0 || __atomic_load_n(&s_local_total, __ATOMIC_RELAXED) > 0) && s_spinning == 0 ? wake_worker_locked() : NULL);
         csrt_tl_flow = flow;
