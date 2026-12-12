@@ -1341,8 +1341,8 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef NewArray(ITypeSymbol elementType, LLVMValueRef length, bool clear = true)
     {
         var elementSize = T.Target.SizeOf(T.Storage(elementType));
-        // Arrays of primitives/enums hold no references: a distinct method table lets the GC skip them.
-        var helper = Optimizations.HoldsNoReferences(elementType)
+        // Arrays of pointer-free value types hold no references: a distinct method table lets the GC skip them.
+        var helper = _m.TypeHasNoReferences(elementType)
             ? (clear ? "csrt_new_array_primitive" : "csrt_new_array_primitive_noclear")
             : "csrt_new_array";
         var array = CallRuntime(helper, L.Ptr, [L.I64, L.I64], L.ConstInt(L.I64, (long)elementSize), length);
