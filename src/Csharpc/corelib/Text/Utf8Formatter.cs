@@ -3,6 +3,8 @@
 #nullable disable
 using System;
 using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace CsharpcCoreLib
 {
@@ -116,54 +118,137 @@ namespace CsharpcCoreLib
             return true;
         }
 
+        // "000102...99" for writing two decimal digits per division (same idea as .NET's Number.WriteTwoDigits).
+        private static ReadOnlySpan<byte> TwoDigits =>
+            "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"u8;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int CountDigits(ulong value)
+        {
+            // Fast O(1) decimal digit count without divisions.
+            int digits = 1;
+            uint part;
+            if (value >= 10000000UL)
+            {
+                if (value >= 100000000000000UL)
+                {
+                    part = (uint)(value / 100000000000000UL);
+                    digits += 14;
+                }
+                else
+                {
+                    part = (uint)(value / 10000000UL);
+                    digits += 7;
+                }
+            }
+            else
+            {
+                part = (uint)value;
+            }
+            if (part < 10) return digits;
+            if (part < 100) return digits + 1;
+            if (part < 1000) return digits + 2;
+            if (part < 10000) return digits + 3;
+            if (part < 100000) return digits + 4;
+            if (part < 1000000) return digits + 5;
+            return digits + 6;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryFormatDecimalFast(bool negative, ulong value, Span<byte> destination, out int bytesWritten)
+        {
+            int digits = CountDigits(value);
+            int total = digits + (negative ? 1 : 0);
+            if ((uint)total > (uint)destination.Length)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+            ref byte dst = ref MemoryMarshal.GetReference(destination);
+            if (negative) dst = (byte)'-';
+            int pos = total;
+            ref byte pairTable = ref MemoryMarshal.GetReference(TwoDigits);
+            while (value >= 100UL)
+            {
+                ulong q = value / 100UL;
+                int rem = (int)(value - q * 100UL);
+                value = q;
+                pos -= 2;
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, pos), Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref pairTable, rem * 2)));
+            }
+            if (value >= 10UL)
+            {
+                int rem = (int)value;
+                pos -= 2;
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, pos), Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref pairTable, rem * 2)));
+            }
+            else
+            {
+                Unsafe.Add(ref dst, pos - 1) = (byte)('0' + (int)value);
+            }
+            bytesWritten = total;
+            return true;
+        }
+
         private static bool TryFormatInteger(bool negative, ulong magnitude, ulong bits, Span<byte> destination, out int bytesWritten, StandardFormat format)
         {
+            if (format.IsDefault) return TryFormatDecimalFast(negative, magnitude, destination, out bytesWritten);
             bytesWritten = 0;
-            char symbol = format.IsDefault ? 'G' : format.Symbol;
+            char symbol = format.Symbol;
             int precision = format.HasPrecision ? format.Precision : 0;
-            if (symbol is 'G' or 'g' or 'D' or 'd' or 'X' or 'x')
+            if (symbol is 'G' or 'g' or 'D' or 'd')
             {
-                // Digits written in place (invariant: '-' and ASCII digits; hex of the value's own bits).
-                bool hex = symbol is 'X' or 'x';
-                ulong v = hex ? bits : magnitude;
-                if (hex) negative = false;
-                ulong radix = hex ? 16UL : 10UL;
-                int count = 1;
-                for (ulong rest = v; rest >= radix; rest /= radix) count++;
+                if (precision == 0) return TryFormatDecimalFast(negative, magnitude, destination, out bytesWritten);
+                int count = CountDigits(magnitude);
                 int total = Math.Max(count, precision) + (negative ? 1 : 0);
-                if (destination.Length < total) return false;
+                if ((uint)total > (uint)destination.Length) return false;
+                ref byte dst = ref MemoryMarshal.GetReference(destination);
                 int first = 0;
-                if (negative) destination[first++] = (byte)'-';
-                for (int i = total - 1; i >= first; i--)
+                if (negative) dst = (byte)'-';
+                if (negative) first = 1;
+                int pos = total;
+                ulong v = magnitude;
+                ref byte pairTable = ref MemoryMarshal.GetReference(TwoDigits);
+                while (v >= 100UL)
                 {
-                    int digit = (int)(v % radix);
-                    v /= radix;
-                    destination[i] = (byte)(digit < 10 ? '0' + digit : (symbol == 'X' ? 'A' : 'a') + digit - 10);
+                    ulong q = v / 100UL;
+                    int rem = (int)(v - q * 100UL);
+                    v = q;
+                    pos -= 2;
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, pos), Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref pairTable, rem * 2)));
+                }
+                if (v >= 10UL)
+                {
+                    pos -= 2;
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, pos), Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref pairTable, (int)v * 2)));
+                }
+                else
+                {
+                    Unsafe.Add(ref dst, --pos) = (byte)('0' + (int)v);
+                }
+                while (pos > first) Unsafe.Add(ref dst, --pos) = (byte)'0';
+                bytesWritten = total;
+                return true;
+            }
+            if (symbol is 'X' or 'x')
+            {
+                ulong v = bits;
+                int count = 1;
+                for (ulong rest = v; rest >= 16UL; rest >>= 4) count++;
+                int total = Math.Max(count, precision);
+                if ((uint)total > (uint)destination.Length) return false;
+                ref byte dst = ref MemoryMarshal.GetReference(destination);
+                int hexBase = symbol == 'X' ? 'A' - 10 : 'a' - 10;
+                for (int i = total - 1; i >= 0; i--)
+                {
+                    int digit = (int)(v & 15UL);
+                    v >>= 4;
+                    Unsafe.Add(ref dst, i) = (byte)(digit < 10 ? '0' + digit : hexBase + digit);
                 }
                 bytesWritten = total;
                 return true;
             }
-            string digits;
-            switch (symbol)
-            {
-                case 'G' or 'g' or 'D' or 'd':
-                    digits = magnitude.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    break;
-                case 'X' or 'x':
-                    digits = bits.ToString(symbol == 'X' ? "X" : "x", System.Globalization.CultureInfo.InvariantCulture);
-                    negative = false;
-                    break;
-                default:
-                    throw new NotSupportedException("Utf8Formatter standard format '" + symbol + "' is not supported by csharpc yet.");
-            }
-            if (digits.Length < precision) digits = new string('0', precision - digits.Length) + digits;
-            int length = digits.Length + (negative ? 1 : 0);
-            if (destination.Length < length) return false;
-            int at = 0;
-            if (negative) destination[at++] = (byte)'-';
-            for (int i = 0; i < digits.Length; i++) destination[at++] = (byte)digits[i];
-            bytesWritten = length;
-            return true;
+            throw new NotSupportedException("Utf8Formatter standard format '" + symbol + "' is not supported by csharpc yet.");
         }
     }
 }
