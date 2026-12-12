@@ -34,10 +34,12 @@ public sealed partial class FunctionCodeGen
     private ExactLocals? _exactLocals;
 
     /// <summary>The direct implementation a virtual call to <paramref name="target"/> reaches when its receiver's exact class is known; null otherwise.</summary>
-    private IMethodSymbol? ExactReceiverImplementation(IMethodSymbol target, IOperation? receiver)
+    private IMethodSymbol? ExactReceiverImplementation(IMethodSymbol target, IOperation? receiver) =>
+        receiver is null || target.IsGenericMethod ? null : ExactClassImplementation(target, ExactClassOf(receiver, []));
+
+    private IMethodSymbol? ExactClassImplementation(IMethodSymbol target, ITypeSymbol? exactType)
     {
-        if (receiver is null || target.IsGenericMethod) return null;
-        if (ExactClassOf(receiver, []) is not { } exact || exact.IsGenericType || exact.IsAbstract) return null;
+        if (target.IsGenericMethod || exactType is not INamedTypeSymbol { TypeKind: TypeKind.Class, IsGenericType: false, IsAbstract: false } exact) return null;
         if (TypeSubstitution.IsGenericContext(exact) || target.ContainingType is not INamedTypeSymbol owner || !ModuleCodeGen.DerivesFromOrEquals(exact, owner)) return null;
         var implementation = ModuleCodeGen.ResolveSlot(exact, ClassLayout.RootOf(target.OriginalDefinition));
         return implementation is { IsAbstract: false } && _m.IsUserMethod(implementation) ? implementation : null;

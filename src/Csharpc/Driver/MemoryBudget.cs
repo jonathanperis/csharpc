@@ -64,7 +64,7 @@ internal static class MemoryBudget
     /// constants survive the pruning) and its optimizer's or code generator's data: <see cref="WorkerBytesPerImageByte"/>.
     /// The budget is 90 % of the memory the process may use (the machine's, or its container's), or CSHARPC_MEMORY_MB.
     /// </summary>
-    private static long BudgetBytes() =>
+    internal static long BudgetBytes() =>
         Environment.GetEnvironmentVariable("CSHARPC_MEMORY_MB") is { Length: > 0 } text && long.TryParse(text, out var mb) && mb > 0
             ? mb << 20
             : (long)(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes * 0.9);
