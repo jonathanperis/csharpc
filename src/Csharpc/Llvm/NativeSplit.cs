@@ -15,8 +15,11 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void LLVMSetComdat(LLVMValueRef global, nint comdat);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAGlobalValue(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetFirstGlobalAlias(LLVMModuleRef m);
+    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetNextGlobalAlias(LLVMValueRef alias);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetFirstGlobalIFunc(LLVMModuleRef m);
     [LibraryImport(Lib)] public static partial void LLVMSetModuleInlineAsm2(LLVMModuleRef m, byte* asm, nuint length);
+    [LibraryImport(Lib)] public static partial void LLVMAppendModuleInlineAsm(LLVMModuleRef m, byte* asm, nuint length);
+    [LibraryImport(Lib)] public static partial int LLVMGetUnnamedAddress(LLVMValueRef global);
     [LibraryImport(Lib)] public static partial LLVMMemoryBufferRef LLVMWriteBitcodeToMemoryBuffer(LLVMModuleRef m);
     [LibraryImport(Lib)] public static partial byte* LLVMGetBufferStart(LLVMMemoryBufferRef buffer);
     [LibraryImport(Lib)] public static partial nuint LLVMGetBufferSize(LLVMMemoryBufferRef buffer);
