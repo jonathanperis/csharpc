@@ -172,12 +172,11 @@ const { base, totalDocs } = Astro.props;
           });
         }
 
-        let headingHitsForDoc = 0;
+        const headingHits = [];
         for (const [headingText, slug] of doc.h || []) {
           const hScore = scoreText(headingText, tokens, trimmed);
-          if (hScore > 0 && headingHitsForDoc < 3) {
-            headingHitsForDoc++;
-            hits.push({
+          if (hScore > 0) {
+            headingHits.push({
               score: hScore + 12,
               title: headingText,
               sub: `${titleLabel} › #${slug}`,
@@ -185,6 +184,10 @@ const { base, totalDocs } = Astro.props;
               href: `${doc.u}#${slug}`,
             });
           }
+        }
+        headingHits.sort((a, b) => b.score - a.score);
+        for (let i = 0; i < Math.min(3, headingHits.length); i++) {
+          hits.push(headingHits[i]);
         }
       }
 

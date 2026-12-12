@@ -95,6 +95,7 @@ const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFile
           <a
             href={`#${a.key}`}
             class="mobile-dist-seg"
+            data-jump-area={a.key}
             style={`flex-grow: ${a.lines}; background: ${swatchFill(a.key)}`}
             title={`${a.name}: ${fmt(a.lines)} lines (${pct(a.lines)})`}
             aria-label={`${a.name}: ${fmt(a.lines)} lines (${pct(a.lines)})`}
@@ -103,7 +104,7 @@ const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFile
       </div>
       <div class="mobile-dist-grid">
         {areas.map((a) => (
-          <a href={`#${a.key}`} class="mobile-dist-item">
+          <a href={`#${a.key}`} class="mobile-dist-item" data-jump-area={a.key}>
             <i style={`background: ${swatchFill(a.key)}`}></i>
             <span>{a.name}</span>
             <em>{pct(a.lines)}</em>
@@ -353,16 +354,52 @@ const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFile
     applySpotlight(null);
   }
 
+  function ensureTargetVisible(targetId: string): boolean {
+    const el = document.getElementById(targetId);
+    const card = el?.closest<HTMLElement>('[data-area-card]');
+    const areaKey = card?.dataset.areaCard;
+    if (areaKey && activeFilter !== 'all' && activeFilter !== areaKey) {
+      setFilter('all');
+      return true;
+    }
+    return false;
+  }
+
   function jumpTo(targetId: string, areaKey: string) {
     if (activeFilter !== 'all' && activeFilter !== areaKey) setFilter('all');
     const target = document.getElementById(targetId);
     if (!target) return;
-    target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+    const block = target.matches('[data-area-card]') ? 'start' : 'center';
+    target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block });
     target.classList.remove('is-targeted');
     void target.offsetWidth;
     target.classList.add('is-targeted');
     window.setTimeout(() => target.classList.remove('is-targeted'), 1600);
   }
+
+  document.querySelectorAll<HTMLAnchorElement>('[data-jump-area]').forEach((link) => {
+    link.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      const areaKey = link.dataset.jumpArea;
+      if (!areaKey) return;
+      e.preventDefault();
+      ensureTargetVisible(areaKey);
+      if (window.location.hash !== `#${areaKey}`) {
+        history.pushState(null, '', `#${areaKey}`);
+      }
+      jumpTo(areaKey, areaKey);
+    });
+  });
+
+  window.addEventListener('hashchange', () => {
+    const raw = window.location.hash.slice(1);
+    if (!raw) return;
+    let id = raw;
+    try { id = decodeURIComponent(raw); } catch { /* keep raw */ }
+    if (ensureTargetVisible(id)) {
+      document.getElementById(id)?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+    }
+  });
 
   svg?.querySelectorAll<SVGElement>('.tm-tile, .tm-header').forEach((node) => {
     const activate = () => {

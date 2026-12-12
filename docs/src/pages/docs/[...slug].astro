@@ -149,6 +149,14 @@ const description = firstPara
       const sidebarClose = document.getElementById('sidebarClose');
       const overlay = document.getElementById('overlay');
       const mainWrap = document.getElementById('docMainWrap');
+      const searchDialog = document.getElementById('searchDialog');
+      const drawerBackground = [
+        document.querySelector('.skip-link'),
+        document.querySelector('.mobile-header'),
+        mainWrap,
+        document.querySelector('.toc-rail'),
+        document.getElementById('floatingTop'),
+      ].filter(Boolean);
       const mobileMq = window.matchMedia('(max-width: 768px)');
       const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -160,7 +168,9 @@ const description = firstPara
         overlay.classList.toggle('open', next);
         document.documentElement.classList.toggle('drawer-open', next);
         if (menuToggle) menuToggle.setAttribute('aria-expanded', String(next));
-        if (mainWrap && 'inert' in mainWrap) mainWrap.inert = next;
+        drawerBackground.forEach((el) => {
+          if ('inert' in el) el.inert = next;
+        });
         if (next) {
           (sidebarClose || sidebar.querySelector('a, button, input'))?.focus();
         } else if (menuToggle && sidebar.contains(document.activeElement)) {
@@ -175,7 +185,7 @@ const description = firstPara
         if (!e.matches) setDrawer(false);
       });
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && sidebar?.classList.contains('open')) {
+        if (e.key === 'Escape' && sidebar?.classList.contains('open') && !searchDialog?.open) {
           setDrawer(false);
         }
       });
