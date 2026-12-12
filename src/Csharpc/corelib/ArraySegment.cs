@@ -60,12 +60,12 @@ namespace CsharpcCoreLib
         {
             get
             {
-                if ((uint)index >= (uint)_count) ThrowIndexMustBeLess();
+                if ((uint)index >= (uint)_count) ThrowHelper.IndexOutOfRange();
                 return _array[_offset + index];
             }
             set
             {
-                if ((uint)index >= (uint)_count) ThrowIndexMustBeLess();
+                if ((uint)index >= (uint)_count) ThrowHelper.IndexOutOfRange();
                 _array[_offset + index] = value;
             }
         }
@@ -90,7 +90,7 @@ namespace CsharpcCoreLib
         public void CopyTo(ArraySegment<T> destination)
         {
             ThrowInvalidOperationIfDefault();
-            if (destination.Array == null) ThrowNullArray();
+            if (destination.Array == null) ThrowHelper.UnderlyingArrayNull();
             if (_count > destination.Count) throw new ArgumentException("Destination is too short.", "destination");
             System.Array.Copy(_array, _offset, destination.Array, destination.Offset, _count);
         }
@@ -103,14 +103,14 @@ namespace CsharpcCoreLib
         public ArraySegment<T> Slice(int index)
         {
             ThrowInvalidOperationIfDefault();
-            if ((uint)index > (uint)_count) ThrowIndexMustBeLessOrEqual();
+            if ((uint)index > (uint)_count) ThrowHelper.IndexOutOfRangeOrEqual();
             return new ArraySegment<T>(_array, _offset + index, _count - index);
         }
 
         public ArraySegment<T> Slice(int index, int count)
         {
             ThrowInvalidOperationIfDefault();
-            if ((uint)index > (uint)_count || (uint)count > (uint)(_count - index)) ThrowIndexMustBeLessOrEqual();
+            if ((uint)index > (uint)_count || (uint)count > (uint)(_count - index)) ThrowHelper.IndexOutOfRangeOrEqual();
             return new ArraySegment<T>(_array, _offset + index, count);
         }
 
@@ -137,13 +137,13 @@ namespace CsharpcCoreLib
             get
             {
                 ThrowInvalidOperationIfDefault();
-                if (index < 0 || index >= _count) ThrowIndexMustBeLess();
+                if (index < 0 || index >= _count) ThrowHelper.IndexOutOfRange();
                 return _array[_offset + index];
             }
             set
             {
                 ThrowInvalidOperationIfDefault();
-                if (index < 0 || index >= _count) ThrowIndexMustBeLess();
+                if (index < 0 || index >= _count) ThrowHelper.IndexOutOfRange();
                 _array[_offset + index] = value;
             }
         }
@@ -164,7 +164,7 @@ namespace CsharpcCoreLib
             get
             {
                 ThrowInvalidOperationIfDefault();
-                if (index < 0 || index >= _count) ThrowIndexMustBeLess();
+                if (index < 0 || index >= _count) ThrowHelper.IndexOutOfRange();
                 return _array[_offset + index];
             }
         }
@@ -198,16 +198,8 @@ namespace CsharpcCoreLib
 
         private void ThrowInvalidOperationIfDefault()
         {
-            if (_array == null) ThrowNullArray();
+            if (_array == null) ThrowHelper.UnderlyingArrayNull();
         }
-
-        private static void ThrowNullArray() => throw new InvalidOperationException("The underlying array is null.");
-
-        private static void ThrowIndexMustBeLess() =>
-            throw new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the size of the collection.");
-
-        private static void ThrowIndexMustBeLessOrEqual() =>
-            throw new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than or equal to the size of the collection.");
 
         [Shadows("System.ArraySegment`1+Enumerator")]
         public struct Enumerator : IEnumerator<T>

@@ -4,41 +4,92 @@
 // format characters throw FormatException as in .NET.
 #nullable disable
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace CsharpcCoreLib
 {
     [ShadowMembers("System.Buffers.Text.Utf8Parser")]
     internal static class Utf8ParserImpl
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool CheckFormat(char standardFormat, out bool hex)
         {
-            hex = false;
             switch (standardFormat)
             {
-                case '\0': case 'G': case 'g': case 'D': case 'd': return true;
+                case '\0': case 'G': case 'g': case 'D': case 'd': hex = false; return true;
                 case 'X': case 'x': hex = true; return true;
-                case 'N': case 'n': throw new NotSupportedException("Utf8Parser with the 'N' format is not supported by csharpc yet.");
-                default: throw new FormatException("Format specifier was invalid.");
+                default: return CheckFormatSlow(standardFormat, out hex);
             }
         }
 
-        // Magnitude of a decimal or hexadecimal run of digits, with overflow detection past `limit`.
-        private static bool Digits(ReadOnlySpan<byte> source, int start, bool hex, ulong limit, out ulong value, out int end)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool CheckFormatSlow(char standardFormat, out bool hex)
         {
-            value = 0;
-            end = start;
-            bool overflow = false;
-            while (end < source.Length)
+            hex = false;
+            if (standardFormat is 'N' or 'n')
+                throw new NotSupportedException("Utf8Parser with the 'N' format is not supported by csharpc yet.");
+            throw new FormatException("Format specifier was invalid.");
+        }
+
+        // Magnitude of a decimal run of digits, with overflow detection past `limit` (no per-digit division).
+        private static bool DecimalDigits(ReadOnlySpan<byte> source, int start, ulong limit, out ulong value, out int end)
+        {
+            ulong acc = 0;
+            int len = source.Length;
+            int i = start;
+            ulong maxBeforeMul = limit / 10UL;
+            uint maxLastDigit = (uint)(limit - maxBeforeMul * 10UL);
+            ref byte p = ref MemoryMarshal.GetReference(source);
+            while (i < len)
             {
-                int d = source[end];
-                int digit = d >= '0' && d <= '9' ? d - '0' : hex && d >= 'a' && d <= 'f' ? d - 'a' + 10 : hex && d >= 'A' && d <= 'F' ? d - 'A' + 10 : -1;
-                if (digit < 0) break;
-                ulong radix = hex ? 16UL : 10UL;
-                if (value > (limit - (ulong)digit) / radix) overflow = true;
-                else value = value * radix + (ulong)digit;
-                end++;
+                uint digit = (uint)(Unsafe.Add(ref p, i) - '0');
+                if (digit > 9U) break;
+                if (acc >= maxBeforeMul && (acc > maxBeforeMul || digit > maxLastDigit))
+                {
+                    value = 0;
+                    end = start;
+                    return false;
+                }
+                acc = acc * 10UL + digit;
+                i++;
             }
-            return end > start && !overflow;
+            value = acc;
+            end = i;
+            return i > start;
+        }
+
+        // Magnitude of a hexadecimal run of digits, with overflow detection past `limit` (always 2^k - 1).
+        private static bool HexDigits(ReadOnlySpan<byte> source, int start, ulong limit, out ulong value, out int end)
+        {
+            ulong acc = 0;
+            int len = source.Length;
+            int i = start;
+            ulong maxBeforeShift = limit >> 4;
+            ref byte p = ref MemoryMarshal.GetReference(source);
+            while (i < len)
+            {
+                byte b = Unsafe.Add(ref p, i);
+                uint digit;
+                if ((uint)(b - '0') <= 9U) digit = (uint)(b - '0');
+                else
+                {
+                    uint lower = (uint)((b | 0x20) - 'a');
+                    if (lower <= 5U) digit = lower + 10U;
+                    else break;
+                }
+                if (acc > maxBeforeShift)
+                {
+                    value = 0;
+                    end = start;
+                    return false;
+                }
+                acc = (acc << 4) | digit;
+                i++;
+            }
+            value = acc;
+            end = i;
+            return i > start;
         }
 
         public static bool TryParse(ReadOnlySpan<byte> source, out sbyte value, out int bytesConsumed, char standardFormat = default)
@@ -48,13 +99,13 @@ namespace CsharpcCoreLib
             if (hex)
             {
                 // 'X' reads the two's complement bits, as .NET's TryParseSByteX & co. do.
-                if (!Digits(source, 0, true, 0xFFUL, out ulong bits, out int hexEnd)) return false;
+                if (!HexDigits(source, 0, 0xFFUL, out ulong bits, out int hexEnd)) return false;
                 value = unchecked((sbyte)bits); bytesConsumed = hexEnd; return true;
             }
             int i = 0;
             bool negative = false;
             if (source.Length > 0 && (source[0] == '-' || source[0] == '+')) { negative = source[0] == '-'; i = 1; }
-            if (!Digits(source, i, false, negative ? 128UL : 127UL, out ulong magnitude, out int end)) return false;
+            if (!DecimalDigits(source, i, negative ? 128UL : 127UL, out ulong magnitude, out int end)) return false;
             value = negative ? unchecked((sbyte)(0 - (long)magnitude)) : (sbyte)magnitude;
             bytesConsumed = end;
             return true;
@@ -67,13 +118,13 @@ namespace CsharpcCoreLib
             if (hex)
             {
                 // 'X' reads the two's complement bits, as .NET's TryParseSByteX & co. do.
-                if (!Digits(source, 0, true, 0xFFFFUL, out ulong bits, out int hexEnd)) return false;
+                if (!HexDigits(source, 0, 0xFFFFUL, out ulong bits, out int hexEnd)) return false;
                 value = unchecked((short)bits); bytesConsumed = hexEnd; return true;
             }
             int i = 0;
             bool negative = false;
             if (source.Length > 0 && (source[0] == '-' || source[0] == '+')) { negative = source[0] == '-'; i = 1; }
-            if (!Digits(source, i, false, negative ? 32768UL : 32767UL, out ulong magnitude, out int end)) return false;
+            if (!DecimalDigits(source, i, negative ? 32768UL : 32767UL, out ulong magnitude, out int end)) return false;
             value = negative ? unchecked((short)(0 - (long)magnitude)) : (short)magnitude;
             bytesConsumed = end;
             return true;
@@ -86,13 +137,13 @@ namespace CsharpcCoreLib
             if (hex)
             {
                 // 'X' reads the two's complement bits, as .NET's TryParseSByteX & co. do.
-                if (!Digits(source, 0, true, 0xFFFFFFFFUL, out ulong bits, out int hexEnd)) return false;
+                if (!HexDigits(source, 0, 0xFFFFFFFFUL, out ulong bits, out int hexEnd)) return false;
                 value = unchecked((int)bits); bytesConsumed = hexEnd; return true;
             }
             int i = 0;
             bool negative = false;
             if (source.Length > 0 && (source[0] == '-' || source[0] == '+')) { negative = source[0] == '-'; i = 1; }
-            if (!Digits(source, i, false, negative ? 2147483648UL : 2147483647UL, out ulong magnitude, out int end)) return false;
+            if (!DecimalDigits(source, i, negative ? 2147483648UL : 2147483647UL, out ulong magnitude, out int end)) return false;
             value = negative ? unchecked((int)(0 - (long)magnitude)) : (int)magnitude;
             bytesConsumed = end;
             return true;
@@ -105,13 +156,13 @@ namespace CsharpcCoreLib
             if (hex)
             {
                 // 'X' reads the two's complement bits, as .NET's TryParseSByteX & co. do.
-                if (!Digits(source, 0, true, 0xFFFFFFFFFFFFFFFFUL, out ulong bits, out int hexEnd)) return false;
+                if (!HexDigits(source, 0, 0xFFFFFFFFFFFFFFFFUL, out ulong bits, out int hexEnd)) return false;
                 value = unchecked((long)bits); bytesConsumed = hexEnd; return true;
             }
             int i = 0;
             bool negative = false;
             if (source.Length > 0 && (source[0] == '-' || source[0] == '+')) { negative = source[0] == '-'; i = 1; }
-            if (!Digits(source, i, false, negative ? 9223372036854775808UL : 9223372036854775807UL, out ulong magnitude, out int end)) return false;
+            if (!DecimalDigits(source, i, negative ? 9223372036854775808UL : 9223372036854775807UL, out ulong magnitude, out int end)) return false;
             value = negative ? unchecked((long)(0 - (long)magnitude)) : (long)magnitude;
             bytesConsumed = end;
             return true;
@@ -121,9 +172,8 @@ namespace CsharpcCoreLib
         {
             value = 0; bytesConsumed = 0;
             CheckFormat(standardFormat, out bool hex);
-            int i = 0;
-
-            if (!Digits(source, i, hex, 255UL, out ulong magnitude, out int end)) return false;
+            bool ok = hex ? HexDigits(source, 0, 255UL, out ulong magnitude, out int end) : DecimalDigits(source, 0, 255UL, out magnitude, out end);
+            if (!ok) return false;
             value = (byte)magnitude;
             bytesConsumed = end;
             return true;
@@ -133,9 +183,8 @@ namespace CsharpcCoreLib
         {
             value = 0; bytesConsumed = 0;
             CheckFormat(standardFormat, out bool hex);
-            int i = 0;
-
-            if (!Digits(source, i, hex, 65535UL, out ulong magnitude, out int end)) return false;
+            bool ok = hex ? HexDigits(source, 0, 65535UL, out ulong magnitude, out int end) : DecimalDigits(source, 0, 65535UL, out magnitude, out end);
+            if (!ok) return false;
             value = (ushort)magnitude;
             bytesConsumed = end;
             return true;
@@ -145,9 +194,8 @@ namespace CsharpcCoreLib
         {
             value = 0; bytesConsumed = 0;
             CheckFormat(standardFormat, out bool hex);
-            int i = 0;
-
-            if (!Digits(source, i, hex, 4294967295UL, out ulong magnitude, out int end)) return false;
+            bool ok = hex ? HexDigits(source, 0, 4294967295UL, out ulong magnitude, out int end) : DecimalDigits(source, 0, 4294967295UL, out magnitude, out end);
+            if (!ok) return false;
             value = (uint)magnitude;
             bytesConsumed = end;
             return true;
@@ -278,10 +326,9 @@ namespace CsharpcCoreLib
         {
             value = 0; bytesConsumed = 0;
             CheckFormat(standardFormat, out bool hex);
-            int i = 0;
-
-            if (!Digits(source, i, hex, 18446744073709551615UL, out ulong magnitude, out int end)) return false;
-            value = (ulong)magnitude;
+            bool ok = hex ? HexDigits(source, 0, 18446744073709551615UL, out ulong magnitude, out int end) : DecimalDigits(source, 0, 18446744073709551615UL, out magnitude, out end);
+            if (!ok) return false;
+            value = magnitude;
             bytesConsumed = end;
             return true;
         }

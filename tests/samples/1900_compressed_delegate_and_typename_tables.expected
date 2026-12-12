@@ -1,0 +1,10 @@
+static0: DelegateHost.M00(a:Int32,b=d0) attrs=m00,p0
+static39: DelegateHost.M39 ret=Int32 static=True val=42
+vdel0: GenericWorker`1.Run(x)
+vdel45: GenericWorker`1.Run
+idel10: GenericWorker`1.Run
+tnCount=153
+tn0=True
+tn40=True
+tnLast=True
+openParam=True

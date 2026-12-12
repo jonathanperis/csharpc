@@ -63,6 +63,17 @@ namespace CsharpcCoreLib
 
         public static bool IList_get_IsReadOnly(Array a) => false;
         public static bool IList_get_IsFixedSize(Array a) => true;
+        public static object IList_get_Item_ValueType(Array a, int index)
+        {
+            if ((uint)index >= (uint)a.Length) throw new IndexOutOfRangeException();
+            return CoreIntrinsics.csrt_array_box_element(a, index);
+        }
+        public static void IList_set_Item_ValueType(Array a, int index, object value)
+        {
+            if ((uint)index >= (uint)a.Length) throw new IndexOutOfRangeException();
+            if (!CoreIntrinsics.csrt_array_unbox_element(a, index, value))
+                throw new InvalidCastException("Object cannot be stored in an array of this type.");
+        }
         public static int IList_Add(Array a, object value) => throw new NotSupportedException("Collection was of a fixed size.");
         public static bool IList_Contains(Array a, object value) => IList_IndexOf(a, value) >= 0;
         public static void IList_Clear(Array a) => CoreIntrinsics.ClearTaggedArray(a);
@@ -286,16 +297,14 @@ namespace CsharpcCoreLib
         // IndexOutOfRangeException.
         public static T IList1_get_Item(T[] a, int index)
         {
-            if ((uint)index >= (uint)a.Length) ThrowIndexMustBeLess();
+            if ((uint)index >= (uint)a.Length) ThrowHelper.IndexOutOfRange();
             return a[index];
         }
         public static void IList1_set_Item(T[] a, int index, T value)
         {
-            if ((uint)index >= (uint)a.Length) ThrowIndexMustBeLess();
+            if ((uint)index >= (uint)a.Length) ThrowHelper.IndexOutOfRange();
             a[index] = value;
         }
-        private static void ThrowIndexMustBeLess() =>
-            throw new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the size of the collection.");
         public static int IList1_IndexOf(T[] a, T item)
         {
             // CoreCLR runs reference-type arrays' IList<T> through shared (__Canon) code that compares with
@@ -317,7 +326,7 @@ namespace CsharpcCoreLib
         public static int IReadOnlyCollection1_get_Count(T[] a) => a.Length;
         public static T IReadOnlyList1_get_Item(T[] a, int index)
         {
-            if ((uint)index >= (uint)a.Length) ThrowIndexMustBeLess();
+            if ((uint)index >= (uint)a.Length) ThrowHelper.IndexOutOfRange();
             return a[index];
         }
     }

@@ -5,14 +5,14 @@ using Csharpc.Llvm;
 namespace Csharpc.CodeGen;
 
 /// <summary>
-/// Chunked RFC 1951 DEFLATE UTF-8 pool for <c>csrt_MethodTable.name</c>: long type names (&gt;= 24 chars)
+/// Chunked RFC 1951 DEFLATE UTF-8 pool for <c>csrt_MethodTable.name</c>: type names (&gt;= 12 chars)
 /// are encoded as integer pool indices (<c>CSRT_MT_COMPRESSED_NAME</c> in <c>mt-&gt;flags</c>, zero link-time
-/// relocations) and packed into 16 KiB DEFLATE chunks in <c>.rodata</c>. Short names stay direct C-strings
-/// so tiny binaries carry neither pool tables nor inflater.
+/// relocations) and packed into 16 KiB DEFLATE chunks in <c>.rodata</c>. Short names and small binaries
+/// below <see cref="MtNameWarmupBytes"/> stay direct C-strings so tiny binaries carry neither pool tables nor inflater.
 /// </summary>
 public sealed partial class ModuleCodeGen
 {
-    private const int MtNameMinLength = 24;
+    private const int MtNameMinLength = 12;
     private const int MtNameWarmupBytes = 4096;
     private const int MtNameChunkTarget = 16384;
     private const int MtNameMaxChunks = 131071;
