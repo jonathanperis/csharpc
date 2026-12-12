@@ -216,7 +216,7 @@ public sealed partial class FunctionCodeGen
         _b.PositionAtEnd(notNull);
         _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, _b.Load(L.Ptr, other), methodTable), compare, mismatch);
         _b.PositionAtEnd(mismatch);
-        CallCoreLib("ThrowHelper", "EnumCompareMismatch", other, _m.StringLiteral(Mangler.MetadataName(enumType)));
+        CallCoreLib("ThrowHelper", "EnumCompareMismatch", other, _m.LoadStringLiteral(_b, Mangler.MetadataName(enumType), cold: true));
         _b.Ret(L.ConstInt(L.I32, 0)); // reached only on wasm32, where the exception is pending
         _b.PositionAtEnd(compare);
         LLVMValueRef Payload(LLVMValueRef box) => LoadValue(_b.InBoundsGep(L.I8, box, [L.ConstInt(L.I64, 8)]), underlying);

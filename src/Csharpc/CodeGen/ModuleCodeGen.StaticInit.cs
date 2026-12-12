@@ -25,7 +25,7 @@ namespace Csharpc.CodeGen;
 /// </summary>
 public sealed partial class ModuleCodeGen
 {
-    public sealed record ClassInit(INamedTypeSymbol Type, LLVMValueRef State, LLVMValueRef Body, LLVMValueRef Arg, LLVMValueRef Message, bool Precise, LoweredFunction? WrapperBody);
+    public sealed record ClassInit(INamedTypeSymbol Type, LLVMValueRef State, LLVMValueRef Body, LLVMValueRef Arg, LLVMValueRef TypeName, bool Precise, LoweredFunction? WrapperBody);
 
     private readonly Dictionary<INamedTypeSymbol, ClassInit?> _classInits = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ClassInit, LLVMValueRef> _classInitDescs = [];
@@ -35,7 +35,7 @@ public sealed partial class ModuleCodeGen
     private bool _pendingClassInitSlow;
     private bool _pendingClassInitSlowDesc;
 
-    /// <summary>Layout of csrt.cctor.desc: { state, body, arg, message } for shared generic class-init checks.</summary>
+    /// <summary>Layout of csrt.cctor.desc: { state, body, arg, typeName } for shared generic class-init checks.</summary>
     internal LLVMTypeRef ClassInitDescType => Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
 
     /// <summary>Shared slow path for every class initializer: csrt_class_init_begin -> csrt_call_catching_void(body, arg) -> end / throw TIE.</summary>
@@ -68,7 +68,7 @@ public sealed partial class ModuleCodeGen
     internal LLVMValueRef ClassInitDescriptor(ClassInit init)
     {
         if (_classInitDescs.TryGetValue(init, out var existing)) return existing;
-        var desc = Llvm.ConstStruct(init.State, init.Body, init.Arg, init.Message);
+        var desc = Llvm.ConstStruct(init.State, init.Body, init.Arg, init.TypeName);
         var g = Module.AddGlobal("csrt.cctor.desc." + Mangler.MetadataName(init.Type), ClassInitDescType, desc, constant: true, linkage: LLVMLinkage.Internal);
         Native.LLVMSetUnnamedAddress(g, 2);
         return _classInitDescs[init] = g;
@@ -188,7 +188,7 @@ public sealed partial class ModuleCodeGen
         var stateType = Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr);
         var state = Module.AddGlobal("csrt.cctor.state." + name, stateType, LlvmContext.Null(stateType), linkage: LLVMLinkage.Internal);
         Native.LLVMSetAlignment(state, 8);
-        var message = StringLiteral($"The type initializer for '{Mangler.MetadataName(type.OriginalDefinition)}' threw an exception."); // .NET names the definition (Broken`1)
+        var typeName = CString(Mangler.MetadataName(type.OriginalDefinition)); // .NET names the definition (Broken`1); formatted lazily on throw
 
         LLVMValueRef body;
         LLVMValueRef arg;
@@ -220,7 +220,7 @@ public sealed partial class ModuleCodeGen
             arg = LlvmContext.Null(Llvm.Ptr);
         }
 
-        var init = new ClassInit(type, state, body, arg, message, precise, wrapperBody);
+        var init = new ClassInit(type, state, body, arg, typeName, precise, wrapperBody);
         if (wrapperBody is not null) _pendingClassInits.Enqueue(init);
         return init;
     }
@@ -268,9 +268,9 @@ public sealed partial class ModuleCodeGen
         var state = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 0));
         var body = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 1));
         var arg = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 2));
-        var message = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 3));
+        var typeName = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 3));
         var slow = _classInitSlow!.Value;
-        b.Call(slow.Type, slow.Fn, [state, body, arg, message]);
+        b.Call(slow.Type, slow.Fn, [state, body, arg, typeName]);
         b.RetVoid();
     }
 
@@ -280,7 +280,7 @@ public sealed partial class ModuleCodeGen
         var state = fn.Param(0);
         var body = fn.Param(1);
         var arg = fn.Param(2);
-        var message = fn.Param(3);
+        var typeName = fn.Param(3);
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(fn, "entry"));
         var run = b.AppendBlock(fn, "run");
@@ -308,6 +308,8 @@ public sealed partial class ModuleCodeGen
         b.PositionAtEnd(threw);
         var tieType = Compilation.GetTypeByMetadataName("System.TypeInitializationException")!;
         var layout = GetLayout(tieType);
+        var fmtMsg = Runtime("csrt_type_init_message", Llvm.Ptr, Llvm.Ptr);
+        var message = b.Call(fmtMsg.Type, fmtMsg.Fn, [typeName]);
         var alloc = Runtime("csrt_alloc", Llvm.Ptr, Llvm.Ptr, Llvm.I64);
         NoteConstructed(layout.MethodTable);
         var tie = b.Call(alloc.Type, alloc.Fn, [layout.MethodTable, Llvm.ConstInt(Llvm.I64, (long)layout.InstanceSize)]);
