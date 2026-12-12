@@ -410,7 +410,8 @@ public sealed partial class ModuleCodeGen
     /// stub that ends the program with the message, and a program that can reach it gets a warning.
     /// </summary>
     private static string? IlBoundary(IMethodSymbol method) =>
-        (method.ContainingType.ToDisplayString(), method.Name) switch
+        method.ContainingType.Name is not ("XmlDownloadManager" or "SymUnmanagedFactory") ? null
+        : (method.ContainingType.ToDisplayString(), method.Name) switch
         {
             ("System.Xml.XmlDownloadManager", "GetNonFileStreamAsync") =>
                 "not supported by csharpc yet: System.Xml reading a resource that isn't a file (an http(s) URI needs System.Net.Http)",

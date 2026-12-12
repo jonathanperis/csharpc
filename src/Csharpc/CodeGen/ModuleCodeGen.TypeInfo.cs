@@ -44,6 +44,17 @@ public sealed partial class ModuleCodeGen
     private LLVMValueRef _typeInfoTable, _typeNameTable;
     private readonly List<TypeInfoRecord> _typeInfoRecords = [];
     private int _typeInfoDone;
+    private readonly Queue<(LLVMValueRef Mt, object Type)> _pendingKnownLayoutMts = new();
+    private readonly Queue<(LLVMValueRef Mt, object Type)> _pendingKnownStructMts = new();
+    private readonly Queue<(LLVMValueRef Mt, object Type)> _pendingKnownEnumMts = new();
+    private readonly Queue<(LLVMValueRef Mt, object Type)> _pendingKnownInterfaceMts = new();
+    private readonly List<INamedTypeSymbol> _interfaceTableOrder = [];
+    private int _selectVariantRecordsDone, _selectVariantTablesDone, _selectGetRecordsDone;
+    private readonly HashSet<INamedTypeSymbol> _variantInterfaceDefs = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _variantInterfacesByDef = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<object> _selectGetSeen = new(InterfaceIdentity.Instance);
+    private readonly Queue<object> _selectGetWork = new();
+    private bool _knownRuntimeMtsRegistered, _knownRuntimeTypeMtRegistered;
     /// <summary>Array.CreateInstance appears: keep T[] for types with reflection member metadata.</summary>
     private bool _arrayCreateInstanceUsed;
 
@@ -205,13 +216,38 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private void SelectInterfaces()
     {
-        var definitions = _interfaceTables.Keys.Where(i => i.IsGenericType).Select(i => i.OriginalDefinition)
-            .ToHashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var record in _typeInfoRecords.ToList())
-            foreach (var itf in record.Interfaces.OfType<INamedTypeSymbol>())
-                if (itf.IsGenericType && definitions.Contains(itf.OriginalDefinition)
-                    && itf.OriginalDefinition.TypeParameters.Any(p => p.Variance != VarianceKind.None))
-                    InterfaceMethodTable(itf);
+        static bool HasVariance(INamedTypeSymbol definition)
+        {
+            foreach (var p in definition.TypeParameters)
+                if (p.Variance != VarianceKind.None) return true;
+            return false;
+        }
+        // Incremental variant-interface selection: index newly described records' variant interfaces and
+        // newly created generic interface MTs, materializing MTs for any matching pair once.
+        for (; _selectVariantRecordsDone < _typeInfoRecords.Count; _selectVariantRecordsDone++)
+        {
+            foreach (var entry in _typeInfoRecords[_selectVariantRecordsDone].Interfaces)
+            {
+                if (entry is not INamedTypeSymbol { IsGenericType: true } itf) continue;
+                var def = itf.OriginalDefinition;
+                if (!HasVariance(def)) continue;
+                if (_variantInterfaceDefs.Contains(def)) InterfaceMethodTable(itf);
+                else
+                {
+                    if (!_variantInterfacesByDef.TryGetValue(def, out var list)) _variantInterfacesByDef[def] = list = [];
+                    list.Add(itf);
+                }
+            }
+        }
+        for (; _selectVariantTablesDone < _interfaceTableOrder.Count; _selectVariantTablesDone++)
+        {
+            var i = _interfaceTableOrder[_selectVariantTablesDone];
+            if (!i.IsGenericType) continue;
+            var def = i.OriginalDefinition;
+            if (!HasVariance(def) || !_variantInterfaceDefs.Add(def)) continue;
+            if (_variantInterfacesByDef.Remove(def, out var waiting))
+                foreach (var itf in waiting) InterfaceMethodTable(itf);
+        }
         if (_getInterfacesUsed)
         {
             // Type.GetInterfaces() lists every interface of every described type. One the program has no
@@ -219,28 +255,29 @@ public sealed partial class ModuleCodeGen
             // description points at needs a method table — its definition, its arguments, and (the same
             // way) its own interfaces. int's ~30 generic-math interfaces and each array's IList<T> family
             // were a method table, a name and an entry each: ~190 KB of an expression-tree program.
-            var seen = new HashSet<object>(InterfaceIdentity.Instance);
-            var work = new Queue<object>(_typeInfoRecords.ToList().SelectMany(r => r.Interfaces));
-            while (work.TryDequeue(out var next))
+            for (; _selectGetRecordsDone < _typeInfoRecords.Count; _selectGetRecordsDone++)
+                foreach (var entry in _typeInfoRecords[_selectGetRecordsDone].Interfaces)
+                    _selectGetWork.Enqueue(entry);
+            while (_selectGetWork.TryDequeue(out var next))
             {
                 if (next is HiddenInterface hidden)
                 {
                     // A framework-internal interface: always described lazily, from its arguments.
-                    if (!seen.Add(hidden)) continue;
+                    if (!_selectGetSeen.Add(hidden)) continue;
                     foreach (var argument in hidden.Arguments) MetadataMethodTable(argument);
-                    foreach (var inner in ClrInterfaceOrder(hidden)) work.Enqueue(inner);
+                    foreach (var inner in ClrInterfaceOrder(hidden)) _selectGetWork.Enqueue(inner);
                     continue;
                 }
                 var itf = (INamedTypeSymbol)next;
                 var key = InterfaceKey(itf);
-                if (!seen.Add(key)) continue;
+                if (!_selectGetSeen.Add(key)) continue;
                 if (_interfaceTables.ContainsKey(key) || !CanDescribeLazily(key)) { InterfaceMethodTable(itf); continue; }
                 if (key.IsGenericType)
                 {
                     MetadataMethodTable(key.OriginalDefinition);
                     foreach (var argument in key.TypeArguments) MetadataMethodTable(argument);
                 }
-                foreach (var inner in ClrInterfaceOrder(key)) work.Enqueue(inner);
+                foreach (var inner in ClrInterfaceOrder(key)) _selectGetWork.Enqueue(inner);
             }
         }
         RegisterKnownMethodTables();
@@ -814,18 +851,23 @@ public sealed partial class ModuleCodeGen
     /// <summary>Method tables kept in per-kind caches (classes, structs, enums, interfaces) and the runtime's own.</summary>
     private void RegisterKnownMethodTables()
     {
-        foreach (var layout in _layouts.Values)
-            if (!layout.MethodTable.IsNull) RegisterTypeMethodTable(layout.MethodTable, layout.Type);
-        foreach (var layout in _structs.Values)
-            if (!layout.MethodTable.IsNull) RegisterTypeMethodTable(layout.MethodTable, layout.Type);
-        foreach (var (type, mt) in _enumMethodTables) RegisterTypeMethodTable(mt, type);
-        foreach (var (type, mt) in _interfaceTables) RegisterTypeMethodTable(mt, type);
-        RegisterTypeMethodTable(ExternalGlobal("csrt_Object_MT"), Compilation.GetSpecialType(SpecialType.System_Object));
-        RegisterTypeMethodTable(ExternalGlobal("csrt_String_MT"), Compilation.GetSpecialType(SpecialType.System_String));
+        while (_pendingKnownLayoutMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+        while (_pendingKnownStructMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+        while (_pendingKnownEnumMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+        while (_pendingKnownInterfaceMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+        if (!_knownRuntimeMtsRegistered)
+        {
+            _knownRuntimeMtsRegistered = true;
+            RegisterTypeMethodTable(ExternalGlobal("csrt_Object_MT"), Compilation.GetSpecialType(SpecialType.System_Object));
+            RegisterTypeMethodTable(ExternalGlobal("csrt_String_MT"), Compilation.GetSpecialType(SpecialType.System_String));
+        }
         // Type objects themselves, which System.Linq.Expressions reflects over (Expression.Constant(typeof(int),
         // typeof(Type)) checks typeof(Type).IsAssignableFrom(value.GetType())); only its programs pay for the entry.
-        if (UsesLinqExpressions || !_reflectionTable.IsNull) // a Type passed to Invoke as an argument, or tested against Type, is an instance of it too
+        if (!_knownRuntimeTypeMtRegistered && (UsesLinqExpressions || !_reflectionTable.IsNull)) // a Type passed to Invoke as an argument, or tested against Type, is an instance of it too
+        {
+            _knownRuntimeTypeMtRegistered = true;
             RegisterTypeMethodTable(ExternalGlobal("csrt_Type_MT"), RuntimeTypeMarker.Instance);
+        }
         // Boxed primitives the program uses (boxing references these without going through typeof).
         foreach (var special in s_boxedPrimitives)
         {
