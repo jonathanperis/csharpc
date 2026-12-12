@@ -20,11 +20,12 @@ public sealed partial class FunctionCodeGen
             || _m.MainIl is not null && _m.Il.OwnerOf(method.OriginalDefinition) == _m.MainIl);
 
     /// <summary>The method (or its type) carries [RequiresUnreferencedCode].</summary>
-    private static bool RequiresUnreferencedCode(IMethodSymbol method)
+    private bool RequiresUnreferencedCode(IMethodSymbol method)
     {
         var definition = method.OriginalDefinition;
+        if (_m.RequiresUnreferencedCodeCache.TryGetValue(definition, out var cached)) return cached;
         static bool Has(ISymbol symbol) => symbol.GetAttributes().Any(a => a.AttributeClass is { Name: "RequiresUnreferencedCodeAttribute", ContainingNamespace: { Name: "CodeAnalysis", ContainingNamespace.Name: "Diagnostics" } });
-        return Has(definition) || Has(definition.ContainingType) || definition.AssociatedSymbol is { } associated && Has(associated);
+        return _m.RequiresUnreferencedCodeCache[definition] = Has(definition) || Has(definition.ContainingType) || definition.AssociatedSymbol is { } associated && Has(associated);
     }
 
     /// <summary>A call from the program (or any code but the callee's own assembly) to a [RequiresUnreferencedCode] method of the framework's IL.</summary>
@@ -32,12 +33,12 @@ public sealed partial class FunctionCodeGen
     {
         if (target.MethodKind is not (MethodKind.Ordinary or MethodKind.Constructor)) return;
         var definition = target.OriginalDefinition;
+        // The framework's own methods calling each other are not a program rooting types (check before attribute queries).
+        if (_method is not null && _m.Il.OwnerOf(_method.OriginalDefinition) is { } caller && caller.Name == definition.ContainingAssembly?.Name) return;
         // Only the framework's IL: a shadowed library has its own metadata, and the program's own methods are not the trimmer's concern.
         var owner = _m.Il.OwnerOf(definition);
         if (!(owner is { IsFramework: true, IsCoreLib: false } || IlFirst.Assemblies.Contains(definition.ContainingAssembly?.Name ?? "", StringComparer.OrdinalIgnoreCase))) return;
         if (!RequiresUnreferencedCode(target)) return;
-        // The framework's own methods calling each other are not a program rooting types.
-        if (_method is not null && _m.Il.OwnerOf(_method.OriginalDefinition) is { } caller && caller.Name == definition.ContainingAssembly?.Name) return;
         KeepReflectionRoots(target, inv);
     }
 
