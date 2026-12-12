@@ -13,6 +13,8 @@ public sealed partial class FunctionCodeGen
     // Calls
     // ======================================================================================
 
+    private IMethodSymbol? _lastDirectUserCallTarget;
+
     private LLVMValueRef EmitInvocation(IInvocationOperation inv)
     {
         // [Conditional] methods are void, so an omitted call has no value (FunctionCodeGen.Conditional.cs).
@@ -129,7 +131,9 @@ public sealed partial class FunctionCodeGen
             var self = ModuleCodeGen.HasThis(target) || ModuleCodeGen.HasExtensionReceiver(target) || (CoreLib.IsInstanceShadow(target) && inv.Instance is not null)
                 ? Receiver(inv.Instance!, target) : default;
             var isBaseCall = inv.Instance?.Syntax is BaseExpressionSyntax;
-            return EmitUserCall(target, self, ReceiverIsNonNull(inv.Instance, target), arguments, inv.IsVirtual && !isBaseCall, receiver: inv.Instance);
+            var callResult = EmitUserCall(target, self, ReceiverIsNonNull(inv.Instance, target), arguments, inv.IsVirtual && !isBaseCall, receiver: inv.Instance);
+            _lastDirectUserCallTarget = target;
+            return callResult;
         }
         if (TrySpanMethod(inv, out var spanResult)) return spanResult;
         if (Intrinsics.TryGet(target, out var handler)) return handler(this, inv);
@@ -1684,7 +1688,7 @@ public sealed partial class FunctionCodeGen
             var boxed = type is { IsValueType: true } ? Box(value, type, hole) : value;
             _b.Store(boxed, ArrayElementAddress(array, objectType, L.ConstInt(L.I64, i)));
         }
-        return CallCoreLib("FormattableStringFactoryImpl", "Create", _m.StringLiteral(format.ToString()), array);
+        return CallCoreLib("FormattableStringFactoryImpl", "Create", _m.LoadStringLiteral(_b, format.ToString()), array);
     }
 
     private LLVMValueRef EmitInterpolatedString(IInterpolatedStringOperation s)

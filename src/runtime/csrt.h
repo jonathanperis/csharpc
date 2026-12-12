@@ -15,6 +15,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 // The runtime's thread-locals: local-exec (a direct thread-pointer-relative access) in an executable, which is where csrt is
 // normally linked; a shared library (NativeLib=Shared, docs/04-runtime.md "Native hosting") is built with
@@ -67,6 +68,7 @@ enum { CSRT_MT_ABSTRACT = 1, CSRT_MT_INTERFACE = 2, CSRT_MT_ITERATOR = 4 /* src/
        CSRT_MT_SYNTHESIZED_INTERFACE = 1 << 16 /* made by csrt from a lazy interface record (type.c) */,
        CSRT_MT_BYREF = 1 << 18 /* a by-ref type ("System.Int32&"), made by csrt for reflection (type.c): no instances */,
        CSRT_MT_SYNTHESIZED_ARRAY = 1 << 19 /* an array type made by csrt for reflection (type.c): SynthesizedArray */,
+       CSRT_MT_COMPRESSED_NAME = 1 << 20 /* name holds a pool index into csrt_MtNamePool (ModuleCodeGen.MtNames.cs) */,
        CSRT_MT_TRACKED_REFERENCE = 1 << 17 /* [ObjectiveCTrackedType] (inherited) and a finalizer: ObjectiveCMarshal tracking (gc.c) */ };
 // Array types of integers and enums: the ECMA-335 reduced element type (4 bits: 1 int8, 2 int16, 3 int32,
 // 4 int64, 5 native int), so int[] and uint[] (and an enum's array) are cast-compatible like in the CLR.
@@ -239,6 +241,7 @@ void* csrt_begin_catch(void* unwind_exception);
 void csrt_exception_init(void* exception, csrt_String* message, void* inner, csrt_String* param_name);
 void csrt_exception_set_actual_value(void* exception, csrt_String* actual_value);
 csrt_String* csrt_object_disposed_message(csrt_String* message, csrt_String* object_name);
+csrt_String* csrt_type_init_message(const char* type_name);
 csrt_String* csrt_exception_get_message(void* exception);
 csrt_String* csrt_exception_to_string(void* exception);
 _Noreturn void csrt_unhandled_exception(void* exception);
@@ -362,13 +365,15 @@ typedef struct {
     uint32_t count;                               // types with a record: types[i] is described by records[i]
     uint32_t type_count;                          // all of `types`; those after `count` are only referred to
     uint32_t lazy_count;
-    uint32_t reserved;
+    uint32_t comp_size;                           // 0: uncompressed records & refs; >0: records is [refs_count_le32][DEFLATE(SoA records, refs)]
     const csrt_MethodTable* const* types;
-    const csrt_TypeRecord* records;               // `count`, then `lazy_count` of them
-    const uint32_t* refs;
+    const csrt_TypeRecord* records;               // `count`, then `lazy_count` of them (or compressed blob when comp_size > 0)
+    const uint32_t* refs;                         // NULL when comp_size > 0
     const csrt_TypeNames* names;
     const char* const* lazy_names;
 } csrt_TypeInfoTable;
+
+void csrt_typeinfo_enable_compression(void);
 
 // Member metadata (constructors, methods, parameters, custom attributes): generated at compile time
 // by ModuleCodeGen.Reflection.cs for the types the program hands to [DynamicallyAccessedMembers]
@@ -503,12 +508,24 @@ typedef struct csrt_ReflectionInfo {
     uint32_t inherited_known;                  // 1: the list above is exact (otherwise the query reports the base types' attributes as unknown)
 } csrt_ReflectionInfo;
 typedef struct { int64_t count; const csrt_ReflectionInfo* entries; } csrt_ReflectionTable;
+// Compressed csrt_ReflectionTable payload (when count < 0, entries points here and entry count is -count).
+typedef struct {
+    const void* const* ptrs;        // deduplicated pointer pool (MTs, fn pointers, member identities, attribute data)
+    const uint8_t* blob;            // DEFLATE-compressed counts header + SoA uint32 record columns + UTF-8 names
+    uint32_t comp_size;
+    uint32_t raw_size;
+    uint32_t ptr_count;
+    uint32_t reserved;
+} csrt_CompressedReflection;
+void csrt_reflection_enable_compression(void);
 
 // Delegate.Method: the method a delegate's function pointer stands for.
+// When count < 0, entries points to csrt_CompressedReflection and the entry count is -count.
 typedef struct { const void* fn; const csrt_MethodRecord* method; } csrt_DelegateMethodEntry;
 typedef struct { int64_t count; const csrt_DelegateMethodEntry* entries; } csrt_DelegateMethodTable;
 // Virtual / interface delegates: (target_mt, fn) identifies the exact override on the receiver's runtime type
 // (under --shared-generics several instantiations share one canonical fn in their vtables/interface maps).
+// When count < 0, entries points to csrt_CompressedReflection and the entry count is -count.
 typedef struct { const csrt_MethodTable* target_mt; const void* fn; const csrt_MethodRecord* method; } csrt_VirtualDelegateMethodEntry;
 typedef struct { int64_t count; const csrt_VirtualDelegateMethodEntry* entries; } csrt_VirtualDelegateMethodTable;
 
@@ -520,10 +537,22 @@ typedef struct { int64_t count; const csrt_VirtualDelegateMethodEntry* entries; 
 // ULEB128-encoded composition at compositions + c: the definition (a string index), the argument count, then
 // (type index, assembly string index) per argument. Only `types` and `strings` hold pointers (relocated); the rest is indices.
 enum { CSRT_TYPE_NAME_NULL = 0, CSRT_TYPE_NAME_UNKNOWN = 1, CSRT_TYPE_NAME_STRING = 2, CSRT_TYPE_NAME_COMPOSED = 3 };
-enum { CSRT_TYPE_NAME_CODES16 = 1 };
+enum { CSRT_TYPE_NAME_CODES16 = 1, CSRT_TYPE_NAME_COMPRESSED = 2, CSRT_TYPE_NAME_SHARED_TYPES = 4 };
+// Compressed csrt_TypeNameTable header (when CSRT_TYPE_NAME_COMPRESSED is set, `codes` points here,
+// `compositions` points to the DEFLATE blob of [optional type_indices][codes][compositions][NUL-terminated strings];
+// when CSRT_TYPE_NAME_SHARED_TYPES is also set, `strings` points to the program's csrt_TypeInfoTable
+// and `types` holds only the `extra_types_count` MTs not in TypeInfoTable.types).
+typedef struct {
+    uint32_t comp_size;
+    uint32_t raw_size;
+    uint32_t string_count;
+    uint32_t comp_bytes;
+    uint32_t total_types;
+    uint32_t extra_types_count;
+} csrt_CompressedTypeNames;
 typedef struct {
     uint32_t count;                         // types with a code
-    uint32_t flags;                         // CSRT_TYPE_NAME_CODES16: codes is uint16_t[count], else uint32_t[count]
+    uint32_t flags;                         // CSRT_TYPE_NAME_CODES16 | CSRT_TYPE_NAME_COMPRESSED
     const csrt_MethodTable* const* types;   // `count` of them, then those only used as arguments (named by their method tables)
     const void* codes;
     const char* const* strings;
@@ -545,6 +574,8 @@ void csrt_array_copy_checked(void* source, int64_t source_index, void* destinati
                              const csrt_MethodTable* destination_type);
 bool csrt_array_accepts_value_type(void* array, const csrt_MethodTable* value_mt, bool is_nullable);
 int32_t csrt_array_copy_untyped(void* source, int64_t source_index, void* destination, int64_t destination_index, int64_t length);
+void* csrt_array_box_element(void* array, int32_t index);
+bool csrt_array_unbox_element(void* array, int32_t index, void* value);
 // The same through a call site's cache (a zero-initialized uint64_t per site).
 void* const* csrt_interface_slots_cached(void* obj, const csrt_MethodTable* interface_type, uint64_t* site);
 void* const* csrt_interface_slots_cached_shared(void* obj, const csrt_MethodTable* interface_type, uint64_t* site);
@@ -604,6 +635,28 @@ typedef struct {
 } csrt_StringPool;
 
 csrt_String* csrt_str_pool_materialize(const csrt_StringPool* pool, uint32_t id);
+
+// Compressed MethodTable.name UTF-8 pool (ModuleCodeGen.MtNames.cs).
+typedef struct {
+    const uint8_t* data;
+    const csrt_StringPoolChunk* chunks;
+    const uint32_t* entries;     // bits 0..14: byte offset in chunk; bits 15..31: chunk index
+    uint8_t** chunk_cache;
+    uint32_t entry_count;
+    uint32_t chunk_count;
+} csrt_MtNamePool;
+
+void csrt_mt_name_init(const csrt_MtNamePool* pool);
+extern const char* (*csrt_mt_name_resolver)(uint32_t id);
+
+static inline const char* csrt_mt_name(const csrt_MethodTable* mt) {
+    if (!mt) return NULL;
+    if (mt->flags & CSRT_MT_COMPRESSED_NAME) {
+        if (!csrt_mt_name_resolver) abort();
+        return csrt_mt_name_resolver((uint32_t)(uintptr_t)mt->name);
+    }
+    return mt->name;
+}
 
 // Console -----------------------------------------------------------------------------------
 void csrt_console_write_string(csrt_String* s);
