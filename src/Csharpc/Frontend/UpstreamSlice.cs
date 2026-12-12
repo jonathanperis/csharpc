@@ -14,6 +14,8 @@ public static class UpstreamSlice
 
     private static IReadOnlyDictionary<string, List<string>>? s_members;
 
+    private static HashSet<string>? s_served;
+
     private static bool s_pointer32;
 
     /// <summary>
@@ -27,6 +29,7 @@ public static class UpstreamSlice
         s_pointer32 = pointer32;
         s_entries = null;
         s_members = null;
+        s_served = null;
     }
 
     private static string Map64 => Path.Combine(AppContext.BaseDirectory, "CsharpcUpstream.map");
@@ -77,7 +80,11 @@ public static class UpstreamSlice
     }
 
     /// <summary>Whether the slice serves this CoreLib type (a hook that special-cases the shadow's representation must stand down).</summary>
-    public static bool Serves(string real) => Entries.Any(e => e.Real == real);
+    public static bool Serves(string real)
+    {
+        _ = Entries;
+        return s_served!.Contains(real);
+    }
 
     /// <summary>Part of the cache keys that depend on which shadows are mapped.</summary>
     public static string Key => Entries.Count == 0 && MemberClasses.Count == 0 ? "" : "upstream:" + string.Join(",", Entries.Select(e => e.Real)) + ";" + string.Join(",", MemberClasses.Keys);
@@ -92,6 +99,7 @@ public static class UpstreamSlice
     {
         var entries = new List<(string, string)>();
         var members = new Dictionary<string, List<string>>();
+        var served = new HashSet<string>(StringComparer.Ordinal);
         var maps = (Environment.GetEnvironmentVariable("CSHARPC_UPSTREAM_MAP") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
         if (File.Exists(ShippedMap)) maps.Insert(0, ShippedMap);
         foreach (var path in maps)
@@ -104,9 +112,15 @@ public static class UpstreamSlice
                     if (!members.TryGetValue(real, out var classes)) members[real] = classes = [];
                     classes.Add(line[(eq + 1)..]);
                 }
-                else entries.Add((line[..eq], line[(eq + 1)..]));
+                else
+                {
+                    var real = line[..eq];
+                    entries.Add((real, line[(eq + 1)..]));
+                    served.Add(real);
+                }
             }
         s_members = members;
+        s_served = served;
         return entries;
     }
 
