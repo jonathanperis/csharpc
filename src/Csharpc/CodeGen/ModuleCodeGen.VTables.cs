@@ -377,11 +377,12 @@ public sealed partial class ModuleCodeGen
             map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(layout.Type, "IMAP"));
         }
         var (structMtName, structMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
+        var structNoRefsFlag = TypeHasNoReferences(layout.Type) && !LlvmTypeContainsPointer(layout.LlvmType) ? 8u /* CSRT_MT_NO_REFERENCES */ : 0u;
         var mtInit = Llvm.ConstStruct(
             ExternalGlobal("csrt_Object_MT"),
             structMtName,
             Llvm.ConstInt(Llvm.I32, table.Constructed ? (long)table.Size : 0),
-            Llvm.ConstUInt(Llvm.I32, 64u /* CSRT_MT_VALUE_TYPE */ | structMtNameFlag),
+            Llvm.ConstUInt(Llvm.I32, 64u /* CSRT_MT_VALUE_TYPE */ | structNoRefsFlag | structMtNameFlag),
             map, Llvm.ConstInt(Llvm.I32, count), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.ConstArray(Llvm.Ptr, entries));
         Native.LLVMSetInitializer(table.Global, mtInit);
@@ -602,11 +603,12 @@ public sealed partial class ModuleCodeGen
 
             var baseMt = layout.Base?.MethodTable ?? ExternalGlobal("csrt_Object_MT");
             var (classMtName, classMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
+            var classNoRefsFlag = ClassHasNoReferences(layout) ? 8u /* CSRT_MT_NO_REFERENCES */ : 0u;
             Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
                 baseMt,
                 classMtName,
                 Llvm.ConstInt(Llvm.I32, constructed ? (long)layout.InstanceSize : 0),
-                Llvm.ConstUInt(Llvm.I32, (uint)((layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)) | classMtNameFlag),
+                Llvm.ConstUInt(Llvm.I32, (uint)((layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)) | classNoRefsFlag | classMtNameFlag),
                 map,
                 Llvm.ConstInt(Llvm.I32, table.Interfaces.Count),
                 Llvm.ConstInt(Llvm.I32, 0),
@@ -626,6 +628,110 @@ public sealed partial class ModuleCodeGen
         }
         foreach (var structTable in _pendingStructTables)
             FinalizeStructTable(structTable, pruned);
+    }
+
+    private readonly Dictionary<ITypeSymbol, bool> _typeHasNoReferences = new(SymbolEqualityComparer.Default);
+
+    private static bool IsPointerFreePrimitive(ITypeSymbol type) => type switch
+    {
+        { SpecialType: SpecialType.System_Boolean or SpecialType.System_Char or SpecialType.System_SByte or SpecialType.System_Byte
+            or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32
+            or SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Single or SpecialType.System_Double } => true,
+        { TypeKind: TypeKind.Enum } => true,
+        _ when BclValueTypes.IsDecimal(type) || BclValueTypes.IsTicks(type) || Int128Support.Is128(type) => true,
+        _ => false,
+    };
+
+    /// <summary>
+    /// True when storage of <paramref name="type"/> is guaranteed to hold no managed heap references:
+    /// verified at both the Roslyn field level (with CoreLib mapping, catching explicit-layout structs
+    /// lowered as byte arrays and IntPtr/raw-pointer handles such as RuntimeTypeHandle) and the lowered
+    /// LLVM type level (catching hidden pointers/handles).
+    /// </summary>
+    internal bool TypeHasNoReferences(ITypeSymbol type)
+    {
+        if (_typeHasNoReferences.TryGetValue(type, out var cached)) return cached;
+        var mapped = CoreLib.Map(type);
+        if (IsPointerFreePrimitive(mapped)) return _typeHasNoReferences[type] = true;
+        if (!mapped.IsValueType || mapped.IsRefLikeType || TypeSubstitution.IsOpen(mapped) || IsCanonDependent(mapped))
+            return _typeHasNoReferences[type] = false;
+        if (ContainsReferencesMapped(mapped, 0)) return _typeHasNoReferences[type] = false;
+        try { return _typeHasNoReferences[type] = !LlvmTypeContainsPointer(Types.Storage(mapped)); }
+        catch (CompileError) { return _typeHasNoReferences[type] = false; }
+    }
+
+    private bool ContainsReferencesMapped(ITypeSymbol type, int depth)
+    {
+        var mapped = CoreLib.Map(type);
+        if (IsPointerFreePrimitive(mapped)) return false;
+        if (mapped.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr
+            || mapped is IPointerTypeSymbol or IFunctionPointerTypeSymbol)
+            return true;
+        if (!mapped.IsValueType || mapped.IsRefLikeType || depth > 32 || TypeSubstitution.IsOpen(mapped) || IsCanonDependent(mapped))
+            return true;
+        if (TypeMapper.IsSpan(mapped) || TypeMapper.IsMemory(mapped) || TypeMapper.IsSpanEnumerator(mapped)) return true;
+        if (mapped is INamedTypeSymbol taskLike && Coroutines.IsTaskHandleType(taskLike)) return true;
+        if (TypeMapper.IsNullable(mapped)) return ContainsReferencesMapped(TypeMapper.NullableUnderlying(mapped), depth + 1);
+        if (mapped is INamedTypeSymbol { IsTupleType: true } tuple)
+            return tuple.TupleElements.Any(e => ContainsReferencesMapped(e.Type, depth + 1));
+        // Reference-assembly generic structs (ValueTuple<T>, InlineArrayN<T>, etc.) may omit private T fields;
+        // check their type arguments as well so reference-bearing explicit-layout structs are never missed.
+        if (mapped is INamedTypeSymbol named && !IsUserType(named))
+        {
+            for (var cur = named; cur is not null; cur = cur.ContainingType)
+                foreach (var arg in cur.TypeArguments)
+                    if (ContainsReferencesMapped(arg, depth + 1)) return true;
+        }
+        foreach (var member in mapped.GetMembers())
+        {
+            if (member is IEventSymbol { IsStatic: false }) return true;
+            if (member is IFieldSymbol { IsStatic: false, IsConst: false } field
+                && !field.IsFixedSizeBuffer && ContainsReferencesMapped(field.Type, depth + 1))
+                return true;
+        }
+        return false;
+    }
+
+    private bool ClassHasNoReferences(ClassLayout layout)
+    {
+        if (layout.Type.IsAbstract || layout.IsLibrary || IsTrackedReference(layout)
+            || TypeSubstitution.IsOpen(layout.Type) || IsCanonDependent(layout.Type))
+            return false;
+        for (var l = layout; l is not null; l = l.Base)
+        {
+            if (l.IsLibrary || l.EventFieldIndex.Count > 0 || l.RuntimeSlots.Count > 0) return false;
+            if (l.Base is null && l.Type.BaseType?.SpecialType != SpecialType.System_Object) return false;
+        }
+        if (layout.Elements.Count != 1 + layout.SlotOrder.Count) return false;
+        for (var i = 0; i < layout.SlotOrder.Count; i++)
+        {
+            if (layout.SlotOrder[i] is not IFieldSymbol field) return false;
+            if (!TypeHasNoReferences(field.Type) || LlvmTypeContainsPointer(layout.Elements[1 + i])) return false;
+        }
+        return true;
+    }
+
+    private static bool LlvmTypeContainsPointer(LLVMTypeRef type, int depth = 0)
+    {
+        if (type.IsNull || depth > 32) return true;
+        switch (Native.LLVMGetTypeKind(type))
+        {
+            case LLVMTypeKind.Pointer:
+                return true;
+            case LLVMTypeKind.Integer or LLVMTypeKind.Half or LLVMTypeKind.Float or LLVMTypeKind.Double
+                or LLVMTypeKind.BFloat or LLVMTypeKind.FP128 or LLVMTypeKind.X86_FP80 or LLVMTypeKind.PPC_FP128:
+                return false;
+            case LLVMTypeKind.Array or LLVMTypeKind.Vector or LLVMTypeKind.ScalableVector:
+                return LlvmTypeContainsPointer(Native.LLVMGetElementType(type), depth + 1);
+            case LLVMTypeKind.Struct:
+                if (Native.LLVMIsOpaqueStruct(type) != 0) return true;
+                var count = Native.LLVMCountStructElementTypes(type);
+                for (var i = 0u; i < count; i++)
+                    if (LlvmTypeContainsPointer(Native.LLVMStructGetTypeAtIndex(type, i), depth + 1)) return true;
+                return false;
+            default:
+                return true;
+        }
     }
 
     private readonly List<(LLVMValueRef Global, int TrimmedSlots)> _shrinkMethodTables = [];

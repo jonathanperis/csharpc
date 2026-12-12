@@ -1,0 +1,9 @@
+base=7,42
+derived=8,99,derived-123
+holders=55,generic-456
+boxed0=42,1234567890123,3.5,12.75,2026,90
+boxed1=999,1001,Green,^3,1..4
+boxed2=10:20,11:boxed-struct-7,1:2,5:boxed-explicit-9,1:2,3:boxed-tuple-11,4:boxed-nullable-exp-12,PointStruct
+ptArr=33:330,33:330,12:120,4:8,12:34
+refArr=arr-0,arr-7,arr-3,arr2d-21,exp-3,null-exp-9
+large=500:5000,250:large-ref-250

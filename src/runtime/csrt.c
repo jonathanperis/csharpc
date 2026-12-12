@@ -1535,7 +1535,9 @@ static int32_t box_h_UIntPtr(uintptr_t v) { return sizeof v == 8 ? (int32_t)v ^ 
     } \
     static int32_t box_hash_##Name(void* self) { return box_h_##Name(*(CType*)BOX_PAYLOAD(self)); } \
     const csrt_BuiltinMethodTable csrt_Boxed_##Name##_MT = { \
-        { &csrt_Object_MT.header, "System." #Name, 8 + sizeof(CType), CSRT_MT_VALUE_TYPE | CSRT_MT_PRIMITIVE, NULL, 0, CSRT_KIND_##Name }, \
+        { &csrt_Object_MT.header, "System." #Name, 8 + sizeof(CType), \
+          ((CSRT_KIND_##Name == CSRT_KIND_IntPtr || CSRT_KIND_##Name == CSRT_KIND_UIntPtr) ? 0u : CSRT_MT_NO_REFERENCES) | CSRT_MT_VALUE_TYPE | CSRT_MT_PRIMITIVE, \
+          NULL, 0, CSRT_KIND_##Name }, \
         { (void*)box_to_string_##Name, (void*)box_equals_##Name, (void*)box_hash_##Name }, \
     };
 CSRT_BOXED_TYPES(DEFINE_BOXED)

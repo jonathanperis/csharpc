@@ -173,6 +173,7 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial LLVMTypeRef LLVMGetReturnType(LLVMTypeRef functionType);
     [LibraryImport(Lib)] public static partial LLVMTypeRef LLVMStructGetTypeAtIndex(LLVMTypeRef structType, uint index);
     [LibraryImport(Lib)] public static partial uint LLVMCountStructElementTypes(LLVMTypeRef structType);
+    [LibraryImport(Lib)] public static partial int LLVMIsOpaqueStruct(LLVMTypeRef structType);
     [LibraryImport(Lib)] public static partial ulong LLVMGetArrayLength2(LLVMTypeRef arrayType);
     [LibraryImport(Lib)] public static partial LLVMTypeRef LLVMGetElementType(LLVMTypeRef type);
     [LibraryImport(Lib)] public static partial LLVMTypeRef LLVMVectorType(LLVMTypeRef element, uint count);

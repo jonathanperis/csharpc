@@ -672,11 +672,13 @@ public sealed partial class ModuleCodeGen
         var toString = Make("ToString", Llvm.Ptr, Llvm.Ptr);
         var equals = Make("Equals", Llvm.I1, Llvm.Ptr, Llvm.Ptr);
         var hash = Make("GetHashCode", Llvm.I32, Llvm.Ptr);
-        var size = 8 + Types.Target.SizeOf(Types.Value(tuple));
+        var tupleValueType = Types.Value(tuple);
+        var size = 8 + Types.Target.SizeOf(tupleValueType);
         var name = TupleClrName(tuple.TupleElements.Select(e => e.Type).ToList());
         var (tupleMtName, tupleMtNameFlag) = MtNameField(name);
+        var tupleNoRefsFlag = TypeHasNoReferences(tuple) && !LlvmTypeContainsPointer(tupleValueType) ? 8u /* CSRT_MT_NO_REFERENCES */ : 0u;
         Native.LLVMSetInitializer(global, Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), tupleMtName,
-            Llvm.ConstInt(Llvm.I32, (long)size), Llvm.ConstUInt(Llvm.I32, 64u /* CSRT_MT_VALUE_TYPE */ | tupleMtNameFlag), LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
+            Llvm.ConstInt(Llvm.I32, (long)size), Llvm.ConstUInt(Llvm.I32, 64u /* CSRT_MT_VALUE_TYPE */ | tupleNoRefsFlag | tupleMtNameFlag), LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.ConstArray(Llvm.Ptr, toString.Fn, equals.Fn, hash.Fn)));
         new FunctionCodeGen(this, null, toString).EmitTupleBoxToString(tuple);
         new FunctionCodeGen(this, null, equals).EmitTupleBoxEquals(tuple, global);
@@ -710,7 +712,7 @@ public sealed partial class ModuleCodeGen
         var symbol = Compilation.GetTypeByMetadataName("System." + name)!;
         var size = 8 + Types.Target.SizeOf(Types.Value(symbol));
         Native.LLVMSetInitializer(global, Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), CString("System." + name),
-            Llvm.ConstInt(Llvm.I32, (long)size), Llvm.ConstInt(Llvm.I32, 64 /* CSRT_MT_VALUE_TYPE */), LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
+            Llvm.ConstInt(Llvm.I32, (long)size), Llvm.ConstInt(Llvm.I32, 8 | 64 /* CSRT_MT_NO_REFERENCES | CSRT_MT_VALUE_TYPE */), LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.ConstArray(Llvm.Ptr, toString.Fn, equals.Fn, hash.Fn)));
         new FunctionCodeGen(this, null, toString).EmitIndexRangeBoxToString(symbol);
         new FunctionCodeGen(this, null, equals).EmitIndexRangeBoxEquals(symbol, global);

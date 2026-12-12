@@ -26,11 +26,11 @@ static int32_t box_hash(void* self) {
 }
 
 const csrt_BuiltinMethodTable csrt_Boxed_Int128_MT = {
-    { &csrt_Object_MT.header, "System.Int128", 8 + 16, CSRT_MT_VALUE_TYPE },
+    { &csrt_Object_MT.header, "System.Int128", 8 + 16, CSRT_MT_NO_REFERENCES | CSRT_MT_VALUE_TYPE },
     { (void*)box_to_string_signed, (void*)box_equals, (void*)box_hash },
 };
 
 const csrt_BuiltinMethodTable csrt_Boxed_UInt128_MT = {
-    { &csrt_Object_MT.header, "System.UInt128", 8 + 16, CSRT_MT_VALUE_TYPE },
+    { &csrt_Object_MT.header, "System.UInt128", 8 + 16, CSRT_MT_NO_REFERENCES | CSRT_MT_VALUE_TYPE },
     { (void*)box_to_string_unsigned, (void*)box_equals, (void*)box_hash },
 };
