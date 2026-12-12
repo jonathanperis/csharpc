@@ -90,7 +90,7 @@ namespace CsharpcCoreLib
         internal SearchValuesImpl(bool[] map)
         {
             Map = map;
-            if (typeof(T) != typeof(byte) || map == null || !Ssse3.IsSupported && !AdvSimd.Arm64.IsSupported) return;
+            if ((typeof(T) != typeof(byte) && typeof(T) != typeof(char)) || map == null || (!Ssse3.IsSupported && !AdvSimd.Arm64.IsSupported)) return;
             for (int v = 128; v < map.Length; v++) if (map[v]) return;
             Span<byte> table = stackalloc byte[16];
             table.Clear();
@@ -147,15 +147,90 @@ namespace CsharpcCoreLib
                 ulong mask = Vector128.Create(narrow, narrow).AsUInt64().GetElement(0);
                 if (mask != 0) return i + (BitOperations.TrailingZeroCount(mask) >> 2);
             }
-            for (; i < n; i++) if (map[Unsafe.Add(ref start, i)] == member) return i;
+            ref bool mapRef = ref MemoryMarshal.GetArrayDataReference(map);
+            for (; i < n; i++) if (Unsafe.Add(ref mapRef, Unsafe.Add(ref start, i)) == member) return i;
             return -1;
         }
 
-        public bool Contains(T value) => ContainsValue(value);
+        /// <summary>
+        /// The first index whose UTF-16 char is (<paramref name="member"/>) or is not a member of an ASCII-only set,
+        /// 8 chars at a time: even lanes look up the ASCII nibble bitmap while non-ASCII chars (any bit in 0xFF80 set)
+        /// and odd bytes are masked to zero so non-ASCII chars never match.
+        /// </summary>
+        internal static int IndexOfAsciiChars(ReadOnlySpan<T> span, SearchValuesImpl<T> values, bool member)
+        {
+            ref ushort start = ref Unsafe.As<T, ushort>(ref MemoryMarshal.GetReference(span));
+            int n = span.Length, i = 0;
+            Vector128<byte> bitmap = values.AsciiBitmap;
+            if (AdvSimd.Arm64.IsSupported) return IndexOfAsciiCharsAdvSimd(ref start, n, bitmap, values.Map, member);
+            Vector128<byte> bits = Vector128.Create((byte)1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0);
+            Vector128<byte> nibble = Vector128.Create((byte)15);
+            Vector128<ushort> nonAsciiMask = Vector128.Create((ushort)0xFF80);
+            Vector128<byte> evenByte = Vector128.Create((ushort)0x00FF).AsByte();
+            for (; i + 8 <= n; i += 8)
+            {
+                Vector128<ushort> v = Vector128.LoadUnsafe(ref start, (nuint)i);
+                Vector128<ushort> isAscii = Sse2.CompareEqual(Sse2.And(v, nonAsciiMask), Vector128<ushort>.Zero);
+                Vector128<byte> high = Sse2.And(Sse2.ShiftRightLogical(v, 4).AsByte(), nibble);
+                Vector128<byte> found = Sse2.And(Ssse3.Shuffle(bitmap, Sse2.And(v.AsByte(), nibble)), Ssse3.Shuffle(bits, high));
+                found = Sse2.And(found, Sse2.And(isAscii.AsByte(), evenByte));
+                int outside = Sse2.MoveMask(Sse2.CompareEqual(found.AsUInt16(), Vector128<ushort>.Zero).AsByte());
+                int hits = member ? ~outside & 0xFFFF : outside;
+                if (hits != 0) return i + (BitOperations.TrailingZeroCount(hits) >> 1);
+            }
+            bool[] map = values.Map;
+            int mapLen = map.Length;
+            for (; i < n; i++)
+            {
+                uint c = Unsafe.Add(ref start, i);
+                if ((c < (uint)mapLen && map[c]) == member) return i;
+            }
+            return -1;
+        }
+
+        private static int IndexOfAsciiCharsAdvSimd(ref ushort start, int n, Vector128<byte> bitmap, bool[] map, bool member)
+        {
+            Vector128<byte> bits = Vector128.Create((byte)1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0);
+            Vector128<byte> nibble = Vector128.Create((byte)15);
+            Vector128<ushort> nonAsciiMask = Vector128.Create((ushort)0xFF80);
+            Vector128<byte> evenByte = Vector128.Create((ushort)0x00FF).AsByte();
+            Vector128<ushort> flip = member ? Vector128.Create((ushort)0xFFFF) : Vector128<ushort>.Zero;
+            int i = 0;
+            for (; i + 8 <= n; i += 8)
+            {
+                Vector128<ushort> v = Vector128.LoadUnsafe(ref start, (nuint)i);
+                Vector128<ushort> isAscii = AdvSimd.CompareEqual(AdvSimd.And(v, nonAsciiMask), Vector128<ushort>.Zero);
+                Vector128<byte> high = AdvSimd.And(AdvSimd.ShiftRightLogical(v, 4).AsByte(), nibble);
+                Vector128<byte> found = AdvSimd.And(
+                    AdvSimd.Arm64.VectorTableLookup(bitmap, AdvSimd.And(v.AsByte(), nibble)),
+                    AdvSimd.Arm64.VectorTableLookup(bits, high));
+                found = AdvSimd.And(found, AdvSimd.And(isAscii.AsByte(), evenByte));
+                Vector128<ushort> hits = AdvSimd.Xor(AdvSimd.CompareEqual(found.AsUInt16(), Vector128<ushort>.Zero), flip);
+                Vector64<byte> narrow = AdvSimd.ShiftRightLogicalNarrowingLower(hits, 4);
+                ulong mask = Vector128.Create(narrow, narrow).AsUInt64().GetElement(0);
+                if (mask != 0) return i + (BitOperations.TrailingZeroCount(mask) >> 3);
+            }
+            int mapLen = map.Length;
+            for (; i < n; i++)
+            {
+                uint c = Unsafe.Add(ref start, i);
+                if ((c < (uint)mapLen && map[c]) == member) return i;
+            }
+            return -1;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Contains(T value) => typeof(T) == typeof(string) ? ContainsValue(value) : Has(Code(value));
 
         internal virtual bool ContainsValue(T value) => Has(Code(value));
 
-        internal bool Has(int code) => (uint)code < (uint)Map.Length && Map[code];
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool Has(int code)
+        {
+            if (typeof(T) == typeof(byte)) return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Map), (byte)code);
+            bool[] map = Map;
+            return (uint)code < (uint)map.Length && map[code];
+        }
 
         // The internal virtual surface of System.Buffers.SearchValues<T> that MemoryExtensions' IL calls (values.IndexOfAny(span), ...):
         // MemoryExtensions served from the framework's IL (tests/slicer.sh's MemoryExtensions slice) binds to these on this shadow.
@@ -169,25 +244,38 @@ namespace CsharpcCoreLib
         internal bool ContainsAnyExcept(ReadOnlySpan<T> span) => IndexOf(span, false) >= 0;
         internal int IndexOfAnyMultiString(ReadOnlySpan<char> span) => ((StringSearchValues)(object)this).IndexOfAny(span);
 
-        private int IndexOf(ReadOnlySpan<T> span, bool member)
+        internal int IndexOf(ReadOnlySpan<T> span, bool member)
         {
             if (typeof(T) == typeof(byte) && AsciiBytes) return IndexOfAsciiBytes(span, this, member);
+            if (typeof(T) == typeof(char) && AsciiBytes) return IndexOfAsciiChars(span, this, member);
+            bool[] map = Map;
+            int mapLen = map.Length;
             for (int i = 0; i < span.Length; i++)
-                if (Has(Code(span[i])) == member) return i;
+            {
+                uint code = (uint)Code(span[i]);
+                if ((code < (uint)mapLen && map[code]) == member) return i;
+            }
             return -1;
         }
 
-        private int LastIndexOf(ReadOnlySpan<T> span, bool member)
+        internal int LastIndexOf(ReadOnlySpan<T> span, bool member)
         {
+            bool[] map = Map;
+            int mapLen = map.Length;
             for (int i = span.Length - 1; i >= 0; i--)
-                if (Has(Code(span[i])) == member) return i;
+            {
+                uint code = (uint)Code(span[i]);
+                if ((code < (uint)mapLen && map[code]) == member) return i;
+            }
             return -1;
         }
 
         // Reinterpreted, not (char)(object)value: the cast through object boxed every character the HTTP
         // parser classified (the typeof test folds after monomorphization; the box didn't).
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static int Code(T value) => typeof(T) == typeof(char) ? Unsafe.As<T, char>(ref value) : Unsafe.As<T, byte>(ref value);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static SearchValuesImpl<T> Of(SearchValues<T> values)
         {
             if (values == null) throw new ArgumentNullException("values");
@@ -198,38 +286,23 @@ namespace CsharpcCoreLib
     [ShadowMembers("System.MemoryExtensions")]
     internal static class SearchValuesMemoryExtensions
     {
-        public static int IndexOfAny<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => IndexOf(span, SearchValuesImpl<T>.Of(values), true);
-        public static int IndexOfAny<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => IndexOf((ReadOnlySpan<T>)span, SearchValuesImpl<T>.Of(values), true);
-        public static int IndexOfAnyExcept<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => IndexOf(span, SearchValuesImpl<T>.Of(values), false);
-        public static int IndexOfAnyExcept<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => IndexOf((ReadOnlySpan<T>)span, SearchValuesImpl<T>.Of(values), false);
-        public static int LastIndexOfAny<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => LastIndexOf(span, SearchValuesImpl<T>.Of(values), true);
-        public static int LastIndexOfAny<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => LastIndexOf((ReadOnlySpan<T>)span, SearchValuesImpl<T>.Of(values), true);
-        public static int LastIndexOfAnyExcept<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => LastIndexOf(span, SearchValuesImpl<T>.Of(values), false);
-        public static int LastIndexOfAnyExcept<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => LastIndexOf((ReadOnlySpan<T>)span, SearchValuesImpl<T>.Of(values), false);
-        public static bool ContainsAny<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => IndexOf(span, SearchValuesImpl<T>.Of(values), true) >= 0;
-        public static bool ContainsAny<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => IndexOf((ReadOnlySpan<T>)span, SearchValuesImpl<T>.Of(values), true) >= 0;
-        public static bool ContainsAnyExcept<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => IndexOf(span, SearchValuesImpl<T>.Of(values), false) >= 0;
-        public static bool ContainsAnyExcept<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => IndexOf((ReadOnlySpan<T>)span, SearchValuesImpl<T>.Of(values), false) >= 0;
+        public static int IndexOfAny<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).IndexOf(span, true);
+        public static int IndexOfAny<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).IndexOf((ReadOnlySpan<T>)span, true);
+        public static int IndexOfAnyExcept<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).IndexOf(span, false);
+        public static int IndexOfAnyExcept<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).IndexOf((ReadOnlySpan<T>)span, false);
+        public static int LastIndexOfAny<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).LastIndexOf(span, true);
+        public static int LastIndexOfAny<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).LastIndexOf((ReadOnlySpan<T>)span, true);
+        public static int LastIndexOfAnyExcept<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).LastIndexOf(span, false);
+        public static int LastIndexOfAnyExcept<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).LastIndexOf((ReadOnlySpan<T>)span, false);
+        public static bool ContainsAny<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).IndexOf(span, true) >= 0;
+        public static bool ContainsAny<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).IndexOf((ReadOnlySpan<T>)span, true) >= 0;
+        public static bool ContainsAnyExcept<T>(ReadOnlySpan<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).IndexOf(span, false) >= 0;
+        public static bool ContainsAnyExcept<T>(Span<T> span, SearchValues<T> values) where T : IEquatable<T> => SearchValuesImpl<T>.Of(values).IndexOf((ReadOnlySpan<T>)span, false) >= 0;
 
         public static int IndexOfAny(ReadOnlySpan<char> span, SearchValues<string> values) =>
             ((StringSearchValues)SearchValuesImpl<string>.Of(values)).IndexOfAny(span);
         public static int IndexOfAny(Span<char> span, SearchValues<string> values) => IndexOfAny((ReadOnlySpan<char>)span, values);
         public static bool ContainsAny(ReadOnlySpan<char> span, SearchValues<string> values) => IndexOfAny(span, values) >= 0;
         public static bool ContainsAny(Span<char> span, SearchValues<string> values) => IndexOfAny((ReadOnlySpan<char>)span, values) >= 0;
-
-        private static int IndexOf<T>(ReadOnlySpan<T> span, SearchValuesImpl<T> values, bool member) where T : IEquatable<T>
-        {
-            if (typeof(T) == typeof(byte) && values.AsciiBytes) return SearchValuesImpl<T>.IndexOfAsciiBytes(span, values, member);
-            for (int i = 0; i < span.Length; i++)
-                if (values.Has(SearchValuesImpl<T>.Code(span[i])) == member) return i;
-            return -1;
-        }
-
-        private static int LastIndexOf<T>(ReadOnlySpan<T> span, SearchValuesImpl<T> values, bool member) where T : IEquatable<T>
-        {
-            for (int i = span.Length - 1; i >= 0; i--)
-                if (values.Has(SearchValuesImpl<T>.Code(span[i])) == member) return i;
-            return -1;
-        }
     }
 }
