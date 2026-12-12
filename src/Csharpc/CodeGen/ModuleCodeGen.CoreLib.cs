@@ -50,6 +50,16 @@ public sealed partial class ModuleCodeGen
 
     private readonly List<MdArrayTable> _mdArrays = [];
     private readonly Dictionary<(INamedTypeSymbol, ITypeSymbol?), LLVMValueRef> _elementSlotTables = new(new ElementSlotTableKeyComparer());
+    /// <summary>Requested element-agnostic non-generic tagged-array interfaces registered once at startup (csrt.c).</summary>
+    private readonly Dictionary<(INamedTypeSymbol Itf, bool RefOnly), LLVMValueRef> _sharedTaggedArrayInterfaces = new(new SharedTaggedArrayInterfaceComparer());
+
+    private sealed class SharedTaggedArrayInterfaceComparer : IEqualityComparer<(INamedTypeSymbol Itf, bool RefOnly)>
+    {
+        public bool Equals((INamedTypeSymbol Itf, bool RefOnly) x, (INamedTypeSymbol Itf, bool RefOnly) y) =>
+            x.RefOnly == y.RefOnly && SymbolEqualityComparer.Default.Equals(x.Itf, y.Itf);
+        public int GetHashCode((INamedTypeSymbol Itf, bool RefOnly) obj) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Itf), obj.RefOnly);
+    }
 
     private sealed class ElementSlotTableKeyComparer : IEqualityComparer<(INamedTypeSymbol Itf, ITypeSymbol? Element)>
     {
@@ -210,6 +220,30 @@ public sealed partial class ModuleCodeGen
         return name;
     }
 
+    /// <summary>Whether this non-generic array interface shares one slot table across all (or all reference-element) tagged T[]s.</summary>
+    private static bool IsSharedTaggedArrayInterface(INamedTypeSymbol itf, ITypeSymbol element) =>
+        NeedsElementTable(itf) && (itf.ToDisplayString() != "System.Collections.IList" || element.IsReferenceType);
+
+    private bool RegisterSharedTaggedArrayInterface(INamedTypeSymbol itf, bool refOnly, ITypeSymbol representativeElement)
+    {
+        var key = (itf, refOnly);
+        if (_sharedTaggedArrayInterfaces.ContainsKey(key)) return false;
+        var table = TaggedArrayNonGenericSlotTable(itf, representativeElement, representativeElement.IsReferenceType ? "System.Object" : ClrName(representativeElement) + "[]");
+        _sharedTaggedArrayInterfaces[key] = table;
+        return true;
+    }
+
+    /// <summary>Registers the shared non-generic tagged-array interfaces once at startup (csrt.c builtin_interface_slots).</summary>
+    private void FinishTaggedArrayInterfaces()
+    {
+        if (_sharedTaggedArrayInterfaces.Count == 0 || _bclBoxRegister.IsNull) return;
+        using var b = new IrBuilder(Llvm);
+        b.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_bclBoxRegister)));
+        var register = Runtime("csrt_register_tagged_array_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32);
+        foreach (var ((itf, refOnly), slots) in _sharedTaggedArrayInterfaces.OrderBy(kv => DisplayNameOf(kv.Key.Itf), StringComparer.Ordinal).ThenBy(kv => kv.Key.RefOnly))
+            b.Call(register.Type, register.Fn, [InterfaceMethodTable(itf), slots, Llvm.ConstInt(Llvm.I32, refOnly ? 1 : 0)]);
+    }
+
     /// <summary>(Re)builds the interface maps of per-element-type array method tables; true if any changed.</summary>
     private bool RefreshArrayInterfaceMaps()
     {
@@ -221,8 +255,14 @@ public sealed partial class ModuleCodeGen
             // retest all of them, ~100 s of a Roslyn-sized program's lowering).
             using (Stats.Time("builtin interface tables/array implements"))
                 for (; array.InterfacesTested < _arrayInterfaceOrder.Count; array.InterfacesTested++)
-                    if (ArrayImplements(array.ElementType, _arrayInterfaceOrder[array.InterfacesTested]))
-                        array.Implemented.Add(_arrayInterfaceOrder[array.InterfacesTested]);
+                {
+                    var itf = _arrayInterfaceOrder[array.InterfacesTested];
+                    if (!ArrayImplements(array.ElementType, itf)) continue;
+                    if (IsSharedTaggedArrayInterface(itf, array.ElementType))
+                        changed |= RegisterSharedTaggedArrayInterface(itf, refOnly: itf.ToDisplayString() == "System.Collections.IList", array.ElementType);
+                    else
+                        array.Implemented.Add(itf);
+                }
             if (array.Implemented.Count == array.InterfaceCount) continue;
             List<INamedTypeSymbol> interfaces;
             using (Stats.Time("builtin interface tables/array map order"))
@@ -261,6 +301,11 @@ public sealed partial class ModuleCodeGen
                 _arraySlotTables[itf] = shared = SlotTable(itf, "ATBL", m => ArraySlotHelper(itf, m));
             return shared;
         }
+        return TaggedArrayNonGenericSlotTable(itf, array.ElementType, array.Name, array);
+    }
+
+    private LLVMValueRef TaggedArrayNonGenericSlotTable(INamedTypeSymbol itf, ITypeSymbol elementType, string arrayName, TaggedArray? array = null)
+    {
         // Tagged non-generic array interfaces: IEnumerable, ICollection, IStructuralComparable, IStructuralEquatable,
         // and ICloneable are element-type-agnostic (TaggedSZArrayHelper) and share one slot table across all tagged arrays.
         // IList shares one System.Object table for reference-type arrays and one System.ValueType table for non-nullable
@@ -269,23 +314,23 @@ public sealed partial class ModuleCodeGen
         var sharedValueTypeIList = false;
         if (itf.ToDisplayString() == "System.Collections.IList")
         {
-            if (array.ElementType.IsReferenceType)
+            if (elementType.IsReferenceType)
                 elementKey = Compilation.GetSpecialType(SpecialType.System_Object);
-            else if (TryEnsureValueTypeArrayBoxElement(array))
+            else if (array is not null && TryEnsureValueTypeArrayBoxElement(array))
             {
                 elementKey = Compilation.GetSpecialType(SpecialType.System_ValueType);
                 sharedValueTypeIList = true;
             }
             else
-                elementKey = CoreLib.Map(array.ElementType);
+                elementKey = CoreLib.Map(elementType);
         }
         if (_elementSlotTables.TryGetValue((itf, elementKey), out var table)) return table;
         var tableSuffix = elementKey is null ? "tagged"
-            : array.ElementType.IsReferenceType ? "System.Object"
+            : elementType.IsReferenceType ? "System.Object"
             : sharedValueTypeIList ? "System.ValueType"
-            : array.Name;
+            : arrayName;
         table = BuiltinSlotTable(itf, $"csrt.arraytbl.{tableSuffix}.{itf.Name}", LLVMLinkage.Private,
-            m => sharedValueTypeIList ? ValueTypeIListHelper(itf, m) : ElementHelper(itf, m, array.ElementType));
+            m => sharedValueTypeIList ? ValueTypeIListHelper(itf, m) : ElementHelper(itf, m, elementType));
         return _elementSlotTables[(itf, elementKey)] = table;
     }
 

@@ -236,6 +236,7 @@ public sealed partial class ModuleCodeGen
             ResolveTaskMethodTables();
             FinishMethodDictionaries();
             FinishStringPool();
+            FinishTaggedArrayInterfaces();
             FinishMtNames();
             MarkVirtualDelegateAddressSignificant();
             CollapseIdenticalInstantiatingStubs();
