@@ -426,6 +426,8 @@ public sealed partial class ModuleCodeGen
             Native.LLVMReplaceAllUsesWith(pending, global);
             Native.LLVMDeleteGlobal(pending);
         }
+        _emptyMethodDictionaryPendings = null;
+        _dedupGenericDictionaries.Clear();
     }
 
     /// <summary>
