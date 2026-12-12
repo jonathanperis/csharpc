@@ -701,11 +701,12 @@ static void release_cache(AllocCache* cache) {
     }
 }
 
-/// After marking: keep each thread's still-unallocated cache slots (`free_bits`) plus its most
-/// recently handed-out slot (the highest bit of `claimed & ~free_bits`, since fast-path allocation
-/// consumes bits lowest-first with ctz) alive through this sweep, so a thread stopped mid-fast-path
-/// never loses its in-flight slot. Other already-handed-out slots and other threads' slots sharing
-/// the same bitmap word (3–8 KiB classes) are not pinned and sweep normally.
+/// After marking: keep every slot this thread claimed in its current cache word (`ac->claimed`)
+/// allocated through this sweep. Inlined fast-path allocations clear `free_bits` with plain stores
+/// and may consume several claimed bits before their slot pointers appear in registers or stack
+/// roots, so every bit in `ac->claimed` must survive while `word_base` is active. Intersecting with
+/// `ac->claimed` (rather than `c->allocated[w]`) ensures threads sharing a bitmap word in the
+/// 3–8 KiB classes never pin other threads' unreachable slots.
 static void protect_caches(void) {
     for (csrt_GcThread* t = g.threads; t; t = t->next) {
         if (t->state != THREAD_RUNNING || !t->cache) continue;
@@ -719,10 +720,7 @@ static void protect_caches(void) {
             // major, which would then take those slots as already traced and never scan them.
             if (g.minor && !c->young) continue;
 #endif
-            uint64_t keep = ac->free_bits;
-            uint64_t handed = ac->claimed & ~ac->free_bits;
-            if (handed) keep |= (uint64_t)1 << (63 - __builtin_clzll(handed));
-            c->marked[w] |= keep & c->allocated[w];
+            c->marked[w] |= ac->claimed & c->allocated[w];
         }
     }
 }
