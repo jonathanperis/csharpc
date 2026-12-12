@@ -378,8 +378,8 @@ public sealed partial class FunctionCodeGen
         var dispatch = isVirtual && hasThis && (mapped.IsVirtual || mapped.IsAbstract || mapped.IsOverride)
             && !mapped.IsSealed && !owner.IsSealed;
         LLVMValueRef callValue;
-        var exactReceiver = receiver?.ExactClass is { } exactClass ? S(exactClass)
-            : receiver?.Type is { } recType && S(recType) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sealedRec ? sealedRec : null;
+        var exactReceiver = receiver?.Type is { } recType && S(recType) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sealedRec ? sealedRec
+            : receiver?.ExactClass is { } exactClass ? S(exactClass) : null;
         if (dispatch && mapped.IsGenericMethod) callValue = GenericVirtualCall(mapped, self, callArgs);
         else if (dispatch && exactReceiver is not null && ExactClassImplementation(mapped, exactReceiver) is { } exactImpl) callValue = DirectCall(exactImpl, callArgs);
         else if (dispatch && _m.Devirtualize(mapped) is { } only) callValue = DirectCall(only, callArgs);
