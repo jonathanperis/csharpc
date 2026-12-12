@@ -241,6 +241,7 @@ public sealed partial class ModuleCodeGen
             MarkVirtualDelegateAddressSignificant();
             CollapseIdenticalInstantiatingStubs();
             MarkUnnamedAddrFunctions();
+            ShrinkMethodTables();
             CheckSharedGenericLeaks();
         }
         finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); }
