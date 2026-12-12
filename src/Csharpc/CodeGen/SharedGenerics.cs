@@ -194,15 +194,14 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
 
     /// <summary>
     /// Reference types a shared body can test, cast to and allocate arrays of through one method table from its dictionary
-    /// (csrt_isinst_class): classes, interfaces and single-dimension arrays. Delegates (variance is decided by a test function per delegate
-    /// type, System.Delegate by a flag) and multi-dimensional arrays keep their instantiations exact.
+    /// (csrt_isinst_class): classes, interfaces, single-dimension arrays, System.Delegate/MulticastDelegate, and delegates
+    /// (variance up to 21 type parameters is registered with csrt_register_variant_interface). Multi-dimensional arrays keep
+    /// their instantiations exact.
     /// </summary>
     private static bool IsPlainReference(ITypeSymbol type) => type switch
     {
         IArrayTypeSymbol array => array.IsSZArray,
-        { SpecialType: SpecialType.System_Delegate or SpecialType.System_MulticastDelegate } => false,
-        INamedTypeSymbol { TypeKind: TypeKind.Delegate } d => !MayBeVariantInShared(d),
-        { TypeKind: TypeKind.Delegate } => false,
+        INamedTypeSymbol { TypeKind: TypeKind.Delegate } d => d.TypeArguments.Length <= 21,
         _ => true,
     };
 
@@ -674,9 +673,15 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     /// method of a generic class or a generic method whose canonical form is shared, whose definition needs nothing a dictionary would
     /// have to supply and whose calls into other generic code reach only methods that are shared too.
     /// </summary>
+    private static bool IsCsharpcOwnAsyncAwait(IMethodSymbol method) =>
+        method.OriginalDefinition is { ContainingType.Name: "AsyncBuilderCore", Name: "AwaitOnCompleted" or "AwaitUnsafeOnCompleted" } def
+        && CoreLib.IsCoreLib(def)
+        && method.TypeArguments is [_, var sm] && FunctionCodeGen.IsCsharpcOwn(sm);
+
     public IMethodSymbol? ShareAs(IMethodSymbol method)
     {
         if (!Active || method.ContainingType is not { TypeKind: TypeKind.Class or TypeKind.Struct } owner) return null;
+        if (IsCsharpcOwnAsyncAwait(method)) return null;
         // Step 4: static, generic, and generic-struct methods pass their dictionary as a hidden trailing argument.
         if (TryCanonicalize(method) is not { } canonical || !IsShared(canonical)) return null;
         if (ExactReasonOf(method.OriginalDefinition) is not null || !SameSignature(canonical)) return null;
@@ -703,6 +708,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     /// <summary>Why a definition's or canonical value-type instantiation's callers stay exact (null: they are shared). For the report (CSHARPC_GENERIC_REPORT).</summary>
     public string? ExactReason(IMethodSymbol method)
     {
+        if (IsCsharpcOwnAsyncAwait(method)) return "csharpc corelib async state machine";
         if (ExactReasonOf(method.OriginalDefinition) is { } reason) return reason.ToString();
         if (!SymbolEqualityComparer.Default.Equals(method, method.OriginalDefinition)
             && TryCanonicalize(method) is { } canonical
@@ -904,8 +910,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             "CsharpcCoreLib.CoreIntrinsics" => callee.Name switch
             {
                 "IsValueType" or "IsBitwiseEquatable" or "ReinterpretAs" or "SizeOf"
-                    or "SpanOf" or "ReadOnlySpanOf" or "MemoryOf" or "SpanAddress" or "RefAddress" => true,
-                "AreEqual" => callee.TypeArguments is [var eqT] && (eqT is ITypeParameterSymbol || eqT.IsReferenceType),
+                    or "SpanOf" or "ReadOnlySpanOf" or "MemoryOf" or "SpanAddress" or "RefAddress"
+                    or "EventSourcesOnFor" => true,
+                "AreEqual" => callee.TypeArguments is [var eqT] && (eqT is ITypeParameterSymbol || eqT.IsReferenceType || CanShareValueTypeBox(eqT)),
                 "Box" or "Unbox" => callee.TypeArguments is [var bt] && (!bt.IsValueType || CanShareValueTypeBox(bt)),
                 "CastOrThrow" or "IsExactClass" or "ArrayAcceptsValueType" => callee.TypeArguments is [var ct]
                     && (!ct.IsValueType ? (ct is ITypeParameterSymbol || IsPlainReference(ct)) : CanShareValueTypeBox(ct)),
@@ -1128,7 +1135,8 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                         return new SharingReason("type test against ", sbt);
                 }
             }
-            if (hasCheckedArrayCopy && canonicalValueElement is not null && (hasSystemArray || arrayElements.Count > 1))
+            if (hasCheckedArrayCopy && canonicalValueElement is not null && (hasSystemArray || arrayElements.Count > 1)
+                && HasUnsafeCanonicalValueTypeArrayCopy(definition, code, subst))
                 return new SharingReason("array copy of ", canonicalValueElement);
         }
         else if (SourceOf(definition) is { } operations)
@@ -1681,7 +1689,319 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 foreach (var mp in ms.Parameters) Record(mp.Type);
             }
         }
-        return hasValueTypeElement && (hasSystemArray || arrayElements.Count > 1);
+        if (!(hasValueTypeElement && (hasSystemArray || arrayElements.Count > 1))) return false;
+        return HasUnsafeCanonicalValueTypeArrayCopy(definition, code, subst: null);
+    }
+
+    /// <summary>
+    /// Forward IL type-stack check for methods that call <c>Array.Copy</c>/<c>ConstrainedCopy</c>/<c>CopyTo</c>
+    /// and mention both a canonical value-type array (e.g. <c>Dictionary.Entry[]</c>) and another array type
+    /// (e.g. <c>int[]</c> buckets). Returns false only when every reachable copy call is proven to copy either
+    /// between identical 1-D array element types or between arrays neither of which has a canonical value-type
+    /// element; any unknown/untyped/mismatched operand returns true conservatively.
+    /// </summary>
+    private bool HasUnsafeCanonicalValueTypeArrayCopy(IMethodSymbol definition, IlCode code, TypeSubstitution? subst)
+    {
+        var body = IlMethodBody.For(code.Owner, definition, code.Body);
+        var instructions = body.Instructions;
+        if (instructions.Length == 0 || instructions.Length != code.Steps.Count) return true;
+
+        var offsetToIndex = new Dictionary<int, int>(instructions.Length);
+        for (var i = 0; i < instructions.Length; i++) offsetToIndex[instructions[i].Offset] = i;
+
+        var blockStarts = new HashSet<int> { 0 };
+        foreach (var r in body.Regions)
+        {
+            if (offsetToIndex.TryGetValue(r.TryOffset, out var ti)) blockStarts.Add(ti);
+            if (offsetToIndex.TryGetValue(r.HandlerOffset, out var hi)) blockStarts.Add(hi);
+            if (r.Kind == ExceptionRegionKind.Filter && offsetToIndex.TryGetValue(r.FilterOffset, out var fi)) blockStarts.Add(fi);
+        }
+        for (var i = 0; i < instructions.Length; i++)
+        {
+            var ins = instructions[i];
+            if (ins.Targets is { } targets)
+            {
+                foreach (var t in targets)
+                    if (offsetToIndex.TryGetValue(t, out var idx)) blockStarts.Add(idx);
+                if (i + 1 < instructions.Length) blockStarts.Add(i + 1);
+            }
+            else if (ins.OpCode is ILOpCode.Ret or ILOpCode.Throw or ILOpCode.Rethrow or ILOpCode.Endfinally or ILOpCode.Endfilter)
+            {
+                if (i + 1 < instructions.Length) blockStarts.Add(i + 1);
+            }
+        }
+        var sortedStarts = blockStarts.OrderBy(x => x).ToArray();
+        var startToBlock = new Dictionary<int, int>(sortedStarts.Length);
+        for (var b = 0; b < sortedStarts.Length; b++) startToBlock[sortedStarts[b]] = b;
+
+        // null entry in blockState means "stack unknown (conservative)"; non-null is the entry stack types.
+        var visited = new bool[sortedStarts.Length];
+        var blockStacks = new ITypeSymbol?[]?[sortedStarts.Length];
+        var work = new Queue<int>();
+
+        void Enqueue(int instrIndex, ITypeSymbol?[]? incoming)
+        {
+            if (!startToBlock.TryGetValue(instrIndex, out var b)) return;
+            if (!visited[b])
+            {
+                visited[b] = true;
+                blockStacks[b] = incoming is null ? null : [.. incoming];
+                work.Enqueue(b);
+                return;
+            }
+            var cur = blockStacks[b];
+            if (cur is null) return;
+            if (incoming is null || cur.Length != incoming.Length)
+            {
+                blockStacks[b] = null;
+                work.Enqueue(b);
+                return;
+            }
+            var changed = false;
+            for (var k = 0; k < cur.Length; k++)
+            {
+                if (cur[k] is not null && (incoming[k] is null || !SymbolEqualityComparer.Default.Equals(cur[k], incoming[k])))
+                {
+                    cur[k] = null;
+                    changed = true;
+                }
+            }
+            if (changed) work.Enqueue(b);
+        }
+
+        Enqueue(0, []);
+        foreach (var r in body.Regions)
+        {
+            if (offsetToIndex.TryGetValue(r.HandlerOffset, out var hi))
+                Enqueue(hi, r.Kind is ExceptionRegionKind.Catch or ExceptionRegionKind.Filter ? [null] : []);
+            if (r.Kind == ExceptionRegionKind.Filter && offsetToIndex.TryGetValue(r.FilterOffset, out var fi))
+                Enqueue(fi, [null]);
+        }
+
+        ITypeSymbol? ArgType(int index)
+        {
+            if (!definition.IsStatic)
+            {
+                if (index == 0) return definition.ContainingType.IsValueType ? null : definition.ContainingType;
+                index--;
+            }
+            if ((uint)index >= (uint)definition.Parameters.Length) return null;
+            var p = definition.Parameters[index];
+            return p.RefKind == RefKind.None ? p.Type : null;
+        }
+
+        ITypeSymbol? LocalType(int index)
+        {
+            if ((uint)index >= (uint)body.Locals.Length) return null;
+            var l = body.Locals[index];
+            return l.IsByRef ? null : l.Type;
+        }
+
+        bool IsCanonValueType(ITypeSymbol t) => subst is null
+            ? t.IsValueType && MentionsTypeParameter(t)
+            : t.IsValueType && MentionsMarker(t);
+
+        bool IsUnsafeCopy(ITypeSymbol? src, ITypeSymbol? dst)
+        {
+            if (src is null || dst is null) return true;
+            var s = subst is null ? src : subst.Apply(src);
+            var d = subst is null ? dst : subst.Apply(dst);
+            if (s is not IArrayTypeSymbol { Rank: 1 } sa || d is not IArrayTypeSymbol { Rank: 1 } da) return true;
+            if (SymbolEqualityComparer.Default.Equals(sa.ElementType, da.ElementType)) return false;
+            return IsCanonValueType(sa.ElementType) || IsCanonValueType(da.ElementType);
+        }
+
+        while (work.TryDequeue(out var b))
+        {
+            var first = sortedStarts[b];
+            var last = (b + 1 < sortedStarts.Length ? sortedStarts[b + 1] : instructions.Length) - 1;
+            var stackExact = blockStacks[b] is not null;
+            var stack = stackExact ? new List<ITypeSymbol?>(blockStacks[b]!) : new List<ITypeSymbol?>();
+
+            void Invalidate() { stackExact = false; stack.Clear(); }
+            ITypeSymbol? Pop1()
+            {
+                if (!stackExact) return null;
+                if (stack.Count == 0) { Invalidate(); return null; }
+                var top = stack[^1];
+                stack.RemoveAt(stack.Count - 1);
+                return top;
+            }
+            void PopN(int n)
+            {
+                if (!stackExact) return;
+                if (stack.Count < n) { Invalidate(); return; }
+                stack.RemoveRange(stack.Count - n, n);
+            }
+
+            for (var i = first; i <= last; i++)
+            {
+                var ins = instructions[i];
+                var (op, symbol) = code.Steps[i];
+                switch (op)
+                {
+                    case ILOpCode.Nop or ILOpCode.Break or ILOpCode.Tail or ILOpCode.Readonly or ILOpCode.Volatile or ILOpCode.Unaligned
+                        or ILOpCode.Constrained or ILOpCode.Br or ILOpCode.Br_s:
+                        break;
+                    case ILOpCode.Leave or ILOpCode.Leave_s:
+                        stackExact = true;
+                        stack.Clear();
+                        break;
+                    case ILOpCode.Ldarg_0: if (stackExact) stack.Add(ArgType(0)); break;
+                    case ILOpCode.Ldarg_1: if (stackExact) stack.Add(ArgType(1)); break;
+                    case ILOpCode.Ldarg_2: if (stackExact) stack.Add(ArgType(2)); break;
+                    case ILOpCode.Ldarg_3: if (stackExact) stack.Add(ArgType(3)); break;
+                    case ILOpCode.Ldarg_s or ILOpCode.Ldarg: if (stackExact) stack.Add(ArgType((int)ins.Int)); break;
+                    case ILOpCode.Ldloc_0: if (stackExact) stack.Add(LocalType(0)); break;
+                    case ILOpCode.Ldloc_1: if (stackExact) stack.Add(LocalType(1)); break;
+                    case ILOpCode.Ldloc_2: if (stackExact) stack.Add(LocalType(2)); break;
+                    case ILOpCode.Ldloc_3: if (stackExact) stack.Add(LocalType(3)); break;
+                    case ILOpCode.Ldloc_s or ILOpCode.Ldloc: if (stackExact) stack.Add(LocalType((int)ins.Int)); break;
+                    case ILOpCode.Ldnull or ILOpCode.Ldc_i4_m1 or ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_2
+                        or ILOpCode.Ldc_i4_3 or ILOpCode.Ldc_i4_4 or ILOpCode.Ldc_i4_5 or ILOpCode.Ldc_i4_6 or ILOpCode.Ldc_i4_7
+                        or ILOpCode.Ldc_i4_8 or ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4 or ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4
+                        or ILOpCode.Ldc_r8 or ILOpCode.Ldstr or ILOpCode.Ldtoken or ILOpCode.Sizeof or ILOpCode.Ldftn
+                        or ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s or ILOpCode.Ldsflda:
+                        if (stackExact) stack.Add(null);
+                        break;
+                    case ILOpCode.Ldsfld:
+                        if (stackExact) stack.Add((symbol as IFieldSymbol)?.Type);
+                        break;
+                    case ILOpCode.Ldfld:
+                        Pop1();
+                        if (stackExact) stack.Add((symbol as IFieldSymbol)?.Type);
+                        break;
+                    case ILOpCode.Newarr:
+                        Pop1();
+                        if (stackExact) stack.Add(symbol is ITypeSymbol el ? compilation.CreateArrayTypeSymbol(el, 1) : null);
+                        break;
+                    case ILOpCode.Castclass or ILOpCode.Isinst or ILOpCode.Unbox_any:
+                        Pop1();
+                        if (stackExact) stack.Add(symbol as ITypeSymbol);
+                        break;
+                    case ILOpCode.Dup:
+                        if (stackExact)
+                        {
+                            if (stack.Count == 0) Invalidate();
+                            else stack.Add(stack[^1]);
+                        }
+                        break;
+                    case ILOpCode.Pop or ILOpCode.Stloc_0 or ILOpCode.Stloc_1 or ILOpCode.Stloc_2 or ILOpCode.Stloc_3
+                        or ILOpCode.Stloc_s or ILOpCode.Stloc or ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Stsfld
+                        or ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s
+                        or ILOpCode.Switch or ILOpCode.Throw or ILOpCode.Endfilter or ILOpCode.Initobj:
+                        Pop1();
+                        break;
+                    case ILOpCode.Ret:
+                        if (!definition.ReturnsVoid) Pop1();
+                        break;
+                    case ILOpCode.Endfinally or ILOpCode.Rethrow:
+                        break;
+                    case ILOpCode.Ldlen or ILOpCode.Ldflda or ILOpCode.Ldvirtftn or ILOpCode.Box or ILOpCode.Unbox
+                        or ILOpCode.Ldobj or ILOpCode.Ldind_i1 or ILOpCode.Ldind_u1 or ILOpCode.Ldind_i2 or ILOpCode.Ldind_u2
+                        or ILOpCode.Ldind_i4 or ILOpCode.Ldind_u4 or ILOpCode.Ldind_i8 or ILOpCode.Ldind_i or ILOpCode.Ldind_r4
+                        or ILOpCode.Ldind_r8 or ILOpCode.Ldind_ref or ILOpCode.Conv_i1 or ILOpCode.Conv_i2 or ILOpCode.Conv_i4
+                        or ILOpCode.Conv_i8 or ILOpCode.Conv_u1 or ILOpCode.Conv_u2 or ILOpCode.Conv_u4 or ILOpCode.Conv_u8
+                        or ILOpCode.Conv_i or ILOpCode.Conv_u or ILOpCode.Conv_r4 or ILOpCode.Conv_r8 or ILOpCode.Conv_r_un
+                        or ILOpCode.Conv_ovf_i1 or ILOpCode.Conv_ovf_u1 or ILOpCode.Conv_ovf_i2 or ILOpCode.Conv_ovf_u2
+                        or ILOpCode.Conv_ovf_i4 or ILOpCode.Conv_ovf_u4 or ILOpCode.Conv_ovf_i8 or ILOpCode.Conv_ovf_u8
+                        or ILOpCode.Conv_ovf_i or ILOpCode.Conv_ovf_u or ILOpCode.Conv_ovf_i1_un or ILOpCode.Conv_ovf_u1_un
+                        or ILOpCode.Conv_ovf_i2_un or ILOpCode.Conv_ovf_u2_un or ILOpCode.Conv_ovf_i4_un or ILOpCode.Conv_ovf_u4_un
+                        or ILOpCode.Conv_ovf_i8_un or ILOpCode.Conv_ovf_u8_un or ILOpCode.Conv_ovf_i_un or ILOpCode.Conv_ovf_u_un
+                        or ILOpCode.Neg or ILOpCode.Not or ILOpCode.Ckfinite or ILOpCode.Localloc or ILOpCode.Refanytype
+                        or ILOpCode.Refanyval or ILOpCode.Mkrefany:
+                        Pop1();
+                        if (stackExact) stack.Add(null);
+                        break;
+                    case ILOpCode.Stfld or ILOpCode.Stobj or ILOpCode.Cpobj
+                        or ILOpCode.Stind_ref or ILOpCode.Stind_i1 or ILOpCode.Stind_i2 or ILOpCode.Stind_i4
+                        or ILOpCode.Stind_i8 or ILOpCode.Stind_r4 or ILOpCode.Stind_r8 or ILOpCode.Stind_i
+                        or ILOpCode.Beq or ILOpCode.Beq_s or ILOpCode.Bne_un or ILOpCode.Bne_un_s
+                        or ILOpCode.Bge or ILOpCode.Bge_s or ILOpCode.Bge_un or ILOpCode.Bge_un_s
+                        or ILOpCode.Bgt or ILOpCode.Bgt_s or ILOpCode.Bgt_un or ILOpCode.Bgt_un_s
+                        or ILOpCode.Ble or ILOpCode.Ble_s or ILOpCode.Ble_un or ILOpCode.Ble_un_s
+                        or ILOpCode.Blt or ILOpCode.Blt_s or ILOpCode.Blt_un or ILOpCode.Blt_un_s:
+                        PopN(2);
+                        break;
+                    case ILOpCode.Ldelem_ref:
+                    {
+                        Pop1();
+                        var arr = Pop1();
+                        if (stackExact) stack.Add((arr as IArrayTypeSymbol)?.ElementType);
+                        break;
+                    }
+                    case ILOpCode.Ldelem or ILOpCode.Ldelema or ILOpCode.Ldelem_i1 or ILOpCode.Ldelem_u1 or ILOpCode.Ldelem_i2
+                        or ILOpCode.Ldelem_u2 or ILOpCode.Ldelem_i4 or ILOpCode.Ldelem_u4 or ILOpCode.Ldelem_i8
+                        or ILOpCode.Ldelem_i or ILOpCode.Ldelem_r4 or ILOpCode.Ldelem_r8
+                        or ILOpCode.Add or ILOpCode.Add_ovf or ILOpCode.Add_ovf_un or ILOpCode.Sub or ILOpCode.Sub_ovf
+                        or ILOpCode.Sub_ovf_un or ILOpCode.Mul or ILOpCode.Mul_ovf or ILOpCode.Mul_ovf_un
+                        or ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un
+                        or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor or ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un
+                        or ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un:
+                        PopN(2);
+                        if (stackExact) stack.Add(null);
+                        break;
+                    case ILOpCode.Stelem or ILOpCode.Stelem_i or ILOpCode.Stelem_i1 or ILOpCode.Stelem_i2 or ILOpCode.Stelem_i4
+                        or ILOpCode.Stelem_i8 or ILOpCode.Stelem_r4 or ILOpCode.Stelem_r8 or ILOpCode.Stelem_ref
+                        or ILOpCode.Cpblk or ILOpCode.Initblk:
+                        PopN(3);
+                        break;
+                    case ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj:
+                        if (symbol is not IMethodSymbol callee) { Invalidate(); break; }
+                        var popCount = callee.Parameters.Length + (op != ILOpCode.Newobj && !callee.IsStatic ? 1 : 0);
+                        if (op is ILOpCode.Call or ILOpCode.Callvirt && IsCheckedArrayCopy(callee) && callee.Name != "SetValue")
+                        {
+                            if (!stackExact || stack.Count < popCount) return true;
+                            ITypeSymbol? srcType, dstType;
+                            if (!callee.IsStatic && callee.Name == "CopyTo" && callee.Parameters.Length == 2)
+                            {
+                                srcType = stack[stack.Count - 3];
+                                dstType = stack[stack.Count - 2];
+                            }
+                            else if (callee.IsStatic && callee.Parameters.Length == 3)
+                            {
+                                srcType = stack[stack.Count - 3];
+                                dstType = stack[stack.Count - 2];
+                            }
+                            else if (callee.IsStatic && callee.Parameters.Length == 5)
+                            {
+                                srcType = stack[stack.Count - 5];
+                                dstType = stack[stack.Count - 3];
+                            }
+                            else
+                            {
+                                return true;
+                            }
+                            if (IsUnsafeCopy(srcType, dstType)) return true;
+                        }
+                        PopN(popCount);
+                        if (stackExact && (op == ILOpCode.Newobj || !callee.ReturnsVoid))
+                            stack.Add(op == ILOpCode.Newobj
+                                ? callee.ContainingType
+                                : (callee.ReturnsByRef || callee.ReturnsByRefReadonly ? null : callee.ReturnType));
+                        break;
+                    default:
+                        Invalidate();
+                        break;
+                }
+            }
+
+            var lastIns = instructions[last];
+            var outStack = stackExact ? stack.ToArray() : null;
+            if (lastIns.Targets is { } nextTargets)
+            {
+                foreach (var t in nextTargets)
+                    if (offsetToIndex.TryGetValue(t, out var ti)) Enqueue(ti, outStack);
+                if (lastIns.OpCode is not (ILOpCode.Br or ILOpCode.Br_s or ILOpCode.Leave or ILOpCode.Leave_s) && last + 1 < instructions.Length)
+                    Enqueue(last + 1, outStack);
+            }
+            else if (lastIns.OpCode is not (ILOpCode.Ret or ILOpCode.Throw or ILOpCode.Rethrow or ILOpCode.Endfinally or ILOpCode.Endfilter)
+                && last + 1 < instructions.Length)
+            {
+                Enqueue(last + 1, outStack);
+            }
+        }
+        return false;
     }
 
     private bool HasUncanonicalizableArrayElement(IMethodSymbol definition, IlCode code)
