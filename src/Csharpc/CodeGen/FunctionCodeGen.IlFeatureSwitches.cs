@@ -37,6 +37,8 @@ public sealed partial class FunctionCodeGen
     internal static bool? TargetFeatureSwitch(IMethodSymbol method, TypeMapper types)
     {
         if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod) return null;
+        if (method.Name is not ("IsWindows" or "IsLinux" or "IsMacOS" or "IsWasi" or "IsBrowser" or "IsFreeBSD" or "IsAndroid" or "IsIOS" or "IsMacCatalyst" or "IsTvOS" or "IsWatchOS" or "get_Is64BitProcess"))
+            return null;
         var target = types.Target;
         var owner = method.ContainingType.ToDisplayString();
         if (owner is "System.OperatingSystem" or "CsharpcCoreLib.OperatingSystemImpl")
@@ -58,6 +60,7 @@ public sealed partial class FunctionCodeGen
     internal static int? TargetIntFeatureSwitch(IMethodSymbol method, TypeMapper types)
     {
         if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod) return null;
+        if (method.Name is not ("get_Size" or "get_ProcessArchitecture")) return null;
         var target = types.Target;
         return (method.ContainingType.ToDisplayString(), method.Name) switch
         {
@@ -75,6 +78,7 @@ public sealed partial class FunctionCodeGen
     internal static bool? TargetOSPlatformValue(IMethodSymbol platformGetter, TargetMachine target)
     {
         if (!platformGetter.IsStatic || !platformGetter.Parameters.IsEmpty
+            || platformGetter.Name is not ("get_Windows" or "get_Linux" or "get_OSX" or "get_FreeBSD")
             || platformGetter.ContainingType.ToDisplayString() is not ("System.Runtime.InteropServices.OSPlatform" or "CsharpcCoreLib.OSPlatformImpl"))
             return null;
         return platformGetter.Name switch
@@ -125,8 +129,11 @@ public sealed partial class FunctionCodeGen
             }
             : null;
 
-    internal static bool? KnownFeatureSwitch(IMethodSymbol method) =>
-        (method.ContainingType.ToDisplayString(), method.Name) switch
+    internal static bool? KnownFeatureSwitch(IMethodSymbol method)
+    {
+        if (method.Name is not ("get_IsDynamicCodeSupported" or "get_IsDynamicCodeCompiled" or "get_CanEmitObjectArrayDelegate" or "get_IsSupported" or "get_IsHardwareAccelerated"))
+            return null;
+        return (method.ContainingType.ToDisplayString(), method.Name) switch
         {
             // No code is generated at run time (as under NativeAOT): corelib/RuntimeServices.cs answers the same.
             ("System.Runtime.CompilerServices.RuntimeFeature", "get_IsDynamicCodeSupported" or "get_IsDynamicCodeCompiled") => false,
@@ -151,6 +158,7 @@ public sealed partial class FunctionCodeGen
             ("System.Runtime.Intrinsics.Vector256" or "System.Runtime.Intrinsics.Vector512", "get_IsHardwareAccelerated") => false,
             _ => null,
         };
+    }
 
     /// <summary>A known feature switch whose getter must still be called for its checks (it may throw).</summary>
     internal static bool IsCheckedFeatureGuard(IMethodSymbol method) =>
@@ -534,8 +542,8 @@ public sealed partial class FunctionCodeGen
             }
             return simpleReach;
         }
-        var trackable = IlTrackableConstantLocals(il);
-        var entryLocals = new int?[il.Body.Locals.Length];
+        var trackable = il.Body.Locals.IsEmpty ? [] : IlTrackableConstantLocals(il);
+        var entryLocals = il.Body.Locals.IsEmpty ? [] : new int?[il.Body.Locals.Length];
         var reachable = new HashSet<int>();
         var pending = new SortedSet<int>();
         // Abstract stack of carried int32 constants per block (null = stack shape unknown or back-edge-reachable).

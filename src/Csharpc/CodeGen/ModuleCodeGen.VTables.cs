@@ -377,13 +377,16 @@ public sealed partial class ModuleCodeGen
             map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(layout.Type, "IMAP"));
         }
         var (structMtName, structMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
-        Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
+        var mtInit = Llvm.ConstStruct(
             ExternalGlobal("csrt_Object_MT"),
             structMtName,
             Llvm.ConstInt(Llvm.I32, table.Constructed ? (long)table.Size : 0),
             Llvm.ConstUInt(Llvm.I32, 64u /* CSRT_MT_VALUE_TYPE */ | structMtNameFlag),
             map, Llvm.ConstInt(Llvm.I32, count), Llvm.ConstInt(Llvm.I32, 0),
-            LlvmContext.ConstArray(Llvm.Ptr, entries)));
+            LlvmContext.ConstArray(Llvm.Ptr, entries));
+        Native.LLVMSetInitializer(table.Global, mtInit);
+        if (!table.Constructed && entries.Length > 0)
+            _shrinkMethodTables.Add((table.Global, 0));
     }
 
     internal void NoteStructBoxed(ITypeSymbol type)
@@ -564,7 +567,7 @@ public sealed partial class ModuleCodeGen
                     ? RuntimeSlotFunction(runtimeSlot)
                 : i < ClassLayout.ObjectSlotCount
                     ? Runtime(defaults[i], Llvm.Ptr, Llvm.Ptr).Fn
-                : DictionaryForSlot(layout, i) is { } dictionary
+                : constructed && DictionaryForSlot(layout, i) is { } dictionary
                     ? dictionary
                     : LlvmContext.Null(Llvm.Ptr)).ToArray();
 
@@ -608,8 +611,55 @@ public sealed partial class ModuleCodeGen
                 Llvm.ConstInt(Llvm.I32, table.Interfaces.Count),
                 Llvm.ConstInt(Llvm.I32, 0),
                 LlvmContext.ConstArray(Llvm.Ptr, slots)));
+
+            var trimmedSlots = 0;
+            if (constructed)
+            {
+                var lastUsed = ClassLayout.ObjectSlotCount;
+                var nullHandle = LlvmContext.Null(Llvm.Ptr).Handle;
+                for (var i = slots.Length - 1; i >= ClassLayout.ObjectSlotCount; i--)
+                    if (slots[i].Handle != pruned.Handle && slots[i].Handle != nullHandle) { lastUsed = i + 1; break; }
+                trimmedSlots = Math.Min(lastUsed, slots.Length);
+            }
+            if (trimmedSlots < slots.Length)
+                _shrinkMethodTables.Add((table.Global, trimmedSlots));
         }
         foreach (var structTable in _pendingStructTables)
             FinalizeStructTable(structTable, pruned);
+    }
+
+    private readonly List<(LLVMValueRef Global, int TrimmedSlots)> _shrinkMethodTables = [];
+
+    /// <summary>
+    /// Replaces method tables that have unused trailing (or all-pruned unconstructed) vtable slots with
+    /// shorter constant globals once every metadata table has emitted its references into LLVM IR.
+    /// </summary>
+    private void ShrinkMethodTables()
+    {
+        if (_shrinkMethodTables.Count == 0) return;
+        foreach (var (old, trimmedSlots) in _shrinkMethodTables)
+        {
+            var init = Native.LLVMGetInitializer(old);
+            if (init.IsNull) continue;
+            var name = Native.TakeName(old);
+            Native.LLVMSetValueName2(old, "", 0);
+            var oldVTable = Native.LLVMGetAggregateElement(init, 7);
+            var kept = new LLVMValueRef[trimmedSlots];
+            for (var i = 0; i < trimmedSlots; i++)
+                kept[i] = Native.LLVMGetAggregateElement(oldVTable, (uint)i);
+            var trimmedInit = Llvm.ConstStruct(
+                Native.LLVMGetAggregateElement(init, 0),
+                Native.LLVMGetAggregateElement(init, 1),
+                Native.LLVMGetAggregateElement(init, 2),
+                Native.LLVMGetAggregateElement(init, 3),
+                Native.LLVMGetAggregateElement(init, 4),
+                Native.LLVMGetAggregateElement(init, 5),
+                Native.LLVMGetAggregateElement(init, 6),
+                LlvmContext.ConstArray(Llvm.Ptr, kept));
+            var trimmed = Module.AddGlobal(name, Native.LLVMTypeOf(trimmedInit), trimmedInit, constant: true, linkage: Native.LLVMGetLinkage(old));
+            Native.LLVMReplaceAllUsesWith(old, trimmed);
+            Native.LLVMDeleteGlobal(old);
+        }
+        _shrinkMethodTables.Clear();
     }
 }

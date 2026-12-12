@@ -48,6 +48,8 @@ public sealed partial class ModuleCodeGen
         Native.LLVMSetAlignment(g, 8);
         NoteInterfaceInstantiation(itf);
         _interfaceTables[itf] = g;
+        _interfaceTableOrder.Add(itf);
+        _pendingKnownInterfaceMts.Enqueue((g, itf));
         if (_enumsAwaitingSpanFormattable.Count > 0 && itf is { Name: "ISpanFormattable", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
         {
             var waiting = _enumsAwaitingSpanFormattable.ToArray();

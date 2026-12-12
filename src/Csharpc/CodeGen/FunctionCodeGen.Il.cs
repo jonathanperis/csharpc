@@ -180,17 +180,24 @@ public sealed partial class FunctionCodeGen
         foreach (var t in il.Trys) IlLandingPad(t);
         il.Blocks[0].Entry = [];
         _b.Br(il.Blocks[0].Llvm);
-        var reachable = IlReachableBlocks(il);
-        foreach (var block in il.Blocks)
+        if (il.Blocks.Count == 1 && body.Instructions[^1].Targets is null)
         {
-            // A filter's code is a function of its own (FunctionCodeGen.Filters.cs).
-            if (reachable.Contains(block.Start) && !IlInFilter(block)) EmitIlBlock(block);
-            else
+            EmitIlBlock(il.Blocks[0]);
+        }
+        else
+        {
+            var reachable = IlReachableBlocks(il);
+            foreach (var block in il.Blocks)
             {
-                // Only behind a folded feature switch (or dead code): nothing it calls is compiled.
-                block.Emitted = true;
-                _b.PositionAtEnd(block.Llvm);
-                _b.Unreachable();
+                // A filter's code is a function of its own (FunctionCodeGen.Filters.cs).
+                if (reachable.Contains(block.Start) && !IlInFilter(block)) EmitIlBlock(block);
+                else
+                {
+                    // Only behind a folded feature switch (or dead code): nothing it calls is compiled.
+                    block.Emitted = true;
+                    _b.PositionAtEnd(block.Llvm);
+                    _b.Unreachable();
+                }
             }
         }
 
@@ -221,17 +228,52 @@ public sealed partial class FunctionCodeGen
     {
         var instructions = il.Body.Instructions;
         if (instructions.IsEmpty) throw new IlException("empty method body");
-        var starts = new HashSet<int>(instructions.Select(i => i.Offset));
         var end = instructions[^1].Next;
-        var leaders = new SortedSet<int> { 0 };
+        // Fast path for single-block methods (no branches, no exception regions, no mid-body block terminators).
+        if (il.Body.Regions.IsEmpty)
+        {
+            var singleBlock = true;
+            var lastIdx = instructions.Length - 1;
+            for (var i = 0; i < instructions.Length; i++)
+            {
+                var ins = instructions[i];
+                if (ins.Targets is not null || (i < lastIdx && IlDecoder.EndsBlock(ins.OpCode)))
+                {
+                    singleBlock = false;
+                    break;
+                }
+            }
+            if (singleBlock)
+            {
+                var only = new IlBlock(0, end, 0, lastIdx);
+                il.Blocks.Add(only);
+                il.BlockAt[0] = only;
+                return;
+            }
+        }
+        static bool HasInstructionAt(System.Collections.Immutable.ImmutableArray<IlInstruction> ins, int offset)
+        {
+            int lo = 0, hi = ins.Length - 1;
+            while (lo <= hi)
+            {
+                var mid = lo + ((hi - lo) >> 1);
+                var off = ins[mid].Offset;
+                if (off == offset) return true;
+                if (off < offset) lo = mid + 1;
+                else hi = mid - 1;
+            }
+            return false;
+        }
+        var leaders = new List<int> { 0 };
         void Leader(int offset)
         {
             if (offset == end) return;
-            if (!starts.Contains(offset)) throw new IlException($"branch or region boundary IL_{offset:X4} is not an instruction start");
+            if (!HasInstructionAt(instructions, offset)) throw new IlException($"branch or region boundary IL_{offset:X4} is not an instruction start");
             leaders.Add(offset);
         }
-        foreach (var instruction in instructions)
+        for (var i = 0; i < instructions.Length; i++)
         {
+            var instruction = instructions[i];
             if (instruction.Targets is { } targets)
             {
                 foreach (var t in targets) Leader(t);
@@ -245,14 +287,17 @@ public sealed partial class FunctionCodeGen
             Leader(r.HandlerOffset); Leader(r.HandlerOffset + r.HandlerLength);
             if (r.Kind == ExceptionRegionKind.Filter) Leader(r.FilterOffset);
         }
+        leaders.Sort();
+        var uniqueCount = 1;
+        for (var i = 1; i < leaders.Count; i++)
+            if (leaders[i] != leaders[uniqueCount - 1]) leaders[uniqueCount++] = leaders[i];
         var index = 0;
-        var ordered = leaders.ToList();
-        for (var b = 0; b < ordered.Count; b++)
+        for (var b = 0; b < uniqueCount; b++)
         {
-            var blockEnd = b + 1 < ordered.Count ? ordered[b + 1] : end;
+            var blockEnd = b + 1 < uniqueCount ? leaders[b + 1] : end;
             var first = index;
             while (index < instructions.Length && instructions[index].Offset < blockEnd) index++;
-            var block = new IlBlock(ordered[b], blockEnd, first, index - 1);
+            var block = new IlBlock(leaders[b], blockEnd, first, index - 1);
             il.Blocks.Add(block);
             il.BlockAt[block.Start] = block;
         }
@@ -260,6 +305,7 @@ public sealed partial class FunctionCodeGen
 
     private void BuildIlRegions(IlState il)
     {
+        if (il.Body.Regions.IsEmpty) return;
         foreach (var region in il.Body.Regions)
         {
             var owner = il.Trys.FirstOrDefault(t => t.Start == region.TryOffset && t.End == region.TryOffset + region.TryLength);
@@ -329,12 +375,13 @@ public sealed partial class FunctionCodeGen
         EnableTraceHook();
         // Entering a try whose record the first pass reads (outermost first; csrt_eh_enter ignores a
         // record that is linked in already: a branch back to the try's first instruction).
-        foreach (var t in il.Trys.Where(t => t.Start == block.Start && IlNeedsEhFrame(t)).OrderByDescending(t => t.End - t.Start))
-        {
-            var entered = NewBlock("eh.entered");
-            _b.Br(EhPushTo(IlEhTryOf(t), entered));
-            _b.PositionAtEnd(entered);
-        }
+        if (il.Trys.Count > 0)
+            foreach (var t in il.Trys.Where(t => t.Start == block.Start && IlNeedsEhFrame(t)).OrderByDescending(t => t.End - t.Start))
+            {
+                var entered = NewBlock("eh.entered");
+                _b.Br(EhPushTo(IlEhTryOf(t), entered));
+                _b.PositionAtEnd(entered);
+            }
         // ECMA-335 III.1.7.5: a block reached by neither fall-through nor an earlier branch starts empty.
         block.Entry ??= [];
         var stack = new Stack<IlEntry>();

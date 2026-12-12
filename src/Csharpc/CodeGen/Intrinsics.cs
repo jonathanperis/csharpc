@@ -33,7 +33,7 @@ internal static class Intrinsics
 
     public static bool TryGet(IMethodSymbol method, out IntrinsicHandler handler)
     {
-        if (s_methods.TryGetValue(Key(method.OriginalDefinition), out handler!)) return true;
+        if (s_methodNames.Contains(method.Name) && s_methods.TryGetValue(Key(method.OriginalDefinition), out handler!)) return true;
         // `base.Finalize()` at the end of a destructor compiled by csc, reaching a library class (CriticalFinalizerObject,
         // SafeHandle, ...): library classes declare no finalizers here (ADR 0021), so there is nothing to run.
         if (method is { Name: "Finalize", IsStatic: false, ReturnsVoid: true, Parameters.IsEmpty: true })
@@ -41,21 +41,78 @@ internal static class Intrinsics
             handler = (_, _) => default;
             return true;
         }
+        handler = null!;
         return false;
     }
 
-    public static bool TryGetProperty(IPropertySymbol property, out PropertyHandler handler) =>
-        s_properties.TryGetValue(PropertyKey(property.OriginalDefinition), out handler!);
+    public static bool TryGetProperty(IPropertySymbol property, out PropertyHandler handler)
+    {
+        if ((property.IsIndexer || s_propertyNames.Contains(property.Name))
+            && s_properties.TryGetValue(PropertyKey(property.OriginalDefinition), out handler!)) return true;
+        handler = null!;
+        return false;
+    }
 
-    public static bool TryGetConstructor(IMethodSymbol constructor, out ConstructorHandler handler) =>
-        s_constructors.TryGetValue(Key(constructor.OriginalDefinition), out handler!);
+    public static bool TryGetConstructor(IMethodSymbol constructor, out ConstructorHandler handler)
+    {
+        if ((constructor.ContainingType.SpecialType != SpecialType.None || s_constructorTypes.Contains(constructor.ContainingType.Name))
+            && s_constructors.TryGetValue(Key(constructor.OriginalDefinition), out handler!)) return true;
+        handler = null!;
+        return false;
+    }
 
     public static IEnumerable<string> All => s_methods.Keys.Concat(s_properties.Keys).Concat(s_constructors.Keys).Order();
 
     private static readonly FrozenDictionary<string, ConstructorHandler> s_constructors = BuildConstructors();
+    private static readonly FrozenSet<string> s_constructorTypes = BuildConstructorTypes(s_constructors.Keys);
 
     private static readonly FrozenDictionary<string, IntrinsicHandler> s_methods = BuildMethods();
+    private static readonly FrozenSet<string> s_methodNames = BuildMethodNames(s_methods.Keys);
     private static readonly FrozenDictionary<string, IntrinsicHandler> s_consoleFastPaths = BuildConsoleFastPaths();
+
+    private static FrozenSet<string> BuildMethodNames(IEnumerable<string> keys)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in keys)
+        {
+            var open = key.IndexOf('(');
+            var head = open >= 0 ? key.AsSpan(0, open) : key.AsSpan();
+            if (head.EndsWith("..ctor", StringComparison.Ordinal)) { names.Add(".ctor"); continue; }
+            var dot = head.LastIndexOf('.');
+            var name = dot >= 0 ? head[(dot + 1)..] : head;
+            var lt = name.IndexOf('<');
+            names.Add((lt >= 0 ? name[..lt] : name).ToString());
+        }
+        return names.ToFrozenSet(StringComparer.Ordinal);
+    }
+
+    private static FrozenSet<string> BuildPropertyNames(IEnumerable<string> keys)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in keys)
+        {
+            if (key.Contains(".this[", StringComparison.Ordinal)) continue;
+            var dot = key.LastIndexOf('.');
+            names.Add(dot >= 0 ? key[(dot + 1)..] : key);
+        }
+        return names.ToFrozenSet(StringComparer.Ordinal);
+    }
+
+    private static FrozenSet<string> BuildConstructorTypes(IEnumerable<string> keys)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in keys)
+        {
+            var ctor = key.IndexOf("..ctor(", StringComparison.Ordinal);
+            if (ctor < 0) continue;
+            var typePart = key.AsSpan(0, ctor);
+            var lt = typePart.IndexOf('<');
+            if (lt >= 0) typePart = typePart[..lt];
+            var dot = typePart.LastIndexOf('.');
+            names.Add((dot >= 0 ? typePart[(dot + 1)..] : typePart).ToString());
+        }
+        return names.ToFrozenSet(StringComparer.Ordinal);
+    }
 
     /// <summary>
     /// `Console.Out.WriteLine(x)` / `Console.Error.Write(x)` / `Console.In.ReadLine()` written literally: skip the
@@ -86,6 +143,7 @@ internal static class Intrinsics
         return t.ToFrozenDictionary();
     }
     private static readonly FrozenDictionary<string, PropertyHandler> s_properties = BuildProperties();
+    private static readonly FrozenSet<string> s_propertyNames = BuildPropertyNames(s_properties.Keys);
 
     private static LLVMValueRef Arg(FunctionCodeGen g, IInvocationOperation inv, int ordinal)
     {

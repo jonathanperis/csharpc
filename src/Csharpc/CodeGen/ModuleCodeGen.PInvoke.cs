@@ -221,7 +221,7 @@ public sealed partial class ModuleCodeGen
             b.CondBr(b.ICmp(LLVMIntPredicate.EQ, state, Llvm.ConstInt(Llvm.I32, 2)), initialized, run);
             b.PositionAtEnd(run);
             var slow = ClassInitSlow();
-            b.Call(slow.Type, slow.Fn, [init.State, init.Body, init.Arg, init.Message]);
+            b.Call(slow.Type, slow.Fn, [init.State, init.Body, init.Arg, init.TypeName]);
             b.Br(initialized);
             b.PositionAtEnd(initialized);
         }

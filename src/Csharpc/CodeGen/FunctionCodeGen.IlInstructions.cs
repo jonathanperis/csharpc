@@ -287,103 +287,119 @@ public sealed partial class FunctionCodeGen
                 return false;
             case ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld when TryEmitIlBuiltinPrivateField(op, instruction.Token, stack):
                 return false; // before the symbol lookup below: the reference pack has no such field
-            case ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld or ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld
-                when IlAssembly.ResolveMember(instruction.Token, IlBody.Context) is IEventSymbol backing:
-                IlEventBackingField(op, backing, stack);
-                return false;
-            case ILOpCode.Ldfld or ILOpCode.Ldflda:
+            case ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld or ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld:
             {
-                var field = IlField(instruction.Token);
-                var instance = Pop();
-                if (instance.Dynamic is { IsTarget: false } site && op == ILOpCode.Ldfld && field.Name == "Target")
+                var resolvedMember = IlAssembly.ResolveMember(instruction.Token, IlBody.Context);
+                if (resolvedMember is IEventSymbol backing)
                 {
-                    Push(new IlEntry(IlKind.Ref, LlvmContext.Null(L.Ptr), field.Type) { Dynamic = site with { IsTarget = true }, NonNull = true });
+                    IlEventBackingField(op, backing, stack);
                     return false;
                 }
-                if (field.RefKind != RefKind.None)
+                if (op == ILOpCode.Ldsfld && resolvedMember is IMethodSymbol getter)
                 {
-                    // A ref field (C# 11, `ref int _parentCount` in a ref struct) holds the address it refers to: ldfld yields that
-                    // managed pointer, as a by-ref value (ModuleCodeGen.FieldStorage lays the field out as a pointer).
-                    if (op == ILOpCode.Ldflda) throw new IlException($"address of ref field '{field}'");
-                    Push(new IlEntry(IlKind.ByRef, _b.Load(L.Ptr, IlInstanceFieldAddress(field, instance)), field.Type));
+                    // A static field the corelib's replacement of the type keeps as a lazily initialized property (IlAssembly.ShadowedStaticProperty).
+                    if (IlInvoke(getter, null, [], isVirtual: false, constrained: null) is { } gotten) Push(gotten);
                     return false;
                 }
-                if (op == ILOpCode.Ldflda) { Push(new IlEntry(IlKind.ByRef, IlInstanceFieldAddress(field, instance), field.Type)); return false; }
-                if (IlLibraryInstanceField(field)) { Push(IlPush(EmitValue(new IlFieldReferenceOperation(il.Syntax, field, IlOperand(instance, field.ContainingType, lvalue: field.ContainingType.IsValueType))), field.Type)); return false; }
-                var address = IlInstanceFieldAddress(field, instance);
-                Push(IlPush(isVolatile || field.IsVolatile ? VolatileLoad(address, S(field.Type)) : LoadValue(address, S(field.Type)), field.Type));
-                return false;
-            }
-            case ILOpCode.Stfld:
-            {
-                var field = IlField(instruction.Token);
-                var value = Pop();
-                var instance = Pop();
-                NoteDynamicallyAccessedField(field, value);
-                if (IlLibraryInstanceField(field)) throw new IlException($"assignment to field '{field}' of a library type");
-                var address = IlInstanceFieldAddress(field, instance);
-                if (field.RefKind != RefKind.None)
+                var field = resolvedMember as IFieldSymbol ?? throw new IlException($"token 0x{instruction.Token:X8} is not a field");
+                switch (op)
                 {
-                    // `_parentCount = ref parentCount`: the field takes the address itself.
-                    if (value.Kind is not (IlKind.ByRef or IlKind.Pointer or IlKind.NativeInt)) throw new IlException($"ref field '{field}' assigned a {value.Kind} value");
-                    _b.Store(value.Value, address);
-                    return false;
+                    case ILOpCode.Ldfld or ILOpCode.Ldflda:
+                    {
+                        var instance = Pop();
+                        if (instance.Dynamic is { IsTarget: false } site && op == ILOpCode.Ldfld && field.Name == "Target")
+                        {
+                            Push(new IlEntry(IlKind.Ref, LlvmContext.Null(L.Ptr), field.Type) { Dynamic = site with { IsTarget = true }, NonNull = true });
+                            return false;
+                        }
+                        if (field.RefKind != RefKind.None)
+                        {
+                            // A ref field (C# 11, `ref int _parentCount` in a ref struct) holds the address it refers to: ldfld yields that
+                            // managed pointer, as a by-ref value (ModuleCodeGen.FieldStorage lays the field out as a pointer).
+                            if (op == ILOpCode.Ldflda) throw new IlException($"address of ref field '{field}'");
+                            Push(new IlEntry(IlKind.ByRef, _b.Load(L.Ptr, IlInstanceFieldAddress(field, instance)), field.Type));
+                            return false;
+                        }
+                        if (op == ILOpCode.Ldflda) { Push(new IlEntry(IlKind.ByRef, IlInstanceFieldAddress(field, instance), field.Type)); return false; }
+                        if (IlLibraryInstanceField(field)) { Push(IlPush(EmitValue(new IlFieldReferenceOperation(il.Syntax, field, IlOperand(instance, field.ContainingType, lvalue: field.ContainingType.IsValueType))), field.Type)); return false; }
+                        var address = IlInstanceFieldAddress(field, instance);
+                        var fieldType = S(field.Type);
+                        Push(IlPush(isVolatile || field.IsVolatile ? VolatileLoad(address, fieldType) : LoadValue(address, fieldType), field.Type));
+                        return false;
+                    }
+                    case ILOpCode.Stfld:
+                    {
+                        var value = Pop();
+                        var instance = Pop();
+                        NoteDynamicallyAccessedField(field, value);
+                        if (IlLibraryInstanceField(field)) throw new IlException($"assignment to field '{field}' of a library type");
+                        var address = IlInstanceFieldAddress(field, instance);
+                        if (field.RefKind != RefKind.None)
+                        {
+                            // `_parentCount = ref parentCount`: the field takes the address itself.
+                            if (value.Kind is not (IlKind.ByRef or IlKind.Pointer or IlKind.NativeInt)) throw new IlException($"ref field '{field}' assigned a {value.Kind} value");
+                            _b.Store(value.Value, address);
+                            return false;
+                        }
+                        var typed = IlTyped(value, field.Type);
+                        var fieldType = S(field.Type);
+                        if (isVolatile || field.IsVolatile) VolatileStore(typed, address, fieldType);
+                        else StoreValue(ToStorage(typed, fieldType), address);
+                        return false;
+                    }
+                    case ILOpCode.Ldsfld:
+                    {
+                        if (IlDynamicSiteLoad(field) is { } site) { Push(site); return false; }
+                        // All supported targets (x86_64, arm64, macos-arm64, windows-x64, wasm32) are little-endian.
+                        if (field is { IsStatic: true, Name: "IsLittleEndian", ContainingType: { Name: "BitConverter", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
+                        {
+                            Push(I4Value(L.ConstInt(L.I32, 1), Special(SpecialType.System_Boolean)) with { Constant = 1 });
+                            return false;
+                        }
+                        var sField = S(field);
+                        if (!_m.IsUserType(_m.CoreLib.Map(sField).ContainingType))
+                        {
+                            Push(IlPush(EmitValue(new IlFieldReferenceOperation(il.Syntax, field, null)), field.Type));
+                            return false;
+                        }
+                        var address = StaticFieldAddress(sField);
+                        var fieldType = S(field.Type);
+                        var loadedField = IlPush(isVolatile || field.IsVolatile ? VolatileLoad(address, fieldType) : LoadValue(address, fieldType), field.Type);
+                        if (loadedField.Kind == IlKind.Ref && _m.ExactStaticReadOnlyFieldClass(_m.CoreLib.Map(sField)) is { } exactField)
+                            loadedField = loadedField with { ExactClass = exactField };
+                        Push(loadedField);
+                        return false;
+                    }
+                    case ILOpCode.Ldsflda:
+                    {
+                        if (IlRvaData(field) is { } data) { Push(new IlEntry(IlKind.ByRef, data.Global, field.Type) { NonNull = true }); return false; }
+                        var sField = S(field);
+                        if (!_m.IsUserType(_m.CoreLib.Map(sField).ContainingType))
+                        {
+                            // A library's readonly static (DateTime.MaxValue) can't change after its initializer: its
+                            // address is only taken to call members on it, so a copy behaves the same.
+                            if (!field.IsReadOnly) throw new IlException($"address of static field '{field}' of a library type");
+                            var copy = Spill(EmitValue(new IlFieldReferenceOperation(il.Syntax, field, null)));
+                            Push(new IlEntry(IlKind.ByRef, copy, field.Type) { NonNull = true });
+                            return false;
+                        }
+                        Push(new IlEntry(IlKind.ByRef, StaticFieldAddress(sField), field.Type));
+                        return false;
+                    }
+                    default: // Stsfld
+                    {
+                        var value = Pop();
+                        NoteDynamicallyAccessedField(field, value);
+                        var sField = S(field);
+                        if (!_m.IsUserType(_m.CoreLib.Map(sField).ContainingType)) throw new IlException($"assignment to static field '{field}' of a library type");
+                        var address = StaticFieldAddress(sField);
+                        var typed = IlTyped(value, field.Type);
+                        var fieldType = S(field.Type);
+                        if (isVolatile || field.IsVolatile) VolatileStore(typed, address, fieldType);
+                        else StoreValue(ToStorage(typed, fieldType), address);
+                        return false;
+                    }
                 }
-                var typed = IlTyped(value, field.Type);
-                if (isVolatile || field.IsVolatile) VolatileStore(typed, address, S(field.Type));
-                else StoreValue(ToStorage(typed, S(field.Type)), address);
-                return false;
-            }
-            case ILOpCode.Ldsfld when IlAssembly.ResolveMember(instruction.Token, IlBody.Context) is IMethodSymbol getter:
-                // A static field the corelib's replacement of the type keeps as a lazily initialized property (IlAssembly.ShadowedStaticProperty).
-                if (IlInvoke(getter, null, [], isVirtual: false, constrained: null) is { } gotten) Push(gotten);
-                return false;
-            case ILOpCode.Ldsfld:
-            {
-                var field = IlField(instruction.Token);
-                if (IlDynamicSiteLoad(field) is { } site) { Push(site); return false; }
-                // All supported targets (x86_64, arm64, macos-arm64, windows-x64, wasm32) are little-endian.
-                if (field is { IsStatic: true, Name: "IsLittleEndian", ContainingType: { Name: "BitConverter", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
-                {
-                    Push(I4Value(L.ConstInt(L.I32, 1), Special(SpecialType.System_Boolean)) with { Constant = 1 });
-                    return false;
-                }
-                if (!_m.IsUserType(_m.CoreLib.Map(S(field)).ContainingType))
-                {
-                    Push(IlPush(EmitValue(new IlFieldReferenceOperation(il.Syntax, field, null)), field.Type));
-                    return false;
-                }
-                var address = StaticFieldAddress(S(field));
-                Push(IlPush(isVolatile || field.IsVolatile ? VolatileLoad(address, S(field.Type)) : LoadValue(address, S(field.Type)), field.Type));
-                return false;
-            }
-            case ILOpCode.Ldsflda:
-            {
-                var field = IlField(instruction.Token);
-                if (IlRvaData(field) is { } data) { Push(new IlEntry(IlKind.ByRef, data.Global, field.Type) { NonNull = true }); return false; }
-                if (!_m.IsUserType(_m.CoreLib.Map(S(field)).ContainingType))
-                {
-                    // A library's readonly static (DateTime.MaxValue) can't change after its initializer: its
-                    // address is only taken to call members on it, so a copy behaves the same.
-                    if (!field.IsReadOnly) throw new IlException($"address of static field '{field}' of a library type");
-                    var copy = Spill(EmitValue(new IlFieldReferenceOperation(il.Syntax, field, null)));
-                    Push(new IlEntry(IlKind.ByRef, copy, field.Type) { NonNull = true });
-                    return false;
-                }
-                Push(new IlEntry(IlKind.ByRef, StaticFieldAddress(S(field)), field.Type));
-                return false;
-            }
-            case ILOpCode.Stsfld:
-            {
-                var field = IlField(instruction.Token);
-                var value = Pop();
-                NoteDynamicallyAccessedField(field, value);
-                if (!_m.IsUserType(_m.CoreLib.Map(S(field)).ContainingType)) throw new IlException($"assignment to static field '{field}' of a library type");
-                var address = StaticFieldAddress(S(field));
-                var typed = IlTyped(value, field.Type);
-                if (isVolatile || field.IsVolatile) VolatileStore(typed, address, S(field.Type));
-                else StoreValue(ToStorage(typed, S(field.Type)), address);
-                return false;
             }
             case ILOpCode.Ldftn or ILOpCode.Ldvirtftn:
             {

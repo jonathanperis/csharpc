@@ -37,6 +37,11 @@ public sealed partial class FunctionCodeGen
         // yet: keep public/non-public properties (and a public parameterless ctor) of the argument's
         // static type so Bind can see [ConfigurationIgnore] and set values like the generator would.
         // The argument is converted to object: walk through the conversion to the concrete operand type.
+        NoteConfigurationBinderBind(target, arguments);
+    }
+
+    private void NoteConfigurationBinderBind(IMethodSymbol target, ImmutableArray<IArgumentOperation> arguments)
+    {
         if (target.Name == "Bind"
             && target.ContainingType?.Name == "ConfigurationBinder"
             && target.ContainingType.ContainingNamespace?.ToDisplayString() == "Microsoft.Extensions.Configuration")
@@ -200,7 +205,7 @@ public sealed partial class FunctionCodeGen
             _b.Ret(value switch
             {
                 null => LlvmContext.Null(L.Ptr),
-                string text => _m.StringLiteral(text),
+                string text => _m.LoadStringLiteral(_b, text, cold: true),
                 _ when type.IsReferenceType => Box(Constant(value, source!, at), source!, at),
                 _ => Box(Coerce(Constant(value, source!, at), source!, type), type, at),
             });
@@ -265,7 +270,7 @@ public sealed partial class FunctionCodeGen
         LLVMValueRef result = value switch
         {
             null => LlvmContext.Null(L.Ptr),
-            string s => _m.StringLiteral(s),
+            string s => _m.LoadStringLiteral(_b, s, cold: true),
             _ when type.IsReferenceType => Box(Constant(value, ConstantTypeOf(value), at), ConstantTypeOf(value), at),
             _ => Box(Coerce(Constant(value, ConstantTypeOf(value), at), ConstantTypeOf(value), type), type, at),
         };
@@ -328,7 +333,7 @@ public sealed partial class FunctionCodeGen
             case null:
                 return LlvmContext.Null(T.Value(declared));
             case string s:
-                return _m.StringLiteral(s);
+                return _m.LoadStringLiteral(_b, s, cold: true);
             case ITypeSymbol type:
                 return TypeObject(S(type), at);
             case ImmutableArray<ModuleCodeGen.AttributeValue> elements:

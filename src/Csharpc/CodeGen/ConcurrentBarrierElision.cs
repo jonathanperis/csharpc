@@ -23,10 +23,22 @@ public static class ConcurrentBarrierElision
         ["csrt_alloc", "csrt_alloc_noclear", "csrt_new_array", "csrt_new_array_primitive",
          "csrt_new_array_primitive_noclear", "csrt_string_alloc_checked", "csrt_string_alloc_zeroed"];
 
+    private static LLVMValueRef NamedFunction(LLVMModuleRef module, string name)
+    {
+        var fn = LLVMGetNamedFunction(module, name);
+        return !fn.IsNull ? fn : LLVMGetNamedFunction(module, "__csp_" + name);
+    }
+
+    private static LLVMValueRef NamedGlobal(LLVMModuleRef module, string name)
+    {
+        var g = LLVMGetNamedGlobal(module, name);
+        return !g.IsNull ? g : LLVMGetNamedGlobal(module, "__csp_" + name);
+    }
+
     public static void Run(LLVMModuleRef module, TargetMachine target)
     {
-        var log = LLVMGetNamedFunction(module, "csrt_gc_log");
-        var flag = LLVMGetNamedGlobal(module, "csrt_gc_marking");
+        var log = NamedFunction(module, "csrt_gc_log");
+        var flag = NamedGlobal(module, "csrt_gc_marking");
         var calls = new List<LLVMValueRef>();
         if (!log.IsNull && !flag.IsNull)
         {
@@ -127,7 +139,12 @@ public static class ConcurrentBarrierElision
                 if (IsMarker(value)) return true;
                 var callee = LLVMIsAFunction(LLVMGetCalledValue(value));
                 if (callee.IsNull) return false;
-                if (LLVMIsDeclaration(callee) != 0) return s_allocators.Contains(LLVMGetValueName(callee));
+                if (LLVMIsDeclaration(callee) != 0)
+                {
+                    var name = LLVMGetValueName(callee);
+                    if (name.StartsWith("__csp_", StringComparison.Ordinal)) name = name[6..];
+                    return s_allocators.Contains(name);
+                }
                 return freshFunctions.Contains(callee.Handle);
             }
             case LLVMOpcode.PHI:

@@ -13,24 +13,31 @@ public sealed partial class FunctionCodeGen
     // Calls
     // ======================================================================================
 
+    private IMethodSymbol? _lastDirectUserCallTarget;
+
     private LLVMValueRef EmitInvocation(IInvocationOperation inv)
     {
+        var isIl = inv is IlOperation;
         // [Conditional] methods are void, so an omitted call has no value (FunctionCodeGen.Conditional.cs).
-        if (IsConditionallyOmitted(inv)) return default;
-        if (InterceptorOf(inv) is { } interceptor) return EmitInterceptedCall(inv, interceptor); // FunctionCodeGen.Interceptors.cs
-        NoteDynamicallyAccessedArguments(S(inv.TargetMethod), inv.Arguments);
-        if (Intrinsics.TryGetConsoleFastPath(inv, out var consoleFastPath)) return consoleFastPath(this, inv);
+        if (!isIl && IsConditionallyOmitted(inv)) return default;
+        if (!isIl && InterceptorOf(inv) is { } interceptor) return EmitInterceptedCall(inv, interceptor); // FunctionCodeGen.Interceptors.cs
         var target = S(inv.TargetMethod);
-        if (inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string typeName } }, ..] && IsGetTypeByName(target)) _m.NoteTypeByName(typeName);
-        // typeof(X).M(...), or typeof(X).GetTypeInfo().M(...) (GetTypeInfo is the identity).
-        var reflectedType = inv.Instance as ITypeOfOperation
-            ?? (inv.Instance as IInvocationOperation is { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: ITypeOfOperation viaInfo }] } ? viaInfo : null);
-        var reflectedName = inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string name } }, ..] ? name : null;
-        if (reflectedType is not null) NoteReflectedType(target, S(reflectedType.TypeOperand), reflectedName);
-        // `var t = typeof(X); t.GetFields()`: a local assigned typeof(X) stands for it (FunctionCodeGen.TypeofLocals.cs).
-        else if (inv.Instance is ILocalReferenceOperation && target.ContainingType is { Name: "Type" or "TypeInfo" })
-            foreach (var known in KnownTypeofValues(inv.Instance)) NoteReflectedType(target, S(known), reflectedName);
-        if (TryDefaultComparerCall(inv, target) is { } defaultComparerResult) return defaultComparerResult;
+        if (!isIl) NoteDynamicallyAccessedArguments(target, inv.Arguments);
+        else if (target.Name == "Bind") NoteConfigurationBinderBind(target, inv.Arguments);
+        if (Intrinsics.TryGetConsoleFastPath(inv, out var consoleFastPath)) return consoleFastPath(this, inv);
+        if (!isIl)
+        {
+            if (inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string typeName } }, ..] && IsGetTypeByName(target)) _m.NoteTypeByName(typeName);
+            // typeof(X).M(...), or typeof(X).GetTypeInfo().M(...) (GetTypeInfo is the identity).
+            var reflectedType = inv.Instance as ITypeOfOperation
+                ?? (inv.Instance as IInvocationOperation is { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: ITypeOfOperation viaInfo }] } ? viaInfo : null);
+            var reflectedName = inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string name } }, ..] ? name : null;
+            if (reflectedType is not null) NoteReflectedType(target, S(reflectedType.TypeOperand), reflectedName);
+            // `var t = typeof(X); t.GetFields()`: a local assigned typeof(X) stands for it (FunctionCodeGen.TypeofLocals.cs).
+            else if (inv.Instance is ILocalReferenceOperation && target.ContainingType is { Name: "Type" or "TypeInfo" })
+                foreach (var known in KnownTypeofValues(inv.Instance)) NoteReflectedType(target, S(known), reflectedName);
+            if (TryDefaultComparerCall(inv, target) is { } defaultComparerResult) return defaultComparerResult;
+        }
         if (inv.Instance is { } shadowReceiver && _m.CoreLib.MapForReceiver(target, TypeOf(shadowReceiver)) is { } shadowMember) target = shadowMember;
         if (IsCoreIntrinsic(target)) return EmitCoreIntrinsic(target, inv);
         if (TrySimdCall(inv, target) is { } simd) return simd;
@@ -129,7 +136,9 @@ public sealed partial class FunctionCodeGen
             var self = ModuleCodeGen.HasThis(target) || ModuleCodeGen.HasExtensionReceiver(target) || (CoreLib.IsInstanceShadow(target) && inv.Instance is not null)
                 ? Receiver(inv.Instance!, target) : default;
             var isBaseCall = inv.Instance?.Syntax is BaseExpressionSyntax;
-            return EmitUserCall(target, self, ReceiverIsNonNull(inv.Instance, target), arguments, inv.IsVirtual && !isBaseCall, receiver: inv.Instance);
+            var callResult = EmitUserCall(target, self, ReceiverIsNonNull(inv.Instance, target), arguments, inv.IsVirtual && !isBaseCall, receiver: inv.Instance);
+            _lastDirectUserCallTarget = target;
+            return callResult;
         }
         if (TrySpanMethod(inv, out var spanResult)) return spanResult;
         if (Intrinsics.TryGet(target, out var handler)) return handler(this, inv);
@@ -837,6 +846,12 @@ public sealed partial class FunctionCodeGen
         or SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Double or SpecialType.System_Single
         or SpecialType.System_Boolean or SpecialType.System_Char or SpecialType.System_IntPtr or SpecialType.System_UIntPtr;
 
+    private static LLVMValueRef DelegateMethodTableForCast(ModuleCodeGen _m, INamedTypeSymbol d)
+    {
+        _m.NoteVariantDelegateTested(d);
+        return _m.DelegateMethodTable(d);
+    }
+
     private LLVMValueRef MethodTableFor(ITypeSymbol type, IOperation at) => MethodTableFor(_m, type, at);
 
     /// <summary>The method table a type test, cast, box or unbox of <paramref name="type"/> uses (also what a generic dictionary holds for it).</summary>
@@ -900,9 +915,10 @@ public sealed partial class FunctionCodeGen
         INamedTypeSymbol { TypeKind: TypeKind.Interface } itf => _m.InterfaceMethodTable(itf),
         INamedTypeSymbol { IsTupleType: true } tuple => _m.TupleMethodTable(tuple, null!),
         INamedTypeSymbol memory when TypeMapper.IsMemory(memory) => _m.MemoryMethodTable(memory),
-        // Every delegate of a type shares that type's method table (DelegateMethodTable), so a type test is an
-        // identity test — except where generic variance would also accept other instantiations.
-        INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when !MayBeVariant(d) => _m.DelegateMethodTable(d),
+        // Every delegate of a type shares that type's method table (DelegateMethodTable). Non-variant delegates
+        // match by table identity at any arity; variant delegates up to 21 type arguments register variance
+        // descriptors with csrt_isinst_class (ModuleCodeGen.cs).
+        INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when !MayBeVariant(d) || d.TypeArguments.Length <= 21 => DelegateMethodTableForCast(_m, d),
         IArrayTypeSymbol { Rank: 1 } array => _m.ArrayMethodTable(array.ElementType),
         // Reflection.Emit objects never exist (no code generation at run time, as under NativeAOT): the
         // type's name-only table, which no object carries, fails every test.
@@ -1678,7 +1694,7 @@ public sealed partial class FunctionCodeGen
             var boxed = type is { IsValueType: true } ? Box(value, type, hole) : value;
             _b.Store(boxed, ArrayElementAddress(array, objectType, L.ConstInt(L.I64, i)));
         }
-        return CallCoreLib("FormattableStringFactoryImpl", "Create", _m.StringLiteral(format.ToString()), array);
+        return CallCoreLib("FormattableStringFactoryImpl", "Create", _m.LoadStringLiteral(_b, format.ToString()), array);
     }
 
     private LLVMValueRef EmitInterpolatedString(IInterpolatedStringOperation s)
