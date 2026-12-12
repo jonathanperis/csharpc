@@ -290,8 +290,8 @@ public static class ParallelOptimize
                 DropUnusedDeclarations(m);
                 if (target.Triple.Contains("linux", StringComparison.Ordinal))
                 {
-                    SectionPerFunction(m);
                     EmitAddrsig(m);
+                    SectionPerFunction(m);
                 }
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)
                     throw new InvalidOperationException($"LLVM code generation failed: {TakeMessage(error)}");
@@ -394,14 +394,21 @@ public static class ParallelOptimize
     {
         var sb = new StringBuilder();
         sb.Append(".addrsig\n");
+        var unnamed = 0;
         void EmitSymbol(LLVMValueRef value, bool isDecl)
         {
             if (isDecl && (LLVMGetFirstUse(value) == 0 || LLVMGetLinkage(value) == LLVMLinkage.ExternalWeak)) return;
             if (LLVMGetUnnamedAddress(value) == 2 /* LLVMGlobalUnnamedAddr */) return;
+            var name = TakeName(value);
+            if (name.Length == 0)
+            {
+                if (isDecl) return;
+                SetName(value, $"{Prefix}addrsig.{unnamed++}");
+                name = TakeName(value);
+                if (name.Length == 0) return;
+            }
             if (!isDecl && LLVMGetLinkage(value) == LLVMLinkage.Private)
                 LLVMSetLinkage(value, LLVMLinkage.Internal);
-            var name = TakeName(value);
-            if (name.Length == 0) return;
             if (name[0] == '\x01') name = name[1..];
             sb.Append(".addrsig_sym \"");
             foreach (var ch in name)
@@ -418,6 +425,24 @@ public static class ParallelOptimize
         // byte-identical per-global read-only sections across distinct types.
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
             if (!IsLlvmGlobal(g) && LLVMIsThreadLocal(g) == 0) EmitSymbol(g, LLVMIsDeclaration(g) != 0);
+        // mergefunc runs right before EmitAddrsig and can introduce aliases; include non-TLS ones so
+        // lld --icf=safe preserves the address identity of any aliased section too.
+        Dictionary<LLVMValueRef, List<LLVMValueRef>>? aliasCache = null;
+        bool IsThreadLocalAlias(LLVMValueRef alias, HashSet<LLVMValueRef> seen)
+        {
+            var cur = alias;
+            while (!LLVMIsAGlobalAlias(cur).IsNull && seen.Add(cur))
+                cur = LLVMAliasGetAliasee(cur);
+            aliasCache ??= new Dictionary<LLVMValueRef, List<LLVMValueRef>>();
+            foreach (var g in GlobalsIn(cur, aliasCache))
+            {
+                if (!LLVMIsAGlobalAlias(g).IsNull && IsThreadLocalAlias(g, seen)) return true;
+                if (!LLVMIsAGlobalVariable(g).IsNull && LLVMIsThreadLocal(g) != 0) return true;
+            }
+            return false;
+        }
+        for (var a = LLVMGetFirstGlobalAlias(m); !a.IsNull; a = LLVMGetNextGlobalAlias(a))
+            if (!IsThreadLocalAlias(a, [])) EmitSymbol(a, isDecl: false);
         var bytes = Encoding.UTF8.GetBytes(sb.ToString());
         unsafe
         {
