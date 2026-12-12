@@ -656,7 +656,7 @@ static void* const s_unsupported_slots[64] = {
 #undef U8
 };
 
-// Shared non-generic interface slot tables for one-dimensional tagged/synthesized T[] arrays
+// Shared non-generic interface slot tables for compiler-emitted one-dimensional tagged T[] arrays
 // (IEnumerable, ICollection, IStructuralComparable, IStructuralEquatable, ICloneable, and IList
 // for reference-element arrays): registered once at startup instead of repeated in every T[] map.
 typedef struct { const csrt_MethodTable* itf; void* const* slots; bool ref_only; } TaggedArrayInterface;
@@ -672,7 +672,9 @@ void csrt_register_tagged_array_interface(const csrt_MethodTable* itf, void* con
 }
 
 void* const* csrt_tagged_array_interface_slots(const csrt_MethodTable* objmt, const csrt_MethodTable* itf) {
-    if (objmt->base == &csrt_Array_MT.header && !(objmt->flags & CSRT_MT_MDARRAY)) {
+    // Exclude rectangular arrays and runtime-synthesized arrays (whose element table is NULL and whose
+    // synthesized TypeInfo carries no interface list).
+    if (objmt->base == &csrt_Array_MT.header && !(objmt->flags & (CSRT_MT_MDARRAY | CSRT_MT_SYNTHESIZED_ARRAY))) {
         for (int i = 0; i < s_tagged_array_itf_count; i++)
             if (s_tagged_array_itfs[i].itf == itf
                 && (!s_tagged_array_itfs[i].ref_only || (objmt->flags & CSRT_MT_REFERENCE_ELEMENTS)))

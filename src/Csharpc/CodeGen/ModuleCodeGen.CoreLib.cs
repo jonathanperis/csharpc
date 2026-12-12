@@ -248,14 +248,6 @@ public sealed partial class ModuleCodeGen
     private bool RefreshArrayInterfaceMaps()
     {
         var changed = false;
-        // Synthesized reference-element arrays (Array.CreateInstance / MakeArrayType) also inherit csrt_Array_MT.
-        if (!_typeInfoTable.IsNull)
-        {
-            var objType = Compilation.GetSpecialType(SpecialType.System_Object);
-            foreach (var itf in _arrayInterfaceOrder)
-                if (NeedsElementTable(itf))
-                    changed |= RegisterSharedTaggedArrayInterface(itf, refOnly: itf.ToDisplayString() == "System.Collections.IList", objType);
-        }
         for (var a = 0; a < _taggedArrays.Count; a++)
         {
             var array = _taggedArrays[a];
