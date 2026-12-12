@@ -312,6 +312,12 @@ public sealed partial class ModuleCodeGen
     /// (csrt_array_store_check): only where one table identifies the type (the one `is`/castclass test
     /// against, FunctionCodeGen.MethodTableFor), else null — no check, so a store can never throw wrongly.
     /// </summary>
+    private LLVMValueRef RegisterArrayDelegateElement(INamedTypeSymbol d)
+    {
+        NoteVariantDelegateTested(d);
+        return DelegateMethodTable(d);
+    }
+
     private LLVMValueRef ArrayElementMethodTable(ITypeSymbol element)
     {
         var none = LlvmContext.Null(Llvm.Ptr);
@@ -324,13 +330,14 @@ public sealed partial class ModuleCodeGen
                 { SpecialType: SpecialType.System_Object } => ExternalGlobal("csrt_Object_MT"),
                 { SpecialType: SpecialType.System_String } => ExternalGlobal("csrt_String_MT"),
                 { SpecialType: SpecialType.System_Array } => ExternalGlobal("csrt_Array_MT"),
+                { SpecialType: SpecialType.System_Delegate } => ExternalGlobal("csrt_Delegate_MT"),
+                { SpecialType: SpecialType.System_MulticastDelegate } => ExternalGlobal("csrt_MulticastDelegate_MT"),
                 IArrayTypeSymbol { IsSZArray: true } array => ArrayMethodTable(array.ElementType),
                 IArrayTypeSymbol array => MdArrayMethodTable(array),
                 INamedTypeSymbol { TypeKind: TypeKind.Interface } itf => InterfaceMethodTable(itf),
-                // Variant delegates convert between instantiations (each has its own table): no single table.
-                INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when !FunctionCodeGen.MayBeVariant(d) => DelegateMethodTable(d),
+                INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when !FunctionCodeGen.MayBeVariant(d) || d.TypeArguments.Length <= 21 => RegisterArrayDelegateElement(d),
                 // Runtime objects whose instances share one table whatever their static type (tasks, Type, CTS).
-                INamedTypeSymbol { Name: "Task" or "TaskCompletionSource" or "Type" or "CancellationTokenSource" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate" } => none,
+                INamedTypeSymbol { Name: "Task" or "TaskCompletionSource" or "Type" or "CancellationTokenSource" or "ValueType" or "Enum" } => none,
                 INamedTypeSymbol { TypeKind: TypeKind.Class, IsStatic: false } c when IsUserType(c) || IsLibraryException(c) => GetLayout(c).MethodTable,
                 _ => none,
             };

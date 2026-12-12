@@ -25,6 +25,8 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>A member or type of csharpc's own corelib, not of the framework's IL it serves (the upstream slice).</summary>
-    private static bool IsCsharpcOwn(ISymbol symbol) =>
-        CoreLib.IsCoreLib(symbol) && !((symbol as INamespaceSymbol ?? symbol.ContainingNamespace)?.ToDisplayString() ?? "").StartsWith(Frontend.UpstreamSlice.Prefix, StringComparison.Ordinal);
+    internal static bool IsCsharpcOwn(ISymbol symbol) =>
+        CoreLib.IsCoreLib(symbol)
+        && !symbol.Name.StartsWith("__Canon", StringComparison.Ordinal)
+        && !((symbol as INamespaceSymbol ?? symbol.ContainingNamespace)?.ToDisplayString() ?? "").StartsWith(Frontend.UpstreamSlice.Prefix, StringComparison.Ordinal);
 }
