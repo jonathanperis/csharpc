@@ -7,6 +7,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/// Number of small-object size classes (must match k_size_classes in gc.c).
+#define CSRT_GC_NUM_CLASSES 24
+
 /// A managed thread as the collector sees it (registry entry).
 typedef struct csrt_GcThread csrt_GcThread;
 struct csrt_GcThread {
@@ -18,6 +21,7 @@ struct csrt_GcThread {
     uintptr_t tls_lo, tls_hi;   // static TLS block of the executable
     void* cache;                // the thread's allocation caches
     void* managed;              // GC root: the System.Threading.Thread object
+    uint64_t claimed[CSRT_GC_NUM_CLASSES]; // bits claimed from each cache's word_base (protect_caches / concurrent initial mark)
 #ifdef _WIN32
     void* handle;               // HANDLE for SuspendThread / GetThreadContext
     void* context;              // CONTEXT: the registers of the stopped thread (scanned as roots)
