@@ -209,7 +209,6 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMConstInt(LLVMTypeRef type, ulong value, int signExtend);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMConstReal(LLVMTypeRef type, double value);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMConstNull(LLVMTypeRef type);
-    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMConstIntToPtr(LLVMValueRef constantVal, LLVMTypeRef toType);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMValueRef LLVMAddGlobal(LLVMModuleRef m, LLVMTypeRef type, string name);
     [LibraryImport(Lib)] public static partial void LLVMSetInitializer(LLVMValueRef global, LLVMValueRef value);
