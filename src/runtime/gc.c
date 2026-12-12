@@ -206,9 +206,7 @@ _Static_assert(sizeof(Chunk) <= CHUNK_HEADER, "chunk header too large");
 typedef struct {
     uint64_t free_bits;   // unallocated slots of the claimed word: bit i -> word_base + i * size
     uint8_t* word_base;
-#if defined(CSRT_GC_CONCURRENT) && !defined(__wasi__)
-    uint64_t claimed;     // the word's free slots when it was claimed (the initial mark's in-flight slot)
-#endif
+    uint64_t claimed;     // bits this thread claimed from word_base (for exact protect_caches / concurrent initial mark)
 } AllocCache;
 
 // local-exec in an executable: TLS is a direct %fs-relative access (CSRT_TLS_MODEL, csrt.h).
@@ -664,9 +662,7 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
             if (csrt_gc_marking) __atomic_fetch_or(&c->marked[w], free_bits, __ATOMIC_RELAXED);
 #endif
             cache->free_bits = free_bits;
-#if CSRT_HAS_CONCURRENT
             cache->claimed = free_bits;
-#endif
             cache->word_base = (uint8_t*)c + CHUNK_HEADER + w * 64 * (size_t)c->object_size;
             sc->word = (~c->allocated[w] & valid_mask(c, w)) ? w : w + 1;
             size_t bytes = (size_t)__builtin_popcountll(free_bits) * c->object_size;
@@ -700,13 +696,16 @@ static void release_cache(AllocCache* cache) {
             c->allocated[w] &= ~ac->free_bits;
         }
         ac->free_bits = 0;
+        ac->claimed = 0;
         ac->word_base = NULL;
     }
 }
 
-/// After marking: keep every slot of each thread's current word allocated. A stopped thread may be
-/// halfway through the (non-atomic) fast path, holding a slot of that word only in a register, so
-/// those slots must survive this sweep. Dead objects there are reclaimed by a later collection.
+/// After marking: keep each thread's still-unallocated cache slots (`free_bits`) plus its most
+/// recently handed-out slot (the highest bit of `claimed & ~free_bits`, since fast-path allocation
+/// consumes bits lowest-first with ctz) alive through this sweep, so a thread stopped mid-fast-path
+/// never loses its in-flight slot. Other already-handed-out slots and other threads' slots sharing
+/// the same bitmap word (3–8 KiB classes) are not pinned and sweep normally.
 static void protect_caches(void) {
     for (csrt_GcThread* t = g.threads; t; t = t->next) {
         if (t->state != THREAD_RUNNING || !t->cache) continue;
@@ -720,7 +719,10 @@ static void protect_caches(void) {
             // major, which would then take those slots as already traced and never scan them.
             if (g.minor && !c->young) continue;
 #endif
-            c->marked[w] |= c->allocated[w];
+            uint64_t keep = ac->free_bits;
+            uint64_t handed = ac->claimed & ~ac->free_bits;
+            if (handed) keep |= (uint64_t)1 << (63 - __builtin_clzll(handed));
+            c->marked[w] |= keep & c->allocated[w];
         }
     }
 }
@@ -1205,6 +1207,7 @@ __attribute__((noinline, cold)) static void* alloc_small_slow(uint32_t cls) {
         Chunk* c = cache_word(cache, &w);
         c->allocated[w] &= ~(bits & (bits - 1));
         bits &= -bits;
+        cache->claimed = bits;
     }
     cache->free_bits = bits & (bits - 1);
     result = cache->word_base + (size_t)__builtin_ctzll(bits) * k_size_classes[cls];
@@ -1267,6 +1270,7 @@ __attribute__((noinline, cold)) static void* alloc_small_slow(uint32_t cls) {
         Chunk* c = cache_word(cache, &w);
         c->allocated[w] &= ~(bits & (bits - 1));
         bits &= -bits;
+        cache->claimed = bits;
     }
     cache->free_bits = bits & (bits - 1);
     result = cache->word_base + (size_t)__builtin_ctzll(bits) * k_size_classes[cls];
