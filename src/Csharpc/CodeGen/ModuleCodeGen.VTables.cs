@@ -21,10 +21,9 @@ public sealed partial class ModuleCodeGen
     {
         public required ClassLayout Layout { get; init; }
         public required LLVMValueRef Global { get; init; }
-        public List<(INamedTypeSymbol Interface, List<IMethodSymbol> Members, LLVMValueRef SlotTable)> Interfaces { get; } = [];
+        public List<(INamedTypeSymbol Interface, List<IMethodSymbol> Members)> Interfaces { get; } = [];
         public HashSet<int> RequestedSlots { get; } = [];
         public HashSet<(int Interface, int Slot)> RequestedInterfaceSlots { get; } = [];
-        public LLVMValueRef InterfaceMap { get; set; }
     }
 
     private sealed class PendingStructTable
@@ -267,6 +266,83 @@ public sealed partial class ModuleCodeGen
         }
     }
 
+    private readonly Dictionary<string, LLVMValueRef> _dedupSlotTables = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LLVMValueRef> _dedupInterfaceMaps = new(StringComparer.Ordinal);
+    private LLVMValueRef _sharedPrunedItbl;
+    private int _sharedPrunedItblLen;
+    private LLVMValueRef _emptySlotTable;
+
+    private LLVMValueRef EmptySlotTable()
+    {
+        // exact_interface_slots / variant_interface_slots return entry->slots and callers treat NULL as
+        // "not implemented", so 0-slot interfaces and unconstructed classes/structs need a non-null sentinel.
+        if (!_sharedPrunedItbl.IsNull) return _sharedPrunedItbl;
+        if (_emptySlotTable.IsNull)
+        {
+            var init = LlvmContext.ConstArray(Llvm.I8, [Llvm.ConstInt(Llvm.I8, 0)]);
+            _emptySlotTable = Module.AddGlobal("csharpc.itbl.empty", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+            Native.LLVMSetUnnamedAddress(_emptySlotTable, 2);
+        }
+        return _emptySlotTable;
+    }
+
+    private static string SlotTableKey(ReadOnlySpan<LLVMValueRef> slots)
+    {
+        var sb = new System.Text.StringBuilder(slots.Length * 18);
+        for (var i = 0; i < slots.Length; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append((long)slots[i].Handle);
+        }
+        return sb.ToString();
+    }
+
+    private static string InterfaceMapKey(ReadOnlySpan<(LLVMValueRef InterfaceMt, LLVMValueRef SlotTable)> entries)
+    {
+        var sb = new System.Text.StringBuilder(entries.Length * 36);
+        for (var i = 0; i < entries.Length; i++)
+        {
+            if (i > 0) sb.Append(';');
+            sb.Append((long)entries[i].InterfaceMt.Handle);
+            sb.Append(':');
+            sb.Append((long)entries[i].SlotTable.Handle);
+        }
+        return sb.ToString();
+    }
+
+    internal LLVMValueRef InternSlotTable(LLVMValueRef[] slots, LLVMValueRef pruned, string name)
+    {
+        if (slots.Length == 0) return EmptySlotTable();
+        if (!_sharedPrunedItbl.IsNull && slots.Length <= _sharedPrunedItblLen)
+        {
+            var allPruned = true;
+            for (var i = 0; i < slots.Length; i++)
+                if (slots[i].Handle != pruned.Handle) { allPruned = false; break; }
+            if (allPruned) return _sharedPrunedItbl;
+        }
+        var key = SlotTableKey(slots);
+        if (_dedupSlotTables.TryGetValue(key, out var existing)) return existing;
+        var init = LlvmContext.ConstArray(Llvm.Ptr, slots);
+        var global = Module.AddGlobal(name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+        Native.LLVMSetUnnamedAddress(global, 2);
+        return _dedupSlotTables[key] = global;
+    }
+
+    internal LLVMValueRef InternInterfaceMap((LLVMValueRef InterfaceMt, LLVMValueRef SlotTable)[] entries, string name)
+    {
+        if (entries.Length == 0) return LlvmContext.Null(Llvm.Ptr);
+        var key = InterfaceMapKey(entries);
+        if (_dedupInterfaceMaps.TryGetValue(key, out var existing)) return existing;
+        var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
+        var constEntries = new LLVMValueRef[entries.Length];
+        for (var i = 0; i < entries.Length; i++)
+            constEntries[i] = LlvmContext.ConstNamedStruct(entryType, entries[i].InterfaceMt, entries[i].SlotTable);
+        var init = LlvmContext.ConstArray(entryType, constEntries);
+        var global = Module.AddGlobal(name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+        Native.LLVMSetUnnamedAddress(global, 2);
+        return _dedupInterfaceMaps[key] = global;
+    }
+
     private void FinalizeStructTable(PendingStructTable table, LLVMValueRef pruned)
     {
         var layout = table.Layout;
@@ -279,32 +355,26 @@ public sealed partial class ModuleCodeGen
         }
         else
         {
-            var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
-            List<LLVMValueRef> mapEntries = new(count);
+            var mapEntries = new (LLVMValueRef InterfaceMt, LLVMValueRef SlotTable)[count];
             for (var j = 0; j < count; j++)
             {
                 var (itf, members) = table.Interfaces[j];
                 LLVMValueRef slotTable;
-                if (!table.Constructed || layout.Type.IsRefLikeType)
+                if (!table.Constructed || layout.Type.IsRefLikeType || members.Count == 0)
                 {
-                    // Unboxed structs keep their interface list for mt_is_assignable / variant_compatible with null slot tables.
-                    slotTable = LlvmContext.Null(Llvm.Ptr);
+                    // Unboxed structs and 0-slot interfaces keep a non-null sentinel slot table so
+                    // exact_interface_slots / variant_interface_slots still report the interface as implemented.
+                    slotTable = EmptySlotTable();
                 }
                 else
                 {
                     var slots = members.Select((member, index) =>
                         table.RequestedInterfaceSlots.Contains((j, index)) ? StructInterfaceSlotFunction(layout.Type, member) : pruned).ToArray();
-                    var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, slots);
-                    slotTable = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "ITBL" + j), Native.LLVMTypeOf(slotsInit), slotsInit,
-                        constant: true, linkage: LLVMLinkage.Internal);
-                    Native.LLVMSetUnnamedAddress(slotTable, 2);
+                    slotTable = InternSlotTable(slots, pruned, Mangler.TypeSymbol(layout.Type, "ITBL" + j));
                 }
-                mapEntries.Add(LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(itf), slotTable));
+                mapEntries[j] = (InterfaceMethodTable(itf), slotTable);
             }
-            var mapInit = LlvmContext.ConstArray(entryType, [.. mapEntries]);
-            map = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "IMAP"), Native.LLVMTypeOf(mapInit), mapInit,
-                constant: true, linkage: LLVMLinkage.Internal);
-            Native.LLVMSetUnnamedAddress(map, 2);
+            map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(layout.Type, "IMAP"));
         }
         var (structMtName, structMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
         Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
@@ -446,10 +516,47 @@ public sealed partial class ModuleCodeGen
         EmitInterfaceCallStubs();
         EmitVirtualCallStubs();
         var pruned = Runtime("csrt_pruned_virtual", Llvm.Void).Fn;
+        var maxPrunedItbl = 0;
+        foreach (var table in _pendingMethodTables)
+        {
+            if (!IsConstructed(table.Layout)) continue;
+            for (var j = 0; j < table.Interfaces.Count; j++)
+            {
+                var count = table.Interfaces[j].Members.Count;
+                if (count > maxPrunedItbl && !HasRequestedSlot(table.RequestedInterfaceSlots, j, count))
+                    maxPrunedItbl = count;
+            }
+        }
+        foreach (var structTable in _pendingStructTables)
+        {
+            if (!structTable.Constructed || structTable.Layout.Type.IsRefLikeType) continue;
+            for (var j = 0; j < structTable.Interfaces.Count; j++)
+            {
+                var count = structTable.Interfaces[j].Members.Count;
+                if (count > maxPrunedItbl && !HasRequestedSlot(structTable.RequestedInterfaceSlots, j, count))
+                    maxPrunedItbl = count;
+            }
+        }
+        if (maxPrunedItbl > 0)
+        {
+            var prunedSlots = new LLVMValueRef[maxPrunedItbl];
+            Array.Fill(prunedSlots, pruned);
+            var prunedInit = LlvmContext.ConstArray(Llvm.Ptr, prunedSlots);
+            _sharedPrunedItbl = Module.AddGlobal("csharpc.itbl.pruned", Native.LLVMTypeOf(prunedInit), prunedInit, constant: true, linkage: LLVMLinkage.Private);
+            Native.LLVMSetUnnamedAddress(_sharedPrunedItbl, 2);
+            _sharedPrunedItblLen = maxPrunedItbl;
+        }
+        static bool HasRequestedSlot(HashSet<(int Interface, int Slot)> requested, int itfIndex, int memberCount)
+        {
+            for (var k = 0; k < memberCount; k++)
+                if (requested.Contains((itfIndex, k))) return true;
+            return false;
+        }
         string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
         foreach (var table in _pendingMethodTables)
         {
             var layout = table.Layout;
+            var constructed = IsConstructed(layout);
             // An abstract override (`public abstract override string ToString()`) leaves its slot without a body.
             var slots = layout.VTable.Select((m, i) => m is not null
                 ? table.RequestedSlots.Contains(i) && !m.IsAbstract ? SlotFunction(m) : pruned
@@ -457,25 +564,45 @@ public sealed partial class ModuleCodeGen
                     ? RuntimeSlotFunction(runtimeSlot)
                 : i < ClassLayout.ObjectSlotCount
                     ? Runtime(defaults[i], Llvm.Ptr, Llvm.Ptr).Fn
-                : DictionaryForSlot(layout, i) is { } dictionary
+                : constructed && DictionaryForSlot(layout, i) is { } dictionary
                     ? dictionary
                     : LlvmContext.Null(Llvm.Ptr)).ToArray();
 
-            for (var j = 0; j < table.Interfaces.Count; j++)
+            LLVMValueRef map;
+            if (table.Interfaces.Count == 0)
             {
-                var (_, members, slotTable) = table.Interfaces[j];
-                var implementations = members.Select((member, index) => table.RequestedInterfaceSlots.Contains((j, index))
-                    ? ImplementationFor(layout, member) : pruned).ToArray();
-                Native.LLVMSetInitializer(slotTable, LlvmContext.ConstArray(Llvm.Ptr, implementations));
+                map = LlvmContext.Null(Llvm.Ptr);
+            }
+            else
+            {
+                var mapEntries = new (LLVMValueRef InterfaceMt, LLVMValueRef SlotTable)[table.Interfaces.Count];
+                for (var j = 0; j < table.Interfaces.Count; j++)
+                {
+                    var (itf, members) = table.Interfaces[j];
+                    LLVMValueRef slotTable;
+                    if (!constructed || members.Count == 0)
+                    {
+                        // Unconstructed classes and 0-slot interfaces keep a non-null sentinel slot table so
+                        // exact_interface_slots / variant_interface_slots still report the interface as implemented.
+                        slotTable = EmptySlotTable();
+                    }
+                    else
+                    {
+                        var implementations = members.Select((member, index) => table.RequestedInterfaceSlots.Contains((j, index))
+                            ? ImplementationFor(layout, member) : pruned).ToArray();
+                        slotTable = InternSlotTable(implementations, pruned, Mangler.TypeSymbol(layout.Type, "ITBL" + j));
+                    }
+                    mapEntries[j] = (InterfaceMethodTable(itf), slotTable);
+                }
+                map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(layout.Type, "IMAP"));
             }
 
             var baseMt = layout.Base?.MethodTable ?? ExternalGlobal("csrt_Object_MT");
-            var map = table.Interfaces.Count == 0 ? LlvmContext.Null(Llvm.Ptr) : table.InterfaceMap;
             var (classMtName, classMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
             Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
                 baseMt,
                 classMtName,
-                Llvm.ConstInt(Llvm.I32, IsConstructed(layout) ? (long)layout.InstanceSize : 0),
+                Llvm.ConstInt(Llvm.I32, constructed ? (long)layout.InstanceSize : 0),
                 Llvm.ConstUInt(Llvm.I32, (uint)((layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)) | classMtNameFlag),
                 map,
                 Llvm.ConstInt(Llvm.I32, table.Interfaces.Count),

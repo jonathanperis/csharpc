@@ -663,26 +663,43 @@ typedef struct Monitor {
 #endif
 } Monitor;
 
+#ifdef __wasi__
 #define MONITOR_BUCKETS 256
+#define MONITOR_BUCKET_SHIFT 56
+#else
+// 65536 head pointers (512 KiB demand-paged .bss) keep average chains <= 1 even with 16K+ concurrent sockets
+// (~32K-64K monitors), while mutexes stay striped across 256 cache-line-aligned locks (16 KiB .bss).
+#define MONITOR_BUCKETS 65536
+#define MONITOR_BUCKET_SHIFT 48
+#endif
+#define MONITOR_LOCK_STRIPES 256
 typedef struct {
-    _Alignas(64) pthread_mutex_t lock;  // one cache line per bucket: unrelated locks don't share it
-    Monitor* head;                      // atomic: entries are pushed here (bucket lock) and read without it
+    _Alignas(64) pthread_mutex_t lock;  // one cache line per stripe: unrelated locks don't share it
+} MonitorLock;
+typedef struct {
+    pthread_mutex_t* lock;
+    Monitor** head;
+    uint32_t index;
 } MonitorBucket;
 // A zeroed pthread mutex is an initialized one with glibc, Windows' SRW locks and WASI's emulation, so
-// the table lives in .bss and needs no initialization pass; macOS's initializer isn't all zeros.
-static MonitorBucket s_monitors[MONITOR_BUCKETS];
+// the tables live in .bss and need no initialization pass; macOS's initializer isn't all zeros.
+static MonitorLock s_monitor_locks[MONITOR_LOCK_STRIPES];
+static Monitor* s_monitor_heads[MONITOR_BUCKETS];
+static uint64_t s_monitor_nonempty[MONITOR_BUCKETS / 64];  // bitmap so csrt_monitors_prune skips untouched .bss pages
 #ifdef __APPLE__
 static pthread_once_t s_monitors_once = PTHREAD_ONCE_INIT;
 static void monitors_init(void) {
-    for (int i = 0; i < MONITOR_BUCKETS; i++) pthread_mutex_init(&s_monitors[i].lock, NULL);
+    for (int i = 0; i < MONITOR_LOCK_STRIPES; i++) pthread_mutex_init(&s_monitor_locks[i].lock, NULL);
 }
 #endif
 
-static inline MonitorBucket* bucket_of(void* obj) {
+static inline MonitorBucket bucket_of(void* obj) {
 #ifdef __APPLE__
     pthread_once(&s_monitors_once, monitors_init);
 #endif
-    return &s_monitors[((uintptr_t)obj >> 4) * 0x9E3779B97F4A7C15ull >> 56];
+    uint32_t idx = (uint32_t)(((uint64_t)(uintptr_t)obj >> 4) * 0x9E3779B97F4A7C15ull >> MONITOR_BUCKET_SHIFT);
+    MonitorBucket b = { &s_monitor_locks[idx & (MONITOR_LOCK_STRIPES - 1)].lock, &s_monitor_heads[idx], idx };
+    return b;
 }
 
 // A small number per thread (0 = none yet): the owner field of monitors and of System.Threading.Lock objects.
@@ -696,9 +713,9 @@ static inline int32_t lock_id(void) {
 }
 
 /// The entry of obj, added if there is none (bucket locked): a tombstone of the bucket is reused, else a new one is pushed.
-static Monitor* monitor_find(MonitorBucket* b, void* obj, bool create) {
+static Monitor* monitor_find(MonitorBucket b, void* obj, bool create) {
     Monitor* tomb = NULL;
-    for (Monitor* m = b->head; m; m = m->next) {
+    for (Monitor* m = *b.head; m; m = m->next) {
         void* o = __atomic_load_n(&m->obj, __ATOMIC_RELAXED);
         if (o == obj) return m;
         if (!o && !tomb) tomb = m;
@@ -723,8 +740,9 @@ static Monitor* monitor_find(MonitorBucket* b, void* obj, bool create) {
 #endif
     __atomic_store_n(&m->obj, obj, __ATOMIC_RELEASE);
     if (!tomb) {
-        m->next = b->head;
-        __atomic_store_n(&b->head, m, __ATOMIC_RELEASE);
+        __atomic_fetch_or(&s_monitor_nonempty[b.index >> 6], 1ull << (b.index & 63), __ATOMIC_RELAXED);
+        m->next = *b.head;
+        __atomic_store_n(b.head, m, __ATOMIC_RELEASE);
     }
     return m;
 }
@@ -740,40 +758,40 @@ static Monitor* monitor_find(MonitorBucket* b, void* obj, bool create) {
 /// ends. A walk that read the predecessor's link before the unlink and passes the entry after it misses that entry, and only it: so a
 /// miss is never final without the lock, which every move holds. Entries are never freed (dead objects' entries become tombstones,
 /// reused in place), so a walk never reads freed memory.
-__attribute__((noinline)) static Monitor* monitor_lookup_slow(MonitorBucket* b, void* obj, Monitor* first, bool create) {
+__attribute__((noinline)) static Monitor* monitor_lookup_slow(MonitorBucket b, void* obj, Monitor* first, bool create) {
     for (Monitor* m = first; m; m = __atomic_load_n(&m->next, __ATOMIC_ACQUIRE)) {
         if (__atomic_load_n(&m->obj, __ATOMIC_ACQUIRE) != obj) continue;
-        if (pthread_mutex_trylock(&b->lock) == 0) {
-            Monitor* head = b->head;
+        if (pthread_mutex_trylock(b.lock) == 0) {
+            Monitor* head = *b.head;
             Monitor* p = head;
             while (p && p != m && p->next != m) p = p->next;
             if (p && p != m) {
                 __atomic_store_n(&p->next, m->next, __ATOMIC_RELEASE);
                 __atomic_store_n(&m->next, head, __ATOMIC_RELEASE);
-                __atomic_store_n(&b->head, m, __ATOMIC_RELEASE);
+                __atomic_store_n(b.head, m, __ATOMIC_RELEASE);
             }
-            pthread_mutex_unlock(&b->lock);
+            pthread_mutex_unlock(b.lock);
         }
         return m;
     }
-    pthread_mutex_lock(&b->lock);
+    pthread_mutex_lock(b.lock);
     Monitor* m = monitor_find(b, obj, create);
-    pthread_mutex_unlock(&b->lock);
+    pthread_mutex_unlock(b.lock);
     return m;
 }
 
 /// The entry of obj (NULL when there is none, and `create` is false): the head of its chain without the bucket lock, the common case.
-static inline Monitor* monitor_lookup(MonitorBucket* b, void* obj, bool create) {
-    Monitor* first = __atomic_load_n(&b->head, __ATOMIC_ACQUIRE);
+static inline Monitor* monitor_lookup(MonitorBucket b, void* obj, bool create) {
+    Monitor* first = __atomic_load_n(b.head, __ATOMIC_ACQUIRE);
     if (__builtin_expect(first && __atomic_load_n(&first->obj, __ATOMIC_ACQUIRE) == obj, 1)) return first;
     return monitor_lookup_slow(b, obj, first, create);
 }
 
 /// The entry of obj, adding it (under the bucket lock) the first time obj is locked.
-static inline Monitor* monitor_get(MonitorBucket* b, void* obj) { return monitor_lookup(b, obj, true); }
+static inline Monitor* monitor_get(MonitorBucket b, void* obj) { return monitor_lookup(b, obj, true); }
 
 /// A System.Threading.Lock parked on this entry no longer needs it (bucket locked). The entry stays: the collector reclaims it.
-static void monitor_release_interest(MonitorBucket* b, Monitor* m) {
+static void monitor_release_interest(MonitorBucket b, Monitor* m) {
     (void)b;
     m->interest--;
 }
@@ -782,13 +800,20 @@ static void monitor_release_interest(MonitorBucket* b, Monitor* m) {
 /// collector's marked test). An entry still in use (owned, slept on, waited on, or parked on by a Lock) belongs to a live object anyway.
 bool csrt_gc_object_alive(uintptr_t obj);  // gc.c
 void csrt_monitors_prune(void) {
-    for (int i = 0; i < MONITOR_BUCKETS; i++)
-        for (Monitor* m = s_monitors[i].head; m; m = m->next) {
-            void* o = m->obj;
-            if (!o || csrt_gc_object_alive((uintptr_t)o)) continue;
-            if (m->owner || m->entering || m->interest || m->waiters || m->lock_waiters) continue;
-            __atomic_store_n(&m->obj, NULL, __ATOMIC_RELAXED);
+    for (int w = 0; w < MONITOR_BUCKETS / 64; w++) {
+        uint64_t bits = s_monitor_nonempty[w];
+        while (bits) {
+            int bit = __builtin_ctzll(bits);
+            bits &= bits - 1;
+            int i = (w << 6) | bit;
+            for (Monitor* m = s_monitor_heads[i]; m; m = m->next) {
+                void* o = m->obj;
+                if (!o || csrt_gc_object_alive((uintptr_t)o)) continue;
+                if (m->owner || m->entering || m->interest || m->waiters || m->lock_waiters) continue;
+                __atomic_store_n(&m->obj, NULL, __ATOMIC_RELAXED);
+            }
         }
+    }
 }
 
 #if CSRT_HAS_RUNTIME_EVENTS
@@ -833,7 +858,7 @@ static inline bool monitor_try_take(Monitor* m, int32_t self) {
 }
 
 /// Enter / TryEnter when another thread owns the monitor: spin a little, then sleep on `released` until the owner leaves.
-__attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket* b, Monitor* m, int32_t self, int32_t ms) {
+__attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket b, Monitor* m, int32_t self, int32_t ms) {
     if (ms == 0) return false;
     for (int i = 0; i < CONTENDED_SPINS; i++) {
         spin_pause();
@@ -841,7 +866,7 @@ __attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket* b
     }
     struct timespec deadline;
     if (ms > 0) deadline_after(&deadline, ms);
-    pthread_mutex_lock(&b->lock);
+    pthread_mutex_lock(b.lock);
 #if CSRT_HAS_RUNTIME_EVENTS
     int64_t contended = 0;
     bool taken = false;  // (the attempt before writing the events took it)
@@ -849,9 +874,9 @@ __attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket* b
         // (the bucket lock is released while the events are written: the session queue's lock is never taken under it)
         bool announced = m->announced;
         m->announced = true;
-        pthread_mutex_unlock(&b->lock);
+        pthread_mutex_unlock(b.lock);
         contended = contention_start((uintptr_t)m, (uintptr_t)__atomic_load_n(&m->obj, __ATOMIC_RELAXED), &announced);
-        pthread_mutex_lock(&b->lock);
+        pthread_mutex_lock(b.lock);
     }
 #endif
     // Counted before the last attempt (both sequentially consistent): an Exit that frees the monitor after that attempt fails
@@ -863,14 +888,14 @@ __attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket* b
 #endif
     for (;;) {
         if (monitor_try_take(m, self)) { acquired = true; break; }
-        if (ms < 0) pthread_cond_wait(&m->released, &b->lock);
-        else if (pthread_cond_timedwait(&m->released, &b->lock, &deadline) == ETIMEDOUT) {
+        if (ms < 0) pthread_cond_wait(&m->released, b.lock);
+        else if (pthread_cond_timedwait(&m->released, b.lock, &deadline) == ETIMEDOUT) {
             acquired = monitor_try_take(m, self);
             break;
         }
     }
     __atomic_sub_fetch(&m->entering, 1, __ATOMIC_SEQ_CST);
-    pthread_mutex_unlock(&b->lock);
+    pthread_mutex_unlock(b.lock);
 #if CSRT_HAS_RUNTIME_EVENTS
     contention_stop(contended);
 #endif
@@ -879,7 +904,7 @@ __attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket* b
 
 /// Enter (ms < 0), TryEnter (ms == 0) or TryEnter with a timeout. The caller checked obj.
 static inline bool monitor_acquire(void* obj, int32_t ms) {
-    MonitorBucket* b = bucket_of(obj);
+    MonitorBucket b = bucket_of(obj);
     Monitor* m = monitor_get(b, obj);
     int32_t self = lock_id();
     if (__builtin_expect(monitor_try_take(m, self), 1)) { m->recursion = 1; return true; }
@@ -889,26 +914,26 @@ static inline bool monitor_acquire(void* obj, int32_t ms) {
     return true;
 }
 
-__attribute__((noinline)) static void monitor_wake(MonitorBucket* b, Monitor* m) {
-    pthread_mutex_lock(&b->lock);
+__attribute__((noinline)) static void monitor_wake(MonitorBucket b, Monitor* m) {
+    pthread_mutex_lock(b.lock);
     pthread_cond_signal(&m->released);
-    pthread_mutex_unlock(&b->lock);
+    pthread_mutex_unlock(b.lock);
 }
 
 /// Releases the monitor m that the calling thread owns completely (recursion already dropped), waking a sleeper if there is one.
-static inline void monitor_release(MonitorBucket* b, Monitor* m) {
+static inline void monitor_release(MonitorBucket b, Monitor* m) {
     __atomic_store_n(&m->owner, 0, __ATOMIC_SEQ_CST);
     if (__atomic_load_n(&m->entering, __ATOMIC_SEQ_CST) > 0) monitor_wake(b, m);
 }
 
-static inline Monitor* monitor_owned(MonitorBucket* b, void* obj) {
+static inline Monitor* monitor_owned(MonitorBucket b, void* obj) {
     Monitor* m = monitor_lookup(b, obj, false);
     return m && __atomic_load_n(&m->owner, __ATOMIC_RELAXED) == lock_id() ? m : NULL;
 }
 
 /// Exit: false (nothing changed) when the calling thread doesn't own the monitor.
 static inline bool monitor_exit(void* obj) {
-    MonitorBucket* b = bucket_of(obj);
+    MonitorBucket b = bucket_of(obj);
     Monitor* m = monitor_owned(b, obj);
     if (!m) return false;
     if (--m->recursion == 0) monitor_release(b, m);
@@ -942,12 +967,12 @@ bool csrt_monitor_is_entered(void* obj) {
 }
 
 /// The calling thread's monitor of obj, with its bucket locked; throws (unlocked) if it isn't the owner.
-static Monitor* owned_monitor_locked(void* obj, MonitorBucket** bucket) {
+static Monitor* owned_monitor_locked(void* obj, MonitorBucket* bucket) {
     check_obj(obj);
-    MonitorBucket* b = bucket_of(obj);
+    MonitorBucket b = bucket_of(obj);
     Monitor* m = monitor_owned(b, obj);
     if (!m) throw_msg(&mt_sync_lock, k_unsynchronized);
-    pthread_mutex_lock(&b->lock);
+    pthread_mutex_lock(b.lock);
     *bucket = b;
     return m;
 }
@@ -960,7 +985,7 @@ static void remove_waiter(Monitor* m, MonitorWaiter* w) {
 /// Monitor.Wait(obj[, timeout]): releases the lock (even when held recursively) and reacquires it.
 /// True when pulsed, false on timeout; a pulse that arrives with the timeout wins, as in .NET.
 bool csrt_monitor_wait(void* obj, int32_t ms) {
-    MonitorBucket* b;
+    MonitorBucket b;
     Monitor* m = owned_monitor_locked(obj, &b);
     int32_t self = lock_id();
     int32_t recursion = m->recursion;
@@ -981,16 +1006,16 @@ bool csrt_monitor_wait(void* obj, int32_t ms) {
     while (!self_waiter.released) {
         // Each return of the condition wait (pulse, interrupt kick, poll slice, spurious) re-checks the
         // flag. The bucket lock is the mutex the condition waits with.
-        rc = interruptible_wait_core(&self_waiter.cond, &b->lock, ms < 0 ? NULL : &d, true, true);
+        rc = interruptible_wait_core(&self_waiter.cond, b.lock, ms < 0 ? NULL : &d, true, true);
         if (self_waiter.released) { keep_interrupt_if(rc); rc = 0; break; }
         if (rc == EINTR || rc == ETIMEDOUT) { remove_waiter(m, &self_waiter); break; }
     }
     // Reacquire before returning or throwing, as .NET's Wait does. Enter itself is not interruptible.
     __atomic_add_fetch(&m->entering, 1, __ATOMIC_SEQ_CST);
-    while (!monitor_try_take(m, self)) pthread_cond_wait(&m->released, &b->lock);
+    while (!monitor_try_take(m, self)) pthread_cond_wait(&m->released, b.lock);
     __atomic_sub_fetch(&m->entering, 1, __ATOMIC_SEQ_CST);
     m->recursion = recursion;
-    pthread_mutex_unlock(&b->lock);
+    pthread_mutex_unlock(b.lock);
     // No one signals it any more: Pulse dequeued this waiter (or the wait removed itself) under the bucket lock, and the
     // interrupt registration ended inside the wait.
     pthread_cond_destroy(&self_waiter.cond);
@@ -999,7 +1024,7 @@ bool csrt_monitor_wait(void* obj, int32_t ms) {
 }
 
 void csrt_monitor_pulse(void* obj) {
-    MonitorBucket* b;
+    MonitorBucket b;
     Monitor* m = owned_monitor_locked(obj, &b);
     if (m->waiters) {
         MonitorWaiter* w = m->waiters;
@@ -1007,18 +1032,18 @@ void csrt_monitor_pulse(void* obj) {
         w->released = true;
         pthread_cond_signal(&w->cond);
     }
-    pthread_mutex_unlock(&b->lock);
+    pthread_mutex_unlock(b.lock);
 }
 
 void csrt_monitor_pulse_all(void* obj) {
-    MonitorBucket* b;
+    MonitorBucket b;
     Monitor* m = owned_monitor_locked(obj, &b);
     for (MonitorWaiter* w = m->waiters; w; w = w->next) {
         w->released = true;
         pthread_cond_signal(&w->cond);
     }
     m->waiters = NULL;
-    pthread_mutex_unlock(&b->lock);
+    pthread_mutex_unlock(b.lock);
 }
 
 // System.Threading.Lock (.NET 9) keeps its state in the object, as .NET's does: the owner's lock id
@@ -1056,7 +1081,7 @@ __attribute__((noinline)) static bool lock_enter_contended(LockObject* l, int32_
         if (__atomic_load_n(&l->owner, __ATOMIC_RELAXED) == 0 && lock_try_acquire(l, self)) goto acquired;
     }
     {
-        MonitorBucket* b = bucket_of(l);
+        MonitorBucket b = bucket_of(l);
         struct timespec deadline;
         if (ms > 0) deadline_after(&deadline, ms);
 #if CSRT_HAS_RUNTIME_EVENTS
@@ -1068,7 +1093,7 @@ __attribute__((noinline)) static bool lock_enter_contended(LockObject* l, int32_
             contended = contention_start((uintptr_t)l, (uintptr_t)l, &announced);
         }
 #endif
-        pthread_mutex_lock(&b->lock);
+        pthread_mutex_lock(b.lock);
         Monitor* m = monitor_find(b, l, true);
         m->interest++;
         // Registered before the final attempt: an Exit that frees the lock after it fails sees the
@@ -1077,15 +1102,15 @@ __attribute__((noinline)) static bool lock_enter_contended(LockObject* l, int32_
         bool acquired = false;
         for (;;) {
             if (lock_try_acquire(l, self)) { acquired = true; break; }
-            if (ms < 0) pthread_cond_wait(&m->lock_released, &b->lock);
-            else if (pthread_cond_timedwait(&m->lock_released, &b->lock, &deadline) == ETIMEDOUT) {
+            if (ms < 0) pthread_cond_wait(&m->lock_released, b.lock);
+            else if (pthread_cond_timedwait(&m->lock_released, b.lock, &deadline) == ETIMEDOUT) {
                 acquired = lock_try_acquire(l, self);
                 break;
             }
         }
         __atomic_sub_fetch(&l->waiters, 1, __ATOMIC_SEQ_CST);
         monitor_release_interest(b, m);
-        pthread_mutex_unlock(&b->lock);
+        pthread_mutex_unlock(b.lock);
 #if CSRT_HAS_RUNTIME_EVENTS
         contention_stop(contended);
 #endif
@@ -1106,11 +1131,11 @@ static inline bool lock_enter(void* lock, int32_t ms) {
 }
 
 __attribute__((noinline)) static void lock_wake(LockObject* l) {
-    MonitorBucket* b = bucket_of(l);
-    pthread_mutex_lock(&b->lock);
+    MonitorBucket b = bucket_of(l);
+    pthread_mutex_lock(b.lock);
     Monitor* m = monitor_find(b, l, false);
     if (m) pthread_cond_signal(&m->lock_released);
-    pthread_mutex_unlock(&b->lock);
+    pthread_mutex_unlock(b.lock);
 }
 
 void csrt_lock_exit(void* lock) {
@@ -1132,8 +1157,8 @@ bool csrt_lock_wait(void* lock, int32_t ms) {
     LockObject* l = lock;
     int32_t self_id = lock_id();
     if (__atomic_load_n(&l->owner, __ATOMIC_RELAXED) != self_id) throw_msg(&mt_sync_lock, "The calling thread does not hold the lock.");
-    MonitorBucket* b = bucket_of(l);
-    pthread_mutex_lock(&b->lock);
+    MonitorBucket b = bucket_of(l);
+    pthread_mutex_lock(b.lock);
     Monitor* m = monitor_find(b, l, true);
     m->interest++;
     MonitorWaiter self = { NULL, false };
@@ -1151,7 +1176,7 @@ bool csrt_lock_wait(void* lock, int32_t ms) {
     if (ms >= 0) deadline_after(&d, ms);
     int rc = 0;
     while (!self.released) {
-        rc = interruptible_wait_core(&self.cond, &b->lock, ms < 0 ? NULL : &d, true, true);
+        rc = interruptible_wait_core(&self.cond, b.lock, ms < 0 ? NULL : &d, true, true);
         if (self.released) { keep_interrupt_if(rc); rc = 0; break; }
         if (rc == EINTR || rc == ETIMEDOUT) {
             for (MonitorWaiter** p = &m->lock_waiters; *p; p = &(*p)->next)
@@ -1160,7 +1185,7 @@ bool csrt_lock_wait(void* lock, int32_t ms) {
         }
     }
     monitor_release_interest(b, m);
-    pthread_mutex_unlock(&b->lock);
+    pthread_mutex_unlock(b.lock);
     pthread_cond_destroy(&self.cond);
     // Reacquire (not interruptible, as Monitor.Wait's) with the recursion the caller had.
     lock_enter(l, -1);
@@ -1173,8 +1198,8 @@ static void lock_pulse(void* lock, bool all) {
     if (!lock) csrt_throw_null_reference();
     LockObject* l = lock;
     if (__atomic_load_n(&l->owner, __ATOMIC_RELAXED) != lock_id()) throw_msg(&mt_sync_lock, "The calling thread does not hold the lock.");
-    MonitorBucket* b = bucket_of(l);
-    pthread_mutex_lock(&b->lock);
+    MonitorBucket b = bucket_of(l);
+    pthread_mutex_lock(b.lock);
     Monitor* m = monitor_find(b, l, false);
     while (m && m->lock_waiters) {
         MonitorWaiter* w = m->lock_waiters;
@@ -1183,7 +1208,7 @@ static void lock_pulse(void* lock, bool all) {
         pthread_cond_signal(&w->cond);
         if (!all) break;
     }
-    pthread_mutex_unlock(&b->lock);
+    pthread_mutex_unlock(b.lock);
 }
 
 void csrt_lock_pulse(void* lock) { lock_pulse(lock, false); }

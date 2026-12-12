@@ -1379,6 +1379,8 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>A NUL-terminated UTF-8 constant (for type names in method tables).</summary>
+    private readonly Dictionary<nint, string> _cStringText = [];
+
     public LLVMValueRef CString(string text)
     {
         var key = "c:" + text;
@@ -1386,6 +1388,7 @@ public sealed partial class ModuleCodeGen
         var init = Llvm.ConstCString(text);
         g = Module.AddGlobal(".str.c", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         Native.LLVMSetUnnamedAddress(g, 2);
+        _cStringText[g.Handle] = text;
         return _globals[key] = g;
     }
 
@@ -1547,7 +1550,25 @@ public sealed partial class ModuleCodeGen
         foreach (var (name, intrinsic) in new[] { ("csrt_coro_resume", "llvm.coro.resume"), ("csrt_coro_destroy", "llvm.coro.destroy") })
         {
             var type = Llvm.FunctionType(Llvm.Void, Llvm.Ptr);
-            var fn = Module.AddFunction(name, type);
+            // A P/Invoke (e.g. SynchronizationContext's DllImport of csrt_coro_resume) or Runtime() call
+            // may have already declared this symbol before the first coroutine was lowered. Define the
+            // canonical void(ptr) function under `name` and redirect any prior declaration so LLVM
+            // does not rename the definition to `name.N` and leave async.c's weak abort() stub active.
+            var existing = Module.GetFunction(name);
+            LLVMValueRef fn;
+            if (existing.IsNull)
+                fn = Module.AddFunction(name, type);
+            else if (Native.LLVMGlobalGetValueType(existing).Handle == type.Handle)
+                fn = existing;
+            else
+            {
+                existing.SetName("");
+                fn = Module.AddFunction(name, type);
+                Native.LLVMReplaceAllUsesWith(existing, fn);
+                Native.LLVMDeleteFunction(existing);
+                if (_runtime.ContainsKey(name)) _runtime[name] = new LoweredFunction(fn, type);
+            }
+            Native.LLVMSetLinkage(fn, LLVMLinkage.External);
             var target = Intrinsic(intrinsic, Llvm.Void, Llvm.Ptr);
             using var b = new IrBuilder(Llvm);
             b.PositionAtEnd(b.AppendBlock(fn, "entry"));
@@ -1658,7 +1679,7 @@ public sealed partial class ModuleCodeGen
         if (StackTraces is not null)
         {
             // csrt_TraceTables (src/runtime/eh.c); filled in once codegen has seen every call site.
-            var tablesType = Llvm.Struct(Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr);
+            var tablesType = Llvm.Struct(Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr);
             _traceTables = Module.AddGlobal("csharpc.trace.tables", tablesType, LlvmContext.Null(tablesType), constant: true, linkage: LLVMLinkage.Internal);
             var register = Runtime("csrt_trace_init", Llvm.Void, Llvm.Ptr);
             b.Call(register.Type, register.Fn, [_traceTables]);

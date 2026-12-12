@@ -1,0 +1,109 @@
+: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=False/0/0 ul=False/0/0
++: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=False/0/0 ul=False/0/0
+-: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=False/0/0 ul=False/0/0
+0: sb=True/0/1 b=True/0/1 sh=True/0/1 ush=True/0/1 i=True/0/1 ui=True/0/1 l=True/0/1 ul=True/0/1
+-0: sb=True/0/2 b=False/0/0 sh=True/0/2 ush=False/0/0 i=True/0/2 ui=False/0/0 l=True/0/2 ul=False/0/0
++0: sb=True/0/2 b=False/0/0 sh=True/0/2 ush=False/0/0 i=True/0/2 ui=False/0/0 l=True/0/2 ul=False/0/0
+0000000000000000000127: sb=True/127/22 b=True/127/22 sh=True/127/22 ush=True/127/22 i=True/127/22 ui=True/127/22 l=True/127/22 ul=True/127/22
+127: sb=True/127/3 b=True/127/3 sh=True/127/3 ush=True/127/3 i=True/127/3 ui=True/127/3 l=True/127/3 ul=True/127/3
+128: sb=False/0/0 b=True/128/3 sh=True/128/3 ush=True/128/3 i=True/128/3 ui=True/128/3 l=True/128/3 ul=True/128/3
+-128: sb=True/-128/4 b=False/0/0 sh=True/-128/4 ush=False/0/0 i=True/-128/4 ui=False/0/0 l=True/-128/4 ul=False/0/0
+-129: sb=False/0/0 b=False/0/0 sh=True/-129/4 ush=False/0/0 i=True/-129/4 ui=False/0/0 l=True/-129/4 ul=False/0/0
+127x: sb=True/127/3 b=True/127/3 sh=True/127/3 ush=True/127/3 i=True/127/3 ui=True/127/3 l=True/127/3 ul=True/127/3
+32767: sb=False/0/0 b=False/0/0 sh=True/32767/5 ush=True/32767/5 i=True/32767/5 ui=True/32767/5 l=True/32767/5 ul=True/32767/5
+32768: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=True/32768/5 i=True/32768/5 ui=True/32768/5 l=True/32768/5 ul=True/32768/5
+-32768: sb=False/0/0 b=False/0/0 sh=True/-32768/6 ush=False/0/0 i=True/-32768/6 ui=False/0/0 l=True/-32768/6 ul=False/0/0
+-32769: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=True/-32769/6 ui=False/0/0 l=True/-32769/6 ul=False/0/0
+2147483647: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=True/2147483647/10 ui=True/2147483647/10 l=True/2147483647/10 ul=True/2147483647/10
+2147483648: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=True/2147483648/10 l=True/2147483648/10 ul=True/2147483648/10
+-2147483648: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=True/-2147483648/11 ui=False/0/0 l=True/-2147483648/11 ul=False/0/0
+-2147483649: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=True/-2147483649/11 ul=False/0/0
+9223372036854775807: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=True/9223372036854775807/19 ul=True/9223372036854775807/19
+9223372036854775808: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=False/0/0 ul=True/9223372036854775808/19
+-9223372036854775808: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=True/-9223372036854775808/20 ul=False/0/0
+-9223372036854775809: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=False/0/0 ul=False/0/0
+18446744073709551615: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=False/0/0 ul=True/18446744073709551615/20
+18446744073709551616: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=False/0/0 ul=False/0/0
+255: sb=False/0/0 b=True/255/3 sh=True/255/3 ush=True/255/3 i=True/255/3 ui=True/255/3 l=True/255/3 ul=True/255/3
+256: sb=False/0/0 b=False/0/0 sh=True/256/3 ush=True/256/3 i=True/256/3 ui=True/256/3 l=True/256/3 ul=True/256/3
+65535: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=True/65535/5 i=True/65535/5 ui=True/65535/5 l=True/65535/5 ul=True/65535/5
+65536: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=True/65536/5 ui=True/65536/5 l=True/65536/5 ul=True/65536/5
+4294967295: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=True/4294967295/10 l=True/4294967295/10 ul=True/4294967295/10
+4294967296: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=True/4294967296/10 ul=True/4294967296/10
+hex : sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=False/0/0 ul=False/0/0
+hex g: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=False/0/0 ul=False/0/0
+hex 0: sb=True/0/1 b=True/0/1 sh=True/0/1 ush=True/0/1 i=True/0/1 ui=True/0/1 l=True/0/1 ul=True/0/1
+hex 000000000000000000ff: sb=True/-1/20 b=True/255/20 sh=True/255/20 ush=True/255/20 i=True/255/20 ui=True/255/20 l=True/255/20 ul=True/255/20
+hex ff: sb=True/-1/2 b=True/255/2 sh=True/255/2 ush=True/255/2 i=True/255/2 ui=True/255/2 l=True/255/2 ul=True/255/2
+hex 100: sb=False/0/0 b=False/0/0 sh=True/256/3 ush=True/256/3 i=True/256/3 ui=True/256/3 l=True/256/3 ul=True/256/3
+hex 7f: sb=True/127/2 b=True/127/2 sh=True/127/2 ush=True/127/2 i=True/127/2 ui=True/127/2 l=True/127/2 ul=True/127/2
+hex 80: sb=True/-128/2 b=True/128/2 sh=True/128/2 ush=True/128/2 i=True/128/2 ui=True/128/2 l=True/128/2 ul=True/128/2
+hex ffff: sb=False/0/0 b=False/0/0 sh=True/-1/4 ush=True/65535/4 i=True/65535/4 ui=True/65535/4 l=True/65535/4 ul=True/65535/4
+hex 10000: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=True/65536/5 ui=True/65536/5 l=True/65536/5 ul=True/65536/5
+hex deadBEEFz: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=True/-559038737/8 ui=True/3735928559/8 l=True/3735928559/8 ul=True/3735928559/8
+hex ffffffff: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=True/-1/8 ui=True/4294967295/8 l=True/4294967295/8 ul=True/4294967295/8
+hex 100000000: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=True/4294967296/9 ul=True/4294967296/9
+hex ffffffffffffffff: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=True/-1/16 ul=True/18446744073709551615/16
+hex 10000000000000000: sb=False/0/0 b=False/0/0 sh=False/0/0 ush=False/0/0 i=False/0/0 ui=False/0/0 l=False/0/0 ul=False/0/0
+html[0]: any=-1 exc=-1 last=-1 lastExc=-1 cAny=False cExc=False
+empty[0]: any=-1 exc=-1
+az[0]: any=-1 exc=-1
+nonAscii[0]: any=-1 exc=-1
+html[1]: any=-1 exc=0 last=-1 lastExc=0 cAny=False cExc=True
+empty[1]: any=-1 exc=0
+az[1]: any=0 exc=-1
+nonAscii[1]: any=-1 exc=0
+html[1]: any=0 exc=-1 last=0 lastExc=-1 cAny=True cExc=False
+empty[1]: any=-1 exc=0
+az[1]: any=-1 exc=0
+nonAscii[1]: any=0 exc=-1
+html[7]: any=-1 exc=0 last=-1 lastExc=6 cAny=False cExc=True
+empty[7]: any=-1 exc=0
+az[7]: any=0 exc=-1
+nonAscii[7]: any=-1 exc=0
+html[8]: any=7 exc=0 last=7 lastExc=6 cAny=True cExc=True
+empty[8]: any=-1 exc=0
+az[8]: any=0 exc=7
+nonAscii[8]: any=7 exc=0
+html[8]: any=-1 exc=0 last=-1 lastExc=7 cAny=False cExc=True
+empty[8]: any=-1 exc=0
+az[8]: any=0 exc=-1
+nonAscii[8]: any=-1 exc=0
+html[9]: any=8 exc=0 last=8 lastExc=7 cAny=True cExc=True
+empty[9]: any=-1 exc=0
+az[9]: any=0 exc=8
+nonAscii[9]: any=-1 exc=0
+html[20]: any=16 exc=0 last=16 lastExc=19 cAny=True cExc=True
+empty[20]: any=-1 exc=0
+az[20]: any=10 exc=0
+nonAscii[20]: any=-1 exc=0
+html[8]: any=-1 exc=0 last=-1 lastExc=7 cAny=False cExc=True
+empty[8]: any=-1 exc=0
+az[8]: any=-1 exc=0
+nonAscii[8]: any=-1 exc=0
+html[13]: any=8 exc=0 last=8 lastExc=12 cAny=True cExc=True
+empty[13]: any=-1 exc=0
+az[13]: any=9 exc=0
+nonAscii[13]: any=8 exc=0
+html[16]: any=-1 exc=0 last=-1 lastExc=15 cAny=False cExc=True
+empty[16]: any=-1 exc=0
+az[16]: any=0 exc=8
+nonAscii[16]: any=-1 exc=0
+html[17]: any=0 exc=-1 last=16 lastExc=-1 cAny=True cExc=False
+empty[17]: any=-1 exc=0
+az[17]: any=-1 exc=0
+nonAscii[17]: any=0 exc=4
+html[18]: any=0 exc=17 last=16 lastExc=17 cAny=True cExc=True
+empty[18]: any=-1 exc=0
+az[18]: any=-1 exc=0
+nonAscii[18]: any=0 exc=4
+html[16]: any=-1 exc=0 last=-1 lastExc=15 cAny=False cExc=True
+empty[16]: any=-1 exc=0
+az[16]: any=0 exc=5
+nonAscii[16]: any=6 exc=0
+contains: '<'=True 'a'=False u013C=False uFFFF=False empty=False
+bytes[0]: any=-1 exc=-1 last=-1 c0D=True c8D=False
+bytes[1]: any=-1 exc=0 last=-1 c0D=True c8D=False
+bytes[1]: any=0 exc=-1 last=0 c0D=True c8D=False
+bytes[18]: any=16 exc=0 last=17 c0D=True c8D=False
+bytes[17]: any=16 exc=0 last=16 c0D=True c8D=False

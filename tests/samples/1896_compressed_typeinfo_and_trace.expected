@@ -1,0 +1,8 @@
+total=320 hits=320
+rebuilt=True
+ifaces=IBaseMarker,IGenericMarker`1
+int_ifaces=True
+covariant=True
+arr=True elem=True
+find=True vt=True
+trace_has_parse=True trace_has_main=True

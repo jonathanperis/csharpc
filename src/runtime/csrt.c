@@ -671,16 +671,22 @@ void csrt_register_tagged_array_interface(const csrt_MethodTable* itf, void* con
         s_tagged_array_itfs[s_tagged_array_itf_count++] = (TaggedArrayInterface){ itf, slots, only_ref };
 }
 
-void* const* csrt_builtin_interface_slots(const csrt_MethodTable* objmt, const csrt_MethodTable* itf) {
-    // A Task<T> has its own table (derived from csrt_Task_MT); its interfaces are the plain task's.
-    if (objmt->base == &csrt_Task_MT.header) objmt = &csrt_Task_MT.header;
-    // Element-agnostic non-generic interfaces of one-dimensional tagged/synthesized T[] arrays.
+void* const* csrt_tagged_array_interface_slots(const csrt_MethodTable* objmt, const csrt_MethodTable* itf) {
     if (objmt->base == &csrt_Array_MT.header && !(objmt->flags & CSRT_MT_MDARRAY)) {
         for (int i = 0; i < s_tagged_array_itf_count; i++)
             if (s_tagged_array_itfs[i].itf == itf
                 && (!s_tagged_array_itfs[i].ref_only || (objmt->flags & CSRT_MT_REFERENCE_ELEMENTS)))
                 return s_tagged_array_itfs[i].slots;
     }
+    return NULL;
+}
+
+static void* const* builtin_interface_slots(const csrt_MethodTable* objmt, const csrt_MethodTable* itf) {
+    // A Task<T> has its own table (derived from csrt_Task_MT); its interfaces are the plain task's.
+    if (objmt->base == &csrt_Task_MT.header) objmt = &csrt_Task_MT.header;
+    // Element-agnostic non-generic interfaces of one-dimensional tagged/synthesized T[] arrays.
+    void* const* tagged_slots = csrt_tagged_array_interface_slots(objmt, itf);
+    if (tagged_slots) return tagged_slots;
     // Arrays allocated by generated code have a per-element-type MT ("System.Int32[]") whose
     // interface map lists the element-dependent interfaces of that element type; the shared tables
     // on itf->interfaces only serve untagged arrays (made by the runtime), whose element type is unknown.
@@ -701,10 +707,6 @@ void* const* csrt_builtin_interface_slots(const csrt_MethodTable* objmt, const c
     if ((objmt->flags & CSRT_MT_DISPOSABLE) && strcmp(csrt_mt_name(itf), "System.IDisposable") == 0)
         return (objmt->flags & CSRT_MT_DISPOSE_SLOT) ? (void* const*)(objmt + 1) + 3 : s_noop_dispose_slots;
     return NULL;
-}
-
-static inline void* const* builtin_interface_slots(const csrt_MethodTable* objmt, const csrt_MethodTable* itf) {
-    return csrt_builtin_interface_slots(objmt, itf);
 }
 
 // Generic variance (IEnumerable<string> usable as IEnumerable<object>, Action<object> as
@@ -802,6 +804,9 @@ static inline bool is_szarray_mt(const csrt_MethodTable* mt) {
 }
 
 static inline const csrt_MethodTable* array_element(const csrt_MethodTable* mt) { return ((const csrt_ArrayMethodTable*)mt)->element; }
+static inline const csrt_MethodTable* ref_array_element(const csrt_MethodTable* mt) {
+    return (mt->flags & CSRT_MT_REFERENCE_ELEMENTS) ? ((const csrt_ArrayMethodTable*)mt)->element : NULL;
+}
 
 /// Is a reference of runtime type `src` (a type-argument MT) assignable to type-argument `dst`?
 static bool argument_assignable(const csrt_MethodTable* src, const csrt_MethodTable* dst, int depth) {
@@ -855,9 +860,10 @@ __attribute__((noinline)) static bool array_assignable(const csrt_MethodTable* f
     if (depth > 8 || !is_szarray_mt(from)) return false;
     uint32_t to_class = (to->flags >> CSRT_MT_ELEMENT_CLASS_SHIFT) & 15;
     if (to_class) return to_class == ((from->flags >> CSRT_MT_ELEMENT_CLASS_SHIFT) & 15);
+    if (!(from->flags & CSRT_MT_REFERENCE_ELEMENTS) || !(to->flags & CSRT_MT_REFERENCE_ELEMENTS)) return false;
     const csrt_MethodTable* te = array_element(to);
     const csrt_MethodTable* fe = array_element(from);
-    if (!te || !(from->flags & CSRT_MT_REFERENCE_ELEMENTS)) return false;
+    if (!te) return false;
     if (te == &csrt_Object_MT.header || fe == te) return true;
     return fe && argument_assignable(fe, te, depth + 1);
 }
@@ -1014,7 +1020,7 @@ void* csrt_isinst_class(void* obj, const csrt_MethodTable* type) {
 /// stelem.ref: `value` must fit the array's actual element type (null always does).
 __attribute__((noinline)) void csrt_array_store_check(void* array, void* value) {
     if (!value) return;
-    const csrt_MethodTable* element = array_element(((csrt_Object*)array)->mt);
+    const csrt_MethodTable* element = ref_array_element(((csrt_Object*)array)->mt);
     if (!element || element == &csrt_Object_MT.header || ((csrt_Object*)value)->mt == element) return;
     if (!csrt_isinst_class(value, element)) csrt_throw_array_type_mismatch();
 }
@@ -1022,8 +1028,8 @@ __attribute__((noinline)) void csrt_array_store_check(void* array, void* value) 
 /// ldelema (without readonly.) and new Span<T>(T[]): the array's element type must be exactly the
 /// static one (`expected` is the static array type's method table).
 __attribute__((noinline)) void csrt_array_exact_check(void* array, const csrt_MethodTable* expected) {
-    const csrt_MethodTable* element = array_element(((csrt_Object*)array)->mt);
-    const csrt_MethodTable* wanted = array_element(expected);
+    const csrt_MethodTable* element = ref_array_element(((csrt_Object*)array)->mt);
+    const csrt_MethodTable* wanted = ref_array_element(expected);
     if (element && wanted && element != wanted) csrt_throw_array_type_mismatch();
 }
 
@@ -1038,14 +1044,14 @@ void csrt_array_copy_checked(void* source, int64_t source_index, void* destinati
     const csrt_MethodTable* to = ((csrt_Object*)destination)->mt;
     void** src = (void**)((csrt_Array*)source)->data + source_index;
     void** dst = (void**)((csrt_Array*)destination)->data + destination_index;
-    const csrt_MethodTable* de = array_element(to) ? array_element(to) : destination_type ? array_element(destination_type) : NULL;
+    const csrt_MethodTable* de = ref_array_element(to) ? ref_array_element(to) : destination_type ? ref_array_element(destination_type) : NULL;
     if (from == to || !de || de == &csrt_Object_MT.header || array_assignable(from, to, 0)
-        || ((from->flags & CSRT_MT_REFERENCE_ELEMENTS) && array_element(from) == de)) {
+        || ((from->flags & CSRT_MT_REFERENCE_ELEMENTS) && ref_array_element(from) == de)) {
         CSRT_DIRTY(dst, (size_t)length * sizeof(void*));  // --gc-nursery: an old array may now hold young objects
         memmove(dst, src, (size_t)length * sizeof(void*));
         return;
     }
-    const csrt_MethodTable* se = array_element(from);
+    const csrt_MethodTable* se = ref_array_element(from);
     if (se && !(se->flags & CSRT_MT_INTERFACE) && !(de->flags & CSRT_MT_INTERFACE) && !argument_assignable(de, se, 0)) {
         csrt_throw_array_copy_mismatch();
         return;
@@ -1064,7 +1070,7 @@ enum { CSRT_KIND_Boolean = 2, CSRT_KIND_Char = 3, CSRT_KIND_SByte = 4, CSRT_KIND
 #define BOX_PAYLOAD(obj) ((void*)((char*)(obj) + 8))
 
 static const csrt_MethodTable* ref_array_element_for_value_copy(const csrt_MethodTable* mt) {
-    const csrt_MethodTable* elem = array_element(mt);
+    const csrt_MethodTable* elem = ref_array_element(mt);
     if (elem) return elem;
     if (mt->flags & CSRT_MT_SYNTHESIZED_ARRAY) return ((const csrt_SynthesizedArray*)mt)->info.element;
     const char* mt_name = csrt_mt_name(mt);
@@ -1441,7 +1447,11 @@ void csrt_environment_exit(int32_t code) {
 
 int64_t csrt_environment_tick_count64(void) {
     struct timespec ts;
+#ifdef CLOCK_MONOTONIC_COARSE
+    clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
+#else
     clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
@@ -1539,6 +1549,39 @@ void* csrt_unbox(void* obj, const csrt_MethodTable* type) {
     if (mt != type && (!((mt->flags | type->flags) & CSRT_MT_ENUM) || !boxed_element_kind(mt) || boxed_element_kind(mt) != boxed_element_kind(type)))
         invalid_cast(mt, type);
     return BOX_PAYLOAD(obj);
+}
+
+/// Shared IList.get_Item for tagged non-nullable value-type 1-D arrays (caller verified bounds).
+void* csrt_array_box_element(void* array, int32_t index) {
+    csrt_Array* a = (csrt_Array*)array;
+    const csrt_MethodTable* mt = array_element(a->mt);
+    uint32_t size = a->mt->reserved;
+    void* box = csrt_alloc(mt, 8 + (int64_t)size);
+    if (!box) return NULL;
+    if (!(mt->flags & CSRT_MT_NO_REFERENCES)) CSRT_DIRTY(BOX_PAYLOAD(box), size);
+    memcpy(BOX_PAYLOAD(box), a->data + (size_t)index * size, size);
+    return box;
+}
+
+/// Shared IList.set_Item for tagged non-nullable value-type 1-D arrays (caller verified bounds);
+/// returns false on type mismatch so corelib throws InvalidCastException.
+bool csrt_array_unbox_element(void* array, int32_t index, void* value) {
+    csrt_Array* a = (csrt_Array*)array;
+    uint32_t size = a->mt->reserved;
+    uint8_t* dst = a->data + (size_t)index * size;
+    if (!value) {
+        memset(dst, 0, size);
+        return true;
+    }
+    const csrt_MethodTable* mt = array_element(a->mt);
+    const csrt_MethodTable* vmt = ((csrt_Object*)value)->mt;
+    // Array.SetValue / IList.set_Item accepts an enum into its underlying primitive array,
+    // but not a raw primitive or another enum into an enum array.
+    if (vmt != mt && (!((vmt->flags & CSRT_MT_ENUM) && (mt->flags & CSRT_MT_PRIMITIVE)) || !boxed_element_kind(vmt) || boxed_element_kind(vmt) != boxed_element_kind(mt)))
+        return false;
+    if (!(a->mt->flags & CSRT_MT_NO_REFERENCES)) CSRT_DIRTY(dst, size);
+    memcpy(dst, BOX_PAYLOAD(value), size);
+    return true;
 }
 
 // Boxed enums (payload at offset 8, instance_size = 8 + payload size): Enum.Equals is a same-type,
