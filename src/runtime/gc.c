@@ -2,7 +2,7 @@
 // sticky nursery (docs/adr/0004-memory-management.md).
 //
 // Design:
-//   * Small objects (<= 2048 bytes) live in 256 KiB chunks, aligned to their size, each serving a
+//   * Small objects (<= 8208 bytes) live in 256 KiB chunks, aligned to their size, each serving a
 //     single size class. A chunk starts with a header holding the per-slot "allocated" and "mark"
 //     bitmaps, so any candidate pointer maps to (chunk, slot) with a mask, a hash lookup and a
 //     division — interior pointers included.
@@ -102,7 +102,7 @@
 #define CHUNK_SIZE   ((size_t)256 * 1024)
 #define CHUNK_HEADER ((size_t)4096)
 #define MAX_SLOTS    ((CHUNK_SIZE - CHUNK_HEADER) / 16)
-#define LARGE_LIMIT  ((size_t)2048)
+#define LARGE_LIMIT  ((size_t)8208)
 // Released slot pages (release_chunk) read as zero when touched again with Linux's MADV_DONTNEED and Windows'
 // decommit + recommit; macOS's MADV_FREE_REUSABLE may leave their old contents.
 #if defined(__APPLE__) || defined(__wasi__)
@@ -171,9 +171,11 @@ typedef struct { uintptr_t ptr_inv; size_t size; } LargeCacheEntry;
 
 // 8-byte steps through 64 keep distinct small-object sizes (e.g. 24 B objects, 40 B StringBuilder
 // chunks, 48 B char[16] buffers, 56 B Tasks) from aliasing in the same slabs; larger classes stay
-// 16-byte-aligned. Any request whose size is a multiple of 16 still lands in a 16-byte-aligned class.
-static const uint16_t k_size_classes[20] = {16, 24, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048};
+// 16-byte-aligned through 8208 B so 4 KiB (4112 B) and 8 KiB (8208 B) byte[] I/O slabs fit exactly
+// in chunks instead of falling through to per-allocation malloc'd large objects.
+static const uint16_t k_size_classes[24] = {16, 24, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048, 3072, 4112, 6160, 8208};
 #define NUM_CLASSES (sizeof k_size_classes / sizeof k_size_classes[0])
+_Static_assert(NUM_CLASSES == CSRT_GC_NUM_CLASSES, "size class count mismatch");
 
 typedef struct Chunk Chunk;
 struct Chunk {
@@ -202,12 +204,11 @@ struct Chunk {
 _Static_assert(sizeof(Chunk) <= CHUNK_HEADER, "chunk header too large");
 
 /// Per-thread allocation cache: one claimed bitmap word per size class. Only its owner writes it.
+/// Kept at 16 bytes (power-of-2 stride) so fast-path `tl_cache[cls]` indexing is a shift and TLS
+/// stays compact (on Windows PE, `.tls` is file-backed); `claimed` lives on `csrt_GcThread`.
 typedef struct {
     uint64_t free_bits;   // unallocated slots of the claimed word: bit i -> word_base + i * size
     uint8_t* word_base;
-#if defined(CSRT_GC_CONCURRENT) && !defined(__wasi__)
-    uint64_t claimed;     // the word's free slots when it was claimed (the initial mark's in-flight slot)
-#endif
 } AllocCache;
 
 // local-exec in an executable: TLS is a direct %fs-relative access (CSRT_TLS_MODEL, csrt.h).
@@ -366,9 +367,11 @@ static inline uint32_t size_class_of(size_t size) {
     if (s <= 64) return s <= 16 ? 0 : ((s + 7) >> 3) - 2;
     if (s <= 192) return s <= 96 ? (s <= 80 ? 7 : 8) : 9 + ((s - 97) >> 5);
     if (s <= 384) return 12 + ((s - 193) >> 6);
-    if (s <= 512) return 15;
-    if (s <= 1024) return s <= 768 ? 16 : 17;
-    return s <= 1536 ? 18 : 19;
+    // Classes 15..23 step by 0.5x per power of two (512..8208), shifted by 16 above 4096 so
+    // byte[4096] (4112 B) and byte[8192] (8208 B) stay in classes 21 and 23 without extra branches.
+    uint32_t u = s - (s > 4096 ? 17u : 1u);
+    uint32_t b = 30u - (uint32_t)__builtin_clz(u);
+    return (b << 1) + ((u >> b) & 1u);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -638,9 +641,21 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
         }
         size_t words = (c->slots + 63) / 64;
         for (size_t w = sc->word; w < words; w++) {
-            uint64_t free_bits = ~c->allocated[w] & valid_mask(c, w);
-            if (!free_bits) continue;
-            c->allocated[w] |= free_bits;  // claim the whole word for this thread's cache
+            uint64_t avail = ~c->allocated[w] & valid_mask(c, w);
+            if (!avail) continue;
+            uint64_t free_bits = avail;
+            // For 3-8 KiB classes (31-84 slots per chunk), claim at most 8 slots per refill so
+            // multiple threads share a chunk and allocated_since_gc stays within 32-64 KiB/refill.
+            if (c->object_size > 2048) {
+                uint64_t take = 0;
+                for (int k = 0; k < 8 && avail; k++) {
+                    uint64_t lsb = avail & -avail;
+                    take |= lsb;
+                    avail ^= lsb;
+                }
+                free_bits = take;
+            }
+            c->allocated[w] |= free_bits;  // claim the bits for this thread's cache
 #if CSRT_HAS_CONCURRENT
             // Allocation is black while a cycle marks: the cycle never frees what was allocated during it.
             // Not while the chunks are swept: claim_word then only takes swept chunks (the lists are rebuilt
@@ -649,11 +664,9 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
             if (csrt_gc_marking) __atomic_fetch_or(&c->marked[w], free_bits, __ATOMIC_RELAXED);
 #endif
             cache->free_bits = free_bits;
-#if CSRT_HAS_CONCURRENT
-            cache->claimed = free_bits;
-#endif
+            if (tl_self) tl_self->claimed[cls] = free_bits;
             cache->word_base = (uint8_t*)c + CHUNK_HEADER + w * 64 * (size_t)c->object_size;
-            sc->word = w + 1;
+            sc->word = (~c->allocated[w] & valid_mask(c, w)) ? w : w + 1;
             size_t bytes = (size_t)__builtin_popcountll(free_bits) * c->object_size;
             g.allocated_since_gc += bytes;
 #if CSRT_HAS_NURSERY
@@ -676,7 +689,8 @@ static inline Chunk* cache_word(const AllocCache* cache, size_t* word) {
 }
 
 /// Hands a thread's unused claimed slots back to their chunks (thread exit). Caller holds g.lock.
-static void release_cache(AllocCache* cache) {
+static void release_cache(csrt_GcThread* t) {
+    AllocCache* cache = (AllocCache*)t->cache;
     for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
         AllocCache* ac = &cache[cls];
         if (ac->word_base && ac->free_bits) {
@@ -686,12 +700,16 @@ static void release_cache(AllocCache* cache) {
         }
         ac->free_bits = 0;
         ac->word_base = NULL;
+        t->claimed[cls] = 0;
     }
 }
 
-/// After marking: keep every slot of each thread's current word allocated. A stopped thread may be
-/// halfway through the (non-atomic) fast path, holding a slot of that word only in a register, so
-/// those slots must survive this sweep. Dead objects there are reclaimed by a later collection.
+/// After marking: keep every slot this thread claimed in its current cache word (`t->claimed[cls]`)
+/// allocated through this sweep. Inlined fast-path allocations clear `free_bits` with plain stores
+/// and may consume several claimed bits before their slot pointers appear in registers or stack
+/// roots, so every bit in `t->claimed[cls]` must survive while `word_base` is active. Intersecting
+/// with `t->claimed[cls]` (rather than `c->allocated[w]`) ensures threads sharing a bitmap word in
+/// the 3–8 KiB classes never pin other threads' unreachable slots.
 static void protect_caches(void) {
     for (csrt_GcThread* t = g.threads; t; t = t->next) {
         if (t->state != THREAD_RUNNING || !t->cache) continue;
@@ -705,7 +723,7 @@ static void protect_caches(void) {
             // major, which would then take those slots as already traced and never scan them.
             if (g.minor && !c->young) continue;
 #endif
-            c->marked[w] |= c->allocated[w];
+            c->marked[w] |= t->claimed[cls] & c->allocated[w];
         }
     }
 }
@@ -1190,6 +1208,7 @@ __attribute__((noinline, cold)) static void* alloc_small_slow(uint32_t cls) {
         Chunk* c = cache_word(cache, &w);
         c->allocated[w] &= ~(bits & (bits - 1));
         bits &= -bits;
+        if (tl_self) tl_self->claimed[cls] = bits;
     }
     cache->free_bits = bits & (bits - 1);
     result = cache->word_base + (size_t)__builtin_ctzll(bits) * k_size_classes[cls];
@@ -1252,6 +1271,7 @@ __attribute__((noinline, cold)) static void* alloc_small_slow(uint32_t cls) {
         Chunk* c = cache_word(cache, &w);
         c->allocated[w] &= ~(bits & (bits - 1));
         bits &= -bits;
+        if (tl_self) tl_self->claimed[cls] = bits;
     }
     cache->free_bits = bits & (bits - 1);
     result = cache->word_base + (size_t)__builtin_ctzll(bits) * k_size_classes[cls];
@@ -1511,7 +1531,7 @@ CSRT_MINSIZE static void update_large_bounds(const LargeObject* a, size_t n) {
 }
 
 /// The slot an offset into a chunk's slot area falls in, without a division: exact for offsets below
-/// 2^18 (CHUNK_SIZE) and sizes up to 2048 (the error of the magic multiply stays under 1/size).
+/// 2^18 (CHUNK_SIZE) and sizes up to 8208 (the error of the magic multiply stays under 1/size).
 static inline __attribute__((always_inline)) size_t slot_of(const Chunk* c, size_t offset) {
     return (size_t)(((uint64_t)offset * c->slot_magic) >> 32);
 }
@@ -2432,7 +2452,7 @@ CSRT_MINSIZE void csrt_gc_thread_detach(void) {
     csrt_GcThread* t = tl_self;
     if (!t || t == &g.main_thread) return;
     if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
-    release_cache(tl_cache);
+    release_cache(t);
     unlink_thread(t);
     tl_self = NULL;
     pthread_mutex_unlock(&g.lock);
@@ -3360,11 +3380,11 @@ void csrt_gc_wait_for_pending_finalizers(void) {
 
 /// The allocation budget follows what collecting costs. Single-threaded programs step between twice the
 /// live heap (at least min_trigger) and the live heap (at least min_trigger / 2) using a 2 %–4 % overhead
-/// band so batch workloads keep their working set compact. Multi-threaded programs (servers) target a
-/// tighter 0.3 %–0.7 % pause-overhead band and allow budget_floor to grow up to 2x min_trigger (unless
-/// CSRT_GC_TRIGGER_MB pinned it) so STW pause time stays below 1 % and out of p99 tail latency without
-/// bloating steady RSS on smaller live sets, while growth_pct stays capped at 200 % so larger live sets
-/// scale proportionally and low-allocation servers still shrink to their live size.
+/// band so batch workloads keep their working set compact. Multi-threaded programs (servers) keep
+/// budget_floor at least min_trigger, target a 0.2 %–0.5 % pause-overhead band, and allow budget_floor
+/// to grow up to 3x min_trigger (unless CSRT_GC_TRIGGER_MB pinned it) while csrt_gc_idle_trim decays
+/// burst budgets back to min_trigger when allocation goes quiet; growth_pct stays capped at 200 % so
+/// larger live sets scale proportionally and low-allocation servers still shrink to their live size.
 static void adapt_budget(struct timespec start, struct timespec end) {
     double now = (double)end.tv_sec + (double)end.tv_nsec / 1e9;
     double pause = now - ((double)start.tv_sec + (double)start.tv_nsec / 1e9);
@@ -3374,15 +3394,16 @@ static void adapt_budget(struct timespec start, struct timespec end) {
     if (first || since <= pause) return;
     double overhead = pause / since;
     g.last_gc_percent = (int32_t)(overhead * 100);
-    size_t floor_min = g.min_trigger / 2, step = g.min_trigger / 8;
+    size_t step = g.min_trigger / 8;
 #ifdef __wasi__
     bool mt = false;
 #else
     bool mt = s_multithreaded;
 #endif
-    double low = mt ? 0.003 : 0.02;
-    double high = mt ? 0.007 : 0.04;
-    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 2 * g.min_trigger : g.min_trigger;
+    size_t floor_min = mt ? g.min_trigger : g.min_trigger / 2;
+    double low = mt ? 0.002 : 0.02;
+    double high = mt ? 0.005 : 0.04;
+    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 3 * g.min_trigger : g.min_trigger;
     if (overhead < low) {
         if (g.growth_pct > 100) g.growth_pct -= 25;
         g.budget_floor = g.budget_floor > floor_min && g.budget_floor - floor_min > step ? g.budget_floor - step : floor_min;
@@ -3841,7 +3862,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
             size_t w;
             Chunk* c = cache_word(ac, &w);
             if (ac->free_bits) __atomic_fetch_or(&c->marked[w], ac->free_bits, __ATOMIC_RELAXED);
-            uint64_t handed = ac->claimed & ~ac->free_bits;
+            uint64_t handed = t->claimed[cls] & ~ac->free_bits;
             if (handed) mark_candidate((uintptr_t)(ac->word_base + (size_t)(63 - __builtin_clzll(handed)) * c->object_size));
         }
     }
