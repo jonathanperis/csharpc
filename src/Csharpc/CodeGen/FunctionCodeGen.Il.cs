@@ -462,6 +462,13 @@ public sealed partial class FunctionCodeGen
     /// <summary>Hands the current stack to a successor block: its entry slots receive the values.</summary>
     private void IlTransfer(IlBlock target, Stack<IlEntry> stack)
     {
+        if (stack.Count == 0)
+        {
+            if (target.Entry is null) target.Entry = [];
+            else if (target.Entry.Count != 0)
+                throw new IlException($"stack depth 0 at a branch to IL_{target.Start:X4}, which expects {target.Entry.Count}");
+            return;
+        }
         // A plain `ldftn` (`&M`) crossing a branch becomes its code pointer: csc pushes the function pointer
         // argument first and the cached-delegate check (ldsfld; dup; brtrue) comes after it. (A pointer that
         // feeds a delegate constructor never crosses one.)

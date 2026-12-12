@@ -118,10 +118,28 @@ public sealed partial class ModuleCodeGen
         return null;
     }
 
+    private readonly Dictionary<(ClassLayout Layout, IMethodSymbol Member), (IMethodSymbol? Method, LLVMValueRef Fn)> _interfaceImplCache = new(new InterfaceImplKeyComparer());
+
+    private sealed class InterfaceImplKeyComparer : IEqualityComparer<(ClassLayout Layout, IMethodSymbol Member)>
+    {
+        public bool Equals((ClassLayout Layout, IMethodSymbol Member) x, (ClassLayout Layout, IMethodSymbol Member) y) =>
+            ReferenceEquals(x.Layout, y.Layout) && (ReferenceEquals(x.Member, y.Member) || SymbolEqualityComparer.Default.Equals(x.Member, y.Member));
+        public int GetHashCode((ClassLayout Layout, IMethodSymbol Member) obj) =>
+            HashCode.Combine(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj.Layout), SymbolEqualityComparer.Default.GetHashCode(obj.Member));
+    }
+
     private LLVMValueRef ImplementationFor(ClassLayout layout, IMethodSymbol member) =>
         ResolveInterfaceImplementation(layout, member).Fn;
 
     private (IMethodSymbol? Method, LLVMValueRef Fn) ResolveInterfaceImplementation(ClassLayout layout, IMethodSymbol member)
+    {
+        var cacheKey = (layout, member);
+        if (_interfaceImplCache.TryGetValue(cacheKey, out var cached)) return cached;
+        var result = ResolveInterfaceImplementationCore(layout, member);
+        return _interfaceImplCache[cacheKey] = result;
+    }
+
+    private (IMethodSymbol? Method, LLVMValueRef Fn) ResolveInterfaceImplementationCore(ClassLayout layout, IMethodSymbol member)
     {
         var impl = layout.Type.FindImplementationForInterfaceMember(member) as IMethodSymbol;
         if (impl is not null) impl = CoreLib.Map(impl); // implemented by a shadowed library base class

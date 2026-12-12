@@ -31,11 +31,12 @@ public sealed partial class FunctionCodeGen
     private readonly ClosureFunction? _nested;
     private LLVMValueRef _incomingEnv; // a filter function (FunctionCodeGen.Filters.cs) loads its parent's
     private readonly Dictionary<ISymbol, LLVMValueRef> _slots = new(SymbolEqualityComparer.Default);
-    private readonly HashSet<IParameterSymbol> _byRefParams = new(SymbolEqualityComparer.Default);
+    private HashSet<IParameterSymbol>? _byRefParams;
     /// <summary>By-ref arguments an IL method reassigns: their slot holds the address (IlStoreArg).</summary>
-    private readonly HashSet<IParameterSymbol> _byRefArgumentSlots = new(SymbolEqualityComparer.Default);
-    private readonly HashSet<ILocalSymbol> _ownLocals = new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<string, LLVMBasicBlockRef> _throwBlocks = [];
+    private HashSet<IParameterSymbol>? _byRefArgumentSlots;
+    private HashSet<ILocalSymbol>? _ownLocals;
+    private Dictionary<string, LLVMBasicBlockRef>? _throwBlocks;
+    private bool _buildersReleased;
     private CfgState? _cfg;
 
     private sealed class CfgState(ControlFlowGraph graph, LLVMBasicBlockRef? continuation)
@@ -74,12 +75,12 @@ public sealed partial class FunctionCodeGen
     internal IrBuilder Builder => _b;
 
     public FunctionCodeGen(ModuleCodeGen module, IMethodSymbol? method, LoweredFunction fn, ClosureFunction? nested = null,
-        TypeSubstitution? substitution = null, INamedTypeSymbol? initializingType = null)
-        : this(module, method, fn, nested, substitution, initializingType, filterParent: null, filterTry: null) { }
+        TypeSubstitution? substitution = null, INamedTypeSymbol? initializingType = null, Frontend.Il.IlMethodBody? ilBody = null)
+        : this(module, method, fn, nested, substitution, initializingType, filterParent: null, filterTry: null, ilBody: ilBody) { }
 
     /// <summary>With <paramref name="filterParent"/>: the filter function of one of its `when` clauses (FunctionCodeGen.Filters.cs).</summary>
     private FunctionCodeGen(ModuleCodeGen module, IMethodSymbol? method, LoweredFunction fn, ClosureFunction? nested,
-        TypeSubstitution? substitution, INamedTypeSymbol? initializingType, FunctionCodeGen? filterParent, EhTry? filterTry)
+        TypeSubstitution? substitution, INamedTypeSymbol? initializingType, FunctionCodeGen? filterParent, EhTry? filterTry, Frontend.Il.IlMethodBody? ilBody = null)
     {
         _m = module;
         _initializingType = initializingType ?? (method?.MethodKind == MethodKind.StaticConstructor ? method.ContainingType : null);
@@ -90,8 +91,8 @@ public sealed partial class FunctionCodeGen
         _filterParent = filterParent;
         _filterTry = filterTry;
         _traceFrame = filterParent is null ? TraceFrameOf(module, method) : -1;
-        _b = new IrBuilder(module.Llvm);
-        _allocas = new IrBuilder(module.Llvm);
+        _b = module.RentBuilder();
+        _allocas = module.RentBuilder();
         _entry = _b.AppendBlock(fn.Fn, "entry");
         _allocas.PositionAtEnd(_entry);
         // -g: describe the function and give every instruction a location (starting at its declaration).
@@ -144,14 +145,14 @@ public sealed partial class FunctionCodeGen
             // CFG operations reference the *definition's* parameter symbols, so key by those.
             if (p.RefKind != RefKind.None)
             {
-                _byRefParams.Add(p);
-                if (method is not null && _m.IlStoresArgument(method, p))
+                (_byRefParams ??= new(SymbolEqualityComparer.Default)).Add(p);
+                if (method is not null && _m.IlStoresArgument(method, p, ilBody))
                 {
                     // IL may reassign a by-ref argument (`starg`: `data = ref Unsafe.Add(ref data, 4)`): a slot holds the address.
                     var addressSlot = _allocas.Alloca(L.Ptr, p.Name + ".addr");
                     _allocas.Store(value, addressSlot);
                     _slots[p.OriginalDefinition] = addressSlot;
-                    _byRefArgumentSlots.Add(p.OriginalDefinition);
+                    (_byRefArgumentSlots ??= new(SymbolEqualityComparer.Default)).Add(p.OriginalDefinition);
                     continue;
                 }
                 _slots[p.OriginalDefinition] = value; // already an address
@@ -381,6 +382,21 @@ public sealed partial class FunctionCodeGen
         // The entry block holds only allocas and parameter spills; jump to the real code.
         _allocas.PositionAtEnd(_entry);
         _allocas.Br(_start);
+        ReleaseBuilders();
+    }
+
+    internal void ReleaseBuilders()
+    {
+        if (_buildersReleased) return;
+        _buildersReleased = true;
+        _m.ReturnBuilder(_b);
+        _m.ReturnBuilder(_allocas);
+    }
+
+    internal void DisposeBuilders()
+    {
+        if (_buildersReleased) return;
+        _buildersReleased = true;
         _b.Dispose();
         _allocas.Dispose();
     }
@@ -449,7 +465,7 @@ public sealed partial class FunctionCodeGen
 
     private void ScanRegions(ControlFlowGraph graph, ControlFlowRegion region)
     {
-        foreach (var local in region.Locals) _ownLocals.Add(local);
+        foreach (var local in region.Locals) (_ownLocals ??= new(SymbolEqualityComparer.Default)).Add(local);
         foreach (var nested in region.NestedRegions) ScanRegions(graph, nested);
     }
 
@@ -790,7 +806,7 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef LocalStorage(ILocalSymbol local)
     {
         if (_slots.TryGetValue(local, out var slot)) return slot;
-        if (!_ownLocals.Contains(local))
+        if (_ownLocals is null || !_ownLocals.Contains(local))
             throw CompileError.Unsupported($"closure: local function or lambda capturing '{local.Name}'", local);
         var localSlot = _slots[local] = _allocas.Alloca(T.Storage(S(local.Type)), local.Name);
         _dbg?.Owner.DeclareVariable(_dbg, localSlot, local.Name, S(local.Type), local.Locations.FirstOrDefault(), 0, _entry);
@@ -807,11 +823,11 @@ public sealed partial class FunctionCodeGen
         _dbg.SetLocation(_b, position.Line + 1, position.Character + 1);
     }
 
-    private readonly Dictionary<ILocalSymbol, LLVMValueRef> _refLocals = new(SymbolEqualityComparer.Default);
+    private Dictionary<ILocalSymbol, LLVMValueRef>? _refLocals;
 
     /// <summary>The slot holding a ref local's target address.</summary>
     internal LLVMValueRef RefLocalPointer(ILocalSymbol local) =>
-        _refLocals.TryGetValue(local, out var slot) ? slot
+        (_refLocals ??= new(SymbolEqualityComparer.Default)).TryGetValue(local, out var slot) ? slot
         : _refLocals[local] = _filterParent is { } parent ? ParentValue(parent.RefLocalPointer(local)) : _allocas.Alloca(L.Ptr, local.Name + ".ref");
 
     internal LLVMValueRef ParameterSlot(IParameterSymbol parameter, IOperation at)
@@ -864,7 +880,7 @@ public sealed partial class FunctionCodeGen
         // One shared block per helper *and* landing pad: inside a try the throw must be an invoke.
         // Traced: one per call site too, which has its own landing pad (FunctionCodeGen.StackTraces.cs).
         var key = $"{helper}@{_b.UnwindDest.Handle}" + (Traced ? $"#{CurrentTraceSite()}" : "");
-        if (_throwBlocks.TryGetValue(key, out var block)) return block;
+        if (_throwBlocks is not null && _throwBlocks.TryGetValue(key, out var block)) return block;
         var current = _b.InsertBlock;
         block = _b.AppendBlock(_fn.Fn, helper["csrt_".Length..]);
         _b.PositionAtEnd(block);
@@ -872,7 +888,7 @@ public sealed partial class FunctionCodeGen
         _b.Call(f.Type, f.Fn, []);
         _b.Unreachable();
         _b.PositionAtEnd(current);
-        return _throwBlocks[key] = block;
+        return (_throwBlocks ??= [])[key] = block;
     }
 
     /// <summary>Branches to a shared throw block when <paramref name="failed"/> is true.</summary>

@@ -477,7 +477,9 @@ public sealed partial class ModuleCodeGen
                 dump.WriteLine($"=== IL {method.ToDisplayString()}  [{Mangler.Method(method)}]");
                 dump.Write(body.Dump());
             }
-            new FunctionCodeGen(this, method, _functions[method]).EmitIl(body);
+            var fcg = new FunctionCodeGen(this, method, _functions[method], ilBody: body);
+            try { fcg.EmitIl(body); }
+            catch { fcg.DisposeBuilders(); throw; }
         }
         // The corelib has no unreachable-stub policy: like the source corelib, what it reaches must compile.
         catch (CompileError) when (assembly.IsCoreLib) { throw; }
@@ -504,12 +506,34 @@ public sealed partial class ModuleCodeGen
     // silently: calling it prints the diagnostic and aborts.
 
     private IMethodSymbol? _currentCaller;
+    private IMethodSymbol? _lastRefCaller;
+    private readonly HashSet<(IMethodSymbol To, bool Virtual)> _callerRefs = new(new CallerRefComparer());
     private bool _slotReference;
     private readonly List<(IMethodSymbol? From, IMethodSymbol To, bool Virtual)> _references = [];
     private readonly List<(IMethodSymbol Method, CompileError Error)> _ilFailures = [];
 
+    private sealed class CallerRefComparer : IEqualityComparer<(IMethodSymbol To, bool Virtual)>
+    {
+        public bool Equals((IMethodSymbol To, bool Virtual) x, (IMethodSymbol To, bool Virtual) y) =>
+            x.Virtual == y.Virtual && (ReferenceEquals(x.To, y.To) || SymbolEqualityComparer.Default.Equals(x.To, y.To));
+        public int GetHashCode((IMethodSymbol To, bool Virtual) obj) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.To), obj.Virtual);
+    }
+
     /// <summary>The function lowered now references <paramref name="method"/> (a call, a delegate, a thunk...).</summary>
-    internal void NoteReference(IMethodSymbol method, bool virtualCall) => _references.Add((_currentCaller, method, virtualCall));
+    internal void NoteReference(IMethodSymbol method, bool virtualCall)
+    {
+        if (_currentCaller is not null)
+        {
+            if (!ReferenceEquals(_currentCaller, _lastRefCaller))
+            {
+                _callerRefs.Clear();
+                _lastRefCaller = _currentCaller;
+            }
+            if (!_callerRefs.Add((method, virtualCall))) return;
+        }
+        _references.Add((_currentCaller, method, virtualCall));
+    }
 
     /// <summary>A virtual or interface call site: every override / implementation of the member may run.</summary>
     internal void NoteVirtualCall(IMethodSymbol target) => NoteReference(target, virtualCall: true);
@@ -565,7 +589,7 @@ public sealed partial class ModuleCodeGen
         {
             // --allow-unsupported: NotSupportedException with the diagnostic's own text (ModuleCodeGen.AllowUnsupported.cs).
             var old = _functions[method];
-            _functions[method] = new LoweredFunction(ThrowingStub(old, error.Message), old.Type);
+            ReplaceFunction(method, new LoweredFunction(ThrowingStub(old, error.Message), old.Type));
             return;
         }
         ReplaceWithStub(method, $"'{method}' could not be compiled: {error.Message}");
@@ -579,7 +603,7 @@ public sealed partial class ModuleCodeGen
         Native.LLVMReplaceAllUsesWith(old.Fn, stub);
         Native.LLVMDeleteFunction(old.Fn);
         Native.LLVMSetValueName2(stub, name, (nuint)System.Text.Encoding.UTF8.GetByteCount(name));
-        _functions[method] = new LoweredFunction(stub, old.Type);
+        ReplaceFunction(method, new LoweredFunction(stub, old.Type));
     }
 
     private LLVMValueRef UnsupportedStub(string name, LLVMTypeRef type, string message)

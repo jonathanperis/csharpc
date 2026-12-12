@@ -22,7 +22,16 @@ public sealed partial class FunctionCodeGen
     /// RuntimeFeature.IsDynamicCodeSupported` in System.Linq.Expressions, without which Compile() would
     /// reach the LambdaCompiler (Reflection.Emit) and CallInstruction its ~20,000 generic fast paths.
     /// </summary>
-    private bool? FeatureSwitchValue(IMethodSymbol method) => KnownFeatureSwitch(method) ?? TargetFeatureSwitch(method, _m.Types) ?? CoreIntrinsicConstant(method) ?? DisabledEventSourceIsEnabled(method) ?? _m.SubstitutedSwitch(method) ?? _m.FeatureSwitchDefinitionValue(method) ?? _m.ForwardingFeatureSwitch(method, 0);
+    private bool? FeatureSwitchValue(IMethodSymbol method)
+    {
+        if (method.ReturnType.SpecialType != SpecialType.System_Boolean) return null;
+        if (method is { Name: "EventSourcesOnFor", IsStatic: true, Parameters.IsEmpty: true, ContainingType.Name: "CoreIntrinsics" } && CoreLib.IsCoreLib(method))
+            return CoreIntrinsicConstant(method);
+        if (_m.FeatureSwitchCache.TryGetValue(method, out var cached)) return cached;
+        return _m.FeatureSwitchCache[method] = KnownFeatureSwitch(method) ?? TargetFeatureSwitch(method, _m.Types)
+            ?? CoreIntrinsicConstant(method) ?? DisabledEventSourceIsEnabled(method) ?? _m.SubstitutedSwitch(method)
+            ?? _m.FeatureSwitchDefinitionValue(method) ?? _m.ForwardingFeatureSwitch(method, 0);
+    }
 
     /// <summary>Target-constant platform/architecture bool queries (OperatingSystem.Is*, Environment.Is64BitProcess), matching NativeAOT's compile-time target folding.</summary>
     internal static bool? TargetFeatureSwitch(IMethodSymbol method, TypeMapper types)
@@ -489,9 +498,50 @@ public sealed partial class FunctionCodeGen
     /// <see cref="IlState.FoldedBranches"/> so lowering and reachability agree identically while preserving
     /// linear IL-offset block emission order.
     /// </summary>
+    private static bool IsConditionalBranchOp(ILOpCode op) => op is
+        ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s
+        or ILOpCode.Beq or ILOpCode.Beq_s or ILOpCode.Bne_un or ILOpCode.Bne_un_s
+        or ILOpCode.Bge or ILOpCode.Bge_s or ILOpCode.Bge_un or ILOpCode.Bge_un_s
+        or ILOpCode.Bgt or ILOpCode.Bgt_s or ILOpCode.Bgt_un or ILOpCode.Bgt_un_s
+        or ILOpCode.Ble or ILOpCode.Ble_s or ILOpCode.Ble_un or ILOpCode.Ble_un_s
+        or ILOpCode.Blt or ILOpCode.Blt_s or ILOpCode.Blt_un or ILOpCode.Blt_un_s
+        or ILOpCode.Switch;
+
+    private static bool CanReturnConstInt(ITypeSymbol type) =>
+        type.SpecialType is SpecialType.System_Boolean or SpecialType.System_SByte or SpecialType.System_Byte
+            or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char
+            or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_IntPtr or SpecialType.System_UIntPtr
+        || type.TypeKind == TypeKind.Enum;
+
     private HashSet<int> IlReachableBlocks(IlState il)
     {
         MarkIlBackEdgeReachable(il);
+        var instructions = IlBody.Instructions;
+        // Fast path: without any conditional branch or switch, no branch can be folded — plain CFG reachability suffices.
+        var hasConditional = false;
+        foreach (var b in il.Blocks)
+            if (IsConditionalBranchOp(instructions[b.Last].OpCode)) { hasConditional = true; break; }
+        if (!hasConditional)
+        {
+            var simpleReach = new HashSet<int>();
+            var queue = new Queue<int>();
+            void Visit(int off) { if (il.BlockAt.ContainsKey(off) && simpleReach.Add(off)) queue.Enqueue(off); }
+            Visit(il.Blocks[0].Start);
+            foreach (var region in il.Body.Regions)
+            {
+                Visit(region.HandlerOffset);
+                if (region.Kind == ExceptionRegionKind.Filter) Visit(region.FilterOffset);
+            }
+            while (queue.TryDequeue(out var off))
+            {
+                var block = il.BlockAt[off];
+                var last = instructions[block.Last];
+                if (last.Targets is { } targets)
+                    foreach (var t in targets) Visit(t);
+                if (!IlDecoder.EndsBlock(last.OpCode)) Visit(block.End);
+            }
+            return simpleReach;
+        }
         var trackable = il.Body.Locals.IsEmpty ? [] : IlTrackableConstantLocals(il);
         var entryLocals = il.Body.Locals.IsEmpty ? [] : new int?[il.Body.Locals.Length];
         var reachable = new HashSet<int>();
@@ -519,7 +569,6 @@ public sealed partial class FunctionCodeGen
             Reach(region.HandlerOffset, null);
             if (region.Kind == ExceptionRegionKind.Filter) Reach(region.FilterOffset, null);
         }
-        var instructions = IlBody.Instructions;
         // A trackable local whose single write stores 0 is 0 everywhere (locals are zero-initialized).
         if (trackable.Length > 0)
             foreach (var b in il.Blocks)
@@ -656,7 +705,7 @@ public sealed partial class FunctionCodeGen
                             }
                             var popCount = callee.Parameters.Length + (op != ILOpCode.Newobj && !callee.IsStatic ? 1 : 0);
                             int? callConst = null;
-                            if (op != ILOpCode.Newobj && !constrained && callee.IsStatic)
+                            if (op != ILOpCode.Newobj && !constrained && callee.IsStatic && CanReturnConstInt(callee.ReturnType))
                                 callConst = IlConstantIntAt(block, i, out _, entryLocals, blockLocals)
                                     ?? (FeatureSwitchValue(callee) is { } fb ? (int?)(fb ? 1 : 0) : null);
                             PopN(popCount);

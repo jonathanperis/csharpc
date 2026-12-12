@@ -25,7 +25,7 @@ public sealed class TypeSubstitution
     /// <summary>Type parameter -> argument map for a constructed method (its own and all containing types' arguments).</summary>
     public static TypeSubstitution For(IMethodSymbol? method, Compilation compilation)
     {
-        if (method is null) return Identity;
+        if (method is null || !IsGenericContext(method)) return Identity;
         var s = new TypeSubstitution(compilation);
         if (method.IsGenericMethod)
             Add(s, method.OriginalDefinition.TypeParameters, method.TypeArguments);
@@ -38,6 +38,7 @@ public sealed class TypeSubstitution
     /// <summary>Type parameter -> argument map for a constructed type (its own and its containing types' arguments).</summary>
     public static TypeSubstitution ForType(INamedTypeSymbol? type, Compilation compilation)
     {
+        if (type is null || !IsGenericContext(type)) return Identity;
         var s = new TypeSubstitution(compilation);
         for (var t = type; t is not null; t = t.ContainingType)
             if (t.IsGenericType)
