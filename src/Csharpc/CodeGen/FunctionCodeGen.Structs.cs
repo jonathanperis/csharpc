@@ -651,7 +651,7 @@ public sealed partial class FunctionCodeGen
                 return CallRuntime("csrt_string_new_from_utf16", L.Ptr, [L.Ptr, L.I32], _b.ExtractValue(value, 0), length);
             if (element is INamedTypeSymbol { IsGenericType: false } named && !_m.IsCanonDependent(named))
             {
-                var prefix = _m.StringLiteral($"System.{span.MetadataName[..^2]}<{named.MetadataName}>[");
+                var prefix = _m.LoadStringLiteral(_b, $"System.{span.MetadataName[..^2]}<{named.MetadataName}>[", cold: true);
                 var count = FormatValue(length, _m.Compilation.GetSpecialType(SpecialType.System_Int32), at);
                 return ConcatStrings(ConcatStrings(prefix, count), _m.StringLiteral("]"));
             }
@@ -661,7 +661,7 @@ public sealed partial class FunctionCodeGen
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct, IsGenericType: false } plain
             && !_m.IsCanonDependent(plain)
             && !plain.GetMembers("ToString").OfType<IMethodSymbol>().Any(m => m.IsOverride && m.Parameters.IsEmpty))
-            return _m.StringLiteral(Mangler.MetadataName(plain)); // (Outer+Inner, as Type.FullName)
+            return _m.LoadStringLiteral(_b, Mangler.MetadataName(plain), cold: true); // (Outer+Inner, as Type.FullName)
         throw CompileError.Unsupported($"formatting '{type}'", at);
     }
 }

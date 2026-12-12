@@ -14,11 +14,14 @@ public sealed partial class ModuleCodeGen
 {
     private const int StringPoolHotMinLength = 24;
     private const int StringPoolColdMinLength = 12;
+    /// <summary>Keep cold strings static until enough cold text accumulates (or the pool is already active), so tiny programs don't pull the inflater.</summary>
+    private const int StringPoolColdWarmupChars = 1024;
     private const int StringPoolChunkTarget = 16384;
     private const int StringPoolMaxChunks = 65535;
 
     private readonly Dictionary<string, int> _pooledStringIds = new(StringComparer.Ordinal);
     private readonly List<string> _pooledStrings = [];
+    private int _coldStringWarmupChars;
     private LoweredFunction? _strPoolGetter;
 
     /// <summary>
@@ -31,6 +34,14 @@ public sealed partial class ModuleCodeGen
         if (value.Length == 0) return StringLiteral(value);
         if (_strings.TryGetValue(value, out var existing)) return existing;
         if (value.Length < (cold ? StringPoolColdMinLength : StringPoolHotMinLength)) return StringLiteral(value);
+        if (cold && _strPoolGetter is null)
+        {
+            if (_coldStringWarmupChars + value.Length < StringPoolColdWarmupChars)
+            {
+                _coldStringWarmupChars += value.Length;
+                return StringLiteral(value);
+            }
+        }
         if (!_pooledStringIds.TryGetValue(value, out var id))
         {
             id = _pooledStrings.Count;
@@ -48,6 +59,7 @@ public sealed partial class ModuleCodeGen
         var fn = Module.AddFunction("__csharpc_str", type);
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "nounwind");
+        Llvm.AddFunctionAttribute(fn, "noinline");
         _noThrow.Add(fn.Handle);
         var lowered = new LoweredFunction(fn, type);
         _strPoolGetter = lowered;

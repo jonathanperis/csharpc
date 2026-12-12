@@ -1796,7 +1796,7 @@ public sealed partial class ModuleCodeGen
             if (_interfaceDelegateSlots.Count > 0)
                 for (var j = 0; j < table.Interfaces.Count; j++)
                 {
-                    var (itf, members, _) = table.Interfaces[j];
+                    var (itf, members) = table.Interfaces[j];
                     if (!_interfaceDelegateSlots.TryGetValue(itf.OriginalDefinition, out var slots)) continue;
                     var dispatchKey = InterfaceDispatchKey(itf);
                     foreach (var (slot, slotKey) in slots)
@@ -1947,7 +1947,7 @@ public sealed partial class ModuleCodeGen
             if (_interfaceDelegateSlots.Count > 0)
                 for (var j = 0; j < table.Interfaces.Count; j++)
                 {
-                    var (itf, members, _) = table.Interfaces[j];
+                    var (itf, members) = table.Interfaces[j];
                     if (!_interfaceDelegateSlots.TryGetValue(itf.OriginalDefinition, out var slots)) continue;
                     var dispatchKey = InterfaceDispatchKey(itf);
                     foreach (var (slot, slotKey) in slots)
@@ -2077,17 +2077,23 @@ public sealed partial class ModuleCodeGen
             AttributeArray(m.ReturnAttributes), AttributeCount(m.ReturnAttributes), Llvm.ConstUInt(Llvm.I32, (uint)m.Method.OriginalDefinition.MethodImplementationFlags));
     }
 
-    private readonly Dictionary<ISymbol, LLVMValueRef> _memberIdentities = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ISymbol, uint> _memberIdentityIds = new(SymbolEqualityComparer.Default);
 
     /// <summary>
-    /// A unique address per member (a writable byte, so LLVM never merges two): the corelib keeps one
-    /// MemberInfo per identity, so the records of one method in different tables compare equal.
+    /// A unique 1-based integer ID per member, encoded as odd non-zero pointer tokens <c>((id &lt;&lt; 1) | 1)</c>
+    /// so records of the same method across uncompressed and compressed tables compare equal without allocating
+    /// writable globals or pointer-pool slots.
     /// </summary>
+    internal uint MemberIdentityId(ISymbol member)
+    {
+        if (_memberIdentityIds.TryGetValue(member, out var id)) return id;
+        return _memberIdentityIds[member] = checked((uint)_memberIdentityIds.Count + 1u);
+    }
+
     internal LLVMValueRef MemberIdentity(ISymbol member)
     {
-        if (_memberIdentities.TryGetValue(member, out var identity)) return identity;
-        identity = Module.AddGlobal("csharpc.reflection.id", Llvm.I8, Llvm.ConstInt(Llvm.I8, 0), constant: false, linkage: LLVMLinkage.Private);
-        return _memberIdentities[member] = identity;
+        var token = ((ulong)MemberIdentityId(member) << 1) | 1UL;
+        return Native.LLVMConstIntToPtr(Llvm.ConstUInt(Types.NativeInt, token), Llvm.Ptr);
     }
 
     private LLVMValueRef _assemblyReferencesTable;
@@ -2223,7 +2229,7 @@ public sealed partial class ModuleCodeGen
         if (!_reflectionTable.IsNull)
         {
             var hasTypeInfo = !_typeInfoTable.IsNull ? _typeInfoRecords.Select(r => r.Fields[0].Handle).ToHashSet() : null;
-            var entries = new List<LLVMValueRef>();
+            var kept = new List<ReflectionEntry>(_reflectionOrder.Count);
             foreach (var e in _reflectionOrder)
             {
                 var mt = Checked(e.Mt, "method table of " + e.Type);
@@ -2237,19 +2243,28 @@ public sealed partial class ModuleCodeGen
                     if (e.InheritedAttributes is not null) _emptyInheritedAttributeMts.Add(mt.Handle);
                     continue;
                 }
-                var ctors = ConstTable("csharpc.reflection.ctors", MethodRecordType, e.Constructors.Select(MethodRecordConstant).ToList());
-                var methods = ConstTable("csharpc.reflection.methods", MethodRecordType, e.Methods.Select(MethodRecordConstant).ToList());
-                var properties = ConstTable("csharpc.reflection.properties", PropertyRecordType, e.Properties.Select(PropertyRecordConstant).ToList());
-                var fields = ConstTable("csharpc.reflection.fields", FieldRecordType, e.Fields.Select(f => Llvm.ConstStruct(f.Name, Checked(f.Declaring, "field declaring type"),
-                    Checked(f.Type, "field type"), f.Get, f.Set, AttributeArray(f.Attributes), AttributeCount(f.Attributes), Llvm.ConstUInt(Llvm.I32, f.FieldAttributes))).ToList());
-                var events = ConstTable("csharpc.reflection.events", EventRecordType, e.Events.Select(EventRecordConstant).ToList());
-                entries.Add(Llvm.ConstStruct(mt, ctors, methods, AttributeArray(e.Attributes), properties,
-                    Llvm.ConstInt(Llvm.I32, e.Constructors.Count), Llvm.ConstInt(Llvm.I32, e.Methods.Count), AttributeCount(e.Attributes),
-                    Llvm.ConstUInt(Llvm.I32, e.Described), Llvm.ConstInt(Llvm.I32, e.Properties.Count), Llvm.ConstInt(Llvm.I32, e.Fields.Count), fields,
-                    events, Llvm.ConstInt(Llvm.I32, e.Events.Count),
-                    AttributeArray(e.InheritedAttributes ?? []), Llvm.ConstInt(Llvm.I32, e.InheritedAttributes?.Count ?? 0), Llvm.ConstInt(Llvm.I32, e.InheritedAttributes is null ? 0 : 1)));
+                kept.Add(e);
             }
-            Native.LLVMSetInitializer(_reflectionTable, Header(ConstTable("csharpc.reflection.entries", ReflectionInfoType, entries), entries.Count));
+            if (!TryEmitCompressedReflectionTable(kept))
+            {
+                var entries = new List<LLVMValueRef>(kept.Count);
+                foreach (var e in kept)
+                {
+                    var mt = Checked(e.Mt, "method table of " + e.Type);
+                    var ctors = ConstTable("csharpc.reflection.ctors", MethodRecordType, e.Constructors.Select(MethodRecordConstant).ToList());
+                    var methods = ConstTable("csharpc.reflection.methods", MethodRecordType, e.Methods.Select(MethodRecordConstant).ToList());
+                    var properties = ConstTable("csharpc.reflection.properties", PropertyRecordType, e.Properties.Select(PropertyRecordConstant).ToList());
+                    var fields = ConstTable("csharpc.reflection.fields", FieldRecordType, e.Fields.Select(f => Llvm.ConstStruct(f.Name, Checked(f.Declaring, "field declaring type"),
+                        Checked(f.Type, "field type"), f.Get, f.Set, AttributeArray(f.Attributes), AttributeCount(f.Attributes), Llvm.ConstUInt(Llvm.I32, f.FieldAttributes))).ToList());
+                    var events = ConstTable("csharpc.reflection.events", EventRecordType, e.Events.Select(EventRecordConstant).ToList());
+                    entries.Add(Llvm.ConstStruct(mt, ctors, methods, AttributeArray(e.Attributes), properties,
+                        Llvm.ConstInt(Llvm.I32, e.Constructors.Count), Llvm.ConstInt(Llvm.I32, e.Methods.Count), AttributeCount(e.Attributes),
+                        Llvm.ConstUInt(Llvm.I32, e.Described), Llvm.ConstInt(Llvm.I32, e.Properties.Count), Llvm.ConstInt(Llvm.I32, e.Fields.Count), fields,
+                        events, Llvm.ConstInt(Llvm.I32, e.Events.Count),
+                        AttributeArray(e.InheritedAttributes ?? []), Llvm.ConstInt(Llvm.I32, e.InheritedAttributes?.Count ?? 0), Llvm.ConstInt(Llvm.I32, e.InheritedAttributes is null ? 0 : 1)));
+                }
+                Native.LLVMSetInitializer(_reflectionTable, Header(ConstTable("csharpc.reflection.entries", ReflectionInfoType, entries), entries.Count));
+            }
         }
         if (!_delegateSignatureTable.IsNull)
         {
@@ -2257,7 +2272,7 @@ public sealed partial class ModuleCodeGen
                 ConstTable("csharpc.delegatesignature.parameters", Llvm.Ptr, s.Parameters), Llvm.ConstInt(Llvm.I32, s.Parameters.Count), Llvm.ConstInt(Llvm.I32, 0))).ToList();
             Native.LLVMSetInitializer(_delegateSignatureTable, Header(ConstTable("csharpc.delegatesignatures.entries", DelegateSignatureType, entries), entries.Count));
         }
-        if (!_delegateMethodTable.IsNull)
+        if (!_delegateMethodTable.IsNull && !TryEmitCompressedDelegateMethodTable())
         {
             var entries = new List<LLVMValueRef>();
             foreach (var (fn, record) in _delegateMethods.Values)
@@ -2267,7 +2282,7 @@ public sealed partial class ModuleCodeGen
             }
             Native.LLVMSetInitializer(_delegateMethodTable, Header(ConstTable("csharpc.delegatemethods.entries", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), entries), entries.Count));
         }
-        if (!_virtualDelegateMethodTable.IsNull)
+        if (!_virtualDelegateMethodTable.IsNull && !TryEmitCompressedVirtualDelegateMethodTable())
         {
             var entries = new List<LLVMValueRef>();
             var recordGlobals = new Dictionary<MethodRecordData, LLVMValueRef>(ReferenceEqualityComparer.Instance);

@@ -1,0 +1,32 @@
+10,20
+99
+3
+neg:IndexOutOfRangeException:Index was outside the bounds of the array.
+oob-get:IndexOutOfRangeException:Index was outside the bounds of the array.
+oob-set:IndexOutOfRangeException:Index was outside the bounds of the array.
+after-null:0
+str-into-int:InvalidCastException:Object cannot be stored in an array of this type.
+pair-into-int:InvalidCastException:Object cannot be stored in an array of this type.
+Red,Green
+Blue
+int-into-color:InvalidCastException:Object cannot be stored in an array of this type.
+color-null:0
+str-into-color:InvalidCastException:Object cannot be stored in an array of this type.
+20,255
+True,True
+3.75,-2.25
+1:one|2:two
+1:one|3:three
+pair-null:0:
+int-into-pair:InvalidCastException:Object cannot be stored in an array of this type.
+(7, seven)
+(8, eight)
+5|True
+True|42
+str-into-nullable:InvalidCastException:Object cannot be stored in an array of this type.
+4:four
+0:
+2
+seg-oob:ArgumentOutOfRangeException:Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')
+seg-slice-oob:ArgumentOutOfRangeException:Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'index')
+seg-default:InvalidOperationException:The underlying array is null.

@@ -1888,7 +1888,7 @@ static csrt_Iterator* require_iterator(void* obj) {
     if (!csrt_is_iterator(obj)) {
         fflush(stdout);
         fprintf(stderr, "Unhandled exception. System.NotSupportedException: csharpc: enumerating a '%s' is not supported yet.\n",
-                ((csrt_Object*)obj)->mt->name);
+                csrt_mt_name(((csrt_Object*)obj)->mt));
         abort();
     }
     return obj;
