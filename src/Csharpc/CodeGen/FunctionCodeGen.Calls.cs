@@ -910,9 +910,10 @@ public sealed partial class FunctionCodeGen
         INamedTypeSymbol { TypeKind: TypeKind.Interface } itf => _m.InterfaceMethodTable(itf),
         INamedTypeSymbol { IsTupleType: true } tuple => _m.TupleMethodTable(tuple, null!),
         INamedTypeSymbol memory when TypeMapper.IsMemory(memory) => _m.MemoryMethodTable(memory),
-        // Every delegate of a type shares that type's method table (DelegateMethodTable), and variant delegates
-        // up to 21 type arguments register variance descriptors with csrt_isinst_class (ModuleCodeGen.cs).
-        INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when d.TypeArguments.Length <= 21 => DelegateMethodTableForCast(_m, d),
+        // Every delegate of a type shares that type's method table (DelegateMethodTable). Non-variant delegates
+        // match by table identity at any arity; variant delegates up to 21 type arguments register variance
+        // descriptors with csrt_isinst_class (ModuleCodeGen.cs).
+        INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when !MayBeVariant(d) || d.TypeArguments.Length <= 21 => DelegateMethodTableForCast(_m, d),
         IArrayTypeSymbol { Rank: 1 } array => _m.ArrayMethodTable(array.ElementType),
         // Reflection.Emit objects never exist (no code generation at run time, as under NativeAOT): the
         // type's name-only table, which no object carries, fails every test.

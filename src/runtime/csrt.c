@@ -783,7 +783,9 @@ static inline const csrt_MethodTable* ref_array_element(const csrt_MethodTable* 
 /// Is a reference of runtime type `src` (a type-argument MT) assignable to type-argument `dst`?
 static bool argument_assignable(const csrt_MethodTable* src, const csrt_MethodTable* dst, int depth) {
     if (src == dst || dst == &csrt_Object_MT.header) return true;
-    if (dst == &csrt_Delegate_MT.header || dst == &csrt_MulticastDelegate_MT.header)
+    if (dst == &csrt_Delegate_MT.header)
+        return (src->flags & CSRT_MT_DELEGATE) != 0 || src == &csrt_MulticastDelegate_MT.header;
+    if (dst == &csrt_MulticastDelegate_MT.header)
         return (src->flags & CSRT_MT_DELEGATE) != 0;
     if ((dst->flags & CSRT_MT_DELEGATE) && (src->flags & CSRT_MT_DELEGATE))
         return variant_compatible(src, dst, depth + 1);
