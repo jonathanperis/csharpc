@@ -148,7 +148,10 @@ public sealed partial class ModuleCodeGen
             || coreLibSystemImport && TryRequestNativeContract("kernel32.dll", entry)
             || Types.Target.IsWindows && s_forwardedRoutineLibrariesWindows.Contains(library)
                 && s_forwardedRoutineAssembliesWindows.Contains(method.ContainingAssembly?.Name ?? "") && TryRequestNativeContract(library.ToLowerInvariant(), entry);
-        if (library == "QCall" && !nativeContract)
+        // CoreLib's SpanHelpers.memmove and memset are QCalls the runtime answers with the C library's functions of those names (large copies
+        // in SpanHelpers.Memmove, which the sliced UnmanagedMemoryStream calls, go through memmove): bound to libc by name, on every target.
+        var libcQCall = library == "QCall" && !nativeContract && entry is "memmove" or "memset" && CoreLib.IsCoreLib(method);
+        if (library == "QCall" && !nativeContract && !libcQCall)
         {
             // A runtime QCall without a contract: never a dlopen of "QCall" (a DllNotFoundException .NET never throws), but the explicit
             // diagnostic, raised if the call is made (CSLLVM0008 for a program that can reach it).
@@ -166,7 +169,7 @@ public sealed partial class ModuleCodeGen
             UnsupportedBody(stub, message);
             return lowered;
         }
-        var direct = shim || directPInvoke || nativeContract || (Types.Target.IsWindows ? runtimeSymbol || coreLibSystemImport
+        var direct = shim || directPInvoke || nativeContract || libcQCall || (Types.Target.IsWindows ? runtimeSymbol || coreLibSystemImport
             : s_directLinkLibraries.Contains(library) && !(Types.Target.IsDarwin && library.Contains(".so", StringComparison.Ordinal)));
         // Swift's calling convention (ModuleCodeGen.SwiftCalls.cs): through a thunk with the error register, or an explicit diagnostic.
         LoweredFunction? swiftThunk = null;
