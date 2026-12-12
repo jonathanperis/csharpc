@@ -1008,6 +1008,21 @@ public sealed partial class ModuleCodeGen
         return _globals[key] = g;
     }
 
+    private readonly HashSet<INamedTypeSymbol> _testedVariantDelegateDefs = new(SymbolEqualityComparer.Default);
+
+    /// <summary>
+    /// Marks a variant delegate definition as reachable by runtime variance checks (shared-generic casts,
+    /// covariant delegate arrays, or nested variance), so <c>EmitNativeMain</c> registers variance descriptors
+    /// only for delegate families that are actually tested (avoiding pinning dead types from untested signatures).
+    /// </summary>
+    internal void NoteVariantDelegateTested(INamedTypeSymbol d)
+    {
+        if (d.TypeKind == TypeKind.Delegate && d.IsGenericType && !TypeSubstitution.IsOpen(d)
+            && d.TypeArguments.Length <= 21
+            && d.OriginalDefinition.TypeParameters.Any(p => p.Variance != VarianceKind.None))
+            _testedVariantDelegateDefs.Add(d.OriginalDefinition);
+    }
+
     /// <summary>Field and auto-property initializers of a type, each as its own small CFG.</summary>
     private IEnumerable<ControlFlowGraph> InitializerGraphs(INamedTypeSymbol type, bool isStatic)
     {
@@ -1733,27 +1748,53 @@ public sealed partial class ModuleCodeGen
                 b.Call(registerBuiltin.Type, registerBuiltin.Fn, [mt, InterfaceMethodTable(itf), slots]);
             }
 
-        // Generic variance descriptors (see csrt.c). Registering may create more interface MTs: iterate to a fixed point.
+        // Generic variance descriptors (see csrt.c). Registering may create more interface/delegate MTs: iterate to a fixed point.
+        var registeredVariantDelegates = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        void EnqueueTestedVariantDelegates()
+        {
+            foreach (var def in _testedVariantDelegateDefs)
+                if (_delegateTypesByDefinition.TryGetValue(def, out var fam))
+                    foreach (var d in fam)
+                        if (d.TypeKind == TypeKind.Delegate && !TypeSubstitution.IsOpen(d) && d.TypeArguments.Length <= 21
+                            && registeredVariantDelegates.Add(d))
+                            _variantInterfaces.Add(d);
+        }
+        EnqueueTestedVariantDelegates();
         for (var i = 0; i < _variantInterfaces.Count; i++)
         {
             var itf = _variantInterfaces[i];
             var definition = itf.OriginalDefinition;
+            if (itf.TypeArguments.Length > 21) continue;
             foreach (var argument in itf.TypeArguments)
+            {
                 if (argument is INamedTypeSymbol { TypeKind: TypeKind.Interface } argumentInterface) RegisterInterfaceBases(b, argumentInterface);
-            var argTables = itf.TypeArguments.Select(a => TypeMethodTable(a, null!)).ToArray();
-            uint mask = 0;
+                else if (argument is INamedTypeSymbol { TypeKind: TypeKind.Delegate } argumentDelegate)
+                {
+                    DelegateMethodTable(argumentDelegate);
+                    NoteVariantDelegateTested(argumentDelegate);
+                }
+            }
+            EnqueueTestedVariantDelegates();
+            var argTables = itf.TypeArguments.Select(a => a.SpecialType switch
+            {
+                SpecialType.System_Delegate => ExternalGlobal("csrt_Delegate_MT"),
+                SpecialType.System_MulticastDelegate => ExternalGlobal("csrt_MulticastDelegate_MT"),
+                _ => TypeMethodTable(a, null!),
+            }).ToArray();
+            ulong mask = 0;
             for (var k = 0; k < itf.TypeArguments.Length; k++)
             {
-                var bits = definition.TypeParameters[k].Variance switch { VarianceKind.Out => 1u, VarianceKind.In => 2u, _ => 0u };
-                if (itf.TypeArguments[k].IsReferenceType) bits |= 4u;
+                var bits = definition.TypeParameters[k].Variance switch { VarianceKind.Out => 1ul, VarianceKind.In => 2ul, _ => 0ul };
+                if (itf.TypeArguments[k].IsReferenceType) bits |= 4ul;
                 mask |= bits << (3 * k);
             }
             var argsInit = LlvmContext.ConstArray(Llvm.Ptr, argTables);
             var argsTable = Module.AddGlobal(Mangler.TypeSymbol(itf, "VARGS"), Native.LLVMTypeOf(argsInit), argsInit, constant: true, linkage: LLVMLinkage.Internal);
             Native.LLVMSetUnnamedAddress(argsTable, 2);
-            var register = Runtime("csrt_register_variant_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.I32);
-            b.Call(register.Type, register.Fn, [InterfaceMethodTable(itf), CString("generic:" + Mangler.MetadataName(definition)),
-                Llvm.ConstInt(Llvm.I32, argTables.Length), argsTable, Llvm.ConstUInt(Llvm.I32, mask)]);
+            var register = Runtime("csrt_register_variant_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.I64);
+            var targetMt = itf.TypeKind == TypeKind.Delegate ? DelegateMethodTable(itf) : InterfaceMethodTable(itf);
+            b.Call(register.Type, register.Fn, [targetMt, CString("generic:" + Mangler.MetadataName(definition)),
+                Llvm.ConstInt(Llvm.I32, argTables.Length), argsTable, Llvm.ConstUInt(Llvm.I64, mask)]);
         }
         b.Call(_staticInit.Type, _staticInit.Fn, []);
         EmitDefaultEventSources(b);
