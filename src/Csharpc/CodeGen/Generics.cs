@@ -14,6 +14,7 @@ public sealed class TypeSubstitution
 {
     private readonly Dictionary<ITypeParameterSymbol, ITypeSymbol> _map = new(SymbolEqualityComparer.Default);
     private readonly Compilation _compilation;
+    private Dictionary<ITypeSymbol, ITypeSymbol>? _typeCache;
 
     private TypeSubstitution(Compilation compilation) => _compilation = compilation;
 
@@ -83,32 +84,52 @@ public sealed class TypeSubstitution
     public ITypeSymbol Apply(ITypeSymbol type)
     {
         if (IsIdentity) return type;
+        if (_typeCache is not null && _typeCache.TryGetValue(type, out var cached)) return cached;
+        ITypeSymbol result;
         switch (type)
         {
             case ITypeParameterSymbol tp:
-                return _map.TryGetValue(tp, out var arg) ? arg : _map.TryGetValue((ITypeParameterSymbol)tp.OriginalDefinition, out arg) ? arg : tp;
+                result = _map.TryGetValue(tp, out var arg) ? arg : _map.TryGetValue((ITypeParameterSymbol)tp.OriginalDefinition, out arg) ? arg : tp;
+                break;
             case IArrayTypeSymbol array:
             {
                 var element = Apply(array.ElementType);
-                return SymbolEqualityComparer.Default.Equals(element, array.ElementType)
+                result = SymbolEqualityComparer.Default.Equals(element, array.ElementType)
                     ? array
                     : _compilation.CreateArrayTypeSymbol(element, array.Rank);
+                break;
             }
             case INamedTypeSymbol named when named.IsGenericType || named.ContainingType is not null:
             {
                 var container = named.ContainingType is { } ct ? (INamedTypeSymbol)Apply(ct) : null;
-                var args = named.TypeArguments.Select(Apply).ToArray();
                 var containerChanged = container is not null && !SymbolEqualityComparer.Default.Equals(container, named.ContainingType);
-                var argsChanged = !args.SequenceEqual(named.TypeArguments, SymbolEqualityComparer.Default);
-                if (!containerChanged && !argsChanged) return named;
+                var typeArgs = named.TypeArguments;
+                ITypeSymbol[]? newArgs = null;
+                for (var i = 0; i < typeArgs.Length; i++)
+                {
+                    var orig = typeArgs[i];
+                    var applied = Apply(orig);
+                    if (newArgs is not null) newArgs[i] = applied;
+                    else if (!SymbolEqualityComparer.Default.Equals(applied, orig))
+                    {
+                        newArgs = new ITypeSymbol[typeArgs.Length];
+                        for (var j = 0; j < i; j++) newArgs[j] = typeArgs[j];
+                        newArgs[i] = applied;
+                    }
+                }
+                if (!containerChanged && newArgs is null) { result = named; break; }
                 var definition = containerChanged
                     ? container!.GetTypeMembers(named.Name, named.Arity).First()
                     : named.ConstructedFrom;
-                return args.Length > 0 ? definition.Construct(args) : definition;
+                result = typeArgs.Length > 0 ? definition.Construct(newArgs ?? [.. typeArgs]) : definition;
+                break;
             }
             default:
-                return type;
+                result = type;
+                break;
         }
+        (_typeCache ??= new(ReferenceEqualityComparer.Instance))[type] = result;
+        return result;
     }
 
     public IMethodSymbol Apply(IMethodSymbol method)
@@ -123,9 +144,22 @@ public sealed class TypeSubstitution
         }
         if (method.IsGenericMethod)
         {
-            var args = method.TypeArguments.Select(Apply).ToArray();
-            if (!ReferenceEquals(result, method) || !args.SequenceEqual(method.TypeArguments, SymbolEqualityComparer.Default))
-                result = result.ConstructedFrom.Construct(args);
+            var typeArgs = method.TypeArguments;
+            ITypeSymbol[]? newArgs = null;
+            for (var i = 0; i < typeArgs.Length; i++)
+            {
+                var orig = typeArgs[i];
+                var applied = Apply(orig);
+                if (newArgs is not null) newArgs[i] = applied;
+                else if (!SymbolEqualityComparer.Default.Equals(applied, orig))
+                {
+                    newArgs = new ITypeSymbol[typeArgs.Length];
+                    for (var j = 0; j < i; j++) newArgs[j] = typeArgs[j];
+                    newArgs[i] = applied;
+                }
+            }
+            if (!ReferenceEquals(result, method) || newArgs is not null)
+                result = result.ConstructedFrom.Construct(newArgs ?? [.. typeArgs]);
         }
         return result;
     }
@@ -173,10 +207,21 @@ public sealed class TypeSubstitution
                 return EraseTupleNames(underlying, compilation);
             case INamedTypeSymbol { IsGenericType: true } named when named.ContainingType is null || !named.ContainingType.IsGenericType:
             {
-                var args = named.TypeArguments.Select(a => EraseTupleNames(a, compilation)).ToArray();
-                return args.Where((a, i) => !ReferenceEquals(a, named.TypeArguments[i])).Any()
-                    ? named.ConstructedFrom.Construct(args)
-                    : named;
+                var typeArgs = named.TypeArguments;
+                ITypeSymbol[]? newArgs = null;
+                for (var i = 0; i < typeArgs.Length; i++)
+                {
+                    var orig = typeArgs[i];
+                    var erased = EraseTupleNames(orig, compilation);
+                    if (newArgs is not null) newArgs[i] = erased;
+                    else if (!ReferenceEquals(erased, orig))
+                    {
+                        newArgs = new ITypeSymbol[typeArgs.Length];
+                        for (var j = 0; j < i; j++) newArgs[j] = typeArgs[j];
+                        newArgs[i] = erased;
+                    }
+                }
+                return newArgs is not null ? named.ConstructedFrom.Construct(newArgs) : named;
             }
             // A type nested in a generic one (ImmutableArray<(int a, int b)>.Enumerator): the names live in the
             // container's arguments, so erase the container and take the same member of the erased one —
@@ -184,12 +229,24 @@ public sealed class TypeSubstitution
             case INamedTypeSymbol { ContainingType.IsGenericType: true } nested:
             {
                 var container = EraseTupleNames(nested.ContainingType, compilation);
-                var own = nested.TypeArguments.Select(a => EraseTupleNames(a, compilation)).ToArray();
-                bool ownChanged = own.Where((a, i) => !ReferenceEquals(a, nested.TypeArguments[i])).Any();
-                if (ReferenceEquals(container, nested.ContainingType) && !ownChanged) return nested;
+                var typeArgs = nested.TypeArguments;
+                ITypeSymbol[]? newOwn = null;
+                for (var i = 0; i < typeArgs.Length; i++)
+                {
+                    var orig = typeArgs[i];
+                    var erased = EraseTupleNames(orig, compilation);
+                    if (newOwn is not null) newOwn[i] = erased;
+                    else if (!ReferenceEquals(erased, orig))
+                    {
+                        newOwn = new ITypeSymbol[typeArgs.Length];
+                        for (var j = 0; j < i; j++) newOwn[j] = typeArgs[j];
+                        newOwn[i] = erased;
+                    }
+                }
+                if (ReferenceEquals(container, nested.ContainingType) && newOwn is null) return nested;
                 var member = container.GetTypeMembers(nested.Name, nested.Arity).FirstOrDefault();
                 if (member is null) return nested;
-                return nested.Arity == 0 ? member : member.Construct(own);
+                return nested.Arity == 0 ? member : member.Construct(newOwn ?? [.. typeArgs]);
             }
             default:
                 return type;
@@ -200,16 +257,27 @@ public sealed class TypeSubstitution
         EraseTupleNames((ITypeSymbol)type, compilation) as INamedTypeSymbol ?? type;
 
     /// <summary>True if any type parameter remains (an open instantiation we can't compile).</summary>
-    public static bool IsOpen(ITypeSymbol type) => type switch
+    public static bool IsOpen(ITypeSymbol type)
     {
-        ITypeParameterSymbol => true,
-        IArrayTypeSymbol a => IsOpen(a.ElementType),
-        INamedTypeSymbol n => n.TypeArguments.Any(IsOpen) || (n.ContainingType is { } c && IsOpen(c)),
-        _ => false,
-    };
+        switch (type)
+        {
+            case ITypeParameterSymbol:
+                return true;
+            case IArrayTypeSymbol a:
+                return IsOpen(a.ElementType);
+            case INamedTypeSymbol n:
+                foreach (var a in n.TypeArguments) if (IsOpen(a)) return true;
+                return n.ContainingType is { } c && IsOpen(c);
+            default:
+                return false;
+        }
+    }
 
-    public static bool IsOpen(IMethodSymbol method) =>
-        method.TypeArguments.Any(IsOpen) || (method.ContainingType is { } c && IsOpen(c));
+    public static bool IsOpen(IMethodSymbol method)
+    {
+        foreach (var a in method.TypeArguments) if (IsOpen(a)) return true;
+        return method.ContainingType is { } c && IsOpen(c);
+    }
 
     /// <summary>Methods whose code depends on type arguments (generic method, or member of a generic type).</summary>
     public static bool IsGenericContext(IMethodSymbol method) =>
