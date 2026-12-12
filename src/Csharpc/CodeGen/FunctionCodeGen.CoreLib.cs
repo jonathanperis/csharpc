@@ -614,14 +614,16 @@ public sealed partial class FunctionCodeGen
 
     internal void EmitRefEqualsHelper(ITypeSymbol exact)
     {
-        _b.Ret(EqualsOf(exact, ParamOf(0), ParamOf(1), null!));
+        var a = exact.IsValueType ? _b.Load(T.Value(exact), ParamOf(0), "eq.a") : ParamOf(0);
+        var b = exact.IsValueType ? _b.Load(T.Value(exact), ParamOf(1), "eq.b") : ParamOf(1);
+        _b.Ret(EqualsOf(exact, a, b, null!));
         Finish();
     }
 
     private LLVMValueRef EqualsOf(ITypeSymbol t, LLVMValueRef a, LLVMValueRef b, IOperation at)
     {
-        if (!t.IsValueType && SharedHandleOf(SharedHandle.EqualsFn, t) is { } equalsFn)
-            return _b.Call(L.FunctionType(L.I1, L.Ptr, L.Ptr), equalsFn, [a, b]);
+        if (SharedHandleOf(SharedHandle.EqualsFn, t) is { } equalsFn)
+            return _b.Call(L.FunctionType(L.I1, L.Ptr, L.Ptr), equalsFn, t.IsValueType ? [Spill(a), Spill(b)] : [a, b]);
         t = _m.CoreLib.Map(t);
         t = EnumBase(t);
         if (IsIntegral(t) || Int128Support.Is128(t)) return _b.ICmp(LLVMIntPredicate.EQ, a, b);

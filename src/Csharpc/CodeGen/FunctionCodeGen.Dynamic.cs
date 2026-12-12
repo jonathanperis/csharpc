@@ -603,7 +603,7 @@ public sealed partial class FunctionCodeGen
         var leaf = _m.CachedDynamicLeaf(site, chosen);
         if (leaf.Error is { } error)
         {
-            ThrowRuntimeBinderException(_m.StringLiteral(error));
+            ThrowRuntimeBinderException(_m.LoadStringLiteral(_b, error, cold: true));
             return;
         }
         if (leaf.ErrorTemplate is { } template)
@@ -750,7 +750,7 @@ public sealed partial class FunctionCodeGen
             if (part is string text)
             {
                 if (text.Length == 0) continue;
-                piece = _m.StringLiteral(text);
+                piece = _m.LoadStringLiteral(_b, text, cold: true);
             }
             else
             {
@@ -791,8 +791,8 @@ public sealed partial class FunctionCodeGen
             _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, mt, table), hit, next);
             _b.PositionAtEnd(hit);
             if (type is IArrayTypeSymbol)
-                _b.Ret(_b.Select(lookup, m.StringLiteral("System.Array"), m.StringLiteral(name)));
-            else _b.Ret(m.StringLiteral(name));
+                _b.Ret(_b.Select(lookup, m.StringLiteral("System.Array"), m.LoadStringLiteral(_b, name, cold: true)));
+            else _b.Ret(m.LoadStringLiteral(_b, name, cold: true));
             _b.PositionAtEnd(next);
         }
         ThrowNewLibraryException(m.Compilation.GetTypeByMetadataName("System.NotSupportedException")!,
