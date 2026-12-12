@@ -367,7 +367,6 @@ public static class ParallelOptimize
         BitcodeImage.MaterializeDefinitions(m);
 
         List<LLVMValueRef> llvmGlobals = [];
-        List<LLVMValueRef> dropGlobals = [];
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
         {
             if (LLVMIsDeclaration(g) != 0) continue;
@@ -379,18 +378,15 @@ public static class ParallelOptimize
             var name = TakeName(g);
             if (plan.Owned.Contains(name)) continue;
             if (plan.Imported.Contains(name)) imported.Add(g);
-            else dropGlobals.Add(g);
+            else MakeAvailableExternally(g);
         }
         foreach (var g in llvmGlobals) LLVMDeleteGlobal(g);
         if (partition != 0) unsafe { LLVMSetModuleInlineAsm2(m, null, 0); }
-        // Strip unowned global initializers directly now that BitcodeReader will not materialize again,
-        // avoiding a second pass-manager run over the whole module; imports become available_externally afterwards.
-        foreach (var g in dropGlobals)
-        {
-            LLVMSetComdat(g, 0);
-            LLVMSetInitializer(g, default);
-            LLVMSetLinkage(g, LLVMLinkage.External);
-        }
+        // Strip unowned global initializers now that BitcodeReader will not materialize again;
+        // elim-avail-extern also destroys the dropped initializer constants and removes dead constant
+        // users so ReturnFreedMemory can reclaim them and DropUnusedDeclarations sees 0 uses.
+        // Imports are marked available_externally only afterwards so the inliner keeps their bodies.
+        LlvmModule.RunPasses(m, "elim-avail-extern", target);
         foreach (var value in imported) MakeAvailableExternally(value);
         DropUnusedDeclarations(m);
     }
