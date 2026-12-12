@@ -305,8 +305,8 @@ public sealed partial class FunctionCodeGen
             return false;
         static bool IsSpecialOwnerName(string name) => name is "CoreIntrinsics" or "Vector" or "Vector64" or "Vector128" or "Vector256" or "Vector512"
             or "RuntimeHelpers" or "Type" or "TypeInfo" or "MemberInfo" or "ICustomAttributeProvider"
-            or "MethodBase" or "PropertyInfo" or "FieldInfo" or "EventInfo" or "ConstructorInfo" or "ParameterInfo"
-            or "Assembly" or "CustomAttributeData" or "Attribute" or "Unsafe" or "MemoryMarshal" or "Marshal"
+            or "MethodBase" or "MethodInfo" or "PropertyInfo" or "FieldInfo" or "EventInfo" or "ConstructorInfo" or "ParameterInfo"
+            or "Assembly" or "Module" or "Array" or "CustomAttributeData" or "Attribute" or "Unsafe" or "MemoryMarshal" or "Marshal"
             or "Tuple" or "ValueTuple" or "StringBuilder" or "AppendInterpolatedStringHandler" or "Console" or "Exception" or "ConfigurationBinder"
             or "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate"
             or "EqualityComparer" or "Comparer" or "EqualityComparerImpl" or "ComparerImpl"
@@ -318,7 +318,7 @@ public sealed partial class FunctionCodeGen
         if (mapped.Parameters.Length > 0 && mapped.Parameters[^1].Type.Name == "StringComparison" && CoreLib.IsCoreLib(mapped) && IsStringComparison(mapped.Parameters[^1].Type)) return false;
         if (IsDefaultComparerGetter(mapped)) return false;
         if (receiver is not null && CoreLib.IsInstanceShadow(mapped)) return false;
-        if (receiver is { Kind: IlKind.Ref, Type: INamedTypeSymbol rt } && !SymbolEqualityComparer.Default.Equals(rt, origOwner))
+        if (receiver is { Kind: IlKind.Ref, Type: { } rt } && !SymbolEqualityComparer.Default.Equals(rt, origOwner))
         {
             var srt = S(rt);
             if (srt.IsReferenceType && _m.CoreLib.MapForReceiver(mapped, srt) is not null) return false;
@@ -378,12 +378,18 @@ public sealed partial class FunctionCodeGen
         var dispatch = isVirtual && hasThis && (mapped.IsVirtual || mapped.IsAbstract || mapped.IsOverride)
             && !mapped.IsSealed && !owner.IsSealed;
         LLVMValueRef callValue;
+        var exactReceiver = receiver?.ExactClass is { } exactClass ? S(exactClass)
+            : receiver?.Type is { } recType && S(recType) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sealedRec ? sealedRec : null;
         if (dispatch && mapped.IsGenericMethod) callValue = GenericVirtualCall(mapped, self, callArgs);
-        else if (dispatch && receiver?.ExactClass is { } exactClass && ExactClassImplementation(mapped, S(exactClass)) is { } exactImpl) callValue = DirectCall(exactImpl, callArgs);
+        else if (dispatch && exactReceiver is not null && ExactClassImplementation(mapped, exactReceiver) is { } exactImpl) callValue = DirectCall(exactImpl, callArgs);
         else if (dispatch && _m.Devirtualize(mapped) is { } only) callValue = DirectCall(only, callArgs);
         else callValue = dispatch ? VirtualCall(mapped, self, callArgs) : DirectCall(mapped, callArgs);
 
         result = method.ReturnsVoid ? null : IlPush(callValue, method.ReturnType);
+        if (result is { Kind: IlKind.Ref, ExactClass: null }
+            && mapped is { IsStatic: true, Parameters.IsEmpty: true, IsGenericMethod: false }
+            && _m.ExactStaticGetterClass(mapped) is { } exactReturn)
+            result = result with { ExactClass = exactReturn };
         return true;
     }
 
