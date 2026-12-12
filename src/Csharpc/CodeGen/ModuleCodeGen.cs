@@ -94,6 +94,8 @@ public sealed partial class ModuleCodeGen
     }
 
     private readonly Dictionary<IMethodSymbol, LoweredFunction> _functions = new(SymbolEqualityComparer.Default);
+    internal readonly Dictionary<IMethodSymbol, AttributeData?> UnsafeAccessorCache = new(SymbolEqualityComparer.Default);
+    internal readonly Dictionary<IMethodSymbol, bool> RequiresUnreferencedCodeCache = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, ClassLayout> _layouts = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IFieldSymbol, LLVMValueRef> _staticFields = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<string, LoweredFunction> _runtime = [];
