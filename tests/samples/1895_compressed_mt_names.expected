@@ -1,0 +1,13 @@
+warmup=32
+tostring=VeryLongNamespaceForCompressedMethodTableNames.LongNamedGenericBox`2[System.String,System.Int32]
+fullname=VeryLongNamespaceForCompressedMethodTableNames.LongNamedGenericBox`2[[System.String, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]
+name=LongNamedGenericBox`2
+arr=VeryLongNamespaceForCompressedMethodTableNames.LongNamedValuePayload[]
+byref=VeryLongNamespaceForCompressedMethodTableNames.LongNamedValuePayload&
+mkarr=VeryLongNamespaceForCompressedMethodTableNames.VeryLongCustomDomainException[]
+cast_ok=True
+ex_msg_ok=True
+ex_str_ok=True
+enum_ok=True
+gettype=True
+mt_same=True

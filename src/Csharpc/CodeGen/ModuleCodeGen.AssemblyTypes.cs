@@ -265,7 +265,8 @@ public sealed partial class ModuleCodeGen
     private LLVMValueRef SynthesizedMethodTable(SynthesizedType type)
     {
         if (!type.Mt.IsNull) return type.Mt;
-        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), CString(type.ClrName), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
+        var (synMtName, synMtNameFlag) = MtNameField(type.ClrName);
+        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), synMtName, Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, synMtNameFlag),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0));
         var global = Module.AddGlobal("csrt.synthesized." + type.ClrName, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         type.Mt = global;

@@ -249,6 +249,8 @@ namespace CsharpcCoreLib
         // Array.Copy's element copy between reference arrays, with the CLR's covariance rules (runtime/csrt.c).
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_array_copy_checked(Array source, long sourceIndex, Array destination, long destinationIndex, long length, object destinationType);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_array_copy_untyped(Array source, long sourceIndex, Array destination, long destinationIndex, long length);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_array_box_element(Array array, int index);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_array_unbox_element(Array array, int index, object value);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool ArrayAcceptsValueType<T>(Array array);
         // Waits of the runtime's events/semaphores that a CancellationToken can end (runtime/threads.c).
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_wait_token(object e, int milliseconds, object source);
@@ -332,6 +334,9 @@ namespace CsharpcCoreLib
         public static void ArgumentOutOfRange(string paramName, string message) => throw new ArgumentOutOfRangeException(paramName, message);
         public static void IndexOutOfRange() =>
             throw new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the size of the collection.");
+        public static void IndexOutOfRangeOrEqual() =>
+            throw new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than or equal to the size of the collection.");
+        public static void UnderlyingArrayNull() => throw new InvalidOperationException("The underlying array is null.");
         public static void ArgumentNull(string paramName) => throw new ArgumentNullException(paramName);
         public static void Argument(string message) => throw new ArgumentException(message);
         public static void InvalidOperation(string message) => throw new InvalidOperationException(message);

@@ -76,8 +76,9 @@ public sealed partial class ModuleCodeGen
         // implements (IAsyncResult) are looked up through its base class (csrt.c, builtin_interface_slots).
         string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
         var slots = defaults.Select(d => Runtime(d, Llvm.Ptr, Llvm.Ptr).Fn).ToArray();
-        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Task_MT"), CString(Mangler.MetadataName(task)), Llvm.ConstInt(Llvm.I32, 0),
-            Llvm.ConstInt(Llvm.I32, 16 /* CSRT_MT_DISPOSABLE */), LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
+        var (taskMtName, taskMtNameFlag) = MtNameField(Mangler.MetadataName(task));
+        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Task_MT"), taskMtName, Llvm.ConstInt(Llvm.I32, 0),
+            Llvm.ConstUInt(Llvm.I32, 16u /* CSRT_MT_DISPOSABLE */ | taskMtNameFlag), LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.ConstArray(Llvm.Ptr, slots));
         Native.LLVMSetInitializer(global, init);
         Native.LLVMSetAlignment(global, 8);

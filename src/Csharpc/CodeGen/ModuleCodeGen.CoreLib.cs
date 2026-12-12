@@ -228,12 +228,8 @@ public sealed partial class ModuleCodeGen
             using (Stats.Time("builtin interface tables/array map order"))
                 interfaces = array.Implemented.OrderBy(DisplayNameOf, StringComparer.Ordinal).ToList();
             changed = true;
-            var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
-            var entries = interfaces.Select(i => LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(i), ArraySlotTable(i, array))).ToArray();
-            var mapInit = LlvmContext.ConstArray(entryType, entries);
-            var map = Module.AddGlobal($"csrt.arraymap.{array.Name}.{interfaces.Count}", Native.LLVMTypeOf(mapInit), mapInit,
-                constant: true, linkage: LLVMLinkage.Private);
-            Native.LLVMSetUnnamedAddress(map, 2);
+            var entries = interfaces.Select(i => (InterfaceMethodTable(i), ArraySlotTable(i, array))).ToArray();
+            var map = InternInterfaceMap(entries, $"csrt.arraymap.{array.Name}.{interfaces.Count}");
             Native.LLVMSetInitializer(array.Global, ArrayMethodTableInit(array, map, interfaces.Count));
             array.InterfaceCount = interfaces.Count;
         }
@@ -250,13 +246,8 @@ public sealed partial class ModuleCodeGen
                 md.HasMap = true;
                 var helperFn = GetFunction(helper).Fn;
                 RecordExtraInterfaceSlots(enumerable, [helperFn]);
-                var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, [helperFn]);
-                var slots = Module.AddGlobal($"csrt.mdarraytbl.{md.Name}", Native.LLVMTypeOf(slotsInit), slotsInit, constant: true, linkage: LLVMLinkage.Private);
-                Native.LLVMSetUnnamedAddress(slots, 2);
-                var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
-                var mapInit = LlvmContext.ConstArray(entryType, [LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(enumerable), slots)]);
-                var mdMap = Module.AddGlobal($"csrt.mdarraymap.{md.Name}", Native.LLVMTypeOf(mapInit), mapInit, constant: true, linkage: LLVMLinkage.Private);
-                Native.LLVMSetUnnamedAddress(mdMap, 2);
+                var slots = InternSlotTable([helperFn], default, $"csrt.mdarraytbl.{md.Name}");
+                var mdMap = InternInterfaceMap([(InterfaceMethodTable(enumerable), slots)], $"csrt.mdarraymap.{md.Name}");
                 md.SetInterfaceMap(mdMap, 1);
             }
         return changed;
@@ -272,15 +263,55 @@ public sealed partial class ModuleCodeGen
         }
         // Tagged non-generic array interfaces: IEnumerable, ICollection, IStructuralComparable, IStructuralEquatable,
         // and ICloneable are element-type-agnostic (TaggedSZArrayHelper) and share one slot table across all tagged arrays.
-        // Only IList keeps a shared System.Object table for reference-type arrays and per-value-type tables for
-        // IList.get_Item and IList.set_Item.
-        ITypeSymbol? elementKey = itf.ToDisplayString() == "System.Collections.IList"
-            ? (array.ElementType.IsReferenceType ? Compilation.GetSpecialType(SpecialType.System_Object) : CoreLib.Map(array.ElementType))
-            : null;
+        // IList shares one System.Object table for reference-type arrays and one System.ValueType table for non-nullable
+        // value-type arrays (boxing/unboxing via csrt_ArrayMethodTable.element); only Nullable<T>[] stays per element type.
+        ITypeSymbol? elementKey = null;
+        var sharedValueTypeIList = false;
+        if (itf.ToDisplayString() == "System.Collections.IList")
+        {
+            if (array.ElementType.IsReferenceType)
+                elementKey = Compilation.GetSpecialType(SpecialType.System_Object);
+            else if (TryEnsureValueTypeArrayBoxElement(array))
+            {
+                elementKey = Compilation.GetSpecialType(SpecialType.System_ValueType);
+                sharedValueTypeIList = true;
+            }
+            else
+                elementKey = CoreLib.Map(array.ElementType);
+        }
         if (_elementSlotTables.TryGetValue((itf, elementKey), out var table)) return table;
-        var tableSuffix = elementKey is null ? "tagged" : array.ElementType.IsReferenceType ? "System.Object" : array.Name;
-        table = BuiltinSlotTable(itf, $"csrt.arraytbl.{tableSuffix}.{itf.Name}", LLVMLinkage.Private, m => ElementHelper(itf, m, array.ElementType));
+        var tableSuffix = elementKey is null ? "tagged"
+            : array.ElementType.IsReferenceType ? "System.Object"
+            : sharedValueTypeIList ? "System.ValueType"
+            : array.Name;
+        table = BuiltinSlotTable(itf, $"csrt.arraytbl.{tableSuffix}.{itf.Name}", LLVMLinkage.Private,
+            m => sharedValueTypeIList ? ValueTypeIListHelper(itf, m) : ElementHelper(itf, m, array.ElementType));
         return _elementSlotTables[(itf, elementKey)] = table;
+    }
+
+    private bool TryEnsureValueTypeArrayBoxElement(TaggedArray array)
+    {
+        if (!array.Element.IsNull && Native.LLVMIsNull(array.Element) == 0) return true;
+        var element = array.ElementType;
+        if (!element.IsValueType || TypeSubstitution.IsOpen(element) || IsCanonDependent(element) || TypeMapper.IsNullable(element))
+            return false;
+        if (Types.Target.SizeOf(Types.Storage(element)) == 0) return false;
+        LLVMValueRef boxMt;
+        try { boxMt = FunctionCodeGen.MethodTableFor(this, element, null!); }
+        catch (CompileError) { return false; }
+        array.Element = boxMt;
+        NoteConstructed(boxMt);
+        NoteStructBoxed(element);
+        return true;
+    }
+
+    private IMethodSymbol? ValueTypeIListHelper(INamedTypeSymbol itf, IMethodSymbol member)
+    {
+        if (member.Name is "get_Item" or "set_Item"
+            && CoreLib.TypeNamed("TaggedSZArrayHelper") is { } helper
+            && helper.GetMembers($"IList_{member.Name}_ValueType").OfType<IMethodSymbol>().FirstOrDefault() is { } shared)
+            return shared;
+        return BuiltinHelper("TaggedSZArrayHelper", itf, member, null);
     }
 
     public void RequestStringInterface(INamedTypeSymbol itf)
@@ -466,9 +497,10 @@ public sealed partial class ModuleCodeGen
     private void RefreshInterfaceTable(INamedTypeSymbol itf)
     {
         var global = InterfaceMethodTable(itf);
+        var (itfMtName, itfMtNameFlag) = MtNameField(Mangler.MetadataName(itf));
         var init = Llvm.ConstStruct(
-            _stringSlotTables.GetValueOrDefault(itf, LlvmContext.Null(Llvm.Ptr)), CString(Mangler.MetadataName(itf)),
-            Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 2 /* CSRT_MT_INTERFACE */),
+            _stringSlotTables.GetValueOrDefault(itf, LlvmContext.Null(Llvm.Ptr)), itfMtName,
+            Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, 2u /* CSRT_MT_INTERFACE */ | itfMtNameFlag),
             _arraySlotTables.GetValueOrDefault(itf, LlvmContext.Null(Llvm.Ptr)), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0));
         Native.LLVMSetInitializer(global, init);
     }

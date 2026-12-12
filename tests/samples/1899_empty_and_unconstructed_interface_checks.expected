@@ -1,0 +1,17 @@
+c is IMarker: True
+c is IVariantMarker<object>: True
+c is IVariantMarker<int>: False
+ca is IMarker[]: True
+ca is IVariantMarker<object>[]: True
+ua is IMarker[]: True
+ua is IWithMethod[]: True
+ua is IVariantMarker<object>[]: True
+ub is IBox<IMarker>: True
+ub is IBox<IWithMethod>: True
+ub is IBox<IVariantMarker<object>>: True
+cs is IMarker: True
+cs is IVariantMarker<object>: True
+Assignable UnconstructedClass->IMarker: True
+Assignable UnconstructedClass->IWithMethod: True
+Assignable UnconstructedStruct->IMarker: True
+Assignable UnconstructedStruct->IWithMethod: True
