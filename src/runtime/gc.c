@@ -321,6 +321,7 @@ static struct {
 #endif
     double total_gc_seconds;
     int32_t last_gc_percent;          // the last collection's share of the time since the one before it (csrt_gc_last_percent_time_in_gc)
+    bool trigger_pinned;              // CSRT_GC_TRIGGER_MB was explicitly set: cap budget_floor at min_trigger
 } g;
 
 // Kept outside `g` (whose address escapes) so LTO folds it to false in single-threaded programs
@@ -984,7 +985,9 @@ CSRT_MINSIZE void csrt_gc_init(void) {
     env = getenv("CSRT_GC_STATS");
     g.stats = env && env[0] == '1';
     env = getenv("CSRT_GC_TRIGGER_MB");
-    g.min_trigger = env && atol(env) > 0 ? (size_t)atol(env) * 1024 * 1024 : MIN_TRIGGER;
+    long trigger_mb = env ? atol(env) : 0;
+    g.trigger_pinned = trigger_mb > 0;
+    g.min_trigger = trigger_mb > 0 ? (size_t)trigger_mb * 1024 * 1024 : MIN_TRIGGER;
     g.trigger = g.min_trigger;
     g.growth_pct = 200;
     g.budget_floor = g.min_trigger;
@@ -3273,12 +3276,13 @@ void csrt_gc_wait_for_pending_finalizers(void) {
     gc_unlock();
 }
 
-/// The allocation budget follows what collecting costs. It starts at the throughput setting (twice the
-/// live heap, at least min_trigger) and steps toward the live heap and half of min_trigger while pauses
-/// take under 2 % of the time, back up past 4 %. Allocation-bound programs (binarytrees, churn: GC is
-/// several % of their time) keep the large budget; a server whose request garbage is cheap to collect
-/// runs near its live size. A fixed growth of 100 % with 16 MiB cost binarytrees +26 % and churn +17 %
-/// executed instructions, and took the TechEmpower server from 72 to 52-56 MiB (NativeAOT: 65).
+/// The allocation budget follows what collecting costs. Single-threaded programs step between twice the
+/// live heap (at least min_trigger) and the live heap (at least min_trigger / 2) using a 2 %–4 % overhead
+/// band so batch workloads keep their working set compact. Multi-threaded programs (servers) target a
+/// tighter 0.3 %–0.7 % pause-overhead band and allow budget_floor to grow up to 4x min_trigger (unless
+/// CSRT_GC_TRIGGER_MB pinned it) so STW pause time stays below 1 % and out of p99 tail latency, while
+/// growth_pct stays capped at 200 % so large live sets do not bloat and low-allocation servers still
+/// shrink to their live size.
 static void adapt_budget(struct timespec start, struct timespec end) {
     double now = (double)end.tv_sec + (double)end.tv_nsec / 1e9;
     double pause = now - ((double)start.tv_sec + (double)start.tv_nsec / 1e9);
@@ -3289,12 +3293,21 @@ static void adapt_budget(struct timespec start, struct timespec end) {
     double overhead = pause / since;
     g.last_gc_percent = (int32_t)(overhead * 100);
     size_t floor_min = g.min_trigger / 2, step = g.min_trigger / 8;
-    if (overhead < 0.02) {
+#ifdef __wasi__
+    bool mt = false;
+#else
+    bool mt = s_multithreaded;
+#endif
+    double low = mt ? 0.003 : 0.02;
+    double high = mt ? 0.007 : 0.04;
+    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 4 * g.min_trigger : g.min_trigger;
+    if (overhead < low) {
         if (g.growth_pct > 100) g.growth_pct -= 25;
-        g.budget_floor = g.budget_floor > floor_min + step ? g.budget_floor - step : floor_min;
-    } else if (overhead > 0.04) {
+        g.budget_floor = g.budget_floor > floor_min && g.budget_floor - floor_min > step ? g.budget_floor - step : floor_min;
+    } else if (overhead > high) {
         g.growth_pct = g.growth_pct + 50 < 200 ? g.growth_pct + 50 : 200;
-        g.budget_floor = g.budget_floor + 2 * step < g.min_trigger ? g.budget_floor + 2 * step : g.min_trigger;
+        size_t grow = 2 * step;
+        g.budget_floor = g.budget_floor < floor_max && floor_max - g.budget_floor > grow ? g.budget_floor + grow : floor_max;
     }
 }
 
