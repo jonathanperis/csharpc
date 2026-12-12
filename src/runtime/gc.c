@@ -2360,14 +2360,23 @@ CSRT_MINSIZE void csrt_gc_idle_trim(void) {
 #endif
     // Decay any burst-elevated budget back to baseline once allocation goes quiet, so a low-load
     // phase after a warm-up or spike starts compact instead of keeping the burst trigger.
+    // Only lower g.trigger (never raise it above a concurrent cycle's discounted trigger), and
+    // leave an active or sweeping concurrent cycle alone.
+#if CSRT_HAS_CONCURRENT
+    if (!g.trigger_pinned && !cm_active && !cm_sweeping) {
+#else
     if (!g.trigger_pinned) {
+#endif
         if (g.budget_floor > g.min_trigger) g.budget_floor = g.min_trigger;
         if (g.growth_pct > 100) g.growth_pct = 100;
         size_t grown = g.live_bytes / 100 * g.growth_pct;
-        g.trigger = grown > g.budget_floor ? grown : g.budget_floor;
+        size_t next = grown > g.budget_floor ? grown : g.budget_floor;
+        if (next < g.trigger) {
+            g.trigger = next;
 #if CSRT_HAS_CONCURRENT
-        if (!cm_active) cm_pace();
+            cm_pace();
 #endif
+        }
     }
     gc_unlock();
 #if defined(__GLIBC__)
