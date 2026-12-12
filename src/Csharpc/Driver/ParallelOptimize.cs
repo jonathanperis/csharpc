@@ -34,7 +34,7 @@ public static class ParallelOptimize
     private const long UnitInstructions = 200_000;
     private const int MaxPartitions = 12;
     /// <summary>Callees up to this size are copied into the partitions that call them.</summary>
-    private const int ImportInstructions = 40;
+    private const int ImportInstructions = 24;
     private const int ImportDepth = 2;
     private const string Prefix = "__csp_";
     private const LLVMLinkage AvailableExternally = (LLVMLinkage)1;
@@ -54,9 +54,10 @@ public static class ParallelOptimize
         if (!LLVMGetFirstGlobalAlias(m).IsNull || !LLVMGetFirstGlobalIFunc(m).IsNull) return null;
 
         var detachedNames = detached.Names();
+        var planClock = System.Diagnostics.Stopwatch.StartNew();
         if (BuildPlans(m, detachedNames.Globals) is not var (plans, count, total, importedCount, detachedShared)) return null;
         var threads = Math.Min(count, Parallelism.Threads);
-        log?.Invoke($"optimize in {count} partitions ({total} instructions, {importedCount} imported functions), {threads} thread(s)");
+        log?.Invoke($"optimize in {count} partitions ({total} instructions, {importedCount} imported functions, planned in {planClock.ElapsedMilliseconds} ms), {threads} thread(s)");
 
         using var image = BitcodeImage.Write(m);
         log?.Invoke($"bitcode image {image.Size >> 20} MB, rss {Rss()} MB");
@@ -106,23 +107,25 @@ public static class ParallelOptimize
         // 0. Partitions refer to symbols by name: unnamed definitions get one (they stay internal).
         var unnamed = 0;
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
-            if (LLVMIsDeclaration(g) == 0 && TakeName(g).Length == 0) SetName(g, $"{Prefix}opt.unnamed.{unnamed++}");
+            if (LLVMIsDeclaration(g) == 0 && NameLength(g) == 0) SetName(g, $"{Prefix}opt.unnamed.{unnamed++}");
         for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
-            if (LLVMIsDeclaration(fn) == 0 && TakeName(fn).Length == 0) SetName(fn, $"{Prefix}opt.unnamed.{unnamed++}");
+            if (LLVMIsDeclaration(fn) == 0 && NameLength(fn) == 0) SetName(fn, $"{Prefix}opt.unnamed.{unnamed++}");
 
         // 1. Defined functions in module order, their sizes, direct callees and references.
         var functions = Ir.DefinedFunctions(m);
-        var index = new Dictionary<LLVMValueRef, int>();
+        var index = new Dictionary<LLVMValueRef, int>(functions.Count);
         for (var i = 0; i < functions.Count; i++) index[functions[i]] = i;
         var size = new int[functions.Count];
-        var callees = new List<int>[functions.Count];
-        var refs = new List<LLVMValueRef>[functions.Count];
-        var constantRefs = new Dictionary<LLVMValueRef, List<LLVMValueRef>>();
+        var callees = new int[functions.Count][];
+        var refs = new LLVMValueRef[functions.Count][];
+        var constantRefs = new Dictionary<LLVMValueRef, LLVMValueRef[]>();
+        var seen = new HashSet<LLVMValueRef>();
+        var calls = new HashSet<int>();
         long total = 0;
         for (var i = 0; i < functions.Count; i++)
         {
-            var seen = new HashSet<LLVMValueRef>();
-            var calls = new HashSet<int>();
+            seen.Clear();
+            calls.Clear();
             var n = 0;
             for (var bb = LLVMGetFirstBasicBlock(functions[i]); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
                 for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
@@ -134,16 +137,16 @@ public static class ParallelOptimize
                     {
                         var op = LLVMGetOperand(inst, k);
                         if (op.IsNull || LLVMIsConstant(op) == 0) continue;
-                        foreach (var g in GlobalsIn(op, constantRefs)) seen.Add(g);
+                        CollectGlobals(op, seen, constantRefs);
                     }
                 }
             // Not an operand: the personality function (csrt_personality) is referenced from the function itself.
             if (LLVMHasPersonalityFn(functions[i]) != 0 && LLVMGetPersonalityFn(functions[i]) is { IsNull: false } personality)
-                foreach (var g in GlobalsIn(personality, constantRefs)) seen.Add(g);
+                CollectGlobals(personality, seen, constantRefs);
             size[i] = n;
             total += n;
-            callees[i] = [.. calls];
-            refs[i] = [.. seen];
+            callees[i] = calls.Count == 0 ? [] : [.. calls];
+            refs[i] = seen.Count == 0 ? s_emptyGlobals : [.. seen];
         }
         var count = Environment.GetEnvironmentVariable("CSHARPC_OPT_UNITS") is { Length: > 0 } forced && int.TryParse(forced, out var units)
             ? units
@@ -159,12 +162,14 @@ public static class ParallelOptimize
         HashSet<LLVMValueRef> pinned = [];
         foreach (var g in globals)
             if (IsLlvmGlobal(g) && LLVMIsDeclaration(g) == 0)
-                foreach (var v in GlobalsIn(LLVMGetInitializer(g), constantRefs)) pinned.Add(v);
+                CollectGlobals(LLVMGetInitializer(g), pinned, constantRefs);
         var order = Enumerable.Range(0, functions.Count)
             .OrderBy(i => PartitionSortKey(TakeName(functions[i])), StringComparer.Ordinal)
             .ThenBy(i => i)
             .ToArray();
-        var owner = new Dictionary<LLVMValueRef, int>();
+        var fnOwner = new int[functions.Count];
+        var ownedByPartition = new List<int>[count];
+        for (var p = 0; p < count; p++) ownedByPartition[p] = [];
         // Weight each function by a small per-function constant in addition to its instructions: partitions full of
         // tiny wrappers/runtime helpers otherwise take ~40 % longer in LLVM's per-function passes and SelectionDAG.
         const int PerFunctionWeight = 12;
@@ -172,7 +177,9 @@ public static class ParallelOptimize
         long done = 0;
         foreach (var i in order)
         {
-            owner[functions[i]] = pinned.Contains(functions[i]) ? 0 : (int)Math.Min(count - 1, done * count / totalWeight);
+            var p = pinned.Contains(functions[i]) ? 0 : (int)Math.Min(count - 1, done * count / totalWeight);
+            fnOwner[i] = p;
+            ownedByPartition[p].Add(i);
             done += size[i] + PerFunctionWeight;
         }
 
@@ -181,14 +188,13 @@ public static class ParallelOptimize
         for (var p = 0; p < count; p++)
         {
             imports[p] = [];
-            var frontier = new List<int>();
-            for (var i = 0; i < functions.Count; i++) if (owner[functions[i]] == p) frontier.Add(i);
+            var frontier = new List<int>(ownedByPartition[p]);
             for (var depth = 0; depth < ImportDepth && frontier.Count > 0; depth++)
             {
                 var next = new List<int>();
                 foreach (var f in frontier)
                     foreach (var c in callees[f])
-                        if (owner[functions[c]] != p && Importable(functions[c], size[c]) && imports[p].Add(c)) next.Add(c);
+                        if (fnOwner[c] != p && Importable(functions[c], size[c]) && imports[p].Add(c)) next.Add(c);
                 frontier = next;
             }
         }
@@ -199,23 +205,55 @@ public static class ParallelOptimize
         var referencedByInitializers = new HashSet<LLVMValueRef>();
         foreach (var g in globals)
             if (LLVMIsDeclaration(g) == 0)
-                foreach (var v in GlobalsIn(LLVMGetInitializer(g), constantRefs)) referencedByInitializers.Add(v);
-        var globalOwner = new Dictionary<LLVMValueRef, int>();
+                CollectGlobals(LLVMGetInitializer(g), referencedByInitializers, constantRefs);
+        var globalOwner = new Dictionary<LLVMValueRef, int>(globals.Count);
         foreach (var g in globals) if (LLVMIsDeclaration(g) == 0) globalOwner[g] = referencedByInitializers.Contains(g) || IsLlvmGlobal(g) ? 0 : int.MaxValue;
         for (var i = 0; i < functions.Count; i++)
+        {
+            var p = fnOwner[i];
             foreach (var r in refs[i])
-                if (globalOwner.TryGetValue(r, out var o) && owner[functions[i]] < o) globalOwner[r] = owner[functions[i]];
-        foreach (var g in globals) if (globalOwner.TryGetValue(g, out var o) && o == int.MaxValue) globalOwner[g] = 0;
+                if (globalOwner.TryGetValue(r, out var o) && p < o) globalOwner[r] = p;
+        }
+        var globalsByPartition = new List<LLVMValueRef>[count];
+        for (var p = 0; p < count; p++) globalsByPartition[p] = [];
+        var copyableConstants = new HashSet<LLVMValueRef>();
+        foreach (var g in globals)
+        {
+            if (!globalOwner.TryGetValue(g, out var o)) continue;
+            if (o == int.MaxValue) globalOwner[g] = o = 0;
+            globalsByPartition[o].Add(g);
+            if (IsCopyableConstant(g)) copyableConstants.Add(g);
+        }
 
         // 5. Which partitions refer to each symbol, from the bodies each partition keeps: its own
         // functions and globals, its imports, and the constants copied in for them (transitively).
-        var referencedIn = new Dictionary<LLVMValueRef, HashSet<int>>();
+        var referencedMask = count <= 64 ? new Dictionary<LLVMValueRef, ulong>(functions.Count + globalOwner.Count) : null;
+        var referencedSets = count > 64 ? new Dictionary<LLVMValueRef, HashSet<int>>() : null;
         void Note(LLVMValueRef symbol, int p)
         {
-            if (!referencedIn.TryGetValue(symbol, out var set)) referencedIn[symbol] = set = [];
-            set.Add(p);
+            if (referencedMask is not null)
+            {
+                referencedMask.TryGetValue(symbol, out var mask);
+                referencedMask[symbol] = mask | (1UL << p);
+            }
+            else
+            {
+                if (!referencedSets!.TryGetValue(symbol, out var set)) referencedSets[symbol] = set = [];
+                set.Add(p);
+            }
+        }
+        bool ReferencedOutside(LLVMValueRef symbol, int ownPartition)
+        {
+            if (referencedMask is not null)
+            {
+                if (!referencedMask.TryGetValue(symbol, out var mask)) return false;
+                var ownBit = (uint)ownPartition < 64u ? 1UL << ownPartition : 0UL;
+                return (mask & ~ownBit) != 0;
+            }
+            return referencedSets!.TryGetValue(symbol, out var set) && set.Any(p => p != ownPartition);
         }
         var copies = new HashSet<LLVMValueRef>[count];
+        var initRefs = new HashSet<LLVMValueRef>();
         for (var p = 0; p < count; p++)
         {
             copies[p] = [];
@@ -223,61 +261,171 @@ public static class ParallelOptimize
             void Refer(LLVMValueRef symbol)
             {
                 Note(symbol, p);
-                if (globalOwner.TryGetValue(symbol, out var o) && o != p && IsCopyableConstant(symbol) && copies[p].Add(symbol)) pending.Push(symbol);
+                if (globalOwner.TryGetValue(symbol, out var o) && o != p && copyableConstants.Contains(symbol) && copies[p].Add(symbol))
+                    pending.Push(symbol);
             }
-            for (var i = 0; i < functions.Count; i++)
-                if (owner[functions[i]] == p || imports[p].Contains(i))
-                    foreach (var r in refs[i]) Refer(r);
-            foreach (var (g, o) in globalOwner)
-                if (o == p) foreach (var r in GlobalsIn(LLVMGetInitializer(g), constantRefs)) Refer(r);
+            foreach (var i in ownedByPartition[p])
+                foreach (var r in refs[i]) Refer(r);
+            foreach (var i in imports[p])
+            {
+                Note(functions[i], p);
+                foreach (var r in refs[i]) Refer(r);
+            }
+            foreach (var g in globalsByPartition[p])
+            {
+                initRefs.Clear();
+                CollectGlobals(LLVMGetInitializer(g), initRefs, constantRefs);
+                foreach (var r in initRefs) Refer(r);
+            }
             while (pending.Count > 0)
-                foreach (var r in GlobalsIn(LLVMGetInitializer(pending.Pop()), constantRefs)) Refer(r);
-            foreach (var i in imports[p]) Note(functions[i], p);
+            {
+                initRefs.Clear();
+                CollectGlobals(LLVMGetInitializer(pending.Pop()), initRefs, constantRefs);
+                foreach (var r in initRefs) Refer(r);
+            }
         }
-        int OwnerOf(LLVMValueRef symbol) => owner.TryGetValue(symbol, out var o) ? o : globalOwner.TryGetValue(symbol, out var go) ? go : -1;
-        bool Shared(LLVMValueRef symbol) => referencedIn.TryGetValue(symbol, out var set) && set.Any(p => p != OwnerOf(symbol));
 
         // 6. Shared internal symbols become hidden externals under one name in every partition.
         var anonymous = 0;
-        foreach (var fn in functions) if (Shared(fn)) Externalize(fn, pinned, ref anonymous);
-        foreach (var g in globals) if (LLVMIsDeclaration(g) == 0 && !IsLlvmGlobal(g) && Shared(g)) Externalize(g, pinned, ref anonymous);
+        for (var i = 0; i < functions.Count; i++)
+            if (ReferencedOutside(functions[i], fnOwner[i])) Externalize(functions[i], pinned, ref anonymous);
+        foreach (var g in globals)
+            if (globalOwner.TryGetValue(g, out var o) && !IsLlvmGlobal(g) && ReferencedOutside(g, o))
+                Externalize(g, pinned, ref anonymous);
 
         var detachedShared = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (name, _) in detachedGlobals)
         {
             var g = LLVMGetNamedGlobal(m, name);
-            if (!g.IsNull && referencedIn.TryGetValue(g, out var set) && set.Any(p => p != 0))
+            if (!g.IsNull && ReferencedOutside(g, 0))
                 detachedShared.Add(name);
         }
 
         var plans = new PartitionPlan[count];
         for (var p = 0; p < count; p++)
         {
-            var plan = plans[p] = new PartitionPlan();
+            var plan = plans[p] = new PartitionPlan(ownedByPartition[p].Count + globalsByPartition[p].Count, imports[p].Count + copies[p].Count);
             long weight = 0;
-            for (var i = 0; i < functions.Count; i++)
-                if (owner[functions[i]] == p)
-                {
-                    plan.Owned.Add(TakeName(functions[i]));
-                    weight += size[i] + PerFunctionWeight;
-                }
+            foreach (var i in ownedByPartition[p])
+            {
+                plan.Owned.Add(functions[i]);
+                weight += size[i] + PerFunctionWeight;
+            }
             foreach (var i in imports[p])
             {
-                plan.Imported.Add(TakeName(functions[i]));
+                plan.Imported.Add(functions[i]);
                 weight += size[i] + PerFunctionWeight;
             }
             plan.Weight = weight;
-            foreach (var (g, o) in globalOwner) if (o == p) plan.Owned.Add(TakeName(g));
-            foreach (var g in copies[p]) plan.Imported.Add(TakeName(g));
+            foreach (var g in globalsByPartition[p]) plan.Owned.Add(g);
+            foreach (var g in copies[p]) plan.Imported.Add(g);
         }
         return (plans, count, total, imports.Sum(s => s.Count), detachedShared);
     }
 
-    private sealed class PartitionPlan
+    private sealed class PartitionPlan(int ownedCapacity, int importedCapacity)
     {
-        public HashSet<string> Owned { get; } = new(StringComparer.Ordinal);
-        public HashSet<string> Imported { get; } = new(StringComparer.Ordinal);
+        public Utf8NameSet Owned { get; } = new(ownedCapacity);
+        public Utf8NameSet Imported { get; } = new(importedCapacity);
         public long Weight { get; set; }
+    }
+
+    /// <summary>
+    /// Flat UTF-8 symbol-name set populated in <see cref="BuildPlans"/> and queried read-only from
+    /// every partition's <see cref="Prune"/> without allocating or UTF-16-decoding per LLVM symbol.
+    /// </summary>
+    private sealed class Utf8NameSet
+    {
+        private byte[] _bytes;
+        private int _byteLen;
+        private (int Offset, int Length, uint Hash)[] _entries;
+        private int _count;
+        private int[] _buckets; // 1-based index into _entries; 0 = empty
+
+        public Utf8NameSet(int expectedCount)
+        {
+            var cap = 16;
+            var target = Math.Min((long)Math.Max(0, expectedCount) * 2, 1 << 28);
+            while (cap < target) cap <<= 1;
+            _buckets = new int[cap];
+            _entries = new (int, int, uint)[Math.Max(16, expectedCount)];
+            _bytes = new byte[Math.Max(256, (int)Math.Min((long)Math.Max(0, expectedCount) * 32, 4 << 20))];
+        }
+
+        public unsafe void Add(LLVMValueRef value)
+        {
+            var ptr = LLVMGetValueName2(value, out var len);
+            var span = ptr == 0 || len == 0 ? ReadOnlySpan<byte>.Empty : new ReadOnlySpan<byte>((void*)ptr, checked((int)len));
+            Add(span);
+        }
+
+        public void Add(ReadOnlySpan<byte> name)
+        {
+            var hash = Hash(name);
+            var mask = _buckets.Length - 1;
+            var slot = (int)(hash & (uint)mask);
+            while (true)
+            {
+                var idx = _buckets[slot] - 1;
+                if (idx < 0) break;
+                ref var e = ref _entries[idx];
+                if (e.Hash == hash && e.Length == name.Length && name.SequenceEqual(_bytes.AsSpan(e.Offset, e.Length))) return;
+                slot = (slot + 1) & mask;
+            }
+            if ((_count + 1) * 4L >= _buckets.Length * 3L)
+            {
+                GrowBuckets();
+                mask = _buckets.Length - 1;
+                slot = (int)(hash & (uint)mask);
+                while (_buckets[slot] != 0) slot = (slot + 1) & mask;
+            }
+            if (_count == _entries.Length) Array.Resize(ref _entries, _entries.Length * 2);
+            var offset = _byteLen;
+            var required = checked(offset + name.Length);
+            if (required > _bytes.Length)
+                Array.Resize(ref _bytes, (int)Math.Max(Math.Min((long)_bytes.Length * 2, Array.MaxLength), required));
+            name.CopyTo(_bytes.AsSpan(offset));
+            _byteLen = offset + name.Length;
+            _entries[_count] = (offset, name.Length, hash);
+            _buckets[slot] = ++_count;
+        }
+
+        public unsafe bool Contains(LLVMValueRef value)
+        {
+            var ptr = LLVMGetValueName2(value, out var len);
+            var name = ptr == 0 || len == 0 ? ReadOnlySpan<byte>.Empty : new ReadOnlySpan<byte>((void*)ptr, checked((int)len));
+            var hash = Hash(name);
+            var mask = _buckets.Length - 1;
+            var slot = (int)(hash & (uint)mask);
+            while (true)
+            {
+                var idx = _buckets[slot] - 1;
+                if (idx < 0) return false;
+                ref var e = ref _entries[idx];
+                if (e.Hash == hash && e.Length == name.Length && name.SequenceEqual(_bytes.AsSpan(e.Offset, e.Length))) return true;
+                slot = (slot + 1) & mask;
+            }
+        }
+
+        private void GrowBuckets()
+        {
+            var next = new int[_buckets.Length * 2];
+            var mask = next.Length - 1;
+            for (var i = 0; i < _count; i++)
+            {
+                var slot = (int)(_entries[i].Hash & (uint)mask);
+                while (next[slot] != 0) slot = (slot + 1) & mask;
+                next[slot] = i + 1;
+            }
+            _buckets = next;
+        }
+
+        private static uint Hash(ReadOnlySpan<byte> data)
+        {
+            var h = 2166136261u;
+            foreach (var b in data) h = (h ^ b) * 16777619u;
+            return h;
+        }
     }
 
     private static bool Importable(LLVMValueRef fn, int size) =>
@@ -285,17 +433,19 @@ public static class ParallelOptimize
         && (Ir.HasEnumAttribute(fn, "alwaysinline")
             || (!Ir.HasEnumAttribute(fn, "cold") && !Ir.HasEnumAttribute(fn, "minsize") && size <= ImportInstructions));
 
-    private static bool IsCopyableConstant(LLVMValueRef g)
+    private static unsafe bool IsCopyableConstant(LLVMValueRef g)
     {
         if (!LLVMIsAFunction(g).IsNull || LLVMIsDeclaration(g) != 0 || LLVMIsGlobalConstant(g) == 0 || LLVMIsThreadLocal(g) != 0 || IsLlvmGlobal(g))
             return false;
         // Generated code never folds constant loads from compiler/runtime metadata tables (method tables,
         // interface maps, generic dictionaries, stack-trace sites, compressed reflection/typeinfo blobs);
         // keep only string/RVA/array-init and C runtime constant lookup tables copyable across partitions.
-        var name = TakeName(g);
-        return !name.StartsWith("csharpc.", StringComparison.Ordinal)
-            && !name.StartsWith("csrt.", StringComparison.Ordinal)
-            && !name.StartsWith("_CN", StringComparison.Ordinal);
+        var ptr = LLVMGetValueName2(g, out var len);
+        if (ptr == 0 || len == 0) return true;
+        var name = new ReadOnlySpan<byte>((void*)ptr, checked((int)len));
+        return !name.StartsWith("csharpc."u8)
+            && !name.StartsWith("csrt."u8)
+            && !name.StartsWith("_CN"u8);
     }
 
     private static long Rss() => Environment.WorkingSet >> 20;
@@ -399,9 +549,8 @@ public static class ParallelOptimize
         for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
         {
             if (LLVMIsDeclaration(fn) != 0) continue;
-            var name = TakeName(fn);
-            if (plan.Owned.Contains(name)) continue;
-            if (plan.Imported.Contains(name)) imported.Add(fn);
+            if (plan.Owned.Contains(fn)) continue;
+            if (plan.Imported.Contains(fn)) imported.Add(fn);
             else MakeAvailableExternally(fn);
         }
         // Strip unowned function bodies before materializing kept functions so their bitcode blocks
@@ -418,9 +567,8 @@ public static class ParallelOptimize
                 if (partition != 0) llvmGlobals.Add(g);
                 continue;
             }
-            var name = TakeName(g);
-            if (plan.Owned.Contains(name)) continue;
-            if (plan.Imported.Contains(name)) imported.Add(g);
+            if (plan.Owned.Contains(g)) continue;
+            if (plan.Imported.Contains(g)) imported.Add(g);
             else MakeAvailableExternally(g);
         }
         foreach (var g in llvmGlobals) LLVMDeleteGlobal(g);
@@ -574,14 +722,16 @@ public static class ParallelOptimize
             if (!IsLlvmGlobal(g) && LLVMIsThreadLocal(g) == 0) EmitSymbol(g, LLVMIsDeclaration(g) != 0);
         // mergefunc runs right before EmitAddrsig and can introduce aliases; include non-TLS ones so
         // lld --icf=safe preserves the address identity of any aliased section too.
-        Dictionary<LLVMValueRef, List<LLVMValueRef>>? aliasCache = null;
+        Dictionary<LLVMValueRef, LLVMValueRef[]>? aliasCache = null;
         bool IsThreadLocalAlias(LLVMValueRef alias, HashSet<LLVMValueRef> seen)
         {
             var cur = alias;
             while (!LLVMIsAGlobalAlias(cur).IsNull && seen.Add(cur))
                 cur = LLVMAliasGetAliasee(cur);
-            aliasCache ??= new Dictionary<LLVMValueRef, List<LLVMValueRef>>();
-            foreach (var g in GlobalsIn(cur, aliasCache))
+            aliasCache ??= new Dictionary<LLVMValueRef, LLVMValueRef[]>();
+            var aliasRefs = new HashSet<LLVMValueRef>();
+            CollectGlobals(cur, aliasRefs, aliasCache);
+            foreach (var g in aliasRefs)
             {
                 if (!LLVMIsAGlobalAlias(g).IsNull && IsThreadLocalAlias(g, seen)) return true;
                 if (!LLVMIsAGlobalVariable(g).IsNull && LLVMIsThreadLocal(g) != 0) return true;
@@ -613,20 +763,34 @@ public static class ParallelOptimize
         foreach (var fn in fns) LLVMDeleteFunction(fn);
     }
 
-    /// <summary>The functions and variables a constant refers to (through expressions and aggregates, not other globals' initializers).</summary>
-    private static List<LLVMValueRef> GlobalsIn(LLVMValueRef constant, Dictionary<LLVMValueRef, List<LLVMValueRef>> cache)
+    private static readonly LLVMValueRef[] s_emptyGlobals = [];
+
+    /// <summary>Adds every function and global variable a constant refers to (through expressions and aggregates, not other globals' initializers) to <paramref name="dest"/>.</summary>
+    private static void CollectGlobals(LLVMValueRef constant, HashSet<LLVMValueRef> dest, Dictionary<LLVMValueRef, LLVMValueRef[]> cache)
     {
-        if (constant.IsNull) return [];
-        if (!LLVMIsAGlobalValue(constant).IsNull) return [constant];
+        if (constant.IsNull) return;
+        if (!LLVMIsAGlobalValue(constant).IsNull) { dest.Add(constant); return; }
+        if (LLVMGetNumOperands(constant) == 0) return;
+        foreach (var g in CollectGlobalsArray(constant, cache)) dest.Add(g);
+    }
+
+    private static LLVMValueRef[] CollectGlobalsArray(LLVMValueRef constant, Dictionary<LLVMValueRef, LLVMValueRef[]> cache)
+    {
         if (cache.TryGetValue(constant, out var known)) return known;
-        List<LLVMValueRef> found = [];
         var operands = LLVMGetNumOperands(constant);
+        List<LLVMValueRef>? found = null;
         for (var i = 0u; i < operands; i++)
         {
             var op = LLVMGetOperand(constant, i);
-            if (!op.IsNull && LLVMIsConstant(op) != 0) found.AddRange(GlobalsIn(op, cache));
+            if (op.IsNull || LLVMIsConstant(op) == 0) continue;
+            if (!LLVMIsAGlobalValue(op).IsNull) { (found ??= []).Add(op); continue; }
+            if (LLVMGetNumOperands(op) == 0) continue;
+            var nested = CollectGlobalsArray(op, cache);
+            if (nested.Length > 0) (found ??= []).AddRange(nested);
         }
-        return cache[constant] = found;
+        if (found is null) return cache[constant] = s_emptyGlobals;
+        if (found.Count == 1) return cache[constant] = [found[0]];
+        return cache[constant] = [.. new HashSet<LLVMValueRef>(found)];
     }
 
     private static void MakeAvailableExternally(LLVMValueRef value)
@@ -645,7 +809,17 @@ public static class ParallelOptimize
         LLVMSetVisibility(value, HiddenVisibility);
     }
 
-    private static bool IsLlvmGlobal(LLVMValueRef global) => TakeName(global).StartsWith("llvm.", StringComparison.Ordinal);
+    private static nuint NameLength(LLVMValueRef value)
+    {
+        LLVMGetValueName2(value, out var length);
+        return length;
+    }
+
+    private static unsafe bool IsLlvmGlobal(LLVMValueRef global)
+    {
+        var ptr = LLVMGetValueName2(global, out var len);
+        return ptr != 0 && len >= 5 && new ReadOnlySpan<byte>((void*)ptr, 5).SequenceEqual("llvm."u8);
+    }
 
     private static void SetName(LLVMValueRef value, string name) =>
         LLVMSetValueName2(value, name, (nuint)Encoding.UTF8.GetByteCount(name));
