@@ -236,10 +236,12 @@ public sealed partial class ModuleCodeGen
             ResolveTaskMethodTables();
             FinishMethodDictionaries();
             FinishStringPool();
+            FinishTaggedArrayInterfaces();
             FinishMtNames();
             MarkVirtualDelegateAddressSignificant();
             CollapseIdenticalInstantiatingStubs();
             MarkUnnamedAddrFunctions();
+            ShrinkMethodTables();
             CheckSharedGenericLeaks();
         }
         finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); }
