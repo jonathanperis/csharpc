@@ -32,7 +32,7 @@ public static class ParallelOptimize
 {
     /// <summary>Instructions per partition before optimization: smaller programs stay one module.</summary>
     private const long UnitInstructions = 200_000;
-    private const int MaxPartitions = 8;
+    private const int MaxPartitions = 12;
     /// <summary>Callees up to this size are copied into the partitions that call them.</summary>
     private const int ImportInstructions = 40;
     private const int ImportDepth = 2;
@@ -47,7 +47,7 @@ public static class ParallelOptimize
     /// When it splits, the module is disposed.
     /// </summary>
     public static List<string>? TryRun(LlvmModule module, TypeDataDetach.Detached detached, string pipeline, TargetMachine target,
-        string objectPathBase, Action<string>? log, bool heapToStack = false)
+        string objectPathBase, Action<string>? log, bool heapToStack = false, bool gcConcurrent = false)
     {
         if (Disabled) return null;
         var m = module.Ref;
@@ -81,7 +81,7 @@ public static class ParallelOptimize
             for (int slot; (slot = Interlocked.Increment(ref nextSlot)) < count && failures.IsEmpty;)
             {
                 var i = schedule[slot];
-                try { RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, parseGate); }
+                try { RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, gcConcurrent, parseGate); }
                 catch (Exception e) { failures.Enqueue(e); }
             }
         }
@@ -151,21 +151,26 @@ public static class ParallelOptimize
         count = Math.Min(count, functions.Count);
         if (count < 2) return null;
 
-        // 2. Owners: contiguous runs of about total/count instructions (lowering emits a function near
-        // the code that first needed it). What llvm.* lists name stays in partition 0.
+        // 2. Owners: group functions by mangled type prefix so methods of the same type and instantiations of
+        // the same generic definition land together (fewer cross-partition imports, better post-opt mergefunc).
+        // What llvm.* lists name stays in partition 0.
         var globals = new List<LLVMValueRef>();
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g)) globals.Add(g);
         HashSet<LLVMValueRef> pinned = [];
         foreach (var g in globals)
             if (IsLlvmGlobal(g) && LLVMIsDeclaration(g) == 0)
                 foreach (var v in GlobalsIn(LLVMGetInitializer(g), constantRefs)) pinned.Add(v);
+        var order = Enumerable.Range(0, functions.Count)
+            .OrderBy(i => PartitionSortKey(TakeName(functions[i])), StringComparer.Ordinal)
+            .ThenBy(i => i)
+            .ToArray();
         var owner = new Dictionary<LLVMValueRef, int>();
         // Weight each function by a small per-function constant in addition to its instructions: partitions full of
         // tiny wrappers/runtime helpers otherwise take ~40 % longer in LLVM's per-function passes and SelectionDAG.
         const int PerFunctionWeight = 12;
         long totalWeight = total + (long)functions.Count * PerFunctionWeight;
         long done = 0;
-        for (var i = 0; i < functions.Count; i++)
+        foreach (var i in order)
         {
             owner[functions[i]] = pinned.Contains(functions[i]) ? 0 : (int)Math.Min(count - 1, done * count / totalWeight);
             done += size[i] + PerFunctionWeight;
@@ -295,9 +300,39 @@ public static class ParallelOptimize
 
     private static long Rss() => Environment.WorkingSet >> 20;
 
+    private static string PartitionSortKey(string name)
+    {
+        // _CN<utf8-byte-len><seg>...: group by leading namespace/type segments (up to 3) so same-type methods and
+        // generic instantiations of the same definition stay in the same partition.
+        if (!name.StartsWith("_CN", StringComparison.Ordinal)) return name;
+        int pos = 3, segs = 0, end = 3;
+        while (pos < name.Length && char.IsAsciiDigit(name[pos]) && segs < 3)
+        {
+            long bytes = 0;
+            while (pos < name.Length && char.IsAsciiDigit(name[pos]))
+            {
+                bytes = bytes * 10 + (name[pos++] - '0');
+                if (bytes > (long)(name.Length - pos) * 3) return segs > 0 ? name[..end] : name;
+            }
+            if (bytes <= 0) break;
+            while (bytes > 0 && pos < name.Length)
+            {
+                var c = name[pos];
+                if (c < 0x80) { bytes -= 1; pos++; }
+                else if (c < 0x800) { bytes -= 2; pos++; }
+                else if (char.IsHighSurrogate(c) && pos + 1 < name.Length && char.IsLowSurrogate(name[pos + 1])) { bytes -= 4; pos += 2; }
+                else { bytes -= 3; pos++; }
+            }
+            if (bytes != 0) return segs > 0 ? name[..end] : name;
+            end = pos;
+            segs++;
+        }
+        return segs > 0 ? name[..end] : name;
+    }
+
     private static void RunPartition(BitcodeImage image, int partition, PartitionPlan plan,
         (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached, HashSet<string> detachedShared, string pipeline, TargetMachine target, string path, Action<string>? log,
-        bool heapToStack, SemaphoreSlim parseGate)
+        bool heapToStack, bool gcConcurrent, SemaphoreSlim parseGate)
     {
         var context = LLVMContextCreate();
         try
@@ -324,11 +359,17 @@ public static class ParallelOptimize
             {
                 // Per partition: the wrapper is private to each one, so it survives elim-avail-extern where csrt_alloc is only imported.
                 var stackAllocation = heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(m);
+                clock.Restart();
                 LlvmModule.RunPasses(m, pipeline, machine);
-                if (stackAllocation) log?.Invoke($"partition {partition}: {Csharpc.CodeGen.HeapToStack.Run(m, machine)} allocation(s) on the stack");
-                Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
+                var optMs = clock.ElapsedMilliseconds;
+                clock.Restart();
+                var h2sCount = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(m, machine) : 0;
+                var h2sMs = clock.ElapsedMilliseconds;
+                if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
                 if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached, detachedShared);
+                clock.Restart();
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
+                var mergeMs = clock.ElapsedMilliseconds;
                 DropUnusedDeclarations(m);
                 if (target.Triple.Contains("linux", StringComparison.Ordinal))
                 {
@@ -336,11 +377,13 @@ public static class ParallelOptimize
                     SectionPerFunction(m);
                     SectionPerGlobal(m);
                 }
+                clock.Restart();
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)
                     throw new InvalidOperationException($"LLVM code generation failed: {TakeMessage(error)}");
+                var llcMs = clock.ElapsedMilliseconds;
+                log?.Invoke($"partition {partition}: opt {optMs} ms, h2s {h2sMs} ms ({h2sCount}), merge {mergeMs} ms, llc {llcMs} ms, rss {Rss()} MB");
             }
             finally { LLVMDisposeModule(m); }
-            log?.Invoke($"partition {partition} emitted, rss {Rss()} MB");
         }
         finally { LLVMContextDispose(context); }
     }
