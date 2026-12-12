@@ -64,12 +64,30 @@ internal static class MemoryBudget
     /// constants survive the pruning) and its optimizer's or code generator's data: <see cref="WorkerBytesPerImageByte"/>.
     /// The budget is 90 % of the memory the process may use (the machine's, or its container's), or CSHARPC_MEMORY_MB.
     /// </summary>
+    private static long BudgetBytes() =>
+        Environment.GetEnvironmentVariable("CSHARPC_MEMORY_MB") is { Length: > 0 } text && long.TryParse(text, out var mb) && mb > 0
+            ? mb << 20
+            : (long)(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes * 0.9);
+
+    /// <summary>
+    /// How many workers may parse and prune the full bitcode image concurrently within a conservative 75 % share of
+    /// the memory budget: 1 for multi-hundred-MB images (such as csharpc compiling itself, #463), and up to
+    /// <paramref name="workers"/> when smaller images leave ample headroom so workers do not queue behind one lock.
+    /// </summary>
+    public static int ParseSlots(int workers, long imageBytes, double workerBytesPerImageByte = WorkerBytesPerImageByte)
+    {
+        if (workers <= 1) return 1;
+        var budget = (long)(BudgetBytes() * 0.75);
+        var used = Environment.WorkingSet;
+        var parse = (long)(imageBytes * BytesPerImageByte);
+        var working = (long)(imageBytes * workerBytesPerImageByte) * workers;
+        return parse <= 0 ? workers : (int)Math.Clamp((budget - used - working) / parse, 1, workers);
+    }
+
     public static int Workers(int wanted, long imageBytes, Action<string>? log, double workerBytesPerImageByte = WorkerBytesPerImageByte)
     {
         if (wanted <= 1) return 1;
-        var budget = Environment.GetEnvironmentVariable("CSHARPC_MEMORY_MB") is { Length: > 0 } text && long.TryParse(text, out var mb) && mb > 0
-            ? mb << 20
-            : (long)(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes * 0.9);
+        var budget = BudgetBytes();
         var used = Environment.WorkingSet;
         var parse = (long)(imageBytes * BytesPerImageByte);
         var each = (long)(imageBytes * workerBytesPerImageByte);
