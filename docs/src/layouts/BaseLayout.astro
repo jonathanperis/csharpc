@@ -1,23 +1,30 @@
 ---
-import '../styles/globals.css';
+import '../styles/tokens.css';
 import Analytics from '../components/Analytics.astro';
 
 interface Props {
   title?: string;
   description?: string;
+  ogImage?: string;
+  ogType?: 'website' | 'article';
+  bodyClass?: string;
 }
 
 const {
   title = 'csharpc | C# TO NATIVE THROUGH LLVM',
   description = 'csharpc is an LLVM front-end for C#: it compiles C# source and .NET IL to small, fast, hardened native executables, as a standalone compiler or as the AOT layer behind PublishAot.',
+  ogImage = 'og-card.png',
+  ogType = 'website',
+  bodyClass,
 } = Astro.props;
 
 const pageUrl = Astro.site ? new URL(Astro.url.pathname, Astro.site).href : Astro.url.pathname;
 const basePath = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
 const assetPath = (path: string) => `${basePath}${path.replace(/^\//, '')}`;
+const ogImageUrl = Astro.site ? new URL(assetPath(ogImage), Astro.site).href : assetPath(ogImage);
+const ogImageAlt = 'csharpc — C# to native executables through Roslyn and LLVM';
 
-const jsonLd = {
-  '@context': 'https://schema.org',
+const projectNode = {
   '@type': 'SoftwareSourceCode',
   name: 'csharpc',
   description,
@@ -28,6 +35,27 @@ const jsonLd = {
   license: 'https://github.com/jonathanperis/csharpc/blob/main/LICENSE',
   author: { '@type': 'Person', name: 'Jonathan Peris', url: 'https://github.com/jonathanperis' },
 };
+
+const jsonLd = ogType === 'article'
+  ? {
+      '@context': 'https://schema.org',
+      '@type': 'TechArticle',
+      headline: title,
+      description,
+      url: pageUrl,
+      image: ogImageUrl,
+      author: projectNode.author,
+      about: {
+        '@type': 'SoftwareSourceCode',
+        name: 'csharpc',
+        codeRepository: projectNode.codeRepository,
+      },
+    }
+  : {
+      '@context': 'https://schema.org',
+      ...projectNode,
+      image: ogImageUrl,
+    };
 ---
 
 <!doctype html>
@@ -35,27 +63,38 @@ const jsonLd = {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#07140c" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap"
+      rel="stylesheet"
+    />
     <link rel="icon" type="image/svg+xml" href={assetPath('favicon.svg')} />
     <meta name="description" content={description} />
     <meta name="keywords" content="C#, LLVM, compiler, NativeAOT, AOT, Roslyn, .NET, native executable, WebAssembly" />
     <link rel="canonical" href={pageUrl} />
-    <meta name="theme-color" content="#178600" />
-    <meta property="og:type" content="website" />
+    <meta property="og:type" content={ogType} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={pageUrl} />
     <meta property="og:site_name" content="csharpc" />
-    <meta name="twitter:card" content="summary" />
+    <meta property="og:image" content={ogImageUrl} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={ogImageAlt} />
+    <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageUrl} />
+    <meta name="twitter:image:alt" content={ogImageAlt} />
     <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
     <title>{title}</title>
     <Analytics />
   </head>
-  <body>
+  <body class={bodyClass}>
+    <a class="skip-link" href="#main-content">Skip to content</a>
     <slot />
   </body>
 </html>

@@ -1,0 +1,60 @@
+---
+const stages = [
+  {
+    step: '01 // input',
+    name: 'C# or IL',
+    text: '.cs files, a .csproj, or DLLs and NuGet packages read through the IL front-end.',
+    artifact: '*.cs · *.csproj · *.dll',
+  },
+  {
+    step: '02 // bind',
+    name: 'Roslyn',
+    text: 'Parsing, binding and every diagnostic, exactly the official compiler\'s.',
+    artifact: 'Bound CFG + Diagnostics',
+  },
+  {
+    step: '03 // lower',
+    name: 'CFG to LLVM IR',
+    text: 'Generics, closures, async, exceptions and reflection metadata, one partial per feature.',
+    artifact: 'SSA IR + Corelib IL',
+  },
+  {
+    step: '04 // optimize',
+    name: 'Whole-program LTO',
+    text: 'The program, the C# corelib and the csrt runtime optimized together.',
+    artifact: 'Internalized Bitcode + csrt',
+  },
+  {
+    step: '05 // link',
+    name: 'Native executable',
+    text: 'One hardened file: no JIT, no CoreCLR, no IL at run time.',
+    artifact: 'ELF / Mach-O / PE / WASM',
+  },
+];
+---
+
+<section class="runtime-trace" aria-labelledby="trace-title">
+  <div class="section-header">
+    <p class="section-kicker">compile path</p>
+    <h2 id="trace-title">FROM SOURCE TO ONE NATIVE FILE.</h2>
+    <p>Roslyn's control-flow graph is csharpc's mid-level IR; everything between it and LLVM is csharpc.</p>
+  </div>
+  <ol class="trace-list">
+    {stages.map((s, idx) => (
+      <li class="trace-stage">
+        <div class="trace-stage-top">
+          <span class="trace-step">{s.step}</span>
+          {idx < stages.length - 1 && (
+            <svg class="trace-connector" viewBox="0 0 24 12" width="24" height="12" aria-hidden="true">
+              <line x1="0" y1="6" x2="18" y2="6" stroke="currentColor" stroke-width="1.5" />
+              <polyline points="14,2 20,6 14,10" fill="none" stroke="currentColor" stroke-width="1.5" />
+            </svg>
+          )}
+        </div>
+        <strong>{s.name}</strong>
+        <p>{s.text}</p>
+        <div class="trace-artifact"><code>{s.artifact}</code></div>
+      </li>
+    ))}
+  </ol>
+</section>

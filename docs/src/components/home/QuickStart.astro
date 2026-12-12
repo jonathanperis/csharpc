@@ -1,0 +1,147 @@
+---
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const doc = (id: string) => `${base}/docs/${id}/`;
+
+type QuickTab = {
+  id: string;
+  label: string;
+  note: string;
+  lines: { prompt?: string; cmd?: string; comment?: string }[];
+};
+
+const tabs: QuickTab[] = [
+  {
+    id: 'linux',
+    label: 'Linux',
+    note: 'Prebuilt NativeAOT bundle with bundled libLLVM 18 (needs host clang; lld optional).',
+    lines: [
+      { comment: '# install host linker/runtime compiler (Ubuntu 24.04)' },
+      { prompt: '$', cmd: 'sudo apt install clang-18 lld-18' },
+      { comment: '# download and verify latest release bundle' },
+      { prompt: '$', cmd: 'curl -fsSL -o install.sh https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh' },
+      { prompt: '$', cmd: 'bash install.sh' },
+      { comment: '# compile and run a native executable' },
+      { prompt: '$', cmd: 'csharpc hello.cs -o hello && ./hello' },
+    ],
+  },
+  {
+    id: 'macos',
+    label: 'macOS',
+    note: 'Apple Silicon (arm64); uses Homebrew llvm@18 and Xcode Command Line Tools.',
+    lines: [
+      { comment: '# install clang 18 via Homebrew' },
+      { prompt: '$', cmd: 'brew install llvm@18 && export PATH="$(brew --prefix llvm@18)/bin:$PATH"' },
+      { comment: '# download and extract csharpc' },
+      { prompt: '$', cmd: 'curl -fsSL -o install.sh https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh && bash install.sh' },
+      { prompt: '$', cmd: 'csharpc hello.cs -o hello && ./hello' },
+    ],
+  },
+  {
+    id: 'windows',
+    label: 'Windows',
+    note: 'x64 PowerShell; bundles libLLVM-18.dll and uses LLVM-MinGW clang + lld on PATH.',
+    lines: [
+      { comment: '# extract to %LOCALAPPDATA%\\csharpc and update user PATH' },
+      { prompt: '>', cmd: 'irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | iex' },
+      { comment: '# with LLVM-MinGW bin\\ on PATH, compile a native PE executable' },
+      { prompt: '>', cmd: 'csharpc hello.cs -o hello.exe && .\\hello.exe' },
+    ],
+  },
+  {
+    id: 'wasi',
+    label: 'WASI',
+    note: 'Cross-compile to WebAssembly (WASI preview 1); requires WASI SDK 24 (WASI_SDK_PATH) and wasmtime.',
+    lines: [
+      { comment: '# point to WASI SDK 24 (LLVM 18)' },
+      { prompt: '$', cmd: 'export WASI_SDK_PATH=/opt/wasi-sdk' },
+      { comment: '# compile to .wasm and run under wasmtime' },
+      { prompt: '$', cmd: 'csharpc app.cs --target wasm32-wasip1 -o app.wasm' },
+      { prompt: '$', cmd: 'wasmtime app.wasm' },
+    ],
+  },
+  {
+    id: 'source',
+    label: 'From source',
+    note: 'Build the compiler locally with .NET 11 SDK, LLVM 18, and clang.',
+    lines: [
+      { prompt: '$', cmd: 'dotnet build src/Csharpc -c Release' },
+      { prompt: '$', cmd: 'dotnet src/Csharpc/bin/Release/net11.0/csharpc.dll hello.cs -o hello' },
+      { prompt: '$', cmd: 'dotnet src/Csharpc/bin/Release/net11.0/csharpc.dll MyApp.csproj -o myapp' },
+    ],
+  },
+];
+
+const copyBlockOf = (t: QuickTab) => t.lines.filter((l) => l.cmd).map((l) => l.cmd).join('\n');
+---
+
+<section class="evidence-panel quick-section" id="quickstart" aria-labelledby="quick-title">
+  <div class="section-header narrow">
+    <p class="section-kicker">quick start</p>
+    <h2 id="quick-title">BUILD IT, COMPILE A PROGRAM.</h2>
+    <p>
+      Linux, macOS, Windows, or WASI with LLVM 18 and clang. Project mode and <code>dotnet publish</code> integration
+      are in the <a href={doc('08-drop-in')}>drop-in guide</a>.
+    </p>
+  </div>
+
+  <div class="terminal-panel quick-console" data-tabs="quick-start" aria-label="Quick start commands by platform">
+    <div class="terminal-bar">
+      <div class="terminal-tabs" role="tablist" aria-label="Target platform">
+        {tabs.map((t, idx) => (
+          <button
+            type="button"
+            role="tab"
+            id={`quick-tab-${t.id}`}
+            class:list={['term-tab', { active: idx === 0 }]}
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            aria-controls={`quick-panel-${t.id}`}
+            tabindex={idx === 0 ? 0 : -1}
+            data-tab={t.id}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      <button type="button" class="copy-btn js-only" data-copy-active aria-label="Copy all commands">
+        COPY ALL
+      </button>
+    </div>
+
+    <div class="terminal-body">
+      {tabs.map((t, idx) => (
+        <div
+          role="tabpanel"
+          id={`quick-panel-${t.id}`}
+          aria-labelledby={`quick-tab-${t.id}`}
+          class="quick-pane"
+          data-panel={t.id}
+          data-cmd={copyBlockOf(t)}
+          hidden={idx !== 0}
+        >
+          <p class="quick-note">{t.note}</p>
+          <div class="quick-lines">
+            {t.lines.map((l) =>
+              l.comment ? (
+                <div class="q-comment">{l.comment}</div>
+              ) : (
+                <div class="q-line">
+                  <span class="term-prompt" aria-hidden="true">{l.prompt}</span>
+                  <code>{l.cmd}</code>
+                  <button
+                    type="button"
+                    class="q-copy js-only"
+                    data-copy-text={l.cmd}
+                    aria-label={`Copy command: ${l.cmd}`}
+                    title="Copy command"
+                  >
+                    copy
+                  </button>
+                </div>
+              ),
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+</section>

@@ -1,16 +1,84 @@
 ---
+import BrandMark from '../BrandMark.astro';
+
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (path: string) => `${base}${path}`;
+const rawPath = Astro.url.pathname;
+const rel = (base && rawPath.startsWith(base) ? rawPath.slice(base.length) : rawPath) || '/';
+
+const isHome = rel === '/';
+const isDocs = rel.startsWith('/docs/') && rel !== '/docs/06-roadmap/';
+const isCodebase = rel.startsWith('/codebase/');
+const isRoadmap = rel === '/docs/06-roadmap/';
+
+const links = [
+  { label: 'Docs', url: href('/docs/'), active: isDocs },
+  { label: 'Codebase', url: href('/codebase/'), active: isCodebase },
+  { label: 'Benchmarks', url: `${href('/')}#numbers`, active: false },
+  { label: 'Roadmap', url: href('/docs/06-roadmap/'), active: isRoadmap },
+];
 ---
 
-<nav class="site-nav">
-  <a class="logo" href={href('/')}>
-    <span>csharpc</span>
-  </a>
-  <div class="nav-links">
-    <a href={href('/docs/')}>Docs</a>
-    <a href={href('/codebase/')}>Codebase</a>
-    <a href={href('/docs/06-roadmap/')}>Roadmap</a>
-    <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">GitHub</a>
-  </div>
-</nav>
+<header class="site-nav-bar">
+  <nav class="site-nav" aria-label="Primary">
+    <a class="logo" href={href('/')} aria-current={isHome ? 'page' : undefined}>
+      <BrandMark size={24} class="brand-mark" />
+      <span>csharpc</span>
+    </a>
+
+    <div class="nav-links">
+      {links.map((l) => (
+        <a href={l.url} class:list={[{ active: l.active }]} aria-current={l.active ? 'page' : undefined}>
+          {l.label}
+        </a>
+      ))}
+      <span class="nav-sep" aria-hidden="true"></span>
+      <a
+        class="nav-ext"
+        href="https://github.com/jonathanperis/csharpc"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        GitHub <span aria-hidden="true">↗</span>
+      </a>
+    </div>
+
+    <details class="nav-mobile" data-nav-mobile>
+      <summary aria-label="Toggle navigation menu">
+        <span class="nav-mobile-open">MENU</span>
+        <span class="nav-mobile-close">CLOSE</span>
+      </summary>
+      <div class="nav-mobile-panel">
+        {links.map((l) => (
+          <a href={l.url} class:list={[{ active: l.active }]} aria-current={l.active ? 'page' : undefined}>
+            {l.label}
+          </a>
+        ))}
+        <a
+          class="nav-ext"
+          href="https://github.com/jonathanperis/csharpc"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          GitHub <span aria-hidden="true">↗</span>
+        </a>
+      </div>
+    </details>
+  </nav>
+</header>
+
+<script>
+  const nav = document.querySelector<HTMLDetailsElement>('[data-nav-mobile]');
+  if (nav) {
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && nav.open) {
+        nav.open = false;
+        nav.querySelector('summary')?.focus();
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (nav.open && e.target instanceof Node && !nav.contains(e.target)) nav.open = false;
+    });
+    nav.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => { nav.open = false; }));
+  }
+</script>

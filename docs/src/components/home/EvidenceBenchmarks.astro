@@ -1,0 +1,196 @@
+---
+import { repoMeta } from '../../lib/codebase';
+import { loadEvidence } from '../../lib/evidence';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const doc = (id: string) => `${base}/docs/${id}/`;
+const meta = repoMeta();
+const ev = loadEvidence();
+const fmt = (n: number) => n.toLocaleString('en-US');
+
+const bench = ev.benchmarks;
+const hw = ev.helloWorld;
+const compat = ev.compatibility;
+
+const maxSpotlightCpu = (row: (typeof bench.spotlight)[number]) => Math.max(row.csharpcO2Cpu, row.aotCpu, row.jitCpu);
+const pctWidth = (val: number, max: number) => `${Math.max(4, Math.round((val / max) * 100))}%`;
+const benchResultsUrl = 'https://github.com/jonathanperis/csharpc/blob/main/benchmarks/RESULTS.md';
+---
+
+<section class="evidence-panel numbers-section" id="numbers" aria-labelledby="numbers-title">
+  <div class="section-header">
+    <p class="section-kicker">by the numbers // security &gt; speed &gt; size</p>
+    <h2 id="numbers-title">MEASURED IN CI, GAPS INCLUDED.</h2>
+    <p>
+      Every figure below is parsed at build time from the repository's CI reports and test suites — including where
+      NativeAOT is still ahead.
+    </p>
+  </div>
+
+  <div class="pillars-grid">
+    <article class="pillar-card">
+      <div class="lane-row">
+        <span class="status-pill clean">01 // security</span>
+        <span>first priority</span>
+      </div>
+      <h3>Hardened by default</h3>
+      <p>
+        Default Linux builds enable full RELRO + <code>BIND_NOW</code>, NX stack, 4 KiB separate code, stack-clash
+        probes, stack canaries, and <code>_FORTIFY_SOURCE=3</code> — verified on every Linux CI run. NativeAOT and the
+        .NET JIT apphost ship without <code>FORTIFY</code> or <code>CET</code>.
+      </p>
+      <div class="mitigation-chips" aria-label="Default exploit mitigations">
+        <span>PIE</span>
+        <span>Full RELRO</span>
+        <span>NX</span>
+        <span>Canary</span>
+        <span>FORTIFY=3</span>
+        <span>4K sep-code</span>
+        <span class="chip-opt">opt-in CET / BTI+PAC</span>
+      </div>
+      <a class="action-link" href={doc('17-security')}>security &amp; checksec →</a>
+    </article>
+
+    <article class="pillar-card">
+      <div class="lane-row">
+        <span class="status-pill warn">02 // speed</span>
+        <span>second priority</span>
+      </div>
+      <h3>{bench.beatsJit}/{bench.total} vs JIT · {bench.beatsAot + bench.tiesAot}/{bench.total} vs AOT</h3>
+      <p>
+        On x86-64 CI (<code>-O2</code> CPU time), csharpc beats the .NET JIT on all {bench.total}, beats NativeAOT on{' '}
+        {bench.beatsAot}, ties (±2%) on {bench.tiesAot}, and trails on {bench.slowerNames.length} (
+        {bench.slowerNames.map((name, i) => (
+          <>
+            {i > 0 && ', '}
+            <code>{name}</code>
+          </>
+        ))}
+        ). Hello world starts in{' '}
+        <strong>{hw.startupMs}</strong> vs {hw.aotStartupMs} (NativeAOT) and {hw.jitStartupMs} (JIT).
+      </p>
+      <a class="action-link" href={benchResultsUrl} target="_blank" rel="noopener noreferrer">full CI tables ↗</a>
+    </article>
+
+    <article class="pillar-card">
+      <div class="lane-row">
+        <span class="status-pill ci">03 // size</span>
+        <span>third priority</span>
+      </div>
+      <h3>{hw.sizeKiB} KiB hello world</h3>
+      <p>
+        Stripped x86-64 benchmark binaries span <strong>{bench.minSizeKiB}–{bench.maxSizeKiB} KiB</strong> vs{' '}
+        {fmt(bench.minAotSizeKiB)}–{fmt(bench.maxAotSizeKiB)} KiB for NativeAOT ({hw.peakRssMiB} vs {hw.aotPeakRssMiB}{' '}
+        peak RSS on hello world). Across the {compat.passed}-app compatibility corpus, median size is{' '}
+        <strong>{compat.medianSizeKiB} KiB</strong> vs {fmt(compat.aotMedianSizeKiB)} KiB.
+      </p>
+      <a class="action-link" href={doc('18-compatibility')}>compatibility report →</a>
+    </article>
+  </div>
+
+  <div class="evidence-split">
+    <div class="bench-panel">
+      <div class="panel-head">
+        <h3>Selected x86-64 CI benchmarks (-O2 CPU ms &amp; size)</h3>
+        <a href={bench.runUrl} target="_blank" rel="noopener noreferrer">
+          run {bench.runId} · {bench.commit} ({bench.date}) ↗
+        </a>
+      </div>
+      <div class="bench-table-wrap">
+        <table class="bench-table">
+          <thead>
+            <tr>
+              <th>program</th>
+              <th>csharpc -O2</th>
+              <th>NativeAOT</th>
+              <th>.NET JIT</th>
+              <th>size (KiB)</th>
+              <th>vs AOT</th>
+            </tr>
+          </thead>
+          <tbody>
+            {bench.spotlight.map((r) => {
+              const max = maxSpotlightCpu(r);
+              return (
+                <tr>
+                  <td class="b-name"><code>{r.name}</code></td>
+                  <td class="b-num b-csharpc">
+                    <span>{r.csharpcO2Cpu} ms</span>
+                    <span class="b-bar" aria-hidden="true">
+                      <i style={`width: ${pctWidth(r.csharpcO2Cpu, max)}`}></i>
+                    </span>
+                  </td>
+                  <td class="b-num">
+                    <span>{r.aotCpu} ms</span>
+                    <span class="b-bar b-bar-aot" aria-hidden="true">
+                      <i style={`width: ${pctWidth(r.aotCpu, max)}`}></i>
+                    </span>
+                  </td>
+                  <td class="b-num b-muted">{r.jitCpu} ms</td>
+                  <td class="b-num">
+                    <span class="b-size-c">{r.csharpcSizeKiB}</span>
+                    <span class="b-muted"> / {fmt(r.aotSizeKiB)}</span>
+                  </td>
+                  <td>
+                    <span class:list={['status-pill', r.vsAot === 'faster' ? 'clean' : r.vsAot === 'tie' ? 'ci' : 'warn']}>
+                      {r.vsAot === 'faster' ? 'ahead' : r.vsAot === 'tie' ? 'tie' : 'AOT ahead'}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p class="bench-caption">
+        Best of 5 on hosted <code>ubuntu-24.04</code> (4 vCPU); size column shows <code>csharpc / NativeAOT</code>{' '}
+        stripped KiB. <code>fileio</code> is shown alongside wins so the table reflects real gaps.
+      </p>
+    </div>
+
+    <div class="ledger-panel">
+      <div class="panel-head">
+        <h3>Oracle verification &amp; parity ledger</h3>
+        <a href={doc('05-testing')}>testing method →</a>
+      </div>
+      <dl class="ledger-list">
+        <div>
+          <dt>Differential samples</dt>
+          <dd>
+            <strong>{fmt(meta.samples)}</strong> programs (<code>tests/samples</code>, counted at build time) — run at
+            <code>-O0</code> &amp; <code>-O2</code> across 5 CI platforms.
+          </dd>
+        </div>
+        <div>
+          <dt>Conformance corpora</dt>
+          <dd>
+            <strong>{meta.conformance1}</strong> + <strong>{meta.conformance2}</strong> programs (100% pass on corpus 1,
+            zero wrong-output cases).
+          </dd>
+        </div>
+        <div>
+          <dt>NativeAOT parity</dt>
+          <dd>
+            <strong>{compat.passed}/{compat.denominator} ({compat.pct})</strong> on Microsoft's{' '}
+            <code>dotnet/samples</code> + <code>dotnet/docs</code> ({compat.date}), {compat.compileErrors} compile
+            errors, {compat.compileCrashes} crashes; smaller on {compat.smallerCount}/{compat.passed}.
+          </dd>
+        </div>
+        <div>
+          <dt>Self-compilation (M6)</dt>
+          <dd>
+            <code>csharpc</code> compiles <code>csharpc</code> at <code>-O0</code> and <code>-O2</code>; the native
+            compiler passes the differential suite.
+          </dd>
+        </div>
+        <div class="ledger-caveat">
+          <dt>Open gap (honest note)</dt>
+          <dd>
+            Median compile time was <strong>{compat.medianCompileSec}</strong> vs {compat.aotMedianCompileSec} NativeAOT
+            on the {compat.passed}-app corpus; TechEmpower (M7) is resuming after M1–M6.
+          </dd>
+        </div>
+      </dl>
+    </div>
+  </div>
+</section>

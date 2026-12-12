@@ -1,7 +1,70 @@
 ---
+import BrandMark from '../BrandMark.astro';
+import { repoMeta } from '../../lib/codebase';
+import { navigation } from '../../lib/nav';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (path: string) => `${base}${path}`;
+const meta = repoMeta();
+const groups = await navigation();
+const docCount = groups.reduce((s, g) => s + g.items.length, 0);
+const fmt = (n: number) => n.toLocaleString('en-US');
 ---
 
-<footer>
-  <p>csharpc // C# through Roslyn and LLVM to native // built by <a href="https://github.com/jonathanperis">jonathanperis</a></p>
-  <a href="https://github.com/jonathanperis/csharpc/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT license</a>
+<footer class="site-footer">
+  <div class="footer-grid">
+    <div class="footer-brand">
+      <a class="logo footer-logo" href={href('/')}>
+        <BrandMark size={20} class="brand-mark" />
+        <span>csharpc</span>
+      </a>
+      <p>
+        C# to native executables through Roslyn and LLVM. Standalone compiler or AOT backend behind
+        <code>PublishAot</code>, held to byte-identical .NET semantics.
+      </p>
+      <p class="footer-author">
+        Built by <a href="https://github.com/jonathanperis" target="_blank" rel="noopener noreferrer">jonathanperis</a>
+        · <a href="https://github.com/jonathanperis/csharpc/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT license</a>
+      </p>
+    </div>
+
+    <div class="footer-col">
+      <h3>Documentation</h3>
+      <ul>
+        <li><a href={`${href('/')}#quickstart`}>Quick start</a></li>
+        <li><a href={href('/docs/02-architecture/')}>Architecture</a></li>
+        <li><a href={href('/docs/17-security/')}>Security &amp; hardening</a></li>
+        <li><a href={href('/docs/18-compatibility/')}>NativeAOT parity</a></li>
+        <li><a href={href('/docs/06-roadmap/')}>Roadmap</a></li>
+      </ul>
+    </div>
+
+    <div class="footer-col">
+      <h3>Project</h3>
+      <ul>
+        <li><a href={href('/codebase/')}>Codebase map</a></li>
+        <li><a href={href('/docs/')}>All {docCount} documents</a></li>
+        <li>
+          <a href="https://github.com/jonathanperis/csharpc/blob/main/benchmarks/RESULTS.md" target="_blank" rel="noopener noreferrer">
+            Benchmarks ↗
+          </a>
+        </li>
+        <li>
+          <a href="https://github.com/jonathanperis/csharpc/releases" target="_blank" rel="noopener noreferrer">
+            Releases ↗
+          </a>
+        </li>
+        <li>
+          <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">
+            GitHub repository ↗
+          </a>
+        </li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="footer-meta">
+    <span>built from <code>{meta.gitSha}</code> · {meta.buildDate}</span>
+    <span>{fmt(meta.totalLines)} LOC · {fmt(meta.totalFiles)} files · {docCount} docs · MIT</span>
+  </div>
 </footer>

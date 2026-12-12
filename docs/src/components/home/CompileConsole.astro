@@ -1,0 +1,167 @@
+---
+import { loadEvidence } from '../../lib/evidence';
+
+const ev = loadEvidence();
+const checksecRows = ev.security.rows.filter((r) => !r.binary.includes('JIT'));
+
+type ConsoleMode = {
+  id: string;
+  label: string;
+  cmd: string;
+  outLine?: string;
+  rows?: { key: string; value: string; tone?: 'phosphor' | 'amber' | 'main' }[];
+  checksec?: boolean;
+};
+
+const modes: ConsoleMode[] = [
+  {
+    id: 'standalone',
+    label: 'standalone',
+    cmd: 'csharpc hello.cs -o hello && ./hello',
+    outLine: 'Hello from C# compiled by LLVM!',
+    rows: [
+      { key: 'pipeline', value: 'roslyn -> cfg -> llvm ir -> whole-program lto -> lld', tone: 'main' },
+      {
+        key: 'binary',
+        value: `${ev.helloWorld.sizeKiB} KiB stripped ELF // ${ev.helloWorld.startupMs} start-up // ${ev.helloWorld.peakRssMiB} RSS`,
+        tone: 'phosphor',
+      },
+      { key: 'hardening', value: 'PIE // full RELRO // NX // FORTIFY=3 // stack-clash', tone: 'phosphor' },
+      { key: 'runtime', value: 'csrt (no JIT, no CoreCLR, no IL at run time)', tone: 'main' },
+    ],
+  },
+  {
+    id: 'publishaot',
+    label: 'PublishAot',
+    cmd: 'dotnet publish -p:PublishCsharpc=true -c Release',
+    rows: [
+      { key: 'input', value: 'App.csproj + ProjectReference + NuGet IL (ADR 0010)', tone: 'main' },
+      { key: 'program-il', value: 'csharpc app.dll // 100% of samples pass --via-il', tone: 'phosphor' },
+      {
+        key: 'parity',
+        value: `${ev.compatibility.passed}/${ev.compatibility.denominator} (${ev.compatibility.pct}) NativeAOT parity on dotnet/samples+docs`,
+        tone: 'phosphor',
+      },
+      { key: 'output', value: 'single native executable in publish/ (no *.dll payload)', tone: 'main' },
+      { key: 'rule', value: 'unsupported feature = explicit diagnostic, never a guess', tone: 'amber' },
+    ],
+  },
+  {
+    id: 'wasm32',
+    label: 'wasm32',
+    cmd: 'csharpc app.cs --target wasm32-wasip1 -o app.wasm && wasmtime app.wasm',
+    rows: [
+      { key: 'toolchain', value: 'WASI SDK 24 (wasm-ld, wasi-libc) // 4-byte pointers', tone: 'main' },
+      { key: 'lowering', value: 'explicit EH propagation + compiler-spilled GC roots', tone: 'main' },
+      { key: 'targets', value: 'linux x64/arm64 // macos arm64 // windows x64 // wasm32', tone: 'phosphor' },
+      { key: 'verified', value: 'samples, conformance1/2 & real programs pass on wasmtime', tone: 'phosphor' },
+    ],
+  },
+  {
+    id: 'checksec',
+    label: 'checksec',
+    cmd: 'tools/checksec.sh ./hello ./hello.max',
+    checksec: true,
+  },
+];
+---
+
+<div class="terminal-panel compile-console" data-tabs="hero-console" aria-label="csharpc compile console">
+  <div class="terminal-bar">
+    <div class="terminal-tabs" role="tablist" aria-label="Compilation mode">
+      {modes.map((m, idx) => (
+        <button
+          type="button"
+          role="tab"
+          id={`console-tab-${m.id}`}
+          class:list={['term-tab', { active: idx === 0 }]}
+          aria-selected={idx === 0 ? 'true' : 'false'}
+          aria-controls={`console-panel-${m.id}`}
+          tabindex={idx === 0 ? 0 : -1}
+          data-tab={m.id}
+        >
+          {m.label}
+        </button>
+      ))}
+    </div>
+    <button
+      type="button"
+      class="copy-btn js-only"
+      data-copy-active
+      aria-label="Copy active command"
+    >
+      COPY
+    </button>
+  </div>
+
+  <div class="terminal-body">
+    {modes.map((m, idx) => (
+      <div
+        role="tabpanel"
+        id={`console-panel-${m.id}`}
+        aria-labelledby={`console-tab-${m.id}`}
+        class="terminal-panel-pane"
+        data-panel={m.id}
+        data-cmd={m.cmd}
+        hidden={idx !== 0}
+      >
+        <div class="term-cmd">
+          <span class="term-prompt" aria-hidden="true">$</span>
+          <code>{m.cmd}</code>
+        </div>
+
+        {m.outLine && <div class="term-stdout">{m.outLine}</div>}
+
+        {m.rows && (
+          <dl class="term-kv">
+            {m.rows.map((r) => (
+              <div class="term-kv-row">
+                <dt>{r.key}</dt>
+                <dd class:list={[`tone-${r.tone ?? 'main'}`]}>{r.value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+
+        {m.checksec && (
+          <div class="term-checksec-wrap">
+            <table class="term-checksec">
+              <thead>
+                <tr>
+                  <th>binary</th>
+                  <th>PIE</th>
+                  <th>RELRO</th>
+                  <th>NX</th>
+                  <th>canary</th>
+                  <th>FORTIFY</th>
+                  <th>CET</th>
+                </tr>
+              </thead>
+              <tbody>
+                {checksecRows.map((r) => (
+                  <tr>
+                    <td class="cs-bin">{r.binary}</td>
+                    <td class="cs-yes">{r.pie}</td>
+                    <td class="cs-yes">{r.relro}</td>
+                    <td class="cs-yes">{r.nx}</td>
+                    <td class="cs-yes">{r.canary}</td>
+                    <td class:list={[r.fortify === 'yes' ? 'cs-yes' : 'cs-no']}>{r.fortify}</td>
+                    <td class:list={[r.cet === 'no' ? 'cs-muted' : 'cs-yes']}>{r.cet}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p class="term-footnote">
+              default hardening measured within noise; verified on Linux CI via <code>tools/checksec.sh --check</code>
+            </p>
+          </div>
+        )}
+
+        <div class="term-tail" aria-hidden="true">
+          <span class="term-prompt">$</span>
+          <span class="cursor"></span>
+        </div>
+      </div>
+    ))}
+  </div>
+</div>

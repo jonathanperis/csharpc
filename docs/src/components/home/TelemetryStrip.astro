@@ -1,0 +1,64 @@
+---
+import { measure, repoMeta } from '../../lib/codebase';
+import { navigation } from '../../lib/nav';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const areas = measure();
+const meta = repoMeta();
+const groups = await navigation();
+const docCount = groups.reduce((s, g) => s + g.items.length, 0);
+const adrCount = groups.find((g) => g.label.includes('ADR'))?.items.length ?? 0;
+const ilCount = groups.find((g) => g.label.includes('IL'))?.items.length ?? 0;
+const guideCount = docCount - adrCount - ilCount;
+
+const fmt = (n: number) => n.toLocaleString('en-US');
+const pct = (n: number) => `${((100 * n) / meta.totalLines).toFixed(1)}%`;
+const area = (key: string) => areas.find((a) => a.key === key)!;
+
+const codegen = area('codegen');
+const runtime = area('runtime');
+
+const cards = [
+  {
+    href: `${base}/codebase/`,
+    label: 'Lines in the repo',
+    value: fmt(meta.totalLines),
+    sub: `${fmt(meta.totalFiles)} files · counted at build time`,
+    tone: 'default',
+  },
+  {
+    href: `${base}/codebase/#codegen`,
+    label: 'Code generation',
+    value: fmt(codegen.lines),
+    sub: `${fmt(codegen.files)} files (${pct(codegen.lines)}) · CFG & IL → LLVM IR`,
+    tone: 'default',
+  },
+  {
+    href: `${base}/codebase/#runtime`,
+    label: 'C runtime (csrt)',
+    value: fmt(runtime.lines),
+    sub: `${fmt(runtime.files)} files (${pct(runtime.lines)}) · GC, unwinding, threads`,
+    tone: 'amber',
+  },
+  {
+    href: `${base}/docs/`,
+    label: 'Documents',
+    value: fmt(docCount),
+    sub: `${guideCount} guides · ${adrCount} ADRs · ${ilCount} IL notes`,
+    tone: 'default',
+  },
+];
+---
+
+<section class="stats-grid" aria-label="The repository in numbers">
+  {cards.map((c) => (
+    <a class:list={['stat-box', { warning: c.tone === 'amber' }]} href={c.href}>
+      <div class="stat-head">
+        <span class="stat-label">{c.label}</span>
+        <span class="stat-arrow" aria-hidden="true">↗</span>
+      </div>
+      <div class="stat-value">{c.value}</div>
+      <div class="stat-sub">{c.sub}</div>
+    </a>
+  ))}
+</section>
