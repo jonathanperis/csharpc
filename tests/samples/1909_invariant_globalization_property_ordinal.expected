@@ -1,0 +1,4 @@
+AllowUnsafe,Banana,Zed,_After,__Dis,a-b,ab,abc,apple,e,f,zed,é
+a-b,ab,abc,AllowUnsafe,apple,Banana,e,f,Zed,zed,_After,__Dis,é
+é,zed,f,e,apple,abc,ab,a-b,__Dis,_After,Zed,Banana,AllowUnsafe
+1 -1 -1 1 1 1

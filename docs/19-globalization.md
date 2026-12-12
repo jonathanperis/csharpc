@@ -74,7 +74,8 @@ On **WASI** (`--target wasm32-wasip1`) nothing can be loaded dynamically, so the
 run in invariant globalization mode, as .NET's WebAssembly builds do by default. The shim isn't built
 there (the `Interop.Globalization` imports are stubs). One deliberate difference: linguistic comparisons
 approximate ICU's root collation for Latin text (`csrt_root_collation_compare`, `src/runtime/bclmisc.c`)
-instead of becoming ordinal, so sorting agrees with .NET on Linux, which the tests are recorded with.
+instead of becoming ordinal, so sorting agrees with .NET on Linux, which the tests are recorded with. A
+program that asks for invariant mode itself (below) gets .NET's ordinal comparisons on WASI too.
 
 ## Invariant mode
 

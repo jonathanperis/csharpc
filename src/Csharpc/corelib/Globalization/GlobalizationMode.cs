@@ -60,6 +60,35 @@ namespace CsharpcCoreLib.Globalization
         // 0: not read yet, 1: invariant mode configured, 2: not.
         private static volatile int s_configuredInvariant;
 
+#if CSHARPC_INVARIANT_GLOBALIZATION
+        private const bool ProjectInvariant = true;
+#else
+        private const bool ProjectInvariant = false;
+#endif
+
+        /// <summary>
+        /// Whether the program asked for invariant mode (the project's InvariantGlobalization, the System.Globalization.Invariant
+        /// switch or DOTNET_SYSTEM_GLOBALIZATION_INVARIANT), as opposed to running in it because there is no ICU (WASI). On WASI
+        /// csharpc approximates ICU's root collation for linguistic comparisons (UpstreamWasiCollation) only when it was not asked
+        /// for: a program that asked gets .NET's ordinal comparisons.
+        /// </summary>
+        internal static bool RequestedInvariant
+        {
+            get
+            {
+                int requested = s_requestedInvariant;
+                if (requested == 0)
+                {
+                    requested = GetBooleanConfig("System.Globalization.Invariant", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", ProjectInvariant) ? 1 : 2;
+                    s_requestedInvariant = requested;
+                }
+                return requested == 1;
+            }
+        }
+
+        // 0: not read yet, 1: invariant mode requested, 2: not.
+        private static volatile int s_requestedInvariant;
+
         internal static bool InvariantNoLoad => Invariant;
 
         /// <summary>Loads ICU before the first call into it (fails like .NET's startup when it is missing).</summary>
