@@ -158,6 +158,11 @@ before every commit that touches `src/`.
 Every change to this repository, whether a bug, a roadmap bullet, a docs fix or a CI change, goes through the same
 five steps. Nothing is pushed to `main` directly.
 
+**Open-issue WIP cap (max 5):** Keep at most **5 open issues** on GitHub at any time (excluding standing
+infrastructure trackers such as `#633`). Whenever an issue is open, work on closing it before starting new work.
+Do not open new issues — including follow-ups — while 5 or more issues are already open; finish and close
+existing open issues first so the backlog stays small and every open issue is actively being worked on.
+
 1. **Raise the issue first**, before any code, and fill in everything GitHub offers that applies:
    - a title naming the symptom or the capability, and a body with the context, how to reproduce it (or the
      acceptance criteria for a feature), the expected result from real .NET, and what is explicitly out of scope;
@@ -179,8 +184,8 @@ five steps. Nothing is pushed to `main` directly.
    waiting, since a merge can make them conflict.
 5. **Report back on the issue and close it**: a comment with the fix (what was wrong, what changed, a link to the PR,
    the regression tests, and the limits that remain as diagnostics or follow-up issues), then close it. A follow-up
-   found along the way gets its own issue, linked, not a silent TODO. An issue that is only partly solved stays
-   open, labeled `partially fixed`, with the remainder stated.
+   found along the way gets its own issue once the open-issue count is under the 5-issue cap (not a silent TODO).
+   An issue that is only partly solved stays open, labeled `partially fixed`, with the remainder stated.
 
 ## Commits and pull requests
 

@@ -1,0 +1,12 @@
+Func<object>: is(strFn)=True is(dogFn)=True is(intFn)=False is(obj)=False
+Func<object> cast=hello
+Func<object> store strFn=True intFn=False
+Action<Dog>: is(objAct)=True is(animalAct)=True is(strFn)=False
+Delegate: is(strFn)=True is(intFn)=True is(42)=False
+MulticastDelegate: is(strFn)=True is(intFn)=True is(str)=False
+arr: Func<object>[]=True Delegate[]=True Func<int>[]=False
+fnList: count=2 first=hello second=dog
+kvList: hasA=True hasC=False
+tupList: hasX=True hasZ=False
+pairList: hasP=True hasBad=False
+async: ok hello

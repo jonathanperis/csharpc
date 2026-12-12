@@ -39,6 +39,7 @@ public sealed class CoreLib
     private readonly HashSet<INamedTypeSymbol> _unmapped = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, INamedTypeSymbol?> _defShadow = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, INamedTypeSymbol?> _unmapDef = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, string?> _realNameCache = new(SymbolEqualityComparer.Default);
     // Reference-identity fast paths: Roslyn reuses symbol instances across operations and IL metadata, so a pointer lookup
     // bypasses DynamicErasure, IsLibrary, and recursive SymbolEqualityComparer hashing without conflating tuple-named symbols.
     private readonly Dictionary<ITypeSymbol, ITypeSymbol> _mapTypeRef = new(ReferenceEqualityComparer.Instance);
@@ -154,8 +155,13 @@ public sealed class CoreLib
             if (Resolve(name) is { } shadow) yield return shadow;
     }
 
-    public string? RealNameOf(INamedTypeSymbol type) =>
-        _realByShadowName.Count == 0 || !IsCoreLib(type) ? null : _realByShadowName.GetValueOrDefault(PlainMetadataName(type.OriginalDefinition));
+    public string? RealNameOf(INamedTypeSymbol type)
+    {
+        if (_realByShadowName.Count == 0 || !IsCoreLib(type)) return null;
+        var def = type.OriginalDefinition;
+        if (_realNameCache.TryGetValue(def, out var cached)) return cached;
+        return _realNameCache[def] = _realByShadowName.GetValueOrDefault(PlainMetadataName(def));
+    }
 
     private static string PlainMetadataName(INamedTypeSymbol type) =>
         type.ContainingType is { } outer
