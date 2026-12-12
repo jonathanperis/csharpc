@@ -393,6 +393,14 @@ public sealed partial class FunctionCodeGen
         _m.ReturnBuilder(_allocas);
     }
 
+    internal void DisposeBuilders()
+    {
+        if (_buildersReleased) return;
+        _buildersReleased = true;
+        _b.Dispose();
+        _allocas.Dispose();
+    }
+
     // ======================================================================================
     // CFG lowering
     // ======================================================================================

@@ -383,6 +383,12 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<IMethodSymbol, (IMethodSymbol Key, LoweredFunction Fn)> _functionsByRef = new(ReferenceEqualityComparer.Instance);
     internal readonly Dictionary<IMethodSymbol, bool?> FeatureSwitchCache = new(SymbolEqualityComparer.Default);
 
+    private void ReplaceFunction(IMethodSymbol method, LoweredFunction replacement)
+    {
+        _functions[method] = replacement;
+        _functionsByRef.Clear();
+    }
+
     public LoweredFunction GetFunction(IMethodSymbol method)
     {
         if (IsPInvoke(method)) return PInvokeStub(method);

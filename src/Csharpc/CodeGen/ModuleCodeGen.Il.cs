@@ -479,7 +479,7 @@ public sealed partial class ModuleCodeGen
             }
             var fcg = new FunctionCodeGen(this, method, _functions[method], ilBody: body);
             try { fcg.EmitIl(body); }
-            finally { fcg.ReleaseBuilders(); }
+            catch { fcg.DisposeBuilders(); throw; }
         }
         // The corelib has no unreachable-stub policy: like the source corelib, what it reaches must compile.
         catch (CompileError) when (assembly.IsCoreLib) { throw; }
@@ -589,7 +589,7 @@ public sealed partial class ModuleCodeGen
         {
             // --allow-unsupported: NotSupportedException with the diagnostic's own text (ModuleCodeGen.AllowUnsupported.cs).
             var old = _functions[method];
-            _functions[method] = new LoweredFunction(ThrowingStub(old, error.Message), old.Type);
+            ReplaceFunction(method, new LoweredFunction(ThrowingStub(old, error.Message), old.Type));
             return;
         }
         ReplaceWithStub(method, $"'{method}' could not be compiled: {error.Message}");
@@ -603,7 +603,7 @@ public sealed partial class ModuleCodeGen
         Native.LLVMReplaceAllUsesWith(old.Fn, stub);
         Native.LLVMDeleteFunction(old.Fn);
         Native.LLVMSetValueName2(stub, name, (nuint)System.Text.Encoding.UTF8.GetByteCount(name));
-        _functions[method] = new LoweredFunction(stub, old.Type);
+        ReplaceFunction(method, new LoweredFunction(stub, old.Type));
     }
 
     private LLVMValueRef UnsupportedStub(string name, LLVMTypeRef type, string message)

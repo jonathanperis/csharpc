@@ -56,7 +56,7 @@ public sealed partial class ModuleCodeGen
     {
         error = AtSymbol(error, method);
         var old = _functions[method];
-        _functions[method] = new LoweredFunction(ThrowingStub(old, error.Message), old.Type);
+        ReplaceFunction(method, new LoweredFunction(ThrowingStub(old, error.Message), old.Type));
         ConvertedErrors.Add(error);
     }
 
@@ -136,7 +136,7 @@ public sealed partial class ModuleCodeGen
             var stub = ThrowingStub(new LoweredFunction(fn, Native.LLVMGlobalGetValueType(fn)), message);
             foreach (var (method, lowered) in _functions.Where(f => f.Value.Fn == fn).ToList())
             {
-                _functions[method] = lowered with { Fn = stub };
+                ReplaceFunction(method, lowered with { Fn = stub });
                 if (IsProgramEntryPoint(method)) Errors.Add(EntryPointStubError(method, message, null));
             }
             Warnings.Add(new CompileError("CSLLVM0010", message, null));
