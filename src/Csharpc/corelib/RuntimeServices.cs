@@ -279,40 +279,34 @@ namespace CsharpcCoreLib
             return null;
         }
 
-        internal Array[] Return(Array[] cache, Array array, bool clearArray, bool isByte)
+        internal Array[] Return(Array[] cache, Array array, int bucket, bool isByte)
         {
-            if (array == null) throw new ArgumentNullException("array");
-            int bucket = SelectBucketIndex(array.Length);
-            if ((uint)bucket < NumBuckets)
+            if (array.Length != 16 << bucket)
+                throw new ArgumentException("The buffer is not associated with this pool and may not be returned to it.", "array");
+            if (bucket > MaxPooledBucket)
             {
-                if (clearArray) CoreIntrinsics.ClearTaggedArray(array);
-                if (array.Length != 16 << bucket)
-                    throw new ArgumentException("The buffer is not associated with this pool and may not be returned to it.", "array");
-                if (bucket > MaxPooledBucket)
+                if (isByte) LargeBytePoolSlots.csrt_byte_pool_put(bucket, CoreIntrinsics.ObjectToPointer(array));
+                return cache;
+            }
+            if (cache == null) cache = new Array[MaxPooledBucket + 1];
+            if (cache[bucket] == null)
+            {
+                cache[bucket] = array;
+                return cache;
+            }
+            Array[] stack = _shared[bucket];
+            if (stack == null)
+            {
+                Interlocked.CompareExchange(ref _shared[bucket], new Array[ArraysPerSharedBucket], null);
+                stack = _shared[bucket];
+            }
+            lock (stack)
+            {
+                int count = _sharedCounts[bucket];
+                if (count < ArraysPerSharedBucket)
                 {
-                    if (isByte) LargeBytePoolSlots.csrt_byte_pool_put(bucket, CoreIntrinsics.ObjectToPointer(array));
-                    return cache;
-                }
-                if (cache == null) cache = new Array[MaxPooledBucket + 1];
-                if (cache[bucket] == null)
-                {
-                    cache[bucket] = array;
-                    return cache;
-                }
-                Array[] stack = _shared[bucket];
-                if (stack == null)
-                {
-                    Interlocked.CompareExchange(ref _shared[bucket], new Array[ArraysPerSharedBucket], null);
-                    stack = _shared[bucket];
-                }
-                lock (stack)
-                {
-                    int count = _sharedCounts[bucket];
-                    if (count < ArraysPerSharedBucket)
-                    {
-                        stack[count] = array;
-                        _sharedCounts[bucket] = count + 1;
-                    }
+                    stack[count] = array;
+                    _sharedCounts[bucket] = count + 1;
                 }
             }
             return cache;
@@ -341,9 +335,15 @@ namespace CsharpcCoreLib
 
         public override void Return(T[] array, bool clearArray = false)
         {
-            Array[] cache = t_cache;
-            Array[] updated = _core.Return(cache, array, clearArray, typeof(T) == typeof(byte));
-            if (updated != cache) t_cache = updated;
+            if (array == null) throw new ArgumentNullException("array");
+            int bucket = SharedArrayPoolCore.SelectBucketIndex(array.Length);
+            if ((uint)bucket < SharedArrayPoolCore.NumBuckets)
+            {
+                if (clearArray) Array.Clear(array);
+                Array[] cache = t_cache;
+                Array[] updated = _core.Return(cache, array, bucket, typeof(T) == typeof(byte));
+                if (updated != cache) t_cache = updated;
+            }
         }
     }
 
@@ -390,13 +390,10 @@ namespace CsharpcCoreLib
             return null;
         }
 
-        internal void Return(Array array, bool clearArray)
+        internal int BucketCount => _buckets.Length;
+
+        internal void Return(Array array, int bucket)
         {
-            ArgumentNullException.ThrowIfNull(array);
-            if (array.Length == 0) return;
-            int bucket = SharedArrayPoolCore.SelectBucketIndex(array.Length);
-            if (bucket >= _buckets.Length) return;
-            if (clearArray) CoreIntrinsics.ClearTaggedArray(array);
             if (array.Length != 16 << bucket)
                 throw new ArgumentException("The buffer is not associated with this pool and may not be returned to it.", "array");
             Array[] slots = _buckets[bucket];
@@ -427,7 +424,15 @@ namespace CsharpcCoreLib
             return allocLength == 0 ? Array.Empty<T>() : new T[allocLength];
         }
 
-        public override void Return(T[] array, bool clearArray = false) => _core.Return(array, clearArray);
+        public override void Return(T[] array, bool clearArray = false)
+        {
+            ArgumentNullException.ThrowIfNull(array);
+            if (array.Length == 0) return;
+            int bucket = SharedArrayPoolCore.SelectBucketIndex(array.Length);
+            if (bucket >= _core.BucketCount) return;
+            if (clearArray) Array.Clear(array);
+            _core.Return(array, bucket);
+        }
     }
 
     /// <summary>ReferenceEqualityComparer: identity equality and RuntimeHelpers.GetHashCode (one shared instance).</summary>
