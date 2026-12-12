@@ -461,10 +461,12 @@ void csrt_os_thread_name(const char* name);
 bool* csrt_thread_mark_threadpool(void);  // threads.c
 void csrt_thread_threadpool_reset(void);
 
-static inline void note_active_worker(void* self) {
+static inline void note_active_worker(void* self, bool count_solo) {
     if (__atomic_load_n(&s_last_worker, __ATOMIC_RELAXED) == self) {
-        int streak = __atomic_load_n(&s_solo_streak, __ATOMIC_RELAXED);
-        if (streak < 16) __atomic_store_n(&s_solo_streak, streak + 1, __ATOMIC_RELAXED);
+        if (count_solo) {
+            int streak = __atomic_load_n(&s_solo_streak, __ATOMIC_RELAXED);
+            if (streak < 16) __atomic_store_n(&s_solo_streak, streak + 1, __ATOMIC_RELAXED);
+        }
     } else {
         __atomic_store_n(&s_last_worker, self, __ATOMIC_RELAXED);
         __atomic_store_n(&s_solo_streak, 1, __ATOMIC_RELAXED);
@@ -498,7 +500,7 @@ static void worker_loop(void) {
         if (self_lq && (local_streak < LOCAL_FAIRNESS_CAP || __atomic_load_n(&s_qcount, __ATOMIC_RELAXED) == 0)
             && local_pop(self_lq, &kind, &a, &b, &flow, &has_more_local)) {
             local_streak++;
-            note_active_worker(&self);
+            note_active_worker(&self, false);
             if (has_more_local) maybe_wake_for_local();
             csrt_tl_flow = flow;
             run_item(kind, a, b);
@@ -596,7 +598,7 @@ static void worker_loop(void) {
             if (!got) got = try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow);
         }
         if (sleep_start && !cpus_busy && now_ns() - sleep_start < s_pool_spin_ns) s_pool_spin_budget_ns = s_pool_spin_ns;
-        note_active_worker(&self);
+        note_active_worker(&self, true);
         // More work than this thread takes and nobody polling for it: wake the next sleeper after unlocking.
         unlock_and_signal((s_qcount > 0 || __atomic_load_n(&s_local_total, __ATOMIC_RELAXED) > 0) && s_spinning == 0 ? wake_worker_locked() : NULL);
         csrt_tl_flow = flow;
