@@ -228,12 +228,8 @@ public sealed partial class ModuleCodeGen
             using (Stats.Time("builtin interface tables/array map order"))
                 interfaces = array.Implemented.OrderBy(DisplayNameOf, StringComparer.Ordinal).ToList();
             changed = true;
-            var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
-            var entries = interfaces.Select(i => LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(i), ArraySlotTable(i, array))).ToArray();
-            var mapInit = LlvmContext.ConstArray(entryType, entries);
-            var map = Module.AddGlobal($"csrt.arraymap.{array.Name}.{interfaces.Count}", Native.LLVMTypeOf(mapInit), mapInit,
-                constant: true, linkage: LLVMLinkage.Private);
-            Native.LLVMSetUnnamedAddress(map, 2);
+            var entries = interfaces.Select(i => (InterfaceMethodTable(i), ArraySlotTable(i, array))).ToArray();
+            var map = InternInterfaceMap(entries, $"csrt.arraymap.{array.Name}.{interfaces.Count}");
             Native.LLVMSetInitializer(array.Global, ArrayMethodTableInit(array, map, interfaces.Count));
             array.InterfaceCount = interfaces.Count;
         }
@@ -250,13 +246,8 @@ public sealed partial class ModuleCodeGen
                 md.HasMap = true;
                 var helperFn = GetFunction(helper).Fn;
                 RecordExtraInterfaceSlots(enumerable, [helperFn]);
-                var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, [helperFn]);
-                var slots = Module.AddGlobal($"csrt.mdarraytbl.{md.Name}", Native.LLVMTypeOf(slotsInit), slotsInit, constant: true, linkage: LLVMLinkage.Private);
-                Native.LLVMSetUnnamedAddress(slots, 2);
-                var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
-                var mapInit = LlvmContext.ConstArray(entryType, [LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(enumerable), slots)]);
-                var mdMap = Module.AddGlobal($"csrt.mdarraymap.{md.Name}", Native.LLVMTypeOf(mapInit), mapInit, constant: true, linkage: LLVMLinkage.Private);
-                Native.LLVMSetUnnamedAddress(mdMap, 2);
+                var slots = InternSlotTable([helperFn], default, $"csrt.mdarraytbl.{md.Name}");
+                var mdMap = InternInterfaceMap([(InterfaceMethodTable(enumerable), slots)], $"csrt.mdarraymap.{md.Name}");
                 md.SetInterfaceMap(mdMap, 1);
             }
         return changed;
@@ -466,9 +457,10 @@ public sealed partial class ModuleCodeGen
     private void RefreshInterfaceTable(INamedTypeSymbol itf)
     {
         var global = InterfaceMethodTable(itf);
+        var (itfMtName, itfMtNameFlag) = MtNameField(Mangler.MetadataName(itf));
         var init = Llvm.ConstStruct(
-            _stringSlotTables.GetValueOrDefault(itf, LlvmContext.Null(Llvm.Ptr)), CString(Mangler.MetadataName(itf)),
-            Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 2 /* CSRT_MT_INTERFACE */),
+            _stringSlotTables.GetValueOrDefault(itf, LlvmContext.Null(Llvm.Ptr)), itfMtName,
+            Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, 2u /* CSRT_MT_INTERFACE */ | itfMtNameFlag),
             _arraySlotTables.GetValueOrDefault(itf, LlvmContext.Null(Llvm.Ptr)), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0));
         Native.LLVMSetInitializer(global, init);
     }

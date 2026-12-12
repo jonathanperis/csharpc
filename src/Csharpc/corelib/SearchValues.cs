@@ -107,8 +107,15 @@ namespace CsharpcCoreLib
         {
             ref byte start = ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(span));
             int n = span.Length, i = 0;
+            bool[] map = values.Map;
+            ref bool mapRef = ref MemoryMarshal.GetArrayDataReference(map);
+            if (n < 16)
+            {
+                for (; i < n; i++) if (Unsafe.Add(ref mapRef, Unsafe.Add(ref start, i)) == member) return i;
+                return -1;
+            }
             Vector128<byte> bitmap = values.AsciiBitmap;
-            if (AdvSimd.Arm64.IsSupported) return IndexOfAsciiBytesAdvSimd(ref start, n, bitmap, values.Map, member);
+            if (AdvSimd.Arm64.IsSupported) return IndexOfAsciiBytesAdvSimd(ref start, n, bitmap, map, member);
             Vector128<byte> bits = Vector128.Create((byte)1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0);
             Vector128<byte> nibble = Vector128.Create((byte)15);
             for (; i + 16 <= n; i += 16)
@@ -120,8 +127,7 @@ namespace CsharpcCoreLib
                 int hits = member ? ~outside & 0xFFFF : outside;
                 if (hits != 0) return i + BitOperations.TrailingZeroCount(hits);
             }
-            bool[] map = values.Map;
-            for (; i < n; i++) if (map[Unsafe.Add(ref start, i)] == member) return i;
+            for (; i < n; i++) if (Unsafe.Add(ref mapRef, Unsafe.Add(ref start, i)) == member) return i;
             return -1;
         }
 

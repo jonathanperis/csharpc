@@ -375,6 +375,40 @@ __attribute__((noinline, cold)) csrt_String* csrt_str_pool_materialize(const csr
     return s;
 }
 
+const char* (*csrt_mt_name_resolver)(uint32_t id) = NULL;
+static const csrt_MtNamePool* s_mt_name_pool;
+
+__attribute__((noinline, cold)) static const char* mt_name_resolve(uint32_t id) {
+    const csrt_MtNamePool* pool = s_mt_name_pool;
+    if (!pool || id >= pool->entry_count) abort();
+    uint32_t packed = pool->entries[id];
+    uint32_t chunk_idx = packed >> 15;
+    uint32_t offset = packed & 0x7FFFu;
+    if (chunk_idx >= pool->chunk_count) abort();
+    const csrt_StringPoolChunk* chunk = &pool->chunks[chunk_idx];
+    if (offset >= chunk->uncomp_size) abort();
+    uint8_t* chunk_buf = __atomic_load_n(&pool->chunk_cache[chunk_idx], __ATOMIC_ACQUIRE);
+    if (!chunk_buf) {
+        uint8_t* buf = malloc(chunk->uncomp_size ? chunk->uncomp_size : 1);
+        if (!buf) abort();
+        if (!csrt_inflate(pool->data + chunk->comp_offset, chunk->comp_size, buf, chunk->uncomp_size)) abort();
+        if (chunk->uncomp_size == 0 || buf[chunk->uncomp_size - 1] != '\0') abort();
+        uint8_t* expected_buf = NULL;
+        if (!__atomic_compare_exchange_n(&pool->chunk_cache[chunk_idx], &expected_buf, buf, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            free(buf);
+            chunk_buf = expected_buf;
+        } else {
+            chunk_buf = buf;
+        }
+    }
+    return (const char*)(chunk_buf + offset);
+}
+
+void csrt_mt_name_init(const csrt_MtNamePool* pool) {
+    s_mt_name_pool = pool;
+    csrt_mt_name_resolver = mt_name_resolve;
+}
+
 /// Every runtime string allocation goes through here. Lengths are 64-bit so callers can pass sums
 /// (a + b, count * n) without wrapping; anything above the CLR limit is an OutOfMemoryException.
 csrt_String* csrt_string_alloc_checked(int64_t length) {
@@ -629,7 +663,7 @@ static void* const* builtin_interface_slots(const csrt_MethodTable* objmt, const
     // interface map lists exactly the interfaces of that element type; the shared tables only serve
     // untagged arrays (made by the runtime), whose element type is unknown.
     // Rectangular arrays implement only System.Array's non-generic interfaces, never IEnumerable<T> & co.
-    if ((objmt->flags & CSRT_MT_MDARRAY) && strchr(itf->name, '`')) return NULL;
+    if ((objmt->flags & CSRT_MT_MDARRAY) && strchr(csrt_mt_name(itf), '`')) return NULL;
     if (is_untyped_array_mt(objmt)) return (void* const*)itf->interfaces;
     // Strings and boxed primitives implementing the program's interfaces, registered at startup.
     void* const* registered_slots = NULL;
@@ -642,7 +676,7 @@ static void* const* builtin_interface_slots(const csrt_MethodTable* objmt, const
     if (objmt == &csrt_String_MT.header) return (void* const*)itf->base;
     // Runtime-implemented disposables (`using var e = new CountdownEvent(n)`): IDisposable.Dispose
     // (its only slot) is a no-op — their native resources live as long as the object.
-    if ((objmt->flags & CSRT_MT_DISPOSABLE) && strcmp(itf->name, "System.IDisposable") == 0)
+    if ((objmt->flags & CSRT_MT_DISPOSABLE) && strcmp(csrt_mt_name(itf), "System.IDisposable") == 0)
         return (objmt->flags & CSRT_MT_DISPOSE_SLOT) ? (void* const*)(objmt + 1) + 3 : s_noop_dispose_slots;
     return NULL;
 }
@@ -832,7 +866,7 @@ __attribute__((noinline)) static void* const* interface_lookup(void* obj, const 
     if (slots) return slots;
     fflush(stdout);
     fprintf(stderr, "Unhandled exception. System.InvalidCastException: Unable to cast object of type '%s' to type '%s'." CSRT_NEWLINE,
-            mt->name, interface_type->name);
+            csrt_mt_name(mt), csrt_mt_name(interface_type));
     csrt_fail_unhandled();
 }
 
@@ -878,8 +912,8 @@ void csrt_dispatch_print(void) {
         for (size_t i = 0; i < DISPATCH_SLOTS; i++)
             if (s_dispatch[i].count && (best == DISPATCH_SLOTS || s_dispatch[i].count > s_dispatch[best].count)) best = i;
         if (best == DISPATCH_SLOTS) break;
-        fprintf(stderr, "  %12llu  %s on %s\n", (unsigned long long)s_dispatch[best].count, s_dispatch[best].itf->name,
-                s_dispatch[best].mt ? s_dispatch[best].mt->name : "?");
+        fprintf(stderr, "  %12llu  %s on %s\n", (unsigned long long)s_dispatch[best].count, csrt_mt_name(s_dispatch[best].itf),
+                s_dispatch[best].mt ? csrt_mt_name(s_dispatch[best].mt) : "?");
         s_dispatch[best].count = 0;
     }
 }
@@ -1007,10 +1041,11 @@ static const csrt_MethodTable* ref_array_element_for_value_copy(const csrt_Metho
     const csrt_MethodTable* elem = array_element(mt);
     if (elem) return elem;
     if (mt->flags & CSRT_MT_SYNTHESIZED_ARRAY) return ((const csrt_SynthesizedArray*)mt)->info.element;
-    if (mt->name) {
-        if (strcmp(mt->name, "System.Object[]") == 0) return &csrt_Object_MT.header;
-        if (strcmp(mt->name, "System.ValueType[]") == 0) return &csrt_ValueType_MT.header;
-        if (strcmp(mt->name, "System.Enum[]") == 0) return &csrt_Enum_MT.header;
+    const char* mt_name = csrt_mt_name(mt);
+    if (mt_name) {
+        if (strcmp(mt_name, "System.Object[]") == 0) return &csrt_Object_MT.header;
+        if (strcmp(mt_name, "System.ValueType[]") == 0) return &csrt_ValueType_MT.header;
+        if (strcmp(mt_name, "System.Enum[]") == 0) return &csrt_Enum_MT.header;
     }
     return NULL;
 }
@@ -1033,8 +1068,8 @@ bool csrt_array_accepts_value_type(void* array, const csrt_MethodTable* value_mt
 }
 
 static uint32_t array_primitive_kind(const csrt_MethodTable* mt) {
-    if (!mt->name) return 0;
-    const char* n = mt->name;
+    const char* n = csrt_mt_name(mt);
+    if (!n) return 0;
     if (strcmp(n, "System.Boolean[]") == 0) return CSRT_KIND_Boolean;
     if (strcmp(n, "System.Char[]") == 0) return CSRT_KIND_Char;
     if (strcmp(n, "System.SByte[]") == 0) return CSRT_KIND_SByte;
@@ -1254,7 +1289,7 @@ csrt_String* csrt_object_to_string(void* obj) {
     return ((csrt_ToStringFn)vtable[CSRT_SLOT_TO_STRING])(obj);
 }
 
-csrt_String* csrt_object_to_string_default(void* obj) { return string_from_utf8(((csrt_Object*)obj)->mt->name); }
+csrt_String* csrt_object_to_string_default(void* obj) { return string_from_utf8(csrt_mt_name(((csrt_Object*)obj)->mt)); }
 bool csrt_object_equals_default(void* self, void* other) { return self == other; }
 int32_t csrt_object_get_hash_code_default(void* self) { return (int32_t)(((uintptr_t)self >> 3) * 2654435761u); }
 
@@ -1380,7 +1415,11 @@ void csrt_environment_exit(int32_t code) {
 
 int64_t csrt_environment_tick_count64(void) {
     struct timespec ts;
+#ifdef CLOCK_MONOTONIC_COARSE
+    clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
+#else
     clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
@@ -1503,8 +1542,10 @@ bool csrt_enum_has_flag(void* self, void* flag) {
     const csrt_MethodTable* fmt = ((csrt_Object*)flag)->mt;
     if (!(smt->flags & CSRT_MT_ENUM) || !(fmt->flags & CSRT_MT_ENUM) || smt != fmt) {
         // .NET: "The argument type, 'Other', is not the same as the enum type 'Color'."
-        const char* sn = smt->name ? smt->name : "?";
-        const char* fn = fmt->name ? fmt->name : "?";
+        const char* sn = csrt_mt_name(smt);
+        const char* fn = csrt_mt_name(fmt);
+        if (!sn) sn = "?";
+        if (!fn) fn = "?";
         char message[512];
         snprintf(message, sizeof message,
             "The argument type, '%s', is not the same as the enum type '%s'.", fn, sn);
