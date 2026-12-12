@@ -250,11 +250,9 @@ namespace CsharpcCoreLib
             if (typeof(T) == typeof(char) && AsciiBytes) return IndexOfAsciiChars(span, this, member);
             bool[] map = Map;
             int mapLen = map.Length;
-            ref T start = ref MemoryMarshal.GetReference(span);
-            int n = span.Length;
-            for (int i = 0; i < n; i++)
+            for (int i = 0; i < span.Length; i++)
             {
-                uint code = (uint)Code(Unsafe.Add(ref start, i));
+                uint code = (uint)Code(span[i]);
                 if ((code < (uint)mapLen && map[code]) == member) return i;
             }
             return -1;
@@ -264,10 +262,9 @@ namespace CsharpcCoreLib
         {
             bool[] map = Map;
             int mapLen = map.Length;
-            ref T start = ref MemoryMarshal.GetReference(span);
             for (int i = span.Length - 1; i >= 0; i--)
             {
-                uint code = (uint)Code(Unsafe.Add(ref start, i));
+                uint code = (uint)Code(span[i]);
                 if ((code < (uint)mapLen && map[code]) == member) return i;
             }
             return -1;
