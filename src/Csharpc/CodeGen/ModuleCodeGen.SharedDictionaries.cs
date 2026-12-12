@@ -371,6 +371,41 @@ public sealed partial class ModuleCodeGen
         return lowered;
     }
 
+    private readonly Dictionary<string, LLVMValueRef> _dedupGenericDictionaries = new(StringComparer.Ordinal);
+    private HashSet<nint>? _emptyMethodDictionaryPendings;
+
+    private HashSet<nint> EmptyMethodDictionaryPendings()
+    {
+        if (_emptyMethodDictionaryPendings is not null) return _emptyMethodDictionaryPendings;
+        _emptyMethodDictionaryPendings = [];
+        foreach (var instance in _methodSharedInstances.Values)
+            if (instance.Entries.Count == 0)
+                _emptyMethodDictionaryPendings.Add(instance.Pending.Handle);
+        return _emptyMethodDictionaryPendings;
+    }
+
+    private LLVMValueRef InternGenericDictionary(IReadOnlyList<LLVMValueRef> rawEntries, string name)
+    {
+        if (rawEntries.Count == 0) return LlvmContext.Null(Llvm.Ptr);
+        var emptyPendings = EmptyMethodDictionaryPendings();
+        var nullPtr = LlvmContext.Null(Llvm.Ptr);
+        var entries = new LLVMValueRef[rawEntries.Count];
+        var sb = new System.Text.StringBuilder(rawEntries.Count * 18);
+        for (var i = 0; i < rawEntries.Count; i++)
+        {
+            var e = emptyPendings.Contains(rawEntries[i].Handle) ? nullPtr : rawEntries[i];
+            entries[i] = e;
+            if (i > 0) sb.Append(',');
+            sb.Append((long)e.Handle);
+        }
+        var key = sb.ToString();
+        if (_dedupGenericDictionaries.TryGetValue(key, out var existing)) return existing;
+        var init = LlvmContext.ConstArray(Llvm.Ptr, entries);
+        var global = Module.AddGlobal(name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+        Native.LLVMSetUnnamedAddress(global, 2);
+        return _dedupGenericDictionaries[key] = global;
+    }
+
     /// <summary>Emits the methods' dictionaries, once every slot is known and filled, in place of their placeholders.</summary>
     private void FinishMethodDictionaries()
     {
@@ -383,14 +418,7 @@ public sealed partial class ModuleCodeGen
         {
             if (instance.Entries.Count != instance.Dictionary.Slots.Count)
                 throw new CompileError("CSLLVM0004", $"internal error: the generic dictionary of '{exact}' is emitted before it is filled", null);
-            if (instance.Entries.Count == 0)
-            {
-                emitted.Add((instance.Pending, LlvmContext.Null(Llvm.Ptr)));
-                continue;
-            }
-            var init = LlvmContext.ConstArray(Llvm.Ptr, [.. instance.Entries]);
-            var global = Module.AddGlobal(Mangler.Method(exact) + "$GDICT", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
-            Native.LLVMSetUnnamedAddress(global, 2);
+            var global = InternGenericDictionary(instance.Entries, Mangler.Method(exact) + "$GDICT");
             emitted.Add((instance.Pending, global));
         }
         foreach (var (pending, global) in emitted)
@@ -398,6 +426,8 @@ public sealed partial class ModuleCodeGen
             Native.LLVMReplaceAllUsesWith(pending, global);
             Native.LLVMDeleteGlobal(pending);
         }
+        _emptyMethodDictionaryPendings = null;
+        _dedupGenericDictionaries.Clear();
     }
 
     /// <summary>
@@ -466,12 +496,12 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>
-    /// The index, in the dictionaries of <paramref name="canonicalOwner"/>'s instantiations, of the handle a canonical body asks for
-    /// (entry 0 is the instantiation's own method table). The body's method must have named the type: the eligibility analysis
-    /// (SharedGenerics.ExactReason) decided from the same body that a dictionary can serve it.
+    /// The 0-based index, in the dictionaries of <paramref name="canonicalOwner"/>'s instantiations, of the handle a canonical body asks for.
+    /// The body's method must have named the type: the eligibility analysis (SharedGenerics.ExactReason) decided from the same body that a
+    /// dictionary can serve it.
     /// </summary>
     internal int SharedSlot(INamedTypeSymbol canonicalOwner, IMethodSymbol method, SharedHandle kind, ISymbol type) =>
-        SharedSlot(SharedDictionaryOf(canonicalOwner), method, kind, type) + 1;
+        SharedSlot(SharedDictionaryOf(canonicalOwner), method, kind, type);
 
     /// <summary>The 0-based index of a handle in a dictionary layout, assigned the first time a canonical body of it asks (see above).</summary>
     private int SharedSlot(SharedDictionary dictionary, IMethodSymbol method, SharedHandle kind, ISymbol type)
@@ -696,24 +726,18 @@ public sealed partial class ModuleCodeGen
         _sharedInstances.TryGetValue(exact.Type, out var instance) && instance.Dictionary.Slots.Count > 0;
 
     /// <summary>
-    /// One constant per exact instantiation of a shared generic class: [its own method table, then the handle of each slot of its canonical
-    /// class]. Emitted with the method tables, once nothing is left to lower.
+    /// Constant array of handles for each slot of an exact instantiation of a shared generic class (0-based, deduplicated module-wide).
+    /// Emitted with the method tables, once nothing is left to lower.
     /// </summary>
     private LLVMValueRef GenericDictionary(ClassLayout exact)
     {
         if (_genericDictionaries.TryGetValue(exact.Type, out var existing)) return existing;
         _sharedDictionariesEmitted = true;
-        var entries = new List<LLVMValueRef> { exact.MethodTable };
-        if (_sharedInstances.TryGetValue(exact.Type, out var instance))
-        {
-            if (_pendingSharedFills.Count != 0 || instance.Entries.Count != instance.Dictionary.Slots.Count)
-                throw new CompileError("CSLLVM0004", $"internal error: the generic dictionary of '{exact.Type}' is emitted before it is filled", null);
-            entries.AddRange(instance.Entries);
-        }
-        var init = LlvmContext.ConstArray(Llvm.Ptr, [.. entries]);
-        var global = Module.AddGlobal(Mangler.TypeSymbol(exact.Type, "GDICT"), Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
-        Native.LLVMSetUnnamedAddress(global, 2);
-        return _genericDictionaries[exact.Type] = global;
+        if (!_sharedInstances.TryGetValue(exact.Type, out var instance) || instance.Entries.Count == 0)
+            return _genericDictionaries[exact.Type] = LlvmContext.Null(Llvm.Ptr);
+        if (_pendingSharedFills.Count != 0 || instance.Entries.Count != instance.Dictionary.Slots.Count)
+            throw new CompileError("CSLLVM0004", $"internal error: the generic dictionary of '{exact.Type}' is emitted before it is filled", null);
+        return _genericDictionaries[exact.Type] = InternGenericDictionary(instance.Entries, Mangler.TypeSymbol(exact.Type, "GDICT"));
     }
 
     /// <summary>
