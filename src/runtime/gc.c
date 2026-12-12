@@ -238,6 +238,7 @@ typedef struct {
     uint8_t* start;
     size_t size;
     bool marked;
+    uint8_t no_refs;  // 0 = unknown, 1 = CSRT_MT_NO_REFERENCES (skip mark stack), 2 = may hold refs
 #if CSRT_HAS_NURSERY
     bool dirty;  // write barrier: any store into this large object since the last minor
 #endif
@@ -296,6 +297,9 @@ static struct {
     size_t large_sorted;  // large[0, large_sorted) is sorted by address; later allocations are appended after it
 
     uintptr_t heap_min, heap_max;  // quick range filter over everything we own
+    uintptr_t chunk_min, chunk_max;  // range of mmap'd small-object chunks
+    uintptr_t large_min, large_max;  // range of sorted large objects for this collection
+    uintptr_t large_gap_lo, large_gap_hi;  // widest empty gap in sorted large objects (e.g. brk-to-mmap on Linux)
 
     void* stack_bottom;
 
@@ -546,6 +550,13 @@ static Chunk* chunk_map(void) {
     g.chunks = c;
     chunk_set_insert(aligned);
     note_range(aligned, aligned + CHUNK_SIZE);
+#if CSRT_HAS_CONCURRENT
+    if (!g.chunk_min || aligned < g.chunk_min) __atomic_store_n(&g.chunk_min, aligned, __ATOMIC_RELEASE);
+    if (aligned + CHUNK_SIZE > g.chunk_max) __atomic_store_n(&g.chunk_max, aligned + CHUNK_SIZE, __ATOMIC_RELEASE);
+#else
+    if (!g.chunk_min || aligned < g.chunk_min) g.chunk_min = aligned;
+    if (aligned + CHUNK_SIZE > g.chunk_max) g.chunk_max = aligned + CHUNK_SIZE;
+#endif
     return c;
 }
 
@@ -1137,11 +1148,11 @@ __attribute__((noinline)) CSRT_MINSIZE static void* alloc_large(size_t size, boo
         g.large_capacity = capacity;
     }
 #if CSRT_HAS_NURSERY
-    g.large[g.large_count++] = (LargeObject){ p, size, false, false };
+    g.large[g.large_count++] = (LargeObject){ p, size, false, 0, false };
 #elif CSRT_HAS_CONCURRENT
-    g.large[g.large_count++] = (LargeObject){ p, size, csrt_gc_marking != 0 };  // black during a cycle
+    g.large[g.large_count++] = (LargeObject){ p, size, csrt_gc_marking != 0, 0 };  // black during a cycle
 #else
-    g.large[g.large_count++] = (LargeObject){ p, size, false };
+    g.large[g.large_count++] = (LargeObject){ p, size, false, 0 };
 #endif
     note_range((uintptr_t)p, (uintptr_t)p + size);
     return p;
@@ -1464,51 +1475,51 @@ CSRT_MINSIZE static void sort_large(LargeObject* a, size_t n) {
     }
 }
 
+// Conservative scanning reads every word of stacks, TLS and data segments on purpose; under
+// AddressSanitizer (csharpc --sanitize=address) those reads must not be checked.
+#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+#define CSRT_GC_NO_SANITIZE __attribute__((no_sanitize("address")))
+// The fake stack (use-after-return detection) moves locals off the real stack, where a conservative
+// collector can't see them; leak detection doesn't understand GC-managed memory.
+const char* __asan_default_options(void) { return "detect_stack_use_after_return=0:detect_leaks=0"; }
+#else
+#define CSRT_GC_NO_SANITIZE
+#endif
+
+/// Tight range and widest empty gap over the sorted large-object table, so mark_candidate skips
+/// binary-searching g.large for pointers in the brk-to-mmap gap or outside all large objects.
+CSRT_MINSIZE static void update_large_bounds(const LargeObject* a, size_t n) {
+    if (n == 0) {
+        g.large_min = g.large_max = g.large_gap_lo = g.large_gap_hi = 0;
+        return;
+    }
+    g.large_min = (uintptr_t)a[0].start;
+    uintptr_t max_end = (uintptr_t)a[0].start + a[0].size;
+    uintptr_t best_lo = 0, best_hi = 0, best_gap = 0;
+    for (size_t i = 1; i < n; i++) {
+        uintptr_t cur_start = (uintptr_t)a[i].start;
+        if (cur_start > max_end) {
+            uintptr_t gap = cur_start - max_end;
+            if (gap > best_gap) { best_gap = gap; best_lo = max_end; best_hi = cur_start; }
+        }
+        uintptr_t end = cur_start + a[i].size;
+        if (end > max_end) max_end = end;
+    }
+    g.large_max = max_end;
+    g.large_gap_lo = best_lo;
+    g.large_gap_hi = best_hi;
+}
+
 /// The slot an offset into a chunk's slot area falls in, without a division: exact for offsets below
 /// 2^18 (CHUNK_SIZE) and sizes up to 2048 (the error of the magic multiply stays under 1/size).
 static inline __attribute__((always_inline)) size_t slot_of(const Chunk* c, size_t offset) {
     return (size_t)(((uint64_t)offset * c->slot_magic) >> 32);
 }
 
-/// If `word` points into a live, unmarked heap object, marks it and queues it for scanning.
-static inline __attribute__((always_inline)) void mark_candidate(uintptr_t word) {
-    if (word < g.heap_min || word >= g.heap_max) return;
-
-    uintptr_t base = word & ~(CHUNK_SIZE - 1);
-#if CSRT_HAS_CONCURRENT
-    if (chunk_set_contains_marker(base)) {
-#else
-    if (chunk_set_contains(base)) {
-#endif
-        Chunk* c = (Chunk*)base;
-#if CSRT_HAS_NURSERY
-        if (g.minor && !c->young) return;
-#endif
-        size_t offset = word - base;
-        if (c->object_size == 0 || offset < CHUNK_HEADER) return;
-        size_t index = slot_of(c, offset - CHUNK_HEADER);
-        if (index >= c->slots || !bit_get(c->allocated, index) || bit_get(c->marked, index)) return;
-#if CSRT_HAS_CONCURRENT
-        // Mutators set mark bits too while a cycle runs (allocation is black, claim_word): atomically
-        // then, and with a plain store in stop-the-world collections (a locked OR per object cost
-        // single-threaded allocation benchmarks several % of their wall time).
-        if (__builtin_expect(cm_active, 0)) {
-            uint64_t bit = (uint64_t)1 << (index & 63);
-            if (__atomic_fetch_or(&c->marked[index >> 6], bit, __ATOMIC_RELAXED) & bit) return;
-        } else bit_set(c->marked, index);
-#else
-        bit_set(c->marked, index);
-#endif
-        mark_push((uint8_t*)base + CHUNK_HEADER + index * c->object_size, c->object_size);
-        return;
-    }
-
-#if CSRT_HAS_NURSERY
-    // Large objects are old: a minor collection ignores them as mark roots (cards scan their bodies).
-    if (g.minor) return;
-#endif
-
-    // Large objects: binary search the (sorted) table; interior pointers count.
+/// Out-of-line large-object lookup for mark_candidate: binary searches the sorted large table
+/// and caches CSRT_MT_NO_REFERENCES on first mark so subsequent collections mark pointer-free
+/// slabs/buffers without pushing them onto the mark stack or touching their pages.
+CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void mark_large_candidate(uintptr_t word) {
 #if CSRT_HAS_CONCURRENT
     // The table the cycle sorted: mutators may append to (or regrow) g.large while the marker reads it.
     LargeObject* table = cm_large;
@@ -1525,11 +1536,73 @@ static inline __attribute__((always_inline)) void mark_candidate(uintptr_t word)
         else {
             if (!obj->marked) {
                 obj->marked = true;
+                if (obj->no_refs == 1) return;
+                if (obj->no_refs == 0) {
+#if CSRT_HAS_CONCURRENT
+                    const csrt_MethodTable* mt = __atomic_load_n((const csrt_MethodTable* const*)obj->start, __ATOMIC_ACQUIRE);
+#else
+                    const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)obj->start;
+#endif
+                    if (!mt) return;
+                    if (mt->flags & CSRT_MT_NO_REFERENCES) { obj->no_refs = 1; return; }
+                    obj->no_refs = 2;
+                }
                 mark_push(obj->start, obj->size);
             }
             return;
         }
     }
+}
+
+/// If `word` points into a live, unmarked heap object, marks it and queues it for scanning.
+static inline __attribute__((always_inline)) void mark_candidate(uintptr_t word) {
+    if (word < g.heap_min || word >= g.heap_max) return;
+
+#if CSRT_HAS_CONCURRENT
+    uintptr_t cmin = __atomic_load_n(&g.chunk_min, __ATOMIC_ACQUIRE);
+    uintptr_t cmax = __atomic_load_n(&g.chunk_max, __ATOMIC_ACQUIRE);
+#else
+    uintptr_t cmin = g.chunk_min, cmax = g.chunk_max;
+#endif
+    if (word >= cmin && word < cmax) {
+        uintptr_t base = word & ~(CHUNK_SIZE - 1);
+#if CSRT_HAS_CONCURRENT
+        if (chunk_set_contains_marker(base)) {
+#else
+        if (chunk_set_contains(base)) {
+#endif
+            Chunk* c = (Chunk*)base;
+#if CSRT_HAS_NURSERY
+            if (g.minor && !c->young) return;
+#endif
+            size_t offset = word - base;
+            if (c->object_size == 0 || offset < CHUNK_HEADER) return;
+            size_t index = slot_of(c, offset - CHUNK_HEADER);
+            if (index >= c->slots || !bit_get(c->allocated, index) || bit_get(c->marked, index)) return;
+#if CSRT_HAS_CONCURRENT
+            // Mutators set mark bits too while a cycle runs (allocation is black, claim_word): atomically
+            // then, and with a plain store in stop-the-world collections (a locked OR per object cost
+            // single-threaded allocation benchmarks several % of their wall time).
+            if (__builtin_expect(cm_active, 0)) {
+                uint64_t bit = (uint64_t)1 << (index & 63);
+                if (__atomic_fetch_or(&c->marked[index >> 6], bit, __ATOMIC_RELAXED) & bit) return;
+            } else bit_set(c->marked, index);
+#else
+            bit_set(c->marked, index);
+#endif
+            mark_push((uint8_t*)base + CHUNK_HEADER + index * c->object_size, c->object_size);
+            return;
+        }
+    }
+
+#if CSRT_HAS_NURSERY
+    // Large objects are old: a minor collection ignores them as mark roots (cards scan their bodies).
+    if (g.minor) return;
+#endif
+
+    // Large objects: range + widest-gap filter before binary search.
+    if (word >= g.large_min && word < g.large_max && (word < g.large_gap_lo || word >= g.large_gap_hi))
+        mark_large_candidate(word);
 }
 
 /// The start of the live heap object `p` points into, or NULL (MemoryMarshal.TryGetArray: Memory<T> is a
@@ -1580,17 +1653,6 @@ void* csrt_gc_object_base(const void* p) {
     gc_unlock();
     return result;
 }
-
-// Conservative scanning reads every word of stacks, TLS and data segments on purpose; under
-// AddressSanitizer (csharpc --sanitize=address) those reads must not be checked.
-#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
-#define CSRT_GC_NO_SANITIZE __attribute__((no_sanitize("address")))
-// The fake stack (use-after-return detection) moves locals off the real stack, where a conservative
-// collector can't see them; leak detection doesn't understand GC-managed memory.
-const char* __asan_default_options(void) { return "detect_stack_use_after_return=0:detect_leaks=0"; }
-#else
-#define CSRT_GC_NO_SANITIZE
-#endif
 
 CSRT_GC_NO_SANITIZE static void scan_range(const void* from, const void* to) {
     uintptr_t lo = ((uintptr_t)from + sizeof(void*) - 1) & ~(uintptr_t)(sizeof(void*) - 1);
@@ -2296,6 +2358,17 @@ CSRT_MINSIZE void csrt_gc_idle_trim(void) {
 #if CSRT_HAS_LARGE_CACHE
     large_cache_drain();
 #endif
+    // Decay any burst-elevated budget back to baseline once allocation goes quiet, so a low-load
+    // phase after a warm-up or spike starts compact instead of keeping the burst trigger.
+    if (!g.trigger_pinned) {
+        if (g.budget_floor > g.min_trigger) g.budget_floor = g.min_trigger;
+        if (g.growth_pct > 100) g.growth_pct = 100;
+        size_t grown = g.live_bytes / 100 * g.growth_pct;
+        g.trigger = grown > g.budget_floor ? grown : g.budget_floor;
+#if CSRT_HAS_CONCURRENT
+        if (!cm_active) cm_pace();
+#endif
+    }
     gc_unlock();
 #if defined(__GLIBC__)
     malloc_trim(0);  // large objects freed by sweeps are glibc's free memory
@@ -3279,10 +3352,10 @@ void csrt_gc_wait_for_pending_finalizers(void) {
 /// The allocation budget follows what collecting costs. Single-threaded programs step between twice the
 /// live heap (at least min_trigger) and the live heap (at least min_trigger / 2) using a 2 %–4 % overhead
 /// band so batch workloads keep their working set compact. Multi-threaded programs (servers) target a
-/// tighter 0.3 %–0.7 % pause-overhead band and allow budget_floor to grow up to 4x min_trigger (unless
-/// CSRT_GC_TRIGGER_MB pinned it) so STW pause time stays below 1 % and out of p99 tail latency, while
-/// growth_pct stays capped at 200 % so large live sets do not bloat and low-allocation servers still
-/// shrink to their live size.
+/// tighter 0.3 %–0.7 % pause-overhead band and allow budget_floor to grow up to 2x min_trigger (unless
+/// CSRT_GC_TRIGGER_MB pinned it) so STW pause time stays below 1 % and out of p99 tail latency without
+/// bloating steady RSS on smaller live sets, while growth_pct stays capped at 200 % so larger live sets
+/// scale proportionally and low-allocation servers still shrink to their live size.
 static void adapt_budget(struct timespec start, struct timespec end) {
     double now = (double)end.tv_sec + (double)end.tv_nsec / 1e9;
     double pause = now - ((double)start.tv_sec + (double)start.tv_nsec / 1e9);
@@ -3300,7 +3373,7 @@ static void adapt_budget(struct timespec start, struct timespec end) {
 #endif
     double low = mt ? 0.003 : 0.02;
     double high = mt ? 0.007 : 0.04;
-    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 4 * g.min_trigger : g.min_trigger;
+    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 2 * g.min_trigger : g.min_trigger;
     if (overhead < low) {
         if (g.growth_pct > 100) g.growth_pct -= 25;
         g.budget_floor = g.budget_floor > floor_min && g.budget_floor - floor_min > step ? g.budget_floor - step : floor_min;
@@ -3742,6 +3815,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
     g.large_sorted = g.large_count;
     cm_large = g.large;
     cm_large_count = g.large_count;
+    update_large_bounds(cm_large, cm_large_count);
     cm_old_count = 0;
     __atomic_store_n(&csrt_gc_marking, 1, __ATOMIC_SEQ_CST);
     // The slots the threads' allocation words still hold are black too: they are handed out during the cycle.
@@ -4057,6 +4131,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
     }
 #endif
     sort_large(g.large, g.large_count);
+    update_large_bounds(g.large, g.large_count);
 #if CSRT_HAS_CONCURRENT
     cm_large = g.large;
     cm_large_count = g.large_count;
