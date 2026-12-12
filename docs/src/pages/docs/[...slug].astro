@@ -1,152 +1,377 @@
 ---
 import { getCollection, render } from 'astro:content';
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import Sidebar from '../../components/docs/Sidebar.astro';
+import TableOfContents from '../../components/docs/TableOfContents.astro';
+import SearchPalette from '../../components/docs/SearchPalette.astro';
+import DocsHub from '../../components/docs/DocsHub.astro';
 import '../../styles/docs.css';
-import { navigation, readingOrder, titleOf } from '../../lib/nav';
+import { kindOf, navigation, readingMinutes, readingOrder, titleOf } from '../../lib/nav';
 
 export async function getStaticPaths() {
   const docs = await getCollection('docs');
-  return docs.map((entry) => ({ params: { slug: entry.id === 'index' ? undefined : entry.id }, props: { entry } }));
+  return docs.map((entry) => ({
+    params: { slug: entry.id === 'index' ? undefined : entry.id },
+    props: { entry },
+  }));
 }
 
 const { entry } = Astro.props;
-const { Content } = await render(entry);
+const { Content, headings } = await render(entry);
 const groups = await navigation();
 const order = await readingOrder();
 const at = order.findIndex((d) => d.id === entry.id);
 const prev = at > 0 ? order[at - 1] : undefined;
 const next = at >= 0 && at < order.length - 1 ? order[at + 1] : undefined;
+const activeItem = at >= 0 ? order[at] : undefined;
 const group = groups.find((g) => g.items.some((d) => d.id === entry.id));
 const source = entry.filePath?.replace(/^\.\//, '') ?? `${entry.id}.md`;
 const isRoot = entry.id === 'index';
-const title = isRoot ? 'csharpc | Docs' : `${titleOf(entry)} | csharpc`;
+const kind = kindOf(entry.id);
+const mins = readingMinutes(entry);
+const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
+const hasToc = tocHeadings.length >= 2;
+const docTitle = titleOf(entry);
+const activeShort = activeItem?.short ?? docTitle;
+const title = isRoot ? 'csharpc | Docs' : `${docTitle} | csharpc`;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const kindLabel = kind === 'adr' ? 'ADR' : kind === 'il-first' ? 'IL-FIRST' : 'GUIDE';
+
+// Extract first plain paragraph for per-page meta description when available.
+const firstPara = (entry.body ?? '')
+  .split(/\r?\n\r?\n/)
+  .map((b) => b.trim())
+  .find((b) => b && !b.startsWith('#') && !b.startsWith('|') && !b.startsWith('```') && !b.startsWith('- '));
+const description = firstPara
+  ? firstPara
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[`*_]/g, '')
+      .replace(/\s+/g, ' ')
+      .slice(0, 160)
+  : undefined;
 ---
 
-<BaseLayout title={title}>
-  <div class="docs-shell">
-    <div class="mobile-header">
-      <button class="menu-toggle" id="menuToggle" aria-label="Toggle menu" aria-controls="sidebar" aria-expanded="false">
+<BaseLayout title={title} description={description} ogType={isRoot ? 'website' : 'article'} bodyClass="docs-page">
+  <div id="top"></div>
+  <div class="read-progress" id="readProgress" aria-hidden="true"></div>
+
+  <div class="docs-shell" data-has-toc={hasToc ? 'true' : 'false'} data-doc-kind={kind}>
+    <header class="mobile-header">
+      <button
+        type="button"
+        class="menu-toggle"
+        id="menuToggle"
+        aria-label="Open navigation menu"
+        aria-controls="sidebar"
+        aria-expanded="false"
+      >
         <span></span>
         <span></span>
         <span></span>
       </button>
-      <div class="repo-title">csharpc</div>
-    </div>
-
-    <div class="overlay" id="overlay"></div>
-
-    <aside class="sidebar" id="sidebar">
-      <div class="sidebar-header">
-        <a class="repo-title" href={`${base}/docs/`}>csharpc</a>
-        <p class="repo-description">C# to native through Roslyn and LLVM. Byte-identical to real .NET.</p>
-        <input type="text" id="searchInput" class="search-box" placeholder="Filter docs..." aria-label="Filter docs" />
+      <div class="mobile-crumb">
+        <a class="mobile-brand" href={`${base}/docs/`}>csharpc</a>
+        <span class="mobile-sep" aria-hidden="true">/</span>
+        <span class="mobile-page-title">{isRoot ? 'Docs' : activeShort}</span>
       </div>
-      <div class="sidebar-nav-container">
-        {groups.map((g) => (
-          <div class="sidebar-category-group" data-category>
-            <div class="sidebar-category">{g.label}</div>
-            <ul>
-              {g.items.map((d) => (
-                <li>
-                  <a class:list={['nav-item', { active: d.id === entry.id }]} href={d.href} aria-current={d.id === entry.id ? 'page' : undefined}>
-                    <span>{d.short}</span>
-                    <small>{d.id === 'index' ? 'overview' : d.id.split('/').pop()}</small>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </div>
-      <div class="sidebar-footer">
-        <a href={`${base}/`}>Back home</a>
-        <a href={`${base}/codebase/`}>Codebase map</a>
-        <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">GitHub</a>
-      </div>
-    </aside>
+      <button type="button" class="mobile-search-btn" data-open-search aria-label="Search documentation">
+        <kbd>/</kbd>
+      </button>
+    </header>
 
-    <div class="content-wrapper">
-      <main class="content" id="mainContent">
-        {isRoot && (
-          <>
-            <section class="docs-command-center" aria-labelledby="docs-command-title">
-              <p class="docs-kicker">DESIGN NOTES // ADRS // IL NOTES</p>
-              <h1 id="docs-command-title">HOW CSHARPC TURNS C# INTO ONE NATIVE FILE.</h1>
-              <p>
-                The same Markdown files that live in the repository's <code>docs/</code> folder: the architecture, the runtime,
-                each feature area, how everything is tested against real .NET, and every architecture decision.
-              </p>
-              <div class="docs-action-row">
-                <a href={`${base}/docs/02-architecture/`}>open architecture</a>
-                <a href={`${base}/codebase/`}>map the codebase</a>
-                <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">source ↗</a>
-              </div>
-            </section>
-            <nav class="docs-overview" aria-label="Docs overview">
-              {groups.map((g, index) => (
-                <a href={g.items[0]?.href}>
-                  <span>{String(index + 1).padStart(2, '0')}</span>
-                  <strong>{g.label}</strong>
-                  <small>{g.items.length} {g.items.length === 1 ? 'document' : 'documents'}: {g.items.slice(0, 3).map((d) => d.short).join(', ')}{g.items.length > 3 ? ', …' : ''}</small>
-                </a>
-              ))}
+    <div class="overlay" id="overlay" aria-hidden="true"></div>
+
+    <Sidebar groups={groups} activeId={entry.id} base={base} totalDocs={order.length} />
+
+    <div class="doc-main-wrap" id="docMainWrap">
+      <main class="doc-article" id="main-content">
+        {isRoot && <DocsHub groups={groups} base={base} totalDocs={order.length} />}
+
+        <article class="doc-section">
+          <header class="doc-meta-bar">
+            <nav class="doc-breadcrumb" aria-label="Breadcrumb">
+              <a href={`${base}/docs/`}>Docs</a>
+              <span aria-hidden="true">/</span>
+              <span>{group?.label ?? 'docs'}</span>
+              <span aria-hidden="true">/</span>
+              <span class="crumb-file">{source}</span>
             </nav>
-          </>
-        )}
+            <div class="doc-meta-telemetry">
+              <span class:list={['kind-pill', `kind-${kind}`]}>{kindLabel}</span>
+              <span class="meta-stat">~{mins} min</span>
+              {hasToc && <span class="meta-stat">{tocHeadings.length} sections</span>}
+              <a
+                class="meta-source"
+                href={`https://github.com/jonathanperis/csharpc/blob/main/docs/${source}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                GitHub ↗
+              </a>
+            </div>
+          </header>
 
-        <section class="doc-section">
-          <div class="doc-section-meta">
-            <span>{group?.label ?? 'docs'}</span>
-            <a href={`https://github.com/jonathanperis/csharpc/blob/main/docs/${source}`} target="_blank" rel="noopener noreferrer">docs/{source} ↗</a>
+          <TableOfContents headings={headings} variant="inline" />
+
+          <div class="doc-prose">
+            <Content />
           </div>
-          <Content />
-        </section>
+        </article>
 
         <nav class="doc-pager" aria-label="Previous and next document">
-          {prev && <a href={prev.href}><small>previous</small>{prev.short}</a>}
-          {next && <a class="next" href={next.href}><small>next</small>{next.short}</a>}
+          {prev && (
+            <a href={prev.href}>
+              <small>← previous</small>
+              <span>{prev.kind === 'adr' && prev.code ? `ADR ${prev.code} · ` : ''}{prev.short}</span>
+            </a>
+          )}
+          {next && (
+            <a class="next" href={next.href}>
+              <small>next →</small>
+              <span>{next.kind === 'adr' && next.code ? `ADR ${next.code} · ` : ''}{next.short}</span>
+            </a>
+          )}
         </nav>
       </main>
     </div>
+
+    <TableOfContents headings={headings} variant="rail" />
   </div>
 
+  <a class="floating-top" id="floatingTop" href="#top" data-scroll-top aria-label="Back to top" hidden>↑</a>
+
+  <SearchPalette base={base} totalDocs={order.length} />
+
   <script is:inline>
-    document.addEventListener('DOMContentLoaded', () => {
+    (() => {
       const menuToggle = document.getElementById('menuToggle');
       const sidebar = document.getElementById('sidebar');
+      const sidebarClose = document.getElementById('sidebarClose');
       const overlay = document.getElementById('overlay');
+      const mainWrap = document.getElementById('docMainWrap');
+      const mobileMq = window.matchMedia('(max-width: 768px)');
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-      function toggleMenu() {
-        const isOpen = sidebar.classList.toggle('open');
-        overlay.classList.toggle('open');
-        if (menuToggle) menuToggle.setAttribute('aria-expanded', String(isOpen));
+      // 1. Accessible mobile drawer (scroll lock, inert background, Escape & focus return).
+      function setDrawer(open) {
+        if (!sidebar || !overlay) return;
+        const next = Boolean(open) && mobileMq.matches;
+        sidebar.classList.toggle('open', next);
+        overlay.classList.toggle('open', next);
+        document.documentElement.classList.toggle('drawer-open', next);
+        if (menuToggle) menuToggle.setAttribute('aria-expanded', String(next));
+        if (mainWrap && 'inert' in mainWrap) mainWrap.inert = next;
+        if (next) {
+          (sidebarClose || sidebar.querySelector('a, button, input'))?.focus();
+        } else if (menuToggle && sidebar.contains(document.activeElement)) {
+          menuToggle.focus();
+        }
       }
 
-      if (menuToggle) menuToggle.addEventListener('click', toggleMenu);
-      if (overlay) overlay.addEventListener('click', toggleMenu);
+      menuToggle?.addEventListener('click', () => setDrawer(!sidebar?.classList.contains('open')));
+      sidebarClose?.addEventListener('click', () => setDrawer(false));
+      overlay?.addEventListener('click', () => setDrawer(false));
+      mobileMq.addEventListener('change', (e) => {
+        if (!e.matches) setDrawer(false);
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && sidebar?.classList.contains('open')) {
+          setDrawer(false);
+        }
+      });
 
-      // Bring the current document into view inside the sidebar's own scroller only (scrollIntoView would also scroll the page).
-      const list = sidebar.querySelector('.sidebar-nav-container');
-      const active = sidebar.querySelector('.nav-item.active');
-      if (list && active) list.scrollTop = active.offsetTop - list.offsetTop - list.clientHeight / 2;
-
-      // The sidebar filter: hides documents whose title or file name does not match, and empty groups.
-      const searchInput = document.getElementById('searchInput');
-      if (searchInput) {
-        searchInput.addEventListener('input', (e) => {
-          const query = e.target.value.toLowerCase();
-          document.querySelectorAll('[data-category]').forEach((group) => {
-            let any = false;
-            group.querySelectorAll('li').forEach((li) => {
-              const match = !query || (li.textContent || '').toLowerCase().includes(query);
-              li.style.display = match ? '' : 'none';
-              any ||= match;
-            });
-            group.style.display = any ? '' : 'none';
-          });
+      // 2. Sidebar <details> state persistence (always keeping active group open) + scroll active item into view.
+      const STORAGE_KEY = 'csharpc:nav-open';
+      const groups = Array.from(document.querySelectorAll('details[data-category]'));
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '{}');
+        groups.forEach((g) => {
+          const id = g.dataset.groupId;
+          if (g.dataset.hasActive === 'true') {
+            g.open = true;
+          } else if (id && typeof saved[id] === 'boolean') {
+            g.open = saved[id];
+          }
         });
+      } catch {}
+
+      function saveGroupState() {
+        const state = {};
+        groups.forEach((g) => {
+          if (g.dataset.groupId) state[g.dataset.groupId] = g.open;
+        });
+        try {
+          sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        } catch {}
       }
-    });
+
+      let isFiltering = false;
+      groups.forEach((g) => {
+        g.addEventListener('toggle', () => {
+          if (!isFiltering) saveGroupState();
+        });
+      });
+
+      const list = sidebar?.querySelector('.sidebar-nav-container');
+      const activeNav = sidebar?.querySelector('.nav-item.active');
+      if (list && activeNav) {
+        const listRect = list.getBoundingClientRect();
+        const itemRect = activeNav.getBoundingClientRect();
+        list.scrollTop += itemRect.top - listRect.top - list.clientHeight / 2 + itemRect.height / 2;
+      }
+
+      // 3. Inline sidebar quick filter (auto-expands matches, restores state when cleared).
+      const searchInput = document.getElementById('searchInput');
+      const filterCount = document.getElementById('filterCount');
+      const filterEmpty = document.getElementById('filterEmpty');
+      let preFilterOpen = null;
+
+      searchInput?.addEventListener('input', (e) => {
+        const query = (e.target.value || '').trim().toLowerCase();
+        if (query && !preFilterOpen) {
+          preFilterOpen = new Map(groups.map((g) => [g, g.open]));
+        }
+        isFiltering = Boolean(query);
+        let totalMatches = 0;
+
+        groups.forEach((group) => {
+          let groupMatches = 0;
+          group.querySelectorAll('li').forEach((li) => {
+            const hay = li.dataset.searchText || (li.textContent || '').toLowerCase();
+            const match = !query || hay.includes(query);
+            li.hidden = !match;
+            if (match) groupMatches++;
+          });
+          group.hidden = Boolean(query) && groupMatches === 0;
+          if (query && groupMatches > 0) group.open = true;
+          totalMatches += groupMatches;
+        });
+
+        if (!query && preFilterOpen) {
+          preFilterOpen.forEach((wasOpen, g) => {
+            g.open = g.dataset.hasActive === 'true' ? true : wasOpen;
+          });
+          preFilterOpen = null;
+        }
+        if (filterCount) filterCount.textContent = query ? `${totalMatches}` : '';
+        if (filterEmpty) filterEmpty.hidden = !query || totalMatches > 0;
+      });
+
+      // 4. Right TOC scroll-spy + inline mobile TOC auto-close.
+      const tocLinks = Array.from(document.querySelectorAll('.toc-link[data-toc-slug]'));
+      const tocNav = document.getElementById('tocNav');
+      if (tocLinks.length && 'IntersectionObserver' in window) {
+        const linkById = new Map(tocLinks.map((a) => [a.dataset.tocSlug, a]));
+        const headingEls = tocLinks
+          .map((a) => document.getElementById(a.dataset.tocSlug || ''))
+          .filter(Boolean);
+
+        let currentId = headingEls[0]?.id || '';
+        const setActiveToc = (id) => {
+          if (!id || !linkById.has(id)) return;
+          currentId = id;
+          tocLinks.forEach((a) => {
+            const on = a.dataset.tocSlug === id;
+            a.classList.toggle('active', on);
+            if (on) a.setAttribute('aria-current', 'location');
+            else a.removeAttribute('aria-current');
+          });
+          const activeLink = linkById.get(id);
+          if (activeLink && tocNav) {
+            const navRect = tocNav.getBoundingClientRect();
+            const linkRect = activeLink.getBoundingClientRect();
+            if (linkRect.top < navRect.top + 24 || linkRect.bottom > navRect.bottom - 24) {
+              activeLink.scrollIntoView({ block: 'nearest' });
+            }
+          }
+        };
+
+        setActiveToc(currentId);
+        const observer = new IntersectionObserver(
+          (entries) => {
+            const visible = entries
+              .filter((e) => e.isIntersecting)
+              .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+            if (visible.length) {
+              setActiveToc(visible[0].target.id);
+              return;
+            }
+            // Fallback when scrolling past a heading between observer bands.
+            let above = currentId;
+            for (const el of headingEls) {
+              if (el.getBoundingClientRect().top <= 110) above = el.id;
+              else break;
+            }
+            setActiveToc(above);
+          },
+          { rootMargin: '-80px 0px -70% 0px', threshold: 0 }
+        );
+        headingEls.forEach((el) => observer.observe(el));
+      }
+
+      const inlineToc = document.getElementById('inlineToc');
+      inlineToc?.addEventListener('click', (e) => {
+        if (e.target instanceof Element && e.target.closest('a')) {
+          inlineToc.open = false;
+        }
+      });
+
+      // 5. Delegated code block Copy button.
+      document.addEventListener('click', (e) => {
+        const btn = e.target instanceof Element ? e.target.closest('[data-copy-code]') : null;
+        if (!btn) return;
+        const pre = btn.closest('.code-frame')?.querySelector('pre');
+        const text = pre?.textContent ?? '';
+        if (!text) return;
+        const finish = (ok) => {
+          btn.textContent = ok ? 'COPIED ✓' : 'FAILED';
+          btn.dataset.copied = ok ? 'true' : 'false';
+          clearTimeout(btn._copyTimer);
+          btn._copyTimer = setTimeout(() => {
+            btn.textContent = 'COPY';
+            delete btn.dataset.copied;
+          }, 1800);
+        };
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(text).then(() => finish(true), () => finish(false));
+        } else {
+          finish(false);
+        }
+      });
+
+      // 6. Reading progress bar + floating back-to-top visibility (passive rAF).
+      const progressBar = document.getElementById('readProgress');
+      const floatingTop = document.getElementById('floatingTop');
+      let rafId = 0;
+
+      function updateScroll() {
+        rafId = 0;
+        const scrollTop = window.scrollY || document.documentElement.scrollTop;
+        const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        if (progressBar && !reducedMotion) {
+          const ratio = Math.min(1, Math.max(0, scrollTop / maxScroll));
+          progressBar.style.transform = `scaleX(${ratio})`;
+        }
+        if (floatingTop) {
+          floatingTop.hidden = scrollTop < 500;
+        }
+      }
+
+      window.addEventListener(
+        'scroll',
+        () => {
+          if (!rafId) rafId = requestAnimationFrame(updateScroll);
+        },
+        { passive: true }
+      );
+      updateScroll();
+
+      document.addEventListener('click', (e) => {
+        const topLink = e.target instanceof Element ? e.target.closest('[data-scroll-top]') : null;
+        if (!topLink) return;
+        e.preventDefault();
+        window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
+      });
+    })();
   </script>
 </BaseLayout>

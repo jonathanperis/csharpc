@@ -1,0 +1,80 @@
+---
+import type { NavGroup } from '../../lib/nav';
+
+interface Props {
+  groups: NavGroup[];
+  base: string;
+  totalDocs: number;
+}
+
+const { groups, base, totalDocs } = Astro.props;
+const coreCount = groups.filter((g) => g.kind === 'core').reduce((s, g) => s + g.items.length, 0);
+const adrCount = groups.filter((g) => g.kind === 'adr').reduce((s, g) => s + g.items.length, 0);
+const ilCount = groups.filter((g) => g.kind === 'il-first').reduce((s, g) => s + g.items.length, 0);
+---
+
+<section class="docs-command-center" aria-labelledby="docs-command-title">
+  <p class="docs-kicker">DESIGN NOTES // ADRS // FRAMEWORK IL</p>
+  <h1 id="docs-command-title">HOW CSHARPC TURNS C# INTO ONE NATIVE FILE.</h1>
+  <p class="docs-lead">
+    The same Markdown files that live in the repository's <code>docs/</code> folder: the architecture, the runtime,
+    each feature area, how everything is tested against real .NET, and every architecture decision.
+  </p>
+
+  <dl class="docs-corpus-strip" aria-label="Documentation corpus counts">
+    <div class="corpus-cell kind-core">
+      <dt>Core guides</dt>
+      <dd>{coreCount}</dd>
+    </div>
+    <div class="corpus-cell kind-adr">
+      <dt>Architecture decisions</dt>
+      <dd>{adrCount}</dd>
+    </div>
+    <div class="corpus-cell kind-il-first">
+      <dt>Framework IL notes</dt>
+      <dd>{ilCount}</dd>
+    </div>
+  </dl>
+
+  <div class="docs-action-row">
+    <a class="hub-btn-primary" href={`${base}/docs/02-architecture/`}>Open architecture →</a>
+    <button type="button" class="hub-btn-search" data-open-search>
+      <span>Search {totalDocs} docs &amp; headings</span>
+      <kbd>/</kbd>
+    </button>
+    <a class="hub-btn-secondary" href={`${base}/docs/06-roadmap/`}>Roadmap</a>
+    <a class="hub-btn-secondary" href={`${base}/codebase/`}>Codebase map</a>
+    <a class="hub-btn-ghost" href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">
+      Source ↗
+    </a>
+  </div>
+</section>
+
+<section class="docs-overview" aria-label="Documentation sections">
+  {groups.map((g, index) => {
+    const firstHref = g.items.find((d) => d.id !== 'index')?.href ?? g.items[0]?.href;
+    const preview = g.items.filter((d) => d.id !== 'index').slice(0, 3);
+    return (
+      <article class:list={['overview-card', `kind-${g.kind}`]}>
+        <div class="overview-card-head">
+          <span class="overview-index">{String(index + 1).padStart(2, '0')}</span>
+          <a class="overview-title" href={firstHref}>{g.label}</a>
+          <span class:list={['kind-pill', `kind-${g.kind}`]}>{g.items.length}</span>
+        </div>
+        <p class="overview-desc">{g.description}</p>
+        <div class="overview-chips">
+          {preview.map((d) => (
+            <a class="overview-chip" href={d.href}>
+              {d.kind === 'adr' && d.code ? `${d.code} · ` : ''}
+              {d.short}
+            </a>
+          ))}
+        </div>
+      </article>
+    );
+  })}
+</section>
+
+<div class="hub-index-divider" aria-hidden="true">
+  <span>REPOSITORY INDEX // docs/README.md</span>
+</div>

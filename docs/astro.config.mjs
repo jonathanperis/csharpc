@@ -1,7 +1,15 @@
 import { defineConfig } from 'astro/config';
+import { rehypeHeadingIds } from '@astrojs/markdown-remark';
 import sitemap from '@astrojs/sitemap';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import shikiPhosphor from './src/lib/shiki-phosphor.mjs';
+import {
+  rehypeCodeChrome,
+  rehypeGithubAlerts,
+  rehypeHeadingAnchors,
+  rehypeTableWrap,
+} from './src/lib/rehype-docs.mjs';
 
 const isProd = process.env.NODE_ENV === 'production';
 const base = isProd ? '/csharpc' : '';
@@ -55,7 +63,14 @@ export default defineConfig({
   // One small stylesheet: inline it so each page is a single request.
   build: { inlineStylesheets: 'always' },
   markdown: {
-    rehypePlugins: [rehypeRepoLinks],
-    shikiConfig: { theme: 'github-dark', wrap: false },
+    rehypePlugins: [
+      rehypeHeadingIds,
+      rehypeRepoLinks,
+      rehypeHeadingAnchors,
+      rehypeCodeChrome,
+      rehypeTableWrap,
+      rehypeGithubAlerts,
+    ],
+    shikiConfig: { theme: shikiPhosphor, wrap: false },
   },
 });

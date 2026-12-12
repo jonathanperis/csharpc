@@ -1,0 +1,352 @@
+---
+interface Props {
+  base: string;
+  totalDocs: number;
+}
+
+const { base, totalDocs } = Astro.props;
+---
+
+<dialog
+  class="search-dialog"
+  id="searchDialog"
+  aria-label="Search documentation"
+  data-index-url={`${base}/docs/search-index.json`}
+  data-base={base}
+>
+  <div class="palette-shell">
+    <div class="palette-head">
+      <span class="palette-prompt" aria-hidden="true">&gt;</span>
+      <input
+        type="search"
+        id="paletteInput"
+        class="palette-input"
+        placeholder={`Search ${totalDocs} docs & headings…`}
+        aria-label="Search documentation"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button type="button" class="palette-esc" id="paletteClose" aria-label="Close search">
+        ESC
+      </button>
+    </div>
+
+    <div class="palette-results" id="paletteResults" role="listbox" aria-label="Search results"></div>
+
+    <div class="palette-foot">
+      <span><kbd>↑</kbd><kbd>↓</kbd> move</span>
+      <span><kbd>↵</kbd> open</span>
+      <span><kbd>esc</kbd> close</span>
+      <span class="palette-status" id="paletteStatus" aria-live="polite"></span>
+    </div>
+  </div>
+</dialog>
+
+<script is:inline>
+  (() => {
+    const dialog = document.getElementById('searchDialog');
+    const input = document.getElementById('paletteInput');
+    const resultsEl = document.getElementById('paletteResults');
+    const statusEl = document.getElementById('paletteStatus');
+    const closeBtn = document.getElementById('paletteClose');
+    if (!dialog || !input || !resultsEl) return;
+
+    const indexUrl = dialog.dataset.indexUrl || '/docs/search-index.json';
+    const base = dialog.dataset.base || '';
+    const KIND_LABELS = { c: 'CORE', a: 'ADR', i: 'IL' };
+
+    const QUICK_JUMPS = [
+      { title: 'Architecture', sub: 'Roslyn CFG -> LLVM IR pipeline', kind: 'c', href: `${base}/docs/02-architecture/` },
+      { title: 'Lowering C# to LLVM IR', sub: '30 construct-by-construct IR excerpts', kind: 'c', href: `${base}/docs/03-lowering/` },
+      { title: 'Roadmap', sub: 'Milestones M0-M9 and feature matrix', kind: 'c', href: `${base}/docs/06-roadmap/` },
+      { title: 'Real-world compatibility', sub: 'NativeAOT parity and IL survey', kind: 'c', href: `${base}/docs/18-compatibility/` },
+      { title: 'ADR 0026 · Shared generic code', sub: 'Canonical forms and generic dictionaries', kind: 'a', href: `${base}/docs/adr/0026-shared-generics/` },
+      { title: 'Codebase map', sub: 'Interactive treemap of repository lines', kind: 'c', href: `${base}/codebase/` },
+    ];
+
+    let indexData = null;
+    let indexPromise = null;
+    let currentItems = [];
+    let selectedIdx = 0;
+    let lastTrigger = null;
+
+    function loadIndex() {
+      if (indexData) return Promise.resolve(indexData);
+      if (!indexPromise) {
+        if (statusEl) statusEl.textContent = 'loading index…';
+        indexPromise = fetch(indexUrl)
+          .then((r) => {
+            if (!r.ok) throw new Error(String(r.status));
+            return r.json();
+          })
+          .then((data) => {
+            indexData = Array.isArray(data) ? data : [];
+            if (statusEl) statusEl.textContent = `${indexData.length} docs indexed`;
+            return indexData;
+          })
+          .catch(() => {
+            indexPromise = null;
+            if (statusEl) statusEl.textContent = 'index unavailable';
+            return [];
+          });
+      }
+      return indexPromise;
+    }
+
+    function appendHighlighted(parent, text, tokens) {
+      if (!tokens.length) {
+        parent.appendChild(document.createTextNode(text));
+        return;
+      }
+      const lower = text.toLowerCase();
+      const ranges = [];
+      for (const tok of tokens) {
+        if (!tok) continue;
+        let pos = 0;
+        while ((pos = lower.indexOf(tok, pos)) !== -1) {
+          ranges.push([pos, pos + tok.length]);
+          pos += tok.length;
+        }
+      }
+      if (!ranges.length) {
+        parent.appendChild(document.createTextNode(text));
+        return;
+      }
+      ranges.sort((a, b) => a[0] - b[0]);
+      const merged = [ranges[0]];
+      for (let i = 1; i < ranges.length; i++) {
+        const prev = merged[merged.length - 1];
+        if (ranges[i][0] <= prev[1]) {
+          prev[1] = Math.max(prev[1], ranges[i][1]);
+        } else {
+          merged.push(ranges[i]);
+        }
+      }
+      let cursor = 0;
+      for (const [start, end] of merged) {
+        if (start > cursor) parent.appendChild(document.createTextNode(text.slice(cursor, start)));
+        const mark = document.createElement('mark');
+        mark.textContent = text.slice(start, end);
+        parent.appendChild(mark);
+        cursor = end;
+      }
+      if (cursor < text.length) parent.appendChild(document.createTextNode(text.slice(cursor)));
+    }
+
+    function scoreText(text, tokens, fullQuery) {
+      const lower = text.toLowerCase();
+      let score = 0;
+      if (lower === fullQuery) score += 120;
+      else if (lower.startsWith(fullQuery)) score += 80;
+      else if (lower.includes(fullQuery)) score += 45;
+      for (const tok of tokens) {
+        const idx = lower.indexOf(tok);
+        if (idx === -1) return 0;
+        score += idx === 0 ? 22 : /[\s\-_/.]/.test(lower[idx - 1]) ? 16 : 8;
+      }
+      return score;
+    }
+
+    function search(query) {
+      const trimmed = query.trim().toLowerCase();
+      if (!trimmed) return null;
+      const tokens = trimmed.split(/\s+/).filter(Boolean);
+      const hits = [];
+
+      for (const doc of indexData || []) {
+        const titleLabel = doc.k === 'a' && doc.c ? `ADR ${doc.c} · ${doc.s}` : doc.s;
+        const docHaystack = `${doc.c} ${doc.t} ${doc.s} ${doc.id} ${doc.g}`;
+        const docScore =
+          scoreText(doc.s, tokens, trimmed) * 1.4 +
+          scoreText(doc.t, tokens, trimmed) +
+          scoreText(doc.id, tokens, trimmed) * 0.9 +
+          scoreText(docHaystack, tokens, trimmed) * 0.35;
+
+        if (docScore > 0) {
+          hits.push({
+            score: docScore + 30,
+            title: titleLabel,
+            sub: `${doc.g} · ${doc.id}`,
+            kind: doc.k,
+            href: doc.u,
+          });
+        }
+
+        let headingHitsForDoc = 0;
+        for (const [headingText, slug] of doc.h || []) {
+          const hScore = scoreText(headingText, tokens, trimmed);
+          if (hScore > 0 && headingHitsForDoc < 3) {
+            headingHitsForDoc++;
+            hits.push({
+              score: hScore + 12,
+              title: headingText,
+              sub: `${titleLabel} › #${slug}`,
+              kind: doc.k,
+              href: `${doc.u}#${slug}`,
+            });
+          }
+        }
+      }
+
+      hits.sort((a, b) => b.score - a.score);
+      return hits.slice(0, 14);
+    }
+
+    function renderItems(items, tokens, isQuick) {
+      resultsEl.replaceChildren();
+      currentItems = items;
+      selectedIdx = 0;
+
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'palette-empty';
+        empty.textContent = 'No matching documents or headings.';
+        resultsEl.appendChild(empty);
+        if (statusEl) statusEl.textContent = '0 results';
+        return;
+      }
+
+      if (isQuick) {
+        const label = document.createElement('div');
+        label.className = 'palette-section-label';
+        label.textContent = 'Quick jump';
+        resultsEl.appendChild(label);
+      }
+
+      items.forEach((item, idx) => {
+        const link = document.createElement('a');
+        link.className = 'palette-item' + (idx === 0 ? ' active' : '');
+        link.href = item.href;
+        link.setAttribute('role', 'option');
+        link.setAttribute('aria-selected', idx === 0 ? 'true' : 'false');
+        link.dataset.idx = String(idx);
+
+        const badge = document.createElement('span');
+        badge.className = `palette-badge kind-${item.kind}`;
+        badge.textContent = KIND_LABELS[item.kind] || 'DOC';
+
+        const copy = document.createElement('span');
+        copy.className = 'palette-copy';
+
+        const titleEl = document.createElement('span');
+        titleEl.className = 'palette-item-title';
+        appendHighlighted(titleEl, item.title, tokens);
+
+        const subEl = document.createElement('span');
+        subEl.className = 'palette-item-sub';
+        appendHighlighted(subEl, item.sub, tokens);
+
+        copy.appendChild(titleEl);
+        copy.appendChild(subEl);
+        link.appendChild(badge);
+        link.appendChild(copy);
+
+        link.addEventListener('mouseenter', () => setActive(idx));
+        link.addEventListener('click', () => closePalette());
+        resultsEl.appendChild(link);
+      });
+
+      if (statusEl) {
+        statusEl.textContent = isQuick
+          ? `${(indexData || []).length || ''} docs`.trim()
+          : `${items.length} result${items.length === 1 ? '' : 's'}`;
+      }
+    }
+
+    function setActive(idx) {
+      if (!currentItems.length) return;
+      selectedIdx = (idx + currentItems.length) % currentItems.length;
+      const links = resultsEl.querySelectorAll('.palette-item');
+      links.forEach((el, i) => {
+        const on = i === selectedIdx;
+        el.classList.toggle('active', on);
+        el.setAttribute('aria-selected', on ? 'true' : 'false');
+        if (on) el.scrollIntoView({ block: 'nearest' });
+      });
+    }
+
+    function updateResults() {
+      const q = input.value;
+      const tokens = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      if (!tokens.length) {
+        renderItems(QUICK_JUMPS, [], true);
+        return;
+      }
+      const hits = search(q) || [];
+      renderItems(hits, tokens, false);
+    }
+
+    function openPalette(trigger) {
+      if (dialog.open) return;
+      lastTrigger = trigger || document.activeElement;
+      document.documentElement.classList.add('palette-open');
+      dialog.showModal();
+      input.value = '';
+      renderItems(QUICK_JUMPS, [], true);
+      input.focus();
+      loadIndex().then(() => {
+        if (dialog.open) updateResults();
+      });
+    }
+
+    function closePalette() {
+      if (dialog.open) dialog.close();
+    }
+
+    dialog.addEventListener('close', () => {
+      document.documentElement.classList.remove('palette-open');
+      if (lastTrigger && typeof lastTrigger.focus === 'function') {
+        lastTrigger.focus();
+      }
+    });
+
+    dialog.addEventListener('click', (e) => {
+      if (e.target === dialog) closePalette();
+    });
+
+    if (closeBtn) closeBtn.addEventListener('click', closePalette);
+    input.addEventListener('input', updateResults);
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActive(selectedIdx + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActive(selectedIdx - 1);
+      } else if (e.key === 'Enter' && currentItems[selectedIdx]) {
+        e.preventDefault();
+        const href = currentItems[selectedIdx].href;
+        closePalette();
+        window.location.href = href;
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      const btn = e.target instanceof Element ? e.target.closest('[data-open-search]') : null;
+      if (btn) {
+        e.preventDefault();
+        openPalette(btn);
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (dialog.open) closePalette();
+        else openPalette(document.activeElement);
+        return;
+      }
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !dialog.open) {
+        const t = e.target;
+        const editing =
+          t instanceof HTMLElement &&
+          (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+        if (!editing) {
+          e.preventDefault();
+          openPalette(document.activeElement);
+        }
+      }
+    });
+  })();
+</script>

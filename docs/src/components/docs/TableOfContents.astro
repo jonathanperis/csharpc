@@ -1,0 +1,61 @@
+---
+interface Heading {
+  depth: number;
+  slug: string;
+  text: string;
+}
+
+interface Props {
+  headings: Heading[];
+  variant: 'rail' | 'inline';
+}
+
+const { headings, variant } = Astro.props;
+const items = headings.filter((h) => h.depth === 2 || h.depth === 3);
+---
+
+{items.length >= 2 && variant === 'rail' && (
+  <aside class="toc-rail" aria-label="On this page">
+    <div class="toc-inner">
+      <div class="toc-header">
+        <span class="toc-title">On this page</span>
+        <span class="toc-count">{items.length}</span>
+      </div>
+      <nav class="toc-nav" id="tocNav" aria-label="Page sections">
+        <ul>
+          {items.map((h) => (
+            <li data-depth={h.depth}>
+              <a class="toc-link" href={`#${h.slug}`} data-toc-slug={h.slug}>
+                {h.text}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <a class="toc-top" href="#top" data-scroll-top>↑ Back to top</a>
+    </div>
+  </aside>
+)}
+
+{items.length >= 2 && variant === 'inline' && (
+  <details class="inline-toc" id="inlineToc">
+    <summary>
+      <span class="inline-toc-label">
+        <span class="cat-caret" aria-hidden="true">▸</span>
+        On this page
+      </span>
+      <span class="inline-toc-count">{items.length} sections</span>
+    </summary>
+    <nav aria-label="Page sections">
+      <ul>
+        {items.map((h) => (
+          <li data-depth={h.depth}>
+            <a class="inline-toc-link" href={`#${h.slug}`}>
+              {h.text}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  </details>
+)}

@@ -1,0 +1,99 @@
+---
+import BrandMark from '../BrandMark.astro';
+import type { NavGroup } from '../../lib/nav';
+
+interface Props {
+  groups: NavGroup[];
+  activeId: string;
+  base: string;
+  totalDocs: number;
+}
+
+const { groups, activeId, base, totalDocs } = Astro.props;
+---
+
+<aside class="sidebar" id="sidebar" aria-label="Documentation navigation">
+  <div class="sidebar-header">
+    <div class="sidebar-brand-row">
+      <a class="repo-title" href={`${base}/docs/`}>
+        <BrandMark size={22} class="repo-mark" />
+        <span>csharpc</span>
+      </a>
+      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation menu">
+        ×
+      </button>
+    </div>
+    <p class="repo-description">C# to native through Roslyn and LLVM. Byte-identical to real .NET.</p>
+
+    <button
+      type="button"
+      class="palette-trigger"
+      data-open-search
+      aria-label={`Search ${totalDocs} documents and headings`}
+    >
+      <span class="palette-trigger-label">Search docs &amp; headings…</span>
+      <kbd>/</kbd>
+    </button>
+
+    <div class="sidebar-filter-wrap">
+      <input
+        type="search"
+        id="searchInput"
+        class="search-box"
+        placeholder="Filter sidebar…"
+        aria-label="Filter sidebar documents"
+        autocomplete="off"
+      />
+      <span class="filter-count" id="filterCount" aria-live="polite"></span>
+    </div>
+  </div>
+
+  <nav class="sidebar-nav-container" aria-label="Document list">
+    {groups.map((g) => {
+      const hasActive = g.items.some((d) => d.id === activeId);
+      return (
+        <details
+          class="sidebar-group"
+          data-category
+          data-group-id={g.id}
+          data-kind={g.kind}
+          data-has-active={hasActive ? 'true' : 'false'}
+          open={hasActive || g.defaultOpen}
+        >
+          <summary class="sidebar-category">
+            <span class="cat-caret" aria-hidden="true">▸</span>
+            <span class="cat-label">{g.label}</span>
+            <span class="cat-count">{g.items.length}</span>
+          </summary>
+          <ul>
+            {g.items.map((d) => (
+              <li data-search-text={`${d.code} ${d.short} ${d.title} ${d.id}`.toLowerCase()}>
+                <a
+                  class:list={['nav-item', `kind-${d.kind}`, { active: d.id === activeId }]}
+                  href={d.href}
+                  aria-current={d.id === activeId ? 'page' : undefined}
+                >
+                  {d.code && <span class="nav-code">{d.code}</span>}
+                  <span class="nav-label">{d.short}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </details>
+      );
+    })}
+
+    <div class="filter-empty" id="filterEmpty" hidden>
+      <p>No sidebar matches.</p>
+      <button type="button" class="filter-empty-btn" data-open-search>
+        Search all headings (⌘K)
+      </button>
+    </div>
+  </nav>
+
+  <div class="sidebar-footer">
+    <a href={`${base}/`}>Home</a>
+    <a href={`${base}/codebase/`}>Codebase</a>
+    <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+  </div>
+</aside>
