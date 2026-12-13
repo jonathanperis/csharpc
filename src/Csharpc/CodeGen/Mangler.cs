@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 
@@ -17,9 +18,20 @@ namespace Csharpc.CodeGen;
 /// </summary>
 public static class Mangler
 {
+    [ThreadStatic] private static StringBuilder? t_sb;
+    private static readonly ConditionalWeakTable<INamespaceSymbol, string> s_namespaceNames = new();
+
+    private static StringBuilder AcquireBuilder()
+    {
+        var sb = t_sb ??= new StringBuilder(128);
+        sb.Clear();
+        sb.Append("_CN");
+        return sb;
+    }
+
     public static string Method(IMethodSymbol method)
     {
-        var sb = new StringBuilder("_CN");
+        var sb = AcquireBuilder();
         AppendPath(sb, method.ContainingSymbol);
         var name = method.MethodKind switch
         {
@@ -41,7 +53,7 @@ public static class Mangler
 
     public static string StaticField(IFieldSymbol field)
     {
-        var sb = new StringBuilder("_CN");
+        var sb = AcquireBuilder();
         AppendPath(sb, field.ContainingType);
         AppendName(sb, field.Name);
         return sb.Append('E').ToString();
@@ -49,7 +61,7 @@ public static class Mangler
 
     public static string TypeSymbol(INamedTypeSymbol type, string suffix)
     {
-        var sb = new StringBuilder("_CN");
+        var sb = AcquireBuilder();
         AppendPath(sb, type);
         AppendName(sb, suffix);
         return sb.Append('E').ToString();
@@ -68,11 +80,46 @@ public static class Mangler
         var name = DefinitionName(type);
         if (!type.IsDefinition)
         {
-            var arguments = new List<ITypeSymbol>();
-            for (var t = type; t is not null; t = t.ContainingType) arguments.InsertRange(0, t.TypeArguments);
-            if (arguments.Count > 0) name += "[" + string.Join(",", arguments.Select(TypeName)) + "]";
+            // Fast path for non-nested generic types (the common case).
+            if (type.ContainingType is null)
+            {
+                var args = type.TypeArguments;
+                if (args.Length > 0) name = FormatGenericArgs(name, args);
+            }
+            else
+            {
+                List<ITypeSymbol>? arguments = null;
+                for (var t = type; t is not null; t = t.ContainingType)
+                    if (t.TypeArguments.Length > 0) (arguments ??= []).InsertRange(0, t.TypeArguments);
+                if (arguments is { Count: > 0 })
+                {
+                    var sb = new StringBuilder(name.Length + arguments.Count * 16);
+                    sb.Append(name).Append('[');
+                    for (var i = 0; i < arguments.Count; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        sb.Append(TypeName(arguments[i]));
+                    }
+                    sb.Append(']');
+                    name = sb.ToString();
+                }
+            }
         }
         return name;
+
+        static string FormatGenericArgs(string baseName, System.Collections.Immutable.ImmutableArray<ITypeSymbol> args)
+        {
+            if (args.Length == 1) return $"{baseName}[{TypeName(args[0])}]";
+            var sb = new StringBuilder(baseName.Length + args.Length * 16);
+            sb.Append(baseName).Append('[');
+            for (var i = 0; i < args.Length; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append(TypeName(args[i]));
+            }
+            sb.Append(']');
+            return sb.ToString();
+        }
 
         static string DefinitionName(INamedTypeSymbol type)
         {
@@ -80,7 +127,11 @@ public static class Mangler
             if (type.ContainingType is { } outer) return DefinitionName(outer.OriginalDefinition) + "+" + type.MetadataName;
             // A type of the CoreLib slice (CsharpcCoreLib.Upstream.System.X) is named as the BCL names it, as a shadow is: an InvalidCastException
             // to TraceLogging's EventPayload says 'System.Diagnostics.Tracing.EventPayload'.
-            if (type.ContainingNamespace is { IsGlobalNamespace: false } ns) return Frontend.UpstreamSlice.RealNamespace(ns.ToDisplayString()) + "." + type.MetadataName;
+            if (type.ContainingNamespace is { IsGlobalNamespace: false } ns)
+            {
+                var nsName = s_namespaceNames.GetValue(ns, static n => Frontend.UpstreamSlice.RealNamespace(n.ToDisplayString()));
+                return nsName + "." + type.MetadataName;
+            }
             return type.MetadataName;
         }
 
@@ -92,7 +143,7 @@ public static class Mangler
         };
     }
 
-    private static void AppendTypeArguments(StringBuilder sb, IEnumerable<ITypeSymbol> arguments)
+    private static void AppendTypeArguments(StringBuilder sb, System.Collections.Immutable.ImmutableArray<ITypeSymbol> arguments)
     {
         sb.Append('I');
         foreach (var t in arguments) AppendType(sb, t);
@@ -120,7 +171,7 @@ public static class Mangler
     }
 
     private static void AppendName(StringBuilder sb, string name) =>
-        sb.Append(Encoding.UTF8.GetByteCount(name)).Append(name);
+        sb.Append(Ascii.IsValid(name) ? name.Length : Encoding.UTF8.GetByteCount(name)).Append(name);
 
     private static void AppendType(StringBuilder sb, ITypeSymbol type)
     {

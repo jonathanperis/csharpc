@@ -20,8 +20,8 @@ internal enum IlKind
     Token,      // ldtoken result, consumed by GetTypeFromHandle / InitializeArray / CreateSpan
 }
 
-/// <summary>One evaluation-stack entry. Types are the generic definition's (substituted with S()).</summary>
-internal sealed record IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Type)
+/// <summary>Rare compile-time metadata carried by an <see cref="IlEntry"/>, kept out-of-line so plain stack entries allocate nothing.</summary>
+internal sealed record IlEntryExtras
 {
     public ISymbol? Symbol { get; init; }         // MethodPtr: the method; Token: the type/field
     /// <summary>Canonical generic type carried solely for typeof(C&lt;T&gt;).TypeHandle -> RuntimeHelpers.RunClassConstructor in shared IL.</summary>
@@ -29,18 +29,8 @@ internal sealed record IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Typ
     public IlEntry? Target { get; init; }         // ldvirtftn: the receiver
     /// <summary>The local a System.Type value was loaded from: the `typeof`s stored into it count for reflection (FunctionCodeGen.TypeofLocals.cs).</summary>
     public int? FromLocal { get; init; }
-    public bool IsThis { get; init; }
-    /// <summary>The result of EqualityComparer&lt;T&gt;.Default / Comparer&lt;T&gt;.Default: a call on it lowers inline (FunctionCodeGen.DefaultComparers.cs).</summary>
-    public bool IsDefaultComparer { get; init; }
-    public bool NonNull { get; init; }
     /// <summary>The class a Ref entry's object is exactly: a `newobj` result, or a local only ever stored one (FunctionCodeGen.ExactTypes.cs).</summary>
     public ITypeSymbol? ExactClass { get; init; }
-    /// <summary>
-    /// The value of an `ldc.*`/`ldstr` entry (int, long, float, double or string): operands built from it
-    /// carry it as their ConstantValue, as Roslyn's operations do for C# constants, so lowering that
-    /// needs a constant argument (CoreIntrinsics.LibraryFrames, ordinal comparisons) sees one.
-    /// </summary>
-    public object? Constant { get; init; }
     /// <summary>The length of an array this entry holds since `newarr` with a constant length (and `dup`s of it).</summary>
     public int? FreshLength { get; init; }
     /// <summary>
@@ -54,6 +44,86 @@ internal sealed record IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Typ
     public IlDynamicMarker? Dynamic { get; init; }
 }
 
+/// <summary>One evaluation-stack entry. Types are the generic definition's (substituted with S()).</summary>
+internal record struct IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Type)
+{
+    private const byte FlagIsThis = 1;
+    private const byte FlagIsDefaultComparer = 2;
+    private const byte FlagNonNull = 4;
+
+    private byte _flags;
+    private IlEntryExtras? _extras;
+
+    /// <summary>
+    /// The value of an `ldc.*`/`ldstr` entry (int, long, float, double or string): kept inline on the struct
+    /// so integer/string constants never allocate <see cref="IlEntryExtras"/>.
+    /// </summary>
+    public object? Constant { get; init; }
+
+    public bool IsThis
+    {
+        readonly get => (_flags & FlagIsThis) != 0;
+        init => _flags = value ? (byte)(_flags | FlagIsThis) : (byte)(_flags & ~FlagIsThis);
+    }
+    /// <summary>The result of EqualityComparer&lt;T&gt;.Default / Comparer&lt;T&gt;.Default: a call on it lowers inline (FunctionCodeGen.DefaultComparers.cs).</summary>
+    public bool IsDefaultComparer
+    {
+        readonly get => (_flags & FlagIsDefaultComparer) != 0;
+        init => _flags = value ? (byte)(_flags | FlagIsDefaultComparer) : (byte)(_flags & ~FlagIsDefaultComparer);
+    }
+    public bool NonNull
+    {
+        readonly get => (_flags & FlagNonNull) != 0;
+        init => _flags = value ? (byte)(_flags | FlagNonNull) : (byte)(_flags & ~FlagNonNull);
+    }
+
+    public ISymbol? Symbol
+    {
+        readonly get => _extras?.Symbol;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { Symbol = value } : _extras with { Symbol = value }; }
+    }
+    public INamedTypeSymbol? CanonClassInitType
+    {
+        readonly get => _extras?.CanonClassInitType;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { CanonClassInitType = value } : _extras with { CanonClassInitType = value }; }
+    }
+    public IlEntry? Target
+    {
+        readonly get => _extras?.Target;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { Target = value } : _extras with { Target = value }; }
+    }
+    public int? FromLocal
+    {
+        readonly get => _extras?.FromLocal;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { FromLocal = value } : _extras with { FromLocal = value }; }
+    }
+    public ITypeSymbol? ExactClass
+    {
+        readonly get => _extras?.ExactClass;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { ExactClass = value } : _extras with { ExactClass = value }; }
+    }
+    public int? FreshLength
+    {
+        readonly get => _extras?.FreshLength;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { FreshLength = value } : _extras with { FreshLength = value }; }
+    }
+    public (IlEntry Index, long Factor)? Scaled
+    {
+        readonly get => _extras?.Scaled;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { Scaled = value } : _extras with { Scaled = value }; }
+    }
+    public IlEntry? Unboxed
+    {
+        readonly get => _extras?.Unboxed;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { Unboxed = value } : _extras with { Unboxed = value }; }
+    }
+    public IlDynamicMarker? Dynamic
+    {
+        readonly get => _extras?.Dynamic;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { Dynamic = value } : _extras with { Dynamic = value }; }
+    }
+}
+
 /// <summary>
 /// The IL front-end's method lowering (docs/adr/0010-il-frontend.md): basic blocks from branch targets
 /// and exception-region boundaries, an evaluation stack simulated at compile time, and stack values
@@ -63,6 +133,9 @@ internal sealed record IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Typ
 /// </summary>
 public sealed partial class FunctionCodeGen
 {
+    private static readonly string[] s_locNames = [.. Enumerable.Range(0, 64).Select(i => $"loc{i}")];
+    private static readonly List<(IlKind Kind, ITypeSymbol? Type, LLVMTypeRef LlvmType, LLVMValueRef Slot)> s_emptyEntry = [];
+
     private IlState? _il;
 
     private sealed class IlBlock(int start, int end, int first, int last)
@@ -127,6 +200,8 @@ public sealed partial class FunctionCodeGen
         /// <summary>Why a local has no slot: its type can't be laid out (reported only if an instruction uses it).</summary>
         public CompileError?[] LocalErrors { get; set; } = [];
         public List<(LLVMBasicBlockRef Block, IlClause Clause)> FinallyEnds { get; } = [];
+        public Stack<IlEntry> EvalStack { get; } = new(8);
+        public List<IlEntry> TransferValues { get; } = new(8);
         public IlInstruction Current { get; set; }
         // Prefixes apply to the next instruction.
         public ITypeSymbol? Constrained { get; set; }
@@ -166,7 +241,7 @@ public sealed partial class FunctionCodeGen
                 il.LocalErrors[i] = e;
                 continue;
             }
-            il.Locals[i] = _allocas.Alloca(storage, $"loc{i}");
+            il.Locals[i] = _allocas.Alloca(storage, (uint)i < (uint)s_locNames.Length ? s_locNames[i] : $"loc{i}");
             _allocas.Store(LlvmContext.Null(storage), il.Locals[i]);
             // -g: the PDB's names for the locals.
             if (_dbg?.Il is { } lines && !local.IsByRef && lines.LocalNames.TryGetValue(i, out var localName))
@@ -178,7 +253,7 @@ public sealed partial class FunctionCodeGen
         // Landing pads and dispatch chains up front: a filter's "rejected" edge and the handlers' entry
         // values must exist whatever the order of the regions in the body.
         foreach (var t in il.Trys) IlLandingPad(t);
-        il.Blocks[0].Entry = [];
+        il.Blocks[0].Entry = s_emptyEntry;
         _b.Br(il.Blocks[0].Llvm);
         if (il.Blocks.Count == 1 && body.Instructions[^1].Targets is null)
         {
@@ -371,7 +446,7 @@ public sealed partial class FunctionCodeGen
         _b.UnwindDest = _filterTry is not null ? FilterCatchAllPad()
             : block.Try is { } protectedBy ? IlLandingPad(protectedBy)
             : _coro is not null ? CoroutinePad() : default; // runtime-async: an escaping exception faults the task
-        _b.MayThrow = _m.MayThrow;
+        _b.MayThrow = _m.MayThrowDelegate;
         EnableTraceHook();
         // Entering a try whose record the first pass reads (outermost first; csrt_eh_enter ignores a
         // record that is linked in already: a branch back to the try's first instruction).
@@ -383,8 +458,9 @@ public sealed partial class FunctionCodeGen
                 _b.PositionAtEnd(entered);
             }
         // ECMA-335 III.1.7.5: a block reached by neither fall-through nor an earlier branch starts empty.
-        block.Entry ??= [];
-        var stack = new Stack<IlEntry>();
+        block.Entry ??= s_emptyEntry;
+        var stack = il.EvalStack;
+        stack.Clear();
         for (var e = 0; e < block.Entry.Count; e++)
         {
             var (kind, type, llvmType, slot) = block.Entry[e];
@@ -464,7 +540,7 @@ public sealed partial class FunctionCodeGen
     {
         if (stack.Count == 0)
         {
-            if (target.Entry is null) target.Entry = [];
+            if (target.Entry is null) target.Entry = s_emptyEntry;
             else if (target.Entry.Count != 0)
                 throw new IlException($"stack depth 0 at a branch to IL_{target.Start:X4}, which expects {target.Entry.Count}");
             return;
@@ -472,19 +548,26 @@ public sealed partial class FunctionCodeGen
         // A plain `ldftn` (`&M`) crossing a branch becomes its code pointer: csc pushes the function pointer
         // argument first and the cached-delegate check (ldsfld; dup; brtrue) comes after it. (A pointer that
         // feeds a delegate constructor never crosses one.)
-        var values = stack.Reverse().Select(v => v is { Kind: IlKind.MethodPtr, Target: null, Symbol: IMethodSymbol pointed }
-            ? new IlEntry(IlKind.Pointer, FunctionPointerTo(S(pointed), IlAt()), _m.Compilation.CreatePointerTypeSymbol(_m.Compilation.GetSpecialType(SpecialType.System_Void)))
-            : v).ToList(); // bottom first
+        var values = _il!.TransferValues;
+        values.Clear();
+        foreach (var v in stack)
+            values.Add(v is { Kind: IlKind.MethodPtr, Target: null, Symbol: IMethodSymbol pointed }
+                ? new IlEntry(IlKind.Pointer, FunctionPointerTo(S(pointed), IlAt()), _m.Compilation.CreatePointerTypeSymbol(_m.Compilation.GetSpecialType(SpecialType.System_Void)))
+                : v);
+        values.Reverse(); // bottom first
         if (target.Entry is null)
         {
             if (target.Emitted && values.Count > 0)
                 throw new IlException($"backward branch to IL_{target.Start:X4} with a non-empty stack");
-            target.Entry = [.. values.Select(v =>
+            var entry = new List<(IlKind Kind, ITypeSymbol? Type, LLVMTypeRef LlvmType, LLVMValueRef Slot)>(values.Count);
+            for (var i = 0; i < values.Count; i++)
             {
+                var v = values[i];
                 if (v.Kind is IlKind.MethodPtr or IlKind.Token) throw new IlException($"{v.Kind} value live across a branch");
                 var type = Native.LLVMTypeOf(v.Value);
-                return (v.Kind, v.Type, type, _allocas.Alloca(type, "stack"));
-            })];
+                entry.Add((v.Kind, v.Type, type, _allocas.Alloca(type, "stack")));
+            }
+            target.Entry = entry;
             target.Carried = IlCarry(values);
         }
         else

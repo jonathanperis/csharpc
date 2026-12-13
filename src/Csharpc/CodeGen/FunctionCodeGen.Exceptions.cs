@@ -179,12 +179,12 @@ public sealed partial class FunctionCodeGen
         _currentBlock = block;
         if (_filterRegion is not null)
         {
-            (_b.UnwindDest, _b.UnwindHook, _b.MayThrow) = (FilterCatchAllPad(), null, _m.MayThrow);
+            (_b.UnwindDest, _b.UnwindHook, _b.MayThrow) = (FilterCatchAllPad(), null, _m.MayThrowDelegate);
             return;
         }
         var tryRegion = ProtectingTry(block.EnclosingRegion);
         _b.UnwindDest = tryRegion is not null ? LandingPad(tryRegion) : _coro is not null ? CoroutinePad() : default;
-        _b.MayThrow = _m.MayThrow;
+        _b.MayThrow = _m.MayThrowDelegate;
         EnableTraceHook();
     }
 
