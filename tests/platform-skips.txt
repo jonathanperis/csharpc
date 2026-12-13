@@ -413,3 +413,4 @@ wasi 1884_process_start_cross_platform  WASI has no processes to start
 wasi 165_environment                    prints Environment.Is64BitProcess: False on wasm32
 wasi 1909_gc_4k_8k_size_classes         needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 1911_gc_concurrent_mutation_storm  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
+wasi 1915_environment_username_passwd  WASI has no user database: Environment.UserName there is $USER
