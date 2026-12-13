@@ -35,7 +35,8 @@ CSHARPC=("$DOTNET" "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" "${TARGET
 shims="$WORK/shims"; mkdir -p "$shims"
 "${CC[@]}" -O2 -c "$ROOT/tests/framework-native/shim.c" -o "$WORK/shim.o" || { echo "FAIL framework-native: could not build the test shim"; exit 1; }
 "$AR" rcs "$shims/libSystem.IO.Compression.Native.a" "$WORK/shim.o"
-for a in libbrotlienc.a libbrotlidec.a libbrotlicommon.a libz.a libzstd.a; do "$AR" rcs "$shims/$a"; done
+printf '' | "${CC[@]}" -O2 -x c -c - -o "$WORK/empty.o" || { echo "FAIL framework-native: could not build empty stub"; exit 1; }
+for a in libbrotlienc.a libbrotlidec.a libbrotlicommon.a libz.a libzstd.a; do "$AR" rcs "$shims/$a" "$WORK/empty.o"; done
 
 cp "$ROOT/tests/framework-native/ZipStored.cs" "$WORK/"
 (cd "$WORK" && "$DOTNET" run ZipStored.cs 2>/dev/null) | platform_expected > "$WORK/expected" \
