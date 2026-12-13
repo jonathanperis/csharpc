@@ -3382,7 +3382,7 @@ void csrt_gc_wait_for_pending_finalizers(void) {
 /// live heap (at least min_trigger) and the live heap (at least min_trigger / 2) using a 2 %–4 % overhead
 /// band so batch workloads keep their working set compact. Multi-threaded programs (servers) keep
 /// budget_floor at least min_trigger, target a 0.2 %–0.5 % pause-overhead band, and allow budget_floor
-/// to grow up to 3x min_trigger (unless CSRT_GC_TRIGGER_MB pinned it) while csrt_gc_idle_trim decays
+/// to grow up to 2x min_trigger (unless CSRT_GC_TRIGGER_MB pinned it) while csrt_gc_idle_trim decays
 /// burst budgets back to min_trigger when allocation goes quiet; growth_pct stays capped at 200 % so
 /// larger live sets scale proportionally and low-allocation servers still shrink to their live size.
 static void adapt_budget(struct timespec start, struct timespec end) {
@@ -3403,7 +3403,7 @@ static void adapt_budget(struct timespec start, struct timespec end) {
     size_t floor_min = mt ? g.min_trigger : g.min_trigger / 2;
     double low = mt ? 0.002 : 0.02;
     double high = mt ? 0.005 : 0.04;
-    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 3 * g.min_trigger : g.min_trigger;
+    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 2 * g.min_trigger : g.min_trigger;
     if (overhead < low) {
         if (g.growth_pct > 100) g.growth_pct -= 25;
         g.budget_floor = g.budget_floor > floor_min && g.budget_floor - floor_min > step ? g.budget_floor - step : floor_min;
