@@ -535,8 +535,8 @@ static void worker_loop(void) {
         // I/O poller (.NET Sockets) and catches the next work batch without a futex sleep/wake cycle.
         int other_active = s_workers - s_idle - s_blocked - s_spinning - s_waking - 1;
         bool cpus_busy = other_active + 1 >= s_cpus && __atomic_load_n(&s_solo_streak, __ATOMIC_RELAXED) < 16;
-        if (!got && poll && s_pool_spin_ns > 0 && s_waking == 0 && s_spinning < s_cpus) {
-            bool pause_spin = !cpus_busy && s_pausing == 0;
+        if (!got && poll && s_pool_spin_ns > 0 && s_waking == 0 && s_pausing == 0 && s_spinning < s_cpus) {
+            bool pause_spin = !cpus_busy;
             __atomic_store_n(&s_spinning, s_spinning + 1, __ATOMIC_RELEASE);
             if (pause_spin) s_pausing++;
             int64_t budget = s_pool_spin_budget_ns;
