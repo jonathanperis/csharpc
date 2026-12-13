@@ -516,6 +516,12 @@ volatile uint8_t csrt_gc_marking;
 __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log(void* value) { (void)value; }
 __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log_range(void* start, size_t bytes) { (void)start; (void)bytes; }
 #endif
+__attribute__((noinline)) CSRT_PRESERVE_MOST void csrt_gc_barrier(void* value) {
+    if (__builtin_expect(csrt_gc_marking, 0)) csrt_gc_log(value);
+}
+__attribute__((noinline)) CSRT_PRESERVE_MOST void csrt_gc_barrier_range(void* start, size_t bytes) {
+    if (__builtin_expect(csrt_gc_marking, 0)) csrt_gc_log_range(start, bytes);
+}
 #endif
 
 // ---------------------------------------------------------------------------------------------
@@ -3411,7 +3417,13 @@ static void adapt_budget(struct timespec start, struct timespec end) {
     size_t floor_min = mt ? g.min_trigger : g.min_trigger / 2;
     double low = mt ? 0.002 : 0.02;
     double high = mt ? 0.005 : 0.04;
+#if CSRT_HAS_CONCURRENT
+    // Concurrent cycles retain floating black garbage allocated during the cycle on top of the budget,
+    // so cap the adaptive floor at 1.5x min_trigger (48 MiB) instead of 2x (64 MiB) to bound peak RSS.
+    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? (3 * g.min_trigger) / 2 : g.min_trigger;
+#else
     size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 2 * g.min_trigger : g.min_trigger;
+#endif
     if (overhead < low) {
         if (g.growth_pct > 100) g.growth_pct -= 25;
         g.budget_floor = g.budget_floor > floor_min && g.budget_floor - floor_min > step ? g.budget_floor - step : floor_min;
@@ -3598,7 +3610,7 @@ CSRT_GC_NO_SANITIZE static void log_process(const LogBuffer* b, size_t count) {
 }
 
 /// The first run of an async method that returns nothing (async void) has ended: its frame is the top.
-void csrt_gc_frame_exit_top(void) {
+CSRT_PRESERVE_MOST void csrt_gc_frame_exit_top(void) {
     ThreadLog* t = tl_log;
     if (!t || t->depth == 0) return;
     if (t->depth <= RUNNING_FRAMES) csrt_gc_frame_exit(t->running[t->depth - 1]);
@@ -3606,7 +3618,7 @@ void csrt_gc_frame_exit_top(void) {
 }
 
 /// A coroutine frame starts running on this thread: csrt_coro_resume, or its creation (csrt_coro_alloc*).
-void csrt_gc_frame_enter(void* frame) {
+CSRT_PRESERVE_MOST void csrt_gc_frame_enter(void* frame) {
     ThreadLog* t = thread_log();
     if (t->depth < RUNNING_FRAMES) t->running[t->depth] = frame;
     else t->overflow = true;
@@ -3616,7 +3628,7 @@ void csrt_gc_frame_enter(void* frame) {
 /// ...and suspends, or finishes: logged for the marker while a cycle runs (it was written without
 /// barriers). Frames above it that never exited (an exception unwound through them) are popped too; a
 /// frame not on the stack (a first run whose frame LLVM put on the caller's stack) pops nothing.
-void csrt_gc_frame_exit(void* frame) {
+CSRT_PRESERVE_MOST void csrt_gc_frame_exit(void* frame) {
     ThreadLog* t = tl_log;
     if (!t) return;
     // A frame created by csrt_coro_alloc* is entered with its object and exited with what its first
@@ -3636,18 +3648,24 @@ void csrt_gc_frame_exit(void* frame) {
     __atomic_store_n(&b->count, b->count + 1, __ATOMIC_RELEASE);
 }
 
-/// The marker's side of the full buffers: true when it took one.
-static bool take_full_buffer(void) {
+/// The marker's side of the full buffers: drains one snapshot of all currently queued full buffers
+/// and returns the batch to cm_spare. Bounded to a finite snapshot so sustained mutation cannot turn
+/// pre-cleaning into an unbounded loop.
+static bool drain_full_snapshot(void) {
     pthread_mutex_lock(&cm_lock);
-    LogBuffer* b = cm_full;
-    if (b) cm_full = b->next;
+    LogBuffer* batch = cm_full;
+    cm_full = NULL;
     pthread_mutex_unlock(&cm_lock);
-    if (!b) return false;
-    log_process(b, b->count);
-    b->count = 0;
+    if (!batch) return false;
+    LogBuffer* tail = batch;
+    for (LogBuffer* b = batch; b; b = b->next) {
+        log_process(b, b->count);
+        b->count = 0;
+        tail = b;
+    }
     pthread_mutex_lock(&cm_lock);
-    b->next = cm_spare;
-    cm_spare = b;
+    tail->next = cm_spare;
+    cm_spare = batch;
     pthread_mutex_unlock(&cm_lock);
     return true;
 }
@@ -4001,14 +4019,14 @@ CSRT_GC_NO_SANITIZE static void* marker_main(void* arg) {
             }
         }
         pthread_mutex_unlock(&cm_lock);
-        // Concurrent marking and pre-cleaning: drain the initial mark stack, then process a bounded
-        // number of filled barrier buffers (stopping immediately if a mutator is waiting on cm_done)
-        // so sustained mutation cannot keep extending a cycle until mutators stall and retain a large
-        // floating-garbage heap. Remaining buffers are drained in cycle_finish.
+        // Concurrent marking and pre-cleaning: drain the initial mark stack, then drain up to two
+        // snapshots of filled barrier buffers (pass 0 drains everything queued during initial marking;
+        // pass 1 drains what arrived during pass 0 unless a mutator is waiting on cm_done). Bounded
+        // to two passes so sustained mutation cannot extend a cycle until mutators stall on cm_done.
         drain();
-        for (int preclean = 0; preclean < 32; preclean++) {
-            if (__atomic_load_n(&cm_waiters, __ATOMIC_RELAXED) != 0) break;
-            if (!take_full_buffer()) break;
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass > 0 && __atomic_load_n(&cm_waiters, __ATOMIC_RELAXED) != 0) break;
+            if (!drain_full_snapshot()) break;
             drain();
         }
         cycle_finish();

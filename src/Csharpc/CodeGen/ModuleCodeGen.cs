@@ -1665,9 +1665,24 @@ public sealed partial class ModuleCodeGen
             b.PositionAtEnd(b.AppendBlock(fn, "entry"));
             // --gc-concurrent: a resumed frame is running until it suspends again (gc.c, csrt_gc_frame_enter).
             var tracked = GcConcurrent && intrinsic == "llvm.coro.resume";
-            if (tracked) { var enter = Runtime("csrt_gc_frame_enter", Llvm.Void, Llvm.Ptr); b.Call(enter.Type, enter.Fn, [fn.Param(0)]); }
+            var preserveMost = tracked && UsePreserveMostForBarriers();
+            if (tracked)
+            {
+                var enter = Runtime("csrt_gc_frame_enter", Llvm.Void, Llvm.Ptr);
+                Llvm.AddFunctionAttribute(enter.Fn, "nounwind");
+                if (preserveMost) Native.LLVMSetFunctionCallConv(enter.Fn, PreserveMostCallConv);
+                var enterCall = b.Call(enter.Type, enter.Fn, [fn.Param(0)]);
+                if (preserveMost) Native.LLVMSetInstructionCallConv(enterCall, PreserveMostCallConv);
+            }
             b.Call(target.Type, target.Fn, [fn.Param(0)]);
-            if (tracked) { var exit = Runtime("csrt_gc_frame_exit", Llvm.Void, Llvm.Ptr); b.Call(exit.Type, exit.Fn, [fn.Param(0)]); }
+            if (tracked)
+            {
+                var exit = Runtime("csrt_gc_frame_exit", Llvm.Void, Llvm.Ptr);
+                Llvm.AddFunctionAttribute(exit.Fn, "nounwind");
+                if (preserveMost) Native.LLVMSetFunctionCallConv(exit.Fn, PreserveMostCallConv);
+                var exitCall = b.Call(exit.Type, exit.Fn, [fn.Param(0)]);
+                if (preserveMost) Native.LLVMSetInstructionCallConv(exitCall, PreserveMostCallConv);
+            }
             b.RetVoid();
         }
     }

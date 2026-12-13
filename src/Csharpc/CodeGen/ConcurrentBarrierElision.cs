@@ -39,22 +39,37 @@ public static class ConcurrentBarrierElision
     public static void Run(LLVMModuleRef module, TargetMachine target)
     {
         var log = NamedFunction(module, "csrt_gc_log");
+        var barrier = NamedFunction(module, "csrt_gc_barrier");
         var flag = NamedGlobal(module, "csrt_gc_marking");
-        var calls = new List<LLVMValueRef>();
+        var logCalls = new List<LLVMValueRef>();
+        var barrierCalls = new List<LLVMValueRef>();
+        HashSet<IntPtr>? fresh = null;
         if (!log.IsNull && !flag.IsNull)
         {
-            var fresh = FreshFunctions(module);
+            fresh = FreshFunctions(module);
             for (var use = LLVMGetFirstUse(log); use != 0; use = LLVMGetNextUse(use))
             {
                 var call = LLVMGetUser(use);
                 if (LLVMGetInstructionOpcode(call) == LLVMOpcode.Call && LLVMGetCalledValue(call).Handle == log.Handle
                     && IsFresh(LLVMGetOperand(call, 0), fresh, []))
-                    calls.Add(call);
+                    logCalls.Add(call);
             }
-            foreach (var call in calls) LLVMInstructionEraseFromParent(call);
+            foreach (var call in logCalls) LLVMInstructionEraseFromParent(call);
+        }
+        if (!barrier.IsNull)
+        {
+            fresh ??= FreshFunctions(module);
+            for (var use = LLVMGetFirstUse(barrier); use != 0; use = LLVMGetNextUse(use))
+            {
+                var call = LLVMGetUser(use);
+                if (LLVMGetInstructionOpcode(call) == LLVMOpcode.Call && LLVMGetCalledValue(call).Handle == barrier.Handle
+                    && IsFresh(LLVMGetOperand(call, 0), fresh, []))
+                    barrierCalls.Add(call);
+            }
+            foreach (var call in barrierCalls) LLVMInstructionEraseFromParent(call);
         }
         StripMarkers(module);
-        if (calls.Count == 0) return;
+        if (logCalls.Count == 0) return;
         LlvmModule.RunPasses(module, "simplifycfg", target);
         var dead = new List<LLVMValueRef>();
         for (var use = LLVMGetFirstUse(flag); use != 0; use = LLVMGetNextUse(use))
