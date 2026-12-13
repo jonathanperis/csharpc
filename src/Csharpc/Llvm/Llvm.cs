@@ -46,14 +46,70 @@ public sealed class LlvmContext : IDisposable
     public LLVMTypeRef F64 => _f64.IsNull ? _f64 = LLVMDoubleTypeInContext(Ref) : _f64;
     public LLVMTypeRef Void => _void.IsNull ? _void = LLVMVoidTypeInContext(Ref) : _void;
     /// <summary>The `token` type (coroutine ids, `token none`).</summary>
-    public LLVMTypeRef Token => LLVMTokenTypeInContext(Ref);
+    public LLVMTypeRef Token => _token.IsNull ? _token = LLVMTokenTypeInContext(Ref) : _token;
     /// <summary>LLVM 15+ uses opaque pointers: every managed reference is just <c>ptr</c>.</summary>
     public LLVMTypeRef Ptr => _ptr.IsNull ? _ptr = LLVMPointerTypeInContext(Ref, 0) : _ptr;
 
-    private LLVMTypeRef _i1, _i8, _i16, _i32, _i64, _f32, _f64, _void, _ptr;
+    private LLVMTypeRef _i1, _i8, _i16, _i32, _i64, _f32, _f64, _void, _token, _ptr;
+    private LLVMValueRef _true, _false;
+    private readonly Dictionary<nint, byte> _specialAlignments = [];
+    private HashSet<nint>? _floatLoadFunctions;
+    private readonly Dictionary<string, uint> _attrKinds = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Name, ulong Value), LLVMAttributeRef> _enumAttrs = [];
 
-    public LLVMTypeRef FunctionType(LLVMTypeRef ret, params LLVMTypeRef[] parameters) =>
-        LLVMFunctionType(ReturnCarrier(ret), parameters, (uint)parameters.Length, 0);
+    /// <summary>
+    /// Required load/store alignment override for <paramref name="type"/>: 1 when it holds a vector
+    /// (Vector128&lt;T&gt; accesses are unaligned like RyuJIT MOVUPS), 8 when it holds an i128 (objects
+    /// and boxes are 8-aligned), or 0 for default ABI alignment. Cached per uniqued LLVM type.
+    /// </summary>
+    internal byte SpecialAlignment(LLVMTypeRef type)
+    {
+        var h = type.Handle;
+        if (h == _ptr.Handle || h == _i32.Handle || h == _i64.Handle || h == _i8.Handle
+            || h == _i1.Handle || h == _i16.Handle || h == _f64.Handle || h == _f32.Handle)
+            return 0;
+        if (_specialAlignments.TryGetValue(h, out var cached)) return cached;
+        var align = ComputeSpecialAlignment(type);
+        _specialAlignments[h] = align;
+        return align;
+    }
+
+    private static byte ComputeSpecialAlignment(LLVMTypeRef type) => type.Kind switch
+    {
+        LLVMTypeKind.Vector => 1,
+        LLVMTypeKind.Integer => type.IntWidth == 128 ? (byte)8 : (byte)0,
+        LLVMTypeKind.Array => ComputeSpecialAlignment(LLVMGetElementType(type)),
+        LLVMTypeKind.Struct => ComputeStructAlignment(type),
+        _ => 0,
+    };
+
+    private static byte ComputeStructAlignment(LLVMTypeRef type)
+    {
+        byte result = 0;
+        for (uint i = 0, n = LLVMCountStructElementTypes(type); i < n; i++)
+        {
+            var a = ComputeSpecialAlignment(LLVMStructGetTypeAtIndex(type, i));
+            if (a == 1) return 1;
+            if (a == 8) result = 8;
+        }
+        return result;
+    }
+
+    private static readonly HashSet<nint> s_emptyHandles = [];
+
+    internal void NoteFloatLoad(LLVMValueRef fn)
+    {
+        if (!fn.IsNull) (_floatLoadFunctions ??= []).Add(fn.Handle);
+    }
+
+    internal IReadOnlySet<nint> FloatLoadFunctions => _floatLoadFunctions ?? s_emptyHandles;
+
+    public unsafe LLVMTypeRef FunctionType(LLVMTypeRef ret, params ReadOnlySpan<LLVMTypeRef> parameters)
+    {
+        var carried = ReturnCarrier(ret);
+        fixed (LLVMTypeRef* p = parameters)
+            return LLVMFunctionTypePtr(carried, p, (uint)parameters.Length, 0);
+    }
 
     /// <summary>
     /// x86-64 (#619): LLVM returns a first-class aggregate's first two floating-point or vector members in XMM0/XMM1 and the next
@@ -82,6 +138,9 @@ public sealed class LlvmContext : IDisposable
         _carried[carrier.Handle] = type;
         return _carriers[type.Handle] = carrier;
     }
+
+    /// <summary>True once at least one x87-free return carrier type exists in this context.</summary>
+    public bool HasCarriedReturnTypes => _carried.Count > 0;
 
     /// <summary>The type a carrier stands for, if <paramref name="type"/> is one.</summary>
     public bool TryGetCarried(LLVMTypeRef type, out LLVMTypeRef carried) => _carried.TryGetValue(type.Handle, out carried);
@@ -116,16 +175,25 @@ public sealed class LlvmContext : IDisposable
         _ => type,
     };
 
-    public LLVMTypeRef VarArgFunctionType(LLVMTypeRef ret, params LLVMTypeRef[] parameters) =>
-        LLVMFunctionType(ret, parameters, (uint)parameters.Length, 1);
+    public unsafe LLVMTypeRef VarArgFunctionType(LLVMTypeRef ret, params ReadOnlySpan<LLVMTypeRef> parameters)
+    {
+        fixed (LLVMTypeRef* p = parameters)
+            return LLVMFunctionTypePtr(ret, p, (uint)parameters.Length, 1);
+    }
 
-    public LLVMTypeRef Struct(params LLVMTypeRef[] elements) =>
-        LLVMStructTypeInContext(Ref, elements, (uint)elements.Length, 0);
+    public unsafe LLVMTypeRef Struct(params ReadOnlySpan<LLVMTypeRef> elements)
+    {
+        fixed (LLVMTypeRef* p = elements)
+            return LLVMStructTypeInContextPtr(Ref, p, (uint)elements.Length, 0);
+    }
 
     public LLVMTypeRef NamedStruct(string name) => LLVMStructCreateNamed(Ref, name);
 
-    public static void SetBody(LLVMTypeRef structType, params LLVMTypeRef[] elements) =>
-        LLVMStructSetBody(structType, elements, (uint)elements.Length, 0);
+    public static unsafe void SetBody(LLVMTypeRef structType, params ReadOnlySpan<LLVMTypeRef> elements)
+    {
+        fixed (LLVMTypeRef* p = elements)
+            LLVMStructSetBodyPtr(structType, p, (uint)elements.Length, 0);
+    }
 
     public static LLVMTypeRef Array(LLVMTypeRef element, ulong count) => LLVMArrayType2(element, count);
 
@@ -133,17 +201,26 @@ public sealed class LlvmContext : IDisposable
     public LLVMValueRef ConstUInt(LLVMTypeRef type, ulong value) => LLVMConstInt(type, value, 0);
     public static LLVMValueRef ConstReal(LLVMTypeRef type, double value) => LLVMConstReal(type, value);
     public static LLVMValueRef Null(LLVMTypeRef type) => LLVMConstNull(type);
-    public LLVMValueRef True => ConstInt(I1, 1);
-    public LLVMValueRef False => ConstInt(I1, 0);
+    public LLVMValueRef True => _true.IsNull ? _true = ConstInt(I1, 1) : _true;
+    public LLVMValueRef False => _false.IsNull ? _false = ConstInt(I1, 0) : _false;
 
-    public LLVMValueRef ConstStruct(params LLVMValueRef[] values) =>
-        LLVMConstStructInContext(Ref, values, (uint)values.Length, 0);
+    public unsafe LLVMValueRef ConstStruct(params ReadOnlySpan<LLVMValueRef> values)
+    {
+        fixed (LLVMValueRef* p = values)
+            return LLVMConstStructInContextPtr(Ref, p, (uint)values.Length, 0);
+    }
 
-    public static LLVMValueRef ConstNamedStruct(LLVMTypeRef type, params LLVMValueRef[] values) =>
-        LLVMConstNamedStruct(type, values, (uint)values.Length);
+    public static unsafe LLVMValueRef ConstNamedStruct(LLVMTypeRef type, params ReadOnlySpan<LLVMValueRef> values)
+    {
+        fixed (LLVMValueRef* p = values)
+            return LLVMConstNamedStructPtr(type, p, (uint)values.Length);
+    }
 
-    public static LLVMValueRef ConstArray(LLVMTypeRef element, params LLVMValueRef[] values) =>
-        LLVMConstArray2(element, values, (ulong)values.Length);
+    public static unsafe LLVMValueRef ConstArray(LLVMTypeRef element, params ReadOnlySpan<LLVMValueRef> values)
+    {
+        fixed (LLVMValueRef* p = values)
+            return LLVMConstArray2Ptr(element, p, (ulong)values.Length);
+    }
 
     /// <summary>An [N x i8] constant of raw bytes (no terminator).</summary>
     public unsafe LLVMValueRef ConstBytes(byte[] bytes)
@@ -157,12 +234,20 @@ public sealed class LlvmContext : IDisposable
         fixed (byte* p = bytes) return LLVMConstStringInContext(Ref, p, (uint)bytes.Length, 0);
     }
 
-    /// <summary>Adds an enum attribute at an attribute index (0 = return value, i + 1 = parameter i).</summary>
-    public void AddAttributeAt(LLVMValueRef fn, uint index, string name)
+    private LLVMAttributeRef EnumAttribute(string name, ulong value = 0)
     {
-        var kind = LLVMGetEnumAttributeKindForName(name, (nuint)name.Length);
-        LLVMAddAttributeAtIndex(fn, index, LLVMCreateEnumAttribute(Ref, kind, 0));
+        var key = (name, value);
+        if (_enumAttrs.TryGetValue(key, out var cached)) return cached;
+        if (!_attrKinds.TryGetValue(name, out var kind))
+            _attrKinds[name] = kind = LLVMGetEnumAttributeKindForName(name, (nuint)name.Length);
+        var attr = LLVMCreateEnumAttribute(Ref, kind, value);
+        _enumAttrs[key] = attr;
+        return attr;
     }
+
+    /// <summary>Adds an enum attribute at an attribute index (0 = return value, i + 1 = parameter i).</summary>
+    public void AddAttributeAt(LLVMValueRef fn, uint index, string name) =>
+        LLVMAddAttributeAtIndex(fn, index, EnumAttribute(name));
 
     public void AddStringFunctionAttribute(LLVMValueRef fn, string key, string value)
     {
@@ -170,24 +255,15 @@ public sealed class LlvmContext : IDisposable
         LLVMAddAttributeAtIndex(fn, uint.MaxValue /* LLVMAttributeFunctionIndex */, attribute);
     }
 
-    public void AddFunctionAttribute(LLVMValueRef fn, string name, ulong value = 0)
-    {
-        var kind = LLVMGetEnumAttributeKindForName(name, (nuint)name.Length);
-        LLVMAddAttributeAtIndex(fn, uint.MaxValue /* LLVMAttributeFunctionIndex */, LLVMCreateEnumAttribute(Ref, kind, value));
-    }
+    public void AddFunctionAttribute(LLVMValueRef fn, string name, ulong value = 0) =>
+        LLVMAddAttributeAtIndex(fn, uint.MaxValue /* LLVMAttributeFunctionIndex */, EnumAttribute(name, value));
 
     /// <summary>Adds an enum attribute (e.g. "zeroext") to parameter <paramref name="index"/> (0-based).</summary>
-    public void AddParameterAttribute(LLVMValueRef fn, uint index, string name)
-    {
-        var kind = LLVMGetEnumAttributeKindForName(name, (nuint)name.Length);
-        LLVMAddAttributeAtIndex(fn, index + 1, LLVMCreateEnumAttribute(Ref, kind, 0));
-    }
+    public void AddParameterAttribute(LLVMValueRef fn, uint index, string name) =>
+        LLVMAddAttributeAtIndex(fn, index + 1, EnumAttribute(name));
 
-    public void AddReturnAttribute(LLVMValueRef fn, string name)
-    {
-        var kind = LLVMGetEnumAttributeKindForName(name, (nuint)name.Length);
-        LLVMAddAttributeAtIndex(fn, 0 /* LLVMAttributeReturnIndex */, LLVMCreateEnumAttribute(Ref, kind, 0));
-    }
+    public void AddReturnAttribute(LLVMValueRef fn, string name) =>
+        LLVMAddAttributeAtIndex(fn, 0 /* LLVMAttributeReturnIndex */, EnumAttribute(name));
 
     private bool _disposed;
 

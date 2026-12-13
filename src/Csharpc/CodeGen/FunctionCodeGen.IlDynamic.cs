@@ -250,8 +250,17 @@ public sealed partial class FunctionCodeGen
     private bool IlCarries(IlEntry e) => e.Dynamic is not null
         || ((e is { Kind: IlKind.Ref, Symbol: ITypeSymbol } || e.Constant is not null) && IlHasDynamicSites);
 
-    private IlEntry?[]? IlCarry(List<IlEntry> values) =>
-        values.Any(IlCarries) ? [.. values.Select(v => IlCarries(v) ? v : null)] : null;
+    private IlEntry?[]? IlCarry(List<IlEntry> values)
+    {
+        var any = false;
+        for (var i = 0; i < values.Count; i++)
+            if (IlCarries(values[i])) { any = true; break; }
+        if (!any) return null;
+        var carried = new IlEntry?[values.Count];
+        for (var i = 0; i < values.Count; i++)
+            if (IlCarries(values[i])) carried[i] = values[i];
+        return carried;
+    }
 
     private void IlCheckCarried(IlBlock target, List<IlEntry> values)
     {
@@ -265,7 +274,7 @@ public sealed partial class FunctionCodeGen
                     throw new IlException($"a dynamic call site merged with another value at IL_{target.Start:X4}");
                 continue;
             }
-            if (expected is not null && (!SymbolEqualityComparer.Default.Equals(expected.Symbol, actual.Symbol) || !Equals(expected.Constant, actual.Constant)))
+            if (expected is { } exp && (!SymbolEqualityComparer.Default.Equals(exp.Symbol, actual.Symbol) || !Equals(exp.Constant, actual.Constant)))
             {
                 if (target.Emitted) throw new IlException($"a constant or 'typeof' operand of a dynamic call merged with another value at IL_{target.Start:X4}");
                 target.Carried![i] = null;

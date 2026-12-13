@@ -798,6 +798,9 @@ public sealed partial class ModuleCodeGen
     /// <summary>False for callees known not to unwind (LLVM intrinsics, libm, most of csrt): no invoke needed.</summary>
     public bool MayThrow(LLVMValueRef callee) => !_noThrow.Contains(callee.Handle);
 
+    private Func<LLVMValueRef, bool>? _mayThrowDelegate;
+    internal Func<LLVMValueRef, bool> MayThrowDelegate => _mayThrowDelegate ??= MayThrow;
+
     /// <summary>Declares an LLVM intrinsic or libm function, e.g. "llvm.sqrt.f64" or "pow".</summary>
     public LoweredFunction Intrinsic(string name, LLVMTypeRef ret, params LLVMTypeRef[] parameters) =>
         Runtime(name, ret, parameters);

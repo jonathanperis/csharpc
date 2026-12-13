@@ -29,7 +29,7 @@ public sealed partial class FunctionCodeGen
         // IL instead would take minutes and still need Reflection.Emit. Fail here, before any of it is lowered.
         if (method.ContainingType is { Name: "Binder", ContainingNamespace: { Name: "RuntimeBinder", ContainingNamespace: { Name: "CSharp", ContainingNamespace.Name: "Microsoft" } } })
             throw new IlException($"'dynamic' in compiled code (the call site of Microsoft.CSharp.RuntimeBinder.Binder.{method.Name}): csharpc binds the call sites csc creates, and this one isn't one of them");
-        var args = new IlEntry[method.Parameters.Length];
+        var args = method.Parameters.IsEmpty ? [] : new IlEntry[method.Parameters.Length];
         for (var i = args.Length - 1; i >= 0; i--) args[i] = stack.Count > 0 ? stack.Pop() : throw new IlException("evaluation stack underflow");
         // A [ShadowInstance] static standing for an instance method of a value type takes the receiver by value, while the IL
         // pushed its address (`ldloca; call instance UInt128::get_Lower()`): load it, or an i128/primitive receiver would get the
@@ -46,7 +46,14 @@ public sealed partial class FunctionCodeGen
             return;
         }
 
-        if (args.Any(a => a is { Kind: IlKind.Ref, Symbol: ITypeSymbol } or { Kind: IlKind.Ref, FromLocal: not null }))
+        var hasTypeofArg = false;
+        for (var i = 0; i < args.Length; i++)
+            if (args[i] is { Kind: IlKind.Ref, Symbol: ITypeSymbol } or { Kind: IlKind.Ref, FromLocal: not null })
+            {
+                hasTypeofArg = true;
+                break;
+            }
+        if (hasTypeofArg)
         {
             // An argument is a typeof(X) or a local assigned one; one round per position of the longest list.
             var known = args.Select(IlKnownTypeofValues).ToArray();
@@ -69,7 +76,7 @@ public sealed partial class FunctionCodeGen
         }
         if (method.MethodKind == MethodKind.Constructor)
         {
-            IlConstructorCall(method, receiver!, args);
+            IlConstructorCall(method, receiver!.Value, args);
             return;
         }
         // `box T; callvirt IFace::M` once T is known (the framework's AppendFormattedWithTempSpace<T>: ((ISpanFormattable)value).TryFormat): the
@@ -186,7 +193,7 @@ public sealed partial class FunctionCodeGen
         var baseCall = !isVirtual && receiver is { IsThis: true } && (method.IsVirtual || method.IsOverride || method.IsAbstract);
         if (constrained is null && TryDirectIlUserCall(method, mapped, receiver, args, isVirtual && !baseCall, baseCall, out var directResult))
             return directResult;
-        var instance = receiver is null ? null : IlReceiver(method, receiver, constrained, baseCall);
+        var instance = receiver is { } rec ? IlReceiver(method, rec, constrained, baseCall) : null;
         // An interface call on an array (IL converts T[] / Array to IList implicitly, without an instruction):
         // the arrays' interface maps must include it, as for a source conversion.
         if (receiver is { Type: { } receiverType } && !method.IsStatic && method.ContainingType.TypeKind == TypeKind.Interface
@@ -199,8 +206,8 @@ public sealed partial class FunctionCodeGen
         if (args is [{ Constant: string typeName }, ..] && IsGetTypeByName(method)) _m.NoteTypeByName(typeName);
         var reflectedKnown = false;
         if (receiver is { Symbol: ITypeSymbol reflected }) { reflectedKnown = true; NoteReflectedType(method, S(reflected), args is [{ Constant: string name }, ..] ? name : null); }
-        else if (receiver is { FromLocal: not null } && method.ContainingType is { Name: "Type" or "TypeInfo" })
-            foreach (var known in IlKnownTypeofValues(receiver)) { reflectedKnown = true; NoteReflectedType(method, S(known), args is [{ Constant: string name }, ..] ? name : null); }
+        else if (receiver is { FromLocal: not null } recLocal && method.ContainingType is { Name: "Type" or "TypeInfo" })
+            foreach (var known in IlKnownTypeofValues(recLocal)) { reflectedKnown = true; NoteReflectedType(method, S(known), args is [{ Constant: string name }, ..] ? name : null); }
         // `Type t = cond ? typeof(A<>) : typeof(B<>); t.MakeGenericType(...)`: the value went through a merge, so every open generic
         // definition the method names with typeof is a candidate.
         if (!reflectedKnown && method.Name == "MakeGenericType" && method.ContainingType is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
@@ -338,21 +345,22 @@ public sealed partial class FunctionCodeGen
             }
         }
         var hasThis = ModuleCodeGen.HasThis(mapped);
-        if (hasThis != (receiver is not null)) return false;
-        if (hasThis && owner.IsValueType && receiver!.Kind is not (IlKind.ByRef or IlKind.Pointer or IlKind.NativeInt or IlKind.Value)) return false;
-        if (hasThis && !owner.IsValueType && receiver!.Kind != IlKind.Ref) return false;
+        if (hasThis != receiver.HasValue) return false;
+        if (hasThis && owner.IsValueType && receiver!.Value.Kind is not (IlKind.ByRef or IlKind.Pointer or IlKind.NativeInt or IlKind.Value)) return false;
+        if (hasThis && !owner.IsValueType && receiver!.Value.Kind != IlKind.Ref) return false;
 
         var offset = hasThis ? 1 : 0;
         var callArgs = new LLVMValueRef[offset + mapped.Parameters.Length];
         LLVMValueRef self = default;
         if (hasThis)
         {
+            var recVal = receiver!.Value;
             if (owner.IsValueType)
-                self = receiver!.Kind == IlKind.Value ? Spill(IlTyped(receiver, method.ContainingType)) : IlAddress(receiver);
+                self = recVal.Kind == IlKind.Value ? Spill(IlTyped(recVal, method.ContainingType)) : IlAddress(recVal);
             else
             {
-                self = IlRef(receiver!);
-                if (!(baseCall || receiver!.NonNull)) NullCheck(self);
+                self = IlRef(recVal);
+                if (!(baseCall || recVal.NonNull)) NullCheck(self);
             }
             callArgs[0] = self;
         }
@@ -386,10 +394,10 @@ public sealed partial class FunctionCodeGen
         else callValue = dispatch ? VirtualCall(mapped, self, callArgs) : DirectCall(mapped, callArgs);
 
         result = method.ReturnsVoid ? null : IlPush(callValue, method.ReturnType);
-        if (result is { Kind: IlKind.Ref, ExactClass: null }
+        if (result is { Kind: IlKind.Ref, ExactClass: null } resVal
             && mapped is { IsStatic: true, Parameters.IsEmpty: true, IsGenericMethod: false }
             && _m.ExactStaticGetterClass(mapped) is { } exactReturn)
-            result = result with { ExactClass = exactReturn };
+            result = resVal with { ExactClass = exactReturn };
         return true;
     }
 
@@ -734,10 +742,10 @@ public sealed partial class FunctionCodeGen
             // `d.Target as SomeDelegate` (System.Linq.Expressions' CallInstruction.TryGetLightLambdaTarget): csharpc's
             // closure objects aren't .NET's display classes (Delegate.Target refuses them), but neither is a
             // delegate, so a test for a delegate type answers the same with the raw target.
-            case ("System.Delegate", "get_Target") when receiver is not null && _ilIndex + 1 < IlBody.Instructions.Length
+            case ("System.Delegate", "get_Target") when receiver is { } delRec && _ilIndex + 1 < IlBody.Instructions.Length
                 && IlBody.Instructions[_ilIndex + 1] is { OpCode: ILOpCode.Isinst } next
                 && S(ResolveIlType(next.Token)) is INamedTypeSymbol { TypeKind: TypeKind.Delegate }:
-                return new IlEntry(IlKind.Ref, LastDelegateField(IlRef(receiver), 1), method.ReturnType);
+                return new IlEntry(IlKind.Ref, LastDelegateField(IlRef(delRec), 1), method.ReturnType);
             // methodof / fieldof (expression trees compiled by csc): the member's standalone reflection record
             // (ModuleCodeGen.MemberRecords.cs). The RuntimeTypeHandle overloads name the declaring generic
             // instantiation, which substitution has already applied.
@@ -756,10 +764,10 @@ public sealed partial class FunctionCodeGen
             }
             // typeof(T).IsValueType after monomorphization (ImmutableExtensions.IsValueType<T>(), generic fast paths).
             // typeof(X).TypeHandle: the handle keeps X known, for RuntimeHelpers.RunClassConstructor next.
-            case ("System.Type", "get_TypeHandle") when receiver is { Kind: IlKind.Ref, Symbol: ITypeSymbol handled0 } && handled0 is not ITypeParameterSymbol && !_m.IsCanonDependent(S(handled0)):
-                return IlPush(CallCoreLib("TypeHandles", "HandleOf", IlRef(receiver)), method.ReturnType) with { Symbol = S(handled0) };
-            case ("System.Type", "get_TypeHandle") when receiver is { Kind: IlKind.Ref, CanonClassInitType: INamedTypeSymbol canonHandled }:
-                return IlPush(CallCoreLib("TypeHandles", "HandleOf", IlRef(receiver)), method.ReturnType) with { CanonClassInitType = canonHandled };
+            case ("System.Type", "get_TypeHandle") when receiver is { Kind: IlKind.Ref, Symbol: ITypeSymbol handled0 } recH0 && handled0 is not ITypeParameterSymbol && !_m.IsCanonDependent(S(handled0)):
+                return IlPush(CallCoreLib("TypeHandles", "HandleOf", IlRef(recH0)), method.ReturnType) with { Symbol = S(handled0) };
+            case ("System.Type", "get_TypeHandle") when receiver is { Kind: IlKind.Ref, CanonClassInitType: INamedTypeSymbol canonHandled } recCanon:
+                return IlPush(CallCoreLib("TypeHandles", "HandleOf", IlRef(recCanon)), method.ReturnType) with { CanonClassInitType = canonHandled };
             case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Value, Symbol: INamedTypeSymbol cctorOfHandle }] && !_m.IsCanonDependent(S(cctorOfHandle)):
                 EnsureClassInitialized(cctorOfHandle);
                 return handled;

@@ -15,6 +15,9 @@ public sealed class TypeSubstitution
     private readonly Dictionary<ITypeParameterSymbol, ITypeSymbol> _map = new(SymbolEqualityComparer.Default);
     private readonly Compilation _compilation;
     private Dictionary<ITypeSymbol, ITypeSymbol>? _typeCache;
+    private Dictionary<IMethodSymbol, IMethodSymbol>? _methodCache;
+    private Dictionary<IFieldSymbol, IFieldSymbol>? _fieldCache;
+    private Dictionary<IPropertySymbol, IPropertySymbol>? _propertyCache;
 
     private TypeSubstitution(Compilation compilation) => _compilation = compilation;
 
@@ -135,12 +138,17 @@ public sealed class TypeSubstitution
     public IMethodSymbol Apply(IMethodSymbol method)
     {
         if (IsIdentity) return method;
+        if (_methodCache is not null && _methodCache.TryGetValue(method, out var cached)) return cached;
         var result = method;
         if (method.ContainingType is { } ct && Apply(ct) is INamedTypeSymbol newType && !SymbolEqualityComparer.Default.Equals(newType, ct))
         {
             var definition = method.OriginalDefinition;
-            result = newType.GetMembers(method.Name).OfType<IMethodSymbol>()
-                .First(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, definition));
+            foreach (var member in newType.GetMembers(method.Name))
+                if (member is IMethodSymbol m && SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, definition))
+                {
+                    result = m;
+                    break;
+                }
         }
         if (method.IsGenericMethod)
         {
@@ -161,32 +169,58 @@ public sealed class TypeSubstitution
             if (!ReferenceEquals(result, method) || newArgs is not null)
                 result = result.ConstructedFrom.Construct(newArgs ?? [.. typeArgs]);
         }
+        (_methodCache ??= new(ReferenceEqualityComparer.Instance))[method] = result;
         return result;
     }
 
     public IFieldSymbol Apply(IFieldSymbol field)
     {
-        if (IsIdentity || field.ContainingType is not { } ct || Apply(ct) is not INamedTypeSymbol newType
-            || SymbolEqualityComparer.Default.Equals(newType, ct)) return field;
-        if (ct.IsTupleType)
+        if (IsIdentity) return field;
+        if (_fieldCache is not null && _fieldCache.TryGetValue(field, out var cached)) return cached;
+        IFieldSymbol result = field;
+        if (field.ContainingType is { } ct && Apply(ct) is INamedTypeSymbol newType
+            && !SymbolEqualityComparer.Default.Equals(newType, ct))
         {
-            // Named tuple elements (`t.Value`) alias ValueTuple's ItemN fields; substitution may drop the names.
-            var item = (field.CorrespondingTupleField ?? field).Name;
-            return newType.GetMembers(item).OfType<IFieldSymbol>().FirstOrDefault()
-                ?? newType.GetMembers(field.Name).OfType<IFieldSymbol>().First();
+            if (ct.IsTupleType)
+            {
+                // Named tuple elements (`t.Value`) alias ValueTuple's ItemN fields; substitution may drop the names.
+                var item = (field.CorrespondingTupleField ?? field).Name;
+                result = newType.GetMembers(item).OfType<IFieldSymbol>().FirstOrDefault()
+                    ?? newType.GetMembers(field.Name).OfType<IFieldSymbol>().First();
+            }
+            else
+            {
+                var definition = field.OriginalDefinition;
+                foreach (var member in newType.GetMembers(field.Name))
+                    if (member is IFieldSymbol f && SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, definition))
+                    {
+                        result = f;
+                        break;
+                    }
+            }
         }
-        var definition = field.OriginalDefinition;
-        return newType.GetMembers(field.Name).OfType<IFieldSymbol>()
-            .First(f => SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, definition));
+        (_fieldCache ??= new(ReferenceEqualityComparer.Instance))[field] = result;
+        return result;
     }
 
     public IPropertySymbol Apply(IPropertySymbol property)
     {
-        if (IsIdentity || property.ContainingType is not { } ct || Apply(ct) is not INamedTypeSymbol newType
-            || SymbolEqualityComparer.Default.Equals(newType, ct)) return property;
-        var definition = property.OriginalDefinition;
-        return newType.GetMembers(property.Name).OfType<IPropertySymbol>()
-            .First(p => SymbolEqualityComparer.Default.Equals(p.OriginalDefinition, definition));
+        if (IsIdentity) return property;
+        if (_propertyCache is not null && _propertyCache.TryGetValue(property, out var cached)) return cached;
+        IPropertySymbol result = property;
+        if (property.ContainingType is { } ct && Apply(ct) is INamedTypeSymbol newType
+            && !SymbolEqualityComparer.Default.Equals(newType, ct))
+        {
+            var definition = property.OriginalDefinition;
+            foreach (var member in newType.GetMembers(property.Name))
+                if (member is IPropertySymbol p && SymbolEqualityComparer.Default.Equals(p.OriginalDefinition, definition))
+                {
+                    result = p;
+                    break;
+                }
+        }
+        (_propertyCache ??= new(ReferenceEqualityComparer.Instance))[property] = result;
+        return result;
     }
 
     /// <summary>

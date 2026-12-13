@@ -29,8 +29,11 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     public LLVMValueRef Ret(LLVMValueRef value)
     {
         // A function returning an x87-free carrier (LlvmContext.ReturnCarrier, #619) returns its value through it.
-        var returnType = LLVMGetReturnType(LLVMGlobalGetValueType(LLVMGetBasicBlockParent(InsertBlock)));
-        if (Context.TryGetCarried(returnType, out _) && value.Type.Handle != returnType.Handle) value = Recast(value, returnType);
+        if (Context.HasCarriedReturnTypes)
+        {
+            var returnType = LLVMGetReturnType(LLVMGlobalGetValueType(LLVMGetBasicBlockParent(InsertBlock)));
+            if (Context.TryGetCarried(returnType, out _) && value.Type.Handle != returnType.Handle) value = Recast(value, returnType);
+        }
         return LLVMBuildRet(Ref, value);
     }
 
@@ -77,74 +80,86 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     }
 
     // Arithmetic
-    public LLVMValueRef BinOp(LLVMOpcode op, LLVMValueRef lhs, LLVMValueRef rhs, string name = "")
+    public unsafe LLVMValueRef BinOp(LLVMOpcode op, LLVMValueRef lhs, LLVMValueRef rhs, string name = "")
     {
         if (op is LLVMOpcode.FAdd or LLVMOpcode.FSub or LLVMOpcode.FMul or LLVMOpcode.FDiv
             && Csharpc.CodeGen.NanFolding.LiteralIdentity(op, lhs, rhs) is var (identity, negate) && !identity.IsNull)
             return negate ? FNeg(identity) : identity;
-        var result = LLVMBuildBinOp(Ref, op, lhs, rhs, name);
+        LLVMValueRef result;
+        if (name.Length == 0) { fixed (byte* empty = "\0"u8) result = LLVMBuildBinOpPtr(Ref, op, lhs, rhs, empty); }
+        else result = LLVMBuildBinOp(Ref, op, lhs, rhs, name);
         // Two constant operands: LLVM folded it, with its own NaN rules rather than the target's (#538).
         return op is LLVMOpcode.FAdd or LLVMOpcode.FSub or LLVMOpcode.FMul or LLVMOpcode.FDiv or LLVMOpcode.FRem && LLVMIsAInstruction(result).IsNull
             ? Csharpc.CodeGen.NanFolding.FixFolded(result, op == LLVMOpcode.FRem, lhs, rhs) : result;
     }
-    public LLVMValueRef Neg(LLVMValueRef v) => LLVMBuildNeg(Ref, v, "");
-    public LLVMValueRef FNeg(LLVMValueRef v) => LLVMBuildFNeg(Ref, v, "");
-    public LLVMValueRef Not(LLVMValueRef v) => LLVMBuildNot(Ref, v, "");
-    public LLVMValueRef ICmp(LLVMIntPredicate op, LLVMValueRef lhs, LLVMValueRef rhs, string name = "") =>
-        LLVMBuildICmp(Ref, op, lhs, rhs, name);
-    public LLVMValueRef FCmp(LLVMRealPredicate op, LLVMValueRef lhs, LLVMValueRef rhs, string name = "") =>
-        LLVMBuildFCmp(Ref, op, lhs, rhs, name);
+    public unsafe LLVMValueRef Neg(LLVMValueRef v) { fixed (byte* empty = "\0"u8) return LLVMBuildNegPtr(Ref, v, empty); }
+    public unsafe LLVMValueRef FNeg(LLVMValueRef v) { fixed (byte* empty = "\0"u8) return LLVMBuildFNegPtr(Ref, v, empty); }
+    public unsafe LLVMValueRef Not(LLVMValueRef v) { fixed (byte* empty = "\0"u8) return LLVMBuildNotPtr(Ref, v, empty); }
+    public unsafe LLVMValueRef ICmp(LLVMIntPredicate op, LLVMValueRef lhs, LLVMValueRef rhs, string name = "")
+    {
+        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildICmpPtr(Ref, op, lhs, rhs, empty); }
+        return LLVMBuildICmp(Ref, op, lhs, rhs, name);
+    }
+    public unsafe LLVMValueRef FCmp(LLVMRealPredicate op, LLVMValueRef lhs, LLVMValueRef rhs, string name = "")
+    {
+        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildFCmpPtr(Ref, op, lhs, rhs, empty); }
+        return LLVMBuildFCmp(Ref, op, lhs, rhs, name);
+    }
     // A float the builder folds from constant bits is held as .NET holds a float constant: a signaling NaN quieted (#551).
-    public LLVMValueRef Cast(LLVMOpcode op, LLVMValueRef value, LLVMTypeRef dest) => op == LLVMOpcode.BitCast && value.Type.Kind == LLVMTypeKind.Integer
-        ? Csharpc.CodeGen.NanFolding.QuietScalarFloat(LLVMBuildCast(Ref, op, value, dest, "")) : LLVMBuildCast(Ref, op, value, dest, "");
-    public LLVMValueRef Select(LLVMValueRef cond, LLVMValueRef then, LLVMValueRef @else) =>
-        LLVMBuildSelect(Ref, cond, then, @else, "");
+    public unsafe LLVMValueRef Cast(LLVMOpcode op, LLVMValueRef value, LLVMTypeRef dest)
+    {
+        LLVMValueRef cast;
+        fixed (byte* empty = "\0"u8) cast = LLVMBuildCastPtr(Ref, op, value, dest, empty);
+        return op == LLVMOpcode.BitCast && value.Type.Kind == LLVMTypeKind.Integer
+            ? Csharpc.CodeGen.NanFolding.QuietScalarFloat(cast) : cast;
+    }
+    public unsafe LLVMValueRef Select(LLVMValueRef cond, LLVMValueRef then, LLVMValueRef @else)
+    {
+        fixed (byte* empty = "\0"u8) return LLVMBuildSelectPtr(Ref, cond, then, @else, empty);
+    }
 
     // Vectors
-    public LLVMValueRef ExtractElement(LLVMValueRef vector, LLVMValueRef index) =>
-        Csharpc.CodeGen.NanFolding.QuietScalarFloat(LLVMBuildExtractElement(Ref, vector, index, ""));
-    public LLVMValueRef InsertElement(LLVMValueRef vector, LLVMValueRef element, LLVMValueRef index) => LLVMBuildInsertElement(Ref, vector, element, index, "");
-    public LLVMValueRef ShuffleVector(LLVMValueRef v1, LLVMValueRef v2, LLVMValueRef mask) => LLVMBuildShuffleVector(Ref, v1, v2, mask, "");
+    public unsafe LLVMValueRef ExtractElement(LLVMValueRef vector, LLVMValueRef index)
+    {
+        fixed (byte* empty = "\0"u8)
+            return Csharpc.CodeGen.NanFolding.QuietScalarFloat(LLVMBuildExtractElementPtr(Ref, vector, index, empty));
+    }
+    public unsafe LLVMValueRef InsertElement(LLVMValueRef vector, LLVMValueRef element, LLVMValueRef index)
+    {
+        fixed (byte* empty = "\0"u8) return LLVMBuildInsertElementPtr(Ref, vector, element, index, empty);
+    }
+    public unsafe LLVMValueRef ShuffleVector(LLVMValueRef v1, LLVMValueRef v2, LLVMValueRef mask)
+    {
+        fixed (byte* empty = "\0"u8) return LLVMBuildShuffleVectorPtr(Ref, v1, v2, mask, empty);
+    }
 
     // Aggregates (structs, Nullable<T>, ValueTuple)
-    public LLVMValueRef ExtractValue(LLVMValueRef aggregate, uint index, string name = "") =>
-        LLVMBuildExtractValue(Ref, aggregate, index, name);
-    public LLVMValueRef InsertValue(LLVMValueRef aggregate, LLVMValueRef element, uint index, string name = "") =>
-        LLVMBuildInsertValue(Ref, aggregate, element, index, name);
+    public unsafe LLVMValueRef ExtractValue(LLVMValueRef aggregate, uint index, string name = "")
+    {
+        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildExtractValuePtr(Ref, aggregate, index, empty); }
+        return LLVMBuildExtractValue(Ref, aggregate, index, name);
+    }
+    public unsafe LLVMValueRef InsertValue(LLVMValueRef aggregate, LLVMValueRef element, uint index, string name = "")
+    {
+        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildInsertValuePtr(Ref, aggregate, element, index, empty); }
+        return LLVMBuildInsertValue(Ref, aggregate, element, index, name);
+    }
 
     // Memory
-    public LLVMValueRef Alloca(LLVMTypeRef type, string? name = "") => LLVMBuildAlloca(Ref, type, name ?? ""); // synthesized locals (e.g. lock's lockTaken) have null names
-    // 128-bit integers are accessed 8-aligned: boxes keep their payload at offset 8 (a 16-aligned access there
-    // is a movaps on a misaligned address), and csharpc's objects are 8-aligned.
-    // The same holds for a struct that holds one (a boxed enumerator or KeyValuePair<Int128, V>: the field sits at 16 from the payload, 24 from the object).
-    private static bool HoldsInt128(LLVMTypeRef type)
+    public unsafe LLVMValueRef Alloca(LLVMTypeRef type, string? name = "")
     {
-        if (type.IsInteger) return type.IntWidth == 128;
-        if (type.Kind == LLVMTypeKind.Array) return HoldsInt128(LLVMGetElementType(type));
-        if (type.Kind != LLVMTypeKind.Struct) return false;
-        for (uint i = 0, n = LLVMCountStructElementTypes(type); i < n; i++)
-            if (HoldsInt128(LLVMStructGetTypeAtIndex(type, i))) return true;
-        return false;
+        if (string.IsNullOrEmpty(name)) { fixed (byte* empty = "\0"u8) return LLVMBuildAllocaPtr(Ref, type, empty); }
+        return LLVMBuildAlloca(Ref, type, name); // synthesized locals (e.g. lock's lockTaken) have null names
     }
 
-    // Vector128<T> (<16 x i8>), or a struct that holds one, is accessed unaligned, as RyuJIT does (MOVUPS): objects are 8-aligned, the
-    // framework's vector loops read at any element address, and CoreLib reinterprets 4-aligned structs as vector ones (Matrix4x4 as its Impl
-    // of four Vector128<float>, through Unsafe.As).
-    private static bool HoldsVector(LLVMTypeRef type)
+    public unsafe LLVMValueRef Load(LLVMTypeRef type, LLVMValueRef ptr, string name = "")
     {
-        if (type.Kind == LLVMTypeKind.Vector) return true;
-        if (type.Kind == LLVMTypeKind.Array) return HoldsVector(LLVMGetElementType(type));
-        if (type.Kind != LLVMTypeKind.Struct) return false;
-        for (uint i = 0, n = LLVMCountStructElementTypes(type); i < n; i++)
-            if (HoldsVector(LLVMStructGetTypeAtIndex(type, i))) return true;
-        return false;
-    }
-
-    public LLVMValueRef Load(LLVMTypeRef type, LLVMValueRef ptr, string name = "")
-    {
-        var load = LLVMBuildLoad2(Ref, type, ptr, name);
-        if (HoldsVector(type)) LLVMSetAlignment(load, 1);
-        else if (HoldsInt128(type)) LLVMSetAlignment(load, 8);
+        LLVMValueRef load;
+        if (name.Length == 0) { fixed (byte* empty = "\0"u8) load = LLVMBuildLoad2Ptr(Ref, type, ptr, empty); }
+        else load = LLVMBuildLoad2(Ref, type, ptr, name);
+        if (type.Handle == Context.F32.Handle) Context.NoteFloatLoad(LLVMGetBasicBlockParent(InsertBlock));
+        var align = Context.SpecialAlignment(type);
+        if (align != 0) LLVMSetAlignment(load, align);
         return load;
     }
 
@@ -152,18 +167,41 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     public LLVMValueRef Store(LLVMValueRef value, LLVMValueRef ptr)
     {
         var store = LLVMBuildStore(Ref, value, ptr);
-        if (HoldsVector(value.Type)) LLVMSetAlignment(store, 1);
-        else if (HoldsInt128(value.Type)) LLVMSetAlignment(store, 8);
+        var align = Context.SpecialAlignment(value.Type);
+        if (align != 0) LLVMSetAlignment(store, align);
         return store;
     }
-    public LLVMValueRef StructGep(LLVMTypeRef type, LLVMValueRef ptr, uint index, string name = "") =>
-        LLVMBuildStructGEP2(Ref, type, ptr, index, name);
-    public LLVMValueRef InBoundsGep(LLVMTypeRef type, LLVMValueRef ptr, LLVMValueRef[] indices, string name = "") =>
-        LLVMBuildInBoundsGEP2(Ref, type, ptr, indices, (uint)indices.Length, name);
+    public unsafe LLVMValueRef StructGep(LLVMTypeRef type, LLVMValueRef ptr, uint index, string name = "")
+    {
+        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildStructGEP2Ptr(Ref, type, ptr, index, empty); }
+        return LLVMBuildStructGEP2(Ref, type, ptr, index, name);
+    }
+    public unsafe LLVMValueRef InBoundsGep(LLVMTypeRef type, LLVMValueRef ptr, ReadOnlySpan<LLVMValueRef> indices, string name = "")
+    {
+        fixed (LLVMValueRef* p = indices)
+        {
+            if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildInBoundsGEP2Ptr(Ref, type, ptr, p, (uint)indices.Length, empty); }
+            var utf8 = System.Text.Encoding.UTF8.GetByteCount(name);
+            Span<byte> buf = utf8 < 128 ? stackalloc byte[utf8 + 1] : new byte[utf8 + 1];
+            System.Text.Encoding.UTF8.GetBytes(name, buf);
+            buf[utf8] = 0;
+            fixed (byte* np = buf) return LLVMBuildInBoundsGEP2Ptr(Ref, type, ptr, p, (uint)indices.Length, np);
+        }
+    }
 
     /// <summary>A GEP without `inbounds`: byref arithmetic that may leave the object (Unsafe.Add on a null ref, pointer bounds).</summary>
-    public LLVMValueRef Gep(LLVMTypeRef type, LLVMValueRef ptr, LLVMValueRef[] indices, string name = "") =>
-        LLVMBuildGEP2(Ref, type, ptr, indices, (uint)indices.Length, name);
+    public unsafe LLVMValueRef Gep(LLVMTypeRef type, LLVMValueRef ptr, ReadOnlySpan<LLVMValueRef> indices, string name = "")
+    {
+        fixed (LLVMValueRef* p = indices)
+        {
+            if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildGEP2Ptr(Ref, type, ptr, p, (uint)indices.Length, empty); }
+            var utf8 = System.Text.Encoding.UTF8.GetByteCount(name);
+            Span<byte> buf = utf8 < 128 ? stackalloc byte[utf8 + 1] : new byte[utf8 + 1];
+            System.Text.Encoding.UTF8.GetBytes(name, buf);
+            buf[utf8] = 0;
+            fixed (byte* np = buf) return LLVMBuildGEP2Ptr(Ref, type, ptr, p, (uint)indices.Length, np);
+        }
+    }
 
     // Calls
 
@@ -182,20 +220,42 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     /// </summary>
     public Func<LLVMBasicBlockRef, LLVMBasicBlockRef>? UnwindHook { get; set; }
 
-    public LLVMValueRef Call(LLVMTypeRef fnType, LLVMValueRef fn, LLVMValueRef[] args, string name = "")
+    public unsafe LLVMValueRef Call(LLVMTypeRef fnType, LLVMValueRef fn, ReadOnlySpan<LLVMValueRef> args, string name = "")
     {
         LLVMValueRef result;
         var unwind = MayThrow?.Invoke(fn) == false ? default : UnwindHook is { } hook ? hook(UnwindDest) : UnwindDest;
-        if (unwind.IsNull)
-            result = LLVMBuildCall2(Ref, fnType, fn, args, (uint)args.Length, name);
-        else
+        fixed (LLVMValueRef* ap = args)
         {
-            var normal = LLVMAppendBasicBlockInContext(Context.Ref, LLVMGetBasicBlockParent(InsertBlock), "invoke.cont");
-            result = LLVMBuildInvoke2(Ref, fnType, fn, args, (uint)args.Length, normal, unwind, name);
-            LLVMPositionBuilderAtEnd(Ref, normal);
+            if (unwind.IsNull)
+            {
+                if (name.Length == 0) { fixed (byte* empty = "\0"u8) result = LLVMBuildCall2Ptr(Ref, fnType, fn, ap, (uint)args.Length, empty); }
+                else
+                {
+                    var utf8 = System.Text.Encoding.UTF8.GetByteCount(name);
+                    Span<byte> buf = utf8 < 128 ? stackalloc byte[utf8 + 1] : new byte[utf8 + 1];
+                    System.Text.Encoding.UTF8.GetBytes(name, buf);
+                    buf[utf8] = 0;
+                    fixed (byte* np = buf) result = LLVMBuildCall2Ptr(Ref, fnType, fn, ap, (uint)args.Length, np);
+                }
+            }
+            else
+            {
+                var normal = LLVMAppendBasicBlockInContext(Context.Ref, LLVMGetBasicBlockParent(InsertBlock), "invoke.cont");
+                if (name.Length == 0) { fixed (byte* empty = "\0"u8) result = LLVMBuildInvoke2Ptr(Ref, fnType, fn, ap, (uint)args.Length, normal, unwind, empty); }
+                else
+                {
+                    var utf8 = System.Text.Encoding.UTF8.GetByteCount(name);
+                    Span<byte> buf = utf8 < 128 ? stackalloc byte[utf8 + 1] : new byte[utf8 + 1];
+                    System.Text.Encoding.UTF8.GetBytes(name, buf);
+                    buf[utf8] = 0;
+                    fixed (byte* np = buf) result = LLVMBuildInvoke2Ptr(Ref, fnType, fn, ap, (uint)args.Length, normal, unwind, np);
+                }
+                LLVMPositionBuilderAtEnd(Ref, normal);
+            }
         }
         // An x87-free return carrier (LlvmContext.ReturnCarrier, #619): the callers get the value it stands for.
-        return Context.TryGetCarried(LLVMGetReturnType(fnType), out var carried) ? Recast(result, carried) : result;
+        return Context.HasCarriedReturnTypes && Context.TryGetCarried(LLVMGetReturnType(fnType), out var carried)
+            ? Recast(result, carried) : result;
     }
 
     public LLVMValueRef LandingPad(LLVMTypeRef type, LLVMValueRef personality, IReadOnlyList<LLVMValueRef> clauses, bool cleanup)
@@ -208,10 +268,14 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
 
     public LLVMValueRef Resume(LLVMValueRef exception) => LLVMBuildResume(Ref, exception);
 
-    public LLVMValueRef Phi(LLVMTypeRef type, string name = "") => LLVMBuildPhi(Ref, type, name);
+    public unsafe LLVMValueRef Phi(LLVMTypeRef type, string name = "")
+    {
+        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildPhiPtr(Ref, type, empty); }
+        return LLVMBuildPhi(Ref, type, name);
+    }
 
-    public static void AddIncoming(LLVMValueRef phi, LLVMValueRef value, LLVMBasicBlockRef block) =>
-        LLVMAddIncoming(phi, [value], [block], 1);
+    public static unsafe void AddIncoming(LLVMValueRef phi, LLVMValueRef value, LLVMBasicBlockRef block) =>
+        LLVMAddIncomingPtr(phi, &value, &block, 1);
 
     public void Dispose() => LLVMDisposeBuilder(Ref);
 }
