@@ -55,12 +55,19 @@ int64_t csrt_gc_total_memory(void);
 void csrt_gc_idle_trim(void);
 
 #if defined(CSRT_GC_NURSERY_DEFAULT)
+#ifndef CSRT_PRESERVE_MOST
+#if defined(__clang__) && (defined(__x86_64__) || defined(__aarch64__))
+#define CSRT_PRESERVE_MOST __attribute__((preserve_most))
+#else
+#define CSRT_PRESERVE_MOST
+#endif
+#endif
 // Generational write barrier (ADR 0004): dirty the card for `slot`, then store `value`.
 // The compiler emits this instead of a plain store for heap reference writes. Dirty-before-store
 // so a stop-the-world suspend between the two steps cannot hide a young pointer in an old object.
-void csrt_gc_write(void** slot, void* value);
+CSRT_PRESERVE_MOST void csrt_gc_write(void** slot, void* value);
 // Dirty every card covering [start, start+n): bulk reference copies (Array.Copy).
-void csrt_gc_cards_dirty(void* start, size_t n);
+CSRT_PRESERVE_MOST void csrt_gc_cards_dirty(void* start, size_t n);
 // Coroutine frames are written without barriers (LLVM spills): minors scan every live one instead.
 void csrt_gc_remember(void* obj);
 bool csrt_gc_remembered_object(const void* obj);  // async.c: is this object a frame (a task or iterator frame)?

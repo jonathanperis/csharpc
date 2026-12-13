@@ -23,10 +23,33 @@ namespace Csharpc.CodeGen;
 /// </summary>
 public sealed partial class ModuleCodeGen
 {
-    public void InsertWriteBarriers()
+    private (LoweredFunction Write, LoweredFunction Dirty, bool PreserveMost) NurseryBarrierHelpers()
     {
+        var preserveMost = UsePreserveMostForBarriers();
         var write = Runtime("csrt_gc_write", Llvm.Void, Llvm.Ptr, Llvm.Ptr);
         var dirty = Runtime("csrt_gc_cards_dirty", Llvm.Void, Llvm.Ptr, Llvm.I64);
+        var nocaptureKind = LLVMGetEnumAttributeKindForName("nocapture", 9);
+        foreach (var f in (LLVMValueRef[])[write.Fn, dirty.Fn])
+        {
+            Llvm.AddFunctionAttribute(f, "nounwind");
+            if (preserveMost) LLVMSetFunctionCallConv(f, PreserveMostCallConv);
+            // Parameter 0 (slot / start) is never captured; param 1 of csrt_gc_write is stored into *slot.
+            if (LLVMGetEnumAttributeAtIndex(f, 1, nocaptureKind).Handle == 0)
+                LLVMAddAttributeAtIndex(f, 1, LLVMCreateEnumAttribute(Llvm.Ref, nocaptureKind, 0));
+        }
+        return (write, dirty, preserveMost);
+    }
+
+    internal void EmitNurseryCardsDirty(IrBuilder b, LLVMValueRef address, LLVMValueRef bytes)
+    {
+        var (_, dirty, preserveMost) = NurseryBarrierHelpers();
+        var call = b.Call(dirty.Type, dirty.Fn, [address, bytes]);
+        if (preserveMost) LLVMSetInstructionCallConv(call, PreserveMostCallConv);
+    }
+
+    public void InsertWriteBarriers()
+    {
+        var (write, dirty, preserveMost) = NurseryBarrierHelpers();
         var pointerSize = (long)Types.PointerSize;
         using var b = new IrBuilder(Llvm);
         for (var fn = LLVMGetFirstFunction(Module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
@@ -51,27 +74,29 @@ public sealed partial class ModuleCodeGen
                                 if (LLVMGetOrdering(inst) == LLVMAtomicOrdering.NotAtomic && LLVMGetVolatile(inst) == 0)
                                 {
                                     Before(b, inst);
-                                    Located(inst, b.Call(write.Type, write.Fn, [address, value]));
+                                    EmitBarrierCall(b, inst, write, [address, value], preserveMost);
                                     LLVMInstructionEraseFromParent(inst);
                                 }
-                                else Dirty(b, dirty, inst, address, Llvm.ConstInt(Llvm.I64, pointerSize));
+                                else Dirty(b, dirty, inst, address, Llvm.ConstInt(Llvm.I64, pointerSize), preserveMost);
                             }
                             else if (HoldsPointer(type))
-                                Dirty(b, dirty, inst, address, Llvm.ConstInt(Llvm.I64, (long)Types.Target.SizeOf(type)));
+                                Dirty(b, dirty, inst, address, Llvm.ConstInt(Llvm.I64, (long)Types.Target.SizeOf(type)), preserveMost);
                             break;
                         }
                         case LLVMOpcode.AtomicCmpXchg:
                         {
                             var address = LLVMGetOperand(inst, 0);
-                            if (LLVMGetOperand(inst, 2).Type.IsPointer && !IsRootAddress(address))
-                                Dirty(b, dirty, inst, address, Llvm.ConstInt(Llvm.I64, pointerSize));
+                            var stored = LLVMGetOperand(inst, 2);
+                            if (stored.Type.IsPointer && !IsRootAddress(address) && LLVMIsConstant(stored) == 0)
+                                Dirty(b, dirty, inst, address, Llvm.ConstInt(Llvm.I64, pointerSize), preserveMost);
                             break;
                         }
                         case LLVMOpcode.AtomicRMW:
                         {
                             var address = LLVMGetOperand(inst, 0);
-                            if (LLVMGetOperand(inst, 1).Type.IsPointer && !IsRootAddress(address))
-                                Dirty(b, dirty, inst, address, Llvm.ConstInt(Llvm.I64, pointerSize));
+                            var stored = LLVMGetOperand(inst, 1);
+                            if (stored.Type.IsPointer && !IsRootAddress(address) && LLVMIsConstant(stored) == 0)
+                                Dirty(b, dirty, inst, address, Llvm.ConstInt(Llvm.I64, pointerSize), preserveMost);
                             break;
                         }
                         case LLVMOpcode.Call or LLVMOpcode.Invoke:
@@ -81,11 +106,13 @@ public sealed partial class ModuleCodeGen
                             var name = LLVMGetValueName(callee);
                             if (!name.StartsWith("llvm.memcpy", StringComparison.Ordinal) && !name.StartsWith("llvm.memmove", StringComparison.Ordinal)) break;
                             var destination = LLVMGetOperand(inst, 0);
-                            if (IsRootAddress(destination)) break;
+                            if (IsRootAddress(destination) || LLVMGetMetadata(inst, Facts.NoReferencesKind).Handle != 0) break;
+                            var source = LLVMGetOperand(inst, 1);
+                            if (!LLVMIsAGlobalVariable(source).IsNull && LLVMIsGlobalConstant(source) != 0) break;
                             var length = LLVMGetOperand(inst, 2);
                             Before(b, inst);
                             if (length.Type.IntWidth != 64) length = b.Cast(LLVMOpcode.ZExt, length, Llvm.I64);
-                            Dirty(b, dirty, inst, destination, length);
+                            Dirty(b, dirty, inst, destination, length, preserveMost);
                             break;
                         }
                     }
@@ -104,10 +131,10 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>Dirty first: a collection between the two steps then still scans the old object.</summary>
-    private static void Dirty(IrBuilder b, LoweredFunction dirty, LLVMValueRef inst, LLVMValueRef address, LLVMValueRef bytes)
+    private static void Dirty(IrBuilder b, LoweredFunction dirty, LLVMValueRef inst, LLVMValueRef address, LLVMValueRef bytes, bool preserveMost)
     {
         Before(b, inst);
-        Located(inst, b.Call(dirty.Type, dirty.Fn, [address, bytes]));
+        EmitBarrierCall(b, inst, dirty, [address, bytes], preserveMost);
     }
 
     /// <summary>A struct, array or vector with a pointer somewhere inside (a reference, or a byref/pointer field).</summary>
