@@ -181,6 +181,21 @@ namespace CsharpcCoreLib
         {
             byte* info = ReflectionRuntime.Info(type, "fields");
             ReflectionRuntime.Require(info, type, flags, 256, 512, "fields");
+            return ListedFields(type, info, flags);
+        }
+
+        /// <summary>
+        /// Whether a lookup of non-public fields meets a base type whose reference assembly hides them (a class deriving from a BCL
+        /// class, such as MSBuild's BuildEventArgs from System.EventArgs). The list then holds the non-public fields of the type and of
+        /// its bases down to that one (ModuleCodeGen.DescribeFields stops there), which are the ones a lookup by name finds first, as
+        /// in .NET: a field found among them is the answer, and only a miss must throw.
+        /// </summary>
+        private static bool HiddenBelow(byte* info, BindingFlags flags) =>
+            info != null && (flags & BindingFlags.NonPublic) != 0
+            && (ReflectionRecords.InfoDescribed(info) & 8192) != 0 && (ReflectionRecords.InfoDescribed(info) & 512) == 0;
+
+        private static FieldInfo[] ListedFields(Type type, byte* info, BindingFlags flags)
+        {
             var list = new List<FieldInfo>();
             byte* records = ReflectionRecords.InfoFields(info);
             int count = ReflectionRecords.InfoFieldCount(info);
@@ -201,13 +216,18 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(name);
             var comparison = (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            byte* info = ReflectionRuntime.Info(type, "fields");
+            bool hiddenBelow = HiddenBelow(info, flags);
+            if (hiddenBelow) ReflectionRuntime.Require(info, type, flags & ~BindingFlags.NonPublic, 256, 512, "fields");
             FieldInfo found = null;
-            foreach (var f in GetFields(type, flags))
+            foreach (var f in hiddenBelow ? ListedFields(type, info, flags) : GetFields(type, flags))
             {
                 if (!string.Equals(f.Name, name, comparison)) continue;
                 if (found == null) found = f;
                 else if (found.DeclaringType == f.DeclaringType) throw new AmbiguousMatchException("Ambiguous match found for '" + type + " " + f.FieldType + " " + name + "'.");
             }
+            // Not listed: it may be a field the base type's reference assembly hides, so the explicit NotSupportedException.
+            if (found == null && hiddenBelow) ReflectionRuntime.Require(info, type, flags, 256, 512, "fields");
             return found;
         }
     }

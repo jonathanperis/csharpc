@@ -886,10 +886,11 @@ public sealed partial class ModuleCodeGen
         for (INamedTypeSymbol? t = real; t is not null; t = t.BaseType)
         {
             if (t.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum) break;
-            if (t.OriginalDefinition.MetadataToken != 0 && Il.OwnerOf(t.OriginalDefinition) is null)
+            if ((added & RiNonPublicFields) != 0 && t.OriginalDefinition.MetadataToken != 0 && Il.OwnerOf(t.OriginalDefinition) is null)
             {
                 Unknown(RiNonPublicFields);
-                // Only the framework's own IL may list what is there without the hidden fields (FrameworkGetFields).
+                // Only the framework's own IL (FrameworkGetFields) and a by-name lookup (GetField) may read
+                // what was listed above this hidden base; GetFields still throws NotSupportedException.
                 entry.Described |= RiFieldsHidden;
                 entry.Complete |= RiFieldsHidden;
             }
