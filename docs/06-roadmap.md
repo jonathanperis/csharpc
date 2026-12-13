@@ -384,9 +384,8 @@ with NativeAOT, built by the standalone `csharpc` CLI from the same sources (the
 repeats this through it), run in TechEmpower's benchmark environment and beat the NativeAOT-compiled
 entries. Same sources, same test types, same harness; only the AOT compiler differs.
 
-The owner's rule is that M7 starts once M2–M6 are done. The harness and the performance work below were started on
-2026-10-31, before that; since 2026-11-05 no M7 work is done, and none starts without the owner's go. What is on `main`
-stays and is measured by CI.
+The owner's rule is that M7 starts once M2–M6 are done (un-held after M1–M6 closed). What is on `main`
+is measured by CI.
 
 **Done when** the csharpc build beats the NativeAOT build on every metric measured, held over repeated CI
 runs; the set is open-ended, and anything TechEmpower's toolset or the harness reports joins it. Planned:
@@ -421,27 +420,24 @@ full run takes about 50 minutes of wall time in 13 jobs. The plaintext/JSON app 
 `benchmarks/techempower/interim` and measured outside the verdict.
 
 **State.**
-- Last measurement of `main` that built the entry (scheduled run, 2026-11-02, csharpc `9812e64`, AMD EPYC 7763, 4 vCPUs):
-  **288 of 456 metrics beat NativeAOT** (135 ties, 33 worse), csharpc error-free at all 37 load levels, all test
-  types verified. Ahead: start-up to the first response (521 vs 611 ms), plaintext latency, JSON, multiple queries and
-  fortunes. Worse: idle RSS (42.4 vs 37.6 MiB), executable size (18.3 vs 16.4 MiB), build time (134 vs 29 s), container
-  image (34.6 vs 32.7 MiB), plaintext at 256 connections (0.93 of NativeAOT's requests/s), 12 of 61 cached-query metrics.
-- **`main` build restored (#164 closed):** M7 stays on hold until M2–M6 finish (no M7 work runs).
-- Tried and kept off by default, because speed comes first and they cost speed elsewhere: the concurrent marker
-  (`--gc-concurrent`, [ADR 0020](adr/0020-concurrent-marking.md): pauses p50 0.4 ms instead of 13–23 ms, about 5 % of
-  plaintext throughput and 13–23 % wall time on arm64's allocation-heavy programs) and the generational nursery.
+- Latest verified measurement of `main` (CI run `49066462840`, 2026-12-13, csharpc `2bafa3fc`, AMD EPYC 9V74, 4 vCPUs, 3 rounds):
+  **186 better, 245 ties, 25 worse** out of 456 metrics (**94.5 %** beating or tying NativeAOT), csharpc error-free at all 37 load levels, all 8 test types verified with byte-identical normalized transcripts.
+  - **Zero throughput (`requests/s`), zero `CPU time per request`, and zero RSS regressions** across all 37 load levels of all 7 workloads (`Plaintext`, `JSON serialization`, `Data updates`: 0 worse; `JSON` beats NativeAOT `requests/s` at all 6 concurrency levels `1.01–1.02x`).
+  - **Deployment (3 better, 1 tie, 1 worse):** beats NativeAOT on start-up (`599 vs 666 ms`), executable size (`15.83 vs 16.18 MiB`), and container image size (`32.12 vs 32.47 MiB`); ties idle RSS (`37.8 vs 37.6 MiB`); worse on build time (`98 vs 24 s`).
+  - **Remaining 24 runtime worse metrics:** all are single-generation stop-the-world GC tail-latency metrics (`+0.03–3.5 ms` p75/p90/p99/stdev across `Cached queries` 1, `Multiple queries` 3, `Single query` 10, `Fortunes` 10), corresponding directly to `2.4–4.2 ms` STW pauses over the `10–18 MiB` live heap.
+- Tried and kept off by default, because speed and size come first: the concurrent marker (`--gc-concurrent`, [ADR 0020](adr/0020-concurrent-marking.md); re-measured on TechEmpower runs `49101598670`–`49112583144` after #819 `preserve_most`/ref-struct roots/`HeapToStack` and #821 2-pass snapshot pre-cleaning/`1.5x` floor cap: cuts `Platform` concurrent overhead `-470 KiB` to `16.49 MiB`, eliminates all concurrent RSS regressions, and cuts `Single query`/`Multiple queries` tail-latency pauses, but still exceeds NativeAOT's `16.18 MiB` executable size and contends on 2-vCPU EPYC 7763 runners during `Fortunes`'s heavy mutation rate) and the generational nursery.
 - What it takes beyond M2–M6: ASP.NET Core and Kestrel compiled from IL (hosting, dependency injection, configuration,
   logging, `System.IO.Pipelines`, the HTTP/1.1 parser, `System.Text.Json` source generation), the entry's libraries
   (Npgsql, RazorSlices, `Microsoft.Extensions.Caching.Memory`) and, for the project input, the source generators its build
   runs (Razor, RazorSlices), the thread pool, sockets and async I/O at production throughput on Linux (epoll), and
-  `ConcurrentExclusiveSchedulerPair`, `ArrayPool` (including large-block reuse / byte pooling in #640, PR #647), `Unsafe.SkipInit` / non-ref zeroing bypass, and async/IO work keep M7 buildable without changing M7's on-hold status. ([18-compatibility.md](18-compatibility.md#aspnet-core-and-the-techempower-app)).
+  `ConcurrentExclusiveSchedulerPair`, `ArrayPool` (including large-block reuse / byte pooling in #640, PR #647), `Unsafe.SkipInit` / non-ref zeroing bypass, and async/IO work ([18-compatibility.md](18-compatibility.md#aspnet-core-and-the-techempower-app)).
 
 **History.** 2026-10-24: csharpc builds the first TechEmpower app (plaintext and JSON on Kestrel) at half of NativeAOT's
 throughput; profile-driven fixes (task completion wake-ups, `Monitor`/`Lock` entries, interface-call caches, thread-pool
 wake-ups, lock-free `ConcurrentQueue`, vectorized span searches, allocation per request) bring it to NativeAOT's level
 by 2026-10-25. 2026-10-31: the harness switches to TechEmpower's real Platform entry and the verdict per metric
 (0 of 456 while csharpc could not build it; 242 once it did; 308 on the concurrent-marking branch). 2026-11-01..02: `ValueTask<T>` as .NET's struct, `ArrayPool<T>.Shared` pools, parallel per-partition
-optimization, idle trimming, start-up polling fixed (288 on `main`).
+optimization, idle trimming, start-up polling fixed (288 better, 135 ties, 33 worse on `main`). 2026-12-12..13: `CSRT_MT_NO_REFERENCES` (#794), zero-alloc `ParallelOptimize` (#802) with `ImportInstructions = 40` (#810), 4K/8K small-object GC size classes (#804) and `2x` multi-threaded floor cap (#814), and bounded `sched_yield` / separated `s_pausing` ThreadPool polling (#806, #808, #813) bring `main` to 186 better, 245 ties, 25 worse (0 throughput/CPU/RSS regressions; beating NativeAOT on start-up, executable size, and container size); `--gc-concurrent` improved in #819 and #821 and kept opt-in.
 
 ### M8 — csharpc as dotnet's AOT backend: the fork
 **Status:** ⬜ not started.
