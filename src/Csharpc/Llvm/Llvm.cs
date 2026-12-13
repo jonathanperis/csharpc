@@ -54,6 +54,8 @@ public sealed class LlvmContext : IDisposable
     private LLVMValueRef _true, _false;
     private readonly Dictionary<nint, byte> _specialAlignments = [];
     private HashSet<nint>? _floatLoadFunctions;
+    private HashSet<nint>? _nanGuardFunctions;
+    internal bool DiscardValueNames { get; private set; }
     private readonly Dictionary<string, uint> _attrKinds = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Name, ulong Value), LLVMAttributeRef> _enumAttrs = [];
 
@@ -97,12 +99,25 @@ public sealed class LlvmContext : IDisposable
 
     private static readonly HashSet<nint> s_emptyHandles = [];
 
+    internal void SetDiscardValueNames(bool discard)
+    {
+        DiscardValueNames = discard;
+        LLVMContextSetDiscardValueNames(Ref, discard ? 1 : 0);
+    }
+
     internal void NoteFloatLoad(LLVMValueRef fn)
     {
         if (!fn.IsNull) (_floatLoadFunctions ??= []).Add(fn.Handle);
     }
 
     internal IReadOnlySet<nint> FloatLoadFunctions => _floatLoadFunctions ?? s_emptyHandles;
+
+    internal void NoteNanGuardCandidate(LLVMValueRef fn)
+    {
+        if (!fn.IsNull) (_nanGuardFunctions ??= []).Add(fn.Handle);
+    }
+
+    internal IReadOnlySet<nint> NanGuardFunctions => _nanGuardFunctions ?? s_emptyHandles;
 
     public unsafe LLVMTypeRef FunctionType(LLVMTypeRef ret, params ReadOnlySpan<LLVMTypeRef> parameters)
     {

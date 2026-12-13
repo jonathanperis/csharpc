@@ -241,7 +241,7 @@ public sealed partial class FunctionCodeGen
                 il.LocalErrors[i] = e;
                 continue;
             }
-            il.Locals[i] = _allocas.Alloca(storage, (uint)i < (uint)s_locNames.Length ? s_locNames[i] : $"loc{i}");
+            il.Locals[i] = _allocas.Alloca(storage, L.DiscardValueNames ? "" : (uint)i < (uint)s_locNames.Length ? s_locNames[i] : $"loc{i}");
             _allocas.Store(LlvmContext.Null(storage), il.Locals[i]);
             // -g: the PDB's names for the locals.
             if (_dbg?.Il is { } lines && !local.IsByRef && lines.LocalNames.TryGetValue(i, out var localName))
@@ -249,7 +249,7 @@ public sealed partial class FunctionCodeGen
         }
 
         if (IsRuntimeAsync(body.Assembly, body.Method)) BeginCoroutine(CoroutineKind.Async);
-        foreach (var block in il.Blocks) block.Llvm = NewBlock($"IL_{block.Start:X4}");
+        foreach (var block in il.Blocks) block.Llvm = NewBlock(L.DiscardValueNames ? "" : $"IL_{block.Start:X4}");
         // Landing pads and dispatch chains up front: a filter's "rejected" edge and the handlers' entry
         // values must exist whatever the order of the regions in the body.
         foreach (var t in il.Trys) IlLandingPad(t);

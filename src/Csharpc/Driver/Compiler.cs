@@ -164,7 +164,7 @@ public sealed class Compiler(CompilerOptions options)
             if (hasCoroutines) Optimizations.KeepStackAddressAggregatesOutOfInliner(module, llvm);
             // Operations the optimizer may fold to a NaN keep the target's NaN rules (#538).
             NanFolding.SetTarget(target.Triple);
-            var guardedNaNs = NanFolding.Guard(module.Ref);
+            var guardedNaNs = NanFolding.Guard(module.Ref, llvm.NanGuardFunctions, llvm.FloatLoadFunctions);
             Phase($"guard {guardedNaNs} floating-point operation(s) against NaN folding");
             if (!options.Debug)
             {
@@ -538,7 +538,7 @@ public sealed class Compiler(CompilerOptions options)
             // cost a string-map entry per value in the program's memory and again in every partition's copy.
             // Globals keep theirs; --emit llvm-ir|llvm-bc, or CSHARPC_KEEP_VALUE_NAMES=1, keeps the rest.
             if (options.Emit is not (EmitKind.LlvmIr or EmitKind.LlvmBc) && Environment.GetEnvironmentVariable("CSHARPC_KEEP_VALUE_NAMES") != "1")
-                Native.LLVMContextSetDiscardValueNames(llvm.Ref, 1);
+                llvm.SetDiscardValueNames(true);
             target = TargetMachine.Create(options.Target, options.OptLevel switch
             {
                 0 => LLVMCodeGenOptLevel.None,

@@ -38,7 +38,7 @@ public static class ParallelOptimize
     private const int ImportDepth = 2;
     private const string Prefix = "__csp_";
     private const LLVMLinkage AvailableExternally = (LLVMLinkage)1;
-    private const string ColdPipeline = "coro-early,cgscc(coro-split),coro-cleanup,always-inline,elim-avail-extern,function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg,dse,adce,simplifycfg),globaldce";
+    private const string ColdPipeline = "coro-early,cgscc(coro-split),coro-cleanup,elim-avail-extern,function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg,dse,adce,simplifycfg),globaldce";
 
     private enum PartitionTier { Hot, Cold }
 
@@ -218,9 +218,9 @@ public static class ParallelOptimize
             if (coldWeight < MinColdWeight) { hotFns.AddRange(coldFns); hotWeight += coldWeight; coldFns.Clear(); coldWeight = 0; }
 
             var hasCold = coldFns.Count > 0;
-            // Allocate partitions proportionally to estimated CPU cost (Cold compiles ~1.65x faster than Hot).
+            // Allocate partitions proportionally to estimated CPU cost (Cold compiles ~1.5x faster than Hot).
             long hotCost = hotWeight;
-            long coldCost = coldWeight * 60 / 100;
+            long coldCost = coldWeight * 65 / 100;
             long totalCost = Math.Max(1, hotCost + coldCost);
             int coldParts = hasCold ? Math.Clamp((int)Math.Round(count * (double)coldCost / totalCost), 1, Math.Max(1, count - 1)) : 0;
             int hotParts = Math.Max(1, count - coldParts);
@@ -256,15 +256,15 @@ public static class ParallelOptimize
         {
             imports[p] = [];
             var isHot = partitionTier[p] == PartitionTier.Hot;
+            if (!isHot) continue;
             var frontier = new List<int>(ownedByPartition[p]);
-            var maxDepth = isHot ? ImportDepth : 1;
-            for (var depth = 0; depth < maxDepth && frontier.Count > 0; depth++)
+            for (var depth = 0; depth < ImportDepth && frontier.Count > 0; depth++)
             {
                 var next = new List<int>();
                 foreach (var f in frontier)
                     foreach (var c in callees[f])
                         if (fnOwner[c] != p
-                            && (isHot ? Importable(functions[c], size[c]) : ColdImportable(functions[c]))
+                            && Importable(functions[c], size[c])
                             && imports[p].Add(c))
                             next.Add(c);
                 frontier = next;
@@ -473,19 +473,27 @@ public static class ParallelOptimize
     private static readonly string[] s_coldPatterns =
     [
         "11ThrowHelper", "5cctorE", "2SR",
-        "11Diagnostics5Debug", "11Diagnostics8Contract",
-        "EventSource", "EtwProvider", "11Diagnostics7Tracing", "11Diagnostics7Metrics",
-        "16DiagnosticSource", "10Extensions13Configuration",
-        "13ConsoleLogger", "11DebugLogger", "14EventLogLogger", "17EventSourceLogger",
-        "14LoggingBuilder", "13LoggerFactory",
-        "10Extensions7Hosting", "21GenericWebHostBuilder", "21GenericWebHostService", "14WebHostOptions",
-        "10AspNetCore12Certificates", "10AspNetCore14DataProtection", "26KestrelConfigurationLoader",
+        "11Diagnostics", "10StackTrace", "10StackFrame", "Exception",
+        "EventSource", "EtwProvider", "16DiagnosticSource",
+        "10Extensions13Configuration", "10Extensions7Logging", "10Extensions7Hosting",
+        "10Extensions19DependencyInjection", "10Extensions7Options",
+        "10Extensions13FileProviders", "10Extensions18FileSystemGlobbing",
+        "10AspNetCore7Hosting", "10AspNetCore12Certificates", "10AspNetCore14DataProtection",
+        "26KestrelConfigurationLoader", "5Http2", "5Http3", "12WebTransport", "5Https",
+        "13AddressBinder", "19ConfigurationReader", "22CertificatePathWatcher",
+        "18SniOptionsSelector", "17KestrelServerImpl",
+        "12Cryptography", "8Security", "3Net4Http", "3Net14NetEventSource",
+        "14BigIntegerCalculator", "10BigInteger", "7Formats4Asn1",
+        "13Globalization", "13DateTimeParse", "14DateTimeFormat", "12TimeZoneInfo",
         "14ComponentModel", "12Transactions", "7Runtime13Serialization",
-        "11CultureData", "12CalendarData", "10IdnMapping", "12TimeZoneInfo",
-        "3Xml", "7Drawing", "7Formats4Asn1", "12Cryptography4X509", "12Cryptography4Pkcs",
-        "7Console", "7Process", "15FileVersionInfo", "13TypeConverter", "14TypeDescriptor",
-        "15DataAnnotations", "7CodeDom", "4Linq11Expressions",
+        "3Xml", "7Drawing", "7Console", "7Process", "15FileVersionInfo",
+        "13TypeConverter", "14TypeDescriptor", "15DataAnnotations", "7CodeDom",
+        "4Linq11Expressions", "10Reflection", "9Resources", "11Collections6Frozen",
+        "17FileSystemWatcher",
         "25TypeInfoMappingCollection", "17ResolverFactories", "29NpgsqlConnectionStringBuilder",
+        "26ArrayBasedArrayConverter", "25ListBasedArrayConverter", "15HstoreConverter",
+        "17PgArrayConverter", "22ArrayConverterResolver", "28VersionPrefixedTextConverter",
+        "16NpgsqlDataSource", "28NpgsqlSlimDataSourceBuilder", "23PgTypeInfoResolverChain",
     ];
 
     private static void MarkColdOptSize(LLVMModuleRef m, LLVMContextRef context)
@@ -607,12 +615,6 @@ public static class ParallelOptimize
         !Ir.HasEnumAttribute(fn, "presplitcoroutine") && !Ir.HasEnumAttribute(fn, "noinline") && !Ir.HasEnumAttribute(fn, "optnone")
         && (Ir.HasEnumAttribute(fn, "alwaysinline")
             || (!Ir.HasEnumAttribute(fn, "cold") && !Ir.HasEnumAttribute(fn, "minsize") && size <= ImportInstructions));
-
-    private static bool ColdImportable(LLVMValueRef fn) =>
-        Ir.HasEnumAttribute(fn, "alwaysinline")
-        && !Ir.HasEnumAttribute(fn, "presplitcoroutine")
-        && !Ir.HasEnumAttribute(fn, "noinline")
-        && !Ir.HasEnumAttribute(fn, "optnone");
 
     private static unsafe bool IsCopyableConstant(LLVMValueRef g)
     {
