@@ -410,13 +410,21 @@ public sealed class TargetMachine : IDisposable
     }
 
     /// <summary>
-    /// An identical machine (same CPU, features, level, relocation model) for another thread: an LLVM
-    /// target machine must not emit two modules at once (Driver/ParallelCodegen.cs).
+    /// An identical machine (same CPU, features, relocation model, and optional override level) for
+    /// another thread: an LLVM target machine must not emit two modules at once (Driver/ParallelCodegen.cs).
     /// </summary>
-    public TargetMachine CreateSibling()
+    public TargetMachine CreateSibling(LLVMCodeGenOptLevel? optLevel = null)
     {
         var (target, cpu, features, level, reloc) = _settings;
-        return new TargetMachine(LLVMCreateTargetMachine(target, Triple, cpu, features, level, reloc, LLVMCodeModel.Default), Triple, _settings, FusedMultiplyAddEstimate);
+        if (optLevel is { } requested)
+        {
+            level = requested;
+            // Preserve the Darwin ARM64 GlobalISel ABI workaround (see Create).
+            if (level == LLVMCodeGenOptLevel.None && IsDarwin && IsAArch64)
+                level = LLVMCodeGenOptLevel.Less;
+        }
+        var settings = (target, cpu, features, level, reloc);
+        return new TargetMachine(LLVMCreateTargetMachine(target, Triple, cpu, features, level, reloc, LLVMCodeModel.Default), Triple, settings, FusedMultiplyAddEstimate);
     }
 
     private static bool s_initialized;
