@@ -47,7 +47,7 @@ public static class ParallelOptimize
     /// When it splits, the module is disposed.
     /// </summary>
     public static List<string>? TryRun(LlvmModule module, TypeDataDetach.Detached detached, string pipeline, TargetMachine target,
-        string objectPathBase, Action<string>? log, bool heapToStack = false, bool gcConcurrent = false)
+        string objectPathBase, Action<string>? log, bool heapToStack = false, bool gcConcurrent = false, bool gcNursery = false)
     {
         if (Disabled) return null;
         var m = module.Ref;
@@ -82,7 +82,7 @@ public static class ParallelOptimize
             for (int slot; (slot = Interlocked.Increment(ref nextSlot)) < count && failures.IsEmpty;)
             {
                 var i = schedule[slot];
-                try { RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, gcConcurrent, parseGate); }
+                try { RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, gcConcurrent, gcNursery, parseGate); }
                 catch (Exception e) { failures.Enqueue(e); }
             }
         }
@@ -482,7 +482,7 @@ public static class ParallelOptimize
 
     private static void RunPartition(BitcodeImage image, int partition, PartitionPlan plan,
         (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached, HashSet<string> detachedShared, string pipeline, TargetMachine target, string path, Action<string>? log,
-        bool heapToStack, bool gcConcurrent, SemaphoreSlim parseGate)
+        bool heapToStack, bool gcConcurrent, bool gcNursery, SemaphoreSlim parseGate)
     {
         var context = LLVMContextCreate();
         try
@@ -516,6 +516,7 @@ public static class ParallelOptimize
                 var h2sCount = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(m, machine) : 0;
                 var h2sMs = clock.ElapsedMilliseconds;
                 if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
+                if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(m, machine);
                 if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached, detachedShared);
                 clock.Restart();
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);

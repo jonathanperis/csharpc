@@ -101,7 +101,23 @@
 
 #define CHUNK_SIZE   ((size_t)256 * 1024)
 #define CHUNK_HEADER ((size_t)4096)
+// Nursery support is compiled only into --gc-nursery / CSHARPC_GC_NURSERY=1 binaries so the default
+// runtime stays inside the size budgets (async is ~176 bytes under).
+#if defined(CSRT_GC_NURSERY_DEFAULT)
+#define CSRT_HAS_NURSERY 1
+#else
+#define CSRT_HAS_NURSERY 0
+#endif
+#if CSRT_HAS_NURSERY
+// 512-byte bitmapped cards inside each chunk's 4096-byte header (512 bits = 64 bytes). Capping
+// MAX_SLOTS at 249 * 64 (15,936, only affecting the 16-byte class by 1.2%) keeps Chunk <= 4096 bytes.
+#define CARD_SHIFT   9
+#define CARD_SIZE    ((size_t)1 << CARD_SHIFT)
+#define CARD_WORDS   (CHUNK_SIZE / CARD_SIZE / 64)
+#define MAX_SLOTS    (249 * 64)
+#else
 #define MAX_SLOTS    ((CHUNK_SIZE - CHUNK_HEADER) / 16)
+#endif
 #define LARGE_LIMIT  ((size_t)8208)
 // Released slot pages (release_chunk) read as zero when touched again with Linux's MADV_DONTNEED and Windows'
 // decommit + recommit; macOS's MADV_FREE_REUSABLE may leave their old contents.
@@ -111,15 +127,16 @@
 #define RELEASED_PAGES_READ_ZERO 1
 #endif
 #define MIN_TRIGGER  ((size_t)32 * 1024 * 1024)
-// 32 MiB matches the historical full-heap trigger cadence on churn; 4 MiB minors were too frequent
-// once survivors promote (each minor then walks dirty old chunks).
-#define NURSERY_MIN  ((size_t)32 * 1024 * 1024)
-// Nursery support is compiled only into --gc-nursery / CSHARPC_GC_NURSERY=1 binaries so the default
-// runtime stays inside the size budgets (async is ~176 bytes under).
-#if defined(CSRT_GC_NURSERY_DEFAULT)
-#define CSRT_HAS_NURSERY 1
+// 8 MiB nursery fits inside typical L3 caches and keeps minor pauses sub-millisecond with 512-byte cards.
+#define NURSERY_MIN  ((size_t)8 * 1024 * 1024)
+// On 64-bit native targets, the nursery reserves a contiguous 4 GiB virtual arena (PROT_NONE / MEM_RESERVE,
+// 0 RSS for untouched space, committed per 256 KiB chunk on demand) so write barriers and marking check
+// chunk membership in two instructions instead of probing the chunk hash set.
+#if CSRT_HAS_NURSERY && !defined(__wasi__) && UINTPTR_MAX > 0xFFFFFFFFu
+#define CSRT_HAS_ARENA 1
+#define ARENA_SIZE ((size_t)4 * 1024 * 1024 * 1024)
 #else
-#define CSRT_HAS_NURSERY 0
+#define CSRT_HAS_ARENA 0
 #endif
 // Concurrent marking (--gc-concurrent, docs/adr/0020-concurrent-marking.md): native targets only, and not
 // together with the nursery.
@@ -163,7 +180,7 @@ typedef struct { uintptr_t ptr_inv; size_t size; } LargeCacheEntry;
 // A new object, as the compiler sees it after the allocator is inlined (runtime LTO): an empty asm that
 // ConcurrentBarrierElision.cs recognizes, after the optimizer, to drop the barriers of stores of objects
 // that were held since they were allocated (they are marked whenever a cycle runs), and then removes.
-#if CSRT_HAS_CONCURRENT
+#if CSRT_HAS_CONCURRENT || CSRT_HAS_NURSERY
 #define FRESH(p) __asm__("/* csrt.fresh */" : "+r"(p))
 #else
 #define FRESH(p) ((void)0)
@@ -198,6 +215,9 @@ struct Chunk {
     uint8_t released;      // empty, and its slot pages were given back to the OS (release_chunk)
     Chunk* next;           // all chunks
     Chunk* next_free;      // per-class list of chunks with free slots / list of empty chunks
+#if CSRT_HAS_NURSERY
+    uint64_t card_bits[CARD_WORDS];  // 512-byte dirty cards for old->young references
+#endif
     uint64_t allocated[MAX_SLOTS / 64];
     uint64_t marked[MAX_SLOTS / 64];
 };
@@ -299,6 +319,11 @@ static struct {
 
     uintptr_t heap_min, heap_max;  // quick range filter over everything we own
     uintptr_t chunk_min, chunk_max;  // range of mmap'd small-object chunks
+#if CSRT_HAS_ARENA
+    uintptr_t arena_base;   // CHUNK_SIZE-aligned start of the 4 GiB reserved virtual arena (0 if unavailable)
+    size_t arena_used;      // committed prefix [arena_base, arena_base + arena_used); published with RELEASE
+    bool arena_overflow;    // true once any chunk was mapped outside the arena
+#endif
     uintptr_t large_min, large_max;  // range of sorted large objects for this collection
     uintptr_t large_gap_lo, large_gap_hi;  // widest empty gap in sorted large objects (e.g. brk-to-mmap on Linux)
 
@@ -314,15 +339,17 @@ static struct {
     const void* own_stack_top;        // the collecting thread's scan starts here (csrt_gc_collect_now)
     size_t released_chunks;           // empty chunks whose pages went back to the OS (release_surplus_chunks)
 #if CSRT_HAS_NURSERY
-    // Minors run every nursery_trigger bytes of allocation of any kind (small, large, into reused
-    // old chunks); a collection is major once the heap reaches major_trigger (2x the last major's live).
+    // Minors run every nursery_trigger bytes of allocation; a collection is major once old-generation
+    // promotion/allocation reaches major_old_budget or live_bytes reaches major_trigger.
     size_t nursery_trigger, nursery_trigger_min, major_trigger;
+    size_t old_promoted_since_major, major_old_budget;
     size_t minors_since_major;
 #endif
     size_t stress, stress_count;  // CSRT_GC_STRESS
     size_t collections, peak_heap, total_allocated;
 #if CSRT_HAS_NURSERY
     size_t major_collections;  // CollectionCount(gen>0); equals collections when nursery is off
+    double minor_gc_seconds, minor_max_ms, major_max_ms;
 #endif
     double total_gc_seconds;
     int32_t last_gc_percent;          // the last collection's share of the time since the one before it (csrt_gc_last_percent_time_in_gc)
@@ -462,19 +489,122 @@ static inline bool chunk_set_contains_unlocked(uintptr_t base) {
     }
 }
 
-/// Mark the old chunk or large object containing `slot` dirty. Young targets are ignored (no old→young).
-/// Flat card tables over [heap_min, heap_max) are unusable: mmap chunks are sparse under ASLR.
-static inline void card_dirty(void* slot) {
+static inline void mark_card_atomic(Chunk* c, uintptr_t addr) {
+    size_t card = (addr & (CHUNK_SIZE - 1)) >> CARD_SHIFT;
+    uint64_t bit = (uint64_t)1 << (card & 63);
+    uint64_t* word = &c->card_bits[card >> 6];
+    if (!(__atomic_load_n(word, __ATOMIC_RELAXED) & bit))
+        __atomic_fetch_or(word, bit, __ATOMIC_RELAXED);
+    if (!__atomic_load_n(&c->dirty, __ATOMIC_RELAXED))
+        __atomic_store_n(&c->dirty, 1, __ATOMIC_RELAXED);
+}
+
+static inline void mark_cards_range_atomic(Chunk* c, size_t off_lo, size_t off_hi) {
+    if (off_hi <= CHUNK_HEADER) return;
+    if (off_lo < CHUNK_HEADER) off_lo = CHUNK_HEADER;
+    if (off_hi > CHUNK_SIZE) off_hi = CHUNK_SIZE;
+    if (off_lo >= off_hi) return;
+    size_t first = off_lo >> CARD_SHIFT;
+    size_t last = (off_hi - 1) >> CARD_SHIFT;
+    for (size_t w = first >> 6; w <= last >> 6; w++) {
+        uint64_t mask = ~(uint64_t)0;
+        if (w == (first >> 6)) mask &= ~(uint64_t)0 << (first & 63);
+        if (w == (last >> 6) && (last & 63) != 63) mask &= ((uint64_t)1 << ((last & 63) + 1)) - 1;
+        if ((__atomic_load_n(&c->card_bits[w], __ATOMIC_RELAXED) & mask) != mask)
+            __atomic_fetch_or(&c->card_bits[w], mask, __ATOMIC_RELAXED);
+    }
+    if (!__atomic_load_n(&c->dirty, __ATOMIC_RELAXED))
+        __atomic_store_n(&c->dirty, 1, __ATOMIC_RELAXED);
+}
+
+/// Non-atomic card range mark (called under g.lock or with the world stopped).
+static inline void mark_cards_range_locked(Chunk* c, size_t off_lo, size_t off_hi) {
+    if (off_hi <= CHUNK_HEADER) return;
+    if (off_lo < CHUNK_HEADER) off_lo = CHUNK_HEADER;
+    if (off_hi > CHUNK_SIZE) off_hi = CHUNK_SIZE;
+    if (off_lo >= off_hi) return;
+    size_t first = off_lo >> CARD_SHIFT;
+    size_t last = (off_hi - 1) >> CARD_SHIFT;
+    for (size_t w = first >> 6; w <= last >> 6; w++) {
+        uint64_t mask = ~(uint64_t)0;
+        if (w == (first >> 6)) mask &= ~(uint64_t)0 << (first & 63);
+        if (w == (last >> 6) && (last & 63) != 63) mask &= ((uint64_t)1 << ((last & 63) + 1)) - 1;
+        c->card_bits[w] |= mask;
+    }
+    c->dirty = 1;
+}
+
+// Lock-free 4 KiB card filter for large objects: card_dirty_slow sets one byte without locking,
+// and scan_cards skips clean 4 KiB slices of large reference arrays instead of scanning them whole.
+#define LARGE_CARD_SHIFT 12
+#define LARGE_CARD_SIZE  ((size_t)1 << LARGE_CARD_SHIFT)
+#define LARGE_CARD_MASK  4095
+static uint8_t g_large_cards[4096];
+
+/// Slow path for an old->young store into an arena chunk: kept out-of-line with preserve_most
+/// and taking `slot` in arg 0 (%rdi) so csrt_gc_write never modifies %rdi/%rsi on the fast path.
+CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void mark_card_slow(void* slot) {
+    Chunk* sc = (Chunk*)((uintptr_t)slot & ~(CHUNK_SIZE - 1));
+    mark_card_atomic(sc, (uintptr_t)slot);
+}
+
+/// Slow path for a store target outside the contiguous arena (large objects or overflow chunks).
+CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_slow(void* slot) {
     uintptr_t p = (uintptr_t)slot;
     if (p < g.heap_min || p >= g.heap_max) return;
     uintptr_t base = p & ~(CHUNK_SIZE - 1);
+#if CSRT_HAS_ARENA
+    if (__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE) && chunk_set_contains_unlocked(base)) {
+#else
     if (chunk_set_contains_unlocked(base)) {
+#endif
         Chunk* c = (Chunk*)base;
-        if (!c->young) c->dirty = 1;
+        if (!c->young) mark_card_atomic(c, p);
         return;
+    }
+    g_large_cards[(p >> LARGE_CARD_SHIFT) & LARGE_CARD_MASK] = 1;
+    g.large_dirty = true;
+}
+
+CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_range_slow(uintptr_t lo, uintptr_t hi) {
+    if (hi <= g.heap_min || lo >= g.heap_max) return;
+    uintptr_t base = lo & ~(CHUNK_SIZE - 1);
+#if CSRT_HAS_ARENA
+    if (__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE) && chunk_set_contains_unlocked(base)) {
+#else
+    if (chunk_set_contains_unlocked(base)) {
+#endif
+        Chunk* c = (Chunk*)base;
+        if (!c->young) mark_cards_range_atomic(c, lo - base, hi - base);
+        return;
+    }
+    uintptr_t first = lo >> LARGE_CARD_SHIFT;
+    uintptr_t last = (hi - 1) >> LARGE_CARD_SHIFT;
+    if (last - first >= LARGE_CARD_MASK) {
+        memset(g_large_cards, 1, sizeof g_large_cards);
+    } else {
+        for (uintptr_t c = first; c <= last; c++) g_large_cards[c & LARGE_CARD_MASK] = 1;
     }
     g.large_dirty = true;
 }
+
+#if CSRT_HAS_ARENA
+CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_overflow(void* slot, void* value) {
+    if (!g.nursery) return;
+    uintptr_t v = (uintptr_t)value;
+    if (v < g.chunk_min || v >= g.chunk_max) return;
+    uintptr_t vbase = v & ~(CHUNK_SIZE - 1);
+    if (!chunk_set_contains_unlocked(vbase) || !((Chunk*)vbase)->young) return;
+    uintptr_t used = __atomic_load_n(&g.arena_used, __ATOMIC_ACQUIRE);
+    uintptr_t soff = (uintptr_t)slot - g.arena_base;
+    if (soff < used) {
+        Chunk* sc = (Chunk*)((uintptr_t)slot & ~(CHUNK_SIZE - 1));
+        if (!sc->young) mark_card_atomic(sc, (uintptr_t)slot);
+    } else {
+        card_dirty_slow(slot);
+    }
+}
+#endif
 
 /// Coroutine frames (async methods' tasks, iterators): LLVM's coroutine lowering stores spilled locals
 /// into them with plain stores, after csharpc placed its write barriers, so no card is dirtied for
@@ -482,25 +612,87 @@ static inline void card_dirty(void* slot) {
 /// frames in it for as long as one is allocated there (scan_cards). Called right after allocation.
 void csrt_gc_remember(void* obj) {
     if (!g.nursery) return;
+#if CSRT_HAS_ARENA
+    uintptr_t off = (uintptr_t)obj - g.arena_base;
+    if (off < __atomic_load_n(&g.arena_used, __ATOMIC_ACQUIRE)) {
+        ((Chunk*)((uintptr_t)obj & ~(CHUNK_SIZE - 1)))->remembered = 1;
+        return;
+    }
+    if (!__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE)) {
+        g.large_remembered = true;
+        return;
+    }
+#endif
     uintptr_t base = (uintptr_t)obj & ~(CHUNK_SIZE - 1);
     if (chunk_set_contains_unlocked(base)) ((Chunk*)base)->remembered = 1;
     else g.large_remembered = true;
 }
 
-void csrt_gc_cards_dirty(void* start, size_t n) {
+CSRT_PRESERVE_MOST __attribute__((noinline)) void csrt_gc_cards_dirty(void* start, size_t n) {
     if (!g.nursery || n == 0) return;
-    uint8_t* p = (uint8_t*)start;
-    uint8_t* end = p + n;
-    while (p < end) {
-        card_dirty(p);
-        uintptr_t next = ((uintptr_t)p & ~(CHUNK_SIZE - 1)) + CHUNK_SIZE;
-        p = (uint8_t*)next;
+    uintptr_t p = (uintptr_t)start;
+    uintptr_t end = p + n;
+#if CSRT_HAS_ARENA
+    uintptr_t used = __atomic_load_n(&g.arena_used, __ATOMIC_ACQUIRE);
+#endif
+    for (;;) {
+        uintptr_t next = (p & ~(CHUNK_SIZE - 1)) + CHUNK_SIZE;
+        uintptr_t seg_end = (next > p && next < end) ? next : end;
+#if CSRT_HAS_ARENA
+        uintptr_t soff = p - g.arena_base;
+        if (__builtin_expect(soff < used, 1)) {
+            Chunk* sc = (Chunk*)(p & ~(CHUNK_SIZE - 1));
+            if (__builtin_expect(!sc->young, 0)) mark_cards_range_atomic(sc, p - (uintptr_t)sc, seg_end - (uintptr_t)sc);
+        } else {
+            card_dirty_range_slow(p, seg_end);
+        }
+#else
+        card_dirty_range_slow(p, seg_end);
+#endif
+        if (seg_end == end) break;
+        p = seg_end;
     }
 }
 
-void csrt_gc_write(void** slot, void* value) {
-    // Dirty first: a signal stop between store and dirty would hide an old→young edge.
-    if (g.nursery) card_dirty(slot);
+CSRT_PRESERVE_MOST __attribute__((noinline)) void csrt_gc_write(void** slot, void* value) {
+    // Filter by value first: null, string literals, large objects, and old objects cannot create
+    // old->young edges. Dirty before the store (with a compiler barrier) so a STW suspend between
+    // the two steps cannot hide an old->young edge; if suspended before the store, `value` is a
+    // live register root and is promoted to old.
+#if CSRT_HAS_ARENA
+    uintptr_t used = __atomic_load_n(&g.arena_used, __ATOMIC_ACQUIRE);
+    uintptr_t voff = (uintptr_t)value - g.arena_base;
+    if (voff < used) {
+        Chunk* vc = (Chunk*)((uintptr_t)value & ~(CHUNK_SIZE - 1));
+        if (vc->young) {
+            uintptr_t soff = (uintptr_t)slot - g.arena_base;
+            if (__builtin_expect(soff < used, 1)) {
+                Chunk* sc = (Chunk*)((uintptr_t)slot & ~(CHUNK_SIZE - 1));
+                if (__builtin_expect(!sc->young, 0)) {
+                    mark_card_slow(slot);
+                    __asm__ volatile("" ::: "memory");
+                }
+            } else {
+                card_dirty_slow(slot);
+                __asm__ volatile("" ::: "memory");
+            }
+        }
+    } else if (__builtin_expect(__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE), 0)) {
+        card_dirty_overflow(slot, value);
+        __asm__ volatile("" ::: "memory");
+    }
+#else
+    if (g.nursery) {
+        uintptr_t v = (uintptr_t)value;
+        if (v >= g.chunk_min && v < g.chunk_max) {
+            uintptr_t vbase = v & ~(CHUNK_SIZE - 1);
+            if (chunk_set_contains_unlocked(vbase) && ((Chunk*)vbase)->young) {
+                card_dirty_slow(slot);
+                __asm__ volatile("" ::: "memory");
+            }
+        }
+    }
+#endif
     *slot = value;
 }
 #endif
@@ -527,11 +719,49 @@ __attribute__((noinline)) CSRT_PRESERVE_MOST void csrt_gc_barrier_range(void* st
 // ---------------------------------------------------------------------------------------------
 // Chunks
 // ---------------------------------------------------------------------------------------------
+#if CSRT_HAS_ARENA
+CSRT_MINSIZE static void arena_init(void) {
+#ifdef _WIN32
+    uint8_t* raw = VirtualAlloc(NULL, ARENA_SIZE + CHUNK_SIZE, MEM_RESERVE, PAGE_NOACCESS);
+    if (!raw) return;
+    g.arena_base = ((uintptr_t)raw + CHUNK_SIZE - 1) & ~(CHUNK_SIZE - 1);
+#else
+#ifdef MAP_NORESERVE
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+#else
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#endif
+    uint8_t* raw = mmap(NULL, ARENA_SIZE + CHUNK_SIZE, PROT_NONE, flags, -1, 0);
+    if (raw == MAP_FAILED) return;
+    uintptr_t base = ((uintptr_t)raw + CHUNK_SIZE - 1) & ~(CHUNK_SIZE - 1);
+    size_t head = base - (uintptr_t)raw;
+    if (head) munmap(raw, head);
+    size_t tail = (ARENA_SIZE + CHUNK_SIZE) - head - ARENA_SIZE;
+    if (tail) munmap((uint8_t*)base + ARENA_SIZE, tail);
+    g.arena_base = base;
+#endif
+}
+#endif
+
 static Chunk* chunk_map(void) {
+    uintptr_t aligned = 0;
+#if CSRT_HAS_ARENA
+    bool from_arena = false;
+    if (g.arena_base && g.arena_used + CHUNK_SIZE <= ARENA_SIZE) {
+        uintptr_t addr = g.arena_base + g.arena_used;
+#ifdef _WIN32
+        if (!VirtualAlloc((void*)addr, CHUNK_SIZE, MEM_COMMIT, PAGE_READWRITE)) return NULL;
+#else
+        if (mprotect((void*)addr, CHUNK_SIZE, PROT_READ | PROT_WRITE) != 0) return NULL;
+#endif
+        aligned = addr;
+        from_arena = true;
+    }
+    if (!from_arena) {
+#endif
 #ifdef _WIN32
     // VirtualFree can't trim part of a reservation: reserve twice the size to find an aligned
     // address, release it, and map exactly there (retrying if another thread took the range).
-    uintptr_t aligned;
     for (;;) {
         uint8_t* raw = VirtualAlloc(NULL, CHUNK_SIZE * 2, MEM_RESERVE, PAGE_NOACCESS);
         if (!raw) return NULL;
@@ -541,18 +771,21 @@ static Chunk* chunk_map(void) {
     }
 #elif defined(__wasi__)
     // Linear memory only grows: take aligned blocks from wasi-libc's allocator (memory.grow).
-    uintptr_t aligned = (uintptr_t)aligned_alloc(CHUNK_SIZE, CHUNK_SIZE);
+    aligned = (uintptr_t)aligned_alloc(CHUNK_SIZE, CHUNK_SIZE);
     if (!aligned) return NULL;
 #else
     // Over-allocate and trim so the chunk is CHUNK_SIZE-aligned.
     size_t span = CHUNK_SIZE * 2;
     uint8_t* raw = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (raw == MAP_FAILED) return NULL;
-    uintptr_t aligned = ((uintptr_t)raw + CHUNK_SIZE - 1) & ~(CHUNK_SIZE - 1);
+    aligned = ((uintptr_t)raw + CHUNK_SIZE - 1) & ~(CHUNK_SIZE - 1);
     size_t head = aligned - (uintptr_t)raw;
     if (head) munmap(raw, head);
     size_t tail = span - head - CHUNK_SIZE;
     if (tail) munmap((uint8_t*)aligned + CHUNK_SIZE, tail);
+#endif
+#if CSRT_HAS_ARENA
+    }
 #endif
     Chunk* c = (Chunk*)aligned;
     c->next = g.chunks;
@@ -566,6 +799,12 @@ static Chunk* chunk_map(void) {
     if (!g.chunk_min || aligned < g.chunk_min) g.chunk_min = aligned;
     if (aligned + CHUNK_SIZE > g.chunk_max) g.chunk_max = aligned + CHUNK_SIZE;
 #endif
+#if CSRT_HAS_ARENA
+    // Publish young flag before making this chunk visible to lock-free write barriers.
+    c->young = g.nursery ? 1 : 0;
+    if (from_arena) __atomic_store_n(&g.arena_used, g.arena_used + CHUNK_SIZE, __ATOMIC_RELEASE);
+    else __atomic_store_n(&g.arena_overflow, true, __ATOMIC_RELEASE);
+#endif
     return c;
 }
 
@@ -574,13 +813,16 @@ static void chunk_format(Chunk* c, uint32_t cls) {
     uint32_t size = k_size_classes[cls];
     c->object_size = size;
     c->size_class = cls;
-    c->slots = (uint32_t)((CHUNK_SIZE - CHUNK_HEADER) / size);
+    uint32_t slots = (uint32_t)((CHUNK_SIZE - CHUNK_HEADER) / size);
+    if (slots > MAX_SLOTS) slots = MAX_SLOTS;
+    c->slots = slots;
     c->slot_magic = (uint32_t)((((uint64_t)1 << 32) / size) + 1);
     c->live = 0;
 #if CSRT_HAS_NURSERY
     c->young = g.nursery ? 1 : 0;
     c->dirty = 0;
     c->remembered = 0;
+    memset(c->card_bits, 0, sizeof c->card_bits);
 #endif
     memset(c->allocated, 0, sizeof c->allocated);
     memset(c->marked, 0, sizeof c->marked);
@@ -623,12 +865,7 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
                 bool zeroed = c->released && RELEASED_PAGES_READ_ZERO;  // nothing to clear
                 if (c->released) { c->released = 0; g.released_chunks--; }
                 if (zeroed) {}  // its pages read as zero: nothing to clear
-                else
-#if CSRT_HAS_NURSERY
-                if (g.nursery && c->size_class != cls) memset((uint8_t*)c + CHUNK_HEADER, 0, CHUNK_SIZE - CHUNK_HEADER);  // minors scan whole chunks
-                else
-#endif
-                if (new_size % old_size != 0)
+                else if (new_size % old_size != 0)
                     for (uint8_t *slot = (uint8_t*)c + CHUNK_HEADER, *end = slot + (CHUNK_SIZE - CHUNK_HEADER) / new_size * new_size;
                          slot < end; slot += new_size)
                         *(void**)slot = NULL;
@@ -673,12 +910,22 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
             if (tl_self) tl_self->claimed[cls] = free_bits;
             cache->word_base = (uint8_t*)c + CHUNK_HEADER + w * 64 * (size_t)c->object_size;
             sc->word = (~c->allocated[w] & valid_mask(c, w)) ? w : w + 1;
-            size_t bytes = (size_t)__builtin_popcountll(free_bits) * c->object_size;
+            size_t count = (size_t)__builtin_popcountll(free_bits);
+            size_t bytes = count * c->object_size;
             g.allocated_since_gc += bytes;
 #if CSRT_HAS_NURSERY
+            c->live += (uint32_t)count;
             // Objects handed out of an old chunk (reused after a major) are born old: their first stores
-            // may be the runtime's unbarriered initialization. The next minor scans the chunk.
-            if (!c->young) c->dirty = 1;
+            // may be unbarriered (runtime init or elided fresh-object stores). Dirty only the cards
+            // covering this claimed word so the next minor scans them without touching the whole chunk.
+            if (!c->young) {
+                size_t first_bit = (size_t)__builtin_ctzll(free_bits);
+                size_t last_bit = 63 - (size_t)__builtin_clzll(free_bits);
+                size_t base_off = (size_t)(cache->word_base - (uint8_t*)c);
+                mark_cards_range_locked(c, base_off + first_bit * (size_t)c->object_size,
+                                        base_off + (last_bit + 1) * (size_t)c->object_size);
+                g.old_promoted_since_major += bytes;
+            }
 #endif
             g.total_allocated += bytes;
             return true;
@@ -702,7 +949,13 @@ static void release_cache(csrt_GcThread* t) {
         if (ac->word_base && ac->free_bits) {
             size_t w;
             Chunk* c = cache_word(ac, &w);
+#if CSRT_HAS_NURSERY
+            uint64_t back = c->allocated[w] & ac->free_bits;
+            c->allocated[w] &= ~back;
+            c->live -= (uint32_t)__builtin_popcountll(back);
+#else
             c->allocated[w] &= ~ac->free_bits;
+#endif
         }
         ac->free_bits = 0;
         ac->word_base = NULL;
@@ -1027,14 +1280,17 @@ CSRT_MINSIZE void csrt_gc_init(void) {
     g.growth_pct = 200;
     g.budget_floor = g.min_trigger;
 #if CSRT_HAS_NURSERY
-    // Built with --gc-nursery: on unless CSRT_GC_NURSERY=0. Coarse per-chunk cards help RSS on
-    // livemutate but cost churn throughput and binary size (docs/adr/0004).
+    // Built with --gc-nursery: on unless CSRT_GC_NURSERY=0.
     env = getenv("CSRT_GC_NURSERY");
     g.nursery = !(env && env[0] == '0');
     env = getenv("CSRT_GC_NURSERY_MB");
     g.nursery_trigger_min = env && atol(env) > 0 ? (size_t)atol(env) * 1024 * 1024 : NURSERY_MIN;
     g.nursery_trigger = g.nursery_trigger_min;
+    g.major_old_budget = g.min_trigger;
     g.major_trigger = g.min_trigger;
+#if CSRT_HAS_ARENA
+    arena_init();
+#endif
 #endif
     env = getenv("CSRT_GC_STRESS");
     g.stress = env && atol(env) > 0 ? (size_t)atol(env) : 0;
@@ -1212,7 +1468,9 @@ __attribute__((noinline, cold)) static void* alloc_small_slow(uint32_t cls) {
     if (g.stress) {
         size_t w;
         Chunk* c = cache_word(cache, &w);
-        c->allocated[w] &= ~(bits & (bits - 1));
+        uint64_t back = bits & (bits - 1);
+        c->allocated[w] &= ~back;
+        c->live -= (uint32_t)__builtin_popcountll(back);
         bits &= -bits;
         if (tl_self) tl_self->claimed[cls] = bits;
     }
@@ -1241,6 +1499,8 @@ static void* alloc_large_locked(size_t size, bool clear) {
         size_t heap = g.live_bytes + g.allocated_since_gc;
         if (heap > g.peak_heap) g.peak_heap = heap;
         // Large objects are born old, and the runtime may fill one before any barrier runs.
+        g.large[g.large_count - 1].dirty = true;
+        g.old_promoted_since_major += charged;
         g.large_dirty = true;
     }
     return result;
@@ -1582,6 +1842,39 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void mark_large_candidate(u
 
 /// If `word` points into a live, unmarked heap object, marks it and queues it for scanning.
 static inline __attribute__((always_inline)) void mark_candidate(uintptr_t word) {
+#if CSRT_HAS_ARENA
+    uintptr_t aoff = word - g.arena_base;
+    if (aoff < g.arena_used) {
+        uintptr_t base = word & ~(CHUNK_SIZE - 1);
+        Chunk* c = (Chunk*)base;
+        if (g.minor && !c->young) return;
+        size_t offset = word - base;
+        if (c->object_size == 0 || offset < CHUNK_HEADER) return;
+        size_t index = slot_of(c, offset - CHUNK_HEADER);
+        if (index >= c->slots || !bit_get(c->allocated, index) || bit_get(c->marked, index)) return;
+        bit_set(c->marked, index);
+        mark_push((uint8_t*)base + CHUNK_HEADER + index * c->object_size, c->object_size);
+        return;
+    }
+    if (word < g.heap_min || word >= g.heap_max) return;
+    if (__builtin_expect(g.arena_overflow, 0) && word >= g.chunk_min && word < g.chunk_max) {
+        uintptr_t base = word & ~(CHUNK_SIZE - 1);
+        if (chunk_set_contains(base)) {
+            Chunk* c = (Chunk*)base;
+            if (g.minor && !c->young) return;
+            size_t offset = word - base;
+            if (c->object_size == 0 || offset < CHUNK_HEADER) return;
+            size_t index = slot_of(c, offset - CHUNK_HEADER);
+            if (index >= c->slots || !bit_get(c->allocated, index) || bit_get(c->marked, index)) return;
+            bit_set(c->marked, index);
+            mark_push((uint8_t*)base + CHUNK_HEADER + index * c->object_size, c->object_size);
+            return;
+        }
+    }
+    if (g.minor) return;
+    if (word >= g.large_min && word < g.large_max && (word < g.large_gap_lo || word >= g.large_gap_hi))
+        mark_large_candidate(word);
+#else
     if (word < g.heap_min || word >= g.heap_max) return;
 
 #if CSRT_HAS_CONCURRENT
@@ -1629,6 +1922,7 @@ static inline __attribute__((always_inline)) void mark_candidate(uintptr_t word)
     // Large objects: range + widest-gap filter before binary search.
     if (word >= g.large_min && word < g.large_max && (word < g.large_gap_lo || word >= g.large_gap_hi))
         mark_large_candidate(word);
+#endif
 }
 
 /// The start of the live heap object `p` points into, or NULL (MemoryMarshal.TryGetArray: Memory<T> is a
@@ -2560,17 +2854,61 @@ static void profile_print(void) {
 #endif
 
 #if CSRT_HAS_NURSERY
-/// Scan dirty old chunks (and large objects) for pointers into the nursery.
+/// Scan only the dirty 512-byte cards of an old chunk, skipping dead slots and pointer-free objects.
+CSRT_GC_NO_SANITIZE static void scan_chunk_dirty_cards(Chunk* c) {
+    c->dirty = 0;
+    uint8_t* data = (uint8_t*)c + CHUNK_HEADER;
+    size_t obj_size = c->object_size;
+    size_t used_end = CHUNK_HEADER + (size_t)c->slots * obj_size;
+    for (size_t cw = 0; cw < CARD_WORDS; cw++) {
+        uint64_t bits = c->card_bits[cw];
+        if (!bits) continue;
+        c->card_bits[cw] = 0;
+        while (bits) {
+            size_t card = cw * 64 + (size_t)__builtin_ctzll(bits);
+            bits &= bits - 1;
+            size_t card_lo = card << CARD_SHIFT;
+            size_t card_hi = card_lo + CARD_SIZE;
+            if (card_hi <= CHUNK_HEADER || card_lo >= used_end) continue;
+            if (card_lo < CHUNK_HEADER) card_lo = CHUNK_HEADER;
+            if (card_hi > used_end) card_hi = used_end;
+            size_t first_slot = slot_of(c, card_lo - CHUNK_HEADER);
+            size_t last_slot = slot_of(c, card_hi - 1 - CHUNK_HEADER);
+            if (last_slot >= c->slots) last_slot = c->slots - 1;
+            uint8_t* clo = (uint8_t*)c + card_lo;
+            uint8_t* chi = (uint8_t*)c + card_hi;
+            for (size_t w = first_slot >> 6; w <= last_slot >> 6; w++) {
+                uint64_t abits = c->allocated[w];
+                if (w == (first_slot >> 6)) abits &= ~(uint64_t)0 << (first_slot & 63);
+                if (w == (last_slot >> 6) && (last_slot & 63) != 63) abits &= ((uint64_t)1 << ((last_slot & 63) + 1)) - 1;
+                while (abits) {
+                    size_t idx = w * 64 + (size_t)__builtin_ctzll(abits);
+                    abits &= abits - 1;
+                    uint8_t* start = data + idx * obj_size;
+                    const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
+                    if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) continue;
+                    uint8_t* scan_lo = start + sizeof(void*);
+                    uint8_t* scan_hi = start + obj_size;
+                    if (clo > scan_lo) scan_lo = clo;
+                    if (chi < scan_hi) scan_hi = chi;
+                    if (scan_lo < scan_hi) scan_range(scan_lo, scan_hi);
+                }
+            }
+        }
+    }
+}
+
+/// Scan dirty 512-byte cards in old chunks, remembered coroutine frames, and dirty large objects
+/// for pointers into the nursery.
 CSRT_GC_NO_SANITIZE static void scan_cards(void) {
     for (Chunk* c = g.chunks; c; c = c->next) {
-        if (c->young || c->object_size == 0) { c->dirty = 0; continue; }
-        if (c->dirty) {
-            c->dirty = 0;
-            scan_range((const uint8_t*)c + CHUNK_HEADER, (const uint8_t*)c + CHUNK_SIZE);
+        if (c->young || c->object_size == 0) {
+            if (c->dirty) { c->dirty = 0; memset(c->card_bits, 0, sizeof c->card_bits); }
             continue;
         }
+        if (c->dirty) scan_chunk_dirty_cards(c);
         if (!c->remembered) continue;
-        // Only the frames: the rest of the chunk is clean. The flag stays while one is allocated here.
+        // Scan remembered coroutine frames even when c->dirty was set: a frame may sit on a clean card.
         bool any = false;
         size_t words = (c->slots + 63) / 64;
         for (size_t w = 0; w < words; w++)
@@ -2587,12 +2925,31 @@ CSRT_GC_NO_SANITIZE static void scan_cards(void) {
     g.large_dirty = false;
     for (size_t i = 0; i < g.large_count; i++) {
         LargeObject* obj = &g.large[i];
+        if (obj->no_refs == 1) { obj->dirty = false; continue; }
         const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)obj->start;
-        if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) continue;
+        if (!mt) { obj->dirty = false; continue; }
+        if (mt->flags & CSRT_MT_NO_REFERENCES) { obj->no_refs = 1; obj->dirty = false; continue; }
+        obj->no_refs = 2;
         bool frame = csrt_gc_remembered_object(obj->start);
         any |= frame;
-        if (all || frame) scan_range(obj->start + sizeof(void*), obj->start + obj->size);
+        if (frame || obj->dirty) {
+            obj->dirty = false;
+            scan_range(obj->start + sizeof(void*), obj->start + obj->size);
+            continue;
+        }
+        if (!all) continue;
+        // Scan only 4 KiB slices whose hash-indexed large card was dirtied since the last minor.
+        uintptr_t p = (uintptr_t)(obj->start + sizeof(void*));
+        uintptr_t end = (uintptr_t)(obj->start + obj->size);
+        while (p < end) {
+            uintptr_t page_end = (p & ~(LARGE_CARD_SIZE - 1)) + LARGE_CARD_SIZE;
+            if (page_end > end || page_end <= p) page_end = end;
+            if (g_large_cards[(p >> LARGE_CARD_SHIFT) & LARGE_CARD_MASK])
+                scan_range((const void*)p, (const void*)page_end);
+            p = page_end;
+        }
     }
+    if (all) memset(g_large_cards, 0, sizeof g_large_cards);
     g.large_remembered = any;
 }
 #endif
@@ -2600,17 +2957,14 @@ CSRT_GC_NO_SANITIZE static void scan_cards(void) {
 #if CSRT_HAS_NURSERY
 __attribute__((noinline)) static size_t sweep(bool major) {
     size_t live = 0;
+    size_t promoted = 0;
     memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
 
     for (Chunk* c = g.chunks; c; c = c->next) {
         if (c->object_size == 0) { c->young = 0; c->next_free = g.empty; g.empty = c; continue; }
         if (!major && !c->young) {
-            uint32_t still_live = 0;
-            size_t words = (c->slots + 63) / 64;
-            for (size_t w = 0; w < words; w++) still_live += (uint32_t)__builtin_popcountll(c->allocated[w]);
-            c->live = still_live;
-            live += (size_t)still_live * c->object_size;
+            live += (size_t)c->live * c->object_size;
             continue;
         }
         uint32_t still_live = 0;
@@ -2628,21 +2982,26 @@ __attribute__((noinline)) static size_t sweep(bool major) {
         if (still_live == 0) {
             c->object_size = 0;
             c->young = 0;
+            c->dirty = 0;
+            memset(c->card_bits, 0, sizeof c->card_bits);
             c->next_free = g.empty;
             g.empty = c;
             continue;
         }
-        // Survivors are old: after a minor this turns old→young edges into old→old so cards can
-        // clear. Promoted chunks are not allocated into again until a later major frees them.
+        // Survivors are old: after a minor this turns old->young edges into old->old so cards can
+        // clear. Promoted chunks are not allocated into again until a later major frees enough space.
+        if (!major) promoted += (size_t)still_live * c->object_size;
         c->young = 0;
         c->dirty = 0;
-        if (major && still_live < c->slots) {
+        memset(c->card_bits, 0, sizeof c->card_bits);
+        if (major && still_live * 2 < c->slots) {
             SizeClass* sc = &g.classes[c->size_class];
             c->next_free = sc->partial;
             sc->partial = c;
         }
         live += (size_t)still_live * c->object_size;
     }
+    if (!major) g.old_promoted_since_major += promoted;
 
     if (major) {
         size_t kept = 0;
@@ -2755,9 +3114,25 @@ static struct {
 /// string literals, static data — are always alive). Valid between marking and sweeping.
 /// During a minor collection, old objects are treated as marked (they are not re-traced).
 static bool weak_is_marked(uintptr_t word) {
+#if CSRT_HAS_ARENA
+    uintptr_t aoff = word - g.arena_base;
+    if (aoff < g.arena_used) {
+        uintptr_t base = word & ~(CHUNK_SIZE - 1);
+        Chunk* c = (Chunk*)base;
+        if (g.minor && !c->young) return true;
+        size_t offset = word - base;
+        if (c->object_size == 0 || offset < CHUNK_HEADER) return false;
+        size_t index = slot_of(c, offset - CHUNK_HEADER);
+        return index < c->slots && bit_get(c->allocated, index) && bit_get(c->marked, index);
+    }
+#endif
     if (word < g.heap_min || word >= g.heap_max) return true;
     uintptr_t base = word & ~(CHUNK_SIZE - 1);
+#if CSRT_HAS_ARENA
+    if (__builtin_expect(g.arena_overflow, 0) && chunk_set_contains(base)) {
+#else
     if (chunk_set_contains(base)) {
+#endif
         Chunk* c = (Chunk*)base;
 #if CSRT_HAS_NURSERY
         if (g.minor && !c->young) return true;
@@ -3758,7 +4133,11 @@ static void sweep_end(void) {
     size_t grown = base / 100 * g.growth_pct;
     g.trigger = grown > g.budget_floor ? grown : g.budget_floor;
     cm_pace();
+#if CSRT_HAS_NURSERY
+    if (!was_minor) release_surplus_chunks();
+#else
     release_surplus_chunks();
+#endif
 }
 
 /// Under g.lock: sweeps up to `chunks` chunks; false once nothing is left to sweep.
@@ -4146,11 +4525,13 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) void csrt_gc_collect_now(void) {
 __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
     g.collecting = true;
 #if CSRT_HAS_NURSERY
-    // Stress and explicit Collect always major. Many minors without a major would never sweep
-    // dead objects in promoted chunks.
-    // A minor reclaims nothing old (promoted survivors, large objects, objects born in reused chunks):
-    // once those reach twice the live heap of the last major, collect them.
-    bool major = !g.nursery || g.force_major || g.minors_since_major >= 32 || g.live_bytes + g.allocated_since_gc >= g.major_trigger;
+    // Explicit Collect, stress cadence, or old-generation growth triggers a major collection.
+    // Minors reclaim young chunks only; once promoted/old-allocated bytes reach major_old_budget
+    // (or live_bytes reaches major_trigger), run a major to sweep old chunks and large objects.
+    bool major = !g.nursery || g.force_major
+        || (g.stress && g.minors_since_major >= 32)
+        || g.old_promoted_since_major >= g.major_old_budget
+        || g.live_bytes >= g.major_trigger;
     g.force_major = false;
     g.minor = g.nursery && !major;
     bool was_minor = g.minor;
@@ -4202,8 +4583,15 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
         csrt_ev_u64(p, 0);  // ClientSequenceNumber
     }
 #endif
+#if CSRT_HAS_NURSERY
+    if (!g.minor) {
+        sort_large(g.large, g.large_count);
+        update_large_bounds(g.large, g.large_count);
+    }
+#else
     sort_large(g.large, g.large_count);
     update_large_bounds(g.large, g.large_count);
+#endif
 #if CSRT_HAS_CONCURRENT
     cm_large = g.large;
     cm_large_count = g.large_count;
@@ -4232,13 +4620,14 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 #if CSRT_HAS_NURSERY
     g.live_bytes = sweep(!g.minor);
     if (!g.minor) {
-        for (Chunk* c = g.chunks; c; c = c->next) c->dirty = 0;
         g.large_dirty = false;
+        memset(g_large_cards, 0, sizeof g_large_cards);
+        for (size_t i = 0; i < g.large_count; i++) g.large[i].dirty = false;
     }
     // Every survivor is old now, the chunks of the threads' claimed allocation words included. Their
     // remaining slots are still handed out (a stopped thread may be inside the lock-free fast path, so
-    // its cache cannot be taken away): those objects are born old, so keep the chunks dirty until the
-    // next minor has seen what was stored into them.
+    // its cache cannot be taken away): those objects are born old, so keep only the cards covering
+    // each active cache word dirty until the next minor has seen what was stored into them.
     for (csrt_GcThread* t = g.threads; t; t = t->next) {
         if (t->state != THREAD_RUNNING || !t->cache) continue;
         for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
@@ -4246,7 +4635,16 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
             if (!ac->word_base) continue;
             size_t w;
             Chunk* c = cache_word(ac, &w);
-            if (!c->young) c->dirty = 1;
+            if (!c->young) {
+                uint64_t claimed = t->claimed[cls];
+                if (claimed) {
+                    size_t first_bit = (size_t)__builtin_ctzll(claimed);
+                    size_t last_bit = 63 - (size_t)__builtin_clzll(claimed);
+                    size_t base_off = (size_t)(ac->word_base - (uint8_t*)c);
+                    mark_cards_range_locked(c, base_off + first_bit * (size_t)c->object_size,
+                                            base_off + (last_bit + 1) * (size_t)c->object_size);
+                }
+            }
         }
     }
 #else
@@ -4282,7 +4680,12 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 #endif
     finalizer_wake();
     clock_gettime(CLOCK_MONOTONIC, &t1);
+    double pause_s = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+#if CSRT_HAS_NURSERY
+    if (!was_minor || !g.nursery) adapt_budget(t0, t1);
+#else
     adapt_budget(t0, t1);
+#endif
     g.allocated_since_gc = 0;
     size_t grown = g.live_bytes / 100 * g.growth_pct;
     g.trigger = grown > g.budget_floor ? grown : g.budget_floor;
@@ -4294,20 +4697,32 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 #if CSRT_HAS_CONCURRENT
     cm_pace();
 #endif
-    release_surplus_chunks();
 #if CSRT_HAS_NURSERY
-    // Majors stay at twice the last major's live heap (live + a smaller budget would make every one major).
-    if (!was_minor) g.major_trigger = 2 * g.live_bytes > g.min_trigger ? 2 * g.live_bytes : g.min_trigger;
-    if (g.nursery && !was_minor) g.nursery_trigger = g.nursery_trigger_min;
+    if (!was_minor) release_surplus_chunks();
+#else
+    release_surplus_chunks();
+#endif
+#if CSRT_HAS_NURSERY
+    if (!was_minor) {
+        g.old_promoted_since_major = 0;
+        g.major_old_budget = g.live_bytes > g.min_trigger ? g.live_bytes : g.min_trigger;
+        g.major_trigger = g.live_bytes + g.major_old_budget;
+        if (g.nursery) g.nursery_trigger = g.nursery_trigger_min;
+        g.major_collections++;
+        g.minors_since_major = 0;
+        if (pause_s * 1000.0 > g.major_max_ms) g.major_max_ms = pause_s * 1000.0;
+    } else {
+        g.minors_since_major++;
+        g.minor_gc_seconds += pause_s;
+        if (pause_s * 1000.0 > g.minor_max_ms) g.minor_max_ms = pause_s * 1000.0;
+    }
     g.collections++;
-    if (!was_minor) { g.major_collections++; g.minors_since_major = 0; }
-    else g.minors_since_major++;
     g.minor = false;
 #else
     g.collections++;
 #endif
 
-    g.total_gc_seconds += (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    g.total_gc_seconds += pause_s;
 #if defined(CSRT_GC_PARALLEL_MARK) && !defined(__wasi__)
     if ((double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9 >= 0.003) g_mark_heavy = 1;
     // The pool is created after the pause, and only once a collection was already expensive.
@@ -4356,8 +4771,9 @@ CSRT_MINSIZE void csrt_gc_shutdown(void) {
     if (!g.stats) return;
 #if CSRT_HAS_NURSERY
     fprintf(stderr,
-            "csrt gc: %zu collections (%zu major), %.1f ms total, allocated %.1f MiB, peak heap %.1f MiB, live %.1f MiB, %zu chunks (%zu released), %zu large objects%s\n",
-            g.collections, g.major_collections, g.total_gc_seconds * 1000.0, g.total_allocated / 1048576.0, g.peak_heap / 1048576.0,
+            "csrt gc: %zu collections (%zu major), %.1f ms total (minor %.1f ms, minor max %.2f ms, major max %.2f ms), allocated %.1f MiB, peak heap %.1f MiB, live %.1f MiB, %zu chunks (%zu released), %zu large objects%s\n",
+            g.collections, g.major_collections, g.total_gc_seconds * 1000.0, g.minor_gc_seconds * 1000.0,
+            g.minor_max_ms, g.major_max_ms, g.total_allocated / 1048576.0, g.peak_heap / 1048576.0,
             (g.live_bytes + g.allocated_since_gc) / 1048576.0, g.chunk_count, g.released_chunks, g.large_count,
             g.nursery ? ", nursery on" : "");
 #else

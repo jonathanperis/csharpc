@@ -152,12 +152,13 @@ public sealed class Compiler(CompilerOptions options)
         string? prebuiltObjectBase = null;
         if (options.OptLevel > 0)
         {
-            // Escape analysis (#457): not under the nursery collector (whose barriers take a store target that is no
-            // alloca for a heap address) and not on WebAssembly (its GC roots are spilled by RootSpilling, after this point).
-            // Safe under --gc-concurrent: value barriers log only the stored value, and range barriers do not mark their
-            // address nocapture so any object passed to csrt_gc_log_range is treated as escaping by HeapToStack.
-            var heapToStack = options.StackAllocation && !wasm && !options.GcNursery;
+            // Escape analysis (#457): not on WebAssembly (its GC roots are spilled by RootSpilling, after this point).
+            // Safe under --gc-nursery (csrt_gc_write / csrt_gc_cards_dirty mark param 0 nocapture, and
+            // NurseryBarrierElision drops barriers on promoted allocas afterwards) and under --gc-concurrent
+            // (value barriers log only the stored value, and csrt_gc_log_range does not mark its address nocapture).
+            var heapToStack = options.StackAllocation && !wasm;
             var gcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm;
+            var gcNursery = options.GcNursery;
             var pipeline = options.SizeLevel switch { 1 => "default<Os>", 2 => "default<Oz>", _ => $"default<O{options.OptLevel}>" };
             if (options.SizeLevel > 0) Optimizations.MarkOptimizeForSize(module, llvm, minimize: options.SizeLevel == 2);
             if (hasCoroutines) Optimizations.KeepStackAddressAggregatesOutOfInliner(module, llvm);
@@ -179,7 +180,7 @@ public sealed class Compiler(CompilerOptions options)
                 prebuiltWeakImports = WeakImports(module);
                 prebuiltObjectBase = Path.Combine(Path.GetTempPath(), $"csharpc-{Environment.ProcessId}-{Path.GetFileNameWithoutExtension(options.OutputPath)}");
                 prebuiltObjects = ParallelOptimize.TryRun(module, detached, pipeline, target, prebuiltObjectBase,
-                    options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack, gcConcurrent);
+                    options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack, gcConcurrent, gcNursery);
             }
             if (prebuiltObjects is null)
             {
@@ -187,6 +188,7 @@ public sealed class Compiler(CompilerOptions options)
                 module.RunPasses(pipeline, target);
                 var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
                 if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
+                if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(module.Ref, target);
                 TypeDataDetach.Reattach(module, detached, target);
                 if (!options.Debug) module.RunPasses("mergefunc,constmerge,globaldce", target);
                 Phase($"optimize ({pipeline}){(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}");

@@ -149,10 +149,15 @@ char* csrt_itoa_u64(uint64_t value, char* end);
 char* csrt_itoa_i64(int64_t value, char* end);
 void csrt_gc_collect(void);           // System.GC.Collect()
 int64_t csrt_gc_total_memory(void);  // System.GC.GetTotalMemory(bool)
+#if defined(__clang__) && (defined(__x86_64__) || defined(__aarch64__))
+#define CSRT_PRESERVE_MOST __attribute__((preserve_most))
+#else
+#define CSRT_PRESERVE_MOST
+#endif
 #if defined(CSRT_GC_NURSERY_DEFAULT)
 // Heap reference store + card dirty (codegen write barrier; see gc.c / ADR 0004).
-void csrt_gc_write(void** slot, void* value);
-void csrt_gc_cards_dirty(void* start, size_t n);
+CSRT_PRESERVE_MOST void csrt_gc_write(void** slot, void* value);
+CSRT_PRESERVE_MOST void csrt_gc_cards_dirty(void* start, size_t n);
 void csrt_gc_remember(void* obj);  // scanned by every minor collection while it lives (coroutine frames)
 // The runtime's own stores of a heap reference into a heap object go through these, so the nursery
 // sees old-to-young edges the C code creates. A store into the object the same code just allocated,
@@ -166,11 +171,6 @@ void csrt_gc_remember(void* obj);  // scanned by every minor collection while it
 // reference stored into the heap is logged for the marker (an incremental-update barrier); a range
 // copied into the heap is logged for rescanning. Outside a cycle the barrier is the flag test.
 extern volatile uint8_t csrt_gc_marking;
-#if defined(__clang__) && (defined(__x86_64__) || defined(__aarch64__))
-#define CSRT_PRESERVE_MOST __attribute__((preserve_most))
-#else
-#define CSRT_PRESERVE_MOST
-#endif
 void csrt_gc_remember(void* obj);  // coroutine frames: rescanned by every remark while they live
 CSRT_PRESERVE_MOST void csrt_gc_frame_enter(void* frame);  // a coroutine frame starts running (gc.c, concurrent marking)
 CSRT_PRESERVE_MOST void csrt_gc_frame_exit(void* frame);   // ...and suspends or finishes
