@@ -203,7 +203,7 @@ public sealed partial class ModuleCodeGen
                 // then binds them all to the null default instead of the UCRT import).
                 // Not on wasm either: wasm-ld doesn't extract archive members (wasi-libc) for weak references,
                 // so a weak getenv would stay undefined; a symbol wasi-libc lacks is a link error instead.
-                if (!coreLibSystemImport && !shim && !directPInvoke && !nativeContract && !Types.Target.IsWasm) Native.LLVMSetLinkage(native, (LLVMLinkage)12 /* LLVMExternalWeakLinkage */);
+                if (!coreLibSystemImport && !shim && !directPInvoke && !nativeContract && !libcQCall && !Types.Target.IsWasm) Native.LLVMSetLinkage(native, (LLVMLinkage)12 /* LLVMExternalWeakLinkage */);
                 foreach (var (index, attribute) in nativeAttributes) Native.LLVMAddAttributeAtIndex(native, index, attribute);
             }
         }
