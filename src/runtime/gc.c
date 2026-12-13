@@ -3502,7 +3502,6 @@ static void* cm_old_tables[64];   // large-object tables replaced during the cyc
 static size_t cm_old_count;
 static struct timespec cm_cycle_start;  // initial mark start (used by adapt_budget_work for total cycle overhead)
 static uint32_t cm_waiters;             // mutators blocked waiting for the active cycle to finish
-static uint8_t cm_stop_preclean;        // set once mutators allocate past 1.5x trigger during a cycle
 
 static void defer_free(void* table) {
     if (cm_old_count < sizeof cm_old_tables / sizeof cm_old_tables[0]) cm_old_tables[cm_old_count++] = table;
@@ -3649,18 +3648,24 @@ CSRT_PRESERVE_MOST void csrt_gc_frame_exit(void* frame) {
     __atomic_store_n(&b->count, b->count + 1, __ATOMIC_RELEASE);
 }
 
-/// The marker's side of the full buffers: true when it took one.
-static bool take_full_buffer(void) {
+/// The marker's side of the full buffers: drains one snapshot of all currently queued full buffers
+/// and returns the batch to cm_spare. Bounded to a finite snapshot so sustained mutation cannot turn
+/// pre-cleaning into an unbounded loop.
+static bool drain_full_snapshot(void) {
     pthread_mutex_lock(&cm_lock);
-    LogBuffer* b = cm_full;
-    if (b) cm_full = b->next;
+    LogBuffer* batch = cm_full;
+    cm_full = NULL;
     pthread_mutex_unlock(&cm_lock);
-    if (!b) return false;
-    log_process(b, b->count);
-    b->count = 0;
+    if (!batch) return false;
+    LogBuffer* tail = batch;
+    for (LogBuffer* b = batch; b; b = b->next) {
+        log_process(b, b->count);
+        b->count = 0;
+        tail = b;
+    }
     pthread_mutex_lock(&cm_lock);
-    b->next = cm_spare;
-    cm_spare = b;
+    tail->next = cm_spare;
+    cm_spare = batch;
     pthread_mutex_unlock(&cm_lock);
     return true;
 }
@@ -3896,7 +3901,6 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
     large_byte_pool_clear();
     scan_roots();
     cm_alloc_at_start = g.allocated_since_gc;
-    __atomic_store_n(&cm_stop_preclean, 0, __ATOMIC_RELAXED);
     cm_active = true;
     g.collecting = false;
     resume_world();
@@ -4015,14 +4019,14 @@ CSRT_GC_NO_SANITIZE static void* marker_main(void* arg) {
             }
         }
         pthread_mutex_unlock(&cm_lock);
-        // Concurrent marking and pre-cleaning: drain the initial mark stack, then process filled
-        // barrier buffers until empty, stopping early if mutators pass 1.5x trigger (cm_stop_preclean),
-        // block on cm_done (cm_waiters), or hit the safety cap. Remaining buffers drain in cycle_finish.
+        // Concurrent marking and pre-cleaning: drain the initial mark stack, then drain up to two
+        // snapshots of filled barrier buffers (pass 0 drains everything queued during initial marking;
+        // pass 1 drains what arrived during pass 0 unless a mutator is waiting on cm_done). Bounded
+        // to two passes so sustained mutation cannot extend a cycle until mutators stall on cm_done.
         drain();
-        for (int preclean = 0; preclean < 512; preclean++) {
-            if (__atomic_load_n(&cm_waiters, __ATOMIC_RELAXED) != 0
-                || __atomic_load_n(&cm_stop_preclean, __ATOMIC_RELAXED) != 0) break;
-            if (!take_full_buffer()) break;
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass > 0 && __atomic_load_n(&cm_waiters, __ATOMIC_RELAXED) != 0) break;
+            if (!drain_full_snapshot()) break;
             drain();
         }
         cycle_finish();
@@ -4049,8 +4053,6 @@ static bool concurrent_trigger(void) {
     if (cm_sweeping) sweep_all();
     if (!cm_active && g.allocated_since_gc < g.trigger && !concurrent_wanted()) return true;  // early start: cycles only
     if (cm_active) {
-        if (g.allocated_since_gc >= g.trigger + g.trigger / 2)
-            __atomic_store_n(&cm_stop_preclean, 1, __ATOMIC_RELAXED);
         if (g.allocated_since_gc < 2 * g.trigger) return true;
         // The mutators outran the marker by another full budget: wait for the cycle (counted: a stall).
         struct timespec a, b;
