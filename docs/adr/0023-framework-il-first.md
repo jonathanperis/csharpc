@@ -1,9 +1,9 @@
 # ADR 0023 — Framework IL first: hand-implement the runtime-coupled core, compile the rest of the framework from its IL
 
-- **Status:** Accepted as policy (2026-11-08, owner decision); the per-library decisions below are measured. System.Text.RegularExpressions
-  is flipped (#206, owner: "flip now, accept the size"), System.Linq too (#267); no other default has changed yet. Issues #187 (policy) and #189 (this ADR).
-  The order of further CoreLib flips and the NativeAOT column of the table below are set by
-  [ADR 0025](0025-optimizer-before-flips.md) (compiler milestone first, NativeAOT as the yardstick).
+- **Status:** Accepted and implemented (policy accepted 2026-11-08; M2 framework-IL flips completed across Linux,
+  macOS, and Windows — see [`docs/il-first/`](../il-first/) for per-library measurement records and
+  [ADR 0025](0025-optimizer-before-flips.md) / [ADR 0026](0026-shared-generics.md) for the companion optimizer work).
+  Issues #187 (policy) and #189 (this ADR).
 
 ## Context
 

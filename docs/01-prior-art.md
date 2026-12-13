@@ -1,8 +1,9 @@
 # 01 — Prior art
 
 csharpc borrows heavily, both from the established LLVM front-ends and from twenty years of attempts
-to compile .NET ahead of time. This document lists what we take from each and why csharpc ends up
-going *source → LLVM* instead of *IL → LLVM*.
+to compile .NET ahead of time. This document lists what we take from each and why csharpc started as
+*source → LLVM* before adding an IL front-end for libraries and `PublishAot` parity
+([ADR 0010](adr/0010-il-frontend.md), [ADR 0023](adr/0023-framework-il-first.md)).
 
 ## LLVM front-ends
 
@@ -47,8 +48,10 @@ rustc lowers through a series of IRs: AST → **HIR** (desugared, name-resolved)
   (`_Z…`) both length-prefix names, so arbitrary identifiers need no escaping. csharpc's scheme
   (`_CN…E`, `src/Csharpc/CodeGen/Mangler.cs`) follows them, so compiler-generated names like
   `<Main>$` mangle cleanly.
-- **The std model.** Rust's `core`/`alloc`/`std` are ordinary Rust compiled by rustc. csharpc's
-  long-term corelib plan copies this ([04-runtime.md](04-runtime.md)).
+- **The std model.** Rust's `core`/`alloc`/`std` are ordinary Rust compiled by rustc. csharpc
+  started with a C# corelib in that mold ([04-runtime.md](04-runtime.md)) and evolved to compile most
+  of .NET's own framework assemblies from IL on top of a thin C# corelib contract layer
+  ([ADR 0023](adr/0023-framework-il-first.md)).
 
 ### gollvm (Go)
 
@@ -65,8 +68,9 @@ pointers live.
   `IOperation`/`ControlFlowGraph`, Roslyn's stable public "backend interface"
   ([ADR 0001](adr/0001-roslyn-as-frontend.md)).
 - **The road to a precise GC.** gollvm is the existence proof that a managed, garbage-collected
-  language can do precise collection on LLVM through statepoints and stack maps. It's our long-term
-  plan in [ADR 0004](adr/0004-memory-management.md).
+  language can do precise collection on LLVM through statepoints and stack maps. csharpc evaluated
+  statepoints and chose to stay with a conservative mark-sweep collector (with opt-in nursery and
+  concurrent marking) instead; see [ADR 0004](adr/0004-memory-management.md) for the trade-offs.
 
 ## The .NET ahead-of-time lineage
 
@@ -119,7 +123,7 @@ LLVM. It uses the Boehm GC (conservative, later with incremental marking) and im
 with C++ exceptions.
 
 *What we borrow:* proof that a conservative collector and the platform's C++-style unwinding
-are good enough for shipping very large C# codebases (games). Our M1 plan for both mirrors it.
+are good enough for shipping very large C# codebases (games). csharpc's runtime follows the same model.
 
 ### bflat
 
@@ -129,14 +133,17 @@ also offers `zerolib`, a minimal standard library for building tiny or freestand
 *What we borrow:* the user experience (`bflat build hello.cs` → native binary, no project file), and
 zerolib as evidence that a small, purpose-built corelib can make C# usable without the full BCL.
 
-## Why source-to-LLVM rather than IL-to-LLVM
+## Why source-to-LLVM first, and the hybrid with IL
 
-Every .NET-on-LLVM project before csharpc consumed **IL**. csharpc consumes **Roslyn's bound
-semantic model** instead. That is a deliberate trade-off:
+Every .NET-on-LLVM project before csharpc consumed only **IL**. csharpc began by consuming **Roslyn's
+bound semantic model** directly, and later added an **IL front-end** ([ADR 0010](adr/0010-il-frontend.md))
+feeding the same `ModuleCodeGen` object model so NuGet packages, framework assemblies
+([ADR 0023](adr/0023-framework-il-first.md)), and whole `csc`-built programs (`csharpc app.dll`) share
+one runtime and ABI:
 
-| | IL → LLVM (LLILC, Mono-LLVM, NativeAOT-LLVM) | Source → LLVM (csharpc) |
+| | IL → LLVM (LLILC, Mono-LLVM, NativeAOT-LLVM) | Source → LLVM (csharpc's origin) |
 |---|---|---|
-| Library coverage | **Whole BCL and every NuGet package for free**: anything compiled to IL can be compiled | Only source we have; the BCL must be reimplemented or recompiled from source |
+| Library coverage | **Whole BCL and every NuGet package for free**: anything compiled to IL can be compiled | Only source we have; the BCL must be reimplemented or imported from IL |
 | Semantic information | Stack machine, erased local types and names, patterns lowered early | Full typed tree: symbols, nullability, constant values, original locals, syntax locations |
 | Debug info | Must reconstruct from PDBs | Direct mapping from syntax nodes to DWARF |
 | Desugaring | Done by Roslyn *and* frozen into IL (async/iterator state machines, closures, `foreach`) | Roslyn's CFG lowers control flow; closures, async and iterators are ours to lower (more work, more control) |
@@ -144,11 +151,9 @@ semantic model** instead. That is a deliberate trade-off:
 | Language coupling | Language-agnostic (F#, VB) | C# only |
 | Runtime ABI | Usually must match CoreCLR/Mono's GC and EH contracts (what sank LLILC) | We own the runtime and its ABI |
 
-The IL route optimizes for **compatibility**. The source route optimizes for **being a real LLVM
-front-end**: rich types, precise diagnostics on unsupported code (`CSLLVM0001` with a source
-location), freedom in object layout and ABI, and a pipeline that looks like clang's and rustc's.
-The cost is that the BCL doesn't come for free, which is why the runtime and corelib story
-([04-runtime.md](04-runtime.md)) is the critical path of the roadmap.
-
-A hybrid stays possible later: an IL importer could feed the same `ModuleCodeGen` object model to
-compile precompiled libraries.
+Starting source-first gave csharpc clean ownership of its object layout, ABI, diagnostics, and LLVM
+pipeline (without getting trapped matching CoreCLR's GC/EH contracts as LLILC did). Adding the IL
+front-end on top of that object model ([ADR 0010](adr/0010-il-frontend.md), M5) then unlocked NuGet
+packages, framework-IL libraries ([ADR 0023](adr/0023-framework-il-first.md), M2), and `PublishAot`
+integration ([ADR 0016](adr/0016-nativeaot-parity-and-end-state.md)) without giving up the standalone
+source-to-LLVM path.

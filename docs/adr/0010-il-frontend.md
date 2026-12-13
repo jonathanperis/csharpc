@@ -1,8 +1,10 @@
 # ADR 0010 — IL front-end: IL as a method-body source for Roslyn's metadata symbols
 
-- **Status:** Accepted (2026-10-23). Vertical slice implemented; see [Status of the implementation](#status-of-the-implementation)
-  and [Follow-up: phase 2](#follow-up-phase-2-2026-10-23) (compiled async, resources, AppContext, framework IL);
-  the program's own assembly as input: [The program as IL](#the-program-as-il-2026-10-30).
+- **Status:** Accepted and implemented (M5 complete; originally accepted 2026-10-23). Covers referenced
+  assemblies, NuGet packages, framework IL ([ADR 0013](0013-framework-il.md), [ADR 0023](0023-framework-il-first.md)),
+  `dynamic`, `[GeneratedRegex]`, JSON, `-g` debug info from portable PDBs, `calli`, RID assets, and the
+  program's own assembly (`csharpc app.dll`, `tests/run.sh --via-il`). See [Status of the implementation](#status-of-the-implementation)
+  and [The program as IL](#the-program-as-il-2026-10-30).
 
 ## Context
 

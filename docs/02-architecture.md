@@ -3,22 +3,22 @@
 ## Pipeline
 
 ```
-                         ┌──────────────────────── Roslyn (Microsoft.CodeAnalysis.CSharp 5.9) ───────────────┐
-  *.cs ──────────────────▶ parse ──▶ bind / type-check ──▶ IOperation tree ──▶ ControlFlowGraph per method      │
-  + implicit usings      │ (CSharpSyntaxTree)  (CSharpCompilation)        (ControlFlowGraph.Create)            │
+                         ┌──────────────────────── Roslyn (Microsoft.CodeAnalysis.CSharp 5.12) ──────────────┐
+  *.cs / *.dll ──────────▶ parse ──▶ bind / type-check ──▶ IOperation tree ──▶ ControlFlowGraph / IL bodies    │
+  + global usings        │ (CSharpSyntaxTree)  (CSharpCompilation)        (ControlFlowGraph.Create / SRM)      │
                          └────────────────────────────────────────────────────────────┬────────────────────────┘
-                                                                                      │  "MIR"
+                                                                                      │  "MIR" / decoded IL
                          ┌──────────────────────── csharpc ─────────────────────────────▼──────────────────────┐
-                         │ ModuleCodeGen: types, layouts, method tables, statics, entry shim                  │
-                         │ FunctionCodeGen: CFG blocks → LLVM blocks, expressions → instructions              │
+                         │ ModuleCodeGen: types, layouts, method tables, statics, shared ref generics, entry  │
+                         │ FunctionCodeGen: CFG / IL blocks → LLVM blocks, expressions → instructions         │
                          └────────────────────────────────────────────────────────────┬────────────────────────┘
                                                                                       │  LLVM IR (in memory, C API)
                          ┌──────────────────────── LLVM 18 (libLLVM via LibraryImport) ─▼──────────────────────┐
-                         │ verify ──▶ new-PM pipeline default<On> ──▶ TargetMachine: object / asm / .ll / .bc │
+                         │ link csrt.bc (LTO) ──▶ verify ──▶ parallel opt/codegen ──▶ partitioned .o / .ll/.bc│
                          └────────────────────────────────────────────────────────────┬────────────────────────┘
-                                                                                      │  prog.o
+                                                                                      │  prog.*.o
                          ┌──────────────────────── system toolchain ────────────────────▼──────────────────────┐
-                         │ clang (linker driver): prog.o + csrt-<hash>.o + -lm  ──▶  native executable         │
+                         │ clang (linker driver): prog.*.o + libs + hardening flags ──▶ native exe / .wasm     │
                          └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -40,14 +40,15 @@ of lowering and LLVM code generation; the output never depends on the thread cou
   `NET5_0_OR_GREATER` … `NET11_0_OR_GREATER` and `NETCOREAPP1_0_OR_GREATER` …
   `NETCOREAPP3_1_OR_GREATER`. For a project, the evaluation runs the SDK's
   `AddImplicitDefineConstants` target, so `DefineConstants` is exactly what `csc` would receive.
-- Adds a synthetic `<implicit-usings>.g.cs` with the same `global using` set the .NET SDK injects
+- Adds a synthetic `<global-usings>.g.cs` with the same `global using` set the .NET SDK injects
   for console apps, unless `--no-implicit-usings` is given.
 - Creates a `CSharpCompilation` (`OutputKind.ConsoleApplication`, nullable enabled, unsafe allowed).
-- **References:** the `System.*`, `netstandard` and `mscorlib` assemblies from the
-  `TRUSTED_PLATFORM_ASSEMBLIES` of the runtime csharpc itself runs on (.NET 11). This metadata only
-  drives binding and overload resolution. None of its IL is ever compiled: when user code calls
-  `Console.WriteLine(int)`, Roslyn resolves the exact overload, and csharpc supplies the
-  implementation (see [intrinsics](03-lowering.md#library-calls-intrinsics)).
+- **References:** the `Microsoft.NETCore.App.Ref` reference assemblies (`ref/net11.0/`, or bundled
+  with the release archive; falling back to `TRUSTED_PLATFORM_ASSEMBLIES` if needed) drive binding
+  and overload resolution. Implementations come from three sources in priority order: intrinsics
+  (`Intrinsics.cs`), csharpc's C# corelib (`CsharpcCoreLib.dll`), and .NET's own framework IL
+  (`CsharpcUpstream.dll` sliced from `System.Private.CoreLib` plus shared-framework assemblies loaded
+  on demand via `FrameworkIl`; [ADR 0013](adr/0013-framework-il.md), [ADR 0023](adr/0023-framework-il-first.md)).
 - Roslyn errors stop compilation and are printed in Roslyn's normal format. Warnings are shown with
   `-W`.
 - Files are parsed in parallel and the program's trees are bound for diagnostics in parallel.
@@ -101,10 +102,11 @@ from IL and call it directly.
 
 1. Finds the entry point (`Compilation.GetEntryPoint`; `CSLLVM0003` if missing) and collects all
    source types, recursively through namespaces and nested types.
-2. For every class, computes a `ClassLayout` (`TypeMapper.cs`): an LLVM named struct
-   `class.<Name>`, a field index map, the instance size from the target data layout, and the vtable
-   slot assignment. Then it emits the **method table** global. Structs, interfaces, delegates,
-   generic types and records are rejected with `CSLLVM0001`.
+2. Lazily computes layouts and method tables on demand (`TypeMapper.cs`, `ModuleCodeGen.MethodTables.cs`):
+   for every reachable class, struct, record, enum, interface, delegate, array or generic instantiation,
+   computes its LLVM type, field offsets, instance size from the target data layout, vtable/interface
+   slots, and runtime method table global. Reference-type generic instantiations share canonical bodies
+   by default ([ADR 0026](adr/0026-shared-generics.md)); value-type instantiations are monomorphized.
 3. Lowers every method body of every class (ordinary methods, constructors, static constructors,
    accessors, operators, conversions), then drains a queue of **local functions** discovered while
    lowering.
@@ -144,12 +146,14 @@ The details are in [03-lowering.md](03-lowering.md).
 - `TargetMachine` (`src/Csharpc/Llvm/Llvm.cs`) is created for the host triple, CPU and features, or
   for `--target`, with PIC relocation (PIE executables; static on wasm). It emits an object file or
   assembly, or the module is printed (`--emit llvm-ir`) or written as bitcode (`--emit llvm-bc`).
-- **Parallel code generation** (`Driver/ParallelCodegen.cs`, [ADR 0014](adr/0014-compile-time.md)):
-  an executable whose optimized module has more than ~20,000 instructions is emitted as up to 8
-  objects, one partition of contiguous functions each, on several threads, every partition in its own
-  LLVM context with its own target machine. The other partitions' functions are declarations there;
-  partition 0 keeps the global variables. Optimization still sees the whole program; not with `-g` or
-  on wasm32.
+- **Parallel optimization and code generation** (`Driver/ParallelOptimize.cs`, `Driver/ParallelCodegen.cs`,
+  [ADR 0014](adr/0014-compile-time.md)): large executables (`-O1`–`-O3`, `-Os`/`-Oz`, without `-g` or
+  wasm32) run module-wide pre-passes (devirtualization, `globaldce`, escape analysis), partition the
+  module into up to 12 balanced slices (with cross-partition small-function import), optimize and emit
+  each partition on its own LLVM context and thread, and link the resulting objects. At `-O0` (without
+  `-g` or wasm32), modules with coroutines partition coroutine lowering (`coro-split`) and codegen in
+  parallel too; smaller modules use `ParallelCodegen` (up to 8 partitions, also supported on wasm32
+  after `RootSpilling`).
 - **wasm32 only** (`src/Csharpc/Wasm`, [ADR 0011](adr/0011-wasm32.md)). `ExceptionLowering` runs
   before the optimization pipeline: there is no unwinder, so after every call that may throw, a test
   of `csrt_pending_exception` branches to the landing-pad code or returns to the caller.
@@ -206,12 +210,15 @@ Per platform:
   corelib assembly.
 
 The runtime (`src/runtime/*.c`, `*.h`) ships as **source** next to the compiler (copied into
-`bin/.../runtime/` by the `.csproj`). It is compiled on first use with
-`clang -c -O2 -std=c11 -fPIC --target=<triple>` and cached under
-`${XDG_CACHE_HOME:-~/.cache}/csharpc/` as `<name>-<hash>.o`. The hash covers the runtime sources,
-the triple and the C compiler path, so cross-targets and runtime edits get fresh objects. (The
-first version handled only `csrt.c`; as the runtime grows, for example with a GC, every `.c` file
-in `src/runtime/` is compiled.)
+`bin/.../runtime/` by the `.csproj`). By default (`RuntimeLto`, disable with `--no-runtime-lto`), each
+`.c` file is compiled to LLVM bitcode (`clang -emit-llvm -c -O2 -std=c11 ...` with the active hardening
+and sanitizer flags), merged into a single cached `csrt-<hash>.bc` under
+`${XDG_CACHE_HOME:-~/.cache}/csharpc/`, and linked directly into the program's LLVM module before
+optimization so allocators and hot helpers inline across the C/C# boundary. With `--no-runtime-lto`,
+object files (`<name>-<hash>.o`) are cached and linked instead. The hash covers the runtime sources,
+target triple, compiler path, and active flags (hardening, sanitizers, GC mode, runtime events).
+`windows-shims/msvc_compat.c` is compiled separately on demand only when linking .NET's Windows native
+shim archives.
 
 ## Roslyn's ControlFlowGraph is our MIR
 
@@ -344,9 +351,12 @@ builder, for example) shows up as a segfault inside libLLVM. Debug it with
 | `CSLLVM0001` | Valid C#, but the construct isn't supported by csharpc yet |
 | `CSLLVM0002` | A library member with no csharpc implementation (`'System.Foo.Bar(int)' has no implementation in the csharpc runtime yet`) |
 | `CSLLVM0003` | No entry point |
+| `CSLLVM0004` | Internal error while lowering a symbol (exception caught by `Guard`) |
+| `CSLLVM0005` | Invalid or unsupported P/Invoke or native-interop declaration |
 | `CSLLVM0006` (warning) | A known run-time difference from .NET that can't be avoided yet. Today: turning an exception into text or reading `StackTrace`: the trace lists the program's own frames and those of code compiled from IL exactly like .NET, but frames inside the .NET library code csharpc's corelib implements only for common members ([ADR 0012](adr/0012-stack-traces.md)). IL: `tail.` calls compiled as ordinary calls |
 | `CSLLVM0007` (warning) | A method of an assembly compiled from IL could not be compiled, but the program cannot reach it (class-hierarchy analysis): it was compiled as a stub that prints the diagnostic and aborts if it is ever called ([ADR 0010](adr/0010-il-frontend.md)) |
-| `CSLLVM0008` (warning) | The program can reach a framework method csharpc deliberately doesn't compile (a boundary in `ModuleCodeGen.IlBoundary`: System.Xml's http(s) downloads, which need System.Net.Http): it is a stub that prints the reason and aborts if it is called |
+| `CSLLVM0008` (warning) | The program can reach a framework method csharpc deliberately doesn't compile (an explicit boundary in `ModuleCodeGen.Il.cs`): it is a stub that prints the reason and aborts if it is ever called |
 | `CSLLVM0010` | `--allow-unsupported` only: an error when the entry point itself would be a stub (the program is not linked); a warning for a function a failed lowering left without a body or unfinished, which is linked as a stub that throws `NotSupportedException` ([13-debugging.md](13-debugging.md#porting-a-large-app---allow-unsupported)) |
 | `CSLLVM0011` | An `[UnmanagedCallersOnly(EntryPoint)]` export csharpc can't create: two methods export the same symbol, the symbol is one csharpc defines, or the method is an instance or generic one ([04-runtime.md](04-runtime.md#native-hosting)) |
+| `CSLLVM9999` | Internal compiler error (LLVM verification failure or unexpected driver error) |
 | exit code 70 | Internal compiler error: invalid LLVM IR was produced |

@@ -5,9 +5,10 @@ Thanks for helping! (Automated coding agents: see [AGENTS.md](../AGENTS.md).) cs
 
 ## Workflow
 
-Every change, whether a bug, a roadmap bullet, a docs fix or a CI change, starts with an issue (labels, assignee,
-milestone), is made on a branch and merged through a pull request that says `Fixes #N`; the steps are in
-[AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report).
+Keep at most **5 open issues** at any time (WIP cap; finish and close existing issues before opening new
+ones). Every change, whether a bug, a roadmap bullet, a docs fix or a CI change, starts with an issue
+(labels, assignee, milestone), is made on a branch and merged through a pull request that says `Fixes #N`;
+the steps are in [AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report).
 
 ## Reporting a bug
 
@@ -38,12 +39,14 @@ Never edit `.expected` files by hand — fix the program or the compiler, not th
 ## CI
 
 The merge bar is the five `test (<platform>)` jobs in `.github/workflows/ci.yml` (Linux x86-64,
-Linux arm64, macOS arm64, Windows x64, wasm32-wasi). A full run shards the differential suite; the
-other suites stay intact, in parallel. Details and the shard counts are in
-[05 — Testing](05-testing.md).
+Linux arm64, macOS arm64, Windows x64, wasm32-wasi) — plus, for any PR that touches `src/**`, the
+three `Bootstrap` checks (`Roslyn hosted from IL`, `csharpc compiles csharpc (-O0)` and `(-O2)`). A
+full run shards the differential suite; the other suites stay intact, in parallel. Details and the
+shard counts are in [05 — Testing](05-testing.md).
 
-A commit that only touches `docs/**`, markdown, or the license files skips the compiler suite when
-the parent commit's five checks are already green. Those checks still report success.
+A commit that only touches `docs/**`, markdown, `.github/workflows/pages.yml`, or the license files
+skips the compiler suite when an ancestor commit's five checks are already green. Those checks still
+report success.
 
 A targeted run does not count as that gate. On a `ci/<topic>` branch, either commit `ci/targets`
 or end the commit message with a trailer (keys in the trailer override the file):
@@ -63,7 +66,8 @@ gate, not a targeted run.
 | Roslyn front-end, project loading | `src/Csharpc/Frontend`, `src/Csharpc/Driver` |
 | CFG → LLVM IR lowering | `src/Csharpc/CodeGen` (`FunctionCodeGen.*.cs` per feature) |
 | BCL members mapped to runtime calls | `src/Csharpc/CodeGen/Intrinsics.cs` |
-| BCL types written in C# (collections, LINQ, JSON, IO, networking, ...) | `src/Csharpc/corelib` |
+| C# corelib contracts, reflection metadata, OS interop shims | `src/Csharpc/corelib` |
+| CoreLib types sliced from framework IL into `CsharpcUpstream.dll` | `src/Csharpc/upstream-types` |
 | C runtime (GC, exceptions, threads, async scheduler, OS boundary) | `src/runtime` |
 | MSBuild integration | `src/Csharpc.Sdk` |
 | LLVM C API bindings | `src/Csharpc/Llvm` |
@@ -75,4 +79,5 @@ have no assertions — use `gdb` on crashes. See [docs/02-architecture.md](02-ar
 ## Style
 
 Match the surrounding code: C# 14, file-scoped namespaces, comments that explain *why*. Commit
-messages: imperative summary line, body explaining the change.
+messages and PR descriptions: imperative summary line, body explaining the change, and no AI/tool
+attribution or `Co-Authored-By` trailers for tools or models.

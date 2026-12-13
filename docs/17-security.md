@@ -87,14 +87,15 @@ afford it.
 - `tools/fuzz/run.sh` builds a libFuzzer harness (`tools/fuzz/fuzz_runtime.cpp`) over the input
   handling that is still C (UTF-8 decoding, UTF-16 strings from native memory, ordinal string
   primitives, `Enum.Parse` name matching) under ASan + UBSan.
-- `tools/fuzz/corelib.sh` is a differential fuzzer for everything that moved to the C# corelib
-  (number parsing and formatting, composite formatting, decimal, BigInteger, TimeSpan/DateTime
-  formatting, string operations). `tools/fuzz/corelib/CorelibFuzz.cs` generates reproducible cases
+- `tools/fuzz/corelib.sh` is a differential fuzzer for the managed library surface (number parsing and
+  formatting, composite formatting, decimal, BigInteger, TimeSpan/DateTime formatting, string operations —
+  originally C# corelib shadows, now mostly compiled from CoreLib/framework IL under
+  [ADR 0023](adr/0023-framework-il-first.md)). `tools/fuzz/corelib/CorelibFuzz.cs` generates reproducible cases
   from a seed; the script runs it under real .NET and as a csharpc binary built with
   `--sanitize=address,undefined`, so it catches memory errors *and* any output that differs from
   .NET — exception types and messages included.
 
-Fuzzing has already found and fixed two real bugs:
+Fuzzing has already found and fixed real bugs:
 
 1. An **out-of-bounds read** in the runtime's UTF-8 decoders on truncated multi-byte sequences —
    reachable from `Console.ReadLine` input. Both decoders were replaced by one validating decoder that

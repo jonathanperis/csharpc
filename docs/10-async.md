@@ -40,8 +40,9 @@ suspend: switch (llvm.coro.suspend(none, false)) { 0: resume, 1: cleanup, defaul
   calls `frame[0]` directly. Modules containing coroutines emit C-ABI `csrt_coro_resume` and
   `csrt_coro_destroy` wrappers around `llvm.coro.resume`/`llvm.coro.destroy`. `src/runtime/async.c`
   has weak fallbacks so programs without coroutines still link.
-- **-O0.** CoroSplit is mandatory, so the driver runs `default<O0>` when the module contains
-  coroutines and no other pipeline is requested.
+- **-O0.** CoroSplit is mandatory, so when no optimization pipeline is requested the driver runs
+  `coro-early,cgscc(coro-split),coro-cleanup,globaldce` (avoiding `default<O0>`'s always-inliner), and
+  for `-O0` executables without `-g` or wasm32 partitions coroutine lowering across threads (#665).
 - **Generics.** Coroutines are monomorphized like any other generic code: element and result types
   go through the instantiation's type substitution.
 
@@ -118,11 +119,11 @@ on first use from one counter as in .NET; `flags` tells `Task.Status` a pending 
 body is done while attached children aren't) and "created by `Task.Run`" (`Task.CreationOptions` is
 `DenyChildAttach`).
 
-What the object has no field for lives in a `ConditionalWeakTable` keyed by the task
-(`corelib/Tasks/TaskState.cs`), so only tasks that have it pay: `Task.AsyncState` and `Task.CreationOptions`
-(recorded when a task is created with a state or non-default options: `new Task`, `Task.Factory.StartNew`,
-`ContinueWith`, `TaskCompletionSource(state, options)`), and the `ManualResetEvent` behind
-`IAsyncResult.AsyncWaitHandle`. A task implements `IAsyncResult` through slots csrt registers for its method
+`Task.AsyncState` (an optional trailing slot marked by `TF_HAS_STATE`) and `Task.CreationOptions`
+(7 bits in `flags`) live inline on `csrt_Task` (`src/runtime/async.c`). What remains — state on derived
+`TaskCompletionSource` subclasses and the `ManualResetEvent` behind `IAsyncResult.AsyncWaitHandle` — lives
+in a `ConditionalWeakTable` keyed by the task (`corelib/Tasks/TaskState.cs`), so only tasks that use it
+pay. A task implements `IAsyncResult` through slots csrt registers for its method
 table (`ModuleCodeGen.TaskAsyncResultMember`); `Task.Dispose` only checks that the task has completed, as
 .NET's does. `Task.Exception` and the `AggregateException` that `Wait()`/`Result` throw are new objects on
 every read (the task keeps only the inner-exception list), as in .NET; `TaskCanceledException.Task` is a
@@ -148,14 +149,17 @@ Left out: the type identity of the returned tasks (`GetType()` names `Continuati
 - **Thread pool.** `Task.Run` work items run on a pool of background worker threads
   (processor-count workers, minimum 2; the count is the process's CPU affinity, as .NET's), concurrently
   with the caller. Pool threads never keep the process alive: when `Main` returns, the process exits.
-  As in .NET, wake-ups are rationed: a worker that runs out of work polls the queue for up to 30 µs
-  before sleeping, queueing wakes a sleeper only when no worker is polling, and a worker that takes an
-  item while more wait wakes the next one. `ThreadPool.QueueUserWorkItem` & co. queue a one-argument
+  As in .NET, wake-ups are rationed and workers keep per-worker local LIFO queues with work stealing:
+  a worker that runs out of work spins adaptively (default 100 µs budget, `CSRT_POOL_SPIN_US`, halving on
+  timeout down to 1/16, with bounded `sched_yield` when CPUs are busy or another worker is pausing) before
+  sleeping; queueing wakes a sleeper only when no worker is polling, and a worker that takes an item while
+  more wait wakes the next one. `ThreadPool.QueueUserWorkItem` & co. queue a one-argument
   delegate and its reference argument as they are (no closure).
 - **Continuations.** An `await` on an already-completed task continues synchronously. Otherwise the
   coroutine registers itself as a continuation (the first one is stored in the task itself, further
   ones in an array) and is resumed by the thread that completes the task, inline, as .NET does. Past 32 nested inlined continuations it is resumed on the pool instead.
-  `Task.Yield()` always resumes on the pool. There is no `SynchronizationContext`.
+  `Task.Yield()` always resumes on the pool. Captured `SynchronizationContext` (unless `ConfigureAwait(false)`
+  is used) and custom `TaskScheduler`s are honoured (samples 448, 543, 1020).
 - **Publishing a frame safely.** Before handing its frame to the runtime, a coroutine executes
   `llvm.coro.save`. From that point it counts as suspended, so another thread may resume it even
   before it reaches `llvm.coro.suspend`. Without an explicit save, LLVM would place an implicit one
@@ -195,7 +199,7 @@ Supported: `await` on tasks, value tasks and configured awaitables; `Task.FromRe
 result as `T[]`, including loose `params` arguments), `WhenAny`; `Task.Run(Action | Func<T> |
 Func<Task> | Func<Task<T>>)` on the pool, where `Func<T>` uses a compiler-generated per-`T` thunk;
 `.Result`, `.Wait()`, `GetAwaiter().GetResult()`, `IsCompleted`/`IsFaulted`/`IsCanceled`,
-`ConfigureAwait` (a no-op without a synchronization context); `ValueTask<T>` constructors and
+`ConfigureAwait` (respects `SynchronizationContext` and `TaskScheduler` capture); `ValueTask<T>` constructors and
 `AsTask()`; async lambdas and local functions; async instance methods; async `void`; faulted and
 canceled tasks, `AggregateException`, `TaskCompletionSource`, `CancellationTokenSource`.
 
@@ -225,11 +229,12 @@ their `async` methods: an `IAsyncStateMachine` (a struct in Release builds, a cl
   `GetResult`, `OnCompleted`, `UnsafeOnCompleted`) and `YieldAwaitable.YieldAwaiter` are intrinsics over
   the task pointer: `OnCompleted(action)` registers an `Action` continuation (`csrt_task_on_completed_action`),
   run inline by the thread that completes the task, or queued to the pool if the task had already
-  completed — `TaskAwaiter` without a `SynchronizationContext`. `ValueTaskAwaiter<T>` and its configured
+  completed (posting to `SynchronizationContext.Current` when captured). `ValueTaskAwaiter<T>` and its configured
   awaiter are corelib C# (the struct `ValueTask<T>`, above). Custom awaiters work through the
   builders' generic `AwaitOnCompleted`/`AwaitUnsafeOnCompleted` (constrained calls after monomorphization).
-- **Exceptions.** `await` inside `catch`/`finally` rethrows through `ExceptionDispatchInfo` (corelib;
-  no stack traces, so `Throw()` rethrows the same object). Async `void` exceptions end the process
+- **Exceptions.** `await` inside `catch`/`finally` rethrows through `ExceptionDispatchInfo` (`corelib/ExceptionDispatchInfo.cs`),
+  which captures stack-trace frames in `Capture()` and replays them with `--- End of stack trace from previous location ---`
+  in `Throw()` ([ADR 0012](adr/0012-stack-traces.md)). Async `void` exceptions end the process
   through `csrt_unhandled_exception`, as in the source path.
 - **Async iterators.** `AsyncIteratorMethodBuilder` and `ManualResetValueTaskSourceCore<T>` (a port of
   .NET's, with its execution-context flow and SynchronizationContext / TaskScheduler capture). `MoveNextAsync()` returns `new ValueTask<bool>(this, version)`,
@@ -275,8 +280,7 @@ an `IEnumerable<T>` reach iterators through ordinary interface dispatch.
 - **Elision.** `CoroElide` doesn't fire for iterators: the frame handle escapes into the heap
   iterator object, and `MoveNext` goes through the runtime. A future optimization could resume
   directly when the enumerator's concrete iterator is statically known.
-- **Non-generic `IEnumerator.Current`** on a value-type iterator boxes a primitive or a user
-  struct. Enums are not supported yet.
+- **Non-generic `IEnumerator.Current`** on a value-type iterator boxes primitives, enums, tuples, and user structs (`BoxInThunk`).
 - **Not supported:** custom awaitables awaited from *source* (user `GetAwaiter` patterns; IL state
   machines handle them). `SynchronizationContext`, custom `TaskScheduler`s, `Task.Wait` timeouts and
   `TaskCreationOptions` are supported (samples 448, 543, 1020). `WithCancellation`/

@@ -1,8 +1,9 @@
 # ADR 0024 — Where the runtime boundary sits: our C runtime (A), or NativeAOT's runtime with csharpc as the LLVM backend (B)
 
-- **Status:** Proposed (2026-11-08). A study, as decided by the owner: **no code, no fork, M8 stays on hold**; nothing in this
-  ADR changes a default or a file outside `docs/`. Issue [#207](https://github.com/jonathanperis/csharpc/issues/207), child of
-  the policy issue [#187](https://github.com/jonathanperis/csharpc/issues/187).
+- **Status:** Boundary A accepted in practice (study opened 2026-11-08; csharpc keeps its C runtime `src/runtime` with
+  upstream framework IL above it, plus two approved C addenda merged below: `src/runtime/events.c` for EventPipe #455
+  and `src/runtime/iocp.c` for Windows I/O completion ports #441). Issue [#207](https://github.com/jonathanperis/csharpc/issues/207),
+  child of the policy issue [#187](https://github.com/jonathanperis/csharpc/issues/187).
 - **Context:** [ADR 0004](0004-memory-management.md), [ADR 0005](0005-exceptions.md), [ADR 0013](0013-framework-il.md),
   [ADR 0015](0015-corelib-il.md), [ADR 0016](0016-nativeaot-parity-and-end-state.md), [ADR 0017](0017-runtime-tiers.md),
   [ADR 0018](0018-reflection-metadata.md), [ADR 0021](0021-finalizers.md), [ADR 0023](0023-framework-il-first.md),

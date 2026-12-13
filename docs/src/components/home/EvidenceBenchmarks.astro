@@ -58,7 +58,7 @@ const benchResultsUrl = 'https://github.com/jonathanperis/csharpc/blob/main/benc
       </div>
       <h3>{bench.beatsJit}/{bench.total} vs JIT · {bench.beatsAot + bench.tiesAot}/{bench.total} vs AOT</h3>
       <p>
-        On x86-64 CI (<code>-O2</code> CPU time), csharpc beats the .NET JIT on all {bench.total}, beats NativeAOT on{' '}
+        On x86-64 CI (<code>-O2</code> CPU time), csharpc beats the .NET JIT on {bench.beatsJit}/{bench.total}, beats NativeAOT on{' '}
         {bench.beatsAot}, ties (±2%) on {bench.tiesAot}, and trails on {bench.slowerNames.length} (
         {bench.slowerNames.map((name, i) => (
           <>
@@ -77,12 +77,13 @@ const benchResultsUrl = 'https://github.com/jonathanperis/csharpc/blob/main/benc
         <span class="status-pill ci">03 // size</span>
         <span>third priority</span>
       </div>
-      <h3>{hw.sizeKiB} KiB hello world</h3>
+      <h3>≤{hw.budgetKiB} KiB hello world</h3>
       <p>
-        Stripped x86-64 benchmark binaries span <strong>{bench.minSizeKiB}–{bench.maxSizeKiB} KiB</strong> vs{' '}
-        {fmt(bench.minAotSizeKiB)}–{fmt(bench.maxAotSizeKiB)} KiB for NativeAOT ({hw.peakRssMiB} vs {hw.aotPeakRssMiB}{' '}
-        peak RSS on hello world). Across the {compat.passed}-app compatibility corpus, median size is{' '}
-        <strong>{compat.medianSizeKiB} KiB</strong> vs {fmt(compat.aotMedianSizeKiB)} KiB.
+        Hardened Linux x86-64/arm64 hello world stays under its <strong>{hw.budgetKiB} KiB</strong> CI budget (~28 KiB
+        measured; {hw.sizeKiB} KiB pre-hardening). Stripped x86-64 benchmark binaries span{' '}
+        <strong>{bench.minSizeKiB}–{bench.maxSizeKiB} KiB</strong> vs {fmt(bench.minAotSizeKiB)}–{fmt(bench.maxAotSizeKiB)}{' '}
+        KiB for NativeAOT ({hw.peakRssMiB} vs {hw.aotPeakRssMiB} peak RSS on hello world). Across the {compat.passed}-app
+        compatibility corpus, median size is <strong>{compat.medianSizeKiB} KiB</strong> vs {fmt(compat.aotMedianSizeKiB)} KiB.
       </p>
       <a class="action-link" href={doc('18-compatibility')}>compatibility report →</a>
     </article>
@@ -173,7 +174,7 @@ const benchResultsUrl = 'https://github.com/jonathanperis/csharpc/blob/main/benc
           <dd>
             <strong>{compat.passed}/{compat.denominator} ({compat.pct})</strong> on Microsoft's{' '}
             <code>dotnet/samples</code> + <code>dotnet/docs</code> ({compat.date}), {compat.compileErrors} compile
-            errors, {compat.compileCrashes} crashes; smaller on {compat.smallerCount}/{compat.passed}.
+            errors, {compat.compileCrashes + compat.runtimeCrashes} crashes; smaller on {compat.smallerCount}/{compat.passed}.
           </dd>
         </div>
         <div>
@@ -187,7 +188,8 @@ const benchResultsUrl = 'https://github.com/jonathanperis/csharpc/blob/main/benc
           <dt>Open gap (honest note)</dt>
           <dd>
             Median compile time was <strong>{compat.medianCompileSec}</strong> vs {compat.aotMedianCompileSec} NativeAOT
-            on the {compat.passed}-app corpus; TechEmpower (M7) is resuming after M1–M6.
+            on the {compat.passed}-app corpus; TechEmpower (M7) is active on <code>main</code> (2026-12-13: 186 better,
+            245 ties, 25 worse of 456 metrics vs NativeAOT, with zero throughput/CPU/RSS regressions).
           </dd>
         </div>
       </dl>
