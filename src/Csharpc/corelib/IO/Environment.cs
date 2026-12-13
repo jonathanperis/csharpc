@@ -215,7 +215,36 @@ namespace CsharpcCoreLib
             return result;
         }
 
+#if CSHARPC_TARGET_WASI
+        // WASI has no user database: the USER variable, when the host passes one.
         public static string UserName => GetEnvironmentVariable("USER") ?? "";
+#else
+        /// <summary>
+        /// Environment.UserName as .NET's on Unix (Interop.Sys.GetUserNameFromPasswd): the password database's name for the effective
+        /// user, whatever $USER says (a program can't be made to report another account by its environment); empty when the user has
+        /// no entry (a container's arbitrary uid). The buffer starts at Passwd.InitialBufferSize and doubles while getpwuid_r reports
+        /// ERANGE; any other error is an IOException, as in .NET.
+        /// </summary>
+        public static string UserName
+        {
+            get
+            {
+                byte* passwd = stackalloc byte[48]; // Interop.Sys.Passwd, Name first
+                for (int size = 256; ; size *= 2)
+                {
+                    byte[] buffer = new byte[size];
+                    fixed (byte* buf = buffer)
+                    {
+                        // The entry's strings live in buf, so the name is read before it is unpinned.
+                        int error = SystemNative.GetPwUidR(SystemNative.GetEUid(), passwd, buf, size);
+                        if (error == 0) return Utf8.FromNative(*(byte**)passwd);
+                        if (error == -1) return "";
+                        if (error != 34 /* ERANGE */) throw new System.IO.IOException(Posix.ErrorMessage(error), error);
+                    }
+                }
+            }
+        }
+#endif
         /// <summary>Environment.UserDomainName (#102): the machine name on Unix, as .NET's.</summary>
         public static string UserDomainName => Environment.MachineName;
 #if CSHARPC_TARGET_WASI
