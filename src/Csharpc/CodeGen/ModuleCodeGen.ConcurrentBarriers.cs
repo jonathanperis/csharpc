@@ -190,19 +190,31 @@ public sealed partial class ModuleCodeGen
         b.Call(helper.Type, helper.Fn, [value]);
     }
 
+    private const uint PreserveMostCallConv = 14; // LLVMPreserveMostCallConv
+
+    private bool UsePreserveMostForBarriers() =>
+        Types.Target.IsAArch64 || Types.Target.Triple.StartsWith("x86_64", StringComparison.Ordinal);
+
     private (LoweredFunction Value, LoweredFunction Range) ConcurrentBarrierHelpers()
     {
         if (!_barrierValue.Fn.IsNull) return (_barrierValue, _barrierRange);
         var flag = LLVMGetNamedGlobal(Module.Ref, "csrt_gc_marking");
         if (flag.IsNull) flag = Module.AddGlobal("csrt_gc_marking", Llvm.I8);
+        var preserveMost = UsePreserveMostForBarriers();
         var log = Runtime("csrt_gc_log", Llvm.Void, Llvm.Ptr);
         var logRange = Runtime("csrt_gc_log_range", Llvm.Void, Llvm.Ptr, Llvm.I64);
-        _barrierValue = BarrierHelper("csharpc.gc.barrier", flag, log, [Llvm.Ptr]);
-        _barrierRange = BarrierHelper("csharpc.gc.barrier_range", flag, logRange, [Llvm.Ptr, Llvm.I64]);
+        foreach (var slow in (LLVMValueRef[])[log.Fn, logRange.Fn])
+        {
+            Llvm.AddFunctionAttribute(slow, "cold");
+            Llvm.AddFunctionAttribute(slow, "nounwind");
+            if (preserveMost) LLVMSetFunctionCallConv(slow, PreserveMostCallConv);
+        }
+        _barrierValue = BarrierHelper("csharpc.gc.barrier", flag, log, [Llvm.Ptr], preserveMost);
+        _barrierRange = BarrierHelper("csharpc.gc.barrier_range", flag, logRange, [Llvm.Ptr, Llvm.I64], preserveMost);
         return (_barrierValue, _barrierRange);
     }
 
-    private LoweredFunction BarrierHelper(string name, LLVMValueRef flag, LoweredFunction slow, LLVMTypeRef[] parameters)
+    private LoweredFunction BarrierHelper(string name, LLVMValueRef flag, LoweredFunction slow, LLVMTypeRef[] parameters, bool preserveMost)
     {
         var type = Llvm.FunctionType(Llvm.Void, parameters);
         var fn = Module.AddFunction(name, type);
@@ -219,7 +231,8 @@ public sealed partial class ModuleCodeGen
         b.CondBr(b.ICmp(LLVMIntPredicate.NE, marking, Llvm.ConstInt(Llvm.I8, 0)), call, done);
         b.PositionAtEnd(call);
         var args = Enumerable.Range(0, parameters.Length).Select(i => fn.Param((uint)i)).ToArray();
-        b.Call(slow.Type, slow.Fn, args);
+        var slowCall = b.Call(slow.Type, slow.Fn, args);
+        if (preserveMost) LLVMSetInstructionCallConv(slowCall, PreserveMostCallConv);
         b.Br(done);
         b.PositionAtEnd(done);
         b.RetVoid();

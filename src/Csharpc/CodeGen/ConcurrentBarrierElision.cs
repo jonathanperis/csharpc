@@ -21,7 +21,8 @@ public static class ConcurrentBarrierElision
 {
     private static readonly HashSet<string> s_allocators =
         ["csrt_alloc", "csrt_alloc_noclear", "csrt_new_array", "csrt_new_array_primitive",
-         "csrt_new_array_primitive_noclear", "csrt_string_alloc_checked", "csrt_string_alloc_zeroed"];
+         "csrt_new_array_primitive_noclear", "csrt_string_alloc_checked", "csrt_string_alloc_zeroed",
+         "csharpc.alloc.h2s"];
 
     private static LLVMValueRef NamedFunction(LLVMModuleRef module, string name)
     {
@@ -130,10 +131,12 @@ public static class ConcurrentBarrierElision
 
     private static bool IsFresh(LLVMValueRef value, HashSet<IntPtr> freshFunctions, HashSet<IntPtr> visiting)
     {
-        if (!LLVMIsAConstantPointerNull(value).IsNull || !LLVMIsAUndefValue(value).IsNull) return true;
+        if (LLVMIsConstant(value) != 0) return true;
         if (LLVMIsAInstruction(value).IsNull) return false;
         switch (LLVMGetInstructionOpcode(value))
         {
+            case LLVMOpcode.Alloca:
+                return true;
             case LLVMOpcode.Call or LLVMOpcode.Invoke:
             {
                 if (IsMarker(value)) return true;

@@ -513,8 +513,8 @@ void csrt_gc_write(void** slot, void* value) {
 // cycle marks; no cycle sets it yet, so they are never reached.
 volatile uint8_t csrt_gc_marking;
 #if !CSRT_HAS_CONCURRENT
-__attribute__((noinline, cold)) void csrt_gc_log(void* value) { (void)value; }
-__attribute__((noinline, cold)) void csrt_gc_log_range(void* start, size_t bytes) { (void)start; (void)bytes; }
+__attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log(void* value) { (void)value; }
+__attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log_range(void* start, size_t bytes) { (void)start; (void)bytes; }
 #endif
 #endif
 
@@ -3385,15 +3385,23 @@ void csrt_gc_wait_for_pending_finalizers(void) {
 /// to grow up to 2x min_trigger (unless CSRT_GC_TRIGGER_MB pinned it) while csrt_gc_idle_trim decays
 /// burst budgets back to min_trigger when allocation goes quiet; growth_pct stays capped at 200 % so
 /// larger live sets scale proportionally and low-allocation servers still shrink to their live size.
+#if CSRT_HAS_CONCURRENT
+static void adapt_budget_work(struct timespec start, struct timespec end, double work) {
+#else
 static void adapt_budget(struct timespec start, struct timespec end) {
+#endif
     double now = (double)end.tv_sec + (double)end.tv_nsec / 1e9;
     double pause = now - ((double)start.tv_sec + (double)start.tv_nsec / 1e9);
     double since = now - g.last_gc_end;
     bool first = g.last_gc_end == 0;
     g.last_gc_end = now;
     if (first || since <= pause) return;
+    g.last_gc_percent = (int32_t)((pause / since) * 100);
+#if CSRT_HAS_CONCURRENT
+    double overhead = (work > pause ? work : pause) / since;
+#else
     double overhead = pause / since;
-    g.last_gc_percent = (int32_t)(overhead * 100);
+#endif
     size_t step = g.min_trigger / 8;
 #ifdef __wasi__
     bool mt = false;
@@ -3413,6 +3421,9 @@ static void adapt_budget(struct timespec start, struct timespec end) {
         g.budget_floor = g.budget_floor < floor_max && floor_max - g.budget_floor > grow ? g.budget_floor + grow : floor_max;
     }
 }
+#if CSRT_HAS_CONCURRENT
+static void adapt_budget(struct timespec start, struct timespec end) { adapt_budget_work(start, end, 0.0); }
+#endif
 
 /// Empty chunks beyond what the next allocation budget can fill give their pages back to the OS, so the
 /// process shrinks after a burst: a server's heap peaks under its warm-up's connections and, without
@@ -3477,6 +3488,8 @@ static double cm_pauses[4096];
 static size_t cm_pause_count;
 static void* cm_old_tables[64];   // large-object tables replaced during the cycle (the marker may read them)
 static size_t cm_old_count;
+static struct timespec cm_cycle_start;  // initial mark start (used by adapt_budget_work for total cycle overhead)
+static uint32_t cm_waiters;             // mutators blocked waiting for the active cycle to finish
 
 static void defer_free(void* table) {
     if (cm_old_count < sizeof cm_old_tables / sizeof cm_old_tables[0]) cm_old_tables[cm_old_count++] = table;
@@ -3525,7 +3538,7 @@ static void log_flush(ThreadLog* t) {
     t->current = fresh;
 }
 
-__attribute__((noinline, cold)) void csrt_gc_log(void* value) {
+__attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log(void* value) {
     if (!value) return;
     ThreadLog* t = thread_log();
     if (t->current->count >= LOG_ENTRIES) log_flush(t);
@@ -3534,7 +3547,7 @@ __attribute__((noinline, cold)) void csrt_gc_log(void* value) {
     __atomic_store_n(&b->count, b->count + 1, __ATOMIC_RELEASE);
 }
 
-__attribute__((noinline, cold)) void csrt_gc_log_range(void* start, size_t bytes) {
+__attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log_range(void* start, size_t bytes) {
     if (!start || !bytes) return;
     ThreadLog* t = thread_log();
     if (t->current->count + 2 > LOG_ENTRIES) log_flush(t);
@@ -3839,6 +3852,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
     }
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
+    cm_cycle_start = t0;
     g.collecting = true;
     stop_world();
     sort_large_appended(g.large, g.large_sorted, g.large_count);
@@ -3948,7 +3962,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
         cm_remark_max_ms = elapsed_ms(t0, t1);
         for (int k = 0; k < 5; k++) cm_phase_ms[k] = elapsed_ms(tp[k], tp[k + 1]);
     }
-    adapt_budget(t0, t1);
+    adapt_budget_work(t0, t1, elapsed_ms(cm_cycle_start, t1) / 1e3);
     flush_deferred_large(true);
     for (size_t i = 0; i < cm_old_count; i++) free(cm_old_tables[i]);
     cm_old_count = 0;
@@ -3987,11 +4001,15 @@ CSRT_GC_NO_SANITIZE static void* marker_main(void* arg) {
             }
         }
         pthread_mutex_unlock(&cm_lock);
-        // Concurrent marking and pre-cleaning: until the mark stack and the full buffers run dry.
-        for (int idle = 0; idle < 2; ) {
+        // Concurrent marking and pre-cleaning: drain the initial mark stack, then process a bounded
+        // number of filled barrier buffers (stopping immediately if a mutator is waiting on cm_done)
+        // so sustained mutation cannot keep extending a cycle until mutators stall and retain a large
+        // floating-garbage heap. Remaining buffers are drained in cycle_finish.
+        drain();
+        for (int preclean = 0; preclean < 32; preclean++) {
+            if (__atomic_load_n(&cm_waiters, __ATOMIC_RELAXED) != 0) break;
+            if (!take_full_buffer()) break;
             drain();
-            if (take_full_buffer()) { idle = 0; continue; }
-            idle++;
         }
         cycle_finish();
     }
@@ -4021,7 +4039,9 @@ static bool concurrent_trigger(void) {
         // The mutators outran the marker by another full budget: wait for the cycle (counted: a stall).
         struct timespec a, b;
         clock_gettime(CLOCK_MONOTONIC, &a);
+        __atomic_fetch_add(&cm_waiters, 1, __ATOMIC_RELAXED);
         while (cm_active) pthread_cond_wait(&cm_done, &g.lock);
+        __atomic_fetch_sub(&cm_waiters, 1, __ATOMIC_RELAXED);
         clock_gettime(CLOCK_MONOTONIC, &b);
         cm_waits++;
         if (elapsed_ms(a, b) > cm_wait_max_ms) cm_wait_max_ms = elapsed_ms(a, b);
@@ -4033,7 +4053,11 @@ static bool concurrent_trigger(void) {
 
 /// Under g.lock: a stop-the-world collection waits for a running cycle first (GC.Collect, out of memory).
 static void concurrent_wait(void) {
-    while (cm_active) pthread_cond_wait(&cm_done, &g.lock);
+    if (cm_active) {
+        __atomic_fetch_add(&cm_waiters, 1, __ATOMIC_RELAXED);
+        while (cm_active) pthread_cond_wait(&cm_done, &g.lock);
+        __atomic_fetch_sub(&cm_waiters, 1, __ATOMIC_RELAXED);
+    }
     sweep_all();
 }
 
