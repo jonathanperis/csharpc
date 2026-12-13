@@ -44,6 +44,7 @@ export type EvidenceData = {
   };
   helloWorld: {
     sizeKiB: number;
+    budgetKiB: number;
     aotSizeKiB: number;
     startupMs: string;
     aotStartupMs: string;
@@ -119,7 +120,12 @@ function extractTableRows(section: string): string[][] {
   return rows;
 }
 
-function parseBenchmarks(md: string): Pick<EvidenceData, 'benchmarks' | 'helloWorld'> {
+function parseHelloBudgetKiB(txt: string): number {
+  const m = assertMatch(txt, /^linux-x86_64\s+hello\s+(\d+)\s*$/m, 'hello world linux-x86_64 size budget');
+  return Math.round(parseIntStrict(m[1], 'hello world size budget bytes') / 1024);
+}
+
+function parseBenchmarks(md: string, helloBudgetKiB: number): Pick<EvidenceData, 'benchmarks' | 'helloWorld'> {
   const header = assertMatch(md, /^## CI results \([^,]+,\s*(\d{4}-\d{2}-\d{2})\)/m, 'CI results date');
   const runMeta = assertMatch(
     md,
@@ -197,6 +203,7 @@ function parseBenchmarks(md: string): Pick<EvidenceData, 'benchmarks' | 'helloWo
     },
     helloWorld: {
       sizeKiB: parseIntStrict(stripMd(helloSize[1]).replace(/\s*KiB$/, ''), 'hello world size'),
+      budgetKiB: helloBudgetKiB,
       aotSizeKiB: parseIntStrict(stripMd(helloSize[3]).replace(/\s*KiB$/, ''), 'NativeAOT hello world size'),
       startupMs: stripMd(startupRow[2]),
       aotStartupMs: stripMd(startupRow[3]),
@@ -283,10 +290,11 @@ let cachedEvidence: EvidenceData | undefined;
 export function loadEvidence(): EvidenceData {
   if (cachedEvidence) return cachedEvidence;
   const benchMd = readRepoFile('benchmarks/RESULTS.md');
+  const helloBudgetTxt = readRepoFile('tests/size/budgets/hello.txt');
   const secMd = readRepoFile('docs/17-security.md');
   const compatMd = readRepoFile('docs/18-compatibility.md');
 
-  const { benchmarks, helloWorld } = parseBenchmarks(benchMd);
+  const { benchmarks, helloWorld } = parseBenchmarks(benchMd, parseHelloBudgetKiB(helloBudgetTxt));
   cachedEvidence = {
     benchmarks,
     helloWorld,

@@ -55,8 +55,10 @@ public sealed partial class FunctionCodeGen
     private Frontend.Il.IlAssembly TraceIl => _traceIl ??= _m.Il.OwnerOf(_method) ?? throw new InvalidOperationException("traced IL function without an assembly");
     private Frontend.Il.IlAssembly? _traceIl;
 
+    private Func<LLVMBasicBlockRef, LLVMBasicBlockRef>? _sitePadHook;
+
     /// <summary>Calls lowered from the CFG get per-site pads; synthesized scaffolding doesn't.</summary>
-    private void EnableTraceHook() => _b.UnwindHook = Traced ? SitePad : null;
+    private void EnableTraceHook() => _b.UnwindHook = Traced ? (_sitePadHook ??= SitePad) : null;
 
     private LLVMBasicBlockRef SitePad(LLVMBasicBlockRef unwindDest)
     {

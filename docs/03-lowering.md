@@ -30,6 +30,7 @@ This document describes how csharpc maps each C# construct onto LLVM IR, as impl
 - [Static initialization](#static-initialization)
 - [Entry point](#entry-point)
 - [Local functions](#local-functions)
+- [`dynamic`](#dynamic)
 - [Iterators and async](#iterators-and-async)
 - [Symbol mangling](#symbol-mangling)
 - [Library calls (intrinsics)](#library-calls-intrinsics)
@@ -69,9 +70,10 @@ pointers, so every managed reference is plain `ptr`.
 `load i8` + `trunc` to `i1`, and stores as `zext` to `i8`.
 
 Value types are first-class LLVM aggregates (see [Structs](#structs)). Generic type parameters never
-reach `TypeMapper`: generic code is compiled per instantiation, after substitution
-([Generics](#generics-monomorphization)). Library structs csharpc doesn't model (`DateTimeOffset`,
-...) are `CSLLVM0001`, reported at the field, local or expression that uses them.
+reach `TypeMapper`: value-type instantiations are monomorphized, and reference-type instantiations
+use canonical `ptr` shared generic bodies by default ([Generics](#generics-monomorphization),
+[ADR 0026](adr/0026-shared-generics.md)). Any library struct csharpc does not yet model is rejected
+with `CSLLVM0001`, reported at the field, local or expression that uses it.
 
 ## Locals, parameters and mem2reg
 
@@ -107,8 +109,7 @@ bb1:
 
 C# integer arithmetic is **unchecked by default and wraps** (two's complement). LLVM's plain `add`,
 `sub` and `mul` wrap too. csharpc **never emits `nsw`/`nuw`**, which would make overflow poison.
-LLVM may still *infer* `nsw` where it can prove overflow is impossible (see the Fib example in the
-README).
+LLVM may still *infer* `nsw` where it can prove overflow is impossible.
 
 **Shifts.** C# masks the shift count to the operand width (`x << 33 == x << 1` for `int`). In LLVM,
 shifting by ≥ the bit width is poison, so csharpc emits the mask explicitly
@@ -186,17 +187,19 @@ Layout, shared with `src/runtime/csrt.h`:
 string: { ptr mt, i32 length, [length x i16] chars }     ; UTF-16, like .NET
 ```
 
-**String literals are statically initialized `System.String` objects in `.rodata`.** There's no
-allocation and no interning table at run time (`ModuleCodeGen.StringLiteral`). Identical literals are
-deduplicated per module:
+**String literals are statically initialized `System.String` objects in `.rodata`** (or, for large
+modules with many literals, DEFLATE-compressed in a string pool and materialized on demand,
+`ModuleCodeGen.StringPool.cs`). Identical literals are deduplicated per module:
 
 ```llvm
 @.str = private unnamed_addr constant { ptr, i32, [3 x i16] }
         { ptr @csrt_String_MT, i32 3, [3 x i16] [i16 46, i16 46, i16 46] }, align 8   ; "..."
 ```
 
-`s.Length` is a load of field 1 after a null check. `s[i]` calls `csrt_string_char_at`, which
-does the bounds check. Most other `string` members are C# in the corelib
+`s.Length` is a load of field 1 after a null check. `s[i]` is lowered inline (null check, bounds check
+against field 1, load from field 2) so LLVM's TBAA sees that length loads do not alias character or
+element stores (see [Arrays](#arrays) below). Most other `string` members come from CoreLib's IL
+(`upstream-types/System.String.txt`) and the runtime helpers in `corelib/StringRuntime.cs`
 ([12-corelib.md](12-corelib.md)). `==`/`!=` on two `string` operands call `csrt_string_equals` (null-safe,
 ordinal); other reference types compare pointers.
 
@@ -296,8 +299,9 @@ fields, including auto-property backing fields:
 
 The 40-byte header is `csrt_MethodTable` from `src/runtime/csrt.h` (mirrored by
 `TypeMapper.MethodTableHeader`): `base` (the base class's method table, or `csrt_Object_MT`), `name`
-(CLR-style full name, e.g. `Ns.Outer+Inner` or ``Box`1[System.Int32]``, as a C string),
-`instance_size` (from the target data layout), `flags` (bit 0 = abstract), and the
+(CLR-style full name, e.g. `Ns.Outer+Inner` or ``Box`1[System.Int32]``, as a C string or compressed
+string-pool reference when `CSRT_MT_COMPRESSED_NAME` is set in `flags`),
+`instance_size` (from the target data layout), `flags` (bit 0 = abstract, plus interface/value-type/array/compressed-name flags), and the
 [interface map](#interfaces). The vtable follows immediately. Output for
 `class Animal { public virtual string Sound() … }` and `class Dog : Animal { public override string
 Sound() … }`, from before the interface-map fields existed (the vtable then started at offset 24):
@@ -412,10 +416,13 @@ are never instantiated (library types, interfaces) get a name-only method table.
 
 ## Generics (monomorphization)
 
-Generic code is compiled per instantiation, like Rust and C++ templates (and like NativeAOT for
-value-type instantiations): `Stack<int>`, `Stack<string>` and `Max<double>` each get their own
-LLVM functions, instance layout and method table. There is no shared generic code and no runtime
-generic dictionary. See `src/Csharpc/CodeGen/Generics.cs`.
+Generic code uses **monomorphization for value-type instantiations** and **canonical shared generic
+code for reference-type instantiations** (on by default since [ADR 0026](adr/0026-shared-generics.md);
+`--no-shared-generics` reverts to full monomorphization). `Stack<int>` and `Max<double>` each get
+their own specialized LLVM functions and layouts, while `Stack<string>` and `Stack<Foo>` share one
+canonical `__Canon` body parameterized by a static generic context / runtime dictionary (carrying
+`typeof(T)`, `is T`, `new T()`, static fields, and generic calls that depend on `T`). See
+`src/Csharpc/CodeGen/Generics.cs` and `src/Csharpc/CodeGen/SharedGenerics.cs`.
 
 * **Substitution.** Roslyn hands us the CFG of the generic *definition*, whose types mention type
   parameters. `TypeSubstitution.For(method)` builds the map T → argument from a constructed method
@@ -636,9 +643,9 @@ nothing; the environment the delegate points to stays on the heap, since storing
   SimplifyCFG, LICM, GVN and DSE again, everything else fenced off with `optnone`: the pipeline used to optimize the inlined fast
   path with the code around it, and without that allocation-heavy programs ran up to 1.7x slower.
 - The collector needs nothing: stacks are scanned conservatively, so a stack object's fields stay roots, and a stack address is
-  not a heap object. Off under `--gc-nursery` and `--gc-concurrent` (their barriers take any non-alloca store target for a heap
-  address) and on WebAssembly (#460); arrays (#458) and allocations inside try regions (#459) stay on the heap.
-  `--no-stack-allocation` (or `CSHARPC_NO_STACK_ALLOCATION=1`) turns it off.
+  not a heap object. Enabled under `--gc-concurrent` as well (#819; stack-allocated objects are never in the heap, so
+  concurrent-mark barriers skip them), and off under `--gc-nursery` and on WebAssembly (#460); arrays (#458) and allocations
+  inside try regions (#459) stay on the heap. `--no-stack-allocation` (or `CSHARPC_NO_STACK_ALLOCATION=1`) turns it off.
 
 ## Ranges
 
@@ -743,8 +750,8 @@ constructor) runs with the timing CoreCLR has (`ModuleCodeGen.StaticInit.cs`):
 | never used | never |
 
 A lazily initialized type has a `csrt_ClassInit` global `{ state, owner, exception }`. Access
-sites and entry points emit an acquire load of `state` and call the type's cold
-`__csharpc_cctor_check.<Type>` while it isn't "done". That function calls
+sites and entry points emit an acquire load of `state` and call the shared cold helper
+`__csharpc_class_init_slow` while it isn't "done". That helper calls
 `csrt_class_init_begin` (src/runtime/threads.c), runs the initializer through
 `csrt_call_catching_void`, then calls `csrt_class_init_end`. Other threads block until the
 initializer finishes. The initializing thread may re-enter, so an initialization cycle sees
@@ -842,12 +849,15 @@ Roslyn binds user code against the real .NET reference assemblies, so overload r
 csharpc then supplies an implementation for each resolved library member, in this order:
 
 1. **Intrinsics** (`src/Csharpc/CodeGen/Intrinsics.cs`, keyed like `System.Console.WriteLine(int)`,
-   plus `BclValueTypes.cs` for `decimal`, `DateTime`, `TimeSpan`, `BigInteger`): members that map to
+   plus `BclValueTypes.cs` for `decimal`, `DateTime`, `TimeSpan`): members that map to
    an LLVM intrinsic, libm, or a csrt call. Intrinsics outrank corelib shadows.
-2. **Corelib shadows** (`src/Csharpc/corelib`, [12-corelib.md](12-corelib.md)): BCL types and
-   members written in C# and compiled like user code, e.g. `List<T>`, `Dictionary<K,V>`, LINQ,
-   most `string` members, number formatting and parsing.
-3. Anything else is `CSLLVM0002` ("has no implementation in the csharpc runtime yet").
+2. **Corelib shadows** (`src/Csharpc/corelib`, [12-corelib.md](12-corelib.md)): runtime contracts,
+   OS interop shims, reflection metadata, and remaining CoreLib pieces compiled to `CsharpcCoreLib.dll`.
+3. **Framework IL** (`CsharpcUpstream.dll` sliced from `System.Private.CoreLib` plus shared-framework
+   assemblies loaded via `FrameworkIl`; [ADR 0023](adr/0023-framework-il-first.md)): collections, LINQ,
+   `StringBuilder`, `string`/`char`, `System.Number` formatting/parsing, globalization, `BigInteger`,
+   `System.IO`, `System.Text.RegularExpressions`, `System.Text.Json`, sockets, HTTP, TLS, crypto, etc.
+4. Anything else is `CSLLVM0002` ("has no implementation in the csharpc runtime yet").
 
 `csharpc --intrinsics` prints the current intrinsic list. Representative entries:
 
@@ -858,10 +868,10 @@ csharpc then supplies an implementation for each resolved library member, in thi
 | Math | `Max`/`Min` (floating point) | `llvm.maximum/minimum.*`: IEEE 754-2019, NaN-propagating, −0 < +0, as in .NET Core 3.0+ |
 | Math | `Pow Atan2 Exp Log Sin Cos Tan Cbrt`, ... | libm |
 | Math | integer `Abs`, `Max`, `Min`, `Clamp` | `select` + `icmp`; `Abs(MinValue)` → `OverflowException` |
-| primitives | `Parse`, `CompareTo`, ... on `int`, `double`, ... | csrt parsing, or inline compares |
+| primitives | `CompareTo`, `Equals`, bit operations on `int`, `double`, ... | inline compares / LLVM intrinsics (formatting and parsing live in CoreLib `System.Number` IL) |
 | tasks | `Task`, `ValueTask`, `TaskCompletionSource`, `CancellationToken` | the csrt task scheduler ([10-async.md](10-async.md)) |
 | Array | `Length`, `LongLength`, `Rank`, `GetLength`, `GetUpperBound` | loads from the array header |
 
-The direction of travel is from intrinsics to C#: as the corelib grows, entries move from "lowered
-by the compiler" to "ordinary C# compiled by csharpc". C stays for the GC, unwinding, threading and
-OS boundaries ([04-runtime.md](04-runtime.md)).
+The direction of travel is from intrinsics and hand-written shadows to framework IL and C#: most of
+the BCL is now compiled directly from .NET's own IL ([ADR 0023](adr/0023-framework-il-first.md)). C
+stays for the GC, unwinding, threading and OS boundaries ([04-runtime.md](04-runtime.md)).

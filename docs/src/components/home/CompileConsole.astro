@@ -23,7 +23,7 @@ const modes: ConsoleMode[] = [
       { key: 'pipeline', value: 'roslyn -> cfg -> llvm ir -> whole-program lto -> lld', tone: 'main' },
       {
         key: 'binary',
-        value: `${ev.helloWorld.sizeKiB} KiB stripped ELF // ${ev.helloWorld.startupMs} start-up // ${ev.helloWorld.peakRssMiB} RSS`,
+        value: `≤${ev.helloWorld.budgetKiB} KiB hardened ELF (~28 KiB) // ${ev.helloWorld.startupMs} start-up // ${ev.helloWorld.peakRssMiB} RSS`,
         tone: 'phosphor',
       },
       { key: 'hardening', value: 'PIE // full RELRO // NX // FORTIFY=3 // stack-clash', tone: 'phosphor' },

@@ -54,6 +54,10 @@ Optional knobs:
 | `CsharpcConfiguration` | override the `-c` passed to csharpc (default `$(Configuration)`) |
 | `CsharpcKeepManagedPublishOutput` | `true` keeps the managed `*.dll` files in the publish dir |
 | `CsharpcAllowUnsupported` | `true` passes `--allow-unsupported`: a porting aid that links methods csharpc can't compile yet as stubs throwing `NotSupportedException` ([13-debugging.md](13-debugging.md#porting-a-large-app---allow-unsupported)); never on by default, never implied by `PublishAot` or `PublishCsharpc` |
+| `CsharpcDotnetHost` | path to the `dotnet` host used to invoke `csharpc.dll` (default: `dotnet`) |
+| `NativeLib` | `Shared` or `Static` (NativeAOT hosting property; library projects default to `Shared` on `PublishCsharpc=true`, [04-runtime.md](04-runtime.md#native-hosting)) |
+| `UseNativeLibPrefix` | controls the `lib` prefix on shared/static native library outputs |
+| `RuntimeIdentifier` | selects the target triple and RID-specific NuGet assets |
 
 You can skip the package by importing the targets directly, which is what the repo's tests do:
 
@@ -106,7 +110,8 @@ That's a JSON evaluation dump, available since .NET 8. As a result, globs,
   writes to `obj/` during a real build; csharpc derives it from evaluation, so no build is needed.
 - `DefineConstants`, `LangVersion`, `Nullable`, `AllowUnsafeBlocks` and `AssemblyName` configure
   Roslyn.
-- `OutputType` must be `Exe`/`WinExe` for `--emit exe`.
+- `OutputType` must be `Exe`/`WinExe` for an executable (`--emit exe`), or `Library` when building a
+  native library (`--nativelib` / `NativeLib=Shared|Static`).
 - `ProjectReference`s are evaluated recursively, and their sources are **folded into the same
   compilation**. csharpc is a closed-world, whole-program compiler (ADR 0006). A library isn't a
   separate binary artifact; it's more code in the one LLVM module, which LLVM can inline across.
@@ -127,11 +132,13 @@ That's a JSON evaluation dump, available since .NET 8. As a result, globs,
 - **`CsharpcCopyToOutput`** copies the native image over the apphost on every build, because the
   regular build may have refreshed it. `RunCommand` already points at the apphost, so
   `dotnet run -p:UseCsharpc=true` runs native code with no further integration.
-- Library projects are skipped silently. When a global `UseCsharpc=true` flows into referenced
-  projects, they contribute their sources to the executable instead.
-- **`CsharpcPublish`** runs `AfterTargets="Publish"`. It writes `$(PublishDir)App` and deletes the
-  managed payload (`*.dll`, `*.deps.json`, `*.runtimeconfig.json`, `*.pdb`), the same UX as
-  NativeAOT.
+- For `CsharpcCompile` (`UseCsharpc=true`), library projects are skipped silently; when a global
+  `UseCsharpc=true` flows into referenced projects, they contribute their sources to the executable
+  instead.
+- **`CsharpcPublish`** runs `AfterTargets="Publish"`. For executables it writes `$(PublishDir)App`; for
+  library projects it defaults `NativeLib` to `Shared` and builds `lib<name>.so`/`.dylib`/`.dll`. It
+  deletes the managed payload (`*.dll`, `*.deps.json`, `*.runtimeconfig.json`, `*.pdb`) while keeping
+  native copy-local assets (`@(NativeCopyLocalItems)`) and native library outputs, the same UX as NativeAOT.
 
 ### Diagnostics and exit codes
 
@@ -182,15 +189,16 @@ diagnostics work. What differs from `PublishAot` is the language and library sid
 [06-roadmap.md](06-roadmap.md). In rough order of impact:
 
 1. **BCL coverage.** User code binds against the real .NET reference assemblies, so every API resolves, but only the
-   members csharpc implements compile (`csharpc --intrinsics` lists those mapped to the runtime). The library surface is
-   the C# corelib compiled together with the program ([12-corelib.md](12-corelib.md)): calls bound to the
-   reference-assembly symbols are redirected to it by matching signatures, and framework assemblies csharpc implements
-   none of are compiled from the shared framework's IL ([ADR 0013](adr/0013-framework-il.md)). A missing member is a
-   `CSLLVM0002` diagnostic; the ranked gaps are the roadmap's M2 list.
+   members csharpc implements compile (`csharpc --intrinsics` lists those mapped to the runtime). Most of the BCL
+   is compiled directly from .NET's own framework IL (`CsharpcUpstream.dll` for sliced CoreLib types plus
+   shared-framework assemblies via `FrameworkIl`; [ADR 0013](adr/0013-framework-il.md),
+   [ADR 0023](adr/0023-framework-il-first.md)), backed by csharpc's C# corelib contract layer ([12-corelib.md](12-corelib.md)).
+   Any missing member is a `CSLLVM0002` diagnostic; M2 is complete and remaining platform limits are documented in
+   [06-roadmap.md](06-roadmap.md).
 2. **NuGet packages.** Binary packages are IL; the IL front-end compiles the parts a program reaches
-   ([ADR 0010](adr/0010-il-frontend.md)), with RID-specific assemblies and native assets selected for the target. What
-   still fails is mostly BCL surface the packages call (the same members a source program would need) and the shapes
-   listed under M5 in the roadmap.
+   ([ADR 0010](adr/0010-il-frontend.md)), with RID-specific assemblies and native assets selected for the target.
+   M5 is complete; only the explicitly out-of-scope IL opcodes (`TypedReference`, `arglist`, `jmp`, `ckfinite`, #168)
+   and NativeAOT's closed-world limits remain diagnostics.
 3. **Runtime services a native closed world can't offer directly:** `Assembly.Load`, `System.Reflection.Emit` and run-time
    code generation. NativeAOT has the same constraints, and the answer is the same: reflection over compile-time metadata
    for what is statically knowable ([ADR 0018](adr/0018-reflection-metadata.md)), `dynamic` bound at compile time

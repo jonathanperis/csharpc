@@ -15,7 +15,7 @@ interface instead of writing a new front-end.
 
 ## Decision
 
-csharpc uses Roslyn (`Microsoft.CodeAnalysis.CSharp`, currently 5.9.0) for parsing and semantic
+csharpc uses Roslyn (`Microsoft.CodeAnalysis.CSharp`, currently 5.12.0-1.26578.111) for parsing and semantic
 analysis and consumes only its **public** API: `CSharpCompilation`, symbols, `IOperation`,
 `ControlFlowGraph`. Roslyn diagnostics are reported verbatim. csharpc owns everything after the
 CFG.
@@ -35,7 +35,7 @@ User code is bound against the real .NET reference assemblies of the host runtim
   ([ADR 0003](0003-roslyn-cfg-as-mir.md)).
 - Startup cost: Roslyn's JIT warm-up dominates small compiles (~1.4 s parse+bind). NativeAOT-compiling
   csharpc itself, or a compile server, would fix it.
-- csharpc depends on .NET to *run* (until M4 bootstrapping), but not to run the programs it builds.
+- csharpc originally depended on .NET to *run* until M6 bootstrapping (now complete: csharpc compiles itself and ships NativeAOT prebuilt binaries), and never needs .NET to run the programs it builds.
 
 ## Alternatives considered
 

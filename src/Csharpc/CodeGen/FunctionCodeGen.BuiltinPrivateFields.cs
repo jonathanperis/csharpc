@@ -23,7 +23,7 @@ public sealed partial class FunctionCodeGen
         if (!IlAssembly.IsBuiltinPrivateField(token, IlBody.Context, out var fieldOffset, out var special, out var afterHeader)) return false;
         long offset = fieldOffset + (afterHeader ? (long)T.PointerSize : 0);
         var fieldType = Special(special);
-        var value = op == System.Reflection.Metadata.ILOpCode.Stfld ? stack.Pop() : null;
+        IlEntry value = op == System.Reflection.Metadata.ILOpCode.Stfld ? stack.Pop() : default;
         var instance = stack.Pop();
         var baseAddress = instance.Kind switch
         {
@@ -41,7 +41,7 @@ public sealed partial class FunctionCodeGen
                 stack.Push(new IlEntry(IlKind.ByRef, address, fieldType));
                 break;
             case System.Reflection.Metadata.ILOpCode.Stfld:
-                StoreValue(ToStorage(IlTyped(value!, fieldType), fieldType), address);
+                StoreValue(ToStorage(IlTyped(value, fieldType), fieldType), address);
                 break;
             default:
                 stack.Push(IlPush(LoadValue(address, fieldType), fieldType));
@@ -57,7 +57,7 @@ public sealed partial class FunctionCodeGen
     private bool EmitIlSpanField(System.Reflection.Metadata.ILOpCode op, INamedTypeSymbol span, bool isReference, Stack<IlEntry> stack)
     {
         var element = span.TypeArguments[0];
-        var value = op == System.Reflection.Metadata.ILOpCode.Stfld ? stack.Pop() : null;
+        IlEntry value = op == System.Reflection.Metadata.ILOpCode.Stfld ? stack.Pop() : default;
         var instance = stack.Pop();
         var baseAddress = instance.Kind switch
         {
@@ -75,8 +75,8 @@ public sealed partial class FunctionCodeGen
                 stack.Push(new IlEntry(IlKind.ByRef, address, lengthType));
                 break;
             case System.Reflection.Metadata.ILOpCode.Stfld:
-                if (isReference) _b.Store(IlAddress(value!), address);
-                else StoreValue(ToStorage(IlTyped(value!, lengthType), lengthType), address);
+                if (isReference) _b.Store(IlAddress(value), address);
+                else StoreValue(ToStorage(IlTyped(value, lengthType), lengthType), address);
                 break;
             default:
                 stack.Push(isReference ? new IlEntry(IlKind.ByRef, _b.Load(L.Ptr, address), element) : IlPush(LoadValue(address, lengthType), lengthType));
@@ -91,7 +91,7 @@ public sealed partial class FunctionCodeGen
     private bool EmitIlVector128Field(System.Reflection.Metadata.ILOpCode op, INamedTypeSymbol vec128, bool isUpper, Stack<IlEntry> stack)
     {
         var halfType = _m.Compilation.GetTypeByMetadataName("System.Runtime.Intrinsics.Vector64`1")!.Construct(vec128.TypeArguments[0]);
-        var value = op == System.Reflection.Metadata.ILOpCode.Stfld ? stack.Pop() : null;
+        IlEntry value = op == System.Reflection.Metadata.ILOpCode.Stfld ? stack.Pop() : default;
         var instance = stack.Pop();
         if (op == System.Reflection.Metadata.ILOpCode.Ldfld && instance.Kind == IlKind.Value)
         {
@@ -113,7 +113,7 @@ public sealed partial class FunctionCodeGen
                 break;
             case System.Reflection.Metadata.ILOpCode.Stfld:
             {
-                var stored = ToStorage(IlTyped(value!, halfType), halfType);
+                var stored = ToStorage(IlTyped(value, halfType), halfType);
                 if (stored.Type.Handle != RawVector64.Handle) stored = _b.Cast(LLVMOpcode.BitCast, stored, RawVector64);
                 Native.LLVMSetAlignment(_b.Store(stored, address), 1);
                 break;

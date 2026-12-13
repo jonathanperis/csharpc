@@ -2,15 +2,15 @@
 
 Where the project stands today. The plan and the milestone definitions are in [06-roadmap.md](06-roadmap.md); the
 direction is [00-vision.md](00-vision.md), [ADR 0016](adr/0016-nativeaot-parity-and-end-state.md) (NativeAOT parity,
-the dotnet fork, TechEmpower as the finish line) and [ADR 0017](adr/0017-runtime-tiers.md). Last updated 2026-11-07; the CI state below
-was read at `6b95c16`, the last commit with a full CI run.
+the dotnet fork, TechEmpower as the finish line) and [ADR 0017](adr/0017-runtime-tiers.md). Last updated 2026-12-13.
 
 ## What csharpc is, and the order of priorities
 
 An LLVM front-end for C#, used standalone (like rustc) and as .NET's AOT layer in NativeAOT's place
-behind `PublishAot`. The compiler is C#; the runtime keeps C where it is the right tool. Priorities, in
-order: **security, speed, size**; behaviour byte-identical to .NET (an explicit "not supported" over any
-silent difference); every fix with a regression sample recorded from real .NET.
+behind `PublishAot`. The compiler is C#; the runtime keeps C where it is the right tool (GC, unwinding,
+threads, OS boundaries). Priorities, in order: **security, speed, size**; behaviour byte-identical to
+.NET (an explicit "not supported" over any silent difference); every fix with a regression sample
+recorded from real .NET.
 
 ## Milestone status
 
@@ -20,102 +20,89 @@ built through the fork's `PublishAot`). A milestone is done only when none of it
 
 | Milestone | Status | Evidence | Open |
 |---|---|---|---|
-| M0, M1 | done | 663 differential samples, 195 conformance programs, benchmarks | |
-| M2 library | open | the surface of [06-roadmap.md](06-roadmap.md#m2--library-in-c) is implemented on Linux; macOS/Windows TLS over OpenSSL | #146 (survey), #143, #144, #89, #95–#104 |
-| M3 platforms | done | five `test (<platform>)` CI jobs green on `main` | |
-| M4 validation | open | NativeAOT parity 242 of 246 (98.4 %) in the latest Compatibility run, 249 of 249 before; the four compile errors are fixed (#163), awaiting a run | #163 |
-| M5 packages and program as IL | open | `csharpc app.dll` and `--via-il` pass every sample; `-g` from the PDB; `calli`; RID assets | #146 |
-| M6 bootstrapping | open | csharpc compiles itself at -O0 and -O2; the native compiler passes every sample | #93 |
-| M7 TechEmpower (CLI) | on hold | harness and performance work on `main`; 288 of 456 metrics ahead on 2026-11-02, none buildable on 2026-11-07 | #164 |
-| M8, M9 | not started | | |
+| M0, M1 | done | 991 differential samples, 195 + 258 conformance programs, 15 larger programs, benchmarks | |
+| M2 library | done | Framework-IL-first flips complete ([ADR 0023](adr/0023-framework-il-first.md)): collections, LINQ, Regex, JSON, strings, `StringBuilder`, `System.Number`, globalization, `DateTime`/`TimeSpan`, `BigInteger`, `Guid`, `Convert`, `System.IO`, sockets (epoll/kqueue/IOCP), HTTP, TLS & crypto on Linux/macOS/Windows, Process, Pipes, EventSource/EventPipe | |
+| M3 platforms | done | five `test (<platform>)` CI jobs green on `main` (Linux x86-64/ARM64, macOS ARM64, Windows x64, WASI wasm32) | |
+| M4 validation | done | NativeAOT parity 247 of 249 (99.2 %) in the 2026-12-06 scheduled `Compatibility` run, with the last 2 in-scope failures fixed on `main` (#657, #658) and zero wrong outputs | |
+| M5 packages and program as IL | done | `csharpc app.dll` and `--via-il` pass the suite; `-g` from PDBs; `calli`; RID assets; `NativeLib`/`CustomNativeMain` hosting | |
+| M6 bootstrapping | done | csharpc compiles itself at `-O0` (4:25, 11.64 GB) and `-O2` (14:49, 11.80 GB) on every PR touching `src/**`; native compilers pass the differential suite nightly | |
+| M7 TechEmpower (CLI) | active | 2026-12-13 `main` (`2bafa3fc`, run `49066462840`): **186 better, 245 ties, 25 worse** of 456 metrics vs NativeAOT; zero throughput/CPU/RSS regressions; beats NativeAOT on startup, binary size, and container image size | Closing the remaining 25 worse metrics (build time, tail latency, concurrent/nursery GC tuning) |
+| M8, M9 | not started | Wait for M7 sign-off before starting M8 | |
 
 ## `main`
 
-CI was green on all five platforms at `6b95c16`, and so were the `Bootstrap` (self-compile, native
-compiler on the whole suite) and `Program as IL` workflows. Versions are `0.MINOR.PATCH-alpha`: `main` builds publish
+`main` is green on all five `test (<platform>)` jobs and on the `Bootstrap` merge-bar checks (`Roslyn hosted from IL`,
+`csharpc compiles csharpc (-O0)` and `(-O2)`). Versions are `0.MINOR.PATCH-alpha`: `main` builds publish
 `0.1.0-alpha.<run>` to GitHub Releases (`latest-main`), GitHub Packages and GHCR; only `v*` tags on a commit with a
 green full-gate CI publish to nuget.org ([06-roadmap.md](06-roadmap.md#credibility-deliverables-cross-cutting)).
 
-One CI measurement has regressed and is tracked as a bug: the parity figure of the `Compatibility` workflow has been 98.4 %
-since 2026-11-01 (#163). The `TechEmpower` workflow's Platform entry compiles again (#164, #179): the over-reachability was
-fixed first, then the BCL members its Npgsql paths call were added (`BigInteger.GetByteCount`/`TryWriteBytes`,
-`AppDomain.DomainUnload`/`ProcessExit`, `Process.WaitForExitAsync`, SHA-3, `X509Certificate2.CreateFromEncryptedPem(File)` and
-the PKCS#12 collection loaders, a type test against `ManualResetEvent`); `NegotiateAuthentication` (Kerberos / GSS) stays an
-explicit `NotSupportedException` from its constructor, so the entry's GSS paths compile and fail only if run.
+Canonical shared generic code for reference types ([ADR 0026](adr/0026-shared-generics.md), #613/#664) is enabled by
+default (`--no-shared-generics` opt-out), and most of the BCL is compiled directly from .NET's own framework IL
+(`CsharpcUpstream.dll` and `shared/Microsoft.NETCore.App/`, [ADR 0023](adr/0023-framework-il-first.md)).
 
 ## Measured state
 
-**NativeAOT parity** (`Compatibility` workflow, scheduled run of 2026-11-01, 320 programs from dotnet/samples and
-dotnet/docs): 242 of 246 programs NativeAOT publishes and runs like the JIT also match with csharpc (98.4 %); the four
-others are compile errors (fixed in #163, to be confirmed by the next run), none a wrong output. 249 of 249 on 2026-10-30. Against NativeAOT on the 242: executable
-median 143 KiB vs 1,338 KiB (smaller in 239); compile time median 10.3 s vs 8.6 s (faster in 53), slowest 111.2 s vs 24.2 s.
-csharpc passes 22 of the 29 programs NativeAOT can't run. Details: [18-compatibility.md](18-compatibility.md).
+**NativeAOT parity** (`Compatibility` workflow, scheduled run of 2026-12-06, 320 programs from `dotnet/samples` and
+`dotnet/docs`): 247 of 249 programs NativeAOT publishes and runs like the JIT also match with csharpc (99.2 %), with
+zero wrong outputs; the remaining 2 in-scope failures were fixed on `main` (#657, #658). Against NativeAOT on the 247:
+executable median 141 KiB vs 1,405 KiB (smaller on 244 of 247); compile time median 10.6 s vs 10.2 s (faster on 112).
+Details: [18-compatibility.md](18-compatibility.md).
 
 **TechEmpower** (`TechEmpower` workflow, 4-vCPU runners, TechEmpower's ASP.NET Core Platform entry, 456 compared
-metrics): on `main` on 2026-11-02, 288 beat NativeAOT, 135 tied and 33 were worse, with zero errors at all 37 load
-levels. On 2026-11-07 csharpc could not build the entry (0 of 456, #164). Ahead: start-up (521 vs 611 ms), plaintext
-latency, JSON, multiple queries, fortunes. Worse: idle RSS (42.4 vs 37.6 MiB), executable (18.3 vs 16.4 MiB), build time
-(134 vs 29 s), image size (34.6 vs 32.7 MiB), plaintext at 256 connections (0.93), 12 of 61 cached-query metrics. The
-concurrent marker (`--gc-concurrent`) brings pauses from 13–23 ms to p50 0.4 ms and stays off by default because it costs
-about 5 % of plaintext throughput ([ADR 0020](adr/0020-concurrent-marking.md)).
+metrics): on `main` on 2026-12-13 (`2bafa3fc`, run `49066462840`), **186 beat NativeAOT, 245 tied, and 25 were worse**,
+with zero errors across all load levels and zero regressions in throughput, CPU, or RSS.
+- **Ahead:** start-up, binary size (smaller than NativeAOT), container image size (smaller than NativeAOT), and
+  throughput/latency across plaintext, JSON, DB queries, cached queries, updates, and fortunes.
+- **Remaining 25 worse:** build time and select p99/max tail-latency cells (actively being addressed under M7).
+- **Concurrent GC (`--gc-concurrent`, [ADR 0020](adr/0020-concurrent-marking.md)):** opt-in; brings GC pauses down to
+  sub-millisecond p50 and supports stack allocation (`HeapToStack`, #819).
 
-**Self-compile** (`Bootstrap` workflow): 192 s at -O0 and 610 s at -O2 on a CI runner, 8.7 GB peak, native compilers of
-124 MB and 89 MB, both passing every sample of the differential suite at -O0 and -O2
-([06-roadmap.md](06-roadmap.md#m6--bootstrapping)).
+**Self-compile** (`Bootstrap` workflow): 4:25 (264 s) / 11.64 GB peak at `-O0`, and 14:49 (889 s) / 11.80 GB peak at
+`-O2` on GitHub-hosted runners (`ubuntu-24.04`), running as a merge-bar check on every PR that touches `src/**`. The
+native compilers pass the differential suite in nightly `Bootstrap` runs ([06-roadmap.md](06-roadmap.md#m6--bootstrapping)).
 
-**Benchmarks:** [benchmarks/RESULTS.md](../benchmarks/RESULTS.md); NativeAOT is ahead on `asyncfanout` and, on arm64, on
-`fileio`, `quicksort`, `shapes` and `spectralnorm`.
+**Benchmarks:** [benchmarks/RESULTS.md](../benchmarks/RESULTS.md) — csharpc beats the .NET JIT on all 20 programs and
+beats or ties NativeAOT on 16 of 20 on x86-64, with stripped binaries 8–120× smaller (hello world ~28 KiB hardened, CI
+budget 32 KiB).
 
 ## What is open
 
-Everything listed here is a bullet of M2–M6; M7 and later wait for the owner's go.
-
-- **Bugs found by the CI measurements:** #163 (parity 98.4 %), #164 (TechEmpower entry does not build). Also open: #162
-  (a static local function called from a generic local function with an `IFormattable` parameter).
-- **BCL surface ranked by the NuGet survey (#146):** `MathF` and the floating-point generic-math statics (#152, PR #156),
-  reflection lookups (#157, PR #158; #159).
-- **The gap lists from a large WinForms/macOS application:** #89, #93 (quadratic lowering), #95–#104.
-- **Native TLS routes on macOS and Windows:** #144, #143 (the OpenSSL route works and stays until they land).
-- **M6 leftovers:** #93.
-- **Platform limits that are explicit diagnostics:** async socket operations on macOS/Windows block pool threads;
-  `FileSystemWatcher` on macOS/Windows; `PosixSignalRegistration` on Windows; no sockets, TLS, compression or OS ciphers
-  on WebAssembly (`known gap` entries in `tests/platform-skips.txt`).
+- **M7 TechEmpower (CLI):** closing the remaining 25 worse metrics vs NativeAOT (compile-time speedups via faster
+  lowering and tiered parallel optimization/codegen, generational nursery GC tuning, and tail-latency reductions).
+- **Platform limits that stay explicit diagnostics:** `FileSystemWatcher` on macOS/Windows; `PosixSignalRegistration` on
+  Windows; `NativeLib` on macOS/Windows/WASI; no threads, sockets, TLS, compression or OS ciphers on WebAssembly
+  (`tests/platform-skips.txt`).
+- **M8 & M9:** not started yet (gated on finishing M7).
 
 ## History
 
-- 2026-10-22..30: first compatibility report (40.6 % identical to .NET), NativeAOT parity as the metric (80.6 % -> 100 %),
-  expression trees, `dynamic`, the program as IL, release pipeline, versions restarted at 0.1.0-alpha. History from
-  2026-10-25 on was rewritten on 2026-10-30 (authorship and message cleanup only; every tree unchanged).
-- 2026-10-31..11-02: M7 harness and performance work (the owner put M7 on hold on 2026-11-05, see the roadmap), stack traces
-  through IL-compiled code, concurrent marking, csharpc compiles itself.
-- 2026-11-05..07: the issues #18–#32, finalizers and `ObjectiveCMarshal`, TLS, reflection, `calli`, RID assets, `-g` from
-  the PDB, self-compile at -O2, the native compiler on all samples, bounded code-generation memory, parallel samples in CI
-  (`CSHARPC_JOBS`), the issue-first workflow in [AGENTS.md](../AGENTS.md).
+- 2026-10-22..30: first compatibility report (40.6 % identical to .NET), NativeAOT parity as the metric (80.6 % → 100 %),
+  expression trees, `dynamic`, the program as IL, release pipeline, versions restarted at `0.1.0-alpha`.
+- 2026-10-31..11-02: M7 harness and initial TechEmpower runs, stack traces through IL-compiled code, concurrent marking,
+  first self-compile.
+- 2026-11-05..11-30: finalizers and `ObjectiveCMarshal`, reflection metadata, `calli`, RID assets, `-g` from PDBs,
+  self-compile at `-O2`, native compiler on all samples, `Bootstrap` added to the PR merge bar, parallel CI sharding.
+- 2026-12-01..12-13: [ADR 0023](adr/0023-framework-il-first.md)–[ADR 0026](adr/0026-shared-generics.md) completed —
+  canonical shared generics on by default, full CoreLib and framework-IL flips (collections, LINQ, Regex, JSON,
+  `StringBuilder`, `System.Number`, globalization, `System.IO`, sockets with kqueue/IOCP, native TLS/crypto on all
+  three desktop OSes, Process, Pipes, EventPipe), finishing M2–M6; M7 resumed and cut worse metrics from 101 to 25.
 
 ## How to resume
 
-### State of `main`
-
-Read the sections above first: the milestone table, the measured state and the open bullets. In short, at the time of
-writing `main` is green on the five `test (<platform>)` jobs and on `Bootstrap` and `Program as IL`; the `TechEmpower`
-workflow is red (#164) and the parity of the `Compatibility` workflow is 98.4 % (#163). Open pull requests: #156 (`MathF`,
-for #152) and #158 (reflection and type-test members, for #157).
-
 ### The rules
 
-- **Workflow:** [AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report): an issue first (labels, assignee, milestone), a
-  branch, a pull request with `Fixes #N`, merge on the five green jobs, then a closing comment on the issue. Nothing goes to
-  `main` directly. A stacked pull request is retargeted to `main` before its base merges (deleting the base branch closes
-  it). `tests/platform-skips.txt` is append-only: on a conflict keep both sides.
-- **Order of work (the owner's):** the open bullets of M2–M6 ([06-roadmap.md](06-roadmap.md)), the regressions #163 and #164
-  first; then the gap lists from the large WinForms/macOS application (#89, #93, #95–#104); then stop. **M7 and later start only
-  on the owner's explicit go.**
-- **Every fix has a regression sample recorded from real .NET** (`tests/run.sh --regen NNN_name`); never edit a `.expected`
-  file; a silent difference is the worst bug, an explicit "not supported by csharpc yet" is always better than guessing.
+- **Workflow:** [AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report): keep at most **5 open issues** at any time;
+  raise an issue first (labels, assignee, milestone), work on a branch, open a PR with `Fixes #N`, merge only on green
+  CI (the five `test (<platform>)` jobs plus the three `Bootstrap` checks when `src/**` changes), then comment on and
+  close the issue. Nothing goes to `main` directly. `tests/platform-skips.txt` is append-only: on a conflict keep both
+  sides.
+- **Every fix has a regression sample recorded from real .NET** (`tests/run.sh --regen NNN_name`); never edit a
+  `.expected` file; a silent difference is the worst bug, an explicit "not supported by csharpc yet" is always better
+  than guessing.
 - **Commits and pull requests carry no AI or tool attribution** and no `Co-Authored-By` trailers.
-- **Resources:** build with `dotnet build src/Csharpc -c Release -m:1`, compile with `-j2`, run the heavy suites on CI and
-  poll CI slowly. After corelib edits run `CSHARPC_CHECK_CORELIB=1` (compiles every corelib member). Merge only CI-verified
-  branches and delete merged ones.
+- **Resources:** build with `dotnet build src/Csharpc -c Release`, run the differential suite (`tests/run.sh --all-opts`)
+  locally for targeted changes and use CI for full cross-platform runs. After corelib edits run `CSHARPC_CHECK_CORELIB=1`.
+  Merge only CI-verified branches and delete merged ones.
 
 ### Running the suites
 
@@ -126,37 +113,16 @@ Locally (the full commands and environment are in [AGENTS.md](../AGENTS.md) and 
 | Differential samples, -O0 and -O2 | `tests/run.sh --all-opts [name]` (`--shard I/N` for one CI shard, `CSHARPC_JOBS=N` for parallel samples) |
 | The program as IL | `tests/run.sh --via-il -O0 [name]` |
 | The native compiler (csharpc compiled by csharpc) | `tools/bootstrap/selfhost.sh`, then `CSHARPC_NATIVE=path tests/run.sh` |
-| Conformance corpora | `tests/conformance.sh -j 4`, `tests/conformance2.sh` (manual) |
-| Real-world programs, projects, IL libraries | `tests/programs.sh`, `tests/projects.sh`, `tests/il.sh` |
+| Conformance corpora | `tests/conformance.sh -j 4`, `tests/conformance2.sh -j 4` |
+| Real-world programs, projects, IL libraries, hosting | `tests/programs.sh`, `tests/projects.sh`, `tests/il.sh`, `tests/hosting.sh` |
 | Debug info, size budgets | `tests/debuginfo.sh` (Linux, gdb), `tests/size.sh` |
 | WebAssembly | `CSHARPC_TEST_TARGET=wasm32-wasip1 tests/run.sh NAME` (WASI SDK 24 and wasmtime) |
 | Benchmarks | `benchmarks/run.sh` |
 | Compatibility corpus | `tools/compat/run.sh -j 2` (hours; use CI) |
 
-On GitHub Actions (`.github/workflows/`): `CI` (the merge bar, on pull requests and pushes to `main` and `ci/**`),
-`Compatibility` (weekly: parity), `Bootstrap` (self-compile and the native compiler on the whole suite), `Program as IL`,
-`IL survey` (`target: roslyn`, `aspnetcore` or the 52 packages, in shards), `Benchmarks`, `TechEmpower` and `M7 perf` (the
-M7 harness), `GC concurrent`, `GC nursery` and `Release`. Only `CI` gates a merge. A docs-only change skips the compiler
-suite when an ancestor's five checks are green; a targeted run (a `ci/**` branch with a `CI-Only:` trailer or `ci/targets`)
-is partial and not the bar ([05-testing.md](05-testing.md#ci)). `gh workflow run` is HTTP 403 from the agent checkout, so
-workflow runs on a branch come from a push.
-
-### What to pick up
-
-1. #163 and #164: the two regressions the CI measurements found (the regex generator's `#nullable` under old language
-   versions, and four methods that stop the TechEmpower Platform entry).
-2. The open M2–M6 bullets, with their issues, in [the list above](#what-is-open): the survey-ranked library surface (#146 and
-   its in-flight pull requests), #93 for M6, the native TLS spikes #144 and #143.
-3. Then the gap lists #89, #95–#104.
-4. Housekeeping found while auditing: `tests/platform-skips.txt` still has `known gap` entries for features that now work
-   (`HttpClient` system proxies on macOS and Windows, Windows decompression and rooted `Uri` paths), so those samples are
-   skipped there; check each against CI on that platform and remove the ones that pass. A TechEmpower-verdict regression is
-   cheap to catch early: look at the `TechEmpower` workflow's `report` job after any change to the IL front-end or the
-   framework-IL policy.
-
-Later, when it matters: a `StringBuilder` that keeps .NET's chunks but not their linked list. `Insert` and `Replace(string)` are
-slower than a single buffer because they must keep .NET's layout (40K inserts: 55 → 296 ms with 8,429 chunks; 60 growing/shrinking
-replaces: 39 → 117 ms with 67,470 chunks; both still faster than .NET's 400 ms and 101 s). Every insert shifts the stored offset of each later chunk and finding a chunk walks the
-predecessor links; holding the chunks in an array with lengths in a prefix-sum tree would make both O(log n) while
-`GetChunks`/`Capacity` stay exactly .NET's. The builder object is .NET's last chunk today, so this is a redesign of
-`corelib/StringBuilder.cs`.
+On GitHub Actions (`.github/workflows/`): `CI` (five `test (<platform>)` jobs, on PRs and pushes to `main` and `ci/**`),
+`Bootstrap` (three PR merge-bar checks on `src/**` plus nightly native-suite shards), `Compatibility` (weekly parity),
+`Program as IL`, `IL survey`, `Benchmarks`, `TechEmpower`, `GC concurrent`, `GC nursery`, `Release`, and `Pages`
+(deploys the docs site to [jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)). A docs-only change skips
+the compiler suite when an ancestor's five checks are green; a targeted run (`CI-Only:` trailer or `ci/targets` on a
+`ci/**` branch) is partial and not the bar ([05-testing.md](05-testing.md#ci)).

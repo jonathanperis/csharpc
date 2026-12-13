@@ -486,6 +486,7 @@ public sealed partial class ModuleCodeGen
             Llvm.AddFunctionAttribute(fn, "minsize");
         }
         MarkIfCoroutine(method, fn);
+        if (GcConcurrent || GcNursery) NoteRefStructRootParameters(method, fn);
         // Generic instantiations, corelib and IL methods are lowered on demand, when first referenced.
         if ((generic || CoreLib.IsCoreLib(method) || IsIlMethod(method)
                 || (method.ContainingType.TypeKind == TypeKind.Delegate && method.Name == "Invoke"))
@@ -613,6 +614,7 @@ public sealed partial class ModuleCodeGen
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2); // lambdas / local functions may throw (ADR 0005)
         MarkIfCoroutine(method, fn);
+        if (GcConcurrent || GcNursery) NoteRefStructRootParameters(definition, fn, subst);
         return bySubst[subst.Key] = new LoweredFunction(fn, type);
     }
 
@@ -795,6 +797,9 @@ public sealed partial class ModuleCodeGen
 
     /// <summary>False for callees known not to unwind (LLVM intrinsics, libm, most of csrt): no invoke needed.</summary>
     public bool MayThrow(LLVMValueRef callee) => !_noThrow.Contains(callee.Handle);
+
+    private Func<LLVMValueRef, bool>? _mayThrowDelegate;
+    internal Func<LLVMValueRef, bool> MayThrowDelegate => _mayThrowDelegate ??= MayThrow;
 
     /// <summary>Declares an LLVM intrinsic or libm function, e.g. "llvm.sqrt.f64" or "pow".</summary>
     public LoweredFunction Intrinsic(string name, LLVMTypeRef ret, params LLVMTypeRef[] parameters) =>
@@ -1663,9 +1668,24 @@ public sealed partial class ModuleCodeGen
             b.PositionAtEnd(b.AppendBlock(fn, "entry"));
             // --gc-concurrent: a resumed frame is running until it suspends again (gc.c, csrt_gc_frame_enter).
             var tracked = GcConcurrent && intrinsic == "llvm.coro.resume";
-            if (tracked) { var enter = Runtime("csrt_gc_frame_enter", Llvm.Void, Llvm.Ptr); b.Call(enter.Type, enter.Fn, [fn.Param(0)]); }
+            var preserveMost = tracked && UsePreserveMostForBarriers();
+            if (tracked)
+            {
+                var enter = Runtime("csrt_gc_frame_enter", Llvm.Void, Llvm.Ptr);
+                Llvm.AddFunctionAttribute(enter.Fn, "nounwind");
+                if (preserveMost) Native.LLVMSetFunctionCallConv(enter.Fn, PreserveMostCallConv);
+                var enterCall = b.Call(enter.Type, enter.Fn, [fn.Param(0)]);
+                if (preserveMost) Native.LLVMSetInstructionCallConv(enterCall, PreserveMostCallConv);
+            }
             b.Call(target.Type, target.Fn, [fn.Param(0)]);
-            if (tracked) { var exit = Runtime("csrt_gc_frame_exit", Llvm.Void, Llvm.Ptr); b.Call(exit.Type, exit.Fn, [fn.Param(0)]); }
+            if (tracked)
+            {
+                var exit = Runtime("csrt_gc_frame_exit", Llvm.Void, Llvm.Ptr);
+                Llvm.AddFunctionAttribute(exit.Fn, "nounwind");
+                if (preserveMost) Native.LLVMSetFunctionCallConv(exit.Fn, PreserveMostCallConv);
+                var exitCall = b.Call(exit.Type, exit.Fn, [fn.Param(0)]);
+                if (preserveMost) Native.LLVMSetInstructionCallConv(exitCall, PreserveMostCallConv);
+            }
             b.RetVoid();
         }
     }

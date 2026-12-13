@@ -1,6 +1,8 @@
 # ADR 0025 — The compiler catches up before CoreLib flips resume; NativeAOT is the yardstick
 
-- **Status:** Accepted (2026-11-10): the owner asked for this direction after the review of the first flips. Issue [#310](https://github.com/jonathanperis/csharpc/issues/310), child of
+- **Status:** Accepted and implemented (2026-11-10; Phases 1–3 complete on `main`, including
+  [ADR 0026](0026-shared-generics.md) default-ON, the reflection-JSON default decision #320, and all M2 framework-IL
+  flips). Issue [#310](https://github.com/jonathanperis/csharpc/issues/310), child of
   the policy issue [#187](https://github.com/jonathanperis/csharpc/issues/187).
 - **Context:** [ADR 0016](0016-nativeaot-parity-and-end-state.md), [ADR 0023](0023-framework-il-first.md),
   [ADR 0024](0024-runtime-boundary.md), [03-lowering.md "Generics"](../03-lowering.md#generics-monomorphization),

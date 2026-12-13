@@ -7,22 +7,17 @@ machine at run time; csharpc ships no ICU data.
 
 ## Architecture
 
-The implementation is .NET's own, ported (dotnet/runtime release/11.0, MIT; see
-`THIRD-PARTY-NOTICES.md`):
+Since [ADR 0023](adr/0023-framework-il-first.md) (#426, [il-first/System.Globalization.md](il-first/System.Globalization.md)),
+globalization, calendars, `DateTimeFormat`/`DateTimeParse`, `TimeSpanFormat`/`TimeSpanParse`, `CharUnicodeInfo`,
+and `System.Number` formatting/parsing are compiled directly from .NET 11's `System.Private.CoreLib` IL
+(`src/Csharpc/upstream-types/System.Globalization.txt`, bundled into `CsharpcUpstream.dll`); the earlier 52-file
+shadow port (`corelib/Globalization/*` shadows and `Number.Parsing.Culture.cs`) was deleted:
 
-| Layer | Where | Upstream |
+| Layer | Where | Role |
 |---|---|---|
-| Managed globalization model | `src/Csharpc/corelib/Globalization/` | `System.Private.CoreLib/src/System/Globalization`: `CultureInfo`, `CultureData` (ICU path), `NumberFormatInfo`, `DateTimeFormatInfo` (+ scanner), `DateTimeFormat`, `DateTimeParse`, all calendars, `CalendarData`, `CompareInfo`, `TextInfo`, `RegionInfo`, `GlobalizationMode`, `IcuLocaleData`, ... |
-| P/Invoke declarations | `corelib/Globalization/Interop.Globalization.cs` | `Common/src/Interop/Interop.*.cs`, as `[DllImport("__Internal")]` into the shim |
-| Native shim | `src/runtime/globalization/` (compiled into the runtime, `csrt`) | `src/native/libs/System.Globalization.Native` |
-| Number layout and parsing | `corelib/Number.Formatting.cs`, `Number.Parsing.Culture.cs` | `Number.Formatting.Common.cs` (`NumberToString`, `NumberToStringFormat`), `Number.Parsing.cs` (`TryParseNumber`) |
-| Culture-sensitive string operations | `corelib/Globalization/CultureStrings.cs` | `String.Comparison.cs`, `CompareInfo` dispatch |
-
-The port keeps the upstream code nearly verbatim. Mechanical adaptations (scripted): namespace
-`CsharpcCoreLib.Globalization` with `[Shadows("System.Globalization.X")]`, NLS (Windows-only) branches
-and browser/mobile `#if`s removed, generic `TChar` code specialized to `char`, collection expressions
-and static field initializers rewritten into lazily created fields (corelib types get no static
-constructor, and eagerly initialized statics would run at startup), `InlineArray` replaced by fields.
+| Managed globalization, calendars, number & date formatting/parsing | `src/Csharpc/upstream-types/System.Globalization.txt` (`CsharpcUpstream.dll`) | CoreLib's own `CultureInfo`, `CultureData`, `NumberFormatInfo`, `DateTimeFormatInfo`, `DateTimeFormat`/`Parse`, `TimeSpanFormat`/`Parse`, `System.Number`, all calendars, `CompareInfo`, `TextInfo`, `RegionInfo`, `CharUnicodeInfo`, `GlobalizationMode`, `IcuLocaleData` |
+| Runtime & OS contracts | `src/Csharpc/corelib/UpstreamGlobalization.cs`, `corelib/UpstreamWindows.cs`, `corelib/NumberUpstream.cs`, `corelib/Globalization/` | Lazy ICU initialization, Win32 locale/registry (`AddHijriDate`) hooks, `[UnsafeAccessor]` bridges for compiler-emitted formatting, culture-sensitive string helpers |
+| Native shim | `src/runtime/globalization/` (compiled into `csrt`) | .NET's `System.Globalization.Native` ICU shim (MIT, see `THIRD-PARTY-NOTICES.md`) |
 
 The shim is compiled **headerless** on every target: it declares the ICU functions it uses itself
 (`pal_icushim_internal_android.h`, upstream's declarations extracted from the ICU headers) and binds them
@@ -48,16 +43,14 @@ As in .NET:
 * **Linux:** ICU's default locale, which ICU derives from `LC_ALL`, then `LC_MESSAGES`, then `LANG`
   (`pt_BR.UTF-8` → `pt-BR`). `C` and `POSIX` (or no setting) give the **invariant culture**. When the
   first of those variables that is set is certainly one of these (`C`, `POSIX`, `C.<codeset>`,
-  `POSIX.<codeset>`, or none is set), csharpc creates the current culture without asking ICU
-  (`CultureInfo.DefaultLocaleIsPosix`); anything less clear-cut (empty values, `@` modifiers, an
-  app-local ICU) asks ICU, as before.
+  `POSIX.<codeset>`, or none is set), csharpc creates the current culture without asking ICU;
+  anything less clear-cut (empty values, `@` modifiers, an app-local ICU) asks ICU, as before.
 * **macOS:** the user's locale from the system settings (`CFLocale`, `language-country`), as .NET's
   `NSLocale` lookup; the environment variables do not matter.
 * **Windows:** the user's locale (`GetLocaleInfoEx` / `GetUserPreferredUILanguages` for the UI culture).
   As in .NET with ICU, the user default culture takes its number, currency, list-separator, time,
-  date-pattern, first-day-of-week and calendar settings from NLS (`GetLocaleInfoEx`,
-  `GetCalendarInfoEx`), where Windows keeps the user's regional settings, and everything else from ICU
-  (`CultureData.Windows.cs`, `CalendarData.Windows.cs`). en-US therefore formats `-0.75m` as `($0.75)`
+  date-pattern, first-day-of-week and calendar settings (including the registry `AddHijriDate` adjustment)
+  from Win32 (`corelib/UpstreamWindows.cs`) and everything else from ICU. en-US therefore formats `-0.75m` as `($0.75)`
   on Windows and `-$0.75` elsewhere, exactly like .NET.
 * `CultureInfo.CurrentCulture` / `CurrentUICulture` can be set per thread, and
   `DefaultThreadCurrentCulture` / `DefaultThreadCurrentUICulture` apply to threads that never set one.
@@ -129,10 +122,8 @@ known at run time. What keeps the rest out:
 * the globalization exception messages are filled in without composite formatting (which would link
   every boxed type's formatter), and boxed primitives format through their own formatter
   (`ModuleCodeGen.Primitives.cs`), only for primitives the program boxes;
-* composite formatting reaches the date formatter through the runtime (`csrt_format_boxed_ticks`), and
-  `CultureInfo.GetFormat` reaches `DateTimeFormatInfo` the same way (`csrt_culture_format_dtfi`); their
-  C# implementations are runtime exports compiled only into programs that box a `DateTime`/`TimeSpan`
-  or use `DateTimeFormatInfo`;
+* composite formatting reaches the date formatter through CoreLib's `DateTimeFormat`/`TimeSpanFormat`
+  from IL (replacing the earlier `csrt_culture_format_dtfi` runtime trigger, #426);
 * code that builds culture data (once per culture) and the non-Gregorian calendars are compiled for size
   (`[OptimizeForSize]`, LLVM `minsize`); the ICU shim binds its ~100 ICU functions from a table;
 * arrays of numeric constants (the culture tables of `IcuLocaleData`) are initialized from a constant
@@ -175,11 +166,5 @@ generates machine code on several threads.
 
 * NLS globalization on Windows (no `icu.dll`, or `DOTNET_SYSTEM_GLOBALIZATION_USENLS`): the program
   stops with a "not supported by csharpc yet" message.
-* Windows: the Hijri date adjustment from the registry (`AddHijriDate`) is not read.
-* `char.GetUnicodeCategory` / `CharUnicodeInfo` for supplementary-plane code points (throws
-  `NotSupportedException`).
-* `StringBuilder.Append(IFormatProvider, $"...")` (compile-time diagnostic).
-* `TimeSpan.Parse` with a culture other than the invariant one; hexadecimal floating-point parsing.
-* `float.Parse` parses as `double` and narrows, which can differ from .NET in the last bit for inputs
-  that lie extremely close to a midpoint between two `float` values (double rounding).
 * Setting `CurrentCulture` of a thread other than the current one before it starts.
+* Hexadecimal floating-point parsing (`NumberStyles.AllowHexSpecifier` on floats).

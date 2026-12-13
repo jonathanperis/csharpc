@@ -39,6 +39,8 @@ public sealed partial class FunctionCodeGen
         if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod) return null;
         if (method.Name is not ("IsWindows" or "IsLinux" or "IsMacOS" or "IsWasi" or "IsBrowser" or "IsFreeBSD" or "IsAndroid" or "IsIOS" or "IsMacCatalyst" or "IsTvOS" or "IsWatchOS" or "get_Is64BitProcess"))
             return null;
+        if (method.ContainingType.Name is not ("OperatingSystem" or "OperatingSystemImpl" or "Environment" or "EnvironmentImpl"))
+            return null;
         var target = types.Target;
         var owner = method.ContainingType.ToDisplayString();
         if (owner is "System.OperatingSystem" or "CsharpcCoreLib.OperatingSystemImpl")
@@ -61,6 +63,7 @@ public sealed partial class FunctionCodeGen
     {
         if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod) return null;
         if (method.Name is not ("get_Size" or "get_ProcessArchitecture")) return null;
+        if (method.ContainingType.Name is not ("IntPtr" or "UIntPtr" or "RuntimeInformation" or "RuntimeInformationMembers")) return null;
         var target = types.Target;
         return (method.ContainingType.ToDisplayString(), method.Name) switch
         {
@@ -79,6 +82,7 @@ public sealed partial class FunctionCodeGen
     {
         if (!platformGetter.IsStatic || !platformGetter.Parameters.IsEmpty
             || platformGetter.Name is not ("get_Windows" or "get_Linux" or "get_OSX" or "get_FreeBSD")
+            || platformGetter.ContainingType.Name is not ("OSPlatform" or "OSPlatformImpl")
             || platformGetter.ContainingType.ToDisplayString() is not ("System.Runtime.InteropServices.OSPlatform" or "CsharpcCoreLib.OSPlatformImpl"))
             return null;
         return platformGetter.Name switch
@@ -162,13 +166,18 @@ public sealed partial class FunctionCodeGen
 
     /// <summary>A known feature switch whose getter must still be called for its checks (it may throw).</summary>
     internal static bool IsCheckedFeatureGuard(IMethodSymbol method) =>
-        method.Name == "get_IsSupported" && method.ContainingType.ToDisplayString() is "System.Net.Quic.QuicListener" or "System.Net.Quic.QuicConnection";
+        method.Name == "get_IsSupported" && method.ContainingType.Name is "QuicListener" or "QuicConnection"
+        && method.ContainingType.ToDisplayString() is "System.Net.Quic.QuicListener" or "System.Net.Quic.QuicConnection";
 
     private static bool IsHardwareIntrinsicClass(INamedTypeSymbol type)
     {
         var outer = type;
         while (outer.ContainingType is { } containing) outer = containing;
-        return outer.ContainingNamespace?.ToDisplayString() is "System.Runtime.Intrinsics.X86" or "System.Runtime.Intrinsics.Arm" or "System.Runtime.Intrinsics.Wasm";
+        return outer.ContainingNamespace is
+        {
+            Name: "X86" or "Arm" or "Wasm",
+            ContainingNamespace: { Name: "Intrinsics", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } },
+        };
     }
 
     /// <summary>The value a conditional branch tests, when the instruction before it in its block is a constant.</summary>
@@ -294,6 +303,7 @@ public sealed partial class FunctionCodeGen
     private bool? IlTargetPlatformCondition(IlBlock block, int callIndex, IMethodSymbol method)
     {
         if (!method.IsStatic) return null;
+        if (method.ContainingType.Name is not ("RuntimeInformation" or "RuntimeInformationMembers" or "OperatingSystem" or "OperatingSystemImpl")) return null;
         var instructions = IlBody.Instructions;
         var owner = method.ContainingType.ToDisplayString();
         if (owner is "System.Runtime.InteropServices.RuntimeInformation" or "CsharpcCoreLib.RuntimeInformationMembers"
@@ -843,6 +853,7 @@ public sealed partial class FunctionCodeGen
     private bool? IlTargetPlatformCallConstant(IMethodSymbol method, IlEntry[] args)
     {
         if (!method.IsStatic) return null;
+        if (method.ContainingType.Name is not ("RuntimeInformation" or "RuntimeInformationMembers" or "OperatingSystem" or "OperatingSystemImpl")) return null;
         if (_il?.CurrentBlock is { } block && IlTargetPlatformCondition(block, _ilIndex, method) is { } byPattern)
             return byPattern;
         var owner = method.ContainingType.ToDisplayString();

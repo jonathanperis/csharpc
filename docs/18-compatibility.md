@@ -173,8 +173,8 @@ converter, nodes); `MemoryExtensions` compared the bytes of strings, floating-po
 difference: equal strings at different addresses didn't match); `Convert` (port; some inline conversions threw
 other exceptions than .NET's); `Task.Wait` with timeouts and tokens, `WaitAsync`; a user
 `extern` method without `[DllImport]` (`void-returning` declares one it never calls) crashed the compiler with
-invalid IR and now throws .NET's `BadImageFormatException` when called. `Array.GetEnumerator()` (non-generic
-`foreach` over an `Array` returned by `Enum.GetValues`) needs the element type at run time and stays a diagnostic.
+invalid IR and now throws .NET's `BadImageFormatException` when called. `Array.GetEnumerator()` (non-generic `foreach` over an `Array` returned by `Enum.GetValues`) stayed a
+diagnostic at the time (since implemented in `corelib/ArrayExtras.cs`).
 
 **NativeAOT parity, round 1 (samples 490–499, 513–524).** The first parity run (80.6 %) ranked the in-scope blockers;
 each was fixed with a regression sample recorded from `dotnet run`:
@@ -487,13 +487,12 @@ path:
 - Logging configured through the host (`AddConsole` with configuration binding) needs `Array.CreateInstance`
   of a type the program has no array of (`IEnumerable<LoggingConfiguration>` from DI). The app clears
   its providers, as TechEmpower's entries do.
-- Async sockets are blocking calls on the thread pool on macOS and Windows (no kqueue/IOCP engine yet).
 - `MemberInfo` members called on a `Type` through a `MemberInfo`-typed reference throw
   `NotSupportedException`. Through a `Type`-typed reference they work.
 
 #### TechEmpower's Platform entry
 
-csharpc builds and runs the entry (#164 is fixed; M7 remains on hold until M2–M6 finish). The measured build is NativeAOT's
+csharpc builds and runs the entry (M7 is active on `main`; latest 2026-12-13 results in [06-roadmap.md](06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot)). The measured build is NativeAOT's
 pipeline: `dotnet build` with the AOT properties, then `csharpc Platform.dll` — the program as IL takes the
 shared frameworks `Platform.runtimeconfig.json` lists (Microsoft.AspNetCore.App), as `dotnet Platform.dll`
 would load them, so `--framework` is not needed. All seven test types answer as the JIT does (the harness's
@@ -514,8 +513,8 @@ What it took, besides library members (regression samples 840–849):
   writes failed with "Timeout during writing attempt"); a canceled socket operation throws
   `OperationCanceledException`, as .NET's.
 - **Npgsql**: `Dns.GetHostAddressesAsync(host, token)`, `string.Normalize` (ICU, for SCRAM-SHA-256
-  passwords), `HMACSHA256.HashData`, `ConcurrentExclusiveSchedulerPair`, EventCounters (never polled: csharpc
-  has no listener), `GetString(ReadOnlySequence<byte>)`, `GetStringComparer`, IConvertible on boxed
+  passwords), `HMACSHA256.HashData`, `ConcurrentExclusiveSchedulerPair`, `EventCounters` (now served from
+  CoreLib's `System.Diagnostics.Tracing` IL with polling and opt-in EventPipe, #455), `GetString(ReadOnlySequence<byte>)`, `GetStringComparer`, IConvertible on boxed
   primitives, enums and strings, the non-generic `IDictionary` of `Dictionary<,>`, `Enum.Parse(Type, ...)`
   with a Type known only at run time, `StringBuilder.Append(provider, $"...")`, `Span<T>.ToArray()` making a
   `T[]` (it made an untyped array: `GetType()` said `System.Array` and casts to `T[]` failed).
@@ -524,21 +523,21 @@ What it took, besides library members (regression samples 840–849):
   properties, fields and methods, as NativeAOT keeps them: a listed method's
   invoker and delegate function, which compile it, are made only once the program can invoke methods
   through reflection, `ModuleCodeGen.LazyInvokers.cs`; the Platform entry can (the framework code it runs
-  calls `MethodBase.Invoke`), so its slice's ~100 `Write` overloads are compiled, +0.8 % at -O0; what they reach that csharpc
-  can't compile yet — BigInteger's `ISpanFormattable` — is an unreached method's run-time stub, not a
-  compile error), a `Type` known at compile time stored into a
+  calls `MethodBase.Invoke`), so its slice's ~100 `Write` overloads are compiled, +0.8 % at -O0; `BigInteger`
+  now comes from `System.Runtime.Numerics` framework IL, #423), a `Type` known at compile time stored into a
   `[DynamicallyAccessedMembers]` field keeps those members, `TextEncoder`'s TextWriter/span/UTF-8 members
   (also for encoders derived from it), `Utf8.FromUtf16`/`ToUtf16`, `MetadataUpdater.IsSupported` folded to
-  false (no hot reload, as under NativeAOT); `NullabilityInfoContext.Create` is an explicit error (the members' `[Nullable]` data it reads is reproduced now, [ADR 0018](adr/0018-reflection-metadata.md); the context itself is follow-up work).
+  false (no hot reload, as under NativeAOT); `NullabilityInfoContext.Create` is implemented
+  (`corelib/Reflection/NullabilityInfoContext.cs`, [ADR 0018](adr/0018-reflection-metadata.md)).
 - **Hosting and Kestrel**: hosting startups read `assembly.GetCustomAttributes<T>()`; `UseStartup<T>()`'s
   `Activator.CreateInstance(Type, object[])`; generic method definitions found through reflection are
   described (their signature, invocation and `MakeGenericMethod` are explicit errors);
-  `Assembly.DefinedTypes`/`GetTypes()` are explicit errors (the `startupAssembly` setting).
+  `Assembly.DefinedTypes`/`GetTypes()` are implemented for the program's own and IL assemblies
+  (`corelib/Reflection/Assembly.cs`).
   `QuicListener.IsSupported` is false where MsQuic isn't installed, as .NET answers, folding Kestrel's
-  HTTP/3 transport away; where MsQuic is installed csharpc stops with an explicit error. TLS exists on Linux
-  since 2026-11-06 and on Windows (over OpenSSL 3 DLLs) since 2026-11-07 ([ADR 0022](adr/0022-tls.md); Kestrel's HTTPS through it is not tested yet, its certificate
-  loader's post-quantum keys and `SslStreamCertificateContext` are `NotSupportedException`s); elsewhere
-  certificates and SSL streams throw `NotSupportedException`.
+  HTTP/3 transport away; where MsQuic is installed csharpc stops with an explicit error. TLS and X.509
+  compile from .NET's framework IL on Linux, macOS, and Windows ([ADR 0022](adr/0022-tls.md); #143, #144,
+  #423, #449); only WebAssembly throws `PlatformNotSupportedException` / `NotSupportedException`.
 
 ## HttpClient
 
@@ -595,59 +594,45 @@ Explicit diagnostics, never a different behavior:
   by a server; HTTP/3 and QUIC are stubs (HTTP/2 over TLS and over cleartext "prior knowledge" is not tested).
 - **NTLM / Negotiate** authentication (`NegotiateAuthentication` needs GSSAPI/SSPI): `NotSupportedException` when a
   server challenges with it and the handler has credentials.
-- `Dns.GetHostEntry*` (canonical names and aliases are not resolved): `NotSupportedException`.
 - `NetworkChange.NetworkAddressChanged` accepts subscriptions and never fires (the pool only uses it to drop its
   Alt-Svc cache).
 - **Windows:** gzip, deflate and Brotli decompression run over .NET's own zlib-ng and brotli, linked from the NativeAOT
   win-x64 pack (sample 1005, [16-interop-io.md](16-interop-io.md#binding)), and so do `ZipArchive` and `ZipFile`.
-- **Windows:** a rooted request path (`"/absolute/path"`) is a relative `Uri` there, as in .NET, so `BaseAddress` + path
-  works (sample 1010); UNC paths and `file:` URIs without a drive letter stay `NotSupportedException`.
-- `Uri` is the corelib's: a relative request URI that has a query or escaped characters (`"items?id=7"`, `"with space"`) is the
-  Uri shadow's explicit `NotSupportedException` ("System.Uri with this relative URI").
+- `System.Uri`, `System.Net.NameResolution` (`Dns.GetHostEntry*`), and `System.Net.Sockets` are all compiled from
+  .NET's framework IL (#423, #441, #442; [16-interop-io.md](16-interop-io.md#systemnet-sockets)), with .NET's per-OS
+  URI, DNS, and socket semantics.
 - Stack traces of exceptions thrown by `System.Net.Http` list its frames as .NET does only where csharpc compiles them
   from IL the same way; `ExceptionDispatchInfo.SetCurrentStackTrace` returns its argument unchanged.
 
-Not yet measured: HttpClient's speed against NativeAOT's (the pool, header parsing and `Task` machinery are the same
-IL; the sockets under it are csharpc's). A program that does one `GetStringAsync` is 3.2 MB at `-O2` (`tests/size.sh` has
+Not yet measured: HttpClient's speed against NativeAOT's (the pool, header parsing, sockets, and `Task` machinery
+all compile from the framework's IL). A program that does one `GetStringAsync` is 3.2 MB at `-O2` (`tests/size.sh` has
 no HttpClient program yet); the budgets of the programs it has are unchanged.
 
 ## SslStream and https (Linux, macOS and Windows)
 
-`SslStream` (client and server), `AuthenticatedStream` and `HttpClient` over `https://` work on Linux, macOS and Windows ([ADR 0022](adr/0022-tls.md);
-on macOS and Windows nothing beyond the OS):
-libssl 3 under corelib C#, with .NET's validation logic, policy errors and exception messages. Samples `1101_sslstream_loopback`
+`SslStream` (client and server), `AuthenticatedStream` and `HttpClient` over `https://` work on Linux, macOS and Windows
+([ADR 0022](adr/0022-tls.md); #143, #144, #423, #449): all three native platforms compile .NET's own
+`System.Net.Security` and `System.Security.Cryptography` assemblies from framework IL — over OpenSSL 3 C# contracts
+(`corelib/Crypto/CryptoNative*.cs`) on Linux, Security.framework (the NativeAOT pack's Apple crypto shim) on macOS,
+and SChannel/CNG/crypt32 directly on Windows (no OpenSSL DLLs on macOS or Windows). Samples `1101_sslstream_loopback`
 (handshake properties and callbacks, synchronous and asynchronous I/O, a 1 MB round trip, TLS 1.2/1.3 selection, mutual
 authentication, ALPN, the unauthenticated state, close-notify), `1102_sslstream_validation` (untrusted root, a refusing callback,
 host name mismatch, custom root trust through `CertificateChainPolicy`, protocol mismatch, plain-text and garbage peers, a missing
 client certificate, invalid server certificates, callbacks given twice) and `1103_httpclient_https` (GET/POST and connection reuse over
 one TLS session against an `SslStream` server, `ServerCertificateCustomValidationCallback`, `DangerousAcceptAnyServerCertificateValidator`,
 `SslOptions.CertificateChainPolicy`, the `HttpRequestException` of an untrusted or mismatched certificate and of a server that
-doesn't speak TLS) run against .NET's recordings, in a program with both ends and no network. Explicit diagnostics, a known
-difference (client session resumption) and the platforms are in the ADR. `Socket.ConnectAsync(DnsEndPoint)` for `localhost`
+doesn't speak TLS) run against .NET's recordings, in a program with both ends and no network. `Socket.ConnectAsync(DnsEndPoint)` for `localhost`
 falls back from `::1` to `127.0.0.1` as .NET does, so an IPv4-only listener is reached (samples 1180–1182).
 
 ## X.509 certificates (Linux, macOS and Windows)
 
-`X509Certificate`, `X509Certificate2`, `X509Certificate2Collection`, `X509CertificateLoader`, `X509Chain` and the pieces under them
-(`X500DistinguishedName`, `AsnEncodedData`, `Oid`, `PublicKey`, `X509ChainPolicy`/`Element`/`Status`) are corelib C# over OpenSSL 3
-([ADR 0022](adr/0022-tls.md): why not the framework's IL). Sample `1100_x509_certificates` is recorded from .NET and covers: loading a
-PKCS#12 (`X509CertificateLoader.LoadPkcs12*`, the obsolete constructors), DER and PEM (`CreateFromPem` with a key); `Subject`/`Issuer`
-(.NET's `CN=a, O=b, C=c` order and quoting), serial number (both byte orders), thumbprint and `GetCertHash(HashAlgorithmName)`,
-`NotBefore`/`NotAfter`, version, signature and key algorithms, `GetNameInfo` for names with a CN, `RawData`, `Export(Cert)`,
-`ExportCertificatePem`, `GetCertContentType`, equality and hash codes; `GetRSAPrivateKey()` / `GetRSAPublicKey()` (the private key
-stays an OpenSSL `EVP_PKEY`, shared with the RSA object); collections (`Add`, `AddRange`, `Contains`, `IndexOf`, `Remove`,
-`Find` by thumbprint, serial number, subject and issuer); `X509Chain.Build` with OpenSSL's verification: `UntrustedRoot` with
-OpenSSL's text as the status information (what .NET shows on Linux), `CustomRootTrust`, `AllowUnknownCertificateAuthority` (the
-status is still reported, `Build` is true), `VerificationTime` and `NotTimeValid`. Errors keep .NET's types and messages: a wrong
-PFX password, garbage data, a missing file (OpenSSL's `error:10000080:BIO routines::no such file`), a disposed certificate.
-
-Explicit diagnostics: `X509Certificate2.Extensions` and the typed extension classes (X509KeyUsageExtension, ...), `X509Store`,
-PKCS#7, exporting a PFX, `CopyWithPrivateKey`, `ToString(true)` of a `X509Certificate2` (it lists the extensions),
-`GetNameInfo` of names without CN/OU/O, revocation checking (`X509Chain` needs `RevocationMode.NoCheck`), ECDSA/DSA keys.
-On macOS csharpc compiles .NET's own macOS code from the framework's IL over the runtime pack's Apple crypto shim, as NativeAOT
-links it (ADR 0022, addendum "macOS without OpenSSL", #144): SecureTransport/Network.framework, the keychain's trust and Security.framework's messages, no Homebrew OpenSSL. On Windows csharpc compiles .NET's own Windows code from the framework's IL, which calls SSPI (SChannel), CNG and crypt32
-directly, as NativeAOT does (ADR 0022, addendum "Windows without OpenSSL", #143): the Windows certificate stores, CryptoAPI's chain
-building and SChannel's messages, no OpenSSL DLLs.
+`X509Certificate`, `X509Certificate2`, `X509Certificate2Collection`, `X509CertificateLoader`, `X509Chain`,
+`X509Store`, extensions (`X509KeyUsageExtension`, ...), ECDSA/DSA/RSA keys, PKCS#12/DER/PEM loaders and exporters,
+and chain verification all come directly from .NET's `System.Security.Cryptography` framework IL on Linux, macOS,
+and Windows ([ADR 0022](adr/0022-tls.md), [il-first/System.Security.Cryptography.md](il-first/System.Security.Cryptography.md);
+the earlier OpenSSL C# shadows were deleted in #423/#449; only WebAssembly keeps `#if CSHARPC_TARGET_WASI` stubs).
+Sample `1100_x509_certificates` and the crypto/TLS test suites verify certificate loading, chain building, validation,
+and error messages against real .NET on each OS.
 
 ## Expression trees
 

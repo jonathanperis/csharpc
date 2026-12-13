@@ -21,7 +21,8 @@ public static class ConcurrentBarrierElision
 {
     private static readonly HashSet<string> s_allocators =
         ["csrt_alloc", "csrt_alloc_noclear", "csrt_new_array", "csrt_new_array_primitive",
-         "csrt_new_array_primitive_noclear", "csrt_string_alloc_checked", "csrt_string_alloc_zeroed"];
+         "csrt_new_array_primitive_noclear", "csrt_string_alloc_checked", "csrt_string_alloc_zeroed",
+         "csharpc.alloc.h2s"];
 
     private static LLVMValueRef NamedFunction(LLVMModuleRef module, string name)
     {
@@ -38,22 +39,37 @@ public static class ConcurrentBarrierElision
     public static void Run(LLVMModuleRef module, TargetMachine target)
     {
         var log = NamedFunction(module, "csrt_gc_log");
+        var barrier = NamedFunction(module, "csrt_gc_barrier");
         var flag = NamedGlobal(module, "csrt_gc_marking");
-        var calls = new List<LLVMValueRef>();
+        var logCalls = new List<LLVMValueRef>();
+        var barrierCalls = new List<LLVMValueRef>();
+        HashSet<IntPtr>? fresh = null;
         if (!log.IsNull && !flag.IsNull)
         {
-            var fresh = FreshFunctions(module);
+            fresh = FreshFunctions(module);
             for (var use = LLVMGetFirstUse(log); use != 0; use = LLVMGetNextUse(use))
             {
                 var call = LLVMGetUser(use);
                 if (LLVMGetInstructionOpcode(call) == LLVMOpcode.Call && LLVMGetCalledValue(call).Handle == log.Handle
                     && IsFresh(LLVMGetOperand(call, 0), fresh, []))
-                    calls.Add(call);
+                    logCalls.Add(call);
             }
-            foreach (var call in calls) LLVMInstructionEraseFromParent(call);
+            foreach (var call in logCalls) LLVMInstructionEraseFromParent(call);
+        }
+        if (!barrier.IsNull)
+        {
+            fresh ??= FreshFunctions(module);
+            for (var use = LLVMGetFirstUse(barrier); use != 0; use = LLVMGetNextUse(use))
+            {
+                var call = LLVMGetUser(use);
+                if (LLVMGetInstructionOpcode(call) == LLVMOpcode.Call && LLVMGetCalledValue(call).Handle == barrier.Handle
+                    && IsFresh(LLVMGetOperand(call, 0), fresh, []))
+                    barrierCalls.Add(call);
+            }
+            foreach (var call in barrierCalls) LLVMInstructionEraseFromParent(call);
         }
         StripMarkers(module);
-        if (calls.Count == 0) return;
+        if (logCalls.Count == 0) return;
         LlvmModule.RunPasses(module, "simplifycfg", target);
         var dead = new List<LLVMValueRef>();
         for (var use = LLVMGetFirstUse(flag); use != 0; use = LLVMGetNextUse(use))
@@ -130,10 +146,12 @@ public static class ConcurrentBarrierElision
 
     private static bool IsFresh(LLVMValueRef value, HashSet<IntPtr> freshFunctions, HashSet<IntPtr> visiting)
     {
-        if (!LLVMIsAConstantPointerNull(value).IsNull || !LLVMIsAUndefValue(value).IsNull) return true;
+        if (LLVMIsConstant(value) != 0) return true;
         if (LLVMIsAInstruction(value).IsNull) return false;
         switch (LLVMGetInstructionOpcode(value))
         {
+            case LLVMOpcode.Alloca:
+                return true;
             case LLVMOpcode.Call or LLVMOpcode.Invoke:
             {
                 if (IsMarker(value)) return true;

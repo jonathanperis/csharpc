@@ -24,11 +24,13 @@ public static partial class NanFolding
     /// float read through pointer arithmetic into a struct (<see cref="FieldsOnly"/>), and a float read only to be reinterpreted
     /// back (SingleToInt32Bits(*(float*)&amp;i)). Every other float load is untouched.
     /// </remarks>
-    public static int ForwardLocalStores(LLVMModuleRef module, LLVMTargetDataRef layout, bool forwardParameters)
+    public static int ForwardLocalStores(LLVMModuleRef module, LLVMTargetDataRef layout, bool forwardParameters, IReadOnlySet<nint>? candidateFunctions = null)
     {
+        if (candidateFunctions is { Count: 0 }) return 0;
         var count = 0;
         for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
-            if (!LLVMGetFirstBasicBlock(fn).IsNull && HasCandidateStore(fn, forwardParameters))
+            if ((candidateFunctions is null || candidateFunctions.Contains(fn.Handle))
+                && !LLVMGetFirstBasicBlock(fn).IsNull && HasCandidateStore(fn, forwardParameters))
                 count += new LocalStores(fn, layout).Forward(forwardParameters && SeesCallersConstants(fn));
         return count;
     }

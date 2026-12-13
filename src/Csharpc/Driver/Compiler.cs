@@ -100,7 +100,7 @@ public sealed class Compiler(CompilerOptions options)
         Phase("verify");
         // A float read back from a local filled with integer bits: decided here, on the managed code alone (before the runtime's C
         // is linked in) and at every optimization level, not by what LLVM folds on this target (#551).
-        var forwarded = NanFolding.ForwardLocalStores(module.Ref, target.DataLayout, forwardParameters: options.OptLevel > 0);
+        var forwarded = NanFolding.ForwardLocalStores(module.Ref, target.DataLayout, forwardParameters: options.OptLevel > 0, candidateFunctions: llvm.FloatLoadFunctions);
         Phase($"forward {forwarded} local store(s) to float reads");
 
         // Whole-program LTO with the runtime (exe builds at -O1+): csrt's allocation fast path etc.
@@ -152,9 +152,11 @@ public sealed class Compiler(CompilerOptions options)
         string? prebuiltObjectBase = null;
         if (options.OptLevel > 0)
         {
-            // Escape analysis (#457): not under the nursery or concurrent collectors, whose barriers take a store target that is no
-            // alloca for a heap address, and not on WebAssembly (its GC roots are spilled by RootSpilling, after this point).
-            var heapToStack = options.StackAllocation && !wasm && !options.GcNursery && !options.GcConcurrent;
+            // Escape analysis (#457): not under the nursery collector (whose barriers take a store target that is no
+            // alloca for a heap address) and not on WebAssembly (its GC roots are spilled by RootSpilling, after this point).
+            // Safe under --gc-concurrent: value barriers log only the stored value, and range barriers do not mark their
+            // address nocapture so any object passed to csrt_gc_log_range is treated as escaping by HeapToStack.
+            var heapToStack = options.StackAllocation && !wasm && !options.GcNursery;
             var gcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm;
             var pipeline = options.SizeLevel switch { 1 => "default<Os>", 2 => "default<Oz>", _ => $"default<O{options.OptLevel}>" };
             if (options.SizeLevel > 0) Optimizations.MarkOptimizeForSize(module, llvm, minimize: options.SizeLevel == 2);

@@ -373,6 +373,64 @@ internal static unsafe partial class Native
     public static partial LLVMErrorRef LLVMRunPasses(LLVMModuleRef m, string passes, LLVMTargetMachineRef tm, LLVMPassBuilderOptionsRef options);
     [LibraryImport(Lib)] public static partial nint LLVMGetErrorMessage(LLVMErrorRef error);
     [LibraryImport(Lib)] public static partial void LLVMDisposeErrorMessage(nint message);
+
+    // ---- Allocation-free pointer overloads (hot IR construction paths) --------------------
+    [LibraryImport(Lib, EntryPoint = "LLVMFunctionType")]
+    public static partial LLVMTypeRef LLVMFunctionTypePtr(LLVMTypeRef ret, LLVMTypeRef* @params, uint count, int isVarArg);
+    [LibraryImport(Lib, EntryPoint = "LLVMStructTypeInContext")]
+    public static partial LLVMTypeRef LLVMStructTypeInContextPtr(LLVMContextRef c, LLVMTypeRef* elements, uint count, int packed);
+    [LibraryImport(Lib, EntryPoint = "LLVMStructSetBody")]
+    public static partial void LLVMStructSetBodyPtr(LLVMTypeRef type, LLVMTypeRef* elements, uint count, int packed);
+    [LibraryImport(Lib, EntryPoint = "LLVMConstStructInContext")]
+    public static partial LLVMValueRef LLVMConstStructInContextPtr(LLVMContextRef c, LLVMValueRef* values, uint count, int packed);
+    [LibraryImport(Lib, EntryPoint = "LLVMConstNamedStruct")]
+    public static partial LLVMValueRef LLVMConstNamedStructPtr(LLVMTypeRef type, LLVMValueRef* values, uint count);
+    [LibraryImport(Lib, EntryPoint = "LLVMConstArray2")]
+    public static partial LLVMValueRef LLVMConstArray2Ptr(LLVMTypeRef elementType, LLVMValueRef* values, ulong length);
+    [LibraryImport(Lib, EntryPoint = "LLVMAddIncoming")]
+    public static partial void LLVMAddIncomingPtr(LLVMValueRef phi, LLVMValueRef* values, LLVMBasicBlockRef* blocks, uint count);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildCall2")]
+    public static partial LLVMValueRef LLVMBuildCall2Ptr(LLVMBuilderRef b, LLVMTypeRef fnType, LLVMValueRef fn, LLVMValueRef* args, uint count, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildInvoke2")]
+    public static partial LLVMValueRef LLVMBuildInvoke2Ptr(LLVMBuilderRef b, LLVMTypeRef fnType, LLVMValueRef fn, LLVMValueRef* args, uint count, LLVMBasicBlockRef then, LLVMBasicBlockRef @catch, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildInBoundsGEP2")]
+    public static partial LLVMValueRef LLVMBuildInBoundsGEP2Ptr(LLVMBuilderRef b, LLVMTypeRef type, LLVMValueRef ptr, LLVMValueRef* indices, uint count, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildGEP2")]
+    public static partial LLVMValueRef LLVMBuildGEP2Ptr(LLVMBuilderRef b, LLVMTypeRef type, LLVMValueRef ptr, LLVMValueRef* indices, uint count, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildLoad2")]
+    public static partial LLVMValueRef LLVMBuildLoad2Ptr(LLVMBuilderRef b, LLVMTypeRef type, LLVMValueRef ptr, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildBinOp")]
+    public static partial LLVMValueRef LLVMBuildBinOpPtr(LLVMBuilderRef b, LLVMOpcode op, LLVMValueRef lhs, LLVMValueRef rhs, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildNeg")]
+    public static partial LLVMValueRef LLVMBuildNegPtr(LLVMBuilderRef b, LLVMValueRef v, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildFNeg")]
+    public static partial LLVMValueRef LLVMBuildFNegPtr(LLVMBuilderRef b, LLVMValueRef v, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildNot")]
+    public static partial LLVMValueRef LLVMBuildNotPtr(LLVMBuilderRef b, LLVMValueRef v, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildICmp")]
+    public static partial LLVMValueRef LLVMBuildICmpPtr(LLVMBuilderRef b, LLVMIntPredicate op, LLVMValueRef lhs, LLVMValueRef rhs, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildFCmp")]
+    public static partial LLVMValueRef LLVMBuildFCmpPtr(LLVMBuilderRef b, LLVMRealPredicate op, LLVMValueRef lhs, LLVMValueRef rhs, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildCast")]
+    public static partial LLVMValueRef LLVMBuildCastPtr(LLVMBuilderRef b, LLVMOpcode op, LLVMValueRef value, LLVMTypeRef destType, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildSelect")]
+    public static partial LLVMValueRef LLVMBuildSelectPtr(LLVMBuilderRef b, LLVMValueRef cond, LLVMValueRef then, LLVMValueRef @else, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildExtractValue")]
+    public static partial LLVMValueRef LLVMBuildExtractValuePtr(LLVMBuilderRef b, LLVMValueRef aggregate, uint index, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildInsertValue")]
+    public static partial LLVMValueRef LLVMBuildInsertValuePtr(LLVMBuilderRef b, LLVMValueRef aggregate, LLVMValueRef element, uint index, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildStructGEP2")]
+    public static partial LLVMValueRef LLVMBuildStructGEP2Ptr(LLVMBuilderRef b, LLVMTypeRef type, LLVMValueRef ptr, uint index, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildAlloca")]
+    public static partial LLVMValueRef LLVMBuildAllocaPtr(LLVMBuilderRef b, LLVMTypeRef type, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildPhi")]
+    public static partial LLVMValueRef LLVMBuildPhiPtr(LLVMBuilderRef b, LLVMTypeRef type, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildExtractElement")]
+    public static partial LLVMValueRef LLVMBuildExtractElementPtr(LLVMBuilderRef b, LLVMValueRef vector, LLVMValueRef index, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildInsertElement")]
+    public static partial LLVMValueRef LLVMBuildInsertElementPtr(LLVMBuilderRef b, LLVMValueRef vector, LLVMValueRef element, LLVMValueRef index, byte* name);
+    [LibraryImport(Lib, EntryPoint = "LLVMBuildShuffleVector")]
+    public static partial LLVMValueRef LLVMBuildShuffleVectorPtr(LLVMBuilderRef b, LLVMValueRef v1, LLVMValueRef v2, LLVMValueRef mask, byte* name);
 }
 
 /// <summary>Instruction opcodes from llvm-c/Core.h (LLVMOpcode). Only the ones we emit or inspect.</summary>

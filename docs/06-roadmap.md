@@ -4,7 +4,7 @@ Status legend: ✅ supported (differential-tested against .NET 11) · 🟡 parti
 
 The measuring stick is the conformance corpus ([09-conformance.md](09-conformance.md)): **100 %** of its 195
 feature programs, with **zero wrong-output cases** — every failure is a clean "not supported by csharpc yet"
-diagnostic. The differential suite (`tests/samples`, 964 programs recorded from real .NET) runs at -O0 and -O2 on
+diagnostic. The differential suite (`tests/samples`, 991 programs recorded from real .NET) runs at -O0 and -O2 on
 five platforms in CI ([05-testing.md](05-testing.md)).
 
 ## Milestone status
@@ -22,7 +22,7 @@ of the milestone below says where it is tracked.
 | M4 Real-world validation | 🟡 open | parity is 99.2 % (247 of 249) in the 2026-12-06 Compatibility run; remaining 2 in-scope items fixed on `main` (#657, #658; plus `DataTable.Copy()`/`Clone()`/`DataSet.Clone()` in #673/#674), awaiting the next scheduled Compatibility run to confirm 100 % |
 | M5 Binary packages and the program as IL | ✅ done | all #146 NuGet survey items closed; out-of-scope IL opcodes decided in #168 |
 | M6 Bootstrapping | ✅ done | shared generics default-ON across all 5 targets (#613 / PR #664, #422 audit), `-O0` partitioned coroutine lowering (#665 / PR #666), pre-LLVM memory release (#667 / PR #670), and 4-thread Bootstrap (#675 / PR #676); `-O0` self-compile `4:25 / 11.64 GB`, `-O2` `14:49 / 11.80 GB` (`3.09x` faster than ADR 0026 baseline); #93 closed |
-| M7 TechEmpower with the `csharpc` CLI | 🟡 open | un-held by owner after M1–M6 closed (M4 awaiting scheduled confirmation); last scheduled run (2026-12-07, pre-shared-generics-default `e680f71`) measured 206 of 456 metrics ahead of NativeAOT (149 ties, 101 worse, 0 errors across all 37 levels); work now resuming to reach 456/456 |
+| M7 TechEmpower with the `csharpc` CLI | 🟡 open | un-held by owner after M1–M6 closed (M4 awaiting scheduled confirmation); latest verified `main` run (2026-12-13, `2bafa3fc`, run `49066462840`) measured **186 better, 245 ties, 25 worse** of 456 metrics vs NativeAOT (0 errors across all 37 levels, 0 throughput/CPU/RSS regressions; beats NativeAOT on start-up, executable size, and container image size) |
 | M8 The dotnet fork | ⬜ not started | |
 | M9 TechEmpower through the fork | ⬜ not started | |
 
@@ -46,7 +46,7 @@ of the milestone below says where it is tracked.
 | Feature | Status | Notes |
 |---|---|---|
 | Primitives, enums (incl. names in `ToString`) | ✅ | |
-| `decimal`, `DateTime`, `TimeSpan`, `BigInteger`, `Half`, `Int128`/`UInt128` | ✅ | explicit `NotSupportedException` for `Int128`/`UInt128` format strings, culture-specific signs and parse styles beyond sign and white space |
+| `decimal`, `DateTime`, `TimeSpan`, `BigInteger`, `Half`, `Int128`/`UInt128` | ✅ | formatting and parsing served from CoreLib's `System.Number` IL (`upstream-types/System.Globalization.txt`, #426); `BigInteger` from `System.Runtime.Numerics` IL (#423) |
 | Strings, `StringBuilder`, string library, `char` | ✅ | culture-aware comparison and casing via ICU; `StringBuilder` is .NET's chunked builder |
 | Cultures (`CultureInfo`, `RegionInfo`, calendars), invariant mode | ✅ | .NET's ICU implementation ([19](19-globalization.md)); no NLS on Windows |
 | Arrays (1-D, jagged, multi-dimensional), `Index`/`Range` | ✅ | |
@@ -99,16 +99,16 @@ of the milestone below says where it is tracked.
 | Area | Status | Notes |
 |---|---|---|
 | `Console`, `Math`, `Environment`, `GC` | ✅ | intrinsics + csrt |
-| Reflection handles and member lookup (`RuntimeTypeHandle`, `ParameterModifier`, `DefaultValueAttribute`, `Type.GetMember`, `TypeInfo.GetDeclaredProperty`) | 🟡 | done except nested types (not in the reflection metadata) and a run-time-only handle for `RunClassConstructor` ([12-corelib.md](12-corelib.md), samples 1232-1234) |
+| Reflection handles and member lookup (`RuntimeTypeHandle`, `ParameterModifier`, `DefaultValueAttribute`, `Type.GetMember`, `TypeInfo.GetDeclaredProperty`, nested types) | 🟡 | nested types kept for types reaching `[DynamicallyAccessedMembers(PublicNestedTypes \| NonPublicNestedTypes)]` (`corelib/Reflection/NestedTypes.cs`); run-time-only handle for `RunClassConstructor` stays a diagnostic ([12-corelib.md](12-corelib.md), samples 1232–1234) |
 | `System.MathF`, `float`/`double` generic-math statics (`Sin`, `Hypot`, `Lerp`, `SinPi`, ...) | ✅ | all public `MathF` members and `IFloatingPointIeee754<T>` for `float`/`double`, bit for bit against .NET on the same libm ([12-corelib.md](12-corelib.md), samples 1226-1229; `ReciprocalEstimate` is the exact quotient) |
-| Parsing/formatting numbers | ✅ | standard + custom format strings |
-| `System.Collections.Generic` (`List`, `Dictionary`, `HashSet`, ...), concurrent collections, `BlockingCollection`, `Partitioner` | ✅ | shadow corelib in C# |
+| Parsing/formatting numbers | ✅ | standard + custom format strings via CoreLib's `System.Number` IL (#426) |
+| `System.Collections.Generic` (`List`, `Dictionary`, `HashSet`, ...), concurrent collections, `BlockingCollection`, `Partitioner` | ✅ | compiled from the framework's IL (`CsharpcUpstream.dll`, `System.Collections.dll`, `System.Collections.Concurrent.dll`; ADR 0023) |
 | `System.Linq` | ✅ | the framework's IL (ADR 0023) |
 | `System.Text.RegularExpressions` | ✅ | the framework's IL (all engines, `[GeneratedRegex]` by the SDK's generator), [12-corelib.md](12-corelib.md#regular-expressions) |
-| `System.Text.Json` | ✅ | writer, reader, DOM, nodes, `JsonSchemaExporter`; serializer over source-generated metadata, reflection-style calls included ([12-corelib.md](12-corelib.md#systemtextjson)); #89, #100 closed |
+| `System.Text.Json` | ✅ | the framework's IL (`System.Text.Json.dll`, #286): writer, reader, DOM, nodes, `JsonSchemaExporter`; source-generated serializer by default (reflection-based off by default as under NativeAOT, #320); #89, #100 closed |
 | `Task`, `TaskFactory`, `EventSource`/`EventListener` | ✅ | [10-async.md](10-async.md), [12-corelib.md](12-corelib.md) |
-| File I/O, sockets, `HttpClient` | ✅ | System.IO, sockets (TCP/UDP, `TcpListener`/`TcpClient`, `Dns`), `HttpClient` over HTTP/1.1 with system proxies and gzip/deflate/brotli ([16-interop-io.md](16-interop-io.md)); #102 closed |
-| TLS: `SslStream`, X.509, `https://` | 🟡 | Linux over OpenSSL 3 ([ADR 0022](adr/0022-tls.md)); macOS and Windows over .NET's own code and the OS's TLS and crypto, as in NativeAOT (#144, #143 closed); #101 closed; not on WebAssembly |
+| File I/O, sockets, `HttpClient` | ✅ | System.IO, sockets (TCP/UDP, `TcpListener`/`TcpClient`, `Dns`, epoll/kqueue/IOCP), `HttpClient` over HTTP/1.1 with system proxies and gzip/deflate/brotli ([16-interop-io.md](16-interop-io.md)); #102 closed |
+| TLS: `SslStream`, X.509, `https://` | 🟡 | .NET's `System.Net.Security` and `System.Security.Cryptography` from framework IL on Linux (over OpenSSL 3 contracts, #423/#449), macOS (Security.framework, #144), and Windows (SChannel/CNG, #143); #101 closed; not on WebAssembly ([ADR 0022](adr/0022-tls.md)) |
 
 ## Standing goal: better than .NET in every area, always
 
@@ -152,12 +152,11 @@ model and the ICU shim (~85 KiB; formatting dates ~210 KiB, all calendars includ
 (mostly Roslyn binding the corelib's culture code), and loading ICU costs ~3.5–5 ms at first use, ~1.7 ms of it
 .NET's search for the newest `libicuuc.so.N` ([19-globalization.md](19-globalization.md)).
 
-Libraries now come from the framework's IL ([ADR 0023](adr/0023-framework-il-first.md)). Upstream IL assumes NativeAOT's
-optimizer (shared generic code for reference types, whole-program devirtualization, inlining hints), which csharpc lacks,
-so flips have cost speed, size and compile time (List.Add +33 %, StringBuilder appends up to 2x, the JSON reflection
-serializer 18x). [ADR 0025](adr/0025-optimizer-before-flips.md) therefore orders the work: finish the flips in flight, then
-a compiler milestone (shared generics, devirtualization, inlining, self-compile memory budget) measured against NativeAOT,
-then the remaining CoreLib flips (culture, numbers, DateTime, text).
+Libraries now come from the framework's IL ([ADR 0023](adr/0023-framework-il-first.md)). [ADR 0025](adr/0025-optimizer-before-flips.md)
+ordered the optimizer work ahead of the remaining CoreLib flips; both phases are now complete on `main` —
+canonical shared generics for reference types is on by default ([ADR 0026](adr/0026-shared-generics.md), #613/#664),
+and culture, numbers, DateTime/TimeSpan formatting, `StringBuilder`, `Encoding`, `Convert`, `Guid`, `System.IO`,
+sockets, crypto, TLS, `Process`, and `Pipes` are all served from framework IL.
 
 ## Milestones
 
@@ -181,12 +180,13 @@ Roslyn binds against the real reference assemblies are redirected to it
 ([12-corelib.md](12-corelib.md)).
 
 Implemented: collections (concurrent ones and `BlockingCollection` included), LINQ, tasks, `TaskFactory`
-continuations, `System.Text.RegularExpressions`, `System.Text.Json` (ported from dotnet/runtime; `JsonSerializer`
-runs on compile-time metadata from the JSON source generator, which csharpc also synthesizes for
-reflection-style calls; with `ProjectReference`s each project's source generators run on that project's own
+continuations, `System.Text.RegularExpressions`, `System.Text.Json` (compiled from framework IL, #286;
+source-generated serializer on by default and reflection-based off by default as under NativeAOT, #320;
+with `ProjectReference`s each project's source generators run on that project's own
 compilation, with its options and additional files,
 [16-interop-io.md](16-interop-io.md#libraryimport-and-other-source-generators)); formatting, parsing,
-`decimal`, `BigInteger` and `DateTime`; P/Invoke and `System.IO`; sockets; `HttpClient` (HTTP/1.1, system proxies,
+`decimal`, `BigInteger` and `DateTime`; P/Invoke and `System.IO`; sockets (epoll on Linux, kqueue on
+macOS, IOCP on Windows); `HttpClient` (HTTP/1.1, system proxies,
 decompression); TLS ([ADR 0022](adr/0022-tls.md)); library value types (`Guid`, `Vector2`/`Vector3`/`Vector4`,
 `ArraySegment<T>`, `DateTimeOffset`, `Half`, `Int128`); `Unsafe`, `MemoryMarshal`, `BinaryPrimitives`;
 `MemoryPool<T>`, `Convert`; `Uri`; finalizers and `ObjectiveCMarshal` ([ADR 0021](adr/0021-finalizers.md));
@@ -201,9 +201,8 @@ streams, `HttpClient` decompression and `ZipArchive`/`ZipFile` (`Aes.Create()` o
 and Windows `HttpClient`'s system-proxy code is .NET's own, compiled from the shared framework's IL. Windows `System.IO.Pipes` (#679/#680) and `System.Diagnostics.Process` (#681/#682, with Win32 OS `SafeWaitHandle` bridging and `GCHandleExtensions`) are also compiled from the framework's IL.
 
 Documented platform limits (explicit diagnostics):
-- Asynchronous socket operations are blocking calls on the thread pool on macOS and
-  Windows (no kqueue/IOCP engine, so a pending one can't be canceled); `FileSystemWatcher` only on Linux;
-  `PosixSignalRegistration` on Windows; on WebAssembly no sockets, TLS, compression, OS ciphers or processes (`SymmetricCrypto.cs`, `Tls.cs`, and `ProcessStart.cs` are `#if CSHARPC_TARGET_WASI` only).
+- `FileSystemWatcher` only on Linux; `PosixSignalRegistration` on Windows; on WebAssembly no sockets, TLS,
+  compression, OS ciphers or processes (`SymmetricCrypto.cs`, `Tls.cs`, and `ProcessStart.cs` are `#if CSHARPC_TARGET_WASI` only).
 - Closed M2 issues: `#89`, `#95–#104`, `#143`, `#144`, `#146`, `#152`, `#157`, `#159`, `#162`, `#423`, `#449`, `#451`, `#654`, `#673`, `#679`, `#681`.
 
 ### M3 — Platforms and per-platform evidence
@@ -330,8 +329,7 @@ express, unions of primitives, fixed-size buffers, `[InlineArray]`), each checke
 ([18-compatibility.md](18-compatibility.md#roslyn-and-csharpc)) ranks what still fails to lower.
 
 **Self-compile.** `tools/bootstrap/selfhost.sh` (the `Bootstrap` workflow) compiles csharpc with csharpc, at -O0 and -O2.
-On a CI runner it takes 192 s at -O0 and 610 s at -O2 with a peak of 8.7 GB; the native compilers are 124 MB (-O0) and
-89 MB (-O2). The native compiler passes **every sample of the differential suite at -O0 and -O2**, built with the -O0 and
+(Historical pre-IL-flips baseline: 192 s at -O0 and 610 s at -O2 with a peak of 8.7 GB, native compilers of 124 MB and 89 MB; current post-ADR-0023/0026 CI measurements are in the "Done" paragraph below.) The native compiler passes **every sample of the differential suite at -O0 and -O2**, built with the -O0 and
 the -O2 native compiler (`CSHARPC_NATIVE` in `tests/run.sh`, the `native-suite` jobs of the `Bootstrap` workflow;
 `tools/bootstrap/native-known-failures.txt` is empty). Getting there took: the SDK's JSON and `LibraryImport`
 source generators linked into csharpc (a csharpc compiled by csharpc cannot load assemblies at run time, so loading one is
@@ -384,9 +382,8 @@ with NativeAOT, built by the standalone `csharpc` CLI from the same sources (the
 repeats this through it), run in TechEmpower's benchmark environment and beat the NativeAOT-compiled
 entries. Same sources, same test types, same harness; only the AOT compiler differs.
 
-The owner's rule is that M7 starts once M2–M6 are done. The harness and the performance work below were started on
-2026-10-31, before that; since 2026-11-05 no M7 work is done, and none starts without the owner's go. What is on `main`
-stays and is measured by CI.
+The owner's rule is that M7 starts once M2–M6 are done (un-held after M1–M6 closed). What is on `main`
+is measured by CI.
 
 **Done when** the csharpc build beats the NativeAOT build on every metric measured, held over repeated CI
 runs; the set is open-ended, and anything TechEmpower's toolset or the harness reports joins it. Planned:
@@ -421,27 +418,24 @@ full run takes about 50 minutes of wall time in 13 jobs. The plaintext/JSON app 
 `benchmarks/techempower/interim` and measured outside the verdict.
 
 **State.**
-- Last measurement of `main` that built the entry (scheduled run, 2026-11-02, csharpc `9812e64`, AMD EPYC 7763, 4 vCPUs):
-  **288 of 456 metrics beat NativeAOT** (135 ties, 33 worse), csharpc error-free at all 37 load levels, all test
-  types verified. Ahead: start-up to the first response (521 vs 611 ms), plaintext latency, JSON, multiple queries and
-  fortunes. Worse: idle RSS (42.4 vs 37.6 MiB), executable size (18.3 vs 16.4 MiB), build time (134 vs 29 s), container
-  image (34.6 vs 32.7 MiB), plaintext at 256 connections (0.93 of NativeAOT's requests/s), 12 of 61 cached-query metrics.
-- **`main` build restored (#164 closed):** M7 stays on hold until M2–M6 finish (no M7 work runs).
-- Tried and kept off by default, because speed comes first and they cost speed elsewhere: the concurrent marker
-  (`--gc-concurrent`, [ADR 0020](adr/0020-concurrent-marking.md): pauses p50 0.4 ms instead of 13–23 ms, about 5 % of
-  plaintext throughput and 13–23 % wall time on arm64's allocation-heavy programs) and the generational nursery.
+- Latest verified measurement of `main` (CI run `49066462840`, 2026-12-13, csharpc `2bafa3fc`, AMD EPYC 9V74, 4 vCPUs, 3 rounds):
+  **186 better, 245 ties, 25 worse** out of 456 metrics (**94.5 %** beating or tying NativeAOT), csharpc error-free at all 37 load levels, all 8 test types verified with byte-identical normalized transcripts.
+  - **Zero throughput (`requests/s`), zero `CPU time per request`, and zero RSS regressions** across all 37 load levels of all 7 workloads (`Plaintext`, `JSON serialization`, `Data updates`: 0 worse; `JSON` beats NativeAOT `requests/s` at all 6 concurrency levels `1.01–1.02x`).
+  - **Deployment (3 better, 1 tie, 1 worse):** beats NativeAOT on start-up (`599 vs 666 ms`), executable size (`15.83 vs 16.18 MiB`), and container image size (`32.12 vs 32.47 MiB`); ties idle RSS (`37.8 vs 37.6 MiB`); worse on build time (`98 vs 24 s`).
+  - **Remaining 24 runtime worse metrics:** all are single-generation stop-the-world GC tail-latency metrics (`+0.03–3.5 ms` p75/p90/p99/stdev across `Cached queries` 1, `Multiple queries` 3, `Single query` 10, `Fortunes` 10), corresponding directly to `2.4–4.2 ms` STW pauses over the `10–18 MiB` live heap.
+- Tried and kept off by default, because speed and size come first: the concurrent marker (`--gc-concurrent`, [ADR 0020](adr/0020-concurrent-marking.md); re-measured on TechEmpower runs `49101598670`–`49112583144` after #819 `preserve_most`/ref-struct roots/`HeapToStack` and #821 2-pass snapshot pre-cleaning/`1.5x` floor cap: cuts `Platform` concurrent overhead `-470 KiB` to `16.49 MiB`, eliminates all concurrent RSS regressions, and cuts `Single query`/`Multiple queries` tail-latency pauses, but still exceeds NativeAOT's `16.18 MiB` executable size and contends on 2-vCPU EPYC 7763 runners during `Fortunes`'s heavy mutation rate) and the generational nursery.
 - What it takes beyond M2–M6: ASP.NET Core and Kestrel compiled from IL (hosting, dependency injection, configuration,
   logging, `System.IO.Pipelines`, the HTTP/1.1 parser, `System.Text.Json` source generation), the entry's libraries
   (Npgsql, RazorSlices, `Microsoft.Extensions.Caching.Memory`) and, for the project input, the source generators its build
   runs (Razor, RazorSlices), the thread pool, sockets and async I/O at production throughput on Linux (epoll), and
-  `ConcurrentExclusiveSchedulerPair`, `ArrayPool` (including large-block reuse / byte pooling in #640, PR #647), `Unsafe.SkipInit` / non-ref zeroing bypass, and async/IO work keep M7 buildable without changing M7's on-hold status. ([18-compatibility.md](18-compatibility.md#aspnet-core-and-the-techempower-app)).
+  `ConcurrentExclusiveSchedulerPair`, `ArrayPool` (including large-block reuse / byte pooling in #640, PR #647), `Unsafe.SkipInit` / non-ref zeroing bypass, and async/IO work ([18-compatibility.md](18-compatibility.md#aspnet-core-and-the-techempower-app)).
 
 **History.** 2026-10-24: csharpc builds the first TechEmpower app (plaintext and JSON on Kestrel) at half of NativeAOT's
 throughput; profile-driven fixes (task completion wake-ups, `Monitor`/`Lock` entries, interface-call caches, thread-pool
 wake-ups, lock-free `ConcurrentQueue`, vectorized span searches, allocation per request) bring it to NativeAOT's level
 by 2026-10-25. 2026-10-31: the harness switches to TechEmpower's real Platform entry and the verdict per metric
 (0 of 456 while csharpc could not build it; 242 once it did; 308 on the concurrent-marking branch). 2026-11-01..02: `ValueTask<T>` as .NET's struct, `ArrayPool<T>.Shared` pools, parallel per-partition
-optimization, idle trimming, start-up polling fixed (288 on `main`).
+optimization, idle trimming, start-up polling fixed (288 better, 135 ties, 33 worse on `main`). 2026-12-12..13: `CSRT_MT_NO_REFERENCES` (#794), zero-alloc `ParallelOptimize` (#802) with `ImportInstructions = 40` (#810), 4K/8K small-object GC size classes (#804) and `2x` multi-threaded floor cap (#814), and bounded `sched_yield` / separated `s_pausing` ThreadPool polling (#806, #808, #813) bring `main` to 186 better, 245 ties, 25 worse (0 throughput/CPU/RSS regressions; beating NativeAOT on start-up, executable size, and container size); `--gc-concurrent` improved in #819 and #821 and kept opt-in.
 
 ### M8 — csharpc as dotnet's AOT backend: the fork
 **Status:** ⬜ not started.
@@ -478,7 +472,7 @@ project files and the same publish command.
   whole-program LLVM optimization, the size/start-up/throughput/security results) and where it falls
   short.
 - Benchmarks generated by CI in a pinned environment, apples-to-apples with NativeAOT and the JIT.
-- Scope fixed to .NET 11 (RC2 → GA) and C# 14: converge on completeness rather than track releases.
+- Scope fixed to .NET 11 GA (`global.json` `11.0.100`, `allowPrerelease: false`) and C# 14: converge on completeness rather than track releases.
 - **Distribution:** After every green CI on `main`, `.github/workflows/release.yml` ships a rolling
   GitHub prerelease (`latest-main`) and RID-specific NativeAOT tool packages
   (`0.1.0-alpha.<ci_run_number>`) to GitHub Packages. Tags `v*` on a commit with green main CI
@@ -582,7 +576,7 @@ after the other; instructions by callgrind), largest first:
 - Fold EventSource.IsEnabled() when the program can have no EventListener: Barrier pulls in 190 KB (#429).
 - TLS/X.509 from IL on Linux: executables 1.5x–3.3x the copies' size, compile CPU 3.4x NativeAOT's (#456).
 - File system from the framework's IL: 2.67x larger than the deleted shadows (#438).
-- Hashtable from the framework's IL: SR.Format in Insert pulls in composite and number formatting (+30 % size, +3 % instructions) (#373).
+- Done (#373): `Hashtable` from the framework's IL (`docs/il-first/System.Collections.Hashtable.md`, via `UpstreamSupport.Format`).
 - Release bundle: ship only the framework assemblies the IL route can reach (the bundle grew from 59.9 to 92.7 MB) (#379).
 - Do not link the NonBacktracking regex engine when RegexOptions is a constant without NonBacktracking (#214).
 - Done: `CustomAttributeData` as constant tables (#578): linux-x64 `tracing_throughput` 4 282 048 to 4 029 768 B, `tls_handshake` 7 493 176
@@ -605,8 +599,7 @@ after the other; instructions by callgrind), largest first:
   NativeRuntimeEventSource's manifest metadata, kept for reflection (#455, #529).
 
 ### Types still to serve from the framework's IL (was #475; ADR 0023/0024)
-- Done since the tracker opened: the `VectorMath`-backed members of `Vector2`/`3`/`4`, `Quaternion`, and `Matrix4x4` (`Sin`, `Cos`, `SinCos`, `Exp`, `Log`, `Log2`, `Hypot`, `DegreesToRadians`, `RadiansToDegrees`, `Round(..., MidpointRounding)`, `CreateFromYawPitchRoll`; #654); System.Diagnostics.Process from the framework's IL on Linux and macOS over the libSystem.Native process
-  contract (#102, docs/il-first/System.Diagnostics.Process.md; Windows keeps csharpc's copy until the Windows Process IL is compiled); System.Net.Sockets, NameResolution and NetworkInformation from the Windows framework IL over the runtime's I/O completion port (#441, ADR 0024's addendum); System.Uri from System.Private.Uri's IL (#442); TimeSpan formatting through CoreLib's TimeSpanFormat (#447); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
+- Done since the tracker opened: the `VectorMath`-backed members of `Vector2`/`3`/`4`, `Quaternion`, and `Matrix4x4` (`Sin`, `Cos`, `SinCos`, `Exp`, `Log`, `Log2`, `Hypot`, `DegreesToRadians`, `RadiansToDegrees`, `Round(..., MidpointRounding)`, `CreateFromYawPitchRoll`; #654); `System.IO.Pipes` (#679/#680) and `System.Diagnostics.Process` (#102, #681/#682) from the framework's IL across Linux, macOS, and Windows (`docs/il-first/System.Diagnostics.Process.md`; only WASI keeps `corelib/ProcessStart.cs`); System.Net.Sockets, NameResolution and NetworkInformation from the Windows framework IL over the runtime's I/O completion port (#441, ADR 0024's addendum); System.Uri from System.Private.Uri's IL (#442); TimeSpan formatting through CoreLib's TimeSpanFormat (#447); Guid (#416); ManualResetEventSlim and SpinWait from CoreLib, Barrier from System.Threading (#414);
   ArrayList and BitArray (#372); BFloat16 and Decimal32/64/128 (#405, docs/il-first/System.Numerics.IeeeTypes.md); Vector2/3/4, Plane,
   Quaternion, Matrix3x2 and Matrix4x4 (#451, docs/il-first/System.Numerics.Vectors.md); System.Half (#410, docs/il-first/System.Half.md).
 
@@ -627,7 +620,7 @@ after the other; instructions by callgrind), largest first:
   platform), where NativeAOT stack-allocates the array or preinitializes the static and quiets it. Matching follows from that work
   (and static preinitialization); `1690_float_signaling_nan_local_reinterpret` covers the forms that already match.
 - Allocations inside try regions, as `invoke`s (#459).
-- wasm32, and under `--gc-nursery` / `--gc-concurrent` (#460).
+- wasm32, and under `--gc-nursery` (#460; enabled under `--gc-concurrent` in #819).
 
 ### Hardware intrinsics (after #434)
 - arm64 answers as NativeAOT's default does (AdvSimd, ArmBase and Vector64 at compile time; Aes, Sha1, Sha256, and Crc32, Dp, Rdm except on

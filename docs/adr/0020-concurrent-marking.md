@@ -1,7 +1,8 @@
 # ADR 0020 — Mostly-concurrent marking
 
-- **Status:** Accepted (2026-11-01), behind `--gc-concurrent`. Step 1 (the barrier) on main; step 2 (the marker)
-  on `ci/m7-gc-concurrent`.
+- **Status:** Accepted and implemented on `main` behind opt-in `--gc-concurrent` (originally accepted 2026-11-01;
+  barrier, concurrent marker, `preserve_most` barrier + ref-struct root scanning + `HeapToStack` in #819, and
+  2-pass snapshot pre-cleaning + `1.5x` floor cap in #821 all merged on `main`, kept opt-in).
 - **Context:** [ADR 0004](0004-memory-management.md) (conservative non-moving mark-sweep, the opt-in nursery and its
   compiler write barrier), [ADR 0011](0011-wasm32.md) (wasm32: no threads, shadow-stack roots), M7 in
   [06](../06-roadmap.md) (TechEmpower plaintext p99 at 4096+ connections is one of the metrics).

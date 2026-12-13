@@ -24,8 +24,8 @@ BCL edge cases where a compiler can silently get the semantics wrong.
 | delegate thunks for library method groups | 258 | **257 (99.6 %)** |
 
 The one failure was filter ordering, which is fixed since: filters run in the first pass, before any `finally`
-([04-runtime.md](04-runtime.md#exceptions-and-stack-traces)). This corpus is run by hand (`tests/conformance2.sh`), not by CI;
-its last full run was at the 99.6 % above.
+([04-runtime.md](04-runtime.md#exceptions-and-stack-traces)). CI now runs `tests/conformance2.sh -j 4` on Linux
+(`x86-64`, `arm64`) and `wasm32-wasi`, gated on `tests/conformance2/known-failures.txt` (empty: **258 of 258, 100 %**).
 
 ### Merge onto the C# corelib
 
@@ -86,6 +86,6 @@ is now substitution-aware (spans of `T` inside generic methods).
 - **Static initialization** is lazy per type with CoreCLR's triggers, as .NET's, for the program's own types; the corelib's
   types still initialize eagerly at startup ([03-lowering.md](03-lowering.md)).
 - **Culture** follows the user's culture like .NET ([19-globalization.md](19-globalization.md)); the tests pin the invariant one.
-- **Reflection** works over compile-time metadata ([ADR 0018](adr/0018-reflection-metadata.md)); `FullName` of generic types is not
-  assembly-qualified.
+- **Reflection** works over compile-time metadata ([ADR 0018](adr/0018-reflection-metadata.md)); `FullName` of generic
+  instantiations is assembly-qualified as in .NET ([12-corelib.md](12-corelib.md#type-metadata-systemtype-reflection)).
 - **Threading** semantics follow [14-threading.md](14-threading.md).

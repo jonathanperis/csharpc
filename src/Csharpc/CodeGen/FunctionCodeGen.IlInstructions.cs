@@ -9,6 +9,9 @@ namespace Csharpc.CodeGen;
 /// <summary>IL instruction lowering (ECMA-335 partition III); see FunctionCodeGen.Il.cs for the block structure.</summary>
 public sealed partial class FunctionCodeGen
 {
+    private static readonly object[] s_boxedSmallInts = [.. Enumerable.Range(-1, 130).Select(static i => (object)i)];
+    private static object BoxInt(int value) => (uint)(value + 1) < (uint)s_boxedSmallInts.Length ? s_boxedSmallInts[value + 1] : value;
+
     private ITypeSymbol Special(SpecialType type) => _m.Compilation.GetSpecialType(type);
 
     /// <summary>Lowers one instruction; true when it ended the block (branch, return, throw...).</summary>
@@ -52,9 +55,17 @@ public sealed partial class FunctionCodeGen
             // ---- constants ----
             case ILOpCode.Ldc_i4_m1 or ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_2 or ILOpCode.Ldc_i4_3
                 or ILOpCode.Ldc_i4_4 or ILOpCode.Ldc_i4_5 or ILOpCode.Ldc_i4_6 or ILOpCode.Ldc_i4_7 or ILOpCode.Ldc_i4_8:
-                Push(I4((int)op - (int)ILOpCode.Ldc_i4_0) with { Constant = (int)op - (int)ILOpCode.Ldc_i4_0 }); // ILOpCode is ushort-based: subtract as int (ldc.i4.m1)
+            {
+                var iv = (int)op - (int)ILOpCode.Ldc_i4_0; // ILOpCode is ushort-based: subtract as int (ldc.i4.m1)
+                Push(I4(iv) with { Constant = BoxInt(iv) });
                 return false;
-            case ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4: Push(I4((int)instruction.Int) with { Constant = (int)instruction.Int }); return false;
+            }
+            case ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4:
+            {
+                var iv = (int)instruction.Int;
+                Push(I4(iv) with { Constant = BoxInt(iv) });
+                return false;
+            }
             case ILOpCode.Ldc_i8: Push(new IlEntry(IlKind.Int64, L.ConstInt(L.I64, instruction.Int), Special(SpecialType.System_Int64)) { Constant = instruction.Int }); return false;
             case ILOpCode.Ldc_r4: Push(new IlEntry(IlKind.Float, LlvmContext.ConstReal(L.F32, instruction.Real), Special(SpecialType.System_Single)) { Constant = (float)instruction.Real }); return false;
             case ILOpCode.Ldc_r8: Push(new IlEntry(IlKind.Float, LlvmContext.ConstReal(L.F64, instruction.Real), Special(SpecialType.System_Double)) { Constant = instruction.Real }); return false;
@@ -404,7 +415,7 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Ldftn or ILOpCode.Ldvirtftn:
             {
                 var method = IlMethod(instruction.Token);
-                var target = op == ILOpCode.Ldvirtftn ? Pop() : null;
+                IlEntry? target = op == ILOpCode.Ldvirtftn ? Pop() : null;
                 if (target is { Type: { } receiverType } && !method.IsStatic && method.ContainingType.TypeKind == TypeKind.Interface
                     && (S(receiverType) is IArrayTypeSymbol or { SpecialType: SpecialType.System_Array or SpecialType.System_Object }
                         || _m.SharedGenericsInfo.IsMarker(S(receiverType)))
@@ -1334,7 +1345,7 @@ public sealed partial class FunctionCodeGen
     private void IlEventBackingField(ILOpCode op, IEventSymbol e, Stack<IlEntry> stack)
     {
         IlEntry Pop() => stack.Count > 0 ? stack.Pop() : throw new IlException("evaluation stack underflow");
-        var value = op is ILOpCode.Stfld or ILOpCode.Stsfld ? Pop() : null;
+        IlEntry value = op is ILOpCode.Stfld or ILOpCode.Stsfld ? Pop() : default;
         LLVMValueRef address;
         if (op is ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld)
         {
@@ -1354,7 +1365,7 @@ public sealed partial class FunctionCodeGen
         switch (op)
         {
             case ILOpCode.Ldflda or ILOpCode.Ldsflda: stack.Push(new IlEntry(IlKind.ByRef, address, e.Type)); break;
-            case ILOpCode.Stfld or ILOpCode.Stsfld: _b.Store(IlRef(value!), address); break;
+            case ILOpCode.Stfld or ILOpCode.Stsfld: _b.Store(IlRef(value), address); break;
             default: stack.Push(new IlEntry(IlKind.Ref, _b.Load(L.Ptr, address), e.Type)); break;
         }
     }

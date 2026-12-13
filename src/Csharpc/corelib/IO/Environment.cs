@@ -237,7 +237,7 @@ namespace CsharpcCoreLib
                     {
                         // The entry's strings live in buf, so the name is read before it is unpinned.
                         int error = SystemNative.GetPwUidR(SystemNative.GetEUid(), passwd, buf, size);
-                        if (error == 0) return Utf8.FromNative(*(byte**)passwd);
+                        if (error == 0) return Utf8.FromNative(*(byte**)passwd) ?? "";
                         if (error == -1) return "";
                         if (error != 34 /* ERANGE */) throw new System.IO.IOException(Posix.ErrorMessage(error), error);
                     }

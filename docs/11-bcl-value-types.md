@@ -14,12 +14,12 @@ Code map:
 | Per-function helpers (decimal ops, Type objects, loops, delegate calls) | `src/Csharpc/CodeGen/FunctionCodeGen.Bcl.cs` |
 | Array / enum / type-only method tables, IR comparers for `Array.Sort` | `src/Csharpc/CodeGen/ModuleCodeGen.Bcl.cs` |
 | Decimal arithmetic, conversions, parsing | `src/Csharpc/corelib/DecimalOps.cs` (C#, [ADR 0008](adr/0008-runtime-in-csharp.md)) |
-| TimeSpan, DateTime arithmetic, calendar, time zones and formatting | `src/Csharpc/corelib/DateTimeOps.cs` (`DateTimeMembers` shadows the rest of `DateTime`); clocks and Stopwatch in `src/runtime/datetime.c` |
+| TimeSpan, DateTime arithmetic, calendar, time zones and formatting | `src/Csharpc/corelib/DateTimeOps.cs` (`DateTimeMembers` shadows the rest of `DateTime`); formatting and parsing from CoreLib IL (`upstream-types/System.Globalization.txt`, #426/#447); clocks and Stopwatch in `src/runtime/datetime.c` |
 | `System.Type` objects | `src/runtime/type.c` |
-| BigInteger | the framework's IL (System.Runtime.Numerics, [docs/il-first/System.Runtime.Numerics.md](il-first/System.Runtime.Numerics.md)) |
-| Array helpers, introsort, Convert, Environment, collation | `src/runtime/bclmisc.c` |
-| Number formatting and parsing (decimal included) | `src/Csharpc/corelib/Number.Formatting.cs`, `Number.Parsing.cs` |
-| Boxed decimal / BigInteger / TimeSpan / DateTime method tables | `src/runtime/{decimal,bigint,datetime}.c` (their slots call corelib exports) |
+| BigInteger | the framework's IL (`System.Runtime.Numerics`, [docs/il-first/System.Runtime.Numerics.md](il-first/System.Runtime.Numerics.md)) |
+| Array helpers, introsort, Environment, collation | `src/runtime/bclmisc.c` (plus `corelib/ArrayExtras.cs` for `IComparer<T>` overloads) |
+| Number formatting and parsing (decimal and `Int128`/`UInt128` included) | CoreLib's `System.Number` from framework IL (`upstream-types/System.Globalization.txt`, `corelib/NumberUpstream.cs`, #426); `corelib/Number.Parsing.cs` keeps small runtime helpers (`decimal`↔`double`, `Math.Round`, `Int128`) |
+| Boxed decimal / TimeSpan / DateTime / Int128 method tables | `src/runtime/{decimal,datetime,int128}.c` (their slots call corelib exports) |
 
 ## How library members are dispatched
 
@@ -133,11 +133,11 @@ implementations, and static library fields (`string.Empty`, `TimeSpan.Zero`,
 
 ## BigInteger
 
-A `BigInteger` value is a reference to an immutable `uint[]` (element 0 the sign, then the
-magnitude; `null` is zero, so `default(BigInteger)` and zero-initialized arrays are correct). Schoolbook multiplication,
-Knuth algorithm D for division (remainder takes the dividend's sign), exponentiation by squaring,
-`ModPow`, `GreatestCommonDivisor`, `Parse/TryParse`, `ToString("D"/"N"/"X")`, all comparison
-operators including the `(BigInteger, long)` overloads, implicit/explicit conversions, boxing.
+`System.Numerics.BigInteger` is compiled directly from .NET's `System.Runtime.Numerics` framework IL
+([docs/il-first/System.Runtime.Numerics.md](il-first/System.Runtime.Numerics.md), #423) — .NET's own
+struct layout (`int _sign`, `uint[]? _bits`, `nuint` limb loops, sub-quadratic multiplication/division,
+Lehmer GCD, `ModPow`, `Parse`/`TryParse`, `ISpanFormattable`, all operators and conversions). The earlier
+`src/runtime/bigint.c` shadow was deleted.
 
 ## Array helpers and sorting
 
@@ -176,11 +176,8 @@ Formatting and parsing use the provider's or the current culture's `NumberFormat
 
 ## Known gaps
 
-* `TimeZoneInfo` (diagnosed as unsupported, #98); `DateTimeOffset` is implemented.
-  Historical daylight-saving gaps take the zone's *current* base offset, which can differ from .NET
-  where the standard offset has changed since.
-* Decimal `G` with precision follows double-style rules only approximately; `decimal.Parse`
-  does not accept exponents (NumberStyles.Number, as .NET's default).
-* Generic type names print as `List`1` without arguments.
-* `BigInteger` uses O(n²) multiplication and decimal conversion.
-* `Array.Sort` of arrays of non-comparable reference types, or with `IComparer<T>` objects.
+* `TimeZoneInfo` is served from CoreLib IL (`upstream-types/System.TimeZoneInfo.txt`, #98) and
+  `DateTimeOffset` is implemented. Historical daylight-saving gaps in `DateTimeOps`'s local-zone fallback
+  take the zone's *current* base offset, which can differ from .NET where the standard offset has changed since.
+* `Array.Sort` of arrays of non-comparable reference types without an explicit comparer (`Array.Sort` with
+  `IComparer<T>` objects is implemented in `corelib/ArrayExtras.cs`).
