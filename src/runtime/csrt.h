@@ -169,8 +169,13 @@ extern volatile uint8_t csrt_gc_marking;
 void csrt_gc_remember(void* obj);  // coroutine frames: rescanned by every remark while they live
 void csrt_gc_frame_enter(void* frame);  // a coroutine frame starts running (gc.c, concurrent marking)
 void csrt_gc_frame_exit(void* frame);   // ...and suspends or finishes
-void csrt_gc_log(void* value);
-void csrt_gc_log_range(void* start, size_t bytes);
+#if defined(__clang__) && (defined(__x86_64__) || defined(__aarch64__))
+#define CSRT_PRESERVE_MOST __attribute__((preserve_most))
+#else
+#define CSRT_PRESERVE_MOST
+#endif
+CSRT_PRESERVE_MOST void csrt_gc_log(void* value);
+CSRT_PRESERVE_MOST void csrt_gc_log_range(void* start, size_t bytes);
 #define CSRT_STORE_REF(lvalue, value) \
     ((void)(csrt_gc_marking ? csrt_gc_log((void*)(value)) : (void)0), (void)((lvalue) = (value)))
 #define CSRT_DIRTY(start, bytes) \

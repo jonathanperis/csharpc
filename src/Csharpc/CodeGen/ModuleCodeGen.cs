@@ -486,6 +486,7 @@ public sealed partial class ModuleCodeGen
             Llvm.AddFunctionAttribute(fn, "minsize");
         }
         MarkIfCoroutine(method, fn);
+        if (GcConcurrent || GcNursery) NoteRefStructRootParameters(method, fn);
         // Generic instantiations, corelib and IL methods are lowered on demand, when first referenced.
         if ((generic || CoreLib.IsCoreLib(method) || IsIlMethod(method)
                 || (method.ContainingType.TypeKind == TypeKind.Delegate && method.Name == "Invoke"))
@@ -613,6 +614,7 @@ public sealed partial class ModuleCodeGen
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2); // lambdas / local functions may throw (ADR 0005)
         MarkIfCoroutine(method, fn);
+        if (GcConcurrent || GcNursery) NoteRefStructRootParameters(definition, fn, subst);
         return bySubst[subst.Key] = new LoweredFunction(fn, type);
     }
 

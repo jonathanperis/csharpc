@@ -127,13 +127,45 @@ public sealed partial class ModuleCodeGen
         }
     }
 
-    /// <summary>An alloca or a global (or a GEP / bitcast of one): memory every collection scans as roots.</summary>
-    internal static bool IsRootAddress(LLVMValueRef address)
+    /// <summary>
+    /// Parameters guaranteed to point to stack memory (the receiver of a ref struct method, or a ref/in/out
+    /// parameter of a ref struct type): ref structs cannot live on the GC heap or across coroutine suspensions,
+    /// so stores through them are root writes and need no write barrier.
+    /// </summary>
+    private readonly HashSet<IntPtr> _rootParameters = [];
+
+    private void NoteRefStructRootParameters(Microsoft.CodeAnalysis.IMethodSymbol method, LLVMValueRef fn, TypeSubstitution? subst = null)
+    {
+        subst ??= TypeSubstitution.Identity;
+        uint index = 0;
+        if (IsNestedFunction(method)) index++;
+        else if (HasThis(method))
+        {
+            if (method.ContainingType is { IsRefLikeType: true }) _rootParameters.Add(fn.Param(index).Handle);
+            index++;
+        }
+        else if (HasExtensionReceiver(method) && method.ContainingType.ExtensionParameter is { } receiver)
+        {
+            if (receiver.RefKind != Microsoft.CodeAnalysis.RefKind.None && subst.Apply(receiver.Type).IsRefLikeType)
+                _rootParameters.Add(fn.Param(index).Handle);
+            index++;
+        }
+        foreach (var p in method.Parameters)
+        {
+            if (p.RefKind != Microsoft.CodeAnalysis.RefKind.None && subst.Apply(p.Type).IsRefLikeType)
+                _rootParameters.Add(fn.Param(index).Handle);
+            index++;
+        }
+    }
+
+    /// <summary>An alloca, global, or ref-struct parameter (or a GEP / bitcast of one): memory every collection scans as roots.</summary>
+    internal bool IsRootAddress(LLVMValueRef address)
     {
         for (var depth = 0; depth < 8; depth++)
         {
             if (!LLVMIsAAllocaInst(address).IsNull) return true;
             if (!LLVMIsAGlobalValue(address).IsNull) return true;
+            if (_rootParameters.Contains(address.Handle)) return true;
             if (LLVMIsAInstruction(address).IsNull) return false;
             var op = LLVMGetInstructionOpcode(address);
             if (op is LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast)
@@ -141,7 +173,7 @@ public sealed partial class ModuleCodeGen
                 address = LLVMGetOperand(address, 0);
                 continue;
             }
-            return false; // a loaded reference, an argument, a call result: may be the heap
+            return false; // a loaded reference, a heap/arbitrary argument, a call result: may be the heap
         }
         return false;
     }
