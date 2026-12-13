@@ -27,9 +27,11 @@
 >   the compiler's paths that do not go through a primitive's public member (string concatenation, interpolation holes, boxed
 >   values, `Console.Write`) reach it through these `[UnsafeAccessor(StaticMethod)]` + `[UnsafeAccessorType]` declarations, with
 >   CoreLib's own signatures. (This replaced the shortest-digits `NumberBridge` the slicer used to emit.)
-> * `corelib/UpstreamTracing.cs`: the runtime QCalls System.Diagnostics.Tracing's IL makes (EventPipe's), bound by entry-point name like the
->   libSystem.Native contract (`[RuntimeExport]` with a `QCall!` trigger, `ModuleCodeGen.PInvoke`): a disabled EventPipe and the thread's
->   activity id. A QCall without a contract is a stub that ends the program with the "not supported by csharpc yet" diagnostic if called.
+> * `corelib/UpstreamTracing.cs`: the runtime QCalls `System.Diagnostics.Tracing`'s IL makes (EventPipe's), bound by entry-point name like the
+>   libSystem.Native contract (`[RuntimeExport]` with a `QCall!` trigger, `ModuleCodeGen.PInvoke`): an in-process EventPipe session
+>   backed by `src/runtime/events.c` when `EventSourceSupport=true` (delivering `Microsoft-Windows-DotNETRuntime` GC, Contention, and
+>   Threading events on native targets; disabled on WASI), plus the thread's activity id. A QCall without a contract is a stub that ends
+>   the program with the "not supported by csharpc yet" diagnostic if called.
 
 csharpc's route to drop-in BCL coverage: library types re-implemented **in C#**, compiled by csharpc
 together with the user's program (closed world: monomorphized, inlined and optimized by LLVM along with
@@ -51,7 +53,7 @@ csharpc:     CsharpcCoreLib.DictionaryImpl<string,int>.set_Item(string, int)    
 | `src/Csharpc/CodeGen/CoreLib.cs` | discovery of shadows + symbol mapping (types, methods, properties, fields) |
 | `src/Csharpc/CodeGen/FunctionCodeGen.CoreLib.cs` | `CoreIntrinsics` codegen, property lvalue captures, value-type null folds |
 | `src/Csharpc/CodeGen/ModuleCodeGen.CoreLib.cs` | arrays / strings as BCL interfaces |
-| `src/Csharpc/corelib/Globalization/` | .NET's globalization (cultures, formats, calendars, collation, casing) over ICU, see [19](19-globalization.md) |
+| `src/Csharpc/corelib/Globalization/` | thin mode/interop/formatting helpers for CoreLib's ICU globalization IL (`upstream-types/System.Globalization.txt`), see [19](19-globalization.md) |
 | `src/Csharpc/corelib/Dynamic/` | ExpandoObject's and DynamicObject's side of `dynamic` (the meta-object protocol's calls and binders), see [ADR 0019](adr/0019-dynamic.md) |
 
 ## Declaring a shadow
@@ -129,13 +131,12 @@ instantiation, giving the default comparers .NET semantics without boxing primit
 
 ## Arrays and strings as interfaces
 
-All arrays share one runtime method table (two, since the GC split primitive arrays), so they can't carry
-interface maps. Instead, when the program converts `T[]` (or `string`) to a BCL interface, codegen builds a
-slot table of `CsharpcCoreLib.SZArrayHelper<T>` (`StringInterfaces`) static methods — named
-`<interface metadata name without backtick>_<member>` — and stores it in the **interface's** identity table
-(`interfaces` field for arrays, `base` field for strings). `csrt_interface_slots` / `csrt_isinst_class` fall
-back to it. Calls whose receiver is statically an array/string are bound directly to the helper.
-Limitation: `object is IEnumerable<X>` on an array can't check the element type at run time.
+Generated-code 1-D arrays carry per-element-type method tables with real interface maps
+(`ModuleCodeGen.CoreLib.cs`, `csrt.h`), so `object is IEnumerable<X>` checks the element type with
+CLR covariance. Static methods of `CsharpcCoreLib.SZArrayHelper<T>` (`StringInterfaces` for `string`)
+— named `<interface metadata name without backtick>_<member>` — fill those slots; synthesized/fallback
+arrays without an element-specific interface map fall back to the shared interface table. Calls whose
+receiver is statically an array or string bind directly to the helper.
 
 ## What's implemented
 
@@ -146,8 +147,9 @@ Limitation: `object is IEnumerable<X>` on an array can't check the element type 
   (`Default`, `Create`, subclassing), `CollectionExtensions` (`GetValueOrDefault`, `TryAdd`, `Remove`).
   `List<T>`, `Dictionary`, `HashSet<T>`, `Queue<T>`, `Collection<T>`, `ReadOnlyCollection<T>` and `ReadOnlyDictionary`
   are the framework's own code, served from System.Private.CoreLib's IL (`src/Csharpc/upstream-types/`, ADR 0023);
-  `Stack<T>`, `LinkedList<T>`, the sorted collections and `PriorityQueue` come from System.Collections.dll's IL.
-  `ArrayList`, `BitArray` and `Hashtable` are still corelib shadows (#372, `docs/il-first/System.Collections.Hashtable.md`).
+  `Stack<T>`, `LinkedList<T>`, the sorted collections, `PriorityQueue`, `ArrayList`, `BitArray`, and `Hashtable`
+  come from `System.Collections.dll` / `System.Collections.NonGeneric.dll`'s IL (#372, #373,
+  `docs/il-first/System.Collections.Hashtable.md`).
 * **Concurrent collections** are the framework's own code: `ConcurrentDictionary<TKey,TValue>` and `ConcurrentQueue<T>`
   are System.Private.CoreLib types served from its IL (`src/Csharpc/upstream-types/System.Collections.Concurrent.txt`, #399), so
   `ConcurrentDictionary` enumerates in .NET's order (striped locks from `Environment.ProcessorCount`, non-randomized hashing of string
@@ -174,24 +176,21 @@ Limitation: `object is IEnumerable<X>` on an array can't check the element type 
   `Array.Sort`), stable `OrderBy`, `GroupBy` first-appearance order, exception types and messages.
 * **LINQ:** not in the corelib. `System.Linq` is the framework's own IL (ADR 0023, #267), with `Vector<T>` served as 16-byte LLVM vectors
   (`FunctionCodeGen.Simd.cs`) for its vectorized `Sum`/`Min`/`Max`; query syntax is Roslyn's (`ITranslatedQueryOperation`).
-* **Value types:** `Guid` (port of .NET's `Guid.cs`: same field layout, so `ToByteArray`/`TryWriteBytes`,
-  hashing and ordering match; every parse format and its compat forms with .NET's exception types and
-  messages; `NewGuid` from OS entropy as on Unix; `CreateVersion7()`, also from a `DateTimeOffset`),
+* **Value types:** `Guid` (served from CoreLib IL, `upstream-types/System.Guid.txt`, #416 — exact CLR
+  field layout, every parse format and compat form, `NewGuid` from OS entropy, `CreateVersion7()`),
   `ArraySegment<T>` (+`Enumerator`, the `IList<T>`/`IReadOnlyList<T>` views, conversions to `Span`/`Memory`,
-  `MemoryExtensions.AsSpan`/`AsMemory`), `DateOnly`/`TimeOnly`, `HashCode`, `DateTimeOffset` (port of .NET's
-  `DateTimeOffset.cs`: same layout, equality and ordering on the UTC instant, formatting and parsing through the
-  ported `DateTimeFormat`/`DateTimeParse` with the offset, the local zone from libc like `DateTime`; binary
-  serialization is not implemented).
+  `MemoryExtensions.AsSpan`/`AsMemory`), `DateOnly`/`TimeOnly`, `HashCode`, `DateTimeOffset` (same layout,
+  equality and ordering on the UTC instant, formatting and parsing through CoreLib's `DateTimeFormat`/`DateTimeParse`
+  with the offset, the local zone from libc like `DateTime`; binary serialization is not implemented).
 * **`System.Buffers`:** `ArrayPool<T>` (keeps returned arrays as .NET's shared pool does: one per size bucket per
   thread, then 32 per bucket shared, up to 1 Mi elements; `Create()`'s pools follow .NET's `ConfigurableArrayPool`), `IMemoryOwner<T>`. System.Memory (`MemoryPool<T>`,
   `ReadOnlySequence<T>`, `SequenceReader<T>`, `ArrayBufferWriter<T>`, `EncodingExtensions`) comes from the framework's IL (ADR 0023).
 * **`MemoryExtensions`:** searches and comparisons compare integers, chars, bools and enums byte-wise in the
   runtime and every other element type with `EqualityComparer<T>.Default` semantics (`SpanEquality.cs`), plus the
   `IEqualityComparer<T>` overloads.
-* **`System.Convert`:** port of .NET's `Convert.cs` and `ParseNumbers.cs` for the primitive, string (providers and
-  bases 2/8/10/16) and `DateTime` overloads; the always-failing `IConvertible` conversions throw .NET's
-  `InvalidCastException`. Hex and Base64 are in `ConvertExtras.cs`; the `object` overloads but `ToString(object)` and `ChangeType` are
-  not implemented (CSLLVM0002).
+* **`System.Convert`:** served from CoreLib IL (`upstream-types/System.Convert.txt`, #423/#435), including
+  the primitive, string (providers and bases 2/8/10/16), `DateTime`, Hex/Base64, `object`/`IConvertible`, and
+  `ChangeType` overloads.
 * **Members-only shadows:** `string.Join<T>/Join(IEnumerable)/Concat<T>/Compare`, `double`/`float`
   `IsNaN`/`IsInfinity`/`IsFinite`..., generic `System.Array` helpers (`Sort` incl. keys+items, `Reverse`,
   `IndexOf`, `Resize`, `Fill`, `Find*`, `Exists`, `TrueForAll`, `ConvertAll`, `BinarySearch`, `Empty`).
@@ -255,11 +254,25 @@ Limitation: `object is IEnumerable<X>` on an array can't check the element type 
   framework's code. What it asks of the runtime is csharpc's: the reflection over an event source class (its `[Event]` methods, their
   parameters, the constants of the nested `Keywords`, `Tasks` and `Opcodes` classes), kept because `EventSource` carries
   `[DynamicallyAccessedMembers]` on the class, which csharpc applies to every derived class as NativeAOT does
-  (`ModuleCodeGen.NoteAnnotatedHierarchy`, nested types in `ModuleCodeGen.NestedTypes.cs`); and EventPipe's QCalls, a disabled EventPipe
-  (`corelib/UpstreamTracing.cs`): no session ever exists, so the runtime's own provider never delivers events, while the thread's activity
-  id is kept per thread. The runtime and library event sources .NET creates on its own (`Microsoft-Windows-DotNETRuntime`, `System.Runtime`,
-  `TplEventSource` ...) are not created, so a listener sees the program's own. Without `#:property EventSourceSupport=true` (the file-based
-  app default) `EventSource.IsSupported` is false and the framework's code turns event sources off, as in .NET.
+  (`ModuleCodeGen.NoteAnnotatedHierarchy`, nested types in `ModuleCodeGen.NestedTypes.cs`); and EventPipe's QCalls
+  (`corelib/UpstreamTracing.cs`): when `EventSourceSupport=true` on native targets, `UpstreamEventPipe.Enable` opens
+  an in-process session backed by `src/runtime/events.c` (ADR 0024 addendum, #455) that delivers
+  `Microsoft-Windows-DotNETRuntime` GC, Contention, and Threading events, while keeping the thread's activity id per
+  thread (on WASI EventPipe remains disabled). Without `#:property EventSourceSupport=true` (the file-based app
+  default) `EventSource.IsSupported` is false and the framework's code turns event sources off, as in .NET.
+
+* **`ObjectiveCMarshal`** (`corelib/ObjectiveCMarshal.cs`, the hooks of the .NET for macOS / iOS bindings): off macOS
+  every member throws `PlatformNotSupportedException` as .NET does. On macOS the reference tracking works as in
+  NativeAOT: `Initialize` registers the begin/end, `isReferenced` and entered-finalization callbacks with the
+  collector; a class with `[ObjectiveCTrackedType]` and a finalizer gets tagged memory (`GetOrCreateReferenceTrackingMemory`)
+  and reference-tracking handles (`CreateReferenceTrackingHandle`); each collection asks `isReferenced(taggedMemory)`
+  about the tracked objects nothing else reached (a referenced one survives with what it reaches), and announces an
+  object entering the finalizer queue ([04-runtime.md](04-runtime.md#objective-c-reference-tracking),
+  [ADR 0021](adr/0021-finalizers.md)). `SetMessageSendCallback` overrides libobjc's `objc_msgSend` family (the P/Invoke
+  stubs of those entry points call the registered function) and `SetMessageSendPendingException` stores an exception
+  the stub throws when the call returns. Verified on the macOS runner against real .NET (samples 970, 977, 978). The
+  unhandled-exception propagation handler is stored but never called (an exception escaping an `[UnmanagedCallersOnly]`
+  method ends the process).
 
 * **`System.Uri`**, `UriBuilder`, `UriParser` and the rest of System.Private.Uri come from the framework's IL (ADR 0023, #442):
   the reference pack declares them in System.Runtime, so the implementation is bound with those types hidden and the reference
@@ -376,7 +389,8 @@ Member reflection — constructors, methods, properties, fields, events, paramet
 `MakeGenericType` over the instantiations the program has — works over metadata kept for what
 `[DynamicallyAccessedMembers]` and constant `typeof(X).GetMethod("Name")` patterns reach, as under
 NativeAOT ([ADR 0018](adr/0018-reflection-metadata.md)). Members that would need code or metadata the
-closed world doesn't have (`IsSerializable`) are compile-time "not supported by csharpc yet" errors. Where an entry can't be
+closed world doesn't have are compile-time "not supported by csharpc yet" errors (while `IsSerializable` is
+supported from compile-time type flags). Where an entry can't be
 described faithfully (open generic types' base types and interfaces, corelib-internal types with no
 .NET counterpart, signed assemblies), the query throws `NotSupportedException` at run time rather than
 answering wrong. Samples: `tests/samples/400_type_assignability` … `403_type_assembly`.
@@ -395,16 +409,3 @@ corelib methods the program reaches from IL, with no parsing or binding of the c
   enumerators are `IEnumerator<T>`/`IEnumerator`/`IDisposable` when boxed, as in .NET.)
 * `System.Collections.Immutable` is not shadowed: it is compiled from the shared framework's IL
   ([ADR 0013](adr/0013-framework-il.md)).
-* `SortedDictionary`/`SortedSet` use sorted arrays (same order, O(n) insertion).
-* **`ObjectiveCMarshal`** (`corelib/ObjectiveCMarshal.cs`, the hooks of the .NET for macOS / iOS bindings): off macOS
-  every member throws `PlatformNotSupportedException` as .NET does. On macOS the reference tracking works as in
-  NativeAOT: `Initialize` registers the begin/end, `isReferenced` and entered-finalization callbacks with the
-  collector; a class with `[ObjectiveCTrackedType]` and a finalizer gets tagged memory (`GetOrCreateReferenceTrackingMemory`)
-  and reference-tracking handles (`CreateReferenceTrackingHandle`); each collection asks `isReferenced(taggedMemory)`
-  about the tracked objects nothing else reached (a referenced one survives with what it reaches), and announces an
-  object entering the finalizer queue ([04-runtime.md](04-runtime.md#objective-c-reference-tracking),
-  [ADR 0021](adr/0021-finalizers.md)). `SetMessageSendCallback` overrides libobjc's `objc_msgSend` family (the P/Invoke
-  stubs of those entry points call the registered function) and `SetMessageSendPendingException` stores an exception
-  the stub throws when the call returns. Verified on the macOS runner against real .NET (samples 970, 977, 978). The
-  unhandled-exception propagation handler is stored but never called (an exception escaping an `[UnmanagedCallersOnly]`
-  method ends the process).

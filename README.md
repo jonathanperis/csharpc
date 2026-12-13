@@ -7,10 +7,13 @@ csharpc compiles C# source code straight to LLVM IR and then to small, fast nati
 what `clang` is to C, `rustc` to Rust and `gollvm` to Go.
 
 [![CI](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml/badge.svg)](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml)
+[![Website & Docs](https://img.shields.io/badge/docs-jonathanperis.dev%2Fcsharpc-0f766e)](https://jonathanperis.dev/csharpc/)
 ![.NET 11](https://img.shields.io/badge/.NET-11-512BD4)
 ![LLVM 18](https://img.shields.io/badge/LLVM-18-262D3A)
 ![C# 14](https://img.shields.io/badge/C%23-14-239120)
 ![license MIT](https://img.shields.io/badge/license-MIT-blue)
+
+**[Website & Documentation](https://jonathanperis.dev/csharpc/)** · **[Codebase Map](https://jonathanperis.dev/csharpc/codebase/)** · **[Roadmap](docs/06-roadmap.md)** · **[Status](docs/20-status.md)**
 
 </div>
 
@@ -19,7 +22,7 @@ flowchart LR
     src["C# source<br/>.cs / .csproj"] --> roslyn["Roslyn<br/>parse · bind · diagnose"]
     roslyn --> cfg["ControlFlowGraph<br/>csharpc's MIR"]
     cfg --> lower["csharpc lowering<br/>generics · closures · async · EH"]
-    corelib["C# corelib<br/>collections · LINQ · BCL"] --> lower
+    corelib["Framework IL + C# corelib<br/>BCL · runtime contracts"] --> lower
     lower --> ir["LLVM IR"]
     ir --> opt["LLVM optimizer<br/>whole-program LTO"]
     rt["csrt runtime<br/>GC · threads · unwinding"] --> opt
@@ -41,7 +44,7 @@ size** — each measured in CI against NativeAOT.
 $ csharpc hello.cs -o hello && ./hello
 Hello from C# compiled by LLVM!
 $ ls -lh hello
--rwxr-xr-x 1 dev dev 32K hello
+-rwxr-xr-x 1 dev dev 28K hello
 ```
 
 ## Highlights
@@ -52,7 +55,7 @@ $ ls -lh hello
 - **Fast.** On [20 benchmark programs](benchmarks/RESULTS.md), measured by CI on clean x86-64 and arm64
   runners, csharpc beats the .NET JIT on every one and beats or ties NativeAOT on 16 of 20 on x86-64
   (CPU time), with binaries **8–120× smaller** (11–161 KiB vs 1.3–1.6 MiB on x86-64; hello world is
-  27 KiB with default hardening), faster start-up and a fraction of the memory
+  28 KiB with default hardening, CI budget 32 KiB), faster start-up and a fraction of the memory
   ([size, start-up and memory](benchmarks/RESULTS.md#size-start-up-memory-and-compile-time)).
 - **Secure by default.** Hardened executables by default (full RELRO + BIND_NOW, non-executable stack,
   separate code segment, stack-clash probes; the C runtime with stack protector and `_FORTIFY_SOURCE=3`),
@@ -61,29 +64,32 @@ $ ls -lh hello
 - **Drop-in.** Compile a `.csproj` directly, or keep using `dotnet build` / `dotnet publish` with
   `-p:UseCsharpc=true` / `-p:PublishCsharpc=true` ([docs/08-drop-in.md](docs/08-drop-in.md)). The
   target is **100 % parity with .NET NativeAOT**: of the programs of the [compatibility corpus](docs/18-compatibility.md) that
-  NativeAOT runs like the JIT, csharpc matches 242 of 246 (98.4 %) in the latest run, with no wrong outputs. The end state is csharpc as the AOT backend of
+  NativeAOT runs like the JIT, csharpc matches 247 of 249 (99.2 %) in the latest scheduled run (with the last 2 in-scope failures fixed on `main`), with no wrong outputs. The end state is csharpc as the AOT backend of
   `dotnet publish -p:PublishAot=true` itself, with NativeAOT's parameters
   ([ADR 0016](docs/adr/0016-nativeaot-parity-and-end-state.md)), and the finish line is that dotnet build
   beating NativeAOT on the ASP.NET Core TechEmpower benchmarks ([roadmap](docs/06-roadmap.md): M7 with the `csharpc` CLI,
   M9 through the fork of M8).
 - **Debuggable.** `-g` emits DWARF: breakpoints on C# lines, C# names in backtraces, locals in gdb/lldb.
 - **Whole-program optimization.** Closed-world compilation: internal linkage everywhere, class-hierarchy
-  devirtualization, generics monomorphized, and the runtime itself LTO-linked into your program.
+  devirtualization, canonical shared generics for reference types ([ADR 0026](docs/adr/0026-shared-generics.md)) with monomorphized value types, stack allocation for non-escaping objects, and the runtime itself LTO-linked into your program.
 
 ## Language and library support
 
 | | |
 |---|---|
-| **Types** | classes, structs, records (class & struct), enums, interfaces (default & static abstract members), generics (monomorphized, constraints, variance, generic math), tuples, `Nullable<T>`, anonymous types, delegates & events, arrays (incl. multi-dimensional), `Span<T>`/`Memory<T>`, pointers & `unsafe`, `decimal`, `BigInteger` |
+| **Types** | classes, structs, records (class & struct), enums, interfaces (default & static abstract members), generics (canonical shared code for reference types, monomorphized for value types, constraints, variance, generic math), tuples, `Nullable<T>`, anonymous types, delegates & events, arrays (incl. multi-dimensional), `Span<T>`/`Memory<T>`, pointers & `unsafe`, `decimal`, `BigInteger` |
 | **Code** | lambdas & closures, local functions, all statements, `switch` expressions, every pattern kind (type, property, positional, list, relational, logical), `try`/`catch`/`finally`/filters, `checked`, `using`, `lock`, iterators, `async`/`await`, `await foreach`, LINQ (method and query syntax), C# 14 extension members, primary constructors, `required`/`init`/`field` |
-| **Runtime** | conservative garbage collector (thread-safe, stop-the-world), real threads (`Thread`, `Monitor`, `Interlocked`, `Parallel`), Itanium-ABI exceptions with .NET's exact messages, async scheduler on LLVM coroutines |
-| **Library** | `Console`, `Math`, strings & `StringBuilder`, number formatting/parsing (all standard and custom format strings), cultures (ICU), `DateTime`/`TimeSpan`/`Stopwatch`, `System.Collections.Generic`, concurrent collections and `System.Linq` (a corelib written in C# and compiled with your program), tasks, cancellation, `System.Text.RegularExpressions`, `System.Text.Json`, `System.IO`, sockets, `HttpClient`, TLS (`SslStream`, X.509, `https://`), finalizers, `dynamic`, expression trees, member reflection over compile-time metadata |
+| **Runtime** | conservative garbage collector (thread-safe, stop-the-world by default; opt-in `--gc-concurrent` and `--gc-nursery`), real threads (`Thread`, `Monitor`, `Interlocked`, `Parallel`), Itanium-ABI exceptions with .NET's exact messages, async scheduler on LLVM coroutines |
+| **Library** | `Console`, `Math`, strings & `StringBuilder`, number formatting/parsing (all standard and custom format strings), cultures (ICU), `DateTime`/`TimeSpan`/`Stopwatch`/`TimeZoneInfo`, `System.Collections.Generic`, concurrent collections and `System.Linq`, tasks, cancellation, `System.Text.RegularExpressions`, `System.Text.Json`, `System.IO`, pipes, processes, sockets, `HttpClient`, TLS (`SslStream`, X.509, `https://`), finalizers, `dynamic`, expression trees, member reflection over compile-time metadata (compiled primarily from .NET's own framework IL over csharpc's C# corelib contracts, [ADR 0023](docs/adr/0023-framework-il-first.md)) |
 
 Not supported, by design (the same limits NativeAOT has): run-time code generation and loading code
 outside the closed world. Reflection works on the members `[DynamicallyAccessedMembers]` keeps, as in
 NativeAOT ([ADR 0018](docs/adr/0018-reflection-metadata.md)). `dynamic` is bound at compile time
-([ADR 0019](docs/adr/0019-dynamic.md)) and expression trees are interpreted, as under NativeAOT. Not supported yet: parts of
-the BCL (the open lists are in the [roadmap](docs/06-roadmap.md)); TLS on macOS and Windows uses .NET's own code over the OS's TLS and crypto, as NativeAOT does.
+([ADR 0019](docs/adr/0019-dynamic.md)) and expression trees are interpreted, as under NativeAOT. TLS and
+X.509 compile .NET's `System.Net.Security` and `System.Security.Cryptography` from framework IL on all
+native targets (over OpenSSL 3 on Linux, Security.framework on macOS, and SChannel/CNG on Windows). Not
+supported yet: parts of the BCL not yet covered by the framework IL + corelib surface (the open lists
+are in the [roadmap](docs/06-roadmap.md)).
 Libraries that ship only IL
 (`-r X.dll`, `<Reference>`, NuGet packages) are compiled from their IL by the IL front-end
 ([ADR 0010](docs/adr/0010-il-frontend.md)), as far as the BCL surface they use is implemented; so is a
@@ -93,8 +99,10 @@ whole program given as its assembly (`csharpc app.dll`, what the dotnet pipeline
 
 Prebuilt NativeAOT bundles (no .NET SDK required) ship on
 [GitHub Releases](https://github.com/jonathanperis/csharpc/releases). Each archive includes the
-`csharpc` binary, `corelib/`, `runtime/`, a bundled `libLLVM` 18 under `lib/` (Apache-2.0 with LLVM
-exceptions), and `ref/net11.0/` (the Microsoft.NETCore.App reference assemblies used to bind). You
+`csharpc` binary, `corelib/`, `runtime/`, `CsharpcUpstream.dll` (and `upstream32/CsharpcUpstream.dll`
+for 32-bit targets), a bundled `libLLVM` 18 under `lib/` (Apache-2.0 with LLVM
+exceptions), `ref/net11.0/` (the Microsoft.NETCore.App reference assemblies used to bind), and
+`shared/Microsoft.NETCore.App/` (the framework IL assemblies lowered on demand). You
 still need **clang** on the host (and **lld** when available) to compile the C runtime and link
 programs; on Windows that means
 [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw). WebAssembly (`--target wasm32-wasip1`) still
@@ -160,8 +168,8 @@ LLVM 18 (`libLLVM-18.so`, Homebrew's `llvm@18` on macOS, or [LLVM-MinGW](https:/
 on Windows; 19/20 are also probed) and `clang` (linker driver and runtime compiler).
 
 ```bash
-# .NET 11 (side by side in ~/.dotnet11)
-curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 11.0 --quality preview --install-dir ~/.dotnet11
+# .NET 11 GA (side by side in ~/.dotnet11)
+curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 11.0.1xx --install-dir ~/.dotnet11
 export PATH=$HOME/.dotnet11:$PATH
 
 # LLVM 18 + clang (Ubuntu 24.04)
@@ -233,10 +241,26 @@ csharpc [options] <app.dll | app.exe>      # a program built by csc, compiled fr
   --strip | --no-strip    Strip symbols (default: strip unless -g)
   -g, --debug             DWARF debug info (C# source-level debugging)
   --target <triple>       Target triple (default: host)
-  --cpu <name>            native, x86-64-v3, znver4, ... (default: best x86-64-vN of the host)
-  --dump-cfg              Print Roslyn's control-flow graphs (csharpc's "MIR")
+  --cpu <name>            native, x86-64-v3, znver4, ... (default: best x86-64-vN of the host; host CPU on AArch64)
+  -r, --reference <dll>   Reference an IL-only assembly; reachable code is compiled from IL
+  -D <symbol>             Define a preprocessor symbol
+  -j, --jobs <n>          Threads one compilation may use (default: $CSHARPC_THREADS or CPU count)
+  --hardening <level>     none | default (full RELRO, NX, stack probes, hardened runtime) | max (+ CET/BTI+PAC, SLH)
+  --shared-generics       Shared generic code for reference types (ADR 0026; default; --no-shared-generics disables)
+  --gc-concurrent         Opt-in mostly-concurrent GC marking (ADR 0020)
+  --gc-nursery            Opt-in non-moving generational nursery (ADR 0004)
+  --nativelib             Build a native shared library or static archive (NativeAOT's NativeLib)
+  --splitinit             Host provides main(); entry point is __managed__Main (CustomNativeMain)
+  --directpinvoke <name>  Resolve [DllImport] directly at link time (NativeAOT's DirectPInvoke)
+  --framework-il <names>  Force shared-framework assemblies from IL ('none' disables automatic choice)
+  --corelib <il|source>   Lower corelib from cached IL (default) or compile its C# sources
+  --stack-traces          Record stack traces unconditionally (default: automatic)
+  --allow-unsupported     Porting aid: stub unsupported methods to throw NotSupportedException
+  --dump-cfg / --dump-il  Print Roslyn CFGs or decoded IL blocks
   --intrinsics            List the library members implemented by the runtime
+  -W                      Show Roslyn warnings
   -v, --verbose           Pipeline phases and timings
+  --version / -h, --help  Print version or full option list
 ```
 
 ## Why LLVM?
@@ -261,16 +285,16 @@ flowchart TB
     end
     subgraph middle["csharpc"]
         direction LR
-        cfg["ControlFlowGraph per method"] --> mono["monomorphize generics<br/>closure conversion"] --> lowerops["lower operations to LLVM IR<br/>objects · vtables · interfaces<br/>exceptions · coroutines"]
+        cfg["ControlFlowGraph / IL<br/>per method"] --> mono["shared ref generics ·<br/>value monomorphization · closures"] --> lowerops["lower operations to LLVM IR<br/>objects · vtables · interfaces<br/>exceptions · coroutines"]
     end
     subgraph library["Library compiled with your program"]
         direction LR
-        corelib["corelib in C#<br/>src/Csharpc/corelib"]
+        corelib["Framework IL + corelib in C#<br/>CsharpcUpstream · src/Csharpc/corelib"]
         csrt["csrt in C<br/>src/runtime"]
     end
     subgraph backend["Back-end — LLVM"]
         direction LR
-        opt["default#lt;O2#gt; pipeline<br/>inlining · devirtualization · vectorization"] --> code["x86-64 codegen"] --> link["clang link<br/>hardened ELF"]
+        opt["default#lt;O2#gt; pipeline<br/>inlining · devirtualization · vectorization"] --> code["native codegen<br/>x86-64 · arm64 · wasm32"] --> link["clang link<br/>ELF · Mach-O · PE · WASI"]
     end
     frontend --> middle --> backend
     corelib --> middle
@@ -280,24 +304,29 @@ flowchart TB
 1. **Front-end — Roslyn.** Parsing, binding, overload resolution and diagnostics come from the official
    C# compiler, bound against the real .NET reference assemblies, so language semantics are exactly
    the official compiler's.
-2. **Middle — Roslyn's `ControlFlowGraph` as MIR.** Loops, `&&`/`||`, `?:`, `??`, `?.`, `switch` and
-   patterns arrive already lowered to basic blocks, much like rustc's MIR. csharpc maps blocks 1:1 to
-   LLVM blocks and lowers each operation, with entry-block `alloca`s that `mem2reg` promotes (the clang
-   strategy). Generics are monomorphized; closures, iterators, `async` (LLVM coroutines), exceptions
-   (`invoke`/`landingpad`), records and the rest are lowered by csharpc itself.
-3. **Library — corelib + csrt.** The .NET library surface is implemented in C# wherever possible
-   (`src/Csharpc/corelib`) and compiled together with your program; a small C runtime
-   (`src/runtime`) provides the GC, stack unwinding, threads and the OS boundary.
+2. **Middle — Roslyn's `ControlFlowGraph` and IL front-end.** Loops, `&&`/`||`, `?:`, `??`, `?.`, `switch` and
+   patterns in C# sources arrive already lowered to basic blocks, much like rustc's MIR; referenced
+   assemblies and framework libraries are lowered directly from IL ([ADR 0010](docs/adr/0010-il-frontend.md)).
+   csharpc maps blocks to LLVM blocks and lowers each operation, with entry-block `alloca`s that `mem2reg`
+   promotes (the clang strategy). Generic code over reference types is shared canonically ([ADR 0026](docs/adr/0026-shared-generics.md))
+   while value-type instantiations are monomorphized; closures, iterators, `async` (LLVM coroutines),
+   exceptions (`invoke`/`landingpad`), records and the rest are lowered by csharpc itself.
+3. **Library — Framework IL + corelib + csrt.** Most of the .NET BCL (collections, LINQ, JSON, Regex,
+   number/date formatting, globalization, IO, sockets, HTTP, TLS, crypto, processes, pipes) is compiled
+   directly from .NET's own framework IL (`CsharpcUpstream.dll` and `shared/Microsoft.NETCore.App/`,
+   [ADR 0023](docs/adr/0023-framework-il-first.md)). `src/Csharpc/corelib` provides the C# runtime contract
+   layer and remaining CoreLib pieces; a small C runtime (`src/runtime`) provides the GC, stack unwinding,
+   threads and the OS boundary.
 4. **Back-end — LLVM.** The module, with the runtime's bitcode linked in, goes through LLVM's
-   optimization pipeline and the target backend; `clang` links a hardened executable.
+   parallel optimization and codegen pipeline; `clang` links a hardened native executable (or WASI module).
 
-### The C# corelib: your code binds to .NET, runs on csharpc
+### Framework IL and C# corelib: your code binds to .NET, runs on csharpc
 
 ```mermaid
 flowchart LR
     code["your code<br/>new List#lt;int#gt;()<br/>xs.Where(...).ToList()"] -- "Roslyn binds to" --> ref["System.Collections.Generic.List#lt;T#gt;<br/>System.Linq.Enumerable<br/>(real .NET reference assemblies)"]
-    ref -- "csharpc redirects" --> shadow["[Shadows] implementations<br/>written in C#, src/Csharpc/corelib"]
-    shadow -- "monomorphized, inlined,<br/>optimized with your code" --> ir["one LLVM module"]
+    ref -- "csharpc lowers" --> shadow["Framework IL + CsharpcUpstream.dll<br/>over src/Csharpc/corelib contracts"]
+    shadow -- "shared ref generics, monomorphized value types,<br/>inlined & optimized with your code" --> ir["one LLVM module"]
 ```
 
 Overload resolution, IDE experience and diagnostics stay exactly .NET's; only the implementation
@@ -311,16 +340,20 @@ for how this compares to Mono's LLVM backend, LLILC, NativeAOT(-LLVM), IL2CPP an
 
 ```
 src/
-  Csharpc/          the compiler: Frontend (Roslyn), CodeGen (CFG → LLVM IR), Llvm (C API bindings), Driver
-  Csharpc/corelib/  the BCL in C#: collections, LINQ, strings, number formatting/parsing, JSON, regex, IO,
-                    networking, TLS, reflection metadata, ...; compiled to IL once and lowered with every program
-  Csharpc.Sdk/      MSBuild integration (UseCsharpc / PublishCsharpc)
-  runtime/          csrt — the C runtime: GC, exceptions, threads, async scheduler, console/OS calls
+  Csharpc/                the compiler: Frontend (Roslyn), CodeGen (CFG/IL → LLVM IR), Wasm, Llvm (C API), Driver
+  Csharpc/corelib/        C# runtime contracts, reflection metadata, OS interop shims, and remaining CoreLib pieces;
+                          compiled to IL once and lowered alongside framework IL
+  Csharpc/upstream-types/ type lists sliced from .NET's CoreLib into CsharpcUpstream.dll (ADR 0023)
+  Csharpc.Sdk/            MSBuild integration (UseCsharpc / PublishCsharpc)
+  runtime/                csrt — the C runtime: GC, exceptions, threads, async scheduler, events, IOCP, OS boundary
 tests/
-  samples/          differential tests (each .cs has .expected output recorded from real .NET)
-  conformance/      the 195-program C# conformance corpus
-  projects/         multi-project solutions for the drop-in / MSBuild tests
-  run.sh, conformance.sh, programs.sh, projects.sh, il.sh, debuginfo.sh, size.sh
+  samples/                differential tests (each .cs has .expected output recorded from real .NET)
+  conformance/            the 195-program C# conformance corpus
+  conformance2/           adversarial edge-case conformance corpus
+  programs/               larger real-world differential programs
+  projects/               multi-project solutions for the drop-in / MSBuild tests
+  il/                     IL-only library and NuGet package tests
+  run.sh, conformance.sh, conformance2.sh, programs.sh, projects.sh, il.sh, hosting.sh, debuginfo.sh, size.sh
 benchmarks/         benchmark programs, harness (run.sh), RESULTS.md and the TechEmpower harness
 docs/               architecture, lowering, runtime, roadmap, status, ADRs
 tools/              gdb and lldb pretty-printers, compatibility and IL-survey harnesses, bootstrap scripts, fuzzers
@@ -352,8 +385,10 @@ benchmarks/run.sh           # csharpc vs .NET JIT vs NativeAOT
 ```
 
 See [docs/05-testing.md](docs/05-testing.md). CI shards that differential suite and keeps the five
-`test (<platform>)` jobs as the merge bar; a docs-only change can skip the suite, and a targeted
-run (`CI-Only:` on a `ci/**` branch, or Actions → CI (targeted)) does not count as the bar.
+`test (<platform>)` jobs — plus, for PRs touching `src/**`, the Bootstrap checks (`Roslyn hosted from IL`,
+`csharpc compiles csharpc` at `-O0` and `-O2`) — as the merge bar; a docs-only change can skip the suite
+when those checks are already green on an ancestor, and a targeted run (`CI-Only:` on a `ci/**` branch,
+or Actions → CI (targeted)) does not count as the bar.
 
 ## Documentation
 
@@ -366,7 +401,7 @@ The documentation is also published as a site, with a map of the codebase by res
 | [04 Runtime](docs/04-runtime.md) · [10 Async](docs/10-async.md) · [11 BCL value types](docs/11-bcl-value-types.md) · [12 Corelib](docs/12-corelib.md) · [14 Threading](docs/14-threading.md) | the runtime and library |
 | [05 Testing](docs/05-testing.md) · [09 Conformance](docs/09-conformance.md) · [13 Debugging](docs/13-debugging.md) · [08 Drop-in](docs/08-drop-in.md) | using and verifying it |
 | [15 Conformance 2](docs/15-conformance2.md) · [16 Interop and I/O](docs/16-interop-io.md) · [17 Security](docs/17-security.md) · [18 Compatibility](docs/18-compatibility.md) · [19 Globalization](docs/19-globalization.md) | more of the surface, measured against real programs |
-| [06 Roadmap](docs/06-roadmap.md) · [20 Status](docs/20-status.md) · [07 Spike log](docs/07-spike-log.md) · [ADRs](docs/adr/) · [Contributing](docs/CONTRIBUTING.md) | where it is, where it's going and how it got here |
+| [06 Roadmap](docs/06-roadmap.md) · [20 Status](docs/20-status.md) · [21 Ownership](docs/21-ownership.md) · [07 Spike log](docs/07-spike-log.md) · [ADRs](docs/adr/) · [IL-first notes](docs/il-first/) · [Contributing](docs/CONTRIBUTING.md) | where it is, where it's going and how it got here |
 
 ## Project status
 
@@ -377,7 +412,7 @@ csharpc is **pre-1.0** and under active development. What that means in practice
 | **Guarantee** | A compiled program behaves exactly like it does on .NET — same output, same exceptions and messages, same exit code. Anything csharpc can't compile faithfully is rejected at compile time with a `CSLLVM0001: not supported by csharpc yet` diagnostic (in libraries compiled from IL, a method the program cannot reach compiles to a stub that stops the program with that diagnostic, warning `CSLLVM0007`); a silent behavioral difference is treated as the highest-priority bug. |
 | **Verified surface** | The language and library features in the table above, checked on every commit by CI: the differential samples at `-O0` and `-O2`, the conformance corpus, and a set of larger real-world programs. |
 | **Platforms** | Linux x86-64, Linux ARM64, macOS ARM64 (Apple silicon) and Windows x64 (MinGW-w64 toolchain, `x86_64-w64-windows-gnu`), each tested in CI against real .NET on that machine; WebAssembly (WASI) is a cross target checked under wasmtime. |
-| **Not supported** | run-time code generation and loading code outside the closed world (NativeAOT's limits); reflection outside what the compile-time metadata reaches; the TypedReference and `jmp` IL opcodes; parts of the BCL, which grow with the corelib (open lists: [roadmap](docs/06-roadmap.md)). All of it is a compile-time diagnostic or a documented exception, not a silent difference. |
+| **Not supported** | run-time code generation and loading code outside the closed world (NativeAOT's limits); reflection outside what the compile-time metadata reaches; the `TypedReference`, `arglist`, `jmp` and `ckfinite` IL opcodes; parts of the BCL not yet covered (open lists: [roadmap](docs/06-roadmap.md)). All of it is a compile-time diagnostic or a documented exception, not a silent difference. |
 | **Stability** | Whole-program compilation with no stable ABI between csharpc versions: rebuild everything when you upgrade. Command-line options may still change. |
 
 Found a gap? Open an issue with a **minimal program** and what `dotnet run` prints — the differential

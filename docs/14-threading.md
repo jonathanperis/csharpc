@@ -146,19 +146,20 @@ calling thread after the loop drains.
   see [10-async.md](10-async.md)). Those workers are started through `csrt_start_background_thread`
   and are separate from the `Parallel.*` workers here, so `Parallel.For` inside `Task.Run` still
   fans out.
-- `Thread.Sleep(TimeSpan)`, `Join(TimeSpan)`, `Thread.Abort` (obsolete) and thread
-  priorities are not supported (the current culture is per thread and flows like in .NET, see
-  [19 — Globalization](19-globalization.md)). Named `EventWaitHandle`s are not implemented, and `Mutex` shared
-  between processes and named `Mutex` on Windows are explicit diagnostics (see "Mutex and Semaphore" below). The
-  concurrent collections come from the framework's IL (docs/12-corelib.md).
+- `Thread.Join(TimeSpan)` and `Thread.Abort` (obsolete) are not supported (`Thread.Sleep(TimeSpan)`
+  and `Thread.Priority` get/set are implemented; the current culture is per thread and flows like in .NET,
+  see [19 — Globalization](19-globalization.md)). Named `EventWaitHandle`s are not implemented, and `Mutex`
+  shared between processes and named `Mutex` on Windows are explicit diagnostics (see "Mutex and Semaphore"
+  above). The concurrent collections come from the framework's IL ([12-corelib.md](12-corelib.md)).
 - Monitor `Wait` may wake spuriously (pthread condition variables); idiomatic `while` loops are
   unaffected.
 - With nullable analysis enabled, Roslyn's CFG drops `lock (System.Threading.Lock)` inside lambdas
   to an Invalid operation. The driver lowers with the nullable context disabled (warnings still use
   the real settings with `-W`); a `#nullable enable` directive around such a `lock` is reported as a
   compile error instead of silently losing the lock.
-- The collector is still stop-the-world and single-threaded while marking. An ownership-based
+- By default the collector is stop-the-world and single-threaded while marking. An ownership-based
   parallel marker was slower than one thread on a 4-core machine (the serial scan is already about
   1.5–2 GB/s, and handing each object to its owner cost more than scanning it) and is compiled in
-  only with `-DCSRT_GC_PARALLEL_MARK`. The next increment is a non-moving nursery
-  ([ADR 0004](adr/0004-memory-management.md)).
+  only with `-DCSRT_GC_PARALLEL_MARK`. Both an opt-in non-moving nursery (`--gc-nursery`,
+  [ADR 0004](adr/0004-memory-management.md)) and an opt-in mostly-concurrent marker (`--gc-concurrent`,
+  [ADR 0020](adr/0020-concurrent-marking.md)) are implemented and kept off by default.

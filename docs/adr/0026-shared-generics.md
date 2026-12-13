@@ -17,7 +17,7 @@ Linq's iterators instantiated per element type exhausted the 16 GB CI runner on 
 JSON serializer is 18x the shadow's size. Binary size, compile time and the compiler's peak memory grow with (generic code reached) x
 (distinct reference types it is used with). ILC's sharing is the main structural reason its outputs and its compile are smaller.
 
-## Decision (proposed)
+## Decision
 
 Compile generic code over reference-type arguments once per canonical form, as ILC does; keep per-instantiation code for value-type
 arguments and for hot paths that a measured heuristic (below) marks. Build every dictionary at compile time: the program is a closed world.

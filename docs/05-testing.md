@@ -52,7 +52,7 @@ was just closed on purpose, wall-clock windows of a few tens of milliseconds, in
 there if it flakes only when run next to others. At most one sample of `tests/heavy-samples.txt` compiles at a time (reflection-based
 JSON: 3-4 GiB each for wasm32, and three at once cost CI its runner, #590); others run beside it, and its compiler sizes its
 code-generation workers to an 8 GB budget (`CSHARPC_HEAVY_MEMORY_MB`) instead of the whole machine. `--repeat` and `--via-il` always run one sample at a
-time. CI uses 3 on every platform (`jobs_for_platform` in `tools/ci-plan.sh`).
+time. CI uses 4 on Linux, Windows and Wasm, and 3 on macOS (`jobs_for_platform` in `tools/ci-plan.sh`).
 
 `--via-il` runs the same samples against the same recordings through csc first, as the dotnet pipeline
 hands csharpc its input ([ADR 0010](adr/0010-il-frontend.md#the-program-as-il-2026-10-30)): each sample is
@@ -86,9 +86,11 @@ On macOS the scripts need bash 4+ and GNU coreutils (`brew install bash coreutil
 `$(brew --prefix coreutils)/libexec/gnubin` on `PATH`); `tests/debuginfo.sh` drives gdb and is
 Linux-only.
 
-`tests/slicer.sh` is the test of the opt-in mixed-mode CoreLib route for the types that are not shipped yet (the shipped ones, `List<T>` so far, run in the ordinary suite) (ADR 0023, issue #191 part B): it slices Guid, StringBuilder and
-Number out of the framework's `System.Private.CoreLib` (`tools/il-first/slicer`, needs the Mono.Cecil of the ILLink tasks package) and
-runs samples compiled against the slice with the recordings made on real .NET. Off by default, so not part of the merge gate.
+`tests/slicer.sh` exercises the standalone CoreLib slicer (`tools/il-first/slicer`, ADR 0023): it slices
+`System.Number` and `System.MemoryExtensions` out of the framework's `System.Private.CoreLib` (needs the
+Mono.Cecil of the ILLink tasks package) and runs differential samples against the slice. All shipped
+CoreLib upstream types (`src/Csharpc/upstream-types/*.txt`, bundled into `CsharpcUpstream.dll`) run in
+the ordinary suite.
 
 **Windows.** The scripts run in Git Bash (`tests/platform.sh` holds the per-OS helpers; checkouts
 must keep LF line endings, `core.autocrlf=false`). .NET on Windows ends `Console.WriteLine` with
@@ -143,9 +145,11 @@ The opt-in generational nursery (`--gc-nursery`) has its own workflow, `GC nurse
 collection every MiB), then the collection-heavy samples under `CSRT_GC_STRESS=50`. A missing write
 barrier shows up there as wrong output or a crash ([ADR 0004](adr/0004-memory-management.md)).
 
-The informational workflows (`GC concurrent`, `GC nursery`, `Program as IL`, `Bootstrap`, `Benchmarks`)
-each have a `concurrency` group per workflow and ref with `cancel-in-progress`, so a burst of merges to
-`main` leaves only the newest commit's run, queued or running, and none of them gates a merge.
+The informational workflows (`GC concurrent`, `GC nursery`, `Program as IL`, `Benchmarks`) — as well
+as `Bootstrap`'s nightly native-suite runs — each have a `concurrency` group per workflow and ref with
+`cancel-in-progress`, so a burst of merges to `main` leaves only the newest commit's run, queued or
+running, and none of those informational runs gates a merge (for `Bootstrap`'s three PR merge-bar checks
+on `src/**`, see [CI](#ci) below).
 `Benchmarks`, `GC concurrent` and `GC nursery` do not run on a push to `main`: a merge used to start
 two 120-minute benchmark jobs and two more suites that competed with every open PR's merge-bar jobs for
 the hosted runners. They run weekly (Mondays 06:00, 08:00 and 09:00 UTC, with `TechEmpower` at 07:00),
@@ -162,32 +166,32 @@ the first lines of a unified diff between the expected and actual stdout.
 The merge bar for a PR that touches `src/**` also includes the Bootstrap checks "Roslyn hosted from IL" and
 "csharpc compiles csharpc (-O0)" / "(-O2)" (`.github/workflows/bootstrap.yml` on `pull_request`): the five
 jobs below do not compile Roslyn or csharpc itself, and Bootstrap was red on `main` twice in two days while
-every PR gate was green. The 16 native-suite shards and the two heavy-samples jobs of that workflow run nightly on `main`, on `ci/m6-**` pushes and on dispatch, not on every merge (#406).
+every PR gate was green. The 16 native-suite shards and the 8 `native-heavy` jobs (4 shards × `-O0`/`-O2`) of that workflow run nightly on `main`, on `ci/m6-**` pushes and on dispatch, not on every merge (#406).
 
 The merge bar is the five jobs `test (x86-64)`, `test (arm64)`, `test (macos-arm64)`,
 `test (windows-x64)` and `test (wasm32-wasi)` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 A full run (push to `main` or `ci/**`, a pull request, or a manual dispatch of that workflow) splits
-the differential suite across shards and runs size, conformance, programs, projects, the Windows
-oracle and the IL front-end beside them. Each `test (<platform>)` job is only the aggregate: it
+the differential suite across shards and runs size, conformance, conformance2, programs, projects,
+hosting, toolchain, hashseed, the Windows oracle and the IL front-end beside them. Each `test (<platform>)` job is only the aggregate: it
 fails if any shard or the suites job failed, or if the shard manifests do not list every sample at
 `-O0` and at `-O2` exactly once (`tools/ci-plan.sh coverage`). Shards are assigned deterministically
 by longest-processing-time (LPT) bin-packing using `tests/sample-weights.txt` (with unlisted heavy
 samples defaulting to 180 and ordinary samples to 10; `tests/run.sh --shard INDEX/COUNT`) so slow
 reflection-JSON and networking samples spread evenly across shards.
 
-Each shard compiles and runs several samples at once (`CSHARPC_JOBS`, 3 on every platform), starting
+Each shard compiles and runs several samples at once (`CSHARPC_JOBS`: 4 on Linux, Windows and Wasm, 3 on macOS), starting
 `tests/heavy-samples.txt` early (at most one active at a time, under `CSHARPC_HEAVY_MEMORY_MB=8192`
 on 16 GB Linux/Windows runners; kept in the end-of-pass serial drain on 7 GB macOS runners to avoid
 memory pressure) and running `tests/serial-samples.txt` alone at the end of each pass. Shard counts
-(`tools/ci-plan.sh`): x86-64, windows-x64 and wasm32-wasi 4; arm64 and macos-arm64 3 (2 on pull requests for macOS). The
-`suites` jobs also pass `CSHARPC_JOBS=3` to `size.sh`, `programs.sh`, `projects.sh` and `il.sh`, and
+(`tools/ci-plan.sh`): x86-64 and windows-x64 6; arm64 and wasm32-wasi 5; macos-arm64 4. The
+`suites` jobs also pass `CSHARPC_JOBS` to `size.sh`, `programs.sh`, `projects.sh` and `il.sh`, and
 on pull requests `tests/check-oracle.sh` (which never invokes `csharpc`) checks only the tests whose
 files or `tests/platform-skips.txt` entries the PR touched (full runs remain on `main` pushes and the
 nightly schedule).
 
 macOS runners are the scarce ones: the account gets only a few at once, and every full run needs several, so with a handful of
 pull requests open the macOS shards queued for hours (2026-11-25). A **pull request** therefore runs the macOS differential suite
-at `-O2` only, in 2 shards (`REDUCED_PR_PLATFORMS` in `tools/ci-plan.sh`), and `test (macos-arm64)` checks that every sample ran
+at `-O2` only, in 4 shards (`REDUCED_PR_PLATFORMS` in `tools/ci-plan.sh`), and `test (macos-arm64)` checks that every sample ran
 at `-O2` exactly once. Every other platform, every push to `main` or `ci/**`, and the **nightly full run** on `main` (`schedule`,
 04:00 UTC) run both opts everywhere. The trade-off: a macOS-only `-O0` difference is caught by the nightly run, not by the PR,
 and a merge that reuses the PR's gate (the identical-tree skip below) can publish the rolling `latest-main` prerelease before

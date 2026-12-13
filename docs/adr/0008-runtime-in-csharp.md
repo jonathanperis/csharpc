@@ -1,6 +1,8 @@
 # ADR 0008 — Move the library half of the runtime to the C# corelib
 
-- **Status:** Accepted (2026-10-22). Follows [ADR 0007](0007-runtime-in-c-first.md).
+- **Status:** Accepted and implemented (2026-10-22). Follows [ADR 0007](0007-runtime-in-c-first.md);
+  later superseded for most BCL libraries by [ADR 0023](0023-framework-il-first.md) (compiled directly from
+  .NET's framework IL, with `runtime/parse.c` and the C# shadow ports deleted once flipped).
 
 ## Context
 

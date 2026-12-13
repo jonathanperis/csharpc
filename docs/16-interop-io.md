@@ -1,8 +1,11 @@
 # 16 — Native interop (P/Invoke) and System.IO
 
-csharpc programs can call native code the same way .NET programs do, and `System.IO` is
-implemented in C# on top of that: the corelib shadows in `src/Csharpc/corelib/IO` and
-`src/Csharpc/corelib/Text` call libc through `[DllImport]`, exactly like user code would.
+csharpc programs can call native code the same way .NET programs do, and `System.IO` (files,
+directories, streams, readers/writers, paths) and `System.Text.Encoding` are compiled from CoreLib's
+own IL (`upstream-types/System.IO.txt`, `System.Text.Encoding.txt`; [ADR 0023](adr/0023-framework-il-first.md)),
+calling OS APIs through csharpc's C# interop contracts (`corelib/IO/SystemNative.cs` on Unix, Win32
+on Windows, `corelib/IO/Posix.cs` / `Win32.cs` for remaining helpers) via `[DllImport]`, exactly like
+user code would.
 
 ## P/Invoke
 
@@ -29,9 +32,10 @@ Return values: primitives, `bool` (non-zero), structs (register pairs or `sret`)
 (`Marshal.GetLastPInvokeError`, `Marshal.GetLastSystemError`, `Marshal.GetLastWin32Error`); on
 Windows it is the Win32 last error (`SetLastError(0)` / `GetLastError()`), as in .NET.
 
-Delegate parameters of a `[DllImport]` are not marshalled; pass callbacks as `delegate* unmanaged<...>` pointing to
-an `[UnmanagedCallersOnly]` method (`&Compare`) — that is the supported, allocation-free path in
-.NET too.
+Delegate and `SafeHandle` parameters of a `[DllImport]` are marshalled by `ModuleCodeGen.PInvoke.cs`
+(samples `1347_pinvoke_delegate_parameters`, `1348_pinvoke_safehandle_parameters`). For allocation-free
+callbacks, `delegate* unmanaged<...>` pointing to an `[UnmanagedCallersOnly]` method (`&Compare`) is
+also supported, as in .NET.
 
 `Marshal.GetFunctionPointerForDelegate<TDelegate>` (what `[LibraryImport]` stubs call for a delegate parameter) and
 `Marshal.GetDelegateForFunctionPointer<TDelegate>` work for delegate types known at compile time whose signature is
@@ -83,9 +87,10 @@ generic delegate types are a `NotSupportedException` / `ArgumentException`. A po
   CNG directly). A shim is added to the link line only when the IL of a chosen assembly P/Invokes it, so a program that reaches
   none links nothing (`hello` is byte-identical with the archives on the link line). `libSystem.Native` is admitted for
   System.Formats.Tar, System.IO.Compression.ZipFile and, in the opt-in native TLS mode, System.Security.Cryptography and
-  System.Net.Security; the other callers (Console, Pipes, the file system watcher) are corelib shadows (Process is the framework's IL
-  over csharpc's C# contract, corelib/IO/SystemNative.Process.cs: posix_spawn, SIGCHLD through the runtime's signal pipe),
-  and `Posix.cs` and `Win32.cs` stay until those flip (sockets bind csharpc's C# contract, or Winsock on Windows).
+  System.Net.Security; `System.IO.Pipes` (#679/#680) and `System.Diagnostics.Process` (#102, #681/#682) are compiled from
+  the framework's IL across Linux, macOS, and Windows (Process over `corelib/IO/SystemNative.Process.cs` on Unix and
+  Win32 on Windows; sockets over `corelib/Net/SystemNative.Net.cs` on Unix and Winsock + `runtime/iocp.c` on Windows),
+  while Console and `FileSystemWatcher` stay in the corelib.
 
 ### Static archives and `DirectPInvoke` (NativeAOT's names)
 
@@ -157,9 +162,7 @@ Which generators, with which inputs:
   that project's own compilation (`RoslynFrontend.BuildProjects`, the compilations `dotnet build` would make:
   its references, parse options, analyzers, `RootNamespace` and other global options, additional files), and the
   generated trees are folded into the merged program, attributed to the project for `Type.Assembly`.
-  Post-initialization sources every project's generator emits (identical text) are kept once. The one run
-  over the merged program left is the JSON generator for the contexts csharpc synthesizes for reflection-style
-  `System.Text.Json` calls.
+  Post-initialization sources every project's generator emits (identical text) are kept once.
 * **Single files**: the targeting pack's LibraryImport and System.Text.Json generators, when their
   attribute appears in the code, and the regex generator for `[GeneratedRegex]`.
 
@@ -169,35 +172,27 @@ csc would compile without its output, so the program would silently differ.
 * `CSHARPC_DUMP_GENERATED=dir` writes the generated files to `dir`.
 * `CSHARPC_NO_GENERATORS=1` disables generators.
 
-The SDK's generators for `[JsonSerializable]` and `[LibraryImport]` are linked into csharpc, taken from the
+The SDK's generators for `[JsonSerializable]`, `[LibraryImport]`, and `[GeneratedRegex]` are linked into csharpc, taken from the
 `Microsoft.NETCore.App.Ref` pack of the SDK that builds it (`analyzers/dotnet/cs`), so a csharpc compiled by csharpc
 runs them too; a project's `/analyzer` file of the same assembly version uses the linked copy, any other
 generator assembly is loaded from its file (the native compiler cannot load assemblies: an explicit diagnostic).
 
 ## System.IO
 
-All of it is C# over libc (`corelib/IO/Posix.cs` holds the imports, errno constants and the
-`struct stat` / `struct dirent` offsets); on Windows over kernel32 and the UCRT (below). Those differ per OS (`O_CREAT` is 0x40 on Linux and 0x200 on
-macOS, `ENOTEMPTY` 39 and 66, `d_name` sits at offset 19 and 21), so the compiler parses the corelib
-with `CSHARPC_TARGET_LINUX` or `CSHARPC_TARGET_MACOS`, chosen from the **target** triple (never the
-host's), and `Posix.cs` / `ConsoleKeys.cs` (termios) select the values with `#if`. Linux stats through
-`statx`, whose layout is the same on every architecture; macOS arm64 calls `stat`/`lstat`/`fstat`
-directly (64-bit `ino_t` layout, no `$INODE64` symbol variants on arm64).
+`System.IO` (files, directories, paths, streams, readers/writers) and `System.Text.Encoding` are served
+from CoreLib's own IL (`upstream-types/System.IO.txt`, `System.Text.Encoding.txt`; #315, #423). On Unix
+the CoreLib file-system IL binds to csharpc's C# `libSystem.Native` contract (`corelib/IO/SystemNative.cs`,
+which holds the per-OS `O_CREAT`, `ENOTEMPTY`, `struct stat`/`struct dirent` layouts, and `statx` on Linux
+vs `stat`/`lstat`/`fstat` on macOS arm64); `corelib/IO/Posix.cs` keeps the smaller shared POSIX helpers.
+Because libc constants and layouts differ per OS (`O_CREAT` is 0x40 on Linux and 0x200 on macOS, `ENOTEMPTY`
+39 and 66, `d_name` sits at offset 19 and 21), the compiler compiles the corelib with `CSHARPC_TARGET_LINUX`
+or `CSHARPC_TARGET_MACOS`, chosen from the **target** triple (never the host's).
 
-On Windows (`CSHARPC_TARGET_WINDOWS`) `corelib/IO/Win32.cs` implements the same `Posix` surface over
-kernel32 and the UCRT, so `File`/`Directory`/`FileStream` share their logic across OSes: files are
-opened with `CreateFileW` (.NET's `FileMode`/`FileAccess` mapping, `FileShare` as the share mode, so
-sharing violations happen as under .NET) and read and written through UCRT descriptors
-(`_open_osfhandle`); directories use `CreateDirectoryW`/`RemoveDirectoryW`/`FindFirstFileW`, stat uses
-`GetFileAttributesExW` (100 ns write times), `MoveFileExW` renames. Win32 errors map to .NET's Windows
-exceptions and messages (`ERROR_PATH_NOT_FOUND` → `DirectoryNotFoundException`, sharing violations,
-"The directory is not empty."). `PathWindows.cs` gives `Path` its Windows rules (`\` and `/`
-separators, drive, root-relative and UNC roots, case-insensitive `GetRelativePath`, `GetFullPathNameW`,
-`GetTempPathW`), `Environment` uses `GetEnvironmentVariableW`, `GetComputerNameW`, `GetUserNameW` and
-`GetCommandLineW`, and `ConsoleKeysWindows.cs` reads keys with `ReadConsoleInputW` (a standard handle
-counts as redirected unless it is a console, as in .NET; `Console.Clear` on redirected output throws
-`IOException` like .NET). The local time zone is the Windows one (`GetDynamicTimeZoneInformation` +
-`SystemTimeToTzSpecificLocalTimeEx`); `TZ` is ignored, as .NET does on Windows.
+On Windows (`CSHARPC_TARGET_WINDOWS`), CoreLib's Windows file-system and `Path` IL calls kernel32 directly
+(`CreateFileW`, `FindFirstFileW`, `GetFileAttributesExW`, `MoveFileExW`, `GetFullPathNameW`, `GetTempPathW`),
+with `corelib/IO/Win32.cs` providing the remaining Win32/UCRT helpers (`Environment`, `ConsoleKeysWindows.cs`
+with `ReadConsoleInputW`, and the Windows local time zone via `GetDynamicTimeZoneInformation` +
+`SystemTimeToTzSpecificLocalTimeEx`; `TZ` is ignored, as .NET does on Windows).
 `File`/`Directory.SetLastWriteTime[Utc]` open the entry with write access, all sharing and backup semantics
 (directories too) and call `SetFileTime`, as .NET's `FileSystem.SetLastWriteTime`; on Unix `utimensat` leaves the
 access time alone (`UTIME_OMIT`). Both go through `Posix.SetWriteTime` (sample 1230), which ZipFile and Tar extraction use.
@@ -280,11 +275,10 @@ engine's asynchronous accepts, so `Stop` ends them and closes the listening sock
 
 * Linux (glibc; x86-64 and AArch64), macOS on Apple silicon and Windows x64. Library probing follows
   .NET's rules per OS (`.so` / `.dylib` / `.dll` suffixes, `lib` prefix), and `DllNotFoundException`
-  uses .NET's per-OS message.
-* Windows: `CharSet.Ansi` strings are marshalled as UTF-8 (.NET uses the ANSI code page; the same for
-  ASCII text), and returned native strings are released with `free` (.NET: `CoTaskMemFree`).
-* No delegate parameters on `[DllImport]` (see above for the `[LibraryImport]` path), `SafeHandle` parameters, `[In, Out]` array copy-back of non-blittable
-  elements, `StringBuilder` parameters, or variadic functions (same as .NET for the last one).
-* `FileStream` is synchronous; the `*Async` file APIs complete synchronously.
-* File times other than last-write time, permissions/attributes, and file locking (`FileShare`)
-  are not implemented.
+  uses .NET's per-OS message. On Windows, `CharSet.Ansi` uses `CP_ACP` and returned native strings are
+  freed with `CoTaskMemFree` (`src/runtime/pinvoke.c`).
+* No `[In, Out]` array copy-back of non-blittable elements, `StringBuilder` parameters, or variadic
+  functions (same as .NET for the last one). Delegate and `SafeHandle` parameters on `[DllImport]` are
+  supported (`ModuleCodeGen.PInvoke.cs`).
+* `FileStream` is synchronous on Unix; `FileShare`, byte-range locks, permissions/attributes, and file
+  times work through CoreLib's file-system IL (`docs/il-first/System.IO.md`).

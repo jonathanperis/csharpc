@@ -1,7 +1,7 @@
 # ADR 0021 — Finalizers
 
-- **Status:** Accepted (2026-11-06). Finalization and `GC.SuppressFinalize` / `ReRegisterForFinalize` /
-  `WaitForPendingFinalizers` implemented; the Objective-C reference-tracking hooks that need them are a later step.
+- **Status:** Accepted and implemented (2026-11-06). Finalization, `GC.SuppressFinalize` / `ReRegisterForFinalize` /
+  `WaitForPendingFinalizers`, and `ObjectiveCMarshal` reference-tracking hooks on macOS are all implemented on `main`.
 - **Context:** [ADR 0004](0004-memory-management.md) (conservative non-moving mark-sweep),
   [ADR 0020](0020-concurrent-marking.md), [ADR 0011](0011-wasm32.md) (no threads), the Finalizers row of the feature matrix in
   [06](../06-roadmap.md), GitHub issues #23 and #50.

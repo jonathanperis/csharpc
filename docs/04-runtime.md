@@ -15,7 +15,7 @@ The compiler and csrt must agree on these layouts (see `csrt.h`, `TypeMapper.cs`
 ```c
 struct csrt_MethodTable {                   // 40 bytes on 64-bit targets (pointer-size dependent on wasm32)
     const csrt_MethodTable* base;           // null for System.Object and interfaces
-    const char* name;                       // fully qualified CLR name, UTF-8: "Ns.Outer+Inner"
+    const char* name;                       // fully qualified CLR name, UTF-8: "Ns.Outer+Inner" (or compressed pool entry when CSRT_MT_COMPRESSED_NAME is set)
     uint32_t instance_size;                 // bytes, including the header
     uint32_t flags;                         // CSRT_MT_*: abstract, interface, no references (never scanned),
                                             // value type / enum / primitive box, delegate, array kinds, ...
@@ -46,34 +46,24 @@ the same header. Their `base` points at the base class's table or at `csrt_Objec
 | `csrt.c`, `type.c`, `delegates.c`, `records.c`, `strings.c`, `span.c` | startup (`csrt_init`/`csrt_shutdown`, arguments), allocation entry points, casts and interface lookup, `System.Type` objects over the compile-time metadata tables, delegate combination, helpers for records and anonymous types, span primitives |
 | `gc.c` | the collector: allocator, mark-sweep, weak references and ephemerons, finalizers, Objective-C tracking, the opt-in nursery and concurrent marker ([GC](#gc)) |
 | `eh.c` | exceptions: throw/rethrow, the personality routine, filters, stack-trace recording and formatting, the exception trap for pool workers |
-| `threads.c`, `async.c`, `signals.c`, `sockets.c` | threads, `Monitor`/`Lock`, wait handles and the `Parallel` worker pool ([14-threading.md](14-threading.md)); tasks, the thread-pool scheduler, timers and iterator objects ([10-async.md](10-async.md)); POSIX signals; epoll for the corelib's socket engine |
+| `threads.c`, `async.c`, `signals.c`, `sockets.c`, `iocp.c`, `events.c` | threads, `Monitor`/`Lock`, wait handles and the `Parallel` worker pool ([14-threading.md](14-threading.md)); tasks, the thread-pool scheduler, timers and iterator objects ([10-async.md](10-async.md)); POSIX signals; epoll for Linux sockets; Windows IOCP socket poller (`iocp.c`, #441); opt-in in-process EventPipe runtime events (`events.c`, `-DCSRT_RUNTIME_EVENTS`, #455) |
 | `console.c`, `pinvoke.c`, `bclmisc.c` | console input and stderr, `dlopen`-based library resolution and last-error capture for P/Invoke, `System.Array`/`Convert` helpers |
 | `decimal.c`, `datetime.c`, `int128.c` | the method tables of the boxed value types and the clocks; the arithmetic itself is C# |
 | `win32.c`, `wasi.c`, `windows-shims/` | the pthread subset and missing libc functions on Windows and WASI ([Platforms](#platforms)) |
 | `globalization/` | .NET's ICU shim ([19-globalization.md](19-globalization.md)) |
 
-### Number formatting and parsing (C#)
+### Number formatting and parsing (Framework IL + C#)
 
-Number formatting and parsing aren't in csrt anymore. They're corelib C#
-(`src/Csharpc/corelib/Number*.cs`, [ADR 0008](adr/0008-runtime-in-csharp.md)) and follow .NET's
-own algorithms; the culture-dependent parts (symbols, group sizes, patterns) come from the
-`NumberFormatInfo` of the provider or the current culture ([19 — Globalization](19-globalization.md)).
-With the invariant culture:
-
-- `double.ToString()` / `"R"` / `"G"`: the shortest digits that round-trip, from the Steele & White
-  / Burger & Dybvig free-format algorithm on exact big integers (`BigNum.cs`). Fixed notation is
-  used while the decimal exponent is at most 17 for `double` (9 for `float`) and at least −5;
-  otherwise scientific notation (`1E+18`, `1E-05`). Special values print as `NaN`, `Infinity`,
-  `-Infinity` and `-0`.
-- `F`/`E`/`N`/`P`/`C`/`G<n>` on doubles round the **exact** binary value, ties to even
-  (`0.125.ToString("F2") == "0.12"`). Custom formats first round doubles to 15 significant digits
-  (floats: 7), then round half up, as .NET does. Integers and decimals round half up and never
-  print `-0`.
-- Parsing is correctly rounded: Clinger's fast path when the digits and the power of ten are exact
-  doubles, otherwise an exact big-integer quotient with a sticky bit.
-
-Because the test oracle is real .NET ([05-testing.md](05-testing.md)), any divergence shows up as a
-test failure (`tests/samples/162_number_format`, `163_number_parse`).
+Number formatting and parsing aren't in csrt anymore. Since [ADR 0023](adr/0023-framework-il-first.md)
+(#426), formatting and parsing for integers, `Int128`/`UInt128`, `float`/`double`/`Half`, and `decimal`
+come directly from .NET's own `System.Number` IL (`src/Csharpc/upstream-types/System.Globalization.txt`,
+bridged by `src/Csharpc/corelib/NumberUpstream.cs`), with culture-dependent symbols, group sizes, and
+patterns supplied by `NumberFormatInfo` ([19 — Globalization](19-globalization.md)).
+`src/Csharpc/corelib/Number.Parsing.cs` retains only the small runtime helpers (`decimal`↔`double`,
+`Math.Round`, `Int128` glue) not served from CoreLib IL. Because the code is .NET's own `System.Number`
+(Dragonbox/Grisu/Ryu shortest round-trip formatting, Eisel-Lemire + big-integer exact parsing) and the
+test oracle is real .NET ([05-testing.md](05-testing.md)), edge cases match .NET directly
+(`tests/samples/162_number_format`, `163_number_parse`).
 
 ### Exceptions and stack traces
 
@@ -115,14 +105,18 @@ itself, on top of a thin native layer.
 ┌──────────────────────────────────────────────────────────────┐
 │ user code (C#)                                               │
 ├──────────────────────────────────────────────────────────────┤
-│ csharpc corelib (C#, src/Csharpc/corelib, compiled with the  │  collections, LINQ, strings, char,
-│ program; ADR 0008)                                           │  StringBuilder, number formatting and
-│                                                              │  parsing, decimal, BigInteger,
-│                                                              │  DateTime/TimeSpan, Math.Round, ...
+│ .NET Framework IL (CsharpcUpstream.dll + shared framework;   │  collections, LINQ, StringBuilder,
+│ ADR 0023)                                                    │  number/date formatting & parsing,
+│                                                              │  globalization, Regex, JSON, IO,
+│                                                              │  sockets, HTTP, TLS, crypto, Process
 ├──────────────────────────────────────────────────────────────┤
-│ csrt (C, src/runtime)                                        │  GC + allocator, unwinding/EH, threads,
-│                                                              │  async scheduler core, console + OS calls,
-│                                                              │  startup, type-system primitives
+│ csharpc corelib (C#, src/Csharpc/corelib; ADR 0008, 0015)    │  runtime contracts (UpstreamSupport),
+│                                                              │  reflection metadata, OS interop shims,
+│                                                              │  remaining CoreLib glue (DecimalOps...)
+├──────────────────────────────────────────────────────────────┤
+│ csrt (C, src/runtime; ADR 0017, 0024)                        │  GC + allocator, unwinding/EH, threads,
+│                                                              │  async scheduler core, IOCP, events,
+│                                                              │  console + OS calls, startup, type ABI
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -130,32 +124,36 @@ itself, on top of a thin native layer.
 
 - the GC and allocator (`gc.c`);
 - exception unwinding and messages (`eh.c`);
-- threads and monitors (`threads.c`) and the async scheduler core (`async.c`);
-- console I/O and syscalls (`console.c`, `csrt.c`);
+- threads and monitors (`threads.c`), the async scheduler core (`async.c`), Windows IOCP (`iocp.c`),
+  and opt-in EventPipe runtime events (`events.c`);
+- console I/O and syscalls (`console.c`, `csrt.c`, `signals.c`, `sockets.c`);
 - startup (`csrt_init`);
 - casts, interface dispatch and boxing method tables (`csrt.c`, `type.c`, `delegates.c`).
 
 Also in C: .NET's ICU shim (`globalization/`, System.Globalization.Native, see
-[19 — Globalization](19-globalization.md)). `Enum.Parse` moved to the C# corelib (`corelib/EnumRuntime.cs`, its integers parsed by CoreLib's own parser from IL, #426). The `decimal.c` and `datetime.c` files that remain only hold
-boxed method tables and the clocks.
+[19 — Globalization](19-globalization.md)). `Enum.Parse` lives in the C# corelib
+(`corelib/EnumRuntime.cs`, its integers parsed by CoreLib's own parser from IL, #426). The `decimal.c`,
+`datetime.c`, and `int128.c` files that remain only hold boxed method tables and the clocks.
 
-**Lives in C#:** library logic that is ordinary code:
+**Lives in Framework IL + C# corelib:**
 
-- number formatting and parsing (`Number.Formatting.cs`, `Number.Parsing.cs`, `Number.cs`, `BigNum.cs`);
-- the string operations codegen calls itself (`StringRuntime.cs`) and the ordinal case tables generated from
-  .NET (`OrdinalCasing.cs`, `UnicodeData.g.cs`, `tools/unicode`); `string`'s and `char`'s library members come
-  from CoreLib's IL (`upstream-types/System.String.txt`);
-- `StringBuilder` (`StringBuilder.cs`, .NET's chunk list and growth policy, so `GetChunks` and
-  `Capacity` match);
-- `decimal` (`DecimalOps.cs`) and `DateTime`/`TimeSpan` (`DateTimeOps.cs`); `BigInteger` is the framework's IL (System.Runtime.Numerics);
-- collections and LINQ.
+- **Framework IL (`CsharpcUpstream.dll` + `shared/Microsoft.NETCore.App/`, [ADR 0023](adr/0023-framework-il-first.md)):**
+  collections, LINQ, `StringBuilder`, `string`/`char` library members, `System.Number` formatting and
+  parsing, globalization, `DateTime`/`TimeSpan` formatting and parsing, `BigInteger`, `Guid`, `Convert`,
+  `System.IO`, `System.Text.Encoding`, `System.Text.RegularExpressions`, `System.Text.Json`, sockets,
+  `HttpClient`, TLS (`System.Net.Security`), cryptography (`System.Security.Cryptography`), processes, and pipes;
+- **C# corelib (`src/Csharpc/corelib`, [12-corelib.md](12-corelib.md)):** the runtime contract layer
+  (`UpstreamSupport.cs`, `UpstreamGlobalization.cs`, `UpstreamTracing.cs`, `UpstreamWindows.cs`),
+  OS interop shims (`SystemNative.cs`, `CryptoNative*.cs`, `Win32.cs`), compile-time reflection metadata,
+  `StringRuntime.cs`, `DecimalOps.cs`, `DateTimeOps.cs` (core arithmetic/calendars), and WASI fallbacks.
 
 How the two sides call each other:
 
-- **Compiler → C#.** Library members are implemented, in order of preference, by:
-  1. a corelib shadow (`[Shadows]`, `[ShadowMembers]`, `[ShadowInstance]`; [12-corelib.md](12-corelib.md));
-  2. an `Intrinsics.cs` entry (an LLVM intrinsic or a runtime call);
-  3. a `CSLLVM0002` "not supported" error.
+- **Compiler → Framework IL / C#.** Library members are resolved, in order of preference, by:
+  1. an `Intrinsics.cs` entry (an LLVM intrinsic or a runtime call);
+  2. a corelib shadow (`[Shadows]`, `[ShadowMembers]`, `[ShadowInstance]`; [12-corelib.md](12-corelib.md));
+  3. framework IL (`CsharpcUpstream.dll` for sliced CoreLib types, or the shared-framework assembly via `FrameworkIl`);
+  4. a `CSLLVM0002` "not supported" error.
 
   A runtime call whose function has moved to C# is redirected by `CodeGen/CoreLibRuntime.cs`, so
   call sites keep naming the old `csrt_*` symbol.
@@ -247,7 +245,7 @@ Measurements (local x86-64 machine, wasmtime 36 including its JIT compilation; b
 | nbody | 904 | 1102 | 36 | 63 |
 
 The module embeds what native executables load from libc at run time (wasi-libc: malloc, stdio,
-math). Hello world is about 65 KiB at -O2.
+math). Hello world is about 51 KiB at -O2 (CI budget 52,224 bytes in `tests/size/budgets/hello.txt`).
 
 ## Native hosting
 

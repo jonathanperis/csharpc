@@ -49,16 +49,17 @@ boundaries) and C# for the library surface ([ADR 0017](adr/0017-runtime-tiers.md
 1. **Faithful C# semantics.** A program's observable behavior must match .NET. The differential test
    suite ([05-testing.md](05-testing.md)) enforces this. When csharpc can't compile something
    correctly, it must refuse with a diagnostic (`CSLLVM0001`), never silently miscompile.
-2. **A drop-in toolchain, long term.** Existing .NET projects should build with csharpc unchanged:
-   `dotnet build`/`dotnet publish` integration (done), the BCL surface they use (a corelib written in
-   C#, growing), and eventually the NuGet packages they depend on (an IL front-end, see the roadmap).
+2. **A drop-in toolchain.** Existing .NET projects build with csharpc unchanged:
+   `dotnet build`/`dotnet publish` integration, the BCL surface (compiled primarily from .NET's own
+   framework IL over a thin C# corelib contract layer, [ADR 0023](adr/0023-framework-il-first.md)),
+   and NuGet packages / precompiled assemblies lowered through the IL front-end ([ADR 0010](adr/0010-il-frontend.md)).
 3. **Better than the original where it counts.** Smaller binaries, faster start-up, lower memory,
    competitive or better throughput, and stronger exploit mitigations by default — measured
    reproducibly against NativeAOT and the JIT, including the cases where csharpc loses.
-4. **As much C# as possible.** The compiler is C#; the library surface moves from the C bootstrap
-   runtime into a C# corelib compiled with each program; only the GC, unwinding, threads and the OS
-   boundary stay in C.
-5. **A complete, mature toolset for one target.** csharpc targets **.NET 11 (RC2 → GA) and C# 14**:
+4. **As much C# as possible.** The compiler is C#; the library surface comes from .NET's framework IL
+   and a C# corelib compiled with each program; only the GC, unwinding, threads and the OS
+   boundary stay in C ([ADR 0017](adr/0017-runtime-tiers.md)).
+5. **A complete, mature toolset for one target.** csharpc targets **.NET 11 GA and C# 14**:
    a fixed language version, library surface and Roslyn release, so the work can converge on
    completeness and polish instead of tracking moving targets.
 6. **Multi-platform evidence.** Linux x86-64 and ARM64, macOS ARM64 and Windows x64, plus WebAssembly (WASI) as a cross
@@ -92,8 +93,9 @@ benchmarks, documented trade-offs) matters more here than feature count.
 - **Real-world evidence:** unmodified Microsoft sample programs, measured against NativeAOT
   ([18-compatibility.md](18-compatibility.md)); NuGet packages and the program itself consumed through the IL
   front-end — a true drop-in; csharpc compiles itself.
-- **Still to do:** what each milestone lists as open ([06-roadmap.md](06-roadmap.md), state in
-  [20-status.md](20-status.md)), then the dotnet fork and TechEmpower through it.
+- **Still to do:** finish M7 (TechEmpower beating NativeAOT via standalone `csharpc`), then M8 (the
+  dotnet fork behind `PublishAot`) and M9 (TechEmpower through the fork) — see
+  [06-roadmap.md](06-roadmap.md) and [20-status.md](20-status.md).
 
 ## Further reading
 

@@ -27,6 +27,7 @@ Start with the [top-level README](../README.md) for what csharpc is and how to i
 | 19 | [Globalization](19-globalization.md) | Cultures via ICU, culture selection, invariant mode, size |
 | 20 | [Status](20-status.md) | Where the project stands and how to pick the work up |
 | 21 | [Ownership](21-ownership.md) | Who owns what: the corelib mapped against "upstream owns it" (issue #191), with `tools/il-first/ownership.sh` |
+| | [IL-first flip notes](il-first/) | Per-library measurement and flip records under [ADR 0023](adr/0023-framework-il-first.md) |
 | | [Contributing](CONTRIBUTING.md) | Reporting bugs, adding a test, CI, where things live |
 
 ## Architecture decision records
@@ -49,14 +50,16 @@ Start with the [top-level README](../README.md) for what csharpc is and how to i
 | [0014](adr/0014-compile-time.md) | Compile-time scale: a ReadyToRun compiler, parallel parsing/binding/CFGs (`-j`), machine code per module partition, bounded memory |
 | [0015](adr/0015-corelib-il.md) | The corelib compiled to IL once (cached) and lowered through the IL front-end (`--corelib il`, default) |
 | [0016](adr/0016-nativeaot-parity-and-end-state.md) | NativeAOT parity as the support target; csharpc as the AOT backend of a dotnet fork as the end state |
-| [0017](adr/0017-runtime-tiers.md) | The runtime in three tiers: ordinary C#, compiler-checked "systems C#" (GC, EH, threads), a minimal native floor |
+| [0017](adr/0017-runtime-tiers.md) | The runtime boundary: library code in C#, while GC, unwinding, threads and OS boundaries stay in C where C is the right tool |
 | [0018](adr/0018-reflection-metadata.md) | Member reflection over compile-time metadata, kept as NativeAOT keeps it |
 | [0019](adr/0019-dynamic.md) | `dynamic` bound at compile time with Roslyn, per run-time type, in a dispatch function per site |
 | [0020](adr/0020-concurrent-marking.md) | Mostly-concurrent marking behind `--gc-concurrent` |
 | [0021](adr/0021-finalizers.md) | Finalizers, `GC.SuppressFinalize`, and the `ObjectiveCMarshal` reference tracking |
-| [0022](adr/0022-tls.md) | TLS and X.509: the corelib over OpenSSL, not the framework's IL |
-| [0023](adr/0023-framework-il-first.md) | Framework IL first: hand-implement only the runtime-coupled core, compile the rest of the framework from its IL, per library by measurement (`CSHARPC_IL_FIRST`) |
-| [0024](adr/0024-runtime-boundary.md) | Where the runtime boundary sits: our C runtime, or NativeAOT's runtime with csharpc as the LLVM backend (a study; proposed) |
+| [0022](adr/0022-tls.md) | TLS and X.509: initially corelib over OpenSSL; superseded by its addenda to compile .NET's framework IL on Linux, macOS and Windows (WASI keeps copies) |
+| [0023](adr/0023-framework-il-first.md) | Framework IL first: hand-implement only the runtime-coupled core, compile the rest of the framework from its IL, per library by measurement |
+| [0024](adr/0024-runtime-boundary.md) | Where the runtime boundary sits: keep our C runtime (Boundary A), with approved C addenda for EventPipe and Windows IOCP |
+| [0025](adr/0025-optimizer-before-flips.md) | Optimizer before the remaining CoreLib flips: shared generics and optimizer passes first, then the big CoreLib flips |
+| [0026](adr/0026-shared-generics.md) | Canonical shared generic code for reference-type instantiations (on by default; `--no-shared-generics` opt-out) |
 
 The docs describe the code as it is. When a feature lands, update the feature matrix and the open bullets in
 [06-roadmap.md](06-roadmap.md), and the document of the area it touches.
