@@ -526,32 +526,46 @@ static void worker_loop(void) {
         tl_bulk = false;
         poll = !in_port;
 #endif
-        // Do not spin when active workers already cover all CPUs on concurrent multi-worker workloads
-        // (avoids starving epoll on 2-CPU hosts under concurrent connections), while keeping polling for
-        // solo-worker sequential/roundtrip patterns where one worker stays blocked outside the pool (SAEA).
+        // Do not busy-spin when active workers already cover all CPUs on concurrent multi-worker workloads
+        // (avoids starving epoll on 2-CPU hosts under concurrent connections), while keeping adaptive
+        // pause-polling for solo-worker sequential/roundtrip patterns where one worker stays blocked
+        // outside the pool (SAEA). When CPUs are busy or another worker is already polling, yield briefly
+        // instead of parking immediately in pthread_cond_wait: sched_yield hands the CPU directly to the
+        // I/O poller (.NET Sockets) and catches the next work batch without a futex sleep/wake cycle.
         int other_active = s_workers - s_idle - s_blocked - s_spinning - s_waking - 1;
         bool cpus_busy = other_active + 1 >= s_cpus && __atomic_load_n(&s_solo_streak, __ATOMIC_RELAXED) < 16;
-        if (!got && poll && s_pool_spin_ns > 0 && s_spinning == 0 && s_waking == 0 && !cpus_busy) {
-            // Poll before sleeping: under load the next item comes within microseconds.
-            // Adaptive, as .NET's spin-before-block: a poll that finds work restores the full budget, one that
-            // times out halves the next (down to 1/16). Where replies come faster than the budget (the /db
-            // levels the polling is for) it stays at 100 us; where they don't, a worker that kept polling burned
-            // a CPU the server needed (21.6 % of TechEmpower's fortunes profile, where NativeAOT's workers sleep).
+        if (!got && poll && s_pool_spin_ns > 0 && s_waking == 0 && s_spinning < s_cpus) {
+            bool pause_spin = !cpus_busy && s_spinning == 0;
             __atomic_store_n(&s_spinning, s_spinning + 1, __ATOMIC_RELEASE);
             int64_t budget = s_pool_spin_budget_ns;
             pthread_mutex_unlock(&s_qlock);
-            int64_t deadline = now_ns() + budget;
             bool found = true;
-            for (int i = 1; __atomic_load_n(&s_qcount, __ATOMIC_RELAXED) == 0 && __atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) == 0; i++) {
-                pool_cpu_relax();
-                if ((i & 31) == 0 && now_ns() >= deadline) { found = false; break; }
+            if (pause_spin) {
+                // Poll before sleeping: under load the next item comes within microseconds.
+                // Adaptive, as .NET's spin-before-block: a poll that finds work restores the full budget, one that
+                // times out halves the next (down to 1/16). Where replies come faster than the budget (the /db
+                // levels the polling is for) it stays at 100 us; where they don't, a worker that kept polling burned
+                // a CPU the server needed (21.6 % of TechEmpower's fortunes profile, where NativeAOT's workers sleep).
+                int64_t deadline = now_ns() + budget;
+                for (int i = 1; __atomic_load_n(&s_qcount, __ATOMIC_RELAXED) == 0 && __atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) == 0; i++) {
+                    pool_cpu_relax();
+                    if ((i & 31) == 0 && now_ns() >= deadline) { found = false; break; }
+                }
+            } else {
+#ifdef __clang__
+#pragma clang loop unroll(disable)
+#endif
+                for (int i = 0; i < 16 && __atomic_load_n(&s_qcount, __ATOMIC_RELAXED) == 0 && __atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) == 0; i++)
+                    sched_yield();
             }
             pthread_mutex_lock(&s_qlock);
-            __atomic_store_n(&s_spinning, s_spinning - 1, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_spinning, s_spinning - 1, __ATOMIC_SEQ_CST);
             got = dequeue_locked(&kind, &a, &b, &flow);
             if (!got) got = try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow);
-            if (got && found) s_pool_spin_budget_ns = s_pool_spin_ns;
-            else if (!found && budget > s_pool_spin_ns / 16) s_pool_spin_budget_ns = budget / 2;
+            if (pause_spin) {
+                if (got && found) s_pool_spin_budget_ns = s_pool_spin_ns;
+                else if (!found && budget > s_pool_spin_ns / 16) s_pool_spin_budget_ns = budget / 2;
+            }
         }
         int64_t sleep_start = 0;
         while (!got) {
@@ -600,7 +614,7 @@ static void worker_loop(void) {
         if (sleep_start && !cpus_busy && now_ns() - sleep_start < s_pool_spin_ns) s_pool_spin_budget_ns = s_pool_spin_ns;
         note_active_worker(&self, true);
         // More work than this thread takes and nobody polling for it: wake the next sleeper after unlocking.
-        unlock_and_signal((s_qcount > 0 || __atomic_load_n(&s_local_total, __ATOMIC_RELAXED) > 0) && s_spinning == 0 ? wake_worker_locked() : NULL);
+        unlock_and_signal((s_qcount > 0 || __atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST) > 0) && s_spinning == 0 ? wake_worker_locked() : NULL);
         csrt_tl_flow = flow;
         run_item(kind, a, b);
         if (*dirty) csrt_thread_threadpool_reset();
