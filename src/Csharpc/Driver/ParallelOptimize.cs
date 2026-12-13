@@ -264,7 +264,7 @@ public static class ParallelOptimize
                 foreach (var f in frontier)
                     foreach (var c in callees[f])
                         if (fnOwner[c] != p
-                            && (isHot ? Importable(functions[c], size[c]) : Ir.HasEnumAttribute(functions[c], "alwaysinline"))
+                            && (isHot ? Importable(functions[c], size[c]) : ColdImportable(functions[c]))
                             && imports[p].Add(c))
                             next.Add(c);
                 frontier = next;
@@ -409,21 +409,76 @@ public static class ParallelOptimize
         if (isPinned || Ir.HasEnumAttribute(fn, "alwaysinline")) return false;
         if (Ir.HasEnumAttribute(fn, "cold") || Ir.HasEnumAttribute(fn, "minsize") || Ir.HasEnumAttribute(fn, "optsize"))
             return true;
-        if (!name.StartsWith("_CN", StringComparison.Ordinal)) return false;
+        var def = MangledDefSpan(name);
+        if (def.IsEmpty) return false;
         foreach (var p in s_coldPatterns)
-            if (name.Contains(p, StringComparison.Ordinal)) return true;
+            if (def.Contains(p, StringComparison.Ordinal)) return true;
         return false;
+    }
+
+    /// <summary>
+    /// Returns the defining namespace/type/member prefix of a <c>_CN...E&lt;params&gt;</c> mangled name
+    /// (up to and including its closing <c>E</c>), excluding the parameter-type list so cold-type
+    /// patterns never match hot methods that merely take a cold type as a parameter.
+    /// </summary>
+    private static ReadOnlySpan<char> MangledDefSpan(string name)
+    {
+        if (!name.StartsWith("_CN", StringComparison.Ordinal)) return ReadOnlySpan<char>.Empty;
+        int pos = 3, depth = 1;
+        while (pos < name.Length)
+        {
+            var c = name[pos];
+            if (char.IsAsciiDigit(c))
+            {
+                if (!SkipLengthPrefixedUtf8(name, ref pos)) return ReadOnlySpan<char>.Empty;
+            }
+            else if (c is 'I' or 'N')
+            {
+                depth++;
+                pos++;
+            }
+            else if (c == 'E')
+            {
+                pos++;
+                if (--depth == 0) return name.AsSpan(0, pos);
+            }
+            else
+            {
+                pos++;
+            }
+        }
+        return ReadOnlySpan<char>.Empty;
+    }
+
+    private static bool SkipLengthPrefixedUtf8(string name, ref int pos)
+    {
+        long bytes = 0;
+        while (pos < name.Length && char.IsAsciiDigit(name[pos]))
+        {
+            bytes = bytes * 10 + (name[pos++] - '0');
+            if (bytes > (long)(name.Length - pos) * 3) return false;
+        }
+        if (bytes <= 0) return false;
+        while (bytes > 0 && pos < name.Length)
+        {
+            var c = name[pos];
+            if (c < 0x80) { bytes -= 1; pos++; }
+            else if (c < 0x800) { bytes -= 2; pos++; }
+            else if (char.IsHighSurrogate(c) && pos + 1 < name.Length && char.IsLowSurrogate(name[pos + 1])) { bytes -= 4; pos += 2; }
+            else { bytes -= 3; pos++; }
+        }
+        return bytes == 0;
     }
 
     private static readonly string[] s_coldPatterns =
     [
-        "11ThrowHelper", "4cctorE", "2SR",
+        "11ThrowHelper", "5cctorE", "2SR",
         "11Diagnostics5Debug", "11Diagnostics8Contract",
         "EventSource", "EtwProvider", "11Diagnostics7Tracing", "11Diagnostics7Metrics",
         "16DiagnosticSource", "10Extensions13Configuration",
         "13ConsoleLogger", "11DebugLogger", "14EventLogLogger", "17EventSourceLogger",
         "14LoggingBuilder", "13LoggerFactory",
-        "10Extensions7Hosting", "20GenericWebHostBuilder", "20GenericWebHostService", "14WebHostOptions",
+        "10Extensions7Hosting", "21GenericWebHostBuilder", "21GenericWebHostService", "14WebHostOptions",
         "10AspNetCore12Certificates", "10AspNetCore14DataProtection", "26KestrelConfigurationLoader",
         "14ComponentModel", "12Transactions", "7Runtime13Serialization",
         "11CultureData", "12CalendarData", "10IdnMapping", "12TimeZoneInfo",
@@ -552,6 +607,12 @@ public static class ParallelOptimize
         !Ir.HasEnumAttribute(fn, "presplitcoroutine") && !Ir.HasEnumAttribute(fn, "noinline") && !Ir.HasEnumAttribute(fn, "optnone")
         && (Ir.HasEnumAttribute(fn, "alwaysinline")
             || (!Ir.HasEnumAttribute(fn, "cold") && !Ir.HasEnumAttribute(fn, "minsize") && size <= ImportInstructions));
+
+    private static bool ColdImportable(LLVMValueRef fn) =>
+        Ir.HasEnumAttribute(fn, "alwaysinline")
+        && !Ir.HasEnumAttribute(fn, "presplitcoroutine")
+        && !Ir.HasEnumAttribute(fn, "noinline")
+        && !Ir.HasEnumAttribute(fn, "optnone");
 
     private static unsafe bool IsCopyableConstant(LLVMValueRef g)
     {
