@@ -207,6 +207,7 @@ static csrt_Array* s_queue;     // ring buffer of (kind, a, b, flow)
 static int64_t s_qhead, s_qcount;
 static int s_workers, s_idle, s_blocked;   // pool workers; idle (waiting for work); blocked in Wait
 static int s_spinning;                     // workers polling the queue before they sleep
+static int s_pausing;                      // workers in the adaptive pause-spin (at most 1; guarded by s_qlock)
 static int s_cpus;                         // logical CPUs at pool startup (caps polling when workers already saturate CPUs)
 static void* s_last_worker;                // Sleeper* of the worker that dequeued last
 static int s_solo_streak;                  // consecutive dequeues by the same worker (capped at 16)
@@ -535,8 +536,9 @@ static void worker_loop(void) {
         int other_active = s_workers - s_idle - s_blocked - s_spinning - s_waking - 1;
         bool cpus_busy = other_active + 1 >= s_cpus && __atomic_load_n(&s_solo_streak, __ATOMIC_RELAXED) < 16;
         if (!got && poll && s_pool_spin_ns > 0 && s_waking == 0 && s_spinning < s_cpus) {
-            bool pause_spin = !cpus_busy && s_spinning == 0;
+            bool pause_spin = !cpus_busy && s_pausing == 0;
             __atomic_store_n(&s_spinning, s_spinning + 1, __ATOMIC_RELEASE);
+            if (pause_spin) s_pausing++;
             int64_t budget = s_pool_spin_budget_ns;
             pthread_mutex_unlock(&s_qlock);
             bool found = true;
@@ -559,6 +561,7 @@ static void worker_loop(void) {
                     sched_yield();
             }
             pthread_mutex_lock(&s_qlock);
+            if (pause_spin) s_pausing--;
             __atomic_store_n(&s_spinning, s_spinning - 1, __ATOMIC_SEQ_CST);
             got = dequeue_locked(&kind, &a, &b, &flow);
             if (!got) got = try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow);
