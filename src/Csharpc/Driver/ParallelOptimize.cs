@@ -406,11 +406,10 @@ public static class ParallelOptimize
 
     private static bool IsColdFunction(LLVMValueRef fn, string name, bool isPinned)
     {
-        if (isPinned) return false;
+        if (isPinned || Ir.HasEnumAttribute(fn, "alwaysinline")) return false;
         if (Ir.HasEnumAttribute(fn, "cold") || Ir.HasEnumAttribute(fn, "minsize") || Ir.HasEnumAttribute(fn, "optsize"))
             return true;
         if (!name.StartsWith("_CN", StringComparison.Ordinal)) return false;
-        if (name.Contains("9IsEnabled", StringComparison.Ordinal)) return false;
         foreach (var p in s_coldPatterns)
             if (name.Contains(p, StringComparison.Ordinal)) return true;
         return false;
@@ -418,19 +417,20 @@ public static class ParallelOptimize
 
     private static readonly string[] s_coldPatterns =
     [
-        "11ThrowHelper", "9Exception", "4cctorE", "2SR",
+        "11ThrowHelper", "4cctorE", "2SR",
         "11Diagnostics5Debug", "11Diagnostics8Contract",
         "EventSource", "EtwProvider", "11Diagnostics7Tracing", "11Diagnostics7Metrics",
-        "16DiagnosticSource", "10Extensions7Logging", "10Extensions13Configuration",
-        "10Extensions7Hosting", "10AspNetCore7Hosting", "10AspNetCore12Certificates",
-        "10AspNetCore14DataProtection", "26KestrelConfigurationLoader",
-        "14ComponentModel", "12Transactions", "10Reflection", "7Runtime13Serialization",
+        "16DiagnosticSource", "10Extensions13Configuration",
+        "13ConsoleLogger", "11DebugLogger", "14EventLogLogger", "17EventSourceLogger",
+        "14LoggingBuilder", "13LoggerFactory",
+        "10Extensions7Hosting", "20GenericWebHostBuilder", "20GenericWebHostService", "14WebHostOptions",
+        "10AspNetCore12Certificates", "10AspNetCore14DataProtection", "26KestrelConfigurationLoader",
+        "14ComponentModel", "12Transactions", "7Runtime13Serialization",
         "11CultureData", "12CalendarData", "10IdnMapping", "12TimeZoneInfo",
         "3Xml", "7Drawing", "7Formats4Asn1", "12Cryptography4X509", "12Cryptography4Pkcs",
         "7Console", "7Process", "15FileVersionInfo", "13TypeConverter", "14TypeDescriptor",
         "15DataAnnotations", "7CodeDom", "4Linq11Expressions",
-        "25TypeInfoMappingCollection", "17ResolverFactories", "11LogMessages",
-        "29NpgsqlConnectionStringBuilder",
+        "25TypeInfoMappingCollection", "17ResolverFactories", "29NpgsqlConnectionStringBuilder",
     ];
 
     private static void MarkColdOptSize(LLVMModuleRef m, LLVMContextRef context)
