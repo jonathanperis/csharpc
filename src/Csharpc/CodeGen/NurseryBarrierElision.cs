@@ -8,8 +8,11 @@ namespace Csharpc.CodeGen;
 /// optimization proved redundant:
 ///   * stores of constants (null, literals, globals) exposed by inlining or SCCP,
 ///   * stores into root addresses (allocas from inlined out/ref structs or HeapToStack, globals),
-///   * stores into freshly allocated objects with no intervening GC safepoint (still young, or in
-///     a pre-dirtied old cache word / dirty large object).
+///   * stores into freshly allocated small objects (in tl_cache, <= LargeLimit) with no intervening
+///     GC safepoint: either the chunk is young, or gc.c re-dirties every active tl_cache claimed
+///     word after every collection even if another thread preemptively triggers GC before the store.
+///     Large objects (> LargeLimit) are excluded because another thread's GC clears obj->dirty and
+///     g_large_cards without re-dirtying them.
 ///
 /// csrt_gc_write calls are replaced with plain stores; csrt_gc_cards_dirty calls on roots or fresh
 /// allocations are erased. Functions where an alloca barrier was removed get a targeted SROA/DSE
@@ -17,10 +20,8 @@ namespace Csharpc.CodeGen;
 /// </summary>
 public static class NurseryBarrierElision
 {
-    private static readonly HashSet<string> s_allocators =
-        ["csrt_alloc", "csrt_alloc_noclear", "csrt_new_array", "csrt_new_array_primitive",
-         "csrt_new_array_primitive_noclear", "csrt_string_alloc_checked", "csrt_string_alloc_zeroed",
-         "csharpc.alloc.h2s"];
+    /// <summary>Matches LARGE_LIMIT in src/runtime/gc.c; only small tl_cache allocations stay protected across preemptive collections.</summary>
+    private const ulong LargeLimit = 8208;
 
     private const string Marker = "/* csrt.fresh */";
 
@@ -185,28 +186,45 @@ public static class NurseryBarrierElision
         return address;
     }
 
-    private static bool IsFreshAllocation(LLVMValueRef value)
+    private static bool IsFreshSmallAllocation(LLVMValueRef value)
     {
         if (LLVMIsAInstruction(value).IsNull) return false;
         var op = LLVMGetInstructionOpcode(value);
         if (op is not (LLVMOpcode.Call or LLVMOpcode.Invoke)) return false;
+        // gc.c emits /* csrt.fresh */ under --gc-nursery ONLY on small tl_cache slots (never large objects).
         if (op == LLVMOpcode.Call && IsMarker(value)) return true;
         var callee = LLVMIsAFunction(LLVMGetCalledValue(value));
         if (callee.IsNull) return false;
         var name = LLVMGetValueName(callee);
         if (name.StartsWith("__csp_", StringComparison.Ordinal)) name = name[6..];
-        return s_allocators.Contains(name);
+        if (name is "csrt_alloc" or "csrt_alloc_noclear" or "csharpc.alloc.h2s")
+        {
+            if (LLVMGetNumArgOperands(value) < 2) return false;
+            var sz = LLVMIsAConstantInt(LLVMGetOperand(value, 1));
+            return !sz.IsNull && LLVMConstIntGetSExtValue(sz) is > 0 and <= (long)LargeLimit;
+        }
+        if (name == "csrt_new_array")
+        {
+            if (LLVMGetNumArgOperands(value) < 2) return false;
+            var elem = LLVMIsAConstantInt(LLVMGetOperand(value, 0));
+            var len = LLVMIsAConstantInt(LLVMGetOperand(value, 1));
+            if (elem.IsNull || len.IsNull) return false;
+            var e = LLVMConstIntGetSExtValue(elem);
+            var l = LLVMConstIntGetSExtValue(len);
+            return e >= 0 && l >= 0 && (l == 0 || (ulong)e <= (LargeLimit - 16) / (ulong)l);
+        }
+        return false;
     }
 
     /// <summary>
-    /// True when <paramref name="dst"/> points inside a freshly allocated object created on a
+    /// True when <paramref name="dst"/> points inside a freshly allocated small object created on a
     /// unique-predecessor chain ending at <paramref name="call"/> with no intervening instruction
-    /// that can trigger a GC collection.
+    /// that can trigger a GC collection (or refill tl_cache).
     /// </summary>
     private static bool IsFreshWithoutSafepoint(LLVMValueRef dst, LLVMValueRef call, Func<LLVMValueRef, Dictionary<IntPtr, LLVMBasicBlockRef>> getUniquePreds)
     {
         var alloc = PeelPointer(dst);
-        if (!IsFreshAllocation(alloc)) return false;
+        if (!IsFreshSmallAllocation(alloc)) return false;
         var bb = LLVMGetInstructionParent(call);
         var fn = LLVMGetBasicBlockParent(bb);
         if (LLVMGetBasicBlockParent(LLVMGetInstructionParent(alloc)).Handle != fn.Handle) return false;

@@ -1577,7 +1577,13 @@ __attribute__((noinline)) CSRT_MINSIZE static void* alloc_large_slow(size_t size
 static inline void* gc_alloc(size_t size, bool clear) {
     if (__builtin_expect(size > LARGE_LIMIT, 0)) {
         void* large = alloc_large_slow(size, clear);
+#if CSRT_HAS_CONCURRENT
+        // Under --gc-concurrent, large objects allocate black during a cycle so ConcurrentBarrierElision
+        // can still elide logging stores of them. Under --gc-nursery, large objects are NOT kept in
+        // tl_cache and another thread's preemptive minor GC clears obj->dirty/g_large_cards without
+        // re-dirtying them, so NurseryBarrierElision must never treat large allocations as fresh.
         FRESH(large);
+#endif
         return large;
     }
     uint32_t cls = size_class_of(size);
