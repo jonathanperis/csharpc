@@ -51,8 +51,14 @@ public static class RuntimeLto
                         + "The C compiler that wrote it is probably newer than libLLVM (Apple clang, or a clang from another LLVM): "
                         + "set CSHARPC_CC (or --cc) to a clang from the same LLVM as libLLVM"
                         + (Native.LoadedLibraryPath is { } library ? $" ({library})" : "") + ", e.g. $(brew --prefix llvm@18)/bin/clang.");
+                var existingDefs = new HashSet<nint>();
+                for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+                    if (LLVMIsDeclaration(fn) == 0) existingDefs.Add(fn.Handle);
                 if (LLVMLinkModules2(module.Ref, runtime) != 0) // consumes `runtime`
                     throw new InvalidOperationException($"failed to link runtime bitcode '{path}'");
+                for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+                    if (LLVMIsDeclaration(fn) == 0 && !existingDefs.Contains(fn.Handle))
+                        context.NoteNanGuardCandidate(fn);
             }
             finally { LLVMDisposeMemoryBuffer(buffer); }
         }

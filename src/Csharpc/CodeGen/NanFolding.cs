@@ -411,12 +411,15 @@ public static partial class NanFolding
     }
 
     /// <summary>Guards every floating-point operation that could fold to a NaN (see the type's summary); before the optimizer.</summary>
-    public static int Guard(LLVMModuleRef module)
+    public static int Guard(LLVMModuleRef module, IReadOnlySet<nint>? candidateFunctions = null, IReadOnlySet<nint>? extraCandidateFunctions = null)
     {
         var targets = new List<(LLVMValueRef Inst, uint Operands, bool Remainder)>();
         var noinlineKind = LLVMGetEnumAttributeKindForName("noinline", 8);
         for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
         {
+            if (candidateFunctions is not null && !candidateFunctions.Contains(fn.Handle)
+                && (extraCandidateFunctions is null || !extraCandidateFunctions.Contains(fn.Handle)))
+                continue;
             var firstBb = LLVMGetFirstBasicBlock(fn);
             if (firstBb.IsNull) continue;
             var seesCallersConstants = LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, noinlineKind).Handle == 0;

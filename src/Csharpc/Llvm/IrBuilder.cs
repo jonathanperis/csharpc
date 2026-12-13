@@ -11,8 +11,11 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     public LLVMBasicBlockRef InsertBlock => LLVMGetInsertBlock(Ref);
     public bool CurrentBlockTerminated => InsertBlock.HasTerminator;
 
-    public LLVMBasicBlockRef AppendBlock(LLVMValueRef fn, string name) =>
-        LLVMAppendBasicBlockInContext(Context.Ref, fn, name);
+    public unsafe LLVMBasicBlockRef AppendBlock(LLVMValueRef fn, string name)
+    {
+        if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMAppendBasicBlockInContextPtr(Context.Ref, fn, empty); }
+        return LLVMAppendBasicBlockInContext(Context.Ref, fn, name);
+    }
 
     public void PositionAtEnd(LLVMBasicBlockRef block) => LLVMPositionBuilderAtEnd(Ref, block);
     public void PositionBefore(LLVMValueRef instruction) => LLVMPositionBuilderBefore(Ref, instruction);
@@ -63,7 +66,7 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
                 return result;
             }
             default:
-                return LLVMBuildCast(Ref, LLVMOpcode.BitCast, value, type, "");
+                return Cast(LLVMOpcode.BitCast, value, type);
         }
     }
     public LLVMValueRef RetVoid() => LLVMBuildRetVoid(Ref);
@@ -86,23 +89,27 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
             && Csharpc.CodeGen.NanFolding.LiteralIdentity(op, lhs, rhs) is var (identity, negate) && !identity.IsNull)
             return negate ? FNeg(identity) : identity;
         LLVMValueRef result;
-        if (name.Length == 0) { fixed (byte* empty = "\0"u8) result = LLVMBuildBinOpPtr(Ref, op, lhs, rhs, empty); }
+        if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) result = LLVMBuildBinOpPtr(Ref, op, lhs, rhs, empty); }
         else result = LLVMBuildBinOp(Ref, op, lhs, rhs, name);
         // Two constant operands: LLVM folded it, with its own NaN rules rather than the target's (#538).
-        return op is LLVMOpcode.FAdd or LLVMOpcode.FSub or LLVMOpcode.FMul or LLVMOpcode.FDiv or LLVMOpcode.FRem && LLVMIsAInstruction(result).IsNull
-            ? Csharpc.CodeGen.NanFolding.FixFolded(result, op == LLVMOpcode.FRem, lhs, rhs) : result;
+        if (op is LLVMOpcode.FAdd or LLVMOpcode.FSub or LLVMOpcode.FMul or LLVMOpcode.FDiv or LLVMOpcode.FRem)
+        {
+            if (LLVMIsAInstruction(result).IsNull) return Csharpc.CodeGen.NanFolding.FixFolded(result, op == LLVMOpcode.FRem, lhs, rhs);
+            Context.NoteNanGuardCandidate(LLVMGetBasicBlockParent(InsertBlock));
+        }
+        return result;
     }
     public unsafe LLVMValueRef Neg(LLVMValueRef v) { fixed (byte* empty = "\0"u8) return LLVMBuildNegPtr(Ref, v, empty); }
     public unsafe LLVMValueRef FNeg(LLVMValueRef v) { fixed (byte* empty = "\0"u8) return LLVMBuildFNegPtr(Ref, v, empty); }
     public unsafe LLVMValueRef Not(LLVMValueRef v) { fixed (byte* empty = "\0"u8) return LLVMBuildNotPtr(Ref, v, empty); }
     public unsafe LLVMValueRef ICmp(LLVMIntPredicate op, LLVMValueRef lhs, LLVMValueRef rhs, string name = "")
     {
-        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildICmpPtr(Ref, op, lhs, rhs, empty); }
+        if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildICmpPtr(Ref, op, lhs, rhs, empty); }
         return LLVMBuildICmp(Ref, op, lhs, rhs, name);
     }
     public unsafe LLVMValueRef FCmp(LLVMRealPredicate op, LLVMValueRef lhs, LLVMValueRef rhs, string name = "")
     {
-        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildFCmpPtr(Ref, op, lhs, rhs, empty); }
+        if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildFCmpPtr(Ref, op, lhs, rhs, empty); }
         return LLVMBuildFCmp(Ref, op, lhs, rhs, name);
     }
     // A float the builder folds from constant bits is held as .NET holds a float constant: a signaling NaN quieted (#551).
@@ -110,8 +117,12 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     {
         LLVMValueRef cast;
         fixed (byte* empty = "\0"u8) cast = LLVMBuildCastPtr(Ref, op, value, dest, empty);
-        return op == LLVMOpcode.BitCast && value.Type.Kind == LLVMTypeKind.Integer
-            ? Csharpc.CodeGen.NanFolding.QuietScalarFloat(cast) : cast;
+        if (op == LLVMOpcode.BitCast && dest.Handle == Context.F32.Handle && value.Type.Kind == LLVMTypeKind.Integer)
+        {
+            if (LLVMIsAInstruction(cast).IsNull) return Csharpc.CodeGen.NanFolding.QuietScalarFloat(cast);
+            Context.NoteNanGuardCandidate(LLVMGetBasicBlockParent(InsertBlock));
+        }
+        return cast;
     }
     public unsafe LLVMValueRef Select(LLVMValueRef cond, LLVMValueRef then, LLVMValueRef @else)
     {
@@ -121,8 +132,14 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     // Vectors
     public unsafe LLVMValueRef ExtractElement(LLVMValueRef vector, LLVMValueRef index)
     {
-        fixed (byte* empty = "\0"u8)
-            return Csharpc.CodeGen.NanFolding.QuietScalarFloat(LLVMBuildExtractElementPtr(Ref, vector, index, empty));
+        LLVMValueRef elem;
+        fixed (byte* empty = "\0"u8) elem = LLVMBuildExtractElementPtr(Ref, vector, index, empty);
+        if (elem.Type.Handle == Context.F32.Handle)
+        {
+            if (LLVMIsAInstruction(elem).IsNull) return Csharpc.CodeGen.NanFolding.QuietScalarFloat(elem);
+            Context.NoteNanGuardCandidate(LLVMGetBasicBlockParent(InsertBlock));
+        }
+        return elem;
     }
     public unsafe LLVMValueRef InsertElement(LLVMValueRef vector, LLVMValueRef element, LLVMValueRef index)
     {
@@ -136,26 +153,26 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     // Aggregates (structs, Nullable<T>, ValueTuple)
     public unsafe LLVMValueRef ExtractValue(LLVMValueRef aggregate, uint index, string name = "")
     {
-        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildExtractValuePtr(Ref, aggregate, index, empty); }
+        if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildExtractValuePtr(Ref, aggregate, index, empty); }
         return LLVMBuildExtractValue(Ref, aggregate, index, name);
     }
     public unsafe LLVMValueRef InsertValue(LLVMValueRef aggregate, LLVMValueRef element, uint index, string name = "")
     {
-        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildInsertValuePtr(Ref, aggregate, element, index, empty); }
+        if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildInsertValuePtr(Ref, aggregate, element, index, empty); }
         return LLVMBuildInsertValue(Ref, aggregate, element, index, name);
     }
 
     // Memory
     public unsafe LLVMValueRef Alloca(LLVMTypeRef type, string? name = "")
     {
-        if (string.IsNullOrEmpty(name)) { fixed (byte* empty = "\0"u8) return LLVMBuildAllocaPtr(Ref, type, empty); }
+        if (Context.DiscardValueNames || string.IsNullOrEmpty(name)) { fixed (byte* empty = "\0"u8) return LLVMBuildAllocaPtr(Ref, type, empty); }
         return LLVMBuildAlloca(Ref, type, name); // synthesized locals (e.g. lock's lockTaken) have null names
     }
 
     public unsafe LLVMValueRef Load(LLVMTypeRef type, LLVMValueRef ptr, string name = "")
     {
         LLVMValueRef load;
-        if (name.Length == 0) { fixed (byte* empty = "\0"u8) load = LLVMBuildLoad2Ptr(Ref, type, ptr, empty); }
+        if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) load = LLVMBuildLoad2Ptr(Ref, type, ptr, empty); }
         else load = LLVMBuildLoad2(Ref, type, ptr, name);
         if (type.Handle == Context.F32.Handle) Context.NoteFloatLoad(LLVMGetBasicBlockParent(InsertBlock));
         var align = Context.SpecialAlignment(type);
@@ -173,14 +190,14 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     }
     public unsafe LLVMValueRef StructGep(LLVMTypeRef type, LLVMValueRef ptr, uint index, string name = "")
     {
-        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildStructGEP2Ptr(Ref, type, ptr, index, empty); }
+        if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildStructGEP2Ptr(Ref, type, ptr, index, empty); }
         return LLVMBuildStructGEP2(Ref, type, ptr, index, name);
     }
     public unsafe LLVMValueRef InBoundsGep(LLVMTypeRef type, LLVMValueRef ptr, ReadOnlySpan<LLVMValueRef> indices, string name = "")
     {
         fixed (LLVMValueRef* p = indices)
         {
-            if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildInBoundsGEP2Ptr(Ref, type, ptr, p, (uint)indices.Length, empty); }
+            if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildInBoundsGEP2Ptr(Ref, type, ptr, p, (uint)indices.Length, empty); }
             var utf8 = System.Text.Encoding.UTF8.GetByteCount(name);
             Span<byte> buf = utf8 < 128 ? stackalloc byte[utf8 + 1] : new byte[utf8 + 1];
             System.Text.Encoding.UTF8.GetBytes(name, buf);
@@ -194,7 +211,7 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     {
         fixed (LLVMValueRef* p = indices)
         {
-            if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildGEP2Ptr(Ref, type, ptr, p, (uint)indices.Length, empty); }
+            if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildGEP2Ptr(Ref, type, ptr, p, (uint)indices.Length, empty); }
             var utf8 = System.Text.Encoding.UTF8.GetByteCount(name);
             Span<byte> buf = utf8 < 128 ? stackalloc byte[utf8 + 1] : new byte[utf8 + 1];
             System.Text.Encoding.UTF8.GetBytes(name, buf);
@@ -224,11 +241,17 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     {
         LLVMValueRef result;
         var unwind = MayThrow?.Invoke(fn) == false ? default : UnwindHook is { } hook ? hook(UnwindDest) : UnwindDest;
+        if (LLVMGetIntrinsicID(fn) != 0)
+        {
+            var retTy = LLVMGetReturnType(fnType);
+            if (retTy.Kind is LLVMTypeKind.Float or LLVMTypeKind.Double or LLVMTypeKind.Vector)
+                Context.NoteNanGuardCandidate(LLVMGetBasicBlockParent(InsertBlock));
+        }
         fixed (LLVMValueRef* ap = args)
         {
             if (unwind.IsNull)
             {
-                if (name.Length == 0) { fixed (byte* empty = "\0"u8) result = LLVMBuildCall2Ptr(Ref, fnType, fn, ap, (uint)args.Length, empty); }
+                if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) result = LLVMBuildCall2Ptr(Ref, fnType, fn, ap, (uint)args.Length, empty); }
                 else
                 {
                     var utf8 = System.Text.Encoding.UTF8.GetByteCount(name);
@@ -240,8 +263,8 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
             }
             else
             {
-                var normal = LLVMAppendBasicBlockInContext(Context.Ref, LLVMGetBasicBlockParent(InsertBlock), "invoke.cont");
-                if (name.Length == 0) { fixed (byte* empty = "\0"u8) result = LLVMBuildInvoke2Ptr(Ref, fnType, fn, ap, (uint)args.Length, normal, unwind, empty); }
+                var normal = AppendBlock(LLVMGetBasicBlockParent(InsertBlock), "invoke.cont");
+                if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) result = LLVMBuildInvoke2Ptr(Ref, fnType, fn, ap, (uint)args.Length, normal, unwind, empty); }
                 else
                 {
                     var utf8 = System.Text.Encoding.UTF8.GetByteCount(name);
@@ -270,7 +293,7 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
 
     public unsafe LLVMValueRef Phi(LLVMTypeRef type, string name = "")
     {
-        if (name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildPhiPtr(Ref, type, empty); }
+        if (Context.DiscardValueNames || name.Length == 0) { fixed (byte* empty = "\0"u8) return LLVMBuildPhiPtr(Ref, type, empty); }
         return LLVMBuildPhi(Ref, type, name);
     }
 

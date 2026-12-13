@@ -21,8 +21,8 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
 
     private static readonly string[] PortedCFlags = ["-DNDEBUG"];
     private string[] RuntimeCFlags => target.IsWasm
-        ? [.. WasmRuntimeCFlags, .. Hardening.RuntimeCFlags(options.Hardening, target, lld: false), .. NurseryRuntimeCFlags, .. EventsRuntimeCFlags, .. ExtraRuntimeCFlags]
-        : [.. BaseRuntimeCFlags, .. SysrootFlags, .. (target.IsWindows ? WindowsRuntimeCFlags : []), .. Hardening.RuntimeCFlags(options.Hardening, target, SegmentMarkersLinked), .. SanitizerFlags, .. NurseryRuntimeCFlags, .. EventsRuntimeCFlags, .. SharedLibraryRuntimeCFlags, .. ExtraRuntimeCFlags];
+        ? [.. WasmRuntimeCFlags, .. Hardening.RuntimeCFlags(options.Hardening, target, lld: false), .. NurseryRuntimeCFlags, .. ExtraRuntimeCFlags]
+        : [.. BaseRuntimeCFlags, .. SysrootFlags, .. (target.IsWindows ? WindowsRuntimeCFlags : []), .. Hardening.RuntimeCFlags(options.Hardening, target, SegmentMarkersLinked), .. SanitizerFlags, .. NurseryRuntimeCFlags, .. SharedLibraryRuntimeCFlags, .. ExtraRuntimeCFlags];
 
     /// <summary>$CSHARPC_RUNTIME_CFLAGS: extra flags for the runtime, e.g. -DCSRT_ALLOC_PROFILE (gc.c) when profiling.</summary>
     private static string[] ExtraRuntimeCFlags =>
@@ -99,7 +99,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     private static string RuntimeDir => Path.Combine(AppContext.BaseDirectory, "runtime");
 
     /// <summary>Compiles every src/runtime/*.c once per (sources, target, cc) and caches the objects.</summary>
-    public string[] RuntimeObjects(string triple) => CompileRuntime(triple, bitcode: false);
+    public string[] RuntimeObjects(string triple) => CompileRuntime(triple, bitcode: false).Outputs;
 
     /// <summary>
     /// The runtime as LLVM bitcode, for whole-program LTO: linked into the program module before
@@ -109,8 +109,8 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     {
         // The per-file bitcode is merged once into a single cached module, so each compile parses
         // and links one file instead of ~20 (link-runtime time roughly halves).
-        var parts = CompileRuntime(triple, bitcode: true);
-        var merged = Path.Combine(Path.GetDirectoryName(parts[0])!, "runtime-merged-" + Path.GetFileNameWithoutExtension(parts[0]).Split('-')[^1] + ".bc");
+        var (parts, mergedHash) = CompileRuntime(triple, bitcode: true);
+        var merged = Path.Combine(Path.GetDirectoryName(parts[0])!, "runtime-merged-" + mergedHash + ".bc");
         if (!File.Exists(merged))
         {
             var tmp = merged + "." + Environment.ProcessId + ".tmp";
@@ -120,32 +120,39 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         return [merged];
     }
 
-    private string[] CompileRuntime(string triple, bool bitcode)
+    private (string[] Outputs, string MergedHash) CompileRuntime(string triple, bool bitcode)
     {
         if (!Directory.Exists(RuntimeDir)) throw new FileNotFoundException($"csharpc runtime not found at '{RuntimeDir}'");
         // Subdirectories hold ported native code (globalization/: .NET's System.Globalization.Native).
         var files = Directory.GetFiles(RuntimeDir, "*", SearchOption.AllDirectories).Where(f => f.EndsWith(".c") || f.EndsWith(".h")).Order(StringComparer.Ordinal).ToArray();
-        // Key the cache on everything that affects the output, including the flags below.
-        var hashInput = string.Concat(files.Select(File.ReadAllText)) + triple + CC + string.Join(' ', RuntimeCFlags) + string.Join(' ', PortedCFlags) + (bitcode ? "bc" : "o");
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(hashInput)))[..16].ToLowerInvariant();
+        var contents = files.ToDictionary(f => f, File.ReadAllText, StringComparer.Ordinal);
+        // Key the cache on everything that affects the output, including the flags below. Files that don't include events.h
+        // share their cached bitcode/objects across EventSourceSupport=false and true, avoiding recompiling all 17 C files.
+        var baseHashInput = string.Concat(files.Select(f => contents[f])) + triple + CC + string.Join(' ', RuntimeCFlags) + string.Join(' ', PortedCFlags) + (bitcode ? "bc" : "o");
+        var baseHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(baseHashInput)))[..16].ToLowerInvariant();
+        var eventsFlags = EventsRuntimeCFlags;
+        var eventsHash = eventsFlags.Length == 0 ? baseHash
+            : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(baseHashInput + " " + string.Join(' ', eventsFlags))))[..16].ToLowerInvariant();
         var cacheDir = CacheDir;
 
         List<string> outputs = [];
-        List<(string Source, string Output)> missing = [];
+        List<(string Source, string Output, string[] ExtraFlags)> missing = [];
         // WASI has no dynamic loading, so no ICU: programs run in invariant globalization mode there and the
         // ICU shim isn't built (the corelib's Interop.Globalization has stubs for it).
         foreach (var source in files.Where(f => f.EndsWith(".c")
                      && Path.GetFileName(Path.GetDirectoryName(f)) != WindowsShimsDirectory
                      && !(target.IsWasm && Path.GetFileName(Path.GetDirectoryName(f)) == "globalization")))
         {
+            var usesEvents = eventsFlags.Length > 0 && contents[source].Contains("\"events.h\"", StringComparison.Ordinal);
+            var hash = usesEvents ? eventsHash : baseHash;
             var output = Path.Combine(cacheDir, $"{Path.GetFileNameWithoutExtension(source)}-{hash}{(bitcode ? ".bc" : ".o")}");
             outputs.Add(output);
-            if (!File.Exists(output)) missing.Add((source, output));
+            if (!File.Exists(output)) missing.Add((source, output, usesEvents ? eventsFlags : []));
         }
-        // A cache miss (first compile, or the runtime changed) compiles every file: one clang per thread.
-        try { Parallel.ForEach(missing, Parallelism.Options, file => CompileRuntimeFile(file.Source, file.Output, bitcode, triple)); }
+        // A cache miss (first compile, or the runtime changed) compiles every missing file: one clang per thread.
+        try { Parallel.ForEach(missing, Parallelism.Options, file => CompileRuntimeFile(file.Source, file.Output, bitcode, triple, file.ExtraFlags)); }
         catch (AggregateException e) { throw e.InnerExceptions[0]; }
-        return [.. outputs];
+        return ([.. outputs], eventsHash);
     }
 
     /// <summary>src/runtime/windows-shims: code that only goes into a program that links .NET's Windows shims.</summary>
@@ -168,14 +175,14 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         return output;
     }
 
-    private void CompileRuntimeFile(string source, string output, bool bitcode, string triple)
+    private void CompileRuntimeFile(string source, string output, bool bitcode, string triple, string[] extraFlags)
     {
         var tmp = output + "." + Environment.ProcessId + "." + Environment.CurrentManagedThreadId + ".tmp";
         string[] mode = bitcode ? ["-emit-llvm", "-c"] : ["-c"];
         // Ported .NET native code is built as .NET ships it: release, asserts off (they flag conditions
         // the code then handles, such as ICU failing to open a string search).
         string[] ported = Path.GetDirectoryName(source) != RuntimeDir.TrimEnd(Path.DirectorySeparatorChar) ? PortedCFlags : [];
-        Run(CC, [.. mode, .. RuntimeCFlags, .. ported, $"--target={triple}", source, "-o", tmp]);
+        Run(CC, [.. mode, .. RuntimeCFlags, .. extraFlags, .. ported, $"--target={triple}", source, "-o", tmp]);
         PublishCached(tmp, output);
     }
 
