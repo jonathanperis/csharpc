@@ -135,9 +135,10 @@ build is meant to behave like a native one. An unhandled exception traps, and wa
 134, the recorded status. Tests whose recorded behaviour WebAssembly can't have are listed under
 `wasi` in `tests/platform-skips.txt`, each with its reason: they need threads, assume LP64 C types
 in P/Invoke signatures, or print errno numbers. CI runs the three suites this way in the
-`test (wasm32-wasi)` job. It also runs `310_gc_roots_in_locals` with `CSRT_GC_STRESS=1` (a
-collection at every allocation), which checks that the compiler's GC root spilling is complete
-([ADR 0011](adr/0011-wasm32.md)).
+`test (wasm32-wasi)` job, with `tests/framework-native.sh` (.NET's native shims linked from a directory,
+`--framework-native-path`, which is how wasm32 gets System.IO.Compression). It also runs
+`310_gc_roots_in_locals` with `CSRT_GC_STRESS=1` (a collection at every allocation), which checks that
+the compiler's GC root spilling is complete ([ADR 0011](adr/0011-wasm32.md)).
 
 The opt-in generational nursery (`--gc-nursery`) has its own workflow, `GC nursery`
 (`.github/workflows/nursery.yml`, Linux x86-64, outside the merge bar): the differential suite at

@@ -78,7 +78,17 @@ generic delegate types are a `NotSupportedException` / `ArgumentException`. A po
   the object is compiled and linked only into programs that link a shim, so others are unchanged. Gzip, deflate,
   zlib and Brotli streams, `HttpClient`'s `AutomaticDecompression`, `ZipArchive` and `ZipFile` (which reach
   `Aes.Create()` over CNG and `File.SetLastWriteTimeUtc`) therefore work on every platform with a NativeAOT runtime
-  pack (samples 537, 540, 1005, 1211; not on WebAssembly).
+  pack (samples 537, 540, 1005, 1211).
+
+  `--framework-native-path <dir>` (NativeAOT's `IlcFrameworkNativePath`) takes the archives from a directory instead of the
+  pack, under the pack's file names (`NativeAotPack.Shims`; a shim is linked only when all of its archives are there, otherwise
+  its callers stay a "not supported by csharpc yet" diagnostic that names the directory). **WebAssembly** has no NativeAOT
+  pack, so that is how a wasm32-wasip1 program gets System.IO.Compression: build .NET's `src/native/libs/System.IO.Compression.Native`
+  (`pal_zlib.c`) and the zlib-ng it vendors (`src/native/external/zlib-ng`, configured as dotnet/runtime's build does) with
+  the WASI SDK's clang into `libSystem.IO.Compression.Native.a` and `libz.a`, and the Brotli and Zstandard archives likewise
+  (empty ones do for a program that never reaches Brotli or Zstandard: only the entry points its code reaches are
+  referenced). Another zlib round-trips the same data, but its compressed bytes differ from .NET's.
+  `tests/framework-native.sh` checks the option natively and on wasm32 with a stand-in shim.
 
   The pack ships more shims than are linked by default (ADR 0022, "Linux over the pack's shims"; the full inventory is in
   issue #208): `libSystem.Native` (277 `SystemNative_*` entry points) and `libSystem.Security.Cryptography.Native.OpenSsl`

@@ -34,6 +34,9 @@ public sealed class Compiler(CompilerOptions options)
         var windows = TargetMachine.IsWindowsTriple(triple);
         var wasm = TargetMachine.IsWasmTriple(triple);
         NativeTls.On = NativeTls.Enabled(windows, darwin, linux: !windows && !darwin && !wasm);
+        if (options.FrameworkNativePath is { } frameworkNative && !Directory.Exists(frameworkNative))
+            return Fail($"--framework-native-path: directory '{frameworkNative}' not found");
+        NativeAotPack.FrameworkNativePath = options.FrameworkNativePath;
         // The CoreLib slice cut for the target's pointer size (wasm32: the 32-bit one, #382), before anything reads its map.
         UpstreamSlice.UseTarget(pointer32: wasm);
         if (UpstreamSlice.MissingSliceError is { } sliceError) return Fail(sliceError);
@@ -786,11 +789,11 @@ public sealed class Compiler(CompilerOptions options)
         if (stem.StartsWith("lib", StringComparison.Ordinal)) yield return stem[3..];
     }
 
-    /// <summary>The NativeAOT pack's static archives for the shims the framework IL calls, in link order.</summary>
+    /// <summary>The static archives for the shims the framework IL calls (the NativeAOT pack's, or --framework-native-path's), in link order.</summary>
     private static List<string> ShimArchives(IEnumerable<string> shims, string triple)
     {
         List<string> archives = [];
-        if (!shims.Any() || NativeAotPack.Rid(triple) is not { } rid || NativeAotPack.NativeDirectory(rid, out _) is not { } dir) return archives;
+        if (!shims.Any() || NativeAotPack.ShimDirectory(triple, out _) is not { } dir) return archives;
         foreach (var shim in shims)
             foreach (var archive in NativeAotPack.Shims[shim])
                 if (!archives.Contains(Path.Combine(dir, archive))) archives.Add(Path.Combine(dir, archive));
