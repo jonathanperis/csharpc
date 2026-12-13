@@ -34,7 +34,7 @@ public static class ParallelOptimize
     private const long UnitInstructions = 200_000;
     private const int MaxPartitions = 12;
     /// <summary>Callees up to this size are copied into the partitions that call them.</summary>
-    private const int ImportInstructions = 24;
+    private const int ImportInstructions = 40;
     private const int ImportDepth = 2;
     private const string Prefix = "__csp_";
     private const LLVMLinkage AvailableExternally = (LLVMLinkage)1;
