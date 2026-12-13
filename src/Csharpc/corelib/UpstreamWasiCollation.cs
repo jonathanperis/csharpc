@@ -1,9 +1,12 @@
 // Culture-aware string comparison on WASI (#424, #426). WASI has no ICU, so globalization runs in invariant mode there, where .NET's
 // CompareInfo turns a linguistic comparison ordinal ("Banana" < "apple"). csharpc approximates ICU's root collation instead
 // (csrt_root_collation_compare, src/runtime/bclmisc.c) for comparisons with no option or IgnoreCase, so sorting Latin text agrees with
-// .NET with ICU, as it did before CompareInfo came from the framework's IL. Only the slice wasm32 uses (the slicer's `--wasi`, cut from the
-// 32-bit CoreLib) points CompareInfo.Compare(ReadOnlySpan<char>, ReadOnlySpan<char>, CompareOptions) here; every other target runs
-// CoreLib's own. This is that method's IL step for step, with the root collation in the invariant branch.
+// .NET with ICU, as it did before CompareInfo came from the framework's IL. A program that asks for invariant mode itself
+// (InvariantGlobalization, the System.Globalization.Invariant switch or DOTNET_SYSTEM_GLOBALIZATION_INVARIANT:
+// GlobalizationMode.RequestedInvariant) gets .NET's ordinal comparisons instead, as on any other target. Only the slice wasm32
+// uses (the slicer's `--wasi`, cut from the 32-bit CoreLib) points CompareInfo.Compare(ReadOnlySpan<char>, ReadOnlySpan<char>,
+// CompareOptions) here; every other target runs CoreLib's own. This is that method's IL step for step, with the root collation
+// in the invariant branch.
 #nullable disable
 using System;
 using System.Globalization;
@@ -31,7 +34,7 @@ namespace CsharpcCoreLib
             if ((options & ValidCompareMaskOffFlags) == 0)
             {
                 if (!GlobalizationMode.Invariant) return CompareStringCore(compareInfo, string1, string2, options);
-                if ((options & ~CompareOptions.IgnoreCase) == 0)
+                if ((options & ~CompareOptions.IgnoreCase) == 0 && !GlobalizationMode.RequestedInvariant)
                     return RootCollationCompare(CoreIntrinsics.ObjectToPointer(string1.ToString()), CoreIntrinsics.ObjectToPointer(string2.ToString()),
                         (options & CompareOptions.IgnoreCase) != 0 ? 1 : 0);
                 if ((options & CompareOptions.IgnoreCase) == 0) return string1.SequenceCompareTo(string2);
