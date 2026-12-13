@@ -34,6 +34,8 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void LLVMRemoveEnumAttributeAtIndex(LLVMValueRef fn, uint index, uint kind);
     [LibraryImport(Lib)] public static partial LLVMAttributeRef LLVMGetEnumAttributeAtIndex(LLVMValueRef fn, uint index, uint kind);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial LLVMAttributeRef LLVMGetStringAttributeAtIndex(LLVMValueRef fn, uint index, string kind, uint length);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial void LLVMRemoveStringAttributeAtIndex(LLVMValueRef fn, uint index, string kind, uint length);
     [LibraryImport(Lib)] public static partial void LLVMInstructionEraseFromParent(LLVMValueRef inst);
     [LibraryImport(Lib)] public static partial void LLVMInstructionRemoveFromParent(LLVMValueRef inst);

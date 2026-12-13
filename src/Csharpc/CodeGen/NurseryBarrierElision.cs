@@ -24,6 +24,7 @@ public static class NurseryBarrierElision
     private const ulong LargeLimit = 8208;
 
     private const string Marker = "/* csrt.fresh */";
+    private const uint PreserveMostCallConv = 14; // LLVMPreserveMostCallConv
 
     private static LLVMValueRef NamedFunction(LLVMModuleRef module, string name)
     {
@@ -31,7 +32,7 @@ public static class NurseryBarrierElision
         return !fn.IsNull ? fn : LLVMGetNamedFunction(module, "__csp_" + name);
     }
 
-    public static void Run(LLVMModuleRef module, TargetMachine target)
+    public static void Run(LLVMModuleRef module, TargetMachine target, bool insertDeferredStores = false)
     {
         var write = NamedFunction(module, "csrt_gc_write");
         var dirty = NamedFunction(module, "csrt_gc_cards_dirty");
@@ -39,6 +40,19 @@ public static class NurseryBarrierElision
         var dirtyToErase = new List<LLVMValueRef>();
         var allocaTouched = new HashSet<LLVMValueRef>();
         var predCache = new Dictionary<IntPtr, Dictionary<IntPtr, LLVMBasicBlockRef>>();
+        var rootParamCache = new Dictionary<IntPtr, HashSet<IntPtr>?>();
+
+        HashSet<IntPtr>? RootParamsOf(LLVMValueRef fn)
+        {
+            if (rootParamCache.TryGetValue(fn.Handle, out var set)) return set;
+            for (uint i = 0, n = LLVMCountParams(fn); i < n; i++)
+            {
+                if (LLVMGetStringAttributeAtIndex(fn, i + 1, "csrt.root", 9).Handle != 0)
+                    (set ??= []).Add(LLVMGetParam(fn, i).Handle);
+            }
+            rootParamCache[fn.Handle] = set;
+            return set;
+        }
 
         Dictionary<IntPtr, LLVMBasicBlockRef> UniquePreds(LLVMValueRef fn)
         {
@@ -74,11 +88,12 @@ public static class NurseryBarrierElision
                     || LLVMGetCalledValue(call).Handle != write.Handle || LLVMGetNumArgOperands(call) != 2) continue;
                 var dst = LLVMGetOperand(call, 0);
                 var val = LLVMGetOperand(call, 1);
-                var (isRoot, isAlloca) = ClassifyRootAddress(dst);
+                var fn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(call));
+                var (isRoot, isAlloca) = ClassifyRootAddress(dst, RootParamsOf(fn));
                 if (isRoot || LLVMIsConstant(val) != 0 || IsFreshWithoutSafepoint(dst, call, UniquePreds))
                 {
                     writeToReplace.Add(call);
-                    if (isAlloca) allocaTouched.Add(LLVMGetBasicBlockParent(LLVMGetInstructionParent(call)));
+                    if (isAlloca) allocaTouched.Add(fn);
                 }
             }
         }
@@ -91,11 +106,12 @@ public static class NurseryBarrierElision
                 if (LLVMIsAInstruction(call).IsNull || LLVMGetInstructionOpcode(call) != LLVMOpcode.Call
                     || LLVMGetCalledValue(call).Handle != dirty.Handle || LLVMGetNumArgOperands(call) != 2) continue;
                 var dst = LLVMGetOperand(call, 0);
-                var (isRoot, isAlloca) = ClassifyRootAddress(dst);
+                var fn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(call));
+                var (isRoot, isAlloca) = ClassifyRootAddress(dst, RootParamsOf(fn));
                 if (isRoot || IsFreshWithoutSafepoint(dst, call, UniquePreds))
                 {
                     dirtyToErase.Add(call);
-                    if (isAlloca) allocaTouched.Add(LLVMGetBasicBlockParent(LLVMGetInstructionParent(call)));
+                    if (isAlloca) allocaTouched.Add(fn);
                 }
             }
         }
@@ -121,10 +137,223 @@ public static class NurseryBarrierElision
         }
 
         foreach (var call in dirtyToErase) LLVMInstructionEraseFromParent(call);
-        StripMarkers(module);
 
         if (allocaTouched.Count > 0)
+        {
             CleanupAllocaFunctions(module, target, allocaTouched);
+            predCache.Clear();
+        }
+
+        if (insertDeferredStores)
+            InsertDeferredStores(module, target, RootParamsOf, UniquePreds);
+
+        StripMarkersAndAttributes(module);
+    }
+
+    /// <summary>
+    /// Inserts write barriers for pointer stores, atomics, pointer-bearing vector/aggregate stores, and
+    /// optimizer-synthesized memcpy/memmove calls that were left as plain instructions during -O1+ so
+    /// LLVM's inliner, SROA, GVN, DSE, LICM, and HeapToStack could optimize them freely.
+    /// </summary>
+    private static void InsertDeferredStores(
+        LLVMModuleRef module,
+        TargetMachine target,
+        Func<LLVMValueRef, HashSet<IntPtr>?> getRootParams,
+        Func<LLVMValueRef, Dictionary<IntPtr, LLVMBasicBlockRef>> getUniquePreds)
+    {
+        var context = LLVMGetModuleContext(module);
+        var noRefKind = LLVMGetMDKindIDInContext(context, "csharpc.noref", 13);
+        var ptrType = LLVMPointerTypeInContext(context, 0);
+        var i64Type = LLVMInt64TypeInContext(context);
+        var voidType = LLVMVoidTypeInContext(context);
+        var ptrSize = target.SizeOf(ptrType);
+        var preserveMost = target.IsAArch64 || target.Triple.StartsWith("x86_64", StringComparison.Ordinal);
+
+        var writeFn = NamedFunction(module, "csrt_gc_write");
+        var dirtyFn = NamedFunction(module, "csrt_gc_cards_dirty");
+        var writeType = writeFn.IsNull ? default : LLVMGlobalGetValueType(writeFn);
+        var dirtyType = dirtyFn.IsNull ? default : LLVMGlobalGetValueType(dirtyFn);
+        var writeCC = writeFn.IsNull ? 0u : LLVMGetFunctionCallConv(writeFn);
+        var dirtyCC = dirtyFn.IsNull ? 0u : LLVMGetFunctionCallConv(dirtyFn);
+
+        void EnsureWrite()
+        {
+            if (!writeFn.IsNull) return;
+            writeType = LLVMFunctionType(voidType, [ptrType, ptrType], 2, 0);
+            writeFn = LLVMAddFunction(module, "csrt_gc_write", writeType);
+            ApplyHelperAttributes(context, writeFn, preserveMost);
+            writeCC = LLVMGetFunctionCallConv(writeFn);
+        }
+
+        void EnsureDirty()
+        {
+            if (!dirtyFn.IsNull) return;
+            dirtyType = LLVMFunctionType(voidType, [ptrType, i64Type], 2, 0);
+            dirtyFn = LLVMAddFunction(module, "csrt_gc_cards_dirty", dirtyType);
+            ApplyHelperAttributes(context, dirtyFn, preserveMost);
+            dirtyCC = LLVMGetFunctionCallConv(dirtyFn);
+        }
+
+        var b = LLVMCreateBuilderInContext(context);
+        try
+        {
+            void EmitDirty(LLVMValueRef inst, LLVMValueRef dst, LLVMValueRef bytes)
+            {
+                EnsureDirty();
+                LLVMPositionBuilderBefore(b, inst);
+                var call = LLVMBuildCall2(b, dirtyType, dirtyFn, [dst, bytes], 2, "");
+                if (dirtyCC != 0) LLVMSetInstructionCallConv(call, dirtyCC);
+                var loc = LLVMInstructionGetDebugLoc(inst);
+                if (loc.Handle != 0) LLVMInstructionSetDebugLoc(call, loc);
+            }
+
+            for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+            {
+                if (LLVMIsDeclaration(fn) != 0) continue;
+                if (fn.Handle == writeFn.Handle || fn.Handle == dirtyFn.Handle) continue;
+                if (LLVMGetStringAttributeAtIndex(fn, FunctionAttributeIndex, "csrt.runtime", 12).Handle != 0) continue;
+                var rootParams = getRootParams(fn);
+                for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+                {
+                    for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull;)
+                    {
+                        var next = LLVMGetNextInstruction(inst);
+                        switch (LLVMGetInstructionOpcode(inst))
+                        {
+                            case LLVMOpcode.Store:
+                            {
+                                var val = LLVMGetOperand(inst, 0);
+                                var dst = LLVMGetOperand(inst, 1);
+                                if (LLVMIsConstant(val) != 0 || ClassifyRootAddress(dst, rootParams).IsRoot) break;
+                                var ty = LLVMTypeOf(val);
+                                if (LLVMGetTypeKind(ty) == LLVMTypeKind.Pointer)
+                                {
+                                    if (IsFreshWithoutSafepoint(dst, inst, getUniquePreds)
+                                        || HasCoveringDirtyBefore(inst, dirtyFn, dst, default, ptrSize)) break;
+                                    if (LLVMGetOrdering(inst) == LLVMAtomicOrdering.NotAtomic && LLVMGetVolatile(inst) == 0)
+                                    {
+                                        EnsureWrite();
+                                        LLVMPositionBuilderBefore(b, inst);
+                                        var call = LLVMBuildCall2(b, writeType, writeFn, [dst, val], 2, "");
+                                        if (writeCC != 0) LLVMSetInstructionCallConv(call, writeCC);
+                                        var loc = LLVMInstructionGetDebugLoc(inst);
+                                        if (loc.Handle != 0) LLVMInstructionSetDebugLoc(call, loc);
+                                        LLVMInstructionEraseFromParent(inst);
+                                    }
+                                    else
+                                    {
+                                        EmitDirty(inst, dst, LLVMConstInt(i64Type, ptrSize, 0));
+                                    }
+                                }
+                                else if (HoldsPointer(ty))
+                                {
+                                    var bytes = target.SizeOf(ty);
+                                    if (bytes > 0 && !IsFreshWithoutSafepoint(dst, inst, getUniquePreds)
+                                        && !HasCoveringDirtyBefore(inst, dirtyFn, dst, default, bytes))
+                                        EmitDirty(inst, dst, LLVMConstInt(i64Type, bytes, 0));
+                                }
+                                break;
+                            }
+                            case LLVMOpcode.AtomicCmpXchg:
+                            {
+                                var dst = LLVMGetOperand(inst, 0);
+                                var stored = LLVMGetOperand(inst, 2);
+                                if (LLVMGetTypeKind(LLVMTypeOf(stored)) == LLVMTypeKind.Pointer
+                                    && LLVMIsConstant(stored) == 0
+                                    && !ClassifyRootAddress(dst, rootParams).IsRoot
+                                    && !IsFreshWithoutSafepoint(dst, inst, getUniquePreds)
+                                    && !HasCoveringDirtyBefore(inst, dirtyFn, dst, default, ptrSize))
+                                    EmitDirty(inst, dst, LLVMConstInt(i64Type, ptrSize, 0));
+                                break;
+                            }
+                            case LLVMOpcode.AtomicRMW:
+                            {
+                                var dst = LLVMGetOperand(inst, 0);
+                                var stored = LLVMGetOperand(inst, 1);
+                                if (LLVMGetTypeKind(LLVMTypeOf(stored)) == LLVMTypeKind.Pointer
+                                    && LLVMIsConstant(stored) == 0
+                                    && !ClassifyRootAddress(dst, rootParams).IsRoot
+                                    && !IsFreshWithoutSafepoint(dst, inst, getUniquePreds)
+                                    && !HasCoveringDirtyBefore(inst, dirtyFn, dst, default, ptrSize))
+                                    EmitDirty(inst, dst, LLVMConstInt(i64Type, ptrSize, 0));
+                                break;
+                            }
+                            case LLVMOpcode.Call or LLVMOpcode.Invoke:
+                            {
+                                var callee = LLVMIsAFunction(LLVMGetCalledValue(inst));
+                                if (callee.IsNull || LLVMGetIntrinsicID(callee) == 0) break;
+                                var name = LLVMGetValueName(callee);
+                                if (!name.StartsWith("llvm.memcpy", StringComparison.Ordinal) && !name.StartsWith("llvm.memmove", StringComparison.Ordinal)) break;
+                                var dst = LLVMGetOperand(inst, 0);
+                                if (ClassifyRootAddress(dst, rootParams).IsRoot || LLVMGetMetadata(inst, noRefKind).Handle != 0) break;
+                                var src = LLVMGetOperand(inst, 1);
+                                if (!LLVMIsAGlobalVariable(src).IsNull && LLVMIsGlobalConstant(src) != 0) break;
+                                if (IsFreshWithoutSafepoint(dst, inst, getUniquePreds)) break;
+                                var len = LLVMGetOperand(inst, 2);
+                                var constBytes = !LLVMIsAConstantInt(len).IsNull ? LLVMConstIntGetZExtValue(len) : 0UL;
+                                if (HasCoveringDirtyBefore(inst, dirtyFn, dst, len, constBytes)) break;
+                                LLVMPositionBuilderBefore(b, inst);
+                                if (LLVMGetIntTypeWidth(LLVMTypeOf(len)) != 64)
+                                    len = LLVMBuildCast(b, LLVMOpcode.ZExt, len, i64Type, "");
+                                EmitDirty(inst, dst, len);
+                                break;
+                            }
+                        }
+                        inst = next;
+                    }
+                }
+            }
+        }
+        finally { LLVMDisposeBuilder(b); }
+    }
+
+    private static void ApplyHelperAttributes(LLVMContextRef context, LLVMValueRef fn, bool preserveMost)
+    {
+        var nounwind = LLVMGetEnumAttributeKindForName("nounwind", 8);
+        LLVMAddAttributeAtIndex(fn, FunctionAttributeIndex, LLVMCreateEnumAttribute(context, nounwind, 0));
+        var nocapture = LLVMGetEnumAttributeKindForName("nocapture", 9);
+        LLVMAddAttributeAtIndex(fn, 1, LLVMCreateEnumAttribute(context, nocapture, 0));
+        if (preserveMost) LLVMSetFunctionCallConv(fn, PreserveMostCallConv);
+    }
+
+    private static bool HasCoveringDirtyBefore(LLVMValueRef inst, LLVMValueRef dirtyFn, LLVMValueRef dst, LLVMValueRef lenVal, ulong neededBytes)
+    {
+        if (dirtyFn.IsNull) return false;
+        var cur = LLVMGetPreviousInstruction(inst);
+        for (var steps = 0; !cur.IsNull && steps < 16; steps++, cur = LLVMGetPreviousInstruction(cur))
+        {
+            if (LLVMGetInstructionOpcode(cur) == LLVMOpcode.Call
+                && LLVMGetCalledValue(cur).Handle == dirtyFn.Handle
+                && LLVMGetNumArgOperands(cur) == 2
+                && LLVMGetOperand(cur, 0).Handle == dst.Handle)
+            {
+                var prevLen = LLVMGetOperand(cur, 1);
+                if (!lenVal.IsNull && prevLen.Handle == lenVal.Handle) return true;
+                if (!lenVal.IsNull && !LLVMIsAInstruction(prevLen).IsNull
+                    && LLVMGetInstructionOpcode(prevLen) == LLVMOpcode.ZExt
+                    && LLVMGetOperand(prevLen, 0).Handle == lenVal.Handle) return true;
+                if (neededBytes > 0 && !LLVMIsAConstantInt(prevLen).IsNull
+                    && LLVMConstIntGetZExtValue(prevLen) >= neededBytes) return true;
+            }
+            if (CanCollect(cur)) return false;
+        }
+        return false;
+    }
+
+    private static bool HoldsPointer(LLVMTypeRef type)
+    {
+        switch (LLVMGetTypeKind(type))
+        {
+            case LLVMTypeKind.Pointer: return true;
+            case LLVMTypeKind.Struct:
+                for (uint i = 0, n = LLVMCountStructElementTypes(type); i < n; i++)
+                    if (HoldsPointer(LLVMStructGetTypeAtIndex(type, i))) return true;
+                return false;
+            case LLVMTypeKind.Array:
+            case LLVMTypeKind.Vector:
+                return HoldsPointer(LLVMGetElementType(type));
+            default: return false;
+        }
     }
 
     private static void CleanupAllocaFunctions(LLVMModuleRef module, TargetMachine target, HashSet<LLVMValueRef> touched)
@@ -152,12 +381,13 @@ public static class NurseryBarrierElision
         }
     }
 
-    private static (bool IsRoot, bool IsAlloca) ClassifyRootAddress(LLVMValueRef address)
+    private static (bool IsRoot, bool IsAlloca) ClassifyRootAddress(LLVMValueRef address, HashSet<IntPtr>? rootParams)
     {
         for (var depth = 0; depth < 8; depth++)
         {
             if (!LLVMIsAAllocaInst(address).IsNull) return (true, true);
             if (!LLVMIsAGlobalValue(address).IsNull) return (true, false);
+            if (rootParams is not null && rootParams.Contains(address.Handle)) return (true, false);
             if (LLVMIsAInstruction(address).IsNull) return (false, false);
             var op = LLVMGetInstructionOpcode(address);
             if (op is LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast)
@@ -278,13 +508,20 @@ public static class NurseryBarrierElision
         return text == Marker;
     }
 
-    private static void StripMarkers(LLVMModuleRef module)
+    private static void StripMarkersAndAttributes(LLVMModuleRef module)
     {
         var markers = new List<LLVMValueRef>();
         for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+        {
+            if (LLVMGetStringAttributeAtIndex(fn, FunctionAttributeIndex, "csrt.runtime", 12).Handle != 0)
+                LLVMRemoveStringAttributeAtIndex(fn, FunctionAttributeIndex, "csrt.runtime", 12);
+            for (uint i = 0, n = LLVMCountParams(fn); i < n; i++)
+                if (LLVMGetStringAttributeAtIndex(fn, i + 1, "csrt.root", 9).Handle != 0)
+                    LLVMRemoveStringAttributeAtIndex(fn, i + 1, "csrt.root", 9);
             for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
                 for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
                     if (LLVMGetInstructionOpcode(inst) == LLVMOpcode.Call && IsMarker(inst)) markers.Add(inst);
+        }
         foreach (var marker in markers)
         {
             LLVMReplaceAllUsesWith(marker, LLVMGetOperand(marker, 0));
