@@ -19,18 +19,31 @@ namespace Csharpc.CodeGen;
 /// </summary>
 public sealed partial class ModuleCodeGen
 {
-    private LoweredFunction _barrierValue, _barrierRange;
+    private LoweredFunction _barrierValue, _barrierValueCold, _barrierRange;
 
     public void InsertConcurrentBarriers()
     {
-        var (value, range) = ConcurrentBarrierHelpers();
+        var preserveMost = UsePreserveMostForBarriers();
+        var (value, valueCold, range) = ConcurrentBarrierHelpers();
         var frameExit = Runtime("csrt_gc_frame_exit", Llvm.Void, Llvm.Ptr);
         var frameExitTop = Runtime("csrt_gc_frame_exit_top", Llvm.Void);
-        var pointerSize = (long)Types.PointerSize;
+        foreach (var f in (LLVMValueRef[])[frameExit.Fn, frameExitTop.Fn])
+        {
+            Llvm.AddFunctionAttribute(f, "nounwind");
+            if (preserveMost) LLVMSetFunctionCallConv(f, PreserveMostCallConv);
+        }
         using var b = new IrBuilder(Llvm);
         for (var fn = LLVMGetFirstFunction(Module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
         {
-            if (LLVMIsDeclaration(fn) != 0 || fn.Handle == value.Fn.Handle || fn.Handle == range.Fn.Handle) continue;
+            if (LLVMIsDeclaration(fn) != 0 || fn.Handle == value.Fn.Handle || fn.Handle == valueCold.Fn.Handle || fn.Handle == range.Fn.Handle) continue;
+            // Cold and size-optimized functions (static constructors, exceptions, throw helpers, SR,
+            // [OptimizeForSize] corelib types) call the out-of-line preserve_most helper (5-8 B)
+            // instead of inlining the 24 B flag test + cold branch + log call at every store.
+            var useColdValue = Wasm.Ir.HasEnumAttribute(fn, "cold")
+                || Wasm.Ir.HasEnumAttribute(fn, "minsize")
+                || Wasm.Ir.HasEnumAttribute(fn, "optsize");
+            var valBarrier = useColdValue ? valueCold : value;
+            var valPreserveMost = useColdValue && preserveMost;
             for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
             {
                 for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
@@ -47,7 +60,7 @@ public sealed partial class ModuleCodeGen
                             {
                                 if (LLVMIsConstant(stored) != 0) break;
                                 Before(b, inst);
-                                Located(inst, b.Call(value.Type, value.Fn, [stored]));
+                                EmitBarrierCall(b, inst, valBarrier, [stored], valPreserveMost);
                             }
                             else if (HoldsPointer(type))
                             {
@@ -62,9 +75,9 @@ public sealed partial class ModuleCodeGen
                                     {
                                         var field = stored;
                                         foreach (var index in path) field = b.ExtractValue(field, index);
-                                        if (LLVMIsConstant(field) == 0) Located(inst, b.Call(value.Type, value.Fn, [field]));
+                                        if (LLVMIsConstant(field) == 0) EmitBarrierCall(b, inst, valBarrier, [field], valPreserveMost);
                                     }
-                                else Located(inst, b.Call(range.Type, range.Fn, [address, Llvm.ConstInt(Llvm.I64, (long)Types.Target.SizeOf(type))]));
+                                else EmitBarrierCall(b, inst, range, [address, Llvm.ConstInt(Llvm.I64, (long)Types.Target.SizeOf(type))], preserveMost);
                             }
                             break;
                         }
@@ -75,7 +88,7 @@ public sealed partial class ModuleCodeGen
                             if (stored.Type.IsPointer && !IsRootAddress(address) && LLVMIsConstant(stored) == 0)
                             {
                                 Before(b, inst);
-                                Located(inst, b.Call(value.Type, value.Fn, [stored]));
+                                EmitBarrierCall(b, inst, valBarrier, [stored], valPreserveMost);
                             }
                             break;
                         }
@@ -86,7 +99,7 @@ public sealed partial class ModuleCodeGen
                             if (stored.Type.IsPointer && !IsRootAddress(address) && LLVMIsConstant(stored) == 0)
                             {
                                 Before(b, inst);
-                                Located(inst, b.Call(value.Type, value.Fn, [stored]));
+                                EmitBarrierCall(b, inst, valBarrier, [stored], valPreserveMost);
                             }
                             break;
                         }
@@ -97,7 +110,7 @@ public sealed partial class ModuleCodeGen
                             {
                                 // The first run of an async method or iterator (its frame was entered when it was
                                 // allocated): it has suspended once this call returns.
-                                FirstRunEnded(b, inst, frameExit, frameExitTop);
+                                FirstRunEnded(b, inst, frameExit, frameExitTop, preserveMost);
                                 break;
                             }
                             if (callee.IsNull || LLVMGetIntrinsicID(callee) == 0) break;
@@ -113,13 +126,20 @@ public sealed partial class ModuleCodeGen
                             var length = LLVMGetOperand(inst, 2);
                             Before(b, inst);
                             if (length.Type.IntWidth != 64) length = b.Cast(LLVMOpcode.ZExt, length, Llvm.I64);
-                            Located(inst, b.Call(range.Type, range.Fn, [destination, length]));
+                            EmitBarrierCall(b, inst, range, [destination, length], preserveMost);
                             break;
                         }
                     }
                 }
             }
         }
+    }
+
+    private static void EmitBarrierCall(IrBuilder b, LLVMValueRef inst, LoweredFunction helper, LLVMValueRef[] args, bool preserveMost)
+    {
+        var call = b.Call(helper.Type, helper.Fn, args);
+        if (preserveMost) LLVMSetInstructionCallConv(call, PreserveMostCallConv);
+        Located(inst, call);
     }
 
     /// <summary>The paths of the references in an aggregate, false when there are more than 8 or a vector holds some.</summary>
@@ -163,7 +183,7 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>After a coroutine's first run: csrt_gc_frame_exit(its task or frame), or the top frame for async void.</summary>
-    private static void FirstRunEnded(IrBuilder b, LLVMValueRef call, LoweredFunction exit, LoweredFunction exitTop)
+    private static void FirstRunEnded(IrBuilder b, LLVMValueRef call, LoweredFunction exit, LoweredFunction exitTop, bool preserveMost)
     {
         if (LLVMGetInstructionOpcode(call) == LLVMOpcode.Invoke)
         {
@@ -179,14 +199,14 @@ public sealed partial class ModuleCodeGen
             if (next.IsNull) return;
             LLVMPositionBuilderBefore(b.Ref, next);
         }
-        if (call.Type.IsPointer) Located(call, b.Call(exit.Type, exit.Fn, [call]));
-        else Located(call, b.Call(exitTop.Type, exitTop.Fn, []));
+        if (call.Type.IsPointer) EmitBarrierCall(b, call, exit, [call], preserveMost);
+        else EmitBarrierCall(b, call, exitTop, [], preserveMost);
     }
 
     /// <summary>The inline helper for an atomic reference store lowered as an integer (Interlocked on references).</summary>
     internal void EmitConcurrentBarrier(IrBuilder b, LLVMValueRef value)
     {
-        var (helper, _) = ConcurrentBarrierHelpers();
+        var (helper, _, _) = ConcurrentBarrierHelpers();
         b.Call(helper.Type, helper.Fn, [value]);
     }
 
@@ -195,23 +215,31 @@ public sealed partial class ModuleCodeGen
     private bool UsePreserveMostForBarriers() =>
         Types.Target.IsAArch64 || Types.Target.Triple.StartsWith("x86_64", StringComparison.Ordinal);
 
-    private (LoweredFunction Value, LoweredFunction Range) ConcurrentBarrierHelpers()
+    private (LoweredFunction Value, LoweredFunction ValueCold, LoweredFunction Range) ConcurrentBarrierHelpers()
     {
-        if (!_barrierValue.Fn.IsNull) return (_barrierValue, _barrierRange);
+        if (!_barrierValue.Fn.IsNull) return (_barrierValue, _barrierValueCold, _barrierRange);
         var flag = LLVMGetNamedGlobal(Module.Ref, "csrt_gc_marking");
         if (flag.IsNull) flag = Module.AddGlobal("csrt_gc_marking", Llvm.I8);
         var preserveMost = UsePreserveMostForBarriers();
         var log = Runtime("csrt_gc_log", Llvm.Void, Llvm.Ptr);
         var logRange = Runtime("csrt_gc_log_range", Llvm.Void, Llvm.Ptr, Llvm.I64);
+        var barrier = Runtime("csrt_gc_barrier", Llvm.Void, Llvm.Ptr);
+        var barrierRange = Runtime("csrt_gc_barrier_range", Llvm.Void, Llvm.Ptr, Llvm.I64);
         foreach (var slow in (LLVMValueRef[])[log.Fn, logRange.Fn])
         {
             Llvm.AddFunctionAttribute(slow, "cold");
             Llvm.AddFunctionAttribute(slow, "nounwind");
             if (preserveMost) LLVMSetFunctionCallConv(slow, PreserveMostCallConv);
         }
+        foreach (var ool in (LLVMValueRef[])[barrier.Fn, barrierRange.Fn])
+        {
+            Llvm.AddFunctionAttribute(ool, "nounwind");
+            if (preserveMost) LLVMSetFunctionCallConv(ool, PreserveMostCallConv);
+        }
         _barrierValue = BarrierHelper("csharpc.gc.barrier", flag, log, [Llvm.Ptr], preserveMost);
-        _barrierRange = BarrierHelper("csharpc.gc.barrier_range", flag, logRange, [Llvm.Ptr, Llvm.I64], preserveMost);
-        return (_barrierValue, _barrierRange);
+        _barrierValueCold = barrier;
+        _barrierRange = barrierRange;
+        return (_barrierValue, _barrierValueCold, _barrierRange);
     }
 
     private LoweredFunction BarrierHelper(string name, LLVMValueRef flag, LoweredFunction slow, LLVMTypeRef[] parameters, bool preserveMost)

@@ -516,6 +516,12 @@ volatile uint8_t csrt_gc_marking;
 __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log(void* value) { (void)value; }
 __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log_range(void* start, size_t bytes) { (void)start; (void)bytes; }
 #endif
+__attribute__((noinline)) CSRT_PRESERVE_MOST void csrt_gc_barrier(void* value) {
+    if (__builtin_expect(csrt_gc_marking, 0)) csrt_gc_log(value);
+}
+__attribute__((noinline)) CSRT_PRESERVE_MOST void csrt_gc_barrier_range(void* start, size_t bytes) {
+    if (__builtin_expect(csrt_gc_marking, 0)) csrt_gc_log_range(start, bytes);
+}
 #endif
 
 // ---------------------------------------------------------------------------------------------
@@ -3411,7 +3417,13 @@ static void adapt_budget(struct timespec start, struct timespec end) {
     size_t floor_min = mt ? g.min_trigger : g.min_trigger / 2;
     double low = mt ? 0.002 : 0.02;
     double high = mt ? 0.005 : 0.04;
+#if CSRT_HAS_CONCURRENT
+    // Concurrent cycles retain floating black garbage allocated during the cycle on top of the budget,
+    // so cap the adaptive floor at 1.5x min_trigger (48 MiB) instead of 2x (64 MiB) to bound peak RSS.
+    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? (3 * g.min_trigger) / 2 : g.min_trigger;
+#else
     size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 2 * g.min_trigger : g.min_trigger;
+#endif
     if (overhead < low) {
         if (g.growth_pct > 100) g.growth_pct -= 25;
         g.budget_floor = g.budget_floor > floor_min && g.budget_floor - floor_min > step ? g.budget_floor - step : floor_min;
@@ -3490,6 +3502,7 @@ static void* cm_old_tables[64];   // large-object tables replaced during the cyc
 static size_t cm_old_count;
 static struct timespec cm_cycle_start;  // initial mark start (used by adapt_budget_work for total cycle overhead)
 static uint32_t cm_waiters;             // mutators blocked waiting for the active cycle to finish
+static uint8_t cm_stop_preclean;        // set once mutators allocate past 1.5x trigger during a cycle
 
 static void defer_free(void* table) {
     if (cm_old_count < sizeof cm_old_tables / sizeof cm_old_tables[0]) cm_old_tables[cm_old_count++] = table;
@@ -3598,7 +3611,7 @@ CSRT_GC_NO_SANITIZE static void log_process(const LogBuffer* b, size_t count) {
 }
 
 /// The first run of an async method that returns nothing (async void) has ended: its frame is the top.
-void csrt_gc_frame_exit_top(void) {
+CSRT_PRESERVE_MOST void csrt_gc_frame_exit_top(void) {
     ThreadLog* t = tl_log;
     if (!t || t->depth == 0) return;
     if (t->depth <= RUNNING_FRAMES) csrt_gc_frame_exit(t->running[t->depth - 1]);
@@ -3606,7 +3619,7 @@ void csrt_gc_frame_exit_top(void) {
 }
 
 /// A coroutine frame starts running on this thread: csrt_coro_resume, or its creation (csrt_coro_alloc*).
-void csrt_gc_frame_enter(void* frame) {
+CSRT_PRESERVE_MOST void csrt_gc_frame_enter(void* frame) {
     ThreadLog* t = thread_log();
     if (t->depth < RUNNING_FRAMES) t->running[t->depth] = frame;
     else t->overflow = true;
@@ -3616,7 +3629,7 @@ void csrt_gc_frame_enter(void* frame) {
 /// ...and suspends, or finishes: logged for the marker while a cycle runs (it was written without
 /// barriers). Frames above it that never exited (an exception unwound through them) are popped too; a
 /// frame not on the stack (a first run whose frame LLVM put on the caller's stack) pops nothing.
-void csrt_gc_frame_exit(void* frame) {
+CSRT_PRESERVE_MOST void csrt_gc_frame_exit(void* frame) {
     ThreadLog* t = tl_log;
     if (!t) return;
     // A frame created by csrt_coro_alloc* is entered with its object and exited with what its first
@@ -3883,6 +3896,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
     large_byte_pool_clear();
     scan_roots();
     cm_alloc_at_start = g.allocated_since_gc;
+    __atomic_store_n(&cm_stop_preclean, 0, __ATOMIC_RELAXED);
     cm_active = true;
     g.collecting = false;
     resume_world();
@@ -4001,13 +4015,13 @@ CSRT_GC_NO_SANITIZE static void* marker_main(void* arg) {
             }
         }
         pthread_mutex_unlock(&cm_lock);
-        // Concurrent marking and pre-cleaning: drain the initial mark stack, then process a bounded
-        // number of filled barrier buffers (stopping immediately if a mutator is waiting on cm_done)
-        // so sustained mutation cannot keep extending a cycle until mutators stall and retain a large
-        // floating-garbage heap. Remaining buffers are drained in cycle_finish.
+        // Concurrent marking and pre-cleaning: drain the initial mark stack, then process filled
+        // barrier buffers until empty, stopping early if mutators pass 1.5x trigger (cm_stop_preclean),
+        // block on cm_done (cm_waiters), or hit the safety cap. Remaining buffers drain in cycle_finish.
         drain();
-        for (int preclean = 0; preclean < 32; preclean++) {
-            if (__atomic_load_n(&cm_waiters, __ATOMIC_RELAXED) != 0) break;
+        for (int preclean = 0; preclean < 512; preclean++) {
+            if (__atomic_load_n(&cm_waiters, __ATOMIC_RELAXED) != 0
+                || __atomic_load_n(&cm_stop_preclean, __ATOMIC_RELAXED) != 0) break;
             if (!take_full_buffer()) break;
             drain();
         }
@@ -4035,6 +4049,8 @@ static bool concurrent_trigger(void) {
     if (cm_sweeping) sweep_all();
     if (!cm_active && g.allocated_since_gc < g.trigger && !concurrent_wanted()) return true;  // early start: cycles only
     if (cm_active) {
+        if (g.allocated_since_gc >= g.trigger + g.trigger / 2)
+            __atomic_store_n(&cm_stop_preclean, 1, __ATOMIC_RELAXED);
         if (g.allocated_since_gc < 2 * g.trigger) return true;
         // The mutators outran the marker by another full budget: wait for the cycle (counted: a stall).
         struct timespec a, b;
