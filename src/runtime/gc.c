@@ -202,7 +202,9 @@ struct Chunk {
     uint32_t size_class;
     uint32_t slot_magic;   // floor(2^32 / object_size) + 1: offset / object_size as a multiply (slot_of)
 #if CSRT_HAS_NURSERY
-    uint8_t young;         // 1: nursery chunk (minor collections sweep these)
+    uint32_t old_live;     // sticky-marked old slots from the last sweep (for exact promotion accounting)
+    uint8_t young;         // 1: has young allocations since last sweep (minor collections mark/sweep these)
+    uint8_t old;           // 1: has sticky-marked old survivors (write barrier dirties cards here)
     uint8_t dirty;         // old→young card: set by the write barrier, cleared when scanned
     uint8_t remembered;    // may hold a coroutine frame: minors scan those objects (csrt_gc_remember)
 #endif
@@ -559,7 +561,7 @@ CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_slow(v
     if (chunk_set_contains_unlocked(base)) {
 #endif
         Chunk* c = (Chunk*)base;
-        if (!c->young) mark_card_atomic(c, p);
+        if (c->old) mark_card_atomic(c, p);
         return;
     }
     g_large_cards[(p >> LARGE_CARD_SHIFT) & LARGE_CARD_MASK] = 1;
@@ -575,7 +577,7 @@ CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_range_
     if (chunk_set_contains_unlocked(base)) {
 #endif
         Chunk* c = (Chunk*)base;
-        if (!c->young) mark_cards_range_atomic(c, lo - base, hi - base);
+        if (c->old) mark_cards_range_atomic(c, lo - base, hi - base);
         return;
     }
     uintptr_t first = lo >> LARGE_CARD_SHIFT;
@@ -594,12 +596,12 @@ CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_overfl
     uintptr_t v = (uintptr_t)value;
     if (v < g.chunk_min || v >= g.chunk_max) return;
     uintptr_t vbase = v & ~(CHUNK_SIZE - 1);
-    if (!chunk_set_contains_unlocked(vbase) || !((Chunk*)vbase)->young) return;
+    if (!chunk_set_contains_unlocked(vbase) || !__atomic_load_n(&((Chunk*)vbase)->young, __ATOMIC_RELAXED)) return;
     uintptr_t used = __atomic_load_n(&g.arena_used, __ATOMIC_ACQUIRE);
     uintptr_t soff = (uintptr_t)slot - g.arena_base;
     if (soff < used) {
         Chunk* sc = (Chunk*)((uintptr_t)slot & ~(CHUNK_SIZE - 1));
-        if (!sc->young) mark_card_atomic(sc, (uintptr_t)slot);
+        if (sc->old) mark_card_atomic(sc, (uintptr_t)slot);
     } else {
         card_dirty_slow(slot);
     }
@@ -642,7 +644,7 @@ CSRT_PRESERVE_MOST __attribute__((noinline)) void csrt_gc_cards_dirty(void* star
         uintptr_t soff = p - g.arena_base;
         if (__builtin_expect(soff < used, 1)) {
             Chunk* sc = (Chunk*)(p & ~(CHUNK_SIZE - 1));
-            if (__builtin_expect(!sc->young, 0)) mark_cards_range_atomic(sc, p - (uintptr_t)sc, seg_end - (uintptr_t)sc);
+            if (__builtin_expect(sc->old, 0)) mark_cards_range_atomic(sc, p - (uintptr_t)sc, seg_end - (uintptr_t)sc);
         } else {
             card_dirty_range_slow(p, seg_end);
         }
@@ -664,11 +666,11 @@ CSRT_PRESERVE_MOST __attribute__((noinline)) void csrt_gc_write(void** slot, voi
     uintptr_t voff = (uintptr_t)value - g.arena_base;
     if (voff < used) {
         Chunk* vc = (Chunk*)((uintptr_t)value & ~(CHUNK_SIZE - 1));
-        if (vc->young) {
+        if (__atomic_load_n(&vc->young, __ATOMIC_RELAXED)) {
             uintptr_t soff = (uintptr_t)slot - g.arena_base;
             if (__builtin_expect(soff < used, 1)) {
                 Chunk* sc = (Chunk*)((uintptr_t)slot & ~(CHUNK_SIZE - 1));
-                if (__builtin_expect(!sc->young, 0)) {
+                if (__builtin_expect(sc->old, 0)) {
                     mark_card_slow(slot);
                     __asm__ volatile("" ::: "memory");
                 }
@@ -686,7 +688,7 @@ CSRT_PRESERVE_MOST __attribute__((noinline)) void csrt_gc_write(void** slot, voi
         uintptr_t v = (uintptr_t)value;
         if (v >= g.chunk_min && v < g.chunk_max) {
             uintptr_t vbase = v & ~(CHUNK_SIZE - 1);
-            if (chunk_set_contains_unlocked(vbase) && ((Chunk*)vbase)->young) {
+            if (chunk_set_contains_unlocked(vbase) && __atomic_load_n(&((Chunk*)vbase)->young, __ATOMIC_RELAXED)) {
                 card_dirty_slow(slot);
                 __asm__ volatile("" ::: "memory");
             }
@@ -805,8 +807,9 @@ static Chunk* chunk_map(void) {
     if (aligned + CHUNK_SIZE > g.chunk_max) g.chunk_max = aligned + CHUNK_SIZE;
 #endif
 #if CSRT_HAS_ARENA
-    // Publish young flag before making this chunk visible to lock-free write barriers.
+    // Publish young/old flags before making this chunk visible to lock-free write barriers.
     c->young = g.nursery ? 1 : 0;
+    c->old = 0;
     if (from_arena) __atomic_store_n(&g.arena_used, g.arena_used + CHUNK_SIZE, __ATOMIC_RELEASE);
     else __atomic_store_n(&g.arena_overflow, true, __ATOMIC_RELEASE);
 #endif
@@ -824,7 +827,9 @@ static void chunk_format(Chunk* c, uint32_t cls) {
     c->slot_magic = (uint32_t)((((uint64_t)1 << 32) / size) + 1);
     c->live = 0;
 #if CSRT_HAS_NURSERY
+    c->old_live = 0;
     c->young = g.nursery ? 1 : 0;
+    c->old = 0;
     c->dirty = 0;
     c->remembered = 0;
     memset(c->card_bits, 0, sizeof c->card_bits);
@@ -850,6 +855,11 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
             if (sc->partial) {
                 c = sc->partial;
                 sc->partial = c->next_free;
+#if CSRT_HAS_NURSERY
+                // Reused partial chunks keep sticky mark bits on their old survivors; free slots
+                // have marked=0 and are born young. Publish young=1 before claiming slots.
+                if (g.nursery) __atomic_store_n(&c->young, 1, __ATOMIC_RELEASE);
+#endif
             } else if (g.empty) {
                 // Prefer an empty chunk that last held this size class (among the first few): it needs no
                 // clearing below.
@@ -920,17 +930,6 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
             g.allocated_since_gc += bytes;
 #if CSRT_HAS_NURSERY
             c->live += (uint32_t)count;
-            // Objects handed out of an old chunk (reused after a major) are born old: their first stores
-            // may be unbarriered (runtime init or elided fresh-object stores). Dirty only the cards
-            // covering this claimed word so the next minor scans them without touching the whole chunk.
-            if (!c->young) {
-                size_t first_bit = (size_t)__builtin_ctzll(free_bits);
-                size_t last_bit = 63 - (size_t)__builtin_clzll(free_bits);
-                size_t base_off = (size_t)(cache->word_base - (uint8_t*)c);
-                mark_cards_range_locked(c, base_off + first_bit * (size_t)c->object_size,
-                                        base_off + (last_bit + 1) * (size_t)c->object_size);
-                g.old_promoted_since_major += bytes;
-            }
 #endif
             g.total_allocated += bytes;
             return true;
@@ -956,8 +955,14 @@ static void release_cache(csrt_GcThread* t) {
             Chunk* c = cache_word(ac, &w);
 #if CSRT_HAS_NURSERY
             uint64_t back = c->allocated[w] & ac->free_bits;
+            uint64_t old_back = c->marked[w] & back;
             c->allocated[w] &= ~back;
+            c->marked[w] &= ~back;
             c->live -= (uint32_t)__builtin_popcountll(back);
+            if (old_back) {
+                uint32_t n_old = (uint32_t)__builtin_popcountll(old_back);
+                c->old_live = c->old_live > n_old ? c->old_live - n_old : 0;
+            }
 #else
             c->allocated[w] &= ~ac->free_bits;
 #endif
@@ -2889,7 +2894,7 @@ CSRT_GC_NO_SANITIZE static void scan_chunk_dirty_cards(Chunk* c) {
             uint8_t* clo = (uint8_t*)c + card_lo;
             uint8_t* chi = (uint8_t*)c + card_hi;
             for (size_t w = first_slot >> 6; w <= last_slot >> 6; w++) {
-                uint64_t abits = c->allocated[w];
+                uint64_t abits = c->marked[w];
                 if (w == (first_slot >> 6)) abits &= ~(uint64_t)0 << (first_slot & 63);
                 if (w == (last_slot >> 6) && (last_slot & 63) != 63) abits &= ((uint64_t)1 << ((last_slot & 63) + 1)) - 1;
                 while (abits) {
@@ -2913,7 +2918,7 @@ CSRT_GC_NO_SANITIZE static void scan_chunk_dirty_cards(Chunk* c) {
 /// for pointers into the nursery.
 CSRT_GC_NO_SANITIZE static void scan_cards(void) {
     for (Chunk* c = g.chunks; c; c = c->next) {
-        if (c->young || c->object_size == 0) {
+        if (!c->old || c->object_size == 0) {
             if (c->dirty) { c->dirty = 0; memset(c->card_bits, 0, sizeof c->card_bits); }
             continue;
         }
@@ -2923,13 +2928,15 @@ CSRT_GC_NO_SANITIZE static void scan_cards(void) {
         bool any = false;
         size_t words = (c->slots + 63) / 64;
         for (size_t w = 0; w < words; w++)
-            for (uint64_t bits = c->allocated[w]; bits; bits &= bits - 1) {
+            for (uint64_t bits = c->marked[w]; bits; bits &= bits - 1) {
                 const uint8_t* start = (const uint8_t*)c + CHUNK_HEADER + (w * 64 + (size_t)__builtin_ctzll(bits)) * c->object_size;
                 if (!csrt_gc_remembered_object(start)) continue;
                 any = true;
                 scan_range(start + sizeof(void*), start + c->object_size);
             }
-        c->remembered = any;
+        // Only clear `remembered` on pure-old chunks: a mixed chunk may hold a young remembered
+        // frame that has not been marked yet when scan_cards visits this chunk.
+        if (!c->young) c->remembered = any;
     }
     if (!g.large_dirty && !g.large_remembered) return;
     bool all = g.large_dirty, any = false;
@@ -2973,11 +2980,17 @@ __attribute__((noinline)) static size_t sweep(bool major) {
     g.empty = NULL;
 
     for (Chunk* c = g.chunks; c; c = c->next) {
-        if (c->object_size == 0) { c->young = 0; c->next_free = g.empty; g.empty = c; continue; }
+        if (c->object_size == 0) { c->young = 0; c->old = 0; c->old_live = 0; c->next_free = g.empty; g.empty = c; continue; }
         if (!major && !c->young) {
             live += (size_t)c->live * c->object_size;
+            if (c->live * 2 < c->slots) {
+                SizeClass* sc = &g.classes[c->size_class];
+                c->next_free = sc->partial;
+                sc->partial = c;
+            }
             continue;
         }
+        uint32_t old_live = major ? 0 : c->old_live;
         uint32_t still_live = 0;
         size_t words = (c->slots + 63) / 64;
         for (size_t w = 0; w < words; w++) {
@@ -2987,25 +3000,29 @@ __attribute__((noinline)) static size_t sweep(bool major) {
 #endif
             c->allocated[w] &= c->marked[w];
             still_live += (uint32_t)__builtin_popcountll(c->allocated[w]);
-            c->marked[w] = 0;
+            c->marked[w] = c->allocated[w];
         }
         c->live = still_live;
         if (still_live == 0) {
             c->object_size = 0;
             c->young = 0;
+            c->old = 0;
+            c->old_live = 0;
             c->dirty = 0;
             memset(c->card_bits, 0, sizeof c->card_bits);
             c->next_free = g.empty;
             g.empty = c;
             continue;
         }
-        // Survivors are old: after a minor this turns old->young edges into old->old so cards can
-        // clear. Promoted chunks are not allocated into again until a later major frees enough space.
-        if (!major) promoted += (size_t)still_live * c->object_size;
+        // Survivors are sticky-marked as old: after a minor this turns old->young edges into
+        // old->old so cards can clear, while free slots (marked=0) can accept fresh young objects.
+        if (!major && still_live > old_live) promoted += (size_t)(still_live - old_live) * c->object_size;
+        c->old_live = still_live;
         c->young = 0;
+        c->old = 1;
         c->dirty = 0;
         memset(c->card_bits, 0, sizeof c->card_bits);
-        if (major && still_live * 2 < c->slots) {
+        if (still_live * 2 < c->slots) {
             SizeClass* sc = &g.classes[c->size_class];
             c->next_free = sc->partial;
             sc->partial = c;
@@ -4596,6 +4613,8 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 #endif
 #if CSRT_HAS_NURSERY
     if (!g.minor) {
+        for (Chunk* c = g.chunks; c; c = c->next)
+            if (c->object_size != 0) memset(c->marked, 0, sizeof c->marked);
         sort_large(g.large, g.large_count);
         update_large_bounds(g.large, g.large_count);
     }
@@ -4646,7 +4665,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
             if (!ac->word_base) continue;
             size_t w;
             Chunk* c = cache_word(ac, &w);
-            if (!c->young) {
+            if (c->old) {
                 uint64_t claimed = t->claimed[cls];
                 if (claimed) {
                     size_t first_bit = (size_t)__builtin_ctzll(claimed);
