@@ -773,6 +773,11 @@ static Chunk* chunk_map(void) {
     // Linear memory only grows: take aligned blocks from wasi-libc's allocator (memory.grow).
     aligned = (uintptr_t)aligned_alloc(CHUNK_SIZE, CHUNK_SIZE);
     if (!aligned) return NULL;
+    // Unlike a fresh mapping, the block can be memory the allocator handed out before (a large object a
+    // sweep freed, a native buffer the program freed), so its bytes are stale. Slots claimed but not handed
+    // out yet count as allocated, and marking reads a slot's first word as its method table (claim_word):
+    // a fresh chunk must read as zero, as a mapped one does.
+    memset((void*)aligned, 0, CHUNK_SIZE);
 #else
     // Over-allocate and trim so the chunk is CHUNK_SIZE-aligned.
     size_t span = CHUNK_SIZE * 2;
