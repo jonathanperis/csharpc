@@ -35,10 +35,29 @@ CSHARPC=("$DOTNET" "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" "${TARGET
 shims="$WORK/shims"; mkdir -p "$shims"
 "${CC[@]}" -O2 -c "$ROOT/tests/framework-native/shim.c" -o "$WORK/shim.o" || { echo "FAIL framework-native: could not build the test shim"; exit 1; }
 "$AR" rcs "$shims/libSystem.IO.Compression.Native.a" "$WORK/shim.o"
-printf '' | "${CC[@]}" -O2 -x c -c - -o "$WORK/empty.o" || { echo "FAIL framework-native: could not build empty stub"; exit 1; }
-for a in libbrotlienc.a libbrotlidec.a libbrotlicommon.a libz.a libzstd.a; do "$AR" rcs "$shims/$a" "$WORK/empty.o"; done
+for a in libbrotlienc.a libbrotlidec.a libbrotlicommon.a libz.a libzstd.a; do
+  sym="${a//[^a-zA-Z0-9]/_}"
+  printf 'int _csharpc_stub_%s;
+' "$sym" | "${CC[@]}" -O2 -x c -c - -o "$WORK/$sym.o" || { echo "FAIL framework-native: could not build empty stub"; exit 1; }
+  "$AR" rcs "$shims/$a" "$WORK/$sym.o"
+done
 
 cp "$ROOT/tests/framework-native/ZipStored.cs" "$WORK/"
+
+# On macOS (NativeTls.On), System.IO.Compression's WinZipAesStream pulls in System.Security.Cryptography
+# from IL, which needs the NativeAOT pack's Apple crypto and System.Native archives in --framework-native-path
+# alongside our custom compression shim.
+if [[ $TARGET_OS == macos ]]; then
+  pack_root="${NUGET_PACKAGES:-$HOME/.nuget/packages}/microsoft.netcore.app.runtime.nativeaot.osx-arm64"
+  pack_dir="$(find "$pack_root" -path '*/runtimes/osx-arm64/native' -type d 2>/dev/null | sort | tail -1)"
+  if [[ -z "$pack_dir" ]]; then
+    "${CSHARPC[@]}" -O0 "$WORK/ZipStored.cs" -o "$WORK/restore-pack$EXE_SUFFIX" > /dev/null 2>&1 || true
+    pack_dir="$(find "$pack_root" -path '*/runtimes/osx-arm64/native' -type d 2>/dev/null | sort | tail -1)"
+  fi
+  for extra in libSystem.Security.Cryptography.Native.Apple.a libSystem.Native.a libaotminipal.a; do
+    [[ -n "$pack_dir" && -f "$pack_dir/$extra" ]] && cp "$pack_dir/$extra" "$shims/"
+  done
+fi
 (cd "$WORK" && "$DOTNET" run ZipStored.cs 2>/dev/null) | platform_expected > "$WORK/expected" \
   || { echo "FAIL framework-native: dotnet run failed"; exit 1; }
 
