@@ -473,27 +473,27 @@ public static class ParallelOptimize
     private static readonly string[] s_coldPatterns =
     [
         "11ThrowHelper", "5cctorE", "2SR",
-        "11Diagnostics", "10StackTrace", "10StackFrame", "Exception",
-        "EventSource", "EtwProvider", "16DiagnosticSource",
-        "10Extensions13Configuration", "10Extensions7Logging", "10Extensions7Hosting",
-        "10Extensions19DependencyInjection", "10Extensions7Options",
+        "11Diagnostics5Debug", "11Diagnostics8Contract", "10StackTrace", "10StackFrame",
+        "EventSource", "EtwProvider", "11Diagnostics7Tracing", "11Diagnostics7Metrics",
+        "16DiagnosticSource", "10Extensions13Configuration",
+        "13ConsoleLogger", "11DebugLogger", "14EventLogLogger", "17EventSourceLogger",
+        "14LoggingBuilder", "13LoggerFactory",
+        "10Extensions7Hosting", "21GenericWebHostBuilder", "21GenericWebHostService", "14WebHostOptions",
         "10Extensions13FileProviders", "10Extensions18FileSystemGlobbing",
-        "10AspNetCore7Hosting", "10AspNetCore12Certificates", "10AspNetCore14DataProtection",
+        "10AspNetCore12Certificates", "10AspNetCore14DataProtection",
         "26KestrelConfigurationLoader", "5Http2", "5Http3", "12WebTransport", "5Https",
-        "13AddressBinder", "19ConfigurationReader", "22CertificatePathWatcher",
-        "18SniOptionsSelector", "17KestrelServerImpl",
-        "12Cryptography", "8Security", "3Net4Http", "3Net14NetEventSource",
+        "13AddressBinder", "19ConfigurationReader", "22CertificatePathWatcher", "18SniOptionsSelector",
+        "12Cryptography4X509", "12Cryptography4Pkcs", "3Net4Http", "3Net14NetEventSource",
         "14BigIntegerCalculator", "10BigInteger", "7Formats4Asn1",
-        "13Globalization", "13DateTimeParse", "14DateTimeFormat", "12TimeZoneInfo",
+        "11CultureData", "12CalendarData", "10IdnMapping", "12TimeZoneInfo", "13DateTimeParse",
         "14ComponentModel", "12Transactions", "7Runtime13Serialization",
         "3Xml", "7Drawing", "7Console", "7Process", "15FileVersionInfo",
         "13TypeConverter", "14TypeDescriptor", "15DataAnnotations", "7CodeDom",
-        "4Linq11Expressions", "10Reflection", "9Resources", "11Collections6Frozen",
-        "17FileSystemWatcher",
+        "4Linq11Expressions", "9Resources", "17FileSystemWatcher",
         "25TypeInfoMappingCollection", "17ResolverFactories", "29NpgsqlConnectionStringBuilder",
         "26ArrayBasedArrayConverter", "25ListBasedArrayConverter", "15HstoreConverter",
         "17PgArrayConverter", "22ArrayConverterResolver", "28VersionPrefixedTextConverter",
-        "16NpgsqlDataSource", "28NpgsqlSlimDataSourceBuilder", "23PgTypeInfoResolverChain",
+        "28NpgsqlSlimDataSourceBuilder",
     ];
 
     private static void MarkColdOptSize(LLVMModuleRef m, LLVMContextRef context)
@@ -703,7 +703,7 @@ public static class ParallelOptimize
                 var h2sCount = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(m, machine) : 0;
                 var h2sMs = clock.ElapsedMilliseconds;
                 if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
-                if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(m, machine);
+                if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(m, machine, insertDeferredStores: true);
                 if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached, detachedShared);
                 clock.Restart();
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);

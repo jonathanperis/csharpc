@@ -127,8 +127,14 @@
 #define RELEASED_PAGES_READ_ZERO 1
 #endif
 #define MIN_TRIGGER  ((size_t)32 * 1024 * 1024)
-// 8 MiB nursery fits inside typical L3 caches and keeps minor pauses sub-millisecond with 512-byte cards.
+// 16 MiB nursery on native 64-bit fits inside typical L3 caches, halves startup and steady-state minor
+// frequency relative to 8 MiB, and still keeps minor pauses sub-millisecond with 512-byte cards;
+// wasm32 stays at 8 MiB for its 32-bit address space.
+#ifdef __wasi__
 #define NURSERY_MIN  ((size_t)8 * 1024 * 1024)
+#else
+#define NURSERY_MIN  ((size_t)16 * 1024 * 1024)
+#endif
 // On 64-bit native targets, the nursery reserves a contiguous 4 GiB virtual arena (PROT_NONE / MEM_RESERVE,
 // 0 RSS for untouched space, committed per 256 KiB chunk on demand) so write barriers and marking check
 // chunk membership in two instructions instead of probing the chunk hash set.
@@ -346,6 +352,8 @@ static struct {
     size_t nursery_trigger, nursery_trigger_min, major_trigger;
     size_t old_promoted_since_major, major_old_budget;
     size_t minors_since_major;
+    double last_minor_end;
+    bool nursery_trigger_pinned;      // CSRT_GC_NURSERY_MB was explicitly set: do not adapt nursery_trigger
 #endif
     size_t stress, stress_count;  // CSRT_GC_STRESS
     size_t collections, peak_heap, total_allocated;
@@ -1294,7 +1302,9 @@ CSRT_MINSIZE void csrt_gc_init(void) {
     env = getenv("CSRT_GC_NURSERY");
     g.nursery = !(env && env[0] == '0');
     env = getenv("CSRT_GC_NURSERY_MB");
-    g.nursery_trigger_min = env && atol(env) > 0 ? (size_t)atol(env) * 1024 * 1024 : NURSERY_MIN;
+    long nursery_mb = env ? atol(env) : 0;
+    g.nursery_trigger_pinned = nursery_mb > 0;
+    g.nursery_trigger_min = nursery_mb > 0 ? (size_t)nursery_mb * 1024 * 1024 : NURSERY_MIN;
     g.nursery_trigger = g.nursery_trigger_min;
     g.major_old_budget = g.min_trigger;
     g.major_trigger = g.min_trigger;
@@ -2714,6 +2724,10 @@ CSRT_MINSIZE void csrt_gc_idle_trim(void) {
 #endif
         }
     }
+#if CSRT_HAS_NURSERY
+    if (!g.nursery_trigger_pinned && g.nursery_trigger > g.nursery_trigger_min)
+        g.nursery_trigger = g.nursery_trigger_min;
+#endif
     gc_unlock();
 #if defined(__GLIBC__)
     malloc_trim(0);  // large objects freed by sweeps are glibc's free memory
@@ -3839,6 +3853,39 @@ static void adapt_budget(struct timespec start, struct timespec end) {
 #if CSRT_HAS_CONCURRENT
 static void adapt_budget(struct timespec start, struct timespec end) { adapt_budget_work(start, end, 0.0); }
 #endif
+#if CSRT_HAS_NURSERY
+/// Adapts g.nursery_trigger between nursery_trigger_min (16 MiB) and 2x nursery_trigger_min (32 MiB)
+/// during allocation bursts so heavy server traffic avoids excessive minor-GC frequency while keeping
+/// individual minor pauses short and decaying back to nursery_trigger_min on idle trim.
+static void adapt_nursery(struct timespec start, struct timespec end) {
+    double now = (double)end.tv_sec + (double)end.tv_nsec / 1e9;
+    double pause = now - ((double)start.tv_sec + (double)start.tv_nsec / 1e9);
+    double since = now - g.last_minor_end;
+    bool first = g.last_minor_end == 0;
+    g.last_minor_end = now;
+    if (first || since <= pause) return;
+    g.last_gc_percent = (int32_t)((pause / since) * 100);
+    if (g.nursery_trigger_pinned) return;
+    double overhead = pause / since;
+#ifdef __wasi__
+    bool mt = false;
+#else
+    bool mt = s_multithreaded;
+#endif
+    double low = mt ? 0.002 : 0.015;
+    double high = mt ? 0.005 : 0.03;
+    size_t max_trigger = 2 * g.nursery_trigger_min;
+    size_t grow_step = g.nursery_trigger_min / 4;
+    size_t shrink_step = g.nursery_trigger_min / 8;
+    if (overhead > high) {
+        g.nursery_trigger = g.nursery_trigger < max_trigger && max_trigger - g.nursery_trigger > grow_step
+            ? g.nursery_trigger + grow_step : max_trigger;
+    } else if (overhead < low) {
+        g.nursery_trigger = g.nursery_trigger > g.nursery_trigger_min && g.nursery_trigger - g.nursery_trigger_min > shrink_step
+            ? g.nursery_trigger - shrink_step : g.nursery_trigger_min;
+    }
+}
+#endif
 
 /// Empty chunks beyond what the next allocation budget can fill give their pages back to the OS, so the
 /// process shrinks after a burst: a server's heap peaks under its warm-up's connections and, without
@@ -4713,6 +4760,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
     double pause_s = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
 #if CSRT_HAS_NURSERY
     if (!was_minor || !g.nursery) adapt_budget(t0, t1);
+    else adapt_nursery(t0, t1);
 #else
     adapt_budget(t0, t1);
 #endif
@@ -4737,7 +4785,6 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
         g.old_promoted_since_major = 0;
         g.major_old_budget = g.live_bytes > g.min_trigger ? g.live_bytes : g.min_trigger;
         g.major_trigger = g.live_bytes + g.major_old_budget;
-        if (g.nursery) g.nursery_trigger = g.nursery_trigger_min;
         g.major_collections++;
         g.minors_since_major = 0;
         if (pause_s * 1000.0 > g.major_max_ms) g.major_max_ms = pause_s * 1000.0;
