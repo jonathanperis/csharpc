@@ -1,0 +1,5 @@
+insertion=14:item-0:item-13
+introsort=40:node-0:node-39
+bigstruct=20:big-0:pay-19
+badcmp=ArgumentException
+throw=Failed to compare two elements in the array.

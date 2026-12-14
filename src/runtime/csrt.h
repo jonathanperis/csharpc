@@ -159,10 +159,13 @@ void csrt_gc_remember(void* obj);  // scanned by every minor collection while it
 // The runtime's own stores of a heap reference into a heap object go through these, so the nursery
 // sees old-to-young edges the C code creates. A store into the object the same code just allocated,
 // with no allocation in between, would be safe without (gc.c dirties chunks it hands out as old);
-// the barrier is used anyway. Moves within one object (sorts, swaps) need none: the object is
-// already dirty if it holds a young reference. Without the nursery these are plain stores.
+// the barrier is used anyway. Moves within a multi-card array (sorts, reverses) also dirty cards so
+// young references moved from a dirty card into a clean card are scanned on minor collections.
+// Without the nursery these are plain stores.
 #define CSRT_STORE_REF(lvalue, value) csrt_gc_write((void**)&(lvalue), (void*)(value))
 #define CSRT_DIRTY(start, bytes) csrt_gc_cards_dirty((void*)(start), (size_t)(bytes))
+#define CSRT_DIRTY_BEFORE(start, bytes) CSRT_DIRTY(start, bytes)
+#define CSRT_DIRTY_AFTER(start, bytes) ((void)(start), (void)(bytes))
 #elif defined(CSRT_GC_CONCURRENT)
 // Concurrent marking (--gc-concurrent, docs/adr/0020-concurrent-marking.md): while a cycle marks, a
 // reference stored into the heap is logged for the marker (an incremental-update barrier); a range
@@ -176,13 +179,23 @@ CSRT_PRESERVE_MOST void csrt_gc_log(void* value);
 CSRT_PRESERVE_MOST void csrt_gc_log_range(void* start, size_t bytes);
 CSRT_PRESERVE_MOST void csrt_gc_barrier(void* value);
 CSRT_PRESERVE_MOST void csrt_gc_barrier_range(void* start, size_t bytes);
-#define CSRT_STORE_REF(lvalue, value) \
-    ((void)(csrt_gc_marking ? csrt_gc_log((void*)(value)) : (void)0), (void)((lvalue) = (value)))
+#define CSRT_STORE_REF(lvalue, value)                                          \
+    do {                                                                       \
+        void* _csrt_v = (void*)(value);                                        \
+        if (csrt_gc_marking) csrt_gc_log(_csrt_v);                             \
+        (lvalue) = _csrt_v;                                                    \
+    } while (0)
 #define CSRT_DIRTY(start, bytes) \
     ((void)(csrt_gc_marking ? csrt_gc_log_range((void*)(start), (size_t)(bytes)) : (void)0))
+// Range copies under concurrent marking log AFTER the copy so the marker scans the newly written
+// references (not the old bytes); nursery card dirtying runs BEFORE the copy (CSRT_DIRTY_BEFORE).
+#define CSRT_DIRTY_BEFORE(start, bytes) ((void)(start), (void)(bytes))
+#define CSRT_DIRTY_AFTER(start, bytes) CSRT_DIRTY(start, bytes)
 #else
 #define CSRT_STORE_REF(lvalue, value) ((void)((lvalue) = (value)))
-#define CSRT_DIRTY(start, bytes) ((void)0)
+#define CSRT_DIRTY(start, bytes) ((void)(start), (void)(bytes))
+#define CSRT_DIRTY_BEFORE(start, bytes) ((void)(start), (void)(bytes))
+#define CSRT_DIRTY_AFTER(start, bytes) ((void)(start), (void)(bytes))
 #endif
 // Weak references and ephemerons (gc.c; corelib/WeakReferences.cs). Handles are slot index + 1.
 intptr_t csrt_weak_alloc(void* target, void* value, void* owner, int32_t ephemeron);

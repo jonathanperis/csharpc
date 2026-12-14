@@ -53,6 +53,11 @@ void csrt_array_reverse(csrt_Array* a, int64_t index, int64_t length, int64_t el
     range_check(a, index, &length);
     uint8_t tmp[64];
     uint8_t* base = a->data + index * elem;
+    size_t bytes = (size_t)(length * elem);
+    bool has_refs = !(a->mt->flags & CSRT_MT_NO_REFERENCES);
+    // Multi-card old arrays may move young references from dirty cards into clean cards; dirty
+    // before the reverse under --gc-nursery and log after under --gc-concurrent.
+    if (has_refs) CSRT_DIRTY_BEFORE(base, bytes);
     for (int64_t i = 0, j = length - 1; i < j; i++, j--) {
         uint8_t* x = base + i * elem;
         uint8_t* y = base + j * elem;
@@ -61,6 +66,7 @@ void csrt_array_reverse(csrt_Array* a, int64_t index, int64_t length, int64_t el
             memcpy(tmp, x + off, n); memcpy(x + off, y + off, n); memcpy(y + off, tmp, n);
         }
     }
+    if (has_refs) CSRT_DIRTY_AFTER(base, bytes);
 }
 
 /// Array.Reverse(Array, index, length) on an array whose element type is known only at run time (ICollection.CopyTo(Array, int) of a
@@ -92,25 +98,33 @@ void csrt_array_copy(csrt_Array* src, int64_t si, csrt_Array* dst, int64_t di, i
         csrt_throw(&mt_argument, ascii("Destination array was not long enough. Check the destination index, length, and the array's lower bounds. (Parameter 'destinationArray')"));
     void* dest = dst->data + di * elem;
     size_t bytes = (size_t)(length * elem);
-#if defined(CSRT_GC_NURSERY_DEFAULT)
-    // Before the copy, so a suspend cannot hide old→young edges. Any element size: structs that hold
-    // references (KeyValuePair<string, T>[]) are copied here too.
-    if (!(dst->mt->flags & CSRT_MT_NO_REFERENCES)) csrt_gc_cards_dirty(dest, bytes);
-#endif
+    bool has_refs = !(dst->mt->flags & CSRT_MT_NO_REFERENCES);
+    // Any element size: structs that hold references (KeyValuePair<string, T>[]) are copied here too.
+    // Nursery dirties before the copy so a suspend cannot hide old→young edges; concurrent marking
+    // logs after the copy so the marker scans the newly written references rather than old bytes.
+    if (has_refs) CSRT_DIRTY_BEFORE(dest, bytes);
     memmove(dest, src->data + si * elem, bytes);
+    if (has_refs) CSRT_DIRTY_AFTER(dest, bytes);
 }
 
 void csrt_array_fill(csrt_Array* a, const void* value, int64_t elem) {
     need_array(a, "array");
-    CSRT_DIRTY(a->data, a->length * elem);
+    bool has_refs = !(a->mt->flags & CSRT_MT_NO_REFERENCES);
+    size_t bytes = (size_t)(a->length * elem);
+    if (has_refs) CSRT_DIRTY_BEFORE(a->data, bytes);
     for (int64_t i = 0; i < a->length; i++) memcpy(a->data + i * elem, value, (size_t)elem);
+    if (has_refs) CSRT_DIRTY_AFTER(a->data, bytes);
 }
 
 csrt_Array* csrt_array_resize(csrt_Array* a, int64_t length, int64_t elem) {
     if (length < 0) csrt_throw(&mt_range, ascii("Non-negative number required. (Parameter 'newSize')"));
     csrt_Array* r = csrt_new_array(elem, length);
-    CSRT_DIRTY(r->data, length * elem);
-    if (a) memcpy(r->data, a->data, (size_t)((a->length < length ? a->length : length) * elem));
+    if (a) {
+        size_t bytes = (size_t)((a->length < length ? a->length : length) * elem);
+        CSRT_DIRTY_BEFORE(r->data, bytes);
+        memcpy(r->data, a->data, bytes);
+        CSRT_DIRTY_AFTER(r->data, bytes);
+    }
     return r;
 }
 
@@ -365,62 +379,93 @@ int32_t csrt_root_collation_compare(csrt_String* a, csrt_String* b, int32_t igno
 // cmp(ctx, a, b) receives element addresses.
 // ---------------------------------------------------------------------------------------------
 typedef int32_t (*CtxCmp)(void* ctx, const void* a, const void* b);
-typedef struct { uint8_t* base; int64_t elem; CtxCmp cmp; void* ctx; uint8_t* tmp; uint8_t* tmp2; } Sorter;
+typedef struct {
+    uint8_t* base;
+    int64_t elem;
+    CtxCmp cmp;
+    void* ctx;
+    uint8_t* tmp;
+    uint8_t* tmp2;
+    csrt_Array* scratch;  // GC-managed backing when elem > 64 (kept rooted on the caller's stack)
+    bool has_refs;
+} Sorter;
 
 #define AT(s, i) ((s)->base + (int64_t)(i) * (s)->elem)
 
+static inline void write_array_elem(Sorter* s, void* dst, const void* src) {
+    // Multi-card old arrays may move young references from dirty cards into clean cards under
+    // --gc-nursery (dirty before write), and in-place permutations under --gc-concurrent may move
+    // an unmarked reference into an already-scanned region (log after write).
+    if (s->has_refs) CSRT_DIRTY_BEFORE(dst, (size_t)s->elem);
+    memmove(dst, src, (size_t)s->elem);
+    if (s->has_refs) CSRT_DIRTY_AFTER(dst, (size_t)s->elem);
+}
+static inline void write_scratch_elem(Sorter* s, void* dst, const void* src) {
+    if (s->scratch && s->has_refs) CSRT_DIRTY_BEFORE(dst, (size_t)s->elem);
+    memcpy(dst, src, (size_t)s->elem);
+    if (s->scratch && s->has_refs) CSRT_DIRTY_AFTER(dst, (size_t)s->elem);
+}
 static void sw_swap(Sorter* s, int64_t i, int64_t j) {
     if (i == j) return;
-    memcpy(s->tmp, AT(s, i), (size_t)s->elem);
-    memmove(AT(s, i), AT(s, j), (size_t)s->elem);
-    memcpy(AT(s, j), s->tmp, (size_t)s->elem);
+    write_scratch_elem(s, s->tmp, AT(s, i));
+    write_array_elem(s, AT(s, i), AT(s, j));
+    write_array_elem(s, AT(s, j), s->tmp);
 }
 static void swap_if_greater(Sorter* s, int64_t i, int64_t j) {
     if (s->cmp(s->ctx, AT(s, i), AT(s, j)) > 0) sw_swap(s, i, j);
 }
 static void insertion_sort(Sorter* s, int64_t lo, int64_t n) {
     for (int64_t i = 0; i < n - 1; i++) {
-        memcpy(s->tmp2, AT(s, lo + i + 1), (size_t)s->elem);
+        write_scratch_elem(s, s->tmp2, AT(s, lo + i + 1));
         int64_t j = i;
         while (j >= 0 && s->cmp(s->ctx, s->tmp2, AT(s, lo + j)) < 0) {
-            memcpy(AT(s, lo + j + 1), AT(s, lo + j), (size_t)s->elem);
+            write_array_elem(s, AT(s, lo + j + 1), AT(s, lo + j));
             j--;
         }
-        memcpy(AT(s, lo + j + 1), s->tmp2, (size_t)s->elem);
+        write_array_elem(s, AT(s, lo + j + 1), s->tmp2);
     }
 }
 static void down_heap(Sorter* s, int64_t lo, int64_t i, int64_t n) {
-    memcpy(s->tmp2, AT(s, lo + i - 1), (size_t)s->elem);
+    write_scratch_elem(s, s->tmp2, AT(s, lo + i - 1));
     while (i <= n >> 1) {
         int64_t child = 2 * i;
         if (child < n && s->cmp(s->ctx, AT(s, lo + child - 1), AT(s, lo + child)) < 0) child++;
         if (!(s->cmp(s->ctx, s->tmp2, AT(s, lo + child - 1)) < 0)) break;
-        memcpy(AT(s, lo + i - 1), AT(s, lo + child - 1), (size_t)s->elem);
+        write_array_elem(s, AT(s, lo + i - 1), AT(s, lo + child - 1));
         i = child;
     }
-    memcpy(AT(s, lo + i - 1), s->tmp2, (size_t)s->elem);
+    write_array_elem(s, AT(s, lo + i - 1), s->tmp2);
 }
 static void heap_sort(Sorter* s, int64_t lo, int64_t n) {
     for (int64_t i = n >> 1; i >= 1; i--) down_heap(s, lo, i, n);
     for (int64_t i = n; i > 1; i--) { sw_swap(s, lo, lo + i - 1); down_heap(s, lo, 1, i - 1); }
+}
+static CSRT_THROWS void throw_bad_comparer(void) {
+    csrt_throw(&mt_argument, ascii("Unable to sort because the IComparer.Compare() method returns inconsistent results. Either a value does not compare equal to itself, or one value repeatedly compared to another value yields different results."));
 }
 static int64_t pick_pivot_and_partition(Sorter* s, int64_t lo, int64_t n) {
     int64_t hi = n - 1, middle = hi >> 1;
     swap_if_greater(s, lo, lo + middle);
     swap_if_greater(s, lo, lo + hi);
     swap_if_greater(s, lo + middle, lo + hi);
-    uint8_t* pivot = malloc((size_t)s->elem);
-    memcpy(pivot, AT(s, lo + middle), (size_t)s->elem);
+    write_scratch_elem(s, s->tmp2, AT(s, lo + middle));
     sw_swap(s, lo + middle, lo + hi - 1);
     int64_t left = 0, right = hi - 1;
     while (left < right) {
-        while (s->cmp(s->ctx, AT(s, lo + ++left), pivot) < 0) {}
-        while (s->cmp(s->ctx, pivot, AT(s, lo + --right)) < 0) {}
+        for (;;) {
+            left++;
+            if (left >= n) { throw_bad_comparer(); return -1; }
+            if (!(s->cmp(s->ctx, AT(s, lo + left), s->tmp2) < 0)) break;
+        }
+        for (;;) {
+            right--;
+            if (right < 0) { throw_bad_comparer(); return -1; }
+            if (!(s->cmp(s->ctx, s->tmp2, AT(s, lo + right)) < 0)) break;
+        }
         if (left >= right) break;
         sw_swap(s, lo + left, lo + right);
     }
     if (left != hi - 1) sw_swap(s, lo + left, lo + hi - 1);
-    free(pivot);
     return left;
 }
 static void intro_sort(Sorter* s, int64_t lo, int64_t n, int depth) {
@@ -434,6 +479,7 @@ static void intro_sort(Sorter* s, int64_t lo, int64_t n, int depth) {
         if (depth == 0) { heap_sort(s, lo, n); return; }
         depth--;
         int64_t p = pick_pivot_and_partition(s, lo, n);
+        if (p < 0) return;  // wasm32: throwing returns (CSRT_THROWS)
         intro_sort(s, lo + p + 1, n - (p + 1), depth);
         n = p;
     }
@@ -442,14 +488,29 @@ static void intro_sort(Sorter* s, int64_t lo, int64_t n, int depth) {
 void csrt_array_introsort(csrt_Array* a, int64_t index, int64_t length, int64_t elem, CtxCmp cmp, void* ctx) {
     need_array(a, "array");
     if (length < 0) { index = 0; length = a->length; }
-    if (index < 0 || index + length > a->length)
+    if (index < 0 || a->length - index < length)
         csrt_throw(&mt_argument, ascii("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection."));
-    if (length < 2) return;
-    Sorter s = { a->data, elem, cmp, ctx, malloc((size_t)elem), malloc((size_t)elem) };
+    if (length < 2 || elem <= 0) return;
+    // Scratch slots must be GC-scanned: insertion_sort / down_heap move an element's sole
+    // reference into tmp2 and overwrite its array slot before invoking the user comparer, which
+    // may trigger GC or throw an exception (a GC-managed buffer also avoids leaks on unwind).
+    uint64_t stack_buf[16];
+    csrt_Array* scratch = NULL;
+    uint8_t* tmp;
+    uint8_t* tmp2;
+    if (elem <= 64) {
+        memset(stack_buf, 0, sizeof stack_buf);
+        tmp = (uint8_t*)stack_buf;
+        tmp2 = (uint8_t*)stack_buf + 64;
+    } else {
+        scratch = csrt_new_array(elem, 2);
+        if (!scratch) return;  // wasm32: OOM throw returns (CSRT_THROWS)
+        tmp = scratch->data;
+        tmp2 = scratch->data + elem;
+    }
+    Sorter s = { a->data, elem, cmp, ctx, tmp, tmp2, scratch, !(a->mt->flags & CSRT_MT_NO_REFERENCES) };
     int depth = 2 * ((63 - __builtin_clzll((uint64_t)length)) + 1);
     intro_sort(&s, index, length, depth);
-    free(s.tmp);
-    free(s.tmp2);
 }
 
 static int32_t kind_cmp(void* ctx, const void* a, const void* b) { return ((CmpFn)ctx)(a, b); }
