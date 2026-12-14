@@ -151,12 +151,13 @@ static class WasmSoundnessTest
         try { _ = AllocateOverMax(0x7FFFFFC8); Console.WriteLine("over_max=NO_THROW"); }
         catch (Exception e) { Console.WriteLine($"over_max={e.GetType().Name}"); }
 
-        try { _ = AllocateWrapStruct(0x40000001); Console.WriteLine("wrap_struct=NO_THROW"); }
-        catch (Exception e) { Console.WriteLine($"wrap_struct={e.GetType().Name}"); }
-
-        // On 32-bit targets (wasm32), also verify primitive arrays whose byte size wraps 32-bit size_t.
+        // On 32-bit targets (wasm32), verify arrays whose byte size wraps 32-bit size_t
+        // (on 64-bit targets these do not wrap size_t and macOS ARM64 calloc can lazily reserve 16 TiB).
         if (IntPtr.Size == 4)
         {
+            try { var len = AllocateWrapStruct(0x40000001); Console.WriteLine($"BUG wrap_struct={len}"); }
+            catch (Exception e) { if (e.GetType().Name != "OutOfMemoryException") Console.WriteLine($"BUG wrap_struct={e.GetType().Name}"); }
+
             try { var len = AllocateWrapInt(0x40000001); Console.WriteLine($"BUG wrap_int={len}"); }
             catch (Exception e) { if (e.GetType().Name != "OutOfMemoryException") Console.WriteLine($"BUG wrap_int={e.GetType().Name}"); }
 

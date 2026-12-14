@@ -8,4 +8,3 @@ cov_bad=InvalidCastException
 span_sum=15300
 neg=OverflowException
 over_max=OutOfMemoryException
-wrap_struct=OutOfMemoryException
