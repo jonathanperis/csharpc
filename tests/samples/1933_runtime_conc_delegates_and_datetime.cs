@@ -84,12 +84,20 @@ catch (IndexOutOfRangeException)
     Console.WriteLine($"clear-neg2: {arr[0]},{arr[1]},{arr[2]},{arr[3]}");
 }
 
-// 5. MemberwiseClone via reflection on object and array (csrt.c)
+// 5. MemberwiseClone on object, array, and derived WaitHandle (csrt.c + threads.c)
 var cloneMethod = typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic)!;
 object clonedObj = cloneMethod.Invoke(new object(), null)!;
 int[] origArr = { 10, 20, 30 };
 int[] clonedArr = (int[])cloneMethod.Invoke(origArr, null)!;
 clonedArr[1] = 99;
+using (var backing = new ManualResetEvent(true))
+{
+    var wh1 = new CloneableWaitHandle(backing.SafeWaitHandle);
+    var wh2 = wh1.Clone();
+    if (!wh2.WaitOne(0)) throw new Exception("cloned WaitHandle wait failed");
+    wh1.Dispose();
+    wh2.Dispose();
+}
 Console.WriteLine($"clone: obj={clonedObj.GetType().FullName} orig={origArr[0]},{origArr[1]},{origArr[2]} copy={clonedArr[0]},{clonedArr[1]},{clonedArr[2]}");
 
 // 6. WaitHandle / Mutex create + dispose + GC finalizer stress (threads.c)
@@ -183,14 +191,17 @@ if (!OperatingSystem.IsWasi())
     tcsWake.SetResult();
     waiterThread.Join();
 
-    // 7c. Named mutex open/re-open without leaking speculative native primitives
-    string mutexName = "csharpc_test_1933_" + Environment.ProcessId;
-    using (var m1 = new Mutex(false, mutexName, out bool created1))
-    using (var m2 = new Mutex(false, mutexName, out bool created2))
+    // 7c. Named mutex open/re-open without leaking speculative native primitives (Unix only; unsupported on Windows)
+    if (!OperatingSystem.IsWindows())
     {
-        if (!created1 || created2) throw new Exception($"unexpected named mutex flags: {created1}/{created2}");
-        if (!m1.WaitOne(1000)) throw new Exception("named mutex acquire failed");
-        m1.ReleaseMutex();
+        string mutexName = "csharpc_test_1933_" + Environment.ProcessId;
+        using (var m1 = new Mutex(false, mutexName, out bool created1))
+        using (var m2 = new Mutex(false, mutexName, out bool created2))
+        {
+            if (!created1 || created2) throw new Exception($"unexpected named mutex flags: {created1}/{created2}");
+            if (!m1.WaitOne(1000)) throw new Exception("named mutex acquire failed");
+            m1.ReleaseMutex();
+        }
     }
 
     // 7d. Monitor contention across threads with many distinct lock objects (no lookup livelock)
@@ -226,4 +237,10 @@ struct BigStruct
     {
         A = a; B = 0; C = 0; D = 0; E = 0; F = 0; G = 0; H = 0; I = i;
     }
+}
+
+sealed class CloneableWaitHandle : WaitHandle
+{
+    public CloneableWaitHandle(Microsoft.Win32.SafeHandles.SafeWaitHandle handle) => SafeWaitHandle = handle;
+    public CloneableWaitHandle Clone() => (CloneableWaitHandle)MemberwiseClone();
 }

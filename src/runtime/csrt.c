@@ -249,6 +249,10 @@ _Noreturn void csrt_fail_fast(const uint16_t* message) {
     abort();
 }
 
+/// Optional runtime hook invoked after object.MemberwiseClone() copies fields, before re-registering
+/// finalizers (threads.c installs it on first WaitHandle/event creation so clones refcount native state).
+void (*csrt_on_memberwise_clone)(const void* src, void* copy);
+
 /// object.MemberwiseClone(): a new instance of the same type with the fields copied.
 void* csrt_object_memberwise_clone(void* obj) {
     if (!obj) { csrt_throw_null_reference(); return NULL; }
@@ -294,6 +298,8 @@ void* csrt_object_memberwise_clone(void* obj) {
     if (mt->instance_size > sizeof(csrt_Object))
         memcpy((char*)copy + sizeof(csrt_Object), (const char*)obj + sizeof(csrt_Object), mt->instance_size - sizeof(csrt_Object));
     if (has_refs) CSRT_DIRTY_AFTER(copy, mt->instance_size);
+    void (*hook)(const void*, void*) = __atomic_load_n(&csrt_on_memberwise_clone, __ATOMIC_ACQUIRE);
+    if (hook) hook(obj, copy);
     csrt_gc_reregister_finalizer(copy);  // a clone of an object with a finalizer has one too (gc.c)
     return copy;
 }

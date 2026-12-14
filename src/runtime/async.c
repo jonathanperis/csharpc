@@ -896,7 +896,7 @@ static bool add_continuation(csrt_Task* t, intptr_t kind, void* p) {
             if (!spare || spare->length < 4 * 2) {
                 task_unlock(t);
                 spare = csrt_new_array(sizeof(void*), 4 * 2);
-                if (!spare) return false;  // wasm32: OOM throw returns (CSRT_THROWS)
+                if (!spare) return true;  // wasm32: OOM throw returns (CSRT_THROWS); do not report task as completed
                 continue;
             }
             words(spare)[0] = (void*)(intptr_t)-t->ncont;
@@ -911,7 +911,7 @@ static bool add_continuation(csrt_Task* t, intptr_t kind, void* p) {
             if (!spare || spare->length < ncap * 2) {
                 task_unlock(t);
                 spare = csrt_new_array(sizeof(void*), ncap * 2);
-                if (!spare) return false;  // wasm32: OOM throw returns (CSRT_THROWS)
+                if (!spare) return true;  // wasm32: OOM throw returns (CSRT_THROWS); do not report task as completed
                 continue;
             }
             size_t bytes = (size_t)t->ncont * 2 * sizeof(void*);
@@ -1880,7 +1880,7 @@ int32_t csrt_cts_register_node(CancellationSource* token, void* node) {
         }
         pthread_mutex_unlock(&s_tlock);
         spare = csrt_new_array(sizeof(void*), needed);
-        if (!spare) return 2;  // wasm32: OOM throw returns (CSRT_THROWS)
+        if (!spare) return -1;  // wasm32: OOM throw returns (CSRT_THROWS); -1 is distinct from 0/1/2 (disposed)
     }
 }
 

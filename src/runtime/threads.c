@@ -1242,6 +1242,7 @@ enum { EVENT_THIN = 1 /* a handle onto a named mutex's shared state */, EVENT_DI
 typedef struct EventSync {
     pthread_mutex_t mutex;
     pthread_cond_t cond;
+    int32_t handle_refs;       // atomic: live csrt_Event instances owning this EventSync (1, or >1 if MemberwiseClone'd)
 } EventSync;
 
 typedef struct csrt_Event {
@@ -1278,13 +1279,14 @@ static EventSync* event_sync_alloc(void) {
     if (!sync) abort();
     pthread_mutex_init(&sync->mutex, NULL);
     pthread_cond_init(&sync->cond, NULL);
+    __atomic_store_n(&sync->handle_refs, 1, __ATOMIC_RELEASE);
     return sync;
 }
 
 static void event_sync_destroy(csrt_Event* e) {
     EventSync* sync = e->sync;
     e->sync = NULL;
-    if (sync) {
+    if (sync && __atomic_sub_fetch(&sync->handle_refs, 1, __ATOMIC_ACQ_REL) == 0) {
         pthread_cond_destroy(&sync->cond);
         pthread_mutex_destroy(&sync->mutex);
         free(sync);
@@ -1491,6 +1493,9 @@ static inline int event_consume(csrt_Event* e) {
     return 1;
 }
 
+extern void (*csrt_on_memberwise_clone)(const void* src, void* copy);
+static void event_after_clone(const void* src_obj, void* copy_obj);
+
 csrt_Event* csrt_event_new(int32_t kind, int32_t count, int32_t max) {
     const csrt_MethodTable* mt = kind == EVENT_AUTO ? &csrt_AutoResetEvent_MT.header
         : kind == EVENT_COUNTDOWN ? &csrt_CountdownEvent_MT.header
@@ -1499,6 +1504,7 @@ csrt_Event* csrt_event_new(int32_t kind, int32_t count, int32_t max) {
         throw_msg(&mt_argument_out_of_range, "Specified argument was out of the range of valid values. (Parameter 'initialCount')");
     if (kind == EVENT_COUNTDOWN && count < 0)
         throw_msg(&mt_argument_out_of_range, "Specified argument was out of the range of valid values. (Parameter 'initialCount')");
+    __atomic_store_n(&csrt_on_memberwise_clone, event_after_clone, __ATOMIC_RELEASE);
     csrt_Event* e = csrt_alloc_finalizable(mt, sizeof(csrt_Event), event_finalize);
     e->sync = event_sync_alloc();
     __atomic_store_n(&e->sync_refs, 1, __ATOMIC_RELEASE);
@@ -1948,7 +1954,59 @@ static intptr_t mutex_op(int op, csrt_Event* e) {
     return 0;
 }
 
+static bool is_event_mt(const csrt_MethodTable* mt) {
+    if (mt == &csrt_ManualResetEventSlim_MT.header || mt == &csrt_ManualResetEvent_MT.header
+        || mt == &csrt_AutoResetEvent_MT.header || mt == &csrt_CountdownEvent_MT.header
+        || mt == &csrt_Semaphore_MT.header || mt == &csrt_Mutex_MT.header)
+        return true;
+    for (const csrt_MethodTable* m = mt->base; m; m = m->base)
+        if (m == &csrt_WaitHandle_MT) return true;
+    return false;
+}
+
+/// Keeps native EventSync and named-mutex refcounts sound if a WaitHandle / event is shallow-cloned
+/// via object.MemberwiseClone() (csrt.c).
+static void event_after_clone(const void* src_obj, void* copy_obj) {
+    const csrt_MethodTable* mt = ((const csrt_Object*)src_obj)->mt;
+    if (!is_event_mt(mt)) return;
+    csrt_Event* src = (csrt_Event*)src_obj;
+    csrt_Event* copy = (csrt_Event*)copy_obj;
+    // Clear per-handle native ownership copied verbatim by memcpy before re-acquiring shared refs.
+    copy->sync = NULL;
+    copy->sync_refs = 0;
+    copy->refs = 0;
+    copy->owner = NULL;
+    copy->recursion = 0;
+    copy->next_owned = NULL;
+    copy->next_named = NULL;
+    copy->lock_fd = -1;
+    int32_t flags = __atomic_load_n(&src->flags, __ATOMIC_ACQUIRE);
+    if (flags & EVENT_THIN) {
+        if (!(flags & EVENT_DISPOSED) && src->target) {
+            pthread_mutex_lock(&s_named_lock);
+            csrt_Event* s = src->target;
+            if (s->refs > 0) s->refs++;
+            else copy->flags |= EVENT_DISPOSED;
+            pthread_mutex_unlock(&s_named_lock);
+        } else {
+            copy->flags |= EVENT_DISPOSED;
+        }
+        return;
+    }
+    if (flags & EVENT_ALIAS) return;
+    EventSync* sync = event_sync_acquire(src);
+    if (sync) {
+        __atomic_add_fetch(&sync->handle_refs, 1, __ATOMIC_ACQ_REL);
+        copy->sync = sync;
+        __atomic_store_n(&copy->sync_refs, 1, __ATOMIC_RELEASE);
+        event_sync_release(src);
+    } else {
+        copy->flags |= EVENT_DISPOSED;
+    }
+}
+
 static csrt_Event* mutex_alloc(void) {
+    __atomic_store_n(&csrt_on_memberwise_clone, event_after_clone, __ATOMIC_RELEASE);
     csrt_Event* e = csrt_alloc_finalizable(&csrt_Mutex_MT.header, sizeof(csrt_Event), event_finalize);
     e->kind = EVENT_MUTEX;
     e->count = 1;
