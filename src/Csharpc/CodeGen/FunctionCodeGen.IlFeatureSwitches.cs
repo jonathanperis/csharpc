@@ -215,7 +215,7 @@ public sealed partial class FunctionCodeGen
                 {
                     if (IlAssembly.ResolveMember(previous.Token, IlBody.Context) is not IMethodSymbol m) return null;
                     return IlTypeEqualityConstant(block, index - 1, m) ?? IlTypeQueryConstant(block, index - 1, m)
-                        ?? IlTargetPlatformCondition(block, index - 1, m) ?? FeatureSwitchValue(m);
+                        ?? IlTargetPlatformCondition(block, index - 1, m) ?? IlGenericIntrinsicBool(m) ?? FeatureSwitchValue(m);
                 }
                 catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return null; }
             default: return null;
@@ -294,6 +294,50 @@ public sealed partial class FunctionCodeGen
         var type = S(ResolveIlType(instructions[callIndex - 2].Token));
         if (type is ITypeParameterSymbol) return null;
         return query.Name == "get_IsEnum" ? type.TypeKind == TypeKind.Enum : type.IsValueType;
+    }
+
+    /// <summary><c>Type.GetTypeCode(typeof(T))</c> (ldtoken, GetTypeFromHandle, GetTypeCode) for a concrete known T.</summary>
+    private int? IlTypeCodeConstant(IlBlock block, int callIndex, IMethodSymbol method)
+    {
+        if (method is not { IsStatic: true, Name: "GetTypeCode", Parameters.Length: 1, ContainingType: { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }
+            || callIndex - 2 < block.First) return null;
+        var instructions = IlBody.Instructions;
+        if (instructions[callIndex - 2].OpCode != ILOpCode.Ldtoken || instructions[callIndex - 1].OpCode != ILOpCode.Call) return null;
+        var handle = System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(instructions[callIndex - 2].Token);
+        if (handle.Kind is not (HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification)) return null;
+        if (IlAssembly.ResolveMember(instructions[callIndex - 1].Token, IlBody.Context) is not IMethodSymbol { Name: "GetTypeFromHandle", ContainingType.Name: "Type" }) return null;
+        var type = S(ResolveIlType(instructions[callIndex - 2].Token));
+        if (type is ITypeParameterSymbol || _m.IsCanonDependent(type)) return null;
+        return IlKnownTypeCode(type) is { } tc ? (int)tc : null;
+    }
+
+    /// <summary>
+    /// Compile-time generic bool intrinsics (<c>RuntimeHelpers.IsReferenceOrContainsReferences&lt;T&gt;()</c>,
+    /// <c>Vector&lt;T&gt;.IsSupported</c>, and <c>Vector64/128/256/512&lt;T&gt;.IsSupported</c>) when the type argument
+    /// determines the result soundly (never folding open type parameters or canonical value types).
+    /// </summary>
+    private bool? IlGenericIntrinsicBool(IMethodSymbol method)
+    {
+        if (!method.IsStatic || !method.Parameters.IsEmpty) return null;
+        if (method is { Name: "IsReferenceOrContainsReferences", TypeArguments: [var refArg] }
+            && method.ContainingType is { Name: "RuntimeHelpers", ContainingNamespace: { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } })
+        {
+            var concrete = S(refArg);
+            if (concrete is ITypeParameterSymbol || TypeSubstitution.IsOpen(concrete)
+                || (_m.IsCanonDependent(concrete) && concrete.IsValueType))
+                return null;
+            return Optimizations.IsReferenceOrContainsReferences(concrete);
+        }
+        if (method.Name == "get_IsSupported" && !method.IsGenericMethod
+            && S(method.ContainingType) is INamedTypeSymbol { Arity: 1, ContainingType: null } vec
+            && ((vec.Name == "Vector" && InNumericsNamespace(vec))
+                || (vec.Name is "Vector64" or "Vector128" or "Vector256" or "Vector512" && InIntrinsicsNamespace(vec))))
+        {
+            var elem = S(vec.TypeArguments[0]);
+            if (elem is ITypeParameterSymbol || TypeSubstitution.IsOpen(elem) || _m.IsCanonDependent(elem)) return null;
+            return IsSupportedVectorElement(elem);
+        }
+        return null;
     }
 
     /// <summary>
@@ -403,6 +447,11 @@ public sealed partial class FunctionCodeGen
                     startIndex = endIndex - method.Parameters.Length;
                     return plat ? 1 : 0;
                 }
+                if (IlTypeCodeConstant(block, endIndex, method) is { } typeCode)
+                {
+                    startIndex = endIndex - 2;
+                    return typeCode;
+                }
                 if (!method.Parameters.IsEmpty) return null;
                 var hasConstrained = endIndex - 1 >= block.First && instructions[endIndex - 1].OpCode == ILOpCode.Constrained;
                 if (ins.OpCode == ILOpCode.Call && method.Name is "get_ElementCount" or "get_Count")
@@ -438,7 +487,9 @@ public sealed partial class FunctionCodeGen
                     }
                 }
                 if (!hasConstrained && !IsCheckedFeatureGuard(method))
-                    return TargetIntFeatureSwitch(method, _m.Types) ?? _m.ConstantIntFeatureSwitch(method) ?? (FeatureSwitchValue(method) is { } b ? (b ? 1 : 0) : null);
+                    return TargetIntFeatureSwitch(method, _m.Types) ?? _m.ConstantIntFeatureSwitch(method)
+                        ?? (IlGenericIntrinsicBool(method) is { } gb ? (int?)(gb ? 1 : 0) : null)
+                        ?? (FeatureSwitchValue(method) is { } b ? (int?)(b ? 1 : 0) : null);
             }
             catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return null; }
         }
@@ -676,11 +727,28 @@ public sealed partial class FunctionCodeGen
                         or ILOpCode.Stind_i8 or ILOpCode.Stind_r4 or ILOpCode.Stind_r8 or ILOpCode.Stind_i:
                         PopN(2);
                         break;
+                    case ILOpCode.Add or ILOpCode.Sub or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor:
+                    {
+                        var r = PopOne();
+                        var l = PopOne();
+                        int? foldedOp = l is { } lv && r is { } rv
+                            ? op switch
+                            {
+                                ILOpCode.Add => unchecked(lv + rv),
+                                ILOpCode.Sub => unchecked(lv - rv),
+                                ILOpCode.And => lv & rv,
+                                ILOpCode.Or => lv | rv,
+                                _ => lv ^ rv,
+                            }
+                            : null;
+                        stack.Add(foldedOp);
+                        break;
+                    }
                     case ILOpCode.Ldelem or ILOpCode.Ldelema or ILOpCode.Ldelem_i1 or ILOpCode.Ldelem_u1 or ILOpCode.Ldelem_i2
                         or ILOpCode.Ldelem_u2 or ILOpCode.Ldelem_i4 or ILOpCode.Ldelem_u4 or ILOpCode.Ldelem_i8
                         or ILOpCode.Ldelem_i or ILOpCode.Ldelem_r4 or ILOpCode.Ldelem_r8 or ILOpCode.Ldelem_ref
-                        or ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul or ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un
-                        or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor or ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un:
+                        or ILOpCode.Mul or ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un
+                        or ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un:
                         PopN(2);
                         stack.Add(null);
                         break;
@@ -715,9 +783,9 @@ public sealed partial class FunctionCodeGen
                             }
                             var popCount = callee.Parameters.Length + (op != ILOpCode.Newobj && !callee.IsStatic ? 1 : 0);
                             int? callConst = null;
-                            if (op != ILOpCode.Newobj && !constrained && callee.IsStatic && CanReturnConstInt(callee.ReturnType))
+                            if (op != ILOpCode.Newobj && callee.IsStatic && CanReturnConstInt(callee.ReturnType))
                                 callConst = IlConstantIntAt(block, i, out _, entryLocals, blockLocals)
-                                    ?? (FeatureSwitchValue(callee) is { } fb ? (int?)(fb ? 1 : 0) : null);
+                                    ?? (!constrained && FeatureSwitchValue(callee) is { } fb ? (int?)(fb ? 1 : 0) : null);
                             PopN(popCount);
                             if (op == ILOpCode.Newobj || !callee.ReturnsVoid) stack.Add(callConst);
                         }
@@ -795,8 +863,17 @@ public sealed partial class FunctionCodeGen
             }
             if (last.OpCode == ILOpCode.Switch)
             {
-                PopOne();
+                var swIdx = PopOne() ?? (block.Last > block.First ? IlConstantIntAt(block, block.Last - 1, out _, entryLocals, blockLocals) : null);
                 var outStack = OutStack();
+                if (swIdx is { } idx
+                    && (outStack is { Length: 0 }
+                        || ((last.Targets is null || last.Targets.All(t => t > block.Start)) && block.End > block.Start)))
+                {
+                    var only = last.Targets is { } targets && (uint)idx < (uint)targets.Length ? targets[idx] : block.End;
+                    il.FoldedBranches[block.Start] = only;
+                    Reach(only, outStack);
+                    continue;
+                }
                 if (last.Targets is { } swTargets) foreach (var t in swTargets) Reach(t, outStack);
                 Reach(block.End, outStack);
                 continue;
@@ -824,9 +901,9 @@ public sealed partial class FunctionCodeGen
                         if (IlAssembly.ResolveMember(last.Token, IlBody.Context) is IMethodSymbol callee)
                         {
                             var popCount = callee.Parameters.Length + (last.OpCode != ILOpCode.Newobj && !callee.IsStatic ? 1 : 0);
-                            int? callConst = last.OpCode != ILOpCode.Newobj && !hasConstrained && callee.IsStatic
+                            int? callConst = last.OpCode != ILOpCode.Newobj && callee.IsStatic && CanReturnConstInt(callee.ReturnType)
                                 ? IlConstantIntAt(block, block.Last, out _, entryLocals, blockLocals)
-                                    ?? (FeatureSwitchValue(callee) is { } fb ? (int?)(fb ? 1 : 0) : null)
+                                    ?? (!hasConstrained && FeatureSwitchValue(callee) is { } fb ? (int?)(fb ? 1 : 0) : null)
                                 : null;
                             PopN(popCount);
                             if (last.OpCode == ILOpCode.Newobj || !callee.ReturnsVoid) stack.Add(callConst);

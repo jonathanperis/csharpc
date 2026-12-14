@@ -108,6 +108,12 @@ public sealed partial class ModuleCodeGen
                             var destination = LLVMGetOperand(inst, 0);
                             if (IsRootAddress(destination) || LLVMGetMetadata(inst, Facts.NoReferencesKind).Handle != 0) break;
                             var source = LLVMGetOperand(inst, 1);
+                            for (var depth = 0; depth < 8; depth++)
+                            {
+                                var peeled = PeelGepOrBitCast(source);
+                                if (peeled.IsNull) break;
+                                source = peeled;
+                            }
                             if (!LLVMIsAGlobalVariable(source).IsNull && LLVMIsGlobalConstant(source) != 0) break;
                             var length = LLVMGetOperand(inst, 2);
                             Before(b, inst);

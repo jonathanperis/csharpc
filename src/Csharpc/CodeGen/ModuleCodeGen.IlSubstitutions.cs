@@ -32,7 +32,7 @@ public sealed partial class ModuleCodeGen
         {
             if (_substitutions.TryGetValue(assembly, out var known)) return known;
             var result = new IlSubstitutions();
-            var xml = assembly.ReadManifestResources().FirstOrDefault(r => r.Name == "ILLink.Substitutions.xml").Bytes;
+            var xml = TryReadManifestResource(assembly, "ILLink.Substitutions.xml");
             if (xml is not null)
             {
                 try { Apply(XDocument.Load(new MemoryStream(xml)).Root, result); }
@@ -40,6 +40,21 @@ public sealed partial class ModuleCodeGen
             }
             return _substitutions[assembly] = result;
         }
+    }
+
+    private static byte[]? TryReadManifestResource(IlAssembly assembly, string name)
+    {
+        if (assembly.Pe.PEHeaders.CorHeader is not { } cor || cor.ResourcesDirectory.Size == 0) return null;
+        var reader = assembly.Reader;
+        foreach (var handle in reader.ManifestResources)
+        {
+            var resource = reader.GetManifestResource(handle);
+            if (!resource.Implementation.IsNil || !reader.StringComparer.Equals(resource.Name, name)) continue;
+            var directory = assembly.Pe.GetSectionData(cor.ResourcesDirectory.RelativeVirtualAddress);
+            var block = directory.GetReader((int)resource.Offset, directory.Length - (int)resource.Offset);
+            return block.ReadBytes(block.ReadInt32());
+        }
+        return null;
     }
 
     private void Apply(XElement? element, IlSubstitutions into)
