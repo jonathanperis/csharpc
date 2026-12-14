@@ -4212,13 +4212,17 @@ CSRT_PRESERVE_MOST void csrt_gc_frame_exit(void* frame) {
     // A frame created by csrt_coro_alloc* is entered with its object and exited with what its first
     // run returns: the task (the same object) or the frame (16 bytes into it).
     uint32_t depth = t->depth, top = depth < RUNNING_FRAMES ? depth : RUNNING_FRAMES;
+    bool found = false;
     for (uint32_t i = top; i > 0; i--)
         if ((uintptr_t)frame - (uintptr_t)t->running[i - 1] < 64) {
-            depth = depth > RUNNING_FRAMES ? depth : i - 1;
+            depth = i - 1;
+            found = true;
             break;
         }
+    // Overflowed frames (> RUNNING_FRAMES) aren't recorded in running[]; decrement depth so nesting
+    // unwinds once they exit. Leave t->overflow set until cycle_finish runs rescan_frames().
+    if (!found && depth > RUNNING_FRAMES) depth--;
     __atomic_store_n(&t->depth, depth, __ATOMIC_RELEASE);
-    if (depth == 0) t->overflow = false;
     if (!csrt_gc_marking || !frame) return;
     if (t->current->count >= LOG_ENTRIES) log_flush(t);
     LogBuffer* b = t->current;
@@ -4470,6 +4474,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
     for (ThreadLog* t = cm_logs; t; t = t->next) {
         LogBuffer* b = t->current;
         b->scanned = __atomic_load_n(&b->count, __ATOMIC_ACQUIRE);
+        t->overflow = t->depth > RUNNING_FRAMES;
     }
     for (LogBuffer* b = cm_full; b; ) {
         LogBuffer* next = b->next;
@@ -4565,6 +4570,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
         uint32_t depth = t->depth < RUNNING_FRAMES ? t->depth : RUNNING_FRAMES;
         for (uint32_t i = 0; i < depth; i++) { mark_candidate((uintptr_t)t->running[i]); scan_object_at((uintptr_t)t->running[i]); }
         overflow |= t->overflow;
+        t->overflow = t->depth > RUNNING_FRAMES;
     }
     if (overflow) rescan_frames();
     clock_gettime(CLOCK_MONOTONIC, &tp[3]);
