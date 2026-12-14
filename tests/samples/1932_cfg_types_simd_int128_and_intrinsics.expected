@@ -10,6 +10,7 @@ lval.assign: 42 99
 lval.ref: 100 200
 cov.rhs: ok
 cov.tern.assign: True (ArrayTypeMismatchException)
+cov.tern.paren: True (ArrayTypeMismatchException)
 cov.tern.ref: True (ArrayTypeMismatchException)
 cov.tern.ro: ok
 cov.mix.arr: True (ArrayTypeMismatchException)
@@ -26,11 +27,14 @@ gadr.v128: 7,10
 i128.add: True (OverflowException)
 i128.sub: True (OverflowException)
 i128.mul: True (OverflowException)
+i128.mul.min_m1: True (OverflowException)
+i128.mul.2p127: True (OverflowException)
 i128.div: True (OverflowException)
 u128.add: True (OverflowException)
 u128.sub: True (OverflowException)
 u128.mul: True (OverflowException)
-i128.ok: 123 150 True
+u128.mul.hi: True (OverflowException)
+i128.ok: 123 150 True True True True True
 enum.same: True False
 enum.diff32: True (ArgumentException)
 enum.diff64: True (ArgumentException)

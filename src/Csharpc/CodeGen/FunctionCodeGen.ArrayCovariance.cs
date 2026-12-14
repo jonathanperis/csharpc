@@ -96,6 +96,15 @@ public sealed partial class FunctionCodeGen
         _b.PositionAtEnd(done);
     }
 
+    /// <summary>True when <paramref name="op"/> is the operand of a `ref` expression, even through parentheses (`ref (a[0])`).</summary>
+    private static bool IsRefExpressionOperand(IOperation op)
+    {
+        var parent = op.Syntax.Parent;
+        while (parent is Microsoft.CodeAnalysis.CSharp.Syntax.ParenthesizedExpressionSyntax)
+            parent = parent.Parent;
+        return parent is Microsoft.CodeAnalysis.CSharp.Syntax.RefExpressionSyntax;
+    }
+
     /// <summary>
     /// Pre-allocates the array slot for every lvalue capture that has at least one covariant array element
     /// branch so multi-branch captures (including mixed array/non-array ternaries) share one stack slot.
@@ -110,7 +119,7 @@ public sealed partial class FunctionCodeGen
             {
                 if (!state.CapturedArrays.ContainsKey(op.Id))
                     state.CapturedArrays[op.Id] = (_allocas.Alloca(L.Ptr, "capture.array"), arrayType);
-                if (op.Value.Syntax.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.RefExpressionSyntax)
+                if (IsRefExpressionOperand(op.Value))
                     state.RefCapturedArrays.Add(op.Id);
             }
         }
@@ -182,7 +191,7 @@ public sealed partial class FunctionCodeGen
             var address = ElementAddress(element, out var array);
             if (!_cfg!.CapturedArrays.TryGetValue(lvalue.Id, out var captured))
                 captured = _cfg.CapturedArrays[lvalue.Id] = (_allocas.Alloca(L.Ptr, "capture.array"), arrayType);
-            if (lvalue.Value.Syntax.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.RefExpressionSyntax)
+            if (IsRefExpressionOperand(lvalue.Value))
                 _cfg.RefCapturedArrays.Add(lvalue.Id);
             _b.Store(array, captured.Slot);
             return address;

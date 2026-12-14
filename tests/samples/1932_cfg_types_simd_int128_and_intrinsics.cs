@@ -205,6 +205,7 @@ static class Program
         strArr[0] = Truth(true) ? "ok" : "alt";
         Console.WriteLine($"cov.rhs: {strArr[0]}");
         CheckThrows<ArrayTypeMismatchException>("cov.tern.assign", () => (Truth(true) ? ref strArr[0] : ref objArr[0]) = "x");
+        CheckThrows<ArrayTypeMismatchException>("cov.tern.paren", () => (Truth(true) ? ref (strArr[0]) : ref (objArr[0])) = "x");
         CheckThrows<ArrayTypeMismatchException>("cov.tern.ref", () => { ref object ro = ref (Truth(true) ? ref strArr[0] : ref objArr[0]); _ = ro; });
         ref readonly object rro = ref (Truth(true) ? ref strArr[0] : ref objArr[0]);
         Console.WriteLine($"cov.tern.ro: {rro}");
@@ -271,11 +272,14 @@ static class Program
         CheckThrows<OverflowException>("i128.add", () => { Int128 x = Int128.MaxValue; _ = checked(x + Int128.One); });
         CheckThrows<OverflowException>("i128.sub", () => { Int128 x = Int128.MinValue; _ = checked(x - Int128.One); });
         CheckThrows<OverflowException>("i128.mul", () => { Int128 x = Int128.MaxValue; _ = checked(x * (Int128)2); });
+        CheckThrows<OverflowException>("i128.mul.min_m1", () => { Int128 x = Int128.MinValue; _ = checked(x * (Int128)(-1)); });
+        CheckThrows<OverflowException>("i128.mul.2p127", () => { Int128 a1 = -(Int128.One << 64), b1 = -(Int128.One << 63); _ = checked(a1 * b1); });
         CheckThrows<OverflowException>("i128.div", () => { Int128 x = Int128.MinValue; _ = checked(x / (Int128)(-1)); });
         CheckThrows<OverflowException>("u128.add", () => { UInt128 x = UInt128.MaxValue; _ = checked(x + UInt128.One); });
         CheckThrows<OverflowException>("u128.sub", () => { UInt128 x = UInt128.Zero; _ = checked(x - UInt128.One); });
         CheckThrows<OverflowException>("u128.mul", () => { UInt128 x = UInt128.MaxValue; _ = checked(x * (UInt128)2); });
-        Console.WriteLine($"i128.ok: {checked((Int128)100 + (Int128)23)} {checked((UInt128)50 * (UInt128)3)} {unchecked(Int128.MaxValue + Int128.One) == Int128.MinValue}");
+        CheckThrows<OverflowException>("u128.mul.hi", () => { UInt128 x = UInt128.One << 64; _ = checked(x * x); });
+        Console.WriteLine($"i128.ok: {checked((Int128)100 + (Int128)23)} {checked((UInt128)50 * (UInt128)3)} {unchecked(Int128.MaxValue + Int128.One) == Int128.MinValue} {checked(Int128.MinValue * Int128.One) == Int128.MinValue} {checked((-(Int128.One << 64)) * (Int128.One << 63)) == Int128.MinValue} {checked(Int128.MinValue * Int128.Zero) == Int128.Zero} {checked((Int128)(-7) * (Int128)6) == -42}");
 
         // 6. Enum.HasFlag & new string(char*, int, int)
         Console.WriteLine($"enum.same: {FlagsA.A.HasFlag(FlagsA.A)} {FlagsA.A.HasFlag(FlagsA.B)}");
