@@ -1665,10 +1665,12 @@ static inline void* gc_alloc(size_t size, bool clear) {
     }
     FRESH(slot);
     if (clear) {
-        // Zero word 0 (MethodTable*) with a single pointer-width store before memset so STW
-        // (SIG_SUSPEND / SuspendThread) interrupting a bytewise ERMS rep stosb cannot expose a
-        // half-zeroed non-null MethodTable* to scan_object.
+        // Zero word 0 (MethodTable*) with a single pointer-width store before memset, with a
+        // signal fence so the compiler cannot sink the NULL store past memset; otherwise STW
+        // (SIG_SUSPEND / SuspendThread) interrupting a bytewise ERMS rep stosb could expose a
+        // half-zeroed non-null MethodTable* or torn field pointers under the old MethodTable*.
         __atomic_store_n((void**)slot, NULL, __ATOMIC_RELAXED);
+        __atomic_signal_fence(__ATOMIC_SEQ_CST);
         memset((uint8_t*)slot + sizeof(void*), 0, k_size_classes[cls] - sizeof(void*));
     }
     return slot;
