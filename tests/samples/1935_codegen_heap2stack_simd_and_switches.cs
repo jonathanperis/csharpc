@@ -19,6 +19,9 @@ static class Program
     {
         public int Value;
         public string? Label;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void SetLabel(string label) => Label = label;
     }
 
     private sealed class CountingDisposable : IDisposable
@@ -155,6 +158,27 @@ static class Program
         return $"{hasRef},{vecSup},{tc},{sw}";
     }
 
+    // Non-escaping allocation passed to a non-inlined instance method (nocapture `this` executing csrt_gc_write under --gc-nursery).
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int TryNocaptureBarrier(int n)
+    {
+        int total = 0;
+        for (int i = 0; i < n; i++)
+        {
+            try
+            {
+                var b = new Box { Value = i };
+                b.SetLabel("nc" + i);
+                total += ReadBox(b);
+            }
+            catch (InvalidOperationException)
+            {
+                total--;
+            }
+        }
+        return total;
+    }
+
     private static void TestHeapToStackInvoke()
     {
         Console.WriteLine($"try0={TryAllocMulti(false, false)}");
@@ -163,6 +187,7 @@ static class Program
         CountingDisposable.DisposedCount = 0;
         int loopSum = LoopTryUsing(6);
         Console.WriteLine($"loop={loopSum},disposed={CountingDisposable.DisposedCount}");
+        Console.WriteLine($"nc={TryNocaptureBarrier(5)}");
         var esc = TryEscape(42, "kept");
         GC.Collect();
         Console.WriteLine($"esc={esc.Value}:{esc.Label},same={ReferenceEquals(esc, s_escaped)}");

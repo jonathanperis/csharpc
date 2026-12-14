@@ -334,7 +334,7 @@ public sealed partial class FunctionCodeGen
                 || (vec.Name is "Vector64" or "Vector128" or "Vector256" or "Vector512" && InIntrinsicsNamespace(vec))))
         {
             var elem = S(vec.TypeArguments[0]);
-            if (elem is ITypeParameterSymbol || TypeSubstitution.IsOpen(elem)) return null;
+            if (elem is ITypeParameterSymbol || TypeSubstitution.IsOpen(elem) || _m.IsCanonDependent(elem)) return null;
             return IsSupportedVectorElement(elem);
         }
         return null;

@@ -239,8 +239,15 @@ internal static class HeapToStack
     /// </summary>
     private sealed class Escapes(uint nocapture, LLVMValueRef writeBarrier, LLVMValueRef dirtyBarrier)
     {
+        private readonly bool _hasNurseryBarriers = !writeBarrier.IsNull || !dirtyBarrier.IsNull;
         private readonly Dictionary<(LLVMValueRef Fn, uint Index), bool> _parameters = [];
         private readonly List<(LLVMValueRef Fn, uint Index)> _assumed = [];
+        private readonly Dictionary<(LLVMValueRef Fn, uint Index), bool> _noBarrierParams = [];
+        private readonly List<(LLVMValueRef Fn, uint Index)> _assumedNoBarrier = [];
+
+        private bool IsBarrier(LLVMValueRef callee) =>
+            (!writeBarrier.IsNull && callee.Handle == writeBarrier.Handle)
+            || (!dirtyBarrier.IsNull && callee.Handle == dirtyBarrier.Handle);
 
         /// <summary>Whether <paramref name="value"/> stays in the frame; calls that receive it go to <paramref name="receivers"/>.</summary>
         public bool Contained(LLVMValueRef value, List<LLVMValueRef>? receivers, int depth, bool inCallee)
@@ -278,12 +285,10 @@ internal static class HeapToStack
                         if ((isCall && LLVMGetTailCallKind(user) == 2) || callee == value) return false;
                         // Under --gc-nursery, barriers inside the allocating function itself are dropped on the promoted alloca by
                         // NurseryBarrierElision, but barriers inside a non-inlined callee remain and would hit card_dirty_slow on a stack slot.
-                        if (inCallee && ((!writeBarrier.IsNull && callee.Handle == writeBarrier.Handle)
-                            || (!dirtyBarrier.IsNull && callee.Handle == dirtyBarrier.Handle)))
-                            return false;
+                        if (inCallee && IsBarrier(callee)) return false;
                         var args = LLVMGetNumArgOperands(user);
                         for (var i = 0u; i < args; i++)
-                            if (LLVMGetOperand(user, i) == value && !Kept(user, callee, i, depth)) return false;
+                            if (LLVMGetOperand(user, i) == value && !Kept(user, callee, i, depth, inCallee)) return false;
                         if (isCall) receivers?.Add(user);
                         break;
                     }
@@ -294,12 +299,17 @@ internal static class HeapToStack
             return true;
         }
 
-        private bool Kept(LLVMValueRef call, LLVMValueRef callee, uint index, int depth)
+        private bool Kept(LLVMValueRef call, LLVMValueRef callee, uint index, int depth, bool inCallee)
         {
-            if (LLVMGetCallSiteEnumAttribute(call, index + 1, nocapture).Handle != 0) return true;
-            if (LLVMIsAFunction(callee).IsNull) return false;
-            if (LLVMGetEnumAttributeAtIndex(callee, index + 1, nocapture).Handle != 0) return true;
-            if (LLVMIsDeclaration(callee) != 0 || index >= LLVMCountParams(callee)) return false;
+            if (IsBarrier(callee))
+                return !inCallee && index == 0
+                    && (LLVMGetCallSiteEnumAttribute(call, 1, nocapture).Handle != 0
+                        || (!LLVMIsAFunction(callee).IsNull && LLVMGetEnumAttributeAtIndex(callee, 1, nocapture).Handle != 0));
+            var isNoCapture = LLVMGetCallSiteEnumAttribute(call, index + 1, nocapture).Handle != 0
+                || (!LLVMIsAFunction(callee).IsNull && LLVMGetEnumAttributeAtIndex(callee, index + 1, nocapture).Handle != 0);
+            if (isNoCapture)
+                return !_hasNurseryBarriers || CalleeAvoidsBarriers(callee, index, depth);
+            if (LLVMIsAFunction(callee).IsNull || LLVMIsDeclaration(callee) != 0 || index >= LLVMCountParams(callee)) return false;
             var key = (callee, index);
             if (_parameters.TryGetValue(key, out var known)) return known;
             // A "contained" found while this parameter was assumed contained may rest on that assumption: when it fails, those
@@ -316,6 +326,78 @@ internal static class HeapToStack
                 _parameters[key] = false;
             }
             return contained;
+        }
+
+        /// <summary>
+        /// Under --gc-nursery, verifies that a nocapture parameter of <paramref name="callee"/> cannot reach
+        /// <c>csrt_gc_write</c> or <c>csrt_gc_cards_dirty</c> inside the callee (which would hit <c>card_dirty_slow</c> on a stack slot).
+        /// </summary>
+        private bool CalleeAvoidsBarriers(LLVMValueRef callee, uint index, int depth)
+        {
+            if (LLVMIsAFunction(callee).IsNull || IsBarrier(callee)) return false;
+            if (LLVMGetIntrinsicID(callee) != 0) return true;
+            if (LLVMIsDeclaration(callee) != 0) return !Managed(callee);
+            if (index >= LLVMCountParams(callee)) return false;
+            var key = (callee, index);
+            if (_noBarrierParams.TryGetValue(key, out var known)) return known;
+            var mark = _assumedNoBarrier.Count;
+            _noBarrierParams[key] = true;
+            _assumedNoBarrier.Add(key);
+            var safe = NoBarrierUses(LLVMGetParam(callee, index), depth + 1);
+            if (!safe)
+            {
+                for (var i = mark; i < _assumedNoBarrier.Count; i++)
+                    if (_noBarrierParams.TryGetValue(_assumedNoBarrier[i], out var v) && v) _noBarrierParams.Remove(_assumedNoBarrier[i]);
+                _assumedNoBarrier.RemoveRange(mark, _assumedNoBarrier.Count - mark);
+                _noBarrierParams[key] = false;
+            }
+            return safe;
+        }
+
+        private bool NoBarrierUses(LLVMValueRef value, int depth)
+        {
+            if (depth > 8) return false;
+            for (var use = LLVMGetFirstUse(value); use != 0; use = LLVMGetNextUse(use))
+            {
+                var user = LLVMGetUser(use);
+                if (LLVMIsAInstruction(user).IsNull) return false;
+                switch (LLVMGetInstructionOpcode(user))
+                {
+                    case LLVMOpcode.Load:
+                    case LLVMOpcode.ICmp:
+                        break;
+                    case LLVMOpcode.Store:
+                        if (LLVMGetOperand(user, 0) == value) return false;
+                        break;
+                    case LLVMOpcode.AtomicRMW:
+                    case LLVMOpcode.AtomicCmpXchg:
+                        if (LLVMGetOperand(user, 0) != value) return false;
+                        for (var i = 1u; i < (uint)LLVMGetNumOperands(user); i++)
+                            if (LLVMGetOperand(user, i) == value) return false;
+                        break;
+                    case LLVMOpcode.GetElementPtr:
+                        if (LLVMGetOperand(user, 0) == value && !NoBarrierUses(user, depth + 1)) return false;
+                        break;
+                    case LLVMOpcode.BitCast:
+                    case LLVMOpcode.Select:
+                    case LLVMOpcode.PHI:
+                        if (!NoBarrierUses(user, depth + 1)) return false;
+                        break;
+                    case LLVMOpcode.Call:
+                    case LLVMOpcode.Invoke:
+                    {
+                        var callee = LLVMGetCalledValue(user);
+                        if (callee == value) break;
+                        var args = LLVMGetNumArgOperands(user);
+                        for (var i = 0u; i < args; i++)
+                            if (LLVMGetOperand(user, i) == value && !CalleeAvoidsBarriers(callee, i, depth)) return false;
+                        break;
+                    }
+                    default:
+                        return false;
+                }
+            }
+            return true;
         }
     }
 
