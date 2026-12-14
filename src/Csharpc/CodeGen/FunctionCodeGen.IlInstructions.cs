@@ -25,18 +25,21 @@ public sealed partial class FunctionCodeGen
         // Prefixes modify the next instruction only.
         var constrained = il.Constrained;
         var isVolatile = il.Volatile;
+        var unaligned = il.Unaligned;
         var isReadonly = il.Readonly;
-        if (op is not (ILOpCode.Constrained or ILOpCode.Volatile or ILOpCode.Unaligned or ILOpCode.Readonly or ILOpCode.Tail))
+        if (op is not (ILOpCode.Constrained or ILOpCode.Volatile or ILOpCode.Unaligned or ILOpCode.Readonly or ILOpCode.Tail or IlDecoder.NoPrefix))
         {
             il.Constrained = null;
             il.Volatile = false;
+            il.Unaligned = null;
             il.Readonly = false;
             il.Tail = false;
         }
 
         switch (op)
         {
-            case ILOpCode.Nop or ILOpCode.Break or ILOpCode.Unaligned: return false;
+            case ILOpCode.Nop or ILOpCode.Break or IlDecoder.NoPrefix: return false;
+            case ILOpCode.Unaligned: il.Unaligned = (byte)instruction.Int; return false;
             case ILOpCode.Readonly: il.Readonly = true; return false;
             case ILOpCode.Volatile: il.Volatile = true; return false;
             case ILOpCode.Tail:
@@ -119,10 +122,16 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Neg:
             {
                 var v = Pop();
-                Push(v with { Value = v.Kind == IlKind.Float ? _b.FNeg(v.Value) : _b.Neg(IlInt(v).Value), Symbol = null, NonNull = false, Constant = null });
+                if (v.Kind == IlKind.Float) Push(new IlEntry(IlKind.Float, _b.FNeg(v.Value), v.Type));
+                else { var n = IlInt(v); Push(new IlEntry(n.Kind, _b.Neg(n.Value), n.Type)); }
                 return false;
             }
-            case ILOpCode.Not: { var v = IlInt(Pop()); Push(v with { Value = _b.Not(v.Value), Constant = null }); return false; }
+            case ILOpCode.Not:
+            {
+                var v = IlInt(Pop());
+                Push(new IlEntry(v.Kind, _b.Not(v.Value), v.Type));
+                return false;
+            }
 
             // ---- comparisons ----
             case ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un:
@@ -303,7 +312,7 @@ public sealed partial class FunctionCodeGen
                 var resolvedMember = IlAssembly.ResolveMember(instruction.Token, IlBody.Context);
                 if (resolvedMember is IEventSymbol backing)
                 {
-                    IlEventBackingField(op, backing, stack);
+                    IlEventBackingField(op, backing, stack, isVolatile, op is ILOpCode.Ldfld or ILOpCode.Stfld ? unaligned : null);
                     return false;
                 }
                 if (op == ILOpCode.Ldsfld && resolvedMember is IMethodSymbol getter)
@@ -328,14 +337,20 @@ public sealed partial class FunctionCodeGen
                             // A ref field (C# 11, `ref int _parentCount` in a ref struct) holds the address it refers to: ldfld yields that
                             // managed pointer, as a by-ref value (ModuleCodeGen.FieldStorage lays the field out as a pointer).
                             if (op == ILOpCode.Ldflda) throw new IlException($"address of ref field '{field}'");
-                            Push(new IlEntry(IlKind.ByRef, _b.Load(L.Ptr, IlInstanceFieldAddress(field, instance)), field.Type));
+                            Push(new IlEntry(IlKind.ByRef, IlLoadMemory(IlInstanceFieldAddress(field, instance), Special(SpecialType.System_Object), isVolatile || field.IsVolatile, unaligned), field.Type));
                             return false;
                         }
                         if (op == ILOpCode.Ldflda) { Push(new IlEntry(IlKind.ByRef, IlInstanceFieldAddress(field, instance), field.Type)); return false; }
-                        if (IlLibraryInstanceField(field)) { Push(IlPush(EmitValue(new IlFieldReferenceOperation(il.Syntax, field, IlOperand(instance, field.ContainingType, lvalue: field.ContainingType.IsValueType))), field.Type)); return false; }
+                        if (IlLibraryInstanceField(field))
+                        {
+                            var read = EmitValue(new IlFieldReferenceOperation(il.Syntax, field, IlOperand(instance, field.ContainingType, lvalue: field.ContainingType.IsValueType)));
+                            if (isVolatile || field.IsVolatile) Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Acquire, 0, "");
+                            Push(IlPush(read, field.Type));
+                            return false;
+                        }
                         var address = IlInstanceFieldAddress(field, instance);
                         var fieldType = S(field.Type);
-                        Push(IlPush(isVolatile || field.IsVolatile ? VolatileLoad(address, fieldType) : LoadValue(address, fieldType), field.Type));
+                        Push(IlPush(IlLoadMemory(address, fieldType, isVolatile || field.IsVolatile, unaligned), field.Type));
                         return false;
                     }
                     case ILOpCode.Stfld:
@@ -349,13 +364,12 @@ public sealed partial class FunctionCodeGen
                         {
                             // `_parentCount = ref parentCount`: the field takes the address itself.
                             if (value.Kind is not (IlKind.ByRef or IlKind.Pointer or IlKind.NativeInt)) throw new IlException($"ref field '{field}' assigned a {value.Kind} value");
-                            _b.Store(value.Value, address);
+                            IlStoreMemory(value.Value, address, Special(SpecialType.System_Object), isVolatile || field.IsVolatile, unaligned);
                             return false;
                         }
                         var typed = IlTyped(value, field.Type);
                         var fieldType = S(field.Type);
-                        if (isVolatile || field.IsVolatile) VolatileStore(typed, address, fieldType);
-                        else StoreValue(ToStorage(typed, fieldType), address);
+                        IlStoreMemory(typed, address, fieldType, isVolatile || field.IsVolatile, unaligned);
                         return false;
                     }
                     case ILOpCode.Ldsfld:
@@ -370,7 +384,9 @@ public sealed partial class FunctionCodeGen
                         var sField = S(field);
                         if (!_m.IsUserType(_m.CoreLib.Map(sField).ContainingType))
                         {
-                            Push(IlPush(EmitValue(new IlFieldReferenceOperation(il.Syntax, field, null)), field.Type));
+                            var read = EmitValue(new IlFieldReferenceOperation(il.Syntax, field, null));
+                            if (isVolatile || field.IsVolatile) Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Acquire, 0, "");
+                            Push(IlPush(read, field.Type));
                             return false;
                         }
                         var address = StaticFieldAddress(sField);
@@ -539,7 +555,7 @@ public sealed partial class FunctionCodeGen
             {
                 var type = ResolveIlType(instruction.Token);
                 var address = IlAddress(Pop());
-                Push(IlPush(isVolatile ? VolatileLoad(address, S(type)) : LoadValue(address, S(type)), type));
+                Push(IlPush(IlLoadMemory(address, S(type), isVolatile, unaligned), type));
                 return false;
             }
             case ILOpCode.Stobj:
@@ -548,8 +564,7 @@ public sealed partial class FunctionCodeGen
                 var value = Pop();
                 var address = IlAddress(Pop());
                 var typed = IlTyped(value, type);
-                if (isVolatile) VolatileStore(typed, address, S(type));
-                else StoreValue(ToStorage(typed, S(type)), address);
+                IlStoreMemory(typed, address, S(type), isVolatile, unaligned);
                 return false;
             }
             case ILOpCode.Cpobj:
@@ -557,7 +572,22 @@ public sealed partial class FunctionCodeGen
                 var type = ResolveIlType(instruction.Token);
                 var source = IlAddress(Pop());
                 var destination = IlAddress(Pop());
-                _b.Store(_b.Load(T.Storage(S(type)), source), destination);
+                var storage = T.Storage(S(type));
+                if (isVolatile) Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Release, 0, "");
+                var loaded = _b.Load(storage, source);
+                var stored = _b.Store(loaded, destination);
+                if (unaligned is { } align)
+                {
+                    var effective = IlEffectiveAlignment(storage, align);
+                    Native.LLVMSetAlignment(loaded, effective);
+                    Native.LLVMSetAlignment(stored, effective);
+                }
+                if (isVolatile)
+                {
+                    Native.LLVMSetVolatile(loaded, 1);
+                    Native.LLVMSetVolatile(stored, 1);
+                    Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Acquire, 0, "");
+                }
                 return false;
             }
             case ILOpCode.Sizeof:
@@ -565,37 +595,36 @@ public sealed partial class FunctionCodeGen
                 return false;
 
             // ---- indirect access ----
-            case ILOpCode.Ldind_i1: Push(IlLoadIndirect(Pop(), SpecialType.System_SByte, isVolatile)); return false;
-            case ILOpCode.Ldind_u1: Push(IlLoadIndirect(Pop(), SpecialType.System_Byte, isVolatile)); return false;
-            case ILOpCode.Ldind_i2: Push(IlLoadIndirect(Pop(), SpecialType.System_Int16, isVolatile)); return false;
-            case ILOpCode.Ldind_u2: Push(IlLoadIndirect(Pop(), SpecialType.System_UInt16, isVolatile)); return false;
-            case ILOpCode.Ldind_i4: Push(IlLoadIndirect(Pop(), SpecialType.System_Int32, isVolatile)); return false;
-            case ILOpCode.Ldind_u4: Push(IlLoadIndirect(Pop(), SpecialType.System_UInt32, isVolatile)); return false;
-            case ILOpCode.Ldind_i8: Push(IlLoadIndirect(Pop(), SpecialType.System_Int64, isVolatile)); return false;
-            case ILOpCode.Ldind_i: Push(IlLoadIndirect(Pop(), SpecialType.System_IntPtr, isVolatile)); return false;
-            case ILOpCode.Ldind_r4: Push(IlLoadIndirect(Pop(), SpecialType.System_Single, isVolatile)); return false;
-            case ILOpCode.Ldind_r8: Push(IlLoadIndirect(Pop(), SpecialType.System_Double, isVolatile)); return false;
+            case ILOpCode.Ldind_i1: Push(IlLoadIndirect(Pop(), SpecialType.System_SByte, isVolatile, unaligned)); return false;
+            case ILOpCode.Ldind_u1: Push(IlLoadIndirect(Pop(), SpecialType.System_Byte, isVolatile, unaligned)); return false;
+            case ILOpCode.Ldind_i2: Push(IlLoadIndirect(Pop(), SpecialType.System_Int16, isVolatile, unaligned)); return false;
+            case ILOpCode.Ldind_u2: Push(IlLoadIndirect(Pop(), SpecialType.System_UInt16, isVolatile, unaligned)); return false;
+            case ILOpCode.Ldind_i4: Push(IlLoadIndirect(Pop(), SpecialType.System_Int32, isVolatile, unaligned)); return false;
+            case ILOpCode.Ldind_u4: Push(IlLoadIndirect(Pop(), SpecialType.System_UInt32, isVolatile, unaligned)); return false;
+            case ILOpCode.Ldind_i8: Push(IlLoadIndirect(Pop(), SpecialType.System_Int64, isVolatile, unaligned)); return false;
+            case ILOpCode.Ldind_i: Push(IlLoadIndirect(Pop(), SpecialType.System_IntPtr, isVolatile, unaligned)); return false;
+            case ILOpCode.Ldind_r4: Push(IlLoadIndirect(Pop(), SpecialType.System_Single, isVolatile, unaligned)); return false;
+            case ILOpCode.Ldind_r8: Push(IlLoadIndirect(Pop(), SpecialType.System_Double, isVolatile, unaligned)); return false;
             case ILOpCode.Ldind_ref:
             {
                 var address = Pop();
                 var type = address.Type ?? Special(SpecialType.System_Object);
-                var loaded = isVolatile ? VolatileLoad(IlAddress(address), Special(SpecialType.System_Object)) : _b.Load(L.Ptr, IlAddress(address));
+                var loaded = IlLoadMemory(IlAddress(address), Special(SpecialType.System_Object), isVolatile, unaligned);
                 Push(new IlEntry(IlKind.Ref, loaded, type));
                 return false;
             }
-            case ILOpCode.Stind_i1: IlStoreIndirect(stack, SpecialType.System_SByte, isVolatile); return false;
-            case ILOpCode.Stind_i2: IlStoreIndirect(stack, SpecialType.System_Int16, isVolatile); return false;
-            case ILOpCode.Stind_i4: IlStoreIndirect(stack, SpecialType.System_Int32, isVolatile); return false;
-            case ILOpCode.Stind_i8: IlStoreIndirect(stack, SpecialType.System_Int64, isVolatile); return false;
-            case ILOpCode.Stind_i: IlStoreIndirect(stack, SpecialType.System_IntPtr, isVolatile); return false;
-            case ILOpCode.Stind_r4: IlStoreIndirect(stack, SpecialType.System_Single, isVolatile); return false;
-            case ILOpCode.Stind_r8: IlStoreIndirect(stack, SpecialType.System_Double, isVolatile); return false;
+            case ILOpCode.Stind_i1: IlStoreIndirect(stack, SpecialType.System_SByte, isVolatile, unaligned); return false;
+            case ILOpCode.Stind_i2: IlStoreIndirect(stack, SpecialType.System_Int16, isVolatile, unaligned); return false;
+            case ILOpCode.Stind_i4: IlStoreIndirect(stack, SpecialType.System_Int32, isVolatile, unaligned); return false;
+            case ILOpCode.Stind_i8: IlStoreIndirect(stack, SpecialType.System_Int64, isVolatile, unaligned); return false;
+            case ILOpCode.Stind_i: IlStoreIndirect(stack, SpecialType.System_IntPtr, isVolatile, unaligned); return false;
+            case ILOpCode.Stind_r4: IlStoreIndirect(stack, SpecialType.System_Single, isVolatile, unaligned); return false;
+            case ILOpCode.Stind_r8: IlStoreIndirect(stack, SpecialType.System_Double, isVolatile, unaligned); return false;
             case ILOpCode.Stind_ref:
             {
                 var value = IlRef(Pop());
                 var address = IlAddress(Pop());
-                if (isVolatile) VolatileStore(value, address, Special(SpecialType.System_Object));
-                else StoreValue(value, address);
+                IlStoreMemory(value, address, Special(SpecialType.System_Object), isVolatile, unaligned);
                 return false;
             }
 
@@ -673,8 +702,10 @@ public sealed partial class FunctionCodeGen
                 var size = IlInt(Pop());
                 var value = IlInt(Pop());
                 var address = IlAddress(Pop());
+                // llvm.memset without an align attribute assumes alignment 1 (safe for `unaligned.`).
+                if (isVolatile) Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Release, 0, "");
                 var f = _m.Intrinsic("llvm.memset.p0.i64", L.Void, L.Ptr, L.I8, L.I64, L.I1);
-                _b.Call(f.Type, f.Fn, [address, _b.Cast(LLVMOpcode.Trunc, value.Value, L.I8), IlToI64(size, signed: false), L.False]);
+                _b.Call(f.Type, f.Fn, [address, _b.Cast(LLVMOpcode.Trunc, value.Value, L.I8), IlToI64(size, signed: false), isVolatile ? L.True : L.False]);
                 return false;
             }
             case ILOpCode.Cpblk:
@@ -682,7 +713,20 @@ public sealed partial class FunctionCodeGen
                 var size = IlInt(Pop());
                 var source = IlAddress(Pop());
                 var destination = IlAddress(Pop());
-                MemMove(destination, source, IlToI64(size, signed: false), noReferences: true); // cpblk copies bytes: no references
+                var bytes = IlToI64(size, signed: false);
+                if (isVolatile)
+                {
+                    Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Release, 0, "");
+                    var f = _m.Intrinsic("llvm.memmove.p0.p0.i64", L.Void, L.Ptr, L.Ptr, L.I64, L.I1);
+                    var copy = _b.Call(f.Type, f.Fn, [destination, source, bytes, L.True]);
+                    _m.Facts.NoReferences(copy);
+                    Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Acquire, 0, "");
+                }
+                else
+                {
+                    // MemMoveShort emits align-1 accesses and llvm.memmove assumes alignment 1 (safe for `unaligned.`).
+                    MemMove(destination, source, bytes, noReferences: true); // cpblk copies bytes: no references
+                }
                 return false;
             }
 
@@ -793,7 +837,8 @@ public sealed partial class FunctionCodeGen
         var returnsVoid = !ret.IsByRef && ret.Type.SpecialType == SpecialType.System_Void;
         // The same function pointer type the C# `delegate*` of this call site has, so both paths share one call lowering.
         var pointerType = (IFunctionPointerTypeSymbol)_m.Compilation.CreateFunctionPointerTypeSymbol(S(ret.Type), ret.IsByRef ? RefKind.Ref : RefKind.None,
-            [.. parameters.Select(p => S(p.Type))], [.. parameters.Select(p => p.IsByRef ? RefKind.Ref : RefKind.None)], signature.Header.CallingConvention);
+            [.. parameters.Select(p => S(p.Type))], [.. parameters.Select(p => p.IsByRef ? RefKind.Ref : RefKind.None)], signature.Header.CallingConvention,
+            signature.Header.CallingConvention == SignatureCallingConvention.Unmanaged && !ret.CallingConventionModifiers.IsDefault ? ret.CallingConventionModifiers : []);
         var result = CallFunctionPointer(pointerType.Signature, fn, args);
         if (returnsVoid) return;
         stack.Push(ret.IsByRef ? new IlEntry(IlKind.ByRef, result, ret.Type) : IlPush(result, ret.Type));
@@ -1144,10 +1189,22 @@ public sealed partial class FunctionCodeGen
             };
             return new IlEntry(IlKind.Float, result, Native.LLVMTypeOf(result).Kind == LLVMTypeKind.Double ? Special(SpecialType.System_Double) : Special(SpecialType.System_Single));
         }
-        // Pointer arithmetic: byref/pointer +/- integer stays a pointer (GEP keeps provenance for LLVM).
+        // Pointer arithmetic: byref/pointer +/- integer stays a pointer (non-inbounds GEP keeps provenance without UB on out-of-object offsets).
         var lPtr = l.Kind is IlKind.ByRef or IlKind.Pointer;
         var rPtr = r.Kind is IlKind.ByRef or IlKind.Pointer;
-        if ((op is ILOpCode.Add or ILOpCode.Add_ovf_un && (lPtr ^ rPtr)) || (op is ILOpCode.Sub or ILOpCode.Sub_ovf_un && lPtr && !rPtr))
+        if ((op is ILOpCode.Add_ovf_un && (lPtr ^ rPtr)) || (op is ILOpCode.Sub_ovf_un && lPtr && !rPtr))
+        {
+            var (pointer, offset) = lPtr ? (l, r) : (r, l);
+            var ptrInt = _b.Cast(LLVMOpcode.PtrToInt, pointer.Value, T.NativeInt);
+            var offInt = IlInt(offset).Value;
+            var offWidth = Native.LLVMTypeOf(offInt).IntWidth;
+            // ECMA-335 III.1.5: unsigned overflow ops zero-extend int32 to native unsigned int.
+            if (offWidth < T.NativeInt.IntWidth) offInt = _b.Cast(LLVMOpcode.ZExt, offInt, T.NativeInt);
+            else if (offWidth > T.NativeInt.IntWidth) offInt = _b.Cast(LLVMOpcode.Trunc, offInt, T.NativeInt);
+            var checkedResult = CheckedArithmetic(op == ILOpCode.Add_ovf_un ? "add" : "sub", ptrInt, offInt, signed: false);
+            return new IlEntry(pointer.Kind, _b.Cast(LLVMOpcode.IntToPtr, checkedResult, L.Ptr), pointer.Type);
+        }
+        if ((op is ILOpCode.Add && (lPtr ^ rPtr)) || (op is ILOpCode.Sub && lPtr && !rPtr))
         {
             var (pointer, offset) = lPtr ? (l, r) : (r, l);
             // `p + i * sizeof(T)` on a T*: index T elements, as the source path does (LLVM's loop and
@@ -1155,10 +1212,10 @@ public sealed partial class FunctionCodeGen
             if (op == ILOpCode.Add && offset.Scaled is { } scaled && pointer.Type is { SpecialType: not SpecialType.System_Void } pointee
                 && Native.LLVMTypeOf(offset.Value).IntWidth == 64 && T.Storage(S(pointee)) is var storage
                 && (long)T.Target.SizeOf(storage) == scaled.Factor)
-                return new IlEntry(pointer.Kind, _b.InBoundsGep(storage, pointer.Value, [IlToI64(scaled.Index, signed: true)]), pointer.Type);
+                return new IlEntry(pointer.Kind, _b.Gep(storage, pointer.Value, [IlToI64(scaled.Index, signed: true)]), pointer.Type);
             var delta = IlToI64(offset, signed: true);
-            if (op is ILOpCode.Sub or ILOpCode.Sub_ovf_un) delta = _b.Neg(delta);
-            var moved = _b.InBoundsGep(L.I8, pointer.Value, [delta]);
+            if (op == ILOpCode.Sub) delta = _b.Neg(delta);
+            var moved = _b.Gep(L.I8, pointer.Value, [delta]);
             return new IlEntry(pointer.Kind, moved, pointer.Type);
         }
         var (x, y, kind) = IlWiden(l, r);
@@ -1342,7 +1399,7 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>A field-like event's backing field (Roslyn exposes only the event): its slot in csharpc's layout.</summary>
-    private void IlEventBackingField(ILOpCode op, IEventSymbol e, Stack<IlEntry> stack)
+    private void IlEventBackingField(ILOpCode op, IEventSymbol e, Stack<IlEntry> stack, bool isVolatile, byte? unaligned)
     {
         IlEntry Pop() => stack.Count > 0 ? stack.Pop() : throw new IlException("evaluation stack underflow");
         IlEntry value = op is ILOpCode.Stfld or ILOpCode.Stsfld ? Pop() : default;
@@ -1365,9 +1422,45 @@ public sealed partial class FunctionCodeGen
         switch (op)
         {
             case ILOpCode.Ldflda or ILOpCode.Ldsflda: stack.Push(new IlEntry(IlKind.ByRef, address, e.Type)); break;
-            case ILOpCode.Stfld or ILOpCode.Stsfld: _b.Store(IlRef(value), address); break;
-            default: stack.Push(new IlEntry(IlKind.Ref, _b.Load(L.Ptr, address), e.Type)); break;
+            case ILOpCode.Stfld or ILOpCode.Stsfld: IlStoreMemory(IlRef(value), address, Special(SpecialType.System_Object), isVolatile, unaligned); break;
+            default: stack.Push(new IlEntry(IlKind.Ref, IlLoadMemory(address, Special(SpecialType.System_Object), isVolatile, unaligned), e.Type)); break;
         }
+    }
+
+    private uint IlEffectiveAlignment(LLVMTypeRef storage, byte unaligned) =>
+        unaligned is 1 or 2 or 4 ? Math.Min((uint)unaligned, Math.Max(1u, T.Target.AlignOf(storage))) : 1u;
+
+    private LLVMValueRef IlLoadMemory(LLVMValueRef address, ITypeSymbol type, bool isVolatile, byte? unaligned)
+    {
+        if (unaligned is null)
+            return isVolatile ? VolatileLoad(address, type) : LoadValue(address, type);
+        var storage = T.Storage(type);
+        var load = _b.Load(storage, address);
+        Native.LLVMSetAlignment(load, IlEffectiveAlignment(storage, unaligned.Value));
+        if (isVolatile)
+        {
+            // Avoid LLVM atomic load with alignment < type size: volatile load + acquire fence is legal at any alignment.
+            Native.LLVMSetVolatile(load, 1);
+            Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Acquire, 0, "");
+        }
+        else TagDataAccess(load, address);
+        return type.SpecialType == SpecialType.System_Boolean ? _b.Cast(LLVMOpcode.Trunc, load, L.I1) : load;
+    }
+
+    private void IlStoreMemory(LLVMValueRef value, LLVMValueRef address, ITypeSymbol type, bool isVolatile, byte? unaligned)
+    {
+        if (unaligned is null)
+        {
+            if (isVolatile) VolatileStore(value, address, type);
+            else StoreValue(ToStorage(value, type), address);
+            return;
+        }
+        var stored = ToStorage(value, type);
+        if (isVolatile) Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Release, 0, "");
+        var store = _b.Store(stored, address);
+        Native.LLVMSetAlignment(store, IlEffectiveAlignment(stored.Type, unaligned.Value));
+        if (isVolatile) Native.LLVMSetVolatile(store, 1);
+        else TagDataAccess(store, address);
     }
 
     private LLVMValueRef IlInstanceFieldAddress(IFieldSymbol field, IlEntry instance)
@@ -1407,11 +1500,17 @@ public sealed partial class FunctionCodeGen
             _ => SpecialType.System_Object,
         };
         // The array's static element type when it has the opcode's storage (bool[] via ldelem.u1, char[] via
-        // ldelem.u2, enums, int[] read with ldelem.u4...): loads then extend by the element's real type.
+        // ldelem.u2, enums, int[] read with ldelem.u4...): for loads, only when the opcode extends the same way
+        // (`ldelem.i1` on `byte[]`/`bool[]` must sign-extend, not zero-extend).
+        var isLoad = op is ILOpCode.Ldelem_i1 or ILOpCode.Ldelem_u1 or ILOpCode.Ldelem_i2 or ILOpCode.Ldelem_u2
+            or ILOpCode.Ldelem_i4 or ILOpCode.Ldelem_u4 or ILOpCode.Ldelem_i8 or ILOpCode.Ldelem_i
+            or ILOpCode.Ldelem_r4 or ILOpCode.Ldelem_r8 or ILOpCode.Ldelem_ref;
         if (declared is not null)
         {
             var sd = S(declared);
-            if (byOpcode == SpecialType.System_Object ? sd.IsReferenceType : T.Storage(sd).Handle == T.Storage(Special(byOpcode)).Handle)
+            if (byOpcode == SpecialType.System_Object
+                ? sd.IsReferenceType
+                : T.Storage(sd).Handle == T.Storage(Special(byOpcode)).Handle && (!isLoad || !ExtendsDifferently(sd, byOpcode)))
                 return declared;
         }
         return byOpcode == SpecialType.System_Object ? declared ?? Special(SpecialType.System_Object) : Special(byOpcode);
@@ -1435,14 +1534,14 @@ public sealed partial class FunctionCodeGen
         }
         var arrayType = array.Type as IArrayTypeSymbol ?? _m.Compilation.CreateArrayTypeSymbol(elementType);
         var i = IlInt(index);
-        var indexType = Special(i.Kind == IlKind.Int32 ? SpecialType.System_Int32 : SpecialType.System_Int64);
+        var indexType = Special(Native.LLVMTypeOf(i.Value).IntWidth == 32 ? SpecialType.System_Int32 : SpecialType.System_Int64);
         var reference = new IlArrayElementReferenceOperation(il.Syntax, elementType,
             new IlValueOperation(il.Syntax, arrayType, () => IlRef(array)),
             new IlValueOperation(il.Syntax, indexType, () => i.Value));
         return ElementAddress(reference);
     }
 
-    private IlEntry IlLoadIndirect(IlEntry address, SpecialType type, bool isVolatile)
+    private IlEntry IlLoadIndirect(IlEntry address, SpecialType type, bool isVolatile, byte? unaligned)
     {
         var t = Special(type);
         var pointer = IlAddress(address);
@@ -1450,22 +1549,23 @@ public sealed partial class FunctionCodeGen
         // the opcode decides the extension (`ldind.i1` through a byte* sign-extends: Ascii.GetIndexOfFirstNonAsciiByte tests `*(sbyte*)p < 0`).
         var pointee = address.Type is { } pt && T.Storage(S(pt)).Handle == T.Storage(t).Handle && !S(pt).IsReferenceType
             && !ExtendsDifferently(S(pt), type) ? pt : t;
-        return IlPush(isVolatile ? VolatileLoad(pointer, S(pointee)) : LoadValue(pointer, S(pointee)), pointee);
+        return IlPush(IlLoadMemory(pointer, S(pointee), isVolatile, unaligned), pointee);
     }
 
-    /// <summary>Whether a 1- or 2-byte <paramref name="pointee"/> widens to the evaluation stack differently from the ldind opcode's type.</summary>
+    /// <summary>Whether a 1- or 2-byte <paramref name="pointee"/> widens to the evaluation stack differently from the ldind/ldelem opcode's type.</summary>
     private static bool ExtendsDifferently(ITypeSymbol pointee, SpecialType opcodeType)
     {
         static bool? Signed(SpecialType s) => s switch
         {
             SpecialType.System_SByte or SpecialType.System_Int16 => true,
-            SpecialType.System_Byte or SpecialType.System_UInt16 or SpecialType.System_Char => false,
+            SpecialType.System_Byte or SpecialType.System_Boolean or SpecialType.System_UInt16 or SpecialType.System_Char => false,
             _ => null,
         };
-        return Signed(pointee.SpecialType) is { } a && Signed(opcodeType) is { } b && a != b;
+        var special = pointee is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying } ? underlying.SpecialType : pointee.SpecialType;
+        return Signed(special) is { } a && Signed(opcodeType) is { } b && a != b;
     }
 
-    private void IlStoreIndirect(Stack<IlEntry> stack, SpecialType type, bool isVolatile)
+    private void IlStoreIndirect(Stack<IlEntry> stack, SpecialType type, bool isVolatile, byte? unaligned)
     {
         if (stack.Count < 2) throw new IlException("evaluation stack underflow");
         var value = stack.Pop();
@@ -1473,8 +1573,7 @@ public sealed partial class FunctionCodeGen
         var t = Special(type);
         var pointee = address.Type is { } pt && T.Storage(S(pt)).Handle == T.Storage(t).Handle && !S(pt).IsReferenceType ? pt : t;
         var typed = IlTyped(value, pointee);
-        if (isVolatile) VolatileStore(typed, IlAddress(address), S(pointee));
-        else StoreValue(ToStorage(typed, S(pointee)), IlAddress(address));
+        IlStoreMemory(typed, IlAddress(address), S(pointee), isVolatile, unaligned);
     }
 
     private void IlMemset(LLVMValueRef memory, LLVMValueRef bytes)

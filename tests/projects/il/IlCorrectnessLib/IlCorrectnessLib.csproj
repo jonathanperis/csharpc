@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Compiled DLL exercising IL front-end correctness fixes (#872): neg/not scaled pointer arithmetic,
+       boxed mutable struct interface calls, unaligned/volatile memory ops, checked pointer arithmetic,
+       stack-merge precision/null-type, ldelem signedness, EventSource.IsEnabled null check, inherited
+       generic/interface MemberRef resolution, delegate* overload resolution, and custom Span<T>. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>

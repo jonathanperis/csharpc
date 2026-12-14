@@ -23,7 +23,7 @@ public readonly record struct IlInstruction(int Offset, ILOpCode OpCode, int Siz
     };
 
     /// <summary>The ILAsm spelling: Ldc_i4_s -> ldc.i4.s.</summary>
-    public static string Name(ILOpCode op) => op.ToString().ToLowerInvariant().Replace('_', '.');
+    public static string Name(ILOpCode op) => op == IlDecoder.NoPrefix ? "no." : op.ToString().ToLowerInvariant().Replace('_', '.');
 }
 
 /// <summary>An IL method body, decoded once: instructions, exception regions, local types.</summary>
@@ -90,6 +90,9 @@ public sealed class IlMethodBody
 /// <summary>Decodes the IL byte stream (ECMA-335 III) into instructions.</summary>
 public static class IlDecoder
 {
+    /// <summary>ECMA-335 III.2.2 `no.` prefix (0xFE 0x19, 1-byte flags operand), omitted from System.Reflection.Metadata.ILOpCode.</summary>
+    public const ILOpCode NoPrefix = (ILOpCode)0xFE19;
+
     private enum Operand { None, I1, I4, I8, R4, R8, U1, U2, Br1, Br4, Token, Switch }
 
     public static ImmutableArray<IlInstruction> Decode(BlobReader il)
@@ -152,7 +155,7 @@ public static class IlDecoder
     {
         ILOpCode.Ldc_i4_s => Operand.I1,
         ILOpCode.Ldarg_s or ILOpCode.Ldarga_s or ILOpCode.Starg_s or ILOpCode.Ldloc_s or ILOpCode.Ldloca_s or ILOpCode.Stloc_s
-            or ILOpCode.Unaligned => Operand.U1,
+            or ILOpCode.Unaligned or NoPrefix => Operand.U1,
         ILOpCode.Ldarg or ILOpCode.Ldarga or ILOpCode.Starg or ILOpCode.Ldloc or ILOpCode.Ldloca or ILOpCode.Stloc => Operand.U2,
         ILOpCode.Ldc_i4 => Operand.I4,
         ILOpCode.Ldc_i8 => Operand.I8,

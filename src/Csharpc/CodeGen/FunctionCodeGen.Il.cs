@@ -146,6 +146,8 @@ public sealed partial class FunctionCodeGen
         public int Last { get; } = last;
         public LLVMBasicBlockRef Llvm { get; set; }
         public List<(IlKind Kind, ITypeSymbol? Type, LLVMTypeRef LlvmType, LLVMValueRef Slot)>? Entry { get; set; }
+        /// <summary>Prior stores into each entry slot before this block is emitted, so widening a slot rewrites earlier predecessors.</summary>
+        public List<List<(LLVMValueRef Store, IlEntry Value)>>? EntryStores { get; set; }
         /// <summary>Entry values that carry compile-time facts across the branch (dynamic call sites, `typeof` operands of them).</summary>
         public IlEntry?[]? Carried { get; set; }
         public bool Emitted { get; set; }
@@ -206,6 +208,7 @@ public sealed partial class FunctionCodeGen
         // Prefixes apply to the next instruction.
         public ITypeSymbol? Constrained { get; set; }
         public bool Volatile { get; set; }
+        public byte? Unaligned { get; set; }
         public bool Readonly { get; set; } // `readonly. ldelema`: no array covariance check
         public bool Tail { get; set; }
         public bool WarnedTail { get; set; }
@@ -522,8 +525,14 @@ public sealed partial class FunctionCodeGen
         {
             var (kind, type, llvmType, slot) = target.Entry![i];
             var other = values[i].Type;
-            if (kind != IlKind.Ref || values[i].Kind != IlKind.Ref || type is null || other is null
-                || SymbolEqualityComparer.Default.Equals(type, other) || !type.IsReferenceType || !other.IsReferenceType)
+            if (kind != IlKind.Ref || values[i].Kind != IlKind.Ref || other is null)
+                continue;
+            if (type is null)
+            {
+                target.Entry[i] = (kind, other, llvmType, slot);
+                continue;
+            }
+            if (SymbolEqualityComparer.Default.Equals(type, other) || !type.IsReferenceType || !other.IsReferenceType)
                 continue;
             ITypeSymbol merged = _m.Compilation.ClassifyCommonConversion(other, type) is { IsImplicit: true, IsReference: true } or { IsIdentity: true } ? type
                 : _m.Compilation.ClassifyCommonConversion(type, other) is { IsImplicit: true, IsReference: true } ? other
@@ -533,6 +542,70 @@ public sealed partial class FunctionCodeGen
                 _m.RequestArrayInterface(S(itf) as INamedTypeSymbol ?? itf);
             target.Entry[i] = (kind, merged, llvmType, slot);
         }
+    }
+
+    /// <summary>
+    /// Widens a merge slot before <paramref name="target"/> is emitted when a later predecessor brings a wider
+    /// CLI stack type (f32 + f64 -> f64; int32 + native int -> native int; int32/native int + pointer -> ptr).
+    /// Earlier predecessor stores are rewritten into the wider alloca so no value is silently narrowed or truncated.
+    /// </summary>
+    private void IlWidenEntrySlots(IlBlock target, List<IlEntry> values)
+    {
+        for (var i = 0; i < values.Count; i++)
+        {
+            var (kind, type, llvmType, slot) = target.Entry![i];
+            var v = values[i];
+            var valueType = Native.LLVMTypeOf(v.Value);
+            (IlKind Kind, ITypeSymbol? Type, LLVMTypeRef LlvmType)? widened = null;
+            if (kind == IlKind.Float && v.Kind == IlKind.Float && llvmType.Kind == LLVMTypeKind.Float && valueType.Kind == LLVMTypeKind.Double)
+                widened = (IlKind.Float, Special(SpecialType.System_Double), L.F64);
+            else if (kind == IlKind.Int32 && v.Kind == IlKind.NativeInt)
+                widened = (IlKind.NativeInt, Special(SpecialType.System_IntPtr), T.NativeInt);
+            else if (kind is IlKind.Int32 or IlKind.NativeInt && v.Kind is IlKind.Pointer or IlKind.ByRef)
+                widened = (v.Kind, v.Type, L.Ptr);
+            if (widened is not { } w) continue;
+            if (w.LlvmType.Handle == llvmType.Handle)
+            {
+                target.Entry[i] = (w.Kind, w.Type, llvmType, slot);
+                continue;
+            }
+            var newSlot = _allocas.Alloca(w.LlvmType, "stack");
+            var savedBlock = _b.InsertBlock;
+            var stores = target.EntryStores?[i];
+            if (stores is not null)
+            {
+                for (var s = 0; s < stores.Count; s++)
+                {
+                    var (oldStore, oldEntry) = stores[s];
+                    _b.PositionBefore(oldStore);
+                    var converted = IlConvertForSlot(oldEntry.Value, w.Kind, w.LlvmType, target.Start, oldEntry.Kind);
+                    var newStore = _b.Store(converted, newSlot);
+                    Native.LLVMInstructionEraseFromParent(oldStore);
+                    stores[s] = (newStore, oldEntry);
+                }
+            }
+            Native.LLVMInstructionEraseFromParent(slot);
+            _b.PositionAtEnd(savedBlock);
+            target.Entry[i] = (w.Kind, w.Type, w.LlvmType, newSlot);
+        }
+    }
+
+    private LLVMValueRef IlConvertForSlot(LLVMValueRef value, IlKind slotKind, LLVMTypeRef slotLlvmType, int targetOffset, IlKind valueKind)
+    {
+        var valueType = Native.LLVMTypeOf(value);
+        if (valueType.Handle == slotLlvmType.Handle) return value;
+        if (slotKind == IlKind.Float && valueType.IsFloatingPoint && slotLlvmType.Kind == LLVMTypeKind.Double)
+            return _b.Cast(LLVMOpcode.FPExt, value, slotLlvmType);
+        if (slotLlvmType.IsInteger && valueType.IsInteger && slotLlvmType.IntWidth > valueType.IntWidth)
+            return _b.Cast(LLVMOpcode.SExt, value, slotLlvmType);
+        if (slotLlvmType.IsPointer && valueType.IsInteger)
+        {
+            if (valueType.IntWidth < T.NativeInt.IntWidth) value = _b.Cast(LLVMOpcode.SExt, value, T.NativeInt);
+            return _b.Cast(LLVMOpcode.IntToPtr, value, slotLlvmType);
+        }
+        if (slotLlvmType.IsInteger && valueType.IsPointer && slotLlvmType.IntWidth >= T.NativeInt.IntWidth)
+            return _b.Cast(LLVMOpcode.PtrToInt, value, slotLlvmType);
+        throw new IlException($"inconsistent stack at IL_{targetOffset:X4}: {valueKind} vs {slotKind}");
     }
 
     /// <summary>Hands the current stack to a successor block: its entry slots receive the values.</summary>
@@ -560,39 +633,39 @@ public sealed partial class FunctionCodeGen
             if (target.Emitted && values.Count > 0)
                 throw new IlException($"backward branch to IL_{target.Start:X4} with a non-empty stack");
             var entry = new List<(IlKind Kind, ITypeSymbol? Type, LLVMTypeRef LlvmType, LLVMValueRef Slot)>(values.Count);
+            var stores = new List<List<(LLVMValueRef Store, IlEntry Value)>>(values.Count);
             for (var i = 0; i < values.Count; i++)
             {
                 var v = values[i];
                 if (v.Kind is IlKind.MethodPtr or IlKind.Token) throw new IlException($"{v.Kind} value live across a branch");
-                var type = Native.LLVMTypeOf(v.Value);
-                entry.Add((v.Kind, v.Type, type, _allocas.Alloca(type, "stack")));
+                // A loop/backward-branch target's Float slot uses f64 upfront so a later back-edge with f64 never narrows to f32.
+                var useF64 = v.Kind == IlKind.Float && target.NoConstantCarry;
+                var type = useF64 ? L.F64 : Native.LLVMTypeOf(v.Value);
+                var entryType = useF64 ? Special(SpecialType.System_Double) : v.Type;
+                entry.Add((v.Kind, entryType, type, _allocas.Alloca(type, "stack")));
+                stores.Add(new List<(LLVMValueRef, IlEntry)>(2));
             }
             target.Entry = entry;
+            target.EntryStores = stores;
             target.Carried = IlCarry(values);
         }
         else
         {
             IlCheckCarried(target, values);
-            if (!target.Emitted && target.Entry.Count == values.Count) IlMergeEntryTypes(target, values);
+            if (!target.Emitted && target.Entry.Count == values.Count)
+            {
+                IlMergeEntryTypes(target, values);
+                IlWidenEntrySlots(target, values);
+            }
         }
         if (target.Entry.Count != values.Count)
             throw new IlException($"stack depth {values.Count} at a branch to IL_{target.Start:X4}, which expects {target.Entry.Count}");
         for (var i = 0; i < values.Count; i++)
         {
             var (kind, _, llvmType, slot) = target.Entry[i];
-            var value = values[i].Value;
-            var valueType = Native.LLVMTypeOf(value);
-            if (valueType.Handle != llvmType.Handle)
-            {
-                if (kind == IlKind.Float && valueType.IsFloatingPoint)
-                    value = _b.Cast(llvmType.Kind == LLVMTypeKind.Double ? LLVMOpcode.FPExt : LLVMOpcode.FPTrunc, value, llvmType);
-                else if (llvmType.IsInteger && valueType.IsInteger)
-                    value = _b.Cast(llvmType.IntWidth > valueType.IntWidth ? LLVMOpcode.SExt : LLVMOpcode.Trunc, value, llvmType);
-                else if (llvmType.IsPointer && valueType.IsInteger) value = _b.Cast(LLVMOpcode.IntToPtr, value, llvmType);
-                else if (llvmType.IsInteger && valueType.IsPointer) value = _b.Cast(LLVMOpcode.PtrToInt, value, llvmType);
-                else throw new IlException($"inconsistent stack at IL_{target.Start:X4}: {values[i].Kind} vs {kind}");
-            }
-            _b.Store(value, slot);
+            var value = IlConvertForSlot(values[i].Value, kind, llvmType, target.Start, values[i].Kind);
+            var store = _b.Store(value, slot);
+            if (!target.Emitted && target.EntryStores is not null) target.EntryStores[i].Add((store, values[i]));
         }
     }
 

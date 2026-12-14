@@ -1,0 +1,25 @@
+string: Constant | () => null | <null>
+int: Constant | () => 0 | 0
+int?: Constant | () => null | <null>
+Pair: Constant | () => (0,0) | (0,0)
+DateTime: Constant | () => 01/01/0001 00:00:00 | 01/01/0001 00:00:00
+after ctor: 5 6
+after touch: 5 6
+after in: 10
+after ref readonly: 10
+after writable: 15
+str==int[]: RuntimeBinderException: Operator '==' cannot be applied to operands of type 'string' and 'int[]'
+str==(int[])null: RuntimeBinderException: Operator '==' cannot be applied to operands of type 'string' and 'int[]'
+int[]==str: RuntimeBinderException: Operator '==' cannot be applied to operands of type 'int[]' and 'string'
+int[]==str[]: RuntimeBinderException: Operator '==' cannot be applied to operands of type 'int[]' and 'string[]'
+obj==int[]: False
+obj[]==str[]: False
+str[]==obj[]: False
+str==int[,]: RuntimeBinderException: Operator '==' cannot be applied to operands of type 'string' and 'int[,]'
+int[,]==int[]: RuntimeBinderException: Operator '==' cannot be applied to operands of type 'int[,]' and 'int[]'
+obj==int[,]: False
+neg double: -2.5
+neg float: -1.25
+neg decimal: -12.34
+neg int: -42
+neg int.MinValue: OverflowException
