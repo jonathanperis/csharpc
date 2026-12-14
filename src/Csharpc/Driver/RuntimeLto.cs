@@ -23,13 +23,10 @@ public static class RuntimeLto
     }
 
     /// <param name="exports">Symbols a host calls (docs/04-runtime.md, "Native hosting"): they stay external like main.</param>
-    /// <param name="hiddenExports">Runtime helpers kept external+hidden so post-opt passes can insert calls to them across partitions.</param>
-    /// <param name="markRuntime">Tag linked C runtime definitions with the <c>csrt.runtime</c> attribute so post-opt barrier insertion skips them.</param>
-    public static void LinkInto(LlvmModule module, LlvmContext context, IEnumerable<string> bitcodeFiles,
-        IReadOnlyCollection<string>? exports = null, IReadOnlyCollection<string>? hiddenExports = null, bool markRuntime = false)
+    public static void LinkInto(LlvmModule module, LlvmContext context, IEnumerable<string> bitcodeFiles, IReadOnlyCollection<string>? exports = null)
     {
-        LinkFiles(module, context, bitcodeFiles, markRuntime);
-        Internalize(module, exports ?? [], hiddenExports ?? []);
+        LinkFiles(module, context, bitcodeFiles);
+        Internalize(module, exports ?? []);
     }
 
     [ThreadStatic] private static string? s_diagnostic;
@@ -37,9 +34,8 @@ public static class RuntimeLto
     [UnmanagedCallersOnly]
     private static void OnDiagnostic(nint info, nint context) => s_diagnostic = TakeMessage(LLVMGetDiagInfoDescription(info));
 
-    private static unsafe void LinkFiles(LlvmModule module, LlvmContext context, IEnumerable<string> bitcodeFiles, bool markRuntime = false)
+    private static unsafe void LinkFiles(LlvmModule module, LlvmContext context, IEnumerable<string> bitcodeFiles)
     {
-        var runtimeAttr = markRuntime ? LLVMCreateStringAttribute(context.Ref, "csrt.runtime", 12, "", 0) : default;
         foreach (var path in bitcodeFiles)
         {
             if (LLVMCreateMemoryBufferWithContentsOfFile(path, out var buffer, out var message) != 0)
@@ -62,10 +58,7 @@ public static class RuntimeLto
                     throw new InvalidOperationException($"failed to link runtime bitcode '{path}'");
                 for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
                     if (LLVMIsDeclaration(fn) == 0 && !existingDefs.Contains(fn.Handle))
-                    {
                         context.NoteNanGuardCandidate(fn);
-                        if (markRuntime) LLVMAddAttributeAtIndex(fn, FunctionAttributeIndex, runtimeAttr);
-                    }
             }
             finally { LLVMDisposeMemoryBuffer(buffer); }
         }
@@ -73,21 +66,11 @@ public static class RuntimeLto
 
     /// <summary>Closed world: only the process entry point needs external linkage — and the runtime's
     /// libm gap fillers (win32.c), which the backend may still call as libcalls after optimization.</summary>
-    private static void Internalize(LlvmModule module, IReadOnlyCollection<string> exports, IReadOnlyCollection<string> hiddenExports)
+    private static void Internalize(LlvmModule module, IReadOnlyCollection<string> exports)
     {
         for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
-        {
-            if (!ShouldInternalize(fn)) continue;
-            var name = NameOf(fn);
-            if (name is "main" or "roundeven" or "roundevenf" || exports.Contains(name)) continue;
-            if (hiddenExports.Contains(name))
-            {
-                LLVMSetLinkage(fn, LLVMLinkage.External);
-                LLVMSetVisibility(fn, HiddenVisibility);
-                continue;
-            }
-            LLVMSetLinkage(fn, LLVMLinkage.Internal);
-        }
+            if (ShouldInternalize(fn) && NameOf(fn) is var name && name is not ("main" or "roundeven" or "roundevenf") && !exports.Contains(name))
+                LLVMSetLinkage(fn, LLVMLinkage.Internal);
         for (var global = LLVMGetFirstGlobal(module.Ref); !global.IsNull; global = LLVMGetNextGlobal(global))
             if (ShouldInternalize(global) && !NameOf(global).StartsWith("llvm.", StringComparison.Ordinal))
                 LLVMSetLinkage(global, LLVMLinkage.Internal);

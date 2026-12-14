@@ -47,15 +47,7 @@ public sealed partial class ModuleCodeGen
         if (preserveMost) LLVMSetInstructionCallConv(call, PreserveMostCallConv);
     }
 
-    /// <summary>
-    /// Inserts generational write barriers. When <paramref name="deferPointerStores"/> is true (-O1+),
-    /// plain/atomic pointer stores, cmpxchg, and atomicrmw stay as ordinary LLVM instructions through
-    /// optimization and HeapToStack so SROA, GVN, DSE, LICM, and the inliner see real stores instead of
-    /// opaque calls; <see cref="NurseryBarrierElision.Run"/> then wraps the surviving heap stores after
-    /// optimization. Aggregate struct stores and memcpy/memmove stay barriered pre-opt because InstCombine
-    /// or SROA can rewrite them into untyped integer stores before post-opt runs.
-    /// </summary>
-    public void InsertWriteBarriers(bool deferPointerStores = false)
+    public void InsertWriteBarriers()
     {
         var (write, dirty, preserveMost) = NurseryBarrierHelpers();
         var pointerSize = (long)Types.PointerSize;
@@ -78,7 +70,7 @@ public sealed partial class ModuleCodeGen
                             if (IsRootAddress(address)) break;
                             if (type.IsPointer)
                             {
-                                if (deferPointerStores || LLVMIsConstant(value) != 0) break;
+                                if (LLVMIsConstant(value) != 0) break;
                                 if (LLVMGetOrdering(inst) == LLVMAtomicOrdering.NotAtomic && LLVMGetVolatile(inst) == 0)
                                 {
                                     Before(b, inst);
@@ -93,7 +85,6 @@ public sealed partial class ModuleCodeGen
                         }
                         case LLVMOpcode.AtomicCmpXchg:
                         {
-                            if (deferPointerStores) break;
                             var address = LLVMGetOperand(inst, 0);
                             var stored = LLVMGetOperand(inst, 2);
                             if (stored.Type.IsPointer && !IsRootAddress(address) && LLVMIsConstant(stored) == 0)
@@ -102,7 +93,6 @@ public sealed partial class ModuleCodeGen
                         }
                         case LLVMOpcode.AtomicRMW:
                         {
-                            if (deferPointerStores) break;
                             var address = LLVMGetOperand(inst, 0);
                             var stored = LLVMGetOperand(inst, 1);
                             if (stored.Type.IsPointer && !IsRootAddress(address) && LLVMIsConstant(stored) == 0)
