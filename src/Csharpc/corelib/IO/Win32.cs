@@ -280,11 +280,20 @@ namespace CsharpcCoreLib
 
         public static int getentropy(byte* buffer, nuint length)
         {
-            for (nuint i = 0; i < length; i++)
+            if (length > 0 && buffer == null) return -1;
+            nuint i = 0;
+            while (i < length)
             {
-                uint value;
-                rand_s(&value);
-                buffer[i] = (byte)value;
+                uint value = 0;
+                if (rand_s(&value) != 0) return -1;
+                nuint remaining = length - i;
+                nuint chunk = remaining < 4 ? remaining : 4;
+                for (nuint j = 0; j < chunk; j++)
+                {
+                    buffer[i + j] = (byte)value;
+                    value >>= 8;
+                }
+                i += chunk;
             }
             return 0;
         }

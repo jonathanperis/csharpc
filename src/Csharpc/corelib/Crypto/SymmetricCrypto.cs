@@ -2207,7 +2207,7 @@ namespace CsharpcCoreLib
             if (ciphertext.Length < 16 || ciphertext.Length % 8 != 0)
                 throw new ArgumentException("The ciphertext is not a valid length for the Key Wrap with Padding Unwrap algorithm.", nameof(ciphertext));
 
-            using (CryptoPoolLease lease = CryptoPoolLease.Rent(ciphertext.Length - 8, skipClear: true))
+            using (CryptoPoolLease lease = CryptoPoolLease.Rent(ciphertext.Length - 8))
             {
                 int written = DecryptKeyWrapPadded(ciphertext, lease.Span);
                 return lease.Span.Slice(0, written).ToArray();
@@ -3462,9 +3462,11 @@ namespace CsharpcCoreLib
         {
             get
             {
-                // Lazily-initialize _lazyAsyncActiveSemaphore.  As we're never accessing the SemaphoreSlim's
-                // WaitHandle, we don't need to worry about Disposing it.
-                return _lazyAsyncActiveSemaphore ??= new AsyncGate();
+                // Lazily-initialize _lazyAsyncActiveSemaphore atomically so concurrent async operations share one gate.
+                AsyncGate? gate = Volatile.Read(ref _lazyAsyncActiveSemaphore);
+                if (gate != null) return gate;
+                var created = new AsyncGate();
+                return Interlocked.CompareExchange(ref _lazyAsyncActiveSemaphore, created, null) ?? created;
             }
         }
     }
@@ -4232,10 +4234,12 @@ namespace CsharpcCoreLib
             switch (paddingMode)
             {
                 case PaddingMode.ANSIX923:
+                    if (block.IsEmpty)
+                        throw new CryptographicException("Padding is invalid and cannot be removed.");
                     padBytes = block[^1];
 
                     // Verify the amount of padding is reasonable
-                    if (padBytes <= 0 || padBytes > blockSize)
+                    if (padBytes <= 0 || padBytes > blockSize || padBytes > block.Length)
                     {
                         throw new CryptographicException("Padding is invalid and cannot be removed.");
                     }
@@ -4249,10 +4253,12 @@ namespace CsharpcCoreLib
                     break;
 
                 case PaddingMode.ISO10126:
+                    if (block.IsEmpty)
+                        throw new CryptographicException("Padding is invalid and cannot be removed.");
                     padBytes = block[^1];
 
                     // Verify the amount of padding is reasonable
-                    if (padBytes <= 0 || padBytes > blockSize)
+                    if (padBytes <= 0 || padBytes > blockSize || padBytes > block.Length)
                     {
                         throw new CryptographicException("Padding is invalid and cannot be removed.");
                     }
@@ -4261,10 +4267,12 @@ namespace CsharpcCoreLib
                     break;
 
                 case PaddingMode.PKCS7:
+                    if (block.IsEmpty)
+                        throw new CryptographicException("Padding is invalid and cannot be removed.");
                     padBytes = block[^1];
 
                     // Verify the amount of padding is reasonable
-                    if (padBytes <= 0 || padBytes > blockSize)
+                    if (padBytes <= 0 || padBytes > blockSize || padBytes > block.Length)
                         throw new CryptographicException("Padding is invalid and cannot be removed.");
 
                     // Verify all the padding bytes match the amount of padding

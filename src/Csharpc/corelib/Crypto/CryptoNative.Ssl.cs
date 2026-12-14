@@ -11,6 +11,7 @@
 #nullable disable
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace CsharpcCoreLib
 {
@@ -120,13 +121,15 @@ namespace CsharpcCoreLib
         // DOTNET_DEFAULT_CIPHERSTRING, as the shim spells it (with its trailing separator).
         private static ReadOnlySpan<byte> DefaultCipherString => "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-SHA384:ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:ECDHE-RSA-AES128-SHA256:\0"u8;
 
+        private static readonly object s_sslInitLock = new object();
+        private static int s_sslInitDone;
         private static int g_config_specified_ciphersuites;
         // g_emptyAlpn: the ALPN select callback's argument is always this empty string, whatever the framework passes.
-        private static byte* s_emptyAlpn;
+        private static nint s_emptyAlpn;
 
         // ---- initialization ----------------------------------------------------------------------------------------------------
         // Whether openssl.cnf names a default CipherString (then the shim's own default list is not applied).
-        private static void DetectCiphersuiteConfiguration()
+        private static bool DetectCiphersuiteConfiguration()
         {
             IntPtr ctx = SSL_CTX_new(TLS_method());
             if (ctx == IntPtr.Zero)
@@ -136,7 +139,7 @@ namespace CsharpcCoreLib
                 if (ctx == IntPtr.Zero)
                 {
                     ERR_clear_error();
-                    return;
+                    return false;
                 }
             }
             IntPtr ssl = SSL_new(ctx);
@@ -144,7 +147,7 @@ namespace CsharpcCoreLib
             {
                 ERR_clear_error();
                 SSL_CTX_free(ctx);
-                return;
+                return false;
             }
             int defaultCount = OPENSSL_sk_num(SSL_get_ciphers(ssl));
             SSL_free(ssl);
@@ -154,14 +157,14 @@ namespace CsharpcCoreLib
             {
                 ERR_clear_error();
                 SSL_CTX_free(ctx);
-                return;
+                return false;
             }
             ssl = SSL_new(ctx);
             if (ssl == IntPtr.Zero)
             {
                 ERR_clear_error();
                 SSL_CTX_free(ctx);
-                return;
+                return false;
             }
             int allCount = OPENSSL_sk_num(SSL_get_ciphers(ssl));
             SSL_free(ssl);
@@ -172,21 +175,21 @@ namespace CsharpcCoreLib
                 {
                     ERR_clear_error();
                     SSL_CTX_free(ctx);
-                    return;
+                    return false;
                 }
                 ssl = SSL_new(ctx);
                 if (ssl == IntPtr.Zero)
                 {
                     ERR_clear_error();
                     SSL_CTX_free(ctx);
-                    return;
+                    return false;
                 }
                 allCount = OPENSSL_sk_num(SSL_get_ciphers(ssl));
                 SSL_free(ssl);
                 if (allCount == defaultCount)
                 {
                     SSL_CTX_free(ctx);
-                    return;
+                    return true;
                 }
             }
             int configured;
@@ -196,21 +199,28 @@ namespace CsharpcCoreLib
             else
             {
                 ssl = SSL_new(ctx);
-                if (ssl != IntPtr.Zero)
+                if (ssl == IntPtr.Zero)
                 {
-                    int after = OPENSSL_sk_num(SSL_get_ciphers(ssl));
-                    SSL_free(ssl);
-                    g_config_specified_ciphersuites = allCount != after ? 1 : 0;
+                    ERR_clear_error();
+                    SSL_CTX_free(ctx);
+                    return false;
                 }
+                int after = OPENSSL_sk_num(SSL_get_ciphers(ssl));
+                SSL_free(ssl);
+                Volatile.Write(ref g_config_specified_ciphersuites, allCount != after ? 1 : 0);
             }
             SSL_CTX_free(ctx);
+            return true;
         }
 
         [RuntimeExport("CryptoNative_EnsureLibSslInitialized", Trigger + "CryptoNative_EnsureLibSslInitialized")]
         public static void EnsureLibSslInitialized()
         {
             EnsureOpenSslInitialized();
-            DetectCiphersuiteConfiguration();
+            if (Volatile.Read(ref s_sslInitDone) == 0)
+                lock (s_sslInitLock)
+                    if (Volatile.Read(ref s_sslInitDone) == 0 && DetectCiphersuiteConfiguration())
+                        Volatile.Write(ref s_sslInitDone, 1);
         }
 
         [RuntimeExport("CryptoNative_SslV2_3Method", Trigger + "CryptoNative_SslV2_3Method")]
@@ -229,7 +239,7 @@ namespace CsharpcCoreLib
                 // OpenSSL 3 forbids client-initiated renegotiation by default; the framework enforces AllowRenegotiation itself.
                 if (OpenSSL_version_num() >= OPENSSL_VERSION_3_0_RTM)
                     SSL_CTX_set_options(ctx, SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
-                if (g_config_specified_ciphersuites == 0)
+                if (Volatile.Read(ref g_config_specified_ciphersuites) == 0)
                 {
                     int ok;
                     fixed (byte* list = DefaultCipherString) ok = SSL_CTX_set_cipher_list(ctx, list);
@@ -720,8 +730,22 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_SslCtxSetAlpnSelectCb", Trigger + "CryptoNative_SslCtxSetAlpnSelectCb")]
         public static void SslCtxSetAlpnSelectCb(IntPtr ctx, void* cb, void* arg)
         {
-            if (s_emptyAlpn == null) s_emptyAlpn = (byte*)NativeMemory.AllocZeroed(1);
-            SSL_CTX_set_alpn_select_cb(ctx, cb, s_emptyAlpn);
+            nint emptyAlpn = Volatile.Read(ref s_emptyAlpn);
+            if (emptyAlpn == 0)
+            {
+                void* alloc = Libc.calloc(1, 1);
+                if (alloc != null)
+                {
+                    nint prev = Interlocked.CompareExchange(ref s_emptyAlpn, (nint)alloc, 0);
+                    if (prev != 0)
+                    {
+                        Libc.free(alloc);
+                        emptyAlpn = prev;
+                    }
+                    else emptyAlpn = (nint)alloc;
+                }
+            }
+            SSL_CTX_set_alpn_select_cb(ctx, cb, (void*)emptyAlpn);
         }
 
         // A negative result pauses the handshake with SSL_ERROR_WANT_X509_LOOKUP, for the framework to pick a client certificate.
@@ -805,7 +829,8 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_GetDefaultSignatureAlgorithms", Trigger + "CryptoNative_GetDefaultSignatureAlgorithms")]
         public static int GetDefaultSignatureAlgorithms(ushort* buffer, int* count)
         {
-            int ret = 0;
+            if (count == null || *count < 0 || (*count > 0 && buffer == null)) return -1;
+            int ret = -1;
             IntPtr clientCtx = SslCtxCreate(TLS_method());
             IntPtr serverCtx = SslCtxCreate(TLS_method());
             IntPtr bio1 = BIO_new(BIO_s_mem());
@@ -816,35 +841,36 @@ namespace CsharpcCoreLib
                 SSL_CTX_set_verify(clientCtx, SSL_VERIFY_NONE, null);
                 SSL_CTX_set_verify(serverCtx, SSL_VERIFY_NONE, null);
                 server = SslCreate(serverCtx);
-                SSL_set_accept_state(server);
                 client = SslCreate(clientCtx);
-                SSL_set_connect_state(client);
-                // Crossed; SSL_set_bio takes ownership and each BIO is shared, hence the extra references.
-                SSL_set_bio(client, bio1, bio2);
-                SSL_set_bio(server, bio2, bio1);
-                BIO_up_ref(bio1);
-                BIO_up_ref(bio2);
-                bio1 = IntPtr.Zero;
-                bio2 = IntPtr.Zero;
-                SSL_do_handshake(client);
-                SSL_do_handshake(server);
-                int c = SSL_get_sigalgs(server, 0, null, null, null, null, null);
-                if (c > 0)
+                if (server != IntPtr.Zero && client != IntPtr.Zero)
                 {
-                    for (int i = 0; i < c; i++)
+                    SSL_set_accept_state(server);
+                    SSL_set_connect_state(client);
+                    // Crossed; SSL_set_bio takes ownership and each BIO is shared, hence the extra references.
+                    SSL_set_bio(client, bio1, bio2);
+                    SSL_set_bio(server, bio2, bio1);
+                    BIO_up_ref(bio1);
+                    BIO_up_ref(bio2);
+                    bio1 = IntPtr.Zero;
+                    bio2 = IntPtr.Zero;
+                    SSL_do_handshake(client);
+                    SSL_do_handshake(server);
+                    int c = SSL_get_sigalgs(server, 0, null, null, null, null, null);
+                    if (c > 0)
                     {
-                        // Bounded by the caller's count.
-                        if (i >= *count)
+                        int capacity = *count;
+                        *count = c;
+                        if (c <= capacity)
                         {
-                            ret = -1;
-                            break;
+                            for (int i = 0; i < c; i++)
+                            {
+                                byte sig, hash;
+                                SSL_get_sigalgs(server, i, null, null, null, &sig, &hash);
+                                buffer[i] = (ushort)(hash << 8 | sig);
+                            }
+                            ret = 0;
                         }
-                        byte sig, hash;
-                        SSL_get_sigalgs(server, i, null, null, null, &sig, &hash);
-                        buffer[i] = (ushort)(hash << 8 | sig);
                     }
-                    *count = c;
-                    ret = 0;
                 }
             }
             if (bio1 != IntPtr.Zero) BIO_free(bio1);

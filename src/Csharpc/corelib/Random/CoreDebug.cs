@@ -12,16 +12,10 @@ namespace CsharpcCoreLib
         [System.Diagnostics.Conditional("CSHARPC_COREDEBUG")] public static void Assert(bool condition, string message) { }
         [System.Diagnostics.Conditional("CSHARPC_COREDEBUG")] public static void Fail(string message) { }
 
-        /// <summary>Interop.GetRandomBytes: OS entropy (Posix.getentropy; Win32.cs provides it on Windows).</summary>
+        /// <summary>Interop.GetRandomBytes: OS entropy via csrt_os_random (aborts on CSPRNG failure).</summary>
         public static void RandomBytes(byte* buffer, int count)
         {
-            while (count > 0)
-            {
-                int n = count > 256 ? 256 : count;  // getentropy's limit
-                Posix.getentropy(buffer, (nuint)n);
-                buffer += n;
-                count -= n;
-            }
+            if (count > 0) CoreIntrinsics.csrt_os_random(buffer, (nuint)count);
         }
 
         /// <summary>BitOperations.Log2Ceiling.</summary>

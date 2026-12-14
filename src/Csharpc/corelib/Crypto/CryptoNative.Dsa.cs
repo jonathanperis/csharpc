@@ -105,6 +105,9 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_DsaVerify", Trigger + "CryptoNative_DsaVerify")]
         public static int DsaVerify(IntPtr dsa, byte* hash, int hashLength, byte* signature, int signatureLength)
         {
+            if (dsa == IntPtr.Zero || hashLength < 0 || signatureLength < 0
+                || (hash == null && hashLength > 0) || (signature == null && signatureLength > 0))
+                return 0;
             int success = DSA_verify(0, hash, hashLength, signature, signatureLength, dsa);
             if (success != 1)
             {
@@ -136,22 +139,26 @@ namespace CsharpcCoreLib
             byte* y, int yLength, byte* x, int xLength)
         {
             if (outDsa == null) return 0;
+            *outDsa = IntPtr.Zero;
+            if (pLength < 0 || qLength < 0 || gLength < 0 || yLength < 0 || xLength < 0) return 0;
             ERR_clear_error();
-            *outDsa = DSA_new();
-            if (*outDsa == IntPtr.Zero) return 0;
-            IntPtr dsa = *outDsa;
+            IntPtr dsa = DSA_new();
+            if (dsa == IntPtr.Zero) return 0;
             IntPtr bnP = MakeBignum(p, pLength), bnQ = MakeBignum(q, qLength), bnG = MakeBignum(g, gLength);
             if (DSA_set0_pqg(dsa, bnP, bnQ, bnG) == 0)
             {
                 BN_free(bnP); BN_free(bnQ); BN_free(bnG);
+                DSA_free(dsa);
                 return 0;
             }
             IntPtr bnY = MakeBignum(y, yLength), bnX = MakeBignum(x, xLength);
             if (DSA_set0_key(dsa, bnY, bnX) == 0)
             {
-                BN_free(bnY); BN_free(bnX);
+                BN_free(bnY); BN_clear_free(bnX);
+                DSA_free(dsa);
                 return 0;
             }
+            *outDsa = dsa;
             return 1;
         }
 

@@ -111,7 +111,8 @@ namespace CsharpcCoreLib
                 }
                 newCap *= 2;
             }
-            var newBuf = (byte*)NativeMemory.Realloc(ctx->SpillBuf, (nuint)newCap);
+            // Raw libc realloc returns null on OOM without throwing across OpenSSL C frames.
+            var newBuf = (byte*)Libc.realloc(ctx->SpillBuf, (nuint)newCap);
             if (newBuf == null) return false;
             ctx->SpillBuf = newBuf;
             ctx->SpillCapacity = newCap;
@@ -159,7 +160,7 @@ namespace CsharpcCoreLib
         [UnmanagedCallersOnly]
         private static int ManagedSpanBioCreate(IntPtr bio)
         {
-            var ctx = (ManagedSpanBioCtx*)NativeMemory.AllocZeroed((nuint)sizeof(ManagedSpanBioCtx));
+            var ctx = (ManagedSpanBioCtx*)Libc.calloc(1, (nuint)sizeof(ManagedSpanBioCtx));
             if (ctx == null) return 0;
             BIO_set_data(bio, ctx);
             BIO_set_init(bio, 1);
@@ -173,8 +174,8 @@ namespace CsharpcCoreLib
             var ctx = (ManagedSpanBioCtx*)BIO_get_data(bio);
             if (ctx != null)
             {
-                NativeMemory.Free(ctx->SpillBuf);
-                NativeMemory.Free(ctx);
+                Libc.free(ctx->SpillBuf);
+                Libc.free(ctx);
                 BIO_set_data(bio, null);
             }
             BIO_set_init(bio, 0);
@@ -348,7 +349,7 @@ namespace CsharpcCoreLib
         [UnmanagedCallersOnly]
         private static int SocketReplayBioCreate(IntPtr bio)
         {
-            var ctx = (SocketReplayBioCtx*)NativeMemory.AllocZeroed((nuint)sizeof(SocketReplayBioCtx));
+            var ctx = (SocketReplayBioCtx*)Libc.calloc(1, (nuint)sizeof(SocketReplayBioCtx));
             if (ctx == null) return 0;
             ctx->Fd = -1;
             BIO_set_data(bio, ctx);
@@ -363,8 +364,8 @@ namespace CsharpcCoreLib
             var ctx = (SocketReplayBioCtx*)BIO_get_data(bio);
             if (ctx != null)
             {
-                NativeMemory.Free(ctx->Prefix);
-                NativeMemory.Free(ctx);
+                Libc.free(ctx->Prefix);
+                Libc.free(ctx);
                 BIO_set_data(bio, null);
             }
             BIO_set_init(bio, 0);
@@ -422,7 +423,7 @@ namespace CsharpcCoreLib
             ctx->Fd = (int)fd;
             if (prefixLen > 0)
             {
-                var copy = (byte*)NativeMemory.Alloc((nuint)prefixLen);
+                var copy = (byte*)Libc.malloc((nuint)prefixLen);
                 if (copy == null)
                 {
                     BIO_free(bio);
@@ -449,7 +450,7 @@ namespace CsharpcCoreLib
             const int MaxTlsRecord = 5 + (1 << 14) + 2048;
             if (ctx->Prefix == null)
             {
-                ctx->Prefix = (byte*)NativeMemory.Alloc(MaxTlsRecord);
+                ctx->Prefix = (byte*)Libc.malloc(MaxTlsRecord);
                 if (ctx->Prefix == null) return -1;
                 ctx->PrefixCap = MaxTlsRecord;
                 ctx->PrefixLen = 0;

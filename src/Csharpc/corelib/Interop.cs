@@ -394,6 +394,13 @@ namespace CsharpcCoreLib
         public static void ZeroFreeCoTaskMemUnicode(IntPtr s) { if (s != IntPtr.Zero) { Wipe((byte*)s, WideLength((char*)s) * 2); FreeCoTaskMem(s); } }
         public static void ZeroFreeGlobalAllocAnsi(IntPtr s) { if (s != IntPtr.Zero) { Wipe((byte*)s, (nuint)Libc.strlen((byte*)s)); FreeHGlobal(s); } }
         public static void ZeroFreeGlobalAllocUnicode(IntPtr s) { if (s != IntPtr.Zero) { Wipe((byte*)s, WideLength((char*)s) * 2); FreeHGlobal(s); } }
+        public static void ZeroFreeBSTR(IntPtr s)
+        {
+            if (s == IntPtr.Zero) return;
+            int bytes = *(int*)((byte*)s - 4);
+            if (bytes > 0) Wipe((byte*)s, (nuint)bytes);
+            FreeBSTR(s);
+        }
         private static nuint WideLength(char* p) { nuint n = 0; while (p[n] != '\0') n++; return n; }
         private static void Wipe(byte* p, nuint length) { for (nuint i = 0; i < length; i++) System.Threading.Volatile.Write(ref p[i], (byte)0); }
 

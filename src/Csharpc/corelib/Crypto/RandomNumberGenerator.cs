@@ -37,8 +37,15 @@ namespace CsharpcCoreLib
                 else
                 {
                     var tempData = new byte[count];
-                    GetBytes(tempData);
-                    Buffer.BlockCopy(tempData, 0, data, offset, count);
+                    try
+                    {
+                        GetBytes(tempData);
+                        Buffer.BlockCopy(tempData, 0, data, offset, count);
+                    }
+                    finally
+                    {
+                        CryptographicOperationsMembers.ZeroMemory(tempData);
+                    }
                 }
             }
         }
@@ -46,9 +53,15 @@ namespace CsharpcCoreLib
         public virtual void GetBytes(Span<byte> data)
         {
             byte[] array = new byte[data.Length];
-            GetBytes(array, 0, data.Length);
-            new ReadOnlySpan<byte>(array, 0, data.Length).CopyTo(data);
-            Array.Clear(array, 0, data.Length);
+            try
+            {
+                GetBytes(array, 0, data.Length);
+                new ReadOnlySpan<byte>(array, 0, data.Length).CopyTo(data);
+            }
+            finally
+            {
+                CryptographicOperationsMembers.ZeroMemory(array);
+            }
         }
 
         public virtual void GetNonZeroBytes(byte[] data) => throw new NotImplementedException();
@@ -56,9 +69,15 @@ namespace CsharpcCoreLib
         public virtual void GetNonZeroBytes(Span<byte> data)
         {
             byte[] array = new byte[data.Length];
-            GetNonZeroBytes(array);
-            new ReadOnlySpan<byte>(array, 0, data.Length).CopyTo(data);
-            Array.Clear(array, 0, data.Length);
+            try
+            {
+                GetNonZeroBytes(array);
+                new ReadOnlySpan<byte>(array, 0, data.Length).CopyTo(data);
+            }
+            finally
+            {
+                CryptographicOperationsMembers.ZeroMemory(array);
+            }
         }
 
         public static void Fill(Span<byte> data) => FillSpan(data);
@@ -127,6 +146,7 @@ namespace CsharpcCoreLib
 
         public static string GetHexString(int stringLength, bool lowercase = false)
         {
+            ArgumentOutOfRangeException.ThrowIfNegative(stringLength);
             if (stringLength == 0) return string.Empty;
             var chars = new char[stringLength];
             GetHexString(chars, lowercase);
@@ -227,8 +247,13 @@ namespace CsharpcCoreLib
             return accum == 0;
         }
 
+        // Volatile writes prevent LLVM -O2 dead-store elimination from removing secret wipes.
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-        public static void ZeroMemory(Span<byte> buffer) => buffer.Clear();
+        public static void ZeroMemory(Span<byte> buffer)
+        {
+            for (int i = 0; i < buffer.Length; i++)
+                System.Threading.Volatile.Write(ref buffer[i], (byte)0);
+        }
     }
 }
 #endif

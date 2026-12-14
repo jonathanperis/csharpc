@@ -6,6 +6,7 @@
 #nullable disable
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace CsharpcCoreLib
 {
@@ -13,26 +14,26 @@ namespace CsharpcCoreLib
     {
         [DllImport(LibCrypto)] private static extern int EVP_PKEY_CTX_set_params(IntPtr ctx, OsslParam* parameters);
 
-        private static IntPtr s_signMessageInit, s_verifyMessageInit;
+        private static nint s_signMessageInit, s_verifyMessageInit;
         private static int s_messageApiLooked;
 
         // API_EXISTS(EVP_PKEY_sign_message_init) && API_EXISTS(EVP_PKEY_verify_message_init).
         private static bool HaveMessageApi()
         {
-            if (s_messageApiLooked == 0)
+            if (Volatile.Read(ref s_messageApiLooked) == 0)
             {
-                s_signMessageInit = OptionalExport("EVP_PKEY_sign_message_init");
-                s_verifyMessageInit = OptionalExport("EVP_PKEY_verify_message_init");
-                s_messageApiLooked = 1;
+                Volatile.Write(ref s_signMessageInit, (nint)OptionalExport("EVP_PKEY_sign_message_init"));
+                Volatile.Write(ref s_verifyMessageInit, (nint)OptionalExport("EVP_PKEY_verify_message_init"));
+                Volatile.Write(ref s_messageApiLooked, 1);
             }
-            return s_signMessageInit != IntPtr.Zero && s_verifyMessageInit != IntPtr.Zero;
+            return Volatile.Read(ref s_signMessageInit) != 0 && Volatile.Read(ref s_verifyMessageInit) != 0;
         }
 
         private static int SignMessageInit(IntPtr ctx, OsslParam* parameters) =>
-            ((delegate* unmanaged<IntPtr, IntPtr, OsslParam*, int>)s_signMessageInit)(ctx, IntPtr.Zero, parameters);
+            ((delegate* unmanaged<IntPtr, IntPtr, OsslParam*, int>)Volatile.Read(ref s_signMessageInit))(ctx, IntPtr.Zero, parameters);
 
         private static int VerifyMessageInit(IntPtr ctx, OsslParam* parameters) =>
-            ((delegate* unmanaged<IntPtr, IntPtr, OsslParam*, int>)s_verifyMessageInit)(ctx, IntPtr.Zero, parameters);
+            ((delegate* unmanaged<IntPtr, IntPtr, OsslParam*, int>)Volatile.Read(ref s_verifyMessageInit))(ctx, IntPtr.Zero, parameters);
 
         // Sign into exactly destinationLen bytes: 1 signed, 0 failed, -1 unavailable or the wrong length.
         private static int SignWithParams(IntPtr pkey, IntPtr extraHandle, OsslParam* parameters, byte* msg, int msgLen, byte* destination, int destinationLen)

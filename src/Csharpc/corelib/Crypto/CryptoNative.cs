@@ -18,6 +18,7 @@
 #nullable disable
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace CsharpcCoreLib
 {
@@ -93,18 +94,29 @@ namespace CsharpcCoreLib
         internal static void PutMallocFailure() => ERR_put_error(ERR_LIB_EVP, 0, ERR_R_MALLOC_FAILURE, null, 0);
 
         // Functions of later OpenSSL 3.x releases, looked up once (the shim's API_EXISTS): null when this libcrypto lacks them.
-        private static IntPtr s_libCrypto;
+        private static nint s_libCrypto;
         internal static IntPtr OptionalExport(string name)
         {
-            if (s_libCrypto == IntPtr.Zero && !NativeLibrary.TryLoad(LibCrypto, out s_libCrypto)) return IntPtr.Zero;
-            return NativeLibrary.TryGetExport(s_libCrypto, name, out IntPtr address) ? address : IntPtr.Zero;
+            nint handle = Volatile.Read(ref s_libCrypto);
+            if (handle == 0)
+            {
+                if (!NativeLibrary.TryLoad(LibCrypto, out IntPtr loaded)) return IntPtr.Zero;
+                nint prev = Interlocked.CompareExchange(ref s_libCrypto, (nint)loaded, 0);
+                if (prev != 0)
+                {
+                    NativeLibrary.Free(loaded);
+                    handle = prev;
+                }
+                else handle = (nint)loaded;
+            }
+            return NativeLibrary.TryGetExport((IntPtr)handle, name, out IntPtr address) ? address : IntPtr.Zero;
         }
 
         // ---- initialization (openssl.c) --------------------------------------------------------------------------------
         private static readonly object s_initLock = new object();
         private static volatile int s_initState; // 0: not run; 1: done
         private static int s_initStatus = 1;
-        internal static int g_x509_ocsp_index = -1, g_ssl_sess_cert_index = -1;
+        internal static int g_x509_ocsp_index = -1, g_ssl_sess_cert_index = -1, g_x509_store_ctx_leaf_index = -1;
 
         [RuntimeExport("CryptoNative_EnsureOpenSslInitialized", Trigger + "CryptoNative_EnsureOpenSslInitialized")]
         public static int EnsureOpenSslInitialized()
@@ -133,6 +145,9 @@ namespace CsharpcCoreLib
             g_x509_ocsp_index = CRYPTO_get_ex_new_index(3, 0, null, null, (void*)(delegate* unmanaged<IntPtr, IntPtr, void**, int, long, IntPtr, int>)&ExDataDupOcspResponse,
                 (void*)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, int, long, IntPtr, void>)&ExDataFreeOcspResponse);
             g_ssl_sess_cert_index = CRYPTO_get_ex_new_index(2, 0, null, null, null, null);
+            // CRYPTO_EX_INDEX_X509_STORE_CTX = 5: owns a duplicated leaf certificate attached by X509StoreCtxResetForSignatureError.
+            g_x509_store_ctx_leaf_index = CRYPTO_get_ex_new_index(5, 0, null, null, null,
+                (void*)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, int, long, IntPtr, void>)&ExDataFreeStoreCtxLeaf);
             return 0;
         }
 
@@ -140,6 +155,12 @@ namespace CsharpcCoreLib
         private static void ExDataFreeOcspResponse(IntPtr parent, IntPtr ptr, IntPtr ad, int idx, long argl, IntPtr argp)
         {
             if (ptr != IntPtr.Zero && idx == g_x509_ocsp_index) OCSP_RESPONSE_free(ptr);
+        }
+
+        [UnmanagedCallersOnly]
+        private static void ExDataFreeStoreCtxLeaf(IntPtr parent, IntPtr ptr, IntPtr ad, int idx, long argl, IntPtr argp)
+        {
+            if (ptr != IntPtr.Zero && idx == g_x509_store_ctx_leaf_index) X509_free(ptr);
         }
 
         // A duplicated X509 does not share the response (it would be freed twice).
@@ -150,8 +171,18 @@ namespace CsharpcCoreLib
             return 1;
         }
 
+        private static int s_openSslAvailable; // 0: unknown, 1: unavailable, 2: available
+
         [RuntimeExport("CryptoNative_OpenSslAvailable", Trigger + "CryptoNative_OpenSslAvailable")]
-        public static int OpenSslAvailable() => NativeLibrary.TryLoad(LibSsl, out _) ? 1 : 0;
+        public static int OpenSslAvailable()
+        {
+            int state = Volatile.Read(ref s_openSslAvailable);
+            if (state != 0) return state == 2 ? 1 : 0;
+            bool loaded = NativeLibrary.TryLoad(LibSsl, out IntPtr handle);
+            if (loaded) NativeLibrary.Free(handle);
+            Volatile.Write(ref s_openSslAvailable, loaded ? 2 : 1);
+            return loaded ? 1 : 0;
+        }
 
         [RuntimeExport("CryptoNative_OpenSslVersionNumber", Trigger + "CryptoNative_OpenSslVersionNumber")]
         public static long OpenSslVersionNumber() => (long)OpenSSL_version_num();

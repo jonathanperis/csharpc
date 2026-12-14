@@ -41,7 +41,6 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern IntPtr d2i_X509_bio(IntPtr bp, IntPtr x509);
         [DllImport(LibCrypto)] internal static extern long BIO_ctrl(IntPtr bp, int cmd, long larg, void* parg);
         [DllImport(LibCrypto)] private static extern void OPENSSL_sk_pop_free(IntPtr st, IntPtr func);
-        [DllImport("libc")] private static extern int strncasecmp(byte* a, byte* b, nuint n);
 
         private const int NAME_TYPE_SIMPLE = 0, NAME_TYPE_EMAIL = 1, NAME_TYPE_UPN = 2, NAME_TYPE_DNS = 3, NAME_TYPE_DNSALT = 4, NAME_TYPE_URL = 5;
         private const int NID_commonName = 13, NID_organizationName = 17, NID_organizationalUnitName = 18, NID_pkcs9_emailAddress = 48,
@@ -253,6 +252,19 @@ namespace CsharpcCoreLib
             return X509_check_host(x509, hostname, (nuint)cchHostname, 0x4 /* X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS */, null);
         }
 
+        private static bool AsciiEqualsIgnoreCase(byte* a, byte* b, int length)
+        {
+            for (int i = 0; i < length; i++)
+            {
+                byte ca = a[i], cb = b[i];
+                if (ca == cb) continue;
+                if (ca >= (byte)'A' && ca <= (byte)'Z') ca = (byte)(ca | 0x20);
+                if (cb >= (byte)'A' && cb <= (byte)'Z') cb = (byte)(cb | 0x20);
+                if (ca != cb) return false;
+            }
+            return true;
+        }
+
         [RuntimeExport("CryptoNative_CheckX509IpAddress", Trigger + "CryptoNative_CheckX509IpAddress")]
         public static int CheckX509IpAddress(IntPtr x509, byte* addressBytes, int addressBytesLen, byte* hostname, int cchHostname)
         {
@@ -263,6 +275,7 @@ namespace CsharpcCoreLib
             if (addressBytes == null) return -6;
             ERR_clear_error();
             int success = 0;
+            bool sawIpSan = false;
             IntPtr san = X509_get_ext_d2i(x509, NID_subject_alt_name, null, null);
             if (san != IntPtr.Zero)
             {
@@ -270,7 +283,8 @@ namespace CsharpcCoreLib
                 for (int i = 0; i < count; ++i)
                 {
                     IntPtr entry = OPENSSL_sk_value(san, i);
-                    if (*(int*)entry != GEN_IPADD) continue;
+                    if (entry == IntPtr.Zero || *(int*)entry != GEN_IPADD) continue;
+                    sawIpSan = true;
                     IntPtr ipAddr = *(IntPtr*)((byte*)entry + 8);
                     if (ipAddr == IntPtr.Zero || ASN1_STRING_length(ipAddr) != addressBytesLen) continue;
                     byte* data = ASN1_STRING_get0_data(ipAddr);
@@ -283,9 +297,9 @@ namespace CsharpcCoreLib
                 }
                 GENERAL_NAMES_free(san);
             }
-            if (success == 0)
+            if (success == 0 && !sawIpSan && cchHostname > 0 && hostname != null)
             {
-                // The subject's common names, compared case-insensitively with the address's text, as the shim does.
+                // Only fall back to subject CN when no IP SAN entry was present; compare all cchHostname bytes without NUL truncation.
                 IntPtr subject = X509_get_subject_name(x509);
                 if (subject != IntPtr.Zero)
                 {
@@ -294,7 +308,7 @@ namespace CsharpcCoreLib
                     {
                         IntPtr cn = X509_NAME_ENTRY_get_data(X509_NAME_get_entry(subject, i));
                         byte* data = ASN1_STRING_get0_data(cn);
-                        if (ASN1_STRING_length(cn) == cchHostname && data != null && strncasecmp(data, hostname, (nuint)cchHostname) == 0)
+                        if (ASN1_STRING_length(cn) == cchHostname && data != null && AsciiEqualsIgnoreCase(data, hostname, cchHostname))
                         {
                             success = 1;
                             break;

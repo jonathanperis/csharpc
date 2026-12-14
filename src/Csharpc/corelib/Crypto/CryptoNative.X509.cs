@@ -337,8 +337,21 @@ namespace CsharpcCoreLib
             IntPtr leaf = X509_STORE_CTX_get0_cert(ctx);
             IntPtr untrusted = X509_STORE_CTX_get0_untrusted(ctx);
             IntPtr store = X509_STORE_CTX_get0_store(ctx);
+            // Detach any owned leafDup before cleanup runs the ex-data destructor so re-init never uses a freed cert.
+            IntPtr ownedLeaf = g_x509_store_ctx_leaf_index >= 0 ? X509_STORE_CTX_get_ex_data(ctx, g_x509_store_ctx_leaf_index) : IntPtr.Zero;
+            if (ownedLeaf != IntPtr.Zero) X509_STORE_CTX_set_ex_data(ctx, g_x509_store_ctx_leaf_index, IntPtr.Zero);
             X509_STORE_CTX_cleanup(ctx);
-            return X509StoreCtxInit(ctx, store, leaf, untrusted);
+            int initOk = X509StoreCtxInit(ctx, store, leaf, untrusted);
+            if (ownedLeaf != IntPtr.Zero)
+            {
+                if (initOk == 0 || X509_STORE_CTX_set_ex_data(ctx, g_x509_store_ctx_leaf_index, ownedLeaf) == 0)
+                {
+                    if (initOk != 0) X509_STORE_CTX_cleanup(ctx);
+                    X509_free(ownedLeaf);
+                    return 0;
+                }
+            }
+            return initOk;
         }
 
         [RuntimeExport("CryptoNative_X509StoreCtxRebuildChain", Trigger + "CryptoNative_X509StoreCtxRebuildChain")]
@@ -434,7 +447,7 @@ namespace CsharpcCoreLib
             if (dir == IntPtr.Zero) return clearError;
             nuint storePathLen = Strlen(storePath);
             nuint allocSize = storePathLen + NAME_MAX + 2;
-            byte* pathTmp = (byte*)NativeMemory.AllocZeroed(allocSize);
+            byte* pathTmp = (byte*)Libc.calloc(1, allocSize);
             if (pathTmp == null)
             {
                 closedir(dir);
@@ -447,7 +460,7 @@ namespace CsharpcCoreLib
             IntPtr tmpStack = OPENSSL_sk_new_null();
             if (tmpStack == IntPtr.Zero)
             {
-                NativeMemory.Free(pathTmp);
+                Libc.free(pathTmp);
                 closedir(dir);
                 return 0;
             }
@@ -462,7 +475,7 @@ namespace CsharpcCoreLib
                 }
             }
             OPENSSL_sk_free(tmpStack);
-            NativeMemory.Free(pathTmp);
+            Libc.free(pathTmp);
             closedir(dir);
             if (clearError != 0) ERR_clear_error();
             return clearError;
@@ -523,6 +536,7 @@ namespace CsharpcCoreLib
                     X509_up_ref(cert);
                     if (OPENSSL_sk_push(dest, cert) == 0)
                     {
+                        X509_free(cert);
                         success = 0;
                         break;
                     }
@@ -578,7 +592,7 @@ namespace CsharpcCoreLib
             {
                 IntPtr last = OPENSSL_sk_value(chain, errorDepth);
                 IntPtr root;
-                if (X509_STORE_CTX_get1_issuer(&root, storeCtx, last) != 0)
+                if (X509_STORE_CTX_get1_issuer(&root, storeCtx, last) == 1)
                 {
                     if (root == last)
                     {
@@ -597,6 +611,8 @@ namespace CsharpcCoreLib
                             X509_STORE_free(tmpNew);
                             return 0;
                         }
+                        // X509_STORE_add_cert takes its own reference; release ours so tmpNew owns the sole ref.
+                        X509_free(duplicate);
                         *newStore = tmpNew;
                         store = tmpNew;
                         chainLength--;
@@ -637,7 +653,19 @@ namespace CsharpcCoreLib
             IntPtr leafDup = X509_dup(X509_STORE_CTX_get0_cert(storeCtx));
             if (leafDup == IntPtr.Zero) return 0;
             X509_STORE_CTX_cleanup(storeCtx);
-            return X509StoreCtxInit(storeCtx, store, leafDup, untrusted);
+            int initOk = X509StoreCtxInit(storeCtx, store, leafDup, untrusted);
+            if (initOk == 0)
+            {
+                X509_free(leafDup);
+                return 0;
+            }
+            if (g_x509_store_ctx_leaf_index < 0 || X509_STORE_CTX_set_ex_data(storeCtx, g_x509_store_ctx_leaf_index, leafDup) == 0)
+            {
+                X509_STORE_CTX_cleanup(storeCtx);
+                X509_free(leafDup);
+                return 0;
+            }
+            return initOk;
         }
 
         [RuntimeExport("CryptoNative_X509StoreSetVerifyTime", Trigger + "CryptoNative_X509StoreSetVerifyTime")]
@@ -657,7 +685,7 @@ namespace CsharpcCoreLib
             nuint len = Strlen(cachePath);
             // "/" + 8 hex + "." + 8 hex + ".ocsp" + NUL = 24.
             nuint allocSize = len + 24;
-            byte* fullPath = (byte*)NativeMemory.AllocZeroed(allocSize);
+            byte* fullPath = (byte*)Libc.calloc(1, allocSize);
             if (fullPath == null) return null;
             ulong issuerHash = X509_issuer_name_hash(subject);
             ulong subjectHash = X509_subject_name_hash(subject);
@@ -795,7 +823,7 @@ namespace CsharpcCoreLib
                 unlink(fullPath);
                 ERR_clear_error();
             }
-            NativeMemory.Free(fullPath);
+            Libc.free(fullPath);
             if (resp != IntPtr.Zero) OCSP_RESPONSE_free(resp);
             return ret;
         }
@@ -876,7 +904,7 @@ namespace CsharpcCoreLib
                         ERR_clear_error();
                         unlink(fullPath);
                     }
-                    NativeMemory.Free(fullPath);
+                    Libc.free(fullPath);
                 }
             }
             return ret;

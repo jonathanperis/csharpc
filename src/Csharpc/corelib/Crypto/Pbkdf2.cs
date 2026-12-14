@@ -12,7 +12,7 @@ using System.Text;
 
 namespace CsharpcCoreLib
 {
-    internal sealed class HmacEngine
+    internal sealed class HmacEngine : IDisposable
     {
         private readonly HashEngine _inner, _outer;
         private readonly byte[] _innerPad, _outerPad;
@@ -23,20 +23,28 @@ namespace CsharpcCoreLib
             _outer = HashEngine.For(name);
             int BlockSize = _inner.BlockSizeInBytes;
             byte[] k = new byte[BlockSize];
-            if (key.Length > BlockSize)
+            try
             {
-                _inner.Append(key);
-                _inner.Finish().CopyTo(k, 0);
+                if (key.Length > BlockSize)
+                {
+                    _inner.Append(key);
+                    byte[] hashedKey = _inner.Finish();
+                    try { hashedKey.CopyTo(k, 0); }
+                    finally { CryptographicOperationsMembers.ZeroMemory(hashedKey); }
+                }
+                else key.CopyTo(k);
+                _innerPad = new byte[BlockSize];
+                _outerPad = new byte[BlockSize];
+                for (int i = 0; i < BlockSize; i++)
+                {
+                    _innerPad[i] = (byte)(k[i] ^ 0x36);
+                    _outerPad[i] = (byte)(k[i] ^ 0x5C);
+                }
             }
-            else key.CopyTo(k);
-            _innerPad = new byte[BlockSize];
-            _outerPad = new byte[BlockSize];
-            for (int i = 0; i < BlockSize; i++)
+            finally
             {
-                _innerPad[i] = (byte)(k[i] ^ 0x36);
-                _outerPad[i] = (byte)(k[i] ^ 0x5C);
+                CryptographicOperationsMembers.ZeroMemory(k);
             }
-            Array.Clear(k, 0, k.Length);
             _inner.Append(_innerPad);
         }
 
@@ -48,11 +56,24 @@ namespace CsharpcCoreLib
         public byte[] Finish()
         {
             byte[] innerHash = _inner.Finish();
-            _outer.Append(_outerPad);
-            _outer.Append(innerHash);
-            byte[] mac = _outer.Finish();
-            _inner.Append(_innerPad);
-            return mac;
+            try
+            {
+                _outer.Append(_outerPad);
+                _outer.Append(innerHash);
+                byte[] mac = _outer.Finish();
+                _inner.Append(_innerPad);
+                return mac;
+            }
+            finally
+            {
+                CryptographicOperationsMembers.ZeroMemory(innerHash);
+            }
+        }
+
+        public void Dispose()
+        {
+            CryptographicOperationsMembers.ZeroMemory(_innerPad);
+            CryptographicOperationsMembers.ZeroMemory(_outerPad);
         }
     }
 
@@ -85,19 +106,62 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(password);
             ArgumentNullException.ThrowIfNull(salt);
-            return Pbkdf2(Encoding.UTF8.GetBytes(password), salt, iterations, hashAlgorithm, outputLength);
+            byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
+            try
+            {
+                return Pbkdf2(new ReadOnlySpan<byte>(passwordBytes), new ReadOnlySpan<byte>(salt), iterations, hashAlgorithm, outputLength);
+            }
+            finally
+            {
+                CryptographicOperationsMembers.ZeroMemory(passwordBytes);
+            }
         }
 
-        public static byte[] Pbkdf2(ReadOnlySpan<char> password, ReadOnlySpan<byte> salt, int iterations, HashAlgorithmName hashAlgorithm, int outputLength) =>
-            Pbkdf2(new ReadOnlySpan<byte>(Encoding.UTF8.GetBytes(password.ToArray())), salt, iterations, hashAlgorithm, outputLength);
+        private static unsafe void WipeChars(char[] chars)
+        {
+            fixed (char* p = chars)
+            {
+                ushort* u = (ushort*)p;
+                for (int i = 0; i < chars.Length; i++) System.Threading.Volatile.Write(ref u[i], (ushort)0);
+            }
+        }
 
-        public static void Pbkdf2(ReadOnlySpan<char> password, ReadOnlySpan<byte> salt, Span<byte> destination, int iterations, HashAlgorithmName hashAlgorithm) =>
-            Pbkdf2(new ReadOnlySpan<byte>(Encoding.UTF8.GetBytes(password.ToArray())), salt, destination, iterations, hashAlgorithm);
+        public static byte[] Pbkdf2(ReadOnlySpan<char> password, ReadOnlySpan<byte> salt, int iterations, HashAlgorithmName hashAlgorithm, int outputLength)
+        {
+            char[] chars = password.ToArray();
+            byte[] passwordBytes = null;
+            try
+            {
+                passwordBytes = Encoding.UTF8.GetBytes(chars);
+                return Pbkdf2(new ReadOnlySpan<byte>(passwordBytes), salt, iterations, hashAlgorithm, outputLength);
+            }
+            finally
+            {
+                if (passwordBytes != null) CryptographicOperationsMembers.ZeroMemory(passwordBytes);
+                WipeChars(chars);
+            }
+        }
+
+        public static void Pbkdf2(ReadOnlySpan<char> password, ReadOnlySpan<byte> salt, Span<byte> destination, int iterations, HashAlgorithmName hashAlgorithm)
+        {
+            char[] chars = password.ToArray();
+            byte[] passwordBytes = null;
+            try
+            {
+                passwordBytes = Encoding.UTF8.GetBytes(chars);
+                Pbkdf2(new ReadOnlySpan<byte>(passwordBytes), salt, destination, iterations, hashAlgorithm);
+            }
+            finally
+            {
+                if (passwordBytes != null) CryptographicOperationsMembers.ZeroMemory(passwordBytes);
+                WipeChars(chars);
+            }
+        }
 
         private static void Pbkdf2Core(ReadOnlySpan<byte> password, ReadOnlySpan<byte> salt, Span<byte> destination, int iterations, HashAlgorithmName hashAlgorithm)
         {
             if (destination.IsEmpty) return;
-            var hmac = new HmacEngine(hashAlgorithm, password);
+            using var hmac = new HmacEngine(hashAlgorithm, password);
             int hashLength = hmac.HashSizeInBytes;
             byte[] counter = new byte[4];
             uint block = 1;
@@ -108,15 +172,26 @@ namespace CsharpcCoreLib
                 hmac.Append(salt);
                 hmac.Append(counter);
                 byte[] u = hmac.Finish();
-                byte[] t = (byte[])u.Clone();
-                for (int j = 1; j < iterations; j++)
+                byte[] t = null;
+                try
                 {
-                    hmac.Append(u);
-                    u = hmac.Finish();
-                    for (int k = 0; k < t.Length; k++) t[k] ^= u[k];
+                    t = (byte[])u.Clone();
+                    for (int j = 1; j < iterations; j++)
+                    {
+                        hmac.Append(u);
+                        byte[] next = hmac.Finish();
+                        CryptographicOperationsMembers.ZeroMemory(u);
+                        u = next;
+                        for (int k = 0; k < t.Length; k++) t[k] ^= u[k];
+                    }
+                    int n = Math.Min(hashLength, destination.Length - offset);
+                    new ReadOnlySpan<byte>(t, 0, n).CopyTo(destination.Slice(offset));
                 }
-                int n = Math.Min(hashLength, destination.Length - offset);
-                new ReadOnlySpan<byte>(t, 0, n).CopyTo(destination.Slice(offset));
+                finally
+                {
+                    CryptographicOperationsMembers.ZeroMemory(u);
+                    if (t != null) CryptographicOperationsMembers.ZeroMemory(t);
+                }
             }
         }
     }
@@ -133,7 +208,7 @@ namespace CsharpcCoreLib
 
         internal static byte[] Hash(HashAlgorithmName name, ReadOnlySpan<byte> key, ReadOnlySpan<byte> source)
         {
-            var hmac = new HmacEngine(name, key);
+            using var hmac = new HmacEngine(name, key);
             hmac.Append(source);
             return hmac.Finish();
         }

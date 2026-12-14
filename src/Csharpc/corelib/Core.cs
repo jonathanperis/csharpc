@@ -761,14 +761,27 @@ namespace CsharpcCoreLib
 {
     using System.Collections.Generic;
 
+    internal static unsafe class HashCodeSeed
+    {
+        internal static readonly uint Value = Generate();
+
+        private static uint Generate()
+        {
+            uint seed;
+            CoreIntrinsics.csrt_os_random(&seed, (nuint)sizeof(uint));
+            return seed;
+        }
+    }
+
     /// <summary>
-    /// System.HashCode: .NET's xxHash32-based combiner. .NET seeds it randomly per process, so hash
-    /// values are never stable across runs anyway; csharpc uses a fixed seed (deterministic builds).
+    /// System.HashCode: .NET's xxHash32-based combiner, seeded once per process from OS entropy
+    /// to resist hash-flooding DoS, as in .NET.
     /// </summary>
     [Shadows("System.HashCode")]
     public struct HashCodeImpl
     {
-        private const uint Seed = 0x9E3779B9u, Prime1 = 2654435761u, Prime2 = 2246822519u, Prime3 = 3266489917u, Prime4 = 668265263u, Prime5 = 374761393u;
+        private const uint Prime1 = 2654435761u, Prime2 = 2246822519u, Prime3 = 3266489917u, Prime4 = 668265263u, Prime5 = 374761393u;
+        private static uint Seed => HashCodeSeed.Value;
         private uint _v1, _v2, _v3, _v4, _queue1, _queue2, _queue3, _length;
 
         private static uint Rol(uint v, int n) => (v << n) | (v >> (32 - n));
