@@ -347,6 +347,8 @@ namespace CsharpcCoreLib
         [RuntimeExport("NetSecurityNative_GetUser", Trigger + "NetSecurityNative_GetUser")]
         public static uint GetUser(uint* minorStatus, void* contextHandle, PalGssBuffer* outBuffer)
         {
+            outBuffer->Length = 0;
+            outBuffer->Data = null;
             void* srcName = null;
             uint majorStatus = gss_inquire_context(minorStatus, contextHandle, &srcName, null, null, null, null, null, null);
             if (majorStatus == GSS_S_COMPLETE)
@@ -355,7 +357,11 @@ namespace CsharpcCoreLib
                 majorStatus = gss_display_name(minorStatus, srcName, &gssBuffer, null);
                 if (majorStatus == GSS_S_COMPLETE) MoveBuffer(&gssBuffer, outBuffer);
             }
-            if (srcName != null) majorStatus = gss_release_name(minorStatus, &srcName);
+            if (srcName != null)
+            {
+                uint releaseMinor;
+                gss_release_name(&releaseMinor, &srcName);
+            }
             return majorStatus;
         }
 

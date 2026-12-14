@@ -31,9 +31,12 @@ namespace CsharpcCoreLib
     {
         private IntPtr _handle;
 
+        [DllImport("__Internal")] private static extern void* csrt_array_data(IntPtr array);
+
         private static object s_lock;
         private static object[] s_targets;
         private static int[] s_free;
+        private static bool[] s_allocated;
         private static int s_freeCount, s_used;
 
         private GCHandleImpl(IntPtr handle) { _handle = handle; }
@@ -64,7 +67,7 @@ namespace CsharpcCoreLib
                 if (s_freeCount > 0) index = s_free[--s_freeCount];
                 else
                 {
-                    if (s_targets == null) { s_targets = new object[16]; s_free = new int[16]; }
+                    if (s_targets == null) { s_targets = new object[16]; s_free = new int[16]; s_allocated = new bool[16]; }
                     else if (s_used == s_targets.Length)
                     {
                         object[] grown = new object[s_used * 2];
@@ -73,9 +76,13 @@ namespace CsharpcCoreLib
                         int[] free = new int[s_used * 2];
                         Array.Copy(s_free, free, s_freeCount);
                         s_free = free;
+                        bool[] allocated = new bool[s_used * 2];
+                        Array.Copy(s_allocated, allocated, s_used);
+                        s_allocated = allocated;
                     }
                     index = s_used++;
                 }
+                s_allocated[index] = true;
                 s_targets[index] = value;
             }
             return To(new GCHandleImpl((IntPtr)(((long)index + 1) << 3 | (type == GCHandleType.Pinned ? 1L : 0L))));
@@ -115,13 +122,23 @@ namespace CsharpcCoreLib
             {
                 if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
                 if (Kind != 0) return CoreIntrinsics.PointerToObject(WeakSlots.csrt_weak_target((IntPtr)((long)_handle >> 3)));
-                int i = Index; lock (Lock) return s_targets[i];
+                int i = Index;
+                lock (Lock)
+                {
+                    if (s_targets == null || (uint)i >= (uint)s_used) throw new InvalidOperationException("Handle is not initialized.");
+                    return s_targets[i];
+                }
             }
             set
             {
                 if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
                 if (Kind != 0) { WeakSlots.csrt_weak_set((IntPtr)((long)_handle >> 3), CoreIntrinsics.ObjectToPointer(value), IntPtr.Zero); return; }
-                int i = Index; lock (Lock) s_targets[i] = value;
+                int i = Index;
+                lock (Lock)
+                {
+                    if (s_targets == null || (uint)i >= (uint)s_used) throw new InvalidOperationException("Handle is not initialized.");
+                    s_targets[i] = value;
+                }
             }
         }
 
@@ -144,8 +161,13 @@ namespace CsharpcCoreLib
             _handle = IntPtr.Zero;
             lock (Lock)
             {
-                s_targets[i] = null;
-                s_free[s_freeCount++] = i;
+                // Guard against double-free through a copied GCHandle struct so a slot cannot be pushed twice onto s_free.
+                if (s_targets != null && (uint)i < (uint)s_used && s_allocated[i])
+                {
+                    s_allocated[i] = false;
+                    s_targets[i] = null;
+                    s_free[s_freeCount++] = i;
+                }
             }
         }
 
@@ -154,15 +176,19 @@ namespace CsharpcCoreLib
             int i = Index;
             if (((long)_handle & 1) == 0) throw new InvalidOperationException("Handle is not pinned.");
             object target;
-            lock (Lock) target = s_targets[i];
+            lock (Lock)
+            {
+                if (s_targets == null || (uint)i >= (uint)s_used) throw new InvalidOperationException("Handle is not initialized.");
+                target = s_targets[i];
+            }
             if (target == null) return IntPtr.Zero;
             if (target is string s)
             {
                 fixed (char* chars = s) return (IntPtr)chars;
             }
-            byte* address = CoreIntrinsics.ObjectAddress(target);
-            // Arrays: { method table, i64 length, elements } (csrt.h); other objects: the first field.
-            return (IntPtr)(target is Array ? address + 16 : address + sizeof(IntPtr));
+            if (target is Array)
+                return (IntPtr)csrt_array_data(CoreIntrinsics.ObjectToPointer(target));
+            return (IntPtr)(CoreIntrinsics.ObjectAddress(target) + sizeof(IntPtr));
         }
 
         public static IntPtr ToIntPtr(GCHandle value) => Of(value)._handle;

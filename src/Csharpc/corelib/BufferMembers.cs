@@ -4,6 +4,7 @@
 #nullable disable
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -31,24 +32,28 @@ namespace CsharpcCoreLib
         public static void Memmove<T>(ref T destination, ref T source, nuint elementCount) =>
             System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref source, checked((int)elementCount)).CopyTo(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref destination, checked((int)elementCount)));
 
-        // Buffer.MemoryCopy: the ranges may overlap; a destination smaller than the byte count is refused.
+        [DllImport("__Internal")] private static extern void* csrt_array_data(IntPtr array);
+
+        // Buffer.MemoryCopy: the ranges may overlap; a destination smaller than the byte count is refused,
+        // and negative or >nuint.MaxValue byte counts throw OverflowException (matching .NET's checked((nuint)...)).
         public static void MemoryCopy(void* source, void* destination, long destinationSizeInBytes, long sourceBytesToCopy)
         {
             if (sourceBytesToCopy > destinationSizeInBytes) throw new ArgumentOutOfRangeException("sourceBytesToCopy");
-            Memmove(destination, source, (ulong)sourceBytesToCopy);
+            Memmove(destination, source, checked((nuint)sourceBytesToCopy));
         }
 
         public static void MemoryCopy(void* source, void* destination, ulong destinationSizeInBytes, ulong sourceBytesToCopy)
         {
             if (sourceBytesToCopy > destinationSizeInBytes) throw new ArgumentOutOfRangeException("sourceBytesToCopy");
-            Memmove(destination, source, sourceBytesToCopy);
+            Memmove(destination, source, checked((nuint)sourceBytesToCopy));
         }
 
-        private static void Memmove(void* destination, void* source, ulong byteCount)
+        private static void Memmove(void* destination, void* source, nuint byteCount)
         {
+            if (byteCount == 0) return;
             // (Unsafe.CopyBlockUnaligned lowers to an inline move for short copies; it takes a uint count)
             if (byteCount <= uint.MaxValue) System.Runtime.CompilerServices.Unsafe.CopyBlockUnaligned(destination, source, (uint)byteCount);
-            else Libc.memmove(destination, source, (nuint)byteCount);
+            else Libc.memmove(destination, source, byteCount);
         }
 
         public static int ByteLength(Array array)
@@ -65,19 +70,36 @@ namespace CsharpcCoreLib
                 case byte[] a: return a;
                 case sbyte[] a: fixed (sbyte* p = a) return new Span<byte>(p, a.Length);
                 case bool[] a: fixed (bool* p = a) return new Span<byte>(p, a.Length);
-                case char[] a: fixed (char* p = a) return new Span<byte>(p, a.Length * 2);
-                case short[] a: fixed (short* p = a) return new Span<byte>(p, a.Length * 2);
-                case ushort[] a: fixed (ushort* p = a) return new Span<byte>(p, a.Length * 2);
-                case int[] a: fixed (int* p = a) return new Span<byte>(p, a.Length * 4);
-                case uint[] a: fixed (uint* p = a) return new Span<byte>(p, a.Length * 4);
-                case float[] a: fixed (float* p = a) return new Span<byte>(p, a.Length * 4);
-                case long[] a: fixed (long* p = a) return new Span<byte>(p, a.Length * 8);
-                case ulong[] a: fixed (ulong* p = a) return new Span<byte>(p, a.Length * 8);
-                case double[] a: fixed (double* p = a) return new Span<byte>(p, a.Length * 8);
-                case nint[] a: fixed (nint* p = a) return new Span<byte>(p, a.Length * sizeof(nint));
-                case nuint[] a: fixed (nuint* p = a) return new Span<byte>(p, a.Length * sizeof(nuint));
-                default: throw new ArgumentException("Object must be an array of primitives.", paramName);
+                case char[] a: fixed (char* p = a) return new Span<byte>(p, checked(a.Length * 2));
+                case short[] a: fixed (short* p = a) return new Span<byte>(p, checked(a.Length * 2));
+                case ushort[] a: fixed (ushort* p = a) return new Span<byte>(p, checked(a.Length * 2));
+                case int[] a: fixed (int* p = a) return new Span<byte>(p, checked(a.Length * 4));
+                case uint[] a: fixed (uint* p = a) return new Span<byte>(p, checked(a.Length * 4));
+                case float[] a: fixed (float* p = a) return new Span<byte>(p, checked(a.Length * 4));
+                case long[] a: fixed (long* p = a) return new Span<byte>(p, checked(a.Length * 8));
+                case ulong[] a: fixed (ulong* p = a) return new Span<byte>(p, checked(a.Length * 8));
+                case double[] a: fixed (double* p = a) return new Span<byte>(p, checked(a.Length * 8));
+                case nint[] a: fixed (nint* p = a) return new Span<byte>(p, checked(a.Length * sizeof(nint)));
+                case nuint[] a: fixed (nuint* p = a) return new Span<byte>(p, checked(a.Length * sizeof(nuint)));
+                default:
+                    if (array.Rank > 1)
+                    {
+                        int elemSize = PrimitiveSize(array.GetType().GetElementType());
+                        if (elemSize > 0)
+                            return new Span<byte>(csrt_array_data(CoreIntrinsics.ObjectToPointer(array)), checked(array.Length * elemSize));
+                    }
+                    throw new ArgumentException("Object must be an array of primitives.", paramName);
             }
+        }
+
+        private static int PrimitiveSize(Type t)
+        {
+            if (t == typeof(byte) || t == typeof(sbyte) || t == typeof(bool)) return 1;
+            if (t == typeof(char) || t == typeof(short) || t == typeof(ushort)) return 2;
+            if (t == typeof(int) || t == typeof(uint) || t == typeof(float)) return 4;
+            if (t == typeof(long) || t == typeof(ulong) || t == typeof(double)) return 8;
+            if (t == typeof(nint) || t == typeof(nuint)) return sizeof(nint);
+            return 0;
         }
     }
 
@@ -101,8 +123,11 @@ namespace CsharpcCoreLib
             return result.Task;
         }
 
-        // csharpc can't test a task's result type at run time: a Begin(Task<T>) result is assumed here.
-        public static Task<TResult> Unwrap<TResult>(IAsyncResult asyncResult) => Unsafe.As<Task<TResult>>(Unwrap(asyncResult));
+        public static Task<TResult> Unwrap<TResult>(IAsyncResult asyncResult)
+        {
+            if (Unwrap(asyncResult) is Task<TResult> task) return task;
+            throw new ArgumentException(null, "asyncResult");
+        }
 
         private sealed class TaskAsyncResult : IAsyncResult
         {

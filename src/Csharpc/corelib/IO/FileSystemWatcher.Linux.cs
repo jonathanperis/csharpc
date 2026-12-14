@@ -78,7 +78,7 @@ namespace CsharpcCoreLib
             private readonly List<Watcher> _watchers = new List<Watcher>();
             private readonly byte[] _buffer = new byte[BufferSize];
             private int _inotifyHandle;
-            private bool _handleClosed;
+            private int _handleClosed;
             private readonly Dictionary<int, Watch> _wdToWatch = new Dictionary<int, Watch>();
             // .NET's _addLock (a ReaderWriterLockSlim): adding and removing watches, and stopping.
             private readonly object _addLock = new object();
@@ -133,9 +133,8 @@ namespace CsharpcCoreLib
             private void StopINotify()
             {
                 lock (_addLock) _isThreadStopping = true;
-                if (!_handleClosed)
+                if (Interlocked.Exchange(ref _handleClosed, 1) == 0)
                 {
-                    _handleClosed = true;
                     close(_inotifyHandle);
                 }
             }
@@ -228,8 +227,19 @@ namespace CsharpcCoreLib
                     if (_allWatchersStopped) return;
                     lock (removedDir.Watcher)
                     {
-                        if (removedDir.Children is { } children)
-                            foreach (WatchedDirectory child in children) RemoveINotifyWatchWhenNoMoreWatchers(child.Watch, ignoredFd);
+                        RemoveUnusedChildrenINotifyWatches(removedDir, ignoredFd);
+                    }
+                }
+            }
+
+            private void RemoveUnusedChildrenINotifyWatches(WatchedDirectory dir, int ignoredFd)
+            {
+                if (dir.Children is { } children)
+                {
+                    foreach (WatchedDirectory child in children)
+                    {
+                        RemoveINotifyWatchWhenNoMoreWatchers(child.Watch, ignoredFd);
+                        RemoveUnusedChildrenINotifyWatches(child, ignoredFd);
                     }
                 }
             }
@@ -269,19 +279,22 @@ namespace CsharpcCoreLib
                         if (idx == -1) return;
                         dir.Parent.Children.RemoveAt(idx);
                     }
-                    RemoveFromWatch(dir, ref removeINotifyWatches);
-                    if (dir.Children is { } children)
-                        foreach (var child in children) RemoveFromWatch(child, ref removeINotifyWatches);
+                    RemoveFromWatchRecursive(dir, ref removeINotifyWatches);
                 }
             }
 
-            private static void RemoveFromWatch(WatchedDirectory dir, ref bool removeINotifyWatches)
+            private static void RemoveFromWatchRecursive(WatchedDirectory dir, ref bool removeINotifyWatches)
             {
                 Watch watch = dir.Watch;
                 lock (watch)
                 {
                     watch.Watchers.Remove(dir);
                     removeINotifyWatches |= watch.Watchers.Count == 0;
+                }
+                if (dir.Children is { } children)
+                {
+                    foreach (WatchedDirectory child in children)
+                        RemoveFromWatchRecursive(child, ref removeINotifyWatches);
                 }
             }
 
