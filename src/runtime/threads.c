@@ -682,16 +682,25 @@ typedef struct Monitor {
 #ifdef __wasi__
 #define MONITOR_BUCKETS 256
 #define MONITOR_BUCKET_SHIFT 56
+#define MONITOR_LOCK_STRIPES 1
+typedef struct {
+    pthread_mutex_t lock;
+} MonitorLock;
 #else
+#if defined(__APPLE__) && defined(__aarch64__)
+#define CSRT_MONITOR_CACHE_LINE 128
+#else
+#define CSRT_MONITOR_CACHE_LINE 64
+#endif
 // 65536 head pointers (512 KiB demand-paged .bss) keep average chains <= 1 even with 16K+ concurrent sockets
-// (~32K-64K monitors), while mutexes stay striped across 256 cache-line-aligned locks (16 KiB .bss).
+// (~32K-64K monitors), while mutexes stay striped across 256 cache-line-aligned locks.
 #define MONITOR_BUCKETS 65536
 #define MONITOR_BUCKET_SHIFT 48
-#endif
 #define MONITOR_LOCK_STRIPES 256
 typedef struct {
-    _Alignas(64) pthread_mutex_t lock;  // one cache line per stripe: unrelated locks don't share it
+    _Alignas(CSRT_MONITOR_CACHE_LINE) pthread_mutex_t lock;  // one cache line per stripe: unrelated locks don't share it
 } MonitorLock;
+#endif
 typedef struct {
     pthread_mutex_t* lock;
     Monitor** head;
