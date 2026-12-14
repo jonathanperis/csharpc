@@ -16,6 +16,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RID="${1:?usage: pack-release.sh <rid> [output-dir]}"
 OUT_ROOT="${2:-$ROOT/artifacts/release}"
+mkdir -p "$OUT_ROOT"
+OUT_ROOT="$(cd "$OUT_ROOT" && pwd)"
 ARCHIVE_DIR="$OUT_ROOT"
 NUPKG_DIR="$OUT_ROOT/nupkg"
 if [[ -z ${CSHARPC_VERSION:-} ]]; then
@@ -24,7 +26,7 @@ else
   VERSION="$CSHARPC_VERSION"
 fi
 bytes_of() { wc -c < "$1" | tr -d '[:space:]'; }
-dir_bytes() { find "$1" -type f -exec wc -c {} + 2>/dev/null | tail -1 | awk '{print $1}'; }
+dir_bytes() { find "$1" -type f -exec wc -c {} + 2>/dev/null | awk '!(NF == 2 && $2 == "total") { s += $1 } END { printf "%.0f\n", s + 0 }'; }
 
 case "$RID" in
   linux-x64|linux-arm64|osx-arm64|win-x64) ;;
@@ -74,7 +76,13 @@ mkdir -p "$ARCHIVE_DIR" "$NUPKG_DIR"
 # Microsoft.NETCore.App.Ref (net11.0): NativeAOT csharpc has no TRUSTED_PLATFORM_ASSEMBLIES
 # list, so binding needs these DLLs next to the binary when no SDK is installed.
 resolve_ref_pack() {
-  local root="${DOTNET_ROOT:-$(dirname "$(command -v dotnet)")}"
+  local root="${DOTNET_ROOT:-}"
+  if [[ -z $root ]]; then
+    local dotnet_bin
+    dotnet_bin="$(command -v dotnet)"
+    dotnet_bin="$(readlink -f "$dotnet_bin" 2>/dev/null || printf '%s' "$dotnet_bin")"
+    root="$(dirname "$dotnet_bin")"
+  fi
   local pack_root="$root/packs/Microsoft.NETCore.App.Ref"
   if [[ ! -d $pack_root ]]; then
     echo "pack-release: missing $pack_root (need the .NET 11 SDK to pack)" >&2
@@ -82,10 +90,10 @@ resolve_ref_pack() {
   fi
   local best=""
   local d
-  for d in "$pack_root"/*; do
+  while IFS= read -r d; do
     [[ -d $d/ref/net11.0 ]] || continue
     best=$d
-  done
+  done < <(find "$pack_root" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V)
   if [[ -z $best ]]; then
     echo "pack-release: no net11.0 reference pack under $pack_root" >&2
     exit 1
@@ -137,7 +145,8 @@ if [[ ! -d $PUBLISH ]]; then
       nupkg_src="$(cygpath -w "$nupkg_src")"
       nupkg_extract="$(cygpath -w "$nupkg_extract")"
     fi
-    pwsh -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('$nupkg_src', '$nupkg_extract')"
+    CSHARPC_ZIP_SRC="$nupkg_src" CSHARPC_ZIP_DST="$nupkg_extract" \
+      pwsh -NoProfile -Command 'Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:CSHARPC_ZIP_SRC, $env:CSHARPC_ZIP_DST)'
   fi
   # tools/any/<rid>/...
   src="$(find "$OUT_ROOT/nupkg-extract-$RID/tools" -type d -name "$RID" | head -1)"

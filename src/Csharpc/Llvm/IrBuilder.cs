@@ -47,6 +47,12 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     {
         var from = value.Type;
         if (from.Handle == type.Handle) return value;
+        // ReturnCarrier wraps an Array return type (e.g. [4 x float]) in a 1-field named struct { [4 x i32] }
+        // because LLVM has no named array types. Unwrap/wrap that single field when crossing Array <-> Struct.
+        if (from.Kind == LLVMTypeKind.Array && type.Kind == LLVMTypeKind.Struct && LLVMCountStructElementTypes(type) == 1)
+            return LLVMBuildInsertValue(Ref, LLVMConstNull(type), Recast(value, LLVMStructGetTypeAtIndex(type, 0)), 0, "");
+        if (from.Kind == LLVMTypeKind.Struct && type.Kind == LLVMTypeKind.Array && LLVMCountStructElementTypes(from) == 1)
+            return Recast(LLVMBuildExtractValue(Ref, value, 0, ""), type);
         switch (type.Kind)
         {
             case LLVMTypeKind.Struct:

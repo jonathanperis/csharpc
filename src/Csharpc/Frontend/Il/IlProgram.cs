@@ -86,13 +86,36 @@ public sealed record IlProgram
     /// the best-matching managed assembly of each name replaces the portable lib/ one, as the host loads it, and the
     /// native libraries are the ones to deploy.
     /// </summary>
+    /// <summary>
+    /// Resolves <paramref name="relative"/> under <paramref name="rootDirWithSep"/>, rejecting rooted paths and any
+    /// <c>..</c> traversal that would escape the app directory.
+    /// </summary>
+    private static string? ResolveContainedPath(string rootDirWithSep, string relative)
+    {
+        if (string.IsNullOrEmpty(relative) || System.IO.Path.IsPathRooted(relative) || relative[0] is '/' or '\\')
+            return null;
+        var normalized = relative.Replace('\\', System.IO.Path.DirectorySeparatorChar).Replace('/', System.IO.Path.DirectorySeparatorChar);
+        string full;
+        try { full = System.IO.Path.GetFullPath(System.IO.Path.Combine(rootDirWithSep, normalized)); }
+        catch (Exception e) when (e is ArgumentException or PathTooLongException or NotSupportedException) { return null; }
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return full.Length > rootDirWithSep.Length && full.StartsWith(rootDirWithSep, comparison) ? full : null;
+    }
+
+    private static string DirectoryRootWithSeparator(string path)
+    {
+        var directory = System.IO.Path.GetDirectoryName(path);
+        var full = System.IO.Path.GetFullPath(string.IsNullOrEmpty(directory) ? "." : directory);
+        return System.IO.Path.EndsInDirectorySeparator(full) ? full : full + System.IO.Path.DirectorySeparatorChar;
+    }
+
     private static (Dictionary<string, string> Managed, List<string> Native) ReadRuntimeTargets(string path, string? runtimeIdentifier)
     {
         Dictionary<string, string> managed = new(StringComparer.OrdinalIgnoreCase);
         List<string> native = [];
         var deps = System.IO.Path.ChangeExtension(path, ".deps.json");
         if (runtimeIdentifier is null || !File.Exists(deps)) return (managed, native);
-        var directory = System.IO.Path.GetDirectoryName(path)!;
+        var rootDir = DirectoryRootWithSeparator(path);
         var chain = Csharpc.Driver.RuntimeIdentifiers.Fallbacks(runtimeIdentifier);
         Dictionary<string, int> bestRank = new(StringComparer.OrdinalIgnoreCase);
         try
@@ -111,8 +134,7 @@ public sealed record IlProgram
                         var rank = chain.ToList().IndexOf(ridElement.GetString() ?? "");
                         if (rank < 0) continue;
                         var relative = asset.Value.TryGetProperty("localPath", out var local) && local.GetString() is { Length: > 0 } l ? l : asset.Name;
-                        var file = System.IO.Path.GetFullPath(System.IO.Path.Combine(directory, relative));
-                        if (!File.Exists(file)) continue;
+                        if (ResolveContainedPath(rootDir, relative) is not { } file || !File.Exists(file)) continue;
                         switch (typeElement.GetString())
                         {
                             case "runtime":
@@ -135,6 +157,7 @@ public sealed record IlProgram
     private static List<string> AppLocal(string path, MetadataReader main, Dictionary<string, string> runtimeTargets)
     {
         var directory = System.IO.Path.GetDirectoryName(path)!;
+        var rootDir = DirectoryRootWithSeparator(path);
         List<string> found = [];
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { System.IO.Path.GetFileNameWithoutExtension(path) };
         // Framework assemblies are skipped as if already seen.
@@ -148,8 +171,12 @@ public sealed record IlProgram
                 foreach (var handle in reader.AssemblyReferences)
                 {
                     var name = reader.GetString(reader.GetAssemblyReference(handle).Name);
-                    var candidate = runtimeTargets.TryGetValue(name, out var platformSpecific) ? platformSpecific : System.IO.Path.Combine(directory, name + ".dll");
-                    if (!seen.Add(name) || !File.Exists(candidate)) continue;
+                    if (string.IsNullOrEmpty(name) || name.IndexOfAny(['/', '\\', ':', '\0']) >= 0 || name.Contains("..", StringComparison.Ordinal))
+                        continue;
+                    var candidate = runtimeTargets.TryGetValue(name, out var platformSpecific)
+                        ? platformSpecific
+                        : ResolveContainedPath(rootDir, name + ".dll");
+                    if (candidate is null || !seen.Add(name) || !File.Exists(candidate)) continue;
                     found.Add(candidate);
                     var pe = new PEReader(File.OpenRead(candidate));
                     opened.Add(pe);

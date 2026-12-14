@@ -896,8 +896,23 @@ public static class ParallelOptimize
             sb.Append(".addrsig_sym \"");
             foreach (var ch in name)
             {
-                if (ch is '"' or '\\') sb.Append('\\');
-                sb.Append(ch);
+                switch (ch)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    case < ' ' or '\x7f':
+                        sb.Append('\\')
+                            .Append((char)('0' + ((ch >> 6) & 7)))
+                            .Append((char)('0' + ((ch >> 3) & 7)))
+                            .Append((char)('0' + (ch & 7)));
+                        break;
+                    default:
+                        sb.Append(ch);
+                        break;
+                }
             }
             sb.Append("\"\n");
         }
