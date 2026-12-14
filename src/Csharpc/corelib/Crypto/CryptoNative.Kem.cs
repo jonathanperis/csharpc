@@ -48,6 +48,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpKemGeneratePkey", Trigger + "CryptoNative_EvpKemGeneratePkey")]
         public static IntPtr EvpKemGeneratePkey(byte* kemName, byte* seed, int seedLength)
         {
+            if (seedLength < 0 || (seed == null && seedLength > 0)) return IntPtr.Zero;
             ERR_clear_error();
             IntPtr ctx = EVP_PKEY_CTX_new_from_name(IntPtr.Zero, kemName, null);
             if (ctx == IntPtr.Zero) return IntPtr.Zero;
@@ -55,7 +56,7 @@ namespace CsharpcCoreLib
             if (EVP_PKEY_keygen_init(ctx) == 1)
             {
                 bool ok = true;
-                if (seed != null && seedLength > 0)
+                if (seed != null)
                 {
                     OsslParam* p = stackalloc OsslParam[2];
                     fixed (byte* n = "seed\0"u8)

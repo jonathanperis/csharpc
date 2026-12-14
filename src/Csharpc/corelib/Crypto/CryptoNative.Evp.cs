@@ -4,6 +4,7 @@
 #nullable disable
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace CsharpcCoreLib
 {
@@ -19,6 +20,7 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern int EVP_MD_CTX_copy_ex(IntPtr outCtx, IntPtr inCtx);
         [DllImport(LibCrypto)] private static extern int EVP_MD_get_size(IntPtr md);
         [DllImport(LibCrypto)] private static extern IntPtr EVP_MD_fetch(IntPtr libctx, byte* algorithm, byte* properties);
+        [DllImport(LibCrypto)] private static extern void EVP_MD_free(IntPtr md);
         [DllImport(LibCrypto)] private static extern byte* EVP_MD_get0_name(IntPtr md);
         [DllImport(LibCrypto)] private static extern int EVP_MD_is_a(IntPtr md, byte* name);
         [DllImport(LibCrypto)] private static extern IntPtr EVP_md5();
@@ -59,6 +61,7 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern int EVP_CIPHER_get_nid(IntPtr cipher);
         [DllImport(LibCrypto)] private static extern int EVP_CIPHER_CTX_ctrl(IntPtr ctx, int type, int arg, void* ptr);
         [DllImport(LibCrypto)] private static extern int EVP_CIPHER_CTX_set_padding(IntPtr ctx, int pad);
+        [DllImport(LibCrypto)] private static extern int EVP_CIPHER_CTX_get_iv_length(IntPtr ctx);
         [DllImport(LibCrypto)] private static extern int EVP_CipherUpdate(IntPtr ctx, byte* outBuf, int* outl, byte* inBuf, int inl);
         [DllImport(LibCrypto)] private static extern int EVP_CipherFinal_ex(IntPtr ctx, byte* outm, int* outl);
         [DllImport(LibCrypto)] private static extern IntPtr EVP_aes_128_ecb();
@@ -243,7 +246,7 @@ namespace CsharpcCoreLib
             return ret;
         }
 
-        private static IntPtr s_evpDigestSqueeze;
+        private static nint s_evpDigestSqueeze;
         private static int s_evpDigestSqueezeLooked;
 
         [RuntimeExport("CryptoNative_EvpDigestSqueeze", Trigger + "CryptoNative_EvpDigestSqueeze")]
@@ -253,14 +256,15 @@ namespace CsharpcCoreLib
             if (ctx == IntPtr.Zero || haveFeature == null || (md == null && len > 0)) return 0;
             *haveFeature = 0;
             // EVP_DigestSqueeze is OpenSSL 3.3's.
-            if (s_evpDigestSqueezeLooked == 0)
+            if (Volatile.Read(ref s_evpDigestSqueezeLooked) == 0)
             {
-                s_evpDigestSqueeze = OptionalExport("EVP_DigestSqueeze");
-                s_evpDigestSqueezeLooked = 1;
+                Volatile.Write(ref s_evpDigestSqueeze, (nint)OptionalExport("EVP_DigestSqueeze"));
+                Volatile.Write(ref s_evpDigestSqueezeLooked, 1);
             }
-            if (s_evpDigestSqueeze == IntPtr.Zero) return 0;
+            nint fn = Volatile.Read(ref s_evpDigestSqueeze);
+            if (fn == 0) return 0;
             *haveFeature = 1;
-            return ((delegate* unmanaged<IntPtr, byte*, nuint, int>)s_evpDigestSqueeze)(ctx, md, len);
+            return ((delegate* unmanaged<IntPtr, byte*, nuint, int>)fn)(ctx, md, len);
         }
 
         [RuntimeExport("CryptoNative_EvpMdSize", Trigger + "CryptoNative_EvpMdSize")]
@@ -271,20 +275,25 @@ namespace CsharpcCoreLib
 
         // BUILD_MD_FETCH: the provider's implementation (EVP_MD_fetch), else the built-in one, fetched once. MD5 asks for a non-FIPS
         // implementation, so a FIPS-enforcing system still hashes with it, as .NET does.
-        private static readonly IntPtr[] s_fetchedMds = new IntPtr[10];
+        private static readonly nint[] s_fetchedMds = new nint[10];
 
         private static IntPtr FetchMd(int slot, ReadOnlySpan<byte> name, bool nonFips)
         {
-            IntPtr md = s_fetchedMds[slot];
-            if (md != IntPtr.Zero) return md;
+            nint md = Volatile.Read(ref s_fetchedMds[slot]);
+            if (md != 0) return (IntPtr)md;
             ERR_clear_error();
+            IntPtr fetched;
             fixed (byte* n = name) fixed (byte* q = "-fips\0"u8)
-                md = EVP_MD_fetch(IntPtr.Zero, n, nonFips ? q : null);
-            if (md == IntPtr.Zero) md = BuiltinMd(slot);
-            // A race fetches twice and keeps one: an EVP_MD from EVP_MD_fetch is reference counted, the other is leaked as the shim
-            // would never free its own either.
-            s_fetchedMds[slot] = md;
-            return md;
+                fetched = EVP_MD_fetch(IntPtr.Zero, n, nonFips ? q : null);
+            bool isFetched = fetched != IntPtr.Zero;
+            nint candidate = (nint)(isFetched ? fetched : BuiltinMd(slot));
+            nint prev = Interlocked.CompareExchange(ref s_fetchedMds[slot], candidate, 0);
+            if (prev != 0)
+            {
+                if (isFetched) EVP_MD_free(fetched);
+                return (IntPtr)prev;
+            }
+            return (IntPtr)candidate;
         }
 
         private static IntPtr BuiltinMd(int slot) => slot switch
@@ -347,19 +356,37 @@ namespace CsharpcCoreLib
             public nuint KeyLen;
         }
 
-        private static IntPtr s_evpMacHmac;
+        private static nint s_evpMacHmac;
         private static int s_evpMacHmacFetched;
 
         [RuntimeExport("CryptoNative_HmacCreate", Trigger + "CryptoNative_HmacCreate")]
         public static IntPtr HmacCreate(byte* key, int keyLen, IntPtr md)
         {
             if (keyLen < 0 || (key == null && keyLen != 0) || md == IntPtr.Zero) return IntPtr.Zero;
-            if (s_evpMacHmacFetched == 0)
+            nint evpMacHmac;
+            if (Volatile.Read(ref s_evpMacHmacFetched) == 0)
             {
                 IntPtr fetched;
                 fixed (byte* hmac = "HMAC\0"u8) fetched = EVP_MAC_fetch(IntPtr.Zero, hmac, null);
-                s_evpMacHmac = fetched;
-                s_evpMacHmacFetched = 1;
+                if (fetched != IntPtr.Zero)
+                {
+                    nint prev = Interlocked.CompareExchange(ref s_evpMacHmac, (nint)fetched, 0);
+                    if (prev != 0)
+                    {
+                        EVP_MAC_free(fetched);
+                        evpMacHmac = prev;
+                    }
+                    else evpMacHmac = (nint)fetched;
+                }
+                else
+                {
+                    evpMacHmac = Volatile.Read(ref s_evpMacHmac);
+                }
+                Volatile.Write(ref s_evpMacHmacFetched, 1);
+            }
+            else
+            {
+                evpMacHmac = Volatile.Read(ref s_evpMacHmac);
             }
             ERR_clear_error();
             // A null key would make HMAC_Init_ex re-use the "existing" one.
@@ -368,9 +395,9 @@ namespace CsharpcCoreLib
 
             bool isMd5;
             fixed (byte* md5 = "MD5\0"u8) isMd5 = EVP_MD_is_a(md, md5) != 0;
-            if (s_evpMacHmac != IntPtr.Zero && !isMd5)
+            if (evpMacHmac != 0 && !isMd5)
             {
-                IntPtr evpMac = EVP_MAC_CTX_new(s_evpMacHmac);
+                IntPtr evpMac = EVP_MAC_CTX_new((IntPtr)evpMacHmac);
                 if (evpMac == IntPtr.Zero) return IntPtr.Zero;
                 byte* algorithm = EVP_MD_get0_name(md);
                 OsslParam* parameters = stackalloc OsslParam[3];
@@ -624,6 +651,8 @@ namespace CsharpcCoreLib
                 || (customizationString == null && customizationStringLength > 0) || customizationStringLength < 0)
                 return -1;
             ERR_clear_error();
+            byte none = 0;
+            if (key == null) key = &none;
             OsslParam* parameters = stackalloc OsslParam[4];
             int i = 0;
             fixed (byte* keyName = "key\0"u8) fixed (byte* xofName = "xof\0"u8) fixed (byte* customName = "custom\0"u8)
@@ -697,6 +726,9 @@ namespace CsharpcCoreLib
             IntPtr ctx = EVP_MAC_CTX_new(mac);
             if (ctx == IntPtr.Zero) return 0;
             int ret = 0;
+            byte none = 0;
+            if (key == null) key = &none;
+            if (data == null) data = &none;
             OsslParam* parameters = stackalloc OsslParam[5];
             int i = 0;
             fixed (byte* keyName = "key\0"u8) fixed (byte* sizeName = "size\0"u8) fixed (byte* xofName = "xof\0"u8) fixed (byte* customName = "custom\0"u8)
@@ -796,6 +828,8 @@ namespace CsharpcCoreLib
         public static int EvpCipherReset(IntPtr ctx, byte* pIv, int cIv)
         {
             ERR_clear_error();
+            if (ctx == IntPtr.Zero || cIv < 0 || (pIv == null && cIv != 0)) return 0;
+            if (pIv != null && cIv != EVP_CIPHER_CTX_get_iv_length(ctx)) return 0;
             // -1: keep the current direction.
             return EVP_CipherInit_ex(ctx, IntPtr.Zero, IntPtr.Zero, null, pIv, -1);
         }
@@ -806,6 +840,9 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpCipherUpdate", Trigger + "CryptoNative_EvpCipherUpdate")]
         public static int EvpCipherUpdate(IntPtr ctx, byte* output, int* outl, byte* input, int inl)
         {
+            if (outl != null) *outl = 0;
+            // Note: AES-CCM legitimately passes output == null && input == null && inl > 0 to set the total plaintext length.
+            if (ctx == IntPtr.Zero || outl == null || inl < 0 || (output != null && input == null && inl > 0)) return 0;
             ERR_clear_error();
             int outLength = 0;
             int ret = EVP_CipherUpdate(ctx, output, &outLength, input, inl);
@@ -939,6 +976,8 @@ namespace CsharpcCoreLib
             IntPtr ctx = EVP_KDF_CTX_new(kdf);
             if (ctx == IntPtr.Zero) return 0;
             int ret = 0;
+            byte none = 0;
+            if (key == null) key = &none;
             OsslParam* parameters = stackalloc OsslParam[6];
             int i = 0;
             fixed (byte* keyName = "key\0"u8) fixed (byte* digestName = "digest\0"u8) fixed (byte* saltName = "salt\0"u8)

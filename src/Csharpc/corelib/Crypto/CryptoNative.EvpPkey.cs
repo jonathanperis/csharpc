@@ -343,6 +343,7 @@ namespace CsharpcCoreLib
             ERR_clear_error();
             *haveProvider = 1;
             IntPtr libCtx = *extraHandle;
+            bool createdLibCtx = false;
             IntPtr ret = IntPtr.Zero, store = IntPtr.Zero, firstPubKey = IntPtr.Zero;
             IntPtr* loadedProviders = null;
             int loadedProviderCount = 0;
@@ -351,7 +352,8 @@ namespace CsharpcCoreLib
             {
                 libCtx = OSSL_LIB_CTX_new();
                 if (libCtx == IntPtr.Zero) goto end;
-                loadedProviders = (IntPtr*)NativeMemory.AllocZeroed((nuint)Math.Max(providerNameCount, 1), (nuint)sizeof(IntPtr));
+                createdLibCtx = true;
+                loadedProviders = (IntPtr*)Libc.calloc((nuint)Math.Max(providerNameCount, 1), (nuint)sizeof(IntPtr));
                 if (loadedProviders == null)
                 {
                     OSSL_LIB_CTX_free(libCtx);
@@ -365,7 +367,6 @@ namespace CsharpcCoreLib
                     if (loaded == IntPtr.Zero) goto end;
                     loadedProviders[loadedProviderCount++] = loaded;
                 }
-                *extraHandle = libCtx;
             }
             store = OSSL_STORE_open_ex(keyUri, libCtx, propertyQuery, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
             if (store == IntPtr.Zero) goto end;
@@ -396,15 +397,16 @@ namespace CsharpcCoreLib
         end:
             if (firstPubKey != IntPtr.Zero) OSSL_STORE_INFO_free(firstPubKey);
             if (store != IntPtr.Zero) OSSL_STORE_close(store);
+            if (createdLibCtx && ret != IntPtr.Zero) *extraHandle = libCtx;
             if (loadedProviders != null)
             {
-                // Failed before the context was handed out: unload what was loaded.
-                if (*extraHandle == IntPtr.Zero)
+                // Failed before handing the context out: unload providers and free the temporary library context.
+                if (createdLibCtx && ret == IntPtr.Zero)
                 {
                     for (int i = loadedProviderCount - 1; i >= 0; i--) OSSL_PROVIDER_unload(loadedProviders[i]);
                     if (libCtx != IntPtr.Zero) OSSL_LIB_CTX_free(libCtx);
                 }
-                NativeMemory.Free(loadedProviders);
+                Libc.free(loadedProviders);
             }
             return ret;
         }

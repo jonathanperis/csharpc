@@ -1,0 +1,9 @@
+secure: 16 !123456789abcdeZ True
+secure-empty: True
+secure-ro: 0 True True
+zeromem: True
+rng-hex: True True True True
+rng-slice: True
+hashcode: True True True
+pbkdf2: True AE4D0C95AF6B46D32D0ADFF928F06DD0
+hmac-empty-key: FD7ADB152C05EF80DCCF50A1FA4C05D5A3EC6DA95575FC312AE7C5D091836351
