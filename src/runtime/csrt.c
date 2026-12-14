@@ -270,11 +270,19 @@ void* csrt_alloc_noclear(const csrt_MethodTable* mt, int64_t size) {
 
 static inline csrt_Array* new_array(const csrt_MethodTable* mt, int64_t element_size, int64_t length, bool clear) {
     // .NET: negative or > int.MaxValue lengths overflow; > Array.MaxLength is OutOfMemoryException.
-    if (length < 0 || length > INT32_MAX) csrt_throw_overflow();
-    if (length > CSRT_MAX_ARRAY_LENGTH) csrt_throw_out_of_memory("Array dimensions exceeded supported range.");
-    size_t size = sizeof(csrt_Array) + (size_t)(element_size * length);
+    if (length < 0 || length > INT32_MAX) { csrt_throw_overflow(); return NULL; }
+    if (length > CSRT_MAX_ARRAY_LENGTH) { csrt_throw_out_of_memory("Array dimensions exceeded supported range."); return NULL; }
+    // Guard against 32-bit size_t truncation/wrap (wasm32) and signed element_size * length overflow.
+    if (element_size < 0) { out_of_memory(); return NULL; }
+    size_t elem_size = (size_t)element_size;
+    if ((int64_t)elem_size != element_size
+        || (elem_size > 0 && (size_t)length > (SIZE_MAX - sizeof(csrt_Array)) / elem_size)) {
+        out_of_memory();
+        return NULL;
+    }
+    size_t size = sizeof(csrt_Array) + elem_size * (size_t)length;
     csrt_Array* arr = clear ? csrt_gc_alloc(size) : csrt_gc_alloc_noclear(size);
-    if (!arr) out_of_memory();
+    if (!arr) { out_of_memory(); return NULL; }
     arr->mt = mt;
     arr->length = length;
     return arr;

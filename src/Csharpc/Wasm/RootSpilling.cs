@@ -23,6 +23,9 @@ namespace Csharpc.Wasm;
 public static class RootSpilling
 {
     private const string Collector = "csrt_gc_collect_now";
+    // Values from llvm-c/Core.h (not yet enumerated in Csharpc.Llvm.LLVMOpcode).
+    private const LLVMOpcode OpcodeInsertElement = (LLVMOpcode)51;
+    private const LLVMOpcode OpcodeShuffleVector = (LLVMOpcode)52;
 
     public static void Run(LlvmModule module, LlvmContext llvm)
     {
@@ -45,12 +48,13 @@ public static class RootSpilling
     private static void SpillFunction(LLVMValueRef fn, LlvmContext llvm, IrBuilder b, Func<LLVMValueRef, bool> mayCollect)
     {
         var blocks = Ir.Blocks(fn);
+        var tainted = FindTaintedValues(fn, blocks, llvm);
         // Candidate values: arguments and instructions that may hold a reference.
         Dictionary<nint, int> index = [];
         List<LLVMValueRef> values = [];
         void Consider(LLVMValueRef v)
         {
-            if (MayHoldReference(v)) { index[v.Handle] = values.Count; values.Add(v); }
+            if (MayHoldReference(v, tainted)) { index[v.Handle] = values.Count; values.Add(v); }
         }
         for (var i = 0u; i < LLVMCountParams(fn); i++) Consider(LLVMGetParam(fn, i));
         // Positions of the instructions in their blocks, and each block's safepoints (ascending).
@@ -162,12 +166,419 @@ public static class RootSpilling
         return inst;
     }
 
-    private static bool MayHoldReference(LLVMValueRef value)
+    private static bool MayHoldReference(LLVMValueRef value, HashSet<nint> tainted)
     {
         if (!LLVMIsAAllocaInst(value).IsNull) return false; // the stack frame itself
-        if (!LLVMIsAInstruction(value).IsNull && Ir.Opcode(value) == LLVMOpcode.PtrToInt) return true;
-        return TypeMayHoldReference(LLVMTypeOf(value));
+        return TypeMayHoldReference(LLVMTypeOf(value)) || tainted.Contains(value.Handle);
     }
+
+    /// <summary>
+    /// Finds non-pointer-typed SSA values in <paramref name="fn"/> that may carry GC reference bits:
+    /// values derived from <c>ptrtoint</c>, values flowing into <c>inttoptr</c>, and integer/aggregate
+    /// loads from pointer-containing memory (such as SROA/GVN-coalesced <c>i64</c> <c>Span&lt;T&gt;</c>
+    /// values on 4-byte-pointer wasm32). Kept separate from <see cref="TypeMayHoldReference"/> so
+    /// extracting an integer field (e.g. a span's length) from a pointer-typed struct does not taint it.
+    /// </summary>
+    private static HashSet<nint> FindTaintedValues(LLVMValueRef fn, List<LLVMBasicBlockRef> blocks, LlvmContext llvm)
+    {
+        HashSet<nint> tainted = [];
+        List<LLVMValueRef> allInsts = [];
+        List<LLVMValueRef> loads = [];
+        List<LLVMValueRef> stores = [];
+        List<LLVMValueRef> allocas = [];
+        Stack<LLVMValueRef> backwardIntToPtr = new();
+        Stack<LLVMValueRef> backwardEscape = new();
+        HashSet<nint> escapes = [];
+
+        // Seed forward taint from ptrtoint first, and collect backward seeds for inttoptr / escapes.
+        // Running forward taint before backward inttoptr propagation ensures that `add %ptrtoint, %idx`
+        // is already explained by %ptrtoint so backward walk stops there instead of tainting %idx.
+        foreach (var bb in blocks)
+        {
+            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+            {
+                allInsts.Add(inst);
+                var op = Ir.Opcode(inst);
+                switch (op)
+                {
+                    case LLVMOpcode.Alloca:
+                        allocas.Add(inst);
+                        break;
+                    case LLVMOpcode.PtrToInt:
+                        if (TypeCanHoldPointerBits(LLVMTypeOf(inst))) tainted.Add(inst.Handle);
+                        break;
+                    case LLVMOpcode.IntToPtr:
+                        backwardIntToPtr.Push(LLVMGetOperand(inst, 0));
+                        backwardEscape.Push(LLVMGetOperand(inst, 0));
+                        break;
+                    case LLVMOpcode.Load:
+                        if (!TypeMayHoldReference(LLVMTypeOf(inst)) && TypeCanHoldPointerBits(LLVMTypeOf(inst)))
+                            loads.Add(inst);
+                        break;
+                    case LLVMOpcode.Store:
+                        stores.Add(inst);
+                        backwardEscape.Push(LLVMGetOperand(inst, 0));
+                        break;
+                    case LLVMOpcode.AtomicRMW:
+                        backwardEscape.Push(LLVMGetOperand(inst, 1));
+                        break;
+                    case LLVMOpcode.AtomicCmpXchg:
+                        backwardEscape.Push(LLVMGetOperand(inst, 2));
+                        break;
+                    case LLVMOpcode.Ret:
+                        if (LLVMGetNumOperands(inst) > 0) backwardEscape.Push(LLVMGetOperand(inst, 0));
+                        break;
+                    case LLVMOpcode.Call or LLVMOpcode.Invoke:
+                        if (!Ir.IsInlineAsmCall(inst))
+                        {
+                            var argCount = LLVMGetNumArgOperands(inst);
+                            for (var i = 0u; i < argCount; i++) backwardEscape.Push(LLVMGetOperand(inst, i));
+                        }
+                        break;
+                }
+            }
+        }
+
+        // Backward propagation helper: values that can flow into `inttoptr` (tainted) or into a
+        // store/call/return (used to classify opaque i64 loads that copy coalesced spans).
+        static bool PropagateBackward(Stack<LLVMValueRef> work, HashSet<nint> marked)
+        {
+            var added = false;
+            while (work.TryPop(out var v))
+            {
+                if (v.IsNull || LLVMIsConstant(v) != 0 || !LLVMIsAAllocaInst(v).IsNull) continue;
+                var ty = LLVMTypeOf(v);
+                if (TypeMayHoldReference(ty) || !TypeCanHoldPointerBits(ty)) continue;
+                if (!marked.Add(v.Handle)) continue;
+                added = true;
+                if (LLVMIsAInstruction(v).IsNull) continue;
+                switch (Ir.Opcode(v))
+                {
+                    case LLVMOpcode.Add or LLVMOpcode.Sub or LLVMOpcode.And or LLVMOpcode.Or or LLVMOpcode.Xor:
+                        work.Push(LLVMGetOperand(v, 0));
+                        work.Push(LLVMGetOperand(v, 1));
+                        break;
+                    case LLVMOpcode.Shl or LLVMOpcode.LShr or LLVMOpcode.AShr
+                        or LLVMOpcode.ZExt or LLVMOpcode.SExt or LLVMOpcode.Trunc or LLVMOpcode.BitCast or LLVMOpcode.Freeze:
+                        work.Push(LLVMGetOperand(v, 0));
+                        break;
+                    case LLVMOpcode.PHI:
+                        for (var k = 0u; k < LLVMCountIncoming(v); k++) work.Push(LLVMGetIncomingValue(v, k));
+                        break;
+                    case LLVMOpcode.Select:
+                        work.Push(LLVMGetOperand(v, 1));
+                        work.Push(LLVMGetOperand(v, 2));
+                        break;
+                    case LLVMOpcode.InsertValue or OpcodeInsertElement or OpcodeShuffleVector:
+                        work.Push(LLVMGetOperand(v, 0));
+                        work.Push(LLVMGetOperand(v, 1));
+                        break;
+                    case LLVMOpcode.ExtractValue or LLVMOpcode.ExtractElement:
+                        work.Push(LLVMGetOperand(v, 0));
+                        break;
+                }
+            }
+            return added;
+        }
+
+        PropagateBackward(backwardEscape, escapes);
+
+        // Classify allocas that may contain references (by allocated type, escaping to a call/memcpy,
+        // or receiving a store of a reference/tainted value).
+        HashSet<nint> pointerAllocas = [];
+        Dictionary<nint, List<nint>> ptrToAllocas = [];
+        foreach (var alloca in allocas)
+        {
+            var isPtrAlloca = TypeMayHoldReference(LLVMGetAllocatedType(alloca));
+            HashSet<nint> seen = [alloca.Handle];
+            Stack<LLVMValueRef> ptrWork = new();
+            ptrWork.Push(alloca);
+            while (ptrWork.TryPop(out var cur))
+            {
+                if (!ptrToAllocas.TryGetValue(cur.Handle, out var list)) ptrToAllocas[cur.Handle] = list = [];
+                list.Add(alloca.Handle);
+                for (var use = LLVMGetFirstUse(cur); use != 0; use = LLVMGetNextUse(use))
+                {
+                    var user = LLVMGetUser(use);
+                    if (LLVMIsAInstruction(user).IsNull) continue;
+                    var uop = Ir.Opcode(user);
+                    switch (uop)
+                    {
+                        case LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast or LLVMOpcode.Freeze or LLVMOpcode.PHI:
+                            if (seen.Add(user.Handle)) ptrWork.Push(user);
+                            break;
+                        case LLVMOpcode.Select when LLVMGetOperand(user, 1) == cur || LLVMGetOperand(user, 2) == cur:
+                            if (seen.Add(user.Handle)) ptrWork.Push(user);
+                            break;
+                        case LLVMOpcode.Load:
+                            break;
+                        case LLVMOpcode.Store:
+                            // Storing the alloca's address itself into memory escapes it.
+                            if (LLVMGetOperand(user, 0) == cur) isPtrAlloca = true;
+                            break;
+                        case LLVMOpcode.Call or LLVMOpcode.Invoke:
+                            if (!IsBenignAllocaIntrinsic(user)) isPtrAlloca = true;
+                            break;
+                        default:
+                            isPtrAlloca = true;
+                            break;
+                    }
+                }
+            }
+            if (isPtrAlloca) pointerAllocas.Add(alloca.Handle);
+        }
+
+        var rangeMdKind = LLVMGetMDKindIDInContext(llvm.Ref, "range", 5);
+
+        // Fixed point: propagate forward from ptrtoint/stores/loads first, then walk backward from
+        // any still-unexplained inttoptr operand and re-propagate forward if new sources appear.
+        var ranBackwardIntToPtr = false;
+        bool changed;
+        do
+        {
+            changed = false;
+
+            foreach (var store in stores)
+            {
+                var val = LLVMGetOperand(store, 0);
+                if (!TypeMayHoldReference(LLVMTypeOf(val)) && !tainted.Contains(val.Handle)) continue;
+                var ptr = LLVMGetOperand(store, 1);
+                if (ptrToAllocas.TryGetValue(ptr.Handle, out var targetAllocas))
+                    foreach (var a in targetAllocas)
+                        if (pointerAllocas.Add(a)) changed = true;
+            }
+
+            foreach (var ld in loads)
+            {
+                if (tainted.Contains(ld.Handle)) continue;
+                var ty = LLVMTypeOf(ld);
+                var ptr = LLVMGetOperand(ld, 0);
+                if (IsKnownNonPointerScalarFieldGep(ptr, ty)) continue;
+
+                if (OriginsAreOnlyAllocas(ptr, ptrToAllocas, out var originAllocas))
+                {
+                    foreach (var a in originAllocas)
+                        if (pointerAllocas.Contains(a))
+                        {
+                            tainted.Add(ld.Handle);
+                            changed = true;
+                            break;
+                        }
+                    continue;
+                }
+
+                // Non-alloca load (heap, parameter, global): skip !range-annotated scalar loads (e.g.
+                // array/string lengths) and loads from pointer-free globals.
+                if (!LLVMGetMetadata(ld, rangeMdKind).IsNull) continue;
+                if (IsPointerFreeGlobal(ptr)) continue;
+
+                if (GepTargetMayHoldReference(ptr)
+                    || (TypeCanHoldCoalescedSpan(ty) && (GepSourceMayHoldReference(ptr) || escapes.Contains(ld.Handle))))
+                {
+                    tainted.Add(ld.Handle);
+                    changed = true;
+                }
+            }
+
+            foreach (var inst in allInsts)
+            {
+                if (tainted.Contains(inst.Handle)) continue;
+                var ty = LLVMTypeOf(inst);
+                if (TypeMayHoldReference(ty) || !TypeCanHoldPointerBits(ty)) continue;
+                if (PropagatesTaintForward(inst, tainted))
+                {
+                    tainted.Add(inst.Handle);
+                    changed = true;
+                }
+            }
+
+            if (!changed && !ranBackwardIntToPtr)
+            {
+                ranBackwardIntToPtr = true;
+                if (PropagateBackward(backwardIntToPtr, tainted)) changed = true;
+            }
+        }
+        while (changed);
+
+        return tainted;
+    }
+
+    private static bool PropagatesTaintForward(LLVMValueRef inst, HashSet<nint> tainted) => Ir.Opcode(inst) switch
+    {
+        LLVMOpcode.Add or LLVMOpcode.Sub or LLVMOpcode.And or LLVMOpcode.Or or LLVMOpcode.Xor =>
+            tainted.Contains(LLVMGetOperand(inst, 0).Handle) || tainted.Contains(LLVMGetOperand(inst, 1).Handle),
+        LLVMOpcode.Shl or LLVMOpcode.LShr or LLVMOpcode.AShr
+            or LLVMOpcode.ZExt or LLVMOpcode.SExt or LLVMOpcode.Trunc or LLVMOpcode.BitCast or LLVMOpcode.Freeze =>
+            tainted.Contains(LLVMGetOperand(inst, 0).Handle),
+        LLVMOpcode.PHI => AnyIncomingTainted(inst, tainted),
+        LLVMOpcode.Select =>
+            tainted.Contains(LLVMGetOperand(inst, 1).Handle) || tainted.Contains(LLVMGetOperand(inst, 2).Handle),
+        LLVMOpcode.InsertValue or OpcodeInsertElement or OpcodeShuffleVector =>
+            tainted.Contains(LLVMGetOperand(inst, 0).Handle) || tainted.Contains(LLVMGetOperand(inst, 1).Handle),
+        LLVMOpcode.ExtractValue or LLVMOpcode.ExtractElement =>
+            tainted.Contains(LLVMGetOperand(inst, 0).Handle),
+        _ => false,
+    };
+
+    private static bool AnyIncomingTainted(LLVMValueRef phi, HashSet<nint> tainted)
+    {
+        for (var k = 0u; k < LLVMCountIncoming(phi); k++)
+            if (tainted.Contains(LLVMGetIncomingValue(phi, k).Handle)) return true;
+        return false;
+    }
+
+    private static bool IsBenignAllocaIntrinsic(LLVMValueRef call)
+    {
+        var callee = Ir.DirectCallee(call);
+        if (callee.IsNull) return false;
+        var name = Ir.Name(callee);
+        return name.StartsWith("llvm.lifetime.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.dbg.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.memset.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.invariant.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.objectsize.", StringComparison.Ordinal);
+    }
+
+    private static bool OriginsAreOnlyAllocas(LLVMValueRef ptr, Dictionary<nint, List<nint>> ptrToAllocas, out List<nint> allocas)
+    {
+        allocas = [];
+        if (!ptrToAllocas.TryGetValue(ptr.Handle, out var mapped)) return false;
+        // Verify that a PHI/Select didn't merge an alloca with a non-alloca pointer.
+        HashSet<nint> visited = [];
+        Stack<LLVMValueRef> work = new();
+        work.Push(ptr);
+        while (work.TryPop(out var cur))
+        {
+            if (!visited.Add(cur.Handle)) continue;
+            if (!LLVMIsAAllocaInst(cur).IsNull) continue;
+            if (LLVMIsAInstruction(cur).IsNull) return false;
+            switch (Ir.Opcode(cur))
+            {
+                case LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast or LLVMOpcode.Freeze:
+                    work.Push(LLVMGetOperand(cur, 0));
+                    break;
+                case LLVMOpcode.Select:
+                    work.Push(LLVMGetOperand(cur, 1));
+                    work.Push(LLVMGetOperand(cur, 2));
+                    break;
+                case LLVMOpcode.PHI:
+                    for (var k = 0u; k < LLVMCountIncoming(cur); k++) work.Push(LLVMGetIncomingValue(cur, k));
+                    break;
+                default:
+                    return false;
+            }
+        }
+        allocas = mapped;
+        return true;
+    }
+
+    private static bool IsPointerFreeGlobal(LLVMValueRef ptr)
+    {
+        var cur = ptr;
+        for (var depth = 0; depth < 8; depth++)
+        {
+            if (!LLVMIsAGlobalVariable(cur).IsNull)
+                return !TypeMayHoldReference(LLVMGlobalGetValueType(cur));
+            if (LLVMIsAInstruction(cur).IsNull) return false;
+            var op = Ir.Opcode(cur);
+            if (op is LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast or LLVMOpcode.Freeze)
+                cur = LLVMGetOperand(cur, 0);
+            else return false;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// True when <paramref name="ptr"/> is a typed struct GEP pointing directly to a scalar non-pointer
+    /// field whose exact type matches <paramref name="loadType"/> (e.g. <c>csrt_Array.length</c> or
+    /// <c>Span&lt;T&gt;.length</c>), not a byte-offset GEP or a coalesced multi-field load.
+    /// </summary>
+    private static bool IsKnownNonPointerScalarFieldGep(LLVMValueRef ptr, LLVMTypeRef loadType)
+    {
+        if (LLVMIsAInstruction(ptr).IsNull || Ir.Opcode(ptr) != LLVMOpcode.GetElementPtr) return false;
+        if (!TryResolveGepTargetType(ptr, out var targetType, out var indexedStruct)) return false;
+        return indexedStruct && targetType == loadType && !TypeMayHoldReference(targetType);
+    }
+
+    private static bool GepTargetMayHoldReference(LLVMValueRef ptr)
+    {
+        if (LLVMIsAInstruction(ptr).IsNull || Ir.Opcode(ptr) != LLVMOpcode.GetElementPtr) return false;
+        return TryResolveGepTargetType(ptr, out var targetType, out _) && TypeMayHoldReference(targetType);
+    }
+
+    private static bool GepSourceMayHoldReference(LLVMValueRef ptr)
+    {
+        var cur = ptr;
+        for (var depth = 0; depth < 8 && !LLVMIsAInstruction(cur).IsNull; depth++)
+        {
+            var op = Ir.Opcode(cur);
+            if (op == LLVMOpcode.GetElementPtr)
+            {
+                if (TypeMayHoldReference(LLVMGetGEPSourceElementType(cur))) return true;
+                cur = LLVMGetOperand(cur, 0);
+            }
+            else if (op is LLVMOpcode.BitCast or LLVMOpcode.Freeze)
+                cur = LLVMGetOperand(cur, 0);
+            else break;
+        }
+        return false;
+    }
+
+    private static bool TryResolveGepTargetType(LLVMValueRef gep, out LLVMTypeRef targetType, out bool indexedStruct)
+    {
+        targetType = LLVMGetGEPSourceElementType(gep);
+        indexedStruct = false;
+        var numOps = LLVMGetNumOperands(gep);
+        for (var i = 2; i < numOps; i++)
+        {
+            var kind = targetType.Kind;
+            if (kind == LLVMTypeKind.Struct)
+            {
+                var idxVal = LLVMGetOperand(gep, (uint)i);
+                if (LLVMIsAConstantInt(idxVal).IsNull) return false;
+                var idx = (uint)LLVMConstIntGetZExtValue(idxVal);
+                if (idx >= LLVMCountStructElementTypes(targetType)) return false;
+                targetType = LLVMStructGetTypeAtIndex(targetType, idx);
+                indexedStruct = true;
+            }
+            else if (kind is LLVMTypeKind.Array or LLVMTypeKind.Vector)
+            {
+                targetType = LLVMGetElementType(targetType);
+            }
+            else return false;
+        }
+        return true;
+    }
+
+    /// <summary>A type wide enough to hold a 32-bit wasm32 pointer (or an aggregate/vector containing one).</summary>
+    private static unsafe bool TypeCanHoldPointerBits(LLVMTypeRef type)
+    {
+        switch (type.Kind)
+        {
+            case LLVMTypeKind.Pointer: return true;
+            case LLVMTypeKind.Integer: return LLVMGetIntTypeWidth(type) >= 32;
+            case LLVMTypeKind.Vector:
+                var elem = LLVMGetElementType(type);
+                return elem.Kind == LLVMTypeKind.Pointer
+                    || (elem.Kind == LLVMTypeKind.Integer && (ulong)LLVMGetIntTypeWidth(elem) * LLVMGetVectorSize(type) >= 32);
+            case LLVMTypeKind.Array: return TypeCanHoldPointerBits(LLVMGetElementType(type));
+            case LLVMTypeKind.Struct:
+                var count = LLVMCountStructElementTypes(type);
+                var elements = new LLVMTypeRef[count];
+                fixed (LLVMTypeRef* p = elements) LLVMGetStructElementTypes(type, p);
+                return elements.Any(TypeCanHoldPointerBits);
+            default: return false;
+        }
+    }
+
+    /// <summary>An integer or vector type wide enough to hold a coalesced 8-byte wasm32 <c>{ ptr, i32 }</c> span.</summary>
+    private static bool TypeCanHoldCoalescedSpan(LLVMTypeRef type) => type.Kind switch
+    {
+        LLVMTypeKind.Integer => LLVMGetIntTypeWidth(type) >= 64,
+        LLVMTypeKind.Vector => LLVMGetElementType(type) is { } elem && elem.Kind == LLVMTypeKind.Integer
+            && (ulong)LLVMGetIntTypeWidth(elem) * LLVMGetVectorSize(type) >= 64,
+        _ => false,
+    };
 
     private static unsafe bool TypeMayHoldReference(LLVMTypeRef type)
     {

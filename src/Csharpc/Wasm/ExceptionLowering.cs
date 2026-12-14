@@ -52,24 +52,49 @@ public static class ExceptionLowering
         }
 
         using var b = new IrBuilder(llvm);
+        HashSet<nint> propagated = [];
         foreach (var fn in Ir.DefinedFunctions(m))
             if (!catching.Contains(fn.Handle) || HasLandingPads(fn))
-                new FunctionLowering(fn, llvm, b, pending, CallMayThrow, catching.Contains(fn.Handle)).Run();
+                new FunctionLowering(fn, llvm, b, pending, CallMayThrow, catching.Contains(fn.Handle), propagated).Run();
 
         // Nothing unwinds any more: throwing functions return, so `noreturn` (on the C helpers and
         // on csharpc's declarations of csrt_throw*) would now be a lie that deletes the tests.
         // Memory-effect summaries (csharpc annotates runtime declarations) must not hide the write.
-        uint[] stale = [Ir.KindOf("noreturn"), Ir.KindOf("memory")];
+        // Return-value and `returned` parameter attributes must also be stripped on functions that
+        // may throw (and their call sites): Propagate() returns a zero/null value on an exceptional
+        // exit, which would violate `nonnull`/`dereferenceable`/`range`/`noundef`/`returned` and let
+        // post-lowering -O2 (IPSCCP/SimplifyCFG) treat exceptional propagation as UB.
+        uint[] staleFn = [.. new[] { "noreturn", "memory" }.Select(Ir.KindOf).Where(k => k != 0)];
+        uint[] staleRet = [.. new[] { "noundef", "nonnull", "dereferenceable", "dereferenceable_or_null", "range" }.Select(Ir.KindOf).Where(k => k != 0)];
+        var returnedKind = Ir.KindOf("returned");
         foreach (var fn in Ir.Functions(m))
         {
             if (LLVMHasPersonalityFn(fn) != 0) LLVMSetPersonalityFn(fn, default);
-            if (mayThrow.Contains(fn.Handle))
-                foreach (var kind in stale) LLVMRemoveEnumAttributeAtIndex(fn, FunctionAttributeIndex, kind);
+            if (mayThrow.Contains(fn.Handle) || propagated.Contains(fn.Handle))
+            {
+                foreach (var kind in staleFn) LLVMRemoveEnumAttributeAtIndex(fn, FunctionAttributeIndex, kind);
+                foreach (var kind in staleRet) LLVMRemoveEnumAttributeAtIndex(fn, ReturnAttributeIndex, kind);
+                if (returnedKind != 0)
+                {
+                    var paramCount = LLVMCountParams(fn);
+                    for (var i = 1u; i <= paramCount; i++)
+                        LLVMRemoveEnumAttributeAtIndex(fn, i, returnedKind);
+                }
+            }
             if (LLVMIsDeclaration(fn) != 0) continue;
             foreach (var bb in Ir.Blocks(fn))
                 foreach (var inst in Ir.Instructions(bb))
                     if (Ir.Opcode(inst) == LLVMOpcode.Call && CallMayThrow(inst))
-                        foreach (var kind in stale) LLVMRemoveCallSiteEnumAttribute(inst, FunctionAttributeIndex, kind);
+                    {
+                        foreach (var kind in staleFn) LLVMRemoveCallSiteEnumAttribute(inst, FunctionAttributeIndex, kind);
+                        foreach (var kind in staleRet) LLVMRemoveCallSiteEnumAttribute(inst, ReturnAttributeIndex, kind);
+                        if (returnedKind != 0)
+                        {
+                            var argCount = LLVMGetNumArgOperands(inst);
+                            for (var i = 1u; i <= argCount; i++)
+                                LLVMRemoveCallSiteEnumAttribute(inst, i, returnedKind);
+                        }
+                    }
         }
     }
 
@@ -104,7 +129,7 @@ public static class ExceptionLowering
         return false;
     }
 
-    private sealed class FunctionLowering(LLVMValueRef fn, LlvmContext llvm, IrBuilder b, LLVMValueRef pending, Func<LLVMValueRef, bool> mayThrow, bool catching)
+    private sealed class FunctionLowering(LLVMValueRef fn, LlvmContext llvm, IrBuilder b, LLVMValueRef pending, Func<LLVMValueRef, bool> mayThrow, bool catching, HashSet<nint> propagated)
     {
         private LLVMBasicBlockRef _propagate;
 
@@ -122,7 +147,9 @@ public static class ExceptionLowering
                             LowerInvoke(inst);
                             break;
                         case LLVMOpcode.LandingPad:
-                            LLVMReplaceAllUsesWith(inst, LLVMGetPoison(LLVMTypeOf(inst)));
+                            // Pass a defined zeroinitializer instead of poison: csrt_begin_catch takes
+                            // a noundef pointer (ignored on wasm), so poison would be UB at -O2.
+                            LLVMReplaceAllUsesWith(inst, LLVMConstNull(LLVMTypeOf(inst)));
                             LLVMInstructionEraseFromParent(inst);
                             break;
                         case LLVMOpcode.Resume:
@@ -153,14 +180,70 @@ public static class ExceptionLowering
         {
             var normal = LLVMGetNormalDest(invoke);
             var unwind = LLVMGetUnwindDest(invoke);
+            var parent = LLVMGetInstructionParent(invoke);
             b.PositionBefore(invoke);
             var call = CallLike(invoke);
             LLVMReplaceAllUsesWith(invoke, call);
             if (mayThrow(call)) b.CondBr(TestPending(), unwind, normal);
-            else b.Br(normal);
+            else
+            {
+                if (unwind != normal) RemoveIncomingPredecessor(unwind, parent);
+                b.PositionBefore(invoke);
+                b.Br(normal);
+            }
             var name = Ir.Name(invoke);
             LLVMInstructionEraseFromParent(invoke); // last: the builder's position was before it
             if (name.Length > 0) call.SetName(name);
+        }
+
+        /// <summary>
+        /// Removes all incoming edges from <paramref name="pred"/> in every PHI node of
+        /// <paramref name="target"/>. Handles duplicate predecessor entries and degenerate PHIs
+        /// whose last incoming edge was removed so the IR remains valid.
+        /// </summary>
+        private unsafe void RemoveIncomingPredecessor(LLVMBasicBlockRef target, LLVMBasicBlockRef pred)
+        {
+            for (var inst = LLVMGetFirstInstruction(target); !inst.IsNull && Ir.Opcode(inst) == LLVMOpcode.PHI;)
+            {
+                var next = LLVMGetNextInstruction(inst);
+                var count = LLVMCountIncoming(inst);
+                var kept = 0u;
+                var removed = false;
+                for (var i = 0u; i < count; i++)
+                    if (LLVMGetIncomingBlock(inst, i) == pred) removed = true;
+                    else kept++;
+                if (!removed) { inst = next; continue; }
+
+                if (kept == 0)
+                {
+                    LLVMReplaceAllUsesWith(inst, LLVMConstNull(LLVMTypeOf(inst)));
+                    LLVMInstructionEraseFromParent(inst);
+                }
+                else
+                {
+                    var values = new LLVMValueRef[kept];
+                    var blocks = new LLVMBasicBlockRef[kept];
+                    var dst = 0u;
+                    for (var i = 0u; i < count; i++)
+                    {
+                        var incomingBlock = LLVMGetIncomingBlock(inst, i);
+                        if (incomingBlock == pred) continue;
+                        values[dst] = LLVMGetIncomingValue(inst, i);
+                        blocks[dst] = incomingBlock;
+                        dst++;
+                    }
+                    var name = Ir.Name(inst);
+                    b.PositionBefore(inst);
+                    var replacement = LLVMBuildPhi(b.Ref, LLVMTypeOf(inst), "");
+                    fixed (LLVMValueRef* pv = values)
+                    fixed (LLVMBasicBlockRef* pb = blocks)
+                        LLVMAddIncomingPtr(replacement, pv, pb, kept);
+                    LLVMReplaceAllUsesWith(inst, replacement);
+                    LLVMInstructionEraseFromParent(inst);
+                    if (name.Length > 0) replacement.SetName(name);
+                }
+                inst = next;
+            }
         }
 
         /// <summary>A `call` with the invoke's callee, arguments, calling convention, attributes and location.</summary>
@@ -230,8 +313,16 @@ public static class ExceptionLowering
                 b.Call(llvm.FunctionType(llvm.Void), report, []);
                 b.Unreachable();
             }
-            else if (returnType.IsVoid) b.RetVoid();
-            else b.Ret(LLVMGetPoison(returnType));
+            else if (returnType.IsVoid)
+            {
+                propagated.Add(fn.Handle);
+                b.RetVoid();
+            }
+            else
+            {
+                propagated.Add(fn.Handle);
+                b.Ret(LLVMConstNull(returnType));
+            }
             if (!saved.IsNull) b.PositionAtEnd(saved);
             return _propagate;
         }
