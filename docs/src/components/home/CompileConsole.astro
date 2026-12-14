@@ -32,7 +32,7 @@ const modes: ConsoleMode[] = [
   },
   {
     id: 'publishaot',
-    label: 'PublishAot',
+    label: 'PublishCsharpc',
     cmd: 'dotnet publish -p:PublishCsharpc=true -c Release',
     rows: [
       { key: 'input', value: 'App.csproj + ProjectReference + NuGet IL (ADR 0010)', tone: 'main' },
@@ -54,7 +54,7 @@ const modes: ConsoleMode[] = [
       { key: 'toolchain', value: 'WASI SDK 24 (wasm-ld, wasi-libc) // 4-byte pointers', tone: 'main' },
       { key: 'lowering', value: 'explicit EH propagation + compiler-spilled GC roots', tone: 'main' },
       { key: 'targets', value: 'linux x64/arm64 // macos arm64 // windows x64 // wasm32', tone: 'phosphor' },
-      { key: 'verified', value: 'samples, conformance1/2 & real programs pass on wasmtime', tone: 'phosphor' },
+      { key: 'verified', value: 'samples, conformance1/2 & real programs pass on wasmtime (wasi skips documented)', tone: 'phosphor' },
     ],
   },
   {

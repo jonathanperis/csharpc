@@ -42,9 +42,10 @@ funclet-based model (`catchswitch`/`catchpad`/`cleanuppad`), and wasm has its ow
 - Zero cost on the non-throwing path. Throwing is expensive, which matches .NET's model.
 - Personality and LSDA handling is subtle, but it's C++'s well-trodden path, and clang's output is a
   reference to diff against.
-- Windows needs the funclet model later (`__CxxFrameHandler3`-like or a custom personality);
-  wasm32 needs wasm EH or setjmp/longjmp. These are per-target backends behind the same front-end
-  lowering of CFG regions.
+- *(Update:)* Windows shipped targeting LLVM-MinGW (`x86_64-w64-windows-gnu`), where Itanium-style
+  `invoke`/`landingpad` and `csrt_personality` ride on SEH unwind tables (`.pdata`/`.xdata`) without
+  a separate funclet lowering; WebAssembly (`wasm32-wasip1`) uses explicit exception propagation via
+  a whole-module IR pass ([ADR 0011](0011-wasm32.md)), not funclet or `setjmp`/`longjmp` EH.
 
 ## Alternatives considered
 

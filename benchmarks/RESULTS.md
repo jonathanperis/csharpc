@@ -17,7 +17,8 @@ on `main` at `5bb2c53` (GitHub-hosted `ubuntu-24.04` and `ubuntu-24.04-arm` runn
 best of 5; `wall/CPU` in ms). These replace the local numbers below as the reference: the local machine
 was shared with compiler builds.
 
-**Summary (CPU time, -O2), 20 programs.** x86-64: csharpc beats the .NET JIT on all 20 and NativeAOT on
+**Summary (CPU time, -O2), 20 programs** (the suite in `benchmarks/programs/` now has 24 programs —
+`asyncpool`, `exprtree`, `linqagg`, and `sbops` were added after this snapshot). x86-64: csharpc beats the .NET JIT on all 20 and NativeAOT on
 13, ties it (±2 %) on 3 and loses `asyncfanout` (598 vs 504 ms), `fileio` (505 vs 448), `matmul`
 (48 vs 46) and `spectralnorm_parallel` (961 vs 935). arm64: beats the JIT on all 20 and NativeAOT on 14;
 loses `asyncfanout`, `fileio`, `quicksort`, `shapes`, `spectralnorm` and `spectralnorm_parallel`.
@@ -82,10 +83,31 @@ Times are wall/CPU (user+sys) in ms, best of 5.
 | strbuild | 51/48 | 50/47 | 87/84 | 61/59 | 2470 | 133 | 1353 |
 | wordfreq | 67/65 | 66/64 | 124/121 | 74/72 | 3032 | 140 | 1417 |
 
-## Earlier local results
+## M7 TechEmpower (ASP.NET Core Platform)
+
+Beyond the single-file microbenchmarks above, milestone M7 measures csharpc against NativeAOT on
+TechEmpower's unmodified ASP.NET Core Platform entry (`benchmarks/techempower/`, `TechEmpower` CI workflow
+on 4-vCPU runners, 456 compared metrics across Plaintext, JSON, Single query, Multiple queries, Fortunes,
+Data updates, and Cached queries at 37 load levels).
+
+On `main` on 2026-12-14 (`df76a1eb`, run `49183981119`):
+
+- **Overall:** **203 better, 237 ties, 16 worse** of 456 metrics vs NativeAOT (**96.5 %** beating or tying),
+  with zero errors across all 37 load levels and zero RSS regressions.
+- **Ahead:** start-up (`343 vs 551 ms`), binary size (`15.94 vs 16.18 MiB`), container image size
+  (`32.22 vs 32.47 MiB`), 1.6×–11× lower peak RSS at every load level, and zero worse metrics on Plaintext,
+  JSON, Multiple queries, and Data updates.
+- **Remaining 16 worse:** build time (`76 vs 25 s`, down from `98 s`) and 15 narrow tail-latency/peak-connection
+  cells (`Single query` 7, `Fortunes` 4, `Cached queries` 4).
+- **Focused sub-suites:** `benchmarks/gc/` (GC pause/latency; `--gc-nursery` beats NativeAOT 1.3×–4.4× with
+  3.2×–11.5× lower pauses on `gclatency.cs`), `benchmarks/sockets/`, and `benchmarks/tls/`. See
+  [docs/06-roadmap.md](../docs/06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot) and
+  [docs/20-status.md](../docs/20-status.md#measured-state).
+
+## Earlier local results (historical 2026-10-22 baseline)
 
 **Machine:** AMD EPYC 9354P (Zen 4, 4 vCPUs), x86_64 Linux 6.8, 15 GiB RAM.
-**Toolchain:** .NET SDK 11.0.100-rc.2.26504.105, LLVM 18.1.3 (system `libLLVM-18.so`, clang 18),
+**Toolchain:** .NET SDK 11.0.100-rc.2.26504.105 (prerelease at the time; CI and `global.json` now use .NET 11 GA `11.0.100`), LLVM 18.1.3 (system `libLLVM-18.so`, clang 18),
 csharpc `main` with every feature branch merged (Release build of the compiler). **Date:** 2026-10-22.
 
 **How to read the times.** Each cell is `wall/CPU` in milliseconds, best of 3. CPU is user+sys
@@ -156,7 +178,8 @@ bounds; CPU times are the stable numbers). Start-up and peak RSS come from `tool
 | listsort (List, Comparer) | 68 KiB | 57 KiB | 1,313 KiB |
 | tests/programs/interpreter (records, patterns, collections) | 190 KiB | — | 1,641 KiB |
 
-All 19 benchmark programs are 8–68 KiB at -O2 (they were 26–82 KiB before this round).
+All 19 benchmark programs measured in that 2026-10-22 run were 8–68 KiB at -O2 (26–82 KiB before that round;
+with default security hardening enabled later, hello world is ~28 KiB, CI budget 32 KiB, see [17-security.md](../docs/17-security.md)).
 `--static` produces a fully static, ASLR-enabled (`static-pie`) executable that needs no shared
 libraries at all: 740 KiB for hello world with glibc — still about half of NativeAOT's output, which
 additionally needs the system glibc at run time.
@@ -214,27 +237,31 @@ What made the difference:
 - **Loop-invariant null checks** (matmul at -O2): `bj[k]` re-tests `bj != null` and reloads
   `bj.Length` on every iteration, because LICM can't hoist a load guarded by a check. LLVM's -O3
   pipeline fixes this with non-trivial loop unswitching (60 vs 64 ms). Hardware-trap null checks
-  (implicit null checks plus a fault handler, as RyuJIT does) are the real fix; they need the
-  exception-handling runtime.
+  (implicit null checks plus a fault handler, as RyuJIT does) are not used; explicit null checks are
+  kept by design for predictable semantics and security ([17-security.md](../docs/17-security.md)).
 - **Strict FP**: neither compiler reassociates floating-point reductions, so dot products and
   spectral-norm stay scalar on both sides. That's correct C# semantics; csharpc doesn't trade
   accuracy for speed.
-- **The GC is conservative and non-generational.** Full-heap marking at 2× live growth makes the
-  cost proportional to the live heap at each collection. On `benchmarks/gc` (4 threads, 800k-node
-  ring) csharpc's pause is 30 ms against ~118 ms for the JIT and NativeAOT, and mark is 97 % of
-  that time; a parallel marker was slower on 4 cores. The next step is a non-moving nursery
-  ([ADR 0004](../docs/adr/0004-memory-management.md)). Churn of short-lived objects is still behind
-  (16.5M ops/s vs 20.8M NativeAOT and 24.4M JIT) because the 32 MiB minimum trigger collects more
-  often, and the mutator is slower.
-- **Feature coverage limits what can be benchmarked.** Programs built on `List<T>`,
-  `Dictionary<K,V>` or LINQ (k-nucleotide, regex-redux, ...) can't be ported until the self-hosted
-  corelib exists.
-- **Compile time** for small programs is mostly Roslyn's fixed cost: parsing the corelib and
-  binding the program, now on a ReadyToRun-compiled compiler. Larger programs spend it binding the
-  corelib methods they reach and, at `-O2`, in LLVM's single-threaded whole-program optimizer
-  ([ADR 0014](../docs/adr/0014-compile-time.md) lists the next steps).
-- **Binary sizes** (18–30 KiB vs 1.3 MiB) aren't a like-for-like comparison: csrt has no
-  reflection, type loader or full exception-handling runtime.
+- **GC modes:** the default GC is conservative, stop-the-world, and non-generational, with full-heap
+  marking at 2× live growth (plus 4K/8K small-object size classes and a 2× multi-threaded floor cap).
+  Both `--gc-concurrent` ([ADR 0020](../docs/adr/0020-concurrent-marking.md)) and `--gc-nursery`
+  (a 512 B card-marking non-moving nursery with sticky-mark partial reuse,
+  [ADR 0004](../docs/adr/0004-memory-management.md)) are now shipped as opt-in flags; on
+  `benchmarks/gc/gclatency.cs`, `--gc-nursery` beats NativeAOT 1.3×–4.4× with 3.2×–11.5× lower pauses.
+- **BCL and framework coverage:** collections (`List<T>`, `Dictionary<K,V>`), LINQ, `StringBuilder`,
+  Regex, JSON, globalization, networking, and ASP.NET Core all compile directly from .NET's framework
+  IL ([ADR 0023](../docs/adr/0023-framework-il-first.md)). `benchmarks/programs/` includes `asyncpool`,
+  `exprtree`, `linqagg`, and `sbops` alongside the original 20 programs, and M7 benchmarks the full
+  ASP.NET Core TechEmpower Platform entry.
+- **Compile time:** the corelib is precompiled to IL ([ADR 0015](../docs/adr/0015-corelib-il.md)),
+  reference-type generics are canonically shared ([ADR 0026](../docs/adr/0026-shared-generics.md)), and
+  `-O2` runs multi-threaded tiered Hot/Cold parallel optimization (`ParallelOptimize.cs`,
+  [ADR 0014](../docs/adr/0014-compile-time.md)). Large framework-IL applications still compile slower
+  than NativeAOT (TechEmpower Platform: `76 vs 25 s`; Compatibility corpus median: `8.9 vs 6.5 s`).
+- **Binary sizes:** `csrt` includes full Itanium-ABI exception unwinding (`eh.c`), runtime type
+  metadata (`type.c`), and compile-time reflection metadata ([ADR 0018](../docs/adr/0018-reflection-metadata.md));
+  small programs stay in the tens of KiB because whole-program LTO dead-strips every unused runtime
+  and BCL subsystem.
 
 ## Reproduce
 

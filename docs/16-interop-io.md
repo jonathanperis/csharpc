@@ -214,7 +214,7 @@ C# contract), as under NativeAOT; only WebAssembly keeps csharpc's managed copie
 |---|---|
 | Files | `File` (read/write all text/bytes/lines, `ReadLines`, append, copy, move, delete, `*Async`), `FileInfo`, `FileSystemInfo` |
 | Directories | `Directory` (create recursive, delete recursive, move, `Get*/Enumerate*` with `*`/`?` patterns and `SearchOption`), `DirectoryInfo` |
-| Paths | `Path` with .NET's Unix semantics (`Combine`, `Join`, `GetFullPath`, `GetRelativePath`, extensions, temp files) |
+| Paths | `Path` with .NET's per-OS semantics — Unix on Linux/macOS/WASI, Windows on Windows (`Combine`, `Join`, `GetFullPath`, `GetRelativePath`, extensions, temp files) |
 | Streams | `Stream`, `FileStream` (4 KiB buffer, all `FileMode`s), `MemoryStream`, `BinaryReader`, `BinaryWriter` |
 | Text | `TextReader`, `TextWriter`, `StreamReader` (BOM detection, incremental decoding across buffer boundaries), `StreamWriter` (UTF-8 without BOM by default, preamble when the encoding has one), `StringReader`, `StringWriter` |
 | Encodings | `Encoding.UTF8/Default/Unicode/BigEndianUnicode/ASCII/Latin1`, `UTF8Encoding`, `UnicodeEncoding`, `ASCIIEncoding`, `GetEncoding(name/codepage)` |
@@ -263,7 +263,7 @@ try its addresses in turn, `::1` before `127.0.0.1` for `localhost`: a socket of
 that family (a dual-mode one reaches IPv4 too), the failure of the last attempt is the exception, a canceled
 token ends the connect, and no usable address is `ArgumentException`/`NoData` as in .NET. On Unix a socket
 whose connect failed is replaced by a new descriptor with the same options before the next attempt
-(`ReplaceHandleIfNecessaryAfterFailedConnect`, .NET's `SafeSocketHandle.LastConnectFailed`): Linux leaves an
+(via upstream `System.Net.Sockets` IL and `SafeSocketHandle.LastConnectFailed`): Linux leaves an
 IPv4-mapped connect's protocol operations on the socket after the peer refused it, so an attempt with a real
 IPv6 address would never complete. `TcpListener.AcceptTcpClientAsync`/`AcceptSocketAsync` are the socket
 engine's asynchronous accepts, so `Stop` ends them and closes the listening socket.
@@ -290,5 +290,7 @@ engine's asynchronous accepts, so `Stop` ends them and closes the listening sock
 * No `[In, Out]` array copy-back of non-blittable elements, `StringBuilder` parameters, or variadic
   functions (same as .NET for the last one). Delegate and `SafeHandle` parameters on `[DllImport]` are
   supported (`ModuleCodeGen.PInvoke.cs`).
-* `FileStream` is synchronous on Unix; `FileShare`, byte-range locks, permissions/attributes, and file
-  times work through CoreLib's file-system IL (`docs/il-first/System.IO.md`).
+* On Unix, CoreLib's `FileStream` IL runs asynchronous file I/O over the thread pool (matching .NET's
+  default Unix `FileStream` implementation without `io_uring`); `FileShare`, byte-range locks,
+  permissions/attributes, and file times work through CoreLib's file-system IL
+  ([il-first/System.IO.md](il-first/System.IO.md)).

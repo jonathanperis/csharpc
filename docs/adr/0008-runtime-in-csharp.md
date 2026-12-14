@@ -32,9 +32,9 @@ classification. That code has several costs:
 **What stays in C (`src/runtime`):** what has to be native or sits below the object model: the
 GC and allocator, exception unwinding (personality routine, throw/catch ABI, exception messages),
 threads and synchronization, the async scheduler core, console and OS syscalls, process startup,
-type-system primitives (casts, interface dispatch tables, boxing method tables), and what hasn't
-moved yet: culture collation and the remaining string helpers in `bclmisc.c`, plus `Enum.Parse`
-(`parse.c`).
+type-system primitives (casts, interface dispatch tables, boxing method tables), and (at the time of
+this ADR) culture collation and the remaining string helpers in `bclmisc.c`, plus `Enum.Parse`
+(`parse.c`, subsequently moved to `corelib/EnumRuntime.cs` and deleted).
 
 **What moves to C# (`src/Csharpc/corelib`):** library logic that is ordinary C#:
 

@@ -33,8 +33,6 @@ export type RepoMeta = {
   samples: number;
   conformance1: number;
   conformance2: number;
-  realPrograms: number;
-  benchmarkPrograms: number;
 };
 
 const repo = path.resolve(process.cwd(), '..');
@@ -109,11 +107,11 @@ export function measure(): Area[] {
       ['C# dynamic', /Dynamic/],
       ['Generics & dispatch', /Generic|Interfaces|VTables|InterfaceStubs|Devirtual|ExactTypes|Dictionar/],
       ['Exceptions & stack traces', /Exception|Filters|StackTrace|DebugInfo/],
-      ['Async & threading', /Async|Thread|Coroutine|Concurrent|Task|Barrier|Lock/],
+      ['Optimization & GC barriers', /HeapToStack|Escape|Inline|Optimi|NanFolding|MemoryFacts|Barrier/],
+      ['Async & threading', /Async|Thread|Coroutine|Task|Lock/],
       ['Interop & unsafe code', /PInvoke|NativeCall|Marshal|ReverseThunk|Unsafe|FunctionPointer|Callback/],
       ['Library mapping (intrinsics)', /Intrinsic|BclValueTypes|CoreLib|\.Bcl|Primitives|Simd|Int128|Decimal|Number|String|Console/],
       ['Types & layout', /Struct|TypeMapper|Record|Tuple|Enum|DisplayClass|Closure|Layout|Boxing|Mangler/],
-      ['Optimization', /HeapToStack|Escape|Inline|Optimi/],
     ],
     'Core lowering',
   );
@@ -124,7 +122,7 @@ export function measure(): Area[] {
       ['Garbage collector', /gc|alloc|heap|memory|nursery|card/],
       ['Exceptions & unwinding', /eh|unwind|except|trace|signal/],
       ['Threads & async', /thread|async|task|sync|monitor|timer/],
-      ['Interop & OS', /pinvoke|os|file|env|process|socket|dl/],
+      ['Interop & OS', /pinvoke|os|file|env|process|socket|dl|iocp|win32|wasi/],
       ['Types & objects', /type|reflect|records|object|array|enum|bcl/],
       ['Strings & console', /string|console|format|number|utf|text|span/],
     ],
@@ -299,8 +297,6 @@ export function repoMeta(): RepoMeta {
     samples: files('tests/samples', cs).length,
     conformance1: files('tests/conformance', cs).length,
     conformance2: files('tests/conformance2', cs).length,
-    realPrograms: files('tests/programs', cs).length,
-    benchmarkPrograms: files('benchmarks/programs', cs).length,
   };
   return cachedMeta;
 }

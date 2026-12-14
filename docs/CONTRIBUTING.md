@@ -18,7 +18,7 @@ almost exactly a regression test (see below).
 
 ## Development setup
 
-See the Quick start in the [README](../README.md): .NET 11 SDK, LLVM 18 (`libLLVM-18.so`) and clang.
+See [Install](../README.md#install) and [Build from source](../README.md#build-from-source) in the [README](../README.md): .NET 11 SDK, LLVM 18 (`libLLVM-18.so`) and clang.
 
 ```bash
 dotnet build src/Csharpc -c Release

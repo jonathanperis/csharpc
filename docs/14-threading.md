@@ -37,7 +37,7 @@ The collector stays conservative, non-moving, mark-sweep; threads add four thing
    same ctz/blsr sequence as before plus a `%fs`-relative base — no atomics, no lock. Claiming a new
    word, large objects and collections take one global lock, which is skipped entirely until the
    program creates its first thread.
-3. **Stop the world.** The collecting thread sends `SIGPWR` to every running thread. The signal
+3. **Stop the world.** The collecting thread sends `SIGPWR` on Linux (`SIGUSR1` on macOS/Darwin) to every running thread. The signal
    handler spills the callee-saved registers (`setjmp` + `__builtin_unwind_init`; the kernel's
    signal frame above it holds the rest), records its stack pointer, acks on a semaphore and waits
    in `sigsuspend` until `SIGXCPU` resumes it. Handlers use `SA_RESTART`; `Thread.Sleep` resumes

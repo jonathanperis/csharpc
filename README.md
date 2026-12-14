@@ -52,11 +52,15 @@ $ ls -lh hello
 - **Real C#, verified against real .NET.** Every test program runs under `dotnet run` (the oracle)
   and under csharpc, and the outputs must be byte-identical. **100 %** of the
   [195-program conformance corpus](docs/09-conformance.md) passes, with zero silent miscompilations.
-- **Fast.** On [20 benchmark programs](benchmarks/RESULTS.md), measured by CI on clean x86-64 and arm64
-  runners, csharpc beats the .NET JIT on every one and beats or ties NativeAOT on 16 of 20 on x86-64
-  (CPU time), with binaries **8–120× smaller** (11–161 KiB vs 1.3–1.6 MiB on x86-64; hello world is
-  28 KiB with default hardening, CI budget 32 KiB), faster start-up and a fraction of the memory
-  ([size, start-up and memory](benchmarks/RESULTS.md#size-start-up-memory-and-compile-time)).
+- **Fast.** On [20 CI-measured benchmark programs](benchmarks/RESULTS.md) (24 in `benchmarks/programs/`),
+  measured by CI on clean x86-64 and arm64 runners, csharpc beats the .NET JIT on every one and beats or ties
+  NativeAOT on 16 of 20 on x86-64 (CPU time), with binaries **8–120× smaller** (11–161 KiB vs 1.3–1.6 MiB on
+  x86-64; hello world is 28 KiB with default hardening, CI budget 32 KiB), faster start-up and a fraction of the
+  memory ([size, start-up and memory](benchmarks/RESULTS.md#size-start-up-memory-and-compile-time)). On the
+  full ASP.NET Core **TechEmpower Platform** benchmark suite (M7, 2026-12-14 `main`), csharpc achieves
+  **203 better, 237 ties, and 16 worse** of 456 metrics vs NativeAOT (96.5 % beating or tying), with faster
+  start-up (`343 vs 551 ms`), smaller executable (`15.94 vs 16.18 MiB`), and 1.6×–11× lower peak RSS across
+  every load level (`76 s` build time).
 - **Secure by default.** Hardened executables by default (full RELRO + BIND_NOW, non-executable stack,
   separate code segment, stack-clash probes; the C runtime with stack protector and `_FORTIFY_SOURCE=3`),
   checked by `tools/checksec.sh` on every Linux CI run; `--hardening=max` adds CET/BTI/PAC control-flow
@@ -228,39 +232,57 @@ dotnet pack src/Csharpc && dotnet tool install -g csharpc --add-source src/Cshar
 
 ```
 csharpc [options] <file.cs>...
-csharpc [options] [<project.csproj> | <directory>]
 csharpc [options] <app.dll | app.exe>      # a program built by csc, compiled from its IL
+csharpc [options] [<project.csproj> | <directory>]
 
-  -o, --output <path>     Output file, or directory for <AssemblyName>
-  -c, --configuration <c> Debug (default) | Release, like dotnet: #if symbols and project properties
-  -p:<Name>=<Value>       MSBuild property used when evaluating a project
-  --emit <kind>           exe (default) | obj | asm | llvm-ir | llvm-bc
-  -O0 | -O1 | -O2 | -O3   Optimization level (default -O2)
-  -Os | -Oz               Optimize for size (-Oz: smallest)
-  --static                Fully static executable (static-pie, no shared libraries)
-  --strip | --no-strip    Strip symbols (default: strip unless -g)
-  -g, --debug             DWARF debug info (C# source-level debugging)
-  --target <triple>       Target triple (default: host)
-  --cpu <name>            native, x86-64-v3, znver4, ... (default: best x86-64-vN of the host; host CPU on AArch64)
-  -r, --reference <dll>   Reference an IL-only assembly; reachable code is compiled from IL
-  -D <symbol>             Define a preprocessor symbol
-  -j, --jobs <n>          Threads one compilation may use (default: $CSHARPC_THREADS or CPU count)
-  --hardening <level>     none | default (full RELRO, NX, stack probes, hardened runtime) | max (+ CET/BTI+PAC, SLH)
-  --shared-generics       Shared generic code for reference types (ADR 0026; default; --no-shared-generics disables)
-  --gc-concurrent         Opt-in mostly-concurrent GC marking (ADR 0020)
-  --gc-nursery            Opt-in non-moving generational nursery (ADR 0004)
-  --nativelib             Build a native shared library or static archive (NativeAOT's NativeLib)
-  --splitinit             Host provides main(); entry point is __managed__Main (CustomNativeMain)
-  --directpinvoke <name>  Resolve [DllImport] directly at link time (NativeAOT's DirectPInvoke)
-  --framework-il <names>  Force shared-framework assemblies from IL ('none' disables automatic choice)
-  --corelib <il|source>   Lower corelib from cached IL (default) or compile its C# sources
-  --stack-traces          Record stack traces unconditionally (default: automatic)
-  --allow-unsupported     Porting aid: stub unsupported methods to throw NotSupportedException
-  --dump-cfg / --dump-il  Print Roslyn CFGs or decoded IL blocks
-  --intrinsics            List the library members implemented by the runtime
-  -W                      Show Roslyn warnings
-  -v, --verbose           Pipeline phases and timings
-  --version / -h, --help  Print version or full option list
+  -o, --output <path>       Output file, or directory for <AssemblyName>
+  -c, --configuration <c>   Debug (default) | Release, like dotnet: #if symbols and project properties
+  -p:<Name>=<Value>         MSBuild global property used when evaluating a project
+  --emit <kind>             exe (default) | obj | asm | llvm-ir | llvm-bc
+  -O0 | -O1 | -O2 | -O3     Optimization level (default -O2)
+  -Os | -Oz                 Optimize for size (-Oz: smallest)
+  --strip | --no-strip      Strip symbols (default: strip unless -g)
+  --static                  Fully static executable (static-pie, no shared libraries)
+  -g, --debug / -g0         Emit DWARF debug info (C# source-level debugging) / disable (default)
+  --target <triple>         Target triple (default: host)
+  --cpu <name>              native, x86-64-v3, znver4, ... (default: best x86-64-vN of the host; host CPU on AArch64)
+  --features <list>         Extra LLVM target features, e.g. +avx512f
+  -D <symbol>               Define a preprocessor symbol
+  -r, --reference <dll>     Reference an IL-only assembly; reachable code is compiled from IL
+  --directpinvoke <name>    Resolve [DllImport] directly at link time (NativeAOT's DirectPInvoke)
+  --directpinvokelist <file>  File with one --directpinvoke entry per line (DirectPInvokeList)
+  --native-library <file>   Add a static archive, object or library to the link (NativeLibrary)
+  --native-system-library <name>  Link a system library by name, -l<name> (NativeSystemLibrary)
+  --linker-arg <arg>        Pass an extra argument to the linker driver (LinkerArg)
+  --framework-native-path <dir>   Link .NET's native shims (libSystem.IO.Compression.Native.a, ...) from <dir>
+  --nativelib               Build a native shared library or static archive (NativeAOT's NativeLib)
+  --generateunmanagedentrypoints:<asm>[,HIDDEN]  Export [UnmanagedCallersOnly] methods of <asm> too
+  --splitinit               Host provides main(); entry point is __managed__Main (CustomNativeMain)
+  --exportsfile:<file>      Write exported symbols list / version script and link with it
+  --export-unmanaged-entrypoints  List exports in the exports file (default for a shared library)
+  --framework-il <names>    Force shared-framework assemblies from IL ('none' disables automatic choice)
+  --il-first <names>        Drop corelib shadows of these shared-framework assemblies ($CSHARPC_IL_FIRST)
+  --framework <name>        Also reference this shared framework, e.g. Microsoft.AspNetCore.App
+  --corelib <il|source>     Lower corelib from cached IL (default) or compile its C# sources
+  --no-implicit-usings      Don't add the SDK's implicit global usings
+  --no-runtime-lto          Link the runtime as objects instead of LTO-ing its bitcode
+  --no-stack-allocation     Heap-allocate every object (disable escape-analysis stack allocation)
+  --gc-concurrent           Opt-in mostly-concurrent GC marking (ADR 0020)
+  --gc-nursery              Opt-in card-marking non-moving generational nursery (ADR 0004)
+  --shared-generics         Shared generic code for reference types (ADR 0026; default; --no-shared-generics disables)
+  --stack-traces            Record stack traces unconditionally (default: automatic)
+  --allow-unsupported       Porting aid: stub unsupported methods to throw NotSupportedException
+  --hardening <level>       none | default (full RELRO, NX, stack probes, hardened runtime) | max (+ CET/BTI+PAC, SLH)
+  --sanitize <list>         Build the runtime with sanitizers, e.g. address,undefined ($CSHARPC_SANITIZE)
+  --cc <path>               C compiler used as linker driver (default: $CSHARPC_CC or clang)
+  --dump-cfg / --dump-il    Print Roslyn CFGs or decoded IL blocks
+  --il-survey[=<names>]     Lower every non-generic method of referenced (or named) IL assemblies
+  --il-survey-shard <i>/<n> Survey only shard i of n by stable type-name hash
+  --intrinsics              List the library members implemented by the runtime
+  -j, --jobs <n>            Threads one compilation may use (default: $CSHARPC_THREADS or CPU count)
+  -W                        Show Roslyn warnings
+  -v, --verbose             Pipeline phases and timings
+  --version / -h, --help    Print version or full option list
 ```
 
 ## Why LLVM?
@@ -351,9 +373,9 @@ tests/
   conformance/            the 195-program C# conformance corpus
   conformance2/           adversarial edge-case conformance corpus
   programs/               larger real-world differential programs
-  projects/               multi-project solutions for the drop-in / MSBuild tests
-  il/                     IL-only library and NuGet package tests
-  run.sh, conformance.sh, conformance2.sh, programs.sh, projects.sh, il.sh, hosting.sh, debuginfo.sh, size.sh
+  projects/               multi-project solutions for the drop-in / MSBuild tests (incl. projects/il/ for IL-only libraries & NuGet packages)
+  framework-native/       --framework-native-path shim-linking tests (Linux, macOS, WASI)
+  run.sh, conformance.sh, conformance2.sh, programs.sh, projects.sh, il.sh, hosting.sh, framework-native.sh, debuginfo.sh, size.sh
 benchmarks/         benchmark programs, harness (run.sh), RESULTS.md and the TechEmpower harness
 docs/               architecture, lowering, runtime, roadmap, status, ADRs
 tools/              gdb and lldb pretty-printers, compatibility and IL-survey harnesses, bootstrap scripts, fuzzers
@@ -377,10 +399,15 @@ flowchart LR
 ```bash
 tests/run.sh --all-opts     # differential suite at -O0 and -O2 (compares against recorded .NET output)
 tests/run.sh --regen 42     # re-record expectations for samples matching "42" with real .NET
-tests/conformance.sh -j 4   # conformance corpus, per-area coverage report
+tests/conformance.sh -j 4   # conformance corpus 1 (195 programs), per-area coverage report
+tests/conformance2.sh -j 4  # adversarial edge-case conformance corpus 2 (258 programs)
 tests/programs.sh           # larger real-world programs (interpreter, JSON, ray tracer, ...)
 tests/projects.sh           # csproj input, dotnet build/run/publish integration
+tests/il.sh                 # IL-only libraries and NuGet packages
+tests/hosting.sh            # NativeLib, CustomNativeMain, and unmanaged entry points
+tests/framework-native.sh   # --framework-native-path native-shim linking (Linux, macOS, WASI)
 tests/debuginfo.sh          # gdb-driven debug-info checks
+tests/size.sh               # binary-size budgets
 benchmarks/run.sh           # csharpc vs .NET JIT vs NativeAOT
 ```
 

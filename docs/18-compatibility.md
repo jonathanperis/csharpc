@@ -156,11 +156,11 @@ globalization in 10, threading in 10, console input in 9, regex in 9, ...). Each
 | (found on the way) | `val as int?` threw `InvalidCastException` on a box of another type; `Nullable<T>.Value` in generic code with `T = bool` crashed the compiler | 258 |
 
 **`System.Text.Json`** was the largest single blocker (20 programs, 15 with no other blocker) and the largest piece of
-work. It fits the closed-world model because the serializer's type metadata is generated at compile time, the way the
-System.Text.Json source generator does it: ported to the corelib ([12-corelib.md](12-corelib.md#systemtextjson), samples
-310–326). Its first run took the corpus' 25 JSON programs from none to 10 passing; the others stopped at explicit
-diagnostics (`DateTimeOffset`, `Debug.Assert(bool, string)`, `System.Text.Json.Schema`, anonymous types and `file`-local types with the
-reflection-style serializer), all implemented since except the last two shapes.
+work. Originally prototyped as a corelib port whose type metadata was generated at compile time (samples 310–326),
+it was later replaced completely by .NET's own `System.Text.Json.dll` framework IL (#286, [12-corelib.md](12-corelib.md#systemtextjson),
+[ADR 0023](adr/0023-framework-il-first.md)). The initial port took the corpus' 25 JSON programs from none to 10 passing;
+all of the remaining diagnostics (`DateTimeOffset`, `Debug.Assert(bool, string)`, `System.Text.Json.Schema`) were implemented
+since, leaving only anonymous types and `file`-local types with reflection-based serialization as explicit diagnostics.
 
 **Library members (samples 480–487).** Re-run of the programs they blocked
 (`tools/compat/run.sh`, filters `system-text-json-support`, `how-to-display-milliseconds`, `how-to-6-0`,
@@ -403,12 +403,10 @@ runner with 2 threads, 4 min 22 s (with the `dotnet run` oracle) and 8.4 GB. Get
 difference C# programs could hit too: generic variance through interface type arguments
 (`List<IDerived> is IEnumerable<IBase>` was False; sample 726).
 
-`StringBuilder` is .NET's chunked builder (the corelib port of dotnet/runtime's `StringBuilder.cs`):
-`GetChunks`, `Capacity` and `EnsureCapacity` report the chunks .NET would have after any sequence of
-appends, inserts, removals and replacements (sample 732). csharpc's walks differ only where they
-change nothing observable: `Replace` goes front to back over forward links instead of searching from
-the end for every chunk, and the indexer remembers the chunk it found last, so neither is quadratic in
-the number of chunks as .NET's are.
+`StringBuilder` is compiled directly from CoreLib's own chunked `System.Text.StringBuilder` IL
+(`upstream-types/System.Text.StringBuilder.txt`, #304, replacing the earlier corelib port):
+`GetChunks`, `Capacity` and `EnsureCapacity` match .NET exactly after any sequence of appends,
+inserts, removals and replacements (sample 732).
 
 csharpc compiling itself (`tools/bootstrap/selfhost.sh`, the `Bootstrap` workflow): `csharpc.dll` (159 693 IL and
 144 969 corelib methods) lowers completely in 144 s at 4.5 GB on an 8 GB machine, and the whole self-compile runs on a CI runner
@@ -492,7 +490,7 @@ path:
 
 #### TechEmpower's Platform entry
 
-csharpc builds and runs the entry (M7 is active on `main`; latest 2026-12-13 results in [06-roadmap.md](06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot)). The measured build is NativeAOT's
+csharpc builds and runs the entry (M7 is active on `main`; latest 2026-12-14 results — 203 better, 237 ties, 16 worse of 456 metrics vs NativeAOT — in [06-roadmap.md](06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot)). The measured build is NativeAOT's
 pipeline: `dotnet build` with the AOT properties, then `csharpc Platform.dll` — the program as IL takes the
 shared frameworks `Platform.runtimeconfig.json` lists (Microsoft.AspNetCore.App), as `dotnet Platform.dll`
 would load them, so `--framework` is not needed. All seven test types answer as the JIT does (the harness's
@@ -581,8 +579,9 @@ variables first, then `MacProxy` over CFNetwork / `HttpWindowsProxy` over WinINe
   are; `RegNotifyChangeKeyValue` signals a real OS event that `WaitHandle.SafeWaitHandle` creates and a bridge thread
   forwards to the runtime's event, and `ThreadPool.RegisterWaitForSingleObject` (one background waiter per registration)
   reloads the settings when the registry changes. A `"<local>"` bypass lists the machine's addresses
-  (`NetworkInterface.GetAllNetworkInterfaces`: `GetAdaptersAddresses` on Windows, `getifaddrs` on Linux and macOS;
-  only the unicast addresses are exposed, every other member of those types is CSLLVM0002).
+  (`NetworkInterface.GetAllNetworkInterfaces`: compiled from framework `System.Net.NetworkInformation` IL on Linux
+  and Windows via #423/#441; on macOS, the corelib shadow `corelib/Net/NetworkInterfaces.cs` calls `getifaddrs` and
+  exposes unicast addresses, leaving other members as `CSLLVM0002`).
   `System.Security.Principal.Windows` (`WindowsIdentity`, reached by NTLM/Negotiate code and by the native TLS route's
   `SslStream`) compiles; its `AsyncLocal<SafeAccessTokenHandle>` value-changed handler is called when `Value` is
   assigned, not when an execution-context switch changes the value (csharpc's flows do not track that), which only
@@ -604,8 +603,8 @@ Explicit diagnostics, never a different behavior:
 - Stack traces of exceptions thrown by `System.Net.Http` list its frames as .NET does only where csharpc compiles them
   from IL the same way; `ExceptionDispatchInfo.SetCurrentStackTrace` returns its argument unchanged.
 
-Not yet measured: HttpClient's speed against NativeAOT's (the pool, header parsing, sockets, and `Task` machinery
-all compile from the framework's IL). A program that does one `GetStringAsync` is 3.2 MB at `-O2` (`tests/size.sh` has
+Not yet measured: HttpClient's speed against NativeAOT's (the pool, header parsing, and sockets
+compile from the framework's IL over csharpc's runtime/corelib `Task` machinery). A program that does one `GetStringAsync` is 3.2 MB at `-O2` (`tests/size.sh` has
 no HttpClient program yet); the budgets of the programs it has are unchanged.
 
 ## SslStream and https (Linux, macOS and Windows)

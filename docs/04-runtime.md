@@ -46,7 +46,7 @@ the same header. Their `base` points at the base class's table or at `csrt_Objec
 | `csrt.c`, `type.c`, `delegates.c`, `records.c`, `strings.c`, `span.c` | startup (`csrt_init`/`csrt_shutdown`, arguments), allocation entry points, casts and interface lookup, `System.Type` objects over the compile-time metadata tables, delegate combination, helpers for records and anonymous types, span primitives |
 | `gc.c` | the collector: allocator, mark-sweep, weak references and ephemerons, finalizers, Objective-C tracking, the opt-in nursery and concurrent marker ([GC](#gc)) |
 | `eh.c` | exceptions: throw/rethrow, the personality routine, filters, stack-trace recording and formatting, the exception trap for pool workers |
-| `threads.c`, `async.c`, `signals.c`, `sockets.c`, `iocp.c`, `events.c` | threads, `Monitor`/`Lock`, wait handles and the `Parallel` worker pool ([14-threading.md](14-threading.md)); tasks, the thread-pool scheduler, timers and iterator objects ([10-async.md](10-async.md)); POSIX signals; epoll for Linux sockets; Windows IOCP socket poller (`iocp.c`, #441); opt-in in-process EventPipe runtime events (`events.c`, `-DCSRT_RUNTIME_EVENTS`, #455) |
+| `threads.c`, `async.c`, `signals.c`, `iocp.c`, `events.c` | threads, `Monitor`/`Lock`, wait handles and the `Parallel` worker pool ([14-threading.md](14-threading.md)); tasks, the thread-pool scheduler, timers and iterator objects ([10-async.md](10-async.md)); POSIX signals; Windows IOCP socket poller (`iocp.c`, #441); opt-in in-process EventPipe runtime events (`events.c`, `-DCSRT_RUNTIME_EVENTS`, #455) |
 | `console.c`, `pinvoke.c`, `bclmisc.c` | console input and stderr, `dlopen`-based library resolution and last-error capture for P/Invoke, `System.Array`/`Convert` helpers |
 | `decimal.c`, `datetime.c`, `int128.c` | the method tables of the boxed value types and the clocks; the arithmetic itself is C# |
 | `win32.c`, `wasi.c`, `windows-shims/` | the pthread subset and missing libc functions on Windows and WASI ([Platforms](#platforms)) |
@@ -126,7 +126,7 @@ itself, on top of a thin native layer.
 - exception unwinding and messages (`eh.c`);
 - threads and monitors (`threads.c`), the async scheduler core (`async.c`), Windows IOCP (`iocp.c`),
   and opt-in EventPipe runtime events (`events.c`);
-- console I/O and syscalls (`console.c`, `csrt.c`, `signals.c`, `sockets.c`);
+- console I/O and syscalls (`console.c`, `csrt.c`, `signals.c`);
 - startup (`csrt_init`);
 - casts, interface dispatch and boxing method tables (`csrt.c`, `type.c`, `delegates.c`).
 
@@ -231,6 +231,10 @@ The design is in [ADR 0011](adr/0011-wasm32.md). What a program sees:
   `$PWD`), environment variables, clocks, `Random` (WASI `random_get`), standard streams.
   `Environment.ProcessId` is 42 and `MachineName` is "localhost". P/Invoke reaches only wasi-libc.
   Exit codes above 125 are rejected by wasmtime.
+- **Framework native shims**: because WebAssembly has no NativeAOT runtime pack, `.NET`'s native shims
+  (such as `libSystem.IO.Compression.Native.a` built for `wasm32-wasip1` with the WASI SDK) are linked
+  via `--framework-native-path <dir>` (PR #796, tested by `tests/framework-native.sh`), enabling
+  `System.IO.Compression` on WebAssembly.
 - **Running**: `wasmtime run --dir=. program.wasm` for a program that only touches files under the
   current directory, or `tests/wasm-run.sh program.wasm` (the whole file system, the environment,
   and an 8 MiB wasm stack like .NET's main thread).
@@ -312,7 +316,9 @@ only through members it inlined), where csharpc runs it, as the JIT would once t
 ## GC
 
 The collector in `src/runtime/gc.c` is a conservative, non-moving, stop-the-world mark-sweep.
-Small objects live in 256 KiB size-classed chunks; large objects are tracked in a sorted table.
+Small objects live in 256 KiB size-classed chunks (including 4 KiB and 8 KiB small-object size classes,
+#804); large objects are tracked in a sorted table. The multi-threaded GC trigger floor is capped at 2×
+live heap (#814) so multi-threaded servers do not over-grow between collections.
 Roots are the writable data segments, each thread's stack (registers spilled by `setjmp` or, on
 Windows, `GetThreadContext`) and its TLS. The collecting thread's stack is scanned from the frame
 where the collection was entered, not from the collector's own frames, whose unwritten slots hold
@@ -322,8 +328,11 @@ not scanned (`CSRT_MT_NO_REFERENCES`). Allocation is thread-local (one claimed b
 class). After a collection, empty chunks beyond what the next allocation budget can fill give their
 pages back to the OS (`madvise(MADV_DONTNEED)`, Linux), so a process shrinks after a burst; a
 released chunk is zero when it is handed out again.
-The full design, including the opt-in non-moving nursery and why the collector is conservative rather than using LLVM statepoints,
-is [ADR 0004](adr/0004-memory-management.md); the concurrent marker is [ADR 0020](adr/0020-concurrent-marking.md). On wasm32 the shadow stack is [ADR 0011](adr/0011-wasm32.md).
+The full design — including the opt-in `--gc-nursery` 512 B card-marking non-moving nursery with
+sticky-mark partial reuse, `csrt.root` ref-struct elision, adaptive 16–32 MiB trigger, and pre-opt
+pointer write barriers (#825, #834, #837, #843), and why the collector is conservative rather than using
+LLVM statepoints — is in [ADR 0004](adr/0004-memory-management.md); the opt-in concurrent marker
+(`--gc-concurrent`) is in [ADR 0020](adr/0020-concurrent-marking.md). On wasm32 the shadow stack is [ADR 0011](adr/0011-wasm32.md).
 
 Sweeping keeps chunks mapped, so without help the heap stays at its peak. In a program that starts
 threads (a server), a helper thread checks the allocation rate every 500 ms; once it falls under

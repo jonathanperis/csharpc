@@ -17,7 +17,7 @@ Start with the [top-level README](../README.md) for what csharpc is and how to i
 | 09 | [Conformance](09-conformance.md) | The 195-program conformance corpus |
 | 10 | [Async](10-async.md) | async/await, iterators and async iterators as LLVM coroutines; the thread-pool scheduler |
 | 11 | [BCL value types](11-bcl-value-types.md) | decimal, TimeSpan/DateTime/Stopwatch, BigInteger, Type objects, Array helpers and sorting |
-| 12 | [Corelib](12-corelib.md) | The shadow corelib: BCL types written in C#, redirected from the real reference assemblies |
+| 12 | [Corelib](12-corelib.md) | The C# corelib: runtime contracts, OS interop shims, and remaining BCL shadows alongside framework IL ([ADR 0023](adr/0023-framework-il-first.md)) |
 | 13 | [Debugging](13-debugging.md) | `-g`, DWARF debug info, gdb/lldb pretty-printers |
 | 14 | [Threading](14-threading.md) | Threads, the thread-safe GC (stop-the-world handshake), monitors, `Interlocked`, `Parallel` |
 | 15 | [Conformance corpus 2](15-conformance2.md) | Adversarial edge-case programs, wrong-output bugs found and fixed |
@@ -78,5 +78,5 @@ bun install
 bun run dev        # http://localhost:4321/
 ```
 
-The layout is in `src/layouts`, the sidebar's grouping in `src/lib/nav.ts` (a new document lands under "Reference" until it
-is placed in a group) and the codebase classification in `src/lib/codebase.ts`.
+The layout is in `docs/src/layouts`, the sidebar's grouping in `docs/src/lib/nav.ts` (a new document lands under "Reference" until it
+is placed in a group) and the codebase classification in `docs/src/lib/codebase.ts`.

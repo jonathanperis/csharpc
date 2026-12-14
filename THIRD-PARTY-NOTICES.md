@@ -5,32 +5,33 @@ those parts of csharpc.
 
 ## .NET Runtime (dotnet/runtime)
 
-- **What:** globalization. `src/Csharpc/corelib/Globalization/` ports
-  `src/libraries/System.Private.CoreLib/src/System/Globalization` (CultureInfo, CultureData and its ICU
-  path, NumberFormatInfo, DateTimeFormatInfo and its scanner, DateTimeFormat, DateTimeParse, the
-  calendars, CalendarData, CompareInfo, TextInfo, RegionInfo, GlobalizationMode, IcuLocaleData,
-  HebrewNumber, SortKey, SortVersion, SurrogateCasing, InvariantModeCasing) and the Interop.Globalization
-  imports from `src/libraries/Common/src/Interop`; the corelib's number layout and parsing code
-  (`Number.Formatting.cs`, `Number.Parsing.Culture.cs`) ports `NumberToString`, `NumberToStringFormat`,
-  `TryParseNumber` and their helpers from `src/libraries/Common/src/System/Number.{Formatting,Parsing}.Common.cs`
-  and `System.Private.CoreLib/src/System/Number.Parsing.cs`; `SR.cs` holds messages of
-  `System.Private.CoreLib/src/Resources/Strings.resx`. `src/runtime/globalization/` is the native shim
-  `src/native/libs/System.Globalization.Native` (with `pal_compiler.h` from `src/native/libs/Common`).
-  Each ported file keeps the upstream license header.
-- **What:** `System.Text.StringBuilder` in `src/Csharpc/corelib/StringBuilder.cs` is a port of
-  `src/libraries/System.Private.CoreLib/src/System/Text/StringBuilder.cs` (the chunk list, its growth
-  policy, Insert/Remove/Replace, AppendFormat and the chunk enumerator), adapted to the csharpc corelib.
-- **Source:** <https://github.com/dotnet/runtime>, release/11.0, commit
-  `bc123d0bd173a538addc07e0f8fa38a90f0925c1`.
-- **What:** `ConcurrentDictionary` and `ConcurrentStack` in `src/Csharpc/corelib/Concurrent/`, ported
-  from `src/libraries/System.Private.CoreLib/src/System/Collections/Concurrent/ConcurrentDictionary.cs`
-  and `src/libraries/System.Collections.Concurrent/src/System/Collections/Concurrent/ConcurrentStack.cs`,
-  with the non-randomized string hashing of `System.Private.CoreLib/src/System/String.Comparison.cs`;
-  `ConcurrentBag` follows `ConcurrentBag.cs`. Each ported file keeps the upstream license header.
-- **What:** `System.Text.Rune` in `src/Csharpc/corelib/Rune.cs`, ported from
-  `src/libraries/System.Private.CoreLib/src/System/Text/Rune.cs` (decoding, encoding, validation); the file keeps
-  the upstream license header.
-- **Source:** <https://github.com/dotnet/runtime>, release/11.0.
+- **What:** runtime contracts, interop declarations, and ported library code in `src/Csharpc/corelib/` and
+  `src/runtime/globalization/`. Following [ADR 0023](docs/adr/0023-framework-il-first.md), most of the BCL
+  (collections, LINQ, `StringBuilder`, `System.Globalization`, `System.Number`, `Rune`, `Regex`, JSON, IO,
+  networking, TLS/crypto) is compiled directly from the installed .NET 11 framework's IL rather than copied
+  into this repository; the files that remain in `src/Csharpc/corelib/` with upstream attribution are:
+  - **Globalization & native shim:** `src/Csharpc/corelib/Globalization/` (`CalendarContract.cs`,
+    `CultureStrings.cs`, `GlobalizationHelpers.cs`, `GlobalizationMode.cs`, `GlobalizationSupport.cs`,
+    `Interop.Globalization.cs`, `Normalization.cs`, and `SR.cs` holding resource strings from
+    `System.Private.CoreLib/src/Resources/Strings.resx`) and `src/runtime/globalization/` (the native shim
+    `src/native/libs/System.Globalization.Native`, with `pal_compiler.h` from `src/native/libs/Common`).
+  - **Crypto, networking & OS interop contracts:** `src/Csharpc/corelib/Crypto/` (`CryptoNative*.cs`,
+    `SymmetricCrypto.cs`, `Rsa.cs`, `RandomNumberGenerator.cs`, `KeySizeHelpers.cs`, `HashAlgorithmName.cs`,
+    plus `Cryptography.cs`), `src/Csharpc/corelib/Net/` (`SystemNative.Net.cs`,
+    `SystemNative.NetworkInformation.cs`, `NetSecurityNative.cs`, `Tls.cs`), and `src/Csharpc/corelib/IO/`
+    (`SystemNative.cs`, `SystemNative.Process.cs`, `FileSystemWatcher*.cs`, `MemoryMappedFiles.cs`,
+    `SpecialFolders.cs`, `ConsoleColors.cs`).
+  - **CoreLib contracts & small types:** `src/Csharpc/corelib/Tasks/` (`ConcurrentExclusiveSchedulerPair.cs`,
+    `ParallelState.cs`, `PeriodicTimer.cs`, `TaskFactoryOps.cs`, `TaskScheduling.cs`, `ValueTaskOfT.cs`),
+    `src/Csharpc/corelib/Reflection/` (`Assembly.cs`, `AssemblyName.cs`, `AttributeLookup.cs`,
+    `CompilerAttributes.cs`, `Members.cs`, `NullabilityInfoContext.cs`, `RuntimeReflectionExtensions.cs`),
+    `src/Csharpc/corelib/Text/Utf8Parser.Date.cs`, `Utf8Parser.cs`, `ArraySegment.cs`, `Buffers/MemoryManager.cs`,
+    `DateOnlyTimeOnly.cs`, `DateTimeOffset.cs`, `DateTimeOps.cs`, `SafeHandles.cs`, `Lazy.cs`, `MemoryMarshal.cs`,
+    `ResourceReader.cs`, `Serialization/SerializationInfo.cs`, `StreamingContext.cs`, `UpstreamSupport.cs`,
+    `UpstreamTracing.cs`, `WeakReferences.cs`, and related small runtime-contract helpers.
+  Each ported or derived file keeps the upstream license header.
+- **Source:** <https://github.com/dotnet/runtime>, release/11.0 (originally imported at commit
+  `bc123d0bd173a538addc07e0f8fa38a90f0925c1` and subsequent release/11.0 updates).
 - **License:** MIT
 
 ```

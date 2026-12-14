@@ -61,9 +61,9 @@ csharpc compiles `NAME.dll`, Main included, from IL. Samples with a `.diagnostic
 rejects the assembly (exit 1, any diagnostic). `CSHARPC_IL_BUILD=dir` keeps the SDK builds between runs
 (a sample is rebuilt when its `.cs` is newer) and `CSHARPC_IL_JOBS=N` builds N samples at once (default
 2). Linux hosts only. CI runs it in the informational
-[Program as IL](../.github/workflows/il-main.yml) workflow; `tests/il-main-known-failures.txt` lists the
-samples known to fail that way, and a shard fails on a sample outside the list or a listed one that
-passes (`tests/il-main-check.sh`).
+[Program as IL](../.github/workflows/il-main.yml) workflow; `tests/il-main-known-failures.txt` (currently
+empty) lists any samples known to fail that way, and a shard fails on a sample outside the list or a
+listed one that passes (`tests/il-main-check.sh`).
 
 `CSHARPC_NATIVE=path/to/csharpc-native` runs the suite with the compiler csharpc built from itself
 (`tools/bootstrap/selfhost.sh`, M6) instead of the managed one: the samples and recordings are the same, so a
@@ -86,7 +86,8 @@ On macOS the scripts need bash 4+ and GNU coreutils (`brew install bash coreutil
 `$(brew --prefix coreutils)/libexec/gnubin` on `PATH`); `tests/debuginfo.sh` drives gdb and is
 Linux-only.
 
-`tests/slicer.sh` exercises the standalone CoreLib slicer (`tools/il-first/slicer`, ADR 0023): it slices
+`tests/slicer.sh` is a local/manual check (not run in CI's `suites` job) that exercises the standalone
+CoreLib slicer (`tools/il-first/slicer`, ADR 0023): it slices
 `System.Number` and `System.MemoryExtensions` out of the framework's `System.Private.CoreLib` (needs the
 Mono.Cecil of the ILLink tasks package) and runs differential samples against the slice. All shipped
 CoreLib upstream types (`src/Csharpc/upstream-types/*.txt`, bundled into `CsharpcUpstream.dll`) run in
@@ -173,7 +174,8 @@ The merge bar is the five jobs `test (x86-64)`, `test (arm64)`, `test (macos-arm
 `test (windows-x64)` and `test (wasm32-wasi)` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 A full run (push to `main` or `ci/**`, a pull request, or a manual dispatch of that workflow) splits
 the differential suite across shards and runs size, conformance, conformance2, programs, projects,
-hosting, toolchain, hashseed, the Windows oracle and the IL front-end beside them. Each `test (<platform>)` job is only the aggregate: it
+hosting, framework-native (`tests/framework-native.sh` on Linux, macOS, and WASI), toolchain, hashseed,
+the Windows oracle and the IL front-end beside them. Each `test (<platform>)` job is only the aggregate: it
 fails if any shard or the suites job failed, or if the shard manifests do not list every sample at
 `-O0` and at `-O2` exactly once (`tools/ci-plan.sh coverage`). Shards are assigned deterministically
 by longest-processing-time (LPT) bin-packing using `tests/sample-weights.txt` (with unlisted heavy

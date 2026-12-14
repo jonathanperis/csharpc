@@ -70,6 +70,17 @@ export type EvidenceData = {
     medianCompileSec: string;
     aotMedianCompileSec: string;
   };
+  techempower: {
+    date: string;
+    better: number;
+    ties: number;
+    worse: number;
+    total: number;
+    pct: string;
+    startup: string;
+    exeSize: string;
+    buildTime: string;
+  };
 };
 
 function readRepoFile(rel: string): string {
@@ -285,6 +296,32 @@ function parseCompatibility(md: string): EvidenceData['compatibility'] {
   };
 }
 
+function parseTechEmpower(md: string): EvidenceData['techempower'] {
+  const idx = md.indexOf('## M7 TechEmpower');
+  if (idx < 0) throw new Error('evidence.ts: missing M7 TechEmpower section in benchmarks/RESULTS.md');
+  const sec = md.slice(idx);
+  const dateMatch = assertMatch(sec, /On `main` on (\d{4}-\d{2}-\d{2})/, 'TechEmpower date');
+  const verdictMatch = assertMatch(
+    sec,
+    /\*\*(\d+) better, (\d+) ties, (\d+) worse\*\* of (\d+) metrics vs NativeAOT \(\*\*([\d.]+)\s*%\*\*/,
+    'TechEmpower verdict',
+  );
+  const startupMatch = assertMatch(sec, /start-up \(`([^`]+)`\)/, 'TechEmpower start-up');
+  const sizeMatch = assertMatch(sec, /binary size \(`([^`]+)`\)/, 'TechEmpower binary size');
+  const buildMatch = assertMatch(sec, /build time \(`([^`]+)`/, 'TechEmpower build time');
+  return {
+    date: dateMatch[1],
+    better: parseIntStrict(verdictMatch[1], 'TechEmpower better'),
+    ties: parseIntStrict(verdictMatch[2], 'TechEmpower ties'),
+    worse: parseIntStrict(verdictMatch[3], 'TechEmpower worse'),
+    total: parseIntStrict(verdictMatch[4], 'TechEmpower total'),
+    pct: `${verdictMatch[5]}%`,
+    startup: startupMatch[1],
+    exeSize: sizeMatch[1],
+    buildTime: buildMatch[1],
+  };
+}
+
 let cachedEvidence: EvidenceData | undefined;
 
 export function loadEvidence(): EvidenceData {
@@ -300,6 +337,7 @@ export function loadEvidence(): EvidenceData {
     helloWorld,
     security: parseSecurity(secMd),
     compatibility: parseCompatibility(compatMd),
+    techempower: parseTechEmpower(benchMd),
   };
   return cachedEvidence;
 }

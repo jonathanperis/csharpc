@@ -102,7 +102,8 @@ from IL and call it directly.
 
 1. Finds the entry point (`Compilation.GetEntryPoint`; `CSLLVM0003` if missing) and collects all
    source types, recursively through namespaces and nested types.
-2. Lazily computes layouts and method tables on demand (`TypeMapper.cs`, `ModuleCodeGen.MethodTables.cs`):
+2. Lazily computes layouts and method tables on demand (`TypeMapper.cs`, `ModuleCodeGen.cs`,
+   `ModuleCodeGen.VTables.cs`, `ModuleCodeGen.MtNames.cs`):
    for every reachable class, struct, record, enum, interface, delegate, array or generic instantiation,
    computes its LLVM type, field offsets, instance size from the target data layout, vtable/interface
    slots, and runtime method table global. Reference-type generic instantiations share canonical bodies
@@ -149,11 +150,13 @@ The details are in [03-lowering.md](03-lowering.md).
 - **Parallel optimization and code generation** (`Driver/ParallelOptimize.cs`, `Driver/ParallelCodegen.cs`,
   [ADR 0014](adr/0014-compile-time.md)): large executables (`-O1`–`-O3`, `-Os`/`-Oz`, without `-g` or
   wasm32) run module-wide pre-passes (devirtualization, `globaldce`, escape analysis), partition the
-  module into up to 12 balanced slices (with cross-partition small-function import), optimize and emit
-  each partition on its own LLVM context and thread, and link the resulting objects. At `-O0` (without
-  `-g` or wasm32), modules with coroutines partition coroutine lowering (`coro-split`) and codegen in
-  parallel too; smaller modules use `ParallelCodegen` (up to 8 partitions, also supported on wasm32
-  after `RootSpilling`).
+  module into up to 12 balanced slices with cross-partition small-function import (`ImportInstructions = 40`,
+  `ImportDepth = 2`), and apply **tiered Hot/Cold parallel optimization** (`PartitionTier.Hot` runs the
+  full pipeline, while cold/startup/exception-heavy partitions run `ColdPipeline`; disable tiering with
+  `CSHARPC_OPT_TIERED=0`), optimizing and emitting each partition on its own LLVM context and thread before
+  linking the resulting objects. At `-O0` (without `-g` or wasm32), modules with coroutines partition
+  coroutine lowering (`coro-split`) and codegen in parallel too; smaller modules use `ParallelCodegen`
+  (up to 8 partitions, also supported on wasm32 after `RootSpilling`).
 - **wasm32 only** (`src/Csharpc/Wasm`, [ADR 0011](adr/0011-wasm32.md)). `ExceptionLowering` runs
   before the optimization pipeline: there is no unwinder, so after every call that may throw, a test
   of `csrt_pending_exception` branches to the landing-pad code or returns to the caller.
@@ -202,7 +205,9 @@ Per platform:
   instead of corrupting static data), `--strip-all`. The output is a `.wasm` module for wasmtime or
   another WASI runtime. The runtime is always linked into the program as bitcode, at every
   optimization level, because two whole-program IR passes run on wasm (below). `main` is exported as
-  `__main_argc_argv`, the name wasi-libc's start code calls. The design is in
+  `__main_argc_argv`, the name wasi-libc's start code calls. Because WebAssembly has no NativeAOT runtime
+  pack, .NET's native shims (such as `libSystem.IO.Compression.Native.a` built with the WASI SDK) are
+  supplied via `--framework-native-path <dir>`. The design is in
   [ADR 0011](adr/0011-wasm32.md).
 - The corelib is compiled with `CSHARPC_TARGET_LINUX`, `CSHARPC_TARGET_MACOS`, `CSHARPC_TARGET_WINDOWS`
   or `CSHARPC_TARGET_WASI` (from the target triple) so its libc constants, struct layouts and OS

@@ -33,8 +33,9 @@ User code is bound against the real .NET reference assemblies of the host runtim
 - Features Roslyn lowers only *internally* (closures/display classes, iterators, async, `foreach`
   over arrays as index loops, string-interpolation handlers, lambdas) must be lowered by csharpc
   ([ADR 0003](0003-roslyn-cfg-as-mir.md)).
-- Startup cost: Roslyn's JIT warm-up dominates small compiles (~1.4 s parse+bind). NativeAOT-compiling
-  csharpc itself, or a compile server, would fix it.
+- Startup cost: Roslyn's JIT warm-up originally dominated small compiles (~1.4 s parse+bind).
+  Release builds now ship ReadyToRun and prebuilt NativeAOT binaries (`tools/publish-native.sh` and
+  GitHub Releases), eliminating JIT startup cost ([ADR 0014](0014-compile-time.md)).
 - csharpc originally depended on .NET to *run* until M6 bootstrapping (now complete: csharpc compiles itself and ships NativeAOT prebuilt binaries), and never needs .NET to run the programs it builds.
 
 ## Alternatives considered
@@ -43,7 +44,9 @@ User code is bound against the real .NET reference assemblies of the host runtim
   compatibility gap. Rejected.
 - **Use Roslyn's internal bound tree / lowering** (via `InternalsVisibleTo` hacks or a fork). That
   would get closure, async and iterator lowering for free, but couples us to unstable internals and
-  a fork. Rejected for now; may be revisited for async.
+  a fork. Rejected; csharpc lowers closures, iterators, and `async`/`await` directly (using LLVM
+  coroutines for async/iterators, [10-async.md](../10-async.md)).
 - **Consume IL emitted by Roslyn** (the LLILC/NativeAOT route). Discussed in
-  [01-prior-art.md](../01-prior-art.md#why-source-to-llvm-rather-than-il-to-llvm). Rejected as the
-  primary path.
+  [01-prior-art.md](../01-prior-art.md#why-source-to-llvm-first-and-the-hybrid-with-il). Rejected as the
+  primary path (later added as a second input path for binary libraries, framework IL, and `csharpc app.dll`
+  in [ADR 0010](0010-il-frontend.md)).

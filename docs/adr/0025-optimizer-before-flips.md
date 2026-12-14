@@ -5,7 +5,7 @@
   flips). Issue [#310](https://github.com/jonathanperis/csharpc/issues/310), child of
   the policy issue [#187](https://github.com/jonathanperis/csharpc/issues/187).
 - **Context:** [ADR 0016](0016-nativeaot-parity-and-end-state.md), [ADR 0023](0023-framework-il-first.md),
-  [ADR 0024](0024-runtime-boundary.md), [03-lowering.md "Generics"](../03-lowering.md#generics-monomorphization),
+  [ADR 0024](0024-runtime-boundary.md), [03-lowering.md "Generics"](../03-lowering.md#generics),
   [21-ownership.md](../21-ownership.md), [05-testing.md](../05-testing.md).
 
 ## Where the direction stands
@@ -24,7 +24,7 @@ Upstream IL is written for NativeAOT's compiler (ILC). ILC shares one body of ge
 instantiations (canonical forms with a generic dictionary), analyses the whole program to devirtualize and to drop unreachable
 code, honours `AggressiveInlining` / `NoInlining`, and folds feature switches. csharpc does not do the first at all and does
 the others only in places: it compiles every generic instantiation separately, with no shared code
-([03-lowering.md](../03-lowering.md#generics-monomorphization)). A shadow could be written around those gaps; upstream code
+([03-lowering.md](../03-lowering.md#generics)). A shadow could be written around those gaps; upstream code
 cannot. Each flip therefore paid for the missing optimizer:
 
 | Flip | Cost measured against the old shadow |
@@ -74,10 +74,14 @@ whether the flipped libraries still beat NativeAOT.
    `ownership.tsv` generated on demand and no longer committed; docs/12-corelib.md says where a flip writes. The Bootstrap PR checks ("Roslyn hosted
    from IL", "csharpc compiles csharpc") are part of the merge bar for `src/**` changes (#303).
 
-## Open question for the owner
+## Open question for the owner *(resolved 2026-11-10, #320)*
+
+> **Resolved:** matched NativeAOT's default (`System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault = false`),
+> making reflection-based JSON an explicit opt-in via MSBuild property, `#:property`, or `runtimeconfig.json`
+> (see [12-corelib.md](../12-corelib.md#systemtextjson)).
 
 Reflection-based `JsonSerializer` is disabled by default under NativeAOT, which requires source-generated contexts. csharpc
-currently supports it through the rooting rule (#266), at about 18x binary size on the programs that use it. Decide when
+originally supported it through the rooting rule (#266), at about 18x binary size on the programs that use it. Decide when
 Phase 2 starts: keep it (beyond NativeAOT's default) or match NativeAOT's default and make it an explicit opt-in.
 
 ## Consequences

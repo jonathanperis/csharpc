@@ -82,26 +82,38 @@ its code generator holds some 14 bytes per bitcode-image byte per worker (3.5 el
 one object for 325_json_types took the backend past 5.5 GB at -O0, eight partitions on one worker peak at 3.8 GB (#590).
 `CSHARPC_CODEGEN_UNITS=N` forces a partition count (for testing).
 
-### 4. Roslyn's memory is released before LLVM runs
+### 4. Front-end and lowering memory is released before LLVM runs (#667)
 
-Lowering leaves most of the managed heap in semantic models, operation trees and CFGs nothing reads
-afterwards, while the LLVM phases reach the process's peak RSS on top of it. `ModuleCodeGen.Generate`
-drops its model and CFG caches; when it built many CFGs (≥ 500) the driver runs one full compacting
-collection (~0.15 s) before optimization.
+Lowering leaves most of the managed heap in semantic models, operation trees, Roslyn CFGs, and codegen
+tables nothing reads afterwards, while the LLVM phases reach the process's peak RSS on top of it.
+`ModuleCodeGen.Generate` drops its model and CFG caches; for large modules the driver releases the
+front-end/codegen structures and main `LLVMContext` after serializing bitcode before spawning
+partition workers (#667 / PR #670: pre-worker RSS `-3.15 GB` at `-O0` and `-3.98 GB` at `-O2` on
+self-compile), running a full compacting collection when needed.
 
 ### 5. Large executables are optimized per partition, in parallel (`Driver/ParallelOptimize.cs`)
 
-Above about 400,000 instructions before optimization (two units of 200,000; at most 8 partitions), the
-module is cut into partitions before `default<O2>`, and each partition is optimized and
-code-generated on its own thread. A partition gets available_externally copies of the small functions
-(at most 80 instructions, or `alwaysinline`) its code calls, three levels down, and of the constant
-globals its code reads, so the inliner and constant folding see what they would in the whole program;
-larger callees are declarations. A symbol stays internal when only its partition refers to it; shared
-ones become hidden externals, and on ELF every function gets its own section so `--gc-sections` drops
-the shared functions nothing calls once inlined (what GlobalDCE did for internal ones). Partition 0
-owns the llvm.* lists and reattaches the type data (`TypeDataDetach`). TechEmpower's interim app,
-locally with 2 threads: optimization and code generation 160 → 106 s, the build 205 → 136 s,
-executable 11.49 → 11.59 MB. `CSHARPC_OPT_UNITS=N` forces N partitions (1: the single-module path).
+Above about 400,000 instructions before optimization (up to `MaxPartitions = 12` balanced partitions,
+increased from the initial 8), the module is cut into partitions before optimization using zero-allocation
+planning (#802), and each partition is optimized and code-generated on its own LLVM context and thread.
+A partition gets `available_externally` copies of the small functions (up to `ImportInstructions = 40`, or
+`alwaysinline`, `ImportDepth = 2` levels down — tightened from the initial 80 instructions / 3 levels in
+#810) its code calls, and of the constant globals its code reads, so the inliner and constant folding see
+what they would in the whole program; larger callees are declarations.
+
+**Tiered Hot/Cold parallel optimization (#827, #835, #837):** partitions are classified into
+`PartitionTier.Hot` (full `-O2` pipeline) and `PartitionTier.Cold` (`ColdPipeline`, a lighter optimization
+pass pipeline for startup/exception/cold library slices), cutting TechEmpower `Platform` build time from
+`98 s` to `76 s` without runtime regressions (`CSHARPC_OPT_TIERED=0` disables tiering).
+
+**`-O0` partitioned coroutine lowering (#665 / PR #666):** at `-O0` (without `-g` or wasm32), modules
+containing coroutines also partition `coro-split` and codegen across threads (cutting self-compile `-O0`
+coroutine lowering from `59.1 s` to `874 ms`).
+
+A symbol stays internal when only its partition refers to it; shared ones become hidden externals, and on
+ELF every function gets its own section so `--gc-sections` drops shared functions nothing calls once
+inlined (what GlobalDCE did for internal ones). Partition 0 owns the `llvm.*` lists and reattaches the
+type data (`TypeDataDetach`). `CSHARPC_OPT_UNITS=N` forces N partitions (`1`: the single-module path).
 
 ### 6. Memory of the partitioned backend (`Driver/BitcodeImage.cs`, `Driver/MemoryBudget.cs`)
 

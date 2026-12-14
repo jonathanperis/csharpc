@@ -11,6 +11,7 @@ const fmt = (n: number) => n.toLocaleString('en-US');
 const bench = ev.benchmarks;
 const hw = ev.helloWorld;
 const compat = ev.compatibility;
+const tfb = ev.techempower;
 
 const maxSpotlightCpu = (row: (typeof bench.spotlight)[number]) => Math.max(row.csharpcO2Cpu, row.aotCpu, row.jitCpu);
 const pctWidth = (val: number, max: number) => `${Math.max(4, Math.round((val / max) * 100))}%`;
@@ -165,8 +166,8 @@ const benchResultsUrl = 'https://github.com/jonathanperis/csharpc/blob/main/benc
         <div>
           <dt>Conformance corpora</dt>
           <dd>
-            <strong>{meta.conformance1}</strong> + <strong>{meta.conformance2}</strong> programs (100% pass on corpus 1,
-            zero wrong-output cases).
+            <strong>{meta.conformance1}</strong> + <strong>{meta.conformance2}</strong> programs (100% pass on both
+            corpora, zero wrong-output cases).
           </dd>
         </div>
         <div>
@@ -184,12 +185,20 @@ const benchResultsUrl = 'https://github.com/jonathanperis/csharpc/blob/main/benc
             compiler passes the differential suite.
           </dd>
         </div>
+        <div>
+          <dt>TechEmpower (M7)</dt>
+          <dd>
+            <strong>{tfb.better} better, {tfb.ties} ties, {tfb.worse} worse</strong> of {tfb.total} metrics vs NativeAOT
+            ({tfb.pct} beating or tying, {tfb.date}): start-up <code>{tfb.startup}</code>, binary <code>{tfb.exeSize}</code>,
+            1.6x–11x lower peak RSS, zero errors.
+          </dd>
+        </div>
         <div class="ledger-caveat">
           <dt>Open gap (honest note)</dt>
           <dd>
-            Median compile time was <strong>{compat.medianCompileSec}</strong> vs {compat.aotMedianCompileSec} NativeAOT
-            on the {compat.passed}-app corpus; TechEmpower (M7) on <code>main</code> (2026-12-14) measures 203 better,
-            237 ties, 16 worse of 456 metrics vs NativeAOT (96.5% beating or tying, 0 errors, 1.6x–11x lower peak RSS).
+            Compile time trails NativeAOT on larger framework-IL apps: median <strong>{compat.medianCompileSec}</strong> vs{' '}
+            {compat.aotMedianCompileSec} on the {compat.passed}-app corpus, and <code>{tfb.buildTime}</code> on
+            TechEmpower Platform.
           </dd>
         </div>
       </dl>

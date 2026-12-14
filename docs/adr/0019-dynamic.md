@@ -99,7 +99,8 @@ calls a function holding the code Roslyn bound for that combination of types.
   dynamic value, a dynamic value passed by `ref`/`out`, a simple-name dynamic call through a struct's `this` whose
   candidates are both static and instance methods, generic inference with a type nested deeper than 2, run-time types
   csharpc can't name (generic types over anonymous types), custom `IDynamicMetaObjectProvider`s, and run-time types
-  csharpc has no table for (tasks share one method table across `Task<T>`).
+  csharpc has no distinct table for *(at the time of this ADR `Task<T>` shared one method table; `Task<T>` now gets
+  per-`T` method tables via `ModuleCodeGen.TaskTypes.cs`, see [10-async.md](../10-async.md))*.
 
 ## From IL (2026-10-31)
 
