@@ -26,7 +26,7 @@ built through the fork's `PublishAot`). A milestone is done only when none of it
 | M4 validation | done | NativeAOT parity 247 of 249 (99.2 %) in the 2026-12-06 scheduled `Compatibility` run, with the last 2 in-scope failures fixed on `main` (#657, #658) and zero wrong outputs | |
 | M5 packages and program as IL | done | `csharpc app.dll` and `--via-il` pass the suite; `-g` from PDBs; `calli`; RID assets; `NativeLib`/`CustomNativeMain` hosting | |
 | M6 bootstrapping | done | csharpc compiles itself at `-O0` (4:25, 11.64 GB) and `-O2` (14:49, 11.80 GB) on every PR touching `src/**`; native compilers pass the differential suite nightly | |
-| M7 TechEmpower (CLI) | active | 2026-12-13 `main` (`2bafa3fc`, run `49066462840`): **186 better, 245 ties, 25 worse** of 456 metrics vs NativeAOT; zero throughput/CPU/RSS regressions; beats NativeAOT on startup, binary size, and container image size | Closing the remaining 25 worse metrics (build time, tail latency, concurrent/nursery GC tuning) |
+| M7 TechEmpower (CLI) | active | 2026-12-14 `main` (`df76a1eb`, run `49183981119`): **203 better, 237 ties, 16 worse** of 456 metrics vs NativeAOT (96.5 % beating or tying); 0 worse on Plaintext, JSON, Multiple queries, and Data updates; beats NativeAOT on startup (`343 vs 551 ms`), binary size (`15.94 vs 16.18 MiB`), container image size, and 1.6×–11× lower peak RSS | Awaiting owner sign-off before M8; remaining 16 worse are build time (76 vs 25 s) and 15 narrow tail-latency/peak-conn cells |
 | M8, M9 | not started | Wait for M7 sign-off before starting M8 | |
 
 ## `main`
@@ -49,13 +49,13 @@ executable median 141 KiB vs 1,405 KiB (smaller on 244 of 247); compile time med
 Details: [18-compatibility.md](18-compatibility.md).
 
 **TechEmpower** (`TechEmpower` workflow, 4-vCPU runners, TechEmpower's ASP.NET Core Platform entry, 456 compared
-metrics): on `main` on 2026-12-13 (`2bafa3fc`, run `49066462840`), **186 beat NativeAOT, 245 tied, and 25 were worse**,
-with zero errors across all load levels and zero regressions in throughput, CPU, or RSS.
-- **Ahead:** start-up, binary size (smaller than NativeAOT), container image size (smaller than NativeAOT), and
-  throughput/latency across plaintext, JSON, DB queries, cached queries, updates, and fortunes.
-- **Remaining 25 worse:** build time and select p99/max tail-latency cells (actively being addressed under M7).
-- **Concurrent GC (`--gc-concurrent`, [ADR 0020](adr/0020-concurrent-marking.md)):** opt-in; brings GC pauses down to
-  sub-millisecond p50 and supports stack allocation (`HeapToStack`, #819).
+metrics): on `main` on 2026-12-14 (`df76a1eb`, run `49183981119`), **203 beat NativeAOT, 237 tied, and 16 were worse**
+(**96.5 %** beating or tying NativeAOT), with zero errors across all 37 load levels and zero RSS regressions.
+- **Ahead:** start-up (`343 vs 551 ms`), binary size (`15.94 vs 16.18 MiB`), container image size (`32.22 vs 32.47 MiB`),
+  1.6×–11× lower peak RSS at every load level, and zero worse metrics on Plaintext, JSON, Multiple queries, and Data updates.
+- **Remaining 16 worse:** build time (`76 vs 25 s`, down from `98 s`) and 15 narrow tail-latency/peak-connection cells (`Single query` 7, `Fortunes` 4, `Cached queries` 4).
+- **Opt-in collectors:** `--gc-concurrent` ([ADR 0020](adr/0020-concurrent-marking.md), #819/#821) and `--gc-nursery`
+  (#825/#834/#837; beats NativeAOT `1.3×–4.4×` with `3.2×–11.5×` lower pauses on `benchmarks/gc/gclatency.cs`).
 
 **Self-compile** (`Bootstrap` workflow): 4:25 (264 s) / 11.64 GB peak at `-O0`, and 14:49 (889 s) / 11.80 GB peak at
 `-O2` on GitHub-hosted runners (`ubuntu-24.04`), running as a merge-bar check on every PR that touches `src/**`. The
@@ -67,8 +67,7 @@ budget 32 KiB).
 
 ## What is open
 
-- **M7 TechEmpower (CLI):** closing the remaining 25 worse metrics vs NativeAOT (compile-time speedups via faster
-  lowering and tiered parallel optimization/codegen, generational nursery GC tuning, and tail-latency reductions).
+- **M7 TechEmpower (CLI):** awaiting owner sign-off at **203 better, 237 ties, 16 worse** of 456 metrics (96.5 % beating or tying NativeAOT; build time `76 vs 25 s` and 15 narrow tail-latency/peak-connection cells).
 - **Platform limits that stay explicit diagnostics:** `FileSystemWatcher` on macOS/Windows; `PosixSignalRegistration` on
   Windows; `NativeLib` on macOS/Windows/WASI; no threads, sockets, TLS, compression or OS ciphers on WebAssembly
   (`tests/platform-skips.txt`).
