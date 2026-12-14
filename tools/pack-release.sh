@@ -26,7 +26,7 @@ else
   VERSION="$CSHARPC_VERSION"
 fi
 bytes_of() { wc -c < "$1" | tr -d '[:space:]'; }
-dir_bytes() { find "$1" -type f -exec wc -c {} + 2>/dev/null | awk '!(NF == 2 && $2 == "total") { s += $1 } END { printf "%.0f\n", s + 0 }'; }
+dir_bytes() { LC_ALL=C find "$1" -type f -exec wc -c {} + 2>/dev/null | LC_ALL=C awk '!(NF == 2 && $2 == "total") { s += $1 } END { printf "%.0f\n", s + 0 }'; }
 
 case "$RID" in
   linux-x64|linux-arm64|osx-arm64|win-x64) ;;
@@ -89,11 +89,30 @@ resolve_ref_pack() {
     exit 1
   fi
   local best=""
-  local d
-  while IFS= read -r d; do
-    [[ -d $d/ref/net11.0 ]] || continue
-    best=$d
-  done < <(find "$pack_root" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V)
+  best="$(
+    for d in "$pack_root"/*; do
+      [[ -d $d/ref/net11.0 ]] || continue
+      printf '%s\t%s\n' "${d##*/}" "$d"
+    done | awk -F $'\t' '
+      {
+        ver = $1; path = $2
+        dash = index(ver, "-")
+        core = dash ? substr(ver, 1, dash - 1) : ver
+        pre = dash ? substr(ver, dash + 1) : ""
+        stable = dash ? 0 : 1
+        split(core, c, ".")
+        pre_key = ""
+        if (pre != "") {
+          m = split(pre, p, ".")
+          for (i = 1; i <= m; i++) {
+            seg = (p[i] ~ /^[0-9]+$/) ? sprintf("%012d", p[i] + 0) : p[i]
+            pre_key = (i == 1 ? seg : pre_key "." seg)
+          }
+        }
+        printf "%012d.%012d.%012d.%d.%s\t%s\n", c[1] + 0, c[2] + 0, c[3] + 0, stable, pre_key, path
+      }
+    ' | LC_ALL=C sort -t $'\t' -k1,1 | tail -n 1 | cut -f2-
+  )"
   if [[ -z $best ]]; then
     echo "pack-release: no net11.0 reference pack under $pack_root" >&2
     exit 1
