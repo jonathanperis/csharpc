@@ -231,7 +231,10 @@ public sealed partial class FunctionCodeGen
                     return NestedLambda(lambda, creation.Type!);
                 case IAnonymousFunctionOperation lambda: return NestedLambda(lambda, op.Type ?? throw Unsupported("a lambda without a type", op));
                 case IDefaultValueOperation { Type: { } defaultType }:
-                    return ConstantNode(defaultType.IsReferenceType ? Null : _g.Box(LlvmContext.Null(_g.T.Value(S(defaultType))), S(defaultType), _at), defaultType);
+                {
+                    var st = S(defaultType);
+                    return ConstantNode(st.IsReferenceType || TypeMapper.IsNullable(st) ? Null : _g.Box(LlvmContext.Null(_g.T.Value(st)), st, _at), defaultType);
+                }
                 case ITypeOfOperation typeOf: return ConstantNode(TypeOf(typeOf.TypeOperand), _type);
                 case IAnonymousObjectCreationOperation: throw Unsupported("an anonymous type", op);
                 case IInterpolatedStringOperation: throw Unsupported("an interpolated string", op);

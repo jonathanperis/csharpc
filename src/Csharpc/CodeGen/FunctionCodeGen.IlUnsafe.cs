@@ -29,11 +29,11 @@ public sealed partial class FunctionCodeGen
             case "As" when ta.Length == 1 && args.Length == 1: // object -> T (no type check)
                 return new IlEntry(IlKind.Ref, IlRef(args[0]), T0()) { NonNull = args[0].NonNull };
             case "As" when ta.Length == 2 && args.Length == 1: // ref TFrom -> ref TTo
-                return new IlEntry(IlKind.ByRef, IlAddress(args[0]), ta[1]);
+                return new IlEntry(IlKind.ByRef, UnsafeUntagged(IlAddress(args[0])), ta[1]);
             case "AsRef" when ta.Length == 1 && args.Length == 1: // void* / ref readonly T -> ref T
-                return new IlEntry(IlKind.ByRef, IlAddress(args[0]), T0());
+                return new IlEntry(IlKind.ByRef, UnsafeUntagged(IlAddress(args[0])), T0());
             case "AsPointer" when ta.Length == 1 && args.Length == 1:
-                return new IlEntry(IlKind.Pointer, IlAddress(args[0]), null);
+                return new IlEntry(IlKind.Pointer, UnsafeUntagged(IlAddress(args[0])), null);
             case "NullRef" when ta.Length == 1 && args.Length == 0:
                 return new IlEntry(IlKind.ByRef, LlvmContext.Null(L.Ptr), T0());
             case "IsNullRef" when args.Length == 1:
@@ -43,7 +43,7 @@ public sealed partial class FunctionCodeGen
             case "IsAddressGreaterThan" or "IsAddressLessThan" or "IsAddressGreaterThanOrEqualTo" or "IsAddressLessThanOrEqualTo" when args.Length == 2:
                 return I4Value(_b.Cast(LLVMOpcode.ZExt, UnsafeAddressCompare(method.Name, IlAddress(args[0]), IlAddress(args[1])), L.I32), Special(SpecialType.System_Boolean));
             case "ByteOffset" when args.Length == 2: // target - origin
-                return new IlEntry(IlKind.NativeInt, UnsafeByteOffset(IlAddress(args[0]), IlAddress(args[1]), L.I64), Special(SpecialType.System_IntPtr));
+                return new IlEntry(IlKind.NativeInt, UnsafeByteOffset(IlAddress(args[0]), IlAddress(args[1]), T.NativeInt), Special(SpecialType.System_IntPtr));
             case "Add" or "Subtract" when ta.Length == 1 && args.Length == 2:
             {
                 // Element offsets scale by sizeof(T); `void*` overloads return void*.

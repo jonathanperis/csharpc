@@ -108,7 +108,7 @@ public sealed class IlAssemblySet : IDisposable
 }
 
 /// <summary>A type in a signature: Roslyn type plus the signature-only shapes Roslyn has no type for.</summary>
-public sealed record IlType(ITypeSymbol Type, bool IsByRef = false, bool IsPinned = false)
+public sealed record IlType(ITypeSymbol Type, bool IsByRef = false, bool IsPinned = false, ImmutableArray<INamedTypeSymbol> CallingConventionModifiers = default)
 {
     public override string ToString() => (IsPinned ? "pinned " : "") + Type.ToDisplayString() + (IsByRef ? "&" : "");
 }
@@ -607,7 +607,9 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         var cmp = Reader.StringComparer;
         var isRef = cmp.Equals(reference.Name, "_reference");
         if (!isRef && !cmp.Equals(reference.Name, "_length")) return false;
-        if (ResolveType(reference.Parent, context).Type is not INamedTypeSymbol { MetadataName: "Span`1" or "ReadOnlySpan`1", ContainingType: null } owner) return false;
+        if (ResolveType(reference.Parent, context).Type is not INamedTypeSymbol { MetadataName: "Span`1" or "ReadOnlySpan`1", ContainingType: null } owner
+            || owner.ContainingNamespace is not { Name: "System", ContainingNamespace.IsGlobalNamespace: true })
+            return false;
         (span, isReference) = (owner, isRef);
         return true;
     }
@@ -704,14 +706,20 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         if (reference.GetKind() == MemberReferenceKind.Field)
         {
             var fieldType = reference.DecodeFieldSignature(this, ownerContext);
-            for (INamedTypeSymbol? t = definition; t is not null; t = t.BaseType?.OriginalDefinition)
+            ISymbol? FindField(INamedTypeSymbol t)
             {
                 var field = t.GetMembers(name).OfType<IFieldSymbol>().FirstOrDefault(f => SameType(f.Type, fieldType.Type))
                     ?? t.GetMembers(name).OfType<IFieldSymbol>().FirstOrDefault();
                 if (field is not null) return OnConstructed(owner, field);
                 // A field-like event's backing field (hidden from Roslyn's symbols), as a FieldDef token resolves.
                 if (t.GetMembers(name).OfType<IEventSymbol>().FirstOrDefault() is { } backed) return OnConstructed(owner, backed);
+                return null;
             }
+            for (INamedTypeSymbol? t = definition; t is not null; t = t.BaseType)
+                if (FindField(t) is { } found) return found;
+            if (definition.TypeKind == TypeKind.Interface)
+                foreach (var iface in definition.AllInterfaces)
+                    if (FindField(iface) is { } found) return found;
             // A CoreLib-internal field the reference pack lacks: the field of the type's corelib shadow that stands for it
             // (SpinWait.SpinCountForSpinBeforeWait, which SemaphoreSlim reads; NumberFormatInfo._numberGroupSizes, which the framework's
             // number formatting reads).
@@ -728,18 +736,25 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         var arity = header.IsGeneric ? PeekGenericArity(blobReader) : 0;
         // Before the search below, which would decode the (ref T, int) signature in the context of a base type that has no !0.
         if (name == ".ctor" && definition.MetadataName is "Span`1" or "ReadOnlySpan`1" && ShadowedMember(owner, definition, reference, name, arity, header) is { } spanCreate) return spanCreate;
-        for (INamedTypeSymbol? t = definition; t is not null; t = t.BaseType?.OriginalDefinition)
+        IMethodSymbol? FindMethod(INamedTypeSymbol t)
         {
-            var typeContext = new IlGenericContext(IlGenericContext.TypeParametersOf(t), []);
             foreach (var candidate in t.GetMembers(name).OfType<IMethodSymbol>())
             {
                 if (candidate.Arity != arity || candidate.IsStatic == header.IsInstance) continue;
                 var signature = reference.DecodeMethodSignature(this, candidate.TypeParameters.IsEmpty
-                    ? typeContext
-                    : new IlGenericContext(typeContext.TypeParameters, ImmutableArray<ITypeSymbol>.CastUp(candidate.TypeParameters)));
-                if (Matches(candidate, signature)) return OnConstructed(owner, candidate);
+                    ? ownerContext
+                    : new IlGenericContext(ownerContext.TypeParameters, ImmutableArray<ITypeSymbol>.CastUp(candidate.TypeParameters)));
+                if (Matches(candidate, signature)) return candidate;
             }
+            return null;
         }
+        // Walk constructed base types (and AllInterfaces for interfaces) while decoding signatures in ownerContext,
+        // because ECMA-335 MemberRef !n parameters always index the MemberRef parent's definition.
+        for (INamedTypeSymbol? t = definition; t is not null; t = t.BaseType)
+            if (FindMethod(t) is { } found) return OnConstructed(owner, found);
+        if (definition.TypeKind == TypeKind.Interface)
+            foreach (var iface in definition.AllInterfaces)
+                if (FindMethod(iface) is { } found) return OnConstructed(owner, found);
         // A member of System.Private.CoreLib the reference pack doesn't have (Debug.SetProvider, which System.Diagnostics.TraceSource
         // calls; string.GetRawStringData and the other internals the framework's own CoreLib IL calls): the corelib shadow that implements it.
         if (ShadowedMember(owner, definition, reference, name, arity, header) is { } shadowed) return shadowed;
@@ -900,7 +915,7 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     }
 
     /// <summary>The member of a (possibly constructed) type that corresponds to a definition's member.</summary>
-    private static ISymbol OnConstructed(INamedTypeSymbol owner, ISymbol definitionMember)
+    private ISymbol OnConstructed(INamedTypeSymbol owner, ISymbol definitionMember)
     {
         // An inherited member found on a base: look it up on the corresponding constructed base type.
         for (INamedTypeSymbol? t = owner; t is not null; t = t.BaseType)
@@ -916,7 +931,65 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
             match ??= t.TupleUnderlyingType?.GetMembers(definitionMember.Name).FirstOrDefault(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, definitionMember.OriginalDefinition));
             return match ?? throw new IlException($"member '{definitionMember.Name}' of '{t}' not found");
         }
+        // An inherited member found on an interface in definition.AllInterfaces: substitute owner's type arguments into the interface.
+        if (definitionMember.ContainingType is { TypeKind: TypeKind.Interface } iface)
+        {
+            var target = (INamedTypeSymbol)SubstituteOwnerTypeArguments(iface, IlGenericContext.TypeParametersOf(owner.OriginalDefinition), TypeArgumentsOf(owner));
+            if (SymbolEqualityComparer.Default.Equals(target, iface)) return definitionMember;
+            var match = target.GetMembers(definitionMember.Name).FirstOrDefault(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, definitionMember.OriginalDefinition));
+            return match ?? throw new IlException($"member '{definitionMember.Name}' of '{target}' not found");
+        }
         return definitionMember;
+    }
+
+    private static ImmutableArray<ITypeSymbol> TypeArgumentsOf(INamedTypeSymbol type)
+    {
+        if (type.ContainingType is null) return type.TypeArguments;
+        var count = 0;
+        for (var t = type; t is not null; t = t.ContainingType) count += t.TypeArguments.Length;
+        if (count == 0) return [];
+        if (count == type.TypeArguments.Length) return type.TypeArguments;
+        var chain = new List<INamedTypeSymbol>();
+        for (var t = type; t is not null; t = t.ContainingType) chain.Add(t);
+        var builder = ImmutableArray.CreateBuilder<ITypeSymbol>(count);
+        for (var i = chain.Count - 1; i >= 0; i--)
+            foreach (var a in chain[i].TypeArguments) builder.Add(a);
+        return builder.MoveToImmutable();
+    }
+
+    private ITypeSymbol SubstituteOwnerTypeArguments(ITypeSymbol type, ImmutableArray<ITypeSymbol> parameters, ImmutableArray<ITypeSymbol> arguments)
+    {
+        if (parameters.IsEmpty) return type;
+        for (var i = 0; i < parameters.Length; i++)
+            if (SymbolEqualityComparer.Default.Equals(type, parameters[i]))
+                return arguments[i];
+        switch (type)
+        {
+            case IArrayTypeSymbol arr:
+            {
+                var elem = SubstituteOwnerTypeArguments(arr.ElementType, parameters, arguments);
+                return ReferenceEquals(elem, arr.ElementType) ? arr : arr.IsSZArray ? Compilation.CreateArrayTypeSymbol(elem) : Compilation.CreateArrayTypeSymbol(elem, arr.Rank);
+            }
+            case IPointerTypeSymbol ptr:
+            {
+                var elem = SubstituteOwnerTypeArguments(ptr.PointedAtType, parameters, arguments);
+                return ReferenceEquals(elem, ptr.PointedAtType) ? ptr : Compilation.CreatePointerTypeSymbol(elem);
+            }
+            case INamedTypeSymbol named when named.IsGenericType:
+            {
+                var origArgs = TypeArgumentsOf(named);
+                var changed = false;
+                var newArgs = new ITypeSymbol[origArgs.Length];
+                for (var i = 0; i < origArgs.Length; i++)
+                {
+                    newArgs[i] = SubstituteOwnerTypeArguments(origArgs[i], parameters, arguments);
+                    if (!ReferenceEquals(newArgs[i], origArgs[i])) changed = true;
+                }
+                return changed ? Construct(named.OriginalDefinition, newArgs) : named;
+            }
+            default:
+                return type;
+        }
     }
 
     /// <summary>Type identity as metadata sees it: no tuple names, dynamic is object, nint is IntPtr.</summary>
@@ -951,8 +1024,8 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
                 return b is IArrayTypeSymbol ba && aa.Rank == ba.Rank && SameType(aa.ElementType, ba.ElementType);
             case IPointerTypeSymbol ap:
                 return b is IPointerTypeSymbol bp && SameType(ap.PointedAtType, bp.PointedAtType);
-            case IFunctionPointerTypeSymbol:
-                return b is IFunctionPointerTypeSymbol;
+            case IFunctionPointerTypeSymbol af:
+                return b is IFunctionPointerTypeSymbol bf && SameFunctionPointer(af.Signature, bf.Signature);
             case ITypeParameterSymbol:
                 return SymbolEqualityComparer.Default.Equals(a, b);
             case INamedTypeSymbol an when b is INamedTypeSymbol bn:
@@ -968,6 +1041,23 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
             default:
                 return SymbolEqualityComparer.Default.Equals(a, b);
         }
+    }
+
+    private static bool SameFunctionPointer(IMethodSymbol a, IMethodSymbol b)
+    {
+        if (a.CallingConvention != b.CallingConvention) return false;
+        if (a.UnmanagedCallingConventionTypes.Length != b.UnmanagedCallingConventionTypes.Length) return false;
+        foreach (var mod in a.UnmanagedCallingConventionTypes)
+            if (!b.UnmanagedCallingConventionTypes.Contains(mod, SymbolEqualityComparer.Default)) return false;
+        if ((a.RefKind != RefKind.None) != (b.RefKind != RefKind.None) || !SameType(a.ReturnType, b.ReturnType)) return false;
+        if (a.Parameters.Length != b.Parameters.Length) return false;
+        for (var i = 0; i < a.Parameters.Length; i++)
+        {
+            var ap = a.Parameters[i];
+            var bp = b.Parameters[i];
+            if ((ap.RefKind != RefKind.None) != (bp.RefKind != RefKind.None) || !SameType(ap.Type, bp.Type)) return false;
+        }
+        return true;
     }
 
     // ======================================================================================
@@ -1016,7 +1106,18 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
 
     public IlType GetPinnedType(IlType elementType) => elementType with { IsPinned = true };
 
-    public IlType GetModifiedType(IlType modifier, IlType unmodifiedType, bool isRequired) => unmodifiedType;
+    public IlType GetModifiedType(IlType modifier, IlType unmodifiedType, bool isRequired)
+    {
+        if (!isRequired && modifier.Type is INamedTypeSymbol mod && mod.Name.StartsWith("CallConv", StringComparison.Ordinal)
+            && mod.ContainingNamespace is { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
+            return unmodifiedType with
+            {
+                CallingConventionModifiers = unmodifiedType.CallingConventionModifiers.IsDefaultOrEmpty
+                    ? [mod]
+                    : unmodifiedType.CallingConventionModifiers.Add(mod),
+            };
+        return unmodifiedType;
+    }
 
     public IlType GetGenericInstantiation(IlType genericType, ImmutableArray<IlType> typeArguments) =>
         new(Construct((INamedTypeSymbol)genericType.Type, [.. typeArguments.Select(NoByRef)]));
@@ -1033,7 +1134,9 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         new(Compilation.CreateFunctionPointerTypeSymbol(
             signature.ReturnType.Type, signature.ReturnType.IsByRef ? RefKind.Ref : RefKind.None,
             [.. signature.ParameterTypes.Select(p => p.Type)], [.. signature.ParameterTypes.Select(p => p.IsByRef ? RefKind.Ref : RefKind.None)],
-            signature.Header.CallingConvention, []));
+            signature.Header.CallingConvention,
+            signature.Header.CallingConvention == SignatureCallingConvention.Unmanaged && !signature.ReturnType.CallingConventionModifiers.IsDefault
+                ? signature.ReturnType.CallingConventionModifiers : []));
 
     private static ITypeSymbol NoByRef(IlType type) =>
         type.IsByRef ? throw new IlException($"by-ref type '{type}' used as a type argument or element") : type.Type;

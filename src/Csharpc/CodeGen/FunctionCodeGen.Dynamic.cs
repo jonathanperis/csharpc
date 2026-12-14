@@ -52,13 +52,30 @@ public sealed partial class FunctionCodeGen
         var type = value.Type is { } t ? _subst.Apply(t) : throw CompileError.Unsupported("a typeless argument to a dynamic call", value);
         if (type is IPointerTypeSymbol or IFunctionPointerTypeSymbol)
             throw CompileError.Unsupported("Dynamic calls cannot be used in conjunction with pointers", value);
-        // A struct variable as receiver goes by reference, as csc passes it: the bound call mutates it.
+        // A writable struct variable as receiver goes by reference, as csc passes it: the bound call mutates it.
+        // Readonly fields (outside constructors), `in` parameters, and `ref readonly` locals go by value so the call
+        // runs on a defensive copy without mutating readonly storage.
         if (refKind == RefKind.None && role is DynamicRole.Receiver or DynamicRole.IndexReceiver or DynamicRole.InvokeReceiver
-            && type.IsValueType && value is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation)
+            && type.IsValueType && IsWritableDynamicReceiver(value))
             refKind = RefKind.Ref;
         call.Operands.Add(new DynamicOperand { Kind = DynamicOperandKind.Static, Role = role, Name = name, RefKind = refKind, Type = type });
         call.Values.Add(refKind != RefKind.None ? AddressOf(value) : EmitValue(value));
     }
+
+    private bool IsWritableDynamicReceiver(IOperation value) => value switch
+    {
+        ILocalReferenceOperation l => l.Local.RefKind is not (RefKind.In or RefKind.RefReadOnly),
+        IParameterReferenceOperation p => p.Parameter.RefKind is not (RefKind.In or RefKind.RefReadOnlyParameter),
+        IFieldReferenceOperation f => (!f.Field.IsReadOnly || IsInConstructorOf(f.Field))
+            && (f.Instance is null || !S(f.Field.ContainingType).IsValueType || IsWritableDynamicReceiver(f.Instance)),
+        IArrayElementReferenceOperation => true,
+        _ => false,
+    };
+
+    private bool IsInConstructorOf(IFieldSymbol field) =>
+        _method is { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor }
+        && field.IsStatic == (_method.MethodKind == MethodKind.StaticConstructor)
+        && SymbolEqualityComparer.Default.Equals(_method.ContainingType.OriginalDefinition, field.ContainingType.OriginalDefinition);
 
     /// <summary>An operand computed already: a dynamic value (object), or a value of static type <paramref name="staticType"/>.</summary>
     private static void AddDynamicValue(DynamicCall call, LLVMValueRef value, ITypeSymbol? staticType, DynamicRole role)
@@ -720,6 +737,19 @@ public sealed partial class FunctionCodeGen
                 catch (CompileError) { continue; }
                 compatible = _b.BinOp(LLVMOpcode.Or, compatible, _b.ICmp(LLVMIntPredicate.EQ, mt, baseMt));
             }
+        }
+        else if (other.Type is IArrayTypeSymbol arr)
+        {
+            var mapped = (IArrayTypeSymbol)S(arr);
+            var arrMt = mapped.IsSZArray ? _m.ArrayMethodTable(mapped.ElementType) : _m.MdArrayMethodTable(mapped);
+            // obj converts to arr, or arr converts to obj's runtime type (System.Object, System.Array, or a covariant array).
+            var forward = CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], obj, arrMt);
+            var dummy = NewTemp(L.Ptr, "dyn.refeq.arr");
+            _b.Store(arrMt, dummy);
+            var backward = CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], dummy, _b.Load(L.Ptr, obj));
+            compatible = _b.BinOp(LLVMOpcode.Or,
+                _b.ICmp(LLVMIntPredicate.NE, forward, LlvmContext.Null(L.Ptr)),
+                _b.ICmp(LLVMIntPredicate.NE, backward, LlvmContext.Null(L.Ptr)));
         }
         else return; // interfaces, value types: bound as object already reports what the binder does
         _b.CondBr(compatible, ok, fail);

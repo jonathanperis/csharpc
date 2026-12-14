@@ -81,13 +81,14 @@ public sealed partial class FunctionCodeGen
         }
         // `box T; callvirt IFace::M` once T is known (the framework's AppendFormattedWithTempSpace<T>: ((ISpanFormattable)value).TryFormat): the
         // target is T's implementation, called as `constrained. T callvirt` would, not a look-up of the boxed value's interface table.
-        if (op == ILOpCode.Callvirt && constrained is null && receiver is { Kind: IlKind.Ref, Unboxed: { Type: { } boxedType } boxedEntry } && !boxedEntry.Value.IsNull
+        // Pass the heap box's payload pointer (offset 8, matching Box and BOX_PAYLOAD) so mutations on boxed mutable structs update the box in place.
+        if (op == ILOpCode.Callvirt && constrained is null && receiver is { Kind: IlKind.Ref, Value.IsNull: false, Unboxed: { Type: { } boxedType } }
             && method.ContainingType.TypeKind == TypeKind.Interface && !(method.IsGenericMethod && _m.IsCanonDependentMethod(S(method)))
             && S(boxedType) is { IsValueType: true } boxedValue && !TypeMapper.IsNullable(boxedValue) && !_m.IsCanonDependent(boxedValue)
             && ImplementsInterface(boxedValue, (INamedTypeSymbol)S(method.ContainingType)))
         {
-            var home = Spill(IlTyped(boxedEntry, boxedValue));
-            if (IlInvoke(method, new IlEntry(IlKind.ByRef, home, boxedValue), args, isVirtual: true, boxedValue) is { } direct) stack.Push(direct);
+            var payload = _b.InBoundsGep(L.I8, receiver.Value.Value, [L.ConstInt(T.NativeInt, 8)]);
+            if (IlInvoke(method, new IlEntry(IlKind.ByRef, payload, boxedValue), args, isVirtual: true, boxedValue) is { } direct) stack.Push(direct);
             return;
         }
         if (IlInvoke(method, receiver, args, isVirtual: op == ILOpCode.Callvirt, constrained) is { } result) stack.Push(result);
@@ -313,14 +314,24 @@ public sealed partial class FunctionCodeGen
         static bool IsSpecialOwnerName(string name) => name is "CoreIntrinsics" or "Vector" or "Vector64" or "Vector128" or "Vector256" or "Vector512"
             or "RuntimeHelpers" or "Type" or "TypeInfo" or "MemberInfo" or "ICustomAttributeProvider"
             or "MethodBase" or "MethodInfo" or "PropertyInfo" or "FieldInfo" or "EventInfo" or "ConstructorInfo" or "ParameterInfo"
-            or "Assembly" or "Module" or "Array" or "CustomAttributeData" or "Attribute" or "Unsafe" or "MemoryMarshal" or "Marshal"
+            or "Assembly" or "Module" or "Array" or "CustomAttributeData" or "CustomAttributeExtensions" or "Attribute" or "Unsafe" or "MemoryMarshal" or "Marshal"
             or "Tuple" or "ValueTuple" or "StringBuilder" or "AppendInterpolatedStringHandler" or "Console" or "Exception" or "ConfigurationBinder"
             or "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate"
             or "EqualityComparer" or "Comparer" or "EqualityComparerImpl" or "ComparerImpl"
             or "DefaultEqualityComparer" or "DefaultComparer";
-        if (IsSpecialOwnerName(origOwner.Name) || IsSpecialOwnerName(owner.Name)) return false;
-        if (origOwner.ContainingNamespace?.Name is "X86" or "Arm" or "Intrinsics" || owner.ContainingNamespace?.Name is "X86" or "Arm" or "Intrinsics") return false;
-        if (receiver is { Type: INamedTypeSymbol recNamed } && (IsSpecialOwnerName(recNamed.Name) || _m.SharedGenericsInfo.IsMarker(S(recNamed)))) return false;
+        static bool IsMemberInfoSubclass(INamedTypeSymbol t)
+        {
+            for (var b = t.BaseType; b is not null; b = b.BaseType)
+                if (b.Name == "MemberInfo" && b.ContainingNamespace is { Name: "Reflection", ContainingNamespace.Name: "System" })
+                    return true;
+            return false;
+        }
+        if (IsSpecialOwnerName(origOwner.Name) || IsSpecialOwnerName(owner.Name)
+            || IsMemberInfoSubclass(origOwner) || IsMemberInfoSubclass(owner)) return false;
+        if (origOwner.ContainingNamespace?.Name is "X86" or "Arm" or "Wasm" or "Intrinsics"
+            || owner.ContainingNamespace?.Name is "X86" or "Arm" or "Wasm" or "Intrinsics") return false;
+        if (receiver is { Type: INamedTypeSymbol recNamed }
+            && (IsSpecialOwnerName(recNamed.Name) || IsMemberInfoSubclass(recNamed) || _m.SharedGenericsInfo.IsMarker(S(recNamed)))) return false;
         if (args is [{ Constant: string }, ..] && IsGetTypeByName(method)) return false;
         if (mapped.Parameters.Length > 0 && mapped.Parameters[^1].Type.Name == "StringComparison" && CoreLib.IsCoreLib(mapped) && IsStringComparison(mapped.Parameters[^1].Type)) return false;
         if (IsDefaultComparerGetter(mapped)) return false;
@@ -486,8 +497,9 @@ public sealed partial class FunctionCodeGen
         LLVMValueRef? result = name switch
         {
             "op_UnaryPlus" => v,
-            "op_UnaryNegation" when t.SpecialType == SpecialType.System_Decimal => DecimalNegate(v),
-            "op_UnaryNegation" => v.Type.IsFloatingPoint ? _b.FNeg(v) : _b.Neg(v),
+            "op_UnaryNegation" or "op_CheckedUnaryNegation" when t.SpecialType == SpecialType.System_Decimal => DecimalNegate(v),
+            "op_UnaryNegation" or "op_CheckedUnaryNegation" when v.Type.IsFloatingPoint => _b.FNeg(v),
+            "op_UnaryNegation" => _b.Neg(v),
             "op_CheckedUnaryNegation" when v.Type.IsInteger => CheckedArithmetic("sub", L.ConstInt(v.Type, 0), v, TypeMapper.IsSigned(t)),
             "op_OnesComplement" or "op_LogicalNot" when v.Type.IsInteger => _b.Not(v),
             "op_Increment" or "op_CheckedIncrement" => Arithmetic(BinaryOperatorKind.Add, v, One(), t, t, IlAt(), name.Contains("Checked")),
@@ -645,8 +657,12 @@ public sealed partial class FunctionCodeGen
             && IlUnsafeCall(method, args) is { } unsafeResult) return unsafeResult;
         if (ownerShortName == "AsyncHelpers" && owner.ContainingNamespace is { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }
             && IlRuntimeAsyncCall(method, args) is { } awaited) return awaited;
-        // EventSource.IsEnabled() with event sources turned off: false, without the call (its receiver has been evaluated).
-        if (receiver is not null && DisabledEventSourceIsEnabled(method) is { } disabled) return I4(disabled ? 1 : 0) with { Constant = disabled ? 1 : 0 };
+        // EventSource.IsEnabled() with event sources turned off: false, without the call (preserving receiver null check).
+        if (receiver is { } esReceiver && DisabledEventSourceIsEnabled(method) is { } disabled)
+        {
+            if (!esReceiver.NonNull) NullCheck(IlRef(esReceiver));
+            return I4(disabled ? 1 : 0) with { Constant = disabled ? 1 : 0 };
+        }
         if (args.Length == 0 && receiver is null && FeatureSwitchValue(method) is { } feature)
         {
             // A guard whose value is fixed but whose getter still checks something (QUIC: stops the program where
