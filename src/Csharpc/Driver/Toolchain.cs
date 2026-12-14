@@ -368,7 +368,10 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             return;
         }
         var pie = !options.Static && hosting?.Shared != true;
-        Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, "-Wl,--push-state,--as-needed", "-lm", "-Wl,--pop-state", "-pthread", .. LinkFlags(triple, nativeInputs), .. Hardening.LinkFlags(options.Hardening, SegmentOrderFile(), pie), .. exports, .. exportsFile, .. sanitize, "-o", output]);
+        // ELF --as-needed ignores weak undefined symbols (STB_WEAK), so [DllImport("libm.so.6")] extern_weak
+        // P/Invokes would fail to pull DT_NEEDED: libm.so.6 unless -lm is linked unconditionally when weakImports exist.
+        string[] libm = weakImports is { Count: > 0 } ? ["-lm"] : ["-Wl,--push-state,--as-needed", "-lm", "-Wl,--pop-state"];
+        Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, .. libm, "-pthread", .. LinkFlags(triple, nativeInputs), .. Hardening.LinkFlags(options.Hardening, SegmentOrderFile(), pie), .. exports, .. exportsFile, .. sanitize, "-o", output]);
     }
 
     /// <summary>
@@ -493,13 +496,27 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     private static bool HasCustomSysroot(IReadOnlyList<string>? nativeInputs)
     {
         if (nativeInputs is null) return false;
-        foreach (var arg in nativeInputs)
-            if (arg.StartsWith("--sysroot", StringComparison.Ordinal)
-                || arg == "-isysroot"
-                || arg.StartsWith("-Wl,--sysroot", StringComparison.Ordinal)
-                || arg.StartsWith("-Wl,--dynamic-linker", StringComparison.Ordinal)
-                || arg.StartsWith("-Wl,-I", StringComparison.Ordinal))
+        static bool IsCustomLinkerOption(string tok) =>
+            tok == "--sysroot" || tok.StartsWith("--sysroot=", StringComparison.Ordinal)
+            || tok == "--dynamic-linker" || tok.StartsWith("--dynamic-linker=", StringComparison.Ordinal)
+            || tok == "-dynamic-linker" || tok.StartsWith("-dynamic-linker=", StringComparison.Ordinal)
+            || tok.StartsWith("-I", StringComparison.Ordinal);
+
+        for (var i = 0; i < nativeInputs.Count; i++)
+        {
+            var arg = nativeInputs[i];
+            if (arg.StartsWith("--sysroot", StringComparison.Ordinal) || arg == "-isysroot")
                 return true;
+            if (arg.StartsWith("-Wl,", StringComparison.Ordinal))
+            {
+                foreach (var tok in arg[4..].Split(','))
+                    if (IsCustomLinkerOption(tok)) return true;
+            }
+            else if (arg == "-Xlinker" && i + 1 < nativeInputs.Count)
+            {
+                if (IsCustomLinkerOption(nativeInputs[i + 1])) return true;
+            }
+        }
         return false;
     }
 
