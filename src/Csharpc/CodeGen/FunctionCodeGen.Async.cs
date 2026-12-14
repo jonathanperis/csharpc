@@ -283,7 +283,7 @@ public sealed partial class FunctionCodeGen
         {
             var v = EmitValue(value);
             if (coro.Kind == CoroutineKind.Async && coro.ValueType is { } resultType)
-                StoreValue(ToStorage(Coerce(v, TypeOf(value), resultType), resultType), PromisePayload);
+                StorePayload(Coerce(v, TypeOf(value), resultType), PromisePayload, resultType);
         }
         _b.Br(ThroughFinally(branch, coro.Complete)); // (and out of the trys with filter records)
     }
@@ -297,7 +297,7 @@ public sealed partial class FunctionCodeGen
         var valueType = TypeOf(value);
         var v = Coerce(EmitValue(value), valueType, elementType);
         if (valueType is { IsValueType: true } && elementType.IsReferenceType) v = Box(v, valueType, value);
-        StoreValue(ToStorage(v, elementType), PromisePayload);
+        StorePayload(v, PromisePayload, elementType);
         _b.Store(L.ConstInt(L.I32, 1), _b.InBoundsGep(L.I8, coro.Promise, [L.ConstInt(L.I64, IteratorStateOffset)]));
         LLVMValueRef? save = null;
         if (coro.Kind == CoroutineKind.AsyncIterator)
@@ -429,7 +429,7 @@ public sealed partial class FunctionCodeGen
     {
         if (resultType is null || resultType.SpecialType == SpecialType.System_Void) return default;
         var payload = CallRuntime("csrt_task_result_ptr", L.Ptr, [L.Ptr], task);
-        if (T.Target.SizeOf(T.Storage(resultType)) <= ZeroPayloadSize) return LoadValue(payload, resultType);
+        if (T.Target.SizeOf(T.Storage(resultType)) <= ZeroPayloadSize) return LoadPayload(payload, resultType);
         // A null task (default(ValueTask<T>)) reads csrt's zeroed payload, which is only ZeroPayloadSize bytes:
         // a larger default result is built here instead of reading past it.
         var isNull = _b.ICmp(LLVMIntPredicate.EQ, task, LlvmContext.Null(L.Ptr));
@@ -438,7 +438,7 @@ public sealed partial class FunctionCodeGen
         var entry = _b.InsertBlock;
         _b.CondBr(isNull, join, fromTask);
         _b.PositionAtEnd(fromTask);
-        var loaded = LoadValue(payload, resultType);
+        var loaded = LoadPayload(payload, resultType);
         var loadedEnd = _b.InsertBlock;
         _b.Br(join);
         _b.PositionAtEnd(join);
@@ -477,7 +477,7 @@ public sealed partial class FunctionCodeGen
         if (resultType is null) return CallRuntime("csrt_task_completed_task", L.Ptr, []);
         var task = CallRuntime("csrt_task_new", L.Ptr, [L.I32], L.ConstInt(L.I32, (long)T.Target.SizeOf(T.Storage(resultType))));
         StampTaskResult(task, resultType);
-        StoreValue(ToStorage(value, resultType), _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]));
+        StorePayload(value, _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]), resultType);
         CallRuntime("csrt_task_complete", L.Void, [L.Ptr], task);
         return task;
     }
@@ -501,7 +501,7 @@ public sealed partial class FunctionCodeGen
             _b.Store(L.ConstInt(L.I8, 0), result);
             _b.CondBr(already, done, pending);
             _b.PositionAtEnd(pending);
-            StoreValue(ToStorage(value.Value, type), _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]));
+            StorePayload(value.Value, _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]), type);
             CallRuntime("csrt_task_complete", L.Void, [L.Ptr], task);
             _b.Store(L.ConstInt(L.I8, 1), result);
             _b.Br(done);
@@ -510,7 +510,7 @@ public sealed partial class FunctionCodeGen
         }
         _b.CondBr(already, done, pending); // completed: csrt_task_complete below throws InvalidOperationException
         _b.PositionAtEnd(pending);
-        StoreValue(ToStorage(value.Value, type), _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]));
+        StorePayload(value.Value, _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]), type);
         _b.Br(done);
         _b.PositionAtEnd(done);
         CallRuntime("csrt_task_complete", L.Void, [L.Ptr], task);
@@ -527,7 +527,7 @@ public sealed partial class FunctionCodeGen
         var del = _b.Load(L.Ptr, _b.InBoundsGep(L.I8, pack, [L.ConstInt(L.I64, (long)T.PointerSize)]), "del");
         var task = _b.Load(L.Ptr, _b.InBoundsGep(L.I8, pack, [L.ConstInt(L.I64, 2 * (long)T.PointerSize)]), "task");
         var value = InvokeDelegate0(del, T.Value(resultType));
-        StoreValue(ToStorage(value, resultType), _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]));
+        StorePayload(value, _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]), resultType);
         _b.RetVoid();
         Finish();
     }

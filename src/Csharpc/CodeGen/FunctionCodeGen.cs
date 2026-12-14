@@ -51,6 +51,8 @@ public sealed partial class FunctionCodeGen
         public Dictionary<CaptureId, PropertyCapture> PropertyCaptures { get; } = [];
         /// <summary>Lvalue captures of covariance-checked array elements: a slot holding the array, and its static type.</summary>
         public Dictionary<CaptureId, (LLVMValueRef Slot, IArrayTypeSymbol Type)> CapturedArrays { get; } = [];
+        /// <summary>Captured array lvalues produced by a `ref` expression (e.g. `c ? ref a[0] : ref b[0]`): writable consumption requires exact element type.</summary>
+        public HashSet<CaptureId> RefCapturedArrays { get; } = [];
         /// <summary>Captures holding a foreach enumerator -> the (unsubstituted) enumerable type, if it may be an array.</summary>
         public Dictionary<CaptureId, ITypeSymbol> ArrayEnumerators { get; } = [];
         /// <summary>Per finally region: the continuation selector and where each value resumes.</summary>
@@ -414,7 +416,8 @@ public sealed partial class FunctionCodeGen
             : new ClosureAnalysis(graph, _method?.OriginalDefinition, _m).Root;
         _m.EnqueueNested(state.Closure, _subst);
         ScanRegions(graph, graph.Root);
-        FindLvalueCaptures(graph, state.LvalueCaptures);
+        FindLvalueCaptures(graph, state.LvalueCaptures, _method is { RefKind: not RefKind.None });
+        PreallocateCapturedArrays(graph, state);
         FindArrayEnumerators(graph, state.ArrayEnumerators);
 
         foreach (var block in graph.Blocks)
@@ -474,7 +477,7 @@ public sealed partial class FunctionCodeGen
     /// the *target* before the branches to preserve evaluation order, then assigns through the
     /// capture. Those captures must alias the location, so we find them up front.
     /// </summary>
-    private static void FindLvalueCaptures(ControlFlowGraph graph, HashSet<CaptureId> result)
+    private static void FindLvalueCaptures(ControlFlowGraph graph, HashSet<CaptureId> result, bool returnsByRef = false)
     {
         foreach (var block in graph.Blocks)
         {
@@ -484,6 +487,7 @@ public sealed partial class FunctionCodeGen
                 var target = op switch
                 {
                     ISimpleAssignmentOperation { IsRef: true, Value: IFlowCaptureReferenceOperation source } => source, // `ref (c ? ref a : ref b)`
+                    IReturnOperation { ReturnedValue: IFlowCaptureReferenceOperation ret } when returnsByRef => ret,
                     IAssignmentOperation a => a.Target,
                     IIncrementOrDecrementOperation i => i.Target,
                     IArgumentOperation { Parameter.RefKind: not RefKind.None } arg => arg.Value,
@@ -740,8 +744,9 @@ public sealed partial class FunctionCodeGen
         if (operation is IFlowCaptureOperation { Value.Type: not null } lvalue && _cfg!.LvalueCaptures.Contains(lvalue.Id))
         {
             var address = CaptureLvalueAddress(lvalue);
-            _cfg.Captures[lvalue.Id] = (_allocas.Alloca(L.Ptr, "capture.addr"), TypeOf(lvalue.Value));
-            _b.Store(address, _cfg.Captures[lvalue.Id].Slot);
+            if (!TryGetCapture(lvalue.Id, out var existing))
+                existing = _cfg.Captures[lvalue.Id] = (_allocas.Alloca(L.Ptr, "capture.addr"), TypeOf(lvalue.Value));
+            _b.Store(address, existing.Slot);
             return;
         }
         if (operation is IFlowCaptureOperation capture)
@@ -792,6 +797,25 @@ public sealed partial class FunctionCodeGen
         type.SpecialType == SpecialType.System_Boolean && value.Type.IntWidth == 1 ? _b.Cast(LLVMOpcode.ZExt, value, L.I8) : value;
 
     internal void StoreValue(LLVMValueRef storageValue, LLVMValueRef address) => TagDataAccess(_b.Store(storageValue, address), address);
+
+    /// <summary>Alignment guaranteed at an object's payload offset (box +8, task +56): at most the pointer size.</summary>
+    private uint PayloadAlignment(ITypeSymbol type) =>
+        Math.Min(T.Target.AlignOf(T.Storage(type)), (uint)T.PointerSize);
+
+    internal LLVMValueRef LoadPayload(LLVMValueRef address, ITypeSymbol type)
+    {
+        var value = _b.Load(T.Storage(type), address);
+        Native.LLVMSetAlignment(value, PayloadAlignment(type));
+        TagDataAccess(value, address);
+        return type.SpecialType == SpecialType.System_Boolean ? _b.Cast(LLVMOpcode.Trunc, value, L.I1) : value;
+    }
+
+    internal void StorePayload(LLVMValueRef value, LLVMValueRef address, ITypeSymbol type)
+    {
+        var store = _b.Store(ToStorage(value, type), address);
+        Native.LLVMSetAlignment(store, PayloadAlignment(type));
+        TagDataAccess(store, address);
+    }
 
     internal LLVMValueRef LocalSlot(ILocalSymbol local)
     {

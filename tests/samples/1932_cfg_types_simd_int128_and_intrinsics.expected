@@ -1,0 +1,52 @@
+ev.del: False False False
+ev.type: True True True
+ev.eq: True False True
+ev.str: System.EventArgs
+oom.md: True (OutOfMemoryException)
+tuple: True True True True True
+idxrng: True True True True
+dim: dim:7 True dim2:9 custom:9
+lval.assign: 42 99
+lval.ref: 100 200
+cov.rhs: ok
+cov.tern.assign: True (ArrayTypeMismatchException)
+cov.tern.paren: True (ArrayTypeMismatchException)
+cov.tern.ref: True (ArrayTypeMismatchException)
+cov.tern.ro: ok
+cov.mix.arr: True (ArrayTypeMismatchException)
+cov.mix.loc: 123
+nullref.init: True
+nullref.set: False 100
+nullref.reset: True
+vec4: 2,4,6,8 qdot=30 pdot=21
+box.v128: 10,20,30,40
+box.i128: True
+task.v128: 40 11,44 7 True
+md.v128: 0 1,7
+gadr.v128: 7,10
+i128.add: True (OverflowException)
+i128.sub: True (OverflowException)
+i128.mul: True (OverflowException)
+i128.mul.min_m1: True (OverflowException)
+i128.mul.2p127: True (OverflowException)
+i128.div: True (OverflowException)
+u128.add: True (OverflowException)
+u128.sub: True (OverflowException)
+u128.mul: True (OverflowException)
+u128.mul.hi: True (OverflowException)
+i128.ok: 123 150 True True True True True
+enum.same: True False
+enum.diff32: True (ArgumentException)
+enum.diff64: True (ArgumentException)
+str.valid: ok "bcd"
+str.len0: ok ""
+str.neg_start: ArgumentOutOfRangeException
+str.neg_start_len0: ArgumentOutOfRangeException
+str.neg_len: ArgumentOutOfRangeException
+str.null_len0: ok ""
+str.null_start_len0: ok ""
+str.null_len1: ArgumentOutOfRangeException
+p1,s2,l3,eval:ArgumentOutOfRangeException
+dyn: 7:hi yo:9 True True
+rt.i1: True False
+rt.u1: 1 0

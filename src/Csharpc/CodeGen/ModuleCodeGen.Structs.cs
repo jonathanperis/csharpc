@@ -555,10 +555,43 @@ public sealed partial class ModuleCodeGen
     {
         var key = (type, member);
         if (_structInterfaceSlotCache.TryGetValue(key, out var cached)) return cached;
-        var fn = type.FindImplementationForInterfaceMember(member) is IMethodSymbol impl && !impl.IsAbstract
-            && (IsUserMethod(impl) || (IsPointerLibraryStruct(type) && !SymbolEqualityComparer.Default.Equals(CoreLib.Map(impl), impl)))
-            ? UnboxingThunk(impl, slot: true)
-            : LlvmContext.Null(Llvm.Ptr);
+        var impl = type.FindImplementationForInterfaceMember(member) as IMethodSymbol;
+        LLVMValueRef fn;
+        if (impl is null)
+        {
+            // Unoverridden default interface method: takes the boxed object directly (no unboxing thunk).
+            fn = !member.IsAbstract && IsUserMethod(member) ? SlotFunction(member) : LlvmContext.Null(Llvm.Ptr);
+        }
+        else if (impl.IsAbstract)
+        {
+            fn = LlvmContext.Null(Llvm.Ptr);
+        }
+        else if (impl.ContainingType.TypeKind == TypeKind.Interface)
+        {
+            // Interface DIM (including re-implementations on a derived interface): takes the boxed object directly.
+            fn = IsUserMethod(impl) ? SlotFunction(impl) : LlvmContext.Null(Llvm.Ptr);
+        }
+        else if (impl.ContainingType.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType)
+        {
+            // Interface slot satisfied by an inherited System.Object / System.ValueType virtual method
+            // (e.g. `interface I { string ToString(); }`): reuse the struct's boxed virtual object slot.
+            var objectSlots = EmitStructObjectSlots(GetStructLayout(type));
+            fn = (impl.Name, impl.Parameters.Length) switch
+            {
+                ("ToString", 0) => objectSlots[ClassLayout.ToStringSlot],
+                ("Equals", 1) => objectSlots[ClassLayout.EqualsSlot],
+                ("GetHashCode", 0) => objectSlots[ClassLayout.GetHashCodeSlot],
+                _ => LlvmContext.Null(Llvm.Ptr),
+            };
+        }
+        else if (IsUserMethod(impl) || (IsPointerLibraryStruct(type) && !SymbolEqualityComparer.Default.Equals(CoreLib.Map(impl), impl)))
+        {
+            fn = UnboxingThunk(impl, slot: true);
+        }
+        else
+        {
+            fn = LlvmContext.Null(Llvm.Ptr);
+        }
         return _structInterfaceSlotCache[key] = fn;
     }
 
@@ -657,11 +690,13 @@ public sealed partial class ModuleCodeGen
     public LLVMValueRef TupleMethodTable(INamedTypeSymbol tuple, FunctionCodeGen _)
     {
         if (IsCanonDependent(tuple)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
+        tuple = (INamedTypeSymbol)TypeSubstitution.EraseTupleNames(tuple, Compilation);
         if (_tupleMethodTables.TryGetValue(tuple, out var existing)) return existing;
         var index = _tupleMethodTables.Count;
         var mtType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.I32, LlvmContext.Array(Llvm.Ptr, ClassLayout.ObjectSlotCount));
         var global = Module.AddGlobal($"__tuple{index}_MT", mtType, constant: true, linkage: LLVMLinkage.Internal);
         _tupleMethodTables[tuple] = global;
+        RegisterTypeMethodTable(global, tuple);
         LoweredFunction Make(string name, LLVMTypeRef ret, params LLVMTypeRef[] ps)
         {
             var type = Llvm.FunctionType(ret, ps);
@@ -699,6 +734,8 @@ public sealed partial class ModuleCodeGen
         var mtType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.I32, LlvmContext.Array(Llvm.Ptr, ClassLayout.ObjectSlotCount));
         var global = Module.AddGlobal($"__{name}_MT", mtType, constant: true, linkage: LLVMLinkage.Internal);
         _indexRangeMethodTables[isRange] = global;
+        var symbol = Compilation.GetTypeByMetadataName("System." + name)!;
+        RegisterTypeMethodTable(global, symbol);
         LoweredFunction Make(string suffix, LLVMTypeRef ret, params LLVMTypeRef[] ps)
         {
             var type = Llvm.FunctionType(ret, ps);
@@ -709,7 +746,6 @@ public sealed partial class ModuleCodeGen
         var toString = Make("ToString", Llvm.Ptr, Llvm.Ptr);
         var equals = Make("Equals", Llvm.I1, Llvm.Ptr, Llvm.Ptr);
         var hash = Make("GetHashCode", Llvm.I32, Llvm.Ptr);
-        var symbol = Compilation.GetTypeByMetadataName("System." + name)!;
         var size = 8 + Types.Target.SizeOf(Types.Value(symbol));
         Native.LLVMSetInitializer(global, Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), CString("System." + name),
             Llvm.ConstInt(Llvm.I32, (long)size), Llvm.ConstInt(Llvm.I32, 8 | 64 /* CSRT_MT_NO_REFERENCES | CSRT_MT_VALUE_TYPE */), LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),

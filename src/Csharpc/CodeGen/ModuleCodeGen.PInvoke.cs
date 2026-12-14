@@ -189,7 +189,8 @@ public sealed partial class ModuleCodeGen
         }
         // WASI has no dynamic loading: libc/libm (wasi-libc, linked statically) and the runtime bind
         // directly; any other library fails to load at the call, with .NET's DllNotFoundException.
-        var nativeAttributes = NativeAttributes(parameters, retKind, method, sret, retStruct);
+        var nativeAttributes = NativeAttributes(parameters, retKind, method, sret, retStruct, nativeRet);
+        var isStrongDirect = coreLibSystemImport || shim || directPInvoke || nativeContract || libcQCall || Types.Target.IsWasm;
         LLVMValueRef native = default;
         if (direct && swiftThunk is null)
         {
@@ -203,8 +204,14 @@ public sealed partial class ModuleCodeGen
                 // then binds them all to the null default instead of the UCRT import).
                 // Not on wasm either: wasm-ld doesn't extract archive members (wasi-libc) for weak references,
                 // so a weak getenv would stay undefined; a symbol wasi-libc lacks is a link error instead.
-                if (!coreLibSystemImport && !shim && !directPInvoke && !nativeContract && !libcQCall && !Types.Target.IsWasm) Native.LLVMSetLinkage(native, (LLVMLinkage)12 /* LLVMExternalWeakLinkage */);
+                if (!isStrongDirect) Native.LLVMSetLinkage(native, (LLVMLinkage)12 /* LLVMExternalWeakLinkage */);
                 foreach (var (index, attribute) in nativeAttributes) Native.LLVMAddAttributeAtIndex(native, index, attribute);
+            }
+            else if (isStrongDirect && Native.LLVMGetLinkage(native) == (LLVMLinkage)12)
+            {
+                // Upgrade a prior weak declaration to a strong external reference so archive extraction
+                // pulls the symbol in and this strong caller skips the weak null check.
+                Native.LLVMSetLinkage(native, LLVMLinkage.External);
             }
         }
 
@@ -257,7 +264,8 @@ public sealed partial class ModuleCodeGen
                     args.Add(value);
                     break;
                 case ParamKind.Bool:
-                    args.Add(b.Cast(LLVMOpcode.ZExt, value, p.NativeTypes[0]));
+                    // UnmanagedType.VariantBool (2 bytes): VARIANT_TRUE is -1 (0xFFFF), VARIANT_FALSE is 0.
+                    args.Add(b.Cast(p.BoolSize == 2 ? LLVMOpcode.SExt : LLVMOpcode.ZExt, value, p.NativeTypes[0]));
                     break;
                 case ParamKind.Char:
                     args.Add(p.Unicode ? value : b.Cast(LLVMOpcode.Trunc, value, Llvm.I8));
@@ -304,9 +312,14 @@ public sealed partial class ModuleCodeGen
                 {
                     // Register-passed struct: split into the scalars the C ABI passes (System V eightbytes,
                     // or the single i64 / [2 x i64] / HFA array clang uses for AAPCS64).
-                    var slot = b.Alloca(LargerOf(p.StructType, CoercedStruct(p.NativeTypes)), "abi");
-                    b.Store(value, slot);
                     var coerced = CoercedStruct(p.NativeTypes);
+                    var slotType = LargerOf(p.StructType, coerced);
+                    var slot = b.Alloca(slotType, "abi");
+                    // Zero-initialize when the coerced register type is wider than the struct (e.g. AAPCS64
+                    // i64/[2 x i64] for a 1..7 or 9..15 byte struct) so uninitialized stack bytes never leak.
+                    if (Types.Target.SizeOf(slotType) > Types.Target.SizeOf(p.StructType))
+                        b.Store(LlvmContext.Null(slotType), slot);
+                    b.Store(value, slot);
                     for (var k = 0; k < p.NativeTypes.Length; k++)
                         args.Add(b.Load(p.NativeTypes[k], b.StructGep(coerced, slot, (uint)k)));
                     break;
@@ -337,7 +350,12 @@ public sealed partial class ModuleCodeGen
         if (!direct)
         {
             var cache = Module.AddGlobal($"__pinvoke_cache{_pinvokeCounter}", Llvm.Ptr, LlvmContext.Null(Llvm.Ptr), linkage: LLVMLinkage.Internal);
+            var ptrAlign = (uint)Types.PointerSize;
+            Native.LLVMSetAlignment(cache, ptrAlign);
             var cached = b.Load(Llvm.Ptr, cache, "fnptr");
+            Native.LLVMSetOrdering(cached, LLVMAtomicOrdering.Acquire);
+            Native.LLVMSetAlignment(cached, ptrAlign);
+            var entryEnd = b.InsertBlock;
             var resolve = b.AppendBlock(stub, "resolve");
             var call = b.AppendBlock(stub, "call");
             b.CondBr(b.ICmp(LLVMIntPredicate.EQ, cached, LlvmContext.Null(Llvm.Ptr)), resolve, call);
@@ -346,10 +364,16 @@ public sealed partial class ModuleCodeGen
             var declaringAssembly = AssemblyOf(method.ContainingType);
             var resolved = b.Call(resolver.Type, resolver.Fn,
                 [CString(library), CString(entry), declaringAssembly is null ? LlvmContext.Null(Llvm.Ptr) : CString(declaringAssembly)]);
-            b.Store(resolved, cache);
+            var store = b.Store(resolved, cache);
+            Native.LLVMSetOrdering(store, LLVMAtomicOrdering.Release);
+            Native.LLVMSetAlignment(store, ptrAlign);
+            var resolveEnd = b.InsertBlock;
             b.Br(call);
             b.PositionAtEnd(call);
-            callee = b.Load(Llvm.Ptr, cache, "fn");
+            var phi = b.Phi(Llvm.Ptr, "fn");
+            IrBuilder.AddIncoming(phi, cached, entryEnd);
+            IrBuilder.AddIncoming(phi, resolved, resolveEnd);
+            callee = phi;
         }
         // libobjc's message-send functions: ObjectiveCMarshal.SetMessageSendCallback overrides them (ModuleCodeGen.PInvoke).
         var msgSendKind = Types.Target.IsDarwin ? ObjcMessageSendKind(library, entry) : -1;
@@ -435,7 +459,7 @@ public sealed partial class ModuleCodeGen
     /// the call instruction too: LLVM lowers a call from its call-site attributes and only falls back to
     /// the callee's when it calls a known function, which a dlsym'd pointer is not.</summary>
     private List<(uint Index, LLVMAttributeRef Attribute)> NativeAttributes(List<NativeParam> parameters, ParamKind retKind,
-        IMethodSymbol method, bool sret, LLVMTypeRef retStruct)
+        IMethodSymbol method, bool sret, LLVMTypeRef retStruct, LLVMTypeRef nativeRet = default)
     {
         List<(uint, LLVMAttributeRef)> attributes = [];
         LLVMAttributeRef Enum(string name, ulong value = 0) =>
@@ -456,14 +480,31 @@ public sealed partial class ModuleCodeGen
             else if (p.Kind == ParamKind.Struct && Types.Target.IsAArch64 && !Types.Target.IsDarwin)
                 attributes.Add((index, Enum("alignstack", 8)));
             else if (p.NativeTypes.Length == 1 && p.NativeTypes[0].IsInteger && p.NativeTypes[0].IntWidth < 32)
-                attributes.Add((index, Enum(p.Kind == ParamKind.Direct && TypeMapper.IsSigned(p.Type) ? "signext" : "zeroext")));
+            {
+                var paramSigned = p.Kind == ParamKind.Direct ? TypeMapper.IsSigned(p.Type)
+                    : p.Kind == ParamKind.Bool && p.BoolSize == 2; // VARIANT_BOOL is signed short
+                attributes.Add((index, Enum(paramSigned ? "signext" : "zeroext")));
+            }
             index += (uint)p.NativeTypes.Length;
         }
-        if (!method.ReturnsVoid && retKind is ParamKind.Direct or ParamKind.Bool or ParamKind.Char
-            && Types.Value(method.ReturnType) is { IsInteger: true } rt && rt.IntWidth < 32 && retKind == ParamKind.Direct)
-            attributes.Add((0, Enum(TypeMapper.IsSigned(method.ReturnType) ? "signext" : "zeroext")));
+        if (!method.ReturnsVoid && retKind is ParamKind.Direct or ParamKind.Bool or ParamKind.Char)
+        {
+            var rt = !nativeRet.IsNull ? nativeRet
+                : retKind == ParamKind.Bool ? Llvm.IntType(BoolMarshalSize(method.GetReturnTypeAttributes()) * 8)
+                : Types.Value(method.ReturnType);
+            if (rt is { IsInteger: true, IntWidth: < 32 })
+            {
+                var retSigned = retKind == ParamKind.Direct ? TypeMapper.IsSigned(method.ReturnType)
+                    : retKind == ParamKind.Bool && rt.IntWidth == 16; // VARIANT_BOOL is signed short
+                attributes.Add((0, Enum(retSigned ? "signext" : "zeroext")));
+            }
+        }
         return attributes;
     }
+
+    /// <summary>Native byte width of a marshalled bool: UnmanagedType.I1/U1 = 1, VariantBool = 2, default Bool = 4.</summary>
+    private static int BoolMarshalSize(System.Collections.Immutable.ImmutableArray<AttributeData> attributes) =>
+        MarshalAsOf(attributes) switch { 3 or 4 => 1, 0x25 => 2, _ => 4 };
 
     private NativeParam ClassifyParameter(IParameterSymbol p, bool unicodeDefault)
     {
@@ -482,7 +523,7 @@ public sealed partial class ModuleCodeGen
             case { SpecialType: SpecialType.System_Boolean }:
             {
                 // UnmanagedType: Bool = 2 (4-byte BOOL, the DllImport default), I1 = 3, U1 = 4, VariantBool = 0x25.
-                var size = marshalAs switch { 3 or 4 => 1, 0x25 => 2, _ => 4 };
+                var size = BoolMarshalSize(p.GetAttributes());
                 return new NativeParam(ParamKind.Bool, type, [Llvm.IntType(size * 8)], BoolSize: size);
             }
             case { SpecialType: SpecialType.System_Char }:
@@ -532,7 +573,7 @@ public sealed partial class ModuleCodeGen
         switch (type)
         {
             case { SpecialType: SpecialType.System_Boolean }:
-                return (Llvm.IntType(marshalAs switch { 3 or 4 => 8, 0x25 => 16, _ => 32 }), ParamKind.Bool, default, false);
+                return (Llvm.IntType(BoolMarshalSize(method.GetReturnTypeAttributes()) * 8), ParamKind.Bool, default, false);
             case { SpecialType: SpecialType.System_Char }:
                 return (unicodeDefault ? Llvm.I16 : Llvm.I8, ParamKind.Char, default, false);
             case { SpecialType: SpecialType.System_String }:

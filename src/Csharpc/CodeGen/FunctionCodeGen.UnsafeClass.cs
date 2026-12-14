@@ -98,11 +98,12 @@ public sealed partial class FunctionCodeGen
         {
             case "GetReference" when target.TypeArguments.Length == 1:
                 return SpanPointer(EmitArgument(inv.Arguments[0], target));
-            case "GetArrayDataReference" when target.Parameters[0].Type is IArrayTypeSymbol:
+            case "GetArrayDataReference" when target.Parameters[0].Type is IArrayTypeSymbol arrayType:
             {
                 var array = EmitArgument(inv.Arguments[0], target);
                 NullCheck(array);
-                return _b.InBoundsGep(L.I8, array, [L.ConstInt(L.I64, 16)]); // { mt, i64 length, data }
+                var storage = T.Storage(S(arrayType.ElementType));
+                return _b.StructGep(T.ArrayHeader(storage), array, 2); // { mt, i64 length, [0 x T] data }
             }
             case "GetArrayDataReference": // Array of any rank: { mt, i64 length, i64 dimension[rank], data }
             {

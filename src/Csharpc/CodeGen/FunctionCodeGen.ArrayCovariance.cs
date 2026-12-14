@@ -68,8 +68,62 @@ public sealed partial class FunctionCodeGen
         IfNotStaticArrayType(array, arrayType, "csrt_array_exact_check", [L.Ptr, L.Ptr], array, StaticArrayMethodTable(arrayType));
     }
 
-    /// <summary>A store that needs stelem.ref's check: the array and its static type.</summary>
-    private sealed record CovariantStore(LLVMValueRef Array, IArrayTypeSymbol Type);
+    /// <summary>A store that needs stelem.ref's check: the array, its static type, and whether a non-array branch may have yielded null.</summary>
+    private sealed record CovariantStore(LLVMValueRef Array, IArrayTypeSymbol Type, bool MayBeNull = false);
+
+    private void NullableArrayStoreCheck(LLVMValueRef array, IArrayTypeSymbol arrayType, LLVMValueRef value, bool mayBeNull)
+    {
+        if (!NeedsCovarianceCheck(arrayType.ElementType) || IsNullConstant(value)) return;
+        if (!mayBeNull) { ArrayStoreCheck(array, arrayType, value); return; }
+        var nonNull = NewBlock("array.store.nonnull");
+        var done = NewBlock("array.store.done");
+        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, array, LlvmContext.Null(L.Ptr)), done, nonNull);
+        _b.PositionAtEnd(nonNull);
+        ArrayStoreCheck(array, arrayType, value);
+        _b.Br(done);
+        _b.PositionAtEnd(done);
+    }
+
+    private void NullableArrayExactTypeCheck(LLVMValueRef array, IArrayTypeSymbol arrayType)
+    {
+        if (!NeedsCovarianceCheck(arrayType.ElementType)) return;
+        var nonNull = NewBlock("array.exact.nonnull");
+        var done = NewBlock("array.exact.done");
+        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, array, LlvmContext.Null(L.Ptr)), done, nonNull);
+        _b.PositionAtEnd(nonNull);
+        ArrayExactTypeCheck(array, arrayType);
+        _b.Br(done);
+        _b.PositionAtEnd(done);
+    }
+
+    /// <summary>True when <paramref name="op"/> is the operand of a `ref` expression, even through parentheses (`ref (a[0])`).</summary>
+    private static bool IsRefExpressionOperand(IOperation op)
+    {
+        var parent = op.Syntax.Parent;
+        while (parent is Microsoft.CodeAnalysis.CSharp.Syntax.ParenthesizedExpressionSyntax)
+            parent = parent.Parent;
+        return parent is Microsoft.CodeAnalysis.CSharp.Syntax.RefExpressionSyntax;
+    }
+
+    /// <summary>
+    /// Pre-allocates the array slot for every lvalue capture that has at least one covariant array element
+    /// branch so multi-branch captures (including mixed array/non-array ternaries) share one stack slot.
+    /// </summary>
+    private void PreallocateCapturedArrays(ControlFlowGraph graph, CfgState state)
+    {
+        foreach (var op in graph.Blocks.SelectMany(b => b.Operations).OfType<IFlowCaptureOperation>())
+        {
+            if (!state.LvalueCaptures.Contains(op.Id)) continue;
+            if (op.Value is IArrayElementReferenceOperation element && TypeOf(element.ArrayReference) is IArrayTypeSymbol arrayType
+                && NeedsCovarianceCheck(arrayType.ElementType))
+            {
+                if (!state.CapturedArrays.ContainsKey(op.Id))
+                    state.CapturedArrays[op.Id] = (_allocas.Alloca(L.Ptr, "capture.array"), arrayType);
+                if (IsRefExpressionOperand(op.Value))
+                    state.RefCapturedArrays.Add(op.Id);
+            }
+        }
+    }
 
     /// <summary>
     /// The address an assignment stores to. An array element whose array may be covariant also yields the
@@ -85,8 +139,18 @@ public sealed partial class FunctionCodeGen
             covariant = new CovariantStore(array, arrayType);
             return address;
         }
-        if (target is IFlowCaptureReferenceOperation capture && _cfg!.CapturedArrays.TryGetValue(capture.Id, out var captured))
-            covariant = new CovariantStore(_b.Load(L.Ptr, captured.Slot), captured.Type);
+        if (target is IFlowCaptureReferenceOperation capture && _cfg!.LvalueCaptures.Contains(capture.Id))
+        {
+            var address = CaptureAddress(capture);
+            if (_cfg.CapturedArrays.TryGetValue(capture.Id, out var captured))
+            {
+                var array = _b.Load(L.Ptr, captured.Slot);
+                // `(c ? ref a[0] : ref b[0]) = val`: evaluating `ref a[0]` requires ldelema's exact-type check.
+                if (_cfg.RefCapturedArrays.Contains(capture.Id)) NullableArrayExactTypeCheck(array, captured.Type);
+                else covariant = new CovariantStore(array, captured.Type, MayBeNull: true);
+            }
+            return address;
+        }
         return AddressOf(target);
     }
 
@@ -98,13 +162,26 @@ public sealed partial class FunctionCodeGen
         return address;
     }
 
+    /// <summary>Writable ref consumption of an lvalue capture: enforces exact-type check on captured covariant array elements.</summary>
+    private LLVMValueRef WritableCaptureAddress(IFlowCaptureReferenceOperation capture)
+    {
+        var address = CaptureAddress(capture);
+        if (_cfg!.CapturedArrays.TryGetValue(capture.Id, out var captured))
+            NullableArrayExactTypeCheck(_b.Load(L.Ptr, captured.Slot), captured.Type);
+        return address;
+    }
+
     /// <summary>`readonly. ldelema` (ref readonly locals and returns, `in` arguments): no exact-type check.</summary>
-    private LLVMValueRef ReadOnlyAddressOf(IOperation target) =>
-        target is IArrayElementReferenceOperation element ? ElementAddress(element) : AddressOf(target);
+    private LLVMValueRef ReadOnlyAddressOf(IOperation target) => target switch
+    {
+        IArrayElementReferenceOperation element => ElementAddress(element),
+        IFlowCaptureReferenceOperation c when _cfg!.LvalueCaptures.Contains(c.Id) => CaptureAddress(c),
+        _ => AddressOf(target),
+    };
 
     /// <summary>
-    /// The address an lvalue capture holds (`a[i] = c ? x : y`, `a[i] ??= v`: Roslyn's CFG captures the target
-    /// before the value's branches). A covariance-checked element remembers its array for the store.
+    /// The address an lvalue capture holds (`a[i] = c ? x : y`, `a[i] ??= v`, `c ? ref a[i] : ref b[j]`).
+    /// A covariance-checked element remembers its array in a shared slot; non-array branches clear that slot.
     /// </summary>
     private LLVMValueRef CaptureLvalueAddress(IFlowCaptureOperation lvalue)
     {
@@ -112,11 +189,15 @@ public sealed partial class FunctionCodeGen
             && NeedsCovarianceCheck(arrayType.ElementType))
         {
             var address = ElementAddress(element, out var array);
-            var slot = _allocas.Alloca(L.Ptr, "capture.array");
-            _b.Store(array, slot);
-            _cfg!.CapturedArrays[lvalue.Id] = (slot, arrayType);
+            if (!_cfg!.CapturedArrays.TryGetValue(lvalue.Id, out var captured))
+                captured = _cfg.CapturedArrays[lvalue.Id] = (_allocas.Alloca(L.Ptr, "capture.array"), arrayType);
+            if (IsRefExpressionOperand(lvalue.Value))
+                _cfg.RefCapturedArrays.Add(lvalue.Id);
+            _b.Store(array, captured.Slot);
             return address;
         }
+        if (_cfg!.CapturedArrays.TryGetValue(lvalue.Id, out var arraySlot))
+            _b.Store(LlvmContext.Null(L.Ptr), arraySlot.Slot);
         return AddressOrSpill(lvalue.Value);
     }
 }

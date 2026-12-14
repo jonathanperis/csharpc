@@ -38,7 +38,7 @@ internal static class DynamicErasure
                 return compilation.CreatePointerTypeSymbol(Erase(pointer.PointedAtType, compilation));
             case INamedTypeSymbol named:
             {
-                var definition = named.OriginalDefinition;
+                var definition = named.ConstructedFrom;
                 if (named.ContainingType is { } outer && Mentions(outer))
                 {
                     var erasedOuter = (INamedTypeSymbol)Erase(outer, compilation);

@@ -428,6 +428,8 @@ public sealed partial class ModuleCodeGen
         if (BclValueTypes.IsTimeSpan(type)) return Builtin("csrt_Boxed_TimeSpan_MT");
         if (BclValueTypes.IsDateTime(type)) return Builtin("csrt_Boxed_DateTime_MT");
         if (Int128Support.Is128(type)) return Builtin(type.Name == "Int128" ? "csrt_Boxed_Int128_MT" : "csrt_Boxed_UInt128_MT");
+        if (TypeMapper.IsSystemStruct(type, "Index")) return IndexRangeMethodTable(isRange: false);
+        if (TypeMapper.IsSystemStruct(type, "Range")) return IndexRangeMethodTable(isRange: true);
         if (type is INamedTypeSymbol { Name: "CancellationTokenSource", ContainingNamespace: { Name: "Threading", ContainingNamespace.Name: "System" } })
             return Builtin("csrt_CancellationTokenSource_MT");
         // typeof(ValueTask) / typeof(CancellationToken): the table their boxes carry (boxed.GetType() == typeof(...), #96).
@@ -473,6 +475,8 @@ public sealed partial class ModuleCodeGen
             INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when !d.IsUnboundGenericType && !TypeSubstitution.IsOpen(d) => DelegateMethodTable(d),
             // An anonymous type's instances carry the table of its layout.
             INamedTypeSymbol { IsAnonymousType: true } anonymous when !TypeSubstitution.IsOpen(anonymous) => GetAnonymousLayout(anonymous).MethodTable,
+            // Memory<T> and ReadOnlyMemory<T> are handled above; closed ValueTuples carry TupleMethodTable.
+            INamedTypeSymbol { IsTupleType: true } tuple when !tuple.IsUnboundGenericType && !TypeSubstitution.IsOpen(tuple) => TupleMethodTable(tuple, null!),
             // Closed generic instantiations (and corelib shadows such as List<int>) use the same method
             // table their instances carry, so typeof(G<int>) == obj.GetType() holds.
             INamedTypeSymbol { TypeKind: TypeKind.Class } c when !c.IsStatic && IsUserType(CoreLib.TryMap(c) ?? c) && !c.IsUnboundGenericType && !TypeSubstitution.IsOpen(c) => GetLayout(c).MethodTable,

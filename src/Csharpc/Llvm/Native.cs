@@ -216,6 +216,7 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void LLVMSetGlobalConstant(LLVMValueRef global, int isConstant);
     [LibraryImport(Lib)] public static partial void LLVMSetLinkage(LLVMValueRef global, LLVMLinkage linkage);
     [LibraryImport(Lib)] public static partial void LLVMSetUnnamedAddress(LLVMValueRef global, int kind);
+    [LibraryImport(Lib)] public static partial uint LLVMGetAlignment(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial void LLVMSetAlignment(LLVMValueRef value, uint bytes);
     [LibraryImport(Lib)]
     public static partial LLVMValueRef LLVMConstArray2(LLVMTypeRef elementType, [In] LLVMValueRef[] values, ulong length);

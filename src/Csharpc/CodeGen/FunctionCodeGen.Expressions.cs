@@ -175,7 +175,7 @@ public sealed partial class FunctionCodeGen
         IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.PatternInput } => Spill(PatternInputValue(target)),
         IInstanceReferenceOperation when InStructMember => _this, // `this = other;` in a struct
         IDiscardOperation d => NewTemp(T.Storage(TypeOf(d)!), "discard"),
-        IFlowCaptureReferenceOperation c when _cfg!.LvalueCaptures.Contains(c.Id) => CaptureAddress(c),
+        IFlowCaptureReferenceOperation c when _cfg!.LvalueCaptures.Contains(c.Id) => WritableCaptureAddress(c),
         IPropertyReferenceOperation { Property.RefKind: not RefKind.None } p => RefPropertyAddress(p),
         IImplicitIndexerReferenceOperation ii => ImplicitIndexerAddress(ii),
         IInvocationOperation { TargetMethod.RefKind: not RefKind.None } i => EmitInvocation(i),
@@ -224,7 +224,7 @@ public sealed partial class FunctionCodeGen
         var targetType = TypeOf(a.Target)!;
         var address = StoreAddress(a.Target, out var covariant); // C#: target sub-expressions are evaluated first
         var value = Coerce(EmitValue(a.Value), TypeOf(a.Value), targetType);
-        if (covariant is { } c) ArrayStoreCheck(c.Array, c.Type, value);
+        if (covariant is { } c) NullableArrayStoreCheck(c.Array, c.Type, value, c.MayBeNull);
         if (a.Target is IFieldReferenceOperation { Field.IsVolatile: true }) VolatileStore(value, address, targetType);
         else StoreValue(ToStorage(value, targetType), address);
         return value;
@@ -262,7 +262,9 @@ public sealed partial class FunctionCodeGen
         // `ref readonly var x = ref a[i]` is readonly.-prefixed: no exact-type check of a covariant array.
         var address = refLocal.Local.RefKind == RefKind.RefReadOnly ? ReadOnlyAddressOf(a.Value) : AddressOf(a.Value);
         _b.Store(address, RefLocalPointer(refLocal.Local));
-        return IsAggregate(a.Type) || a.Type is null ? default : LoadValue(address, a.Type);
+        var discarded = ReferenceEquals(a, _statementOperation)
+            || (_statementOperation is IExpressionStatementOperation es && ReferenceEquals(a, es.Operation));
+        return discarded || IsAggregate(a.Type) || a.Type is null ? default : LoadValue(address, a.Type);
     }
 
     /// <summary>Read-modify-write on any assignable target (locals, fields, elements, properties).</summary>
@@ -299,7 +301,7 @@ public sealed partial class FunctionCodeGen
         }
         var address = StoreAddress(target, out var covariant);
         var (updated, value) = modify(LoadValue(address, type));
-        if (covariant is { } c) ArrayStoreCheck(c.Array, c.Type, updated);
+        if (covariant is { } c) NullableArrayStoreCheck(c.Array, c.Type, updated, c.MayBeNull);
         StoreValue(ToStorage(updated, type), address);
         return value;
     }
@@ -594,11 +596,72 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef CheckedArithmetic(string op, LLVMValueRef l, LLVMValueRef r, bool signed)
     {
         var type = l.Type;
+        // LLVM 18 lowers llvm.smul.with.overflow.i128 to compiler-rt's __muloti4 on AArch64, which
+        // libgcc on Linux ARM64 does not provide. Expand 128-bit checked multiply inline using 64x64->128
+        // half products so no runtime helper is required on any target.
+        if (op == "mul" && type.IntWidth == 128) return CheckedMultiply128(l, r, signed);
         var pair = L.Struct(type, L.I1);
         var f = _m.Intrinsic($"llvm.{(signed ? "s" : "u")}{op}.with.overflow.i{type.IntWidth}", pair, type, type);
         var result = _b.Call(f.Type, f.Fn, [l, r]);
         FailIf(_b.ExtractValue(result, 1), "csrt_throw_overflow");
         return _b.ExtractValue(result, 0);
+    }
+
+    private LLVMValueRef CheckedMultiply128(LLVMValueRef l, LLVMValueRef r, bool signed)
+    {
+        var i128 = l.Type;
+        var zero128 = L.ConstInt(i128, 0);
+        var shift64 = L.ConstUInt(i128, 64);
+        var zero64 = L.ConstInt(L.I64, 0);
+
+        LLVMValueRef al = l, ar = r, negRes = default;
+        if (signed)
+        {
+            var lNeg = _b.ICmp(LLVMIntPredicate.SLT, l, zero128);
+            var rNeg = _b.ICmp(LLVMIntPredicate.SLT, r, zero128);
+            negRes = _b.BinOp(LLVMOpcode.Xor, lNeg, rNeg);
+            al = _b.Select(lNeg, _b.Neg(l), l);
+            ar = _b.Select(rNeg, _b.Neg(r), r);
+        }
+
+        // Exact unsigned 128-bit multiply with overflow: split into 64-bit halves so each 64x64->128
+        // multiply lowers to native instructions with no libcalls.
+        var lLo = _b.Cast(LLVMOpcode.Trunc, al, L.I64);
+        var lHi = _b.Cast(LLVMOpcode.Trunc, _b.BinOp(LLVMOpcode.LShr, al, shift64), L.I64);
+        var rLo = _b.Cast(LLVMOpcode.Trunc, ar, L.I64);
+        var rHi = _b.Cast(LLVMOpcode.Trunc, _b.BinOp(LLVMOpcode.LShr, ar, shift64), L.I64);
+
+        var bothHi = _b.BinOp(LLVMOpcode.And,
+            _b.ICmp(LLVMIntPredicate.NE, lHi, zero64),
+            _b.ICmp(LLVMIntPredicate.NE, rHi, zero64));
+        var lLo128 = _b.Cast(LLVMOpcode.ZExt, lLo, i128);
+        var lHi128 = _b.Cast(LLVMOpcode.ZExt, lHi, i128);
+        var rLo128 = _b.Cast(LLVMOpcode.ZExt, rLo, i128);
+        var rHi128 = _b.Cast(LLVMOpcode.ZExt, rHi, i128);
+
+        var p0 = _b.BinOp(LLVMOpcode.Mul, lLo128, rLo128);
+        var p1 = _b.BinOp(LLVMOpcode.Mul, lLo128, rHi128);
+        var p2 = _b.BinOp(LLVMOpcode.Mul, lHi128, rLo128);
+        // When !bothHi, at least one of p1/p2 is 0, so (p0 >> 64) + p1 + p2 never wraps u128.
+        var high = _b.BinOp(LLVMOpcode.Add,
+            _b.BinOp(LLVMOpcode.Add, _b.BinOp(LLVMOpcode.LShr, p0, shift64), p1), p2);
+        var uOverflow = _b.BinOp(LLVMOpcode.Or, bothHi,
+            _b.ICmp(LLVMIntPredicate.NE, _b.BinOp(LLVMOpcode.LShr, high, shift64), zero128));
+        var p0Lo128 = _b.Cast(LLVMOpcode.ZExt, _b.Cast(LLVMOpcode.Trunc, p0, L.I64), i128);
+        var mag = _b.BinOp(LLVMOpcode.Or, _b.BinOp(LLVMOpcode.Shl, high, shift64), p0Lo128);
+
+        if (!signed)
+        {
+            FailIf(uOverflow, "csrt_throw_overflow");
+            return mag;
+        }
+
+        var minMag = _b.BinOp(LLVMOpcode.Shl, L.ConstUInt(i128, 1), L.ConstUInt(i128, 127));
+        var maxPosMag = _b.BinOp(LLVMOpcode.Sub, minMag, L.ConstUInt(i128, 1));
+        var limit = _b.Select(negRes, minMag, maxPosMag);
+        var sOverflow = _b.BinOp(LLVMOpcode.Or, uOverflow, _b.ICmp(LLVMIntPredicate.UGT, mag, limit));
+        FailIf(sOverflow, "csrt_throw_overflow");
+        return _b.Select(negRes, _b.Neg(mag), mag);
     }
 
     internal LLVMValueRef Arithmetic(BinaryOperatorKind kind, LLVMValueRef l, LLVMValueRef r, ITypeSymbol lt, ITypeSymbol rt, IOperation at,
@@ -704,7 +767,9 @@ public sealed partial class FunctionCodeGen
         FailIf(_b.ICmp(LLVMIntPredicate.EQ, r, L.ConstInt(type, 0)), "csrt_throw_divide_by_zero");
         if (signed)
         {
-            var min = L.ConstUInt(type, 1UL << (int)(type.IntWidth - 1));
+            var min = type.IntWidth > 64
+                ? _b.BinOp(LLVMOpcode.Shl, L.ConstUInt(type, 1), L.ConstUInt(type, type.IntWidth - 1))
+                : L.ConstUInt(type, 1UL << (int)(type.IntWidth - 1));
             var overflow = _b.BinOp(LLVMOpcode.And,
                 _b.ICmp(LLVMIntPredicate.EQ, l, min),
                 _b.ICmp(LLVMIntPredicate.EQ, r, L.ConstInt(type, -1)));
@@ -810,7 +875,7 @@ public sealed partial class FunctionCodeGen
         if (from.IsReferenceType && to.IsValueType)
         {
             var payload = CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], EmitValue(c.Operand), TypeTestMethodTable(to) ?? MethodTableFor(to, c));
-            return LoadValue(payload, to);
+            return LoadPayload(payload, to);
         }
 
         var value = EmitValue(c.Operand);
