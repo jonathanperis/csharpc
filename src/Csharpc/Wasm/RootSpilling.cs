@@ -353,7 +353,6 @@ public static class RootSpilling
                 if (tainted.Contains(ld.Handle)) continue;
                 var ty = LLVMTypeOf(ld);
                 var ptr = LLVMGetOperand(ld, 0);
-                if (IsKnownNonPointerScalarFieldGep(ptr, ty)) continue;
 
                 if (OriginsAreOnlyAllocas(ptr, ptrToAllocas, out var originAllocas))
                 {
@@ -373,7 +372,8 @@ public static class RootSpilling
                 if (IsPointerFreeGlobal(ptr)) continue;
 
                 if (GepTargetMayHoldReference(ptr)
-                    || (TypeCanHoldCoalescedSpan(ty) && (GepSourceMayHoldReference(ptr) || escapes.Contains(ld.Handle))))
+                    || escapes.Contains(ld.Handle)
+                    || (TypeCanHoldCoalescedSpan(ty) && GepSourceMayHoldReference(ptr)))
                 {
                     tainted.Add(ld.Handle);
                     changed = true;
@@ -486,18 +486,6 @@ public static class RootSpilling
             else return false;
         }
         return false;
-    }
-
-    /// <summary>
-    /// True when <paramref name="ptr"/> is a typed struct GEP pointing directly to a scalar non-pointer
-    /// field whose exact type matches <paramref name="loadType"/> (e.g. <c>csrt_Array.length</c> or
-    /// <c>Span&lt;T&gt;.length</c>), not a byte-offset GEP or a coalesced multi-field load.
-    /// </summary>
-    private static bool IsKnownNonPointerScalarFieldGep(LLVMValueRef ptr, LLVMTypeRef loadType)
-    {
-        if (LLVMIsAInstruction(ptr).IsNull || Ir.Opcode(ptr) != LLVMOpcode.GetElementPtr) return false;
-        if (!TryResolveGepTargetType(ptr, out var targetType, out var indexedStruct)) return false;
-        return indexedStruct && targetType == loadType && !TypeMayHoldReference(targetType);
     }
 
     private static bool GepTargetMayHoldReference(LLVMValueRef ptr)
