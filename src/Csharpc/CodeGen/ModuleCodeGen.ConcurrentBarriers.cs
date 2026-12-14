@@ -9,8 +9,9 @@ namespace Csharpc.CodeGen;
 /// stores, but each one costs a flag test while no cycle marks:
 ///
 ///   store ptr %v, %heap        -> csharpc.gc.barrier(%v); store         (log %v while marking)
-///   store {..ptr..} / memcpy / memmove into the heap, atomics on pointers
-///                              -> csharpc.gc.barrier_range(%heap, n); store
+///   store {..ptr..} / memcpy / memmove into the heap
+///                              -> store/copy; csrt_gc_barrier_range(%heap, n) (after the copy)
+///   atomics on pointers        -> csharpc.gc.barrier(%v); atomic
 ///
 /// The two helpers are internal always-inline functions defined here: `if (csrt_gc_marking) call` with
 /// the call out of line, so the optimizer leaves a load and a not-taken branch at each store. The flag
@@ -26,12 +27,8 @@ public sealed partial class ModuleCodeGen
         var preserveMost = UsePreserveMostForBarriers();
         var (value, valueCold, range) = ConcurrentBarrierHelpers();
         var frameExit = Runtime("csrt_gc_frame_exit", Llvm.Void, Llvm.Ptr);
-        var frameExitTop = Runtime("csrt_gc_frame_exit_top", Llvm.Void);
-        foreach (var f in (LLVMValueRef[])[frameExit.Fn, frameExitTop.Fn])
-        {
-            Llvm.AddFunctionAttribute(f, "nounwind");
-            if (preserveMost) LLVMSetFunctionCallConv(f, PreserveMostCallConv);
-        }
+        Llvm.AddFunctionAttribute(frameExit.Fn, "nounwind");
+        if (preserveMost) LLVMSetFunctionCallConv(frameExit.Fn, PreserveMostCallConv);
         using var b = new IrBuilder(Llvm);
         for (var fn = LLVMGetFirstFunction(Module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
         {
@@ -44,10 +41,15 @@ public sealed partial class ModuleCodeGen
                 || Wasm.Ir.HasEnumAttribute(fn, "optsize");
             var valBarrier = useColdValue ? valueCold : value;
             var valPreserveMost = useColdValue && preserveMost;
+            // Coroutine first runs enter t->running[] inside csrt_coro_alloc*; exit inside the ramp
+            // right after llvm.coro.end (CoroSplit strips everything after coro.end from .resume/.destroy),
+            // covering direct, virtual, interface, delegate, recursive, Invoke, ValueTask<T>, and iterator calls.
+            var coroFrame = Wasm.Ir.HasEnumAttribute(fn, "presplitcoroutine") ? FindCoroutineEnteredFrame(b, fn) : default;
             for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
             {
-                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull;)
                 {
+                    var next = LLVMGetNextInstruction(inst);
                     switch (LLVMGetInstructionOpcode(inst))
                     {
                         case LLVMOpcode.Store:
@@ -64,20 +66,27 @@ public sealed partial class ModuleCodeGen
                             }
                             else if (HoldsPointer(type))
                             {
-                                Before(b, inst);
                                 // A small aggregate (a span, a struct with a few references): a value barrier per
                                 // reference it holds. The range barrier would pass the address to a call, and a
                                 // store into a local once inlined (an `out` span) could no longer be promoted to
                                 // registers (SROA): strbuild's IndexOf loop ran +60 % instructions.
                                 var leaves = new List<uint[]>();
                                 if (PointerLeaves(type, [], leaves))
+                                {
+                                    Before(b, inst);
                                     foreach (var path in leaves)
                                     {
                                         var field = stored;
                                         foreach (var index in path) field = b.ExtractValue(field, index);
                                         if (LLVMIsConstant(field) == 0) EmitBarrierCall(b, inst, valBarrier, [field], valPreserveMost);
                                     }
-                                else EmitBarrierCall(b, inst, range, [address, Llvm.ConstInt(Llvm.I64, (long)Types.Target.SizeOf(type))], preserveMost);
+                                }
+                                else
+                                {
+                                    // Range barrier must run after the store so the marker scans the newly written references.
+                                    After(b, inst);
+                                    EmitBarrierCall(b, inst, range, [address, Llvm.ConstInt(Llvm.I64, (long)Types.Target.SizeOf(type))], preserveMost);
+                                }
                             }
                             break;
                         }
@@ -106,15 +115,18 @@ public sealed partial class ModuleCodeGen
                         case LLVMOpcode.Call or LLVMOpcode.Invoke:
                         {
                             var callee = LLVMIsAFunction(LLVMGetCalledValue(inst));
-                            if (!callee.IsNull && Wasm.Ir.HasEnumAttribute(callee, "presplitcoroutine") && callee.Handle != fn.Handle)
-                            {
-                                // The first run of an async method or iterator (its frame was entered when it was
-                                // allocated): it has suspended once this call returns.
-                                FirstRunEnded(b, inst, frameExit, frameExitTop, preserveMost);
-                                break;
-                            }
                             if (callee.IsNull || LLVMGetIntrinsicID(callee) == 0) break;
                             var name = LLVMGetValueName(callee);
+                            if (!coroFrame.IsNull && name == "llvm.coro.end")
+                            {
+                                var unwind = LLVMIsAConstantInt(LLVMGetOperand(inst, 1));
+                                if (!unwind.IsNull && LLVMConstIntGetZExtValue(unwind) == 0)
+                                {
+                                    After(b, inst);
+                                    EmitBarrierCall(b, inst, frameExit, [coroFrame], preserveMost);
+                                }
+                                break;
+                            }
                             if (!name.StartsWith("llvm.memcpy", StringComparison.Ordinal) && !name.StartsWith("llvm.memmove", StringComparison.Ordinal)) break;
                             var destination = LLVMGetOperand(inst, 0);
                             if (IsRootAddress(destination) || LLVMGetMetadata(inst, Facts.NoReferencesKind).Handle != 0) break;
@@ -124,12 +136,14 @@ public sealed partial class ModuleCodeGen
                             var source = LLVMGetOperand(inst, 1);
                             if (!LLVMIsAGlobalVariable(source).IsNull && LLVMIsGlobalConstant(source) != 0) break;
                             var length = LLVMGetOperand(inst, 2);
-                            Before(b, inst);
+                            // Range barrier must run after memcpy/memmove so the marker scans the copied references.
+                            After(b, inst);
                             if (length.Type.IntWidth != 64) length = b.Cast(LLVMOpcode.ZExt, length, Llvm.I64);
                             EmitBarrierCall(b, inst, range, [destination, length], preserveMost);
                             break;
                         }
                     }
+                    inst = next;
                 }
             }
         }
@@ -182,25 +196,55 @@ public sealed partial class ModuleCodeGen
         }
     }
 
-    /// <summary>After a coroutine's first run: csrt_gc_frame_exit(its task or frame), or the top frame for async void.</summary>
-    private static void FirstRunEnded(IrBuilder b, LLVMValueRef call, LoweredFunction exit, LoweredFunction exitTop, bool preserveMost)
+    /// <summary>Positions the builder immediately after <paramref name="inst"/> (for Invoke: after PHIs in its normal destination).</summary>
+    private static void After(IrBuilder b, LLVMValueRef inst)
     {
-        if (LLVMGetInstructionOpcode(call) == LLVMOpcode.Invoke)
+        if (LLVMGetInstructionOpcode(inst) == LLVMOpcode.Invoke)
         {
-            var normal = LLVMGetNormalDest(call);
+            var normal = LLVMGetNormalDest(inst);
             var first = LLVMGetFirstInstruction(normal);
             while (!first.IsNull && LLVMGetInstructionOpcode(first) == LLVMOpcode.PHI) first = LLVMGetNextInstruction(first);
-            if (first.IsNull) return;
-            LLVMPositionBuilderBefore(b.Ref, first);
+            if (first.IsNull) LLVMPositionBuilderAtEnd(b.Ref, normal);
+            else LLVMPositionBuilderBefore(b.Ref, first);
+            return;
         }
-        else
+        var next = LLVMGetNextInstruction(inst);
+        if (!next.IsNull) LLVMPositionBuilderBefore(b.Ref, next);
+        else LLVMPositionBuilderAtEnd(b.Ref, LLVMGetInstructionParent(inst));
+    }
+
+    /// <summary>
+    /// The pointer that csrt_coro_alloc* passed to csrt_gc_frame_enter in this presplitcoroutine:
+    /// the csrt_Task* loaded from taskSlot for csrt_coro_alloc_task, or the frame pointer (+16)
+    /// returned by csrt_coro_alloc for iterators (within the 64-byte match window in gc.c).
+    /// </summary>
+    private LLVMValueRef FindCoroutineEnteredFrame(IrBuilder b, LLVMValueRef fn)
+    {
+        for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
         {
-            var next = LLVMGetNextInstruction(call);
-            if (next.IsNull) return;
-            LLVMPositionBuilderBefore(b.Ref, next);
+            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+            {
+                if (LLVMGetInstructionOpcode(inst) is not (LLVMOpcode.Call or LLVMOpcode.Invoke)) continue;
+                var callee = LLVMIsAFunction(LLVMGetCalledValue(inst));
+                if (callee.IsNull) continue;
+                var name = LLVMGetValueName(callee);
+                if (name == "csrt_coro_alloc_task")
+                {
+                    var taskSlot = LLVMGetOperand(inst, 2);
+                    // BeginCoroutine immediately loads `task` from `taskSlot`; reuse that SSA load so
+                    // `taskSlot` stays local to the entry block and can be promoted by SROA.
+                    var after = LLVMGetNextInstruction(inst);
+                    if (!after.IsNull && LLVMGetInstructionOpcode(after) == LLVMOpcode.Load
+                        && LLVMGetOperand(after, 0).Handle == taskSlot.Handle && after.Type.IsPointer)
+                        return after;
+                    After(b, inst);
+                    return b.Load(Llvm.Ptr, taskSlot, "coro.task");
+                }
+                if (name == "csrt_coro_alloc")
+                    return inst;
+            }
         }
-        if (call.Type.IsPointer) EmitBarrierCall(b, call, exit, [call], preserveMost);
-        else EmitBarrierCall(b, call, exitTop, [], preserveMost);
+        return default;
     }
 
     /// <summary>The inline helper for an atomic reference store lowered as an integer (Interlocked on references).</summary>
