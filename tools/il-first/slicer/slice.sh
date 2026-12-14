@@ -19,7 +19,18 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 export PATH="$HOME/.dotnet11:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 bin="${SLICER_BIN:-/tmp/csharpc-slicer}"
-[ -f "$bin/Slicer.dll" ] || dotnet build "$here" -c Release -o "$bin" > /dev/null
+need_build=0
+if [ ! -f "$bin/Slicer.dll" ]; then
+  need_build=1
+else
+  for src in "$here"/*.cs "$here"/*.csproj; do
+    if [ "$src" -nt "$bin/Slicer.dll" ]; then
+      need_build=1
+      break
+    fi
+  done
+fi
+[ "$need_build" -eq 0 ] || dotnet build "$here" -c Release -o "$bin" > /dev/null
 out="$1"; roots="$2"; shift 2
 mode=emit
 if [ "${1:-}" = analyze ]; then mode=analyze; shift; fi

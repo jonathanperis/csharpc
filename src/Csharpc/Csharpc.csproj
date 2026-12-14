@@ -226,6 +226,7 @@
     <PackageDownload Include="Microsoft.NETCore.App.Runtime.linux-arm" Version="[$(BundledNETCoreAppPackageVersion)]" />
     <_CsharpcSlicerSource Include="../../tools/il-first/slicer/*.cs;../../tools/il-first/slicer/Slicer.csproj" />
     <_CsharpcUpstreamTypes Include="upstream-types/*.txt" />
+    <_CsharpcCorelibSource Include="corelib/**/*.cs" />
   </ItemGroup>
   <PropertyGroup>
     <_CsharpcRefDir>$(NetCoreTargetingPackRoot)/Microsoft.NETCore.App.Ref/$(BundledNETCoreAppPackageVersion)/ref/net11.0</_CsharpcRefDir>
@@ -281,7 +282,7 @@
   </Target>
 
   <Target Name="CsharpcUpstreamSlice" AfterTargets="CopyFilesToOutputDirectory" DependsOnTargets="_CsharpcVerifyCoreLib32Pack"
-          Inputs="@(_CsharpcSlicerSource);@(_CsharpcUpstreamTypes);$(_CsharpcCoreLibIl);$(_CsharpcCoreLib32Il);$(_CsharpcPackHashes);$(_CsharpcNuGetSigners);$(ProjectAssetsFile)"
+          Inputs="@(_CsharpcSlicerSource);@(_CsharpcUpstreamTypes);@(_CsharpcCorelibSource);$(_CsharpcCoreLibIl);$(_CsharpcCoreLib32Il);$(_CsharpcPackHashes);$(_CsharpcNuGetSigners);$(ProjectAssetsFile)"
           Outputs="$(OutDir)CsharpcUpstream.dll;$(OutDir)CsharpcUpstream.map;$(OutDir)upstream32/CsharpcUpstream.dll;$(OutDir)upstream32/CsharpcUpstream.map">
     <PropertyGroup>
       <_CsharpcSlicerDir>$(MSBuildProjectDirectory)/$(IntermediateOutputPath)slicer/</_CsharpcSlicerDir>
