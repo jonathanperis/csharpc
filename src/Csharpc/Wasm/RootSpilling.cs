@@ -190,9 +190,7 @@ public static class RootSpilling
         Stack<LLVMValueRef> backwardEscape = new();
         HashSet<nint> escapes = [];
 
-        // Seed forward taint from ptrtoint first, and collect backward seeds for inttoptr / escapes.
-        // Running forward taint before backward inttoptr propagation ensures that `add %ptrtoint, %idx`
-        // is already explained by %ptrtoint so backward walk stops there instead of tainting %idx.
+        // Seed forward taint from ptrtoint and collect backward seeds for inttoptr / escapes.
         foreach (var bb in blocks)
         {
             for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
@@ -240,17 +238,18 @@ public static class RootSpilling
         }
 
         // Backward propagation helper: values that can flow into `inttoptr` (tainted) or into a
-        // store/call/return (used to classify opaque i64 loads that copy coalesced spans).
-        static bool PropagateBackward(Stack<LLVMValueRef> work, HashSet<nint> marked)
+        // store/call/return (used to classify opaque loads that carry pointer bits). Uses its own
+        // visited set so an already-marked value never short-circuits reaching sibling operands.
+        static void PropagateBackward(Stack<LLVMValueRef> work, HashSet<nint> marked)
         {
-            var added = false;
+            HashSet<nint> visited = [];
             while (work.TryPop(out var v))
             {
                 if (v.IsNull || LLVMIsConstant(v) != 0 || !LLVMIsAAllocaInst(v).IsNull) continue;
                 var ty = LLVMTypeOf(v);
                 if (TypeMayHoldReference(ty) || !TypeCanHoldPointerBits(ty)) continue;
-                if (!marked.Add(v.Handle)) continue;
-                added = true;
+                if (!visited.Add(v.Handle)) continue;
+                marked.Add(v.Handle);
                 if (LLVMIsAInstruction(v).IsNull) continue;
                 switch (Ir.Opcode(v))
                 {
@@ -278,9 +277,9 @@ public static class RootSpilling
                         break;
                 }
             }
-            return added;
         }
 
+        PropagateBackward(backwardIntToPtr, tainted);
         PropagateBackward(backwardEscape, escapes);
 
         // Classify allocas that may contain references (by allocated type, escaping to a call/memcpy,
@@ -330,9 +329,7 @@ public static class RootSpilling
 
         var rangeMdKind = LLVMGetMDKindIDInContext(llvm.Ref, "range", 5);
 
-        // Fixed point: propagate forward from ptrtoint/stores/loads first, then walk backward from
-        // any still-unexplained inttoptr operand and re-propagate forward if new sources appear.
-        var ranBackwardIntToPtr = false;
+        // Fixed point: propagate stores -> pointerAllocas -> loads -> forward arithmetic/casts/phis/aggregates.
         bool changed;
         do
         {
@@ -390,12 +387,6 @@ public static class RootSpilling
                     tainted.Add(inst.Handle);
                     changed = true;
                 }
-            }
-
-            if (!changed && !ranBackwardIntToPtr)
-            {
-                ranBackwardIntToPtr = true;
-                if (PropagateBackward(backwardIntToPtr, tainted)) changed = true;
             }
         }
         while (changed);
