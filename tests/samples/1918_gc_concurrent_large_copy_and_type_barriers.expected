@@ -1,0 +1,3 @@
+concurrent_ok=True cwt_alive=96/96
+gen_args=2:String,Int32 ifaces=2
+boxed_ok=16/16

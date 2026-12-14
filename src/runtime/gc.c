@@ -369,6 +369,9 @@ static struct {
 // Kept outside `g` (whose address escapes) so LTO folds it to false in single-threaded programs
 // and strips the lock/fairness slow paths and condition variable completely.
 static bool s_multithreaded;
+#if !defined(__wasi__)
+static size_t s_page_size = 4096;  // cached OS page size (csrt_gc_init); used for madvise/VirtualFree alignment
+#endif
 #if CSRT_HAS_LARGE_CACHE
 static LargeCacheEntry s_large_cache[LARGE_CACHE_SLOTS];
 static size_t s_large_cache_count, s_large_cache_bytes;
@@ -422,7 +425,11 @@ static inline size_t hash_ptr(uintptr_t p) { return (size_t)((p >> 18) * 0x9E377
 static void chunk_set_insert_raw(uintptr_t* table, size_t capacity, uintptr_t base) {
     size_t i = hash_ptr(base) & (capacity - 1);
     while (table[i]) i = (i + 1) & (capacity - 1);
+#if CSRT_HAS_NURSERY || CSRT_HAS_CONCURRENT
+    __atomic_store_n(&table[i], base, __ATOMIC_RELEASE);
+#else
     table[i] = base;
+#endif
 }
 
 static void chunk_set_insert(uintptr_t base) {
@@ -471,7 +478,7 @@ static inline bool chunk_set_contains_marker(uintptr_t base) {
     if (!table) return false;
     size_t mask = (size_t)table[-1] - 1;
     for (size_t i = hash_ptr(base) & mask;; i = (i + 1) & mask) {
-        uintptr_t v = __atomic_load_n(&table[i], __ATOMIC_RELAXED);
+        uintptr_t v = __atomic_load_n(&table[i], __ATOMIC_ACQUIRE);
         if (v == base) return true;
         if (!v) return false;
     }
@@ -479,8 +486,13 @@ static inline bool chunk_set_contains_marker(uintptr_t base) {
 #endif
 
 static void note_range(uintptr_t lo, uintptr_t hi) {
+#if CSRT_HAS_NURSERY || CSRT_HAS_CONCURRENT
+    if (!g.heap_min || lo < g.heap_min) __atomic_store_n(&g.heap_min, lo, __ATOMIC_RELEASE);
+    if (hi > g.heap_max) __atomic_store_n(&g.heap_max, hi, __ATOMIC_RELEASE);
+#else
     if (!g.heap_min || lo < g.heap_min) g.heap_min = lo;
     if (hi > g.heap_max) g.heap_max = hi;
+#endif
 }
 
 #if CSRT_HAS_NURSERY
@@ -493,7 +505,7 @@ static inline bool chunk_set_contains_unlocked(uintptr_t base) {
     if (!table) return false;
     size_t mask = (size_t)table[-1] - 1;
     for (size_t i = hash_ptr(base) & mask;; i = (i + 1) & mask) {
-        uintptr_t v = __atomic_load_n(&table[i], __ATOMIC_RELAXED);
+        uintptr_t v = __atomic_load_n(&table[i], __ATOMIC_ACQUIRE);
         if (v == base) return true;
         if (!v) return false;
     }
@@ -561,7 +573,9 @@ CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void mark_card_slow(vo
 /// Slow path for a store target outside the contiguous arena (large objects or overflow chunks).
 CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_slow(void* slot) {
     uintptr_t p = (uintptr_t)slot;
-    if (p < g.heap_min || p >= g.heap_max) return;
+    uintptr_t hmin = __atomic_load_n(&g.heap_min, __ATOMIC_ACQUIRE);
+    uintptr_t hmax = __atomic_load_n(&g.heap_max, __ATOMIC_ACQUIRE);
+    if (p < hmin || p >= hmax) return;
     uintptr_t base = p & ~(CHUNK_SIZE - 1);
 #if CSRT_HAS_ARENA
     if (__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE) && chunk_set_contains_unlocked(base)) {
@@ -577,7 +591,9 @@ CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_slow(v
 }
 
 CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_range_slow(uintptr_t lo, uintptr_t hi) {
-    if (hi <= g.heap_min || lo >= g.heap_max) return;
+    uintptr_t hmin = __atomic_load_n(&g.heap_min, __ATOMIC_ACQUIRE);
+    uintptr_t hmax = __atomic_load_n(&g.heap_max, __ATOMIC_ACQUIRE);
+    if (hi <= hmin || lo >= hmax) return;
     uintptr_t base = lo & ~(CHUNK_SIZE - 1);
 #if CSRT_HAS_ARENA
     if (__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE) && chunk_set_contains_unlocked(base)) {
@@ -602,7 +618,9 @@ CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_range_
 CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_overflow(void* slot, void* value) {
     if (!g.nursery) return;
     uintptr_t v = (uintptr_t)value;
-    if (v < g.chunk_min || v >= g.chunk_max) return;
+    uintptr_t cmin = __atomic_load_n(&g.chunk_min, __ATOMIC_ACQUIRE);
+    uintptr_t cmax = __atomic_load_n(&g.chunk_max, __ATOMIC_ACQUIRE);
+    if (v < cmin || v >= cmax) return;
     uintptr_t vbase = v & ~(CHUNK_SIZE - 1);
     if (!chunk_set_contains_unlocked(vbase) || !__atomic_load_n(&((Chunk*)vbase)->young, __ATOMIC_RELAXED)) return;
     uintptr_t used = __atomic_load_n(&g.arena_used, __ATOMIC_ACQUIRE);
@@ -694,7 +712,9 @@ CSRT_PRESERVE_MOST __attribute__((noinline)) void csrt_gc_write(void** slot, voi
 #else
     if (g.nursery) {
         uintptr_t v = (uintptr_t)value;
-        if (v >= g.chunk_min && v < g.chunk_max) {
+        uintptr_t cmin = __atomic_load_n(&g.chunk_min, __ATOMIC_ACQUIRE);
+        uintptr_t cmax = __atomic_load_n(&g.chunk_max, __ATOMIC_ACQUIRE);
+        if (v >= cmin && v < cmax) {
             uintptr_t vbase = v & ~(CHUNK_SIZE - 1);
             if (chunk_set_contains_unlocked(vbase) && __atomic_load_n(&((Chunk*)vbase)->young, __ATOMIC_RELAXED)) {
                 card_dirty_slow(slot);
@@ -803,11 +823,16 @@ static Chunk* chunk_map(void) {
     }
 #endif
     Chunk* c = (Chunk*)aligned;
+#if CSRT_HAS_ARENA
+    // Publish young/old flags before making this chunk visible in chunk_set or arena_used.
+    c->young = g.nursery ? 1 : 0;
+    c->old = 0;
+#endif
     c->next = g.chunks;
     g.chunks = c;
     chunk_set_insert(aligned);
     note_range(aligned, aligned + CHUNK_SIZE);
-#if CSRT_HAS_CONCURRENT
+#if CSRT_HAS_NURSERY || CSRT_HAS_CONCURRENT
     if (!g.chunk_min || aligned < g.chunk_min) __atomic_store_n(&g.chunk_min, aligned, __ATOMIC_RELEASE);
     if (aligned + CHUNK_SIZE > g.chunk_max) __atomic_store_n(&g.chunk_max, aligned + CHUNK_SIZE, __ATOMIC_RELEASE);
 #else
@@ -815,9 +840,6 @@ static Chunk* chunk_map(void) {
     if (aligned + CHUNK_SIZE > g.chunk_max) g.chunk_max = aligned + CHUNK_SIZE;
 #endif
 #if CSRT_HAS_ARENA
-    // Publish young/old flags before making this chunk visible to lock-free write barriers.
-    c->young = g.nursery ? 1 : 0;
-    c->old = 0;
     if (from_arena) __atomic_store_n(&g.arena_used, g.arena_used + CHUNK_SIZE, __ATOMIC_RELEASE);
     else __atomic_store_n(&g.arena_overflow, true, __ATOMIC_RELEASE);
 #endif
@@ -827,7 +849,6 @@ static Chunk* chunk_map(void) {
 /// Gives an empty (or fresh) chunk a size class. Slots are zeroed at allocation time.
 static void chunk_format(Chunk* c, uint32_t cls) {
     uint32_t size = k_size_classes[cls];
-    c->object_size = size;
     c->size_class = cls;
     uint32_t slots = (uint32_t)((CHUNK_SIZE - CHUNK_HEADER) / size);
     if (slots > MAX_SLOTS) slots = MAX_SLOTS;
@@ -846,6 +867,11 @@ static void chunk_format(Chunk* c, uint32_t cls) {
     memset(c->marked, 0, sizeof c->marked);
 #if CSRT_HAS_CONCURRENT
     c->remembered = 0;
+    // Publish object_size last with release semantics so the concurrent marker never reads
+    // stale slots/slot_magic/bitmaps when an empty chunk is formatted for a new size class.
+    __atomic_store_n(&c->object_size, size, __ATOMIC_RELEASE);
+#else
+    c->object_size = size;
 #endif
 }
 
@@ -885,7 +911,12 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
                 // reading flags through a garbage "method table".
                 // Slot starts of a class whose size is a multiple of the old one's are old slot starts.
                 uint32_t old_size = k_size_classes[c->size_class], new_size = k_size_classes[cls];
-                bool zeroed = c->released && RELEASED_PAGES_READ_ZERO;  // nothing to clear
+#if !defined(__wasi__)
+                // Only all-zero if the OS page size covers the full slot area starting at CHUNK_HEADER.
+                bool zeroed = c->released && RELEASED_PAGES_READ_ZERO && s_page_size <= CHUNK_HEADER;
+#else
+                bool zeroed = c->released && RELEASED_PAGES_READ_ZERO;
+#endif
                 if (c->released) { c->released = 0; g.released_chunks--; }
                 if (zeroed) {}  // its pages read as zero: nothing to clear
                 else if (new_size % old_size != 0)
@@ -921,13 +952,18 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
                 }
                 free_bits = take;
             }
-            c->allocated[w] |= free_bits;  // claim the bits for this thread's cache
 #if CSRT_HAS_CONCURRENT
             // Allocation is black while a cycle marks: the cycle never frees what was allocated during it.
+            // Mark black BEFORE publishing the allocated bits (release/acquire with mark_candidate) so the
+            // concurrent marker never observes an allocated-but-unmarked slot before the mutator initializes it.
             // Not while the chunks are swept: claim_word then only takes swept chunks (the lists are rebuilt
             // by the sweep) or new ones, which this sweep never visits, so marks set there would outlive it
             // and the next cycle would take those objects as already traced.
-            if (csrt_gc_marking) __atomic_fetch_or(&c->marked[w], free_bits, __ATOMIC_RELAXED);
+            if (__atomic_load_n(&csrt_gc_marking, __ATOMIC_ACQUIRE))
+                __atomic_fetch_or(&c->marked[w], free_bits, __ATOMIC_RELAXED);
+            __atomic_fetch_or(&c->allocated[w], free_bits, __ATOMIC_RELEASE);
+#else
+            c->allocated[w] |= free_bits;  // claim the bits for this thread's cache
 #endif
             cache->free_bits = free_bits;
             if (tl_self) tl_self->claimed[cls] = free_bits;
@@ -1286,6 +1322,14 @@ extern bool csrt_runtime_hosted;  // csrt.c: NativeLib / --splitinit (docs/04-ru
 CSRT_MINSIZE void csrt_gc_init(void) {
     if (g.initialized) return;
     g.initialized = true;
+#if defined(_WIN32)
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    if (si.dwPageSize >= 4096 && (si.dwPageSize & (si.dwPageSize - 1)) == 0) s_page_size = (size_t)si.dwPageSize;
+#elif !defined(__wasi__)
+    long ps = sysconf(_SC_PAGESIZE);
+    if (ps >= 4096 && ((size_t)ps & ((size_t)ps - 1)) == 0) s_page_size = (size_t)ps;
+#endif
     const char* env = getenv("CSRT_GC");
     g.enabled = !(env && env[0] == '0');
     env = getenv("CSRT_GC_STATS");
@@ -1334,8 +1378,9 @@ CSRT_MINSIZE void csrt_gc_init(void) {
         g.stack_bottom = own_stack_bottom();
         if (!g.stack_bottom) g.stack_bottom = __builtin_frame_address(0);
     }
-#elif defined(__APPLE__) || defined(_WIN32) || defined(__wasi__)
+#elif defined(__APPLE__) || defined(_WIN32) || defined(__wasi__) || defined(__linux__)
     g.stack_bottom = own_stack_bottom();
+    if (!g.stack_bottom) g.stack_bottom = __builtin_frame_address(0);
 #else
     g.stack_bottom = __builtin_frame_address(0);
 #endif
@@ -1383,6 +1428,7 @@ static void* alloc_large_locked(size_t size, bool clear);
 __attribute__((noinline)) CSRT_MINSIZE static void* alloc_large(size_t size, bool clear) {
     void* p = NULL;
 #if CSRT_HAS_LARGE_CACHE
+    if (size > SIZE_MAX - LARGE_CACHE_ALIGN) return NULL;
     if (size >= LARGE_CACHE_MIN && size <= LARGE_CACHE_MAX) {
         size = (size + LARGE_CACHE_ALIGN - 1) & ~(LARGE_CACHE_ALIGN - 1);
         size_t max_size = size + (size >> 2);
@@ -1404,6 +1450,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void* alloc_large(size_t size, boo
         size = (size + 15) & ~(size_t)15;
     }
 #else
+    if (size > SIZE_MAX - 15) return NULL;
     size = (size + 15) & ~(size_t)15;
 #endif
     while (!p) {
@@ -1901,12 +1948,14 @@ static inline __attribute__((always_inline)) void mark_candidate(uintptr_t word)
     if (word >= g.large_min && word < g.large_max && (word < g.large_gap_lo || word >= g.large_gap_hi))
         mark_large_candidate(word);
 #else
-    if (word < g.heap_min || word >= g.heap_max) return;
-
 #if CSRT_HAS_CONCURRENT
+    uintptr_t hmin = __atomic_load_n(&g.heap_min, __ATOMIC_ACQUIRE);
+    uintptr_t hmax = __atomic_load_n(&g.heap_max, __ATOMIC_ACQUIRE);
+    if (word < hmin || word >= hmax) return;
     uintptr_t cmin = __atomic_load_n(&g.chunk_min, __ATOMIC_ACQUIRE);
     uintptr_t cmax = __atomic_load_n(&g.chunk_max, __ATOMIC_ACQUIRE);
 #else
+    if (word < g.heap_min || word >= g.heap_max) return;
     uintptr_t cmin = g.chunk_min, cmax = g.chunk_max;
 #endif
     if (word >= cmin && word < cmax) {
@@ -1921,21 +1970,28 @@ static inline __attribute__((always_inline)) void mark_candidate(uintptr_t word)
             if (g.minor && !c->young) return;
 #endif
             size_t offset = word - base;
-            if (c->object_size == 0 || offset < CHUNK_HEADER) return;
-            size_t index = slot_of(c, offset - CHUNK_HEADER);
-            if (index >= c->slots || !bit_get(c->allocated, index) || bit_get(c->marked, index)) return;
 #if CSRT_HAS_CONCURRENT
+            uint32_t obj_size = __atomic_load_n(&c->object_size, __ATOMIC_ACQUIRE);
+            if (obj_size == 0 || offset < CHUNK_HEADER) return;
+            size_t index = slot_of(c, offset - CHUNK_HEADER);
+            if (index >= c->slots) return;
+            uint64_t bit = (uint64_t)1 << (index & 63);
+            if (!(__atomic_load_n(&c->allocated[index >> 6], __ATOMIC_ACQUIRE) & bit)) return;
+            if (__atomic_load_n(&c->marked[index >> 6], __ATOMIC_RELAXED) & bit) return;
             // Mutators set mark bits too while a cycle runs (allocation is black, claim_word): atomically
             // then, and with a plain store in stop-the-world collections (a locked OR per object cost
             // single-threaded allocation benchmarks several % of their wall time).
-            if (__builtin_expect(cm_active, 0)) {
-                uint64_t bit = (uint64_t)1 << (index & 63);
+            if (__builtin_expect(__atomic_load_n(&cm_active, __ATOMIC_RELAXED), 0)) {
                 if (__atomic_fetch_or(&c->marked[index >> 6], bit, __ATOMIC_RELAXED) & bit) return;
             } else bit_set(c->marked, index);
+            mark_push((uint8_t*)base + CHUNK_HEADER + index * obj_size, obj_size);
 #else
+            if (c->object_size == 0 || offset < CHUNK_HEADER) return;
+            size_t index = slot_of(c, offset - CHUNK_HEADER);
+            if (index >= c->slots || !bit_get(c->allocated, index) || bit_get(c->marked, index)) return;
             bit_set(c->marked, index);
-#endif
             mark_push((uint8_t*)base + CHUNK_HEADER + index * c->object_size, c->object_size);
+#endif
             return;
         }
     }
@@ -2547,7 +2603,13 @@ static int stop_world(void) {
         memset(context, 0, sizeof *context);
         context->ContextFlags = CONTEXT_FULL | CONTEXT_FLOATING_POINT;
         if (!GetThreadContext(t->handle, context)) goto fail;
-        t->stack_top = (void*)context->Rsp;
+#if defined(_M_ARM64) || defined(__aarch64__)
+        t->stack_top = (void*)(uintptr_t)context->Sp;
+#elif defined(_M_IX86) || defined(__i386__)
+        t->stack_top = (void*)(uintptr_t)context->Esp;
+#else
+        t->stack_top = (void*)(uintptr_t)context->Rsp;
+#endif
         stopped++;
     }
     return stopped;
@@ -2634,10 +2696,20 @@ static void resume_world(void) {
 #define TRIM_QUIET_BYTES ((size_t)1024 * 1024)
 
 static bool release_pages(uint8_t* from, uint8_t* to) {
-    if (from >= to) return true;
+    size_t page = s_page_size;
+    uintptr_t lo = ((uintptr_t)from + page - 1) & ~(page - 1);
+    uintptr_t hi = (uintptr_t)to & ~(page - 1);
+    if (lo >= hi) return true;
+    from = (uint8_t*)lo;
+    to = (uint8_t*)hi;
 #if defined(_WIN32)
     // Decommit + recommit: the range stays usable and reads as zero, but holds no memory until touched.
-    return VirtualFree(from, (size_t)(to - from), MEM_DECOMMIT) && VirtualAlloc(from, (size_t)(to - from), MEM_COMMIT, PAGE_READWRITE);
+    if (!VirtualFree(from, (size_t)(to - from), MEM_DECOMMIT)) return false;
+    if (!VirtualAlloc(from, (size_t)(to - from), MEM_COMMIT, PAGE_READWRITE)) {
+        fputs("csrt: out of memory (failed to recommit trimmed GC pages)\n", stderr);
+        abort();
+    }
+    return true;
 #elif defined(__APPLE__)
     return madvise(from, (size_t)(to - from), MADV_FREE_REUSABLE) == 0;  // Darwin's MADV_DONTNEED frees nothing
 #else
@@ -2650,7 +2722,12 @@ static bool release_pages(uint8_t* from, uint8_t* to) {
 /// and tells claim_word that, where RELEASED_PAGES_READ_ZERO, its slots need no clearing when it is reused.
 static bool release_chunk(Chunk* c) {
     if (c->released) return true;
-    if (!release_pages((uint8_t*)c + CHUNK_HEADER, (uint8_t*)c + CHUNK_SIZE)) return false;
+    size_t page = s_page_size;
+    if (page >= CHUNK_SIZE) return false;
+    uintptr_t lo = ((uintptr_t)c + CHUNK_HEADER + page - 1) & ~(page - 1);
+    uintptr_t hi = ((uintptr_t)c + CHUNK_SIZE) & ~(page - 1);
+    if (lo >= hi) return false;
+    if (!release_pages((uint8_t*)lo, (uint8_t*)hi)) return false;
     c->released = 1;
     g.released_chunks++;
     return true;
@@ -2667,10 +2744,15 @@ static bool any_allocated(const Chunk* c, size_t first, size_t last) {
     return false;
 }
 
-/// Gives back every page of slot memory that holds no allocated slot. Caller holds g.lock (so no
+/// Gives back every OS page of slot memory that holds no allocated slot. Caller holds g.lock (so no
 /// collection or claim runs); slots claimed into a thread's allocation cache count as allocated.
 static void trim_free_pages(void) {
-    const size_t page = 4096;
+    const size_t page = s_page_size;
+    if (page >= CHUNK_SIZE) return;
+    // Start at the first OS-page-aligned offset inside the slot area (>= CHUNK_HEADER) so
+    // madvise/VirtualFree never rounds up into a live slot on 16 KiB / 64 KiB page platforms.
+    const size_t start_off = ((CHUNK_HEADER + page - 1) & ~(page - 1)) - CHUNK_HEADER;
+    const size_t data_size = CHUNK_SIZE - CHUNK_HEADER;
     for (Chunk* c = g.chunks; c; c = c->next) {
         uint8_t* data = (uint8_t*)c + CHUNK_HEADER;
         if (c->object_size == 0) {
@@ -2679,14 +2761,20 @@ static void trim_free_pages(void) {
         }
         if (c->live == c->slots) continue;
         size_t size = c->object_size, used = (size_t)c->slots * size;
-        uint8_t* run = NULL;  // start of the current run of free pages
-        for (size_t off = 0; off < used; off += page) {
-            size_t end = off + page < used ? off + page : used;
-            bool free_page = end - off == page && !any_allocated(c, off / size, (end - 1) / size);
+        uint8_t* run = NULL;  // start of the current run of free OS pages
+        size_t off;
+        for (off = start_off; off + page <= data_size; off += page) {
+            bool free_page;
+            if (off >= used) {
+                free_page = true;
+            } else {
+                size_t end = off + page < used ? off + page : used;
+                free_page = !any_allocated(c, off / size, (end - 1) / size);
+            }
             if (free_page && !run) run = data + off;
             if (!free_page && run) { release_pages(run, data + off); run = NULL; }
         }
-        if (run) release_pages(run, data + used);
+        if (run) release_pages(run, data + off);
     }
 }
 
@@ -2703,7 +2791,7 @@ CSRT_MINSIZE void csrt_gc_idle_trim(void) {
 #if CSRT_HAS_CONCURRENT
     // A concurrent cycle or lazy sweep is still in flight; leave trimmed_at unchanged so the next
     // idle tick retries once sweep_end() finishes both page trimming and budget decay.
-    if (cm_active || cm_sweeping) { gc_unlock(); return; }
+    if (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE) || cm_sweeping) { gc_unlock(); return; }
 #endif
     trim_free_pages();
 #if CSRT_HAS_LARGE_CACHE
@@ -2793,7 +2881,37 @@ CSRT_MINSIZE void csrt_gc_thread_detach(void) {
     free(t);
 }
 
-#if !defined(_WIN32) && !defined(__wasi__)
+#if defined(_WIN32)
+// A host thread entering an [UnmanagedCallersOnly] export on Windows (NativeLib): attach on first
+// entry and detach automatically when the thread exits via an FLS callback.
+static DWORD s_foreign_fls = FLS_OUT_OF_INDEXES;
+static INIT_ONCE s_foreign_once = INIT_ONCE_STATIC_INIT;
+
+CSRT_MINSIZE static VOID WINAPI foreign_thread_exit(PVOID entry) {
+    csrt_GcThread* t = (csrt_GcThread*)entry;
+    if (!t) return;
+    if (t != &g.main_thread) { tl_self = t; csrt_gc_thread_detach(); return; }
+    if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
+    unlink_thread(t);
+    tl_self = NULL;
+    pthread_mutex_unlock(&g.lock);
+}
+
+static BOOL CALLBACK foreign_fls_init(PINIT_ONCE once, PVOID param, PVOID* ctx) {
+    (void)once; (void)param; (void)ctx;
+    s_foreign_fls = FlsAlloc(foreign_thread_exit);
+    return s_foreign_fls != FLS_OUT_OF_INDEXES;
+}
+
+void csrt_gc_attach_native_thread(void) {
+    if (tl_self) return;
+    csrt_GcThread* t = csrt_gc_thread_prepare(NULL);
+    if (!t) { fputs("csrt: out of memory (registering a thread with the garbage collector)\n", stderr); abort(); }
+    csrt_gc_thread_attach(t);
+    InitOnceExecuteOnce(&s_foreign_once, foreign_fls_init, NULL, NULL);
+    if (s_foreign_fls != FLS_OUT_OF_INDEXES) FlsSetValue(s_foreign_fls, t);
+}
+#elif !defined(__wasi__)
 // A host thread the runtime didn't start entering an [UnmanagedCallersOnly] export (docs/04-runtime.md, "Native
 // hosting"): registered with the collector on its first entry, as NativeAOT's reverse P/Invoke attaches it, so its frames
 // and TLS are scanned, and unregistered when the thread exits (a pthread key's destructor). The thread that initialized
@@ -3187,13 +3305,19 @@ static bool weak_is_marked(uintptr_t word) {
 #if CSRT_HAS_NURSERY
     if (g.minor) return true;  // large objects are old
 #endif
-    size_t lo = 0, hi = g.large_count;
+    size_t sorted = g.large_sorted <= g.large_count ? g.large_sorted : g.large_count;
+    size_t lo = 0, hi = sorted;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
         LargeObject* obj = &g.large[mid];
         if (word < (uintptr_t)obj->start) hi = mid;
         else if (word >= (uintptr_t)obj->start + obj->size) lo = mid + 1;
         else return obj->marked;
+    }
+    for (size_t i = sorted; i < g.large_count; i++) {
+        LargeObject* obj = &g.large[i];
+        if (word >= (uintptr_t)obj->start && word < (uintptr_t)obj->start + obj->size)
+            return obj->marked;
     }
     return false;
 }
@@ -3918,7 +4042,7 @@ static void release_surplus_chunks(void) {
 #define LOG_FRAME_TAG ((uintptr_t)2)  // else bit 1: a coroutine frame (or its task) to rescan whole
 #define RUNNING_FRAMES 64
 
-typedef struct LogBuffer { struct LogBuffer* next; size_t count; uintptr_t entries[LOG_ENTRIES]; } LogBuffer;
+typedef struct LogBuffer { struct LogBuffer* next; size_t count; size_t scanned; uintptr_t entries[LOG_ENTRIES]; } LogBuffer;
 // A thread's log, and the coroutine frames it is running: resumed (csrt_coro_resume) or being created
 // (an async method's or iterator's first run), not yet suspended. LLVM's coroutine lowering writes
 // frames without barriers, so a frame is logged when it suspends, and the remark rescans the frames
@@ -3966,6 +4090,7 @@ static LogBuffer* log_buffer_new(void) {
     }
     b->next = NULL;
     b->count = 0;
+    b->scanned = 0;
     return b;
 }
 
@@ -3991,10 +4116,10 @@ static void log_flush(ThreadLog* t) {
     LogBuffer* full = t->current;
     LogBuffer* fresh = log_buffer_new();
     pthread_mutex_lock(&cm_lock);
+    t->current = fresh;
     full->next = cm_full;
     cm_full = full;
     pthread_mutex_unlock(&cm_lock);
-    t->current = fresh;
 }
 
 __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log(void* value) {
@@ -4002,8 +4127,9 @@ __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log(void* value)
     ThreadLog* t = thread_log();
     if (t->current->count >= LOG_ENTRIES) log_flush(t);
     LogBuffer* b = t->current;
-    b->entries[b->count] = (uintptr_t)value & ~LOG_RANGE_TAG;
-    __atomic_store_n(&b->count, b->count + 1, __ATOMIC_RELEASE);
+    size_t c = b->count;
+    b->entries[c] = (uintptr_t)value & ~LOG_RANGE_TAG;
+    __atomic_store_n(&b->count, c + 1, __ATOMIC_RELEASE);
 }
 
 __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log_range(void* start, size_t bytes) {
@@ -4011,24 +4137,29 @@ __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log_range(void* 
     ThreadLog* t = thread_log();
     if (t->current->count + 2 > LOG_ENTRIES) log_flush(t);
     LogBuffer* b = t->current;
-    b->entries[b->count] = (uintptr_t)start | LOG_RANGE_TAG;
-    b->entries[b->count + 1] = (uintptr_t)bytes;
-    __atomic_store_n(&b->count, b->count + 2, __ATOMIC_RELEASE);
+    size_t c = b->count;
+    b->entries[c] = (uintptr_t)start | LOG_RANGE_TAG;
+    b->entries[c + 1] = (uintptr_t)bytes;
+    __atomic_store_n(&b->count, c + 2, __ATOMIC_RELEASE);
 }
 
 /// Scans the heap object `p` points into, whole (a coroutine frame, or the task holding one), if it is
 /// allocated; unmarked ones are scanned too (harmless: marking them later scans them again).
 CSRT_GC_NO_SANITIZE static void scan_object_at(uintptr_t p) {
-    if (p < g.heap_min || p >= g.heap_max) return;
+    uintptr_t hmin = __atomic_load_n(&g.heap_min, __ATOMIC_ACQUIRE);
+    uintptr_t hmax = __atomic_load_n(&g.heap_max, __ATOMIC_ACQUIRE);
+    if (p < hmin || p >= hmax) return;
     uintptr_t base = p & ~(CHUNK_SIZE - 1);
     if (chunk_set_contains_marker(base)) {
         Chunk* c = (Chunk*)base;
         size_t offset = p - base;
-        if (c->object_size == 0 || offset < CHUNK_HEADER) return;
+        uint32_t obj_size = __atomic_load_n(&c->object_size, __ATOMIC_ACQUIRE);
+        if (obj_size == 0 || offset < CHUNK_HEADER) return;
         size_t index = slot_of(c, offset - CHUNK_HEADER);
-        if (index >= c->slots || !bit_get(c->allocated, index)) return;
-        const uint8_t* start = (const uint8_t*)base + CHUNK_HEADER + index * c->object_size;
-        scan_range(start + sizeof(void*), start + c->object_size);
+        if (index >= c->slots) return;
+        if (!((__atomic_load_n(&c->allocated[index >> 6], __ATOMIC_ACQUIRE) >> (index & 63)) & 1)) return;
+        const uint8_t* start = (const uint8_t*)base + CHUNK_HEADER + index * obj_size;
+        scan_range(start + sizeof(void*), start + obj_size);
         return;
     }
     size_t lo = 0, hi = cm_large_count;
@@ -4041,8 +4172,8 @@ CSRT_GC_NO_SANITIZE static void scan_object_at(uintptr_t p) {
     }
 }
 
-CSRT_GC_NO_SANITIZE static void log_process(const LogBuffer* b, size_t count) {
-    for (size_t i = 0; i < count; i++) {
+CSRT_GC_NO_SANITIZE static void log_process(const LogBuffer* b, size_t from, size_t count) {
+    for (size_t i = from; i < count; i++) {
         uintptr_t e = b->entries[i];
         if (e & LOG_RANGE_TAG) {
             const uint8_t* start = (const uint8_t*)(e & ~LOG_RANGE_TAG);
@@ -4091,8 +4222,9 @@ CSRT_PRESERVE_MOST void csrt_gc_frame_exit(void* frame) {
     if (!csrt_gc_marking || !frame) return;
     if (t->current->count >= LOG_ENTRIES) log_flush(t);
     LogBuffer* b = t->current;
-    b->entries[b->count] = ((uintptr_t)frame & ~(LOG_RANGE_TAG | LOG_FRAME_TAG)) | LOG_FRAME_TAG;
-    __atomic_store_n(&b->count, b->count + 1, __ATOMIC_RELEASE);
+    size_t c = b->count;
+    b->entries[c] = ((uintptr_t)frame & ~(LOG_RANGE_TAG | LOG_FRAME_TAG)) | LOG_FRAME_TAG;
+    __atomic_store_n(&b->count, c + 1, __ATOMIC_RELEASE);
 }
 
 /// The marker's side of the full buffers: drains one snapshot of all currently queued full buffers
@@ -4106,8 +4238,9 @@ static bool drain_full_snapshot(void) {
     if (!batch) return false;
     LogBuffer* tail = batch;
     for (LogBuffer* b = batch; b; b = b->next) {
-        log_process(b, b->count);
+        if (b->scanned < b->count) log_process(b, b->scanned, b->count);
         b->count = 0;
+        b->scanned = 0;
         tail = b;
     }
     pthread_mutex_lock(&cm_lock);
@@ -4132,6 +4265,10 @@ CSRT_GC_NO_SANITIZE static void rescan_frames(void) {
     if (!g.large_remembered) return;
     for (size_t i = 0; i < cm_large_count; i++) {
         LargeObject* obj = &cm_large[i];
+        if (obj->marked && csrt_gc_remembered_object(obj->start)) scan_range(obj->start + sizeof(void*), obj->start + obj->size);
+    }
+    for (size_t i = cm_large_count; i < g.large_count; i++) {
+        LargeObject* obj = &g.large[i];
         if (obj->marked && csrt_gc_remembered_object(obj->start)) scan_range(obj->start + sizeof(void*), obj->start + obj->size);
     }
 }
@@ -4281,7 +4418,7 @@ static size_t cm_presort_capacity;
 static void presort_large(void) {
     gc_lock();
     size_t sorted = g.large_sorted, count = g.large_count, collections = g.collections;
-    if (cm_active || cm_sweeping || count - sorted < 64 || sorted > count) { gc_unlock(); return; }
+    if (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE) || cm_sweeping || count - sorted < 64 || sorted > count) { gc_unlock(); return; }
     size_t tail = count - sorted;
     if (cm_presort_capacity < tail) {
         size_t capacity = cm_presort_capacity ? cm_presort_capacity : 1024;
@@ -4294,7 +4431,7 @@ static void presort_large(void) {
     sort_large(cm_presort, tail);
     gc_lock();
     // Only appends happen between collections: [sorted, count) still holds what was copied.
-    if (!cm_active && !cm_sweeping && g.collections == collections && g.large_sorted == sorted && g.large_count >= count) {
+    if (!__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE) && !cm_sweeping && g.collections == collections && g.large_sorted == sorted && g.large_count >= count) {
         memcpy(g.large + sorted, cm_presort, tail * sizeof *cm_presort);
         sort_large_appended(g.large, sorted, count);  // [sorted, count) is sorted: a merge
         g.large_sorted = count;
@@ -4323,7 +4460,26 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
     clock_gettime(CLOCK_MONOTONIC, &t0);
     cm_cycle_start = t0;
     g.collecting = true;
+    // Acquire cm_lock before stopping the world (lock order: g.lock -> cm_lock) so no mutator
+    // is suspended mid-list-update in log_flush / log_buffer_new / thread_log.
+    pthread_mutex_lock(&cm_lock);
     stop_world();
+    // Discard any barrier entries left over from a previous cycle (e.g. a mutator that completed
+    // a log store after the previous remark cleared csrt_gc_marking) so a stale range entry
+    // pointing at an object freed by an intervening STW collection is never scanned.
+    for (ThreadLog* t = cm_logs; t; t = t->next) {
+        LogBuffer* b = t->current;
+        b->scanned = __atomic_load_n(&b->count, __ATOMIC_ACQUIRE);
+    }
+    for (LogBuffer* b = cm_full; b; ) {
+        LogBuffer* next = b->next;
+        b->count = 0;
+        b->scanned = 0;
+        b->next = cm_spare;
+        cm_spare = b;
+        b = next;
+    }
+    cm_full = NULL;
     sort_large_appended(g.large, g.large_sorted, g.large_count);
     g.large_sorted = g.large_count;
     cm_large = g.large;
@@ -4352,15 +4508,14 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
     large_byte_pool_clear();
     scan_roots();
     cm_alloc_at_start = g.allocated_since_gc;
-    cm_active = true;
+    __atomic_store_n(&cm_active, true, __ATOMIC_RELEASE);
     g.collecting = false;
     resume_world();
+    pthread_cond_signal(&cm_start);
+    pthread_mutex_unlock(&cm_lock);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     note_pause(t0, t1);
     if (elapsed_ms(t0, t1) > cm_initial_max_ms) cm_initial_max_ms = elapsed_ms(t0, t1);
-    pthread_mutex_lock(&cm_lock);
-    pthread_cond_signal(&cm_start);
-    pthread_mutex_unlock(&cm_lock);
     __asm__ volatile("" : : "r"(&registers), "r"(&own) : "memory");
     return true;
 }
@@ -4371,20 +4526,28 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     g.collecting = true;
+    // Acquire cm_lock before stopping the world so cm_logs/cm_full/cm_spare are consistent and
+    // no stopped mutator holds cm_lock.
+    pthread_mutex_lock(&cm_lock);
     stop_world();
     struct timespec tp[6];
     clock_gettime(CLOCK_MONOTONIC, &tp[0]);
     // The threads' partial buffers and anything flushed since the marker last looked.
+    // Advance b->scanned instead of zeroing b->count in place so a mutator suspended mid-barrier
+    // cannot resurrect already-scanned entries when it completes its count store.
     for (ThreadLog* t = cm_logs; t; t = t->next) {
         LogBuffer* b = t->current;
         size_t count = __atomic_load_n(&b->count, __ATOMIC_ACQUIRE);
-        log_process(b, count);
-        b->count = 0;
+        if (b->scanned < count) {
+            log_process(b, b->scanned, count);
+            b->scanned = count;
+        }
     }
     for (LogBuffer* b = cm_full; b; ) {
         LogBuffer* next = b->next;
-        log_process(b, b->count);
+        if (b->scanned < b->count) log_process(b, b->scanned, b->count);
         b->count = 0;
+        b->scanned = 0;
         b->next = cm_spare;
         cm_spare = b;
         b = next;
@@ -4408,8 +4571,16 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     drain();
     clock_gettime(CLOCK_MONOTONIC, &tp[4]);
     // The marker set bits in the table it searched; a table regrown during the cycle is a copy.
-    if (g.large != cm_large)
-        for (size_t i = 0; i < cm_large_count; i++) g.large[i].marked |= cm_large[i].marked;
+    // Merge into g.large AND redirect cm_large to g.large BEFORE objc/weak/finalize_process so
+    // any large objects marked by ephemerons, Objective-C tracking, or finalizer resurrection
+    // update g.large directly and are seen by weak_process_long, monitors, and sweep_begin.
+    if (g.large != cm_large) {
+        for (size_t i = 0; i < cm_large_count; i++) {
+            g.large[i].marked |= cm_large[i].marked;
+            if (cm_large[i].no_refs) g.large[i].no_refs = cm_large[i].no_refs;
+        }
+        cm_large = g.large;
+    }
     // No sort here: the sweep keeps the order, so the survivors of the sorted part stay sorted, and
     // what was allocated during the cycle is sorted (and merged) at the next initial mark.
     __atomic_store_n(&csrt_gc_marking, 0, __ATOMIC_SEQ_CST);
@@ -4421,9 +4592,10 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     objc_sweep_entries();
     protect_caches();
     sweep_begin();
-    cm_active = false;
+    __atomic_store_n(&cm_active, false, __ATOMIC_RELEASE);
     clock_gettime(CLOCK_MONOTONIC, &tp[5]);
     resume_world();
+    pthread_mutex_unlock(&cm_lock);
     finalizer_wake();
     clock_gettime(CLOCK_MONOTONIC, &t1);
     note_pause(t0, t1);
@@ -4458,12 +4630,12 @@ CSRT_GC_NO_SANITIZE static void* marker_main(void* arg) {
         // Between cycles, every 20 ms: keep the large-object table sorted, so the initial mark sorts
         // only what was allocated in the last few milliseconds.
         pthread_mutex_lock(&cm_lock);
-        while (!cm_active) {
+        while (!__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE)) {
             struct timespec until;
             clock_gettime(CLOCK_REALTIME, &until);
             until.tv_nsec += 20 * 1000000;
             if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
-            if (pthread_cond_timedwait(&cm_start, &cm_lock, &until) != 0 && !cm_active) {
+            if (pthread_cond_timedwait(&cm_start, &cm_lock, &until) != 0 && !__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE)) {
                 pthread_mutex_unlock(&cm_lock);
                 presort_large();
                 pthread_mutex_lock(&cm_lock);
@@ -4502,14 +4674,15 @@ static void cm_pace(void) {
 
 static bool concurrent_trigger(void) {
     if (cm_sweeping) sweep_all();
-    if (!cm_active && g.allocated_since_gc < g.trigger && !concurrent_wanted()) return true;  // early start: cycles only
-    if (cm_active) {
+    bool active = __atomic_load_n(&cm_active, __ATOMIC_ACQUIRE);
+    if (!active && g.allocated_since_gc < g.trigger && !concurrent_wanted()) return true;  // early start: cycles only
+    if (active) {
         if (g.allocated_since_gc < 2 * g.trigger) return true;
         // The mutators outran the marker by another full budget: wait for the cycle (counted: a stall).
         struct timespec a, b;
         clock_gettime(CLOCK_MONOTONIC, &a);
         __atomic_fetch_add(&cm_waiters, 1, __ATOMIC_RELAXED);
-        while (cm_active) pthread_cond_wait(&cm_done, &g.lock);
+        while (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE)) pthread_cond_wait(&cm_done, &g.lock);
         __atomic_fetch_sub(&cm_waiters, 1, __ATOMIC_RELAXED);
         clock_gettime(CLOCK_MONOTONIC, &b);
         cm_waits++;
@@ -4522,9 +4695,9 @@ static bool concurrent_trigger(void) {
 
 /// Under g.lock: a stop-the-world collection waits for a running cycle first (GC.Collect, out of memory).
 static void concurrent_wait(void) {
-    if (cm_active) {
+    if (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE)) {
         __atomic_fetch_add(&cm_waiters, 1, __ATOMIC_RELAXED);
-        while (cm_active) pthread_cond_wait(&cm_done, &g.lock);
+        while (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE)) pthread_cond_wait(&cm_done, &g.lock);
         __atomic_fetch_sub(&cm_waiters, 1, __ATOMIC_RELAXED);
     }
     sweep_all();
@@ -4660,10 +4833,12 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
         for (Chunk* c = g.chunks; c; c = c->next)
             if (c->object_size != 0) memset(c->marked, 0, sizeof c->marked);
         sort_large(g.large, g.large_count);
+        g.large_sorted = g.large_count;
         update_large_bounds(g.large, g.large_count);
     }
 #else
     sort_large(g.large, g.large_count);
+    g.large_sorted = g.large_count;
     update_large_bounds(g.large, g.large_count);
 #endif
 #if CSRT_HAS_CONCURRENT

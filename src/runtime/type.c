@@ -789,7 +789,7 @@ csrt_Array* csrt_type_generic_arguments(TypeObject* t, const csrt_TypeInfoTable*
     if (!info) return NULL;
     uint32_t count = constructed_only && !(info->flags & CSRT_TI_CONSTRUCTED_GENERIC) ? 0 : info->generic_count;
     csrt_Array* array = csrt_new_array(sizeof(void*), count);
-    for (uint32_t i = 0; i < count; i++) ((TypeObject**)array->data)[i] = csrt_type_from_mt(info->generic_args[i]);
+    for (uint32_t i = 0; i < count; i++) CSRT_STORE_REF(((TypeObject**)array->data)[i], csrt_type_from_mt(info->generic_args[i]));
     return array;
 }
 
@@ -807,7 +807,7 @@ csrt_Array* csrt_type_interfaces(TypeObject* t, const csrt_TypeInfoTable* table)
     for (uint32_t i = 0; i < count; i++) {
         const csrt_MethodTable* itf = interface_at(info, i);
         if (!itf) return NULL;
-        ((TypeObject**)array->data)[i] = csrt_type_from_mt(itf);
+        CSRT_STORE_REF(((TypeObject**)array->data)[i], csrt_type_from_mt(itf));
     }
     return array;
 }
@@ -1524,8 +1524,10 @@ void csrt_array_set_value(csrt_Array* array, void* value, int64_t index, const c
         if ((uint64_t)index >= (uint64_t)array->length) { throw_utf8(&mt_index_out_of_range, "Index was outside the bounds of the array."); return; }
         if (value && ((csrt_Object*)value)->mt != info->element) { throw_utf8(&mt_invalid_cast, "Object cannot be stored in an array of this type."); return; }
         if (value) {
-            CSRT_DIRTY(array->data + (size_t)index * size, size);  // the struct may hold references
-            memcpy(array->data + (size_t)index * size, (char*)value + 8, size);
+            void* dst = array->data + (size_t)index * size;
+            CSRT_DIRTY_BEFORE(dst, size);  // the struct may hold references
+            memcpy(dst, (char*)value + 8, size);
+            CSRT_DIRTY_AFTER(dst, size);
         }
         else memset(array->data + (size_t)index * size, 0, size);
         return;
@@ -1557,7 +1559,10 @@ void* csrt_array_get_value(csrt_Array* array, int64_t index, const csrt_TypeInfo
         }
         if ((uint64_t)index >= (uint64_t)array->length) { throw_utf8(&mt_index_out_of_range, "Index was outside the bounds of the array."); return NULL; }
         void* box = csrt_alloc(info->element, 8 + (int64_t)size);
+        bool has_refs = !(info->element->flags & CSRT_MT_NO_REFERENCES);
+        if (has_refs) CSRT_DIRTY_BEFORE((char*)box + 8, size);
         memcpy((char*)box + 8, array->data + (size_t)index * size, size);
+        if (has_refs) CSRT_DIRTY_AFTER((char*)box + 8, size);
         return box;
     }
     if ((uint64_t)index >= (uint64_t)array->length) { throw_utf8(&mt_index_out_of_range, "Index was outside the bounds of the array."); return NULL; }
