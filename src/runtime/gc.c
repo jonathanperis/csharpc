@@ -3805,7 +3805,7 @@ void csrt_gc_wait_for_pending_finalizers(void) {
 /// live heap (at least min_trigger) and the live heap (at least min_trigger / 2) using a 2 %–4 % overhead
 /// band so batch workloads keep their working set compact. Multi-threaded programs (servers) keep
 /// budget_floor at least min_trigger, target a 0.2 %–0.5 % pause-overhead band, and allow budget_floor
-/// to grow up to 2x min_trigger (unless CSRT_GC_TRIGGER_MB pinned it) while csrt_gc_idle_trim decays
+/// to grow up to 4x min_trigger (unless CSRT_GC_TRIGGER_MB pinned it) while csrt_gc_idle_trim decays
 /// burst budgets back to min_trigger when allocation goes quiet; growth_pct stays capped at 200 % so
 /// larger live sets scale proportionally and low-allocation servers still shrink to their live size.
 #if CSRT_HAS_CONCURRENT
@@ -3836,17 +3836,17 @@ static void adapt_budget(struct timespec start, struct timespec end) {
     double high = mt ? 0.005 : 0.04;
 #if CSRT_HAS_CONCURRENT
     // Concurrent cycles retain floating black garbage allocated during the cycle on top of the budget,
-    // so cap the adaptive floor at 1.5x min_trigger (48 MiB) instead of 2x (64 MiB) to bound peak RSS.
+    // so cap the adaptive floor at 1.5x min_trigger (48 MiB) to bound peak RSS.
     size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? (3 * g.min_trigger) / 2 : g.min_trigger;
 #else
-    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 2 * g.min_trigger : g.min_trigger;
+    size_t floor_max = mt && !g.trigger_pinned && g.collections >= 4 ? 4 * g.min_trigger : g.min_trigger;
 #endif
     if (overhead < low) {
         if (g.growth_pct > 100) g.growth_pct -= 25;
         g.budget_floor = g.budget_floor > floor_min && g.budget_floor - floor_min > step ? g.budget_floor - step : floor_min;
     } else if (overhead > high) {
         g.growth_pct = g.growth_pct + 50 < 200 ? g.growth_pct + 50 : 200;
-        size_t grow = 2 * step;
+        size_t grow = mt ? 4 * step : 2 * step;
         g.budget_floor = g.budget_floor < floor_max && floor_max - g.budget_floor > grow ? g.budget_floor + grow : floor_max;
     }
 }

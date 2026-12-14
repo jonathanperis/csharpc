@@ -216,7 +216,7 @@ static bool s_pool_started;
 static int64_t s_pool_spin_ns;             // how long an idle worker polls at most (0 on one CPU)
 static int64_t s_pool_spin_budget_ns;      // how long the next one polls: halved by a poll that found nothing
 static _Thread_local bool tl_worker;       // this thread is a pool worker
-enum { MAX_WORKERS = 512, LOCAL_CAP = 256, LOCAL_MASK = LOCAL_CAP - 1, LOCAL_FAIRNESS_CAP = 64 };
+enum { MAX_WORKERS = 512, LOCAL_CAP = 256, LOCAL_MASK = LOCAL_CAP - 1, LOCAL_FAIRNESS_CAP = 8 };
 enum { POOL_FLAG_FLOW = 1, POOL_FLAG_PREFER_LOCAL = 2 };
 
 // Per-worker work-stealing deque for ThreadPool preferLocal:true (e.g. .NET 11's SocketIOEvent
