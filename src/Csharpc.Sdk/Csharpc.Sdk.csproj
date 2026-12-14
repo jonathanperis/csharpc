@@ -2,7 +2,7 @@
   <!--
     Packaging-only project: produces Csharpc.Sdk.nupkg containing
       build/Csharpc.Sdk.{props,targets}  - MSBuild integration (UseCsharpc / PublishCsharpc)
-      tools/csharpc/**                   - the compiler (framework-dependent) + src/runtime/*.c sources
+      tools/csharpc/**                   - the compiler (framework-dependent), corelib/, CsharpcUpstream.dll / upstream32/, and src/runtime/*.c sources
     Build it with: dotnet pack src/Csharpc.Sdk -o artifacts/packages
   -->
   <PropertyGroup>
@@ -11,6 +11,10 @@
     <Version>0.1.0-alpha</Version>
     <Description>Build .NET projects to native executables with csharpc, a C# front-end for LLVM.</Description>
     <Authors>csharpc contributors</Authors>
+    <PackageProjectUrl>https://github.com/jonathanperis/csharpc</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/jonathanperis/csharpc</RepositoryUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <IncludeSymbols>false</IncludeSymbols>
     <DevelopmentDependency>true</DevelopmentDependency>
@@ -22,6 +26,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="\" />
     <None Include="build/**" Pack="true" PackagePath="build/" />
   </ItemGroup>
 

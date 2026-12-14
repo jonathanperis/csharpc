@@ -111,12 +111,6 @@ public sealed partial class FunctionCodeGen
         };
     }
 
-    private LLVMValueRef NullCheckValue(LLVMValueRef reference)
-    {
-        NullCheck(reference);
-        return default;
-    }
-
     private LLVMValueRef EmitValueThenFalse(IOperation operand)
     {
         EmitValue(operand);
@@ -238,7 +232,7 @@ public sealed partial class FunctionCodeGen
 
     /// <summary>
     /// `(a, b) = (x, y)` / `var (a, b) = (x, y)`: evaluate target locations, then all values, then store
-    /// — so swaps like `(a[i], a[j]) = (a[j], a[i])` work. Tuple *values* need structs (not yet).
+    /// — so swaps like `(a[i], a[j]) = (a[j], a[i])` work.
     /// </summary>
     private LLVMValueRef EmitDeconstruction(IDeconstructionAssignmentOperation d)
     {

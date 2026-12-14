@@ -126,7 +126,6 @@ public sealed partial class FunctionCodeGen
         var parameters = target.Parameters;
         SimdElement? VectorAt(ITypeSymbol type) =>
             S(type) is INamedTypeSymbol { Name: "Vector128" or "Vector64", Arity: 1 } v && InIntrinsicsNamespace(v) ? ElementOfVector(v, at) : null;
-        SimdElement ScalarAt(ITypeSymbol type) => ElementOf(S(type) is IPointerTypeSymbol p ? p.PointedAtType : S(type), at);
         // a tuple of vectors (the operands and results of the structure loads and stores, and of table lookups)
         SimdElement[]? VectorsAt(ITypeSymbol type) =>
             S(type) is INamedTypeSymbol { IsTupleType: true } t && VectorAt(t.TupleElements[0].Type) is not null ? [.. t.TupleElements.Select(x => VectorAt(x.Type)!.Value)] : null;

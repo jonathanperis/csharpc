@@ -136,12 +136,6 @@ internal static partial class BclValueTypes
         t[$"{Type}.GetEvents(System.Reflection.BindingFlags)"] = eventLookup("GetEventsFlags");
         t[$"{Type}.GetEvent(string)"] = eventLookup("GetEventName");
         t[$"{Type}.GetEvent(string, System.Reflection.BindingFlags)"] = eventLookup("GetEventNameFlags");
-        // A type's own attributes: the program keeps those of every type and generic parameter once it asks.
-        BclHandler typeAttributes(string method) => (g, _, self, a, _) =>
-        {
-            g.Module.NoteTypeAttributesQueried();
-            return g.CallCoreLib("ReflectionRuntime", method, [self, .. a]);
-        };
         // The untyped list of a System.Private.CoreLib type is one csharpc can't reproduce (the attributes CoreLib adds internally:
         // [DebuggerTypeProxy], [NonVersionable]...). The program's own code gets that as an explicit error; the framework's IL
         // (System.Text.Json asks every type for F# attributes) gets the attributes csharpc models: it filters for classes of other

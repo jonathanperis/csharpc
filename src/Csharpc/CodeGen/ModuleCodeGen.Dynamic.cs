@@ -36,9 +36,6 @@ public sealed partial class ModuleCodeGen
     internal SemanticModel DynamicSemanticModel(SyntaxTree tree) =>
         _dynamicModels.TryGetValue(tree, out var model) ? model : _dynamicModels[tree] = Compilation.GetSemanticModel(tree);
 
-    /// <summary>The program uses `dynamic`.</summary>
-    internal bool UsesDynamic => _dynamicSiteList.Count > 0;
-
     /// <summary>The dispatch function of a dynamic operation (created on first use, emitted in the fixed point).</summary>
     internal DynamicSite DynamicSiteFor(string key, Func<DynamicSite> create)
     {

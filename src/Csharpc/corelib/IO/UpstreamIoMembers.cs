@@ -110,11 +110,4 @@ namespace CsharpcCoreLib
                     + "' AppContext switch to true.");
         }
     }
-
-    [ShadowMembers("System.Text.Encoding")]
-    internal static class EncodingCodePageMembers
-    {
-        /// <summary>Encoding.IsUTF8CodePage: BinaryWriter and BinaryReader take their UTF-8 fast paths for it.</summary>
-        [ShadowInstance] public static bool get_IsUTF8CodePage(System.Text.Encoding encoding) => encoding.CodePage == 65001;
-    }
 }

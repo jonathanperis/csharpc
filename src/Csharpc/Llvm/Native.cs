@@ -218,10 +218,6 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void LLVMSetUnnamedAddress(LLVMValueRef global, int kind);
     [LibraryImport(Lib)] public static partial void LLVMSetAlignment(LLVMValueRef value, uint bytes);
     [LibraryImport(Lib)]
-    public static partial LLVMValueRef LLVMConstStructInContext(LLVMContextRef c, [In] LLVMValueRef[] values, uint count, int packed);
-    [LibraryImport(Lib)]
-    public static partial LLVMValueRef LLVMConstNamedStruct(LLVMTypeRef type, [In] LLVMValueRef[] values, uint count);
-    [LibraryImport(Lib)]
     public static partial LLVMValueRef LLVMConstArray2(LLVMTypeRef elementType, [In] LLVMValueRef[] values, ulong length);
     [LibraryImport(Lib)]
     public static partial LLVMValueRef LLVMConstStringInContext(LLVMContextRef c, byte* str, uint length, int dontNullTerminate);
@@ -260,9 +256,6 @@ internal static unsafe partial class Native
 
     // ---- Exception handling (invoke / landingpad) -----------------------------------------
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
-    public static partial LLVMValueRef LLVMBuildInvoke2(LLVMBuilderRef b, LLVMTypeRef fnType, LLVMValueRef fn, [In] LLVMValueRef[] args,
-        uint count, LLVMBasicBlockRef then, LLVMBasicBlockRef @catch, string name);
-    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMValueRef LLVMBuildLandingPad(LLVMBuilderRef b, LLVMTypeRef type, LLVMValueRef personality, uint numClauses, string name);
     [LibraryImport(Lib)] public static partial void LLVMAddClause(LLVMValueRef landingPad, LLVMValueRef clause);
     [LibraryImport(Lib)] public static partial void LLVMSetCleanup(LLVMValueRef landingPad, int value);
@@ -275,17 +268,9 @@ internal static unsafe partial class Native
     public static partial LLVMValueRef LLVMConstInBoundsGEP2(LLVMTypeRef type, LLVMValueRef pointer, [In] LLVMValueRef[] indices, uint count);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMValueRef LLVMBuildPhi(LLVMBuilderRef b, LLVMTypeRef type, string name);
-    [LibraryImport(Lib)]
-    public static partial void LLVMAddIncoming(LLVMValueRef phi, [In] LLVMValueRef[] values, [In] LLVMBasicBlockRef[] blocks, uint count);
 
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMValueRef LLVMBuildBinOp(LLVMBuilderRef b, LLVMOpcode op, LLVMValueRef lhs, LLVMValueRef rhs, string name);
-    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
-    public static partial LLVMValueRef LLVMBuildNeg(LLVMBuilderRef b, LLVMValueRef v, string name);
-    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
-    public static partial LLVMValueRef LLVMBuildFNeg(LLVMBuilderRef b, LLVMValueRef v, string name);
-    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
-    public static partial LLVMValueRef LLVMBuildNot(LLVMBuilderRef b, LLVMValueRef v, string name);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMValueRef LLVMBuildICmp(LLVMBuilderRef b, LLVMIntPredicate op, LLVMValueRef lhs, LLVMValueRef rhs, string name);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
@@ -324,10 +309,6 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void LLVMSetMetadata(LLVMValueRef instruction, uint kindId, LLVMValueRef node);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetMetadata(LLVMValueRef instruction, uint kindId);
     [LibraryImport(Lib)] public static partial void LLVMSetThreadLocal(LLVMValueRef global, int isThreadLocal);
-    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
-    public static partial LLVMValueRef LLVMBuildInBoundsGEP2(LLVMBuilderRef b, LLVMTypeRef type, LLVMValueRef ptr, [In] LLVMValueRef[] indices, uint count, string name);
-    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
-    public static partial LLVMValueRef LLVMBuildGEP2(LLVMBuilderRef b, LLVMTypeRef type, LLVMValueRef ptr, [In] LLVMValueRef[] indices, uint count, string name);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMValueRef LLVMBuildStructGEP2(LLVMBuilderRef b, LLVMTypeRef type, LLVMValueRef ptr, uint index, string name);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]

@@ -764,7 +764,7 @@ public sealed partial class FunctionCodeGen
     {
         if (TryGetCapture(id, out var existing)) return existing;
         var slot = _allocas.Alloca(type is null ? L.Ptr : T.Storage(type), "capture");
-        return _cfg.Captures[id] = (slot, type);
+        return _cfg!.Captures[id] = (slot, type);
     }
 
     /// <summary>A flow capture's slot; a filter function reads the ones its parent defined before the try.</summary>

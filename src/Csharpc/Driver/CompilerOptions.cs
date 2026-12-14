@@ -78,9 +78,8 @@ public sealed record CompilerOptions
     public bool CoreLibIl { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_CORELIB") != "source"
         // CSHARPC_CHECK_CORELIB=1 validates the corelib's sources inside a program's compilation.
         && Environment.GetEnvironmentVariable("CSHARPC_CHECK_CORELIB") != "1";
-    /// <summary>Emit DWARF debug info (-g; implied by -c Debug).</summary>
+    /// <summary>Emit DWARF debug info (-g).</summary>
     public bool Debug { get; set; }
-    public bool DebugExplicit { get; set; }
     public bool Verbose { get; set; }
     /// <summary>
     /// --stack-traces: record stack traces even when the program never turns an exception into text
@@ -106,15 +105,15 @@ public sealed record CompilerOptions
     /// <summary>Objects and delegates that do not escape their function live in its stack frame (-O1 and up; #457).</summary>
     public bool StackAllocation { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_NO_STACK_ALLOCATION") != "1";
     /// <summary>
-    /// Emit heap write barriers and build the runtime with the nursery as the default collector
-    /// (CSHARPC_GC_NURSERY=1 / --gc-nursery). Off by default: barriers inflate binaries past the
-    /// size budgets and slow churn on coarse per-chunk cards (docs/adr/0004).
-    /// </summary>
-    /// <summary>
     /// The program turns event sources on (EventSourceSupport=true): the runtime is compiled with its event points (runtime/events.c,
     /// -DCSRT_RUNTIME_EVENTS), which a default build never carries. Set by the compiler from the program's runtime configuration.
     /// </summary>
     public bool RuntimeEvents { get; set; }
+    /// <summary>
+    /// Emit heap write barriers and build the runtime with the nursery as the default collector
+    /// (CSHARPC_GC_NURSERY=1 / --gc-nursery). Off by default: barriers inflate binaries past the
+    /// size budgets and slow churn on coarse per-chunk cards (docs/adr/0004).
+    /// </summary>
     public bool GcNursery { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_GC_NURSERY") == "1";
     /// <summary>
     /// The concurrent marker's write barrier (CSHARPC_GC_CONCURRENT=1 / --gc-concurrent; docs/adr/0020):
@@ -131,7 +130,6 @@ public sealed record CompilerOptions
     /// options, so the default build is a Debug-configured program at -O2.
     /// </summary>
     public string Configuration { get; set; } = "Debug";
-    public bool OptLevelExplicit { get; set; }
     public Dictionary<string, string> Properties { get; } = [];
     /// <summary>
     /// The program as an assembly built by csc (`csharpc app.dll`): everything, Main included, is lowered
@@ -250,8 +248,8 @@ public sealed record CompilerOptions
                         var k => throw new ArgumentException($"unknown --emit kind '{k}'"),
                     };
                     break;
-                case "-O0" or "-O1" or "-O2" or "-O3": o.OptLevel = a[2] - '0'; o.OptLevelExplicit = true; break;
-                case "-Os" or "-Oz": o.OptLevel = 2; o.SizeLevel = a == "-Os" ? 1 : 2; o.OptLevelExplicit = true; break;
+                case "-O0" or "-O1" or "-O2" or "-O3": o.OptLevel = a[2] - '0'; break;
+                case "-Os" or "-Oz": o.OptLevel = 2; o.SizeLevel = a == "-Os" ? 1 : 2; break;
                 case "--strip": o.Strip = true; break;
                 case "--no-strip": o.Strip = false; break;
                 case "--static": o.Static = true; break;
@@ -340,8 +338,8 @@ public sealed record CompilerOptions
                     o.IlSurveyShard = (index, count);
                     break;
                 }
-                case "-g" or "--debug": o.Debug = true; o.DebugExplicit = true; break;
-                case "-g0": o.Debug = false; o.DebugExplicit = true; break;
+                case "-g" or "--debug": o.Debug = true; break;
+                case "-g0": o.Debug = false; break;
                 case "-W": o.ShowWarnings = true; break;
                 case "-j" or "--jobs":
                     Parallelism.Threads = int.TryParse(Next(), out var jobs) && jobs > 0 ? jobs : throw new ArgumentException($"'{a}' expects a positive number of threads");

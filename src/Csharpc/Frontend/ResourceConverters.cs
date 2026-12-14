@@ -156,8 +156,6 @@ public static class ResourceConverters
         return target.AddSyntaxTrees(CSharpSyntaxTree.ParseText(source.ToString(), parseOptions, path: TreePath));
     }
 
-    public static bool IsSynthesizedTree(SyntaxTree tree) => tree.FilePath == TreePath;
-
     /// <summary>The type names of the TypeConverter strings in the `.resources` manifest resources of the assemblies at <paramref name="paths"/> (IL programs).</summary>
     public static IReadOnlyList<string> TypeNamesOfAssemblies(IEnumerable<string> paths)
     {

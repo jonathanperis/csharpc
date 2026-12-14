@@ -384,12 +384,6 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef ArrayElementAddress(LLVMValueRef array, ITypeSymbol elementType, LLVMValueRef index) =>
         _b.InBoundsGep(T.ArrayHeader(T.Storage(elementType)), array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), index]);
 
-    internal LLVMValueRef NewTypedArray(ITypeSymbol elementType, LLVMValueRef length)
-    {
-        var array = NewArray(elementType, length);
-        return array;
-    }
-
     /// <summary>Calls a delegate value: fn(target, args...).</summary>
     internal LLVMValueRef InvokeDelegate(LLVMValueRef d, INamedTypeSymbol delegateType, params LLVMValueRef[] args)
     {

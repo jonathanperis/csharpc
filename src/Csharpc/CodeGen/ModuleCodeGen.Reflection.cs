@@ -688,7 +688,9 @@ public sealed partial class ModuleCodeGen
             var flags = il.AttributesOf(definition);
             if ((flags & System.Reflection.TypeAttributes.Import) != 0) return null;
             var listed = DecodeAttributes(il, il.TypeDefinitionOf(definition).GetCustomAttributes(), IlGenericContext.For(definition)).ToList();
+#pragma warning disable SYSLIB0050 // ECMA-335 TypeAttributes.Serializable metadata flag inspection
             if ((flags & System.Reflection.TypeAttributes.Serializable) != 0)
+#pragma warning restore SYSLIB0050
             {
                 var serializable = Compilation.GetTypeByMetadataName("System.SerializableAttribute")?.InstanceConstructors.FirstOrDefault(c => c.Parameters.IsEmpty);
                 if (serializable is null) return null;
@@ -1156,8 +1158,10 @@ public sealed partial class ModuleCodeGen
             var row = il.FieldDefinitionOf(definition);
             attributes = (uint)row.Attributes;
             // [NonSerialized], [MarshalAs] and [FieldOffset] are pseudo-custom attributes CoreCLR adds from flags.
+#pragma warning disable SYSLIB0050 // ECMA-335 FieldAttributes.NotSerialized metadata flag inspection
             var pseudoFlags = row.Attributes.HasFlag(System.Reflection.FieldAttributes.NotSerialized) || row.Attributes.HasFlag(System.Reflection.FieldAttributes.HasFieldMarshal)
                 || row.GetOffset() != -1;
+#pragma warning restore SYSLIB0050
             set = new AttributeSet(DecodeAttributes(il, row.GetCustomAttributes(), IlGenericContext.For(definition.ContainingType)).ToList(), 0, pseudoFlags);
         }
         else

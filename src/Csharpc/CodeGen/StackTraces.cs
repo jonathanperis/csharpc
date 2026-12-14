@@ -42,7 +42,6 @@ public sealed class StackTraceInfo
     private readonly List<(int Method, int File, int Line)> _sites = [];
     private readonly Dictionary<(int, int, int), int> _siteIndex = [];
     private readonly Dictionary<ISymbol, int> _frameOf = new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<SyntaxNode, int> _frameOfSyntax = [];
 
     /// <summary>Release configuration (optimized IL): where CoreCLR reports some frames depends on it.</summary>
     public bool Release { get; }
@@ -65,8 +64,6 @@ public sealed class StackTraceInfo
     public bool HasPdb { get; }
 
     public List<CompileError> Warnings { get; } = [];
-
-    public int SiteCount => _sites.Count;
 
     private readonly record struct SequencePointSpan(int StartLine, int StartColumn, int EndLine, int EndColumn)
     {
@@ -960,8 +957,8 @@ public sealed class StackTraceInfo
         var l = m.Llvm;
         var (method, file, line) = _sites[site];
         var flags = (int)_methodFlags.GetValueOrDefault(method) | (file < 0 ? 0 : SiteLocated);
-        if (method >= 1 << 28) throw new CompileError("CSLLVM0001", "stack traces: more than 2^28 frames", null);
-        var word = l.ConstUInt(l.I64, SiteTag | ((ulong)flags << 44) | (ulong)method);
+        if (method < 0 || method >= 1 << 28) throw new CompileError("CSLLVM0001", "stack traces: more than 2^28 frames", null);
+        var word = l.ConstUInt(l.I64, SiteTag | ((ulong)(uint)flags << 44) | (ulong)(uint)method);
         var init = file < 0 ? l.ConstStruct(word) : l.ConstStruct(word, l.ConstInt(l.I32, file), l.ConstInt(l.I32, line));
         var global = m.Module.AddGlobal($"csharpc.trace.site.{site}", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
         return _descriptors[site] = global;
