@@ -19,8 +19,9 @@ namespace Csharpc.CodeGen;
 /// passed to a parameter the callee does not capture. Storing the pointer anywhere, returning it, a phi or select of it, ptrtoint,
 /// or any other use is an escape. Without phi/select the pointer cannot reach the next iteration of a loop, so one entry-block slot
 /// serves every iteration, re-zeroed at the allocation site. The collector needs nothing: stacks are scanned conservatively, so the
-/// object's fields stay roots, and a stack address is not a heap object. Not under the nursery or concurrent collectors (their
-/// barriers take every non-alloca store target for a heap address) nor on WebAssembly.
+/// object's fields stay roots, and a stack address is not a heap object. Safe under --gc-nursery (barriers on the promoted
+/// alloca are dropped by NurseryBarrierElision right afterwards; objects passed to non-inlined callees that execute nursery
+/// write barriers are kept on the heap to avoid card_dirty_slow) and under --gc-concurrent; not used on WebAssembly.
 /// </summary>
 internal static class HeapToStack
 {
@@ -42,7 +43,8 @@ internal static class HeapToStack
         for (var use = LLVMGetFirstUse(alloc); use != 0; use = LLVMGetNextUse(use))
         {
             var user = LLVMGetUser(use);
-            if (LLVMIsAInstruction(user).IsNull || LLVMGetInstructionOpcode(user) != LLVMOpcode.Call || LLVMGetCalledValue(user) != alloc) continue;
+            var op = LLVMGetInstructionOpcode(user);
+            if (LLVMIsAInstruction(user).IsNull || op is not (LLVMOpcode.Call or LLVMOpcode.Invoke) || LLVMGetCalledValue(user) != alloc) continue;
             if (Managed(LLVMGetBasicBlockParent(LLVMGetInstructionParent(user)))) calls.Add(user);
         }
         if (calls.Count == 0) return false;
@@ -81,7 +83,11 @@ internal static class HeapToStack
             var kind = LLVMGetEnumAttributeKindForName(name, (nuint)name.Length);
             if (LLVMGetEnumAttributeAtIndex(alloc, 0, kind).Handle != 0) LLVMAddAttributeAtIndex(wrapper, 0, LLVMCreateEnumAttribute(context, kind, 0));
         }
-        foreach (var call in calls) LLVMSetOperand(call, (uint)LLVMGetNumOperands(call) - 1, wrapper);
+        foreach (var call in calls)
+        {
+            for (var i = LLVMGetNumArgOperands(call); i < (uint)LLVMGetNumOperands(call); i++)
+                if (LLVMGetOperand(call, i) == alloc) LLVMSetOperand(call, i, wrapper);
+        }
         return true;
     }
 
@@ -91,14 +97,18 @@ internal static class HeapToStack
         var wrapper = LLVMGetNamedFunction(m, Wrapper);
         if (wrapper.IsNull) return 0;
         var context = LLVMGetModuleContext(m);
-        var escapes = new Escapes(LLVMGetEnumAttributeKindForName("nocapture", 9));
+        var writeBarrier = NamedFunction(m, "csrt_gc_write");
+        var dirtyBarrier = NamedFunction(m, "csrt_gc_cards_dirty");
+        var escapes = new Escapes(LLVMGetEnumAttributeKindForName("nocapture", 9), writeBarrier, dirtyBarrier);
         var i8 = LLVMInt8TypeInContext(context);
         var i64 = LLVMInt64TypeInContext(context);
         Dictionary<LLVMValueRef, List<LLVMValueRef>> byFunction = [];
         for (var use = LLVMGetFirstUse(wrapper); use != 0; use = LLVMGetNextUse(use))
         {
             var user = LLVMGetUser(use);
-            if (LLVMIsAInstruction(user).IsNull || LLVMGetInstructionOpcode(user) != LLVMOpcode.Call || LLVMGetCalledValue(user) != wrapper
+            if (LLVMIsAInstruction(user).IsNull
+                || LLVMGetInstructionOpcode(user) is not (LLVMOpcode.Call or LLVMOpcode.Invoke)
+                || LLVMGetCalledValue(user) != wrapper
                 || LLVMGetNumArgOperands(user) != 2) continue;
             var fn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(user));
             if (!byFunction.TryGetValue(fn, out var list)) byFunction[fn] = list = [];
@@ -120,7 +130,7 @@ internal static class HeapToStack
                     var bytes = LLVMConstIntGetZExtValue(size);
                     if (bytes == 0 || bytes > MaxObjectBytes || frame + bytes > MaxFrameBytes) continue;
                     List<LLVMValueRef> receivers = [];
-                    if (!escapes.Contained(call, receivers, 0)) continue;
+                    if (!escapes.Contained(call, receivers, 0, inCallee: false)) continue;
                     frame += bytes;
                     passedTo.AddRange(receivers);
                     // The slot: in the entry block, so it is allocated once per frame (stack coloring and SROA see a static alloca).
@@ -129,12 +139,24 @@ internal static class HeapToStack
                     var slot = LLVMBuildAlloca(b, LLVMArrayType2(i8, bytes), "h2s");
                     LLVMSetAlignment(slot, 16);
                     // What csrt_alloc does: zeroed memory, the method table in the first word.
+                    var loc = LLVMInstructionGetDebugLoc(call);
                     LLVMPositionBuilderBefore(b, call);
                     var memset = LLVMBuildMemSet(b, slot, LLVMConstInt(i8, 0, 0), LLVMConstInt(i64, bytes, 0), 16);
-                    LLVMInstructionSetDebugLoc(memset, LLVMInstructionGetDebugLoc(call));
+                    LLVMInstructionSetDebugLoc(memset, loc);
                     LLVMBuildStore(b, LLVMGetOperand(call, 0), slot);
                     LLVMReplaceAllUsesWith(call, slot);
-                    LLVMInstructionEraseFromParent(call);
+                    if (LLVMGetInstructionOpcode(call) == LLVMOpcode.Invoke)
+                    {
+                        var bb = LLVMGetInstructionParent(call);
+                        var normalDest = LLVMGetNormalDest(call);
+                        var unwindDest = LLVMGetUnwindDest(call);
+                        var br = LLVMBuildBr(b, normalDest);
+                        LLVMInstructionSetDebugLoc(br, loc);
+                        LLVMInstructionEraseFromParent(call);
+                        RemovePhiPredecessor(b, unwindDest, bb);
+                    }
+                    else
+                        LLVMInstructionEraseFromParent(call);
                     rewritten++;
                     rewrittenFunctions.Add(fn);
                 }
@@ -215,20 +237,21 @@ internal static class HeapToStack
     /// and nearly every managed method null-checks its reference arguments. For a lifetime question a comparison is harmless: it
     /// never makes a copy of the pointer.
     /// </summary>
-    private sealed class Escapes(uint nocapture)
+    private sealed class Escapes(uint nocapture, LLVMValueRef writeBarrier, LLVMValueRef dirtyBarrier)
     {
         private readonly Dictionary<(LLVMValueRef Fn, uint Index), bool> _parameters = [];
         private readonly List<(LLVMValueRef Fn, uint Index)> _assumed = [];
 
         /// <summary>Whether <paramref name="value"/> stays in the frame; calls that receive it go to <paramref name="receivers"/>.</summary>
-        public bool Contained(LLVMValueRef value, List<LLVMValueRef>? receivers, int depth)
+        public bool Contained(LLVMValueRef value, List<LLVMValueRef>? receivers, int depth, bool inCallee)
         {
             if (depth > 8) return false;
             for (var use = LLVMGetFirstUse(value); use != 0; use = LLVMGetNextUse(use))
             {
                 var user = LLVMGetUser(use);
                 if (LLVMIsAInstruction(user).IsNull) return false;
-                switch (LLVMGetInstructionOpcode(user))
+                var opcode = LLVMGetInstructionOpcode(user);
+                switch (opcode)
                 {
                     case LLVMOpcode.Load:
                     case LLVMOpcode.ICmp:
@@ -244,17 +267,24 @@ internal static class HeapToStack
                             if (LLVMGetOperand(user, i) == value) return false;
                         break;
                     case LLVMOpcode.GetElementPtr:
-                        if (LLVMGetOperand(user, 0) != value || !Contained(user, receivers, depth + 1)) return false;
+                        if (LLVMGetOperand(user, 0) != value || !Contained(user, receivers, depth + 1, inCallee)) return false;
                         break;
                     case LLVMOpcode.Call:
+                    case LLVMOpcode.Invoke:
                     {
+                        var isCall = opcode == LLVMOpcode.Call;
                         // A musttail call must not see the caller's frame; the callee operand itself is never the object.
                         var callee = LLVMGetCalledValue(user);
-                        if (LLVMGetTailCallKind(user) == 2 || callee == value) return false;
+                        if ((isCall && LLVMGetTailCallKind(user) == 2) || callee == value) return false;
+                        // Under --gc-nursery, barriers inside the allocating function itself are dropped on the promoted alloca by
+                        // NurseryBarrierElision, but barriers inside a non-inlined callee remain and would hit card_dirty_slow on a stack slot.
+                        if (inCallee && ((!writeBarrier.IsNull && callee.Handle == writeBarrier.Handle)
+                            || (!dirtyBarrier.IsNull && callee.Handle == dirtyBarrier.Handle)))
+                            return false;
                         var args = LLVMGetNumArgOperands(user);
                         for (var i = 0u; i < args; i++)
                             if (LLVMGetOperand(user, i) == value && !Kept(user, callee, i, depth)) return false;
-                        receivers?.Add(user);
+                        if (isCall) receivers?.Add(user);
                         break;
                     }
                     default:
@@ -277,7 +307,7 @@ internal static class HeapToStack
             var mark = _assumed.Count;
             _parameters[key] = true;
             _assumed.Add(key);
-            var contained = Contained(LLVMGetParam(callee, index), null, depth + 1);
+            var contained = Contained(LLVMGetParam(callee, index), null, depth + 1, inCallee: true);
             if (!contained)
             {
                 for (var i = mark; i < _assumed.Count; i++)
@@ -286,6 +316,48 @@ internal static class HeapToStack
                 _parameters[key] = false;
             }
             return contained;
+        }
+    }
+
+    /// <summary>Removes incoming entries for <paramref name="pred"/> from every PHI at the head of <paramref name="block"/>.</summary>
+    private static void RemovePhiPredecessor(LLVMBuilderRef b, LLVMBasicBlockRef block, LLVMBasicBlockRef pred)
+    {
+        for (var inst = LLVMGetFirstInstruction(block); !inst.IsNull;)
+        {
+            var next = LLVMGetNextInstruction(inst);
+            if (LLVMGetInstructionOpcode(inst) != LLVMOpcode.PHI) break;
+            var count = LLVMCountIncoming(inst);
+            var found = false;
+            for (var i = 0u; i < count; i++)
+                if (LLVMGetIncomingBlock(inst, i).Handle == pred.Handle) { found = true; break; }
+            if (!found) { inst = next; continue; }
+            List<LLVMValueRef> remainingValues = new((int)count);
+            List<LLVMBasicBlockRef> remainingBlocks = new((int)count);
+            for (var i = 0u; i < count; i++)
+            {
+                var incomingBlock = LLVMGetIncomingBlock(inst, i);
+                if (incomingBlock.Handle == pred.Handle) continue;
+                remainingValues.Add(LLVMGetIncomingValue(inst, i));
+                remainingBlocks.Add(incomingBlock);
+            }
+            if (remainingValues.Count == 0)
+                LLVMReplaceAllUsesWith(inst, LLVMGetPoison(LLVMTypeOf(inst)));
+            else
+            {
+                LLVMPositionBuilderBefore(b, inst);
+                var phi = LLVMBuildPhi(b, LLVMTypeOf(inst), "");
+                var values = remainingValues.ToArray();
+                var blocks = remainingBlocks.ToArray();
+                unsafe
+                {
+                    fixed (LLVMValueRef* vp = values)
+                    fixed (LLVMBasicBlockRef* bp = blocks)
+                        LLVMAddIncomingPtr(phi, vp, bp, (uint)values.Length);
+                }
+                LLVMReplaceAllUsesWith(inst, phi);
+            }
+            LLVMInstructionEraseFromParent(inst);
+            inst = next;
         }
     }
 

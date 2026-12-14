@@ -334,11 +334,7 @@ public sealed partial class FunctionCodeGen
             }
             case "AddSubtract" when el.IsFloat: return Intrinsic($"llvm.x86.sse3.addsub.p{(el.Bits == 32 ? "s" : "d")}", vector, Typed(0, el), Typed(1, el));
             case "Min" or "Max" when !el.IsFloat:
-            {
-                var min = name == "Min";
-                var pick = _b.ICmp(min ? (el.IsSigned ? LLVMIntPredicate.SLT : LLVMIntPredicate.ULT) : (el.IsSigned ? LLVMIntPredicate.SGT : LLVMIntPredicate.UGT), Typed(0, el), Typed(1, el));
-                return Raw(_b.Select(pick, Typed(0, el), Typed(1, el)));
-            }
+                return IntMinMax(name == "Min", el, a[0], a[1]);
             case "Min" or "Max" or "MinScalar" or "MaxScalar" when el.IsFloat: // minps & co.: the second operand when either is NaN or both are zero
             {
                 var scalar = name.EndsWith("Scalar", StringComparison.Ordinal);
@@ -371,10 +367,12 @@ public sealed partial class FunctionCodeGen
             }
             case "MoveMask" when el.IsFloat: return _b.Cast(LLVMOpcode.ZExt, MaskBits(a[0], el), L.I32);
             case "MoveMask": return _b.Cast(LLVMOpcode.ZExt, MaskBits(a[0], ElementOf(_m.Compilation.GetSpecialType(SpecialType.System_Byte), at)), L.I32);
-            case "TestZ": return IsZero(_b.BinOp(LLVMOpcode.And, a[0], a[1]));
-            case "TestC": return IsZero(_b.BinOp(LLVMOpcode.And, _b.Not(a[0]), a[1]));
+            case "TestZ":
+                return _b.ICmp(LLVMIntPredicate.NE, X86Intrinsic("llvm.x86.sse41.ptestz", L.I32, AsVec(0, v2i64), AsVec(1, v2i64)), L.ConstInt(L.I32, 0));
+            case "TestC":
+                return _b.ICmp(LLVMIntPredicate.NE, X86Intrinsic("llvm.x86.sse41.ptestc", L.I32, AsVec(0, v2i64), AsVec(1, v2i64)), L.ConstInt(L.I32, 0));
             case "TestNotZAndNotC":
-                return _b.BinOp(LLVMOpcode.And, _b.Not(IsZero(_b.BinOp(LLVMOpcode.And, a[0], a[1]))), _b.Not(IsZero(_b.BinOp(LLVMOpcode.And, _b.Not(a[0]), a[1]))));
+                return _b.ICmp(LLVMIntPredicate.NE, X86Intrinsic("llvm.x86.sse41.ptestnzc", L.I32, AsVec(0, v2i64), AsVec(1, v2i64)), L.ConstInt(L.I32, 0));
 
             // --- shifts ---
             case "ShiftLeftLogical" or "ShiftRightLogical" or "ShiftRightArithmetic" when el.Bits >= 16:
@@ -538,13 +536,12 @@ public sealed partial class FunctionCodeGen
         return _b.InsertValue(pair, _b.ExtractValue(both, 1), 1);
     }
 
-    private LLVMValueRef IsZero(LLVMValueRef raw) =>
-        _b.ICmp(LLVMIntPredicate.EQ, _b.Cast(LLVMOpcode.BitCast, raw, L.IntType(128)), L.ConstInt(L.IntType(128), 0));
-
     private LLVMValueRef BitCountOf(string op, LLVMValueRef value)
     {
         var f = op == "ctpop" ? _m.Intrinsic($"llvm.ctpop.i{value.Type.IntWidth}", value.Type, value.Type) : _m.Intrinsic($"llvm.{op}.i{value.Type.IntWidth}", value.Type, value.Type, L.I1);
-        return op == "ctpop" ? _b.Call(f.Type, f.Fn, [value]) : _b.Call(f.Type, f.Fn, [value, L.False]);
+        // X86Base.BitScanForward/Reverse are only called with non-zero values (x86 bsf/bsr leaves destination undefined on 0);
+        // passing is_zero_poison=true lets LLVM emit a single bsf/bsr without an extra test+cmov on x86-64-v2.
+        return op == "ctpop" ? _b.Call(f.Type, f.Fn, [value]) : _b.Call(f.Type, f.Fn, [value, L.True]);
     }
 
     /// <summary>

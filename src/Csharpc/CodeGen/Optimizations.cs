@@ -88,10 +88,14 @@ internal static class Optimizations
          "csrt_new_array_primitive_noclear", "csrt_span_to_array", "csrt_span_to_array_primitive"];
 
     /// <summary>
-    /// Primitive and enum values contain no object references, so containers of them (arrays)
-    /// can be skipped entirely by the GC's marker.
+    /// Value types whose storage contains no managed object references (primitives, enums, and unmanaged structs such as
+    /// Guid, Half, Int128, and Vector128&lt;T&gt;), so containers and union layouts of them can skip GC reference tracking.
+    /// Open type parameters return false so generic/shared-generic code never assumes a type parameter is reference-free.
     /// </summary>
-    public static bool HoldsNoReferences(ITypeSymbol type) => type switch
+    public static bool HoldsNoReferences(ITypeSymbol type) =>
+        type is not ITypeParameterSymbol && !TypeSubstitution.IsOpen(type) && !IsReferenceOrContainsReferences(type);
+
+    private static bool IsPrimitiveNoReferences(ITypeSymbol type) => type switch
     {
         { SpecialType: SpecialType.System_Boolean or SpecialType.System_Char or SpecialType.System_SByte or SpecialType.System_Byte
             or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32
@@ -111,9 +115,9 @@ internal static class Optimizations
 
     private static bool IsReferenceOrContainsReferences(ITypeSymbol type, int depth)
     {
-        if (HoldsNoReferences(type) || type is IPointerTypeSymbol or IFunctionPointerTypeSymbol) return false;
-        if (!type.IsValueType || depth > 32) return true;
-        if (TypeMapper.IsSpan(type)) return true; // { reference or pointer, length }; Memory<T> holds its owner object
+        if (IsPrimitiveNoReferences(type) || type is IPointerTypeSymbol or IFunctionPointerTypeSymbol) return false;
+        if (type is ITypeParameterSymbol || !type.IsValueType || depth > 32) return true;
+        if (TypeMapper.IsSpan(type) || TypeMapper.IsMemory(type)) return true; // { reference or pointer, length }; Memory<T> holds its owner object
         return type.GetMembers().OfType<IFieldSymbol>()
             .Any(f => !f.IsStatic && !f.IsConst && (f.IsFixedSizeBuffer ? false : IsReferenceOrContainsReferences(f.Type, depth + 1)));
     }

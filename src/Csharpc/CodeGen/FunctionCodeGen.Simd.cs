@@ -56,6 +56,11 @@ public sealed partial class FunctionCodeGen
         || Vector64Accelerated && IsVector64Class(type)
         || type is INamedTypeSymbol { Name: "Vector", Arity: 0, ContainingType: null } v && InNumericsNamespace(v);
 
+    internal static bool IsSupportedVectorElement(ITypeSymbol type) => type.SpecialType is
+        SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_UInt16
+        or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64
+        or SpecialType.System_IntPtr or SpecialType.System_UIntPtr or SpecialType.System_Single or SpecialType.System_Double;
+
     private SimdElement ElementOf(ITypeSymbol type, IOperation? at = null)
     {
         type = S(type);
@@ -194,17 +199,18 @@ public sealed partial class FunctionCodeGen
         // Vector64 (x64) /256/512.IsHardwareAccelerated: false, as NativeAOT's default targets answer (IlFeatureSwitches folds the same in IL)
         if (property.Name == "IsHardwareAccelerated" && property.ContainingType is { Name: "Vector64" or "Vector256" or "Vector512", Arity: 0 } other
             && InIntrinsicsNamespace(other)) return L.False;
-        // Vector64/256/512<T>.Count: their lane count, a constant, which the framework's code reads next to an IsHardwareAccelerated test
-        // (false here) to size buffers and loop bounds (BitArray.CreateArray); their operations stay opaque.
-        if (property.Name == "Count" && property.ContainingType is INamedTypeSymbol { Name: "Vector64" or "Vector256" or "Vector512", Arity: 1 } wide
+        // Vector64/256/512<T>.Count / IsSupported: lane count and element-type support, constants the framework reads next to IsHardwareAccelerated.
+        if (property.Name is "Count" or "IsSupported" && property.ContainingType is INamedTypeSymbol { Name: "Vector64" or "Vector256" or "Vector512", Arity: 1 } wide
             && InIntrinsicsNamespace(wide))
         {
+            if (property.Name == "IsSupported") return IsSupportedVectorElement(S(wide.TypeArguments[0])) ? L.True : L.False;
             var bits = wide.Name switch { "Vector64" => 64, "Vector256" => 256, _ => 512 };
             return L.ConstInt(L.I32, bits / ElementOf(wide.TypeArguments[0], p).Bits);
         }
         var vector = SimdVectorOf(property.ContainingType, p.ConstrainedToType);
         if (vector is null) return null;
         if (property.Name == "IsHardwareAccelerated") return Vector128Accelerated ? L.True : L.False;
+        if (property.Name == "IsSupported") return IsSupportedVectorElement(S(vector.TypeArguments[0])) ? L.True : L.False;
         var element = ElementOfVector(vector, p);
         return property.Name switch
         {
@@ -213,7 +219,6 @@ public sealed partial class FunctionCodeGen
             "AllBitsSet" => ConstAllOnes(element),
             "Count" or "ElementCount" => L.ConstInt(L.I32, element.Count),
             "Indices" => Raw(Native.LLVMConstVector([.. Enumerable.Range(0, element.Count).Select(i => element.IsFloat ? LlvmContext.ConstReal(element.Llvm, i) : L.ConstInt(element.Llvm, i))], (uint)element.Count)),
-            "IsSupported" => L.True,
             _ => null,
         };
     }
@@ -488,12 +493,13 @@ public sealed partial class FunctionCodeGen
             case "Negate" or "op_UnaryNegation":
                 return Raw(e.IsFloat ? _b.FNeg(View(a[0], e)) : _b.Neg(View(a[0], e)));
             case "op_UnaryPlus": return a[0];
-            case "Min" or "Max" when !e.IsFloat:
-            {
-                var min = name == "Min";
-                var pick = Compare(e, min ? "lt" : "gt", a[0], a[1]);
-                return Select(pick, a[0], a[1]);
-            }
+            case "Min" or "Max" or "MinNative" or "MaxNative" or "MinNumber" or "MaxNumber" when !e.IsFloat && a.Length == 2:
+                return IntMinMax(name.StartsWith("Min", StringComparison.Ordinal), e, a[0], a[1]);
+            case "Abs" when !e.IsFloat && a.Length == 1:
+                if (!e.IsSigned) return a[0];
+                return IntAbs(e, a[0]);
+            case "Clamp" or "ClampNative" when !e.IsFloat && a.Length == 3:
+                return IntMinMax(true, e, IntMinMax(false, e, a[0], a[1]), a[2]);
             case "ConditionalSelect": return _b.BinOp(LLVMOpcode.Or, _b.BinOp(LLVMOpcode.And, a[1], a[0]), _b.BinOp(LLVMOpcode.And, a[2], _b.Not(a[0])));
             case "ExtractMostSignificantBits":
                 return _b.Cast(LLVMOpcode.ZExt, MaskBits(a[0], e), L.I32);
@@ -666,6 +672,21 @@ public sealed partial class FunctionCodeGen
         var f = zeroIsPoison ? _m.Intrinsic($"llvm.{name}.i{bits.Type.IntWidth}", bits.Type, bits.Type, L.I1) : _m.Intrinsic($"llvm.{name}.i{bits.Type.IntWidth}", bits.Type, bits.Type);
         var r = zeroIsPoison ? _b.Call(f.Type, f.Fn, [bits, L.True]) : _b.Call(f.Type, f.Fn, [bits]);
         return _b.Cast(bits.Type.IntWidth < 32 ? LLVMOpcode.ZExt : LLVMOpcode.Trunc, r, L.I32);
+    }
+
+    private LLVMValueRef IntMinMax(bool min, SimdElement e, LLVMValueRef rawA, LLVMValueRef rawB)
+    {
+        var op = (e.IsSigned ? "s" : "u") + (min ? "min" : "max");
+        var vector = VectorOf(e);
+        var f = _m.Intrinsic($"llvm.{op}.v{e.Count}i{e.Bits}", vector, vector, vector);
+        return Raw(_b.Call(f.Type, f.Fn, [View(rawA, e), View(rawB, e)]));
+    }
+
+    private LLVMValueRef IntAbs(SimdElement e, LLVMValueRef rawA)
+    {
+        var vector = VectorOf(e);
+        var f = _m.Intrinsic($"llvm.abs.v{e.Count}i{e.Bits}", vector, vector, L.I1);
+        return Raw(_b.Call(f.Type, f.Fn, [View(rawA, e), L.False])); // MinValue wraps to itself, matching .NET
     }
 
     private LLVMValueRef Select(LLVMValueRef rawMask, LLVMValueRef rawA, LLVMValueRef rawB) =>
