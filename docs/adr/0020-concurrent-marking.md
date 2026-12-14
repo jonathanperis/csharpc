@@ -111,7 +111,8 @@ The nursery pass stays the single place stores are found; what each rewritten st
 ### Weak handles, ConditionalWeakTable, finalization
 
 Weak slots and ephemerons are processed only at the remark, after marking is complete, exactly as today; their targets
-are not roots, and the barrier's buffers hold strong references only while a cycle runs. csharpc runs no finalizers.
+are not roots, and the barrier's buffers hold strong references only while a cycle runs. *(At the time of this ADR
+csharpc ran no finalizers; finalizers were subsequently implemented in [ADR 0021](0021-finalizers.md).)*
 `WeakReference.Target` reads during marking return the target (a resurrection of a white object by a read is the
 classic hazard); the getter logs the value it returns while `marking` is set, so a target read during the cycle stays
 alive through its remark.
@@ -306,7 +307,22 @@ these made strbuild's IndexOf loop run 60 % more instructions, and strbuild as a
   yet, and these programs never start a cycle.
 - **Decision:** the flag stays off by default, because it still costs throughput.
 
-## Plan
+### Addendum (2026-12): #819 and #821 improvements
+
+Two follow-up PRs hardened and trimmed `--gc-concurrent` on `main`:
+
+- **#819:** switched the out-of-line barrier slow path to `preserve_most`, added ref-struct root scanning
+  under concurrent marking, and enabled `HeapToStack` escape-analysis stack allocation with `--gc-concurrent`.
+- **#821:** added 2-pass snapshot pre-cleaning and a `1.5×` multi-threaded heap floor cap, cutting the
+  TechEmpower `Platform` concurrent binary by `-470 KiB` (to `16.49 MiB`), eliminating concurrent RSS
+  regressions, and shortening `Single query` / `Multiple queries` pauses.
+
+Re-measured on TechEmpower CI runs `49101598670`–`49112583144`: `--gc-concurrent` still exceeds NativeAOT's
+`16.18 MiB` executable size and contends on 2-vCPU runners during `Fortunes`, so it stays opt-in.
+
+## Plan *(completed behind opt-in `--gc-concurrent`)*
+
+All three steps below were implemented on `main` behind `--gc-concurrent` (kept opt-in per the measurements above):
 
 1. The cheap barrier (inline flag test, reference-free copies skipped), behind `--gc-concurrent`, with its cost on the
    Benchmarks workflow (executed instructions and wall time against the default build).

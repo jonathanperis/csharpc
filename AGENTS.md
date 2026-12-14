@@ -21,11 +21,12 @@ The drop-in target is 100 % parity with .NET NativeAOT: what works under `Publis
 csharpc; what NativeAOT can't do (run-time code generation) stays an explicit diagnostic. The JIT is the
 test oracle and a benchmark baseline. End state: csharpc as the AOT backend of a dotnet fork, behind
 NativeAOT's MSBuild properties (ADR 0016) — new driver/SDK options should use NativeAOT's names, and
-every feature must also work through the IL front-end. Roadmap order: M2–M6 first; M7 (TechEmpower: the
-standalone `csharpc` CLI's builds of the ASP.NET Core entries beat NativeAOT's) starts only once M2–M6 are
-done; M8 is the dotnet fork with csharpc in NativeAOT's place, accepted when dotnet's own AOT test suites
-(dotnet/runtime NativeAOT and libraries tests, SDK PublishAot tests) pass with csharpc; M9, the finish line,
-is TechEmpower again through the fork's `PublishAot`, beating NativeAOT.
+every feature must also work through the IL front-end. Roadmap order: M0–M6 are done; M7 (TechEmpower: the
+standalone `csharpc` CLI's builds of the ASP.NET Core entries beat NativeAOT's) is at sign-off (203 better /
+237 ties / 16 worse of 456 metrics vs NativeAOT); M8 is the dotnet fork with csharpc in NativeAOT's place,
+accepted when dotnet's own AOT test suites (dotnet/runtime NativeAOT and libraries tests, SDK PublishAot
+tests) pass with csharpc; M9, the finish line, is TechEmpower again through the fork's `PublishAot`, beating
+NativeAOT.
 
 **The rule:** a program compiled by csharpc must behave exactly like the same program under real
 .NET — byte-identical stdout and the same exit code. A silent difference (wrong output) is the worst
@@ -51,10 +52,14 @@ dotnet src/Csharpc/bin/Release/net11.0/csharpc.dll app.cs -o app   # compile a p
 
 tests/run.sh --all-opts        # differential samples at -O0 and -O2 (must stay 100 % green)
 tests/run.sh --shard 0/4       # one CI shard of that suite (INDEX/COUNT)
-tests/conformance.sh -j 4      # C# conformance corpus (must stay 100 %)
+tests/conformance.sh -j 4      # C# conformance corpus 1 (must stay 100 %)
+tests/conformance2.sh -j 4     # adversarial edge-case conformance corpus 2 (must stay 100 %)
 tests/programs.sh              # larger real-world programs
 tests/projects.sh              # .csproj input and dotnet build/run/publish integration
 tests/il.sh                    # libraries consumed only as DLLs / NuGet packages (IL front-end)
+tests/hosting.sh               # NativeLib, CustomNativeMain, and unmanaged entry points
+tests/framework-native.sh      # --framework-native-path native-shim linking
+tests/slicer.sh                # local/manual CoreLib slicer checks
 tests/debuginfo.sh             # gdb-driven debug-info checks
 tests/size.sh                  # binary-size budgets (a size regression is a failure)
 benchmarks/run.sh              # csharpc vs .NET JIT vs NativeAOT (Markdown table)
@@ -87,7 +92,9 @@ before every commit that touches `src/`.
 | `src/Csharpc/Frontend` | Roslyn integration (parsing, binding, reference assemblies, project loading) |
 | `src/Csharpc/CodeGen` | CFG → LLVM IR lowering; one `FunctionCodeGen.<Feature>.cs` partial per feature area |
 | `src/Csharpc/CodeGen/Intrinsics.cs` | BCL members mapped directly to LLVM intrinsics / runtime calls |
-| `src/Csharpc/corelib` | BCL types written in C# (`[Shadows("System.X")]` redirect, see docs/12-corelib.md) |
+| `src/Csharpc/corelib` | C# runtime contracts, OS interop shims, and remaining BCL shadows (`[Shadows("System.X")]`, see docs/12-corelib.md) |
+| `src/Csharpc/upstream-types` | Type lists sliced from .NET's `System.Private.CoreLib` into `CsharpcUpstream.dll` (ADR 0023) |
+| `src/Csharpc/Wasm` | WebAssembly-only whole-module IR passes (exception propagation and GC root spilling, ADR 0011) |
 | `src/Csharpc/Llvm` | Hand-written LLVM C API bindings (`[LibraryImport]`) |
 | `src/Csharpc/Driver` | CLI, pipeline, toolchain/linking, runtime LTO |
 | `src/Csharpc.Sdk` | MSBuild integration (`UseCsharpc` / `PublishCsharpc`) |
@@ -132,10 +139,12 @@ before every commit that touches `src/`.
 
 ## Debugging
 
-- `--dump-cfg` prints Roslyn's control-flow graph per method; `--emit llvm-ir -O0` shows generated IR.
+- `--dump-cfg` prints Roslyn's control-flow graph per method; `--dump-il` prints decoded IL blocks; `--emit llvm-ir -O0` shows generated IR.
 - `CSHARPC_TRACE=1` prints which symbol is being lowered (and stack traces of internal errors);
-  `CSHARPC_WHY_LOWERED=<substring>` prints, for each compiled function whose name contains it, the chain of
+  `CSHARPC_WHY_LOWERED=<substring>` (or `CSHARPC_WHY=<substring>`) prints, for each compiled function whose name contains it, the chain of
   functions (or method-table slots) whose lowering first referenced it — what to look at when a binary grows.
+- Optimization and codegen diagnostics: `CSHARPC_OPT_TIERED=0` disables Hot/Cold tiered parallel optimization, `CSHARPC_OPT_UNITS=<n>` overrides partition count, `CSHARPC_GENERIC_REPORT=<file>` writes the shared-generics report (ADR 0026), and `CSHARPC_DYNAMIC_TRACE=1` traces compile-time `dynamic` binding.
+- Runtime GC diagnostics: `CSRT_GC_STATS=1` prints collection counts, pause times, and heap totals on exit; `CSRT_GC_STRESS=N` triggers a GC every `N` allocations.
 - The system libLLVM is a release build without assertions: crashes inside LLVM usually mean
   malformed IR — use `gdb` and `--emit llvm-ir`.
 - `-g` produces DWARF; `tools/gdb/csharpc.py` pretty-prints strings and arrays.
@@ -170,7 +179,7 @@ existing open issues first so the backlog stays small and every open issue is ac
      `area: il-frontend`, `area: json`, `area: resources`, `area: runtime`, `area: drop-in`, `area: toolchain`), the
      platform where it is specific to one (`platform: macos`, `platform: windows`), and `reproduced` /
      `partially fixed` as the work shows it;
-   - the assignee, the milestone (currently "Drop-in for large apps"), and links to related issues and PRs.
+   - the assignee, the milestone (when one applies), and links to related issues and PRs.
    A bug is reproduced first (a failing sample or project test), then fixed.
 2. **Work on a branch** from current `main`, named for the change (`fix/...`, `feat/...`, `docs/...`), one topic per
    branch. Keep it current by merging `main` into it. `tests/platform-skips.txt` is append-only, so conflicts there

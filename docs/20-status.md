@@ -2,7 +2,7 @@
 
 Where the project stands today. The plan and the milestone definitions are in [06-roadmap.md](06-roadmap.md); the
 direction is [00-vision.md](00-vision.md), [ADR 0016](adr/0016-nativeaot-parity-and-end-state.md) (NativeAOT parity,
-the dotnet fork, TechEmpower as the finish line) and [ADR 0017](adr/0017-runtime-tiers.md). Last updated 2026-12-13.
+the dotnet fork, TechEmpower as the finish line) and [ADR 0017](adr/0017-runtime-tiers.md). Last updated 2026-12-14.
 
 ## What csharpc is, and the order of priorities
 
@@ -20,7 +20,7 @@ built through the fork's `PublishAot`). A milestone is done only when none of it
 
 | Milestone | Status | Evidence | Open |
 |---|---|---|---|
-| M0, M1 | done | 991 differential samples, 195 + 258 conformance programs, 15 larger programs, benchmarks | |
+| M0, M1 | done | 997 differential samples, 195 + 258 conformance programs, 15 larger programs, benchmarks | |
 | M2 library | done | Framework-IL-first flips complete ([ADR 0023](adr/0023-framework-il-first.md)): collections, LINQ, Regex, JSON, strings, `StringBuilder`, `System.Number`, globalization, `DateTime`/`TimeSpan`, `BigInteger`, `Guid`, `Convert`, `System.IO`, sockets (epoll/kqueue/IOCP), HTTP, TLS & crypto on Linux/macOS/Windows, Process, Pipes, EventSource/EventPipe | |
 | M3 platforms | done | five `test (<platform>)` CI jobs green on `main` (Linux x86-64/ARM64, macOS ARM64, Windows x64, WASI wasm32) | |
 | M4 validation | done | NativeAOT parity 247 of 249 (99.2 %) in the 2026-12-06 scheduled `Compatibility` run, with the last 2 in-scope failures fixed on `main` (#657, #658) and zero wrong outputs | |
@@ -45,7 +45,7 @@ default (`--no-shared-generics` opt-out), and most of the BCL is compiled direct
 **NativeAOT parity** (`Compatibility` workflow, scheduled run of 2026-12-06, 320 programs from `dotnet/samples` and
 `dotnet/docs`): 247 of 249 programs NativeAOT publishes and runs like the JIT also match with csharpc (99.2 %), with
 zero wrong outputs; the remaining 2 in-scope failures were fixed on `main` (#657, #658). Against NativeAOT on the 247:
-executable median 141 KiB vs 1,405 KiB (smaller on 244 of 247); compile time median 10.6 s vs 10.2 s (faster on 112).
+executable median 286 KiB vs 1,338 KiB (smaller on 237 of 247); compile time median 8.9 s vs 6.5 s (faster on 32 of 247).
 Details: [18-compatibility.md](18-compatibility.md).
 
 **TechEmpower** (`TechEmpower` workflow, 4-vCPU runners, TechEmpower's ASP.NET Core Platform entry, 456 compared
@@ -55,7 +55,7 @@ metrics): on `main` on 2026-12-14 (`df76a1eb`, run `49183981119`), **203 beat Na
   1.6×–11× lower peak RSS at every load level, and zero worse metrics on Plaintext, JSON, Multiple queries, and Data updates.
 - **Remaining 16 worse:** build time (`76 vs 25 s`, down from `98 s`) and 15 narrow tail-latency/peak-connection cells (`Single query` 7, `Fortunes` 4, `Cached queries` 4).
 - **Opt-in collectors:** `--gc-concurrent` ([ADR 0020](adr/0020-concurrent-marking.md), #819/#821) and `--gc-nursery`
-  (#825/#834/#837; beats NativeAOT `1.3×–4.4×` with `3.2×–11.5×` lower pauses on `benchmarks/gc/gclatency.cs`).
+  (#825/#834/#837/#843; beats NativeAOT `1.3×–4.4×` with `3.2×–11.5×` lower pauses on `benchmarks/gc/gclatency.cs`).
 
 **Self-compile** (`Bootstrap` workflow): 4:25 (264 s) / 11.64 GB peak at `-O0`, and 14:49 (889 s) / 11.80 GB peak at
 `-O2` on GitHub-hosted runners (`ubuntu-24.04`), running as a merge-bar check on every PR that touches `src/**`. The
@@ -69,8 +69,8 @@ budget 32 KiB).
 
 - **M7 TechEmpower (CLI):** awaiting owner sign-off at **203 better, 237 ties, 16 worse** of 456 metrics (96.5 % beating or tying NativeAOT; build time `76 vs 25 s` and 15 narrow tail-latency/peak-connection cells).
 - **Platform limits that stay explicit diagnostics:** `FileSystemWatcher` on macOS/Windows; `PosixSignalRegistration` on
-  Windows; `NativeLib` on macOS/Windows/WASI; no threads, sockets, TLS, compression or OS ciphers on WebAssembly
-  (`tests/platform-skips.txt`).
+  Windows; `NativeLib` on macOS/Windows/WASI; no threads, sockets, TLS, OS ciphers or processes on WebAssembly
+  (`tests/platform-skips.txt`; compression works on WebAssembly via `--framework-native-path`, `tests/framework-native.sh`).
 - **M8 & M9:** not started yet (gated on finishing M7).
 
 ## History
@@ -81,10 +81,10 @@ budget 32 KiB).
   first self-compile.
 - 2026-11-05..11-30: finalizers and `ObjectiveCMarshal`, reflection metadata, `calli`, RID assets, `-g` from PDBs,
   self-compile at `-O2`, native compiler on all samples, `Bootstrap` added to the PR merge bar, parallel CI sharding.
-- 2026-12-01..12-13: [ADR 0023](adr/0023-framework-il-first.md)–[ADR 0026](adr/0026-shared-generics.md) completed —
+- 2026-12-01..12-14: [ADR 0023](adr/0023-framework-il-first.md)–[ADR 0026](adr/0026-shared-generics.md) completed —
   canonical shared generics on by default, full CoreLib and framework-IL flips (collections, LINQ, Regex, JSON,
   `StringBuilder`, `System.Number`, globalization, `System.IO`, sockets with kqueue/IOCP, native TLS/crypto on all
-  three desktop OSes, Process, Pipes, EventPipe), finishing M2–M6; M7 resumed and cut worse metrics from 101 to 25.
+  three desktop OSes, Process, Pipes, EventPipe), finishing M2–M6; M7 resumed and cut worse metrics from 101 to 16.
 
 ## How to resume
 

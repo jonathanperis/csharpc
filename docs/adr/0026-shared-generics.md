@@ -1,7 +1,7 @@
 # ADR 0026 — Shared generic code for reference-type instantiations
 
 - **Status:** Implemented and enabled by default (2026-12-10, PR #664, `--no-shared-generics` opt-out): completes ADR 0025 Phase 2, item 1. Issues [#314](https://github.com/jonathanperis/csharpc/issues/314), [#422](https://github.com/jonathanperis/csharpc/issues/422), and [#613](https://github.com/jonathanperis/csharpc/issues/613) closed.
-- **Context:** [03-lowering.md "Generics (monomorphization)"](../03-lowering.md#generics-monomorphization),
+- **Context:** [03-lowering.md "Generics"](../03-lowering.md#generics),
   [ADR 0025](0025-optimizer-before-flips.md) (the compiler catches up before flips resume),
   [ADR 0024](0024-runtime-boundary.md) (boundary A: csharpc owns the code generator and the runtime),
   [ADR 0004](0004-memory-management.md) (conservative GC), [ADR 0012](0012-stack-traces.md) (stack traces),
@@ -153,7 +153,7 @@ the IL path on every step.
   run-time test (the comparer devirtualizations, `typeof(T) == typeof(string)` branches, string fast paths) is compiled exact for the
   instantiations that are hot. Proposed rule, to be tuned by measurement: methods of `Dictionary`/`HashSet`/`EqualityComparer`/`Comparer`
   and any method marked `[AggressiveInlining]` stay exact for `string`; everything else shares. The compiler records each decision so it is
-  visible in a report (`--report-sharing`).
+  visible in a report (`CSHARPC_GENERIC_REPORT=<file>`).
 
 ### 8. Migration plan (small PRs, each behind a flag, each with Bootstrap and the native suite on a `ci/m6-*` branch)
 
@@ -168,8 +168,7 @@ the IL path on every step.
 4. **Share the rest**: static and generic methods with the hidden argument, generic virtual methods, delegates to generic methods,
    statics and class initializers, `catch (T)`.
 5. **The per-instantiation heuristic** of section 7, tuned with measurements.
-6. **Flag on by default** once the suite is green on all five platforms with it on and every measurement in section 9 holds; the flag
-   stays for one release as a way back. Known blockers, each to be closed (not worked around) before then:
+6. **Flag on by default** *(completed 2026-12-10, PR #664 — see [Post-default-on results](#post-default-on-results-2026-12-10-613-closed) below; `--no-shared-generics` remains as opt-out)*. All blockers below were closed prior to default-on:
    - **Delegates to virtual methods over shared overrides.** `Delegate.Method` answers from the function a delegate holds. A delegate
      bound to a shared method directly (`Func<object, bool> f = pair.Produces`) holds an exact entry of its own, a one-call forwarder per
      instantiation, so it reports `Pair<string, Customer>.Produces` (step 3b-1). This replaced a whole-program "share nothing if

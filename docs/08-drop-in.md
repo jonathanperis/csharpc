@@ -59,6 +59,25 @@ Optional knobs:
 | `UseNativeLibPrefix` | controls the `lib` prefix on shared/static native library outputs |
 | `RuntimeIdentifier` | selects the target triple and RID-specific NuGet assets |
 
+`ProjectLoader.cs` also honours NativeAOT's standard MSBuild properties and items directly (including feature-switch properties that the SDK forwards via `RuntimeHostConfigurationOption`):
+
+| Property / Item | Meaning |
+|---|---|
+| `PublishAot` | `false` disables NativeAOT's AOT feature defaults (leaving reflection JSON enabled); omitted or `true` applies NativeAOT's defaults |
+| `InvariantGlobalization` | enables globalization-invariant mode |
+| `PredefinedCulturesOnly` | restricts culture creation to predefined cultures |
+| `JsonSerializerIsReflectionEnabledByDefault` | enables or disables reflection-based `System.Text.Json` serialization |
+| `EventSourceSupport` | forwarded through `RuntimeHostConfigurationOption` (`System.Diagnostics.Tracing.EventSource.IsSupported`) |
+| `UseSizeOptimizedLinq` | forwarded through `RuntimeHostConfigurationOption` (`System.Linq.Enumerable.IsSizeOptimized`) |
+| `CustomNativeMain` | host provides `main()`; entry point becomes `__managed__Main` (`--splitinit`) |
+| `ExportsFile` | version script / exported-symbols list (`--exportsfile`) |
+| `DirectPInvoke` / `DirectPInvokeList` | bind `[DllImport]` directly at link time (`--directpinvoke` / `--directpinvokelist`) |
+| `NativeLibrary` / `NativeSystemLibrary` | link static archives, objects, or `-l<name>` system libraries (`--native-library` / `--native-system-library`) |
+| `LinkerArg` | pass extra flags to the linker driver (`--linker-arg`) |
+| `UnmanagedEntryPointsAssembly` | export `[UnmanagedCallersOnly(EntryPoint)]` methods from named assemblies (`--generateunmanagedentrypoints`) |
+
+Note: `--framework-native-path <dir>` (for supplying `.NET` native shims such as `libSystem.IO.Compression.Native.a`, needed on WebAssembly) is currently CLI-only; MSBuild's `IlcFrameworkNativePath` property is not yet read by `ProjectLoader.cs`.
+
 You can skip the package by importing the targets directly, which is what the repo's tests do:
 
 ```sh
@@ -170,9 +189,13 @@ items of its MSBuild evaluation; an explicit property, runtimeconfig value or `#
 ## Tests
 
 `tests/projects.sh` builds `tests/projects/HelloProject` four ways and compares each against
-`dotnet run`. The sample has multiple files, file-scoped namespaces, a partial class split
+`dotnet run`, and also runs project-level CLI tests under `tests/projects/cli/` (e.g. `ConfigBindingRefs`,
+`Net8Generators`, and other MSBuild/generator cases), `--allow-unsupported` (`tests/projects/allow-unsupported/`),
+`CSRT_TRACE_THROWS=1`, CLI error diagnostics (`tests/projects/cli-errors/`), and NativeAOT native-linking
+tests (`tests/projects/native/DirectPInvoke` with `DirectPInvoke`, `DirectPInvokeList`, `NativeLibrary`,
+and static-archive NuGet packages). `HelloProject` has multiple files, file-scoped namespaces, a partial class split
 across files, `#if` on a `DefineConstants` symbol, `<Using>` items including an alias, and a
-`ProjectReference` to `tests/projects/MathLib`. The four ways:
+`ProjectReference` to `tests/projects/MathLib`. The four ways `HelloProject` is tested:
 
 1. `csharpc HelloProject.csproj`
 2. `dotnet build -p:UseCsharpc=true`. The test checks that the output really is the native ELF

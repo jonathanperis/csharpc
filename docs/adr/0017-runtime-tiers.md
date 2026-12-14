@@ -5,8 +5,10 @@
 
 ## Context
 
-csrt (`src/runtime`) is ~7.7k lines of csharpc's own C plus .NET's ICU shim (~6.5k lines, copied from
-dotnet/runtime); the C# corelib is ~99k lines. ADR 0008 moved the library half to C#. The question is
+csrt (`src/runtime`) was ~7.7k lines of csharpc's own C plus .NET's ICU shim (~6.5k lines, copied from
+dotnet/runtime), and the C# corelib was ~99k lines at the time of this ADR (on current `main` after
+[ADR 0023](0023-framework-il-first.md) and [ADR 0024](0024-runtime-boundary.md): ~19k lines of C runtime
+plus the ICU shim, and ~58.3k lines of C# corelib contracts/shims). ADR 0008 moved the library half to C#. The question is
 how far down C# can go, and what has to stay native.
 
 How .NET does it: CoreCLR's VM, JIT and GC are C++. NativeAOT — csharpc's comparison point — keeps C++

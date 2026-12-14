@@ -39,10 +39,12 @@ user code). User code keeps binding against the **real** .NET reference assembli
 resolution, nullability, diagnostics and the IDE experience stay exact. Codegen redirects.
 
 ```
-user code:   var d = new Dictionary<string,int>();  d["x"] = 1;   words.Where(...).OrderBy(...)
-Roslyn:      System.Collections.Generic.Dictionary<string,int>.set_Item(string, int)   (real metadata)
-csharpc:     CsharpcCoreLib.DictionaryImpl<string,int>.set_Item(string, int)           (corelib C#)
+user code:   var seg = new ArraySegment<int>(arr, 1, 3);  Array.Sort(arr);
+Roslyn:      System.ArraySegment<int>.Slice(int)                                       (real metadata)
+csharpc:     CsharpcCoreLib.ArraySegmentImpl<int>.Slice(int)                           (corelib C#)
 ```
+*(Collections like `List<T>`, `Dictionary<K,V>`, and LINQ are now compiled directly from .NET's own
+framework IL in `CsharpcUpstream.dll` and `shared/Microsoft.NETCore.App/`, per [ADR 0023](adr/0023-framework-il-first.md).)*
 
 ## Layout
 
@@ -59,14 +61,14 @@ csharpc:     CsharpcCoreLib.DictionaryImpl<string,int>.set_Item(string, int)    
 ## Declaring a shadow
 
 ```csharp
-[Shadows("System.Collections.Generic.List`1")]           // CLR metadata name; same generic arity
-public class ListImpl<T> : IList<T>, IReadOnlyList<T> { ... }
+[Shadows("System.ArraySegment`1")]                       // CLR metadata name; same generic arity
+public readonly struct ArraySegmentImpl<T> : IList<T>, IReadOnlyList<T> { ... }
 
-[Shadows("System.Collections.Generic.List`1+Enumerator")]  // nested types: '+'
-public struct Enumerator { ... }                           // declared inside ListImpl<T>
+[Shadows("System.ArraySegment`1+Enumerator")]            // nested types: '+'
+public struct Enumerator { ... }                         // declared inside ArraySegmentImpl<T>
 
-[ShadowMembers("System.String")]                           // members only: the type itself is not replaced
-internal static class StringExtras { public static string Join<T>(string separator, IEnumerable<T> values) ... }
+[ShadowMembers("System.Array")]                          // members only: the type itself is not replaced
+internal static class ArrayExtras { public static void Sort<T>(T[] array) ... }
 ```
 
 * **Matching.** A library member maps to the shadow member with the same metadata name, generic arity,
@@ -74,17 +76,17 @@ internal static class StringExtras { public static string Join<T>(string separat
   type parameters by position). Return types are not compared, so `GetEnumerator()` may return the shadow
   struct while the real one returns `List<T>.Enumerator` — they are the same type after mapping.
 * **Type arguments are never rewritten**; only the generic definition is swapped
-  (`List<List<int>>` → `ListImpl<List<int>>`). That keeps exactly one instantiation per real type.
+  (`ArraySegment<ArraySegment<int>>` → `ArraySegmentImpl<ArraySegment<int>>`). That keeps exactly one instantiation per real type.
 * **Where the redirect applies:** `FunctionCodeGen.S()` / `TypeOf()` (every symbol/type codegen reads goes
   through substitution, then the redirect), `GetFunction`, `GetLayout` (incl. user classes deriving from a
-  shadowed class, e.g. `class ByLength : Comparer<string>`, and override roots), struct layouts/`TypeMapper`
-  (`KeyValuePair<K,V>`, `List<T>.Enumerator` as fields/array elements/tuple elements), static fields,
+  shadowed class, and override roots), struct layouts/`TypeMapper`
+  (`ArraySegment<T>.Enumerator` as fields/array elements/tuple elements), static fields,
   boxing/type tests (`MethodTableFor`), interface implementation lookup, delegate creation.
 * **Priority:** hand-written intrinsics (`Intrinsics.cs`, runtime C) win over shadows.
 * **Diagnostics:** a library member with neither intrinsic nor shadow still reports
   `CSLLVM0002 '<member>' has no implementation in the csharpc runtime yet`.
 * **Runtime type names:** shadows report their BCL names (`Mangler.RealNameOf`), so
-  `new List<int>().ToString()` prints `System.Collections.Generic.List`1[System.Int32]` like .NET.
+  `new Lazy<int>().ToString()` / `typeof(ArraySegment<int>).ToString()` prints the real `System.*` name like .NET.
 
 ## Writing corelib code
 
@@ -170,10 +172,11 @@ receiver is statically an array or string bind directly to the helper.
   `Enumerable.Range` is not an `IList<int>` here (.NET loops over its positions: a `Break` in a
   `ForEach` over a range stops at a different iteration); `ForEachAsync` over an `IAsyncEnumerable<T>`
   has no implementation yet (explicit CSLLVM0002).
-* **Observable behavior follows .NET's implementations:** `List` growth (`Capacity`), `Dictionary`/`HashSet`
-  bucket+entries+free-list design (iteration order after removals, prime sizes, FastMod), `PriorityQueue`'s
-  4-ary heap (dequeue order of equal priorities), the introsort port (order of equal keys in `List.Sort` /
-  `Array.Sort`), stable `OrderBy`, `GroupBy` first-appearance order, exception types and messages.
+* **Observable behavior follows .NET's implementations:** `List` growth (`Capacity`) and `List.Sort`
+  (CoreLib's own `ArraySortHelper<T>` IL), `Dictionary`/`HashSet` bucket+entries+free-list design
+  (iteration order after removals, prime sizes, FastMod), `PriorityQueue`'s 4-ary heap (dequeue order
+  of equal priorities), csharpc's introsort port for `Array.Sort` (matching equal-key order), stable
+  `OrderBy`, `GroupBy` first-appearance order, exception types and messages.
 * **LINQ:** not in the corelib. `System.Linq` is the framework's own IL (ADR 0023, #267), with `Vector<T>` served as 16-byte LLVM vectors
   (`FunctionCodeGen.Simd.cs`) for its vectorized `Sum`/`Min`/`Max`; query syntax is Roslyn's (`ITranslatedQueryOperation`).
 * **Value types:** `Guid` (served from CoreLib IL, `upstream-types/System.Guid.txt`, #416 — exact CLR
@@ -191,9 +194,12 @@ receiver is statically an array or string bind directly to the helper.
 * **`System.Convert`:** served from CoreLib IL (`upstream-types/System.Convert.txt`, #423/#435), including
   the primitive, string (providers and bases 2/8/10/16), `DateTime`, Hex/Base64, `object`/`IConvertible`, and
   `ChangeType` overloads.
-* **Members-only shadows:** `string.Join<T>/Join(IEnumerable)/Concat<T>/Compare`, `double`/`float`
-  `IsNaN`/`IsInfinity`/`IsFinite`..., generic `System.Array` helpers (`Sort` incl. keys+items, `Reverse`,
-  `IndexOf`, `Resize`, `Fill`, `Find*`, `Exists`, `TrueForAll`, `ConvertAll`, `BinarySearch`, `Empty`).
+* **Members-only shadows:** generic `System.Array` helpers (`corelib/ArrayExtras.cs`: `Sort` incl.
+  keys+items, `Reverse`, `IndexOf`, `Resize`, `Fill`, `Find*`, `Exists`, `TrueForAll`, `ConvertAll`,
+  `BinarySearch`, `Empty`) plus runtime-backed `String` / `DateTime` / `Task` glue (`StringExtras.cs`,
+  `DateTimeOps.cs`, `FloatingPointMath.cs`). Most `string` and `double`/`float` library members
+  (`Join`, `Concat`, `Compare`, `IsNaN`/`IsInfinity`/`IsFinite`, etc.) are now served directly from
+  CoreLib IL (`upstream-types/System.String.txt`, `System.Math.txt`).
 * **Reflection handles and member lookup** (`corelib/Reflection/Handles.cs`, `MemberLookup.cs`): `ParameterModifier` is .NET's struct;
   `RuntimeTypeHandle` holds the runtime's Type object (`Type.TypeHandle`, `GetTypeFromHandle`, `GetTypeHandle`, equality, `Value`; an IL
   `ldtoken` passed as a handle becomes one), and `RuntimeHelpers.RunClassConstructor(typeof(X).TypeHandle)` runs X's lazy static
@@ -205,17 +211,19 @@ receiver is statically an array or string bind directly to the helper.
   `[DynamicallyAccessedMembers(PublicNestedTypes | NonPublicNestedTypes)]` location (each kept nested type whole, as ILLink keeps it):
   `Type.GetNestedType(s)` answers for those (`corelib/Reflection/NestedTypes.cs`) and throws `NotSupportedException` for other types, as do
   `DeclaredNestedTypes` and asking `GetMember` for nested types alone, while `MemberTypes.All`, `GetMembers` and `DeclaredMembers` leave them out.
-* **`System.MathF` and floating-point math** (`CodeGen/Intrinsics.cs` `AddMathF`, `corelib/FloatingPointMath.cs`): what .NET calls
-  through the C runtime is libm's float function (`sinf`, `powf`, `acoshf`, ...) or an exact LLVM intrinsic (`Sqrt`, `Floor`, `Round`,
-  `FusedMultiplyAdd`, `CopySign`, `Max`/`Min` as IEEE 754-2019); the members that are C# in .NET are ports of
-  dotnet/runtime's own (`BitIncrement`, `IEEERemainder`, `ILogB`, `ScaleB`, `Round(x, digits, mode)` exact on the decimal value,
-  `MaxMagnitude`, `Sign`...). The float and double generic-math statics (`float.Hypot`, `double.Lerp`, `T.SinPi(x)`,
-  `RootN`, `Exp2`/`Exp10`, the degree conversions, `MaxNumber`, `IsNormal`, ... that `IFloatingPointIeee754<T>` needs) are
-  copied from `Single.cs`/`Double.cs` of the .NET 11 runtime and checked against it bit for bit (a differential run of every
-  member over edge values and a few hundred pseudo-random inputs). `ReciprocalEstimate` / `ReciprocalSqrtEstimate` return
-  the exact `1 / x` (.NET uses `RCPSS`/`FRECPE` where the hardware has them, so its answer differs between CPUs and is
-  only an estimate). Results of the libm functions follow the platform's libm (glibc here, as .NET on Linux), so a few
-  differ in the last bit on WebAssembly's libc; `Math.Log`/`Log2` of a negative number return the positive quiet NaN on Unix as .NET does (Windows passes its C runtime's through).
+* **`System.MathF` and floating-point math** (`upstream-types/System.Math.txt`, `CodeGen/Intrinsics.cs` `AddMathF`,
+  `corelib/FloatingPointMath.cs`): the managed floating-point members of `float`, `double`, `Math`, and `MathF`
+  (`BitIncrement`, `IEEERemainder`, `ILogB`, `ScaleB`, `MaxMagnitude`, `Sign`, `Hypot`, `Lerp`, `SinPi`, `RootN`,
+  `Exp2`/`Exp10`, `IFloatingPointIeee754<T>` generic-math statics, etc.) are compiled directly from CoreLib's IL
+  (`upstream-types/System.Math.txt`). `CodeGen/Intrinsics.cs` maps what .NET calls through the C runtime to libm
+  (`sinf`, `powf`, `acoshf`, ...) or exact LLVM intrinsics (`Sqrt`, `Floor`, `Round`, `FusedMultiplyAdd`,
+  `CopySign`, IEEE 754-2019 `Max`/`Min`), plus the JIT-expanded members (`ReciprocalEstimate` /
+  `ReciprocalSqrtEstimate`, which return the exact `1 / x` rather than CPU-specific `RCPSS`/`FRECPE` estimates).
+  `corelib/FloatingPointMath.cs` now holds only two `System.Math` internal throw helpers (`ThrowMinMaxException`,
+  `ThrowNegateTwosCompOverflow`) called by Clamp lowering and integer generic-math IL. Results of the libm
+  functions follow the platform's libm (glibc here, as .NET on Linux), so a few differ in the last bit on
+  WebAssembly's libc; `Math.Log`/`Log2` of a negative number return the positive quiet NaN on Unix as .NET does
+  (Windows passes its C runtime's through).
 * **`System.Text.RegularExpressions`** is not a shadow: it is compiled from the framework's IL ([Regular expressions](#regular-expressions)).
 * **Compiled-code support for the IL front-end** (docs/adr/0010-il-frontend.md): async method builders,
   `AsyncIteratorMethodBuilder`, `ManualResetValueTaskSourceCore<T>`, `ConfiguredCancelableAsyncEnumerable<T>`,

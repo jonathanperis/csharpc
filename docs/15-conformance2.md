@@ -33,11 +33,11 @@ The corpus was written while string/number formatting still lived in the C runti
 merged after formatting, parsing and the string/char surface moved to the C# corelib, its fixes were
 carried over there instead of reviving C: the formatting fixes (exact integer digits, custom-format
 literals/escapes/scaling, invariant currency negatives, `-0`) and `Replace("")`/Unicode char classes
-were already correct in `corelib/Number.Formatting.cs` / `StringOps.cs`. The remaining C helpers
+were already correct in the corelib's `Number.Formatting.cs` and `StringOps.cs` at the time. The remaining C helpers
 (`strings2.c`) became C#: string members with `StringComparison`, `Split(char, count, options)`,
-`StartsWith/EndsWith(char)`, `string.Equals(object)` (`StringOps.cs`), `StringBuilder.AppendFormat`,
-`Console.Write(char[])`, `Math.IEEERemainder`; primitive hashes reuse the compiler's `HashOf`, and
-boxed-primitive `IComparable`/`IFormattable` slots are generated thunks. The merge also fixed
+`StartsWith/EndsWith(char)`, `string.Equals(object)`, `StringBuilder.AppendFormat`,
+`Console.Write(char[])`, `Math.IEEERemainder` (most of these later moved to CoreLib IL under [ADR 0023](adr/0023-framework-il-first.md)); primitive hashes reused the compiler's `HashOf`, and
+boxed-primitive `IComparable`/`IFormattable` slots became generated thunks. The merge also fixed
 `CreateSaturating` between integers (it truncated) and compound assignment to an interface property
 through an interface-typed receiver (`N++` in a default interface method crashed); regression sample
 `179_conformance2_merge_fixes`.
@@ -83,8 +83,8 @@ is now substitution-aware (spans of `T` inside generic methods).
 
 ## Intentional deviations (documented, not counted as failures)
 
-- **Static initialization** is lazy per type with CoreCLR's triggers, as .NET's, for the program's own types; the corelib's
-  types still initialize eagerly at startup ([03-lowering.md](03-lowering.md)).
+- **Static initialization** is lazy per type with CoreCLR's triggers, as .NET's; only side-effect-free constant
+  initializers run eagerly at startup (`ModuleCodeGen.StaticInit.cs`, [03-lowering.md](03-lowering.md#static-initialization)).
 - **Culture** follows the user's culture like .NET ([19-globalization.md](19-globalization.md)); the tests pin the invariant one.
 - **Reflection** works over compile-time metadata ([ADR 0018](adr/0018-reflection-metadata.md)); `FullName` of generic
   instantiations is assembly-qualified as in .NET ([12-corelib.md](12-corelib.md#type-metadata-systemtype-reflection)).

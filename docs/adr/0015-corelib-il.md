@@ -5,7 +5,9 @@
 
 ## Context
 
-The corelib (`src/Csharpc/corelib`, 173 files, ~4.3 MB of C#) is csharpc's BCL. Until now every
+The corelib (`src/Csharpc/corelib`, 173 files / ~4.3 MB of C# when this ADR was written; now 215 files /
+~58.3k lines of contracts, interop shims, and remaining shadows after [ADR 0023](0023-framework-il-first.md))
+is csharpc's C# runtime library. Until now every
 compile parsed all of it into the program's compilation, and lowering bound the bodies the program
 reached through Roslyn (semantic model, operation tree, `ControlFlowGraph`). After
 [ADR 0014](0014-compile-time.md) that was the largest remaining fixed and per-method cost: parsing was
@@ -164,7 +166,7 @@ and binding (the metadata program's corelib methods: 1368 ms of lowering plus ~1
 
 1. Prebuild the host's default corelib variant in the csharpc build (removes the first-use cost).
 2. Lowering on several threads (ADR 0014's next hot spot 2) applies to IL bodies too, now the bulk of
-   lowering.
+   lowering *(deferred by the owner on 2026-11-06; see [ADR 0014](0014-compile-time.md))*.
 3. The remaining fixed cost of a small program is Roslyn's: reference-assembly symbols, source
    generators and binding the program (~0.4 s for hello world).
 4. Retire `--corelib source` once a release has shipped with the IL corelib.

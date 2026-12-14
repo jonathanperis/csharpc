@@ -62,7 +62,8 @@ Roslyn `ControlFlowGraph` (its classes are sealed) but sharing `FunctionCodeGen`
    `TypeSpec`/`MethodSpec` through an `ISignatureTypeProvider` that builds constructed Roslyn types.
    Signatures are decoded in the **generic definition's** context (`!0`, `!!0` → the definition's
    `ITypeParameterSymbol`s), so `FunctionCodeGen`'s `TypeSubstitution` monomorphizes IL exactly as it
-   monomorphizes source (one function per instantiation; no shared generics).
+   monomorphizes source (originally one function per instantiation; canonical shared generics for
+   reference types is now on by default per [ADR 0026](0026-shared-generics.md)).
 4. **Lowering** (`CodeGen/FunctionCodeGen.Il.cs` — blocks, stack, EH; `.IlInstructions.cs` — opcodes;
    `.IlCalls.cs` — call/callvirt/newobj): the importer splits the body into basic blocks
    (branch targets, EH region boundaries), simulates the evaluation stack, and spills the stack at
@@ -183,8 +184,9 @@ assets bind fine because they are a superset of the reference surface.)
   driven by `AsyncTaskMethodBuilder`, iterator classes using `Environment.CurrentManagedThreadId` —
   need corelib implementations of those BCL types before IL that uses them works; until then they are
   reported as missing library members (CSLLVM0002), not miscompiled.
-- `typeof(T).Assembly`, `Assembly.GetName()` and other identity queries see one closed-world program;
-  they are rejected where reached.
+- *(Originally)* `typeof(T).Assembly`, `Assembly.GetName()` and other identity queries were rejected;
+  they are now supported via compile-time assembly metadata ([ADR 0018](0018-reflection-metadata.md),
+  [12-corelib.md](../12-corelib.md#type-metadata-systemtype-reflection)).
 
 ## Status of the implementation
 
@@ -228,10 +230,9 @@ output.
 No IL construct was missing. The remaining blockers are BCL surface (roadmap M2), not IL constructs: once the IL is
 decoded, a package needs exactly the library members a source program calling the same APIs needs.
 
-**Known semantic differences** (documented, explicit where observable): filters run during dispatch
-in the frame that catches (as in the source path), after inner `finally` blocks have run — .NET runs
-them in the first pass; `tail.` is not a guaranteed tail call. (An exception thrown inside a filter
-counts as `false`, as in .NET: filter code has its own catch-all landing pad.)
+**Known semantic differences** (as of 2026-10-23): `tail.` is not a guaranteed tail call (`CSLLVM0006`).
+*(Exception filters originally ran in the second pass after inner `finally` blocks; they now run in a true
+two-phase search before inner `finally` blocks, matching .NET — see [04-runtime.md](../04-runtime.md#exceptions-and-stack-traces).)*
 
 ## Follow-up: phase 2 (2026-10-23)
 
@@ -343,8 +344,9 @@ Semantics that sources gave the lowering and IL has to restate:
   beside them is. **`[GeneratedRegex]`** members are the SDK generator's output (a `RegexRunner`-derived class);
   it runs against the framework's own `Regex`, compiled from IL since ADR 0023 (until then these members became cached
   corelib interpreters built from their attribute).
-- What IL can't reach yet is explicit: `dynamic` (ADR 0019 binds from source; see its "From IL" note),
-  and turning an exception into text in IL that names no exception type (no traces were recorded).
+- What IL couldn't reach yet on 2026-10-30 was explicit: `dynamic` (subsequently implemented for IL in
+  [ADR 0019](0019-dynamic.md#from-il-2026-10-31)), and turning an exception into text in IL that names no
+  exception type (no traces were recorded).
 
 **Differential mode.** `tests/run.sh --via-il` builds every sample with `dotnet build NAME.cs` (the build
 `dotnet run` makes, runtimeconfig.json included) and compiles `NAME.dll`; the recordings are the same.
@@ -367,7 +369,12 @@ Next for the IL path: JSON metadata for types defined in IL (the source generato
 symbols, which needs access to the program's internal types), `dynamic` call sites from their IL
 (`CallSite<T>` + the binder's arguments), `[GeneratedRegex]` output, and debug info (`-g`) from the PDB.
 
-## Next steps
+## Next steps *(historical — M5 and M6 are now complete on `main`)*
+
+> **Status update:** every item below for M5 (`Type.Assembly`, NuGet survey BCL surface, `calli`, RID/native assets,
+> ReadyToRun + parallel LLVM codegen/optimization) and M6 (reflection metadata, Roslyn hosted from IL, csharpc
+> self-compile) is now implemented on `main`; threaded lowering was explicitly deferred per [ADR 0014](0014-compile-time.md).
+> The checklist below is preserved as the historical plan.
 
 Toward **arbitrary pure-IL NuGet packages** (ordered; size in focused days):
 

@@ -14,7 +14,7 @@ This document describes how csharpc maps each C# construct onto LLVM IR, as impl
 - [Classes](#classes)
 - [Structs](#structs)
 - [Boxing](#boxing)
-- [Generics (monomorphization)](#generics-monomorphization)
+- [Generics](#generics)
 - [Interfaces](#interfaces)
 - [Virtual dispatch](#virtual-dispatch)
 - [Properties](#properties)
@@ -71,7 +71,7 @@ pointers, so every managed reference is plain `ptr`.
 
 Value types are first-class LLVM aggregates (see [Structs](#structs)). Generic type parameters never
 reach `TypeMapper`: value-type instantiations are monomorphized, and reference-type instantiations
-use canonical `ptr` shared generic bodies by default ([Generics](#generics-monomorphization),
+use canonical `ptr` shared generic bodies by default ([Generics](#generics),
 [ADR 0026](adr/0026-shared-generics.md)). Any library struct csharpc does not yet model is rejected
 with `CSLLVM0001`, reported at the field, local or expression that uses it.
 
@@ -302,15 +302,17 @@ The 40-byte header is `csrt_MethodTable` from `src/runtime/csrt.h` (mirrored by
 (CLR-style full name, e.g. `Ns.Outer+Inner` or ``Box`1[System.Int32]``, as a C string or compressed
 string-pool reference when `CSRT_MT_COMPRESSED_NAME` is set in `flags`),
 `instance_size` (from the target data layout), `flags` (bit 0 = abstract, plus interface/value-type/array/compressed-name flags), and the
-[interface map](#interfaces). The vtable follows immediately. Output for
+[interface map](#interfaces). The vtable follows immediately at offset 40. Output for
 `class Animal { public virtual string Sound() … }` and `class Dog : Animal { public override string
-Sound() … }`, from before the interface-map fields existed (the vtable then started at offset 24):
+Sound() … }`:
 
 ```llvm
-@_CN6Animal2MTE = internal constant { ptr, ptr, i32, i32, [4 x ptr] } { ptr @csrt_Object_MT, ptr @.str.c.1, i32 8, i32 0,
+@_CN6Animal2MTE = internal constant { ptr, ptr, i32, i32, ptr, i32, i32, [4 x ptr] } {
+    ptr @csrt_Object_MT, ptr @.str.c.1, i32 8, i32 0, ptr null, i32 0, i32 0,
     [4 x ptr] [ptr @csrt_object_to_string_default, ptr @csrt_object_equals_default,
                ptr @csrt_object_get_hash_code_default, ptr @_CN6Animal5SoundEv] }
-@_CN3Dog2MTE = internal constant { ptr, ptr, i32, i32, [4 x ptr] } { ptr @_CN6Animal2MTE, ptr @.str.c.2, i32 8, i32 0,
+@_CN3Dog2MTE = internal constant { ptr, ptr, i32, i32, ptr, i32, i32, [4 x ptr] } {
+    ptr @_CN6Animal2MTE, ptr @.str.c.2, i32 8, i32 0, ptr null, i32 0, i32 0,
     [4 x ptr] [ptr @csrt_object_to_string_default, ptr @csrt_object_equals_default,
                ptr @csrt_object_get_hash_code_default, ptr @_CN3Dog5SoundEv] }
 ```
@@ -414,7 +416,7 @@ csharpc can resolve statically (formatting a boxed `int`) skip the box altogethe
 (`src/runtime/type.c`), so `typeof(G<int>) == boxed.GetType()` is a pointer comparison. Types that
 are never instantiated (library types, interfaces) get a name-only method table.
 
-## Generics (monomorphization)
+## Generics
 
 Generic code uses **monomorphization for value-type instantiations** and **canonical shared generic
 code for reference-type instantiations** (on by default since [ADR 0026](adr/0026-shared-generics.md);
@@ -520,7 +522,8 @@ The vtable now starts at offset 40.
 
 A virtual call loads the method table, indexes the vtable at
 `sizeof(header) + slot * sizeof(ptr)`, and calls indirectly (`VirtualCall` in
-`FunctionCodeGen.Calls.cs`). The header is 40 bytes (see [Interfaces](#interfaces)); the listing below predates the interface-map fields, when it was 24 bytes and `a.Sound()` in slot 3 sat at offset 24 + 3·8 = 48:
+`FunctionCodeGen.Calls.cs`). The header is 40 bytes (see [Interfaces](#interfaces)), so `a.Sound()` in
+slot 3 sits at offset 40 + 3·8 = 64:
 
 ```llvm
 bb1:
@@ -529,7 +532,7 @@ bb1:
   br i1 %1, label %throw_null_reference, label %ok
 ok:
   %mt   = load ptr, ptr %0, align 8
-  %slot = getelementptr inbounds i8, ptr %mt, i64 48
+  %slot = getelementptr inbounds i8, ptr %mt, i64 64
   %vfn  = load ptr, ptr %slot, align 8
   %2    = call ptr %vfn(ptr %0)
   ret ptr %2
@@ -841,7 +844,7 @@ Parameter type codes: `v` void, `b` bool, `w` char, `a` sbyte, `h` byte, `s` sho
 `i` int, `j` uint, `l` long, `m` ulong, `f` float, `d` double, `u` string, `o` object,
 `A<elem>` array, `N<path>E` other named types. A `R` prefix marks `ref`/`out`/`in` parameters.
 Generic instantiations append their type arguments as `I<types>E` (see
-[Generics](#generics-monomorphization)).
+[Generics](#generics)).
 
 ## Library calls (intrinsics)
 

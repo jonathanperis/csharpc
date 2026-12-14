@@ -165,7 +165,7 @@ Implemented on `ci/gc-nursery` and kept **off by default**. Enable with `--gc-nu
 `CSRT_GC_NURSERY=0`). Without that flag the default binary is the same single-generation collector
 as before: nursery/card code is `#if`'d out so size budgets stay green.
 
-Design (measured, not the ADR sketch as written):
+Initial design (2026-10-30, superseded by the 2026-12 card-marking addendum below):
 
 1. **Young chunks, not a contiguous nursery.** Small objects still live in 256 KiB size-classed
    chunks. Fresh chunks are young. A minor collection marks only young objects (from stacks,
@@ -255,6 +255,26 @@ That instrumentation, and a multiplicative inverse in place of the size-class di
 1 KiB of text. On CI that was enough to push `tests/size` `async` from under its 147456-byte budget
 to 151376 (one 4 KiB page; run 40224424838, x86-64 and arm64). Both came back out. The default
 `gc.c` machine code matches the previous collector when nursery is not compiled in;
-`CSRT_GC_STATS=1` is the same one-line summary (plus ", nursery on" when enabled). The ownership
-marker remains source under `-DCSRT_GC_PARALLEL_MARK` and contributes no bytes unless that flag is
+The ownership marker remains source under `-DCSRT_GC_PARALLEL_MARK` and contributes no bytes unless that flag is
 passed.
+
+#### Addendum (2026-12): 512 B card-marking nursery, sticky-mark partial reuse, and `gclatency` wins (#825, #834, #837, #843)
+
+The coarse per-chunk dirty-bit nursery above was replaced in `src/runtime/gc.c` and
+`src/Csharpc/CodeGen/ModuleCodeGen.WriteBarriers.cs` with a fine-grained card-marking design:
+
+1. **512 B card table** (`CARD_SHIFT = 9` for 256 KiB small chunks, `LARGE_CARD_SHIFT = 12` for 4 KiB
+   cards on large objects): each chunk and large object owns its own compact card byte array instead of
+   a single coarse dirty byte (avoiding both ASLR sparse-table OOM and whole-chunk rescans).
+2. **Sticky-mark partial reuse (#834):** minor collections keep mark bits sticky across cycles and reuse
+   partially occupied chunks without mis-collecting surviving references, cutting nursery allocation
+   churn and page faults.
+3. **Write-barrier elision and soundness (#837, #843):** `ModuleCodeGen.WriteBarriers.cs` elides barriers
+   on known non-heap `csrt.root` ref-struct stores, keeps pointer write barriers pre-opt (#843) so
+   LLVM optimizations cannot drop a needed barrier, and uses an adaptive 16–32 MiB nursery trigger (#837).
+4. **Measured results and opt-in status:** on `benchmarks/gc/gclatency.cs`, `--gc-nursery` now beats
+   NativeAOT across all three phases (**1.3×–4.4× faster** with **3.2×–11.5× lower pauses**). On
+   TechEmpower `Platform` (CI run `49181246852`: `149 better / 193 ties / 114 worse`), out-of-line
+   `csrt_gc_write` calls still cost `-8–10 %` CPU on `JSON`/`Plaintext` and grow the binary to
+   `16.22 MiB` (vs NativeAOT's `16.18 MiB`), so the barrier-free collector remains the default and
+   `--gc-nursery` stays opt-in.

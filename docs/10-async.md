@@ -43,8 +43,9 @@ suspend: switch (llvm.coro.suspend(none, false)) { 0: resume, 1: cleanup, defaul
 - **-O0.** CoroSplit is mandatory, so when no optimization pipeline is requested the driver runs
   `coro-early,cgscc(coro-split),coro-cleanup,globaldce` (avoiding `default<O0>`'s always-inliner), and
   for `-O0` executables without `-g` or wasm32 partitions coroutine lowering across threads (#665).
-- **Generics.** Coroutines are monomorphized like any other generic code: element and result types
-  go through the instantiation's type substitution.
+- **Generics.** Value-type generic coroutines are monomorphized like other value-type generics, while
+  reference-type instantiations use canonical shared generic bodies by default ([ADR 0026](adr/0026-shared-generics.md),
+  `--no-shared-generics` opt-out); element and result types flow through the instantiation's type substitution.
 
 ## Runtime-async methods from IL
 

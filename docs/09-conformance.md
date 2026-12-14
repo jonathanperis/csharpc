@@ -46,15 +46,8 @@ tests/conformance.sh --regen        # re-record expectations with .NET
 
 A program **passes** only if csharpc compiles it, and the native binary's stdout and exit code
 are byte-identical to .NET's. Results go to `tests/conformance/results.json` (per program:
-status, failure reasons, compile time) and `tests/conformance/results.md`.
-
-Failure reasons are extracted from csharpc's diagnostics (`CSLLVM0001: not supported by csharpc
-yet: X`, `CSLLVM0002: 'M' has no implementation in the csharpc runtime yet`), crashes, and
-output mismatches, then normalized (user symbol names become `*`, generic arguments collapse to
-`List<>`) and counted by the number of programs they block. A program can count under several
-reasons. Note that csharpc reports only the first unsupported construct per method, so fixing a
-reason can uncover further ones in the same program; treat the ranking as a guide, not an exact
-forecast.
+status, failure reasons, compile time) and `tests/conformance/results.md` (see
+[Reading a failure](#reading-a-failure) below).
 
 ## Current results
 
@@ -89,8 +82,10 @@ that breaks one is not merged.
 ## Reading a failure
 
 When a program fails, `tests/conformance/results.md` ranks the failure reasons by the number of programs each one
-blocks. Reasons are extracted from csharpc's diagnostics and normalized: user symbol names become `*` and generic
-arguments collapse to `List<>`. Two things to keep in mind:
+blocks (a program can count under several reasons). Reasons are extracted from csharpc's diagnostics
+(`CSLLVM0001: not supported by csharpc yet: X`, `CSLLVM0002: 'M' has no implementation in the csharpc runtime yet`),
+crashes, and output mismatches, then normalized: user symbol names become `*` and generic arguments collapse to
+`List<>`. Two things to keep in mind:
 
 - csharpc reports only the first unsupported construct per method, so fixing a reason can uncover further ones in the
   same program: treat the ranking as a guide, not an exact forecast.

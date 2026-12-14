@@ -90,9 +90,9 @@ numbers and dates in the C locale).
 
 ## Size, start-up and compile time
 
-Measured on Linux x86-64, `-O2`, stripped, ICU 74:
+Measured on Linux x86-64, `-O2`, stripped, ICU 74 (the first three columns are the historical shadow-port progression before [ADR 0023](adr/0023-framework-il-first.md); current post-ADR-0023 CoreLib IL sizes follow):
 
-| Program | Invariant-only corelib | First port | Now |
+| Program | Invariant-only corelib | First shadow port | Tuned shadow port |
 |---|---:|---:|---:|
 | `Console.WriteLine("Hello, World!")` | 28,440 B | 28,440 B | 28,520 B |
 | prints a signed `int` (a loop's sum) | 28,752 B | 28,752 B ¹ | 114,872 B |
@@ -100,6 +100,8 @@ Measured on Linux x86-64, `-O2`, stripped, ICU 74:
 | formats a `DateTime` (two formats) | | 369,624 B | 253,960 B |
 | formats a `DateTime` and compares strings | 43,984 B | 373,496 B | 259,160 B |
 | `tests/size` numbers / collections / linq | 37 / 69 / 65 KB | 237 / 257 / 281 KB | 123 / 126 / 167 KB |
+
+On current `main` with CoreLib's own `System.Globalization` and `System.Number` IL (`upstream-types/System.Globalization.txt`, #426), the Linux x86-64 `tests/size` programs measure ~**278 / 300 / 359 KB** for `numbers / collections / linq` (CI budgets `286,720 / 309,248 / 369,664 B` in `tests/size/budgets/`), while `hello` stays ~28 KB (budget `32,768 B`).
 
 ¹ `Console.WriteLine(int)` wrote negative numbers with `-` in every culture; it now uses the culture's
 `NegativeSign` like .NET (U+2212 in `sv-SE`, for instance), so it links the culture model too.
@@ -117,18 +119,16 @@ known at run time. What keeps the rest out:
   case against an ASCII constant is ASCII case folding (.NET's ordinal casing never maps a non-ASCII char
   to an ASCII one), so `s.StartsWith("x", StringComparison.Ordinal)` links neither the culture model nor
   the Unicode case tables;
-* data only some programs need is read on first use: the `IcuLocaleData` tables (LCIDs, specific
-  cultures of neutral ones, code pages, digit substitution), `NumberFormatInfo.NativeDigits`, a
-  `CompareInfo`'s collator;
+* data only some programs need is read on first use: CoreLib's `IcuLocaleData` tables (LCIDs, specific
+  cultures of neutral ones, code pages, digit substitution, served from `CsharpcUpstream.dll`),
+  `NumberFormatInfo.NativeDigits`, and a `CompareInfo`'s collator;
 * the globalization exception messages are filled in without composite formatting (which would link
   every boxed type's formatter), and boxed primitives format through their own formatter
   (`ModuleCodeGen.Primitives.cs`), only for primitives the program boxes;
 * composite formatting reaches the date formatter through CoreLib's `DateTimeFormat`/`TimeSpanFormat`
   from IL (replacing the earlier `csrt_culture_format_dtfi` runtime trigger, #426);
-* code that builds culture data (once per culture) and the non-Gregorian calendars are compiled for size
-  (`[OptimizeForSize]`, LLVM `minsize`); the ICU shim binds its ~100 ICU functions from a table;
-* arrays of numeric constants (the culture tables of `IcuLocaleData`) are initialized from a constant
-  table instead of one store per element, and the Unicode category table is packed into 7-bit bytes.
+* the ICU shim binds its ~100 ICU functions from a table, and static RVA/constant arrays from CoreLib IL
+  are emitted as constant data tables instead of element-by-element initialization.
 
 Start-up (average of 40 runs): hello world about 1.5 ms; programs that format numbers or dates in the C
 locale are back to that (2.3 → 6.6 → 2 ms for the number program), because they no longer load ICU.
@@ -136,12 +136,13 @@ Programs that collate strings (`string.Compare`, `OrderBy` on strings) or run in
 on first use, as .NET does at startup: about 3.5–5 ms, of which ~1.7 ms is .NET's search for
 `libicuuc.so.N` from the newest supported version down (one failing `dlopen` per version).
 
-Compile time (`-O2`): hello world about 3 s; the number program about 7 s (6 s before the port, 10 s
-with the first port), the date program about 10 s (13 s). Most of the extra time is Roslyn binding the
-corelib's method bodies (`ControlFlowGraph.Create` is ~60 % of lowering) and LLVM optimizing them
-(`[OptimizeForSize]` cut that by ~40 % for culture code). [ADR 0014](adr/0014-compile-time.md) builds
-the graphs ahead on other threads (`ModuleCodeGen.Cfgs.cs`), ships csharpc ReadyToRun-compiled and
-generates machine code on several threads.
+Compile time (`-O2`): since [ADR 0015](adr/0015-corelib-il.md) (`CsharpcCoreLib.dll`) and
+[ADR 0023](adr/0023-framework-il-first.md) (`CsharpcUpstream.dll`), neither the corelib nor CoreLib's
+globalization code is parsed or bound by Roslyn during compilation — reached methods lower directly
+from precompiled IL, and LLVM optimizes and generates code in parallel across partitions
+([ADR 0014](adr/0014-compile-time.md)). Culture-using programs still link more IL than invariant
+hello-world programs, so most of the extra compile time is lowering and optimizing the reached CoreLib
+formatting/calendar IL.
 
 ## Tests
 

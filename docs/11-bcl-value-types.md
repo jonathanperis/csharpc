@@ -1,10 +1,11 @@
 # 11 — BCL value types, Type objects and library helpers
 
-This page covers the library types csharpc implements natively instead of compiling the BCL:
-`System.Decimal`, `TimeSpan`, `DateTime`, `Stopwatch`, `BigInteger`, `System.Type`
-("reflection-lite"), plus `BitOperations`, `System.Array` helpers, `Convert`, culture-sensitive
-string comparison and a number of smaller members. Everything here is verified with differential
-samples against real .NET 11 (`tests/samples/80_decimal.cs` … `86_biginteger.cs`).
+This page covers the core library value types and runtime-backed helpers (`System.Decimal`,
+`TimeSpan`, `DateTime`, `Stopwatch`, `System.Type` "reflection-lite", `BitOperations`, `System.Array`
+helpers, and culture-sensitive string comparison), alongside types that have since moved from native
+shadows to .NET's own framework IL (`BigInteger`, `Convert`, `StringBuilder`, and `System.Number`
+formatting/parsing, [ADR 0023](adr/0023-framework-il-first.md)). Everything here is verified with
+differential samples against real .NET 11 (`tests/samples/80_decimal.cs` … `86_biginteger.cs`).
 
 Code map:
 
@@ -163,14 +164,14 @@ comparisons ordinal, as in .NET. See [19 — Globalization](19-globalization.md)
 ## Other members
 
 `BitOperations` (`ctpop`/`ctlz`/`cttz`/`fshl`/`fshr` intrinsics), primitive `CompareTo`/`Equals`
-(`double.CompareTo` orders NaN first), `double.IsNaN/IsInfinity/IsFinite`, generic-math statics
-(`double.Round`, `int.Max/Min/Clamp/Abs/Sign`, ...), `Math.Round(double, [digits,] MidpointRounding)`
-(on the double's exact decimal value, matching .NET 11), `Convert.ToInt32/ToInt64/ToString`
-with bases 2/8/10/16 and `Convert.ToInt32(double)` (banker's rounding), `bool.Parse`,
+(`double.CompareTo` orders NaN first), `Math.Round(double, [digits,] MidpointRounding)`
+(on the double's exact decimal value, matching .NET 11), `bool.Parse`,
 `Environment.ProcessorCount/TickCount/GetCommandLineArgs/Is64BitProcess`,
-`StringBuilder.Insert/Remove/Replace/indexer/AppendJoin`,
 `string.Concat(string[])`, `object.ReferenceEquals`, `x as T`
 returning null, and custom numeric formats with `positive;negative;zero` sections.
+(`Convert`, `StringBuilder`, and floating-point generic-math statics such as `double.IsNaN`/`IsInfinity`/`IsFinite`
+are now compiled directly from CoreLib's own IL via `upstream-types/System.Convert.txt`,
+`System.Text.StringBuilder.txt`, and `System.Math.txt`.)
 Formatting and parsing use the provider's or the current culture's `NumberFormatInfo` /
 `DateTimeFormatInfo` ([19 — Globalization](19-globalization.md)).
 

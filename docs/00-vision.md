@@ -93,8 +93,9 @@ benchmarks, documented trade-offs) matters more here than feature count.
 - **Real-world evidence:** unmodified Microsoft sample programs, measured against NativeAOT
   ([18-compatibility.md](18-compatibility.md)); NuGet packages and the program itself consumed through the IL
   front-end — a true drop-in; csharpc compiles itself.
-- **Still to do:** finish M7 (TechEmpower beating NativeAOT via standalone `csharpc`), then M8 (the
-  dotnet fork behind `PublishAot`) and M9 (TechEmpower through the fork) — see
+- **Current milestone & next steps:** M0–M6 are done, and M7 (TechEmpower via standalone `csharpc`) is at
+  203 better / 237 ties / 16 worse of 456 metrics vs NativeAOT (96.5 % beating or tying, awaiting sign-off).
+  Next: M8 (the dotnet fork behind `PublishAot`) and M9 (TechEmpower through the fork) — see
   [06-roadmap.md](06-roadmap.md) and [20-status.md](20-status.md).
 
 ## Further reading
