@@ -78,10 +78,13 @@ void csrt_array_reverse_untyped(csrt_Array* a, int64_t index, int64_t length) {
 
 void csrt_array_clear(csrt_Array* a, int64_t index, int64_t length, int64_t elem) {
     need_array(a, "array");
-    if (length < 0) { index = 0; length = a->length; }
+    if (!a) return;
+    if (index == 0 && length == -1) length = a->length;
     // .NET: IndexOutOfRangeException, not an ArgumentException.
-    if (index < 0 || length < 0 || index + length > a->length)
+    if (index < 0 || length < 0 || length > a->length - index) {
         csrt_throw(&mt_index, ascii("Index was outside the bounds of the array."));
+        return;
+    }
     memset(a->data + index * elem, 0, (size_t)(length * elem));
 }
 
@@ -487,9 +490,14 @@ static void intro_sort(Sorter* s, int64_t lo, int64_t n, int depth) {
 
 void csrt_array_introsort(csrt_Array* a, int64_t index, int64_t length, int64_t elem, CtxCmp cmp, void* ctx) {
     need_array(a, "array");
-    if (length < 0) { index = 0; length = a->length; }
-    if (index < 0 || a->length - index < length)
+    if (!a) return;
+    if (index == 0 && length == -1) length = a->length;
+    if (index < 0) { csrt_throw(&mt_range, ascii("Non-negative number required. (Parameter 'index')")); return; }
+    if (length < 0) { csrt_throw(&mt_range, ascii("Non-negative number required. (Parameter 'length')")); return; }
+    if (a->length - index < length) {
         csrt_throw(&mt_argument, ascii("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection."));
+        return;
+    }
     if (length < 2 || elem <= 0) return;
     // Scratch slots must be GC-scanned: insertion_sort / down_heap move an element's sole
     // reference into tmp2 and overwrite its array slot before invoking the user comparer, which

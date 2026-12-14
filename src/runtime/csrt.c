@@ -251,10 +251,49 @@ _Noreturn void csrt_fail_fast(const uint16_t* message) {
 
 /// object.MemberwiseClone(): a new instance of the same type with the fields copied.
 void* csrt_object_memberwise_clone(void* obj) {
+    if (!obj) { csrt_throw_null_reference(); return NULL; }
     const csrt_MethodTable* mt = ((csrt_Object*)obj)->mt;
+    if (mt == &csrt_String_MT.header) {
+        const csrt_String* s = (const csrt_String*)obj;
+        csrt_String* copy = csrt_string_alloc_checked(s->length);
+        if (!copy) return NULL;
+        if (s->length > 0) memcpy(copy->chars, s->chars, (size_t)s->length * sizeof(uint16_t));
+        return copy;
+    }
+    if (mt->flags & CSRT_MT_MDARRAY) {
+        const csrt_MdArray* a = (const csrt_MdArray*)obj;
+        size_t header = sizeof(csrt_MdArray) + (size_t)mt->reserved * sizeof(int64_t);
+        size_t total = header + (size_t)a->length * (size_t)mt->instance_size;
+        csrt_Object* copy = csrt_alloc(mt, (int64_t)total);
+        if (!copy) return NULL;
+        bool has_refs = !(mt->flags & CSRT_MT_NO_REFERENCES);
+        if (has_refs) CSRT_DIRTY_BEFORE(copy, total);
+        memcpy((char*)copy + sizeof(csrt_Object), (const char*)obj + sizeof(csrt_Object), total - sizeof(csrt_Object));
+        if (has_refs) CSRT_DIRTY_AFTER(copy, total);
+        return copy;
+    }
+    if (mt->instance_size < sizeof(csrt_Object)) {
+        if ((mt->base == &csrt_Array_MT.header || mt == &csrt_Array_MT.header || mt == &csrt_PrimitiveArray_MT.header)
+            && mt->reserved > 0) {
+            const csrt_Array* a = (const csrt_Array*)obj;
+            size_t total = sizeof(csrt_Array) + (size_t)a->length * (size_t)mt->reserved;
+            csrt_Object* copy = csrt_alloc(mt, (int64_t)total);
+            if (!copy) return NULL;
+            bool has_refs = !(mt->flags & CSRT_MT_NO_REFERENCES);
+            if (has_refs) CSRT_DIRTY_BEFORE(copy, total);
+            memcpy((char*)copy + sizeof(csrt_Object), (const char*)obj + sizeof(csrt_Object), total - sizeof(csrt_Object));
+            if (has_refs) CSRT_DIRTY_AFTER(copy, total);
+            return copy;
+        }
+        return csrt_alloc(mt, sizeof(csrt_Object));
+    }
     csrt_Object* copy = csrt_alloc(mt, mt->instance_size);
-    CSRT_DIRTY(copy, mt->instance_size);
-    memcpy((char*)copy + sizeof(csrt_Object), (char*)obj + sizeof(csrt_Object), mt->instance_size - sizeof(csrt_Object));
+    if (!copy) return NULL;
+    bool has_refs = !(mt->flags & CSRT_MT_NO_REFERENCES);
+    if (has_refs) CSRT_DIRTY_BEFORE(copy, mt->instance_size);
+    if (mt->instance_size > sizeof(csrt_Object))
+        memcpy((char*)copy + sizeof(csrt_Object), (const char*)obj + sizeof(csrt_Object), mt->instance_size - sizeof(csrt_Object));
+    if (has_refs) CSRT_DIRTY_AFTER(copy, mt->instance_size);
     csrt_gc_reregister_finalizer(copy);  // a clone of an object with a finalizer has one too (gc.c)
     return copy;
 }

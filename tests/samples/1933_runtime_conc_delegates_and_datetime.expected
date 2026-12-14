@@ -1,0 +1,10 @@
+combine-mismatch: Delegates must be of the same type.
+remove-mismatch: Delegates must be of the same type.
+delegates: sum=213 count=3/2/1
+fmt: System.Object|7|True|42|2026-03-15|01:02:03
+span-reverse: 3:33,2:22,1:11
+clear-neg1: 1,2,3,4
+clear-neg2: 1,2,3,4
+clone: obj=System.Object orig=10,20,30 copy=10,99,30
+handles-basic: ok
+conc: ok

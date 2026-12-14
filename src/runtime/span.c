@@ -202,18 +202,24 @@ int32_t csrt_span_index_of_span(const void* data, int32_t length, const void* ne
 bool csrt_span_compare_mode(const void* a, int32_t a_length, const void* b, int32_t b_length, int64_t element_size, int32_t mode) {
     if (mode == 0 && a_length != b_length) return false;
     if (b_length > a_length) return false;
+    if (b_length == 0 || element_size == 0) return true;
     const char* start = (const char*)a + (mode == 2 ? (size_t)(a_length - b_length) * (size_t)element_size : 0);
     return memcmp(start, b, (size_t)b_length * (size_t)element_size) == 0;
 }
 
 void csrt_span_reverse(void* data, int32_t length, int64_t element_size) {
+    if (length < 2 || element_size <= 0) return;
     char* p = data;
     char tmp[64];
-    if (element_size > (int64_t)sizeof tmp) return;
     for (int32_t i = 0, j = length - 1; i < j; i++, j--) {
-        memcpy(tmp, p + (size_t)i * (size_t)element_size, (size_t)element_size);
-        memcpy(p + (size_t)i * (size_t)element_size, p + (size_t)j * (size_t)element_size, (size_t)element_size);
-        memcpy(p + (size_t)j * (size_t)element_size, tmp, (size_t)element_size);
+        char* x = p + (size_t)i * (size_t)element_size;
+        char* y = p + (size_t)j * (size_t)element_size;
+        for (int64_t off = 0; off < element_size; off += (int64_t)sizeof tmp) {
+            size_t n = (size_t)(element_size - off < (int64_t)sizeof tmp ? element_size - off : (int64_t)sizeof tmp);
+            memcpy(tmp, x + off, n);
+            memcpy(x + off, y + off, n);
+            memcpy(y + off, tmp, n);
+        }
     }
 }
 

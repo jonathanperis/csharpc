@@ -17,13 +17,19 @@ typedef struct Delegate {
 static int64_t count_of(const Delegate* d) { return d->list ? d->list->length : 1; }
 static Delegate* entry_at(Delegate* d, int64_t i) { return d->list ? ((Delegate**)d->list->data)[i] : d; }
 
-static Delegate* make(const csrt_MethodTable* mt, Delegate** entries, int64_t n) {
+static const csrt_MethodTable mt_argument = { NULL, "System.ArgumentException", 0, 0 };
+
+static CSRT_THROWS void throw_type_mismatch(void) {
+    csrt_throw(&mt_argument, csrt_string_from_utf8("Delegates must be of the same type."));
+}
+
+static Delegate* make_from_list(const csrt_MethodTable* mt, csrt_Array* list) {
+    int64_t n = list->length;
     if (n == 0) return NULL;
+    Delegate** entries = (Delegate**)list->data;
     if (n == 1) return entries[0];
-    csrt_Array* list = csrt_new_array(sizeof(void*), n);
-    CSRT_DIRTY(list->data, sizeof(void*) * (size_t)n);
-    memcpy(list->data, entries, sizeof(void*) * (size_t)n);
     Delegate* d = csrt_alloc(mt, sizeof(Delegate));
+    if (!d) return NULL;  // wasm32: OOM throw returns (CSRT_THROWS)
     CSRT_STORE_REF(d->list, list);
     CSRT_STORE_REF(d->target, entries[n - 1]->target);
     d->fn = entries[n - 1]->fn;
@@ -33,14 +39,16 @@ static Delegate* make(const csrt_MethodTable* mt, Delegate** entries, int64_t n)
 Delegate* csrt_delegate_combine(Delegate* a, Delegate* b) {
     if (!a) return b;
     if (!b) return a;
+    if (a->mt != b->mt) { throw_type_mismatch(); return NULL; }
     int64_t na = count_of(a), nb = count_of(b);
-    // Collect entries into a GC array first so every entry stays reachable during allocation.
-    csrt_Array* tmp = csrt_new_array(sizeof(void*), na + nb);
-    Delegate** entries = (Delegate**)tmp->data;
-    CSRT_DIRTY(entries, sizeof(void*) * (size_t)(na + nb));
+    csrt_Array* list = csrt_new_array(sizeof(void*), na + nb);
+    if (!list) return NULL;  // wasm32: OOM throw returns (CSRT_THROWS)
+    Delegate** entries = (Delegate**)list->data;
+    CSRT_DIRTY_BEFORE(entries, sizeof(void*) * (size_t)(na + nb));
     for (int64_t i = 0; i < na; i++) entries[i] = entry_at(a, i);
     for (int64_t i = 0; i < nb; i++) entries[na + i] = entry_at(b, i);
-    return make(a->mt, entries, na + nb);
+    CSRT_DIRTY_AFTER(entries, sizeof(void*) * (size_t)(na + nb));
+    return make_from_list(a->mt, list);
 }
 
 static bool same_entry(const Delegate* x, const Delegate* y) { return x->target == y->target && x->fn == y->fn; }
@@ -78,18 +86,24 @@ bool csrt_delegate_equals(Delegate* a, Delegate* b) {
 Delegate* csrt_delegate_remove(Delegate* source, Delegate* value) {
     if (!source) return NULL;
     if (!value) return source;
+    if (source->mt != value->mt) { throw_type_mismatch(); return NULL; }
     int64_t ns = count_of(source), nv = count_of(value);
     for (int64_t start = ns - nv; start >= 0; start--) {
         bool match = true;
         for (int64_t k = 0; k < nv && match; k++) match = same_entry(entry_at(source, start + k), entry_at(value, k));
         if (!match) continue;
-        csrt_Array* tmp = csrt_new_array(sizeof(void*), ns - nv > 0 ? ns - nv : 1);
-        Delegate** entries = (Delegate**)tmp->data;
-        CSRT_DIRTY(entries, sizeof(void*) * (size_t)(ns - nv > 0 ? ns - nv : 1));
+        int64_t remain = ns - nv;
+        if (remain == 0) return NULL;
+        if (remain == 1) return entry_at(source, start == 0 ? nv : 0);
+        csrt_Array* list = csrt_new_array(sizeof(void*), remain);
+        if (!list) return NULL;  // wasm32: OOM throw returns (CSRT_THROWS)
+        Delegate** entries = (Delegate**)list->data;
+        CSRT_DIRTY_BEFORE(entries, sizeof(void*) * (size_t)remain);
         int64_t n = 0;
         for (int64_t i = 0; i < ns; i++)
             if (i < start || i >= start + nv) entries[n++] = entry_at(source, i);
-        return make(source->mt, entries, n);
+        CSRT_DIRTY_AFTER(entries, sizeof(void*) * (size_t)remain);
+        return make_from_list(source->mt, list);
     }
     return source;
 }

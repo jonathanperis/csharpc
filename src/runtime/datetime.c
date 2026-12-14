@@ -136,9 +136,9 @@ static csrt_String* sw_to_string(void* o) { return csrt_timespan_to_string(csrt_
 // formatter out of programs that never box a DateTime: the C# formatters are exported (and compiled)
 // only when the program references these method tables, which boxing one does.
 csrt_String* csrt_format_boxed_ticks(void* obj, csrt_String* format, void* provider) {
+    if (!obj) return NULL;
     const void* mt = ((csrt_Object*)obj)->mt;
-    int64_t payload = *(int64_t*)((char*)obj + 8);
-    if (mt == &csrt_Boxed_DateTime_MT) return csrt_datetime_format_with(payload, format, provider);
-    if (mt == &csrt_Boxed_TimeSpan_MT) return csrt_timespan_format_with(payload, format, provider);
+    if (mt == &csrt_Boxed_DateTime_MT) return csrt_datetime_format_with(*(int64_t*)((char*)obj + 8), format, provider);
+    if (mt == &csrt_Boxed_TimeSpan_MT) return csrt_timespan_format_with(*(int64_t*)((char*)obj + 8), format, provider);
     return NULL;
 }
