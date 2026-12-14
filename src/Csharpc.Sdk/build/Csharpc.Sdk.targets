@@ -76,7 +76,7 @@
           AfterTargets="Build"
           DependsOnTargets="_CsharpcValidate"
           Condition="'$(UseCsharpc)' == 'true' and '$(_CsharpcIsExe)' == 'true'"
-          Inputs="@(Compile);@(ReferencePath);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
+          Inputs="@(Compile);@(EmbeddedResource);@(ReferencePath);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
           Outputs="$(_CsharpcIntermediateOutput)">
     <Exec Command="$(_CsharpcCommand) -o &quot;$(_CsharpcIntermediateOutput)&quot; $(CsharpcArgs)" />
     <Touch Files="$(_CsharpcIntermediateOutput)" />

@@ -190,12 +190,6 @@ public sealed class LlvmContext : IDisposable
         _ => type,
     };
 
-    public unsafe LLVMTypeRef VarArgFunctionType(LLVMTypeRef ret, params ReadOnlySpan<LLVMTypeRef> parameters)
-    {
-        fixed (LLVMTypeRef* p = parameters)
-            return LLVMFunctionTypePtr(ret, p, (uint)parameters.Length, 1);
-    }
-
     public unsafe LLVMTypeRef Struct(params ReadOnlySpan<LLVMTypeRef> elements)
     {
         fixed (LLVMTypeRef* p = elements)

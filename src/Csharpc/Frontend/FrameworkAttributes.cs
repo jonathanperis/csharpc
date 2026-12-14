@@ -39,7 +39,9 @@ public static class FrameworkAttributes
     /// ("Ns.Outer+Inner`1") in System.Private.CoreLib and in the implementation assembly named like its reference assembly.
     /// </summary>
     public static bool IsSerializable(string referenceAssembly, string fullName) =>
+#pragma warning disable SYSLIB0050 // ECMA-335 TypeAttributes.Serializable metadata flag inspection
         (TypeAttributesOf(referenceAssembly, fullName) & System.Reflection.TypeAttributes.Serializable) != 0;
+#pragma warning restore SYSLIB0050
 
     /// <summary>The metadata attributes of the shared framework's implementation of a type (found as for IsSerializable), or null.</summary>
     public static System.Reflection.TypeAttributes? TypeAttributesOf(string referenceAssembly, string fullName)

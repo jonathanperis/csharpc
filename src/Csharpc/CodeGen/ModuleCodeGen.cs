@@ -982,7 +982,7 @@ public sealed partial class ModuleCodeGen
                 gen.EmitImplicitConstructor(prologue, zeroThis: method.ContainingType.IsValueType); // compiler-generated
                 break;
             default:
-                throw CompileError.Unsupported($"method body of kind {syntax.GetType().Name}", method);
+                throw CompileError.Unsupported($"method body of kind {syntax?.GetType().Name ?? "null"}", method);
         }
     }
 
@@ -1337,7 +1337,7 @@ public sealed partial class ModuleCodeGen
     ];
 
     public const int ExceptionMessageSlot = 3;
-    public const uint ExceptionMessageField = 1, ExceptionInnerField = 2, ExceptionParamNameField = 3, ExceptionTokenField = 7;
+    public const uint ExceptionInnerField = 2, ExceptionParamNameField = 3;
 
     public bool IsLibraryException(ITypeSymbol? type)
     {

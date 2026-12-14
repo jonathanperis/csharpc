@@ -43,7 +43,6 @@ internal static unsafe partial class Native
     public static partial void LLVMInsertIntoBuilderWithName(LLVMBuilderRef b, LLVMValueRef inst, string name);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMBasicBlockRef LLVMInsertBasicBlockInContext(LLVMContextRef c, LLVMBasicBlockRef before, string name);
-    [LibraryImport(Lib)] public static partial void LLVMMoveBasicBlockBefore(LLVMBasicBlockRef bb, LLVMBasicBlockRef movePos);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMBasicBlockAsValue(LLVMBasicBlockRef bb);
     [LibraryImport(Lib)] public static partial uint LLVMCountIncoming(LLVMValueRef phi);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetIncomingValue(LLVMValueRef phi, uint index);
@@ -55,7 +54,6 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial nint LLVMGetNextUse(nint use);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetUser(nint use);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAFunction(LLVMValueRef value);
-    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAConstantPointerNull(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAGlobalVariable(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAUndefValue(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial nint LLVMGetInlineAsmAsmString(LLVMValueRef inlineAsm, out nuint length);
@@ -75,7 +73,6 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void LLVMGetParamTypes(LLVMTypeRef functionType, [Out] LLVMTypeRef[] dest);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetPoison(LLVMTypeRef type);
     [LibraryImport(Lib)] public static partial int LLVMIsNull(LLVMValueRef value);
-    [LibraryImport(Lib)] public static partial uint LLVMGetFunctionCallConv(LLVMValueRef fn);
     [LibraryImport(Lib)] public static partial void LLVMSetFunctionCallConv(LLVMValueRef fn, uint cc);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMValueRef LLVMGetNamedGlobal(LLVMModuleRef m, string name);
@@ -96,7 +93,6 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial int LLVMIsConstant(LLVMValueRef value);
     // Heap-to-stack (CodeGen/HeapToStack.cs)
     [LibraryImport(Lib)] public static partial LLVMAttributeRef LLVMGetCallSiteEnumAttribute(LLVMValueRef call, uint index, uint kind);
-    [LibraryImport(Lib)] public static partial int LLVMIsTailCall(LLVMValueRef call);
     [LibraryImport(Lib)] public static partial void LLVMSetTailCall(LLVMValueRef call, int isTail);
     [LibraryImport(Lib)] public static partial uint LLVMGetTailCallKind(LLVMValueRef call); // 0 none, 1 tail, 2 musttail, 3 notail
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAConstantInt(LLVMValueRef value);

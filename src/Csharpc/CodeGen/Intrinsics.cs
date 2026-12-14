@@ -116,7 +116,7 @@ internal static class Intrinsics
 
     /// <summary>
     /// `Console.Out.WriteLine(x)` / `Console.Error.Write(x)` / `Console.In.ReadLine()` written literally: skip the
-    /// TextWriter/TextReader objects (corelib shadows) and go straight to the console runtime. Any other receiver
+    /// TextWriter/TextReader objects (upstream IL) and go straight to the console runtime. Any other receiver
     /// (a stored TextWriter, a StreamWriter...) takes the normal virtual call.
     /// </summary>
     public static bool TryGetConsoleFastPath(IInvocationOperation inv, out IntrinsicHandler handler)
@@ -149,13 +149,6 @@ internal static class Intrinsics
     {
         var argument = inv.Arguments.First(a => a.Parameter!.Ordinal == ordinal);
         return g.Coerce(g.EmitValue(argument.Value), g.TypeOf(argument.Value), g.S(argument.Parameter!.Type));
-    }
-
-    /// <summary>Argument 0 widened to i64 (sign- or zero-extended).</summary>
-    private static LLVMValueRef ArgAsI64(FunctionCodeGen g, IInvocationOperation inv, bool signed)
-    {
-        var value = Arg(g, inv, 0);
-        return value.Type.IntWidth == 64 ? value : g.Builder.Cast(signed ? LLVMOpcode.SExt : LLVMOpcode.ZExt, value, g.Module.Llvm.I64);
     }
 
     private static FrozenDictionary<string, IntrinsicHandler> BuildMethods()
@@ -363,20 +356,6 @@ internal static class Intrinsics
             var self = ObjectReceiver(g, inv.Instance!);
             return g.VirtualCall(inv.TargetMethod, self, [self]);
         };
-        t["System.Array.GetLength(int)"] = (g, inv) =>
-            g.Builder.Cast(LLVMOpcode.Trunc, g.ArrayDimensionLength(g.EmitValue(inv.Instance!), inv.Instance!.Type!, Arg(g, inv, 0)), g.Module.Llvm.I32);
-        t["System.Array.GetLongLength(int)"] = (g, inv) => g.ArrayDimensionLength(g.EmitValue(inv.Instance!), inv.Instance!.Type!, Arg(g, inv, 0));
-        t["System.Array.GetUpperBound(int)"] = (g, inv) => g.Builder.BinOp(LLVMOpcode.Sub,
-            g.Builder.Cast(LLVMOpcode.Trunc, g.ArrayDimensionLength(g.EmitValue(inv.Instance!), inv.Instance!.Type!, Arg(g, inv, 0)), g.Module.Llvm.I32),
-            g.Module.Llvm.ConstInt(g.Module.Llvm.I32, 1));
-        // Always 0 (csharpc arrays are zero-based), after the same null and dimension checks as GetLength.
-        t["System.Array.GetLowerBound(int)"] = (g, inv) =>
-        {
-            g.ArrayDimensionLength(g.EmitValue(inv.Instance!), inv.Instance!.Type!, Arg(g, inv, 0));
-            return g.Module.Llvm.ConstInt(g.Module.Llvm.I32, 0);
-        };
-        t["object.ReferenceEquals(object, object)"] = (g, inv) =>
-            g.Builder.ICmp(LLVMIntPredicate.EQ, Arg(g, inv, 0), Arg(g, inv, 1));
         t["object.Equals(object, object)"] = (g, inv) =>
             g.CallRuntime("csrt_object_equals_static", g.Module.Llvm.I1, [g.Module.Llvm.Ptr, g.Module.Llvm.Ptr], Arg(g, inv, 0), Arg(g, inv, 1));
         t["object.Equals(object)"] = (g, inv) =>
@@ -674,8 +653,7 @@ internal static class Intrinsics
                 return g.CallRuntime(fn, ret(l), [l.Ptr, .. extraTypes(l)], [self, .. extraArgs(g, inv)]);
             };
         }
-        static LLVMValueRef I32(FunctionCodeGen g, int v) => g.Module.Llvm.ConstInt(g.Module.Llvm.I32, v);
-        Func<LlvmContext, LLVMTypeRef> ptr = l => l.Ptr, i32 = l => l.I32, i1 = l => l.I1;
+        Func<LlvmContext, LLVMTypeRef> i32 = l => l.I32;
 
         Add("string.GetHashCode()", "csrt_string_get_hash_code", i32, _ => [], (_, _) => []);
         // Culture-sensitive (ICU root collation approximation, src/runtime/bclmisc.c), like .NET's CompareTo.
@@ -1360,19 +1338,6 @@ internal static class Intrinsics
         var text = value is null ? g.Module.StringLiteral("") : g.ToStringValue(value);
         if (newline) text = g.ConcatStrings(text, g.Module.StringLiteral(g.Module.NewLine));
         g.CallRuntime("csrt_console_error_write_string", l.Void, [l.Ptr], text);
-    }
-
-    private static LLVMValueRef Separator(FunctionCodeGen g, IInvocationOperation inv)
-    {
-        var l = g.Module.Llvm;
-        var sep = Arg(g, inv, 0);
-        return sep.Type.IsPointer ? sep : g.CallRuntime("csrt_string_from_char", l.Ptr, [l.I16], sep);
-    }
-
-    private static LLVMValueRef AppendJoined(FunctionCodeGen g, IInvocationOperation inv, LLVMValueRef joined)
-    {
-        var l = g.Module.Llvm;
-        return g.CallRuntime("csrt_sb_append_string", l.Ptr, [l.Ptr, l.Ptr], g.EmitValue(inv.Instance!), joined);
     }
 
     private static void ConsoleLock(FunctionCodeGen g, bool acquire) =>

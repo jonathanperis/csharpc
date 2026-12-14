@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Csharpc.CodeGen;
 
 /// <summary>
-/// The shadow corelib (docs/10-corelib.md): BCL types re-implemented in C# under
+/// The shadow corelib (docs/12-corelib.md): BCL types re-implemented in C# under
 /// <c>src/Csharpc/corelib/</c>, compiled together with the user's program.
 ///
 /// User code (and corelib code itself) binds against the *real* .NET reference assemblies, so
@@ -77,7 +77,7 @@ public sealed class CoreLib
             _assembly = compilation.References.Select(compilation.GetAssemblyOrModuleSymbol).OfType<IAssemblySymbol>()
                 .FirstOrDefault(a => a.Name == Frontend.CoreLibAssembly.Name);
         }
-        // Part B spike (#191): types served by a slice of the framework's IL drop their shadow (and their nested types').
+        // Upstream IL slice (ADR 0023): types served by a slice of the framework's IL drop their shadow (and their nested types').
         var upstream = Frontend.UpstreamSlice.Entries;
         if (upstream.Count > 0)
         {
@@ -142,7 +142,6 @@ public sealed class CoreLib
         return ns is { Name: Namespace, ContainingNamespace.IsGlobalNamespace: true };
     }
 
-    /// <summary>"System.Collections.Generic.List`1" for a shadow definition, else null.</summary>
     /// <summary>
     /// The [ShadowMembers] classes that add members to a library type (given as the library type or its corelib shadow), e.g. the
     /// corelib's SerializationGuardMembers for SerializationInfo's CoreLib-internal ThrowIfDeserializationInProgress.
@@ -155,6 +154,7 @@ public sealed class CoreLib
             if (Resolve(name) is { } shadow) yield return shadow;
     }
 
+    /// <summary>"System.Collections.Generic.List`1" for a shadow definition, else null.</summary>
     public string? RealNameOf(INamedTypeSymbol type)
     {
         if (_realByShadowName.Count == 0 || !IsCoreLib(type)) return null;

@@ -44,8 +44,6 @@ internal static class Ir
 
     public static bool IsInlineAsmCall(LLVMValueRef call) => !LLVMIsAInlineAsm(LLVMGetCalledValue(call)).IsNull;
 
-    public static bool IsIntrinsic(LLVMValueRef fn) => LLVMGetIntrinsicID(fn) != 0;
-
     public static string Name(LLVMValueRef value) => TakeName(value);
 
     public static bool HasEnumAttribute(LLVMValueRef fn, string name) =>

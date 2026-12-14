@@ -50,7 +50,8 @@ public sealed partial class FunctionCodeGen
             {
                 var value = a.Value;
                 while (value is IConversionOperation { Operand: { } inner }) value = inner;
-                var staticType = S(TypeOf(value));
+                if (TypeOf(value) is not { } valueType) continue;
+                var staticType = S(valueType);
                 if (staticType is not INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None, IsAbstract: false } concrete)
                     continue;
                 _m.MarkDynamicallyAccessed(concrete,

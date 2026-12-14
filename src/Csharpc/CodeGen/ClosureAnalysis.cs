@@ -20,7 +20,6 @@ public sealed class ClosureFunction
     /// <summary>The environment passed in (innermost env scope enclosing the creation site), or null.</summary>
     public EnvScope? Incoming { get; set; }
     public List<ClosureFunction> Children { get; } = [];
-    public bool Enqueued { get; set; }
     /// <summary>
     /// A lambda converted to System.Linq.Expressions.Expression&lt;T&gt; (or nested in one): data, lowered to
     /// factory calls where it is converted (FunctionCodeGen.ExpressionTrees.cs), never to a function.

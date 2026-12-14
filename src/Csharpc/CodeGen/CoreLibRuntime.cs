@@ -14,7 +14,6 @@ internal static class CoreLibRuntime
         ["csrt_string_substring"] = ("StringRuntime", "Slice"),
         ["csrt_string_new_repeat"] = ("StringRuntime", "CreateRepeated"),
         ["csrt_string_new_from_chars"] = ("StringRuntime", "CreateFromChars"),
-        ["csrt_string_compare_ordinal"] = ("StringRuntime", "CompareOrdinal"),
         // culture-sensitive comparison (Globalization/CultureStrings.cs)
         ["csrt_string_compare_culture"] = ("CultureStrings", "CompareCulture"),
         ["csrt_string_compare_with"] = ("CultureStrings", "CompareWith"),
@@ -40,7 +39,6 @@ internal static class CoreLibRuntime
         ["csrt_format_object"] = ("Number", "FormatObject"),
         ["csrt_string_format"] = ("Number", "FormatComposite"),
         ["csrt_format_i128"] = ("Number", "FormatInt128"),
-        // Math.Round(double, digits[, mode]) (Number.Parsing.cs)
         // System.Decimal operations taking decimals by address (DecimalOps.cs); see also FunctionCodeGen.DecimalCall
         ["csrt_decimal_compare"] = ("DecimalOps", "CompareAt"),
         ["csrt_decimal_get_hash_code"] = ("DecimalOps", "HashAt"),

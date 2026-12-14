@@ -415,9 +415,6 @@ public sealed partial class ModuleCodeGen
             _ => null,
         };
 
-    private static bool HasSourceEventBackingField(IEventSymbol e) =>
-        !e.IsAbstract && !e.IsExtern && e.ContainingType.TypeKind != TypeKind.Interface && e.AddMethod is { IsImplicitlyDeclared: true };
-
     /// <summary>
     /// Appends the bytes csc writes for a type, reading `?` from <paramref name="syntax"/> (null: no annotations, as for a
     /// symbol that has no declaration of its own). Throws NullableUnsupported where the syntax and the symbol don't line up

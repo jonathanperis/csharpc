@@ -25,8 +25,6 @@ internal sealed class DynamicLeaf
     public bool? ConstantBool;
     /// <summary>==/!= on a reference type bound as object: the operand pairs that must be reference-compatible at run time.</summary>
     public List<(int A, int B)>? ReferenceChecks;
-    /// <summary>The bound code reads a dynamic member and invokes its value dynamically: that Invoke site.</summary>
-    public DynamicSite? DeferredInvoke;
 }
 
 public sealed partial class ModuleCodeGen

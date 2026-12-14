@@ -9,7 +9,6 @@ public sealed class IrBuilder(LlvmContext context) : IDisposable
     public LlvmContext Context { get; } = context;
 
     public LLVMBasicBlockRef InsertBlock => LLVMGetInsertBlock(Ref);
-    public bool CurrentBlockTerminated => InsertBlock.HasTerminator;
 
     public unsafe LLVMBasicBlockRef AppendBlock(LLVMValueRef fn, string name)
     {

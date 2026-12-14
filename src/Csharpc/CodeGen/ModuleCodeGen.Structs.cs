@@ -291,7 +291,7 @@ public sealed partial class ModuleCodeGen
         var fields = InstanceFields(type).ToList();
         if (fields.Count == 0 || fields.Any(f => f.IsFixedSizeBuffer || Optimizations.IsReferenceOrContainsReferences(f.Type))) return null;
         var target = Types.Target;
-        var storage = fields.ToDictionary(f => f, FieldStorage, SymbolEqualityComparer.Default);
+        var storage = fields.ToDictionary<IFieldSymbol, IFieldSymbol, LLVMTypeRef>(f => f, FieldStorage, SymbolEqualityComparer.Default);
         ulong Align(IFieldSymbol f) => IsNumericsVector(f.Type) ? 8 : target.AlignOf(storage[f]);
         var offsets = new Dictionary<IFieldSymbol, uint>(SymbolEqualityComparer.Default);
         ulong end = 0, align = 1;

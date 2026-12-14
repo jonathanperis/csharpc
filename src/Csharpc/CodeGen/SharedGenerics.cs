@@ -205,20 +205,6 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         _ => true,
     };
 
-    /// <summary>
-    /// Like FunctionCodeGen.MayBeVariant, plus treats an open non-struct type parameter in a variant slot as
-    /// potentially variant so open-definition scans reject casts/isinst against e.g. Func&lt;T&gt; before lowering.
-    /// </summary>
-    private static bool MayBeVariantInShared(INamedTypeSymbol type)
-    {
-        var definition = type.OriginalDefinition;
-        for (var i = 0; i < definition.TypeParameters.Length; i++)
-            if (definition.TypeParameters[i].Variance != VarianceKind.None
-                && (type.TypeArguments[i].IsReferenceType || type.TypeArguments[i] is ITypeParameterSymbol { IsValueType: false }))
-                return true;
-        return false;
-    }
-
     /// <summary>The type arguments of a class and of the classes that contain it, outermost first: marker N stands for argument N.</summary>
     public static List<ITypeSymbol> FlatArguments(INamedTypeSymbol type)
     {
@@ -247,7 +233,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         return source.Arity == 0 ? definition : definition.Construct([.. source.TypeArguments.Select(a => Instantiate(a, arguments))]);
     }
 
-    /// <summary>A value type with a reference type somewhere in its type arguments (the temporary limit of step 3: such instantiations stay exact).</summary>
+    /// <summary>A value type with a reference type somewhere in its type arguments (such instantiations stay exact).</summary>
     public static bool MentionsReferenceArgument(ITypeSymbol type) =>
         type is INamedTypeSymbol named && (AnyArgument(named.TypeArguments, static a => a.IsReferenceType || MentionsReferenceArgument(a))
             || (named.ContainingType is { } outer && MentionsReferenceArgument(outer)));
@@ -513,38 +499,12 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
 
     private bool HasReadableBody(IMethodSymbol definition) => IlCodeOf(definition) is not null || SourceOf(definition) is not null;
 
-    /// <summary>The first symbol the body names that a dictionary would have to supply (null: none), without listing them all.</summary>
-    private SharingReason? FirstDependent(IMethodSymbol definition)
-    {
-        if (IlCodeOf(definition) is { } code)
-        {
-            foreach (var (op, symbol) in code.Steps)
-                if (symbol is not null && Dependent(symbol, op)) return new SharingReason(op + ":", symbol);
-            return null;
-        }
-        return SlotKeys(definition) is { Count: > 0 } keys ? new SharingReason(keys.Min(StringComparer.Ordinal)!) : null;
-    }
-
     /// <summary>The type-parameter-dependent symbols a definition's body names (null: body not readable).</summary>
     private HashSet<string>? SlotKeys(IMethodSymbol definition)
     {
         if (IlCodeOf(definition) is { } code) return IlSlotKeys(code);
         return SourceOf(definition) is { } operations ? SourceSlotKeys(operations) : null;
     }
-
-    private readonly ConcurrentDictionary<INamedTypeSymbol, int> _classSlots = new(SymbolEqualityComparer.Default);
-
-    /// <summary>
-    /// The class-level dictionary of a generic class definition: the union of what its instance methods' bodies need (the slots a shared
-    /// instance method reaches through `this`). Static and generic methods get dictionaries of their own (ADR 0026, step 4).
-    /// </summary>
-    public int ClassDictionarySlots(INamedTypeSymbol definition) => _classSlots.GetOrAdd(definition.OriginalDefinition, d =>
-    {
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var method in d.GetMembers().OfType<IMethodSymbol>())
-            if (!method.IsStatic && !method.IsGenericMethod && SlotKeys(method) is { } own) keys.UnionWith(own);
-        return keys.Count;
-    });
 
     private static HashSet<string> IlSlotKeys(IlCode code)
     {

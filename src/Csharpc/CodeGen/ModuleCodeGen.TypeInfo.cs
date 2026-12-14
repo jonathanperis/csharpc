@@ -1184,7 +1184,9 @@ public sealed partial class ModuleCodeGen
         {
             if (definition.TypeKind is TypeKind.Class or TypeKind.Struct or TypeKind.Interface && !definition.StaticConstructors.Any(c => !c.IsImplicitlyDeclared))
                 attributes |= System.Reflection.TypeAttributes.BeforeFieldInit;
+#pragma warning disable SYSLIB0050 // ECMA-335 TypeAttributes.Serializable metadata flag inspection
             if (definition.IsSerializable) attributes |= System.Reflection.TypeAttributes.Serializable;
+#pragma warning restore SYSLIB0050
             if (definition.TypeKind == TypeKind.Struct) attributes |= System.Reflection.TypeAttributes.SequentialLayout;
             foreach (var attribute in definition.GetAttributes())
                 switch (attribute.AttributeClass?.ToDisplayString())
@@ -1203,7 +1205,9 @@ public sealed partial class ModuleCodeGen
                     case "System.Runtime.CompilerServices.SpecialNameAttribute": attributes |= System.Reflection.TypeAttributes.SpecialName; break;
                 }
         }
+#pragma warning disable SYSLIB0050 // ECMA-335 TypeAttributes.Serializable metadata flag inspection
         return _metadataFlagsDef[definition] = ((attributes & System.Reflection.TypeAttributes.Serializable) != 0 ? TI.MetadataSerializable : 0)
+#pragma warning restore SYSLIB0050
             | ((attributes & System.Reflection.TypeAttributes.BeforeFieldInit) != 0 ? TI.BeforeFieldInit : 0)
             | ((attributes & System.Reflection.TypeAttributes.SpecialName) != 0 ? TI.SpecialName : 0)
             | ((attributes & System.Reflection.TypeAttributes.LayoutMask) switch
