@@ -16,18 +16,18 @@ public sealed partial class ModuleCodeGen
     internal List<IMethodSymbol> FinalizerChain(ClassLayout layout)
     {
         var chain = new List<IMethodSymbol>();
+        var calledByChild = false;
         for (INamedTypeSymbol? type = layout.Type; type is { SpecialType: not SpecialType.System_Object } && IsUserType(type); type = type.BaseType)
         {
             var finalizer = type.GetMembers("Finalize").OfType<IMethodSymbol>().FirstOrDefault(m =>
                 m is { IsStatic: false, ReturnsVoid: true, Parameters.IsEmpty: true, TypeParameters.IsEmpty: true }
                 && (m.MethodKind == MethodKind.Destructor || m.IsOverride));
-            if (finalizer is not null)
-            {
-                chain.Add(finalizer);
-                // IL-compiled finalizers already end with `finally { base.Finalize(); }` emitted by csc;
-                // Roslyn source CFGs omit that call, so stop walking once an IL-lowered Finalize() is reached.
-                if (IsIlMethod(finalizer)) break;
-            }
+            if (finalizer is null) continue;
+            // IL-compiled finalizers already end with `finally { base.Finalize(); }` emitted by csc, so the
+            // immediate next finalizer in the chain is invoked by its derived IL finalizer. Roslyn source CFGs
+            // omit that call, so keep walking to invoke any further base finalizer that a source base skips.
+            if (!calledByChild) chain.Add(finalizer);
+            calledByChild = IsIlMethod(finalizer);
         }
         return chain;
     }
