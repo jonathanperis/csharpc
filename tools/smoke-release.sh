@@ -10,6 +10,7 @@ set -euo pipefail
 ARCHIVE="${1:?usage: smoke-release.sh <archive.tar.gz|.zip> [repo-root]}"
 ROOT="${2:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 WORKDIR="${RUNNER_TEMP:-/tmp}/csharpc-smoke-$$"
+trap 'rm -rf "$WORKDIR"' EXIT
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
 

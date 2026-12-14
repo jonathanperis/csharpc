@@ -20,20 +20,12 @@ static const csrt_MethodTable mt_argument_null = { NULL, "System.ArgumentNullExc
 static const csrt_MethodTable mt_range = { NULL, "System.ArgumentOutOfRangeException", 0, 0 };
 static const csrt_MethodTable mt_format = { NULL, "System.FormatException", 0, 0 };
 static const csrt_MethodTable mt_index = { NULL, "System.IndexOutOfRangeException", 0, 0 };
-static const csrt_MethodTable mt_overflow = { NULL, "System.OverflowException", 0, 0 };
 
 static csrt_String* ascii(const char* text) {
     int32_t n = (int32_t)strlen(text);
     csrt_String* s = csrt_string_alloc_zeroed((int64_t)n);
     s->length = n;
     for (int32_t i = 0; i < n; i++) s->chars[i] = (uint8_t)text[i];
-    return s;
-}
-
-static csrt_String* from_chars(const uint16_t* chars, int32_t n) {
-    csrt_String* s = csrt_string_alloc_zeroed((int64_t)n);
-    s->length = n;
-    if (n) memcpy(s->chars, chars, 2 * (size_t)n);
     return s;
 }
 
@@ -363,20 +355,6 @@ int32_t csrt_root_collation_compare(csrt_String* a, csrt_String* b, int32_t igno
     return 0;
 }
 #endif
-
-int32_t csrt_string_compare_ordinal_ignore_case(csrt_String* a, csrt_String* b) {
-    if (a == b) return 0;
-    if (!a) return -1;
-    if (!b) return 1;
-    int32_t n = a->length < b->length ? a->length : b->length;
-    for (int32_t i = 0; i < n; i++) {
-        uint16_t x = a->chars[i], y = b->chars[i];
-        if (x >= 'a' && x <= 'z') x = (uint16_t)(x - 32);
-        if (y >= 'a' && y <= 'z') y = (uint16_t)(y - 32);
-        if (x != y) return (int32_t)x - (int32_t)y;
-    }
-    return a->length - b->length;
-}
 
 // static object.Equals(a, b) lives in src/runtime/records.c (csrt_object_equals_static).
 

@@ -37,7 +37,9 @@ static const csrt_MethodTable mt_argument_null = { NULL, "System.ArgumentNullExc
 static const csrt_MethodTable mt_argument = { NULL, "System.ArgumentException", 0, 0, NULL, 0, 0 };
 static const csrt_MethodTable mt_argument_out_of_range = { NULL, "System.ArgumentOutOfRangeException", 0, 0, NULL, 0, 0 };
 static const csrt_MethodTable mt_invalid_operation = { NULL, "System.InvalidOperationException", 0, 0, NULL, 0, 0 };
+#ifdef __wasi__
 static const csrt_MethodTable mt_platform_not_supported = { NULL, "System.PlatformNotSupportedException", 0, 0, NULL, 0, 0 };
+#endif
 static const csrt_MethodTable mt_thread_interrupted = { NULL, "System.Threading.ThreadInterruptedException", 0, 0, NULL, 0, 0 };
 
 CSRT_THROWS static void throw_msg(const csrt_MethodTable* mt, const char* message) {
@@ -1479,14 +1481,6 @@ void csrt_event_reset(csrt_Event* e) {
     pthread_mutex_unlock(e->mutex);
 }
 
-void csrt_countdown_add(csrt_Event* e, int32_t n) {
-    if (!e) csrt_throw_null_reference();
-    pthread_mutex_lock(e->mutex);
-    if (e->count == 0) { pthread_mutex_unlock(e->mutex); throw_msg(&mt_invalid_operation, "The event is already signaled and cannot be incremented."); }
-    e->count += n;
-    pthread_mutex_unlock(e->mutex);
-}
-
 bool csrt_event_is_set(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
     pthread_mutex_lock(e->mutex);
@@ -1609,7 +1603,7 @@ bool csrt_event_wait(csrt_Event* e, int32_t ms) {
     return event_wait_core(handle, e, ms, NULL) == 1;
 }
 
-/// Wait(timeout, CancellationToken) (corelib/Threading/CancelableWaits.cs): 1 when signalled, 0 on timeout,
+/// Wait(timeout, CancellationToken): 1 when signalled, 0 on timeout,
 /// 2 when `source` was canceled first. The corelib registers a callback on the token that kicks the
 /// event (csrt_event_kick), so a waiter sees the cancellation as soon as Cancel runs it.
 int32_t csrt_event_wait_token(csrt_Event* e, int32_t ms, const int32_t* source) {

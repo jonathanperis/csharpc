@@ -28,32 +28,32 @@ def main():
     if "--runs" in args:
         i = args.index("--runs"); runs = int(args[i + 1]); del args[i:i + 2]
     flt = args[0] if args else ""
-    work = tempfile.mkdtemp()
     print(f"| benchmark | {' | '.join(LEVELS)} | default cost | max cost |")
     print("|---|" + "---:|" * (len(LEVELS) + 2))
     totals = {l: 0.0 for l in LEVELS}
-    for name in sorted(f[:-3] for f in os.listdir(PROGRAMS) if f.endswith(".cs")):
-        if flt and flt not in name: continue
-        expected = open(os.path.join(PROGRAMS, name + ".expected"), "rb").read()
-        best = {}
-        for level in LEVELS:
-            exe = os.path.join(work, f"{name}-{level}")
-            r = subprocess.run(CSHARPC + ["-O2", f"--hardening={level}", os.path.join(PROGRAMS, name + ".cs"), "-o", exe],
-                               capture_output=True, text=True)
-            if r.returncode != 0:
-                best[level] = None; print(r.stderr, file=sys.stderr); continue
-            times = []
-            for _ in range(runs):
-                t, ok = cpu_time(exe, expected)
-                if not ok: times = None; break
-                times.append(t)
-            best[level] = min(times) if times else None
-        cells = [f"{best[l]*1000:.0f}" if best[l] else "FAIL" for l in LEVELS]
-        def cost(l):
-            return f"{(best[l] / best['none'] - 1) * 100:+.1f}%" if best[l] and best["none"] else "-"
-        print(f"| {name} | {' | '.join(cells)} | {cost('default')} | {cost('max')} |", flush=True)
-        if all(best.values()):
-            for l in LEVELS: totals[l] += best[l]
+    with tempfile.TemporaryDirectory() as work:
+        for name in sorted(f[:-3] for f in os.listdir(PROGRAMS) if f.endswith(".cs")):
+            if flt and flt not in name: continue
+            expected = open(os.path.join(PROGRAMS, name + ".expected"), "rb").read()
+            best = {}
+            for level in LEVELS:
+                exe = os.path.join(work, f"{name}-{level}")
+                r = subprocess.run(CSHARPC + ["-O2", f"--hardening={level}", os.path.join(PROGRAMS, name + ".cs"), "-o", exe],
+                                   capture_output=True, text=True)
+                if r.returncode != 0:
+                    best[level] = None; print(r.stderr, file=sys.stderr); continue
+                times = []
+                for _ in range(runs):
+                    t, ok = cpu_time(exe, expected)
+                    if not ok: times = None; break
+                    times.append(t)
+                best[level] = min(times) if times else None
+            cells = [f"{best[l]*1000:.0f}" if best[l] else "FAIL" for l in LEVELS]
+            def cost(l):
+                return f"{(best[l] / best['none'] - 1) * 100:+.1f}%" if best[l] and best["none"] else "-"
+            print(f"| {name} | {' | '.join(cells)} | {cost('default')} | {cost('max')} |", flush=True)
+            if all(best.values()):
+                for l in LEVELS: totals[l] += best[l]
     if totals["none"]:
         print(f"| **total** | {' | '.join(f'{totals[l]*1000:.0f}' for l in LEVELS)} | "
               f"{(totals['default']/totals['none']-1)*100:+.1f}% | {(totals['max']/totals['none']-1)*100:+.1f}% |")

@@ -311,10 +311,6 @@ node_modules/
 *.dsw
 *.dsp
 
-# Visual Studio 6 technical files
-*.ncb
-*.aps
-
 # Visual Studio LightSwitch build output
 **/*.HTMLClient/GeneratedArtifacts
 **/*.DesktopClient/GeneratedArtifacts
@@ -418,7 +414,6 @@ FodyWeavers.xsd
 
 # globs
 Makefile.in
-*.userprefs
 *.usertasks
 config.make
 config.status
@@ -473,13 +468,6 @@ ehthumbs_vista.db
 # Recycle Bin used on file shares
 $RECYCLE.BIN/
 
-# Windows Installer files
-*.cab
-*.msi
-*.msix
-*.msm
-*.msp
-
 # Windows shortcuts
 *.lnk
 
@@ -488,11 +476,14 @@ $RECYCLE.BIN/
 
 # csharpc native outputs / local package feed
 **/bin/csharpc/
-artifacts/
 
 # The corelib ownership map, generated on demand by tools/il-first/ownership.sh (docs/21-ownership.md); not tracked so that
 # flips, which delete corelib files, do not all rewrite one shared file.
 tools/il-first/ownership.tsv
+
+# Local benchmark run outputs (published results live in benchmarks/RESULTS.md)
+benchmarks/results-latest.md
+benchmarks/gc/latest.md
 
 # valgrind leftovers of local profiling (tools/il-first/measure-aot.sh --callgrind): never part of the tree
 vgcore.*

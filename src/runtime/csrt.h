@@ -1,8 +1,5 @@
-// csrt — the csharpc bootstrap runtime.
-//
-// This is deliberately tiny: just enough runtime for the spike's subset of C#. The long-term plan
-// (docs/04-runtime.md) is for most of this to be replaced by a corelib written in C# and compiled
-// by csharpc itself, the way Rust's core/alloc/std or NativeAOT's System.Private.CoreLib work.
+// csrt — the csharpc native runtime (GC, exception unwinding, threads, async scheduler, OS boundaries).
+// See docs/04-runtime.md; library-level BCL code lives in the C# corelib and upstream IL.
 //
 // Object layout contract with the compiler (see docs/03-lowering.md):
 //
@@ -274,7 +271,6 @@ CSRT_THROWS void csrt_throw_invalid_cast_from(const csrt_MethodTable* from, cons
 csrt_String* csrt_string_from_utf8(const char* text);
 csrt_String* csrt_string_from_utf8_n(const char* text, size_t n);  // validating; ill-formed -> U+FFFD
 void csrt_stderr_write_string(csrt_String* s);
-csrt_String* csrt_object_type_name(void* obj, bool full);  // obj.GetType().Name / FullName
 CSRT_THROWS void csrt_throw_null_reference(void);
 CSRT_THROWS void csrt_throw_index_out_of_range(void);
 CSRT_THROWS void csrt_throw_rank_out_of_range(void);
@@ -292,7 +288,6 @@ CSRT_THROWS void csrt_throw_out_of_memory(const char* message);  // NULL: "Insuf
 #define CSRT_MAX_STRING_LENGTH 0x3FFFFFDFLL
 csrt_String* csrt_string_alloc_checked(int64_t length);  // uninitialized chars; OOM above the limit
 csrt_String* csrt_string_alloc_zeroed(int64_t length);   // zero-filled; OOM above the limit
-CSRT_THROWS void csrt_throw_invalid_cast(void);
 CSRT_THROWS void csrt_throw_array_type_mismatch(void);  // "Attempted to access an element as a type incompatible with the array."
 CSRT_THROWS void csrt_throw_array_copy_mismatch(void);  // Array.Copy's "Source array type cannot be assigned to destination array type."
 CSRT_THROWS void csrt_throw_invalid_cast_copy(void);    // Array.Copy's "At least one element in the source array could not be cast down to the destination array type."
@@ -603,7 +598,6 @@ int32_t csrt_string_get_hash_code(csrt_String* s); // Marvin, seeded per process
 void csrt_string_hash_init(void);                  // draws the seed (csrt_init)
 void csrt_os_random(void* buffer, size_t count);   // OS entropy; stops the program if it fails
 bool csrt_string_is_null_or_empty(csrt_String* s);
-uint16_t csrt_string_char_at(csrt_String* s, int32_t index);
 csrt_String* csrt_string_from_i32(int32_t v);
 csrt_String* csrt_string_from_i64(int64_t v);
 csrt_String* csrt_string_from_u32(uint32_t v);
@@ -692,8 +686,6 @@ typedef struct {
 } csrt_PoolPort;
 #endif
 
-#endif
-
 // Boxing -------------------------------------------------------------------------------------
 // A boxed primitive is { mt, value } with the value at offset 8. One method table per primitive,
 // whose vtable formats / compares the payload (so `object o = 42; o.ToString()` is "42").
@@ -711,3 +703,5 @@ bool csrt_valuetype_equals(void* self, void* other);
 // Enum.HasFlag when the boxed enum type isn't known at the call site (IL boxes after a branch merge).
 // Throws on wasm return after throw (CSRT_THROWS helpers are void); keep a bool return for the fast path.
 bool csrt_enum_has_flag(void* self, void* flag);
+
+#endif

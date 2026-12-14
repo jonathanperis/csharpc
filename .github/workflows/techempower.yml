@@ -17,7 +17,7 @@ name: TechEmpower
 # verification or answers differently from NativeAOT, or an image doesn't serve; a csharpc build failure fails
 # it too (csharpc_may_fail in harness.py), with its blockers in the report.
 # Builds csharpc from this commit (not the published tool): the numbers must reflect the tree.
-# No branch filter: any branch whose push touches the paths below runs it, including a ci/** branch.
+# Push triggers are restricted to M7 measurement branches (ci/m7-*, ci/techempower*) touching the paths below.
 on:
   workflow_dispatch:
     inputs:

@@ -1366,12 +1366,6 @@ bool csrt_string_equals(csrt_String* a, csrt_String* b) {
     return memcmp(a->chars, b->chars, sizeof(uint16_t) * (size_t)a->length) == 0;
 }
 
-uint16_t csrt_string_char_at(csrt_String* s, int32_t index) {
-    if (!s) csrt_throw_null_reference();
-    if ((uint32_t)index >= (uint32_t)s->length) csrt_throw_index_out_of_range();
-    return s->chars[index];
-}
-
 char* csrt_itoa_u64(uint64_t value, char* end) {
     static const char digits2[] =
         "00010203040506070809101112131415161718192021222324252627282930313233343536373839"

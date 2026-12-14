@@ -3,7 +3,7 @@
 # or add `add-auto-load-safe-path` + `source` to ~/.gdbinit.
 #
 # csharpc describes runtime objects as pointers to structs mirroring csrt's layout
-# (docs/11-debugging.md): System.String { __mt, Length, chars[] } and T[] { __mt, Length, data[] }.
+# (docs/13-debugging.md): System.String { __mt, Length, chars[] } and T[] { __mt, Length, data[] }.
 import gdb
 
 MAX_ELEMENTS = 64
