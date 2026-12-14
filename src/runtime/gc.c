@@ -4046,13 +4046,16 @@ typedef struct LogBuffer { struct LogBuffer* next; size_t count; size_t scanned;
 // A thread's log, and the coroutine frames it is running: resumed (csrt_coro_resume) or being created
 // (an async method's or iterator's first run), not yet suspended. LLVM's coroutine lowering writes
 // frames without barriers, so a frame is logged when it suspends, and the remark rescans the frames
-// still running then. More than RUNNING_FRAMES nested ones (overflow): the remark rescans every frame.
+// still running then. Starts inline for <= RUNNING_FRAMES nested frames and grows dynamically on
+// deeper nesting (falling back to rescan_frames() only on OOM).
 typedef struct ThreadLog {
     struct ThreadLog* next;
     LogBuffer* current;
-    void* running[RUNNING_FRAMES];
+    void** running;
     uint32_t depth;
+    uint32_t running_cap;
     bool overflow;
+    void* inline_running[RUNNING_FRAMES];
 } ThreadLog;
 
 static pthread_mutex_t cm_lock = PTHREAD_MUTEX_INITIALIZER;  // the lists below
@@ -4100,7 +4103,9 @@ static ThreadLog* thread_log(void) {
     t = malloc(sizeof *t);
     if (!t) { fputs("csrt: out of memory (gc metadata)\n", stderr); abort(); }
     t->current = log_buffer_new();
+    t->running = t->inline_running;
     t->depth = 0;
+    t->running_cap = RUNNING_FRAMES;
     t->overflow = false;
     pthread_mutex_lock(&cm_lock);
     t->next = cm_logs;
@@ -4191,15 +4196,35 @@ CSRT_GC_NO_SANITIZE static void log_process(const LogBuffer* b, size_t from, siz
 CSRT_PRESERVE_MOST void csrt_gc_frame_exit_top(void) {
     ThreadLog* t = tl_log;
     if (!t || t->depth == 0) return;
-    if (t->depth <= RUNNING_FRAMES) csrt_gc_frame_exit(t->running[t->depth - 1]);
-    else __atomic_store_n(&t->depth, t->depth - 1, __ATOMIC_RELEASE);
+    csrt_gc_frame_exit(t->running[t->depth - 1]);
+}
+
+/// Grows `t->running` so arbitrarily deep coroutine nesting stays tracked exactly without dropping
+/// frames. Allocates/frees outside `cm_lock` and swaps `t->running` under `cm_lock` so STW remark
+/// (which holds `cm_lock`) always observes a consistent array.
+__attribute__((noinline, cold)) static bool running_grow(ThreadLog* t) {
+    if (t->running_cap > UINT32_MAX / 2) return false;
+    uint32_t cap = t->running_cap * 2;
+    void** grown = malloc((size_t)cap * sizeof(void*));
+    if (!grown) return false;
+    memcpy(grown, t->running, (size_t)t->depth * sizeof(void*));
+    pthread_mutex_lock(&cm_lock);
+    void** old = t->running;
+    t->running = grown;
+    t->running_cap = cap;
+    pthread_mutex_unlock(&cm_lock);
+    if (old != t->inline_running) free(old);
+    return true;
 }
 
 /// A coroutine frame starts running on this thread: csrt_coro_resume, or its creation (csrt_coro_alloc*).
 CSRT_PRESERVE_MOST void csrt_gc_frame_enter(void* frame) {
     ThreadLog* t = thread_log();
-    if (t->depth < RUNNING_FRAMES) t->running[t->depth] = frame;
-    else t->overflow = true;
+    if (t->depth >= t->running_cap && !running_grow(t)) {
+        t->overflow = true;
+        return;
+    }
+    t->running[t->depth] = frame;
     __atomic_store_n(&t->depth, t->depth + 1, __ATOMIC_RELEASE);
 }
 
@@ -4211,17 +4236,12 @@ CSRT_PRESERVE_MOST void csrt_gc_frame_exit(void* frame) {
     if (!t) return;
     // A frame created by csrt_coro_alloc* is entered with its object and exited with what its first
     // run returns: the task (the same object) or the frame (16 bytes into it).
-    uint32_t depth = t->depth, top = depth < RUNNING_FRAMES ? depth : RUNNING_FRAMES;
-    bool found = false;
-    for (uint32_t i = top; i > 0; i--)
+    uint32_t depth = t->depth;
+    for (uint32_t i = depth; i > 0; i--)
         if ((uintptr_t)frame - (uintptr_t)t->running[i - 1] < 64) {
             depth = i - 1;
-            found = true;
             break;
         }
-    // Overflowed frames (> RUNNING_FRAMES) aren't recorded in running[]; decrement depth so nesting
-    // unwinds once they exit. Leave t->overflow set until cycle_finish runs rescan_frames().
-    if (!found && depth > RUNNING_FRAMES) depth--;
     __atomic_store_n(&t->depth, depth, __ATOMIC_RELEASE);
     if (!csrt_gc_marking || !frame) return;
     if (t->current->count >= LOG_ENTRIES) log_flush(t);
@@ -4474,7 +4494,6 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
     for (ThreadLog* t = cm_logs; t; t = t->next) {
         LogBuffer* b = t->current;
         b->scanned = __atomic_load_n(&b->count, __ATOMIC_ACQUIRE);
-        t->overflow = t->depth > RUNNING_FRAMES;
     }
     for (LogBuffer* b = cm_full; b; ) {
         LogBuffer* next = b->next;
@@ -4567,10 +4586,9 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     // The frames still running: written since they were last logged, or not logged yet.
     bool overflow = false;
     for (ThreadLog* t = cm_logs; t; t = t->next) {
-        uint32_t depth = t->depth < RUNNING_FRAMES ? t->depth : RUNNING_FRAMES;
+        uint32_t depth = t->depth;
         for (uint32_t i = 0; i < depth; i++) { mark_candidate((uintptr_t)t->running[i]); scan_object_at((uintptr_t)t->running[i]); }
         overflow |= t->overflow;
-        t->overflow = t->depth > RUNNING_FRAMES;
     }
     if (overflow) rescan_frames();
     clock_gettime(CLOCK_MONOTONIC, &tp[3]);
