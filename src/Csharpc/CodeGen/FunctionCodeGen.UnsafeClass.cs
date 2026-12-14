@@ -151,7 +151,7 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef UnsafeByteOffset(LLVMValueRef origin, LLVMValueRef target, LLVMTypeRef type) =>
         _b.BinOp(LLVMOpcode.Sub, _b.Cast(LLVMOpcode.PtrToInt, target, type), _b.Cast(LLVMOpcode.PtrToInt, origin, type));
 
-    private void UnsafeCopyBlock(LLVMValueRef destination, LLVMValueRef source, LLVMValueRef bytes64) => MemMove(destination, source, bytes64, noReferences: true);
+    private void UnsafeCopyBlock(LLVMValueRef destination, LLVMValueRef source, LLVMValueRef bytes64) => MemMove(destination, source, bytes64, noReferences: false);
 
     private void UnsafeInitBlock(LLVMValueRef destination, LLVMValueRef value, LLVMValueRef bytes64)
     {

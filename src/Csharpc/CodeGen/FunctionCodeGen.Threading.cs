@@ -369,22 +369,24 @@ public sealed partial class FunctionCodeGen
             case "Exchange":
             {
                 var address = ArgAddress(inv, 0);
-                var (value, back) = AsAtomicInt(TArg(inv, 1));
+                var raw = TArg(inv, 1);
+                var (value, back) = AsAtomicInt(raw);
                 // Dirty before the atomic so a suspend cannot hide an old→young edge.
-                if (_m.GcNursery && TArg(inv, 1).Type.IsPointer && !_m.IsRootAddress(address))
+                if (_m.GcNursery && raw.Type.IsPointer && !_m.IsRootAddress(address))
                     _m.EmitNurseryCardsDirty(_b, address, L.ConstInt(L.I64, (long)T.PointerSize));
-                if (_m.GcConcurrent && TArg(inv, 1).Type.IsPointer && !_m.IsRootAddress(address)) _m.EmitConcurrentBarrier(_b, TArg(inv, 1));
+                if (_m.GcConcurrent && raw.Type.IsPointer && !_m.IsRootAddress(address)) _m.EmitConcurrentBarrier(_b, raw);
                 result = back(Rmw(LLVMAtomicRMWBinOp.Xchg, address, value));
                 return true;
             }
             case "CompareExchange":
             {
                 var address = ArgAddress(inv, 0);
-                var (value, back) = AsAtomicInt(TArg(inv, 1));
+                var raw = TArg(inv, 1);
+                var (value, back) = AsAtomicInt(raw);
                 var (comparand, _) = AsAtomicInt(TArg(inv, 2));
-                if (_m.GcNursery && TArg(inv, 1).Type.IsPointer && !_m.IsRootAddress(address))
+                if (_m.GcNursery && raw.Type.IsPointer && !_m.IsRootAddress(address))
                     _m.EmitNurseryCardsDirty(_b, address, L.ConstInt(L.I64, (long)T.PointerSize));
-                if (_m.GcConcurrent && TArg(inv, 1).Type.IsPointer && !_m.IsRootAddress(address)) _m.EmitConcurrentBarrier(_b, TArg(inv, 1));
+                if (_m.GcConcurrent && raw.Type.IsPointer && !_m.IsRootAddress(address)) _m.EmitConcurrentBarrier(_b, raw);
                 var pair = Native.LLVMBuildAtomicCmpXchg(_b.Ref, address, comparand, value, seq, seq, 0);
                 result = back(_b.ExtractValue(pair, 0));
                 return true;

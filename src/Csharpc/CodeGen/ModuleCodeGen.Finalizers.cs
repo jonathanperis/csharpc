@@ -21,7 +21,13 @@ public sealed partial class ModuleCodeGen
             var finalizer = type.GetMembers("Finalize").OfType<IMethodSymbol>().FirstOrDefault(m =>
                 m is { IsStatic: false, ReturnsVoid: true, Parameters.IsEmpty: true, TypeParameters.IsEmpty: true }
                 && (m.MethodKind == MethodKind.Destructor || m.IsOverride));
-            if (finalizer is not null) chain.Add(finalizer);
+            if (finalizer is not null)
+            {
+                chain.Add(finalizer);
+                // IL-compiled finalizers already end with `finally { base.Finalize(); }` emitted by csc;
+                // Roslyn source CFGs omit that call, so stop walking once an IL-lowered Finalize() is reached.
+                if (IsIlMethod(finalizer)) break;
+            }
         }
         return chain;
     }

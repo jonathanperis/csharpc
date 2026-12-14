@@ -169,23 +169,114 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>
-    /// The address of an [UnmanagedCallersOnly] method: its managed function when the C ABI is the same, otherwise a
-    /// function with the C signature that rebuilds the arguments and calls it (the inverse of a call stub).
+    /// Attaches a foreign OS thread entering managed code through a native callback or export so the GC scans its stack
+    /// and TLS. Only POSIX hosts define csrt_gc_attach_native_thread (src/runtime/gc.c); WASI is single-threaded.
+    /// </summary>
+    internal void EmitNativeThreadAttach(IrBuilder b)
+    {
+        if (Types.Target.IsWindows || Types.Target.IsWasm) return;
+        var attach = Runtime("csrt_gc_attach_native_thread", Llvm.Void);
+        b.Call(attach.Type, attach.Fn, []);
+    }
+
+    /// <summary>
+    /// Prepares an unmanaged-to-managed boundary function to fence managed exceptions: sets uwtable + personality,
+    /// creates a catch-all landing pad, and (on WASI) pushes a filter barrier so an outer managed `when` filter
+    /// cannot walk across the native boundary.
+    /// </summary>
+    internal (LLVMBasicBlockRef Pad, LLVMValueRef WasmBarrier) BeginNativeExceptionFence(IrBuilder b, LLVMValueRef fn)
+    {
+        Llvm.AddFunctionAttribute(fn, "uwtable", 2);
+        var personality = Runtime("csrt_personality", Llvm.I32).Fn;
+        Native.LLVMSetPersonalityFn(fn, personality);
+        b.MayThrow ??= MayThrowDelegate;
+        var barrier = default(LLVMValueRef);
+        if (Types.Target.IsWasm)
+        {
+            var frameType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+            var saved = b.InsertBlock;
+            var entry = Native.LLVMGetEntryBasicBlock(fn);
+            var first = Native.LLVMGetFirstInstruction(entry);
+            if (first.IsNull) b.PositionAtEnd(entry);
+            else Native.LLVMPositionBuilderBefore(b.Ref, first);
+            barrier = b.Alloca(frameType, "eh.barrier");
+            b.PositionAtEnd(saved);
+            b.Store(ExternalGlobal("csrt_eh_barrier"), b.StructGep(frameType, barrier, 1));
+            var push = Runtime("csrt_eh_push", Llvm.Void, Llvm.Ptr);
+            b.Call(push.Type, push.Fn, [barrier]);
+        }
+        var pad = b.AppendBlock(fn, "eh.fence");
+        b.UnwindDest = pad;
+        return (pad, barrier);
+    }
+
+    /// <summary>Ends the fenced region on the normal return path (clears UnwindDest and pops any WASI barrier).</summary>
+    internal void EndNativeExceptionFenceNormal(IrBuilder b, LLVMValueRef wasmBarrier)
+    {
+        b.UnwindDest = default;
+        if (!wasmBarrier.IsNull)
+        {
+            var pop = Runtime("csrt_eh_pop", Llvm.Void, Llvm.Ptr);
+            b.Call(pop.Type, pop.Fn, [wasmBarrier]);
+        }
+    }
+
+    /// <summary>
+    /// Emits the catch-all landing pad for a native boundary: unwraps any escaping managed exception and routes it
+    /// to csrt_unhandled_exception (fail-fast) so it never unwinds across a C ABI frame.
+    /// </summary>
+    internal void EmitNativeExceptionFencePad(IrBuilder b, LLVMBasicBlockRef pad, LLVMValueRef wasmBarrier)
+    {
+        b.UnwindDest = default;
+        b.PositionAtEnd(pad);
+        var personality = Runtime("csrt_personality", Llvm.I32).Fn;
+        var lp = b.LandingPad(Llvm.Struct(Llvm.Ptr, Llvm.I32), personality, [LlvmContext.Null(Llvm.Ptr)], cleanup: false);
+        if (!wasmBarrier.IsNull)
+        {
+            var pop = Runtime("csrt_eh_pop", Llvm.Void, Llvm.Ptr);
+            b.Call(pop.Type, pop.Fn, [wasmBarrier]);
+        }
+        var beginCatch = Runtime("csrt_begin_catch", Llvm.Ptr, Llvm.Ptr);
+        var ex = b.Call(beginCatch.Type, beginCatch.Fn, [b.ExtractValue(lp, 0)]);
+        var unhandled = Runtime("csrt_unhandled_exception", Llvm.Void, Llvm.Ptr);
+        b.Call(unhandled.Type, unhandled.Fn, [ex]);
+        b.Unreachable();
+    }
+
+    /// <summary>
+    /// The address of an [UnmanagedCallersOnly] method: a C-ABI entry thunk that attaches foreign native threads to
+    /// the GC, adapts the C ABI when needed (bools, structs by value, small-integer extensions), and fences escaping
+    /// managed exceptions so they never unwind across native frames.
     /// </summary>
     internal LLVMValueRef NativeEntryThunk(IMethodSymbol method, LoweredFunction target)
     {
         method = method.OriginalDefinition;
         if (_nativeEntryThunks.TryGetValue(method, out var existing)) return existing;
-        if (NativeShapeOf(method) is not { } shape) return _nativeEntryThunks[method] = target.Fn;
-
-        var nativeType = NativeFunctionType(shape);
+        var shape = NativeShapeOf(method);
+        var nativeType = shape is null ? target.Type : NativeFunctionType(shape);
         var thunk = Module.AddFunction(Mangler.Method(method) + "$native", nativeType);
         Native.LLVMSetLinkage(thunk, LLVMLinkage.Internal);
         _nativeEntryThunks[method] = thunk;
-        foreach (var (index, attribute) in NativeAttributes(shape, method)) Native.LLVMAddAttributeAtIndex(thunk, index, attribute);
+        var attributes = shape is null ? NativeExtensionAttributes(method) : NativeAttributes(shape, method);
+        foreach (var (index, attribute) in attributes) Native.LLVMAddAttributeAtIndex(thunk, index, attribute);
 
         using var b = new IrBuilder(Llvm);
+        b.MayThrow = MayThrowDelegate;
         b.PositionAtEnd(b.AppendBlock(thunk, "entry"));
+        EmitNativeThreadAttach(b);
+        if (shape is null)
+        {
+            var count = Native.LLVMCountParams(thunk);
+            var directArgs = new LLVMValueRef[count];
+            for (uint i = 0; i < count; i++) directArgs[i] = thunk.Param(i);
+            var (directPad, directBarrier) = BeginNativeExceptionFence(b, thunk);
+            var directResult = b.Call(target.Type, target.Fn, directArgs);
+            EndNativeExceptionFenceNormal(b, directBarrier);
+            if (method.ReturnsVoid) b.RetVoid();
+            else b.Ret(directResult);
+            EmitNativeExceptionFencePad(b, directPad, directBarrier);
+            return thunk;
+        }
         var next = shape.Sret ? 1u : 0u;
         List<LLVMValueRef> args = [];
         foreach (var p in shape.Parameters)
@@ -214,7 +305,10 @@ public sealed partial class ModuleCodeGen
             }
             next += (uint)p.NativeTypes.Length;
         }
+        var retSlot = shape.ReturnKind == ParamKind.Struct ? b.Alloca(LargerOf(shape.ReturnStruct, shape.NativeReturn), "ret") : default;
+        var (fencePad, wasmBarrier) = BeginNativeExceptionFence(b, thunk);
         var result = b.Call(target.Type, target.Fn, [.. args]);
+        EndNativeExceptionFenceNormal(b, wasmBarrier);
         switch (shape.ReturnKind)
         {
             case ParamKind.Direct when method.ReturnsVoid:
@@ -227,12 +321,9 @@ public sealed partial class ModuleCodeGen
                 b.Ret(b.Cast(LLVMOpcode.ZExt, result, shape.NativeReturn));
                 break;
             case ParamKind.Struct:
-            {
-                var slot = b.Alloca(LargerOf(shape.ReturnStruct, shape.NativeReturn), "ret");
-                b.Store(result, slot);
-                b.Ret(b.Load(shape.NativeReturn, slot));
+                b.Store(result, retSlot);
+                b.Ret(b.Load(shape.NativeReturn, retSlot));
                 break;
-            }
             case ParamKind.StructByVal:
                 b.Store(result, thunk.Param(0));
                 b.RetVoid();
@@ -240,6 +331,7 @@ public sealed partial class ModuleCodeGen
             default:
                 throw CompileError.Unsupported($"'{method.ReturnType}' returned by an [UnmanagedCallersOnly] method", method);
         }
+        EmitNativeExceptionFencePad(b, fencePad, wasmBarrier);
         return thunk;
     }
 
