@@ -1,0 +1,14 @@
+paramless:default
+noparamless:True
+upgraded:empty:2:int:7
+BaseEntity:props=Id:ev=Changed:shared=shared
+DerivedA:props=Id,Name:ev=Changed:shared=shared
+DerivedB:props=Id:ev=Changed:shared=shared
+DerivedC:props=Extra,Id,Name:ev=Changed:shared=shared
+del:DerivedA.Work=A:3;DerivedB.Work=B:4
+seg:3:2:70:0
+lazy-before:False:Value is not created.
+lazy-after:computed:True:1
+lazyinit:init:42:True
+tuple:(1, two, True):1:two:True:True:10:ten
+cmp:-1:1:-1

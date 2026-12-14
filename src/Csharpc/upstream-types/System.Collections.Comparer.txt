@@ -1,0 +1,2 @@
+# System.Collections.Comparer (ADR 0023): zero-contract slice from System.Private.CoreLib.
+System.Collections.Comparer

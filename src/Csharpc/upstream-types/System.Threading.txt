@@ -5,3 +5,4 @@ System.Threading.ThreadLocal`1
 System.Threading.SemaphoreSlim
 System.Threading.ManualResetEventSlim
 System.Threading.SpinWait
+System.Threading.LazyInitializer

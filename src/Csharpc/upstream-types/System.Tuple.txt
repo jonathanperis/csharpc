@@ -1,0 +1,12 @@
+# Reference tuples (Tuple, Tuple<T1..T8>, TupleExtensions) and ValueTuple.Create factories (ADR 0023).
+System.Tuple
+System.Tuple`1
+System.Tuple`2
+System.Tuple`3
+System.Tuple`4
+System.Tuple`5
+System.Tuple`6
+System.Tuple`7
+System.Tuple`8
+System.TupleExtensions
+host:System.ValueTuple::Create

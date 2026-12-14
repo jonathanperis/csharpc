@@ -17,7 +17,32 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// keeps clang from marking csrt functions nounwind, which would delete landing pads).
     /// -ffp-contract=off: clang's default fuses a*b+c into one FMA wherever the target has it
     /// (always on AArch64), which rounds differently from .NET's separate multiply and add.</summary>
-    private static readonly string[] BaseRuntimeCFlags = ["-O2", "-std=c11", "-fPIC", "-funwind-tables", "-fexceptions", "-ffp-contract=off"];
+    private static readonly string[] BaseRuntimeCFlags = ["-O2", "-std=c11", "-fPIC", "-ffp-contract=off"];
+    private static readonly string[] UnwindRuntimeCFlags = ["-funwind-tables", "-fexceptions"];
+    private static readonly string[] LeafRuntimeCFlags = ["-fno-exceptions"];
+    private static readonly string[] ElfNoUnwindCFlags = ["-fno-unwind-tables", "-fno-asynchronous-unwind-tables"];
+
+    /// <summary>
+    /// Runtime C files that never throw a C# exception, never allocate on the GC heap (cannot throw OOM),
+    /// and never call back into managed code (pal_calendarData.c invokes EnumCalendarInfoCallback and stays unwinding).
+    /// Compiling them without -fexceptions lets LTO mark their calls nounwind and drops unused .eh_frame on ELF.
+    /// </summary>
+    private static bool IsPureLeafRuntimeFile(string source)
+    {
+        var fileName = Path.GetFileName(source);
+        if (Path.GetFileName(Path.GetDirectoryName(source)) == "globalization")
+            return !string.Equals(fileName, "pal_calendarData.c", StringComparison.Ordinal);
+        return fileName is "signals.c" or "events.c";
+    }
+
+    private string[] ExceptionFlagsFor(string source)
+    {
+        if (target.IsWasm) return [];
+        if (!IsPureLeafRuntimeFile(source)) return UnwindRuntimeCFlags;
+        return !target.IsDarwin && !target.IsWindows && options.Sanitize is null
+            ? [.. LeafRuntimeCFlags, .. ElfNoUnwindCFlags]
+            : LeafRuntimeCFlags;
+    }
 
     private static readonly string[] PortedCFlags = ["-DNDEBUG"];
     private string[] RuntimeCFlags => target.IsWasm
@@ -128,7 +153,10 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         var contents = files.ToDictionary(f => f, File.ReadAllText, StringComparer.Ordinal);
         // Key the cache on everything that affects the output, including the flags below. Files that don't include events.h
         // share their cached bitcode/objects across EventSourceSupport=false and true, avoiding recompiling all 17 C files.
-        var baseHashInput = string.Concat(files.Select(f => contents[f])) + triple + CC + string.Join(' ', RuntimeCFlags) + string.Join(' ', PortedCFlags) + (bitcode ? "bc" : "o");
+        var baseHashInput = string.Concat(files.Select(f => contents[f])) + triple + CC + string.Join(' ', RuntimeCFlags)
+            + string.Join(' ', UnwindRuntimeCFlags) + string.Join(' ', LeafRuntimeCFlags)
+            + (!target.IsWasm && !target.IsDarwin && !target.IsWindows && options.Sanitize is null ? string.Join(' ', ElfNoUnwindCFlags) : "")
+            + string.Join(' ', PortedCFlags) + (bitcode ? "bc" : "o");
         var baseHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(baseHashInput)))[..16].ToLowerInvariant();
         var eventsFlags = EventsRuntimeCFlags;
         var eventsHash = eventsFlags.Length == 0 ? baseHash
@@ -182,7 +210,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         // Ported .NET native code is built as .NET ships it: release, asserts off (they flag conditions
         // the code then handles, such as ICU failing to open a string search).
         string[] ported = Path.GetDirectoryName(source) != RuntimeDir.TrimEnd(Path.DirectorySeparatorChar) ? PortedCFlags : [];
-        Run(CC, [.. mode, .. RuntimeCFlags, .. extraFlags, .. ported, $"--target={triple}", source, "-o", tmp]);
+        Run(CC, [.. mode, .. RuntimeCFlags, .. ExceptionFlagsFor(source), .. extraFlags, .. ported, $"--target={triple}", source, "-o", tmp]);
         PublishCached(tmp, output);
     }
 
@@ -340,7 +368,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             return;
         }
         var pie = !options.Static && hosting?.Shared != true;
-        Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, "-lm", "-pthread", .. LinkFlags(), .. Hardening.LinkFlags(options.Hardening, SegmentOrderFile(), pie), .. exports, .. exportsFile, .. sanitize, "-o", output]);
+        Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, "-Wl,--push-state,--as-needed", "-lm", "-Wl,--pop-state", "-pthread", .. LinkFlags(), .. Hardening.LinkFlags(options.Hardening, SegmentOrderFile(), pie), .. exports, .. exportsFile, .. sanitize, "-o", output]);
     }
 
     /// <summary>
@@ -438,8 +466,38 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         yield return "-Wl,--gc-sections";
         if (lld) yield return "-Wl,--icf=safe";
         if (options.Static) yield return StaticFlag;
-        else if (lld && options.Target is null && HostGlibcAtLeast(2, 36)) yield return "-Wl,-z,pack-relative-relocs";
+        else if (lld && SupportsRelr()) yield return "-Wl,-z,pack-relative-relocs";
         if (options.Strip ?? !options.Debug) yield return "-s";
+        else if (lld && options.Debug && LldSupportsZstdDebug) yield return "-Wl,--compress-debug-sections=zstd";
+    }
+
+    private bool SupportsRelr()
+    {
+        if (!target.Triple.Contains("-linux-", StringComparison.Ordinal)) return false;
+        // musl >= 1.2.4 and glibc >= 2.36 both support DT_RELR; check the host glibc when linking on Linux.
+        if (target.Triple.Contains("musl", StringComparison.Ordinal)) return true;
+        return !OperatingSystem.IsLinux() || HostGlibcAtLeast(2, 36);
+    }
+
+    private static bool? s_hasLldZstd;
+
+    private static bool LldSupportsZstdDebug => s_hasLldZstd ??= ProbeLldZstd();
+
+    private static bool ProbeLldZstd()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("ld.lld") { RedirectStandardError = true, RedirectStandardOutput = true };
+            psi.ArgumentList.Add("--compress-debug-sections=zstd");
+            psi.ArgumentList.Add("--version");
+            using var p = Process.Start(psi);
+            if (p is null) return false;
+            p.StandardOutput.ReadToEnd();
+            p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            return p.ExitCode == 0;
+        }
+        catch (System.ComponentModel.Win32Exception) { return false; }
     }
 
     private static bool? s_hasLld;
