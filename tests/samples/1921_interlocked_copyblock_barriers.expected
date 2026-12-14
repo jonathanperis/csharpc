@@ -1,0 +1,6 @@
+exchange1: prevNull=True id=1 evals=1
+exchange2: prevId=1 id=2 evals=2
+cas-hit: matched=True id=3 evals=3
+cas-miss: matched=False id=3 evals=4
+interlocked-gc: ok=True totalEvals=388
+copyblock-gc: small=True large=True

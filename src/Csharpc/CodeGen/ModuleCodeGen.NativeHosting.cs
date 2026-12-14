@@ -191,17 +191,20 @@ public sealed partial class ModuleCodeGen
                 List<(uint Index, LLVMAttributeRef Attribute)> attributes = shape is null ? NativeExtensionAttributes(export.Method) : NativeAttributes(shape, export.Method);
                 foreach (var (index, attribute) in attributes) Native.LLVMAddAttributeAtIndex(fn, index, attribute);
                 using var b = new IrBuilder(Llvm);
+                b.MayThrow = MayThrowDelegate;
                 b.PositionAtEnd(b.AppendBlock(fn, "entry"));
+                var (fencePad, wasmBarrier) = BeginNativeExceptionFence(b, fn);
                 b.Call(_runtimeInit.Type, _runtimeInit.Fn, [Llvm.ConstInt(Llvm.I32, -1), LlvmContext.Null(Llvm.Ptr)]);
-                var attach = Runtime("csrt_gc_attach_native_thread", Llvm.Void);
-                b.Call(attach.Type, attach.Fn, []);
+                EmitNativeThreadAttach(b);
                 var parameters = Native.LLVMCountParams(fn);
                 var args = new LLVMValueRef[parameters];
                 for (uint i = 0; i < parameters; i++) args[i] = fn.Param(i);
                 var call = b.Call(type, inner, args);
                 foreach (var (index, attribute) in attributes) Native.LLVMAddCallSiteAttribute(call, index, attribute);
+                EndNativeExceptionFenceNormal(b, wasmBarrier);
                 if (Native.LLVMGetReturnType(type) == Llvm.Void) b.RetVoid();
                 else b.Ret(call);
+                EmitNativeExceptionFencePad(b, fencePad, wasmBarrier);
             });
     }
 }

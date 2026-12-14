@@ -1,0 +1,6 @@
+finalizers: exact=True noDup=True ordered=True
+uco-direct: 42
+uco-byte: 4
+uco-struct: 29,11
+reverse-bool: 1 0 0
+reverse-multicast: 77

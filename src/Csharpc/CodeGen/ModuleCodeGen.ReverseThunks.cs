@@ -256,6 +256,7 @@ public sealed partial class FunctionCodeGen
     internal void EmitReverseThunk(INamedTypeSymbol type, ModuleCodeGen.MarshalledShape shape, LLVMValueRef table, int slot, SyntaxNode syntax)
     {
         var invoke = shape.Invoke;
+        _m.EmitNativeThreadAttach(_b);
         var tableType = L.Struct(T.NativeInt, LlvmContext.Array(L.Ptr, ModuleCodeGen.ReverseThunkSlots), LlvmContext.Array(L.Ptr, ModuleCodeGen.ReverseThunkSlots));
         var handleSlot = _b.InBoundsGep(tableType, table, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), L.ConstInt(L.I32, slot)]);
         var handle = _b.Cast(LLVMOpcode.PtrToInt, _b.Load(L.Ptr, handleSlot, "handle"), T.NativeInt);
@@ -283,9 +284,12 @@ public sealed partial class FunctionCodeGen
         foreach (var p in invoke.Parameters) managed.Add(p.RefKind == RefKind.None ? T.Value(p.Type) : L.Ptr);
         var returnType = invoke.ReturnsVoid ? L.Void : T.Value(invoke.ReturnType);
         var fnType = L.FunctionType(returnType, [.. managed]);
+        var (fencePad, wasmBarrier) = _m.BeginNativeExceptionFence(_b, _fn.Fn);
         var result = InvokeDelegate(del, returnType, (target, fn) => _b.Call(fnType, fn, [target, .. args]));
+        _m.EndNativeExceptionFenceNormal(_b, wasmBarrier);
         if (invoke.ReturnsVoid) _b.RetVoid();
         else _b.Ret(shape.BoolReturn ? _b.Cast(LLVMOpcode.ZExt, result, L.I32) : result);
+        _m.EmitNativeExceptionFencePad(_b, fencePad, wasmBarrier);
         Finish();
     }
 
