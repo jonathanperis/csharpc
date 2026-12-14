@@ -1,0 +1,10 @@
+try_ok=35
+try_fail=132
+unbox_bad=InvalidCastException
+unbox_null=NullReferenceException
+unbox_ok=42
+cov_ok=True
+cov_bad=InvalidCastException
+span_sum=15300
+neg=OverflowException
+over_max=OutOfMemoryException
