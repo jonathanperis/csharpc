@@ -174,14 +174,9 @@ public static class NurseryBarrierElision
             if (!LLVMIsAAllocaInst(address).IsNull) return (true, true);
             if (!LLVMIsAGlobalValue(address).IsNull) return (true, false);
             if (rootParams is not null && rootParams.Contains(address.Handle)) return (true, false);
-            if (LLVMIsAInstruction(address).IsNull) return (false, false);
-            var op = LLVMGetInstructionOpcode(address);
-            if (op is LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast)
-            {
-                address = LLVMGetOperand(address, 0);
-                continue;
-            }
-            return (false, false);
+            var peeled = ModuleCodeGen.PeelGepOrBitCast(address);
+            if (peeled.IsNull) return (false, false);
+            address = peeled;
         }
         return (false, false);
     }

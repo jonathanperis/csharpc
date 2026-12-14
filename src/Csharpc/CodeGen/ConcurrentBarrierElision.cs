@@ -78,11 +78,12 @@ public static class ConcurrentBarrierElision
             if (LLVMIsAInstruction(load).IsNull || LLVMGetInstructionOpcode(load) != LLVMOpcode.Load) continue;
             // simplifycfg leaves the test (icmp) of a folded branch behind too.
             var test = LLVMGetFirstUse(load);
-            if (test != 0 && LLVMGetNextUse(test) == 0)
+            if (test != 0)
             {
+                if (LLVMGetNextUse(test) != 0) continue;
                 var icmp = LLVMGetUser(test);
-                if (LLVMGetInstructionOpcode(icmp) == LLVMOpcode.ICmp && LLVMGetFirstUse(icmp) == 0) dead.Add(icmp);
-                else continue;
+                if (LLVMIsAInstruction(icmp).IsNull || LLVMGetInstructionOpcode(icmp) != LLVMOpcode.ICmp || LLVMGetFirstUse(icmp) != 0) continue;
+                dead.Add(icmp);
             }
             dead.Add(load);
         }

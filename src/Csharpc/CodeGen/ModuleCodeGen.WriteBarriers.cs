@@ -192,6 +192,28 @@ public sealed partial class ModuleCodeGen
         }
     }
 
+    [System.Runtime.InteropServices.LibraryImport("LLVM")]
+    private static partial LLVMValueRef LLVMIsAConstantExpr(LLVMValueRef value);
+
+    [System.Runtime.InteropServices.LibraryImport("LLVM")]
+    private static partial LLVMOpcode LLVMGetConstOpcode(LLVMValueRef constantVal);
+
+    /// <summary>Peels one GEP or bitcast (instruction or ConstantExpr) from a pointer address, or returns null.</summary>
+    internal static LLVMValueRef PeelGepOrBitCast(LLVMValueRef address)
+    {
+        if (!LLVMIsAInstruction(address).IsNull)
+        {
+            var op = LLVMGetInstructionOpcode(address);
+            return op is LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast ? LLVMGetOperand(address, 0) : default;
+        }
+        if (!LLVMIsAConstantExpr(address).IsNull)
+        {
+            var op = LLVMGetConstOpcode(address);
+            return op is LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast ? LLVMGetOperand(address, 0) : default;
+        }
+        return default;
+    }
+
     /// <summary>An alloca, global, or ref-struct parameter (or a GEP / bitcast of one): memory every collection scans as roots.</summary>
     internal bool IsRootAddress(LLVMValueRef address)
     {
@@ -200,14 +222,9 @@ public sealed partial class ModuleCodeGen
             if (!LLVMIsAAllocaInst(address).IsNull) return true;
             if (!LLVMIsAGlobalValue(address).IsNull) return true;
             if (_rootParameters.Contains(address.Handle)) return true;
-            if (LLVMIsAInstruction(address).IsNull) return false;
-            var op = LLVMGetInstructionOpcode(address);
-            if (op is LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast)
-            {
-                address = LLVMGetOperand(address, 0);
-                continue;
-            }
-            return false; // a loaded reference, a heap/arbitrary argument, a call result: may be the heap
+            var peeled = PeelGepOrBitCast(address);
+            if (peeled.IsNull) return false;
+            address = peeled;
         }
         return false;
     }
