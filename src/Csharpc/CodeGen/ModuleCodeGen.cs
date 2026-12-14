@@ -1328,7 +1328,7 @@ public sealed partial class ModuleCodeGen
         "System.ArgumentOutOfRangeException", "System.InvalidOperationException", "System.ObjectDisposedException",
         "System.NotSupportedException", "System.PlatformNotSupportedException", "System.NotImplementedException", "System.NullReferenceException",
         "System.IndexOutOfRangeException", "System.ArithmeticException", "System.DivideByZeroException",
-        "System.OverflowException", "System.InvalidCastException", "System.FormatException", "System.ArrayTypeMismatchException",
+        "System.OverflowException", "System.OutOfMemoryException", "System.InvalidCastException", "System.FormatException", "System.ArrayTypeMismatchException",
         "System.Collections.Generic.KeyNotFoundException", "System.OperationCanceledException",
         "System.Threading.Tasks.TaskCanceledException", "System.AggregateException",
         "System.Threading.ThreadStateException", "System.Threading.SynchronizationLockException",
@@ -1435,12 +1435,38 @@ public sealed partial class ModuleCodeGen
         return _staticFields[field] = created;
     }
 
+    /// <summary>Method table for a stateless library class (e.g. EventArgs): uses its shadowed class layout when present,
+    /// otherwise a non-delegate Object-derived table with Object's default virtual slots.</summary>
+    public LLVMValueRef StatelessLibraryMethodTable(INamedTypeSymbol type)
+    {
+        var mapped = CoreLib.TryMap(type) ?? type;
+        if (IsUserType(mapped))
+        {
+            var mt = GetLayout(mapped).MethodTable;
+            NoteConstructed(mt);
+            return mt;
+        }
+        var name = Mangler.MetadataName(type);
+        var key = "libmt:" + name;
+        if (_globals.TryGetValue(key, out var g)) return g;
+        var (mtName, mtNameFlag) = MtNameField(name);
+        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), mtName, Llvm.ConstInt(Llvm.I32, 16),
+            Llvm.ConstUInt(Llvm.I32, 8u /* CSRT_MT_NO_REFERENCES */ | mtNameFlag),
+            LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
+            LlvmContext.ConstArray(Llvm.Ptr, Runtime("csrt_object_to_string_default", Llvm.Ptr, Llvm.Ptr).Fn,
+                Runtime("csrt_object_equals_default", Llvm.I1, Llvm.Ptr, Llvm.Ptr).Fn,
+                Runtime("csrt_object_get_hash_code_default", Llvm.I32, Llvm.Ptr).Fn));
+        g = Module.AddGlobal("csrt.libmt." + name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+        RegisterTypeMethodTable(g, type);
+        return _globals[key] = g;
+    }
+
     /// <summary>A statically allocated, immutable instance of a library class (e.g. EventArgs.Empty).</summary>
     public LLVMValueRef LibrarySingleton(INamedTypeSymbol type)
     {
         var key = "single:" + Mangler.MetadataName(type);
         if (_globals.TryGetValue(key, out var g)) return g;
-        var init = Llvm.ConstStruct(DelegateMethodTable(type), Llvm.ConstInt(Llvm.I64, 0));
+        var init = Llvm.ConstStruct(StatelessLibraryMethodTable(type), Llvm.ConstInt(Llvm.I64, 0));
         return _globals[key] = Module.AddGlobal("csrt.singleton." + Mangler.MetadataName(type), Native.LLVMTypeOf(init), init,
             constant: true, linkage: LLVMLinkage.Private);
     }

@@ -277,7 +277,8 @@ internal static class Intrinsics
             // IL boxes both operands; FunctionCodeGen.IlCalls folds the boxes it can see. When a box
             // crosses a basic-block merge (flag built as `cond ? 1 : 2` then boxed), Unboxed is lost
             // and the payload width is only on the method table — csrt_enum_has_flag.
-            if (g.TypeOf(self) is { TypeKind: TypeKind.Enum } && g.TypeOf(other) is { TypeKind: TypeKind.Enum })
+            if (g.TypeOf(self) is { TypeKind: TypeKind.Enum } selfType && g.TypeOf(other) is { TypeKind: TypeKind.Enum } otherType
+                && SymbolEqualityComparer.Default.Equals(selfType, otherType))
             {
                 var value = g.EmitValue(self);
                 var flag = g.EmitValue(other);
@@ -1223,9 +1224,35 @@ internal static class Intrinsics
         t["string..ctor(char*, int, int)"] = (g, c) =>
         {
             var l = g.Module.Llvm;
-            var start = g.Builder.Cast(LLVMOpcode.SExt, CtorArg(g, c, 1), l.I64);
-            var first = g.Builder.InBoundsGep(l.I16, CtorArg(g, c, 0), [start]);
-            return g.CallRuntime("csrt_string_new_from_utf16", l.Ptr, [l.Ptr, l.I32], first, CtorArg(g, c, 2));
+            var b = g.Builder;
+            var args = new LLVMValueRef[3];
+            foreach (var argument in c.Arguments)
+                args[argument.Parameter!.Ordinal] = g.Coerce(g.EmitValue(argument.Value), g.TypeOf(argument.Value), g.S(argument.Parameter!.Type));
+            var (ptr, start, len) = (args[0], args[1], args[2]);
+            g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.SLT, start, l.ConstInt(l.I32, 0)),
+                "System.ArgumentOutOfRangeException", "Non-negative number required. (Parameter 'startIndex')");
+            g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.SLT, len, l.ConstInt(l.I32, 0)),
+                "System.ArgumentOutOfRangeException", "Non-negative number required. (Parameter 'length')");
+            var emptyBlock = g.NewBlock("str.empty");
+            var nonEmptyBlock = g.NewBlock("str.nonempty");
+            var doneBlock = g.NewBlock("str.done");
+            b.CondBr(b.ICmp(LLVMIntPredicate.EQ, len, l.ConstInt(l.I32, 0)), emptyBlock, nonEmptyBlock);
+            b.PositionAtEnd(emptyBlock);
+            var empty = g.Module.StringLiteral("");
+            var emptyEnd = b.InsertBlock;
+            b.Br(doneBlock);
+            b.PositionAtEnd(nonEmptyBlock);
+            g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.EQ, ptr, LlvmContext.Null(l.Ptr)),
+                "System.ArgumentOutOfRangeException", "Pointer startIndex and length do not refer to a valid string. (Parameter 'ptr')");
+            var first = b.InBoundsGep(l.I16, ptr, [b.Cast(LLVMOpcode.SExt, start, l.I64)]);
+            var created = g.CallRuntime("csrt_string_new_from_utf16", l.Ptr, [l.Ptr, l.I32], first, len);
+            var createdEnd = b.InsertBlock;
+            b.Br(doneBlock);
+            b.PositionAtEnd(doneBlock);
+            var phi = b.Phi(l.Ptr, "str");
+            IrBuilder.AddIncoming(phi, empty, emptyEnd);
+            IrBuilder.AddIncoming(phi, created, createdEnd);
+            return phi;
         };
         t["string..ctor(char*)"] = (g, c) =>
             g.CallRuntime("csrt_pinvoke_string_from_native", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr, g.Module.Llvm.I32, g.Module.Llvm.I1],

@@ -837,7 +837,7 @@ public sealed partial class FunctionCodeGen
         var mt = SharedHandleOf(SharedHandle.Cast, type) ?? MethodTableFor(type, at);
         var storage = T.Storage(type);
         var box = Allocate(mt, L.ConstInt(L.I64, 8 + (long)T.Target.SizeOf(storage)));
-        StoreValue(ToStorage(value, type), _b.InBoundsGep(L.I8, box, [L.ConstInt(L.I64, 8)]));
+        StorePayload(value, _b.InBoundsGep(L.I8, box, [L.ConstInt(L.I64, 8)]), type);
         return box;
     }
 

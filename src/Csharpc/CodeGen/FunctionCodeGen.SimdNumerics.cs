@@ -119,6 +119,8 @@ public sealed partial class FunctionCodeGen
         if (Native.LLVMIsAInstruction(value).Handle == IntPtr.Zero || Native.LLVMGetInstructionOpcode(value) != LLVMOpcode.Load
             || Native.LLVMGetInstructionParent(value).Handle != _b.InsertBlock.Handle || value.Type.Kind != LLVMTypeKind.Struct)
             return null;
+        if (Native.LLVMGetVolatile(value) != 0 || Native.LLVMGetOrdering(value) != LLVMAtomicOrdering.NotAtomic)
+            return null;
         for (var i = Native.LLVMGetNextInstruction(value); i.Handle != IntPtr.Zero; i = Native.LLVMGetNextInstruction(i))
             if (Native.LLVMGetInstructionOpcode(i) is LLVMOpcode.Store or LLVMOpcode.Call or LLVMOpcode.Invoke or LLVMOpcode.AtomicRMW
                 or LLVMOpcode.AtomicCmpXchg or LLVMOpcode.Fence or LLVMOpcode.CallBr)
@@ -126,18 +128,25 @@ public sealed partial class FunctionCodeGen
         var size = _m.Types.Target.SizeOf(value.Type);
         if (size is not (8 or 12 or 16) || !AllFloats(value.Type)) return null;
         var pointer = Native.LLVMGetOperand(value, 0);
+        var origAlign = Native.LLVMGetAlignment(value);
+        var align = Math.Min(origAlign == 0 ? 1u : origAlign, 4u);
         var f = Floats;
         var v4 = VectorOf(f);
-        if (size == 16) return Raw(_b.Load(v4, pointer));
+        if (size == 16)
+        {
+            var v4Load = _b.Load(v4, pointer);
+            Native.LLVMSetAlignment(v4Load, align);
+            return Raw(v4Load);
+        }
         var pairType = Native.LLVMVectorType(L.F32, 2);
         var pair = _b.Load(pairType, pointer);
-        Native.LLVMSetAlignment(pair, 4);
+        Native.LLVMSetAlignment(pair, align);
         // the pair in lanes 0 and 1, zeros after it
         var widened = _b.ShuffleVector(pair, LlvmContext.Null(pairType), Native.LLVMConstVector([.. new[] { 0, 1, 2, 3 }.Select(i => L.ConstInt(L.I32, i))], 4));
         if (size == 12)
         {
             var z = _b.Load(L.F32, _b.Gep(L.I8, pointer, [L.ConstInt(L.I64, 8)]));
-            Native.LLVMSetAlignment(z, 4);
+            Native.LLVMSetAlignment(z, align);
             widened = _b.InsertElement(widened, z, L.ConstInt(L.I32, 2));
         }
         return Raw(widened);

@@ -28,7 +28,7 @@ public sealed partial class FunctionCodeGen
         result = default;
         if (creation.Type is not INamedTypeSymbol type || creation.Arguments.Length != 0) return false;
         if (!IsLibraryClass(type, "System", "EventArgs")) return false;
-        result = CallRuntime("csrt_alloc", L.Ptr, [L.Ptr, L.I64], _m.DelegateMethodTable(type), L.ConstInt(L.I64, 16));
+        result = CallRuntime("csrt_alloc", L.Ptr, [L.Ptr, L.I64], _m.StatelessLibraryMethodTable(type), L.ConstInt(L.I64, 16));
         return true;
     }
 

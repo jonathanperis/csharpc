@@ -88,47 +88,52 @@ public sealed partial class ModuleCodeGen
         return thunk;
     }
 
-    /// <summary>What a delegate's Invoke looks like to C: the native parameter and return types, and which of them are .NET bools (4-byte BOOL).</summary>
-    internal sealed record MarshalledShape(LLVMTypeRef[] NativeParameters, LLVMTypeRef NativeReturn, bool[] BoolParameters, bool BoolReturn,
+    /// <summary>What a delegate's Invoke looks like to C: the native parameter and return types, and the marshalled byte width of any bool (0 if not bool; 1 = I1/U1, 2 = VariantBool, 4 = BOOL).</summary>
+    internal sealed record MarshalledShape(LLVMTypeRef[] NativeParameters, LLVMTypeRef NativeReturn, int[] BoolParameterSizes, int BoolReturnSize,
         IMethodSymbol Invoke);
 
     private MarshalledShape MarshalledSignature(IMethodSymbol invoke, INamedTypeSymbol type, IOperation at)
     {
         List<LLVMTypeRef> native = [];
-        List<bool> bools = [];
+        List<int> boolSizes = [];
         foreach (var p in invoke.Parameters)
         {
             if (p.RefKind != RefKind.None)
             {
                 if (!IsBlittable(p.Type)) throw CompileError.Unsupported($"delegate '{type}' marshalled to native code: by-reference parameter '{p.Name}' of non-blittable type '{p.Type}'", at);
                 native.Add(Llvm.Ptr);
-                bools.Add(false);
+                boolSizes.Add(0);
             }
             else if (p.Type.SpecialType == SpecialType.System_Boolean)
             {
-                native.Add(Llvm.I32); // .NET's default bool marshalling: a 4-byte BOOL
-                bools.Add(true);
+                var size = BoolMarshalSize(p.GetAttributes());
+                native.Add(Llvm.IntType(size * 8));
+                boolSizes.Add(size);
             }
             else
             {
                 if (!IsBlittable(p.Type))
                     throw CompileError.Unsupported($"delegate '{type}' marshalled to native code: parameter '{p.Name}' of type '{p.Type}'", at);
                 native.Add(Types.Value(p.Type));
-                bools.Add(false);
+                boolSizes.Add(0);
             }
         }
         LLVMTypeRef ret;
-        var boolReturn = false;
+        var boolReturnSize = 0;
         if (invoke.ReturnsVoid) ret = Llvm.Void;
         else if (invoke.RefKind != RefKind.None) throw CompileError.Unsupported($"delegate '{type}' marshalled to native code: by-reference return", at);
-        else if (invoke.ReturnType.SpecialType == SpecialType.System_Boolean) { ret = Llvm.I32; boolReturn = true; }
+        else if (invoke.ReturnType.SpecialType == SpecialType.System_Boolean)
+        {
+            boolReturnSize = BoolMarshalSize(invoke.GetReturnTypeAttributes());
+            ret = Llvm.IntType(boolReturnSize * 8);
+        }
         else
         {
             if (!IsBlittable(invoke.ReturnType))
                 throw CompileError.Unsupported($"delegate '{type}' marshalled to native code: return type '{invoke.ReturnType}'", at);
             ret = Types.Value(invoke.ReturnType);
         }
-        return new MarshalledShape([.. native], ret, [.. bools], boolReturn, invoke);
+        return new MarshalledShape([.. native], ret, [.. boolSizes], boolReturnSize, invoke);
     }
 
     private static bool HasStructByValue(IMethodSymbol invoke) =>
@@ -183,7 +188,10 @@ public sealed partial class ModuleCodeGen
                 break;
             case ParamKind.Struct:
             {
-                var slot = b.Alloca(LargerOf(abi.ReturnStruct, abi.NativeReturn), "ret");
+                var slotType = LargerOf(abi.ReturnStruct, abi.NativeReturn);
+                var slot = b.Alloca(slotType, "ret");
+                if (Types.Target.SizeOf(slotType) > Types.Target.SizeOf(abi.ReturnStruct))
+                    b.Store(LlvmContext.Null(slotType), slot);
                 b.Store(result, slot);
                 b.Ret(b.Load(abi.NativeReturn, slot));
                 break;
@@ -230,9 +238,15 @@ public sealed partial class ModuleCodeGen
             Native.LLVMCreateEnumAttribute(Llvm.Ref, Native.LLVMGetEnumAttributeKindForName(name, (nuint)name.Length), 0);
         for (var i = 0; i < shape.NativeParameters.Length; i++)
             if (shape.NativeParameters[i] is { IsInteger: true, IntWidth: < 32 })
-                Native.LLVMAddAttributeAtIndex(fn, (uint)i + 1, Enum(TypeMapper.IsSigned(shape.Invoke.Parameters[i].Type) ? "signext" : "zeroext"));
+            {
+                var signed = shape.BoolParameterSizes[i] > 0 ? shape.BoolParameterSizes[i] == 2 : TypeMapper.IsSigned(shape.Invoke.Parameters[i].Type);
+                Native.LLVMAddAttributeAtIndex(fn, (uint)i + 1, Enum(signed ? "signext" : "zeroext"));
+            }
         if (!shape.Invoke.ReturnsVoid && shape.NativeReturn is { IsInteger: true, IntWidth: < 32 })
-            Native.LLVMAddAttributeAtIndex(fn, 0, Enum(TypeMapper.IsSigned(shape.Invoke.ReturnType) ? "signext" : "zeroext"));
+        {
+            var signed = shape.BoolReturnSize > 0 ? shape.BoolReturnSize == 2 : TypeMapper.IsSigned(shape.Invoke.ReturnType);
+            Native.LLVMAddAttributeAtIndex(fn, 0, Enum(signed ? "signext" : "zeroext"));
+        }
     }
 }
 
@@ -278,7 +292,7 @@ public sealed partial class FunctionCodeGen
         for (var i = 0; i < invoke.Parameters.Length; i++)
         {
             var value = ParamOf((uint)i);
-            args.Add(shape.BoolParameters[i] ? _b.ICmp(LLVMIntPredicate.NE, value, L.ConstInt(L.I32, 0)) : value);
+            args.Add(shape.BoolParameterSizes[i] > 0 ? _b.ICmp(LLVMIntPredicate.NE, value, L.ConstInt(shape.NativeParameters[i], 0)) : value);
         }
         List<LLVMTypeRef> managed = [L.Ptr];
         foreach (var p in invoke.Parameters) managed.Add(p.RefKind == RefKind.None ? T.Value(p.Type) : L.Ptr);
@@ -288,7 +302,7 @@ public sealed partial class FunctionCodeGen
         var result = InvokeDelegate(del, returnType, (target, fn) => _b.Call(fnType, fn, [target, .. args]));
         _m.EndNativeExceptionFenceNormal(_b, wasmBarrier);
         if (invoke.ReturnsVoid) _b.RetVoid();
-        else _b.Ret(shape.BoolReturn ? _b.Cast(LLVMOpcode.ZExt, result, L.I32) : result);
+        else _b.Ret(shape.BoolReturnSize > 0 ? _b.Cast(shape.BoolReturnSize == 2 ? LLVMOpcode.SExt : LLVMOpcode.ZExt, result, shape.NativeReturn) : result);
         _m.EmitNativeExceptionFencePad(_b, fencePad, wasmBarrier);
         Finish();
     }
@@ -303,7 +317,9 @@ public sealed partial class FunctionCodeGen
         for (var i = 0; i < invoke.Parameters.Length; i++)
         {
             var value = ParamOf((uint)i + 1);
-            args.Add(shape.BoolParameters[i] ? _b.Cast(LLVMOpcode.ZExt, value, L.I32) : value);
+            args.Add(shape.BoolParameterSizes[i] > 0
+                ? _b.Cast(shape.BoolParameterSizes[i] == 2 ? LLVMOpcode.SExt : LLVMOpcode.ZExt, value, shape.NativeParameters[i])
+                : value);
         }
         var nativeType = L.FunctionType(shape.NativeReturn, [.. shape.NativeParameters]);
         var call = _b.Call(nativeType, native, [.. args]);
@@ -312,11 +328,17 @@ public sealed partial class FunctionCodeGen
             Native.LLVMCreateEnumAttribute(L.Ref, Native.LLVMGetEnumAttributeKindForName(name, (nuint)name.Length), 0);
         for (var i = 0; i < shape.NativeParameters.Length; i++)
             if (shape.NativeParameters[i] is { IsInteger: true, IntWidth: < 32 })
-                Native.LLVMAddCallSiteAttribute(call, (uint)i + 1, Enum(TypeMapper.IsSigned(invoke.Parameters[i].Type) ? "signext" : "zeroext"));
+            {
+                var signed = shape.BoolParameterSizes[i] > 0 ? shape.BoolParameterSizes[i] == 2 : TypeMapper.IsSigned(invoke.Parameters[i].Type);
+                Native.LLVMAddCallSiteAttribute(call, (uint)i + 1, Enum(signed ? "signext" : "zeroext"));
+            }
         if (!invoke.ReturnsVoid && shape.NativeReturn is { IsInteger: true, IntWidth: < 32 })
-            Native.LLVMAddCallSiteAttribute(call, 0, Enum(TypeMapper.IsSigned(invoke.ReturnType) ? "signext" : "zeroext"));
+        {
+            var signed = shape.BoolReturnSize > 0 ? shape.BoolReturnSize == 2 : TypeMapper.IsSigned(invoke.ReturnType);
+            Native.LLVMAddCallSiteAttribute(call, 0, Enum(signed ? "signext" : "zeroext"));
+        }
         if (invoke.ReturnsVoid) _b.RetVoid();
-        else _b.Ret(shape.BoolReturn ? _b.ICmp(LLVMIntPredicate.NE, call, L.ConstInt(L.I32, 0)) : call);
+        else _b.Ret(shape.BoolReturnSize > 0 ? _b.ICmp(LLVMIntPredicate.NE, call, L.ConstInt(shape.NativeReturn, 0)) : call);
         Finish();
     }
 }

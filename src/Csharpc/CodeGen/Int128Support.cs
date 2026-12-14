@@ -42,7 +42,8 @@ internal static class Int128Support
         };
         if (binary is { } kind && method.Parameters.Length == 2)
         {
-            handler = (g, m, _, a, at) => g.Arithmetic(kind, a[0], a[1], m.Parameters[0].Type, m.Parameters[1].Type, at);
+            handler = (g, m, _, a, at) => g.Arithmetic(kind, a[0], a[1], m.Parameters[0].Type, m.Parameters[1].Type, at,
+                isChecked: m.Name.StartsWith("op_Checked", StringComparison.Ordinal));
             return true;
         }
         switch (method.Name)

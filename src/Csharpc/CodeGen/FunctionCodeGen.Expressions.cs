@@ -175,7 +175,7 @@ public sealed partial class FunctionCodeGen
         IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.PatternInput } => Spill(PatternInputValue(target)),
         IInstanceReferenceOperation when InStructMember => _this, // `this = other;` in a struct
         IDiscardOperation d => NewTemp(T.Storage(TypeOf(d)!), "discard"),
-        IFlowCaptureReferenceOperation c when _cfg!.LvalueCaptures.Contains(c.Id) => CaptureAddress(c),
+        IFlowCaptureReferenceOperation c when _cfg!.LvalueCaptures.Contains(c.Id) => WritableCaptureAddress(c),
         IPropertyReferenceOperation { Property.RefKind: not RefKind.None } p => RefPropertyAddress(p),
         IImplicitIndexerReferenceOperation ii => ImplicitIndexerAddress(ii),
         IInvocationOperation { TargetMethod.RefKind: not RefKind.None } i => EmitInvocation(i),
@@ -224,7 +224,7 @@ public sealed partial class FunctionCodeGen
         var targetType = TypeOf(a.Target)!;
         var address = StoreAddress(a.Target, out var covariant); // C#: target sub-expressions are evaluated first
         var value = Coerce(EmitValue(a.Value), TypeOf(a.Value), targetType);
-        if (covariant is { } c) ArrayStoreCheck(c.Array, c.Type, value);
+        if (covariant is { } c) NullableArrayStoreCheck(c.Array, c.Type, value, c.MayBeNull);
         if (a.Target is IFieldReferenceOperation { Field.IsVolatile: true }) VolatileStore(value, address, targetType);
         else StoreValue(ToStorage(value, targetType), address);
         return value;
@@ -262,7 +262,9 @@ public sealed partial class FunctionCodeGen
         // `ref readonly var x = ref a[i]` is readonly.-prefixed: no exact-type check of a covariant array.
         var address = refLocal.Local.RefKind == RefKind.RefReadOnly ? ReadOnlyAddressOf(a.Value) : AddressOf(a.Value);
         _b.Store(address, RefLocalPointer(refLocal.Local));
-        return IsAggregate(a.Type) || a.Type is null ? default : LoadValue(address, a.Type);
+        var discarded = ReferenceEquals(a, _statementOperation)
+            || (_statementOperation is IExpressionStatementOperation es && ReferenceEquals(a, es.Operation));
+        return discarded || IsAggregate(a.Type) || a.Type is null ? default : LoadValue(address, a.Type);
     }
 
     /// <summary>Read-modify-write on any assignable target (locals, fields, elements, properties).</summary>
@@ -299,7 +301,7 @@ public sealed partial class FunctionCodeGen
         }
         var address = StoreAddress(target, out var covariant);
         var (updated, value) = modify(LoadValue(address, type));
-        if (covariant is { } c) ArrayStoreCheck(c.Array, c.Type, updated);
+        if (covariant is { } c) NullableArrayStoreCheck(c.Array, c.Type, updated, c.MayBeNull);
         StoreValue(ToStorage(updated, type), address);
         return value;
     }
@@ -704,7 +706,9 @@ public sealed partial class FunctionCodeGen
         FailIf(_b.ICmp(LLVMIntPredicate.EQ, r, L.ConstInt(type, 0)), "csrt_throw_divide_by_zero");
         if (signed)
         {
-            var min = L.ConstUInt(type, 1UL << (int)(type.IntWidth - 1));
+            var min = type.IntWidth > 64
+                ? _b.BinOp(LLVMOpcode.Shl, L.ConstUInt(type, 1), L.ConstUInt(type, type.IntWidth - 1))
+                : L.ConstUInt(type, 1UL << (int)(type.IntWidth - 1));
             var overflow = _b.BinOp(LLVMOpcode.And,
                 _b.ICmp(LLVMIntPredicate.EQ, l, min),
                 _b.ICmp(LLVMIntPredicate.EQ, r, L.ConstInt(type, -1)));
@@ -810,7 +814,7 @@ public sealed partial class FunctionCodeGen
         if (from.IsReferenceType && to.IsValueType)
         {
             var payload = CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], EmitValue(c.Operand), TypeTestMethodTable(to) ?? MethodTableFor(to, c));
-            return LoadValue(payload, to);
+            return LoadPayload(payload, to);
         }
 
         var value = EmitValue(c.Operand);

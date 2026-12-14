@@ -60,11 +60,25 @@ public sealed partial class FunctionCodeGen
             _b.Unreachable();
             _b.PositionAtEnd(ok);
         }
-        var headerSize = 16 + 8L * rank;
-        var size = _b.BinOp(LLVMOpcode.Add, L.ConstInt(L.I64, headerSize),
-            _b.BinOp(LLVMOpcode.Mul, total, L.ConstInt(L.I64, (long)T.Target.SizeOf(storage))));
-        var array = Allocate(_m.MdArrayMethodTable(arrayType), size);
         var header = MdArrayHeader(storage, rank);
+        var headerSize = T.Target.OffsetOf(header, 3);
+        var elemSize = T.Target.SizeOf(storage);
+        var maxBytes = T.PointerSize == 4 ? (ulong)int.MaxValue : (ulong)long.MaxValue;
+        var maxElements = elemSize == 0 ? 0x7FFFFFC7UL : Math.Min(0x7FFFFFC7UL, (maxBytes - headerSize) / elemSize);
+        if (maxElements < 0x7FFFFFC7UL)
+        {
+            var overflow = _b.ICmp(LLVMIntPredicate.UGT, total, L.ConstUInt(L.I64, maxElements));
+            var fail = NewBlock("md.size_overflow");
+            var ok = NewBlock("md.size_ok");
+            _b.CondBr(overflow, fail, ok);
+            _b.PositionAtEnd(fail);
+            CallRuntime("csrt_throw_out_of_memory", L.Void, [L.Ptr], _m.CString("Array dimensions exceeded supported range."));
+            _b.Unreachable();
+            _b.PositionAtEnd(ok);
+        }
+        var size = _b.BinOp(LLVMOpcode.Add, L.ConstInt(L.I64, (long)headerSize),
+            _b.BinOp(LLVMOpcode.Mul, total, L.ConstInt(L.I64, (long)elemSize)));
+        var array = Allocate(_m.MdArrayMethodTable(arrayType), size);
         _b.Store(total, _b.StructGep(header, array, 1));
         for (var d = 0; d < rank; d++)
             _b.Store(lengths[d], _b.InBoundsGep(header, array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), L.ConstInt(L.I32, d)]));
