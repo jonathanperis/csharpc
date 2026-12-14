@@ -369,8 +369,11 @@ static struct {
 // Kept outside `g` (whose address escapes) so LTO folds it to false in single-threaded programs
 // and strips the lock/fairness slow paths and condition variable completely.
 static bool s_multithreaded;
-#if !defined(__wasi__)
-static size_t s_page_size = 4096;  // cached OS page size (csrt_gc_init); used for madvise/VirtualFree alignment
+#if defined(_WIN32)
+#define OS_PAGE_SIZE ((size_t)4096)  // Windows virtual memory page size is fixed at 4 KiB on x86/x64/ARM64
+#elif !defined(__wasi__)
+static size_t s_page_size = 4096;  // cached OS page size (csrt_gc_init); used for madvise alignment
+#define OS_PAGE_SIZE s_page_size
 #endif
 #if CSRT_HAS_LARGE_CACHE
 static LargeCacheEntry s_large_cache[LARGE_CACHE_SLOTS];
@@ -913,7 +916,7 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
                 uint32_t old_size = k_size_classes[c->size_class], new_size = k_size_classes[cls];
 #if !defined(__wasi__)
                 // Only all-zero if the OS page size covers the full slot area starting at CHUNK_HEADER.
-                bool zeroed = c->released && RELEASED_PAGES_READ_ZERO && s_page_size <= CHUNK_HEADER;
+                bool zeroed = c->released && RELEASED_PAGES_READ_ZERO && OS_PAGE_SIZE <= CHUNK_HEADER;
 #else
                 bool zeroed = c->released && RELEASED_PAGES_READ_ZERO;
 #endif
@@ -1322,11 +1325,7 @@ extern bool csrt_runtime_hosted;  // csrt.c: NativeLib / --splitinit (docs/04-ru
 CSRT_MINSIZE void csrt_gc_init(void) {
     if (g.initialized) return;
     g.initialized = true;
-#if defined(_WIN32)
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    if (si.dwPageSize >= 4096 && (si.dwPageSize & (si.dwPageSize - 1)) == 0) s_page_size = (size_t)si.dwPageSize;
-#elif !defined(__wasi__)
+#if !defined(_WIN32) && !defined(__wasi__)
     long ps = sysconf(_SC_PAGESIZE);
     if (ps >= 4096 && ((size_t)ps & ((size_t)ps - 1)) == 0) s_page_size = (size_t)ps;
 #endif
@@ -2695,8 +2694,8 @@ static void resume_world(void) {
 #if !defined(__wasi__)
 #define TRIM_QUIET_BYTES ((size_t)1024 * 1024)
 
-static bool release_pages(uint8_t* from, uint8_t* to) {
-    size_t page = s_page_size;
+CSRT_MINSIZE static bool release_pages(uint8_t* from, uint8_t* to) {
+    size_t page = OS_PAGE_SIZE;
     uintptr_t lo = ((uintptr_t)from + page - 1) & ~(page - 1);
     uintptr_t hi = (uintptr_t)to & ~(page - 1);
     if (lo >= hi) return true;
@@ -2704,11 +2703,9 @@ static bool release_pages(uint8_t* from, uint8_t* to) {
     to = (uint8_t*)hi;
 #if defined(_WIN32)
     // Decommit + recommit: the range stays usable and reads as zero, but holds no memory until touched.
+    // Abort if recommit fails: leaving PAGE_NOACCESS pages in a live chunk would fault on next access.
     if (!VirtualFree(from, (size_t)(to - from), MEM_DECOMMIT)) return false;
-    if (!VirtualAlloc(from, (size_t)(to - from), MEM_COMMIT, PAGE_READWRITE)) {
-        fputs("csrt: out of memory (failed to recommit trimmed GC pages)\n", stderr);
-        abort();
-    }
+    if (!VirtualAlloc(from, (size_t)(to - from), MEM_COMMIT, PAGE_READWRITE)) abort();
     return true;
 #elif defined(__APPLE__)
     return madvise(from, (size_t)(to - from), MADV_FREE_REUSABLE) == 0;  // Darwin's MADV_DONTNEED frees nothing
@@ -2720,14 +2717,10 @@ static bool release_pages(uint8_t* from, uint8_t* to) {
 /// An empty chunk's slot pages go back to the OS (its header, with the bitmaps and links, stays). Both the
 /// collector's surplus release and the idle trim use it; `released` keeps a chunk from being released twice
 /// and tells claim_word that, where RELEASED_PAGES_READ_ZERO, its slots need no clearing when it is reused.
-static bool release_chunk(Chunk* c) {
+CSRT_MINSIZE static bool release_chunk(Chunk* c) {
     if (c->released) return true;
-    size_t page = s_page_size;
-    if (page >= CHUNK_SIZE) return false;
-    uintptr_t lo = ((uintptr_t)c + CHUNK_HEADER + page - 1) & ~(page - 1);
-    uintptr_t hi = ((uintptr_t)c + CHUNK_SIZE) & ~(page - 1);
-    if (lo >= hi) return false;
-    if (!release_pages((uint8_t*)lo, (uint8_t*)hi)) return false;
+    if (OS_PAGE_SIZE >= CHUNK_SIZE) return false;
+    if (!release_pages((uint8_t*)c + CHUNK_HEADER, (uint8_t*)c + CHUNK_SIZE)) return false;
     c->released = 1;
     g.released_chunks++;
     return true;
@@ -2746,8 +2739,8 @@ static bool any_allocated(const Chunk* c, size_t first, size_t last) {
 
 /// Gives back every OS page of slot memory that holds no allocated slot. Caller holds g.lock (so no
 /// collection or claim runs); slots claimed into a thread's allocation cache count as allocated.
-static void trim_free_pages(void) {
-    const size_t page = s_page_size;
+CSRT_MINSIZE static void trim_free_pages(void) {
+    const size_t page = OS_PAGE_SIZE;
     if (page >= CHUNK_SIZE) return;
     // Start at the first OS-page-aligned offset inside the slot area (>= CHUNK_HEADER) so
     // madvise/VirtualFree never rounds up into a live slot on 16 KiB / 64 KiB page platforms.
@@ -2897,13 +2890,13 @@ CSRT_MINSIZE static VOID WINAPI foreign_thread_exit(PVOID entry) {
     pthread_mutex_unlock(&g.lock);
 }
 
-static BOOL CALLBACK foreign_fls_init(PINIT_ONCE once, PVOID param, PVOID* ctx) {
+CSRT_MINSIZE static BOOL CALLBACK foreign_fls_init(PINIT_ONCE once, PVOID param, PVOID* ctx) {
     (void)once; (void)param; (void)ctx;
     s_foreign_fls = FlsAlloc(foreign_thread_exit);
     return s_foreign_fls != FLS_OUT_OF_INDEXES;
 }
 
-void csrt_gc_attach_native_thread(void) {
+CSRT_MINSIZE void csrt_gc_attach_native_thread(void) {
     if (tl_self) return;
     csrt_GcThread* t = csrt_gc_thread_prepare(NULL);
     if (!t) { fputs("csrt: out of memory (registering a thread with the garbage collector)\n", stderr); abort(); }
@@ -4014,7 +4007,7 @@ static void adapt_nursery(struct timespec start, struct timespec end) {
 /// NativeAOT's 30-44). In a steady state the empty chunks a sweep finds are about the budget, so none
 /// are released and none fault in again (release_chunk; claim_word skips clearing a released chunk where
 /// its pages come back zeroed).
-static void release_surplus_chunks(void) {
+CSRT_MINSIZE static void release_surplus_chunks(void) {
 #if !defined(__wasi__)
     size_t keep = g.trigger / CHUNK_SIZE + 4, committed = 0;
     for (Chunk* c = g.empty; c; c = c->next_free) {
