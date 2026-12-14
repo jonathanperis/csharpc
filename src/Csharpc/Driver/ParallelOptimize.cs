@@ -703,7 +703,7 @@ public static class ParallelOptimize
                 var h2sCount = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(m, machine) : 0;
                 var h2sMs = clock.ElapsedMilliseconds;
                 if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
-                if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(m, machine, insertDeferredStores: true);
+                if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(m, machine);
                 if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached, detachedShared);
                 clock.Restart();
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);

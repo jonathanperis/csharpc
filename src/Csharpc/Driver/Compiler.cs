@@ -117,10 +117,7 @@ public sealed class Compiler(CompilerOptions options)
         var runtimeLto = wasm || (options.Emit == EmitKind.Exe && options.OptLevel > 0 && options.RuntimeLto && options.Sanitize is null);
         if (runtimeLto)
         {
-            var deferNurseryBarriers = options.GcNursery && options.OptLevel > 0;
-            string[] nurseryHidden = deferNurseryBarriers ? ["csrt_gc_write", "csrt_gc_cards_dirty"] : [];
-            RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple),
-                [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols], nurseryHidden, markRuntime: deferNurseryBarriers);
+            RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols]);
             // Everything but main is internal now: drop the runtime code this program never reaches
             // before the (much more expensive) optimization pipeline sees it. Skip when pre-opt
             // mergefunc,constmerge,globaldce runs immediately after on -O1+ non-debug non-wasm builds.
@@ -194,18 +191,7 @@ public sealed class Compiler(CompilerOptions options)
                 module.RunPasses(pipeline, target);
                 var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
                 if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
-                if (gcNursery)
-                {
-                    Csharpc.CodeGen.NurseryBarrierElision.Run(module.Ref, target, insertDeferredStores: true);
-                    if (runtimeLto)
-                    {
-                        foreach (var helperName in (string[])["csrt_gc_write", "csrt_gc_cards_dirty"])
-                        {
-                            var fn = Native.LLVMGetNamedFunction(module.Ref, helperName);
-                            if (!fn.IsNull && Native.LLVMIsDeclaration(fn) == 0) Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
-                        }
-                    }
-                }
+                if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(module.Ref, target);
                 TypeDataDetach.Reattach(module, detached, target);
                 if (!options.Debug) module.RunPasses("mergefunc,constmerge,globaldce", target);
                 Phase($"optimize ({pipeline}){(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}");
@@ -664,7 +650,7 @@ public sealed class Compiler(CompilerOptions options)
             {
                 codegen.Generate();
                 codegen.RepairFailedLowerings(); // --allow-unsupported only
-                if (options.GcNursery) codegen.InsertWriteBarriers(deferPointerStores: options.OptLevel > 0);
+                if (options.GcNursery) codegen.InsertWriteBarriers();
                 else if (codegen.GcConcurrent) codegen.InsertConcurrentBarriers();
             }
             catch (CompileError e)
