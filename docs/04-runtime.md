@@ -46,7 +46,7 @@ the same header. Their `base` points at the base class's table or at `csrt_Objec
 | `csrt.c`, `type.c`, `delegates.c`, `records.c`, `strings.c`, `span.c` | startup (`csrt_init`/`csrt_shutdown`, arguments), allocation entry points, casts and interface lookup, `System.Type` objects over the compile-time metadata tables, delegate combination, helpers for records and anonymous types, span primitives |
 | `gc.c` | the collector: allocator, mark-sweep, weak references and ephemerons, finalizers, Objective-C tracking, the opt-in nursery and concurrent marker ([GC](#gc)) |
 | `eh.c` | exceptions: throw/rethrow, the personality routine, filters, stack-trace recording and formatting, the exception trap for pool workers |
-| `threads.c`, `async.c`, `signals.c`, `sockets.c`, `iocp.c`, `events.c` | threads, `Monitor`/`Lock`, wait handles and the `Parallel` worker pool ([14-threading.md](14-threading.md)); tasks, the thread-pool scheduler, timers and iterator objects ([10-async.md](10-async.md)); POSIX signals; epoll for Linux sockets; Windows IOCP socket poller (`iocp.c`, #441); opt-in in-process EventPipe runtime events (`events.c`, `-DCSRT_RUNTIME_EVENTS`, #455) |
+| `threads.c`, `async.c`, `signals.c`, `iocp.c`, `events.c` | threads, `Monitor`/`Lock`, wait handles and the `Parallel` worker pool ([14-threading.md](14-threading.md)); tasks, the thread-pool scheduler, timers and iterator objects ([10-async.md](10-async.md)); POSIX signals; Windows IOCP socket poller (`iocp.c`, #441); opt-in in-process EventPipe runtime events (`events.c`, `-DCSRT_RUNTIME_EVENTS`, #455) |
 | `console.c`, `pinvoke.c`, `bclmisc.c` | console input and stderr, `dlopen`-based library resolution and last-error capture for P/Invoke, `System.Array`/`Convert` helpers |
 | `decimal.c`, `datetime.c`, `int128.c` | the method tables of the boxed value types and the clocks; the arithmetic itself is C# |
 | `win32.c`, `wasi.c`, `windows-shims/` | the pthread subset and missing libc functions on Windows and WASI ([Platforms](#platforms)) |
@@ -126,7 +126,7 @@ itself, on top of a thin native layer.
 - exception unwinding and messages (`eh.c`);
 - threads and monitors (`threads.c`), the async scheduler core (`async.c`), Windows IOCP (`iocp.c`),
   and opt-in EventPipe runtime events (`events.c`);
-- console I/O and syscalls (`console.c`, `csrt.c`, `signals.c`, `sockets.c`);
+- console I/O and syscalls (`console.c`, `csrt.c`, `signals.c`);
 - startup (`csrt_init`);
 - casts, interface dispatch and boxing method tables (`csrt.c`, `type.c`, `delegates.c`).
 
