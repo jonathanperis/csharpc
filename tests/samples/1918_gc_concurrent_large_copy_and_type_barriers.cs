@@ -52,48 +52,55 @@ static class Program
             weaks[i] = new WeakReference<byte[]>(payload);
         }
 
-        // Run parallel mutator threads that grow List<string> (Array.Copy), churn small and large
-        // objects (forcing g.large table regrowth during concurrent cycles), and verify copied items.
+        // Run parallel mutator threads (inline on WASI, which has no threads) that grow
+        // List<string> (Array.Copy), churn small and large objects (forcing g.large table
+        // regrowth during concurrent cycles), and verify copied items.
+        static long RunWorker(int tid)
+        {
+            var list = new List<string>(4);
+            var copyTarget = new string[256];
+            long acc = 0;
+            for (int round = 0; round < 60; round++)
+            {
+                list.Clear();
+                for (int i = 0; i < 128; i++)
+                    list.Add($"t{tid}-r{round}-i{i}");
+                var arr = list.ToArray();
+                Array.Copy(arr, 0, copyTarget, 0, arr.Length);
+
+                // Allocate transient large objects so g.large regrows past initial capacity.
+                var tmpLarge = MakeLargePayload(tid * 1000 + round);
+                acc += tmpLarge[0] + tmpLarge[4096] + copyTarget[round & 127].Length;
+            }
+            for (int i = 0; i < 128; i++)
+            {
+                string expected = $"t{tid}-r59-i{i}";
+                if (copyTarget[i] != expected)
+                    throw new Exception($"Array.Copy corruption: got '{copyTarget[i]}', expected '{expected}'");
+                acc += copyTarget[i].Length;
+            }
+            return acc;
+        }
+
         const int ThreadCount = 3;
         var sums = new long[ThreadCount];
-        var threads = new Thread[ThreadCount];
-        for (int t = 0; t < ThreadCount; t++)
+        if (OperatingSystem.IsWasi())
         {
-            int tid = t;
-            threads[t] = new Thread(() =>
+            for (int t = 0; t < ThreadCount; t++) sums[t] = RunWorker(t);
+        }
+        else
+        {
+            var threads = new Thread[ThreadCount];
+            for (int t = 0; t < ThreadCount; t++)
             {
-                var list = new List<string>(4);
-                var copyTarget = new string[256];
-                long acc = 0;
-                for (int round = 0; round < 60; round++)
-                {
-                    list.Clear();
-                    for (int i = 0; i < 128; i++)
-                        list.Add($"t{tid}-r{round}-i{i}");
-                    var arr = list.ToArray();
-                    Array.Copy(arr, 0, copyTarget, 0, arr.Length);
-
-                    // Allocate transient large objects so g.large regrows past initial capacity.
-                    var tmpLarge = MakeLargePayload(tid * 1000 + round);
-                    acc += tmpLarge[0] + tmpLarge[4096] + copyTarget[round & 127].Length;
-                }
-                for (int i = 0; i < 128; i++)
-                {
-                    string expected = $"t{tid}-r59-i{i}";
-                    if (copyTarget[i] != expected)
-                        throw new Exception($"Array.Copy corruption: got '{copyTarget[i]}', expected '{expected}'");
-                    acc += copyTarget[i].Length;
-                }
-                sums[tid] = acc;
-            });
-            threads[t].Start();
+                int tid = t;
+                threads[t] = new Thread(() => sums[tid] = RunWorker(tid));
+                threads[t].Start();
+            }
+            for (int t = 0; t < ThreadCount; t++) threads[t].Join();
         }
         long total = 0;
-        for (int t = 0; t < ThreadCount; t++)
-        {
-            threads[t].Join();
-            total += sums[t];
-        }
+        for (int t = 0; t < ThreadCount; t++) total += sums[t];
 
         GC.Collect();
 
