@@ -459,7 +459,7 @@ static void chunk_set_insert_raw(uintptr_t* table, size_t capacity, uintptr_t ba
 #endif
 }
 
-static void chunk_set_insert(uintptr_t base) {
+CSRT_MINSIZE static void chunk_set_insert(uintptr_t base) {
     if ((g.chunk_count + 1) * 2 > g.chunk_set_capacity) {
         size_t capacity = g.chunk_set_capacity ? g.chunk_set_capacity * 2 : 64;
 #if CSRT_HAS_NURSERY || CSRT_HAS_CONCURRENT
@@ -857,7 +857,7 @@ CSRT_MINSIZE static void arena_init(void) {
 }
 #endif
 
-CSRT_MINSIZE static Chunk* chunk_map(void) {
+static Chunk* chunk_map(void) {
     uintptr_t aligned = 0;
 #if CSRT_HAS_ARENA
     bool from_arena = false;
@@ -931,7 +931,7 @@ CSRT_MINSIZE static Chunk* chunk_map(void) {
 }
 
 /// Gives an empty (or fresh) chunk a size class. Slots are zeroed at allocation time.
-static void chunk_format(Chunk* c, uint32_t cls) {
+CSRT_MINSIZE static void chunk_format(Chunk* c, uint32_t cls) {
     uint32_t size = k_size_classes[cls];
     c->size_class = cls;
     uint32_t slots = (uint32_t)((CHUNK_SIZE - CHUNK_HEADER) / size);
@@ -966,69 +966,75 @@ static inline uint64_t valid_mask(const Chunk* c, size_t w) {
     return w == last ? (((uint64_t)1 << (c->slots % 64)) - 1) : 0;
 }
 
+/// Acquires a chunk with free slots for `sc` (once per 256 KiB chunk: cold slow path).
+static Chunk* chunk_acquire(SizeClass* sc, uint32_t cls) {
+    Chunk* c;
+    if (sc->partial) {
+        c = sc->partial;
+        sc->partial = c->next_free;
+#if CSRT_HAS_NURSERY
+        // Reused partial chunks keep sticky mark bits on their old survivors; free slots
+        // have marked=0 and are born young. Publish young=1 before claiming slots.
+        if (g.nursery) {
+            g.old_chunk_bytes -= (size_t)c->live * c->object_size;
+            c->next_young = g.young_chunks;
+            g.young_chunks = c;
+            __atomic_store_n(&c->young, 1, __ATOMIC_RELEASE);
+        }
+#endif
+        return c;
+    }
+    if (g.empty) {
+        // Prefer an empty chunk that last held this size class (among the first few): it needs no
+        // clearing below.
+        Chunk** link = &g.empty;
+        for (int n = 0; n < 8 && *link && (*link)->size_class != cls; n++) link = &(*link)->next_free;
+        if (!*link || (*link)->size_class != cls) link = &g.empty;
+        c = *link;
+        *link = c->next_free;
+        // Slots claimed but not handed out yet count as allocated, and so does the one a stopped
+        // thread is halfway through allocating: a stale pointer into one (a conservative root, a
+        // register) makes the collector read its first word as a method table. Within one size
+        // class that is a dead object's, or zero; across classes it can be any field of an old
+        // object, so each new slot starts with a null method table, which marking skips. Without it
+        // the 4-thread GC benchmark (benchmarks/gc/gclatency.cs) crashed in about one run in ten,
+        // reading flags through a garbage "method table".
+        // Slot starts of a class whose size is a multiple of the old one's are old slot starts.
+        uint32_t old_size = k_size_classes[c->size_class], new_size = k_size_classes[cls];
+#if !defined(__wasi__)
+        // Only all-zero if the OS page size covers the full slot area starting at CHUNK_HEADER.
+        bool zeroed = c->released && RELEASED_PAGES_READ_ZERO && OS_PAGE_SIZE <= CHUNK_HEADER;
+#else
+        bool zeroed = c->released && RELEASED_PAGES_READ_ZERO;
+#endif
+        if (c->released) { c->released = 0; g.released_chunks--; }
+        if (zeroed) {}  // its pages read as zero: nothing to clear
+        else if (new_size % old_size != 0)
+            for (uint8_t *slot = (uint8_t*)c + CHUNK_HEADER, *end = slot + (CHUNK_SIZE - CHUNK_HEADER) / new_size * new_size;
+                 slot < end; slot += new_size)
+                *(void**)slot = NULL;
+    } else {
+        c = chunk_map();
+        if (!c) return NULL;
+    }
+    chunk_format(c, cls);
+#if CSRT_HAS_NURSERY
+    if (g.nursery) { c->next_young = g.young_chunks; g.young_chunks = c; }
+#endif
+    return c;
+}
+
 /// Claims the next bitmap word with free slots for `sc`, moving to other chunks as needed.
 static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
     for (;;) {
         Chunk* c = sc->chunk;
         if (!c) {
-            if (sc->partial) {
-                c = sc->partial;
-                sc->partial = c->next_free;
-#if CSRT_HAS_NURSERY
-                // Reused partial chunks keep sticky mark bits on their old survivors; free slots
-                // have marked=0 and are born young. Publish young=1 before claiming slots.
-                if (g.nursery) {
-                    g.old_chunk_bytes -= (size_t)c->live * c->object_size;
-                    c->next_young = g.young_chunks;
-                    g.young_chunks = c;
-                    __atomic_store_n(&c->young, 1, __ATOMIC_RELEASE);
-                }
-#endif
-            } else if (g.empty) {
-                // Prefer an empty chunk that last held this size class (among the first few): it needs no
-                // clearing below.
-                Chunk** link = &g.empty;
-                for (int n = 0; n < 8 && *link && (*link)->size_class != cls; n++) link = &(*link)->next_free;
-                if (!*link || (*link)->size_class != cls) link = &g.empty;
-                c = *link;
-                *link = c->next_free;
-                // Slots claimed but not handed out yet count as allocated, and so does the one a stopped
-                // thread is halfway through allocating: a stale pointer into one (a conservative root, a
-                // register) makes the collector read its first word as a method table. Within one size
-                // class that is a dead object's, or zero; across classes it can be any field of an old
-                // object, so each new slot starts with a null method table, which marking skips. Without it
-                // the 4-thread GC benchmark (benchmarks/gc/gclatency.cs) crashed in about one run in ten,
-                // reading flags through a garbage "method table".
-                // Slot starts of a class whose size is a multiple of the old one's are old slot starts.
-                uint32_t old_size = k_size_classes[c->size_class], new_size = k_size_classes[cls];
-#if !defined(__wasi__)
-                // Only all-zero if the OS page size covers the full slot area starting at CHUNK_HEADER.
-                bool zeroed = c->released && RELEASED_PAGES_READ_ZERO && OS_PAGE_SIZE <= CHUNK_HEADER;
-#else
-                bool zeroed = c->released && RELEASED_PAGES_READ_ZERO;
-#endif
-                if (c->released) { c->released = 0; g.released_chunks--; }
-                if (zeroed) {}  // its pages read as zero: nothing to clear
-                else if (new_size % old_size != 0)
-                    for (uint8_t *slot = (uint8_t*)c + CHUNK_HEADER, *end = slot + (CHUNK_SIZE - CHUNK_HEADER) / new_size * new_size;
-                         slot < end; slot += new_size)
-                        *(void**)slot = NULL;
-                chunk_format(c, cls);
-#if CSRT_HAS_NURSERY
-                if (g.nursery) { c->next_young = g.young_chunks; g.young_chunks = c; }
-#endif
-            } else {
 #if CSRT_HAS_CONCURRENT
-                // Chunks the last cycle hasn't swept yet may free slots: sweep some before mapping more.
-                if (cm_sweeping && sweep_some(16)) continue;
+            // Chunks the last cycle hasn't swept yet may free slots: sweep some before mapping more.
+            if (!sc->partial && !g.empty && cm_sweeping && sweep_some(16)) continue;
 #endif
-                c = chunk_map();
-                if (!c) return false;
-                chunk_format(c, cls);
-#if CSRT_HAS_NURSERY
-                if (g.nursery) { c->next_young = g.young_chunks; g.young_chunks = c; }
-#endif
-            }
+            c = chunk_acquire(sc, cls);
+            if (!c) return false;
             sc->chunk = c;
             sc->word = 0;
         }
@@ -1121,7 +1127,7 @@ static void release_cache(csrt_GcThread* t) {
 /// roots, so every bit in `t->claimed[cls]` must survive while `word_base` is active. Intersecting
 /// with `t->claimed[cls]` (rather than `c->allocated[w]`) ensures threads sharing a bitmap word in
 /// the 3–8 KiB classes never pin other threads' unreachable slots.
-static void protect_caches(void) {
+CSRT_MINSIZE static void protect_caches(void) {
     for (csrt_GcThread* t = g.threads; t; t = t->next) {
         if (t->state != THREAD_RUNNING || !t->cache) continue;
         for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
@@ -1453,7 +1459,8 @@ CSRT_MINSIZE void csrt_gc_init(void) {
     arena_init();
 #endif
     env = getenv("CSRT_GC_STRESS");
-    g.stress = env && atol(env) > 0 ? (size_t)atol(env) : 0;
+    long stress = env ? atol(env) : 0;
+    g.stress = stress > 0 ? (size_t)stress : 0;
 #if defined(__GLIBC__)
 #if !CSRT_HAS_LARGE_CACHE
     // Large objects (calloc from CALLOC_THRESHOLD up) come from glibc's heap rather than a fresh mapping each, so a sweep's freed blocks
@@ -1602,7 +1609,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void* alloc_large(size_t size, boo
 }
 
 #if CSRT_HAS_NURSERY
-__attribute__((noinline, cold)) static void* alloc_small_slow(uint32_t cls) {
+__attribute__((noinline, cold)) CSRT_MINSIZE static void* alloc_small_slow(uint32_t cls) {
     if (!g.initialized) csrt_gc_init();
     gc_lock();
     SizeClass* sc = &g.classes[cls];
@@ -1673,7 +1680,7 @@ static void* alloc_large_locked(size_t size, bool clear) {
 // Keep the single-generation shapes identical to main: a shared `!g.collecting` wrapper around the
 // trigger check grew alloc_small_slow by ~60 bytes on aarch64 and tipped typeinfo's RX LOAD over a
 // 64 KiB file boundary (+4 KiB file size).
-__attribute__((noinline, cold)) static void* alloc_small_slow(uint32_t cls) {
+__attribute__((noinline, cold)) CSRT_MINSIZE static void* alloc_small_slow(uint32_t cls) {
     if (!g.initialized) csrt_gc_init();
     gc_lock();
     SizeClass* sc = &g.classes[cls];
@@ -1995,7 +2002,7 @@ static inline __attribute__((always_inline)) size_t slot_of(const Chunk* c, size
 /// Out-of-line large-object lookup for mark_candidate: binary searches the sorted large table
 /// and caches CSRT_MT_NO_REFERENCES on first mark so subsequent collections mark pointer-free
 /// slabs/buffers without pushing them onto the mark stack or touching their pages.
-CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void mark_large_candidate(uintptr_t word) {
+CSRT_GC_NO_SANITIZE __attribute__((noinline)) CSRT_MINSIZE static void mark_large_candidate(uintptr_t word) {
 #if CSRT_HAS_CONCURRENT
     // The table the cycle sorted: mutators may append to (or regrow) g.large while the marker reads it.
     LargeObject* table = cm_large;
@@ -2060,22 +2067,20 @@ static inline __attribute__((always_inline)) void mark_chunk_slot(Chunk* c, uint
 }
 
 #if CSRT_HAS_ARENA
-__attribute__((noinline, cold)) CSRT_MINSIZE static bool mark_overflow_chunk(uintptr_t word) {
+__attribute__((noinline, cold)) CSRT_MINSIZE static Chunk* find_overflow_chunk(uintptr_t word) {
 #if CSRT_HAS_CONCURRENT
     uintptr_t cmin = __atomic_load_n(&g.chunk_min, __ATOMIC_ACQUIRE);
     uintptr_t cmax = __atomic_load_n(&g.chunk_max, __ATOMIC_ACQUIRE);
 #else
     uintptr_t cmin = g.chunk_min, cmax = g.chunk_max;
 #endif
-    if (word < cmin || word >= cmax) return false;
+    if (word < cmin || word >= cmax) return NULL;
     uintptr_t base = word & ~(CHUNK_SIZE - 1);
 #if CSRT_HAS_CONCURRENT
-    if (!chunk_set_contains_marker(base)) return false;
+    return chunk_set_contains_marker(base) ? (Chunk*)base : NULL;
 #else
-    if (!chunk_set_contains(base)) return false;
+    return chunk_set_contains(base) ? (Chunk*)base : NULL;
 #endif
-    mark_chunk_slot((Chunk*)base, word, base);
-    return true;
 }
 #endif
 
@@ -2087,20 +2092,26 @@ static inline __attribute__((always_inline)) void mark_candidate(uintptr_t word)
 #else
     uintptr_t used = g.arena_used;
 #endif
-    if (word - g.arena_base < used) {
-        uintptr_t base = word & ~(CHUNK_SIZE - 1);
-        mark_chunk_slot((Chunk*)base, word, base);
+    Chunk* c = NULL;
+    if (__builtin_expect(word - g.arena_base < used, 1)) {
+        c = (Chunk*)(word & ~(CHUNK_SIZE - 1));
+    } else {
+#if CSRT_HAS_CONCURRENT
+        uintptr_t hmin = __atomic_load_n(&g.heap_min, __ATOMIC_ACQUIRE);
+        uintptr_t hmax = __atomic_load_n(&g.heap_max, __ATOMIC_ACQUIRE);
+        if (word < hmin || word >= hmax) return;
+        if (__builtin_expect(__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE), 0))
+            c = find_overflow_chunk(word);
+#else
+        if (word < g.heap_min || word >= g.heap_max) return;
+        if (__builtin_expect(g.arena_overflow, 0))
+            c = find_overflow_chunk(word);
+#endif
+    }
+    if (c) {
+        mark_chunk_slot(c, word, (uintptr_t)c);
         return;
     }
-#if CSRT_HAS_CONCURRENT
-    uintptr_t hmin = __atomic_load_n(&g.heap_min, __ATOMIC_ACQUIRE);
-    uintptr_t hmax = __atomic_load_n(&g.heap_max, __ATOMIC_ACQUIRE);
-    if (word < hmin || word >= hmax) return;
-    if (__builtin_expect(__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE), 0) && mark_overflow_chunk(word)) return;
-#else
-    if (word < g.heap_min || word >= g.heap_max) return;
-    if (__builtin_expect(g.arena_overflow, 0) && mark_overflow_chunk(word)) return;
-#endif
 #if CSRT_HAS_NURSERY
     if (g.minor) return;
 #endif
@@ -2679,7 +2690,7 @@ static void pool_shutdown(void) {
 #endif
 
 /// noinline so the caller's frame (and every frame above it) lies inside the scanned range.
-CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void scan_own_stack(const void* bottom) {
+CSRT_GC_NO_SANITIZE __attribute__((noinline)) CSRT_MINSIZE static void scan_own_stack(const void* bottom) {
 #ifdef __wasi__
     // The wasm stack's locals live outside linear memory; references live across the call that
     // got here were spilled into their frames' slots by csharpc (RootSpilling), which lie above us.
@@ -2695,10 +2706,10 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void scan_own_stack(const v
     scan_range(top, bottom);
 }
 
-static void scan_roots(void) {
+CSRT_MINSIZE static void scan_roots(void) {
     for (size_t i = 0; i < g.segment_count; i++) scan_range((const void*)g.segments[i].lo, (const void*)g.segments[i].hi);
     for (csrt_GcThread* t = g.threads; t; t = t->next) {
-        mark_candidate((uintptr_t)t->managed);  // e.g. the Thread object of a starting thread
+        scan_range(&t->managed, &t->managed + 1);  // e.g. the Thread object of a starting thread
         if (t->state != THREAD_RUNNING) continue;
         if (t->tls_hi) {
             // Not the thread's allocation caches (tl_cache, in its TLS block): a cache's word_base is the
@@ -3585,9 +3596,26 @@ static struct {
 /// During a minor collection, old objects are treated as marked (they are not re-traced).
 static bool weak_is_marked(uintptr_t word) {
 #if CSRT_HAS_ARENA
-    uintptr_t aoff = word - g.arena_base;
-    if (aoff < g.arena_used) {
-        uintptr_t base = word & ~(CHUNK_SIZE - 1);
+    Chunk* c = NULL;
+    if (word - g.arena_base < g.arena_used) {
+        c = (Chunk*)(word & ~(CHUNK_SIZE - 1));
+    } else {
+        if (word < g.heap_min || word >= g.heap_max) return true;
+        if (__builtin_expect(g.arena_overflow, 0)) c = find_overflow_chunk(word);
+    }
+    if (c) {
+#if CSRT_HAS_NURSERY
+        if (g.minor && !c->young) return true;
+#endif
+        size_t offset = word - (uintptr_t)c;
+        if (c->object_size == 0 || offset < CHUNK_HEADER) return false;
+        size_t index = slot_of(c, offset - CHUNK_HEADER);
+        return index < c->slots && bit_get(c->allocated, index) && bit_get(c->marked, index);
+    }
+#else
+    if (word < g.heap_min || word >= g.heap_max) return true;
+    uintptr_t base = word & ~(CHUNK_SIZE - 1);
+    if (chunk_set_contains(base)) {
         Chunk* c = (Chunk*)base;
 #if CSRT_HAS_NURSERY
         if (g.minor && !c->young) return true;
@@ -3598,22 +3626,6 @@ static bool weak_is_marked(uintptr_t word) {
         return index < c->slots && bit_get(c->allocated, index) && bit_get(c->marked, index);
     }
 #endif
-    if (word < g.heap_min || word >= g.heap_max) return true;
-    uintptr_t base = word & ~(CHUNK_SIZE - 1);
-#if CSRT_HAS_ARENA
-    if (__builtin_expect(g.arena_overflow, 0) && chunk_set_contains(base)) {
-#else
-    if (chunk_set_contains(base)) {
-#endif
-        Chunk* c = (Chunk*)base;
-#if CSRT_HAS_NURSERY
-        if (g.minor && !c->young) return true;
-#endif
-        size_t offset = word - base;
-        if (c->object_size == 0 || offset < CHUNK_HEADER) return false;
-        size_t index = (offset - CHUNK_HEADER) / c->object_size;
-        return index < c->slots && bit_get(c->allocated, index) && bit_get(c->marked, index);
-    }
 #if CSRT_HAS_NURSERY
     if (g.minor) return true;  // large objects are old
 #endif
@@ -4258,9 +4270,9 @@ void csrt_gc_wait_for_pending_finalizers(void) {
 /// burst budgets back to min_trigger when allocation goes quiet; growth_pct stays capped at 200 % so
 /// larger live sets scale proportionally and low-allocation servers still shrink to their live size.
 #if CSRT_HAS_CONCURRENT
-static void adapt_budget_work(struct timespec start, struct timespec end, double work) {
+CSRT_MINSIZE static void adapt_budget_work(struct timespec start, struct timespec end, double work) {
 #else
-static void adapt_budget(struct timespec start, struct timespec end) {
+CSRT_MINSIZE static void adapt_budget(struct timespec start, struct timespec end) {
 #endif
     double now = (double)end.tv_sec + (double)end.tv_nsec / 1e9;
     double pause = now - ((double)start.tv_sec + (double)start.tv_nsec / 1e9);
@@ -4712,8 +4724,9 @@ static bool drain_full_snapshot(void) {
     tail->next = cm_spare;
     cm_spare = batch;
     cm_spare_count += n;
+    bool trim = cm_spare_count > CM_SPARE_MAX;
     pthread_mutex_unlock(&cm_lock);
-    if (cm_spare_count > CM_SPARE_MAX) cm_spare_trim();
+    if (trim) cm_spare_trim();
     return true;
 }
 
@@ -5249,7 +5262,7 @@ static void gc_events_write(void) {
 /// Every collection starts here. The caller's callee-saved registers are spilled into this frame (the
 /// jmp_buf, and the prologue's saves that __builtin_unwind_init forces), and the collecting thread's
 /// stack is scanned from this frame up (scan_own_stack).
-CSRT_GC_NO_SANITIZE __attribute__((noinline)) void csrt_gc_collect_now(void) {
+CSRT_GC_NO_SANITIZE __attribute__((noinline)) CSRT_MINSIZE void csrt_gc_collect_now(void) {
     if (g.collecting) return;
 #if CSRT_HAS_CONCURRENT
     // Before taking the stack's top: waiting releases the lock, and the cycle's initial mark (another
