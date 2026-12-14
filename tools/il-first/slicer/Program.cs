@@ -30,6 +30,10 @@ if (args.Length > 1 && args[0] == "synth-create-instance")
     Synth.CreateInstance(args[1]);
     return;
 }
+if (args.Length > 1 && args[0] == "verify")
+{
+    Environment.Exit(Verify.Run(args[1..]));
+}
 if (args.Length > 0 && args[0] == "internal-interfaces")
 {
     // internal-interfaces: the CoreLib interfaces the reference pack does not declare that have static abstract/virtual members, with their
@@ -174,7 +178,7 @@ sealed class Cli
         string fw = Environment.GetEnvironmentVariable("CSHARPC_FRAMEWORK_DIR") ?? System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
         c.CoreLib = Path.Combine(fw, "System.Private.CoreLib.dll");
         var packs = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? "", ".dotnet11", "packs", "Microsoft.NETCore.App.Ref");
-        if (Directory.Exists(packs)) c.RefDir = Directory.GetDirectories(packs).OrderBy(d => d).Select(d => Path.Combine(d, "ref", "net11.0")).LastOrDefault(Directory.Exists) ?? "";
+        if (Directory.Exists(packs)) c.RefDir = Directory.GetDirectories(packs).OrderBy(ParseVersionDir).Select(d => Path.Combine(d, "ref", "net11.0")).LastOrDefault(Directory.Exists) ?? "";
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -215,6 +219,13 @@ sealed class Cli
                     // the method table's auxiliary data; csharpc's tasks are the runtime's (corelib/IO/StreamContract.cs).
                     foreach (var member in new[] { "BeginRead", "EndRead", "BeginWrite", "EndWrite", "BeginEndReadAsync", "BeginEndWriteAsync" })
                         c.Replace["System.IO.Stream::" + member] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamStreamSupport::" + member;
+                    // Stream's override checks read CoreCLR's MethodTable/MethodTableAuxiliaryData (and a QCall); SyncStream takes the
+                    // BeginRead/BeginWrite branch when true, which goes through either a derived override or UpstreamStreamSupport,
+                    // leaving BeginReadInternal/BeginWriteInternal (which use Stream.ReadWriteTask over Task internals) unreachable.
+                    foreach (var member in new[] { "HasOverriddenBeginEndRead", "HasOverriddenBeginEndWrite", "HasOverriddenSlow" })
+                        c.Replace["System.IO.Stream::" + member] = "const:true";
+                    foreach (var member in new[] { "BeginReadInternal", "BeginWriteInternal" })
+                        c.Replace["System.IO.Stream::" + member] = "unreachable";
                     // (Stream.Null's BeginRead hands out Task<int>.s_defaultResultTask, a field of the runtime's Task<int> csharpc does not have)
                     c.Replace["System.IO.Stream/NullStream::BeginRead"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamStreamSupport::NullStreamBeginRead";
                     // Guid.NewGuid / CreateVersion7: the same OS CSPRNG (getentropy, BCryptGenRandom-equivalent rand_s, WASI random_get).
@@ -328,6 +339,15 @@ sealed class Cli
         if (c.Roots.Count == 0) throw new ArgumentException("--roots is required");
         return c;
     }
+
+    static (Version Ver, bool IsStable, string Pre, string Raw) ParseVersionDir(string dir)
+    {
+        var name = Path.GetFileName(dir);
+        var dash = name.IndexOf('-');
+        var verPart = dash >= 0 ? name[..dash] : name;
+        var pre = dash >= 0 ? name[(dash + 1)..] : "";
+        return (Version.TryParse(verPart, out var v) ? v : new Version(0, 0), dash < 0, pre, name);
+    }
 }
 
 sealed class Slice
@@ -409,17 +429,19 @@ sealed class Slice
     /// </summary>
     void FoldOut()
     {
-        if (Cli.Fold.Count == 0 && Cli.DisabledEventSources.Count == 0) return;
+        static bool IsDeadReplacement(string r) => r is "const:true" or "const:false" or "unreachable";
+        if (Cli.Fold.Count == 0 && Cli.DisabledEventSources.Count == 0 && !Cli.Replace.Values.Any(IsDeadReplacement)) return;
         var sites = new Dictionary<MethodDefinition, List<(MethodDefinition Caller, bool Live)>>();
         foreach (var type in Core.GetTypes())
             foreach (var m in type.Methods.Where(m => m.HasBody))
             {
-                var live = LiveInstructions(m.Body);
+                var constReplaced = IsDeadReplacement(Cli.Replacement(m));
+                var live = constReplaced ? null : LiveInstructions(m.Body);
                 foreach (var ins in m.Body.Instructions)
                     if (ins.Operand is MethodReference mr && (mr.GetElementMethod() as MethodDefinition ?? SafeResolve(mr.GetElementMethod())) is { } callee && callee.Module == Core)
                     {
                         if (!sites.TryGetValue(callee, out var list)) sites[callee] = list = [];
-                        list.Add((m, live is null || live.Contains(ins)));
+                        list.Add((m, !constReplaced && (live is null || live.Contains(ins))));
                     }
             }
         static bool Candidate(MethodDefinition m) => !(m.IsPublic || m.IsFamily || m.IsFamilyOrAssembly || m.IsVirtual || m.IsConstructor);
@@ -462,11 +484,12 @@ sealed class Slice
                 Use(m.ReturnType, true);
                 foreach (var p in m.Parameters) Use(p.ParameterType, true);
                 if (!m.HasBody) continue;
-                var live = LiveInstructions(m.Body);
-                foreach (var v in m.Body.Variables) Use(v.VariableType, true);
+                var constReplaced = IsDeadReplacement(Cli.Replacement(m));
+                var live = constReplaced ? null : LiveInstructions(m.Body);
+                foreach (var v in m.Body.Variables) Use(v.VariableType, !constReplaced);
                 foreach (var ins in m.Body.Instructions)
                 {
-                    bool isLive = live is null || live.Contains(ins);
+                    bool isLive = !constReplaced && (live is null || live.Contains(ins));
                     switch (ins.Operand)
                     {
                         case MethodReference mr: Use(mr.DeclaringType, isLive); Use(mr.ReturnType, isLive); foreach (var p in mr.Parameters) Use(p.ParameterType, isLive); break;
@@ -495,7 +518,7 @@ sealed class Slice
     static readonly string[] ContractPrefixes =
     [
         "System.RuntimeType", "System.Reflection.", "System.Runtime.Loader.", "System.StubHelpers.", "Internal.Runtime.",
-        "System.Runtime.CompilerServices.CastHelpers", "System.Runtime.CompilerServices.StaticsHelpers", "System.Runtime.EH", "System.Runtime.InteropServices.Marshal",
+        "System.Runtime.CompilerServices.CastHelpers", "System.Runtime.CompilerServices.StaticsHelpers", "System.Runtime.CompilerServices.MethodTable", "System.Runtime.EH", "System.Runtime.InteropServices.Marshal",
         "System.IRuntime", "System.Signature", "System.MdUtf8String", "System.DefaultBinder", "System.ModuleHandle", "System.Threading.ThreadPool", "System.Resources.",
     ];
 
@@ -654,7 +677,12 @@ sealed class Slice
         if (d.DeclaringType is not null) UseType(d.DeclaringType);
         UseType(d.BaseType);
         foreach (var i in d.Interfaces) UseType(i.InterfaceType);
-        if (d.Name != "<PrivateImplementationDetails>") foreach (var f in d.Fields) UseType(f.FieldType);
+        if (d.Name != "<PrivateImplementationDetails>")
+            foreach (var f in d.Fields)
+            {
+                UseType(f.FieldType);
+                if (f.HasMarshalInfo && f.MarshalInfo is CustomMarshalInfo fcm) UseType(fcm.ManagedType);
+            }
         foreach (var gp in d.GenericParameters) foreach (var c in gp.Constraints) UseType(c.ConstraintType);
         // A used type: its static constructor runs, and its virtual methods may be reached through the base type or an interface.
         foreach (var m in d.Methods)
@@ -708,7 +736,12 @@ sealed class Slice
         KeepDynamicDependencies(m);
         UseType(m.DeclaringType);
         UseType(m.ReturnType);
-        foreach (var p in m.Parameters) UseType(p.ParameterType);
+        if (m.MethodReturnType.HasMarshalInfo && m.MethodReturnType.MarshalInfo is CustomMarshalInfo rcm) UseType(rcm.ManagedType);
+        foreach (var p in m.Parameters)
+        {
+            UseType(p.ParameterType);
+            if (p.HasMarshalInfo && p.MarshalInfo is CustomMarshalInfo pcm) UseType(pcm.ManagedType);
+        }
         foreach (var gp in m.GenericParameters) foreach (var c in gp.Constraints) UseType(c.ConstraintType);
         foreach (var o in m.Overrides) { UseType(o.DeclaringType); NoteRef(o); }
         if (m.IsInternalCall || m.IsPInvokeImpl || (m.ImplAttributes & MethodImplAttributes.Runtime) != 0 && !m.DeclaringType.BaseType?.FullName.StartsWith("System.MulticastDelegate") == true)
@@ -751,7 +784,7 @@ sealed class Slice
     /// The instructions a run can reach when the folded getters (Cli.Fold) have their constant values: a `call get_X; brtrue/brfalse` pair
     /// whose branch no other instruction jumps to goes one way only. Null when the method calls no folded getter (everything is live).
     /// </summary>
-    HashSet<Instruction> LiveInstructions(MethodBody body)
+    public HashSet<Instruction> LiveInstructions(MethodBody body)
     {
         if (Cli.Fold.Count == 0 && Cli.DisabledEventSources.Count == 0 || !body.Instructions.Any(i => Cli.FoldedValueAt(i) is not null)) return null;
         var targeted = new HashSet<Instruction>();

@@ -1,0 +1,3 @@
+default: n=17 text=hello-sync-stream
+custom: n=15 text=custom-override writes=1 reads=1
+char_throw_hidden: True

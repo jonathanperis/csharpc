@@ -31,9 +31,6 @@ sealed class Emitter
         // state-machine type's name, which the slice keeps (ConcurrentQueue<T>.Enumerate, #399).
         "System.Runtime.CompilerServices.AsyncStateMachineAttribute", "System.Runtime.CompilerServices.IteratorStateMachineAttribute",
         "System.Runtime.CompilerServices.AsyncIteratorStateMachineAttribute",
-        // A method the native side calls through a function pointer (Interop.Sys.AddMountPoint, GetAllMountPoints' callback): csharpc
-        // gives it the C calling convention and an exception barrier only when it carries the attribute.
-        "System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute",
         // A switch's name on its getter (LocalAppContextSwitches.EnableUnsafeUTF7Encoding, which Encoding.GetEncoding(65000) tests): csharpc folds
         // the getter to the runtimeconfig's value when the program sets one (ModuleCodeGen.FeatureSwitchDefinitionValue), as ILCompiler does.
         "System.Diagnostics.CodeAnalysis.FeatureSwitchDefinitionAttribute",
@@ -76,7 +73,14 @@ sealed class Emitter
         foreach (var a in from.CustomAttributes)
         {
             var name = a.AttributeType.FullName;
-            if (CopiedAttributes.Contains(name)) to.CustomAttributes.Add(new CustomAttribute(MethodRef(a.Constructor), a.GetBlob()));
+            if (CopiedAttributes.Contains(name))
+            {
+                var na = new CustomAttribute(MethodRef(a.Constructor));
+                foreach (var arg in a.ConstructorArguments) na.ConstructorArguments.Add(CopyAttributeArgument(arg));
+                foreach (var f in a.Fields) na.Fields.Add(new CustomAttributeNamedArgument(f.Name, CopyAttributeArgument(f.Argument)));
+                foreach (var p in a.Properties) na.Properties.Add(new CustomAttributeNamedArgument(p.Name, CopyAttributeArgument(p.Argument)));
+                to.CustomAttributes.Add(na);
+            }
             // [AsyncMethodBuilder] on a method tells a C# compiler which builder to generate the state machine with. On a compiled async
             // method (it carries [AsyncStateMachine]) that choice is already in the IL: the stub and MoveNext call the builder by name, and
             // csharpc reads the attribute only on methods it lowers from source (Coroutines.UsesPoolingBuilder). Stream.ReadAtLeastAsyncCore.
@@ -86,10 +90,131 @@ sealed class Emitter
         }
     }
 
+    CustomAttributeArgument CopyAttributeArgument(CustomAttributeArgument arg)
+    {
+        var type = AttributeType(arg.Type);
+        var value = arg.Value switch
+        {
+            TypeReference tr => (object)AttributeType(tr),
+            CustomAttributeArgument nested => CopyAttributeArgument(nested),
+            CustomAttributeArgument[] arr => arr.Select(CopyAttributeArgument).ToArray(),
+            var other => other,
+        };
+        return new CustomAttributeArgument(type, value);
+    }
+
+    TypeReference AttributeType(TypeReference t)
+    {
+        if (t is null) return null;
+        if (t is TypeDefinition d) return _types.TryGetValue(d, out var copied) ? copied : StopType(d);
+        if (t is TypeSpecification)
+        {
+            return t switch
+            {
+                ArrayType a => MakeArray(AttributeType(a.ElementType), a),
+                GenericInstanceType g => MakeGeneric(AttributeType(g.ElementType), g.GenericArguments.Select(AttributeType)),
+                ByReferenceType b => new ByReferenceType(AttributeType(b.ElementType)),
+                PointerType p => new PointerType(AttributeType(p.ElementType)),
+                _ => Type(t),
+            };
+        }
+        if (SafeResolveType(t) is { } resolved)
+        {
+            if (resolved.Module == _s.Core) return _types.TryGetValue(resolved, out var copied) ? copied : StopType(resolved);
+            return ExternalType(resolved);
+        }
+        if (_s.Core.GetType(t.FullName) is { } coreDef)
+            return _types.TryGetValue(coreDef, out var copiedCore) ? copiedCore : StopType(coreDef);
+        if (t.DeclaringType is not null)
+            return new TypeReference(string.Empty, t.Name, _m, null, t.IsValueType) { DeclaringType = AttributeType(t.DeclaringType) };
+        if (_s.RefAssemblyOf.TryGetValue(t.FullName, out var refAsm))
+            return new TypeReference(t.Namespace, t.Name, _m, AsmRef(refAsm), t.IsValueType);
+        return t.Scope is AssemblyNameReference anr
+            ? new TypeReference(t.Namespace, t.Name, _m, AsmRef(anr), t.IsValueType)
+            : new TypeReference(t.Namespace, t.Name, _m, CoreRef(), t.IsValueType);
+    }
+
+    TypeReference ExternalType(TypeDefinition d)
+    {
+        if (d.DeclaringType is not null)
+            return new TypeReference(string.Empty, d.Name, _m, null, d.IsValueType) { DeclaringType = ExternalType(d.DeclaringType) };
+        var scope = _s.RefAssemblyOf.TryGetValue(d.FullName, out var refAsm) ? AsmRef(refAsm) : AsmRef(d.Module.Assembly.Name);
+        return new TypeReference(d.Namespace, d.Name, _m, scope, d.IsValueType);
+    }
+
+    static ArrayType MakeArray(TypeReference element, ArrayType source)
+    {
+        var n = new ArrayType(element, source.Rank);
+        for (int i = 0; i < source.Rank; i++) n.Dimensions[i] = source.Dimensions[i];
+        return n;
+    }
+
+    static GenericInstanceType MakeGeneric(TypeReference element, IEnumerable<TypeReference> args)
+    {
+        var n = new GenericInstanceType(element);
+        foreach (var a in args) n.GenericArguments.Add(a);
+        return n;
+    }
+
+    MarshalInfo CopyMarshalInfo(MarshalInfo mi) => mi switch
+    {
+        null => null,
+        CustomMarshalInfo cm => new CustomMarshalInfo
+        {
+            Guid = cm.Guid,
+            UnmanagedType = cm.UnmanagedType,
+            ManagedType = cm.ManagedType is null ? null : AttributeType(cm.ManagedType),
+            Cookie = cm.Cookie,
+        },
+        ArrayMarshalInfo am => new ArrayMarshalInfo
+        {
+            ElementType = am.ElementType,
+            SizeParameterIndex = am.SizeParameterIndex,
+            Size = am.Size,
+            SizeParameterMultiplier = am.SizeParameterMultiplier,
+        },
+        SafeArrayMarshalInfo sm => new SafeArrayMarshalInfo { ElementType = sm.ElementType },
+        FixedArrayMarshalInfo fm => new FixedArrayMarshalInfo { Size = fm.Size, ElementType = fm.ElementType },
+        FixedSysStringMarshalInfo fs => new FixedSysStringMarshalInfo { Size = fs.Size },
+        _ => new MarshalInfo(mi.NativeType),
+    };
+
+    void CopyReturnMetadata(MethodDefinition from, MethodDefinition to)
+    {
+        var src = from.MethodReturnType;
+        var dst = to.MethodReturnType;
+        dst.Attributes = src.HasMarshalInfo ? src.Attributes : src.Attributes & ~ParameterAttributes.HasFieldMarshal;
+        if (src.HasConstant) dst.Constant = src.Constant;
+        if (src.HasMarshalInfo) dst.MarshalInfo = CopyMarshalInfo(src.MarshalInfo);
+    }
+
+    ParameterDefinition CopyParameter(ParameterDefinition p)
+    {
+        var attrs = p.HasMarshalInfo ? p.Attributes : p.Attributes & ~ParameterAttributes.HasFieldMarshal;
+        var np = new ParameterDefinition(p.Name, attrs, Type(p.ParameterType));
+        if (p.HasConstant) np.Constant = p.Constant;
+        if (p.HasMarshalInfo) np.MarshalInfo = CopyMarshalInfo(p.MarshalInfo);
+        return np;
+    }
+
+    sealed class SliceAssemblyResolver : BaseAssemblyResolver
+    {
+        public SliceAssemblyResolver(string refDir, string coreLibPath)
+        {
+            foreach (var d in GetSearchDirectories().ToArray()) RemoveSearchDirectory(d);
+            if (!string.IsNullOrEmpty(refDir) && Directory.Exists(refDir)) AddSearchDirectory(refDir);
+            if (Path.GetDirectoryName(coreLibPath) is { Length: > 0 } coreDir && Directory.Exists(coreDir)) AddSearchDirectory(coreDir);
+        }
+    }
+
     public Emitter(Slice s, Cli cli)
     {
         _s = s; _cli = cli;
-        var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition(cli.SliceName, new Version(11, 0, 0, 0)), cli.SliceName, ModuleKind.Dll);
+        var resolver = new SliceAssemblyResolver(cli.RefDir, cli.CoreLib);
+        var asm = AssemblyDefinition.CreateAssembly(
+            new AssemblyNameDefinition(cli.SliceName, new Version(11, 0, 0, 0)),
+            cli.SliceName,
+            new ModuleParameters { Kind = ModuleKind.Dll, AssemblyResolver = resolver });
         _m = asm.MainModule;
         // System.Runtime first, so the module's TypeSystem takes it as the core library (primitive types encode as ELEMENT_TYPE_*).
         var sysRuntime = _s.RefAssemblyOf["System.Object"];
@@ -107,11 +232,14 @@ sealed class Emitter
     public void Run()
     {
         var order = _s.Types.OrderBy(t => t.FullName, StringComparer.Ordinal).ToList();
-        // 1. type shells, outer before nested, then members, then bodies
+        // 1. type shells (outer before nested), 2. member shells (so _fields/_methods are complete before any MemberRef/CA/override lookup),
+        // 3. signatures/attributes/overrides, 4. bodies
         foreach (var t in order.Where(t => t.DeclaringType is null || Hoisted(t))) Shell(t);
         foreach (var t in order.Where(t => t.DeclaringType is not null && !Hoisted(t)).OrderBy(t => Depth(t))) Shell(t);
-        foreach (var t in order) Declare(t);
-        var hosted = DeclareHosted();
+        foreach (var t in order) DeclareShells(t);
+        var hosted = DeclareHostedShells();
+        foreach (var t in order) DeclareDetails(t);
+        DeclareHostedDetails(hosted);
         if (_cli.SrFormat is { } srFormat)
         {
             if (SrFormatIsSimple(out var why)) _cli.Replace["System.SR::Format"] = srFormat;
@@ -127,12 +255,12 @@ sealed class Emitter
         if (_droppedSemantics.Count > 0)
             throw new InvalidOperationException("the slice would drop attributes that change what these members mean (copy them: CopiedAttributes):"
                 + Environment.NewLine + string.Join(Environment.NewLine, _droppedSemantics.Select(d => "  " + d)));
-        _m.Assembly.Write(_cli.Out);
+        _m.Assembly.Write(_cli.Out, new WriterParameters { DeterministicMvid = true, Timestamp = 0 });
         var roots = _s.RootTypes.Concat(_s.RootTypes.SelectMany(Nested)).Distinct().Where(_types.ContainsKey);
         File.WriteAllLines(Path.ChangeExtension(_cli.Out, ".map"), roots.OrderBy(t => t.FullName, StringComparer.Ordinal).Select(t => MetadataName(t, false) + "=" + MetadataName(t, true))
             .Concat(_hostClass.OrderBy(kv => kv.Key.FullName, StringComparer.Ordinal).Select(kv => "members:" + MetadataName(kv.Key, false) + "=" + kv.Value.Namespace + "." + kv.Value.Name)));
         Console.WriteLine($"{_cli.Out}: {_types.Count} types, {_methods.Count} methods ({_methods.Values.Count(m => m.HasBody)} with bodies), {_fields.Count} fields; skipped {_skippedMembers} members");
-        Console.WriteLine("UPSTREAM_TYPES=" + string.Join(",", _s.RootTypes.Where(t => t.DeclaringType is null).Select(t => t.FullName)));
+        Console.WriteLine("UPSTREAM_TYPES=" + string.Join(",", _s.RootTypes.Where(t => t.DeclaringType is null).Select(t => t.FullName).Order(StringComparer.Ordinal)));
     }
 
     /// <summary>
@@ -225,7 +353,36 @@ sealed class Emitter
         return Plain(t, prefixed);
     }
 
-    void Declare(TypeDefinition t)
+    void DeclareShells(TypeDefinition t)
+    {
+        var n = _types[t];
+        bool pid = t.Name == "<PrivateImplementationDetails>";
+        foreach (var f in t.Fields)
+        {
+            if (pid && !_s.UsedFields.Contains(f)) { _skippedMembers++; continue; }
+            var attrs = f.HasMarshalInfo ? f.Attributes : f.Attributes & ~FieldAttributes.HasFieldMarshal;
+            var nf = new FieldDefinition(f.Name, attrs, Type(f.FieldType));
+            if (f.HasConstant) nf.Constant = f.Constant;
+            if (f.HasLayoutInfo) nf.Offset = f.Offset;
+            if (f.HasMarshalInfo) nf.MarshalInfo = CopyMarshalInfo(f.MarshalInfo);
+            if (f.InitialValue is { Length: > 0 } init) nf.InitialValue = init;
+            n.Fields.Add(nf);
+            _fields[f] = nf;
+        }
+
+        foreach (var m in t.Methods)
+        {
+            if (!_s.Methods.Contains(m)) { _skippedMembers++; continue; }
+            var nm = new MethodDefinition(m.Name, m.Attributes, _m.TypeSystem.Void) { ImplAttributes = m.ImplAttributes, SemanticsAttributes = m.SemanticsAttributes,
+                CallingConvention = m.CallingConvention, HasThis = m.HasThis, ExplicitThis = m.ExplicitThis };
+            foreach (var gp in m.GenericParameters)
+                nm.GenericParameters.Add(new GenericParameter(gp.Name, nm) { Attributes = gp.Attributes });
+            n.Methods.Add(nm);
+            _methods[m] = nm;
+        }
+    }
+
+    void DeclareDetails(TypeDefinition t)
     {
         var n = _types[t];
         foreach (var (g, i) in t.GenericParameters.Select((g, i) => (g, i)))
@@ -237,47 +394,20 @@ sealed class Emitter
         if (Environment.GetEnvironmentVariable("SLICER_NOIFACE") is null) foreach (var i in t.Interfaces) n.Interfaces.Add(new InterfaceImplementation(Type(i.InterfaceType)));
         CopyAttributes(t, n, t.FullName);
 
-        bool pid = t.Name == "<PrivateImplementationDetails>";
-        foreach (var f in t.Fields)
-        {
-            if (pid && !_s.UsedFields.Contains(f)) { _skippedMembers++; continue; }
-            var nf = new FieldDefinition(f.Name, f.Attributes, Type(f.FieldType));
-            if (f.HasConstant) nf.Constant = f.Constant;
-            if (f.HasLayoutInfo) nf.Offset = f.Offset;
-            if (f.HasMarshalInfo) nf.MarshalInfo = f.MarshalInfo;
-            if (f.InitialValue is { Length: > 0 } init) nf.InitialValue = init;
-            CopyAttributes(f, nf, $"{t.FullName}::{f.Name}");
-            n.Fields.Add(nf);
-            _fields[f] = nf;
-        }
+        foreach (var f in t.Fields.Where(_fields.ContainsKey))
+            CopyAttributes(f, _fields[f], $"{t.FullName}::{f.Name}");
 
-        foreach (var m in t.Methods)
-        {
-            if (!_s.Methods.Contains(m)) { _skippedMembers++; continue; }
-            var nm = new MethodDefinition(m.Name, m.Attributes, _m.TypeSystem.Void) { ImplAttributes = m.ImplAttributes, SemanticsAttributes = m.SemanticsAttributes,
-                CallingConvention = m.CallingConvention, HasThis = m.HasThis, ExplicitThis = m.ExplicitThis };
-            foreach (var gp in m.GenericParameters)
-            {
-                var ngp = new GenericParameter(gp.Name, nm) { Attributes = gp.Attributes };
-                nm.GenericParameters.Add(ngp);
-                CopyAttributes(gp, ngp, $"{t.FullName}::{m.Name}<{gp.Name}>");
-            }
-            n.Methods.Add(nm);
-            _methods[m] = nm;
-        }
-        // Signatures and constraints once every method has a shell (a constraint may name the method's own parameters).
         foreach (var m in t.Methods.Where(_methods.ContainsKey))
         {
             var nm = _methods[m];
             nm.ReturnType = Type(m.ReturnType);
-            foreach (var p in m.Parameters)
-            {
-                var np = new ParameterDefinition(p.Name, p.Attributes, Type(p.ParameterType));
-                if (p.HasConstant) np.Constant = p.Constant;
-                nm.Parameters.Add(np);
-            }
+            CopyReturnMetadata(m, nm);
+            foreach (var p in m.Parameters) nm.Parameters.Add(CopyParameter(p));
             foreach (var (g, i) in m.GenericParameters.Select((g, i) => (g, i)))
+            {
                 foreach (var c in g.Constraints) nm.GenericParameters[i].Constraints.Add(new GenericParameterConstraint(Type(c.ConstraintType)));
+                CopyAttributes(g, nm.GenericParameters[i], $"{t.FullName}::{m.Name}<{g.Name}>");
+            }
             if (m.IsPInvokeImpl && m.PInvokeInfo is { } pi)
             {
                 var module = _m.ModuleReferences.FirstOrDefault(r => r.Name == pi.Module.Name) ?? AddModuleRef(pi.Module.Name);
@@ -285,9 +415,7 @@ sealed class Emitter
             }
             CopyAttributes(m, nm, $"{t.FullName}::{m.Name}");
             foreach (var (p, i) in m.Parameters.Select((p, i) => (p, i))) CopyAttributes(p, nm.Parameters[i], $"{t.FullName}::{m.Name}({p.Name})");
-            // An accessor's return type may be named by [UnsafeAccessorType] too (only accessors: other return attributes are not the slice's business).
-            if (m.CustomAttributes.Any(a => a.AttributeType.FullName == "System.Runtime.CompilerServices.UnsafeAccessorAttribute"))
-                CopyAttributes(m.MethodReturnType, nm.MethodReturnType, $"{t.FullName}::{m.Name}(return)");
+            CopyAttributes(m.MethodReturnType, nm.MethodReturnType, $"{t.FullName}::{m.Name}(return)");
         }
         foreach (var m in t.Methods.Where(_methods.ContainsKey))
             if (Environment.GetEnvironmentVariable("SLICER_NOOVR") is null) foreach (var o in m.Overrides) _methods[m].Overrides.Add(MethodRef(o));
@@ -312,6 +440,7 @@ sealed class Emitter
     }
 
     readonly Dictionary<TypeDefinition, TypeDefinition> _hostClass = new();
+    readonly Dictionary<TypeDefinition, List<MethodDefinition>> _hostedMethods = new();
 
     /// <summary>
     /// The primitives' implementations of the slice's static abstract interface members (Slice.Hosted), as static methods of one class per
@@ -319,19 +448,21 @@ sealed class Emitter
     /// without the slice prefix, '+' for a nested one), and the map file's "members:System.Char=CsharpcCoreLib.Upstream.System.CharInterfaceMembers"
     /// tells the compiler which built-in type the class stands in for (Frontend/UpstreamSlice.cs). Returns the CoreLib types whose bodies to copy.
     /// </summary>
-    List<TypeDefinition> DeclareHosted()
+    List<TypeDefinition> DeclareHostedShells()
     {
         var result = new List<TypeDefinition>();
         foreach (var (stop, methods) in _s.Hosted.OrderBy(kv => kv.Key.FullName, StringComparer.Ordinal))
         {
+            var sorted = methods.OrderBy(m => m.FullName, StringComparer.Ordinal).ToList();
+            _hostedMethods[stop] = sorted;
             // A generic interface's default members (INumberBase<TSelf>.TryParse over UTF-8) are hosted as generic methods of a non-generic
             // class: the interface's type parameters come first, then the member's own (HostedTypeArity).
             var shift = stop.GenericParameters.Count;
-            var host = new TypeDefinition(stop.Namespace.Length == 0 ? _cli.Prefix : _cli.Prefix + "." + stop.Namespace, stop.Name.Split('`')[0] + "InterfaceMembers",
+            var host = new TypeDefinition(stop.Namespace.Length == 0 ? _cli.Prefix : _cli.Prefix + "." + stop.Namespace, stop.Name.Replace('`', '_') + "InterfaceMembers",
                 TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, _m.TypeSystem.Object);
             _m.Types.Add(host);
             _hostClass[stop] = host;
-            foreach (var m in methods)
+            foreach (var m in sorted)
             {
                 // A member of an interface the slice carries (IUtfChar<TChar>.CastFrom): named after that interface's member. Anything else (a
                 // `host:` root: `Log2`, or `System.Numerics.INumberBase<System.Int32>.IsNegative` implementing a reference-pack interface) keeps its
@@ -343,30 +474,55 @@ sealed class Emitter
                 foreach (var gp in stop.GenericParameters) nm.GenericParameters.Add(new GenericParameter(gp.Name, nm) { Attributes = gp.Attributes });
                 // Generic members (CreateTruncating<TOther>) keep their type parameters and constraints.
                 foreach (var gp in m.GenericParameters)
-                {
-                    var copy = new GenericParameter(gp.Name, nm) { Attributes = gp.Attributes };
-                    nm.GenericParameters.Add(copy);
-                }
+                    nm.GenericParameters.Add(new GenericParameter(gp.Name, nm) { Attributes = gp.Attributes });
                 host.Methods.Add(nm);
                 _methods[m] = nm;
-            }
-            foreach (var m in methods)
-            {
-                var nm = _methods[m];
-                _hostedTypeArity = shift;
-                nm.ReturnType = Type(m.ReturnType);
-                // An instance member: `this` (a value type's receiver address, a string itself) becomes the first parameter, so the body's
-                // ldarg.0 still reads it and the other arguments keep their numbers (BodiesOf maps the named ones).
-                if (m.HasThis) nm.Parameters.Add(new ParameterDefinition("this", ParameterAttributes.None, stop.IsValueType ? new ByReferenceType(Type(stop)) : Type(stop)));
-                foreach (var p in m.Parameters) nm.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, Type(p.ParameterType)));
-                foreach (var (g, i) in stop.GenericParameters.Concat(m.GenericParameters).Select((g, i) => (g, i)))
-                    if (i < nm.GenericParameters.Count && nm.GenericParameters[i].Constraints.Count == 0)
-                        foreach (var c in g.Constraints) nm.GenericParameters[i].Constraints.Add(new GenericParameterConstraint(Type(c.ConstraintType)));
-                _hostedTypeArity = 0;
             }
             result.Add(stop);
         }
         return result;
+    }
+
+    void DeclareHostedDetails(List<TypeDefinition> hosted)
+    {
+        foreach (var stop in hosted)
+        {
+            var shift = stop.GenericParameters.Count;
+            foreach (var m in _hostedMethods[stop])
+            {
+                var nm = _methods[m];
+                _hostedTypeArity = shift;
+                nm.ReturnType = Type(m.ReturnType);
+                CopyReturnMetadata(m, nm);
+                // An instance member: `this` (a value type's receiver address, a string itself) becomes the first parameter, so the body's
+                // ldarg.0 still reads it and the other arguments keep their numbers (BodiesOf maps the named ones).
+                if (m.HasThis)
+                {
+                    var receiver = Type(stop);
+                    if (shift > 0)
+                    {
+                        var inst = new GenericInstanceType(receiver);
+                        for (int i = 0; i < shift; i++) inst.GenericArguments.Add(Positional(i, GenericParameterType.Method));
+                        receiver = inst;
+                    }
+                    nm.Parameters.Add(new ParameterDefinition("this", ParameterAttributes.None, stop.IsValueType ? new ByReferenceType(receiver) : receiver));
+                }
+                foreach (var p in m.Parameters) nm.Parameters.Add(CopyParameter(p));
+                foreach (var (g, i) in stop.GenericParameters.Concat(m.GenericParameters).Select((g, i) => (g, i)))
+                {
+                    if (i < nm.GenericParameters.Count && nm.GenericParameters[i].Constraints.Count == 0)
+                        foreach (var c in g.Constraints) nm.GenericParameters[i].Constraints.Add(new GenericParameterConstraint(Type(c.ConstraintType)));
+                    if (i < nm.GenericParameters.Count)
+                        CopyAttributes(g, nm.GenericParameters[i], $"{stop.FullName}::{m.Name}<{g.Name}>");
+                }
+                _hostedTypeArity = 0;
+                CopyAttributes(m, nm, $"{stop.FullName}::{m.Name}");
+                var paramOffset = m.HasThis ? 1 : 0;
+                foreach (var (p, i) in m.Parameters.Select((p, i) => (p, i)))
+                    CopyAttributes(p, nm.Parameters[i + paramOffset], $"{stop.FullName}::{m.Name}({p.Name})");
+                CopyAttributes(m.MethodReturnType, nm.MethodReturnType, $"{stop.FullName}::{m.Name}(return)");
+            }
+        }
     }
 
     /// <summary>
@@ -537,6 +693,21 @@ sealed class Emitter
                 literal.Emit(OpCodes.Ret);
                 continue;
             }
+            if (_cli.Replacement(m) is "const:true" or "const:false" && _cli.Replacement(m) is { } constVal)
+            {
+                var constIl = nm.Body.GetILProcessor();
+                constIl.Emit(constVal == "const:true" ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+                constIl.Emit(OpCodes.Ret);
+                continue;
+            }
+            if (_cli.Replacement(m) == "unreachable")
+            {
+                var uIl = nm.Body.GetILProcessor();
+                var ex = new TypeReference("System", "InvalidOperationException", _m, AsmRef(_s.RefAssemblyOf["System.InvalidOperationException"]));
+                uIl.Emit(OpCodes.Newobj, new MethodReference(".ctor", _m.TypeSystem.Void, ex) { HasThis = true });
+                uIl.Emit(OpCodes.Throw);
+                continue;
+            }
             if (_cli.Replacement(m) is { } selfForward && _cli.SelfTarget(_s.Core, selfForward) is { } self)
             {
                 // "self:": a call of the slice's own copy of another CoreLib method, with the same arguments.
@@ -588,10 +759,17 @@ sealed class Emitter
             nb.InitLocals = ob.InitLocals; nb.MaxStackSize = ob.MaxStackSize;
             var vars = new List<VariableDefinition>();
             foreach (var v in ob.Variables) { var nv = new VariableDefinition(Type(v.VariableType)); nb.Variables.Add(nv); vars.Add(nv); }
+            var live = _s.LiveInstructions(ob);
+            var targeted = live is null ? null : new HashSet<Instruction>();
+            if (targeted is not null)
+                foreach (var i in ob.Instructions)
+                    if (i.Operand is Instruction target) targeted.Add(target);
+                    else if (i.Operand is Instruction[] targets) targeted.UnionWith(targets);
             var map = new Dictionary<Instruction, Instruction>();
-            foreach (var i in ob.Instructions) { var ni = Instruction.Create(OpCodes.Nop); ni.OpCode = i.OpCode; map[i] = ni; nb.Instructions.Add(ni); }
+            foreach (var i in ob.Instructions) { var ni = Instruction.Create(OpCodes.Nop); if (live is null || live.Contains(i)) ni.OpCode = i.OpCode; map[i] = ni; nb.Instructions.Add(ni); }
             foreach (var i in ob.Instructions)
             {
+                if (live is not null && !live.Contains(i)) continue;
                 var ni = map[i];
                 ni.Operand = i.Operand switch
                 {
@@ -606,19 +784,35 @@ sealed class Emitter
                     var other => other,
                 };
             }
-            // A folded getter (Cli.Fold) loads its constant: csharpc then never lowers the branch it rules out, which the slice does not carry.
+            // A folded getter (Cli.Fold) or disabled EventSource.IsEnabled() loads its constant, and an immediately following non-targeted
+            // branch becomes an unconditional jump or nop so dead folded branches stay unreachable without referencing skipped members.
             foreach (var i in ob.Instructions)
-                if (_cli.FoldedValueAt(i) is { } value)
+                if ((live is null || live.Contains(i)) && _cli.FoldedValueAt(i) is { } value)
                 {
-                    map[i].OpCode = value ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0;
-                    map[i].Operand = null;
-                    // A disabled event source's IsEnabled() call: the Log load before it goes too.
                     if (_cli.IsDisabledLog(i.Previous)) { map[i.Previous].OpCode = OpCodes.Nop; map[i.Previous].Operand = null; }
+                    if (targeted is not null && i.Next is { } br && !targeted.Contains(br)
+                        && br.OpCode.Code is Code.Brtrue or Code.Brtrue_S or Code.Brfalse or Code.Brfalse_S)
+                    {
+                        map[i].OpCode = OpCodes.Nop;
+                        map[i].Operand = null;
+                        if (value == (br.OpCode.Code is Code.Brtrue or Code.Brtrue_S))
+                            map[br].OpCode = br.OpCode.Code is Code.Brtrue_S or Code.Brfalse_S ? OpCodes.Br_S : OpCodes.Br;
+                        else
+                        {
+                            map[br].OpCode = OpCodes.Nop;
+                            map[br].Operand = null;
+                        }
+                    }
+                    else
+                    {
+                        map[i].OpCode = value ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0;
+                        map[i].Operand = null;
+                    }
                 }
             // RuntimeHelpers.IsKnownConstant(x): a JIT hint ("is x a constant at this call site?") whose IL body is never meant to run and which
             // the reference pack does not declare. False is always a correct answer (the general path follows): the argument is popped.
             foreach (var i in ob.Instructions)
-                if (i.OpCode == OpCodes.Call && i.Operand is MethodReference known && known.Name == "IsKnownConstant" && known.Parameters.Count == 1
+                if ((live is null || live.Contains(i)) && i.OpCode == OpCodes.Call && i.Operand is MethodReference known && known.Name == "IsKnownConstant" && known.Parameters.Count == 1
                     && known.DeclaringType.FullName == "System.Runtime.CompilerServices.RuntimeHelpers")
                 {
                     var popped = map[i];
@@ -858,9 +1052,12 @@ sealed class Emitter
             foreach (var a in gim.GenericArguments) n.GenericArguments.Add(Type(a));
             return n;
         }
-        if (mr is MethodDefinition md && _methods.TryGetValue(md, out var copied)) return copied;
+        if (mr.DeclaringType is not GenericInstanceType && mr.CallingConvention != MethodCallingConvention.VarArg
+            && (mr as MethodDefinition ?? SafeResolve(mr)) is { } md && _methods.TryGetValue(md, out var copied))
+            return copied;
         // A static member of a type that stays outside the slice with a replacement (Interop.GetRandomBytes): the call goes to csharpc's own.
-        if (!mr.HasThis && !mr.HasGenericParameters && (mr as MethodDefinition ?? SafeResolve(mr)) is { } stopped && _cli.Replacement(stopped) is { } forward)
+        if (!mr.HasThis && !mr.HasGenericParameters && (mr as MethodDefinition ?? SafeResolve(mr)) is { } stopped && _cli.Replacement(stopped) is { } forward
+            && !forward.StartsWith("const:", StringComparison.Ordinal) && !forward.StartsWith("self:", StringComparison.Ordinal) && forward != "unreachable")
         {
             var colon = forward.IndexOf(':'); var sep = forward.IndexOf("::", StringComparison.Ordinal);
             var typeName = forward[(colon + 1)..sep]; var dot = typeName.LastIndexOf('.');
@@ -888,9 +1085,15 @@ sealed class Emitter
         try { return r.Resolve(); } catch (AssemblyResolutionException) { return null; }
     }
 
+    static FieldDefinition SafeResolveField(FieldReference r)
+    {
+        try { return r.Resolve(); } catch (AssemblyResolutionException) { return null; }
+    }
+
     FieldReference FieldRef(FieldReference fr)
     {
-        if (fr is FieldDefinition fd && _fields.TryGetValue(fd, out var copied)) return copied;
+        if (fr.DeclaringType is not GenericInstanceType && (fr as FieldDefinition ?? SafeResolveField(fr)) is { } fd && _fields.TryGetValue(fd, out var copied))
+            return copied;
         return new FieldReference(fr.Name, Signature(fr.FieldType), Type(fr.DeclaringType));
     }
 }

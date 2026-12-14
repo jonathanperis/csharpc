@@ -83,5 +83,30 @@ if env -u CSHARPC_UPSTREAM_MAP dotnet "$CSC" "$OPT" -r "$WORK/synth.dll" "$WORK/
 else
   echo "PASS create_instance_dynamic [$OPT, explicit diagnostic]"; pass=$((pass + 1))
 fi
+# Metadata invariants on the shipped 64-bit and 32-bit slices and the standalone slices:
+# 0 missing FieldMarshal rows, 0 CoreCLR MethodTable leaks, 0 invalid same-module MemberRefs,
+# rewritten typeof(...) in [DynamicDependency] / state-machine attributes, [StackTraceHidden] on hosted members,
+# and deterministic COFF timestamps.
+for slice_check in \
+    "$ROOT/src/Csharpc/bin/Release/net11.0/CsharpcUpstream.dll|--full-slice|shipped64" \
+    "$ROOT/src/Csharpc/bin/Release/net11.0/upstream32/CsharpcUpstream.dll|--full-slice|shipped32" \
+    "$WORK/slice.dll||standalone-number" \
+    "$WORK/memory.dll||standalone-memory"; do
+  IFS='|' read -r dll flag label <<< "$slice_check"
+  [[ -f "$dll" ]] || { echo "FAIL verify_$label: missing $dll"; fail=$((fail + 1)); continue; }
+  if dotnet "$SLICER_BIN/Slicer.dll" verify "$dll" ${flag:+$flag} > "$WORK/verify_$label.log" 2>&1; then
+    echo "PASS verify_$label [metadata invariants]"; pass=$((pass + 1))
+  else
+    echo "FAIL verify_$label: metadata invariant violation"; cat "$WORK/verify_$label.log" | sed 's/^/     /'; fail=$((fail + 1))
+  fi
+done
+# 2-run byte-identical determinism: slicing the same roots twice produces identical DLL and .map bytes.
+if "$ROOT/tools/il-first/slicer/slice.sh" "$WORK/slice2.dll" System.Number > "$WORK/slice2.log" 2>&1 \
+   && cmp -s "$WORK/slice.dll" "$WORK/slice2.dll" \
+   && cmp -s "$WORK/slice.map" "$WORK/slice2.map"; then
+  echo "PASS determinism [byte-identical 2-run slice]"; pass=$((pass + 1))
+else
+  echo "FAIL determinism: two consecutive slice runs differed"; head -3 "$WORK/slice2.log" 2> /dev/null | cut -c1-300 | sed 's/^/     /'; fail=$((fail + 1))
+fi
 echo; echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
