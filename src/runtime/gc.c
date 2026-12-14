@@ -1664,7 +1664,13 @@ static inline void* gc_alloc(size_t size, bool clear) {
         if (!slot) return NULL;
     }
     FRESH(slot);
-    if (clear) memset(slot, 0, k_size_classes[cls]);  // C# semantics: fresh objects are zeroed
+    if (clear) {
+        // Zero word 0 (MethodTable*) with a single pointer-width store before memset so STW
+        // (SIG_SUSPEND / SuspendThread) interrupting a bytewise ERMS rep stosb cannot expose a
+        // half-zeroed non-null MethodTable* to scan_object.
+        __atomic_store_n((void**)slot, NULL, __ATOMIC_RELAXED);
+        memset((uint8_t*)slot + sizeof(void*), 0, k_size_classes[cls] - sizeof(void*));
+    }
     return slot;
 }
 
