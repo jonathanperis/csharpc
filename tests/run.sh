@@ -154,6 +154,10 @@ if [[ $REGEN == 1 && $VIA_IL == 1 ]]; then echo "--regen records from .NET; it c
 if [[ $REGEN == 1 ]]; then
   if ((${#selected[@]} == 0)); then exit 0; fi
   for name in "${selected[@]}"; do
+    if [[ -f "$SAMPLES/$name.diagnostics" ]]; then
+      printf 'skipping  %-32s (has .diagnostics)\n' "$name"
+      continue
+    fi
     printf 'recording %-32s' "$name"
     # File-based apps (dotnet run app.cs) — the real .NET compiler and runtime.
     # WarningLevel=0 keeps compiler warnings out of stdout; strip_warnings is a safety net.

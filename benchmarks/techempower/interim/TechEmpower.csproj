@@ -2,8 +2,8 @@
   <!--
     Interim app, not a TechEmpower entry: plaintext and JSON on Kestrel middleware with System.Text.Json
     source generation, the app M7's harness measured before it took TechEmpower's real entry
-    (benchmarks/techempower/app). It stays measured, outside M7's verdict, while csharpc can't build
-    the real entry yet, so throughput work keeps a csharpc-vs-NativeAOT signal.
+    (benchmarks/techempower/app). Now that csharpc builds and runs the real entry for M7's verdict,
+    this smaller app stays as a lightweight Kestrel/JSON throughput baseline and IL-survey target.
   -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
