@@ -919,7 +919,8 @@ public sealed partial class FunctionCodeGen
     internal void FailIf(LLVMValueRef failed, string helper)
     {
         var ok = _b.AppendBlock(_fn.Fn, "ok");
-        _b.CondBr(failed, ThrowBlock(helper), ok);
+        var br = _b.CondBr(failed, ThrowBlock(helper), ok);
+        MarkBranchUnlikely(br);
         _b.PositionAtEnd(ok);
     }
 

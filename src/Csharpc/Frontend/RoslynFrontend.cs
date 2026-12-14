@@ -58,16 +58,17 @@ public static class RoslynFrontend
         var coreLibOptions = parseOptions.WithPreprocessorSymbols(parseOptions.PreprocessorSymbolNames.Concat(settings.CoreLibDefines).ToArray());
         var looseFiles = settings.Files.Select(Path.GetFullPath).Where(f => !s_parsed.ContainsKey(f)).ToList();
         var coreLibFiles = settings.CoreLibAsIl ? [] : CoreLibFiles();
-        // Parse everything in parallel (the corelib alone is ~4.5 MB of C#); trees keep their order.
-        List<(string Text, string Path, CSharpParseOptions Options)> inputs =
+        // Read and parse everything in parallel (the corelib alone is ~4.5 MB of C#); trees keep their order.
+        List<(string FilePath, string TreePath, CSharpParseOptions Options)> inputs =
         [
-            .. projectFiles.Select(f => (File.ReadAllText(f.Path), f.Path, f.Options)),
-            .. looseFiles.Select(f => (File.ReadAllText(f), f, parseOptions)),
-            .. coreLibFiles.Select(f => (File.ReadAllText(f.File), f.TreePath, coreLibOptions)),
+            .. projectFiles.Select(f => (f.Path, f.Path, f.Options)),
+            .. looseFiles.Select(f => (f, f, parseOptions)),
+            .. coreLibFiles.Select(f => (f.File, f.TreePath, coreLibOptions)),
         ];
         var parsed = new SyntaxTree[inputs.Count];
-        Parallel.For(0, inputs.Count, Driver.Parallelism.Options, i => parsed[i] = CSharpSyntaxTree.ParseText(inputs[i].Text, inputs[i].Options, path: inputs[i].Path));
-        for (var i = 0; i < projectFiles.Count; i++) s_parsed[inputs[i].Path] = parsed[i];
+        Parallel.For(0, inputs.Count, Driver.Parallelism.Options, i =>
+            parsed[i] = CSharpSyntaxTree.ParseText(File.ReadAllText(inputs[i].FilePath), inputs[i].Options, path: inputs[i].TreePath));
+        for (var i = 0; i < projectFiles.Count; i++) s_parsed[inputs[i].TreePath] = parsed[i];
         var loose = projectFiles.Count;
         List<SyntaxTree> trees = [.. settings.Files.Select(f => s_parsed.TryGetValue(Path.GetFullPath(f), out var tree) ? tree : parsed[loose++])];
         if (settings.GlobalUsings is { Length: > 0 } usings)
@@ -85,7 +86,8 @@ public static class RoslynFrontend
             specificDiagnosticOptions: new Dictionary<string, ReportDiagnostic> { ["CS8019"] = ReportDiagnostic.Suppress });
 
         var name = settings.AssemblyName ?? (settings.Files.Count > 0 ? Path.GetFileNameWithoutExtension(settings.Files[0]) : "program");
-        var compilation = CSharpCompilation.Create(name, trees, [.. FrameworkReferences(settings), .. settings.IlReferences, .. CoreLibFacadeFor(settings)], options);
+        var (frameworkRefs, facadeRefs) = ResolveReferences(settings);
+        var compilation = CSharpCompilation.Create(name, trees, [.. frameworkRefs, .. settings.IlReferences, .. facadeRefs], options);
         // ResourceManager.GetObject of preserialized TypeConverter strings (System.Drawing.Point from a .resx).
         if (settings.ProgramIl is null) compilation = ResourceConverters.Add(compilation, settings.ResourceTypes,
             compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions ?? parseOptions);
@@ -214,6 +216,8 @@ public static class RoslynFrontend
         var byPath = settings.Projects.ToDictionary(p => p.ProjectPath, StringComparer.Ordinal);
         var built = new Dictionary<string, ProjectBuild>(StringComparer.Ordinal);
         List<ProjectBuild> ordered = [];
+        var (frameworkRefs, facadeRefs) = ResolveReferences(settings);
+        var mergedFeatures = MergedFeatures(settings);
         foreach (var project in settings.Projects) Build(project);
         var result = new ProjectBuilds(ordered);
         s_projectBuilds = (settings, result);
@@ -222,10 +226,10 @@ public static class RoslynFrontend
         ProjectBuild Build(ProjectUnit project)
         {
             if (built.TryGetValue(project.ProjectPath, out var existing)) return existing;
-            List<MetadataReference> references = [.. FrameworkReferences(settings), .. settings.IlReferences, .. CoreLibFacadeFor(settings)];
+            List<MetadataReference> references = [.. frameworkRefs, .. settings.IlReferences, .. facadeRefs];
             foreach (var reference in project.References)
                 if (byPath.TryGetValue(reference, out var referenced)) references.Add(Build(referenced).Compilation.ToMetadataReference());
-            var parseOptions = ParseOptions(LanguageVersionOf(project.LanguageVersion), project.Defines, MergedFeatures(settings));
+            var parseOptions = ParseOptions(LanguageVersionOf(project.LanguageVersion), project.Defines, mergedFeatures);
             List<SyntaxTree> trees = [.. project.Files.Select(f => s_parsed[Path.GetFullPath(f)])];
             if (project.GlobalUsings is { Length: > 0 } usings)
                 trees.Add(CSharpSyntaxTree.ParseText(usings, parseOptions, path: "<global-usings>.g.cs"));
@@ -256,14 +260,38 @@ public static class RoslynFrontend
     /// </summary>
     public static ImmutableArray<Diagnostic> ProjectDiagnostics(FrontendSettings settings)
     {
-        var builder = ImmutableArray.CreateBuilder<Diagnostic>();
-        foreach (var build in BuildProjects(settings).Ordered)
+        var builds = BuildProjects(settings).Ordered;
+        var work = new List<(CSharpCompilation Compilation, SyntaxTree Tree)>();
+        var slices = new (int Start, int Count)[builds.Count];
+        for (var b = 0; b < builds.Count; b++)
         {
-            builder.AddRange(build.GeneratorDiagnostics);
-            foreach (var tree in build.Compilation.SyntaxTrees)
-                builder.AddRange(build.Compilation.GetSemanticModel(tree).GetDiagnostics());
+            var trees = builds[b].Compilation.SyntaxTrees;
+            slices[b] = (work.Count, trees.Length);
+            foreach (var tree in trees) work.Add((builds[b].Compilation, tree));
+        }
+        var perTree = new ImmutableArray<Diagnostic>[work.Count];
+        Parallel.For(0, work.Count, Driver.Parallelism.Options, i =>
+            perTree[i] = work[i].Compilation.GetSemanticModel(work[i].Tree).GetDiagnostics());
+        var builder = ImmutableArray.CreateBuilder<Diagnostic>();
+        for (var b = 0; b < builds.Count; b++)
+        {
+            builder.AddRange(builds[b].GeneratorDiagnostics);
+            var (start, count) = slices[b];
+            for (var i = 0; i < count; i++) builder.AddRange(perTree[start + i]);
         }
         return builder.ToImmutable();
+    }
+
+    private static (FrontendSettings Settings, ImmutableArray<MetadataReference> Framework, ImmutableArray<MetadataReference> Facades)? s_resolvedReferences;
+
+    private static (ImmutableArray<MetadataReference> Framework, ImmutableArray<MetadataReference> Facades) ResolveReferences(FrontendSettings settings)
+    {
+        if (s_resolvedReferences is { } cached && ReferenceEquals(cached.Settings, settings))
+            return (cached.Framework, cached.Facades);
+        var framework = FrameworkReferences(settings).ToImmutableArray();
+        var facades = settings.IlReferences.Count > 0 ? CoreLibFacade.For(settings.IlReferences, framework).ToImmutableArray() : [];
+        s_resolvedReferences = (settings, framework, facades);
+        return (framework, facades);
     }
 
     /// <summary>
@@ -285,10 +313,6 @@ public static class RoslynFrontend
         return all.Where(r => r is not PortableExecutableReference pe || !replaced.Contains(Path.GetFileNameWithoutExtension(pe.FilePath)))
             .Concat(TwinReference.For(settings.IlReferences, ReferenceAssemblies()));
     }
-
-    /// <summary>The System.Private.* facades (CoreLibFacade.cs) for implementation assemblies IL references name.</summary>
-    private static IEnumerable<MetadataReference> CoreLibFacadeFor(FrontendSettings settings) =>
-        settings.IlReferences.Count > 0 ? CoreLibFacade.For(settings.IlReferences, FrameworkReferences(settings).ToList()) : [];
 
     private static readonly Dictionary<string, ImmutableArray<MetadataReference>> s_frameworkReferences = new(StringComparer.OrdinalIgnoreCase);
 

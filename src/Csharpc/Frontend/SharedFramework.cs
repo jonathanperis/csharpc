@@ -14,8 +14,41 @@ namespace Csharpc.Frontend;
 /// </summary>
 public static class SharedFramework
 {
+    private sealed class IndexedAssembly
+    {
+        public PEReader Pe { get; }
+        public MetadataReader Metadata { get; }
+        public string AssemblyFullName { get; }
+        public Dictionary<(string Ns, string Name), TypeDefinitionHandle> Types { get; }
+        public Dictionary<(string Ns, string Name), string?> ExportedTo { get; }
+
+        public IndexedAssembly(PEReader pe, MetadataReader metadata)
+        {
+            Pe = pe;
+            Metadata = metadata;
+            AssemblyFullName = metadata.GetAssemblyDefinition().GetAssemblyName().FullName;
+            Types = new Dictionary<(string Ns, string Name), TypeDefinitionHandle>(metadata.TypeDefinitions.Count);
+            foreach (var handle in metadata.TypeDefinitions)
+            {
+                var type = metadata.GetTypeDefinition(handle);
+                if (type.GetDeclaringType().IsNil)
+                    Types.TryAdd((metadata.GetString(type.Namespace), metadata.GetString(type.Name)), handle);
+            }
+            ExportedTo = new Dictionary<(string Ns, string Name), string?>(metadata.ExportedTypes.Count);
+            foreach (var handle in metadata.ExportedTypes)
+            {
+                var exported = metadata.GetExportedType(handle);
+                var key = (metadata.GetString(exported.Namespace), metadata.GetString(exported.Name));
+                if (!ExportedTo.ContainsKey(key))
+                    ExportedTo[key] = exported.Implementation.Kind == HandleKind.AssemblyReference
+                        ? metadata.GetString(metadata.GetAssemblyReference((AssemblyReferenceHandle)exported.Implementation).Name)
+                        : null;
+            }
+        }
+    }
+
     private static readonly Lock s_lock = new();
-    private static readonly Dictionary<string, (PEReader Pe, MetadataReader Metadata)?> s_readers = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, IndexedAssembly?> s_readers = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<(string, string, string), string?> s_cache = [];
     private static string? s_directory;
     private static bool s_searched;
@@ -117,21 +150,10 @@ public static class SharedFramework
 
     private static string? Resolve(string assemblyName, string ns, string name, int depth)
     {
-        if (depth > 8 || Reader(assemblyName) is not { } reader) return null;
-        foreach (var handle in reader.TypeDefinitions)
-        {
-            var type = reader.GetTypeDefinition(handle);
-            if (type.GetDeclaringType().IsNil && reader.StringComparer.Equals(type.Name, name) && reader.StringComparer.Equals(type.Namespace, ns))
-                return reader.GetAssemblyDefinition().GetAssemblyName().FullName;
-        }
-        foreach (var handle in reader.ExportedTypes)
-        {
-            var exported = reader.GetExportedType(handle);
-            if (!reader.StringComparer.Equals(exported.Name, name) || !reader.StringComparer.Equals(exported.Namespace, ns)) continue;
-            if (exported.Implementation.Kind != HandleKind.AssemblyReference) return null;
-            var target = reader.GetAssemblyReference((AssemblyReferenceHandle)exported.Implementation);
-            return Resolve(reader.GetString(target.Name), ns, name, depth + 1);
-        }
+        if (depth > 8 || Assembly(assemblyName) is not { } asm) return null;
+        if (asm.Types.ContainsKey((ns, name))) return asm.AssemblyFullName;
+        if (asm.ExportedTo.TryGetValue((ns, name), out var target))
+            return target is null ? null : Resolve(target, ns, name, depth + 1);
         return null;
     }
 
@@ -155,21 +177,14 @@ public static class SharedFramework
 
     private static string[]? FindFields(string assemblyName, string ns, string name, int depth)
     {
-        if (depth > 8 || Reader(assemblyName) is not { } reader) return null;
-        foreach (var handle in reader.TypeDefinitions)
+        if (depth > 8 || Assembly(assemblyName) is not { } asm) return null;
+        if (asm.Types.TryGetValue((ns, name), out var handle))
         {
-            var type = reader.GetTypeDefinition(handle);
-            if (type.GetDeclaringType().IsNil && reader.StringComparer.Equals(type.Name, name) && reader.StringComparer.Equals(type.Namespace, ns))
-                return [.. type.GetFields().Select(f => reader.GetString(reader.GetFieldDefinition(f).Name))];
+            var reader = asm.Metadata;
+            return [.. reader.GetTypeDefinition(handle).GetFields().Select(f => reader.GetString(reader.GetFieldDefinition(f).Name))];
         }
-        foreach (var handle in reader.ExportedTypes)
-        {
-            var exported = reader.GetExportedType(handle);
-            if (!reader.StringComparer.Equals(exported.Name, name) || !reader.StringComparer.Equals(exported.Namespace, ns)) continue;
-            if (exported.Implementation.Kind != HandleKind.AssemblyReference) return null;
-            var target = reader.GetAssemblyReference((AssemblyReferenceHandle)exported.Implementation);
-            return FindFields(reader.GetString(target.Name), ns, name, depth + 1);
-        }
+        if (asm.ExportedTo.TryGetValue((ns, name), out var target))
+            return target is null ? null : FindFields(target, ns, name, depth + 1);
         return null;
     }
 
@@ -193,14 +208,14 @@ public static class SharedFramework
 
     private static TypeInterfaces? FindInterfaceSignatures(string assemblyName, string fullName, int depth)
     {
-        if (depth > 8 || Reader(assemblyName) is not { } reader) return null;
+        if (depth > 8 || Assembly(assemblyName) is not { } asm) return null;
+        var reader = asm.Metadata;
         var names = fullName.Split('+');
         var dot = names[0].LastIndexOf('.');
         var (ns, name) = dot < 0 ? ("", names[0]) : (names[0][..dot], names[0][(dot + 1)..]);
-        foreach (var handle in reader.TypeDefinitions)
+        if (asm.Types.TryGetValue((ns, name), out var handle))
         {
             var type = reader.GetTypeDefinition(handle);
-            if (!type.GetDeclaringType().IsNil || !reader.StringComparer.Equals(type.Name, name) || !reader.StringComparer.Equals(type.Namespace, ns)) continue;
             for (var i = 1; i < names.Length; i++)
             {
                 var nested = type.GetNestedTypes().Select(reader.GetTypeDefinition).Where(n => reader.StringComparer.Equals(n.Name, names[i])).ToList();
@@ -224,14 +239,8 @@ public static class SharedFramework
             return new TypeInterfaces(interfaces, assemblyName, variances);
         }
         if (names.Length > 1) return null; // a nested type is forwarded with its declaring type
-        foreach (var handle in reader.ExportedTypes)
-        {
-            var exported = reader.GetExportedType(handle);
-            if (!reader.StringComparer.Equals(exported.Name, name) || !reader.StringComparer.Equals(exported.Namespace, ns)) continue;
-            if (exported.Implementation.Kind != HandleKind.AssemblyReference) return null;
-            var target = reader.GetAssemblyReference((AssemblyReferenceHandle)exported.Implementation);
-            return FindInterfaceSignatures(reader.GetString(target.Name), fullName, depth + 1);
-        }
+        if (asm.ExportedTo.TryGetValue((ns, name), out var target))
+            return target is null ? null : FindInterfaceSignatures(target, fullName, depth + 1);
         return null;
     }
 
@@ -273,10 +282,10 @@ public static class SharedFramework
         public MetadataTypeSig GetPinnedType(MetadataTypeSig elementType) => new MetadataUnsupported();
     }
 
-    private static MetadataReader? Reader(string assemblyName)
+    private static IndexedAssembly? Assembly(string assemblyName)
     {
-        if (s_readers.TryGetValue(assemblyName, out var cached)) return cached?.Metadata;
-        (PEReader Pe, MetadataReader Metadata)? entry = null;
+        if (s_readers.TryGetValue(assemblyName, out var cached)) return cached;
+        IndexedAssembly? entry = null;
         if (assemblyName.Length > 0 && assemblyName.IndexOfAny(['/', '\\', ':', '\0']) < 0 && !assemblyName.Contains("..", StringComparison.Ordinal)
             && Directory is { } dir && Path.Combine(dir, assemblyName + ".dll") is var path && File.Exists(path))
         {
@@ -286,7 +295,7 @@ public static class SharedFramework
             try
             {
                 pe = new PEReader(File.OpenRead(path));
-                if (pe.HasMetadata) entry = (pe, pe.GetMetadataReader());
+                if (pe.HasMetadata) entry = new IndexedAssembly(pe, pe.GetMetadataReader());
                 else pe.Dispose();
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException)
@@ -295,7 +304,7 @@ public static class SharedFramework
             }
         }
         s_readers[assemblyName] = entry;
-        return entry?.Metadata;
+        return entry;
     }
 
     private static string? Find()
