@@ -129,7 +129,7 @@ namespace CsharpcCoreLib
 
         // ---- initialization ----------------------------------------------------------------------------------------------------
         // Whether openssl.cnf names a default CipherString (then the shim's own default list is not applied).
-        private static void DetectCiphersuiteConfiguration()
+        private static bool DetectCiphersuiteConfiguration()
         {
             IntPtr ctx = SSL_CTX_new(TLS_method());
             if (ctx == IntPtr.Zero)
@@ -139,7 +139,7 @@ namespace CsharpcCoreLib
                 if (ctx == IntPtr.Zero)
                 {
                     ERR_clear_error();
-                    return;
+                    return false;
                 }
             }
             IntPtr ssl = SSL_new(ctx);
@@ -147,7 +147,7 @@ namespace CsharpcCoreLib
             {
                 ERR_clear_error();
                 SSL_CTX_free(ctx);
-                return;
+                return false;
             }
             int defaultCount = OPENSSL_sk_num(SSL_get_ciphers(ssl));
             SSL_free(ssl);
@@ -157,14 +157,14 @@ namespace CsharpcCoreLib
             {
                 ERR_clear_error();
                 SSL_CTX_free(ctx);
-                return;
+                return false;
             }
             ssl = SSL_new(ctx);
             if (ssl == IntPtr.Zero)
             {
                 ERR_clear_error();
                 SSL_CTX_free(ctx);
-                return;
+                return false;
             }
             int allCount = OPENSSL_sk_num(SSL_get_ciphers(ssl));
             SSL_free(ssl);
@@ -175,21 +175,21 @@ namespace CsharpcCoreLib
                 {
                     ERR_clear_error();
                     SSL_CTX_free(ctx);
-                    return;
+                    return false;
                 }
                 ssl = SSL_new(ctx);
                 if (ssl == IntPtr.Zero)
                 {
                     ERR_clear_error();
                     SSL_CTX_free(ctx);
-                    return;
+                    return false;
                 }
                 allCount = OPENSSL_sk_num(SSL_get_ciphers(ssl));
                 SSL_free(ssl);
                 if (allCount == defaultCount)
                 {
                     SSL_CTX_free(ctx);
-                    return;
+                    return true;
                 }
             }
             int configured;
@@ -199,14 +199,18 @@ namespace CsharpcCoreLib
             else
             {
                 ssl = SSL_new(ctx);
-                if (ssl != IntPtr.Zero)
+                if (ssl == IntPtr.Zero)
                 {
-                    int after = OPENSSL_sk_num(SSL_get_ciphers(ssl));
-                    SSL_free(ssl);
-                    Volatile.Write(ref g_config_specified_ciphersuites, allCount != after ? 1 : 0);
+                    ERR_clear_error();
+                    SSL_CTX_free(ctx);
+                    return false;
                 }
+                int after = OPENSSL_sk_num(SSL_get_ciphers(ssl));
+                SSL_free(ssl);
+                Volatile.Write(ref g_config_specified_ciphersuites, allCount != after ? 1 : 0);
             }
             SSL_CTX_free(ctx);
+            return true;
         }
 
         [RuntimeExport("CryptoNative_EnsureLibSslInitialized", Trigger + "CryptoNative_EnsureLibSslInitialized")]
@@ -215,11 +219,8 @@ namespace CsharpcCoreLib
             EnsureOpenSslInitialized();
             if (Volatile.Read(ref s_sslInitDone) == 0)
                 lock (s_sslInitLock)
-                    if (Volatile.Read(ref s_sslInitDone) == 0)
-                    {
-                        DetectCiphersuiteConfiguration();
+                    if (Volatile.Read(ref s_sslInitDone) == 0 && DetectCiphersuiteConfiguration())
                         Volatile.Write(ref s_sslInitDone, 1);
-                    }
         }
 
         [RuntimeExport("CryptoNative_SslV2_3Method", Trigger + "CryptoNative_SslV2_3Method")]

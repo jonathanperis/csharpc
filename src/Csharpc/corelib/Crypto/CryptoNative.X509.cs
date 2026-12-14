@@ -337,8 +337,21 @@ namespace CsharpcCoreLib
             IntPtr leaf = X509_STORE_CTX_get0_cert(ctx);
             IntPtr untrusted = X509_STORE_CTX_get0_untrusted(ctx);
             IntPtr store = X509_STORE_CTX_get0_store(ctx);
+            // Detach any owned leafDup before cleanup runs the ex-data destructor so re-init never uses a freed cert.
+            IntPtr ownedLeaf = g_x509_store_ctx_leaf_index >= 0 ? X509_STORE_CTX_get_ex_data(ctx, g_x509_store_ctx_leaf_index) : IntPtr.Zero;
+            if (ownedLeaf != IntPtr.Zero) X509_STORE_CTX_set_ex_data(ctx, g_x509_store_ctx_leaf_index, IntPtr.Zero);
             X509_STORE_CTX_cleanup(ctx);
-            return X509StoreCtxInit(ctx, store, leaf, untrusted);
+            int initOk = X509StoreCtxInit(ctx, store, leaf, untrusted);
+            if (ownedLeaf != IntPtr.Zero)
+            {
+                if (initOk == 0 || X509_STORE_CTX_set_ex_data(ctx, g_x509_store_ctx_leaf_index, ownedLeaf) == 0)
+                {
+                    if (initOk != 0) X509_STORE_CTX_cleanup(ctx);
+                    X509_free(ownedLeaf);
+                    return 0;
+                }
+            }
+            return initOk;
         }
 
         [RuntimeExport("CryptoNative_X509StoreCtxRebuildChain", Trigger + "CryptoNative_X509StoreCtxRebuildChain")]
@@ -646,8 +659,12 @@ namespace CsharpcCoreLib
                 X509_free(leafDup);
                 return 0;
             }
-            if (g_x509_store_ctx_leaf_index >= 0)
-                X509_STORE_CTX_set_ex_data(storeCtx, g_x509_store_ctx_leaf_index, leafDup);
+            if (g_x509_store_ctx_leaf_index < 0 || X509_STORE_CTX_set_ex_data(storeCtx, g_x509_store_ctx_leaf_index, leafDup) == 0)
+            {
+                X509_STORE_CTX_cleanup(storeCtx);
+                X509_free(leafDup);
+                return 0;
+            }
             return initOk;
         }
 

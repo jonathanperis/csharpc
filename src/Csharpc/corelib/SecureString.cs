@@ -177,9 +177,26 @@ namespace CsharpcCoreLib
             fixed (char* ptr = _chars)
             {
                 const uint CP_ACP = 0, WC_NO_BEST_FIT_CHARS = 0x400;
-                int n = _length == 0 ? 0 : WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, ptr, _length, null, 0, null, null);
+                uint flags = WC_NO_BEST_FIT_CHARS;
+                int n = 0;
+                if (_length > 0)
+                {
+                    n = WideCharToMultiByte(CP_ACP, flags, ptr, _length, null, 0, null, null);
+                    if (n == 0)
+                    {
+                        // Retry without WC_NO_BEST_FIT_CHARS (required when CP_ACP is UTF-8 / 65001).
+                        flags = 0;
+                        n = WideCharToMultiByte(CP_ACP, 0, ptr, _length, null, 0, null, null);
+                        if (n == 0) throw new InvalidOperationException("WideCharToMultiByte failed.");
+                    }
+                }
                 byte* dest = (byte*)(coTaskMem ? Marshal.AllocCoTaskMem(n + 1) : Marshal.AllocHGlobal(n + 1));
-                if (n != 0) WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, ptr, _length, dest, n, null, null);
+                if (n > 0 && WideCharToMultiByte(CP_ACP, flags, ptr, _length, dest, n, null, null) == 0)
+                {
+                    if (coTaskMem) Marshal.FreeCoTaskMem((IntPtr)dest);
+                    else Marshal.FreeHGlobal((IntPtr)dest);
+                    throw new InvalidOperationException("WideCharToMultiByte failed.");
+                }
                 dest[n] = 0;
                 return (IntPtr)dest;
             }
