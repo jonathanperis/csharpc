@@ -168,18 +168,6 @@ bool csrt_type_is_instance(TypeObject* t, void* obj) {
     return obj && mt_is_assignable(((csrt_Object*)obj)->mt, t->target);
 }
 
-/// CoreIntrinsics.IsTypeAssignableTo: classes and interfaces (no variance, no value-type rules).
-bool csrt_type_is_assignable(TypeObject* from, TypeObject* to) {
-    if (!from || !to) { csrt_throw_null_reference(); return false; }
-    return mt_is_assignable(from->target, to->target);
-}
-
-/// CoreIntrinsics.IsInterfaceTypeObject.
-bool csrt_type_is_interface(TypeObject* t) {
-    if (!t) { csrt_throw_null_reference(); return false; }
-    return (t->target->flags & CSRT_MT_INTERFACE) != 0;
-}
-
 // ============================================================================================
 // Type metadata: System.Type reflection over the compile-time tables
 // ============================================================================================

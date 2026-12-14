@@ -588,7 +588,7 @@ jobs:
         if: needs.setup.outputs.publish_nuget_org != 'true'
         run: |
           echo "nuget.org publish skipped: only v* tags publish there (main goes to GitHub Releases, Packages and GHCR)."
-          echo "Policy: Jonathanperis/csharpc-release → release.yml, no environment, vars.NUGET_USER."
+          echo "Policy: jonathanperis/csharpc → release.yml, no environment, vars.NUGET_USER."
 
   # nuget.org can't delete packages, only unlist them (hidden from search and from floating installs such as
   # `dotnet tool install --prerelease`). Trusted Publishing's key comes from this workflow file only, so the

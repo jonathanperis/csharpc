@@ -21,7 +21,7 @@ jobs:
   # job ends, so the deploy job always finds it. In one job, deploy-pages sometimes ran before the artifact's metadata was
   # visible ("No artifacts named github-pages were found") and the run had to be retried.
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -58,7 +58,7 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Deploy to GitHub Pages
         id: deployment

@@ -251,8 +251,6 @@ void* csrt_native_library_get_export(void* handle, const char* entry, bool throw
     return symbol;
 }
 
-void csrt_native_library_free(void* handle) { (void)handle; /* libraries stay loaded, like .NET's default */ }
-
 // ---------------------------------------------------------------------------------------------
 // Legacy [DllImport] string marshalling: NUL-terminated native copies, freed by the stub after the
 // call. Encodings (ModuleCodeGen.StringAnsi/Utf16/Utf8): Ansi is the system ANSI code page on
@@ -349,9 +347,6 @@ csrt_String* csrt_string_new_from_utf16(const uint16_t* chars, int32_t length) {
     if (length) memcpy(s->chars, chars, 2 * (size_t)length);
     return s;
 }
-
-/// Address of a string's first char (pinning: the GC never moves objects).
-const uint16_t* csrt_string_chars(csrt_String* s) { return s ? s->chars : NULL; }
 
 // Environment.ExitCode: the process exit status when Main returns void (main shim reads it).
 static int s_exit_code;

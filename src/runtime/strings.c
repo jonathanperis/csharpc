@@ -1,7 +1,6 @@
 // csrt strings: the string primitives the C runtime itself needs (ordinal comparison for
 // string.Compare(..., StringComparison.Ordinal) in bclmisc.c, hashing for records and dictionaries).
-// The System.String / System.Char / StringBuilder library surface is C# in the corelib
-// (src/Csharpc/corelib/StringOps.cs, StringBuilder.cs; ADR 0008).
+// The System.String / System.Char / StringBuilder library surface lives in the C# corelib and upstream IL.
 #include "csrt.h"
 
 #include <stdlib.h>

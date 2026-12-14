@@ -31,7 +31,7 @@ esac
 
 api="https://api.github.com/repos/${REPO}/releases"
 if [[ -z $VERSION ]]; then
-  # The newest v* release (prereleases included: csharpc's first tags are -spike). Not the rolling
+  # The newest v* release (prereleases included: csharpc's first tags are -alpha). Not the rolling
   # latest-main build, whose assets aren't named by a version.
   tag="$(curl -fsSL "$api" | sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p' | head -1 || true)"
   if [[ -z $tag ]]; then

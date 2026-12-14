@@ -3378,8 +3378,6 @@ bool csrt_objc_initialize(void (*begin_end)(void), int (*is_referenced)(void*), 
     return first;
 }
 
-bool csrt_objc_initialized(void) { return objc.initialized; }
-
 /// Whether the object's class is tracked and has a finalizer (what CreateReferenceTrackingHandle requires).
 bool csrt_objc_is_tracked_type(void* obj) {
     return (((csrt_Object*)obj)->mt->flags & CSRT_MT_TRACKED_REFERENCE) != 0;
@@ -3486,7 +3484,6 @@ static void objc_sweep_entries(void) {
 // ones call through function pointers would make the wasm exception lowering treat the collector, and so every
 // allocation, as able to throw: ExceptionLowering.cs.)
 bool csrt_objc_initialize(void (*begin_end)(void), int (*is_referenced)(void*), void (*entered_finalization)(void*)) { (void)begin_end; (void)is_referenced; (void)entered_finalization; return false; }
-bool csrt_objc_initialized(void) { return false; }
 bool csrt_objc_is_tracked_type(void* obj) { (void)obj; return false; }
 void* csrt_objc_tagged_memory(void* obj, int32_t handle) { (void)obj; (void)handle; return NULL; }
 void csrt_objc_release_handle(void* obj) { (void)obj; }

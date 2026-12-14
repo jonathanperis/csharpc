@@ -769,16 +769,6 @@ void* csrt_exception_capture_trace(void* exception) {
     return trace_copy(trace, trace_count(trace));
 }
 
-// obj.GetType().Name / .FullName, folded by the compiler (no System.Type objects yet).
-csrt_String* csrt_object_type_name(void* obj, bool full) {
-    if (!obj) csrt_throw_null_reference();
-    const char* name = csrt_mt_name(((csrt_Object*)obj)->mt);
-    if (!full)
-        for (const char* p = name; *p; p++)
-            if (*p == '.' || *p == '+') name = p + 1;
-    return csrt_string_from_utf8(name);
-}
-
 // ---------------------------------------------------------------------------------------------
 // Throwing
 // ---------------------------------------------------------------------------------------------
@@ -860,12 +850,6 @@ static void eh_forget(csrt_Exception* e) {
     e->eh_frame = NULL;
 }
 
-static bool eh_is_instance_of(void* exception, const csrt_MethodTable* type) {
-    for (const csrt_MethodTable* mt = ((csrt_Object*)exception)->mt; mt; mt = mt->base)
-        if (mt == type) return true;
-    return false;
-}
-
 _Noreturn static void eh_fatal(const char* what) {
     fflush(stdout);
     fprintf(stderr, "csharpc runtime: internal error: %s" CSRT_NEWLINE, what);
@@ -883,6 +867,12 @@ const csrt_EhTry csrt_eh_barrier = { 1, { &s_catch_all } };
 const csrt_EhClause csrt_eh_iterator_clause = { CSRT_EH_CLAUSE_MAGIC, NULL, NULL, NULL };
 
 #ifdef __wasm__
+static bool eh_is_instance_of(void* exception, const csrt_MethodTable* type) {
+    for (const csrt_MethodTable* mt = ((csrt_Object*)exception)->mt; mt; mt = mt->base)
+        if (mt == type) return true;
+    return false;
+}
+
 void csrt_eh_push_barrier(csrt_EhFrame* frame) {
     frame->owner = &csrt_eh_barrier;
     csrt_eh_push(frame);
@@ -1415,9 +1405,6 @@ void csrt_throw_out_of_memory(const char* message) {
 }
 void csrt_throw_negate_overflow(void) {
     csrt_throw_object(new_exception(&csrt_MT_System_OverflowException, "Negating the minimum value of a twos complement number is invalid."));
-}
-void csrt_throw_invalid_cast(void) {
-    csrt_throw_object(new_exception(&csrt_MT_System_InvalidCastException, "Specified cast is not valid."));
 }
 void csrt_throw_array_type_mismatch(void) {
     csrt_throw_object(new_exception(&csrt_MT_System_ArrayTypeMismatchException, "Attempted to access an element as a type incompatible with the array."));

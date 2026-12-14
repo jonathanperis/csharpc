@@ -342,14 +342,12 @@ static class Rules
         Add("DebugProvider.cs", F("debug-provider", ClPure, "delete", "port of System.Diagnostics.DebugProvider", "NONE"));
         Add("EnumRuntime.cs", F("enum-runtime", ClContract, "keep", "Enum.Parse/IsDefined with a run-time Type: needs the run-time enum member table (reflection metadata)", "REFLECT"));
         Add("Dynamic/DynamicObjects.cs", F("dynamic", ClGlue, "keep", "the calls the compile-time `dynamic` binder makes (ADR 0019); upstream's meta-object path builds expression trees", "NONE"));
-        Add(Above("numerics", "System.Numerics.BigInteger over uint[]: C# port of what was C; upstream's BigInteger is managed", "GENMATH"));
         Add("BigNum.cs", F("numbers", ClPure, "delete", "fixed-capacity bignum for float formatting/parsing; upstream's Number.BigInteger replaces it", "NONE"));
         Add("BinaryIntegerSupport.cs", F("numbers", ClPure, "delete", "IBinaryInteger<T>.ReadBigEndian for the primitives: managed upstream", "GENMATH"));
         Add("DecimalOps.cs", F("numbers", ClPure, "delete", "decimal arithmetic (formerly decimal.c): upstream's DecCalc is managed", "LAYOUT,GENMATH"));
         Add("Number.cs", Numbers);
         Add("Number.Formatting.cs", Numbers);
         Add("Number.Parsing.cs", Numbers);
-        Add("Number.Parsing.Culture.cs", Numbers);
         Add("OrdinalCasing.cs", F("culture", ClPure, "delete", "OrdinalIgnoreCase comparison over the invariant simple case mapping: managed upstream (Ordinal, OrdinalCasing)", "ICU"));
         Add("SpanSearch.cs", Span);
         Add("RuntimeSpans.cs", Span);
@@ -359,46 +357,20 @@ static class Rules
         Add("Reflection/MemberLookup.cs", Reflection);
         Add("Reflection/ObjectArrayDelegates.cs", F("reflection", ClContract, "keep", "NativeAOT's DynamicDelegateAugments for System.Linq.Expressions (ModuleCodeGen.ObjectArrayDelegates.cs)", "REFLECT"));
         Add("UnicodeData.g.cs", F("unicode-data", ClData, "keep", "generated invariant simple case tables (tools/unicode) behind OrdinalCasing; Char and String members come from IL (upstream-types/System.String.txt)", "NONE"));
-        Add("Globalization/BidiData.g.cs", F("unicode-data", ClData, "keep", "generated bidi table (tools/unicode); replaced when CharUnicodeInfo comes from IL", "NONE"));
-        Add("Globalization/GraphemeData.g.cs", F("unicode-data", ClData, "keep", "generated grapheme table (tools/unicode); replaced when StringInfo/GraphemeBreak come from IL", "NONE"));
-        Add("Globalization/BidiData.cs", F("unicode-data", ClData, "keep", "bidi category lookup over the generated table", "NONE"));
-        Add("Text/Latin1BestFit.cs", F("encoding-data", ClData, "delete", "Latin1 encoder best-fit fallback and its table, ported verbatim from upstream", "NONE"));
-        Add("Regex/RegexCaseEquivalences.Data.cs", F("regex", ClData, "delete", "generated casing-equivalence table of System.Text.RegularExpressions", "AB187"));
-        Add("Regex/RegexCharClass.Tables.cs", F("regex", ClData, "delete", "generated Unicode category/block tables of System.Text.RegularExpressions", "AB187"));
-        Add("Globalization/IcuLocaleData.cs", F("icu-locale-data", ClData, "delete", "port of upstream's IcuLocaleData (LCID, code page and geo-id tables of 864 cultures; csharpc adds lazily built index caches); comes with CultureData from IL", "ICU"));
         Add("Globalization/Interop.Globalization.cs", F("os-boundary", ClGlue, "delete", "port of upstream's Interop.ICU/Locale/Calendar/Casing/Collation/Normalization/Idna.cs binding the linked shim; upstream's IL carries the same imports", "ICU"));
         Add("Globalization/GlobalizationMode.cs", F("culture", ClPure, "delete", "port of GlobalizationMode (invariant vs ICU)", "ICU,APPCTX"));
         Add("Globalization/GlobalizationSupport.cs", F("globalization-glue", ClGlue, "keep", "csharpc's links between the ported globalization code and the corelib (Ordinal, casing)", "NONE"));
         Add("Globalization/GlobalizationHelpers.cs", F("globalization-glue", ClGlue, "delete", "stand-ins for internals the ported code calls", "ICU"));
         Add("Globalization/SR.cs", F("resources", ClPure, "delete", "SR resource-string accessor for the ported globalization code", "RES"));
         Add("Globalization/CultureStrings.cs", F("globalization-glue", ClGlue, "delete", "culture name strings for the ported code", "ICU"));
-        Add("Globalization/DateTimeParse.cs", F("datetime", ClPure, "delete", "DateTime.Parse (6 373 lines): verbatim port of upstream's DateTimeParse", "ICU,RES"));
-        Add("Globalization/DateTimeFormat.cs", F("datetime", ClPure, "delete", "DateTime formatting: port of upstream's DateTimeFormat", "ICU,RES"));
-        Add("Globalization/TimeSpanParse.cs", F("datetime", ClPure, "delete", "TimeSpan.Parse: port of upstream's TimeSpanParse; reads NumberFormatInfo/DateTimeFormatInfo of the current culture", "ICU"));
-        Add("Globalization/DateOnlyTimeOnlyCulture.cs", F("datetime", ClPure, "delete", "DateOnly/TimeOnly parsing with a culture: port of upstream", "ICU"));
-        Add("Globalization/DateTimeFormatInfoScanner.cs", F("culture", ClPure, "delete", "port of DateTimeFormatInfoScanner", "ICU"));
-        Add("Globalization/CalendricalCalculationsHelper.cs", Calendars);
-        Add("Globalization/GregorianCalendarHelper.cs", Calendars);
-        Add("Globalization/HebrewNumber.cs", Calendars);
-        Add("Globalization/InvariantModeCasing.cs", F("culture", ClPure, "delete", "port of InvariantModeCasing", "NONE"));
-        Add("Globalization/SurrogateCasing.cs", F("culture", ClPure, "delete", "port of SurrogateCasing", "NONE"));
-        foreach (var p in new[] { "Globalization/CalendarData.cs", "Globalization/CalendarData.Icu.cs", "Globalization/CalendarData.Unix.cs", "Globalization/CalendarData.Windows.cs",
-                                  "Globalization/CompareInfo.Icu.cs", "Globalization/CompareInfo.Invariant.cs", "Globalization/CultureData.cs", "Globalization/CultureData.Icu.cs",
-                                  "Globalization/CultureData.Unix.cs", "Globalization/CultureData.Windows.cs", "Globalization/CultureInfo.Unix.cs",
-                                  "Globalization/HijriCalendar.Unix.cs", "Globalization/IdnMapping.Icu.cs", "Globalization/JapaneseCalendar.Icu.cs", "Globalization/TextInfo.Icu.cs" })
-            Add(p, Culture);
         foreach (var p in new[] { "Tasks/AsyncGate.cs" }) Add(p, F("task-support", ClGlue, "keep", "WaitAsync-less stand-in used by streams (no SemaphoreSlim.WaitAsync yet)", "TASK"));
         foreach (var p in new[] { "Tasks/TaskCompletionChecks.cs", "Tasks/TaskExceptions.cs", "Tasks/TaskFactoryMembers.cs", "Tasks/TaskFactoryOps.cs", "Tasks/TaskState.cs", "Tasks/WaitTimeouts.cs" })
             Add(p, TaskT);
         Add("Tasks/ParallelForEach.cs", Above("parallel", "Parallel.ForEach over enumerables and partitioners", "TASK,THREAD"));
         Add("IO/ConsoleKeysWindows.cs", osGlue);
-        Add("IO/FileStatus.cs", IoPure);
         Add("IO/FileSystemWatcher.Linux.cs", Above("io-asm", "FileSystemWatcher over inotify: a port of upstream's Linux implementation", "SYSNATIVE,THREAD"));
-        Add("IO/PathSpans.cs", IoPure);
-        Add("IO/PathWindows.cs", IoPure);
         Add("IO/Posix.cs", osGlue);
         Add("IO/Win32.cs", osGlue);
-        Add("Net/UriRelative.cs", Above("uri", "System.Uri's relative-URI half, ported from upstream", "ICU,RES"));
         return d;
     }
 

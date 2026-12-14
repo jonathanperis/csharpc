@@ -95,15 +95,14 @@ jobs:
       - name: Self-compile and compare (${{ matrix.opt }})
         run: SELFHOST_LOG="$PWD/selfhost.log" tools/bootstrap/selfhost.sh ${{ matrix.opt }} 2>&1 | tee selfhost-summary.log; grep -q " 0 failed" selfhost-summary.log
 
-      # One sample per known cause (tools/bootstrap/native-known-failures.txt): where the native compiler's IR and
-      # diagnostics differ from the managed one's.
+      # Diagnostic diff on failure: where the native compiler's IR and diagnostics differ from the managed one's.
       - name: Where the native compiler differs
-        if: always() && matrix.opt == '-O0'
+        if: failure() && matrix.opt == '-O0'
         continue-on-error: true
         run: NATIVE_DIFF_DIR="$PWD/native-diff" tools/bootstrap/native-diff.sh -O0 414_stack_trace_lines 305_regex_generated 322_json_source_gen 730_pinvoke_static_constructor 2>&1 | tee native-diff.log
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && matrix.opt == '-O0'
+        if: failure() && matrix.opt == '-O0'
         with:
           name: native-diff
           path: |
