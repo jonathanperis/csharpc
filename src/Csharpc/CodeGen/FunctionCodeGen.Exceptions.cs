@@ -30,6 +30,10 @@ public sealed partial class FunctionCodeGen
 
     private LLVMTypeRef LandingPadType => L.Struct(L.Ptr, L.I32);
 
+    /// <summary>Marks a conditional branch to a cold throw/failure block with LLVM !prof branch_weights (1 / 2000).</summary>
+    internal void MarkBranchUnlikely(LLVMValueRef branch, bool trueIsCold = true) =>
+        Native.LLVMSetMetadata(branch, _m.ProfMetadataKind, _m.BranchWeightsUnlikely(trueIsCold));
+
     // ======================================================================================
     // Region queries
     // ======================================================================================

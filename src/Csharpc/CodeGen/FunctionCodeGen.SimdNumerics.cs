@@ -78,7 +78,8 @@ public sealed partial class FunctionCodeGen
             {
                 var bad = NewBlock("numerics.lane.bad");
                 var ok = NewBlock("numerics.lane.ok");
-                _b.CondBr(_b.ICmp(LLVMIntPredicate.ULT, index, L.ConstInt(index.Type, leaves.Count)), ok, bad);
+                var br = _b.CondBr(_b.ICmp(LLVMIntPredicate.ULT, index, L.ConstInt(index.Type, leaves.Count)), ok, bad);
+                MarkBranchUnlikely(br, trueIsCold: false);
                 _b.PositionAtEnd(bad);
                 // (Vector4's is a full vector, which RyuJIT expands with its range-check helper: no parameter name)
                 ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values."
@@ -254,12 +255,19 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef SplatBits(SimdElement e, long bits) =>
         Raw(Splat(_b.Cast(LLVMOpcode.BitCast, L.ConstInt(e.Bits == 32 ? L.I32 : L.I64, bits), e.Llvm), e));
 
-    /// <summary>The lanes added pairwise ((a0 + a1) + (a2 + a3)), as the hardware's horizontal add (DPPS, FADDP) does.</summary>
+    /// <summary>The lanes added pairwise ((a0 + a1) + (a2 + a3)), as the hardware's horizontal add (DPPS, FADDP) does. Integer addition wraps identically in any order, so llvm.vector.reduce.add lets LLVM emit psadbw/addv.</summary>
     private LLVMValueRef PairwiseSum(LLVMValueRef typed, SimdElement e)
     {
+        if (!e.IsFloat)
+        {
+            if (e.Count == 1) return _b.ExtractElement(typed, L.ConstInt(L.I32, 0));
+            var vector = VectorOf(e);
+            var f = _m.Intrinsic($"llvm.vector.reduce.add.v{e.Count}i{e.Bits}", e.Llvm, vector);
+            return _b.Call(f.Type, f.Fn, [typed]);
+        }
         var lanes = Enumerable.Range(0, e.Count).Select(i => _b.ExtractElement(typed, L.ConstInt(L.I32, i))).ToList();
         while (lanes.Count > 1)
-            lanes = [.. Enumerable.Range(0, lanes.Count / 2).Select(i => _b.BinOp(e.IsFloat ? LLVMOpcode.FAdd : LLVMOpcode.Add, lanes[2 * i], lanes[2 * i + 1]))];
+            lanes = [.. Enumerable.Range(0, lanes.Count / 2).Select(i => _b.BinOp(LLVMOpcode.FAdd, lanes[2 * i], lanes[2 * i + 1]))];
         return lanes[0];
     }
 
@@ -327,8 +335,24 @@ public sealed partial class FunctionCodeGen
             return Select(pickX, x, y);
         }
         // MinNumber/MaxNumber: IEEE 754 minimumNumber/maximumNumber: a NaN operand gives the other, -0 is smaller than +0.
+        // On arm64, FMINNM/FMAXNM match .NET 11 (RyuJIT emits AdvSimd.MinNumber/MaxNumber directly: -0 < +0, quiet NaN yields the other,
+        // two NaNs yield the first); emitted as pure inline asm because LLVM 18's llvm.minnum/maxnum and llvm.aarch64.neon.fminnm/fmaxnm
+        // constant-fold (+0, -0) with unspecified sign (matching IEEE 754-2008 minNum rather than 2019 minimumNumber).
         LLVMValueRef Number(bool min)
         {
+            if (_m.Types.Target.IsAArch64)
+            {
+                var vector = VectorOf(e);
+                var instruction = min ? "fminnm" : "fmaxnm";
+                var text = e.Count == 1
+                    ? $"{instruction} ${{0:d}}, ${{1:d}}, ${{2:d}}"
+                    : $"{instruction} $0.{e.Count}{(e.Bits == 64 ? "d" : "s")}, $1.{e.Count}{(e.Bits == 64 ? "d" : "s")}, $2.{e.Count}{(e.Bits == 64 ? "d" : "s")}";
+                var fnType = L.FunctionType(vector, vector, vector);
+                var call = _b.Call(fnType, InlineAssembly(fnType, text, "=w,w,w"), [Typed(0), Typed(1)]);
+                foreach (var attr in (ReadOnlySpan<string>)["memory", "nounwind", "willreturn"])
+                    Native.LLVMAddCallSiteAttribute(call, uint.MaxValue, Native.LLVMCreateEnumAttribute(L.Ref, Native.LLVMGetEnumAttributeKindForName(attr, (nuint)attr.Length), 0));
+                return Raw(call);
+            }
             var r = min ? Minimum(a[0], a[1]) : Maximum(a[0], a[1]);
             r = Select(IsNaNMask(a[0], e), a[1], r);
             return Select(IsNaNMask(a[1], e), a[0], r);

@@ -380,7 +380,7 @@ public sealed partial class FunctionCodeGen
             // the object's interface map, like an interface call (InterfaceDispatch).
             if (method.IsGenericMethod) throw CompileError.Unsupported($"delegate to generic interface method '{method}'", method);
             var itf = method.ContainingType;
-            var index = ModuleCodeGen.InterfaceSlotIndex(itf, method);
+            var index = _m.InterfaceSlotIndex(itf, method);
             if (_m.IsCanonDependent(itf))
             {
                 var handle = SharedHandleOf(SharedHandle.Interface, itf)!.Value;

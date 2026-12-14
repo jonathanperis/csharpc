@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Csharpc.Llvm;
 using Microsoft.CodeAnalysis;
 
@@ -21,7 +22,7 @@ public sealed partial class ModuleCodeGen
     {
         public required ClassLayout Layout { get; init; }
         public required LLVMValueRef Global { get; init; }
-        public List<(INamedTypeSymbol Interface, List<IMethodSymbol> Members)> Interfaces { get; } = [];
+        public List<(INamedTypeSymbol Interface, IReadOnlyList<IMethodSymbol> Members)> Interfaces { get; } = [];
         public HashSet<int> RequestedSlots { get; } = [];
         public HashSet<(int Interface, int Slot)> RequestedInterfaceSlots { get; } = [];
     }
@@ -53,6 +54,28 @@ public sealed partial class ModuleCodeGen
     // Per generic definition: the dispatched slots, indexed like InterfaceEntries.
     private readonly Dictionary<INamedTypeSymbol, Keyed<int>> _dispatchedSlotsByKey = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, string?> _interfaceDispatchKeys = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, ImmutableArray<IMethodSymbol>> _interfaceSlots = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, IReadOnlyList<IMethodSymbol>> _interfaceSlotsList = new(SymbolEqualityComparer.Default);
+
+    private uint _profKind;
+    private LLVMValueRef _unlikelyTrueProf;
+    private LLVMValueRef _unlikelyFalseProf;
+
+    internal uint ProfMetadataKind => _profKind != 0 ? _profKind : _profKind = Native.LLVMGetMDKindIDInContext(Llvm.Ref, "prof", 4);
+
+    internal LLVMValueRef BranchWeightsUnlikely(bool trueIsCold)
+    {
+        _ = ProfMetadataKind;
+        ref var cached = ref (trueIsCold ? ref _unlikelyTrueProf : ref _unlikelyFalseProf);
+        if (cached.IsNull)
+        {
+            var tag = Native.LLVMMDStringInContext2(Llvm.Ref, "branch_weights", 14);
+            var wTrue = Native.LLVMValueAsMetadata(Llvm.ConstUInt(Llvm.I32, trueIsCold ? 1u : 2000u));
+            var wFalse = Native.LLVMValueAsMetadata(Llvm.ConstUInt(Llvm.I32, trueIsCold ? 2000u : 1u));
+            cached = Native.LLVMMetadataAsValue(Llvm.Ref, Native.LLVMMDNodeInContext2(Llvm.Ref, [tag, wTrue, wFalse], 3));
+        }
+        return cached;
+    }
 
     /// <summary>
     /// Items of one generic interface definition indexed by <see cref="InterfaceDispatchKey"/> (#93: programs have thousands of

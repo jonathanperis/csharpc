@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 
 namespace Csharpc.Frontend.Il;
@@ -50,18 +51,27 @@ public sealed class IlAssemblySet : IDisposable
         ImplementationTwin.Prepare(images);
         foreach (var (path, bytes) in images)
         {
-            var pe = new PEReader(ImmutableArray.Create(bytes));
-            if (!pe.HasMetadata) throw new InvalidOperationException($"'{path}' is not a .NET assembly");
-            // ReadyToRun images (the shared framework) carry native code next to complete IL (ILLibrary);
-            // C++/CLI mixed-mode assemblies have native method bodies instead.
-            if (pe.PEHeaders.CorHeader is { } cor && (cor.Flags & (CorFlags.ILOnly | CorFlags.ILLibrary)) == 0)
-                throw new InvalidOperationException($"'{path}' contains native code (mixed-mode / C++/CLI assembly); not supported by csharpc");
-            var reader = pe.GetMetadataReader();
-            if (!reader.IsAssembly) throw new InvalidOperationException($"'{path}' is a module, not an assembly");
-            if (IsReferenceAssembly(reader))
-                throw new InvalidOperationException($"'{path}' is a reference assembly (no method bodies); reference the implementation assembly instead");
-            var reference = MetadataReference.CreateFromImage(bytes, filePath: path);
-            set._assemblies.Add(new IlAssembly(path, pe, reader, reference));
+            var image = ImmutableCollectionsMarshal.AsImmutableArray(bytes);
+            var pe = new PEReader(image);
+            try
+            {
+                if (!pe.HasMetadata) throw new InvalidOperationException($"'{path}' is not a .NET assembly");
+                // ReadyToRun images (the shared framework) carry native code next to complete IL (ILLibrary);
+                // C++/CLI mixed-mode assemblies have native method bodies instead.
+                if (pe.PEHeaders.CorHeader is { } cor && (cor.Flags & (CorFlags.ILOnly | CorFlags.ILLibrary)) == 0)
+                    throw new InvalidOperationException($"'{path}' contains native code (mixed-mode / C++/CLI assembly); not supported by csharpc");
+                var reader = pe.GetMetadataReader();
+                if (!reader.IsAssembly) throw new InvalidOperationException($"'{path}' is a module, not an assembly");
+                if (IsReferenceAssembly(reader))
+                    throw new InvalidOperationException($"'{path}' is a reference assembly (no method bodies); reference the implementation assembly instead");
+                var reference = MetadataReference.CreateFromImage(image, filePath: path);
+                set._assemblies.Add(new IlAssembly(path, pe, reader, reference));
+            }
+            catch
+            {
+                pe.Dispose();
+                throw;
+            }
         }
         return set;
     }
@@ -207,7 +217,9 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     internal Dictionary<IMethodSymbol, IlMethodBody> DecodedBodies { get; } = new(SymbolEqualityComparer.Default);
 
     private Dictionary<string, IAssemblySymbol> _referenced = [];
-    private Dictionary<int, ISymbol>? _byToken;
+    private readonly Dictionary<int, ISymbol?> _byToken = [];
+    private readonly HashSet<TypeDefinitionHandle> _indexedTypes = [];
+    private bool _allTokensIndexed;
     private readonly Dictionary<EntityHandle, INamedTypeSymbol> _typeRefs = [];
     private readonly Dictionary<(TypeSpecificationHandle, IlGenericContext), IlType> _typeSpecs = [];
     private readonly Dictionary<(EntityHandle, IlGenericContext), ISymbol> _members = [];
@@ -228,7 +240,9 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         Compilation = compilation;
         Symbol = symbol;
         _referenced = referenced;
-        _byToken = null;
+        _byToken.Clear();
+        _indexedTypes.Clear();
+        _allTokensIndexed = false;
         _typeRefs.Clear();
         _typeSpecs.Clear();
         _members.Clear();
@@ -289,21 +303,20 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     public void Dispose() => Pe.Dispose();
 
     // ======================================================================================
-    // Definitions: token -> symbol
+    // Definitions: token -> symbol (resolved lazily per declaring type)
     // ======================================================================================
 
-    private Dictionary<int, ISymbol> ByToken => _byToken ??= IndexTokens();
-
-    private Dictionary<int, ISymbol> IndexTokens()
+    private void EnsureAllTokensIndexed()
     {
-        var index = new Dictionary<int, ISymbol>();
+        if (_allTokensIndexed) return;
+        _allTokensIndexed = true;
         void AddType(INamedTypeSymbol type)
         {
-            if (type.MetadataToken != 0) index[type.MetadataToken] = type;
+            if (type.MetadataToken != 0) _byToken[type.MetadataToken] = type;
             foreach (var member in type.GetMembers())
             {
                 if (member is INamedTypeSymbol nested) AddType(nested);
-                else if (member.MetadataToken != 0) index.TryAdd(member.MetadataToken, member);
+                else if (member.MetadataToken != 0) _byToken.TryAdd(member.MetadataToken, member);
             }
         }
         void AddNamespace(INamespaceSymbol ns)
@@ -313,10 +326,105 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
                 else if (member is INamedTypeSymbol type) AddType(type);
         }
         AddNamespace(Symbol.GlobalNamespace);
-        return index;
     }
 
-    public ISymbol? Definition(EntityHandle handle) => ByToken.GetValueOrDefault(MetadataTokens.GetToken(handle));
+    private INamedTypeSymbol? ResolveTypeDefinition(TypeDefinitionHandle typeHandle)
+    {
+        var token = MetadataTokens.GetToken(typeHandle);
+        if (_byToken.TryGetValue(token, out var cached)) return cached as INamedTypeSymbol;
+        var td = Reader.GetTypeDefinition(typeHandle);
+        var declaring = td.GetDeclaringType();
+        if (!declaring.IsNil)
+        {
+            var outer = ResolveTypeDefinition(declaring);
+            if (outer is null)
+            {
+                _byToken[token] = null;
+                return null;
+            }
+            INamedTypeSymbol? found = null;
+            foreach (var nested in outer.GetTypeMembers())
+            {
+                if (nested.MetadataToken != 0)
+                {
+                    _byToken[nested.MetadataToken] = nested;
+                    if (nested.MetadataToken == token) found = nested;
+                }
+            }
+            if (found is null) _byToken[token] = null;
+            return found;
+        }
+        var name = Reader.GetString(td.Name);
+        var ns = Reader.GetString(td.Namespace);
+        if (ns.Length == 0 && name == "<Module>")
+        {
+            _byToken[token] = null;
+            return null;
+        }
+        INamedTypeSymbol? symbol = null;
+        if (!name.Contains('.') && !name.Contains('+'))
+        {
+            var full = ns.Length > 0 ? ns + "." + name : name;
+            var candidate = Symbol.GetTypeByMetadataName(full);
+            if (candidate is not null && candidate.MetadataToken == token) symbol = candidate;
+        }
+        if (symbol is null)
+        {
+            var container = Symbol.GlobalNamespace;
+            if (ns.Length > 0)
+            {
+                foreach (var part in ns.Split('.'))
+                {
+                    INamespaceSymbol? next = null;
+                    foreach (var child in container.GetNamespaceMembers())
+                        if (child.Name == part) { next = child; break; }
+                    if (next is null) { container = null; break; }
+                    container = next;
+                }
+            }
+            if (container is not null)
+            {
+                foreach (var candidate in container.GetTypeMembers())
+                {
+                    if (candidate.MetadataToken == token) { symbol = candidate; break; }
+                }
+            }
+        }
+        _byToken[token] = symbol;
+        return symbol;
+    }
+
+    private void IndexTypeMembers(TypeDefinitionHandle typeHandle)
+    {
+        if (!_indexedTypes.Add(typeHandle)) return;
+        if (ResolveTypeDefinition(typeHandle) is not { } owner) return;
+        foreach (var member in owner.GetMembers())
+        {
+            if (member.MetadataToken == 0) continue;
+            if (member is INamedTypeSymbol) _byToken[member.MetadataToken] = member;
+            else _byToken.TryAdd(member.MetadataToken, member);
+        }
+    }
+
+    public ISymbol? Definition(EntityHandle handle)
+    {
+        var token = MetadataTokens.GetToken(handle);
+        if (_byToken.TryGetValue(token, out var cached)) return cached;
+        switch (handle.Kind)
+        {
+            case HandleKind.TypeDefinition:
+                return ResolveTypeDefinition((TypeDefinitionHandle)handle);
+            case HandleKind.MethodDefinition:
+                IndexTypeMembers(Reader.GetMethodDefinition((MethodDefinitionHandle)handle).GetDeclaringType());
+                return _byToken.TryGetValue(token, out var method) ? method : (_byToken[token] = null);
+            case HandleKind.FieldDefinition:
+                IndexTypeMembers(Reader.GetFieldDefinition((FieldDefinitionHandle)handle).GetDeclaringType());
+                return _byToken.TryGetValue(token, out var field) ? field : (_byToken[token] = null);
+            default:
+                EnsureAllTokensIndexed();
+                return _byToken.GetValueOrDefault(token);
+        }
+    }
 
     public TypeDefinitionHandle TypeHandle(INamedTypeSymbol type) =>
         MetadataTokens.TypeDefinitionHandle(MetadataTokens.GetRowNumber(MetadataTokens.EntityHandle(type.OriginalDefinition.MetadataToken)));
@@ -998,15 +1106,29 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     /// CsharpcCoreLib.Upstream.System.Numerics.BFloat16): one type to the program, so a signature naming either matches the other (a corelib
     /// contract member returning BFloat16, called by the slice's IL).
     /// </summary>
+    private static (IReadOnlyList<(string Real, string Slice)> Source, Dictionary<string, string> Map)? s_sliceTwinCache;
+
+    private static Dictionary<string, string> SliceTwinMap(IReadOnlyList<(string Real, string Slice)> entries)
+    {
+        if (s_sliceTwinCache is { } cached && ReferenceEquals(cached.Source, entries)) return cached.Map;
+        var map = new Dictionary<string, string>(entries.Count * 2, StringComparer.Ordinal);
+        foreach (var (real, slice) in entries)
+        {
+            map[real] = slice;
+            map[slice] = real;
+        }
+        s_sliceTwinCache = (entries, map);
+        return map;
+    }
+
     private static bool SliceTwins(INamedTypeSymbol a, INamedTypeSymbol b)
     {
-        if (a.Name != b.Name || (UpstreamSlice.Entries.Count == 0 && ImplementationTwin.Entries.Count == 0)) return false;
+        var entries = UpstreamSlice.Entries;
+        if (a.Name != b.Name || (entries.Count == 0 && ImplementationTwin.Entries.Count == 0)) return false;
         var (na, nb) = (FullMetadataName(a), FullMetadataName(b));
         // A reference-pack type and the implementation's of the same name (System.Uri of System.Runtime and of System.Private.Uri).
         if (na == nb && ImplementationTwin.Serves(na)) return true;
-        foreach (var (real, slice) in UpstreamSlice.Entries)
-            if ((real == na && slice == nb) || (real == nb && slice == na)) return true;
-        return false;
+        return entries.Count > 0 && SliceTwinMap(entries).TryGetValue(na, out var twin) && twin == nb;
     }
 
     private static string FullMetadataName(INamedTypeSymbol t) =>
