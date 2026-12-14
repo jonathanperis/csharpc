@@ -186,7 +186,7 @@ namespace CsharpcCoreLib.Globalization
                     case 'm':
                     case 'd':
                     case 'y': return DateTimeFormat.Format(dateTime, format, provider);
-                    default: throw new FormatException(SR.Format_InvalidString);
+                    default: throw new FormatException("Input string was not in a correct format.");
                 }
             }
             DateTimeFormat.IsValidCustomDateOnlyFormat(format.AsSpan(), throwOnError: true);
@@ -204,7 +204,7 @@ namespace CsharpcCoreLib.Globalization
                     case 'o': return DateTimeFormat.Format(dateTime, TimeOFormat, CultureInfo.InvariantCulture);
                     case 'r': return DateTimeFormat.Format(dateTime, TimeRFormat, CultureInfo.InvariantCulture);
                     case 't': return DateTimeFormat.Format(dateTime, format, provider);
-                    default: throw new FormatException(SR.Format_InvalidString);
+                    default: throw new FormatException("Input string was not in a correct format.");
                 }
             }
             DateTimeFormat.IsValidCustomTimeOnlyFormat(format.AsSpan(), throwOnError: true);

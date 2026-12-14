@@ -61,12 +61,19 @@ public sealed partial class ModuleCodeGen
     private readonly HashSet<(nint TargetMt, string Fn)> _virtualDelegateDescribed = [];
     private SyntaxNode? _reflectionSyntax;
 
+    private const uint MemberRiMask = RiPublicConstructors | RiNonPublicConstructors
+        | RiPublicMethods | RiNonPublicMethods
+        | RiPublicProperties | RiNonPublicProperties
+        | RiPublicFields | RiNonPublicFields
+        | RiPublicEvents | RiNonPublicEvents;
+
     private sealed class ReflectionEntry
     {
         public required ITypeSymbol Type;
         public required LLVMValueRef Mt;
         public uint Described;
         public uint Complete; // the Described kinds listed in full (the others: only members asked for by name)
+        public bool PublicParameterlessCtorDescribed; // DamPublicParameterlessConstructor (0x1) kept without full DamPublicConstructors (0x3)
         public HashSet<ISymbol> Listed = new(SymbolEqualityComparer.Default); // the constructors and methods listed so far
         public HashSet<ISymbol> ListedBackingFields = new(SymbolEqualityComparer.Default); // field-like events whose backing field is listed
         public List<MethodRecordData> Constructors = [], Methods = [];
@@ -479,19 +486,27 @@ public sealed partial class ModuleCodeGen
     {
         // Members listed by name first: list everything again in RuntimeType's order, then the named ones not
         // covered (a GetMethod("Name") on kinds still described by name only).
-        if (_reflectionEntries.TryGetValue(type, out var entry) && entry.Described != entry.Complete)
+        if (_reflectionEntries.TryGetValue(type, out var entry))
         {
-            entry.Constructors.Clear();
-            entry.Methods.Clear();
-            entry.Properties.Clear();
-            entry.Fields.Clear();
-            entry.Events.Clear();
-            entry.Listed.Clear();
-            entry.ListedBackingFields.Clear();
-            entry.Described = entry.Complete = 0;
-            Describe(type, kinds, null);
-            foreach (var (namedKinds, name) in _damNames.GetValueOrDefault(type) ?? []) Describe(type, namedKinds, name);
-            return;
+            var memberDescribed = entry.Described & MemberRiMask;
+            if (entry.PublicParameterlessCtorDescribed) memberDescribed &= ~RiPublicConstructors;
+            if (memberDescribed != (entry.Complete & MemberRiMask))
+            {
+                var nonMemberDescribed = entry.Described & ~MemberRiMask;
+                entry.Constructors.Clear();
+                entry.Methods.Clear();
+                entry.Properties.Clear();
+                entry.Fields.Clear();
+                entry.Events.Clear();
+                entry.Listed.Clear();
+                entry.ListedBackingFields.Clear();
+                entry.PublicParameterlessCtorDescribed = false;
+                entry.Described = nonMemberDescribed;
+                entry.Complete = 0;
+                Describe(type, kinds, null);
+                foreach (var (namedKinds, name) in _damNames.GetValueOrDefault(type) ?? []) Describe(type, namedKinds, name);
+                return;
+            }
         }
         Describe(type, kinds, null);
     }
@@ -771,7 +786,11 @@ public sealed partial class ModuleCodeGen
         }
         // Open definitions (typeof(Impl<>)) list no members: their instantiations do.
         if (named.IsDefinition && named.IsGenericType && !_nullabilityQueried) return;
-        uint wanted = ((kinds & DamPublicConstructors) != 0 ? RiPublicConstructors : 0) | ((kinds & DamNonPublicConstructors) != 0 ? RiNonPublicConstructors : 0)
+        // Distinguish PublicParameterlessConstructor (0x1) from PublicConstructors (0x3) so types annotated with
+        // only 0x1 keep only their parameterless public constructor rather than rooting all multi-arg constructors.
+        bool wantAllPublicCtors = (kinds & DamPublicConstructors) == DamPublicConstructors;
+        bool wantParamlessPublicCtor = !wantAllPublicCtors && (kinds & DamPublicParameterlessConstructor) != 0;
+        uint wanted = (wantAllPublicCtors ? RiPublicConstructors : 0) | ((kinds & DamNonPublicConstructors) != 0 ? RiNonPublicConstructors : 0)
             | ((kinds & DamPublicMethods) != 0 ? RiPublicMethods : 0) | ((kinds & DamNonPublicMethods) != 0 ? RiNonPublicMethods : 0)
             | ((kinds & DamPublicProperties) != 0 ? RiPublicProperties : 0) | ((kinds & DamNonPublicProperties) != 0 ? RiNonPublicProperties : 0)
             | ((kinds & DamPublicFields) != 0 ? RiPublicFields : 0) | ((kinds & DamNonPublicFields) != 0 ? RiNonPublicFields : 0)
@@ -780,17 +799,42 @@ public sealed partial class ModuleCodeGen
         // cost nothing otherwise. NoteEventsQueried replays what was marked before the first such call.
         if (!_eventsQueried) wanted &= ~(RiPublicEvents | RiNonPublicEvents);
         var added = wanted & ~entry.Complete;
-        if (name is null) added &= ~entry.Described;
-        if (added == 0) return;
+        if (name is null)
+        {
+            var alreadyDescribed = entry.Described;
+            if (entry.PublicParameterlessCtorDescribed) alreadyDescribed &= ~RiPublicConstructors;
+            added &= ~alreadyDescribed;
+        }
+        bool addParamlessPublicCtor = name is null && wantParamlessPublicCtor
+            && !entry.PublicParameterlessCtorDescribed && (entry.Complete & RiPublicConstructors) == 0;
+        if (added == 0 && !addParamlessPublicCtor) return;
+        if (name is null && (added & RiPublicConstructors) != 0 && entry.PublicParameterlessCtorDescribed)
+        {
+            // Upgrading from 0x1 to 0x3: remove the earlier parameterless entry so all public constructors stay in declaration order.
+            for (var i = entry.Constructors.Count - 1; i >= 0; i--)
+                if (entry.Constructors[i].Method is { IsStatic: false, DeclaredAccessibility: Accessibility.Public } prev)
+                {
+                    entry.Listed.Remove(prev);
+                    entry.Constructors.RemoveAt(i);
+                }
+            entry.PublicParameterlessCtorDescribed = false;
+        }
         entry.Described |= added;
         if (name is null) entry.Complete |= added;
+        if (addParamlessPublicCtor)
+        {
+            entry.PublicParameterlessCtorDescribed = true;
+            entry.Described |= RiPublicConstructors;
+        }
         bool Wanted(ISymbol member, uint publicBit, uint nonPublicBit) =>
             (added & (member.DeclaredAccessibility == Accessibility.Public ? publicBit : nonPublicBit)) != 0
             && (name is null || member.MetadataName == name) && !entry.Listed.Contains(member);
         foreach (var ctor in real.InstanceConstructors)
         {
             if (ctor.IsImplicitlyDeclared && real.IsValueType) continue; // a struct's default constructor isn't metadata
-            if (name is null && Wanted(ctor, RiPublicConstructors, RiNonPublicConstructors) && entry.Listed.Add(ctor))
+            bool keepCtor = name is null && (Wanted(ctor, RiPublicConstructors, RiNonPublicConstructors)
+                || (addParamlessPublicCtor && ctor.DeclaredAccessibility == Accessibility.Public && ctor.Parameters.IsEmpty && !entry.Listed.Contains(ctor)));
+            if (keepCtor && entry.Listed.Add(ctor))
                 entry.Constructors.Add(MethodRecord(ctor, invoker: true));
         }
         // The type initializer is a (static, private) constructor in metadata: GetConstructors(Static | NonPublic)
@@ -1997,20 +2041,26 @@ public sealed partial class ModuleCodeGen
     private LLVMTypeRef FieldRecordType => Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32);
     private LLVMTypeRef PropertyRecordType => Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32);
 
-    private LLVMValueRef PropertyRecordConstant(PropertyRecordData p)
+    private LLVMValueRef PropertyRecordConstant(PropertyRecordData p, Dictionary<MethodRecordData, LLVMValueRef> methodGlobals)
     {
-        LLVMValueRef Accessor(MethodRecordData? m) => m is null ? LlvmContext.Null(Llvm.Ptr)
-            : Module.AddGlobal("csharpc.reflection.accessor", MethodRecordType, MethodRecordConstant(m), constant: true, linkage: LLVMLinkage.Private);
-        return Llvm.ConstStruct(p.Name, Checked(p.Type, "property type"), Accessor(p.Getter), Accessor(p.Setter), AttributeArray(p.Attributes),
-            AttributeCount(p.Attributes), Llvm.ConstUInt(Llvm.I32, p.Flags));
+        return Llvm.ConstStruct(p.Name, Checked(p.Type, "property type"), AccessorRecordGlobal(p.Getter, methodGlobals), AccessorRecordGlobal(p.Setter, methodGlobals),
+            AttributeArray(p.Attributes), AttributeCount(p.Attributes), Llvm.ConstUInt(Llvm.I32, p.Flags));
     }
 
-    private LLVMValueRef EventRecordConstant(EventRecordData e)
+    private LLVMValueRef EventRecordConstant(EventRecordData e, Dictionary<MethodRecordData, LLVMValueRef> methodGlobals)
     {
-        LLVMValueRef Accessor(MethodRecordData? m) => m is null ? LlvmContext.Null(Llvm.Ptr)
-            : Module.AddGlobal("csharpc.reflection.accessor", MethodRecordType, MethodRecordConstant(m), constant: true, linkage: LLVMLinkage.Private);
-        return Llvm.ConstStruct(e.Name, Checked(e.Declaring, "event declaring type"), Checked(e.Type, "event handler type"), Accessor(e.Add), Accessor(e.Remove), Accessor(e.Raise),
+        return Llvm.ConstStruct(e.Name, Checked(e.Declaring, "event declaring type"), Checked(e.Type, "event handler type"),
+            AccessorRecordGlobal(e.Add, methodGlobals), AccessorRecordGlobal(e.Remove, methodGlobals), AccessorRecordGlobal(e.Raise, methodGlobals),
             AttributeArray(e.Attributes), AttributeCount(e.Attributes), Llvm.ConstUInt(Llvm.I32, e.Flags), Llvm.ConstUInt(Llvm.I32, e.EventAttributes), Llvm.ConstInt(Llvm.I32, 0));
+    }
+
+    private LLVMValueRef AccessorRecordGlobal(MethodRecordData? m, Dictionary<MethodRecordData, LLVMValueRef> methodGlobals)
+    {
+        if (m is null) return LlvmContext.Null(Llvm.Ptr);
+        if (methodGlobals.TryGetValue(m, out var existing)) return existing;
+        var g = Module.AddGlobal("csharpc.reflection.accessor", MethodRecordType, MethodRecordConstant(m), constant: true, linkage: LLVMLinkage.Private);
+        Native.LLVMSetUnnamedAddress(g, 2);
+        return methodGlobals[m] = g;
     }
 
     private LLVMValueRef ConstTable(string name, LLVMTypeRef entryType, IReadOnlyList<LLVMValueRef> entries)
@@ -2231,6 +2281,9 @@ public sealed partial class ModuleCodeGen
         FinishMemberRecords();
         FinishAssemblyReferences();
         LLVMValueRef Header(LLVMValueRef array, int count) => Llvm.ConstStruct(Llvm.ConstInt(Llvm.I64, count), array);
+        var sharedPtrs = new ReflectionPointerPool(this);
+        var compressedTables = new List<(LLVMValueRef TableGlobal, long EntryCount, string Prefix, byte[] Raw)>();
+        var uncompressedMethodGlobals = new Dictionary<MethodRecordData, LLVMValueRef>(ReferenceEqualityComparer.Instance);
         if (!_reflectionTable.IsNull)
         {
             var hasTypeInfo = !_typeInfoTable.IsNull ? _typeInfoRecords.Select(r => r.Fields[0].Handle).ToHashSet() : null;
@@ -2250,7 +2303,11 @@ public sealed partial class ModuleCodeGen
                 }
                 kept.Add(e);
             }
-            if (!TryEmitCompressedReflectionTable(kept))
+            if (TryPrepareCompressedReflectionTable(kept, sharedPtrs) is { } reflRaw)
+            {
+                compressedTables.Add((_reflectionTable, kept.Count, "csharpc.reflection", reflRaw));
+            }
+            else
             {
                 var entries = new List<LLVMValueRef>(kept.Count);
                 foreach (var e in kept)
@@ -2258,10 +2315,12 @@ public sealed partial class ModuleCodeGen
                     var mt = Checked(e.Mt, "method table of " + e.Type);
                     var ctors = ConstTable("csharpc.reflection.ctors", MethodRecordType, e.Constructors.Select(MethodRecordConstant).ToList());
                     var methods = ConstTable("csharpc.reflection.methods", MethodRecordType, e.Methods.Select(MethodRecordConstant).ToList());
-                    var properties = ConstTable("csharpc.reflection.properties", PropertyRecordType, e.Properties.Select(PropertyRecordConstant).ToList());
+                    for (var i = 0; i < e.Methods.Count; i++)
+                        uncompressedMethodGlobals.TryAdd(e.Methods[i], Native.LLVMConstInBoundsGEP2(MethodRecordType, methods, [Llvm.ConstInt(Llvm.I32, i)], 1));
+                    var properties = ConstTable("csharpc.reflection.properties", PropertyRecordType, e.Properties.Select(p => PropertyRecordConstant(p, uncompressedMethodGlobals)).ToList());
                     var fields = ConstTable("csharpc.reflection.fields", FieldRecordType, e.Fields.Select(f => Llvm.ConstStruct(f.Name, Checked(f.Declaring, "field declaring type"),
                         Checked(f.Type, "field type"), f.Get, f.Set, AttributeArray(f.Attributes), AttributeCount(f.Attributes), Llvm.ConstUInt(Llvm.I32, f.FieldAttributes))).ToList());
-                    var events = ConstTable("csharpc.reflection.events", EventRecordType, e.Events.Select(EventRecordConstant).ToList());
+                    var events = ConstTable("csharpc.reflection.events", EventRecordType, e.Events.Select(ev => EventRecordConstant(ev, uncompressedMethodGlobals)).ToList());
                     entries.Add(Llvm.ConstStruct(mt, ctors, methods, AttributeArray(e.Attributes), properties,
                         Llvm.ConstInt(Llvm.I32, e.Constructors.Count), Llvm.ConstInt(Llvm.I32, e.Methods.Count), AttributeCount(e.Attributes),
                         Llvm.ConstUInt(Llvm.I32, e.Described), Llvm.ConstInt(Llvm.I32, e.Properties.Count), Llvm.ConstInt(Llvm.I32, e.Fields.Count), fields,
@@ -2277,28 +2336,38 @@ public sealed partial class ModuleCodeGen
                 ConstTable("csharpc.delegatesignature.parameters", Llvm.Ptr, s.Parameters), Llvm.ConstInt(Llvm.I32, s.Parameters.Count), Llvm.ConstInt(Llvm.I32, 0))).ToList();
             Native.LLVMSetInitializer(_delegateSignatureTable, Header(ConstTable("csharpc.delegatesignatures.entries", DelegateSignatureType, entries), entries.Count));
         }
-        if (!_delegateMethodTable.IsNull && !TryEmitCompressedDelegateMethodTable())
+        if (!_delegateMethodTable.IsNull)
         {
-            var entries = new List<LLVMValueRef>();
-            foreach (var (fn, record) in _delegateMethods.Values)
+            if (TryPrepareCompressedDelegateMethodTable(sharedPtrs) is { } delRaw)
+                compressedTables.Add((_delegateMethodTable, _delegateMethods.Count, "csharpc.delegatemethods", delRaw));
+            else
             {
-                var global = Module.AddGlobal("csharpc.reflection.method", MethodRecordType, MethodRecordConstant(record), constant: true, linkage: LLVMLinkage.Private);
-                entries.Add(Llvm.ConstStruct(Checked(Module.GetFunction(fn), "delegate function of " + record.Method), global));
+                var entries = new List<LLVMValueRef>();
+                foreach (var (fn, record) in _delegateMethods.Values)
+                {
+                    var global = AccessorRecordGlobal(record, uncompressedMethodGlobals);
+                    entries.Add(Llvm.ConstStruct(Checked(Module.GetFunction(fn), "delegate function of " + record.Method), global));
+                }
+                Native.LLVMSetInitializer(_delegateMethodTable, Header(ConstTable("csharpc.delegatemethods.entries", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), entries), entries.Count));
             }
-            Native.LLVMSetInitializer(_delegateMethodTable, Header(ConstTable("csharpc.delegatemethods.entries", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), entries), entries.Count));
         }
-        if (!_virtualDelegateMethodTable.IsNull && !TryEmitCompressedVirtualDelegateMethodTable())
+        if (!_virtualDelegateMethodTable.IsNull)
         {
-            var entries = new List<LLVMValueRef>();
-            var recordGlobals = new Dictionary<MethodRecordData, LLVMValueRef>(ReferenceEqualityComparer.Instance);
-            foreach (var (targetMt, fn, record) in _virtualDelegateMethods.Values)
+            if (TryPrepareCompressedVirtualDelegateMethodTable(sharedPtrs) is { } vdelRaw)
+                compressedTables.Add((_virtualDelegateMethodTable, _virtualDelegateMethods.Count, "csharpc.virtualdelegatemethods", vdelRaw));
+            else
             {
-                if (!recordGlobals.TryGetValue(record, out var global))
-                    recordGlobals[record] = global = Module.AddGlobal("csharpc.reflection.method", MethodRecordType, MethodRecordConstant(record), constant: true, linkage: LLVMLinkage.Private);
-                entries.Add(Llvm.ConstStruct(targetMt, Checked(Module.GetFunction(fn), "virtual delegate function of " + record.Method), global));
+                var entries = new List<LLVMValueRef>();
+                foreach (var (targetMt, fn, record) in _virtualDelegateMethods.Values)
+                {
+                    var global = AccessorRecordGlobal(record, uncompressedMethodGlobals);
+                    entries.Add(Llvm.ConstStruct(targetMt, Checked(Module.GetFunction(fn), "virtual delegate function of " + record.Method), global));
+                }
+                Native.LLVMSetInitializer(_virtualDelegateMethodTable, Header(ConstTable("csharpc.virtualdelegatemethods.entries", Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr), entries), entries.Count));
             }
-            Native.LLVMSetInitializer(_virtualDelegateMethodTable, Header(ConstTable("csharpc.virtualdelegatemethods.entries", Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr), entries), entries.Count));
         }
+        if (compressedTables.Count > 0)
+            EmitCompressedReflectionTables(sharedPtrs, compressedTables);
         if (!_defaultMemberTable.IsNull)
         {
             var entries = new List<LLVMValueRef>();
