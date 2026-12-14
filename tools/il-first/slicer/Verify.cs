@@ -105,22 +105,32 @@ static class Verify
         bool sawHostedStackTraceHidden = false;
         int checkedTypeAttrs = 0;
 
+        void CheckTypeRef(Mono.Cecil.TypeReference tr, string where, string attrName)
+        {
+            if (tr is null || tr is Mono.Cecil.GenericParameter) return;
+            if (tr is GenericInstanceType git)
+            {
+                CheckTypeRef(git.ElementType, where, attrName);
+                foreach (var ga in git.GenericArguments) CheckTypeRef(ga, where, attrName);
+                return;
+            }
+            if (tr is Mono.Cecil.TypeSpecification spec) { CheckTypeRef(spec.ElementType, where, attrName); return; }
+            checkedTypeAttrs++;
+            var name = tr.FullName.Replace('/', '+');
+            if (tr.Scope == mod)
+            {
+                if (!localTypes.Contains(name))
+                    errors.Add($"un-rewritten/missing same-module CA typeof({name}) on {where} [{attrName}]");
+                if (attrName == "DynamicDependencyAttribute" && name == "CsharpcCoreLib.Upstream.System.Diagnostics.Tracing.CounterPayload")
+                    sawDynamicDependencyCounterPayload = true;
+            }
+        }
+
         void CheckTypeArg(CustomAttributeArgument arg, string where, string attrName)
         {
             if (arg.Value is CustomAttributeArgument nested) { CheckTypeArg(nested, where, attrName); return; }
             if (arg.Value is CustomAttributeArgument[] arr) { foreach (var item in arr) CheckTypeArg(item, where, attrName); return; }
-            if (arg.Value is Mono.Cecil.TypeReference tr)
-            {
-                checkedTypeAttrs++;
-                var name = tr.FullName.Replace('/', '+');
-                if (tr.Scope == mod)
-                {
-                    if (!localTypes.Contains(name))
-                        errors.Add($"un-rewritten/missing same-module CA typeof({name}) on {where} [{attrName}]");
-                    if (attrName == "DynamicDependencyAttribute" && name == "CsharpcCoreLib.Upstream.System.Diagnostics.Tracing.CounterPayload")
-                        sawDynamicDependencyCounterPayload = true;
-                }
-            }
+            if (arg.Value is Mono.Cecil.TypeReference tr) CheckTypeRef(tr, where, attrName);
         }
 
         void CheckProvider(Mono.Cecil.ICustomAttributeProvider prov, string where)

@@ -106,6 +106,10 @@ sealed class Emitter
     TypeReference AttributeType(TypeReference t)
     {
         if (t is null) return null;
+        if (t is GenericParameter gp)
+            return _hostedTypeArity > 0
+                ? Positional(gp.Type == GenericParameterType.Type ? gp.Position : gp.Position + _hostedTypeArity, GenericParameterType.Method)
+                : Positional(gp.Position, gp.Type);
         if (t is TypeDefinition d) return _types.TryGetValue(d, out var copied) ? copied : StopType(d);
         if (t is TypeSpecification)
         {
@@ -492,35 +496,38 @@ sealed class Emitter
             {
                 var nm = _methods[m];
                 _hostedTypeArity = shift;
-                nm.ReturnType = Type(m.ReturnType);
-                CopyReturnMetadata(m, nm);
-                // An instance member: `this` (a value type's receiver address, a string itself) becomes the first parameter, so the body's
-                // ldarg.0 still reads it and the other arguments keep their numbers (BodiesOf maps the named ones).
-                if (m.HasThis)
+                try
                 {
-                    var receiver = Type(stop);
-                    if (shift > 0)
+                    nm.ReturnType = Type(m.ReturnType);
+                    CopyReturnMetadata(m, nm);
+                    // An instance member: `this` (a value type's receiver address, a string itself) becomes the first parameter, so the body's
+                    // ldarg.0 still reads it and the other arguments keep their numbers (BodiesOf maps the named ones).
+                    if (m.HasThis)
                     {
-                        var inst = new GenericInstanceType(receiver);
-                        for (int i = 0; i < shift; i++) inst.GenericArguments.Add(Positional(i, GenericParameterType.Method));
-                        receiver = inst;
+                        var receiver = Type(stop);
+                        if (shift > 0)
+                        {
+                            var inst = new GenericInstanceType(receiver);
+                            for (int i = 0; i < shift; i++) inst.GenericArguments.Add(Positional(i, GenericParameterType.Method));
+                            receiver = inst;
+                        }
+                        nm.Parameters.Add(new ParameterDefinition("this", ParameterAttributes.None, stop.IsValueType ? new ByReferenceType(receiver) : receiver));
                     }
-                    nm.Parameters.Add(new ParameterDefinition("this", ParameterAttributes.None, stop.IsValueType ? new ByReferenceType(receiver) : receiver));
+                    foreach (var p in m.Parameters) nm.Parameters.Add(CopyParameter(p));
+                    foreach (var (g, i) in stop.GenericParameters.Concat(m.GenericParameters).Select((g, i) => (g, i)))
+                    {
+                        if (i < nm.GenericParameters.Count && nm.GenericParameters[i].Constraints.Count == 0)
+                            foreach (var c in g.Constraints) nm.GenericParameters[i].Constraints.Add(new GenericParameterConstraint(Type(c.ConstraintType)));
+                        if (i < nm.GenericParameters.Count)
+                            CopyAttributes(g, nm.GenericParameters[i], $"{stop.FullName}::{m.Name}<{g.Name}>");
+                    }
+                    CopyAttributes(m, nm, $"{stop.FullName}::{m.Name}");
+                    var paramOffset = m.HasThis ? 1 : 0;
+                    foreach (var (p, i) in m.Parameters.Select((p, i) => (p, i)))
+                        CopyAttributes(p, nm.Parameters[i + paramOffset], $"{stop.FullName}::{m.Name}({p.Name})");
+                    CopyAttributes(m.MethodReturnType, nm.MethodReturnType, $"{stop.FullName}::{m.Name}(return)");
                 }
-                foreach (var p in m.Parameters) nm.Parameters.Add(CopyParameter(p));
-                foreach (var (g, i) in stop.GenericParameters.Concat(m.GenericParameters).Select((g, i) => (g, i)))
-                {
-                    if (i < nm.GenericParameters.Count && nm.GenericParameters[i].Constraints.Count == 0)
-                        foreach (var c in g.Constraints) nm.GenericParameters[i].Constraints.Add(new GenericParameterConstraint(Type(c.ConstraintType)));
-                    if (i < nm.GenericParameters.Count)
-                        CopyAttributes(g, nm.GenericParameters[i], $"{stop.FullName}::{m.Name}<{g.Name}>");
-                }
-                _hostedTypeArity = 0;
-                CopyAttributes(m, nm, $"{stop.FullName}::{m.Name}");
-                var paramOffset = m.HasThis ? 1 : 0;
-                foreach (var (p, i) in m.Parameters.Select((p, i) => (p, i)))
-                    CopyAttributes(p, nm.Parameters[i + paramOffset], $"{stop.FullName}::{m.Name}({p.Name})");
-                CopyAttributes(m.MethodReturnType, nm.MethodReturnType, $"{stop.FullName}::{m.Name}(return)");
+                finally { _hostedTypeArity = 0; }
             }
         }
     }
