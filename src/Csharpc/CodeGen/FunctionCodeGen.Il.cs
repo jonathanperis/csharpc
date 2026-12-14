@@ -600,7 +600,7 @@ public sealed partial class FunctionCodeGen
             return _b.Cast(LLVMOpcode.SExt, value, slotLlvmType);
         if (slotLlvmType.IsPointer && valueType.IsInteger)
         {
-            if (valueType.IntWidth < T.NativeInt.IntWidth) value = _b.Cast(LLVMOpcode.SExt, value, T.NativeInt);
+            if (valueType.IntWidth < T.NativeInt.IntWidth) value = _b.Cast(LLVMOpcode.ZExt, value, T.NativeInt);
             return _b.Cast(LLVMOpcode.IntToPtr, value, slotLlvmType);
         }
         if (slotLlvmType.IsInteger && valueType.IsPointer && slotLlvmType.IntWidth >= T.NativeInt.IntWidth)
