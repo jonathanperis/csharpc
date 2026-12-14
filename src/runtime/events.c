@@ -20,6 +20,7 @@
 
 #if defined(CSRT_RUNTIME_EVENTS) && !defined(__wasi__)
 #include "csrt_pthread.h"
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -63,18 +64,34 @@ typedef struct {
     uint64_t id;                // 0: free slot
     uint64_t keywords;
     uint32_t level;             // 0 (LogAlways): every level
+    uint32_t waiters;           // threads currently inside csrt_ev_wait on this slot (slot cannot be reused while > 0)
     size_t budget, used;        // bytes queued at most / now (events past the budget are dropped, as a full EventPipe buffer drops them)
     Record *head, *tail;
-    Record* current;            // the event GetNextEvent handed out last (its payload is the caller's until the next call)
     bool signaled;
-    pthread_cond_t ready;
+    pthread_cond_t ready;       // initialized once via s_sessions_once; never value-overwritten
     SessionInfo info;
 } Session;
 
 static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t s_sessions_once = PTHREAD_ONCE_INIT;
 static Session s_sessions[MAX_SESSIONS];
 static uint64_t s_next_id;
+// The event csrt_ev_next last handed out on the calling dispatcher thread; kept alive across concurrent
+// csrt_ev_session_disable until the dispatcher asks for the next event or waits again.
+static _Thread_local Record* tl_current;
 uint64_t csrt_ev_keywords[CSRT_EV_LEVELS];  // per level 1..5: the keywords some session wants at that level (read without the lock)
+
+static void init_sessions(void) {
+#if defined(__APPLE__) || defined(_WIN32)
+    for (int i = 0; i < MAX_SESSIONS; i++) pthread_cond_init(&s_sessions[i].ready, NULL);
+#else
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    for (int i = 0; i < MAX_SESSIONS; i++) pthread_cond_init(&s_sessions[i].ready, &attr);
+    pthread_condattr_destroy(&attr);
+#endif
+}
 
 static int64_t monotonic_ns(void) {
     struct timespec ts;
@@ -118,14 +135,20 @@ static Session* find_locked(uint64_t id) {
 }
 
 uint64_t csrt_ev_session_enable(uint64_t keywords, uint32_t level, uint32_t buffer_mb) {
+    pthread_once(&s_sessions_once, init_sessions);
     pthread_mutex_lock(&s_lock);
     Session* s = NULL;
     for (int i = 0; i < MAX_SESSIONS && !s; i++)
-        if (s_sessions[i].id == 0) s = &s_sessions[i];
+        if (s_sessions[i].id == 0 && s_sessions[i].waiters == 0) s = &s_sessions[i];
     if (!s) { pthread_mutex_unlock(&s_lock); return 0; }  // as EventPipe answers past its session limit
-    pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
-    *s = (Session){ .id = ++s_next_id, .keywords = keywords, .level = level,
-                    .budget = (size_t)(buffer_mb ? buffer_mb : 1) << 20, .ready = ready };
+    if (++s_next_id == 0) ++s_next_id;
+    s->id = s_next_id;
+    s->keywords = keywords;
+    s->level = level;
+    s->budget = (size_t)(buffer_mb ? buffer_mb : 1) << 20;
+    s->used = 0;
+    s->head = s->tail = NULL;
+    s->signaled = false;
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     // FILETIME: 100-ns intervals since 1601-01-01 UTC.
@@ -139,14 +162,16 @@ uint64_t csrt_ev_session_enable(uint64_t keywords, uint32_t level, uint32_t buff
 }
 
 void csrt_ev_session_disable(uint64_t id) {
+    pthread_once(&s_sessions_once, init_sessions);
     pthread_mutex_lock(&s_lock);
     Session* s = find_locked(id);
     if (s) {
         for (Record* r = s->head; r;) { Record* next = r->next; free(r); r = next; }
-        free(s->current);
-        pthread_cond_broadcast(&s->ready);
         s->id = 0;
-        s->head = s->tail = s->current = NULL;
+        s->head = s->tail = NULL;
+        s->used = 0;
+        s->signaled = false;
+        pthread_cond_broadcast(&s->ready);
         recompute_locked();
     }
     pthread_mutex_unlock(&s_lock);
@@ -161,6 +186,8 @@ int32_t csrt_ev_session_info(uint64_t id, void* out) {
 }
 
 int32_t csrt_ev_next(uint64_t id, void* out) {
+    free(tl_current);
+    tl_current = NULL;
     pthread_mutex_lock(&s_lock);
     Session* s = find_locked(id);
     Record* r = s ? s->head : NULL;
@@ -168,8 +195,10 @@ int32_t csrt_ev_next(uint64_t id, void* out) {
         s->head = r->next;
         if (!s->head) s->tail = NULL;
         s->used -= sizeof *r + r->length;
-        free(s->current);
-        s->current = r;
+    }
+    pthread_mutex_unlock(&s_lock);
+    if (r) {
+        tl_current = r;
         EventInstance* e = out;
         memset(e, 0, sizeof *e);
         e->provider_id = CSRT_EV_RUNTIME_PROVIDER;
@@ -179,29 +208,40 @@ int32_t csrt_ev_next(uint64_t id, void* out) {
         e->payload = (intptr_t)r->payload;
         e->payload_length = r->length;
     }
-    pthread_mutex_unlock(&s_lock);
     return r != NULL;
 }
 
 int32_t csrt_ev_wait(uint64_t id, int32_t timeout_ms) {
+    free(tl_current);
+    tl_current = NULL;
+    pthread_once(&s_sessions_once, init_sessions);
     pthread_mutex_lock(&s_lock);
     Session* s = find_locked(id);
     bool woke = false;
     if (s) {
-        if (!s->head && !s->signaled) {
-            if (timeout_ms < 0) pthread_cond_wait(&s->ready, &s_lock);
-            else {
-                struct timespec deadline;
-                clock_gettime(CLOCK_REALTIME, &deadline);
-                deadline.tv_sec += timeout_ms / 1000;
-                deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000;
-                if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }
-                pthread_cond_timedwait(&s->ready, &s_lock, &deadline);
+        s->waiters++;
+        int64_t deadline_ns = timeout_ms >= 0 ? monotonic_ns() + (int64_t)timeout_ms * 1000000LL : 0;
+        while (s->id == id && !s->head && !s->signaled) {
+            if (timeout_ms < 0) {
+                pthread_cond_wait(&s->ready, &s_lock);
+            } else {
+                int64_t rem_ns = deadline_ns - monotonic_ns();
+                if (rem_ns <= 0) break;
+#if defined(__APPLE__) || defined(_WIN32)
+                struct timespec rel = { (time_t)(rem_ns / 1000000000LL), (long)(rem_ns % 1000000000LL) };
+                int rc = pthread_cond_timedwait_relative_np(&s->ready, &s_lock, &rel);
+#else
+                struct timespec abs_ts = { (time_t)(deadline_ns / 1000000000LL), (long)(deadline_ns % 1000000000LL) };
+                int rc = pthread_cond_timedwait(&s->ready, &s_lock, &abs_ts);
+#endif
+                if (rc == ETIMEDOUT) break;
             }
         }
-        s = find_locked(id);
-        woke = s && (s->head || s->signaled);
-        if (s) s->signaled = false;
+        s->waiters--;
+        if (s->id == id) {
+            woke = s->head != NULL || s->signaled;
+            s->signaled = false;
+        }
     }
     pthread_mutex_unlock(&s_lock);
     return woke;

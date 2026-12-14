@@ -391,27 +391,40 @@ static void enqueue_flow_opts(intptr_t kind, void* a, void* b, void* flow, bool 
     if (prefer_local && tl_worker_id >= 0) {
         if (local_push(&s_local_queues[tl_worker_id], kind, a, b, flow)) return;
     }
+    csrt_Array* spare = NULL;
     pthread_mutex_lock(&s_qlock);
     if (!s_pool_started) pool_start_locked();
-    int64_t cap = s_queue ? s_queue->length / 4 : 0;
-    if (s_qcount == cap) {
+    for (;;) {
+        int64_t cap = s_queue ? s_queue->length / 4 : 0;
+        if (s_qcount < cap) break;
         int64_t ncap = cap ? cap * 2 : 64;
-        csrt_Array* grown = csrt_new_array(sizeof(void*), ncap * 4);
-        CSRT_DIRTY(grown->data, s_qcount * 4 * sizeof(void*));
-        for (int64_t i = 0; i < s_qcount; i++) {
-            int64_t from = ((s_qhead + i) % cap) * 4;
-            memcpy(words(grown) + i * 4, words(s_queue) + from, 4 * sizeof(void*));
+        if (!spare || spare->length < ncap * 4) {
+            pthread_mutex_unlock(&s_qlock);
+            spare = csrt_new_array(sizeof(void*), ncap * 4);
+            if (!spare) return;  // wasm32: OOM throw returns (CSRT_THROWS)
+            pthread_mutex_lock(&s_qlock);
+            continue;
         }
-        s_queue = grown;
+        if (s_qcount > 0) {
+            CSRT_DIRTY_BEFORE(spare->data, (size_t)s_qcount * 4 * sizeof(void*));
+            for (int64_t i = 0; i < s_qcount; i++) {
+                int64_t from = ((s_qhead + i) % cap) * 4;
+                memcpy(words(spare) + i * 4, words(s_queue) + from, 4 * sizeof(void*));
+            }
+            CSRT_DIRTY_AFTER(spare->data, (size_t)s_qcount * 4 * sizeof(void*));
+        }
+        s_queue = spare;
         s_qhead = 0;
-        cap = ncap;
+        break;
     }
+    int64_t cap = s_queue->length / 4;
     int64_t at = ((s_qhead + s_qcount) % cap) * 4;
-    CSRT_DIRTY(words(s_queue) + at, 4 * sizeof(void*));
+    CSRT_DIRTY_BEFORE(words(s_queue) + at, 4 * sizeof(void*));
     words(s_queue)[at] = (void*)kind;
     words(s_queue)[at + 1] = a;
     words(s_queue)[at + 2] = b;
     words(s_queue)[at + 3] = flow;
+    CSRT_DIRTY_AFTER(words(s_queue) + at, 4 * sizeof(void*));
     __atomic_store_n(&s_qcount, s_qcount + 1, __ATOMIC_RELAXED);
     Sleeper* sleeper = NULL;
     if (s_spinning == 0) {
@@ -866,37 +879,56 @@ int32_t csrt_task_id(csrt_Task* t) {
 
 /// Registers a continuation; false if the task already completed (the caller runs it itself).
 static bool add_continuation(csrt_Task* t, intptr_t kind, void* p) {
-    task_lock(t);
-    if (task_state(t) != T_PENDING) { task_unlock(t); return false; }
-    // Most tasks get at most one continuation (the awaiting coroutine): it is stored inline, and an
-    // array only appears with the second (an array per suspended await was 18 M of the TechEmpower
-    // server's allocations in a profiling run).
-    if (t->ncont == 0) {
-        CSRT_STORE_REF(t->conts, p);
-        t->ncont = -(int32_t)kind;
+    csrt_Array* spare = NULL;
+    for (;;) {
+        task_lock(t);
+        if (task_state(t) != T_PENDING) { task_unlock(t); return false; }
+        // Most tasks get at most one continuation (the awaiting coroutine): it is stored inline, and an
+        // array only appears with the second (an array per suspended await was 18 M of the TechEmpower
+        // server's allocations in a profiling run).
+        if (t->ncont == 0) {
+            CSRT_STORE_REF(t->conts, p);
+            t->ncont = -(int32_t)kind;
+            task_unlock(t);
+            return true;
+        }
+        if (t->ncont < 0) {
+            if (!spare || spare->length < 4 * 2) {
+                task_unlock(t);
+                spare = csrt_new_array(sizeof(void*), 4 * 2);
+                if (!spare) return true;  // wasm32: OOM throw returns (CSRT_THROWS); do not report task as completed
+                continue;
+            }
+            words(spare)[0] = (void*)(intptr_t)-t->ncont;
+            CSRT_STORE_REF(words(spare)[1], t->conts);
+            CSRT_STORE_REF(t->conts, spare);
+            t->ncont = 1;
+            spare = NULL;
+        }
+        int64_t cap = t->conts->length / 2;
+        if (t->ncont == cap) {
+            int64_t ncap = cap ? cap * 2 : 2;
+            if (!spare || spare->length < ncap * 2) {
+                task_unlock(t);
+                spare = csrt_new_array(sizeof(void*), ncap * 2);
+                if (!spare) return true;  // wasm32: OOM throw returns (CSRT_THROWS); do not report task as completed
+                continue;
+            }
+            size_t bytes = (size_t)t->ncont * 2 * sizeof(void*);
+            if (t->conts && bytes > 0) {
+                CSRT_DIRTY_BEFORE(spare->data, bytes);
+                memcpy(spare->data, t->conts->data, bytes);
+                CSRT_DIRTY_AFTER(spare->data, bytes);
+            }
+            CSRT_STORE_REF(t->conts, spare);
+            spare = NULL;
+        }
+        words(t->conts)[t->ncont * 2] = (void*)kind;
+        CSRT_STORE_REF(words(t->conts)[t->ncont * 2 + 1], p);
+        t->ncont++;
         task_unlock(t);
         return true;
     }
-    if (t->ncont < 0) {
-        csrt_Array* pairs = csrt_new_array(sizeof(void*), 4 * 2);
-        words(pairs)[0] = (void*)(intptr_t)-t->ncont;
-        CSRT_STORE_REF(words(pairs)[1], t->conts);
-        CSRT_STORE_REF(t->conts, pairs);
-        t->ncont = 1;
-    }
-    int64_t cap = t->conts->length / 2;
-    if (t->ncont == cap) {
-        int64_t ncap = cap ? cap * 2 : 2;
-        csrt_Array* grown = csrt_new_array(sizeof(void*), ncap * 2);
-        CSRT_DIRTY(grown->data, (size_t)t->ncont * 2 * sizeof(void*));
-        if (t->conts) memcpy(grown->data, t->conts->data, (size_t)t->ncont * 2 * sizeof(void*));
-        CSRT_STORE_REF(t->conts, grown);
-    }
-    words(t->conts)[t->ncont * 2] = (void*)kind;
-    CSRT_STORE_REF(words(t->conts)[t->ncont * 2 + 1], p);
-    t->ncont++;
-    task_unlock(t);
-    return true;
 }
 
 // Threads blocked in csrt_task_wait. Only completing a task someone waits for (TF_WAITED) touches
@@ -928,14 +960,16 @@ static bool try_finish_aggregate(csrt_Task* t, int32_t state, void* exception, v
     t->conts = NULL;
     t->ncont = 0;
     __atomic_store_n(&t->state, state, __ATOMIC_RELEASE);  // under the lock; readers acquire (a seq_cst store is a full fence)
-    bool waited = __atomic_load_n(&t->flags, __ATOMIC_RELAXED) & TF_WAITED;
+    bool waited = (__atomic_load_n(&t->flags, __ATOMIC_RELAXED) & TF_WAITED) != 0;
     task_unlock(t);
-    run_continuations(t, conts, n);
+    // Wake blocked Task.Wait()/Result threads before running inline continuations so an inline
+    // continuation that synchronizes with a waiter cannot deadlock.
     if (waited) {
         pthread_mutex_lock(&s_wlock);
         pthread_cond_broadcast(&s_wcond);
         pthread_mutex_unlock(&s_wlock);
     }
+    run_continuations(t, conts, n);
     return true;
 }
 
@@ -1084,6 +1118,7 @@ static void invoke_action(void* del) {
 }
 
 static void run_continuations(csrt_Task* t, csrt_Array* conts, int32_t n) {
+    bool async_conts = (((__atomic_load_n(&t->flags, __ATOMIC_ACQUIRE) >> TF_OPTIONS_SHIFT) & 0x40) != 0);
     intptr_t single = n < 0 ? -(intptr_t)n : 0;  // one inline continuation of this kind
     if (single) n = 1;
     for (int32_t i = 0; i < n; i++) {
@@ -1095,7 +1130,7 @@ static void run_continuations(csrt_Task* t, csrt_Array* conts, int32_t n) {
                 // The continuation runs with the flow captured by its await (the default one for K_RESUME).
                 void* frame = kind == K_RESUME ? p : ((ResumeWithFlow*)p)->frame;
                 void* flow = kind == K_RESUME ? NULL : ((ResumeWithFlow*)p)->flow;
-                if (tl_inline_depth < MAX_INLINE_DEPTH) {
+                if (!async_conts && tl_inline_depth < MAX_INLINE_DEPTH) {
                     void* saved = csrt_tl_flow;
                     csrt_tl_flow = flow;
                     tl_inline_depth++;
@@ -1106,7 +1141,7 @@ static void run_continuations(csrt_Task* t, csrt_Array* conts, int32_t n) {
                 break;
             }
             case K_INVOKE:
-                if (tl_inline_depth < MAX_INLINE_DEPTH) {
+                if (!async_conts && tl_inline_depth < MAX_INLINE_DEPTH) {
                     tl_inline_depth++;
                     invoke_action(p);
                     tl_inline_depth--;
@@ -1399,7 +1434,10 @@ const struct { csrt_MethodTable header; void* vtable[5]; } csrt_CancellationToke
 static pthread_mutex_t s_tlock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_tcond;
 static pthread_once_t s_tcond_once = PTHREAD_ONCE_INIT;
-static csrt_Array* s_timers;    // triples (deadline_ms, task, token); unsorted, scanned in creation order
+// Parallel timer arrays (unsorted, scanned in creation order): GC-scanned pairs (task, token) and
+// an unscanned int64_t[] of monotonic deadlines (keeps full 64-bit precision on 32-bit wasm32).
+static csrt_Array* s_timers;
+static csrt_Array* s_timer_deadlines;
 static int64_t s_ntimers;
 // While the timer thread sleeps, the deadline it sleeps until; INT64_MIN while it runs (it rescans the
 // timers before it sleeps again). A timer due later needs no wake-up: Npgsql arms its 30 s command
@@ -1428,28 +1466,55 @@ static void add_timer(int64_t deadline, csrt_Task* task, CancellationSource* tok
         if (!s_pool_started) pool_start_locked();
         pthread_mutex_unlock(&s_qlock);
     }
+    csrt_Array* spare_refs = NULL;
+    csrt_Array* spare_deadlines = NULL;
     pthread_mutex_lock(&s_tlock);
-    int64_t cap = s_timers ? s_timers->length / 3 : 0;
-    if (s_ntimers == cap) {
+    for (;;) {
+        int64_t cap = s_timers ? s_timers->length / 2 : 0;
+        if (s_ntimers < cap) break;
         int64_t ncap = cap ? cap * 2 : 16;
-        csrt_Array* grown = csrt_new_array(sizeof(void*), ncap * 3);
-        CSRT_DIRTY(grown->data, (size_t)s_ntimers * 3 * sizeof(void*));
-        if (s_timers) memcpy(grown->data, s_timers->data, (size_t)s_ntimers * 3 * sizeof(void*));
-        s_timers = grown;
+        if (!spare_refs || spare_refs->length < ncap * 2 || !spare_deadlines || spare_deadlines->length < ncap) {
+            pthread_mutex_unlock(&s_tlock);
+            spare_refs = csrt_new_array(sizeof(void*), ncap * 2);
+            if (!spare_refs) return;  // wasm32: OOM throw returns (CSRT_THROWS)
+            spare_deadlines = csrt_new_array_primitive(sizeof(int64_t), ncap);
+            if (!spare_deadlines) return;
+            pthread_mutex_lock(&s_tlock);
+            continue;
+        }
+        if (s_ntimers > 0) {
+            size_t ref_bytes = (size_t)s_ntimers * 2 * sizeof(void*);
+            CSRT_DIRTY_BEFORE(spare_refs->data, ref_bytes);
+            memcpy(spare_refs->data, s_timers->data, ref_bytes);
+            CSRT_DIRTY_AFTER(spare_refs->data, ref_bytes);
+            memcpy(spare_deadlines->data, s_timer_deadlines->data, (size_t)s_ntimers * sizeof(int64_t));
+        }
+        s_timers = spare_refs;
+        s_timer_deadlines = spare_deadlines;
+        break;
     }
-    CSRT_DIRTY(words(s_timers) + s_ntimers * 3, 3 * sizeof(void*));
-    words(s_timers)[s_ntimers * 3] = (void*)(intptr_t)deadline;
-    words(s_timers)[s_ntimers * 3 + 1] = task;
-    words(s_timers)[s_ntimers * 3 + 2] = token;
+    ((int64_t*)s_timer_deadlines->data)[s_ntimers] = deadline;
+    CSRT_DIRTY_BEFORE(words(s_timers) + s_ntimers * 2, 2 * sizeof(void*));
+    words(s_timers)[s_ntimers * 2] = task;
+    words(s_timers)[s_ntimers * 2 + 1] = token;
+    CSRT_DIRTY_AFTER(words(s_timers) + s_ntimers * 2, 2 * sizeof(void*));
     s_ntimers++;
     if (deadline < s_timer_wake) pthread_cond_signal(&s_tcond);
     pthread_mutex_unlock(&s_tlock);
 }
 
 static void remove_timer_locked(int64_t index) {
-    memmove(words(s_timers) + index * 3, words(s_timers) + (index + 1) * 3, (size_t)(s_ntimers - index - 1) * 3 * sizeof(void*));
+    int64_t tail = s_ntimers - index - 1;
+    if (tail > 0) {
+        size_t ref_bytes = (size_t)tail * 2 * sizeof(void*);
+        CSRT_DIRTY_BEFORE(words(s_timers) + index * 2, ref_bytes);
+        memmove(words(s_timers) + index * 2, words(s_timers) + (index + 1) * 2, ref_bytes);
+        CSRT_DIRTY_AFTER(words(s_timers) + index * 2, ref_bytes);
+        int64_t* deadlines = (int64_t*)s_timer_deadlines->data;
+        memmove(deadlines + index, deadlines + index + 1, (size_t)tail * sizeof(int64_t));
+    }
     s_ntimers--;
-    words(s_timers)[s_ntimers * 3 + 1] = words(s_timers)[s_ntimers * 3 + 2] = NULL;
+    words(s_timers)[s_ntimers * 2] = words(s_timers)[s_ntimers * 2 + 1] = NULL;
 }
 
 bool csrt_cts_transition(CancellationSource* cts);
@@ -1458,12 +1523,12 @@ bool csrt_cts_transition(CancellationSource* cts);
 static void fire_due_timers_locked(int64_t now) {
     for (;;) {
         int64_t best = -1;
+        int64_t* deadlines = s_timer_deadlines ? (int64_t*)s_timer_deadlines->data : NULL;
         for (int64_t i = 0; i < s_ntimers; i++)
-            if ((intptr_t)words(s_timers)[i * 3] <= now &&
-                (best < 0 || (intptr_t)words(s_timers)[i * 3] < (intptr_t)words(s_timers)[best * 3])) best = i;
+            if (deadlines[i] <= now && (best < 0 || deadlines[i] < deadlines[best])) best = i;
         if (best < 0) break;
-        csrt_Task* t = words(s_timers)[best * 3 + 1];
-        CancellationSource* token = words(s_timers)[best * 3 + 2];
+        csrt_Task* t = words(s_timers)[best * 2];
+        CancellationSource* token = words(s_timers)[best * 2 + 1];
         remove_timer_locked(best);
         pthread_mutex_unlock(&s_tlock);
         if (t) enqueue(K_TIMER_TASK, t, NULL);
@@ -1482,7 +1547,10 @@ static void fire_due_timers_locked(int64_t now) {
 /// injects a worker when queued work makes no progress for a while (all workers blocked).
 static void timer_loop(void) {
     pthread_once(&s_tcond_once, init_tcond);
-    int64_t last_progress = -1, last_check = now_ms(), last_trim = last_check;
+    int64_t last_progress = -1, last_check = now_ms();
+#ifndef __wasi__
+    int64_t last_trim = last_check;
+#endif
     pthread_mutex_lock(&s_tlock);
     for (;;) {
         int64_t now = now_ms();
@@ -1509,8 +1577,9 @@ static void timer_loop(void) {
         }
         // Sleep until the next deadline (at most 100 ms, for the starvation check).
         int64_t next = now + 100;
+        int64_t* deadlines = s_timer_deadlines ? (int64_t*)s_timer_deadlines->data : NULL;
         for (int64_t i = 0; i < s_ntimers; i++)
-            if ((intptr_t)words(s_timers)[i * 3] < next) next = (intptr_t)words(s_timers)[i * 3];
+            if (deadlines[i] < next) next = deadlines[i];
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         int64_t wait = next - now_ms();
@@ -1557,15 +1626,23 @@ csrt_Task* csrt_task_delay_token(int32_t ms, CancellationSource* token) {
 // ---------------------------------------------------------------------------------------------
 CancellationSource* csrt_cts_new(void) { return csrt_alloc(&csrt_CancellationTokenSource_MT.header, sizeof(CancellationSource)); }
 
-static void push_word_locked(csrt_Array** array, int32_t* count, void* value) {
+static bool try_push_word_locked(csrt_Array** array, int32_t* count, void* value, csrt_Array** spare, int64_t* needed) {
     int64_t cap = *array ? (*array)->length : 0;
     if (*count == cap) {
-        csrt_Array* grown = csrt_new_array(sizeof(void*), cap ? cap * 2 : 4);
-        CSRT_DIRTY(grown->data, (size_t)*count * sizeof(void*));
-        if (*array) memcpy(grown->data, (*array)->data, (size_t)*count * sizeof(void*));
+        int64_t ncap = cap ? cap * 2 : 4;
+        if (!*spare || (*spare)->length < ncap) { *needed = ncap; return false; }
+        csrt_Array* grown = *spare;
+        *spare = NULL;
+        if (*array && *count > 0) {
+            size_t bytes = (size_t)*count * sizeof(void*);
+            CSRT_DIRTY_BEFORE(grown->data, bytes);
+            memcpy(grown->data, (*array)->data, bytes);
+            CSRT_DIRTY_AFTER(grown->data, bytes);
+        }
         CSRT_STORE_REF(*array, grown);
     }
     CSRT_STORE_REF(words(*array)[(*count)++], value);
+    return true;
 }
 
 static bool remove_word_locked(csrt_Array* array, int32_t* count, void* value) {
@@ -1620,7 +1697,7 @@ int32_t csrt_cts_entry_kind(void* entry) {
 void csrt_cts_cancel_delay(csrt_Task* task) {
     pthread_mutex_lock(&s_tlock);
     for (int64_t i = 0; i < s_ntimers; i++)
-        if (words(s_timers)[i * 3 + 1] == task) { remove_timer_locked(i); break; }
+        if (words(s_timers)[i * 2] == task) { remove_timer_locked(i); break; }
     pthread_mutex_unlock(&s_tlock);
     csrt_task_try_cancel(task);
 }
@@ -1665,7 +1742,7 @@ CancellationSource* csrt_cts_token(CancellationSource* cts) {
 
 static void drop_timers_locked(CancellationSource* cts) {
     for (int64_t i = 0; i < s_ntimers;) {
-        if (words(s_timers)[i * 3 + 2] == cts && !words(s_timers)[i * 3 + 1]) remove_timer_locked(i);
+        if (words(s_timers)[i * 2 + 1] == cts && !words(s_timers)[i * 2]) remove_timer_locked(i);
         else i++;
     }
 }
@@ -1676,7 +1753,7 @@ void csrt_cts_dispose(CancellationSource* cts) {
     if (!cts) csrt_throw_null_reference();
     pthread_mutex_lock(&s_tlock);
     if (!cts->disposed) {
-        cts->disposed = 1;
+        __atomic_store_n(&cts->disposed, 1, __ATOMIC_RELEASE);
         drop_timers_locked(cts);
         for (int32_t i = 0; i < cts->nparents; i++) {
             CancellationSource* parent = words(cts->parents)[i];
@@ -1765,25 +1842,46 @@ CancellationSource* csrt_token_new(bool canceled) {
 /// the token already is.
 void csrt_token_register(CancellationSource* token, void* entry) {
     if (!token) return;  // CancellationToken.None never cancels
-    pthread_mutex_lock(&s_tlock);
-    if (token->canceled) {
+    csrt_Array* spare = NULL;
+    for (;;) {
+        pthread_mutex_lock(&s_tlock);
+        if (token->canceled) {
+            pthread_mutex_unlock(&s_tlock);
+            if (csrt_cts_entry_kind(entry) == 1) csrt_task_try_cancel(entry);
+            else csrt_cts_cancel(entry);
+            return;
+        }
+        int64_t needed = 0;
+        if (try_push_word_locked(&token->callbacks, &token->ncallbacks, entry, &spare, &needed)) {
+            pthread_mutex_unlock(&s_tlock);
+            return;
+        }
         pthread_mutex_unlock(&s_tlock);
-        if (csrt_cts_entry_kind(entry) == 1) csrt_task_try_cancel(entry);
-        else csrt_cts_cancel(entry);
-        return;
+        spare = csrt_new_array(sizeof(void*), needed);
+        if (!spare) return;  // wasm32: OOM throw returns (CSRT_THROWS)
     }
-    push_word_locked(&token->callbacks, &token->ncallbacks, entry);
-    pthread_mutex_unlock(&s_tlock);
 }
 
 /// CancellationToken.Register's node (corelib): 0 registered, 1 the token is canceled already (the
 /// caller runs the callback now), 2 not registered (the source was disposed: .NET drops the callback).
 int32_t csrt_cts_register_node(CancellationSource* token, void* node) {
-    pthread_mutex_lock(&s_tlock);
-    int32_t result = token->canceled ? 1 : token->disposed ? 2 : 0;
-    if (result == 0) push_word_locked(&token->callbacks, &token->ncallbacks, node);
-    pthread_mutex_unlock(&s_tlock);
-    return result;
+    csrt_Array* spare = NULL;
+    for (;;) {
+        pthread_mutex_lock(&s_tlock);
+        int32_t result = token->canceled ? 1 : token->disposed ? 2 : 0;
+        if (result != 0) {
+            pthread_mutex_unlock(&s_tlock);
+            return result;
+        }
+        int64_t needed = 0;
+        if (try_push_word_locked(&token->callbacks, &token->ncallbacks, node, &spare, &needed)) {
+            pthread_mutex_unlock(&s_tlock);
+            return 0;
+        }
+        pthread_mutex_unlock(&s_tlock);
+        spare = csrt_new_array(sizeof(void*), needed);
+        if (!spare) return -1;  // wasm32: OOM throw returns (CSRT_THROWS); -1 is distinct from 0/1/2 (disposed)
+    }
 }
 
 /// CancellationTokenRegistration.Unregister(): true when the callback was removed before it ran.
@@ -1809,9 +1907,18 @@ void csrt_cts_wait_for_callback(CancellationSource* token, void* node) {
 /// Registers `linked` on `token`, remembering the token for Dispose.
 void csrt_cts_link(CancellationSource* linked, CancellationSource* token) {
     if (!token) return;
-    pthread_mutex_lock(&s_tlock);
-    push_word_locked(&linked->parents, &linked->nparents, token);
-    pthread_mutex_unlock(&s_tlock);
+    csrt_Array* spare = NULL;
+    for (;;) {
+        pthread_mutex_lock(&s_tlock);
+        int64_t needed = 0;
+        if (try_push_word_locked(&linked->parents, &linked->nparents, token, &spare, &needed)) {
+            pthread_mutex_unlock(&s_tlock);
+            break;
+        }
+        pthread_mutex_unlock(&s_tlock);
+        spare = csrt_new_array(sizeof(void*), needed);
+        if (!spare) return;  // wasm32: OOM throw returns (CSRT_THROWS)
+    }
     csrt_token_register(token, linked);
 }
 
@@ -1989,9 +2096,10 @@ static bool scheduler_step(int64_t limit) {
         return true;
     }
     if (s_ntimers == 0) return false;
-    int64_t next = (intptr_t)words(s_timers)[0];
+    int64_t* deadlines = (int64_t*)s_timer_deadlines->data;
+    int64_t next = deadlines[0];
     for (int64_t i = 1; i < s_ntimers; i++)
-        if ((intptr_t)words(s_timers)[i * 3] < next) next = (intptr_t)words(s_timers)[i * 3];
+        if (deadlines[i] < next) next = deadlines[i];
     if (limit >= 0 && next > limit) next = limit;
     sleep_ms_until(next);
     fire_due_timers_locked(now_ms());

@@ -76,21 +76,10 @@ static void deadline_after(struct timespec* ts, int64_t ms) {
     if (ts->tv_nsec >= 1000000000) { ts->tv_sec++; ts->tv_nsec -= 1000000000; }
 }
 
-#if defined(__APPLE__) || defined(_WIN32)
-/// macOS has no pthread_mutex_timedlock (and SRW locks on Windows no timed acquire): poll trylock
-/// until the (CLOCK_REALTIME) deadline.
-static int pthread_mutex_timedlock(pthread_mutex_t* mutex, const struct timespec* deadline) {
-    for (;;) {
-        int rc = pthread_mutex_trylock(mutex);
-        if (rc != EBUSY) return rc;
-        struct timespec now;
-        clock_gettime(CLOCK_REALTIME, &now);
-        if (now.tv_sec > deadline->tv_sec || (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec)) return ETIMEDOUT;
-        struct timespec pause_for = { 0, 500000 };
-        nanosleep(&pause_for, NULL);
-    }
-}
-#endif
+// Pool workers blocked in waits must inject replacements (async.c); otherwise bounded queues or
+// contended locks/joins can stall every worker while unblocking work sits queued.
+void csrt_pool_enter_blocking_wait(void);
+void csrt_pool_leave_blocking_wait(void);
 
 /// Thread.Sleep on a thread nothing can interrupt (csrt_thread_sleep): resumes with the remaining
 /// time when a GC signal interrupts it.
@@ -288,9 +277,11 @@ static bool deadline_passed(const struct timespec* deadline) {
 /// may broadcast `cond` (waits that loop on a predicate; not Monitor.Wait, whose wakeups mean Pulse).
 static int interruptible_wait_core(pthread_cond_t* cond, pthread_mutex_t* mutex, const struct timespec* deadline, bool kick, bool single);
 
+#ifndef __wasi__
 static int interruptible_wait(pthread_cond_t* cond, pthread_mutex_t* mutex, const struct timespec* deadline, bool kick) {
     return interruptible_wait_core(cond, mutex, deadline, kick, false);
 }
+#endif
 
 /// `single`: one wait of the condition — a poll slice that expires returns 0 like a wakeup, so a caller
 /// with a predicate of its own re-checks it.
@@ -352,6 +343,7 @@ void csrt_thread_interrupt(csrt_Thread* t) {
     wait_guard_unlock(t);
 }
 
+#ifndef __wasi__
 /// Thread.Sleep on a thread that can be interrupted: a wait on a condition nobody signals.
 static _Thread_local pthread_mutex_t tl_sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local pthread_cond_t tl_sleep_cond = PTHREAD_COND_INITIALIZER;
@@ -366,6 +358,7 @@ static void interruptible_sleep(int32_t ms) {
     pthread_mutex_unlock(&tl_sleep_mutex);
     if (rc == EINTR) throw_interrupted();
 }
+#endif
 
 void csrt_thread_sleep(int32_t ms) {
     if (ms < -1) throw_msg(&mt_argument_out_of_range, "Number must be either non-negative and less than or equal to Int32.MaxValue or -1. (Parameter 'millisecondsTimeout')");
@@ -424,7 +417,7 @@ static void* thread_main(void* arg) {
     // An exception escaping the delegate is unhandled: eh.c reports it and aborts the process,
     // exactly like an unhandled exception on a .NET thread.
     invoke_void(t->start, t->parameterized, t->parameter);
-    if (tl_owned_mutexes) s_mutex_op(MUTEX_ABANDON_ALL, NULL);  // a mutex its thread ends without releasing is abandoned
+    if (tl_owned_mutexes) __atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE)(MUTEX_ABANDON_ALL, NULL);  // a mutex its thread ends without releasing is abandoned
     thread_finished(t);
     tl_current = NULL;
     csrt_tl_flow = NULL;
@@ -480,19 +473,36 @@ bool csrt_thread_join_timeout(csrt_Thread* t, int32_t ms) {
     if (!t) csrt_throw_null_reference();
     if (atomic_load(&t->state) == THREAD_UNSTARTED) throw_msg(&mt_thread_state, "Thread has not been started.");
     if (t == tl_current) return ms == -1 ? (csrt_thread_sleep(-1), true) : (csrt_thread_sleep(ms), false);
+    if (atomic_load(&t->state) == THREAD_STOPPED) return true;
     struct timespec deadline;
     if (ms >= 0) deadline_after(&deadline, ms);
+    bool entered = false;
     pthread_mutex_lock(&s_join_lock);
     bool done = true;
+    int rc = 0;
     while (atomic_load(&t->state) != THREAD_STOPPED) {
+        if (ms == 0) {
+#ifdef _WIN32
+            if (consume_interrupt(tl_current)) { rc = EINTR; break; }
+#endif
+            done = false;
+            break;
+        }
+        if (!entered) {
+            pthread_mutex_unlock(&s_join_lock);
+            csrt_pool_enter_blocking_wait();
+            entered = true;
+            pthread_mutex_lock(&s_join_lock);
+            continue;
+        }
 #ifdef _WIN32
         // Windows: Join is an alertable wait, which an interrupt ends (as in .NET there).
-        int rc = interruptible_wait(&s_join_cond, &s_join_lock, ms < 0 ? NULL : &deadline, true);
-        if (rc == EINTR) { pthread_mutex_unlock(&s_join_lock); throw_interrupted(); }
+        rc = interruptible_wait(&s_join_cond, &s_join_lock, ms < 0 ? NULL : &deadline, true);
+        if (rc == EINTR) break;
 #else
         // Join is not interruptible in .NET on Unix (CoreCLR): a pending interrupt waits for the next
         // Sleep or wait.
-        int rc = ms < 0 ? pthread_cond_wait(&s_join_cond, &s_join_lock) : pthread_cond_timedwait(&s_join_cond, &s_join_lock, &deadline);
+        rc = ms < 0 ? pthread_cond_wait(&s_join_cond, &s_join_lock) : pthread_cond_timedwait(&s_join_cond, &s_join_lock, &deadline);
 #endif
         if (rc == ETIMEDOUT) {
             done = atomic_load(&t->state) == THREAD_STOPPED;
@@ -500,6 +510,10 @@ bool csrt_thread_join_timeout(csrt_Thread* t, int32_t ms) {
         }
     }
     pthread_mutex_unlock(&s_join_lock);
+    if (entered) csrt_pool_leave_blocking_wait();
+#ifdef _WIN32
+    if (rc == EINTR) throw_interrupted();
+#endif
     return done;
 }
 
@@ -659,7 +673,7 @@ typedef struct Monitor {
     pthread_cond_t lock_released;  // a System.Threading.Lock with waiters parked here was released
     MonitorWaiter* waiters;   // waiting threads, oldest first (bucket lock)
     MonitorWaiter* lock_waiters;  // threads in Lock.Wait on a System.Threading.Lock (its own condition, not Monitor.Wait's)
-    struct Monitor* next;     // atomic: set before the entry is published; changed only by monitor_lookup_slow (bucket lock)
+    struct Monitor* next;     // immutable once published at bucket head (append-only chain, wait-free reads)
 #if CSRT_HAS_RUNTIME_EVENTS
     bool announced;           // ContentionLockCreated was written for the entry's object (bucket lock)
 #endif
@@ -749,32 +763,14 @@ static Monitor* monitor_find(MonitorBucket b, void* obj, bool create) {
     return m;
 }
 
-/// monitor_lookup when obj's entry is not at the head of its chain. An entry found further down is moved to the front, so that an object
-/// locked again and again is found at once whichever objects its address shares the bucket with: with a few dozen locked objects in 256
-/// buckets, whether a hot lock sat behind another entry depended on heap addresses (componentmodel_throughput took an extra step on 58%
-/// of its lookups in some runs and on none in others). The move needs the bucket lock and is skipped when that is taken: a lookup never
-/// waits for it. Not found, the entry is searched for (and with `create` added) under the bucket lock.
-///
-/// Lookups walk the chain without the lock while an entry moves. It is unlinked first (its own `next` still leads on through the chain,
-/// for a walk standing on it), then pointed at the head, then published as the head: it is never in the chain twice, so a walk always
-/// ends. A walk that read the predecessor's link before the unlink and passes the entry after it misses that entry, and only it: so a
-/// miss is never final without the lock, which every move holds. Entries are never freed (dead objects' entries become tombstones,
-/// reused in place), so a walk never reads freed memory.
+/// monitor_lookup when obj's entry is not at the head of its chain. Chains are strictly append-only
+/// at the head (with MONITOR_BUCKETS = 65536, average chain length is <= 1) and entries are never
+/// unlinked or freed (dead entries become tombstones reused in place), so lock-free traversal is
+/// always acyclic and finite. Not found, the entry is searched for (and with `create` added) under
+/// the bucket lock.
 __attribute__((noinline)) static Monitor* monitor_lookup_slow(MonitorBucket b, void* obj, Monitor* first, bool create) {
     for (Monitor* m = first; m; m = __atomic_load_n(&m->next, __ATOMIC_ACQUIRE)) {
-        if (__atomic_load_n(&m->obj, __ATOMIC_ACQUIRE) != obj) continue;
-        if (pthread_mutex_trylock(b.lock) == 0) {
-            Monitor* head = *b.head;
-            Monitor* p = head;
-            while (p && p != m && p->next != m) p = p->next;
-            if (p && p != m) {
-                __atomic_store_n(&p->next, m->next, __ATOMIC_RELEASE);
-                __atomic_store_n(&m->next, head, __ATOMIC_RELEASE);
-                __atomic_store_n(b.head, m, __ATOMIC_RELEASE);
-            }
-            pthread_mutex_unlock(b.lock);
-        }
-        return m;
+        if (__atomic_load_n(&m->obj, __ATOMIC_ACQUIRE) == obj) return m;
     }
     pthread_mutex_lock(b.lock);
     Monitor* m = monitor_find(b, obj, create);
@@ -987,8 +983,12 @@ static void remove_waiter(Monitor* m, MonitorWaiter* w) {
 /// Monitor.Wait(obj[, timeout]): releases the lock (even when held recursively) and reacquires it.
 /// True when pulsed, false on timeout; a pulse that arrives with the timeout wins, as in .NET.
 bool csrt_monitor_wait(void* obj, int32_t ms) {
-    MonitorBucket b;
-    Monitor* m = owned_monitor_locked(obj, &b);
+    check_obj(obj);
+    MonitorBucket b = bucket_of(obj);
+    Monitor* m = monitor_owned(b, obj);
+    if (!m) throw_msg(&mt_sync_lock, k_unsynchronized);
+    csrt_pool_enter_blocking_wait();
+    pthread_mutex_lock(b.lock);
     int32_t self = lock_id();
     int32_t recursion = m->recursion;
     // Queued before the monitor is released, under the bucket lock until the wait: a Pulse needs the monitor and then the bucket
@@ -1021,6 +1021,7 @@ bool csrt_monitor_wait(void* obj, int32_t ms) {
     // No one signals it any more: Pulse dequeued this waiter (or the wait removed itself) under the bucket lock, and the
     // interrupt registration ended inside the wait.
     pthread_cond_destroy(&self_waiter.cond);
+    csrt_pool_leave_blocking_wait();
     if (rc == EINTR) throw_interrupted();
     return rc != ETIMEDOUT;
 }
@@ -1159,6 +1160,7 @@ bool csrt_lock_wait(void* lock, int32_t ms) {
     LockObject* l = lock;
     int32_t self_id = lock_id();
     if (__atomic_load_n(&l->owner, __ATOMIC_RELAXED) != self_id) throw_msg(&mt_sync_lock, "The calling thread does not hold the lock.");
+    csrt_pool_enter_blocking_wait();
     MonitorBucket b = bucket_of(l);
     pthread_mutex_lock(b.lock);
     Monitor* m = monitor_find(b, l, true);
@@ -1192,6 +1194,7 @@ bool csrt_lock_wait(void* lock, int32_t ms) {
     // Reacquire (not interruptible, as Monitor.Wait's) with the recursion the caller had.
     lock_enter(l, -1);
     l->recursion = recursion;
+    csrt_pool_leave_blocking_wait();
     if (rc == EINTR) throw_interrupted();
     return rc != ETIMEDOUT;
 }
@@ -1236,10 +1239,16 @@ enum { EVENT_THIN = 1 /* a handle onto a named mutex's shared state */, EVENT_DI
        // invalid handle (what the getter makes for an object that has none).
        EVENT_ALIAS = 4, EVENT_ALIAS_INVALID = 8 };
 
+typedef struct EventSync {
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    int32_t handle_refs;       // atomic: live csrt_Event instances owning this EventSync (1, or >1 if MemberwiseClone'd)
+} EventSync;
+
 typedef struct csrt_Event {
     const csrt_MethodTable* mt;
-    pthread_mutex_t* mutex;    // malloc'd: pthread objects must not move (they don't) or be scanned
-    pthread_cond_t* cond;
+    EventSync* sync;           // malloc'd { mutex, cond }; NULL when closed / thin / alias
+    uintptr_t sync_refs;       // atomic: SYNC_CLOSED | active-user count (keeps sizeof(csrt_Event) matching ModuleCodeGen.WaitHandles.cs)
     int32_t count;             // set (1/0), semaphore count, countdown remaining, or mutex free (1/0)
     int32_t max;
     int32_t initial;
@@ -1257,6 +1266,68 @@ typedef struct csrt_Event {
     struct csrt_Event* next_named;  // the registry of named mutexes
     csrt_String* name;         // named state: the name; an alias (EVENT_ALIAS): its SafeWaitHandle object
 } csrt_Event;
+
+_Static_assert(sizeof(csrt_Event) == 8 * sizeof(void*) + 10 * sizeof(int32_t), "csrt_Event layout is part of the compiler ABI");
+
+// Native pthread lifetime for csrt_Event: sync_refs starts at 1 (the open handle) and each active
+// lock user increments/decrements it. Closing sets SYNC_CLOSED and drops the open ref; whoever
+// drops the count to 0 destroys and frees EventSync, so waiting or racing threads never UAF.
+enum { SYNC_CLOSED = 1u << 30, SYNC_COUNT_MASK = SYNC_CLOSED - 1 };
+
+static EventSync* event_sync_alloc(void) {
+    EventSync* sync = malloc(sizeof *sync);
+    if (!sync) abort();
+    pthread_mutex_init(&sync->mutex, NULL);
+    pthread_cond_init(&sync->cond, NULL);
+    __atomic_store_n(&sync->handle_refs, 1, __ATOMIC_RELEASE);
+    return sync;
+}
+
+static void event_sync_destroy(csrt_Event* e) {
+    EventSync* sync = e->sync;
+    e->sync = NULL;
+    if (sync && __atomic_sub_fetch(&sync->handle_refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        pthread_cond_destroy(&sync->cond);
+        pthread_mutex_destroy(&sync->mutex);
+        free(sync);
+    }
+}
+
+static inline EventSync* event_sync_acquire(csrt_Event* e) {
+    uintptr_t v = __atomic_load_n(&e->sync_refs, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if ((v & SYNC_CLOSED) || (v & SYNC_COUNT_MASK) == 0) return NULL;
+        if (__atomic_compare_exchange_n(&e->sync_refs, &v, v + 1, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return e->sync;
+    }
+}
+
+static inline void event_sync_release(csrt_Event* e) {
+    if (__atomic_sub_fetch(&e->sync_refs, 1, __ATOMIC_ACQ_REL) == SYNC_CLOSED)
+        event_sync_destroy(e);
+}
+
+static void event_close_sync(csrt_Event* e) {
+    uintptr_t v = __atomic_load_n(&e->sync_refs, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if ((v & SYNC_CLOSED) || v == 0) return;
+        uintptr_t next = (v - 1) | SYNC_CLOSED;
+        if (__atomic_compare_exchange_n(&e->sync_refs, &v, next, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (next == SYNC_CLOSED) event_sync_destroy(e);
+            return;
+        }
+    }
+}
+
+static void event_finalize(void* obj) {
+    csrt_Event* e = obj;
+    int32_t old = __atomic_fetch_or(&e->flags, EVENT_DISPOSED, __ATOMIC_ACQ_REL);
+    if ((old & (EVENT_DISPOSED | EVENT_THIN)) == EVENT_THIN) {
+        intptr_t (*op)(int, struct csrt_Event*) = __atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE);
+        if (op) op(MUTEX_CLOSE, e);
+    }
+    event_close_sync(e);
+}
 
 #define EVENT_MT(sym, name) \
     const csrt_BuiltinMethodTable sym = { { &csrt_Object_MT.header, name, sizeof(csrt_Event), CSRT_MT_DISPOSABLE, NULL, 0, 0 }, \
@@ -1314,19 +1385,21 @@ static CSRT_THROWS void throw_no_handle(csrt_Event* e) {
 /// The slow path of event_resolve; NULL once it has thrown (on wasm32 a throw returns: callers stop there). `handle`: the runtime
 /// handle the operation goes through (an alias's target), what a wait holds a reference on.
 static csrt_Event* event_resolve_slow(csrt_Event* e, csrt_Event** handle) {
-    if (e->flags & EVENT_ALIAS) {
-        if (e->flags & EVENT_ALIAS_INVALID) { throw_msg(&mt_invalid_operation, "The handle is invalid."); return NULL; }
+    int32_t flags = __atomic_load_n(&e->flags, __ATOMIC_ACQUIRE);
+    if (flags & EVENT_ALIAS) {
+        if (flags & EVENT_ALIAS_INVALID) { throw_msg(&mt_invalid_operation, "The handle is invalid."); return NULL; }
         csrt_Event* t = e->target;
         if (!t) { throw_no_handle(e); return NULL; }
-        if (t->flags & EVENT_ALIAS) {  // its handle was replaced since: what the old SafeWaitHandle names is the object's own state
-            if (t->flags & EVENT_DISPOSED) { throw_object_disposed(); return NULL; }
+        int32_t tflags = __atomic_load_n(&t->flags, __ATOMIC_ACQUIRE);
+        if (tflags & EVENT_ALIAS) {  // its handle was replaced since: what the old SafeWaitHandle names is the object's own state
+            if (tflags & EVENT_DISPOSED) { throw_object_disposed(); return NULL; }
             *handle = t;
             return t;
         }
         *handle = t;
-        return t->flags ? event_resolve_slow(t, handle) : t;  // the named state, or a closed handle's ObjectDisposedException
+        return tflags ? event_resolve_slow(t, handle) : t;  // the named state, or a closed handle's ObjectDisposedException
     }
-    if (e->flags & EVENT_DISPOSED) { throw_object_disposed(); return NULL; }
+    if (flags & EVENT_DISPOSED) { throw_object_disposed(); return NULL; }
     *handle = e;
     return e->target ? e->target : e;
 }
@@ -1334,7 +1407,7 @@ static csrt_Event* event_resolve_slow(csrt_Event* e, csrt_Event** handle) {
 /// SafeWaitHandle names; a disposed handle throws. One test of `flags` on the common path.
 static inline csrt_Event* event_resolve_handle(csrt_Event* e, csrt_Event** handle) {
     *handle = e;
-    return __builtin_expect(e->flags != 0, 0) ? event_resolve_slow(e, handle) : e;
+    return __builtin_expect(__atomic_load_n(&e->flags, __ATOMIC_ACQUIRE) != 0, 0) ? event_resolve_slow(e, handle) : e;
 }
 static inline csrt_Event* event_resolve(csrt_Event* e) {
     csrt_Event* handle;
@@ -1360,7 +1433,12 @@ __attribute__((weak)) bool csrt_wait_handle_poll_safe(csrt_Event* e) { (void)e; 
 /// the one it had first: what the object itself uses is its alias's target.
 void csrt_event_close(csrt_Event* e) {
     int32_t old = __atomic_fetch_or(&e->flags, EVENT_DISPOSED, __ATOMIC_ACQ_REL);
-    if ((old & (EVENT_DISPOSED | EVENT_THIN)) == EVENT_THIN) s_mutex_op(MUTEX_CLOSE, e);  // a named mutex's name lives until its last handle is closed
+    if ((old & (EVENT_DISPOSED | EVENT_THIN)) == EVENT_THIN) {
+        intptr_t (*op)(int, struct csrt_Event*) = __atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE);
+        if (op) op(MUTEX_CLOSE, e);  // a named mutex's name lives until its last handle is closed
+    }
+    event_close_sync(e);
+    csrt_gc_suppress_finalize(e);
 }
 
 /// Takes a reference: 1 held, 0 the handle is closed, -1 its SafeWaitHandle counts (handle_hold asks it; the corelib runs then).
@@ -1405,15 +1483,18 @@ bool csrt_event_disposing(csrt_Event* e) { return (__atomic_load_n(&e->refs, __A
 /// Is the event signaled for the calling thread? (`mutex` locked.) A mutex also admits the thread that owns it.
 static inline bool event_ready(csrt_Event* e) {
     if (e->kind == EVENT_COUNTDOWN) return e->count == 0;
-    return e->count > 0 || (e->kind == EVENT_MUTEX && s_mutex_op(MUTEX_READY, e));
+    return e->count > 0 || (e->kind == EVENT_MUTEX && __atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE)(MUTEX_READY, e));
 }
 /// Takes what a satisfied wait consumes; 2 when it acquired an abandoned mutex (the caller throws once unlocked).
 static inline int event_consume(csrt_Event* e) {
     if (e->kind == EVENT_AUTO) e->count = 0;
     else if (e->kind == EVENT_SEMAPHORE) e->count--;
-    else if (e->kind == EVENT_MUTEX) return (int)s_mutex_op(MUTEX_TAKE, e);
+    else if (e->kind == EVENT_MUTEX) return (int)__atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE)(MUTEX_TAKE, e);
     return 1;
 }
+
+extern void (*csrt_on_memberwise_clone)(const void* src, void* copy);
+static void event_after_clone(const void* src_obj, void* copy_obj);
 
 csrt_Event* csrt_event_new(int32_t kind, int32_t count, int32_t max) {
     const csrt_MethodTable* mt = kind == EVENT_AUTO ? &csrt_AutoResetEvent_MT.header
@@ -1423,12 +1504,10 @@ csrt_Event* csrt_event_new(int32_t kind, int32_t count, int32_t max) {
         throw_msg(&mt_argument_out_of_range, "Specified argument was out of the range of valid values. (Parameter 'initialCount')");
     if (kind == EVENT_COUNTDOWN && count < 0)
         throw_msg(&mt_argument_out_of_range, "Specified argument was out of the range of valid values. (Parameter 'initialCount')");
-    csrt_Event* e = csrt_alloc(mt, sizeof(csrt_Event));
-    e->mutex = malloc(sizeof(pthread_mutex_t));
-    e->cond = malloc(sizeof(pthread_cond_t));
-    if (!e->mutex || !e->cond) abort();
-    pthread_mutex_init(e->mutex, NULL);
-    pthread_cond_init(e->cond, NULL);
+    __atomic_store_n(&csrt_on_memberwise_clone, event_after_clone, __ATOMIC_RELEASE);
+    csrt_Event* e = csrt_alloc_finalizable(mt, sizeof(csrt_Event), event_finalize);
+    e->sync = event_sync_alloc();
+    __atomic_store_n(&e->sync_refs, 1, __ATOMIC_RELEASE);
     e->count = count;
     e->initial = count;
     e->max = max;
@@ -1440,28 +1519,40 @@ csrt_Event* csrt_event_new(int32_t kind, int32_t count, int32_t max) {
 int32_t csrt_event_set(csrt_Event* e, int32_t n) {
     if (!e) csrt_throw_null_reference();
     if (!(e = event_resolve(e))) return 0;
-    if (e->kind == EVENT_MUTEX) return (int32_t)s_mutex_op(MUTEX_RELEASE, e);  // ReleaseMutex
-    pthread_mutex_lock(e->mutex);
+    if (e->kind == EVENT_MUTEX) return (int32_t)__atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE)(MUTEX_RELEASE, e);  // ReleaseMutex
+    EventSync* sync = event_sync_acquire(e);
+    if (!sync) { throw_object_disposed(); return 0; }
+    pthread_mutex_lock(&sync->mutex);
     int32_t previous = e->count;
     if (e->kind == EVENT_SEMAPHORE) {
-        if (n < 1) { pthread_mutex_unlock(e->mutex); throw_msg(&mt_argument_out_of_range, "Non-negative number required. (Parameter 'releaseCount')"); }
-        if (e->max > 0 && e->count + n > e->max) {
-            pthread_mutex_unlock(e->mutex);
-            s_mutex_op(SEMAPHORE_THROW_FULL, NULL);
+        if (n < 1) {
+            pthread_mutex_unlock(&sync->mutex);
+            event_sync_release(e);
+            throw_msg(&mt_argument_out_of_range, "Non-negative number required. (Parameter 'releaseCount')");
+            return 0;
+        }
+        if (e->max > 0 && n > e->max - e->count) {
+            pthread_mutex_unlock(&sync->mutex);
+            event_sync_release(e);
+            __atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE)(SEMAPHORE_THROW_FULL, NULL);
+            return 0;
         }
         e->count += n;
     } else if (e->kind == EVENT_COUNTDOWN) {
         if (n < 1 || n > e->count) {
-            pthread_mutex_unlock(e->mutex);
+            pthread_mutex_unlock(&sync->mutex);
+            event_sync_release(e);
             throw_msg(&mt_invalid_operation, "Invalid attempt made to decrement the event's count below zero.");
+            return 0;
         }
         e->count -= n;
         previous = e->count == 0;  // Signal() returns true when the count reached zero
     } else {
         e->count = 1;
     }
-    pthread_cond_broadcast(e->cond);
-    pthread_mutex_unlock(e->mutex);
+    pthread_cond_broadcast(&sync->cond);
+    pthread_mutex_unlock(&sync->mutex);
+    event_sync_release(e);
     return previous;
 }
 
@@ -1476,20 +1567,26 @@ int32_t csrt_event_kind(csrt_Event* e) {
 void csrt_event_reset(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
     if (!(e = event_resolve(e))) return;
-    pthread_mutex_lock(e->mutex);
+    EventSync* sync = event_sync_acquire(e);
+    if (!sync) { throw_object_disposed(); return; }
+    pthread_mutex_lock(&sync->mutex);
     e->count = e->kind == EVENT_COUNTDOWN ? e->initial : 0;
-    pthread_mutex_unlock(e->mutex);
+    pthread_mutex_unlock(&sync->mutex);
+    event_sync_release(e);
 }
 
 bool csrt_event_is_set(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
-    pthread_mutex_lock(e->mutex);
+    EventSync* sync = event_sync_acquire(e);
+    if (!sync) { throw_object_disposed(); return false; }
+    pthread_mutex_lock(&sync->mutex);
     bool set = e->kind == EVENT_COUNTDOWN ? e->count == 0 : e->count > 0;
-    pthread_mutex_unlock(e->mutex);
+    pthread_mutex_unlock(&sync->mutex);
+    event_sync_release(e);
     return set;
 }
 
-int32_t csrt_event_count(csrt_Event* e) { if (!e) csrt_throw_null_reference(); return e->count; }
+int32_t csrt_event_count(csrt_Event* e) { if (!e) csrt_throw_null_reference(); return __atomic_load_n(&e->count, __ATOMIC_ACQUIRE); }
 
 #ifdef __wasi__
 /// An event wait on the only thread (WebAssembly): nobody else can signal the event, so the wait runs the
@@ -1501,11 +1598,14 @@ static int32_t wasi_event_wait(csrt_Event* e, int32_t ms, const int32_t* source)
     extern void csrt_scheduler_run_until(int64_t deadline);
     int64_t deadline = ms > 0 ? csrt_scheduler_now_ms() + ms : -1;
     for (;;) {
-        pthread_mutex_lock(e->mutex);
+        EventSync* sync = event_sync_acquire(e);
+        if (!sync) { throw_object_disposed(); return 0; }
+        pthread_mutex_lock(&sync->mutex);
         bool ready = event_ready(e);
         int taken = ready ? event_consume(e) : 0;
-        pthread_mutex_unlock(e->mutex);
-        if (taken == 2) s_mutex_op(MUTEX_THROW_ABANDONED, NULL);
+        pthread_mutex_unlock(&sync->mutex);
+        event_sync_release(e);
+        if (taken == 2) __atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE)(MUTEX_THROW_ABANDONED, NULL);
         if (ready) return 1;
         if (source && __atomic_load_n((const int32_t*)((const char*)source + sizeof(void*)), __ATOMIC_ACQUIRE)) return 2;
         if (ms == 0 || (deadline >= 0 && csrt_scheduler_now_ms() >= deadline)) return 0;
@@ -1519,11 +1619,6 @@ static int32_t wasi_event_wait(csrt_Event* e, int32_t ms, const int32_t* source)
     }
 }
 #endif
-
-// Pool workers blocked in event waits must inject replacements (async.c); otherwise a bounded
-// BlockingCollection can stall every worker in SemaphoreSlim.Wait while consumers stay queued.
-void csrt_pool_enter_blocking_wait(void);
-void csrt_pool_leave_blocking_wait(void);
 
 /// A wait on the state `e`: 1 signalled, 0 timed out, 2 when `source` was canceled first. `handle`: what a wait that blocks holds a
 /// reference on while it does (NULL: the caller holds one), as .NET's WaitOne: a handle disposed meanwhile can still be signaled.
@@ -1539,33 +1634,39 @@ static int32_t event_wait_core(csrt_Event* handle, csrt_Event* e, int32_t ms, co
 #endif
     struct timespec deadline;
     if (ms > 0) deadline_after(&deadline, ms);
+    EventSync* sync = event_sync_acquire(e);
+    if (!sync) { throw_object_disposed(); return 0; }
     bool entered = false;
     int32_t result;
-    pthread_mutex_lock(e->mutex);
+    pthread_mutex_lock(&sync->mutex);
     for (;;) {
         if (event_ready(e)) {
             int taken = event_consume(e);
-            pthread_mutex_unlock(e->mutex);
+            pthread_mutex_unlock(&sync->mutex);
             result = taken == 2 ? -2 : 1;
             break;
         }
         // The source's `canceled` word follows its method-table pointer (async.c, CancellationSource).
         if (source && __atomic_load_n((const int32_t*)((const char*)source + sizeof(void*)), __ATOMIC_ACQUIRE)) {
-            pthread_mutex_unlock(e->mutex);
+            pthread_mutex_unlock(&sync->mutex);
             result = 2;
             break;
         }
         if (ms == 0) {
-            pthread_mutex_unlock(e->mutex);
+            pthread_mutex_unlock(&sync->mutex);
             result = 0;
             break;
         }
         if (!entered) {
             int held = handle ? handle_try_hold(handle) : 1;
             if (held != 1) {  // (the corelib never runs under the event's lock)
-                pthread_mutex_unlock(e->mutex);
-                if (held == 0 || !handle_hold(handle)) throw_object_disposed();
-                pthread_mutex_lock(e->mutex);
+                pthread_mutex_unlock(&sync->mutex);
+                if (held == 0 || !handle_hold(handle)) {
+                    event_sync_release(e);
+                    throw_object_disposed();
+                    return 0;
+                }
+                pthread_mutex_lock(&sync->mutex);
             }
             csrt_pool_enter_blocking_wait();
             entered = true;
@@ -1575,13 +1676,14 @@ static int32_t event_wait_core(csrt_Event* handle, csrt_Event* e, int32_t ms, co
         // object, interruptible_wait's internal slices only watch Thread.Interrupt — a swallowed Set/kick broadcast then
         // parked forever (macOS 544); CancelAfter sets `canceled` on the timer thread, and a lost kick must not leave
         // Wait(token) parked until the process timeout.
-        int rc = interruptible_wait_core(e->cond, e->mutex, ms > 0 ? &deadline : NULL, true, true);
+        int rc = interruptible_wait_core(&sync->cond, &sync->mutex, ms > 0 ? &deadline : NULL, true, true);
         if (rc == EINTR || (rc == ETIMEDOUT && !event_ready(e))) {
-            pthread_mutex_unlock(e->mutex);
+            pthread_mutex_unlock(&sync->mutex);
             result = rc == EINTR ? -1 : 0;
             break;
         }
     }
+    event_sync_release(e);
     if (entered) {
         csrt_pool_leave_blocking_wait();
         if (handle) csrt_event_release(handle);
@@ -1591,7 +1693,7 @@ static int32_t event_wait_core(csrt_Event* handle, csrt_Event* e, int32_t ms, co
         result = 1;
 #endif
     if (result == -1) throw_interrupted();
-    if (result == -2) { s_mutex_op(MUTEX_THROW_ABANDONED, NULL); return 1; }
+    if (result == -2) { __atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE)(MUTEX_THROW_ABANDONED, NULL); return 1; }
     return result;
 }
 
@@ -1619,8 +1721,9 @@ int32_t csrt_event_wait_token(csrt_Event* e, int32_t ms, const int32_t* source) 
 /// invalid one, as .NET's SafeWaitHandle getter gives it.
 csrt_Event* csrt_event_handle(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
-    if (e->flags & EVENT_ALIAS) {
-        if (e->flags & EVENT_ALIAS_INVALID) return NULL;
+    int32_t flags = __atomic_load_n(&e->flags, __ATOMIC_ACQUIRE);
+    if (flags & EVENT_ALIAS) {
+        if (flags & EVENT_ALIAS_INVALID) return NULL;
         if (!e->target) { __atomic_fetch_or(&e->flags, EVENT_ALIAS_INVALID, __ATOMIC_ACQ_REL); return NULL; }
         e = e->target;
     }
@@ -1629,7 +1732,7 @@ csrt_Event* csrt_event_handle(csrt_Event* e) {
 
 /// Takes a reference on a handle (csrt_event_handle); ObjectDisposedException when it is closed.
 void csrt_event_hold_handle(csrt_Event* e) {
-    if ((e->flags & EVENT_DISPOSED) || !handle_hold(e)) throw_object_disposed();
+    if ((__atomic_load_n(&e->flags, __ATOMIC_ACQUIRE) & EVENT_DISPOSED) || !handle_hold(e)) throw_object_disposed();
 }
 
 /// Both: takes a reference on the runtime handle behind a wait handle, if it has one.
@@ -1640,15 +1743,18 @@ csrt_Event* csrt_event_hold(csrt_Event* e) {
 }
 
 /// The state a wait through a handle from csrt_event_hold uses (kept by the registration: the object may be given another handle).
-csrt_Event* csrt_event_state(csrt_Event* handle) { return !(handle->flags & EVENT_ALIAS) && handle->target ? handle->target : handle; }
+csrt_Event* csrt_event_state(csrt_Event* handle) { return !(__atomic_load_n(&handle->flags, __ATOMIC_ACQUIRE) & EVENT_ALIAS) && handle->target ? handle->target : handle; }
 
 /// The kind of a state (EVENT_MANUAL, ...), and setting an event's, through a handle the caller holds.
 int32_t csrt_event_state_kind(csrt_Event* state) { return state->kind; }
 void csrt_event_state_set(csrt_Event* state) {
-    pthread_mutex_lock(state->mutex);
+    EventSync* sync = event_sync_acquire(state);
+    if (!sync) return;
+    pthread_mutex_lock(&sync->mutex);
     state->count = 1;
-    pthread_cond_broadcast(state->cond);
-    pthread_mutex_unlock(state->mutex);
+    pthread_cond_broadcast(&sync->cond);
+    pthread_mutex_unlock(&sync->mutex);
+    event_sync_release(state);
 }
 
 /// A wait on a state whose handle the caller holds, which csrt_event_cancel_wait ends: results as csrt_event_wait_token's.
@@ -1656,18 +1762,28 @@ int32_t csrt_event_wait_state(csrt_Event* state, int32_t ms, const int32_t* sour
 
 /// Ends the wait on `state` whose source is `source` (its first field is the `canceled` word).
 void csrt_event_cancel_wait(csrt_Event* state, int32_t* source) {
-    pthread_mutex_lock(state->mutex);
+    EventSync* sync = event_sync_acquire(state);
+    if (!sync) {
+        __atomic_store_n((int32_t*)((char*)source + sizeof(void*)), 1, __ATOMIC_RELEASE);
+        return;
+    }
+    pthread_mutex_lock(&sync->mutex);
     __atomic_store_n((int32_t*)((char*)source + sizeof(void*)), 1, __ATOMIC_RELEASE);
-    pthread_cond_broadcast(state->cond);
-    pthread_mutex_unlock(state->mutex);
+    pthread_cond_broadcast(&sync->cond);
+    pthread_mutex_unlock(&sync->mutex);
+    event_sync_release(state);
 }
 
 /// Wakes the event's waiters without signalling it (they re-check their cancellation token).
 void csrt_event_kick(csrt_Event* e) {
-    if (e->flags & EVENT_ALIAS) { if (!(e->flags & EVENT_ALIAS_INVALID) && e->target) csrt_event_kick(e->target); return; }
-    pthread_mutex_lock(e->mutex);
-    pthread_cond_broadcast(e->cond);
-    pthread_mutex_unlock(e->mutex);
+    int32_t flags = __atomic_load_n(&e->flags, __ATOMIC_ACQUIRE);
+    if (flags & EVENT_ALIAS) { if (!(flags & EVENT_ALIAS_INVALID) && e->target) csrt_event_kick(e->target); return; }
+    EventSync* sync = event_sync_acquire(e);
+    if (!sync) return;
+    pthread_mutex_lock(&sync->mutex);
+    pthread_cond_broadcast(&sync->cond);
+    pthread_mutex_unlock(&sync->mutex);
+    event_sync_release(e);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1705,14 +1821,20 @@ static void mutex_abandon_all(void) {
     tl_owned_mutexes = NULL;
     while (e) {
         csrt_Event* next = e->next_owned;
-        pthread_mutex_lock(e->mutex);
-        e->next_owned = NULL;
-        e->owner = NULL;
-        e->recursion = 0;
-        e->count = 1;
-        e->abandoned = 1;
-        pthread_cond_broadcast(e->cond);
-        pthread_mutex_unlock(e->mutex);
+        EventSync* sync = event_sync_acquire(e);
+        if (sync) {
+            pthread_mutex_lock(&sync->mutex);
+            e->next_owned = NULL;
+            e->owner = NULL;
+            e->recursion = 0;
+            e->count = 1;
+            e->abandoned = 1;
+            pthread_cond_broadcast(&sync->cond);
+            pthread_mutex_unlock(&sync->mutex);
+            event_sync_release(e);
+        } else {
+            e->next_owned = NULL;
+        }
         e = next;
     }
 }
@@ -1783,13 +1905,16 @@ static intptr_t mutex_op(int op, csrt_Event* e) {
         csrt_throw_sync(2, csrt_string_from_utf8("Adding the specified count to the semaphore would cause it to exceed its maximum count."));
         return 0;
     case MUTEX_RELEASE: {  // ReleaseMutex
-        pthread_mutex_lock(e->mutex);
+        EventSync* sync = event_sync_acquire(e);
+        if (!sync) { throw_object_disposed(); return 0; }
+        pthread_mutex_lock(&sync->mutex);
         if (e->owner != MUTEX_SELF) {
             bool named = e->name != NULL;
-            pthread_mutex_unlock(e->mutex);
+            pthread_mutex_unlock(&sync->mutex);
+            event_sync_release(e);
             // Unix .NET releases named and unnamed mutexes differently: an unnamed one is the managed wait
             // subsystem's (ApplicationException), a named one the shared-memory implementation's.
-            if (named) throw_msg(&mt_invalid_operation, "Cannot release a lock that is not owned by the current thread.");
+            if (named) { throw_msg(&mt_invalid_operation, "Cannot release a lock that is not owned by the current thread."); return 0; }
             csrt_throw_sync(0, csrt_string_from_utf8(k_unsynchronized));
             return 0;
         }
@@ -1797,13 +1922,15 @@ static intptr_t mutex_op(int op, csrt_Event* e) {
             e->owner = NULL;
             e->count = 1;
             mutex_unlink_owned(e);
-            pthread_cond_broadcast(e->cond);
+            pthread_cond_broadcast(&sync->cond);
         }
-        pthread_mutex_unlock(e->mutex);
+        pthread_mutex_unlock(&sync->mutex);
+        event_sync_release(e);
         return 0;
     }
     case MUTEX_CLOSE: {  // a thin handle is disposed: the last one of a name drops the name
         csrt_Event* s = e->target;
+        bool close_state = false;
         pthread_mutex_lock(&s_named_lock);
         if (--s->refs == 0) {
             if (s_named_head == s) s_named_head = s->next_named;
@@ -1811,8 +1938,13 @@ static intptr_t mutex_op(int op, csrt_Event* e) {
                 for (csrt_Event* p = s_named_head; p; p = p->next_named)
                     if (p->next_named == s) { CSRT_STORE_REF(p->next_named, s->next_named); break; }
             named_unclaim(s);
+            close_state = true;
         }
         pthread_mutex_unlock(&s_named_lock);
+        if (close_state) {
+            event_close_sync(s);
+            csrt_gc_suppress_finalize(s);
+        }
         return 0;
     }
     case MUTEX_ABANDON_ALL:
@@ -1822,8 +1954,60 @@ static intptr_t mutex_op(int op, csrt_Event* e) {
     return 0;
 }
 
+static bool is_event_mt(const csrt_MethodTable* mt) {
+    if (mt == &csrt_ManualResetEventSlim_MT.header || mt == &csrt_ManualResetEvent_MT.header
+        || mt == &csrt_AutoResetEvent_MT.header || mt == &csrt_CountdownEvent_MT.header
+        || mt == &csrt_Semaphore_MT.header || mt == &csrt_Mutex_MT.header)
+        return true;
+    for (const csrt_MethodTable* m = mt->base; m; m = m->base)
+        if (m == &csrt_WaitHandle_MT) return true;
+    return false;
+}
+
+/// Keeps native EventSync and named-mutex refcounts sound if a WaitHandle / event is shallow-cloned
+/// via object.MemberwiseClone() (csrt.c).
+static void event_after_clone(const void* src_obj, void* copy_obj) {
+    const csrt_MethodTable* mt = ((const csrt_Object*)src_obj)->mt;
+    if (!is_event_mt(mt)) return;
+    csrt_Event* src = (csrt_Event*)src_obj;
+    csrt_Event* copy = (csrt_Event*)copy_obj;
+    // Clear per-handle native ownership copied verbatim by memcpy before re-acquiring shared refs.
+    copy->sync = NULL;
+    copy->sync_refs = 0;
+    copy->refs = 0;
+    copy->owner = NULL;
+    copy->recursion = 0;
+    copy->next_owned = NULL;
+    copy->next_named = NULL;
+    copy->lock_fd = -1;
+    int32_t flags = __atomic_load_n(&src->flags, __ATOMIC_ACQUIRE);
+    if (flags & EVENT_THIN) {
+        if (!(flags & EVENT_DISPOSED) && src->target) {
+            pthread_mutex_lock(&s_named_lock);
+            csrt_Event* s = src->target;
+            if (s->refs > 0) s->refs++;
+            else copy->flags |= EVENT_DISPOSED;
+            pthread_mutex_unlock(&s_named_lock);
+        } else {
+            copy->flags |= EVENT_DISPOSED;
+        }
+        return;
+    }
+    if (flags & EVENT_ALIAS) return;
+    EventSync* sync = event_sync_acquire(src);
+    if (sync) {
+        __atomic_add_fetch(&sync->handle_refs, 1, __ATOMIC_ACQ_REL);
+        copy->sync = sync;
+        __atomic_store_n(&copy->sync_refs, 1, __ATOMIC_RELEASE);
+        event_sync_release(src);
+    } else {
+        copy->flags |= EVENT_DISPOSED;
+    }
+}
+
 static csrt_Event* mutex_alloc(void) {
-    csrt_Event* e = csrt_alloc(&csrt_Mutex_MT.header, sizeof(csrt_Event));
+    __atomic_store_n(&csrt_on_memberwise_clone, event_after_clone, __ATOMIC_RELEASE);
+    csrt_Event* e = csrt_alloc_finalizable(&csrt_Mutex_MT.header, sizeof(csrt_Event), event_finalize);
     e->kind = EVENT_MUTEX;
     e->count = 1;
     e->max = 1;
@@ -1835,7 +2019,7 @@ static csrt_Event* mutex_alloc(void) {
 /// A semaphore (System.Threading.Semaphore): the counting kind of csrt_event_new with its own method table. The argument checks
 /// are the corelib's (corelib/Threading/MutexHandles.cs).
 csrt_Event* csrt_semaphore_new(int32_t initial, int32_t max) {
-    s_mutex_op = mutex_op;
+    __atomic_store_n(&s_mutex_op, mutex_op, __ATOMIC_RELEASE);
     csrt_Event* e = csrt_event_new(EVENT_SEMAPHORE, initial, max);
     e->mt = &csrt_Semaphore_MT.header;
     return e;
@@ -1843,13 +2027,10 @@ csrt_Event* csrt_semaphore_new(int32_t initial, int32_t max) {
 
 /// An unnamed mutex, free.
 csrt_Event* csrt_mutex_new(void) {
-    s_mutex_op = mutex_op;
+    __atomic_store_n(&s_mutex_op, mutex_op, __ATOMIC_RELEASE);
     csrt_Event* e = mutex_alloc();
-    e->mutex = malloc(sizeof(pthread_mutex_t));
-    e->cond = malloc(sizeof(pthread_cond_t));
-    if (!e->mutex || !e->cond) abort();
-    pthread_mutex_init(e->mutex, NULL);
-    pthread_cond_init(e->cond, NULL);
+    e->sync = event_sync_alloc();
+    __atomic_store_n(&e->sync_refs, 1, __ATOMIC_RELEASE);
     tl_created_new = 1;
     return e;
 }
@@ -1857,29 +2038,54 @@ csrt_Event* csrt_mutex_new(void) {
 /// A handle onto the named mutex `name` in `scope` (current-user and current-session bits), creating it when `create`;
 /// NULL when it doesn't exist and `create` is off. csrt_mutex_created_new() tells whether this call created it.
 csrt_Event* csrt_mutex_open(csrt_String* name, int32_t scope, bool create) {
-    s_mutex_op = mutex_op;
+    __atomic_store_n(&s_mutex_op, mutex_op, __ATOMIC_RELEASE);
     csrt_Event* handle = mutex_alloc();  // allocated before the lock: an allocation may collect
-    csrt_Event* fresh = create ? csrt_mutex_new() : NULL;
-    pthread_mutex_lock(&s_named_lock);
-    csrt_Event* s = s_named_head;
-    while (s && !(s->scope == scope && csrt_string_equals(s->name, name))) s = s->next_named;
+    csrt_Event* fresh = NULL;
     int32_t created = 0;
-    if (!s) {
-        if (!fresh) { pthread_mutex_unlock(&s_named_lock); return NULL; }
+    csrt_Event* s = NULL;
+    for (;;) {
+        pthread_mutex_lock(&s_named_lock);
+        s = s_named_head;
+        while (s && !(s->scope == scope && csrt_string_equals(s->name, name))) s = s->next_named;
+        if (s) {
+            s->refs++;
+            pthread_mutex_unlock(&s_named_lock);
+            break;
+        }
+        if (!create) {
+            pthread_mutex_unlock(&s_named_lock);
+            csrt_gc_suppress_finalize(handle);
+            return NULL;
+        }
+        if (!fresh) {
+            pthread_mutex_unlock(&s_named_lock);
+            fresh = csrt_mutex_new();
+            continue;
+        }
         s = fresh;
+        fresh = NULL;
         s->scope = scope;
         CSRT_STORE_REF(s->name, name);
         if (!named_claim(s)) {
             pthread_mutex_unlock(&s_named_lock);
+            event_close_sync(s);
+            csrt_gc_suppress_finalize(s);
+            csrt_gc_suppress_finalize(handle);
             static const csrt_MethodTable mt_not_supported = { NULL, "System.NotSupportedException", 0, 0, NULL, 0, 0 };
             throw_msg(&mt_not_supported, "csharpc: a named mutex shared between processes is not supported yet; the name is in use by another process.");
+            return NULL;
         }
         CSRT_STORE_REF(s->next_named, s_named_head);
         s_named_head = s;
+        s->refs++;
         created = 1;
+        pthread_mutex_unlock(&s_named_lock);
+        break;
     }
-    s->refs++;
-    pthread_mutex_unlock(&s_named_lock);
+    if (fresh) {
+        event_close_sync(fresh);
+        csrt_gc_suppress_finalize(fresh);
+    }
     handle->flags = EVENT_THIN;
     CSRT_STORE_REF(handle->target, s);
     tl_created_new = created;
@@ -1925,19 +2131,23 @@ void csrt_wait_handle_set(csrt_Event* e, void* safe, csrt_Event* target, bool in
     if (!e) csrt_throw_null_reference();
     CSRT_STORE_REF(e->target, target);
     CSRT_STORE_REF(e->name, (csrt_String*)safe);
-    __atomic_store_n(&e->flags, EVENT_ALIAS | (invalid ? EVENT_ALIAS_INVALID : 0) | (e->flags & EVENT_DISPOSED), __ATOMIC_RELEASE);
+    int32_t old = __atomic_load_n(&e->flags, __ATOMIC_ACQUIRE);
+    for (;;) {
+        int32_t next = EVENT_ALIAS | (invalid ? EVENT_ALIAS_INVALID : 0) | (old & EVENT_DISPOSED);
+        if (__atomic_compare_exchange_n(&e->flags, &old, next, true, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) break;
+    }
 }
 
 /// The SafeWaitHandle object an alias holds (NULL: none, or not an alias), for WaitHandle.SafeWaitHandle's getter.
 void* csrt_wait_handle_safe(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
-    return (e->flags & EVENT_ALIAS) ? (void*)e->name : NULL;
+    return (__atomic_load_n(&e->flags, __ATOMIC_ACQUIRE) & EVENT_ALIAS) ? (void*)e->name : NULL;
 }
 
 /// Is it an alias? (Its SafeWaitHandle is the one it holds; a runtime event's is made on demand.)
 bool csrt_wait_handle_is_alias(csrt_Event* e) {
     if (!e) csrt_throw_null_reference();
-    return (e->flags & EVENT_ALIAS) != 0;
+    return (__atomic_load_n(&e->flags, __ATOMIC_ACQUIRE) & EVENT_ALIAS) != 0;
 }
 
 /// The state a wait on the handle uses, without throwing (NULL: no usable handle): WaitAll's duplicate check compares these.
@@ -2163,10 +2373,13 @@ static void* pool_worker(void* arg) {
 static void ensure_pool(int workers) {
     pthread_mutex_lock(&s_pool_lock);
     while (s_pool_size < workers) {
+        pthread_mutex_unlock(&s_pool_lock);
         csrt_Thread* t = thread_alloc();
         t->background = true;
         t->pool = true;  // .NET runs Parallel.For bodies on thread-pool threads: pool_worker marks it one
         atomic_store(&t->state, THREAD_RUNNING);
+        pthread_mutex_lock(&s_pool_lock);
+        if (s_pool_size >= workers) break;
         csrt_GcThread* gt = csrt_gc_thread_prepare(t);
         pthread_attr_t attr;
         pthread_attr_init(&attr);
