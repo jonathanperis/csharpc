@@ -368,7 +368,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             return;
         }
         var pie = !options.Static && hosting?.Shared != true;
-        Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, "-Wl,--push-state,--as-needed", "-lm", "-Wl,--pop-state", "-pthread", .. LinkFlags(), .. Hardening.LinkFlags(options.Hardening, SegmentOrderFile(), pie), .. exports, .. exportsFile, .. sanitize, "-o", output]);
+        Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, "-Wl,--push-state,--as-needed", "-lm", "-Wl,--pop-state", "-pthread", .. LinkFlags(triple, nativeInputs), .. Hardening.LinkFlags(options.Hardening, SegmentOrderFile(), pie), .. exports, .. exportsFile, .. sanitize, "-o", output]);
     }
 
     /// <summary>
@@ -459,45 +459,100 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// (`safe` keeps functions whose address is taken distinct, which delegate equality relies on),
     /// packed RELR relocations for PIE when the host glibc understands them, and stripping.
     /// </summary>
-    private IEnumerable<string> LinkFlags()
+    private IEnumerable<string> LinkFlags(string triple, IReadOnlyList<string>? nativeInputs)
     {
         var lld = HasLld;
         if (lld) yield return "-fuse-ld=lld";
         yield return "-Wl,--gc-sections";
         if (lld) yield return "-Wl,--icf=safe";
         if (options.Static) yield return StaticFlag;
-        else if (lld && SupportsRelr()) yield return "-Wl,-z,pack-relative-relocs";
+        else if (lld && SupportsRelr(nativeInputs)) yield return "-Wl,-z,pack-relative-relocs";
         if (options.Strip ?? !options.Debug) yield return "-s";
-        else if (lld && options.Debug && LldSupportsZstdDebug) yield return "-Wl,--compress-debug-sections=zstd";
+        else if (lld && options.Debug && LldSupportsZstdDebug(triple)) yield return "-Wl,--compress-debug-sections=zstd";
     }
 
-    private bool SupportsRelr()
+    private bool SupportsRelr(IReadOnlyList<string>? nativeInputs)
     {
-        if (!target.Triple.Contains("-linux-", StringComparison.Ordinal)) return false;
-        // musl >= 1.2.4 and glibc >= 2.36 both support DT_RELR; check the host glibc when linking on Linux.
-        if (target.Triple.Contains("musl", StringComparison.Ordinal)) return true;
-        return !OperatingSystem.IsLinux() || HostGlibcAtLeast(2, 36);
+        // Only emit DT_RELR when linking against the host's own glibc >= 2.36 (Linux host, matching target
+        // architecture, GNU ABI, no custom sysroot/dynamic-linker override). Covers both default native links
+        // and explicit same-host --target links (e.g. `dotnet publish -r linux-x64`) without risking DT_RELR
+        // on cross-targets or older target sysroots (< glibc 2.36 / < musl 1.2.4).
+        if (!OperatingSystem.IsLinux() || !target.Triple.Contains("-linux-", StringComparison.Ordinal)) return false;
+        if (target.Triple.Contains("musl", StringComparison.Ordinal)) return false;
+        if (!TargetMatchesHostArch() || HasCustomSysroot(nativeInputs)) return false;
+        return HostGlibcAtLeast(2, 36);
     }
 
-    private static bool? s_hasLldZstd;
-
-    private static bool LldSupportsZstdDebug => s_hasLldZstd ??= ProbeLldZstd();
-
-    private static bool ProbeLldZstd()
+    private bool TargetMatchesHostArch() => System.Runtime.InteropServices.RuntimeInformation.OSArchitecture switch
     {
+        System.Runtime.InteropServices.Architecture.X64 => target.IsX86_64,
+        System.Runtime.InteropServices.Architecture.Arm64 => target.IsAArch64,
+        _ => false,
+    };
+
+    private static bool HasCustomSysroot(IReadOnlyList<string>? nativeInputs)
+    {
+        if (nativeInputs is null) return false;
+        foreach (var arg in nativeInputs)
+            if (arg.StartsWith("--sysroot", StringComparison.Ordinal)
+                || arg == "-isysroot"
+                || arg.StartsWith("-Wl,--sysroot", StringComparison.Ordinal)
+                || arg.StartsWith("-Wl,--dynamic-linker", StringComparison.Ordinal)
+                || arg.StartsWith("-Wl,-I", StringComparison.Ordinal))
+                return true;
+        return false;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Cc, string Triple), bool> s_lldZstdByCc = new();
+
+    private bool LldSupportsZstdDebug(string triple) =>
+        s_lldZstdByCc.GetOrAdd((CC, triple), static key => ProbeLldZstd(key.Cc, key.Triple));
+
+    private static bool ProbeLldZstd(string cc, string triple)
+    {
+        var lldPath = ResolveLldForCc(cc, triple);
+        if (lldPath is null) return false;
         try
         {
-            var psi = new ProcessStartInfo("ld.lld") { RedirectStandardError = true, RedirectStandardOutput = true };
+            var psi = new ProcessStartInfo(lldPath) { RedirectStandardError = true, RedirectStandardOutput = true };
             psi.ArgumentList.Add("--compress-debug-sections=zstd");
             psi.ArgumentList.Add("--version");
             using var p = Process.Start(psi);
             if (p is null) return false;
+            var err = p.StandardError.ReadToEndAsync();
             p.StandardOutput.ReadToEnd();
-            p.StandardError.ReadToEnd();
             p.WaitForExit();
+            _ = err.Result;
             return p.ExitCode == 0;
         }
         catch (System.ComponentModel.Win32Exception) { return false; }
+    }
+
+    private static string? ResolveLldForCc(string cc, string triple)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(cc) { RedirectStandardError = true, RedirectStandardOutput = true };
+            psi.ArgumentList.Add($"--target={triple}");
+            psi.ArgumentList.Add("--print-prog-name=ld.lld");
+            using var p = Process.Start(psi);
+            if (p is not null)
+            {
+                var err = p.StandardError.ReadToEndAsync();
+                var resolved = p.StandardOutput.ReadToEnd().Trim();
+                p.WaitForExit();
+                _ = err.Result;
+                if (p.ExitCode == 0 && resolved.Length > 0 && (!Path.IsPathRooted(resolved) || File.Exists(resolved)))
+                    return resolved;
+            }
+        }
+        catch (System.ComponentModel.Win32Exception) { }
+        if (Path.IsPathRooted(cc) && Path.GetDirectoryName(cc) is { Length: > 0 } dir)
+        {
+            var sibling = Path.Combine(dir, "ld.lld");
+            if (File.Exists(sibling)) return sibling;
+        }
+        return null;
     }
 
     private static bool? s_hasLld;
