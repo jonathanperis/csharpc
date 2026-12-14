@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # checksec-style report for ELF executables, using only readelf.
 #
-#   tools/checksec.sh ./app [./other ...]          one row per binary (Markdown table)
-#   tools/checksec.sh --check ./app [./other ...]  exit 1 unless each has csharpc's default hardening
-#                                                  (PIE, full RELRO, NX stack, separate code) and a
-#                                                  segment layout that loads with any page size the
-#                                                  architecture allows (tests/size.sh runs this)
+#   tools/checksec.sh ./app [./other ...]            one row per binary (Markdown table)
+#   tools/checksec.sh --check ./app [./other ...]    exit 1 unless each has csharpc's default hardening
+#                                                    (PIE, full RELRO, NX stack, canary, FORTIFY, no RPATH,
+#                                                    separate code) and a segment layout that loads with any
+#                                                    page size the architecture allows (tests/size.sh runs this)
+#   tools/checksec.sh --check-max ./app [./other ...]  same as --check plus CFI (x86-64 CET IBT+SHSTK or
+#                                                    AArch64 BTI+PAC) in .note.gnu.property
 #
 # Columns: PIE, RELRO (partial/full), NX stack, stack canary (references __stack_chk_fail),
-# FORTIFY (references *_chk functions), CET (IBT/SHSTK in .note.gnu.property), RPATH/RUNPATH,
+# FORTIFY (references *_chk functions), CFI (IBT/SHSTK or BTI/PAC in .note.gnu.property), RPATH/RUNPATH,
 # separate code (no 4 KiB file page holds both code and anything else: ELF headers, constants,
 # data), and the largest page size the PT_LOAD layout is valid for.
 set -uo pipefail
@@ -49,8 +51,10 @@ max_page() {
         ok = 1
         for (i = 1; i <= n; i++) {
           if (al[i] < p || (va[i] - off[i]) % al[i] != 0) ok = 0
-          for (j = i + 1; j <= n; j++)
+          for (j = i + 1; j <= n; j++) {
+            if (mem[i] == 0 || mem[j] == 0) continue
             if (int((va[i] + mem[i] - 1) / p) >= int(va[j] / p) && int((va[j] + mem[j] - 1) / p) >= int(va[i] / p)) ok = 0
+          }
         }
         if (ok) best = p
       }
@@ -74,13 +78,20 @@ check() {
     if grep -Eq "BIND_NOW|FLAGS.*NOW" <<<"$dyn"; then relro=full; else relro=partial; fi
   else relro=no; fi
 
-  if grep -E "GNU_STACK" <<<"$seg" | grep -q "RWE"; then nx=no; else nx=yes; fi
+  # Require an explicit non-executable PT_GNU_STACK (a missing GNU_STACK defaults to executable on x86-64).
+  nx=$(awk '$1 == "GNU_STACK" { f = ""; for (i = 7; i < NF; i++) f = f $i; found = 1; if (f ~ /E/) exec = 1 }
+            END { print (found && !exec) ? "yes" : "no" }' <<<"$seg")
   if grep -q "__stack_chk_fail" <<<"$syms"; then canary=yes; else canary=no; fi
   if grep -Eq "__[a-z0-9_]+_chk(@|$| )" <<<"$syms"; then fortify=yes; else fortify=no; fi
 
   cet=""
-  grep -q "IBT" <<<"$notes" && cet="IBT"
-  grep -q "SHSTK" <<<"$notes" && cet="${cet:+$cet+}SHSTK"
+  local prop_x86 prop_arm
+  prop_x86=$(grep -i "x86 feature:" <<<"$notes" || true)
+  prop_arm=$(grep -i "AArch64 feature:" <<<"$notes" || true)
+  grep -q "IBT" <<<"$prop_x86" && cet="IBT"
+  grep -q "SHSTK" <<<"$prop_x86" && cet="${cet:+$cet+}SHSTK"
+  grep -q "BTI" <<<"$prop_arm" && cet="${cet:+$cet+}BTI"
+  grep -q "PAC" <<<"$prop_arm" && cet="${cet:+$cet+}PAC"
   [[ -z "$cet" ]] && cet=no
 
   if grep -Eq "RPATH|RUNPATH" <<<"$dyn"; then rpath=yes; else rpath=no; fi
@@ -93,26 +104,44 @@ check() {
 
   printf '| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n' "$(basename "$f")" "$pie" "$relro" "$nx" "$canary" "$fortify" "$cet" "$rpath" "$sepcode" "$page"
 
-  if [[ $CHECK == 1 ]]; then
+  if (( CHECK >= 1 )); then
     # AArch64 Linux kernels may use 4, 16 or 64 KiB pages; x86-64 always uses 4 KiB.
     local need=4K
-    grep -q "Machine:.*AArch64" <<<"$hdr" && need=64K
+    local is_arm64=0
+    grep -q "Machine:.*AArch64" <<<"$hdr" && { need=64K; is_arm64=1; }
     local bad=()
     [[ $pie == yes ]] || bad+=("not PIE")
     [[ $relro == full ]] || bad+=("RELRO $relro")
-    [[ $nx == yes ]] || bad+=("executable stack")
+    [[ $nx == yes ]] || bad+=("executable or missing GNU_STACK")
+    [[ $canary == yes ]] || bad+=("no stack canary")
+    [[ $fortify == yes ]] || bad+=("no FORTIFY")
+    [[ $rpath == no ]] || bad+=("has RPATH/RUNPATH")
     [[ $sepcode == yes ]] || bad+=("code shares file pages with non-code")
     [[ $page == invalid || ${page%K} -lt ${need%K} ]] && bad+=("PT_LOAD layout only valid up to $page pages, $need needed")
+    if (( CHECK >= 2 )); then
+      if (( is_arm64 )); then
+        [[ $cet == *BTI* && $cet == *PAC* ]] || bad+=("missing BTI/PAC ($cet)")
+      else
+        [[ $cet == *IBT* && $cet == *SHSTK* ]] || bad+=("missing CET ($cet)")
+      fi
+    fi
     if (( ${#bad[@]} )); then
       echo "FAIL $(basename "$f"): $(IFS=';'; echo "${bad[*]}")"
-      echo "$seg" | grep -E "LOAD|RELRO"
+      echo "$seg" | grep -E "LOAD|RELRO|GNU_STACK"
       return 1
     fi
   fi
 }
 
 CHECK=0
-[[ "${1:-}" == --check ]] && { CHECK=1; shift; }
+case "${1:-}" in
+  --check) CHECK=1; shift ;;
+  --check-max) CHECK=2; shift ;;
+esac
+if (( $# == 0 )); then
+  echo "usage: checksec.sh [--check|--check-max] <elf-binary> [...]" >&2
+  exit 2
+fi
 echo "| binary | PIE | RELRO | NX | canary | FORTIFY | CET | RPATH | separate code | pages |"
 echo "|---|---|---|---|---|---|---|---|---|---|"
 status=0

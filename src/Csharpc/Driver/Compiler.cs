@@ -151,139 +151,150 @@ public sealed class Compiler(CompilerOptions options)
             var minMax = NanFolding.KeepMinMaxOrder(module.Ref);
             Phase($"keep {minMax} min/max NaN order(s) (Arm64)");
         }
-        List<string>? prebuiltObjects = null, prebuiltWeakImports = null;
-        string? prebuiltObjectBase = null;
-        if (options.OptLevel > 0)
-        {
-            // Escape analysis (#457): not on WebAssembly (its GC roots are spilled by RootSpilling, after this point).
-            // Safe under --gc-nursery (csrt_gc_write / csrt_gc_cards_dirty mark param 0 nocapture, and
-            // NurseryBarrierElision drops barriers on promoted allocas afterwards) and under --gc-concurrent
-            // (value barriers log only the stored value, and csrt_gc_log_range does not mark its address nocapture).
-            var heapToStack = options.StackAllocation && !wasm;
-            var gcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm;
-            var gcNursery = options.GcNursery;
-            var pipeline = options.SizeLevel switch { 1 => "default<Os>", 2 => "default<Oz>", _ => $"default<O{options.OptLevel}>" };
-            if (options.SizeLevel > 0) Optimizations.MarkOptimizeForSize(module, llvm, minimize: options.SizeLevel == 2);
-            if (hasCoroutines) Optimizations.KeepStackAddressAggregatesOutOfInliner(module, llvm);
-            // Operations the optimizer may fold to a NaN keep the target's NaN rules (#538).
-            NanFolding.SetTarget(target.Triple);
-            var guardedNaNs = NanFolding.Guard(module.Ref, llvm.NanGuardFunctions, llvm.FloatLoadFunctions);
-            Phase($"guard {guardedNaNs} floating-point operation(s) against NaN folding");
-            if (!options.Debug)
-            {
-                module.RunPasses("mergefunc,constmerge,globaldce", target);
-                Phase("merge identical functions and constants (pre-opt)");
-            }
-            // The type data's function pointers stay out of the inliner's call graph (TypeDataDetach).
-            var detached = TypeDataDetach.Detach(module, llvm);
-            // Large executables: optimization and the backend run per partition, on several threads
-            // (not with -g: one compile unit per program; not wasm: its passes need the whole program).
-            if (options.Emit == EmitKind.Exe && !wasm && !options.Debug)
-            {
-                prebuiltWeakImports = WeakImports(module);
-                prebuiltObjectBase = Path.Combine(Path.GetTempPath(), $"csharpc-{Environment.ProcessId}-{Path.GetFileNameWithoutExtension(options.OutputPath)}");
-                prebuiltObjects = ParallelOptimize.TryRun(module, detached, pipeline, target, prebuiltObjectBase,
-                    options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack, gcConcurrent, gcNursery);
-            }
-            if (prebuiltObjects is null)
-            {
-                var stackAllocation = heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(module.Ref);
-                module.RunPasses(pipeline, target);
-                var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
-                if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
-                if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(module.Ref, target);
-                TypeDataDetach.Reattach(module, detached, target);
-                if (!options.Debug) module.RunPasses("mergefunc,constmerge,globaldce", target);
-                Phase($"optimize ({pipeline}){(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}");
-            }
-            else Phase($"optimize ({pipeline}) and codegen, {prebuiltObjects.Count} partitions");
-        }
-
-        if (wasm)
-        {
-            Csharpc.Wasm.RootSpilling.Run(module, llvm);
-            if (VerifyOrDump(module, "after GC root spilling") is { } code) return code;
-            // wasi-libc's start code calls main(argc, argv) under this name (clang renames it the same way).
-            module.GetFunction("main").SetName("__main_argc_argv");
-            Phase("spill GC roots to the stack (wasm)");
-        }
-
         var output = options.OutputPath;
-        if (Path.GetDirectoryName(Path.GetFullPath(output)) is { } outDir) Directory.CreateDirectory(outDir);
-        // The exports file (ILC's --exportsfile): the exports with default visibility, when they are to be exported dynamically
-        // (--export-unmanaged-entrypoints, as NativeAOT's targets pass for NativeLib=Shared); a shared library always links
-        // with one, so that nothing but its exports is in its dynamic symbol table.
-        var exportDynamic = options.ExportUnmanagedEntryPoints || (options.NativeLib == NativeLibKind.Shared && options.ExportsFile is null);
-        var exportsFile = options.ExportsFile ?? (options.NativeLib == NativeLibKind.Shared && options.Emit == EmitKind.Exe
-            ? Path.Combine(Path.GetTempPath(), $"csharpc-{Environment.ProcessId}-{Path.GetFileNameWithoutExtension(output)}.exports") : null);
-        if (exportsFile is not null)
-            // (A shared library's __managed__Main is exported too, as NativeAOT's targets add it for CustomNativeMain.)
-            toolchain.WriteExportsFile(exportsFile, (exportDynamic ? nativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
-                .Concat(options.NativeLib == NativeLibKind.Shared ? hostEntrySymbols : []));
-        // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
-        // PublishAot project, and an executable without exports needs none (on Windows and wasm, where exports are refused, a
-        // version script is not even a linker input).
-        var exports = nativeExports.Count > 0 || hostEntrySymbols.Count > 0 || options.NativeLib != NativeLibKind.None;
-        var hosting = !exports ? null
-            : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols],
-                windows || wasm ? null : exportsFile);
-        switch (options.Emit)
+        var tempDir = options.Emit == EmitKind.Exe ? Directory.CreateTempSubdirectory("csharpc-").FullName : null;
+        try
         {
-            case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;
-            case EmitKind.LlvmBc: module.WriteBitcode(output); break;
-            case EmitKind.Asm: target.Emit(module, output, LLVMCodeGenFileType.Assembly); break;
-            case EmitKind.Obj: target.Emit(module, output, LLVMCodeGenFileType.Object); break;
-            case EmitKind.Exe:
-                var obj = Path.Combine(Path.GetTempPath(), $"csharpc-{Environment.ProcessId}-{Path.GetFileNameWithoutExtension(output)}.o");
-                List<string> objects = [];
-                try
+            List<string>? prebuiltObjects = null, prebuiltWeakImports = null;
+            if (options.OptLevel > 0)
+            {
+                // Escape analysis (#457): not on WebAssembly (its GC roots are spilled by RootSpilling, after this point).
+                // Safe under --gc-nursery (csrt_gc_write / csrt_gc_cards_dirty mark param 0 nocapture, and
+                // NurseryBarrierElision drops barriers on promoted allocas afterwards) and under --gc-concurrent
+                // (value barriers log only the stored value, and csrt_gc_log_range does not mark its address nocapture).
+                var heapToStack = options.StackAllocation && !wasm;
+                var gcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm;
+                var gcNursery = options.GcNursery;
+                var pipeline = options.SizeLevel switch { 1 => "default<Os>", 2 => "default<Oz>", _ => $"default<O{options.OptLevel}>" };
+                if (options.SizeLevel > 0) Optimizations.MarkOptimizeForSize(module, llvm, minimize: options.SizeLevel == 2);
+                if (hasCoroutines) Optimizations.KeepStackAddressAggregatesOutOfInliner(module, llvm);
+                // Operations the optimizer may fold to a NaN keep the target's NaN rules (#538).
+                NanFolding.SetTarget(target.Triple);
+                var guardedNaNs = NanFolding.Guard(module.Ref, llvm.NanGuardFunctions, llvm.FloatLoadFunctions);
+                Phase($"guard {guardedNaNs} floating-point operation(s) against NaN folding");
+                if (!options.Debug)
                 {
-                    if (prebuiltObjects is not null)
+                    module.RunPasses("mergefunc,constmerge,globaldce", target);
+                    Phase("merge identical functions and constants (pre-opt)");
+                }
+                // The type data's function pointers stay out of the inliner's call graph (TypeDataDetach).
+                var detached = TypeDataDetach.Detach(module, llvm);
+                // Large executables: optimization and the backend run per partition, on several threads
+                // (not with -g: one compile unit per program; not wasm: its passes need the whole program).
+                if (options.Emit == EmitKind.Exe && !wasm && !options.Debug)
+                {
+                    prebuiltWeakImports = WeakImports(module);
+                    var prebuiltObjectBase = Path.Combine(tempDir!, "program");
+                    prebuiltObjects = ParallelOptimize.TryRun(module, detached, pipeline, target, prebuiltObjectBase,
+                        options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack, gcConcurrent, gcNursery);
+                }
+                if (prebuiltObjects is null)
+                {
+                    var stackAllocation = heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(module.Ref);
+                    module.RunPasses(pipeline, target);
+                    var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
+                    if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
+                    if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(module.Ref, target);
+                    TypeDataDetach.Reattach(module, detached, target);
+                    if (!options.Debug) module.RunPasses("mergefunc,constmerge,globaldce", target);
+                    Phase($"optimize ({pipeline}){(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}");
+                }
+                else Phase($"optimize ({pipeline}) and codegen, {prebuiltObjects.Count} partitions");
+            }
+
+            if (wasm)
+            {
+                Csharpc.Wasm.RootSpilling.Run(module, llvm);
+                if (VerifyOrDump(module, "after GC root spilling") is { } code) return code;
+                // wasi-libc's start code calls main(argc, argv) under this name (clang renames it the same way).
+                module.GetFunction("main").SetName("__main_argc_argv");
+                Phase("spill GC roots to the stack (wasm)");
+            }
+
+            if (Path.GetDirectoryName(Path.GetFullPath(output)) is { } outDir) Directory.CreateDirectory(outDir);
+            // The exports file (ILC's --exportsfile): the exports with default visibility, when they are to be exported dynamically
+            // (--export-unmanaged-entrypoints, as NativeAOT's targets pass for NativeLib=Shared); a shared library always links
+            // with one, so that nothing but its exports is in its dynamic symbol table.
+            var exportDynamic = options.ExportUnmanagedEntryPoints || (options.NativeLib == NativeLibKind.Shared && options.ExportsFile is null);
+            var exportsFile = options.ExportsFile ?? (options.NativeLib == NativeLibKind.Shared && options.Emit == EmitKind.Exe
+                ? Path.Combine(tempDir!, "program.exports") : null);
+            if (exportsFile is not null)
+                // (A shared library's __managed__Main is exported too, as NativeAOT's targets add it for CustomNativeMain.)
+                toolchain.WriteExportsFile(exportsFile, (exportDynamic ? nativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
+                    .Concat(options.NativeLib == NativeLibKind.Shared ? hostEntrySymbols : []));
+            // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
+            // PublishAot project, and an executable without exports needs none (on Windows and wasm, where exports are refused, a
+            // version script is not even a linker input).
+            var exports = nativeExports.Count > 0 || hostEntrySymbols.Count > 0 || options.NativeLib != NativeLibKind.None;
+            var hosting = !exports ? null
+                : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols],
+                    windows || wasm ? null : exportsFile);
+            switch (options.Emit)
+            {
+                case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;
+                case EmitKind.LlvmBc: module.WriteBitcode(output); break;
+                case EmitKind.Asm: target.Emit(module, output, LLVMCodeGenFileType.Assembly); break;
+                case EmitKind.Obj: target.Emit(module, output, LLVMCodeGenFileType.Object); break;
+                case EmitKind.Exe:
+                    var obj = Path.Combine(tempDir!, "program.o");
+                    List<string> objects = [];
+                    try
                     {
-                        objects = prebuiltObjects;
-                        if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
-                        else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, prebuiltWeakImports!, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting);
-                        Phase("link");
-                        break;
-                    }
-                    var weakImports = WeakImports(module);
-                    // Large programs: the backend runs on several threads, one object per partition
-                    // (not with -g: one compile unit per program keeps the DWARF as gdb/lldb expect it). WebAssembly too: its
-                    // whole-program passes ran above, and one object for a closed world of reflection-based serializers took
-                    // the backend past 5 GB at -O0 (325_json_types, #590), where the partitions run in a memory budget.
-                    var parallel = !options.Debug
-                        ? ParallelCodegen.TryEmit(module, target, Path.ChangeExtension(obj, null), options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, lowerCoroutines: deferCoroutines)
-                        : null;
-                    if (parallel is not null) objects = parallel;
-                    else
-                    {
-                        if (deferCoroutines)
+                        if (prebuiltObjects is not null)
                         {
-                            module.RunPasses("coro-early,cgscc(coro-split),coro-cleanup,globaldce", target);
-                            if (!NanFolding.NegativeDefaultFor(target.Triple))
-                            {
-                                NanFolding.KeepNegationBeforeProduct(module.Ref);
-                                NanFolding.KeepMinMaxOrder(module.Ref);
-                            }
-                            Phase("coroutine lowering");
+                            objects = prebuiltObjects;
+                            if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
+                            else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, prebuiltWeakImports!, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting);
+                            Phase("link");
+                            break;
                         }
-                        objects = [obj];
-                        target.Emit(module, obj, LLVMCodeGenFileType.Object);
+                        var weakImports = WeakImports(module);
+                        // Large programs: the backend runs on several threads, one object per partition
+                        // (not with -g: one compile unit per program keeps the DWARF as gdb/lldb expect it). WebAssembly too: its
+                        // whole-program passes ran above, and one object for a closed world of reflection-based serializers took
+                        // the backend past 5 GB at -O0 (325_json_types, #590), where the partitions run in a memory budget.
+                        var parallel = !options.Debug
+                            ? ParallelCodegen.TryEmit(module, target, Path.Combine(tempDir!, "program"), options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, lowerCoroutines: deferCoroutines)
+                            : null;
+                        if (parallel is not null) objects = parallel;
+                        else
+                        {
+                            if (deferCoroutines)
+                            {
+                                module.RunPasses("coro-early,cgscc(coro-split),coro-cleanup,globaldce", target);
+                                if (!NanFolding.NegativeDefaultFor(target.Triple))
+                                {
+                                    NanFolding.KeepNegationBeforeProduct(module.Ref);
+                                    NanFolding.KeepMinMaxOrder(module.Ref);
+                                }
+                                Phase("coroutine lowering");
+                            }
+                            objects = [obj];
+                            target.Emit(module, obj, LLVMCodeGenFileType.Object);
+                        }
+                        Phase(objects.Count > 1 ? $"codegen (LLVM backend, {objects.Count} partitions)" : "codegen (LLVM backend)");
+                        if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
+                        else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, weakImports, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting);
+                        Phase("link");
                     }
-                    Phase(objects.Count > 1 ? $"codegen (LLVM backend, {objects.Count} partitions)" : "codegen (LLVM backend)");
-                    if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
-                    else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, weakImports, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting);
-                    Phase("link");
-                }
-                finally
-                {
-                    if (options.ExportsFile is null && exportsFile is not null) File.Delete(exportsFile);
-                    var keep = Environment.GetEnvironmentVariable("CSHARPC_KEEP_OBJ");
-                    for (var i = 0; i < objects.Count; i++)
-                        if (keep is not { Length: > 0 }) File.Delete(objects[i]);
-                        else File.Move(objects[i], objects.Count == 1 ? keep : $"{keep}.{i}", overwrite: true);
-                }
-                break;
+                    finally
+                    {
+                        if (Environment.GetEnvironmentVariable("CSHARPC_KEEP_OBJ") is { Length: > 0 } keep)
+                            for (var i = 0; i < objects.Count; i++)
+                                if (File.Exists(objects[i]))
+                                    File.Move(objects[i], objects.Count == 1 ? keep : $"{keep}.{i}", overwrite: true);
+                    }
+                    break;
+            }
+        }
+        finally
+        {
+            if (tempDir is not null)
+            {
+                try { Directory.Delete(tempDir, recursive: true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
         if (options.Emit != EmitKind.Exe) Phase("emit");
         // The packages' native libraries for the target (NuGet's runtimes/<rid>/native) go next to the executable, where

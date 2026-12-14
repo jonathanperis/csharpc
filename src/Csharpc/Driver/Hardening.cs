@@ -83,12 +83,20 @@ public static class Hardening
     /// there the kernel's 64 KiB mapping of the code also covers its neighbours, as in
     /// Debian/Ubuntu's own arm64 binaries (which have no separate code at all).
     /// </summary>
-    public static string[] LinkFlags(HardeningLevel level, string? segmentOrderFile) => level == HardeningLevel.None
-        ? []
-        : segmentOrderFile is null
-        ? ["-Wl,-z,relro", "-Wl,-z,now", "-Wl,-z,noexecstack", "-Wl,-z,separate-code"]
-        // -Xlinker: a comma in the cache path would split a -Wl, argument.
-        : ["-Wl,-z,relro", "-Wl,-z,now", "-Wl,-z,noexecstack", "-Xlinker", "--symbol-ordering-file=" + segmentOrderFile, "-Wl,--no-warn-symbol-ordering"];
+    public static string[] LinkFlags(HardeningLevel level, string? segmentOrderFile, bool pie = false)
+    {
+        if (level == HardeningLevel.None) return [];
+        List<string> flags = [];
+        // Explicit -pie on dynamic Linux executables so PIE/ASLR does not depend on distro clang defaults.
+        if (pie) flags.Add("-pie");
+        flags.AddRange(["-Wl,-z,relro", "-Wl,-z,now", "-Wl,-z,noexecstack"]);
+        if (segmentOrderFile is null)
+            flags.Add("-Wl,-z,separate-code");
+        else
+            // -Xlinker: a comma in the cache path would split a -Wl, argument.
+            flags.AddRange(["-Xlinker", "--symbol-ordering-file=" + segmentOrderFile, "-Wl,--no-warn-symbol-ordering"]);
+        return [.. flags];
+    }
 
     /// <summary>
     /// 4 KiB-granular separate code (see <see cref="LinkFlags"/>): Linux AArch64 with lld at the
@@ -101,11 +109,14 @@ public static class Hardening
     public const string SegmentOrder = "csrt_code_start\ncsrt_data_start\n";
 
     /// <summary>PE/COFF: ASLR with a 64-bit randomized base, DEP. lld enables these by default for
-    /// MinGW; they are spelled out so the baseline does not depend on that. libssp backs the runtime's
-    /// stack protector and _FORTIFY_SOURCE checks.</summary>
-    public static string[] WindowsLinkFlags(HardeningLevel level) => level == HardeningLevel.None
-        ? []
-        : ["-Wl,--dynamicbase", "-Wl,--high-entropy-va", "-Wl,--nxcompat", "-lssp"];
+    /// MinGW; they are spelled out so the baseline does not depend on that. Max adds -cetcompat for
+    /// Windows hardware shadow stack. libssp backs the runtime's stack protector and _FORTIFY_SOURCE checks.</summary>
+    public static string[] WindowsLinkFlags(HardeningLevel level) => level switch
+    {
+        HardeningLevel.None => [],
+        HardeningLevel.Max => ["-Wl,--dynamicbase", "-Wl,--high-entropy-va", "-Wl,--nxcompat", "-Wl,--Xlink=-cetcompat", "-lssp"],
+        _ => ["-Wl,--dynamicbase", "-Wl,--high-entropy-va", "-Wl,--nxcompat", "-lssp"],
+    };
 
     /// <summary>
     /// Module flags for the program module. Must run before the runtime bitcode is linked in: clang

@@ -229,23 +229,36 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         return path;
     }
 
+    private static void ValidateExportSymbol(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            throw new InvalidOperationException("export symbol name cannot be empty");
+        foreach (var ch in name)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch)
+                || ch is ';' or '{' or '}' or '*' or '?' or '[' or ']' or '"' or '\'' or '=' or '#' or ',' or ':')
+                throw new InvalidOperationException($"export symbol '{name}' contains disallowed character U+{(int)ch:X4}");
+        }
+    }
+
     /// <summary>
     /// The exports file as ILC writes it (--exportsfile): an ELF version script, an Apple exported-symbols list or a Windows
     /// .def, listing <paramref name="symbols"/> (docs/04-runtime.md, "Native hosting").
     /// </summary>
     public void WriteExportsFile(string path, IEnumerable<string> symbols)
     {
+        var list = symbols.ToList();
+        foreach (var name in list) ValidateExportSymbol(name);
         var text = new StringBuilder();
-        if (target.IsDarwin) foreach (var name in symbols) text.Append('_').Append(name).Append('\n');
+        if (target.IsDarwin) foreach (var name in list) text.Append('_').Append(name).Append('\n');
         else if (target.IsWindows)
         {
             text.Append("EXPORTS\n");
-            foreach (var name in symbols) text.Append("   ").Append(name).Append('\n');
+            foreach (var name in list) text.Append("   ").Append(name).Append('\n');
         }
         else
         {
             text.Append("V1.0 {\n");
-            var list = symbols.ToList();
             if (list.Count > 0)
             {
                 text.Append("    global:\n");
@@ -286,18 +299,23 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         // MinGW's linker writes exactly the name it is given; gcc and .NET name executables *.exe.
         // Exports stay through --gc-sections / -dead_strip, also in an executable and with hidden visibility (as roots: -u);
         // a shared library, and an executable with an exports file, export what that file lists (NativeAOT's link).
-        string[] exports = [.. (hosting?.Exports ?? []).Select(name => target.IsDarwin ? "-Wl,-u,_" + name : "-Wl,--undefined=" + name)];
+        // Pass file paths and symbol names via -Xlinker (not -Wl,) so commas cannot split into extra linker flags.
+        var exportNames = hosting?.Exports ?? [];
+        foreach (var name in exportNames) ValidateExportSymbol(name);
+        string[] exports = [.. exportNames.SelectMany(name => target.IsDarwin
+            ? new[] { "-Xlinker", "-u", "-Xlinker", "_" + name }
+            : ["-Xlinker", "--undefined=" + name])];
         string[] exportsFile = hosting?.ExportsFile is not { } file ? []
-            : target.IsDarwin ? ["-Wl,-exported_symbols_list," + file]
+            : target.IsDarwin ? ["-Xlinker", "-exported_symbols_list", "-Xlinker", file]
             : target.IsWindows ? [file]
-            : ["-Wl,--version-script=" + file, .. hosting.Shared ? Array.Empty<string>() : ["-Wl,--export-dynamic"]];
+            : ["-Xlinker", "--version-script=" + file, .. hosting.Shared ? Array.Empty<string>() : ["-Wl,--export-dynamic"]];
         string[] shared = hosting?.Shared != true ? [] : target.IsDarwin ? ["-dynamiclib"] : ["-shared"];
         if (target.IsWindows && Path.GetExtension(output).Length == 0 && hosting?.Shared != true) output += ".exe";
         if (target.IsDarwin)
         {
             // Apple's linker rejects undefined symbols even when weak; -U lets each bind to null at
             // run time (EntryPointNotFoundException at the call, as on Linux).
-            var weak = (weakImports ?? []).SelectMany(name => new[] { "-Wl,-U,_" + name });
+            var weak = (weakImports ?? []).SelectMany(name => new[] { "-Xlinker", "-U", "-Xlinker", "_" + name });
             Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. programObjects, .. runtime, .. DarwinLinkFlags(), .. AppleShimLinkFlags(archives), .. weak, .. exports, .. exportsFile, .. sanitize, "-o", output]);
             // DWARF stays in the object files on macOS (the executable only records where): collect it
             // into output.dSYM before the temporary program object is deleted.
@@ -321,7 +339,8 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, .. shimSupport, .. WindowsLinkFlags(), .. Hardening.WindowsLinkFlags(options.Hardening), .. exports, .. exportsFile, .. sanitize, "-o", output]);
             return;
         }
-        Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, "-lm", "-pthread", .. LinkFlags(), .. Hardening.LinkFlags(options.Hardening, SegmentOrderFile()), .. exports, .. exportsFile, .. sanitize, "-o", output]);
+        var pie = !options.Static && hosting?.Shared != true;
+        Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, "-lm", "-pthread", .. LinkFlags(), .. Hardening.LinkFlags(options.Hardening, SegmentOrderFile(), pie), .. exports, .. exportsFile, .. sanitize, "-o", output]);
     }
 
     /// <summary>

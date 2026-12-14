@@ -9,10 +9,10 @@
 set -euo pipefail
 ARCHIVE="${1:?usage: smoke-release.sh <archive.tar.gz|.zip> [repo-root]}"
 ROOT="${2:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-WORKDIR="${RUNNER_TEMP:-/tmp}/csharpc-smoke-$$"
+TMP_BASE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+mkdir -p "$TMP_BASE"
+WORKDIR="$(mktemp -d "${TMP_BASE%/}/csharpc-smoke.XXXXXX")"
 trap 'rm -rf "$WORKDIR"' EXIT
-rm -rf "$WORKDIR"
-mkdir -p "$WORKDIR"
 
 case "$ARCHIVE" in
   *.zip)
@@ -26,8 +26,8 @@ case "$ARCHIVE" in
         win_archive="$(cygpath -w "$ARCHIVE")"
         win_workdir="$(cygpath -w "$WORKDIR")"
       fi
-      "$ps" -NoProfile -Command \
-        "Expand-Archive -LiteralPath '$win_archive' -DestinationPath '$win_workdir' -Force"
+      CSHARPC_ZIP_SRC="$win_archive" CSHARPC_ZIP_DST="$win_workdir" \
+        "$ps" -NoProfile -Command 'Expand-Archive -LiteralPath $env:CSHARPC_ZIP_SRC -DestinationPath $env:CSHARPC_ZIP_DST -Force'
     else
       unzip -q "$ARCHIVE" -d "$WORKDIR"
     fi

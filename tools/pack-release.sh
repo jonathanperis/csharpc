@@ -16,6 +16,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RID="${1:?usage: pack-release.sh <rid> [output-dir]}"
 OUT_ROOT="${2:-$ROOT/artifacts/release}"
+mkdir -p "$OUT_ROOT"
+OUT_ROOT="$(cd "$OUT_ROOT" && pwd)"
 ARCHIVE_DIR="$OUT_ROOT"
 NUPKG_DIR="$OUT_ROOT/nupkg"
 if [[ -z ${CSHARPC_VERSION:-} ]]; then
@@ -24,7 +26,7 @@ else
   VERSION="$CSHARPC_VERSION"
 fi
 bytes_of() { wc -c < "$1" | tr -d '[:space:]'; }
-dir_bytes() { find "$1" -type f -exec wc -c {} + 2>/dev/null | tail -1 | awk '{print $1}'; }
+dir_bytes() { LC_ALL=C find "$1" -type f -exec wc -c {} + 2>/dev/null | LC_ALL=C awk '!(NF == 2 && $2 == "total") { s += $1 } END { printf "%.0f\n", s + 0 }'; }
 
 case "$RID" in
   linux-x64|linux-arm64|osx-arm64|win-x64) ;;
@@ -74,18 +76,43 @@ mkdir -p "$ARCHIVE_DIR" "$NUPKG_DIR"
 # Microsoft.NETCore.App.Ref (net11.0): NativeAOT csharpc has no TRUSTED_PLATFORM_ASSEMBLIES
 # list, so binding needs these DLLs next to the binary when no SDK is installed.
 resolve_ref_pack() {
-  local root="${DOTNET_ROOT:-$(dirname "$(command -v dotnet)")}"
+  local root="${DOTNET_ROOT:-}"
+  if [[ -z $root ]]; then
+    local dotnet_bin
+    dotnet_bin="$(command -v dotnet)"
+    dotnet_bin="$(readlink -f "$dotnet_bin" 2>/dev/null || printf '%s' "$dotnet_bin")"
+    root="$(dirname "$dotnet_bin")"
+  fi
   local pack_root="$root/packs/Microsoft.NETCore.App.Ref"
   if [[ ! -d $pack_root ]]; then
     echo "pack-release: missing $pack_root (need the .NET 11 SDK to pack)" >&2
     exit 1
   fi
   local best=""
-  local d
-  for d in "$pack_root"/*; do
-    [[ -d $d/ref/net11.0 ]] || continue
-    best=$d
-  done
+  best="$(
+    for d in "$pack_root"/*; do
+      [[ -d $d/ref/net11.0 ]] || continue
+      printf '%s\t%s\n' "${d##*/}" "$d"
+    done | awk -F $'\t' '
+      {
+        ver = $1; path = $2
+        dash = index(ver, "-")
+        core = dash ? substr(ver, 1, dash - 1) : ver
+        pre = dash ? substr(ver, dash + 1) : ""
+        stable = dash ? 0 : 1
+        split(core, c, ".")
+        pre_key = ""
+        if (pre != "") {
+          m = split(pre, p, ".")
+          for (i = 1; i <= m; i++) {
+            seg = (p[i] ~ /^[0-9]+$/) ? sprintf("%012d", p[i] + 0) : p[i]
+            pre_key = (i == 1 ? seg : pre_key "." seg)
+          }
+        }
+        printf "%012d.%012d.%012d.%d.%s\t%s\n", c[1] + 0, c[2] + 0, c[3] + 0, stable, pre_key, path
+      }
+    ' | LC_ALL=C sort -t $'\t' -k1,1 | tail -n 1 | cut -f2-
+  )"
   if [[ -z $best ]]; then
     echo "pack-release: no net11.0 reference pack under $pack_root" >&2
     exit 1
@@ -137,7 +164,8 @@ if [[ ! -d $PUBLISH ]]; then
       nupkg_src="$(cygpath -w "$nupkg_src")"
       nupkg_extract="$(cygpath -w "$nupkg_extract")"
     fi
-    pwsh -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('$nupkg_src', '$nupkg_extract')"
+    CSHARPC_ZIP_SRC="$nupkg_src" CSHARPC_ZIP_DST="$nupkg_extract" \
+      pwsh -NoProfile -Command 'Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:CSHARPC_ZIP_SRC, $env:CSHARPC_ZIP_DST)'
   fi
   # tools/any/<rid>/...
   src="$(find "$OUT_ROOT/nupkg-extract-$RID/tools" -type d -name "$RID" | head -1)"

@@ -7,8 +7,13 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${1:?usage: pack-tool-pointer.sh <version> [nupkg-dir]}"
+if [[ ! $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+  echo "pack-tool-pointer: invalid SemVer version: '$VERSION'" >&2
+  exit 2
+fi
 NUPKG_DIR="${2:-$ROOT/artifacts/release/nupkg}"
 mkdir -p "$NUPKG_DIR"
+NUPKG_DIR="$(cd "$NUPKG_DIR" && pwd)"
 
 RIDS=(linux-x64 linux-arm64 osx-arm64 win-x64)
 missing=0

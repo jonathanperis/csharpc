@@ -8,10 +8,12 @@ time per run, and the peak resident set size (max RSS) of the child.
 Used for the "Size, start-up and memory" table in benchmarks/RESULTS.md.
 """
 import argparse
+import hashlib
 import os
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -20,9 +22,26 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def maxrss_kib(cmd):
     """Peak RSS of one run, via the tiny C launcher in tools/maxrss.c (built on first use)."""
-    exe = os.path.join(os.environ.get("TMPDIR", "/tmp"), "csharpc-maxrss")
+    src = os.path.join(HERE, "maxrss.c")
+    with open(src, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()[:16]
+    cache_root = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    cache_dir = os.path.join(cache_root, "csharpc")
+    os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+    exe = os.path.join(cache_dir, f"maxrss-{digest}")
     if not os.path.exists(exe):
-        subprocess.run(["cc", "-O2", "-o", exe, os.path.join(HERE, "maxrss.c")], check=True)
+        fd, tmp = tempfile.mkstemp(prefix="maxrss-", dir=cache_dir)
+        os.close(fd)
+        try:
+            subprocess.run(["cc", "-O2", "-o", tmp, src], check=True)
+            os.chmod(tmp, 0o700)
+            os.replace(tmp, exe)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     result = subprocess.run([exe, *cmd], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=True)
     return int(result.stderr.strip().splitlines()[-1])
 
@@ -41,7 +60,7 @@ def main():
     parser.add_argument("-n", "--runs", type=int, default=200)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    cmd = [c for c in args.command if c != "--"]
+    cmd = args.command[1:] if args.command and args.command[0] == "--" else args.command
     if not cmd:
         parser.error("missing command")
     measure(cmd, min(5, args.runs))  # warm the page cache

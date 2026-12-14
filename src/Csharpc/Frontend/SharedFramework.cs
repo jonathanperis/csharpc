@@ -15,7 +15,7 @@ namespace Csharpc.Frontend;
 public static class SharedFramework
 {
     private static readonly Lock s_lock = new();
-    private static readonly Dictionary<string, MetadataReader?> s_readers = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, (PEReader Pe, MetadataReader Metadata)?> s_readers = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<(string, string, string), string?> s_cache = [];
     private static string? s_directory;
     private static bool s_searched;
@@ -275,15 +275,27 @@ public static class SharedFramework
 
     private static MetadataReader? Reader(string assemblyName)
     {
-        if (s_readers.TryGetValue(assemblyName, out var cached)) return cached;
-        MetadataReader? reader = null;
-        if (Directory is { } dir && Path.Combine(dir, assemblyName + ".dll") is var path && File.Exists(path))
+        if (s_readers.TryGetValue(assemblyName, out var cached)) return cached?.Metadata;
+        (PEReader Pe, MetadataReader Metadata)? entry = null;
+        if (assemblyName.Length > 0 && assemblyName.IndexOfAny(['/', '\\', ':', '\0']) < 0 && !assemblyName.Contains("..", StringComparison.Ordinal)
+            && Directory is { } dir && Path.Combine(dir, assemblyName + ".dll") is var path && File.Exists(path))
         {
             // Kept open for the compiler's lifetime: a handful of small framework assemblies.
-            var pe = new PEReader(File.OpenRead(path));
-            if (pe.HasMetadata) reader = pe.GetMetadataReader();
+            // Retain the PEReader alongside its MetadataReader so GC cannot finalize the backing memory block.
+            PEReader? pe = null;
+            try
+            {
+                pe = new PEReader(File.OpenRead(path));
+                if (pe.HasMetadata) entry = (pe, pe.GetMetadataReader());
+                else pe.Dispose();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException)
+            {
+                pe?.Dispose();
+            }
         }
-        return s_readers[assemblyName] = reader;
+        s_readers[assemblyName] = entry;
+        return entry?.Metadata;
     }
 
     private static string? Find()
