@@ -3,17 +3,27 @@
 #
 #   tests/slicer.sh [-O0|-O2] [sample-name-filter ...]
 #
-# Slices System.Number out of the shared framework's System.Private.CoreLib (List, Dictionary, HashSet and StringBuilder
-# are served from it by default, src/Csharpc/upstream-types/, so every sample here runs with them; the
-# primitives' implementations of CoreLib-internal interfaces such as IUtfChar<T> and IBinaryIntegerParseAndFormatInfo<T>
-# travel in the slice, issue #221; boxed primitives dispatch ISpanFormattable), compiles each sample with
-# CSHARPC_UPSTREAM_MAP pointing at the slice, runs it and compares stdout and the exit code with the recording made on real
-# .NET. These paths are off by default, so the differential suite never reaches them; this script is how they are tested.
+# Exercises the standalone CoreLib slicer (tools/il-first/slicer) and CSHARPC_UPSTREAM_MAP override path:
+# 1. Slices System.Number out of the shared framework's System.Private.CoreLib into a standalone slice assembly
+#    (System.Number, along with List, Dictionary, HashSet and StringBuilder, is now shipped by default via
+#    src/Csharpc/upstream-types/; slicing it standalone still tests the slicer CLI and CSHARPC_UPSTREAM_MAP
+#    override path, including internal primitive interfaces such as IUtfChar<T> and
+#    IBinaryIntegerParseAndFormatInfo<T>, issue #221).
+# 2. Slices System.MemoryExtensions standalone (the full type is not shipped by default; only selected host:
+#    members are in upstream-types/) and runs 1301_span_search_vector_paths.
+# 3. Synthesizes an IL library calling internal RuntimeTypeHandle.CreateInstanceForAnotherGenericParameter
+#    (issue #224) and tests both the working and rejected dynamic-typeof paths.
 # Needs the Mono.Cecil of the ILLink tasks package the SDK restores (see slice.sh). Not part of the merge gate.
 source "$(dirname "${BASH_SOURCE[0]}")/../tests/require-bash.sh"  # bash >= 4.4 (#198)
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export PATH="$HOME/.dotnet11:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+if [[ -d "$HOME/.dotnet11" ]]; then
+  dotnet_major="$(dotnet --version 2>/dev/null | cut -d. -f1 || true)"
+  if [[ ! "$dotnet_major" =~ ^[0-9]+$ ]] || (( dotnet_major < 11 )); then
+    export PATH="$HOME/.dotnet11:$PATH"
+  fi
+fi
+export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 OPT="-O2"
 if [[ "${1:-}" == -O* ]]; then OPT="$1"; shift; fi
 SAMPLES=("$@")
