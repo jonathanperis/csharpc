@@ -260,8 +260,12 @@ static class Program
 
     static void Main()
     {
-        var churners = new Thread[2];
-        for (int i = 0; i < churners.Length; i++) { churners[i] = new Thread(Churn); churners[i].Start(); }
+        Thread[] churners = [];
+        if (!OperatingSystem.IsWasi())
+        {
+            churners = new Thread[2];
+            for (int i = 0; i < churners.Length; i++) { churners[i] = new Thread(Churn); churners[i].Start(); }
+        }
 
         var holder = new BigHolder();
         long bigStructSum = 0;
