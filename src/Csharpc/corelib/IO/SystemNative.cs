@@ -1189,6 +1189,7 @@ namespace CsharpcCoreLib
 #if CSHARPC_TARGET_MACOS
             return fcopyfile(inFd, outFd, null, 15 /* COPYFILE_ALL */) == 0 ? 0 : -1;
 #else
+            if (sourceLength < 0) return Fail(EINVAL);
             int r;
             bool copied = false;
 #if !CSHARPC_TARGET_WASI
@@ -1202,7 +1203,8 @@ namespace CsharpcCoreLib
             {
                 do
                 {
-                    nint sent = copy_file_range(inFd, null, outFd, null, (nuint)sourceLength, 0);
+                    nint sent;
+                    while ((sent = copy_file_range(inFd, null, outFd, null, (nuint)sourceLength, 0)) < 0 && Errno == EINTR) { }
                     if (sent <= 0) { trySendFile = false; break; }
                     sourceLength -= sent;
                 } while (sourceLength > 0);
@@ -1212,7 +1214,8 @@ namespace CsharpcCoreLib
             {
                 do
                 {
-                    nint sent = sendfile(outFd, inFd, null, (nuint)sourceLength);
+                    nint sent;
+                    while ((sent = sendfile(outFd, inFd, null, (nuint)sourceLength)) < 0 && Errno == EINTR) { }
                     if (sent < 0)
                     {
                         int e = Errno;
@@ -1228,20 +1231,24 @@ namespace CsharpcCoreLib
             if (!copied && CopyReadWrite(inFd, outFd) != 0) return -1;
 
             byte* status = stackalloc byte[FileStatusSize];
-            r = FStat(source, status);
-            if (r == 0)
+            int statResult = FStat(source, status);
+            if (statResult == 0)
             {
                 long* times = stackalloc long[4];
                 times[0] = *(long*)(status + 24); times[1] = *(long*)(status + 32);
                 times[2] = *(long*)(status + 40); times[3] = *(long*)(status + 48);
                 while ((r = futimens(outFd, times)) < 0 && Errno == EINTR) { }
-            }
-            if (r != 0 && Errno != EPERM) return -1;
+                if (r != 0 && Errno != EPERM) return -1;
 #if !CSHARPC_TARGET_WASI
-            // The mode the framework created the file with went through the umask; copy the source's rwx bits explicitly.
-            while ((r = fchmod(outFd, *(int*)(status + 4) & 0x1FF)) < 0 && Errno == EINTR) { }
-            if (r != 0 && Errno != EPERM) return -1;
+                // The mode the framework created the file with went through the umask; copy the source's rwx bits explicitly.
+                while ((r = fchmod(outFd, *(int*)(status + 4) & 0x1FF)) < 0 && Errno == EINTR) { }
+                if (r != 0 && Errno != EPERM) return -1;
 #endif
+            }
+            else if (Errno != EPERM)
+            {
+                return -1;
+            }
             return 0;
 #endif
         }

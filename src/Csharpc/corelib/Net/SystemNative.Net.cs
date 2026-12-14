@@ -254,7 +254,7 @@ namespace CsharpcCoreLib
         [DllImport("libc")] private static extern int getdomainname(byte* name, int length);
         [DllImport("libc")] private static extern int kqueue();
         [DllImport("libc")] private static extern int kevent(int kq, void* changes, int changeCount, void* events, int eventCount, void* timeout);
-        [DllImport("libc")] private static extern int select(int count, void* read, void* write, void* error, void* timeout);
+        [DllImport("libc", EntryPoint = "select$DARWIN_EXTSN")] private static extern int select(int count, void* read, void* write, void* error, void* timeout);
         [DllImport("libc")] private static extern int connectx(int fd, void* endpoints, uint associd, uint flags, void* iov, uint iovcnt, nuint* length, void* connid);
         [DllImport("libc")] private static extern int disconnectx(int fd, uint associd, uint connid);
         [DllImport("libc", EntryPoint = "sendfile")] private static extern int sendfile_bsd(int fd, int s, long offset, long* length, void* headers, int flags);
@@ -1283,7 +1283,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("SystemNative_ReceiveSocketError", Trigger + "SystemNative_ReceiveSocketError")]
         public static int ReceiveSocketError(nint socket, MessageHeader* messageHeader)
         {
-            if (messageHeader == null) return Error_EFAULT;
+            if (messageHeader == null || messageHeader->SocketAddressLen < 0 || messageHeader->IOVectorCount < 0) return Error_EFAULT;
 #if CSHARPC_TARGET_MACOS
             messageHeader->SocketAddressLen = 0;
             return ToPal(ENOTSUP);
@@ -1291,11 +1291,14 @@ namespace CsharpcCoreLib
             int fd = Fd(socket);
             // struct sock_extended_err (16 bytes) followed by the offender's address (sockaddr_storage).
             const int ExtendedErrSize = 16, SO_EE_ORIGIN_ICMP = 2;
-            byte* control = stackalloc byte[ExtendedErrSize + SockaddrStorageSize + CmsgHeaderSize];
-            messageHeader->ControlBufferLen = ExtendedErrSize + SockaddrStorageSize;
-            messageHeader->ControlBuffer = control;
+            int controlLen = CmsgSpace(ExtendedErrSize + SockaddrStorageSize);
+            byte* control = stackalloc byte[controlLen];
             byte* header = stackalloc byte[MsghdrSize];
             ToMsghdr(header, messageHeader, fd);
+            // Keep the stackalloc control buffer local to msghdr so messageHeader->ControlBuffer never holds a dangling pointer.
+            *(byte**)(header + MsgControlOffset) = control;
+            if (MsghdrSize == 56) *(nuint*)(header + MsgControlLenOffset) = (nuint)controlLen;
+            else *(uint*)(header + MsgControlLenOffset) = (uint)controlLen;
             byte* icmp = stackalloc byte[8];
             nint* iov = stackalloc nint[2];
             if (*(nuint*)(header + MsgIovLenOffset) == 0 || *(nint**)(header + 16) == null)
@@ -1309,15 +1312,19 @@ namespace CsharpcCoreLib
             // pal_networking.c passes the PAL values (0x1000 | 0x2000) unconverted; on Linux 0x2000 is MSG_ERRQUEUE, which never blocks,
             // so the platform flags behave the same without handing the kernel an unrelated bit.
             while ((res = recvmsg(fd, header, MSG_DONTWAIT | MSG_ERRQUEUE)) < 0 && Errno == EINTR) { }
+            long dataOffset = CmsgAlignUp(CmsgHeaderSize);
             for (byte* cmsg = FirstCmsg(header); cmsg != null; cmsg = NextCmsg(header, cmsg))
             {
                 if (*(int*)(cmsg + 8) == IPPROTO_IP && *(int*)(cmsg + 12) == IP_RECVERR)
                 {
-                    byte* e = cmsg + CmsgHeaderSize;
+                    long cmsgLen = CmsgLen(cmsg);
+                    if (cmsgLen < dataOffset + ExtendedErrSize) continue;
+                    byte* e = cmsg + dataOffset;
                     if (e[4] == SO_EE_ORIGIN_ICMP)
                     {
-                        int size = (int)(*(long*)cmsg - ExtendedErrSize);
-                        int copy = Math.Max(0, Math.Min(Math.Min(size, messageHeader->SocketAddressLen), SockaddrStorageSize));
+                        long addrBytes = cmsgLen - dataOffset - ExtendedErrSize;
+                        int size = addrBytes > SockaddrStorageSize ? SockaddrStorageSize : (int)addrBytes;
+                        int copy = Math.Max(0, Math.Min(size, messageHeader->SocketAddressLen));
                         messageHeader->SocketAddressLen = copy;
                         if (copy > 0 && messageHeader->SocketAddress != null)
                             Buffer.MemoryCopy(e + ExtendedErrSize, messageHeader->SocketAddress, copy, copy);
@@ -1338,19 +1345,29 @@ namespace CsharpcCoreLib
         private static byte* FirstCmsg(byte* header)
         {
             long controlLength = MsgControlLen(header);
-            return controlLength >= CmsgHeaderSize ? *(byte**)(header + MsgControlOffset) : null;
+            byte* control = *(byte**)(header + MsgControlOffset);
+            if (control == null || controlLength < CmsgHeaderSize) return null;
+            long length = CmsgLen(control);
+            if (length < CmsgHeaderSize || length > controlLength) return null;
+            return control;
         }
 
         /// <summary>CMSG_NXTHDR (glibc's __cmsg_nxthdr, Darwin's macro): null when the next header or its data would leave the control buffer.</summary>
         private static byte* NextCmsg(byte* header, byte* cmsg)
         {
             byte* control = *(byte**)(header + MsgControlOffset);
-            byte* end = control + MsgControlLen(header);
+            long controlLength = MsgControlLen(header);
+            if (control == null || controlLength < CmsgHeaderSize) return null;
+            byte* end = control + controlLength;
+            if (cmsg < control || cmsg >= end) return null;
             long length = CmsgLen(cmsg);
             if (length < CmsgHeaderSize) return null;
-            byte* next = cmsg + CmsgAlignUp(length);
-            if (next + CmsgHeaderSize > end) return null;
-            if (CmsgHeaderSize == 16 && next + CmsgAlignUp(CmsgLen(next)) > end) return null;
+            long aligned = CmsgAlignUp(length);
+            if (aligned < length || aligned > end - cmsg) return null;
+            byte* next = cmsg + aligned;
+            if (end - next < CmsgHeaderSize) return null;
+            long nextLen = CmsgLen(next);
+            if (nextLen < CmsgHeaderSize || nextLen > end - next) return null;
             return next;
         }
 
@@ -1366,20 +1383,22 @@ namespace CsharpcCoreLib
             if (messageHeader->ControlBufferLen < 0) return 0;
             byte* header = stackalloc byte[MsghdrSize];
             ToMsghdr(header, messageHeader, -1);
-            for (byte* cmsg = FirstCmsg(header); cmsg != null && CmsgLen(cmsg) > 0; cmsg = NextCmsg(header, cmsg))
+            long dataOffset = CmsgAlignUp(CmsgHeaderSize);
+            for (byte* cmsg = FirstCmsg(header); cmsg != null; cmsg = NextCmsg(header, cmsg))
             {
+                long cmsgLen = CmsgLen(cmsg);
                 int level = *(int*)(cmsg + CmsgHeaderSize - 8), type = *(int*)(cmsg + CmsgHeaderSize - 4);
-                byte* data = cmsg + CmsgAlignUp(CmsgHeaderSize);
+                byte* data = cmsg + dataOffset;
                 if (isIPv4 != 0 && level == IPPROTO_IP && type == IP_PKTINFO)
                 {
-                    if (CmsgLen(cmsg) < 12) return 0;
+                    if (cmsgLen < dataOffset + 12) return 0;
                     *(uint*)packetInfo = *(uint*)(data + 8);      // ipi_addr
                     *(int*)(packetInfo + 24) = *(int*)data;      // ipi_ifindex
                     return 1;
                 }
                 if (isIPv4 == 0 && level == IPPROTO_IPV6 && type == IPV6_PKTINFO)
                 {
-                    if (CmsgLen(cmsg) < 20) return 0;
+                    if (cmsgLen < dataOffset + 20) return 0;
                     Buffer.MemoryCopy(data, packetInfo, 16, 16); // ipi6_addr
                     *(uint*)(packetInfo + 16) = 1;               // IsIPv6
                     *(int*)(packetInfo + 24) = *(int*)(data + 16);
@@ -1474,8 +1493,10 @@ namespace CsharpcCoreLib
         {
 #if CSHARPC_TARGET_MACOS
             if (triggered == null || maxFd < 0 || maxFd > int.MaxValue - 1 || readFdsCount < 0 || writeFdsCount < 0 || errorFdsCount < 0) return Error_EINVAL;
-            // 32-bit words, at least FD_SETSIZE (1024) bits, as the system's fd_set.
-            nuint words = (nuint)Math.Max(1024, maxFd + 1 + 31) / 32;
+            if ((readFdsCount > 0 && readFds == null) || (writeFdsCount > 0 && writeFds == null) || (errorFdsCount > 0 && errorFds == null)) return Error_EFAULT;
+            // 32-bit words, at least FD_SETSIZE (1024) bits, computed in ulong so maxFd near int.MaxValue cannot overflow.
+            ulong bits = Math.Max(1024UL, (ulong)(uint)maxFd + 1UL);
+            nuint words = (nuint)((bits + 31UL) / 32UL);
             uint* readSet = readFdsCount == 0 ? null : (uint*)calloc(words, 4);
             uint* writeSet = writeFdsCount == 0 ? null : (uint*)calloc(words, 4);
             uint* errorSet = errorFdsCount == 0 ? null : (uint*)calloc(words, 4);

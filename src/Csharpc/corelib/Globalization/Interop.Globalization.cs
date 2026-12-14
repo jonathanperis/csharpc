@@ -164,9 +164,12 @@ namespace CsharpcCoreLib.Globalization
 #endif
             internal static int GetCalendars(string localeName, CalendarId[] calendars, int calendarsCapacity)
             {
-                ushort* buffer = stackalloc ushort[calendarsCapacity];
-                int count = GetCalendarsNative(localeName, buffer, calendarsCapacity);
-                for (int i = 0; i < count && i < calendars.Length; i++) calendars[i] = (CalendarId)buffer[i];
+                if (calendarsCapacity < 0) return 0;
+                int cap = calendars == null ? 0 : Math.Min(calendarsCapacity, calendars.Length);
+                ushort* buffer = stackalloc ushort[cap];
+                int count = GetCalendarsNative(localeName, cap > 0 ? buffer : null, cap);
+                int copy = Math.Min(count, cap);
+                for (int i = 0; i < copy; i++) calendars[i] = (CalendarId)buffer[i];
                 return count;
             }
 

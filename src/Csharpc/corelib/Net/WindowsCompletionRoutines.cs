@@ -147,10 +147,21 @@ namespace CsharpcCoreLib
             void* forwarder;
             void* record = ContextBegin(callback, context, 0, 0, &forwarder, null);
             if (record == null) return ERROR_NOT_ENOUGH_MEMORY;
-            uint status = SystemNotifyStableUnicastIpAddressTable(family, table, forwarder, record, handle);
+            // Capture the returned cancel handle into a local and bind record before exposing *handle to the caller;
+            // otherwise an immediate callback or CancelMibChangeNotify2 could race ahead of ContextBind and leak record.
+            nint localHandle = 0;
+            uint status = SystemNotifyStableUnicastIpAddressTable(family, table, forwarder, record, handle != null ? &localHandle : null);
             // Pending: the routine runs each time the table becomes stable, until CancelMibChangeNotify2 on *handle.
-            if (status == ERROR_IO_PENDING) ContextBind(record, *handle);
-            else EndKeepingError(record);
+            if (status == ERROR_IO_PENDING)
+            {
+                ContextBind(record, localHandle);
+                if (handle != null) *handle = localHandle;
+            }
+            else
+            {
+                if (handle != null) *handle = localHandle;
+                EndKeepingError(record);
+            }
             return status;
         }
 

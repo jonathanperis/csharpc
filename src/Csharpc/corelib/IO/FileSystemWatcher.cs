@@ -268,34 +268,60 @@ namespace CsharpcCoreLib
             return false;
         }
 
-        /// <summary>FileSystemName.MatchesSimpleExpression: '*' any run, '?' one char, '\' escapes.</summary>
+        /// <summary>FileSystemName.MatchesSimpleExpression: '*' any run, '?' one char, '\' escapes (iterative O(N*M), immune to ReDoS).</summary>
         internal static bool MatchesSimpleExpression(ReadOnlySpan<char> expression, ReadOnlySpan<char> name, bool ignoreCase)
         {
             if (expression.Length == 0 || name.Length == 0) return false;
             if (expression.Length == 1 && expression[0] == '*') return true;
-            return Match(expression, 0, name, 0, ignoreCase);
-        }
 
-        private static bool Match(ReadOnlySpan<char> p, int pi, ReadOnlySpan<char> s, int si, bool ignoreCase)
-        {
-            while (pi < p.Length)
+            int pi = 0, si = 0;
+            int starPi = -1, matchSi = 0;
+
+            while (si < name.Length)
             {
-                char c = p[pi];
-                if (c == '*')
+                if (pi < expression.Length)
                 {
-                    while (pi < p.Length && p[pi] == '*') pi++;
-                    if (pi == p.Length) return true;
-                    for (int k = si; k <= s.Length; k++) if (Match(p, pi, s, k, ignoreCase)) return true;
-                    return false;
+                    char c = expression[pi];
+                    if (c == '*')
+                    {
+                        while (pi < expression.Length && expression[pi] == '*') pi++;
+                        if (pi == expression.Length) return true;
+                        starPi = pi;
+                        matchSi = si;
+                        continue;
+                    }
+                    if (c == '?')
+                    {
+                        pi++;
+                        si++;
+                        continue;
+                    }
+                    int nextPi = pi + 1;
+                    if (c == '\\' && nextPi < expression.Length)
+                    {
+                        c = expression[nextPi];
+                        nextPi++;
+                    }
+                    char d = name[si];
+                    if (c == d || (ignoreCase && char.ToUpperInvariant(c) == char.ToUpperInvariant(d)))
+                    {
+                        pi = nextPi;
+                        si++;
+                        continue;
+                    }
                 }
-                if (si >= s.Length) return false;
-                if (c == '?') { si++; pi++; continue; }
-                if (c == '\\' && pi + 1 < p.Length) c = p[++pi];
-                char d = s[si];
-                if (c != d && !(ignoreCase && char.ToUpperInvariant(c) == char.ToUpperInvariant(d))) return false;
-                si++; pi++;
+
+                if (starPi != -1)
+                {
+                    pi = starPi;
+                    si = ++matchSi;
+                    continue;
+                }
+                return false;
             }
-            return si == s.Length;
+
+            while (pi < expression.Length && expression[pi] == '*') pi++;
+            return pi == expression.Length;
         }
 
         private static InternalBufferOverflowException CreateBufferOverflowException(string directoryPath) =>

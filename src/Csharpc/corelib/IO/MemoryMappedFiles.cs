@@ -96,8 +96,21 @@ namespace CsharpcCoreLib
     }
 
     [Shadows("System.IO.MemoryMappedFiles.MemoryMappedViewAccessor")]
-    public sealed class MemoryMappedViewAccessorImpl : UnmanagedMemoryAccessorImpl
+    public sealed unsafe class MemoryMappedViewAccessorImpl : UnmanagedMemoryAccessorImpl
     {
+#if CSHARPC_TARGET_WINDOWS
+        [DllImport("kernel32", SetLastError = true)] private static extern int FlushViewOfFile(void* address, nuint numberOfBytesToFlush);
+#elif !CSHARPC_TARGET_WASI
+        [DllImport("libc", SetLastError = true)] private static extern int msync(void* address, nuint length, int flags);
+#if CSHARPC_TARGET_MACOS
+        private const int MS_SYNC = 0x0010;
+        private const int EINTR = 4;
+#else
+        private const int MS_SYNC = 4;
+        private const int EINTR = 4;
+#endif
+#endif
+
         private readonly SafeMemoryMappedViewHandleImpl _handle;
         private readonly long _pointerOffset;
 
@@ -111,8 +124,33 @@ namespace CsharpcCoreLib
         public SafeMemoryMappedViewHandle SafeMemoryMappedViewHandle => (SafeMemoryMappedViewHandle)(object)_handle;
         public long PointerOffset => _pointerOffset;
 
-        // MAP_SHARED pages are the file's: other readers of the file see the writes already.
-        public void Flush() { }
+        public void Flush()
+        {
+            if (!CanRead) throw new ObjectDisposedException("MemoryMappedViewAccessor", "Cannot access a closed accessor.");
+            if (!CanWrite) return;
+#if !CSHARPC_TARGET_WASI
+            bool addedRef = false;
+            try
+            {
+                _handle.DangerousAddRef(ref addedRef);
+                void* addr = (void*)_handle.DangerousGetHandle();
+                nuint len = (nuint)_handle.ByteLength;
+                if (addr == null || len == 0) return;
+#if CSHARPC_TARGET_WINDOWS
+                if (FlushViewOfFile(addr, len) == 0)
+                    throw new IOException("Unable to flush memory-mapped view.", Marshal.GetLastPInvokeError());
+#else
+                int res;
+                while ((res = msync(addr, len, MS_SYNC)) < 0 && Posix.Errno == EINTR) { }
+                if (res != 0) throw Posix.IOError(Posix.Errno, null, false);
+#endif
+            }
+            finally
+            {
+                if (addedRef) _handle.DangerousRelease();
+            }
+#endif
+        }
     }
 
     /// <summary>
@@ -265,37 +303,35 @@ namespace CsharpcCoreLib
 
         public void Initialize<T>(uint numElements) where T : struct => Initialize(numElements, (uint)sizeof(T));
 
-        // Typed access (dotnet/runtime SafeBuffer.cs): every access checks the buffer's length and holds a reference
-        // to the handle so that it can't be released meanwhile.
+        // Typed access (dotnet/runtime SafeBuffer.cs): hold a handle reference before reading handle or computing
+        // pointers, and check byteOffset + size in 64-bit ulong so 32-bit targets never truncate offsets > 4 GiB.
 #pragma warning disable CS8500 // structs of unmanaged data only, as in .NET (T is not constrained to unmanaged there either)
         public T Read<T>(ulong byteOffset) where T : struct
         {
             if (_numBytes == Uninitialized) throw NotInitialized();
-            byte* ptr = (byte*)handle + byteOffset;
-            SpaceCheck(ptr, (nuint)sizeof(T));
-            T value = default;
             bool mustCallRelease = false;
             try
             {
                 DangerousAddRef(ref mustCallRelease);
-                value = *(T*)ptr;
+                CheckBounds(byteOffset, (ulong)(uint)sizeof(T));
+                byte* ptr = (byte*)handle + (nuint)byteOffset;
+                return *(T*)ptr;
             }
             finally
             {
                 if (mustCallRelease) DangerousRelease();
             }
-            return value;
         }
 
         public void Write<T>(ulong byteOffset, T value) where T : struct
         {
             if (_numBytes == Uninitialized) throw NotInitialized();
-            byte* ptr = (byte*)handle + byteOffset;
-            SpaceCheck(ptr, (nuint)sizeof(T));
             bool mustCallRelease = false;
             try
             {
                 DangerousAddRef(ref mustCallRelease);
+                CheckBounds(byteOffset, (ulong)(uint)sizeof(T));
+                byte* ptr = (byte*)handle + (nuint)byteOffset;
                 *(T*)ptr = value;
             }
             finally
@@ -311,12 +347,12 @@ namespace CsharpcCoreLib
             if (count < 0) throw new ArgumentOutOfRangeException("count", "Non-negative number required.");
             if (array.Length - index < count) throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
             if (_numBytes == Uninitialized) throw NotInitialized();
-            byte* ptr = (byte*)handle + byteOffset;
-            SpaceCheck(ptr, checked((nuint)sizeof(T) * (nuint)count));
             bool mustCallRelease = false;
             try
             {
                 DangerousAddRef(ref mustCallRelease);
+                CheckBounds(byteOffset, (ulong)(uint)sizeof(T) * (ulong)(uint)count);
+                byte* ptr = (byte*)handle + (nuint)byteOffset;
                 for (int i = 0; i < count; i++) array[index + i] = ((T*)ptr)[i];
             }
             finally
@@ -332,12 +368,12 @@ namespace CsharpcCoreLib
             if (count < 0) throw new ArgumentOutOfRangeException("count", "Non-negative number required.");
             if (array.Length - index < count) throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
             if (_numBytes == Uninitialized) throw NotInitialized();
-            byte* ptr = (byte*)handle + byteOffset;
-            SpaceCheck(ptr, checked((nuint)sizeof(T) * (nuint)count));
             bool mustCallRelease = false;
             try
             {
                 DangerousAddRef(ref mustCallRelease);
+                CheckBounds(byteOffset, (ulong)(uint)sizeof(T) * (ulong)(uint)count);
+                byte* ptr = (byte*)handle + (nuint)byteOffset;
                 for (int i = 0; i < count; i++) ((T*)ptr)[i] = array[index + i];
             }
             finally
@@ -349,12 +385,12 @@ namespace CsharpcCoreLib
         public void ReadSpan<T>(ulong byteOffset, Span<T> buffer) where T : struct
         {
             if (_numBytes == Uninitialized) throw NotInitialized();
-            byte* ptr = (byte*)handle + byteOffset;
-            SpaceCheck(ptr, checked((nuint)sizeof(T) * (nuint)buffer.Length));
             bool mustCallRelease = false;
             try
             {
                 DangerousAddRef(ref mustCallRelease);
+                CheckBounds(byteOffset, (ulong)(uint)sizeof(T) * (ulong)(uint)buffer.Length);
+                byte* ptr = (byte*)handle + (nuint)byteOffset;
                 for (int i = 0; i < buffer.Length; i++) buffer[i] = ((T*)ptr)[i];
             }
             finally
@@ -366,12 +402,12 @@ namespace CsharpcCoreLib
         public void WriteSpan<T>(ulong byteOffset, ReadOnlySpan<T> data) where T : struct
         {
             if (_numBytes == Uninitialized) throw NotInitialized();
-            byte* ptr = (byte*)handle + byteOffset;
-            SpaceCheck(ptr, checked((nuint)sizeof(T) * (nuint)data.Length));
             bool mustCallRelease = false;
             try
             {
                 DangerousAddRef(ref mustCallRelease);
+                CheckBounds(byteOffset, (ulong)(uint)sizeof(T) * (ulong)(uint)data.Length);
+                byte* ptr = (byte*)handle + (nuint)byteOffset;
                 for (int i = 0; i < data.Length; i++) ((T*)ptr)[i] = data[i];
             }
             finally
@@ -381,9 +417,10 @@ namespace CsharpcCoreLib
         }
 #pragma warning restore CS8500
 
-        private void SpaceCheck(byte* ptr, nuint sizeInBytes)
+        private void CheckBounds(ulong byteOffset, ulong sizeInBytes)
         {
-            if (_numBytes < sizeInBytes || (nuint)(ptr - (byte*)handle) > _numBytes - sizeInBytes)
+            ulong numBytes = _numBytes;
+            if (numBytes < sizeInBytes || byteOffset > numBytes - sizeInBytes)
                 throw new ArgumentException("Not enough space available in the buffer.");
         }
 
