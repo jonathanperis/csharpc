@@ -115,6 +115,22 @@ class Program
         Console.WriteLine($"no-alias-null: {c.Target},{d.Target},{GCHandle.ToIntPtr(c) != GCHandle.ToIntPtr(d)}");
         c.Free();
         d.Free();
+
+        // Exercise ToIntPtr/FromIntPtr round-tripping and >512 slot-reuse cycles (generation wraparound on 32-bit wasm32).
+        for (int iter = 0; iter < 600; iter++)
+        {
+            string val = "v" + iter;
+            var h = GCHandle.Alloc(val);
+            IntPtr raw = GCHandle.ToIntPtr(h);
+            var rt = GCHandle.FromIntPtr(raw);
+            if (!rt.IsAllocated || rt != h || (string)rt.Target != val)
+                throw new Exception("GCHandle roundtrip failed at " + iter);
+            rt.Target = "u" + iter;
+            if ((string)h.Target != "u" + iter)
+                throw new Exception("GCHandle Target set failed at " + iter);
+            rt.Free();
+        }
+        Console.WriteLine("gchandle reuse-roundtrip: ok");
     }
 
     static void TestSafeBuffer()

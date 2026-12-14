@@ -14,6 +14,7 @@ pinned md: 10,20,30,40,50,60
 refree cleared: InvalidOperationException
 no-alias: alpha,beta,True
 no-alias-null: gamma,delta,True
+gchandle reuse-roundtrip: ok
 safebuf ok: 12345678,7,9,11,44
 safebuf >4GiB read: ArgumentException
 safebuf >4GiB write: ArgumentException

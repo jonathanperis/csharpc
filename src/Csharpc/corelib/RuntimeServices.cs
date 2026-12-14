@@ -23,8 +23,8 @@ namespace CsharpcCoreLib
     /// move), so a pinned handle only remembers that AddrOfPinnedObject is allowed. Weak and
     /// WeakTrackResurrection handles are slots of the collector's weak table (gc.c), cleared when the target dies
     /// (the second after its finalizer ran); the reference-tracking handle of ObjectiveCMarshal is one of those too.
-    /// The handle value is (index + 1) &lt;&lt; 3 | kind &lt;&lt; 1 | pinned, kind: 0 strong, 1 weak, 2 weak tracking
-    /// resurrection, 3 reference tracking (ObjectiveCMarshal).
+    /// The handle value is gen &lt;&lt; GenShift | (index + 1) &lt;&lt; 3 | kind &lt;&lt; 1 | pinned (kind 0 strong/pinned)
+    /// or slot &lt;&lt; 3 | kind &lt;&lt; 1 (kind 1 weak, 2 weak tracking resurrection, 3 reference tracking).
     /// </summary>
     [Shadows("System.Runtime.InteropServices.GCHandle")]
     public unsafe struct GCHandleImpl : IEquatable<GCHandle>
@@ -33,10 +33,22 @@ namespace CsharpcCoreLib
 
         [DllImport("__Internal")] private static extern void* csrt_array_data(IntPtr array);
 
+#if CSHARPC_TARGET_WASI
+        private const int IndexBits = 20;
+        private const uint IndexMask = 0xFFFFFu;
+        private const uint GenMask = 0x1FFu;
+#else
+        private const int IndexBits = 32;
+        private const ulong IndexMask = 0xFFFFFFFFUL;
+        private const uint GenMask = 0x1FFFFFFFu;
+#endif
+        private const int GenShift = 3 + IndexBits;
+
         private static object s_lock;
         private static object[] s_targets;
         private static int[] s_free;
-        private static bool[] s_allocated;
+        // Per-slot state: (generation << 1) | liveBit. Generation advances on every Alloc so stale handle copies cannot touch reused slots.
+        private static uint[] s_generations;
         private static int s_freeCount, s_used;
 
         private GCHandleImpl(IntPtr handle) { _handle = handle; }
@@ -62,12 +74,16 @@ namespace CsharpcCoreLib
             if (type == GCHandleType.Weak || type == GCHandleType.WeakTrackResurrection)
                 return AllocWeak(value, type == GCHandleType.Weak ? 1 : 2);
             int index;
+            uint gen;
             lock (Lock)
             {
                 if (s_freeCount > 0) index = s_free[--s_freeCount];
                 else
                 {
-                    if (s_targets == null) { s_targets = new object[16]; s_free = new int[16]; s_allocated = new bool[16]; }
+#if CSHARPC_TARGET_WASI
+                    if ((uint)s_used >= IndexMask) throw new OutOfMemoryException();
+#endif
+                    if (s_targets == null) { s_targets = new object[16]; s_free = new int[16]; s_generations = new uint[16]; }
                     else if (s_used == s_targets.Length)
                     {
                         object[] grown = new object[s_used * 2];
@@ -76,16 +92,18 @@ namespace CsharpcCoreLib
                         int[] free = new int[s_used * 2];
                         Array.Copy(s_free, free, s_freeCount);
                         s_free = free;
-                        bool[] allocated = new bool[s_used * 2];
-                        Array.Copy(s_allocated, allocated, s_used);
-                        s_allocated = allocated;
+                        uint[] generations = new uint[s_used * 2];
+                        Array.Copy(s_generations, generations, s_used);
+                        s_generations = generations;
                     }
                     index = s_used++;
                 }
-                s_allocated[index] = true;
+                gen = ((s_generations[index] >> 1) + 1u) & GenMask;
+                s_generations[index] = (gen << 1) | 1u;
                 s_targets[index] = value;
             }
-            return To(new GCHandleImpl((IntPtr)(((long)index + 1) << 3 | (type == GCHandleType.Pinned ? 1L : 0L))));
+            ulong encoded = ((ulong)gen << GenShift) | (((ulong)(uint)index + 1UL) << 3) | (type == GCHandleType.Pinned ? 1UL : 0UL);
+            return To(new GCHandleImpl((IntPtr)(nuint)encoded));
         }
 
         // A weak slot of the collector: the slot number replaces the table index (kind 1 weak, 2 tracks resurrection, 3 tracking).
@@ -103,15 +121,17 @@ namespace CsharpcCoreLib
             return To(new GCHandleImpl((IntPtr)(((long)slot) << 3 | 3L << 1)));
         }
 
-        private int Kind => (int)(((long)_handle >> 1) & 3);
+        private int Kind => (int)(((nuint)_handle >> 1) & 3u);
 
-        private int Index
+        private void DecodeStrong(out int index, out uint liveTag)
         {
-            get
-            {
-                if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
-                return (int)(((long)_handle >> 3) - 1);
-            }
+            if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
+            ulong raw = (ulong)(nuint)_handle;
+            ulong oneBased = (raw >> 3) & IndexMask;
+            if (oneBased == 0 || oneBased > (ulong)int.MaxValue) throw new InvalidOperationException("Handle is not initialized.");
+            index = (int)(oneBased - 1);
+            uint gen = (uint)(raw >> GenShift) & GenMask;
+            liveTag = (gen << 1) | 1u;
         }
 
         public bool IsAllocated => _handle != IntPtr.Zero;
@@ -122,10 +142,11 @@ namespace CsharpcCoreLib
             {
                 if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
                 if (Kind != 0) return CoreIntrinsics.PointerToObject(WeakSlots.csrt_weak_target((IntPtr)((long)_handle >> 3)));
-                int i = Index;
+                DecodeStrong(out int i, out uint liveTag);
                 lock (Lock)
                 {
-                    if (s_targets == null || (uint)i >= (uint)s_used) throw new InvalidOperationException("Handle is not initialized.");
+                    if (s_targets == null || (uint)i >= (uint)s_used || s_generations[i] != liveTag)
+                        throw new InvalidOperationException("Handle is not initialized.");
                     return s_targets[i];
                 }
             }
@@ -133,10 +154,11 @@ namespace CsharpcCoreLib
             {
                 if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
                 if (Kind != 0) { WeakSlots.csrt_weak_set((IntPtr)((long)_handle >> 3), CoreIntrinsics.ObjectToPointer(value), IntPtr.Zero); return; }
-                int i = Index;
+                DecodeStrong(out int i, out uint liveTag);
                 lock (Lock)
                 {
-                    if (s_targets == null || (uint)i >= (uint)s_used) throw new InvalidOperationException("Handle is not initialized.");
+                    if (s_targets == null || (uint)i >= (uint)s_used || s_generations[i] != liveTag)
+                        throw new InvalidOperationException("Handle is not initialized.");
                     s_targets[i] = value;
                 }
             }
@@ -157,14 +179,14 @@ namespace CsharpcCoreLib
                 _handle = IntPtr.Zero;
                 return;
             }
-            int i = Index;
+            DecodeStrong(out int i, out uint liveTag);
             _handle = IntPtr.Zero;
             lock (Lock)
             {
-                // Guard against double-free through a copied GCHandle struct so a slot cannot be pushed twice onto s_free.
-                if (s_targets != null && (uint)i < (uint)s_used && s_allocated[i])
+                // Match the slot's live generation so neither double-free nor a stale copy after slot reuse can free another owner's slot.
+                if (s_targets != null && (uint)i < (uint)s_used && s_generations[i] == liveTag)
                 {
-                    s_allocated[i] = false;
+                    s_generations[i] = liveTag & ~1u;
                     s_targets[i] = null;
                     s_free[s_freeCount++] = i;
                 }
@@ -173,12 +195,14 @@ namespace CsharpcCoreLib
 
         public IntPtr AddrOfPinnedObject()
         {
-            int i = Index;
-            if (((long)_handle & 1) == 0) throw new InvalidOperationException("Handle is not pinned.");
+            if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
+            if (((nuint)_handle & 1u) == 0 || Kind != 0) throw new InvalidOperationException("Handle is not pinned.");
+            DecodeStrong(out int i, out uint liveTag);
             object target;
             lock (Lock)
             {
-                if (s_targets == null || (uint)i >= (uint)s_used) throw new InvalidOperationException("Handle is not initialized.");
+                if (s_targets == null || (uint)i >= (uint)s_used || s_generations[i] != liveTag)
+                    throw new InvalidOperationException("Handle is not initialized.");
                 target = s_targets[i];
             }
             if (target == null) return IntPtr.Zero;
