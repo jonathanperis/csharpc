@@ -165,6 +165,9 @@ CS
   <ItemGroup>
     <ProjectReference Include="..\CoreLib\CoreLib.csproj" />
   </ItemGroup>
+  <ItemGroup Condition="'$(TestExtraLinkerArg)' != ''">
+    <LinkerArg Include="$(TestExtraLinkerArg)" />
+  </ItemGroup>
 </Project>
 XML
   cat > "$WORK/multi/MultiApp/Program.cs" <<'CS'
@@ -204,6 +207,43 @@ CS
     else
       echo "FAIL multi: incremental publish failed (rc=$pub_rc)"
       tail -n 30 "$WORK/multi-inc.log" | sed 's/^/     /'
+      fail=$((fail + 1))
+    fi
+
+    noop_linker_arg="-Wl,--as-needed"
+    [[ $HOST_OS == macos ]] && noop_linker_arg="-Wl,-dead_strip"
+    [[ $HOST_OS == windows ]] && noop_linker_arg="-Wl,--gc-sections"
+
+    if run_publish "$WORK/multi-link-add.log" "$WORK/multi/MultiApp/MultiApp.csproj" -c Release -r "$RID" \
+        --no-restore "${COMMON_PROPS[@]}" "-p:TestExtraLinkerArg=$noop_linker_arg" -o "$(win_path "$pub_multi")"; then
+      grep -q "Generating native code (csharpc)" "$WORK/multi-link-add.log"
+      check_true "multi: LinkerArg addition invalidates LinkNative" "$?" "LinkNative was skipped"
+    else
+      echo "FAIL multi: LinkerArg addition publish failed (rc=$pub_rc)"
+      tail -n 30 "$WORK/multi-link-add.log" | sed 's/^/     /'
+      fail=$((fail + 1))
+    fi
+
+    if run_publish "$WORK/multi-link-same.log" "$WORK/multi/MultiApp/MultiApp.csproj" -c Release -r "$RID" \
+        --no-restore "${COMMON_PROPS[@]}" "-p:TestExtraLinkerArg=$noop_linker_arg" -o "$(win_path "$pub_multi")"; then
+      if grep -q "Generating native code (csharpc)" "$WORK/multi-link-same.log"; then
+        check_true "multi: unchanged LinkerArg skips LinkNative" 1 "LinkNative ran again"
+      else
+        check_true "multi: unchanged LinkerArg skips LinkNative" 0
+      fi
+    else
+      echo "FAIL multi: unchanged LinkerArg publish failed (rc=$pub_rc)"
+      tail -n 30 "$WORK/multi-link-same.log" | sed 's/^/     /'
+      fail=$((fail + 1))
+    fi
+
+    if run_publish "$WORK/multi-link-rem.log" "$WORK/multi/MultiApp/MultiApp.csproj" -c Release -r "$RID" \
+        --no-restore "${COMMON_PROPS[@]}" -o "$(win_path "$pub_multi")"; then
+      grep -q "Generating native code (csharpc)" "$WORK/multi-link-rem.log"
+      check_true "multi: LinkerArg removal invalidates LinkNative" "$?" "LinkNative was skipped"
+    else
+      echo "FAIL multi: LinkerArg removal publish failed (rc=$pub_rc)"
+      tail -n 30 "$WORK/multi-link-rem.log" | sed 's/^/     /'
       fail=$((fail + 1))
     fi
   else

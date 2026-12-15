@@ -52,9 +52,10 @@
   </Target>
 
   <!--
-    Write property-level overrides to a response file (WriteOnlyWhenDifferent=true) before LinkNative
-    so changes to StripSymbols, NativeLib, target OS/arch, or CsharpcArgs invalidate LinkNative cleanly
-    while leaving up-to-date builds incremental.
+    Write property-level overrides and user linker inputs to response files (WriteOnlyWhenDifferent=true)
+    before LinkNative so changes to StripSymbols, NativeLib, target OS/arch, CsharpcArgs,
+    NativeLibrary, NativeSystemLibrary, or LinkerArg invalidate LinkNative cleanly while leaving
+    up-to-date builds incremental.
   -->
   <Target Name="_CsharpcPreparePublishAotRsp"
           DependsOnTargets="$(LinkNativeDependsOn)"
@@ -63,6 +64,8 @@
     <PropertyGroup>
       <_CsharpcResolvedNativeBinary>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(NativeBinary)'))</_CsharpcResolvedNativeBinary>
       <_CsharpcResolvedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != '' and Exists('$(IlcFrameworkNativePath)')">$([MSBuild]::NormalizePath('$(IlcFrameworkNativePath)'))</_CsharpcResolvedFrameworkNativePath>
+      <_CsharpcNormalizedSdkPath Condition="'$(IlcSdkPath)' != ''">$([MSBuild]::NormalizeDirectory('$(IlcSdkPath)'))</_CsharpcNormalizedSdkPath>
+      <_CsharpcNormalizedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != ''">$([MSBuild]::NormalizeDirectory('$(IlcFrameworkNativePath)'))</_CsharpcNormalizedFrameworkNativePath>
     </PropertyGroup>
     <ItemGroup>
       <_CsharpcPublishAotArg Remove="@(_CsharpcPublishAotArg)" />
@@ -77,29 +80,7 @@
       <_CsharpcPublishAotArg Condition="'$(_targetArchitectureWithAbi)' != ''" Include="--targetarch:$(_targetArchitectureWithAbi)" />
       <_CsharpcPublishAotArg Condition="'$(_CsharpcResolvedFrameworkNativePath)' != ''" Include="--framework-native-path:$(_CsharpcResolvedFrameworkNativePath)" />
       <_CsharpcPublishAotArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $(CsharpcArgs)" />
-    </ItemGroup>
-    <MakeDir Directories="$(NativeIntermediateOutputPath)" />
-    <WriteLinesToFile File="$(_CsharpcPublishAotRspFile)" Lines="@(_CsharpcPublishAotArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
-  </Target>
 
-  <!--
-    Replace LinkNative with `csharpc` in ilc mode (`@%(ManagedBinary.IlcRspFile)`) plus final
-    overrides and user-supplied NativeLibrary / NativeSystemLibrary / LinkerArg items,
-    writing $(NativeBinary).
-  -->
-  <Target Name="LinkNative"
-          Inputs="@(IlcCompileInput);@(IlcReference);@(IlcSatelliteAssembly);@(RdXmlFile);$(IlcOrderFile);%(ManagedBinary.IlcRspFile);$(_CsharpcPublishAotRspFile);@(NativeLibrary);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
-          Outputs="$(NativeBinary)"
-          DependsOnTargets="$(LinkNativeDependsOn)"
-          Condition="'$(_CsharpcPublishAotActive)' == 'true'">
-    <Message Text="Generating native code (csharpc)" Importance="high" />
-
-    <PropertyGroup>
-      <_CsharpcNormalizedSdkPath Condition="'$(IlcSdkPath)' != ''">$([MSBuild]::NormalizeDirectory('$(IlcSdkPath)'))</_CsharpcNormalizedSdkPath>
-      <_CsharpcNormalizedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != ''">$([MSBuild]::NormalizeDirectory('$(IlcFrameworkNativePath)'))</_CsharpcNormalizedFrameworkNativePath>
-    </PropertyGroup>
-
-    <ItemGroup>
       <_CsharpcUserNativeLibraryCandidate Remove="@(_CsharpcUserNativeLibraryCandidate)" />
       <_CsharpcUserNativeLibraryCandidate Include="@(NativeLibrary)" Exclude="@(_CsharpcIlcNativeLibrary)" />
       <!-- Extra guard against any ILCompiler SDK/runtime libraries added outside SetupOSSpecificProps. -->
@@ -138,14 +119,31 @@
       <_CsharpcUserLinkerArg Include="@(LinkerArg)" Exclude="@(_CsharpcIlcLinkerArg)" />
 
       <_CsharpcLinkArg Remove="@(_CsharpcLinkArg)" />
+      <!-- Keep the response file non-empty so removing all user inputs still rewrites it and invalidates LinkNative. -->
+      <_CsharpcLinkArg Include="# csharpc link inputs" />
       <_CsharpcLinkArg Include="@(_CsharpcUserNativeLibraryCandidate->'--native-library:%(FullPath)')" Condition="'%(_CsharpcUserNativeLibraryCandidate.Identity)' != '' and Exists('%(_CsharpcUserNativeLibraryCandidate.FullPath)')" />
       <_CsharpcLinkArg Include="@(_CsharpcUserNativeLibraryCandidate->'--native-library:%(Identity)')" Condition="'%(_CsharpcUserNativeLibraryCandidate.Identity)' != '' and !Exists('%(_CsharpcUserNativeLibraryCandidate.FullPath)')" />
       <_CsharpcLinkArg Include="@(_CsharpcUserNativeSystemLibrary->'--native-system-library:%(Identity)')" />
       <_CsharpcLinkArg Include="@(_CsharpcUserLinkerArg->'--linker-arg:%(Identity)')" />
     </ItemGroup>
+    <MakeDir Directories="$(NativeIntermediateOutputPath)" />
+    <WriteLinesToFile File="$(_CsharpcPublishAotRspFile)" Lines="@(_CsharpcPublishAotArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(_CsharpcPublishAotLinkRspFile)" Lines="@(_CsharpcLinkArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+
+  <!--
+    Replace LinkNative with `csharpc` in ilc mode (`@%(ManagedBinary.IlcRspFile)`) plus final
+    overrides and user-supplied NativeLibrary / NativeSystemLibrary / LinkerArg items,
+    writing $(NativeBinary).
+  -->
+  <Target Name="LinkNative"
+          Inputs="@(IlcCompileInput);@(IlcReference);@(IlcSatelliteAssembly);@(RdXmlFile);$(IlcOrderFile);%(ManagedBinary.IlcRspFile);$(_CsharpcPublishAotRspFile);$(_CsharpcPublishAotLinkRspFile);@(NativeLibrary);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
+          Outputs="$(NativeBinary)"
+          DependsOnTargets="$(LinkNativeDependsOn)"
+          Condition="'$(_CsharpcPublishAotActive)' == 'true'">
+    <Message Text="Generating native code (csharpc)" Importance="high" />
 
     <MakeDir Directories="$(NativeIntermediateOutputPath);$([System.IO.Path]::GetDirectoryName('$(_CsharpcResolvedNativeBinary)'))" />
-    <WriteLinesToFile File="$(_CsharpcPublishAotLinkRspFile)" Lines="@(_CsharpcLinkArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
 
     <Exec Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; --ilc @&quot;%(ManagedBinary.IlcRspFile)&quot; @&quot;$(_CsharpcPublishAotRspFile)&quot; @&quot;$(_CsharpcPublishAotLinkRspFile)&quot; $(CsharpcArgs)" />
 
