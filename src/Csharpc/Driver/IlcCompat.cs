@@ -1,0 +1,885 @@
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
+using System.Text;
+using Csharpc.Frontend;
+using Csharpc.Llvm;
+using Microsoft.CodeAnalysis;
+
+namespace Csharpc.Driver;
+
+/// <summary>
+/// Response-file expansion (@file.rsp) and NativeAOT <c>ilc</c> CLI compatibility
+/// (<c>--ilc</c>, <c>CSHARPC_ILC_MODE=1</c>, or executable named <c>ilc</c> / <c>ilc-*</c>).
+/// Translates the <c>.ilc.rsp</c> arguments emitted by .NET 11's <c>Microsoft.NETCore.Native.targets</c>
+/// into <see cref="CompilerOptions"/> while routing NativeAOT/SDK framework assemblies through
+/// csharpc's own corelib, <c>CsharpcUpstream</c>, and <c>FrameworkIl</c> pipeline.
+/// </summary>
+public static class IlcCompat
+{
+    public const string Usage = """
+        csharpc --ilc — NativeAOT ilc-compatible CLI front-end for LLVM
+
+        Usage: ilc <input.dll> [options] [@response-file.rsp...]
+               csharpc --ilc <input.dll> [options] [@response-file.rsp...]
+
+        Supported ilc options:
+          -o, --out <path>                       Output file (.o/.obj emits a native object; otherwise exe/nativelib)
+          -r, --reference <dll>                  Assembly reference (framework assemblies route via csharpc corelib/FrameworkIl)
+          -O, --optimize | --Os | --Ot           Optimize (-O2 / -Os / -O2)
+          -g, --debug | --gdwarf-5               Emit debug info
+          --targetos <os>                        Target OS (linux, osx, win, wasi)
+          --targetarch <arch>                    Target architecture (x64, arm64, wasm)
+          --instruction-set <list>               Target CPU / instruction sets (native, x86-64-v3, avx2, -avx2, ...)
+          --parallelism <n>                      Maximum compilation threads
+          --stacktracedata[:frames|lines|none]   Include or suppress stack-trace metadata
+          --nostacktracedata                     Suppress stack-trace metadata
+          --nativelib | --splitinit              Build native library / __managed__Main host entry
+          --exportsfile <file>                   Write linker exports file
+          --export-unmanaged-entrypoints         Export [UnmanagedCallersOnly] methods in exports file
+          --generateunmanagedentrypoints:<asm>[,HIDDEN]
+          --directpinvoke:<name> | --directpinvokelist:<file>
+          --feature:<k>=<v> | --runtimeopt:<k>=<v> | --runtimeknob:<k>=<v>
+          --framework-native-path <dir>          Directory of .NET native shim archives
+          -v, --version | -?, -h, --help         Print version or help
+        """;
+
+    private static readonly HashSet<string> NativeAotRuntimeAssemblies = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "System.Private.CoreLib",
+        "System.Private.StackTraceMetadata",
+        "System.Private.TypeLoader",
+        "System.Private.Reflection.Execution",
+        "System.Private.DisabledReflection",
+        "mscorlib",
+        "netstandard",
+    };
+
+    /// <summary>True when invoked as <c>ilc</c> / <c>ilc-*</c>, with <c>CSHARPC_ILC_MODE=1</c>, or with <c>--ilc</c>.</summary>
+    public static bool IsIlcInvocation(IReadOnlyList<string> args)
+    {
+        if (Environment.GetEnvironmentVariable("CSHARPC_ILC_MODE") == "1") return true;
+        if (IsIlcExecutableName(Environment.ProcessPath)) return true;
+        if (Environment.GetCommandLineArgs() is [var arg0, ..] && IsIlcExecutableName(arg0)) return true;
+        for (var i = 0; i < args.Count; i++)
+        {
+            if (args[i] == "--") break;
+            if (args[i] == "--ilc") return true;
+        }
+        return false;
+    }
+
+    private static bool IsIlcExecutableName(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        var name = Path.GetFileNameWithoutExtension(path);
+        return name.Equals("ilc", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("ilc-", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static Exception Error(string message, bool ilcMode) =>
+        ilcMode ? new InvalidOperationException(message) : new ArgumentException(message);
+
+    /// <summary>
+    /// Expands <c>@path/to/file.rsp</c> arguments (recursively) for both general CLI and <c>ilc</c> mode.
+    /// </summary>
+    public static string[] ExpandResponseFiles(string[] args, ref bool ilcMode)
+    {
+        var result = new List<string>(args.Length);
+        var active = new HashSet<string>(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var stopOptions = false;
+        foreach (var arg in args)
+        {
+            if (!stopOptions && arg == "--")
+            {
+                stopOptions = true;
+                result.Add(arg);
+                continue;
+            }
+            if (!stopOptions && arg.StartsWith('@'))
+            {
+                if (arg.Length == 1) throw Error("missing response file path after '@'", ilcMode);
+                ExpandFile(arg[1..], parentDir: null, active, result, ref ilcMode);
+                continue;
+            }
+            if (!stopOptions && !ilcMode && arg == "--ilc")
+                ilcMode = true;
+            result.Add(arg);
+        }
+        return [.. result];
+    }
+
+    private static void ExpandFile(string rawPath, string? parentDir, HashSet<string> active, List<string> output, ref bool ilcMode)
+    {
+        var candidate = rawPath;
+        if (!Path.IsPathRooted(candidate) && !File.Exists(candidate) && parentDir is not null)
+        {
+            var relativeToParent = Path.Combine(parentDir, candidate);
+            if (File.Exists(relativeToParent)) candidate = relativeToParent;
+        }
+        string fullPath;
+        try { fullPath = Path.GetFullPath(candidate); }
+        catch (Exception e) when (e is ArgumentException or PathTooLongException or NotSupportedException)
+        {
+            throw Error($"invalid response file path '{rawPath}': {e.Message}", ilcMode);
+        }
+        if (!File.Exists(fullPath)) throw Error($"response file '{rawPath}' not found", ilcMode);
+        if (!active.Add(fullPath)) throw Error($"circular response file reference: '{rawPath}'", ilcMode);
+        try
+        {
+            var dir = Path.GetDirectoryName(fullPath);
+            var stopOptions = false;
+            foreach (var rawLine in File.ReadAllLines(fullPath))
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0 || line[0] == '#') continue;
+                foreach (var token in TokenizeResponseLine(line, fullPath, ilcMode))
+                {
+                    if (!stopOptions && token == "--")
+                    {
+                        stopOptions = true;
+                        output.Add(token);
+                        continue;
+                    }
+                    if (!stopOptions && token.StartsWith('@'))
+                    {
+                        if (token.Length == 1) throw Error($"missing response file path after '@' in '{fullPath}'", ilcMode);
+                        ExpandFile(token[1..], dir, active, output, ref ilcMode);
+                        continue;
+                    }
+                    if (!stopOptions && !ilcMode && token == "--ilc")
+                        ilcMode = true;
+                    output.Add(token);
+                }
+            }
+        }
+        finally
+        {
+            active.Remove(fullPath);
+        }
+    }
+
+    private static List<string> TokenizeResponseLine(string line, string filePath, bool ilcMode)
+    {
+        if (!ilcMode) return SplitTokens(line, filePath, ilcMode: false);
+
+        // ILCompiler response files emitted by MSBuild (WriteLinesToFile) place one option or path per line
+        // without necessarily quoting paths that contain spaces (e.g. `-o:/dir with space/App.o` or `/dir with space/App.dll`).
+        if (line[0] == '@')
+        {
+            if (line.Length > 1 && line[1] != '"')
+            {
+                var raw = line[1..];
+                if (File.Exists(raw)
+                    || (!Path.IsPathRooted(raw) && Path.GetDirectoryName(filePath) is { Length: > 0 } dir && File.Exists(Path.Combine(dir, raw))))
+                    return [line];
+            }
+            return SplitTokens(line, filePath, ilcMode: true);
+        }
+        if (line[0] != '-')
+        {
+            return line[0] == '"'
+                ? SplitTokens(line, filePath, ilcMode: true)
+                : [UnquoteSingleToken(line, filePath, ilcMode: true)];
+        }
+
+        var firstWs = IndexOfUnquotedWhitespace(line);
+        if (firstWs < 0)
+            return [UnquoteSingleToken(line, filePath, ilcMode: true)];
+
+        // `--opt:value with spaces` stays a single argument, while `-o out.o` or `-O --dehydrate` splits on whitespace.
+        var head = line[..firstWs];
+        if (head.IndexOfAny([':', '=']) >= 0)
+            return [UnquoteSingleToken(line, filePath, ilcMode: true)];
+
+        return SplitTokens(line, filePath, ilcMode: true);
+    }
+
+    private static int IndexOfUnquotedWhitespace(string line)
+    {
+        var inQuotes = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (c == '\\')
+            {
+                var bs = 0;
+                while (i + bs < line.Length && line[i + bs] == '\\') bs++;
+                if (i + bs < line.Length && line[i + bs] == '"')
+                {
+                    if (bs % 2 == 0) inQuotes = !inQuotes;
+                    i += bs;
+                }
+                else
+                {
+                    i += bs - 1;
+                }
+                continue;
+            }
+            if (c == '"') { inQuotes = !inQuotes; continue; }
+            if (!inQuotes && char.IsWhiteSpace(c)) return i;
+        }
+        return -1;
+    }
+
+    private static string UnquoteSingleToken(string line, string filePath, bool ilcMode)
+    {
+        var sb = new StringBuilder(line.Length);
+        var inQuotes = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (c == '\\')
+            {
+                var bs = 0;
+                while (i + bs < line.Length && line[i + bs] == '\\') bs++;
+                if (i + bs < line.Length && line[i + bs] == '"')
+                {
+                    sb.Append('\\', bs / 2);
+                    if (bs % 2 == 1) sb.Append('"');
+                    else inQuotes = !inQuotes;
+                    i += bs;
+                }
+                else
+                {
+                    sb.Append('\\', bs);
+                    i += bs - 1;
+                }
+                continue;
+            }
+            if (c == '"')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+            sb.Append(c);
+        }
+        if (inQuotes) throw Error($"unterminated quote in response file '{filePath}'", ilcMode);
+        return sb.ToString();
+    }
+
+    private static List<string> SplitTokens(string line, string filePath, bool ilcMode)
+    {
+        var tokens = new List<string>();
+        var i = 0;
+        while (i < line.Length)
+        {
+            while (i < line.Length && char.IsWhiteSpace(line[i])) i++;
+            if (i >= line.Length) break;
+            var sb = new StringBuilder();
+            var inQuotes = false;
+            while (i < line.Length)
+            {
+                var c = line[i];
+                if (!inQuotes && char.IsWhiteSpace(c)) break;
+                if (c == '\\')
+                {
+                    var bs = 0;
+                    while (i + bs < line.Length && line[i + bs] == '\\') bs++;
+                    if (i + bs < line.Length && line[i + bs] == '"')
+                    {
+                        sb.Append('\\', bs / 2);
+                        if (bs % 2 == 1) sb.Append('"');
+                        else inQuotes = !inQuotes;
+                        i += bs + 1;
+                    }
+                    else
+                    {
+                        sb.Append('\\', bs);
+                        i += bs;
+                    }
+                    continue;
+                }
+                if (c == '"')
+                {
+                    inQuotes = !inQuotes;
+                    i++;
+                    continue;
+                }
+                sb.Append(c);
+                i++;
+            }
+            if (inQuotes) throw Error($"unterminated quote in response file '{filePath}'", ilcMode);
+            tokens.Add(sb.ToString());
+        }
+        return tokens;
+    }
+
+    /// <summary>Parses <c>ilc</c>-compatible CLI arguments into <see cref="CompilerOptions"/>.</summary>
+    public static CompilerOptions Parse(IReadOnlyList<string> args, out bool exitEarly)
+    {
+        exitEarly = false;
+        // ilc compiles unoptimized unless -O / --Os / --Ot is passed.
+        var o = new CompilerOptions { IlcMode = true, OptLevel = 0 };
+        string? targetOs = null;
+        string? targetArch = null;
+        string? runtimeIdentifier = null;
+        string? instructionSet = null;
+        EmitKind? explicitEmit = null;
+        var rawReferences = new List<string>();
+        var inputs = new List<string>();
+        var onlyInputs = false;
+
+        for (var i = 0; i < args.Count; i++)
+        {
+            var a = args[i];
+            if (onlyInputs) { inputs.Add(a); continue; }
+            if (a == "--") { onlyInputs = true; continue; }
+            if (a == "--ilc") continue;
+            if (!a.StartsWith('-')) { inputs.Add(a); continue; }
+
+            var (name, inlineVal) = SplitOption(a);
+            string TakeValue()
+            {
+                if (inlineVal is not null) return inlineVal;
+                if (i + 1 < args.Count) return args[++i];
+                throw new InvalidOperationException($"missing value for '{name}'");
+            }
+            void RejectValue()
+            {
+                if (inlineVal is not null) throw new InvalidOperationException($"option '{name}' does not take a value ('{a}')");
+            }
+
+            switch (name)
+            {
+                case "-?" or "-h" or "--help":
+                    RejectValue();
+                    Console.WriteLine(Usage);
+                    exitEarly = true;
+                    return o;
+                case "-v" or "--version":
+                    RejectValue();
+                    Console.WriteLine($"csharpc {typeof(CompilerOptions).Assembly.GetName().Version} (ilc-compat)");
+                    exitEarly = true;
+                    return o;
+                case "--verbose":
+                    RejectValue();
+                    o.Verbose = true;
+                    break;
+                case "-o" or "--out" or "--output":
+                    o.Output = TakeValue();
+                    break;
+                case "--emit":
+                    explicitEmit = TakeValue() switch
+                    {
+                        "exe" or "link" => EmitKind.Exe,
+                        "obj" => EmitKind.Obj,
+                        "asm" => EmitKind.Asm,
+                        "llvm-ir" or "ll" => EmitKind.LlvmIr,
+                        "llvm-bc" or "bc" => EmitKind.LlvmBc,
+                        var k => throw new InvalidOperationException($"unknown --emit kind '{k}'"),
+                    };
+                    break;
+                case "-r" or "--reference":
+                    rawReferences.Add(TakeValue());
+                    break;
+                case "-O" or "--optimize":
+                    RejectValue();
+                    o.OptLevel = 2;
+                    break;
+                case "--Os" or "--optimize-space":
+                    RejectValue();
+                    o.OptLevel = 2;
+                    o.SizeLevel = 1;
+                    break;
+                case "--Ot" or "--optimize-time":
+                    RejectValue();
+                    o.OptLevel = 2;
+                    o.SizeLevel = 0;
+                    break;
+                case "-O0" or "-O1" or "-O2" or "-O3":
+                    RejectValue();
+                    o.OptLevel = name[2] - '0';
+                    break;
+                case "-Os" or "-Oz":
+                    RejectValue();
+                    o.OptLevel = 2;
+                    o.SizeLevel = name == "-Os" ? 1 : 2;
+                    break;
+                case "-g" or "--debug" or "--gdwarf-5":
+                    RejectValue();
+                    o.Debug = true;
+                    break;
+                case "-g0":
+                    RejectValue();
+                    o.Debug = false;
+                    break;
+                case "--strip":
+                    RejectValue();
+                    o.Strip = true;
+                    break;
+                case "--no-strip":
+                    RejectValue();
+                    o.Strip = false;
+                    break;
+                case "--static":
+                    RejectValue();
+                    o.Static = true;
+                    break;
+                case "--targetos":
+                    targetOs = TakeValue();
+                    break;
+                case "--targetarch":
+                    targetArch = TakeValue();
+                    break;
+                case "--target":
+                    o.Target = TakeValue();
+                    break;
+                case "--instruction-set":
+                    var isa = TakeValue();
+                    instructionSet = instructionSet is null ? isa : instructionSet + "," + isa;
+                    break;
+                case "--cpu":
+                    o.Cpu = TakeValue();
+                    break;
+                case "--features":
+                    o.Features = TakeValue();
+                    break;
+                case "--parallelism" or "-j" or "--jobs":
+                {
+                    var text = TakeValue();
+                    if (!int.TryParse(text, out var n) || n <= 0)
+                        throw new InvalidOperationException($"'{name}' expects a positive integer, got '{text}'");
+                    Parallelism.Threads = n;
+                    break;
+                }
+                case var _ when a.StartsWith("-j", StringComparison.Ordinal) && a.Length > 2 && int.TryParse(a[2..], out var inlineJobs) && inlineJobs > 0:
+                    Parallelism.Threads = inlineJobs;
+                    break;
+                case "--stacktracedata":
+                {
+                    string? mode = inlineVal;
+                    if (mode is null && i + 1 < args.Count && args[i + 1] is var next && !next.StartsWith('-')
+                        && (next.Equals("frames", StringComparison.OrdinalIgnoreCase)
+                            || next.Equals("lines", StringComparison.OrdinalIgnoreCase)
+                            || next.Equals("none", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        mode = args[++i];
+                    }
+                    if (mode is null || mode.Equals("frames", StringComparison.OrdinalIgnoreCase) || mode.Equals("lines", StringComparison.OrdinalIgnoreCase))
+                        o.StackTraces = true;
+                    else if (mode.Equals("none", StringComparison.OrdinalIgnoreCase))
+                        o.StackTraces = false;
+                    else
+                        throw new InvalidOperationException($"unknown --stacktracedata value '{mode}' (expected frames, lines, or none)");
+                    break;
+                }
+                case "--nostacktracedata":
+                    RejectValue();
+                    o.StackTraces = false;
+                    break;
+                case "--stack-traces":
+                    RejectValue();
+                    o.StackTraces = true;
+                    break;
+                case "--nativelib":
+                    RejectValue();
+                    o.NativeLib = NativeLibKind.Shared;
+                    break;
+                case "--splitinit":
+                    RejectValue();
+                    o.SplitInit = true;
+                    break;
+                case "--exportsfile":
+                    o.ExportsFile = Path.GetFullPath(TakeValue());
+                    break;
+                case "--export-unmanaged-entrypoints":
+                    RejectValue();
+                    o.ExportUnmanagedEntryPoints = true;
+                    break;
+                case "--generateunmanagedentrypoints":
+                    o.UnmanagedEntryPointAssemblies.Add(TakeValue());
+                    break;
+                case "--directpinvoke":
+                    o.DirectPInvokes.Add(TakeValue());
+                    break;
+                case "--directpinvokelist":
+                    o.DirectPInvokeLists.Add(Path.GetFullPath(TakeValue()));
+                    break;
+                case "--feature" or "--runtimeopt" or "--runtimeknob":
+                {
+                    var kv = TakeValue();
+                    var eq = kv.IndexOf('=');
+                    if (eq <= 0) throw new InvalidOperationException($"expected {name}:Key=Value, got '{kv}'");
+                    var key = kv[..eq];
+                    var val = kv[(eq + 1)..];
+                    var normalized = bool.TryParse(val, out var flag) ? (flag ? "true" : "false") : val;
+                    o.RuntimeConfig.RemoveAll(entry => entry.Key == key);
+                    o.RuntimeConfig.Add(new(key, normalized));
+                    if (name == "--runtimeknob" && key == "RUNTIME_IDENTIFIER" && val.Length > 0)
+                        runtimeIdentifier = val;
+                    break;
+                }
+                case "--framework-native-path":
+                    o.FrameworkNativePath = Path.GetFullPath(TakeValue());
+                    break;
+                case "--native-library":
+                    o.NativeLibraries.Add(Path.GetFullPath(TakeValue()));
+                    break;
+                case "--native-system-library":
+                    o.NativeSystemLibraries.Add(TakeValue());
+                    break;
+                case "--linker-arg":
+                    o.LinkerArgs.Add(TakeValue());
+                    break;
+                case "--framework-il":
+                    foreach (var item in TakeValue().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        if (item.Equals("none", StringComparison.OrdinalIgnoreCase)) o.FrameworkIlAutomatic = false;
+                        else o.FrameworkIl.Add(item.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? item[..^4] : item);
+                    break;
+                case "--il-first":
+                    o.IlFirst.AddRange(TakeValue().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                    break;
+                case "--framework":
+                    o.SharedFrameworks.Add(TakeValue());
+                    break;
+                case "--corelib":
+                    o.CoreLibIl = TakeValue() switch
+                    {
+                        "il" => true,
+                        "source" => false,
+                        var other => throw new InvalidOperationException($"--corelib: expected 'il' or 'source', got '{other}'"),
+                    };
+                    break;
+                case "--allow-unsupported":
+                    RejectValue();
+                    o.AllowUnsupported = true;
+                    break;
+                case "--shared-generics":
+                    RejectValue();
+                    o.SharedGenerics = true;
+                    break;
+                case "--no-shared-generics":
+                    RejectValue();
+                    o.SharedGenerics = false;
+                    break;
+                case "--no-runtime-lto":
+                    RejectValue();
+                    o.RuntimeLto = false;
+                    break;
+                case "--no-stack-allocation":
+                    RejectValue();
+                    o.StackAllocation = false;
+                    break;
+                case "--gc-nursery":
+                    RejectValue();
+                    o.GcNursery = true;
+                    break;
+                case "--gc-concurrent":
+                    RejectValue();
+                    o.GcConcurrent = true;
+                    break;
+                case "--hardening":
+                    o.Hardening = Driver.Hardening.Parse(TakeValue());
+                    break;
+                case "--sanitize":
+                    o.Sanitize = TakeValue();
+                    break;
+                case "--cc":
+                    o.CC = TakeValue();
+                    break;
+                case "--dump-il":
+                    RejectValue();
+                    o.DumpIl = true;
+                    break;
+                case "--dump-cfg":
+                    RejectValue();
+                    o.DumpCfg = true;
+                    break;
+
+                // Benign ILC metadata, warning, trimming, and diagnostics flags accepted cleanly.
+                case "--dehydrate" or "--notrimwarn" or "--noaotwarn" or "--singlewarn" or "--warnaserror"
+                    or "--completetypemetadata" or "--scanreflection" or "--noinlinetls" or "--resilient"
+                    or "--defaultrooting" or "--preinitstatics" or "--nopreinitstatics" or "--scan" or "--noscan"
+                    or "--fulllog" or "--scanfulllog" or "--reachabilityinstrument"
+                    or "--disable-generated-code-heuristics" or "--waitfordebugger":
+                    RejectValue();
+                    break;
+                case "--nowarn" or "--warnaserr" or "--nowarnaserr" or "--singlewarnassembly" or "--nosinglewarnassembly"
+                    or "--reflectiondata" or "--typemap-entry-assembly" or "--systemmodule"
+                    or "--root" or "--conditionalroot" or "--trim" or "--initassembly"
+                    or "-m" or "--mibc" or "--satellite" or "--metadatalog" or "--map" or "--mstat"
+                    or "--dgmllog" or "--scandgmllog" or "--sourcelink" or "--rdxml" or "--descriptor" or "--substitution"
+                    or "--export-dynamic-symbol" or "--methodbodyfolding" or "--max-vectort-bitwidth"
+                    or "--win32resourcemodule" or "--ildump" or "--guard" or "--order" or "--method-layout" or "--file-layout"
+                    or "--codegenopt" or "--maxgenericcycle" or "--maxgenericcyclebreadth" or "--reachabilityuse"
+                    or "--make-repro-path":
+                    _ = TakeValue();
+                    break;
+
+                // Explicitly unsupported ILC modes.
+                case "--multifile":
+                    throw new InvalidOperationException("--multifile is not supported by csharpc yet: csharpc compiles closed-world assemblies");
+                case "--aggregateexe":
+                    throw new InvalidOperationException("--aggregateexe is not supported by csharpc yet");
+                case "--singlemethodtypename" or "--singlemethodname" or "--singlemethodgenericarg":
+                    throw new InvalidOperationException($"'{name}' (single-method compilation) is not supported by csharpc yet");
+                case "--jitpath":
+                    throw new InvalidOperationException("--jitpath is not supported by csharpc (csharpc uses LLVM, not RyuJIT)");
+
+                default:
+                    throw new InvalidOperationException($"unknown ilc option '{a}'");
+            }
+        }
+
+        if (inputs.Count == 0)
+            throw new InvalidOperationException("no input assembly specified");
+        if (inputs.Count > 1)
+            throw new InvalidOperationException($"multiple primary input assemblies ({string.Join(", ", inputs)}) are not supported by csharpc yet; pass extra assemblies with -r:<dll>");
+
+        var mainPath = Path.GetFullPath(inputs[0]);
+        if (!File.Exists(mainPath))
+            throw new FileNotFoundException($"input assembly '{inputs[0]}' not found");
+        o.MainAssembly = mainPath;
+
+        var outputIsObj = o.Output is { } outPath
+            && (outPath.EndsWith(".o", StringComparison.OrdinalIgnoreCase)
+                || outPath.EndsWith(".obj", StringComparison.OrdinalIgnoreCase));
+        if (explicitEmit is { } emit)
+        {
+            if (outputIsObj && emit != EmitKind.Obj)
+                throw new InvalidOperationException($"conflicting output options: '-o:{o.Output}' implies object emission (--emit obj), which conflicts with '--emit {FormatEmit(emit)}'");
+            o.Emit = emit;
+        }
+        else if (outputIsObj)
+        {
+            o.Emit = EmitKind.Obj;
+        }
+
+        if (o.Target is null && (targetOs is not null || targetArch is not null))
+            o.Target = ResolveTargetTriple(targetOs, targetArch, runtimeIdentifier);
+
+        if (instructionSet is not null)
+            ApplyInstructionSet(o, instructionSet, o.Target ?? TargetMachine.HostTriple);
+
+        RouteReferences(rawReferences, mainPath, o);
+        return o;
+    }
+
+    private static string FormatEmit(EmitKind emit) => emit switch
+    {
+        EmitKind.Exe => "exe",
+        EmitKind.Obj => "obj",
+        EmitKind.Asm => "asm",
+        EmitKind.LlvmIr => "llvm-ir",
+        EmitKind.LlvmBc => "llvm-bc",
+        _ => emit.ToString().ToLowerInvariant(),
+    };
+
+    private static (string Name, string? Value) SplitOption(string arg)
+    {
+        var colon = arg.IndexOf(':');
+        var eq = arg.IndexOf('=');
+        if (colon > 0 && (eq < 0 || colon < eq))
+            return (arg[..colon], arg[(colon + 1)..]);
+        if (eq > 0)
+            return (arg[..eq], arg[(eq + 1)..]);
+        return (arg, null);
+    }
+
+    private static string ResolveTargetTriple(string? targetOs, string? targetArch, string? runtimeIdentifier)
+    {
+        var os = (targetOs ?? (targetArch?.Equals("wasm", StringComparison.OrdinalIgnoreCase) == true
+            ? "wasi"
+            : OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : "linux")).ToLowerInvariant();
+        var arch = (targetArch ?? (os == "wasi"
+            ? "wasm"
+            : RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64")).ToLowerInvariant();
+        var musl = runtimeIdentifier?.Contains("musl", StringComparison.OrdinalIgnoreCase) == true;
+
+        return (os, arch) switch
+        {
+            ("linux", "x64") => musl ? "x86_64-unknown-linux-musl" : "x86_64-unknown-linux-gnu",
+            ("linux", "arm64") => musl ? "aarch64-unknown-linux-musl" : "aarch64-unknown-linux-gnu",
+            ("osx" or "macos", "arm64") => $"arm64-apple-macosx{TargetMachine.DeploymentTarget}",
+            ("osx" or "macos", "x64") => $"x86_64-apple-macosx{TargetMachine.DeploymentTarget}",
+            ("win" or "windows", "x64") => "x86_64-w64-windows-gnu",
+            ("win" or "windows", "arm64") => "aarch64-w64-windows-gnu",
+            ("wasi", "wasm") => "wasm32-wasip1",
+            _ => throw new InvalidOperationException($"target '--targetos:{os} --targetarch:{arch}' is not supported by csharpc yet"),
+        };
+    }
+
+    private static void ApplyInstructionSet(CompilerOptions options, string instructionSet, string triple)
+    {
+        if (!InstructionSet.TryResolve(instructionSet, triple, out var cpu, out var features, out var optimistic, out var error, out var explicitCpu))
+            throw new InvalidOperationException(error);
+        if (cpu is not null)
+            options.Cpu = explicitCpu ? cpu : options.Cpu ?? cpu;
+        if (!string.IsNullOrEmpty(features))
+            options.Features = string.IsNullOrEmpty(options.Features) ? features : $"{options.Features},{features}";
+        options.OptimisticIsa = optimistic;
+    }
+
+    private static void RouteReferences(List<string> rawReferences, string mainAssemblyFullPath, CompilerOptions options)
+    {
+        var seenPaths = new HashSet<string>(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        seenPaths.Add(mainAssemblyFullPath);
+        var mainName = Path.GetFileNameWithoutExtension(mainAssemblyFullPath);
+
+        foreach (var spec in ExpandReferenceSpecs(rawReferences))
+        {
+            var fullPath = Path.GetFullPath(spec);
+            var asmName = Path.GetFileNameWithoutExtension(fullPath);
+
+            if (IsFrameworkReference(spec, fullPath, asmName, out var isAspNetCore))
+            {
+                if (isAspNetCore && !options.SharedFrameworks.Contains("Microsoft.AspNetCore.App", StringComparer.OrdinalIgnoreCase))
+                    options.SharedFrameworks.Add("Microsoft.AspNetCore.App");
+                continue;
+            }
+
+            if (asmName.Equals(mainName, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (!File.Exists(fullPath))
+                throw new InvalidOperationException($"referenced assembly '{spec}' not found");
+
+            if (seenPaths.Add(fullPath))
+                options.References.Add(fullPath);
+        }
+    }
+
+    private static IEnumerable<string> ExpandReferenceSpecs(List<string> rawReferences)
+    {
+        foreach (var spec in rawReferences)
+        {
+            if (!spec.Contains('*') && !spec.Contains('?'))
+            {
+                yield return spec;
+                continue;
+            }
+            var dir = Path.GetDirectoryName(spec);
+            var pattern = Path.GetFileName(spec);
+            var searchDir = string.IsNullOrEmpty(dir) ? Directory.GetCurrentDirectory() : dir;
+            if (!Directory.Exists(searchDir))
+                throw new InvalidOperationException($"reference directory '{searchDir}' not found");
+            foreach (var match in Directory.EnumerateFiles(searchDir, pattern).Order(StringComparer.Ordinal))
+                yield return match;
+        }
+    }
+
+    private static bool IsFrameworkReference(string rawSpec, string fullPath, string asmName, out bool isAspNetCore)
+    {
+        isAspNetCore = false;
+        if (NativeAotRuntimeAssemblies.Contains(asmName)) return true;
+
+        var normalized = fullPath.Replace('\\', '/');
+        if (normalized.Contains("/microsoft.aspnetcore.app.", StringComparison.OrdinalIgnoreCase)
+            || normalized.Contains("/shared/microsoft.aspnetcore.app/", StringComparison.OrdinalIgnoreCase)
+            || normalized.Contains("/packs/microsoft.aspnetcore.app.ref/", StringComparison.OrdinalIgnoreCase))
+        {
+            isAspNetCore = true;
+            return true;
+        }
+        if (normalized.Contains("/microsoft.netcore.app.", StringComparison.OrdinalIgnoreCase)
+            || normalized.Contains("/shared/microsoft.netcore.app/", StringComparison.OrdinalIgnoreCase)
+            || normalized.Contains("/packs/microsoft.netcore.app.ref/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var dir = Path.GetDirectoryName(fullPath);
+        if (dir is not null)
+        {
+            if (SharedFramework.Directory is { } netcoreDir
+                && string.Equals(Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(netcoreDir).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (SharedFramework.DirectoryOf("Microsoft.AspNetCore.App") is { } aspnetDir
+                && string.Equals(Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(aspnetDir).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            {
+                isAspNetCore = true;
+                return true;
+            }
+        }
+
+        var dirHasCoreLib = dir is not null && (File.Exists(Path.Combine(dir, "System.Private.CoreLib.dll"))
+            || File.Exists(Path.Combine(dir, "..", "native", "System.Private.CoreLib.dll"))
+            || File.Exists(Path.Combine(dir, "..", "..", "native", "System.Private.CoreLib.dll")));
+
+        var isKnownNetCore = KnownNetCoreNames.Value.Contains(asmName);
+        var isKnownAspNet = KnownAspNetCoreNames.Value.Contains(asmName);
+        if (isKnownAspNet)
+        {
+            // Distinguish shared-framework Microsoft.AspNetCore.* from standalone user/NuGet DLLs only when in a pack/missing/ref/facade,
+            // or for Microsoft.AspNetCore.* assemblies shipped by the framework.
+            if (!File.Exists(fullPath) || dirHasCoreLib
+                || asmName.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase)
+                || IsReferenceOrCoreLibFacade(fullPath))
+            {
+                isAspNetCore = true;
+                return true;
+            }
+        }
+
+        if (isKnownNetCore)
+        {
+            if (!File.Exists(fullPath)) return true;
+            if (dirHasCoreLib) return true;
+            if (IsReferenceOrCoreLibFacade(fullPath)) return true;
+        }
+
+        // Handle NativeAOT/self-contained System.Private.* assemblies alongside CoreLib or when unreferenced directly.
+        if (asmName.StartsWith("System.Private.", StringComparison.OrdinalIgnoreCase)
+            && (!File.Exists(fullPath) || dirHasCoreLib))
+            return true;
+
+        return false;
+    }
+
+    private static readonly Lazy<HashSet<string>> KnownNetCoreNames = new(() =>
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (SharedFramework.Directory is { } dir && Directory.Exists(dir))
+            foreach (var dll in Directory.EnumerateFiles(dir, "*.dll"))
+                names.Add(Path.GetFileNameWithoutExtension(dll));
+        foreach (var r in RoslynFrontend.ReferenceAssemblies().OfType<PortableExecutableReference>())
+            if (r.FilePath is { } p) names.Add(Path.GetFileNameWithoutExtension(p));
+        return names;
+    });
+
+    private static readonly Lazy<HashSet<string>> KnownAspNetCoreNames = new(() =>
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (SharedFramework.DirectoryOf("Microsoft.AspNetCore.App") is { } dir && Directory.Exists(dir))
+            foreach (var dll in Directory.EnumerateFiles(dir, "*.dll"))
+                names.Add(Path.GetFileNameWithoutExtension(dll));
+        return names;
+    });
+
+    private static bool IsReferenceOrCoreLibFacade(string path)
+    {
+        try
+        {
+            using var pe = new PEReader(File.OpenRead(path));
+            if (!pe.HasMetadata) return false;
+            var md = pe.GetMetadataReader();
+            if (!md.IsAssembly) return false;
+            foreach (var h in md.GetAssemblyDefinition().GetCustomAttributes())
+            {
+                var attr = md.GetCustomAttribute(h);
+                if (attr.Constructor.Kind == HandleKind.MemberReference
+                    && md.GetMemberReference((MemberReferenceHandle)attr.Constructor).Parent is { Kind: HandleKind.TypeReference } parent
+                    && md.GetString(md.GetTypeReference((TypeReferenceHandle)parent).Name) == "ReferenceAssemblyAttribute")
+                    return true;
+            }
+            // A pure CoreLib facade (like System.Runtime.dll) has no types other than <Module> and forwards to System.Private.CoreLib.
+            if (md.TypeDefinitions.Count <= 1 && md.ExportedTypes.Count > 0)
+            {
+                foreach (var h in md.ExportedTypes)
+                {
+                    var e = md.GetExportedType(h);
+                    if (e.Implementation.Kind == HandleKind.AssemblyReference
+                        && md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)e.Implementation).Name)
+                            .Equals("System.Private.CoreLib", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException or InvalidOperationException) { }
+        return false;
+    }
+}

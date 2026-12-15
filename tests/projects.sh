@@ -337,17 +337,13 @@ if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -o "$naot/props-def
 else echo "FAIL NativeAOT PropsApp default compile"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
 if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:StripSymbols=true -o "$naot/size-bin/" > "$WORK/log" 2>&1 \
-   && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:OptimizationPreference=Speed -p:StripSymbols=true -o "$naot/speed-bin/" >> "$WORK/log" 2>&1 \
    && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:StackTraceSupport=true -p:StripSymbols=true -o "$naot/trace-bin/" >> "$WORK/log" 2>&1; then
   sz_props=$(file_size "$naot/props-def/PropsApp$EXE_SUFFIX")
   sz_size=$(file_size "$naot/size-bin/PropsApp$EXE_SUFFIX")
-  sz_speed=$(file_size "$naot/speed-bin/PropsApp$EXE_SUFFIX")
   sz_trace=$(file_size "$naot/trace-bin/PropsApp$EXE_SUFFIX")
   if [[ $sz_size -lt $sz_props ]] && (! command -v nm > /dev/null || ! has_debug_symtab "$naot/size-bin/PropsApp$EXE_SUFFIX"); then
     echo "PASS StripSymbols=true: smaller binary ($sz_size < $sz_props) and symbol table stripped"; pass=$((pass+1));
   else echo "FAIL StripSymbols=true: size=$sz_size vs unstripped=$sz_props"; fail=$((fail+1)); fi
-  if [[ $sz_size -lt $sz_speed ]]; then echo "PASS OptimizationPreference=Size: smaller than Speed ($sz_size < $sz_speed)"; pass=$((pass+1));
-  else echo "FAIL OptimizationPreference=Size: size=$sz_size vs speed=$sz_speed"; fail=$((fail+1)); fi
   if [[ $sz_size -lt $sz_trace ]]; then echo "PASS StackTraceSupport=false: smaller than StackTraceSupport=true ($sz_size < $sz_trace)"; pass=$((pass+1));
   else echo "FAIL StackTraceSupport=false: size=$sz_size vs trace=$sz_trace"; fail=$((fail+1)); fi
   "$naot/trace-bin/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-trace"
@@ -355,13 +351,22 @@ if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:StripSymbols=tru
   check_contains "StackTraceSupport=true: formats ToString frames" "$naot/out-trace" "tostr_has_at=True"
 else echo "FAIL NativeAOT PropsApp size/trace comparisons"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
-# Explicit CLI flags override .csproj defaults (--strip, --stack-traces, -O2, --cpu).
+# OptimizationPreference IR attributes and explicit CLI flags overriding .csproj defaults (-O2, --strip, --stack-traces, --cpu, --features).
 "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" --emit llvm-ir -o "$naot/size.ll" > "$WORK/log" 2>&1
+"$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:OptimizationPreference=Speed --emit llvm-ir -o "$naot/speed.ll" >> "$WORK/log" 2>&1
 "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -O2 --emit llvm-ir -o "$naot/o2.ll" >> "$WORK/log" 2>&1
 optsize_sz=$(grep -c "optsize" "$naot/size.ll" || true)
+optsize_speed=$(grep -c "optsize" "$naot/speed.ll" || true)
 optsize_o2=$(grep -c "optsize" "$naot/o2.ll" || true)
-if [[ $optsize_sz -gt $optsize_o2 ]]; then echo "PASS OptimizationPreference=Size IR has optsize ($optsize_sz > $optsize_o2); CLI -O2 overrides"; pass=$((pass+1));
-else echo "FAIL OptimizationPreference=Size IR optsize ($optsize_sz vs $optsize_o2)"; fail=$((fail+1)); fi
+plain_optsize_sz=$(grep -E '^attributes #[0-9]+ = .*optsize' "$naot/size.ll" | grep -vc 'minsize' || true)
+plain_optsize_speed=$(grep -E '^attributes #[0-9]+ = .*optsize' "$naot/speed.ll" | grep -vc 'minsize' || true)
+plain_optsize_o2=$(grep -E '^attributes #[0-9]+ = .*optsize' "$naot/o2.ll" | grep -vc 'minsize' || true)
+if [[ $optsize_sz -gt $optsize_speed && $plain_optsize_sz -gt 0 && $plain_optsize_speed == 0 ]]; then
+  echo "PASS OptimizationPreference=Size IR sets optsize ($optsize_sz > $optsize_speed, plain=$plain_optsize_sz vs 0)"; pass=$((pass+1));
+else echo "FAIL OptimizationPreference=Size vs Speed IR ($optsize_sz vs $optsize_speed, plain=$plain_optsize_sz vs $plain_optsize_speed)"; fail=$((fail+1)); fi
+if [[ $optsize_sz -gt $optsize_o2 && $plain_optsize_o2 == 0 ]]; then
+  echo "PASS CLI -O2 overrides OptimizationPreference=Size ($optsize_sz > $optsize_o2, plain=0)"; pass=$((pass+1));
+else echo "FAIL CLI -O2 override IR optsize ($optsize_sz vs $optsize_o2, plain=$plain_optsize_o2)"; fail=$((fail+1)); fi
 
 ovr_cpu=(--cpu generic); [[ $TARGET_ARCH == x86-64 ]] && ovr_cpu=(-p:IlcInstructionSet=x86-64-v3 --cpu x86-64-v2)
 if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" --strip --stack-traces -O2 -p:AutoreleasePoolSupport=false "${ovr_cpu[@]}" -o "$naot/ovr-bin/" > "$WORK/log" 2>&1; then
@@ -375,6 +380,18 @@ if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" --strip --stack-tra
     echo "PASS CLI --strip overrides StripSymbols=false"; pass=$((pass+1));
   elif ! command -v nm > /dev/null; then :; else echo "FAIL CLI --strip did not strip"; fail=$((fail+1)); fi
 else echo "FAIL CLI override compile"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+
+feat_ovr=(-p:IlcInstructionSet="base%2C-optimistic" --features +neon)
+[[ $TARGET_ARCH == x86-64 ]] && feat_ovr=(-p:IlcInstructionSet="avx2%2C-optimistic" --features -fma)
+if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" "${feat_ovr[@]}" -o "$naot/feat-ovr/" > "$WORK/log" 2>&1; then
+  "$naot/feat-ovr/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-feat-ovr"
+  if [[ $TARGET_ARCH == x86-64 ]]; then
+    check_contains "CLI --features overrides IlcInstructionSet FMA" "$naot/out-feat-ovr" "fma_est=0"
+    check_contains "CLI --features preserves optimistic Aes over IlcInstructionSet=-optimistic" "$naot/out-feat-ovr" "aes=True"
+  else
+    check_contains "CLI --features overrides IlcInstructionSet" "$naot/out-feat-ovr" "work=386698"
+  fi
+else echo "FAIL CLI --features override"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
 # IL input with runtimeconfig StackTraceSupport switch disables stack trace metadata cleanly (no CSLLVM0006).
 if (cd "$naot/PropsApp" && "$DOTNET" build -c Release -v quiet > "$WORK/log" 2>&1); then
@@ -416,21 +433,29 @@ if [[ $TARGET_ARCH == x86-64 ]]; then
     check_contains "IlcInstructionSet=base,-optimistic,-sse42,-popcnt disables Popcnt" "$naot/out-base" "popcnt=False"
   else echo "FAIL IlcInstructionSet x86-64 variants"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi
-for isa_case in "x86_64-pc-linux-gnu:avx%2Cfma%2Cbmi%2Cbmi2%2Clzcnt%2Cpopcnt%2Csse41%2Csse42%2Caes%2Cpclmul" \
-                "x86_64-pc-linux-gnu:avx512" \
-                "aarch64-unknown-linux-gnu:neon%2Ccrypto%2Clse%2Csve"; do
+isa_x64_target="x86_64-pc-linux-gnu"; isa_arm64_target="aarch64-unknown-linux-gnu"
+if [[ $HOST_OS == windows ]]; then
+  isa_x64_target="x86_64-w64-windows-gnu"; isa_arm64_target="aarch64-w64-windows-gnu"
+fi
+for isa_case in "$isa_x64_target:avx%2Cfma%2Cbmi%2Cbmi2%2Clzcnt%2Cpopcnt%2Csse41%2Csse42%2Caes%2Cpclmul" \
+                "$isa_x64_target:avx512" \
+                "$isa_arm64_target:neon%2Ccrypto%2Clse%2Csve"; do
   t="${isa_case%%:*}"; s="${isa_case#*:}"
   if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -O0 --target "$t" -p:IlcInstructionSet="$s" --emit asm -o "$naot/isa-$t.s" > "$WORK/log" 2>&1; then
     echo "PASS IlcInstructionSet valid cross/list target ($t: ${s//%2C/,})"; pass=$((pass+1));
   else echo "FAIL IlcInstructionSet valid target ($t: ${s//%2C/,})"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 done
-for bad_case in "x86_64-pc-linux-gnu:bogus_isa" "x86_64-pc-linux-gnu:sve" "aarch64-unknown-linux-gnu:avx2"; do
+for bad_case in "$isa_x64_target:bogus_isa" "$isa_x64_target:sve" "$isa_arm64_target:avx2"; do
   t="${bad_case%%:*}"; s="${bad_case#*:}"
   "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -O0 --target "$t" -p:IlcInstructionSet="$s" --emit llvm-ir -o "$naot/bad-$s.ll" > "$WORK/log" 2>&1; code=$?
-  if [[ $code == 1 ]] && grep -q "IlcInstructionSet: unrecognized instruction set '$s'" "$WORK/log"; then
+  if [[ $code == 1 ]] && grep -q "IlcInstructionSet: unknown or unsupported instruction set '$s'" "$WORK/log"; then
     echo "PASS IlcInstructionSet rejects '$s' on $t with diagnostic"; pass=$((pass+1));
   else echo "FAIL IlcInstructionSet invalid '$s' on $t (exit $code)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 done
+"$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -O0 -p:IlcInstructionSet=-base --emit llvm-ir -o "$naot/bad-base.ll" > "$WORK/log" 2>&1; code=$?
+if [[ $code == 1 ]] && grep -q "IlcInstructionSet: instruction set '-base' cannot be disabled" "$WORK/log"; then
+  echo "PASS IlcInstructionSet rejects '-base' with diagnostic"; pass=$((pass+1));
+else echo "FAIL IlcInstructionSet -base (exit $code)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
 # UseCsharpc=true and PublishCsharpc=true (Csharpc.Sdk.targets property forwarding including comma escaping in .csproj).
 cp -r "$naot/PropsApp" "$naot/PropsMsbuild"
@@ -539,7 +564,8 @@ if "$DOTNET" "$CSHARPC_DLL" "$naot/file_props.cs" -o "$naot/file-props/" > "$WOR
   check_contains "#:property StackTraceSupport=false disables traces" "$naot/out-file" "has_trace=False"
   check_contains "#:property AutoreleasePoolSupport=true sets switch" "$naot/out-file" "arp_switch=True:True"
   [[ $TARGET_ARCH == x86-64 ]] && check_contains "#:property IlcInstructionSet=avx keeps unfused FMA" "$naot/out-file" "fma_est=0"
-  if [[ $(grep -c "optsize" "$naot/file-props.ll" || true) -gt $optsize_o2 ]]; then
+  plain_optsize_file=$(grep -E '^attributes #[0-9]+ = .*optsize' "$naot/file-props.ll" | grep -vc 'minsize' || true)
+  if [[ $(grep -c "optsize" "$naot/file-props.ll" || true) -gt $optsize_o2 && $plain_optsize_file -gt 0 ]]; then
     echo "PASS #:property OptimizationPreference=Size sets optsize"; pass=$((pass+1));
   else echo "FAIL #:property OptimizationPreference=Size missing optsize"; fail=$((fail+1)); fi
   if ! command -v nm > /dev/null || has_debug_symtab "$naot/file-props/file_props$EXE_SUFFIX"; then

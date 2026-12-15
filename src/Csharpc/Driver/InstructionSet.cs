@@ -15,12 +15,22 @@ internal static class InstructionSet
         out string? cpu,
         out string? features,
         out bool optimistic,
-        out string? error)
+        out string? error) => TryResolve(spec, triple, out cpu, out features, out optimistic, out error, out _);
+
+    public static bool TryResolve(
+        string spec,
+        string triple,
+        out string? cpu,
+        out string? features,
+        out bool optimistic,
+        out string? error,
+        out bool explicitCpu)
     {
         cpu = null;
         features = null;
         optimistic = true;
         error = null;
+        explicitCpu = false;
 
         var tokens = spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (tokens.Length == 0) return true;
@@ -50,9 +60,11 @@ internal static class InstructionSet
             var name = (hasSign ? raw[1..] : raw).ToLowerInvariant();
             if (name.Length == 0 || name[0] is '+' or '-')
             {
-                error = $"IlcInstructionSet: unrecognized instruction set '{raw}' for target '{triple}'";
+                error = $"IlcInstructionSet: unknown or unsupported instruction set '{raw}' for target '{triple}'";
                 return false;
             }
+
+            if (name is "vectort128" or "vectort256" or "vectort512") continue;
 
             if (name == "optimistic")
             {
@@ -64,10 +76,11 @@ internal static class InstructionSet
             {
                 if (hasSign || isWasm)
                 {
-                    error = $"IlcInstructionSet: instruction set '{raw}' is not valid for target '{triple}'";
+                    error = $"IlcInstructionSet: unknown or unsupported instruction set '{raw}' for target '{triple}'";
                     return false;
                 }
                 cpu = "native";
+                explicitCpu = true;
                 continue;
             }
 
@@ -75,10 +88,11 @@ internal static class InstructionSet
             {
                 if (!enable)
                 {
-                    error = $"IlcInstructionSet: cannot disable 'base' instruction set ('{raw}')";
+                    error = $"IlcInstructionSet: instruction set '{raw}' cannot be disabled";
                     return false;
                 }
-                cpu ??= isX64 ? "x86-64-v2" : "generic";
+                cpu = isX64 ? "x86-64-v2" : "generic";
+                explicitCpu = true;
                 continue;
             }
 
@@ -92,6 +106,7 @@ internal static class InstructionSet
                         return false;
                     }
                     cpu = x64Cpu;
+                    explicitCpu = true;
                     continue;
                 }
                 if (TryResolveX64Features(name, enable) is { } x64Features)
@@ -109,8 +124,16 @@ internal static class InstructionSet
                         error = $"IlcInstructionSet: CPU group '{raw}' cannot be prefixed with '+' or '-'";
                         return false;
                     }
-                    cpu = armCpu.Cpu;
-                    if (armCpu.Feature is { } feat) SetFeature(feat, true);
+                    if (armCpu.Feature is { } feat)
+                    {
+                        cpu ??= armCpu.Cpu;
+                        SetFeature(feat, true);
+                    }
+                    else
+                    {
+                        cpu = armCpu.Cpu;
+                        explicitCpu = true;
+                    }
                     continue;
                 }
                 if (TryResolveArm64Features(name) is { } armFeatures)
@@ -125,7 +148,7 @@ internal static class InstructionSet
                 continue;
             }
 
-            error = $"IlcInstructionSet: unrecognized instruction set '{raw}' for target '{triple}'";
+            error = $"IlcInstructionSet: unknown or unsupported instruction set '{raw}' for target '{triple}'";
             return false;
         }
 

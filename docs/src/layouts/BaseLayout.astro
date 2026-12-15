@@ -6,56 +6,134 @@ interface Props {
   title?: string;
   description?: string;
   ogImage?: string;
+  ogImageAlt?: string;
   ogType?: 'website' | 'article';
+  pageKind?: 'home' | 'collection' | 'article' | 'codebase';
+  breadcrumbs?: Array<{ name: string; href: string }>;
+  noindex?: boolean;
   bodyClass?: string;
 }
 
+const defaultTitle = 'csharpc — Compile C# straight to native through LLVM';
+const defaultDescription =
+  'Compile C# and .NET IL straight to small, fast, hardened native executables via Roslyn and LLVM 18 — 28 KiB Hello World, 2.8 ms start, drop-in PublishAot.';
+const defaultOgImageAlt = 'csharpc — Compile C# straight to native executables through Roslyn and LLVM 18';
+
 const {
-  title = 'csharpc — Compile C# straight to native through LLVM',
-  description = 'csharpc is an LLVM front-end for C#: it compiles C# source and .NET IL to small, fast, hardened native executables, as a standalone compiler or as the AOT layer behind PublishAot.',
+  title = defaultTitle,
+  description = defaultDescription,
   ogImage = 'og-card.png',
+  ogImageAlt = defaultOgImageAlt,
   ogType = 'website',
+  pageKind,
+  breadcrumbs,
+  noindex = false,
   bodyClass,
 } = Astro.props;
 
 const pageUrl = Astro.site ? new URL(Astro.url.pathname, Astro.site).href : Astro.url.pathname;
 const basePath = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
+const rootUrl = Astro.site ? new URL(basePath, Astro.site).href : basePath;
 const assetPath = (path: string) => `${basePath}${path.replace(/^\//, '')}`;
 const ogImageUrl = Astro.site ? new URL(assetPath(ogImage), Astro.site).href : assetPath(ogImage);
-const ogImageAlt = 'csharpc — Compile C# straight to native executables through Roslyn and LLVM 18';
+const absUrl = (href: string) => (Astro.site ? new URL(href, Astro.site).href : href);
 
-const projectNode = {
-  '@type': 'SoftwareSourceCode',
+const authorNode = {
+  '@type': 'Person',
+  '@id': `${rootUrl}#author`,
+  name: 'Jonathan Peris',
+  url: 'https://jonathanperis.dev/',
+  sameAs: ['https://github.com/jonathanperis', 'https://x.com/jonathanperis', 'https://jonathanperis.dev/'],
+};
+
+const softwareNode = {
+  '@type': ['SoftwareSourceCode', 'SoftwareApplication'],
+  '@id': `${rootUrl}#software`,
   name: 'csharpc',
-  description,
-  url: pageUrl,
+  alternateName: 'C# LLVM Compiler',
+  applicationCategory: 'DeveloperApplication',
+  operatingSystem: 'Linux, macOS, Windows, WebAssembly (WASI)',
+  description: defaultDescription,
+  url: rootUrl,
   codeRepository: 'https://github.com/jonathanperis/csharpc',
+  downloadUrl: 'https://github.com/jonathanperis/csharpc/releases',
   programmingLanguage: ['C#', 'C'],
   runtimePlatform: 'Native (LLVM 18) / WebAssembly (WASI)',
   license: 'https://github.com/jonathanperis/csharpc/blob/main/LICENSE',
-  author: { '@type': 'Person', name: 'Jonathan Peris', url: 'https://github.com/jonathanperis' },
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+  author: { '@id': authorNode['@id'] },
+  image: ogImageUrl,
+  keywords: ['C#', 'LLVM', 'NativeAOT', 'AOT compiler', 'Roslyn', '.NET', 'WebAssembly', 'WASI', 'native executable'],
 };
 
-const jsonLd = ogType === 'article'
+const websiteNode = {
+  '@type': 'WebSite',
+  '@id': `${rootUrl}#website`,
+  url: rootUrl,
+  name: 'csharpc',
+  inLanguage: 'en',
+  publisher: { '@id': authorNode['@id'] },
+  about: { '@id': softwareNode['@id'] },
+};
+
+const resolvedKind = pageKind ?? (ogType === 'article' ? 'article' : pageUrl === rootUrl ? 'home' : 'collection');
+
+const breadcrumbNode = breadcrumbs?.length
   ? {
-      '@context': 'https://schema.org',
-      '@type': 'TechArticle',
-      headline: title,
-      description,
-      url: pageUrl,
-      image: ogImageUrl,
-      author: projectNode.author,
-      about: {
-        '@type': 'SoftwareSourceCode',
-        name: 'csharpc',
-        codeRepository: projectNode.codeRepository,
-      },
+      '@type': 'BreadcrumbList',
+      '@id': `${pageUrl}#breadcrumb`,
+      itemListElement: breadcrumbs.map((item, idx) => ({
+        '@type': 'ListItem',
+        position: idx + 1,
+        name: item.name,
+        item: absUrl(item.href),
+      })),
     }
-  : {
-      '@context': 'https://schema.org',
-      ...projectNode,
-      image: ogImageUrl,
-    };
+  : undefined;
+
+const graph =
+  resolvedKind === 'home'
+    ? [websiteNode, authorNode, softwareNode]
+    : resolvedKind === 'article'
+      ? [
+          websiteNode,
+          authorNode,
+          softwareNode,
+          {
+            '@type': 'TechArticle',
+            '@id': `${pageUrl}#article`,
+            headline: title,
+            description,
+            url: pageUrl,
+            inLanguage: 'en',
+            image: ogImageUrl,
+            isPartOf: { '@id': websiteNode['@id'] },
+            author: { '@id': authorNode['@id'] },
+            about: { '@id': softwareNode['@id'] },
+            ...(breadcrumbNode ? { breadcrumb: { '@id': breadcrumbNode['@id'] } } : {}),
+          },
+          ...(breadcrumbNode ? [breadcrumbNode] : []),
+        ]
+      : [
+          websiteNode,
+          authorNode,
+          softwareNode,
+          {
+            '@type': resolvedKind === 'collection' ? 'CollectionPage' : 'WebPage',
+            '@id': `${pageUrl}#webpage`,
+            name: title,
+            description,
+            url: pageUrl,
+            inLanguage: 'en',
+            image: ogImageUrl,
+            isPartOf: { '@id': websiteNode['@id'] },
+            about: { '@id': softwareNode['@id'] },
+            ...(breadcrumbNode ? { breadcrumb: { '@id': breadcrumbNode['@id'] } } : {}),
+          },
+          ...(breadcrumbNode ? [breadcrumbNode] : []),
+        ];
+
+const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c');
 ---
 
 <!doctype html>
@@ -87,24 +165,38 @@ const jsonLd = ogType === 'article'
       rel="stylesheet"
     />
     <link rel="icon" type="image/svg+xml" href={assetPath('favicon.svg')} />
+    <link rel="icon" type="image/png" sizes="32x32" href={assetPath('favicon-32.png')} />
+    <link rel="icon" type="image/png" sizes="192x192" href={assetPath('favicon-192.png')} />
+    <link rel="apple-touch-icon" sizes="180x180" href={assetPath('apple-touch-icon.png')} />
+    <link rel="manifest" href={assetPath('manifest.webmanifest')} />
+    <link rel="sitemap" href={assetPath('sitemap-index.xml')} />
+    <meta name="author" content="Jonathan Peris" />
+    <meta
+      name="robots"
+      content={noindex ? 'noindex, follow' : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'}
+    />
     <meta name="description" content={description} />
     <meta name="keywords" content="C#, LLVM, compiler, NativeAOT, AOT, Roslyn, .NET, native executable, WebAssembly" />
     <link rel="canonical" href={pageUrl} />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:type" content={ogType} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={pageUrl} />
     <meta property="og:site_name" content="csharpc" />
     <meta property="og:image" content={ogImageUrl} />
+    <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content={ogImageAlt} />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@jonathanperis" />
+    <meta name="twitter:creator" content="@jonathanperis" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={ogImageUrl} />
     <meta name="twitter:image:alt" content={ogImageAlt} />
-    <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+    <script type="application/ld+json" set:html={jsonLdString} />
     <title>{title}</title>
     <Analytics />
   </head>

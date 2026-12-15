@@ -276,6 +276,13 @@ if [[ -z "$FILTER" || "framework-il" == *"$FILTER"* ]]; then
   expect_failure "--il-first System.Runtime" "--il-first: 'System.Runtime' is a facade of the runtime's CoreLib" "$metadata" --il-first System.Runtime
 fi
 
+# 5. NativeAOT ilc CLI compatibility (Milestone M8).
+if [[ -z "$FILTER" ]]; then
+  echo
+  echo "--- ilc-compat.sh ---"
+  if CSHARPC_NO_BUILD=1 "$ROOT/tests/ilc-compat.sh"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

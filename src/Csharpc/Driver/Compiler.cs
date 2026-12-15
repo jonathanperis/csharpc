@@ -113,8 +113,10 @@ public sealed class Compiler(CompilerOptions options)
         Hardening.ApplyModuleFlags(module, llvm, options.Hardening, target);
         // Sanitizer builds link the instrumented runtime as objects (no runtime LTO). WebAssembly always
         // links it in, at every optimization level and for every output kind: exceptions and GC roots
-        // are lowered over the whole program (ExceptionLowering, RootSpilling).
-        var runtimeLto = wasm || (options.Emit == EmitKind.Exe && options.OptLevel > 0 && options.RuntimeLto && options.Sanitize is null);
+        // are lowered over the whole program (ExceptionLowering, RootSpilling). In ilc object-emission mode
+        // (-o:app.o), runtime bitcode is linked in, while .NET native shims are linked downstream and reported below.
+        var runtimeLto = wasm || (options.RuntimeLto && options.Sanitize is null
+            && ((options.Emit == EmitKind.Exe && options.OptLevel > 0) || (options.IlcMode && options.Emit == EmitKind.Obj)));
         if (runtimeLto)
         {
             RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols]);
@@ -234,7 +236,12 @@ public sealed class Compiler(CompilerOptions options)
                 case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;
                 case EmitKind.LlvmBc: module.WriteBitcode(output); break;
                 case EmitKind.Asm: target.Emit(module, output, LLVMCodeGenFileType.Assembly); break;
-                case EmitKind.Obj: target.Emit(module, output, LLVMCodeGenFileType.Object); break;
+                case EmitKind.Obj:
+                    target.Emit(module, output, LLVMCodeGenFileType.Object);
+                    var objLinkInputs = toolchain.ObjectLinkRequirements(target.Triple, ShimArchives(linkedShims, target.Triple), nativeLinkArguments);
+                    if (objLinkInputs.Count > 0)
+                        Console.Error.WriteLine($"csharpc: note: native link also requires: {string.Join(' ', objLinkInputs)}");
+                    break;
                 case EmitKind.Exe:
                     var obj = Path.Combine(tempDir!, "program.o");
                     List<string> objects = [];
@@ -403,13 +410,14 @@ public sealed class Compiler(CompilerOptions options)
             try { mainProgram = IlProgram.Read(mainAssembly, RuntimeIdentifiers.FromTriple(triple), library: options.NativeLib != NativeLibKind.None); }
             catch (InvalidOperationException e) { exitCode = Fail(e.Message); return null; }
             options.DefaultOutputName = mainProgram.Name;
+            var mergedConfig = MergeRuntimeConfig(mainProgram.RuntimeConfig, options.RuntimeConfig);
             settings = new FrontendSettings
             {
                 Files = [],
                 Defines = [.. ProjectLoader.ImplicitDefines(options.Configuration), .. options.Defines],
                 CoreLibDefines = [.. coreLibDefines, .. ProjectLoader.GlobalizationDefines(
-                    mainProgram.Switch("System.Globalization.Invariant"), mainProgram.Switch("System.Globalization.PredefinedCulturesOnly"))],
-                RuntimeConfig = mainProgram.RuntimeConfig,
+                    SwitchValue(mergedConfig, "System.Globalization.Invariant"), SwitchValue(mergedConfig, "System.Globalization.PredefinedCulturesOnly"))],
+                RuntimeConfig = mergedConfig,
                 // The Roslyn compilation only binds; its name must not clash with the program assembly's.
                 AssemblyName = mainProgram.Name + ".csharpc",
                 AssemblyVersion = null,
@@ -465,6 +473,8 @@ public sealed class Compiler(CompilerOptions options)
             exitCode = Fail($"--splitinit (CustomNativeMain) for '{triple}' is not supported by csharpc yet");
             return null;
         }
+        if (options.RuntimeConfig.Count > 0 && mainProgram is null)
+            settings = settings with { RuntimeConfig = MergeRuntimeConfig(settings.RuntimeConfig, options.RuntimeConfig) };
         if (UsesSystemResourceKeys(settings.RuntimeConfig))
         {
             exitCode = Fail(UseSystemResourceKeysUnsupported);
@@ -477,12 +487,17 @@ public sealed class Compiler(CompilerOptions options)
         if (options.SharedFrameworks.Count > 0)
             settings = settings with { SharedFrameworks = [.. settings.SharedFrameworks.Concat(options.SharedFrameworks).Distinct(StringComparer.OrdinalIgnoreCase)] };
         // Assemblies without sources: bound against like any reference, compiled from IL (ADR 0010).
-        List<string> ilPaths = [.. settings.IlReferencePaths, .. options.References];
+        var explicitRefNames = options.References.Select(Path.GetFileNameWithoutExtension).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        List<string> ilPaths =
+        [
+            .. settings.IlReferencePaths.Where(p => mainProgram is null || string.Equals(p, mainProgram.Path, StringComparison.Ordinal) || !explicitRefNames.Contains(Path.GetFileNameWithoutExtension(p))),
+            .. options.References,
+        ];
         // .NET's native shims the framework IL calls, linked from the NativeAOT runtime pack (NativeAotPack).
         var linkedShims = new SortedSet<string>(StringComparer.Ordinal);
         // The types a preserialized .resx holds (System.Drawing.Point ...): converted at run time by their TypeConverter.
         settings = settings with { ResourceTypes = mainProgram is null ? ResourceConverters.TypeNames(settings.EmbeddedResources)
-            : ResourceConverters.TypeNamesOfAssemblies([mainProgram.Path, .. mainProgram.AppLocalAssemblies]) };
+            : ResourceConverters.TypeNamesOfAssemblies(ilPaths.Distinct(StringComparer.Ordinal)) };
         try
         {
             var framework = FrameworkIl.Select(settings, ilPaths, options.FrameworkIl, options.FrameworkIlAutomatic, triple);
@@ -611,7 +626,7 @@ public sealed class Compiler(CompilerOptions options)
                     if (entryPoint is null) { exitCode = Fail($"'{mainProgram.Path}': its entry point token 0x{mainProgram.EntryPointToken:X8} is not a method"); return null; }
                 }
             }
-            // Stack traces cost a landing pad per call site: only for programs that can look at one.
+            // Stack traces cost a landing pad per call site: only for programs that can look at one (unless suppressed).
             StackTraceInfo? stackTraces = null;
             if (options.StackTraces != false)
             {
@@ -657,7 +672,7 @@ public sealed class Compiler(CompilerOptions options)
             {
                 DirectPInvokes = directPInvokes,
                 StackTraces = stackTraces,
-                StackTracesDisabled = options.StackTraces == false,
+                StackTracesSuppressed = options.StackTraces == false,
                 SharedGenerics = options.SharedGenerics,
                 ProgramCompilation = mainIl is null ? compilation : null,
                 SourceOptimized = settings.Symbols?.Optimize ?? options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase),
@@ -796,16 +811,13 @@ public sealed class Compiler(CompilerOptions options)
             options.FrameworkNativePath = resolvedNativePath;
             NativeAotPack.FrameworkNativePath = resolvedNativePath;
         }
-        if (instructionSet is { Length: > 0 } && options.Cpu is null)
+        if (instructionSet is { Length: > 0 } && options.Cpu is null && options.Features is null)
         {
             if (!InstructionSet.TryResolve(instructionSet, triple, out var cpu, out var features, out var optimistic, out var isaError))
                 return isaError;
             options.Cpu = cpu;
-            if (options.Features is null)
-            {
-                options.Features = features;
-                options.OptimisticIsa = optimistic;
-            }
+            options.Features = features;
+            options.OptimisticIsa = optimistic;
         }
         return null;
     }
@@ -820,9 +832,6 @@ public sealed class Compiler(CompilerOptions options)
         return false;
     }
 
-    private static bool? SwitchValue(IEnumerable<KeyValuePair<string, string>> runtimeConfig, string key) =>
-        runtimeConfig.LastOrDefault(kv => kv.Key == key).Value is { } value && bool.TryParse(value, out var flag) ? flag : null;
-
     /// <summary>"Assembly" or "Assembly,HIDDEN" (ILC's --generateunmanagedentrypoints value).</summary>
     private static (string Assembly, bool Hidden) ParseEntryPointAssembly(string value)
     {
@@ -831,14 +840,22 @@ public sealed class Compiler(CompilerOptions options)
             : (value[..comma].Trim(), value[(comma + 1)..].Trim().Equals("HIDDEN", StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>
-    /// UseSystemResourceKeys=true (runtimeconfig System.Resources.UseSystemResourceKeys) makes .NET's libraries
-    /// give their exception messages as resource keys ("ArgumentNull_Generic Arg_ParamName_Name, x" for "Value
-    /// cannot be null. (Parameter 'x')"), under the JIT and NativeAOT alike. Libraries compiled from IL honour it
-    /// (their SR reads the switch, or ILLink's substitution folds it), but csharpc's corelib and runtime write the
-    /// full text, so every message they produce would differ: refused rather than printed differently. The value
-    /// is "true" exactly when bool.TryParse reads true (ProjectLoader and IlProgram normalize booleans).
-    /// </summary>
+    private static IReadOnlyList<KeyValuePair<string, string>> MergeRuntimeConfig(
+        IReadOnlyList<KeyValuePair<string, string>> baseConfig, IReadOnlyList<KeyValuePair<string, string>> overrides)
+    {
+        if (overrides.Count == 0) return baseConfig;
+        var merged = new List<KeyValuePair<string, string>>(baseConfig);
+        foreach (var (key, value) in overrides)
+        {
+            merged.RemoveAll(kv => kv.Key == key);
+            merged.Add(new(key, value));
+        }
+        return merged;
+    }
+
+    private static bool? SwitchValue(IEnumerable<KeyValuePair<string, string>> config, string name) =>
+        config.LastOrDefault(kv => kv.Key == name).Value is { } value && bool.TryParse(value, out var flag) ? flag : null;
+
     /// <summary>
     /// The feature switches a PublishAot build sets when the program leaves them alone: csharpc is the program's AOT compiler, so a project
     /// or an IL program whose runtimeconfig doesn't say gets what NativeAOT gives it. Reflection-based System.Text.Json is off, and the
@@ -852,6 +869,14 @@ public sealed class Compiler(CompilerOptions options)
         return runtimeConfig.Any(kv => kv.Key == JsonReflection) ? runtimeConfig : [.. runtimeConfig, new(JsonReflection, "false")];
     }
 
+    /// <summary>
+    /// UseSystemResourceKeys=true (runtimeconfig System.Resources.UseSystemResourceKeys) makes .NET's libraries
+    /// give their exception messages as resource keys ("ArgumentNull_Generic Arg_ParamName_Name, x" for "Value
+    /// cannot be null. (Parameter 'x')"), under the JIT and NativeAOT alike. Libraries compiled from IL honour it
+    /// (their SR reads the switch, or ILLink's substitution folds it), but csharpc's corelib and runtime write the
+    /// full text, so every message they produce would differ: refused rather than printed differently. The value
+    /// is "true" exactly when bool.TryParse reads true (ProjectLoader and IlProgram normalize booleans).
+    /// </summary>
     internal static bool UsesSystemResourceKeys(IEnumerable<KeyValuePair<string, string>> runtimeConfig) =>
         runtimeConfig.LastOrDefault(kv => kv.Key == "System.Resources.UseSystemResourceKeys").Value is { } value
         && bool.TryParse(value, out var on) && on;
