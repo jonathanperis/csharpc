@@ -13,6 +13,8 @@ public sealed record CompilerOptions
     public int OptLevel { get; set; } = 2;
     /// <summary>0 = optimize for speed, 1 = -Os, 2 = -Oz (smallest).</summary>
     public int SizeLevel { get; set; }
+    /// <summary>Whether an explicit <c>-O*</c> / <c>-Os</c> / <c>-Oz</c> flag was passed on the CLI.</summary>
+    public bool OptLevelExplicit { get; set; }
     /// <summary>Strip symbols from executables (null = default: strip unless -g).</summary>
     public bool? Strip { get; set; }
     /// <summary>Link a fully static executable (no libc.so at run time).</summary>
@@ -20,6 +22,8 @@ public sealed record CompilerOptions
     public string? Target { get; set; }
     public string? Cpu { get; set; }
     public string? Features { get; set; }
+    /// <summary>Whether non-enabled hardware ISAs may be tested optimistically at run time (false with <c>-optimistic</c>).</summary>
+    public bool OptimisticIsa { get; set; } = true;
     public bool DumpCfg { get; set; }
     /// <summary>Print the decoded IL blocks of methods compiled from IL (--dump-il).</summary>
     public bool DumpIl { get; set; }
@@ -59,8 +63,8 @@ public sealed record CompilerOptions
     /// <summary>--exportsfile:&lt;file&gt; (MSBuild ExportsFile): where the list of exported symbols is written (an ELF version script,
     /// an Apple exported-symbols list or a Windows .def), as ILC writes it; the link uses it.</summary>
     public string? ExportsFile { get; set; }
-    /// <summary>--export-unmanaged-entrypoints (MSBuild IlcExportUnmanagedEntrypoints): the exports go into the exports file.</summary>
-    public bool ExportUnmanagedEntryPoints { get; set; }
+    /// <summary>--export-unmanaged-entrypoints (MSBuild IlcExportUnmanagedEntrypoints): the exports go into the exports file (null = default).</summary>
+    public bool? ExportUnmanagedEntryPoints { get; set; }
     /// <summary>--generateunmanagedentrypoints:&lt;assembly&gt;[,HIDDEN] (MSBuild item UnmanagedEntryPointsAssembly).</summary>
     public List<string> UnmanagedEntryPointAssemblies { get; } = [];
     /// <summary>--framework-il: shared-framework assemblies forced to compile from IL (docs/adr/0013-framework-il.md).</summary>
@@ -82,10 +86,15 @@ public sealed record CompilerOptions
     public bool Debug { get; set; }
     public bool Verbose { get; set; }
     /// <summary>
-    /// --stack-traces: record stack traces even when the program never turns an exception into text
-    /// (they then appear in the unhandled-exception report on stderr). Otherwise automatic.
+    /// --stack-traces / --nostacktracedata: record stack traces even when the program never turns an exception
+    /// into text (they then appear in the unhandled-exception report on stderr). False suppresses stack-trace
+    /// recording (<c>StackTraceSupport=false</c>, <c>--nostacktracedata</c>, <c>--stacktracedata:none</c>); null = automatic.
     /// </summary>
-    public bool StackTraces { get; set; }
+    public bool? StackTraces { get; set; }
+    /// <summary>Invoked in <c>ilc</c>-compatible mode (<c>--ilc</c>, <c>CSHARPC_ILC_MODE=1</c>, or <c>ilc</c> executable).</summary>
+    public bool IlcMode { get; set; }
+    /// <summary>Runtime configuration switches/knobs overridden from the command line (<c>--feature</c>, <c>--runtimeopt</c>, <c>--runtimeknob</c>).</summary>
+    public List<KeyValuePair<string, string>> RuntimeConfig { get; } = [];
     /// <summary>
     /// --allow-unsupported (MSBuild: CsharpcAllowUnsupported=true): a porting aid, never the default (#295). A method csharpc can't
     /// compile is linked as a stub that throws NotSupportedException with the diagnostic's text, reported as a warning instead.
@@ -223,6 +232,19 @@ public sealed record CompilerOptions
     public static CompilerOptions? Parse(string[] args, out bool exitEarly)
     {
         exitEarly = false;
+        var rawArgs = args;
+        var initialIlcMode = IlcCompat.IsIlcInvocation(args);
+        var ilcMode = initialIlcMode;
+        args = IlcCompat.ExpandResponseFiles(args, ref ilcMode);
+        if (!ilcMode && IlcCompat.IsIlcInvocation(args))
+            ilcMode = true;
+        if (!initialIlcMode && ilcMode)
+        {
+            var recheck = true;
+            args = IlcCompat.ExpandResponseFiles(rawArgs, ref recheck);
+        }
+        if (ilcMode)
+            return IlcCompat.Parse(args, out exitEarly);
         var o = new CompilerOptions();
         for (var i = 0; i < args.Length; i++)
         {
@@ -248,8 +270,8 @@ public sealed record CompilerOptions
                         var k => throw new ArgumentException($"unknown --emit kind '{k}'"),
                     };
                     break;
-                case "-O0" or "-O1" or "-O2" or "-O3": o.OptLevel = a[2] - '0'; break;
-                case "-Os" or "-Oz": o.OptLevel = 2; o.SizeLevel = a == "-Os" ? 1 : 2; break;
+                case "-O0" or "-O1" or "-O2" or "-O3": o.OptLevel = a[2] - '0'; o.SizeLevel = 0; o.OptLevelExplicit = true; break;
+                case "-Os" or "-Oz": o.OptLevel = 2; o.SizeLevel = a == "-Os" ? 1 : 2; o.OptLevelExplicit = true; break;
                 case "--strip": o.Strip = true; break;
                 case "--no-strip": o.Strip = false; break;
                 case "--static": o.Static = true; break;
