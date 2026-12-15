@@ -1,0 +1,117 @@
+const ''=='': O=True OIC=True self=True
+111111
+const ''=='a': O=False OIC=False self=True
+000000
+const 'a'=='': O=False OIC=False self=True
+000000
+const 'abc'=='abc': O=True OIC=True self=True
+111111
+const 'abc'=='ABC': O=False OIC=True self=True
+010101
+const 'Content-Type'=='content-type': O=False OIC=True self=True
+010101
+const 'Content-Type'=='Content-Length': O=False OIC=False self=True
+000000
+const 'HTTP/1.1'=='http/1.1': O=False OIC=True self=True
+010101
+const '@'=='`': O=False OIC=False self=True
+000000
+const '['=='{': O=False OIC=False self=True
+000000
+const ']'=='}': O=False OIC=False self=True
+000000
+const '\'=='|': O=False OIC=False self=True
+000000
+const '_'=='\u007F': O=False OIC=False self=True
+000000
+const '^'=='~': O=False OIC=False self=True
+000000
+const '0'=='P': O=False OIC=False self=True
+000000
+const 'a[b'=='A{B': O=False OIC=False self=True
+000000
+const '\u0412\u043B\u0430\u0434\u0438\u043C\u0438\u0440'=='\u0412\u041B\u0410\u0414\u0418\u041C\u0418\u0420': O=False OIC=True self=True
+01
+const '\u00C9COLE'=='\u00E9cole': O=False OIC=True self=True
+010101
+const '\u03A9\u03BC\u03AD\u03B3\u03B1'=='\u03A9\u039C\u0388\u0393\u0391': O=False OIC=True self=True
+01
+const '\u03C2'=='\u03A3': O=False OIC=True self=True
+01
+const '\u017F'=='s': O=False OIC=False self=True
+000000
+const '\u017F'=='S': O=False OIC=False self=True
+000000
+const '\u212A'=='k': O=False OIC=False self=True
+00
+const '\u212A'=='K': O=False OIC=False self=True
+00
+const '\u0130'=='i': O=False OIC=False self=True
+000000
+const '\u00DF'=='ss': O=False OIC=False self=True
+000000
+const '\uD801\uDC00'=='\uD801\uDC28': O=False OIC=True self=True
+01
+const '\uD801\uDC00x'=='\uD801\uDC28X': O=False OIC=True self=True
+01
+const '\uD801\uDC00\uDC00'=='\uD801\uDC28\uDC28': O=False OIC=False self=True
+00
+const '\uD801'=='\uD801': O=True OIC=True self=True
+111111
+const '\uDC00'=='\uDC28': O=False OIC=False self=True
+000000
+const 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'=='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA': O=False OIC=True self=True
+010101
+const 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!'=='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA?': O=False OIC=False self=True
+000000
+eq same -1: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+eq diff -1: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+eq empty -1: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+eq same 6: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+eq diff 6: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+eq empty 6: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+eq same 99: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+eq diff 99: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+eq empty 99: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+idx/last ''/'': [Ordinal:i=0,l=0,s=True,e=True,c=True] [OrdinalIgnoreCase:i=0,l=0,s=True,e=True,c=True] [InvariantCulture:i=0,l=0,s=True,e=True,c=True]
+idx/last ''/'a': [Ordinal:i=-1,l=-1,s=False,e=False,c=False] [OrdinalIgnoreCase:i=-1,l=-1,s=False,e=False,c=False] [InvariantCulture:i=-1,l=-1,s=False,e=False,c=False]
+idx/last 'abc'/'': [Ordinal:i=0,l=3,s=True,e=True,c=True] [OrdinalIgnoreCase:i=0,l=3,s=True,e=True,c=True] [InvariantCulture:i=0,l=3,s=True,e=True,c=True]
+idx/last 'a'/'ab': [Ordinal:i=-1,l=-1,s=False,e=False,c=False] [OrdinalIgnoreCase:i=-1,l=-1,s=False,e=False,c=False] [InvariantCulture:i=-1,l=-1,s=False,e=False,c=False]
+idx/last 'abcdef'/'A': [Ordinal:i=-1,l=-1,s=False,e=False,c=False] [OrdinalIgnoreCase:i=0,l=0,s=True,e=False,c=True] [InvariantCulture:i=-1,l=-1,s=False,e=False,c=False]
+idx/last 'abcdef'/'F': [Ordinal:i=-1,l=-1,s=False,e=False,c=False] [OrdinalIgnoreCase:i=5,l=5,s=False,e=True,c=True] [InvariantCulture:i=-1,l=-1,s=False,e=False,c=False]
+idx/last 'abcdef'/':': [Ordinal:i=-1,l=-1,s=False,e=False,c=False] [OrdinalIgnoreCase:i=-1,l=-1,s=False,e=False,c=False] [InvariantCulture:i=-1,l=-1,s=False,e=False,c=False]
+idx/last 'a:b:c'/':': [Ordinal:i=1,l=3,s=False,e=False,c=True] [OrdinalIgnoreCase:i=1,l=3,s=False,e=False,c=True] [InvariantCulture:i=1,l=3,s=False,e=False,c=True]
+idx/last 'ffffoobar'/'foobar': [Ordinal:i=3,l=3,s=False,e=True,c=True] [OrdinalIgnoreCase:i=3,l=3,s=False,e=True,c=True] [InvariantCulture:i=3,l=3,s=False,e=True,c=True]
+idx/last 'a@c aBc'/'abc': [Ordinal:i=-1,l=-1,s=False,e=False,c=False] [OrdinalIgnoreCase:i=4,l=4,s=False,e=True,c=True] [InvariantCulture:i=-1,l=-1,s=False,e=False,c=False]
+idx/last '0123456789abcdef0123456789ABCDEF!'/'abcdef!': [Ordinal:i=-1,l=-1,s=False,e=False,c=False] [OrdinalIgnoreCase:i=26,l=26,s=False,e=True,c=True] [InvariantCulture:i=-1,l=-1,s=False,e=False,c=False]
+idx/last 'ababa'/'aba': [Ordinal:i=0,l=2,s=True,e=True,c=True] [OrdinalIgnoreCase:i=0,l=2,s=True,e=True,c=True] [InvariantCulture:i=0,l=2,s=True,e=True,c=True]
+idx/last 'aBaBa'/'ABA': [Ordinal:i=-1,l=-1,s=False,e=False,c=False] [OrdinalIgnoreCase:i=0,l=2,s=True,e=True,c=True] [InvariantCulture:i=-1,l=-1,s=False,e=False,c=False]
+idx/last 'xx\u00E9yy\u00C9zz'/'\u00C9': [Ordinal:i=5,l=5,s=False,e=False,c=True] [OrdinalIgnoreCase:i=2,l=5,s=False,e=False,c=True] [InvariantCulture:i=5,l=5,s=False,e=False,c=True]
+idx/last 'xx\u017FyySzz'/'s': [Ordinal:i=-1,l=-1,s=False,e=False,c=False] [OrdinalIgnoreCase:i=5,l=5,s=False,e=False,c=True] [InvariantCulture:i=-1,l=-1,s=False,e=False,c=False]
+idx/last 'xx\uD801\uDC00yy\uD801\uDC28zz'/'\uD801\uDC28': [Ordinal:i=6,l=6,s=False,e=False,c=True] [OrdinalIgnoreCase:i=2,l=6,s=False,e=False,c=True] [InvariantCulture:i=6,l=6,s=False,e=False,c=True]
+idx/last '\uD801\uDC00'/'\uDC28': [Ordinal:i=-1,l=-1,s=False,e=False,c=False] [OrdinalIgnoreCase:i=-1,l=-1,s=False,e=False,c=False] [InvariantCulture:i=-1,l=-1,s=False,e=False,c=False]
+idx/last '\uD801\uDC00'/'\uDC00': [Ordinal:i=1,l=1,s=False,e=True,c=True] [OrdinalIgnoreCase:i=1,l=1,s=False,e=True,c=True]
+idx/last 'prefix \uD801\uDC00 mid \uD801\uDC28 end'/'\uD801\uDC00': [Ordinal:i=7,l=7,s=False,e=False,c=True] [OrdinalIgnoreCase:i=7,l=14,s=False,e=False,c=True] [InvariantCulture:i=7,l=7,s=False,e=False,c=True]
+sweep checksum: 3154641685031818240
+idx -1: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+last -1: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+starts -1: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+ends -1: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+idx 99: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+last 99: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+starts 99: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+ends 99: ArgumentException: The string comparison type passed in is currently not supported. (Parameter 'comparisonType') [comparisonType]
+empty: onEmpty=-1 onAbc=-1 c=False cn=False
+hasEmpty: onEmpty=0 onBar=0 onBarFoo=0 cEmpty=True cNull=False
+onlyEmpty: onEmpty=0 onBar=0
+single: ord=21 charOic=3 oic=9 c=True
+overlap: xabcd=1 xd=1 xbc=1 xaaa=-1
+traps: backtick=-1 fp=10 tail=16
+mixed: ascii=16 eacute=16 cjk=3 deseret=10 miss=-1
+nonAsciiOnly: ascii=-1 longS=17 deseret=16
+teddy interrupted: oic=55 ord=-1
+sv sweep checksum: -3297850434761244640
+sv null span: ArgumentNullException: Value cannot be null. (Parameter 'values') [values]
+sv null elem: ArgumentNullException: Value cannot be null. (Parameter 'values') [values]
+sv bad cmp: ArgumentException: SearchValues<string> supports only StringComparison.Ordinal and StringComparison.OrdinalIgnoreCase. (Parameter 'comparisonType') [comparisonType]
+mixed char checksum: 3019034101009061518

@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 
 namespace CsharpcCoreLib
@@ -537,8 +538,30 @@ namespace CsharpcCoreLib
 
         public static bool ContainsAny<T>(Span<T> span, T value0, T value1) where T : IEquatable<T> => ContainsAny((ReadOnlySpan<T>)span, value0, value1);
         public static bool ContainsAny<T>(Span<T> span, T value0, T value1, T value2) where T : IEquatable<T> => ContainsAny((ReadOnlySpan<T>)span, value0, value1, value2);
-        public static bool Equals(ReadOnlySpan<char> span, ReadOnlySpan<char> other, StringComparison comparisonType) =>
-            string.Equals(new string(span), new string(other), comparisonType);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool Equals(ReadOnlySpan<char> span, ReadOnlySpan<char> other, StringComparison comparisonType)
+        {
+            if (comparisonType == StringComparison.Ordinal)
+                return EqualsOrdinal(span, other);
+            if (comparisonType == StringComparison.OrdinalIgnoreCase)
+                return EqualsOrdinalIgnoreCase(span, other);
+            return EqualsCulture(span, other, comparisonType);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool EqualsOrdinal(ReadOnlySpan<char> span, ReadOnlySpan<char> other) =>
+            span.Length == other.Length && span.SequenceEqual(other);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool EqualsOrdinalIgnoreCase(ReadOnlySpan<char> span, ReadOnlySpan<char> other) =>
+            span.Length == other.Length && EqualsOrdinalIgnoreCaseCore(span, other);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool EqualsCulture(ReadOnlySpan<char> span, ReadOnlySpan<char> other, StringComparison comparisonType)
+        {
+            CultureStrings.CheckStringComparison(comparisonType);
+            return string.Equals(new string(span), new string(other), comparisonType);
+        }
 
         public static T Min<T>(ReadOnlySpan<T> span) => MinMax(span, null, 1);
         public static T Max<T>(ReadOnlySpan<T> span) => MinMax(span, null, -1);
@@ -850,13 +873,8 @@ namespace CsharpcCoreLib
         public static int IndexOf(ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
         {
             if (comparisonType == StringComparison.Ordinal) return MemoryExtensions.IndexOf(span, value);
-            if (comparisonType == StringComparison.OrdinalIgnoreCase)
-            {
-                if (value.Length == 0) return 0;
-                for (int i = 0; i <= span.Length - value.Length; i++)
-                    if (EqualsOrdinalIgnoreCase(span.Slice(i, value.Length), value)) return i;
-                return -1;
-            }
+            if (comparisonType == StringComparison.OrdinalIgnoreCase) return IndexOfOrdinalIgnoreCase(span, value);
+            CultureStrings.CheckStringComparison(comparisonType);
             return span.ToString().IndexOf(value.ToString(), comparisonType);
         }
 
@@ -865,7 +883,8 @@ namespace CsharpcCoreLib
             if (comparisonType == StringComparison.Ordinal)
                 return value.Length <= span.Length && span.Slice(0, value.Length).SequenceEqual(value);
             if (comparisonType == StringComparison.OrdinalIgnoreCase)
-                return value.Length <= span.Length && EqualsOrdinalIgnoreCase(span.Slice(0, value.Length), value);
+                return value.Length <= span.Length && EqualsOrdinalIgnoreCaseCore(span.Slice(0, value.Length), value);
+            CultureStrings.CheckStringComparison(comparisonType);
             return span.ToString().StartsWith(value.ToString(), comparisonType);
         }
 
@@ -874,15 +893,21 @@ namespace CsharpcCoreLib
             if (comparisonType == StringComparison.Ordinal)
                 return value.Length <= span.Length && span.Slice(span.Length - value.Length).SequenceEqual(value);
             if (comparisonType == StringComparison.OrdinalIgnoreCase)
-                return value.Length <= span.Length && EqualsOrdinalIgnoreCase(span.Slice(span.Length - value.Length), value);
+                return value.Length <= span.Length && EqualsOrdinalIgnoreCaseCore(span.Slice(span.Length - value.Length), value);
+            CultureStrings.CheckStringComparison(comparisonType);
             return span.ToString().EndsWith(value.ToString(), comparisonType);
         }
 
         public static bool Contains(ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType) =>
             IndexOf(span, value, comparisonType) >= 0;
 
-        public static int LastIndexOf(ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType) =>
-            span.ToString().LastIndexOf(value.ToString(), comparisonType);
+        public static int LastIndexOf(ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
+        {
+            if (comparisonType == StringComparison.Ordinal) return LastIndexOfOrdinal(span, value);
+            if (comparisonType == StringComparison.OrdinalIgnoreCase) return LastIndexOfOrdinalIgnoreCase(span, value);
+            CultureStrings.CheckStringComparison(comparisonType);
+            return span.ToString().LastIndexOf(value.ToString(), comparisonType);
+        }
 
         // The ordinal comparisons answer like SpanHelpers.SequenceCompareTo (the difference of the first
         // differing chars, else of the lengths), which string.CompareOrdinal does too.
@@ -892,7 +917,127 @@ namespace CsharpcCoreLib
                 return SequenceCompareToChars(
                     ref MemoryMarshal.GetReference(span), span.Length,
                     ref MemoryMarshal.GetReference(other), other.Length);
+            CultureStrings.CheckStringComparison(comparisonType);
             return string.Compare(span.ToString(), other.ToString(), comparisonType);
+        }
+
+        private static int IndexOfOrdinalIgnoreCase(ReadOnlySpan<char> span, ReadOnlySpan<char> value)
+        {
+            if (value.Length == 0) return 0;
+            if (value.Length > span.Length) return -1;
+            char c0 = value[0];
+            if (c0 < 128)
+            {
+                uint c0Fold = (uint)(c0 | 0x20);
+                bool isLetter = c0Fold - 'a' <= 'z' - 'a';
+                char lower = isLetter ? (char)c0Fold : c0;
+                char upper = isLetter ? (char)(c0Fold & ~0x20u) : c0;
+                if (value.Length == 1)
+                    return isLetter ? span.IndexOfAny(lower, upper) : span.IndexOf(c0);
+                int limit = span.Length - value.Length;
+                ReadOnlySpan<char> firstChars = span.Slice(0, limit + 1);
+                char c1 = value[1];
+                uint c1Fold = (uint)(c1 | 0x20);
+                bool c1Letter = c1 < 128 && c1Fold - 'a' <= 'z' - 'a';
+                ref char rSpan = ref MemoryMarshal.GetReference(span);
+                int pos = 0;
+                while (pos <= limit)
+                {
+                    int hit = isLetter
+                        ? firstChars.Slice(pos).IndexOfAny(lower, upper)
+                        : firstChars.Slice(pos).IndexOf(c0);
+                    if (hit < 0) return -1;
+                    pos += hit;
+                    if (c1 < 128)
+                    {
+                        char sc1 = Unsafe.Add(ref rSpan, pos + 1);
+                        if ((sc1 == c1 || (c1Letter && (uint)(sc1 | 0x20) == c1Fold))
+                            && (value.Length == 2 || EqualsOrdinalIgnoreCaseCore(span.Slice(pos + 2, value.Length - 2), value.Slice(2))))
+                            return pos;
+                    }
+                    else if (EqualsOrdinalIgnoreCaseCore(span.Slice(pos + 1, value.Length - 1), value.Slice(1)))
+                        return pos;
+                    pos++;
+                }
+                return -1;
+            }
+            int u0 = OrdinalCasing.ToUpper(c0);
+            int maxStart = span.Length - value.Length;
+            ref char rStart = ref MemoryMarshal.GetReference(span);
+            for (int i = 0; i <= maxStart; i++)
+            {
+                char sc = Unsafe.Add(ref rStart, i);
+                if ((sc == c0 || (sc >= 128 && OrdinalCasing.ToUpper(sc) == u0))
+                    && (value.Length == 1 || EqualsOrdinalIgnoreCaseCore(span.Slice(i, value.Length), value)))
+                    return i;
+            }
+            return -1;
+        }
+
+        private static int LastIndexOfOrdinal(ReadOnlySpan<char> span, ReadOnlySpan<char> value)
+        {
+            if (value.Length == 0) return span.Length;
+            if (value.Length > span.Length) return -1;
+            if (value.Length == 1) return MemoryExtensions.LastIndexOf(span, value[0]);
+            char c0 = value[0], c1 = value[1];
+            ReadOnlySpan<char> tail = value.Slice(2);
+            ref char rSpan = ref MemoryMarshal.GetReference(span);
+            for (int i = span.Length - value.Length; i >= 0; i--)
+            {
+                if (Unsafe.Add(ref rSpan, i) == c0 && Unsafe.Add(ref rSpan, i + 1) == c1
+                    && (tail.Length == 0 || span.Slice(i + 2, tail.Length).SequenceEqual(tail)))
+                    return i;
+            }
+            return -1;
+        }
+
+        private static int LastIndexOfOrdinalIgnoreCase(ReadOnlySpan<char> span, ReadOnlySpan<char> value)
+        {
+            if (value.Length == 0) return span.Length;
+            if (value.Length > span.Length) return -1;
+            char c0 = value[0];
+            ref char rSpan = ref MemoryMarshal.GetReference(span);
+            if (c0 < 128)
+            {
+                uint c0Fold = (uint)(c0 | 0x20);
+                bool isLetter = c0Fold - 'a' <= 'z' - 'a';
+                if (value.Length == 1)
+                {
+                    for (int i = span.Length - 1; i >= 0; i--)
+                    {
+                        char sc = Unsafe.Add(ref rSpan, i);
+                        if (isLetter ? (uint)(sc | 0x20) == c0Fold : sc == c0) return i;
+                    }
+                    return -1;
+                }
+                char c1 = value[1];
+                uint c1Fold = (uint)(c1 | 0x20);
+                bool c1Letter = c1 < 128 && c1Fold - 'a' <= 'z' - 'a';
+                for (int i = span.Length - value.Length; i >= 0; i--)
+                {
+                    char sc0 = Unsafe.Add(ref rSpan, i);
+                    if (!(isLetter ? (uint)(sc0 | 0x20) == c0Fold : sc0 == c0)) continue;
+                    if (c1 < 128)
+                    {
+                        char sc1 = Unsafe.Add(ref rSpan, i + 1);
+                        if ((sc1 == c1 || (c1Letter && (uint)(sc1 | 0x20) == c1Fold))
+                            && (value.Length == 2 || EqualsOrdinalIgnoreCaseCore(span.Slice(i + 2, value.Length - 2), value.Slice(2))))
+                            return i;
+                    }
+                    else if (EqualsOrdinalIgnoreCaseCore(span.Slice(i + 1, value.Length - 1), value.Slice(1)))
+                        return i;
+                }
+                return -1;
+            }
+            int u0 = OrdinalCasing.ToUpper(c0);
+            for (int i = span.Length - value.Length; i >= 0; i--)
+            {
+                char sc = Unsafe.Add(ref rSpan, i);
+                if ((sc == c0 || (sc >= 128 && OrdinalCasing.ToUpper(sc) == u0))
+                    && (value.Length == 1 || EqualsOrdinalIgnoreCaseCore(span.Slice(i, value.Length), value)))
+                    return i;
+            }
+            return -1;
         }
 
         private static bool Contains<T>(ReadOnlySpan<T> values, T value)
@@ -909,11 +1054,106 @@ namespace CsharpcCoreLib
             return true;
         }
 
-        // OrdinalIgnoreCase: simple invariant uppercase mapping per UTF-16 unit, like .NET.
-        private static bool EqualsOrdinalIgnoreCase(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
+        // OrdinalIgnoreCase: Vector128 ASCII fast path + scalar ASCII loop, falling back to OrdinalCasing for non-ASCII / surrogate pairs.
+        internal static bool EqualsOrdinalIgnoreCaseCore(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
         {
-            for (int j = 0; j < a.Length; j++)
-                if (a[j] != b[j] && char.ToUpperInvariant(a[j]) != char.ToUpperInvariant(b[j])) return false;
+            int len = a.Length;
+            if (len == 0) return true;
+            ref char rA = ref MemoryMarshal.GetReference(a);
+            ref char rB = ref MemoryMarshal.GetReference(b);
+            if (Unsafe.AreSame(ref rA, ref rB)) return true;
+            int i = 0;
+            if (Vector128.IsHardwareAccelerated && len >= 8)
+            {
+                ref ushort uA = ref Unsafe.As<char, ushort>(ref rA);
+                ref ushort uB = ref Unsafe.As<char, ushort>(ref rB);
+                Vector128<ushort> nonAsciiMask = Vector128.Create((ushort)0xFF80);
+                Vector128<ushort> upperA = Vector128.Create((ushort)'A');
+                Vector128<ushort> spanAZ = Vector128.Create((ushort)('Z' - 'A'));
+                Vector128<ushort> bit20 = Vector128.Create((ushort)0x0020);
+                for (; i + 8 <= len; i += 8)
+                {
+                    Vector128<ushort> va = Vector128.LoadUnsafe(ref uA, (nuint)i);
+                    Vector128<ushort> vb = Vector128.LoadUnsafe(ref uB, (nuint)i);
+                    if (va == vb) continue;
+                    if (((va | vb) & nonAsciiMask) != Vector128<ushort>.Zero) goto ScalarOrNonAscii;
+                    va |= Vector128.LessThanOrEqual(va - upperA, spanAZ) & bit20;
+                    vb |= Vector128.LessThanOrEqual(vb - upperA, spanAZ) & bit20;
+                    if (va != vb) return false;
+                }
+                if (i < len)
+                {
+                    int tail = len - 8;
+                    Vector128<ushort> va = Vector128.LoadUnsafe(ref uA, (nuint)tail);
+                    Vector128<ushort> vb = Vector128.LoadUnsafe(ref uB, (nuint)tail);
+                    if (va == vb) return true;
+                    if (((va | vb) & nonAsciiMask) == Vector128<ushort>.Zero)
+                    {
+                        va |= Vector128.LessThanOrEqual(va - upperA, spanAZ) & bit20;
+                        vb |= Vector128.LessThanOrEqual(vb - upperA, spanAZ) & bit20;
+                        return va == vb;
+                    }
+                }
+                else
+                {
+                    return true;
+                }
+            }
+        ScalarOrNonAscii:
+            for (; i < len; i++)
+            {
+                char c1 = Unsafe.Add(ref rA, i);
+                char c2 = Unsafe.Add(ref rB, i);
+                if (c1 == c2) continue;
+                if ((uint)(c1 | c2) < 128)
+                {
+                    uint folded = (uint)(c1 | 0x20);
+                    if (folded - 'a' > 'z' - 'a' || folded != (uint)(c2 | 0x20)) return false;
+                    continue;
+                }
+                return EqualsOrdinalIgnoreCaseNonAscii(ref rA, ref rB, i, len);
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool EqualsOrdinalIgnoreCaseNonAscii(ref char rA, ref char rB, int i, int len)
+        {
+            // Step back if mismatch hit the low surrogate of a pair whose high surrogates already matched.
+            if (i > 0 && ((uint)(Unsafe.Add(ref rA, i) - 0xDC00) <= 0x3FF || (uint)(Unsafe.Add(ref rB, i) - 0xDC00) <= 0x3FF)
+                && (uint)(Unsafe.Add(ref rA, i - 1) - 0xD800) <= 0x3FF
+                && (uint)(Unsafe.Add(ref rB, i - 1) - 0xD800) <= 0x3FF)
+                i--;
+            while (i < len)
+            {
+                char c1 = Unsafe.Add(ref rA, i);
+                char c2 = Unsafe.Add(ref rB, i);
+                if ((uint)(c1 | c2) < 128)
+                {
+                    if (c1 != c2)
+                    {
+                        uint folded = (uint)(c1 | 0x20);
+                        if (folded - 'a' > 'z' - 'a' || folded != (uint)(c2 | 0x20)) return false;
+                    }
+                    i++;
+                    continue;
+                }
+                int wa = 1, wb = 1;
+                int cp1 = c1, cp2 = c2;
+                if ((uint)(c1 - 0xD800) <= 0x3FF && i + 1 < len)
+                {
+                    char lo = Unsafe.Add(ref rA, i + 1);
+                    if ((uint)(lo - 0xDC00) <= 0x3FF) { cp1 = 0x10000 + ((c1 - 0xD800) << 10) + (lo - 0xDC00); wa = 2; }
+                }
+                if ((uint)(c2 - 0xD800) <= 0x3FF && i + 1 < len)
+                {
+                    char lo = Unsafe.Add(ref rB, i + 1);
+                    if ((uint)(lo - 0xDC00) <= 0x3FF) { cp2 = 0x10000 + ((c2 - 0xD800) << 10) + (lo - 0xDC00); wb = 2; }
+                }
+                if (wa != wb) return false;
+                if (cp1 != cp2 && OrdinalCasing.ToUpper(cp1) != OrdinalCasing.ToUpper(cp2)) return false;
+                i += wa;
+            }
             return true;
         }
     }
