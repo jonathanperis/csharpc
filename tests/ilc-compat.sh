@@ -556,7 +556,7 @@ CS
           --nativelib --export-unmanaged-entrypoints \
           --exportsfile:"$(native_path "$WORK/nlib/NLib.exports")" \
           -o:"$(native_path "$WORK/nlib/$nlib_file")" > "$WORK/nlib.log" 2>&1 \
-     && grep -Eq '(^|[ _])ilc_add(;|\r?$)' "$WORK/nlib/NLib.exports" \
+     && tr -d '\r' < "$WORK/nlib/NLib.exports" | grep -Eq '(^|[ _])ilc_add(;|$)' \
      && platform_exported_syms "$WORK/nlib/$nlib_file" | grep -qx 'ilc_add'; then
     echo "PASS ilc --nativelib --exportsfile --export-unmanaged-entrypoints"
     pass=$((pass + 1))
@@ -572,7 +572,7 @@ CS
   if "$DOTNET" "$CSHARPC_DLL" --ilc "$(native_path "$WORK/nlib/obj/Release/net11.0/NLib.dll")" \
        --nativelib:static --export-unmanaged-entrypoints \
        -o:"$(native_path "$WORK/nlib/$nlib_static")" > "$WORK/nlib-static.log" 2>&1 \
-     && "$ar_tool" t "$WORK/nlib/$nlib_static" | grep -Eq '\.(o|obj)\r?$'; then
+     && "$ar_tool" t "$WORK/nlib/$nlib_static" | tr -d '\r' | grep -Eq '\.(o|obj)$'; then
     echo "PASS ilc --nativelib:static"
     pass=$((pass + 1))
   else

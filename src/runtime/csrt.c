@@ -94,13 +94,19 @@ bool csrt_runtime_hosted;
 #endif
 
 static void init_runtime(int argc, char** argv, bool hosted) {
-    s_argc = argc;
-    s_argv = argv;
 #if !defined(__wasi__)
     csrt_runtime_hosted = hosted;
 #endif
 #ifdef _WIN32
     s_hosted_args_set = hosted && argc >= 0;
+#endif
+    if (argc < 0) {
+        argc = 0;
+        argv = NULL;
+    }
+    s_argc = argc;
+    s_argv = argv;
+#ifdef _WIN32
     if (!hosted) {
         // Raw bytes on the standard streams: .NET writes "\r\n" itself where it means a line break
         // (Environment.NewLine) and a bare "\n" where the program wrote one, and reads input unchanged.
@@ -157,10 +163,6 @@ void csrt_init_once(int32_t* state, void (*body)(int, char**), int argc, char** 
     if (__atomic_load_n(state, __ATOMIC_ACQUIRE) == 1 && pthread_equal(s_init_thread, pthread_self())) return;  // re-entered by an initializer
     pthread_mutex_lock(&s_init_lock);
     if (__atomic_load_n(state, __ATOMIC_ACQUIRE) == 0) {
-        if (argc < 0) {
-            argc = 0;
-            argv = NULL;
-        }
         s_init_thread = pthread_self();
         __atomic_store_n(state, 1, __ATOMIC_RELEASE);
         body(argc, argv);

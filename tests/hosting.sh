@@ -46,7 +46,7 @@ check() { # name expected actual
   else echo "FAIL $1"; sed 's/^/     /' "$WORK/diff" | head -30; fail=$((fail + 1)); fi
 }
 # A host linked against the library rather than loading it prints no dlsym lines.
-linked_view() { grep -v -E '^host: [a-z_A-Z]+ (exported|absent)\r?$' "$1"; }
+linked_view() { grep -v -E '^host: [a-z_A-Z]+ (exported|absent)$' "$1"; }
 
 fresh() { # a clean copy of the hosting projects
   rm -rf "$WORK/src"; cp -r "$HOSTING" "$WORK/src"; find "$WORK/src" -name bin -o -name obj | xargs rm -rf
@@ -98,7 +98,7 @@ TARGETS="$ROOT/src/Csharpc.Sdk/build/Csharpc.Sdk.targets"
 if [[ $HOST_OS == windows ]]; then
   EXPECTED="$WORK/native-exports.expected"
   sed 's/^host: args 0$/host: args 2/' "$HOSTING/native-exports.expected" | platform_expected > "$EXPECTED"
-  sed 's/^host: args 0$/host: args 1/' "$HOSTING/native-exports.expected" | platform_expected | linked_view /dev/stdin > "$WORK/expected-linked"
+  sed 's/^host: args 0$/host: args 1/' "$HOSTING/native-exports.expected" | linked_view /dev/stdin | platform_expected > "$WORK/expected-linked"
   SPLIT_EXPECTED="$WORK/split-init.expected"
   platform_expected < "$HOSTING/split-init.expected" > "$SPLIT_EXPECTED"
   MODULE_EXPECTED="$WORK/module-init.expected"
@@ -208,7 +208,7 @@ if "$DOTNET" "$CSHARPC_DLL" "$WORK/src/NativeExports/NativeExports.csproj" --gen
   case "$HOST_OS" in
     linux) sed -n '3,$p' "$WORK/gen/lib.exports" | grep -E '^ +[A-Za-z_][A-Za-z_0-9]*;$' | tr -d ' ;' | sort > "$WORK/exports.body" ;;
     macos) grep -E '^_[A-Za-z_][A-Za-z_0-9]*$' "$WORK/gen/lib.exports" | sed 's/^_//' | sort > "$WORK/exports.body" ;;
-    windows) grep -E '^ +[A-Za-z_][A-Za-z_0-9]*\r?$' "$WORK/gen/lib.exports" | tr -d ' \r' | sort > "$WORK/exports.body" ;;
+    windows) tr -d '\r' < "$WORK/gen/lib.exports" | grep -E '^ +[A-Za-z_][A-Za-z_0-9]*$' | tr -d ' ' | sort > "$WORK/exports.body" ;;
   esac
   check "--exportsfile lists the exports (with --generateunmanagedentrypoints:NativeExportsDep)" "$WORK/exports.expected.body" "$WORK/exports.body"
   platform_exported_syms "$WORK/gen/$SHARED_NAME" | grep -qx 'dep_value' && { echo "PASS --generateunmanagedentrypoints: dep_value exported"; pass=$((pass+1)); } \
