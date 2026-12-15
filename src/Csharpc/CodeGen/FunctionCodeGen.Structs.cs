@@ -642,6 +642,7 @@ public sealed partial class FunctionCodeGen
         if (IsIndexType(type)) return FormatIndex(value, at);
         if (IsRangeType(type)) // Range.ToString(): "start..end"
             return ConcatStrings(ConcatStrings(FormatIndex(_b.ExtractValue(value, 0), at), _m.StringLiteral("..")), FormatIndex(_b.ExtractValue(value, 1), at));
+        if (IsSimdStruct(type)) return FormatSimd(value, ElementOfVector((INamedTypeSymbol)type, at), at);
         // Span<char>.ToString() (and ReadOnlySpan/Memory/ReadOnlyMemory) is the characters; other element
         // types give "System.Span<Int32>[5]".
         if (TypeMapper.IsSpan(type) && type is INamedTypeSymbol { TypeArguments: [var element] } span)
