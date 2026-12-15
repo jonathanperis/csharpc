@@ -410,17 +410,12 @@ public sealed partial class FunctionCodeGen
                 var f = _m.Intrinsic($"llvm.{op}.sat.v{e.Count}i{e.Bits}", vector, vector, vector);
                 return Raw(_b.Call(f.Type, f.Fn, [View(a[0], e), View(a[1], e)]));
             }
-            case "Equals" when a.Length == 1 && instance.Handle != IntPtr.Zero: // IEquatable<Vector128<T>>.Equals: every lane equal, NaN equal to NaN (as .NET's)
-            {
-                var equal = Compare(e, "eq", instance, a[0]);
-                if (e.IsFloat)
-                {
-                    var (x, y) = (View(instance, e), View(a[0], e));
-                    var bothNaN = _b.BinOp(LLVMOpcode.And, _b.FCmp(LLVMRealPredicate.UNO, x, x), _b.FCmp(LLVMRealPredicate.UNO, y, y));
-                    equal = _b.BinOp(LLVMOpcode.Or, equal, Raw(_b.Cast(LLVMOpcode.SExt, bothNaN, IntVectorOf(e))));
-                }
-                return AllSet(equal, e);
-            }
+            case "Equals" when a.Length == 1 && instance.Handle != IntPtr.Zero && a[0].Type == raw: // IEquatable<Vector128<T>>.Equals: every lane equal, NaN equal to NaN (as .NET's)
+                return SimdEquals(e, instance, a[0]);
+            case "ToString" when a.Length == 0 && instance.Handle != IntPtr.Zero:
+                return FormatSimd(instance, e, at);
+            case "GetHashCode" when a.Length == 0 && instance.Handle != IntPtr.Zero:
+                return SimdHash(e, instance, at);
             case "get_Alignment": return L.ConstInt(L.I32, e.Width / 8); // ISimdVector<Vector128<T>, T>.Alignment: the vector's size
             case "Create" when a.Length == 2 && a[0].Type == RawVector64 && e.Width == 128: return ArmConcat(a[0], a[1]); // Create(Vector64<T> lower, Vector64<T> upper)
             case "GetLower" or "GetUpper" when a.Length == 1:
@@ -687,6 +682,42 @@ public sealed partial class FunctionCodeGen
         var vector = VectorOf(e);
         var f = _m.Intrinsic($"llvm.abs.v{e.Count}i{e.Bits}", vector, vector, L.I1);
         return Raw(_b.Call(f.Type, f.Fn, [View(rawA, e), L.False])); // MinValue wraps to itself, matching .NET
+    }
+
+    private LLVMValueRef SimdEquals(SimdElement e, LLVMValueRef left, LLVMValueRef right)
+    {
+        var equal = Compare(e, "eq", left, right);
+        if (e.IsFloat)
+        {
+            var (x, y) = (View(left, e), View(right, e));
+            var bothNaN = _b.BinOp(LLVMOpcode.And, _b.FCmp(LLVMRealPredicate.UNO, x, x), _b.FCmp(LLVMRealPredicate.UNO, y, y));
+            equal = _b.BinOp(LLVMOpcode.Or, equal, Raw(_b.Cast(LLVMOpcode.SExt, bothNaN, IntVectorOf(e))));
+        }
+        return AllSet(equal, e);
+    }
+
+    private LLVMValueRef SimdHash(SimdElement e, LLVMValueRef value, IOperation at)
+    {
+        var view = View(value, e);
+        LLVMValueRef h = L.ConstInt(L.I32, 17);
+        for (var i = 0; i < e.Count; i++)
+            h = _b.BinOp(LLVMOpcode.Add, _b.BinOp(LLVMOpcode.Mul, h, L.ConstInt(L.I32, 31)),
+                HashOf(e.Type, _b.ExtractElement(view, L.ConstInt(L.I32, i)), at));
+        return h;
+    }
+
+    private LLVMValueRef FormatSimd(LLVMValueRef value, SimdElement e, IOperation at)
+    {
+        var view = View(value, e);
+        var sb = CallRuntime("csrt_sb_new", L.Ptr, [L.I32], L.ConstInt(L.I32, 32));
+        SbText(sb, "<");
+        for (var i = 0; i < e.Count; i++)
+        {
+            if (i > 0) SbText(sb, ", ");
+            Sb("csrt_sb_append_string", sb, FormatValue(_b.ExtractElement(view, L.ConstInt(L.I32, i)), e.Type, at), L.Ptr);
+        }
+        SbText(sb, ">");
+        return CallRuntime("csrt_sb_to_string", L.Ptr, [L.Ptr], sb);
     }
 
     private LLVMValueRef Select(LLVMValueRef rawMask, LLVMValueRef rawA, LLVMValueRef rawB) =>
