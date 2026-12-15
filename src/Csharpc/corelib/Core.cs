@@ -264,6 +264,7 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_reset(object e);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_event_is_set(object e);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_event_wait(object e, int milliseconds);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_wait_multi(object[] handles, int count, int milliseconds);
         // System.Threading.Lock's CoreLib-internal condition (runtime/threads.c; Tasks/LockConditions.cs).
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_lock_wait(object lockObject, int milliseconds);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_lock_pulse(object lockObject);
@@ -286,6 +287,7 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_event_state(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_state_kind(object state);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_state_set(object state);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_state_restore(object state);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_wait_state(object state, int milliseconds, object source);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_cancel_wait(object state, object source);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_wait_handle_set(object handle, object safe, object target, bool invalid);
