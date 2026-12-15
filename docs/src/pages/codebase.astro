@@ -15,22 +15,22 @@ const total = meta.totalLines;
 const fmt = (n: number) => n.toLocaleString('en-US');
 const pct = (n: number, of = total) => `${((100 * n) / of).toFixed(1)}%`;
 
-// Perceptually uniform OKLCH palette (all sRGB in-gamut, >= 8.2:1 AAA contrast with --text-main #dcedde).
+// Perceptually uniform OKLCH jewel palette (all sRGB in-gamut, high contrast on #0d1016 canvas).
 const hues: Record<string, number> = {
-  codegen: 145,
-  frontend: 205,
-  runtime: 55,
-  corelib: 285,
-  tests: 110,
-  support: 5,
+  codegen: 148,
+  frontend: 212,
+  runtime: 42,
+  corelib: 275,
+  tests: 178,
+  support: 350,
 };
 const leafFill = (key: string, i: number, n: number) => {
   const step = n > 1 ? i / (n - 1) : 0;
-  const lightness = (27 + step * 10).toFixed(1);
-  return `oklch(${lightness}% 0.055 ${hues[key]})`;
+  const lightness = (28 + step * 10).toFixed(1);
+  return `oklch(${lightness}% 0.068 ${hues[key]})`;
 };
-const headerFill = (key: string) => `oklch(21% 0.045 ${hues[key]})`;
-const swatchFill = (key: string) => `oklch(52% 0.115 ${hues[key]})`;
+const headerFill = (key: string) => `oklch(21% 0.052 ${hues[key]})`;
+const swatchFill = (key: string) => `oklch(58% 0.145 ${hues[key]})`;
 
 const W = 1200;
 const H = 680;
@@ -61,15 +61,15 @@ const truncateForWidth = (text: string, w: number, charPx = 6.8) => {
   return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`;
 };
 const blockHeaderLabel = (b: (typeof blocks)[number]) => {
-  const full = `${b.name.toUpperCase()} · ${pct(b.lines)}`;
+  const full = `${b.name} · ${pct(b.lines)}`;
   if (b.w > full.length * 7.4 + 16) return full;
-  const compact = `${b.key.toUpperCase()} · ${pct(b.lines)}`;
+  const compact = `${b.key} · ${pct(b.lines)}`;
   if (b.w > compact.length * 7.0 + 14) return compact;
   const pctOnly = pct(b.lines);
   return b.w > 46 ? pctOnly : '';
 };
 
-const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFiles)} files · ${meta.areaCount} areas · ${meta.leafCount} responsibilities — hover, focus, or click a tile`;
+const defaultHudText = `All areas · ${fmt(total)} lines · ${fmt(meta.totalFiles)} files · ${meta.areaCount} areas · ${meta.leafCount} responsibilities — hover, focus, or click a tile`;
 ---
 
 <BaseLayout
@@ -79,8 +79,8 @@ const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFile
   <Navbar />
   <main id="main-content" class="codebase-page">
     <section class="section-header">
-      <p class="section-kicker">codebase map // {meta.gitSha}</p>
-      <h1>WHERE THE LINES LIVE.</h1>
+      <p class="section-kicker">Codebase map · {meta.gitSha}</p>
+      <h1>Where the lines live.</h1>
       <p>
         {fmt(total)} lines across {fmt(meta.totalFiles)} files of compiler, runtime, corelib, tests and tooling, counted
         from the repository when this site was built. Each rectangle's area is proportional to its line count; hover,
@@ -113,12 +113,12 @@ const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFile
       </div>
     </section>
 
-    <!-- Live telemetry HUD + SVG Treemap -->
+    <!-- Interactive HUD + SVG Treemap -->
     <section class="treemap-shell" aria-label="Interactive codebase treemap">
       <div class="treemap-hud" id="treemapHud" role="status" aria-live="polite" data-default={defaultHudText}>
         <span class="hud-swatch" id="hudSwatch" aria-hidden="true"></span>
         <span class="hud-readout" id="hudReadout">{defaultHudText}</span>
-        <span class="hud-hint" id="hudHint">CLICK TO JUMP ↓</span>
+        <span class="hud-hint" id="hudHint">Click to jump ↓</span>
       </div>
 
       <div class="treemap-frame">
@@ -150,7 +150,7 @@ const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFile
                 aria-label={`${t.area.name} › ${t.name}: ${fmt(t.lines)} lines in ${fmt(t.files)} files (${pct(t.lines)} of repo, ${pct(t.lines, t.area.lines)} of ${t.area.name}). Activate to jump to breakdown.`}
               >
                 <title>{`${t.area.name} › ${t.name}: ${fmt(t.lines)} lines in ${fmt(t.files)} files (${pct(t.lines)} of repo, ${pct(t.lines, t.area.lines)} of ${t.area.name})`}</title>
-                <rect class="leaf" x={t.x} y={t.y} width={t.w} height={t.h} rx="1" fill={t.fill} />
+                <rect class="leaf" x={t.x} y={t.y} width={t.w} height={t.h} rx="2" fill={t.fill} />
                 {twoLine && (
                   <>
                     <text class="tm-name" x={t.x + 8} y={t.y + 19} font-size="13">{t.name}</text>
@@ -235,16 +235,17 @@ const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFile
           <p>{a.summary}</p>
           <div class="area-links">
             <a href={ghTree(a.repoPath)} target="_blank" rel="noopener noreferrer">
-              {a.repoPath} ↗
+              {a.repoPath}
+              <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
             </a>
             <a href={doc(a.docId)}>{a.docLabel} doc →</a>
           </div>
           <div class="bars-caption">
-            <span>responsibility</span>
-            <span>lines · files · area share (repo)</span>
+            <span>Responsibility</span>
+            <span>Lines · files · area share (repo)</span>
           </div>
           <ul class="bars">
-            {a.leaves.map((l, i) => (
+            {a.leaves.map((l) => (
               <li id={`${a.key}-${l.slug}`}>
                 <span class="leaf-label">
                   {l.repoPath ? (
@@ -259,7 +260,7 @@ const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFile
                 </em>
                 <div class="bar" title={`${pct(l.lines, a.lines)} of ${a.name} (${pct(l.lines)} of repo)`}>
                   <span
-                    style={`width: ${((100 * l.lines) / a.leaves[0].lines).toFixed(2)}%; background: ${leafFill(a.key, i, a.leaves.length)}`}
+                    style={`width: ${((100 * l.lines) / a.leaves[0].lines).toFixed(2)}%; background: ${swatchFill(a.key)}`}
                   ></span>
                 </div>
               </li>
@@ -270,8 +271,8 @@ const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFile
     </div>
 
     <section class="section-header narrow how">
-      <p class="section-kicker">method</p>
-      <h2>HOW THIS IS COUNTED.</h2>
+      <p class="section-kicker">Method</p>
+      <h2>How this is counted.</h2>
       <p>
         Physical lines of every <code>.cs</code>, <code>.c</code>/<code>.h</code>, script, workflow and Markdown file,
         with build output skipped. Each file goes to one responsibility by its directory and, inside the code generator,
@@ -284,7 +285,8 @@ const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFile
           target="_blank"
           rel="noopener noreferrer"
         >
-          docs/src/lib/codebase.ts ↗
+          docs/src/lib/codebase.ts
+          <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
         </a>.
       </p>
     </section>
@@ -315,7 +317,7 @@ const defaultHudText = `ALL AREAS · ${fmt(total)} lines · ${fmt(meta.totalFile
     if (!hud || !hudReadout || !hudSwatch) return;
     const d = (el as HTMLElement).dataset;
     hudReadout.textContent =
-      `[${(d.areaName ?? '').toUpperCase()}] ${d.name} — ${d.lines} lines (${d.files} files) · ${d.pctRepo} of repo · ${d.pctArea} of ${d.areaName}`;
+      `${d.areaName ?? ''} · ${d.name} — ${d.lines} lines (${d.files} files) · ${d.pctRepo} of repo · ${d.pctArea} of ${d.areaName}`;
     hudSwatch.style.background = d.swatch ?? '';
     hud.classList.add('active');
   }

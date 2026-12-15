@@ -16,7 +16,12 @@ const { base, totalDocs } = Astro.props;
 >
   <div class="palette-shell">
     <div class="palette-head">
-      <span class="palette-prompt" aria-hidden="true">&gt;</span>
+      <span class="palette-prompt" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"></circle>
+          <path d="m21 21-4.3-4.3"></path>
+        </svg>
+      </span>
       <input
         type="search"
         id="paletteInput"
@@ -27,7 +32,7 @@ const { base, totalDocs } = Astro.props;
         spellcheck="false"
       />
       <button type="button" class="palette-esc" id="paletteClose" aria-label="Close search">
-        ESC
+        Esc
       </button>
     </div>
 
@@ -35,7 +40,7 @@ const { base, totalDocs } = Astro.props;
 
     <div class="palette-foot">
       <span><kbd>↑</kbd><kbd>↓</kbd> move</span>
-      <span><kbd>↵</kbd> open</span>
+      <span><kbd>Enter</kbd> open</span>
       <span><kbd>esc</kbd> close</span>
       <span class="palette-status" id="paletteStatus" aria-live="polite"></span>
     </div>
@@ -53,7 +58,7 @@ const { base, totalDocs } = Astro.props;
 
     const indexUrl = dialog.dataset.indexUrl || '/docs/search-index.json';
     const base = dialog.dataset.base || '';
-    const KIND_LABELS = { c: 'CORE', a: 'ADR', i: 'IL' };
+    const KIND_LABELS = { c: 'Core', a: 'ADR', i: 'IL' };
 
     const QUICK_JUMPS = [
       { title: 'Architecture', sub: 'Roslyn CFG -> LLVM IR pipeline', kind: 'c', href: `${base}/docs/02-architecture/` },
@@ -226,7 +231,7 @@ const { base, totalDocs } = Astro.props;
 
         const badge = document.createElement('span');
         badge.className = `palette-badge kind-${item.kind}`;
-        badge.textContent = KIND_LABELS[item.kind] || 'DOC';
+        badge.textContent = KIND_LABELS[item.kind] || 'Doc';
 
         const copy = document.createElement('span');
         copy.className = 'palette-copy';

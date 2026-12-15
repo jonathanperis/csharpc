@@ -1,32 +1,174 @@
 ---
-import CompileConsole from './CompileConsole.astro';
+import { loadEvidence } from '../../lib/evidence';
+import { loadShowcase } from '../../lib/showcase';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const ev = loadEvidence();
+const showcase = await loadShowcase();
+
+const hw = ev.helloWorld;
+const tfb = ev.techempower;
+const compat = ev.compatibility;
+
+const helloEx = showcase.examples.find((e) => e.id === 'hello') ?? showcase.examples[0];
+const helloKiB = helloEx?.binaryKiB ?? hw.sizeKiB;
+const helloBytes = helloEx?.binaryBytes;
+
+const num = (s: string) => {
+  const m = s.match(/[\d.]+/);
+  return m ? Number.parseFloat(m[0]) : 0;
+};
+const pct = (val: number, max: number) => `${Math.max(3, Math.round((val / Math.max(max, 0.001)) * 100))}%`;
+
+const sizeMax = Math.max(helloKiB, hw.aotSizeKiB);
+const startC = num(hw.startupMs);
+const startA = num(hw.aotStartupMs);
+const startJ = num(hw.jitStartupMs);
+const startMax = Math.max(startC, startA, startJ);
+
+const rssC = num(hw.peakRssMiB);
+const rssA = num(hw.aotPeakRssMiB);
+const rssJ = num(hw.jitPeakRssMiB);
+const rssMax = Math.max(rssC, rssA, rssJ);
+
+const fmt = (n: number) => n.toLocaleString('en-US');
 ---
 
-<section class="hero" aria-labelledby="hero-title">
-  <div class="hero-content">
-    <p class="eyebrow">LLVM 18 // C# 14 // .NET 11 // AOT</p>
-    <h1 id="hero-title">C# TO NATIVE<br />THROUGH LLVM.</h1>
-    <p class="tagline">
-      csharpc compiles C# source, and .NET libraries shipped as IL, straight to small, fast, hardened native executables:
-      what clang is to C and rustc to Rust. Use it on its own, or as the AOT layer behind <code>PublishAot</code>.
-    </p>
+<section class="hero-section" aria-labelledby="hero-title">
+  <div class="hero-grid">
+    <div class="hero-copy">
+      <p class="hero-eyebrow">C# 14 · .NET 11 IL · LLVM 18 AOT</p>
+      <h1 class="hero-title" id="hero-title">Compile C# straight to native.</h1>
+      <p class="hero-lead">
+        csharpc compiles C# source and .NET libraries directly through Roslyn and LLVM 18 into hardened, standalone
+        executables — on its own like clang, or behind <code>PublishAot</code>.
+      </p>
 
-    <div class="proof-rail" aria-label="The rules csharpc is held to">
-      <span><strong>[oracle]</strong> byte-identical to real .NET</span>
-      <span><strong>[priority]</strong> security &gt; speed &gt; size</span>
-      <span><strong>[parity]</strong> NativeAOT drop-in</span>
+      <div class="hero-actions">
+        <a href="#install" class="btn-primary">Install csharpc</a>
+        <a href="#showcase" class="btn-secondary">Explore Compiler Output</a>
+        <a href={`${base}/docs/`} class="btn-ghost">Docs</a>
+      </div>
+
+      <dl class="hero-metrics" aria-label="Measured compiler benchmarks and parity">
+        <div class="hero-metric">
+          <dt>Hello World binary</dt>
+          <dd class="tabular">~{helloKiB} KiB</dd>
+          <span class="hero-metric-note">hardened ELF · budget ≤{hw.budgetKiB} KiB</span>
+        </div>
+        <div class="hero-metric">
+          <dt>TechEmpower M7</dt>
+          <dd class="tabular">{tfb.better} better / {tfb.ties} ties</dd>
+          <span class="hero-metric-note">{tfb.pct} of {tfb.total} metrics vs NativeAOT</span>
+        </div>
+        <div class="hero-metric">
+          <dt>NativeAOT parity</dt>
+          <dd class="tabular">{compat.passed} / {compat.denominator}</dd>
+          <span class="hero-metric-note">{compat.pct} on dotnet/samples + docs</span>
+        </div>
+        <div class="hero-metric">
+          <dt>Targets</dt>
+          <dd>5 targets</dd>
+          <span class="hero-metric-note">Linux · macOS · Windows · WASI</span>
+        </div>
+      </dl>
     </div>
 
-    <div class="cta-group">
-      <a href={`${base}/docs/`} class="btn-primary">READ THE DOCS <span aria-hidden="true">→</span></a>
-      <a href={`${base}/codebase/`} class="btn-secondary">MAP THE CODEBASE</a>
-      <a href="https://github.com/jonathanperis/csharpc" class="btn-inline" target="_blank" rel="noopener noreferrer">
-        VIEW SOURCE <span aria-hidden="true">↗</span>
-      </a>
+    <div class="hero-demo-card">
+      <div class="code-pane">
+        <div class="code-pane-head">
+          <span class="code-file-name">{helloEx.fileName}</span>
+          <span class="code-lang-pill">C# 14</span>
+        </div>
+        <div class="code-pane-body">
+          <Fragment set:html={helloEx.csharpHtml} />
+        </div>
+        <div class="code-meta-bar">
+          <code class="hero-cmd">$ {helloEx.command}</code>
+          <span class="hero-stdout" aria-label="Program stdout">→ {helloEx.stdout.trim()}</span>
+        </div>
+      </div>
+
+      <div class="artifact-compare">
+        <div class="artifact-compare-head">
+          <span>Measured on Linux x86-64</span>
+          {helloBytes && <span class="tabular">{fmt(helloBytes)} B stripped ELF</span>}
+        </div>
+
+        <div class="compare-bars">
+          <div class="compare-group">
+            <div class="compare-group-label">Binary size (lower is smaller)</div>
+            <div class="compare-row">
+              <span class="compare-name">csharpc -O2</span>
+              <div class="compare-track" aria-hidden="true">
+                <div class="compare-fill compare-fill--brand" style={`width: ${pct(helloKiB, sizeMax)}`}></div>
+              </div>
+              <span class="compare-val tabular">{helloKiB} KiB</span>
+            </div>
+            <div class="compare-row">
+              <span class="compare-name">NativeAOT</span>
+              <div class="compare-track" aria-hidden="true">
+                <div class="compare-fill compare-fill--baseline" style={`width: ${pct(hw.aotSizeKiB, sizeMax)}`}></div>
+              </div>
+              <span class="compare-val tabular">{fmt(hw.aotSizeKiB)} KiB</span>
+            </div>
+          </div>
+
+          <div class="compare-group">
+            <div class="compare-group-label">Median cold start</div>
+            <div class="compare-row">
+              <span class="compare-name">csharpc</span>
+              <div class="compare-track" aria-hidden="true">
+                <div class="compare-fill compare-fill--brand" style={`width: ${pct(startC, startMax)}`}></div>
+              </div>
+              <span class="compare-val tabular">{hw.startupMs}</span>
+            </div>
+            <div class="compare-row">
+              <span class="compare-name">NativeAOT</span>
+              <div class="compare-track" aria-hidden="true">
+                <div class="compare-fill compare-fill--baseline" style={`width: ${pct(startA, startMax)}`}></div>
+              </div>
+              <span class="compare-val tabular">{hw.aotStartupMs}</span>
+            </div>
+            <div class="compare-row">
+              <span class="compare-name">.NET 11 JIT</span>
+              <div class="compare-track" aria-hidden="true">
+                <div class="compare-fill compare-fill--jit" style={`width: ${pct(startJ, startMax)}`}></div>
+              </div>
+              <span class="compare-val tabular">{hw.jitStartupMs}</span>
+            </div>
+          </div>
+
+          <div class="compare-group">
+            <div class="compare-group-label">Peak RSS memory</div>
+            <div class="compare-row">
+              <span class="compare-name">csharpc</span>
+              <div class="compare-track" aria-hidden="true">
+                <div class="compare-fill compare-fill--brand" style={`width: ${pct(rssC, rssMax)}`}></div>
+              </div>
+              <span class="compare-val tabular">{hw.peakRssMiB}</span>
+            </div>
+            <div class="compare-row">
+              <span class="compare-name">NativeAOT</span>
+              <div class="compare-track" aria-hidden="true">
+                <div class="compare-fill compare-fill--baseline" style={`width: ${pct(rssA, rssMax)}`}></div>
+              </div>
+              <span class="compare-val tabular">{hw.aotPeakRssMiB}</span>
+            </div>
+            <div class="compare-row">
+              <span class="compare-name">.NET 11 JIT</span>
+              <div class="compare-track" aria-hidden="true">
+                <div class="compare-fill compare-fill--jit" style={`width: ${pct(rssJ, rssMax)}`}></div>
+              </div>
+              <span class="compare-val tabular">{hw.jitPeakRssMiB}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="artifact-compare-foot">
+          <a href="#showcase" class="inspect-link">Inspect full output ↓</a>
+        </div>
+      </div>
     </div>
   </div>
-
-  <CompileConsole />
 </section>

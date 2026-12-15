@@ -7,12 +7,25 @@ const repo = path.resolve(process.cwd(), '..');
 
 export type BenchRow = {
   name: string;
+  csharpcO2Wall: number;
   csharpcO2Cpu: number;
+  jitWall: number;
   jitCpu: number;
+  aotWall: number;
   aotCpu: number;
   csharpcSizeKiB: number;
   aotSizeKiB: number;
+  speedupVsJit: number;
+  speedupVsAot: number;
+  sizeRatioVsAot: number;
   vsAot: 'faster' | 'tie' | 'slower';
+};
+
+export type SizeScaleRow = {
+  label: string;
+  context: string;
+  csharpcKiB: number;
+  aotKiB: number;
 };
 
 export type ChecksecRow = {
@@ -36,11 +49,18 @@ export type EvidenceData = {
     beatsAot: number;
     tiesAot: number;
     slowerNames: string[];
+    arm64BeatsJit: number;
+    arm64BeatsAot: number;
+    arm64TiesAot: number;
+    arm64SlowerNames: string[];
     minSizeKiB: number;
     maxSizeKiB: number;
     minAotSizeKiB: number;
     maxAotSizeKiB: number;
     spotlight: BenchRow[];
+    x64: BenchRow[];
+    arm64: BenchRow[];
+    sizeScale: SizeScaleRow[];
   };
   helloWorld: {
     sizeKiB: number;
@@ -105,10 +125,50 @@ function parseIntStrict(raw: string, label: string): number {
   return n;
 }
 
-function parseWallCpu(cell: string, label: string): number {
+function parseWallCpu(cell: string, label: string): { wall: number; cpu: number } {
   const parts = stripMd(cell).split('/');
   if (parts.length !== 2) throw new Error(`evidence.ts: expected wall/CPU cell for ${label}, got "${cell}"`);
-  return parseIntStrict(parts[1], `${label} CPU`);
+  return {
+    wall: parseIntStrict(parts[0], `${label} wall`),
+    cpu: parseIntStrict(parts[1], `${label} CPU`),
+  };
+}
+
+function round2(n: number): number {
+  return Number(n.toFixed(2));
+}
+
+function parseBenchTable(section: string, archLabel: string): BenchRow[] {
+  const rows = extractTableRows(section);
+  if (rows.length < 10) {
+    throw new Error(`evidence.ts: expected >= 10 ${archLabel} benchmark rows, got ${rows.length}`);
+  }
+
+  return rows.map((cells) => {
+    const name = stripMd(cells[0]);
+    const cO2 = parseWallCpu(cells[1], `${name} (${archLabel}) csharpc -O2`);
+    const jit = parseWallCpu(cells[3], `${name} (${archLabel}) JIT`);
+    const aot = parseWallCpu(cells[4], `${name} (${archLabel}) NativeAOT`);
+    const csharpcSizeKiB = parseIntStrict(stripMd(cells[6]), `${name} (${archLabel}) csharpc size`);
+    const aotSizeKiB = parseIntStrict(stripMd(cells[7]), `${name} (${archLabel}) NativeAOT size`);
+    const relDiff = (cO2.cpu - aot.cpu) / aot.cpu;
+    const vsAot: BenchRow['vsAot'] = Math.abs(relDiff) <= 0.02 ? 'tie' : cO2.cpu < aot.cpu ? 'faster' : 'slower';
+    return {
+      name,
+      csharpcO2Wall: cO2.wall,
+      csharpcO2Cpu: cO2.cpu,
+      jitWall: jit.wall,
+      jitCpu: jit.cpu,
+      aotWall: aot.wall,
+      aotCpu: aot.cpu,
+      csharpcSizeKiB,
+      aotSizeKiB,
+      speedupVsJit: round2(jit.cpu / cO2.cpu),
+      speedupVsAot: round2(aot.cpu / cO2.cpu),
+      sizeRatioVsAot: round2(aotSizeKiB / csharpcSizeKiB),
+      vsAot,
+    };
+  });
 }
 
 function extractTableRows(section: string): string[][] {
@@ -136,7 +196,12 @@ function parseHelloBudgetKiB(txt: string): number {
   return Math.round(parseIntStrict(m[1], 'hello world size budget bytes') / 1024);
 }
 
-function parseBenchmarks(md: string, helloBudgetKiB: number): Pick<EvidenceData, 'benchmarks' | 'helloWorld'> {
+function parseBenchmarks(
+  md: string,
+  helloBudgetKiB: number,
+  compatibility: EvidenceData['compatibility'],
+  techempower: EvidenceData['techempower'],
+): Pick<EvidenceData, 'benchmarks' | 'helloWorld'> {
   const header = assertMatch(md, /^## CI results \([^,]+,\s*(\d{4}-\d{2}-\d{2})\)/m, 'CI results date');
   const runMeta = assertMatch(
     md,
@@ -146,34 +211,26 @@ function parseBenchmarks(md: string, helloBudgetKiB: number): Pick<EvidenceData,
 
   const x64Start = md.indexOf('### x86-64');
   const armStart = md.indexOf('### arm64');
-  if (x64Start < 0 || armStart <= x64Start) {
-    throw new Error('evidence.ts: failed to locate x86-64 CI benchmark section');
+  const tfbStart = md.indexOf('## M7 TechEmpower');
+  if (x64Start < 0 || armStart <= x64Start || tfbStart <= armStart) {
+    throw new Error('evidence.ts: failed to locate x86-64 / arm64 CI benchmark sections');
   }
-  const x64Rows = extractTableRows(md.slice(x64Start, armStart));
-  if (x64Rows.length < 10) {
-    throw new Error(`evidence.ts: expected >= 10 x86-64 benchmark rows, got ${x64Rows.length}`);
-  }
+  const x64 = parseBenchTable(md.slice(x64Start, armStart), 'x86-64');
+  const arm64 = parseBenchTable(md.slice(armStart, tfbStart), 'arm64');
 
-  const parsed: BenchRow[] = x64Rows.map((cells) => {
-    const name = stripMd(cells[0]);
-    const csharpcO2Cpu = parseWallCpu(cells[1], `${name} csharpc -O2`);
-    const jitCpu = parseWallCpu(cells[3], `${name} JIT`);
-    const aotCpu = parseWallCpu(cells[4], `${name} NativeAOT`);
-    const csharpcSizeKiB = parseIntStrict(stripMd(cells[6]), `${name} csharpc size`);
-    const aotSizeKiB = parseIntStrict(stripMd(cells[7]), `${name} NativeAOT size`);
-    const relDiff = (csharpcO2Cpu - aotCpu) / aotCpu;
-    const vsAot: BenchRow['vsAot'] = Math.abs(relDiff) <= 0.02 ? 'tie' : csharpcO2Cpu < aotCpu ? 'faster' : 'slower';
-    return { name, csharpcO2Cpu, jitCpu, aotCpu, csharpcSizeKiB, aotSizeKiB, vsAot };
-  });
+  const beatsJit = x64.filter((r) => r.csharpcO2Cpu < r.jitCpu).length;
+  const beatsAot = x64.filter((r) => r.vsAot === 'faster').length;
+  const tiesAot = x64.filter((r) => r.vsAot === 'tie').length;
+  const slowerNames = x64.filter((r) => r.vsAot === 'slower').map((r) => r.name);
 
-  const beatsJit = parsed.filter((r) => r.csharpcO2Cpu < r.jitCpu).length;
-  const beatsAot = parsed.filter((r) => r.vsAot === 'faster').length;
-  const tiesAot = parsed.filter((r) => r.vsAot === 'tie').length;
-  const slowerNames = parsed.filter((r) => r.vsAot === 'slower').map((r) => r.name);
+  const arm64BeatsJit = arm64.filter((r) => r.csharpcO2Cpu < r.jitCpu).length;
+  const arm64BeatsAot = arm64.filter((r) => r.vsAot === 'faster').length;
+  const arm64TiesAot = arm64.filter((r) => r.vsAot === 'tie').length;
+  const arm64SlowerNames = arm64.filter((r) => r.vsAot === 'slower').map((r) => r.name);
 
   const spotlightOrder = ['fib', 'binarytrees', 'strbuild', 'mandelbrot', 'fileio'];
   const spotlight = spotlightOrder.map((name) => {
-    const row = parsed.find((r) => r.name === name);
+    const row = x64.find((r) => r.name === name);
     if (!row) throw new Error(`evidence.ts: spotlight benchmark "${name}" not found in x86-64 table`);
     return row;
   });
@@ -195,34 +252,96 @@ function parseBenchmarks(md: string, helloBudgetKiB: number): Pick<EvidenceData,
   const startupRow = startupRows[helloStartIdx];
   const rssRow = startupRows[helloStartIdx + 1];
 
+  const helloWorld: EvidenceData['helloWorld'] = {
+    sizeKiB: parseIntStrict(stripMd(helloSize[1]).replace(/\s*KiB$/, ''), 'hello world size'),
+    budgetKiB: helloBudgetKiB,
+    aotSizeKiB: parseIntStrict(stripMd(helloSize[3]).replace(/\s*KiB$/, ''), 'NativeAOT hello world size'),
+    startupMs: stripMd(startupRow[2]),
+    aotStartupMs: stripMd(startupRow[3]),
+    jitStartupMs: stripMd(startupRow[4]),
+    peakRssMiB: stripMd(rssRow[2]),
+    aotPeakRssMiB: stripMd(rssRow[3]),
+    jitPeakRssMiB: stripMd(rssRow[4]),
+  };
+
+  const hardenedHelloMatch = assertMatch(
+    md,
+    /with default security hardening enabled later, hello world is ~(\d+)\s*KiB/,
+    'hardened hello world size',
+  );
+  const hardenedHelloKiB = parseIntStrict(hardenedHelloMatch[1], 'hardened hello world KiB');
+
+  const binTrees = x64.find((r) => r.name === 'binarytrees');
+  const wordFreq = x64.find((r) => r.name === 'wordfreq');
+  if (!binTrees || !wordFreq) {
+    throw new Error('evidence.ts: missing binarytrees or wordfreq row for sizeScale');
+  }
+  const tfbSizeMatch = assertMatch(
+    techempower.exeSize,
+    /^([\d.]+)\s+vs\s+([\d.]+)\s+MiB$/,
+    'TechEmpower MiB size comparison',
+  );
+  const tfbCsharpcKiB = Math.round(Number.parseFloat(tfbSizeMatch[1]) * 1024);
+  const tfbAotKiB = Math.round(Number.parseFloat(tfbSizeMatch[2]) * 1024);
+
+  const sizeScale: SizeScaleRow[] = [
+    {
+      label: 'Hello World',
+      context: 'Hardened console ELF',
+      csharpcKiB: hardenedHelloKiB,
+      aotKiB: helloWorld.aotSizeKiB,
+    },
+    {
+      label: 'Binary Trees',
+      context: 'GC-heavy allocation benchmark',
+      csharpcKiB: binTrees.csharpcSizeKiB,
+      aotKiB: binTrees.aotSizeKiB,
+    },
+    {
+      label: 'Word Frequency',
+      context: 'Dictionary + LINQ + file I/O',
+      csharpcKiB: wordFreq.csharpcSizeKiB,
+      aotKiB: wordFreq.aotSizeKiB,
+    },
+    {
+      label: `Microsoft ${compatibility.passed}-app median`,
+      context: 'dotnet/samples + dotnet/docs',
+      csharpcKiB: compatibility.medianSizeKiB,
+      aotKiB: compatibility.aotMedianSizeKiB,
+    },
+    {
+      label: 'ASP.NET Core TechEmpower',
+      context: 'Kestrel + Npgsql + RazorSlices + STJ',
+      csharpcKiB: tfbCsharpcKiB,
+      aotKiB: tfbAotKiB,
+    },
+  ];
+
   return {
     benchmarks: {
       date: header[1],
       runId: runMeta[1],
       runUrl: runMeta[2],
       commit: runMeta[3],
-      total: parsed.length,
+      total: x64.length,
       beatsJit,
       beatsAot,
       tiesAot,
       slowerNames,
-      minSizeKiB: Math.min(...parsed.map((r) => r.csharpcSizeKiB)),
-      maxSizeKiB: Math.max(...parsed.map((r) => r.csharpcSizeKiB)),
-      minAotSizeKiB: Math.min(...parsed.map((r) => r.aotSizeKiB)),
-      maxAotSizeKiB: Math.max(...parsed.map((r) => r.aotSizeKiB)),
+      arm64BeatsJit,
+      arm64BeatsAot,
+      arm64TiesAot,
+      arm64SlowerNames,
+      minSizeKiB: Math.min(...x64.map((r) => r.csharpcSizeKiB)),
+      maxSizeKiB: Math.max(...x64.map((r) => r.csharpcSizeKiB)),
+      minAotSizeKiB: Math.min(...x64.map((r) => r.aotSizeKiB)),
+      maxAotSizeKiB: Math.max(...x64.map((r) => r.aotSizeKiB)),
       spotlight,
+      x64,
+      arm64,
+      sizeScale,
     },
-    helloWorld: {
-      sizeKiB: parseIntStrict(stripMd(helloSize[1]).replace(/\s*KiB$/, ''), 'hello world size'),
-      budgetKiB: helloBudgetKiB,
-      aotSizeKiB: parseIntStrict(stripMd(helloSize[3]).replace(/\s*KiB$/, ''), 'NativeAOT hello world size'),
-      startupMs: stripMd(startupRow[2]),
-      aotStartupMs: stripMd(startupRow[3]),
-      jitStartupMs: stripMd(startupRow[4]),
-      peakRssMiB: stripMd(rssRow[2]),
-      aotPeakRssMiB: stripMd(rssRow[3]),
-      jitPeakRssMiB: stripMd(rssRow[4]),
-    },
+    helloWorld,
   };
 }
 
@@ -331,13 +450,20 @@ export function loadEvidence(): EvidenceData {
   const secMd = readRepoFile('docs/17-security.md');
   const compatMd = readRepoFile('docs/18-compatibility.md');
 
-  const { benchmarks, helloWorld } = parseBenchmarks(benchMd, parseHelloBudgetKiB(helloBudgetTxt));
+  const compatibility = parseCompatibility(compatMd);
+  const techempower = parseTechEmpower(benchMd);
+  const { benchmarks, helloWorld } = parseBenchmarks(
+    benchMd,
+    parseHelloBudgetKiB(helloBudgetTxt),
+    compatibility,
+    techempower,
+  );
   cachedEvidence = {
     benchmarks,
     helloWorld,
     security: parseSecurity(secMd),
-    compatibility: parseCompatibility(compatMd),
-    techempower: parseTechEmpower(benchMd),
+    compatibility,
+    techempower,
   };
   return cachedEvidence;
 }

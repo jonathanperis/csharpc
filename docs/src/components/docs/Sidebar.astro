@@ -19,11 +19,51 @@ const { groups, activeId, base, totalDocs } = Astro.props;
         <BrandMark size={22} class="repo-mark" />
         <span>csharpc</span>
       </a>
-      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation menu">
-        ×
-      </button>
+      <div class="sidebar-brand-actions">
+        <button
+          type="button"
+          class="theme-toggle--sidebar"
+          data-theme-toggle
+          aria-pressed="false"
+          aria-label="Switch to light theme"
+        >
+          <svg
+            class="theme-icon theme-icon--sun"
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg
+            class="theme-icon theme-icon--moon"
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+          <span data-theme-label>Dark</span>
+        </button>
+        <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation menu">
+          ×
+        </button>
+      </div>
     </div>
-    <p class="repo-description">C# to native through Roslyn and LLVM. Byte-identical to real .NET.</p>
+    <p class="repo-description">C# to native through Roslyn and LLVM 18. Byte-identical to real .NET.</p>
 
     <button
       type="button"
@@ -61,7 +101,7 @@ const { groups, activeId, base, totalDocs } = Astro.props;
           open={hasActive || g.defaultOpen}
         >
           <summary class="sidebar-category">
-            <span class="cat-caret" aria-hidden="true">▸</span>
+            <svg class="cat-caret" width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6 3.5 11.5 8 6 12.5z" /></svg>
             <span class="cat-label">{g.label}</span>
             <span class="cat-count">{g.items.length}</span>
           </summary>
@@ -93,7 +133,8 @@ const { groups, activeId, base, totalDocs } = Astro.props;
 
   <div class="sidebar-footer">
     <a href={`${base}/`}>Home</a>
+    <a href={`${base}/#benchmarks`}>Benchmarks</a>
     <a href={`${base}/codebase/`}>Codebase</a>
-    <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+    <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">GitHub <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg></a>
   </div>
 </aside>

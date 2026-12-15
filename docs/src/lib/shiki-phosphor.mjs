@@ -1,15 +1,15 @@
 /**
- * Custom Shiki dark theme aligned with csharpc's forest-obsidian phosphor palette.
- * Background matches --surface-0 (#06110a); every token color clears WCAG AA/AAA on #06110a.
+ * Studio dark Shiki theme aligned with csharpc's #0d1016 code pane surface.
+ * Every token color clears WCAG AA/AAA contrast on #0d1016.
  */
 const shikiPhosphor = {
-  name: 'csharpc-phosphor',
+  name: 'csharpc-studio-dark',
   type: 'dark',
   colors: {
-    'editor.background': '#06110a',
-    'editor.foreground': '#dcedde',
-    'editor.selectionBackground': '#17860044',
-    'editorLineNumber.foreground': '#78967c',
+    'editor.background': '#0d1016',
+    'editor.foreground': '#e4e4e7',
+    'editor.selectionBackground': '#22c55e33',
+    'editorLineNumber.foreground': '#64748b',
   },
   tokenColors: [
     {
@@ -20,7 +20,7 @@ const shikiPhosphor = {
         'string.quoted.docstring',
       ],
       settings: {
-        foreground: '#78967c',
+        foreground: '#8b949e',
         fontStyle: 'italic',
       },
     },
@@ -45,7 +45,7 @@ const shikiPhosphor = {
         'entity.name.tag.yaml',
       ],
       settings: {
-        foreground: '#74d56a',
+        foreground: '#4ade80',
       },
     },
     {
@@ -68,7 +68,7 @@ const shikiPhosphor = {
         'support.type.llvm',
       ],
       settings: {
-        foreground: '#56d3da',
+        foreground: '#38bdf8',
       },
     },
     {
@@ -84,7 +84,7 @@ const shikiPhosphor = {
         'keyword.control.directive',
       ],
       settings: {
-        foreground: '#9fe69b',
+        foreground: '#93c5fd',
       },
     },
     {
@@ -99,7 +99,7 @@ const shikiPhosphor = {
         'meta.attribute-selector',
       ],
       settings: {
-        foreground: '#fdc44f',
+        foreground: '#fbbf24',
       },
     },
     {
@@ -114,7 +114,7 @@ const shikiPhosphor = {
         'variable.other.enummember',
       ],
       settings: {
-        foreground: '#9e9ffd',
+        foreground: '#c4b5fd',
       },
     },
     {
@@ -128,7 +128,7 @@ const shikiPhosphor = {
         'meta.object-literal.key',
       ],
       settings: {
-        foreground: '#dcedde',
+        foreground: '#e4e4e7',
       },
     },
     {
@@ -140,18 +140,18 @@ const shikiPhosphor = {
         'meta.delimiter',
       ],
       settings: {
-        foreground: '#aac2ac',
+        foreground: '#94a3b8',
       },
     },
     {
-      name: 'Markdown headings and shell prompts',
+      name: 'Markdown headings and bold',
       scope: [
         'markup.heading',
         'entity.name.section',
         'markup.bold',
       ],
       settings: {
-        foreground: '#74d56a',
+        foreground: '#4ade80',
         fontStyle: 'bold',
       },
     },
@@ -163,7 +163,7 @@ const shikiPhosphor = {
         'markup.underline.link',
       ],
       settings: {
-        foreground: '#9fe69b',
+        foreground: '#93c5fd',
       },
     },
     {
@@ -173,7 +173,7 @@ const shikiPhosphor = {
         'meta.diff.header.to-file',
       ],
       settings: {
-        foreground: '#74d56a',
+        foreground: '#4ade80',
       },
     },
     {
@@ -185,7 +185,7 @@ const shikiPhosphor = {
         'invalid.illegal',
       ],
       settings: {
-        foreground: '#fc7182',
+        foreground: '#f87171',
       },
     },
   ],
