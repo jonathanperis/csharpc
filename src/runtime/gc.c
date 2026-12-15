@@ -559,7 +559,7 @@ static inline void arena_set_bit_atomic(uint64_t* bitmap, Chunk* c) {
         uint64_t bit = (uint64_t)1 << (idx & 63);
         uint64_t* w = &bitmap[idx >> 6];
         if (!(__atomic_load_n(w, __ATOMIC_RELAXED) & bit))
-            __atomic_fetch_or(w, bit, __ATOMIC_RELAXED);
+            __atomic_fetch_or(w, bit, __ATOMIC_RELEASE);
     }
 }
 
@@ -584,15 +584,15 @@ static inline void mark_card_atomic(Chunk* c, uintptr_t addr) {
     size_t card = (addr & (CHUNK_SIZE - 1)) >> CARD_SHIFT;
     uint64_t bit = (uint64_t)1 << (card & 63);
     uint64_t* word = &c->card_bits[card >> 6];
-    if (__atomic_load_n(word, __ATOMIC_ACQUIRE) & bit) return;
-    // Publish chunk-level dirty state before card_bits so mutators observing card_bits != 0
-    // with acquire ordering can skip mark_card_slow without racing STW scan_cards.
+    // Monotone card -> dirty -> arena_dirty publication so a STW clearing summaries+cards
+    // mid-update can never leave a stale card_bits bit with summary == 0.
+    if (!(__atomic_load_n(word, __ATOMIC_RELAXED) & bit))
+        __atomic_fetch_or(word, bit, __ATOMIC_RELAXED);
+    if (!__atomic_load_n(&c->dirty, __ATOMIC_RELAXED))
+        __atomic_store_n(&c->dirty, 1, __ATOMIC_RELEASE);
 #if CSRT_HAS_ARENA
     arena_set_bit_atomic(g.arena_dirty, c);
 #endif
-    if (!__atomic_load_n(&c->dirty, __ATOMIC_ACQUIRE))
-        __atomic_store_n(&c->dirty, 1, __ATOMIC_RELEASE);
-    __atomic_fetch_or(word, bit, __ATOMIC_RELEASE);
 }
 
 static inline void mark_cards_range_atomic(Chunk* c, size_t off_lo, size_t off_hi) {
@@ -600,11 +600,6 @@ static inline void mark_cards_range_atomic(Chunk* c, size_t off_lo, size_t off_h
     if (off_lo < CHUNK_HEADER) off_lo = CHUNK_HEADER;
     if (off_hi > CHUNK_SIZE) off_hi = CHUNK_SIZE;
     if (off_lo >= off_hi) return;
-#if CSRT_HAS_ARENA
-    arena_set_bit_atomic(g.arena_dirty, c);
-#endif
-    if (!__atomic_load_n(&c->dirty, __ATOMIC_ACQUIRE))
-        __atomic_store_n(&c->dirty, 1, __ATOMIC_RELEASE);
     size_t first = off_lo >> CARD_SHIFT;
     size_t last = (off_hi - 1) >> CARD_SHIFT;
     for (size_t w = first >> 6; w <= last >> 6; w++) {
@@ -612,8 +607,13 @@ static inline void mark_cards_range_atomic(Chunk* c, size_t off_lo, size_t off_h
         if (w == (first >> 6)) mask &= ~(uint64_t)0 << (first & 63);
         if (w == (last >> 6) && (last & 63) != 63) mask &= ((uint64_t)1 << ((last & 63) + 1)) - 1;
         if ((__atomic_load_n(&c->card_bits[w], __ATOMIC_RELAXED) & mask) != mask)
-            __atomic_fetch_or(&c->card_bits[w], mask, __ATOMIC_RELEASE);
+            __atomic_fetch_or(&c->card_bits[w], mask, __ATOMIC_RELAXED);
     }
+    if (!__atomic_load_n(&c->dirty, __ATOMIC_RELAXED))
+        __atomic_store_n(&c->dirty, 1, __ATOMIC_RELEASE);
+#if CSRT_HAS_ARENA
+    arena_set_bit_atomic(g.arena_dirty, c);
+#endif
 }
 
 /// Non-atomic card range mark (called under g.lock or with the world stopped).
@@ -669,11 +669,9 @@ CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_slow(v
         return;
     }
     size_t idx = (p >> LARGE_CARD_SHIFT) & LARGE_CARD_MASK;
-    if (!__atomic_load_n(&g_large_cards[idx], __ATOMIC_ACQUIRE)) {
-        if (!__atomic_load_n(&g.large_dirty, __ATOMIC_ACQUIRE))
-            __atomic_store_n(&g.large_dirty, true, __ATOMIC_RELEASE);
-        __atomic_store_n(&g_large_cards[idx], 1, __ATOMIC_RELEASE);
-    }
+    __atomic_store_n(&g_large_cards[idx], 1, __ATOMIC_RELAXED);
+    if (!__atomic_load_n(&g.large_dirty, __ATOMIC_RELAXED))
+        __atomic_store_n(&g.large_dirty, true, __ATOMIC_RELEASE);
 }
 
 CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_range_slow(uintptr_t lo, uintptr_t hi) {
@@ -690,9 +688,6 @@ CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_range_
         if (c->old) mark_cards_range_atomic(c, lo - base, hi - base);
         return;
     }
-    if (!__atomic_load_n(&g.large_dirty, __ATOMIC_ACQUIRE))
-        __atomic_store_n(&g.large_dirty, true, __ATOMIC_RELEASE);
-    __atomic_thread_fence(__ATOMIC_RELEASE);
     uintptr_t first = lo >> LARGE_CARD_SHIFT;
     uintptr_t last = (hi - 1) >> LARGE_CARD_SHIFT;
     if (last - first >= LARGE_CARD_MASK) {
@@ -702,6 +697,7 @@ CSRT_PRESERVE_MOST __attribute__((noinline, cold)) static void card_dirty_range_
         for (uintptr_t c = first; c <= last; c++)
             __atomic_store_n(&g_large_cards[c & LARGE_CARD_MASK], 1, __ATOMIC_RELAXED);
     }
+    __atomic_store_n(&g.large_dirty, true, __ATOMIC_RELEASE);
 }
 
 #if CSRT_HAS_ARENA
@@ -792,14 +788,20 @@ CSRT_PRESERVE_MOST __attribute__((noinline)) void csrt_gc_write(void** slot, voi
             if (__builtin_expect(soff < used, 1)) {
                 Chunk* sc = (Chunk*)((uintptr_t)slot & ~(CHUNK_SIZE - 1));
                 if (__builtin_expect(__atomic_load_n(&sc->old, __ATOMIC_RELAXED), 0)) {
+                    size_t chunk_idx = soff >> CHUNK_SHIFT;
                     size_t card = ((uintptr_t)slot & (CHUNK_SIZE - 1)) >> CARD_SHIFT;
                     uint64_t bit = (uint64_t)1 << (card & 63);
-                    if (__builtin_expect(!(__atomic_load_n(&sc->card_bits[card >> 6], __ATOMIC_ACQUIRE) & bit), 0))
+                    if (__builtin_expect(
+                            !(__atomic_load_n(&g.arena_dirty[chunk_idx >> 6], __ATOMIC_ACQUIRE) & ((uint64_t)1 << (chunk_idx & 63)))
+                            || !__atomic_load_n(&sc->dirty, __ATOMIC_ACQUIRE)
+                            || !(__atomic_load_n(&sc->card_bits[card >> 6], __ATOMIC_RELAXED) & bit), 0))
                         mark_card_slow(slot);
                 }
             } else {
-                if (__builtin_expect(__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE), 0)
-                    || __builtin_expect(!__atomic_load_n(&g_large_cards[((uintptr_t)slot >> LARGE_CARD_SHIFT) & LARGE_CARD_MASK], __ATOMIC_ACQUIRE), 0))
+                if (__builtin_expect(
+                        __atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE)
+                        || !__atomic_load_n(&g.large_dirty, __ATOMIC_ACQUIRE)
+                        || !__atomic_load_n(&g_large_cards[((uintptr_t)slot >> LARGE_CARD_SHIFT) & LARGE_CARD_MASK], __ATOMIC_RELAXED), 0))
                     card_dirty_slow(slot);
             }
         }
