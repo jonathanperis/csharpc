@@ -2145,6 +2145,7 @@ __attribute__((noinline, cold)) CSRT_MINSIZE static Chunk* find_overflow_chunk(u
 
 /// If `word` points into a live, unmarked heap object, marks it and queues it for scanning.
 static inline __attribute__((always_inline)) void mark_candidate(uintptr_t word) {
+    if (!word) return;
 #if CSRT_HAS_ARENA
 #if CSRT_HAS_CONCURRENT
     uintptr_t used = __atomic_load_n(&g.arena_used, __ATOMIC_ACQUIRE);
