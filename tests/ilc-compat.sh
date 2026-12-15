@@ -566,10 +566,13 @@ CS
     fail=$((fail + 1))
   fi
 
-  if "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/nlib/obj/Release/net11.0/NLib.dll" \
+  nlib_static="libNLib.a"
+  [[ $HOST_OS == windows ]] && nlib_static="NLib.lib"
+  ar_tool="ar"; command -v llvm-ar > /dev/null 2>&1 && ar_tool="llvm-ar"
+  if "$DOTNET" "$CSHARPC_DLL" --ilc "$(native_path "$WORK/nlib/obj/Release/net11.0/NLib.dll")" \
        --nativelib:static --export-unmanaged-entrypoints \
-       -o:"$WORK/nlib/libNLib.a" > "$WORK/nlib-static.log" 2>&1 \
-     && ar t "$WORK/nlib/libNLib.a" | grep -q '\.o'; then
+       -o:"$(native_path "$WORK/nlib/$nlib_static")" > "$WORK/nlib-static.log" 2>&1 \
+     && "$ar_tool" t "$WORK/nlib/$nlib_static" | grep -Eq '\.(o|obj)\r?$'; then
     echo "PASS ilc --nativelib:static"
     pass=$((pass + 1))
   else
