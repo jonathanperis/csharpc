@@ -75,7 +75,7 @@ public sealed partial class ModuleCodeGen
 
     /// <summary>Stack-trace recording (docs/adr/0012-stack-traces.md); null when the program never looks at one.</summary>
     public StackTraceInfo? StackTraces { get; init; }
-    /// <summary>True when stack traces were explicitly disabled (<c>--nostacktracedata</c> / <c>--stacktracedata:none</c>).</summary>
+    /// <summary>True when stack traces were explicitly disabled (<c>StackTraceSupport=false</c>, <c>--nostacktracedata</c>, or <c>--stacktracedata:none</c>).</summary>
     public bool StackTracesSuppressed { get; init; }
     /// <summary>--shared-generics (ADR 0026): set, but nothing depends on it until the steps that share code land.</summary>
     public bool SharedGenerics { get; init; }

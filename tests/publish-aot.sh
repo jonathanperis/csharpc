@@ -590,7 +590,7 @@ CS
 
     pkgs_win="$(win_path "$WORK/nuget/pkgs")"
     feed_win="$(win_path "$WORK/nuget/feed")"
-    cache_win="$(win_path "$HOME/.nuget/packages")"
+    cache_win="$(win_path "${NUGET_PACKAGES:-$HOME/.nuget/packages}")"
     if "$DOTNET" restore "$WORK/nuget/app/NugetPublishAot.csproj" \
         --configfile "$(win_path "$WORK/nuget/nuget.config")" \
         -r "$RID" -p:RestorePackagesPath="$pkgs_win" \

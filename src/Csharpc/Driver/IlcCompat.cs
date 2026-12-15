@@ -401,26 +401,32 @@ public static class IlcCompat
                 case "-O" or "--optimize":
                     RejectValue();
                     o.OptLevel = 2;
+                    o.SizeLevel = 0;
+                    o.OptLevelExplicit = true;
                     break;
                 case "--Os" or "--optimize-space":
                     RejectValue();
                     o.OptLevel = 2;
                     o.SizeLevel = 1;
+                    o.OptLevelExplicit = true;
                     break;
                 case "--Ot" or "--optimize-time":
                     RejectValue();
                     o.OptLevel = 2;
                     o.SizeLevel = 0;
+                    o.OptLevelExplicit = true;
                     break;
                 case "-O0" or "-O1" or "-O2" or "-O3":
                     RejectValue();
                     o.OptLevel = name[2] - '0';
                     o.SizeLevel = 0;
+                    o.OptLevelExplicit = true;
                     break;
                 case "-Os" or "-Oz":
                     RejectValue();
                     o.OptLevel = 2;
                     o.SizeLevel = name == "-Os" ? 1 : 2;
+                    o.OptLevelExplicit = true;
                     break;
                 case "-g" or "--debug" or "--gdwarf-5":
                     RejectValue();
@@ -745,124 +751,13 @@ public static class IlcCompat
 
     private static void ApplyInstructionSet(CompilerOptions options, string instructionSet, string triple)
     {
-        var isArm64 = triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal);
-        var isWasm = TargetMachine.IsWasmTriple(triple);
-        var isX64 = !isArm64 && !isWasm;
-
-        var features = new List<string>();
-        if (!string.IsNullOrEmpty(options.Features))
-            features.AddRange(options.Features.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-
-        foreach (var raw in instructionSet.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var disabled = raw.StartsWith('-');
-            var token = (disabled ? raw[1..] : raw).ToLowerInvariant();
-            if (token.Length == 0) continue;
-
-            if (token == "optimistic") continue; // csharpc manages runtime ISA probing directly
-            if (token == "base")
-            {
-                if (disabled) throw new InvalidOperationException($"instruction set '{raw}' cannot be disabled");
-                options.Cpu = isX64 ? "x86-64-v2" : "generic";
-                continue;
-            }
-            if (token is "vectort128" or "vectort256" or "vectort512") continue;
-
-            if (!disabled && token == "native")
-            {
-                options.Cpu = "native";
-                continue;
-            }
-            if (!disabled && token is "x86-64-v2" or "x86-64-v3" or "x86-64-v4")
-            {
-                if (!isX64) throw new InvalidOperationException($"instruction set '{raw}' is not valid for target '{triple}'");
-                options.Cpu = token;
-                continue;
-            }
-            if (!disabled && token is "apple-m1" or "apple-m2" or "apple-m3" or "apple-m4" or "apple-m5")
-            {
-                if (!isArm64) throw new InvalidOperationException($"instruction set '{raw}' is not valid for target '{triple}'");
-                // LLVM 18 accepts up to apple-m3 directly.
-                options.Cpu = token is "apple-m4" or "apple-m5" ? "apple-m3" : token;
-                continue;
-            }
-            if (!disabled && token.StartsWith("armv8", StringComparison.Ordinal) && token.EndsWith("-a", StringComparison.Ordinal))
-            {
-                if (!isArm64) throw new InvalidOperationException($"instruction set '{raw}' is not valid for target '{triple}'");
-                options.Cpu ??= "generic";
-                var llvmVer = token == "armv8-a" ? "v8a" : token[3..^2] + "a"; // armv8.2-a -> v8.2a
-                features.Add("+" + llvmVer);
-                continue;
-            }
-
-            var prefix = disabled ? "-" : "+";
-            string[] mapped = isWasm
-                ? token switch
-                {
-                    "simd128" => ["simd128"],
-                    _ => throw new InvalidOperationException($"unknown or unsupported wasm instruction set '{raw}'"),
-                }
-                : isArm64
-                ? token switch
-                {
-                    "neon" => ["neon"],
-                    "aes" => ["aes"],
-                    "crc" => ["crc"],
-                    "crypto" => ["crypto"],
-                    "dotprod" => ["dotprod"],
-                    "rdma" => ["rdm"],
-                    "fp16" => ["fullfp16"],
-                    "sha1" or "sha2" => ["sha2"],
-                    "sha3" => ["sha3"],
-                    "lse" => ["lse"],
-                    "rcpc" => ["rcpc"],
-                    "rcpc2" => ["rcpc-immo"],
-                    "sve" => ["sve"],
-                    "sve2" => ["sve2"],
-                    "sm4" => ["sm4"],
-                    "sve_aes" => ["sve2-aes"],
-                    "sve_sha3" => ["sve2-sha3"],
-                    "sve_sm4" => ["sve2-sm4"],
-                    "cssc" => ["cssc"],
-                    _ => throw new InvalidOperationException($"unknown or unsupported arm64 instruction set '{raw}'"),
-                }
-                : token switch
-                {
-                    "sse" => ["sse"],
-                    "sse2" => ["sse2"],
-                    "sse3" => ["sse3"],
-                    "ssse3" => ["ssse3"],
-                    "sse41" or "sse4.1" => ["sse4.1"],
-                    "sse42" or "sse4.2" => ["sse4.2"],
-                    "popcnt" => ["popcnt"],
-                    "lzcnt" => ["lzcnt"],
-                    "bmi" or "bmi1" => ["bmi"],
-                    "bmi2" => ["bmi2"],
-                    "fma" => ["fma"],
-                    "avx" => ["avx"],
-                    "avx2" => ["avx2"],
-                    "avx512" => ["avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl"],
-                    "avx512v2" => ["avx512vbmi", "avx512vbmi2", "avx512ifma", "avx512vnni", "avx512bitalg", "avx512vpopcntdq"],
-                    "avx512v3" => ["avx512bf16", "avx512fp16"],
-                    "avx10v1" => ["avx10.1-256"],
-                    "avx512vp2intersect" => ["avx512vp2intersect"],
-                    "avxifma" => ["avxifma"],
-                    "avxvnni" => ["avxvnni"],
-                    "avxvnniint" => ["avxvnniint8"],
-                    "aes" => ["aes"],
-                    "pclmul" => ["pclmul"],
-                    "gfni" => ["gfni"],
-                    "sha" => ["sha"],
-                    "waitpkg" => ["waitpkg"],
-                    "x86serialize" => ["serialize"],
-                    _ => throw new InvalidOperationException($"unknown or unsupported x64 instruction set '{raw}'"),
-                };
-
-            foreach (var f in mapped) features.Add(prefix + f);
-        }
-
-        options.Cpu ??= isX64 ? "x86-64-v2" : "generic";
-        if (features.Count > 0) options.Features = string.Join(',', features);
+        if (!InstructionSet.TryResolve(instructionSet, triple, out var cpu, out var features, out var optimistic, out var error, out var explicitCpu))
+            throw new InvalidOperationException(error);
+        if (cpu is not null)
+            options.Cpu = explicitCpu ? cpu : options.Cpu ?? cpu;
+        if (!string.IsNullOrEmpty(features))
+            options.Features = string.IsNullOrEmpty(options.Features) ? features : $"{options.Features},{features}";
+        options.OptimisticIsa = optimistic;
     }
 
     private static void RouteReferences(List<string> rawReferences, string mainAssemblyFullPath, CompilerOptions options)

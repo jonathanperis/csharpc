@@ -598,7 +598,7 @@ if "$DOTNET" build "$WORK/st/St.csproj" -c Release -v quiet -nologo > "$WORK/st.
         --feature:System.Diagnostics.StackTrace.IsSupported=false \
         -o:"$WORK/st/St.o" \
         -o:"$WORK/st/St$EXE_SUFFIX" --emit:exe > "$WORK/st.log" 2>&1 \
-   && [[ "$("$WORK/st/St$EXE_SUFFIX")" == "False:st-off" ]]; then
+   && [[ "$("$WORK/st/St$EXE_SUFFIX" | tr -d '\r')" == "False:st-off" ]]; then
   echo "PASS ilc framework DirectPInvoke + output override + StackTrace.IsSupported=false"
   pass=$((pass + 1))
 else

@@ -5,10 +5,9 @@
     <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == '' and '$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</CsharpcDotnetHost>
     <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == ''">dotnet</CsharpcDotnetHost>
     <!-- -c passes the configuration's #if symbols; Debug builds are also unoptimized with DWARF (-O0 -g),
-         everything else -O2. Extra flags via CsharpcArgs, e.g. -O3. -->
+         other configurations use csharpc's default (-O2, or -Os when OptimizationPreference=Size). Extra flags via CsharpcArgs, e.g. -O3. -->
     <CsharpcConfiguration Condition="'$(CsharpcConfiguration)' == ''">$(Configuration)</CsharpcConfiguration>
     <_CsharpcConfigurationFlags Condition="'$(CsharpcConfiguration)' == 'Debug'">-O0 -g</_CsharpcConfigurationFlags>
-    <_CsharpcConfigurationFlags Condition="'$(CsharpcConfiguration)' != 'Debug'">-O2</_CsharpcConfigurationFlags>
     <!-- Windows executables end in .exe: the target's (a win-* RuntimeIdentifier), else the host's. -->
     <_CsharpcExeSuffix Condition="'$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('win-'))">.exe</_CsharpcExeSuffix>
     <_CsharpcExeSuffix Condition="'$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT'">.exe</_CsharpcExeSuffix>
@@ -63,6 +62,17 @@
     <Error Condition="!Exists('$(CsharpcCompilerPath)')" Text="csharpc compiler not found at '$(CsharpcCompilerPath)'. Set CsharpcCompilerPath." />
     <Error Condition="'$(_CsharpcUnsupportedRid)' == 'true'"
            Text="RuntimeIdentifier '$(RuntimeIdentifier)' is not supported by csharpc yet (supported: linux-x64, linux-arm64, osx-arm64, win-x64)." />
+    <PropertyGroup Condition="'$(_CsharpcPropertiesForwarded)' != 'true'">
+      <_CsharpcPropertiesForwarded>true</_CsharpcPropertiesForwarded>
+      <_CsharpcCommand Condition="'$(NativeLib)' != ''">$(_CsharpcCommand) -p:NativeLib=$(NativeLib)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(OptimizationPreference)' != ''">$(_CsharpcCommand) -p:OptimizationPreference=$(OptimizationPreference)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(IlcInstructionSet)' != ''">$(_CsharpcCommand) -p:IlcInstructionSet=&quot;$([System.String]::Copy('$(IlcInstructionSet)').Replace(',', '%2C'))&quot;</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(StackTraceSupport)' != ''">$(_CsharpcCommand) -p:StackTraceSupport=$(StackTraceSupport)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(StripSymbols)' != ''">$(_CsharpcCommand) -p:StripSymbols=$(StripSymbols)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(IlcFrameworkNativePath)' != ''">$(_CsharpcCommand) -p:IlcFrameworkNativePath=&quot;$([System.IO.Path]::TrimEndingDirectorySeparator('$(IlcFrameworkNativePath)'))&quot;</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(AutoreleasePoolSupport)' != ''">$(_CsharpcCommand) -p:AutoreleasePoolSupport=$(AutoreleasePoolSupport)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(IlcExportUnmanagedEntrypoints)' != ''">$(_CsharpcCommand) -p:IlcExportUnmanagedEntrypoints=$(IlcExportUnmanagedEntrypoints)</_CsharpcCommand>
+    </PropertyGroup>
   </Target>
 
   <!-- dotnet build -p:UseCsharpc=true (libraries are skipped: their sources are folded into the
