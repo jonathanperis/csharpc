@@ -1,255 +1,117 @@
 # 06 — Roadmap
 
-> **At a Glance** · Legend: ✅ supported (differential-tested against .NET 11) · 🟡 partial · ⬜ planned · ❌ out of scope (NativeAOT limit)
-> - **Bar:** **100 %** of the 195-program conformance corpus ([09-conformance.md](09-conformance.md)) with zero
->   wrong outputs, plus 997 differential samples (`tests/samples/`) at `-O0`/`-O2` across 5 CI platforms
->   ([05-testing.md](05-testing.md)).
-> - **Order:** M0–M6 (done) -> **M7 CLI TechEmpower** (awaiting sign-off) -> **M8 dotnet fork** -> **M9
+> **North Star** · **Security > Speed > Size** · Behaviour byte-identical to .NET 11 (`195` conformance 1 +
+> `258` conformance 2 + `997` differential samples at `-O0`/`-O2` across 5 CI platforms).
+> - **Order:** `M0–M6 done` -> **M7 CLI TechEmpower (awaiting sign-off)** -> **M8 dotnet fork** -> **M9
 >   TechEmpower via fork**.
+
+<a id="standing-goal-better-than-net-in-every-area-always"></a>
 
 ## Milestone status
 
 **A milestone is done only when none of its bullets is open.**
 
-| Milestone | Status | Current evidence & open scope |
+| Milestone | Status | Evidence & current gate |
 |---|---|---|
-| M0 Spike | ✅ done | Roslyn CFG -> LLVM IR lowering, `csrt` runtime, differential harness |
-| M1 Real programs | ✅ done | Structs, generics, exceptions, async/iterators, GC, threads, DWARF, MSBuild integration |
-| M2 Library in C# | ✅ done | Framework-IL flips complete across Linux, macOS, Windows ([ADR 0023](adr/0023-framework-il-first.md)), incl. Windows Pipes/Process (`#679`–`#682`); WASI keeps documented crypto/TLS/process limits |
-| M3 Platforms | ✅ done | Five green CI gates: `linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`, `wasm32-wasi` |
-| M4 Real-world validation | ✅ done | **247/249 (99.2 %)** NativeAOT parity (2026-12-06); remaining 2 fixed on `main` (`#657`, `#658`), 0 wrong outputs |
-| M5 Binary packages & program as IL | ✅ done | `csharpc app.dll` / `--via-il` pass full suite; `-g` PDBs, `calli`, RID assets; `#146` closed, `#168` decided |
-| <a id="m6--bootstrapping"></a>M6 Bootstrapping | ✅ done | Self-compiles at `-O0` (`4:25 / 11.64 GB`) and `-O2` (`14:49 / 11.80 GB`, `3.09x` faster than ADR 0026 baseline); nightly native suite green (`#93`, `#422`, `#613`, `#665`, `#667`, `#675` closed) |
-| M7 TechEmpower (CLI) | 🟡 open | `main` `df76a1eb` (2026-12-14, run `49183981119`): **203 better, 237 ties, 16 worse** of 456 metrics vs NativeAOT (**96.5 %** beating/tying); awaiting sign-off before M8 |
-| M8 The dotnet fork | ⬜ not started | Place csharpc behind `dotnet publish -p:PublishAot=true`; pass dotnet AOT test suites |
-| M9 TechEmpower via fork | ⬜ not started | Finish line: repeat M7 TechEmpower win through `dotnet publish -p:PublishAot=true` |
+| M0–M1 Core & real apps | done | Roslyn CFG -> LLVM IR, `csrt` runtime, structs/generics/EH/async/GC/DWARF, MSBuild integration |
+| M2 Library in C# | done | Framework-IL flips complete across Linux, macOS, Windows ([ADR 0023](adr/0023-framework-il-first.md)) |
+| M3 Platforms | done | Five green CI gates: `linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`, `wasm32-wasi` |
+| M4 Real-world validation | done | **247/249 (99.2 %)** NativeAOT parity (2026-12-06); remaining 2 fixed on `main` (`#657`, `#658`), 0 wrong outputs |
+| M5 Binary pkgs & IL input | done | `csharpc app.dll` / `--via-il` pass full suite; `-g` PDBs, `calli`, RID assets; `#168` diagnostic boundaries |
+| <a id="m6--bootstrapping"></a>M6 Bootstrapping | done | Hosts Roslyn (`IlRoslynHostApp`); self-compiles at `-O0` (`4:25 / 11.64 GB`) and `-O2` (`14:49 / 11.80 GB`, `3.09x` speedup); nightly native suite green |
+| M7 TechEmpower (CLI) | open | `main` `df76a1eb` (2026-12-14): **203 better, 237 ties, 16 worse** of 456 vs NativeAOT (**96.5 %**); post-snapshot Tier-1 speedups (`#890`–`#894`, `#900`–`#902`) landed; awaiting sign-off |
+| M8 The dotnet fork | next | Place csharpc behind `dotnet publish -p:PublishAot=true`; pass dotnet NativeAOT test suites |
+| M9 Finish line | planned | Repeat M7 TechEmpower win through `dotnet publish -p:PublishAot=true` on the M8 fork |
 
-## Feature-support matrix
+## Capability matrix
 
-### Program structure
+Legend: `Supported` (differential-tested against .NET 11) · `Partial` (closed-world / OS boundary) · `Out of scope` (NativeAOT limit)
 
-| Feature | Status | Notes |
+| Area | Status | Support & explicit diagnostic boundaries |
 |---|---|---|
-| Top-level statements, `Main` (`void`/`int`, `async Task`) | ✅ | |
-| Namespaces, nested/partial types & members | ✅ | |
-| Multi-file, `.csproj`, `ProjectReference`, `#:property` apps | ✅ | Whole-program; per-project source generators run on each project's compilation ([08-drop-in.md](08-drop-in.md)) |
-| `dotnet build -p:UseCsharpc=true` / `PublishCsharpc=true` | ✅ | `Csharpc.Sdk` package |
-| Binary inputs (`-r X.dll`, `<Reference>`, `PackageReference`) | ✅ | IL front-end complete except `TypedReference`/`arglist`, `jmp`, `ckfinite` (`#168`); RID-specific assemblies & native assets selected |
-| Program as IL (`csharpc app.dll`) | ✅ | Passes `tests/run.sh --via-il` (`tests/il-main-known-failures.txt` is empty) |
+| Program entry & builds | Supported | Top-level/`Main`/`async Task Main`, multi-file, `.csproj`, `ProjectReference` source generators, `#:property`, `Csharpc.Sdk` |
+| Binary & IL input | Supported | `-r X.dll`, `PackageReference`, RID assets, `csharpc app.dll` (`--via-il`); `TypedReference`/`arglist`/`jmp`/`ckfinite` stay diagnostics |
+| Primitives, structs & tuples | Supported | All primitives, `decimal`, `BigInteger`, `Int128`, `Half`, `DateTime`/`TimeSpan`, `readonly`/`ref struct`, records, flat tuples, C# 14 extensions |
+| Strings & globalization | Supported | `StringBuilder` (CoreLib IL), ICU culture behavior ([19-globalization.md](19-globalization.md)); no Win32 NLS |
+| Generics & `dynamic` | Supported | Reference generics shared canonically by default ([ADR 0026](adr/0026-shared-generics.md)); value types monomorphized; compile-time `dynamic` ([ADR 0019](adr/0019-dynamic.md)) |
+| Delegates, unsafe & `calli` | Supported | Lambdas, closures, events, pointers, `fixed`, `stackalloc`, `Span<T>`/`Memory<T>`, managed/unmanaged `delegate*`/`calli` |
+| Control flow, EH & stack traces | Partial | Loops, patterns (slice on arrays/strings/spans), Itanium EH + filters; user/IL stack traces exact (`CSLLVM0006` on corelib internals) |
+| Async, iterators & LINQ | Supported | `yield`, `async`/`await`, `await foreach` (LLVM coroutines), `TaskCompletionSource`, framework `System.Linq` & interpreted `System.Linq.Expressions` |
+| GC & finalizers | Supported | Conservative non-moving STW mark-sweep, finalizers + `ObjectiveCMarshal` ([ADR 0021](adr/0021-finalizers.md)); opt-in `--gc-concurrent` & `--gc-nursery` |
+| Threading & sync | Supported | `Thread`, `Monitor`, `Interlocked`, `Parallel`, thread pool, `WaitHandle` (`EventMultiWaiter`); cross-process named `Mutex` stays a diagnostic |
+| Reflection (supported closure) | Partial | `Type` predicates/generics/`Assembly`, members, `Invoke`, `CreateDelegate`, closed-world `MakeGenericType`, `[Nullable]` for annotated/constant `typeof(C)` flows |
+| Reflection (explicit limits) | Partial | `NotSupportedException` for unreached types (`obj.GetType()`), non-public ref-assembly fields, fixed/ref fields, `FieldHandle`, `MakeByRefType`, `Reflection.Emit` |
+| Debug info | Supported | `-g` DWARF for source and portable PDBs ([13-debugging.md](13-debugging.md#from-the-assemblys-pdb)) |
+| Collections, Regex & JSON | Supported | Framework IL (`System.Collections*`, `Regex` incl. `[GeneratedRegex]`, `System.Text.Json` source-gen default; reflection JSON opt-in like NativeAOT) |
+| File I/O, sockets & `HttpClient` | Supported | Framework `System.IO`, epoll/kqueue/IOCP sockets, HTTP/1.1, system proxies, gzip/deflate/brotli ([16-interop-io.md](16-interop-io.md)) |
+| TLS & X.509 (`https://`) | Partial | Framework IL over OpenSSL 3 (Linux), Apple shim (macOS), SChannel/CNG (Windows); WASI throws `PlatformNotSupportedException` ([ADR 0022](adr/0022-tls.md)) |
 
-### Types
-
-| Feature | Status | Notes |
-|---|---|---|
-| Primitives, enums (`ToString`), `Nullable<T>`, arrays, `Index`/`Range` | ✅ | Lifted operators and three-valued `bool?` included |
-| `decimal`, `DateTime`, `TimeSpan`, `BigInteger`, `Half`, `Int128`/`UInt128` | ✅ | Formatting/parsing from CoreLib `System.Number` IL (`#426`); `BigInteger` from framework IL (`#423`) |
-| Strings, `StringBuilder`, `char`, `CultureInfo`/ICU | ✅ | Chunked `StringBuilder` and .NET ICU behavior ([19-globalization.md](19-globalization.md)); no Win32 NLS |
-| Classes, structs, `readonly`/`ref struct`, records, primary ctors, `required`/`init`/`field` | ✅ | Synthesized record members generated by csharpc |
-| Tuples & deconstruction | ✅ | Stored flat regardless of arity; IL `ldflda` on `Rest` where layouts match (diagnostic otherwise) |
-| Anonymous types, interfaces, default methods, static abstract members | ✅ | |
-| Generics (types, methods, constraints, generic math, variance) | ✅ | Canonical sharing for reference types on by default ([ADR 0026](adr/0026-shared-generics.md), `--no-shared-generics` opt-out); value types monomorphized |
-| Delegates, lambdas, closures, events, pointers, `fixed`, `stackalloc`, `calli` | ✅ | Managed and unmanaged function pointers follow platform C ABI (M5) |
-| `Span<T>`, `ReadOnlySpan<T>`, `Memory<T>`, UTF-8 literals | ✅ | |
-| `dynamic` | ✅ | Compile-time speculative binding with Roslyn + `ExpandoObject`/`DynamicObject` ([ADR 0019](adr/0019-dynamic.md)); source & IL |
-
-### Statements and expressions
-
-| Feature | Status | Notes |
-|---|---|---|
-| Control flow, `checked`/`unchecked`, `using`, `lock`, C# 14 extension members | ✅ | Real monitors for `lock` |
-| Patterns (type, constant, relational, logical, property, positional, list, `var`) | ✅ | List slices `.. var rest` on arrays, strings, spans; explicit diagnostic on other types |
-| `try`/`catch`/`finally`, filters, rethrow, custom exceptions | ✅ | Itanium EH |
-| `Exception.StackTrace` & `ToString()` | 🟡 | User & IL frames exact incl. async/inlining ([ADR 0012](adr/0012-stack-traces.md)); corelib BCL frames limited to common members (`CSLLVM0006`) |
-| `yield`, `async`/`await`, `await foreach`, `TaskCompletionSource`, cancellation | ✅ | LLVM coroutines |
-| Initializers, collection expressions, interpolation, composite formatting | ✅ | Culture-aware & `FormattableString` |
-| LINQ & expression trees | ✅ | Framework `System.Linq` & `System.Linq.Expressions` IL (interpreted as in NativeAOT, [18-compatibility.md](18-compatibility.md#expression-trees)) |
-
-### Semantics and runtime
-
-| Feature | Status | Notes |
-|---|---|---|
-| Garbage collection | ✅ | Conservative non-moving STW mark-sweep; opt-in `--gc-concurrent` ([ADR 0020](adr/0020-concurrent-marking.md)) and `--gc-nursery` ([ADR 0004](adr/0004-memory-management.md)) |
-| Finalizers | ✅ | User `~T()` / IL `Finalize`, `SuppressFinalize`/`ReRegisterForFinalize`/`WaitForPendingFinalizers`, resurrection ([ADR 0021](adr/0021-finalizers.md)) |
-| Multithreading (`Thread`, `Monitor`, `Interlocked`, `Parallel`, pool, wait handles) | ✅ | Process-local `Mutex`/`Semaphore`; cross-process named mutex stays an explicit diagnostic ([14-threading.md](14-threading.md)) |
-| Unhandled exceptions & lazy static initialization | ✅ | Exit `134`; CoreCLR init triggers and `TypeInitializationException` |
-| Reflection: static metadata & invocation | 🟡 | `GetType()`, `typeof`, `System.Type` predicates/generics/`Assembly`, ctors, methods, properties, events, fields (`GetValue`/`SetValue`), `Invoke`, `CreateDelegate`, closed-world `MakeGenericType` ([12-corelib.md](12-corelib.md#type-metadata-systemtype-reflection), [ADR 0018](adr/0018-reflection-metadata.md)) |
-| Reflection: `[Nullable]` metadata & discovery flow | 🟡 | `[Nullable]`/`[NullableContext]` emitted for `[DynamicallyAccessedMembers]` and constant `typeof(C)` local/member flows |
-| Reflection: explicit `NotSupportedException` limits | 🟡 | Unreachable runtime types (`obj.GetType()`, unannotated params, IL lambda-captured locals), non-public ref-assembly fields, fixed buffers/ref fields, unmodeled `[Nullable]` shapes (records, delegates, indexers, constraints), struct event fields, `FieldHandle`, `MakeByRefType`, `Reflection.Emit` |
-| Debug info (DWARF, gdb/lldb) | ✅ | `-g`; reads portable PDBs for IL assemblies ([13-debugging.md](13-debugging.md#from-the-assemblys-pdb)) |
-
-### Library (BCL)
-
-| Area | Status | Notes |
-|---|---|---|
-| `Console`, `Math`, `MathF`, `Environment`, `GC`, generic-math floats | ✅ | `MathF` and `IFloatingPointIeee754<T>` bit-identical on the same libm |
-| Reflection handles & nested types (`RuntimeTypeHandle`, `GetMember`) | 🟡 | Nested types kept for `[DynamicallyAccessedMembers(PublicNestedTypes \| NonPublicNestedTypes)]`; runtime `RunClassConstructor` stays a diagnostic |
-| Formatting/parsing, `System.Collections.*`, `System.Linq`, `Regex`, `System.Text.Json` | ✅ | Compiled from framework IL; `[GeneratedRegex]` and source-gen JSON on by default (reflection JSON off by default like NativeAOT) |
-| `Task`, `TaskFactory`, `EventSource`/`EventListener` | ✅ | [10-async.md](10-async.md), [12-corelib.md](12-corelib.md) |
-| File I/O, sockets (epoll/kqueue/IOCP), `HttpClient` | ✅ | HTTP/1.1, system proxies, gzip/deflate/brotli ([16-interop-io.md](16-interop-io.md)) |
-| TLS (`SslStream`, X.509, `https://`) | 🟡 | Framework IL over OpenSSL 3 (Linux), Security.framework (macOS), SChannel/CNG (Windows); WASI throws `PlatformNotSupportedException` ([ADR 0022](adr/0022-tls.md)) |
-
-## Standing goal: better than .NET in every area, always
-
-Every milestone is held to this bar; regressions in security, speed, or size are treated like wrong-output bugs.
-
-1. **Drop-in NativeAOT parity:** 100 % parity with `PublishAot` ([ADR 0016](adr/0016-nativeaot-parity-and-end-state.md));
-   unsupported dynamic features (e.g. `Reflection.Emit`, runtime assembly loading) fail with explicit
-   diagnostics rather than guessing.
-2. **Safer (1st priority):** Hardening on by default ([17-security.md](17-security.md)); framework-IL moves
-   preserve shadow guards. Semantic checks (bounds, casts, covariance) are never dropped.
-3. **Faster (2nd priority):** Beat NativeAOT and JIT across throughput, startup, and compile time
-   ([benchmarks/RESULTS.md](../benchmarks/RESULTS.md)). Open gaps: `asyncfanout` (x86-64/arm64),
-   `fileio`/`quicksort`/`shapes`/`spectralnorm` (arm64), and compile time on async/generic/culture-heavy
-   apps (Compatibility median `8.9 vs 6.5 s`; culture adds `3–4 s` compile, `~85–210 KiB`, and `~3.5–5 ms`
-   ICU probe).
-4. **Smaller (3rd priority):** Pay-for-play whole-program linking; security or measured speed gains may cost
-   size (documented in commits/budgets), never vice versa. macOS binaries carry a ~50 KiB floor (three
-   16 KiB-page segments).
-
-## Milestones (M7–M9 & deliverables)
+## Standing gates (M7–M9 & deliverables)
 
 ### M7 — TechEmpower: the csharpc CLI beats NativeAOT
-**Status:** 🟡 open (un-held after M1–M6 closed; awaiting owner sign-off).
 
-Standalone `csharpc` builds TechEmpower's unmodified ASP.NET Core `Platform` entry
-(`benchmarks/techempower/harness.py`, `TechEmpower` CI workflow; `frameworks/CSharp/aspnetcore/src/Platform`
-at `57d92fb`, updated to `net11.0`) from the same IL as NativeAOT against PostgreSQL. Every build must pass
-TechEmpower's verification (`tfb_verify.py` + `pg_stat_statements`) and produce normalized transcripts
-identical to NativeAOT and the JIT across all 7 test types / 37 load levels (**456 metrics**, 3 alternating
-rounds on 4-vCPU runners).
+**Status:** open (awaiting owner sign-off). Builds TechEmpower's unmodified ASP.NET Core `Platform` entry
+(`benchmarks/techempower/harness.py`, `TechEmpower` workflow; `57d92fb`, `net11.0`) from the same IL as
+NativeAOT against PostgreSQL across 7 test types / 37 load levels (**456 metrics**), verified byte-identically
+via `tfb_verify.py` (`pg_stat_statements`).
 
 - **Latest verified `main` run (`df76a1eb`, 2026-12-14, run `49183981119`):** **203 better, 237 ties, 16 worse**
-  of 456 metrics (**96.5 %** beating/tying NativeAOT), 0 errors at all 37 levels, byte-identical normalized
-  transcripts.
-  - **0 worse on 4 of 7 workloads:** `Plaintext` (`25 better, 24 ties, 0 worse`, `2.69M vs 2.59M req/s`),
-    `JSON` (`22 better, 51 ties, 0 worse`), `Multiple queries` (`35 better, 26 ties, 0 worse`, `+5–7 %` RPS),
-    `Data updates` (`14 better, 47 ties, 0 worse`). Peak RSS `1.6×–11×` lower across every level.
-  - **Deployment (3 better, 1 tie, 1 worse):** Start-up `343 vs 551 ms` (`1.61×` faster), binary `15.94 vs
-    16.18 MiB`, container `32.22 vs 32.47 MiB`, idle RSS tie (`38.1 vs 37.7 MiB`), build time `76 vs 25 s`
-    (cut from `98 s`).
-  - **Remaining 15 runtime worse cells:** 10 narrow `p90`/`p99` cells (`Single query` 7 at `+0.05–0.27 ms`
-    while RPS wins `+6 %`; `Fortunes` 3 at `+0.05–0.23 ms`), 1 `Fortunes 512` RPS cell (`-1.9 %` while `p99`
-    wins `12.62 vs 14.66 ms`), and 4 `Cached queries` `p99`/`stdev` cells.
-- **Post-`df76a1eb` Tier-1 speedups landed on `main`:** `#890`–`#894`, `#900`–`#902` (PRs `#895`–`#899`,
-  `#903`–`#905`) covering SIMD `Span`/`SearchValues`, inline sealed `isinst`/`castclass` checks, multi-waiter
-  `WaitHandle` wakeups, nursery `GC.Collect(0)`, 64 KiB GC small-object classes, and inline nursery write
-  barriers.
-- **Opt-in GC collectors:** `--gc-concurrent` ([ADR 0020](adr/0020-concurrent-marking.md)) and
-  `--gc-nursery` (`1.3×–4.4×` faster and `3.2×–11.5×` lower pauses on `gclatency.cs`) stay non-default
-  because barrier overhead (`-8–10 %` on JSON/Plaintext) and binary growth (`16.22–16.49 vs 16.18 MiB`) trail
-  the barrier-free collector on TechEmpower.
+  of 456 metrics vs NativeAOT (**96.5 %** beating/tying), 0 errors across all 37 levels, `1.6×–11×` lower peak
+  RSS, and 0 worse metrics on `Plaintext` (`2.69M vs 2.59M req/s`), `JSON`, `Multiple queries`, and `Data updates`.
+- **Deployment (3 better, 1 tie, 1 worse):** Start-up `343 vs 551 ms` (`1.61×` faster), binary `15.94 vs
+  16.18 MiB`, container `32.22 vs 32.47 MiB`, idle RSS tie (`38.1 vs 37.7 MiB`), build time `76 vs 25 s`.
+  Remaining 15 runtime worse cells: `Single query` `p90`/`p99` (7), `Fortunes` (4), `Cached queries` (4).
+- **Post-`df76a1eb` Tier-1 speedups landed on `main`:** `#890`–`#894` and `#900`–`#902` (PRs `#895`–`#899`,
+  `#903`–`#905`) — SIMD `Span`/`SearchValues`, inline sealed `isinst`/`castclass`, `EventMultiWaiter` for
+  `WaitAny`/`WaitAll`, nursery `GC.Collect(0)`, 64 KiB GC small-object classes, and inline/LTO nursery write
+  barriers. `--gc-concurrent` and `--gc-nursery` stay opt-in.
 
 ### M8 — csharpc as dotnet's AOT backend: the fork
-**Status:** ⬜ not started (gated on M7 sign-off).
 
-Fork `dotnet/dotnet` so `dotnet publish -p:PublishAot=true` invokes csharpc in place of ILCompiler,
-honouring NativeAOT's MSBuild properties (`OptimizationPreference`, `IlcInstructionSet`,
-`InvariantGlobalization`, `StackTraceSupport`, `StripSymbols`, `NativeLib`, `DirectPInvoke`, trimming/feature
-switches).
+**Status:** not started (gated on M7 sign-off).
 
-- **Acceptance gate:** Remove NativeAOT's ILCompiler from the fork, build the fork, and pass dotnet/runtime
-  NativeAOT runtime tests, libraries NativeAOT tests, and SDK `PublishAot` tests (with only
-  ILCompiler-internal tests explicitly excluded). Until then, `Csharpc.Sdk` tracks NativeAOT property names.
+- **Goal:** Fork `dotnet/dotnet` so `dotnet publish -p:PublishAot=true` invokes csharpc instead of
+  NativeAOT's `ILCompiler`, honouring NativeAOT MSBuild properties (`OptimizationPreference`,
+  `IlcInstructionSet`, `InvariantGlobalization`, `StackTraceSupport`, `StripSymbols`, `NativeLib`,
+  `DirectPInvoke`, trimming/feature switches).
+- **Acceptance gate:** Remove `ILCompiler` from the fork, build the fork, and pass dotnet/runtime
+  NativeAOT runtime tests, libraries NativeAOT tests, and SDK `PublishAot` suites (excluding only
+  ILCompiler-internal tests). Until then, `Csharpc.Sdk` tracks NativeAOT property names.
 
 ### M9 — The finish line: TechEmpower through the fork
-**Status:** ⬜ not started.
 
-Build TechEmpower's unmodified ASP.NET Core entries via `dotnet publish -p:PublishAot=true` on the M8 fork and
-beat NativeAOT in TechEmpower's environment.
+**Status:** not started.
+
+- **Goal:** Build TechEmpower's unmodified ASP.NET Core entries via ordinary `dotnet publish -p:PublishAot=true`
+  on the M8 fork and beat NativeAOT in TechEmpower's benchmark environment.
 
 ### Credibility deliverables (cross-cutting)
 
 - **Technical report & pinned CI benchmarks:** Roslyn CFG mid-level IR, whole-program LLVM optimization over
   framework IL, and apples-to-apples NativeAOT/JIT measurements.
 - **Fixed scope:** `.NET 11 GA` (`global.json` `11.0.100`) and C# 14.
-- **Distribution (`.github/workflows/release.yml`):** Green `main` CI publishes rolling prereleases
-  (`latest-main`, `0.1.0-alpha.<run>`) to GitHub Releases/Packages and `ghcr.io/jonathanperis/csharpc`; `v*`
-  tags on green commits publish to nuget.org (libLLVM bundled; clang/lld host prerequisite).
+- **Distribution (`.github/workflows/release.yml`):** Green `main` publishes rolling prereleases
+  (`latest-main`, `0.1.0-alpha.<run>`) to GitHub Releases/Packages and `ghcr.io/jonathanperis/csharpc`;
+  `v*` tags on green commits publish to nuget.org (libLLVM bundled; clang/lld host prerequisite).
 
-## Completed history & open follow-ups
+## Currently open engineering gaps
 
-<details>
-<summary>Completed milestone logs (M0–M6)</summary>
-
-**M0 — Spike (done):** Roslyn front-end, CFG -> LLVM IR lowering, `csrt` runtime, differential test suite, and
-docs baseline.
-
-**M1 — Real programs (done):** Structs, generics, interfaces, exceptions, closures, `async`/iterators,
-conservative GC, records, spans, `unsafe`, MSBuild integration, conformance corpus, threads, DWARF debug
-info; beat JIT on 20/20 benchmarks.
-
-**M2 — Library in C# (done, `#89`–`#104`, `#143`–`#162`, `#423`, `#449`, `#451`, `#654`, `#673`,
-`#679`–`#682`):** Framework-IL flips complete across collections, LINQ, Regex, `System.Text.Json`,
-`System.Number`, `BigInteger`, `DateTime`, `Uri`, `System.IO`, sockets (epoll/kqueue/IOCP), `HttpClient`,
-native TLS/crypto (OpenSSL 3 / Security.framework / CNG), `ResourceManager`, `EventPipe`, Windows `Pipes`
-(`#679`/`#680`) and `Process` (`#681`/`#682`), plus `zlib-ng`/`brotli` linking
-([16-interop-io.md](16-interop-io.md#binding)). Explicit platform limits (`tests/platform-skips.txt`):
-`FileSystemWatcher` on macOS/Windows, `PosixSignalRegistration` on Windows, and no
-sockets/TLS/OS-crypto/processes on WASI (compression works on WASI via `--framework-native-path`).
-
-**M3 — Platforms (done):**
-- Linux x86-64 (`ubuntu-24.04`) & ARM64 (`ubuntu-24.04-arm`, AAPCS64, `statx`, BTI/PAC).
-- macOS ARM64 (`macos-15`, Apple ld, compact unwind, Apple P/Invoke ABI, Mach-O TLV/GC roots, ~50 KiB floor).
-- Windows x64 (`windows-2025`, LLVM-MinGW `x86_64-w64-windows-gnu`, Itanium EH on SEH, `SuspendThread` STW,
-  UCRT, `\r\n`, exit code mapping).
-- WebAssembly (`wasm32-wasip1`, WASI SDK 24 + wasmtime 36, explicit EH propagation, linear-memory GC root
-  spilling, single-threaded, [ADR 0011](adr/0011-wasm32.md)).
-
-**M4 — Real-world validation (done):** 320 unmodified Microsoft programs (`Compatibility` workflow,
-[18-compatibility.md](18-compatibility.md)): `249/249` on 2026-10-30, `242/246` on 2026-11-01 (`#163`),
-**247/249 (99.2 %)** on 2026-12-06 with 0 compile/runtime errors or crashes; both remaining items fixed on
-`main` (`#657`, `#658`).
-
-**M5 — Binary packages & program as IL (done, `#146`, `#168`, `#175`):** Full IL front-end (`-r`,
-`<Reference>`, `PackageReference`, `csharpc app.dll`), portable PDB debug info (`-g`,
-[13-debugging.md](13-debugging.md#from-the-assemblys-pdb)), `delegate*` / `calli` C ABI, RID-selected
-`runtimes/<rid>` assets and `DirectPInvoke` static archives, preserialized `.resx` / `TypeConverter`, and
-runtime-config `AppContext`. Explicit diagnostics kept per `#168`: `jmp`, `arglist`, `TypedReference`,
-`ckfinite`, instance/vararg `calli`, satellite resource assemblies (matching NativeAOT), and reflection JSON
-of anonymous/file-local types.
-
-**M6 — Bootstrapping (done, `#93`, `#422`, `#613`, `#665`, `#667`, `#675`):**
-- Hosts Roslyn from IL (`tests/projects/il/IlRoslynHostApp`) and compiles `csharpc` itself
-  (`tools/bootstrap/selfhost.sh`), passing every sample in `tests/run.sh` with the native `-O0` and `-O2`
-  compilers (`native-known-failures.txt` empty).
-- Compile time & memory ([ADR 0014](adr/0014-compile-time.md)–[0015](adr/0015-corelib-il.md),
-  [ADR 0026](adr/0026-shared-generics.md)): ReadyToRun compiler, cached CoreLib IL, canonical shared generics
-  on by default (`#613`/`#664`), partitioned `-O0` coroutine lowering (`59.1 s -> 874 ms`, `#665`), pre-LLVM
-  memory release (`-3.15/-3.98 GB`, `#667`), 4-thread Bootstrap (`#675`): **`4:25 / 11.64 GB` at `-O0`** and
-  **`14:49 / 11.80 GB` at `-O2`** (`3.09x` faster than ADR 0026 baseline).
-- **Runtime tiers ([ADR 0017](adr/0017-runtime-tiers.md)):** Tier 1 (library code in C# corelib), Tier 2
-  (GC/EH/threads in C unless measured faster/safer in `[RuntimeCritical]` C#), Tier 3 (native ABI/OS glue +
-  `System.Native`/`Globalization.Native`).
-
-</details>
-
-<details>
-<summary>Open engineering follow-ups (runtime, size, hosting, intrinsics, layout)</summary>
-
-Measured gaps carried from `#473`–`#477` (re-measure via `tools/il-first/measure-aot.sh` before work; boundary
-moves below `2.0x` are accepted under [ADR 0024](adr/0024-runtime-boundary.md)):
-
-- **Runtime vs NativeAOT (was `#473`):** Linux thread-pool wake-up latency on connect/accept (`1.32x–1.40x`),
-  `Dns` localhost (`1.10x–1.19x`), and 4–16 conn loopback queries on Xeon 6975P (`1.06x–1.65x`);
-  `ComponentModel` first-touch page faults at 32 MiB GC trigger (`1.16x–1.21x`); AES-CBC 1 MiB decryption
-  (`1.51x–1.92x`); Windows `Dns` foreign-thread callback (`1.01x–1.13x`, accepted boundary); `List.Add` extra
-  instructions (`+33 %`, `#259`); `TplEventSource`/`Parallel.EventSource` events (`#455`, `#527`). *(Resolved:
-  `Guid` `#607`, `BigInteger` `#448`, `Convert` `#435`, strings `#446`, Linux hashing `#452`, `System.IO`
-  `#438`, tracing `#454`, Windows 64 KiB stream `#568`.)*
-- **Size & compile cost (was `#474`):** Culture start-up in number-printing programs (`~80 KB`, `#431`);
-  `typeof`-only struct interface slots (`#420`); `EventSource.IsEnabled()` folding (`#429`); Linux TLS/X.509
-  size/compile (`1.5x–3.3x`, `#456`); framework `System.IO` size (`2.67x`, `#438`); trimmed release framework
-  bundle (`#379`); unused `NonBacktracking` regex pruning (`#214`); `EventSourceSupport` hello world manifest
-  metadata (`#529`). *(Resolved: `Hashtable` `#373`, `CustomAttributeData` `#578`, shared generics `#664`,
-  packed Type metadata `#644`, fair `g.lock` `#650`, remaining M2 flips.)*
-- **Native hosting (`#528`, `#532`, `#534`):** `[UnmanagedCallersOnly(EntryPoint)]` / `--splitinit` on Windows
-  & WASI; `NativeLib` on macOS/Windows/WASI; macOS/iOS host static-archive linking
-  (`libxamarin-dotnet-nativeaot.a`).
-- **Stack allocation (`#458`–`#460`, `#551`):** Non-escaping small arrays, allocations inside `try` regions,
-  `wasm32`/`--gc-nursery`, and signaling-NaN quieting parity through stack-alloc/preinitialization.
-- **Hardware intrinsics (`#434`):** AVX/AVX2/FMA/`Vector256` under `--cpu`/`--features` (`IlcInstructionSet`);
-  boxed `Vector64`/`Vector128` members and unreached x86 scalar intrinsics stay explicit diagnostics.
-- **Struct layout (`#603`):** Ref structs keep declared field order; wasm32 automatic layout unmeasured against
-  32-bit NativeAOT; boxing structs with `Vector<T>` fields stays a diagnostic.
-
-</details>
+- **Runtime vs NativeAOT ([ADR 0024](adr/0024-runtime-boundary.md)):**
+  - Linux thread-pool wake-up latency on connect/accept (`1.32x–1.40x`), `Dns` localhost (`1.10x–1.19x`),
+    and 4–16 conn loopback queries.
+  - `ComponentModel` first-touch page faults at 32 MiB GC trigger (`1.16x–1.21x`); AES-CBC 1 MiB decryption
+    (`1.51x–1.92x`); `List.Add` (`+33 %`, `#259`); `TplEventSource`/`Parallel.EventSource` events (`#455`, `#527`).
+- **Benchmarks & compile time:** `asyncfanout` (x86-64/arm64), `fileio`/`quicksort`/`shapes`/`spectralnorm`
+  (arm64); compile time on async/generic/culture-heavy apps (`8.9 vs 6.5 s` Compatibility median; `76 vs 25 s`
+  TechEmpower).
+- **Size & trimming:** Culture start-up in number-printing programs (`~80 KB`, `#431`); `typeof`-only struct
+  interface slots (`#420`); `EventSource.IsEnabled()` folding (`#429`); Linux TLS/X.509 (`#456`) and framework
+  `System.IO` (`#438`) sizes; trimmed release bundle (`#379`); unused `NonBacktracking` regex pruning (`#214`);
+  `EventSourceSupport` manifest metadata (`#529`).
+- **Hosting, stack alloc, intrinsics & layout:** `[UnmanagedCallersOnly(EntryPoint)]`/`--splitinit` on
+  Windows/WASI (`#528`); `NativeLib` on macOS/Windows/WASI and macOS/iOS host archive linking (`#532`, `#534`);
+  non-escaping small arrays / `try`-region stack alloc (`#458`–`#460`) and sNaN quieting parity (`#551`);
+  AVX2/`Vector256` under `--cpu`/`--features` (`#434`); ref-struct field reordering & wasm32 struct layout
+  measurement (`#603`).
+- **Platform limits kept as diagnostics:** `FileSystemWatcher` (macOS/Windows), `PosixSignalRegistration`
+  (Windows), and threads/sockets/TLS/OS-crypto/processes on WASI (`tests/platform-skips.txt`).

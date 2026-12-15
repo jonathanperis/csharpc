@@ -1,16 +1,10 @@
 # 04 — Runtime (`csrt`)
 
-**At a Glance:** Every compiled binary links **csrt**, the C11 runtime in `src/runtime/` (`csrt.h` defines the shared ABI), compiled on demand and cached as LLVM bitcode (`csrt-<hash>.bc`) under `~/.cache/csharpc/` ([02-architecture.md](02-architecture.md#5-link-srccsharpcdrivertoolchaincs)). High-level BCL logic lives in C# corelib and .NET Framework IL ([ADR 0007](adr/0007-runtime-in-c-first.md), [ADR 0008](adr/0008-runtime-in-csharp.md)).
-
-| Layer | Where | Owns |
-|---|---|---|
-| **Framework IL** | `CsharpcUpstream.dll` + shared framework | Collections, LINQ, `System.Number`, globalization, Regex, JSON, IO, sockets, HTTP, crypto |
-| **C# Corelib** | `src/Csharpc/corelib/` | `UpstreamSupport` contracts, reflection metadata, OS interop shims, `DecimalOps`, `DateTimeOps` |
-| **Native Runtime (`csrt`)** | `src/runtime/*.c`, `csrt.h` | GC/allocator, EH unwinding, threads/sync, async scheduler core, IOCP, ICU shim, type ABI |
+**At a Glance:** Every binary links **csrt** (`src/runtime/`, ABI in `csrt.h`), compiled on demand and cached as LLVM bitcode (`~/.cache/csharpc/csrt-<hash>.bc`; [02-architecture.md](02-architecture.md#5-link-srccsharpcdrivertoolchaincs)), while library logic lives in C# corelib and .NET Framework IL ([ADR 0007](adr/0007-runtime-in-c-first.md), [ADR 0008](adr/0008-runtime-in-csharp.md)).
 
 ## ABI contract
 
-The compiler and `csrt` share exact object and method-table layouts (`src/runtime/csrt.h`, `TypeMapper.cs`, `ModuleCodeGen.cs`):
+Compiler and `csrt` share exact layouts (`src/runtime/csrt.h`, `TypeMapper.cs`, `ModuleCodeGen.cs`):
 
 ```c
 struct csrt_MethodTable {          // 40 B on 64-bit (ptr on wasm32)
@@ -19,42 +13,33 @@ struct csrt_MethodTable {          // 40 B on 64-bit (ptr on wasm32)
     uint32_t instance_size;        // bytes including header
     uint32_t flags;                // abstract, iface, no-refs, array
     const csrt_InterfaceMapEntry* interfaces; // { iface MT, slots }[]
-    uint32_t interface_count;
-    uint32_t reserved;             // rank (rect) or elem size (1-D)
-    // void* vtable[] follows at +40: ToString, Equals, GetHashCode
+    uint32_t interface_count, reserved;       // rank or 1-D elem size
+    // void* vtable[] at +40: ToString, Equals, GetHashCode
 };
-
-object : { const csrt_MethodTable* mt; fields... }
-string : { const csrt_MethodTable* mt; int32_t len; uint16_t ch[]; }
-T[]    : { const csrt_MethodTable* mt; int64_t len; T data[]; } // +16
-T[,]   : { mt; int64_t total; int64_t lengths[rank]; T data[]; }
+object: { mt; fields... }
+string: { mt; i32 len; u16 ch[]; }
+T[]:    { mt; i64 len; T data[]; }              // data @ +16
+T[,]:   { mt; total; lengths[rank]; T data[]; } // row-major
 ```
 
-Built-in tables (`csrt_Object_MT`, `csrt_String_MT`, `csrt_Array_MT`) include three vtable slots so `csrt_object_to_string` dispatches slot 0 uniformly. Array method tables append the element type's MT for covariance checks; compiler-emitted classes emit `internal` constant tables chaining back to `csrt_Object_MT`.
+`csrt_Object_MT`, `csrt_String_MT`, and `csrt_Array_MT` provide slots `0..2` so `csrt_object_to_string` dispatches uniformly. Array MTs append element MTs for covariance checks.
 
-## What `csrt` contains
-
-| File(s) | Role |
+| `src/runtime/` File(s) | Role |
 |---|---|
-| `csrt.c`, `type.c`, `delegates.c`, `records.c`, `strings.c`, `span.c` | `csrt_init`/`csrt_shutdown`, argv, allocation entry points, casts/interface lookup, `System.Type` over compile-time metadata, delegates, record/tuple helpers, span primitives |
-| `gc.c` | Conservative mark-sweep GC, size-classed chunks, weak refs/ephemerons, finalizers, Objective-C tracking, opt-in nursery & concurrent marker ([GC](#gc)) |
-| `eh.c` | Itanium personality routine, `when` filters, stack-trace capture/formatting, pool-worker exception trap |
-| `threads.c`, `async.c`, `signals.c`, `iocp.c`, `events.c` | OS threads, `Monitor`/`Lock`, `EventMultiWaiter`, `Parallel` pool ([14-threading.md](14-threading.md)); tasks, thread-pool scheduler, timers, iterators ([10-async.md](10-async.md)); signals; Windows IOCP; EventPipe (`-DCSRT_RUNTIME_EVENTS`) |
-| `console.c`, `pinvoke.c`, `bclmisc.c` | Console I/O & stderr, `dlopen`/Win32 P/Invoke resolution + last-error capture, `Array`/`Convert` helpers |
-| `decimal.c`, `datetime.c`, `int128.c` | Boxed value-type method tables and OS clocks (arithmetic lives in C# / CoreLib IL) |
-| `win32.c`, `wasi.c`, `windows-shims/` | MinGW pthread subset over SRW/CV, WASI single-thread shims, MSVC compat symbols for Windows native shims |
-| `globalization/` | Headerless `System.Globalization.Native` ICU shim ([19-globalization.md](19-globalization.md)) |
+| `csrt.c`, `type.c`, `delegates.c`, `records.c`, `strings.c`, `span.c` | Startup (`csrt_init`/`shutdown`), argv, allocation, casts/iface lookup, `System.Type` over compile-time tables, delegates, record/span glue |
+| `gc.c` | Conservative GC, size classes, weak refs/ephemerons, finalizers, ObjC tracking, nursery & concurrent marker ([GC](#gc)) |
+| `eh.c` | Itanium personality, `when` filters, stack-trace capture/formatting, `Parallel` worker trap |
+| `threads.c`, `async.c`, `signals.c`, `iocp.c`, `events.c` | Threads, `Monitor`/`Lock`, `EventMultiWaiter`, `Parallel` pool ([14-threading.md](14-threading.md)); tasks/timers ([10-async.md](10-async.md)); signals; Windows IOCP; EventPipe (`-DCSRT_RUNTIME_EVENTS`) |
+| `console.c`, `pinvoke.c`, `bclmisc.c`, `{decimal,datetime,int128}.c` | Console, `dlopen`/Win32 P/Invoke + last error, `Array` sort, boxed value-type MTs & clocks |
+| `win32.c`, `wasi.c`, `windows-shims/`, `globalization/` | MinGW/WASI pthread shims, Windows MSVC shim compat (`msvc_compat.c`), headerless ICU shim ([19-globalization.md](19-globalization.md)) |
 
 ### Number formatting and parsing
 
-Formatting and parsing for integers, `Int128`/`UInt128`, `float`/`double`/`Half`, and `decimal` compile directly from .NET's `System.Number` IL (`upstream-types/System.Globalization.txt`, bridged via `corelib/NumberUpstream.cs` — Dragonbox/Grisu/Ryu shortest round-trip formatting and Eisel-Lemire exact parsing), using `NumberFormatInfo` for culture rules ([19-globalization.md](19-globalization.md)). `corelib/Number.Parsing.cs` retains only small runtime glue (`decimal` <-> `double`, `Math.Round`, `Int128`), verified against real .NET (`tests/samples/162_number_format`, `163_number_parse`).
+Integer, `Int128`/`UInt128`, `float`/`double`/`Half`, and `decimal` formatting/parsing execute directly from .NET's `System.Number` IL (`upstream-types/System.Globalization.txt`, bridged by `corelib/NumberUpstream.cs` — Dragonbox/Grisu/Ryu + Eisel-Lemire) using `NumberFormatInfo` ([19-globalization.md](19-globalization.md)); `corelib/Number.Parsing.cs` retains only `decimal`<->`double`/`Math.Round`/`Int128` glue (`tests/samples/162_number_format`, `163_number_parse`).
 
 ### Exceptions and stack traces
 
-Exceptions use zero-cost Itanium unwinding with `csrt_personality` ([ADR 0005](adr/0005-exceptions.md)), or explicit propagation on WebAssembly ([ADR 0011](adr/0011-wasm32.md)). Unhandled exceptions run `finally` blocks, flush stdout, print `Unhandled exception. <ToString()>` to stderr, and abort (exit `134` on Unix; `0xE0434352` on Windows, or `0xC0000005` for null-dereference re-raise). Runtime exceptions use exact .NET message texts.
-
-- **Two-pass `when` filters (`eh.c`, `FunctionCodeGen.Filters.cs`):** All filters up to a matching handler run during the search pass before any `finally` executes. Each filter compiles as its own function reaching locals via a per-try frame record linked into a thread-local chain (two stores on try entry, one on exit; zero overhead on filter-free regions).
-- **Stack traces ([ADR 0012](adr/0012-stack-traces.md)):** In programs reading `Exception.StackTrace` / formatting exceptions (or built with `--stack-traces`), throwing call sites in user code carry `{ tag | flags | method[, file, line] }` landing-pad descriptors appended during search (`csrt_personality`) and formatted lazily (`   at Ns.Type.Method(...) in file:line`). Roslyn PDBs supply source lines/lambda names; IL frames use metadata; corelib frames appear for common members (`CoreIntrinsics.LibraryFrames`, warning `CSLLVM0006`). `[StackTraceHidden]` and `AggressiveInlining` frames are filtered out, and `--- End of stack trace from previous location ---` prints only after non-async frames.
+Zero-cost Itanium unwinding via `csrt_personality` ([ADR 0005](adr/0005-exceptions.md); explicit `csrt_pending_exception` checks on wasm32 per [ADR 0011](adr/0011-wasm32.md)). Unhandled exceptions run `finally` blocks, flush stdout, print `Unhandled exception. <ToString()>`, and abort (`134` Unix; `0xE0434352` Windows, or `0xC0000005` on null deref). Two-pass `when` filters compile as separate functions reading a linked per-try frame record (`eh.c`, `FunctionCodeGen.Filters.cs`; zero cost when unused). Stack traces ([ADR 0012](adr/0012-stack-traces.md)) collect `{ tag | flags | method[, file, line] }` descriptors during search (`--stack-traces` or when observed), using Roslyn PDBs, IL metadata, and `CoreIntrinsics.LibraryFrames` (`CSLLVM0006` warning; `[StackTraceHidden]`/`AggressiveInlining` elided).
 
 ## The C / C# boundary
 
@@ -65,101 +50,57 @@ Exceptions use zero-cost Itanium unwinding with `csrt_personality` ([ADR 0005](a
 | .NET Framework IL (CsharpcUpstream.dll + shared framework)        |
 | -> collections, LINQ, System.Number, ICU, Regex, JSON, IO, Net    |
 +-------------------------------------------------------------------+
-| C# corelib (src/Csharpc/corelib/)                                 |
-| -> UpstreamSupport contracts, reflection metadata, OS shims       |
+| C# corelib (src/Csharpc/corelib/: contracts, metadata, OS shims)  |
 +-------------------------------------------------------------------+
-| csrt (C11, src/runtime/)                                          |
-| -> GC/allocator, EH unwinding, threads, async core, IOCP, ABI     |
+| csrt (C11, src/runtime/: GC, EH, threads, async core, IOCP, ABI)  |
 +-------------------------------------------------------------------+
 ```
 
-- **Stays in C (`src/runtime`):** GC/allocator (`gc.c`), unwinding (`eh.c`), threads/monitors/pool (`threads.c`, `async.c`, `iocp.c`, `events.c`), console/syscalls/signals (`console.c`, `csrt.c`, `signals.c`), startup (`csrt_init`), type casts/boxing MTs (`type.c`, `delegates.c`), and the headerless ICU shim (`globalization/`).
-- **Compiler -> Framework IL / C# resolution order:** (1) `Intrinsics.cs` (LLVM/libm/`csrt`), (2) C# corelib shadow ([12-corelib.md](12-corelib.md)), (3) Framework IL (`CsharpcUpstream.dll` / `FrameworkIl`; [ADR 0023](adr/0023-framework-il-first.md)), (4) `CSLLVM0002`. `CodeGen/CoreLibRuntime.cs` redirects legacy `csrt_*` names whose implementations moved to C#.
-- **C <-> C# calls:** `[RuntimeExport("csrt_x", "trigger")]` exports C# helpers to C (with weak stubs in `csrt` when unused, e.g. `csrt_string_from_f64` for `csrt_Boxed_Double_MT`). Corelib calls C via `CoreIntrinsics` or BCL operations mapped to `csrt_*`.
+- **Resolution priority:** `Intrinsics.cs` -> C# corelib shadow ([12-corelib.md](12-corelib.md)) -> Framework IL (`CsharpcUpstream.dll` / `FrameworkIl`; [ADR 0023](adr/0023-framework-il-first.md)) -> `CSLLVM0002` (`CoreLibRuntime.cs` redirects migrated `csrt_*` names).
+- **C <-> C# calls:** `[RuntimeExport("csrt_x", "trigger")]` exposes C# helpers to C (with weak fallbacks in `csrt` when unreached); corelib calls C via `CoreIntrinsics` or mapped BCL calls.
 
 ## Platforms
 
-`csrt` targets C11 + pthreads behind `#ifdef __APPLE__`, `_WIN32`, and `__wasi__` (`win32.c` implements the pthread subset over SRW locks, CVs, and `_beginthreadex`; `wasi.c` provides single-thread stubs). Corelib OS constants and struct layouts select at compile time via `CSHARPC_TARGET_*` ([16-interop-io.md](16-interop-io.md#systemio)).
+Platform differences isolate behind `__APPLE__`, `_WIN32`, and `__wasi__` (`win32.c` implements pthreads over SRW/CV/`_beginthreadex`; `wasi.c` provides single-thread stubs), while corelib OS constants select via `CSHARPC_TARGET_*` ([16-interop-io.md](16-interop-io.md#systemio)).
 
 | Concern | Linux (glibc) | macOS (arm64) | Windows (x64 MinGW) | WASI (wasm32) |
 |---|---|---|---|---|
-| **Static roots** | Writable `PT_LOAD` minus `PT_GNU_RELRO` (`dl_iterate_phdr`) | Writable `LC_SEGMENT_64` of image 0 | Writable PE sections (`GetModuleHandle(NULL)`) | `__global_base`..`__data_end` |
-| **TLS roots** | `PT_TLS` (`dlpi_tls_data`) | `__thread_vars` TLV block | `TEB.ThreadLocalStoragePointer[_tls_index]` | None (ordinary globals) |
-| **Heap chunks** | `mmap` + trim | `mmap` + trim | `VirtualAlloc` reserve 2x, align | `aligned_alloc` |
-| **Stack bounds** | `__libc_stack_end`, `pthread_getattr_np` | `pthread_get_stackaddr_np` | `GetCurrentThreadStackLimits` | Linear stack + `RootSpilling` |
-| **Stop-the-world** | `SIGPWR`/`SIGXCPU` + POSIX sem | `SIGUSR1`/`SIGXCPU` + Mach sem | `SuspendThread` + `GetThreadContext` | N/A (single thread) |
-| **Timed waits** | `CLOCK_MONOTONIC` CV + `timedlock` | `pthread_cond_timedwait_relative_np` | Relative `SleepConditionVariableSRW` | Sleep to deadline / deadlock abort |
-| **Unwinding** | `libgcc_s` / `.eh_frame` | `libSystem` compact unwind + `__eh_frame` | LLVM-MinGW libunwind over SEH `.pdata`/`.xdata` | `csrt_pending_exception` IR pass |
-| **Unhandled exc.** | `abort()` (SIGABRT, `134`) | `abort()` (`134`) | `TerminateProcess` (`0xE0434352` / `0xC0000005`) | Trap (`134`) |
-| **P/Invoke probe** | `foo.so`, `libfoo.so`, `foo`, `libfoo` | `.dylib` variants | `LoadLibraryExW` (`foo.dll`, `foo`) | Static wasi-libc only |
-| **ICU / culture** | `dlopen` `libicuuc.so.NN`; `LC_ALL`/`LANG` | `/usr/lib/libicucore.dylib`; `CFLocale` | `icu.dll`; `GetLocaleInfoEx` | Invariant mode only |
+| **Static / TLS roots** | `PT_LOAD` minus `RELRO` / `PT_TLS` | `LC_SEGMENT_64` img 0 / TLV block | Writable PE sections / `TEB` TLS | `__global_base..__data_end` / globals |
+| **Heap / Stack** | `mmap`+trim / `__libc_stack_end`, `pthread_getattr_np` | `mmap`+trim / `pthread_get_stackaddr_np` | `VirtualAlloc` / `GetCurrentThreadStackLimits` | `aligned_alloc` / linear stack + `RootSpilling` |
+| **STW / Waits** | `SIGPWR`/`SIGXCPU` / `CLOCK_MONOTONIC` | `SIGUSR1`/`SIGXCPU` / relative `timedwait` | `SuspendThread`+`GetThreadContext` / SRW | Single thread / deadline or deadlock abort |
+| **EH / Abort** | `libgcc_s` / `abort()` (`134`) | `libSystem` / `abort()` (`134`) | libunwind over SEH `.pdata` / `0xE0434352` | `csrt_pending_exception` / trap (`134`) |
+| **P/Invoke & ICU** | `.so` probe / `libicuuc.so.NN` (`LC_ALL`) | `.dylib` / `libicucore.dylib` (`CFLocale`) | `LoadLibraryExW` / `icu.dll` (`GetLocaleInfoEx`) | Static wasi-libc / invariant mode |
 
-<details>
-<summary>Windows SEH exception trap and MSVC shim compatibility notes</summary>
-
-- On Windows, unhandled exceptions resume via MinGW's `_gnu_exception_handler` returning `_URC_END_OF_STACK`, allowing forced unwind `finally` execution before aborting.
-- Because MinGW `longjmp` invokes `RtlUnwindEx` and escapes forced unwinds (while `__builtin_longjmp` shifts RBP by `.seh_setframe`), `eh.c` defines custom `csrt_trap_save`/`csrt_trap_restore` assembly in module IR for `csrt_trap_call` (`Parallel` worker traps, saving RDI/RSI/XMM6–15).
-- `win32.c` supplies UCRT gaps such as `roundeven`; `windows-shims/msvc_compat.c` compiles on demand only when linking MSVC native shim archives (`zlib-ng`, `brotli`, `zstd`; [16-interop-io.md](16-interop-io.md#binding)).
-
-</details>
+On Windows, `_gnu_exception_handler` resumes uncaught SEH exceptions so forced `finally` runs before exit, `eh.c` supplies custom `csrt_trap_save`/`restore` asm for `Parallel` traps (MinGW `longjmp` unwinds SEH and `__builtin_longjmp` shifts RBP), `win32.c` supplies `roundeven`, and `msvc_compat.c` links only with Windows native shims ([16-interop-io.md](16-interop-io.md#binding)).
 
 ### WebAssembly (`wasm32-wasip1`)
 
-See [ADR 0011](adr/0011-wasm32.md). `ExceptionLowering` rewrites `invoke`/`landingpad` into `csrt_pending_exception` checks (preserving two-pass filters), and `RootSpilling` spills live managed references across collecting calls onto the linear-memory stack (`CSRT_GC_STRESS=N` tests root coverage).
-
-- **Single-threaded runtime:** `Thread.Start` throws `PlatformNotSupportedException`, `ProcessorCount` is `1`, parallel loops run inline, and blocking waits (`Wait`, `Result`, `async Main`, `Sleep`, `Yield`) drain `Task.Run` queues and timers (infinite waits on unresolvable targets abort with status `134` instead of hanging).
-- **WASI environment:** Uses preopened directories (`$PWD` for relative paths), `random_get`, WASI clocks (`ProcessId = 42`, `MachineName = "localhost"`); exit codes above `125` are rejected by `wasmtime`. `--framework-native-path <dir>` links static WASI native shims (e.g. `libSystem.IO.Compression.Native.a`, tested by `tests/framework-native.sh`).
-- **Running & footprint:** `wasmtime run --dir=. program.wasm` (or `tests/wasm-run.sh` with an 8 MiB stack). Hello world is ~51 KiB at `-O2` (CI budget `52,224 B`), including statically linked `wasi-libc`.
-
-<details>
-<summary>WebAssembly vs. native benchmark sizes and wall times (wasmtime 36, -O2)</summary>
-
-| Benchmark | Native -O2 (ms) | Wasm -O2 (ms) | Native KiB | Wasm KiB |
-|---|---:|---:|---:|---:|
-| `fib` | 92 | 132 | 11 | 35 |
-| `binarytrees` | 336 | 437 | 28 | 49 |
-| `fannkuchredux` | 394 | 487 | 28 | 51 |
-| `nbody` | 904 | 1102 | 36 | 63 |
-
-</details>
+See [ADR 0011](adr/0011-wasm32.md). `ExceptionLowering` and `RootSpilling` rewrite IR (`CSRT_GC_STRESS=N` checks root coverage). `Thread.Start` throws `PlatformNotSupportedException`, `ProcessorCount = 1`, blocking waits drain `Task.Run`/timers (infinite unresolvable waits abort with `134`), WASI provides preopened dirs (`$PWD`)/clocks/`random_get` (`ProcessId = 42`, `MachineName = "localhost"`, exit codes `<= 125`), and `--framework-native-path <dir>` links static WASI shims (`tests/framework-native.sh`). Run via `wasmtime run --dir=. program.wasm` (`tests/wasm-run.sh`; hello ~51 KiB at `-O2`, budget `52,224 B`; benchmarks `fib`/`binarytrees`/`fannkuchredux`/`nbody` run `132/437/487/1102 ms` vs `92/336/394/904 ms` native).
 
 ## Native hosting
 
-csharpc supports NativeAOT's library and custom-main hosting model (`tests/hosting.sh`):
-
-| NativeAOT (MSBuild) | csharpc Option | Output |
-|---|---|---|
-| `NativeLib=Shared` | `--nativelib` | `lib<name>.so` (exports only, version-scripted; ignores `Main`) |
-| `NativeLib=Static` | `--nativelib -o lib<name>.a` | Static archive of program + runtime (host links `-lm -ldl -pthread`) |
-| `CustomNativeMain=true` | `--splitinit` | Exports `int __managed__Main(int argc, char** argv)` for host `main` |
-| `UnmanagedEntryPointsAssembly` | `--generateunmanagedentrypoints:<asm>[,HIDDEN]` | Includes that assembly's `[UnmanagedCallersOnly]` exports |
-| `ExportsFile` / `IlcExportUnmanagedEntrypoints` | `--exportsfile:<file>` / `--export-unmanaged-entrypoints` | Uses ILC-style ELF version script |
-
-- **Exports & initialization:** Static, non-generic `[UnmanagedCallersOnly(EntryPoint = "X")]` methods become global C-ABI exports (`ModuleCodeGen.NativeCalls.cs`; duplicates, reserved symbols, or instance/generic methods fail with `CSLLVM0011`). Every export calls `csharpc.runtime.init`, running `csrt_init_once` once (leaving host stdio untouched; `GetCommandLineArgs()` is empty on Linux unless `__managed__Main` runs, and Apple uses `_NSGetArgc`/`_NSGetArgv`).
-- **Host threads:** Foreign threads attach lazily on first reverse P/Invoke (`csrt_gc_attach_native_thread`) and detach via pthread key destructors. Not supported yet: macOS `dylib` hosting, Windows/WASI `NativeLib`, and `libxamarin-dotnet-nativeaot.a`.
+Matches NativeAOT options (`tests/hosting.sh`): `--nativelib` (`NativeLib=Shared` -> version-scripted `.so`, or `Static` `.a`), `--splitinit` (`CustomNativeMain` -> `__managed__Main`), `--generateunmanagedentrypoints:<asm>[,HIDDEN]`, and `--exportsfile:<file>` / `--export-unmanaged-entrypoints`. Static, non-generic `[UnmanagedCallersOnly(EntryPoint)]` exports (`ModuleCodeGen.NativeCalls.cs`; errors are `CSLLVM0011`) call `csharpc.runtime.init` (`csrt_init_once`) and auto-attach foreign threads (`csrt_gc_attach_native_thread`). MacOS `dylib`, Windows/WASI `NativeLib`, and `libxamarin-dotnet-nativeaot.a` are not supported yet.
 
 ### Module initializers
 
-Every assembly's `<Module>..cctor` (`[ModuleInitializer]` methods) runs eagerly before `Main` (`ModuleCodeGen.ModuleInitializers.cs`), ordered breadth-first by assembly references then dependency passes (IL assemblies first, source projects next; framework IL and corelib excluded). Unlike NativeAOT, csharpc does not elide a module constructor when all reached members of that assembly were inlined.
+Every `<Module>..cctor` (`[ModuleInitializer]`) runs eagerly before `Main` (`ModuleCodeGen.ModuleInitializers.cs`) in breadth-first dependency order (IL assemblies first, source projects next; framework IL/corelib excluded). Unlike NativeAOT, inlined assemblies still run their module constructor.
 
 ## GC
 
 `src/runtime/gc.c` is a conservative, non-moving, stop-the-world mark-sweep collector:
 
-- **Allocator & size classes:** Small objects (`<= 65,552 B`, `LARGE_LIMIT`) allocate from thread-local cached bitmap words (`tl_cache`, lock-free fast path) inside 256 KiB chunks across **30 size classes** (`16 B`–`65,552 B`; 16-byte-aligned above 4 KiB so 4 KiB–64 KiB `byte[]` slabs fit exact classes without hitting the large-object path). Objects `> 65,552 B` live in a sorted large-object table (`calloc` >= 128 KiB; glibc `mallopt` keeps < 32 MiB reusable, non-glibc uses a bounded zeroed cache).
-- **Roots & scanning:** Scans writable static data, thread stacks (`setjmp` / `GetThreadContext`, starting at the collecting thread's entry frame rather than stale collector slots), and TLS (excluding `tl_cache`). Strings and primitive arrays carry `CSRT_MT_NO_REFERENCES` and are never scanned.
-- **Triggers & shrinking:** Major collection floor `MIN_TRIGGER` is `32 MiB` (multi-threaded trigger floor capped at `2x` live heap). Empty chunks beyond the next budget release pages immediately; in multi-threaded programs, an idle trimmer checks every `500 ms` and returns unused slot pages (`madvise(MADV_DONTNEED)` / `MADV_FREE_REUSABLE` / decommit) + `malloc_trim` once allocation drops below `1 MiB` per period.
-- **Opt-in generational nursery (`--gc-nursery` / `CSHARPC_GC_NURSERY=1`):** Compiles in 512 B card-marking write barriers, `csrt.root` ref-struct elision (`NurseryBarrierElision.cs`), sticky-mark young chunks, and large-object dirty tracking (disable at runtime with `CSRT_GC_NURSERY=0`; [ADR 0004](adr/0004-memory-management.md)). Adaptive minor trigger starts at `16 MiB` (`8 MiB` on wasm32, pinned via `CSRT_GC_NURSERY_MB`); a major collection runs after `32` minors or `2x` old-gen growth. `GC.Collect(0)` triggers a **minor** collection when nursery is active, while `GC.Collect(gen > 0)` triggers a major collection (`GC.CollectionCount(0)` counts minors + majors).
-- **Opt-in concurrent marking (`--gc-concurrent`):** Mostly-concurrent marker for native non-nursery builds ([ADR 0020](adr/0020-concurrent-marking.md)).
+- **Allocator & 30 size classes (`16 B`–`65,552 B`):** Small objects (`<= 65,552 B`, `LARGE_LIMIT`) allocate lock-free from per-thread `tl_cache` bitmap words inside 256 KiB chunks (16-B aligned above 4 KiB so 4–64 KiB `byte[]` slabs hit exact classes). Objects `> 65,552 B` live in a sorted large table (`calloc` >= 128 KiB; `mallopt` < 32 MiB on glibc, bounded zeroed cache elsewhere).
+- **Roots & triggers:** Scans writable data, stacks (`setjmp`/`GetThreadContext`), and TLS (`tl_cache` excluded); `CSRT_MT_NO_REFERENCES` skips strings/primitive arrays. Major trigger floor `MIN_TRIGGER` is `32 MiB` (multithreaded floor capped at `2x` live heap); a `500 ms` idle trimmer returns unused pages (`madvise`/`MADV_FREE_REUSABLE`/decommit) + `malloc_trim` when allocation `< 1 MiB/period`.
+- **Opt-in modes:** `--gc-nursery` (`CSHARPC_GC_NURSERY=1`, disable `CSRT_GC_NURSERY=0`; [ADR 0004](adr/0004-memory-management.md)) enables 512-B card write barriers, `csrt.root` elision (`NurseryBarrierElision.cs`), sticky-mark young chunks, adaptive `16 MiB` (`8 MiB` wasm32, `CSRT_GC_NURSERY_MB`) minor trigger (`major` after `32` minors or `2x` old-gen growth), and `GC.Collect(0)` minor collections (`GC.Collect(gen > 0)` runs major; `CollectionCount(0)` counts both). `--gc-concurrent` enables mostly-concurrent marking ([ADR 0020](adr/0020-concurrent-marking.md)).
 
 ### Finalizers
 
-Classes declaring `~T()` (or overriding `Finalize`) allocate via `csrt_alloc_finalizable`, registering a derived-first finalizer thunk (`ModuleCodeGen.Finalizers.cs`, [ADR 0021](adr/0021-finalizers.md)). Unreachable registered objects move in registration order to a marked finalization queue run by a dedicated finalizer thread (or inline in `GC.WaitForPendingFinalizers` on WASI). Nothing runs on process exit; `SuppressFinalize` / `ReRegisterForFinalize` update the registry, and escaping exceptions abort the process.
+`~T()` / `Finalize` classes allocate via `csrt_alloc_finalizable`, registering a derived-first thunk (`ModuleCodeGen.Finalizers.cs`, [ADR 0021](adr/0021-finalizers.md)). Unreachable objects move to a marked finalization queue run on a dedicated thread (or `GC.WaitForPendingFinalizers` on WASI; none run at exit; escaping exceptions abort). `SuppressFinalize`/`ReRegisterForFinalize` update the registry.
 
 ### Objective-C reference tracking
 
-On macOS (`corelib/ObjectiveCMarshal.cs`), `[ObjectiveCTrackedType]` classes with finalizers carry `CSRT_MT_TRACKED_REFERENCE`. `GetOrCreateReferenceTrackingMemory` / `CreateReferenceTrackingHandle` attach two-word native tagged memory and weak resurrection handles; during stop-the-world GC, `isReferenced(taggedMemory)` resurrects live native objects and `trackedObjectEnteredFinalization` notifies before finalization (callbacks must not invoke managed code). `SetMessageSendCallback` and `SetMessageSendPendingException` wrap `objc_msgSend*` P/Invoke stubs; unused programs omit all tracking code.
+On macOS (`corelib/ObjectiveCMarshal.cs`), `[ObjectiveCTrackedType]` + finalizer types (`CSRT_MT_TRACKED_REFERENCE`) use tagged native memory and weak resurrection handles polled via `isReferenced` during STW GC (`trackedObjectEnteredFinalization` before finalization; `SetMessageSendCallback`/`SetMessageSendPendingException` wrap `objc_msgSend*`).
 
 ### Weak references and ephemerons
 
-`WeakReference`, `WeakReference<T>`, `GCHandle` (short/long weak), and `ConditionalWeakTable<TKey, TValue>` (`corelib/WeakReferences.cs`) use an off-heap slot table in `gc.c`. Normal weak slots clear immediately when unmarked; `WeakTrackResurrection` clears only after finalization. `ConditionalWeakTable` entries act as fixed-point ephemerons, keeping values alive while keys remain reachable; slots free automatically when their owning `WeakReference`/table dies.
+`WeakReference[<T>]`, weak `GCHandle`, and `ConditionalWeakTable` (`corelib/WeakReferences.cs`) use off-heap weak/ephemeron slots in `gc.c` (`WeakTrackResurrection` clears post-finalization; slots free when their owner dies).

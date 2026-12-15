@@ -1,79 +1,39 @@
 # 10 — async/await and iterators
 
-**At a Glance:** csharpc compiles C# `async` methods, iterators (`yield return`), async iterators (`IAsyncEnumerable<T>`), and .NET 11 runtime-async IL methods to **LLVM switch-resumed coroutines** (`CoroSplit`), while pre-compiled IL state machines (`IAsyncStateMachine`) run on the same `csrt_Task` runtime objects.
+**At a Glance:** `async` methods, `yield` iterators, `IAsyncEnumerable<T>`, and .NET 11 runtime-async IL methods compile to **LLVM switch-resumed coroutines** (`CoroSplit`: `CodeGen/Coroutines.cs`, `FunctionCodeGen.Async.cs`, `FunctionCodeGen.RuntimeAsync.cs`, `ModuleCodeGen.Async.cs`), while IL `IAsyncStateMachine` structs run via `corelib/Async*.cs` on `src/runtime/async.c` tasks.
 
-| Mechanism | Role | Key Files |
-|---|---|---|
-| **Source coroutines** | `async`/`yield` classification & LLVM coroutine ramp | `CodeGen/Coroutines.cs`, `FunctionCodeGen.Async.cs`, `ModuleCodeGen.Async.cs` |
-| **Runtime-async IL** | .NET 11 `MethodImplOptions.Async` (`0x2000`) bodies | `CodeGen/FunctionCodeGen.RuntimeAsync.cs` |
-| **IL state machines** | `Async*MethodBuilder`, `PoolingAsyncValueTaskMethodBuilder<T>` | `corelib/AsyncBuilders.cs`, `AsyncIterators.cs`, `ExceptionDispatchInfo.cs` |
-| **Tasks & pool** | `csrt_Task` layout, LIFO work-stealing pool, timers, `ValueTask<T>` | `src/runtime/async.c`, `ModuleCodeGen.TaskTypes.cs`, `corelib/Tasks/` |
-
-## Coroutine lowering
-
-Roslyn's CFG keeps `IAwaitOperation` and `IReturnOperation(YieldReturn)` unlowered, so `FunctionCodeGen.Async.cs` emits a `presplitcoroutine` ramp and lets LLVM's `CoroSplit` pass synthesize the state machine:
+## Coroutine lowering & runtime-async IL
 
 ```text
-start:   promise = csrt_task_new(sizeof T)           ; async Task
-         promise = csrt_iterator_new(MT, sizeof T)   ; iterator
-         id  = llvm.coro.id(16, null, null, null)
-         hdl = llvm.coro.begin(id, csrt_coro_alloc(llvm.coro.size.i64()))
-
-await t: if (!csrt_task_is_completed(t)) {
-           llvm.coro.save(hdl); csrt_task_on_completed(t, hdl); suspend
-         }
-         result = load T from t.payload
-yield v: it.current = v; it.state = 1; suspend
-return:  task.payload = v -> finally -> csrt_task_complete -> coro.end
-suspend: switch (llvm.coro.suspend(none, false)) { 0: resume, 1: cleanup }
+start:   promise = csrt_task_new(T) / csrt_iterator_new(MT, T)
+         hdl = llvm.coro.begin(llvm.coro.id(16,...), csrt_coro_alloc(sz))
+await t: if (!csrt_task_is_completed(t)) { coro.save; on_completed; susp }
+         result = load T from t.payload ; return -> finally -> complete
+yield v: it.current = v; it.state = 1; suspend ; destroy runs finally
 ```
 
-- **GC-allocated frames:** Async methods pack `{ task, coro frame }` in one allocation (`csrt_coro_alloc_task`); iterators allocate via `csrt_coro_alloc`. Conservative GC scans all spilled locals and awaited tasks inside the frame; `llvm.coro.free` is a no-op.
-- **C-ABI thunks & `-O0`:** Because split resume/destroy functions use `fastcc`, coroutine modules emit C-ABI `csrt_coro_resume` / `csrt_coro_destroy` wrappers (`src/runtime/async.c` provides weak stubs when unused). At `-O0`, the driver runs `coro-early,cgscc(coro-split),coro-cleanup,globaldce` (partitioned across threads for native `-O0` executables without `-g`).
-- **Publishing safely (`llvm.coro.save`):** Emitting `llvm.coro.save` *before* registering the frame with `csrt_task_on_completed` prevents another thread from resuming the frame with a stale suspend index.
-- **Generics:** Value-type generic coroutines monomorphize; reference-type instantiations share canonical bodies by default ([ADR 0026](adr/0026-shared-generics.md), opt out with `--no-shared-generics`).
+- **Frames & `-O0`:** Async frames co-allocate `{ task, coro frame }` (`csrt_coro_alloc_task`); iterators use `csrt_coro_alloc`; conservative GC scans spilled locals (`llvm.coro.free` is a no-op). Calling `llvm.coro.save` before `csrt_task_on_completed` prevents racing resumes from reading stale indices.
+- **C-ABI thunks & generics:** Modules emit C-ABI `csrt_coro_resume`/`destroy` wrappers around `fastcc` split functions (`async.c` has weak stubs). At `-O0`, the driver runs `coro-early,cgscc(coro-split),coro-cleanup,globaldce` (partitioned on native builds without `-g`). Value generics monomorphize; ref generics share canonical bodies ([ADR 0026](adr/0026-shared-generics.md)).
 
-## Runtime-async methods from IL
+### Runtime-async methods from IL
 
-.NET 11 libraries (ASP.NET Core, `System.Net.Http`, CoreLib) emit methods flagged `MethodImplOptions.Async` (`0x2000`) with no state-machine struct: their IL returns `T`/`void` directly and suspends via `AsyncHelpers.Await(task)` (or `IsCompleted` + `UnsafeAwaitAwaiter`/`AwaitAwaiter` for custom awaiters). `FunctionCodeGen.RuntimeAsync.cs` lowers these identically to source `async` methods using the same LLVM coroutine ramp, faulting the task on unhandled exceptions and binding custom awaiters via an `Action` calling `csrt_coro_resume` (`tests/il.sh` tests `IlRuntimeAsyncLib`).
+.NET 11 libraries flag methods `MethodImplOptions.Async` (`0x2000`) without state machines: IL returns `T`/`void` directly and calls `AsyncHelpers.Await(task)` or `UnsafeAwaitAwaiter`/`AwaitAwaiter`. `FunctionCodeGen.RuntimeAsync.cs` lowers these identically to source `async` methods using the same LLVM coroutine ramp, faulting tasks on escaping exceptions and binding custom awaiters via `csrt_coro_resume` actions (`tests/il.sh` tests `IlRuntimeAsyncLib`).
 
 ## Tasks and the scheduler
 
-`Task`, `Task<T>`, non-generic `ValueTask`, built-in awaiters (`TaskAwaiter`, `ValueTaskAwaiter`, `Configured*`, `YieldAwaitable`), and `CancellationToken` all lower to a pointer to `csrt_Task` (`TypeMapper` -> `ptr`, `src/runtime/async.c`):
+`Task`, `Task<T>`, non-generic `ValueTask`, built-in awaiters, and `CancellationToken` map to `ptr` -> `csrt_Task` (`src/runtime/async.c`): `{ mt, i32 state, i32 payload_size, conts, i32 ncont, i32 lock, exception, aggregate, i32 id, i32 flags, T payload @ +56 (+40 wasm32) }`.
 
-```text
-csrt_Task: { ptr mt, i32 state, i32 payload_size, ptr conts, i32 ncont,
-             i32 lock, ptr exception, ptr aggregate, i32 id, i32 flags,
-             T payload @ +56 (+40 on wasm32) }
-```
+- **`Task<T>` identity & `TaskCompletionSource` (`TaskTypes.cs`, `TaskSources.cs`):** Typed tasks store a per-`T` MT placeholder chaining to `csrt_Task_MT` (collapsed unless type tests/`typeof`/`GetType` observe `Task<T>`; `Task` and `Task<VoidTaskResult>` share one MT). Subclassed `TaskCompletionSource(<T>)` lays fields after `payload` (`TaskCreationOptions` in `base(...)` ignored).
+- **`ValueTask<T>` (`corelib/Tasks/ValueTaskOfT.cs`):** `{ object _obj, T _result, short _token, bool _continueOnCapturedContext }`. Inline sync results keep `_obj = null` with zero heap allocation (eliminating ~64% of task allocations in TechEmpower); `FunctionCodeGen.AwaitValueTask` awaits tasks directly or wires `IValueTaskSource<T>.OnCompleted` via `csrt_coro_resume_token`/`state`.
+- **State & `TaskFactory`:** `Task.AsyncState`/`CreationOptions` sit on `csrt_Task`; `AsyncWaitHandle`/subclass extras sit in a `ConditionalWeakTable` (`TaskState.cs`). `TaskFactory.ContinueWhenAll`/`ContinueWhenAny`/`FromAsync` (`TaskFactoryOps.cs`, `TaskFactoryMembers.cs`) cover all overloads (`PlatformNotSupportedException` on WASI incomplete `IAsyncResult`).
+- **Thread pool & continuations (`src/runtime/async.c`):** Workers (`max(2, ProcessorCount)` affinity) use local LIFO work-stealing queues + adaptive spinning (`CSRT_POOL_SPIN_US = 100 us`) + `100 ms` starvation injection up to `512` workers. Completed awaits continue inline; continuations run inline up to depth `32` before queuing (`Task.Yield` queues; `SynchronizationContext`/`TaskScheduler` honored, samples `448`/`543`/`1020`).
+- **Cancellation:** `CancellationToken.Register` callbacks (`corelib/Cancellation.cs`) run LIFO in `Cancel()`; escaping `OperationCanceledException` marks tasks `IsCanceled`.
 
-- **Pay-for-play `Task<T>` identity (`ModuleCodeGen.TaskTypes.cs`):** Typed task creators (`async` methods, `Task.FromResult`, `TaskCompletionSource<T>`, `WhenAll`/`WhenAny`) store a per-`T` method-table placeholder chaining to `csrt_Task_MT`. Programs without `Task<T>` type tests/`typeof`/`GetType()` collapse placeholders to `csrt_Task_MT`; otherwise each distinct `T` emits a 64-byte table (`is Task<T>`, casts, and `List<Task<T>>` covariant checks work inline). Non-generic `Task` and `Task<VoidTaskResult>` share one table so `is Task<VoidTaskResult>` holds for framework IL.
-- **`TaskCompletionSource(<T>)` subclasses (`ModuleCodeGen.TaskSources.cs`):** Lay out their fields after `payload` on `csrt_Task` and chain their MT to `csrt_Task_MT` (`TaskCreationOptions` in `base(...)` is ignored).
-- **`ValueTask<T>` (`corelib/Tasks/ValueTaskOfT.cs`):** Uses .NET's value-type struct `{ object _obj, T _result, short _token, bool _continueOnCapturedContext }`. Synchronous results store `_obj = null` with zero heap allocation (eliminating ~64% of task allocations in TechEmpower); `FunctionCodeGen.AwaitValueTask` awaits tasks directly or wires `IValueTaskSource<T>.OnCompleted` via `csrt_coro_resume_token`/`csrt_coro_resume_state` (preserving execution-context flow).
-- **Flags, `IAsyncResult`, and `TaskFactory`:** `Task.AsyncState` (optional trailing slot via `TF_HAS_STATE`) and `Task.CreationOptions` live on `csrt_Task`; `ManualResetEvent` (`IAsyncResult.AsyncWaitHandle`) and subclass extras use a `ConditionalWeakTable` (`corelib/Tasks/TaskState.cs`). `TaskFactory.ContinueWhenAll`, `ContinueWhenAny`, and `FromAsync` (`corelib/Tasks/TaskFactoryOps.cs`, `TaskFactoryMembers.cs`) cover all .NET overloads (including `IAsyncResult` via `RegisterWaitForSingleObject` and Begin/End pairs; incomplete `FromAsync` on WASI throws `PlatformNotSupportedException`).
-- **Thread pool (`src/runtime/async.c`):** Background workers (`max(2, ProcessorCount)` honoring CPU affinity) use local LIFO queues with work stealing and adaptive spinning (`CSRT_POOL_SPIN_US`, default `100 us`, halving down to `1/16` with bounded `sched_yield`). A dedicated timer thread drives `Task.Delay` / `CancelAfter` and checks every `100 ms` for starvation, injecting workers up to `512` if queued work stalls or a pool worker blocks.
-- **Inline continuations & synchronization:** Already-completed `await` expressions continue synchronously; otherwise the completer runs continuations inline up to depth `32` before spilling to the pool (`Task.Yield()` always queues to the pool). Captured `SynchronizationContext` and custom `TaskScheduler` instances are honored (samples `448`, `543`, `1020`). Each task uses a per-task spinlock in the padding word.
-- **Cancellation:** `CancellationToken.Register`/`UnsafeRegister` and linked tokens (`corelib/Cancellation.cs`) execute callbacks synchronously in LIFO order inside `Cancel()` (`AggregateException` by default, first exception on `Cancel(true)`). Escaping `OperationCanceledException` transitions async tasks to `IsCanceled` (`.Result`/`.Wait()` wrap `TaskCanceledException` in `AggregateException`).
+### Async state machines compiled from IL
 
-## Async state machines compiled from IL
+Pre-compiled IL libraries ([ADR 0010](adr/0010-il-frontend.md)) run `IAsyncStateMachine` structs/classes through `corelib/AsyncBuilders.cs` and `AsyncIterators.cs`: `Async*MethodBuilder` / `PoolingAsyncValueTaskMethodBuilder<T>` execute `MoveNext` inline on `Start` and box/pool (`AsyncStateMachineBox`) only on suspension (non-generic `PoolingAsyncValueTaskMethodBuilder` does not pool since `ValueTask` lacks a version token). Built-in awaiters use task intrinsics; `ValueTaskAwaiter<T>` runs in corelib; `await` inside `catch`/`finally` preserves traces via `ExceptionDispatchInfo` (`corelib/ExceptionDispatchInfo.cs`, [ADR 0012](adr/0012-stack-traces.md)); `AsyncIteratorMethodBuilder` + `ManualResetValueTaskSourceCore<T>` drive `MoveNextAsync()` and `[EnumeratorCancellation]`.
 
-Pre-compiled libraries ([ADR 0010](adr/0010-il-frontend.md)) contain Roslyn-generated `IAsyncStateMachine` structs/classes driven by corelib builders (`corelib/AsyncBuilders.cs`, `corelib/AsyncIterators.cs`):
+## Iterators & deviations
 
-- **Builders:** `AsyncTaskMethodBuilder(<T>)`, `AsyncValueTaskMethodBuilder(<T>)`, `AsyncVoidMethodBuilder`, and `PoolingAsyncValueTaskMethodBuilder<T>` run `MoveNext` inline on `Start` and allocate/box the state machine (`AsyncStateMachineBox`) only on the first suspending `await` (pooling per-thread + shared boxes for `PoolingAsyncValueTaskMethodBuilder<T>`, enforcing single-await via version token; non-generic `PoolingAsyncValueTaskMethodBuilder` does not pool because non-generic `ValueTask` is an un-tokenized `csrt_Task` pointer).
-- **Awaiters & EH:** `TaskAwaiter`, `ValueTaskAwaiter`, `Configured*`, and `YieldAwaiter` map to task intrinsics (`csrt_task_on_completed_action` + `SynchronizationContext.Current` capture); `ValueTaskAwaiter<T>` runs in C# corelib; custom awaiters monomorphize via `AwaitOnCompleted`/`AwaitUnsafeOnCompleted`. `await` inside `catch`/`finally` flows stack traces via `ExceptionDispatchInfo` (`corelib/ExceptionDispatchInfo.cs`; [ADR 0012](adr/0012-stack-traces.md)).
-- **Async iterators:** `AsyncIteratorMethodBuilder` and `ManualResetValueTaskSourceCore<T>` drive `MoveNextAsync()` -> `new ValueTask<bool>(this, version)` and link `[EnumeratorCancellation]` tokens (`CreateLinkedTokenSource`).
-
-## Iterators
-
-Iterator objects (`{ ptr mt, i32 state, i32 taken, ptr frame, ptr args, ptr clone, ptr reserved, T current @ +48 }`) carry compiler-generated interface maps (`ModuleCodeGen.IteratorMethodTable`) for `IEnumerable<T>`/`IEnumerator<T>`/`IDisposable` or `IAsyncEnumerable<T>`/`IAsyncEnumerator<T>`/`IAsyncDisposable`:
-
-- `MoveNext()` resumes the coroutine (`state == 1` while yielding, `2` at end).
-- `Dispose()` destroys suspended frames along destroy edges so `finally` blocks run on early `break`/`return`.
-- `GetEnumerator()` returns `this` once, then invokes the saved-args `clone` thunk for subsequent enumerations.
-- Async iterators return a fresh pending `ValueTask<bool>` from each `MoveNextAsync()`, completed with `true` at `yield return` or `false` on return.
-
-## Deviations from .NET
-
-- **Pool scaling & thread identity:** Injects workers only on starvation/blocking rather than .NET's hill-climbing; continuation worker thread identity may differ.
-- **Iterator elision & `GetType()`:** `CoroElide` does not run on iterators; non-generic `IEnumerator.Current` boxes value types (`BoxInThunk`). `GetType()` on async/continuation/TCS-derived tasks reports `Task`/`Task`1[T]` rather than CLR-internal box names (`AsyncStateMachineBox`, `ContinuationResultTaskFromResultTask`, etc.), and `x is TaskCompletionSource<T>` matches any `Task<T>`.
-- **Source custom awaitables & async-iterator tokens:** Custom `GetAwaiter` awaitables are supported in IL state machines and runtime-async IL, not yet from C# source `async` methods. Source async iterators throw `NotSupportedException` if `WithCancellation` passes a cancelable token (since `[EnumeratorCancellation]` is already captured in the frame).
+- **Iterators (`ModuleCodeGen.IteratorMethodTable`):** `{ mt, i32 state, i32 taken, frame, args, clone, reserved, T current @ +48 }` with `IEnumerable<T>`/`IAsyncEnumerable<T>` maps (`MoveNext` resumes, `Dispose` runs `finally` edges, `GetEnumerator` clones after first use, async iterators return pending `ValueTask<bool>`).
+- **Deviations:** Pool uses starvation/blocking injection (not hill-climbing); `CoroElide` skips iterators; non-generic `IEnumerator.Current` boxes value types (`BoxInThunk`); `GetType()` reports `Task`/`Task`1[T]` rather than internal box classes (`x is TaskCompletionSource<T>` matches any `Task<T>`); source `async` methods reject custom `GetAwaiter` types; source async iterators throw `NotSupportedException` if `WithCancellation` passes a cancelable token.
