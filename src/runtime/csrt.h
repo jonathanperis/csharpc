@@ -144,7 +144,8 @@ void csrt_byte_pool_put(int32_t bucket, void* array);
 // Integer formatting into a caller buffer ending at `end`; returns the first character written.
 char* csrt_itoa_u64(uint64_t value, char* end);
 char* csrt_itoa_i64(int64_t value, char* end);
-void csrt_gc_collect(void);           // System.GC.Collect()
+void csrt_gc_collect(void);                    // System.GC.Collect()
+void csrt_gc_collect_gen(int32_t generation);  // System.GC.Collect(int)
 int64_t csrt_gc_total_memory(void);  // System.GC.GetTotalMemory(bool)
 #if defined(__clang__) && (defined(__x86_64__) || defined(__aarch64__))
 #define CSRT_PRESERVE_MOST __attribute__((preserve_most))
