@@ -718,6 +718,8 @@ public sealed partial class FunctionCodeGen
         }
         if (WaitHandleBase(target) is { } eventsOnly)
             return CallRuntime("csrt_isinst_wait_handle", L.Ptr, [L.Ptr, L.I1], value, eventsOnly ? L.True : L.False);
+        if (IsExactSealedClass(target))
+            return EmitSealedIsInst(value, MethodTableFor(target, at));
         return CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], value, TypeTestMethodTable(target) ?? MethodTableFor(target, at));
     }
 
@@ -775,6 +777,8 @@ public sealed partial class FunctionCodeGen
             _b.PositionAtEnd(castDone);
             return value;
         }
+        if (IsExactSealedClass(target))
+            return EmitSealedCastClass(value, MethodTableFor(target, at));
         if (!IsVariantDelegate(target, out var d))
             return CallRuntime("csrt_castclass", L.Ptr, [L.Ptr, L.Ptr], value, MethodTableFor(target, at));
         // null or a convertible delegate passes; anything else fails like an exact cast (same exception and message).
@@ -785,6 +789,59 @@ public sealed partial class FunctionCodeGen
         _b.CondBr(pass, done, fail);
         _b.PositionAtEnd(fail);
         CallRuntime("csrt_castclass", L.Ptr, [L.Ptr, L.Ptr], value, _m.DelegateMethodTable(d));
+        _b.Br(done);
+        _b.PositionAtEnd(done);
+        return value;
+    }
+
+    /// <summary>
+    /// Whether both <paramref name="target"/> and its corelib mapping are non-abstract sealed classes,
+    /// guaranteeing every instance carries the single method table returned by <see cref="MethodTableFor(ModuleCodeGen, ITypeSymbol, IOperation)"/>.
+    /// </summary>
+    private bool IsExactSealedClass(ITypeSymbol target) =>
+        target is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true, IsAbstract: false }
+        && _m.CoreLib.Map(target) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true, IsAbstract: false };
+
+    /// <summary>
+    /// Exact type test for non-delegate, non-WaitHandle sealed classes whose method table identifies
+    /// every instance 1-to-1: null yields null, otherwise compares the object's method-table word directly.
+    /// </summary>
+    private LLVMValueRef EmitSealedIsInst(LLVMValueRef value, LLVMValueRef mt)
+    {
+        var entry = _b.InsertBlock;
+        var test = NewBlock("isinst.check");
+        var done = NewBlock("isinst.done");
+        _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, value, LlvmContext.Null(L.Ptr)), test, done);
+        _b.PositionAtEnd(test);
+        var objMt = _b.Load(L.Ptr, value, "mt");
+        _m.Facts.MethodTableLoad(objMt);
+        var match = _b.ICmp(LLVMIntPredicate.EQ, objMt, mt);
+        var matched = _b.Select(match, value, LlvmContext.Null(L.Ptr));
+        var testEnd = _b.InsertBlock;
+        _b.Br(done);
+        _b.PositionAtEnd(done);
+        var phi = _b.Phi(L.Ptr, "isinst");
+        IrBuilder.AddIncoming(phi, LlvmContext.Null(L.Ptr), entry);
+        IrBuilder.AddIncoming(phi, matched, testEnd);
+        return phi;
+    }
+
+    /// <summary>
+    /// Exact cast fast path for sealed classes: null or an exact method-table match passes without a call;
+    /// mismatches branch to cold csrt_castclass so .NET's exact InvalidCastException message is preserved.
+    /// </summary>
+    private LLVMValueRef EmitSealedCastClass(LLVMValueRef value, LLVMValueRef mt)
+    {
+        var check = NewBlock("cast.check");
+        var fail = NewBlock("cast.fail");
+        var done = NewBlock("cast.done");
+        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, value, LlvmContext.Null(L.Ptr)), done, check);
+        _b.PositionAtEnd(check);
+        var objMt = _b.Load(L.Ptr, value, "mt");
+        _m.Facts.MethodTableLoad(objMt);
+        MarkBranchUnlikely(_b.CondBr(_b.ICmp(LLVMIntPredicate.NE, objMt, mt), fail, done));
+        _b.PositionAtEnd(fail);
+        CallRuntime("csrt_castclass", L.Ptr, [L.Ptr, L.Ptr], value, mt);
         _b.Br(done);
         _b.PositionAtEnd(done);
         return value;
