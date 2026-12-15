@@ -48,6 +48,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>See <see cref="WarnExceptionToString"/>; also for reads of Exception.StackTrace.</summary>
     public void WarnStackTraceFrames(IOperation at)
     {
+        if (StackTracesSuppressed) return;
         // A program given as IL records its frames when it names an exception type (StackTraceInfo.IlMayObserve);
         // one that doesn't, but still gets an exception's text, would print it without the program's frames.
         if (at is IlOperation && MainIl is not null && StackTraces is null && Il.OwnerOf(_currentCaller) == MainIl)
@@ -74,6 +75,8 @@ public sealed partial class ModuleCodeGen
 
     /// <summary>Stack-trace recording (docs/adr/0012-stack-traces.md); null when the program never looks at one.</summary>
     public StackTraceInfo? StackTraces { get; init; }
+    /// <summary>True when stack traces were explicitly disabled (<c>--nostacktracedata</c> / <c>--stacktracedata:none</c>).</summary>
+    public bool StackTracesSuppressed { get; init; }
     /// <summary>--shared-generics (ADR 0026): set, but nothing depends on it until the steps that share code land.</summary>
     public bool SharedGenerics { get; init; }
 

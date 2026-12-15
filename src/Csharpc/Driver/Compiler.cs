@@ -113,8 +113,10 @@ public sealed class Compiler(CompilerOptions options)
         Hardening.ApplyModuleFlags(module, llvm, options.Hardening, target);
         // Sanitizer builds link the instrumented runtime as objects (no runtime LTO). WebAssembly always
         // links it in, at every optimization level and for every output kind: exceptions and GC roots
-        // are lowered over the whole program (ExceptionLowering, RootSpilling).
-        var runtimeLto = wasm || (options.Emit == EmitKind.Exe && options.OptLevel > 0 && options.RuntimeLto && options.Sanitize is null);
+        // are lowered over the whole program (ExceptionLowering, RootSpilling). In ilc object-emission mode
+        // (-o:app.o), runtime bitcode is also linked so downstream native linkers produce a complete binary.
+        var runtimeLto = wasm || (options.RuntimeLto && options.Sanitize is null
+            && ((options.Emit == EmitKind.Exe && options.OptLevel > 0) || (options.IlcMode && options.Emit == EmitKind.Obj)));
         if (runtimeLto)
         {
             RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols]);
@@ -393,13 +395,14 @@ public sealed class Compiler(CompilerOptions options)
             try { mainProgram = IlProgram.Read(mainAssembly, RuntimeIdentifiers.FromTriple(triple), library: options.NativeLib != NativeLibKind.None); }
             catch (InvalidOperationException e) { exitCode = Fail(e.Message); return null; }
             options.DefaultOutputName = mainProgram.Name;
+            var mergedConfig = MergeRuntimeConfig(mainProgram.RuntimeConfig, options.RuntimeConfig);
             settings = new FrontendSettings
             {
                 Files = [],
                 Defines = [.. ProjectLoader.ImplicitDefines(options.Configuration), .. options.Defines],
                 CoreLibDefines = [.. coreLibDefines, .. ProjectLoader.GlobalizationDefines(
-                    mainProgram.Switch("System.Globalization.Invariant"), mainProgram.Switch("System.Globalization.PredefinedCulturesOnly"))],
-                RuntimeConfig = mainProgram.RuntimeConfig,
+                    SwitchValue(mergedConfig, "System.Globalization.Invariant"), SwitchValue(mergedConfig, "System.Globalization.PredefinedCulturesOnly"))],
+                RuntimeConfig = mergedConfig,
                 // The Roslyn compilation only binds; its name must not clash with the program assembly's.
                 AssemblyName = mainProgram.Name + ".csharpc",
                 AssemblyVersion = null,
@@ -441,6 +444,8 @@ public sealed class Compiler(CompilerOptions options)
             exitCode = Fail($"--splitinit (CustomNativeMain) for '{triple}' is not supported by csharpc yet");
             return null;
         }
+        if (options.RuntimeConfig.Count > 0 && mainProgram is null)
+            settings = settings with { RuntimeConfig = MergeRuntimeConfig(settings.RuntimeConfig, options.RuntimeConfig) };
         if (UsesSystemResourceKeys(settings.RuntimeConfig))
         {
             exitCode = Fail(UseSystemResourceKeysUnsupported);
@@ -451,12 +456,17 @@ public sealed class Compiler(CompilerOptions options)
         if (options.SharedFrameworks.Count > 0)
             settings = settings with { SharedFrameworks = [.. settings.SharedFrameworks.Concat(options.SharedFrameworks).Distinct(StringComparer.OrdinalIgnoreCase)] };
         // Assemblies without sources: bound against like any reference, compiled from IL (ADR 0010).
-        List<string> ilPaths = [.. settings.IlReferencePaths, .. options.References];
+        var explicitRefNames = options.References.Select(Path.GetFileNameWithoutExtension).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        List<string> ilPaths =
+        [
+            .. settings.IlReferencePaths.Where(p => mainProgram is null || string.Equals(p, mainProgram.Path, StringComparison.Ordinal) || !explicitRefNames.Contains(Path.GetFileNameWithoutExtension(p))),
+            .. options.References,
+        ];
         // .NET's native shims the framework IL calls, linked from the NativeAOT runtime pack (NativeAotPack).
         var linkedShims = new SortedSet<string>(StringComparer.Ordinal);
         // The types a preserialized .resx holds (System.Drawing.Point ...): converted at run time by their TypeConverter.
         settings = settings with { ResourceTypes = mainProgram is null ? ResourceConverters.TypeNames(settings.EmbeddedResources)
-            : ResourceConverters.TypeNamesOfAssemblies([mainProgram.Path, .. mainProgram.AppLocalAssemblies]) };
+            : ResourceConverters.TypeNamesOfAssemblies(ilPaths.Distinct(StringComparer.Ordinal)) };
         try
         {
             var framework = FrameworkIl.Select(settings, ilPaths, options.FrameworkIl, options.FrameworkIlAutomatic, triple);
@@ -585,22 +595,25 @@ public sealed class Compiler(CompilerOptions options)
                     if (entryPoint is null) { exitCode = Fail($"'{mainProgram.Path}': its entry point token 0x{mainProgram.EntryPointToken:X8} is not a method"); return null; }
                 }
             }
-            // Stack traces cost a landing pad per call site: only for programs that can look at one.
+            // Stack traces cost a landing pad per call site: only for programs that can look at one (unless suppressed).
             StackTraceInfo? stackTraces = null;
-            if (mainIl is not null)
+            if (options.StackTraces != false)
             {
-                // The program as IL: names from its metadata, lines from the PDB csc wrote beside it.
-                if (options.StackTraces || StackTraceInfo.IlMayObserve(mainIl.Reader))
+                if (mainIl is not null)
                 {
-                    stackTraces = new StackTraceInfo(mainIl);
-                    Phase($"stack-trace metadata (IL + PDB, {(stackTraces.HasPdb ? "ok" : "no PDB")})");
+                    // The program as IL: names from its metadata, lines from the PDB csc wrote beside it.
+                    if (options.StackTraces == true || StackTraceInfo.IlMayObserve(mainIl.Reader))
+                    {
+                        stackTraces = new StackTraceInfo(mainIl);
+                        Phase($"stack-trace metadata (IL + PDB, {(stackTraces.HasPdb ? "ok" : "no PDB")})");
+                    }
                 }
-            }
-            else if (options.StackTraces || StackTraceInfo.FindObservation(compilation) is not null)
-            {
-                var symbols = settings.Symbols ?? new DebugSymbolSettings { Optimize = options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase) };
-                stackTraces = new StackTraceInfo(compilation, symbols);
-                Phase($"stack-trace metadata (emit + PDB, {(stackTraces.HasPdb ? "ok" : "failed")})");
+                else if (options.StackTraces == true || StackTraceInfo.FindObservation(compilation) is not null)
+                {
+                    var symbols = settings.Symbols ?? new DebugSymbolSettings { Optimize = options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase) };
+                    stackTraces = new StackTraceInfo(compilation, symbols);
+                    Phase($"stack-trace metadata (emit + PDB, {(stackTraces.HasPdb ? "ok" : "failed")})");
+                }
             }
             // DirectPInvoke entries, and the files that satisfy them (NativeLibrary items, and static archives among the packages'
             // native assets named like a DirectPInvoke library: lib<name>.a, <name>.a, <name>.lib).
@@ -628,6 +641,7 @@ public sealed class Compiler(CompilerOptions options)
             {
                 DirectPInvokes = directPInvokes,
                 StackTraces = stackTraces,
+                StackTracesSuppressed = options.StackTraces == false,
                 SharedGenerics = options.SharedGenerics,
                 ProgramCompilation = mainIl is null ? compilation : null,
                 SourceOptimized = settings.Symbols?.Optimize ?? options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase),
@@ -747,6 +761,22 @@ public sealed class Compiler(CompilerOptions options)
     /// `JsonSerializerIsReflectionEnabledByDefault` (a project property, `#:property` or the runtimeconfig option) always wins, and an explicit
     /// `PublishAot=false` leaves reflection on (ProjectLoader). File-based apps get the full PublishAot set from ProjectLoader already.
     /// </summary>
+    private static IReadOnlyList<KeyValuePair<string, string>> MergeRuntimeConfig(
+        IReadOnlyList<KeyValuePair<string, string>> baseConfig, IReadOnlyList<KeyValuePair<string, string>> overrides)
+    {
+        if (overrides.Count == 0) return baseConfig;
+        var merged = new List<KeyValuePair<string, string>>(baseConfig);
+        foreach (var (key, value) in overrides)
+        {
+            merged.RemoveAll(kv => kv.Key == key);
+            merged.Add(new(key, value));
+        }
+        return merged;
+    }
+
+    private static bool? SwitchValue(IEnumerable<KeyValuePair<string, string>> config, string name) =>
+        config.LastOrDefault(kv => kv.Key == name).Value is { } value && bool.TryParse(value, out var flag) ? flag : null;
+
     private static IReadOnlyList<KeyValuePair<string, string>> WithAotFeatureDefaults(IReadOnlyList<KeyValuePair<string, string>> runtimeConfig)
     {
         const string JsonReflection = ProjectLoader.JsonReflectionSwitch;

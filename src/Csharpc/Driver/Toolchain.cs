@@ -62,7 +62,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// .tdata section breaks the executable's local-exec TLS layout (GNU ld writes the TLS segment with 16-byte alignment while the
     /// offsets assumed 4 KiB): its runtime is built without them.
     /// </summary>
-    private bool SegmentMarkersLinked => HasLld && options.NativeLib != NativeLibKind.Static;
+    private bool SegmentMarkersLinked => HasLld && options.Emit == EmitKind.Exe && options.NativeLib != NativeLibKind.Static;
 
     /// <summary>A shared library's runtime: thread-locals that work in a dlopen'ed image (csrt.h, CSRT_TLS_MODEL).</summary>
     private string[] SharedLibraryRuntimeCFlags => options.NativeLib == NativeLibKind.Shared ? ["-DCSRT_TLS_MODEL=\"global-dynamic\""] : [];

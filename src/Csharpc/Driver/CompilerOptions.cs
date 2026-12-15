@@ -82,10 +82,13 @@ public sealed record CompilerOptions
     public bool Debug { get; set; }
     public bool Verbose { get; set; }
     /// <summary>
-    /// --stack-traces: record stack traces even when the program never turns an exception into text
-    /// (they then appear in the unhandled-exception report on stderr). Otherwise automatic.
+    /// --stack-traces / --nostacktracedata: true = always record, false = suppress, null = automatic.
     /// </summary>
-    public bool StackTraces { get; set; }
+    public bool? StackTraces { get; set; }
+    /// <summary>Invoked in <c>ilc</c>-compatible mode (<c>--ilc</c>, <c>CSHARPC_ILC_MODE=1</c>, or <c>ilc</c> executable).</summary>
+    public bool IlcMode { get; set; }
+    /// <summary>Runtime configuration switches/knobs overridden from the command line (<c>--feature</c>, <c>--runtimeopt</c>, <c>--runtimeknob</c>).</summary>
+    public List<KeyValuePair<string, string>> RuntimeConfig { get; } = [];
     /// <summary>
     /// --allow-unsupported (MSBuild: CsharpcAllowUnsupported=true): a porting aid, never the default (#295). A method csharpc can't
     /// compile is linked as a stub that throws NotSupportedException with the diagnostic's text, reported as a warning instead.
@@ -223,6 +226,12 @@ public sealed record CompilerOptions
     public static CompilerOptions? Parse(string[] args, out bool exitEarly)
     {
         exitEarly = false;
+        var ilcMode = IlcCompat.IsIlcInvocation(args);
+        args = IlcCompat.ExpandResponseFiles(args, ilcMode);
+        if (!ilcMode && IlcCompat.IsIlcInvocation(args))
+            ilcMode = true;
+        if (ilcMode)
+            return IlcCompat.Parse(args, out exitEarly);
         var o = new CompilerOptions();
         for (var i = 0; i < args.Length; i++)
         {

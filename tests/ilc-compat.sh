@@ -1,0 +1,499 @@
+#!/usr/bin/env bash
+# NativeAOT `ilc` CLI compatibility tests (Milestone M8):
+#   1. Multi-assembly C# sample (`App` -> `Lib`: formatting, generics, JSON source-gen, LINQ, exceptions)
+#      compiled via `csharpc --ilc @app.ilc.rsp` and compared byte-for-byte against `dotnet run`.
+#   2. Object emission (`-o:app.o`) + `clang` native link + execution parity.
+#   3. `CSHARPC_ILC_MODE=1`, `ilc` executable-name dispatch, and recursive `@file.rsp` expansion in general CLI mode.
+#   4. Feature switches (`--feature`), runtime options (`--runtimeopt`), `--nostacktracedata`, `--instruction-set`,
+#      `--nativelib` / `--exportsfile`, and explicit diagnostics for unsupported/conflicting modes.
+source "$(dirname "${BASH_SOURCE[0]}")/../tests/require-bash.sh"
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DOTNET="${DOTNET:-dotnet}"
+export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 NuGetAudit=false
+source "$ROOT/tests/platform.sh"
+
+WORK="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$WORK"' EXIT
+pass=0; fail=0
+
+check() { # name expected actual
+  if diff -u "$2" "$3" > "$WORK/diff"; then
+    echo "PASS $1"; pass=$((pass + 1))
+  else
+    echo "FAIL $1"
+    sed 's/^/     /' "$WORK/diff" | head -20
+    fail=$((fail + 1))
+  fi
+}
+
+check_fail() { # name expected-substring cmd...
+  local name="$1" needle="$2"; shift 2
+  "$@" > "$WORK/err.log" 2>&1; local code=$?
+  if [[ $code == 0 ]]; then
+    echo "FAIL $name: succeeded unexpectedly"; fail=$((fail + 1))
+  elif grep -qF -- "$needle" "$WORK/err.log"; then
+    echo "PASS $name"; pass=$((pass + 1))
+  else
+    echo "FAIL $name: wrong diagnostic (exit $code)"
+    sed 's/^/     /' "$WORK/err.log" | head -10
+    echo "     expected substring: $needle"
+    fail=$((fail + 1))
+  fi
+}
+
+[[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]] \
+  || "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "compiler build failed"; exit 1; }
+CSHARPC_DLL="$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll"
+CSHARPC_APPHOST="$ROOT/src/Csharpc/bin/Release/net11.0/csharpc$EXE_SUFFIX"
+
+# Map host OS/arch to NativeAOT --targetos / --targetarch.
+case "$HOST_OS" in
+  macos) ilc_os="osx"; rid_os="osx" ;;
+  windows) ilc_os="win"; rid_os="win" ;;
+  *) ilc_os="linux"; rid_os="linux" ;;
+esac
+case "$(uname -m)" in
+  aarch64|arm64) ilc_arch="arm64"; rid_arch="arm64" ;;
+  *) ilc_arch="x64"; rid_arch="x64" ;;
+esac
+HOST_RID="${rid_os}-${rid_arch}"
+
+# ---------------------------------------------------------------------------
+# 1. Build multi-assembly sample (`Lib` + `App`) using `dotnet build -c Release`
+# ---------------------------------------------------------------------------
+SRC="$WORK/with spaces/src"
+mkdir -p "$SRC/Lib" "$SRC/App"
+
+cat > "$SRC/Lib/Lib.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
+XML
+
+cat > "$SRC/Lib/Toolkit.cs" <<'CS'
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Lib;
+
+public record MetricItem(string Name, int Score, decimal Weight);
+
+[JsonSerializable(typeof(MetricItem[]))]
+public partial class MetricsJsonContext : JsonSerializerContext { }
+
+public static class Toolkit
+{
+    public static string Summarize<T>(IEnumerable<T> items, Func<T, int> keySelector, Func<T, string> formatter)
+    {
+        var ordered = items
+            .Where(x => keySelector(x) > 0)
+            .OrderByDescending(keySelector)
+            .ThenBy(formatter, StringComparer.Ordinal)
+            .Select(formatter)
+            .ToArray();
+        return string.Format(CultureInfo.InvariantCulture, "count={0};items=[{1}]", ordered.Length, string.Join("|", ordered));
+    }
+
+    public static string RoundTripJson(MetricItem[] items)
+    {
+        var json = JsonSerializer.Serialize(items, MetricsJsonContext.Default.MetricItemArray);
+        var back = JsonSerializer.Deserialize(json, MetricsJsonContext.Default.MetricItemArray) ?? [];
+        var total = back.Sum(m => m.Score);
+        var weighted = back.Sum(m => m.Weight);
+        return string.Format(CultureInfo.InvariantCulture, "json={0};sum={1};weight={2:0.00}", json, total, weighted);
+    }
+
+    public static int DivideChecked(int a, int b)
+    {
+        if (b == 0) throw new InvalidOperationException("divisor must be non-zero");
+        return a / b;
+    }
+}
+CS
+
+cat > "$SRC/App/App.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Lib/Lib.csproj" />
+  </ItemGroup>
+</Project>
+XML
+
+cat > "$SRC/App/Program.cs" <<'CS'
+using System.Globalization;
+using Lib;
+
+MetricItem[] items =
+[
+    new("alpha", 12, 1.50m),
+    new("zero", 0, 9.99m),
+    new("beta", 25, 2.25m),
+    new("gamma", 25, 0.75m),
+];
+
+Console.WriteLine(Toolkit.Summarize(
+    items,
+    x => x.Score,
+    x => string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2:0.00}", x.Name, x.Score, x.Weight)));
+
+Console.WriteLine(Toolkit.RoundTripJson(items));
+
+try
+{
+    Console.WriteLine(Toolkit.DivideChecked(42, 6));
+    Console.WriteLine(Toolkit.DivideChecked(42, 0));
+}
+catch (InvalidOperationException ex)
+{
+    Console.WriteLine("caught=" + ex.GetType().Name + ":" + ex.Message);
+}
+
+return 7;
+CS
+
+"$DOTNET" build "$SRC/Lib/Lib.csproj" -c Release -v quiet -nologo > "$WORK/build.log" 2>&1 \
+  || { echo "FAIL dotnet build Lib"; cat "$WORK/build.log"; exit 1; }
+"$DOTNET" build "$SRC/App/App.csproj" -c Release -v quiet -nologo > "$WORK/build.log" 2>&1 \
+  || { echo "FAIL dotnet build App"; cat "$WORK/build.log"; exit 1; }
+
+# Oracle expectation from real .NET (capture exit code 7 too).
+(cd "$SRC/App" && "$DOTNET" run -c Release --no-build 2>/dev/null) > "$WORK/expected.out"
+expected_code=$?
+
+# Use the intermediate App.dll (no sibling Lib.dll or runtimeconfig.json) + explicit -r:Lib.dll,
+# exactly like .NET 11's WriteIlcRspFileForCompilation passes obj/.../App.dll!
+APP_OBJ_DLL="$SRC/App/obj/Release/net11.0/App.dll"
+LIB_DLL="$SRC/Lib/bin/Release/net11.0/Lib.dll"
+
+# Also collect real NativeAOT pack framework DLLs if present in the local NuGet cache.
+NUGET_ROOT="${NUGET_PACKAGES:-$HOME/.nuget/packages}"
+NATIVEAOT_PACK="$NUGET_ROOT/microsoft.netcore.app.runtime.nativeaot.$HOST_RID"
+PACK_REFS=()
+if [[ -d "$NATIVEAOT_PACK" ]]; then
+  PACK_VER="$(ls -1 "$NATIVEAOT_PACK" | grep '^11\.' | sort -V | tail -1 || true)"
+  if [[ -n "$PACK_VER" ]]; then
+    PACK_NATIVE="$NATIVEAOT_PACK/$PACK_VER/runtimes/$HOST_RID/native"
+    PACK_LIB="$NATIVEAOT_PACK/$PACK_VER/runtimes/$HOST_RID/lib/net11.0"
+    for f in "$PACK_NATIVE"/System.Private.*.dll "$PACK_LIB"/System.Runtime.dll "$PACK_LIB"/System.Console.dll "$PACK_LIB"/System.Linq.dll "$PACK_LIB"/System.Text.Json.dll "$PACK_LIB"/mscorlib.dll "$PACK_LIB"/netstandard.dll; do
+      [[ -f "$f" ]] && PACK_REFS+=("-r:$f")
+    done
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 2. `csharpc --ilc @app.ilc.rsp` -> executable -> compare vs `dotnet run`
+# ---------------------------------------------------------------------------
+mkdir -p "$WORK/with spaces/rsp" "$WORK/with spaces/out"
+cat > "$WORK/with spaces/rsp/common.ilc.rsp" <<EOF
+# Common .NET 11 ilc options
+-r:System.Private.CoreLib.dll
+-r:System.Private.StackTraceMetadata.dll
+-r:System.Private.TypeLoader.dll
+-r:System.Private.Reflection.Execution.dll
+-r:mscorlib.dll
+-r:netstandard.dll
+-r:"$LIB_DLL"
+--targetos:$ilc_os
+--targetarch:$ilc_arch
+--dehydrate
+--notrimwarn
+--noaotwarn
+--singlewarn
+--nowarn:"1701;1702"
+--warnaserr:"IL2026"
+--nowarnaserr:"IL3050"
+--reflectiondata:all
+--typemap-entry-assembly:App
+--systemmodule:System.Private.CoreLib
+--root:App
+--initassembly:System.Private.CoreLib
+--stacktracedata:frames
+--methodbodyfolding:generic
+--parallelism:2
+--resilient
+--export-dynamic-symbol:DotNetRuntimeContractDescriptor
+--generateunmanagedentrypoints:System.Private.CoreLib,HIDDEN
+--feature:System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault=false
+--feature:System.Diagnostics.Debugger.IsSupported=false
+--runtimeopt:gcServer=1
+--runtimeknob:RUNTIME_IDENTIFIER=$HOST_RID
+EOF
+for ref in "${PACK_REFS[@]}"; do
+  printf '%s\n' "$ref" >> "$WORK/with spaces/rsp/common.ilc.rsp"
+done
+
+APP_EXE="$WORK/with spaces/out/App$EXE_SUFFIX"
+cat > "$WORK/with spaces/rsp/app.ilc.rsp" <<EOF
+$APP_OBJ_DLL
+-o:$APP_EXE
+-O
+--Ot
+@"common.ilc.rsp"
+EOF
+
+if "$DOTNET" "$CSHARPC_DLL" --ilc @"$WORK/with spaces/rsp/app.ilc.rsp" > "$WORK/ilc-exe.log" 2>&1; then
+  "$APP_EXE" > "$WORK/actual.out" 2>&1
+  actual_code=$?
+  check "ilc @app.ilc.rsp -> executable stdout" "$WORK/expected.out" "$WORK/actual.out"
+  if [[ $actual_code == "$expected_code" ]]; then
+    echo "PASS ilc @app.ilc.rsp -> exit code ($actual_code)"
+    pass=$((pass + 1))
+  else
+    echo "FAIL ilc @app.ilc.rsp -> exit code $actual_code, expected $expected_code"
+    fail=$((fail + 1))
+  fi
+else
+  echo "FAIL ilc @app.ilc.rsp compile"
+  sed 's/^/     /' "$WORK/ilc-exe.log" | head -30
+  fail=$((fail + 1))
+fi
+
+# ---------------------------------------------------------------------------
+# 3. `-o:app.o` object emission + `clang` link + execute
+# ---------------------------------------------------------------------------
+OBJ_EXT=".o"; [[ $HOST_OS == windows ]] && OBJ_EXT=".obj"
+APP_OBJ="$WORK/with spaces/out/App$OBJ_EXT"
+cat > "$WORK/with spaces/rsp/obj.ilc.rsp" <<EOF
+"$APP_OBJ_DLL"
+-o:"$APP_OBJ"
+-g
+--gdwarf-5
+@"common.ilc.rsp"
+EOF
+
+if "$DOTNET" "$CSHARPC_DLL" --ilc @"$WORK/with spaces/rsp/obj.ilc.rsp" > "$WORK/ilc-obj.log" 2>&1 && [[ -f "$APP_OBJ" ]]; then
+  if file "$APP_OBJ" | grep -qiE "ELF.*relocatable|Mach-O.*object|COFF|Intel.*object|ARM aarch64"; then
+    echo "PASS ilc -o:App$OBJ_EXT emits valid native object"
+    pass=$((pass + 1))
+  else
+    echo "FAIL ilc -o:App$OBJ_EXT: unexpected file type: $(file "$APP_OBJ")"
+    fail=$((fail + 1))
+  fi
+
+  CLANG_BIN="$(command -v clang || command -v clang-18 || true)"
+  if [[ -n "$CLANG_BIN" ]]; then
+    LINKED_BIN="$WORK/with spaces/out/App-linked$EXE_SUFFIX"
+    case "$HOST_OS" in
+      linux) link_flags=(-lm -pthread -ldl) ;;
+      macos) link_flags=(-lm -pthread) ;;
+      windows) link_flags=(-lole32 -lws2_32 -lntdll -lbcrypt -lssp -rtlib=compiler-rt -unwindlib=libunwind -static) ;;
+    esac
+    if "$CLANG_BIN" "$APP_OBJ" -o "$LINKED_BIN" "${link_flags[@]}" > "$WORK/clang-link.log" 2>&1; then
+      "$LINKED_BIN" > "$WORK/obj-actual.out" 2>&1
+      obj_code=$?
+      check "ilc -o:App$OBJ_EXT + clang link -> stdout" "$WORK/expected.out" "$WORK/obj-actual.out"
+      if [[ $obj_code == "$expected_code" ]]; then
+        echo "PASS ilc -o:App$OBJ_EXT + clang link -> exit code ($obj_code)"
+        pass=$((pass + 1))
+      else
+        echo "FAIL ilc -o:App$OBJ_EXT + clang link -> exit code $obj_code, expected $expected_code"
+        fail=$((fail + 1))
+      fi
+    else
+      echo "FAIL ilc -o:App$OBJ_EXT clang link"
+      sed 's/^/     /' "$WORK/clang-link.log" | head -20
+      fail=$((fail + 1))
+    fi
+  fi
+else
+  echo "FAIL ilc -o:App$OBJ_EXT compile"
+  sed 's/^/     /' "$WORK/ilc-obj.log" | head -30
+  fail=$((fail + 1))
+fi
+
+# ---------------------------------------------------------------------------
+# 4. CSHARPC_ILC_MODE=1, `ilc` executable name dispatch, and general @file.rsp
+# ---------------------------------------------------------------------------
+ENV_EXE="$WORK/with spaces/out/App-env$EXE_SUFFIX"
+cat > "$WORK/with spaces/rsp/env.ilc.rsp" <<EOF
+$APP_OBJ_DLL
+-o:$ENV_EXE
+@"common.ilc.rsp"
+EOF
+
+if CSHARPC_ILC_MODE=1 "$DOTNET" "$CSHARPC_DLL" @"$WORK/with spaces/rsp/env.ilc.rsp" > "$WORK/ilc-env.log" 2>&1; then
+  "$ENV_EXE" > "$WORK/env.out" 2>&1
+  env_code=$?
+  check "CSHARPC_ILC_MODE=1 @env.ilc.rsp -> stdout" "$WORK/expected.out" "$WORK/env.out"
+  if [[ $env_code == "$expected_code" ]]; then
+    echo "PASS CSHARPC_ILC_MODE=1 -> exit code ($env_code)"
+    pass=$((pass + 1))
+  else
+    echo "FAIL CSHARPC_ILC_MODE=1 -> exit code $env_code, expected $expected_code"
+    fail=$((fail + 1))
+  fi
+else
+  echo "FAIL CSHARPC_ILC_MODE=1 compile"
+  sed 's/^/     /' "$WORK/ilc-env.log" | head -20
+  fail=$((fail + 1))
+fi
+
+# Symlink / renamed `ilc-*` apphost triggers ilc mode automatically via ProcessPath / argv[0].
+if [[ -x "$CSHARPC_APPHOST" ]]; then
+  ln -sf "$CSHARPC_APPHOST" "$WORK/ilc-test$EXE_SUFFIX"
+  DOTNET_BIN_RESOLVED="$(readlink -f "$(command -v "$DOTNET")" 2>/dev/null || command -v "$DOTNET")"
+  if DOTNET_ROOT="$(dirname "$DOTNET_BIN_RESOLVED")" "$WORK/ilc-test$EXE_SUFFIX" -v > "$WORK/ilc-ver.log" 2>&1 \
+     && grep -q "ilc-compat" "$WORK/ilc-ver.log"; then
+    echo "PASS executable name 'ilc-test' activates ilc mode"
+    pass=$((pass + 1))
+  else
+    echo "FAIL executable name 'ilc-test' activation"
+    cat "$WORK/ilc-ver.log"
+    fail=$((fail + 1))
+  fi
+fi
+
+# General CLI mode @file.rsp (nested rsp + quotes + spaces).
+mkdir -p "$WORK/gen src" "$WORK/gen out"
+cat > "$WORK/gen src/Hello.cs" <<'CS'
+Console.WriteLine("hello from general rsp");
+CS
+cat > "$WORK/gen-inner.rsp" <<EOF
+# General CLI flags
+-O2
+-o "$WORK/gen out/hello$EXE_SUFFIX"
+EOF
+cat > "$WORK/gen-outer.rsp" <<EOF
+"$WORK/gen src/Hello.cs"
+@gen-inner.rsp
+EOF
+
+if "$DOTNET" "$CSHARPC_DLL" @"$WORK/gen-outer.rsp" > "$WORK/gen-rsp.log" 2>&1; then
+  "$WORK/gen out/hello$EXE_SUFFIX" | tr -d '\r' > "$WORK/gen.actual"
+  printf 'hello from general rsp\n' > "$WORK/gen.expected"
+  check "general CLI @file.rsp recursive expansion" "$WORK/gen.expected" "$WORK/gen.actual"
+else
+  echo "FAIL general CLI @file.rsp compile"
+  sed 's/^/     /' "$WORK/gen-rsp.log" | head -20
+  fail=$((fail + 1))
+fi
+
+# ---------------------------------------------------------------------------
+# 5. Feature switches, --runtimeopt, --nostacktracedata, --instruction-set,
+#    --nativelib + --exportsfile, and explicit diagnostics
+# ---------------------------------------------------------------------------
+mkdir -p "$WORK/feat"
+cat > "$WORK/feat/Feat.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
+XML
+cat > "$WORK/feat/Program.cs" <<'CS'
+AppContext.TryGetSwitch("Custom.Feature.Enabled", out var enabled);
+Console.WriteLine($"feature={enabled}");
+Console.WriteLine($"opt={AppContext.GetData("Custom.RuntimeOpt")}");
+Console.WriteLine($"knob={AppContext.GetData("Custom.RuntimeKnob")}");
+try
+{
+    throw new InvalidOperationException("boom");
+}
+catch (Exception ex)
+{
+    Console.WriteLine($"hasTrace={!string.IsNullOrEmpty(ex.StackTrace)}");
+    Console.WriteLine($"msg={ex.Message}");
+}
+CS
+
+if "$DOTNET" build "$WORK/feat/Feat.csproj" -c Release -v quiet -nologo > "$WORK/feat.log" 2>&1; then
+  isa_flag="x86-64-v2"
+  [[ $ilc_arch == arm64 ]] && isa_flag="armv8-a"
+  if "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/feat/obj/Release/net11.0/Feat.dll" \
+       -o:"$WORK/feat/feat$EXE_SUFFIX" \
+       --Os \
+       --targetos:"$ilc_os" --targetarch:"$ilc_arch" \
+       --instruction-set:"$isa_flag" \
+       --feature:Custom.Feature.Enabled=true \
+       --runtimeopt:Custom.RuntimeOpt=val123 \
+       --runtimeknob:Custom.RuntimeKnob=knob456 \
+       --nostacktracedata > "$WORK/feat.log" 2>&1; then
+    "$WORK/feat/feat$EXE_SUFFIX" | tr -d '\r' > "$WORK/feat.actual"
+    printf 'feature=True\nopt=val123\nknob=knob456\nhasTrace=False\nmsg=boom\n' > "$WORK/feat.expected"
+    check "ilc --feature / --runtimeopt / --nostacktracedata / --instruction-set" "$WORK/feat.expected" "$WORK/feat.actual"
+  else
+    echo "FAIL ilc feature/nostacktracedata compile"
+    sed 's/^/     /' "$WORK/feat.log" | head -20
+    fail=$((fail + 1))
+  fi
+else
+  echo "FAIL dotnet build Feat.csproj"; fail=$((fail + 1))
+fi
+
+# NativeLib + --exportsfile in ilc mode (Linux only).
+if [[ $HOST_OS == linux ]]; then
+  mkdir -p "$WORK/nlib"
+  cat > "$WORK/nlib/NLib.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/nlib/Exports.cs" <<'CS'
+using System.Runtime.InteropServices;
+public static class NativeApi
+{
+    [UnmanagedCallersOnly(EntryPoint = "ilc_add")]
+    public static int Add(int a, int b) => a + b;
+}
+CS
+  if "$DOTNET" build "$WORK/nlib/NLib.csproj" -c Release -v quiet -nologo > "$WORK/nlib.log" 2>&1 \
+     && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/nlib/obj/Release/net11.0/NLib.dll" \
+          --nativelib --export-unmanaged-entrypoints \
+          --exportsfile:"$WORK/nlib/NLib.exports" \
+          -o:"$WORK/nlib/libNLib.so" > "$WORK/nlib.log" 2>&1 \
+     && grep -q "ilc_add;" "$WORK/nlib/NLib.exports" \
+     && nm -D --defined-only "$WORK/nlib/libNLib.so" | grep -qE ' ilc_add(@|$)'; then
+    echo "PASS ilc --nativelib --exportsfile --export-unmanaged-entrypoints"
+    pass=$((pass + 1))
+  else
+    echo "FAIL ilc --nativelib --exportsfile"
+    sed 's/^/     /' "$WORK/nlib.log" | head -20
+    fail=$((fail + 1))
+  fi
+fi
+
+# Explicit diagnostics for unsupported / conflicting modes.
+check_fail "diagnostic: --multifile" "not supported by csharpc yet" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --multifile -o:"$WORK/bad.o"
+check_fail "diagnostic: -o:app.o --emit exe mismatch" "conflicting output options" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" -o:"$WORK/bad.o" --emit exe
+check_fail "diagnostic: unknown instruction set" "unknown or unsupported" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --instruction-set:no_such_isa_xyz -o:"$WORK/bad.o"
+check_fail "diagnostic: missing input assembly" "no input assembly specified" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc -O
+check_fail "diagnostic: missing response file" "not found" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc @"$WORK/does-not-exist.rsp"
+
+cat > "$WORK/cyc-a.rsp" <<EOF
+@$WORK/cyc-b.rsp
+EOF
+cat > "$WORK/cyc-b.rsp" <<EOF
+@$WORK/cyc-a.rsp
+EOF
+check_fail "diagnostic: circular response file" "circular response file" \
+  "$DOTNET" "$CSHARPC_DLL" @"$WORK/cyc-a.rsp"
+
+echo
+echo "$pass passed, $fail failed"
+[[ $fail == 0 ]]
