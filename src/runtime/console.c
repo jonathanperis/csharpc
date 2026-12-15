@@ -42,6 +42,7 @@ static long getline(char** line, size_t* cap, FILE* f) {
 static long read_line_raw(char** line, size_t* cap) {
     size_t n = 0;
     char ch;
+    _lock_file(stdin);
     while (csrt_win32_read_raw(&ch, 1) == 1) {
         if (n + 2 > *cap) {
             size_t grown = *cap ? *cap * 2 : 128;
@@ -53,6 +54,7 @@ static long read_line_raw(char** line, size_t* cap) {
         (*line)[n++] = ch;
         if (ch == '\n') break;
     }
+    _unlock_file(stdin);
     if (n == 0) return -1;
     (*line)[n] = 0;
     return (long)n;
@@ -83,7 +85,10 @@ int32_t csrt_console_read(void) {
 #ifdef _WIN32
     if (csrt_runtime_hosted) {
         unsigned char b;
-        return csrt_win32_read_raw((char*)&b, 1) == 1 ? (int32_t)b : -1;
+        _lock_file(stdin);
+        size_t got = csrt_win32_read_raw((char*)&b, 1);
+        _unlock_file(stdin);
+        return got == 1 ? (int32_t)b : -1;
     }
 #endif
     int c = getchar();
@@ -96,6 +101,9 @@ csrt_String* csrt_console_read_to_end(void) {
     size_t cap = 4096, n = 0;
     char* buf = malloc(cap);
     size_t got;
+#ifdef _WIN32
+    if (csrt_runtime_hosted) _lock_file(stdin);
+#endif
     for (;;) {
 #ifdef _WIN32
         got = csrt_runtime_hosted ? csrt_win32_read_raw(buf + n, cap - n) : fread(buf + n, 1, cap - n, stdin);
@@ -106,6 +114,9 @@ csrt_String* csrt_console_read_to_end(void) {
         n += got;
         if (n == cap) { cap *= 2; buf = realloc(buf, cap); }
     }
+#ifdef _WIN32
+    if (csrt_runtime_hosted) _unlock_file(stdin);
+#endif
     csrt_String* s = utf8_to_string(buf, n);
     free(buf);
     return s;

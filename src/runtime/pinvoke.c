@@ -379,6 +379,9 @@ char* csrt_console_read_to_end_utf8(void) {
     size_t cap = 4096, n = 0, got;
     char* buf = malloc(cap);
     fflush(stdout);
+#ifdef _WIN32
+    if (csrt_runtime_hosted) _lock_file(stdin);
+#endif
     for (;;) {
 #ifdef _WIN32
         got = csrt_runtime_hosted ? csrt_win32_read_raw(buf + n, cap - 1 - n) : fread(buf + n, 1, cap - 1 - n, stdin);
@@ -389,6 +392,9 @@ char* csrt_console_read_to_end_utf8(void) {
         n += got;
         if (n == cap - 1) { cap *= 2; buf = realloc(buf, cap); }
     }
+#ifdef _WIN32
+    if (csrt_runtime_hosted) _unlock_file(stdin);
+#endif
     buf[n] = 0;
     return buf;
 }
