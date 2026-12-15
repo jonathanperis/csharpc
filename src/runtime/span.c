@@ -182,18 +182,334 @@ int32_t csrt_span_index_of(const void* data, int32_t length, int64_t element_siz
     return -1;
 }
 
+static int32_t last_index_of_u32(const void* data, int32_t length, uint32_t v) {
+    const uint8_t* p = data;
+    int32_t i = length;
+#if !defined(__wasm__) || defined(__wasm_simd128__)
+    for (; i >= 8; i -= 8) {
+        u32x4u x, y;
+        memcpy(&x, p + 4 * (size_t)(i - 8), sizeof x);
+        memcpy(&y, p + 4 * (size_t)(i - 4), sizeof y);
+        if (__builtin_reduce_or((x == v) | (y == v))) break;
+    }
+#endif
+    for (i--; i >= 0; i--) {
+        uint32_t x;
+        memcpy(&x, p + 4 * (size_t)i, sizeof x);
+        if (x == v) return i;
+    }
+    return -1;
+}
+
+static int32_t last_index_of_u64(const void* data, int32_t length, uint64_t v) {
+    const uint8_t* p = data;
+    int32_t i = length;
+#if !defined(__wasm__) || defined(__wasm_simd128__)
+    for (; i >= 4; i -= 4) {
+        u64x2u x, y;
+        memcpy(&x, p + 8 * (size_t)(i - 4), sizeof x);
+        memcpy(&y, p + 8 * (size_t)(i - 2), sizeof y);
+        if (__builtin_reduce_or((x == v) | (y == v))) break;
+    }
+#endif
+    for (i--; i >= 0; i--) {
+        uint64_t x;
+        memcpy(&x, p + 8 * (size_t)i, sizeof x);
+        if (x == v) return i;
+    }
+    return -1;
+}
+
+static CSRT_NO_ASAN int32_t last_index_of_u8(const uint8_t* p, int32_t length, uint8_t val) {
+    if (length <= 0) return -1;
+#if defined(__wasm__) && !defined(__wasm_simd128__)
+    for (int32_t i = length - 1; i >= 0; i--)
+        if (p[i] == val) return i;
+    return -1;
+#else
+    const uint8_t* p_block = (const uint8_t*)((uintptr_t)p & ~(uintptr_t)15);
+    const uint8_t* block = (const uint8_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)15);
+    uint64_t hi_mask = ~0ULL >> (64 - ((uint32_t)((p + length) - block) << LANE_BITS_LOG2_U8));
+    u8x16 v = *(const u8x16*)block;
+    uint64_t mask = hit_bits_u8((u8x16)(v == val)) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + ((63 - __builtin_clzll(mask)) >> LANE_BITS_LOG2_U8);
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while ((size_t)(block - p_block) >= 64) {
+        block -= 64;
+        u8x16 h3 = (u8x16)(*(const u8x16*)(block + 48) == val);
+        u8x16 h2 = (u8x16)(*(const u8x16*)(block + 32) == val);
+        u8x16 h1 = (u8x16)(*(const u8x16*)(block + 16) == val);
+        u8x16 h0 = (u8x16)(*(const u8x16*)block == val);
+        if (hit_bits_u8(h3 | h2 | h1 | h0)) {
+            uint64_t m;
+            if ((m = hit_bits_u8(h3))) return (int32_t)((block + 48) - p + ((63 - __builtin_clzll(m)) >> LANE_BITS_LOG2_U8));
+            if ((m = hit_bits_u8(h2))) return (int32_t)((block + 32) - p + ((63 - __builtin_clzll(m)) >> LANE_BITS_LOG2_U8));
+            if ((m = hit_bits_u8(h1))) return (int32_t)((block + 16) - p + ((63 - __builtin_clzll(m)) >> LANE_BITS_LOG2_U8));
+            m = hit_bits_u8(h0);
+            int64_t index = block - p + ((63 - __builtin_clzll(m)) >> LANE_BITS_LOG2_U8);
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    while (block != p_block) {
+        block -= 16;
+        v = *(const u8x16*)block;
+        mask = hit_bits_u8((u8x16)(v == val));
+        if (mask) {
+            int64_t index = block - p + ((63 - __builtin_clzll(mask)) >> LANE_BITS_LOG2_U8);
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+#endif
+}
+
+static CSRT_NO_ASAN int32_t last_index_of_u16(const uint16_t* p, int32_t length, uint16_t val) {
+    if (length <= 0) return -1;
+    if ((uintptr_t)p & 1) {  // not char-aligned (a span over unaligned memory): plain loop
+        for (int32_t i = length - 1; i >= 0; i--) {
+            uint16_t x;
+            memcpy(&x, (const uint8_t*)p + 2 * (size_t)i, 2);
+            if (x == val) return i;
+        }
+        return -1;
+    }
+#if defined(__wasm__) && !defined(__wasm_simd128__)
+    for (int32_t i = length - 1; i >= 0; i--)
+        if (p[i] == val) return i;
+    return -1;
+#else
+    const uint16_t* p_block = (const uint16_t*)((uintptr_t)p & ~(uintptr_t)15);
+    const uint16_t* block = (const uint16_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)15);
+    uint64_t hi_mask = ~0ULL >> (64 - ((uint32_t)((p + length) - block) << LANE_BITS_LOG2_U16));
+    u16x8 v = *(const u16x8*)block;
+    uint64_t mask = hit_bits_u16((u16x8)(v == val)) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + ((63 - __builtin_clzll(mask)) >> LANE_BITS_LOG2_U16);
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while ((size_t)(block - p_block) >= 32) {
+        block -= 32;
+        u16x8 h3 = (u16x8)(*(const u16x8*)(block + 24) == val);
+        u16x8 h2 = (u16x8)(*(const u16x8*)(block + 16) == val);
+        u16x8 h1 = (u16x8)(*(const u16x8*)(block + 8) == val);
+        u16x8 h0 = (u16x8)(*(const u16x8*)block == val);
+        if (hit_bits_u16(h3 | h2 | h1 | h0)) {
+            uint64_t m;
+            if ((m = hit_bits_u16(h3))) return (int32_t)((block + 24) - p + ((63 - __builtin_clzll(m)) >> LANE_BITS_LOG2_U16));
+            if ((m = hit_bits_u16(h2))) return (int32_t)((block + 16) - p + ((63 - __builtin_clzll(m)) >> LANE_BITS_LOG2_U16));
+            if ((m = hit_bits_u16(h1))) return (int32_t)((block + 8) - p + ((63 - __builtin_clzll(m)) >> LANE_BITS_LOG2_U16));
+            m = hit_bits_u16(h0);
+            int64_t index = block - p + ((63 - __builtin_clzll(m)) >> LANE_BITS_LOG2_U16);
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    while (block != p_block) {
+        block -= 8;
+        v = *(const u16x8*)block;
+        mask = hit_bits_u16((u16x8)(v == val));
+        if (mask) {
+            int64_t index = block - p + ((63 - __builtin_clzll(mask)) >> LANE_BITS_LOG2_U16);
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+#endif
+}
+
 int32_t csrt_span_last_index_of(const void* data, int32_t length, int64_t element_size, const void* value) {
+    if (length <= 0) return -1;
+    if (element_size == 1) return last_index_of_u8(data, length, *(const uint8_t*)value);
+    if (element_size == 2) {
+        uint16_t v;
+        memcpy(&v, value, sizeof v);
+        return last_index_of_u16(data, length, v);
+    }
+    if (element_size == 4) {
+        uint32_t v;
+        memcpy(&v, value, sizeof v);
+        return last_index_of_u32(data, length, v);
+    }
+    if (element_size == 8) {
+        uint64_t v;
+        memcpy(&v, value, sizeof v);
+        return last_index_of_u64(data, length, v);
+    }
     const char* p = data;
     for (int32_t i = length - 1; i >= 0; i--)
         if (memcmp(p + (size_t)i * (size_t)element_size, value, (size_t)element_size) == 0) return i;
     return -1;
 }
 
+#if !defined(__wasm__) || defined(__wasm_simd128__)
+// Keep memcmp verification out-of-line so the needle-endpoint broadcasts stay pinned in SIMD registers across the fast scan.
+__attribute__((noinline))
+static int32_t match_span_u8_mask(const uint8_t* p, const uint8_t* n, int32_t needle_length, size_t i, uint64_t mask) {
+    size_t mid_bytes = (size_t)(needle_length - 2);
+    while (mask) {
+        uint32_t lane = (uint32_t)(__builtin_ctzll(mask) >> LANE_BITS_LOG2_U8);
+        size_t pos = i + lane;
+        if (needle_length == 2 || memcmp(p + pos + 1, n + 1, mid_bytes) == 0) return (int32_t)pos;
+        mask &= ~(((1ULL << (1U << LANE_BITS_LOG2_U8)) - 1) << (lane << LANE_BITS_LOG2_U8));
+    }
+    return -1;
+}
+
+__attribute__((noinline))
+static int32_t match_span_u16_mask(const uint8_t* p, const uint8_t* n, int32_t needle_length, size_t i, uint64_t mask) {
+    size_t mid_bytes = 2 * (size_t)(needle_length - 2);
+    while (mask) {
+        uint32_t lane = (uint32_t)(__builtin_ctzll(mask) >> LANE_BITS_LOG2_U16);
+        size_t pos = i + lane;
+        if (needle_length == 2 || memcmp(p + 2 * (pos + 1), n + 2, mid_bytes) == 0) return (int32_t)pos;
+        mask &= ~(((1ULL << (1U << LANE_BITS_LOG2_U16)) - 1) << (lane << LANE_BITS_LOG2_U16));
+    }
+    return -1;
+}
+#endif
+
+static int32_t index_of_span_u8(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+    uint8_t n0 = n[0];
+    size_t limit = (size_t)(length - needle_length) + 1;
+    size_t i = 0;
+#if !defined(__wasm__) || defined(__wasm_simd128__)
+    uint8_t n_last = n[needle_length - 1];
+    size_t tail_off = (size_t)(needle_length - 1);
+    for (; i + 32 <= limit; i += 32) {
+        u8x16 v0, v1, v2, v3;
+        memcpy(&v0, p + i, sizeof v0);
+        memcpy(&v1, p + i + tail_off, sizeof v1);
+        memcpy(&v2, p + i + 16, sizeof v2);
+        memcpy(&v3, p + i + 16 + tail_off, sizeof v3);
+        u8x16 h0 = (u8x16)((v0 == n0) & (v1 == n_last));
+        u8x16 h1 = (u8x16)((v2 == n0) & (v3 == n_last));
+        if (__builtin_expect(hit_bits_u8(h0 | h1) != 0, 0)) {
+            uint64_t m0 = hit_bits_u8(h0);
+            if (m0) {
+                int32_t hit = match_span_u8_mask(p, n, needle_length, i, m0);
+                if (hit >= 0) return hit;
+            }
+            uint64_t m1 = hit_bits_u8(h1);
+            if (m1) {
+                int32_t hit = match_span_u8_mask(p, n, needle_length, i + 16, m1);
+                if (hit >= 0) return hit;
+            }
+        }
+    }
+    for (; i + 16 <= limit; i += 16) {
+        u8x16 v0, v1;
+        memcpy(&v0, p + i, sizeof v0);
+        memcpy(&v1, p + i + tail_off, sizeof v1);
+        uint64_t mask = hit_bits_u8((u8x16)((v0 == n0) & (v1 == n_last)));
+        if (__builtin_expect(mask != 0, 0)) {
+            int32_t hit = match_span_u8_mask(p, n, needle_length, i, mask);
+            if (hit >= 0) return hit;
+        }
+    }
+#endif
+    size_t rem_bytes = (size_t)(needle_length - 1);
+    while (i < limit) {
+        const uint8_t* hit = memchr(p + i, n0, limit - i);
+        if (!hit) return -1;
+        size_t pos = (size_t)(hit - p);
+        if (memcmp(hit + 1, n + 1, rem_bytes) == 0) return (int32_t)pos;
+        i = pos + 1;
+    }
+    return -1;
+}
+
+static int32_t index_of_span_u16(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+    uint16_t n0;
+    memcpy(&n0, n, sizeof n0);
+    size_t limit = (size_t)(length - needle_length) + 1;
+    size_t i = 0;
+#if !defined(__wasm__) || defined(__wasm_simd128__)
+    uint16_t n_last;
+    size_t tail_off = 2 * (size_t)(needle_length - 1);
+    memcpy(&n_last, n + tail_off, sizeof n_last);
+    for (; i + 16 <= limit; i += 16) {
+        u16x8 v0, v1, v2, v3;
+        memcpy(&v0, p + 2 * i, sizeof v0);
+        memcpy(&v1, p + 2 * i + tail_off, sizeof v1);
+        memcpy(&v2, p + 2 * (i + 8), sizeof v2);
+        memcpy(&v3, p + 2 * (i + 8) + tail_off, sizeof v3);
+        u16x8 h0 = (u16x8)((v0 == n0) & (v1 == n_last));
+        u16x8 h1 = (u16x8)((v2 == n0) & (v3 == n_last));
+        if (__builtin_expect(hit_bits_u16(h0 | h1) != 0, 0)) {
+            uint64_t m0 = hit_bits_u16(h0);
+            if (m0) {
+                int32_t hit = match_span_u16_mask(p, n, needle_length, i, m0);
+                if (hit >= 0) return hit;
+            }
+            uint64_t m1 = hit_bits_u16(h1);
+            if (m1) {
+                int32_t hit = match_span_u16_mask(p, n, needle_length, i + 8, m1);
+                if (hit >= 0) return hit;
+            }
+        }
+    }
+    for (; i + 8 <= limit; i += 8) {
+        u16x8 v0, v1;
+        memcpy(&v0, p + 2 * i, sizeof v0);
+        memcpy(&v1, p + 2 * i + tail_off, sizeof v1);
+        uint64_t mask = hit_bits_u16((u16x8)((v0 == n0) & (v1 == n_last)));
+        if (__builtin_expect(mask != 0, 0)) {
+            int32_t hit = match_span_u16_mask(p, n, needle_length, i, mask);
+            if (hit >= 0) return hit;
+        }
+    }
+#endif
+    size_t rem_bytes = 2 * (size_t)(needle_length - 1);
+    for (; i < limit; i++) {
+        uint16_t x;
+        memcpy(&x, p + 2 * i, sizeof x);
+        if (x == n0 && memcmp(p + 2 * (i + 1), n + 2, rem_bytes) == 0) return (int32_t)i;
+    }
+    return -1;
+}
+
+static int32_t index_of_span_u32(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+    uint32_t n0;
+    memcpy(&n0, n, sizeof n0);
+    int32_t last_start = length - needle_length;
+    size_t rem_bytes = 4 * (size_t)(needle_length - 1);
+    for (int32_t i = 0; i <= last_start;) {
+        int32_t hit = index_of_u32(p + 4 * (size_t)i, last_start - i + 1, n0);
+        if (hit < 0) return -1;
+        int32_t pos = i + hit;
+        if (memcmp(p + 4 * (size_t)(pos + 1), n + 4, rem_bytes) == 0) return pos;
+        i = pos + 1;
+    }
+    return -1;
+}
+
+static int32_t index_of_span_u64(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+    uint64_t n0;
+    memcpy(&n0, n, sizeof n0);
+    int32_t last_start = length - needle_length;
+    size_t rem_bytes = 8 * (size_t)(needle_length - 1);
+    for (int32_t i = 0; i <= last_start;) {
+        int32_t hit = index_of_u64(p + 8 * (size_t)i, last_start - i + 1, n0);
+        if (hit < 0) return -1;
+        int32_t pos = i + hit;
+        if (memcmp(p + 8 * (size_t)(pos + 1), n + 8, rem_bytes) == 0) return pos;
+        i = pos + 1;
+    }
+    return -1;
+}
+
 int32_t csrt_span_index_of_span(const void* data, int32_t length, const void* needle, int32_t needle_length, int64_t element_size) {
-    if (needle_length == 0) return 0;
+    if (needle_length <= 0) return 0;
+    if (needle_length > length) return -1;
+    if (needle_length == 1) return csrt_span_index_of(data, length, element_size, needle);
+    if (element_size == 1) return index_of_span_u8(data, length, needle, needle_length);
+    if (element_size == 2) return index_of_span_u16(data, length, needle, needle_length);
+    if (element_size == 4) return index_of_span_u32(data, length, needle, needle_length);
+    if (element_size == 8) return index_of_span_u64(data, length, needle, needle_length);
     const char* p = data;
     size_t bytes = (size_t)needle_length * (size_t)element_size;
-    for (int32_t i = 0; i + needle_length <= length; i++)
+    for (int32_t i = 0; i <= length - needle_length; i++)
         if (memcmp(p + (size_t)i * (size_t)element_size, needle, bytes) == 0) return i;
     return -1;
 }
