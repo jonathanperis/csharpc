@@ -153,7 +153,10 @@ public static class PayloadHelpers
     }
 }
 CS
-  cat > "$WORK/multi/MultiApp/MultiApp.csproj" <<'XML'
+  noop_linker_arg="-Wl,--as-needed"
+  [[ $HOST_OS == macos ]] && noop_linker_arg="-Wl,-dead_strip"
+  [[ $HOST_OS == windows ]] && noop_linker_arg="-Wl,--gc-sections"
+  cat > "$WORK/multi/MultiApp/MultiApp.csproj" <<XML
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -163,10 +166,10 @@ CS
     <PublishAot>true</PublishAot>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\CoreLib\CoreLib.csproj" />
+    <ProjectReference Include="..\\CoreLib\\CoreLib.csproj" />
   </ItemGroup>
-  <ItemGroup Condition="'$(TestExtraLinkerArg)' != ''">
-    <LinkerArg Include="$(TestExtraLinkerArg)" />
+  <ItemGroup Condition="'\$(TestExtraLinkerArg)' == 'true'">
+    <LinkerArg Include="$noop_linker_arg" />
   </ItemGroup>
 </Project>
 XML
@@ -210,12 +213,8 @@ CS
       fail=$((fail + 1))
     fi
 
-    noop_linker_arg="-Wl,--as-needed"
-    [[ $HOST_OS == macos ]] && noop_linker_arg="-Wl,-dead_strip"
-    [[ $HOST_OS == windows ]] && noop_linker_arg="-Wl,--gc-sections"
-
     if run_publish "$WORK/multi-link-add.log" "$WORK/multi/MultiApp/MultiApp.csproj" -c Release -r "$RID" \
-        --no-restore "${COMMON_PROPS[@]}" "-p:TestExtraLinkerArg=$noop_linker_arg" -o "$(win_path "$pub_multi")"; then
+        --no-restore "${COMMON_PROPS[@]}" -p:TestExtraLinkerArg=true -o "$(win_path "$pub_multi")"; then
       grep -q "Generating native code (csharpc)" "$WORK/multi-link-add.log"
       check_true "multi: LinkerArg addition invalidates LinkNative" "$?" "LinkNative was skipped"
     else
@@ -225,7 +224,7 @@ CS
     fi
 
     if run_publish "$WORK/multi-link-same.log" "$WORK/multi/MultiApp/MultiApp.csproj" -c Release -r "$RID" \
-        --no-restore "${COMMON_PROPS[@]}" "-p:TestExtraLinkerArg=$noop_linker_arg" -o "$(win_path "$pub_multi")"; then
+        --no-restore "${COMMON_PROPS[@]}" -p:TestExtraLinkerArg=true -o "$(win_path "$pub_multi")"; then
       if grep -q "Generating native code (csharpc)" "$WORK/multi-link-same.log"; then
         check_true "multi: unchanged LinkerArg skips LinkNative" 1 "LinkNative ran again"
       else
