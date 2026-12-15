@@ -358,10 +358,13 @@ const guides = [
       if (rows.length === 0) {
         const empty = mk('div', 'bench-row');
         empty.style.gridColumn = '1 / -1';
-        const msg =
-          metric === 'size'
-            ? `No benchmarks match "${activeFilterLabels[filter]}" — csharpc binaries are smaller than NativeAOT on all ${current.total} benchmarks.`
-            : `No benchmarks match "${activeFilterLabels[filter]}".`;
+        let msg = `No benchmarks match "${activeFilterLabels[filter]}".`;
+        if (metric === 'size') {
+          const smaller = current.rows.filter((r) => sizeVsAot(r) === 'faster').length;
+          const tied = current.rows.filter((r) => sizeVsAot(r) === 'tie').length;
+          const larger = current.rows.length - smaller - tied;
+          msg = `No benchmarks match "${activeFilterLabels[filter]}" (${smaller}/${current.total} smaller, ${tied} tied, ${larger} larger vs NativeAOT).`;
+        }
         empty.append(mk('p', 'bench-summary-text', msg));
         listEl.append(empty);
         return;
