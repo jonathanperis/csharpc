@@ -86,22 +86,53 @@ const activeShort = kind === 'il-first' ? ilLibraryName(entry) : activeItem?.sho
 const title = isRoot ? 'Documentation | csharpc' : `${docTitle} | csharpc`;
 const kindLabel = kind === 'adr' ? 'ADR' : kind === 'il-first' ? 'IL-FIRST' : 'GUIDE';
 
-const firstPara = (entry.body ?? '')
-  .split(/\r?\n\r?\n/)
-  .map((b) => b.trim())
-  .find((b) => b && !b.startsWith('#') && !b.startsWith('|') && !b.startsWith('```') && !b.startsWith('- '));
+function extractDescription(body: string | undefined): string | undefined {
+  if (!body) return undefined;
+  const block = body
+    .split(/\r?\n\r?\n/)
+    .map((b) => b.trim())
+    .find(
+      (b) =>
+        b &&
+        !b.startsWith('#') &&
+        !b.startsWith('|') &&
+        !b.startsWith('```') &&
+        !b.startsWith('- ') &&
+        !b.startsWith('>') &&
+        !b.startsWith('[!'),
+    );
+  if (!block) return undefined;
+  const clean = block
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[`*_]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return undefined;
+  if (clean.length <= 155) return clean;
+  const cut = clean.slice(0, 155);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${(lastSpace > 100 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+}
+
 const description = isRoot
   ? 'Guides, CLI reference, compiler internals, csrt runtime architecture, benchmarks, and ADRs for csharpc.'
-  : firstPara
-    ? firstPara
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-        .replace(/[`*_]/g, '')
-        .replace(/\s+/g, ' ')
-        .slice(0, 160)
-    : undefined;
+  : extractDescription(entry.body);
+
+const breadcrumbs = [
+  { name: 'csharpc', href: `${base}/` },
+  { name: 'Documentation', href: `${base}/docs/` },
+  ...(!isRoot ? [{ name: docTitle, href: `${base}/docs/${entry.id}/` }] : []),
+];
 ---
 
-<BaseLayout title={title} description={description} ogType={isRoot ? 'website' : 'article'} bodyClass="docs-page">
+<BaseLayout
+  title={title}
+  description={description}
+  ogType={isRoot ? 'website' : 'article'}
+  pageKind={isRoot ? 'collection' : 'article'}
+  breadcrumbs={breadcrumbs}
+  bodyClass="docs-page"
+>
   <div id="top"></div>
   <div class="read-progress" id="readProgress" aria-hidden="true"></div>
 
