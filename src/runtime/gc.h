@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 /// Number of small-object size classes (must match k_size_classes in gc.c).
-#define CSRT_GC_NUM_CLASSES 24
+#define CSRT_GC_NUM_CLASSES 30
 
 /// A managed thread as the collector sees it (registry entry).
 typedef struct csrt_GcThread csrt_GcThread;
