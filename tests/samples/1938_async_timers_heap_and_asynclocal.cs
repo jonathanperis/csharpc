@@ -233,6 +233,7 @@ class Program
         {
             Console.WriteLine("concurrent-cts: 4,2000,160,80");
             Console.WriteLine("pool-steal: 400");
+            Console.WriteLine("pool-blocking-steal: 160");
             return;
         }
 
@@ -295,5 +296,30 @@ class Program
         }
         await done.Task;
         Console.WriteLine($"pool-steal: {Volatile.Read(ref completed)}");
+
+        // Blocking Wait() on a pool worker right after preferLocal pushes must never strand local items
+        int blockingStealTotal = 0;
+        var blockers = new Task[4];
+        for (int w = 0; w < blockers.Length; w++)
+        {
+            blockers[w] = Task.Run(() =>
+            {
+                for (int i = 0; i < 40; i++)
+                {
+                    var tcs1 = new TaskCompletionSource();
+                    var tcs2 = new TaskCompletionSource();
+                    ThreadPool.UnsafeQueueUserWorkItem<object?>(_ => tcs1.TrySetResult(), null, preferLocal: true);
+                    ThreadPool.UnsafeQueueUserWorkItem<object?>(_ =>
+                    {
+                        Interlocked.Increment(ref blockingStealTotal);
+                        tcs2.TrySetResult();
+                    }, null, preferLocal: true);
+                    tcs1.Task.Wait();
+                    tcs2.Task.Wait();
+                }
+            });
+        }
+        await Task.WhenAll(blockers);
+        Console.WriteLine($"pool-blocking-steal: {Volatile.Read(ref blockingStealTotal)}");
     }
 }

@@ -175,6 +175,8 @@ namespace CsharpcCoreLib
         }
 
         // An exception escaping a callback is unhandled on the pool thread, as in .NET.
+        // Report directly here so a delayed callback fired through a CancellationTokenSource is not
+        // caught and wrapped in AggregateException by CancellationRuntime.Notify.
         private void InvokeAndRearm(int gen, int period, object flow)
         {
             IntPtr saved = ExecutionFlow.RawCurrent;
@@ -183,6 +185,10 @@ namespace CsharpcCoreLib
             try
             {
                 _callback(_state);
+            }
+            catch (Exception e)
+            {
+                CoreIntrinsics.UnhandledException(e);
             }
             finally
             {

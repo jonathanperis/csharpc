@@ -255,7 +255,7 @@ typedef struct {
 static LocalQueue s_local_queues[MAX_WORKERS];
 
 static inline uint64_t local_count_approx(const LocalQueue* lq) {
-    uint64_t t = __atomic_load_n(&lq->tail, __ATOMIC_RELAXED);
+    uint64_t t = __atomic_load_n(&lq->tail, __ATOMIC_ACQUIRE);
     uint64_t h = __atomic_load_n(&lq->head, __ATOMIC_ACQUIRE);
     return t > h ? t - h : 0;
 }
@@ -323,8 +323,8 @@ static inline void unlock_and_signal(Sleeper* sleeper) {
 static void maybe_wake_for_local(void) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (__atomic_load_n(&s_idle, __ATOMIC_SEQ_CST) > 0
-        && __atomic_load_n(&s_spinning, __ATOMIC_ACQUIRE) == 0
-        && __atomic_load_n(&s_waking, __ATOMIC_ACQUIRE) == 0) {
+        && __atomic_load_n(&s_spinning, __ATOMIC_SEQ_CST) == 0
+        && __atomic_load_n(&s_waking, __ATOMIC_SEQ_CST) == 0) {
         bool spawn = false;
         pthread_mutex_lock(&s_qlock);
         unlock_and_signal(s_spinning == 0 ? wake_worker_locked(&spawn) : NULL);
@@ -346,7 +346,7 @@ static bool local_push(LocalQueue* lq, intptr_t kind, void* a, void* b, void* fl
     words(lq->items)[at + 2] = b;
     words(lq->items)[at + 3] = flow;
     __atomic_store_n(&lq->tail, t + 1, __ATOMIC_RELEASE);
-    __atomic_fetch_add(&s_local_total, 1, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&s_local_total, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&lq->lock);
     maybe_wake_for_local();
     return true;
@@ -367,15 +367,15 @@ static bool local_pop(LocalQueue* lq, intptr_t* kind, void** a, void** b, void**
     *b = words(lq->items)[at + 2];
     *flow = words(lq->items)[at + 3];
     words(lq->items)[at + 1] = words(lq->items)[at + 2] = words(lq->items)[at + 3] = NULL;
-    __atomic_store_n(&lq->tail, t, __ATOMIC_RELEASE);
     __atomic_fetch_sub(&s_local_total, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&lq->tail, t, __ATOMIC_RELEASE);
     __atomic_fetch_add(&lq->completed, 1, __ATOMIC_RELAXED);
     *has_more = t > h;
     pthread_mutex_unlock(&lq->lock);
     return true;
 }
 
-static bool try_steal(int self_id, int* cursor, intptr_t* kind, void** a, void** b, void** flow) {
+static bool try_steal(int self_id, int* cursor, intptr_t* kind, void** a, void** b, void** flow, bool blocking) {
     if (__atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) <= 0) return false;
     int n = __atomic_load_n(&s_local_count, __ATOMIC_ACQUIRE);
     if (n > MAX_WORKERS) n = MAX_WORKERS;
@@ -386,7 +386,8 @@ static bool try_steal(int self_id, int* cursor, intptr_t* kind, void** a, void**
         if (idx == self_id) continue;
         LocalQueue* v = &s_local_queues[idx];
         if (!__atomic_load_n(&v->ready, __ATOMIC_ACQUIRE) || local_count_approx(v) == 0) continue;
-        if (pthread_mutex_trylock(&v->lock) != 0) continue;
+        if (blocking) pthread_mutex_lock(&v->lock);
+        else if (pthread_mutex_trylock(&v->lock) != 0) continue;
         uint64_t h = v->head, t = v->tail;
         if (t != h) {
             int64_t at = (int64_t)(h & LOCAL_MASK) * 4;
@@ -395,8 +396,8 @@ static bool try_steal(int self_id, int* cursor, intptr_t* kind, void** a, void**
             *b = words(v->items)[at + 2];
             *flow = words(v->items)[at + 3];
             words(v->items)[at + 1] = words(v->items)[at + 2] = words(v->items)[at + 3] = NULL;
-            __atomic_store_n(&v->head, h + 1, __ATOMIC_RELEASE);
             __atomic_fetch_sub(&s_local_total, 1, __ATOMIC_RELAXED);
+            __atomic_store_n(&v->head, h + 1, __ATOMIC_RELEASE);
             pthread_mutex_unlock(&v->lock);
             if (self_id >= 0 && self_id < MAX_WORKERS)
                 __atomic_fetch_add(&s_local_queues[self_id].completed, 1, __ATOMIC_RELAXED);
@@ -545,7 +546,7 @@ static inline void note_active_worker(void* self, bool count_solo) {
 
 static void worker_loop(void) {
     tl_worker = true;
-    int self_id = __atomic_fetch_add(&s_local_count, 1, __ATOMIC_RELAXED);
+    int self_id = __atomic_fetch_add(&s_local_count, 1, __ATOMIC_ACQ_REL);
     LocalQueue* self_lq = NULL;
     if (self_id < MAX_WORKERS) {
         self_lq = &s_local_queues[self_id];
@@ -594,7 +595,7 @@ static void worker_loop(void) {
             pthread_mutex_unlock(&s_qlock);
         }
         if (self_lq && local_count_approx(self_lq) > 0) continue;
-        if (try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow)) {
+        if (try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow, false)) {
             note_active_worker(&self, false);
             if (__atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) > 0) maybe_wake_for_local();
             goto run_work;
@@ -650,7 +651,7 @@ static void worker_loop(void) {
             }
             bool stole = false;
             if (__atomic_load_n(&s_qcount, __ATOMIC_ACQUIRE) == 0 && __atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) > 0)
-                stole = try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow);
+                stole = try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow, false);
             pthread_mutex_lock(&s_qlock);
             if (pause_spin) s_pausing--;
             __atomic_store_n(&s_spinning, s_spinning - 1, __ATOMIC_SEQ_CST);
@@ -661,22 +662,28 @@ static void worker_loop(void) {
             }
         }
         int64_t sleep_start = 0;
-        int steal_retries = 0;
+        int steal_misses = 0;
         while (!got) {
             if (!sleep_start && s_pool_spin_ns > 0 && s_pool_spin_budget_ns < s_pool_spin_ns) sleep_start = now_ns();
             __atomic_store_n(&s_idle, s_idle + 1, __ATOMIC_SEQ_CST);
             // Dekker check against local_push/local_pop: either the producer sees s_idle > 0 after
             // unlocking its LocalQueue, or we see s_local_total > 0 and unlock s_qlock to steal.
-            if (steal_retries < 2 && __atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST) > 0) {
+            // Never sleep while s_local_total > 0: the owner may have missed s_idle during an earlier
+            // attempt and later block in csrt_pool_enter_blocking_wait; after a trylock miss, escalate
+            // to blocking victim locks until we steal or s_local_total drops to 0.
+            if (__atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST) > 0) {
                 __atomic_store_n(&s_idle, s_idle - 1, __ATOMIC_RELAXED);
                 pthread_mutex_unlock(&s_qlock);
-                if (steal_retries > 0) pool_cpu_relax();
-                steal_retries++;
-                if (try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow)) {
+                if (steal_misses > 0) {
+                    if (steal_misses < 4) pool_cpu_relax();
+                    else sched_yield();
+                }
+                if (try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow, steal_misses > 0)) {
                     got = true;
                     locked = false;
                     break;
                 }
+                steal_misses++;
                 pthread_mutex_lock(&s_qlock);
                 got = dequeue_locked(&kind, &a, &b, &flow);
                 continue;
@@ -692,7 +699,7 @@ static void worker_loop(void) {
                 pthread_mutex_lock(&s_qlock);
                 s_port_idle--;
                 __atomic_store_n(&s_idle, s_idle - 1, __ATOMIC_RELAXED);
-                steal_retries = 0;
+                steal_misses = 0;
                 if (packet) {
                     kind = K_IO;
                     flow = NULL;
@@ -701,13 +708,14 @@ static void worker_loop(void) {
                 } else {
                     s_wakes--;
                     got = dequeue_locked(&kind, &a, &b, &flow);
-                    if (!got && __atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) > 0) {
+                    if (!got && __atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST) > 0) {
                         pthread_mutex_unlock(&s_qlock);
-                        if (try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow)) {
+                        if (try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow, false)) {
                             got = true;
                             locked = false;
                             break;
                         }
+                        steal_misses = 1;
                         pthread_mutex_lock(&s_qlock);
                         got = dequeue_locked(&kind, &a, &b, &flow);
                     }
@@ -719,16 +727,17 @@ static void worker_loop(void) {
             self.next = s_sleepers;
             s_sleepers = &self;
             while (!self.woken) pthread_cond_wait(&self.cond, &s_qlock);
-            __atomic_store_n(&s_waking, s_waking - 1, __ATOMIC_RELEASE);
-            steal_retries = 0;
+            __atomic_store_n(&s_waking, s_waking - 1, __ATOMIC_SEQ_CST);
+            steal_misses = 0;
             got = dequeue_locked(&kind, &a, &b, &flow);
-            if (!got && __atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) > 0) {
+            if (!got && __atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST) > 0) {
                 pthread_mutex_unlock(&s_qlock);
-                if (try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow)) {
+                if (try_steal(self_id, &steal_cursor, &kind, &a, &b, &flow, false)) {
                     got = true;
                     locked = false;
                     break;
                 }
+                steal_misses = 1;
                 pthread_mutex_lock(&s_qlock);
                 got = dequeue_locked(&kind, &a, &b, &flow);
             }
@@ -742,7 +751,7 @@ static void worker_loop(void) {
             if (spawn) spawn_workers_unlocked(1, false);
         } else {
             note_active_worker(&self, false);
-            if (__atomic_load_n(&s_qcount, __ATOMIC_ACQUIRE) > 0 || __atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) > 0)
+            if (__atomic_load_n(&s_qcount, __ATOMIC_ACQUIRE) > 0 || __atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST) > 0)
                 maybe_wake_for_local();
         }
     run_work:
@@ -2283,6 +2292,8 @@ static _Thread_local csrt_Task* tl_current_task;
 int32_t csrt_task_current_id(void) { return tl_current_task ? csrt_task_id(tl_current_task) : 0; }
 void* csrt_task_swap_current(void* task) { void* saved = tl_current_task; tl_current_task = task; return saved; }
 
+static void invoke_cts_notify(void* cts) { csrt_cts_notify(cts, 0); }
+
 static void run_item(intptr_t kind, void* a, void* b) {
     csrt_Task* saved_current = tl_current_task;
     switch (kind) {
@@ -2329,7 +2340,11 @@ static void run_item(intptr_t kind, void* a, void* b) {
 #endif
         case K_TIMER_TASK: csrt_task_try_complete(a); break;
         // Timer thread already transitioned the source; only run registrations here.
-        case K_TIMER_CANCEL: csrt_cts_notify(a, 0); break;
+        case K_TIMER_CANCEL: {
+            void* exception = csrt_call_catching_void(invoke_cts_notify, a);
+            if (exception) csrt_unhandled_exception(exception);
+            break;
+        }
     }
     tl_current_task = saved_current;
 }
