@@ -11,17 +11,8 @@ using System.Threading;
 
 namespace CsharpcCoreLib
 {
-    internal sealed class ExecutionFlow
+    internal abstract class ExecutionFlow
     {
-        private readonly object[] _keys;
-        private readonly object[] _values;
-
-        private ExecutionFlow(object[] keys, object[] values)
-        {
-            _keys = keys;
-            _values = values;
-        }
-
         [DllImport("__Internal", EntryPoint = "csrt_flow_get")]
         private static extern IntPtr FlowGet();
 
@@ -44,60 +35,189 @@ namespace CsharpcCoreLib
             get
             {
                 IntPtr flow = FlowGet();
-                return flow == IntPtr.Zero ? null : (ExecutionFlow)CoreIntrinsics.PointerToObject(flow);
+                return flow == IntPtr.Zero ? null : CoreIntrinsics.ReinterpretAs<ExecutionFlow>(CoreIntrinsics.PointerToObject(flow));
             }
             set => FlowSet(value == null ? IntPtr.Zero : CoreIntrinsics.ObjectToPointer(value));
         }
 
+        internal abstract object GetValue(object key);
+        internal abstract ExecutionFlow SetValue(object key, object value);
+
         internal static object Get(object key)
         {
             ExecutionFlow flow = Current;
-            if (flow == null) return null;
-            object[] keys = flow._keys;
-            for (int i = 0; i < keys.Length; i++)
-                if (ReferenceEquals(keys[i], key)) return flow._values[i];
-            return null;
+            return flow == null ? null : flow.GetValue(key);
         }
 
         /// <summary>A new current flow with key → value (null removes it).</summary>
         internal static void Set(object key, object value)
         {
             ExecutionFlow flow = Current;
-            object[] keys = flow?._keys ?? Array.Empty<object>();
-            object[] values = flow?._values ?? Array.Empty<object>();
-            int index = -1;
-            for (int i = 0; i < keys.Length; i++)
-                if (ReferenceEquals(keys[i], key)) { index = i; break; }
-            if (index >= 0 && ReferenceEquals(values[index], value)) return;
-            if (value == null)
+            ExecutionFlow next = flow == null
+                ? (value == null ? null : new OneEntry(key, value))
+                : flow.SetValue(key, value);
+            if (!ReferenceEquals(next, flow)) Current = next;
+        }
+
+        // Specialized 1-, 2-, and 3-entry maps eliminate all heap array allocations on the common
+        // AsyncLocal paths (matching .NET's IAsyncLocalValueMap specialization).
+        private sealed class OneEntry : ExecutionFlow
+        {
+            private readonly object _k0, _v0;
+
+            internal OneEntry(object k0, object v0) { _k0 = k0; _v0 = v0; }
+
+            internal override object GetValue(object key) => ReferenceEquals(_k0, key) ? _v0 : null;
+
+            internal override ExecutionFlow SetValue(object key, object value)
             {
-                if (index < 0) return;
-                if (keys.Length == 1) { Current = null; return; }
-                var k = new object[keys.Length - 1];
-                var v = new object[keys.Length - 1];
-                for (int i = 0, j = 0; i < keys.Length; i++)
+                if (ReferenceEquals(_k0, key))
                 {
-                    if (i == index) continue;
-                    k[j] = keys[i];
-                    v[j++] = values[i];
+                    if (ReferenceEquals(_v0, value)) return this;
+                    return value == null ? null : new OneEntry(_k0, value);
                 }
-                Current = new ExecutionFlow(k, v);
-                return;
+                return value == null ? this : new TwoEntry(_k0, _v0, key, value);
             }
-            if (index >= 0)
+        }
+
+        private sealed class TwoEntry : ExecutionFlow
+        {
+            private readonly object _k0, _v0, _k1, _v1;
+
+            internal TwoEntry(object k0, object v0, object k1, object v1)
             {
-                var v = (object[])values.Clone();
-                v[index] = value;
-                Current = new ExecutionFlow(keys, v);
-                return;
+                _k0 = k0; _v0 = v0;
+                _k1 = k1; _v1 = v1;
             }
-            var nk = new object[keys.Length + 1];
-            var nv = new object[keys.Length + 1];
-            Array.Copy(keys, nk, keys.Length);
-            Array.Copy(values, nv, keys.Length);
-            nk[keys.Length] = key;
-            nv[keys.Length] = value;
-            Current = new ExecutionFlow(nk, nv);
+
+            internal override object GetValue(object key)
+            {
+                if (ReferenceEquals(_k0, key)) return _v0;
+                if (ReferenceEquals(_k1, key)) return _v1;
+                return null;
+            }
+
+            internal override ExecutionFlow SetValue(object key, object value)
+            {
+                if (ReferenceEquals(_k0, key))
+                {
+                    if (ReferenceEquals(_v0, value)) return this;
+                    return value == null ? new OneEntry(_k1, _v1) : new TwoEntry(_k0, value, _k1, _v1);
+                }
+                if (ReferenceEquals(_k1, key))
+                {
+                    if (ReferenceEquals(_v1, value)) return this;
+                    return value == null ? new OneEntry(_k0, _v0) : new TwoEntry(_k0, _v0, _k1, value);
+                }
+                return value == null ? this : new ThreeEntry(_k0, _v0, _k1, _v1, key, value);
+            }
+        }
+
+        private sealed class ThreeEntry : ExecutionFlow
+        {
+            private readonly object _k0, _v0, _k1, _v1, _k2, _v2;
+
+            internal ThreeEntry(object k0, object v0, object k1, object v1, object k2, object v2)
+            {
+                _k0 = k0; _v0 = v0;
+                _k1 = k1; _v1 = v1;
+                _k2 = k2; _v2 = v2;
+            }
+
+            internal override object GetValue(object key)
+            {
+                if (ReferenceEquals(_k0, key)) return _v0;
+                if (ReferenceEquals(_k1, key)) return _v1;
+                if (ReferenceEquals(_k2, key)) return _v2;
+                return null;
+            }
+
+            internal override ExecutionFlow SetValue(object key, object value)
+            {
+                if (ReferenceEquals(_k0, key))
+                {
+                    if (ReferenceEquals(_v0, value)) return this;
+                    return value == null ? new TwoEntry(_k1, _v1, _k2, _v2) : new ThreeEntry(_k0, value, _k1, _v1, _k2, _v2);
+                }
+                if (ReferenceEquals(_k1, key))
+                {
+                    if (ReferenceEquals(_v1, value)) return this;
+                    return value == null ? new TwoEntry(_k0, _v0, _k2, _v2) : new ThreeEntry(_k0, _v0, _k1, value, _k2, _v2);
+                }
+                if (ReferenceEquals(_k2, key))
+                {
+                    if (ReferenceEquals(_v2, value)) return this;
+                    return value == null ? new TwoEntry(_k0, _v0, _k1, _v1) : new ThreeEntry(_k0, _v0, _k1, _v1, _k2, value);
+                }
+                if (value == null) return this;
+                return new ManyEntry(new object[] { _k0, _k1, _k2, key }, new object[] { _v0, _v1, _v2, value });
+            }
+        }
+
+        private sealed class ManyEntry : ExecutionFlow
+        {
+            private readonly object[] _keys;
+            private readonly object[] _values;
+
+            internal ManyEntry(object[] keys, object[] values)
+            {
+                _keys = keys;
+                _values = values;
+            }
+
+            internal override object GetValue(object key)
+            {
+                object[] keys = _keys;
+                for (int i = 0; i < keys.Length; i++)
+                    if (ReferenceEquals(keys[i], key)) return _values[i];
+                return null;
+            }
+
+            internal override ExecutionFlow SetValue(object key, object value)
+            {
+                object[] keys = _keys;
+                object[] values = _values;
+                int index = -1;
+                for (int i = 0; i < keys.Length; i++)
+                    if (ReferenceEquals(keys[i], key)) { index = i; break; }
+                if (index >= 0 && ReferenceEquals(values[index], value)) return this;
+                if (value == null)
+                {
+                    if (index < 0) return this;
+                    if (keys.Length == 4)
+                    {
+                        return index switch
+                        {
+                            0 => new ThreeEntry(keys[1], values[1], keys[2], values[2], keys[3], values[3]),
+                            1 => new ThreeEntry(keys[0], values[0], keys[2], values[2], keys[3], values[3]),
+                            2 => new ThreeEntry(keys[0], values[0], keys[1], values[1], keys[3], values[3]),
+                            _ => new ThreeEntry(keys[0], values[0], keys[1], values[1], keys[2], values[2]),
+                        };
+                    }
+                    var k = new object[keys.Length - 1];
+                    var v = new object[keys.Length - 1];
+                    for (int i = 0, j = 0; i < keys.Length; i++)
+                    {
+                        if (i == index) continue;
+                        k[j] = keys[i];
+                        v[j++] = values[i];
+                    }
+                    return new ManyEntry(k, v);
+                }
+                if (index >= 0)
+                {
+                    var v = (object[])values.Clone();
+                    v[index] = value;
+                    return new ManyEntry(keys, v);
+                }
+                var nk = new object[keys.Length + 1];
+                var nv = new object[keys.Length + 1];
+                Array.Copy(keys, nk, keys.Length);
+                Array.Copy(values, nv, keys.Length);
+                nk[keys.Length] = key;
+                nv[keys.Length] = value;
+                return new ManyEntry(nk, nv);
+            }
         }
     }
 
