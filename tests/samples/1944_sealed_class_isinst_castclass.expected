@@ -1,0 +1,82 @@
+eval[0]=7
+eval[1]=-3
+eval[2]=50
+eval[3]=5
+eval[4]=9
+eval[5]=7
+eval[6]=42
+eval[7]=5
+eval[8]=1011
+eval[9]=2022
+eval[10]=500
+eval[11]=-999
+add is BinaryExpr: True
+add is AddExpr: True
+add is SubExpr: False
+add is not SubExpr: True
+mid is AddExpr: False, mid is DeepSealed: False
+deep is PlainMid: True, deep is DeepSealed: True, deep is OtherDeepSealed: False
+null is NumExpr: False, null as NumExpr: True
+sub as AddExpr: True, add as AddExpr: True
+cast null NumExpr: ok
+  casted AddExpr left=1
+cast add->AddExpr: ok
+cast add->SubExpr: InvalidCastException: Unable to cast object of type 'AddExpr' to type 'SubExpr'.
+cast mid->DeepSealed: InvalidCastException: Unable to cast object of type 'PlainMid' to type 'DeepSealed'.
+cast deep->OtherDeepSealed: InvalidCastException: Unable to cast object of type 'DeepSealed' to type 'OtherDeepSealed'.
+try valid AddExpr: 2
+try invalid SubExpr: Unable to cast object of type 'AddExpr' to type 'SubExpr'.
+recA is BaseRec: True, is LeafRecA: True, is LeafRecB: False
+recA equals copy: True, equals B: False
+recNull as LeafRecA: True
+  rec=tag
+cast recA->LeafRecA: ok
+cast recA->LeafRecB: InvalidCastException: Unable to cast object of type 'LeafRecA' to type 'LeafRecB'.
+obj[0]=str(0): as=
+obj[1]=str(5):hello as=hello
+obj[2]=str(4):zzzz as=zzzz
+obj[3]=null as=<null>
+obj[4]=int:42 as=<null>
+obj[5]=other as=<null>
+cast null->string: ok
+  str=zzzz
+cast heap string->string: ok
+cast int->string: InvalidCastException: Unable to cast object of type 'System.Int32' to type 'System.String'.
+cast object->string: InvalidCastException: Unable to cast object of type 'System.Object' to type 'System.String'.
+rt[0]=ManualResetEvent wh=True ewh=True
+rt[1]=AutoResetEvent wh=True ewh=True
+rt[2]=Mutex wh=True ewh=False
+rt[3]=Semaphore wh=True ewh=False
+rt[4]=Lock wh=False ewh=False
+rt[5]=Thread wh=False ewh=False
+rt[6]=Thread wh=False ewh=False
+cast mre->ManualResetEvent: ok
+cast mre->EventWaitHandle: ok
+cast mre->WaitHandle: ok
+cast mre->AutoResetEvent: InvalidCastException: Unable to cast object of type 'System.Threading.ManualResetEvent' to type 'System.Threading.AutoResetEvent'.
+cast mutex->EventWaitHandle: InvalidCastException: Unable to cast object of type 'System.Threading.Mutex' to type 'System.Threading.EventWaitHandle'.
+cast th->Thread: ok
+cast th->ManualResetEvent: InvalidCastException: Unable to cast object of type 'System.Threading.Thread' to type 'System.Threading.ManualResetEvent'.
+cast lck->Thread: InvalidCastException: Unable to cast object of type 'System.Threading.Lock' to type 'System.Threading.Thread'.
+amb is AmbiguousMatchException: True, is InvalidOperationException: False
+  msg=dup
+cast amb->AmbiguousMatchException: ok
+cast amb->ArgumentException: InvalidCastException: Unable to cast object of type 'System.Reflection.AmbiguousMatchException' to type 'System.ArgumentException'.
+boxInt is Box<int>: True, is Box<string>: False
+boxStr is Box<string>: True, is Box<object>: False
+DescribeBox<int>(boxInt): isBox=True,asBox=True
+DescribeBox<int>(boxStr): isBox=False,asBox=False
+DescribeBox<string>(boxStr): isBox=True,asBox=True
+Describe<string>(boxStr): isT=False,isBox=True,isLeaf=False,asT=null,asBox=ok
+Describe<string>(str): isT=True,isBox=False,isLeaf=False,asT=ok,asBox=null
+Describe<object>(boxObj): isT=True,isBox=True,isLeaf=False,asT=ok,asBox=ok
+Describe<NumExpr>(num): isT=True,isBox=False,isLeaf=True,asT=ok,asBox=null
+Describe<NumExpr>(null): isT=False,isBox=False,isLeaf=False,asT=null,asBox=null
+  val=123
+cast Box<int>->Box<int>: ok
+cast Box<string>->Box<int>: InvalidCastException: Unable to cast object of type 'GenericBox`1[System.String]' to type 'GenericBox`1[System.Int32]'.
+cast Box<string>->Box<object>: InvalidCastException: Unable to cast object of type 'GenericBox`1[System.String]' to type 'GenericBox`1[System.Object]'.
+cast Box<object>->Box<string>: InvalidCastException: Unable to cast object of type 'GenericBox`1[System.Object]' to type 'GenericBox`1[System.String]'.
+  num=7
+cast Ref<NumExpr>(num): ok
+cast Ref<NumExpr>(add): InvalidCastException: Unable to cast object of type 'AddExpr' to type 'NumExpr'.
