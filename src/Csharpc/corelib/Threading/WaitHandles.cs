@@ -21,6 +21,8 @@ namespace CsharpcCoreLib
         // (resets, or decrements) an auto-reset event and a semaphore, and acquires a mutex, which a failed WaitAll must give back.
         private static bool IsConsumed(WaitHandle handle) => CoreIntrinsics.csrt_event_kind(handle) is 1 or 2 or 4;
         private static void Restore(WaitHandle handle) => CoreIntrinsics.csrt_event_set(handle, 1);
+        private static bool IsConsumedState(object state) => CoreIntrinsics.csrt_event_state_kind(state) is 1 or 2 or 4;
+        private static void RestoreState(object state) => CoreIntrinsics.csrt_event_state_restore(state);
 
         public static int WaitAny(WaitHandle[] waitHandles) => WaitAnyCore(waitHandles, Timeout.Infinite);
         public static int WaitAny(WaitHandle[] waitHandles, int millisecondsTimeout) => WaitAnyCore(waitHandles, CheckTimeout(millisecondsTimeout));
@@ -106,6 +108,23 @@ namespace CsharpcCoreLib
                 if (handle != null) CoreIntrinsics.csrt_event_release(handle);
         }
 
+        // Resolves each held handle to its captured state snapshot so waiting, re-checking, and consuming
+        // stay on the handles captured under Hold even if WaitHandle.SafeWaitHandle is replaced mid-wait.
+        private static object[] States(WaitHandle[] waitHandles, object[] held)
+        {
+            var states = new object[held.Length];
+            for (int i = 0; i < held.Length; i++)
+            {
+                if (held[i] == null)
+                {
+                    CoreIntrinsics.csrt_event_kind(waitHandles[i]);
+                    throw new InvalidOperationException("The handle is invalid.");
+                }
+                states[i] = CoreIntrinsics.csrt_event_state(held[i]);
+            }
+            return states;
+        }
+
         private static int WaitAnyCore(WaitHandle[] waitHandles, int millisecondsTimeout)
         {
             Validate(waitHandles, false);
@@ -116,6 +135,9 @@ namespace CsharpcCoreLib
             object[] held = Hold(waitHandles);
             try
             {
+                object[] states = States(waitHandles, held);
+                found = FirstSignaledStates(waitHandles, states, 0);
+                if (found >= 0) return found;
                 long start = Environment.TickCount64;
                 for (int rounds = 0; ; rounds++)
                 {
@@ -125,27 +147,27 @@ namespace CsharpcCoreLib
                         long left = millisecondsTimeout - (Environment.TickCount64 - start);
                         if (left <= 0)
                         {
-                            found = FirstSignaled(waitHandles, 0);
+                            found = FirstSignaledStates(waitHandles, states, 0);
                             return found >= 0 ? found : WaitTimeout;
                         }
                         remaining = (int)left;
                     }
-                    int wait = CoreIntrinsics.csrt_event_wait_multi(held, held.Length, remaining);
+                    int wait = CoreIntrinsics.csrt_event_wait_multi(states, states.Length, remaining);
                     if (wait == 1)
                     {
-                        found = FirstSignaled(waitHandles, 0);
+                        found = FirstSignaledStates(waitHandles, states, 0);
                         if (found >= 0) return found;
                         continue;
                     }
                     if (wait == 0)
                     {
-                        found = FirstSignaled(waitHandles, 0);
+                        found = FirstSignaledStates(waitHandles, states, 0);
                         return found >= 0 ? found : WaitTimeout;
                     }
                     int slice = Slice(rounds);
                     if (remaining != Timeout.Infinite && remaining < slice) slice = remaining;
-                    if (WaitOneAt(waitHandles, 0, slice)) return 0;
-                    found = FirstSignaled(waitHandles, 1);
+                    if (WaitOneStateAt(waitHandles, states, 0, slice)) return 0;
+                    found = FirstSignaledStates(waitHandles, states, 1);
                     if (found >= 0) return found;
                 }
             }
@@ -162,10 +184,22 @@ namespace CsharpcCoreLib
             catch (AbandonedMutexException) { throw new AbandonedMutexException(index, waitHandles[index]); }
         }
 
+        private static bool WaitOneStateAt(WaitHandle[] waitHandles, object[] states, int index, int milliseconds)
+        {
+            try { return CoreIntrinsics.csrt_event_wait_state(states[index], milliseconds, null) == 1; }
+            catch (AbandonedMutexException) { throw new AbandonedMutexException(index, waitHandles[index]); }
+        }
+
         // WaitAll acquires every mutex, abandoned or not, and only then reports that one was.
         private static bool TakeOne(WaitHandle handle, int milliseconds, ref bool abandoned)
         {
             try { return handle.WaitOne(milliseconds); }
+            catch (AbandonedMutexException) { abandoned = true; return true; }
+        }
+
+        private static bool TakeOneState(object state, int milliseconds, ref bool abandoned)
+        {
+            try { return CoreIntrinsics.csrt_event_wait_state(state, milliseconds, null) == 1; }
             catch (AbandonedMutexException) { abandoned = true; return true; }
         }
 
@@ -177,16 +211,25 @@ namespace CsharpcCoreLib
             return -1;
         }
 
+        private static int FirstSignaledStates(WaitHandle[] waitHandles, object[] states, int first)
+        {
+            for (int i = first; i < states.Length; i++)
+                if (WaitOneStateAt(waitHandles, states, i, 0)) return i;
+            return -1;
+        }
+
         private static bool WaitAllCore(WaitHandle[] waitHandles, int millisecondsTimeout)
         {
             Validate(waitHandles, true);
             CheckOpen(waitHandles);
             bool abandoned = false;
-            if (TryTakeAll(waitHandles, ref abandoned, out int failed)) return Finish(abandoned);
+            if (TryTakeAll(waitHandles, ref abandoned)) return Finish(abandoned);
             if (millisecondsTimeout == 0) return false;
             object[] held = Hold(waitHandles);
             try
             {
+                object[] states = States(waitHandles, held);
+                if (TryTakeAllStates(states, ref abandoned, out int failed)) return Finish(abandoned);
                 var sleeper = new object[1];
                 long start = Environment.TickCount64;
                 for (int rounds = 0; ; rounds++)
@@ -195,20 +238,20 @@ namespace CsharpcCoreLib
                     if (millisecondsTimeout != Timeout.Infinite)
                     {
                         long left = millisecondsTimeout - (Environment.TickCount64 - start);
-                        if (left <= 0) return TryTakeAll(waitHandles, ref abandoned, out _) && Finish(abandoned);
+                        if (left <= 0) return TryTakeAllStates(states, ref abandoned, out _) && Finish(abandoned);
                         remaining = (int)left;
                     }
-                    // Block on the handle that failed TryTakeAll without consuming it, then re-try taking every handle atomically.
-                    sleeper[0] = held[failed];
+                    // Block on the captured state that failed TryTakeAllStates without consuming it, then retry all states atomically.
+                    sleeper[0] = states[failed];
                     int wait = CoreIntrinsics.csrt_event_wait_multi(sleeper, 1, remaining);
                     if (wait == -2)
                     {
                         int slice = Slice(rounds);
                         if (remaining != Timeout.Infinite && remaining < slice) slice = remaining;
-                        WaitHandle handle = waitHandles[failed];
-                        if (TakeOne(handle, slice, ref abandoned) && IsConsumed(handle)) Restore(handle);
+                        object state = states[failed];
+                        if (TakeOneState(state, slice, ref abandoned) && IsConsumedState(state)) RestoreState(state);
                     }
-                    if (TryTakeAll(waitHandles, ref abandoned, out failed)) return Finish(abandoned);
+                    if (TryTakeAllStates(states, ref abandoned, out failed)) return Finish(abandoned);
                     if (wait == 0) return false;
                 }
             }
@@ -226,13 +269,25 @@ namespace CsharpcCoreLib
 
         // All handles at once or none: an auto-reset event taken before a handle that isn't signaled is signaled
         // again (the other kinds are not consumed by a wait).
-        private static bool TryTakeAll(WaitHandle[] waitHandles, ref bool abandoned, out int failed)
+        private static bool TryTakeAll(WaitHandle[] waitHandles, ref bool abandoned)
         {
             for (int i = 0; i < waitHandles.Length; i++)
             {
                 if (TakeOne(waitHandles[i], 0, ref abandoned)) continue;
                 for (int j = 0; j < i; j++)
                     if (IsConsumed(waitHandles[j])) Restore(waitHandles[j]);
+                return false;
+            }
+            return true;
+        }
+
+        private static bool TryTakeAllStates(object[] states, ref bool abandoned, out int failed)
+        {
+            for (int i = 0; i < states.Length; i++)
+            {
+                if (TakeOneState(states[i], 0, ref abandoned)) continue;
+                for (int j = 0; j < i; j++)
+                    if (IsConsumedState(states[j])) RestoreState(states[j]);
                 failed = i;
                 return false;
             }

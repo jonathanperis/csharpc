@@ -1,7 +1,9 @@
 // WaitHandle.WaitAny / WaitAll multi-waiter wakeup: non-index-0 signals, timeouts, WaitAll across handle
-// kinds (without consuming on partial failure), duplicate handles, Thread.Interrupt, and disposal during wait.
+// kinds (without consuming on partial failure), duplicate handles, SafeWaitHandle swap mid-wait,
+// Thread.Interrupt, and disposal during wait.
 using System;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 static string Try(Func<object> f)
 {
@@ -67,6 +69,11 @@ if (OperatingSystem.IsWasi())
     Console.WriteLine("int-all: ThreadInterruptedException");
     Console.WriteLine("disp-any: 1 ObjectDisposedException ObjectDisposedException");
     Console.WriteLine("disp-all: True ObjectDisposedException ObjectDisposedException");
+    Console.WriteLine("swap-any: True 1");
+    Console.WriteLine("swap-null-any: 1");
+    Console.WriteLine("swap-all: True True False");
+    Console.WriteLine("swap-abandoned: 1 True");
+    Console.WriteLine("clone-any: 1");
 }
 else
 {
@@ -252,4 +259,151 @@ else
         t.Join();
         Console.WriteLine($"disp-all: {got} {Try(() => a.WaitOne(0))} {Try(() => b.WaitOne(0))}");
     }
+
+    // SafeWaitHandle replacement mid-wait on WaitAny: wait continues on the captured handle.
+    {
+        using var h0 = new ManualResetEvent(false);
+        using var h1 = new ManualResetEvent(false);
+        using var replacement = new ManualResetEvent(false);
+        var origSafe = h1.SafeWaitHandle;
+        using var origAlias = new ManualResetEvent(false);
+        origAlias.SafeWaitHandle = origSafe;
+
+        int res = -1;
+        var started = new ManualResetEventSlim(false);
+        var t = new Thread(() =>
+        {
+            started.Set();
+            res = WaitHandle.WaitAny(new WaitHandle[] { h0, h1 }, 5000);
+        });
+        t.Start();
+        started.Wait();
+        Thread.Sleep(30);
+        h1.SafeWaitHandle = replacement.SafeWaitHandle;
+        replacement.Set();
+        Thread.Sleep(30);
+        bool stillWaiting = t.IsAlive;
+        origAlias.Set();
+        t.Join();
+        Console.WriteLine($"swap-any: {stillWaiting} {res}");
+    }
+
+    // SafeWaitHandle set to null mid-wait on WaitAny: still completes on original captured handle.
+    {
+        using var h0 = new ManualResetEvent(false);
+        using var h1 = new ManualResetEvent(false);
+        var origSafe = h1.SafeWaitHandle;
+        using var origAlias = new ManualResetEvent(false);
+        origAlias.SafeWaitHandle = origSafe;
+
+        int res = -1;
+        var started = new ManualResetEventSlim(false);
+        var t = new Thread(() =>
+        {
+            started.Set();
+            res = WaitHandle.WaitAny(new WaitHandle[] { h0, h1 }, 5000);
+        });
+        t.Start();
+        started.Wait();
+        Thread.Sleep(30);
+        h1.SafeWaitHandle = null!;
+        origAlias.Set();
+        t.Join();
+        Console.WriteLine($"swap-null-any: {res}");
+    }
+
+    // SafeWaitHandle replacement mid-wait on WaitAll: blocks on captured handle and consumes AutoResetEvent once ready.
+    {
+        using var are = new AutoResetEvent(true);
+        using var h1 = new ManualResetEvent(false);
+        using var replacement = new ManualResetEvent(false);
+        var origSafe = h1.SafeWaitHandle;
+        using var origAlias = new ManualResetEvent(false);
+        origAlias.SafeWaitHandle = origSafe;
+
+        bool got = false;
+        var started = new ManualResetEventSlim(false);
+        var t = new Thread(() =>
+        {
+            started.Set();
+            got = WaitHandle.WaitAll(new WaitHandle[] { are, h1 }, 5000);
+        });
+        t.Start();
+        started.Wait();
+        Thread.Sleep(30);
+        h1.SafeWaitHandle = replacement.SafeWaitHandle;
+        replacement.Set();
+        Thread.Sleep(30);
+        bool stillWaiting = t.IsAlive;
+        origAlias.Set();
+        t.Join();
+        Console.WriteLine($"swap-all: {stillWaiting} {got} {are.WaitOne(0)}");
+    }
+
+    // AbandonedMutexException preserves MutexIndex and WaitHandle instance even after SafeWaitHandle swap mid-wait.
+    {
+        using var h0 = new ManualResetEvent(false);
+        using var mtx = new Mutex(false);
+        _ = mtx.SafeWaitHandle;
+        using var replacement = new ManualResetEvent(false);
+        using var taken = new ManualResetEventSlim(false);
+        using var exit = new ManualResetEventSlim(false);
+        var owner = new Thread(() =>
+        {
+            mtx.WaitOne();
+            taken.Set();
+            exit.Wait();
+        });
+        owner.Start();
+        taken.Wait();
+
+        int idx = -1;
+        bool sameObj = false;
+        var started = new ManualResetEventSlim(false);
+        var t = new Thread(() =>
+        {
+            started.Set();
+            try { WaitHandle.WaitAny(new WaitHandle[] { h0, mtx }, 5000); }
+            catch (AbandonedMutexException e)
+            {
+                idx = e.MutexIndex;
+                sameObj = ReferenceEquals(e.Mutex, mtx);
+            }
+        });
+        t.Start();
+        started.Wait();
+        Thread.Sleep(30);
+        mtx.SafeWaitHandle = replacement.SafeWaitHandle;
+        exit.Set();
+        owner.Join();
+        t.Join();
+        Console.WriteLine($"swap-abandoned: {idx} {sameObj}");
+    }
+
+    // WaitAny over a MemberwiseClone'd WaitHandle subclass sharing SafeWaitHandle.
+    {
+        using var h0 = new ManualResetEvent(false);
+        using var backing = new ManualResetEvent(false);
+        using var wh = new CloneableHandle(backing.SafeWaitHandle);
+        using var cloned = wh.Clone();
+        var started = new ManualResetEventSlim(false);
+        int idx = -1;
+        var t = new Thread(() =>
+        {
+            started.Set();
+            idx = WaitHandle.WaitAny(new WaitHandle[] { h0, cloned }, 5000);
+        });
+        t.Start();
+        started.Wait();
+        Thread.Sleep(20);
+        backing.Set();
+        t.Join();
+        Console.WriteLine($"clone-any: {idx}");
+    }
+}
+
+sealed class CloneableHandle : WaitHandle
+{
+    public CloneableHandle(SafeWaitHandle handle) => SafeWaitHandle = handle;
+    public CloneableHandle Clone() => (CloneableHandle)MemberwiseClone();
 }

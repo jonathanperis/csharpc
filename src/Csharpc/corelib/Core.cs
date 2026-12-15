@@ -287,6 +287,7 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_event_state(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_state_kind(object state);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_state_set(object state);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_state_restore(object state);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_wait_state(object state, int milliseconds, object source);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_cancel_wait(object state, object source);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_wait_handle_set(object handle, object safe, object target, bool invalid);

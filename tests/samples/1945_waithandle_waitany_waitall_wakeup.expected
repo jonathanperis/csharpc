@@ -22,3 +22,8 @@ int-any: ThreadInterruptedException
 int-all: ThreadInterruptedException
 disp-any: 1 ObjectDisposedException ObjectDisposedException
 disp-all: True ObjectDisposedException ObjectDisposedException
+swap-any: True 1
+swap-null-any: 1
+swap-all: True True False
+swap-abandoned: 1 True
+clone-any: 1
