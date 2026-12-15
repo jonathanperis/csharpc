@@ -1,0 +1,21 @@
+gen0 advanced: True
+gen0 >= gen2: True
+old weak alive: True
+old-to-young sum: 326016
+young weak mostly cleared: True
+young finalized after gen0: True
+young finalized after gen2: True, dupes: 0
+gen1 advanced: True
+gen2 advanced: True
+full collect advanced: True
+gen99 advanced: True
+modes ok: True
+collect(-1): generation: generation ('-1') must be a non-negative value. (Parameter 'generation')
+Actual value was -1.
+collect(-1,4): generation: generation ('-1') must be a non-negative value. (Parameter 'generation')
+Actual value was -1.
+mode(-1): mode: Enum value was out of legal range. (Parameter 'mode')
+mode(4): mode: Enum value was out of legal range. (Parameter 'mode')
+count(-1): generation: generation ('-1') must be a non-negative value. (Parameter 'generation')
+Actual value was -1.
+True

@@ -530,9 +530,9 @@ namespace CsharpcCoreLib
             return 0;
         }
 
-        [DllImport("__Internal", EntryPoint = "csrt_gc_collect")] private static extern void FullCollection();
+        [DllImport("__Internal", EntryPoint = "csrt_gc_collect_gen")] private static extern void CollectGeneration(int generation);
 
-        // csharpc's collector has one kind of collection: every overload runs it, after .NET's argument checks.
+        // Runs a minor collection for generation 0 when the nursery is active, and a major collection for higher generations.
         public static void Collect(int generation) => Collect(generation, GCCollectionMode.Default, true, false);
         public static void Collect(int generation, GCCollectionMode mode) => Collect(generation, mode, true, false);
         public static void Collect(int generation, GCCollectionMode mode, bool blocking) => Collect(generation, mode, blocking, false);
@@ -543,7 +543,7 @@ namespace CsharpcCoreLib
             if (mode < GCCollectionMode.Default || mode > GCCollectionMode.Aggressive) throw new ArgumentOutOfRangeException("mode", "Enum value was out of legal range.");
             if (mode == GCCollectionMode.Aggressive && (generation != MaxGeneration || !blocking || !compacting))
                 throw new NotSupportedException("GC.Collect with GCCollectionMode.Aggressive and a generation below MaxGeneration, or not blocking and compacting, is not supported by csharpc yet.");
-            FullCollection();
+            CollectGeneration(generation);
         }
 
         [DllImport("__Internal", EntryPoint = "csrt_gc_collection_count")] private static extern long Collections(int generation);

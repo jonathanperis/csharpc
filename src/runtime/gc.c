@@ -5508,7 +5508,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
     g.collecting = false;
 }
 
-CSRT_MINSIZE void csrt_gc_collect(void) {
+CSRT_MINSIZE static void gc_collect(bool force_major) {
     if (!g.initialized) csrt_gc_init();
     if (!g.enabled) return;
 #if !defined(__wasi__)
@@ -5527,7 +5527,9 @@ CSRT_MINSIZE void csrt_gc_collect(void) {
     gc_lock();
 #endif
 #if CSRT_HAS_NURSERY
-    g.force_major = true;
+    if (force_major) g.force_major = true;
+#else
+    (void)force_major;
 #endif
 #if CSRT_HAS_RUNTIME_EVENTS
     gc_induced = true;
@@ -5539,6 +5541,10 @@ CSRT_MINSIZE void csrt_gc_collect(void) {
     gc_unlock();
 #endif
 }
+
+CSRT_MINSIZE void csrt_gc_collect(void) { gc_collect(true); }
+
+CSRT_MINSIZE void csrt_gc_collect_gen(int32_t generation) { gc_collect(generation > 0); }
 
 CSRT_MINSIZE void csrt_gc_shutdown(void) {
 #if defined(CSRT_GC_PARALLEL_MARK) && !defined(__wasi__)
