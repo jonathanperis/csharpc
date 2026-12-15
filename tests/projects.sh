@@ -487,28 +487,31 @@ if (cd "$naot/PropsMsbuild" && "$DOTNET" publish -c Release -p:PublishCsharpc=tr
 else echo "FAIL PublishCsharpc=true with NativeAOT props"; grep -E "error" "$WORK/log" | head | sed 's/^/     /'; fail=$((fail+1)); fi
 
 # IlcExportUnmanagedEntrypoints (NativeLib=Shared defaults true; false suppresses; CLI and Exe forwarding).
-if [[ $HOST_OS == linux ]]; then
+if [[ $HOST_OS == linux || $HOST_OS == macos || $HOST_OS == windows ]]; then
+  props_lib="libExportsPropsLib.so"
+  [[ $HOST_OS == macos ]] && props_lib="libExportsPropsLib.dylib"
+  [[ $HOST_OS == windows ]] && props_lib="ExportsPropsLib.dll"
   if "$DOTNET" "$CSHARPC_DLL" "$naot/ExportsPropsLib/ExportsPropsLib.csproj" -o "$naot/lib-def/" > "$WORK/log" 2>&1 \
-     && nm -D --defined-only "$naot/lib-def/libExportsPropsLib.so" | grep -qE ' props_lib_add(@|$)'; then
+     && platform_exported_syms "$naot/lib-def/$props_lib" | grep -qx 'props_lib_add'; then
     echo "PASS IlcExportUnmanagedEntrypoints: NativeLib=Shared exports by default"; pass=$((pass+1));
   else echo "FAIL IlcExportUnmanagedEntrypoints default on NativeLib=Shared"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
   if "$DOTNET" "$CSHARPC_DLL" "$naot/ExportsPropsLib/ExportsPropsLib.csproj" -p:IlcExportUnmanagedEntrypoints=false -o "$naot/lib-no/" > "$WORK/log" 2>&1 \
-     && ! nm -D --defined-only "$naot/lib-no/libExportsPropsLib.so" | grep -qE ' props_lib_add(@|$)'; then
+     && ! platform_exported_syms "$naot/lib-no/$props_lib" | grep -qx 'props_lib_add'; then
     echo "PASS IlcExportUnmanagedEntrypoints=false hides NativeLib=Shared exports"; pass=$((pass+1));
   else echo "FAIL IlcExportUnmanagedEntrypoints=false"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
   if "$DOTNET" "$CSHARPC_DLL" "$naot/ExportsPropsLib/ExportsPropsLib.csproj" -p:IlcExportUnmanagedEntrypoints=false --export-unmanaged-entrypoints -o "$naot/lib-cli/" > "$WORK/log" 2>&1 \
-     && nm -D --defined-only "$naot/lib-cli/libExportsPropsLib.so" | grep -qE ' props_lib_add(@|$)'; then
+     && platform_exported_syms "$naot/lib-cli/$props_lib" | grep -qx 'props_lib_add'; then
     echo "PASS CLI --export-unmanaged-entrypoints overrides IlcExportUnmanagedEntrypoints=false"; pass=$((pass+1));
   else echo "FAIL CLI --export-unmanaged-entrypoints override"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
   if (cd "$naot/ExportsPropsLib" && "$DOTNET" publish -c Release -p:PublishCsharpc=true -p:IlcExportUnmanagedEntrypoints=false \
         "-p:CustomAfterMicrosoftCommonTargets=$TARGETS" "-p:CsharpcCompilerPath=$CSHARPC_DLL" -o "$naot/lib-pub" > "$WORK/log" 2>&1) \
-     && [[ -f "$naot/lib-pub/libExportsPropsLib.so" ]] && ! nm -D --defined-only "$naot/lib-pub/libExportsPropsLib.so" | grep -qE ' props_lib_add(@|$)'; then
+     && [[ -f "$naot/lib-pub/$props_lib" ]] && ! platform_exported_syms "$naot/lib-pub/$props_lib" | grep -qx 'props_lib_add'; then
     echo "PASS PublishCsharpc=true forwards IlcExportUnmanagedEntrypoints=false"; pass=$((pass+1));
   else echo "FAIL PublishCsharpc=true IlcExportUnmanagedEntrypoints=false"; grep -E "error" "$WORK/log" | head | sed 's/^/     /'; fail=$((fail+1)); fi
   if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" --generateunmanagedentrypoints:PropsApp -o "$naot/exe-noexp/" > "$WORK/log" 2>&1 \
-     && ! nm -D --defined-only "$naot/exe-noexp/PropsApp" | grep -qE ' props_custom_entry(@|$)' \
+     && ! platform_exported_syms "$naot/exe-noexp/PropsApp$EXE_SUFFIX" | grep -qx 'props_custom_entry' \
      && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" --generateunmanagedentrypoints:PropsApp -p:IlcExportUnmanagedEntrypoints=true -o "$naot/exe-exp/" >> "$WORK/log" 2>&1 \
-     && nm -D --defined-only "$naot/exe-exp/PropsApp" | grep -qE ' props_custom_entry(@|$)'; then
+     && platform_exported_syms "$naot/exe-exp/PropsApp$EXE_SUFFIX" | grep -qx 'props_custom_entry'; then
     echo "PASS IlcExportUnmanagedEntrypoints=true exports Exe entry point"; pass=$((pass+1));
   else echo "FAIL IlcExportUnmanagedEntrypoints=true on Exe"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi

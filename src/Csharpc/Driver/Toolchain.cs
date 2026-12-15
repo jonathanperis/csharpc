@@ -307,10 +307,24 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     {
         if (File.Exists(output)) File.Delete(output); // `ar r` would add to an old archive
         string[] runtime = runtimeLinkedIn ? [] : RuntimeObjects(triple);
-        var ar = Path.GetDirectoryName(CC) is { Length: > 0 } dir && File.Exists(Path.Combine(dir, "llvm-ar")) ? Path.Combine(dir, "llvm-ar") : "ar";
+        var arName = OperatingSystem.IsWindows() ? "llvm-ar.exe" : "llvm-ar";
+        var ar = FindTool(arName) ?? (OperatingSystem.IsWindows() ? arName : "ar");
         Run(ar, ["rcs", output, .. programObjects, .. runtime]);
         if (otherInputs.Count > 0)
             Console.Error.WriteLine($"csharpc: note: the host's link must also include: {string.Join(' ', otherInputs)}");
+    }
+
+    private string? FindTool(string toolName)
+    {
+        if (Path.GetDirectoryName(CC) is { Length: > 0 } dir)
+        {
+            var sibling = Path.Combine(dir, toolName);
+            if (File.Exists(sibling)) return sibling;
+        }
+        foreach (var dirEntry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+            if (dirEntry.Length > 0 && File.Exists(Path.Combine(dirEntry, toolName)))
+                return Path.Combine(dirEntry, toolName);
+        return null;
     }
 
     /// <param name="programObjects">The program's objects (several when code generation ran in parallel).</param>
@@ -335,7 +349,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             : ["-Xlinker", "--undefined=" + name])];
         string[] exportsFile = hosting?.ExportsFile is not { } file ? []
             : target.IsDarwin ? ["-Xlinker", "-exported_symbols_list", "-Xlinker", file]
-            : target.IsWindows ? [file]
+            : target.IsWindows ? ["-Xlinker", "--exclude-all-symbols", "-Xlinker", $"--Xlink=/DEF:{file}"]
             : ["-Xlinker", "--version-script=" + file, .. hosting.Shared ? Array.Empty<string>() : ["-Wl,--export-dynamic"]];
         string[] shared = hosting?.Shared != true ? [] : target.IsDarwin ? ["-dynamiclib"] : ["-shared"];
         if (target.IsWindows && Path.GetExtension(output).Length == 0 && hosting?.Shared != true) output += ".exe";
@@ -344,7 +358,10 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             // Apple's linker rejects undefined symbols even when weak; -U lets each bind to null at
             // run time (EntryPointNotFoundException at the call, as on Linux).
             var weak = (weakImports ?? []).SelectMany(name => new[] { "-Xlinker", "-U", "-Xlinker", "_" + name });
-            Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. programObjects, .. runtime, .. DarwinLinkFlags(), .. AppleShimLinkFlags(archives), .. weak, .. exports, .. exportsFile, .. sanitize, "-o", output]);
+            string[] installName = hosting?.Shared == true
+                ? ["-Xlinker", "-install_name", "-Xlinker", "@rpath/" + Path.GetFileName(output)]
+                : [];
+            Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. installName, .. programObjects, .. runtime, .. DarwinLinkFlags(), .. AppleShimLinkFlags(archives), .. weak, .. exports, .. exportsFile, .. sanitize, "-o", output]);
             // DWARF stays in the object files on macOS (the executable only records where): collect it
             // into output.dSYM before the temporary program object is deleted.
             if (options.Debug) Run(Environment.GetEnvironmentVariable("CSHARPC_DSYMUTIL") ?? "dsymutil", [output]);
@@ -364,7 +381,13 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             string[] shimSupport = archives is { Count: > 0 }
                 ? [WindowsShimSupport(triple), "-Wl,--Xlink=-nodefaultlib:LIBCMT", "-Wl,--Xlink=-nodefaultlib:OLDNAMES", "-Wl,--Xlink=-nodefaultlib:uuid"]
                 : [];
-            Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, .. shimSupport, .. WindowsLinkFlags(), .. Hardening.WindowsLinkFlags(options.Hardening), .. exports, .. exportsFile, .. sanitize, "-o", output]);
+            string[] implib = hosting?.Shared == true
+                ? ["-Xlinker", "--out-implib=" + (output.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? output[..^4] + ".lib" : output + ".lib")]
+                : [];
+            string[] excludeUnlisted = hosting?.Shared == true && hosting.ExportsFile is null
+                ? ["-Xlinker", "--exclude-all-symbols"]
+                : [];
+            Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, .. shimSupport, .. WindowsLinkFlags(), .. Hardening.WindowsLinkFlags(options.Hardening), .. exports, .. excludeUnlisted, .. exportsFile, .. implib, .. sanitize, "-o", output]);
             return;
         }
         var pie = !options.Static && hosting?.Shared != true;

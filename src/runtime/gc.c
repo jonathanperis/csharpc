@@ -70,6 +70,7 @@
 #include <windows.h>
 #include <io.h>
 #elif defined(__APPLE__)
+#include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
@@ -1190,9 +1191,13 @@ static inline __attribute__((always_inline)) void gc_unlock(void) { if (s_multit
 #endif
 
 #if defined(_WIN32)
-/// The executable's PE image (GetModuleHandle(NULL)).
+/// The PE module (EXE or DLL) containing csrt and the compiled program.
 static const IMAGE_NT_HEADERS* image_headers(const uint8_t** base) {
-    *base = (const uint8_t*)GetModuleHandleW(NULL);
+    HMODULE hmod = NULL;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)&image_headers, &hmod) || !hmod)
+        hmod = GetModuleHandleW(NULL);
+    *base = (const uint8_t*)hmod;
     return (const IMAGE_NT_HEADERS*)(*base + ((const IMAGE_DOS_HEADER*)*base)->e_lfanew);
 }
 
@@ -1214,10 +1219,12 @@ CSRT_MINSIZE static void cache_segments(void) {
     }
 }
 
-/// The calling thread's copy of the executable's TLS block: TEB.ThreadLocalStoragePointer[_tls_index].
+/// The calling thread's copy of this module's TLS block: TEB.ThreadLocalStoragePointer[_tls_index].
 static void tls_bounds(csrt_GcThread* t) {
-    extern ULONG _tls_index;  // the executable's TLS slot (mingw-w64 tlssup.c)
+    extern ULONG _tls_index;  // this module's TLS slot (mingw-w64 tlssup.c)
     if (!g.tls_size) return;
+    // Materialize implicit TLS in a dynamically loaded DLL before indexing TEB.ThreadLocalStoragePointer.
+    (void)*(void* volatile*)&tl_self;
     void** blocks = (void**)__readgsqword(0x58);
     if (!blocks || !blocks[_tls_index]) return;
     t->tls_lo = (uintptr_t)blocks[_tls_index];
@@ -1254,10 +1261,24 @@ struct TlvDescriptor {
     unsigned long offset;  // (dyld4 rewrites key/offset at load time; see tls_bounds)
 };
 
-/// The executable's writable segments (static fields) and its TLV template, from its load commands.
+/// This Mach-O image's writable segments (static fields) and its TLV template, from its load commands.
 CSRT_MINSIZE static void cache_segments(void) {
-    const struct mach_header_64* header = (const struct mach_header_64*)_dyld_get_image_header(0);  // image 0 = executable
-    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    Dl_info dli;
+    const struct mach_header_64* header = NULL;
+    intptr_t slide = 0;
+    if (dladdr((const void*)&cache_segments, &dli) && dli.dli_fbase) {
+        header = (const struct mach_header_64*)dli.dli_fbase;
+        uint32_t count = _dyld_image_count();
+        for (uint32_t i = 0; i < count; i++) {
+            if ((const void*)_dyld_get_image_header(i) == dli.dli_fbase) {
+                slide = _dyld_get_image_vmaddr_slide(i);
+                break;
+            }
+        }
+    } else {
+        header = (const struct mach_header_64*)_dyld_get_image_header(0);
+        slide = _dyld_get_image_vmaddr_slide(0);
+    }
     uintptr_t tls_lo = UINTPTR_MAX, tls_hi = 0;
     const uint8_t* cmd = (const uint8_t*)(header + 1);
     for (uint32_t i = 0; i < header->ncmds; i++, cmd += ((const struct load_command*)cmd)->cmdsize) {
@@ -1434,7 +1455,7 @@ size_t csrt_stack_remaining(void) {
     return here > limit ? here - limit : 0;
 }
 
-#if !defined(_WIN32) && !defined(__wasi__)
+#if !defined(__wasi__)
 static void note_init_thread(void);
 extern bool csrt_runtime_hosted;  // csrt.c: NativeLib / --splitinit (docs/04-runtime.md, "Native hosting")
 #endif
@@ -1521,7 +1542,7 @@ CSRT_MINSIZE void csrt_gc_init(void) {
     g.main_thread.state = THREAD_RUNNING;
     g.threads = &g.main_thread;
     tl_self = &g.main_thread;
-#if !defined(_WIN32) && !defined(__wasi__)
+#if !defined(__wasi__)
     if (csrt_runtime_hosted) note_init_thread();
 #endif
 }
@@ -3109,6 +3130,7 @@ CSRT_MINSIZE static VOID WINAPI foreign_thread_exit(PVOID entry) {
     void** detached_running = NULL;
 #endif
     if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
+    release_cache(t);
     unlink_thread(t);
     tl_self = NULL;
 #if CSRT_HAS_CONCURRENT
@@ -3120,12 +3142,20 @@ CSRT_MINSIZE static VOID WINAPI foreign_thread_exit(PVOID entry) {
     free(detached_buf);
     free(detached_log);
 #endif
+    if (t->handle) { CloseHandle(t->handle); t->handle = NULL; }
+    _aligned_free(t->context);
+    t->context = NULL;
 }
 
 CSRT_MINSIZE static BOOL CALLBACK foreign_fls_init(PINIT_ONCE once, PVOID param, PVOID* ctx) {
     (void)once; (void)param; (void)ctx;
     s_foreign_fls = FlsAlloc(foreign_thread_exit);
     return s_foreign_fls != FLS_OUT_OF_INDEXES;
+}
+
+static void note_init_thread(void) {
+    InitOnceExecuteOnce(&s_foreign_once, foreign_fls_init, NULL, NULL);
+    if (s_foreign_fls != FLS_OUT_OF_INDEXES) FlsSetValue(s_foreign_fls, &g.main_thread);
 }
 
 CSRT_MINSIZE void csrt_gc_attach_native_thread(void) {

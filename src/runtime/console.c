@@ -69,6 +69,11 @@ csrt_String* csrt_console_read_to_end(void) {
     return s;
 }
 
+#ifdef _WIN32
+extern bool csrt_runtime_hosted;
+void csrt_win32_write_raw(FILE* f, const char* buf, size_t n);
+#endif
+
 /// Console.Error.Write(string): stdout is flushed first so interleaving matches a terminal. stderr is
 /// unbuffered, so the text is encoded first and written with one call (one write(2), as .NET's
 /// autoflushing Console.Error does), not a write per byte. Lone surrogates become U+FFFD, as on stdout.
@@ -91,7 +96,12 @@ void csrt_console_error_write_string(csrt_String* s) {
         else if (cp < 0x10000) { buf[n++] = (char)(0xE0 | (cp >> 12)); buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
         else { buf[n++] = (char)(0xF0 | (cp >> 18)); buf[n++] = (char)(0x80 | ((cp >> 12) & 0x3F)); buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
     }
+#ifdef _WIN32
+    if (csrt_runtime_hosted) csrt_win32_write_raw(stderr, buf, n);
+    else fwrite(buf, 1, n, stderr);
+#else
     fwrite(buf, 1, n, stderr);
+#endif
     if (buf != local) free(buf);
 }
 
