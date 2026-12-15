@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.CodeAnalysis;
 
@@ -31,6 +32,9 @@ internal static class TwinReference
     /// <summary>The assembly a twin copy takes its name from: "System.Collections" is "Collections", "System.Collections.Concurrent" is "Collections.Concurrent".</summary>
     public static string CopyName(string assemblyName) => assemblyName[(assemblyName.IndexOf('.') + 1)..];
 
+    private static readonly Lock s_lock = new();
+    private static readonly Dictionary<(string Implementation, string TwinPath), PortableExecutableReference?> s_cachedCopies = [];
+
     /// <summary>
     /// For each IL reference that replaces a reference-pack assembly and forwards types to System.Private.*, a renamed copy of the
     /// reference assembly (empty without a pack or an IL reference of that kind).
@@ -38,20 +42,35 @@ internal static class TwinReference
     public static IReadOnlyList<PortableExecutableReference> For(IEnumerable<MetadataReference> ilReferences, IEnumerable<MetadataReference> referencePack)
     {
         var result = new List<PortableExecutableReference>();
+        Dictionary<string, string>? refPackByName = null;
         foreach (var il in ilReferences.OfType<PortableExecutableReference>())
         {
             if (il.FilePath is not { } implementation) continue;
             var name = Path.GetFileNameWithoutExtension(implementation);
-            if (!Supported(name) || !ForwardsToPrivate(implementation)) continue;
-            var twin = referencePack.OfType<PortableExecutableReference>().FirstOrDefault(r =>
-                r.FilePath is { } p && Path.GetFileNameWithoutExtension(p).Equals(name, StringComparison.OrdinalIgnoreCase));
-            if (twin?.FilePath is { } twinPath && name.Contains('.') && Copy(twinPath, name, ForwardedToPrivate(implementation)) is { } copy)
-                result.Add(MetadataReference.CreateFromFile(copy));
+            if (!Supported(name) || !name.Contains('.')) continue;
+            if (refPackByName is null)
+            {
+                refPackByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var r in referencePack.OfType<PortableExecutableReference>())
+                    if (r.FilePath is { } p) refPackByName.TryAdd(Path.GetFileNameWithoutExtension(p), p);
+            }
+            if (!refPackByName.TryGetValue(name, out var twinPath)) continue;
+            PortableExecutableReference? copyRef;
+            lock (s_lock)
+            {
+                if (!s_cachedCopies.TryGetValue((implementation, twinPath), out copyRef))
+                {
+                    var forwarded = ForwardedToPrivate(implementation);
+                    copyRef = forwarded.Count > 0 && Copy(twinPath, name, forwarded) is { } copy
+                        ? MetadataReference.CreateFromFile(copy)
+                        : null;
+                    s_cachedCopies[(implementation, twinPath)] = copyRef;
+                }
+            }
+            if (copyRef is not null) result.Add(copyRef);
         }
         return result;
     }
-
-    private static bool ForwardsToPrivate(string implementation) => ForwardedToPrivate(implementation).Count > 0;
 
     /// <summary>The types (namespace.name) the implementation forwards to System.Private.*.</summary>
     private static HashSet<string> ForwardedToPrivate(string implementation)
@@ -101,7 +120,7 @@ internal static class TwinReference
     /// </summary>
     internal static byte[] Rename(byte[] image, string newName, HashSet<string> keepPublic)
     {
-        using var pe = new PEReader(ImmutableArray.Create(image));
+        using var pe = new PEReader(ImmutableCollectionsMarshal.AsImmutableArray(image));
         var md = pe.GetMetadataReader();
         var current = md.GetString(md.GetAssemblyDefinition().Name);
         if (!current.EndsWith("." + newName, StringComparison.Ordinal) && current != newName)

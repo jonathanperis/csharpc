@@ -17,7 +17,8 @@ public sealed partial class FunctionCodeGen
             : _b.ICmp(TypeMapper.IsSigned(S(type)) ? LLVMIntPredicate.SGT : LLVMIntPredicate.UGT, min, max);
         var fail = _b.AppendBlock(_fn.Fn, "clamp.minmax");
         var ok = _b.AppendBlock(_fn.Fn, "clamp.ok");
-        _b.CondBr(greater, fail, ok);
+        var br = _b.CondBr(greater, fail, ok);
+        MarkBranchUnlikely(br);
         _b.PositionAtEnd(fail);
         CallCoreLibGenericMethod("MathMoreMembers", "ThrowMinMaxException", [S(type)], min, max);
         _b.Unreachable();

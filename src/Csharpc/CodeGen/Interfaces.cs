@@ -80,16 +80,28 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>Dispatchable members of one interface (not inherited ones), in slot order.</summary>
-    public static List<IMethodSymbol> InterfaceSlots(INamedTypeSymbol itf) =>
-        // Generic interface methods (generic virtual methods) have no slots: they'd need one per instantiation.
-        [.. itf.GetMembers().OfType<IMethodSymbol>().Where(m => !m.IsStatic && (m.IsAbstract || m.IsVirtual) && !m.IsGenericMethod)];
-
-    public static int InterfaceSlotIndex(INamedTypeSymbol itf, IMethodSymbol member)
+    public IReadOnlyList<IMethodSymbol> InterfaceSlots(INamedTypeSymbol itf)
     {
-        var slots = InterfaceSlots(itf);
-        var index = slots.FindIndex(m => SymbolEqualityComparer.Default.Equals(m, member));
-        if (index < 0) index = slots.FindIndex(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, member.OriginalDefinition));
-        return index >= 0 ? index : throw CompileError.Unsupported($"interface member '{member}'", member);
+        if (_interfaceSlotsList.TryGetValue(itf, out var cached)) return cached;
+        // Generic interface methods (generic virtual methods) have no slots: they'd need one per instantiation.
+        var slots = InterfaceSlotsArray(itf);
+        return _interfaceSlotsList[itf] = slots;
+    }
+
+    private ImmutableArray<IMethodSymbol> InterfaceSlotsArray(INamedTypeSymbol itf)
+    {
+        if (_interfaceSlots.TryGetValue(itf, out var cached)) return cached;
+        return _interfaceSlots[itf] = [.. itf.GetMembers().OfType<IMethodSymbol>().Where(m => !m.IsStatic && (m.IsAbstract || m.IsVirtual) && !m.IsGenericMethod)];
+    }
+
+    public int InterfaceSlotIndex(INamedTypeSymbol itf, IMethodSymbol member)
+    {
+        var slots = InterfaceSlotsArray(itf);
+        for (var i = 0; i < slots.Length; i++)
+            if (SymbolEqualityComparer.Default.Equals(slots[i], member)) return i;
+        for (var i = 0; i < slots.Length; i++)
+            if (SymbolEqualityComparer.Default.Equals(slots[i].OriginalDefinition, member.OriginalDefinition)) return i;
+        throw CompileError.Unsupported($"interface member '{member}'", member);
     }
 
     /// <summary>
@@ -326,7 +338,7 @@ public sealed partial class FunctionCodeGen
     {
         if (target.IsGenericMethod) return GenericInterfaceCall(target, self, args);
         var itf = target.ContainingType;
-        var index = ModuleCodeGen.InterfaceSlotIndex(itf, target);
+        var index = _m.InterfaceSlotIndex(itf, target);
         // Shared generic code (ADR 0026, step 3b-2): an interface over T (IEqualityComparer<__Canon0>) is a different interface per exact
         // instantiation. Its identity comes from the dictionary, and the dispatch is noted for every exact instantiation, so each one's
         // implementations are lowered and its interface-map slots filled. One site sees several interfaces, possibly on the same

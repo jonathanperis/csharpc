@@ -1,0 +1,22 @@
+v128-u8: sum=184 dot=181
+v128-i8: sum=69 dot=-80
+v128-u16: sum=5880 dot=51735
+v128-i16: sum=-20994 dot=-16088
+v128-u32: sum=280781134 dot=2014850648
+v128-i32: sum=957 dot=-5297
+v128-u64: sum=21 dot=211
+v128-i64: sum=-9223372036854763464 dot=-37037
+native-int-ok: True
+minnum128f-const: 80000000 80000000 40A00000 40000000
+maxnum128f-const: 00000000 00000000 40A00000 40000000
+minnum128f-dyn:   80000000 80000000 40600000 7FC00001
+maxnum128f-dyn:   00000000 00000000 40600000 7FC00001
+minnum128d-dyn:   8000000000000000 7FF8000000000001
+maxnum128d-dyn:   0000000000000000 4011000000000000
+multi-slot: distinct=True sum=5745
+struct-i1: 0 1 1 0
+big-struct: (11,22,33,44) (-10,-20,-30,-40) (40,30,20,110)
+clamp-ok: 10
+clamp-throw: ArgumentException
+null-throw: NullReferenceException
+bounds-throw: IndexOutOfRangeException

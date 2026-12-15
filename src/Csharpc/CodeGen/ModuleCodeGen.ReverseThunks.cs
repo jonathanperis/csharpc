@@ -43,19 +43,57 @@ public sealed partial class ModuleCodeGen
         _reverseThunkTables[type] = table;
         try
         {
-            var fnType = Llvm.FunctionType(shape.NativeReturn, [.. shape.NativeParameters]);
-            var thunks = new List<LLVMValueRef>();
-            for (var i = 0; i < ReverseThunkSlots; i++)
+            // One shared dispatch body per delegate type + ReverseThunkSlots tiny slot stubs passing their slot index last
+            // (so incoming register arguments stay in place for tail calls), avoiding 32x-64x code duplication.
+            var dispatchType = Llvm.FunctionType(shape.NativeReturn, [.. shape.NativeParameters, Llvm.I32]);
+            var dispatch = SyntheticFunction($"{name}.dispatch", dispatchType, (g, syntax) => g.EmitReverseThunkDispatch(type, shape, table, syntax));
+            var thunks = new List<LLVMValueRef>(ReverseThunkSlots);
+            if (abi is null)
             {
-                var slot = i;
-                var thunk = SyntheticFunction($"{name}.thunk{i}", fnType, (g, syntax) => g.EmitReverseThunk(type, shape, table, slot, syntax));
-                MarkAddressSignificant(thunk);
-                if (abi is null)
+                Llvm.AddFunctionAttribute(dispatch, "noinline");
+                var fnType = Llvm.FunctionType(shape.NativeReturn, [.. shape.NativeParameters]);
+                for (var i = 0; i < ReverseThunkSlots; i++)
                 {
-                    AddNativeAbiAttributes(thunk, shape);
-                    thunks.Add(thunk);
+                    var stub = Module.AddFunction($"{name}.thunk{i}", fnType);
+                    Native.LLVMSetLinkage(stub, LLVMLinkage.Internal);
+                    MarkAddressSignificant(stub);
+                    AddNativeAbiAttributes(stub, shape);
+                    using var b = new IrBuilder(Llvm);
+                    b.PositionAtEnd(b.AppendBlock(stub, "entry"));
+                    var callArgs = new LLVMValueRef[shape.NativeParameters.Length + 1];
+                    for (var k = 0; k < shape.NativeParameters.Length; k++) callArgs[k] = stub.Param((uint)k);
+                    callArgs[^1] = Llvm.ConstInt(Llvm.I32, i);
+                    var call = b.Call(dispatchType, dispatch, callArgs);
+                    Native.LLVMSetTailCall(call, 1);
+                    if (shape.Invoke.ReturnsVoid) b.RetVoid();
+                    else b.Ret(call);
+                    thunks.Add(stub);
                 }
-                else thunks.Add(CAbiAdapter(abi, invoke, thunk, fnType, $"{name}.cabi{i}"));
+            }
+            else
+            {
+                var (cabi, cabiType) = SharedCAbiAdapter(abi, invoke, dispatch, dispatchType, $"{name}.cabi");
+                var nativeFnType = NativeFunctionType(abi);
+                var abiParamCount = (abi.Sret ? 1 : 0) + abi.Parameters.Sum(p => p.NativeTypes.Length);
+                // LLVM's `tail` call marker forbids the callee from accessing caller byval stack arguments.
+                var canTailCall = !abi.Parameters.Any(p => p.Kind == ParamKind.StructByVal);
+                for (var i = 0; i < ReverseThunkSlots; i++)
+                {
+                    var stub = Module.AddFunction($"{name}.cabi{i}", nativeFnType);
+                    Native.LLVMSetLinkage(stub, LLVMLinkage.Internal);
+                    MarkAddressSignificant(stub);
+                    foreach (var (index, attribute) in NativeAttributes(abi, invoke)) Native.LLVMAddAttributeAtIndex(stub, index, attribute);
+                    using var b = new IrBuilder(Llvm);
+                    b.PositionAtEnd(b.AppendBlock(stub, "entry"));
+                    var callArgs = new LLVMValueRef[abiParamCount + 1];
+                    for (var k = 0; k < abiParamCount; k++) callArgs[k] = stub.Param((uint)k);
+                    callArgs[^1] = Llvm.ConstInt(Llvm.I32, i);
+                    var call = b.Call(cabiType, cabi, callArgs);
+                    if (canTailCall) Native.LLVMSetTailCall(call, 1);
+                    if (abi.NativeReturn.Kind == LLVMTypeKind.Void) b.RetVoid();
+                    else b.Ret(call);
+                    thunks.Add(stub);
+                }
             }
             var zeros = Enumerable.Repeat(LlvmContext.Null(entry), ReverseThunkSlots).ToArray();
             Native.LLVMSetInitializer(table, Llvm.ConstStruct(Llvm.ConstInt(Types.NativeInt, ReverseThunkSlots),
@@ -140,16 +178,21 @@ public sealed partial class ModuleCodeGen
         IsStructByValue(invoke.ReturnType) || invoke.Parameters.Any(p => p.RefKind == RefKind.None && IsStructByValue(p.Type));
 
     /// <summary>
-    /// The native-ABI function in front of a slot's thunk whose signature has a struct by value: it rebuilds the structs from
-    /// their registers (or byval copies), calls the thunk with them, and returns the result the C way (registers or sret),
-    /// as an [UnmanagedCallersOnly] method's entry thunk does. BOOLs stay 4-byte ints, which the slot's thunk takes.
+    /// Shared native-ABI adapter for a reverse-thunk pool whose signature has a struct by value: rebuilds the structs from
+    /// their registers (or caller byval copies), passes them plus the slot index to the shared dispatch function, and returns
+    /// the result the C way (registers or sret).
     /// </summary>
-    private LLVMValueRef CAbiAdapter(NativeShape abi, IMethodSymbol invoke, LLVMValueRef inner, LLVMTypeRef innerType, string name)
+    private (LLVMValueRef Fn, LLVMTypeRef Type) SharedCAbiAdapter(NativeShape abi, IMethodSymbol invoke, LLVMValueRef dispatch, LLVMTypeRef dispatchType, string name)
     {
-        var adapter = Module.AddFunction(name, NativeFunctionType(abi));
+        List<LLVMTypeRef> adapterParams = [];
+        if (abi.Sret) adapterParams.Add(Llvm.Ptr);
+        foreach (var p in abi.Parameters) adapterParams.AddRange(p.NativeTypes);
+        var slotParamIndex = (uint)adapterParams.Count;
+        adapterParams.Add(Llvm.I32);
+        var adapterType = Llvm.FunctionType(abi.NativeReturn, [.. adapterParams]);
+        var adapter = Module.AddFunction(name, adapterType);
         Native.LLVMSetLinkage(adapter, LLVMLinkage.Internal);
-        MarkAddressSignificant(adapter);
-        foreach (var (index, attribute) in NativeAttributes(abi, invoke)) Native.LLVMAddAttributeAtIndex(adapter, index, attribute);
+        Llvm.AddFunctionAttribute(adapter, "noinline");
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(adapter, "entry"));
         var next = abi.Sret ? 1u : 0u;
@@ -177,7 +220,8 @@ public sealed partial class ModuleCodeGen
             }
             next += (uint)p.NativeTypes.Length;
         }
-        var result = b.Call(innerType, inner, [.. args]);
+        args.Add(adapter.Param(slotParamIndex));
+        var result = b.Call(dispatchType, dispatch, [.. args]);
         switch (abi.ReturnKind)
         {
             case ParamKind.Direct when invoke.ReturnsVoid:
@@ -203,7 +247,7 @@ public sealed partial class ModuleCodeGen
             default:
                 throw CompileError.Unsupported($"'{invoke.ReturnType}' returned by a delegate marshalled to native code", invoke);
         }
-        return adapter;
+        return (adapter, adapterType);
     }
 
     /// <summary>
@@ -266,21 +310,22 @@ public sealed partial class FunctionCodeGen
         return _b.Cast(LLVMOpcode.PtrToInt, address, T.NativeInt);
     }
 
-    /// <summary>The native-ABI function for slot <paramref name="slot"/> of a pool: calls the delegate its weak handle names.</summary>
-    internal void EmitReverseThunk(INamedTypeSymbol type, ModuleCodeGen.MarshalledShape shape, LLVMValueRef table, int slot, SyntaxNode syntax)
+    /// <summary>Shared reverse-thunk dispatch for a pool: looks up the delegate for <c>slot</c> (passed as the last parameter) and invokes it.</summary>
+    internal void EmitReverseThunkDispatch(INamedTypeSymbol type, ModuleCodeGen.MarshalledShape shape, LLVMValueRef table, SyntaxNode syntax)
     {
         var invoke = shape.Invoke;
+        var slot = ParamOf((uint)invoke.Parameters.Length);
         _m.EmitNativeThreadAttach(_b);
         var tableType = L.Struct(T.NativeInt, LlvmContext.Array(L.Ptr, ModuleCodeGen.ReverseThunkSlots), LlvmContext.Array(L.Ptr, ModuleCodeGen.ReverseThunkSlots));
-        var handleSlot = _b.InBoundsGep(tableType, table, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), L.ConstInt(L.I32, slot)]);
+        var handleSlot = _b.InBoundsGep(tableType, table, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), slot]);
         var handle = _b.Cast(LLVMOpcode.PtrToInt, _b.Load(L.Ptr, handleSlot, "handle"), T.NativeInt);
         var lookup = NewBlock("thunk.lookup");
         var dead = NewBlock("thunk.dead");
         var call = NewBlock("thunk.call");
-        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, handle, L.ConstInt(T.NativeInt, 0)), dead, lookup);
+        MarkBranchUnlikely(_b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, handle, L.ConstInt(T.NativeInt, 0)), dead, lookup));
         _b.PositionAtEnd(lookup);
         var del = CallRuntime("csrt_weak_target", L.Ptr, [T.NativeInt], handle);
-        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, del, LlvmContext.Null(L.Ptr)), dead, call);
+        MarkBranchUnlikely(_b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, del, LlvmContext.Null(L.Ptr)), dead, call));
         _b.PositionAtEnd(dead);
         // .NET fails the same way (a callback on a collected delegate): there is no managed caller to throw to.
         CallRuntime("csrt_unsupported_method", L.Void, [L.Ptr],

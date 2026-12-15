@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 
 namespace Csharpc.Frontend;
@@ -34,19 +35,27 @@ internal static class CoreLibFacade
         var names = il.SelectMany(PrivateReferences).Where(n => !compiled.Contains(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (names.Count == 0 || SharedFramework.Directory is not { } dir) return [];
         var result = new List<MetadataReference>();
+        var basePaths = referencePack.OfType<PortableExecutableReference>().Select(r => r.FilePath).OfType<string>().ToList();
+        var corelibPath = CoreLibAssembly.Current?.Path;
+        var keySuffix = "|" + string.Join("|", basePaths.Select(Path.GetFileName)) + (corelibPath is null ? "" : "|" + corelibPath);
+        (Dictionary<(string Ns, string Name), int> DefinedIn, List<(string Name, Version Version, byte[] PublicKey, string Culture)> References)? index = null;
         lock (s_lock)
         {
             foreach (var name in names)
             {
                 // The facade forwards to the assemblies it is given, which differ when an implementation replaced a twin (TwinReference).
-                var paths = referencePack.OfType<PortableExecutableReference>().Select(r => r.FilePath).OfType<string>().ToList();
-                var key = name + "|" + string.Join("|", paths.Select(Path.GetFileName));
+                var key = name + keySuffix;
                 if (s_facades.TryGetValue(key, out var cached)) { result.Add(cached); continue; }
-                if (!File.Exists(Path.Combine(dir, name + ".dll"))) continue;
-                // The reference pack first; then the corelib, for public CoreLib types the pack doesn't have
-                // (System.Diagnostics.DebugProvider) that the corelib defines under the same name.
-                if (CoreLibAssembly.Current is { } corelib) paths.Add(corelib.Path);
-                result.Add(s_facades[key] = Build(name, Path.Combine(dir, name + ".dll"), paths));
+                var coreLibPath = Path.Combine(dir, name + ".dll");
+                if (!File.Exists(coreLibPath)) continue;
+                if (index is null)
+                {
+                    // The reference pack first; then the corelib, for public CoreLib types the pack doesn't have
+                    // (System.Diagnostics.DebugProvider) that the corelib defines under the same name.
+                    var paths = corelibPath is null ? basePaths : [.. basePaths, corelibPath];
+                    index = IndexReferencePack(paths);
+                }
+                result.Add(s_facades[key] = Build(name, coreLibPath, index.Value.DefinedIn, index.Value.References));
             }
         }
         return result;
@@ -64,11 +73,11 @@ internal static class CoreLibFacade
         catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException) { return []; }
     }
 
-    private static MetadataReference Build(string Name, string coreLibPath, IReadOnlyList<string> referencePaths)
+    private static (Dictionary<(string Ns, string Name), int> DefinedIn, List<(string Name, Version Version, byte[] PublicKey, string Culture)> References) IndexReferencePack(IReadOnlyList<string> referencePaths)
     {
         // Which reference assembly defines each public top-level type (the first one, if several do).
         var definedIn = new Dictionary<(string Ns, string Name), int>();
-        var references = new List<(string Name, Version Version, byte[] PublicKey, string Culture)>();
+        var references = new List<(string Name, Version Version, byte[] PublicKey, string Culture)>(referencePaths.Count);
         foreach (var path in referencePaths)
         {
             using var pe = new PEReader(File.OpenRead(path));
@@ -84,6 +93,13 @@ internal static class CoreLibFacade
                 definedIn.TryAdd((md.GetString(t.Namespace), md.GetString(t.Name)), index);
             }
         }
+        return (definedIn, references);
+    }
+
+    private static MetadataReference Build(string Name, string coreLibPath,
+        Dictionary<(string Ns, string Name), int> definedIn,
+        List<(string Name, Version Version, byte[] PublicKey, string Culture)> references)
+    {
 
         using var coreLib = new PEReader(File.OpenRead(coreLibPath));
         var cmd = coreLib.GetMetadataReader();
@@ -119,6 +135,6 @@ internal static class CoreLibFacade
             new MetadataRootBuilder(metadata), new BlobBuilder(), flags: CorFlags.ILOnly, deterministicIdProvider: _ => new BlobContentId(Guid.Empty, 0));
         var blob = new BlobBuilder();
         builder.Serialize(blob);
-        return MetadataReference.CreateFromImage(ImmutableArray.Create(blob.ToArray()));
+        return MetadataReference.CreateFromImage(ImmutableCollectionsMarshal.AsImmutableArray(blob.ToArray()));
     }
 }
