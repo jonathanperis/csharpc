@@ -62,6 +62,32 @@ public static class RuntimeLto
             }
             finally { LLVMDisposeMemoryBuffer(buffer); }
         }
+        AnnotateNurseryBarriers(module, context);
+    }
+
+    /// <summary>
+    /// Restores <c>nounwind</c> and parameter-0 <c>nocapture</c> on the nursery write barriers after
+    /// <c>LLVMLinkModules2</c>: linking <c>gc.c</c>'s definitions overwrites the pre-LTO declarations from
+    /// <c>ModuleCodeGen.WriteBarriers</c>, and <c>gc.c</c> casts parameter 0 to <c>uintptr_t</c>, blocking
+    /// LLVM's <c>FunctionAttrs</c> from re-inferring <c>nocapture</c>. Parameter 1 (<c>value</c>) of
+    /// <c>csrt_gc_write</c> is stored into <c>*slot</c> and must never be marked <c>nocapture</c>.
+    /// </summary>
+    private static void AnnotateNurseryBarriers(LlvmModule module, LlvmContext context)
+    {
+        var nocaptureKind = LLVMGetEnumAttributeKindForName("nocapture", 9);
+        var nounwindKind = LLVMGetEnumAttributeKindForName("nounwind", 8);
+        foreach (var baseName in (ReadOnlySpan<string>)["csrt_gc_write", "csrt_gc_cards_dirty"])
+        {
+            foreach (var name in (ReadOnlySpan<string>)[baseName, "__csp_" + baseName])
+            {
+                var fn = module.GetFunction(name);
+                if (fn.IsNull) continue;
+                if (LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, nounwindKind).Handle == 0)
+                    context.AddFunctionAttribute(fn, "nounwind");
+                if (LLVMCountParams(fn) >= 1 && LLVMGetEnumAttributeAtIndex(fn, 1, nocaptureKind).Handle == 0)
+                    context.AddAttributeAt(fn, 1, "nocapture");
+            }
+        }
     }
 
     /// <summary>Closed world: only the process entry point needs external linkage — and the runtime's

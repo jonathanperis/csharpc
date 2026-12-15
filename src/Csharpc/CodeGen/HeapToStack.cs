@@ -303,6 +303,7 @@ internal static class HeapToStack
         {
             if (IsBarrier(callee))
                 return !inCallee && index == 0
+                    && LLVMGetInstructionOpcode(call) == LLVMOpcode.Call
                     && (LLVMGetCallSiteEnumAttribute(call, 1, nocapture).Handle != 0
                         || (!LLVMIsAFunction(callee).IsNull && LLVMGetEnumAttributeAtIndex(callee, 1, nocapture).Handle != 0));
             var isNoCapture = LLVMGetCallSiteEnumAttribute(call, index + 1, nocapture).Handle != 0
