@@ -615,7 +615,7 @@ static void worker_loop(void) {
             && local_pop(self_lq, &kind, &a, &b, &flow, &has_more_local)) {
             local_streak++;
             note_active_worker(&self, false);
-            if (has_more_local && __atomic_load_n(&s_wake.idle, __ATOMIC_RELAXED) > 0) maybe_wake_for_local();
+            if (has_more_local && __atomic_load_n(&s_wake.idle, __ATOMIC_ACQUIRE) > 0) maybe_wake_for_local();
             csrt_tl_flow = flow;
             run_item(kind, a, b);
             if (*dirty) csrt_thread_threadpool_reset();
