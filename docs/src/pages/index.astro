@@ -3,9 +3,9 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import '../styles/site.css';
 import Navbar from '../components/home/Navbar.astro';
 import Hero from '../components/home/Hero.astro';
-import TelemetryStrip from '../components/home/TelemetryStrip.astro';
-import PipelineFlow from '../components/home/PipelineFlow.astro';
-import EvidenceBenchmarks from '../components/home/EvidenceBenchmarks.astro';
+import CompilerShowcase from '../components/home/CompilerShowcase.astro';
+import RealWorldProof from '../components/home/RealWorldProof.astro';
+import BenchmarkExplorer from '../components/home/BenchmarkExplorer.astro';
 import QuickStart from '../components/home/QuickStart.astro';
 import Footer from '../components/home/Footer.astro';
 import { navigation } from '../lib/nav';
@@ -18,13 +18,13 @@ const adrCount = groups.find((g) => g.label.includes('ADR'))?.items.length ?? 0;
 const ilCount = groups.find((g) => g.label.includes('IL'))?.items.length ?? 0;
 const guideCount = docCount - adrCount - ilCount;
 
-const entries = [
-  { step: '01', id: '00-vision', signal: 'vision', name: 'Vision', text: 'What csharpc is for, its goals and its non-goals.' },
-  { step: '02', id: '02-architecture', signal: 'architecture', name: 'Architecture', text: 'The pipeline, its phases and how the pieces fit together.' },
-  { step: '03', id: '04-runtime', signal: 'runtime', name: 'Runtime', text: 'csrt: the GC, exception dispatch, threads and the C / C# boundary.' },
-  { step: '04', id: '08-drop-in', signal: 'toolchain', name: 'Drop-in toolchain', text: '.csproj input and dotnet build / run / publish integration.' },
-  { step: '05', id: '05-testing', signal: 'oracle', name: 'Testing', text: 'Every test is recorded from real .NET and compared byte for byte.' },
-  { step: '06', id: '06-roadmap', signal: 'roadmap', name: 'Roadmap', text: 'Milestones, the feature-support matrix and what comes next.' },
+const guides = [
+  { step: '00', id: '00-vision', name: 'Vision', text: 'What csharpc is built for, priority order, and explicit non-goals.' },
+  { step: '02', id: '02-architecture', name: 'Architecture', text: 'Roslyn CFG and IL front-end, LLVM IR lowering, LTO, and linker driver.' },
+  { step: '04', id: '04-runtime', name: 'Runtime (csrt)', text: 'Conservative, concurrent, and nursery GC, Itanium exceptions, threads, and OS boundaries.' },
+  { step: '08', id: '08-drop-in', name: 'Drop-in toolchain', text: '.csproj evaluation, Csharpc.Sdk, and PublishAot property parity.' },
+  { step: '05', id: '05-testing', name: 'Testing & oracle', text: 'Differential testing against real .NET, NativeAOT parity, and self-hosting.' },
+  { step: '06', id: '06-roadmap', name: 'Roadmap', text: 'Milestones M0–M9, TechEmpower M7, and the full C#/.NET feature matrix.' },
 ];
 ---
 
@@ -32,46 +32,45 @@ const entries = [
   <Navbar />
   <main id="main-content">
     <Hero />
-    <TelemetryStrip />
-    <PipelineFlow />
-    <EvidenceBenchmarks />
+    <CompilerShowcase />
+    <RealWorldProof />
+    <BenchmarkExplorer />
+    <QuickStart />
 
-    <section class="evidence-panel" aria-labelledby="rule-title">
-      <div class="section-header narrow">
-        <p class="section-kicker">the one rule // reading path</p>
-        <h2 id="rule-title">SAME OUTPUT AS REAL .NET.</h2>
-        <p>
-          A program compiled by csharpc behaves exactly like the same program under .NET: byte-identical stdout and the
-          same exit code. Every test is recorded from <code>dotnet run</code>, or from NativeAOT where the two differ,
-          and anything csharpc cannot do yet is an explicit diagnostic.
+    <section class="section" id="docs" aria-labelledby="deeper-title">
+      <div class="section-head">
+        <p class="section-eyebrow">Documentation</p>
+        <h2 class="section-title" id="deeper-title">Go deeper into the compiler and runtime</h2>
+        <p class="section-sub">
+          Architecture guides, decision records (ADRs), and per-library framework IL notes live alongside the source tree.
         </p>
       </div>
-      <div class="evidence-grid reading-grid">
-        {entries.map((e) => (
-          <article class="evidence-card reading-card">
-            <div class="lane-row">
-              <span class="reading-meta">
-                <span class="reading-step">{e.step}</span>
-                <span class="status-pill clean">{e.signal}</span>
-              </span>
-              <span class="reading-file">{e.id}.md</span>
+
+      <div class="docs-cards">
+        {guides.map((g) => (
+          <article class="docs-card">
+            <div class="docs-card-meta">
+              <span class="docs-card-num">{g.step}</span>
+              <span class="docs-card-file">{g.id}.md</span>
             </div>
             <h3>
-              <a class="card-stretch-link" href={doc(e.id)}>{e.name}</a>
+              <a class="card-stretch-link" href={doc(g.id)}>{g.name}</a>
             </h3>
-            <p>{e.text}</p>
-            <span class="card-cue" aria-hidden="true">open document →</span>
+            <p>{g.text}</p>
+            <span class="docs-card-cue" aria-hidden="true">Read guide →</span>
           </article>
         ))}
       </div>
-      <div class="reading-footer">
-        <a class="action-link" href={`${base}/docs/`}>
-          browse all {docCount} documents ({guideCount} guides · {adrCount} ADRs · {ilCount} IL notes) →
+
+      <div class="docs-footer-links">
+        <a class="btn-secondary" href={`${base}/docs/`}>
+          Browse all {docCount} docs ({guideCount} guides · {adrCount} ADRs · {ilCount} IL notes) →
+        </a>
+        <a class="btn-ghost" href={`${base}/codebase/`}>
+          Explore interactive codebase map →
         </a>
       </div>
     </section>
-
-    <QuickStart />
   </main>
   <Footer />
 </BaseLayout>
@@ -80,27 +79,103 @@ const entries = [
   document.documentElement.classList.add('js-ready');
 
   async function copyText(text: string, btn: HTMLButtonElement) {
-    const prev = btn.textContent ?? 'COPY';
+    const prev = btn.textContent ?? 'Copy';
     try {
       await navigator.clipboard.writeText(text);
-      btn.textContent = 'COPIED';
+      btn.textContent = 'Copied';
       btn.classList.add('copied');
       window.setTimeout(() => {
         btn.textContent = prev;
         btn.classList.remove('copied');
       }, 1500);
     } catch {
-      btn.textContent = 'FAILED';
-      window.setTimeout(() => { btn.textContent = prev; }, 1500);
+      btn.textContent = 'Failed';
+      window.setTimeout(() => {
+        btn.textContent = prev;
+      }, 1500);
     }
   }
 
+  function wireTabGroup(
+    tabs: HTMLButtonElement[],
+    onActivate: (tab: HTMLButtonElement, focusTab: boolean) => void,
+  ) {
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener('click', () => onActivate(tab, false));
+      tab.addEventListener('keydown', (e) => {
+        let next = -1;
+        if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        if (next >= 0) {
+          e.preventDefault();
+          onActivate(tabs[next], true);
+        }
+      });
+    });
+  }
+
+  // Outer compiler showcase program selector
+  document.querySelectorAll<HTMLElement>('[data-showcase]').forEach((root) => {
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]')];
+    const panels = [...root.querySelectorAll<HTMLElement>('[data-showcase-panel]')];
+
+    const activate = (id: string, focusTab: boolean) => {
+      tabs.forEach((t) => {
+        const on = t.dataset.showcaseTab === id;
+        t.classList.toggle('active', on);
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+        if (on && focusTab) t.focus();
+      });
+      panels.forEach((p) => {
+        p.hidden = p.dataset.showcasePanel !== id;
+      });
+    };
+
+    wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.showcaseTab ?? '', focus));
+
+    // Inner output view tabs per example (LLVM IR / x86-64 ASM / checksec / .csproj)
+    root.querySelectorAll<HTMLElement>('[data-view-tabs]').forEach((pane) => {
+      const viewTabs = [...pane.querySelectorAll<HTMLButtonElement>('[data-view-tab]')];
+      const viewPanels = [...pane.querySelectorAll<HTMLElement>('[data-view-panel]')];
+      const captions = [...pane.querySelectorAll<HTMLElement>('[data-view-caption]')];
+      const copyBtn = pane.querySelector<HTMLButtonElement>('[data-copy-active-view]');
+
+      const activateView = (id: string, focusTab: boolean) => {
+        viewTabs.forEach((t) => {
+          const on = t.dataset.viewTab === id;
+          t.classList.toggle('active', on);
+          t.setAttribute('aria-selected', on ? 'true' : 'false');
+          t.tabIndex = on ? 0 : -1;
+          if (on && focusTab) t.focus();
+        });
+        viewPanels.forEach((p) => {
+          p.hidden = p.dataset.viewPanel !== id;
+        });
+        captions.forEach((c) => {
+          c.hidden = c.dataset.viewCaption !== id;
+        });
+      };
+
+      wireTabGroup(viewTabs, (tab, focus) => activateView(tab.dataset.viewTab ?? '', focus));
+
+      copyBtn?.addEventListener('click', () => {
+        const active = viewPanels.find((p) => !p.hidden);
+        const code = active?.dataset.code;
+        if (code) copyText(code, copyBtn);
+      });
+    });
+  });
+
+  // Quick start platform tabs
   document.querySelectorAll<HTMLElement>('[data-tabs]').forEach((root) => {
     const tabs = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     const panels = [...root.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
     const copyActiveBtn = root.querySelector<HTMLButtonElement>('[data-copy-active]');
 
-    const activate = (id: string, focusTab = false) => {
+    const activate = (id: string, focusTab: boolean) => {
       tabs.forEach((t) => {
         const on = t.dataset.tab === id;
         t.classList.toggle('active', on);
@@ -113,20 +188,7 @@ const entries = [
       });
     };
 
-    tabs.forEach((tab, idx) => {
-      tab.addEventListener('click', () => activate(tab.dataset.tab ?? ''));
-      tab.addEventListener('keydown', (e) => {
-        let next = -1;
-        if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
-        else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
-        else if (e.key === 'Home') next = 0;
-        else if (e.key === 'End') next = tabs.length - 1;
-        if (next >= 0) {
-          e.preventDefault();
-          activate(tabs[next].dataset.tab ?? '', true);
-        }
-      });
-    });
+    wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.tab ?? '', focus));
 
     copyActiveBtn?.addEventListener('click', () => {
       const active = panels.find((p) => !p.hidden);
@@ -140,5 +202,216 @@ const entries = [
       const text = btn.dataset.copyText;
       if (text) copyText(text, btn);
     });
+  });
+
+  // Benchmark explorer controls
+  type BenchRowData = {
+    name: string;
+    csharpcO2Cpu: number;
+    jitCpu: number;
+    aotCpu: number;
+    csharpcSizeKiB: number;
+    aotSizeKiB: number;
+    speedupVsAot: number;
+    sizeRatioVsAot: number;
+    vsAot: 'faster' | 'tie' | 'slower';
+  };
+
+  type ArchPayload = {
+    label: string;
+    rows: BenchRowData[];
+    beatsJit: number;
+    beatsAot: number;
+    tiesAot: number;
+    total: number;
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-bench-explorer]').forEach((root) => {
+    const payloadEl = root.querySelector<HTMLScriptElement>('[data-bench-payload]');
+    const listEl = root.querySelector<HTMLElement>('[data-bench-list]');
+    const summaryEl = root.querySelector<HTMLElement>('[data-bench-summary]');
+    const captionEl = root.querySelector<HTMLElement>('[data-bench-caption]');
+    if (!payloadEl?.textContent || !listEl || !summaryEl) return;
+
+    const data = JSON.parse(payloadEl.textContent) as { x64: ArchPayload; arm64: ArchPayload };
+    let arch: 'x64' | 'arm64' = 'x64';
+    let metric: 'cpu' | 'size' = 'cpu';
+    let filter: 'all' | 'faster' | 'tie' | 'slower' = 'all';
+
+    const archBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-bench-arch]')];
+    const metricBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-bench-metric]')];
+    const filterBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-bench-filter]')];
+
+    const fmt = (n: number) => n.toLocaleString('en-US');
+    const pct = (val: number, max: number) => `${Math.max(2.5, Math.round((val / Math.max(max, 1)) * 100))}%`;
+
+    const mk = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) => {
+      const el = document.createElement(tag);
+      if (className) el.className = className;
+      if (text !== undefined) el.textContent = text;
+      return el;
+    };
+
+    const mkBarLine = (engine: string, val: number, max: number, unit: string, tone: 'brand' | 'baseline' | 'jit') => {
+      const line = mk('div', 'bench-bar-line');
+      line.append(mk('span', 'bench-engine', engine));
+      const track = mk('div', 'compare-track');
+      track.setAttribute('aria-hidden', 'true');
+      const fillCls =
+        tone === 'brand'
+          ? 'compare-fill compare-fill--brand'
+          : tone === 'jit'
+            ? 'compare-fill compare-fill--jit'
+            : 'compare-fill compare-fill--baseline';
+      const fill = mk('div', fillCls);
+      fill.style.width = pct(val, max);
+      track.append(fill);
+      line.append(track);
+      line.append(mk('span', 'bench-val tabular', `${fmt(val)} ${unit}`));
+      return line;
+    };
+
+    const filterLabels: Record<typeof filter, string> = {
+      all: 'All',
+      faster: 'Ahead of AOT',
+      tie: 'Tied',
+      slower: 'AOT Ahead',
+    };
+
+    const render = () => {
+      archBtns.forEach((b) => {
+        const on = b.dataset.benchArch === arch;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      metricBtns.forEach((b) => {
+        const on = b.dataset.benchMetric === metric;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      filterBtns.forEach((b) => {
+        const on = b.dataset.benchFilter === filter;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+
+      const current = data[arch];
+      const rows = current.rows.filter((r) => (filter === 'all' ? true : r.vsAot === filter));
+      const slowerCount = current.total - current.beatsAot - current.tiesAot;
+
+      summaryEl.replaceChildren();
+      const archStrong = mk('strong', undefined, current.label);
+      const aheadStrong = mk('strong', undefined, `${current.beatsAot + current.tiesAot}/${current.total}`);
+      if (metric === 'cpu') {
+        summaryEl.append(
+          archStrong,
+          ` · ${current.beatsJit}/${current.total} faster than .NET JIT · `,
+          aheadStrong,
+          ` ahead or tied vs NativeAOT (${current.beatsAot} faster, ${current.tiesAot} tied, ${slowerCount} AOT ahead)`,
+        );
+      } else {
+        const minC = Math.min(...current.rows.map((r) => r.csharpcSizeKiB));
+        const maxC = Math.max(...current.rows.map((r) => r.csharpcSizeKiB));
+        const minA = Math.min(...current.rows.map((r) => r.aotSizeKiB));
+        const maxA = Math.max(...current.rows.map((r) => r.aotSizeKiB));
+        summaryEl.append(
+          archStrong,
+          ` · Stripped binary size: `,
+          mk('strong', undefined, `${fmt(minC)}–${fmt(maxC)} KiB`),
+          ` vs ${fmt(minA)}–${fmt(maxA)} KiB for NativeAOT`,
+        );
+      }
+      if (filter !== 'all') {
+        summaryEl.append(` · Showing ${rows.length}/${current.total} (${filterLabels[filter]})`);
+      }
+
+      if (captionEl) {
+        if (arch === 'arm64' && metric === 'size') {
+          captionEl.textContent =
+            'Note: the 2026-10-23 arm64 table predates 4 KiB separate-code alignment, which reduced every arm64 binary by ~80–105 KiB (hello world 132 -> 28 KiB).';
+        } else if (metric === 'size') {
+          captionEl.textContent =
+            'Stripped executable size in KiB (lower is smaller). NativeAOT sizes are default PublishAot outputs.';
+        } else {
+          captionEl.textContent =
+            'Lower is better. Tied is within ±2% of NativeAOT CPU time. Output prints 100% byte-identical stdout to dotnet run.';
+        }
+      }
+
+      listEl.replaceChildren();
+      for (const r of rows) {
+        const rowEl = mk('div', 'bench-row');
+        rowEl.dataset.benchRow = r.name;
+        rowEl.dataset.vsAot = r.vsAot;
+
+        const head = mk('div', 'bench-row-head');
+        head.append(mk('code', 'bench-name', r.name));
+
+        let deltaCls = 'bench-delta bench-delta--win';
+        let deltaLabel = '';
+        if (metric === 'cpu') {
+          if (r.vsAot === 'tie') {
+            deltaCls = 'bench-delta bench-delta--tie';
+            deltaLabel = 'tie (±2%)';
+          } else if (r.vsAot === 'faster') {
+            deltaLabel = `${r.speedupVsAot.toFixed(2)}x faster`;
+          } else {
+            deltaCls = 'bench-delta bench-delta--loss';
+            deltaLabel = `${(r.csharpcO2Cpu / Math.max(r.aotCpu, 1)).toFixed(2)}x slower`;
+          }
+        } else {
+          const ratio = r.sizeRatioVsAot;
+          deltaLabel = `${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}x smaller`;
+        }
+        head.append(mk('span', `${deltaCls} tabular`, deltaLabel));
+
+        const bars = mk('div', 'bench-bars');
+        if (metric === 'cpu') {
+          const maxCpu = Math.max(r.csharpcO2Cpu, r.aotCpu, r.jitCpu);
+          bars.append(
+            mkBarLine('csharpc', r.csharpcO2Cpu, maxCpu, 'ms', 'brand'),
+            mkBarLine('NativeAOT', r.aotCpu, maxCpu, 'ms', 'baseline'),
+            mkBarLine('.NET JIT', r.jitCpu, maxCpu, 'ms', 'jit'),
+          );
+        } else {
+          const maxSize = Math.max(r.csharpcSizeKiB, r.aotSizeKiB);
+          bars.append(
+            mkBarLine('csharpc', r.csharpcSizeKiB, maxSize, 'KiB', 'brand'),
+            mkBarLine('NativeAOT', r.aotSizeKiB, maxSize, 'KiB', 'baseline'),
+          );
+        }
+
+        rowEl.append(head, bars);
+        listEl.append(rowEl);
+      }
+    };
+
+    archBtns.forEach((b) =>
+      b.addEventListener('click', () => {
+        const next = b.dataset.benchArch;
+        if (next === 'x64' || next === 'arm64') {
+          arch = next;
+          render();
+        }
+      }),
+    );
+    metricBtns.forEach((b) =>
+      b.addEventListener('click', () => {
+        const next = b.dataset.benchMetric;
+        if (next === 'cpu' || next === 'size') {
+          metric = next;
+          render();
+        }
+      }),
+    );
+    filterBtns.forEach((b) =>
+      b.addEventListener('click', () => {
+        const next = b.dataset.benchFilter;
+        if (next === 'all' || next === 'faster' || next === 'tie' || next === 'slower') {
+          filter = next;
+          render();
+        }
+      }),
+    );
   });
 </script>

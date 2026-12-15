@@ -1,0 +1,144 @@
+---
+import { loadEvidence } from '../../lib/evidence';
+
+const ev = loadEvidence();
+const bench = ev.benchmarks;
+const fmt = (n: number) => n.toLocaleString('en-US');
+
+const x64Rows = bench.x64;
+const arm64Rows = bench.arm64;
+const benchResultsUrl = 'https://github.com/jonathanperis/csharpc/blob/main/benchmarks/RESULTS.md';
+
+const pctWidth = (val: number, max: number) => `${Math.max(2.5, Math.round((val / Math.max(max, 1)) * 100))}%`;
+
+function formatCpuDelta(row: (typeof x64Rows)[number]) {
+  if (row.vsAot === 'tie') {
+    return { cls: 'bench-delta bench-delta--tie', label: 'tie (±2%)' };
+  }
+  if (row.vsAot === 'faster') {
+    return { cls: 'bench-delta bench-delta--win', label: `${row.speedupVsAot.toFixed(2)}x faster` };
+  }
+  const ratio = row.csharpcO2Cpu / Math.max(row.aotCpu, 1);
+  return { cls: 'bench-delta bench-delta--loss', label: `${ratio.toFixed(2)}x slower` };
+}
+
+const payload = {
+  x64: {
+    label: 'x86-64',
+    rows: x64Rows,
+    beatsJit: bench.beatsJit,
+    beatsAot: bench.beatsAot,
+    tiesAot: bench.tiesAot,
+    total: bench.total,
+  },
+  arm64: {
+    label: 'arm64',
+    rows: arm64Rows,
+    beatsJit: bench.arm64BeatsJit,
+    beatsAot: bench.arm64BeatsAot,
+    tiesAot: bench.arm64TiesAot,
+    total: arm64Rows.length,
+  },
+};
+---
+
+<section class="section" id="benchmarks" aria-labelledby="benchmarks-title" data-bench-explorer>
+  <div class="section-head">
+    <p class="section-eyebrow">CI benchmarks</p>
+    <h2 class="section-title" id="benchmarks-title">All {bench.total} benchmarks across x86-64 and ARM64</h2>
+    <p class="section-sub">
+      Best of 5 on clean GitHub-hosted <code>ubuntu-24.04</code> and <code>ubuntu-24.04-arm</code> (4 vCPUs each) at{' '}
+      <code>-O2</code> against .NET 11 RyuJIT and NativeAOT.
+    </p>
+  </div>
+
+  <div class="bench-controls" role="region" aria-label="Benchmark explorer controls">
+    <div class="segmented-group" role="group" aria-label="Target architecture">
+      <button type="button" class="seg-btn active" data-bench-arch="x64" aria-pressed="true">x86-64</button>
+      <button type="button" class="seg-btn" data-bench-arch="arm64" aria-pressed="false">arm64</button>
+    </div>
+
+    <div class="segmented-group" role="group" aria-label="Measured metric">
+      <button type="button" class="seg-btn active" data-bench-metric="cpu" aria-pressed="true">CPU Time (ms)</button>
+      <button type="button" class="seg-btn" data-bench-metric="size" aria-pressed="false">Binary Size (KiB)</button>
+    </div>
+
+    <div class="filter-pills" role="group" aria-label="Filter by NativeAOT comparison">
+      <button type="button" class="filter-pill active" data-bench-filter="all" aria-pressed="true">
+        All {bench.total}
+      </button>
+      <button type="button" class="filter-pill" data-bench-filter="faster" aria-pressed="false">
+        Ahead of AOT
+      </button>
+      <button type="button" class="filter-pill" data-bench-filter="tie" aria-pressed="false">
+        Tied
+      </button>
+      <button type="button" class="filter-pill" data-bench-filter="slower" aria-pressed="false">
+        AOT Ahead
+      </button>
+    </div>
+  </div>
+
+  <div class="bench-summary">
+    <p class="bench-summary-text" data-bench-summary>
+      <strong>x86-64</strong> · {bench.beatsJit}/{bench.total} faster than .NET JIT ·{' '}
+      <strong>{bench.beatsAot + bench.tiesAot}/{bench.total}</strong> ahead or tied vs NativeAOT ({bench.beatsAot} faster,{' '}
+      {bench.tiesAot} tied, {bench.slowerNames.length} AOT ahead)
+    </p>
+    <div class="bench-summary-links">
+      <a href={bench.runUrl} target="_blank" rel="noopener noreferrer">
+        Run {bench.runId} · {bench.commit} ({bench.date})
+        <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg>
+      </a>
+      <a href={benchResultsUrl} target="_blank" rel="noopener noreferrer">
+        benchmarks/RESULTS.md
+        <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg>
+      </a>
+    </div>
+  </div>
+
+  <div class="bench-list" data-bench-list>
+    {x64Rows.map((row) => {
+      const maxCpu = Math.max(row.csharpcO2Cpu, row.aotCpu, row.jitCpu);
+      const delta = formatCpuDelta(row);
+      return (
+        <div class="bench-row" data-bench-row={row.name} data-vs-aot={row.vsAot}>
+          <div class="bench-row-head">
+            <code class="bench-name">{row.name}</code>
+            <span class={`${delta.cls} tabular`}>{delta.label}</span>
+          </div>
+          <div class="bench-bars">
+            <div class="bench-bar-line">
+              <span class="bench-engine">csharpc</span>
+              <div class="compare-track" aria-hidden="true">
+                <div class="compare-fill compare-fill--brand" style={`width: ${pctWidth(row.csharpcO2Cpu, maxCpu)}`}></div>
+              </div>
+              <span class="bench-val tabular">{fmt(row.csharpcO2Cpu)} ms</span>
+            </div>
+            <div class="bench-bar-line">
+              <span class="bench-engine">NativeAOT</span>
+              <div class="compare-track" aria-hidden="true">
+                <div class="compare-fill compare-fill--baseline" style={`width: ${pctWidth(row.aotCpu, maxCpu)}`}></div>
+              </div>
+              <span class="bench-val tabular">{fmt(row.aotCpu)} ms</span>
+            </div>
+            <div class="bench-bar-line">
+              <span class="bench-engine">.NET JIT</span>
+              <div class="compare-track" aria-hidden="true">
+                <div class="compare-fill compare-fill--jit" style={`width: ${pctWidth(row.jitCpu, maxCpu)}`}></div>
+              </div>
+              <span class="bench-val tabular">{fmt(row.jitCpu)} ms</span>
+            </div>
+          </div>
+        </div>
+      );
+    })}
+  </div>
+
+  <p class="bench-caption" data-bench-caption>
+    Lower is better. Tied is within ±2% of NativeAOT CPU time. Output prints 100% byte-identical stdout to{' '}
+    <code>dotnet run</code>.
+  </p>
+
+  <script type="application/json" data-bench-payload set:html={JSON.stringify(payload)} />
+</section>

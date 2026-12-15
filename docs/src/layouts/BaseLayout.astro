@@ -11,7 +11,7 @@ interface Props {
 }
 
 const {
-  title = 'csharpc | C# TO NATIVE THROUGH LLVM',
+  title = 'csharpc — Compile C# straight to native through LLVM',
   description = 'csharpc is an LLVM front-end for C#: it compiles C# source and .NET IL to small, fast, hardened native executables, as a standalone compiler or as the AOT layer behind PublishAot.',
   ogImage = 'og-card.png',
   ogType = 'website',
@@ -22,7 +22,7 @@ const pageUrl = Astro.site ? new URL(Astro.url.pathname, Astro.site).href : Astr
 const basePath = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
 const assetPath = (path: string) => `${basePath}${path.replace(/^\//, '')}`;
 const ogImageUrl = Astro.site ? new URL(assetPath(ogImage), Astro.site).href : assetPath(ogImage);
-const ogImageAlt = 'csharpc — C# to native executables through Roslyn and LLVM';
+const ogImageAlt = 'csharpc — Compile C# straight to native executables through Roslyn and LLVM 18';
 
 const projectNode = {
   '@type': 'SoftwareSourceCode',
@@ -59,16 +59,31 @@ const jsonLd = ogType === 'article'
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#07140c" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#09090b" />
+    <script is:inline>
+      (() => {
+        const KEY = 'csharpc-theme';
+        let theme = 'dark';
+        try {
+          const saved = localStorage.getItem(KEY);
+          if (saved === 'light' || saved === 'dark') theme = saved;
+        } catch {}
+        const root = document.documentElement;
+        root.dataset.theme = theme;
+        root.style.colorScheme = theme;
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', theme === 'light' ? '#ffffff' : '#09090b');
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
     <link rel="icon" type="image/svg+xml" href={assetPath('favicon.svg')} />
@@ -96,5 +111,53 @@ const jsonLd = ogType === 'article'
   <body class={bodyClass}>
     <a class="skip-link" href="#main-content">Skip to content</a>
     <slot />
+    <script is:inline>
+      (() => {
+        const KEY = 'csharpc-theme';
+
+        function syncToggles(theme) {
+          const isLight = theme === 'light';
+          document.querySelectorAll('[data-theme-toggle]').forEach((btn) => {
+            btn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
+            btn.setAttribute('aria-label', isLight ? 'Switch to dark theme' : 'Switch to light theme');
+            btn.dataset.themeState = theme;
+            const label = btn.querySelector('[data-theme-label]');
+            if (label) label.textContent = isLight ? 'Light' : 'Dark';
+          });
+        }
+
+        function applyTheme(next, persist) {
+          const theme = next === 'light' ? 'light' : 'dark';
+          const root = document.documentElement;
+          root.dataset.theme = theme;
+          root.style.colorScheme = theme;
+          const meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', theme === 'light' ? '#ffffff' : '#09090b');
+          if (persist) {
+            try {
+              localStorage.setItem(KEY, theme);
+            } catch {}
+          }
+          syncToggles(theme);
+        }
+
+        const initial = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+        syncToggles(initial);
+
+        document.addEventListener('click', (e) => {
+          const toggle = e.target instanceof Element ? e.target.closest('[data-theme-toggle]') : null;
+          if (!toggle) return;
+          e.preventDefault();
+          const current = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+          applyTheme(current === 'light' ? 'dark' : 'light', true);
+        });
+
+        window.addEventListener('storage', (e) => {
+          if (e.key === KEY && (e.newValue === 'light' || e.newValue === 'dark')) {
+            applyTheme(e.newValue, false);
+          }
+        });
+      })();
+    </script>
   </body>
 </html>

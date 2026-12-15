@@ -1,0 +1,156 @@
+---
+import { loadShowcase } from '../../lib/showcase';
+
+const showcase = await loadShowcase();
+const fmt = (n: number) => n.toLocaleString('en-US');
+---
+
+<section class="section" id="showcase" aria-labelledby="showcase-title">
+  <div class="section-head">
+    <p class="section-eyebrow">Compiled output</p>
+    <h2 class="section-title" id="showcase-title">Inspect real C#, LLVM IR, and machine code</h2>
+    <p class="section-sub">
+      Every example below is compiled at build time from <code>csharpc -O2</code> (commit{' '}
+      <code>{showcase.compilerCommit}</code>), verified byte-for-byte against <code>dotnet run</code>, and disassembled
+      with <code>llvm-objdump-18</code>.
+    </p>
+  </div>
+
+  <div class="showcase-shell" data-showcase>
+    <div class="showcase-selector" role="tablist" aria-label="C# program examples">
+      {showcase.examples.map((ex, idx) => (
+        <button
+          type="button"
+          role="tab"
+          id={`sc-tab-${ex.id}`}
+          class:list={['showcase-tab', { active: idx === 0 }]}
+          aria-selected={idx === 0 ? 'true' : 'false'}
+          aria-controls={`sc-panel-${ex.id}`}
+          tabindex={idx === 0 ? 0 : -1}
+          data-showcase-tab={ex.id}
+        >
+          <span class="showcase-tab-title">{ex.label}</span>
+          <span class="showcase-tab-meta tabular">{ex.binaryKiB} KiB</span>
+        </button>
+      ))}
+    </div>
+
+    {showcase.examples.map((ex, idx) => (
+      <div
+        role="tabpanel"
+        id={`sc-panel-${ex.id}`}
+        aria-labelledby={`sc-tab-${ex.id}`}
+        class="showcase-panel"
+        data-showcase-panel={ex.id}
+        hidden={idx !== 0}
+      >
+        <div class="showcase-summary-bar">
+          <div class="showcase-summary-text">
+            <strong>{ex.title}</strong>
+            <span>{ex.summary}</span>
+          </div>
+          <span class="highlight-badge">{ex.highlightMetric}</span>
+        </div>
+
+        <div class="showcase-split">
+          <div class="code-pane">
+            <div class="code-pane-head">
+              <div class="code-pane-title">
+                <span class="code-file-name">{ex.fileName}</span>
+                <span class="code-lang-pill">C# 14</span>
+              </div>
+              <button
+                type="button"
+                class="copy-btn js-only"
+                data-copy-text={ex.csharpCode}
+                aria-label={`Copy ${ex.fileName} source code`}
+              >
+                Copy source
+              </button>
+            </div>
+
+            <div class="code-pane-body">
+              <Fragment set:html={ex.csharpHtml} />
+            </div>
+
+            <div class="code-meta-bar">
+              <code class="showcase-cmd">$ {ex.command}</code>
+              <button
+                type="button"
+                class="copy-btn js-only"
+                data-copy-text={ex.command}
+                aria-label={`Copy compile command for ${ex.fileName}`}
+              >
+                Copy cmd
+              </button>
+            </div>
+
+            <div class="output-strip">
+              <div class="output-strip-row">
+                <span class="output-label">Verified stdout (= dotnet run)</span>
+                <pre class="output-stdout"><code>{ex.stdout.trimEnd()}</code></pre>
+              </div>
+              <div class="output-strip-stats tabular">
+                <span>{fmt(ex.binaryBytes)} bytes ({ex.binaryKiB} KiB ELF)</span>
+                <span>{ex.aotCompareLabel}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="code-pane" data-view-tabs>
+            <div class="code-pane-head">
+              <div class="view-tabs" role="tablist" aria-label={`Compiled output views for ${ex.fileName}`}>
+                {ex.views.map((v, vIdx) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`view-tab-${ex.id}-${v.id}`}
+                    class:list={['view-tab', { active: vIdx === 0 }]}
+                    aria-selected={vIdx === 0 ? 'true' : 'false'}
+                    aria-controls={`view-panel-${ex.id}-${v.id}`}
+                    tabindex={vIdx === 0 ? 0 : -1}
+                    data-view-tab={v.id}
+                  >
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                class="copy-btn js-only"
+                data-copy-active-view
+                aria-label="Copy active compiled output"
+              >
+                Copy
+              </button>
+            </div>
+
+            <div class="code-pane-body">
+              {ex.views.map((v, vIdx) => (
+                <div
+                  role="tabpanel"
+                  id={`view-panel-${ex.id}-${v.id}`}
+                  aria-labelledby={`view-tab-${ex.id}-${v.id}`}
+                  class="view-panel"
+                  data-view-panel={v.id}
+                  data-code={v.code}
+                  hidden={vIdx !== 0}
+                >
+                  <Fragment set:html={v.html} />
+                </div>
+              ))}
+            </div>
+
+            <div class="code-meta-bar">
+              {ex.views.map((v, vIdx) => (
+                <p class="view-caption" data-view-caption={v.id} hidden={vIdx !== 0}>
+                  {v.caption}
+                </p>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    ))}
+  </div>
+</section>

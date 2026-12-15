@@ -106,7 +106,8 @@ const description = firstPara
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                GitHub ↗
+                GitHub
+                <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
               </a>
             </div>
           </header>
@@ -334,7 +335,7 @@ const description = firstPara
         const text = pre?.textContent ?? '';
         if (!text) return;
         const finish = (ok) => {
-          btn.textContent = ok ? 'COPIED ✓' : 'FAILED';
+          btn.textContent = ok ? 'COPIED' : 'FAILED';
           btn.dataset.copied = ok ? 'true' : 'false';
           clearTimeout(btn._copyTimer);
           btn._copyTimer = setTimeout(() => {

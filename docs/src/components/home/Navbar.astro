@@ -7,15 +7,15 @@ const rawPath = Astro.url.pathname;
 const rel = (base && rawPath.startsWith(base) ? rawPath.slice(base.length) : rawPath) || '/';
 
 const isHome = rel === '/';
-const isDocs = rel.startsWith('/docs/') && rel !== '/docs/06-roadmap/';
+const isArch = rel === '/docs/02-architecture/';
+const isDocs = rel.startsWith('/docs/') && !isArch;
 const isCodebase = rel.startsWith('/codebase/');
-const isRoadmap = rel === '/docs/06-roadmap/';
 
 const links = [
   { label: 'Docs', url: href('/docs/'), active: isDocs },
+  { label: 'Benchmarks', url: `${href('/')}#benchmarks`, active: false },
+  { label: 'Architecture', url: href('/docs/02-architecture/'), active: isArch },
   { label: 'Codebase', url: href('/codebase/'), active: isCodebase },
-  { label: 'Benchmarks', url: `${href('/')}#numbers`, active: false },
-  { label: 'Roadmap', url: href('/docs/06-roadmap/'), active: isRoadmap },
 ];
 ---
 
@@ -39,31 +39,74 @@ const links = [
         target="_blank"
         rel="noopener noreferrer"
       >
-        GitHub <span aria-hidden="true">↗</span>
+        GitHub
+        <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
       </a>
     </div>
 
-    <details class="nav-mobile" data-nav-mobile>
-      <summary aria-label="Toggle navigation menu">
-        <span class="nav-mobile-open">MENU</span>
-        <span class="nav-mobile-close">CLOSE</span>
-      </summary>
-      <div class="nav-mobile-panel">
-        {links.map((l) => (
-          <a href={l.url} class:list={[{ active: l.active }]} aria-current={l.active ? 'page' : undefined}>
-            {l.label}
-          </a>
-        ))}
-        <a
-          class="nav-ext"
-          href="https://github.com/jonathanperis/csharpc"
-          target="_blank"
-          rel="noopener noreferrer"
+    <div class="nav-utilities">
+      <button
+        type="button"
+        class="theme-toggle"
+        data-theme-toggle
+        aria-pressed="false"
+        aria-label="Switch to light theme"
+      >
+        <svg
+          class="theme-icon theme-icon--sun"
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
         >
-          GitHub <span aria-hidden="true">↗</span>
-        </a>
-      </div>
-    </details>
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <svg
+          class="theme-icon theme-icon--moon"
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+        </svg>
+        <span class="theme-toggle-label" data-theme-label>Dark</span>
+      </button>
+
+      <details class="nav-mobile" data-nav-mobile>
+        <summary aria-label="Toggle navigation menu">
+          <span class="nav-mobile-open">Menu</span>
+          <span class="nav-mobile-close">Close</span>
+        </summary>
+        <div class="nav-mobile-panel">
+          {links.map((l) => (
+            <a href={l.url} class:list={[{ active: l.active }]} aria-current={l.active ? 'page' : undefined}>
+              {l.label}
+            </a>
+          ))}
+          <a
+            class="nav-ext"
+            href="https://github.com/jonathanperis/csharpc"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+        <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
+          </a>
+        </div>
+      </details>
+    </div>
   </nav>
 </header>
 

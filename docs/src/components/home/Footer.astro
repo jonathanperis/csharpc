@@ -19,7 +19,7 @@ const fmt = (n: number) => n.toLocaleString('en-US');
         <span>csharpc</span>
       </a>
       <p>
-        C# to native executables through Roslyn and LLVM. Standalone compiler or AOT backend behind
+        C# to native executables through Roslyn and LLVM 18. Standalone compiler or AOT backend behind
         <code>PublishAot</code>, held to byte-identical .NET semantics.
       </p>
       <p class="footer-author">
@@ -31,32 +31,25 @@ const fmt = (n: number) => n.toLocaleString('en-US');
     <div class="footer-col">
       <h3>Documentation</h3>
       <ul>
-        <li><a href={`${href('/')}#quickstart`}>Quick start</a></li>
+        <li><a href={`${href('/')}#install`}>Quick start</a></li>
+        <li><a href={`${href('/')}#showcase`}>Compiler output</a></li>
         <li><a href={href('/docs/02-architecture/')}>Architecture</a></li>
         <li><a href={href('/docs/17-security/')}>Security &amp; hardening</a></li>
         <li><a href={href('/docs/18-compatibility/')}>NativeAOT parity</a></li>
-        <li><a href={href('/docs/06-roadmap/')}>Roadmap</a></li>
       </ul>
     </div>
 
     <div class="footer-col">
       <h3>Project</h3>
       <ul>
+        <li><a href={`${href('/')}#benchmarks`}>Benchmarks</a></li>
         <li><a href={href('/codebase/')}>Codebase map</a></li>
         <li><a href={href('/docs/')}>All {docCount} documents</a></li>
-        <li>
-          <a href="https://github.com/jonathanperis/csharpc/blob/main/benchmarks/RESULTS.md" target="_blank" rel="noopener noreferrer">
-            Benchmarks ↗
-          </a>
-        </li>
-        <li>
-          <a href="https://github.com/jonathanperis/csharpc/releases" target="_blank" rel="noopener noreferrer">
-            Releases ↗
-          </a>
-        </li>
+        <li><a href={href('/docs/06-roadmap/')}>Roadmap</a></li>
         <li>
           <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">
-            GitHub repository ↗
+            GitHub repository
+            <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
           </a>
         </li>
       </ul>
