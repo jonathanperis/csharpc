@@ -627,8 +627,10 @@ public sealed class Compiler(CompilerOptions options)
                 }
             }
             // Stack traces cost a landing pad per call site: only for programs that can look at one (unless suppressed).
+            var stackTracesSuppressed = options.StackTraces == false
+                || (options.StackTraces is null && SwitchValue(settings.RuntimeConfig, "System.Diagnostics.StackTrace.IsSupported") == false);
             StackTraceInfo? stackTraces = null;
-            if (options.StackTraces != false)
+            if (!stackTracesSuppressed)
             {
                 if (mainIl is not null)
                 {
@@ -672,7 +674,7 @@ public sealed class Compiler(CompilerOptions options)
             {
                 DirectPInvokes = directPInvokes,
                 StackTraces = stackTraces,
-                StackTracesSuppressed = options.StackTraces == false,
+                StackTracesSuppressed = stackTracesSuppressed,
                 SharedGenerics = options.SharedGenerics,
                 ProgramCompilation = mainIl is null ? compilation : null,
                 SourceOptimized = settings.Symbols?.Optimize ?? options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase),

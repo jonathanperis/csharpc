@@ -353,4 +353,13 @@ namespace CsharpcCoreLib
         public MetadataUpdateOriginalTypeAttributeImpl(Type originalType) { OriginalType = originalType; }
         public Type OriginalType { get; }
     }
+
+    [Shadows("System.CodeDom.Compiler.GeneratedCodeAttribute")]
+    [AttributeUsage(AttributeTargets.All, Inherited = false, AllowMultiple = false)]
+    public sealed class GeneratedCodeAttributeImpl : Attribute
+    {
+        public GeneratedCodeAttributeImpl(string tool, string version) { Tool = tool; Version = version; }
+        public string Tool { get; }
+        public string Version { get; }
+    }
 }
