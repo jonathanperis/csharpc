@@ -140,6 +140,79 @@ public static class NurseryBarrierElision
 
         if (allocaTouched.Count > 0)
             CleanupAllocaFunctions(module, target, allocaTouched);
+
+        // Now that all elidable barriers are gone and markers are stripped, inline surviving
+        // csrt_gc_write calls on linked arena targets (non-wasm with csrt_gc_write body) so hot
+        // reference-store loops execute the arena/card-dirty fast path inline without a call.
+        if (!target.IsWasm && !write.IsNull && LLVMIsDeclaration(write) == 0 && LLVMGetFirstUse(write) != 0)
+            InlineSurvivingWriteBarriers(module, target, write);
+    }
+
+    private static void InlineSurvivingWriteBarriers(LLVMModuleRef module, TargetMachine target, LLVMValueRef write)
+    {
+        var context = LLVMGetModuleContext(module);
+        var optnone = LLVMGetEnumAttributeKindForName("optnone", 7);
+        var alwaysinline = LLVMGetEnumAttributeKindForName("alwaysinline", 12);
+        var noinline = LLVMGetEnumAttributeKindForName("noinline", 8);
+        var cold = LLVMGetEnumAttributeKindForName("cold", 4);
+        var minsize = LLVMGetEnumAttributeKindForName("minsize", 7);
+        var optsize = LLVMGetEnumAttributeKindForName("optsize", 7);
+
+        var callsToInline = new List<LLVMValueRef>();
+        var inlinedInto = new HashSet<LLVMValueRef>();
+        for (var use = LLVMGetFirstUse(write); use != 0; use = LLVMGetNextUse(use))
+        {
+            var call = LLVMGetUser(use);
+            if (LLVMIsAInstruction(call).IsNull
+                || LLVMGetInstructionOpcode(call) is not (LLVMOpcode.Call or LLVMOpcode.Invoke)
+                || LLVMGetCalledValue(call).Handle != write.Handle
+                || LLVMGetNumArgOperands(call) != 2) continue;
+            var caller = LLVMGetBasicBlockParent(LLVMGetInstructionParent(call));
+            if (caller.Handle == write.Handle) continue;
+            if (LLVMGetEnumAttributeAtIndex(caller, FunctionAttributeIndex, optnone).Handle != 0
+                || LLVMGetEnumAttributeAtIndex(caller, FunctionAttributeIndex, cold).Handle != 0
+                || LLVMGetEnumAttributeAtIndex(caller, FunctionAttributeIndex, minsize).Handle != 0
+                || LLVMGetEnumAttributeAtIndex(caller, FunctionAttributeIndex, optsize).Handle != 0)
+                continue;
+            callsToInline.Add(call);
+            inlinedInto.Add(caller);
+        }
+        if (callsToInline.Count == 0) return;
+
+        var alwaysInlineAttr = LLVMCreateEnumAttribute(context, alwaysinline, 0);
+        foreach (var call in callsToInline)
+            LLVMAddCallSiteAttribute(call, FunctionAttributeIndex, alwaysInlineAttr);
+
+        var hadWriteNoinline = LLVMGetEnumAttributeAtIndex(write, FunctionAttributeIndex, noinline).Handle != 0;
+        if (hadWriteNoinline) LLVMRemoveEnumAttributeAtIndex(write, FunctionAttributeIndex, noinline);
+
+        var fenced = new List<(LLVMValueRef Fn, bool AddedNoinline, bool Fenced)>();
+        for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+        {
+            if (LLVMIsDeclaration(fn) != 0 || fn.Handle == write.Handle
+                || LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, optnone).Handle != 0
+                || LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, alwaysinline).Handle != 0) continue;
+            var addedNoinline = LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, noinline).Handle == 0;
+            if (addedNoinline) LLVMAddAttributeAtIndex(fn, FunctionAttributeIndex, LLVMCreateEnumAttribute(context, noinline, 0));
+            var fence = !inlinedInto.Contains(fn);
+            if (fence) LLVMAddAttributeAtIndex(fn, FunctionAttributeIndex, LLVMCreateEnumAttribute(context, optnone, 0));
+            fenced.Add((fn, addedNoinline, fence));
+        }
+
+        LlvmModule.RunPasses(module,
+            "cgscc(inline),function(sroa,early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg,"
+            + "loop-mssa(licm<allowspeculation>),gvn,dse,instcombine<no-verify-fixpoint>,simplifycfg)",
+            target);
+
+        foreach (var (fn, addedNoinline, fence) in fenced)
+        {
+            if (fence) LLVMRemoveEnumAttributeAtIndex(fn, FunctionAttributeIndex, optnone);
+            if (addedNoinline) LLVMRemoveEnumAttributeAtIndex(fn, FunctionAttributeIndex, noinline);
+        }
+        var remainingWrite = NamedFunction(module, "csrt_gc_write");
+        if (!remainingWrite.IsNull && hadWriteNoinline
+            && LLVMGetEnumAttributeAtIndex(remainingWrite, FunctionAttributeIndex, noinline).Handle == 0)
+            LLVMAddAttributeAtIndex(remainingWrite, FunctionAttributeIndex, LLVMCreateEnumAttribute(context, noinline, 0));
     }
 
     private static void CleanupAllocaFunctions(LLVMModuleRef module, TargetMachine target, HashSet<LLVMValueRef> touched)
