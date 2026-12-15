@@ -140,7 +140,7 @@ platform_exported_syms() {
   local bin="$1"
   case "$HOST_OS" in
     linux) nm -D --defined-only "$bin" | awk '{sub(/@.*/, "", $3); if ($3 != "") print $3}' | sort ;;
-    macos) nm -gU "$bin" 2>/dev/null | awk 'NF >= 3 && $2 ~ /^[A-Za-z]$/ { s = $3; sub(/^_/, "", s); print s }' | sort -u ;;
-    windows) llvm-objdump -p "$bin" | awk '/^Export Table:/ { in_exp=1; next } in_exp && /^$/ { in_exp=0 } in_exp && $1 ~ /^[0-9]+$/ && NF >= 3 { print $3 }' | tr -d '\r' | sort ;;
+    macos) nm -gU "$bin" 2>/dev/null | awk 'NF >= 3 && $2 ~ /^[A-Z]$/ { s = $3; sub(/^_/, "", s); print s }' | sort -u ;;
+    windows) llvm-objdump -p "$bin" | tr -d '\r' | awk '/^Export Table:/ { in_exp=1; next } in_exp && /^$/ { in_exp=0 } in_exp && $1 ~ /^[0-9]+$/ && NF >= 3 { print $3 }' | sort ;;
   esac
 }

@@ -112,7 +112,7 @@ fi
 
 # CustomNativeMain (--splitinit): the project, and the program as IL with ILC's options.
 fresh
-if "$DOTNET" "$CSHARPC_DLL" "$WORK/src/SplitInitApp/SplitInitApp.csproj" -p:HostMainObject="$WORK/hostmain.o" -o "$WORK/split/" > "$WORK/log" 2>&1; then
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/src/SplitInitApp/SplitInitApp.csproj" -p:HostMainObject="$(host_path "$WORK/hostmain.o")" -o "$WORK/split/" > "$WORK/log" 2>&1; then
   run_split "$WORK/actual" "$WORK/split/SplitInitApp$EXE_SUFFIX"; check "CustomNativeMain: the host's main calls __managed__Main and an export" "$SPLIT_EXPECTED" "$WORK/actual"
 else echo "FAIL CustomNativeMain: csharpc <project>"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
 fresh
@@ -125,11 +125,11 @@ else echo "FAIL --splitinit from IL"; sed 's/^/     /' "$WORK/log" | head -20; f
 # Module initializers of every assembly, in NativeAOT's order: the projects folded into the program, then the program as IL
 # (its references compiled from IL too).
 fresh
-if "$DOTNET" "$CSHARPC_DLL" "$WORK/src/ModuleInit/App/App.csproj" -p:WeavedPath="$WORK/Weaved.dll" -o "$WORK/init/" > "$WORK/log" 2>&1; then
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/src/ModuleInit/App/App.csproj" -p:WeavedPath="$(host_path "$WORK/Weaved.dll")" -o "$WORK/init/" > "$WORK/log" 2>&1; then
   "$WORK/init/App$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "module initializers of every assembly: csharpc <project>" "$MODULE_EXPECTED" "$WORK/actual"
 else echo "FAIL module initializers: csharpc <project>"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
 fresh
-if (cd "$WORK/src/ModuleInit/App" && "$DOTNET" build -c Release -v quiet -p:WeavedPath="$WORK/Weaved.dll" > "$WORK/log" 2>&1) \
+if (cd "$WORK/src/ModuleInit/App" && "$DOTNET" build -c Release -v quiet -p:WeavedPath="$(host_path "$WORK/Weaved.dll")" > "$WORK/log" 2>&1) \
    && "$DOTNET" "$CSHARPC_DLL" "$WORK/src/ModuleInit/App/bin/Release/net11.0/App.dll" -o "$WORK/init-il/" >> "$WORK/log" 2>&1; then
   "$WORK/init-il/App$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "module initializers of every assembly: the program as IL" "$MODULE_EXPECTED" "$WORK/actual"
 else echo "FAIL module initializers: the program as IL"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
@@ -194,8 +194,8 @@ else echo "FAIL NativeLib from IL"; sed 's/^/     /' "$WORK/log" | head -20; fai
 
 # 5. dotnet publish -p:PublishCsharpc=true: the native library in the publish directory, named as NativeAOT names it.
 fresh
-if "$DOTNET" publish "$WORK/src/NativeExports/NativeExports.csproj" -c Release -p:PublishCsharpc=true "-p:CustomAfterMicrosoftCommonTargets=$TARGETS" \
-     "-p:CsharpcCompilerPath=$CSHARPC_DLL" -o "$WORK/publish" > "$WORK/log" 2>&1; then
+if "$DOTNET" publish "$WORK/src/NativeExports/NativeExports.csproj" -c Release -p:PublishCsharpc=true "-p:CustomAfterMicrosoftCommonTargets=$(host_path "$TARGETS")" \
+     "-p:CsharpcCompilerPath=$(host_path "$CSHARPC_DLL")" -o "$WORK/publish" > "$WORK/log" 2>&1; then
   run_dlopen "NativeLib: dotnet publish -p:PublishCsharpc=true" "$WORK/publish/$SHARED_NAME"
 else echo "FAIL NativeLib: dotnet publish -p:PublishCsharpc=true"; grep -E "error" "$WORK/log" | head | sed 's/^/     /'; fail=$((fail + 1)); fi
 

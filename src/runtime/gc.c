@@ -3124,6 +3124,12 @@ static INIT_ONCE s_foreign_once = INIT_ONCE_STATIC_INIT;
 CSRT_MINSIZE static VOID WINAPI foreign_thread_exit(PVOID entry) {
     csrt_GcThread* t = (csrt_GcThread*)entry;
     if (!t) return;
+    // Process teardown (ExitProcess) terminates worker threads abruptly and may leave GC locks held;
+    // avoid taking g.lock from FLS callbacks during shutdown.
+    typedef BOOLEAN (WINAPI *RtlDllShutdownInProgressFn)(void);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    RtlDllShutdownInProgressFn shutdown_fn = ntdll ? (RtlDllShutdownInProgressFn)(void*)GetProcAddress(ntdll, "RtlDllShutdownInProgress") : NULL;
+    if (shutdown_fn && shutdown_fn()) return;
     if (t != &g.main_thread) { tl_self = t; csrt_gc_thread_detach(); return; }
 #if CSRT_HAS_CONCURRENT
     void *detached_log = NULL, *detached_buf = NULL;
