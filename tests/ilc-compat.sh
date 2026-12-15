@@ -562,6 +562,49 @@ CS
     sed 's/^/     /' "$WORK/nlib.log" | head -20
     fail=$((fail + 1))
   fi
+
+  if "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/nlib/obj/Release/net11.0/NLib.dll" \
+       --nativelib:static --export-unmanaged-entrypoints \
+       -o:"$WORK/nlib/libNLib.a" > "$WORK/nlib-static.log" 2>&1 \
+     && ar t "$WORK/nlib/libNLib.a" | grep -q '\.o'; then
+    echo "PASS ilc --nativelib:static"
+    pass=$((pass + 1))
+  else
+    echo "FAIL ilc --nativelib:static"
+    sed 's/^/     /' "$WORK/nlib-static.log" | head -20
+    fail=$((fail + 1))
+  fi
+fi
+
+# Framework DirectPInvoke filtering + later -o/--emit override + StackTrace.IsSupported=false.
+mkdir -p "$WORK/st"
+cat > "$WORK/st/St.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+XML
+cat > "$WORK/st/Program.cs" <<'CS'
+try { throw new InvalidOperationException("st-off"); }
+catch (Exception ex) { Console.WriteLine($"{ex.StackTrace != null}:{ex.Message}"); }
+CS
+if "$DOTNET" build "$WORK/st/St.csproj" -c Release -v quiet -nologo > "$WORK/st.log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/st/obj/Release/net11.0/St.dll" \
+        --directpinvoke:System.Native \
+        --directpinvoke:System.Globalization.Native \
+        --feature:System.Diagnostics.StackTrace.IsSupported=false \
+        -o:"$WORK/st/St.o" \
+        -o:"$WORK/st/St$EXE_SUFFIX" --emit:exe > "$WORK/st.log" 2>&1 \
+   && [[ "$("$WORK/st/St$EXE_SUFFIX" | tr -d '\r')" == "False:st-off" ]]; then
+  echo "PASS ilc framework DirectPInvoke + output override + StackTrace.IsSupported=false"
+  pass=$((pass + 1))
+else
+  echo "FAIL ilc framework DirectPInvoke + output override + StackTrace.IsSupported=false"
+  sed 's/^/     /' "$WORK/st.log" | head -20
+  fail=$((fail + 1))
 fi
 
 # Explicit diagnostics for unsupported / conflicting modes.
