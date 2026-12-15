@@ -98,7 +98,7 @@ Messages follow MSBuild's format (`file(line,col): error ID: message`) with TTY 
 
 <details><summary>Feature-switch sizing notes and drop-in test suite (tests/projects.sh)</summary>
 
-- **`UseSizeOptimizedLinq`:** `System.Linq.Enumerable.IsSizeOptimized` changes observable behavior such as `TryGetNonEnumeratedCount`. On the LINQ throughput benchmark, speed-optimized takes `0.79 s` vs `1.80 s` user CPU (`1,369` vs `969` KiB stripped, [ADR 0023](adr/0023-framework-il-first.md)). `csharpc`'s own self-host build enables `UseSizeOptimizedLinq=true` to stay within runner memory limits.
+- **`UseSizeOptimizedLinq`:** `System.Linq.Enumerable.IsSizeOptimized` changes observable behavior such as `TryGetNonEnumeratedCount`. On the LINQ throughput benchmark, speed-optimized takes `0.79 s` vs `1.80 s` user CPU (`1,369` vs `969` KiB stripped, [ADR 0023](adr/0023-framework-il-first.md)). csharpc's own self-host build enables `UseSizeOptimizedLinq=true` to stay within runner memory limits.
 - **`tests/projects.sh`:** Verifies `tests/projects/HelloProject` (multi-file, partial classes, `#if`, `<Using>` alias, `ProjectReference` to `MathLib`) across all 4 modes (`csharpc HelloProject.csproj`, `dotnet build -p:UseCsharpc=true` ELF verification, `dotnet run -p:UseCsharpc=true`, and packed `Csharpc.Sdk` `dotnet publish -p:PublishCsharpc=true`), plus `tests/projects/cli/`, `allow-unsupported/`, `CSRT_TRACE_THROWS=1`, `cli-errors/`, and `tests/projects/native/DirectPInvoke`.
 
 </details>

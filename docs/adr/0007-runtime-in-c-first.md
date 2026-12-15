@@ -1,41 +1,21 @@
-# ADR 0007 — Bootstrap runtime in C, corelib in C# later
+# ADR 0007 — Bootstrap runtime in C first
 
-- **Status:** Accepted (2026-10-22)
+- **Status:** Completed (M0–M1); superseded for library code by [ADR 0008](0008-runtime-in-csharp.md) and [ADR 0023](0023-framework-il-first.md), and clarified in [ADR 0017](0017-runtime-tiers.md).
+- **TL;DR:** csharpc bootstrapped with a small C11 runtime (`csrt`) and intrinsic table so early programs worked before the compiler supported enough C# to compile its own corelib.
+- **Related:** [04-runtime.md](../04-runtime.md), [01-prior-art.md](../01-prior-art.md), [ADR 0008](0008-runtime-in-csharp.md), [ADR 0017](0017-runtime-tiers.md)
 
-## Context
+## Why
 
-Compiled programs need allocation, strings, console output, number formatting, type tests and
-exception reporting. Ultimately most of this should be C#: that's the language we compile, and
-it's how NativeAOT's `System.Private.CoreLib` and Rust's `core`/`std` work. But compiling a C#
-corelib requires generics, structs, interfaces and exceptions, which the spike doesn't have yet.
+Writing a C# corelib compiled by csharpc requires generics, structs, interfaces, and exceptions. Waiting for full language support before having a working runtime would have blocked end-to-end differential tests for weeks.
 
 ## Decision
 
-- **csrt** (`src/runtime/csrt.c`, `csrt.h`) is a small C11 runtime with a documented ABI
-  ([04-runtime.md](../04-runtime.md)). The driver compiles it with clang on demand and caches it.
-- **Library members are intrinsics** (`src/Csharpc/CodeGen/Intrinsics.cs`): Roslyn resolves calls
-  against real .NET reference assemblies, and csharpc lowers each supported member to LLVM
-  intrinsics, libm or csrt.
-- As compiler features land (M1), library functionality moves into a **C# corelib** compiled by
-  csharpc together with the user program (M2). csrt shrinks to what must be native: GC, allocator,
-  unwinding personality, OS calls.
+- Implement a small C11 runtime (`src/runtime/csrt.c`, `csrt.h`) compiled and cached on demand by `clang`, defining a stable object/vtable/exception ABI ([04-runtime.md](../04-runtime.md)).
+- Map supported BCL methods (`Intrinsics.cs`) directly to LLVM intrinsics, `libm`, or `csrt` C helpers while Roslyn binds against real `.NET` reference assemblies.
+- Once language coverage matured (M1/M2), move library code to C# corelib ([ADR 0008](0008-runtime-in-csharp.md)) and then framework IL ([ADR 0023](0023-framework-il-first.md)), keeping only GC, unwinding, threads, and OS calls in C ([ADR 0017](0017-runtime-tiers.md)).
 
-## Consequences
+## Trade-offs & alternatives
 
-- The spike runs real programs immediately, with exact .NET formatting semantics where we
-  implemented them (shortest round-trip doubles, invariant culture).
-- Logic is duplicated: formatting lives in C now and will be rewritten in C#. Acceptable, since the
-  differential tests pin the behavior either way.
-- C runtime functions are opaque to LLVM's optimizer, so it can't inline them. A C# corelib in the
-  same module would be inlinable, which is one more reason to migrate.
-- Shipping csrt as source (rather than prebuilt binaries) makes cross-compiling to a new target a
-  matter of `clang --target=...`.
-
-## Alternatives considered
-
-- **Write the runtime in C# from day one** (compiled by csharpc): blocked on missing language
-  features; would have delayed the first working program by weeks.
-- **Use .NET's own NativeAOT runtime / CoreLib:** its ABI is tied to RyuJIT's GC info, EH model and
-  object layout conventions, which is exactly what sank LLILC ([01-prior-art.md](../01-prior-art.md)).
-- **Write the runtime in Rust or C++:** no advantage over C for a few hundred lines, and an extra
-  toolchain.
+- **Fast bootstrap & cross-compilation:** Shipping `csrt` as C source made early targets a `clang --target=...` flag and let differential tests verify semantics immediately.
+- **Temporary C duplication & optimizer opacity:** C formatting helpers could not inline across call sites until replaced by C# corelib and framework IL.
+- **Alternatives rejected:** Bootstrapping in C# from day one (blocked on missing compiler features); targeting NativeAOT's CoreCLR runtime ABI (tightly coupled to RyuJIT's stack-map and EH contracts, what sank LLILC); writing `csrt` in Rust/C++ (extra toolchain for minimal gain).

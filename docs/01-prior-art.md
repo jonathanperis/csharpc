@@ -14,7 +14,7 @@ csharpc borrows proven front-end patterns from `clang`, `rustc`, and `gollvm`, p
 
 | Compiler | Pattern Borrowed | csharpc Implementation |
 |---|---|---|
-| **`clang`** (C/C++/ObjC) | `CodeGenModule` / `CodeGenFunction` split; `alloca` every local and let `mem2reg`/`SROA` build SSA; separate register vs storage types (`_Bool` `i1`/`i8`); invoke `clang` as linker driver | `ModuleCodeGen` + `FunctionCodeGen*.cs`; entry-block `alloca`s ([03-lowering.md](03-lowering.md#locals-parameters-and-mem2reg)); `TypeMapper.Value` vs `Storage`; `Driver/Toolchain.cs` |
+| **`clang`** (C/C++/ObjC) | `CodeGenModule` / `CodeGenFunction` split; `alloca` every local and let `mem2reg`/`SROA` build SSA; separate register vs storage types (`_Bool` `i1`/`i8`); invoke `clang` as linker driver | `ModuleCodeGen` + `FunctionCodeGen*.cs`; entry-block `alloca` slots ([03-lowering.md](03-lowering.md#locals-parameters-and-mem2reg)); `TypeMapper.Value` vs `Storage`; `Driver/Toolchain.cs` |
 | **`rustc`** (Rust) | CFG-shaped MIR between typed AST and LLVM; 1:1 reachable block lowering; length-prefixed name mangling (`_R...`); C#/std compiled with the program | Roslyn `ControlFlowGraph` + flow captures ([ADR 0003](adr/0003-roslyn-cfg-as-mir.md)); `_CN...E` mangling in `Mangler.cs`; C# corelib contracts + framework IL ([ADR 0023](adr/0023-framework-il-first.md)) |
 | **`gollvm`** (Go) | Reuse the real front-end (`gofrontend`) via a typed backend interface instead of re-parsing; evaluate LLVM statepoints vs conservative GC | Consumes Roslyn `IOperation`/`ControlFlowGraph` ([ADR 0001](adr/0001-roslyn-as-frontend.md)); chose conservative mark-sweep + opt-in nursery/concurrent marking ([ADR 0004](adr/0004-memory-management.md)) |
 

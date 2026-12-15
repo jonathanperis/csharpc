@@ -43,7 +43,7 @@
 **Initial environment:** Side-by-side `.NET 11 RC2` in `~/.dotnet11`, LLVM 18.1.3 (`libLLVM-18.so` -> 19 -> 20
 probe), Roslyn `5.9.0` (`LanguageVersion.Preview`). First full run passed 6/12 samples; implicit static
 constructor crash (`ModuleCodeGen.EmitMethod` dereferencing null syntax on field-initializer-only classes)
-was fixed by skipping implicit `.cctor`s and emitting `__csharpc_static_init`.
+was fixed by skipping implicit `.cctor` methods and emitting `__csharpc_static_init`.
 
 **Parallel M1 workstreams merged into `main` (138/138 diff runs `-O0`/`-O2`, conformance 70.3 %, ahead of NativeAOT):**
 

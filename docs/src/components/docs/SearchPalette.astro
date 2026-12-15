@@ -192,7 +192,8 @@ const { base, totalDocs } = Astro.props;
           }
         }
         headingHits.sort((a, b) => b.score - a.score);
-        for (let i = 0; i < Math.min(3, headingHits.length); i++) {
+        const maxHeadings = doc.id === 'il-first' ? headingHits.length : 3;
+        for (let i = 0; i < Math.min(maxHeadings, headingHits.length); i++) {
           hits.push(headingHits[i]);
         }
       }
