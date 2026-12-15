@@ -1,0 +1,6 @@
+steal: 35100 monotonic=True pending_ok=True
+single: 42
+multi: 105
+fault: boom
+hops: 3768
+gc: 317392
