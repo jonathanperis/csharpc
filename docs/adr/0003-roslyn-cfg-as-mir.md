@@ -1,50 +1,21 @@
-# ADR 0003 — Roslyn's ControlFlowGraph is the mid-level IR
+# ADR 0003 — Roslyn CFG as the mid-level IR
 
 - **Status:** Accepted (2026-10-22)
+- **TL;DR:** csharpc lowers from Roslyn's `ControlFlowGraph` and flow captures (its MIR) rather than structured `IOperation` trees.
+- **Related:** [02-architecture.md](../02-architecture.md#flow-captures-and-lvalue-captures), [03-lowering.md](../03-lowering.md), [ADR 0001](0001-roslyn-as-frontend.md)
 
-## Context
+## Why
 
-LLVM front-ends usually lower through a CFG-shaped IR before LLVM: rustc's MIR, Swift's SIL, the
-clang CIR effort. Lowering a typed tree directly to LLVM is possible (classic clang), but structured
-control flow, short-circuit evaluation and evaluation-order details then all live in the code
-generator.
-
-Roslyn provides `ControlFlowGraph.Create(...)` (namespace `Microsoft.CodeAnalysis.FlowAnalysis`), a
-public, documented lowering of a method body to basic blocks with conditional and fall-through
-successors, branch semantics (`Regular`, `Return`, `Throw`, `Rethrow`,
-`StructuredExceptionHandling`, …), regions (locals' lifetimes, try/catch/finally/filter) and
-**flow captures** for intermediate values that cross blocks. It was built for analyzers, so it's
-semantically faithful, including C#'s left-to-right evaluation order.
+Lowering structured syntax/`IOperation` trees directly forces the code generator to reimplement short-circuit evaluation, pattern matching, evaluation-order spilling, `using`/`foreach`, and `goto` across complex control flow.
 
 ## Decision
 
-csharpc lowers from Roslyn's `ControlFlowGraph`, not from the `IOperation` tree. Each reachable CFG
-block becomes an LLVM block. Flow captures become allocas, and lvalue captures (targets of
-assignments) hold addresses. `IOperation` remains the expression language inside blocks. Field and
-property initializers get their own CFGs and are chained into constructors as prologues.
-Local-function CFGs come from `GetLocalFunctionControlFlowGraph`.
+- Lower each method from `ControlFlowGraph.Create(...)` (`Microsoft.CodeAnalysis.FlowAnalysis`), mapping every reachable CFG basic block 1:1 to an LLVM basic block.
+- Materialize Roslyn **flow captures** as entry-block `alloca` slots (address-holding `alloca` slots for lvalue captures) and let LLVM `mem2reg` promote them to SSA.
+- Emit separate CFGs for field/property initializers (chained into constructors) and local functions (`GetLocalFunctionControlFlowGraph`), while lowering explicit `IOperation` expressions inside each block.
 
-## Consequences
+## Trade-offs & alternatives
 
-- Loops, `&&`/`||`, `?:`, `??`, `?.`, `switch` (statement and expression), patterns in branch
-  positions, `goto`, object initializers and evaluation-order spills are handled by Roslyn.
-  csharpc's control-flow code is about 150 lines.
-- `--dump-cfg` gives a readable "MIR dump" for free.
-- **Subtleties we must respect:** captures can denote *locations*. The Collatz bug
-  ([02-architecture.md](../02-architecture.md#flow-captures-and-lvalue-captures)) came from treating
-  every capture as a value.
-- **The CFG isn't optimized for codegen.** `foreach` over arrays uses the enumerator pattern inside
-  a try/finally region instead of an index loop. csharpc has to recognize such patterns or make the
-  generic path cheap: stack-allocated enumerators that SROA dissolves.
-- **Not lowered by the CFG:** lambdas and closures (`IFlowAnonymousFunctionOperation`), `await`,
-  `yield`, interpolated-string handlers, tuples/deconstruction. csharpc owns those transforms.
-- Exception regions are explicit in the CFG. That's good for implementing try/finally and
-  try/catch, but csharpc must lower region exits itself (finally routing).
-
-## Alternatives considered
-
-- **Lower `IOperation` trees directly** (clang-style structured codegen). This duplicates what the
-  CFG gives us, and evaluation-order bugs become ours. Rejected.
-- **Define our own MIR after the CFG** (rustc-style), with explicit temporaries, drop/cleanup edges
-  and borrow-like analyses. Possibly later, if we need our own optimizations (escape analysis for
-  stack allocation, bounds-check elimination) before LLVM. Not needed yet; LLVM does most of it.
+- **Small control-flow layer (~150 lines):** Roslyn guarantees C# left-to-right evaluation order and lowers loops, `&&`/`||`, `?:`, `??`, `?.`, `switch`, and patterns; `--dump-cfg` gives a free MIR dump.
+- **Lvalue subtlety & pattern overhead:** Codegen must respect address-typed captures ([02-architecture.md](../02-architecture.md#flow-captures-and-lvalue-captures)), route `try`/`finally` region exits explicitly, and rely on SROA or pattern checks where CFG `foreach` uses enumerator structs.
+- **Alternatives rejected:** Lowering `IOperation` trees directly (duplicates CFG lowering and risks evaluation-order bugs); building a custom post-CFG MIR (unneeded complexity while LLVM handles SROA and optimization).

@@ -1,39 +1,21 @@
 # ADR 0006 — Closed-world, whole-program compilation
 
 - **Status:** Accepted (2026-10-22)
+- **TL;DR:** csharpc compiles the program, referenced assemblies, corelib, and `csrt` as a single closed-world LLVM module with internal linkage everywhere except explicit native exports.
+- **Related:** [02-architecture.md](../02-architecture.md), [ADR 0014](0014-compile-time.md), [ADR 0016](0016-nativeaot-parity-and-end-state.md), [ADR 0018](0018-reflection-metadata.md)
 
-## Context
+## Why
 
-CoreCLR is an *open* world: assemblies load at run time, any virtual method may be overridden by
-code that doesn't exist yet, and reflection can reach anything. NativeAOT compiles a *closed* world:
-all code is known at build time, which enables whole-program analysis, devirtualization and
-trimming, at the cost of `Assembly.Load`, `Reflection.Emit` and unrestricted reflection.
+Allowing open-world dynamic assembly loading prevents whole-program trimming, constant method tables, and interprocedural optimization. Matching NativeAOT's closed-world assumption unlocks small binaries and aggressive LLVM optimization.
 
 ## Decision
 
-csharpc compiles the whole program, user code plus (later) the C# corelib, into **one LLVM module**:
+- Emit all managed code, method tables, string literals, and static fields with `internal`/`private` linkage in one LLVM module (`ModuleCodeGen.GetFunction`, `EmitMethodTable`); only `main` and explicit `[UnmanagedCallersOnly]` / `--splitinit` hosting symbols are external.
+- Apply closed-world devirtualization directly for sealed types/methods, and LTO-link `csrt` bitcode into the module at `-O1`+ so `globaldce` trims unused runtime and BCL code automatically.
+- Partition optimization and machine-code emission across worker threads on large programs ([ADR 0014](0014-compile-time.md)), and restrict reflection to compile-time metadata ([ADR 0018](0018-reflection-metadata.md)).
 
-- Every function, method table, string literal and static field is `internal`/`private`. Only
-  `main` (and, later, explicitly exported FFI entry points) is external
-  (`ModuleCodeGen.GetFunction`, `EmitMethodTable`).
-- Method tables and vtables are constants.
-- There's no runtime code loading, no JIT and no `Reflection.Emit`.
+## Trade-offs & alternatives
 
-## Consequences
-
-- LLVM may change calling conventions (`fastcc`), inline anything, specialize, and delete unused
-  functions and data. That gives NativeAOT-style trimming as a side effect of `globaldce`.
-- Constant method tables let LLVM devirtualize whenever it can see an object's allocation site. The
-  "sealed type / sealed method → direct call" rule is applied by csharpc itself.
-- Compile time grows with program size because the module is a single unit. Future mitigations:
-  per-type codegen units plus ThinLTO, as rustc does with codegen units.
-- Separate compilation of libraries, or C# plugins loaded at run time, would need an "open" mode
-  with external linkage and a stable ABI. Not planned before M3.
-- Reflection, if ever supported, must be metadata generated at compile time for what's reachable
-  (NativeAOT's model).
-
-## Alternatives considered
-
-- **Per-file or per-type objects with external linkage** (classic C model): enables incremental
-  builds but blocks cross-module optimization unless LTO is used. Revisit for build speed (M3),
-  with LTO.
+- **Aggressive trimming & speed:** LLVM specializes calling conventions (`fastcc`), inlines across project/library/runtime boundaries, and dead-strips unused BCL code (`28 KiB` hello world).
+- **No runtime code generation:** `Assembly.Load` and `Reflection.Emit` are rejected with explicit diagnostics, matching NativeAOT ([ADR 0016](0016-nativeaot-parity-and-end-state.md)).
+- **Alternative rejected:** Separate per-file/per-library object compilation with external linkage (blocks cross-module inlining and dead-stripping without full LTO).

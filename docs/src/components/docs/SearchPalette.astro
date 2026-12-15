@@ -13,6 +13,7 @@ const { base, totalDocs } = Astro.props;
   aria-label="Search documentation"
   data-index-url={`${base}/docs/search-index.json`}
   data-base={base}
+  data-total-docs={totalDocs}
 >
   <div class="palette-shell">
     <div class="palette-head">
@@ -26,7 +27,7 @@ const { base, totalDocs } = Astro.props;
         type="search"
         id="paletteInput"
         class="palette-input"
-        placeholder={`Search ${totalDocs} docs & headings…`}
+        placeholder="Search guides, CLI flags, ADRs & libraries…"
         aria-label="Search documentation"
         autocomplete="off"
         spellcheck="false"
@@ -58,15 +59,15 @@ const { base, totalDocs } = Astro.props;
 
     const indexUrl = dialog.dataset.indexUrl || '/docs/search-index.json';
     const base = dialog.dataset.base || '';
-    const KIND_LABELS = { c: 'Core', a: 'ADR', i: 'IL' };
+    const KIND_LABELS = { c: 'Guide', a: 'ADR', i: 'IL' };
 
     const QUICK_JUMPS = [
-      { title: 'Architecture', sub: 'Roslyn CFG -> LLVM IR pipeline', kind: 'c', href: `${base}/docs/02-architecture/` },
-      { title: 'Lowering C# to LLVM IR', sub: '30 construct-by-construct IR excerpts', kind: 'c', href: `${base}/docs/03-lowering/` },
-      { title: 'Roadmap', sub: 'Milestones M0-M9 and feature matrix', kind: 'c', href: `${base}/docs/06-roadmap/` },
-      { title: 'Real-world compatibility', sub: 'NativeAOT parity and IL survey', kind: 'c', href: `${base}/docs/18-compatibility/` },
-      { title: 'ADR 0026 · Shared generic code', sub: 'Canonical forms and generic dictionaries', kind: 'a', href: `${base}/docs/adr/0026-shared-generics/` },
-      { title: 'Codebase map', sub: 'Interactive treemap of repository lines', kind: 'c', href: `${base}/codebase/` },
+      { title: 'Quick Start & CLI', sub: 'Install, compile modes, flags, and env vars', kind: 'c', href: `${base}/docs/getting-started/` },
+      { title: 'Drop-in .NET & MSBuild', sub: 'Csharpc.Sdk, UseCsharpc, and PublishAot parity', kind: 'c', href: `${base}/docs/08-drop-in/` },
+      { title: 'Architecture', sub: 'Roslyn CFG -> LLVM IR -> native executable', kind: 'c', href: `${base}/docs/02-architecture/` },
+      { title: 'Security & Hardening', sub: 'Exploit mitigations, bounds checks, checksec', kind: 'c', href: `${base}/docs/17-security/` },
+      { title: 'Compatibility & Parity', sub: 'NativeAOT parity and IL survey', kind: 'c', href: `${base}/docs/18-compatibility/` },
+      { title: 'Framework IL Matrix', sub: '39 BCL & framework libraries served from IL', kind: 'i', href: `${base}/docs/il-first/` },
     ];
 
     let indexData = null;
@@ -86,7 +87,7 @@ const { base, totalDocs } = Astro.props;
           })
           .then((data) => {
             indexData = Array.isArray(data) ? data : [];
-            if (statusEl) statusEl.textContent = `${indexData.length} docs indexed`;
+            if (statusEl) statusEl.textContent = `${indexData.length} sections indexed`;
             return indexData;
           })
           .catch(() => {
@@ -186,12 +187,13 @@ const { base, totalDocs } = Astro.props;
               title: headingText,
               sub: `${titleLabel} › #${slug}`,
               kind: doc.k,
-              href: `${doc.u}#${slug}`,
+              href: slug ? `${doc.u}#${slug}` : doc.u,
             });
           }
         }
         headingHits.sort((a, b) => b.score - a.score);
-        for (let i = 0; i < Math.min(3, headingHits.length); i++) {
+        const maxHeadings = doc.id === 'il-first' ? headingHits.length : 3;
+        for (let i = 0; i < Math.min(maxHeadings, headingHits.length); i++) {
           hits.push(headingHits[i]);
         }
       }
@@ -256,7 +258,7 @@ const { base, totalDocs } = Astro.props;
 
       if (statusEl) {
         statusEl.textContent = isQuick
-          ? `${(indexData || []).length || ''} docs`.trim()
+          ? `${(indexData || []).length || ''} sections`.trim()
           : `${items.length} result${items.length === 1 ? '' : 's'}`;
       }
     }
@@ -322,6 +324,9 @@ const { base, totalDocs } = Astro.props;
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setActive(selectedIdx - 1);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closePalette();
       } else if (e.key === 'Enter' && currentItems[selectedIdx]) {
         e.preventDefault();
         const href = currentItems[selectedIdx].href;

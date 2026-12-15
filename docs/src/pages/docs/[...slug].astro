@@ -6,7 +6,16 @@ import TableOfContents from '../../components/docs/TableOfContents.astro';
 import SearchPalette from '../../components/docs/SearchPalette.astro';
 import DocsHub from '../../components/docs/DocsHub.astro';
 import '../../styles/docs.css';
-import { kindOf, navigation, readingMinutes, readingOrder, titleOf } from '../../lib/nav';
+import {
+  corpusStats,
+  ilLibraryName,
+  kindOf,
+  navigation,
+  readingMinutes,
+  readingOrder,
+  titleOf,
+  type NavItem,
+} from '../../lib/nav';
 
 export async function getStaticPaths() {
   const docs = await getCollection('docs');
@@ -17,38 +26,79 @@ export async function getStaticPaths() {
 }
 
 const { entry } = Astro.props;
-const { Content, headings } = await render(entry);
-const groups = await navigation();
-const order = await readingOrder();
-const at = order.findIndex((d) => d.id === entry.id);
-const prev = at > 0 ? order[at - 1] : undefined;
-const next = at >= 0 && at < order.length - 1 ? order[at + 1] : undefined;
-const activeItem = at >= 0 ? order[at] : undefined;
-const group = groups.find((g) => g.items.some((d) => d.id === entry.id));
-const source = entry.filePath?.replace(/^\.\//, '') ?? `${entry.id}.md`;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const isRoot = entry.id === 'index';
 const kind = kindOf(entry.id);
+
+const [{ Content, headings }, groups, order, stats, allDocs] = await Promise.all([
+  render(entry),
+  navigation(),
+  readingOrder(),
+  corpusStats(),
+  getCollection('docs'),
+]);
+
+let prev: NavItem | undefined;
+let next: NavItem | undefined;
+
+if (kind === 'il-first') {
+  const ilSorted = allDocs
+    .filter((d) => d.id.startsWith('il-first/'))
+    .sort((a, b) => ilLibraryName(a).localeCompare(ilLibraryName(b)));
+  const ilAt = ilSorted.findIndex((d) => d.id === entry.id);
+  const toIlItem = (d: (typeof ilSorted)[number]): NavItem => ({
+    id: d.id,
+    title: titleOf(d),
+    short: ilLibraryName(d),
+    href: `${base}/docs/${d.id}/`,
+    kind: 'il-first',
+    code: 'IL',
+  });
+  prev =
+    ilAt > 0
+      ? toIlItem(ilSorted[ilAt - 1])
+      : {
+          id: 'il-first',
+          title: `Framework IL Matrix (${ilSorted.length} libraries)`,
+          short: 'Framework IL Matrix',
+          href: `${base}/docs/il-first/`,
+          kind: 'il-first',
+          code: 'IL',
+        };
+  next = ilAt >= 0 && ilAt < ilSorted.length - 1 ? toIlItem(ilSorted[ilAt + 1]) : undefined;
+} else {
+  const at = order.findIndex((d) => d.id === entry.id);
+  prev = at > 0 ? order[at - 1] : undefined;
+  next = at >= 0 && at < order.length - 1 ? order[at + 1] : undefined;
+}
+
+const activeItem = order.find((d) => d.id === entry.id);
+const group =
+  groups.find((g) => g.items.some((d) => d.id === entry.id)) ??
+  (kind === 'il-first' ? groups.find((g) => g.id === 'reference-and-archive') : undefined);
+const sidebarActiveId = kind === 'il-first' ? 'il-first' : entry.id;
+const source = entry.filePath?.replace(/^\.\//, '') ?? `${entry.id}.md`;
 const mins = readingMinutes(entry);
-const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
-const hasToc = tocHeadings.length >= 2;
+const tocHeadings = isRoot ? [] : headings.filter((h) => h.depth === 2 || h.depth === 3);
+const hasToc = !isRoot && tocHeadings.length >= 2;
 const docTitle = titleOf(entry);
-const activeShort = activeItem?.short ?? docTitle;
-const title = isRoot ? 'csharpc | Docs' : `${docTitle} | csharpc`;
-const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const activeShort = kind === 'il-first' ? ilLibraryName(entry) : activeItem?.short ?? docTitle;
+const title = isRoot ? 'Documentation | csharpc' : `${docTitle} | csharpc`;
 const kindLabel = kind === 'adr' ? 'ADR' : kind === 'il-first' ? 'IL-FIRST' : 'GUIDE';
 
-// Extract first plain paragraph for per-page meta description when available.
 const firstPara = (entry.body ?? '')
   .split(/\r?\n\r?\n/)
   .map((b) => b.trim())
   .find((b) => b && !b.startsWith('#') && !b.startsWith('|') && !b.startsWith('```') && !b.startsWith('- '));
-const description = firstPara
-  ? firstPara
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .replace(/[`*_]/g, '')
-      .replace(/\s+/g, ' ')
-      .slice(0, 160)
-  : undefined;
+const description = isRoot
+  ? 'Guides, CLI reference, compiler internals, csrt runtime architecture, benchmarks, and ADRs for csharpc.'
+  : firstPara
+    ? firstPara
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/[`*_]/g, '')
+        .replace(/\s+/g, ' ')
+        .slice(0, 160)
+    : undefined;
 ---
 
 <BaseLayout title={title} description={description} ogType={isRoot ? 'website' : 'article'} bodyClass="docs-page">
@@ -81,43 +131,52 @@ const description = firstPara
 
     <div class="overlay" id="overlay" aria-hidden="true"></div>
 
-    <Sidebar groups={groups} activeId={entry.id} base={base} totalDocs={order.length} />
+    <Sidebar groups={groups} activeId={sidebarActiveId} base={base} totalDocs={order.length} />
 
     <div class="doc-main-wrap" id="docMainWrap">
       <main class="doc-article" id="main-content">
-        {isRoot && <DocsHub groups={groups} base={base} totalDocs={order.length} />}
+        {isRoot ? (
+          <DocsHub groups={groups} base={base} stats={stats} />
+        ) : (
+          <article class="doc-section">
+            <header class="doc-meta-bar">
+              <nav class="doc-breadcrumb" aria-label="Breadcrumb">
+                <a href={`${base}/docs/`}>Docs</a>
+                <span aria-hidden="true">/</span>
+                {kind === 'il-first' ? (
+                  <a href={`${base}/docs/il-first/`}>Framework IL Matrix</a>
+                ) : (
+                  <span>{group?.label ?? 'docs'}</span>
+                )}
+                <span aria-hidden="true">/</span>
+                <span class="crumb-file">{source}</span>
+              </nav>
+              <div class="doc-meta-telemetry">
+                {kind === 'il-first' && (
+                  <a class="meta-back-link" href={`${base}/docs/il-first/`}>← Framework IL Matrix</a>
+                )}
+                <span class:list={['kind-pill', `kind-${kind}`]}>{kindLabel}</span>
+                <span class="meta-stat">~{mins} min</span>
+                {hasToc && <span class="meta-stat">{tocHeadings.length} sections</span>}
+                <a
+                  class="meta-source"
+                  href={`https://github.com/jonathanperis/csharpc/blob/main/docs/${source}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  GitHub
+                  <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
+                </a>
+              </div>
+            </header>
 
-        <article class="doc-section">
-          <header class="doc-meta-bar">
-            <nav class="doc-breadcrumb" aria-label="Breadcrumb">
-              <a href={`${base}/docs/`}>Docs</a>
-              <span aria-hidden="true">/</span>
-              <span>{group?.label ?? 'docs'}</span>
-              <span aria-hidden="true">/</span>
-              <span class="crumb-file">{source}</span>
-            </nav>
-            <div class="doc-meta-telemetry">
-              <span class:list={['kind-pill', `kind-${kind}`]}>{kindLabel}</span>
-              <span class="meta-stat">~{mins} min</span>
-              {hasToc && <span class="meta-stat">{tocHeadings.length} sections</span>}
-              <a
-                class="meta-source"
-                href={`https://github.com/jonathanperis/csharpc/blob/main/docs/${source}`}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                GitHub
-                <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
-              </a>
+            <TableOfContents headings={headings} variant="inline" />
+
+            <div class="doc-prose">
+              <Content />
             </div>
-          </header>
-
-          <TableOfContents headings={headings} variant="inline" />
-
-          <div class="doc-prose">
-            <Content />
-          </div>
-        </article>
+          </article>
+        )}
 
         <nav class="doc-pager" aria-label="Previous and next document">
           {prev && (
@@ -136,7 +195,7 @@ const description = firstPara
       </main>
     </div>
 
-    <TableOfContents headings={headings} variant="rail" />
+    {!isRoot && <TableOfContents headings={headings} variant="rail" />}
   </div>
 
   <a class="floating-top" id="floatingTop" href="#top" data-scroll-top aria-label="Back to top" hidden>↑</a>
@@ -145,130 +204,9 @@ const description = firstPara
 
   <script is:inline>
     (() => {
-      const menuToggle = document.getElementById('menuToggle');
-      const sidebar = document.getElementById('sidebar');
-      const sidebarClose = document.getElementById('sidebarClose');
-      const overlay = document.getElementById('overlay');
-      const mainWrap = document.getElementById('docMainWrap');
-      const searchDialog = document.getElementById('searchDialog');
-      const drawerBackground = [
-        document.querySelector('.skip-link'),
-        document.querySelector('.mobile-header'),
-        mainWrap,
-        document.querySelector('.toc-rail'),
-        document.getElementById('floatingTop'),
-      ].filter(Boolean);
-      const mobileMq = window.matchMedia('(max-width: 768px)');
       const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-      // 1. Accessible mobile drawer (scroll lock, inert background, Escape & focus return).
-      function setDrawer(open) {
-        if (!sidebar || !overlay) return;
-        const next = Boolean(open) && mobileMq.matches;
-        sidebar.classList.toggle('open', next);
-        overlay.classList.toggle('open', next);
-        document.documentElement.classList.toggle('drawer-open', next);
-        if (menuToggle) menuToggle.setAttribute('aria-expanded', String(next));
-        drawerBackground.forEach((el) => {
-          if ('inert' in el) el.inert = next;
-        });
-        if (next) {
-          (sidebarClose || sidebar.querySelector('a, button, input'))?.focus();
-        } else if (menuToggle && sidebar.contains(document.activeElement)) {
-          menuToggle.focus();
-        }
-      }
-
-      menuToggle?.addEventListener('click', () => setDrawer(!sidebar?.classList.contains('open')));
-      sidebarClose?.addEventListener('click', () => setDrawer(false));
-      overlay?.addEventListener('click', () => setDrawer(false));
-      mobileMq.addEventListener('change', (e) => {
-        if (!e.matches) setDrawer(false);
-      });
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && sidebar?.classList.contains('open') && !searchDialog?.open) {
-          setDrawer(false);
-        }
-      });
-
-      // 2. Sidebar <details> state persistence (always keeping active group open) + scroll active item into view.
-      const STORAGE_KEY = 'csharpc:nav-open';
-      const groups = Array.from(document.querySelectorAll('details[data-category]'));
-      try {
-        const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '{}');
-        groups.forEach((g) => {
-          const id = g.dataset.groupId;
-          if (g.dataset.hasActive === 'true') {
-            g.open = true;
-          } else if (id && typeof saved[id] === 'boolean') {
-            g.open = saved[id];
-          }
-        });
-      } catch {}
-
-      function saveGroupState() {
-        const state = {};
-        groups.forEach((g) => {
-          if (g.dataset.groupId) state[g.dataset.groupId] = g.open;
-        });
-        try {
-          sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-        } catch {}
-      }
-
-      let isFiltering = false;
-      groups.forEach((g) => {
-        g.addEventListener('toggle', () => {
-          if (!isFiltering) saveGroupState();
-        });
-      });
-
-      const list = sidebar?.querySelector('.sidebar-nav-container');
-      const activeNav = sidebar?.querySelector('.nav-item.active');
-      if (list && activeNav) {
-        const listRect = list.getBoundingClientRect();
-        const itemRect = activeNav.getBoundingClientRect();
-        list.scrollTop += itemRect.top - listRect.top - list.clientHeight / 2 + itemRect.height / 2;
-      }
-
-      // 3. Inline sidebar quick filter (auto-expands matches, restores state when cleared).
-      const searchInput = document.getElementById('searchInput');
-      const filterCount = document.getElementById('filterCount');
-      const filterEmpty = document.getElementById('filterEmpty');
-      let preFilterOpen = null;
-
-      searchInput?.addEventListener('input', (e) => {
-        const query = (e.target.value || '').trim().toLowerCase();
-        if (query && !preFilterOpen) {
-          preFilterOpen = new Map(groups.map((g) => [g, g.open]));
-        }
-        isFiltering = Boolean(query);
-        let totalMatches = 0;
-
-        groups.forEach((group) => {
-          let groupMatches = 0;
-          group.querySelectorAll('li').forEach((li) => {
-            const hay = li.dataset.searchText || (li.textContent || '').toLowerCase();
-            const match = !query || hay.includes(query);
-            li.hidden = !match;
-            if (match) groupMatches++;
-          });
-          group.hidden = Boolean(query) && groupMatches === 0;
-          if (query && groupMatches > 0) group.open = true;
-          totalMatches += groupMatches;
-        });
-
-        if (!query && preFilterOpen) {
-          preFilterOpen.forEach((wasOpen, g) => {
-            g.open = g.dataset.hasActive === 'true' ? true : wasOpen;
-          });
-          preFilterOpen = null;
-        }
-        if (filterCount) filterCount.textContent = query ? `${totalMatches}` : '';
-        if (filterEmpty) filterEmpty.hidden = !query || totalMatches > 0;
-      });
-
-      // 4. Right TOC scroll-spy + inline mobile TOC auto-close.
+      // 1. Right TOC scroll-spy + inline mobile TOC auto-close.
       const tocLinks = Array.from(document.querySelectorAll('.toc-link[data-toc-slug]'));
       const tocNav = document.getElementById('tocNav');
       if (tocLinks.length && 'IntersectionObserver' in window) {
@@ -307,7 +245,6 @@ const description = firstPara
               setActiveToc(visible[0].target.id);
               return;
             }
-            // Fallback when scrolling past a heading between observer bands.
             let above = currentId;
             for (const el of headingEls) {
               if (el.getBoundingClientRect().top <= 110) above = el.id;
@@ -327,7 +264,7 @@ const description = firstPara
         }
       });
 
-      // 5. Delegated code block Copy button.
+      // 2. Delegated code block Copy button.
       document.addEventListener('click', (e) => {
         const btn = e.target instanceof Element ? e.target.closest('[data-copy-code]') : null;
         if (!btn) return;
@@ -350,7 +287,7 @@ const description = firstPara
         }
       });
 
-      // 6. Reading progress bar + floating back-to-top visibility (passive rAF).
+      // 3. Reading progress bar + floating back-to-top visibility (passive rAF).
       const progressBar = document.getElementById('readProgress');
       const floatingTop = document.getElementById('floatingTop');
       let rafId = 0;

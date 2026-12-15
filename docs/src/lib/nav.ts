@@ -2,6 +2,7 @@ import { getCollection, type CollectionEntry } from 'astro:content';
 
 export type Doc = CollectionEntry<'docs'>;
 export type NavKind = 'core' | 'adr' | 'il-first';
+
 export type NavItem = {
   id: string;
   title: string;
@@ -10,6 +11,7 @@ export type NavItem = {
   kind: NavKind;
   code: string;
 };
+
 export type NavGroup = {
   id: string;
   label: string;
@@ -17,6 +19,13 @@ export type NavGroup = {
   description: string;
   defaultOpen: boolean;
   items: NavItem[];
+};
+
+export type CorpusStats = {
+  coreCount: number;
+  adrCount: number;
+  ilCount: number;
+  totalDocs: number;
 };
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
@@ -41,92 +50,187 @@ export function readingMinutes(doc: Doc): number {
   return Math.max(1, Math.round(words / 220));
 }
 
-/** Compact identifier prefix for sidebar & badges ("02", "0026", or ""). */
-function codeOf(id: string): string {
-  if (id === 'index') return '';
-  if (id.startsWith('adr/')) return id.slice(4, 8);
-  const num = /^(\d{2})-/.exec(id);
-  return num ? num[1] : '';
+/** Canonical anchor id for a library row inside /docs/il-first/. */
+export function ilMatrixRowId(docId: string): string {
+  return docId
+    .replace(/^il-first\//, '')
+    .replace(/[^a-z0-9]+/gi, '-')
+    .replace(/^-|-$/g, '')
+    .toLowerCase();
 }
 
-/** The title without its number or "ADR nnnn —" prefix, for the sidebar. */
+/** Canonical PascalCase library name from an il-first entry's path. */
+export function ilLibraryName(doc: Doc): string {
+  const raw = doc.filePath?.split('/').pop()?.replace(/\.md$/i, '');
+  return raw || doc.id.replace(/^il-first\//, '');
+}
+
+/** Compact identifier prefix for sidebar & badges (ADRs keep 0001..0026; core guides omit numeric prefixes). */
+function codeOf(id: string): string {
+  if (id.startsWith('adr/')) return id.slice(4, 8);
+  return '';
+}
+
+/** The title without its number or "ADR nnnn —" prefix, for fallback labels. */
 function shortTitle(title: string): string {
   return title.replace(/^ADR \d+\s+—\s+/, '').replace(/^\d+\s+—\s+/, '');
 }
 
-// The numbered documents by what a reader looks for; anything not listed falls into "Reference".
-const coreGroups: { id: string; label: string; description: string; ids: string[] }[] = [
+type GroupSpec = {
+  id: string;
+  label: string;
+  description: string;
+  defaultOpen: boolean;
+  entries: { id: string; label?: string }[];
+};
+
+const coreGroups: GroupSpec[] = [
   {
-    id: 'start-here',
-    label: 'Start here',
-    description: 'Overview, project vision, current status, milestone roadmap, and how to contribute.',
-    ids: ['index', '00-vision', '20-status', '06-roadmap', 'contributing'],
+    id: 'start',
+    label: 'Start',
+    description: 'Overview, quick-start CLI setup, drop-in MSBuild integration, security hardening, and debugging.',
+    defaultOpen: true,
+    entries: [
+      { id: 'index', label: 'Overview' },
+      { id: 'getting-started', label: 'Quick Start & CLI' },
+      { id: '08-drop-in', label: 'Drop-in .NET & MSBuild' },
+      { id: '17-security', label: 'Security & Hardening' },
+      { id: '13-debugging', label: 'Debugging & Diagnostics' },
+    ],
   },
   {
-    id: 'how-it-works',
-    label: 'How it works',
-    description: 'The Roslyn-to-LLVM pipeline, IR lowering, csrt runtime, shadow corelib, and ownership.',
-    ids: ['02-architecture', '03-lowering', '04-runtime', '12-corelib', '21-ownership', '01-prior-art'],
+    id: 'compiler-and-runtime',
+    label: 'Compiler & Runtime',
+    description: 'Roslyn CFG & IL lowering to LLVM IR, the csrt runtime, async, threading, corelib, I/O, and ICU.',
+    defaultOpen: true,
+    entries: [
+      { id: '02-architecture', label: 'Architecture' },
+      { id: '03-lowering', label: 'LLVM IR Lowering' },
+      { id: '04-runtime', label: 'Runtime (csrt)' },
+      { id: '10-async', label: 'Async & Coroutines' },
+      { id: '14-threading', label: 'Threading & Concurrency' },
+      { id: '12-corelib', label: 'Corelib & Framework IL' },
+      { id: '16-interop-io', label: 'Interop, I/O & Sockets' },
+      { id: '19-globalization', label: 'Globalization (ICU)' },
+    ],
   },
   {
-    id: 'features',
-    label: 'Features',
-    description: 'Drop-in SDK integration, async coroutines, threading, BCL types, I/O, ICU, DWARF, and hardening.',
-    ids: ['08-drop-in', '10-async', '14-threading', '11-bcl-value-types', '16-interop-io', '19-globalization', '13-debugging', '17-security'],
-  },
-  {
-    id: 'testing-and-quality',
-    label: 'Testing and quality',
-    description: 'Differential testing against real .NET, conformance suites, NativeAOT parity, and early spikes.',
-    ids: ['05-testing', '09-conformance', '15-conformance2', '18-compatibility', '07-spike-log'],
+    id: 'status-and-quality',
+    label: 'Status & Quality',
+    description: 'Project status, milestone roadmap, NativeAOT parity, testing against real .NET, and contributing.',
+    defaultOpen: true,
+    entries: [
+      { id: '20-status', label: 'Project Status' },
+      { id: '06-roadmap', label: 'Roadmap & Features' },
+      { id: '18-compatibility', label: 'Compatibility & Parity' },
+      { id: '05-testing', label: 'Testing & CI' },
+      { id: 'contributing', label: 'Contributing' },
+    ],
   },
 ];
+
+const archiveEntries: { id: string; label: string }[] = [
+  { id: '00-vision', label: 'Vision' },
+  { id: '01-prior-art', label: 'Prior Art' },
+  { id: '11-bcl-value-types', label: 'BCL Value Types' },
+  { id: '21-ownership', label: 'Corelib Ownership' },
+  { id: '09-conformance', label: 'Conformance Corpus 1' },
+  { id: '15-conformance2', label: 'Conformance Corpus 2' },
+  { id: '07-spike-log', label: 'Early Spike Log' },
+];
+
+export async function corpusStats(): Promise<CorpusStats> {
+  const docs = await getCollection('docs');
+  let coreCount = 0;
+  let adrCount = 0;
+  let ilCount = 0;
+  for (const d of docs) {
+    const k = kindOf(d.id);
+    if (k === 'adr') adrCount++;
+    else if (k === 'il-first') ilCount++;
+    else coreCount++;
+  }
+  return {
+    coreCount,
+    adrCount,
+    ilCount,
+    totalDocs: docs.length,
+  };
+}
 
 export async function navigation(): Promise<NavGroup[]> {
   const docs = await getCollection('docs');
   const byId = new Map(docs.map((d) => [d.id, d]));
-  const item = (d: Doc): NavItem => {
+
+  const makeItem = (d: Doc, labelOverride?: string): NavItem => {
     const title = titleOf(d);
     return {
       id: d.id,
       title,
-      short: shortTitle(title),
+      short: labelOverride ?? shortTitle(title),
       href: href(d.id),
       kind: kindOf(d.id),
       code: codeOf(d.id),
     };
   };
+
   const used = new Set<string>();
   const result: NavGroup[] = coreGroups.map((g) => ({
     id: g.id,
     label: g.label,
     kind: 'core' as NavKind,
     description: g.description,
-    defaultOpen: true,
-    items: g.ids
-      .filter((id) => byId.has(id))
-      .map((id) => {
-        used.add(id);
-        return item(byId.get(id)!);
+    defaultOpen: g.defaultOpen,
+    items: g.entries
+      .filter((e) => byId.has(e.id))
+      .map((e) => {
+        used.add(e.id);
+        return makeItem(byId.get(e.id)!, e.label);
       }),
   }));
 
-  const rest = (prefix: string) =>
-    docs.filter((d) => d.id.startsWith(prefix) && !used.has(d.id)).sort((a, b) => a.id.localeCompare(b.id));
-  const reference = docs
-    .filter((d) => !d.id.includes('/') && !used.has(d.id))
+  const ilDocs = docs
+    .filter((d) => d.id.startsWith('il-first/'))
     .sort((a, b) => a.id.localeCompare(b.id));
 
-  if (reference.length) {
-    result.push({
-      id: 'reference',
-      label: 'Reference',
-      kind: 'core',
-      description: 'Additional standalone documentation notes in docs/.',
-      defaultOpen: true,
-      items: reference.map(item),
-    });
+  const archiveItems: NavItem[] = [
+    {
+      id: 'il-first',
+      short: 'Framework IL Matrix',
+      title: `Framework IL Matrix (${ilDocs.length} libraries)`,
+      href: `${base}/docs/il-first/`,
+      kind: 'il-first',
+      code: 'IL',
+    },
+  ];
+
+  for (const e of archiveEntries) {
+    const doc = byId.get(e.id);
+    if (!doc) continue;
+    used.add(e.id);
+    archiveItems.push(makeItem(doc, e.label));
   }
+
+  const standaloneExtra = docs
+    .filter((d) => !d.id.includes('/') && !used.has(d.id))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  for (const doc of standaloneExtra) {
+    used.add(doc.id);
+    archiveItems.push(makeItem(doc));
+  }
+
+  result.push({
+    id: 'reference-and-archive',
+    label: 'Reference & Archive',
+    kind: 'core',
+    description: 'Framework IL Matrix, project vision, prior art, BCL value types, ownership, conformance suites, and early spike logs.',
+    defaultOpen: false,
+    items: archiveItems,
+  });
+
+  const adrs = docs
+    .filter((d) => d.id.startsWith('adr/') && !used.has(d.id))
+    .sort((a, b) => a.id.localeCompare(b.id));
 
   result.push({
     id: 'adrs',
@@ -134,22 +238,13 @@ export async function navigation(): Promise<NavGroup[]> {
     kind: 'adr',
     description: 'Architecture decision records from Roslyn front-end and GC to IL-first and shared generics.',
     defaultOpen: false,
-    items: rest('adr/').map(item),
-  });
-
-  result.push({
-    id: 'il-first',
-    label: 'Framework IL notes',
-    kind: 'il-first',
-    description: 'Per-library measurements, size/speed trade-offs, and NativeAOT comparisons for framework IL flips.',
-    defaultOpen: false,
-    items: rest('il-first/').map(item),
+    items: adrs.map((d) => makeItem(d)),
   });
 
   return result;
 }
 
-/** The documents in reading order (the sidebar's), for previous/next links. */
+/** The documents in sidebar reading order, for previous/next links. */
 export async function readingOrder(): Promise<NavItem[]> {
   return (await navigation()).flatMap((g) => g.items);
 }

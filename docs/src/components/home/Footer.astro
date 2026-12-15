@@ -1,13 +1,13 @@
 ---
 import BrandMark from '../BrandMark.astro';
 import { repoMeta } from '../../lib/codebase';
-import { navigation } from '../../lib/nav';
+import { corpusStats } from '../../lib/nav';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (path: string) => `${base}${path}`;
 const meta = repoMeta();
-const groups = await navigation();
-const docCount = groups.reduce((s, g) => s + g.items.length, 0);
+const stats = await corpusStats();
+const docCount = stats.totalDocs;
 const fmt = (n: number) => n.toLocaleString('en-US');
 ---
 
@@ -31,11 +31,12 @@ const fmt = (n: number) => n.toLocaleString('en-US');
     <div class="footer-col">
       <h3>Documentation</h3>
       <ul>
-        <li><a href={`${href('/')}#install`}>Quick start</a></li>
+        <li><a href={href('/docs/getting-started/')}>Quick start</a></li>
         <li><a href={`${href('/')}#showcase`}>Compiler output</a></li>
         <li><a href={href('/docs/02-architecture/')}>Architecture</a></li>
         <li><a href={href('/docs/17-security/')}>Security &amp; hardening</a></li>
         <li><a href={href('/docs/18-compatibility/')}>NativeAOT parity</a></li>
+        <li><a href={href('/docs/il-first/')}>Framework IL matrix</a></li>
       </ul>
     </div>
 

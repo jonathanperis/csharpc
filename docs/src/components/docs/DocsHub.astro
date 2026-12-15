@@ -1,81 +1,157 @@
 ---
-import type { NavGroup } from '../../lib/nav';
+import type { CorpusStats, NavGroup } from '../../lib/nav';
 
 interface Props {
   groups: NavGroup[];
   base: string;
-  totalDocs: number;
+  stats: CorpusStats;
 }
 
-const { groups, base, totalDocs } = Astro.props;
-const coreCount = groups.filter((g) => g.kind === 'core').reduce((s, g) => s + g.items.length, 0);
-const adrCount = groups.filter((g) => g.kind === 'adr').reduce((s, g) => s + g.items.length, 0);
-const ilCount = groups.filter((g) => g.kind === 'il-first').reduce((s, g) => s + g.items.length, 0);
+const { groups, base, stats } = Astro.props;
+
+const startCards = [
+  {
+    tag: 'Setup',
+    title: 'Quick Start & CLI',
+    desc: 'Install csharpc, compile .cs, .csproj, .dll, or WASI targets, and inspect CLI flags and env vars.',
+    href: `${base}/docs/getting-started/`,
+  },
+  {
+    tag: 'MSBuild',
+    title: 'Drop-in .NET & MSBuild',
+    desc: 'Build existing projects with Csharpc.Sdk, UseCsharpc, PublishCsharpc, and PublishAot parity.',
+    href: `${base}/docs/08-drop-in/`,
+  },
+  {
+    tag: 'Compiler',
+    title: 'Architecture',
+    desc: 'Follow the pipeline from Roslyn CFG and framework IL through LLVM IR lowering to native linking.',
+    href: `${base}/docs/02-architecture/`,
+  },
+  {
+    tag: 'Benchmarks',
+    title: 'Project Status & Benchmarks',
+    desc: 'Current milestone status across M7 TechEmpower, NativeAOT parity, and binary size budgets.',
+    href: `${base}/docs/20-status/`,
+  },
+];
+
+const compilerGroup = groups.find((g) => g.id === 'compiler-and-runtime');
+const statusGroup = groups.find((g) => g.id === 'status-and-quality');
+const startGroup = groups.find((g) => g.id === 'start');
+const archiveGroup = groups.find((g) => g.id === 'reference-and-archive');
+const adrGroup = groups.find((g) => g.id === 'adrs');
+
+const securityItem = startGroup?.items.find((i) => i.id === '17-security');
+const debugItem = startGroup?.items.find((i) => i.id === '13-debugging');
+const firstAdr = adrGroup?.items[0];
+const lastAdr = adrGroup?.items[adrGroup.items.length - 1];
+const adrRange = firstAdr && lastAdr ? `ADR ${firstAdr.code}..${lastAdr.code}` : 'ADRs';
+const keyAdrs = (adrGroup?.items ?? []).filter((a) => ['0016', '0023', '0024', '0026'].includes(a.code));
+const archiveLinks = (archiveGroup?.items ?? []).filter((i) => i.id !== 'il-first');
 ---
 
-<section class="docs-command-center" aria-labelledby="docs-command-title">
-  <p class="docs-kicker">Documentation · Architecture decisions · Framework IL</p>
-  <h1 id="docs-command-title">How csharpc turns C# into one native executable.</h1>
+<section class="docs-hub-hero" aria-labelledby="docs-hub-title">
+  <h1 id="docs-hub-title">Documentation</h1>
   <p class="docs-lead">
-    The same Markdown files that live in the repository's <code>docs/</code> folder: the architecture, the runtime,
-    each feature area, how everything is tested against real .NET, and every architecture decision.
+    Guides, CLI usage, compiler and runtime internals, benchmarks, and architectural decisions for csharpc.
   </p>
 
-  <dl class="docs-corpus-strip" aria-label="Documentation corpus counts">
-    <div class="corpus-cell kind-core">
-      <dt>Core guides</dt>
-      <dd>{coreCount}</dd>
-    </div>
-    <div class="corpus-cell kind-adr">
-      <dt>Architecture decisions</dt>
-      <dd>{adrCount}</dd>
-    </div>
-    <div class="corpus-cell kind-il-first">
-      <dt>Framework IL notes</dt>
-      <dd>{ilCount}</dd>
-    </div>
-  </dl>
+  <button type="button" class="hub-search-bar" data-open-search aria-label="Search documentation">
+    <span class="hub-search-left">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="8"></circle>
+        <path d="m21 21-4.3-4.3"></path>
+      </svg>
+      <span>Search guides, CLI flags, ADRs…</span>
+    </span>
+    <kbd>/</kbd>
+  </button>
+</section>
 
-  <div class="docs-action-row">
-    <a class="hub-btn-primary" href={`${base}/docs/02-architecture/`}>Open architecture →</a>
-    <button type="button" class="hub-btn-search" data-open-search>
-      <span>Search {totalDocs} docs &amp; headings</span>
-      <kbd>/</kbd>
-    </button>
-    <a class="hub-btn-secondary" href={`${base}/docs/06-roadmap/`}>Roadmap</a>
-    <a class="hub-btn-secondary" href={`${base}/codebase/`}>Codebase map</a>
-    <a class="hub-btn-ghost" href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">
-      Source
-      <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
-    </a>
+<section class="hub-block" aria-labelledby="hub-start-heading">
+  <h2 class="hub-section-heading" id="hub-start-heading">Start here</h2>
+  <div class="hub-start-grid">
+    {startCards.map((card) => (
+      <article class="hub-start-card">
+        <div class="hub-card-top">
+          <span class="hub-card-tag">{card.tag}</span>
+          <span class="hub-card-arrow" aria-hidden="true">→</span>
+        </div>
+        <h3>
+          <a class="hub-card-link" href={card.href}>{card.title}</a>
+        </h3>
+        <p>{card.desc}</p>
+      </article>
+    ))}
   </div>
 </section>
 
-<section class="docs-overview" aria-label="Documentation sections">
-  {groups.map((g, index) => {
-    const firstHref = g.items.find((d) => d.id !== 'index')?.href ?? g.items[0]?.href;
-    const preview = g.items.filter((d) => d.id !== 'index').slice(0, 3);
-    return (
-      <article class:list={['overview-card', `kind-${g.kind}`]}>
-        <div class="overview-card-head">
-          <span class="overview-index">{String(index + 1).padStart(2, '0')}</span>
-          <a class="overview-title" href={firstHref}>{g.label}</a>
-          <span class:list={['kind-pill', `kind-${g.kind}`]}>{g.items.length}</span>
-        </div>
-        <p class="overview-desc">{g.description}</p>
-        <div class="overview-chips">
-          {preview.map((d) => (
-            <a class="overview-chip" href={d.href}>
-              {d.kind === 'adr' && d.code ? `${d.code} · ` : ''}
-              {d.short}
+<section class="hub-block" aria-labelledby="hub-dir-heading">
+  <h2 class="hub-section-heading" id="hub-dir-heading">Browse by section</h2>
+  <div class="hub-directory-grid">
+    <div class="hub-dir-card">
+      <h3>Compiler &amp; Runtime</h3>
+      <ul class="hub-dir-list">
+        {(compilerGroup?.items ?? []).map((item) => (
+          <li><a href={item.href}>{item.short}</a></li>
+        ))}
+      </ul>
+    </div>
+
+    <div class="hub-dir-card">
+      <h3>Status &amp; Quality</h3>
+      <ul class="hub-dir-list">
+        {(statusGroup?.items ?? []).map((item) => (
+          <li><a href={item.href}>{item.short}</a></li>
+        ))}
+        {securityItem && (
+          <li><a href={securityItem.href}>{securityItem.short}</a></li>
+        )}
+        {debugItem && (
+          <li><a href={debugItem.href}>{debugItem.short}</a></li>
+        )}
+      </ul>
+    </div>
+
+    <div class="hub-dir-card">
+      <h3>Decisions &amp; Matrix</h3>
+      <ul class="hub-dir-list">
+        <li>
+          <a class="hub-dir-featured" href={`${base}/docs/il-first/`}>
+            <span>Framework IL Matrix</span>
+            <span class="kind-pill kind-il-first">{stats.ilCount} libs</span>
+          </a>
+        </li>
+        {firstAdr && (
+          <li>
+            <a class="hub-dir-featured" href={firstAdr.href}>
+              <span>{adrRange}</span>
+              <span class="kind-pill kind-adr">{stats.adrCount} ADRs</span>
             </a>
-          ))}
-        </div>
-      </article>
-    );
-  })}
+          </li>
+        )}
+        {keyAdrs.map((adr) => (
+          <li>
+            <a href={adr.href}>ADR {adr.code} · {adr.short}</a>
+          </li>
+        ))}
+        {archiveLinks.slice(0, 4).map((item) => (
+          <li><a href={item.href}>{item.short}</a></li>
+        ))}
+      </ul>
+    </div>
+  </div>
 </section>
 
-<div class="hub-index-divider" aria-hidden="true">
-  <span>Repository index · docs/README.md</span>
+<div class="hub-footer-note">
+  <a href={`${base}/codebase/`}>Interactive codebase map →</a>
+  <a
+    href="https://github.com/jonathanperis/csharpc/blob/main/docs/README.md"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    Repository index (docs/README.md)
+    <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
+  </a>
 </div>
