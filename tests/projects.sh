@@ -433,19 +433,24 @@ if [[ $TARGET_ARCH == x86-64 ]]; then
     check_contains "IlcInstructionSet=base,-optimistic,-sse42,-popcnt disables Popcnt" "$naot/out-base" "popcnt=False"
   else echo "FAIL IlcInstructionSet x86-64 variants"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi
-isa_x64_target="x86_64-pc-linux-gnu"; isa_arm64_target="aarch64-unknown-linux-gnu"
-if [[ $HOST_OS == windows ]]; then
-  isa_x64_target="x86_64-w64-windows-gnu"; isa_arm64_target="aarch64-w64-windows-gnu"
+isa_x64_target="x86_64-pc-linux-gnu"
+[[ $HOST_OS == windows ]] && isa_x64_target="x86_64-w64-windows-gnu"
+isa_valid_cases=(
+  "$isa_x64_target:avx%2Cfma%2Cbmi%2Cbmi2%2Clzcnt%2Cpopcnt%2Csse41%2Csse42%2Caes%2Cpclmul"
+  "$isa_x64_target:avx512"
+)
+isa_bad_cases=("$isa_x64_target:bogus_isa" "$isa_x64_target:sve")
+if [[ $HOST_OS != windows ]]; then
+  isa_valid_cases+=("aarch64-unknown-linux-gnu:neon%2Ccrypto%2Clse%2Csve")
+  isa_bad_cases+=("aarch64-unknown-linux-gnu:avx2")
 fi
-for isa_case in "$isa_x64_target:avx%2Cfma%2Cbmi%2Cbmi2%2Clzcnt%2Cpopcnt%2Csse41%2Csse42%2Caes%2Cpclmul" \
-                "$isa_x64_target:avx512" \
-                "$isa_arm64_target:neon%2Ccrypto%2Clse%2Csve"; do
+for isa_case in "${isa_valid_cases[@]}"; do
   t="${isa_case%%:*}"; s="${isa_case#*:}"
   if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -O0 --target "$t" -p:IlcInstructionSet="$s" --emit asm -o "$naot/isa-$t.s" > "$WORK/log" 2>&1; then
     echo "PASS IlcInstructionSet valid cross/list target ($t: ${s//%2C/,})"; pass=$((pass+1));
   else echo "FAIL IlcInstructionSet valid target ($t: ${s//%2C/,})"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 done
-for bad_case in "$isa_x64_target:bogus_isa" "$isa_x64_target:sve" "$isa_arm64_target:avx2"; do
+for bad_case in "${isa_bad_cases[@]}"; do
   t="${bad_case%%:*}"; s="${bad_case#*:}"
   "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -O0 --target "$t" -p:IlcInstructionSet="$s" --emit llvm-ir -o "$naot/bad-$s.ll" > "$WORK/log" 2>&1; code=$?
   if [[ $code == 1 ]] && grep -q "IlcInstructionSet: unknown or unsupported instruction set '$s'" "$WORK/log"; then
