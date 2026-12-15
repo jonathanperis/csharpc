@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     Packaging-only project: produces Csharpc.Sdk.nupkg containing
-      build/Csharpc.Sdk.{props,targets}  - MSBuild integration (UseCsharpc / PublishCsharpc)
+      build/Csharpc.Sdk.{props,targets}         - MSBuild integration (UseCsharpc / PublishCsharpc / UseCsharpcPublishAot)
+      build/Csharpc.PublishAot*.targets         - PublishAot=true ILCompiler replacement
       tools/csharpc/**                   - the compiler (framework-dependent), corelib/, CsharpcUpstream.dll / upstream32/, and src/runtime/*.c sources
     Build it with: dotnet pack src/Csharpc.Sdk -o artifacts/packages
   -->

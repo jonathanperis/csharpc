@@ -111,4 +111,8 @@
     <Delete Files="@(_CsharpcManagedPublished)" Condition="'$(CsharpcKeepManagedPublishOutput)' != 'true'" />
     <Message Importance="high" Text="$(MSBuildProjectName) -> $(_CsharpcPublishOutput) (native, csharpc)" />
   </Target>
+
+  <!-- Opt-in PublishAot=true integration when consumed via the Csharpc.Sdk NuGet package. -->
+  <Import Project="$(MSBuildThisFileDirectory)Csharpc.PublishAot.targets"
+          Condition="'$(UseCsharpcPublishAot)' == 'true' and '$(PublishAot)' == 'true'" />
 </Project>

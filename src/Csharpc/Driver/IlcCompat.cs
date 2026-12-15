@@ -56,6 +56,29 @@ public static class IlcCompat
         "netstandard",
     };
 
+    private static readonly HashSet<string> FrameworkDirectPInvokeModules = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "System.Native",
+        "System.Globalization.Native",
+        "System.IO.Compression.Native",
+        "System.Net.Security.Native",
+        "System.Security.Cryptography.Native.OpenSsl",
+        "System.Security.Cryptography.Native.Apple",
+        "System.Security.Cryptography.Native.Android",
+    };
+
+    private static bool IsFrameworkDirectPInvoke(string entry)
+    {
+        var bang = entry.IndexOf('!');
+        var module = bang < 0 ? entry : entry[..bang];
+        return FrameworkDirectPInvokeModules.Contains(module);
+    }
+
+    private static bool IsIlCompilerWindowsApiList(string fullPath) =>
+        Path.GetFileName(fullPath).Equals("WindowsAPIs.txt", StringComparison.OrdinalIgnoreCase)
+        && Path.GetDirectoryName(fullPath) is { } dir
+        && File.Exists(Path.Combine(dir, "Microsoft.NETCore.Native.Windows.targets"));
+
     /// <summary>True when invoked as <c>ilc</c> / <c>ilc-*</c>, with <c>CSHARPC_ILC_MODE=1</c>, or with <c>--ilc</c>.</summary>
     public static bool IsIlcInvocation(IReadOnlyList<string> args)
     {
@@ -392,6 +415,7 @@ public static class IlcCompat
                 case "-O0" or "-O1" or "-O2" or "-O3":
                     RejectValue();
                     o.OptLevel = name[2] - '0';
+                    o.SizeLevel = 0;
                     break;
                 case "-Os" or "-Oz":
                     RejectValue();
@@ -475,8 +499,12 @@ public static class IlcCompat
                     o.StackTraces = true;
                     break;
                 case "--nativelib":
-                    RejectValue();
-                    o.NativeLib = NativeLibKind.Shared;
+                    o.NativeLib = inlineVal?.ToLowerInvariant() switch
+                    {
+                        null or "" or "shared" => NativeLibKind.Shared,
+                        "static" => NativeLibKind.Static,
+                        var other => throw new InvalidOperationException($"unknown --nativelib kind '{other}' (expected shared or static)"),
+                    };
                     break;
                 case "--splitinit":
                     RejectValue();
@@ -493,11 +521,19 @@ public static class IlcCompat
                     o.UnmanagedEntryPointAssemblies.Add(TakeValue());
                     break;
                 case "--directpinvoke":
-                    o.DirectPInvokes.Add(TakeValue());
+                {
+                    var entry = TakeValue();
+                    if (!IsFrameworkDirectPInvoke(entry))
+                        o.DirectPInvokes.Add(entry);
                     break;
+                }
                 case "--directpinvokelist":
-                    o.DirectPInvokeLists.Add(Path.GetFullPath(TakeValue()));
+                {
+                    var listPath = Path.GetFullPath(TakeValue());
+                    if (!IsIlCompilerWindowsApiList(listPath))
+                        o.DirectPInvokeLists.Add(listPath);
                     break;
+                }
                 case "--feature" or "--runtimeopt" or "--runtimeknob":
                 {
                     var kv = TakeValue();
@@ -647,6 +683,11 @@ public static class IlcCompat
         {
             o.Emit = EmitKind.Obj;
         }
+
+        if (o.StackTraces is null
+            && o.RuntimeConfig.LastOrDefault(kv => kv.Key == "System.Diagnostics.StackTrace.IsSupported").Value is { } traceFlag
+            && bool.TryParse(traceFlag, out var traceSupported) && !traceSupported)
+            o.StackTraces = false;
 
         if (o.Target is null && (targetOs is not null || targetArch is not null))
             o.Target = ResolveTargetTriple(targetOs, targetArch, runtimeIdentifier);
