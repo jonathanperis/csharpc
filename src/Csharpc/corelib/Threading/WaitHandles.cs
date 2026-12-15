@@ -1,9 +1,9 @@
 // WaitHandle.WaitAny / WaitAll and CancellationToken.WaitHandle, over the runtime's events (a WaitHandle is a
-// csrt event: src/runtime/threads.c has no multi-object wait). The argument checks, messages and results are
-// .NET's (WaitHandle.cs, release/11.0): the lowest signaled index for WaitAny, WaitTimeout (258) on timeout,
-// WaitAll takes every handle or none. A wait that has to block sleeps on the first handle in short slices
-// and re-checks the others between them, so a signal on another handle is seen within ~1-4 ms (WaitAny over
-// several handles is what BlockingCollection.AddToAny/TakeFromAny and a token's WaitHandle use).
+// csrt event: src/runtime/threads.c). The argument checks, messages and results are .NET's
+// (WaitHandle.cs, release/11.0): the lowest signaled index for WaitAny, WaitTimeout (258) on timeout,
+// WaitAll takes every handle or none. On threaded targets a blocking wait registers a multi-waiter node on
+// each distinct EventSync so any handle signal wakes it directly; WASI and fallback paths use the slice loop
+// (WaitAny over several handles is what BlockingCollection.AddToAny/TakeFromAny and a token's WaitHandle use).
 #nullable disable
 using System;
 using System.Runtime.CompilerServices;
@@ -119,17 +119,31 @@ namespace CsharpcCoreLib
                 long start = Environment.TickCount64;
                 for (int rounds = 0; ; rounds++)
                 {
-                    int slice = Slice(rounds);
+                    int remaining = Timeout.Infinite;
                     if (millisecondsTimeout != Timeout.Infinite)
                     {
-                        long remaining = millisecondsTimeout - (Environment.TickCount64 - start);
-                        if (remaining <= 0)
+                        long left = millisecondsTimeout - (Environment.TickCount64 - start);
+                        if (left <= 0)
                         {
                             found = FirstSignaled(waitHandles, 0);
                             return found >= 0 ? found : WaitTimeout;
                         }
-                        if (remaining < slice) slice = (int)remaining;
+                        remaining = (int)left;
                     }
+                    int wait = CoreIntrinsics.csrt_event_wait_multi(held, held.Length, remaining);
+                    if (wait == 1)
+                    {
+                        found = FirstSignaled(waitHandles, 0);
+                        if (found >= 0) return found;
+                        continue;
+                    }
+                    if (wait == 0)
+                    {
+                        found = FirstSignaled(waitHandles, 0);
+                        return found >= 0 ? found : WaitTimeout;
+                    }
+                    int slice = Slice(rounds);
+                    if (remaining != Timeout.Infinite && remaining < slice) slice = remaining;
                     if (WaitOneAt(waitHandles, 0, slice)) return 0;
                     found = FirstSignaled(waitHandles, 1);
                     if (found >= 0) return found;
@@ -168,25 +182,34 @@ namespace CsharpcCoreLib
             Validate(waitHandles, true);
             CheckOpen(waitHandles);
             bool abandoned = false;
-            if (TryTakeAll(waitHandles, ref abandoned)) return Finish(abandoned);
+            if (TryTakeAll(waitHandles, ref abandoned, out int failed)) return Finish(abandoned);
             if (millisecondsTimeout == 0) return false;
             object[] held = Hold(waitHandles);
             try
             {
+                var sleeper = new object[1];
                 long start = Environment.TickCount64;
                 for (int rounds = 0; ; rounds++)
                 {
-                    int slice = Slice(rounds);
+                    int remaining = Timeout.Infinite;
                     if (millisecondsTimeout != Timeout.Infinite)
                     {
-                        long remaining = millisecondsTimeout - (Environment.TickCount64 - start);
-                        if (remaining <= 0) return TryTakeAll(waitHandles, ref abandoned) && Finish(abandoned);
-                        if (remaining < slice) slice = (int)remaining;
+                        long left = millisecondsTimeout - (Environment.TickCount64 - start);
+                        if (left <= 0) return TryTakeAll(waitHandles, ref abandoned, out _) && Finish(abandoned);
+                        remaining = (int)left;
                     }
-                    // Sleep on the first handle that isn't signaled yet; an auto-reset event that woke it was consumed: signaled again.
-                    WaitHandle sleeper = waitHandles[FirstUnsignaled(waitHandles)];
-                    if (TakeOne(sleeper, slice, ref abandoned) && IsConsumed(sleeper)) Restore(sleeper);
-                    if (TryTakeAll(waitHandles, ref abandoned)) return Finish(abandoned);
+                    // Block on the handle that failed TryTakeAll without consuming it, then re-try taking every handle atomically.
+                    sleeper[0] = held[failed];
+                    int wait = CoreIntrinsics.csrt_event_wait_multi(sleeper, 1, remaining);
+                    if (wait == -2)
+                    {
+                        int slice = Slice(rounds);
+                        if (remaining != Timeout.Infinite && remaining < slice) slice = remaining;
+                        WaitHandle handle = waitHandles[failed];
+                        if (TakeOne(handle, slice, ref abandoned) && IsConsumed(handle)) Restore(handle);
+                    }
+                    if (TryTakeAll(waitHandles, ref abandoned, out failed)) return Finish(abandoned);
+                    if (wait == 0) return false;
                 }
             }
             finally
@@ -201,27 +224,19 @@ namespace CsharpcCoreLib
             return true;
         }
 
-        private static int FirstUnsignaled(WaitHandle[] waitHandles)
-        {
-            for (int i = 0; i < waitHandles.Length; i++)
-                if (!IsSignaled(waitHandles[i])) return i;
-            return 0;
-        }
-
-        // A manual-reset event or a countdown stays signaled: its state can be read without taking it.
-        private static bool IsSignaled(WaitHandle handle) => !IsConsumed(handle) && handle.WaitOne(0);
-
         // All handles at once or none: an auto-reset event taken before a handle that isn't signaled is signaled
         // again (the other kinds are not consumed by a wait).
-        private static bool TryTakeAll(WaitHandle[] waitHandles, ref bool abandoned)
+        private static bool TryTakeAll(WaitHandle[] waitHandles, ref bool abandoned, out int failed)
         {
             for (int i = 0; i < waitHandles.Length; i++)
             {
                 if (TakeOne(waitHandles[i], 0, ref abandoned)) continue;
                 for (int j = 0; j < i; j++)
                     if (IsConsumed(waitHandles[j])) Restore(waitHandles[j]);
+                failed = i;
                 return false;
             }
+            failed = -1;
             return true;
         }
     }

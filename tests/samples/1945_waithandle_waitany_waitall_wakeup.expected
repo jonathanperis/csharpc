@@ -1,0 +1,24 @@
+imm-1: 1
+imm-3: 3
+imm-3-consumed: False
+imm-tie: 2
+imm-tie-h3-left: True
+to-0: 258
+to-short: 258
+dup-any-b: 2
+dup-any-a: 0
+dup-all: DuplicateWaitObjectException
+all-imm: True
+all-imm-after: False False
+all-partial-to0: False
+all-partial-to10: False
+all-preserved: True True
+wake-1: 1 False
+wake-3: 3 True
+wake-dup: 2
+all-async: True False False
+all-abandoned: AbandonedMutexException True
+int-any: ThreadInterruptedException
+int-all: ThreadInterruptedException
+disp-any: 1 ObjectDisposedException ObjectDisposedException
+disp-all: True ObjectDisposedException ObjectDisposedException

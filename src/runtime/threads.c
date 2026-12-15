@@ -1248,9 +1248,21 @@ enum { EVENT_THIN = 1 /* a handle onto a named mutex's shared state */, EVENT_DI
        // invalid handle (what the getter makes for an object that has none).
        EVENT_ALIAS = 4, EVENT_ALIAS_INVALID = 8 };
 
+typedef struct EventMultiWaiter {
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    bool woken;
+} EventMultiWaiter;
+
+typedef struct EventMultiNode {
+    EventMultiWaiter* waiter;
+    struct EventMultiNode* next;
+} EventMultiNode;
+
 typedef struct EventSync {
     pthread_mutex_t mutex;
     pthread_cond_t cond;
+    EventMultiNode* multi_waiters;
     int32_t handle_refs;       // atomic: live csrt_Event instances owning this EventSync (1, or >1 if MemberwiseClone'd)
 } EventSync;
 
@@ -1288,8 +1300,24 @@ static EventSync* event_sync_alloc(void) {
     if (!sync) abort();
     pthread_mutex_init(&sync->mutex, NULL);
     pthread_cond_init(&sync->cond, NULL);
+    sync->multi_waiters = NULL;
     __atomic_store_n(&sync->handle_refs, 1, __ATOMIC_RELEASE);
     return sync;
+}
+
+/// Wakes single-handle waiters on `sync->cond` and any multi-handle waiters registered on `sync`.
+/// Must be called with `sync->mutex` held; preserves strict lock order `sync->mutex` -> `waiter->mutex`.
+static inline void event_sync_signal(EventSync* sync) {
+    pthread_cond_broadcast(&sync->cond);
+    if (__builtin_expect(sync->multi_waiters != NULL, 0)) {
+        for (EventMultiNode* n = sync->multi_waiters; n; n = n->next) {
+            EventMultiWaiter* w = n->waiter;
+            pthread_mutex_lock(&w->mutex);
+            w->woken = true;
+            pthread_cond_signal(&w->cond);
+            pthread_mutex_unlock(&w->mutex);
+        }
+    }
 }
 
 static void event_sync_destroy(csrt_Event* e) {
@@ -1559,7 +1587,7 @@ int32_t csrt_event_set(csrt_Event* e, int32_t n) {
     } else {
         e->count = 1;
     }
-    pthread_cond_broadcast(&sync->cond);
+    event_sync_signal(sync);
     pthread_mutex_unlock(&sync->mutex);
     event_sync_release(e);
     return previous;
@@ -1761,7 +1789,7 @@ void csrt_event_state_set(csrt_Event* state) {
     if (!sync) return;
     pthread_mutex_lock(&sync->mutex);
     state->count = 1;
-    pthread_cond_broadcast(&sync->cond);
+    event_sync_signal(sync);
     pthread_mutex_unlock(&sync->mutex);
     event_sync_release(state);
 }
@@ -1778,7 +1806,7 @@ void csrt_event_cancel_wait(csrt_Event* state, int32_t* source) {
     }
     pthread_mutex_lock(&sync->mutex);
     __atomic_store_n((int32_t*)((char*)source + sizeof(void*)), 1, __ATOMIC_RELEASE);
-    pthread_cond_broadcast(&sync->cond);
+    event_sync_signal(sync);
     pthread_mutex_unlock(&sync->mutex);
     event_sync_release(state);
 }
@@ -1790,9 +1818,130 @@ void csrt_event_kick(csrt_Event* e) {
     EventSync* sync = event_sync_acquire(e);
     if (!sync) return;
     pthread_mutex_lock(&sync->mutex);
-    pthread_cond_broadcast(&sync->cond);
+    event_sync_signal(sync);
     pthread_mutex_unlock(&sync->mutex);
     event_sync_release(e);
+}
+
+/// Waits until any held handle in `handles[0..count-1]` is ready, `ms` expires, or the thread is interrupted.
+/// Returns 1 when ready/woken (caller checks which handle and consumes), 0 on timeout, or -2 when the caller
+/// should use the slice fallback (WASI or missing handle); throws ThreadInterruptedException / ObjectDisposedException.
+int32_t csrt_event_wait_multi(csrt_Array* handles, int32_t count, int32_t ms) {
+#ifdef __wasi__
+    (void)handles; (void)count; (void)ms;
+    return -2;
+#else
+    if (!handles || count <= 0 || count > 64 || count > handles->length) return -2;
+    struct timespec deadline;
+    if (ms > 0) deadline_after(&deadline, ms);
+
+    csrt_Event* states[64];
+    EventSync* syncs[64];
+    int32_t distinct = 0;
+    csrt_Event** raw = (csrt_Event**)handles->data;
+    for (int32_t i = 0; i < count; i++) {
+        csrt_Event* h = raw[i];
+        if (!h) {
+            for (int32_t j = 0; j < distinct; j++) event_sync_release(states[j]);
+            return -2;
+        }
+        csrt_Event* state = csrt_event_state(h);
+#ifdef _WIN32
+        if ((__atomic_load_n(&state->refs, __ATOMIC_ACQUIRE) & HANDLE_SAFE) && csrt_wait_handle_poll_safe(state)) {
+            for (int32_t j = 0; j < distinct; j++) event_sync_release(states[j]);
+            return 1;
+        }
+#endif
+        if (__atomic_load_n(&state->flags, __ATOMIC_ACQUIRE) & EVENT_DISPOSED) {
+            for (int32_t j = 0; j < distinct; j++) event_sync_release(states[j]);
+            throw_object_disposed();
+            return 0;
+        }
+        EventSync* sync = event_sync_acquire(state);
+        if (!sync) {
+            for (int32_t j = 0; j < distinct; j++) event_sync_release(states[j]);
+            throw_object_disposed();
+            return 0;
+        }
+        bool dup = false;
+        for (int32_t j = 0; j < distinct; j++) {
+            if (syncs[j] == sync) { dup = true; break; }
+        }
+        if (dup) {
+            event_sync_release(state);
+            continue;
+        }
+        states[distinct] = state;
+        syncs[distinct] = sync;
+        distinct++;
+    }
+
+    EventMultiWaiter waiter;
+    EventMultiNode nodes[64];
+    if (ms != 0) {
+        pthread_mutex_init(&waiter.mutex, NULL);
+        pthread_cond_init(&waiter.cond, NULL);
+        waiter.woken = false;
+    }
+
+    int32_t inserted = 0;
+    bool ready = false;
+    for (int32_t k = 0; k < distinct; k++) {
+        pthread_mutex_lock(&syncs[k]->mutex);
+        if (event_ready(states[k])) {
+            pthread_mutex_unlock(&syncs[k]->mutex);
+            ready = true;
+            break;
+        }
+        if (ms != 0) {
+            nodes[k].waiter = &waiter;
+            nodes[k].next = syncs[k]->multi_waiters;
+            syncs[k]->multi_waiters = &nodes[k];
+            inserted++;
+        }
+        pthread_mutex_unlock(&syncs[k]->mutex);
+    }
+
+    int32_t result = ready ? 1 : 0;
+    if (!ready && ms != 0) {
+        csrt_pool_enter_blocking_wait();
+        pthread_mutex_lock(&waiter.mutex);
+        result = 1;
+        while (!waiter.woken) {
+            int rc = interruptible_wait_core(&waiter.cond, &waiter.mutex, ms > 0 ? &deadline : NULL, true, true);
+            if (waiter.woken) { keep_interrupt_if(rc); break; }
+            if (rc == EINTR) { result = -1; break; }
+            if (rc == ETIMEDOUT) { result = 0; break; }
+        }
+        pthread_mutex_unlock(&waiter.mutex);
+        csrt_pool_leave_blocking_wait();
+    }
+
+    for (int32_t k = 0; k < inserted; k++) {
+        pthread_mutex_lock(&syncs[k]->mutex);
+        for (EventMultiNode** p = &syncs[k]->multi_waiters; *p; p = &(*p)->next) {
+            if (*p == &nodes[k]) { *p = nodes[k].next; break; }
+        }
+        pthread_mutex_unlock(&syncs[k]->mutex);
+    }
+    if (ms != 0) {
+        pthread_cond_destroy(&waiter.cond);
+        pthread_mutex_destroy(&waiter.mutex);
+    }
+#ifdef _WIN32
+    if (result == 0) {
+        for (int32_t k = 0; k < distinct; k++) {
+            if ((__atomic_load_n(&states[k]->refs, __ATOMIC_ACQUIRE) & HANDLE_SAFE) && csrt_wait_handle_poll_safe(states[k])) {
+                result = 1;
+                break;
+            }
+        }
+    }
+#endif
+    for (int32_t k = 0; k < distinct; k++) event_sync_release(states[k]);
+    if (result == -1) throw_interrupted();
+    return result;
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1838,7 +1987,7 @@ static void mutex_abandon_all(void) {
             e->recursion = 0;
             e->count = 1;
             e->abandoned = 1;
-            pthread_cond_broadcast(&sync->cond);
+            event_sync_signal(sync);
             pthread_mutex_unlock(&sync->mutex);
             event_sync_release(e);
         } else {
@@ -1931,7 +2080,7 @@ static intptr_t mutex_op(int op, csrt_Event* e) {
             e->owner = NULL;
             e->count = 1;
             mutex_unlink_owned(e);
-            pthread_cond_broadcast(&sync->cond);
+            event_sync_signal(sync);
         }
         pthread_mutex_unlock(&sync->mutex);
         event_sync_release(e);
