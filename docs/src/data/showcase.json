@@ -1,6 +1,6 @@
 {
-  "compilerCommit": "15954448",
-  "generatedAt": "2026-12-15T12:24:56Z",
+  "compilerCommit": "10990ec6",
+  "generatedAt": "2026-12-15T12:45:44Z",
   "examples": [
     {
       "id": "hello",
@@ -13,7 +13,7 @@
       "stdout": "Hello from native C# (LLVM 18 + csrt)!\n",
       "binaryBytes": 28608,
       "binaryKiB": 28,
-      "aotCompareLabel": "46\u00d7 smaller than NativeAOT (1,302 KiB)",
+      "aotCompareLabel": "47\u00d7 smaller than NativeAOT (1,302 KiB)",
       "highlightMetric": "28 KiB hardened ELF",
       "views": [
         {

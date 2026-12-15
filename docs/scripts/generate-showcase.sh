@@ -339,7 +339,7 @@ data = {
             "stdout": read_text(hello_dir / "csharpc.out"),
             "binaryBytes": hello_bytes,
             "binaryKiB": hello_kib,
-            "aotCompareLabel": f"{round(1302 / hello_kib)}× smaller than NativeAOT (1,302 KiB)",
+            "aotCompareLabel": f"{int((1302 * 1024) / hello_bytes + 0.5)}× smaller than NativeAOT (1,302 KiB)",
             "highlightMetric": f"{hello_kib} KiB hardened ELF",
             "views": [
                 {

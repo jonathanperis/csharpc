@@ -271,14 +271,28 @@ const guides = [
       return line;
     };
 
-    const filterLabels: Record<typeof filter, string> = {
-      all: 'All',
-      faster: 'Ahead of AOT',
-      tie: 'Tied',
-      slower: 'AOT Ahead',
+    const sizeVsAot = (r: BenchRowData): 'faster' | 'tie' | 'slower' => {
+      const rel = (r.csharpcSizeKiB - r.aotSizeKiB) / Math.max(r.aotSizeKiB, 1);
+      return Math.abs(rel) <= 0.02 ? 'tie' : r.csharpcSizeKiB < r.aotSizeKiB ? 'faster' : 'slower';
     };
 
     const render = () => {
+      const current = data[arch];
+      const activeFilterLabels: Record<typeof filter, string> =
+        metric === 'cpu'
+          ? {
+              all: `All ${current.total}`,
+              faster: 'Ahead of AOT',
+              tie: 'Tied',
+              slower: 'AOT Ahead',
+            }
+          : {
+              all: `All ${current.total}`,
+              faster: 'Smaller than AOT',
+              tie: 'Tied',
+              slower: 'AOT Smaller',
+            };
+
       archBtns.forEach((b) => {
         const on = b.dataset.benchArch === arch;
         b.classList.toggle('active', on);
@@ -290,13 +304,15 @@ const guides = [
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
       filterBtns.forEach((b) => {
-        const on = b.dataset.benchFilter === filter;
+        const key = b.dataset.benchFilter as typeof filter | undefined;
+        const on = key === filter;
+        if (key && activeFilterLabels[key]) b.textContent = activeFilterLabels[key];
         b.classList.toggle('active', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
 
-      const current = data[arch];
-      const rows = current.rows.filter((r) => (filter === 'all' ? true : r.vsAot === filter));
+      const statusOf = (r: BenchRowData) => (metric === 'cpu' ? r.vsAot : sizeVsAot(r));
+      const rows = current.rows.filter((r) => (filter === 'all' ? true : statusOf(r) === filter));
       const slowerCount = current.total - current.beatsAot - current.tiesAot;
 
       summaryEl.replaceChildren();
@@ -322,7 +338,7 @@ const guides = [
         );
       }
       if (filter !== 'all') {
-        summaryEl.append(` · Showing ${rows.length}/${current.total} (${filterLabels[filter]})`);
+        summaryEl.append(` · Showing ${rows.length}/${current.total} (${activeFilterLabels[filter]})`);
       }
 
       if (captionEl) {
@@ -339,10 +355,23 @@ const guides = [
       }
 
       listEl.replaceChildren();
+      if (rows.length === 0) {
+        const empty = mk('div', 'bench-row');
+        empty.style.gridColumn = '1 / -1';
+        const msg =
+          metric === 'size'
+            ? `No benchmarks match "${activeFilterLabels[filter]}" — csharpc binaries are smaller than NativeAOT on all ${current.total} benchmarks.`
+            : `No benchmarks match "${activeFilterLabels[filter]}".`;
+        empty.append(mk('p', 'bench-summary-text', msg));
+        listEl.append(empty);
+        return;
+      }
+
       for (const r of rows) {
+        const rowStatus = statusOf(r);
         const rowEl = mk('div', 'bench-row');
         rowEl.dataset.benchRow = r.name;
-        rowEl.dataset.vsAot = r.vsAot;
+        rowEl.dataset.vsAot = rowStatus;
 
         const head = mk('div', 'bench-row-head');
         head.append(mk('code', 'bench-name', r.name));
@@ -350,10 +379,10 @@ const guides = [
         let deltaCls = 'bench-delta bench-delta--win';
         let deltaLabel = '';
         if (metric === 'cpu') {
-          if (r.vsAot === 'tie') {
+          if (rowStatus === 'tie') {
             deltaCls = 'bench-delta bench-delta--tie';
             deltaLabel = 'tie (±2%)';
-          } else if (r.vsAot === 'faster') {
+          } else if (rowStatus === 'faster') {
             deltaLabel = `${r.speedupVsAot.toFixed(2)}x faster`;
           } else {
             deltaCls = 'bench-delta bench-delta--loss';
@@ -361,7 +390,15 @@ const guides = [
           }
         } else {
           const ratio = r.sizeRatioVsAot;
-          deltaLabel = `${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}x smaller`;
+          if (rowStatus === 'tie') {
+            deltaCls = 'bench-delta bench-delta--tie';
+            deltaLabel = 'tie (±2%)';
+          } else if (rowStatus === 'faster') {
+            deltaLabel = `${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}x smaller`;
+          } else {
+            deltaCls = 'bench-delta bench-delta--loss';
+            deltaLabel = `${(1 / Math.max(ratio, 0.001)).toFixed(1)}x larger`;
+          }
         }
         head.append(mk('span', `${deltaCls} tabular`, deltaLabel));
 
@@ -399,7 +436,10 @@ const guides = [
       b.addEventListener('click', () => {
         const next = b.dataset.benchMetric;
         if (next === 'cpu' || next === 'size') {
-          metric = next;
+          if (next !== metric) {
+            metric = next;
+            filter = 'all';
+          }
           render();
         }
       }),
