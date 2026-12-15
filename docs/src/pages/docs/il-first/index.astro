@@ -225,7 +225,13 @@ const matrixRows: MatrixRow[] = ilDocs.map((entry: Doc) => {
 <BaseLayout
   title="Framework IL Matrix | csharpc"
   description={`Status, size, and speed measurements for all ${matrixRows.length} BCL and framework libraries served from .NET IL under ADR 0023.`}
-  ogType="article"
+  ogType="website"
+  pageKind="collection"
+  breadcrumbs={[
+    { name: 'csharpc', href: `${base}/` },
+    { name: 'Documentation', href: `${base}/docs/` },
+    { name: 'Framework IL Matrix', href: `${base}/docs/il-first/` },
+  ]}
   bodyClass="docs-page"
 >
   <div id="top"></div>

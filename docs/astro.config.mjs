@@ -54,7 +54,33 @@ function rehypeRepoLinks() {
 }
 
 export default defineConfig({
-  integrations: [sitemap()],
+  integrations: [
+    sitemap({
+      filter: (page) => !page.endsWith('/404/'),
+      serialize(item) {
+        const url = item.url;
+        let priority = 0.7;
+        if (url === 'https://jonathanperis.dev/csharpc/' || url === 'https://jonathanperis.dev/') {
+          priority = 1.0;
+        } else if (
+          url.endsWith('/docs/') ||
+          url.endsWith('/docs/getting-started/') ||
+          url.endsWith('/codebase/')
+        ) {
+          priority = 0.9;
+        } else if (url.endsWith('/docs/il-first/')) {
+          priority = 0.8;
+        } else if (url.includes('/docs/il-first/')) {
+          priority = 0.5;
+        } else if (url.includes('/docs/adr/')) {
+          priority = 0.7;
+        } else if (url.includes('/docs/')) {
+          priority = 0.8;
+        }
+        return { ...item, lastmod: new Date().toISOString(), priority };
+      },
+    }),
+  ],
   output: 'static',
   outDir: 'out',
   site: 'https://jonathanperis.dev',
