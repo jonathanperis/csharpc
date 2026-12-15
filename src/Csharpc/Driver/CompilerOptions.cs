@@ -226,10 +226,17 @@ public sealed record CompilerOptions
     public static CompilerOptions? Parse(string[] args, out bool exitEarly)
     {
         exitEarly = false;
-        var ilcMode = IlcCompat.IsIlcInvocation(args);
-        args = IlcCompat.ExpandResponseFiles(args, ilcMode);
+        var rawArgs = args;
+        var initialIlcMode = IlcCompat.IsIlcInvocation(args);
+        var ilcMode = initialIlcMode;
+        args = IlcCompat.ExpandResponseFiles(args, ref ilcMode);
         if (!ilcMode && IlcCompat.IsIlcInvocation(args))
             ilcMode = true;
+        if (!initialIlcMode && ilcMode)
+        {
+            var recheck = true;
+            args = IlcCompat.ExpandResponseFiles(rawArgs, ref recheck);
+        }
         if (ilcMode)
             return IlcCompat.Parse(args, out exitEarly);
         var o = new CompilerOptions();

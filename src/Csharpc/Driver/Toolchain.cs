@@ -426,6 +426,20 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     }
 
     /// <summary>
+    /// Additional linker inputs and flags that a standalone native object (<c>--emit obj</c> / <c>ilc -o:app.o</c>)
+    /// needs when linked downstream outside csharpc (runtime bitcode is already linked in; .NET native shims are not).
+    /// </summary>
+    public IReadOnlyList<string> ObjectLinkRequirements(string triple, IReadOnlyList<string> shimArchives, IReadOnlyList<string> nativeLinkArguments) =>
+    [
+        .. shimArchives,
+        .. (target.IsDarwin ? AppleShimLinkFlags(shimArchives) : Array.Empty<string>()),
+        .. (target.IsWindows && shimArchives.Count > 0
+            ? [WindowsShimSupport(triple), "-Wl,--Xlink=-nodefaultlib:LIBCMT", "-Wl,--Xlink=-nodefaultlib:OLDNAMES", "-Wl,--Xlink=-nodefaultlib:uuid"]
+            : Array.Empty<string>()),
+        .. nativeLinkArguments,
+    ];
+
+    /// <summary>
     /// What the NativeAOT pack's Apple crypto shim (libSystem.Security.Cryptography.Native.Apple.a, macOS native TLS mode) needs at
     /// link time besides the archive: it holds Swift (CryptoKit) and Objective-C (Network.framework) objects, so the Swift runtime
     /// the OS ships in /usr/lib/swift (the SDK has only its stubs, under usr/lib/swift) and the system frameworks it calls. The

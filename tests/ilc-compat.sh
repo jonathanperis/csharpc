@@ -43,6 +43,10 @@ check_fail() { # name expected-substring cmd...
   fi
 }
 
+native_path() {
+  if [[ $HOST_OS == windows ]]; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
+}
+
 [[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]] \
   || "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "compiler build failed"; exit 1; }
 CSHARPC_DLL="$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll"
@@ -189,7 +193,7 @@ if [[ -d "$NATIVEAOT_PACK" ]]; then
     PACK_NATIVE="$NATIVEAOT_PACK/$PACK_VER/runtimes/$HOST_RID/native"
     PACK_LIB="$NATIVEAOT_PACK/$PACK_VER/runtimes/$HOST_RID/lib/net11.0"
     for f in "$PACK_NATIVE"/System.Private.*.dll "$PACK_LIB"/System.Runtime.dll "$PACK_LIB"/System.Console.dll "$PACK_LIB"/System.Linq.dll "$PACK_LIB"/System.Text.Json.dll "$PACK_LIB"/mscorlib.dll "$PACK_LIB"/netstandard.dll; do
-      [[ -f "$f" ]] && PACK_REFS+=("-r:$f")
+      [[ -f "$f" ]] && PACK_REFS+=("-r:$(native_path "$f")")
     done
   fi
 fi
@@ -206,7 +210,7 @@ cat > "$WORK/with spaces/rsp/common.ilc.rsp" <<EOF
 -r:System.Private.Reflection.Execution.dll
 -r:mscorlib.dll
 -r:netstandard.dll
--r:"$LIB_DLL"
+-r:"$(native_path "$LIB_DLL")"
 --targetos:$ilc_os
 --targetarch:$ilc_arch
 --dehydrate
@@ -238,8 +242,8 @@ done
 
 APP_EXE="$WORK/with spaces/out/App$EXE_SUFFIX"
 cat > "$WORK/with spaces/rsp/app.ilc.rsp" <<EOF
-$APP_OBJ_DLL
--o:$APP_EXE
+$(native_path "$APP_OBJ_DLL")
+-o:$(native_path "$APP_EXE")
 -O
 --Ot
 @"common.ilc.rsp"
@@ -268,8 +272,8 @@ fi
 OBJ_EXT=".o"; [[ $HOST_OS == windows ]] && OBJ_EXT=".obj"
 APP_OBJ="$WORK/with spaces/out/App$OBJ_EXT"
 cat > "$WORK/with spaces/rsp/obj.ilc.rsp" <<EOF
-"$APP_OBJ_DLL"
--o:"$APP_OBJ"
+"$(native_path "$APP_OBJ_DLL")"
+-o:"$(native_path "$APP_OBJ")"
 -g
 --gdwarf-5
 @"common.ilc.rsp"
@@ -284,13 +288,36 @@ if "$DOTNET" "$CSHARPC_DLL" --ilc @"$WORK/with spaces/rsp/obj.ilc.rsp" > "$WORK/
     fail=$((fail + 1))
   fi
 
+  if [[ -d "$NATIVEAOT_PACK" ]]; then
+    PACK_VER="$(ls -1 "$NATIVEAOT_PACK" | grep '^11\.' | sort -V | tail -1 || true)"
+    [[ -n "$PACK_VER" ]] && PACK_NATIVE="$NATIVEAOT_PACK/$PACK_VER/runtimes/$HOST_RID/native"
+  fi
+
   CLANG_BIN="$(command -v clang || command -v clang-18 || true)"
   if [[ -n "$CLANG_BIN" ]]; then
     LINKED_BIN="$WORK/with spaces/out/App-linked$EXE_SUFFIX"
     case "$HOST_OS" in
       linux) link_flags=(-lm -pthread -ldl) ;;
-      macos) link_flags=(-lm -pthread) ;;
-      windows) link_flags=(-lole32 -lws2_32 -lntdll -lbcrypt -lssp -rtlib=compiler-rt -unwindlib=libunwind -static) ;;
+      macos)
+        link_flags=(-lm -pthread)
+        if [[ -n "${PACK_NATIVE:-}" && -f "$PACK_NATIVE/libSystem.Security.Cryptography.Native.Apple.a" ]]; then
+          link_flags+=(
+            "$PACK_NATIVE/libSystem.Security.Cryptography.Native.Apple.a"
+            "-L${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}/usr/lib/swift"
+            -L/usr/lib/swift
+            -Wl,-rpath,/usr/lib/swift
+            -lobjc
+            -lswiftCore
+            -lswiftFoundation
+            -framework Security
+            -framework CoreFoundation
+            -framework Foundation
+            -framework CryptoKit
+            -framework Network
+          )
+        fi
+        ;;
+      windows) link_flags=(-fuse-ld=lld -lole32 -lws2_32 -lntdll -lbcrypt -lssp -rtlib=compiler-rt -unwindlib=libunwind -static) ;;
     esac
     if "$CLANG_BIN" "$APP_OBJ" -o "$LINKED_BIN" "${link_flags[@]}" > "$WORK/clang-link.log" 2>&1; then
       "$LINKED_BIN" > "$WORK/obj-actual.out" 2>&1
@@ -320,8 +347,8 @@ fi
 # ---------------------------------------------------------------------------
 ENV_EXE="$WORK/with spaces/out/App-env$EXE_SUFFIX"
 cat > "$WORK/with spaces/rsp/env.ilc.rsp" <<EOF
-$APP_OBJ_DLL
--o:$ENV_EXE
+$(native_path "$APP_OBJ_DLL")
+-o:$(native_path "$ENV_EXE")
 @"common.ilc.rsp"
 EOF
 
@@ -343,7 +370,7 @@ else
 fi
 
 # Symlink / renamed `ilc-*` apphost triggers ilc mode automatically via ProcessPath / argv[0].
-if [[ -x "$CSHARPC_APPHOST" ]]; then
+if [[ $HOST_OS != windows && -x "$CSHARPC_APPHOST" ]]; then
   ln -sf "$CSHARPC_APPHOST" "$WORK/ilc-test$EXE_SUFFIX"
   DOTNET_BIN_RESOLVED="$(readlink -f "$(command -v "$DOTNET")" 2>/dev/null || command -v "$DOTNET")"
   if DOTNET_ROOT="$(dirname "$DOTNET_BIN_RESOLVED")" "$WORK/ilc-test$EXE_SUFFIX" -v > "$WORK/ilc-ver.log" 2>&1 \
@@ -365,10 +392,10 @@ CS
 cat > "$WORK/gen-inner.rsp" <<EOF
 # General CLI flags
 -O2
--o "$WORK/gen out/hello$EXE_SUFFIX"
+-o "$(native_path "$WORK/gen out/hello$EXE_SUFFIX")"
 EOF
 cat > "$WORK/gen-outer.rsp" <<EOF
-"$WORK/gen src/Hello.cs"
+"$(native_path "$WORK/gen src/Hello.cs")"
 @gen-inner.rsp
 EOF
 
@@ -433,6 +460,70 @@ if "$DOTNET" build "$WORK/feat/Feat.csproj" -c Release -v quiet -nologo > "$WORK
     sed 's/^/     /' "$WORK/feat.log" | head -20
     fail=$((fail + 1))
   fi
+
+  # --instruction-set:base
+  if "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/feat/obj/Release/net11.0/Feat.dll" \
+       -o:"$WORK/feat/feat-base$EXE_SUFFIX" \
+       --targetos:"$ilc_os" --targetarch:"$ilc_arch" \
+       --instruction-set:base \
+       --feature:Custom.Feature.Enabled=true \
+       --runtimeopt:Custom.RuntimeOpt=val123 \
+       --runtimeknob:Custom.RuntimeKnob=knob456 \
+       --nostacktracedata > "$WORK/feat-base.log" 2>&1; then
+    "$WORK/feat/feat-base$EXE_SUFFIX" | tr -d '\r' > "$WORK/feat-base.actual"
+    check "ilc --instruction-set:base" "$WORK/feat.expected" "$WORK/feat-base.actual"
+  else
+    echo "FAIL ilc --instruction-set:base compile"
+    sed 's/^/     /' "$WORK/feat-base.log" | head -20
+    fail=$((fail + 1))
+  fi
+
+  # Unquoted nested @sub dir/nested.ilc.rsp resolved relative to parent .rsp from another CWD.
+  mkdir -p "$WORK/rsp parent/sub dir" "$WORK/other cwd"
+  cat > "$WORK/rsp parent/sub dir/nested.ilc.rsp" <<EOF
+$(native_path "$WORK/feat/obj/Release/net11.0/Feat.dll")
+-o:$(native_path "$WORK/feat/feat-nested$EXE_SUFFIX")
+--targetos:$ilc_os
+--targetarch:$ilc_arch
+--feature:Custom.Feature.Enabled=true
+--runtimeopt:Custom.RuntimeOpt=val123
+--runtimeknob:Custom.RuntimeKnob=knob456
+--nostacktracedata
+EOF
+  cat > "$WORK/rsp parent/parent.ilc.rsp" <<EOF
+@sub dir/nested.ilc.rsp
+EOF
+  if (cd "$WORK/other cwd" && "$DOTNET" "$CSHARPC_DLL" --ilc @"$WORK/rsp parent/parent.ilc.rsp") > "$WORK/feat-nested.log" 2>&1; then
+    "$WORK/feat/feat-nested$EXE_SUFFIX" | tr -d '\r' > "$WORK/feat-nested.actual"
+    check "ilc nested @sub dir/nested.ilc.rsp relative to parent from other cwd" "$WORK/feat.expected" "$WORK/feat-nested.actual"
+  else
+    echo "FAIL ilc nested @sub dir/nested.ilc.rsp compile"
+    sed 's/^/     /' "$WORK/feat-nested.log" | head -20
+    fail=$((fail + 1))
+  fi
+
+  # Late --ilc inside .rsp alongside unquoted paths containing spaces.
+  mkdir -p "$WORK/with spaces/late dir" "$WORK/with spaces/late out"
+  cp "$WORK/feat/obj/Release/net11.0/Feat.dll" "$WORK/with spaces/late dir/Feat.dll"
+  cat > "$WORK/with spaces/rsp/late.rsp" <<EOF
+$(native_path "$WORK/with spaces/late dir/Feat.dll")
+-o:$(native_path "$WORK/with spaces/late out/feat-late$EXE_SUFFIX")
+--ilc
+--targetos:$ilc_os
+--targetarch:$ilc_arch
+--feature:Custom.Feature.Enabled=true
+--runtimeopt:Custom.RuntimeOpt=val123
+--runtimeknob:Custom.RuntimeKnob=knob456
+--nostacktracedata
+EOF
+  if "$DOTNET" "$CSHARPC_DLL" @"$WORK/with spaces/rsp/late.rsp" > "$WORK/feat-late.log" 2>&1; then
+    "$WORK/with spaces/late out/feat-late$EXE_SUFFIX" | tr -d '\r' > "$WORK/feat-late.actual"
+    check "late --ilc inside .rsp re-expands unquoted paths with spaces" "$WORK/feat.expected" "$WORK/feat-late.actual"
+  else
+    echo "FAIL late --ilc inside .rsp compile"
+    sed 's/^/     /' "$WORK/feat-late.log" | head -20
+    fail=$((fail + 1))
+  fi
 else
   echo "FAIL dotnet build Feat.csproj"; fail=$((fail + 1))
 fi
@@ -480,16 +571,18 @@ check_fail "diagnostic: -o:app.o --emit exe mismatch" "conflicting output option
   "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" -o:"$WORK/bad.o" --emit exe
 check_fail "diagnostic: unknown instruction set" "unknown or unsupported" \
   "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --instruction-set:no_such_isa_xyz -o:"$WORK/bad.o"
+check_fail "diagnostic: --instruction-set:-base" "cannot be disabled" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --instruction-set:-base -o:"$WORK/bad.o"
 check_fail "diagnostic: missing input assembly" "no input assembly specified" \
   "$DOTNET" "$CSHARPC_DLL" --ilc -O
 check_fail "diagnostic: missing response file" "not found" \
   "$DOTNET" "$CSHARPC_DLL" --ilc @"$WORK/does-not-exist.rsp"
 
 cat > "$WORK/cyc-a.rsp" <<EOF
-@$WORK/cyc-b.rsp
+@$(native_path "$WORK/cyc-b.rsp")
 EOF
 cat > "$WORK/cyc-b.rsp" <<EOF
-@$WORK/cyc-a.rsp
+@$(native_path "$WORK/cyc-a.rsp")
 EOF
 check_fail "diagnostic: circular response file" "circular response file" \
   "$DOTNET" "$CSHARPC_DLL" @"$WORK/cyc-a.rsp"

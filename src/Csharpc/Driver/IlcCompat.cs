@@ -63,7 +63,10 @@ public static class IlcCompat
         if (IsIlcExecutableName(Environment.ProcessPath)) return true;
         if (Environment.GetCommandLineArgs() is [var arg0, ..] && IsIlcExecutableName(arg0)) return true;
         for (var i = 0; i < args.Count; i++)
+        {
+            if (args[i] == "--") break;
             if (args[i] == "--ilc") return true;
+        }
         return false;
     }
 
@@ -81,7 +84,7 @@ public static class IlcCompat
     /// <summary>
     /// Expands <c>@path/to/file.rsp</c> arguments (recursively) for both general CLI and <c>ilc</c> mode.
     /// </summary>
-    public static string[] ExpandResponseFiles(string[] args, bool ilcMode)
+    public static string[] ExpandResponseFiles(string[] args, ref bool ilcMode)
     {
         var result = new List<string>(args.Length);
         var active = new HashSet<string>(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
@@ -98,15 +101,17 @@ public static class IlcCompat
             if (!stopOptions && arg.StartsWith('@'))
             {
                 if (arg.Length == 1) throw Error("missing response file path after '@'", ilcMode);
-                ExpandFile(arg[1..], parentDir: null, active, result, ilcMode);
+                ExpandFile(arg[1..], parentDir: null, active, result, ref ilcMode);
                 continue;
             }
+            if (!stopOptions && !ilcMode && arg == "--ilc")
+                ilcMode = true;
             result.Add(arg);
         }
         return [.. result];
     }
 
-    private static void ExpandFile(string rawPath, string? parentDir, HashSet<string> active, List<string> output, bool ilcMode)
+    private static void ExpandFile(string rawPath, string? parentDir, HashSet<string> active, List<string> output, ref bool ilcMode)
     {
         var candidate = rawPath;
         if (!Path.IsPathRooted(candidate) && !File.Exists(candidate) && parentDir is not null)
@@ -141,9 +146,11 @@ public static class IlcCompat
                     if (!stopOptions && token.StartsWith('@'))
                     {
                         if (token.Length == 1) throw Error($"missing response file path after '@' in '{fullPath}'", ilcMode);
-                        ExpandFile(token[1..], dir, active, output, ilcMode);
+                        ExpandFile(token[1..], dir, active, output, ref ilcMode);
                         continue;
                     }
+                    if (!stopOptions && !ilcMode && token == "--ilc")
+                        ilcMode = true;
                     output.Add(token);
                 }
             }
@@ -162,8 +169,13 @@ public static class IlcCompat
         // without necessarily quoting paths that contain spaces (e.g. `-o:/dir with space/App.o` or `/dir with space/App.dll`).
         if (line[0] == '@')
         {
-            if (line.Length > 1 && line[1] != '"' && File.Exists(line[1..]))
-                return [line];
+            if (line.Length > 1 && line[1] != '"')
+            {
+                var raw = line[1..];
+                if (File.Exists(raw)
+                    || (!Path.IsPathRooted(raw) && Path.GetDirectoryName(filePath) is { Length: > 0 } dir && File.Exists(Path.Combine(dir, raw))))
+                    return [line];
+            }
             return SplitTokens(line, filePath, ilcMode: true);
         }
         if (line[0] != '-')
@@ -707,7 +719,12 @@ public static class IlcCompat
             if (token.Length == 0) continue;
 
             if (token == "optimistic") continue; // csharpc manages runtime ISA probing directly
-            if (token == "base") continue;
+            if (token == "base")
+            {
+                if (disabled) throw new InvalidOperationException($"instruction set '{raw}' cannot be disabled");
+                options.Cpu = isX64 ? "x86-64-v2" : "generic";
+                continue;
+            }
             if (token is "vectort128" or "vectort256" or "vectort512") continue;
 
             if (!disabled && token == "native")
@@ -803,6 +820,7 @@ public static class IlcCompat
             foreach (var f in mapped) features.Add(prefix + f);
         }
 
+        options.Cpu ??= isX64 ? "x86-64-v2" : "generic";
         if (features.Count > 0) options.Features = string.Join(',', features);
     }
 

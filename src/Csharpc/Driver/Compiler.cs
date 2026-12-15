@@ -114,7 +114,7 @@ public sealed class Compiler(CompilerOptions options)
         // Sanitizer builds link the instrumented runtime as objects (no runtime LTO). WebAssembly always
         // links it in, at every optimization level and for every output kind: exceptions and GC roots
         // are lowered over the whole program (ExceptionLowering, RootSpilling). In ilc object-emission mode
-        // (-o:app.o), runtime bitcode is also linked so downstream native linkers produce a complete binary.
+        // (-o:app.o), runtime bitcode is linked in, while .NET native shims are linked downstream and reported below.
         var runtimeLto = wasm || (options.RuntimeLto && options.Sanitize is null
             && ((options.Emit == EmitKind.Exe && options.OptLevel > 0) || (options.IlcMode && options.Emit == EmitKind.Obj)));
         if (runtimeLto)
@@ -236,7 +236,12 @@ public sealed class Compiler(CompilerOptions options)
                 case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;
                 case EmitKind.LlvmBc: module.WriteBitcode(output); break;
                 case EmitKind.Asm: target.Emit(module, output, LLVMCodeGenFileType.Assembly); break;
-                case EmitKind.Obj: target.Emit(module, output, LLVMCodeGenFileType.Object); break;
+                case EmitKind.Obj:
+                    target.Emit(module, output, LLVMCodeGenFileType.Object);
+                    var objLinkInputs = toolchain.ObjectLinkRequirements(target.Triple, ShimArchives(linkedShims, target.Triple), nativeLinkArguments);
+                    if (objLinkInputs.Count > 0)
+                        Console.Error.WriteLine($"csharpc: note: native link also requires: {string.Join(' ', objLinkInputs)}");
+                    break;
                 case EmitKind.Exe:
                     var obj = Path.Combine(tempDir!, "program.o");
                     List<string> objects = [];
