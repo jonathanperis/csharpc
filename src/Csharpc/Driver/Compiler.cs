@@ -215,8 +215,8 @@ public sealed class Compiler(CompilerOptions options)
             // The exports file (ILC's --exportsfile): the exports with default visibility, when they are to be exported dynamically
             // (--export-unmanaged-entrypoints, as NativeAOT's targets pass for NativeLib=Shared); a shared library always links
             // with one, so that nothing but its exports is in its dynamic symbol table.
-            var exportDynamic = options.ExportUnmanagedEntryPoints || (options.NativeLib == NativeLibKind.Shared && options.ExportsFile is null);
-            var exportsFile = options.ExportsFile ?? (options.NativeLib == NativeLibKind.Shared && options.Emit == EmitKind.Exe
+            var exportDynamic = options.ExportUnmanagedEntryPoints ?? (options.NativeLib == NativeLibKind.Shared && options.ExportsFile is null);
+            var exportsFile = options.ExportsFile ?? ((options.NativeLib == NativeLibKind.Shared || options.ExportUnmanagedEntryPoints == true) && options.Emit == EmitKind.Exe
                 ? Path.Combine(tempDir!, "program.exports") : null);
             if (exportsFile is not null)
                 // (A shared library's __managed__Main is exported too, as NativeAOT's targets add it for CustomNativeMain.)
@@ -358,6 +358,16 @@ public sealed class Compiler(CompilerOptions options)
             options.ExportsFile ??= root.ExportsFile;
             options.SplitInit |= root.CustomNativeMain;
             options.UnmanagedEntryPointAssemblies.AddRange(root.UnmanagedEntryPointsAssemblies);
+            if (ApplyProjectProperties(Path.GetFileName(project), root.ProjectDirectory, triple,
+                root.OptimizationPreference, root.InstructionSet, root.StackTraceSupport, root.StripSymbols,
+                root.FrameworkNativePath, root.AutoreleasePoolSupport, root.ExportUnmanagedEntrypoints,
+                projectSettings.RuntimeConfig) is { } propError)
+            {
+                exitCode = Fail(propError);
+                return null;
+            }
+            // Project default for IlcExportUnmanagedEntrypoints when NativeLib=Shared (Microsoft.NETCore.Native.targets).
+            if (options.NativeLib == NativeLibKind.Shared) options.ExportUnmanagedEntryPoints ??= true;
             if (!root.OutputType.Equals("Exe", StringComparison.OrdinalIgnoreCase) && !root.OutputType.Equals("WinExe", StringComparison.OrdinalIgnoreCase)
                 && options.Emit == EmitKind.Exe && options.NativeLib == NativeLibKind.None)
             {
@@ -421,6 +431,20 @@ public sealed class Compiler(CompilerOptions options)
                 AssemblyVersion = options.Inputs.Count > 0 ? ProjectLoader.FileBasedAssemblyVersion(options.Inputs[0]) : "1.0.0.0",
                 AssemblyInfo = options.Inputs.Count > 0 ? ProjectLoader.FileBasedAssemblyInfo(options.Inputs[0], options.Configuration) : null,
             };
+            if (options.Inputs.Count > 0)
+            {
+                var entryPath = Path.GetFullPath(options.Inputs[0]);
+                var fileProps = ProjectLoader.FileBasedProperties(entryPath);
+                string? FileProp(string name) => fileProps.TryGetValue(name, out var v) && v.Length > 0 ? v.Trim() : null;
+                if (ApplyProjectProperties(Path.GetFileName(entryPath), Path.GetDirectoryName(entryPath)!, triple,
+                    FileProp("OptimizationPreference"), FileProp("IlcInstructionSet"), FileProp("StackTraceSupport"),
+                    FileProp("StripSymbols"), FileProp("IlcFrameworkNativePath"), FileProp("AutoreleasePoolSupport"),
+                    FileProp("IlcExportUnmanagedEntrypoints"), settings.RuntimeConfig) is { } filePropError)
+                {
+                    exitCode = Fail(filePropError);
+                    return null;
+                }
+            }
         }
         // NativeLib (docs/04-runtime.md, "Native hosting"): a static archive when the output is named like one.
         if (options.NativeLib == NativeLibKind.Shared && options.Output is { } named
@@ -446,6 +470,8 @@ public sealed class Compiler(CompilerOptions options)
             exitCode = Fail(UseSystemResourceKeysUnsupported);
             return null;
         }
+        if (SwitchValue(settings.RuntimeConfig, "System.Diagnostics.StackTrace.IsSupported") == false)
+            options.StackTraces ??= false;
         settings = settings with { RuntimeConfig = WithAotFeatureDefaults(settings.RuntimeConfig) };
         options.RuntimeEvents = FrameworkIl.DefaultEventSourcesOn(settings.RuntimeConfig);
         if (options.SharedFrameworks.Count > 0)
@@ -559,7 +585,7 @@ public sealed class Compiler(CompilerOptions options)
                 1 => LLVMCodeGenOptLevel.Less,
                 3 => LLVMCodeGenOptLevel.Aggressive,
                 _ => LLVMCodeGenOptLevel.Default,
-            }, options.Cpu, options.Features);
+            }, options.Cpu, options.Features, options.OptimisticIsa);
             // x86-64 returns a struct's third and later float members on the x87 stack, which quiets signalling NaNs (#619).
             llvm.AvoidX87Returns = target.IsX86_64;
             module = new LlvmModule(llvm, mainProgram?.Name ?? compilation.AssemblyName ?? "program");
@@ -587,20 +613,23 @@ public sealed class Compiler(CompilerOptions options)
             }
             // Stack traces cost a landing pad per call site: only for programs that can look at one.
             StackTraceInfo? stackTraces = null;
-            if (mainIl is not null)
+            if (options.StackTraces != false)
             {
-                // The program as IL: names from its metadata, lines from the PDB csc wrote beside it.
-                if (options.StackTraces || StackTraceInfo.IlMayObserve(mainIl.Reader))
+                if (mainIl is not null)
                 {
-                    stackTraces = new StackTraceInfo(mainIl);
-                    Phase($"stack-trace metadata (IL + PDB, {(stackTraces.HasPdb ? "ok" : "no PDB")})");
+                    // The program as IL: names from its metadata, lines from the PDB csc wrote beside it.
+                    if (options.StackTraces == true || StackTraceInfo.IlMayObserve(mainIl.Reader))
+                    {
+                        stackTraces = new StackTraceInfo(mainIl);
+                        Phase($"stack-trace metadata (IL + PDB, {(stackTraces.HasPdb ? "ok" : "no PDB")})");
+                    }
                 }
-            }
-            else if (options.StackTraces || StackTraceInfo.FindObservation(compilation) is not null)
-            {
-                var symbols = settings.Symbols ?? new DebugSymbolSettings { Optimize = options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase) };
-                stackTraces = new StackTraceInfo(compilation, symbols);
-                Phase($"stack-trace metadata (emit + PDB, {(stackTraces.HasPdb ? "ok" : "failed")})");
+                else if (options.StackTraces == true || StackTraceInfo.FindObservation(compilation) is not null)
+                {
+                    var symbols = settings.Symbols ?? new DebugSymbolSettings { Optimize = options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase) };
+                    stackTraces = new StackTraceInfo(compilation, symbols);
+                    Phase($"stack-trace metadata (emit + PDB, {(stackTraces.HasPdb ? "ok" : "failed")})");
+                }
             }
             // DirectPInvoke entries, and the files that satisfy them (NativeLibrary items, and static archives among the packages'
             // native assets named like a DirectPInvoke library: lib<name>.a, <name>.a, <name>.lib).
@@ -628,6 +657,7 @@ public sealed class Compiler(CompilerOptions options)
             {
                 DirectPInvokes = directPInvokes,
                 StackTraces = stackTraces,
+                StackTracesDisabled = options.StackTraces == false,
                 SharedGenerics = options.SharedGenerics,
                 ProgramCompilation = mainIl is null ? compilation : null,
                 SourceOptimized = settings.Symbols?.Optimize ?? options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase),
@@ -723,6 +753,75 @@ public sealed class Compiler(CompilerOptions options)
             llvm?.Dispose();
         }
     }
+
+    private string? ApplyProjectProperties(
+        string sourceName,
+        string baseDirectory,
+        string triple,
+        string? optimizationPreference,
+        string? instructionSet,
+        string? stackTraceSupport,
+        string? stripSymbols,
+        string? frameworkNativePath,
+        string? autoreleasePoolSupport,
+        string? exportUnmanagedEntrypoints,
+        IReadOnlyList<KeyValuePair<string, string>> runtimeConfig)
+    {
+        if (optimizationPreference is { Length: > 0 })
+        {
+            if (optimizationPreference.Equals("Size", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!options.OptLevelExplicit) { options.OptLevel = 2; options.SizeLevel = 1; }
+            }
+            else if (optimizationPreference.Equals("Speed", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!options.OptLevelExplicit) { options.OptLevel = 2; options.SizeLevel = 0; }
+            }
+            else
+                return $"'{sourceName}': OptimizationPreference={optimizationPreference}; expected Size or Speed";
+        }
+        if (!TryParseBoolProperty(sourceName, "StripSymbols", stripSymbols, out var strip, out var boolError)) return boolError;
+        options.Strip ??= strip;
+        if (!TryParseBoolProperty(sourceName, "StackTraceSupport", stackTraceSupport, out var stackTrace, out boolError)) return boolError;
+        if (stackTrace == false || SwitchValue(runtimeConfig, "System.Diagnostics.StackTrace.IsSupported") == false)
+            options.StackTraces ??= false;
+        if (!TryParseBoolProperty(sourceName, "AutoreleasePoolSupport", autoreleasePoolSupport, out _, out boolError)) return boolError;
+        if (!TryParseBoolProperty(sourceName, "IlcExportUnmanagedEntrypoints", exportUnmanagedEntrypoints, out var exportEntrypoints, out boolError)) return boolError;
+        if (exportEntrypoints is { } explicitExport) options.ExportUnmanagedEntryPoints ??= explicitExport;
+        if (options.FrameworkNativePath is null && frameworkNativePath is { Length: > 0 })
+        {
+            var resolvedNativePath = Path.GetFullPath(frameworkNativePath, baseDirectory);
+            if (!Directory.Exists(resolvedNativePath))
+                return $"IlcFrameworkNativePath: directory '{resolvedNativePath}' not found";
+            options.FrameworkNativePath = resolvedNativePath;
+            NativeAotPack.FrameworkNativePath = resolvedNativePath;
+        }
+        if (instructionSet is { Length: > 0 } && options.Cpu is null)
+        {
+            if (!InstructionSet.TryResolve(instructionSet, triple, out var cpu, out var features, out var optimistic, out var isaError))
+                return isaError;
+            options.Cpu = cpu;
+            if (options.Features is null)
+            {
+                options.Features = features;
+                options.OptimisticIsa = optimistic;
+            }
+        }
+        return null;
+    }
+
+    private static bool TryParseBoolProperty(string sourceName, string name, string? raw, out bool? value, out string? error)
+    {
+        value = null;
+        error = null;
+        if (raw is not { Length: > 0 }) return true;
+        if (bool.TryParse(raw, out var parsed)) { value = parsed; return true; }
+        error = $"'{sourceName}': {name}={raw}; expected true or false";
+        return false;
+    }
+
+    private static bool? SwitchValue(IEnumerable<KeyValuePair<string, string>> runtimeConfig, string key) =>
+        runtimeConfig.LastOrDefault(kv => kv.Key == key).Value is { } value && bool.TryParse(value, out var flag) ? flag : null;
 
     /// <summary>"Assembly" or "Assembly,HIDDEN" (ILC's --generateunmanagedentrypoints value).</summary>
     private static (string Assembly, bool Hidden) ParseEntryPointAssembly(string value)

@@ -309,6 +309,244 @@ else
   else echo "FAIL DirectPInvoke: could not build the native library"; fail=$((fail+1)); fi
 fi
 
+# NativeAOT MSBuild properties (#913, docs/08-drop-in.md): OptimizationPreference, IlcInstructionSet, StackTraceSupport,
+# StripSymbols, IlcFrameworkNativePath, AutoreleasePoolSupport, and IlcExportUnmanagedEntrypoints (with explicit CLI winning).
+naot="$WORK/naot"; rm -rf "$naot"; cp -r "$ROOT/tests/projects/nativeaot" "$naot"; find "$naot" -name bin -o -name obj | xargs rm -rf
+file_size() { wc -c < "$1" | tr -d '[:space:]'; }
+has_debug_symtab() {
+  if ! command -v nm > /dev/null; then return 0; fi
+  local pat=' [Tt] '; [[ $HOST_OS == macos ]] && pat=' t '
+  nm "$1" 2>/dev/null | awk -v p="$pat" '$0 ~ p {found=1} END {exit !found}'
+}
+check_contains() { # name file pattern
+  if grep -qF -- "$3" "$2"; then echo "PASS $1"; pass=$((pass+1));
+  else echo "FAIL $1 (missing: $3)"; sed 's/^/     /' "$2" | head -20; fail=$((fail+1)); fi
+}
+
+if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -o "$naot/props-def/" > "$WORK/log" 2>&1; then
+  "$naot/props-def/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-def"
+  check_contains "NativeAOT props defaults: StackTraceSupport=false disables stack traces" "$naot/out-def" "has_trace=False"
+  check_contains "NativeAOT props defaults: StackTraceSupport=false disables ToString frames" "$naot/out-def" "tostr_has_at=False"
+  check_contains "NativeAOT props defaults: StackTraceSupport=false sets stack trace switch" "$naot/out-def" "stack_switch=True:False"
+  check_contains "NativeAOT props defaults: AutoreleasePoolSupport=true sets switch" "$naot/out-def" "arp_switch=True:True"
+  if grep -q "CSLLVM0006" "$WORK/log"; then echo "FAIL NativeAOT props defaults: StackTraceSupport=false still emitted CSLLVM0006"; fail=$((fail+1));
+  else echo "PASS NativeAOT props defaults: StackTraceSupport=false suppresses CSLLVM0006"; pass=$((pass+1)); fi
+  if ! command -v nm > /dev/null; then echo "SKIP StripSymbols nm check: no nm";
+  elif has_debug_symtab "$naot/props-def/PropsApp$EXE_SUFFIX"; then echo "PASS StripSymbols=false: symbol table preserved"; pass=$((pass+1));
+  else echo "FAIL StripSymbols=false: symbol table was stripped"; fail=$((fail+1)); fi
+else echo "FAIL NativeAOT PropsApp default compile"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+
+if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:StripSymbols=true -o "$naot/size-bin/" > "$WORK/log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:OptimizationPreference=Speed -p:StripSymbols=true -o "$naot/speed-bin/" >> "$WORK/log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:StackTraceSupport=true -p:StripSymbols=true -o "$naot/trace-bin/" >> "$WORK/log" 2>&1; then
+  sz_props=$(file_size "$naot/props-def/PropsApp$EXE_SUFFIX")
+  sz_size=$(file_size "$naot/size-bin/PropsApp$EXE_SUFFIX")
+  sz_speed=$(file_size "$naot/speed-bin/PropsApp$EXE_SUFFIX")
+  sz_trace=$(file_size "$naot/trace-bin/PropsApp$EXE_SUFFIX")
+  if [[ $sz_size -lt $sz_props ]] && (! command -v nm > /dev/null || ! has_debug_symtab "$naot/size-bin/PropsApp$EXE_SUFFIX"); then
+    echo "PASS StripSymbols=true: smaller binary ($sz_size < $sz_props) and symbol table stripped"; pass=$((pass+1));
+  else echo "FAIL StripSymbols=true: size=$sz_size vs unstripped=$sz_props"; fail=$((fail+1)); fi
+  if [[ $sz_size -lt $sz_speed ]]; then echo "PASS OptimizationPreference=Size: smaller than Speed ($sz_size < $sz_speed)"; pass=$((pass+1));
+  else echo "FAIL OptimizationPreference=Size: size=$sz_size vs speed=$sz_speed"; fail=$((fail+1)); fi
+  if [[ $sz_size -lt $sz_trace ]]; then echo "PASS StackTraceSupport=false: smaller than StackTraceSupport=true ($sz_size < $sz_trace)"; pass=$((pass+1));
+  else echo "FAIL StackTraceSupport=false: size=$sz_size vs trace=$sz_trace"; fail=$((fail+1)); fi
+  "$naot/trace-bin/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-trace"
+  check_contains "StackTraceSupport=true: captures stack trace" "$naot/out-trace" "trace_has_method=True"
+  check_contains "StackTraceSupport=true: formats ToString frames" "$naot/out-trace" "tostr_has_at=True"
+else echo "FAIL NativeAOT PropsApp size/trace comparisons"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+
+# Explicit CLI flags override .csproj defaults (--strip, --stack-traces, -O2, --cpu).
+"$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" --emit llvm-ir -o "$naot/size.ll" > "$WORK/log" 2>&1
+"$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -O2 --emit llvm-ir -o "$naot/o2.ll" >> "$WORK/log" 2>&1
+optsize_sz=$(grep -c "optsize" "$naot/size.ll" || true)
+optsize_o2=$(grep -c "optsize" "$naot/o2.ll" || true)
+if [[ $optsize_sz -gt $optsize_o2 ]]; then echo "PASS OptimizationPreference=Size IR has optsize ($optsize_sz > $optsize_o2); CLI -O2 overrides"; pass=$((pass+1));
+else echo "FAIL OptimizationPreference=Size IR optsize ($optsize_sz vs $optsize_o2)"; fail=$((fail+1)); fi
+
+ovr_cpu=(--cpu generic); [[ $TARGET_ARCH == x86-64 ]] && ovr_cpu=(-p:IlcInstructionSet=x86-64-v3 --cpu x86-64-v2)
+if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" --strip --stack-traces -O2 -p:AutoreleasePoolSupport=false "${ovr_cpu[@]}" -o "$naot/ovr-bin/" > "$WORK/log" 2>&1; then
+  "$naot/ovr-bin/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-ovr"
+  check_contains "CLI --stack-traces overrides StackTraceSupport=false" "$naot/out-ovr" "trace_has_method=True"
+  check_contains "AutoreleasePoolSupport=false overrides default switch" "$naot/out-ovr" "arp_switch=True:False"
+  if [[ $TARGET_ARCH == x86-64 ]]; then
+    check_contains "CLI --cpu x86-64-v2 overrides IlcInstructionSet=x86-64-v3" "$naot/out-ovr" "fma_est=0"
+  fi
+  if command -v nm > /dev/null && ! has_debug_symtab "$naot/ovr-bin/PropsApp$EXE_SUFFIX"; then
+    echo "PASS CLI --strip overrides StripSymbols=false"; pass=$((pass+1));
+  elif ! command -v nm > /dev/null; then :; else echo "FAIL CLI --strip did not strip"; fail=$((fail+1)); fi
+else echo "FAIL CLI override compile"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+
+# IL input with runtimeconfig StackTraceSupport switch disables stack trace metadata cleanly (no CSLLVM0006).
+if (cd "$naot/PropsApp" && "$DOTNET" build -c Release -v quiet > "$WORK/log" 2>&1); then
+  cat > "$naot/PropsApp/bin/Release/net11.0/PropsApp.runtimeconfig.json" <<'JSON'
+{
+  "runtimeOptions": {
+    "tfm": "net11.0",
+    "configProperties": {
+      "System.Diagnostics.StackTrace.IsSupported": false,
+      "System.Threading.Thread.EnableAutoreleasePool": true
+    }
+  }
+}
+JSON
+  if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/bin/Release/net11.0/PropsApp.dll" -o "$naot/il-props/" > "$WORK/log" 2>&1; then
+    if grep -q "CSLLVM0006" "$WORK/log"; then echo "FAIL IL StackTraceSupport=false emitted CSLLVM0006"; fail=$((fail+1));
+    else echo "PASS IL StackTraceSupport=false suppresses CSLLVM0006"; pass=$((pass+1)); fi
+    "$naot/il-props/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-il"
+    check_contains "IL runtimeconfig disables stack traces" "$naot/out-il" "has_trace=False"
+    check_contains "IL runtimeconfig enables AutoreleasePool switch" "$naot/out-il" "arp_switch=True:True"
+  else echo "FAIL IL StackTraceSupport=false compile"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+fi
+
+# IlcInstructionSet: valid combinations, cross-target codegen, and explicit diagnostics on invalid tokens.
+if [[ $TARGET_ARCH == x86-64 ]]; then
+  if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet=x86-64-v3 -o "$naot/isa-v3/" > "$WORK/log" 2>&1 \
+     && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet="x86-64-v3%2C-avx2" -o "$naot/isa-v3noavx2/" >> "$WORK/log" 2>&1 \
+     && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet=avx -o "$naot/isa-avx/" >> "$WORK/log" 2>&1 \
+     && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet="base%2C-optimistic%2C-sse42%2C-popcnt" -o "$naot/isa-base/" >> "$WORK/log" 2>&1; then
+    "$naot/isa-v3/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-v3"
+    "$naot/isa-v3noavx2/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-v3noavx2"
+    "$naot/isa-avx/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-avx"
+    "$naot/isa-base/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-base"
+    check_contains "IlcInstructionSet=x86-64-v3 enables FMA" "$naot/out-v3" "fma_est=1.4210855E-14"
+    check_contains "IlcInstructionSet=x86-64-v3,-avx2 preserves FMA" "$naot/out-v3noavx2" "fma_est=1.4210855E-14"
+    check_contains "IlcInstructionSet=avx keeps MultiplyAddEstimate unfused" "$naot/out-avx" "fma_est=0"
+    check_contains "IlcInstructionSet=base,-optimistic disables optimistic Aes" "$naot/out-base" "aes=False"
+    check_contains "IlcInstructionSet=base,-optimistic,-sse42,-popcnt disables Sse42" "$naot/out-base" "sse42=False"
+    check_contains "IlcInstructionSet=base,-optimistic,-sse42,-popcnt disables Popcnt" "$naot/out-base" "popcnt=False"
+  else echo "FAIL IlcInstructionSet x86-64 variants"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+fi
+for isa_case in "x86_64-pc-linux-gnu:avx%2Cfma%2Cbmi%2Cbmi2%2Clzcnt%2Cpopcnt%2Csse41%2Csse42%2Caes%2Cpclmul" \
+                "x86_64-pc-linux-gnu:avx512" \
+                "aarch64-unknown-linux-gnu:neon%2Ccrypto%2Clse%2Csve"; do
+  t="${isa_case%%:*}"; s="${isa_case#*:}"
+  if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -O0 --target "$t" -p:IlcInstructionSet="$s" --emit asm -o "$naot/isa-$t.s" > "$WORK/log" 2>&1; then
+    echo "PASS IlcInstructionSet valid cross/list target ($t: ${s//%2C/,})"; pass=$((pass+1));
+  else echo "FAIL IlcInstructionSet valid target ($t: ${s//%2C/,})"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+done
+for bad_case in "x86_64-pc-linux-gnu:bogus_isa" "x86_64-pc-linux-gnu:sve" "aarch64-unknown-linux-gnu:avx2"; do
+  t="${bad_case%%:*}"; s="${bad_case#*:}"
+  "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -O0 --target "$t" -p:IlcInstructionSet="$s" --emit llvm-ir -o "$naot/bad-$s.ll" > "$WORK/log" 2>&1; code=$?
+  if [[ $code == 1 ]] && grep -q "IlcInstructionSet: unrecognized instruction set '$s'" "$WORK/log"; then
+    echo "PASS IlcInstructionSet rejects '$s' on $t with diagnostic"; pass=$((pass+1));
+  else echo "FAIL IlcInstructionSet invalid '$s' on $t (exit $code)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+done
+
+# UseCsharpc=true and PublishCsharpc=true (Csharpc.Sdk.targets property forwarding including comma escaping in .csproj).
+cp -r "$naot/PropsApp" "$naot/PropsMsbuild"
+msbuild_isa="neon,crypto"; [[ $TARGET_ARCH == x86-64 ]] && msbuild_isa="avx,fma"
+perl -0777 -i -pe "s#</PropertyGroup>#  <IlcInstructionSet>$msbuild_isa</IlcInstructionSet>\n  </PropertyGroup>#" "$naot/PropsMsbuild/PropsApp.csproj"
+if "$DOTNET" build "$naot/PropsMsbuild/PropsApp.csproj" -c Release -p:UseCsharpc=true \
+     "-p:CustomAfterMicrosoftCommonTargets=$TARGETS" "-p:CsharpcCompilerPath=$CSHARPC_DLL" > "$WORK/log" 2>&1; then
+  "$naot/PropsMsbuild/bin/Release/net11.0/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-use"
+  check_contains "UseCsharpc=true: forwards StackTraceSupport=false" "$naot/out-use" "has_trace=False"
+  check_contains "UseCsharpc=true: forwards AutoreleasePoolSupport=true" "$naot/out-use" "arp_switch=True:True"
+  [[ $TARGET_ARCH == x86-64 ]] && check_contains "UseCsharpc=true: forwards comma-separated IlcInstructionSet" "$naot/out-use" "fma_est=1.4210855E-14"
+else echo "FAIL UseCsharpc=true with NativeAOT props"; grep -E "error" "$WORK/log" | head | sed 's/^/     /'; fail=$((fail+1)); fi
+
+find "$naot/PropsMsbuild" -name bin -o -name obj | xargs rm -rf
+if (cd "$naot/PropsMsbuild" && "$DOTNET" publish -c Release -p:PublishCsharpc=true \
+      "-p:CustomAfterMicrosoftCommonTargets=$TARGETS" "-p:CsharpcCompilerPath=$CSHARPC_DLL" -o "$naot/props-pub" > "$WORK/log" 2>&1); then
+  "$naot/props-pub/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-pub"
+  check_contains "PublishCsharpc=true: forwards StackTraceSupport=false" "$naot/out-pub" "has_trace=False"
+  check_contains "PublishCsharpc=true: forwards AutoreleasePoolSupport=true" "$naot/out-pub" "arp_switch=True:True"
+  [[ $TARGET_ARCH == x86-64 ]] && check_contains "PublishCsharpc=true: forwards comma-separated IlcInstructionSet" "$naot/out-pub" "fma_est=1.4210855E-14"
+  if ! command -v nm > /dev/null || has_debug_symtab "$naot/props-pub/PropsApp$EXE_SUFFIX"; then
+    echo "PASS PublishCsharpc=true: forwards StripSymbols=false"; pass=$((pass+1));
+  else echo "FAIL PublishCsharpc=true: symbols were stripped"; fail=$((fail+1)); fi
+else echo "FAIL PublishCsharpc=true with NativeAOT props"; grep -E "error" "$WORK/log" | head | sed 's/^/     /'; fail=$((fail+1)); fi
+
+# IlcExportUnmanagedEntrypoints (NativeLib=Shared defaults true; false suppresses; CLI and Exe forwarding).
+if [[ $HOST_OS == linux ]]; then
+  if "$DOTNET" "$CSHARPC_DLL" "$naot/ExportsPropsLib/ExportsPropsLib.csproj" -o "$naot/lib-def/" > "$WORK/log" 2>&1 \
+     && nm -D --defined-only "$naot/lib-def/libExportsPropsLib.so" | grep -qE ' props_lib_add(@|$)'; then
+    echo "PASS IlcExportUnmanagedEntrypoints: NativeLib=Shared exports by default"; pass=$((pass+1));
+  else echo "FAIL IlcExportUnmanagedEntrypoints default on NativeLib=Shared"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+  if "$DOTNET" "$CSHARPC_DLL" "$naot/ExportsPropsLib/ExportsPropsLib.csproj" -p:IlcExportUnmanagedEntrypoints=false -o "$naot/lib-no/" > "$WORK/log" 2>&1 \
+     && ! nm -D --defined-only "$naot/lib-no/libExportsPropsLib.so" | grep -qE ' props_lib_add(@|$)'; then
+    echo "PASS IlcExportUnmanagedEntrypoints=false hides NativeLib=Shared exports"; pass=$((pass+1));
+  else echo "FAIL IlcExportUnmanagedEntrypoints=false"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+  if "$DOTNET" "$CSHARPC_DLL" "$naot/ExportsPropsLib/ExportsPropsLib.csproj" -p:IlcExportUnmanagedEntrypoints=false --export-unmanaged-entrypoints -o "$naot/lib-cli/" > "$WORK/log" 2>&1 \
+     && nm -D --defined-only "$naot/lib-cli/libExportsPropsLib.so" | grep -qE ' props_lib_add(@|$)'; then
+    echo "PASS CLI --export-unmanaged-entrypoints overrides IlcExportUnmanagedEntrypoints=false"; pass=$((pass+1));
+  else echo "FAIL CLI --export-unmanaged-entrypoints override"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+  if (cd "$naot/ExportsPropsLib" && "$DOTNET" publish -c Release -p:PublishCsharpc=true -p:IlcExportUnmanagedEntrypoints=false \
+        "-p:CustomAfterMicrosoftCommonTargets=$TARGETS" "-p:CsharpcCompilerPath=$CSHARPC_DLL" -o "$naot/lib-pub" > "$WORK/log" 2>&1) \
+     && [[ -f "$naot/lib-pub/libExportsPropsLib.so" ]] && ! nm -D --defined-only "$naot/lib-pub/libExportsPropsLib.so" | grep -qE ' props_lib_add(@|$)'; then
+    echo "PASS PublishCsharpc=true forwards IlcExportUnmanagedEntrypoints=false"; pass=$((pass+1));
+  else echo "FAIL PublishCsharpc=true IlcExportUnmanagedEntrypoints=false"; grep -E "error" "$WORK/log" | head | sed 's/^/     /'; fail=$((fail+1)); fi
+  if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" --generateunmanagedentrypoints:PropsApp -o "$naot/exe-noexp/" > "$WORK/log" 2>&1 \
+     && ! nm -D --defined-only "$naot/exe-noexp/PropsApp" | grep -qE ' props_custom_entry(@|$)' \
+     && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" --generateunmanagedentrypoints:PropsApp -p:IlcExportUnmanagedEntrypoints=true -o "$naot/exe-exp/" >> "$WORK/log" 2>&1 \
+     && nm -D --defined-only "$naot/exe-exp/PropsApp" | grep -qE ' props_custom_entry(@|$)'; then
+    echo "PASS IlcExportUnmanagedEntrypoints=true exports Exe entry point"; pass=$((pass+1));
+  else echo "FAIL IlcExportUnmanagedEntrypoints=true on Exe"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+fi
+
+# IlcFrameworkNativePath: links native shims from the project property (and PublishCsharpc forwarding), with CLI override.
+if [[ $HOST_OS == windows ]] || ! command -v clang > /dev/null || ! command -v ar > /dev/null; then
+  echo "SKIP IlcFrameworkNativePath: not tested on Windows or without clang/ar"
+else
+  fn_shims="$naot/shims"; mkdir -p "$fn_shims"
+  clang -fPIC -O2 -c "$ROOT/tests/framework-native/shim.c" -o "$naot/shim.o" \
+    && ar rcs "$fn_shims/libSystem.IO.Compression.Native.a" "$naot/shim.o"
+  for a in libbrotlienc.a libbrotlidec.a libbrotlicommon.a libz.a libzstd.a; do
+    printf 'int _csharpc_fn_stub_%s;\n' "${a//[^a-zA-Z0-9]/_}" | clang -fPIC -O2 -x c -c - -o "$naot/$a.o" && ar rcs "$fn_shims/$a" "$naot/$a.o"
+  done
+  if [[ $HOST_OS == macos ]]; then
+    pack_dir="$(find "${NUGET_PACKAGES:-$HOME/.nuget/packages}/microsoft.netcore.app.runtime.nativeaot.osx-arm64" -path '*/runtimes/osx-arm64/native' -type d 2>/dev/null | sort | tail -1)"
+    for extra in libSystem.Security.Cryptography.Native.Apple.a libSystem.Native.a libaotminipal.a; do
+      [[ -n "$pack_dir" && -f "$pack_dir/$extra" ]] && cp "$pack_dir/$extra" "$fn_shims/"
+    done
+  fi
+  (cd "$naot/FrameworkNativeApp" && "$DOTNET" run -v quiet 2>/dev/null) > "$naot/fn.expected" \
+    || { echo "FAIL IlcFrameworkNativePath: dotnet run failed"; fail=$((fail+1)); }
+  rm -rf "$naot/FrameworkNativeApp/bin" "$naot/FrameworkNativeApp/obj"
+  if "$DOTNET" "$CSHARPC_DLL" "$naot/FrameworkNativeApp/FrameworkNativeApp.csproj" -p:TestShimDir="$fn_shims" -o "$naot/fn-cli/" > "$WORK/log" 2>&1; then
+    "$naot/fn-cli/FrameworkNativeApp$EXE_SUFFIX" > "$naot/fn.actual" 2>&1
+    check "IlcFrameworkNativePath: csharpc <project> links shims from directory" "$naot/fn.expected" "$naot/fn.actual"
+  else echo "FAIL IlcFrameworkNativePath: csharpc <project>"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+  if (cd "$naot/FrameworkNativeApp" && "$DOTNET" publish -c Release -p:PublishCsharpc=true "-p:TestShimDir=$fn_shims/" \
+        "-p:CustomAfterMicrosoftCommonTargets=$TARGETS" "-p:CsharpcCompilerPath=$CSHARPC_DLL" -o "$naot/fn-pub" > "$WORK/log" 2>&1); then
+    "$naot/fn-pub/FrameworkNativeApp$EXE_SUFFIX" > "$naot/fn.actual" 2>&1
+    check "IlcFrameworkNativePath: PublishCsharpc=true forwards trailing-slash path" "$naot/fn.expected" "$naot/fn.actual"
+  else echo "FAIL IlcFrameworkNativePath: PublishCsharpc=true"; grep -E "error" "$WORK/log" | head | sed 's/^/     /'; fail=$((fail+1)); fi
+  "$DOTNET" "$CSHARPC_DLL" "$naot/FrameworkNativeApp/FrameworkNativeApp.csproj" -p:TestShimDir="$fn_shims" --framework-native-path "$naot/missing-shims" -o "$naot/fn-err/" > "$WORK/log" 2>&1; code=$?
+  if [[ $code == 1 ]] && grep -q -- "--framework-native-path: directory '.*missing-shims' not found" "$WORK/log"; then
+    echo "PASS IlcFrameworkNativePath: CLI --framework-native-path wins and validates directory"; pass=$((pass+1));
+  else echo "FAIL IlcFrameworkNativePath CLI override (exit $code)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+fi
+
+# File-based #:property directives for NativeAOT properties.
+cat > "$naot/file_props.cs" <<CS
+#:property OptimizationPreference=Size
+#:property StackTraceSupport=false
+#:property StripSymbols=false
+#:property AutoreleasePoolSupport=true
+$([[ $TARGET_ARCH == x86-64 ]] && echo "#:property IlcInstructionSet=avx")
+using System;
+using System.Runtime.CompilerServices;
+Console.WriteLine($"stack_switch={AppContext.TryGetSwitch("System.Diagnostics.StackTrace.IsSupported", out var s)}:{s}");
+Console.WriteLine($"arp_switch={AppContext.TryGetSwitch("System.Threading.Thread.EnableAutoreleasePool", out var a)}:{a}");
+try { Fail(); } catch (InvalidOperationException ex) { Console.WriteLine($"has_trace={ex.StackTrace != null}"); }
+float f = 1f + (1f / (1 << 23)); float c = -(1f + (1f / (1 << 22)));
+Console.WriteLine($"fma_est={float.MultiplyAddEstimate(f, f, c)}");
+[MethodImpl(MethodImplOptions.NoInlining)] static void Fail() => throw new InvalidOperationException("file-prop");
+CS
+if "$DOTNET" "$CSHARPC_DLL" "$naot/file_props.cs" -o "$naot/file-props/" > "$WORK/log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" "$naot/file_props.cs" --emit llvm-ir -o "$naot/file-props.ll" >> "$WORK/log" 2>&1; then
+  "$naot/file-props/file_props$EXE_SUFFIX" | tr -d '\r' > "$naot/out-file"
+  check_contains "#:property StackTraceSupport=false disables traces" "$naot/out-file" "has_trace=False"
+  check_contains "#:property AutoreleasePoolSupport=true sets switch" "$naot/out-file" "arp_switch=True:True"
+  [[ $TARGET_ARCH == x86-64 ]] && check_contains "#:property IlcInstructionSet=avx keeps unfused FMA" "$naot/out-file" "fma_est=0"
+  if [[ $(grep -c "optsize" "$naot/file-props.ll" || true) -gt $optsize_o2 ]]; then
+    echo "PASS #:property OptimizationPreference=Size sets optsize"; pass=$((pass+1));
+  else echo "FAIL #:property OptimizationPreference=Size missing optsize"; fail=$((fail+1)); fi
+  if ! command -v nm > /dev/null || has_debug_symtab "$naot/file-props/file_props$EXE_SUFFIX"; then
+    echo "PASS #:property StripSymbols=false preserves symbols"; pass=$((pass+1));
+  else echo "FAIL #:property StripSymbols=false stripped symbols"; fail=$((fail+1)); fi
+else echo "FAIL #:property NativeAOT directives"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

@@ -28,6 +28,7 @@ public sealed partial class FunctionCodeGen
 
     private static bool s_isaX86, s_isaArm64, s_isaDarwin;
     private static HashSet<string> s_isaX86Static = [];
+    private static Dictionary<string, IsaSupport> s_isaRuntimeOverride = new(StringComparer.Ordinal);
 
     /// <summary>The bit of <c>csrt_x86_isa()</c> for the classes NativeAOT tests at run time.</summary>
     private static int X86RuntimeIsaBit(string isa) => isa switch { "Aes" or "Pclmulqdq" => 1, "Gfni" => 2, "X86Serialize" => 4, _ => 0 };
@@ -49,6 +50,20 @@ public sealed partial class FunctionCodeGen
             .. target.HasX86Feature("sse4.2") ? ["Sse42"] : Array.Empty<string>(),
             .. target.HasX86Feature("popcnt") ? ["Popcnt"] : Array.Empty<string>(),
         ];
+        s_isaRuntimeOverride = [];
+        if (!target.HasExplicitCpuOrFeatures) return;
+        (string Isa, string Feature)[] pairs = s_isaX86
+            ? [("Aes", "aes"), ("Pclmulqdq", "pclmul"), ("Gfni", "gfni"), ("X86Serialize", "serialize")]
+            : s_isaArm64
+                ? [("Aes", "aes"), ("Crc32", "crc"), ("Dp", "dotprod"), ("Rdm", "rdm"), ("Sha1", "sha2"), ("Sha256", "sha2")]
+                : [];
+        foreach (var (isa, feature) in pairs)
+        {
+            if (target.ExplicitFeatureState(feature) is { } explicitState)
+                s_isaRuntimeOverride[isa] = explicitState ? IsaSupport.Yes : IsaSupport.No;
+            else if (!target.OptimisticIsa && !(s_isaArm64 && s_isaDarwin && isa is "Crc32" or "Dp" or "Rdm"))
+                s_isaRuntimeOverride[isa] = IsaSupport.No;
+        }
     }
 
     /// <summary>The outermost class of an ISA class (Sse2 for Sse2.X64) and whether no nested class other than X64 (Arm64) is in between.</summary>
@@ -72,10 +87,12 @@ public sealed partial class FunctionCodeGen
         var (isa, onlyX64) = IsaOf(type);
         if (s_isaArm64)
             return !onlyX64 ? IsaSupport.No
+                : s_isaRuntimeOverride.TryGetValue(isa, out var armOverride) ? armOverride
                 : isa is "AdvSimd" or "ArmBase" || s_isaDarwin && isa is "Crc32" or "Dp" or "Rdm" ? IsaSupport.Yes
                 : Arm64RuntimeIsaBit(isa) != 0 ? IsaSupport.AtRunTime : IsaSupport.No;
         if (!onlyX64) return IsaSupport.No; // VL / V256 / V512: AVX-encoded
         if (s_isaX86Static.Contains(isa)) return IsaSupport.Yes;
+        if (s_isaRuntimeOverride.TryGetValue(isa, out var x86Override)) return x86Override;
         return X86RuntimeIsaBit(isa) != 0 ? IsaSupport.AtRunTime : IsaSupport.No;
     }
 

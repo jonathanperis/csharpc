@@ -63,6 +63,15 @@ public sealed record ProjectInfo
     /// <summary>CustomNativeMain=true: --splitinit.</summary>
     public bool CustomNativeMain { get; init; }
     public List<string> UnmanagedEntryPointsAssemblies { get; } = [];
+    /// <summary>NativeAOT's remaining project properties: OptimizationPreference, IlcInstructionSet, StackTraceSupport,
+    /// StripSymbols, IlcFrameworkNativePath, AutoreleasePoolSupport, IlcExportUnmanagedEntrypoints.</summary>
+    public string? OptimizationPreference { get; init; }
+    public string? InstructionSet { get; init; }
+    public string? StackTraceSupport { get; init; }
+    public string? StripSymbols { get; init; }
+    public string? FrameworkNativePath { get; init; }
+    public string? AutoreleasePoolSupport { get; init; }
+    public string? ExportUnmanagedEntrypoints { get; init; }
     public string ProjectDirectory => Path.GetDirectoryName(ProjectPath)!;
 }
 
@@ -83,6 +92,8 @@ public static class ProjectLoader
         "Optimize", "DebugType", "DebugSymbols", "PathMap", "CopyDebugSymbolFilesFromPackages", "RuntimeIdentifier",
         "TargetFrameworkMoniker", "TargetFrameworkMonikerDisplayName", "GenerateTargetFrameworkAttribute",
         "NativeLib", "ExportsFile", "CustomNativeMain",
+        "OptimizationPreference", "IlcInstructionSet", "StackTraceSupport", "StripSymbols",
+        "IlcFrameworkNativePath", "AutoreleasePoolSupport", "IlcExportUnmanagedEntrypoints",
     ];
 
     /// <summary>
@@ -191,6 +202,8 @@ public static class ProjectLoader
         ("UseSystemResourceKeys", "System.Resources.UseSystemResourceKeys"),
         ("JsonSerializerIsReflectionEnabledByDefault", "System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault"),
         ("UseSizeOptimizedLinq", "System.Linq.Enumerable.IsSizeOptimized"),
+        ("AutoreleasePoolSupport", "System.Threading.Thread.EnableAutoreleasePool"),
+        ("StackTraceSupport", "System.Diagnostics.StackTrace.IsSupported"),
     ];
 
     /// <summary>
@@ -220,7 +233,7 @@ public static class ProjectLoader
         return AssemblyVersionOf(name => properties.TryGetValue(name, out var v) && v.Length > 0 ? v : null);
     }
 
-    private static Dictionary<string, string> FileBasedProperties(string entryFile)
+    internal static Dictionary<string, string> FileBasedProperties(string entryFile)
     {
         var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
@@ -414,7 +427,7 @@ public static class ProjectLoader
         if (!File.Exists(projectPath)) throw new FileNotFoundException($"project file '{projectPath}' not found");
 
         var args = new List<string> { "msbuild", projectPath, "-nologo", $"-p:Configuration={configuration}", $"-t:{DefineConstantsTarget};{AssemblyAttributesTarget}" };
-        foreach (var (k, v) in globalProperties ?? new Dictionary<string, string>()) args.Add($"-p:{k}={v}");
+        foreach (var (k, v) in globalProperties ?? new Dictionary<string, string>()) args.Add($"-p:{k}={v.Replace(",", "%2C", StringComparison.Ordinal)}");
         args.AddRange(Properties.Select(p => $"-getProperty:{p}"));
         args.AddRange(Items.Select(i => $"-getItem:{i}"));
         var json = RunDotnet(args, Path.GetDirectoryName(projectPath)!);
@@ -447,6 +460,15 @@ public static class ProjectLoader
             NativeLib = Prop("NativeLib") ?? (string.Equals(Prop("OutputType") ?? "Library", "Library", StringComparison.OrdinalIgnoreCase) ? "Shared" : null),
             CustomNativeMain = string.Equals(Prop("CustomNativeMain"), "true", StringComparison.OrdinalIgnoreCase),
             ExportsFile = Prop("ExportsFile") is { } exports ? Path.GetFullPath(exports, Path.GetDirectoryName(projectPath)!) : null,
+            OptimizationPreference = Prop("OptimizationPreference")?.Trim(),
+            InstructionSet = Prop("IlcInstructionSet")?.Trim(),
+            StackTraceSupport = Prop("StackTraceSupport")?.Trim(),
+            StripSymbols = Prop("StripSymbols")?.Trim(),
+            FrameworkNativePath = Prop("IlcFrameworkNativePath")?.Trim() is { Length: > 0 } nativePath
+                ? Path.GetFullPath(nativePath, Path.GetDirectoryName(projectPath)!)
+                : null,
+            AutoreleasePoolSupport = Prop("AutoreleasePoolSupport")?.Trim(),
+            ExportUnmanagedEntrypoints = Prop("IlcExportUnmanagedEntrypoints")?.Trim(),
             // csc gets /optimize from Optimize, and writes a PDB (which gives stack traces their
             // " in file:line N") for any DebugType but none; DebugSymbols (false in Release) only
             // matters without a DebugType.
@@ -512,6 +534,13 @@ public static class ProjectLoader
         // (Compiler.WithAotFeatureDefaults); a project that says nothing gets NativeAOT's.
         if (string.Equals(Prop("PublishAot"), "false", StringComparison.OrdinalIgnoreCase) && !info.RuntimeConfig.Any(kv => kv.Key == JsonReflectionSwitch))
             info.RuntimeConfig.Add(new(JsonReflectionSwitch, "true"));
+        foreach (var (msbuildProp, switchName) in (ReadOnlySpan<(string, string)>)[
+            ("AutoreleasePoolSupport", "System.Threading.Thread.EnableAutoreleasePool"),
+            ("StackTraceSupport", "System.Diagnostics.StackTrace.IsSupported")])
+        {
+            if (Switch(Prop(msbuildProp)) is { } flag && !info.RuntimeConfig.Any(kv => kv.Key == switchName))
+                info.RuntimeConfig.Add(new(switchName, flag ? "true" : "false"));
+        }
 
         // NativeAOT's native-linking items (Microsoft.NETCore.Native.targets): library names whose P/Invokes are direct calls,
         // and what the linker gets. File items (a list, an archive) are relative to the project; NativeLibrary and LinkerArg
@@ -570,7 +599,7 @@ public static class ProjectLoader
             "-t:ResolvePackageAssets;PrepareResources;Compile", "-p:SkipCompilerExecution=true", "-p:ProvideCommandLineArgs=true",
             "-p:BuildProjectReferences=false", "-p:RestoreRecursive=false", "-p:NonExistentFile=__csharpc_NonExistentFile__",
             "-getItem:RuntimeCopyLocalItems", "-getItem:NativeCopyLocalItems", "-getItem:CscCommandLineArgs" };
-        foreach (var (k, v) in globalProperties ?? new Dictionary<string, string>()) args.Add($"-p:{k}={v}");
+        foreach (var (k, v) in globalProperties ?? new Dictionary<string, string>()) args.Add($"-p:{k}={v.Replace(",", "%2C", StringComparison.Ordinal)}");
         // The apphost and runtime packs of a RID are not needed to select a package's assets: don't restore them.
         if (runtimeIdentifier is not null) args.AddRange([$"-p:RuntimeIdentifier={runtimeIdentifier}", "-p:UseAppHost=false", "-p:SelfContained=false"]);
         string json;
