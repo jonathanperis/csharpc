@@ -1,172 +1,55 @@
 # 19 — Globalization (cultures, ICU)
 
-csharpc programs honour cultures exactly like .NET: the same current culture, the same number, date
-and currency formats, the same parsing rules, the same collation and casing. As in .NET on Linux and
-macOS (and on Windows 10 1903+), the culture data and algorithms come from **ICU**, loaded from the
-machine at run time; csharpc ships no ICU data.
-
-## Architecture
-
-Since [ADR 0023](adr/0023-framework-il-first.md) (#426, [il-first/System.Globalization.md](il-first/System.Globalization.md)),
-globalization, calendars, `DateTimeFormat`/`DateTimeParse`, `TimeSpanFormat`/`TimeSpanParse`, `CharUnicodeInfo`,
-and `System.Number` formatting/parsing are compiled directly from .NET 11's `System.Private.CoreLib` IL
-(`src/Csharpc/upstream-types/System.Globalization.txt`, bundled into `CsharpcUpstream.dll`); the earlier 52-file
-shadow port (`corelib/Globalization/*` shadows and `Number.Parsing.Culture.cs`) was deleted:
+**At a Glance:** Culture-aware formatting, parsing, calendars, collation, and casing compile directly from .NET 11 CoreLib IL ([ADR 0023](adr/0023-framework-il-first.md)) and load the host's **ICU** library lazily at run time without shipping ICU data.
 
 | Layer | Where | Role |
 |---|---|---|
-| Managed globalization, calendars, number & date formatting/parsing | `src/Csharpc/upstream-types/System.Globalization.txt` (`CsharpcUpstream.dll`) | CoreLib's own `CultureInfo`, `CultureData`, `NumberFormatInfo`, `DateTimeFormatInfo`, `DateTimeFormat`/`Parse`, `TimeSpanFormat`/`Parse`, `System.Number`, all calendars, `CompareInfo`, `TextInfo`, `RegionInfo`, `CharUnicodeInfo`, `GlobalizationMode`, `IcuLocaleData` |
-| Runtime & OS contracts | `src/Csharpc/corelib/UpstreamGlobalization.cs`, `corelib/UpstreamWindows.cs`, `corelib/NumberUpstream.cs`, `corelib/Globalization/` | Lazy ICU initialization, Win32 locale/registry (`AddHijriDate`) hooks, `[UnsafeAccessor]` bridges for compiler-emitted formatting, culture-sensitive string helpers |
-| Native shim | `src/runtime/globalization/` (compiled into `csrt`) | .NET's `System.Globalization.Native` ICU shim (MIT, see `THIRD-PARTY-NOTICES.md`) |
+| **Managed CoreLib IL** | `src/Csharpc/upstream-types/System.Globalization.txt` (`CsharpcUpstream.dll`) | `CultureInfo`, `CultureData`, `NumberFormatInfo`, `DateTimeFormatInfo`, `DateTime`/`TimeSpan`/`System.Number` format & parse, calendars, `CompareInfo`, `TextInfo`, `RegionInfo`, `CharUnicodeInfo`, `IcuLocaleData` |
+| **Runtime & OS Contracts** | `corelib/UpstreamGlobalization.cs`, `UpstreamWindows.cs`, `NumberUpstream.cs`, `Globalization/` | Lazy ICU init, Win32 locale/registry (`AddHijriDate`) hooks, `[UnsafeAccessor]` bridges, culture string helpers |
+| **Native ICU Shim** | `src/runtime/globalization/` (`csrt`) | Headerless .NET `System.Globalization.Native` shim (`dlopen`/`dlsym`, MIT) |
 
-The shim is compiled **headerless** on every target: it declares the ICU functions it uses itself
-(`pal_icushim_internal_android.h`, upstream's declarations extracted from the ICU headers) and binds them
-at run time with `dlopen`/`dlsym`, probing versioned library names exactly like .NET
-(`libicuuc.so.NN` / `libicui18n.so.NN` from the newest version down; `DOTNET_SYSTEM_GLOBALIZATION_APPLOCALICU`
-for an app-local ICU). macOS uses `/usr/lib/libicucore.dylib`, Windows `icu.dll` (Windows 10 1903+).
-No ICU headers or development packages are needed to build csharpc or its programs.
+## Architecture & lazy ICU loading
 
-ICU is loaded **lazily**, by the first call into it (.NET loads it at startup): every
-`Interop.Globalization` import goes through a wrapper that loads ICU first
-(`GlobalizationMode.EnsureIcuLoaded`), and `GlobalizationMode.Invariant` only reads the configuration,
-so the code paths are upstream's and only the moment ICU is loaded differs. Work that needs no ICU data
-doesn't load it: the invariant culture's data is built in, so in the C locale (below) formatting and
-parsing numbers and dates never load ICU; collation does (the invariant culture's collation is ICU's
-root collation), and a `CompareInfo` opens its ICU collator on first use, not when it is created. A
-program that never formats, parses, compares or cases culture-sensitively doesn't link the
-globalization code at all.
+The native shim compiles headerless (`pal_icushim_internal_android.h`) and binds ICU dynamically on first ICU call (`GlobalizationMode.EnsureIcuLoaded`):
 
-## Which culture is current
+- **Probing:** Linux checks `libicuuc.so.NN` / `libicui18n.so.NN` newest-first (`DOTNET_SYSTEM_GLOBALIZATION_APPLOCALICU` overrides); macOS loads `/usr/lib/libicucore.dylib`; Windows 10 1903+ loads `icu.dll`.
+- **Pay-for-play:** Programs that never use culture-sensitive APIs link zero globalization code. Formatting/parsing numbers and dates in the invariant/`C` locale uses built-in invariant data and never loads ICU; collation (`CompareInfo`) opens its ICU collator on first comparison.
 
-As in .NET:
+## Culture resolution & execution-context flow
 
-* **Linux:** ICU's default locale, which ICU derives from `LC_ALL`, then `LC_MESSAGES`, then `LANG`
-  (`pt_BR.UTF-8` → `pt-BR`). `C` and `POSIX` (or no setting) give the **invariant culture**. When the
-  first of those variables that is set is certainly one of these (`C`, `POSIX`, `C.<codeset>`,
-  `POSIX.<codeset>`, or none is set), csharpc creates the current culture without asking ICU;
-  anything less clear-cut (empty values, `@` modifiers, an app-local ICU) asks ICU, as before.
-* **macOS:** the user's locale from the system settings (`CFLocale`, `language-country`), as .NET's
-  `NSLocale` lookup; the environment variables do not matter.
-* **Windows:** the user's locale (`GetLocaleInfoEx` / `GetUserPreferredUILanguages` for the UI culture).
-  As in .NET with ICU, the user default culture takes its number, currency, list-separator, time,
-  date-pattern, first-day-of-week and calendar settings (including the registry `AddHijriDate` adjustment)
-  from Win32 (`corelib/UpstreamWindows.cs`) and everything else from ICU. en-US therefore formats `-0.75m` as `($0.75)`
-  on Windows and `-$0.75` elsewhere, exactly like .NET.
-* `CultureInfo.CurrentCulture` / `CurrentUICulture` can be set per thread, and
-  `DefaultThreadCurrentCulture` / `DefaultThreadCurrentUICulture` apply to threads that never set one.
-
-The current culture **flows with the execution context** like in .NET (where it is kept in an
-`AsyncLocal`): a new `Thread`, thread-pool work items (`Task.Run`, `ThreadPool.QueueUserWorkItem`) and
-`await` continuations run with the culture of the code that started them, and setting the culture
-inside an `async` method doesn't leak to its caller after the first `await`. csharpc implements this
-with a per-thread flow object (`csrt_tl_flow`, `src/runtime/threads.c`), captured when a thread is
-started, a work item is queued or a continuation is registered (`src/runtime/async.c`), and restored
-around async method bodies (`FunctionCodeGen.Async.cs`).
-
-On **WASI** (`--target wasm32-wasip1`) nothing can be loaded dynamically, so there is no ICU: programs
-run in invariant globalization mode, as .NET's WebAssembly builds do by default. The shim isn't built
-there (the `Interop.Globalization` imports are stubs). One deliberate difference: linguistic comparisons
-approximate ICU's root collation for Latin text (`csrt_root_collation_compare`, `src/runtime/bclmisc.c`)
-instead of becoming ordinal, so sorting agrees with .NET on Linux, which the tests are recorded with. A
-program that asks for invariant mode itself (below) gets .NET's ordinal comparisons on WASI too.
+- **Linux:** Reads ICU default locale (`LC_ALL` -> `LC_MESSAGES` -> `LANG`); `C`/`POSIX`/`C.*` fast-paths straight to invariant culture without loading ICU (unless `@` modifiers or app-local ICU are set).
+- **macOS:** Reads `CFLocale` system settings (`language-country`); env vars do not apply.
+- **Windows:** Reads `GetLocaleInfoEx` / `GetUserPreferredUILanguages`, taking number/currency/date/first-day-of-week/registry `AddHijriDate` settings from Win32 (`corelib/UpstreamWindows.cs`) and the rest from ICU (matching .NET's `($0.75)` negative currency formatting).
+- **WASI (`wasm32-wasip1`):** No dynamic loading -> invariant mode (`Interop.Globalization` imports are stubs); linguistic string comparisons approximate ICU Latin root collation (`csrt_root_collation_compare` in `src/runtime/bclmisc.c`) unless invariant mode is explicitly requested.
+- **Per-thread & async flow:** `CultureInfo.CurrentCulture` / `CurrentUICulture` and `DefaultThreadCurrent*` flow across `Thread.Start`, `Task.Run`, `ThreadPool.QueueUserWorkItem`, and `await` via `csrt_tl_flow` (`src/runtime/threads.c`, `async.c`, `FunctionCodeGen.Async.cs`).
 
 ## Invariant mode
 
-`DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` (or `true`) at run time, or the project property
-`<InvariantGlobalization>true</InvariantGlobalization>` (also `#:property InvariantGlobalization=true` in a
-file-based app) at compile time, select invariant mode exactly like .NET: no ICU, every culture behaves
-like the invariant culture, comparisons are ordinal. The lookup order is .NET's
-(`AppContextConfigHelper.GetBooleanConfig`): the environment variable, then the
-`System.Globalization.Invariant` switch of the runtimeconfig (the project's RuntimeHostConfigurationOption
-items, compiled into the program, or `AppContext.SetSwitch` before the first culture use), then the
-project property, also compiled in (corelib define `CSHARPC_INVARIANT_GLOBALIZATION`, which covers
-file-based apps' `#:property`). `PredefinedCulturesOnly` works the same way
-(`DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY`).
+Enabled in .NET's precedence order (`AppContextConfigHelper.GetBooleanConfig`): `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`/`true`, `System.Globalization.Invariant` runtimeconfig / `AppContext.SetSwitch`, or `<InvariantGlobalization>true</InvariantGlobalization>` (`#:property InvariantGlobalization=true`, defining `CSHARPC_INVARIANT_GLOBALIZATION`). `PredefinedCulturesOnly` follows the same lookup (`DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY`).
 
-Without ICU and without invariant mode, the program stops with .NET's message ("Couldn't find a valid
-ICU package installed on the system. ...") and exit status 134. Difference: .NET fails at startup,
-csharpc at the first call into ICU; a program that never needs ICU data runs (that includes formatting
-numbers and dates in the C locale).
+If ICU is missing without invariant mode enabled, csharpc aborts with .NET's error message (exit `134`) on the first ICU call (rather than at startup, so C-locale number/date formatting still runs).
 
-## Size, start-up and compile time
+## Size, startup, and testing
 
-Measured on Linux x86-64, `-O2`, stripped, ICU 74 (the first three columns are the historical shadow-port progression before [ADR 0023](adr/0023-framework-il-first.md); current post-ADR-0023 CoreLib IL sizes follow):
+- **Binary sizes (Linux x64 `-O2`, stripped):** `hello` stays `~28 KB` (budget `32,768 B`); CoreLib IL `tests/size` programs `numbers / collections / linq` measure `~278 / 300 / 359 KB` (budgets `286,720 / 309,248 / 369,664 B`).
+- **Size & startup guards:** Vtable pruning (`ModuleCodeGen.VTables.cs`) strips unused `CompareInfo`/`TextInfo`/calendar virtuals; constant `StringComparison.Ordinal`/`OrdinalIgnoreCase` routes through ASCII/ordinal helpers (`FunctionCodeGen.OrdinalComparisons.cs`); `IcuLocaleData` tables load lazily; constant RVA arrays emit directly in `.rodata`. Startup takes `~1.5 ms` (`hello`), `~2 ms` (C-locale numbers without ICU), or `~3.5–5 ms` when ICU loads (`~1.7 ms` in `dlopen` version probing).
+- **Tests:** Differential runs pin `LC_ALL=C.UTF-8` on Linux and `tests/culture-pin/CulturePin.cs` (`[ModuleInitializer]`) on macOS/Windows, with `NAME.env` files (`366`–`367`, `423`) and `tools/fuzz/corelib.sh culture` testing live ICU behavior (`360`–`422`).
+
+<details>
+<summary>Historical pre-ADR-0023 shadow-port size progression (Linux x64 -O2)</summary>
 
 | Program | Invariant-only corelib | First shadow port | Tuned shadow port |
 |---|---:|---:|---:|
 | `Console.WriteLine("Hello, World!")` | 28,440 B | 28,440 B | 28,520 B |
-| prints a signed `int` (a loop's sum) | 28,752 B | 28,752 B ¹ | 114,872 B |
-| prints a `double`, an `int` and `{d:N2}` | 36,792 B | 237,032 B | 127,288 B |
-| formats a `DateTime` (two formats) | | 369,624 B | 253,960 B |
-| formats a `DateTime` and compares strings | 43,984 B | 373,496 B | 259,160 B |
+| Signed `int` loop sum | 28,752 B | 28,752 B | 114,872 B |
+| `double`, `int`, `{d:N2}` | 36,792 B | 237,032 B | 127,288 B |
+| `DateTime` (two formats) | — | 369,624 B | 253,960 B |
 | `tests/size` numbers / collections / linq | 37 / 69 / 65 KB | 237 / 257 / 281 KB | 123 / 126 / 167 KB |
 
-On current `main` with CoreLib's own `System.Globalization` and `System.Number` IL (`upstream-types/System.Globalization.txt`, #426), the Linux x86-64 `tests/size` programs measure ~**278 / 300 / 359 KB** for `numbers / collections / linq` (CI budgets `286,720 / 309,248 / 369,664 B` in `tests/size/budgets/`), while `hello` stays ~28 KB (budget `32,768 B`).
-
-¹ `Console.WriteLine(int)` wrote negative numbers with `-` in every culture; it now uses the culture's
-`NegativeSign` like .NET (U+2212 in `sv-SE`, for instance), so it links the culture model too.
-
-A program that formats anything culture-sensitively links the culture model once (`CultureInfo` /
-`CultureData`, `NumberFormatInfo`, the ICU shim): about 85 KB. Dates add `DateTimeFormatInfo`, the date
-formatter and all the calendars (about 130 KB): the current culture, and with it its calendar, is only
-known at run time. What keeps the rest out:
-
-* vtable pruning (`ModuleCodeGen.VTables.cs`) links only virtual methods that some call site
-  dispatches to, so `CompareInfo`, `TextInfo` and calendar methods a program never uses are not compiled;
-  lowering is flow-insensitive, so code that only *references* the culture-sensitive paths links them:
-* string comparisons with a constant `StringComparison.Ordinal` / `OrdinalIgnoreCase` bind to ordinal
-  code (`FunctionCodeGen.OrdinalComparisons.cs`, the `string.Equals`/`Compare` intrinsics), and ignoring
-  case against an ASCII constant is ASCII case folding (.NET's ordinal casing never maps a non-ASCII char
-  to an ASCII one), so `s.StartsWith("x", StringComparison.Ordinal)` links neither the culture model nor
-  the Unicode case tables;
-* data only some programs need is read on first use: CoreLib's `IcuLocaleData` tables (LCIDs, specific
-  cultures of neutral ones, code pages, digit substitution, served from `CsharpcUpstream.dll`),
-  `NumberFormatInfo.NativeDigits`, and a `CompareInfo`'s collator;
-* the globalization exception messages are filled in without composite formatting (which would link
-  every boxed type's formatter), and boxed primitives format through their own formatter
-  (`ModuleCodeGen.Primitives.cs`), only for primitives the program boxes;
-* composite formatting reaches the date formatter through CoreLib's `DateTimeFormat`/`TimeSpanFormat`
-  from IL (replacing the earlier `csrt_culture_format_dtfi` runtime trigger, #426);
-* the ICU shim binds its ~100 ICU functions from a table, and static RVA/constant arrays from CoreLib IL
-  are emitted as constant data tables instead of element-by-element initialization.
-
-Start-up (average of 40 runs): hello world about 1.5 ms; programs that format numbers or dates in the C
-locale are back to that (2.3 → 6.6 → 2 ms for the number program), because they no longer load ICU.
-Programs that collate strings (`string.Compare`, `OrderBy` on strings) or run in another locale load ICU
-on first use, as .NET does at startup: about 3.5–5 ms, of which ~1.7 ms is .NET's search for
-`libicuuc.so.N` from the newest supported version down (one failing `dlopen` per version).
-
-Compile time (`-O2`): since [ADR 0015](adr/0015-corelib-il.md) (`CsharpcCoreLib.dll`) and
-[ADR 0023](adr/0023-framework-il-first.md) (`CsharpcUpstream.dll`), neither the corelib nor CoreLib's
-globalization code is parsed or bound by Roslyn during compilation — reached methods lower directly
-from precompiled IL, and LLVM optimizes and generates code in parallel across partitions
-([ADR 0014](adr/0014-compile-time.md)). Culture-using programs still link more IL than invariant
-hello-world programs, so most of the extra compile time is lowering and optimizing the reached CoreLib
-formatting/calendar IL.
-
-## Tests
-
-* The recorded expectations come from Linux in the C locale (invariant culture). `tests/platform.sh`
-  sets `LC_ALL=C.UTF-8` on Linux for both real .NET and csharpc; on macOS and Windows real .NET runs with
-  `tests/oracle-hook` and csharpc programs are compiled with `tests/culture-pin/CulturePin.cs` (a
-  `[ModuleInitializer]` that makes the invariant culture current).
-* A sample with a `NAME.env` file (e.g. `LC_ALL=pt_BR.UTF-8`) runs both sides under that environment
-  instead: `366_culture_from_environment`, `367_culture_invariant_mode`, `423_console_int_culture`.
-* Samples 360–376 cover number/date formatting and parsing in several cultures, collation, casing
-  (Turkish `i`), current-culture rules, threads and async flow, `[ModuleInitializer]`,
-  `FormattableString`, exact `float` parsing and boxed dates in composite formats (plus two
-  codegen regressions the culture fuzzer found: 374, 375); 379 checks the culture data read on first use
-  and 422 the globalization exception messages; 418 (constant ordinal comparisons), 420 (boxed
-  primitives' `IFormattable` with providers) and 421 (every char's Unicode category) cover the size
-  work's codegen. They were recorded with ICU 74; the ones
-  whose output depends on culture data are `live:` entries of `tests/platform-skips.txt` on macOS and
-  Windows (another ICU), compared against real .NET on the same machine.
-* `tools/fuzz/corelib.sh` has a `culture` mode: random numbers, dates, format strings, parse inputs,
-  comparisons and casing in random cultures, against real .NET.
+</details>
 
 ## Not supported yet
 
-* NLS globalization on Windows (no `icu.dll`, or `DOTNET_SYSTEM_GLOBALIZATION_USENLS`): the program
-  stops with a "not supported by csharpc yet" message.
-* Setting `CurrentCulture` of a thread other than the current one before it starts.
-* Hexadecimal floating-point parsing (`NumberStyles.AllowHexSpecifier` on floats).
+- Windows NLS fallback (`icu.dll` missing or `DOTNET_SYSTEM_GLOBALIZATION_USENLS`, explicit diagnostic).
+- Setting `CurrentCulture` of another thread before it starts.
+- Hexadecimal float parsing (`NumberStyles.AllowHexSpecifier` on floats).

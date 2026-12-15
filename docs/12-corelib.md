@@ -1,419 +1,112 @@
-# 12 — The shadow corelib (BCL in C#)
+# 12 — Corelib and Framework IL
 
-> Policy ([ADR 0023](adr/0023-framework-il-first.md)): the shadows are for the runtime-coupled `System.Private.CoreLib` surface; a
-> library of the rest of the framework is compiled from its IL (ADR 0013) where a per-library measurement
-> (`CSHARPC_IL_FIRST`, `tools/il-first/ab.sh`) says so, and its shadow is deleted in the same change.
->
-> **Where a flip writes** (one file per library, so flips of different libraries run in parallel without conflicts; ADR 0025,
-> decision 6): its row of the ADR 0023 table in a new `docs/il-first/<library>.md` (copy the header from any file there); for a
-> CoreLib type, the type names in a new `src/Csharpc/upstream-types/<library>.txt` (same name as the doc); for a size program it
-> moves, that program's `tests/size/budgets/<program>.txt` (its lines and the reason, as a comment). Its NativeAOT column comes from
-> `tools/il-first/measure-aot.sh` on the library's program in `tools/il-first/bench` (add one when the library has none). `tools/il-first/ownership.tsv`
-> is generated on demand (`tools/il-first/ownership.sh`) and not committed; ownership.cs overrides of deleted files can stay.
->
-> **Two slices, one per pointer size** (#382): CoreLib is compiled per target, so IL compiled under `TARGET_64BIT` (8-byte widths, a folded
-> `IntPtr.Size`) is wrong on a 4-byte-pointer target. The build cuts the same roots twice: from the shared framework's 64-bit CoreLib into
-> `CsharpcUpstream.dll`, and from the 32-bit CoreCLR CoreLib (`Microsoft.NETCore.App.Runtime.linux-arm`, the same version, verified with
-> `dotnet nuget verify` against the Microsoft author certificate pinned in `src/Csharpc/nuget-signers.txt`) into `upstream32/CsharpcUpstream.dll`.
-> The compiler picks the slice by the target's pointer size (`Frontend/UpstreamSlice.cs`; wasm32 takes the 32-bit one, and a missing 32-bit
-> slice is an error, never a fallback). `Slicer pointer-size` lists the members compiled differently for 32-bit targets at every build
-> (`obj/.../slicer/pointer-size.md`). Corelib members the slices call must exist for both widths (`ulong.PowersOf10` and `uint.PowersOf10`).
->
-> **The contract layer** between the corelib and the CoreLib types sliced from the framework's IL (`tools/il-first/slicer`,
-> `CsharpcUpstream.dll`; chosen by the slicer's `csharpc` profile) is kept thin, and every member of it is listed here:
-> * `corelib/UpstreamSupport.cs`: the members the slice calls into the corelib for: SR texts, the string-comparer family,
->   the throw helpers.
-> * `corelib/NumberUpstream.cs`, the other direction: number formatting and parsing are CoreLib's own `System.Number` (#426), and
->   the compiler's paths that do not go through a primitive's public member (string concatenation, interpolation holes, boxed
->   values, `Console.Write`) reach it through these `[UnsafeAccessor(StaticMethod)]` + `[UnsafeAccessorType]` declarations, with
->   CoreLib's own signatures. (This replaced the shortest-digits `NumberBridge` the slicer used to emit.)
-> * `corelib/UpstreamTracing.cs`: the runtime QCalls `System.Diagnostics.Tracing`'s IL makes (EventPipe's), bound by entry-point name like the
->   libSystem.Native contract (`[RuntimeExport]` with a `QCall!` trigger, `ModuleCodeGen.PInvoke`): an in-process EventPipe session
->   backed by `src/runtime/events.c` when `EventSourceSupport=true` (delivering `Microsoft-Windows-DotNETRuntime` GC, Contention, and
->   Threading events on native targets; disabled on WASI), plus the thread's activity id. A QCall without a contract is a stub that ends
->   the program with the "not supported by csharpc yet" diagnostic if called.
+**At a Glance:** csharpc binds user code against real `.NET` reference assemblies (`Microsoft.NETCore.App.Ref`), then resolves every BCL member through a **3-tier implementation pipeline** ([ADR 0023](adr/0023-framework-il-first.md)).
 
-csharpc's route to drop-in BCL coverage: library types re-implemented **in C#**, compiled by csharpc
-together with the user's program (closed world: monomorphized, inlined and optimized by LLVM along with
-user code). User code keeps binding against the **real** .NET reference assemblies, so Roslyn's overload
-resolution, nullability, diagnostics and the IDE experience stay exact. Codegen redirects.
-
+```text
+User call (bound to Microsoft.NETCore.App.Ref metadata)
+  |
+  +--> 1. Intrinsics (CodeGen/Intrinsics.cs)      -> LLVM / libm / csrt_*
+  |
+  +--> 2. Corelib C# (CsharpcCoreLib.dll)         -> contracts & shadows
+  |
+  +--> 3. Framework IL (CsharpcUpstream.dll /     -> .NET CoreLib &
+  |       shared/Microsoft.NETCore.App/)             framework IL
+  |
+  +--> 4. Missing                                 -> CSLLVM0002 error
 ```
-user code:   var seg = new ArraySegment<int>(arr, 1, 3);  Array.Sort(arr);
-Roslyn:      System.ArraySegment<int>.Slice(int)                                       (real metadata)
-csharpc:     CsharpcCoreLib.ArraySegmentImpl<int>.Slice(int)                           (corelib C#)
-```
-*(Collections like `List<T>`, `Dictionary<K,V>`, and LINQ are now compiled directly from .NET's own
-framework IL in `CsharpcUpstream.dll` and `shared/Microsoft.NETCore.App/`, per [ADR 0023](adr/0023-framework-il-first.md).)*
 
-## Layout
+For example: `new ArraySegment<int>(arr, 1, 3).Slice(1)` binds via Roslyn to `System.ArraySegment<int>.Slice(int)` and lowers as `CsharpcCoreLib.ArraySegmentImpl<int>.Slice(int)`, while `List<T>`, `Dictionary<K,V>`, and `System.Linq` lower directly from `.NET`'s own IL.
 
-| Path | What |
-|---|---|
-| `src/Csharpc/corelib/*.cs` | the corelib sources (copied next to the compiler; compiled once into `CsharpcCoreLib.dll`, [ADR 0015](adr/0015-corelib-il.md)) |
-| `src/Csharpc/Frontend/CoreLibAssembly.cs` | builds and caches that assembly (`~/.cache/csharpc/corelib-<key>.dll`) and its shadow index |
-| `src/Csharpc/CodeGen/CoreLib.cs` | discovery of shadows + symbol mapping (types, methods, properties, fields) |
-| `src/Csharpc/CodeGen/FunctionCodeGen.CoreLib.cs` | `CoreIntrinsics` codegen, property lvalue captures, value-type null folds |
-| `src/Csharpc/CodeGen/ModuleCodeGen.CoreLib.cs` | arrays / strings as BCL interfaces |
-| `src/Csharpc/corelib/Globalization/` | thin mode/interop/formatting helpers for CoreLib's ICU globalization IL (`upstream-types/System.Globalization.txt`), see [19](19-globalization.md) |
-| `src/Csharpc/corelib/Dynamic/` | ExpandoObject's and DynamicObject's side of `dynamic` (the meta-object protocol's calls and binders), see [ADR 0019](adr/0019-dynamic.md) |
+| Component | Purpose | Key Files |
+|---|---|---|
+| **Corelib C# sources** | Runtime contracts, OS interop, reflection, remaining shadows | `src/Csharpc/corelib/*.cs` (`CsharpcCoreLib.dll`) |
+| **Corelib compiler & cache** | Builds/caches `~/.cache/csharpc/corelib-<key>.dll` | `Frontend/CoreLibAssembly.cs`, `CodeGen/CoreLib.cs` |
+| **Corelib codegen** | `CoreIntrinsics`, property captures, array/string interfaces | `FunctionCodeGen.CoreLib.cs`, `ModuleCodeGen.CoreLib.cs` |
+| **CoreLib IL slices** | 64-bit & 32-bit slices (`CsharpcUpstream.dll`) | `src/Csharpc/upstream-types/*.txt`, `Frontend/UpstreamSlice.cs` |
+| **Runtime contracts** | `UpstreamSupport`, `NumberUpstream`, `UpstreamTracing` | `corelib/Upstream*.cs`, `NumberUpstream.cs` |
 
-## Declaring a shadow
+## 3-tier BCL resolution & CoreLib slices
+
+- **Two pointer-width slices:** `tools/il-first/slicer` cuts the `upstream-types/*.txt` roots twice — from the 64-bit shared framework into `CsharpcUpstream.dll`, and from the 32-bit CoreCLR CoreLib (`Microsoft.NETCore.App.Runtime.linux-arm`, verified via `dotnet nuget verify` against `src/Csharpc/nuget-signers.txt`) into `upstream32/CsharpcUpstream.dll`. `Frontend/UpstreamSlice.cs` selects by target pointer width (missing 32-bit slice is a hard error for `wasm32`; `obj/.../slicer/pointer-size.md` lists width-sensitive members).
+- **Contract layer (`corelib/`):**
+  - `UpstreamSupport.cs`: SR strings, `UpstreamNonRandomizedStringEqualityComparer`, and throw helpers required by CoreLib IL.
+  - `NumberUpstream.cs`: `[UnsafeAccessor(StaticMethod)]` + `[UnsafeAccessorType]` bridges from compiler-generated formatting/interpolation/console paths into CoreLib's `System.Number`.
+  - `UpstreamTracing.cs`: `EventPipe` QCalls (`[RuntimeExport]` with `QCall!` trigger in `ModuleCodeGen.PInvoke`) backed by `src/runtime/events.c` when `EventSourceSupport=true` (delivering `Microsoft-Windows-DotNETRuntime` GC, Contention, and Threading events on native targets; disabled on WASI; unsupported QCalls emit aborting stubs).
+  - `Globalization/` & `Dynamic/`: thin ICU/formatting helpers ([19-globalization.md](19-globalization.md)) and `ExpandoObject`/`DynamicObject` binders ([ADR 0019](adr/0019-dynamic.md)).
+
+## Declaring & writing corelib shadows
 
 ```csharp
-[Shadows("System.ArraySegment`1")]                       // CLR metadata name; same generic arity
-public readonly struct ArraySegmentImpl<T> : IList<T>, IReadOnlyList<T> { ... }
+[Shadows("System.ArraySegment`1")]     // CLR metadata name & arity
+public readonly struct ArraySegmentImpl<T> : IList<T> { ... }
 
-[Shadows("System.ArraySegment`1+Enumerator")]            // nested types: '+'
-public struct Enumerator { ... }                         // declared inside ArraySegmentImpl<T>
+[Shadows("System.ArraySegment`1+Enumerator")]      // '+' for nested types
+public struct Enumerator { ... }
 
-[ShadowMembers("System.Array")]                          // members only: the type itself is not replaced
-internal static class ArrayExtras { public static void Sort<T>(T[] array) ... }
+[ShadowMembers("System.Array")]        // Adds/replaces members only
+internal static class ArrayExtras {
+    public static void Sort<T>(T[] array) { ... }
+}
 ```
 
-* **Matching.** A library member maps to the shadow member with the same metadata name, generic arity,
-  static-ness and *canonical signature* (parameter types with shadow types spelled by their real names and
-  type parameters by position). Return types are not compared, so `GetEnumerator()` may return the shadow
-  struct while the real one returns `List<T>.Enumerator` — they are the same type after mapping.
-* **Type arguments are never rewritten**; only the generic definition is swapped
-  (`ArraySegment<ArraySegment<int>>` → `ArraySegmentImpl<ArraySegment<int>>`). That keeps exactly one instantiation per real type.
-* **Where the redirect applies:** `FunctionCodeGen.S()` / `TypeOf()` (every symbol/type codegen reads goes
-  through substitution, then the redirect), `GetFunction`, `GetLayout` (incl. user classes deriving from a
-  shadowed class, and override roots), struct layouts/`TypeMapper`
-  (`ArraySegment<T>.Enumerator` as fields/array elements/tuple elements), static fields,
-  boxing/type tests (`MethodTableFor`), interface implementation lookup, delegate creation.
-* **Priority:** hand-written intrinsics (`Intrinsics.cs`, runtime C) win over shadows.
-* **Diagnostics:** a library member with neither intrinsic nor shadow still reports
-  `CSLLVM0002 '<member>' has no implementation in the csharpc runtime yet`.
-* **Runtime type names:** shadows report their BCL names (`Mangler.RealNameOf`), so
-  `new Lazy<int>().ToString()` / `typeof(ArraySegment<int>).ToString()` prints the real `System.*` name like .NET.
+- **Signature matching & redirection:** Members match on metadata name, arity, staticness, and canonical parameter types (return types are unchecked so `GetEnumerator()` returns the mapped struct). Type arguments are never rewritten (`ArraySegment<ArraySegment<int>>` -> `ArraySegmentImpl<ArraySegment<int>>`). Codegen applies redirects via `FunctionCodeGen.S()` / `TypeOf()`, `GetFunction`, `GetLayout`, `MethodTableFor`, and `Mangler.RealNameOf` (preserving real `System.*` runtime names).
+- **Authoring rules (`#nullable disable`):** Refer to BCL types by real names; compile-time `#if` may test `CSHARPC_TARGET_*` (`LINUX`/`MACOS`/`WINDOWS`/`WASI`, `X64`/`ARM64`/`WASM32`), globalization modes, or user defines (never `DEBUG`). Keep code compatible with `--corelib source` (`CSHARPC_CHECK_CORELIB=1` checks all corelib warnings inline; avoid primary constructors and collection expressions). Prefer lazy properties (`s_x ??= ...`) over static field initializers, keep cold paths isolated (`CSHARPC_WHY_LOWERED=<substr>` traces references), and use `[OptimizeForSize]` for one-shot setup code.
+- **Compiler hooks & ordinal fast paths:** Generated code hooks (`ResourceObjectHook`/`TypeConverterHook`) reach public corelib members via `CsharpcCoreLib.ProgramHooks`. Trailing constant `StringComparison.Ordinal`/`OrdinalIgnoreCase` binds directly to `<Name>Ordinal` / `<Name>OrdinalIgnoreCase` / `<Name>AsciiIgnoreCase` helpers (`FunctionCodeGen.OrdinalComparisons.cs`).
+- **Arrays & strings as interfaces (`ModuleCodeGen.CoreLib.cs`):** 1-D arrays carry per-element-type method tables with CLR-covariant interface maps backed by `CsharpcCoreLib.SZArrayHelper<T>` (`StringInterfaces` for `string`).
 
-## Writing corelib code
+### `CoreIntrinsics`
 
-* Refer to BCL types by their **real** names (`List<T>`, `KeyValuePair<K,V>`, `IEnumerable<T>`); use the
-  shadow name only inside its own class (or via a cast through `object`).
-* The corelib is compiled on its own, as `CsharpcCoreLib.dll`, once per symbol set and cached
-  ([ADR 0015](adr/0015-corelib-il.md)); programs reference it and its methods are lowered from IL as
-  they are reached. `#if` may test `CSHARPC_TARGET_*` (the OS: `LINUX`/`MACOS`/`WINDOWS`/`WASI`; the architecture:
-  `X64`/`ARM64`/`WASM32`), the globalization modes and any program symbol (never `DEBUG`, which is left out):
-  each distinct set of tested symbols is its own assembly. `--corelib source` (or
-  `CSHARPC_CORELIB=source`) still parses the sources into the program's compilation instead; keep the
-  code valid both ways and stay conservative (no primary constructors, no collection expressions).
-* Prefer lazy static data (`static T[] s_x; static T[] X => s_x ??= ...`) to static field
-  initializers: an initializer becomes a `.cctor` checked on every static field access of the type.
-* Code generated into the program (the resource and `TypeDescriptor.GetConverter` hooks) can only use
-  **public** corelib members; the corelib reaches generated program code through `CoreIntrinsics`
-  hooks (`ResourceObjectHook`/`TypeConverterHook` call `CsharpcCoreLib.ProgramHooks` when the program has it).
-* `#nullable disable` at the top; corelib diagnostics are never shown to users. A corelib that doesn't
-  compile fails every compile with Roslyn's errors; `CSHARPC_CHECK_CORELIB=1` binds the sources inside
-  a program's compilation (the source corelib) and reports them all, warnings included.
-* Lowering is flow-insensitive: everything a reached method references is lowered and linked, and its
-  virtual call sites keep the overrides of the classes the program constructs (pruning, docs/03-lowering.md;
-  `CSHARPC_WHY_LOWERED=<substring>` shows what referenced a function). Keep rarely needed work (big tables, culture-sensitive
-  fallbacks, composite formatting in exception messages) out of common paths, or behind something only
-  the programs that need it reference. A trailing `StringComparison` argument that is a constant
-  `Ordinal`/`OrdinalIgnoreCase` binds to a `<Name>Ordinal` / `<Name>OrdinalIgnoreCase` (or, against an
-  ASCII constant, `<Name>AsciiIgnoreCase`) method of the same class when there is one
-  (`FunctionCodeGen.OrdinalComparisons.cs`).
-* `[OptimizeForSize]` on a class compiles its methods with LLVM `minsize`: for code that runs once
-  (building culture data), not per operation.
+Synthesized per instantiation by `FunctionCodeGen.CoreLib.cs` to avoid boxing primitives:
 
-### CoreIntrinsics
-
-`CsharpcCoreLib.CoreIntrinsics` declares `extern` generic helpers whose bodies codegen synthesizes per
-instantiation, giving the default comparers .NET semantics without boxing primitives:
-
-| Intrinsic | Semantics |
+| Intrinsic | Lowering |
 |---|---|
-| `AreEqual<T>(a, b)` | `EqualityComparer<T>.Default.Equals`: inline for primitives (`double.NaN` equals NaN), ordinal for strings, `IEquatable<T>` if implemented, else virtual `Equals(object)`; element-wise for tuples |
-| `HashOf<T>(v)` | `EqualityComparer<T>.Default.GetHashCode` (inline for primitives; 0 for null) |
-| `Compare<T>(a, b)` | `Comparer<T>.Default.Compare`: primitives inline (NaN first), strings with culture collation, `IComparable<T>` / `IComparable`, null first; otherwise `InvalidOperationException("Failed to compare two elements in the array.")` |
-| `IsValueType<T>()`, `Box<T>(v)`, `Unbox<T>(o)` | helpers for generic code (boxing of types without a boxed form throws `NotSupportedException` at run time only) |
-| `IsInstanceOfType` | `Type.IsInstanceOfType` (base-chain and interface-map walks in `src/runtime/type.c`) |
-
-## Arrays and strings as interfaces
-
-Generated-code 1-D arrays carry per-element-type method tables with real interface maps
-(`ModuleCodeGen.CoreLib.cs`, `csrt.h`), so `object is IEnumerable<X>` checks the element type with
-CLR covariance. Static methods of `CsharpcCoreLib.SZArrayHelper<T>` (`StringInterfaces` for `string`)
-— named `<interface metadata name without backtick>_<member>` — fill those slots; synthesized/fallback
-arrays without an element-specific interface map fall back to the shared interface table. Calls whose
-receiver is statically an array or string bind directly to the helper.
+| `AreEqual<T>(a, b)` | `EqualityComparer<T>.Default.Equals`: inline for primitives (`NaN == NaN`), ordinal for strings, `IEquatable<T>`, `Equals(object)`, or element-wise for tuples |
+| `HashOf<T>(v)` | `EqualityComparer<T>.Default.GetHashCode` (inline for primitives; `0` for `null`) |
+| `Compare<T>(a, b)` | `Comparer<T>.Default.Compare`: inline primitives (`NaN` first), ICU collation for strings ([19-globalization.md](19-globalization.md)), `IComparable[<T>]`, or throws `InvalidOperationException` |
+| `IsValueType<T>()`, `Box<T>`, `Unbox<T>` | Generic helpers (unboxable types throw `NotSupportedException` at runtime) |
+| `IsInstanceOfType` | Runtime base-chain and interface-map walk (`src/runtime/type.c`) |
 
 ## What's implemented
 
-* **Collections:** `List<T>` (+`Enumerator` struct, version checks), `Dictionary<TKey,TValue>` (+`KeyCollection`,
-  `ValueCollection`, enumerators), `KeyValuePair<K,V>` (+`KeyValuePair.Create`), `HashSet<T>` (full set algebra),
-  `Queue<T>`, `Stack<T>`, `LinkedList<T>`/`LinkedListNode<T>`, `PriorityQueue<TElement,TPriority>`,
-  `SortedList<K,V>`, `SortedDictionary<K,V>`, `SortedSet<T>`, `EqualityComparer<T>`, `Comparer<T>`
-  (`Default`, `Create`, subclassing), `CollectionExtensions` (`GetValueOrDefault`, `TryAdd`, `Remove`).
-  `List<T>`, `Dictionary`, `HashSet<T>`, `Queue<T>`, `Collection<T>`, `ReadOnlyCollection<T>` and `ReadOnlyDictionary`
-  are the framework's own code, served from System.Private.CoreLib's IL (`src/Csharpc/upstream-types/`, ADR 0023);
-  `Stack<T>`, `LinkedList<T>`, the sorted collections, `PriorityQueue`, `ArrayList`, `BitArray`, and `Hashtable`
-  come from `System.Collections.dll` / `System.Collections.NonGeneric.dll`'s IL (#372, #373,
-  `docs/il-first/System.Collections.Hashtable.md`).
-* **Concurrent collections** are the framework's own code: `ConcurrentDictionary<TKey,TValue>` and `ConcurrentQueue<T>`
-  are System.Private.CoreLib types served from its IL (`src/Csharpc/upstream-types/System.Collections.Concurrent.txt`, #399), so
-  `ConcurrentDictionary` enumerates in .NET's order (striped locks from `Environment.ProcessorCount`, non-randomized hashing of string
-  keys under the default/Ordinal/OrdinalIgnoreCase comparers through the contract's `UpstreamNonRandomizedStringEqualityComparer`);
-  `BlockingCollection<T>`, `ConcurrentBag<T>`, `ConcurrentStack<T>` and the partitioners come from System.Collections.Concurrent.dll's IL
-  (`docs/il-first/System.Collections.md`). `BlockingCollection`'s waits are SemaphoreSlim waits over the runtime's events;
-  `AddToAny`/`TakeFromAny` wait on several of them with
-  `WaitHandle.WaitAny`, `corelib/Threading/WaitHandles.cs`: the runtime has no multi-object wait, so a wait that
-  has to block sleeps on the first handle in 1-4 ms slices and re-checks the others, and `WaitAll` takes an
-  auto-reset event back (`Set`) when another handle isn't signaled yet; `CancellationToken.WaitHandle` and
-  `SemaphoreSlim.AvailableWaitHandle` are `ManualResetEvent`s kept in step as .NET's).
-  `Parallel.For` / `ForEach` with a `ParallelLoopState`, an index, thread-local state, `ParallelOptions` or a
-  partitioner, `Parallel.Invoke(options, ...)`, `ForEachAsync` and `ForAsync` are corelib C#
-  (`corelib/Tasks/ParallelState.cs`: .NET's flags: `Stop` starts nothing new, `Break` lets lower iterations finish and
-  starts none above it, an orderable partitioner's keys are the iteration indexes); the plain loops run on the
-  runtime's pool loop and throw an `AggregateException` around the body's exception, as .NET's. Differences: workers claim
-  indexes one by one (not in .NET's growing ranges), so how many iterations above a `Break` run differs, and
-  `Enumerable.Range` is not an `IList<int>` here (.NET loops over its positions: a `Break` in a
-  `ForEach` over a range stops at a different iteration); `ForEachAsync` over an `IAsyncEnumerable<T>`
-  has no implementation yet (explicit CSLLVM0002).
-* **Observable behavior follows .NET's implementations:** `List` growth (`Capacity`) and `List.Sort`
-  (CoreLib's own `ArraySortHelper<T>` IL), `Dictionary`/`HashSet` bucket+entries+free-list design
-  (iteration order after removals, prime sizes, FastMod), `PriorityQueue`'s 4-ary heap (dequeue order
-  of equal priorities), csharpc's introsort port for `Array.Sort` (matching equal-key order), stable
-  `OrderBy`, `GroupBy` first-appearance order, exception types and messages.
-* **LINQ:** not in the corelib. `System.Linq` is the framework's own IL (ADR 0023, #267), with `Vector<T>` served as 16-byte LLVM vectors
-  (`FunctionCodeGen.Simd.cs`) for its vectorized `Sum`/`Min`/`Max`; query syntax is Roslyn's (`ITranslatedQueryOperation`).
-* **Value types:** `Guid` (served from CoreLib IL, `upstream-types/System.Guid.txt`, #416 — exact CLR
-  field layout, every parse format and compat form, `NewGuid` from OS entropy, `CreateVersion7()`),
-  `ArraySegment<T>` (+`Enumerator`, the `IList<T>`/`IReadOnlyList<T>` views, conversions to `Span`/`Memory`,
-  `MemoryExtensions.AsSpan`/`AsMemory`), `DateOnly`/`TimeOnly`, `HashCode`, `DateTimeOffset` (same layout,
-  equality and ordering on the UTC instant, formatting and parsing through CoreLib's `DateTimeFormat`/`DateTimeParse`
-  with the offset, the local zone from libc like `DateTime`; binary serialization is not implemented).
-* **`System.Buffers`:** `ArrayPool<T>` (keeps returned arrays as .NET's shared pool does: one per size bucket per
-  thread, then 32 per bucket shared, up to 1 Mi elements; `Create()`'s pools follow .NET's `ConfigurableArrayPool`), `IMemoryOwner<T>`. System.Memory (`MemoryPool<T>`,
-  `ReadOnlySequence<T>`, `SequenceReader<T>`, `ArrayBufferWriter<T>`, `EncodingExtensions`) comes from the framework's IL (ADR 0023).
-* **`MemoryExtensions`:** searches and comparisons compare integers, chars, bools and enums byte-wise in the
-  runtime and every other element type with `EqualityComparer<T>.Default` semantics (`SpanEquality.cs`), plus the
-  `IEqualityComparer<T>` overloads.
-* **`System.Convert`:** served from CoreLib IL (`upstream-types/System.Convert.txt`, #423/#435), including
-  the primitive, string (providers and bases 2/8/10/16), `DateTime`, Hex/Base64, `object`/`IConvertible`, and
-  `ChangeType` overloads.
-* **Members-only shadows:** generic `System.Array` helpers (`corelib/ArrayExtras.cs`: `Sort` incl.
-  keys+items, `Reverse`, `IndexOf`, `Resize`, `Fill`, `Find*`, `Exists`, `TrueForAll`, `ConvertAll`,
-  `BinarySearch`, `Empty`) plus runtime-backed `String` / `DateTime` / `Task` glue (`StringExtras.cs`,
-  `DateTimeOps.cs`, `FloatingPointMath.cs`). Most `string` and `double`/`float` library members
-  (`Join`, `Concat`, `Compare`, `IsNaN`/`IsInfinity`/`IsFinite`, etc.) are now served directly from
-  CoreLib IL (`upstream-types/System.String.txt`, `System.Math.txt`).
-* **Reflection handles and member lookup** (`corelib/Reflection/Handles.cs`, `MemberLookup.cs`): `ParameterModifier` is .NET's struct;
-  `RuntimeTypeHandle` holds the runtime's Type object (`Type.TypeHandle`, `GetTypeFromHandle`, `GetTypeHandle`, equality, `Value`; an IL
-  `ldtoken` passed as a handle becomes one), and `RuntimeHelpers.RunClassConstructor(typeof(X).TypeHandle)` runs X's lazy static
-  initialization (a handle only known at run time is a diagnostic). `DefaultValueAttribute` is a shadow of .NET's class
-  (all constructors, the `IsSupported` switch). `Type.GetMember(s)` and TypeInfo's `GetDeclared*`/`Declared*` are composed from the
-  per-kind queries in RuntimeType's order (methods, constructors, properties, events, fields) with its name filter (exact, `IgnoreCase`,
-  trailing `*`) and always return a `MemberInfo[]` (csharpc arrays carry their element type, and a `MethodInfo[]` would not be an
-  `IEnumerable<MemberInfo>`). Nested types are described for a type whose nested types reach a
-  `[DynamicallyAccessedMembers(PublicNestedTypes | NonPublicNestedTypes)]` location (each kept nested type whole, as ILLink keeps it):
-  `Type.GetNestedType(s)` answers for those (`corelib/Reflection/NestedTypes.cs`) and throws `NotSupportedException` for other types, as do
-  `DeclaredNestedTypes` and asking `GetMember` for nested types alone, while `MemberTypes.All`, `GetMembers` and `DeclaredMembers` leave them out.
-* **`System.MathF` and floating-point math** (`upstream-types/System.Math.txt`, `CodeGen/Intrinsics.cs` `AddMathF`,
-  `corelib/FloatingPointMath.cs`): the managed floating-point members of `float`, `double`, `Math`, and `MathF`
-  (`BitIncrement`, `IEEERemainder`, `ILogB`, `ScaleB`, `MaxMagnitude`, `Sign`, `Hypot`, `Lerp`, `SinPi`, `RootN`,
-  `Exp2`/`Exp10`, `IFloatingPointIeee754<T>` generic-math statics, etc.) are compiled directly from CoreLib's IL
-  (`upstream-types/System.Math.txt`). `CodeGen/Intrinsics.cs` maps what .NET calls through the C runtime to libm
-  (`sinf`, `powf`, `acoshf`, ...) or exact LLVM intrinsics (`Sqrt`, `Floor`, `Round`, `FusedMultiplyAdd`,
-  `CopySign`, IEEE 754-2019 `Max`/`Min`), plus the JIT-expanded members (`ReciprocalEstimate` /
-  `ReciprocalSqrtEstimate`, which return the exact `1 / x` rather than CPU-specific `RCPSS`/`FRECPE` estimates).
-  `corelib/FloatingPointMath.cs` now holds only two `System.Math` internal throw helpers (`ThrowMinMaxException`,
-  `ThrowNegateTwosCompOverflow`) called by Clamp lowering and integer generic-math IL. Results of the libm
-  functions follow the platform's libm (glibc here, as .NET on Linux), so a few differ in the last bit on
-  WebAssembly's libc; `Math.Log`/`Log2` of a negative number return the positive quiet NaN on Unix as .NET does
-  (Windows passes its C runtime's through).
-* **`System.Text.RegularExpressions`** is not a shadow: it is compiled from the framework's IL ([Regular expressions](#regular-expressions)).
-* **Compiled-code support for the IL front-end** (docs/adr/0010-il-frontend.md): async method builders,
-  `AsyncIteratorMethodBuilder`, `ManualResetValueTaskSourceCore<T>`, `ConfiguredCancelableAsyncEnumerable<T>`,
-  `ExceptionDispatchInfo` (`AsyncBuilders.cs`, `AsyncIterators.cs`, `ExceptionDispatchInfo.cs`, see
-  [10-async.md](10-async.md#async-state-machines-compiled-from-il)); `ResourceManager` over the IL
-  assemblies' embedded string resources and `AppContext` over runtimeconfig data (`Resources.cs`; both
-  read constants codegen builds through the `ResourceStrings()`/`RuntimeConfig()` core intrinsics).
-* **`TypeConverter` / `TypeDescriptor`**: not in the corelib. System.ComponentModel, System.ComponentModel.Primitives and
-  System.ComponentModel.TypeConverter come from the framework's IL (ADR 0023, #276); the corelib serves what that code asks of the
-  runtime: the attributes of framework types (`Type.GetCustomAttributes` over the IL assemblies' metadata, the `[Serializable]`
-  pseudo-attribute, a `[TypeConverter(string)]` type named in it kept for creation), `Type.Attributes`, `Enum.Format(Type, ...)`
-  and `Enum.GetValuesAsUnderlyingType` for run-time Types, `ArrayList.Adapter`, and the negative answers of COM
-  (`Marshal.IsComObject`, `ComWrappers.TryGetComInstance`; `Marshal.Release` is a `PlatformNotSupportedException`: no COM object
-  exists). The front end (`Frontend/ResourceConverters.cs`) still generates `ProgramHooks.ResourceObject` for the types a program's
-  preserialized `.resources` name, which `ResourceManager.GetObject` creates with `ConvertFromInvariantString` as
-  `DeserializingResourceReader` does. Resources stored as BinaryFormatter data, byte arrays or activator streams (`Bitmap`, `Icon`,
-  `ResXFileRef`) are explicit `NotSupportedException`s naming the type.
-* **`ResourceSet`, `GetResourceSet` and `GetStream`** (`corelib/ResourceSets.cs`, `Resources.cs`): `ResourceManager` keeps
-  the neutral culture's set (`RuntimeResourceSet`) as .NET's does, so `GetString`/`GetObject` and `GetResourceSet` share it
-  (closing it closes it for the manager until `ReleaseAllResources`). A culture other than the invariant one gets the
-  neutral set only with `tryParents` (there are no satellite assemblies), and a set found through the fallback is
-  remembered under the cultures asked for. `ResourceSet` has `GetString`/`GetObject` with `ignoreCase`, the enumerator,
-  `GetDefaultReader`/`GetDefaultWriter`, `Close`/`Dispose`. Values stored by type code (`ResourceWriter`'s primitives)
-  are boxed once and cached (reading one as a string afterwards is an `InvalidCastException`), byte arrays and
-  `Stream` entries are created on every read, objects `DeserializingResourceReader` creates from preserialized types are
-  made again each time; `GetString` of a non-string names the type code (`'Int32'`, `'ByteArray'`, `'Stream'`) for the former and
-  the type for the latter. `GetStream` is a new read-only `UnmanagedMemoryStream` over a native copy of the bytes
-  (shared per entry, never freed, as the assembly's image is), `GetObject` of a `Stream` entry its
-  `UnmanagedMemoryStreamWrapper`. The front end now keeps `Stream` entries' bytes (`ResourcesFile`). Not provided (rejected
-  at compile time): `new ResourceSet(file|stream|reader)` and subclassing `ResourceSet`. A resource set the closed world
-  has no table for is still the explicit `NotSupportedException` of `GetString`.
-* **`System.Text.Json`**: no longer a shadow, it comes from the framework's IL (see [System.Text.Json](#systemtextjson)).
-* **`EventSource`, `EventListener` and the event counters** are not shadows: System.Diagnostics.Tracing comes from CoreLib's IL
-  (`src/Csharpc/upstream-types/System.Diagnostics.Tracing.txt`, [System.Diagnostics.Tracing.md](il-first/System.Diagnostics.Tracing.md)):
-  the manifest, the listener dispatch, `Write<T>` (TraceLogging), `GenerateManifest`, `SendCommand` and the counters' polling thread are the
-  framework's code. What it asks of the runtime is csharpc's: the reflection over an event source class (its `[Event]` methods, their
-  parameters, the constants of the nested `Keywords`, `Tasks` and `Opcodes` classes), kept because `EventSource` carries
-  `[DynamicallyAccessedMembers]` on the class, which csharpc applies to every derived class as NativeAOT does
-  (`ModuleCodeGen.NoteAnnotatedHierarchy`, nested types in `ModuleCodeGen.NestedTypes.cs`); and EventPipe's QCalls
-  (`corelib/UpstreamTracing.cs`): when `EventSourceSupport=true` on native targets, `UpstreamEventPipe.Enable` opens
-  an in-process session backed by `src/runtime/events.c` (ADR 0024 addendum, #455) that delivers
-  `Microsoft-Windows-DotNETRuntime` GC, Contention, and Threading events, while keeping the thread's activity id per
-  thread (on WASI EventPipe remains disabled). Without `#:property EventSourceSupport=true` (the file-based app
-  default) `EventSource.IsSupported` is false and the framework's code turns event sources off, as in .NET.
-
-* **`ObjectiveCMarshal`** (`corelib/ObjectiveCMarshal.cs`, the hooks of the .NET for macOS / iOS bindings): off macOS
-  every member throws `PlatformNotSupportedException` as .NET does. On macOS the reference tracking works as in
-  NativeAOT: `Initialize` registers the begin/end, `isReferenced` and entered-finalization callbacks with the
-  collector; a class with `[ObjectiveCTrackedType]` and a finalizer gets tagged memory (`GetOrCreateReferenceTrackingMemory`)
-  and reference-tracking handles (`CreateReferenceTrackingHandle`); each collection asks `isReferenced(taggedMemory)`
-  about the tracked objects nothing else reached (a referenced one survives with what it reaches), and announces an
-  object entering the finalizer queue ([04-runtime.md](04-runtime.md#objective-c-reference-tracking),
-  [ADR 0021](adr/0021-finalizers.md)). `SetMessageSendCallback` overrides libobjc's `objc_msgSend` family (the P/Invoke
-  stubs of those entry points call the registered function) and `SetMessageSendPendingException` stores an exception
-  the stub throws when the call returns. Verified on the macOS runner against real .NET (samples 970, 977, 978). The
-  unhandled-exception propagation handler is stored but never called (an exception escaping an `[UnmanagedCallersOnly]`
-  method ends the process).
-
-* **`System.Uri`**, `UriBuilder`, `UriParser` and the rest of System.Private.Uri come from the framework's IL (ADR 0023, #442):
-  the reference pack declares them in System.Runtime, so the implementation is bound with those types hidden and the reference
-  types map to it (`Frontend/ImplementationTwin.cs`). Every URI .NET accepts works, with .NET's per-OS rules for file paths.
+| Area | Origin & Implementation Notes |
+|---|---|
+| **Collections & LINQ** | `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>`, `Collection<T>`, `ReadOnly*`, `ConcurrentDictionary<K,V>`, `ConcurrentQueue<T>` from CoreLib IL (`upstream-types/`); `Stack<T>`, `LinkedList<T>`, sorted collections, `PriorityQueue`, `BlockingCollection<T>`, `ConcurrentBag/Stack`, `System.Linq` (with 16-byte SIMD `Vector<T>` via `FunctionCodeGen.Simd.cs`) from framework IL (`List.Sort`, `FastMod`, 4-ary heap, stable `OrderBy` match .NET). |
+| **Threading & `Parallel`** | `WaitHandle.WaitAny`/`WaitAll` use `EventMultiWaiter` (`src/runtime/threads.c`, [14-threading.md](14-threading.md)); `Parallel.For/ForEach/Invoke/ForEachAsync` live in `corelib/Tasks/Parallel*.cs` (`ForEachAsync` over `IAsyncEnumerable<T>` is `CSLLVM0002`). |
+| **Value types & math** | `Guid`, `Convert`, `StringBuilder`, `System.Number`, most of `string`/`Math`/`MathF` (with `Intrinsics.cs` mapping `Sqrt`/`Floor`/`Round`/`FusedMultiplyAdd`/`CopySign`/IEEE-2019 `Max`/`Min`/`Reciprocal*Estimate` + `libm`) come from CoreLib IL; `DecimalOps.cs`, `DateTimeOps.cs`, `ArraySegment<T>`, `DateOnly`/`TimeOnly`, `HashCode` live in corelib. |
+| **`Buffers` & `Memory`** | `ArrayPool<T>` (thread-local + 32/bucket shared up to 1M elements) & `MemoryExtensions` (`SpanEquality.cs`) in corelib; `System.Memory` (`ReadOnlySequence<T>`, `SequenceReader<T>`, `ArrayBufferWriter<T>`) from framework IL. |
+| **Reflection & Resources** | `RuntimeTypeHandle`, `RunClassConstructor`, `Type.GetMember(s)` (returns `MemberInfo[]` for array covariance), `GetNestedType(s)` (`[DynamicallyAccessedMembers]`) in `corelib/Reflection/`; `ResourceManager` & `ResourceSet` (`GetString`/`GetObject`/`GetStream` via `UnmanagedMemoryStream`, `Frontend/ResourceConverters.cs`) in `corelib/Resources.cs`, `ResourceSets.cs` (`new ResourceSet(...)` rejected at compile time). |
+| **Diagnostics & macOS** | `EventSource`/`EventListener`/counters from CoreLib IL (`System.Diagnostics.Tracing.txt`, `NoteAnnotatedHierarchy`) + `UpstreamTracing.cs`; `ObjectiveCMarshal` in `corelib/ObjectiveCMarshal.cs` ([04-runtime.md](04-runtime.md#objective-c-reference-tracking)). |
+| **Networking & IO** | `System.Uri` (`Frontend/ImplementationTwin.cs`), `System.IO`, `System.Text.Encoding`, `System.Net.Sockets`, `TypeConverter`/`TypeDescriptor` from framework/CoreLib IL ([16-interop-io.md](16-interop-io.md)). |
 
 ### Regular expressions
 
-`System.Text.RegularExpressions` has no corelib port: the framework's own assembly is compiled from its IL
-(ADR 0013, [ADR 0023](adr/0023-framework-il-first.md)), so every engine, option, `Match`/`Group`/`Capture` type,
-`Replace`/`Split`/`Count`/`EnumerateMatches`, the static cache, `RegexParseException` and
-`RegexMatchTimeoutException` are .NET's code, and deriving from `RegexRunner` works. The port that stood here
-(16 830 lines, interpreter only) was deleted by the flip.
-
-* **Engines:** whatever the framework picks: the interpreter, and `RegexOptions.NonBacktracking`'s symbolic engine.
-  `RegexOptions.Compiled` selects the Reflection.Emit code generator in .NET; run-time code generation is not
-  possible under csharpc (as in NativeAOT), so the framework's own fallback to the interpreter applies and the
-  results are the same.
-* **`[GeneratedRegex]`:** the SDK's own generator (`System.Text.RegularExpressions.Generator.dll` of the targeting
-  pack, linked into csharpc like the JSON and `LibraryImport` generators, `Frontend/SourceGenerators.cs`) runs, and
-  its `RegexRunner`-derived classes run against the real `Regex`. Its diagnostics (SYSLIB1040-1043) and `GetType()`
-  are .NET's. In a program given as IL the SDK's generator already ran and its output is ordinary IL.
-* **Cost:** nothing when unused (hello world is byte-identical). A program that uses `Regex` links the framework's
-  engine: about 1.4x the size the port had for `new Regex(pattern)`, and about 3.6x once it calls a constructor or
-  static method that takes `RegexOptions`, which reaches the NonBacktracking engine (ADR 0023 has the table). The
-  owner accepted the size for exactness and speed (the framework's code is 1.4x faster on the throughput program).
+`System.Text.RegularExpressions` compiles directly from framework IL ([ADR 0023](adr/0023-framework-il-first.md)): interpreter and `RegexOptions.NonBacktracking` engines run natively (`RegexOptions.Compiled` falls back to interpreter as in NativeAOT), and `[GeneratedRegex]` runs the SDK generator (`Frontend/SourceGenerators.cs`, SYSLIB1040–1043). Unused programs pay zero binary overhead; calling `RegexOptions` constructors reaches the NonBacktracking engine (~3.6x size vs. the old interpreter-only port, 1.4x faster throughput).
 
 ### System.Text.Json
 
-System.Text.Json and System.Text.Encodings.Web are compiled from the shared framework's IL ([ADR 0023](adr/0023-framework-il-first.md),
-issue 286); the hand-written port that used to live in `src/Csharpc/corelib/Json/` (16.6k lines) is gone, and so is the front end that
-synthesized `[JsonSerializable]` contexts for reflection-style calls. The JSON source generator still runs for the program's own
-`[JsonSerializable]` contexts.
+`System.Text.Json` and `System.Text.Encodings.Web` compile from shared-framework IL ([ADR 0023](adr/0023-framework-il-first.md)), alongside the SDK's `[JsonSerializable]` source generator.
 
-* **Reflection-based calls.** `JsonSerializer`'s reflection path is the framework's own code, which reads the program's types through
-  `System.Reflection`. csharpc keeps reflection metadata only for the types a program roots, as NativeAOT does, so the framework's calls are
-  rooted by the trimmer's rule (`FunctionCodeGen.ReflectionRoots.cs`, `ModuleCodeGen.ReflectionRoots.cs`): a call to a framework method marked
-  `[RequiresUnreferencedCode]` roots the types it names (type arguments, `typeof`/`GetType()` and value arguments, and the types of the members
-  of those); every open generic definition the framework passes to `MakeGenericType` is instantiated over the roots in the argument shapes
-  frameworks build them with. Nothing in this rule is specific to JSON.
-* **Reflection answers.** `NullabilityInfoContext` (for records, `required` members and BCL types), `[Nullable]`/`[NullableContext]`,
-  required-member attributes, inherited attributes, `Type` as an `ICustomAttributeProvider` and `MethodInfo.CreateDelegate<T>` follow .NET.
-  Where an attribute list cannot be reproduced exactly (the attributes the C# compiler synthesizes into a type it does not own), the
-  program's own query is an explicit `NotSupportedException`, and the framework's own IL gets the attributes csharpc models: it filters
-  for classes the compiler never synthesizes. Two answers are partial for the framework's IL only: the non-public fields of a BCL type
-  (hidden by its reference assembly; System.Text.Json only keeps non-public fields marked `[JsonInclude]`, which BCL types never carry) and
-  `Exception.Source` of a thrown exception whose `Source` was never set (null instead of the throwing assembly's name; the serializer only
-  compares it with its own rethrow token).
-* **Reflection-based JSON is off by default, as under NativeAOT** (owner decision 2026-11-10, #320). csharpc is the program's AOT compiler:
-  a program that says nothing gets `System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault=false`, the value a PublishAot build writes,
-  and the framework's own code throws its own `InvalidOperationException` ("Reflection-based serialization has been disabled for this
-  application..."). What the program states explicitly gets what .NET evaluates for it: `JsonSerializerIsReflectionEnabledByDefault` (a
-  project property, `#:property` or the runtimeconfig option) always wins, and an explicit `PublishAot=false` leaves reflection on (.NET leaves
-  the switch unset then; a program given as IL has only its runtimeconfig.json, where `PublishAot=false` leaves no trace, so it opts in with the
-  switch itself). File-based apps already got the PublishAot switches (`dotnet run app.cs` sets them too, so the JIT oracle agrees).
-  `[FeatureSwitchDefinition]` properties fold to the value the runtime config sets, as ILCompiler folds them, so with the switch off the
-  reflection resolver is dead code: a reflection-JSON program that does not opt in compiles in 48 s of cpu and 544 MB of memory instead of
-  744 s and 3.3 GB. The other `System.Text.Json.*` feature switches are runtime-config properties the framework reads through `AppContext`.
-* **Code size and compile time.** The framework's serializer is bigger than the port was (ADR 0023 has the table); programs that do not use
-  System.Text.Json are unchanged.
+- **Reflection-based JSON disabled by default:** Matches NativeAOT (`System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault=false` via `[FeatureSwitchDefinition]` folding, trimming the reflection resolver: 48 s CPU / 544 MB vs. 744 s / 3.3 GB). Enable via `<JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>`, `#:property`, runtimeconfig, or `PublishAot=false` in projects.
+- **Rooting & reflection fidelity:** Calls into `[RequiresUnreferencedCode]` methods root type arguments, values, and member shapes (`FunctionCodeGen.ReflectionRoots.cs`, `ModuleCodeGen.ReflectionRoots.cs`). `NullabilityInfoContext`, `[Nullable]`/`[NullableContext]`, `Type` as `ICustomAttributeProvider`, and `MethodInfo.CreateDelegate<T>` follow .NET; non-public fields of BCL types (absent from ref assemblies) and `Exception.Source` on unset exceptions remain partial.
 
 ## Type metadata (System.Type reflection)
 
-`System.Type` objects are runtime objects (`src/runtime/type.c`): one per method table, so
-`typeof(X) == obj.GetType()` is a pointer comparison, and `Name` / `Namespace` / `ToString()` come from
-the method table's CLR name. Everything else reflection answers about a type is **generated at compile
-time** (closed world, [ADR 0006](adr/0006-closed-world-compilation.md)) by `ModuleCodeGen.TypeInfo.cs`,
-and only for programs that ask:
+`src/runtime/type.c` exposes one canonical `System.Type` object per method table (`typeof(X) == obj.GetType()` is pointer equality). Compile-time metadata ([ADR 0018](adr/0018-reflection-metadata.md)) is emitted pay-for-play by `ModuleCodeGen.TypeInfo.cs`:
 
-* **`csrt_TypeInfo` table** (layout in `src/runtime/csrt.h`): one entry per method table the program has
-  — classes, boxed structs and enums, interface identity tables, arrays, delegates, boxed primitives,
-  name-only tables for types that are never instantiated (`typeof(List<>)`, `typeof(int*)`,
-  `typeof(int[,])`, generic parameters) — plus, transitively, every type an entry points to (base type,
-  element type, generic definition and arguments, declaring type). Each entry has the boolean
-  properties as flag bits (`IsClass`, `IsValueType`, `IsGenericType`, `IsNestedPublic`, ... computed from the
-  Roslyn symbol of the *real* BCL type, not its corelib shadow), the related method tables, the
-  implemented interfaces, generic variance, and the assembly's full name.
-  Codegen emits the table when lowering the first member that needs it (`BclValueTypes.Reflection.cs`
-  passes it to the runtime function as an argument) and fills it in after the last function is lowered,
-  alternating with the worklists until no new method table appears (`Generate()`; describing a type can
-  create the method table of a base class or generic argument). Programs that use none of these members
-  carry no table and no extra code (hello world and `typeof(X).Name` programs are byte-for-byte the same
-  size as before).
-* **Interface lists** keep only interfaces a `Type` object can exist for (the program's interface identity
-  tables), plus variant instantiations whose definition the program uses elsewhere (`IEnumerable<string>`
-  for `typeof(IEnumerable<object>).IsAssignableFrom(typeof(List<string>))`). `int`'s thirty generic-math
-  interfaces don't reach the binary unless the program names one. Arrays list `System.Array`'s
-  interfaces; `IList<T>` and its relatives are answered from the element type, covariance included.
-* **`csrt_TypeNameTable`** for `Type.FullName` / `AssemblyQualifiedName`: only the types whose `FullName`
-  differs from `ToString()` (generic instantiations print assembly-qualified arguments,
-  `List`1[[System.Int32, System.Private.CoreLib, Version=11.0.0.0, ...]]`; generic parameters have none),
-  so `FullName` of non-generic types costs a few hundred bytes of table at most.
-* **Assemblies**: the program's own types report the project's assembly name and the version the SDK
-  stamps (`Version` / `AssemblyVersion`, default `1.0.0.0`; projects folded into one program keep their
-  own names); IL assemblies report their metadata identity; BCL types report the shared framework
-  *implementation* assembly .NET loads them from, found by following the type forwards of
-  `shared/Microsoft.NETCore.App/11.*` with System.Reflection.Metadata (`Frontend/SharedFramework.cs`):
-  `List<T>` binds against the `System.Collections` reference assembly but lives in
-  `System.Private.CoreLib`. `Assembly`, `AssemblyName` and `Version` are corelib C#
-  (`corelib/Reflection/Assembly.cs`), one `Assembly` object per name so `==` holds. The program's own and the IL assemblies
-  also have a compiled-in type list (`GetTypes`, `ExportedTypes`, `Module.GetTypes`, in metadata order, csc's synthesized
-  types included: the program is emitted once with Roslyn to read them), a manifest `Module`, `EntryPoint` and, for the program,
-  `GetReferencedAssemblies` ([ADR 0018](adr/0018-reflection-metadata.md)).
-* **Assignability** (`type.c`, `assignable`) follows the CLR: base chains, interfaces, generic variance
-  (reference-type arguments only), array covariance for reference elements and for primitives sharing
-  storage (`int[]`/`uint[]`/enum arrays), `T[]` as `IList<U>`, `Nullable<T>` from `T`, delegates.
+- **`csrt_TypeInfo` & `csrt_TypeNameTable`:** Emitted only when reflection members are reached (`hello` and `typeof(X).Name` carry zero metadata). Covers classes, boxed structs/enums, interfaces, arrays, delegates, boxed primitives, name-only tables (`typeof(List<>)`), base/element/generic links, boolean flags from the real BCL symbol, and `csrt_TypeNameTable` entries where `FullName` differs from `ToString()`.
+- **Interfaces & assemblies:** Interface lists keep instantiated interfaces plus variant instantiations reached in type checks (`int`'s generic-math interfaces are omitted unless named). BCL `Type.Assembly` resolves implementation assemblies by following type forwards in `shared/Microsoft.NETCore.App/11.*` (`Frontend/SharedFramework.cs`); program/IL assemblies carry metadata-ordered type lists (`GetTypes`, `ExportedTypes`, `EntryPoint`, `GetReferencedAssemblies`) in `corelib/Reflection/Assembly.cs`.
+- **Capabilities & bounds:** Full CLR assignability (`IsAssignableFrom`/`IsInstanceOfType`, variance, array covariance, `Nullable<T>`), constructors, methods, properties, fields, events, attributes, `Invoke`, `GetValue`/`SetValue`, `CreateDelegate`, `Activator.CreateInstance`, `IsSerializable`, and closed-world `MakeGenericType` work across `[DynamicallyAccessedMembers]` and constant `typeof(X).Get*` roots (`tests/samples/400_type_assignability`–`403_type_assembly`). Unmodeled patterns report compile-time `CSLLVM0001` or throw `NotSupportedException` at run time (open generics' bases/interfaces, signed assembly queries, `Reflection.Emit`) rather than returning wrong answers.
 
-Implemented: `IsAssignableFrom`/`IsAssignableTo`/`IsInstanceOfType`/`IsSubclassOf`, every `Is*` predicate
-of the kind/visibility/generic families, `BaseType`, `GetElementType`, `GetArrayRank`, `DeclaringType`,
-`GetGenericTypeDefinition`, `GetGenericArguments`, `GenericTypeArguments`, `GenericParameterPosition`,
-`UnderlyingSystemType`, `Nullable.GetUnderlyingType`, `FullName`, `AssemblyQualifiedName`, `Assembly`,
-`Assembly.GetExecutingAssembly`/`GetEntryAssembly`, with .NET's exception types and messages.
-Member reflection — constructors, methods, properties, fields, events, parameters, attributes, `Invoke`,
-`GetValue`/`SetValue`, `CreateDelegate` (closed over a target, static, or open instance with the receiver as first parameter), `GetInterfaces`, `Activator.CreateInstance(Type)`, and
-`MakeGenericType` over the instantiations the program has — works over metadata kept for what
-`[DynamicallyAccessedMembers]` and constant `typeof(X).GetMethod("Name")` patterns reach, as under
-NativeAOT ([ADR 0018](adr/0018-reflection-metadata.md)). Members that would need code or metadata the
-closed world doesn't have are compile-time "not supported by csharpc yet" errors (while `IsSerializable` is
-supported from compile-time type flags). Where an entry can't be
-described faithfully (open generic types' base types and interfaces, corelib-internal types with no
-.NET counterpart, signed assemblies), the query throws `NotSupportedException` at run time rather than
-answering wrong. Samples: `tests/samples/400_type_assignability` … `403_type_assembly`.
+## Cost and gaps
 
-## Cost
+- **Compile & binary cost:** Unused corelib/framework code adds zero bytes to `hello`. `CsharpcCoreLib.dll` compiles once (~6 s) and stats in ~45 ms on later builds ([ADR 0015](adr/0015-corelib-il.md)).
+- **Known gaps:** Non-generic `IEnumerator.Current`/`IComparer` on tuple elements throw `NotSupportedException`; `ForEachAsync` over `IAsyncEnumerable<T>` is `CSLLVM0002`.
 
-Hello world: identical binary size. Compile time: the corelib assembly is built once per machine,
-corelib version and symbol set (~6 s); afterwards a compile stats the sources (~45 ms) and lowers the
-corelib methods the program reaches from IL, with no parsing or binding of the corelib
-([ADR 0015](adr/0015-corelib-il.md)).
+<details>
+<summary>Contributor notes: flipping a framework library to IL (ADR 0023 / ADR 0025)</summary>
 
-## Gaps
+1. Measure size/speed with `CSHARPC_IL_FIRST` and `tools/il-first/ab.sh`, plus NativeAOT baseline via `tools/il-first/measure-aot.sh` on `tools/il-first/bench/<lib>`.
+2. Record one file per library so flips stay parallel-safe: add `docs/il-first/<library>.md` (copy existing header), list CoreLib types in `src/Csharpc/upstream-types/<library>.txt`, and update affected `tests/size/budgets/<program>.txt` with comments explaining the delta.
+3. Delete the replaced C# shadow in the same change (`tools/il-first/ownership.tsv` is generated locally via `tools/il-first/ownership.sh` and not committed). Verify 32-bit slice compatibility in `obj/.../slicer/pointer-size.md`.
 
-* Non-generic `IEnumerator.Current` / `IComparer` on tuple element types throw
-  `NotSupportedException` when executed. (Boxed structs do have interface maps: the corelib's struct
-  enumerators are `IEnumerator<T>`/`IEnumerator`/`IDisposable` when boxed, as in .NET.)
-* `System.Collections.Immutable` is not shadowed: it is compiled from the shared framework's IL
-  ([ADR 0013](adr/0013-framework-il.md)).
+</details>

@@ -69,9 +69,9 @@ const { groups, activeId, base, totalDocs } = Astro.props;
       type="button"
       class="palette-trigger"
       data-open-search
-      aria-label={`Search ${totalDocs} documents and headings`}
+      aria-label={`Search ${totalDocs} documentation sections and headings`}
     >
-      <span class="palette-trigger-label">Search docs &amp; headings…</span>
+      <span class="palette-trigger-label">Search guides, flags, ADRs…</span>
       <kbd>/</kbd>
     </button>
 
@@ -101,7 +101,9 @@ const { groups, activeId, base, totalDocs } = Astro.props;
           open={hasActive || g.defaultOpen}
         >
           <summary class="sidebar-category">
-            <svg class="cat-caret" width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6 3.5 11.5 8 6 12.5z" /></svg>
+            <svg class="cat-caret" width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M6 3.5 11.5 8 6 12.5z" />
+            </svg>
             <span class="cat-label">{g.label}</span>
             <span class="cat-count">{g.items.length}</span>
           </summary>
@@ -135,6 +137,133 @@ const { groups, activeId, base, totalDocs } = Astro.props;
     <a href={`${base}/`}>Home</a>
     <a href={`${base}/#benchmarks`}>Benchmarks</a>
     <a href={`${base}/codebase/`}>Codebase</a>
-    <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">GitHub <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg></a>
+    <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">
+      GitHub
+      <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
+    </a>
   </div>
 </aside>
+
+<script>
+  const menuToggle = document.getElementById('menuToggle');
+  const sidebar = document.getElementById('sidebar');
+  const sidebarClose = document.getElementById('sidebarClose');
+  const overlay = document.getElementById('overlay');
+  const mainWrap = document.getElementById('docMainWrap');
+  const mobileMq = window.matchMedia('(max-width: 768px)');
+  const drawerBackground = [
+    document.querySelector('.skip-link'),
+    document.querySelector('.mobile-header'),
+    mainWrap,
+    document.querySelector('.toc-rail'),
+    document.getElementById('floatingTop'),
+  ].filter((el): el is HTMLElement => el instanceof HTMLElement);
+
+  function setDrawer(open: boolean) {
+    if (!sidebar || !overlay) return;
+    const next = Boolean(open) && mobileMq.matches;
+    sidebar.classList.toggle('open', next);
+    overlay.classList.toggle('open', next);
+    document.documentElement.classList.toggle('drawer-open', next);
+    if (menuToggle) menuToggle.setAttribute('aria-expanded', String(next));
+    drawerBackground.forEach((el) => {
+      if ('inert' in el) el.inert = next;
+    });
+    if (next) {
+      const target = sidebarClose ?? sidebar.querySelector<HTMLElement>('a, button, input');
+      target?.focus();
+    } else if (menuToggle && sidebar.contains(document.activeElement)) {
+      menuToggle.focus();
+    }
+  }
+
+  menuToggle?.addEventListener('click', () => setDrawer(!sidebar?.classList.contains('open')));
+  sidebarClose?.addEventListener('click', () => setDrawer(false));
+  overlay?.addEventListener('click', () => setDrawer(false));
+  mobileMq.addEventListener('change', (e) => {
+    if (!e.matches) setDrawer(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    const searchDialog = document.getElementById('searchDialog') as HTMLDialogElement | null;
+    if (e.key === 'Escape' && sidebar?.classList.contains('open') && !searchDialog?.open) {
+      setDrawer(false);
+    }
+  });
+
+  // Sidebar <details> state persistence (always keeping active group open) + scroll active item into view.
+  const STORAGE_KEY = 'csharpc:nav-open';
+  const groups = Array.from(document.querySelectorAll<HTMLDetailsElement>('details[data-category]'));
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '{}') as Record<string, boolean>;
+    groups.forEach((g) => {
+      const id = g.dataset.groupId;
+      if (g.dataset.hasActive === 'true') {
+        g.open = true;
+      } else if (id && typeof saved[id] === 'boolean') {
+        g.open = saved[id];
+      }
+    });
+  } catch {}
+
+  function saveGroupState() {
+    const state: Record<string, boolean> = {};
+    groups.forEach((g) => {
+      if (g.dataset.groupId) state[g.dataset.groupId] = g.open;
+    });
+    try {
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {}
+  }
+
+  let isFiltering = false;
+  groups.forEach((g) => {
+    g.addEventListener('toggle', () => {
+      if (!isFiltering) saveGroupState();
+    });
+  });
+
+  const list = sidebar?.querySelector<HTMLElement>('.sidebar-nav-container');
+  const activeNav = sidebar?.querySelector<HTMLElement>('.nav-item.active');
+  if (list && activeNav) {
+    const listRect = list.getBoundingClientRect();
+    const itemRect = activeNav.getBoundingClientRect();
+    list.scrollTop += itemRect.top - listRect.top - list.clientHeight / 2 + itemRect.height / 2;
+  }
+
+  // Inline sidebar quick filter (auto-expands matches, restores state when cleared).
+  const searchInput = document.getElementById('searchInput') as HTMLInputElement | null;
+  const filterCount = document.getElementById('filterCount');
+  const filterEmpty = document.getElementById('filterEmpty');
+  let preFilterOpen: Map<HTMLDetailsElement, boolean> | null = null;
+
+  searchInput?.addEventListener('input', (e) => {
+    const query = ((e.target as HTMLInputElement).value || '').trim().toLowerCase();
+    if (query && !preFilterOpen) {
+      preFilterOpen = new Map(groups.map((g) => [g, g.open]));
+    }
+    isFiltering = Boolean(query);
+    let totalMatches = 0;
+
+    groups.forEach((group) => {
+      let groupMatches = 0;
+      group.querySelectorAll<HTMLLIElement>('li').forEach((li) => {
+        const hay = li.dataset.searchText || (li.textContent || '').toLowerCase();
+        const match = !query || hay.includes(query);
+        li.hidden = !match;
+        if (match) groupMatches++;
+      });
+      group.hidden = Boolean(query) && groupMatches === 0;
+      if (query && groupMatches > 0) group.open = true;
+      totalMatches += groupMatches;
+    });
+
+    if (!query && preFilterOpen) {
+      preFilterOpen.forEach((wasOpen, g) => {
+        g.open = g.dataset.hasActive === 'true' ? true : wasOpen;
+      });
+      preFilterOpen = null;
+    }
+    if (filterCount) filterCount.textContent = query ? `${totalMatches}` : '';
+    if (filterEmpty) filterEmpty.hidden = !query || totalMatches > 0;
+  });
+</script>

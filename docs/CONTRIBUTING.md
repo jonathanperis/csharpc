@@ -1,83 +1,52 @@
 # Contributing to csharpc
 
-Thanks for helping! (Automated coding agents: see [AGENTS.md](../AGENTS.md).) csharpc is a C# front-end for LLVM; the bar for every change is simple:
-**the output of a compiled program must be byte-identical to real .NET.**
+Every compiled program must produce byte-identical stdout and the same exit code as real .NET (`dotnet run`). Never edit `.expected` files by hand to hide a compiler difference.
 
-## Workflow
+**At a Glance**
 
-Keep at most **5 open issues** at any time (WIP cap; finish and close existing issues before opening new
-ones). Every change, whether a bug, a roadmap bullet, a docs fix or a CI change, starts with an issue
-(labels, assignee, milestone), is made on a branch and merged through a pull request that says `Fixes #N`;
-the steps are in [AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report).
+| | |
+|---|---|
+| **Workflow rule** | Open issues capped at **5**; every change goes issue -> branch -> PR (`Fixes #N`) -> green CI -> close ([AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report)) |
+| **Key test scripts** | [`tests/run.sh`](../tests/run.sh), [`tests/conformance.sh`](../tests/conformance.sh), [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
+| **Primary commands** | `dotnet build src/Csharpc -c Release && tests/run.sh --all-opts` |
 
-## Reporting a bug
+## Development Setup & Testing
 
-Open an issue with a **minimal C# program** and what `dotnet run` prints versus what the csharpc
-binary prints (or the compiler error). Mention the optimization level (`-O0`/`-O2`). That program is
-almost exactly a regression test (see below).
-
-## Development setup
-
-See [Install](../README.md#install) and [Build from source](../README.md#build-from-source) in the [README](../README.md): .NET 11 SDK, LLVM 18 (`libLLVM-18.so`) and clang.
+Install the `.NET 11` SDK, `LLVM 18` (`libLLVM-18`), and `clang` (see [Quick Start & CLI](getting-started.md) and [README](../README.md#install) / [Build from source](../README.md#build-from-source)):
 
 ```bash
 dotnet build src/Csharpc -c Release
-tests/run.sh --all-opts          # must stay green
-tests/conformance.sh -j 4        # must stay at 100 %
+tests/run.sh --all-opts          # differential suite at -O0 and -O2 (must stay 100% green)
+tests/conformance.sh -j 4        # 195-program conformance corpus (must stay 100%)
 ```
 
-## Adding a test
+### Adding a Differential Test
 
-1. Put a deterministic program in `tests/samples/NNN_name.cs` (no timing-, culture- or
-   thread-scheduling-dependent output; no compiler warnings).
-2. Record the oracle output with real .NET: `tests/run.sh --regen NNN_name`
-   (writes `.expected`, plus `.exitcode` for non-zero exits; a `.stdin` file is fed as input).
-3. Check it passes: `tests/run.sh --all-opts NNN_name`.
+1. Add a deterministic C# program in `tests/samples/NNN_name.cs` (no wall-clock/culture/thread-scheduling nondeterminism or compiler warnings).
+2. Record real .NET's oracle output: `tests/run.sh --regen NNN_name` (generates `.expected`, `.exitcode`, and consumes `.stdin`).
+3. Verify both `-O0` and `-O2`: `tests/run.sh --all-opts NNN_name`.
 
-Never edit `.expected` files by hand — fix the program or the compiler, not the expectation.
+## Bug Reports & CI Gates
 
-## CI
+- **Reporting bugs:** Open an issue with a minimal C# reproducer, `dotnet run` output vs `csharpc` output (or compiler diagnostic), and the `-O0`/`-O2` level.
+- **CI merge bar:** All five `test (<platform>)` jobs (`linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`, `wasm32-wasi`) plus three `Bootstrap` checks (`Roslyn hosted from IL`, `csharpc compiles csharpc` at `-O0` and `-O2`) when `src/**` changes ([05 — Testing](05-testing.md)). Docs-only commits skip the compiler suite if an ancestor is green.
+- **Targeted CI runs:** On a `ci/<topic>` branch, add `ci/targets` or a commit trailer (does not satisfy the merge gate; `gh workflow run` is HTTP 403 from agent checkouts):
 
-The merge bar is the five `test (<platform>)` jobs in `.github/workflows/ci.yml` (Linux x86-64,
-Linux arm64, macOS arm64, Windows x64, wasm32-wasi) — plus, for any PR that touches `src/**`, the
-three `Bootstrap` checks (`Roslyn hosted from IL`, `csharpc compiles csharpc (-O0)` and `(-O2)`). A
-full run shards the differential suite; the other suites stay intact, in parallel. Details and the
-shard counts are in [05 — Testing](05-testing.md).
-
-A commit that only touches `docs/**`, markdown, `.github/workflows/pages.yml`, or the license files
-skips the compiler suite when an ancestor commit's five checks are already green. Those checks still
-report success.
-
-A targeted run does not count as that gate. On a `ci/<topic>` branch, either commit `ci/targets`
-or end the commit message with a trailer (keys in the trailer override the file):
-
-```
+```text
 CI-Only: filter=544_blocking_collection platforms=macos-arm64 repeat=20
 ```
 
-With a token that can dispatch workflows, use Actions → **CI (targeted)**. `gh workflow run` from
-the usual agent checkout is HTTP 403. Dispatching the workflow named **CI** (no inputs) is a full
-gate, not a targeted run.
-
-## Where things live
+## Repository Map & Style
 
 | Area | Path |
 |---|---|
-| Roslyn front-end, project loading | `src/Csharpc/Frontend`, `src/Csharpc/Driver` |
-| CFG → LLVM IR lowering | `src/Csharpc/CodeGen` (`FunctionCodeGen.*.cs` per feature) |
-| BCL members mapped to runtime calls | `src/Csharpc/CodeGen/Intrinsics.cs` |
-| C# corelib contracts, reflection metadata, OS interop shims | `src/Csharpc/corelib` |
-| CoreLib types sliced from framework IL into `CsharpcUpstream.dll` | `src/Csharpc/upstream-types` |
-| C runtime (GC, exceptions, threads, async scheduler, OS boundary) | `src/runtime` |
-| MSBuild integration | `src/Csharpc.Sdk` |
-| LLVM C API bindings | `src/Csharpc/Llvm` |
+| Roslyn front-end, project loading | [`src/Csharpc/Frontend`](../src/Csharpc/Frontend), [`src/Csharpc/Driver`](../src/Csharpc/Driver) |
+| CFG -> LLVM IR lowering | [`src/Csharpc/CodeGen`](../src/Csharpc/CodeGen) (`FunctionCodeGen.*.cs`) |
+| BCL intrinsics | [`src/Csharpc/CodeGen/Intrinsics.cs`](../src/Csharpc/CodeGen/Intrinsics.cs) |
+| C# corelib contracts & shims | [`src/Csharpc/corelib`](../src/Csharpc/corelib) |
+| Sliced CoreLib types (`CsharpcUpstream.dll`) | [`src/Csharpc/upstream-types`](../src/Csharpc/upstream-types) |
+| C runtime (`csrt`) | [`src/runtime`](../src/runtime) |
+| MSBuild SDK & LLVM C bindings | [`src/Csharpc.Sdk`](../src/Csharpc.Sdk), [`src/Csharpc/Llvm`](../src/Csharpc/Llvm) |
 
-Debugging tips: `--dump-cfg` shows Roslyn's CFG for every method, `--emit llvm-ir -O0` shows what
-csharpc generated, `CSHARPC_TRACE=1` prints which symbol is being lowered, and libLLVM release builds
-have no assertions — use `gdb` on crashes. See [docs/02-architecture.md](02-architecture.md).
-
-## Style
-
-Match the surrounding code: C# 14, file-scoped namespaces, comments that explain *why*. Commit
-messages and PR descriptions: imperative summary line, body explaining the change, and no AI/tool
-attribution or `Co-Authored-By` trailers for tools or models.
+- **Debugging:** Use `--dump-cfg`, `--dump-il`, `--emit llvm-ir -O0`, `CSHARPC_TRACE=1`, and `gdb` (release `libLLVM` builds lack assertions; see [13 — Debugging](13-debugging.md) and [02 — Architecture](02-architecture.md)).
+- **Code & commit style:** C# 14, file-scoped namespaces, comments explaining *why*; imperative commit summary, explanatory body, and zero AI/tool attribution or `Co-Authored-By` trailers.

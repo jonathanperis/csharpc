@@ -1,0 +1,453 @@
+---
+import { getCollection } from 'astro:content';
+import BaseLayout from '../../../layouts/BaseLayout.astro';
+import Sidebar from '../../../components/docs/Sidebar.astro';
+import SearchPalette from '../../../components/docs/SearchPalette.astro';
+import '../../../styles/docs.css';
+import {
+  ilLibraryName,
+  ilMatrixRowId,
+  navigation,
+  readingOrder,
+  titleOf,
+  type Doc,
+} from '../../../lib/nav';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const [docs, groups, order] = await Promise.all([
+  getCollection('docs'),
+  navigation(),
+  readingOrder(),
+]);
+
+const at = order.findIndex((d) => d.id === 'il-first');
+const prev = at > 0 ? order[at - 1] : undefined;
+const next = at >= 0 && at < order.length - 1 ? order[at + 1] : undefined;
+
+const ilDocs = docs
+  .filter((d) => d.id.startsWith('il-first/'))
+  .sort((a, b) => ilLibraryName(a).localeCompare(ilLibraryName(b)));
+
+function stripMd(s: string): string {
+  return s
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\*\*/g, '')
+    .replace(/`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseMainRows(body: string): string[][] {
+  const lines = body.split(/\r?\n/);
+  let inMain = false;
+  const rows: string[][] = [];
+  for (const line of lines) {
+    if (line.startsWith('| Library')) {
+      inMain = true;
+      continue;
+    }
+    if (!inMain) continue;
+    if (line.startsWith('|---')) continue;
+    if (line.startsWith('| ')) {
+      const cells = line.trim().slice(1, -1).split('|').map((c) => c.trim());
+      if (cells.length >= 7) rows.push(cells);
+    } else if (line.trim() !== '') {
+      break;
+    }
+  }
+  return rows;
+}
+
+function formatBytes(raw: string): string {
+  const n = Number.parseInt(raw.replace(/\s+/g, ''), 10);
+  if (!Number.isFinite(n)) return raw;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
+  return `${Math.round(n / 1024)} KiB`;
+}
+
+function clampSentence(text: string, maxLen = 128): string {
+  let clean = text.trim();
+  if (clean && /^[a-z]/.test(clean)) {
+    clean = clean[0].toUpperCase() + clean.slice(1);
+  }
+  const sentences = clean.split(/(?<=[.!?])\s+(?=[A-Z])/);
+  let out = sentences[0] || clean;
+  if (out.length <= maxLen) return out;
+
+  let slice = out.slice(0, maxLen - 1);
+  const lastSpace = slice.lastIndexOf(' ');
+  if (lastSpace > 48) slice = slice.slice(0, lastSpace);
+  slice = slice.replace(/[,:;(\-]+$/, '').trim();
+  const opens = (slice.match(/\(/g) || []).length;
+  const closes = (slice.match(/\)/g) || []).length;
+  if (opens > closes) {
+    const idx = slice.lastIndexOf('(');
+    if (idx > 28) slice = slice.slice(0, idx).replace(/[,:;\-]+$/, '').trim();
+  }
+  return `${slice}…`;
+}
+
+function extractSummary(rows: string[][], body: string, lib: string): string {
+  if (lib === 'System.Net.Sockets' && /### Windows/i.test(body)) {
+    return 'Socket, Dns, NetworkStream, SocketAsyncEventArgs, and SocketAsyncEngine on Linux, macOS, and Windows (#441).';
+  }
+  if (lib === 'System.Net.Security') {
+    return 'X.509, OCSP, PKCS#7/#12, RSA, ECC, SslStream, and NegotiateAuthentication over OpenSSL/GSS on Linux (macOS/Win via #449).';
+  }
+  if (lib === 'System.Security.Cryptography') {
+    return 'Hashes, HMAC, AES/symmetric ciphers, RNG, and KDFs flipped on Linux (OpenSSL), macOS (CryptoKit), and Windows (CNG).';
+  }
+  if (lib === 'System.IO') {
+    return 'Streams/readers/writers across targets; File, Directory, Path, and FileStream flipped on Linux and macOS over libSystem.Native.';
+  }
+  if (lib === 'System.Globalization') {
+    return 'Cultures, System.Number formatting/parsing, and TimeSpan formatting over CoreLib IL and csharpc ICU shim.';
+  }
+  if (lib === 'System.Threading') {
+    return 'SpinLock, ReaderWriterLockSlim, ThreadLocal<T>, SemaphoreSlim, ManualResetEventSlim, CountdownEvent, and Barrier flipped.';
+  }
+  if (lib === 'System.Text.Json') {
+    return 'UTF-8 writer, JsonDocument, and source-gen/reflection serializer; reflection defaults off like NativeAOT (#320).';
+  }
+
+  const dec = stripMd(rows[0]?.[6] ?? '');
+  let clean = dec
+    .replace(/^(?:From IL(?:,\s*flipped)?|Flipped)(?:\s+on\s+(?:Linux(?:\s+and\s+macOS)?|macOS\s+and\s+Windows))?(?:\s*\([^)]*\))?/i, '')
+    .replace(/^[\s.;:,\-]+/, '')
+    .replace(/^(?:both\s+shadows\s+deleted|shadows?\s+deleted|cop(?:y|ies)\s+deleted)[.;:,\s]*/i, '')
+    .replace(/^on\s+Linux,\s*macOS,\s*and\s*Windows[,:;]?\s*/i, '')
+    .trim();
+
+  if (!clean || clean.length < 18) {
+    clean = stripMd(rows[0]?.[0] ?? '').replace(/\([^)]*\)/g, '').trim();
+  }
+  return clampSentence(clean, 128);
+}
+
+function extractSize(rows: string[][]): string {
+  for (const row of rows) {
+    const aot = stripMd(row[7] ?? '');
+    const m = aot.match(/:\s*(\d[\d ]+)\s*\/\s*(\d[\d ]+)\s*B\b/);
+    if (m) return `${formatBytes(m[1])} vs ${formatBytes(m[2])} AOT`;
+  }
+  const aot0 = stripMd(rows[0]?.[7] ?? '');
+  const kib = aot0.match(/:\s*[^0-9]*?(\d[\d ]+)\s*\/\s*(\d[\d ]+)\s*KiB\b/i);
+  if (kib) return `${kib[1].replace(/\s+/g, '')} vs ${kib[2].replace(/\s+/g, '')} KiB AOT`;
+
+  const s = stripMd(rows[0]?.[2] ?? '');
+  const ratio = s.match(/(\d+(?:\.\d+)?x(?:\s+to\s+\d+(?:\.\d+)?x)?)/);
+  if (ratio) return `${ratio[1]} vs shadow`;
+  return 'Within size budget';
+}
+
+function extractSpeed(rows: string[][]): string {
+  const r0 = rows[0] ?? [];
+  const sp = stripMd(r0[4] ?? '');
+  const aot = stripMd(r0[7] ?? '');
+
+  const remeas = aot.match(/re-measured[^:]*:\s*[^;]+;\s*([\d.]+x(?:\s*\/\s*[\d.]+x)?)/i);
+  if (remeas) return `${remeas[1]} time vs AOT`;
+
+  const after = aot.match(/after\s+#\d+[^)]*\)\s*\*{0,2}\d[\d ]+\s*\/\s*\d[\d ]+\s*ms\s*\(([\d.]+x)\)/i);
+  if (after) return `${after[1]} time vs AOT`;
+
+  const aotRun = aot.match(/run\s+[\d –-]+\/\s*[\d –-]+ms\s*\(([^)]+)\)/i);
+  if (aotRun) {
+    const mult = aotRun[1].match(/[\d.]+x/);
+    if (mult) return `${mult[0]} time vs AOT`;
+  }
+
+  const faster = sp.match(/(\d+(?:\.\d+)?x(?:\s+to\s+\d+(?:\.\d+)?x)?\s+faster)/i);
+  if (faster) return `${faster[1]} vs shadow`;
+
+  const spAot = aot.match(/([\d.]+x(?:\s*-\s*[\d.]+x)?)/);
+  if (spAot) return `${spAot[1]} vs AOT`;
+  return '.NET parity';
+}
+
+function extractSubtitle(title: string, lib: string): string {
+  const paren = title.match(/\(([^)]+)\)/);
+  if (paren && paren[1] && !/corelib/i.test(paren[1])) {
+    return paren[1].length > 52 ? `${paren[1].slice(0, 50)}…` : paren[1];
+  }
+  if (title.toLowerCase() !== lib.toLowerCase() && title.toLowerCase().startsWith(lib.toLowerCase())) {
+    const rest = title.slice(lib.length).replace(/^[\s,]+/, '');
+    if (rest && !/^\(corelib part\)$/i.test(rest)) return rest;
+  }
+  return '';
+}
+
+type MatrixRow = {
+  entryId: string;
+  rowId: string;
+  lib: string;
+  subtitle: string;
+  href: string;
+  verdict: string;
+  issues: string[];
+  sizeNote: string;
+  speedNote: string;
+  summary: string;
+  searchText: string;
+};
+
+const matrixRows: MatrixRow[] = ilDocs.map((entry: Doc) => {
+  const lib = ilLibraryName(entry);
+  const title = titleOf(entry);
+  const body = entry.body ?? '';
+  const allRows = parseMainRows(body);
+  const activeRows = allRows.filter((r) => !/^\(#367/.test(r[0]) && !/^\*\*Not flipped/i.test(r[6]));
+  const rows = activeRows.length ? activeRows : allRows;
+
+  const issues = [...new Set(rows.flatMap((r) => (`${r[0]} ${r[6]}`).match(/#\d+/g) ?? []))].slice(0, 3);
+  const summary = extractSummary(rows, body, lib);
+  const sizeNote = extractSize(rows);
+  const speedNote = extractSpeed(rows);
+  const subtitle = extractSubtitle(title, lib);
+  const href = `${base}/docs/${entry.id}/`;
+
+  return {
+    entryId: entry.id,
+    rowId: ilMatrixRowId(entry.id),
+    lib,
+    subtitle,
+    href,
+    verdict: 'Flipped',
+    issues,
+    sizeNote,
+    speedNote,
+    summary,
+    searchText: `${lib} ${title} ${issues.join(' ')} ${summary} ${sizeNote} ${speedNote}`.toLowerCase(),
+  };
+});
+---
+
+<BaseLayout
+  title="Framework IL Matrix | csharpc"
+  description={`Status, size, and speed measurements for all ${matrixRows.length} BCL and framework libraries served from .NET IL under ADR 0023.`}
+  ogType="article"
+  bodyClass="docs-page"
+>
+  <div id="top"></div>
+
+  <div class="docs-shell" data-has-toc="false" data-doc-kind="il-first">
+    <header class="mobile-header">
+      <button
+        type="button"
+        class="menu-toggle"
+        id="menuToggle"
+        aria-label="Open navigation menu"
+        aria-controls="sidebar"
+        aria-expanded="false"
+      >
+        <span></span>
+        <span></span>
+        <span></span>
+      </button>
+      <div class="mobile-crumb">
+        <a class="mobile-brand" href={`${base}/docs/`}>csharpc</a>
+        <span class="mobile-sep" aria-hidden="true">/</span>
+        <span class="mobile-page-title">Framework IL Matrix</span>
+      </div>
+      <button type="button" class="mobile-search-btn" data-open-search aria-label="Search documentation">
+        <kbd>/</kbd>
+      </button>
+    </header>
+
+    <div class="overlay" id="overlay" aria-hidden="true"></div>
+
+    <Sidebar groups={groups} activeId="il-first" base={base} totalDocs={order.length} />
+
+    <div class="doc-main-wrap" id="docMainWrap">
+      <main class="doc-article" id="main-content">
+        <header class="doc-meta-bar">
+          <nav class="doc-breadcrumb" aria-label="Breadcrumb">
+            <a href={`${base}/docs/`}>Docs</a>
+            <span aria-hidden="true">/</span>
+            <span>Reference &amp; Archive</span>
+            <span aria-hidden="true">/</span>
+            <span class="crumb-file">il-first/</span>
+          </nav>
+          <div class="doc-meta-telemetry">
+            <span class="kind-pill kind-il-first">IL-FIRST</span>
+            <span class="meta-stat">{matrixRows.length} libraries</span>
+            <a class="meta-source" href={`${base}/docs/adr/0023-framework-il-first/`}>ADR 0023</a>
+            <a
+              class="meta-source"
+              href="https://github.com/jonathanperis/csharpc/tree/main/docs/il-first"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              GitHub
+              <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
+            </a>
+          </div>
+        </header>
+
+        <section class="il-matrix-header" aria-labelledby="il-matrix-title">
+          <h1 id="il-matrix-title">Framework IL Matrix</h1>
+          <p class="docs-lead">
+            All {matrixRows.length} CoreLib and framework libraries served directly from .NET's IL under{' '}
+            <a href={`${base}/docs/adr/0023-framework-il-first/`}>ADR 0023</a> and{' '}
+            <a href={`${base}/docs/12-corelib/`}>Corelib &amp; Framework IL</a>, with NativeAOT size and speed comparisons.
+          </p>
+
+          <div class="il-filter-bar">
+            <div class="il-filter-input-wrap">
+              <svg class="il-filter-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.3-4.3"></path>
+              </svg>
+              <input
+                type="search"
+                id="ilMatrixFilter"
+                class="il-filter-input"
+                placeholder="Filter libraries (e.g. Json, Collections, #423, Crypto)…"
+                aria-label="Filter Framework IL libraries"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </div>
+            <span class="il-filter-count" id="ilMatrixCount" aria-live="polite">
+              Showing {matrixRows.length} of {matrixRows.length}
+            </span>
+          </div>
+        </section>
+
+        <div class="table-scroll il-matrix-wrap" tabindex="0" role="region" aria-label="Framework IL library matrix">
+          <table class="il-matrix-table">
+            <thead>
+              <tr>
+                <th scope="col">Library</th>
+                <th scope="col">Verdict</th>
+                <th scope="col">Size &amp; Speed (vs NativeAOT)</th>
+                <th scope="col">Summary</th>
+              </tr>
+            </thead>
+            <tbody id="ilMatrixBody">
+              {matrixRows.map((row) => (
+                <tr id={row.rowId} data-filter-text={row.searchText}>
+                  <td data-label="Library" class="il-col-lib">
+                    <a class="il-lib-link" href={row.href}>
+                      {row.lib.split('.').map((part, idx) => (
+                        <>{idx > 0 && <>.<wbr /></>}{part}</>
+                      ))}
+                    </a>
+                    {row.subtitle && <span class="il-lib-sub">{row.subtitle}</span>}
+                  </td>
+                  <td data-label="Verdict" class="il-col-verdict">
+                    <div class="il-verdict-stack">
+                      <span class="kind-pill kind-core">{row.verdict}</span>
+                      {row.issues.length > 0 && (
+                        <span class="il-issue-list">
+                          {row.issues.map((issue) => (
+                            <code class="il-issue-tag">{issue}</code>
+                          ))}
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td data-label="Size & Speed" class="il-col-metrics">
+                    <div class="il-metric-line">
+                      <span class="il-metric-k">Size</span>
+                      <span class="il-metric-v">{row.sizeNote}</span>
+                    </div>
+                    <div class="il-metric-line">
+                      <span class="il-metric-k">Speed</span>
+                      <span class="il-metric-v">{row.speedNote}</span>
+                    </div>
+                  </td>
+                  <td data-label="Summary" class="il-col-summary">
+                    <span>{row.summary}</span>
+                    <a class="il-note-link" href={row.href}>Full notes →</a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div class="il-filter-empty" id="ilMatrixEmpty" hidden>
+            <p>No libraries match that filter.</p>
+            <button type="button" class="filter-empty-btn" id="ilMatrixReset">Reset filter</button>
+          </div>
+        </div>
+
+        <nav class="doc-pager" aria-label="Previous and next document">
+          {prev && (
+            <a href={prev.href}>
+              <small>← previous</small>
+              <span>{prev.kind === 'adr' && prev.code ? `ADR ${prev.code} · ` : ''}{prev.short}</span>
+            </a>
+          )}
+          {next && (
+            <a class="next" href={next.href}>
+              <small>next →</small>
+              <span>{next.kind === 'adr' && next.code ? `ADR ${next.code} · ` : ''}{next.short}</span>
+            </a>
+          )}
+        </nav>
+      </main>
+    </div>
+  </div>
+
+  <a class="floating-top" id="floatingTop" href="#top" data-scroll-top aria-label="Back to top" hidden>↑</a>
+
+  <SearchPalette base={base} totalDocs={order.length} />
+
+  <script is:inline>
+    (() => {
+      const input = document.getElementById('ilMatrixFilter');
+      const countEl = document.getElementById('ilMatrixCount');
+      const emptyEl = document.getElementById('ilMatrixEmpty');
+      const resetBtn = document.getElementById('ilMatrixReset');
+      const rows = Array.from(document.querySelectorAll('#ilMatrixBody > tr[data-filter-text]'));
+      const total = rows.length;
+
+      function applyFilter(raw) {
+        const tokens = (raw || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+        let visible = 0;
+        for (const row of rows) {
+          const hay = row.dataset.filterText || '';
+          const match = !tokens.length || tokens.every((t) => hay.includes(t));
+          row.hidden = !match;
+          if (match) visible++;
+        }
+        if (countEl) {
+          countEl.textContent = `Showing ${visible} of ${total}`;
+        }
+        if (emptyEl) {
+          emptyEl.hidden = visible > 0;
+        }
+      }
+
+      input?.addEventListener('input', (e) => applyFilter(e.target.value));
+      resetBtn?.addEventListener('click', () => {
+        if (input) {
+          input.value = '';
+          input.focus();
+        }
+        applyFilter('');
+      });
+
+      const floatingTop = document.getElementById('floatingTop');
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      let rafId = 0;
+      const updateTop = () => {
+        rafId = 0;
+        if (floatingTop) {
+          floatingTop.hidden = (window.scrollY || document.documentElement.scrollTop) < 500;
+        }
+      };
+      window.addEventListener('scroll', () => {
+        if (!rafId) rafId = requestAnimationFrame(updateTop);
+      }, { passive: true });
+      updateTop();
+
+      document.addEventListener('click', (e) => {
+        const topLink = e.target instanceof Element ? e.target.closest('[data-scroll-top]') : null;
+        if (!topLink) return;
+        e.preventDefault();
+        window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
+      });
+    })();
+  </script>
+</BaseLayout>
