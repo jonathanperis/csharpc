@@ -31,7 +31,7 @@ dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 |---|---|
 | `UseCsharpc` / `PublishCsharpc` | Replace apphost on `Build` / produce self-contained native binary on `Publish` |
 | `CsharpcArgs` / `CsharpcCompilerPath` | Extra CLI flags (`-O3 -v`) / override `csharpc.dll` path |
-| `CsharpcOutputPath` / `CsharpcConfiguration` | Override output path / override `-c` (`Debug` passes `-O0 -g`, others `-O2`) |
+| `CsharpcOutputPath` / `CsharpcConfiguration` | Override output path / override `-c` (`Debug` passes `-O0 -g`, others `-O2` or `-Os` with `OptimizationPreference=Size`) |
 | `CsharpcKeepManagedPublishOutput` / `CsharpcDotnetHost` | Keep managed `*.dll`/`*.pdb`/`*.json` in `PublishDir` / override `dotnet` host |
 | `CsharpcAllowUnsupported` | `true` passes `--allow-unsupported` porting aid ([13-debugging.md](13-debugging.md#porting-a-large-app---allow-unsupported)); never default |
 | `UseNativeLibPrefix` / `RuntimeIdentifier` | Control `lib` prefix on native libs / select target triple & RID NuGet assets |
@@ -44,13 +44,16 @@ dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 | `PublishAot` | `false` disables AOT defaults (leaves reflection JSON on); omitted/`true` applies AOT defaults |
 | `InvariantGlobalization`, `PredefinedCulturesOnly` | Globalization-invariant mode and culture restriction |
 | `JsonSerializerIsReflectionEnabledByDefault` | Enable or disable reflection-based `System.Text.Json` serialization |
-| `EventSourceSupport`, `UseSizeOptimizedLinq` | Forwarded as `RuntimeHostConfigurationOption` switches |
+| `OptimizationPreference` | `Size` (`-Os`) \| `Speed` (`-O2`); explicit `-O*` CLI flags win |
+| `IlcInstructionSet` | Comma-separated instruction sets/CPU groups (`avx2`, `x86-64-v3`, `-avx2`, ...); `--cpu`/`--features` win |
+| `StackTraceSupport` | `false` suppresses stack-trace recording (explicit `--stack-traces` wins); `true`/omitted is automatic |
+| `StripSymbols` | `true` (`--strip`) \| `false` (`--no-strip`); explicit `--strip`/`--no-strip` flags win |
+| `IlcFrameworkNativePath` | Directory of `.NET` native shim archives (`--framework-native-path`) |
+| `EventSourceSupport`, `UseSizeOptimizedLinq`, `AutoreleasePoolSupport` | Forwarded as `RuntimeHostConfigurationOption` switches (`EnableAutoreleasePool` when set) |
 | `CustomNativeMain`, `ExportsFile`, `IlcExportUnmanagedEntrypoints` | `__managed__Main` (`--splitinit`), linker exports file, export unmanaged entry points |
 | `UnmanagedEntryPointsAssembly` | Export `[UnmanagedCallersOnly(EntryPoint)]` methods from named assemblies |
 | `DirectPInvoke`, `DirectPInvokeList` | Direct link-time `[DllImport]` resolution (`--directpinvoke` / `--directpinvokelist`) |
 | `NativeLibrary`, `NativeSystemLibrary`, `LinkerArg` | Link static archives/objects, `-l<name>`, or raw linker flags |
-
-Note: `--framework-native-path <dir>` (for `.NET` native shims on WebAssembly) is currently CLI-only; `IlcFrameworkNativePath` is not yet read by `ProjectLoader.cs`.
 
 ## How It Works, Diagnostics & Limits
 

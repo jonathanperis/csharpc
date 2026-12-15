@@ -393,14 +393,20 @@ public sealed class TargetMachine : IDisposable
 
     private readonly (LLVMTargetRef Target, string Cpu, string Features, LLVMCodeGenOptLevel Level, LLVMRelocMode Reloc) _settings;
 
-    private TargetMachine(LLVMTargetMachineRef machine, string triple, (LLVMTargetRef, string, string, LLVMCodeGenOptLevel, LLVMRelocMode) settings, bool fusedMultiplyAddEstimate)
+    private TargetMachine(LLVMTargetMachineRef machine, string triple, (LLVMTargetRef, string, string, LLVMCodeGenOptLevel, LLVMRelocMode) settings,
+        bool fusedMultiplyAddEstimate, bool hasExplicitCpuOrFeatures, bool optimisticIsa)
     {
         Ref = machine;
         Triple = triple;
         DataLayout = LLVMCreateTargetDataLayout(machine);
         _settings = settings;
         FusedMultiplyAddEstimate = fusedMultiplyAddEstimate;
+        HasExplicitCpuOrFeatures = hasExplicitCpuOrFeatures;
+        OptimisticIsa = optimisticIsa;
     }
+
+    public bool HasExplicitCpuOrFeatures { get; }
+    public bool OptimisticIsa { get; }
 
     /// <summary>
     /// Whether <c>MultiplyAddEstimate</c> (and what CoreLib builds on it: <c>Lerp</c>, the System.Numerics transforms) is a fused multiply-add,
@@ -430,6 +436,7 @@ public sealed class TargetMachine : IDisposable
             var name = f[1..];
             var at = Array.IndexOf(chain, name) + 1;
             if (f[0] == '+' && at > 0) level = Math.Max(level, at);
+            else if (f == "+avx") level = Math.Max(level, 4);
             else if (f[0] == '-' && at > 0) level = Math.Min(level, at - 1);
             else if (name == "popcnt") popcnt = f[0] == '+';
             else if (f[0] == '-' && name is "sse" or "sse2") level = 0;
@@ -460,6 +467,17 @@ public sealed class TargetMachine : IDisposable
     /// </summary>
     public bool HasArm64Feature(string feature) => IsAArch64 && Array.IndexOf(_settings.Features.Split(','), "+" + feature) >= 0;
 
+    /// <summary>Explicit <c>+feature</c> / <c>-feature</c> state when CPU or features were configured explicitly; null otherwise.</summary>
+    public bool? ExplicitFeatureState(string feature)
+    {
+        if (!HasExplicitCpuOrFeatures) return null;
+        bool? state = null;
+        foreach (var f in _settings.Features.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            if (f.Length > 1 && f[1..] == feature)
+                state = f[0] == '+';
+        return state;
+    }
+
     /// <summary>The x86 CPUs LLVM knows below x86-64-v2: how many of SSE3, SSSE3, SSE4.1, SSE4.2 they have, and POPCNT (every other has all).</summary>
     private static readonly Dictionary<string, (int Level, bool Popcnt)> s_x86OldCpus = new(StringComparer.Ordinal)
     {
@@ -487,11 +505,15 @@ public sealed class TargetMachine : IDisposable
     {
         if (triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal)) return true;
         if (!triple.StartsWith("x86_64", StringComparison.Ordinal) || explicitCpu is null && explicitFeatures is null) return false;
-        var features = (explicitFeatures ?? "").Split(',');
-        if (features.Contains("-fma")) return false;
-        if (features.Contains("+fma")) return true;
-        if (resolvedCpu == hostCpu && explicitCpu is "native") return (TakeMessage(LLVMGetHostCPUFeatures()) ?? "").Split(',').Contains("+fma");
-        return !s_x86WithoutFma.Contains(resolvedCpu);
+        var has = resolvedCpu == hostCpu && explicitCpu is "native"
+            ? (TakeMessage(LLVMGetHostCPUFeatures()) ?? "").Split(',').Contains("+fma")
+            : !s_x86WithoutFma.Contains(resolvedCpu);
+        foreach (var f in (explicitFeatures ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (f == "+fma") has = true;
+            else if (f is "-fma" or "-avx") has = false;
+        }
+        return has;
     }
 
     /// <summary>
@@ -509,7 +531,8 @@ public sealed class TargetMachine : IDisposable
                 level = LLVMCodeGenOptLevel.Less;
         }
         var settings = (target, cpu, features, level, reloc);
-        return new TargetMachine(LLVMCreateTargetMachine(target, Triple, cpu, features, level, reloc, LLVMCodeModel.Default), Triple, settings, FusedMultiplyAddEstimate);
+        return new TargetMachine(LLVMCreateTargetMachine(target, Triple, cpu, features, level, reloc, LLVMCodeModel.Default), Triple, settings,
+            FusedMultiplyAddEstimate, HasExplicitCpuOrFeatures, OptimisticIsa);
     }
 
     private static bool s_initialized;
@@ -560,7 +583,7 @@ public sealed class TargetMachine : IDisposable
 
     /// <param name="cpu">LLVM CPU name; null = host CPU (native builds) or "generic".</param>
     /// <param name="features">LLVM feature string ("+avx2,-avx512f"); null = host features for native builds.</param>
-    public static TargetMachine Create(string? triple, LLVMCodeGenOptLevel level, string? cpu = null, string? features = null)
+    public static TargetMachine Create(string? triple, LLVMCodeGenOptLevel level, string? cpu = null, string? features = null, bool optimisticIsa = true)
     {
         InitializeTargets();
         var host = triple is null;
@@ -587,7 +610,10 @@ public sealed class TargetMachine : IDisposable
         // WebAssembly executables are statically linked (PIC there means dynamic linking: GOT imports).
         var reloc = IsWasmTriple(triple) ? LLVMRelocMode.Static : LLVMRelocMode.PIC;
         var machine = LLVMCreateTargetMachine(target, triple, cpu, features, level, reloc, LLVMCodeModel.Default);
-        return new TargetMachine(machine, triple, (target, cpu, features, level, reloc), FusesMultiplyAddEstimate(triple, cpu, explicitCpu, explicitFeatures, hostCpu));
+        return new TargetMachine(machine, triple, (target, cpu, features, level, reloc),
+            FusesMultiplyAddEstimate(triple, cpu, explicitCpu, explicitFeatures, hostCpu),
+            explicitCpu is not null || explicitFeatures is not null,
+            optimisticIsa);
     }
 
     /// <summary>
