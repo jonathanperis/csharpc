@@ -11,6 +11,12 @@
 static csrt_String* utf8_to_string(const char* p, size_t n) { return csrt_string_from_utf8_n(p, n); }
 
 #ifdef _WIN32
+extern bool csrt_runtime_hosted;
+size_t csrt_win32_read_raw(char* buf, size_t n);
+void csrt_win32_write_raw(FILE* f, const char* buf, size_t n);
+#endif
+
+#ifdef _WIN32
 /// getline(3) for the UCRT, which has none.
 static long getline(char** line, size_t* cap, FILE* f) {
     size_t n = 0;
@@ -32,6 +38,25 @@ static long getline(char** line, size_t* cap, FILE* f) {
     (*line)[n] = 0;
     return (long)n;
 }
+
+static long read_line_raw(char** line, size_t* cap) {
+    size_t n = 0;
+    char ch;
+    while (csrt_win32_read_raw(&ch, 1) == 1) {
+        if (n + 2 > *cap) {
+            size_t grown = *cap ? *cap * 2 : 128;
+            char* p = realloc(*line, grown);
+            if (!p) break;
+            *line = p;
+            *cap = grown;
+        }
+        (*line)[n++] = ch;
+        if (ch == '\n') break;
+    }
+    if (n == 0) return -1;
+    (*line)[n] = 0;
+    return (long)n;
+}
 #endif
 
 /// Console.ReadLine(): null at end of input; strips "\n" / "\r\n".
@@ -39,7 +64,11 @@ csrt_String* csrt_console_read_line(void) {
     fflush(stdout);  // interactive prompts written with Console.Write must appear first
     char* line = NULL;
     size_t cap = 0;
+#ifdef _WIN32
+    long n = csrt_runtime_hosted ? read_line_raw(&line, &cap) : getline(&line, &cap, stdin);
+#else
     long n = getline(&line, &cap, stdin);
+#endif
     if (n < 0) { free(line); return NULL; }
     if (n > 0 && line[n - 1] == '\n') n--;
     if (n > 0 && line[n - 1] == '\r') n--;
@@ -51,16 +80,29 @@ csrt_String* csrt_console_read_line(void) {
 /// Console.Read(): next byte or -1 (ASCII input).
 int32_t csrt_console_read(void) {
     fflush(stdout);
+#ifdef _WIN32
+    if (csrt_runtime_hosted) {
+        unsigned char b;
+        return csrt_win32_read_raw((char*)&b, 1) == 1 ? (int32_t)b : -1;
+    }
+#endif
     int c = getchar();
     return c == EOF ? -1 : c;
 }
 
 /// Console.In.ReadToEnd()
 csrt_String* csrt_console_read_to_end(void) {
+    fflush(stdout);
     size_t cap = 4096, n = 0;
     char* buf = malloc(cap);
     size_t got;
-    while ((got = fread(buf + n, 1, cap - n, stdin)) > 0) {
+    for (;;) {
+#ifdef _WIN32
+        got = csrt_runtime_hosted ? csrt_win32_read_raw(buf + n, cap - n) : fread(buf + n, 1, cap - n, stdin);
+#else
+        got = fread(buf + n, 1, cap - n, stdin);
+#endif
+        if (got == 0) break;
         n += got;
         if (n == cap) { cap *= 2; buf = realloc(buf, cap); }
     }
@@ -68,11 +110,6 @@ csrt_String* csrt_console_read_to_end(void) {
     free(buf);
     return s;
 }
-
-#ifdef _WIN32
-extern bool csrt_runtime_hosted;
-void csrt_win32_write_raw(FILE* f, const char* buf, size_t n);
-#endif
 
 /// Console.Error.Write(string): stdout is flushed first so interleaving matches a terminal. stderr is
 /// unbuffered, so the text is encoded first and written with one call (one write(2), as .NET's

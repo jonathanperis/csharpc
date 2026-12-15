@@ -369,12 +369,23 @@ void csrt_console_error_write_utf8(const char* text) {
     csrt_console_error_write_string(csrt_string_from_utf8(text));
 }
 
+#ifdef _WIN32
+extern bool csrt_runtime_hosted;
+size_t csrt_win32_read_raw(char* buf, size_t n);
+#endif
+
 /// Console.In.ReadToEnd() through a stored TextReader: all of stdin as a malloc'd NUL-terminated UTF-8 buffer.
 char* csrt_console_read_to_end_utf8(void) {
     size_t cap = 4096, n = 0, got;
     char* buf = malloc(cap);
     fflush(stdout);
-    while ((got = fread(buf + n, 1, cap - 1 - n, stdin)) > 0) {
+    for (;;) {
+#ifdef _WIN32
+        got = csrt_runtime_hosted ? csrt_win32_read_raw(buf + n, cap - 1 - n) : fread(buf + n, 1, cap - 1 - n, stdin);
+#else
+        got = fread(buf + n, 1, cap - 1 - n, stdin);
+#endif
+        if (got == 0) break;
         n += got;
         if (n == cap - 1) { cap *= 2; buf = realloc(buf, cap); }
     }

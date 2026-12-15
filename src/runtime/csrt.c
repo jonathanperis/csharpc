@@ -104,7 +104,7 @@ static void init_runtime(int argc, char** argv, bool hosted) {
     if (!hosted) {
         // Raw bytes on the standard streams: .NET writes "\r\n" itself where it means a line break
         // (Environment.NewLine) and a bare "\n" where the program wrote one, and reads input unchanged.
-        // Hosted code leaves the host CRT's streams untouched and writes raw bytes directly via WriteFile.
+        // Hosted code leaves the host CRT's streams untouched and uses WriteFile/ReadFile directly.
         _setmode(0, _O_BINARY);
         _setmode(1, _O_BINARY);
         _setmode(2, _O_BINARY);
@@ -552,6 +552,19 @@ static csrt_String* string_from_wide(const wchar_t* text) {
     return csrt_string_new_from_utf16((const uint16_t*)text, (int32_t)wcslen(text));
 }
 
+static csrt_String* string_from_acp(const char* text) {
+    if (!text || !text[0]) return csrt_string_new_from_utf16(NULL, 0);
+    int wlen = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
+    if (wlen <= 1) return csrt_string_new_from_utf16(NULL, 0);
+    uint16_t local[256];
+    uint16_t* buf = (size_t)wlen <= (sizeof local / sizeof local[0]) ? local : malloc((size_t)wlen * sizeof(uint16_t));
+    if (!buf) out_of_memory();
+    int written = MultiByteToWideChar(CP_ACP, 0, text, -1, (wchar_t*)buf, wlen);
+    csrt_String* s = csrt_string_new_from_utf16(buf, written > 1 ? written - 1 : 0);
+    if (buf != local) free(buf);
+    return s;
+}
+
 // Exact match for .NET System.Environment.SegmentCommandLine (win-x64 CoreLib).
 static int64_t segment_cmdline(const wchar_t* cmd, csrt_Array* arr, uint16_t* scratch) {
     int64_t count = 0;
@@ -627,9 +640,10 @@ csrt_Array* csrt_environment_command_line_args(void) {
         if (scratch != local) free(scratch);
         return arr;
     }
-    int64_t n = s_argc > 0 ? s_argc : 0;
+    int64_t n = (s_argc > 0 && (s_wargv || s_argv)) ? s_argc : 0;
     csrt_Array* arr = csrt_new_array(sizeof(void*), n);
-    for (int64_t i = 0; i < n; i++) CSRT_STORE_REF(((csrt_String**)arr->data)[i], s_wargv ? string_from_wide(s_wargv[i]) : string_from_utf8(s_argv[i]));
+    for (int64_t i = 0; i < n; i++)
+        CSRT_STORE_REF(((csrt_String**)arr->data)[i], s_wargv ? string_from_wide(s_wargv[i]) : string_from_acp(s_argv[i]));
     return arr;
 }
 #endif
@@ -655,17 +669,23 @@ csrt_Array* csrt_environment_command_line_args(void) {
 
 csrt_Array* csrt_get_args(void) {
     // Like .NET, args excludes the program name.
-    int64_t n = s_argc > 0 ? s_argc - 1 : 0;
+#ifdef _WIN32
+    int64_t n = (s_argc > 0 && (s_wargv || s_argv)) ? s_argc - 1 : 0;
     csrt_Array* arr = csrt_new_array(sizeof(void*), n);
     csrt_String** items = (csrt_String**)arr->data;
-#ifdef _WIN32
     if (s_wargv) {
         for (int64_t i = 0; i < n; i++) CSRT_STORE_REF(items[i], string_from_wide(s_wargv[i + 1]));
         return arr;
     }
-#endif
+    for (int64_t i = 0; i < n; i++) CSRT_STORE_REF(items[i], string_from_acp(s_argv[i + 1]));
+    return arr;
+#else
+    int64_t n = (s_argc > 0 && s_argv) ? s_argc - 1 : 0;
+    csrt_Array* arr = csrt_new_array(sizeof(void*), n);
+    csrt_String** items = (csrt_String**)arr->data;
     for (int64_t i = 0; i < n; i++) CSRT_STORE_REF(items[i], string_from_utf8(s_argv[i + 1]));
     return arr;
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1546,6 +1566,17 @@ void csrt_win32_write_raw(FILE* f, const char* buf, size_t n) {
         if (!WriteFile(h, buf + sent, chunk, &written, NULL) || written == 0) break;
         sent += written;
     }
+}
+
+size_t csrt_win32_read_raw(char* buf, size_t n) {
+    if (n == 0) return 0;
+    intptr_t osf = _get_osfhandle(_fileno(stdin));
+    HANDLE h = osf != -1 ? (HANDLE)osf : GetStdHandle(STD_INPUT_HANDLE);
+    if (!h || h == INVALID_HANDLE_VALUE) return 0;
+    DWORD chunk = n > 0x7fffffffU ? 0x7fffffffU : (DWORD)n;
+    DWORD got = 0;
+    if (!ReadFile(h, buf, chunk, &got, NULL)) return 0;
+    return (size_t)got;
 }
 #endif
 

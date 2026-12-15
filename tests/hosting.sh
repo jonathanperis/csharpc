@@ -232,6 +232,109 @@ if [[ $code == 1 ]] && grep -q "error CSLLVM0011: two \[UnmanagedCallersOnly\] m
   echo "PASS diagnostic: two exports with one name"; pass=$((pass+1))
 else echo "FAIL diagnostic: two exports with one name (exit $code)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
+# 8. Hosted CustomNativeMain argv code page (CP_ACP on Windows) and binary stdin reads (Ctrl+Z and CRLF preserved).
+mkdir -p "$WORK/hosted-io"
+cat > "$WORK/hosted-io/host.c" <<'C'
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#include <stdio.h>
+#include <string.h>
+
+int __managed__Main(int argc, char** argv);
+
+int main(int argc, char** argv) {
+    if (argc < 2) return 2;
+    if (strcmp(argv[1], "argv") == 0) {
+#ifdef _WIN32
+        const wchar_t* sample = L"caf\u00e9";
+        char mb[16];
+        BOOL used_default = FALSE;
+        UINT acp = GetACP();
+        DWORD flags = (acp == CP_UTF8 || acp == 54936) ? 0 : WC_NO_BEST_FIT_CHARS;
+        BOOL* p_used = (acp == CP_UTF8 || acp == 54936) ? NULL : &used_default;
+        int len = WideCharToMultiByte(CP_ACP, flags, sample, -1, mb, (int)sizeof mb, NULL, p_used);
+        char fallback[] = "cafe";
+        char* arg = (len > 0 && !used_default) ? mb : fallback;
+        const wchar_t* exp = (len > 0 && !used_default) ? sample : L"cafe";
+        printf("expected:");
+        for (size_t i = 0; exp[i]; i++) printf("%s%04X", i ? "," : "", (unsigned)exp[i]);
+        printf("\n");
+        fflush(stdout);
+        char* child_argv[] = { argv[0], arg, NULL };
+        return __managed__Main(2, child_argv);
+#else
+        printf("expected:0063,0061,0066,00E9\n");
+        fflush(stdout);
+        char arg[] = "caf\xc3\xa9";
+        char* child_argv[] = { argv[0], arg, NULL };
+        return __managed__Main(2, child_argv);
+#endif
+    }
+    return __managed__Main(argc, argv);
+}
+C
+cat > "$WORK/hosted-io/Program.cs" <<'CS'
+using System;
+using System.IO;
+using System.Text;
+
+public static class Program
+{
+    static string Hex(string s)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append(((int)s[i]).ToString("X4"));
+        }
+        return sb.ToString();
+    }
+
+    static int Main(string[] args)
+    {
+        if (args.Length != 1) return 1;
+        switch (args[0])
+        {
+            case "read1":
+                int a = Console.Read(), b = Console.Read(), c = Console.Read(), d = Console.Read();
+                Console.WriteLine($"read:{a},{b},{c},{d}");
+                Console.WriteLine("rest:" + Hex(Console.In.ReadToEnd()));
+                return 0;
+            case "read2":
+                Console.WriteLine("line:" + Hex(Console.ReadLine() ?? "<null>"));
+                TextReader r = Console.In;
+                Console.WriteLine("rest:" + Hex(r.ReadToEnd()));
+                return 0;
+            default:
+                Console.WriteLine("args:" + Hex(args[0]));
+                Console.WriteLine("cmdline:" + Hex(Environment.GetCommandLineArgs()[1]));
+                return 0;
+        }
+    }
+}
+CS
+if clang -O1 -Wall -Wextra -c "$WORK/hosted-io/host.c" -o "$WORK/hosted-io/host.o" > "$WORK/log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" --splitinit --native-library "$WORK/hosted-io/host.o" \
+        "$WORK/hosted-io/Program.cs" -o "$WORK/hosted-io/app$EXE_SUFFIX" >> "$WORK/log" 2>&1; then
+  "$WORK/hosted-io/app$EXE_SUFFIX" argv > "$WORK/actual" 2>&1
+  expected_hex="0063,0061,0066,00E9"
+  if grep -q '^expected:0063,0061,0066,0065' "$WORK/actual"; then expected_hex="0063,0061,0066,0065"; fi
+  printf 'expected:%s\nargs:%s\ncmdline:%s\n' "$expected_hex" "$expected_hex" "$expected_hex" | platform_expected > "$WORK/hosted-argv.expected"
+  check "CustomNativeMain: non-ASCII argv encoding" "$WORK/hosted-argv.expected" "$WORK/actual"
+
+  printf 'A\r\n\032B\r\n' | "$WORK/hosted-io/app$EXE_SUFFIX" read1 > "$WORK/actual" 2>&1
+  printf 'read:65,13,10,26\nrest:0042,000D,000A\n' | platform_expected > "$WORK/hosted-read1.expected"
+  check "CustomNativeMain: Console.Read and Console.In.ReadToEnd preserve CRLF and Ctrl+Z" "$WORK/hosted-read1.expected" "$WORK/actual"
+
+  printf 'hi\032there\r\nrest\r\n' | "$WORK/hosted-io/app$EXE_SUFFIX" read2 > "$WORK/actual" 2>&1
+  printf 'line:0068,0069,001A,0074,0068,0065,0072,0065\nrest:0072,0065,0073,0074,000D,000A\n' | platform_expected > "$WORK/hosted-read2.expected"
+  check "CustomNativeMain: Console.ReadLine and stored TextReader.ReadToEnd preserve CRLF and Ctrl+Z" "$WORK/hosted-read2.expected" "$WORK/actual"
+else
+  echo "FAIL CustomNativeMain: hosted argv and stdin test build"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1))
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]
