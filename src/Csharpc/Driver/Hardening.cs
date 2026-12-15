@@ -126,6 +126,10 @@ public static class Hardening
     /// </summary>
     public static void ApplyModuleFlags(LlvmModule module, LlvmContext llvm, HardeningLevel level, TargetMachine target)
     {
+        // Runtime C files are compiled with -fPIC (PIC Level = 2, Min) and TargetMachine uses LLVMRelocMode.PIC;
+        // without PIC Level = 2 on the managed module, LLVMLinkModules2 drops it under Min merge and AArch64 LLVM 18
+        // emits non-GOT adrp __stack_chk_guard (R_AARCH64_ADR_PREL_PG_HI21).
+        if (!target.IsWasm) AddFlag(module, llvm, 8 /* Min */, "PIC Level", 2);
         if (level != HardeningLevel.Max) return;
         if (target.IsAArch64)
         {
