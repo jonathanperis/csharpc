@@ -1,5 +1,7 @@
 linux-x86_64 hello 32768
 linux-aarch64 hello 32768
 macos-arm64 hello 73728
-windows-x86_64 hello 44032
+# Extending GC small-object classes to 65 552 B (30 classes) and allocating large blocks outside g.lock (#901) adds 512 B (one PE sector) on Windows
+# (measured 44 544 B vs 44 032 B on main, which had 0 B headroom; 5.5x-13.1x faster on 16-64 KiB churn): budget 44 032 -> 49 152, measured + max(4 KiB, 3 %).
+windows-x86_64 hello 49152
 wasi-wasm32 hello 52224
