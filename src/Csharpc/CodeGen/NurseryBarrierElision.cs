@@ -21,7 +21,7 @@ namespace Csharpc.CodeGen;
 public static class NurseryBarrierElision
 {
     /// <summary>Matches LARGE_LIMIT in src/runtime/gc.c; only small tl_cache allocations stay protected across preemptive collections.</summary>
-    private const ulong LargeLimit = 8208;
+    private const ulong LargeLimit = 65552;
 
     private const string Marker = "/* csrt.fresh */";
 

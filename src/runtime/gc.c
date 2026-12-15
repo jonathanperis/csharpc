@@ -2,7 +2,7 @@
 // sticky nursery (docs/adr/0004-memory-management.md).
 //
 // Design:
-//   * Small objects (<= 8208 bytes) live in 256 KiB chunks, aligned to their size, each serving a
+//   * Small objects (<= 65552 bytes) live in 256 KiB chunks, aligned to their size, each serving a
 //     single size class. A chunk starts with a header holding the per-slot "allocated" and "mark"
 //     bitmaps, so any candidate pointer maps to (chunk, slot) with a mask, a hash lookup and a
 //     division — interior pointers included.
@@ -124,7 +124,7 @@
 #else
 #define MAX_SLOTS    ((CHUNK_SIZE - CHUNK_HEADER) / 16)
 #endif
-#define LARGE_LIMIT  ((size_t)8208)
+#define LARGE_LIMIT  ((size_t)65552)
 // Released slot pages (release_chunk) read as zero when touched again with Linux's MADV_DONTNEED and Windows'
 // decommit + recommit; macOS's MADV_FREE_REUSABLE may leave their old contents.
 #if defined(__APPLE__) || defined(__wasi__)
@@ -202,9 +202,9 @@ typedef struct { uintptr_t ptr_inv; size_t size; } LargeCacheEntry;
 
 // 8-byte steps through 64 keep distinct small-object sizes (e.g. 24 B objects, 40 B StringBuilder
 // chunks, 48 B char[16] buffers, 56 B Tasks) from aliasing in the same slabs; larger classes stay
-// 16-byte-aligned through 8208 B so 4 KiB (4112 B) and 8 KiB (8208 B) byte[] I/O slabs fit exactly
-// in chunks instead of falling through to per-allocation malloc'd large objects.
-static const uint16_t k_size_classes[24] = {16, 24, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048, 3072, 4112, 6160, 8208};
+// 16-byte-aligned through 65552 B so 4 KiB..64 KiB byte[] I/O slabs fit exactly in chunks instead
+// of falling through to per-allocation malloc'd large objects.
+static const uint32_t k_size_classes[30] = {16, 24, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048, 3072, 4112, 6160, 8208, 12304, 16400, 24592, 32784, 49168, 65552};
 #define NUM_CLASSES (sizeof k_size_classes / sizeof k_size_classes[0])
 _Static_assert(NUM_CLASSES == CSRT_GC_NUM_CLASSES, "size class count mismatch");
 
@@ -214,7 +214,7 @@ struct Chunk {
     uint32_t slots;
     uint32_t live;         // live slots after the last sweep
     uint32_t size_class;
-    uint32_t slot_magic;   // floor(2^32 / object_size) + 1: offset / object_size as a multiply (slot_of)
+    uint32_t slot_magic;   // floor(2^35 / object_size) + 1: offset / object_size as a multiply (slot_of)
 #if CSRT_HAS_NURSERY
     uint32_t old_live;     // sticky-marked old slots from the last sweep (for exact promotion accounting)
     uint8_t young;         // 1: has young allocations since last sweep (minor collections mark/sweep these)
@@ -434,8 +434,8 @@ static inline uint32_t size_class_of(size_t size) {
     if (s <= 64) return s <= 16 ? 0 : ((s + 7) >> 3) - 2;
     if (s <= 192) return s <= 96 ? (s <= 80 ? 7 : 8) : 9 + ((s - 97) >> 5);
     if (s <= 384) return 12 + ((s - 193) >> 6);
-    // Classes 15..23 step by 0.5x per power of two (512..8208), shifted by 16 above 4096 so
-    // byte[4096] (4112 B) and byte[8192] (8208 B) stay in classes 21 and 23 without extra branches.
+    // Classes 15..29 step by 0.5x per power of two (512..65552), shifted by 16 above 4096 so
+    // 4 KiB..64 KiB byte[] slabs (4112..65552 B) stay in their exact classes without extra branches.
     uint32_t u = s - (s > 4096 ? 17u : 1u);
     uint32_t b = 30u - (uint32_t)__builtin_clz(u);
     return (b << 1) + ((u >> b) & 1u);
@@ -937,7 +937,7 @@ CSRT_MINSIZE static void chunk_format(Chunk* c, uint32_t cls) {
     uint32_t slots = (uint32_t)((CHUNK_SIZE - CHUNK_HEADER) / size);
     if (slots > MAX_SLOTS) slots = MAX_SLOTS;
     c->slots = slots;
-    c->slot_magic = (uint32_t)((((uint64_t)1 << 32) / size) + 1);
+    c->slot_magic = (uint32_t)((((uint64_t)1 << 35) / size) + 1);
     c->live = 0;
 #if CSRT_HAS_NURSERY
     c->old_live = 0;
@@ -1526,85 +1526,113 @@ __attribute__((noinline, cold)) CSRT_MINSIZE static void large_cache_drain(void)
 }
 #endif
 
-static void* alloc_large_locked(size_t size, bool clear);
-
-__attribute__((noinline)) CSRT_MINSIZE static void* alloc_large(size_t size, bool clear) {
-    void* p = NULL;
+static inline size_t large_alloc_size(size_t size) {
 #if CSRT_HAS_LARGE_CACHE
-    if (size > SIZE_MAX - LARGE_CACHE_ALIGN) return NULL;
-    if (size >= LARGE_CACHE_MIN && size <= LARGE_CACHE_MAX) {
-        size = (size + LARGE_CACHE_ALIGN - 1) & ~(LARGE_CACHE_ALIGN - 1);
-        size_t max_size = size + (size >> 2);
+    if (size > SIZE_MAX - LARGE_CACHE_ALIGN) return 0;
+    if (size >= LARGE_CACHE_MIN && size <= LARGE_CACHE_MAX)
+        return (size + LARGE_CACHE_ALIGN - 1) & ~(LARGE_CACHE_ALIGN - 1);
+#else
+    if (size > SIZE_MAX - 15) return 0;
+#endif
+    return (size + 15) & ~(size_t)15;
+}
+
+#if CSRT_HAS_LARGE_CACHE
+static void* large_cache_take(size_t* size) {
+    if (*size < LARGE_CACHE_MIN || *size > LARGE_CACHE_MAX) return NULL;
+    size_t max_size = *size + (*size >> 2);
 #ifdef __clang__
 #pragma clang loop unroll(disable) vectorize(disable)
 #endif
-        for (size_t i = s_large_cache_count; i-- > 0; ) {
-            size_t es = s_large_cache[i].size;
-            if (es >= size && es <= max_size) {
-                p = (void*)~s_large_cache[i].ptr_inv;
-                size = es;
-                s_large_cache_bytes -= es;
-                s_large_cache[i] = s_large_cache[--s_large_cache_count];
-                s_large_cache[s_large_cache_count].ptr_inv = 0;
-                break;
-            }
+    for (size_t i = s_large_cache_count; i-- > 0; ) {
+        size_t es = s_large_cache[i].size;
+        if (es >= *size && es <= max_size) {
+            void* p = (void*)~s_large_cache[i].ptr_inv;
+            *size = es;
+            s_large_cache_bytes -= es;
+            s_large_cache[i] = s_large_cache[--s_large_cache_count];
+            s_large_cache[s_large_cache_count].ptr_inv = 0;
+            return p;
         }
+    }
+    return NULL;
+}
+#endif
+
+__attribute__((noinline)) CSRT_MINSIZE static void* large_os_alloc(size_t size, bool clear) {
+    void* p = NULL;
+    if (clear && size >= CALLOC_THRESHOLD) {
+        // calloc: glibc clears only memory that was used before (a block a sweep freed); fresh heap or mapped pages come zeroed.
+        p = calloc(1, size);
     } else {
-        size = (size + 15) & ~(size_t)15;
-    }
-#else
-    if (size > SIZE_MAX - 15) return NULL;
-    size = (size + 15) & ~(size_t)15;
-#endif
-    while (!p) {
-        if (clear && size >= CALLOC_THRESHOLD) {
-            // calloc: glibc clears only memory that was used before (a block a sweep freed); fresh heap or mapped pages come zeroed.
-            p = calloc(1, size);
-        } else {
 #ifdef _WIN32
-            p = malloc(size);  // 16-byte aligned on Win64 (MEMORY_ALLOCATION_ALIGNMENT)
+        p = malloc(size);  // 16-byte aligned on Win64 (MEMORY_ALLOCATION_ALIGNMENT)
 #else
-            if (posix_memalign(&p, 16, size) != 0) p = NULL;
+        if (posix_memalign(&p, 16, size) != 0) p = NULL;
 #endif
-            if (p) {
-                if (clear) memset(p, 0, size);
-                // A collection can run before the caller stores the method table (after the lock is released):
-                // the block is registered and the caller's registers point at it, so marking reads its first word,
-                // which is malloc's free-list data until then.
-                else *(void**)p = NULL;
-            }
-        }
-        if (!p) {
-#if CSRT_HAS_LARGE_CACHE
-            if (s_large_cache_count) { large_cache_drain(); continue; }
-#endif
-            return NULL;
+        if (p) {
+            if (clear) memset(p, 0, size);
+            // A collection can run before the caller stores the method table (after the lock is released):
+            // the block is registered and the caller's registers point at it, so marking reads its first word,
+            // which is malloc's free-list data until then.
+            else *(void**)p = NULL;
         }
     }
+    return p;
+}
+
+static inline void large_maybe_collect_locked(void) {
+#if CSRT_HAS_NURSERY
+    if (g.stress && ++g.stress_count % g.stress == 0) collect();
+    else if (g.allocated_since_gc >= (g.nursery ? g.nursery_trigger : g.trigger)) collect();
+#elif CSRT_HAS_CONCURRENT
+    if (g.stress && ++g.stress_count % g.stress == 0) collect();
+    else if (g.allocated_since_gc >= cm_threshold() && !g.collecting && !concurrent_trigger()) collect();
+#else
+    if (g.allocated_since_gc >= g.trigger || (g.stress && ++g.stress_count % g.stress == 0)) collect();
+#endif
+}
+
+CSRT_MINSIZE static bool large_register_locked(void* p, size_t size) {
     if (g.large_count == g.large_capacity) {
         size_t capacity = g.large_capacity ? g.large_capacity * 2 : 64;
 #if CSRT_HAS_CONCURRENT
         // The marker may be reading the old table: copy, and free the old one after the cycle.
         LargeObject* grown = malloc(capacity * sizeof *grown);
-        if (!grown) { free(p); return NULL; }
+        if (!grown) return false;
         if (g.large_count) memcpy(grown, g.large, g.large_count * sizeof *grown);
         if (g.large && csrt_gc_marking) defer_free(g.large);
         else free(g.large);
 #else
         LargeObject* grown = realloc(g.large, capacity * sizeof *grown);
-        if (!grown) { free(p); return NULL; }
+        if (!grown) return false;
 #endif
         g.large = grown;
         g.large_capacity = capacity;
     }
 #if CSRT_HAS_NURSERY
-    g.large[g.large_count++] = (LargeObject){ p, size, false, 0, false };
+    // Large objects are born old, and the runtime may fill one before any barrier runs.
+    g.large[g.large_count++] = (LargeObject){ p, size, false, 0, true };
+    g.old_promoted_since_major += size;
+    g.large_live_bytes += size;
+    g.large_dirty = true;
 #elif CSRT_HAS_CONCURRENT
     g.large[g.large_count++] = (LargeObject){ p, size, csrt_gc_marking != 0, 0 };  // black during a cycle
 #else
     g.large[g.large_count++] = (LargeObject){ p, size, false, 0 };
 #endif
     note_range((uintptr_t)p, (uintptr_t)p + size);
+    g.allocated_since_gc += size;
+    g.total_allocated += size;
+    size_t heap = g.live_bytes + g.allocated_since_gc;
+    if (heap > g.peak_heap) g.peak_heap = heap;
+    return true;
+}
+
+static inline void* large_finish_locked(void* p, size_t size) {
+    bool ok = large_register_locked(p, size);
+    gc_unlock();
+    if (!ok) { free(p); return NULL; }
     return p;
 }
 
@@ -1623,8 +1651,7 @@ __attribute__((noinline, cold)) CSRT_MINSIZE static void* alloc_small_slow(uint3
             if (g.nursery) {
                 if (g.allocated_since_gc >= g.nursery_trigger) { collect(); collected = true; }
             } else if (g.allocated_since_gc >= g.trigger) {
-                collect(); collected = true;
-            }
+                collect(); collected = true; }
         }
         if (cache->free_bits || claim_word(sc, cache, cls)) break;
         if (!g.enabled || collected) goto out;
@@ -1648,32 +1675,6 @@ __attribute__((noinline, cold)) CSRT_MINSIZE static void* alloc_small_slow(uint3
     result = cache->word_base + (size_t)__builtin_ctzll(bits) * k_size_classes[cls];
 out:
     gc_unlock();
-    return result;
-}
-
-static void* alloc_large_locked(size_t size, bool clear) {
-    if (g.enabled) {
-        if (g.stress && ++g.stress_count % g.stress == 0) collect();
-        else if (g.allocated_since_gc >= (g.nursery ? g.nursery_trigger : g.trigger)) collect();
-    }
-    void* result = alloc_large(size, clear);
-    if (!result && g.enabled) {
-        g.force_major = true;
-        collect();
-        result = alloc_large(size, clear);
-    }
-    if (result) {
-        size_t charged = g.large[g.large_count - 1].size;
-        g.allocated_since_gc += charged;
-        g.total_allocated += charged;
-        size_t heap = g.live_bytes + g.allocated_since_gc;
-        if (heap > g.peak_heap) g.peak_heap = heap;
-        // Large objects are born old, and the runtime may fill one before any barrier runs.
-        g.large[g.large_count - 1].dirty = true;
-        g.old_promoted_since_major += charged;
-        g.large_live_bytes += charged;
-        g.large_dirty = true;
-    }
     return result;
 }
 #else
@@ -1716,33 +1717,56 @@ out:
     gc_unlock();
     return result;
 }
-
-static void* alloc_large_locked(size_t size, bool clear) {
-#if CSRT_HAS_CONCURRENT
-    if (g.enabled && g.stress && ++g.stress_count % g.stress == 0) collect();
-    else if (g.enabled && g.allocated_since_gc >= cm_threshold() && !g.collecting && !concurrent_trigger()) collect();
-#else
-    if (g.enabled && (g.allocated_since_gc >= g.trigger || (g.stress && ++g.stress_count % g.stress == 0))) collect();
-#endif
-    void* result = alloc_large(size, clear);
-    if (!result && g.enabled) { collect(); result = alloc_large(size, clear); }
-    if (result) {
-        size_t charged = g.large[g.large_count - 1].size;
-        g.allocated_since_gc += charged;
-        g.total_allocated += charged;
-        size_t heap = g.live_bytes + g.allocated_since_gc;
-        if (heap > g.peak_heap) g.peak_heap = heap;
-    }
-    return result;
-}
 #endif
 
 __attribute__((noinline)) CSRT_MINSIZE static void* alloc_large_slow(size_t size, bool clear) {
     if (!g.initialized) csrt_gc_init();
+    size_t alloc_size = large_alloc_size(size);
+    if (!alloc_size) return NULL;
+
+#if CSRT_HAS_LARGE_CACHE
     gc_lock();
-    void* result = alloc_large_locked(size, clear);
+    if (g.enabled) large_maybe_collect_locked();
+    void* cached = large_cache_take(&alloc_size);
+    if (cached) return large_finish_locked(cached, alloc_size);
     gc_unlock();
-    return result;
+#else
+    if (g.enabled) {
+        gc_lock();
+        large_maybe_collect_locked();
+        gc_unlock();
+    }
+#endif
+
+    // Allocate and zero OS memory outside g.lock so other threads do not stall behind calloc/memset.
+    void* p = large_os_alloc(alloc_size, clear);
+#if CSRT_HAS_LARGE_CACHE
+    if (!p) {
+        bool drained = false;
+        gc_lock();
+        if (s_large_cache_count) { large_cache_drain(); drained = true; }
+        gc_unlock();
+        if (drained) p = large_os_alloc(alloc_size, clear);
+    }
+#endif
+    if (!p && g.enabled) {
+        gc_lock();
+#if CSRT_HAS_NURSERY
+        g.force_major = true;
+#endif
+        collect();
+#if CSRT_HAS_LARGE_CACHE
+        p = large_cache_take(&alloc_size);
+        if (p) return large_finish_locked(p, alloc_size);
+        if (s_large_cache_count) large_cache_drain();
+#endif
+        gc_unlock();
+        p = large_os_alloc(alloc_size, clear);
+    }
+    if (!p) return NULL;
+
+    gc_lock();
+    return large_finish_locked(p, alloc_size);
 }
 
 static inline void* gc_alloc(size_t size, bool clear) {
@@ -1994,9 +2018,9 @@ CSRT_MINSIZE static void update_large_bounds(const LargeObject* a, size_t n) {
 }
 
 /// The slot an offset into a chunk's slot area falls in, without a division: exact for offsets below
-/// 2^18 (CHUNK_SIZE) and sizes up to 8208 (the error of the magic multiply stays under 1/size).
+/// 2^18 (CHUNK_SIZE) and sizes up to 65552 (2^35 scaling keeps the error under 1/size across all slots).
 static inline __attribute__((always_inline)) size_t slot_of(const Chunk* c, size_t offset) {
-    return (size_t)(((uint64_t)offset * c->slot_magic) >> 32);
+    return (size_t)(((uint64_t)offset * c->slot_magic) >> 35);
 }
 
 /// Out-of-line large-object lookup for mark_candidate: binary searches the sorted large table
@@ -4356,9 +4380,11 @@ static void adapt_nursery(struct timespec start, struct timespec end) {
 /// its pages come back zeroed).
 CSRT_MINSIZE static void release_surplus_chunks(void) {
 #if !defined(__wasi__)
-    size_t keep = g.trigger / CHUNK_SIZE + 4, committed = 0;
+    size_t budget = g.trigger + 4 * CHUNK_SIZE, kept_bytes = 0;
     for (Chunk* c = g.empty; c; c = c->next_free) {
-        if (c->released || ++committed <= keep) continue;
+        if (c->released) continue;
+        size_t cap = c->slots ? (size_t)c->slots * k_size_classes[c->size_class] : CHUNK_SIZE - CHUNK_HEADER;
+        if (kept_bytes < budget) { kept_bytes += cap; continue; }
         if (!release_chunk(c)) return;
     }
 #endif
