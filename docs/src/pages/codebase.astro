@@ -75,6 +75,11 @@ const defaultHudText = `All areas · ${fmt(total)} lines · ${fmt(meta.totalFile
 <BaseLayout
   title="Codebase map | csharpc"
   description="How csharpc's source is split across its responsibilities, counted from the repository when the site is built."
+  pageKind="codebase"
+  breadcrumbs={[
+    { name: 'csharpc', href: `${base}/` },
+    { name: 'Codebase map', href: `${base}/codebase/` },
+  ]}
 >
   <Navbar />
   <main id="main-content" class="codebase-page">

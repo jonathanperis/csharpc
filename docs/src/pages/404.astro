@@ -1,0 +1,33 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import '../styles/site.css';
+import Navbar from '../components/home/Navbar.astro';
+import Footer from '../components/home/Footer.astro';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+---
+
+<BaseLayout
+  title="Page not found | csharpc"
+  description="The requested csharpc documentation page could not be found."
+  noindex={true}
+>
+  <Navbar />
+  <main id="main-content">
+    <section class="hero-section" aria-labelledby="not-found-title">
+      <div class="hero-copy">
+        <p class="hero-eyebrow">404 · Not Found</p>
+        <h1 class="hero-title" id="not-found-title">Page not found.</h1>
+        <p class="hero-lead">
+          This route doesn't exist in the csharpc documentation. Jump back to the overview, browse the docs hub, or check the repository.
+        </p>
+        <div class="hero-actions" style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-top:1.5rem;">
+          <a class="btn-primary" href={`${base}/`}>csharpc Home →</a>
+          <a class="btn-secondary" href={`${base}/docs/`}>Browse Docs</a>
+          <a class="btn-ghost" href="https://github.com/jonathanperis/csharpc" rel="noopener noreferrer">GitHub Repo</a>
+        </div>
+      </div>
+    </section>
+  </main>
+  <Footer />
+</BaseLayout>
