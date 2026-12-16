@@ -420,8 +420,12 @@ public sealed partial class FunctionCodeGen
         PreallocateCapturedArrays(graph, state);
         FindArrayEnumerators(graph, state.ArrayEnumerators);
 
+        var reachableSourceBlocks = _m.HasSubstitutions
+            && graph.Blocks.Any(b => b.ConditionKind != ControlFlowConditionKind.None && TryFoldSourceCondition(b.BranchValue, out _))
+            ? ReachableSourceBlocks(graph) : null;
         foreach (var block in graph.Blocks)
-            if (block is { Kind: BasicBlockKind.Block, IsReachable: true } && !InFilter(block)) // filters: functions of their own
+            if (block is { Kind: BasicBlockKind.Block, IsReachable: true } && !InFilter(block)
+                && (reachableSourceBlocks is null || reachableSourceBlocks.Contains(block))) // filters: functions of their own
                 state.Blocks[block] = _b.AppendBlock(_fn.Fn, $"bb{block.Ordinal}");
 
         EnterFunctionScope();
@@ -653,10 +657,171 @@ public sealed partial class FunctionCodeGen
         return _cfg.Exit;
     }
 
+    private HashSet<BasicBlock> ReachableSourceBlocks(ControlFlowGraph graph)
+    {
+        var reachable = new HashSet<BasicBlock>();
+        var queue = new Queue<BasicBlock>();
+        var reachedHandlers = new HashSet<ControlFlowRegion>();
+
+        void Visit(BasicBlock? bb)
+        {
+            if (bb is { Kind: BasicBlockKind.Block, IsReachable: true } && reachable.Add(bb))
+                queue.Enqueue(bb);
+        }
+
+        void VisitOrdinal(int ordinal)
+        {
+            if ((uint)ordinal < (uint)graph.Blocks.Length)
+                Visit(graph.Blocks[ordinal]);
+        }
+
+        if (graph.Blocks.Length == 0) return reachable;
+        Visit(graph.Blocks[0].FallThroughSuccessor?.Destination);
+        while (queue.TryDequeue(out var bb))
+        {
+            for (var r = bb.EnclosingRegion; r is not null; r = r.EnclosingRegion)
+            {
+                if (r.Kind != ControlFlowRegionKind.Try || r.EnclosingRegion is not { Kind: ControlFlowRegionKind.TryAndCatch or ControlFlowRegionKind.TryAndFinally } parent
+                    || !reachedHandlers.Add(parent))
+                    continue;
+                foreach (var h in parent.NestedRegions)
+                {
+                    if (h.Kind is ControlFlowRegionKind.Catch or ControlFlowRegionKind.Finally)
+                        VisitOrdinal(h.FirstBlockOrdinal);
+                    else if (h.Kind == ControlFlowRegionKind.FilterAndHandler)
+                        foreach (var sub in h.NestedRegions)
+                            if (sub.Kind is ControlFlowRegionKind.Filter or ControlFlowRegionKind.Catch)
+                                VisitOrdinal(sub.FirstBlockOrdinal);
+                }
+            }
+            if (bb.ConditionKind != ControlFlowConditionKind.None && TryFoldSourceCondition(bb.BranchValue, out var cond))
+            {
+                var taken = (bb.ConditionKind == ControlFlowConditionKind.WhenTrue) == cond ? bb.ConditionalSuccessor : bb.FallThroughSuccessor;
+                Visit(taken?.Destination);
+            }
+            else
+            {
+                Visit(bb.ConditionalSuccessor?.Destination);
+                Visit(bb.FallThroughSuccessor?.Destination);
+            }
+        }
+        return reachable;
+    }
+
+    private readonly record struct ConstantSourceScalar(long Signed, ulong Unsigned, bool IsUnsigned);
+
+    private bool TryFoldSourceCondition(IOperation? op, out bool result)
+    {
+        if (TryConstantSourceScalar(op, out var scalar))
+        {
+            result = scalar.IsUnsigned ? scalar.Unsigned != 0 : scalar.Signed != 0;
+            return true;
+        }
+        result = false;
+        return false;
+    }
+
+    private bool TryConstantSourceScalar(IOperation? op, out ConstantSourceScalar scalar)
+    {
+        scalar = default;
+        if (op is null) return false;
+        if (op.ConstantValue.HasValue && TryBoxedScalar(op.ConstantValue.Value, op.Type, out scalar)) return true;
+        switch (op)
+        {
+            case IConversionOperation c when c.Conversion.IsImplicit && IsSupportedScalarType(c.Type):
+                if (!TryConstantSourceScalar(c.Operand, out var inner)) return false;
+                var targetUnsigned = IsUnsignedScalarType(c.Type);
+                if (!inner.IsUnsigned && targetUnsigned && inner.Signed < 0) return false;
+                scalar = new ConstantSourceScalar(inner.Signed, inner.IsUnsigned ? inner.Unsigned : unchecked((ulong)inner.Signed), targetUnsigned);
+                return true;
+            case IInvocationOperation { Instance: null, Arguments.IsEmpty: true } inv:
+                var target = S(inv.TargetMethod);
+                if (!IsCheckedFeatureGuard(target) && FeatureSwitchValue(target) is { } fs)
+                {
+                    scalar = new ConstantSourceScalar(fs ? 1 : 0, fs ? 1UL : 0UL, IsUnsigned: false);
+                    return true;
+                }
+                return _m.TryGetSubstitutedMethodStub(target, out var methodVal, out var hasVal)
+                    && hasVal
+                    && TryBoxedScalar(methodVal, target.ReturnType, out scalar);
+            case IFieldReferenceOperation { Field.IsStatic: true } f:
+                return _m.TryGetSubstitutedFieldValue(f.Field, out var fieldVal)
+                    && TryBoxedScalar(fieldVal, f.Field.Type, out scalar);
+            case IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } u when TryConstantSourceScalar(u.Operand, out var operand):
+                var zero = operand.IsUnsigned ? operand.Unsigned == 0 : operand.Signed == 0;
+                scalar = new ConstantSourceScalar(zero ? 1 : 0, zero ? 1UL : 0UL, IsUnsigned: false);
+                return true;
+            case IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan
+                or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual } bin
+                when TryConstantSourceScalar(bin.LeftOperand, out var l) && TryConstantSourceScalar(bin.RightOperand, out var r):
+                bool unsigned = l.IsUnsigned || r.IsUnsigned || IsUnsignedScalarType(bin.LeftOperand.Type) || IsUnsignedScalarType(bin.RightOperand.Type);
+                bool cmp = unsigned
+                    ? bin.OperatorKind switch
+                    {
+                        BinaryOperatorKind.Equals => l.Unsigned == r.Unsigned,
+                        BinaryOperatorKind.NotEquals => l.Unsigned != r.Unsigned,
+                        BinaryOperatorKind.LessThan => l.Unsigned < r.Unsigned,
+                        BinaryOperatorKind.LessThanOrEqual => l.Unsigned <= r.Unsigned,
+                        BinaryOperatorKind.GreaterThan => l.Unsigned > r.Unsigned,
+                        _ => l.Unsigned >= r.Unsigned,
+                    }
+                    : bin.OperatorKind switch
+                    {
+                        BinaryOperatorKind.Equals => l.Signed == r.Signed,
+                        BinaryOperatorKind.NotEquals => l.Signed != r.Signed,
+                        BinaryOperatorKind.LessThan => l.Signed < r.Signed,
+                        BinaryOperatorKind.LessThanOrEqual => l.Signed <= r.Signed,
+                        BinaryOperatorKind.GreaterThan => l.Signed > r.Signed,
+                        _ => l.Signed >= r.Signed,
+                    };
+                scalar = new ConstantSourceScalar(cmp ? 1 : 0, cmp ? 1UL : 0UL, IsUnsigned: false);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static ITypeSymbol? EffectiveScalarType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying } ? underlying : type;
+
+    private static bool IsUnsignedScalarType(ITypeSymbol? type) =>
+        EffectiveScalarType(type)?.SpecialType is SpecialType.System_UInt32 or SpecialType.System_UInt64;
+
+    private static bool IsSupportedScalarType(ITypeSymbol? type) =>
+        EffectiveScalarType(type)?.SpecialType is SpecialType.System_Boolean or SpecialType.System_SByte or SpecialType.System_Byte
+            or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char
+            or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64;
+
+    private static bool TryBoxedScalar(object? boxed, ITypeSymbol? type, out ConstantSourceScalar scalar)
+    {
+        bool unsigned = IsUnsignedScalarType(type);
+        switch (boxed)
+        {
+            case bool b: scalar = new ConstantSourceScalar(b ? 1 : 0, b ? 1UL : 0UL, unsigned); return true;
+            case sbyte sb: scalar = new ConstantSourceScalar(sb, unchecked((ulong)(long)sb), unsigned); return true;
+            case byte by: scalar = new ConstantSourceScalar(by, by, unsigned); return true;
+            case short s: scalar = new ConstantSourceScalar(s, unchecked((ulong)(long)s), unsigned); return true;
+            case ushort us: scalar = new ConstantSourceScalar(us, us, unsigned); return true;
+            case char c: scalar = new ConstantSourceScalar(c, c, unsigned); return true;
+            case int i: scalar = new ConstantSourceScalar(i, unchecked((ulong)(long)i), unsigned); return true;
+            case uint ui: scalar = new ConstantSourceScalar(ui, ui, true); return true;
+            case long l: scalar = new ConstantSourceScalar(l, unchecked((ulong)l), unsigned); return true;
+            case ulong ul: scalar = new ConstantSourceScalar(unchecked((long)ul), ul, true); return true;
+            default: scalar = default; return false;
+        }
+    }
+
     private void EmitTerminator(BasicBlock block)
     {
         if (block.ConditionKind != ControlFlowConditionKind.None)
         {
+            if (_m.HasSubstitutions && TryFoldSourceCondition(block.BranchValue, out var constCond))
+            {
+                var taken = (block.ConditionKind == ControlFlowConditionKind.WhenTrue) == constCond
+                    ? block.ConditionalSuccessor! : block.FallThroughSuccessor!;
+                _b.Br(Target(taken));
+                return;
+            }
             var condition = EmitValue(block.BranchValue!);
             var whenCondition = Target(block.ConditionalSuccessor!);
             var otherwise = Target(block.FallThroughSuccessor!);

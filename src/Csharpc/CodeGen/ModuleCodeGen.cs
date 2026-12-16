@@ -174,6 +174,7 @@ public sealed partial class ModuleCodeGen
 
         Facts.FieldTagsPerDefinition = SharedGenerics; // (shared code accesses the fields of every instantiation it stands for)
         PrepareUnsupportedStubs();
+        ApplyIlSubstitutions();
         CollectTypes(Compilation.Assembly.GlobalNamespace);
 
         // 1. Layouts and method tables for every class (base classes first, via GetLayout recursion).
@@ -810,6 +811,7 @@ public sealed partial class ModuleCodeGen
         "csrt_environment_exit", "csrt_trace_frame", "csrt_trace_init", "csrt_exception_get_stack_trace",
         "csrt_exception_capture_trace", "csrt_trace_finally", "csrt_trace_new_stack", "csrt_trace_preset", "csrt_trace_append_library",
         "csrt_eh_push", "csrt_eh_enter", "csrt_eh_pop", "csrt_eh_selected", "csrt_x86_cpuid", "csrt_x86_isa", "csrt_arm64_isa",
+        "csrt_use_system_resource_keys_init",
     ];
 
     /// <summary>False for callees known not to unwind (LLVM intrinsics, libm, most of csrt): no invoke needed.</summary>
@@ -894,6 +896,12 @@ public sealed partial class ModuleCodeGen
             return;
         }
         if (method.IsAbstract || method.IsExtern) return;
+        if (!TypeSubstitution.IsOpen(method) && !(method.IsGenericMethod && method.IsDefinition)
+            && TryGetSubstitutedMethodStub(method, out var substVal, out var hasStubVal))
+        {
+            new FunctionCodeGen(this, method, GetFunction(method)).EmitConstantStub(substVal, hasStubVal);
+            return;
+        }
         if (Il.OwnerOf(method) is { } ilAssembly)
         {
             EmitIlMethod(ilAssembly, method);
@@ -1851,6 +1859,11 @@ public sealed partial class ModuleCodeGen
         // A library's host, or the host whose main calls __managed__Main, owns the process (and its stdio).
         var init = Runtime(Hosting.NativeLib || Hosting.SplitInit ? "csrt_init_hosted" : "csrt_init", Llvm.Void, Llvm.I32, Llvm.Ptr);
         b.Call(init.Type, init.Fn, [main.Param(0), main.Param(1)]);
+        if (UsesSystemResourceKeys)
+        {
+            var resKeysInit = Runtime("csrt_use_system_resource_keys_init", Llvm.Void);
+            b.Call(resKeysInit.Type, resKeysInit.Fn, []);
+        }
         var registerMtNamesType = Llvm.FunctionType(Llvm.Void);
         _mtNameRegister = Module.AddFunction("csharpc.register.mtnames", registerMtNamesType);
         Native.LLVMSetLinkage(_mtNameRegister, LLVMLinkage.Internal);

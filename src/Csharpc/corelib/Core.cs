@@ -216,6 +216,8 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool OperatorsKept();
         /// <summary>Reflection metadata matches NativeAOT trimming (--ilc / PublishAot): unkept members return empty/null instead of throwing.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool TrimmedReflection();
+        /// <summary>System.Resources.UseSystemResourceKeys: returns resource keys instead of full messages for CoreLib/runtime exceptions.</summary>
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool UseSystemResourceKeys();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void* csrt_delegate_create(nint mt, nint target, nint fn);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void* csrt_gc_object_base(void* p);
         /// <summary>The function a delegate calls (the last one of a multicast delegate).</summary>

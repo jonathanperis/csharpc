@@ -1,6 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- UseSystemResourceKeys: .NET's library messages are their resource keys. csharpc refuses it (expect-error):
-       its corelib writes the full messages. The libraries compiled from IL would give keys (SR substitutions). -->
+  <!-- UseSystemResourceKeys: .NET's corelib, framework IL, and substitution-annotated IL libraries emit resource keys. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>

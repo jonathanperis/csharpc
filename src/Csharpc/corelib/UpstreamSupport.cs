@@ -254,17 +254,16 @@ namespace CsharpcCoreLib
         /// </summary>
         public static string GetResourceString(string key)
         {
-            if (key.Length == 0) return key;
+            if (CoreIntrinsics.UseSystemResourceKeys() || key.Length == 0) return key;
             var manager = s_strings ??= new ResourceManager("System.Private.CoreLib.Strings", typeof(object).Assembly);
             return manager.GetString(key) ?? key;
         }
 
         /// <summary>
-        /// SR.GetUsingResourceKeysSwitchValue: AppContext's "System.Resources.UseSystemResourceKeys", false as in the shared framework's runtimeconfig
-        /// and under NativeAOT (ILLink's substitution of CoreLib's SR). Without it SR's static constructor reads the switch through AppContext and
-        /// its dictionaries: about twenty functions in every program that reaches an SR text.
+        /// SR.GetUsingResourceKeysSwitchValue / SR.UsingResourceKeys: AppContext's "System.Resources.UseSystemResourceKeys",
+        /// compiled as a constant per program via CoreIntrinsics.UseSystemResourceKeys() so SR getters drop unused branches.
         /// </summary>
-        public static bool GetUsingResourceKeys() => false;
+        public static bool GetUsingResourceKeys() => CoreIntrinsics.UseSystemResourceKeys();
 
         /// <summary>
         /// ThrowHelper.GetKeyNotFoundException(key): SR.Format(Arg_KeyNotFoundWithKey, key), that is string.Format with no provider, which formats
@@ -282,29 +281,53 @@ namespace CsharpcCoreLib
         [System.Diagnostics.CodeAnalysis.DoesNotReturn]
         public static void ThrowKeyNotFoundException<T>(T key)
         {
+            bool useKeys = CoreIntrinsics.UseSystemResourceKeys();
             // typeof comparisons fold per instantiation, so the branch not taken is not compiled.
             if (typeof(T) == typeof(string) || typeof(T) == typeof(int) || typeof(T) == typeof(long) || typeof(T) == typeof(uint) || typeof(T) == typeof(ulong) || typeof(T) == typeof(char))
-                throw new System.Collections.Generic.KeyNotFoundException("The given key '" + KnownKeyText(key) + "' was not present in the dictionary.");
-            throw new System.Collections.Generic.KeyNotFoundException(FormatItems(null, KeyNotFoundFormat, [key]));
+            {
+                string kt = KnownKeyText(key);
+                throw new System.Collections.Generic.KeyNotFoundException(useKeys
+                    ? "Arg_KeyNotFoundWithKey, " + kt
+                    : "The given key '" + kt + "' was not present in the dictionary.");
+            }
+            throw new System.Collections.Generic.KeyNotFoundException(useKeys
+                ? string.Join(", ", "Arg_KeyNotFoundWithKey", key)
+                : FormatItems(null, KeyNotFoundFormat, [key]));
         }
 
         [System.Diagnostics.CodeAnalysis.DoesNotReturn]
         public static void ThrowAddingDuplicateWithKeyArgumentException<T>(T key)
         {
+            bool useKeys = CoreIntrinsics.UseSystemResourceKeys();
             if (typeof(T) == typeof(string) || typeof(T) == typeof(int) || typeof(T) == typeof(long) || typeof(T) == typeof(uint) || typeof(T) == typeof(ulong) || typeof(T) == typeof(char))
-                throw new ArgumentException("An item with the same key has already been added. Key: " + KnownKeyText(key));
-            throw new ArgumentException(FormatItems(null, DuplicateFormat, [key]));
+            {
+                string kt = KnownKeyText(key);
+                throw new ArgumentException(useKeys
+                    ? "Argument_AddingDuplicateWithKey, " + kt
+                    : "An item with the same key has already been added. Key: " + kt);
+            }
+            throw new ArgumentException(useKeys
+                ? string.Join(", ", "Argument_AddingDuplicateWithKey", key)
+                : FormatItems(null, DuplicateFormat, [key]));
         }
 
         private const string KeyNotFoundFormat = "The given key '{0}' was not present in the dictionary.";
         private const string DuplicateFormat = "An item with the same key has already been added. Key: {0}";
 
         // A key whose text is known up front (a string or a char) is spliced in; any other goes through string.Format's item rule.
-        private static string KeyNotFoundText(string text, object key) =>
-            text is not null ? "The given key '" + text + "' was not present in the dictionary." : FormatItems(null, KeyNotFoundFormat, [key]);
+        private static string KeyNotFoundText(string text, object key)
+        {
+            if (CoreIntrinsics.UseSystemResourceKeys())
+                return text is not null ? "Arg_KeyNotFoundWithKey, " + text : string.Join(", ", "Arg_KeyNotFoundWithKey", key);
+            return text is not null ? "The given key '" + text + "' was not present in the dictionary." : FormatItems(null, KeyNotFoundFormat, [key]);
+        }
 
-        private static string DuplicateText(string text, object key) =>
-            text is not null ? "An item with the same key has already been added. Key: " + text : FormatItems(null, DuplicateFormat, [key]);
+        private static string DuplicateText(string text, object key)
+        {
+            if (CoreIntrinsics.UseSystemResourceKeys())
+                return text is not null ? "Argument_AddingDuplicateWithKey, " + text : string.Join(", ", "Argument_AddingDuplicateWithKey", key);
+            return text is not null ? "An item with the same key has already been added. Key: " + text : FormatItems(null, DuplicateFormat, [key]);
+        }
 
         // string.Format("{0}", key): for the types a collection is usually keyed by, ToString() is what it calls (IFormattable.ToString(null, null)
         // is ToString() for them); the specialization per T leaves the general path out of programs that never need it.
@@ -324,12 +347,17 @@ namespace CsharpcCoreLib
         // without composite formatting's parser and its per-type formatting switch, which reach every primitive's formatter and the culture
         // data whatever the arguments are. The arguments are formatted as string.Format formats them: an ICustomFormatter of the provider
         // first, then ISpanFormattable, IFormattable (with the provider; null is the current culture), ToString(), and "" for null.
-        public static string Format(string format, object arg0) => FormatItems(null, format, [arg0]);
-        public static string Format(string format, object arg0, object arg1) => FormatItems(null, format, [arg0, arg1]);
-        public static string Format(string format, object arg0, object arg1, object arg2) => FormatItems(null, format, [arg0, arg1, arg2]);
-        public static string Format(string format, object[] args) => args is null ? format : FormatItems(null, format, args);
-        public static string Format(IFormatProvider provider, string format, object arg0) => FormatItems(provider, format, [arg0]);
-        public static string Format(IFormatProvider provider, string format, object arg0, object arg1) => FormatItems(provider, format, [arg0, arg1]);
+        public static string Format(string format, object arg0) => CoreIntrinsics.UseSystemResourceKeys() ? string.Join(", ", format, arg0) : FormatItems(null, format, [arg0]);
+        public static string Format(string format, object arg0, object arg1) => CoreIntrinsics.UseSystemResourceKeys() ? string.Join(", ", format, arg0, arg1) : FormatItems(null, format, [arg0, arg1]);
+        public static string Format(string format, object arg0, object arg1, object arg2) => CoreIntrinsics.UseSystemResourceKeys() ? string.Join(", ", format, arg0, arg1, arg2) : FormatItems(null, format, [arg0, arg1, arg2]);
+        public static string Format(string format, object[] args)
+        {
+            if (CoreIntrinsics.UseSystemResourceKeys())
+                return args is null || args.Length == 0 ? format : format + ", " + string.Join(", ", args);
+            return args is null ? format : FormatItems(null, format, args);
+        }
+        public static string Format(IFormatProvider provider, string format, object arg0) => CoreIntrinsics.UseSystemResourceKeys() ? string.Join(", ", format, arg0) : FormatItems(provider, format, [arg0]);
+        public static string Format(IFormatProvider provider, string format, object arg0, object arg1) => CoreIntrinsics.UseSystemResourceKeys() ? string.Join(", ", format, arg0, arg1) : FormatItems(provider, format, [arg0, arg1]);
 
         private static string FormatItems(IFormatProvider provider, string format, ReadOnlySpan<object> args)
         {

@@ -381,6 +381,13 @@ public sealed partial class FunctionCodeGen
                             Push(I4Value(L.ConstInt(L.I32, 1), Special(SpecialType.System_Boolean)) with { Constant = 1 });
                             return false;
                         }
+                        if (field.IsStatic && _m.TryGetSubstitutedFieldValue(field, out var substFieldVal))
+                        {
+                            var entry = IlPush(Constant(substFieldVal, S(field.Type)), field.Type);
+                            if (_m.TryGetSubstitutedFieldInt32(field, out var substInt)) entry = entry with { Constant = substInt };
+                            Push(entry);
+                            return false;
+                        }
                         var sField = S(field);
                         if (!_m.IsUserType(_m.CoreLib.Map(sField).ContainingType))
                         {

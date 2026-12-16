@@ -453,14 +453,14 @@ namespace CsharpcCoreLib
         /// </summary>
         private static void RejectResourceKeys(string switchName, bool isEnabled)
         {
-            if (isEnabled && switchName == "System.Resources.UseSystemResourceKeys")
-                throw new PlatformNotSupportedException("System.Resources.UseSystemResourceKeys is not supported by csharpc yet: .NET then gives its exception messages as resource keys, csharpc's library writes the full messages.");
+            if (isEnabled && !CoreIntrinsics.UseSystemResourceKeys() && switchName == "System.Resources.UseSystemResourceKeys")
+                throw new PlatformNotSupportedException("System.Resources.UseSystemResourceKeys cannot be enabled dynamically when the binary was built with UseSystemResourceKeys=false.");
         }
 
         private static void ThrowIfNullOrEmpty(string value, string paramName)
         {
             if (value == null) throw new ArgumentNullException(paramName);
-            if (value.Length == 0) throw new ArgumentException("The value cannot be an empty string.", paramName);
+            if (value.Length == 0) throw new ArgumentException(CoreIntrinsics.UseSystemResourceKeys() ? "Argument_EmptyString" : "The value cannot be an empty string.", paramName);
         }
 
         /// <summary>

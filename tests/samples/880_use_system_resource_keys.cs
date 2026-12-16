@@ -1,6 +1,5 @@
 #:property UseSystemResourceKeys=true
-// With UseSystemResourceKeys .NET gives its exception messages as resource keys; csharpc's corelib writes the
-// full messages, so csharpc refuses the setting instead of printing them differently. `dotnet run` prints:
+// With UseSystemResourceKeys=true .NET emits resource keys for framework and CoreLib exceptions:
 //   ArgumentNull_Generic Arg_ParamName_Name, x
 //   Arg_IndexOutOfRangeException
 //   Format_InvalidStringWithValue, x

@@ -1,0 +1,16 @@
+nre=Arg_NullReferenceException
+exc=Exception_WasThrown, System.Exception
+arg=Arg_ArgumentException Arg_ParamName_Name, p
+aor=Arg_ArgumentOutOfRangeException Arg_ParamName_Name, p\nArgumentOutOfRange_ActualValue, 5
+ode=ObjectDisposed_Generic\nObjectDisposed_ObjectName_Name, obj
+agg=AggregateException_ctor_DefaultMessage (Arg_NullReferenceException)
+iface-map: ArgumentException: Argument_ArrayGetInterfaceMap
+null-or-empty: ArgumentException: Argument_EmptyString Arg_ParamName_Name, s
+null-or-ws: ArgumentException: Argument_EmptyOrWhiteSpaceString Arg_ParamName_Name, s
+neg: ArgumentOutOfRangeException: ArgumentOutOfRange_Generic_MustBeNonNegative, x, -1 Arg_ParamName_Name, x\nArgumentOutOfRange_ActualValue, -1
+zero: ArgumentOutOfRangeException: ArgumentOutOfRange_Generic_MustBeNonZero, x, 0 Arg_ParamName_Name, x\nArgumentOutOfRange_ActualValue, 0
+neg-zero: ArgumentOutOfRangeException: ArgumentOutOfRange_Generic_MustBeNonNegativeNonZero, x, 0 Arg_ParamName_Name, x\nArgumentOutOfRange_ActualValue, 0
+less: ArgumentOutOfRangeException: ArgumentOutOfRange_Generic_MustBeGreaterOrEqual, x, 1, 2 Arg_ParamName_Name, x\nArgumentOutOfRange_ActualValue, 1
+dict-missing: KeyNotFoundException: Arg_KeyNotFoundWithKey, 99
+dict-dup: ArgumentException: Argument_AddingDuplicateWithKey, 1
+type-init: TypeInitializationException: TypeInitialization_Type, BadCctor

@@ -21,6 +21,14 @@ public sealed partial class ModuleCodeGen
     public IReadOnlyList<ProgramResourceData> ProgramResources { get; init; } = [];
 
     private string? _resourceBlob;
+    private bool? _usesSystemResourceKeys;
+
+    internal bool UsesSystemResourceKeys => _usesSystemResourceKeys ??=
+        RuntimeConfig.LastOrDefault(kv => kv.Key == "System.Resources.UseSystemResourceKeys").Value is { } value
+        && bool.TryParse(value, out var on) && on;
+
+    private bool IsCoreLibStringResource(Csharpc.Frontend.Il.IlAssembly assembly, string resourceName) =>
+        UsesSystemResourceKeys && (assembly.IsCoreLib || resourceName == "System.Private.CoreLib.Strings.resources");
 
     /// <summary>(base name, key, value) triples of every IL assembly's string resources.</summary>
     internal string ResourceStringsText()
@@ -28,9 +36,12 @@ public sealed partial class ModuleCodeGen
         // Resources an ILLink substitution removes under the program's feature switches stay out (ModuleCodeGen.IlSubstitutions.cs).
         // The texts of a library's SR getters are literals in the getters (ModuleCodeGen.ResourceLiterals.cs); its table is kept only when a lowered
         // method in that assembly looks texts up dynamically.
-        return _resourceBlob ??= Encode(Il.Assemblies.SelectMany(a => a.ReadStringResources().Where(e => !IsResourceRemoved(a, e.BaseName + ".resources")
+        return _resourceBlob ??= Encode(Il.Assemblies.SelectMany(a => a.ReadStringResources().Where(e =>
+                !IsResourceRemoved(a, e.BaseName + ".resources")
+                && !IsCoreLibStringResource(a, e.BaseName + ".resources")
                 && (_srAssembliesNeeded.Contains(a) || a.IsCoreLib || !IsSrBaseName(e.BaseName))))
-            .Concat(ProgramResources.SelectMany(r => Csharpc.Frontend.Il.IlAssembly.StringResources(r.Name, r.Bytes, r.Assembly)))
+            .Concat(ProgramResources.Where(r => !IsProgramResourceRemoved(r.Assembly, r.Name))
+                .SelectMany(r => Csharpc.Frontend.Il.IlAssembly.StringResources(r.Name, r.Bytes, r.Assembly)))
             .SelectMany(e => new[] { e.BaseName, e.Key, e.Value }));
     }
 
@@ -43,8 +54,11 @@ public sealed partial class ModuleCodeGen
     /// is, so a program that only constructs a ResourceManager (an EventSource's manifest builder takes one) does not link them.
     /// </summary>
     private (bool NonString, bool Converter) StoredResourceKinds() => _storedResourceKinds ??= Scan(
-        Il.Assemblies.SelectMany(a => a.ReadStringResources()).Select(e => e.Value)
-            .Concat(ProgramResources.SelectMany(r => Csharpc.Frontend.Il.IlAssembly.StringResources(r.Name, r.Bytes, r.Assembly)).Select(e => e.Value)));
+        Il.Assemblies.SelectMany(a => a.ReadStringResources().Where(e =>
+                !IsResourceRemoved(a, e.BaseName + ".resources")
+                && !IsCoreLibStringResource(a, e.BaseName + ".resources"))).Select(e => e.Value)
+            .Concat(ProgramResources.Where(r => !IsProgramResourceRemoved(r.Assembly, r.Name))
+                .SelectMany(r => Csharpc.Frontend.Il.IlAssembly.StringResources(r.Name, r.Bytes, r.Assembly)).Select(e => e.Value)));
 
     private static (bool, bool) Scan(IEnumerable<string> values)
     {
@@ -115,7 +129,7 @@ public sealed partial class ModuleCodeGen
             var fullName = assembly.Symbol.Identity.GetDisplayName();
             foreach (var (name, bytes) in assembly.ReadManifestResources())
             {
-                if (IsResourceRemoved(assembly, name)) continue;
+                if (IsResourceRemoved(assembly, name) || IsCoreLibStringResource(assembly, name) || IsIllinkControlResource(assembly.Name, name)) continue;
                 while (data.Length % 8 != 0) data.WriteByte(0); // each resource 8-byte aligned, as the PE resource directory is
                 fields.AddRange([fullName, name, data.Length.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     bytes.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
@@ -124,6 +138,7 @@ public sealed partial class ModuleCodeGen
         }
         foreach (var resource in ProgramResources)
         {
+            if (IsProgramResourceRemoved(resource.Assembly, resource.Name) || IsIllinkControlResource(resource.Assembly, resource.Name)) continue;
             while (data.Length % 8 != 0) data.WriteByte(0);
             var fullName = ProgramAssemblies.FirstOrDefault(u => u.Name == resource.Assembly) is { } unit
                 ? $"{unit.Name}, Version={(unit.Version == "source" ? Compilation.Assembly.Identity.Version.ToString() : unit.Version ?? "1.0.0.0")}, Culture=neutral, PublicKeyToken=null"
@@ -137,6 +152,15 @@ public sealed partial class ModuleCodeGen
         _manifestData = Module.AddGlobal(".manifest_resources", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         Native.LLVMSetAlignment(_manifestData, 8);
         _manifestIndex = Encode(fields);
+    }
+
+    private static bool IsIllinkControlResource(string assemblyName, string resourceName)
+    {
+        var simple = AssemblySimpleName(assemblyName);
+        foreach (var kind in new[] { "Substitutions", "Descriptors", "LinkAttributes", "Suppressions" })
+            if (resourceName == $"ILLink.{kind}.xml" || resourceName == $"{simple}.ILLink.{kind}.xml")
+                return true;
+        return false;
     }
 
     private string? _moduleIds;
