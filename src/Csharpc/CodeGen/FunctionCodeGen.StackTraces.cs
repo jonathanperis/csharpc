@@ -25,6 +25,7 @@ public sealed partial class FunctionCodeGen
 {
     /// <summary>This function's frame in the stack-trace tables; -1 when it records nothing.</summary>
     private readonly int _traceFrame = -1;
+    private int? _filterTraceFrame;
     /// <summary>The operation being lowered: its sequence point gives the line of a call site.</summary>
     private SyntaxNode? _traceAt;
     /// <summary>While lowering `throw;`: .NET doesn't list the rethrowing frame a second time.</summary>
@@ -37,11 +38,17 @@ public sealed partial class FunctionCodeGen
     /// <summary>Where the per-site pads of one landing pad (or of none: record and resume) lead.</summary>
     private sealed record SitePadTarget(List<LLVMValueRef> Clauses, bool Cleanup, LLVMBasicBlockRef Body, LLVMValueRef Pad, LLVMValueRef Site);
 
-    private bool Traced => _traceFrame >= 0;
+    private int ActiveTraceFrame => _filterParent is not null
+        ? (_filterTraceFrame ??= TraceFrameOf(_m, _method))
+        : _traceFrame;
+
+    private bool Traced => ActiveTraceFrame >= 0;
 
     private static int TraceFrameOf(ModuleCodeGen module, IMethodSymbol? method)
     {
-        if (module.StackTraces is not { } traces || method is null || !module.IsUserMethod(method)) return -1;
+        if (module.StackTraces is not { } traces || method is null) return -1;
+        if (traces.CoreLibFrameOf(module, method) is { } coreLibFrame) return coreLibFrame;
+        if (!module.IsUserMethod(method)) return -1;
         // Runtime-implemented delegate Invoke thunks have no source or IL body of their own.
         if (method.ContainingType.TypeKind == TypeKind.Delegate && method.Name == "Invoke") return -1;
         // Methods compiled from IL (ADR 0010: the program given as IL, its libraries, framework IL) are frames
@@ -161,7 +168,7 @@ public sealed partial class FunctionCodeGen
         if (_finallyParentSite.TryGetValue(region, out var known)) return known;
         // IL: the same rule over the PDB's sequence points (the method's first one; the try's first one when optimized).
         if (region is IlClause clause)
-            return _finallyParentSite[region] = _m.StackTraces!.IlFirstSite(TraceIl, _traceFrame, _method!, _m.StackTraces.IlRelease(TraceIl) ? clause.Try.Start : 0);
+            return _finallyParentSite[region] = _m.StackTraces!.IlFirstSite(TraceIl, ActiveTraceFrame, _method!, _m.StackTraces.IlRelease(TraceIl) ? clause.Try.Start : 0);
         var finallyRegion = (ControlFlowRegion)region;
         SyntaxNode? at = null;
         if (_m.StackTraces!.Release)
@@ -178,7 +185,7 @@ public sealed partial class FunctionCodeGen
             };
         }
         at ??= BodyStart();
-        return _finallyParentSite[finallyRegion] = _m.StackTraces.Site(_traceFrame, at);
+        return _finallyParentSite[finallyRegion] = _m.StackTraces.Site(ActiveTraceFrame, at);
     }
 
     private SyntaxNode BodyStart()
@@ -216,8 +223,8 @@ public sealed partial class FunctionCodeGen
     }
 
     private int CurrentTraceSite() => _il is { } il
-        ? _m.StackTraces!.IlSite(TraceIl, IlImplicitTailCall(il) ? _m.StackTraces.TailCallFrame(_traceFrame) : _traceFrame, _method!, il.Current.Offset)
-        : _m.StackTraces!.Site(_traceFrame, _traceAt ?? DeclarationSyntax(), _traceAtEnd);
+        ? _m.StackTraces!.IlSite(TraceIl, IlImplicitTailCall(il) ? _m.StackTraces.TailCallFrame(ActiveTraceFrame) : ActiveTraceFrame, _method!, il.Current.Offset)
+        : _m.StackTraces!.Site(ActiveTraceFrame, _traceAt ?? DeclarationSyntax(), _traceAtEnd);
 
     /// <summary>Per IL body: offset of each `ret`, and whether the body takes an address of a local or argument or uses localloc.</summary>
     private (Frontend.Il.IlMethodBody Body, HashSet<int> Rets, bool Exposes)? _tailCallScan;

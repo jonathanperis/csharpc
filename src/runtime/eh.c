@@ -28,6 +28,9 @@
 #ifndef __wasm__
 #include <setjmp.h>
 #include <unwind.h>
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 #endif
 #ifdef _WIN32
 #include <windows.h>
@@ -570,23 +573,33 @@ bool csrt_inflate(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_l
     return inflate_all(&s);
 }
 
-static const char* const* s_trace_names;  // per method, into the inflated text
+static const char* const* s_trace_names;  // 0..method_count-1: frame text; method_count..4*method_count-1: DMI (name, type, assembly)
 
 static const char* const* trace_names(void) {
     const char* const* names = __atomic_load_n(&s_trace_names, __ATOMIC_ACQUIRE);
     if (names) return names;
     uint32_t count = s_trace->method_count, length = s_trace->names_length;
     char* text = malloc(length ? length : 1);
-    const char** index = malloc(sizeof(char*) * (count ? count : 1));
+    const char** index = calloc(count ? (size_t)count * 4 : 1, sizeof(char*));
     if (!text || !index) abort();
     Inflater s = { .in = s_trace->names, .in_length = s_trace->names_size, .out = (uint8_t*)text, .out_length = length };
     uint32_t found = 0;
-    if (inflate_all(&s))
-        for (uint32_t pos = 0; pos < length && found < count; found++) {
+    uint32_t pos = 0;
+    if (inflate_all(&s)) {
+        for (; pos < length && found < count; found++) {
             index[found] = text + pos;
             while (pos < length && text[pos]) pos++;
             pos++;
         }
+        if (found == count && pos < length) {
+            uint32_t extra = 0, limit = count * 3;
+            for (; pos < length && extra < limit; extra++) {
+                index[count + extra] = text + pos;
+                while (pos < length && text[pos]) pos++;
+                pos++;
+            }
+        }
+    }
     if (found != count || (length && text[length - 1] != '\0')) {
         fflush(stdout);
         fputs("csharpc: the stack-trace name table is corrupt" CSRT_NEWLINE, stderr);
@@ -599,6 +612,11 @@ static const char* const* trace_names(void) {
         return expected;
     }
     return index;
+}
+
+static const char* trace_dmi_get(uint32_t method_idx, int32_t field) {
+    if (!s_trace || method_idx >= s_trace->method_count || field < 0 || field > 2) return NULL;
+    return trace_names()[s_trace->method_count + method_idx * 3 + (uint32_t)field];
 }
 
 typedef struct { char* data; size_t length, capacity; } TraceText;
@@ -767,6 +785,158 @@ void* csrt_exception_capture_trace(void* exception) {
     csrt_Array* trace = ((csrt_Exception*)exception)->trace;
     if (trace_count(trace) == 0) return NULL;
     return trace_copy(trace, trace_count(trace));
+}
+
+enum { TRACE_BOUNDARY_AFTER = 0x100 };
+
+int32_t csrt_trace_has_metadata(void) { return s_trace != NULL ? 1 : 0; }
+
+void csrt_trace_free_captured(void* frames) { free(frames); }
+
+const char* csrt_trace_frame_file(int32_t file_idx) {
+    if (!s_trace || file_idx < 0 || !s_trace->files) return NULL;
+    return s_trace->files[file_idx];
+}
+
+const char* csrt_trace_frame_dmi(int32_t method_idx, int32_t field) {
+    if (!s_trace || method_idx < 0) return NULL;
+    return trace_dmi_get((uint32_t)method_idx, field);
+}
+
+const char* csrt_trace_frame_name(int32_t method_idx) {
+    if (!s_trace || method_idx < 0 || (uint32_t)method_idx >= s_trace->method_count) return NULL;
+    return trace_names()[method_idx];
+}
+
+int32_t csrt_trace_delegate_dmi(const void* method_record, const char** out_name, const char** out_declaring_type, void** out_declaring_mt) {
+    const csrt_MethodRecord* r = method_record;
+    if (!r) return 0;
+    const char* name = r->name ? r->name : "";
+    if (!*name && (r->flags & CSRT_METHOD_SOURCE_LAMBDA)) name = "<lambda>";
+    *out_name = name;
+    *out_declaring_mt = (void*)r->declaring;
+    const char* raw_type = r->declaring ? csrt_mt_name(r->declaring) : "";
+    *out_declaring_type = raw_type ? raw_type : "";
+    return 1;
+}
+
+#ifndef __wasm__
+static uintptr_t s_self_base;
+static const char* s_self_name;
+
+static void init_self_module(void) {
+    if (__atomic_load_n(&s_self_name, __ATOMIC_ACQUIRE)) return;
+#ifdef _WIN32
+    HMODULE mod = NULL;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)(const void*)&csrt_trace_has_metadata, &mod) && mod) {
+        __atomic_store_n(&s_self_base, (uintptr_t)mod, __ATOMIC_RELEASE);
+        wchar_t wpath[MAX_PATH];
+        DWORD wlen = GetModuleFileNameW(mod, wpath, MAX_PATH);
+        if (wlen > 0 && wlen < MAX_PATH) {
+            int ulen = WideCharToMultiByte(CP_UTF8, 0, wpath, (int)wlen, NULL, 0, NULL, NULL);
+            if (ulen > 0) {
+                char* utf8 = malloc((size_t)ulen + 1);
+                if (utf8) {
+                    WideCharToMultiByte(CP_UTF8, 0, wpath, (int)wlen, utf8, ulen, NULL, NULL);
+                    utf8[ulen] = '\0';
+                    const char* b = utf8;
+                    for (const char* q = utf8; *q; q++) if (*q == '/' || *q == '\\') b = q + 1;
+                    size_t nlen = strlen(b);
+                    if (nlen > 4 && (_stricmp(b + nlen - 4, ".exe") == 0 || _stricmp(b + nlen - 4, ".dll") == 0)) nlen -= 4;
+                    char* copy = malloc(nlen + 1);
+                    if (copy) { memcpy(copy, b, nlen); copy[nlen] = '\0'; free(utf8); utf8 = copy; }
+                    const char* expected = NULL;
+                    if (!__atomic_compare_exchange_n(&s_self_name, &expected, utf8, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) free(utf8);
+                    return;
+                }
+            }
+        }
+    }
+#else
+    Dl_info dli;
+    if (dladdr((const void*)&csrt_trace_has_metadata, &dli) && dli.dli_fbase) {
+        __atomic_store_n(&s_self_base, (uintptr_t)dli.dli_fbase, __ATOMIC_RELEASE);
+        const char* p = dli.dli_fname ? dli.dli_fname : "";
+        const char* slash = strrchr(p, '/');
+        const char* b = slash ? slash + 1 : p;
+        if (*b) {
+            size_t nlen = strlen(b);
+            if (nlen > 3 && strcmp(b + nlen - 3, ".so") == 0) nlen -= 3;
+            else if (nlen > 6 && strcmp(b + nlen - 6, ".dylib") == 0) nlen -= 6;
+            else if (nlen > 4 && (strcmp(b + nlen - 4, ".dll") == 0 || strcmp(b + nlen - 4, ".exe") == 0)) nlen -= 4;
+            char* copy = malloc(nlen + 1);
+            if (copy) {
+                memcpy(copy, b, nlen);
+                copy[nlen] = '\0';
+                const char* expected = NULL;
+                if (!__atomic_compare_exchange_n(&s_self_name, &expected, copy, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) free(copy);
+                return;
+            }
+        }
+    }
+#endif
+    const char* expected = NULL;
+    __atomic_compare_exchange_n(&s_self_name, &expected, "app", false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+#endif
+
+const char* csrt_trace_module_name(void) {
+#ifdef __wasm__
+    return "app";
+#else
+    init_self_module();
+    return __atomic_load_n(&s_self_name, __ATOMIC_ACQUIRE);
+#endif
+}
+
+int32_t csrt_trace_from_exception(void* exception, int32_t skip, int32_t need_file_info, csrt_TraceFrame** out_frames) {
+    if (!out_frames) abort();
+    *out_frames = NULL;
+    if (!exception || !s_trace) return 0;
+    if (skip < 0) skip = 0;
+    csrt_Exception* e = exception;
+    trace_check_first_pass(e);
+    int32_t count = trace_count(e->trace);
+    if (count == 0) return 0;
+    const csrt_TraceSite* const* entries = trace_data(e->trace)->sites;
+    int32_t last = count - 1;
+    while (last >= 0 && entries[last] == TRACE_PREVIOUS_LOCATION) last--;
+    if (last < 0) return 0;
+    bool* physical_hidden = malloc((size_t)(last + 1) * sizeof(bool));
+    if (physical_hidden) trace_physical(entries, last, physical_hidden);
+    csrt_TraceFrame* buf = malloc((size_t)(last + 1) * sizeof(csrt_TraceFrame));
+    if (!buf) { free(physical_hidden); csrt_throw_out_of_memory(NULL); return 0; }
+    int32_t out_n = 0;
+    int32_t skipped = 0;
+    for (int32_t i = 0; i <= last; i++) {
+        const csrt_TraceSite* site = entries[i];
+        if (site == TRACE_PREVIOUS_LOCATION) {
+            if (out_n > 0) {
+                uint32_t prev_flags = buf[out_n - 1].flags;
+                if (!(prev_flags & (TRACE_ASYNC | TRACE_HIDDEN))) buf[out_n - 1].flags |= TRACE_BOUNDARY_AFTER;
+            }
+            continue;
+        }
+        if (physical_hidden && physical_hidden[i]) continue;
+        if (skipped < skip) { skipped++; continue; }
+        uint32_t flags = trace_flags(site);
+        int32_t file_idx = (need_file_info && (flags & TRACE_LOCATED)) ? ((const csrt_TraceSiteLocated*)site)->file : -1;
+        int32_t line = (need_file_info && (flags & TRACE_LOCATED)) ? ((const csrt_TraceSiteLocated*)site)->line : 0;
+        buf[out_n++] = (csrt_TraceFrame){
+            .method_idx = (int32_t)trace_method(site),
+            .file_idx = file_idx,
+            .line = line,
+            .native_offset = -1,
+            .flags = flags,
+            .reserved = 0,
+            .rva = 0,
+        };
+    }
+    free(physical_hidden);
+    if (out_n == 0) { free(buf); return 0; }
+    *out_frames = buf;
+    return out_n;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -946,6 +1116,16 @@ _Noreturn void csrt_fail_unhandled(void) {
     TerminateProcess(GetCurrentProcess(), s_exit_status);
 #endif
     abort();
+}
+
+// AppDomain.FirstChanceException: corelib registers its raiser on first subscription.
+__attribute__((weak)) void csrt_first_chance_exception_raise(void* exception) { (void)exception; }
+static int s_first_chance_registered;
+void csrt_first_chance_exception_register(void) { __atomic_store_n(&s_first_chance_registered, 1, __ATOMIC_RELEASE); }
+
+static void raise_first_chance(void* exception) {
+    if (!exception || !__atomic_load_n(&s_first_chance_registered, __ATOMIC_ACQUIRE)) return;
+    csrt_first_chance_exception_raise(exception);
 }
 
 // AppDomain.UnhandledException (#97): the corelib's AppDomain registers its first handler here and exports
@@ -1317,12 +1497,16 @@ void csrt_throw_object(void* exception) {
     __atomic_fetch_add(&s_exception_count, 1, __ATOMIC_RELAXED);
     trace_reset(exception);
     eh_forget(exception);
+    raise_first_chance(exception);
+    eh_forget(exception);
     raise_exception(exception);
 }
 
 // `throw;`, `await` of a faulted task: a new dispatch, but the frames recorded so far stay, and the
 // frames it passes through next are appended.
 void csrt_rethrow(void* exception) {
+    eh_forget(exception);
+    raise_first_chance(exception);
     eh_forget(exception);
     raise_exception(exception);
 }
@@ -1342,6 +1526,8 @@ void csrt_exception_throw_captured(void* exception, void* captured) {
         trace_data(e->trace)->frame = 0;  // Throw() runs elsewhere on the stack than the capture
     } else trace_reset(e);
     __atomic_fetch_add(&s_exception_count, 1, __ATOMIC_RELAXED);
+    eh_forget(e);
+    raise_first_chance(exception);
     eh_forget(e);
     raise_exception(exception);
 }
@@ -1592,10 +1778,257 @@ static bool eh_filter_accepts(csrt_Throw* t, const csrt_EhClause* c, uintptr_t c
     return accepted;
 }
 
+typedef struct {
+    uintptr_t function_start;
+    uintptr_t lp_start;
+    uintptr_t raw_ip;
+    uintptr_t ip;
+    const uint8_t* class_info;
+    uint8_t ttype_encoding;
+    const uint8_t* action_table;
+    uintptr_t landing_pad;
+    uintptr_t action;
+} LsdaSite;
+
+static bool lsda_find_site(struct _Unwind_Context* context, LsdaSite* out) {
+    const uint8_t* lsda = (const uint8_t*)_Unwind_GetLanguageSpecificData(context);  // uintptr_t in libunwind
+    if (!lsda) return false;
+
+    uintptr_t function_start = _Unwind_GetRegionStart(context);
+    int ip_before = 0;
+    uintptr_t raw_ip = _Unwind_GetIPInfo(context, &ip_before);
+    uintptr_t ip = (!ip_before && raw_ip > 0) ? raw_ip - 1 : raw_ip;
+
+    const uint8_t* p = lsda;
+    uint8_t lp_start_encoding = *p++;
+    uintptr_t lp_start = lp_start_encoding == DW_EH_PE_omit ? function_start : read_encoded(&p, lp_start_encoding);
+    uint8_t ttype_encoding = *p++;
+    const uint8_t* class_info = NULL;
+    if (ttype_encoding != DW_EH_PE_omit) {
+        uintptr_t offset = read_uleb128(&p);
+        class_info = p + offset;
+    }
+    uint8_t call_site_encoding = *p++;
+    uintptr_t call_site_table_length = read_uleb128(&p);
+    const uint8_t* call_site_table_end = p + call_site_table_length;
+    const uint8_t* action_table = call_site_table_end;
+
+    uintptr_t landing_pad = 0, action = 0;
+    bool found = false;
+    while (p < call_site_table_end) {
+        uintptr_t start = read_encoded(&p, call_site_encoding);
+        uintptr_t length = read_encoded(&p, call_site_encoding);
+        uintptr_t pad = read_encoded(&p, call_site_encoding);
+        uintptr_t act = read_uleb128(&p);
+        if (ip < function_start + start) break;
+        if (ip < function_start + start + length) {
+            landing_pad = pad;
+            action = act;
+            found = true;
+            break;
+        }
+    }
+    if (!found || landing_pad == 0) return false;
+    *out = (LsdaSite){
+        .function_start = function_start,
+        .lp_start = lp_start,
+        .raw_ip = raw_ip,
+        .ip = ip,
+        .class_info = class_info,
+        .ttype_encoding = ttype_encoding,
+        .action_table = action_table,
+        .landing_pad = landing_pad,
+        .action = action,
+    };
+    return true;
+}
+
+static const void* lsda_action_type(const LsdaSite* s, intptr_t type_index) {
+    if (type_index <= 0 || !s->class_info) return NULL;
+    const uint8_t* entry = s->class_info - (uintptr_t)type_index * encoded_size(s->ttype_encoding);
+    return (const void*)read_encoded(&entry, s->ttype_encoding);
+}
+
+typedef struct {
+    uintptr_t caller_ra;
+    uintptr_t self_base;
+    bool anchor_found;
+    bool skip_self;
+    bool need_file_info;
+    bool oom;
+    int32_t skip;
+    int32_t skipped;
+    int32_t max_frames;
+    int32_t count;
+    int32_t capacity;
+    csrt_TraceFrame* frames;
+} CaptureWalk;
+
+static bool capture_append(CaptureWalk* walk, csrt_TraceFrame frame) {
+    if (walk->skipped < walk->skip) { walk->skipped++; return true; }
+    if (walk->count >= walk->capacity) {
+        int32_t next = walk->capacity ? walk->capacity * 2 : 32;
+        csrt_TraceFrame* grown = realloc(walk->frames, (size_t)next * sizeof(csrt_TraceFrame));
+        if (!grown) { walk->oom = true; return false; }
+        walk->frames = grown;
+        walk->capacity = next;
+    }
+    walk->frames[walk->count++] = frame;
+    return walk->max_frames <= 0 || walk->count < walk->max_frames;
+}
+
+static bool frame_in_self_module(uintptr_t check_ip, uintptr_t self_base, uintptr_t* out_rva) {
 #ifdef _WIN32
-// On Windows (MinGW, SEH unwind tables) LLVM registers the personality as each function's SEH
-// language handler. libunwind's _GCC_specific_handler adapts the SEH callback to the Itanium
-// personality protocol, as libgcc's __gxx_personality_seh0 does for C++.
+    HMODULE fm = NULL;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)(const void*)check_ip, &fm) || (uintptr_t)fm != self_base)
+        return false;
+    *out_rva = check_ip - self_base;
+    return true;
+#else
+    Dl_info dli;
+    if (!dladdr((const void*)check_ip, &dli) || !dli.dli_fbase || (uintptr_t)dli.dli_fbase != self_base)
+        return false;
+    if (dli.dli_sname && strcmp(dli.dli_sname, "_start") == 0)
+        return false;
+    *out_rva = check_ip - self_base;
+    return true;
+#endif
+}
+
+#if defined(_WIN32) && defined(__x86_64__)
+EXCEPTION_DISPOSITION csrt_personality(PEXCEPTION_RECORD record, void* frame, PCONTEXT context, PDISPATCHER_CONTEXT dispatch);
+
+// Windows x64 _Unwind_Backtrace walks OS SEH frames (ntdll, libunwind, CRT) whose LSDA slot is a
+// PE SCOPE_TABLE rather than an Itanium DWARF LSDA. Verify via .pdata/.xdata that the frame's
+// exception handler is csrt_personality before lsda_find_site reads its LSDA bytes.
+static bool win32_frame_uses_csrt_personality(uintptr_t check_ip, uintptr_t self_base) {
+    DWORD64 image_base = 0;
+    PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((DWORD64)check_ip, &image_base, NULL);
+    if (!rf || (uintptr_t)image_base != self_base) return false;
+    RUNTIME_FUNCTION cur = *rf;
+    for (int depth = 0; depth < 16; depth++) {
+        if (cur.UnwindData == 0 || (cur.UnwindData & 3u) != 0) return false;
+        const uint8_t* ui = (const uint8_t*)((uintptr_t)image_base + cur.UnwindData);
+        uint8_t version = ui[0] & 7;
+        uint8_t flags = (uint8_t)(ui[0] >> 3);
+        if (version != 1 && version != 2) return false;
+        uint8_t count_of_codes = ui[2];
+        size_t codes_slots = (size_t)((count_of_codes + 1u) & ~1u);
+        const uint8_t* tail = ui + 4 + codes_slots * 2;
+        if (flags & UNW_FLAG_CHAININFO) {
+            memcpy(&cur, tail, sizeof cur);
+            continue;
+        }
+        if ((flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER)) == 0)
+            return false;
+        uint32_t handler_rva = 0;
+        memcpy(&handler_rva, tail, sizeof handler_rva);
+        return handler_rva != 0 && ((uintptr_t)image_base + handler_rva) == (uintptr_t)&csrt_personality;
+    }
+    return false;
+}
+#endif
+
+static _Unwind_Reason_Code capture_walk_frame(struct _Unwind_Context* context, void* parameter) {
+    CaptureWalk* walk = parameter;
+    int ip_before = 0;
+    uintptr_t raw_ip = _Unwind_GetIPInfo(context, &ip_before);
+    if (raw_ip == 0) return _URC_END_OF_STACK;
+
+    if (!walk->anchor_found) {
+        if (raw_ip != walk->caller_ra) return _URC_NO_REASON;
+        walk->anchor_found = true;
+        if (walk->skip_self) return _URC_NO_REASON;
+    }
+
+    uintptr_t func_start = _Unwind_GetRegionStart(context);
+    uintptr_t diff = (func_start && raw_ip >= func_start) ? (raw_ip - func_start) : 0;
+    int32_t nat_off = (func_start && raw_ip >= func_start && diff <= INT32_MAX) ? (int32_t)diff : -1;
+
+    uintptr_t rva = 0;
+    uintptr_t check_ip = (!ip_before && raw_ip > 0) ? raw_ip - 1 : raw_ip;
+    bool in_self = frame_in_self_module(check_ip, walk->self_base, &rva);
+
+    if (s_trace) {
+        if (!in_self) return _URC_NO_REASON;
+#if defined(_WIN32) && defined(__x86_64__)
+        if (!win32_frame_uses_csrt_personality(check_ip, walk->self_base)) return _URC_NO_REASON;
+#endif
+        LsdaSite lsda;
+        if (!lsda_find_site(context, &lsda) || lsda.action == 0) return _URC_NO_REASON;
+        const uint8_t* record = lsda.action_table + lsda.action - 1;
+        for (;;) {
+            intptr_t type_index = read_sleb128(&record);
+            const uint8_t* displacement_at = record;
+            intptr_t displacement = read_sleb128(&record);
+            const void* type = lsda_action_type(&lsda, type_index);
+            if (type && trace_is_site(type)) {
+                uint32_t flags = trace_flags(type);
+                int32_t file_idx = (walk->need_file_info && (flags & TRACE_LOCATED)) ? ((const csrt_TraceSiteLocated*)type)->file : -1;
+                int32_t line = (walk->need_file_info && (flags & TRACE_LOCATED)) ? ((const csrt_TraceSiteLocated*)type)->line : 0;
+                csrt_TraceFrame f = {
+                    .method_idx = (int32_t)trace_method(type),
+                    .file_idx = file_idx,
+                    .line = line,
+                    .native_offset = nat_off,
+                    .flags = flags,
+                    .reserved = 0,
+                    .rva = 0,
+                };
+                if (!capture_append(walk, f)) return _URC_END_OF_STACK;
+            }
+            if (displacement == 0) break;
+            record = displacement_at + displacement;
+        }
+        return _URC_NO_REASON;
+    }
+
+    if (!in_self)
+        return walk->count > 0 ? _URC_END_OF_STACK : _URC_NO_REASON;
+    csrt_TraceFrame f = {
+        .method_idx = -1,
+        .file_idx = -1,
+        .line = 0,
+        .native_offset = nat_off,
+        .flags = 0,
+        .reserved = 0,
+        .rva = rva,
+    };
+    return capture_append(walk, f) ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+
+__attribute__((noinline))
+int32_t csrt_trace_capture(int32_t skip, int32_t need_file_info, int32_t skip_self, int32_t max_frames, csrt_TraceFrame** out_frames) {
+    if (!out_frames) abort();
+    *out_frames = NULL;
+    if (skip < 0) skip = 0;
+    init_self_module();
+    CaptureWalk walk = {
+        .caller_ra = (uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)),
+        .self_base = __atomic_load_n(&s_self_base, __ATOMIC_ACQUIRE),
+        .anchor_found = false,
+        .skip_self = skip_self != 0,
+        .need_file_info = need_file_info != 0,
+        .oom = false,
+        .skip = skip,
+        .skipped = 0,
+        .max_frames = max_frames,
+        .count = 0,
+        .capacity = 0,
+        .frames = NULL,
+    };
+    _Unwind_Backtrace(capture_walk_frame, &walk);
+    if (walk.oom) {
+        free(walk.frames);
+        csrt_throw_out_of_memory(NULL);
+        return 0;
+    }
+    *out_frames = walk.frames;
+    return walk.count;
+}
+
+#ifdef _WIN32
 EXCEPTION_DISPOSITION _GCC_specific_handler(PEXCEPTION_RECORD, void*, PCONTEXT, PDISPATCHER_CONTEXT, _Unwind_Personality_Fn);
 static _Unwind_Reason_Code personality(int version, _Unwind_Action actions, uint64_t exception_class,
                                        struct _Unwind_Exception* unwind, struct _Unwind_Context* context);
@@ -1613,47 +2046,14 @@ _Unwind_Reason_Code csrt_personality(int version, _Unwind_Action actions, uint64
     if (version != 1) return _URC_FATAL_PHASE1_ERROR;
     if (exception_class != CSRT_EXCEPTION_CLASS) return _URC_CONTINUE_UNWIND;  // foreign (e.g. C++)
 
-    const uint8_t* lsda = (const uint8_t*)_Unwind_GetLanguageSpecificData(context);  // uintptr_t in libunwind
-    if (!lsda) return _URC_CONTINUE_UNWIND;
+    LsdaSite lsda;
+    if (!lsda_find_site(context, &lsda)) return _URC_CONTINUE_UNWIND;
 
-    uintptr_t function_start = _Unwind_GetRegionStart(context);
-    int ip_before = 0;
-    uintptr_t ip = _Unwind_GetIPInfo(context, &ip_before);
-    if (!ip_before) ip--;  // IP is the return address: look up the call instruction itself
-
-    // LSDA header
-    const uint8_t* p = lsda;
-    uint8_t lp_start_encoding = *p++;
-    uintptr_t lp_start = lp_start_encoding == DW_EH_PE_omit ? function_start : read_encoded(&p, lp_start_encoding);
-    uint8_t ttype_encoding = *p++;
-    const uint8_t* class_info = NULL;
-    if (ttype_encoding != DW_EH_PE_omit) {
-        uintptr_t offset = read_uleb128(&p);
-        class_info = p + offset;
-    }
-    uint8_t call_site_encoding = *p++;
-    uintptr_t call_site_table_length = read_uleb128(&p);
-    const uint8_t* call_site_table_end = p + call_site_table_length;
-    const uint8_t* action_table = call_site_table_end;
-
-    // Find this call site.
-    uintptr_t landing_pad = 0, action = 0;
-    int found = 0;
-    while (p < call_site_table_end) {
-        uintptr_t start = read_encoded(&p, call_site_encoding);
-        uintptr_t length = read_encoded(&p, call_site_encoding);
-        uintptr_t pad = read_encoded(&p, call_site_encoding);
-        uintptr_t act = read_uleb128(&p);
-        if (ip < function_start + start) break;
-        if (ip < function_start + start + length) {
-            landing_pad = pad;
-            action = act;
-            found = 1;
-            break;
-        }
-    }
-    if (!found) return _URC_CONTINUE_UNWIND;  // no entry: call can't throw here per LLVM; keep unwinding
-    if (landing_pad == 0) return _URC_CONTINUE_UNWIND;
+    uintptr_t lp_start = lsda.lp_start;
+    const uint8_t* class_info = lsda.class_info;
+    const uint8_t* action_table = lsda.action_table;
+    uintptr_t landing_pad = lsda.landing_pad;
+    uintptr_t action = lsda.action;
 
     void* exception = ((csrt_Throw*)((char*)unwind - offsetof(csrt_Throw, unwind)))->exception;
 
@@ -1679,11 +2079,8 @@ _Unwind_Reason_Code csrt_personality(int version, _Unwind_Action actions, uint64
                 intptr_t type_index = read_sleb128(&scan);
                 const uint8_t* displacement_at = scan;
                 intptr_t displacement = read_sleb128(&scan);
-                if (type_index > 0 && class_info) {
-                    const uint8_t* entry = class_info - (uintptr_t)type_index * encoded_size(ttype_encoding);
-                    const void* type = (const void*)read_encoded(&entry, ttype_encoding);
-                    if (type && trace_is_site(type) && trace_method(type) == trace_method(resume_after)) { listed = true; break; }
-                }
+                const void* type = lsda_action_type(&lsda, type_index);
+                if (type && trace_is_site(type) && trace_method(type) == trace_method(resume_after)) { listed = true; break; }
                 if (displacement == 0) break;
                 scan = displacement_at + displacement;
             }
@@ -1696,8 +2093,7 @@ _Unwind_Reason_Code csrt_personality(int version, _Unwind_Action actions, uint64
             const uint8_t* displacement_at = record;
             intptr_t displacement = read_sleb128(&record);
             if (type_index > 0 && class_info) {
-                const uint8_t* entry = class_info - (uintptr_t)type_index * encoded_size(ttype_encoding);
-                const void* type = (const void*)read_encoded(&entry, ttype_encoding);
+                const void* type = lsda_action_type(&lsda, type_index);
                 if (type && trace_is_site(type)) {
                     if (record_sites) { trace_append(e, type); last_recorded = type; }
                     else if (resume_after) {
@@ -1733,8 +2129,7 @@ _Unwind_Reason_Code csrt_personality(int version, _Unwind_Action actions, uint64
             intptr_t displacement = read_sleb128(&record);
             if (type_index == 0) { cleanup = true; break; }
             if (type_index > 0 && class_info) {
-                const uint8_t* entry = class_info - (uintptr_t)type_index * encoded_size(ttype_encoding);
-                const void* type = (const void*)read_encoded(&entry, ttype_encoding);
+                const void* type = lsda_action_type(&lsda, type_index);
                 if (!type || !trace_is_site(type)) { cleanup = true; break; }  // a catch: the code re-checks it
             }
             if (displacement == 0) break;
@@ -1746,5 +2141,14 @@ _Unwind_Reason_Code csrt_personality(int version, _Unwind_Action actions, uint64
     _Unwind_SetGR(context, __builtin_eh_return_data_regno(1), 0);
     _Unwind_SetIP(context, lp_start + landing_pad);
     return _URC_INSTALL_CONTEXT;
+}
+#else
+int32_t csrt_trace_capture(int32_t skip, int32_t need_file_info, int32_t skip_self, int32_t max_frames, csrt_TraceFrame** out_frames) {
+    (void)skip;
+    (void)need_file_info;
+    (void)skip_self;
+    (void)max_frames;
+    if (out_frames) *out_frames = NULL;
+    return -1;
 }
 #endif

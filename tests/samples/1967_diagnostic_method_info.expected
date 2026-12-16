@@ -1,0 +1,20 @@
+ctor frame: .ctor|Program|hasAsm=True
+frame[0]: CaptureLeaf|Program+Outer`1+Inner
+frame[1]: CaptureGeneric|Program+Outer`1+Inner
+frame[2]: Capture|Program+Outer`1+Inner
+frame[3]: Main|Program
+static: StaticTarget|Program|hasAsm=True
+ctor frame: .ctor|Program|hasAsm=True
+instance: Compute|Program|hasAsm=True
+ctor frame: .ctor|Program|hasAsm=True
+iface: Compute|Program|hasAsm=True
+struct: InstanceMethod|Program+DelStruct|hasAsm=True
+structGen: InstanceGeneric|Program+DelStruct|hasAsm=True
+gstructInt: InstanceMethod|Program+DelGenericStruct`1|hasAsm=True
+gstructIntGen: InstanceGeneric|Program+DelGenericStruct`1|hasAsm=True
+gstructObj: InstanceMethod|Program+DelGenericStruct`1|hasAsm=True
+gstructObjGen: InstanceGeneric|Program+DelGenericStruct`1|hasAsm=True
+multi: SecondaryTarget|Program|hasAsm=True
+null delegate threw ArgumentNullException
+null frame threw ArgumentNullException
+pastEnd frame dmi=True

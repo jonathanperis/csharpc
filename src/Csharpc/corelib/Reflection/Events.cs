@@ -181,7 +181,7 @@ namespace CsharpcCoreLib
         internal static EventInfo[] GetEvents(Type type, BindingFlags flags)
         {
             byte* info = ReflectionRuntime.Info(type, "events");
-            ReflectionRuntime.Require(info, type, flags, 1024, 2048, "events");
+            if (!ReflectionRuntime.Require(info, type, flags, 1024, 2048, "events")) return new EventInfo[0];
             var list = new List<EventInfo>();
             var names = new HashSet<string>();
             byte* records = ReflectionRecords.InfoEvents(info);
@@ -205,7 +205,7 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(name);
             byte* info = ReflectionRuntime.Info(type, "events");
-            ReflectionRuntime.Require(info, type, flags, 1024, 2048, "events");
+            if (!ReflectionRuntime.Require(info, type, flags, 1024, 2048, "events")) return null;
             bool ignoreCase = (flags & BindingFlags.IgnoreCase) != 0;
             var comparison = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             // RuntimeType's PopulateEvents with a case-sensitive name keeps only the first event of that name (the most

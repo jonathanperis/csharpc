@@ -258,6 +258,25 @@ csrt_String* csrt_exception_get_stack_trace(void* exception);
 void* csrt_exception_capture_trace(void* exception);
 CSRT_THROWS void csrt_exception_throw_captured(void* exception, void* captured);
 CSRT_THROWS void csrt_throw(const csrt_MethodTable* exception_type, csrt_String* message);  // by type name
+void csrt_first_chance_exception_register(void);
+typedef struct csrt_TraceFrame {
+    int32_t method_idx;     // index into inflated trace_names()/DMI tables (-1 = stripped or unknown)
+    int32_t file_idx;       // index into csrt_TraceTables.files (-1 = none)
+    int32_t line;           // 1-based line number (0 = none)
+    int32_t native_offset;  // (ip - function_start) or -1
+    uint32_t flags;         // TRACE_* flags (bit 8 = boundary marker after this frame)
+    uint32_t reserved;
+    uintptr_t rva;          // stripped mode: ip - module_base (0 if none)
+} csrt_TraceFrame;
+int32_t csrt_trace_has_metadata(void);
+int32_t csrt_trace_capture(int32_t skip, int32_t need_file_info, int32_t skip_self, int32_t max_frames, csrt_TraceFrame** out_frames);
+int32_t csrt_trace_from_exception(void* exception, int32_t skip, int32_t need_file_info, csrt_TraceFrame** out_frames);
+void csrt_trace_free_captured(void* frames);
+const char* csrt_trace_module_name(void);
+const char* csrt_trace_frame_name(int32_t method_idx);
+const char* csrt_trace_frame_file(int32_t file_idx);
+const char* csrt_trace_frame_dmi(int32_t method_idx, int32_t field);
+int32_t csrt_trace_delegate_dmi(const void* method_record, const char** out_name, const char** out_declaring_type, void** out_declaring_mt);
 void* csrt_begin_catch(void* unwind_exception);
 void csrt_exception_init(void* exception, csrt_String* message, void* inner, csrt_String* param_name);
 void csrt_exception_set_actual_value(void* exception, csrt_String* actual_value);

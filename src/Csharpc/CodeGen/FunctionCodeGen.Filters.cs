@@ -439,11 +439,22 @@ public sealed partial class FunctionCodeGen
         if (!_filterPad.IsNull) return _filterPad;
         var (savedBlock, savedUnwind, savedHook) = (_b.InsertBlock, _b.UnwindDest, _b.UnwindHook);
         (_b.UnwindDest, _b.UnwindHook) = (default, null);
-        _filterPad = NewBlock("filter.lpad");
-        _b.PositionAtEnd(_filterPad);
-        var lp = _b.LandingPad(LandingPadType, _m.Runtime("csrt_personality", L.I32).Fn, [LlvmContext.Null(L.Ptr)], cleanup: false);
-        CallRuntime("csrt_begin_catch", L.Ptr, [L.Ptr], _b.ExtractValue(lp, 0));
-        _b.Ret(L.ConstInt(L.I32, 0));
+        if (Traced)
+        {
+            // Wrap in a SitePadTarget so live stack walks inside `when` filters see the enclosing method frame.
+            var target = NewSitePadTarget([LlvmContext.Null(L.Ptr)], cleanup: false, "filter.lpad");
+            _filterPad = target.Body;
+            CallRuntime("csrt_begin_catch", L.Ptr, [L.Ptr], _b.ExtractValue(target.Pad, 0));
+            _b.Ret(L.ConstInt(L.I32, 0));
+        }
+        else
+        {
+            _filterPad = NewBlock("filter.lpad");
+            _b.PositionAtEnd(_filterPad);
+            var lp = _b.LandingPad(LandingPadType, _m.Runtime("csrt_personality", L.I32).Fn, [LlvmContext.Null(L.Ptr)], cleanup: false);
+            CallRuntime("csrt_begin_catch", L.Ptr, [L.Ptr], _b.ExtractValue(lp, 0));
+            _b.Ret(L.ConstInt(L.I32, 0));
+        }
         _b.PositionAtEnd(savedBlock);
         (_b.UnwindDest, _b.UnwindHook) = (savedUnwind, savedHook);
         return _filterPad;

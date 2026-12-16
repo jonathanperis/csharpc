@@ -97,6 +97,8 @@ public sealed record CompilerOptions
     /// recording (<c>StackTraceSupport=false</c>, <c>--nostacktracedata</c>, <c>--stacktracedata:none</c>); null = automatic.
     /// </summary>
     public bool? StackTraces { get; set; }
+    /// <summary>Include source file names and line numbers in stack-trace metadata (<c>--stacktracedata:frames</c> disables them).</summary>
+    public bool StackTraceLines { get; set; } = true;
     /// <summary>Invoked in <c>ilc</c>-compatible mode (<c>--ilc</c>, <c>CSHARPC_ILC_MODE=1</c>, or <c>ilc</c> executable).</summary>
     public bool IlcMode { get; set; }
     /// <summary>Runtime configuration switches/knobs overridden from the command line (<c>--feature</c>, <c>--runtimeopt</c>, <c>--runtimeknob</c>).</summary>

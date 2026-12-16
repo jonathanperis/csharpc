@@ -985,7 +985,7 @@ namespace CsharpcCoreLib
         internal static bool IsDefaultBinder(Binder binder) => binder == null || ReferenceEquals(binder, s_defaultBinder);
 
         internal static byte* Info(Type type, string what) => InfoOf(type, what);
-        internal static void Require(byte* info, Type type, BindingFlags flags, int publicBit, int nonPublicBit, string what) =>
+        internal static bool Require(byte* info, Type type, BindingFlags flags, int publicBit, int nonPublicBit, string what) =>
             RequireDescribed(info, type, flags, publicBit, nonPublicBit, what);
 
         private static byte* InfoOf(Type type, string what)
@@ -1024,12 +1024,18 @@ namespace CsharpcCoreLib
             return isStatic ? (flags & BindingFlags.Static) != 0 : (flags & BindingFlags.Instance) != 0;
         }
 
-        private static void RequireDescribed(byte* info, Type type, BindingFlags flags, int publicBit, int nonPublicBit, string what)
+        private static bool RequireDescribed(byte* info, Type type, BindingFlags flags, int publicBit, int nonPublicBit, string what)
         {
-            if (info == null) throw NotKept(type, what);
+            if (info == null)
+            {
+                if (CoreIntrinsics.TrimmedReflection()) return false;
+                throw NotKept(type, what);
+            }
             int described = ReflectionRecords.InfoDescribed(info);
+            if (CoreIntrinsics.TrimmedReflection()) return true;
             if ((flags & BindingFlags.Public) != 0 && (described & publicBit) == 0) throw NotKept(type, "public " + what);
             if ((flags & BindingFlags.NonPublic) != 0 && (described & nonPublicBit) == 0) throw NotKept(type, "non-public " + what);
+            return true;
         }
 
         public static Type MakeByRefType(Type type)
@@ -1084,7 +1090,7 @@ namespace CsharpcCoreLib
             // Primitives, enums and interfaces have no instance constructors in metadata (IntPtr and UIntPtr do), whether or not the type is described.
             if (info == null && (flags & BindingFlags.Static) == 0 && (type.IsEnum || type.IsInterface || (type.IsPrimitive && type != typeof(IntPtr) && type != typeof(UIntPtr))))
                 return new ConstructorInfo[0];
-            RequireDescribed(info, type, flags, 1, 2, "constructors");
+            if (!RequireDescribed(info, type, flags, 1, 2, "constructors")) return new ConstructorInfo[0];
             var list = new List<ConstructorInfo>();
             byte* records = ReflectionRecords.InfoConstructors(info);
             int count = ReflectionRecords.InfoConstructorCount(info);
@@ -1135,7 +1141,7 @@ namespace CsharpcCoreLib
         internal static MethodInfo[] GetMethods(Type type, BindingFlags flags)
         {
             byte* info = InfoOf(type, "methods");
-            RequireDescribed(info, type, flags, 4, 8, "methods");
+            if (!RequireDescribed(info, type, flags, 4, 8, "methods")) return new MethodInfo[0];
             var list = new List<MethodInfo>();
             byte* records = ReflectionRecords.InfoMethods(info);
             int count = ReflectionRecords.InfoMethodCount(info);
@@ -1422,7 +1428,7 @@ namespace CsharpcCoreLib
             byte* info = AttributeInfoOf(type);
             if (info == null)
             {
-                if (type.IsGenericParameter || HasEmptyAttributes(type)) return null;
+                if (type.IsGenericParameter || HasEmptyAttributes(type) || CoreIntrinsics.TrimmedReflection()) return null;
                 throw NotKept(type, "custom attributes");
             }
             uint described = (uint)ReflectionRecords.InfoDescribed(info);
@@ -1431,7 +1437,7 @@ namespace CsharpcCoreLib
                 throw new NotSupportedException("The custom attributes of '" + type + "' are not supported by csharpc yet: it can't reproduce the list .NET reports for this type" + "" + ".");
             if ((described & 16) == 0)
             {
-                if (HasEmptyAttributes(type)) return null;
+                if (HasEmptyAttributes(type) || CoreIntrinsics.TrimmedReflection()) return null;
                 throw NotKept(type, "custom attributes");
             }
             return info;
