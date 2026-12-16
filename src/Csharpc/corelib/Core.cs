@@ -75,8 +75,15 @@ namespace CsharpcCoreLib
         /// and its method table. 0 for a generic delegate type, -1 when T isn't a delegate type.
         /// </summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern IntPtr ReverseThunkTable<TDelegate>();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern IntPtr ReverseThunkTableOf(Delegate d);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern IntPtr NativeInvokeThunk<TDelegate>();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern IntPtr DelegateTypeTable<TDelegate>();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe byte* csrt_pinvoke_string_to_native(string s, int encoding);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe byte* csrt_pinvoke_string_to_cotask(string s, int encoding);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe string csrt_pinvoke_string_from_native(byte* p, int encoding, bool release);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void csrt_pinvoke_free(byte* p);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void csrt_pinvoke_free_cotask(byte* p);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe byte* csrt_pinvoke_sb_to_native(string content, int capacity, int encoding, bool isIn);
         /// <summary>sizeof(T) as csharpc lays T out (its storage type).</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int SizeOf<T>();
         /// <summary>The address of a span's first element (never moves: the GC doesn't).</summary>
@@ -218,6 +225,8 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool OperatorsKept();
         /// <summary>Reflection metadata matches NativeAOT trimming (--ilc / PublishAot): unkept members return empty/null instead of throwing.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool TrimmedReflection();
+        /// <summary>System.Resources.UseSystemResourceKeys: returns resource keys instead of full messages for CoreLib/runtime exceptions.</summary>
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool UseSystemResourceKeys();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void* csrt_delegate_create(nint mt, nint target, nint fn);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void* csrt_gc_object_base(void* p);
         /// <summary>The function a delegate calls (the last one of a multicast delegate).</summary>
@@ -381,6 +390,8 @@ namespace CsharpcCoreLib
         public static void MarshalArgumentNull(string paramName) => throw new ArgumentNullException(paramName);
         public static void MarshalNotMember(string typeName) =>
             throw new ArgumentException("Field passed in is not a marshaled member of the type '" + typeName + "'.", "fieldName");
+        public static void MarshalDirective(string message) =>
+            throw new System.Runtime.InteropServices.MarshalDirectiveException(message);
 
         // ArgumentOutOfRangeException.ThrowIf* (.NET 8+): exact messages, with the actual value.
         public static void IfNegative(int value, string paramName)

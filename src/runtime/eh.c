@@ -91,6 +91,12 @@ DEF_EXC(System_EntryPointNotFoundException, "System.EntryPointNotFoundException"
 // ---------------------------------------------------------------------------------------------
 // Exception members
 // ---------------------------------------------------------------------------------------------
+// Set only by csrt_use_system_resource_keys_init() from main() when UseSystemResourceKeys=true;
+// LTO folds it to false in all other builds so none of the key strings stay in normal binaries.
+static bool s_use_system_resource_keys = false;
+void csrt_use_system_resource_keys_init(void) { s_use_system_resource_keys = true; }
+#define CSRT_RESKEY(key, msg) (s_use_system_resource_keys ? (key) : (msg))
+
 void csrt_exception_init(void* exception, csrt_String* message, void* inner, csrt_String* param_name) {
     csrt_Exception* e = exception;
     CSRT_STORE_REF(e->message, message);
@@ -122,18 +128,28 @@ csrt_String* csrt_exception_get_message(void* exception) {
     csrt_String* message = e->message;
     if (!message) {
         char buffer[512];
-        snprintf(buffer, sizeof buffer, "Exception of type '%s' was thrown.", csrt_mt_name(e->mt));
+        snprintf(buffer, sizeof buffer, CSRT_RESKEY("Exception_WasThrown, %s", "Exception of type '%s' was thrown."), csrt_mt_name(e->mt));
         message = csrt_string_from_utf8(buffer);
     }
     if (e->param_name && e->param_name->length > 0 && is_exception_of(e, &csrt_MT_System_ArgumentException.header)) {
-        message = concat_utf8(message, " (Parameter '");
-        message = csrt_string_concat(message, e->param_name);
-        message = concat_utf8(message, "')");
+        if (s_use_system_resource_keys) {
+            message = concat_utf8(message, " Arg_ParamName_Name, ");
+            message = csrt_string_concat(message, e->param_name);
+        } else {
+            message = concat_utf8(message, " (Parameter '");
+            message = csrt_string_concat(message, e->param_name);
+            message = concat_utf8(message, "')");
+        }
     }
     if (e->actual_value) {  // ArgumentOutOfRangeException.Message: "...\nActual value was X."
-        message = concat_utf8(message, CSRT_NEWLINE "Actual value was ");
-        message = csrt_string_concat(message, e->actual_value);
-        message = concat_utf8(message, ".");
+        if (s_use_system_resource_keys) {
+            message = concat_utf8(message, CSRT_NEWLINE "ArgumentOutOfRange_ActualValue, ");
+            message = csrt_string_concat(message, e->actual_value);
+        } else {
+            message = concat_utf8(message, CSRT_NEWLINE "Actual value was ");
+            message = csrt_string_concat(message, e->actual_value);
+            message = concat_utf8(message, ".");
+        }
     }
     return message;
 }
@@ -224,8 +240,12 @@ void csrt_exception_set_actual_value(void* exception, csrt_String* actual_value)
 // ObjectDisposedException(objectName[, message]): Message is the message (null = the default text)
 // plus "\nObject name: 'X'." when the name is not empty. Exceptions are immutable, so it is built once.
 csrt_String* csrt_object_disposed_message(csrt_String* message, csrt_String* object_name) {
-    if (!message) message = csrt_string_from_utf8("Cannot access a disposed object.");
+    if (!message) message = csrt_string_from_utf8(CSRT_RESKEY("ObjectDisposed_Generic", "Cannot access a disposed object."));
     if (!object_name || object_name->length == 0) return message;
+    if (s_use_system_resource_keys) {
+        message = concat_utf8(message, CSRT_NEWLINE "ObjectDisposed_ObjectName_Name, ");
+        return csrt_string_concat(message, object_name);
+    }
     message = concat_utf8(message, CSRT_NEWLINE "Object name: '");
     message = csrt_string_concat(message, object_name);
     return concat_utf8(message, "'.");
@@ -234,6 +254,10 @@ csrt_String* csrt_object_disposed_message(csrt_String* message, csrt_String* obj
 // TypeInitializationException message for a throwing .cctor: built lazily on throw from the UTF-8
 // metadata name so every class initializer does not carry an uncompressed UTF-16 string literal.
 csrt_String* csrt_type_init_message(const char* type_name) {
+    if (s_use_system_resource_keys) {
+        csrt_String* message = csrt_string_from_utf8("TypeInitialization_Type, ");
+        return type_name && type_name[0] != '\0' ? concat_utf8(message, type_name) : message;
+    }
     csrt_String* message = csrt_string_from_utf8("The type initializer for '");
     if (type_name && type_name[0] != '\0') message = concat_utf8(message, type_name);
     return concat_utf8(message, "' threw an exception.");
@@ -1312,7 +1336,7 @@ static csrt_String* aggregate_text(csrt_Exception* e, csrt_String* s) {
 
 /// new AggregateException(inners): "One or more errors occurred. (m1) (m2)", InnerException = first.
 void* csrt_aggregate_exception_new(void** inners, int64_t count) {
-    csrt_String* message = csrt_string_from_utf8("One or more errors occurred.");
+    csrt_String* message = csrt_string_from_utf8(CSRT_RESKEY("AggregateException_ctor_DefaultMessage", "One or more errors occurred."));
     for (int64_t i = 0; i < count; i++) {
         message = concat_utf8(message, " (");
         message = csrt_string_concat(message, virtual_message(inners[i]));
@@ -1352,21 +1376,24 @@ bool csrt_is_operation_canceled(void* exception) {
 }
 
 void* csrt_task_canceled_exception_new(void) {
-    csrt_Exception* e = new_exception(&csrt_MT_System_Threading_Tasks_TaskCanceledException, "A task was canceled.");
+    csrt_Exception* e = new_exception(&csrt_MT_System_Threading_Tasks_TaskCanceledException,
+        CSRT_RESKEY("TaskCanceledException_ctor_DefaultMessage", "A task was canceled."));
     return e;
 }
 
 // TaskCanceledException(Task): .NET's constructor reports the task's own cancellation token
 // (csrt_task_cancellation_token, async.c: the token of the exception that canceled it).
 void* csrt_task_canceled_exception_for(void* task) {
-    csrt_Exception* e = new_exception(&csrt_MT_System_Threading_Tasks_TaskCanceledException, "A task was canceled.");
+    csrt_Exception* e = new_exception(&csrt_MT_System_Threading_Tasks_TaskCanceledException,
+        CSRT_RESKEY("TaskCanceledException_ctor_DefaultMessage", "A task was canceled."));
     CSRT_STORE_REF(e->data, task);
     if (task) CSRT_STORE_REF(e->token, csrt_task_cancellation_token(task));
     return e;
 }
 
 void* csrt_operation_canceled_exception_new(void* token) {
-    csrt_Exception* e = new_exception(&csrt_MT_System_OperationCanceledException, "The operation was canceled.");
+    csrt_Exception* e = new_exception(&csrt_MT_System_OperationCanceledException,
+        CSRT_RESKEY("OperationCanceled", "The operation was canceled."));
     CSRT_STORE_REF(e->token, token);
     return e;
 }
@@ -1493,7 +1520,8 @@ uint32_t csrt_exception_count(void) { return __atomic_load_n(&s_exception_count,
 // `throw e`: a new stack trace starts here, even for an exception thrown before (as in .NET).
 void csrt_throw_object(void* exception) {
     if (!exception)  // `throw null;` throws a NullReferenceException
-        exception = new_exception(&csrt_MT_System_NullReferenceException, "Object reference not set to an instance of an object.");
+        exception = new_exception(&csrt_MT_System_NullReferenceException,
+            CSRT_RESKEY("Arg_NullReferenceException", "Object reference not set to an instance of an object."));
     __atomic_fetch_add(&s_exception_count, 1, __ATOMIC_RELAXED);
     trace_reset(exception);
     eh_forget(exception);
@@ -1565,42 +1593,50 @@ void csrt_trace_finally(void* unwind_exception, const void* site, const void* pa
 
 // Runtime-raised exceptions, with .NET's exact messages.
 void csrt_throw_null_reference(void) {
-    void* e = new_exception(&csrt_MT_System_NullReferenceException, "Object reference not set to an instance of an object.");
+    void* e = new_exception(&csrt_MT_System_NullReferenceException,
+        CSRT_RESKEY("Arg_NullReferenceException", "Object reference not set to an instance of an object."));
 #ifdef _WIN32
     s_implicit_null_reference = e;
 #endif
     csrt_throw_object(e);
 }
 void csrt_throw_index_out_of_range(void) {
-    csrt_throw_object(new_exception(&csrt_MT_System_IndexOutOfRangeException, "Index was outside the bounds of the array."));
+    csrt_throw_object(new_exception(&csrt_MT_System_IndexOutOfRangeException,
+        CSRT_RESKEY("Arg_IndexOutOfRangeException", "Index was outside the bounds of the array.")));
 }
 /// Array.GetLength/GetUpperBound/GetLowerBound with a dimension the array doesn't have.
 void csrt_throw_rank_out_of_range(void) {
-    csrt_throw_object(new_exception(&csrt_MT_System_IndexOutOfRangeException, "Array does not have that many dimensions."));
+    csrt_throw_object(new_exception(&csrt_MT_System_IndexOutOfRangeException,
+        CSRT_RESKEY("IndexOutOfRange_ArrayRankIndex", "Array does not have that many dimensions.")));
 }
 void csrt_throw_divide_by_zero(void) {
-    csrt_throw_object(new_exception(&csrt_MT_System_DivideByZeroException, "Attempted to divide by zero."));
+    csrt_throw_object(new_exception(&csrt_MT_System_DivideByZeroException,
+        CSRT_RESKEY("Arg_DivideByZero", "Attempted to divide by zero.")));
 }
 void csrt_throw_overflow(void) {
-    csrt_throw_object(new_exception(&csrt_MT_System_OverflowException, "Arithmetic operation resulted in an overflow."));
+    csrt_throw_object(new_exception(&csrt_MT_System_OverflowException,
+        CSRT_RESKEY("Arg_OverflowException", "Arithmetic operation resulted in an overflow.")));
 }
 /// Allocation failed / exceeded a CLR size limit: a catchable OutOfMemoryException (never abort).
 void csrt_throw_out_of_memory(const char* message) {
     csrt_throw_object(new_exception(&csrt_MT_System_OutOfMemoryException,
-        message ? message : "Insufficient memory to continue the execution of the program."));
+        message ? message : CSRT_RESKEY("Arg_OutOfMemoryException", "Insufficient memory to continue the execution of the program.")));
 }
 void csrt_throw_negate_overflow(void) {
-    csrt_throw_object(new_exception(&csrt_MT_System_OverflowException, "Negating the minimum value of a twos complement number is invalid."));
+    csrt_throw_object(new_exception(&csrt_MT_System_OverflowException,
+        CSRT_RESKEY("Overflow_NegateTwosCompNum", "Negating the minimum value of a twos complement number is invalid.")));
 }
 void csrt_throw_array_type_mismatch(void) {
-    csrt_throw_object(new_exception(&csrt_MT_System_ArrayTypeMismatchException, "Attempted to access an element as a type incompatible with the array."));
+    csrt_throw_object(new_exception(&csrt_MT_System_ArrayTypeMismatchException,
+        CSRT_RESKEY("Arg_ArrayTypeMismatchException", "Attempted to access an element as a type incompatible with the array.")));
 }
 void csrt_throw_array_copy_mismatch(void) {
-    csrt_throw_object(new_exception(&csrt_MT_System_ArrayTypeMismatchException, "Source array type cannot be assigned to destination array type."));
+    csrt_throw_object(new_exception(&csrt_MT_System_ArrayTypeMismatchException,
+        CSRT_RESKEY("ArrayTypeMismatch_CantAssignType", "Source array type cannot be assigned to destination array type.")));
 }
 void csrt_throw_invalid_cast_copy(void) {
     csrt_throw_object(new_exception(&csrt_MT_System_InvalidCastException,
-        "At least one element in the source array could not be cast down to the destination array type."));
+        CSRT_RESKEY("InvalidCast_DownCastArrayElement", "At least one element in the source array could not be cast down to the destination array type.")));
 }
 void csrt_throw_invalid_cast_from(const csrt_MethodTable* from, const csrt_MethodTable* to) {
     char buffer[1024];

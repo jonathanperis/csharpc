@@ -693,10 +693,19 @@ sealed class Emitter
             var nm = _methods[m];
             if (m.DeclaringType.FullName == "System.SR" && m.Name.StartsWith("get_") && m.IsStatic && m.Parameters.Count == 0 && Strings.TryGetValue(m.Name[4..], out var message))
             {
-                // SR.Arg_Foo => GetResourceString("Arg_Foo"): the text itself, as ILLink's resource substitution does. No resource
-                // table, no ResourceManager, nothing to look up at run time.
+                // SR.Arg_Foo => GetResourceString("Arg_Foo"): branch on UpstreamSupport.GetUsingResourceKeys()
+                // so the compiler's constant folding keeps only the resource key or the full text in the binary.
+                var key = m.Name[4..];
+                var scope = AsmRef(new AssemblyNameReference("CsharpcCoreLib", new Version(1, 0, 0, 0)));
+                var getUsingKeys = new MethodReference("GetUsingResourceKeys", _m.TypeSystem.Boolean,
+                    new TypeReference("CsharpcCoreLib", "UpstreamSupport", _m, scope, false));
                 var literal = nm.Body.GetILProcessor();
-                literal.Emit(OpCodes.Ldstr, message);
+                var fullMessage = Instruction.Create(OpCodes.Ldstr, message);
+                literal.Emit(OpCodes.Call, getUsingKeys);
+                literal.Emit(OpCodes.Brfalse_S, fullMessage);
+                literal.Emit(OpCodes.Ldstr, key);
+                literal.Emit(OpCodes.Ret);
+                literal.Append(fullMessage);
                 literal.Emit(OpCodes.Ret);
                 continue;
             }

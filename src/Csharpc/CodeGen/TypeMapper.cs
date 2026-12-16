@@ -346,6 +346,7 @@ public sealed class ClassLayout
     public required LLVMTypeRef InstanceType { get; init; }
     public required ClassLayout? Base { get; init; }
     public Dictionary<IFieldSymbol, uint> FieldIndex { get; } = new(SymbolEqualityComparer.Default);
+    public Dictionary<IFieldSymbol, uint>? ByteOffset { get; set; }
 
     /// <summary>LLVM struct element types (header + inherited + own fields), so derived classes can extend it.</summary>
     public List<LLVMTypeRef> Elements { get; } = [];

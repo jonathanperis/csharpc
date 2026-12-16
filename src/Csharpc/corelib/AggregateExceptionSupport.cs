@@ -16,7 +16,7 @@ namespace CsharpcCoreLib
             for (int i = 0; i < copy.Length; i++)
             {
                 copy[i] = innerExceptions[i];
-                if (copy[i] == null) throw new ArgumentException("An element of innerExceptions was null.");
+                if (copy[i] == null) throw new ArgumentException(CoreIntrinsics.UseSystemResourceKeys() ? "AggregateException_ctor_InnerExceptionNull" : "An element of innerExceptions was null.");
             }
             return copy;
         }
@@ -34,7 +34,8 @@ namespace CsharpcCoreLib
         }
 
         /// <summary>A null message argument is the default text (.NET's constructors pass SR.AggregateException_ctor_DefaultMessage for it).</summary>
-        public static string OrDefault(string message) => message ?? "One or more errors occurred.";
+        public static string OrDefault(string message) =>
+            message ?? (CoreIntrinsics.UseSystemResourceKeys() ? "AggregateException_ctor_DefaultMessage" : "One or more errors occurred.");
 
         public static string Message(string message, Exception[] innerExceptions)
         {

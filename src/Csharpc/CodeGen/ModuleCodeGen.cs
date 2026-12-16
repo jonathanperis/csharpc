@@ -175,6 +175,7 @@ public sealed partial class ModuleCodeGen
 
         Facts.FieldTagsPerDefinition = SharedGenerics; // (shared code accesses the fields of every instantiation it stands for)
         PrepareUnsupportedStubs();
+        ApplyIlSubstitutions();
         CollectTypes(Compilation.Assembly.GlobalNamespace);
 
         // 1. Layouts and method tables for every class (base classes first, via GetLayout recursion).
@@ -245,6 +246,7 @@ public sealed partial class ModuleCodeGen
             FinishMetadataAssemblies();
             FinishNestedTypes();
             FinishPInvokeResolver();
+            FinishRuntimeMarshalRegistry();
             ResolveTaskMethodTables();
             FinishMethodDictionaries();
             FinishStringPool();
@@ -282,6 +284,8 @@ public sealed partial class ModuleCodeGen
         | Timed("depth guard exception", EnsureDepthExceededTypeLoadException)
         | Timed("box registrations", EmitDeferredBclBoxRegistrations) | Timed("primitive slots", EmitDeferredPrimitiveSlots)
         | Timed("dynamic sites", EmitDynamicSites) | Timed("object-array thunks", EmitObjectArrayThunks) | EmitPInvokeResolver()
+        | Timed("runtime marshal registry", EmitRuntimeMarshalRegistryRound)
+        | Timed("delegate thunk map", EmitDelegateThunkMapRound)
         | Timed("lazy invokers", EmitLazyInvokers) | Timed("native exports", EmitNativeExportsRound);
 
     /// <summary>Runs a module-level lowering step, adding its time to <see cref="LoweringStats.Steps"/> (csharpc -v).</summary>
@@ -840,6 +844,7 @@ public sealed partial class ModuleCodeGen
         "csrt_exception_capture_trace", "csrt_trace_finally", "csrt_trace_new_stack", "csrt_trace_preset", "csrt_trace_append_library",
         "csrt_eh_push", "csrt_eh_enter", "csrt_eh_pop", "csrt_eh_selected", "csrt_x86_cpuid", "csrt_x86_isa", "csrt_arm64_isa",
         "csrt_type_has_handle",
+        "csrt_use_system_resource_keys_init",
     ];
 
     /// <summary>False for callees known not to unwind (LLVM intrinsics, libm, most of csrt): no invoke needed.</summary>
@@ -929,6 +934,12 @@ public sealed partial class ModuleCodeGen
             return;
         }
         if (method.IsAbstract || method.IsExtern) return;
+        if (!TypeSubstitution.IsOpen(method) && !(method.IsGenericMethod && method.IsDefinition)
+            && TryGetSubstitutedMethodStub(method, out var substVal, out var hasStubVal))
+        {
+            new FunctionCodeGen(this, method, GetFunction(method)).EmitConstantStub(substVal, hasStubVal);
+            return;
+        }
         if (Il.OwnerOf(method) is { } ilAssembly)
         {
             EmitIlMethod(ilAssembly, method);
@@ -1236,8 +1247,6 @@ public sealed partial class ModuleCodeGen
                             : throw CompileError.Unsupported($"instances of library class '{type}'", type);
         if (TypeSubstitution.IsOpen(type)) throw CompileError.Unsupported($"open generic type '{type}'", type);
         NoteDynamicallyAccessedInstantiation(type);
-        RejectCustomLayout(type);
-        RejectIlCustomLayout(type);
         return BuildOrForget(_layouts, type, BuildLayout);
     }
 
@@ -1305,23 +1314,33 @@ public sealed partial class ModuleCodeGen
             foreach (var (e, index) in baseLayout.EventFieldIndex) layout.EventFieldIndex[e] = index;
             layout.SlotOrder.AddRange(baseLayout.SlotOrder);
         }
-        foreach (var f in type.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst))
-        {
-            layout.FieldIndex[f] = (uint)elements.Count;
-            layout.FieldIndex.TryAdd(f.OriginalDefinition, (uint)elements.Count); // tuple-name-insensitive lookups
-            layout.Fields.Add(f);
-            layout.SlotOrder.Add(f);
-            elements.Add(FieldStorage(f));
-        }
+        var fields = InstanceFields(type).ToList();
         var ilOwner = Il.OwnerOf(type);
-        foreach (var e in type.GetMembers().OfType<IEventSymbol>().Where(e => !e.IsStatic
-                     && (e.AddMethod is null or { IsImplicitlyDeclared: true } || ilOwner?.HasBackingField(e) == true)))
+        var events = type.GetMembers().OfType<IEventSymbol>().Where(e => !e.IsStatic
+            && (e.AddMethod is null or { IsImplicitlyDeclared: true } || ilOwner?.HasBackingField(e) == true)).ToList();
+        var custom = CustomLayoutOf(type);
+        if (custom is not null && TryBuildCustomClassLayout(layout, baseLayout, fields, events, custom))
         {
-            layout.EventFieldIndex[e] = (uint)elements.Count;
-            layout.SlotOrder.Add(e);
-            elements.Add(Llvm.Ptr);
+            // Populated by TryBuildCustomClassLayout (sets structType body).
         }
-        LlvmContext.SetBody(structType, [.. elements]);
+        else
+        {
+            foreach (var f in fields)
+            {
+                layout.FieldIndex[f] = (uint)elements.Count;
+                layout.FieldIndex.TryAdd(f.OriginalDefinition, (uint)elements.Count); // tuple-name-insensitive lookups
+                layout.Fields.Add(f);
+                layout.SlotOrder.Add(f);
+                elements.Add(FieldStorage(f));
+            }
+            foreach (var e in events)
+            {
+                layout.EventFieldIndex[e] = (uint)elements.Count;
+                layout.SlotOrder.Add(e);
+                elements.Add(Llvm.Ptr);
+            }
+            LlvmContext.SetBody(structType, [.. elements]);
+        }
         layout.InstanceSize = Types.Target.SizeOf(structType);
 
         // VTable: inherit the base's slots, override in place, append new virtuals.
@@ -1896,6 +1915,11 @@ public sealed partial class ModuleCodeGen
         // A library's host, or the host whose main calls __managed__Main, owns the process (and its stdio).
         var init = Runtime(Hosting.NativeLib || Hosting.SplitInit ? "csrt_init_hosted" : "csrt_init", Llvm.Void, Llvm.I32, Llvm.Ptr);
         b.Call(init.Type, init.Fn, [main.Param(0), main.Param(1)]);
+        if (UsesSystemResourceKeys)
+        {
+            var resKeysInit = Runtime("csrt_use_system_resource_keys_init", Llvm.Void);
+            b.Call(resKeysInit.Type, resKeysInit.Fn, []);
+        }
         var registerMtNamesType = Llvm.FunctionType(Llvm.Void);
         _mtNameRegister = Module.AddFunction("csharpc.register.mtnames", registerMtNamesType);
         Native.LLVMSetLinkage(_mtNameRegister, LLVMLinkage.Internal);

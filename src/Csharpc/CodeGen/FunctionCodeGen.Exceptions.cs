@@ -398,43 +398,43 @@ public sealed partial class FunctionCodeGen
     // Library exception classes: construction and members
     // ======================================================================================
 
-    /// <summary>Messages the BCL constructors use when no message is passed (what .NET prints).</summary>
-    private static readonly Dictionary<string, string> s_defaultMessages = new()
+    /// <summary>Messages and resource keys the BCL constructors use when no message is passed (what .NET prints).</summary>
+    private static readonly Dictionary<string, (string Message, string Key)> s_defaultMessages = new()
     {
-        ["System.SystemException"] = "System error.",
-        ["System.ArgumentException"] = "Value does not fall within the expected range.",
-        ["System.ArgumentNullException"] = "Value cannot be null.",
-        ["System.ArgumentOutOfRangeException"] = "Specified argument was out of the range of valid values.",
-        ["System.InvalidOperationException"] = "Operation is not valid due to the current state of the object.",
-        ["System.ObjectDisposedException"] = "Cannot access a disposed object.",
-        ["System.Threading.ThreadStateException"] = "Thread was in an invalid state for the operation being executed.",
-        ["System.Threading.SynchronizationLockException"] = "Object synchronization method was called from an unsynchronized block of code.",
-        ["System.Threading.ThreadInterruptedException"] = "Thread was interrupted from a waiting state.",
-        ["System.NotSupportedException"] = "Specified method is not supported.",
-        ["System.PlatformNotSupportedException"] = "Operation is not supported on this platform.",
-        ["System.NotImplementedException"] = "The method or operation is not implemented.",
-        ["System.NullReferenceException"] = "Object reference not set to an instance of an object.",
-        ["System.IndexOutOfRangeException"] = "Index was outside the bounds of the array.",
-        ["System.ArithmeticException"] = "Overflow or underflow in the arithmetic operation.",
-        ["System.DivideByZeroException"] = "Attempted to divide by zero.",
-        ["System.OverflowException"] = "Arithmetic operation resulted in an overflow.",
-        ["System.InvalidCastException"] = "Specified cast is not valid.",
-        ["System.FormatException"] = "One of the identified items was in an invalid format.",
-        ["System.UriFormatException"] = "One of the identified items was in an invalid format.",
-        ["System.Collections.Generic.KeyNotFoundException"] = "The given key was not present in the dictionary.",
-        ["System.OperationCanceledException"] = "The operation was canceled.",
-        ["System.Threading.Tasks.TaskCanceledException"] = "A task was canceled.",
-        ["System.AggregateException"] = "One or more errors occurred.",
-        ["System.DuplicateWaitObjectException"] = "Duplicate objects in argument.",
-        ["System.ApplicationException"] = "Error in the application.",
-        ["System.Threading.AbandonedMutexException"] = "The wait completed due to an abandoned mutex.",
-        ["System.Threading.WaitHandleCannotBeOpenedException"] = "No handle of the given name exists.",
-        ["System.Threading.SemaphoreFullException"] = "Adding the specified count to the semaphore would cause it to exceed its maximum count.",
-        ["System.TimeoutException"] = "The operation has timed out.",
-        ["System.IO.IOException"] = "I/O error occurred.",
-        ["System.UnauthorizedAccessException"] = "Attempted to perform an unauthorized operation.",
-        ["System.BadImageFormatException"] = "Format of the executable (.exe) or library (.dll) is invalid.",
-        ["System.Runtime.CompilerServices.SwitchExpressionException"] = "Non-exhaustive switch expression failed to match its input.",
+        ["System.SystemException"] = ("System error.", "Arg_SystemException"),
+        ["System.ArgumentException"] = ("Value does not fall within the expected range.", "Arg_ArgumentException"),
+        ["System.ArgumentNullException"] = ("Value cannot be null.", "ArgumentNull_Generic"),
+        ["System.ArgumentOutOfRangeException"] = ("Specified argument was out of the range of valid values.", "Arg_ArgumentOutOfRangeException"),
+        ["System.InvalidOperationException"] = ("Operation is not valid due to the current state of the object.", "Arg_InvalidOperationException"),
+        ["System.ObjectDisposedException"] = ("Cannot access a disposed object.", "ObjectDisposed_Generic"),
+        ["System.Threading.ThreadStateException"] = ("Thread was in an invalid state for the operation being executed.", "Arg_ThreadStateException"),
+        ["System.Threading.SynchronizationLockException"] = ("Object synchronization method was called from an unsynchronized block of code.", "Arg_SynchronizationLockException"),
+        ["System.Threading.ThreadInterruptedException"] = ("Thread was interrupted from a waiting state.", "Threading_ThreadInterrupted"),
+        ["System.NotSupportedException"] = ("Specified method is not supported.", "Arg_NotSupportedException"),
+        ["System.PlatformNotSupportedException"] = ("Operation is not supported on this platform.", "Arg_PlatformNotSupported"),
+        ["System.NotImplementedException"] = ("The method or operation is not implemented.", "Arg_NotImplementedException"),
+        ["System.NullReferenceException"] = ("Object reference not set to an instance of an object.", "Arg_NullReferenceException"),
+        ["System.IndexOutOfRangeException"] = ("Index was outside the bounds of the array.", "Arg_IndexOutOfRangeException"),
+        ["System.ArithmeticException"] = ("Overflow or underflow in the arithmetic operation.", "Arg_ArithmeticException"),
+        ["System.DivideByZeroException"] = ("Attempted to divide by zero.", "Arg_DivideByZero"),
+        ["System.OverflowException"] = ("Arithmetic operation resulted in an overflow.", "Arg_OverflowException"),
+        ["System.InvalidCastException"] = ("Specified cast is not valid.", "Arg_InvalidCastException"),
+        ["System.FormatException"] = ("One of the identified items was in an invalid format.", "Arg_FormatException"),
+        ["System.UriFormatException"] = ("One of the identified items was in an invalid format.", "Arg_FormatException"),
+        ["System.Collections.Generic.KeyNotFoundException"] = ("The given key was not present in the dictionary.", "Arg_KeyNotFound"),
+        ["System.OperationCanceledException"] = ("The operation was canceled.", "OperationCanceled"),
+        ["System.Threading.Tasks.TaskCanceledException"] = ("A task was canceled.", "TaskCanceledException_ctor_DefaultMessage"),
+        ["System.AggregateException"] = ("One or more errors occurred.", "AggregateException_ctor_DefaultMessage"),
+        ["System.DuplicateWaitObjectException"] = ("Duplicate objects in argument.", "Arg_DuplicateWaitObjectException"),
+        ["System.ApplicationException"] = ("Error in the application.", "Arg_ApplicationException"),
+        ["System.Threading.AbandonedMutexException"] = ("The wait completed due to an abandoned mutex.", "Threading_AbandonedMutexException"),
+        ["System.Threading.WaitHandleCannotBeOpenedException"] = ("No handle of the given name exists.", "Threading_WaitHandleCannotBeOpenedException"),
+        ["System.Threading.SemaphoreFullException"] = ("Adding the specified count to the semaphore would cause it to exceed its maximum count.", "Threading_SemaphoreFullException"),
+        ["System.TimeoutException"] = ("The operation has timed out.", "Arg_TimeoutException"),
+        ["System.IO.IOException"] = ("I/O error occurred.", "Arg_IOException"),
+        ["System.UnauthorizedAccessException"] = ("Attempted to perform an unauthorized operation.", "Arg_UnauthorizedAccessException"),
+        ["System.BadImageFormatException"] = ("Format of the executable (.exe) or library (.dll) is invalid.", "Arg_BadImageFormatException"),
+        ["System.Runtime.CompilerServices.SwitchExpressionException"] = ("Non-exhaustive switch expression failed to match its input.", "Arg_SwitchExpressionException"),
     };
 
     /// <summary>The exceptions of <see cref="s_defaultMessages"/> whose (string message) constructor keeps a null message (Message is "Exception of type 'X' was thrown.") or makes a text of its own.</summary>
@@ -502,7 +502,8 @@ public sealed partial class FunctionCodeGen
             // AggregateException(message, innerException) has one inner exception; its Message appends
             // " (inner message)" per inner exception, after the default text when no message is passed.
             inners ??= CallCoreLib("AggregateExceptionSupport", "FromSingle", inner!.Value);
-            var baseMessage = message ?? _m.LoadStringLiteral(_b, s_defaultMessages["System.AggregateException"], cold: true);
+            var aggDefaults = s_defaultMessages["System.AggregateException"];
+            var baseMessage = message ?? _m.LoadStringLiteral(_b, _m.UsesSystemResourceKeys ? aggDefaults.Key : aggDefaults.Message, cold: true);
             message = CallCoreLib("AggregateExceptionSupport", "Message", baseMessage, inners.Value);
             inner = CallCoreLib("AggregateExceptionSupport", "First", inners.Value);
         }
@@ -510,8 +511,9 @@ public sealed partial class FunctionCodeGen
             message = CallCoreLib("AggregateExceptionSupport", "OrDefault", given); // AggregateException((string)null)
         if (objectName is { } name)  // ObjectDisposedException: "\nObject name: 'X'." is part of Message
             message = CallRuntime("csrt_object_disposed_message", L.Ptr, [L.Ptr, L.Ptr], message ?? LlvmContext.Null(L.Ptr), name);
-        if (s_defaultMessages.TryGetValue(Mangler.MetadataName(constructor.ContainingType), out var text))
+        if (s_defaultMessages.TryGetValue(Mangler.MetadataName(constructor.ContainingType), out var textEntry))
         {
+            var text = _m.UsesSystemResourceKeys ? textEntry.Key : textEntry.Message;
             // A message argument that is null at run time gets the default text too (ArgumentException(null, "digit") is "Value does not fall
             // within the expected range. (Parameter 'digit')": the constructors pass `message ?? SR.Arg_...` to their base), except where .NET's
             // constructor passes it on as it is, and Message then says "Exception of type 'X' was thrown." (measured on .NET 11).

@@ -840,7 +840,7 @@ public sealed partial class ModuleCodeGen
             if (l.IsLibrary || l.EventFieldIndex.Count > 0 || l.RuntimeSlots.Count > 0) return false;
             if (l.Base is null && l.Type.BaseType?.SpecialType != SpecialType.System_Object) return false;
         }
-        if (layout.Elements.Count != 1 + layout.SlotOrder.Count) return false;
+        if (layout.ByteOffset is not null || layout.Elements.Count != 1 + layout.SlotOrder.Count) return false;
         for (var i = 0; i < layout.SlotOrder.Count; i++)
         {
             if (layout.SlotOrder[i] is not IFieldSymbol field) return false;

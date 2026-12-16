@@ -281,6 +281,7 @@ const char* csrt_trace_frame_file(int32_t file_idx);
 const char* csrt_trace_frame_dmi(int32_t method_idx, int32_t field);
 int32_t csrt_trace_delegate_dmi(const void* method_record, const char** out_name, const char** out_declaring_type, void** out_declaring_mt);
 void* csrt_begin_catch(void* unwind_exception);
+void csrt_use_system_resource_keys_init(void);
 void csrt_exception_init(void* exception, csrt_String* message, void* inner, csrt_String* param_name);
 void csrt_exception_set_actual_value(void* exception, csrt_String* actual_value);
 csrt_String* csrt_object_disposed_message(csrt_String* message, csrt_String* object_name);
