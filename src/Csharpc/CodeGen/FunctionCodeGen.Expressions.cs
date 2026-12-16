@@ -35,6 +35,8 @@ public sealed partial class FunctionCodeGen
             // Type.Delimiter: a static readonly char '.' (the separator of a type's namespace), which the SDK's generators read.
             IFieldReferenceOperation { Field: { IsStatic: true, Name: "Delimiter", ContainingType: { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } } df =>
                 Constant('.', S(df.Field.Type), df),
+            IFieldReferenceOperation { Field.IsStatic: true } f when _m.TryGetSubstitutedFieldValue(f.Field, out var substVal) =>
+                Constant(substVal, S(f.Field.Type), f),
             IFieldReferenceOperation f when TryLowLevelLibraryMember(f, out var libraryField) => libraryField,
             // Library constants IL reads as fields: decimal's (decimal.Zero/One/MinusOne/MaxValue/MinValue are
             // `const` in C#, static readonly fields with [DecimalConstant] in metadata).
@@ -131,6 +133,18 @@ public sealed partial class FunctionCodeGen
     // ======================================================================================
     // Constants
     // ======================================================================================
+
+    internal void EmitConstantStub(object? value, bool hasValue)
+    {
+        if (_method!.ReturnsVoid)
+            _b.RetVoid();
+        else
+        {
+            var retType = S(_method.ReturnType);
+            _b.Ret(hasValue && value is not null ? Constant(value, retType) : LlvmContext.Null(T.Value(retType)));
+        }
+        Finish();
+    }
 
     internal LLVMValueRef Constant(object? value, ITypeSymbol? type, IOperation? at = null)
     {

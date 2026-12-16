@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Xml;
 using System.Xml.Linq;
 using Csharpc.Frontend.Il;
 using Microsoft.CodeAnalysis;
@@ -5,41 +7,64 @@ using Microsoft.CodeAnalysis;
 namespace Csharpc.CodeGen;
 
 /// <summary>
-/// The ILLink.Substitutions.xml an IL assembly embeds, applied as NativeAOT's ILCompiler applies it under the
-/// program's feature switches (runtimeconfig configProperties, which carry the project's
-/// RuntimeHostConfigurationOption items): parameterless bool methods stubbed with a value fold to it, and
-/// resources marked `action="remove"` are not compiled in. With UseSystemResourceKeys=true, every runtime
-/// library's SR.UsingResourceKeys() is true and its FxResources string table goes away: 670 KB of the interim
-/// TechEmpower binary were those strings, which nothing could read (SR returns the key) — what NativeAOT
-/// removes too. (The driver refuses that switch for now, Compiler.UsesSystemResourceKeys: the corelib's own
-/// messages aren't keys.) Other substitution kinds (fields, removed bodies) are not applied:
-/// the code they would drop just stays.
+/// ILLink substitutions (embedded ILLink.Substitutions.xml resources and standalone --substitution XMLs), applied
+/// under the program's feature switches (runtimeconfig configProperties): method body="stub" constants/defaults,
+/// static field constant values, and resources marked action="remove". Standalone --substitution files apply in CLI
+/// order after embedded resources, so later rules override earlier ones for the same member.
 /// </summary>
 public sealed partial class ModuleCodeGen
 {
-    private sealed class IlSubstitutions
+    /// <summary>Standalone ILLink substitution XML paths (--substitution).</summary>
+    public IReadOnlyList<string> SubstitutionFiles { get; init; } = [];
+
+    private sealed record MethodSubstitutionRule(string? AssemblyName, ParsedMethodSignature Signature, string? RawValue, bool HasValue);
+    private sealed record FieldSubstitutionRule(string? AssemblyName, string RawValue);
+
+    private readonly Dictionary<(string Type, string Method), List<MethodSubstitutionRule>> _methodSubstitutions = [];
+    private readonly Dictionary<(string Type, string Field), List<FieldSubstitutionRule>> _fieldSubstitutions = [];
+    private readonly Dictionary<string, HashSet<string>> _removedResourcesByAssembly = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _wildcardRemovedResources = new(StringComparer.Ordinal);
+    private bool _substitutionsApplied;
+
+    internal bool HasSubstitutions => _methodSubstitutions.Count > 0 || _fieldSubstitutions.Count > 0;
+
+    private void ApplyIlSubstitutions()
     {
-        public readonly Dictionary<(string Type, string Method), bool> BoolStubs = [];
-        public readonly HashSet<string> RemovedResources = new(StringComparer.Ordinal);
+        if (_substitutionsApplied) return;
+        _substitutionsApplied = true;
+
+        foreach (var resource in ProgramResources)
+        {
+            if (resource.Name != "ILLink.Substitutions.xml" && resource.Name != $"{resource.Assembly}.ILLink.Substitutions.xml")
+                continue;
+            ApplyEmbeddedSubstitution(resource.Bytes, AssemblySimpleName(resource.Assembly));
+        }
+
+        foreach (var assembly in Il.Assemblies)
+        {
+            if (assembly.IsCoreLib) continue;
+            var xml = TryReadManifestResource(assembly, "ILLink.Substitutions.xml")
+                ?? TryReadManifestResource(assembly, $"{assembly.Name}.ILLink.Substitutions.xml");
+            if (xml is not null)
+                ApplyEmbeddedSubstitution(xml, assembly.Name);
+        }
+
+        foreach (var path in SubstitutionFiles)
+        {
+            XDocument doc;
+            try { doc = XDocument.Load(path); }
+            catch (XmlException ex)
+            {
+                throw new CompileError("CSLLVM0011", $"--substitution '{path}': invalid XML: {ex.Message}", null);
+            }
+            ApplySubstitutionElement(doc.Root, assemblyScope: null);
+        }
     }
 
-    private readonly Dictionary<IlAssembly, IlSubstitutions> _substitutions = [];
-    private readonly object _substitutionsLock = new();
-
-    private IlSubstitutions SubstitutionsOf(IlAssembly assembly)
+    private void ApplyEmbeddedSubstitution(byte[] bytes, string assemblyName)
     {
-        lock (_substitutionsLock)
-        {
-            if (_substitutions.TryGetValue(assembly, out var known)) return known;
-            var result = new IlSubstitutions();
-            var xml = TryReadManifestResource(assembly, "ILLink.Substitutions.xml");
-            if (xml is not null)
-            {
-                try { Apply(XDocument.Load(new MemoryStream(xml)).Root, result); }
-                catch (System.Xml.XmlException) { } // not one ILLink can read either: nothing applies
-            }
-            return _substitutions[assembly] = result;
-        }
+        try { ApplySubstitutionElement(XDocument.Load(new MemoryStream(bytes)).Root, assemblyScope: assemblyName); }
+        catch (XmlException) { } // not one ILLink can read either: nothing applies
     }
 
     private static byte[]? TryReadManifestResource(IlAssembly assembly, string name)
@@ -57,26 +82,59 @@ public sealed partial class ModuleCodeGen
         return null;
     }
 
-    private void Apply(XElement? element, IlSubstitutions into)
+    private void ApplySubstitutionElement(XElement? element, string? assemblyScope)
     {
         if (element is null || !ConditionHolds(element)) return;
         switch (element.Name.LocalName)
         {
-            case "resource" when (string?)element.Attribute("action") == "remove" && (string?)element.Attribute("name") is { } name:
-                into.RemovedResources.Add(name);
-                return;
-            case "type" when (string?)element.Attribute("fullname") is { } typeName:
-                foreach (var method in element.Elements("method"))
+            case "assembly":
+                if (((string?)element.Attribute("fullname"))?.Trim() is { Length: > 0 } asmName)
                 {
-                    if (!ConditionHolds(method) || (string?)method.Attribute("body") != "stub") continue;
-                    // "System.Boolean UsingResourceKeys()": a parameterless bool method with a constant value.
-                    if ((string?)method.Attribute("signature") is not { } signature || !signature.StartsWith("System.Boolean ", StringComparison.Ordinal)
-                        || !signature.EndsWith("()", StringComparison.Ordinal) || !bool.TryParse((string?)method.Attribute("value"), out var value)) continue;
-                    into.BoolStubs[(typeName.Replace('/', '.'), signature["System.Boolean ".Length..^2])] = value;
+                    var scope = asmName == "*" ? null : AssemblySimpleName(asmName);
+                    foreach (var child in element.Elements()) ApplySubstitutionElement(child, scope);
+                }
+                return;
+            case "resource" when (string?)element.Attribute("action") == "remove" && (string?)element.Attribute("name") is { } resName:
+                if (assemblyScope is null)
+                    _wildcardRemovedResources.Add(resName);
+                else
+                {
+                    if (!_removedResourcesByAssembly.TryGetValue(assemblyScope, out var set))
+                        _removedResourcesByAssembly[assemblyScope] = set = new HashSet<string>(StringComparer.Ordinal);
+                    set.Add(resName);
+                }
+                return;
+            case "type" when ((string?)element.Attribute("fullname"))?.Trim() is { Length: > 0 } typeName:
+                var normType = typeName.Replace('+', '/');
+                foreach (var child in element.Elements())
+                {
+                    if (!ConditionHolds(child)) continue;
+                    switch (child.Name.LocalName)
+                    {
+                        case "method":
+                            if ((string?)child.Attribute("body") != "stub") break;
+                            if (((string?)child.Attribute("signature"))?.Trim() is not { Length: > 0 } sigAttr) break;
+                            var parsed = ParseMethodSignature(sigAttr);
+                            if (string.IsNullOrEmpty(parsed.Name)) break;
+                            var valueAttr = (string?)child.Attribute("value");
+                            var key = (normType, parsed.Name);
+                            if (!_methodSubstitutions.TryGetValue(key, out var mlist))
+                                _methodSubstitutions[key] = mlist = [];
+                            mlist.Add(new MethodSubstitutionRule(assemblyScope, parsed, valueAttr, valueAttr is not null));
+                            break;
+                        case "field":
+                            if (((string?)child.Attribute("name"))?.Trim() is not { Length: > 0 } fieldName) break;
+                            if ((string?)child.Attribute("value") is not { } fieldVal) break;
+                            var fkey = (normType, fieldName);
+                            if (!_fieldSubstitutions.TryGetValue(fkey, out var flist))
+                                _fieldSubstitutions[fkey] = flist = [];
+                            flist.Add(new FieldSubstitutionRule(assemblyScope, fieldVal));
+                            break;
+                    }
                 }
                 return;
             default:
-                foreach (var child in element.Elements()) Apply(child, into);
+                foreach (var child in element.Elements()) ApplySubstitutionElement(child, assemblyScope);
                 return;
         }
     }
@@ -86,17 +144,193 @@ public sealed partial class ModuleCodeGen
     {
         if ((string?)element.Attribute("feature") is not { } feature) return true;
         if (!bool.TryParse((string?)element.Attribute("featurevalue"), out var wanted)) return false;
+        string? actualValue = null;
         foreach (var (name, value) in RuntimeConfig)
-            if (name == feature) return bool.TryParse(value, out var actual) && actual == wanted;
+            if (name == feature) actualValue = value;
+        if (actualValue is not null) return bool.TryParse(actualValue, out var actual) && actual == wanted;
         return string.Equals((string?)element.Attribute("featuredefault"), "true", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>The value a substitution stubs this IL method with (a parameterless static bool method), or null.</summary>
+    private bool AssemblyScopeMatches(ISymbol symbol, string? scope)
+    {
+        if (scope is null) return true;
+        if (symbol.ContainingAssembly is not { } asm) return false;
+        if (string.Equals(asm.Identity.Name, scope, StringComparison.OrdinalIgnoreCase)) return true;
+        return MainIl is null
+            && SymbolEqualityComparer.Default.Equals(asm, Compilation.Assembly)
+            && string.Equals(RootAssemblyName, scope, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private MethodSubstitutionRule? FindMethodStubRule(IMethodSymbol method)
+    {
+        if (!_substitutionsApplied) ApplyIlSubstitutions();
+        if (method.ContainingType is not { } owner) return null;
+        var key = (FormatIllinkTypeName(owner.OriginalDefinition), method.MetadataName);
+        if (!_methodSubstitutions.TryGetValue(key, out var rules)) return null;
+        for (int i = rules.Count - 1; i >= 0; i--)
+        {
+            var rule = rules[i];
+            if (AssemblyScopeMatches(method, rule.AssemblyName) && MethodSignatureMatches(method.OriginalDefinition, rule.Signature))
+                return rule;
+        }
+        return null;
+    }
+
+    private FieldSubstitutionRule? FindFieldRule(IFieldSymbol field)
+    {
+        if (!field.IsStatic || field.ContainingType is not { } owner) return null;
+        if (!_substitutionsApplied) ApplyIlSubstitutions();
+        var key = (FormatIllinkTypeName(owner.OriginalDefinition), field.Name);
+        if (!_fieldSubstitutions.TryGetValue(key, out var rules)) return null;
+        for (int i = rules.Count - 1; i >= 0; i--)
+        {
+            var rule = rules[i];
+            if (AssemblyScopeMatches(field, rule.AssemblyName))
+                return rule;
+        }
+        return null;
+    }
+
+    internal bool TryGetSubstitutedMethodStub(IMethodSymbol method, out object? value, out bool hasValue)
+    {
+        value = null;
+        hasValue = false;
+        if (method.ReturnsByRef || method.ReturnsByRefReadonly) return false;
+        if (FindMethodStubRule(method) is not { } rule) return false;
+        var retType = method.ReturnType is INamedTypeSymbol rn ? CoreLib.TryMap(rn) ?? rn : method.ReturnType;
+        if (!TryParseSubstitutionValue(retType, rule.RawValue, rule.HasValue, out value, out hasValue))
+            return false;
+        return true;
+    }
+
+    internal bool TryGetSubstitutedFieldValue(IFieldSymbol field, out object? value)
+    {
+        value = null;
+        if (FindFieldRule(field) is not { } rule) return false;
+        var fieldType = field.Type is INamedTypeSymbol fn ? CoreLib.TryMap(fn) ?? fn : field.Type;
+        return TryParseSubstitutionValue(fieldType, rule.RawValue, hasRawValue: true, out value, out _);
+    }
+
+    internal bool TryGetSubstitutedFieldInt32(IFieldSymbol field, out int intValue)
+    {
+        intValue = 0;
+        if (!TryGetSubstitutedFieldValue(field, out var value)) return false;
+        return TryConvertToInt32(field.Type, value, out intValue);
+    }
+
+    /// <summary>The value a substitution stubs this parameterless static bool method with, or null.</summary>
     internal bool? SubstitutedSwitch(IMethodSymbol method)
     {
-        if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod || method.ReturnType.SpecialType != SpecialType.System_Boolean
-            || Il.OwnerOf(method) is not { } owner) return null;
-        return SubstitutionsOf(owner).BoolStubs.TryGetValue((method.ContainingType.ToDisplayString(), method.Name), out var value) ? value : null;
+        if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod || method.ReturnType.SpecialType != SpecialType.System_Boolean)
+            return null;
+        return TryGetSubstitutedMethodStub(method, out var value, out _) && value is bool b ? b : null;
+    }
+
+    /// <summary>The 32-bit integer value a substitution stubs this parameterless static method with, or null.</summary>
+    internal int? SubstitutedIntStub(IMethodSymbol method)
+    {
+        if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod) return null;
+        return TryGetSubstitutedMethodStub(method, out var value, out _) && TryConvertToInt32(method.ReturnType, value, out var intValue)
+            ? intValue : null;
+    }
+
+    private static bool TryConvertToInt32(ITypeSymbol type, object? value, out int result)
+    {
+        var effective = type is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } u } ? u : type;
+        switch (effective.SpecialType)
+        {
+            case SpecialType.System_Boolean when value is bool b: result = b ? 1 : 0; return true;
+            case SpecialType.System_SByte when value is sbyte sb: result = sb; return true;
+            case SpecialType.System_Byte when value is byte by: result = by; return true;
+            case SpecialType.System_Int16 when value is short s: result = s; return true;
+            case SpecialType.System_UInt16 when value is ushort us: result = us; return true;
+            case SpecialType.System_Char when value is char c: result = c; return true;
+            case SpecialType.System_Int32 when value is int i: result = i; return true;
+            case SpecialType.System_UInt32 when value is uint ui: result = unchecked((int)ui); return true;
+            default: result = 0; return false;
+        }
+    }
+
+    private static bool TryParseSubstitutionValue(ITypeSymbol type, string? rawValue, bool hasRawValue, out object? value, out bool hasValue)
+    {
+        if (type.SpecialType == SpecialType.System_Void)
+        {
+            value = null;
+            hasValue = false;
+            return true;
+        }
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying })
+            return TryParseSubstitutionValue(underlying, rawValue, hasRawValue, out value, out hasValue);
+
+        if (!hasRawValue || rawValue is null)
+        {
+            hasValue = true;
+            value = type.SpecialType switch
+            {
+                SpecialType.System_Boolean => false,
+                SpecialType.System_SByte => (sbyte)0,
+                SpecialType.System_Byte => (byte)0,
+                SpecialType.System_Int16 => (short)0,
+                SpecialType.System_UInt16 => (ushort)0,
+                SpecialType.System_Char => '\0',
+                SpecialType.System_Int32 => 0,
+                SpecialType.System_UInt32 => 0u,
+                SpecialType.System_Int64 or SpecialType.System_IntPtr => 0L,
+                SpecialType.System_UInt64 or SpecialType.System_UIntPtr => 0UL,
+                SpecialType.System_Single => 0.0f,
+                SpecialType.System_Double => 0.0,
+                _ => null,
+            };
+            if (value is null) hasValue = false;
+            return true;
+        }
+
+        hasValue = true;
+        switch (type.SpecialType)
+        {
+            case SpecialType.System_Boolean:
+                if (bool.TryParse(rawValue, out var b)) { value = b; return true; }
+                if (int.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var bi)) { value = bi != 0; return true; }
+                value = null; return false;
+            case SpecialType.System_SByte:
+                if (sbyte.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sb)) { value = sb; return true; }
+                value = null; return false;
+            case SpecialType.System_Byte:
+                if (byte.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var by)) { value = by; return true; }
+                value = null; return false;
+            case SpecialType.System_Int16:
+                if (short.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var s)) { value = s; return true; }
+                value = null; return false;
+            case SpecialType.System_UInt16:
+                if (ushort.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var us)) { value = us; return true; }
+                value = null; return false;
+            case SpecialType.System_Char:
+                if (ushort.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var chCode)) { value = (char)chCode; return true; }
+                if (rawValue.Length == 1) { value = rawValue[0]; return true; }
+                value = null; return false;
+            case SpecialType.System_Int32:
+                if (int.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i)) { value = i; return true; }
+                value = null; return false;
+            case SpecialType.System_UInt32:
+                if (uint.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ui)) { value = ui; return true; }
+                value = null; return false;
+            case SpecialType.System_Int64 or SpecialType.System_IntPtr:
+                if (long.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l)) { value = l; return true; }
+                value = null; return false;
+            case SpecialType.System_UInt64 or SpecialType.System_UIntPtr:
+                if (ulong.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ul)) { value = ul; return true; }
+                value = null; return false;
+            case SpecialType.System_Single:
+                if (float.TryParse(rawValue, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var f)) { value = f; return true; }
+                value = null; return false;
+            case SpecialType.System_Double:
+                if (double.TryParse(rawValue, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var d)) { value = d; return true; }
+                value = null; return false;
+            case SpecialType.System_String:
+                value = rawValue; return true;
+            default:
+                value = null; return false;
+        }
     }
 
     /// <summary>
@@ -110,11 +344,25 @@ public sealed partial class ModuleCodeGen
             || method.AssociatedSymbol is not IPropertySymbol property) return null;
         foreach (var attribute in property.GetAttributes())
             if (attribute.AttributeClass is { Name: "FeatureSwitchDefinitionAttribute" } && attribute.ConstructorArguments is [{ Value: string name }])
+            {
+                string? actual = null;
                 foreach (var (key, value) in RuntimeConfig)
-                    if (key == name && bool.TryParse(value, out var configured)) return configured;
+                    if (key == name) actual = value;
+                if (actual is not null && bool.TryParse(actual, out var configured)) return configured;
+            }
         return null;
     }
 
-    /// <summary>Whether a substitution removes this manifest resource ("FxResources.X.SR.resources") of the assembly.</summary>
-    internal bool IsResourceRemoved(IlAssembly assembly, string resourceName) => SubstitutionsOf(assembly).RemovedResources.Contains(resourceName);
+    /// <summary>Whether a substitution removes this manifest resource of the IL assembly.</summary>
+    internal bool IsResourceRemoved(IlAssembly assembly, string resourceName) => IsResourceRemoved(assembly.Name, resourceName);
+
+    internal bool IsProgramResourceRemoved(string assemblyName, string resourceName) => IsResourceRemoved(assemblyName, resourceName);
+
+    private bool IsResourceRemoved(string assemblyName, string resourceName)
+    {
+        if (!_substitutionsApplied) ApplyIlSubstitutions();
+        if (_wildcardRemovedResources.Contains(resourceName)) return true;
+        var simple = AssemblySimpleName(assemblyName);
+        return _removedResourcesByAssembly.TryGetValue(simple, out var set) && set.Contains(resourceName);
+    }
 }

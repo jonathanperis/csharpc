@@ -1,0 +1,7 @@
+missing: FileNotFoundException
+corelib: True
+corelib-hi-ver: FileLoadException
+self-hi-ver: FileLoadException
+self-culture: FileNotFoundException
+self-token: True
+empty: ArgumentException

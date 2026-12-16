@@ -45,12 +45,14 @@ public sealed partial class ModuleCodeGen
                     && !FunctionCodeGen.IsCheckedFeatureGuard(target))
                     value = FunctionCodeGen.KnownFeatureSwitch(target)
                         ?? (noPreciseCctor ? FunctionCodeGen.TargetFeatureSwitch(target, Types) : null)
+                        ?? FunctionCodeGen.CoreIntrinsicConstant(this, target)
                         ?? SubstitutedSwitch(target) ?? FeatureSwitchDefinitionValue(target) ?? ForwardingFeatureSwitch(target, depth + 1);
                 else if (noPreciseCctor && il is [0x28, var n0, var n1, var n2, var n3, 0x16, 0xFE, 0x01, 0x2A]
                     && owner.ResolveMember(n0 | n1 << 8 | n2 << 16 | n3 << 24, ctx) is IMethodSymbol negTarget
                     && !negTarget.ContainingType.IsGenericType
                     && !FunctionCodeGen.IsCheckedFeatureGuard(negTarget))
                     value = (FunctionCodeGen.KnownFeatureSwitch(negTarget) ?? FunctionCodeGen.TargetFeatureSwitch(negTarget, Types)
+                        ?? FunctionCodeGen.CoreIntrinsicConstant(this, negTarget)
                         ?? SubstitutedSwitch(negTarget) ?? FeatureSwitchDefinitionValue(negTarget) ?? ForwardingFeatureSwitch(negTarget, depth + 1)) is { } neg ? !neg : null;
                 else if (noPreciseCctor && il is [0x28, var a0, var a1, var a2, var a3, 0x28, var b0, var b1, var b2, var b3, 0x2A]
                     && owner.ResolveMember(a0 | a1 << 8 | a2 << 16 | a3 << 24, ctx) is IMethodSymbol getter
@@ -252,6 +254,7 @@ public sealed partial class ModuleCodeGen
                         {
                             if (owner.ResolveMember(instr.Token, ctx) is not IMethodSymbol target || FunctionCodeGen.IsCheckedFeatureGuard(target)) break;
                             var sw = FunctionCodeGen.KnownFeatureSwitch(target) ?? FunctionCodeGen.TargetFeatureSwitch(target, Types)
+                                ?? FunctionCodeGen.CoreIntrinsicConstant(this, target)
                                 ?? SubstitutedSwitch(target) ?? FeatureSwitchDefinitionValue(target) ?? ForwardingFeatureSwitch(target, 0);
                             if (sw is not { } flag) break;
                             var branch = instructions[i + 1];

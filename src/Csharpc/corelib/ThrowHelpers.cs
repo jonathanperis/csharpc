@@ -37,7 +37,8 @@ namespace CsharpcCoreLib
         {
             if (argument == null) throw new ArgumentNullException(paramName);
             if (argument.Length == 0)
-                throw CoreIntrinsics.LibraryFrames(new ArgumentException("The value cannot be an empty string.", paramName),
+                throw CoreIntrinsics.LibraryFrames(new ArgumentException(
+                        CoreIntrinsics.UseSystemResourceKeys() ? "Argument_EmptyString" : "The value cannot be an empty string.", paramName),
                     "System.ArgumentException.ThrowNullOrEmptyException(String argument, String paramName)\nSystem.ArgumentException.ThrowIfNullOrEmpty(String argument, String paramName)");
         }
 
@@ -45,7 +46,9 @@ namespace CsharpcCoreLib
         {
             if (argument == null) throw new ArgumentNullException(paramName);
             if (string.IsNullOrWhiteSpace(argument))
-                throw new ArgumentException("The value cannot be an empty string or composed entirely of whitespace.", paramName);
+                throw new ArgumentException(CoreIntrinsics.UseSystemResourceKeys()
+                    ? "Argument_EmptyOrWhiteSpaceString"
+                    : "The value cannot be an empty string or composed entirely of whitespace.", paramName);
         }
     }
 
@@ -62,9 +65,18 @@ namespace CsharpcCoreLib
             throw new ArgumentOutOfRangeException(paramName, value, message);
         }
 
+        private static void ThrowCompare<T>(T value, T other, string paramName, string key, string verb)
+        {
+            Throw(value, paramName, CoreIntrinsics.UseSystemResourceKeys()
+                ? key + ", " + paramName + ", " + Text(value) + ", " + Text(other)
+                : paramName + " ('" + Text(value) + "') " + verb + " '" + Text(other) + "'.");
+        }
+
         public static void ThrowIfZero<T>(T value, string paramName) where T : INumberBase<T>
         {
-            if (T.IsZero(value)) Throw(value, paramName, paramName + " ('" + Text(value) + "') must be a non-zero value.");
+            if (T.IsZero(value)) Throw(value, paramName, CoreIntrinsics.UseSystemResourceKeys()
+                ? "ArgumentOutOfRange_Generic_MustBeNonZero, " + paramName + ", " + Text(value)
+                : paramName + " ('" + Text(value) + "') must be a non-zero value.");
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -78,50 +90,55 @@ namespace CsharpcCoreLib
         private static void ThrowNegative<T>(T value, string paramName)
         {
             // A negative value is never null: Throw's ActualValue case.
-            throw CoreIntrinsics.LibraryFrames(new ArgumentOutOfRangeException(paramName, value, paramName + " ('" + Text(value) + "') must be a non-negative value."),
+            string msg = CoreIntrinsics.UseSystemResourceKeys()
+                ? "ArgumentOutOfRange_Generic_MustBeNonNegative, " + paramName + ", " + Text(value)
+                : paramName + " ('" + Text(value) + "') must be a non-negative value.";
+            throw CoreIntrinsics.LibraryFrames(new ArgumentOutOfRangeException(paramName, value, msg),
                 "System.ArgumentOutOfRangeException.ThrowNegative[T](T value, String paramName)\nSystem.ArgumentOutOfRangeException.ThrowIfNegative[T](T value, String paramName)");
         }
 
         public static void ThrowIfNegativeOrZero<T>(T value, string paramName) where T : INumberBase<T>
         {
             if (T.IsNegative(value) || T.IsZero(value))
-                Throw(value, paramName, paramName + " ('" + Text(value) + "') must be a non-negative and non-zero value.");
+                Throw(value, paramName, CoreIntrinsics.UseSystemResourceKeys()
+                    ? "ArgumentOutOfRange_Generic_MustBeNonNegativeNonZero, " + paramName + ", " + Text(value)
+                    : paramName + " ('" + Text(value) + "') must be a non-negative and non-zero value.");
         }
 
         public static void ThrowIfEqual<T>(T value, T other, string paramName)
         {
             if (EqualityComparer<T>.Default.Equals(value, other))
-                Throw(value, paramName, paramName + " ('" + Text(value) + "') must not be equal to '" + Text(other) + "'.");
+                ThrowCompare(value, other, paramName, "ArgumentOutOfRange_Generic_MustBeNotEqual", "must not be equal to");
         }
 
         public static void ThrowIfNotEqual<T>(T value, T other, string paramName)
         {
             if (!EqualityComparer<T>.Default.Equals(value, other))
-                Throw(value, paramName, paramName + " ('" + Text(value) + "') must be equal to '" + Text(other) + "'.");
+                ThrowCompare(value, other, paramName, "ArgumentOutOfRange_Generic_MustBeEqual", "must be equal to");
         }
 
         public static void ThrowIfGreaterThan<T>(T value, T other, string paramName) where T : IComparable<T>
         {
             if (value.CompareTo(other) > 0)
-                Throw(value, paramName, paramName + " ('" + Text(value) + "') must be less than or equal to '" + Text(other) + "'.");
+                ThrowCompare(value, other, paramName, "ArgumentOutOfRange_Generic_MustBeLessOrEqual", "must be less than or equal to");
         }
 
         public static void ThrowIfGreaterThanOrEqual<T>(T value, T other, string paramName) where T : IComparable<T>
         {
             if (value.CompareTo(other) >= 0)
-                Throw(value, paramName, paramName + " ('" + Text(value) + "') must be less than '" + Text(other) + "'.");
+                ThrowCompare(value, other, paramName, "ArgumentOutOfRange_Generic_MustBeLess", "must be less than");
         }
 
         public static void ThrowIfLessThan<T>(T value, T other, string paramName) where T : IComparable<T>
         {
             if (value.CompareTo(other) < 0)
-                Throw(value, paramName, paramName + " ('" + Text(value) + "') must be greater than or equal to '" + Text(other) + "'.");
+                ThrowCompare(value, other, paramName, "ArgumentOutOfRange_Generic_MustBeGreaterOrEqual", "must be greater than or equal to");
         }
 
         public static void ThrowIfLessThanOrEqual<T>(T value, T other, string paramName) where T : IComparable<T>
         {
             if (value.CompareTo(other) <= 0)
-                Throw(value, paramName, paramName + " ('" + Text(value) + "') must be greater than '" + Text(other) + "'.");
+                ThrowCompare(value, other, paramName, "ArgumentOutOfRange_Generic_MustBeGreater", "must be greater than");
         }
     }
 

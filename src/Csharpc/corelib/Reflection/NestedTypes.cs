@@ -44,7 +44,10 @@ namespace CsharpcCoreLib
         {
             void** table = CoreIntrinsics.NestedTypeTable(type, which);
             if (table == null)
+            {
+                if (CoreIntrinsics.TrimmedReflection()) return;
                 throw new NotSupportedException("Type.GetNestedType(s) of '" + type + "' is not supported by csharpc yet: its nested types are kept for reflection only when they reach a [DynamicallyAccessedMembers(PublicNestedTypes)] location.");
+            }
             for (; *table != null; table++) result.Add(CoreIntrinsics.csrt_type_from_mt(*table));
         }
     }

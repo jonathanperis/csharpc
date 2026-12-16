@@ -1,0 +1,16 @@
+nre=Object reference not set to an instance of an object.
+exc=Exception of type 'System.Exception' was thrown.
+arg=Value does not fall within the expected range. (Parameter 'p')
+aor=Specified argument was out of the range of valid values. (Parameter 'p')\nActual value was 5.
+ode=Cannot access a disposed object.\nObject name: 'obj'.
+agg=One or more errors occurred. (Object reference not set to an instance of an object.)
+iface-map: ArgumentException: Interface maps for generic interfaces on arrays cannot be retrieved.
+null-or-empty: ArgumentException: The value cannot be an empty string. (Parameter 's')
+null-or-ws: ArgumentException: The value cannot be an empty string or composed entirely of whitespace. (Parameter 's')
+neg: ArgumentOutOfRangeException: x ('-1') must be a non-negative value. (Parameter 'x')\nActual value was -1.
+zero: ArgumentOutOfRangeException: x ('0') must be a non-zero value. (Parameter 'x')\nActual value was 0.
+neg-zero: ArgumentOutOfRangeException: x ('0') must be a non-negative and non-zero value. (Parameter 'x')\nActual value was 0.
+less: ArgumentOutOfRangeException: x ('1') must be greater than or equal to '2'. (Parameter 'x')\nActual value was 1.
+dict-missing: KeyNotFoundException: The given key '99' was not present in the dictionary.
+dict-dup: ArgumentException: An item with the same key has already been added. Key: 1
+type-init: TypeInitializationException: The type initializer for 'BadCctor' threw an exception.

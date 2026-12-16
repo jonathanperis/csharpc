@@ -1052,13 +1052,26 @@ TXT
   </PropertyGroup>
 </Project>
 XML
-  echo 'Console.WriteLine("hi");' > "$WORK/flags/reskeys/Program.cs"
-  ! "$DOTNET" build "$WORK/flags/reskeys/ResKeys.csproj" -c Release -r "$RID" \
+  cat > "$WORK/flags/reskeys/Program.cs" <<'CS'
+using System;
+using System.Collections.Generic;
+Console.WriteLine(new NullReferenceException().Message);
+try { typeof(int[]).GetInterfaceMap(typeof(IEnumerable<int>)); }
+catch (ArgumentException e) { Console.WriteLine(e.Message); }
+Console.WriteLine(typeof(object).Assembly.GetManifestResourceNames().Length);
+CS
+  if "$DOTNET" build "$WORK/flags/reskeys/ResKeys.csproj" -c Release -r "$RID" \
       -p:UseCsharpc=true -p:CustomAfterMicrosoftCommonTargets="$SDK_TARGETS_MSBUILD" \
       -p:CsharpcCompilerPath="$CSHARPC_DLL_MSBUILD" \
-      -p:UseSystemResourceKeys=true > "$WORK/flags/reskeys-reject.log" 2>&1 \
-    && grep -q "UseSystemResourceKeys=true" "$WORK/flags/reskeys-reject.log"
-  check_true "ilc-flags: Csharpc.Sdk -p:UseSystemResourceKeys=true fails with explicit diagnostic" "$?"
+      -p:UseSystemResourceKeys=true > "$WORK/flags/reskeys.log" 2>&1; then
+    reskeys_out="$("$WORK/flags/reskeys/bin/Release/net11.0/$RID/ResKeys$EXE_SUFFIX" | tr -d '\r' | paste -sd '|')"
+    [[ "$reskeys_out" == "Arg_NullReferenceException|Argument_ArrayGetInterfaceMap|0" ]]
+    check_true "ilc-flags: Csharpc.Sdk -p:UseSystemResourceKeys=true outputs exact resource keys" "$?" "got '$reskeys_out'"
+  else
+    echo "FAIL ilc-flags: Csharpc.Sdk -p:UseSystemResourceKeys=true build failed"
+    tail -n 30 "$WORK/flags/reskeys.log" | sed 's/^/     /'
+    fail=$((fail + 1))
+  fi
 
   mkdir -p "$WORK/flags/desc/AllLib"
   cat > "$WORK/flags/desc/AllLib/AllLib.csproj" <<'XML'
@@ -1293,6 +1306,38 @@ XML
   ! "$DOTNET" "$CSHARPC_DLL" "$WORK/flags/desc/cli.cs" --descriptor "$WORK/flags/desc/bad.xml" -o "$WORK/flags/desc/bad$EXE_SUFFIX" > "$WORK/flags/cli-bad.log" 2>&1 \
     && grep -q "invalid XML" "$WORK/flags/cli-bad.log"
   check_true "ilc-flags: invalid --descriptor XML fails with explicit diagnostic" "$?"
+
+  cat > "$WORK/flags/desc/subst.cs" <<'CS'
+using System;
+class SubstProg
+{
+    static bool IsDisabled() => true;
+    static int Cookie() => 1;
+    static bool s_flag = true;
+    class DeadBranchType { }
+    static void Main()
+    {
+        if (IsDisabled()) Console.WriteLine(typeof(DeadBranchType).Name);
+        Console.WriteLine($"{IsDisabled()}:{Cookie()}:{s_flag}");
+    }
+}
+CS
+  cat > "$WORK/flags/desc/subst.xml" <<'XML'
+<linker>
+  <type fullname="SubstProg">
+    <method signature="System.Boolean IsDisabled()" body="stub" />
+    <method signature="System.Int32 Cookie()" body="stub" value="99" />
+    <field name="s_flag" value="false" />
+  </type>
+</linker>
+XML
+  "$DOTNET" "$CSHARPC_DLL" "$WORK/flags/desc/subst.cs" --substitution "$WORK/flags/desc/subst.xml" -o "$WORK/flags/desc/subst$EXE_SUFFIX" > "$WORK/flags/cli-subst.log" 2>&1
+  check_true "ilc-flags: standalone CLI --substitution compiles" "$?" "$(tail -5 "$WORK/flags/cli-subst.log")"
+  if [[ -x "$WORK/flags/desc/subst$EXE_SUFFIX" ]]; then
+    subst_out="$("$WORK/flags/desc/subst$EXE_SUFFIX" | tr -d '\r')"
+    [[ "$subst_out" == "False:99:False" ]]
+    check_true "ilc-flags: standalone CLI --substitution output" "$?" "got '$subst_out'"
+  fi
 
   mkdir -p "$WORK/flags/folded/FoldedLib" "$WORK/flags/folded/OtherLib" "$WORK/flags/folded/FoldedApp"
   cat > "$WORK/flags/folded/FoldedLib/FoldedLib.csproj" <<'XML'

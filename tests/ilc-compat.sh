@@ -782,6 +782,94 @@ else
   fail=$((fail + 1))
 fi
 
+# ILLink substitutions via --substitution: embedded ILLink.Substitutions.xml + external overrides, fields, dead catch/finally, and resource removal.
+mkdir -p "$WORK/subst"
+cat > "$WORK/subst/SubstApp.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>SubstApp</AssemblyName>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="ILLink.Substitutions.xml"><LogicalName>ILLink.Substitutions.xml</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="a.txt"><LogicalName>RemovedEmbedded</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="b.txt"><LogicalName>RemovedExternal</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="c.txt"><LogicalName>KeptResource</LogicalName></EmbeddedResource>
+  </ItemGroup>
+</Project>
+XML
+printf 'a' > "$WORK/subst/a.txt"
+printf 'b' > "$WORK/subst/b.txt"
+printf 'c' > "$WORK/subst/c.txt"
+cat > "$WORK/subst/ILLink.Substitutions.xml" <<'XML'
+<linker>
+  <type fullname="SubstTarget">
+    <method signature="System.Boolean IsOn()" body="stub" />
+    <method signature="System.Int32 GetCookie()" body="stub" value="42" />
+    <field name="s_flag" value="false" />
+  </type>
+  <resource name="RemovedEmbedded" action="remove" />
+</linker>
+XML
+cat > "$WORK/subst/ext.xml" <<'XML'
+<linker>
+  <assembly fullname="SubstApp">
+    <type fullname="SubstTarget">
+      <method signature="System.Int32 GetCookie()" body="stub" value="100" />
+    </type>
+    <resource name="RemovedExternal" action="remove" />
+  </assembly>
+</linker>
+XML
+cat > "$WORK/subst/Program.cs" <<'CS'
+using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+
+Console.WriteLine(SubstTarget.Run());
+
+static class SubstTarget
+{
+    static bool IsOn() => true;
+    static int GetCookie() => 7;
+    static bool s_flag = true;
+    class DeadInIf { }
+    class DeadInCatch { }
+    class DeadInFinally { }
+
+    public static string Run()
+    {
+        if (IsOn()) EnsurePresent(typeof(DeadInIf));
+        if (IsOn()) { try { throw null!; } catch (NullReferenceException) { EnsurePresent(typeof(DeadInCatch)); } }
+        try { } finally { if (IsOn()) EnsurePresent(typeof(DeadInFinally)); }
+        if (s_flag) EnsurePresent(typeof(DeadInIf));
+        bool anyDead = HasNested(typeof(SubstTarget), "DeadInIf")
+            || HasNested(typeof(SubstTarget), "DeadInCatch")
+            || HasNested(typeof(SubstTarget), "DeadInFinally");
+        string res = string.Join(",", Assembly.GetExecutingAssembly().GetManifestResourceNames());
+        return $"{IsOn()}:{GetCookie()}:{s_flag}:{anyDead}:{res}";
+    }
+
+    static bool HasNested(Type t, string name) => t.GetNestedType(name, BindingFlags.NonPublic) != null;
+
+    static void EnsurePresent([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type t) => _ = t.GetConstructors().Length;
+}
+CS
+if "$DOTNET" build "$WORK/subst/SubstApp.csproj" -c Release -v quiet -nologo > "$WORK/subst.log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/subst/obj/Release/net11.0/SubstApp.dll" \
+        --substitution:"$WORK/subst/ext.xml" \
+        -o:"$WORK/subst/SubstApp$EXE_SUFFIX" --emit:exe > "$WORK/subst.log" 2>&1 \
+   && [[ "$("$WORK/subst/SubstApp$EXE_SUFFIX" | tr -d '\r')" == "False:100:False:False:KeptResource" ]]; then
+  echo "PASS ilc --substitution folds stubs/fields, prunes dead branches/handlers, strips resources, and applies overrides"
+  pass=$((pass + 1))
+else
+  echo "FAIL ilc --substitution"
+  sed 's/^/     /' "$WORK/subst.log" | head -20
+  fail=$((fail + 1))
+fi
+
 # Additional diagnostics for --feature, --method-layout, --order, --descriptor, and --substitution.
 check_fail "diagnostic: --feature invalid bool" "expected --feature:Key=true|false" \
   "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --feature:Foo=bar -o:"$WORK/bad.o"
@@ -796,8 +884,9 @@ check_fail "diagnostic: --substitution missing file" "not found" \
 printf '<linker/>\n' > "$WORK/empty.xml"
 check_fail "diagnostic: --descriptor unsupported" "not supported by csharpc yet" \
   "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --descriptor:"$WORK/empty.xml" -o:"$WORK/bad.o"
-check_fail "diagnostic: --substitution unsupported" "not supported by csharpc yet" \
-  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --substitution:"$WORK/empty.xml" -o:"$WORK/bad.o"
+printf '<linker\n' > "$WORK/bad-subst.xml"
+check_fail "diagnostic: --substitution invalid XML" "invalid XML" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --substitution:"$WORK/bad-subst.xml" -o:"$WORK/bad.o"
 if [[ $HOST_OS != windows ]]; then
   check_fail "diagnostic: --order with --emit obj unsupported" "not supported by csharpc yet" \
     "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --order:"$WORK/ord/order.txt" -o:"$WORK/bad-ord.o"

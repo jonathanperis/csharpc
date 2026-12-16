@@ -420,8 +420,12 @@ public sealed partial class FunctionCodeGen
         PreallocateCapturedArrays(graph, state);
         FindArrayEnumerators(graph, state.ArrayEnumerators);
 
+        var reachableSourceBlocks = _m.HasSubstitutions
+            && graph.Blocks.Any(b => b.ConditionKind != ControlFlowConditionKind.None && TryFoldSourceCondition(b.BranchValue, out _))
+            ? ReachableSourceBlocks(graph) : null;
         foreach (var block in graph.Blocks)
-            if (block is { Kind: BasicBlockKind.Block, IsReachable: true } && !InFilter(block)) // filters: functions of their own
+            if (block is { Kind: BasicBlockKind.Block, IsReachable: true } && !InFilter(block)
+                && (reachableSourceBlocks is null || reachableSourceBlocks.Contains(block))) // filters: functions of their own
                 state.Blocks[block] = _b.AppendBlock(_fn.Fn, $"bb{block.Ordinal}");
 
         EnterFunctionScope();
@@ -653,10 +657,131 @@ public sealed partial class FunctionCodeGen
         return _cfg.Exit;
     }
 
+    private HashSet<BasicBlock> ReachableSourceBlocks(ControlFlowGraph graph)
+    {
+        var reachable = new HashSet<BasicBlock>();
+        var queue = new Queue<BasicBlock>();
+        var reachedHandlers = new HashSet<ControlFlowRegion>();
+
+        void Visit(BasicBlock? bb)
+        {
+            if (bb is { Kind: BasicBlockKind.Block, IsReachable: true } && reachable.Add(bb))
+                queue.Enqueue(bb);
+        }
+
+        void VisitOrdinal(int ordinal)
+        {
+            if ((uint)ordinal < (uint)graph.Blocks.Length)
+                Visit(graph.Blocks[ordinal]);
+        }
+
+        if (graph.Blocks.Length == 0) return reachable;
+        Visit(graph.Blocks[0].FallThroughSuccessor?.Destination);
+        while (queue.TryDequeue(out var bb))
+        {
+            for (var r = bb.EnclosingRegion; r is not null; r = r.EnclosingRegion)
+            {
+                if (r.Kind != ControlFlowRegionKind.Try || r.EnclosingRegion is not { Kind: ControlFlowRegionKind.TryAndCatch or ControlFlowRegionKind.TryAndFinally } parent
+                    || !reachedHandlers.Add(parent))
+                    continue;
+                foreach (var h in parent.NestedRegions)
+                {
+                    if (h.Kind is ControlFlowRegionKind.Catch or ControlFlowRegionKind.Finally)
+                        VisitOrdinal(h.FirstBlockOrdinal);
+                    else if (h.Kind == ControlFlowRegionKind.FilterAndHandler)
+                        foreach (var sub in h.NestedRegions)
+                            if (sub.Kind is ControlFlowRegionKind.Filter or ControlFlowRegionKind.Catch)
+                                VisitOrdinal(sub.FirstBlockOrdinal);
+                }
+            }
+            if (bb.ConditionKind != ControlFlowConditionKind.None && TryFoldSourceCondition(bb.BranchValue, out var cond))
+            {
+                var taken = (bb.ConditionKind == ControlFlowConditionKind.WhenTrue) == cond ? bb.ConditionalSuccessor : bb.FallThroughSuccessor;
+                Visit(taken?.Destination);
+            }
+            else
+            {
+                Visit(bb.ConditionalSuccessor?.Destination);
+                Visit(bb.FallThroughSuccessor?.Destination);
+            }
+        }
+        return reachable;
+    }
+
+    private bool TryFoldSourceCondition(IOperation? op, out bool result)
+    {
+        if (TryConstantSourceInt32(op, out var value))
+        {
+            result = value != 0;
+            return true;
+        }
+        result = false;
+        return false;
+    }
+
+    private bool TryConstantSourceInt32(IOperation? op, out int value)
+    {
+        value = 0;
+        if (op is null) return false;
+        if (op.ConstantValue.HasValue && TryBoxedInt32(op.ConstantValue.Value, out value)) return true;
+        switch (op)
+        {
+            case IConversionOperation c when c.Conversion.IsImplicit && c.Type?.SpecialType is SpecialType.System_Int32 or SpecialType.System_Boolean:
+                return TryConstantSourceInt32(c.Operand, out value);
+            case IInvocationOperation { Instance: null, Arguments.IsEmpty: true } inv:
+                var target = S(inv.TargetMethod);
+                if (!IsCheckedFeatureGuard(target) && FeatureSwitchValue(target) is { } fs) { value = fs ? 1 : 0; return true; }
+                if (_m.SubstitutedIntStub(target) is { } iv) { value = iv; return true; }
+                return false;
+            case IFieldReferenceOperation { Field.IsStatic: true } f:
+                return _m.TryGetSubstitutedFieldInt32(f.Field, out value);
+            case IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } u when TryConstantSourceInt32(u.Operand, out var operand):
+                value = operand == 0 ? 1 : 0;
+                return true;
+            case IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan
+                or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual } bin
+                when TryConstantSourceInt32(bin.LeftOperand, out var l) && TryConstantSourceInt32(bin.RightOperand, out var r):
+                value = (bin.OperatorKind switch
+                {
+                    BinaryOperatorKind.Equals => l == r,
+                    BinaryOperatorKind.NotEquals => l != r,
+                    BinaryOperatorKind.LessThan => l < r,
+                    BinaryOperatorKind.LessThanOrEqual => l <= r,
+                    BinaryOperatorKind.GreaterThan => l > r,
+                    _ => l >= r,
+                }) ? 1 : 0;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryBoxedInt32(object? boxed, out int value)
+    {
+        switch (boxed)
+        {
+            case bool b: value = b ? 1 : 0; return true;
+            case int i: value = i; return true;
+            case sbyte sb: value = sb; return true;
+            case byte by: value = by; return true;
+            case short s: value = s; return true;
+            case ushort us: value = us; return true;
+            case char c: value = c; return true;
+            default: value = 0; return false;
+        }
+    }
+
     private void EmitTerminator(BasicBlock block)
     {
         if (block.ConditionKind != ControlFlowConditionKind.None)
         {
+            if (_m.HasSubstitutions && TryFoldSourceCondition(block.BranchValue, out var constCond))
+            {
+                var taken = (block.ConditionKind == ControlFlowConditionKind.WhenTrue) == constCond
+                    ? block.ConditionalSuccessor! : block.FallThroughSuccessor!;
+                _b.Br(Target(taken));
+                return;
+            }
             var condition = EmitValue(block.BranchValue!);
             var whenCondition = Target(block.ConditionalSuccessor!);
             var otherwise = Target(block.FallThroughSuccessor!);

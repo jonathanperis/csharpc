@@ -121,6 +121,24 @@ public sealed partial class ModuleCodeGen
     private void FinishNestedTypes()
     {
         if (_nestedTypesFunction is not { } lowered) return;
+        if (TrimmedReflection)
+        {
+            var annotatedOwners = new HashSet<INamedTypeSymbol>(_nestedTypes.Keys, SymbolEqualityComparer.Default);
+            foreach (var (_, described) in _typeMts.ToArray())
+            {
+                if (described is not INamedTypeSymbol { ContainingType: { IsGenericType: false } owner, IsGenericType: false, TypeKind: not TypeKind.Error } nested
+                    || TypeSubstitution.IsOpen(nested))
+                    continue;
+                // Keep descriptor- or [DAM]-annotated owners scoped to their explicitly kept nested types;
+                // for other owners under TrimmedReflection, surviving nested types remain discoverable.
+                if (annotatedOwners.Contains(owner) || _descriptorPartialTypes.Contains(owner))
+                    continue;
+                if (!_nestedTypes.TryGetValue(owner, out var kept))
+                    _nestedTypes[owner] = kept = [];
+                if (!kept.Contains(nested, SymbolEqualityComparer.Default))
+                    kept.Add(nested);
+            }
+        }
         var fn = lowered.Fn;
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(fn, "entry"));
@@ -128,16 +146,19 @@ public sealed partial class ModuleCodeGen
         var target = b.Load(Llvm.Ptr, b.InBoundsGep(Llvm.Ptr, fn.Param(0), [Llvm.ConstInt(Llvm.I64, 1)]));
         foreach (var (owner, kept) in _nestedTypes)
         {
-            LLVMValueRef ownerTable;
-            try { ownerTable = MetadataMethodTable(owner); }
-            catch (CompileError) { continue; }
-            LLVMValueRef List(bool isPublic)
+            LLVMValueRef ownerTable, publicList, nonPublicList;
+            try
             {
-                LLVMValueRef[] entries = [.. kept.Where(n => n.DeclaredAccessibility == Accessibility.Public == isPublic).Select(n => MetadataMethodTable(n)), LlvmContext.Null(Llvm.Ptr)];
-                var init = LlvmContext.ConstArray(Llvm.Ptr, entries);
-                return Module.AddGlobal("csharpc.nestedtypes.list", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+                ownerTable = MetadataMethodTable(owner);
+                LLVMValueRef List(bool isPublic)
+                {
+                    LLVMValueRef[] entries = [.. kept.Where(n => n.DeclaredAccessibility == Accessibility.Public == isPublic).Select(n => MetadataMethodTable(n)), LlvmContext.Null(Llvm.Ptr)];
+                    var init = LlvmContext.ConstArray(Llvm.Ptr, entries);
+                    return Module.AddGlobal("csharpc.nestedtypes.list", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+                }
+                (publicList, nonPublicList) = (List(true), List(false));
             }
-            var (publicList, nonPublicList) = (List(true), List(false));
+            catch (CompileError) { continue; }
             var hit = b.AppendBlock(fn, "nested.hit");
             var next = b.AppendBlock(fn, "nested.next");
             b.CondBr(b.ICmp(LLVMIntPredicate.EQ, target, ownerTable), hit, next);
