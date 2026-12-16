@@ -285,14 +285,19 @@ public sealed partial class ModuleCodeGen
             _runtimeClassInits.Add((mt, init));
             added = true;
         }
+        if (added) ClassInitSlowDesc();
         return added;
     }
 
     private void FinishClassInitTable()
     {
         if (_classInitTable.IsNull) return;
-        EnsureClassInitTableTypes();
         var recordType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+        if (_runtimeClassInits.Count == 0)
+        {
+            Native.LLVMSetInitializer(_classInitTable, Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, 0), LlvmContext.Null(Llvm.Ptr)));
+            return;
+        }
         var slowDesc = ClassInitSlowDesc().Fn;
         var seen = new HashSet<nint>();
         var records = new List<LLVMValueRef>();

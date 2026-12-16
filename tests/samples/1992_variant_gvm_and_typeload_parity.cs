@@ -57,6 +57,17 @@ class Program
     public class ParamElem { }
     public static int SignatureProbe(ParamBox box, ParamElem[] elems) => box.V + elems.Length;
 
+    // 4. Dynamic RuntimeHelpers.RunClassConstructor(type.TypeHandle) for types with and without .cctor.
+    class NoCctor { }
+    class WithCctor
+    {
+        public static int Runs;
+        static WithCctor() => Runs++;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void RunCctorDynamic(Type t) => RuntimeHelpers.RunClassConstructor(t.TypeHandle);
+
     static void Main()
     {
         // Variant generic interface virtual methods
@@ -113,5 +124,11 @@ class Program
         Guid? someGuid = new Guid(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
         var boxedGuid = (Guid)RuntimeHelpers.Box(ref Unsafe.As<Guid?, byte>(ref someGuid), typeof(Guid?).TypeHandle);
         Console.WriteLine($"nullableGuid={boxedGuid}");
+
+        // Dynamic RuntimeHelpers.RunClassConstructor(type.TypeHandle)
+        RunCctorDynamic(typeof(NoCctor));
+        RunCctorDynamic(typeof(WithCctor));
+        RunCctorDynamic(typeof(WithCctor));
+        Console.WriteLine($"cctorRuns={WithCctor.Runs}");
     }
 }

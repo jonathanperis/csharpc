@@ -503,7 +503,6 @@ public sealed partial class ModuleCodeGen
     private void FinishArrayInitTable()
     {
         if (_arrayInitTable.IsNull) return;
-        EnsureArrayInitMethods();
         var recordType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32);
         var records = new List<LLVMValueRef>();
         foreach (var (arrayMt, st) in _arrayInitCandidates)
