@@ -8,6 +8,10 @@ FCE #4: sameDomain=True msg=edi-msg
 FCE #5: sameDomain=True msg=edi-msg
 after edi msg=edi-msg fceCount=5
 after unsubscribe fceCount=5
+throwingHandler saw=outer-trigger
+throwingHandler saw=escaped-from-fce
+downstreamHandler saw=escaped-from-fce
+downstreamHandler saw=outer-trigger
 escaped fce preserved outer=outer-trigger
 filter trace: hasFilter=True hasParentAfterFilter=True
 filter unwind ok

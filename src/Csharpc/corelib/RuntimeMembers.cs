@@ -409,9 +409,13 @@ namespace CsharpcCoreLib
             EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> handlers;
             lock (s_firstChanceLock) handlers = s_firstChance;
             if (handlers == null) return;
-            // Exceptions escaping a FirstChanceException handler are ignored while unwinding proceeds.
-            try { handlers(CurrentDomain, new System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs((Exception)exception)); }
-            catch (Exception) { }
+            var args = new System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs((Exception)exception);
+            // Exceptions escaping a FirstChanceException handler are ignored and must not skip later subscribers.
+            foreach (Delegate del in handlers.GetInvocationList())
+            {
+                try { ((EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs>)del)(CurrentDomain, args); }
+                catch (Exception) { }
+            }
         }
 
         // Assemblies are compiled in, so nothing is ever resolved at run time (as under NativeAOT): the handlers are kept and

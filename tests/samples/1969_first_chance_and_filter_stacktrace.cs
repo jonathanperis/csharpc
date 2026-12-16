@@ -52,15 +52,22 @@ static class Program
         catch (InvalidOperationException) { }
         Console.WriteLine("after unsubscribe fceCount=" + fceCount);
 
-        // Handler throwing an uncaught exception does not derail original unwind.
+        // Handler throwing an uncaught exception does not derail original unwind or skip later subscribers.
         EventHandler<FirstChanceExceptionEventArgs> throwingHandler = (_, e) =>
         {
+            Console.WriteLine("throwingHandler saw=" + e.Exception.Message);
             if (e.Exception.Message == "outer-trigger")
                 throw new Exception("escaped-from-fce");
         };
+        EventHandler<FirstChanceExceptionEventArgs> downstreamHandler = (_, e) =>
+        {
+            Console.WriteLine("downstreamHandler saw=" + e.Exception.Message);
+        };
         AppDomain.CurrentDomain.FirstChanceException += throwingHandler;
+        AppDomain.CurrentDomain.FirstChanceException += downstreamHandler;
         try { throw new InvalidOperationException("outer-trigger"); }
         catch (InvalidOperationException ex) { Console.WriteLine("escaped fce preserved outer=" + ex.Message); }
+        AppDomain.CurrentDomain.FirstChanceException -= downstreamHandler;
         AppDomain.CurrentDomain.FirstChanceException -= throwingHandler;
 
         TestFilterStackTraceAndUnwind();

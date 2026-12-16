@@ -1896,6 +1896,40 @@ static bool frame_in_self_module(uintptr_t check_ip, uintptr_t self_base, uintpt
 #endif
 }
 
+#if defined(_WIN32) && defined(__x86_64__)
+EXCEPTION_DISPOSITION csrt_personality(PEXCEPTION_RECORD record, void* frame, PCONTEXT context, PDISPATCHER_CONTEXT dispatch);
+
+// Windows x64 _Unwind_Backtrace walks OS SEH frames (ntdll, libunwind, CRT) whose LSDA slot is a
+// PE SCOPE_TABLE rather than an Itanium DWARF LSDA. Verify via .pdata/.xdata that the frame's
+// exception handler is csrt_personality before lsda_find_site reads its LSDA bytes.
+static bool win32_frame_uses_csrt_personality(uintptr_t check_ip, uintptr_t self_base) {
+    DWORD64 image_base = 0;
+    PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((DWORD64)check_ip, &image_base, NULL);
+    if (!rf || (uintptr_t)image_base != self_base) return false;
+    RUNTIME_FUNCTION cur = *rf;
+    for (int depth = 0; depth < 16; depth++) {
+        if (cur.UnwindData == 0 || (cur.UnwindData & 3u) != 0) return false;
+        const uint8_t* ui = (const uint8_t*)((uintptr_t)image_base + cur.UnwindData);
+        uint8_t version = ui[0] & 7;
+        uint8_t flags = (uint8_t)(ui[0] >> 3);
+        if (version != 1 && version != 2) return false;
+        uint8_t count_of_codes = ui[2];
+        size_t codes_slots = (size_t)((count_of_codes + 1u) & ~1u);
+        const uint8_t* tail = ui + 4 + codes_slots * 2;
+        if (flags & UNW_FLAG_CHAININFO) {
+            memcpy(&cur, tail, sizeof cur);
+            continue;
+        }
+        if ((flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER)) == 0)
+            return false;
+        uint32_t handler_rva = 0;
+        memcpy(&handler_rva, tail, sizeof handler_rva);
+        return handler_rva != 0 && ((uintptr_t)image_base + handler_rva) == (uintptr_t)&csrt_personality;
+    }
+    return false;
+}
+#endif
+
 static _Unwind_Reason_Code capture_walk_frame(struct _Unwind_Context* context, void* parameter) {
     CaptureWalk* walk = parameter;
     int ip_before = 0;
@@ -1912,7 +1946,15 @@ static _Unwind_Reason_Code capture_walk_frame(struct _Unwind_Context* context, v
     uintptr_t diff = (func_start && raw_ip >= func_start) ? (raw_ip - func_start) : 0;
     int32_t nat_off = (func_start && raw_ip >= func_start && diff <= INT32_MAX) ? (int32_t)diff : -1;
 
+    uintptr_t rva = 0;
+    uintptr_t check_ip = (!ip_before && raw_ip > 0) ? raw_ip - 1 : raw_ip;
+    bool in_self = frame_in_self_module(check_ip, walk->self_base, &rva);
+
     if (s_trace) {
+        if (!in_self) return _URC_NO_REASON;
+#if defined(_WIN32) && defined(__x86_64__)
+        if (!win32_frame_uses_csrt_personality(check_ip, walk->self_base)) return _URC_NO_REASON;
+#endif
         LsdaSite lsda;
         if (!lsda_find_site(context, &lsda) || lsda.action == 0) return _URC_NO_REASON;
         const uint8_t* record = lsda.action_table + lsda.action - 1;
@@ -1942,9 +1984,7 @@ static _Unwind_Reason_Code capture_walk_frame(struct _Unwind_Context* context, v
         return _URC_NO_REASON;
     }
 
-    uintptr_t rva = 0;
-    uintptr_t check_ip = (!ip_before && raw_ip > 0) ? raw_ip - 1 : raw_ip;
-    if (!frame_in_self_module(check_ip, walk->self_base, &rva))
+    if (!in_self)
         return walk->count > 0 ? _URC_END_OF_STACK : _URC_NO_REASON;
     csrt_TraceFrame f = {
         .method_idx = -1,
