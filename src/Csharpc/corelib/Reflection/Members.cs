@@ -1167,16 +1167,46 @@ namespace CsharpcCoreLib
         public static MethodInfo GetMethodNameFlags(Type type, string name, BindingFlags flags) => GetMethod(type, name, flags);
 
         /// <summary>
-        /// GetMethod("op_...") on a type with no reflection entry in a program that keeps every type's operators
-        /// (ModuleCodeGen.DescribeDelegateInvokes): the type has none.
+        /// GetMethod("op_...") when the program keeps every operator method (System.Linq.Expressions):
+        /// scan any kept records directly without throwing if non-operator lookups (like int.GetMethod("Parse"))
+        /// created a partial PublicMethods-only reflection entry.
         /// </summary>
-        private static bool NoOperator(Type type, string name) =>
-            name.StartsWith("op_", StringComparison.Ordinal) && CoreIntrinsics.OperatorsKept() && InfoOf(type, "methods") == null;
+        private static bool TryGetKeptOperator(Type type, string name, BindingFlags flags, Type[] types, out MethodInfo result)
+        {
+            result = null;
+            if (!name.StartsWith("op_", StringComparison.Ordinal) || !CoreIntrinsics.OperatorsKept()) return false;
+            byte* info = InfoOf(type, "methods");
+            if (info == null) return true;
+            byte* records = ReflectionRecords.InfoMethods(info);
+            int count = ReflectionRecords.InfoMethodCount(info);
+            bool declaredOnly = (flags & BindingFlags.DeclaredOnly) != 0;
+            StringComparison comparison = (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            MethodInfo found = null;
+            for (int i = 0; i < count; i++)
+            {
+                byte* record = records + i * ReflectionRecords.MethodSize;
+                var attributes = (MethodAttributes)ReflectionRecords.MethodFlags(record);
+                if (!Matches(attributes, flags)) continue;
+                bool inherited = ReflectionRecords.MethodDeclaring(record) != CoreIntrinsics.csrt_type_handle(type);
+                if (inherited && (declaredOnly || ((attributes & MethodAttributes.Static) != 0 && (flags & BindingFlags.FlattenHierarchy) == 0))) continue;
+                var candidate = (MethodInfo)Member(record, false);
+                if (!string.Equals(candidate.Name, name, comparison)) continue;
+                if (types != null)
+                {
+                    if (SameParameterTypes(((RuntimeMethodInfoImpl)(object)candidate).ParametersNoCopy, types)) { result = candidate; return true; }
+                    continue;
+                }
+                if (found != null) throw new AmbiguousMatchException("Ambiguous match found for '" + type + " " + found + "'.");
+                found = candidate;
+            }
+            result = found;
+            return true;
+        }
 
         internal static MethodInfo GetMethod(Type type, string name, BindingFlags flags)
         {
             ArgumentNullException.ThrowIfNull(name);
-            if (NoOperator(type, name)) return null;
+            if (TryGetKeptOperator(type, name, flags, null, out var op)) return op;
             MethodInfo found = null;
             foreach (var m in GetMethods(type, flags))
             {
@@ -1193,7 +1223,7 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(name);
             ArgumentNullException.ThrowIfNull(types);
-            if (NoOperator(type, name)) return null;
+            if (TryGetKeptOperator(type, name, flags, types, out var op)) return op;
             foreach (var m in GetMethods(type, flags))
                 if (string.Equals(m.Name, name, (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) && SameParameterTypes(((RuntimeMethodInfoImpl)(object)m).ParametersNoCopy, types)) return m;
             return null;

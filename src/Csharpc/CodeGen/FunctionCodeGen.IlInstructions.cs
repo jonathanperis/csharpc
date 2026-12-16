@@ -653,7 +653,7 @@ public sealed partial class FunctionCodeGen
                 var length = IlInt(Pop());
                 var length64 = IlToI64(length, signed: true); // native int is 32-bit on wasm32
                 var typeArray = _m.IsDamTypeLocation(S(elementType)) && length.Constant is int len && len is > 0 and <= 16
-                    ? new ITypeSymbol?[len] : null;
+                    ? new IlTypeArray(len) : null;
                 Push(new IlEntry(IlKind.Ref, NewArray(S(elementType), length64), _m.Compilation.CreateArrayTypeSymbol(elementType))
                 {
                     NonNull = true,
@@ -698,7 +698,7 @@ public sealed partial class FunctionCodeGen
                 var index = Pop();
                 var array = Pop();
                 if (array.TypeArray is { } typeArr && index.Constant is int elemIdx && (uint)elemIdx < (uint)typeArr.Length)
-                    typeArr[elemIdx] = IlKnownTypeofValues(value) is [var singleType] ? singleType : null;
+                    typeArr.Record(elemIdx, IlKnownTypeofValues(value));
                 var elementType = IlElementType(op, array, instruction);
                 var address = IlElementAddress(array, index, elementType);
                 var stored = IlTyped(value, elementType);

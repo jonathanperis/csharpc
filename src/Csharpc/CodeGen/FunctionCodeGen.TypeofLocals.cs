@@ -22,31 +22,41 @@ public sealed partial class FunctionCodeGen
     private IReadOnlyList<ITypeSymbol> KnownTypeofValues(IOperation? value) =>
         KnownDataflowTypeofValues(value);
 
+    private readonly HashSet<ILocalSymbol> _visitingTypeofLocals = new(SymbolEqualityComparer.Default);
+
     private IReadOnlyList<ITypeSymbol> TypeofAssignedTo(ILocalSymbol local)
     {
         if (_typeofLocals.TryGetValue(local, out var known)) return known;
-        var types = new List<ITypeSymbol>();
-        void Add(IOperation? value)
+        if (!_visitingTypeofLocals.Add(local)) return [];
+        try
         {
-            foreach (var resolved in KnownDataflowTypeofValues(value))
-                if (!types.Any(x => SymbolEqualityComparer.Default.Equals(x, resolved))) types.Add(resolved);
+            var types = new List<ITypeSymbol>();
+            void Add(IOperation? value)
+            {
+                foreach (var resolved in KnownDataflowTypeofValues(value))
+                    if (!types.Any(x => SymbolEqualityComparer.Default.Equals(x, resolved))) types.Add(resolved);
+            }
+            if (_m.IsDamTypeLocation(local.Type)
+                && local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax declarator
+                && _m.Compilation.ContainsSyntaxTree(declarator.SyntaxTree)) // not the synthesized compilations that bind `dynamic` operations
+            {
+                var model = _m.Compilation.GetSemanticModel(declarator.SyntaxTree);
+                if (declarator.Initializer is { } initializer) Add(model.GetOperation(initializer.Value));
+                // The scope: the enclosing member (top-level statements share the compilation unit).
+                SyntaxNode scope = declarator.Ancestors().FirstOrDefault(n => n is MemberDeclarationSyntax and not GlobalStatementSyntax)
+                    ?? declarator.SyntaxTree.GetRoot();
+                foreach (var assignment in scope.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+                    if (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) && assignment.Left is IdentifierNameSyntax { Identifier.ValueText: var name } && name == local.Name
+                        && model.GetOperation(assignment) is ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } simple
+                        && SymbolEqualityComparer.Default.Equals(target.Local, local))
+                        Add(simple.Value);
+            }
+            return _typeofLocals[local] = types;
         }
-        if (_m.IsDamTypeLocation(local.Type)
-            && local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax declarator
-            && _m.Compilation.ContainsSyntaxTree(declarator.SyntaxTree)) // not the synthesized compilations that bind `dynamic` operations
+        finally
         {
-            var model = _m.Compilation.GetSemanticModel(declarator.SyntaxTree);
-            if (declarator.Initializer is { } initializer) Add(model.GetOperation(initializer.Value));
-            // The scope: the enclosing member (top-level statements share the compilation unit).
-            SyntaxNode scope = declarator.Ancestors().FirstOrDefault(n => n is MemberDeclarationSyntax and not GlobalStatementSyntax)
-                ?? declarator.SyntaxTree.GetRoot();
-            foreach (var assignment in scope.DescendantNodes().OfType<AssignmentExpressionSyntax>())
-                if (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) && assignment.Left is IdentifierNameSyntax { Identifier.ValueText: var name } && name == local.Name
-                    && model.GetOperation(assignment) is ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } simple
-                    && SymbolEqualityComparer.Default.Equals(target.Local, local))
-                    Add(simple.Value);
+            _visitingTypeofLocals.Remove(local);
         }
-        return _typeofLocals[local] = types;
     }
 
     private static bool IsSystemType(ITypeSymbol? type) =>

@@ -293,12 +293,26 @@ public sealed partial class FunctionCodeGen
                     target.Carried ??= new IlEntry?[target.Entry.Count];
                     var baseEntry = expected ?? actual;
                     target.Carried[i] = merged.Count == 1
-                        ? baseEntry with { Symbol = merged[0], CandidateTypes = null, NonNull = (expected?.NonNull ?? false) && actual.NonNull }
+                        ? baseEntry with
+                        {
+                            Symbol = merged[0], CandidateTypes = null,
+                            TypeArray = IlTypeArray.Merge(expected?.TypeArray, actual.TypeArray),
+                            NonNull = (expected?.NonNull ?? false) && actual.NonNull,
+                        }
                         : new IlEntry(baseEntry.Kind, baseEntry.Value, baseEntry.Type)
                         {
                             CandidateTypes = merged,
+                            TypeArray = IlTypeArray.Merge(expected?.TypeArray, actual.TypeArray),
                             NonNull = (expected?.NonNull ?? false) && actual.NonNull,
                         };
+                    continue;
+                }
+                if ((expected?.TypeArray is not null || actual.TypeArray is not null)
+                    && IlTypeArray.Merge(expected?.TypeArray, actual.TypeArray) is { } mergedArray)
+                {
+                    target.Carried ??= new IlEntry?[target.Entry.Count];
+                    var baseEntry = expected ?? actual;
+                    target.Carried[i] = baseEntry with { TypeArray = mergedArray };
                     continue;
                 }
                 if (expected is not null && !Equals(expected.Value.Constant, actual.Constant))

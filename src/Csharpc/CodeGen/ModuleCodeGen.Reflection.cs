@@ -1480,7 +1480,7 @@ public sealed partial class ModuleCodeGen
         foreach (var ctor in real.InstanceConstructors)
         {
             if (ctor.IsImplicitlyDeclared && real.IsValueType) continue; // a struct's default constructor isn't metadata
-            bool keepCtor = name is null && (Wanted(ctor, RiPublicConstructors, RiNonPublicConstructors)
+            bool keepCtor = (name is null or ".ctor") && (Wanted(ctor, RiPublicConstructors, RiNonPublicConstructors)
                 || (addParamlessPublicCtor && ctor.DeclaredAccessibility == Accessibility.Public && ctor.Parameters.IsEmpty && !entry.Listed.Contains(ctor)));
             if (keepCtor && entry.Listed.Add(ctor))
                 entry.Constructors.Add(MethodRecord(ctor, invoker: true));
@@ -1488,7 +1488,7 @@ public sealed partial class ModuleCodeGen
         // The type initializer is a (static, private) constructor in metadata: GetConstructors(Static | NonPublic)
         // and TypeInfo.DeclaredConstructors list it. Not invocable, as in .NET.
         foreach (var cctor in real.StaticConstructors)
-            if (name is null && Wanted(cctor, RiPublicConstructors, RiNonPublicConstructors) && entry.Listed.Add(cctor))
+            if ((name is null or ".cctor") && Wanted(cctor, RiPublicConstructors, RiNonPublicConstructors) && entry.Listed.Add(cctor))
                 entry.Constructors.Add(MethodRecord(cctor, invoker: false));
         if ((added & (RiPublicProperties | RiNonPublicProperties)) != 0) DescribeProperties(entry, real, added, name);
         if ((added & (RiPublicFields | RiNonPublicFields)) != 0) DescribeFields(entry, real, added, name);

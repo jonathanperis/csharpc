@@ -278,7 +278,7 @@ public sealed partial class ModuleCodeGen
         var arrayKey = IdentityKey(array);
         var int32 = Compilation.GetSpecialType(SpecialType.System_Int32);
 
-        if ((added & RiPublicConstructors) != 0 && name is null)
+        if ((added & RiPublicConstructors) != 0 && name is null or ".ctor")
         {
             void AddArrayCtor(int paramCount)
             {
@@ -486,7 +486,7 @@ public sealed partial class ModuleCodeGen
     internal void NoteTypeAttributeDataflow(INamedTypeSymbol type)
     {
         var orig = type.OriginalDefinition;
-        if (CoreLib.IsCoreLib(orig) || IsFrameworkAssemblySymbol(orig) || !_attrDataflowTypes.Add(orig)) return;
+        if (IsCompilerInternalType(orig) || CoreLib.IsCoreLib(orig) || IsFrameworkAssemblySymbol(orig) || !_attrDataflowTypes.Add(orig)) return;
         ApplyDamFromSymbolAttributes(orig, orig.GetAttributes());
         foreach (var member in orig.GetMembers())
             if (member is IFieldSymbol or IPropertySymbol or IEventSymbol)
@@ -522,12 +522,21 @@ public sealed partial class ModuleCodeGen
         WalkType(type);
     }
 
+    internal static bool IsCompilerInternalType(ITypeSymbol type)
+    {
+        for (var cur = type as INamedTypeSymbol; cur is not null; cur = cur.ContainingType)
+            if (!cur.IsAnonymousType && cur.MetadataName.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal))
+                return true;
+        return false;
+    }
+
     internal void NoteReflectionVisibleType(ITypeSymbol type)
     {
-        if (type.TypeKind == TypeKind.Error || type is ITypeParameterSymbol || IsCanonDependent(type)) return;
+        if (type.TypeKind == TypeKind.Error || type is ITypeParameterSymbol || IsCanonDependent(type) || IsCompilerInternalType(type)) return;
         var real = RealType(type);
         if (real is INamedTypeSymbol nr && (nr.IsUnboundGenericType || TypeSubstitution.IsOpen(nr)) && !nr.IsDefinition)
             real = nr.OriginalDefinition;
+        if (IsCompilerInternalType(real)) return;
         if (_reflectionVisibleTypes.Add(real))
         {
             _reflectionVisibleOrder.Add(real);
@@ -574,7 +583,7 @@ public sealed partial class ModuleCodeGen
         foreach (var t in _reflectionVisibleOrder)
         {
             if (t is not INamedTypeSymbol { ContainingType: { } owner, IsGenericType: false } nested || owner.IsGenericType) continue;
-            if (nested.TypeKind == TypeKind.Error || owner.TypeKind == TypeKind.Error) continue;
+            if (nested.TypeKind == TypeKind.Error || owner.TypeKind == TypeKind.Error || IsCompilerInternalType(nested) || IsCompilerInternalType(owner)) continue;
             if (!merged.TryGetValue(owner, out var list)) merged[owner] = list = [];
             if (!list.Contains(nested, SymbolEqualityComparer.Default))
                 list.Add(nested);
@@ -599,6 +608,7 @@ public sealed partial class ModuleCodeGen
         {
             var closed = open.Construct([.. args]);
             NoteDynamicallyAccessedInstantiation(closed);
+            MarkDynamicallyAccessed(closed, DamConstructors);
             var real = RealType(closed);
             _programInstantiatedSet.Add(real);
             NoteReflectionVisibleType(closed);
@@ -683,11 +693,96 @@ public sealed partial class ModuleCodeGen
         if (openType is not INamedTypeSymbol { IsGenericType: true } named) return null;
         var def = named.OriginalDefinition;
         if (argTypes is null || argTypes.Count != def.TypeParameters.Length) return def;
-        foreach (var arg in argTypes)
-            if (arg is null || TypeSubstitution.IsOpen(arg) || arg is ITypeParameterSymbol)
-                return def;
         var nonNullArgs = new ITypeSymbol[argTypes.Count];
-        for (var i = 0; i < argTypes.Count; i++) nonNullArgs[i] = argTypes[i]!;
+        for (var i = 0; i < argTypes.Count; i++)
+        {
+            var arg = argTypes[i];
+            if (arg is null || TypeSubstitution.IsOpen(arg) || arg is ITypeParameterSymbol) return def;
+            nonNullArgs[i] = arg;
+        }
         return IsCanonDependent(def) || nonNullArgs.Any(IsCanonDependent) ? def : def.Construct(nonNullArgs);
+    }
+
+    internal ITypeSymbol? ResolveConstructedResult(ITypeSymbol openType, IlTypeArray? argTypes)
+    {
+        if (openType is not INamedTypeSymbol { IsGenericType: true } named) return null;
+        var def = named.OriginalDefinition;
+        if (argTypes is null || argTypes.Length != def.TypeParameters.Length) return def;
+        var singleArgs = new ITypeSymbol[argTypes.Length];
+        for (var i = 0; i < argTypes.Length; i++)
+        {
+            if (argTypes.HasUnknown[i] || argTypes.Slots[i].Count != 1) return def;
+            var arg = argTypes.Slots[i][0];
+            if (TypeSubstitution.IsOpen(arg) || arg is ITypeParameterSymbol) return def;
+            singleArgs[i] = arg;
+        }
+        return IsCanonDependent(def) || singleArgs.Any(IsCanonDependent) ? def : def.Construct(singleArgs);
+    }
+
+    internal static IReadOnlyList<ITypeSymbol[]>? ExpandTypeArrayCombinations(IlTypeArray? argTypes, Func<ITypeSymbol, ITypeSymbol> substitute)
+    {
+        if (argTypes is null || argTypes.Length == 0 || argTypes.Length > 16) return null;
+        long total = 1;
+        for (var i = 0; i < argTypes.Length; i++)
+        {
+            if (argTypes.HasUnknown[i] || argTypes.Slots[i].Count == 0) return null;
+            total *= argTypes.Slots[i].Count;
+            if (total > 32) return null;
+        }
+        var result = new List<ITypeSymbol[]>((int)total);
+        void Build(int idx, ITypeSymbol[] cur)
+        {
+            if (idx == argTypes.Length) { result.Add((ITypeSymbol[])cur.Clone()); return; }
+            foreach (var raw in argTypes.Slots[idx])
+            {
+                cur[idx] = substitute(raw);
+                Build(idx + 1, cur);
+            }
+        }
+        Build(0, new ITypeSymbol[argTypes.Length]);
+        return result;
+    }
+}
+
+/// <summary>Per-element candidate types stored into a fixed-length <c>Type[]</c> across IL blocks/branches.</summary>
+internal sealed class IlTypeArray(int length)
+{
+    public int Length { get; } = length;
+    public List<ITypeSymbol>[] Slots { get; } = [.. Enumerable.Range(0, length).Select(_ => new List<ITypeSymbol>())];
+    public bool[] HasUnknown { get; } = new bool[length];
+
+    public void Record(int index, IReadOnlyList<ITypeSymbol> types)
+    {
+        if ((uint)index >= (uint)Length) return;
+        if (types.Count == 0) { HasUnknown[index] = true; return; }
+        var slot = Slots[index];
+        foreach (var t in types)
+            if (!slot.Contains(t, SymbolEqualityComparer.Default)) slot.Add(t);
+    }
+
+    public IlTypeArray Clone()
+    {
+        var copy = new IlTypeArray(Length);
+        for (var i = 0; i < Length; i++)
+        {
+            copy.Slots[i].AddRange(Slots[i]);
+            copy.HasUnknown[i] = HasUnknown[i];
+        }
+        return copy;
+    }
+
+    public static IlTypeArray? Merge(IlTypeArray? a, IlTypeArray? b)
+    {
+        if (a is null) return b?.Clone();
+        if (b is null) return a.Clone();
+        if (a.Length != b.Length) return null;
+        var merged = a.Clone();
+        for (var i = 0; i < merged.Length; i++)
+        {
+            merged.HasUnknown[i] |= b.HasUnknown[i];
+            foreach (var t in b.Slots[i])
+                if (!merged.Slots[i].Contains(t, SymbolEqualityComparer.Default)) merged.Slots[i].Add(t);
+        }
+        return merged;
     }
 }

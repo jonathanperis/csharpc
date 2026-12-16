@@ -10,7 +10,7 @@ namespace Csharpc.CodeGen;
 public sealed partial class FunctionCodeGen
 {
     private Dictionary<int, List<ITypeSymbol>>? _ilStoreKnownTypes;
-    private Dictionary<int, ITypeSymbol?[]?>? _ilLocalTypeArrays;
+    private Dictionary<int, IlTypeArray?>? _ilLocalTypeArrays;
     private Dictionary<int, IReadOnlyList<IMethodSymbol>?>? _ilLocalMethods;
     private Dictionary<CaptureId, List<IOperation>>? _flowCapturesById;
 
@@ -284,9 +284,22 @@ public sealed partial class FunctionCodeGen
     private void TrackIlLocalStore(int index, IlEntry value)
     {
         if (value.TypeArray is { } typeArray)
-            (_ilLocalTypeArrays ??= [])[index] = typeArray;
+        {
+            var map = _ilLocalTypeArrays ??= [];
+            if (map.TryGetValue(index, out var existing) && existing is not null)
+            {
+                if (!ReferenceEquals(existing, typeArray))
+                    map[index] = IlTypeArray.Merge(existing, typeArray);
+            }
+            else
+            {
+                map[index] = typeArray.Clone();
+            }
+        }
         else if (_ilLocalTypeArrays is not null && IlLocal(index).Type is IArrayTypeSymbol)
-            _ilLocalTypeArrays[index] = null;
+        {
+            // Keep prior branch TypeArray if another branch overwrites with an unknown array.
+        }
 
         if (value.MethodCandidates is { Count: > 0 } candidates)
             (_ilLocalMethods ??= [])[index] = candidates;
@@ -354,17 +367,16 @@ public sealed partial class FunctionCodeGen
 
         if (method.Name == "MakeGenericType" && method.ContainingType is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
         {
-            ITypeSymbol?[]? rawArgArray = args is [{ TypeArray: { } ta }] ? ta : null;
-            ITypeSymbol[]? concreteArgs = null;
-            if (rawArgArray is { Length: > 0 } && !rawArgArray.Any(a => a is null))
-                concreteArgs = rawArgArray.Select(a => S(a!)).ToArray();
+            IlTypeArray? rawArgArray = args is [{ TypeArray: { } ta }] ? ta : null;
+            var combos = ModuleCodeGen.ExpandTypeArrayCombinations(rawArgArray, S);
 
             if (!reflectedKnown)
             {
                 foreach (var candidate in IlTypeofOperandsOfMethod().Where(t => t is INamedTypeSymbol { IsGenericType: true } open && (open.IsUnboundGenericType || open.IsDefinition)))
                 {
                     NoteReflectedType(method, S(candidate), null, hasBindingFlags, constantFlags);
-                    if (concreteArgs is not null) _m.NoteMakeGenericTypeSite(S(candidate), concreteArgs);
+                    if (combos is not null)
+                        foreach (var combo in combos) _m.NoteMakeGenericTypeSite(S(candidate), combo);
                     else if (S(candidate) is INamedTypeSymbol open) _m.MarkDynamicallyAccessed(open, ModuleCodeGen.DamConstructors);
                 }
             }
@@ -372,7 +384,8 @@ public sealed partial class FunctionCodeGen
             {
                 foreach (var known in receiverTypes)
                 {
-                    if (concreteArgs is not null) _m.NoteMakeGenericTypeSite(S(known), concreteArgs);
+                    if (combos is not null)
+                        foreach (var combo in combos) _m.NoteMakeGenericTypeSite(S(known), combo);
                     else if (S(known) is INamedTypeSymbol open && (open.IsUnboundGenericType || open.IsDefinition))
                         _m.MarkDynamicallyAccessed(open, ModuleCodeGen.DamConstructors);
                 }
@@ -401,12 +414,13 @@ public sealed partial class FunctionCodeGen
 
         if (method is { Name: "MakeGenericMethod", ContainingType.Name: "MethodInfo" or "MethodBase" }
             && receiver is { MethodCandidates: { Count: > 0 } mCands }
-            && args is [{ TypeArray: { } mArgs }] && mArgs.Length > 0 && !mArgs.Any(a => a is null))
+            && args is [{ TypeArray: { } mArgs }]
+            && ModuleCodeGen.ExpandTypeArrayCombinations(mArgs, S) is { } mCombos)
         {
-            var resolvedArgs = mArgs.Select(a => S(a!)).ToArray();
-            foreach (var cand in mCands)
-                if (cand.IsGenericMethod && cand.TypeParameters.Length == resolvedArgs.Length)
-                    _m.NoteMakeGenericMethodSite(S(cand), resolvedArgs);
+            foreach (var combo in mCombos)
+                foreach (var cand in mCands)
+                    if (cand.IsGenericMethod && cand.TypeParameters.Length == combo.Length)
+                        _m.NoteMakeGenericMethodSite(S(cand), combo);
         }
     }
 }

@@ -134,8 +134,15 @@ public sealed partial class ModuleCodeGen
             catch (CompileError) { continue; }
             LLVMValueRef List(bool isPublic)
             {
-                LLVMValueRef[] entries = [.. kept.Where(n => n.DeclaredAccessibility == Accessibility.Public == isPublic).Select(n => MetadataMethodTable(n)), LlvmContext.Null(Llvm.Ptr)];
-                var init = LlvmContext.ConstArray(Llvm.Ptr, entries);
+                var mts = new List<LLVMValueRef>();
+                foreach (var n in kept)
+                {
+                    if (n.DeclaredAccessibility == Accessibility.Public != isPublic || IsCompilerInternalType(n)) continue;
+                    try { mts.Add(MetadataMethodTable(n)); }
+                    catch (CompileError) { }
+                }
+                mts.Add(LlvmContext.Null(Llvm.Ptr));
+                var init = LlvmContext.ConstArray(Llvm.Ptr, [.. mts]);
                 return Module.AddGlobal("csharpc.nestedtypes.list", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
             }
             var (publicList, nonPublicList) = (List(true), List(false));
