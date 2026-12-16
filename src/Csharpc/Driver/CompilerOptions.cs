@@ -63,6 +63,12 @@ public sealed record CompilerOptions
     /// <summary>--exportsfile:&lt;file&gt; (MSBuild ExportsFile): where the list of exported symbols is written (an ELF version script,
     /// an Apple exported-symbols list or a Windows .def), as ILC writes it; the link uses it.</summary>
     public string? ExportsFile { get; set; }
+    /// <summary>--order (MSBuild IlcOrderFile): file listing symbol order for the linked binary.</summary>
+    public string? OrderFile { get; set; }
+    /// <summary>--descriptor (MSBuild TrimmerRootDescriptor): ILLink descriptor XML paths (explicitly rejected if non-empty).</summary>
+    public List<string> Descriptors { get; } = [];
+    /// <summary>--substitution: standalone ILLink substitution XML paths (explicitly rejected).</summary>
+    public List<string> Substitutions { get; } = [];
     /// <summary>--export-unmanaged-entrypoints (MSBuild IlcExportUnmanagedEntrypoints): the exports go into the exports file (null = default).</summary>
     public bool? ExportUnmanagedEntryPoints { get; set; }
     /// <summary>--generateunmanagedentrypoints:&lt;assembly&gt;[,HIDDEN] (MSBuild item UnmanagedEntryPointsAssembly).</summary>
@@ -188,6 +194,7 @@ public sealed record CompilerOptions
           --splitinit            The host provides main (<CustomNativeMain>true</CustomNativeMain>): the program's entry is
                                  int __managed__Main(int argc, char** argv), linked with the host's objects (--native-library)
           --exportsfile:<file>   Write the exported symbols there (version script / exported-symbols list) and link with it
+          --order <file>         Order functions in the output according to a symbol-order file (<IlcOrderFile>)
           --export-unmanaged-entrypoints  List the exports in the exports file (default for a shared library)
           --framework-il <names> Compile these shared-framework assemblies from their IL (comma-separated);
                                  'none' turns off the automatic choice (assemblies the program uses that
@@ -299,6 +306,8 @@ public sealed record CompilerOptions
                 case "--splitinit": o.SplitInit = true; break;
                 case "--exportsfile": o.ExportsFile = Path.GetFullPath(Next()); break;
                 case var _ when a.StartsWith("--exportsfile:", StringComparison.Ordinal): o.ExportsFile = Path.GetFullPath(a["--exportsfile:".Length..]); break;
+                case "--order": o.OrderFile = Path.GetFullPath(Next()); break;
+                case var _ when a.StartsWith("--order:", StringComparison.Ordinal): o.OrderFile = Path.GetFullPath(a["--order:".Length..]); break;
                 case "--export-unmanaged-entrypoints": o.ExportUnmanagedEntryPoints = true; break;
                 case "--generateunmanagedentrypoints": o.UnmanagedEntryPointAssemblies.Add(Next()); break;
                 case var _ when a.StartsWith("--generateunmanagedentrypoints:", StringComparison.Ordinal):

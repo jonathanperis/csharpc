@@ -81,6 +81,8 @@ public sealed class Compiler(CompilerOptions options)
         var linkedShims = lowered.LinkedShims;
         var nativeLinkArguments = lowered.NativeLinkArguments;
         var nativeAssets = lowered.NativeAssets;
+        var assemblyNames = lowered.AssemblyNames;
+        var orderEntries = lowered.OrderEntries;
         // Front-end and lowering state (Roslyn compilations, IL assemblies, ModuleCodeGen) is now out of scope
         // and disposed; collect before LLVM allocates its own peak (#667), when working set is significant.
         if (lowered.ReleaseMemory && Environment.WorkingSet >= MemoryBudget.BudgetBytes() / 3)
@@ -153,6 +155,10 @@ public sealed class Compiler(CompilerOptions options)
             var minMax = NanFolding.KeepMinMaxOrder(module.Ref);
             Phase($"keep {minMax} min/max NaN order(s) (Arm64)");
         }
+        var orderedSymbols = orderEntries.Count > 0
+            ? SymbolOrder.ResolveAndPrepare(module, target, orderEntries, assemblyNames)
+            : [];
+        var sectionPerFunction = orderedSymbols.Count > 0 && !darwin && !windows && !wasm;
         var output = options.OutputPath;
         var tempDir = options.Emit == EmitKind.Exe ? Directory.CreateTempSubdirectory("csharpc-").FullName : null;
         try
@@ -237,6 +243,11 @@ public sealed class Compiler(CompilerOptions options)
                 case EmitKind.LlvmBc: module.WriteBitcode(output); break;
                 case EmitKind.Asm: target.Emit(module, output, LLVMCodeGenFileType.Assembly); break;
                 case EmitKind.Obj:
+                    if (sectionPerFunction)
+                    {
+                        ParallelOptimize.EmitAddrsig(module.Ref);
+                        ParallelOptimize.SectionPerFunction(module.Ref);
+                    }
                     target.Emit(module, output, LLVMCodeGenFileType.Object);
                     var objLinkInputs = toolchain.ObjectLinkRequirements(target.Triple, ShimArchives(linkedShims, target.Triple), nativeLinkArguments);
                     if (objLinkInputs.Count > 0)
@@ -251,7 +262,7 @@ public sealed class Compiler(CompilerOptions options)
                         {
                             objects = prebuiltObjects;
                             if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
-                            else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, prebuiltWeakImports!, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting);
+                            else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, prebuiltWeakImports!, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting, orderedSymbols);
                             Phase("link");
                             break;
                         }
@@ -261,7 +272,7 @@ public sealed class Compiler(CompilerOptions options)
                         // whole-program passes ran above, and one object for a closed world of reflection-based serializers took
                         // the backend past 5 GB at -O0 (325_json_types, #590), where the partitions run in a memory budget.
                         var parallel = !options.Debug
-                            ? ParallelCodegen.TryEmit(module, target, Path.Combine(tempDir!, "program"), options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, lowerCoroutines: deferCoroutines)
+                            ? ParallelCodegen.TryEmit(module, target, Path.Combine(tempDir!, "program"), options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, lowerCoroutines: deferCoroutines, sectionPerFunction: sectionPerFunction)
                             : null;
                         if (parallel is not null) objects = parallel;
                         else
@@ -276,12 +287,17 @@ public sealed class Compiler(CompilerOptions options)
                                 }
                                 Phase("coroutine lowering");
                             }
+                            if (sectionPerFunction)
+                            {
+                                ParallelOptimize.EmitAddrsig(module.Ref);
+                                ParallelOptimize.SectionPerFunction(module.Ref);
+                            }
                             objects = [obj];
                             target.Emit(module, obj, LLVMCodeGenFileType.Object);
                         }
                         Phase(objects.Count > 1 ? $"codegen (LLVM backend, {objects.Count} partitions)" : "codegen (LLVM backend)");
                         if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
-                        else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, weakImports, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting);
+                        else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, weakImports, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting, orderedSymbols);
                         Phase("link");
                     }
                     finally
@@ -327,7 +343,9 @@ public sealed class Compiler(CompilerOptions options)
         SortedSet<string> LinkedShims,
         string[] NativeLinkArguments,
         string[] NativeAssets,
-        bool ReleaseMemory);
+        bool ReleaseMemory,
+        IReadOnlyList<string> OrderEntries,
+        string[] AssemblyNames);
 
     /// <summary>
     /// Runs the front-end (project evaluation, IL loading, Roslyn binding) and CFG/IL -> LLVM IR lowering
@@ -344,6 +362,7 @@ public sealed class Compiler(CompilerOptions options)
         // line's and, for a project, those of every project in the compilation.
         List<string> directPInvokeEntries = [.. options.DirectPInvokes], directPInvokeLists = [.. options.DirectPInvokeLists];
         List<string> nativeLibraries = [.. options.NativeLibraries], nativeSystemLibraries = [.. options.NativeSystemLibraries], linkerArgs = [.. options.LinkerArgs];
+        List<string> descriptors = [.. options.Descriptors];
         if (options.Project is { } project)
         {
             var (projectSettings, root, all) = ProjectLoader.Load(project, options.Configuration, options.Verbose ? Console.Error : null, options.Properties,
@@ -387,6 +406,7 @@ public sealed class Compiler(CompilerOptions options)
                 return null;
             }
             options.DefaultOutputName = root.AssemblyName;
+            options.OrderFile ??= root.OrderFile;
             foreach (var p in all)
             {
                 directPInvokeEntries.AddRange(p.DirectPInvokes);
@@ -394,6 +414,7 @@ public sealed class Compiler(CompilerOptions options)
                 nativeLibraries.AddRange(p.NativeLibraries);
                 nativeSystemLibraries.AddRange(p.NativeSystemLibraries);
                 linkerArgs.AddRange(p.LinkerArgs);
+                descriptors.AddRange(p.TrimmerRootDescriptors);
             }
             settings = projectSettings with
             {
@@ -444,6 +465,8 @@ public sealed class Compiler(CompilerOptions options)
                 var entryPath = Path.GetFullPath(options.Inputs[0]);
                 var fileProps = ProjectLoader.FileBasedProperties(entryPath);
                 string? FileProp(string name) => fileProps.TryGetValue(name, out var v) && v.Length > 0 ? v.Trim() : null;
+                if (options.OrderFile is null && FileProp("IlcOrderFile") is { } fileOrder)
+                    options.OrderFile = Path.GetFullPath(fileOrder, Path.GetDirectoryName(entryPath)!);
                 if (ApplyProjectProperties(Path.GetFileName(entryPath), Path.GetDirectoryName(entryPath)!, triple,
                     FileProp("OptimizationPreference"), FileProp("IlcInstructionSet"), FileProp("StackTraceSupport"),
                     FileProp("StripSymbols"), FileProp("IlcFrameworkNativePath"), FileProp("AutoreleasePoolSupport"),
@@ -472,6 +495,47 @@ public sealed class Compiler(CompilerOptions options)
         {
             exitCode = Fail($"--splitinit (CustomNativeMain) for '{triple}' is not supported by csharpc yet");
             return null;
+        }
+        foreach (var descriptor in descriptors)
+        {
+            if (!File.Exists(descriptor))
+            {
+                exitCode = Fail($"--descriptor: file '{descriptor}' not found");
+                return null;
+            }
+        }
+        if (descriptors.Count > 0)
+        {
+            exitCode = Fail($"--descriptor (TrimmerRootDescriptor, '{Path.GetFileName(descriptors[0])}') is not supported by csharpc yet");
+            return null;
+        }
+        foreach (var substitution in options.Substitutions)
+        {
+            if (!File.Exists(substitution))
+            {
+                exitCode = Fail($"--substitution: file '{substitution}' not found");
+                return null;
+            }
+        }
+        if (options.Substitutions.Count > 0)
+        {
+            exitCode = Fail($"--substitution ('{Path.GetFileName(options.Substitutions[0])}') is not supported by csharpc yet");
+            return null;
+        }
+        IReadOnlyList<string> orderEntries = [];
+        if (options.OrderFile is { } orderFile)
+        {
+            if (wasm)
+            {
+                exitCode = Fail($"--order (IlcOrderFile) for '{triple}' is not supported by csharpc yet");
+                return null;
+            }
+            if (!File.Exists(orderFile))
+            {
+                exitCode = Fail($"--order: file '{orderFile}' not found");
+                return null;
+            }
+            orderEntries = SymbolOrder.ReadEntries(orderFile);
         }
         if (options.RuntimeConfig.Count > 0 && mainProgram is null)
             settings = settings with { RuntimeConfig = MergeRuntimeConfig(settings.RuntimeConfig, options.RuntimeConfig) };
@@ -756,7 +820,9 @@ public sealed class Compiler(CompilerOptions options)
                 linkedShims,
                 nativeLinkArguments,
                 [.. settings.NativeAssets],
-                ReleaseMemory: codegen.Stats.CfgBuilt + codegen.Stats.IlMethods >= 500);
+                ReleaseMemory: codegen.Stats.CfgBuilt + codegen.Stats.IlMethods >= 500,
+                OrderEntries: orderEntries,
+                AssemblyNames: [.. new[] { mainProgram?.Name, compilation.AssemblyName }.Concat(settings.Projects.Select(p => p.AssemblyName)).Concat(il.Assemblies.Select(a => a.Name)).Where(n => !string.IsNullOrEmpty(n)).Distinct(StringComparer.Ordinal)!]);
             // Ownership transfers to the caller; prevent finally from disposing them.
             llvm = null!;
             target = null;

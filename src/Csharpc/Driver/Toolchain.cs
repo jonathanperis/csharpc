@@ -334,7 +334,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// <param name="nativeInputs">The program's own link inputs after those (NativeAOT's NativeLibrary, NativeSystemLibrary and LinkerArg items).</param>
     /// <param name="hosting">A shared library, or an executable with exports (docs/04-runtime.md, "Native hosting").</param>
     public void Link(string triple, IReadOnlyList<string> programObjects, string output, bool runtimeLinkedIn = false, IReadOnlyList<string>? weakImports = null,
-        IReadOnlyList<string>? archives = null, IReadOnlyList<string>? nativeInputs = null, NativeLinkOptions? hosting = null)
+        IReadOnlyList<string>? archives = null, IReadOnlyList<string>? nativeInputs = null, NativeLinkOptions? hosting = null, IReadOnlyList<string>? orderedSymbols = null)
     {
         string[] runtime = [.. runtimeLinkedIn ? [] : RuntimeObjects(triple), .. archives ?? [], .. nativeInputs ?? []];
         string[] sanitize = options.Sanitize is { } list ? [$"-fsanitize={list}"] : [];
@@ -361,7 +361,21 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             string[] installName = hosting?.Shared == true
                 ? ["-Xlinker", "-install_name", "-Xlinker", "@rpath/" + Path.GetFileName(output)]
                 : [];
-            Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. installName, .. programObjects, .. runtime, .. DarwinLinkFlags(), .. AppleShimLinkFlags(archives), .. weak, .. exports, .. exportsFile, .. sanitize, "-o", output]);
+            string? darwinOrderFile = null;
+            try
+            {
+                string[] orderFlags = [];
+                if (orderedSymbols is { Count: > 0 })
+                {
+                    darwinOrderFile = WriteTempOrderFile(orderedSymbols.Select(s => "_" + s));
+                    orderFlags = ["-Xlinker", "-order_file", "-Xlinker", darwinOrderFile];
+                }
+                Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. installName, .. programObjects, .. runtime, .. DarwinLinkFlags(), .. AppleShimLinkFlags(archives), .. weak, .. exports, .. exportsFile, .. orderFlags, .. sanitize, "-o", output]);
+            }
+            finally
+            {
+                if (darwinOrderFile is not null) try { File.Delete(darwinOrderFile); } catch (IOException) { }
+            }
             // DWARF stays in the object files on macOS (the executable only records where): collect it
             // into output.dSYM before the temporary program object is deleted.
             if (options.Debug) Run(Environment.GetEnvironmentVariable("CSHARPC_DSYMUTIL") ?? "dsymutil", [output]);
@@ -394,7 +408,39 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         // ELF --as-needed ignores weak undefined symbols (STB_WEAK), so [DllImport("libm.so.6")] extern_weak
         // P/Invokes would fail to pull DT_NEEDED: libm.so.6 unless -lm is linked unconditionally when weakImports exist.
         string[] libm = weakImports is { Count: > 0 } ? ["-lm"] : ["-Wl,--push-state,--as-needed", "-lm", "-Wl,--pop-state"];
-        Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, .. libm, "-pthread", .. LinkFlags(triple, nativeInputs), .. Hardening.LinkFlags(options.Hardening, SegmentOrderFile(), pie), .. exports, .. exportsFile, .. sanitize, "-o", output]);
+        var segmentOrder = SegmentOrderFile();
+        string? tempOrderFile = null;
+        try
+        {
+            string[] extraOrderFlags = [];
+            if (orderedSymbols is { Count: > 0 })
+            {
+                if (!HasLld)
+                    throw new InvalidOperationException("--order on Linux without lld is not supported by csharpc yet");
+                if (segmentOrder is not null)
+                {
+                    tempOrderFile = WriteTempOrderFile(["csrt_code_start", .. orderedSymbols, "csrt_data_start"]);
+                    segmentOrder = tempOrderFile;
+                }
+                else
+                {
+                    tempOrderFile = WriteTempOrderFile(orderedSymbols);
+                    extraOrderFlags = ["-Xlinker", "--symbol-ordering-file=" + tempOrderFile, "-Wl,--no-warn-symbol-ordering"];
+                }
+            }
+            Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, .. libm, "-pthread", .. LinkFlags(triple, nativeInputs), .. Hardening.LinkFlags(options.Hardening, segmentOrder, pie), .. extraOrderFlags, .. exports, .. exportsFile, .. sanitize, "-o", output]);
+        }
+        finally
+        {
+            if (tempOrderFile is not null) try { File.Delete(tempOrderFile); } catch (IOException) { }
+        }
+    }
+
+    private static string WriteTempOrderFile(IEnumerable<string> symbols)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"csharpc-order-{Environment.ProcessId}-{Guid.NewGuid():N}.txt");
+        File.WriteAllLines(path, symbols);
+        return path;
     }
 
     /// <summary>

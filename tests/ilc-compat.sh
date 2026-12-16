@@ -636,6 +636,111 @@ EOF
 check_fail "diagnostic: circular response file" "circular response file" \
   "$DOTNET" "$CSHARPC_DLL" @"$WORK/cyc-a.rsp"
 
+# --order + --method-layout:explicit reorders emitted functions in native code.
+mkdir -p "$WORK/ord"
+cat > "$WORK/ord/OrderIlc.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>
+XML
+cat > "$WORK/ord/Program.cs" <<'CS'
+using System.Runtime.CompilerServices;
+
+unsafe class Program
+{
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Alpha() => 1;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Beta() => 2;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Gamma() => 3;
+
+    static int Main()
+    {
+        delegate*<int> a = &Alpha, b = &Beta, c = &Gamma;
+        Console.WriteLine($"{(nint)c < (nint)a && (nint)a < (nint)b}:{a() + b() + c()}");
+        return 0;
+    }
+}
+CS
+cat > "$WORK/ord/order.txt" <<'TXT'
+# NativeAOT assembly-qualified and unprefixed symbol ordering
+OrderIlc_Program__Gamma
+Program__Alpha
+OrderIlc_Program__Beta
+TXT
+if "$DOTNET" build "$WORK/ord/OrderIlc.csproj" -c Release -v quiet -nologo > "$WORK/ord.log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ord/obj/Release/net11.0/OrderIlc.dll" \
+        --method-layout:explicit \
+        --order:"$WORK/ord/order.txt" \
+        -o:"$WORK/ord/OrderIlc$EXE_SUFFIX" --emit:exe > "$WORK/ord.log" 2>&1 \
+   && [[ "$("$WORK/ord/OrderIlc$EXE_SUFFIX" | tr -d '\r')" == "True:6" ]]; then
+  echo "PASS ilc --order + --method-layout:explicit reorders native functions"
+  pass=$((pass + 1))
+else
+  echo "FAIL ilc --order + --method-layout:explicit reorders native functions"
+  sed 's/^/     /' "$WORK/ord.log" | head -20
+  fail=$((fail + 1))
+fi
+
+# ServerGarbageCollection / IsServerGC via --runtimeknob:System.GC.Server=true and --runtimeopt:gcServer=1, plus DOTNET_gcServer=0 override.
+mkdir -p "$WORK/gc"
+cat > "$WORK/gc/GcIlc.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+XML
+cat > "$WORK/gc/Program.cs" <<'CS'
+using System.Runtime;
+Console.WriteLine($"{GCSettings.IsServerGC == (Environment.ProcessorCount > 1)}:{GCSettings.IsServerGC}");
+CS
+if "$DOTNET" build "$WORK/gc/GcIlc.csproj" -c Release -v quiet -nologo > "$WORK/gc.log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/gc/obj/Release/net11.0/GcIlc.dll" \
+        --runtimeknob:System.GC.Server=true \
+        -o:"$WORK/gc/GcKnob$EXE_SUFFIX" --emit:exe > "$WORK/gc.log" 2>&1 \
+   && [[ "$("$WORK/gc/GcKnob$EXE_SUFFIX" | tr -d '\r')" == True:* ]] \
+   && [[ "$(DOTNET_gcServer=0 "$WORK/gc/GcKnob$EXE_SUFFIX" | tr -d '\r')" == *:False ]] \
+   && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/gc/obj/Release/net11.0/GcIlc.dll" \
+        --runtimeopt:gcServer=1 \
+        -o:"$WORK/gc/GcOpt$EXE_SUFFIX" --emit:exe > "$WORK/gc.log" 2>&1 \
+   && [[ "$("$WORK/gc/GcOpt$EXE_SUFFIX" | tr -d '\r')" == True:* ]] \
+   && [[ "$(COMPlus_gcServer=0 "$WORK/gc/GcOpt$EXE_SUFFIX" | tr -d '\r')" == *:False ]]; then
+  echo "PASS ilc GCSettings.IsServerGC via --runtimeknob, --runtimeopt:gcServer=1, and env override"
+  pass=$((pass + 1))
+else
+  echo "FAIL ilc GCSettings.IsServerGC via --runtimeknob, --runtimeopt:gcServer=1, and env override"
+  sed 's/^/     /' "$WORK/gc.log" | head -20
+  fail=$((fail + 1))
+fi
+
+# Additional diagnostics for --feature, --method-layout, --order, --descriptor, and --substitution.
+check_fail "diagnostic: --feature invalid bool" "expected --feature:Key=true|false" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --feature:Foo=bar -o:"$WORK/bad.o"
+check_fail "diagnostic: --method-layout invalid" "unknown --method-layout" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --method-layout:bogus -o:"$WORK/bad.o"
+check_fail "diagnostic: --order missing file" "not found" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --order:"$WORK/does-not-exist.order" -o:"$WORK/bad$EXE_SUFFIX" --emit:exe
+check_fail "diagnostic: --descriptor missing file" "not found" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --descriptor:"$WORK/does-not-exist.xml" -o:"$WORK/bad.o"
+check_fail "diagnostic: --substitution missing file" "not found" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --substitution:"$WORK/does-not-exist.xml" -o:"$WORK/bad.o"
+printf '<linker/>\n' > "$WORK/empty.xml"
+check_fail "diagnostic: --descriptor unsupported" "not supported by csharpc yet" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --descriptor:"$WORK/empty.xml" -o:"$WORK/bad.o"
+check_fail "diagnostic: --substitution unsupported" "not supported by csharpc yet" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --substitution:"$WORK/empty.xml" -o:"$WORK/bad.o"
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]
