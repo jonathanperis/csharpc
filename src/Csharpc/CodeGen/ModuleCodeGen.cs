@@ -404,11 +404,13 @@ public sealed partial class ModuleCodeGen
         if (IsPInvoke(method)) return PInvokeStub(method);
         if (IsNestedFunction(method))
         {
+            TrackMethodSpeculation(method);
             if (!_slotReference) NoteReference(method, virtualCall: false);
             return GetNestedFunction(method, TypeSubstitution.Identity);
         }
         if (_functionsByRef.TryGetValue(method, out var fast))
         {
+            TrackMethodSpeculation(fast.Key);
             if (!_slotReference) NoteReference(fast.Key, virtualCall: false);
             return fast.Fn;
         }
@@ -419,6 +421,7 @@ public sealed partial class ModuleCodeGen
         var generic = TypeSubstitution.IsGenericContext(method);
         if (!generic) method = method.OriginalDefinition;
         if (method.PartialDefinitionPart is { } partialDefinition) method = partialDefinition; // one function per partial member
+        TrackMethodSpeculation(method);
         if (!_slotReference) NoteReference(method, virtualCall: false);
         if (_functions.TryGetValue(method, out var existing))
         {
@@ -431,9 +434,18 @@ public sealed partial class ModuleCodeGen
             NoteDynamicallyAccessedInstantiation(method); // (the exact instantiation's [DynamicallyAccessedMembers] arguments, as exact code notes them)
             // (step 4: a static or generic method's canonical body takes its dictionary as a hidden argument; the exact entry passes it.
             // A canonical form reached from another canonical body is that body's own function: the caller passes the dictionary.)
-            var shared = SharedGenericsInfo.NeedsInstantiatingArgument(canonical) && !IsCanonDependentMethod(method)
-                ? InstantiatingStub(method, canonical)
-                : GetFunction(canonical);
+            LoweredFunction shared;
+            if (SharedGenericsInfo.NeedsInstantiatingArgument(canonical) && !IsCanonDependentMethod(method))
+            {
+                shared = InstantiatingStub(method, canonical);
+            }
+            else
+            {
+                var outerCaller = _currentCaller;
+                _currentCaller = method;
+                try { shared = GetFunction(canonical); }
+                finally { _currentCaller = outerCaller; }
+            }
             _functions[method] = shared;
             _functionsByRef[original] = (method, shared);
             return shared;
@@ -1007,6 +1019,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>Ensures (function, substitution) gets lowered; used directly for generic local functions.</summary>
     internal void RequestNested(ClosureFunction function, IMethodSymbol symbol, TypeSubstitution subst)
     {
+        TrackMethodSpeculation(symbol);
         if (_enqueuedNested.Add((function, subst.Key))) _pendingNested.Enqueue((function, symbol, subst));
     }
 

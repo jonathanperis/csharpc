@@ -14,6 +14,7 @@ echoList=List`1:System.Collections.Generic.List`1[System.Int32]
 echoSb=StringBuilder:sb
 instEcho=inst:Int32:7
 pair=Int32/String:10:ok
+promotedType=KeyValuePair`2
 null-arr: ERR ArgumentNullException: Value cannot be null. (Parameter 'methodInstantiation')
 null-elem: ERR ArgumentNullException: Value cannot be null.
 arity: ERR ArgumentException: The type or method has 1 generic parameter(s), but 2 generic argument(s) were provided. A generic argument must be provided for each generic parameter.

@@ -53,7 +53,21 @@ class Box
 {
     public static void NonGeneric() { }
     public static string Echo<T>(T value) => $"{typeof(T).Name}:{value}";
+    public static string TypeName<T>() => typeof(T).Name;
     public string InstanceEcho<T>(T value) => $"inst:{typeof(T).Name}:{value}";
+}
+
+static class PromotedSpec
+{
+    public static Type Reveal<T>(T value) => typeof(KeyValuePair<int, string>);
+}
+
+static class LatePromoter
+{
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Testing deferred typeof promotion")]
+    public static Type Stage1() => (Type)typeof(LatePromoter).GetMethod(nameof(Stage2))!.Invoke(null, null)!;
+
+    public static Type Stage2() => PromotedSpec.Reveal(new Alpha());
 }
 
 class GenericOwner<TOuter>
@@ -83,8 +97,11 @@ class Program
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Testing MakeGenericMethod")]
     [UnconditionalSuppressMessage("Trimming", "IL2055", Justification = "Testing MakeGenericType")]
     [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Testing MakeGenericMethod")]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Testing MakeGenericMethod promotion")]
     static void Main()
     {
+        _ = typeof(PromotedSpec).GetMethod(nameof(PromotedSpec.Reveal));
+        var typeNameDef = typeof(Box).GetMethod(nameof(Box.TypeName))!;
         Register(typeof(IGen<>), typeof(Gen<>));
         Type subService = typeof(IGen<ISub>);
         Console.WriteLine("direct=" + ITarget.Describe<Alpha>());
@@ -113,6 +130,9 @@ class Program
 
         var pairDef = typeof(GenericOwner<int>).GetMethod(nameof(GenericOwner<int>.Pair))!;
         Console.WriteLine("pair=" + pairDef.MakeGenericMethod(typeof(string)).Invoke(null, [10, "ok"]));
+
+        Type promotedType = (Type)typeof(LatePromoter).GetMethod(nameof(LatePromoter.Stage1))!.Invoke(null, null)!;
+        Console.WriteLine("promotedType=" + typeNameDef.MakeGenericMethod(promotedType).Invoke(null, null));
 
         Check("null-arr", () => echoDef.MakeGenericMethod(null!));
         Check("null-elem", () => echoDef.MakeGenericMethod(new Type[] { null! }));

@@ -320,6 +320,8 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     internal LLVMValueRef MethodDictionary(IMethodSymbol exact, IMethodSymbol canonical)
     {
+        TrackMethodSpeculation(exact);
+        TrackMethodSpeculation(canonical, explicitCaller: exact);
         if (IsCanonDependentMethod(exact))
             throw new CompileError("CSLLVM0004", $"internal error: generic dictionary requested for canonical method '{exact}'", null);
         if (_methodSharedInstances.TryGetValue(exact, out var existing)) return existing.Pending;
@@ -347,32 +349,39 @@ public sealed partial class ModuleCodeGen
     private LoweredFunction InstantiatingStub(IMethodSymbol exact, IMethodSymbol canonical)
     {
         CheckGenericDepth(exact);
-        var body = GetFunction(canonical);
-        var type = FunctionTypeOf(exact);
-        var stub = Module.AddFunction(Mangler.Method(exact), type);
-        var lowered = _functions[exact] = new LoweredFunction(stub, type);
-        _instantiatingStubs.Add((stub, type.Handle, canonical, exact));
-        Native.LLVMSetLinkage(stub, LLVMLinkage.Internal);
-        Llvm.AddFunctionAttribute(stub, "uwtable", 2);
-        Llvm.AddFunctionAttribute(stub, "alwaysinline");
-        using var b = new IrBuilder(Llvm);
-        b.PositionAtEnd(b.AppendBlock(stub, "entry"));
-        LLVMValueRef[] args;
-        if (exact.MethodKind == MethodKind.StaticConstructor)
+        var outerCaller = _currentCaller;
+        _currentCaller = exact;
+        try
         {
-            // Every .cctor takes one ptr (uniform csrt_call_catching_void ABI); forward the exact dictionary directly.
-            args = [MethodDictionary(exact, canonical)];
+            TrackMethodSpeculation(canonical, explicitCaller: exact);
+            var body = GetFunction(canonical);
+            var type = FunctionTypeOf(exact);
+            var stub = Module.AddFunction(Mangler.Method(exact), type);
+            var lowered = _functions[exact] = new LoweredFunction(stub, type);
+            _instantiatingStubs.Add((stub, type.Handle, canonical, exact));
+            Native.LLVMSetLinkage(stub, LLVMLinkage.Internal);
+            Llvm.AddFunctionAttribute(stub, "uwtable", 2);
+            Llvm.AddFunctionAttribute(stub, "alwaysinline");
+            using var b = new IrBuilder(Llvm);
+            b.PositionAtEnd(b.AppendBlock(stub, "entry"));
+            LLVMValueRef[] args;
+            if (exact.MethodKind == MethodKind.StaticConstructor)
+            {
+                // Every .cctor takes one ptr (uniform csrt_call_catching_void ABI); forward the exact dictionary directly.
+                args = [MethodDictionary(exact, canonical)];
+            }
+            else
+            {
+                var count = (int)Native.LLVMCountParams(stub);
+                args = new LLVMValueRef[count + 1];
+                for (var i = 0; i < count; i++) args[i] = stub.Param((uint)i);
+                args[count] = MethodDictionary(exact, canonical);
+            }
+            var result = b.Call(body.Type, body.Fn, args);
+            if (Native.LLVMGetReturnType(type).IsVoid) b.RetVoid(); else b.Ret(result);
+            return lowered;
         }
-        else
-        {
-            var count = (int)Native.LLVMCountParams(stub);
-            args = new LLVMValueRef[count + 1];
-            for (var i = 0; i < count; i++) args[i] = stub.Param((uint)i);
-            args[count] = MethodDictionary(exact, canonical);
-        }
-        var result = b.Call(body.Type, body.Fn, args);
-        if (Native.LLVMGetReturnType(type).IsVoid) b.RetVoid(); else b.Ret(result);
-        return lowered;
+        finally { _currentCaller = outerCaller; }
     }
 
     private readonly Dictionary<string, LLVMValueRef> _dedupGenericDictionaries = new(StringComparer.Ordinal);
@@ -687,11 +696,12 @@ public sealed partial class ModuleCodeGen
                     continue;
                 }
                 var exact = SharedGenericsInfo.Instantiate((ITypeSymbol)canonical, instance.Arguments);
+                IMethodSymbol? programTypeOfCaller = null;
                 var noteProgramTypeOf = kind == SharedHandle.TypeOf
                     && (instance.Method is { } sharedMethod
-                        ? sharedMethod.ContainingType is { } owner && IsProgramType(owner) && !IsSpeculativeGenericMethod(sharedMethod)
+                        ? (programTypeOfCaller = sharedMethod.ContainingType is { } owner && IsProgramType(owner) ? sharedMethod : null) is not null
                         : instance.Layout?.Type is { } ownerType && IsProgramType(ownerType) && !_speculativeInstances.Contains(ownerType));
-                instance.Entries[slot] = SharedEntry(kind, exact, noteProgramTypeOf);
+                instance.Entries[slot] = SharedEntry(kind, exact, noteProgramTypeOf, programTypeOfCaller);
             }
             catch (CompileError error)
             {
@@ -712,7 +722,7 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>The handle exact code would have used for <paramref name="exact"/>: the same calls FunctionCodeGen makes for a known type.</summary>
-    private LLVMValueRef SharedEntry(SharedHandle kind, ITypeSymbol exact, bool noteProgramTypeOf = false)
+    private LLVMValueRef SharedEntry(SharedHandle kind, ITypeSymbol exact, bool noteProgramTypeOf = false, IMethodSymbol? programTypeOfCaller = null)
     {
         // `new C<C<T>>()` in shared code: each exact instantiation's dictionary names a deeper one, and filling it would expand forever.
         // Exact code stops at the depth cutoff when the constructor is requested (CheckGenericDepth); shared code asks for the type
@@ -738,7 +748,7 @@ public sealed partial class ModuleCodeGen
                 catch (CompileError e) when (e.Id != "CSLLVM0004") { return LlvmContext.Null(Llvm.Ptr); }
             case SharedHandle.TypeOf:
                 FunctionCodeGen.NoteTypeObject(this, exact);
-                if (noteProgramTypeOf) NoteProgramTypeOf(exact);
+                if (noteProgramTypeOf) NoteProgramTypeOf(exact, programTypeOfCaller);
                 return TypeMethodTable(exact, null!);
             case SharedHandle.Array:
                 return ArrayMethodTable(exact);

@@ -58,6 +58,9 @@ public sealed partial class ModuleCodeGen
     private readonly List<(LLVMValueRef DefId, LLVMValueRef DefGlobal, List<LLVMValueRef> ArgMts, LLVMValueRef ClosedId, LLVMValueRef ClosedGlobal)> _genericMethods = [];
     private readonly HashSet<ITypeSymbol> _programTypeOfs = new(SymbolEqualityComparer.Default);
     private readonly HashSet<IMethodSymbol> _speculativeGenericMethods = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> _nonSpeculativeMethods = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, List<IMethodSymbol>> _speculativeCallees = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, List<ITypeSymbol>> _deferredSpeculativeTypeOfs = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, Dictionary<(string Name, int ParamCount, int GenCount), int>?> _frameworkInterfaceOrder = new(SymbolEqualityComparer.Default);
     // Delegate types the program names (typeof(D)): MethodInfo.CreateDelegate checks a method against their Invoke.
     private readonly HashSet<INamedTypeSymbol> _delegateSignatureTypes = new(SymbolEqualityComparer.Default);
@@ -818,14 +821,57 @@ public sealed partial class ModuleCodeGen
         return any;
     }
 
-    internal void NoteProgramTypeOf(ITypeSymbol type)
+    internal void NoteProgramTypeOf(ITypeSymbol type, IMethodSymbol? sourceMethod = null)
     {
         if (type is ITypeParameterSymbol || TypeSubstitution.IsOpen(type) || IsCanonDependent(type) || type.TypeKind == TypeKind.Error) return;
-        _programTypeOfs.Add(RealType(type));
+        var real = RealType(type);
+        if (sourceMethod is not null && _speculativeGenericMethods.Contains(sourceMethod))
+        {
+            if (!_deferredSpeculativeTypeOfs.TryGetValue(sourceMethod, out var list))
+                _deferredSpeculativeTypeOfs[sourceMethod] = list = [];
+            list.Add(real);
+            return;
+        }
+        _programTypeOfs.Add(real);
     }
 
-    internal bool IsSpeculativeGenericMethod(IMethodSymbol? method) =>
-        method is not null && _speculativeGenericMethods.Contains(method);
+    internal void PromoteNonSpeculative(IMethodSymbol root)
+    {
+        if (!_nonSpeculativeMethods.Add(root)) return;
+        var queue = new Queue<IMethodSymbol>();
+        queue.Enqueue(root);
+        while (queue.TryDequeue(out var m))
+        {
+            _speculativeGenericMethods.Remove(m);
+            if (_deferredSpeculativeTypeOfs.Remove(m, out var deferred))
+                foreach (var t in deferred) _programTypeOfs.Add(t);
+            if (_speculativeCallees.Remove(m, out var callees))
+                foreach (var c in callees)
+                    if (_nonSpeculativeMethods.Add(c)) queue.Enqueue(c);
+        }
+    }
+
+    internal void TrackMethodSpeculation(IMethodSymbol callee, IMethodSymbol? explicitCaller = null)
+    {
+        var caller = explicitCaller ?? _currentCaller;
+        if (caller is not null && _speculativeGenericMethods.Contains(caller))
+        {
+            if (!_nonSpeculativeMethods.Contains(callee))
+            {
+                _speculativeGenericMethods.Add(callee);
+                if (!SymbolEqualityComparer.Default.Equals(caller, callee))
+                {
+                    if (!_speculativeCallees.TryGetValue(caller, out var list))
+                        _speculativeCallees[caller] = list = [];
+                    list.Add(callee);
+                }
+            }
+        }
+        else
+        {
+            PromoteNonSpeculative(callee);
+        }
+    }
 
     private bool IsSpeculativeGenericCandidate(ITypeSymbol candidate)
     {
@@ -897,7 +943,8 @@ public sealed partial class ModuleCodeGen
             {
                 var argMts = args.Select(a => MetadataMethodTable(a)).ToList();
                 var defGlobal = DeferredMethodRecordGlobal(def);
-                if (speculative && !_functions.ContainsKey(closed)) _speculativeGenericMethods.Add(closed);
+                if (speculative && !_nonSpeculativeMethods.Contains(closed) && !_functions.ContainsKey(closed))
+                    _speculativeGenericMethods.Add(closed);
                 var closedGlobal = DeferredMethodRecordGlobal(closed);
                 _genericMethods.Add((MemberIdentity(def), defGlobal, argMts, MemberIdentity(closed), closedGlobal));
                 any = true;
