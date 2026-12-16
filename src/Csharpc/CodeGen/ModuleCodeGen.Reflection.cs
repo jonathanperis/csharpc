@@ -46,7 +46,7 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<INamedTypeSymbol, List<(INamedTypeSymbol Implementation, int Kinds)>> _openGenericPairs = new(SymbolEqualityComparer.Default);
     private int _closedServicesScanned;
     private LLVMValueRef _reflectionTable, _delegateMethodTable, _virtualDelegateMethodTable, _delegateSignatureTable, _defaultMemberTable, _interfaceMapTable, _genericMethodTable;
-    private int _interfaceMapsScanned, _valueTypeOpenScanned, _genericMethodTypesScanned, _genericMethodFunctionsScanned;
+    private int _interfaceMapsScanned, _valueTypeOpenScanned, _genericMethodTypesScanned, _genericMethodFunctionsScanned, _genericMethodProgramTypeOfsScanned, _genericMethodRootsScanned, _genericMethodInstantiatedScanned;
     private readonly HashSet<(nint TargetMt, nint IfaceMt)> _interfaceMapSeen = [];
     private readonly List<(LLVMValueRef TargetMt, LLVMValueRef IfaceMt, List<LLVMValueRef> IfaceMethods, List<LLVMValueRef> TargetMethods)> _interfaceMaps = [];
     private readonly Dictionary<IMethodSymbol, (LLVMValueRef Global, MethodRecordData Record)> _deferredMethodGlobals = new(SymbolEqualityComparer.Default);
@@ -56,6 +56,8 @@ public sealed partial class ModuleCodeGen
     private readonly HashSet<IMethodSymbol> _genericMethodDefsClosed = new(SymbolEqualityComparer.Default);
     private readonly HashSet<(IMethodSymbol Def, IMethodSymbol Closed)> _genericMethodKeys = new(new GenericMethodKeyComparer());
     private readonly List<(LLVMValueRef DefId, LLVMValueRef DefGlobal, List<LLVMValueRef> ArgMts, LLVMValueRef ClosedId, LLVMValueRef ClosedGlobal)> _genericMethods = [];
+    private readonly HashSet<ITypeSymbol> _programTypeOfs = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> _speculativeGenericMethods = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, Dictionary<(string Name, int ParamCount, int GenCount), int>?> _frameworkInterfaceOrder = new(SymbolEqualityComparer.Default);
     // Delegate types the program names (typeof(D)): MethodInfo.CreateDelegate checks a method against their Invoke.
     private readonly HashSet<INamedTypeSymbol> _delegateSignatureTypes = new(SymbolEqualityComparer.Default);
@@ -816,6 +818,46 @@ public sealed partial class ModuleCodeGen
         return any;
     }
 
+    internal void NoteProgramTypeOf(ITypeSymbol type)
+    {
+        if (type is ITypeParameterSymbol || TypeSubstitution.IsOpen(type) || IsCanonDependent(type) || type.TypeKind == TypeKind.Error) return;
+        _programTypeOfs.Add(RealType(type));
+    }
+
+    internal bool IsSpeculativeGenericMethod(IMethodSymbol? method) =>
+        method is not null && _speculativeGenericMethods.Contains(method);
+
+    private bool IsSpeculativeGenericCandidate(ITypeSymbol candidate)
+    {
+        if (candidate is not INamedTypeSymbol nc) return true;
+        if (!nc.IsAnonymousType && nc.MetadataName.StartsWith("<", StringComparison.Ordinal)) return false;
+        var mapped = CoreLib.Map(nc);
+        var mc = mapped as INamedTypeSymbol ?? nc;
+        if (mc.TypeKind == TypeKind.Class && mc.SpecialType == SpecialType.None && !IsUserType(mc) && !IsLibraryException(mc))
+        {
+            var ns = mc.ContainingNamespace?.ToDisplayString() ?? "";
+            return ns switch
+            {
+                "System" => mc.MetadataName is "Type" or "RuntimeType" or "Delegate" or "MulticastDelegate" or "Array" or "ValueType" or "Enum" or "Exception" or "Attribute" or "DBNull",
+                "System.Reflection" => true,
+                "System.Threading" => mc.MetadataName is "Thread" or "Lock" or "WaitHandle" or "EventWaitHandle" or "ManualResetEvent" or "AutoResetEvent" or "Mutex" or "Semaphore" or "CancellationTokenSource",
+                "System.Threading.Tasks" => mc.MetadataName is "Task" or "Task`1",
+                _ => false,
+            };
+        }
+        return true;
+    }
+
+    private bool IsEligibleSpeculativeArgument(ITypeSymbol candidate, ITypeSymbol rawCandidate)
+    {
+        if (ReflectionNestingDepth(candidate) > 2 || !IsSpeculativeGenericCandidate(candidate)) return false;
+        return candidate.SpecialType != SpecialType.None
+            || (candidate is INamedTypeSymbol pn && IsProgramType(pn))
+            || _programTypeOfs.Contains(candidate)
+            || _reflectionRoots.Contains(candidate) || (!ReferenceEquals(candidate, rawCandidate) && _reflectionRoots.Contains(rawCandidate))
+            || _programInstantiatedSet.Contains(candidate);
+    }
+
     private bool CloseGenericMethods()
     {
         if (_genericMethodDefinitions.Count == 0) return false;
@@ -836,12 +878,18 @@ public sealed partial class ModuleCodeGen
 
         var prevTypeCount = _genericMethodTypesScanned;
         var typeCount = _typeMts.Count;
-        var hasNewTypes = typeCount > prevTypeCount;
+        var hasNewProgramRefs = _programTypeOfs.Count > _genericMethodProgramTypeOfsScanned
+            || _reflectionRoots.Count > _genericMethodRootsScanned
+            || _programInstantiatedSet.Count > _genericMethodInstantiatedScanned;
+        var hasNewTypes = typeCount > prevTypeCount || hasNewProgramRefs;
         _genericMethodTypesScanned = typeCount;
+        _genericMethodProgramTypeOfsScanned = _programTypeOfs.Count;
+        _genericMethodRootsScanned = _reflectionRoots.Count;
+        _genericMethodInstantiatedScanned = _programInstantiatedSet.Count;
 
-        void TryAdd(IMethodSymbol def, ImmutableArray<ITypeSymbol> args)
+        void TryAdd(IMethodSymbol def, ImmutableArray<ITypeSymbol> args, bool speculative)
         {
-            if (args.Any(a => ReflectionNestingDepth(a) > 4)) return;
+            if (args.Any(a => ReflectionNestingDepth(a) > (speculative ? 2 : 4))) return;
             if (!SatisfiesConstraints(def.TypeParameters, args)) return;
             var closed = def.Construct([.. args]);
             if (!_genericMethodKeys.Add((def, closed))) return;
@@ -849,6 +897,7 @@ public sealed partial class ModuleCodeGen
             {
                 var argMts = args.Select(a => MetadataMethodTable(a)).ToList();
                 var defGlobal = DeferredMethodRecordGlobal(def);
+                if (speculative && !_functions.ContainsKey(closed)) _speculativeGenericMethods.Add(closed);
                 var closedGlobal = DeferredMethodRecordGlobal(closed);
                 _genericMethods.Add((MemberIdentity(def), defGlobal, argMts, MemberIdentity(closed), closedGlobal));
                 any = true;
@@ -878,53 +927,37 @@ public sealed partial class ModuleCodeGen
                         && SymbolEqualityComparer.Default.Equals(fn.OriginalDefinition, def.OriginalDefinition)
                         && SymbolEqualityComparer.Default.Equals(fn.ContainingType, def.ContainingType)
                         && fn.TypeArguments.Length == arity)
-                        TryAdd(def, fn.TypeArguments);
+                        TryAdd(def, fn.TypeArguments, speculative: false);
             }
             if (!isNewDef && !hasNewTypes) continue;
-
-            bool IsSpeculativeGenericCandidate(ITypeSymbol candidate)
-            {
-                if (candidate is not INamedTypeSymbol nc) return true;
-                if (!nc.IsAnonymousType && nc.MetadataName.StartsWith("<", StringComparison.Ordinal)) return false;
-                var mapped = CoreLib.Map(nc);
-                var mc = mapped as INamedTypeSymbol ?? nc;
-                if (mc.TypeKind == TypeKind.Class && mc.SpecialType == SpecialType.None && !IsUserType(mc) && !IsLibraryException(mc))
-                {
-                    var ns = mc.ContainingNamespace?.ToDisplayString() ?? "";
-                    return ns switch
-                    {
-                        "System" => mc.MetadataName is "Type" or "RuntimeType" or "Delegate" or "MulticastDelegate" or "Array" or "ValueType" or "Enum" or "Exception" or "Attribute" or "DBNull",
-                        "System.Reflection" => true,
-                        "System.Threading" => mc.MetadataName is "Thread" or "Lock" or "WaitHandle" or "EventWaitHandle" or "ManualResetEvent" or "AutoResetEvent" or "Mutex" or "Semaphore" or "CancellationTokenSource",
-                        "System.Threading.Tasks" => mc.MetadataName is "Task" or "Task`1",
-                        _ => false,
-                    };
-                }
-                return true;
-            }
+            if (def.ContainingType is null || !IsProgramType(def.ContainingType)) continue;
 
             if (arity == 1)
             {
-                var startIdx = isNewDef ? 0 : prevTypeCount;
+                var startIdx = (isNewDef || hasNewProgramRefs) ? 0 : prevTypeCount;
                 for (var i = startIdx; i < typeCount; i++)
                 {
-                    if (_typeMts[i].Type is not ITypeSymbol candidate || !IsSpeculativeGenericCandidate(candidate)) continue;
-                    TryAdd(def, [candidate]);
+                    if (_typeMts[i].Type is not ITypeSymbol rawCandidate) continue;
+                    var candidate = RealType(rawCandidate);
+                    if (!IsEligibleSpeculativeArgument(candidate, rawCandidate)) continue;
+                    TryAdd(def, [candidate], speculative: true);
                 }
             }
             else if (arity == 2)
             {
+                var seen = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
                 var candidates = new List<ITypeSymbol>();
                 for (var i = 0; i < typeCount; i++)
                 {
-                    if (_typeMts[i].Type is not ITypeSymbol candidate || !IsSpeculativeGenericCandidate(candidate)) continue;
-                    if (candidate is INamedTypeSymbol nc && CoreLib.IsCoreLib(nc) && nc.SpecialType is SpecialType.None) continue;
-                    candidates.Add(candidate);
+                    if (_typeMts[i].Type is not ITypeSymbol rawCandidate) continue;
+                    var candidate = RealType(rawCandidate);
+                    if (!IsEligibleSpeculativeArgument(candidate, rawCandidate)) continue;
+                    if (seen.Add(candidate)) candidates.Add(candidate);
                 }
                 if (candidates.Count <= 24)
                     foreach (var a0 in candidates)
                         foreach (var a1 in candidates)
-                            TryAdd(def, [a0, a1]);
+                            TryAdd(def, [a0, a1], speculative: true);
             }
         }
         return any;
@@ -1115,8 +1148,9 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>A type of the program's own code: from its sources, or from its assembly when it is given as IL.</summary>
-    private bool IsProgramType(INamedTypeSymbol type) =>
-        type.OriginalDefinition.Locations.Any(l => l.IsInSource) || (MainIl is not null && Il.OwnerOf(type.OriginalDefinition) == MainIl);
+    internal bool IsProgramType(INamedTypeSymbol type) =>
+        !CoreLib.IsCoreLib(type)
+        && (type.OriginalDefinition.Locations.Any(l => l.IsInSource) || (MainIl is not null && Il.OwnerOf(type.OriginalDefinition) == MainIl));
 
     /// <summary>A type of an IL assembly that is neither the program's nor System.Private.CoreLib (a package, the shared framework's libraries): its attributes are in its metadata.</summary>
     private bool IsIlLibraryType(INamedTypeSymbol type) => !IsShadowedIlType(type) && Il.OwnerOf(type.OriginalDefinition) is { IsCoreLib: false };

@@ -687,7 +687,11 @@ public sealed partial class ModuleCodeGen
                     continue;
                 }
                 var exact = SharedGenericsInfo.Instantiate((ITypeSymbol)canonical, instance.Arguments);
-                instance.Entries[slot] = SharedEntry(kind, exact);
+                var noteProgramTypeOf = kind == SharedHandle.TypeOf
+                    && (instance.Method is { } sharedMethod
+                        ? sharedMethod.ContainingType is { } owner && IsProgramType(owner) && !IsSpeculativeGenericMethod(sharedMethod)
+                        : instance.Layout?.Type is { } ownerType && IsProgramType(ownerType) && !_speculativeInstances.Contains(ownerType));
+                instance.Entries[slot] = SharedEntry(kind, exact, noteProgramTypeOf);
             }
             catch (CompileError error)
             {
@@ -708,7 +712,7 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>The handle exact code would have used for <paramref name="exact"/>: the same calls FunctionCodeGen makes for a known type.</summary>
-    private LLVMValueRef SharedEntry(SharedHandle kind, ITypeSymbol exact)
+    private LLVMValueRef SharedEntry(SharedHandle kind, ITypeSymbol exact, bool noteProgramTypeOf = false)
     {
         // `new C<C<T>>()` in shared code: each exact instantiation's dictionary names a deeper one, and filling it would expand forever.
         // Exact code stops at the depth cutoff when the constructor is requested (CheckGenericDepth); shared code asks for the type
@@ -734,6 +738,7 @@ public sealed partial class ModuleCodeGen
                 catch (CompileError e) when (e.Id != "CSLLVM0004") { return LlvmContext.Null(Llvm.Ptr); }
             case SharedHandle.TypeOf:
                 FunctionCodeGen.NoteTypeObject(this, exact);
+                if (noteProgramTypeOf) NoteProgramTypeOf(exact);
                 return TypeMethodTable(exact, null!);
             case SharedHandle.Array:
                 return ArrayMethodTable(exact);

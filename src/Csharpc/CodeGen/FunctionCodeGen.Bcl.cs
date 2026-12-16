@@ -226,6 +226,8 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef TypeObject(ITypeSymbol type, IOperation at)
     {
         NoteTypeObject(_m, type);
+        if (CurrentMethod is { ContainingType: { } owner } caller && _m.IsProgramType(owner) && !_m.IsSpeculativeGenericMethod(caller))
+            _m.NoteProgramTypeOf(type);
         var typeObject = CallRuntime("csrt_type_from_mt", L.Ptr, [L.Ptr], SharedHandleOf(SharedHandle.TypeOf, type) ?? _m.TypeMethodTable(type, at));
         _typeObjectSymbols[typeObject.Handle] = type;
         _eraseIfUnused.Add(typeObject);
