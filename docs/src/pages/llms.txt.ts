@@ -33,7 +33,7 @@ export const GET: APIRoute = async ({ site }) => {
     '- Cold start (Hello World): 2.8 ms (3.8x faster than NativeAOT, 52x faster than .NET 11 JIT)',
     '- Peak RSS memory (Hello World): 1.6 MiB (2.3x less than NativeAOT, 14.5x less than JIT)',
     '- 20 CI microbenchmarks (x86-64 CPU): beats .NET 11 JIT 20/20; beats or ties NativeAOT 16/20 (11-161 KiB vs 1.3-1.6 MiB)',
-    '- TechEmpower ASP.NET Core (456 metrics): 96.5% vs NativeAOT (203 better, 237 ties, 16 worse), 343 ms startup, 15.94 MiB binary, 1.6-11x less RAM',
+    '- TechEmpower ASP.NET Core (456 metrics, M7 done 2026-12-16): 95.6% vs NativeAOT (212 better, 224 ties, 20 worse; 0 errors across 37/37 levels), 631 ms startup (tie vs 669 ms), 15.90 MiB binary, 1.1-5.9x less RAM',
     '- Microsoft compatibility corpus: 247/249 (99.2%) with 0 wrong outputs; 100% pass on 195-program conformance corpus byte-identical to `dotnet run`',
     '- Default ELF hardening (`checksec`): Full RELRO, NX, Canary, and FORTIFY',
     '',

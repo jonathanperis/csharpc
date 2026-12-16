@@ -8,7 +8,7 @@
 | Microsoft corpus (`Compatibility`) | **247 / 249 (99.2 %)** parity (remaining 2 fixed on `main`: `#657`, `#658`) | Median size **286 vs 1,338 KiB** (`237/247` smaller); compile `8.9 vs 6.5 s` |
 | NuGet IL survey (52 pure-IL pkgs) | `#146` closed; major libraries report 0 missing members | `#168` keeps `jmp`, `arglist`, `TypedReference`, `ckfinite` as diagnostics |
 | Roslyn + csharpc IL closure | `IlRoslynHostApp` matches `dotnet run`; self-compile green | Only `Assembly.LoadFrom` diagnostic remains (`4 -> 0` blockers) |
-| ASP.NET Core TechEmpower (`Platform`) | **203 better, 237 ties, 16 worse** of 456 metrics (0 errors) | Start-up `343 vs 551 ms`, size `15.94 vs 16.18 MiB`, `1.6×–11×` lower RSS |
+| ASP.NET Core TechEmpower (`Platform`) | **212 better, 224 ties, 20 worse** of 456 metrics (`0` errors across `37/37` levels; M7 done `2026-12-16`) | Executable `15.90 vs 16.18 MiB`, container `32.19 vs 32.47 MiB`, start-up `631 vs 669 ms` (tie), `1.1×–5.9×` lower run peak RSS |
 
 ## NativeAOT parity
 
@@ -80,10 +80,13 @@ self-compiling `csharpc` (`159,693` IL + `144,969` corelib methods) passes `-O0`
 csharpc handles `<FrameworkReference Include="Microsoft.AspNetCore.App">` (`--framework
 Microsoft.AspNetCore.App`), loading 95 ASP.NET Core assemblies from framework IL
 ([ADR 0013](adr/0013-framework-il.md)) and compiling TechEmpower's unmodified `Platform` entry
-(`benchmarks/techempower/app`, `57d92fb`, `net11.0`) both via `csharpc Platform.dll` and
+(`benchmarks/techempower/app`, `57d92fb`, `net11.0`) via `csharpc Platform.dll`,
 `csharpc Platform.csproj` (with Razor/RazorSlices and `[InterceptsLocation]` config binding,
-`tests/projects/cli/ConfigBinding`). All 7 test types pass `tfb_verify.py` (`pg_stat_statements`) and match
-NativeAOT/JIT transcripts ([06-roadmap.md](06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot)).
+`tests/projects/cli/ConfigBinding`), and `dotnet publish -p:PublishAot=true` via
+`Csharpc.PublishAot.targets` (`#921`, `#927`, `tests/publish-aot.sh platform`). All 7 test types pass
+`tfb_verify.py` (`pg_stat_statements`) and match NativeAOT/JIT transcripts
+([06-roadmap.md](06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot)); `tools/m8-aot-suite/`
+(`#928`) tracks `dotnet/runtime` `NativeAOT` `SmokeTests` parity against NativeAOT.
 
 | Area | Implementation | Verification & explicit diagnostics |
 |---|---|---|
