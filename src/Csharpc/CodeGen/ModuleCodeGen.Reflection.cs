@@ -1892,9 +1892,12 @@ public sealed partial class ModuleCodeGen
             parameters.Add(new ParameterRecordData(p.Name.Length == 0 ? none : CString(p.Name), SignatureType(p.Type), defaultValue, attributes, flags));
         }
         var invokable = invoker
-            && method.Parameters.All(p => p.RefKind == RefKind.None && p.Type is not (IPointerTypeSymbol or IFunctionPointerTypeSymbol) && !p.Type.IsRefLikeType)
-            && method.ReturnType is not (IPointerTypeSymbol or IFunctionPointerTypeSymbol) && !method.ReturnType.IsRefLikeType && method.RefKind == RefKind.None
-            && !method.IsAbstract && !(method.MethodKind == MethodKind.Constructor && method.ContainingType.IsAbstract)
+            && method.Parameters.All(p => IsInvokableType(p.Type))
+            && IsInvokableType(method.ReturnType)
+            && !method.IsAbstract && !method.IsExtern
+            && !(method.MethodKind == MethodKind.Constructor && method.ContainingType.IsAbstract)
+            && !(method.ContainingType.TypeKind == TypeKind.Delegate && method.MethodKind != MethodKind.DelegateInvoke)
+            && ((method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.Runtime) == 0 || method.MethodKind == MethodKind.DelegateInvoke)
             && !TypeSubstitution.IsOpen(method);
         var deferred = invokable && lazy;
         var record = new MethodRecordData
@@ -1929,6 +1932,17 @@ public sealed partial class ModuleCodeGen
         if (deferred || record.OpenPending) _lazyInvokerRecords.Add(record);
         return _methodRecords[method] = record;
     }
+
+    private static bool IsInvokableType(ITypeSymbol type) => !type.IsRefLikeType && !ContainsFunctionPointer(type);
+
+    private static bool ContainsFunctionPointer(ITypeSymbol type) => type switch
+    {
+        IFunctionPointerTypeSymbol => true,
+        IPointerTypeSymbol pointer => ContainsFunctionPointer(pointer.PointedAtType),
+        IArrayTypeSymbol array => ContainsFunctionPointer(array.ElementType),
+        INamedTypeSymbol named => named.TypeArguments.Any(ContainsFunctionPointer),
+        _ => false,
+    };
 
     private static bool MentionsMethodTypeParameter(ITypeSymbol type) => type switch
     {

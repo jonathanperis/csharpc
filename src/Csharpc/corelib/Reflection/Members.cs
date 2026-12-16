@@ -1213,23 +1213,64 @@ namespace CsharpcCoreLib
             int count = arguments == null ? 0 : arguments.Length;
             if (count != parameters.Length) throw new TargetParameterCountException("Parameter count mismatch.");
             object[] checkedArguments = parameters.Length == 0 ? Array.Empty<object>() : new object[parameters.Length];
+            bool hasByRef = false;
             for (int i = 0; i < parameters.Length; i++)
             {
                 object value = arguments[i];
-                Type type = parameters[i].ParameterType;
+                Type parameterType = parameters[i].ParameterType;
+                bool isByRef = parameterType.IsByRef;
+                if (isByRef) hasByRef = true;
+                Type targetType = isByRef ? parameterType.GetElementType() : parameterType;
                 if (value == Type.Missing)
                 {
                     if (!parameters[i].HasDefaultValue) throw new ArgumentException("Missing parameter does not have a default value. (Parameter 'parameters')");
                     value = parameters[i].DefaultValue;
                 }
-                if (value != null && !type.IsInstanceOfType(value) && !IsNullableOf(type, value))
-                    throw new ArgumentException("Object of type '" + value.GetType() + "' cannot be converted to type '" + type + "'.");
+                if (value != null && !FitsReflectionArgument(targetType, isByRef, value))
+                    throw new ArgumentException("Object of type '" + value.GetType() + "' cannot be converted to type '" + parameterType + "'.");
                 checkedArguments[i] = value;
             }
             var call = (delegate*<object, object[], object>)invoker;
-            if ((invokeAttr & BindingFlags.DoNotWrapExceptions) != 0) return call(target, checkedArguments);
-            try { return call(target, checkedArguments); }
-            catch (Exception e) { throw new TargetInvocationException(e); }
+            object result;
+            if ((invokeAttr & BindingFlags.DoNotWrapExceptions) != 0)
+            {
+                result = call(target, checkedArguments);
+            }
+            else
+            {
+                try { result = call(target, checkedArguments); }
+                catch (Exception e) { throw new TargetInvocationException(e); }
+            }
+            if (hasByRef)
+            {
+                for (int i = 0; i < parameters.Length; i++)
+                {
+                    if (parameters[i].ParameterType.IsByRef)
+                        arguments[i] = checkedArguments[i];
+                }
+            }
+            return result;
+        }
+
+        private static bool FitsReflectionArgument(Type targetType, bool isByRef, object value)
+        {
+            if (!isByRef && targetType.IsPointer)
+            {
+                if (value is IntPtr || value is UIntPtr) return true;
+                if (value is PointerImpl ptr)
+                    return targetType.GetElementType() == typeof(void) || targetType.IsAssignableFrom(ptr.PointerType);
+                return false;
+            }
+            return targetType.IsInstanceOfType(value) || IsNullableOf(targetType, value);
+        }
+
+        internal static unsafe void* UnboxPointer(object value)
+        {
+            if (value == null) return null;
+            if (value is PointerImpl ptr) return ptr.RawValue;
+            if (value is IntPtr ip) return (void*)ip;
+            if (value is UIntPtr up) return (void*)up;
+            throw new ArgumentException("Object of type '" + value.GetType() + "' cannot be converted to a pointer.");
         }
 
         private static bool IsNullableOf(Type nullable, object value) =>

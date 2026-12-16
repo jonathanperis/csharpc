@@ -18,6 +18,9 @@ namespace CsharpcCoreLib
             _ptrType = ptrType;
         }
 
+        internal void* RawValue => _ptr;
+        internal Type PointerType => _ptrType;
+
         public static object Box(void* ptr, Type type)
         {
             if (type == null) throw new ArgumentNullException("type");
