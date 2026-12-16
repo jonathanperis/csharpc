@@ -1268,7 +1268,7 @@ OUT
   pub_rc=$?
   check_true "ilc-flags: PublishAot TrimmerRootDescriptor + ILLink.Descriptors.xml + AssociatedSourceType builds" "$pub_rc" "$(tail -5 "$WORK/flags/desc-pub.log")"
   if [[ $pub_rc == 0 ]]; then
-    "$WORK/flags/desc-pub/DescApp$EXE_SUFFIX" > "$WORK/flags/desc.actual" 2>&1
+    "$WORK/flags/desc-pub/DescApp$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/flags/desc.actual"
     check_diff "ilc-flags: PublishAot descriptors and AssociatedSourceType runtime parity" "$WORK/flags/desc.expected" "$WORK/flags/desc.actual"
   fi
   cat > "$WORK/flags/desc/cli.cs" <<'CS'
@@ -1286,7 +1286,7 @@ XML
   check_true "ilc-flags: standalone CLI --descriptor compiles" "$?" "$(tail -5 "$WORK/flags/cli-desc.log")"
   if [[ -x "$WORK/flags/desc/cli$EXE_SUFFIX" ]]; then
     printf 'True\nFalse\n' > "$WORK/flags/cli.expected"
-    "$WORK/flags/desc/cli$EXE_SUFFIX" > "$WORK/flags/cli.actual" 2>&1
+    "$WORK/flags/desc/cli$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/flags/cli.actual"
     check_diff "ilc-flags: standalone CLI --descriptor output" "$WORK/flags/cli.expected" "$WORK/flags/cli.actual"
   fi
   echo '<linker' > "$WORK/flags/desc/bad.xml"
@@ -1355,7 +1355,7 @@ CS
   check_true "ilc-flags: folded multi-project <assembly> descriptor compiles" "$?" "$(tail -5 "$WORK/flags/folded.log")"
   if [[ -x "$WORK/flags/folded/out/FoldedApp$EXE_SUFFIX" ]]; then
     printf 'folded-lib:kept\nfolded-other:not-rooted\nfolded-app:not-rooted\nexp-other:False\nexp-app:False\n' > "$WORK/flags/folded.expected"
-    "$WORK/flags/folded/out/FoldedApp$EXE_SUFFIX" > "$WORK/flags/folded.actual" 2>&1
+    "$WORK/flags/folded/out/FoldedApp$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/flags/folded.actual"
     check_diff "ilc-flags: folded <assembly> roots only declaring project" "$WORK/flags/folded.expected" "$WORK/flags/folded.actual"
   fi
 fi
