@@ -64,7 +64,10 @@ jobs:
 
       - name: Install the NativeAOT prerequisites (Linux)
         if: matrix.os == 'linux'
-        run: sudo apt-get install -y zlib1g-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: zlib1g-dev
+          update: "false"
 
       # Every connect-accept leaves its client port in TIME_WAIT for minutes: 20 runs of 1 000 use up Windows' 16 384 dynamic ports
       # (SocketException 10048 in whatever runs last, the JIT).

@@ -58,7 +58,10 @@ jobs:
           os: linux
 
       - name: Install NativeAOT and timing prerequisites
-        run: sudo timeout 600 apt-get install -y zlib1g-dev time
+        uses: ./.github/actions/apt-install
+        with:
+          packages: zlib1g-dev time
+          update: "false"
 
       - name: Runner
         run: |
@@ -112,7 +115,10 @@ jobs:
           os: linux
 
       - name: Install valgrind
-        run: sudo timeout 600 apt-get install -y valgrind
+        uses: ./.github/actions/apt-install
+        with:
+          packages: valgrind
+          update: "false"
 
       - name: Executed instructions (deterministic)
         run: |
@@ -156,7 +162,10 @@ jobs:
           os: linux
 
       - name: Install NativeAOT and timing prerequisites
-        run: sudo timeout 600 apt-get install -y zlib1g-dev time
+        uses: ./.github/actions/apt-install
+        with:
+          packages: zlib1g-dev time
+          update: "false"
 
       - name: Runner
         run: |

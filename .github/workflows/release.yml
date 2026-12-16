@@ -287,7 +287,26 @@ jobs:
 
       - name: Install LLVM 18, clang and lld (Linux)
         if: matrix.os == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y llvm-18 clang-18 libllvm18 lld-18 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+        run: |
+          for attempt in 1 2 3; do
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources \
+              /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources \
+              /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+            for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+              [ -f "$f" ] || continue
+              case "${f##*/}" in ubuntu.list|ubuntu.sources|ubuntu-esm*.list|ubuntu-esm*.sources) continue ;; esac
+              if sudo grep -qi 'packages\.microsoft\.com' "$f"; then sudo rm -f "$f"; fi
+            done
+            if [ -f /etc/apt/sources.list ] && sudo grep -qi 'packages\.microsoft\.com' /etc/apt/sources.list; then
+              sudo sed -i '/packages\.microsoft\.com/Id' /etc/apt/sources.list
+            fi
+            if sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y llvm-18 clang-18 libllvm18 lld-18; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 5
+          done
+          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
 
       - name: Install LLVM 18 (macOS)
         if: matrix.os == 'macos'
@@ -378,7 +397,26 @@ jobs:
 
       - name: Install clang and lld only (Linux)
         if: matrix.os == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+        run: |
+          for attempt in 1 2 3; do
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources \
+              /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources \
+              /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+            for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+              [ -f "$f" ] || continue
+              case "${f##*/}" in ubuntu.list|ubuntu.sources|ubuntu-esm*.list|ubuntu-esm*.sources) continue ;; esac
+              if sudo grep -qi 'packages\.microsoft\.com' "$f"; then sudo rm -f "$f"; fi
+            done
+            if [ -f /etc/apt/sources.list ] && sudo grep -qi 'packages\.microsoft\.com' /etc/apt/sources.list; then
+              sudo sed -i '/packages\.microsoft\.com/Id' /etc/apt/sources.list
+            fi
+            if sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y clang-18 lld-18; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 5
+          done
+          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
 
       - name: Install clang (macOS Homebrew llvm@18)
         if: matrix.os == 'macos'

@@ -55,7 +55,10 @@ jobs:
 
       - name: Install the NativeAOT prerequisites (Linux)
         if: matrix.os == 'linux'
-        run: sudo apt-get install -y zlib1g-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: zlib1g-dev
+          update: "false"
 
       - name: Handshake and RSA timings (best of 5)
         run: |

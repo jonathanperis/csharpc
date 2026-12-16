@@ -68,7 +68,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install LLVM 18, clang and NativeAOT prerequisites
-        run: sudo apt-get update && sudo apt-get install -y llvm-18 clang-18 libllvm18 lld-18 zlib1g-dev && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+        uses: ./.github/actions/apt-install
+        with:
+          packages: llvm-18 clang-18 libllvm18 lld-18 zlib1g-dev
+          link-clang: "true"
 
       - name: Install .NET 11 SDK
         run: |
@@ -112,8 +115,12 @@ jobs:
           echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
 
       - name: Install wrk, siege and TechEmpower's verification dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: wrk siege python3-requests python3-colorama python3-psycopg2
+
+      - name: Configure kernel socket limits
         run: |
-          sudo apt-get update && sudo apt-get install -y wrk siege python3-requests python3-colorama python3-psycopg2
           # TechEmpower's server settings (docker_helper: somaxconn 65535); 16384 connections from one address,
           # from ephemeral ports above the servers' (8080-8279).
           sudo sysctl -w net.core.somaxconn=65535 net.ipv4.tcp_max_syn_backlog=65535 net.ipv4.ip_local_port_range="10000 65535"
@@ -121,7 +128,14 @@ jobs:
       - name: Install perf
         if: ${{ inputs.profile }}
         run: |
-          sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y linux-tools-azure linux-tools-generic
+          for attempt in 1 2 3; do
+            if sudo timeout 600 apt-get install -y linux-tools-common "linux-tools-$(uname -r)" || sudo timeout 600 apt-get install -y linux-tools-azure linux-tools-generic; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 5
+            sudo timeout 300 apt-get update || true
+          done
           sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           perf --version
 
