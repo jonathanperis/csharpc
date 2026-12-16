@@ -37,6 +37,53 @@ class Program
         public static string Echo<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] T>() => typeof(T).Name;
     }
 
+    class CyclicTarget
+    {
+        public void Ping() { }
+    }
+
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)]
+    interface IAnnotatedForStruct { }
+
+    struct EarlyBoxedStruct : IAnnotatedForStruct
+    {
+        public int Mark() => 7;
+    }
+
+    class OverloadHost
+    {
+        public static int Pick(int x) => x;
+        public static int Pick(int x, string y) => x + y.Length;
+    }
+
+    static object BoxEarly() => new EarlyBoxedStruct();
+
+    static int QueryAnnotatedStruct(IAnnotatedForStruct value) =>
+        value.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly).Length;
+
+    static bool TestCyclicTypeofLocals(bool flip)
+    {
+        Type a = null!;
+        Type b = null!;
+        if (flip) { a = b; b = a; }
+        a = typeof(CyclicTarget);
+        b = a;
+        _ = a.GetMethod("Ping");
+        return b.GetMethod("Ping") is not null;
+    }
+
+    static Type[] UnknownTypeArray() => [typeof(int), typeof(string)];
+
+    static int TestArrayJoinAndLocalOverwrite(bool takeKnown)
+    {
+        Type[] arr = takeKnown ? [typeof(int)] : UnknownTypeArray();
+        var m1 = typeof(OverloadHost).GetMethod("Pick", BindingFlags.Public | BindingFlags.Static, null, arr, null)!;
+        Type[] local = [typeof(int)];
+        if (!takeKnown) local = UnknownTypeArray();
+        var m2 = typeof(OverloadHost).GetMethod("Pick", BindingFlags.Public | BindingFlags.Static, null, local, null)!;
+        return (int)m1.Invoke(null, [3, "ab"])! + (int)m2.Invoke(null, [4, "xyz"])!;
+    }
+
     static string RunConstrainedShared<T, U>() where U : new()
     {
         var t = typeof(Gen3<,,>).MakeGenericType(typeof(T), typeof(U), typeof(object));
@@ -81,6 +128,10 @@ class Program
         Console.WriteLine($"inv-m-empty={ExpectArgEx(() => echoDef.MakeGenericMethod([]))}");
         Console.WriteLine($"inv-m-arity={ExpectArgEx(() => echoDef.MakeGenericMethod([typeof(int), typeof(string)]))}");
         Console.WriteLine($"inv-m-void={ExpectArgEx(() => echoDef.MakeGenericMethod([typeof(void)]))}");
+        var earlyBoxed = BoxEarly();
+        Console.WriteLine($"early-boxed-struct={QueryAnnotatedStruct((IAnnotatedForStruct)earlyBoxed)}");
+        Console.WriteLine($"cyclic-typeof={TestCyclicTypeofLocals(false)}");
+        Console.WriteLine($"array-join-overwrite={TestArrayJoinAndLocalOverwrite(false)}");
         return 0;
     }
 }

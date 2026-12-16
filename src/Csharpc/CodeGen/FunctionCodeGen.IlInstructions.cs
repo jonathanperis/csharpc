@@ -704,8 +704,13 @@ public sealed partial class FunctionCodeGen
                 var value = Pop();
                 var index = Pop();
                 var array = Pop();
-                if (array.TypeArray is { } typeArr && index.Constant is int elemIdx && (uint)elemIdx < (uint)typeArr.Length)
-                    typeArr.Record(elemIdx, IlKnownTypeofValues(value));
+                if (array.TypeArray is { } typeArr)
+                {
+                    if (index.Constant is int elemIdx && (uint)elemIdx < (uint)typeArr.Length)
+                        typeArr.Record(elemIdx, IlKnownTypeofValues(value));
+                    else
+                        typeArr.MarkAllUnknown();
+                }
                 var elementType = IlElementType(op, array, instruction);
                 var address = IlElementAddress(array, index, elementType);
                 var stored = IlTyped(value, elementType);

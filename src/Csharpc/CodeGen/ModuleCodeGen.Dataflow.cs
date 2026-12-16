@@ -553,22 +553,14 @@ public sealed partial class ModuleCodeGen
             if (type.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum) break;
             NoteReflectionVisibleType(type);
             if (!_liveInstanceTypes.Add(type)) break;
-            NoteLiveAnnotatedClass(type);
+            NoteAnnotatedHierarchy(type);
         }
     }
 
     internal void NoteLiveInstanceStruct(INamedTypeSymbol type)
     {
         NoteReflectionVisibleType(type);
-        if (_liveInstanceTypes.Add(type)) NoteLiveAnnotatedClass(type);
-    }
-
-    private void NoteLiveAnnotatedClass(INamedTypeSymbol type)
-    {
-        if (IsCanonDependent(type) || TypeSubstitution.IsOpen(type)) return;
-        if (AnnotatedHierarchyKinds(type) is not (not 0 and var kinds)) return;
-        foreach (var receiver in _annotatedGetTypes)
-            if (IsBelow(type, receiver)) { KeepAnnotated(type, kinds); break; }
+        if (_liveInstanceTypes.Add(type)) NoteAnnotatedHierarchy(type);
     }
 
     /// <summary>
@@ -760,6 +752,8 @@ internal sealed class IlTypeArray(int length)
             if (!slot.Contains(t, SymbolEqualityComparer.Default)) slot.Add(t);
     }
 
+    public void MarkAllUnknown() => Array.Fill(HasUnknown, true);
+
     public IlTypeArray Clone()
     {
         var copy = new IlTypeArray(Length);
@@ -773,9 +767,7 @@ internal sealed class IlTypeArray(int length)
 
     public static IlTypeArray? Merge(IlTypeArray? a, IlTypeArray? b)
     {
-        if (a is null) return b?.Clone();
-        if (b is null) return a.Clone();
-        if (a.Length != b.Length) return null;
+        if (a is null || b is null || a.Length != b.Length) return null;
         var merged = a.Clone();
         for (var i = 0; i < merged.Length; i++)
         {

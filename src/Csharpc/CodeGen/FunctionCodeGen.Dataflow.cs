@@ -286,9 +286,10 @@ public sealed partial class FunctionCodeGen
         if (value.TypeArray is { } typeArray)
         {
             var map = _ilLocalTypeArrays ??= [];
-            if (map.TryGetValue(index, out var existing) && existing is not null)
+            if (map.TryGetValue(index, out var existing))
             {
-                if (!ReferenceEquals(existing, typeArray))
+                // A prior unknown or conflicting-length store stored null (tainted): keep it unknown.
+                if (existing is not null && !ReferenceEquals(existing, typeArray))
                     map[index] = IlTypeArray.Merge(existing, typeArray);
             }
             else
@@ -296,9 +297,13 @@ public sealed partial class FunctionCodeGen
                 map[index] = typeArray.Clone();
             }
         }
-        else if (_ilLocalTypeArrays is not null && IlLocal(index).Type is IArrayTypeSymbol)
+        else if (IlLocal(index).Type is IArrayTypeSymbol
+            || value.Type is IArrayTypeSymbol
+            || (_ilLocalTypeArrays is not null && _ilLocalTypeArrays.ContainsKey(index)))
         {
-            // Keep prior branch TypeArray if another branch overwrites with an unknown array.
+            // Storing an unknown/untracked array into this local taints it so neither earlier nor
+            // later known array stores treat the local as holding one definite Type[].
+            (_ilLocalTypeArrays ??= [])[index] = null;
         }
 
         if (value.MethodCandidates is { Count: > 0 } candidates)

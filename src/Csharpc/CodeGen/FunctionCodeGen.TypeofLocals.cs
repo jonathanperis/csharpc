@@ -23,11 +23,18 @@ public sealed partial class FunctionCodeGen
         KnownDataflowTypeofValues(value);
 
     private readonly HashSet<ILocalSymbol> _visitingTypeofLocals = new(SymbolEqualityComparer.Default);
+    private bool _typeofCycleHit;
 
     private IReadOnlyList<ITypeSymbol> TypeofAssignedTo(ILocalSymbol local)
     {
         if (_typeofLocals.TryGetValue(local, out var known)) return known;
-        if (!_visitingTypeofLocals.Add(local)) return [];
+        if (!_visitingTypeofLocals.Add(local))
+        {
+            _typeofCycleHit = true;
+            return [];
+        }
+        var prevCycleHit = _typeofCycleHit;
+        _typeofCycleHit = false;
         try
         {
             var types = new List<ITypeSymbol>();
@@ -51,11 +58,16 @@ public sealed partial class FunctionCodeGen
                         && SymbolEqualityComparer.Default.Equals(target.Local, local))
                         Add(simple.Value);
             }
-            return _typeofLocals[local] = types;
+            // Only cache a local when its evaluation did not observe an incomplete cycle back-edge,
+            // or at the outermost DFS root where every reachable local has been visited.
+            if (!_typeofCycleHit || _visitingTypeofLocals.Count == 1)
+                _typeofLocals[local] = types;
+            return types;
         }
         finally
         {
             _visitingTypeofLocals.Remove(local);
+            _typeofCycleHit = _visitingTypeofLocals.Count == 0 ? false : (_typeofCycleHit || prevCycleHit);
         }
     }
 

@@ -11,3 +11,6 @@ inv-m-null=True
 inv-m-empty=True
 inv-m-arity=True
 inv-m-void=True
+early-boxed-struct=1
+cyclic-typeof=True
+array-join-overwrite=12

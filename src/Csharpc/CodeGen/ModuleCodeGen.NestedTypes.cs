@@ -46,12 +46,13 @@ public sealed partial class ModuleCodeGen
         }
     }
 
-    // Classes the program lays out below an annotated class or interface, and the annotated static types GetType() is called on.
+    // Types (classes and boxed structs) below an annotated class or interface, and the annotated static types GetType() is called on.
     private readonly List<(INamedTypeSymbol Type, int Kinds)> _annotatedClasses = [];
+    private readonly HashSet<INamedTypeSymbol> _annotatedHierarchyTypes = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> _annotatedGetTypes = new(SymbolEqualityComparer.Default);
 
     /// <summary>
-    /// [DynamicallyAccessedMembers] on a class or interface applies to the classes derived from it (or implementing it) once the program calls
+    /// [DynamicallyAccessedMembers] on a class or interface applies to the types derived from it (or implementing it) once the program calls
     /// GetType() on a value of the annotated type (NoteAnnotatedGetType), as ILLink and NativeAOT treat an annotated type hierarchy: that Type's
     /// members are then known, whatever the instance is. Without such a call nothing is kept: DataTable is annotated for its Clone(), and keeping
     /// the serialization constructor of every program that has a DataTable would compile System.Xml's serializers into it (#583).
@@ -59,17 +60,17 @@ public sealed partial class ModuleCodeGen
     private void NoteAnnotatedHierarchy(INamedTypeSymbol type)
     {
         if (IsCanonDependent(type) || TypeSubstitution.IsOpen(type) || AnnotatedHierarchyKinds(type) is not (not 0 and var kinds)) return;
-        _annotatedClasses.Add((type, kinds));
+        if (_annotatedHierarchyTypes.Add(type)) _annotatedClasses.Add((type, kinds));
         if (!_liveInstanceTypes.Contains(type)) return;
         foreach (var receiver in _annotatedGetTypes)
             if (IsBelow(type, receiver)) { KeepAnnotated(type, kinds); break; }
     }
 
-    /// <summary>GetType() on a value of static type <paramref name="receiver"/>: what its annotation names is kept of every class below it.</summary>
+    /// <summary>GetType() on a value of static type <paramref name="receiver"/>: what its annotation names is kept of every live type below it.</summary>
     internal void NoteAnnotatedGetType(ITypeSymbol? receiver)
     {
         // (a canonical form's value is of an exact class, laid out and noted itself)
-        if (receiver is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface } named || AnnotatedHierarchyKinds(named) == 0) return;
+        if (receiver is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface or TypeKind.Struct } named || AnnotatedHierarchyKinds(named) == 0) return;
         var key = CoreLib.Unmap(named.OriginalDefinition).OriginalDefinition;
         if (!_annotatedGetTypes.Add(key)) return;
         foreach (var (type, kinds) in _annotatedClasses.ToArray())

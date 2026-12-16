@@ -292,10 +292,12 @@ public sealed partial class FunctionCodeGen
                     foreach (var t in actTypes) if (!merged.Contains(t, SymbolEqualityComparer.Default)) merged.Add(t);
                     target.Carried ??= new IlEntry?[target.Entry.Count];
                     var baseEntry = expected ?? actual;
-                    target.Carried[i] = merged.Count == 1
+                    var exactSame = expTypes.Count == 1 && actTypes.Count == 1 && merged.Count == 1
+                        && expected?.Symbol is ITypeSymbol && actual.Symbol is ITypeSymbol;
+                    target.Carried[i] = exactSame
                         ? baseEntry with
                         {
-                            Symbol = merged[0], CandidateTypes = null,
+                            Symbol = merged[0], CandidateTypes = null, FromLocal = null,
                             TypeArray = IlTypeArray.Merge(expected?.TypeArray, actual.TypeArray),
                             NonNull = (expected?.NonNull ?? false) && actual.NonNull,
                         }
@@ -307,12 +309,30 @@ public sealed partial class FunctionCodeGen
                         };
                     continue;
                 }
-                if ((expected?.TypeArray is not null || actual.TypeArray is not null)
-                    && IlTypeArray.Merge(expected?.TypeArray, actual.TypeArray) is { } mergedArray)
+                if (expected?.TypeArray is not null || actual.TypeArray is not null)
                 {
-                    target.Carried ??= new IlEntry?[target.Entry.Count];
-                    var baseEntry = expected ?? actual;
-                    target.Carried[i] = baseEntry with { TypeArray = mergedArray };
+                    var mergedArray = IlTypeArray.Merge(expected?.TypeArray, actual.TypeArray);
+                    if (mergedArray is not null)
+                    {
+                        target.Carried ??= new IlEntry?[target.Entry.Count];
+                        var baseEntry = expected ?? actual;
+                        target.Carried[i] = baseEntry with
+                        {
+                            TypeArray = mergedArray,
+                            NonNull = (expected?.NonNull ?? false) && actual.NonNull,
+                            Constant = Equals(expected?.Constant, actual.Constant) ? actual.Constant : null,
+                        };
+                    }
+                    else if (expected is not null)
+                    {
+                        var cleared = expected.Value with
+                        {
+                            TypeArray = null,
+                            NonNull = expected.Value.NonNull && actual.NonNull,
+                            Constant = Equals(expected.Value.Constant, actual.Constant) ? actual.Constant : null,
+                        };
+                        target.Carried![i] = IlCarries(cleared) ? cleared : null;
+                    }
                     continue;
                 }
                 if (expected is not null && !Equals(expected.Value.Constant, actual.Constant))
@@ -323,6 +343,12 @@ public sealed partial class FunctionCodeGen
             {
                 if (target.Emitted) throw new IlException($"a constant or 'typeof' operand of a dynamic call merged with another value at IL_{target.Start:X4}");
                 target.Carried![i] = null;
+            }
+            else if (!target.Emitted && expected is { TypeArray: not null } expArr)
+            {
+                var mergedArray = IlTypeArray.Merge(expArr.TypeArray, actual.TypeArray);
+                var updated = expArr with { TypeArray = mergedArray };
+                target.Carried![i] = IlCarries(updated) ? updated : null;
             }
         }
     }
