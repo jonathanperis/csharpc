@@ -604,10 +604,33 @@ public sealed partial class FunctionCodeGen
         // `new object()`: LazyInitializer.EnsureInitialized(ref object) and locks created on demand.
         if (type.SpecialType == SpecialType.System_Object)
             return Allocate(_m.ExternalGlobal("csrt_Object_MT"), L.ConstInt(L.I64, (long)T.PointerSize));
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct } structType && _m.IsUserType(structType)
+            && structType.InstanceConstructors.FirstOrDefault(c => c.Parameters.IsEmpty && c.DeclaredAccessibility == Accessibility.Public && !c.IsImplicitlyDeclared) is { } structCtor
+            && _m.IsUserMethod(structCtor))
+        {
+            var llvmType = T.Value(structType);
+            var temp = NewTemp(llvmType, "activator." + structType.Name);
+            _b.Store(LlvmContext.Null(llvmType), temp);
+            DirectCall(structCtor, [temp]);
+            return _b.Load(llvmType, temp);
+        }
         if (type.IsValueType && type.TypeKind != TypeKind.TypeParameter
             && (type is not INamedTypeSymbol s || s.InstanceConstructors.All(c => !c.Parameters.IsEmpty || c.IsImplicitlyDeclared)))
             return LlvmContext.Null(T.Value(type));
         throw CompileError.Unsupported($"Activator.CreateInstance<T>() with T = '{type}'", at);
+    }
+
+    internal LLVMValueRef CurrentMethodBase(IOperation at)
+    {
+        if (_method is null) throw CompileError.Unsupported("MethodBase.GetCurrentMethod() outside a method", at);
+        return EmitMethodRecordBase(_method.OriginalDefinition);
+    }
+
+    internal LLVMValueRef EmitMethodRecordBase(IMethodSymbol target)
+    {
+        var record = _b.Cast(LLVMOpcode.PtrToInt, _m.MethodRecordGlobal(target), T.NativeInt);
+        var isConstructor = target.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor;
+        return CallCoreLib("MemberRecords", "MethodBase", record, isConstructor ? L.True : L.False);
     }
 
     /// <summary>The runtime creates instances of this class (RuntimeHelpers.GetUninitializedObject(typeof(C))).</summary>

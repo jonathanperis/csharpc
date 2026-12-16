@@ -1,0 +1,8 @@
+Program.Main
+Holder`1[T].CurrentStatic
+Holder`1[T].CurrentStatic
+Holder`1[T].CurrentInstance
+ctor:PointBox..ctor:isCtor=True:params=1
+7
+Program.GenericMethod:gen=True:def=True[hello]
+Program.GenericMethod:gen=True:def=True[hello]

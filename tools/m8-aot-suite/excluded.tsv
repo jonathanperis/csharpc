@@ -1,0 +1,19 @@
+# Tracked skip list for dotnet/runtime src/tests/nativeaot/SmokeTests (pinned v11.0.0: deae2e32bf0e018e09d64597b7c59b62b73bb3ce).
+# project	category	reason
+ControlFlowGuard/ControlFlowGuard.csproj	Windows-only	CLRTestTargetUnsupported unless TargetsWindows=true; calls VirtualAlloc and SetProcessValidCallTargets and asserts Windows CFG exit 0xC0000409.
+Win32Resources/Win32Resources.csproj	Windows-only	CLRTestTargetUnsupported unless TargetsWindows=true; embeds Win32Resource test.res and calls kernel32 FindResourceExW.
+Determinism/Determinism.csproj	ILCompiler-internal	Custom MSBuild target invokes $(IlcToolsPath)\ilc --parallelism:1 directly to byte-compare ILCompiler .o object files.
+DwarfDump/DwarfDump.csproj	ILCompiler-internal	Invokes CORE_ROOT SuperFileCheck/llvm-dwarfdump on Environment.ProcessPath and asserts ILCompiler "il.cpp" DWARF warning count in [15, 150].
+HardwareIntrinsics/X64Baseline.csproj	ILCompiler-internal	Inspects raw x64 opcode bytes for ILC constant folding and asserts NativeAOT Hello World binary size in 1090-1500 KiB.
+HardwareIntrinsics/X64Avx.csproj	ILCompiler-internal	Requires ILC --instruction-set:avx, raw x64 opcode checks, and NativeAOT 1090-1500 KiB binary size bounds.
+HardwareIntrinsics/X64Avx2.csproj	ILCompiler-internal	Requires ILC --instruction-set:avx2, raw x64 opcode checks, and NativeAOT 1090-1500 KiB binary size bounds.
+HardwareIntrinsics/X64Avx_NoAvx2.csproj	ILCompiler-internal	Requires ILC --instruction-set:avx,-avx2, raw x64 opcode checks, and NativeAOT 1090-1500 KiB binary size bounds.
+HardwareIntrinsics/X64Avx512.csproj	ILCompiler-internal	Requires AVX-512 host CPU + ILC --instruction-set:avx512, raw x64 opcode checks, and NativeAOT binary size bounds.
+HardwareIntrinsics/X64Avx512_VectorT512.csproj	ILCompiler-internal	Requires AVX-512 host CPU + ILC --max-vectort-bitwidth:512, raw x64 opcode checks, and NativeAOT binary size bounds.
+HardwareIntrinsics/X64Avx10v2.csproj	ILCompiler-internal	Marked CLRTestTargetUnsupported=true upstream; targets AVX10v2.
+MultiModule/Library.csproj	ILCompiler-internal	Uses IlcMultiModule=true multi-object compilation.
+MultiModule/MultiModule.csproj	ILCompiler-internal	CLRTestTargetUnsupported unless BuildNativeAotFrameworkObjects=true; tests IlcMultiModule multi-obj linking.
+Preinitialization/Preinitialization.csproj	ILCompiler-internal / COM	Tests ILCompiler --preinitstatics .cctor removal (Assert.IsPreinitialized), ComWrappers.GetIUnknownImpl, and internal ComWrappers+VtableImplementations.
+SharedLibrary/SharedLibrary.csproj	unmanaged-host	OutputType=Library with BuildAsStandalone=false; loaded via dlopen by unmanaged C++ driver SharedLibrary.cpp.
+TrimmingBehaviors/Library.csproj	helper-library	Helper library dependency built via ProjectReference of TrimmingBehaviors-ILLinkDescriptor.
+TrimmingBehaviors/ShimLibrary.csproj	helper-library	Helper library dependency built via ProjectReference of TrimmingBehaviors-ILLinkDescriptor.

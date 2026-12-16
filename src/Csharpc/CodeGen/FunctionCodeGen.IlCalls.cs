@@ -85,7 +85,9 @@ public sealed partial class FunctionCodeGen
         if (op == ILOpCode.Callvirt && constrained is null && receiver is { Kind: IlKind.Ref, Value.IsNull: false, Unboxed: { Type: { } boxedType } }
             && method.ContainingType.TypeKind == TypeKind.Interface && !(method.IsGenericMethod && _m.IsCanonDependentMethod(S(method)))
             && S(boxedType) is { IsValueType: true } boxedValue && !TypeMapper.IsNullable(boxedValue) && !_m.IsCanonDependent(boxedValue)
-            && ImplementsInterface(boxedValue, (INamedTypeSymbol)S(method.ContainingType)))
+            && ImplementsInterface(boxedValue, (INamedTypeSymbol)S(method.ContainingType))
+            // Keep heap box identity when the interface call runs an interface default body, inherited Object/ValueType method, or variant slot rather than a struct method.
+            && (!_m.IsUserType(boxedValue) || boxedValue.FindImplementationForInterfaceMember(S(method)) is IMethodSymbol { ContainingType.IsValueType: true }))
         {
             var payload = _b.InBoundsGep(L.I8, receiver.Value.Value, [L.ConstInt(T.NativeInt, 8)]);
             if (IlInvoke(method, new IlEntry(IlKind.ByRef, payload, boxedValue), args, isVirtual: true, boxedValue) is { } direct) stack.Push(direct);
@@ -766,12 +768,7 @@ public sealed partial class FunctionCodeGen
             // (ModuleCodeGen.MemberRecords.cs). The RuntimeTypeHandle overloads name the declaring generic
             // instantiation, which substitution has already applied.
             case ("System.Reflection.MethodBase", "GetMethodFromHandle") when args is [{ Kind: IlKind.Token, Symbol: IMethodSymbol tokenMethod }, ..]:
-            {
-                var target = Substitution.Apply(tokenMethod);
-                var record = _b.Cast(LLVMOpcode.PtrToInt, _m.MethodRecordGlobal(target), T.NativeInt);
-                var isConstructor = target.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor;
-                return new IlEntry(IlKind.Ref, CallCoreLib("MemberRecords", "MethodBase", record, isConstructor ? L.True : L.False), method.ReturnType) { NonNull = true };
-            }
+                return new IlEntry(IlKind.Ref, EmitMethodRecordBase(Substitution.Apply(tokenMethod)), method.ReturnType) { NonNull = true };
             case ("System.Reflection.FieldInfo", "GetFieldFromHandle") when args is [{ Kind: IlKind.Token, Symbol: IFieldSymbol tokenField }, ..]:
             {
                 var field = Substitution.Apply(tokenField);

@@ -431,6 +431,8 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Ldftn or ILOpCode.Ldvirtftn:
             {
                 var method = IlMethod(instruction.Token);
+                if (op == ILOpCode.Ldftn && constrained is not null && ResolveStaticInterfaceMember(S(method), constrained) is { } resolvedStatic)
+                    method = resolvedStatic;
                 IlEntry? target = op == ILOpCode.Ldvirtftn ? Pop() : null;
                 if (target is { Type: { } receiverType } && !method.IsStatic && method.ContainingType.TypeKind == TypeKind.Interface
                     && (S(receiverType) is IArrayTypeSymbol or { SpecialType: SpecialType.System_Array or SpecialType.System_Object }

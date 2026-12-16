@@ -114,7 +114,7 @@ public sealed partial class ModuleCodeGen
             // which NativeAOT doesn't marshal either): callers still compile; calling it ends the program
             // with the diagnostic, and a program that can reach it gets the CSLLVM0008 warning.
             _ilBoundaries.Add((method, e.Message));
-            UnsupportedBody(stub, $"'{method}' could not be compiled: {e.Message}");
+            UnsupportedBody(stub, StubFailureMessage(method, e.Message));
             return lowered;
         }
         var (nativeRet, retKind, retStruct, sret) = classifiedReturn;
@@ -157,7 +157,7 @@ public sealed partial class ModuleCodeGen
             // diagnostic, raised if the call is made (CSLLVM0008 for a program that can reach it).
             var message = $"the runtime entry point '{entry}' is not supported by csharpc yet";
             _ilBoundaries.Add((method, message));
-            UnsupportedBody(stub, $"'{method}' could not be compiled: {message}");
+            UnsupportedBody(stub, StubFailureMessage(method, message));
             return lowered;
         }
         var directPInvoke = DirectPInvokes.Count > 0 && (DirectPInvokes.Contains(library) || DirectPInvokes.Contains(library + "!" + entry));
@@ -166,7 +166,7 @@ public sealed partial class ModuleCodeGen
             // No shim is linked and the contract lacks this entry point: an explicit diagnostic, never a library search that fails at run time.
             var message = $"'{method}' calls {entry} of {library}, which csharpc's {(library == CryptoNativeLibrary ? "OpenSSL" : "GSS-API")} contract does not provide: not supported by csharpc yet";
             _ilBoundaries.Add((method, message));
-            UnsupportedBody(stub, message);
+            UnsupportedBody(stub, ScrubCanonicalMarkers(message));
             return lowered;
         }
         var direct = shim || directPInvoke || nativeContract || libcQCall || (Types.Target.IsWindows ? runtimeSymbol || coreLibSystemImport

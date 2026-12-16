@@ -275,13 +275,15 @@ public sealed partial class FunctionCodeGen
             // for these interfaces is a corelib thunk that makes this same constrained call again (endless recursion).
             if (invocation is not null && extra.Length == 0 && staticType.IsValueType && !_m.IsUserMethod(impl) && HostedBuiltinInstanceMember(impl) is { } hostedImpl)
                 return EmitHostedInstanceCall(hostedImpl, impl, concrete, invocation.Arguments);
-            if (staticType.IsValueType && !ModuleCodeGen.PrimitiveSlotSupported(staticType, target.ContainingType, target))
+            if (staticType.IsValueType && !CanDispatchBoxedStruct(staticType, target))
                 throw CompileError.Unsupported($"interface call '{target}' on value type '{staticType}'", receiver);
         }
-        // A primitive used through an interface csharpc gives boxed primitives (IComparable, IFormattable...):
-        // what `constrained.` does for a value type without a direct implementation path here.
-        LLVMValueRef? boxed = staticType is { IsValueType: true } primitive && ModuleCodeGen.PrimitiveSlotSupported(primitive, target.ContainingType, target)
-            ? Box(EmitValue(concrete), primitive, receiver) : null;
+        // Constrained / interface calls on a primitive or user value type that did not devirtualize directly
+        // (interface DIMs, inherited Object/ValueType slots, variant or generic interface calls): box when unboxed
+        // so InterfaceDispatch runs against the boxed value's method table and interface map.
+        var alreadyBoxed = !ReferenceEquals(concrete, receiver) && TypeOf(receiver) is { IsReferenceType: true };
+        LLVMValueRef? boxed = !alreadyBoxed && CanDispatchBoxedStruct(staticType, target)
+            ? Box(EmitValue(concrete), staticType!, receiver) : null;
 
         // Arrays / strings statically known: call the corelib helper directly (no runtime lookup).
         if (!canonicalReceiver && staticType is IArrayTypeSymbol { Rank: 1 } staticArray && target.ContainingType is { } arrayItf
@@ -303,6 +305,16 @@ public sealed partial class FunctionCodeGen
         foreach (var argument in arguments) args[1 + argument.Parameter!.Ordinal] = EmitArgument(argument, target);
         for (var i = 0; i < extra.Length; i++) args[args.Length - extra.Length + i] = extra[i];
         return InterfaceDispatch(target, receiverValue, args);
+    }
+
+    private bool CanDispatchBoxedStruct(ITypeSymbol? staticType, IMethodSymbol target)
+    {
+        if (staticType is not { IsValueType: true } || TypeMapper.IsNullable(staticType)) return false;
+        if (ModuleCodeGen.PrimitiveSlotSupported(staticType, target.ContainingType, target)) return true;
+        return staticType is INamedTypeSymbol { TypeKind: TypeKind.Struct } valueType
+            && _m.IsUserType(valueType)
+            && (valueType.AllInterfaces.Contains(target.ContainingType, SymbolEqualityComparer.Default)
+                || ((Microsoft.CodeAnalysis.CSharp.CSharpCompilation)_m.Compilation).ClassifyConversion(valueType, target.ContainingType) is { IsImplicit: true, IsBoxing: true });
     }
 
     private LLVMValueRef CallBuiltinHelper(IMethodSymbol helper, IOperation receiver, ImmutableArray<IArgumentOperation> arguments,

@@ -17,12 +17,40 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<IMethodSymbol, (LLVMValueRef Global, MethodRecordData Record)> _standaloneMethods = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IFieldSymbol, LLVMValueRef> _standaloneFields = new(SymbolEqualityComparer.Default);
     private readonly List<(LLVMValueRef Global, Func<LLVMValueRef> Initializer)> _fieldRecordInitializers = [];
+    private readonly List<MethodRecordData> _standalonePendingAttributes = [];
+    private bool _methodAttributesQueried;
+
+    internal void NoteMethodAttributesQueried() => _methodAttributesQueried = true;
+
+    internal void FillMethodAttributes(MethodRecordData record)
+    {
+        if (!record.AttributesPending) return;
+        var definition = record.Method.OriginalDefinition;
+        var il = definition.MetadataToken != 0 ? Il.OwnerOf(definition) : null;
+        record.Attributes = Attributes(MethodAttributeSet(record.Method, il));
+        record.AttributesPending = false;
+    }
+
+    private bool DescribeStandaloneMethodAttributes()
+    {
+        if (!_methodAttributesQueried || _standalonePendingAttributes.Count == 0) return false;
+        var any = false;
+        foreach (var record in _standalonePendingAttributes)
+            if (record.AttributesPending)
+            {
+                Guard(record.Method, () => FillMethodAttributes(record));
+                any = true;
+            }
+        _standalonePendingAttributes.Clear();
+        return any;
+    }
 
     /// <summary>The csrt_MethodRecord of a method or constructor (invokable when csharpc can call it).</summary>
     internal LLVMValueRef MethodRecordGlobal(IMethodSymbol method)
     {
         if (_standaloneMethods.TryGetValue(method, out var existing)) return existing.Global;
-        var record = MethodRecord(method, invoker: true);
+        var record = MethodRecord(method, invoker: true, includeAttributes: _methodAttributesQueried);
+        if (record.AttributesPending) _standalonePendingAttributes.Add(record);
         var global = Module.AddGlobal("csharpc.reflection.member", MethodRecordType, constant: true, linkage: LLVMLinkage.Private);
         _standaloneMethods[method] = (global, record);
         // A property accessor named this way (Expression.Property(e, getter)) is looked up among its type's

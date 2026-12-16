@@ -100,8 +100,10 @@ public sealed partial class ModuleCodeGen
                             $"not supported by csharpc yet: '{callee}', a generic method instantiation nested more than {MaxDispatcherDepth} levels deep")
                         : SlotFunction(callee);
                     var args = (LLVMValueRef[])parameters.Clone();
-                    // A boxed struct's implementation runs on the payload after the method-table pointer.
-                    if (type.IsValueType) args[0] = b.InBoundsGep(Llvm.I8, self, [Llvm.ConstInt(Llvm.I64, 8)]);
+                    // A boxed struct's own implementation runs on the payload after the method-table pointer;
+                    // an interface default implementation (or inherited Object/ValueType method) expects the boxed object.
+                    if (type.IsValueType && callee.ContainingType.IsValueType)
+                        args[0] = b.InBoundsGep(Llvm.I8, self, [Llvm.ConstInt(Llvm.I64, 8)]);
                     var result = b.Call(FunctionTypeOf(callee), f, args);
                     if (returnsVoid) b.RetVoid(); else b.Ret(result);
                     b.PositionAtEnd(next);

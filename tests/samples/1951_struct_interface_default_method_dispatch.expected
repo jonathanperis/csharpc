@@ -1,0 +1,6 @@
+[alpha:boxed]
+[alpha:constrained]
+[alpha<Wrapper`1>:Int32]
+[alpha<Wrapper`1>:String]
+ok:Derived
+ok:Derived

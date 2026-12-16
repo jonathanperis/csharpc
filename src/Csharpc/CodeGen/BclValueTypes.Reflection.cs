@@ -70,6 +70,7 @@ internal static partial class BclValueTypes
         BclHandler relation(string fn) => (g, _, self, a, _) =>
             Rt(g, fn, g.Llvm.I1, (self, g.Llvm.Ptr), (a[0], g.Llvm.Ptr), (Table(g), g.Llvm.Ptr));
         t[$"{Type}.IsAssignableFrom(System.Type)"] = relation("csrt_type_is_assignable_from");
+        t["System.Reflection.TypeInfo.IsAssignableFrom(System.Reflection.TypeInfo)"] = relation("csrt_type_is_assignable_from");
         t[$"{Type}.IsAssignableTo(System.Type)"] = relation("csrt_type_is_assignable_to");
         t[$"{Type}.IsInstanceOfType(object)"] = relation("csrt_type_is_instance_of");
         t[$"{Type}.IsSubclassOf(System.Type)"] = relation("csrt_type_is_subclass_of");
@@ -85,6 +86,7 @@ internal static partial class BclValueTypes
         // Member reflection over compile-time metadata (ModuleCodeGen.Reflection.cs, corelib/Reflection/Members.cs).
         BclHandler core(string method) => (g, _, self, a, _) => g.CallCoreLib("ReflectionRuntime", method, [self, .. a]);
         t["System.Reflection.TypeInfo.get_GenericTypeParameters()"] = core("GenericTypeParameters");
+        t["System.Reflection.TypeInfo.get_ImplementedInterfaces()"] = t[$"{Type}.GetInterfaces()"];
         t["System.Reflection.TypeInfo.GetDeclaredMethods(string)"] = core("GetDeclaredMethods");
         t["System.Reflection.TypeInfo.GetDeclaredMethod(string)"] = core("GetDeclaredMethod");
         t["System.Reflection.TypeInfo.get_DeclaredConstructors()"] = (g, m, self, a, at) =>
@@ -268,6 +270,7 @@ internal static partial class BclValueTypes
         t["System.Delegate.get_Method()"] = (g, _, self, _, _) => g.CallCoreLib("ReflectionRuntime", "DelegateMethod", self);
         t["System.Delegate.get_Target()"] = (g, _, self, _, _) => g.CallCoreLib("ReflectionRuntime", "DelegateTarget", self);
         t["System.Reflection.RuntimeReflectionExtensions.GetMethodInfo(System.Delegate)"] = (g, _, _, a, _) => g.CallCoreLib("ReflectionRuntime", "DelegateMethod", a[0]);
+        t["System.Reflection.MethodBase.GetCurrentMethod()"] = (g, _, _, _, at) => g.CurrentMethodBase(at);
 
         // Assembly objects are corelib C# (corelib/Reflection/Assembly.cs), one per assembly name.
         t[$"{Type}.get_Assembly()"] = (g, _, self, _, _) =>

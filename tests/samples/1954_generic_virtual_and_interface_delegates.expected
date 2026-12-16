@@ -1,0 +1,9 @@
+upper<Int32>:42
+default<String>:hi
+struct<Int32>:7
+default<String>:ok
+base<Object>:a
+derived<String>:b
+derived<Int32>:c
+alpha|iface-default|eq=False
+beta|beta-override|eq=False
