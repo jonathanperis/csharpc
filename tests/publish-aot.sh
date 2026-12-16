@@ -1293,6 +1293,71 @@ XML
   ! "$DOTNET" "$CSHARPC_DLL" "$WORK/flags/desc/cli.cs" --descriptor "$WORK/flags/desc/bad.xml" -o "$WORK/flags/desc/bad$EXE_SUFFIX" > "$WORK/flags/cli-bad.log" 2>&1 \
     && grep -q "invalid XML" "$WORK/flags/cli-bad.log"
   check_true "ilc-flags: invalid --descriptor XML fails with explicit diagnostic" "$?"
+
+  mkdir -p "$WORK/flags/folded/FoldedLib" "$WORK/flags/folded/OtherLib" "$WORK/flags/folded/FoldedApp"
+  cat > "$WORK/flags/folded/FoldedLib/FoldedLib.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+</Project>
+XML
+  echo 'public class FoldedLibType { public static void KeepLib() {} }' > "$WORK/flags/folded/FoldedLib/FoldedLib.cs"
+  cat > "$WORK/flags/folded/OtherLib/OtherLib.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+</Project>
+XML
+  echo 'public class OtherLibType { public static void UnusedOther() {} }' > "$WORK/flags/folded/OtherLib/OtherLib.cs"
+  cat > "$WORK/flags/folded/FoldedApp/FoldedApp.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IlcExportUnmanagedEntrypoints>true</IlcExportUnmanagedEntrypoints>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../FoldedLib/FoldedLib.csproj" />
+    <ProjectReference Include="../OtherLib/OtherLib.csproj" />
+    <TrimmerRootDescriptor Include="folded.xml" />
+  </ItemGroup>
+</Project>
+XML
+  echo '<linker><assembly fullname="FoldedLib" /></linker>' > "$WORK/flags/folded/FoldedApp/folded.xml"
+  cat > "$WORK/flags/folded/FoldedApp/Program.cs" <<'CS'
+using System;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+
+static string HasMethodState(Type? t, string name)
+{
+    if (t == null) return "no-type";
+    try { return t.GetMethods().Any(m => m.Name == name) ? "kept" : "missing"; }
+    catch (NotSupportedException) { return "not-rooted"; }
+}
+Console.WriteLine($"folded-lib:{HasMethodState(Type.GetType("FoldedLibType"), "KeepLib")}");
+Console.WriteLine($"folded-other:{HasMethodState(Type.GetType("OtherLibType"), "UnusedOther")}");
+Console.WriteLine($"folded-app:{HasMethodState(Type.GetType("AppUnrelated"), "UnusedApp")}");
+Console.WriteLine($"exp-other:{NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "folded_other_exp", out _)}");
+Console.WriteLine($"exp-app:{NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "folded_app_exp", out _)}");
+
+class AppUnrelated
+{
+    public static void UnusedApp() { }
+    [UnmanagedCallersOnly(EntryPoint = "folded_app_exp", AssociatedSourceType = typeof(AppUnrelated[]))]
+    static int AppFn() => 1;
+    [UnmanagedCallersOnly(EntryPoint = "folded_other_exp", AssociatedSourceType = typeof(OtherLibType[]))]
+    static int OtherFn() => 2;
+}
+CS
+  "$DOTNET" "$CSHARPC_DLL" "$WORK/flags/folded/FoldedApp/FoldedApp.csproj" -o "$WORK/flags/folded/out/" > "$WORK/flags/folded.log" 2>&1
+  check_true "ilc-flags: folded multi-project <assembly> descriptor compiles" "$?" "$(tail -5 "$WORK/flags/folded.log")"
+  if [[ -x "$WORK/flags/folded/out/FoldedApp$EXE_SUFFIX" ]]; then
+    printf 'folded-lib:kept\nfolded-other:not-rooted\nfolded-app:not-rooted\nexp-other:False\nexp-app:False\n' > "$WORK/flags/folded.expected"
+    "$WORK/flags/folded/out/FoldedApp$EXE_SUFFIX" > "$WORK/flags/folded.actual" 2>&1
+    check_diff "ilc-flags: folded <assembly> roots only declaring project" "$WORK/flags/folded.expected" "$WORK/flags/folded.actual"
+  fi
 fi
 
 echo

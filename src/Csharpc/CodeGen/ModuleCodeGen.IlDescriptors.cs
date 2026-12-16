@@ -99,18 +99,19 @@ public sealed partial class ModuleCodeGen
         {
             var mode = preserve ?? "all";
             foreach (var asm in ResolveDescriptorAssemblies(assemblySpec))
-                RootAssemblyAllTypes(asm, mode);
+                RootAssemblyAllTypes(asm, mode, assemblySpec);
         }
 
         foreach (var child in children)
             ApplyTypeOrNamespaceChild(child, assemblySpec);
     }
 
-    private void RootAssemblyAllTypes(IAssemblySymbol assembly, string preserve)
+    private void RootAssemblyAllTypes(IAssemblySymbol assembly, string preserve, string? assemblySpec)
     {
         HashSet<INamedTypeSymbol> allTypes = new(SymbolEqualityComparer.Default);
         foreach (var t in AllNamespaceTypes(assembly.GlobalNamespace))
-            if (!t.MetadataName.StartsWith('<')) allTypes.Add(MapDescriptorType(t));
+            if (!t.MetadataName.StartsWith('<') && TypeBelongsToDescriptorAssembly(t, assembly, assemblySpec))
+                allTypes.Add(MapDescriptorType(t));
         if (Il.Assemblies.FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.Symbol, assembly)) is { } ilAsm)
             foreach (var exportedName in ForwardedTypeNames(ilAsm))
                 if (ResolveExactDescriptorType(assembly, exportedName) is { } forwarded)
@@ -134,6 +135,7 @@ public sealed partial class ModuleCodeGen
                 {
                     foreach (var t in AllNamespaceTypes(asm.GlobalNamespace))
                     {
+                        if (!TypeBelongsToDescriptorAssembly(t, asm, assemblySpec)) continue;
                         var illinkName = FormatIllinkTypeName(t);
                         if (illinkName.StartsWith(prefix, StringComparison.Ordinal) || t.ContainingNamespace.ToDisplayString() == fullname)
                             RootDescriptorType(t, child, isNamespace: true);
@@ -142,7 +144,7 @@ public sealed partial class ModuleCodeGen
                 break;
             case "type":
                 foreach (var asm in assemblies)
-                    foreach (var t in ResolveDescriptorTypes(asm, fullname))
+                    foreach (var t in ResolveDescriptorTypes(asm, fullname, assemblySpec))
                         RootDescriptorType(t, child, isNamespace: false);
                 break;
         }
@@ -186,14 +188,15 @@ public sealed partial class ModuleCodeGen
         return result;
     }
 
-    private IEnumerable<INamedTypeSymbol> ResolveDescriptorTypes(IAssemblySymbol assembly, string fullname)
+    private IEnumerable<INamedTypeSymbol> ResolveDescriptorTypes(IAssemblySymbol assembly, string fullname, string? assemblySpec)
     {
         if (fullname.Contains('*'))
         {
             var pattern = new Regex("^" + Regex.Escape(fullname).Replace("\\*", ".*") + "$", RegexOptions.CultureInvariant);
             HashSet<INamedTypeSymbol> matched = new(SymbolEqualityComparer.Default);
             foreach (var type in AllNamespaceTypes(assembly.GlobalNamespace))
-                if (pattern.IsMatch(FormatIllinkTypeName(type))) matched.Add(MapDescriptorType(type));
+                if (TypeBelongsToDescriptorAssembly(type, assembly, assemblySpec) && pattern.IsMatch(FormatIllinkTypeName(type)))
+                    matched.Add(MapDescriptorType(type));
             if (Il.Assemblies.FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.Symbol, assembly)) is { } ilAsm)
                 foreach (var exportedName in ForwardedTypeNames(ilAsm))
                     if (pattern.IsMatch(exportedName) && ResolveExactDescriptorType(assembly, exportedName) is { } forwarded)
@@ -201,7 +204,39 @@ public sealed partial class ModuleCodeGen
             return matched;
         }
 
-        return ResolveExactDescriptorType(assembly, fullname) is { } single ? [single] : [];
+        return ResolveExactDescriptorType(assembly, fullname) is { } single
+            && TypeBelongsToDescriptorAssembly(single, assembly, assemblySpec)
+            ? [single] : [];
+    }
+
+    private bool TypeBelongsToDescriptorAssembly(INamedTypeSymbol type, IAssemblySymbol assembly, string? assemblySpec)
+    {
+        if (MainIl is not null || ProgramAssemblies.Count <= 1 || assemblySpec is null or "*"
+            || !SymbolEqualityComparer.Default.Equals(assembly, Compilation.Assembly))
+            return true;
+
+        bool sawMappedFile = false;
+        for (INamedTypeSymbol? cur = type; cur is not null; cur = cur.ContainingType)
+        {
+            foreach (var loc in cur.Locations)
+            {
+                if (!loc.IsInSource || loc.SourceTree?.FilePath is not { } path) continue;
+                var fullPath = Path.GetFullPath(path);
+                foreach (var unit in ProgramAssemblies)
+                {
+                    if (!unit.Files.Contains(fullPath)) continue;
+                    sawMappedFile = true;
+                    if (unit.Name.Equals(assemblySpec, StringComparison.OrdinalIgnoreCase)
+                        || (unit.IsRoot && RootAssemblyName.Equals(assemblySpec, StringComparison.OrdinalIgnoreCase)))
+                        return true;
+                }
+            }
+        }
+        if (sawMappedFile) return false;
+        var root = ProgramAssemblies.FirstOrDefault(a => a.IsRoot);
+        return root is not null
+            && (root.Name.Equals(assemblySpec, StringComparison.OrdinalIgnoreCase)
+                || RootAssemblyName.Equals(assemblySpec, StringComparison.OrdinalIgnoreCase));
     }
 
     private INamedTypeSymbol? ResolveExactDescriptorType(IAssemblySymbol assembly, string illinkName, int depth = 0)
