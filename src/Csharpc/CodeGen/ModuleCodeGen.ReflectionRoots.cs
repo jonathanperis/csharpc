@@ -37,13 +37,6 @@ public sealed partial class ModuleCodeGen
     private readonly HashSet<ITypeSymbol> _programInstantiatedSet = new(SymbolEqualityComparer.Default);
     private int _rootedRootsScanned, _rootedDefinitionsScanned, _programInstantiatedScanned, _constraintDefinitionsScanned;
     private bool _objectRooted;
-    private readonly List<ITypeSymbol> _programMakeGenericArgOrder = [];
-    private readonly HashSet<ITypeSymbol> _programMakeGenericArgSet = new(SymbolEqualityComparer.Default);
-    private readonly List<ITypeSymbol> _programMakeGenericConstrainedArgOrder = [];
-    private readonly HashSet<ITypeSymbol> _programMakeGenericConstrainedArgSet = new(SymbolEqualityComparer.Default);
-    private readonly List<INamedTypeSymbol> _programMakeGenericInstances = [];
-    private int _programMakeGenericDefsScanned, _programMakeGenericArgsScanned, _programMakeGenericConstrainedScanned, _programTypeOfsScannedForMakeGeneric;
-    private bool _programMakeGenericMethodsMarked;
 
     /// <summary>
     /// A generic type or array the program's own code creates. Once a rooted graph has `object` in it (a value of any type may be
@@ -177,106 +170,11 @@ public sealed partial class ModuleCodeGen
             _rootedRootsScanned = _reflectionRootOrder.Count;
             _rootedDefinitionsScanned = _makeGenericOrder.Count;
         }
-        any |= CloseProgramMakeGeneric();
+        any |= CloseMakeGenericSites();
         return any;
     }
 
-    private void AddProgramMakeGenericArg(ITypeSymbol type, bool constrainedOnly = false)
-    {
-        var real = RealType(type);
-        if (real is ITypeParameterSymbol || TypeSubstitution.IsOpen(real) || IsCanonDependent(real)
-            || real is INamedTypeSymbol { IsUnboundGenericType: true }
-            || (real is INamedTypeSymbol { IsGenericType: true } rn && SymbolEqualityComparer.Default.Equals(rn, rn.OriginalDefinition))
-            || real is IPointerTypeSymbol or IFunctionPointerTypeSymbol
-            || real is IArrayTypeSymbol { IsSZArray: false }
-            || real is IArrayTypeSymbol { ElementType: IArrayTypeSymbol }
-            || (real is IArrayTypeSymbol arr && ReflectionNestingDepth(arr.ElementType) > 0)
-            || real.IsStatic || real.IsRefLikeType || real.SpecialType == SpecialType.System_Void
-            || real.TypeKind == TypeKind.Error || ReflectionNestingDepth(real) > 2)
-            return;
-        if (constrainedOnly)
-        {
-            // Keep nested MakeGenericType composition (e.g. Baz<Atom1> -> Gen<Baz<Atom1>>) bounded to types
-            // that implement interfaces/base classes and satisfy an explicit generic constraint.
-            if (ReflectionNestingDepth(real) <= 1 && _programMakeGenericConstrainedArgSet.Add(real))
-                _programMakeGenericConstrainedArgOrder.Add(real);
-            return;
-        }
-        if (_programMakeGenericArgSet.Add(real)) _programMakeGenericArgOrder.Add(real);
-    }
-
-    private bool CloseProgramMakeGeneric()
-    {
-        if (_makeGenericOrder.Count == 0) return false;
-        var any = false;
-        while (_programTypeOfsScannedForMakeGeneric < _programTypeOfOrder.Count)
-            AddProgramMakeGenericArg(_programTypeOfOrder[_programTypeOfsScannedForMakeGeneric++]);
-        if (!_reflectionTable.IsNull && !_programMakeGenericMethodsMarked)
-        {
-            _programMakeGenericMethodsMarked = true;
-            foreach (var closed in _programMakeGenericInstances)
-            {
-                MarkDynamicallyAccessed(closed, DamMethods);
-                any = true;
-            }
-        }
-        var argCount = _programMakeGenericArgOrder.Count;
-        var constrainedCount = _programMakeGenericConstrainedArgOrder.Count;
-        var defCount = _makeGenericOrder.Count;
-        if (_programMakeGenericArgsScanned >= argCount
-            && _programMakeGenericConstrainedScanned >= constrainedCount
-            && _programMakeGenericDefsScanned >= defCount)
-            return any;
-        for (var d = 0; d < defCount; d++)
-        {
-            var definition = _makeGenericOrder[d];
-            if (!IsProgramType(definition)) continue;
-            var arity = definition.Arity;
-            var startArg = d < _programMakeGenericDefsScanned ? _programMakeGenericArgsScanned : 0;
-            if (arity == 1)
-            {
-                for (var r = startArg; r < argCount; r++)
-                    any |= Instantiate(definition, [_programMakeGenericArgOrder[r]], fromProgram: true);
-                if (definition.TypeParameters[0].ConstraintTypes.Length > 0)
-                {
-                    var startConstrained = d < _programMakeGenericDefsScanned ? _programMakeGenericConstrainedScanned : 0;
-                    for (var r = startConstrained; r < constrainedCount; r++)
-                        any |= Instantiate(definition, [_programMakeGenericConstrainedArgOrder[r]], fromProgram: true);
-                }
-            }
-            else if (arity == 2)
-            {
-                var candidates = (IReadOnlyList<ITypeSymbol>)_programMakeGenericArgOrder.Take(argCount).ToList();
-                if (candidates.Count > 32 && definition.ContainingType is { } ownerType)
-                {
-                    static bool SharesEnclosing(ITypeSymbol t, INamedTypeSymbol owner)
-                    {
-                        for (var n = t as INamedTypeSymbol; n is not null; n = n.ContainingType)
-                            if (SymbolEqualityComparer.Default.Equals(n, owner)) return true;
-                        return false;
-                    }
-                    candidates = [.. candidates.OrderByDescending(t => SharesEnclosing(t, ownerType)).ThenBy(t => t is IArrayTypeSymbol).Take(32)];
-                }
-                if (candidates.Count <= 32)
-                {
-                    var incremental = argCount <= 32 && d < _programMakeGenericDefsScanned;
-                    for (var r0 = 0; r0 < candidates.Count; r0++)
-                        for (var r1 = 0; r1 < candidates.Count; r1++)
-                        {
-                            if (incremental && r0 < _programMakeGenericArgsScanned && r1 < _programMakeGenericArgsScanned)
-                                continue;
-                            any |= Instantiate(definition, [candidates[r0], candidates[r1]], fromProgram: true);
-                        }
-                }
-            }
-        }
-        _programMakeGenericArgsScanned = argCount;
-        _programMakeGenericConstrainedScanned = constrainedCount;
-        _programMakeGenericDefsScanned = defCount;
-        return any;
-    }
-
-    private bool Instantiate(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> arguments, bool fromProgram = false)
+    private bool Instantiate(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> arguments)
     {
         if (arguments.Any(a => a is IPointerTypeSymbol or IFunctionPointerTypeSymbol || a.IsRefLikeType || a.SpecialType == SpecialType.System_Void || TypeSubstitution.IsOpen(a)
                 || ReflectionNestingDepth(a) > 4)) return false;
@@ -288,17 +186,14 @@ public sealed partial class ModuleCodeGen
             var closed = definition.Construct([.. arguments]);
             if (s_traceDam) Console.Error.WriteLine($"[csharpc] instantiate {closed}");
             _speculativeInstances.Add(closed);
-            TypeMethodTable(closed, null!);
-            var kinds = DamConstructors;
-            if (fromProgram)
+            var outer = _inSpeculativeInstantiation;
+            _inSpeculativeInstantiation = true;
+            try
             {
-                _programMakeGenericInstances.Add(closed);
-                AddProgramMakeGenericArg(closed, constrainedOnly: true);
-                if (ReflectionNestingDepth(closed) <= 1 && _programInstantiatedSet.Add(closed))
-                    _programInstantiated.Add(closed);
-                if (!_reflectionTable.IsNull) kinds |= DamMethods;
+                TypeMethodTable(closed, null!);
+                MarkDynamicallyAccessed(closed, DamConstructors);
             }
-            MarkDynamicallyAccessed(closed, kinds);
+            finally { _inSpeculativeInstantiation = outer; }
             return true;
         }
         catch (CompileError) { return false; } // not representable: MakeGenericType throws NotSupportedException at run time

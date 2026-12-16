@@ -119,6 +119,7 @@ public sealed partial class ModuleCodeGen
             var fn = record.DirectFunctionName is { Length: > 0 } name ? Module.GetFunction(name) : default;
             if (fn.IsNull && _functions.TryGetValue(FunctionKeyOf(record.Method), out var live)) fn = live.Fn;
             record.Function = fn.IsNull ? LlvmContext.Null(Llvm.Ptr) : fn;
+            if (!fn.IsNull) record.DirectFunctionName = Native.LLVMGetValueName(fn);
         }
     }
 
@@ -141,7 +142,7 @@ public sealed partial class ModuleCodeGen
         isDirect = false;
         try
         {
-            if (!method.IsStatic && method.MethodKind == MethodKind.Ordinary && method.ContainingType.IsReferenceType
+            if (!method.IsAbstract && !method.IsStatic && method.MethodKind == MethodKind.Ordinary && method.ContainingType.IsReferenceType
                 && !TypeSubstitution.IsOpen(method.ContainingType) && IsUserMethod(method))
             {
                 isDirect = true;

@@ -1,0 +1,8 @@
+CovImpl<Int32>
+Object<String>
+Derived<String>
+huge-ref: TypeLoadException
+huge-direct: TypeLoadException
+core=System.Private.CoreLib
+console=System.Console same=True
+probe=2

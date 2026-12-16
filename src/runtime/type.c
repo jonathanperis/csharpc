@@ -97,11 +97,36 @@ static const char* full_name(TypeObject* t) {
 /// "System.Collections.Generic.List`1[System.Int32]".
 csrt_String* csrt_type_full_name(TypeObject* t) { const char* n = full_name(t); return from_utf8(n, strlen(n)); }
 
+/// Suffix offset (relative to n) when `n` names a function pointer or array/pointer/byref thereof, else SIZE_MAX.
+static size_t fnptr_suffix_start(const char* n, size_t len) {
+    size_t end = len;
+    while (end > 0) {
+        char c = n[end - 1];
+        if (c == '*' || c == '&') {
+            end--;
+            continue;
+        }
+        if (c == ']') {
+            size_t i = end - 1;
+            while (i > 0 && (n[i - 1] == ',' || n[i - 1] == '*')) i--;
+            if (i > 0 && n[i - 1] == '[') {
+                end = i - 1;
+                continue;
+            }
+        }
+        break;
+    }
+    return (end > 0 && n[end - 1] == ')') ? end : (size_t)-1;
+}
+
 /// Type.Name: the last '.'/'+' separated component, without generic arguments but with array and
 /// pointer suffixes ("System.Collections.Generic.List`1[System.Int32][]" -> "List`1[]").
 csrt_String* csrt_type_name(TypeObject* t) {
     const char* n = full_name(t);
     size_t len = strlen(n);
+    if (t->target->flags & CSRT_MT_FUNCTION_POINTER) return from_utf8("", 0);
+    size_t fnptr_suffix = fnptr_suffix_start(n, len);
+    if (fnptr_suffix != (size_t)-1) return from_utf8(n + fnptr_suffix, len - fnptr_suffix);
     char stack[256];
     char* buf = len < sizeof stack ? stack : malloc(len + 1);
     if (!buf) { csrt_throw_out_of_memory(NULL); return NULL; }
@@ -130,6 +155,8 @@ static const csrt_TypeInfo* lookup_info(const csrt_MethodTable* mt);
 /// parameters (only reachable through the metadata) report their declaring type's namespace.
 csrt_String* csrt_type_namespace(TypeObject* t) {
     const char* n = full_name(t);
+    if (t->target->flags & CSRT_MT_FUNCTION_POINTER) return NULL;
+    if (fnptr_suffix_start(n, strlen(n)) != (size_t)-1) return NULL;
     if (t && __atomic_load_n(&s_table, __ATOMIC_ACQUIRE)) {
         const csrt_TypeInfo* info = lookup_info(t->target);
         if (info && (info->flags & CSRT_TI_BYREF)) return csrt_type_namespace(csrt_type_from_mt(info->element));
@@ -843,6 +870,20 @@ static bool name_equals(const char* n, const uint16_t* s, int32_t length, bool i
     return i == length;
 }
 
+/// Open generic definitions carry "[T,U]" in their CLR metadata name, whereas Type.GetType("Ns.Gen`1") omits it.
+static bool generic_def_name_equals(const char* mt_name, const uint16_t* s, int32_t length, bool ignore_case) {
+    for (int32_t i = 0; i < length; i++)
+        if (s[i] == '[') return false;
+    const char* bracket = strchr(mt_name, '[');
+    if (!bracket) return false;
+    size_t prefix_len = (size_t)(bracket - mt_name);
+    char prefix[512];
+    if (prefix_len >= sizeof prefix) return false;
+    memcpy(prefix, mt_name, prefix_len);
+    prefix[prefix_len] = '\0';
+    return name_equals(prefix, s, length, ignore_case);
+}
+
 /// Type.GetType(name) once the corelib normalized the name (no assembly qualification, generic arguments
 /// in ToString form): the program's type of that full name, or NULL — a type csharpc didn't keep is
 /// missing, as under NativeAOT.
@@ -854,7 +895,9 @@ TypeObject* csrt_type_find(csrt_String* name, bool ignore_case, const csrt_TypeI
         const csrt_MethodTable* mt = table->types[i];
         const char* mt_name = csrt_mt_name(mt);
         if (!mt_name || (records[i].flags_low & CSRT_TI_GENERIC_PARAMETER)) continue;
-        if (name_equals(mt_name, name->chars, name->length, ignore_case)) return csrt_type_from_mt(mt);
+        if (name_equals(mt_name, name->chars, name->length, ignore_case)
+            || ((records[i].flags_low & CSRT_TI_GENERIC_DEFINITION) && generic_def_name_equals(mt_name, name->chars, name->length, ignore_case)))
+            return csrt_type_from_mt(mt);
     }
     for (uint32_t i = 0; i < table->lazy_count; i++) {
         const csrt_MethodTable* mt = lazy_interface_mt(i);
@@ -1213,7 +1256,12 @@ CSRT_COLD static inline const char* full_name_of(TypeObject* t, const csrt_TypeN
         if (!composed) throw_unsupported(t->target, what);
         return composed;
     }
-    if (index < 0) return full_name(t);
+    if (index < 0) {
+        if (t->target->flags & CSRT_MT_FUNCTION_POINTER) return NULL;
+        const char* raw = full_name(t);
+        if (fnptr_suffix_start(raw, strlen(raw)) != (size_t)-1) return NULL;
+        return raw;
+    }
     const void* codes; const char* const* strings; const uint8_t* compositions;
     resolved_type_names(names, NULL, &codes, &strings, &compositions);
     (void)compositions;
@@ -1271,6 +1319,27 @@ const csrt_MethodTable* csrt_type_handle(TypeObject* t) {
     return t->target;
 }
 
+/// False only when a packed csrt_TypeRecord marks CSRT_TI_NO_EETYPE (metadata-only type with no runtime EEType).
+bool csrt_type_has_handle(TypeObject* t, const csrt_TypeInfoTable* table) {
+    if (!t || !table) return true;
+    uint64_t flags = __atomic_load_n(&t->flags, __ATOMIC_ACQUIRE);
+    if (__builtin_expect((flags & CSRT_TYPE_FLAGS_KNOWN) != 0, 1))
+        return (flags & CSRT_TI_NO_EETYPE) == 0;
+    const csrt_MethodTable* mt = t->target;
+    if (!mt || (mt->flags & (CSRT_MT_SYNTHESIZED_INTERFACE | CSRT_MT_BYREF | CSRT_MT_SYNTHESIZED_ARRAY)))
+        return true;
+    const csrt_TypeRecord* record = NULL;
+    if (__atomic_load_n(&s_type_index.slots, __ATOMIC_ACQUIRE)) {
+        const csrt_MethodTable* const* entry = index_find(&s_type_index, mt);
+        if (entry && (size_t)(entry - table->types) < table->count)
+            record = &typeinfo_records(table)[entry - table->types];
+    } else {
+        for (uint32_t i = 0; i < table->count; i++)
+            if (table->types[i] == mt) { record = &typeinfo_records(table)[i]; break; }
+    }
+    return !record || !(CSRT_TYPE_RECORD_FLAGS(record) & CSRT_TI_NO_EETYPE);
+}
+
 /// Type.MakeGenericType(typeArguments): the closed instantiation among the program's types. csharpc
 /// compiles generic code per instantiation, so one the program never creates has no code (NativeAOT's
 /// limit for value types; csharpc's for every type): NotSupportedException rather than a wrong answer.
@@ -1312,9 +1381,16 @@ TypeObject* csrt_type_make_generic(TypeObject* t, csrt_Array* arguments, const c
     names[0] = 0;
     for (int64_t i = 0; i < arguments->length && used < sizeof names - 1; i++)
         used += (size_t)snprintf(names + used, sizeof names - used, i ? ",%s" : "%s", full_name(args[i]));
-    char message[1024];
-    snprintf(message, sizeof message, "MakeGenericType of '%s' with [%s] is not supported by csharpc yet: csharpc compiles only the generic instantiations the program creates.",
-             full_name(t), names);
+    // Name the instantiation itself too, as NativeAOT's message does ("'G`1[A]' is missing native code or metadata").
+    const char* definition_name = full_name(t);
+    size_t stem = strlen(definition_name);
+    if (stem && definition_name[stem - 1] == ']') {
+        const char* open = strrchr(definition_name, '[');
+        if (open) stem = (size_t)(open - definition_name);
+    }
+    char message[1536];
+    snprintf(message, sizeof message, "MakeGenericType of '%s' with [%s] ('%.*s[%s]') is not supported by csharpc yet: csharpc compiles only the generic instantiations the program creates.",
+             definition_name, names, (int)stem, definition_name, names);
     throw_utf8(&mt_not_supported, message);
     return NULL;
 }
@@ -1345,6 +1421,124 @@ CSRT_ONCE_PER_TYPE static const char* byref_full_name(const csrt_MethodTable* mt
 bool csrt_type_is_byref(TypeObject* t) {
     if (!t) { csrt_throw_null_reference(); return false; }
     return (t->target->flags & CSRT_MT_BYREF) != 0;
+}
+
+bool csrt_type_is_function_pointer(TypeObject* t) {
+    if (!t) { csrt_throw_null_reference(); return false; }
+    return (t->target->flags & CSRT_MT_FUNCTION_POINTER) != 0;
+}
+
+bool csrt_type_is_unmanaged_function_pointer(TypeObject* t) {
+    if (!t) { csrt_throw_null_reference(); return false; }
+    return (t->target->flags & CSRT_MT_UNMANAGED_FUNCTION_POINTER) != 0;
+}
+
+static const csrt_FunctionPointerRecord* find_fnptr_record(TypeObject* t, const csrt_FunctionPointerTable* fnptrs, const char* what) {
+    if (!t) { csrt_throw_null_reference(); return NULL; }
+    if (!(t->target->flags & CSRT_MT_FUNCTION_POINTER)) {
+        throw_utf8(&mt_invalid_operation, "Method may only be called on a Type for which Type.IsFunctionPointer is true.");
+        return NULL;
+    }
+    if (fnptrs) {
+        for (uint32_t i = 0; i < fnptrs->count; i++)
+            if (fnptrs->records[i].mt == t->target) return &fnptrs->records[i];
+    }
+    throw_unsupported(t->target, what);
+    return NULL;
+}
+
+TypeObject* csrt_type_make_byref(TypeObject* t, const csrt_TypeInfoTable* table);
+
+static TypeObject* fnptr_member_type(const csrt_MethodTable* mt, bool is_byref, const csrt_TypeInfoTable* table) {
+    TypeObject* type = csrt_type_from_mt(mt);
+    return is_byref ? csrt_type_make_byref(type, table) : type;
+}
+
+TypeObject* csrt_type_fnptr_return_type(TypeObject* t, const csrt_FunctionPointerTable* fnptrs, const csrt_TypeInfoTable* table) {
+    const csrt_FunctionPointerRecord* rec = find_fnptr_record(t, fnptrs, "Type.GetFunctionPointerReturnType()");
+    if (!rec) return NULL;
+    return fnptr_member_type(rec->return_mt, rec->return_byref != 0, table);
+}
+
+csrt_Array* csrt_type_fnptr_parameter_types(TypeObject* t, const csrt_FunctionPointerTable* fnptrs, const csrt_TypeInfoTable* table) {
+    const csrt_FunctionPointerRecord* rec = find_fnptr_record(t, fnptrs, "Type.GetFunctionPointerParameterTypes()");
+    if (!rec) return NULL;
+    csrt_Array* array = csrt_new_array(sizeof(void*), rec->param_count);
+    for (uint32_t i = 0; i < rec->param_count; i++) {
+        bool is_byref = rec->param_byref && rec->param_byref[i] != 0;
+        TypeObject* pt = fnptr_member_type(rec->param_mts[i], is_byref, table);
+        if (!pt) return NULL;
+        CSRT_STORE_REF(((TypeObject**)array->data)[i], pt);
+    }
+    return array;
+}
+
+csrt_Array* csrt_type_fnptr_calling_conventions(TypeObject* t) {
+    if (!t) { csrt_throw_null_reference(); return NULL; }
+    if (!(t->target->flags & CSRT_MT_FUNCTION_POINTER)) {
+        throw_utf8(&mt_invalid_operation, "Method may only be called on a Type for which Type.IsFunctionPointer is true.");
+        return NULL;
+    }
+    return csrt_new_array(sizeof(void*), 0);
+}
+
+void* csrt_runtime_box(void* data, TypeObject* type, const csrt_TypeInfoTable* table) {
+    if (!type) { throw_utf8(&mt_argument_null, "Value cannot be null. (Parameter 'type')"); return NULL; }
+    if (!data) { csrt_throw_null_reference(); return NULL; }
+    const csrt_TypeInfo* info = info_of(type, table);
+    if (!info) return NULL;
+    if (info->flags & CSRT_TI_NULLABLE) {
+        if (!*(const uint8_t*)data) return NULL;
+        const csrt_MethodTable* umt = info->generic_count > 0 ? info->generic_args[0] : NULL;
+        if (!umt || umt->instance_size < 8) { throw_unsupported(type->target, "RuntimeHelpers.Box"); return NULL; }
+        size_t payload = umt->instance_size - 8;
+        size_t align = payload >= 8 ? 8 : payload >= 4 ? 4 : payload >= 2 ? 2 : 1;
+        if (align == 1 && !(umt->flags & CSRT_MT_NO_REFERENCES)) align = sizeof(void*);
+        void* box = csrt_alloc(umt, umt->instance_size);
+        bool has_refs = !(umt->flags & CSRT_MT_NO_REFERENCES);
+        if (has_refs) CSRT_DIRTY_BEFORE((char*)box + 8, payload);
+        memcpy((char*)box + 8, (const char*)data + align, payload);
+        if (has_refs) CSRT_DIRTY_AFTER((char*)box + 8, payload);
+        return box;
+    }
+    if (!(info->flags & CSRT_TI_VALUE_TYPE)) return *(void* const*)data;
+    const csrt_MethodTable* mt = info->mt;
+    if (mt->instance_size < 8) { throw_unsupported(mt, "RuntimeHelpers.Box"); return NULL; }
+    size_t payload = mt->instance_size - 8;
+    void* box = csrt_alloc(mt, mt->instance_size);
+    bool has_refs = !(mt->flags & CSRT_MT_NO_REFERENCES);
+    if (has_refs) CSRT_DIRTY_BEFORE((char*)box + 8, payload);
+    memcpy((char*)box + 8, data, payload);
+    if (has_refs) CSRT_DIRTY_AFTER((char*)box + 8, payload);
+    return box;
+}
+
+void csrt_array_initialize(csrt_Array* array, const csrt_ArrayInitTable* table) {
+    if (!array) { csrt_throw_null_reference(); return; }
+    if (!table || table->count == 0) return;
+    const csrt_MethodTable* mt = array->mt;
+    for (uint32_t r = 0; r < table->count; r++) {
+        if (table->records[r].array_mt == mt) {
+            uint8_t* data = (uint8_t*)csrt_array_data(array);
+            size_t step = table->records[r].element_size;
+            void (*ctor)(void*) = table->records[r].ctor;
+            for (int64_t i = 0; i < array->length; i++)
+                ctor(data + (size_t)i * step);
+            return;
+        }
+    }
+}
+
+void csrt_run_class_constructor(TypeObject* t, const csrt_ClassInitTable* table) {
+    if (!t) { throw_utf8(&mt_argument, "Handle is not initialized."); return; }
+    if (!table || table->count == 0) return;
+    const csrt_MethodTable* mt = t->target;
+    for (uint32_t i = 0; i < table->count; i++) {
+        if (table->records[i].mt == mt) {
+            table->records[i].run(table->records[i].desc);
+            return;
+        }
+    }
 }
 
 /// Type.MakeByRefType(), and the type of a by-ref parameter, return value or property.
@@ -1482,7 +1676,7 @@ TypeObject* csrt_type_make_array(TypeObject* t, const csrt_TypeInfoTable* table)
     // Value-type arrays need the element layout at allocation time; synthesizing only covers refs.
     if (!(info->flags & CSRT_TI_REFERENCE_TYPE)) {
         const csrt_TypeInfo* array = array_info_of(t->target, table);
-        if (!array) { throw_formatted(&mt_not_supported, "MakeArrayType of '%s' is not supported by csharpc yet: the program has no arrays of it.", full_name(t)); return NULL; }
+        if (!array) { throw_formatted(&mt_not_supported, "MakeArrayType producing '%s[]' is not supported by csharpc yet: the program has no arrays of it.", full_name(t)); return NULL; }
         return csrt_type_from_mt(array->mt);
     }
     const csrt_TypeInfo* array = ensure_szarray(info, table);
@@ -1500,8 +1694,8 @@ csrt_Array* csrt_array_create_instance(TypeObject* element, int64_t length, cons
     if (!info) return NULL;
     if (!(info->flags & CSRT_TI_REFERENCE_TYPE)) {
         const csrt_TypeInfo* array = array_info_of(element->target, table);
-        if (!array || (info->flags & CSRT_TI_NULLABLE)) {
-            throw_formatted(&mt_not_supported, "Array.CreateInstance of value type '%s' is not supported by csharpc yet.", full_name(element));
+        if (!array || (array->flags & CSRT_TI_NO_EETYPE) || (info->flags & CSRT_TI_NULLABLE)) {
+            throw_formatted(&mt_not_supported, "Array.CreateInstance of the value-type array '%s[]' is not supported by csharpc yet.", full_name(element));
             return NULL;
         }
         return csrt_array_new_of_type(csrt_type_from_mt(array->mt), (int32_t)length);
@@ -1513,18 +1707,21 @@ csrt_Array* csrt_array_create_instance(TypeObject* element, int64_t length, cons
     return result;
 }
 
-/// Array.SetValue(value, index) on a one-dimensional array of a reference type.
+/// Array.SetValue(value, flatIndex) on a 1-D or rectangular array (the corelib checks rank and computes flatIndex).
 void csrt_array_set_value(csrt_Array* array, void* value, int64_t index, const csrt_TypeInfoTable* table) {
     if (!array) { csrt_throw_null_reference(); return; }
     if (!__atomic_load_n(&s_table, __ATOMIC_ACQUIRE)) __atomic_store_n(&s_table, table, __ATOMIC_RELEASE);
     const csrt_TypeInfo* info = info_for(array->mt);
     if (!info) return;
-    if (!(info->flags & CSRT_TI_SZARRAY)) { throw_utf8(&mt_argument, "Only single dimension arrays are supported here."); return; }
+    if (!(info->flags & CSRT_TI_ARRAY)) { throw_utf8(&mt_argument, "Only single dimension arrays are supported here."); return; }
     const csrt_TypeInfo* element = info_for(info->element);
     if (!element) return;
+    uint8_t* data = (uint8_t*)csrt_array_data(array);
     if (!(element->flags & CSRT_TI_REFERENCE_TYPE)) {
         // A value-type element: the value must be a box of exactly that type (null stores the default).
-        uint32_t size = array->mt->reserved;
+        uint32_t size = (array->mt->flags & CSRT_MT_MDARRAY)
+            ? (info->element->instance_size > 8 ? (uint32_t)(info->element->instance_size - 8) : 0)
+            : array->mt->reserved;
         if ((element->flags & CSRT_TI_NULLABLE) || size == 0 || size != info->element->instance_size - 8) {
             throw_formatted(&mt_not_supported, "Array.SetValue on an array of value type '%s' is not supported by csharpc yet.", csrt_mt_name(info->element));
             return;
@@ -1532,12 +1729,12 @@ void csrt_array_set_value(csrt_Array* array, void* value, int64_t index, const c
         if ((uint64_t)index >= (uint64_t)array->length) { throw_utf8(&mt_index_out_of_range, "Index was outside the bounds of the array."); return; }
         if (value && ((csrt_Object*)value)->mt != info->element) { throw_utf8(&mt_invalid_cast, "Object cannot be stored in an array of this type."); return; }
         if (value) {
-            void* dst = array->data + (size_t)index * size;
+            void* dst = data + (size_t)index * size;
             CSRT_DIRTY_BEFORE(dst, size);  // the struct may hold references
             memcpy(dst, (char*)value + 8, size);
             CSRT_DIRTY_AFTER(dst, size);
         }
-        else memset(array->data + (size_t)index * size, 0, size);
+        else memset(data + (size_t)index * size, 0, size);
         return;
     }
     if ((uint64_t)index >= (uint64_t)array->length) { throw_utf8(&mt_index_out_of_range, "Index was outside the bounds of the array."); return; }
@@ -1546,21 +1743,24 @@ void csrt_array_set_value(csrt_Array* array, void* value, int64_t index, const c
         if (!from) return;
         if (!assignable(element, from)) { throw_utf8(&mt_invalid_cast, "Object cannot be stored in an array of this type."); return; }
     }
-    CSRT_STORE_REF(((void**)array->data)[index], value);
+    CSRT_STORE_REF(((void**)data)[index], value);
 }
 
-/// Array.GetValue(index) on a one-dimensional array of a reference type (synthesized T[] included).
+/// Array.GetValue(flatIndex) on a 1-D or rectangular array (synthesized T[] included).
 void* csrt_array_get_value(csrt_Array* array, int64_t index, const csrt_TypeInfoTable* table) {
     if (!array) { csrt_throw_null_reference(); return NULL; }
     if (!__atomic_load_n(&s_table, __ATOMIC_ACQUIRE)) __atomic_store_n(&s_table, table, __ATOMIC_RELEASE);
     const csrt_TypeInfo* info = info_for(array->mt);
     if (!info) return NULL;
-    if (!(info->flags & CSRT_TI_SZARRAY)) { throw_utf8(&mt_argument, "Only single dimension arrays are supported here."); return NULL; }
+    if (!(info->flags & CSRT_TI_ARRAY)) { throw_utf8(&mt_argument, "Only single dimension arrays are supported here."); return NULL; }
     const csrt_TypeInfo* element = info_for(info->element);
     if (!element) return NULL;
+    uint8_t* data = (uint8_t*)csrt_array_data(array);
     if (!(element->flags & CSRT_TI_REFERENCE_TYPE)) {
         // A value-type element: a new box of it.
-        uint32_t size = array->mt->reserved;
+        uint32_t size = (array->mt->flags & CSRT_MT_MDARRAY)
+            ? (info->element->instance_size > 8 ? (uint32_t)(info->element->instance_size - 8) : 0)
+            : array->mt->reserved;
         if ((element->flags & CSRT_TI_NULLABLE) || size == 0 || size != info->element->instance_size - 8) {
             throw_formatted(&mt_not_supported, "Array.GetValue on an array of value type '%s' is not supported by csharpc yet.", csrt_mt_name(info->element));
             return NULL;
@@ -1569,12 +1769,12 @@ void* csrt_array_get_value(csrt_Array* array, int64_t index, const csrt_TypeInfo
         void* box = csrt_alloc(info->element, 8 + (int64_t)size);
         bool has_refs = !(info->element->flags & CSRT_MT_NO_REFERENCES);
         if (has_refs) CSRT_DIRTY_BEFORE((char*)box + 8, size);
-        memcpy((char*)box + 8, array->data + (size_t)index * size, size);
+        memcpy((char*)box + 8, data + (size_t)index * size, size);
         if (has_refs) CSRT_DIRTY_AFTER((char*)box + 8, size);
         return box;
     }
     if ((uint64_t)index >= (uint64_t)array->length) { throw_utf8(&mt_index_out_of_range, "Index was outside the bounds of the array."); return NULL; }
-    return ((void**)array->data)[index];
+    return ((void**)data)[index];
 }
 
 /// Type.GenericParameterAttributes (kept in the variance field of a generic parameter's entry).

@@ -213,6 +213,15 @@ public sealed class CoreLib
                 result = ReferenceEquals(element, array.ElementType) ? array : _compilation.CreateArrayTypeSymbol(element, array.Rank);
                 break;
             }
+            case IPointerTypeSymbol pointer:
+            {
+                var pointed = Unmap(pointer.PointedAtType);
+                result = ReferenceEquals(pointed, pointer.PointedAtType) ? pointer : _compilation.CreatePointerTypeSymbol(pointed);
+                break;
+            }
+            case IFunctionPointerTypeSymbol fp:
+                result = TypeSubstitution.RewriteFunctionPointer(_compilation, fp, Unmap);
+                break;
             case INamedTypeSymbol named:
             {
                 if (named.ContainingType is not null) { result = named; break; }

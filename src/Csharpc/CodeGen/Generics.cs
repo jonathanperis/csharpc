@@ -102,6 +102,17 @@ public sealed class TypeSubstitution
                     : _compilation.CreateArrayTypeSymbol(element, array.Rank);
                 break;
             }
+            case IPointerTypeSymbol pointer:
+            {
+                var pointed = Apply(pointer.PointedAtType);
+                result = SymbolEqualityComparer.Default.Equals(pointed, pointer.PointedAtType)
+                    ? pointer
+                    : _compilation.CreatePointerTypeSymbol(pointed);
+                break;
+            }
+            case IFunctionPointerTypeSymbol fp:
+                result = RewriteFunctionPointer(_compilation, fp, Apply);
+                break;
             case INamedTypeSymbol named when named.IsGenericType || named.ContainingType is not null:
             {
                 var container = named.ContainingType is { } ct ? (INamedTypeSymbol)Apply(ct) : null;
@@ -237,6 +248,13 @@ public sealed class TypeSubstitution
                 var element = EraseTupleNames(array.ElementType, compilation);
                 return ReferenceEquals(element, array.ElementType) ? array : compilation.CreateArrayTypeSymbol(element, array.Rank);
             }
+            case IPointerTypeSymbol pointer:
+            {
+                var pointed = EraseTupleNames(pointer.PointedAtType, compilation);
+                return ReferenceEquals(pointed, pointer.PointedAtType) ? pointer : compilation.CreatePointerTypeSymbol(pointed);
+            }
+            case IFunctionPointerTypeSymbol fp:
+                return RewriteFunctionPointer(compilation, fp, t => EraseTupleNames(t, compilation));
             case INamedTypeSymbol { IsTupleType: true, TupleUnderlyingType: { } underlying } when !ReferenceEquals(underlying, type):
                 return EraseTupleNames(underlying, compilation);
             case INamedTypeSymbol { IsGenericType: true } named when named.ContainingType is null || !named.ContainingType.IsGenericType:
@@ -290,6 +308,26 @@ public sealed class TypeSubstitution
     public static INamedTypeSymbol EraseTupleNames(INamedTypeSymbol type, Compilation compilation) =>
         EraseTupleNames((ITypeSymbol)type, compilation) as INamedTypeSymbol ?? type;
 
+    /// <summary>Rewrites a function pointer's return and parameter types while preserving ref kinds and calling conventions.</summary>
+    internal static ITypeSymbol RewriteFunctionPointer(Compilation compilation, IFunctionPointerTypeSymbol fp, Func<ITypeSymbol, ITypeSymbol> map)
+    {
+        var sig = fp.Signature;
+        var ret = map(sig.ReturnType);
+        var changed = !SymbolEqualityComparer.Default.Equals(ret, sig.ReturnType);
+        var ps = sig.Parameters;
+        var paramTypes = new ITypeSymbol[ps.Length];
+        for (var i = 0; i < ps.Length; i++)
+        {
+            var orig = ps[i].Type;
+            var mapped = map(orig);
+            paramTypes[i] = mapped;
+            if (!SymbolEqualityComparer.Default.Equals(mapped, orig)) changed = true;
+        }
+        return !changed ? fp : compilation.CreateFunctionPointerTypeSymbol(
+            ret, sig.RefKind, [.. paramTypes], [.. ps.Select(p => p.RefKind)],
+            sig.CallingConvention, sig.UnmanagedCallingConventionTypes);
+    }
+
     /// <summary>True if any type parameter remains (an open instantiation we can't compile).</summary>
     public static bool IsOpen(ITypeSymbol type)
     {
@@ -299,6 +337,12 @@ public sealed class TypeSubstitution
                 return true;
             case IArrayTypeSymbol a:
                 return IsOpen(a.ElementType);
+            case IPointerTypeSymbol p:
+                return IsOpen(p.PointedAtType);
+            case IFunctionPointerTypeSymbol fp:
+                if (IsOpen(fp.Signature.ReturnType)) return true;
+                foreach (var p in fp.Signature.Parameters) if (IsOpen(p.Type)) return true;
+                return false;
             case INamedTypeSymbol n:
                 foreach (var a in n.TypeArguments) if (IsOpen(a)) return true;
                 return n.ContainingType is { } c && IsOpen(c);

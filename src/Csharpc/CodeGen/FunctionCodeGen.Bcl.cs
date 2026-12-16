@@ -234,6 +234,16 @@ public sealed partial class FunctionCodeGen
         return typeObject;
     }
 
+    /// <summary>A Type object referenced only inside custom attribute metadata (no runtime EEType required).</summary>
+    internal LLVMValueRef MetadataTypeObject(ITypeSymbol type)
+    {
+        NoteTypeObject(_m, type);
+        var typeObject = CallRuntime("csrt_type_from_mt", L.Ptr, [L.Ptr], _m.MetadataMethodTable(type));
+        _typeObjectSymbols[typeObject.Handle] = type;
+        _eraseIfUnused.Add(typeObject);
+        return typeObject;
+    }
+
     /// <summary>The program can get the Type object of <paramref name="type"/>: what reflection over it needs besides its method table.</summary>
     internal static void NoteTypeObject(ModuleCodeGen module, ITypeSymbol type)
     {

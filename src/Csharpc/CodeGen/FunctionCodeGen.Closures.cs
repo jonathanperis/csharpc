@@ -414,14 +414,19 @@ public sealed partial class FunctionCodeGen
         if (method.IsGenericMethod)
         {
             if (_m.IsCanonDependentMethod(method))
+            {
+                _m.NoteGenericVirtualDelegateRoot(method);
                 return LoadSharedHandle(SharedHandle.GenericVirtualDispatcher, method);
+            }
             if (method.ContainingType.TypeKind == TypeKind.Interface)
             {
                 if (_m.Compilation.GetSpecialType(SpecialType.System_String).AllInterfaces.Contains(method.ContainingType, SymbolEqualityComparer.Default))
                     _m.RequestStringInterface(method.ContainingType);
                 _m.RequestArrayInterface(method.ContainingType);
             }
-            return _m.GenericInterfaceDispatcherFor(method).Fn;
+            var dispatcher = _m.GenericInterfaceDispatcherFor(method);
+            _m.NoteGenericVirtualDelegateTarget(dispatcher.Fn, method);
+            return dispatcher.Fn;
         }
         if (method.ContainingType.TypeKind == TypeKind.Interface)
         {

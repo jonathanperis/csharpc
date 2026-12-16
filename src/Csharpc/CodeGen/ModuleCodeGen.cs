@@ -23,6 +23,7 @@ public sealed partial class ModuleCodeGen
     public string NewLine => Types.Target.IsWindows ? "\r\n" : "\n";
     public MemoryFacts Facts { get; }
     public List<CompileError> Errors { get; } = [];
+    public bool IlcMode { get; init; }
 
     /// <summary>Compile-time warnings about known run-time differences from .NET (printed, not fatal).</summary>
     public List<CompileError> Warnings { get; } = [];
@@ -236,8 +237,12 @@ public sealed partial class ModuleCodeGen
             Timed("finish reflection metadata", () => Guard(anchor, FinishReflectionMetadata));
             Guard(anchor, FinishObjectArrayThunks);
             Timed("finish type metadata", () => Guard(anchor, FinishTypeMetadata));
+            FinishClassInitTable();
+            FinishArrayInitTable();
+            EmitDepthExceededSharedGuards();
             FinishEnumParseTable();
             FinishResourceStrings();
+            FinishMetadataAssemblies();
             FinishNestedTypes();
             FinishPInvokeResolver();
             ResolveTaskMethodTables();
@@ -273,6 +278,8 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private bool EmitMetadataRound() =>
         Timed("runtime exports", EmitRuntimeExports) | Timed("reflection metadata", EmitReflectionMetadata) | Timed("type metadata", EmitTypeMetadata)
+        | Timed("class init table", EnsureClassInitTableTypes) | Timed("array init table", EnsureArrayInitMethods)
+        | Timed("depth guard exception", EnsureDepthExceededTypeLoadException)
         | Timed("box registrations", EmitDeferredBclBoxRegistrations) | Timed("primitive slots", EmitDeferredPrimitiveSlots)
         | Timed("dynamic sites", EmitDynamicSites) | Timed("object-array thunks", EmitObjectArrayThunks) | EmitPInvokeResolver()
         | Timed("lazy invokers", EmitLazyInvokers) | Timed("native exports", EmitNativeExportsRound);
@@ -334,7 +341,7 @@ public sealed partial class ModuleCodeGen
             if (s_trace) Console.Error.WriteLine(error.StackTrace);
             // Errors raised while mapping library types carry metadata locations; point at our symbol instead.
             Errors.Add(error.Location is not { IsInSource: true } && symbol.Locations.FirstOrDefault() is { IsInSource: true } loc
-                ? new CompileError(error.Id, error.Message, loc)
+                ? new CompileError(error.Id, error.Message, loc) { IsTypeLoad = error.IsTypeLoad }
                 : error);
         }
         catch (Exception e) when (e is not OutOfMemoryException)
@@ -424,11 +431,27 @@ public sealed partial class ModuleCodeGen
         if (!generic) method = method.OriginalDefinition;
         if (method.PartialDefinitionPart is { } partialDefinition) method = partialDefinition; // one function per partial member
         TrackMethodSpeculation(method);
+        NoteReflectionDataAllMethod(method);
+        if (!_slotReference && method.MethodKind != MethodKind.StaticConstructor && !_speculativeGenericMethods.Contains(method))
+            NoteNonSpeculativeTypeInstance(method.ContainingType);
         if (!_slotReference) NoteReference(method, virtualCall: false);
         if (_functions.TryGetValue(method, out var existing))
         {
             _functionsByRef[original] = (method, existing);
             return existing;
+        }
+        if (generic && CheckGenericDepth(method))
+        {
+            var stubType = FunctionTypeOf(method);
+            var stubFn = Module.AddFunction(Mangler.Method(method), stubType);
+            Native.LLVMSetLinkage(stubFn, LLVMLinkage.Internal);
+            EmitThrowingBody(stubFn, stubType,
+                $"Could not load type '{method.OriginalDefinition}' (generic instantiations nested more than {MaxGenericDepth} levels deep).",
+                "System.TypeLoadException");
+            var stubLowered = new LoweredFunction(stubFn, stubType);
+            _functions[method] = stubLowered;
+            _functionsByRef[original] = (method, stubLowered);
+            return stubLowered;
         }
         // --shared-generics (ADR 0026, step 3a): an instantiation compiled once as its canonical form is that form's function.
         if (generic && SharedGenerics && SharedGenericsInfo.ShareAs(method) is { } canonical && !SymbolEqualityComparer.Default.Equals(canonical, method))
@@ -595,14 +618,20 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private const int MaxGenericDepth = 16;
 
-    private static void CheckGenericDepth(IMethodSymbol method)
+    private static bool ExceedsGenericDepth(IMethodSymbol method)
     {
         var depth = method.TypeArguments.Select(GenericDepth).DefaultIfEmpty(0).Max();
         if (method.ContainingType is { } owner) depth = Math.Max(depth, GenericDepth(owner) - 1);
-        if (depth > MaxGenericDepth)
-            throw CompileError.Unsupported(
-                $"generic instantiations nested more than {MaxGenericDepth} levels deep (recursive generic expansion in '{method.OriginalDefinition}')",
-                method.OriginalDefinition);
+        return depth > MaxGenericDepth;
+    }
+
+    private bool CheckGenericDepth(IMethodSymbol method)
+    {
+        if (!ExceedsGenericDepth(method)) return false;
+        if (IlcMode) return true;
+        throw CompileError.Unsupported(
+            $"generic instantiations nested more than {MaxGenericDepth} levels deep (recursive generic expansion in '{method.OriginalDefinition}')",
+            method.OriginalDefinition);
     }
 
     private static int GenericDepth(ITypeSymbol type) => type switch
@@ -810,6 +839,7 @@ public sealed partial class ModuleCodeGen
         "csrt_environment_exit", "csrt_trace_frame", "csrt_trace_init", "csrt_exception_get_stack_trace",
         "csrt_exception_capture_trace", "csrt_trace_finally", "csrt_trace_new_stack", "csrt_trace_preset", "csrt_trace_append_library",
         "csrt_eh_push", "csrt_eh_enter", "csrt_eh_pop", "csrt_eh_selected", "csrt_x86_cpuid", "csrt_x86_isa", "csrt_arm64_isa",
+        "csrt_type_has_handle",
     ];
 
     /// <summary>False for callees known not to unwind (LLVM intrinsics, libm, most of csrt): no invoke needed.</summary>
@@ -873,6 +903,11 @@ public sealed partial class ModuleCodeGen
             SourceMethodFailed(method, error);
         }
         // --allow-unsupported: any other method with a function (the corelib's, an instantiation's) throws instead.
+        catch (CompileError error) when (IlcMode && error.IsTypeLoad && _functions.ContainsKey(method))
+        {
+            var old = _functions[method];
+            ReplaceFunction(method, new LoweredFunction(ThrowingStub(old, ScrubCanonicalMarkers(error.Message), "System.TypeLoadException"), old.Type));
+        }
         catch (CompileError error) when (AllowUnsupported && _functions.ContainsKey(method))
         {
             ConvertFailedMethod(method, error);
@@ -1106,7 +1141,7 @@ public sealed partial class ModuleCodeGen
         if (IsCanonDependent(type)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
         var name = Mangler.MetadataName(type); // includes generic arguments, e.g. System.Func`2[System.Int32,System.Int32]
         var key = "dmt:" + name;
-        if (_globals.TryGetValue(key, out var g)) return g;
+        if (_globals.TryGetValue(key, out var g)) return MarkRuntimeHandle(g);
         // Delegates compare and hash by invocation list (runtime/delegates.c), as Delegate.Equals does.
         var (mtName, mtNameFlag) = MtNameField(name);
         var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), mtName, Llvm.ConstInt(Llvm.I32, 32), Llvm.ConstUInt(Llvm.I32, 1024u /* CSRT_MT_DELEGATE */ | mtNameFlag),
@@ -1184,7 +1219,11 @@ public sealed partial class ModuleCodeGen
     {
         type = TypeSubstitution.EraseTupleNames(CoreLib.TryMap(type) ?? type, Compilation);
         if (!TypeSubstitution.IsGenericContext(type)) type = type.OriginalDefinition;
-        if (_layouts.TryGetValue(type, out var existing)) return existing;
+        if (_layouts.TryGetValue(type, out var existing))
+        {
+            MarkRuntimeHandle(existing.MethodTable);
+            return existing;
+        }
         if (!IsUserType(type))
             return IsLibraryException(type)
                 ? GetLibraryExceptionLayout(type)
@@ -1232,7 +1271,7 @@ public sealed partial class ModuleCodeGen
         catch (CompileError e) when (e.Location is not { IsInSource: true }
                                      && (field.AssociatedSymbol ?? field).Locations.FirstOrDefault() is { IsInSource: true } at)
         {
-            throw new CompileError(e.Id, e.Message, at);
+            throw new CompileError(e.Id, e.Message, at) { IsTypeLoad = e.IsTypeLoad };
         }
     }
 
@@ -1394,7 +1433,11 @@ public sealed partial class ModuleCodeGen
     private ClassLayout GetLibraryExceptionLayout(INamedTypeSymbol type)
     {
         type = type.OriginalDefinition;
-        if (_layouts.TryGetValue(type, out var existing)) return existing;
+        if (_layouts.TryGetValue(type, out var existing))
+        {
+            MarkRuntimeHandle(existing.MethodTable);
+            return existing;
+        }
         var name = Mangler.MetadataName(type);
         var baseLayout = type.BaseType is { SpecialType: not SpecialType.System_Object } b ? GetLibraryExceptionLayout(b) : null;
 
@@ -1420,6 +1463,7 @@ public sealed partial class ModuleCodeGen
         {
             layout.MethodTable = ExternalGlobal("csrt_MT_" + name.Replace('.', '_'));
             _pendingKnownLayoutMts.Enqueue((layout.MethodTable, layout.Type));
+            MarkRuntimeHandle(layout.MethodTable);
         }
         else
             EmitMethodTable(layout);
@@ -1447,6 +1491,7 @@ public sealed partial class ModuleCodeGen
             constant: true, linkage: LLVMLinkage.Internal);
         layout.MethodTable = global; // set before initializing: methods may reference it
         _pendingKnownLayoutMts.Enqueue((global, layout.Type));
+        MarkRuntimeHandle(global);
         _layoutByMethodTable[global.Handle] = layout;
         // The initializer (vtable and interface slots) is set by FinishMethodTables (ModuleCodeGen.VTables.cs).
         var table = new PendingMethodTable { Layout = layout, Global = global };
@@ -1486,7 +1531,7 @@ public sealed partial class ModuleCodeGen
         }
         var name = Mangler.MetadataName(type);
         var key = "libmt:" + name;
-        if (_globals.TryGetValue(key, out var g)) return g;
+        if (_globals.TryGetValue(key, out var g)) return MarkRuntimeHandle(g);
         var (mtName, mtNameFlag) = MtNameField(name);
         var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), mtName, Llvm.ConstInt(Llvm.I32, 16),
             Llvm.ConstUInt(Llvm.I32, 8u /* CSRT_MT_NO_REFERENCES */ | mtNameFlag),
@@ -1503,7 +1548,7 @@ public sealed partial class ModuleCodeGen
     public LLVMValueRef LibrarySingleton(INamedTypeSymbol type)
     {
         var key = "single:" + Mangler.MetadataName(type);
-        if (_globals.TryGetValue(key, out var g)) return g;
+        if (_globals.TryGetValue(key, out var g)) return MarkRuntimeHandle(g);
         var init = Llvm.ConstStruct(StatelessLibraryMethodTable(type), Llvm.ConstInt(Llvm.I64, 0));
         return _globals[key] = Module.AddGlobal("csrt.singleton." + Mangler.MetadataName(type), Native.LLVMTypeOf(init), init,
             constant: true, linkage: LLVMLinkage.Private);
@@ -1542,7 +1587,7 @@ public sealed partial class ModuleCodeGen
     public LLVMValueRef CString(string text)
     {
         var key = "c:" + text;
-        if (_globals.TryGetValue(key, out var g)) return g;
+        if (_globals.TryGetValue(key, out var g)) return MarkRuntimeHandle(g);
         var init = Llvm.ConstCString(text);
         g = Module.AddGlobal(".str.c", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         Native.LLVMSetUnnamedAddress(g, 2);

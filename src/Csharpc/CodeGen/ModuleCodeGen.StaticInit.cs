@@ -30,6 +30,9 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<INamedTypeSymbol, ClassInit?> _classInits = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ClassInit, LLVMValueRef> _classInitDescs = [];
     private readonly Queue<ClassInit> _pendingClassInits = new();
+    private LLVMValueRef _classInitTable;
+    private int _classInitTableScanDone;
+    private readonly List<(LLVMValueRef Mt, ClassInit Init)> _runtimeClassInits = [];
     private LoweredFunction? _classInitSlow;
     private LoweredFunction? _classInitSlowDesc;
     private bool _pendingClassInitSlow;
@@ -257,6 +260,49 @@ public sealed partial class ModuleCodeGen
         // Generic instantiations lower their (definition's) initializers under the type's substitution.
         new FunctionCodeGen(this, null, init.WrapperBody!.Value, substitution: IsIlType(init.Type) ? null : TypeSubstitution.ForType(init.Type, Compilation),
             initializingType: init.Type).EmitStaticInit(graphs, cctors);
+    }
+
+    internal LLVMValueRef ClassInitTable()
+    {
+        if (_classInitTable.IsNull)
+            _classInitTable = Module.AddGlobal("csharpc.cctor_table", Llvm.Struct(Llvm.I32, Llvm.Ptr), constant: true, linkage: LLVMLinkage.Private);
+        return _classInitTable;
+    }
+
+    private bool EnsureClassInitTableTypes()
+    {
+        if (_classInitTable.IsNull) return false;
+        var added = false;
+        for (; _classInitTableScanDone < _typeMts.Count; _classInitTableScanDone++)
+        {
+            var (mt, typeObj) = _typeMts[_classInitTableScanDone];
+            if (typeObj is not ITypeSymbol ts || IsOpenInstance(ts)) continue;
+            if (RealType(ts) is not INamedTypeSymbol named) continue;
+            var mapped = CoreLib.Map(named) as INamedTypeSymbol ?? named;
+            if (TypeSubstitution.IsOpen(mapped)) continue;
+            if (ClassInitFor(mapped) is not { } init) continue;
+            NoteClassInit(init.Type);
+            _runtimeClassInits.Add((mt, init));
+            added = true;
+        }
+        return added;
+    }
+
+    private void FinishClassInitTable()
+    {
+        if (_classInitTable.IsNull) return;
+        EnsureClassInitTableTypes();
+        var recordType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+        var slowDesc = ClassInitSlowDesc().Fn;
+        var seen = new HashSet<nint>();
+        var records = new List<LLVMValueRef>();
+        foreach (var (mt, init) in _runtimeClassInits)
+        {
+            if (!seen.Add(mt.Handle)) continue;
+            records.Add(Llvm.ConstStruct(mt, ClassInitDescriptor(init), slowDesc));
+        }
+        var recordsGlobal = TablePart("csharpc.cctor_records", recordType, records);
+        Native.LLVMSetInitializer(_classInitTable, Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, records.Count), recordsGlobal));
     }
 
     private void EmitClassInitSlowDescBody()

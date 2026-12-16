@@ -248,7 +248,7 @@ public sealed partial class ModuleCodeGen
         var table = new PendingDynamicImplTable { Type = implItf, Global = global, NameField = nameField, NameFlag = nameFlag };
         foreach (var subItf in DerivedFirstInterfaces(implItf, includeSelf: true))
         {
-            InterfaceMethodTable(subItf);
+            MapInterfaceMethodTable(subItf);
             table.Interfaces.Add((subItf, InterfaceSlots(subItf)));
         }
         _pendingDynamicImplTables.Add(table);
@@ -441,7 +441,7 @@ public sealed partial class ModuleCodeGen
                         table.RequestedInterfaceSlots.Contains((j, index)) ? StructInterfaceSlotFunction(layout.Type, member) : pruned).ToArray();
                     slotTable = InternSlotTable(slots, pruned, Mangler.TypeSymbol(layout.Type, "ITBL" + j));
                 }
-                mapEntries[j] = (InterfaceMethodTable(itf), slotTable);
+                mapEntries[j] = (MapInterfaceMethodTable(itf), slotTable);
             }
             map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(layout.Type, "IMAP"));
         }
@@ -699,7 +699,7 @@ public sealed partial class ModuleCodeGen
                             ? ImplementationFor(layout, member) : pruned).ToArray();
                         slotTable = InternSlotTable(implementations, pruned, Mangler.TypeSymbol(layout.Type, "ITBL" + j));
                     }
-                    mapEntries[j] = (InterfaceMethodTable(itf), slotTable);
+                    mapEntries[j] = (MapInterfaceMethodTable(itf), slotTable);
                 }
                 map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(layout.Type, "IMAP"));
             }
@@ -754,7 +754,7 @@ public sealed partial class ModuleCodeGen
                             ? DynamicImplImplementationFor(dtable.Type, member) : pruned).ToArray();
                         slotTable = InternSlotTable(implementations, pruned, Mangler.TypeSymbol(dtable.Type, "DITBL" + j));
                     }
-                    mapEntries[j] = (InterfaceMethodTable(itf), slotTable);
+                    mapEntries[j] = (MapInterfaceMethodTable(itf), slotTable);
                 }
                 map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(dtable.Type, "DIMAP"));
             }

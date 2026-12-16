@@ -66,7 +66,7 @@ public sealed partial class FunctionCodeGen
         IlCheckExceptionText(method, receiver, args);
         if (IlSpecialCall(method, receiver, args) is { } special)
         {
-            if (special.Kind != IlKind.Token) stack.Push(special); // Token = handled, nothing to push
+            if (special.Kind != IlKind.Token) stack.Push(AttachIlTypeFlowResult(method, receiver, args, special)); // Token = handled, nothing to push
             return;
         }
         if (op == ILOpCode.Newobj && method.MethodKind == MethodKind.Constructor)
@@ -93,7 +93,8 @@ public sealed partial class FunctionCodeGen
             if (IlInvoke(method, new IlEntry(IlKind.ByRef, payload, boxedValue), args, isVirtual: true, boxedValue) is { } direct) stack.Push(direct);
             return;
         }
-        if (IlInvoke(method, receiver, args, isVirtual: op == ILOpCode.Callvirt, constrained) is { } result) stack.Push(result);
+        if (IlInvoke(method, receiver, args, isVirtual: op == ILOpCode.Callvirt, constrained) is { } result)
+            stack.Push(AttachIlTypeFlowResult(method, receiver, args, result));
     }
 
     /// <summary>
@@ -209,8 +210,8 @@ public sealed partial class FunctionCodeGen
         if (args is [{ Constant: string typeName }, ..] && IsGetTypeByName(method)) _m.NoteTypeByName(typeName);
         var reflectedKnown = false;
         if (receiver is { Symbol: ITypeSymbol reflected }) { reflectedKnown = true; NoteReflectedType(method, S(reflected), args is [{ Constant: string name }, ..] ? name : null); }
-        else if (receiver is { FromLocal: not null } recLocal && method.ContainingType is { Name: "Type" or "TypeInfo" })
-            foreach (var known in IlKnownTypeofValues(recLocal)) { reflectedKnown = true; NoteReflectedType(method, S(known), args is [{ Constant: string name }, ..] ? name : null); }
+        else if (receiver is { } recTypeExpr && method.ContainingType is { Name: "Type" or "TypeInfo" })
+            foreach (var known in IlKnownTypeofValues(recTypeExpr)) { reflectedKnown = true; NoteReflectedType(method, S(known), args is [{ Constant: string name }, ..] ? name : null); }
         // `Type t = cond ? typeof(A<>) : typeof(B<>); t.MakeGenericType(...)`: the value went through a merge, so every open generic
         // definition the method names with typeof is a candidate.
         if (!reflectedKnown && method.Name == "MakeGenericType" && method.ContainingType is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
@@ -670,10 +671,14 @@ public sealed partial class FunctionCodeGen
             // A guard whose value is fixed but whose getter still checks something (QUIC: stops the program where
             // MsQuic is installed, corelib/Net/Quic.cs): it is called, and its constant result folds the branches.
             if (IsCheckedFeatureGuard(method)) EmitValue(new IlInvocationOperation(_il!.Syntax, method, null, isVirtual: false, [], null));
+            else _m.NoteReflectionDataAllMethod(S(method));
             return I4(feature ? 1 : 0) with { Constant = feature ? 1 : 0 };
         }
         if (args.Length == 0 && receiver is null && (TargetIntFeatureSwitch(method, _m.Types) ?? _m.ConstantIntFeatureSwitch(method)) is { } intFeature)
+        {
+            _m.NoteReflectionDataAllMethod(S(method));
             return I4Value(L.ConstInt(L.I32, intFeature), S(method.ReturnType)) with { Constant = intFeature };
+        }
         if (receiver is null && IlTargetPlatformCallConstant(method, args) is { } platformConst)
             return I4(platformConst ? 1 : 0) with { Constant = platformConst ? 1 : 0 };
         // Vector<T>.Count: framework IL reads it next to its Vector.IsHardwareAccelerated test. 16 bytes, NativeAOT's default
@@ -751,12 +756,13 @@ public sealed partial class FunctionCodeGen
                 {
                     NonNull = true,
                     Symbol = st,
+                    TypeSources = [MakeDirectTypeExpr(st)],
                     CanonClassInitType = canon && st is INamedTypeSymbol cn && !_m.SharedGenericsInfo.IsMarker(cn) ? cn : null,
                 };
             }
             // typeof(X).GetTypeInfo() is the Type object itself: X stays known for the reflection that follows.
             case ("System.Reflection.IntrospectionExtensions", "GetTypeInfo") when args is [{ Kind: IlKind.Ref, NonNull: true, Symbol: ITypeSymbol known } typeObject]:
-                return new IlEntry(IlKind.Ref, IlRef(typeObject), method.ReturnType) { NonNull = true, Symbol = known, CanonClassInitType = typeObject.CanonClassInitType };
+                return new IlEntry(IlKind.Ref, IlRef(typeObject), method.ReturnType) { NonNull = true, Symbol = known, TypeSources = typeObject.TypeSources ?? [MakeDirectTypeExpr(known)], CanonClassInitType = typeObject.CanonClassInitType };
             // `d.Target as SomeDelegate` (System.Linq.Expressions' CallInstruction.TryGetLightLambdaTarget): csharpc's
             // closure objects aren't .NET's display classes (Delegate.Target refuses them), but neither is a
             // delegate, so a test for a delegate type answers the same with the raw target.
@@ -793,6 +799,9 @@ public sealed partial class FunctionCodeGen
             case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Token, Symbol: ITypeSymbol cctorType }]
                 && S(cctorType) is var cctorSub && !_m.SharedGenericsInfo.IsMarker(cctorSub):
                 if (cctorSub is INamedTypeSymbol cctorNamed) EnsureClassInitialized(cctorNamed);
+                return handled;
+            case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args.Length == 1:
+                EmitRunClassConstructorHandle(IlTyped(args[0], method.Parameters[0].Type));
                 return handled;
             case ("System.Runtime.CompilerServices.RuntimeHelpers", "InitializeArray") when args is [var array, { Kind: IlKind.Token, Symbol: IFieldSymbol field }]:
             {

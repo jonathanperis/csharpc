@@ -334,6 +334,7 @@ public sealed partial class ModuleCodeGen
             Pending = Module.AddGlobal(Mangler.Method(exact) + "$GDICT.pending", Llvm.I8, constant: true, linkage: LLVMLinkage.External),
         };
         _methodSharedInstances[exact] = instance;
+        NoteSharedMethodContext(canonical, exact, instance.Arguments);
         AddSharedInstance(instance);
         return instance.Pending;
     }
@@ -385,6 +386,7 @@ public sealed partial class ModuleCodeGen
     }
 
     private readonly Dictionary<string, LLVMValueRef> _dedupGenericDictionaries = new(StringComparer.Ordinal);
+    private readonly HashSet<IMethodSymbol> _depthExceededSharedTargets = new(SymbolEqualityComparer.Default);
     private HashSet<nint>? _emptyMethodDictionaryPendings;
 
     private HashSet<nint> EmptyMethodDictionaryPendings()
@@ -648,9 +650,9 @@ public sealed partial class ModuleCodeGen
                 {
                     var exactOwner = (INamedTypeSymbol)SharedGenericsInfo.Instantiate(canonicalField.ContainingType, instance.Arguments);
                     if (GenericDepth(exactOwner) - 1 > MaxGenericDepth)
-                        throw CompileError.Unsupported(
-                            $"generic instantiations nested more than {MaxGenericDepth} levels deep (recursive generic expansion in '{exactOwner.OriginalDefinition}')",
-                            exactOwner.OriginalDefinition);
+                        throw new CompileError("CSLLVM0001",
+                            $"not supported by csharpc yet: generic instantiations nested more than {MaxGenericDepth} levels deep (recursive generic expansion in '{exactOwner.OriginalDefinition}')",
+                            exactOwner.OriginalDefinition.Locations.FirstOrDefault()) { IsTypeLoad = IlcMode };
                     var exactField = exactOwner.GetMembers(canonicalField.Name).OfType<IFieldSymbol>()
                         .First(f => SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, canonicalField.OriginalDefinition));
                     instance.Entries[slot] = StaticField(CoreLib.Map(exactField));
@@ -660,7 +662,13 @@ public sealed partial class ModuleCodeGen
                 {
                     // What exact code binds (FunctionCodeGen.EmitDelegateCreation), for the exact method this instantiation names.
                     var exactTarget = CoreLib.Map(SharedGenericsInfo.Instantiate(target, instance.Arguments));
-                    CheckGenericDepth(exactTarget);
+                    if (CheckGenericDepth(exactTarget))
+                    {
+                        var stub = UnsupportedStub(Mangler.Method(exactTarget) + "$deltoodeep", FunctionTypeOf(exactTarget),
+                            $"Could not load type '{exactTarget.OriginalDefinition}'.", "System.TypeLoadException");
+                        instance.Entries[slot] = stub;
+                        continue;
+                    }
                     var fn = kind == SharedHandle.DelegateStaticThunk ? StaticThunk(exactTarget) : DelegateEntry(exactTarget, GetFunction(exactTarget));
                     NoteDelegateMethod(fn, exactTarget, sourceLambda: false);
                     instance.Entries[slot] = fn;
@@ -669,7 +677,14 @@ public sealed partial class ModuleCodeGen
                 if (canonical is IMethodSymbol gvmTarget && kind == SharedHandle.GenericVirtualDispatcher)
                 {
                     var exactTarget = CoreLib.Map(SharedGenericsInfo.Instantiate(gvmTarget, instance.Arguments));
-                    CheckGenericDepth(exactTarget);
+                    if (CheckGenericDepth(exactTarget))
+                    {
+                        var stub = UnsupportedStub(Mangler.Method(exactTarget) + "$gvmtoodeep", FunctionTypeOf(exactTarget),
+                            $"Could not load type '{exactTarget.OriginalDefinition}'.", "System.TypeLoadException");
+                        MarkAddressSignificant(stub);
+                        instance.Entries[slot] = stub;
+                        continue;
+                    }
                     NoteVirtualCall(exactTarget);
                     if (exactTarget.ContainingType.TypeKind == TypeKind.Interface)
                     {
@@ -679,6 +694,8 @@ public sealed partial class ModuleCodeGen
                     }
                     var dispatcherFn = GenericInterfaceDispatcherFor(exactTarget).Fn;
                     MarkAddressSignificant(dispatcherFn);
+                    if (_genericVirtualDelegateRoots.Contains(exactTarget.OriginalDefinition))
+                        NoteGenericVirtualDelegateTarget(dispatcherFn, exactTarget);
                     instance.Entries[slot] = dispatcherFn;
                     continue;
                 }
@@ -686,7 +703,18 @@ public sealed partial class ModuleCodeGen
                 {
                     // The callee as this instantiation calls it, and the dictionary its canonical body takes.
                     var exactCallee = SharedGenericsInfo.Instantiate(callee, instance.Arguments);
-                    CheckGenericDepth(exactCallee);
+                    if (CheckGenericDepth(exactCallee))
+                    {
+                        var mappedExceeded = CoreLib.Map(exactCallee);
+                        var canonicalExceeded = SharedGenericsInfo.Canonicalize(mappedExceeded);
+                        if (SharedGenericsInfo.NeedsInstantiatingArgument(canonicalExceeded))
+                        {
+                            _depthExceededSharedTargets.Add(canonicalExceeded);
+                            GetFunction(canonicalExceeded);
+                            instance.Entries[slot] = LlvmContext.Null(Llvm.Ptr);
+                            continue;
+                        }
+                    }
                     var mappedExact = CoreLib.Map(exactCallee);
                     var canonicalCallee = SharedGenericsInfo.Canonicalize(mappedExact);
                     if (!SharedGenericsInfo.NeedsInstantiatingArgument(canonicalCallee))
@@ -731,9 +759,9 @@ public sealed partial class ModuleCodeGen
         {
             if (kind == SharedHandle.Alloc && exact is INamedTypeSymbol allocated && allocated.InstanceConstructors.FirstOrDefault() is { } constructor)
                 CheckGenericDepth(constructor);
-            throw CompileError.Unsupported(
-                $"generic instantiations nested more than {MaxGenericDepth} levels deep (recursive generic expansion in '{exact.OriginalDefinition}')",
-                exact.OriginalDefinition);
+            throw new CompileError("CSLLVM0001",
+                $"not supported by csharpc yet: generic instantiations nested more than {MaxGenericDepth} levels deep (recursive generic expansion in '{exact.OriginalDefinition}')",
+                exact.OriginalDefinition.Locations.FirstOrDefault()) { IsTypeLoad = IlcMode };
         }
         switch (kind)
         {
@@ -845,6 +873,52 @@ public sealed partial class ModuleCodeGen
     /// that names a marker, and no global variable or type-name string does. A hit is an internal error, never a program that could show
     /// "__Canon0" to its user.
     /// </summary>
+    private bool _depthExceededTypeLoadEnsured;
+
+    private bool EnsureDepthExceededTypeLoadException()
+    {
+        if (_depthExceededSharedTargets.Count == 0 || _depthExceededTypeLoadEnsured) return false;
+        _depthExceededTypeLoadEnsured = true;
+        GetLayout(Compilation.GetTypeByMetadataName("System.TypeLoadException")!);
+        return true;
+    }
+
+    private void EmitDepthExceededSharedGuards()
+    {
+        foreach (var canonical in _depthExceededSharedTargets)
+        {
+            if (!_functions.TryGetValue(canonical, out var old)) continue;
+            var name = Native.TakeName(old.Fn);
+            var linkage = Native.LLVMGetLinkage(old.Fn);
+            var guard = Module.AddFunction(name + "$depthguard", old.Type);
+            Native.LLVMSetLinkage(guard, linkage);
+            Llvm.AddFunctionAttribute(guard, "uwtable", 2);
+            Native.LLVMReplaceAllUsesWith(old.Fn, guard);
+            var bodyName = name + "$depthbody";
+            Native.LLVMSetValueName2(old.Fn, bodyName, (nuint)System.Text.Encoding.UTF8.GetByteCount(bodyName));
+            Native.LLVMSetValueName2(guard, name, (nuint)System.Text.Encoding.UTF8.GetByteCount(name));
+            var guardLowered = new LoweredFunction(guard, old.Type);
+            _functions[canonical] = guardLowered;
+            var count = (int)Native.LLVMCountParams(guard);
+            if (count == 0) continue;
+            var args = new LLVMValueRef[count];
+            for (var i = 0; i < count; i++) args[i] = guard.Param((uint)i);
+            var g = new FunctionCodeGen(this, null, guardLowered);
+            g.EmitSynthetic(() =>
+            {
+                var throwBlock = g.NewBlock("depth.throw");
+                var callBlock = g.NewBlock("depth.call");
+                g.Builder.CondBr(g.Builder.ICmp(LLVMIntPredicate.EQ, args[count - 1], LlvmContext.Null(Llvm.Ptr)), throwBlock, callBlock);
+                g.Builder.PositionAtEnd(throwBlock);
+                g.ThrowNewLibraryException(Compilation.GetTypeByMetadataName("System.TypeLoadException")!,
+                    $"Could not load type '{canonical.OriginalDefinition}' (generic instantiations nested more than {MaxGenericDepth} levels deep).");
+                g.Builder.PositionAtEnd(callBlock);
+                var res = g.Builder.Call(old.Type, old.Fn, args);
+                if (Native.LLVMGetReturnType(old.Type).IsVoid) g.Builder.RetVoid(); else g.Builder.Ret(res);
+            });
+        }
+    }
+
     private void CheckSharedGenericLeaks()
     {
         if (!SharedGenerics) return;

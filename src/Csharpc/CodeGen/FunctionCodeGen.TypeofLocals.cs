@@ -39,8 +39,18 @@ public sealed partial class FunctionCodeGen
         void Add(IOperation? value)
         {
             while (value is IConversionOperation { Operand: { } inner }) value = inner;
-            if (value is IInvocationOperation { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: ITypeOfOperation viaInfo }] }) value = viaInfo;
-            if (value is ITypeOfOperation t && !types.Any(x => SymbolEqualityComparer.Default.Equals(x, t.TypeOperand))) types.Add(t.TypeOperand);
+            if (value is IInvocationOperation { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: { } viaInfo }] }) value = viaInfo;
+            if (value is ITypeOfOperation t)
+            {
+                if (!types.Any(x => SymbolEqualityComparer.Default.Equals(x, t.TypeOperand))) types.Add(t.TypeOperand);
+            }
+            else if (value is IInvocationOperation inv && IsGetTypeByName(inv.TargetMethod)
+                && inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string typeName } }, ..]
+                && _m.NoteTypeByName(typeName) is { } byName
+                && !types.Any(x => SymbolEqualityComparer.Default.Equals(x, byName)))
+            {
+                types.Add(byName);
+            }
         }
         if ((local.Type is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } }
                 || local.Type is { Name: "TypeInfo", ContainingNamespace: { Name: "Reflection", ContainingNamespace.Name: "System" } })
@@ -68,11 +78,12 @@ public sealed partial class FunctionCodeGen
 
     private Dictionary<int, List<ITypeSymbol>>? _ilTypeofLocals;
 
-    /// <summary>The types an IL stack entry can hold as far as reflection is concerned: its known type, or what its local was stored.</summary>
+    /// <summary>The types an IL stack entry can hold as far as reflection is concerned: its known type, what its local was stored, or carried direct type sources.</summary>
     private IReadOnlyList<ITypeSymbol> IlKnownTypeofValues(IlEntry entry) => entry switch
     {
         { Kind: IlKind.Ref, Symbol: ITypeSymbol type } => [type],
         { Kind: IlKind.Ref, FromLocal: { } local } => IlTypeofStoredIn(local),
+        { Kind: IlKind.Ref, TypeSources: { Length: > 0 } ts } => [.. ts.OfType<ModuleCodeGen.DirectTypeExpr>().Select(d => d.Type)],
         _ => [],
     };
 
@@ -97,10 +108,30 @@ public sealed partial class FunctionCodeGen
                 var op = instructions[i].OpCode;
                 int? stored = op is ILOpCode.Stloc_0 or ILOpCode.Stloc_1 or ILOpCode.Stloc_2 or ILOpCode.Stloc_3 ? op - ILOpCode.Stloc_0
                     : op is ILOpCode.Stloc_s or ILOpCode.Stloc ? (int)instructions[i].Int : null;
-                if (stored is not { } index || instructions[i - 2].OpCode != ILOpCode.Ldtoken
-                    || instructions[i - 1] is not { OpCode: ILOpCode.Call, Token: var call } || IlMethod(call) is not { Name: "GetTypeFromHandle" } getter || !IsSystemType(getter.ContainingType))
-                    continue;
-                var type = ResolveIlType(instructions[i - 2].Token);
+                if (stored is not { } index) continue;
+                ITypeSymbol? type = null;
+                if (instructions[i - 1] is { OpCode: ILOpCode.Call, Token: var call }
+                    && instructions[i - 2].OpCode == ILOpCode.Ldtoken
+                    && IlMethod(call) is { Name: "GetTypeFromHandle" } getter && IsSystemType(getter.ContainingType))
+                {
+                    type = ResolveIlType(instructions[i - 2].Token);
+                }
+                else if (instructions[i - 1] is { OpCode: ILOpCode.Call, Token: var getTypeCall }
+                    && IlMethod(getTypeCall) is { } getTypeMethod && IsGetTypeByName(getTypeMethod))
+                {
+                    for (var back = i - 2; back >= 0 && back >= i - 4; back--)
+                    {
+                        var backOp = instructions[back].OpCode;
+                        if (backOp == ILOpCode.Ldstr)
+                        {
+                            type = _m.NoteTypeByName(IlAssembly.UserString(instructions[back].Token));
+                            break;
+                        }
+                        if (backOp is not (ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_m1 or ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4))
+                            break;
+                    }
+                }
+                if (type is null) continue;
                 if (!_ilTypeofLocals.TryGetValue(index, out var list)) _ilTypeofLocals[index] = list = [];
                 if (!list.Any(x => SymbolEqualityComparer.Default.Equals(x, type))) list.Add(type);
             }

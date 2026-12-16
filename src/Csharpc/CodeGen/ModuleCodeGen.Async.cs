@@ -20,7 +20,7 @@ public sealed partial class ModuleCodeGen
 
     public LLVMValueRef IteratorMethodTable(ITypeSymbol element, bool isAsync)
     {
-        if (_iteratorTables.TryGetValue((element, isAsync), out var existing)) return existing;
+        if (_iteratorTables.TryGetValue((element, isAsync), out var existing)) return MarkRuntimeHandle(existing);
         var id = _iteratorTableCounter++;
 
         List<INamedTypeSymbol> interfaces = isAsync

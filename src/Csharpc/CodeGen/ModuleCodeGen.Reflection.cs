@@ -40,6 +40,9 @@ public sealed partial class ModuleCodeGen
     private readonly Queue<(ITypeSymbol Type, int Kinds, string Name)> _damNamedQueue = new();
     private readonly HashSet<ISymbol> _damInstantiations = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ITypeSymbol, List<(int Kinds, string Name)>> _openNamed = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<INamedTypeSymbol> _openReflectionTypes = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, int> _closedGenericSiblingMarks = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, List<(int Kinds, string Name)>> _closedGenericSiblingNames = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ITypeSymbol, ReflectionEntry> _reflectionEntries = new(SymbolEqualityComparer.Default);
     private readonly List<ReflectionEntry> _reflectionOrder = [];
     // Open generic registrations: service definition -> implementation definitions (with what they keep).
@@ -53,8 +56,10 @@ public sealed partial class ModuleCodeGen
     private readonly List<MethodRecordData> _valueTypeOpenRecords = [];
     private readonly List<IMethodSymbol> _genericMethodDefinitions = [];
     private readonly HashSet<IMethodSymbol> _genericMethodDefSeen = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> _genericMethodDefRowsAdded = new(SymbolEqualityComparer.Default);
     private readonly HashSet<IMethodSymbol> _genericMethodDefsClosed = new(SymbolEqualityComparer.Default);
     private readonly HashSet<(IMethodSymbol Def, IMethodSymbol Closed)> _genericMethodKeys = new(new GenericMethodKeyComparer());
+    private bool _hasMakeGenericMethod;
     private readonly List<(LLVMValueRef DefId, LLVMValueRef DefGlobal, List<LLVMValueRef> ArgMts, LLVMValueRef ClosedId, LLVMValueRef ClosedGlobal)> _genericMethods = [];
     private readonly HashSet<ITypeSymbol> _programTypeOfs = new(SymbolEqualityComparer.Default);
     private readonly List<ITypeSymbol> _programTypeOfOrder = [];
@@ -83,6 +88,9 @@ public sealed partial class ModuleCodeGen
     private readonly HashSet<nint> _delegateDescribed = [];
     private readonly Dictionary<IMethodSymbol, List<ClassLayout>> _virtualDelegateRoots = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, HashSet<(int Slot, string? Instantiation)>> _interfaceDelegateSlots = new(SymbolEqualityComparer.Default);
+    private readonly List<(LLVMValueRef DispatcherFn, IMethodSymbol Target)> _genericVirtualDelegateMethods = [];
+    private readonly HashSet<nint> _genericVirtualDelegateFnHandles = [];
+    private readonly HashSet<IMethodSymbol> _genericVirtualDelegateRoots = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<(nint TargetMt, string Fn), (LLVMValueRef TargetMt, string Fn, MethodRecordData Record)> _virtualDelegateMethods = [];
     private readonly HashSet<(nint TargetMt, string Fn)> _virtualDelegateDescribed = [];
     private SyntaxNode? _reflectionSyntax;
@@ -208,9 +216,9 @@ public sealed partial class ModuleCodeGen
             any = true;
             var invoke = type.DelegateInvokeMethod!;
             if (invoke.Parameters.Length > 31
-                || invoke.Parameters.Any(p => p.Type is IPointerTypeSymbol or IFunctionPointerTypeSymbol || p.Type.IsRefLikeType)
+                || invoke.Parameters.Any(p => p.Type is IPointerTypeSymbol or IFunctionPointerTypeSymbol || (p.Type.IsRefLikeType && p.RefKind == RefKind.None))
                 || invoke.RefKind != RefKind.None || invoke.ReturnType.IsRefLikeType || invoke.ReturnType is IPointerTypeSymbol or IFunctionPointerTypeSymbol)
-                continue; // ref-like and pointer signatures: CreateDelegate reports them as not supported
+                continue; // ref-like by-value and pointer signatures: CreateDelegate reports them as not supported
             try
             {
                 uint byRefMask = 0;
@@ -258,25 +266,29 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>Keeps metadata for the members of <paramref name="type"/> that <paramref name="kinds"/> names.</summary>
-    internal void MarkDynamicallyAccessed(ITypeSymbol type, int kinds, string? name = null)
+    internal bool MarkDynamicallyAccessed(ITypeSymbol type, int kinds, string? name = null, bool describeOpen = false)
     {
         if (IsCanonDependent(type))
         {
             if (!TryNoteSharedDynamicallyAccessed(type, kinds, name)) CheckNotCanonical(type, "dynamically-accessed reflection metadata");
-            return;
+            return false;
         }
         if ((kinds & DamNestedTypes) != 0 && name is null && type is INamedTypeSymbol owner && !TypeSubstitution.IsOpen(owner)) MarkNestedTypes(owner, kinds);
         kinds &= DamConstructors | DamMethods | DamProperties | DamFields | DamEvents;
-        if (s_traceDam) Console.Error.WriteLine($"[csharpc] keep {kinds:x} {(name is null ? "(all)" : name)} of {type} by {_currentCaller?.ToDisplayString() ?? _whyContext}");
-        if (kinds == 0 || type is ITypeParameterSymbol || type.TypeKind == TypeKind.Error) return;
+        if (kinds == 0 || type is ITypeParameterSymbol || type.TypeKind == TypeKind.Error) return false;
+        var changed = false;
         if (type is INamedTypeSymbol named && (named.IsUnboundGenericType || TypeSubstitution.IsOpen(named)))
         {
-            // typeof(Impl<>): the closed instantiations the program has keep the same members.
             if (named.IsUnboundGenericType || named.IsDefinition) type = named.OriginalDefinition;
-            else return;
-            // typeof(Impl<>).GetMethod("Name"): the instantiations keep just that member, as ILLink does
-            // (typeof(Expression<>).GetMethod("Compile") must not keep Expression's 400 static factories
-            // for every Expression<TDelegate>).
+            else return false;
+            if (describeOpen && _openReflectionTypes.Add((INamedTypeSymbol)type))
+            {
+                changed = true;
+                if (_damMarks.ContainsKey(type)) _damQueue.Enqueue(type);
+                if (_damNames.TryGetValue(type, out var existingNames))
+                    foreach (var (existingKinds, existingName) in existingNames)
+                        _damNamedQueue.Enqueue((type, existingKinds, existingName));
+            }
             if (name is not null)
             {
                 if (!_openNamed.TryGetValue(type, out var openNames)) _openNamed[type] = openNames = [];
@@ -284,24 +296,54 @@ public sealed partial class ModuleCodeGen
                 {
                     openNames.Add((kinds, name));
                     _closedServicesScanned = 0;
+                    changed = true;
+                }
+            }
+        }
+        else if (describeOpen && !_inSpeculativeInstantiation && type is INamedTypeSymbol { IsGenericType: true } closed
+            && !closed.IsDefinition && !closed.IsUnboundGenericType && !TypeSubstitution.IsOpen(closed) && !CoreLib.IsCoreLib(closed))
+        {
+            var def = closed.OriginalDefinition;
+            if (name is null)
+            {
+                var prevSibling = _closedGenericSiblingMarks.GetValueOrDefault(def);
+                if ((prevSibling | kinds) != prevSibling)
+                {
+                    _closedGenericSiblingMarks[def] = prevSibling | kinds;
+                    _closedServicesScanned = 0;
+                    changed = true;
+                }
+            }
+            else if ((_closedGenericSiblingMarks.GetValueOrDefault(def) & kinds) != kinds)
+            {
+                if (!_closedGenericSiblingNames.TryGetValue(def, out var sNames))
+                    _closedGenericSiblingNames[def] = sNames = [];
+                if (!sNames.Contains((kinds, name)))
+                {
+                    sNames.Add((kinds, name));
+                    _closedServicesScanned = 0;
+                    changed = true;
                 }
             }
         }
         var previous = _damMarks.GetValueOrDefault(type);
         if (name is not null)
         {
-            if ((previous | kinds) == previous) return;
+            if ((previous | kinds) == previous) return changed;
             if (!_damNames.TryGetValue(type, out var names)) _damNames[type] = names = [];
-            if (names.Contains((kinds, name))) return;
+            if (names.Contains((kinds, name))) return changed;
+            if (s_traceDam) Console.Error.WriteLine($"[csharpc] keep {kinds:x} {name} of {type} by {_currentCaller?.ToDisplayString() ?? _whyContext}");
             names.Add((kinds, name));
             _damNamedQueue.Enqueue((type, kinds, name));
-            return;
+            return true;
         }
-        if ((previous | kinds) == previous) return;
+        if ((previous | kinds) == previous) return changed;
+        if (s_traceDam) Console.Error.WriteLine($"[csharpc] keep {kinds:x} (all) of {type} by {_currentCaller?.ToDisplayString() ?? _whyContext}");
         _damMarks[type] = previous | kinds;
         _damQueue.Enqueue(type);
         if ((kinds & DamConstructors) != 0) NoteStructBoxed(type);
         if (type is INamedTypeSymbol { IsGenericType: true, IsDefinition: true }) _closedServicesScanned = 0; // its instantiations too
+        return true;
     }
 
     /// <summary>
@@ -309,14 +351,20 @@ public sealed partial class ModuleCodeGen
     /// method table, so the run-time lookup finds it), as ILLink keeps it for NativeAOT. Generic and
     /// assembly-qualified names resolve as metadata names; a name that resolves to nothing keeps nothing.
     /// </summary>
-    internal void NoteTypeByName(string name)
+    internal INamedTypeSymbol? NoteTypeByName(string name)
     {
         var comma = name.IndexOf(',');
         if (comma >= 0 && name.IndexOf('[') < 0) name = name[..comma];
-        if (name.IndexOfAny(['[', '*', '&']) >= 0) return;
-        if (Compilation.GetTypeByMetadataName(name.Trim()) is not { } type || type.IsGenericType || type.TypeKind == TypeKind.Error) return;
-        try { MetadataMethodTable(type); NoteStructBoxed(type); }
-        catch (CompileError) { }
+        if (name.IndexOfAny(['[', '*', '&']) >= 0) return null;
+        if (Compilation.GetTypeByMetadataName(name.Trim()) is not { } type || type.TypeKind == TypeKind.Error) return null;
+        var resolved = type.IsGenericType ? type.OriginalDefinition : type;
+        try
+        {
+            TypeMethodTable(resolved, null!);
+            if (!resolved.IsGenericType) NoteStructBoxed(resolved);
+            return resolved;
+        }
+        catch (CompileError) { return null; }
     }
 
     /// <summary>A generic method or type instantiation: its annotated type parameters keep members of their arguments.</summary>
@@ -406,21 +454,20 @@ public sealed partial class ModuleCodeGen
                 || closedType.IsDefinition || TypeSubstitution.IsOpen(closedType))
                 continue;
             if (_nullabilityQueried && _damMarks.TryGetValue(closedType, out var describedKinds))
+                any |= MarkDynamicallyAccessed(closedType.OriginalDefinition, describedKinds);
+            if (closedType.TypeArguments.All(a => ReflectionNestingDepth(a) <= 4))
             {
-                MarkDynamicallyAccessed(closedType.OriginalDefinition, describedKinds);
-                any = true;
+                if (_damMarks.TryGetValue(closedType.OriginalDefinition, out var definitionKinds))
+                    any |= MarkDynamicallyAccessed(closedType, definitionKinds);
+                if (_openNamed.TryGetValue(closedType.OriginalDefinition, out var openNames))
+                    foreach (var (namedKinds, name) in openNames.ToList())
+                        any |= MarkDynamicallyAccessed(closedType, namedKinds, name);
+                if (_closedGenericSiblingMarks.TryGetValue(closedType.OriginalDefinition, out var siblingKinds))
+                    any |= MarkDynamicallyAccessed(closedType, siblingKinds);
+                if (_closedGenericSiblingNames.TryGetValue(closedType.OriginalDefinition, out var siblingNames))
+                    foreach (var (sKinds, sName) in siblingNames.ToList())
+                        any |= MarkDynamicallyAccessed(closedType, sKinds, sName);
             }
-            if (_damMarks.TryGetValue(closedType.OriginalDefinition, out var definitionKinds))
-            {
-                MarkDynamicallyAccessed(closedType, definitionKinds);
-                any = true;
-            }
-            if (_openNamed.TryGetValue(closedType.OriginalDefinition, out var openNames))
-                foreach (var (namedKinds, name) in openNames.ToList())
-                {
-                    MarkDynamicallyAccessed(closedType, namedKinds, name);
-                    any = true;
-                }
             if (!_openGenericPairs.TryGetValue(closedType.OriginalDefinition, out var implementations)) continue;
             foreach (var (implementation, kinds) in implementations)
             {
@@ -430,9 +477,10 @@ public sealed partial class ModuleCodeGen
                 var closed = implementation.Construct([.. closedType.TypeArguments]);
                 try
                 {
+                    var prevMts = _typeMts.Count;
                     TypeMethodTable(closed, null!);
-                    MarkDynamicallyAccessed(closed, kinds);
-                    any = true;
+                    any |= _typeMts.Count > prevMts;
+                    any |= MarkDynamicallyAccessed(closed, kinds);
                 }
                 catch (CompileError) { } // not representable: MakeGenericType throws NotSupportedException at run time
             }
@@ -440,8 +488,13 @@ public sealed partial class ModuleCodeGen
         return any;
     }
 
-    private static int ReflectionNestingDepth(ITypeSymbol type) => type is INamedTypeSymbol { IsGenericType: true } n
-        ? 1 + n.TypeArguments.Select(ReflectionNestingDepth).DefaultIfEmpty(0).Max() : type is IArrayTypeSymbol a ? ReflectionNestingDepth(a.ElementType) : 0;
+    private static int ReflectionNestingDepth(ITypeSymbol type) => type switch
+    {
+        INamedTypeSymbol { IsGenericType: true } n => 1 + n.TypeArguments.Select(ReflectionNestingDepth).DefaultIfEmpty(0).Max(),
+        IArrayTypeSymbol a => 1 + ReflectionNestingDepth(a.ElementType),
+        IPointerTypeSymbol p => 1 + ReflectionNestingDepth(p.PointedAtType),
+        _ => 0,
+    };
 
     private bool SatisfiesConstraints(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> arguments) =>
         SatisfiesConstraints(definition.TypeParameters, arguments);
@@ -858,7 +911,12 @@ public sealed partial class ModuleCodeGen
             list.Add(real);
             return;
         }
-        if (_programTypeOfs.Add(real)) _programTypeOfOrder.Add(real);
+        if (_programTypeOfs.Add(real))
+        {
+            _programTypeOfOrder.Add(real);
+            NoteNonSpeculativeTypeInstance(real);
+        }
+        NoteTypeOfByScope(real, sourceMethod);
     }
 
     internal void PromoteNonSpeculative(IMethodSymbol root)
@@ -922,6 +980,7 @@ public sealed partial class ModuleCodeGen
 
     private bool IsEligibleSpeculativeArgument(ITypeSymbol candidate, ITypeSymbol rawCandidate)
     {
+        if (rawCandidate is INamedTypeSymbol spec && _speculativeInstances.Contains(spec)) return false;
         if (ReflectionNestingDepth(candidate) > 2 || !IsSpeculativeGenericCandidate(candidate)) return false;
         return candidate.SpecialType != SpecialType.None
             || (candidate is INamedTypeSymbol pn && IsProgramType(pn))
@@ -933,17 +992,29 @@ public sealed partial class ModuleCodeGen
     private bool CloseGenericMethods()
     {
         if (_genericMethodDefinitions.Count == 0) return false;
-        if (_genericMethodTable.IsNull)
+        if (!_hasMakeGenericMethod)
         {
-            var hasMakeGenericMethod = false;
             foreach (var fn in _functions.Keys)
                 if (fn.Name == "MakeGenericMethod" && fn.ContainingType is { Name: "RuntimeMethodInfoImpl" or "MethodInfoImpl" } && CoreLib.IsCoreLib(fn))
-                { hasMakeGenericMethod = true; break; }
-            if (!hasMakeGenericMethod) return false;
-            GenericMethodTable();
+                { _hasMakeGenericMethod = true; GenericMethodTable(); break; }
         }
+        if (_genericMethodTable.IsNull) return false;
         var tablePtr = GenericMethodTable();
         var any = false;
+        for (var d = 0; d < _genericMethodDefinitions.Count; d++)
+        {
+            var def = _genericMethodDefinitions[d];
+            if (!_genericMethodDefRowsAdded.Add(def)) continue;
+            try
+            {
+                var defGlobal = DeferredMethodRecordGlobal(def);
+                var defId = MemberIdentity(def);
+                var argMts = def.TypeParameters.Select(p => MetadataMethodTable(p)).ToList();
+                _genericMethods.Add((LlvmContext.Null(Llvm.Ptr), defGlobal, argMts, defId, defGlobal));
+                any = true;
+            }
+            catch (CompileError) { }
+        }
 
         var compiledSnapshot = _functions.Count > _genericMethodFunctionsScanned ? _functions.Keys.ToList() : null;
         _genericMethodFunctionsScanned = _functions.Count;
@@ -961,6 +1032,8 @@ public sealed partial class ModuleCodeGen
 
         void TryAdd(IMethodSymbol def, ImmutableArray<ITypeSymbol> args, bool speculative)
         {
+            // Limited (native-layout-only) metadata has no invoke stubs: MakeGenericMethod is NotSupportedException, as on NativeAOT.
+            if (IsLimitedMetadata(def)) return;
             if (args.Any(a => ReflectionNestingDepth(a) > (speculative ? 2 : 4))) return;
             if (!SatisfiesConstraints(def.TypeParameters, args)) return;
             var closed = def.Construct([.. args]);
@@ -1003,6 +1076,7 @@ public sealed partial class ModuleCodeGen
                         TryAdd(def, fn.TypeArguments, speculative: false);
             }
             if (!isNewDef && !hasNewTypes) continue;
+            if (!_hasMakeGenericMethod || !ShouldRunBlindMethodClosure(def)) continue;
             if (def.ContainingType is null || !IsProgramType(def.ContainingType)) continue;
 
             if (arity == 1)
@@ -1080,8 +1154,9 @@ public sealed partial class ModuleCodeGen
 
     private bool EmitReflectionMetadata()
     {
-        var rooted = KeepTypeAttributeTypes() | DescribeInterfaceMaps() | CloseGenericMethods() | RefreshDeferredMethodAttributes()
-            | EmitValueTypeOpenFunctions() | CloseReflectionInstantiations() | DescribeStandaloneMethodAttributes();
+        var rooted = KeepTypeAttributeTypes() | DescribeInterfaceMaps() | CloseReflectionInstantiations()
+            | CloseGenericMethods() | DescribeNativeLayoutGenericMethods() | RefreshDeferredMethodAttributes() | EmitValueTypeOpenFunctions()
+            | DescribeStandaloneMethodAttributes();
         if (_reflectionTable.IsNull && _delegateMethodTable.IsNull && _virtualDelegateMethodTable.IsNull) return DescribeDelegateSignatures() | rooted;
         var any = rooted | CloseOpenGenericRegistrations() | DescribeDelegateMethods() | DescribeDelegateSignatures();
         if (_reflectionTable.IsNull) return any;
@@ -1442,8 +1517,8 @@ public sealed partial class ModuleCodeGen
             _reflectionEntries[type] = entry;
             _reflectionOrder.Add(entry);
         }
-        // Open definitions (typeof(Impl<>)) list no members: their instantiations do.
-        if (named.IsDefinition && named.IsGenericType && !_nullabilityQueried) return;
+        // Open definitions (typeof(Impl<>)) list no members unless queried directly or NullabilityInfoContext is used.
+        if (named.IsDefinition && named.IsGenericType && !_nullabilityQueried && !_openReflectionTypes.Contains(named.OriginalDefinition)) return;
         // Distinguish PublicParameterlessConstructor (0x1) from PublicConstructors (0x3) so types annotated with
         // only 0x1 keep only their parameterless public constructor rather than rooting all multi-arg constructors.
         bool wantAllPublicCtors = (kinds & DamPublicConstructors) == DamPublicConstructors;
@@ -1636,7 +1711,8 @@ public sealed partial class ModuleCodeGen
                 var bit = f.DeclaredAccessibility == Accessibility.Public ? RiPublicFields : RiNonPublicFields;
                 if ((added & bit) == 0 || entry.Listed.Contains(f)) continue;
                 FieldRecordData? record = null;
-                if (!f.IsFixedSizeBuffer && !f.Type.IsRefLikeType && f.RefKind == RefKind.None && f.Type is not (IPointerTypeSymbol or IFunctionPointerTypeSymbol))
+                // Pointer fields read and write as System.Reflection.Pointer boxes (FieldInfo.GetValue/SetValue, as .NET's).
+                if (!f.IsFixedSizeBuffer && !f.Type.IsRefLikeType && f.RefKind == RefKind.None && f.Type is not IFunctionPointerTypeSymbol)
                     try { record = FieldRecord(f); }
                     catch (CompileError) { }
                 if (record is null)
@@ -1939,18 +2015,26 @@ public sealed partial class ModuleCodeGen
         var definition = method.OriginalDefinition;
         var il = definition.MetadataToken != 0 ? Il.OwnerOf(definition) : null;
         var ilParameters = il is not null ? IlParameters(il, definition) : null;
-        // A generic method definition (typeof(C).GetMethod("M") of `void M<T>(T x)`): csharpc has no Type objects
-        // for method type parameters, so the types that mention one stay undescribed and the record is flagged
-        // (CSRT_METHOD_GENERIC_DEFINITION): reading its signature, invoking it or MakeGenericMethod throws.
+        // A generic method definition (typeof(C).GetMethod("M") of `void M<T>(T x)`): its parameters,
+        // return type and generic arguments expose type parameter Type objects; invoking or MakeGenericMethod without closing still checks flags.
         var genericDefinition = method.IsGenericMethod && method.TypeArguments.Any(t => t is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method });
-        LLVMValueRef SignatureType(ITypeSymbol type) => genericDefinition && MentionsMethodTypeParameter(type) ? none : MetadataMethodTable(DynamicErasure.Erase(type, Compilation));
+        LLVMValueRef SignatureType(ITypeSymbol type) => MetadataMethodTable(DynamicErasure.Erase(type, Compilation));
+        // Metadata only native layout needed (a generic method of a type made with MakeGenericType, trimmed metadata): NativeAOT
+        // keeps its name and signature, but no parameter names, default values or custom attributes, and no invoke stub.
+        var limited = IsLimitedMetadata(definition);
         foreach (var p in method.Parameters)
         {
             (IlAssembly, Parameter)? row = ilParameters is not null && ilParameters.TryGetValue(p.Ordinal + 1, out var r) ? r : null;
             uint flags = ParameterAttributesOf(p, row);
             if (p.RefKind != RefKind.None) flags |= 1u << 17; // CSRT_PARAM_BYREF
             if (HasModReqIn(p.RefCustomModifiers)) flags |= 1u << 18; // CSRT_PARAM_MODREQ_IN
+            if (p.IsParams) flags |= 1u << 19; // CSRT_PARAM_PARAMARRAY
             var defaultValue = none;
+            if (limited)
+            {
+                parameters.Add(new ParameterRecordData(none, SignatureType(p.Type), none, [], flags & ~0xFFFFu));
+                continue;
+            }
             if (p.HasExplicitDefaultValue)
             {
                 flags |= 1u << 16; // CSRT_PARAM_HAS_DEFAULT
@@ -1959,15 +2043,35 @@ public sealed partial class ModuleCodeGen
             var attributes = Attributes(ParameterAttributeSet(p, row));
             parameters.Add(new ParameterRecordData(p.Name.Length == 0 ? none : CString(p.Name), SignatureType(p.Type), defaultValue, attributes, flags));
         }
-        var invokable = invoker
+        var invokable = invoker && !limited
             && method.Parameters.All(p => IsInvokableType(p.Type))
             && IsInvokableType(method.ReturnType)
-            && !method.IsAbstract && !method.IsExtern
+            && (!method.IsAbstract || (!method.IsStatic && (method.IsVirtual || method.ContainingType.TypeKind == TypeKind.Interface)))
+            && !method.IsExtern
             && !(method.MethodKind == MethodKind.Constructor && method.ContainingType.IsAbstract)
             && !(method.ContainingType.TypeKind == TypeKind.Delegate && method.MethodKind != MethodKind.DelegateInvoke)
             && ((method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.Runtime) == 0 || method.MethodKind == MethodKind.DelegateInvoke)
             && !TypeSubstitution.IsOpen(method);
+        if (invokable)
+        {
+            // Parameters of an invokable reflected method can be activated via the ParameterInfo's Type
+            // (CreateDelegate, RuntimeHelpers.Box, Array.CreateInstanceFromArrayType, params InvokeMember).
+            foreach (var p in method.Parameters)
+            {
+                var pt = DynamicErasure.Erase(p.Type, Compilation);
+                if (IsCanonDependent(pt) || TypeSubstitution.IsOpen(pt)) continue;
+                try
+                {
+                    if (pt is INamedTypeSymbol { TypeKind: TypeKind.Delegate } del) { NoteDelegateType(del); TypeMethodTable(del, null!); }
+                    else if (pt is IArrayTypeSymbol { IsSZArray: true }) TypeMethodTable(pt, null!);
+                    else if (pt.IsValueType && !pt.IsRefLikeType) { TypeMethodTable(pt, null!); NoteStructBoxed(pt); }
+                }
+                catch (CompileError) { }
+            }
+        }
         var deferred = invokable && lazy;
+        var (methodAttributes, inheritedAttrFlags) = limited ? ([], 0u)
+            : includeAttributes ? MethodAttributesWithInheritance(method, il) : ([], method.IsOverride && InheritsNoAttributes(method) ? 2u : 0u);
         var record = new MethodRecordData
         {
             Method = method,
@@ -1980,17 +2084,17 @@ public sealed partial class ModuleCodeGen
             FunctionPending = deferred,
             OpenPending = OpenInstanceDelegatable(method),
             Parameters = parameters,
-            Attributes = includeAttributes ? Attributes(MethodAttributeSet(method, il)) : [],
-            ReturnAttributes = Attributes(ReturnAttributeSet(method, il, ilParameters)),
+            Attributes = methodAttributes,
+            ReturnAttributes = limited ? [] : Attributes(ReturnAttributeSet(method, il, ilParameters)),
             MethodAttributes = MethodAttributesOf(method),
-            Flags = (method.IsOverride && InheritsNoAttributes(method) ? 2u /* CSRT_METHOD_NO_INHERITED_ATTRIBUTES */ : 0)
+            Flags = inheritedAttrFlags
                 | (genericDefinition ? 4u /* CSRT_METHOD_GENERIC_DEFINITION */ : 0)
                 | (method.RefKind != RefKind.None ? 8u /* CSRT_METHOD_BYREF_RETURN */ : 0)
                 | (method.IsInitOnly ? 16u /* CSRT_METHOD_INIT_ONLY */ : 0) | (HasModReqIn(method.RefCustomModifiers) ? 32u /* CSRT_METHOD_RETURN_MODREQ_IN */ : 0)
                 | (HasReturnRow(definition, ilParameters) ? 64u /* CSRT_METHOD_RETURN_ROW */ : 0)
                 | (method.IsGenericMethod && !genericDefinition && !TypeSubstitution.IsOpen(method) ? 128u : 0)
                 | ((uint)method.TypeParameters.Length << 16),
-            AttributesPending = !includeAttributes,
+            AttributesPending = !includeAttributes && !limited,
         };
         if (invokable && !deferred) AssignRecordFunction(record);
         if (genericDefinition && _genericMethodDefSeen.Add(method)) _genericMethodDefinitions.Add(method);
@@ -2002,30 +2106,58 @@ public sealed partial class ModuleCodeGen
         return _methodRecords[method] = record;
     }
 
-    private static bool IsInvokableType(ITypeSymbol type) => !type.IsRefLikeType && !ContainsFunctionPointer(type);
-
-    private static bool ContainsFunctionPointer(ITypeSymbol type) => type switch
-    {
-        IFunctionPointerTypeSymbol => true,
-        IPointerTypeSymbol pointer => ContainsFunctionPointer(pointer.PointedAtType),
-        IArrayTypeSymbol array => ContainsFunctionPointer(array.ElementType),
-        INamedTypeSymbol named => named.TypeArguments.Any(ContainsFunctionPointer),
-        _ => false,
-    };
-
-    private static bool MentionsMethodTypeParameter(ITypeSymbol type) => type switch
-    {
-        ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } => true,
-        IArrayTypeSymbol array => MentionsMethodTypeParameter(array.ElementType),
-        IPointerTypeSymbol pointer => MentionsMethodTypeParameter(pointer.PointedAtType),
-        INamedTypeSymbol named => named.TypeArguments.Any(MentionsMethodTypeParameter) || (named.ContainingType is { } outer && MentionsMethodTypeParameter(outer)),
-        _ => false,
-    };
+    private static bool IsInvokableType(ITypeSymbol type) => !type.IsRefLikeType && type is not IFunctionPointerTypeSymbol;
 
     /// <summary>
     /// GetCustomAttributes(inherit: true) of an override adds the inheritable attributes of the methods it
-    /// overrides: when none of them has one, the answer is the method's own list.
+    /// overrides: when none of them has one, the answer is the method's own list; otherwise own attributes come
+    /// first followed by inherited ones (bits 8..15 of Flags carry the inherited count).
     /// </summary>
+    private (AttributeRecordList Attributes, uint InheritedFlags) MethodAttributesWithInheritance(IMethodSymbol method, IlAssembly? il)
+    {
+        var ownSet = MethodAttributeSet(method, il);
+        var own = Attributes(ownSet);
+        if (!method.IsOverride) return (own, 0u);
+        var inherited = new List<AttributeInstance>();
+        var seenSingle = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var a in ownSet.Instances)
+            if (!IsAllowMultipleAttribute(a.Constructor.ContainingType)) seenSingle.Add(a.Constructor.ContainingType);
+        for (var m = method.OverriddenMethod; m is not null; m = m.OverriddenMethod)
+        {
+            var definition = m.OriginalDefinition;
+            var baseIl = definition.MetadataToken != 0 ? Il.OwnerOf(definition) : null;
+            IEnumerable<AttributeInstance> attributes;
+            try { attributes = MemberAttributeInstances(m, baseIl); }
+            catch (CompileError) { return (own, 0u); }
+            foreach (var a in attributes)
+            {
+                var attrClass = a.Constructor.ContainingType;
+                if (!IsInheritedAttribute(attrClass)) continue;
+                if (!IsAllowMultipleAttribute(attrClass) && !seenSingle.Add(attrClass)) continue;
+                inherited.Add(a);
+            }
+        }
+        if (inherited.Count == 0) return (own, 2u /* CSRT_METHOD_NO_INHERITED_ATTRIBUTES */);
+        if (inherited.Count > 255) return (own, 0u);
+        own.AddRange(Attributes(inherited));
+        return (own, 2u | ((uint)inherited.Count << 8));
+    }
+
+    internal HashSet<(Frontend.Il.IlAssembly Owner, int Rid)> ReflectedIlMethodRids()
+    {
+        var set = new HashSet<(Frontend.Il.IlAssembly, int)>();
+        void Add(IMethodSymbol method)
+        {
+            var def = method.OriginalDefinition;
+            if (def.MetadataToken != 0 && Il.OwnerOf(def) is { } il)
+                set.Add((il, def.MetadataToken & 0xFFFFFF));
+        }
+        foreach (var m in _methodRecords.Keys) Add(m);
+        foreach (var m in _standaloneMethods.Keys) Add(m);
+        foreach (var m in _genericMethodDefinitions) Add(m);
+        return set;
+    }
+
     private bool InheritsNoAttributes(IMethodSymbol method)
     {
         for (var m = method.OverriddenMethod; m is not null; m = m.OverriddenMethod)
@@ -2402,8 +2534,21 @@ public sealed partial class ModuleCodeGen
             ITypeSymbol type = definition;
             if (arguments.Count > 0)
             {
-                if (definition.Arity != arguments.Count) return null;
-                type = definition.Construct([.. arguments]);
+                var chain = new List<INamedTypeSymbol>();
+                for (var cur = definition.OriginalDefinition; cur is not null; cur = cur.ContainingType) chain.Add(cur);
+                chain.Reverse();
+                var totalArity = 0;
+                foreach (var level in chain) totalArity += level.Arity;
+                if (totalArity != arguments.Count) return null;
+                INamedTypeSymbol? built = null;
+                var next = 0;
+                foreach (var level in chain)
+                {
+                    var levelDef = built is null ? level : built.GetTypeMembers(level.Name, level.Arity).First();
+                    built = level.Arity == 0 ? levelDef : levelDef.Construct([.. arguments.Skip(next).Take(level.Arity)]);
+                    next += level.Arity;
+                }
+                type = built!;
             }
             for (; pointers > 0; pointers--) type = m.Compilation.CreatePointerTypeSymbol(type);
             foreach (var rank in ranks) type = m.Compilation.CreateArrayTypeSymbol(type, rank);
@@ -2580,6 +2725,10 @@ public sealed partial class ModuleCodeGen
     {
         MarkAddressSignificant(fn);
         _delegateCreations.TryAdd(fn.Handle, (fn, method, sourceLambda, Native.LLVMGetValueName(fn)));
+        if (!sourceLambda && method.MethodKind != MethodKind.Constructor && !method.IsAbstract
+            && RealType(method.ContainingType) is INamedTypeSymbol owner
+            && IsProgramOrPackageType(owner) && !CoreLib.IsCoreLib(owner) && !IsCanonDependent(owner))
+            MarkDynamicallyAccessed(owner, DamMethods, method.MetadataName);
     }
 
     /// <summary>The records of the delegate targets (once Delegate.Method is lowered).</summary>
@@ -2609,6 +2758,39 @@ public sealed partial class ModuleCodeGen
         return any;
     }
 
+    /// <summary>
+    /// Registers reflection-assigned direct and open-instance functions in <see cref="_delegateMethods"/> after
+    /// <see cref="FinishLazyInvokers"/> and <see cref="RefreshDirectRecordFunctions"/> have resolved live functions.
+    /// </summary>
+    private void RegisterLazyDelegateMethods()
+    {
+        if (_delegateMethodTable.IsNull) return;
+        void Register(LLVMValueRef fn, MethodRecordData record)
+        {
+            if (fn.IsNull || Native.LLVMIsAFunction(fn).IsNull) return;
+            var name = Native.LLVMGetValueName(fn);
+            if (string.IsNullOrEmpty(name) || Module.GetFunction(name).IsNull) return;
+            if (!_delegateDescribed.Add(fn.Handle)) return;
+            MarkAddressSignificant(fn);
+            _delegateMethods[fn.Handle] = (name, record);
+        }
+        foreach (var record in _lazyInvokerRecords)
+        {
+            Register(record.Function, record);
+            Register(record.OpenFunction, record);
+        }
+        foreach (var record in _valueTypeOpenRecords)
+        {
+            Register(record.Function, record);
+            Register(record.OpenFunction, record);
+        }
+        foreach (var record in _methodRecords.Values)
+        {
+            Register(record.Function, record);
+            Register(record.OpenFunction, record);
+        }
+    }
+
     internal void NoteVirtualDelegateSlot(IMethodSymbol root, ClassLayout receiver)
     {
         if (!_virtualDelegateRoots.TryGetValue(root, out var receivers)) _virtualDelegateRoots[root] = receivers = [];
@@ -2621,6 +2803,16 @@ public sealed partial class ModuleCodeGen
         if (!_interfaceDelegateSlots.TryGetValue(definition, out var slots)) _interfaceDelegateSlots[definition] = slots = [];
         slots.Add((index, InterfaceDispatchKey(itf)));
     }
+
+    internal void NoteGenericVirtualDelegateTarget(LLVMValueRef dispatcherFn, IMethodSymbol target)
+    {
+        MarkAddressSignificant(dispatcherFn);
+        if (_genericVirtualDelegateFnHandles.Add(dispatcherFn.Handle))
+            _genericVirtualDelegateMethods.Add((dispatcherFn, target));
+    }
+
+    internal void NoteGenericVirtualDelegateRoot(IMethodSymbol method) =>
+        _genericVirtualDelegateRoots.Add(method.OriginalDefinition);
 
     private bool VirtualDelegateMatches(ClassLayout tableLayout, ClassLayout receiverLayout)
     {
@@ -2642,7 +2834,9 @@ public sealed partial class ModuleCodeGen
 
     private bool DescribeVirtualDelegateMethods()
     {
-        if (_virtualDelegateMethodTable.IsNull || (_virtualDelegateRoots.Count == 0 && _interfaceDelegateSlots.Count == 0)) return false;
+        if (_virtualDelegateMethodTable.IsNull
+            || (_virtualDelegateRoots.Count == 0 && _interfaceDelegateSlots.Count == 0 && _genericVirtualDelegateMethods.Count == 0))
+            return false;
         var any = false;
         void Record(LLVMValueRef targetMt, LLVMValueRef fn, IMethodSymbol impl)
         {
@@ -2705,6 +2899,18 @@ public sealed partial class ModuleCodeGen
                             Record(sl.MethodTable, UnboxingThunk(impl, slot: true), impl);
                 }
             }
+        foreach (var (dispatcherFn, target) in _genericVirtualDelegateMethods.ToList())
+        {
+            var (classes, structs) = CandidatesOf(target);
+            foreach (var cls in classes)
+                if (!IsCanonDependent(cls) && IsDispatchable(cls, isStruct: false, out var mt)
+                    && DispatchCallee(target, cls) is { } callee)
+                    Record(mt, dispatcherFn, callee);
+            foreach (var st in structs)
+                if (!IsCanonDependent(st) && IsDispatchable(st, isStruct: true, out var mt)
+                    && DispatchCallee(target, st) is { } callee)
+                    Record(mt, dispatcherFn, callee);
+        }
         return any;
     }
 
@@ -2959,6 +3165,7 @@ public sealed partial class ModuleCodeGen
     {
         FinishLazyInvokers();
         RefreshDirectRecordFunctions();
+        RegisterLazyDelegateMethods();
         FinishMemberRecords();
         FinishAssemblyReferences();
         LLVMValueRef Header(LLVMValueRef array, int count) => Llvm.ConstStruct(Llvm.ConstInt(Llvm.I64, count), array);

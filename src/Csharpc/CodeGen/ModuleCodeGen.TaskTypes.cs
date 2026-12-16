@@ -57,7 +57,7 @@ public sealed partial class ModuleCodeGen
             if (_taskTypesObserved) DefineTaskMethodTable(entry.Global, task);
         }
         if (observed) ObserveTaskTypes();
-        return entry.Global;
+        return MarkRuntimeHandle(entry.Global);
     }
 
     /// <summary>The program tells task types apart: every Task&lt;T&gt; table created so far (and later) is defined.</summary>

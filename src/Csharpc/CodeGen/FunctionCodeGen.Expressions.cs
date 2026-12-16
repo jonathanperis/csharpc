@@ -224,6 +224,7 @@ public sealed partial class FunctionCodeGen
         var targetType = TypeOf(a.Target)!;
         var address = StoreAddress(a.Target, out var covariant); // C#: target sub-expressions are evaluated first
         var value = Coerce(EmitValue(a.Value), TypeOf(a.Value), targetType);
+        RecordSourceAssignmentFlow(a);
         if (covariant is { } c) NullableArrayStoreCheck(c.Array, c.Type, value, c.MayBeNull);
         if (a.Target is IFieldReferenceOperation { Field.IsVolatile: true }) VolatileStore(value, address, targetType);
         else StoreValue(ToStorage(value, targetType), address);

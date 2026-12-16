@@ -67,7 +67,9 @@ enum { CSRT_MT_ABSTRACT = 1, CSRT_MT_INTERFACE = 2, CSRT_MT_ITERATOR = 4 /* src/
        CSRT_MT_SYNTHESIZED_ARRAY = 1 << 19 /* an array type made by csrt for reflection (type.c): SynthesizedArray */,
        CSRT_MT_COMPRESSED_NAME = 1 << 20 /* name holds a pool index into csrt_MtNamePool (ModuleCodeGen.MtNames.cs) */,
        CSRT_MT_TRACKED_REFERENCE = 1 << 17 /* [ObjectiveCTrackedType] (inherited) and a finalizer: ObjectiveCMarshal tracking (gc.c) */,
-       CSRT_MT_DYNAMIC_CASTABLE = 1 << 21 /* class/struct implements IDynamicInterfaceCastable, or [DynamicInterfaceCastableImplementation] interface */ };
+       CSRT_MT_DYNAMIC_CASTABLE = 1 << 21 /* class/struct implements IDynamicInterfaceCastable, or [DynamicInterfaceCastableImplementation] interface */,
+       CSRT_MT_FUNCTION_POINTER = 1 << 22 /* a function pointer type (typeof(delegate*<...>)): no instances */,
+       CSRT_MT_UNMANAGED_FUNCTION_POINTER = 1 << 23 /* with CSRT_MT_FUNCTION_POINTER: unmanaged calling convention */ };
 // Array types of integers and enums: the ECMA-335 reduced element type (4 bits: 1 int8, 2 int16, 3 int32,
 // 4 int64, 5 native int), so int[] and uint[] (and an enum's array) are cast-compatible like in the CLR.
 #define CSRT_MT_ELEMENT_CLASS_SHIFT 12
@@ -353,7 +355,10 @@ enum {
 #define CSRT_TI_INTERFACES_INEXACT (1ull << 37)  /* the list misses interfaces .NET reports: GetInterfaces() can't answer */
 #define CSRT_TI_ATTRIBUTES_EMPTY (1ull << 48)    /* type's own custom attribute list is described and empty (omitted from csrt_ReflectionTable) */
 #define CSRT_TI_ATTRIBUTES_EMPTY_INHERITED (1ull << 49) /* type's inherited custom attribute list is also exact and empty */
-#define CSRT_TI_RANK_SHIFT 50                    /* csrt_TypeRecord only */
+#define CSRT_TI_NO_EETYPE (1ull << 50)            /* metadata-only type: no runtime TypeHandle */
+#define CSRT_TI_GENERIC_TYPE_PARAMETER (1ull << 51)
+#define CSRT_TI_GENERIC_METHOD_PARAMETER (1ull << 52)
+#define CSRT_TI_RANK_SHIFT 53                    /* csrt_TypeRecord only */
 #define CSRT_TI_METADATA_SERIALIZABLE (1ull << 31) /* TypeAttributes.Serializable, which an enum or delegate type need not carry */
 #define CSRT_TI_BEFORE_FIELD_INIT (1ull << 38)   /* TypeAttributes.BeforeFieldInit */
 #define CSRT_TI_SEQUENTIAL_LAYOUT (1ull << 39)
@@ -414,6 +419,45 @@ typedef struct {
 
 void csrt_typeinfo_enable_compression(void);
 
+typedef struct csrt_FunctionPointerRecord {
+    const csrt_MethodTable* mt;
+    const csrt_MethodTable* return_mt;
+    const csrt_MethodTable* const* param_mts;
+    const uint8_t* param_byref;                   // NULL when no parameter is by-ref, else param_count bytes (0/1)
+    uint32_t param_count;
+    uint8_t return_byref;
+    uint8_t is_unmanaged;
+    uint16_t reserved;
+} csrt_FunctionPointerRecord;
+
+typedef struct csrt_FunctionPointerTable {
+    uint32_t count;
+    const csrt_FunctionPointerRecord* records;
+} csrt_FunctionPointerTable;
+
+typedef struct csrt_ArrayInitRecord {
+    const csrt_MethodTable* array_mt;
+    void (*ctor)(void*);
+    uint32_t element_size;
+    uint32_t reserved;
+} csrt_ArrayInitRecord;
+
+typedef struct csrt_ArrayInitTable {
+    uint32_t count;
+    const csrt_ArrayInitRecord* records;
+} csrt_ArrayInitTable;
+
+typedef struct csrt_ClassInitRecord {
+    const csrt_MethodTable* mt;
+    const void* desc;
+    void (*run)(const void*);
+} csrt_ClassInitRecord;
+
+typedef struct csrt_ClassInitTable {
+    uint32_t count;
+    const csrt_ClassInitRecord* records;
+} csrt_ClassInitTable;
+
 // Member metadata (constructors, methods, parameters, custom attributes): generated at compile time
 // by ModuleCodeGen.Reflection.cs for the types the program hands to [DynamicallyAccessedMembers]
 // locations (NativeAOT's model, docs/adr/0018-reflection-metadata.md), read by the corelib
@@ -440,7 +484,8 @@ typedef struct csrt_AttributeRecord {
     const csrt_AttributeData* data; // its CustomAttributeData; NULL in a program that never asks for one
 } csrt_AttributeRecord;
 
-enum { CSRT_PARAM_HAS_DEFAULT = 1 << 16, CSRT_PARAM_BYREF = 1 << 17, CSRT_PARAM_MODREQ_IN = 1 << 18 };  // above ParameterAttributes' 16 bits
+enum { CSRT_PARAM_HAS_DEFAULT = 1 << 16, CSRT_PARAM_BYREF = 1 << 17, CSRT_PARAM_MODREQ_IN = 1 << 18,
+       CSRT_PARAM_PARAMARRAY = 1 << 19 /* `params` (the binder expands the trailing arguments) */ };  // above ParameterAttributes' 16 bits
 typedef struct csrt_ParameterRecord {
     const char* name;               // UTF-8; NULL: unnamed
     const csrt_MethodTable* type;   // the parameter type (the element type for by-ref parameters)

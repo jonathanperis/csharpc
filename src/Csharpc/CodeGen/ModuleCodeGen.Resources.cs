@@ -1,5 +1,6 @@
 using System.Text;
 using Csharpc.Llvm;
+using Microsoft.CodeAnalysis;
 
 namespace Csharpc.CodeGen;
 
@@ -81,6 +82,93 @@ public sealed partial class ModuleCodeGen
         foreach (var assembly in Il.Assemblies)
             if (!assembly.IsCoreLib) names.Add(assembly.Symbol.Identity.GetDisplayName());
         return LoadStringLiteral(b, Encode(names.Distinct()), cold: true);
+    }
+
+    private LLVMValueRef _metadataAssembliesGlobal;
+    private readonly HashSet<string> _assembliesNamedInTypeNames = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>An assembly a constant Type.GetType name qualifies a type with ("System.Object, mscorlib"): NativeAOT keeps its scope.</summary>
+    internal void NoteAssemblyNamedInTypeName(string simpleName)
+    {
+        if (simpleName.Length > 0) _assembliesNamedInTypeNames.Add(simpleName);
+    }
+
+    /// <summary>
+    /// The other assemblies Assembly.Load finds by simple name, as NativeAOT's binder does: those whose metadata is compiled in (the
+    /// assembly of any type with compiled code, such as System.Console's) and those a constant type name names. Known once lowering
+    /// is done, so the string is a global FinishMetadataAssemblies fills.
+    /// </summary>
+    internal LLVMValueRef MetadataAssembliesBlob(IrBuilder b)
+    {
+        if (_metadataAssembliesGlobal.IsNull)
+            _metadataAssembliesGlobal = Module.AddGlobal("csharpc.metadataassemblies", Llvm.Ptr, constant: true, linkage: LLVMLinkage.Private);
+        return b.Load(Llvm.Ptr, _metadataAssembliesGlobal);
+    }
+
+    /// <summary>
+    /// The implementation assembly that defines a type in the shared framework (System.Console for Console, even when csharpc
+    /// serves it from the CoreLib slice), the program's, or an IL assembly's; null for CoreLib's own types.
+    /// </summary>
+    private string? MetadataAssemblyOf(INamedTypeSymbol definition)
+    {
+        if (CoreLib.IsCoreLib(definition) || definition.ContainingAssembly is not { } assembly) return null;
+        if (SymbolEqualityComparer.Default.Equals(assembly, Compilation.Assembly)) return ProgramAssemblyName(definition);
+        if (Il.Contains(assembly)) return assembly.Identity.GetDisplayName();
+        var top = definition;
+        while (top.ContainingType is { } outer) top = outer;
+        var ns = top.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : "";
+        return Frontend.SharedFramework.DefiningAssembly(Frontend.TwinReference.OriginalName(assembly.Identity.Name), ns, top.MetadataName);
+    }
+
+    private void FinishMetadataAssemblies()
+    {
+        if (_metadataAssembliesGlobal.IsNull) return;
+        var names = new SortedSet<string>(StringComparer.Ordinal);
+        var owners = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var fn in _functions.Keys)
+            if (fn.ContainingType is { } owner && owners.Add(owner.OriginalDefinition))
+                try
+                {
+                    // A corelib shadow's code is the BCL type's (System.Console's): its assembly is the one it stands for.
+                    var real = CoreLib.Unmap(owner.OriginalDefinition) as INamedTypeSymbol ?? owner.OriginalDefinition;
+                    if (MetadataAssemblyOf(real.OriginalDefinition) is { } full) names.Add(full);
+                }
+                catch (CompileError) { }
+        foreach (var (_, described) in _typeMts)
+            if (described is INamedTypeSymbol nt && owners.Add(nt.OriginalDefinition))
+                try
+                {
+                    var real = CoreLib.Unmap(nt.OriginalDefinition) as INamedTypeSymbol ?? nt.OriginalDefinition;
+                    if (MetadataAssemblyOf(real.OriginalDefinition) is { } full) names.Add(full);
+                }
+                catch (CompileError) { }
+        // The program's own IL names the framework types it uses (Console behind an intrinsic call included): each TypeRef's
+        // defining assembly has metadata in NativeAOT's image; a facade it only goes through (System.Runtime) has none.
+        foreach (var il in Il.Assemblies)
+        {
+            if (il.IsFramework || il.IsCoreLib) continue;
+            var reader = il.Reader;
+            foreach (var handle in reader.TypeReferences)
+            {
+                var typeRef = reader.GetTypeReference(handle);
+                if (typeRef.ResolutionScope.Kind != System.Reflection.Metadata.HandleKind.AssemblyReference) continue;
+                var scope = reader.GetString(reader.GetAssemblyReference((System.Reflection.Metadata.AssemblyReferenceHandle)typeRef.ResolutionScope).Name);
+                try
+                {
+                    if (Frontend.SharedFramework.DefiningAssembly(scope, reader.GetString(typeRef.Namespace), reader.GetString(typeRef.Name)) is { } defining)
+                        names.Add(defining);
+                }
+                catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException) { }
+            }
+        }
+        foreach (var simple in _assembliesNamedInTypeNames)
+            if (!names.Any(n => n.StartsWith(simple + ",", StringComparison.OrdinalIgnoreCase)))
+                names.Add(simple switch
+                {
+                    "mscorlib" => "mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+                    _ => simple,
+                });
+        Native.LLVMSetInitializer(_metadataAssembliesGlobal, StringLiteral(Encode(names)));
     }
 
     private string? _manifestIndex;

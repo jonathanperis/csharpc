@@ -145,7 +145,10 @@ public static class Mangler
         static string TypeName(ITypeSymbol t) => t switch
         {
             INamedTypeSymbol n => MetadataName(n),
-            IArrayTypeSymbol a => TypeName(a.ElementType) + "[]",
+            IArrayTypeSymbol a => TypeName(a.ElementType) + (a.IsSZArray ? "[]" : a.Rank == 1 ? "[*]" : "[" + new string(',', a.Rank - 1) + "]"),
+            IPointerTypeSymbol p => TypeName(p.PointedAtType) + "*",
+            IFunctionPointerTypeSymbol fp => TypeName(fp.Signature.ReturnType) + (fp.Signature.RefKind != RefKind.None ? "&" : "")
+                + "(" + string.Join(", ", fp.Signature.Parameters.Select(p => TypeName(p.Type) + (p.RefKind != RefKind.None ? "&" : ""))) + ")",
             _ => t.Name,
         };
     }
@@ -209,7 +212,30 @@ public static class Mangler
         if (type is IArrayTypeSymbol array)
         {
             sb.Append('A');
+            if (array.Rank > 1) sb.Append(array.Rank);
             AppendType(sb, array.ElementType);
+            return;
+        }
+        if (type is IPointerTypeSymbol ptr)
+        {
+            sb.Append('P');
+            AppendType(sb, ptr.PointedAtType);
+            return;
+        }
+        if (type is IFunctionPointerTypeSymbol fp)
+        {
+            sb.Append(fp.Signature.CallingConvention == System.Reflection.Metadata.SignatureCallingConvention.Default ? "Fp" : "Up");
+            if (fp.Signature.RefKind != RefKind.None) sb.Append('R');
+            AppendType(sb, fp.Signature.ReturnType);
+            sb.Append('_').Append(fp.Signature.Parameters.Length);
+            foreach (var p in fp.Signature.Parameters)
+            {
+                if (p.RefKind != RefKind.None) sb.Append('R');
+                AppendType(sb, p.Type);
+            }
+            foreach (var mod in fp.Signature.UnmanagedCallingConventionTypes)
+                AppendName(sb, mod.MetadataName);
+            sb.Append('E');
             return;
         }
         sb.Append('N');

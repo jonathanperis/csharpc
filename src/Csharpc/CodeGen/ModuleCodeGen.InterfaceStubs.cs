@@ -76,7 +76,7 @@ public sealed partial class ModuleCodeGen
             var seen = new HashSet<nint>();
             for (var j = 0; j < table.Interfaces.Count; j++)
             {
-                var mt = InterfaceMethodTable(table.Interfaces[j].Interface).Handle;
+                var mt = MapInterfaceMethodTable(table.Interfaces[j].Interface).Handle;
                 if (!seen.Add(mt)) continue;
                 if (!implementers.TryGetValue(mt, out var list)) implementers[mt] = list = [];
                 list.Add((table, j));

@@ -39,6 +39,7 @@ public sealed partial class ModuleCodeGen
         if (disposeBool is not null) layout.SlotOf[disposeBool.OriginalDefinition] = CancellationDisposeBoolSlot;
         layout.MethodTable = ExternalGlobal("csrt_CancellationTokenSource_MT");
         _pendingKnownLayoutMts.Enqueue((layout.MethodTable, layout.Type));
+        MarkRuntimeHandle(layout.MethodTable);
         _layouts[type] = layout;
         return layout;
     }

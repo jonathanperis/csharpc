@@ -22,10 +22,26 @@ internal static partial class BclValueTypes
             t[$"{Type}.get_{property}()"] = (g, _, self, _, _) => g.KnownTypeFlag(self, mask) ??
                 Rt(g, "csrt_type_flag", g.Llvm.I1, (self, g.Llvm.Ptr), (Table(g), g.Llvm.Ptr), (g.Llvm.ConstUInt(g.Llvm.I64, mask), g.Llvm.I64));
         t[$"{Type}.get_IsByRef()"] = (g, _, self, _, _) => Rt(g, "csrt_type_is_byref", g.Llvm.I1, (self, g.Llvm.Ptr));
-        // Kinds of types csharpc never creates Type objects for: method generic parameters,
-        // function pointers, COM objects, remoting.
-        foreach (var property in new[] { "IsGenericMethodParameter", "IsFunctionPointer", "IsUnmanagedFunctionPointer",
-                     "IsCOMObject", "IsContextful", "IsMarshalByRef", "IsSignatureType" })
+        t[$"{Type}.get_IsFunctionPointer()"] = (g, _, self, _, _) =>
+            Rt(g, "csrt_type_is_function_pointer", g.Llvm.I1, (self, g.Llvm.Ptr));
+        t[$"{Type}.get_IsUnmanagedFunctionPointer()"] = (g, _, self, _, _) =>
+            Rt(g, "csrt_type_is_unmanaged_function_pointer", g.Llvm.I1, (self, g.Llvm.Ptr));
+        t[$"{Type}.GetFunctionPointerReturnType()"] = (g, _, self, _, _) =>
+            Rt(g, "csrt_type_fnptr_return_type", g.Llvm.Ptr, (self, g.Llvm.Ptr), (g.Module.FunctionPointerTable(), g.Llvm.Ptr), (Table(g), g.Llvm.Ptr));
+        t[$"{Type}.GetFunctionPointerParameterTypes()"] = (g, _, self, _, _) =>
+        {
+            var array = Rt(g, "csrt_type_fnptr_parameter_types", g.Llvm.Ptr, (self, g.Llvm.Ptr), (g.Module.FunctionPointerTable(), g.Llvm.Ptr), (Table(g), g.Llvm.Ptr));
+            g.TagArray(array, g.Module.Compilation.GetTypeByMetadataName(Type)!);
+            return array;
+        };
+        t[$"{Type}.GetFunctionPointerCallingConventions()"] = (g, _, self, _, _) =>
+        {
+            var array = Rt(g, "csrt_type_fnptr_calling_conventions", g.Llvm.Ptr, (self, g.Llvm.Ptr));
+            g.TagArray(array, g.Module.Compilation.GetTypeByMetadataName(Type)!);
+            return array;
+        };
+        // Kinds of types csharpc never creates Type objects for: COM objects, remoting, signature types.
+        foreach (var property in new[] { "IsCOMObject", "IsContextful", "IsMarshalByRef", "IsSignatureType" })
             t[$"{Type}.get_{property}()"] = (g, _, self, _, _) => { g.NullCheck(self); return g.Llvm.False; };
 
         // object.GetHashCode's slot: csrt_type_get_hash_code for csharpc's Type objects, a Type subclass's own override otherwise.
@@ -171,6 +187,7 @@ internal static partial class BclValueTypes
         BclHandler staticExtras(string method) => (g, _, _, a, _) => g.CallCoreLib("TypeExtras", method, a);
         t[$"{Type}.GetMethod(string, System.Reflection.BindingFlags, System.Reflection.Binder, System.Type[], System.Reflection.ParameterModifier[])"] = extras("GetMethodBinder");
         t[$"{Type}.GetMemberWithSameMetadataDefinitionAs(System.Reflection.MemberInfo)"] = extras("GetMemberWithSameMetadataDefinitionAs");
+        t[$"{Type}.HasSameMetadataDefinitionAs(System.Reflection.MemberInfo)"] = extras("HasSameMetadataDefinitionAs");
         // GetMember(s) and TypeInfo's Declared* lookups (corelib/Reflection/MemberLookup.cs).
         BclHandler lookup(string method) => (g, _, self, a, _) => g.CallCoreLib("MemberLookup", method, [self, .. a]);
         t[$"{Type}.GetMember(string)"] = lookup("GetMemberAll");
@@ -254,6 +271,10 @@ internal static partial class BclValueTypes
                 g.Llvm.ConstInt(g.Llvm.I32, (int)(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.CreateInstance)),
                 LlvmContext.Null(g.Llvm.Ptr), a[1], LlvmContext.Null(g.Llvm.Ptr));
         t["System.Array.SetValue(object, int)"] =(g, _, self, a, _) => g.CallCoreLib("ReflectionRuntime", "SetValue", self, a[0], a[1]);
+        t["System.Array.Initialize()"] = (g, _, self, _, _) =>
+            Rt(g, "csrt_array_initialize", g.Llvm.Void, (self, g.Llvm.Ptr), (g.Module.ArrayInitTable(), g.Llvm.Ptr));
+        t["System.Runtime.CompilerServices.RuntimeHelpers.Box(byte, System.RuntimeTypeHandle)"] = (g, _, _, a, _) =>
+            Rt(g, "csrt_runtime_box", g.Llvm.Ptr, (a[0], g.Llvm.Ptr), (g.CallCoreLib("TypeHandles", "TypeOf", a[1]), g.Llvm.Ptr), (Table(g), g.Llvm.Ptr));
         t["System.Enum.ToObject(System.Type, object)"] = (g, _, _, a, _) =>
             Rt(g, "csrt_enum_to_object", g.Llvm.Ptr, (a[0], g.Llvm.Ptr), (a[1], g.Llvm.Ptr), (Table(g), g.Llvm.Ptr));
         foreach (var integral in new[] { "int", "long", "uint", "ulong", "short", "ushort", "byte", "sbyte" })

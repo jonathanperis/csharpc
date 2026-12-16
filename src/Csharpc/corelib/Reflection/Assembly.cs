@@ -136,6 +136,8 @@ namespace CsharpcCoreLib
         /// <summary>The identity compiled-in attribute lookups dispatch on (FunctionCodeGen.AssemblyAttributes.cs).</summary>
         internal static string NameOf(Assembly assembly) => ((AssemblyImpl)(object)assembly)._fullName;
 
+        internal static string NameOfModule(Module module) => NameOf(module.Assembly);
+
         /// <summary>NotSupportedException's text for an assembly whose attributes are not compiled in (it names the assembly).</summary>
         internal static string UnavailableAttributesMessage(string assemblyName) =>
             "The custom attributes of the assembly '" + assemblyName + "' are not available to csharpc yet (only those of assemblies compiled from IL are).";
@@ -150,21 +152,38 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(assemblyRef);
             string name = assemblyRef.Name;
+            // CoreLib is always loaded (its types are compiled in); it isn't in the IL list, which names the other assemblies.
+            if (string.Equals(name, "System.Private.CoreLib", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(assemblyRef.CultureName))
+                return typeof(object).Assembly;
+            bool known = false;
             if (name != null)
                 foreach (string fullName in CompiledBlob.Fields(CoreIntrinsics.LoadableAssemblies()))
                 {
                     int comma = fullName.IndexOf(',');
                     string simple = comma < 0 ? fullName : fullName.Substring(0, comma);
                     if (!string.Equals(simple, name, StringComparison.OrdinalIgnoreCase)) continue;
+                    known = true;
                     AssemblyName found = AssemblyNameImpl.FromFullName(fullName);
                     if (assemblyRef.Version != null && found.Version != null && assemblyRef.Version > found.Version)
                         break;
                     if (!string.IsNullOrEmpty(assemblyRef.CultureName)) break;
-                    byte[] token = assemblyRef.GetPublicKeyToken();
-                    if (token != null && token.Length > 0 && !SameBytes(token, found.GetPublicKeyToken())) break;
+                    // The public key token isn't compared: NativeAOT's binder matches the simple name (and version) only.
                     return ForName(fullName);
                 }
-            throw new NotSupportedException("Assembly.Load('" + assemblyRef.FullName + "') is not supported by csharpc yet: only the program's own and its IL assemblies can be loaded.");
+            // A compiled-in assembly asked for at a higher version or a satellite culture: csharpc can't tell what .NET would find.
+            if (known)
+                throw new NotSupportedException("Assembly.Load('" + assemblyRef.FullName + "') is not supported by csharpc yet: only the program's own and its IL assemblies can be loaded.");
+            // An assembly whose metadata is compiled in without being one csharpc lowered as IL (System.Console behind Console,
+            // mscorlib named by a type name): NativeAOT's binder finds those by simple name too.
+            if (name != null && string.IsNullOrEmpty(assemblyRef.CultureName))
+                foreach (string fullName in CompiledBlob.Fields(CoreIntrinsics.MetadataAssemblies()))
+                {
+                    int comma = fullName.IndexOf(',');
+                    string simple = comma < 0 ? fullName : fullName.Substring(0, comma);
+                    if (string.Equals(simple, name, StringComparison.OrdinalIgnoreCase)) return ForName(fullName);
+                }
+            // No metadata for it in the program: NativeAOT's binder throws this (a closed world has nothing more to find).
+            throw new System.IO.FileNotFoundException("Cannot load assembly '" + assemblyRef.FullName + "'. No metadata found for this assembly.");
         }
 
         public static Assembly GetAssembly(Type type)

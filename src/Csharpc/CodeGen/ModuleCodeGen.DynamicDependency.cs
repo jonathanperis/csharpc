@@ -40,7 +40,7 @@ public sealed partial class ModuleCodeGen
             // ~100 Write overloads cost their metadata, not their code, in a program that only reads properties.
             if (args.Length >= 2 && args[0].Value is int kinds)
             {
-                if (TargetOf(args, 1) is { } target) MarkDynamicallyAccessed(target, kinds);
+                if (TargetOf(args, 1) is { } target) MarkDependencyTarget(target, kinds);
                 continue;
             }
             // (memberSignature[, Type | typeName, assemblyName]): the members with that name (a signature's
@@ -54,9 +54,20 @@ public sealed partial class ModuleCodeGen
                 if (paren >= 0) name = name[..paren];
                 name = name.Trim();
                 if (name.Length == 0) continue;
-                if (name == "#ctor" || name == ".ctor") MarkDynamicallyAccessed(target, DamConstructors);
-                else MarkDynamicallyAccessed(target, DamMethods | DamProperties | DamFields, name);
+                if (name == "#ctor" || name == ".ctor") MarkDependencyTarget(target, DamConstructors);
+                else MarkDependencyTarget(target, DamMethods | DamProperties | DamFields, name);
             }
+        }
+    }
+
+    private void MarkDependencyTarget(ITypeSymbol target, int kinds, string? name = null)
+    {
+        MarkDynamicallyAccessed(target, kinds, name);
+        if (target is INamedTypeSymbol namedTarget && !TypeSubstitution.IsOpen(namedTarget) && !IsCanonDependent(namedTarget))
+        {
+            MarkNestedTypeUsed(namedTarget);
+            try { TypeMethodTable(namedTarget, null!); }
+            catch (CompileError) { }
         }
     }
 

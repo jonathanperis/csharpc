@@ -7,6 +7,9 @@ public sealed partial class ModuleCodeGen
 {
     private readonly Dictionary<string, LLVMValueRef> _arrayMethodTables = [];
     private readonly Dictionary<string, LLVMValueRef> _comparers = [];
+    private readonly List<(LLVMValueRef ArrayMt, INamedTypeSymbol ElementType)> _arrayInitCandidates = [];
+    private readonly Dictionary<INamedTypeSymbol, LLVMValueRef> _arrayInitWrappers = new(SymbolEqualityComparer.Default);
+    private LLVMValueRef _arrayInitTable;
 
     private LoweredFunction NewComparer(string key, out bool existed)
     {
@@ -98,7 +101,7 @@ public sealed partial class ModuleCodeGen
         // An enum nested in a generic type is a type per instantiation, as any nested type (typeof(G<int>.E) != typeof(G<string>.E), and a
         // boxed one is not the other); a definition of its own otherwise.
         enumType = (INamedTypeSymbol)TypeSubstitution.EraseTupleNames(enumType, Compilation);
-        if (_enumMethodTables.TryGetValue(enumType, out var existing)) return existing;
+        if (_enumMethodTables.TryGetValue(enumType, out var existing)) return MarkRuntimeHandle(existing);
         var underlying = enumType.EnumUnderlyingType!;
         var valueType = Types.Value(underlying);
         var mtType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.I32,
@@ -106,6 +109,7 @@ public sealed partial class ModuleCodeGen
         var global = Module.AddGlobal(Mangler.TypeSymbol(enumType, "BoxMT"), mtType, constant: true, linkage: LLVMLinkage.Internal);
         _enumMethodTables[enumType] = global;
         _pendingKnownEnumMts.Enqueue((global, enumType));
+        MarkRuntimeHandle(global);
 
         // ToString thunk: (box) => EnumFormatter(*(T*)(box + 8))
         var thunkType = Llvm.FunctionType(Llvm.Ptr, Llvm.Ptr);
@@ -232,6 +236,15 @@ public sealed partial class ModuleCodeGen
             {
                 case IArrayTypeSymbol array: AppendAssemblies(array.ElementType, key); break;
                 case IPointerTypeSymbol pointer: AppendAssemblies(pointer.PointedAtType, key); break;
+                case IFunctionPointerTypeSymbol fp:
+                    AppendAssemblies(fp.Signature.ReturnType, key);
+                    if (fp.Signature.RefKind != RefKind.None) key.Append("&ret");
+                    foreach (var parameter in fp.Signature.Parameters)
+                    {
+                        AppendAssemblies(parameter.Type, key);
+                        if (parameter.RefKind != RefKind.None) key.Append("&arg");
+                    }
+                    break;
                 case INamedTypeSymbol named:
                     if (named.ContainingType is { } outer) AppendAssemblies(outer, key);
                     key.Append('@').Append(named.ContainingAssembly?.Identity.Name);
@@ -241,12 +254,17 @@ public sealed partial class ModuleCodeGen
         }
     }
 
+    internal static string FunctionPointerClrName(IFunctionPointerTypeSymbol fp) =>
+        ClrName(fp.Signature.ReturnType) + (fp.Signature.RefKind != RefKind.None ? "&" : "")
+        + "(" + string.Join(", ", fp.Signature.Parameters.Select(p => ClrName(p.Type) + (p.RefKind != RefKind.None ? "&" : ""))) + ")";
+
     /// <summary>CLR full name as Type.FullName reports it: "System.Int32", "Program+Nested", "System.String[]".</summary>
     public static string ClrName(ITypeSymbol type) => type switch
     {
         IArrayTypeSymbol { Rank: 1 } a => ClrName(a.ElementType) + "[]",
         IArrayTypeSymbol a => ClrName(a.ElementType) + "[" + new string(',', a.Rank - 1) + "]",
         IPointerTypeSymbol p => ClrName(p.PointedAtType) + "*",
+        IFunctionPointerTypeSymbol fp => FunctionPointerClrName(fp),
         INamedTypeSymbol named => Mangler.MetadataName(TypeSubstitution.IsOpen(named) ? named.OriginalDefinition : named),
         _ => type.Name,
     };
@@ -264,12 +282,13 @@ public sealed partial class ModuleCodeGen
         // Keyed by the exact element type: List<int>[] and List<Edge>[] share a display name, but
         // not their interfaces (and a corelib shadow is the same type as what it shadows).
         var key = "array:" + IdentityKey(CoreLib.Map(TypeSubstitution.EraseTupleNames(elementType, Compilation)));
-        if (_arrayMethodTables.TryGetValue(key, out var existing)) return existing;
+        if (_arrayMethodTables.TryGetValue(key, out var existing)) return MarkRuntimeHandle(existing);
         var tagged = new TaggedArray(name, elementType, default) { Element = LlvmContext.Null(Llvm.Ptr) };
         var init = ArrayMethodTableInit(tagged, LlvmContext.Null(Llvm.Ptr), 0);
         var global = Module.AddGlobal("csrt.arraymt." + name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         tagged = tagged with { Global = global };
         _taggedArrays.Add(tagged);
+        NoteArrayInitCandidate(global, elementType);
         if (_arrayGetValueUsed) NoteStructBoxed(elementType);
         RegisterTypeMethodTable(global, Compilation.CreateArrayTypeSymbol(elementType));
         _arrayMethodTables[key] = global;
@@ -355,11 +374,11 @@ public sealed partial class ModuleCodeGen
     {
         if (IsCanonDependent(array)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
         var key = "mdarray:" + IdentityKey(CoreLib.Map(TypeSubstitution.EraseTupleNames(array, Compilation)));
-        if (_arrayMethodTables.TryGetValue(key, out var existing)) return existing;
+        if (_arrayMethodTables.TryGetValue(key, out var existing)) return MarkRuntimeHandle(existing);
         string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
         var slots = defaults.Select(d => Runtime(d, Llvm.Ptr, Llvm.Ptr).Fn).ToArray();
         var flags = 32 /* CSRT_MT_MDARRAY */ | (TypeHasNoReferences(array.ElementType) ? 8 /* CSRT_MT_NO_REFERENCES */ : 0)
-            | (array.ElementType.IsReferenceType ? 512 /* CSRT_MT_REFERENCE_ELEMENTS */ : 0);
+            | ArrayElementFlags(array.ElementType);
         var name = ClrName(array);
         var (mdMtName, mdMtNameFlag) = MtNameField(name);
         var element = LlvmContext.Null(Llvm.Ptr);
@@ -370,6 +389,7 @@ public sealed partial class ModuleCodeGen
         var init = Init(LlvmContext.Null(Llvm.Ptr), 0);
         var global = Module.AddGlobal("csrt.mdarraymt." + name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         RegisterTypeMethodTable(global, array);
+        NoteArrayInitCandidate(global, array.ElementType);
         _arrayMethodTables[key] = global;
         // The element type, as for one-dimensional arrays: stores into covariant rectangular arrays are checked too.
         element = ArrayElementMethodTable(array.ElementType);
@@ -397,9 +417,105 @@ public sealed partial class ModuleCodeGen
         IsDef(type) && ChainArguments(type) is { Count: > 0 } parameters
             ? Mangler.MetadataName(type) + "[" + string.Join(",", parameters.Select(p => p.Name)) + "]" : Mangler.MetadataName(type);
 
+    private IFunctionPointerTypeSymbol CanonicalFunctionPointer(IFunctionPointerTypeSymbol fp)
+    {
+        var unmapped = (IFunctionPointerTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(fp, Compilation));
+        var sig = unmapped.Signature;
+        var cc = sig.CallingConvention == System.Reflection.Metadata.SignatureCallingConvention.Default
+            ? System.Reflection.Metadata.SignatureCallingConvention.Default
+            : System.Reflection.Metadata.SignatureCallingConvention.Unmanaged;
+        var retRef = sig.RefKind == RefKind.None ? RefKind.None : RefKind.Ref;
+        var needsNormalize = cc != sig.CallingConvention || !sig.UnmanagedCallingConventionTypes.IsEmpty || retRef != sig.RefKind;
+        var ps = sig.Parameters;
+        if (!needsNormalize)
+            foreach (var p in ps)
+                if (p.RefKind is not RefKind.None and not RefKind.Ref) { needsNormalize = true; break; }
+        if (!needsNormalize) return unmapped;
+        var paramTypes = new ITypeSymbol[ps.Length];
+        var paramRefs = new RefKind[ps.Length];
+        for (var i = 0; i < ps.Length; i++)
+        {
+            paramTypes[i] = ps[i].Type;
+            paramRefs[i] = ps[i].RefKind == RefKind.None ? RefKind.None : RefKind.Ref;
+        }
+        return Compilation.CreateFunctionPointerTypeSymbol(sig.ReturnType, retRef, [.. paramTypes], [.. paramRefs], cc, []);
+    }
+
+    private LLVMValueRef FunctionPointerMethodTable(IFunctionPointerTypeSymbol fp)
+    {
+        var canonical = CanonicalFunctionPointer(fp);
+        var key = "fnptr:" + IdentityKey(canonical);
+        var created = !_arrayMethodTables.ContainsKey(key);
+        var flags = FunctionPointerMtFlag
+            | (canonical.Signature.CallingConvention != System.Reflection.Metadata.SignatureCallingConvention.Default ? UnmanagedFunctionPointerMtFlag : 0);
+        var mt = NameOnlyMethodTable(key, ClrName(canonical), flags, canonical);
+        if (created) _functionPointerMts.Add((mt, canonical));
+        return mt;
+    }
+
+    internal LLVMValueRef ArrayInitTable()
+    {
+        if (_arrayInitTable.IsNull)
+            _arrayInitTable = Module.AddGlobal("csharpc.arrayinits", Llvm.Struct(Llvm.I32, Llvm.Ptr), constant: true, linkage: LLVMLinkage.Private);
+        return _arrayInitTable;
+    }
+
+    private IMethodSymbol? ExplicitParameterlessStructCtor(INamedTypeSymbol st)
+    {
+        var mapped = CoreLib.TryMap(st) ?? st;
+        if (TypeSubstitution.IsOpen(mapped) || mapped.TypeKind != TypeKind.Struct) return null;
+        return mapped.GetMembers(".ctor").OfType<IMethodSymbol>()
+            .FirstOrDefault(m => m.MethodKind == MethodKind.Constructor && !m.IsStatic && m.Parameters.IsEmpty && !m.IsImplicitlyDeclared);
+    }
+
+    private void NoteArrayInitCandidate(LLVMValueRef arrayMt, ITypeSymbol elementType)
+    {
+        if (elementType is INamedTypeSymbol { TypeKind: TypeKind.Struct } st && ExplicitParameterlessStructCtor(st) is not null)
+            _arrayInitCandidates.Add((arrayMt, st));
+    }
+
+    private bool EnsureArrayInitMethods()
+    {
+        if (_arrayInitTable.IsNull) return false;
+        var added = false;
+        foreach (var (_, st) in _arrayInitCandidates)
+        {
+            if (_arrayInitWrappers.ContainsKey(st)) continue;
+            if (ExplicitParameterlessStructCtor(st) is not { } ctor) continue;
+            var fnType = Llvm.FunctionType(Llvm.Void, Llvm.Ptr);
+            var wrapper = Module.AddFunction("__csharpc_elem_init." + Mangler.MetadataName(st), fnType);
+            Native.LLVMSetLinkage(wrapper, LLVMLinkage.Internal);
+            Llvm.AddFunctionAttribute(wrapper, "uwtable", 2);
+            var target = GetFunction(ctor);
+            using var b = new IrBuilder(Llvm);
+            b.PositionAtEnd(b.AppendBlock(wrapper, "entry"));
+            b.Call(target.Type, target.Fn, [wrapper.Param(0)]);
+            b.RetVoid();
+            _arrayInitWrappers[st] = wrapper;
+            added = true;
+        }
+        return added;
+    }
+
+    private void FinishArrayInitTable()
+    {
+        if (_arrayInitTable.IsNull) return;
+        EnsureArrayInitMethods();
+        var recordType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32);
+        var records = new List<LLVMValueRef>();
+        foreach (var (arrayMt, st) in _arrayInitCandidates)
+        {
+            if (!_arrayInitWrappers.TryGetValue(st, out var wrapper)) continue;
+            var elemSize = (uint)Types.Target.SizeOf(Types.Storage(st));
+            records.Add(Llvm.ConstStruct(arrayMt, wrapper, Llvm.ConstUInt(Llvm.I32, elemSize), Llvm.ConstUInt(Llvm.I32, 0u)));
+        }
+        var recordsGlobal = TablePart("csharpc.arrayinit_records", recordType, records);
+        Native.LLVMSetInitializer(_arrayInitTable, Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, records.Count), recordsGlobal));
+    }
+
     private LLVMValueRef NameOnlyMethodTable(string key, string name, int flags, ITypeSymbol type)
     {
-        if (_arrayMethodTables.TryGetValue(key, out var existing)) return existing;
+        if (_arrayMethodTables.TryGetValue(key, out var existing)) return MarkRuntimeHandle(existing);
         var (typeMtName, typeMtNameFlag) = MtNameField(name);
         var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), typeMtName, Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, (uint)flags | typeMtNameFlag),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0));
@@ -452,14 +568,16 @@ public sealed partial class ModuleCodeGen
         // Memory<T> and ReadOnlyMemory<T>: the table their boxes carry is the one typeof names (GetType() == typeof(...), IsInstanceOfType).
         if (type is INamedTypeSymbol memoryType && TypeMapper.IsMemory(memoryType) && !TypeSubstitution.IsOpen(memoryType) && !memoryType.IsUnboundGenericType)
             return MemoryMethodTable(memoryType);
-        // A type parameter of a generic type (the declared type of a member of an open definition): the Type object of that parameter.
+        // A type parameter of a generic type or generic method (the declared type of a member of an open definition): the Type object of that parameter.
         if (type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type, ContainingSymbol: INamedTypeSymbol parameterOwner } typeParameter)
         {
             var chain = ChainArguments(parameterOwner);
             for (var i = 0; i < chain.Count; i++)
                 if (SymbolEqualityComparer.Default.Equals(chain[i], typeParameter)) return GenericParameterMethodTable(parameterOwner, i);
         }
-        return type switch
+        if (type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method, ContainingSymbol: IMethodSymbol methodOwner } methodParameter)
+            return GenericParameterMethodTable(methodOwner.ConstructedFrom, methodParameter.Ordinal);
+        return MarkRuntimeHandle(type switch
         {
             // T[] in a member of an open generic definition: an identity only, no instances (like the definition's own table).
             IArrayTypeSymbol array when TypeSubstitution.IsOpen(array.ElementType) =>
@@ -468,6 +586,7 @@ public sealed partial class ModuleCodeGen
             IArrayTypeSymbol array => MdArrayMethodTable(array),
             IPointerTypeSymbol pointer when !TypeSubstitution.IsOpen(pointer.PointedAtType) =>
                 NameOnlyMethodTable("ptr:" + IdentityKey(pointer), ClrName(pointer), 0, pointer),
+            IFunctionPointerTypeSymbol fp => FunctionPointerMethodTable(fp),
             INamedTypeSymbol { TypeKind: TypeKind.Enum } e => EnumMethodTable(e),
             // Interfaces: the identity table interface maps refer to, so IsAssignableFrom and `is` agree.
             INamedTypeSymbol { TypeKind: TypeKind.Interface } i when !i.IsUnboundGenericType && !TypeSubstitution.IsOpen(i) => InterfaceMethodTable(i),
@@ -484,6 +603,6 @@ public sealed partial class ModuleCodeGen
             INamedTypeSymbol ex when IsLibraryException(ex) => GetLayout(ex).MethodTable,
             INamedTypeSymbol named => TypeOnlyMethodTable(named.IsUnboundGenericType || TypeSubstitution.IsOpen(named) ? named.OriginalDefinition : named),
             _ => throw CompileError.Unsupported($"typeof({type})", at),
-        };
+        });
     }
 }

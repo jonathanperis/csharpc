@@ -86,9 +86,21 @@ namespace CsharpcCoreLib
             if (IsStatic && IsInitOnly)
                 throw new FieldAccessException("Cannot set initonly static field '" + Name + "' after type '" + DeclaringType + "' is initialized.");
             Type type = FieldType;
-            if (value != null && !type.IsInstanceOfType(value)
-                && !(type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Nullable<>) && type.GetGenericArguments()[0] == value.GetType()))
-                throw new ArgumentException("Object of type '" + value.GetType() + "' cannot be converted to type '" + type + "'.");
+            // A pointer field takes a System.Reflection.Pointer of a compatible type (or an IntPtr), as the method arguments do;
+            // primitive fields also accept widening primitive conversions (DefaultBinder.CanChangePrimitive).
+            if (value != null)
+            {
+                bool fits = type.IsPointer ? ReflectionRuntime.FitsPointerValue(type, value)
+                    : type.IsInstanceOfType(value)
+                        || (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Nullable<>) && type.GetGenericArguments()[0] == value.GetType());
+                if (!fits && ReflectionRuntime.TryWidenPrimitive(type, value, out object widened))
+                {
+                    value = widened;
+                    fits = true;
+                }
+                if (!fits)
+                    throw new ArgumentException("Object of type '" + value.GetType() + "' cannot be converted to type '" + type + "'.");
+            }
             ((delegate*<object, object, void>)ReflectionRecords.FieldSet(_record))(IsStatic ? null : obj, value);
         }
 

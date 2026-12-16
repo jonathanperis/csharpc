@@ -82,18 +82,19 @@ public sealed partial class ModuleCodeGen
     /// in memory, which unsafe code and P/Invoke observe; csharpc lays class fields out sequentially, so
     /// such a type would silently get a different layout. (Structs: BuildStructLayout.)
     /// </summary>
-    internal static void RejectCustomLayout(INamedTypeSymbol type)
+    internal void RejectCustomLayout(INamedTypeSymbol type)
     {
+        var isTypeLoad = IlcMode && type.OriginalDefinition.IsGenericType;
         foreach (var a in type.GetAttributes())
         {
             if (a.AttributeClass?.ToDisplayString() != "System.Runtime.InteropServices.StructLayoutAttribute") continue;
             var kind = a.ConstructorArguments.FirstOrDefault().Value;
             if (kind is 2 /* LayoutKind.Explicit */ || a.NamedArguments.Any(n => n.Key is "Pack" or "Size"))
-                throw CompileError.Unsupported($"[StructLayout] with explicit layout, Pack or Size on '{type.Name}'", type);
+                throw new CompileError("CSLLVM0001", $"not supported by csharpc yet: [StructLayout] with explicit layout, Pack or Size on '{type.Name}'", type.Locations.FirstOrDefault()) { IsTypeLoad = isTypeLoad };
         }
         if (type.GetMembers().OfType<IFieldSymbol>().FirstOrDefault(f => f.GetAttributes().Any(a =>
                 a.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.FieldOffsetAttribute")) is { } offsetField)
-            throw CompileError.Unsupported($"[FieldOffset] on '{type.Name}.{offsetField.Name}'", offsetField);
+            throw new CompileError("CSLLVM0001", $"not supported by csharpc yet: [FieldOffset] on '{type.Name}.{offsetField.Name}'", offsetField.Locations.FirstOrDefault()) { IsTypeLoad = isTypeLoad };
     }
 
     private StructLayout BuildStructLayout(INamedTypeSymbol type)
@@ -258,7 +259,10 @@ public sealed partial class ModuleCodeGen
             if (isExplicit)
                 foreach (var f in InstanceFields(type)) offsets[f] = owner.FieldDefinitionOf(f).GetOffset();
             return new CustomLayout(isExplicit, layout.PackingSize, layout.Size, offsets,
-                CompileError.Unsupported($"explicit layout, .pack or .size on '{type}' ({owner.Name}.dll)", type));
+                new CompileError("CSLLVM0001", $"not supported by csharpc yet: explicit layout, .pack or .size on '{type}' ({owner.Name}.dll)", type.Locations.FirstOrDefault())
+                {
+                    IsTypeLoad = IlcMode && type.OriginalDefinition.IsGenericType,
+                });
         }
         var attribute = type.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.StructLayoutAttribute");
         var sourceExplicit = attribute?.ConstructorArguments.FirstOrDefault().Value is 2 /* LayoutKind.Explicit */;
@@ -273,7 +277,11 @@ public sealed partial class ModuleCodeGen
         var message = fieldOffsets.Count > 0 && !sourceExplicit
             ? $"[FieldOffset] on '{type.Name}.{fieldOffsets.Keys.First().Name}'"
             : $"[StructLayout] with explicit layout, Pack or Size on '{type.Name}'";
-        return new CustomLayout(sourceExplicit, pack, size, fieldOffsets, CompileError.Unsupported(message, type));
+        return new CustomLayout(sourceExplicit, pack, size, fieldOffsets,
+            new CompileError("CSLLVM0001", $"not supported by csharpc yet: {message}", type.Locations.FirstOrDefault())
+            {
+                IsTypeLoad = IlcMode && type.OriginalDefinition.IsGenericType,
+            });
     }
 
     /// <summary>
@@ -495,7 +503,7 @@ public sealed partial class ModuleCodeGen
     {
         if (IsCanonDependent(type)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
         var layout = GetStructLayout(type);
-        if (!layout.MethodTable.IsNull) return layout.MethodTable;
+        if (!layout.MethodTable.IsNull) return MarkRuntimeHandle(layout.MethodTable);
 
         // ValueTask and CancellationToken are one pointer (their task, their source), not the reference assembly's fields: the size
         // their boxes are allocated with (FunctionCodeGen.Box), which MemberwiseClone copies.
@@ -507,6 +515,7 @@ public sealed partial class ModuleCodeGen
         var global = Module.AddGlobal(Mangler.TypeSymbol(layout.Type, "MT"), mtType, constant: true, linkage: LLVMLinkage.Internal);
         layout.MethodTable = global;
         _pendingKnownStructMts.Enqueue((global, layout.Type));
+        MarkRuntimeHandle(global);
 
         var table = new PendingStructTable
         {
@@ -517,7 +526,7 @@ public sealed partial class ModuleCodeGen
         foreach (var itf in layout.Type.AllInterfaces)
         {
             // Register each interface's MT before EmitTypeMetadata so Type.GetInterfaces() finds its TypeInfo.
-            InterfaceMethodTable(itf);
+            MapInterfaceMethodTable(itf);
             table.Interfaces.Add((itf, InterfaceSlots(itf)));
         }
         AddPendingStructTable(table);
@@ -654,7 +663,7 @@ public sealed partial class ModuleCodeGen
     public LLVMValueRef MemoryMethodTable(INamedTypeSymbol memory)
     {
         if (IsCanonDependent(memory)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
-        if (_memoryMethodTables.TryGetValue(memory, out var existing)) return existing;
+        if (_memoryMethodTables.TryGetValue(memory, out var existing)) return MarkRuntimeHandle(existing);
         var index = _memoryMethodTables.Count;
         var mtType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.I32, LlvmContext.Array(Llvm.Ptr, ClassLayout.ObjectSlotCount));
         var global = Module.AddGlobal($"__memory{index}_MT", mtType, constant: true, linkage: LLVMLinkage.Internal);
@@ -691,7 +700,7 @@ public sealed partial class ModuleCodeGen
     {
         if (IsCanonDependent(tuple)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
         tuple = (INamedTypeSymbol)TypeSubstitution.EraseTupleNames(tuple, Compilation);
-        if (_tupleMethodTables.TryGetValue(tuple, out var existing)) return existing;
+        if (_tupleMethodTables.TryGetValue(tuple, out var existing)) return MarkRuntimeHandle(existing);
         var index = _tupleMethodTables.Count;
         var mtType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.I32, LlvmContext.Array(Llvm.Ptr, ClassLayout.ObjectSlotCount));
         var global = Module.AddGlobal($"__tuple{index}_MT", mtType, constant: true, linkage: LLVMLinkage.Internal);
@@ -729,7 +738,7 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     public LLVMValueRef IndexRangeMethodTable(bool isRange)
     {
-        if (_indexRangeMethodTables.TryGetValue(isRange, out var existing)) return existing;
+        if (_indexRangeMethodTables.TryGetValue(isRange, out var existing)) return MarkRuntimeHandle(existing);
         var name = isRange ? "Range" : "Index";
         var mtType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.I32, LlvmContext.Array(Llvm.Ptr, ClassLayout.ObjectSlotCount));
         var global = Module.AddGlobal($"__{name}_MT", mtType, constant: true, linkage: LLVMLinkage.Internal);
