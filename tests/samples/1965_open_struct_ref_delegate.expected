@@ -1,0 +1,8 @@
+addInt=13 field=13
+afterBump=14
+intEqDiff=False intEqSame=True r1=1 r2=2
+addObj=24 field=24 tag=hi
+objEqDiff=False r1=1 r2=2
+val-struct-mismatch: ERR ArgumentException
+ref-class-mismatch: ERR ArgumentException
+clsOpen=99

@@ -218,6 +218,15 @@ namespace CsharpcCoreLib
         }
     }
 
+    [Shadows("System.Reflection.InterfaceMapping")]
+    public struct InterfaceMappingImpl
+    {
+        public Type TargetType;
+        public Type InterfaceType;
+        public MethodInfo[] TargetMethods;
+        public MethodInfo[] InterfaceMethods;
+    }
+
     [Shadows("System.Reflection.CustomAttributeData")]
     public class CustomAttributeDataImpl
     {
@@ -681,12 +690,28 @@ namespace CsharpcCoreLib
             int count = *(int*)(signature + 3 * ReflectionRecords.P);
             if (count != ReflectionRecords.MethodParameterCount(_record) + receivers) return false;
             nint* delegateParameters = (nint*)*(nint*)(signature + 2 * ReflectionRecords.P);
-            if (receivers == 1 && !Passable(delegateParameters[0], ReflectionRecords.MethodDeclaring(_record))) return false;
+            uint delegateByRefMask = *(uint*)(signature + 3 * ReflectionRecords.P + 4);
+            if (receivers == 0)
+            {
+                if (delegateByRefMask != 0) return false;
+            }
+            else
+            {
+                bool delReceiverByRef = (delegateByRefMask & 1u) != 0;
+                if (DeclaringType.IsValueType)
+                {
+                    if (!delReceiverByRef || delegateParameters[0] != ReflectionRecords.MethodDeclaring(_record)) return false;
+                }
+                else
+                {
+                    if (delReceiverByRef || !Passable(delegateParameters[0], ReflectionRecords.MethodDeclaring(_record))) return false;
+                }
+            }
             byte* parameters = ReflectionRecords.MethodParameters(_record);
             for (int i = 0; i < count - receivers; i++)
             {
                 byte* p = parameters + i * ReflectionRecords.ParameterSize;
-                if ((ReflectionRecords.ParameterFlags(p) & (1 << 17)) != 0) return false; // by-ref
+                if ((ReflectionRecords.ParameterFlags(p) & (1 << 17)) != 0 || (delegateByRefMask & (1u << (i + receivers))) != 0) return false; // by-ref
                 if (!Passable(delegateParameters[i + receivers], ReflectionRecords.ParameterType(p))) return false;
             }
             nint delegateReturn = *(nint*)(signature + ReflectionRecords.P);
@@ -754,18 +779,38 @@ namespace CsharpcCoreLib
             return (ParameterInfo[])ReflectionRuntime.Parameters(_record, this, ref _parameters).Clone();
         }
         internal ParameterInfo[] ParametersNoCopy => ReflectionRuntime.Parameters(_record, this, ref _parameters);
-        public override bool IsGenericMethod => IsGenericDefinition;
+        public override bool IsGenericMethod => (ReflectionRecords.MethodExtraFlags(_record) & (4 | 128)) != 0;
         public override bool IsGenericMethodDefinition => IsGenericDefinition;
         public override bool ContainsGenericParameters => IsGenericDefinition;
         public override Type[] GetGenericArguments()
         {
             CheckNotGenericDefinition("MethodInfo.GetGenericArguments");
-            return new Type[0];
+            if (!IsGenericMethod) return new Type[0];
+            return ReflectionRuntime.GetGenericMethodArguments(_record)
+                ?? throw new NotSupportedException("MethodInfo.GetGenericArguments of '" + Name + "' is not supported by csharpc yet.");
+        }
+
+        public override MethodInfo GetGenericMethodDefinition()
+        {
+            if (IsGenericDefinition) return this;
+            if (!IsGenericMethod) throw new InvalidOperationException();
+            return ReflectionRuntime.GetGenericMethodDefinition(_record)
+                ?? throw new NotSupportedException("MethodInfo.GetGenericMethodDefinition of '" + Name + "' is not supported by csharpc yet.");
         }
 
         public override MethodInfo MakeGenericMethod(params Type[] typeArguments)
         {
             if (!IsGenericDefinition) throw new InvalidOperationException(this + " is not a GenericMethodDefinition. MakeGenericMethod may only be called on a method for which MethodBase.IsGenericMethodDefinition is true.");
+            if (typeArguments == null) throw new ArgumentNullException("methodInstantiation");
+            foreach (Type t in typeArguments)
+                if (t == null) throw new ArgumentNullException();
+            int arity = (ReflectionRecords.MethodExtraFlags(_record) >> 16) & 0xFFFF;
+            if (arity != 0 && typeArguments.Length != arity)
+                throw new ArgumentException("The type or method has " + arity + " generic parameter(s), but " + typeArguments.Length + " generic argument(s) were provided. A generic argument must be provided for each generic parameter.");
+            nint table = ReflectionRecords.MethodOpenFunction(_record);
+            if (table != 0) ReflectionRuntime.s_genericMethodTable = table;
+            MethodInfo result = ReflectionRuntime.FindGenericMethod(_record, typeArguments, table);
+            if (result != null) return result;
             throw new NotSupportedException("MethodInfo.MakeGenericMethod of '" + Name + "' is not supported by csharpc yet.");
         }
 
@@ -2018,6 +2063,120 @@ namespace CsharpcCoreLib
             if (record != null && (ReflectionRecords.MethodExtraFlags(record) & 1) != 0)
                 throw new NotSupportedException("Delegate.Target of a lambda or local function compiled from source is not supported by csharpc yet.");
             return CoreIntrinsics.DelegateTargetObject(d);
+        }
+
+        public static InterfaceMappingImpl GetInterfaceMap(Type targetType, Type interfaceType, nint tableAddress)
+        {
+            if (targetType == null) throw new NullReferenceException();
+            if (targetType.IsGenericParameter)
+                throw new InvalidOperationException("Method must be called on a Type for which Type.IsGenericParameter is false.");
+            ArgumentNullException.ThrowIfNull(interfaceType);
+            if (targetType.IsInterface)
+                throw new ArgumentException("'this' type cannot be an interface itself.");
+            if (!interfaceType.IsInterface)
+                throw new ArgumentException("Type passed must be an interface.");
+            if (targetType.IsPointer || targetType.IsByRef || targetType.ContainsGenericParameters || interfaceType.ContainsGenericParameters)
+                throw new ArgumentException("Interface not found.");
+            bool isSzArray = targetType.IsSZArray;
+            if (!interfaceType.IsAssignableFrom(targetType))
+                throw new ArgumentException("Interface not found.");
+            if (isSzArray && interfaceType.IsGenericType)
+                throw new ArgumentException("Interface maps for generic interfaces on arrays cannot be retrieved.");
+
+            nint targetMt = CoreIntrinsics.csrt_type_handle(targetType);
+            nint ifaceMt = CoreIntrinsics.csrt_type_handle(interfaceType);
+            byte* table = (byte*)tableAddress;
+            long count = *(long*)table;
+            byte* entries = (byte*)*(nint*)(table + 8);
+            int p = ReflectionRecords.P;
+            int stride = 4 * p + 8;
+            for (long i = 0; i < count; i++)
+            {
+                byte* e = entries + i * stride;
+                if (*(nint*)e == targetMt && *(nint*)(e + p) == ifaceMt)
+                {
+                    int methodCount = *(int*)(e + 4 * p);
+                    byte** ifaceRecords = (byte**)*(nint*)(e + 2 * p);
+                    byte** targetRecords = (byte**)*(nint*)(e + 3 * p);
+                    var ifaceMethods = new MethodInfo[methodCount];
+                    var targetMethods = new MethodInfo[methodCount];
+                    for (int j = 0; j < methodCount; j++)
+                    {
+                        ifaceMethods[j] = (MethodInfo)Member(ifaceRecords[j], false);
+                        targetMethods[j] = (MethodInfo)Member(targetRecords[j], false);
+                    }
+                    return new InterfaceMappingImpl
+                    {
+                        TargetType = targetType,
+                        InterfaceType = interfaceType,
+                        TargetMethods = targetMethods,
+                        InterfaceMethods = ifaceMethods,
+                    };
+                }
+            }
+            throw new NotSupportedException("Type.GetInterfaceMap('" + targetType + "', '" + interfaceType + "') is not supported by csharpc yet.");
+        }
+
+        internal static nint s_genericMethodTable;
+
+        internal static MethodInfo FindGenericMethod(byte* defRecord, Type[] typeArguments, nint tableAddress)
+        {
+            nint addr = tableAddress != 0 ? tableAddress : s_genericMethodTable;
+            if (addr == 0) return null;
+            byte* table = (byte*)addr;
+            long count = *(long*)table;
+            byte* entries = (byte*)*(nint*)(table + 8);
+            nint defId = ReflectionRecords.MethodIdentity(defRecord);
+            int p = ReflectionRecords.P;
+            int stride = 5 * p + 8;
+            for (long i = 0; i < count; i++)
+            {
+                byte* e = entries + i * stride;
+                if (*(nint*)e != defId) continue;
+                int argCount = *(int*)(e + 5 * p);
+                if (argCount != typeArguments.Length) continue;
+                nint* argMts = (nint*)*(nint*)(e + 2 * p);
+                bool match = true;
+                for (int j = 0; j < argCount; j++)
+                    if (argMts[j] != CoreIntrinsics.csrt_type_handle(typeArguments[j])) { match = false; break; }
+                if (match) return (MethodInfo)Member((byte*)*(nint*)(e + 4 * p), false);
+            }
+            return null;
+        }
+
+        private static byte* FindGenericEntryByClosedId(byte* closedRecord)
+        {
+            if (s_genericMethodTable == 0) return null;
+            byte* table = (byte*)s_genericMethodTable;
+            long count = *(long*)table;
+            byte* entries = (byte*)*(nint*)(table + 8);
+            nint closedId = ReflectionRecords.MethodIdentity(closedRecord);
+            int p = ReflectionRecords.P;
+            int stride = 5 * p + 8;
+            for (long i = 0; i < count; i++)
+            {
+                byte* e = entries + i * stride;
+                if (*(nint*)(e + 3 * p) == closedId) return e;
+            }
+            return null;
+        }
+
+        internal static Type[] GetGenericMethodArguments(byte* closedRecord)
+        {
+            byte* e = FindGenericEntryByClosedId(closedRecord);
+            if (e == null) return null;
+            int p = ReflectionRecords.P;
+            int argCount = *(int*)(e + 5 * p);
+            nint* argMts = (nint*)*(nint*)(e + 2 * p);
+            var result = new Type[argCount];
+            for (int j = 0; j < argCount; j++) result[j] = TypeOf(argMts[j]);
+            return result;
+        }
+
+        internal static MethodInfo GetGenericMethodDefinition(byte* closedRecord)
+        {
+            byte* e = FindGenericEntryByClosedId(closedRecord);
+            return e == null ? null : (MethodInfo)Member((byte*)*(nint*)(e + ReflectionRecords.P), false);
         }
     }
 }

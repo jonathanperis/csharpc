@@ -62,6 +62,12 @@ internal static partial class BclValueTypes
             g.Module.NoteGetInterfaces();
             return g.CallCoreLib("ReflectionRuntime", "FindInterfaces", [self, .. a]);
         };
+        t[$"{Type}.GetInterfaceMap(System.Type)"] = (g, _, self, a, _) =>
+        {
+            g.Module.NoteGetInterfaces();
+            var table = g.Builder.Cast(LLVMOpcode.PtrToInt, g.Module.InterfaceMapTable(), g.Types.NativeInt);
+            return g.CallCoreLib("ReflectionRuntime", "GetInterfaceMap", self, a[0], table);
+        };
         t[$"{Type}.GetArrayRank()"] = (g, _, self, _, _) =>
             Rt(g, "csrt_type_array_rank", g.Llvm.I32, (self, g.Llvm.Ptr), (Table(g), g.Llvm.Ptr));
         t[$"{Type}.get_GenericParameterPosition()"] = (g, _, self, _, _) =>

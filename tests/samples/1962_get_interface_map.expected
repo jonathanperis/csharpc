@@ -1,0 +1,87 @@
+BaseCls->IBase: OK target=BaseCls iface=IBase count=2/2
+  [0] IBase.A -> BaseCls.A
+  [1] IBase.B -> BaseCls.IBase.B
+DerivedCls->IBase: OK target=DerivedCls iface=IBase count=2/2
+  [0] IBase.A -> DerivedCls.A
+  [1] IBase.B -> BaseCls.IBase.B
+DerivedCls->IDerived: OK target=DerivedCls iface=IDerived count=6/6
+  [0] IDerived.C -> DerivedCls.C
+  [1] IDerived.Def -> IDerived.Def
+  [2] IDerived.Gen -> DerivedCls.Gen
+  [3] IDerived.get_Prop -> DerivedCls.get_Prop
+  [4] IDerived.S -> IDerived.S
+  [5] IDerived.SA -> DerivedCls.SA
+MyStruct->IBase: OK target=MyStruct iface=IBase count=2/2
+  [0] IBase.A -> MyStruct.A
+  [1] IBase.B -> MyStruct.B
+Unannotated->IUnannotated: OK target=Unannotated iface=IUnannotated count=1/1
+  [0] IUnannotated.Ping -> Unannotated.Ping
+GenericBox<int>->IEnumerable<int>: OK target=GenericBox`1[System.Int32] iface=System.Collections.Generic.IEnumerable`1[System.Int32] count=1/1
+  [0] IEnumerable`1.GetEnumerator -> GenericBox`1.GetEnumerator
+GenericBox<int>->IEnumerable: OK target=GenericBox`1[System.Int32] iface=System.Collections.IEnumerable count=1/1
+  [0] IEnumerable.GetEnumerator -> GenericBox`1.System.Collections.IEnumerable.GetEnumerator
+int[]->IList: OK target=System.Int32[] iface=System.Collections.IList count=11/11
+  [0] IList.get_Item -> Array.System.Collections.IList.get_Item
+  [1] IList.set_Item -> Array.System.Collections.IList.set_Item
+  [2] IList.Add -> Array.System.Collections.IList.Add
+  [3] IList.Contains -> Array.System.Collections.IList.Contains
+  [4] IList.Clear -> Array.System.Collections.IList.Clear
+  [5] IList.get_IsReadOnly -> Array.get_IsReadOnly
+  [6] IList.get_IsFixedSize -> Array.get_IsFixedSize
+  [7] IList.IndexOf -> Array.System.Collections.IList.IndexOf
+  [8] IList.Insert -> Array.System.Collections.IList.Insert
+  [9] IList.Remove -> Array.System.Collections.IList.Remove
+  [10] IList.RemoveAt -> Array.System.Collections.IList.RemoveAt
+int[]->ICloneable: OK target=System.Int32[] iface=System.ICloneable count=1/1
+  [0] ICloneable.Clone -> Array.Clone
+int[]->IEnumerable<int>: ERR ArgumentException: Interface maps for generic interfaces on arrays cannot be retrieved.
+string[]->IEnumerable<object>: ERR ArgumentException: Interface maps for generic interfaces on arrays cannot be retrieved.
+int[]->IEqualityComparer<int>: ERR ArgumentException: Interface not found.
+int[,]->IList: OK target=System.Int32[,] iface=System.Collections.IList count=11/11
+  [0] IList.get_Item -> Array.System.Collections.IList.get_Item
+  [1] IList.set_Item -> Array.System.Collections.IList.set_Item
+  [2] IList.Add -> Array.System.Collections.IList.Add
+  [3] IList.Contains -> Array.System.Collections.IList.Contains
+  [4] IList.Clear -> Array.System.Collections.IList.Clear
+  [5] IList.get_IsReadOnly -> Array.get_IsReadOnly
+  [6] IList.get_IsFixedSize -> Array.get_IsFixedSize
+  [7] IList.IndexOf -> Array.System.Collections.IList.IndexOf
+  [8] IList.Insert -> Array.System.Collections.IList.Insert
+  [9] IList.Remove -> Array.System.Collections.IList.Remove
+  [10] IList.RemoveAt -> Array.System.Collections.IList.RemoveAt
+int[,]->IEnumerable<int>: ERR ArgumentException: Interface not found.
+string->IEnumerable<char>: OK target=System.String iface=System.Collections.Generic.IEnumerable`1[System.Char] count=1/1
+  [0] IEnumerable`1.GetEnumerator -> String.System.Collections.Generic.IEnumerable<System.Char>.GetEnumerator
+int->IComparable<int>: OK target=System.Int32 iface=System.IComparable`1[System.Int32] count=1/1
+  [0] IComparable`1.CompareTo -> Int32.CompareTo
+DayOfWeek->IComparable: OK target=System.DayOfWeek iface=System.IComparable count=1/1
+  [0] IComparable.CompareTo -> Enum.CompareTo
+List<int>->IList<int>: OK target=System.Collections.Generic.List`1[System.Int32] iface=System.Collections.Generic.IList`1[System.Int32] count=5/5
+  [0] IList`1.get_Item -> List`1.get_Item
+  [1] IList`1.set_Item -> List`1.set_Item
+  [2] IList`1.IndexOf -> List`1.IndexOf
+  [3] IList`1.Insert -> List`1.Insert
+  [4] IList`1.RemoveAt -> List`1.RemoveAt
+List<int>->IList: OK target=System.Collections.Generic.List`1[System.Int32] iface=System.Collections.IList count=11/11
+  [0] IList.get_Item -> List`1.System.Collections.IList.get_Item
+  [1] IList.set_Item -> List`1.System.Collections.IList.set_Item
+  [2] IList.Add -> List`1.System.Collections.IList.Add
+  [3] IList.Contains -> List`1.System.Collections.IList.Contains
+  [4] IList.Clear -> List`1.Clear
+  [5] IList.get_IsReadOnly -> List`1.System.Collections.IList.get_IsReadOnly
+  [6] IList.get_IsFixedSize -> List`1.System.Collections.IList.get_IsFixedSize
+  [7] IList.IndexOf -> List`1.System.Collections.IList.IndexOf
+  [8] IList.Insert -> List`1.System.Collections.IList.Insert
+  [9] IList.Remove -> List`1.System.Collections.IList.Remove
+  [10] IList.RemoveAt -> List`1.RemoveAt
+List<int>->IList<>: ERR ArgumentException: Interface not found.
+null-this: ERR NullReferenceException: Object reference not set to an instance of an object.
+null-iface: ERR ArgumentNullException: Value cannot be null. (Parameter 'interfaceType')
+genparam-null: ERR InvalidOperationException: Method must be called on a Type for which Type.IsGenericParameter is false.
+genparam-iface: ERR InvalidOperationException: Method must be called on a Type for which Type.IsGenericParameter is false.
+iface-this-noniface: ERR ArgumentException: 'this' type cannot be an interface itself.
+iface-this-self: ERR ArgumentException: 'this' type cannot be an interface itself.
+noniface-arg: ERR ArgumentException: Type passed must be an interface.
+not-impl: ERR ArgumentException: Interface not found.
+ptr-target: ERR ArgumentException: Interface not found.
+byref-target: ERR ArgumentException: Interface not found.

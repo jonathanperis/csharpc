@@ -1,0 +1,82 @@
+using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+
+interface ITarget
+{
+    static abstract string Label();
+    public static string Describe<T>() where T : ITarget => T.Label();
+}
+
+class Alpha : ITarget
+{
+    public static string Label() => "alpha";
+}
+
+class Beta : ITarget
+{
+    public static string Label() => "beta";
+}
+
+class Box
+{
+    public static void NonGeneric() { }
+    public static string Echo<T>(T value) => $"{typeof(T).Name}:{value}";
+    public string InstanceEcho<T>(T value) => $"inst:{typeof(T).Name}:{value}";
+}
+
+class GenericOwner<TOuter>
+{
+    public static string Pair<TInner>(TOuter a, TInner b) => $"{typeof(TOuter).Name}/{typeof(TInner).Name}:{a}:{b}";
+}
+
+class Program
+{
+    static Type GetBetaType() => typeof(Beta);
+
+    static void Check(string label, Action act)
+    {
+        try
+        {
+            act();
+            Console.WriteLine($"{label}: OK");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"{label}: ERR {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Testing MakeGenericMethod")]
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Testing MakeGenericMethod")]
+    static void Main()
+    {
+        Console.WriteLine("direct=" + ITarget.Describe<Alpha>());
+
+        var describeDef = typeof(ITarget).GetMethod(nameof(ITarget.Describe))!;
+        Console.WriteLine($"def: isGen={describeDef.IsGenericMethod} isDef={describeDef.IsGenericMethodDefinition} contains={describeDef.ContainsGenericParameters}");
+
+        var describeBeta = describeDef.MakeGenericMethod(GetBetaType());
+        Console.WriteLine($"closed: isGen={describeBeta.IsGenericMethod} isDef={describeBeta.IsGenericMethodDefinition} contains={describeBeta.ContainsGenericParameters}");
+        Console.WriteLine("closed.Invoke=" + describeBeta.Invoke(null, null));
+        Console.WriteLine("args=" + string.Join(",", Array.ConvertAll(describeBeta.GetGenericArguments(), t => t.Name)));
+        Console.WriteLine("sameDef=" + (describeBeta.GetGenericMethodDefinition() == describeDef));
+        Console.WriteLine("sameClosed=" + (describeBeta == describeDef.MakeGenericMethod(typeof(Beta))));
+
+        var echoDef = typeof(Box).GetMethod(nameof(Box.Echo))!;
+        Console.WriteLine("echoInt=" + echoDef.MakeGenericMethod(typeof(int)).Invoke(null, [42]));
+        Console.WriteLine("echoStr=" + echoDef.MakeGenericMethod(typeof(string)).Invoke(null, ["hi"]));
+
+        var instDef = typeof(Box).GetMethod(nameof(Box.InstanceEcho))!;
+        Console.WriteLine("instEcho=" + instDef.MakeGenericMethod(typeof(int)).Invoke(new Box(), [7]));
+
+        var pairDef = typeof(GenericOwner<int>).GetMethod(nameof(GenericOwner<int>.Pair))!;
+        Console.WriteLine("pair=" + pairDef.MakeGenericMethod(typeof(string)).Invoke(null, [10, "ok"]));
+
+        Check("null-arr", () => echoDef.MakeGenericMethod(null!));
+        Check("null-elem", () => echoDef.MakeGenericMethod(new Type[] { null! }));
+        Check("arity", () => echoDef.MakeGenericMethod(typeof(int), typeof(string)));
+        Check("non-gen-make", () => typeof(Box).GetMethod(nameof(Box.NonGeneric))!.MakeGenericMethod(typeof(int)));
+        Check("non-gen-def", () => typeof(Box).GetMethod(nameof(Box.NonGeneric))!.GetGenericMethodDefinition());
+    }
+}
