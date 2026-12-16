@@ -22,11 +22,13 @@ csharpc; what NativeAOT can't do (run-time code generation) stays an explicit di
 test oracle and a benchmark baseline. End state: csharpc as the AOT backend of a dotnet fork, behind
 NativeAOT's MSBuild properties (ADR 0016) — new driver/SDK options should use NativeAOT's names, and
 every feature must also work through the IL front-end. Roadmap order: M0–M6 are done; M7 (TechEmpower: the
-standalone `csharpc` CLI's builds of the ASP.NET Core entries beat NativeAOT's) is at sign-off (203 better /
-237 ties / 16 worse of 456 metrics vs NativeAOT); M8 is the dotnet fork with csharpc in NativeAOT's place,
-accepted when dotnet's own AOT test suites (dotnet/runtime NativeAOT and libraries tests, SDK PublishAot
-tests) pass with csharpc; M9, the finish line, is TechEmpower again through the fork's `PublishAot`, beating
-NativeAOT.
+standalone `csharpc` CLI's builds of the ASP.NET Core entries beat NativeAOT's) is at sign-off (212 better /
+224 ties / 20 worse of 456 metrics vs NativeAOT, 0 errors across 37/37 load levels on `5f9b4bb4`, run
+`49681026139`); M8 is in progress — replacing NativeAOT's `ILCompiler` behind `PublishAot` (`Csharpc.PublishAot.targets`
+`#921`, cross-platform `NativeLib`/`CustomNativeMain` `#922`, CI `tests/publish-aot.sh` + TechEmpower
+`Platform` smoke test `#927`, and `tools/m8-aot-suite/` `#928` landed on `main`), accepted when dotnet's own
+AOT test suites (`dotnet/runtime` NativeAOT and libraries tests, SDK `PublishAot` tests) pass with csharpc in
+the `dotnet` fork; M9, the finish line, is TechEmpower again through the fork's `PublishAot`, beating NativeAOT.
 
 **The rule:** a program compiled by csharpc must behave exactly like the same program under real
 .NET — byte-identical stdout and the same exit code. A silent difference (wrong output) is the worst
