@@ -106,6 +106,20 @@ namespace CsharpcCoreLib
                     return new IOException(hasPath ? ErrorMessage(errno) + " : '" + path + "'" : ErrorMessage(errno), errno);
             }
         }
+
+#if CSHARPC_TARGET_WASI
+        public static IntPtr GetMainProgramHandle() => throw new PlatformNotSupportedException();
+#else
+        [DllImport("libc")] private static extern nint dlopen(byte* path, int mode);
+
+        public static IntPtr GetMainProgramHandle()
+        {
+            // RTLD_LAZY (1 on Linux and macOS) returns a handle to the main program when path is null.
+            nint handle = dlopen(null, 1);
+            if (handle == 0) throw new NotSupportedException();
+            return (IntPtr)handle;
+        }
+#endif
     }
 }
 #endif

@@ -1321,6 +1321,8 @@ internal static class Intrinsics
             t[$"{type}.MinValue"] = (g, _) => signed ? TopBit(g) : g.Module.Llvm.ConstInt(g.Module.Llvm.IntTypeOf(128), 0);
             t[$"{type}.MaxValue"] = (g, _) => signed ? g.Builder.BinOp(LLVMOpcode.LShr, AllOnes(g), g.Module.Llvm.ConstInt(g.Module.Llvm.IntTypeOf(128), 1)) : AllOnes(g);
         }
+        t["System.Threading.Thread.ThreadState"] = (g, p) =>
+            g.CallRuntime("csrt_thread_get_state", g.Module.Llvm.I32, [g.Module.Llvm.Ptr], g.EmitValue(p.Instance!));
         t["System.Environment.NewLine"] = (g, _) => g.Module.StringLiteral(g.Module.NewLine);
         return t.ToFrozenDictionary();
     }

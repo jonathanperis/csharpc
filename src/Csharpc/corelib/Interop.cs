@@ -234,6 +234,43 @@ namespace CsharpcCoreLib
         public static int GetLastWin32Error() => Libc.csrt_get_last_pinvoke_error();
         public static int GetLastSystemError() => Libc.csrt_get_last_system_error();
         public static void SetLastSystemError(int error) => Libc.csrt_set_last_system_error(error);
+
+        // Runtime Marshal.OffsetOf support for types registered by statically lowered Marshal layout intrinsics.
+        // Node layout matches FunctionCodeGen.MarshalLayout.cs: [next, mt, typeName, count, names, offsets].
+        internal static IntPtr OffsetOfFromNode(void* nodePtr, string fieldName)
+        {
+            if (fieldName == null) ThrowHelper.MarshalArgumentNull("fieldName");
+            nint* node = (nint*)nodePtr;
+            nint count = node[3];
+            nint* names = (nint*)node[4];
+            nint* offsets = (nint*)node[5];
+            for (nint i = 0; i < count; i++)
+            {
+                string member = CoreIntrinsics.ReinterpretAs<string>(CoreIntrinsics.PointerToObject(names[i]));
+                if (string.Equals(fieldName, member, StringComparison.Ordinal))
+                    return (IntPtr)offsets[i];
+            }
+            string typeName = CoreIntrinsics.ReinterpretAs<string>(CoreIntrinsics.PointerToObject(node[2]));
+            ThrowHelper.MarshalNotMember(typeName);
+            return IntPtr.Zero;
+        }
+
+        internal static IntPtr OffsetOfRuntime(Type t, string fieldName, void* head)
+        {
+            if (t == null) ThrowHelper.MarshalArgumentNull("t");
+            if (fieldName == null) ThrowHelper.MarshalArgumentNull("fieldName");
+            if (*(nint*)CoreIntrinsics.ObjectToPointer(t) != *(nint*)CoreIntrinsics.ObjectToPointer(typeof(Type)))
+                ThrowHelper.MarshalArgument("Type must be a type provided by the runtime.", "t");
+            if (t.ContainsGenericParameters)
+                ThrowHelper.MarshalArgument("The specified Type must not be a generic type.", "t");
+            nint targetMt = CoreIntrinsics.csrt_type_handle(t);
+            for (nint* cur = (nint*)head; cur != null; cur = (nint*)cur[0])
+            {
+                if (cur[1] == targetMt)
+                    return OffsetOfFromNode(cur, fieldName);
+            }
+            throw new NotSupportedException("'" + t + "' is missing structure marshalling data. This can happen for code that is not compatible with AOT. Inspect and fix AOT related warnings that were generated when the app was published. For more information see https://aka.ms/nativeaot-compatibility");
+        }
         public static string GetLastPInvokeErrorMessage() => GetPInvokeErrorMessage(GetLastPInvokeError());
 
         /// <summary>The last P/Invoke error as an HRESULT: negative values already are one, others become FACILITY_WIN32.</summary>
@@ -655,6 +692,8 @@ namespace CsharpcCoreLib
         }
 
         public static void Free(IntPtr handle) { }
+
+        public static IntPtr GetMainProgramHandle() => Posix.GetMainProgramHandle();
 
         // ---- NativeLibrary.SetDllImportResolver (ModuleCodeGen.PInvoke.cs: csharpc.pinvoke.resolve) ----
         private static readonly object s_resolverLock = new object();

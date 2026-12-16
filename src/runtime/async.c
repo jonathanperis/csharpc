@@ -2518,7 +2518,11 @@ void csrt_task_wait(csrt_Task* t) {
     if (task_state(t) == T_PENDING) __atomic_or_fetch(&t->flags, TF_WAITED, __ATOMIC_RELAXED);
     task_unlock(t);
     pthread_mutex_lock(&s_wlock);
-    while (!csrt_task_is_completed(t)) pthread_cond_wait(&s_wcond, &s_wlock);
+    if (!csrt_task_is_completed(t)) {
+        csrt_thread_wait_enter();
+        while (!csrt_task_is_completed(t)) pthread_cond_wait(&s_wcond, &s_wlock);
+        csrt_thread_wait_leave();
+    }
     pthread_mutex_unlock(&s_wlock);
     csrt_pool_leave_blocking_wait();
 }

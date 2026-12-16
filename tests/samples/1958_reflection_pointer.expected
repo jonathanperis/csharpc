@@ -1,0 +1,15 @@
+is Pointer: True
+unbox same: True
+unbox null ptr: True
+eq diff type: True
+eq diff ptr: False
+eq null: False
+eq string: False
+hash eq: True
+hash diff type eq: True
+get object data: PlatformNotSupportedException
+box null type: ArgumentNullException param=type
+box non-pointer: ArgumentException param=ptr
+unbox null: ArgumentException param=ptr
+unbox int: ArgumentException param=ptr
+unbox IntPtr: ArgumentException param=ptr

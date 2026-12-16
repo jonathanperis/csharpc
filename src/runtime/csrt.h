@@ -136,6 +136,8 @@ extern _Thread_local __attribute__((tls_model(CSRT_TLS_MODEL))) void* csrt_tl_fl
 void* csrt_flow_get(void);
 void csrt_flow_set(void* flow);
 void* csrt_flow_capture(void);   // the flow work queued now carries: none while ExecutionContext.SuppressFlow is in effect
+void csrt_thread_wait_enter(void);
+void csrt_thread_wait_leave(void);
 void* csrt_alloc_noclear(const csrt_MethodTable* mt, int64_t size);           // caller initializes every byte it reads
 csrt_Array* csrt_new_array_primitive_noclear(int64_t element_size, int64_t length);
 csrt_Array* csrt_span_to_array_primitive(const void* data, int32_t length, int64_t element_size);
