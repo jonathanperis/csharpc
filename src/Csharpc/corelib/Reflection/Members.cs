@@ -2168,20 +2168,21 @@ namespace CsharpcCoreLib
         public static InterfaceMappingImpl GetInterfaceMap(Type targetType, Type interfaceType, nint tableAddress)
         {
             if (targetType == null) throw new NullReferenceException();
+            bool useKeys = CoreIntrinsics.UseSystemResourceKeys();
             if (targetType.IsGenericParameter)
-                throw new InvalidOperationException("Method must be called on a Type for which Type.IsGenericParameter is false.");
+                throw new InvalidOperationException(useKeys ? "Arg_GenericParameter" : "Method must be called on a Type for which Type.IsGenericParameter is false.");
             ArgumentNullException.ThrowIfNull(interfaceType);
             if (targetType.IsInterface)
-                throw new ArgumentException("'this' type cannot be an interface itself.");
+                throw new ArgumentException(useKeys ? "Argument_InterfaceMap" : "'this' type cannot be an interface itself.");
             if (!interfaceType.IsInterface)
-                throw new ArgumentException("Type passed must be an interface.");
+                throw new ArgumentException(useKeys ? "Arg_MustBeInterface" : "Type passed must be an interface.");
             if (targetType.IsPointer || targetType.IsByRef || targetType.ContainsGenericParameters || interfaceType.ContainsGenericParameters)
-                throw new ArgumentException("Interface not found.");
+                throw new ArgumentException(useKeys ? "Arg_NotFoundIFace" : "Interface not found.");
             bool isSzArray = targetType.IsSZArray;
             if (!interfaceType.IsAssignableFrom(targetType))
-                throw new ArgumentException("Interface not found.");
+                throw new ArgumentException(useKeys ? "Arg_NotFoundIFace" : "Interface not found.");
             if (isSzArray && interfaceType.IsGenericType)
-                throw new ArgumentException("Interface maps for generic interfaces on arrays cannot be retrieved.");
+                throw new ArgumentException(useKeys ? "Argument_ArrayGetInterfaceMap" : "Interface maps for generic interfaces on arrays cannot be retrieved.");
 
             nint targetMt = CoreIntrinsics.csrt_type_handle(targetType);
             nint ifaceMt = CoreIntrinsics.csrt_type_handle(interfaceType);

@@ -203,6 +203,7 @@ sealed class Cli
                     if (args[++i] != "csharpc") throw new ArgumentException("unknown profile " + args[i]);
                     c.Replace["System.SR::InternalGetResourceString"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamSupport::GetResourceString";
                     c.Replace["System.SR::GetUsingResourceKeysSwitchValue"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamSupport::GetUsingResourceKeys";
+                    c.Replace["System.SR::UsingResourceKeys"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamSupport::GetUsingResourceKeys";
                     // The message of a missing key is string.Format(text, key): all of composite formatting, culture data and number formatting for a
                     // key of any type, in every program that reads a Dictionary.
                     c.Replace["System.ThrowHelper::GetKeyNotFoundException"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamSupport::GetKeyNotFoundException";

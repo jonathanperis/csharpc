@@ -292,5 +292,25 @@ namespace CsharpcCoreLib
         }
 
         public static void Release(System.Runtime.InteropServices.SafeHandle handle) => handle.DangerousRelease();
+        public static void SetHandle(System.Runtime.InteropServices.SafeHandle handle, IntPtr value) => ((SafeHandleImpl)(object)handle).SetHandle(value);
+    }
+
+    [Shadows("System.Runtime.InteropServices.HandleRef")]
+    public readonly struct HandleRefImpl
+    {
+        private readonly object _wrapper;
+        private readonly IntPtr _handle;
+
+        public HandleRefImpl(object wrapper, IntPtr handle)
+        {
+            _wrapper = wrapper;
+            _handle = handle;
+        }
+
+        public object Wrapper => _wrapper;
+        public IntPtr Handle => _handle;
+
+        public static explicit operator IntPtr(HandleRefImpl value) => value._handle;
+        public static IntPtr ToIntPtr(HandleRefImpl value) => value._handle;
     }
 }

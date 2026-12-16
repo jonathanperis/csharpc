@@ -1,0 +1,11 @@
+hr strlen: 11
+hr E_NOTIMPL ok
+sb: 'World!' 'World!' 'KeepMe' 'UniOK'
+char[] strlen: 5
+char[] out: 'World!'
+sh byte[2]: 3
+clsOut: 77 9 True from-class
+asAnyCls: 88 5 False from-any
+sorted strings: apple,orange,pear
+sorted structs: 10:ten,20:twenty,30:thirty
+auto MarshalDirectiveException ok

@@ -42,6 +42,15 @@ namespace CsharpcCoreLib
         }
     }
 
+    [Shadows("System.Runtime.InteropServices.COMException")]
+    public class COMExceptionImpl : System.Runtime.InteropServices.ExternalException
+    {
+        public COMExceptionImpl() { }
+        public COMExceptionImpl(string message) : base(message) { }
+        public COMExceptionImpl(string message, Exception inner) : base(message, inner) { }
+        public COMExceptionImpl(string message, int errorCode) : base(message, errorCode) { }
+    }
+
     [Shadows("System.ComponentModel.Win32Exception")]
     public class Win32ExceptionImpl : System.Runtime.InteropServices.ExternalException
     {

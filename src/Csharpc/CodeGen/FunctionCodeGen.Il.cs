@@ -280,18 +280,20 @@ public sealed partial class FunctionCodeGen
 
         if (IsRuntimeAsync(body.Assembly, body.Method)) BeginCoroutine(CoroutineKind.Async);
         foreach (var block in il.Blocks) block.Llvm = NewBlock(L.DiscardValueNames ? "" : $"IL_{block.Start:X4}");
-        // Landing pads and dispatch chains up front: a filter's "rejected" edge and the handlers' entry
-        // values must exist whatever the order of the regions in the body.
-        foreach (var t in il.Trys) IlLandingPad(t);
         il.Blocks[0].Entry = s_emptyEntry;
         _b.Br(il.Blocks[0].Llvm);
-        if (il.Blocks.Count == 1 && body.Instructions[^1].Targets is null)
+        if (il.Blocks.Count == 1 && body.Instructions[^1].Targets is null && il.Trys.Count == 0)
         {
             EmitIlBlock(il.Blocks[0]);
         }
         else
         {
             var reachable = IlReachableBlocks(il);
+            // Landing pads and dispatch chains for reachable try regions up front: a filter's "rejected" edge
+            // and the handlers' entry values must exist whatever the order of the regions in the body.
+            foreach (var t in il.Trys)
+                if (reachable.Any(o => o >= t.Start && o < t.End))
+                    IlLandingPad(t);
             foreach (var block in il.Blocks)
             {
                 // A filter's code is a function of its own (FunctionCodeGen.Filters.cs).

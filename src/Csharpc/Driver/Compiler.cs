@@ -510,11 +510,6 @@ public sealed class Compiler(CompilerOptions options)
                 return null;
             }
         }
-        if (options.Substitutions.Count > 0)
-        {
-            exitCode = Fail($"--substitution ('{Path.GetFileName(options.Substitutions[0])}') is not supported by csharpc yet");
-            return null;
-        }
         IReadOnlyList<string> orderEntries = [];
         if (options.OrderFile is { } orderFile)
         {
@@ -550,11 +545,6 @@ public sealed class Compiler(CompilerOptions options)
         }
         if (options.RuntimeConfig.Count > 0 && mainProgram is null)
             settings = settings with { RuntimeConfig = MergeRuntimeConfig(settings.RuntimeConfig, options.RuntimeConfig) };
-        if (UsesSystemResourceKeys(settings.RuntimeConfig))
-        {
-            exitCode = Fail(UseSystemResourceKeysUnsupported);
-            return null;
-        }
         if (SwitchValue(settings.RuntimeConfig, "System.Diagnostics.StackTrace.IsSupported") == false)
             options.StackTraces ??= false;
         settings = settings with { RuntimeConfig = WithAotFeatureDefaults(settings.RuntimeConfig) };
@@ -767,6 +757,7 @@ public sealed class Compiler(CompilerOptions options)
                 ProgramResources = [.. settings.EmbeddedResources.Select(r => new ProgramResourceData(r.Assembly, r.Name, File.ReadAllBytes(r.Path)))],
                 ProgramAssemblies = mainIl is null ? ProgramAssembly.From(settings, codegenCompilation.AssemblyName ?? "program") : [],
                 DescriptorFiles = [.. descriptors],
+                SubstitutionFiles = [.. options.Substitutions],
                 LinkedShims = linkedShims,
                 GcNursery = options.GcNursery,
                 GcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm,
@@ -962,10 +953,6 @@ public sealed class Compiler(CompilerOptions options)
     internal static bool UsesSystemResourceKeys(IEnumerable<KeyValuePair<string, string>> runtimeConfig) =>
         runtimeConfig.LastOrDefault(kv => kv.Key == "System.Resources.UseSystemResourceKeys").Value is { } value
         && bool.TryParse(value, out var on) && on;
-
-    internal const string UseSystemResourceKeysUnsupported =
-        "UseSystemResourceKeys=true (System.Resources.UseSystemResourceKeys) is not supported by csharpc yet: .NET then gives "
-        + "its exception messages as resource keys, and csharpc's library writes the full messages; remove the setting or set it to false";
 
     /// <summary>
     /// csharpc's WebAssembly target is WASI preview 1 (wasi-libc; run with wasmtime or another WASI

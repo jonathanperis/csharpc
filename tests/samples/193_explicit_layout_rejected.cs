@@ -1,7 +1,5 @@
-// Explicit layouts of classes change where fields live; csharpc doesn't lay those out yet (structs with
-// explicit offsets, overlapping fields and Pack are supported: 536_struct_explicit_layout,
-// 720_struct_overlapping_packed_layout), so it must refuse this type instead of silently printing
-// another union member's value.
+// Explicit layouts of classes (including overlapping union fields) are supported via ByteOffset field
+// layout, matching structs (536_struct_explicit_layout, 720_struct_overlapping_packed_layout).
 using System.Runtime.InteropServices;
 
 var u = new U();

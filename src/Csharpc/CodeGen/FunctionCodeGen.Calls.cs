@@ -33,6 +33,19 @@ public sealed partial class FunctionCodeGen
         }
         if (inv.Instance is { } shadowReceiver && _m.CoreLib.MapForReceiver(target, TypeOf(shadowReceiver)) is { } shadowMember) target = shadowMember;
         if (IsCoreIntrinsic(target)) return EmitCoreIntrinsic(target, inv);
+        if (!isIl && inv.Instance is null && inv.Arguments.IsEmpty && _m.HasSubstitutions)
+        {
+            if (!IsCheckedFeatureGuard(target) && FeatureSwitchValue(target) is { } fs)
+                return Constant(fs, S(target.ReturnType), inv);
+            if ((_m.SubstitutedIntStub(target) ?? TargetIntFeatureSwitch(target, _m.Types) ?? _m.ConstantIntFeatureSwitch(target)) is { } intStub)
+                return Constant(intStub, S(target.ReturnType), inv);
+            if (_m.TryGetSubstitutedMethodStub(target, out var substVal, out var hasSubstVal))
+            {
+                if (target.ReturnsVoid) return default;
+                var retType = S(target.ReturnType);
+                return hasSubstVal && substVal is not null ? Constant(substVal, retType, inv) : LlvmContext.Null(T.Value(retType));
+            }
+        }
         if (TrySimdCall(inv, target) is { } simd) return simd;
         if (TryIsaCall(inv, target) is { } isa) return isa; // Sse2.X, Ssse3.Shuffle... (FunctionCodeGen.X86Isa.cs)
         if (target is { Name: "RunClassConstructor", IsStatic: true, ContainingType: { Name: "RuntimeHelpers", ContainingNamespace.Name: "CompilerServices" } } && inv.Arguments.Length == 1)

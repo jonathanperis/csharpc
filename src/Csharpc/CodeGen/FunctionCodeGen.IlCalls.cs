@@ -667,8 +667,14 @@ public sealed partial class FunctionCodeGen
             if (IsCheckedFeatureGuard(method)) EmitValue(new IlInvocationOperation(_il!.Syntax, method, null, isVirtual: false, [], null));
             return I4(feature ? 1 : 0) with { Constant = feature ? 1 : 0 };
         }
-        if (args.Length == 0 && receiver is null && (TargetIntFeatureSwitch(method, _m.Types) ?? _m.ConstantIntFeatureSwitch(method)) is { } intFeature)
+        if (args.Length == 0 && receiver is null && (_m.SubstitutedIntStub(method) ?? TargetIntFeatureSwitch(method, _m.Types) ?? _m.ConstantIntFeatureSwitch(method)) is { } intFeature)
             return I4Value(L.ConstInt(L.I32, intFeature), S(method.ReturnType)) with { Constant = intFeature };
+        if (args.Length == 0 && receiver is null && _m.TryGetSubstitutedMethodStub(method, out var substVal, out var hasSubstVal))
+        {
+            if (method.ReturnsVoid) return default;
+            var retType = S(method.ReturnType);
+            return IlPush(hasSubstVal && substVal is not null ? Constant(substVal, retType) : LlvmContext.Null(T.Value(retType)), method.ReturnType);
+        }
         if (receiver is null && IlTargetPlatformCallConstant(method, args) is { } platformConst)
             return I4(platformConst ? 1 : 0) with { Constant = platformConst ? 1 : 0 };
         // Vector<T>.Count: framework IL reads it next to its Vector.IsHardwareAccelerated test. 16 bytes, NativeAOT's default

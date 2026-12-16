@@ -118,6 +118,7 @@ wasi 1348_pinvoke_safehandle_parameters opens /dev/null, which the WASI sandbox 
 wasi 162_pinvoke_libraryimport    prints an errno value (ENOENT is 2 on Linux, 44 in WASI)
 wasi 729_dllimport_resolver        loads a shared library with NativeLibrary.Load: WASI has no dynamic libraries
 wasi 730_pinvoke_static_constructor loads a shared library with NativeLibrary.Load: WASI has no dynamic libraries
+wasi 1996_pinvoke_marshal_dllimport loads C library via NativeLibrary.Load: WASI has no dynamic libraries
 wasi 731_process_start            WASI has no processes to start
 wasi 860_console_autoflush_pipe   WASI has no processes to start
 wasi 188_datetime_zone_new_york   sets TZ: wasi-libc has no time zone database, local time is UTC

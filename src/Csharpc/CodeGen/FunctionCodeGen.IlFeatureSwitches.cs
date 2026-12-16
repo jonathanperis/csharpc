@@ -121,14 +121,17 @@ public sealed partial class FunctionCodeGen
     /// The corelib's compile-time constants about the program (CoreIntrinsics.HasNonStringResources, HasConverterResources): folded like a feature
     /// switch, so the code a false one guards (ResourceManager's object creation, TypeDescriptor) is not lowered at all.
     /// </summary>
-    private bool? CoreIntrinsicConstant(IMethodSymbol method) =>
+    private bool? CoreIntrinsicConstant(IMethodSymbol method) => CoreIntrinsicConstant(_m, method);
+
+    internal static bool? CoreIntrinsicConstant(ModuleCodeGen module, IMethodSymbol method) =>
         method is { IsStatic: true, Parameters.IsEmpty: true, ContainingType.Name: "CoreIntrinsics" } && CoreLib.IsCoreLib(method)
             ? method.Name switch
             {
-                "EventSourcesOnFor" when method.TypeArguments is [var stateMachine] => _m.DefaultEventSourcesOn && !IsCsharpcOwn(S(stateMachine)),
-                "HasNonStringResources" => _m.HasNonStringResources(),
-                "HasConverterResources" => _m.HasConverterResources(),
-                "EventSourcesOn" => _m.DefaultEventSourcesOn,
+                "EventSourcesOnFor" when method.TypeArguments is [var stateMachine] => module.DefaultEventSourcesOn && !IsCsharpcOwn(module.CoreLib.Map(stateMachine)),
+                "HasNonStringResources" => module.HasNonStringResources(),
+                "HasConverterResources" => module.HasConverterResources(),
+                "EventSourcesOn" => module.DefaultEventSourcesOn,
+                "UseSystemResourceKeys" => module.UsesSystemResourceKeys,
                 _ => null,
             }
             : null;
@@ -195,8 +198,13 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Ldsfld:
                 try
                 {
-                    if (IlAssembly.ResolveMember(previous.Token, IlBody.Context) is IFieldSymbol { IsStatic: true, Name: "IsLittleEndian", ContainingType: { Name: "BitConverter", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
-                        return true;
+                    if (IlAssembly.ResolveMember(previous.Token, IlBody.Context) is IFieldSymbol field)
+                    {
+                        if (field is { IsStatic: true, Name: "IsLittleEndian", ContainingType: { Name: "BitConverter", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
+                            return true;
+                        if (_m.TryGetSubstitutedFieldInt32(field, out var substField))
+                            return substField != 0;
+                    }
                 }
                 catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
                 return null;
@@ -414,8 +422,13 @@ public sealed partial class FunctionCodeGen
         {
             try
             {
-                if (IlAssembly.ResolveMember(ins.Token, IlBody.Context) is IFieldSymbol { IsStatic: true, Name: "IsLittleEndian", ContainingType: { Name: "BitConverter", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
-                    return 1;
+                if (IlAssembly.ResolveMember(ins.Token, IlBody.Context) is IFieldSymbol field)
+                {
+                    if (field is { IsStatic: true, Name: "IsLittleEndian", ContainingType: { Name: "BitConverter", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
+                        return 1;
+                    if (_m.TryGetSubstitutedFieldInt32(field, out var substField))
+                        return substField;
+                }
             }
             catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
             return null;
@@ -487,7 +500,8 @@ public sealed partial class FunctionCodeGen
                     }
                 }
                 if (!hasConstrained && !IsCheckedFeatureGuard(method))
-                    return TargetIntFeatureSwitch(method, _m.Types) ?? _m.ConstantIntFeatureSwitch(method)
+                    return TargetIntFeatureSwitch(method, _m.Types) ?? _m.SubstitutedIntStub(method)
+                        ?? _m.ConstantIntFeatureSwitch(method)
                         ?? (IlGenericIntrinsicBool(method) is { } gb ? (int?)(gb ? 1 : 0) : null)
                         ?? (FeatureSwitchValue(method) is { } b ? (int?)(b ? 1 : 0) : null);
             }
@@ -586,16 +600,26 @@ public sealed partial class FunctionCodeGen
         {
             var simpleReach = new HashSet<int>();
             var queue = new Queue<int>();
+            var simpleRegions = il.Body.Regions.IsEmpty ? null : new bool[il.Body.Regions.Length];
             void Visit(int off) { if (il.BlockAt.ContainsKey(off) && simpleReach.Add(off)) queue.Enqueue(off); }
             Visit(il.Blocks[0].Start);
-            foreach (var region in il.Body.Regions)
-            {
-                Visit(region.HandlerOffset);
-                if (region.Kind == ExceptionRegionKind.Filter) Visit(region.FilterOffset);
-            }
             while (queue.TryDequeue(out var off))
             {
                 var block = il.BlockAt[off];
+                if (simpleRegions is not null)
+                {
+                    for (int r = 0; r < il.Body.Regions.Length; r++)
+                    {
+                        if (simpleRegions[r]) continue;
+                        var region = il.Body.Regions[r];
+                        if (block.Start >= region.TryOffset && block.Start < region.TryOffset + region.TryLength)
+                        {
+                            simpleRegions[r] = true;
+                            Visit(region.HandlerOffset);
+                            if (region.Kind == ExceptionRegionKind.Filter) Visit(region.FilterOffset);
+                        }
+                    }
+                }
                 var last = instructions[block.Last];
                 if (last.Targets is { } targets)
                     foreach (var t in targets) Visit(t);
@@ -625,11 +649,7 @@ public sealed partial class FunctionCodeGen
             if (reachable.Add(offset)) pending.Add(offset);
         }
         Reach(il.Blocks[0].Start, []);
-        foreach (var region in il.Body.Regions)
-        {
-            Reach(region.HandlerOffset, null);
-            if (region.Kind == ExceptionRegionKind.Filter) Reach(region.FilterOffset, null);
-        }
+        var regionReached = il.Body.Regions.IsEmpty ? null : new bool[il.Body.Regions.Length];
         // A trackable local whose single write stores 0 is 0 everywhere (locals are zero-initialized).
         if (trackable.Length > 0)
             foreach (var b in il.Blocks)
@@ -648,6 +668,21 @@ public sealed partial class FunctionCodeGen
             var start = pending.Min;
             pending.Remove(start);
             var block = il.BlockAt[start];
+            // Exception handlers and filters are only reachable if at least one block in their try region is reached.
+            if (regionReached is not null)
+            {
+                for (int r = 0; r < il.Body.Regions.Length; r++)
+                {
+                    if (regionReached[r]) continue;
+                    var region = il.Body.Regions[r];
+                    if (block.Start >= region.TryOffset && block.Start < region.TryOffset + region.TryLength)
+                    {
+                        regionReached[r] = true;
+                        Reach(region.HandlerOffset, null);
+                        if (region.Kind == ExceptionRegionKind.Filter) Reach(region.FilterOffset, null);
+                    }
+                }
+            }
             int?[]? blockLocals = null;
             stack.Clear();
             var entryStack = entryStacks.GetValueOrDefault(start);
@@ -894,6 +929,7 @@ public sealed partial class FunctionCodeGen
                 }
                 else if (IlConstInt(last) is { } ciLast) stack.Add(ciLast);
                 else if (IlLocalIndex(last, isStore: false) is { } ldLast) stack.Add(blockLocals?[ldLast] ?? entryLocals[ldLast]);
+                else if (last.OpCode == ILOpCode.Ldsfld) stack.Add(IlConstantIntAt(block, block.Last, out _, entryLocals, blockLocals));
                 else if (last.OpCode is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj)
                 {
                     try

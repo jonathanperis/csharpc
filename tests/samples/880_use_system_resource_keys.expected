@@ -1,0 +1,4 @@
+ArgumentNull_Generic Arg_ParamName_Name, x
+Arg_IndexOutOfRangeException
+Format_InvalidStringWithValue, x
+ArgumentOutOfRange_IndexMustBeLess Arg_ParamName_Name, index
