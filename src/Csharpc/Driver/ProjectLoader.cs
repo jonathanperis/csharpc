@@ -72,6 +72,8 @@ public sealed record ProjectInfo
     public string? FrameworkNativePath { get; init; }
     public string? AutoreleasePoolSupport { get; init; }
     public string? ExportUnmanagedEntrypoints { get; init; }
+    public string? OrderFile { get; init; }
+    public List<string> TrimmerRootDescriptors { get; } = [];
     public string ProjectDirectory => Path.GetDirectoryName(ProjectPath)!;
 }
 
@@ -93,7 +95,8 @@ public static class ProjectLoader
         "TargetFrameworkMoniker", "TargetFrameworkMonikerDisplayName", "GenerateTargetFrameworkAttribute",
         "NativeLib", "ExportsFile", "CustomNativeMain",
         "OptimizationPreference", "IlcInstructionSet", "StackTraceSupport", "StripSymbols",
-        "IlcFrameworkNativePath", "AutoreleasePoolSupport", "IlcExportUnmanagedEntrypoints",
+        "IlcFrameworkNativePath", "AutoreleasePoolSupport", "IlcExportUnmanagedEntrypoints", "IlcOrderFile",
+        "ServerGarbageCollection", "DebuggerSupport",
     ];
 
     /// <summary>
@@ -128,7 +131,7 @@ public static class ProjectLoader
     }
 
     private static readonly string[] Items = ["Compile", "Using", "ProjectReference", "PackageReference", "Reference", "RuntimeHostConfigurationOption", "FrameworkReference", "AssemblyAttribute",
-        "DirectPInvoke", "DirectPInvokeList", "NativeLibrary", "NativeSystemLibrary", "LinkerArg", "UnmanagedEntryPointsAssembly"];
+        "DirectPInvoke", "DirectPInvokeList", "NativeLibrary", "NativeSystemLibrary", "LinkerArg", "UnmanagedEntryPointsAssembly", "TrimmerRootDescriptor"];
 
     /// <summary>Computes the AssemblyAttribute items the SDK's GenerateAssemblyInfo writes (with the git commit SourceLink adds).</summary>
     private const string AssemblyAttributesTarget = "GetAssemblyAttributes";
@@ -204,6 +207,8 @@ public static class ProjectLoader
         ("UseSizeOptimizedLinq", "System.Linq.Enumerable.IsSizeOptimized"),
         ("AutoreleasePoolSupport", "System.Threading.Thread.EnableAutoreleasePool"),
         ("StackTraceSupport", "System.Diagnostics.StackTrace.IsSupported"),
+        ("ServerGarbageCollection", "System.GC.Server"),
+        ("DebuggerSupport", "System.Diagnostics.Debugger.IsSupported"),
     ];
 
     /// <summary>
@@ -469,6 +474,9 @@ public static class ProjectLoader
                 : null,
             AutoreleasePoolSupport = Prop("AutoreleasePoolSupport")?.Trim(),
             ExportUnmanagedEntrypoints = Prop("IlcExportUnmanagedEntrypoints")?.Trim(),
+            OrderFile = Prop("IlcOrderFile")?.Trim() is { Length: > 0 } orderFile
+                ? Path.GetFullPath(orderFile, Path.GetDirectoryName(projectPath)!)
+                : null,
             // csc gets /optimize from Optimize, and writes a PDB (which gives stack traces their
             // " in file:line N") for any DebugType but none; DebugSymbols (false in Release) only
             // matters without a DebugType.
@@ -536,11 +544,17 @@ public static class ProjectLoader
             info.RuntimeConfig.Add(new(JsonReflectionSwitch, "true"));
         foreach (var (msbuildProp, switchName) in (ReadOnlySpan<(string, string)>)[
             ("AutoreleasePoolSupport", "System.Threading.Thread.EnableAutoreleasePool"),
-            ("StackTraceSupport", "System.Diagnostics.StackTrace.IsSupported")])
+            ("StackTraceSupport", "System.Diagnostics.StackTrace.IsSupported"),
+            ("ServerGarbageCollection", "System.GC.Server"),
+            ("DebuggerSupport", "System.Diagnostics.Debugger.IsSupported")])
         {
             if (Switch(Prop(msbuildProp)) is { } flag && !info.RuntimeConfig.Any(kv => kv.Key == switchName))
                 info.RuntimeConfig.Add(new(switchName, flag ? "true" : "false"));
         }
+        if (string.Equals(Prop("PublishAot"), "true", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(Prop("DebuggerSupport"), "true", StringComparison.OrdinalIgnoreCase)
+            && !info.RuntimeConfig.Any(kv => kv.Key == "System.Diagnostics.Debugger.IsSupported"))
+            info.RuntimeConfig.Add(new("System.Diagnostics.Debugger.IsSupported", "false"));
 
         // NativeAOT's native-linking items (Microsoft.NETCore.Native.targets): library names whose P/Invokes are direct calls,
         // and what the linker gets. File items (a list, an archive) are relative to the project; NativeLibrary and LinkerArg
@@ -553,6 +567,9 @@ public static class ProjectLoader
         foreach (var n in Item("NativeSystemLibrary")) if (Meta(n, "Identity") is { } name) info.NativeSystemLibraries.Add(name);
         foreach (var a in Item("LinkerArg")) if (Meta(a, "Identity") is { } arg) info.LinkerArgs.Add(arg);
         foreach (var u in Item("UnmanagedEntryPointsAssembly")) if (Meta(u, "Identity") is { } assembly) info.UnmanagedEntryPointsAssemblies.Add(assembly);
+        foreach (var t in Item("TrimmerRootDescriptor"))
+            if ((Meta(t, "FullPath") ?? Meta(t, "Identity")) is { } descriptor)
+                info.TrimmerRootDescriptors.Add(Path.GetFullPath(descriptor, info.ProjectDirectory));
 
         foreach (var p in Item("PackageReference"))
             if (!string.Equals(Meta(p, "IsImplicitlyDefined"), "true", StringComparison.OrdinalIgnoreCase))

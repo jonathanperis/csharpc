@@ -37,6 +37,7 @@ public static class IlcCompat
           --nostacktracedata                     Suppress stack-trace metadata
           --nativelib | --splitinit              Build native library / __managed__Main host entry
           --exportsfile <file>                   Write linker exports file
+          --order <file>                         Order functions according to a symbol-order file (<IlcOrderFile>)
           --export-unmanaged-entrypoints         Export [UnmanagedCallersOnly] methods in exports file
           --generateunmanagedentrypoints:<asm>[,HIDDEN]
           --directpinvoke:<name> | --directpinvokelist:<file>
@@ -547,6 +548,8 @@ public static class IlcCompat
                     if (eq <= 0) throw new InvalidOperationException($"expected {name}:Key=Value, got '{kv}'");
                     var key = kv[..eq];
                     var val = kv[(eq + 1)..];
+                    if (name == "--feature" && !bool.TryParse(val, out var featureFlag))
+                        throw new InvalidOperationException($"expected {name}:Key=true|false, got '{kv}'");
                     var normalized = bool.TryParse(val, out var flag) ? (flag ? "true" : "false") : val;
                     o.RuntimeConfig.RemoveAll(entry => entry.Key == key);
                     o.RuntimeConfig.Add(new(key, normalized));
@@ -554,6 +557,24 @@ public static class IlcCompat
                         runtimeIdentifier = val;
                     break;
                 }
+                case "--order":
+                    o.OrderFile = Path.GetFullPath(TakeValue());
+                    break;
+                case "--method-layout":
+                {
+                    var layout = TakeValue();
+                    if (!layout.Equals("explicit", StringComparison.OrdinalIgnoreCase)
+                        && !layout.Equals("defaultsort", StringComparison.OrdinalIgnoreCase)
+                        && !layout.Equals("default", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"unknown --method-layout value '{layout}' (expected DefaultSort or Explicit)");
+                    break;
+                }
+                case "--descriptor":
+                    o.Descriptors.Add(Path.GetFullPath(TakeValue()));
+                    break;
+                case "--substitution":
+                    o.Substitutions.Add(Path.GetFullPath(TakeValue()));
+                    break;
                 case "--framework-native-path":
                     o.FrameworkNativePath = Path.GetFullPath(TakeValue());
                     break;
@@ -643,9 +664,9 @@ public static class IlcCompat
                     or "--reflectiondata" or "--typemap-entry-assembly" or "--systemmodule"
                     or "--root" or "--conditionalroot" or "--trim" or "--initassembly"
                     or "-m" or "--mibc" or "--satellite" or "--metadatalog" or "--map" or "--mstat"
-                    or "--dgmllog" or "--scandgmllog" or "--sourcelink" or "--rdxml" or "--descriptor" or "--substitution"
+                    or "--dgmllog" or "--scandgmllog" or "--sourcelink" or "--rdxml"
                     or "--export-dynamic-symbol" or "--methodbodyfolding" or "--max-vectort-bitwidth"
-                    or "--win32resourcemodule" or "--ildump" or "--guard" or "--order" or "--method-layout" or "--file-layout"
+                    or "--win32resourcemodule" or "--ildump" or "--guard" or "--file-layout"
                     or "--codegenopt" or "--maxgenericcycle" or "--maxgenericcyclebreadth" or "--reachabilityuse"
                     or "--make-repro-path":
                     _ = TakeValue();

@@ -13,7 +13,26 @@ namespace CsharpcCoreLib
         private static GCLargeObjectHeapCompactionMode s_lohMode = GCLargeObjectHeapCompactionMode.Default;
         private static int s_lohModeSetAt;
 
-        public static bool IsServerGC => false;
+        public static bool IsServerGC => ServerGCState.Enabled;
+
+        private static class ServerGCState
+        {
+            internal static readonly bool Enabled = ComputeIsServerGC();
+
+            private static bool ComputeIsServerGC()
+            {
+                // Matches NativeAOT's startup decision: ServerGC requires compile-time opt-in
+                // (ServerGarbageCollection=true / System.GC.Server or ilc gcServer=1), > 1 logical CPU,
+                // and not disabled by DOTNET_gcServer=0 / COMPlus_gcServer=0.
+                bool configured = AppContextImpl.GetInitialConfigValue("System.GC.Server") is string sw
+                    ? sw == "true"
+                    : AppContextImpl.GetInitialConfigValue("gcServer") == "1";
+                if (!configured || Environment.ProcessorCount <= 1) return false;
+                string env = Environment.GetEnvironmentVariable("DOTNET_gcServer")
+                    ?? Environment.GetEnvironmentVariable("COMPlus_gcServer");
+                return env != "0";
+            }
+        }
 
         public static GCLatencyMode LatencyMode
         {

@@ -45,7 +45,7 @@ public static class ParallelCodegen
     /// coroutines), presplitcoroutine functions are placed in a small dedicated partition and lowered
     /// after pruning so LLVM's cgscc(coro-split) does not build a call graph over the whole module.
     /// </summary>
-    public static List<string>? TryEmit(LlvmModule module, TargetMachine target, string objectPathBase, Action<string>? log, bool lowerCoroutines = false)
+    public static List<string>? TryEmit(LlvmModule module, TargetMachine target, string objectPathBase, Action<string>? log, bool lowerCoroutines = false, bool sectionPerFunction = false)
     {
         var m = module.Ref;
         if (!LLVMGetFirstGlobalAlias(m).IsNull || !LLVMGetFirstGlobalIFunc(m).IsNull) return null;
@@ -150,7 +150,7 @@ public static class ParallelCodegen
         void Work()
         {
             for (int i; (i = Interlocked.Increment(ref next)) < count && failures.IsEmpty;)
-                try { EmitPartition(image, i, owned[i], partitionHasCoro[i], target, objects[i], log); }
+                try { EmitPartition(image, i, owned[i], partitionHasCoro[i], target, objects[i], log, sectionPerFunction); }
                 catch (Exception e) { failures.Enqueue(e); }
         }
         // The calling thread is one of the workers; the others get a stack as large as the main
@@ -168,7 +168,7 @@ public static class ParallelCodegen
         return objects;
     }
 
-    private static void EmitPartition(BitcodeImage image, int partition, HashSet<string> owned, bool hasCoroutines, TargetMachine target, string path, Action<string>? log)
+    private static void EmitPartition(BitcodeImage image, int partition, HashSet<string> owned, bool hasCoroutines, TargetMachine target, string path, Action<string>? log, bool sectionPerFunction)
     {
         var context = LLVMContextCreate();
         try
@@ -202,6 +202,11 @@ public static class ParallelCodegen
                         NanFolding.KeepMinMaxOrder(m);
                     }
                     log?.Invoke($"partition {partition} coroutines lowered in {clock.ElapsedMilliseconds} ms, rss {Rss()} MB");
+                }
+                if (sectionPerFunction)
+                {
+                    ParallelOptimize.EmitAddrsig(m);
+                    ParallelOptimize.SectionPerFunction(m);
                 }
                 clock.Restart();
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)

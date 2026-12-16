@@ -392,15 +392,8 @@ namespace CsharpcCoreLib
             s_modifiedLookup = &TryGetSwitch;
         }
 
-        /// <summary>
-        /// AppContext.TryGetSwitch for switches the library reads itself (GlobalizationMode). Until the program
-        /// calls SetSwitch or SetData, the switches are the compiled runtimeconfig's configProperties, whose
-        /// boolean values are exactly "true" / "false" (ProjectLoader normalizes them with bool.TryParse).
-        /// </summary>
-        internal static bool TryGetConfigSwitch(string switchName, out bool isEnabled)
+        internal static string GetInitialConfigValue(string key)
         {
-            var modified = s_modifiedLookup;
-            if (modified != null) return modified(switchName, out isEnabled);
             string blob = CoreIntrinsics.RuntimeConfig();
             string value = null;
             int i = 0;
@@ -411,10 +404,23 @@ namespace CsharpcCoreLib
                 i = keyStart + keyLength;
                 int valueLength = (blob[i] << 16) | blob[i + 1];
                 // the last value of a key wins, as in the Data dictionary
-                if (keyLength == switchName.Length && blob.AsSpan(keyStart, keyLength).SequenceEqual(switchName.AsSpan()))
+                if (keyLength == key.Length && blob.AsSpan(keyStart, keyLength).SequenceEqual(key.AsSpan()))
                     value = blob.Substring(i + 2, valueLength);
                 i += 2 + valueLength;
             }
+            return value;
+        }
+
+        /// <summary>
+        /// AppContext.TryGetSwitch for switches the library reads itself (GlobalizationMode). Until the program
+        /// calls SetSwitch or SetData, the switches are the compiled runtimeconfig's configProperties, whose
+        /// boolean values are exactly "true" / "false" (ProjectLoader normalizes them with bool.TryParse).
+        /// </summary>
+        internal static bool TryGetConfigSwitch(string switchName, out bool isEnabled)
+        {
+            var modified = s_modifiedLookup;
+            if (modified != null) return modified(switchName, out isEnabled);
+            string value = GetInitialConfigValue(switchName);
             isEnabled = value == "true";
             return value == "true" || value == "false";
         }

@@ -72,6 +72,16 @@
       <_CsharpcCommand Condition="'$(IlcFrameworkNativePath)' != ''">$(_CsharpcCommand) -p:IlcFrameworkNativePath=&quot;$([System.IO.Path]::TrimEndingDirectorySeparator('$(IlcFrameworkNativePath)'))&quot;</_CsharpcCommand>
       <_CsharpcCommand Condition="'$(AutoreleasePoolSupport)' != ''">$(_CsharpcCommand) -p:AutoreleasePoolSupport=$(AutoreleasePoolSupport)</_CsharpcCommand>
       <_CsharpcCommand Condition="'$(IlcExportUnmanagedEntrypoints)' != ''">$(_CsharpcCommand) -p:IlcExportUnmanagedEntrypoints=$(IlcExportUnmanagedEntrypoints)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(IlcOrderFile)' != ''">$(_CsharpcCommand) -p:IlcOrderFile=&quot;$(IlcOrderFile)&quot;</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(ServerGarbageCollection)' != ''">$(_CsharpcCommand) -p:ServerGarbageCollection=$(ServerGarbageCollection)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(UseSystemResourceKeys)' != ''">$(_CsharpcCommand) -p:UseSystemResourceKeys=$(UseSystemResourceKeys)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(InvariantGlobalization)' != ''">$(_CsharpcCommand) -p:InvariantGlobalization=$(InvariantGlobalization)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(PredefinedCulturesOnly)' != ''">$(_CsharpcCommand) -p:PredefinedCulturesOnly=$(PredefinedCulturesOnly)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(EventSourceSupport)' != ''">$(_CsharpcCommand) -p:EventSourceSupport=$(EventSourceSupport)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(UseSizeOptimizedLinq)' != ''">$(_CsharpcCommand) -p:UseSizeOptimizedLinq=$(UseSizeOptimizedLinq)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(JsonSerializerIsReflectionEnabledByDefault)' != ''">$(_CsharpcCommand) -p:JsonSerializerIsReflectionEnabledByDefault=$(JsonSerializerIsReflectionEnabledByDefault)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(DebuggerSupport)' != ''">$(_CsharpcCommand) -p:DebuggerSupport=$(DebuggerSupport)</_CsharpcCommand>
+      <_CsharpcCommand Condition="'$(NullabilityInfoContextSupport)' != ''">$(_CsharpcCommand) -p:NullabilityInfoContextSupport=$(NullabilityInfoContextSupport)</_CsharpcCommand>
     </PropertyGroup>
   </Target>
 
@@ -86,7 +96,7 @@
           AfterTargets="Build"
           DependsOnTargets="_CsharpcValidate"
           Condition="'$(UseCsharpc)' == 'true' and '$(_CsharpcIsExe)' == 'true'"
-          Inputs="@(Compile);@(EmbeddedResource);@(ReferencePath);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
+          Inputs="@(Compile);@(EmbeddedResource);@(ReferencePath);$(IlcOrderFile);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
           Outputs="$(_CsharpcIntermediateOutput)">
     <Exec Command="$(_CsharpcCommand) -o &quot;$(_CsharpcIntermediateOutput)&quot; $(CsharpcArgs)" />
     <Touch Files="$(_CsharpcIntermediateOutput)" />

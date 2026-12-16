@@ -1,0 +1,4 @@
+debugger=True:True
+events=True:True
+linq_size_opt=True:False
+gc_server=False:False

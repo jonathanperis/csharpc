@@ -923,6 +923,165 @@ PY
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# 9. IlcOrderFile, ServerGarbageCollection, and explicit rejection diagnostics
+# ---------------------------------------------------------------------------
+if should_run "ilc-flags"; then
+  mkdir -p "$WORK/flags/order" "$WORK/flags/gc" "$WORK/flags/reject"
+  cat > "$WORK/flags/order/OrderPub.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <IlcOrderFile>order.txt</IlcOrderFile>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/flags/order/Program.cs" <<'CS'
+using System.Runtime.CompilerServices;
+
+unsafe class Program
+{
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Alpha() => 1;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Beta() => 2;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Gamma() => 3;
+
+    static int Main()
+    {
+        delegate*<int> a = &Alpha, b = &Beta, c = &Gamma;
+        Console.WriteLine($"{(nint)c < (nint)a && (nint)a < (nint)b}:{a() + b() + c()}");
+        return 0;
+    }
+}
+CS
+  cat > "$WORK/flags/order/order.txt" <<'TXT'
+OrderPub_Program__Gamma
+OrderPub_Program__Alpha
+OrderPub_Program__Beta
+TXT
+  pub_order="$WORK/flags/order-pub"
+  if run_publish "$WORK/flags/order.log" "$WORK/flags/order/OrderPub.csproj" -c Release -r "$RID" \
+      -p:PublishAot=true "${COMMON_PROPS[@]}" -o "$(win_path "$pub_order")"; then
+    grep -q -- "--order:" "$WORK/flags/order/obj/Release/net11.0/$RID/native/OrderPub.ilc.rsp"
+    check_true "ilc-flags: IlcRspFile forwards --order" "$?"
+    order_out="$("$pub_order/OrderPub$EXE_SUFFIX" | tr -d '\r')"
+    [[ "$order_out" == "True:6" ]]
+    check_true "ilc-flags: PublishAot IlcOrderFile orders functions" "$?" "got '$order_out'"
+  else
+    echo "FAIL ilc-flags: OrderPub publish failed (rc=$pub_rc)"
+    tail -n 30 "$WORK/flags/order.log" | sed 's/^/     /'
+    fail=$((fail + 1))
+  fi
+
+  cat > "$WORK/flags/gc/ServerGcPub.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishAot>true</PublishAot>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/flags/gc/Program.cs" <<'CS'
+using System.Runtime;
+Console.WriteLine($"{GCSettings.IsServerGC == (Environment.ProcessorCount > 1)}:{GCSettings.IsServerGC}");
+CS
+  pub_gc="$WORK/flags/gc-pub"
+  if run_publish "$WORK/flags/gc.log" "$WORK/flags/gc/ServerGcPub.csproj" -c Release -r "$RID" \
+      -p:PublishAot=true "${COMMON_PROPS[@]}" -o "$(win_path "$pub_gc")"; then
+    gc_out="$("$pub_gc/ServerGcPub$EXE_SUFFIX" | tr -d '\r')"
+    gc_off="$(DOTNET_gcServer=0 "$pub_gc/ServerGcPub$EXE_SUFFIX" | tr -d '\r')"
+    [[ "$gc_out" == True:* && "$gc_off" == *:False ]]
+    check_true "ilc-flags: PublishAot ServerGarbageCollection toggles GCSettings.IsServerGC" "$?" "got '$gc_out' / '$gc_off'"
+  else
+    echo "FAIL ilc-flags: ServerGcPub publish failed (rc=$pub_rc)"
+    tail -n 30 "$WORK/flags/gc.log" | sed 's/^/     /'
+    fail=$((fail + 1))
+  fi
+
+  # Csharpc.Sdk.targets forwarding via UseCsharpc=true -p:ServerGarbageCollection=true, -p:IlcOrderFile, and -p:UseSystemResourceKeys=true
+  SDK_TARGETS_MSBUILD="$(win_path "$ROOT/src/Csharpc.Sdk/build/Csharpc.Sdk.targets")"
+  mkdir -p "$WORK/flags/sdk-fwd" "$WORK/flags/reskeys"
+  cat > "$WORK/flags/sdk-fwd/SdkFwd.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>
+XML
+  cp "$WORK/flags/order/Program.cs" "$WORK/flags/sdk-fwd/Program.cs"
+  cp "$WORK/flags/order/order.txt" "$WORK/flags/sdk-fwd/order.txt"
+  cat > "$WORK/flags/sdk-fwd/order.txt" <<'TXT'
+SdkFwd_Program__Gamma
+SdkFwd_Program__Alpha
+SdkFwd_Program__Beta
+TXT
+  if "$DOTNET" build "$WORK/flags/sdk-fwd/SdkFwd.csproj" -c Release -r "$RID" \
+      -p:UseCsharpc=true -p:CustomAfterMicrosoftCommonTargets="$SDK_TARGETS_MSBUILD" \
+      -p:CsharpcCompilerPath="$CSHARPC_DLL_MSBUILD" \
+      -p:IlcOrderFile=order.txt \
+      -p:ServerGarbageCollection=true > "$WORK/flags/sdk-fwd.log" 2>&1; then
+    sdk_fwd_out="$("$WORK/flags/sdk-fwd/bin/Release/net11.0/$RID/SdkFwd$EXE_SUFFIX" | tr -d '\r')"
+    [[ "$sdk_fwd_out" == "True:6" ]]
+    check_true "ilc-flags: Csharpc.Sdk forwards -p:IlcOrderFile and -p:ServerGarbageCollection" "$?" "got '$sdk_fwd_out'"
+  else
+    echo "FAIL ilc-flags: Csharpc.Sdk forwarding build failed"
+    tail -n 30 "$WORK/flags/sdk-fwd.log" | sed 's/^/     /'
+    fail=$((fail + 1))
+  fi
+
+  cat > "$WORK/flags/reskeys/ResKeys.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+XML
+  echo 'Console.WriteLine("hi");' > "$WORK/flags/reskeys/Program.cs"
+  ! "$DOTNET" build "$WORK/flags/reskeys/ResKeys.csproj" -c Release -r "$RID" \
+      -p:UseCsharpc=true -p:CustomAfterMicrosoftCommonTargets="$SDK_TARGETS_MSBUILD" \
+      -p:CsharpcCompilerPath="$CSHARPC_DLL_MSBUILD" \
+      -p:UseSystemResourceKeys=true > "$WORK/flags/reskeys-reject.log" 2>&1 \
+    && grep -q "UseSystemResourceKeys=true" "$WORK/flags/reskeys-reject.log"
+  check_true "ilc-flags: Csharpc.Sdk -p:UseSystemResourceKeys=true fails with explicit diagnostic" "$?"
+
+  cat > "$WORK/flags/reject/RejectDesc.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
+  <ItemGroup>
+    <TrimmerRootDescriptor Include="desc.xml" />
+  </ItemGroup>
+</Project>
+XML
+  echo '<linker />' > "$WORK/flags/reject/desc.xml"
+  echo 'Console.WriteLine("hi");' > "$WORK/flags/reject/Program.cs"
+  ! run_publish "$WORK/flags/desc-reject.log" "$WORK/flags/reject/RejectDesc.csproj" -c Release -r "$RID" \
+      -p:PublishAot=true "${COMMON_PROPS[@]}" -o "$(win_path "$WORK/flags/desc-pub")" \
+    && grep -q -- "--descriptor" "$WORK/flags/desc-reject.log" \
+    && grep -q "not supported by csharpc yet" "$WORK/flags/desc-reject.log"
+  check_true "ilc-flags: PublishAot TrimmerRootDescriptor fails with explicit diagnostic" "$?"
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

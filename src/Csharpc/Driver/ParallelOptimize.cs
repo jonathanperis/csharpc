@@ -808,7 +808,7 @@ public static class ParallelOptimize
     /// functions no partition calls any more once their callers inlined them (in a single module,
     /// GlobalDCE dropped them as internal functions).
     /// </summary>
-    private static void SectionPerFunction(LLVMModuleRef m)
+    internal static void SectionPerFunction(LLVMModuleRef m)
     {
         for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
             if (LLVMIsDeclaration(fn) == 0 && LLVMGetSection(fn) is var section && (section == 0 || System.Runtime.InteropServices.Marshal.PtrToStringUTF8(section) is ""))
@@ -873,7 +873,7 @@ public static class ParallelOptimize
     /// functions across partitions while keeping delegates, function pointers, reflection targets,
     /// and distinct stack-trace LSDAs separate.
     /// </summary>
-    private static void EmitAddrsig(LLVMModuleRef m)
+    internal static void EmitAddrsig(LLVMModuleRef m)
     {
         var sb = new StringBuilder();
         sb.Append(".addrsig\n");
