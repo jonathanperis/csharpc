@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Text;
 
 interface ITarget
 {
@@ -24,6 +26,21 @@ interface IImpl : ITarget
 }
 
 interface ISub : IImpl { }
+
+interface ILeft : ITarget
+{
+    static string ITarget.Label() => "left";
+}
+
+interface IRight : ITarget
+{
+    static string ITarget.Label() => "right";
+}
+
+interface IDiamondFixed : ILeft, IRight
+{
+    static string ITarget.Label() => "fixed";
+}
 
 interface IGen<T> { }
 
@@ -82,11 +99,14 @@ class Program
         Console.WriteLine("sameDef=" + (describeBeta.GetGenericMethodDefinition() == describeDef));
         Console.WriteLine("sameClosed=" + (describeBeta == describeDef.MakeGenericMethod(typeof(Beta))));
         Console.WriteLine("subMethod=" + describeDef.MakeGenericMethod(typeof(ISub)).Invoke(null, null));
+        Console.WriteLine("diamondFixed=" + describeDef.MakeGenericMethod(typeof(IDiamondFixed)).Invoke(null, null));
         Console.WriteLine("subType=" + typeof(Gen<>).MakeGenericType(subService.GetGenericArguments()).GetMethod(nameof(Gen<Alpha>.Call))!.Invoke(null, null));
 
         var echoDef = typeof(Box).GetMethod(nameof(Box.Echo))!;
         Console.WriteLine("echoInt=" + echoDef.MakeGenericMethod(typeof(int)).Invoke(null, [42]));
         Console.WriteLine("echoStr=" + echoDef.MakeGenericMethod(typeof(string)).Invoke(null, ["hi"]));
+        Console.WriteLine("echoList=" + echoDef.MakeGenericMethod(typeof(List<int>)).Invoke(null, [new List<int> { 1, 2 }]));
+        Console.WriteLine("echoSb=" + echoDef.MakeGenericMethod(typeof(StringBuilder)).Invoke(null, [new StringBuilder("sb")]));
 
         var instDef = typeof(Box).GetMethod(nameof(Box.InstanceEcho))!;
         Console.WriteLine("instEcho=" + instDef.MakeGenericMethod(typeof(int)).Invoke(new Box(), [7]));

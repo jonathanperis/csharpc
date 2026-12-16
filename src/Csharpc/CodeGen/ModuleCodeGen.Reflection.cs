@@ -470,19 +470,42 @@ public sealed partial class ModuleCodeGen
         {
             foreach (var m in itf.GetMembers().OfType<IMethodSymbol>())
             {
-                if (!m.IsStatic || !m.IsAbstract) continue;
-                var implemented = false;
+                if (!m.IsStatic || (!m.IsAbstract && !m.IsVirtual)) continue;
+                var overrides = new List<(INamedTypeSymbol Owner, IMethodSymbol Method)>();
                 foreach (var cand in candidates)
                 {
-                    if (cand.FindImplementationForInterfaceMember(m) is { IsAbstract: false }
-                        || cand.GetMembers().OfType<IMethodSymbol>().Any(cm => cm.IsStatic && !cm.IsAbstract
-                            && cm.ExplicitInterfaceImplementations.Contains(m, SymbolEqualityComparer.Default)))
+                    foreach (var cm in cand.GetMembers().OfType<IMethodSymbol>())
                     {
-                        implemented = true;
-                        break;
+                        if (cm.IsStatic && cm.ExplicitInterfaceImplementations.Contains(m, SymbolEqualityComparer.Default))
+                            overrides.Add((cand, cm));
                     }
                 }
-                if (!implemented) return true;
+                if (overrides.Count == 0)
+                {
+                    if (m.IsAbstract) return true;
+                    continue;
+                }
+                var mostSpecificCount = 0;
+                IMethodSymbol? chosen = null;
+                foreach (var (owner, cm) in overrides)
+                {
+                    var shadowed = false;
+                    foreach (var (otherOwner, _) in overrides)
+                    {
+                        if (!SymbolEqualityComparer.Default.Equals(owner, otherOwner)
+                            && otherOwner.AllInterfaces.Contains(owner, SymbolEqualityComparer.Default))
+                        {
+                            shadowed = true;
+                            break;
+                        }
+                    }
+                    if (!shadowed)
+                    {
+                        mostSpecificCount++;
+                        chosen = cm;
+                    }
+                }
+                if (mostSpecificCount != 1 || chosen!.IsAbstract) return true;
             }
         }
         return false;
@@ -863,12 +886,19 @@ public sealed partial class ModuleCodeGen
             {
                 if (candidate is not INamedTypeSymbol nc) return true;
                 if (!nc.IsAnonymousType && nc.MetadataName.StartsWith("<", StringComparison.Ordinal)) return false;
-                if (nc.TypeKind == TypeKind.Class && nc.SpecialType == SpecialType.None && !IsUserType(nc) && !IsLibraryException(nc))
+                var mapped = CoreLib.Map(nc);
+                var mc = mapped as INamedTypeSymbol ?? nc;
+                if (mc.TypeKind == TypeKind.Class && mc.SpecialType == SpecialType.None && !IsUserType(mc) && !IsLibraryException(mc))
                 {
-                    var ns = nc.ContainingNamespace?.ToDisplayString() ?? "";
-                    if (ns == "System")
-                        return nc.MetadataName is "Type" or "RuntimeType" or "Delegate" or "MulticastDelegate" or "Array" or "ValueType" or "Enum" or "Exception" or "Attribute";
-                    return ns == "System.Reflection";
+                    var ns = mc.ContainingNamespace?.ToDisplayString() ?? "";
+                    return ns switch
+                    {
+                        "System" => mc.MetadataName is "Type" or "RuntimeType" or "Delegate" or "MulticastDelegate" or "Array" or "ValueType" or "Enum" or "Exception" or "Attribute" or "DBNull",
+                        "System.Reflection" => true,
+                        "System.Threading" => mc.MetadataName is "Thread" or "Lock" or "WaitHandle" or "EventWaitHandle" or "ManualResetEvent" or "AutoResetEvent" or "Mutex" or "Semaphore" or "CancellationTokenSource",
+                        "System.Threading.Tasks" => mc.MetadataName is "Task" or "Task`1",
+                        _ => false,
+                    };
                 }
                 return true;
             }
