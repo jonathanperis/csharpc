@@ -1,0 +1,8 @@
+overloads=Int32|Int32&|String
+ctors=0,1
+prop=Int32,get=True,set=True
+ev=EventHandler,add=True,rem=True
+invoke-int=10
+ctor-prop=42,77
+Int32:5
+ref=12,4

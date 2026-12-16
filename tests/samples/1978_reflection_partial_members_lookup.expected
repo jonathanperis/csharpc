@@ -1,0 +1,7 @@
+Constructor:.ctor,Event:Changed,Field:FieldValue,Method:MethodAlpha,Method:MethodBeta,Method:add_Changed,Method:get_PropertyValue,Method:remove_Changed,Method:set_PropertyValue,Property:PropertyValue
+nested-public=True
+nested-private=True
+nested-missing=True
+by-name-qualified=True
+by-name-missing=True
+vals=10,33,1,6

@@ -1400,6 +1400,7 @@ public sealed partial class FunctionCodeGen
 
     internal LLVMValueRef NewArray(ITypeSymbol elementType, LLVMValueRef length, bool clear = true)
     {
+        if (!_m.IsCanonDependent(elementType)) _m.NoteConstructedSZArray(elementType);
         var elementSize = T.Target.SizeOf(T.Storage(elementType));
         // Arrays of pointer-free value types hold no references: a distinct method table lets the GC skip them.
         var helper = _m.TypeHasNoReferences(elementType)

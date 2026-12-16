@@ -65,7 +65,7 @@ public sealed record CompilerOptions
     public string? ExportsFile { get; set; }
     /// <summary>--order (MSBuild IlcOrderFile): file listing symbol order for the linked binary.</summary>
     public string? OrderFile { get; set; }
-    /// <summary>--descriptor (MSBuild TrimmerRootDescriptor): ILLink descriptor XML paths (explicitly rejected if non-empty).</summary>
+    /// <summary>--descriptor (MSBuild TrimmerRootDescriptor): ILLink descriptor XML paths.</summary>
     public List<string> Descriptors { get; } = [];
     /// <summary>--substitution: standalone ILLink substitution XML paths (explicitly rejected).</summary>
     public List<string> Substitutions { get; } = [];
@@ -197,6 +197,7 @@ public sealed record CompilerOptions
                                  int __managed__Main(int argc, char** argv), linked with the host's objects (--native-library)
           --exportsfile:<file>   Write the exported symbols there (version script / exported-symbols list) and link with it
           --order <file>         Order functions in the output according to a symbol-order file (<IlcOrderFile>)
+          --descriptor <file>    Keep types and members matched by an ILLink XML descriptor (<TrimmerRootDescriptor>)
           --export-unmanaged-entrypoints  List the exports in the exports file (default for a shared library)
           --framework-il <names> Compile these shared-framework assemblies from their IL (comma-separated);
                                  'none' turns off the automatic choice (assemblies the program uses that
@@ -310,6 +311,8 @@ public sealed record CompilerOptions
                 case var _ when a.StartsWith("--exportsfile:", StringComparison.Ordinal): o.ExportsFile = Path.GetFullPath(a["--exportsfile:".Length..]); break;
                 case "--order": o.OrderFile = Path.GetFullPath(Next()); break;
                 case var _ when a.StartsWith("--order:", StringComparison.Ordinal): o.OrderFile = Path.GetFullPath(a["--order:".Length..]); break;
+                case "--descriptor": o.Descriptors.Add(Path.GetFullPath(Next())); break;
+                case var _ when a.StartsWith("--descriptor:", StringComparison.Ordinal): o.Descriptors.Add(Path.GetFullPath(a["--descriptor:".Length..])); break;
                 case "--export-unmanaged-entrypoints": o.ExportUnmanagedEntryPoints = true; break;
                 case "--generateunmanagedentrypoints": o.UnmanagedEntryPointAssemblies.Add(Next()); break;
                 case var _ when a.StartsWith("--generateunmanagedentrypoints:", StringComparison.Ordinal):

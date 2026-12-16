@@ -226,17 +226,20 @@ public sealed class Compiler(CompilerOptions options)
             var exportDynamic = options.ExportUnmanagedEntryPoints ?? (options.NativeLib == NativeLibKind.Shared && options.ExportsFile is null);
             var exportsFile = options.ExportsFile ?? ((options.NativeLib == NativeLibKind.Shared || options.ExportUnmanagedEntryPoints == true || (darwin && (nativeExports.Count > 0 || hostEntrySymbols.Count > 0))) && options.Emit == EmitKind.Exe
                 ? Path.Combine(tempDir!, windows ? "program.def" : "program.exports") : null);
+            var dynamicExports = (exportDynamic ? nativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
+                .Concat(options.NativeLib == NativeLibKind.Shared ? hostEntrySymbols : [])
+                .ToList();
             if (exportsFile is not null)
                 // (A shared library's __managed__Main is exported too, as NativeAOT's targets add it for CustomNativeMain.)
-                toolchain.WriteExportsFile(exportsFile, (exportDynamic ? nativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
-                    .Concat(options.NativeLib == NativeLibKind.Shared ? hostEntrySymbols : []));
+                toolchain.WriteExportsFile(exportsFile, dynamicExports);
             // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
             // PublishAot project, and an executable without exports needs none (on wasm, where exports are refused, an exports
-            // file is not even a linker input).
+            // file is not even a linker input; on Linux/Windows an executable without dynamic exports needs no --export-dynamic).
             var exports = nativeExports.Count > 0 || hostEntrySymbols.Count > 0 || options.NativeLib != NativeLibKind.None;
+            var linkExportsFile = wasm || (options.NativeLib != NativeLibKind.Shared && dynamicExports.Count == 0 && !darwin) ? null : exportsFile;
             var hosting = !exports ? null
                 : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols],
-                    wasm ? null : exportsFile);
+                    linkExportsFile);
             switch (options.Emit)
             {
                 case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;
@@ -498,11 +501,6 @@ public sealed class Compiler(CompilerOptions options)
                 exitCode = Fail($"--descriptor: file '{descriptor}' not found");
                 return null;
             }
-        }
-        if (descriptors.Count > 0)
-        {
-            exitCode = Fail($"--descriptor (TrimmerRootDescriptor, '{Path.GetFileName(descriptors[0])}') is not supported by csharpc yet");
-            return null;
         }
         foreach (var substitution in options.Substitutions)
         {
@@ -768,6 +766,7 @@ public sealed class Compiler(CompilerOptions options)
                 ProjectAnnotations = path => RoslynFrontend.NullableOf(settings.Projects.FirstOrDefault(p => p.Files.Any(f => string.Equals(Path.GetFullPath(f), path, StringComparison.Ordinal)))?.Nullable ?? settings.Nullable).AnnotationsEnabled(),
                 ProgramResources = [.. settings.EmbeddedResources.Select(r => new ProgramResourceData(r.Assembly, r.Name, File.ReadAllBytes(r.Path)))],
                 ProgramAssemblies = mainIl is null ? ProgramAssembly.From(settings, codegenCompilation.AssemblyName ?? "program") : [],
+                DescriptorFiles = [.. descriptors],
                 LinkedShims = linkedShims,
                 GcNursery = options.GcNursery,
                 GcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm,
@@ -775,6 +774,7 @@ public sealed class Compiler(CompilerOptions options)
                 Hosting = new NativeHosting
                 {
                     NativeLib = options.NativeLib != NativeLibKind.None,
+                    ExportUnmanagedEntryPoints = options.ExportUnmanagedEntryPoints == true,
                     SplitInit = options.SplitInit,
                     EntryPointAssemblies = [.. options.UnmanagedEntryPointAssemblies.Select(ParseEntryPointAssembly)],
                 },

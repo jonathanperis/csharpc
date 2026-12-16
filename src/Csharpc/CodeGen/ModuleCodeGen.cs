@@ -205,15 +205,15 @@ public sealed partial class ModuleCodeGen
         if (MainIl is not null && entryPoint is not null) Guard(anchor, () => GetFunction(entryPoint));
         // The module constructors of the IL assemblies (ModuleCodeGen.ModuleInitializers.cs) run before Main.
         Guard(anchor, LowerModuleConstructors);
-        // [UnmanagedCallersOnly(EntryPoint)] exports (ModuleCodeGen.NativeHosting.cs) are roots too.
+        // [UnmanagedCallersOnly(EntryPoint)] exports (ModuleCodeGen.NativeHosting.cs) and XML descriptors (ModuleCodeGen.IlDescriptors.cs) are roots too.
         CollectNativeExports();
+        ApplyIlDescriptors();
 
         DrainWorklists();
 
         // 3. Static initialization + the native entry point.
         Guard(anchor, EmitStaticInitializer);
         Guard(anchor, () => EmitNativeMain(entryPoint, anchor));
-        EmitNativeExports();
         Guard(anchor, EmitCallCatchingHelpers);
         // Type metadata describes every method table, and describing one can create more (and queue
         // their methods): iterate to a fixed point.
@@ -229,8 +229,10 @@ public sealed partial class ModuleCodeGen
         // ends the compile anyway): a survey compile still lists every method it could not lower.
         try
         {
+            EmitNativeExports();
             FinishDynamicTypeNames();
             Timed("finish method tables", FinishMethodTables);
+            FinishIlDescriptors();
             Timed("finish reflection metadata", () => Guard(anchor, FinishReflectionMetadata));
             Guard(anchor, FinishObjectArrayThunks);
             Timed("finish type metadata", () => Guard(anchor, FinishTypeMetadata));
@@ -273,7 +275,7 @@ public sealed partial class ModuleCodeGen
         Timed("runtime exports", EmitRuntimeExports) | Timed("reflection metadata", EmitReflectionMetadata) | Timed("type metadata", EmitTypeMetadata)
         | Timed("box registrations", EmitDeferredBclBoxRegistrations) | Timed("primitive slots", EmitDeferredPrimitiveSlots)
         | Timed("dynamic sites", EmitDynamicSites) | Timed("object-array thunks", EmitObjectArrayThunks) | EmitPInvokeResolver()
-        | Timed("lazy invokers", EmitLazyInvokers);
+        | Timed("lazy invokers", EmitLazyInvokers) | Timed("native exports", EmitNativeExportsRound);
 
     /// <summary>Runs a module-level lowering step, adding its time to <see cref="LoweringStats.Steps"/> (csharpc -v).</summary>
     private bool Timed(string step, Func<bool> action)

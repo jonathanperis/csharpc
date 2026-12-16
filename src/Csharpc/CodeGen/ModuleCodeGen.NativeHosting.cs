@@ -23,6 +23,9 @@ public sealed record NativeHosting
     /// </summary>
     public bool SplitInit { get; init; }
 
+    /// <summary>--export-unmanaged-entrypoints (MSBuild IlcExportUnmanagedEntrypoints): export the root assembly's entry points too.</summary>
+    public bool ExportUnmanagedEntryPoints { get; init; }
+
     /// <summary>--generateunmanagedentrypoints:&lt;assembly&gt;[,HIDDEN] (MSBuild item UnmanagedEntryPointsAssembly), in order.</summary>
     public IReadOnlyList<(string Assembly, bool Hidden)> EntryPointAssemblies { get; init; } = [];
 }
@@ -44,7 +47,17 @@ public sealed partial class ModuleCodeGen
 {
     public NativeHosting Hosting { get; init; } = NativeHosting.None;
 
+    private sealed record CandidateNativeExport(string Name, bool Hidden, IMethodSymbol Method, ITypeSymbol? AssociatedSourceType)
+    {
+        public bool Emitted { get; set; }
+    }
+
     private readonly List<NativeExport> _nativeExports = [];
+    private readonly List<CandidateNativeExport> _candidateNativeExports = [];
+    private readonly Dictionary<string, IMethodSymbol> _activeExportNames = new(StringComparer.Ordinal);
+    private readonly HashSet<ITypeSymbol> _metadataUsedTypes = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ITypeSymbol> _constructedSZArrays = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IArrayTypeSymbol> _constructedMdArrays = new(SymbolEqualityComparer.Default);
 
     /// <summary>The exports of this program (Driver: kept through runtime LTO and the linker, listed in the exports file).</summary>
     public IReadOnlyList<NativeExport> NativeExports => _nativeExports;
@@ -53,7 +66,7 @@ public sealed partial class ModuleCodeGen
     private LoweredFunction _runtimeInit;
 
     /// <summary>The initialization runs on its own (guarded) rather than at the top of <c>main</c>.</summary>
-    private bool SeparateRuntimeInit => Hosting.NativeLib || Hosting.SplitInit || _nativeExports.Count > 0;
+    private bool SeparateRuntimeInit => Hosting.NativeLib || Hosting.SplitInit || _nativeExports.Count > 0 || _candidateNativeExports.Count > 0;
 
     /// <summary>The program's entry symbol: <c>main</c>, or <c>__managed__Main</c> under --splitinit (NativeAOT's name).</summary>
     public const string ManagedMainSymbol = "__managed__Main";
@@ -79,53 +92,93 @@ public sealed partial class ModuleCodeGen
     /// <summary>The program's root assembly: a library's input module, whose entry points ILC always generates.</summary>
     private string RootAssemblyName => MainIl?.Name ?? Compilation.AssemblyName ?? ProgramAssemblies.FirstOrDefault(a => a.IsRoot)?.Name ?? "";
 
-    private static string? EntryPointName(IMethodSymbol method) =>
-        method.GetAttributes().FirstOrDefault(a => a.AttributeClass is { Name: "UnmanagedCallersOnlyAttribute" } c
-                && c.ContainingNamespace?.ToDisplayString() == "System.Runtime.InteropServices")
-            ?.NamedArguments.FirstOrDefault(n => n.Key == "EntryPoint").Value.Value as string;
+    internal void NoteMetadataUsed(ITypeSymbol type)
+    {
+        type = NormalizeAssociatedType(type);
+        _metadataUsedTypes.Add(type);
+        if (type is INamedTypeSymbol nt && CoreLib.TryMap(nt) is { } mapped && !SymbolEqualityComparer.Default.Equals(mapped, nt))
+            _metadataUsedTypes.Add(NormalizeAssociatedType(mapped));
+    }
+
+    internal void NoteConstructedSZArray(ITypeSymbol elementType)
+    {
+        elementType = NormalizeAssociatedType(elementType);
+        _constructedSZArrays.Add(elementType);
+        if (elementType is INamedTypeSymbol nt && CoreLib.TryMap(nt) is { } mapped && !SymbolEqualityComparer.Default.Equals(mapped, nt))
+            _constructedSZArrays.Add(NormalizeAssociatedType(mapped));
+    }
+
+    internal void NoteConstructedMdArray(IArrayTypeSymbol arrayType)
+    {
+        _constructedMdArrays.Add(arrayType);
+        NoteMetadataUsed(arrayType.ElementType);
+    }
+
+    private static ITypeSymbol NormalizeAssociatedType(ITypeSymbol type) =>
+        type is INamedTypeSymbol { IsUnboundGenericType: true } unbound ? unbound.OriginalDefinition : type;
+
+    private static (string? EntryPoint, ITypeSymbol? AssociatedSourceType) UnmanagedCallersOnlyArgs(IMethodSymbol method)
+    {
+        var attribute = method.GetAttributes().FirstOrDefault(a => a.AttributeClass is { Name: "UnmanagedCallersOnlyAttribute" } c
+            && c.ContainingNamespace?.ToDisplayString() == "System.Runtime.InteropServices");
+        if (attribute is null) return (null, null);
+        string? entryPoint = null;
+        ITypeSymbol? associatedSourceType = null;
+        foreach (var arg in attribute.NamedArguments)
+        {
+            if (arg.Key == "EntryPoint") entryPoint = arg.Value.Value as string;
+            else if (arg.Key == "AssociatedSourceType") associatedSourceType = arg.Value.Value as ITypeSymbol;
+        }
+        return (entryPoint, associatedSourceType);
+    }
 
     /// <summary>
     /// Finds the exports (ILC's UnmanagedEntryPointsRootProvider): every [UnmanagedCallersOnly] method with an EntryPoint in the
-    /// assemblies named by --generateunmanagedentrypoints, and in the program's own assembly when it is a library. Each is
-    /// a root: lowered even when nothing in the program calls it.
+    /// assemblies named by --generateunmanagedentrypoints, and in the program's own assembly when it is a library or
+    /// --export-unmanaged-entrypoints is set. Unconditional exports are lowered immediately; conditional ones (with
+    /// AssociatedSourceType) activate as their source types become constructed or metadata-used during lowering.
     /// </summary>
     private void CollectNativeExports()
     {
         Dictionary<string, bool> assemblies = new(StringComparer.OrdinalIgnoreCase);
-        if (Hosting.NativeLib) assemblies[RootAssemblyName] = false;
+        if (Hosting.NativeLib || Hosting.ExportUnmanagedEntryPoints) assemblies[RootAssemblyName] = false;
         foreach (var (name, hidden) in Hosting.EntryPointAssemblies)
             assemblies[name] = assemblies.TryGetValue(name, out var before) ? before && hidden : hidden;
         if (assemblies.Count == 0) return;
 
-        List<IMethodSymbol> candidates = [];
+        List<(IMethodSymbol Method, string Name, ITypeSymbol? AssociatedSourceType)> found = [];
         foreach (var type in _userTypes)
             if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, Compilation.Assembly) && !CoreLib.IsCoreLib(type))
-                candidates.AddRange(type.GetMembers().OfType<IMethodSymbol>().Where(m => EntryPointName(m) is not null));
+                ScanType(type);
         foreach (var assembly in Il.Assemblies)
             if (!assembly.IsCoreLib && assemblies.ContainsKey(assembly.Name))
                 foreach (var type in AllTypes(assembly.Symbol.GlobalNamespace))
                     if (!IsShadowedIlType(type))
-                        candidates.AddRange(type.GetMembers().OfType<IMethodSymbol>().Where(m => EntryPointName(m) is not null));
+                        ScanType(type);
 
-        Dictionary<string, IMethodSymbol> byName = new(StringComparer.Ordinal);
-        foreach (var method in candidates)
+        foreach (var (method, name, associatedSourceType) in found)
         {
             if (!assemblies.TryGetValue(ExportAssemblyName(method), out var hidden)) continue;
-            var name = EntryPointName(method)!;
             Guard(method, () =>
             {
                 if (!method.IsStatic || method.IsGenericMethod || TypeSubstitution.IsGenericContext(method.ContainingType))
                     throw new CompileError("CSLLVM0011", $"[UnmanagedCallersOnly(EntryPoint = \"{name}\")] '{method.ToDisplayString()}' must be a static, non-generic method of a non-generic type", method.Locations.FirstOrDefault());
                 if (name.Length == 0 || name.Any(c => c is '\0' or ' ' or '\t' or '\n' or '\r'))
                     throw new CompileError("CSLLVM0011", $"[UnmanagedCallersOnly(EntryPoint = \"{name}\")] '{method.ToDisplayString()}': not a valid symbol name", method.Locations.FirstOrDefault());
-                if (byName.TryGetValue(name, out var first))
-                    throw new CompileError("CSLLVM0011", $"two [UnmanagedCallersOnly] methods export the symbol '{name}': '{first.ToDisplayString()}' and '{method.ToDisplayString()}'", method.Locations.FirstOrDefault());
-                byName[name] = method;
-                _nativeExports.Add(new NativeExport(name, hidden, method));
-                GetFunction(method);
+                var candidate = new CandidateNativeExport(name, hidden, method, associatedSourceType);
+                _candidateNativeExports.Add(candidate);
+                if (associatedSourceType is null) ActivateExport(candidate);
             });
         }
 
+        void ScanType(INamedTypeSymbol type)
+        {
+            foreach (var member in type.GetMembers())
+            {
+                if (member is IMethodSymbol method && UnmanagedCallersOnlyArgs(method) is ({ } entryPoint, var associatedSourceType))
+                    found.Add((method, entryPoint, associatedSourceType));
+            }
+        }
         static IEnumerable<INamedTypeSymbol> AllTypes(INamespaceSymbol ns)
         {
             foreach (var member in ns.GetMembers())
@@ -137,6 +190,130 @@ public sealed partial class ModuleCodeGen
             yield return type;
             foreach (var inner in type.GetTypeMembers()) foreach (var t in Nested(inner)) yield return t;
         }
+    }
+
+    /// <summary>Activates conditional [UnmanagedCallersOnly(AssociatedSourceType = ...)] exports whose source type is active.</summary>
+    private bool EmitNativeExportsRound()
+    {
+        bool added = false;
+        foreach (var candidate in _candidateNativeExports)
+        {
+            if (candidate.Emitted || candidate.AssociatedSourceType is null) continue;
+            if (!IsAssociatedSourceTypeActive(candidate.AssociatedSourceType)) continue;
+            Guard(candidate.Method, () =>
+            {
+                ActivateExport(candidate);
+                added = true;
+            });
+        }
+        return added;
+    }
+
+    private void ActivateExport(CandidateNativeExport candidate)
+    {
+        candidate.Emitted = true;
+        if (_activeExportNames.TryGetValue(candidate.Name, out var first))
+            throw new CompileError("CSLLVM0011", $"two [UnmanagedCallersOnly] methods export the symbol '{candidate.Name}': '{first.ToDisplayString()}' and '{candidate.Method.ToDisplayString()}'", candidate.Method.Locations.FirstOrDefault());
+        _activeExportNames[candidate.Name] = candidate.Method;
+        _nativeExports.Add(new NativeExport(candidate.Name, candidate.Hidden, candidate.Method));
+        GetFunction(candidate.Method);
+    }
+
+    private bool IsAssociatedSourceTypeActive(ITypeSymbol associatedType)
+    {
+        if (associatedType.TypeKind == TypeKind.Error) return false;
+        ITypeSymbol current = associatedType;
+        bool unwrapped = false;
+        while (current is IArrayTypeSymbol array && (!array.IsSZArray || !array.ElementType.IsValueType))
+        {
+            current = array.ElementType;
+            unwrapped = true;
+        }
+        if (current is IArrayTypeSymbol szValueArray)
+        {
+            var elem = NormalizeAssociatedType(szValueArray.ElementType);
+            return _constructedSZArrays.Contains(elem)
+                || (elem is INamedTypeSymbol elemNamed && CoreLib.TryMap(elemNamed) is { } mappedElem && _constructedSZArrays.Contains(NormalizeAssociatedType(mappedElem)))
+                || (unwrapped && IsMetadataUsed(szValueArray));
+        }
+        return IsTypeTargetActive(current, unwrapped);
+    }
+
+    private bool IsMetadataUsed(ITypeSymbol type)
+    {
+        type = NormalizeAssociatedType(type);
+        if (_metadataUsedTypes.Contains(type) || (_reflectionEntries.TryGetValue(type, out var entry) && entry.Described != 0))
+            return true;
+        if (type is INamedTypeSymbol nt && CoreLib.TryMap(nt) is { } mapped)
+        {
+            var mappedNorm = NormalizeAssociatedType(mapped);
+            if (_metadataUsedTypes.Contains(mappedNorm) || (_reflectionEntries.TryGetValue(mappedNorm, out var mappedEntry) && mappedEntry.Described != 0))
+                return true;
+        }
+        return false;
+    }
+
+    private bool IsTypeTargetActive(ITypeSymbol target, bool allowMetadataForClass)
+    {
+        target = NormalizeAssociatedType(target);
+        if (target is not INamedTypeSymbol named) return allowMetadataForClass && IsMetadataUsed(target);
+
+        if (named.IsGenericType && SymbolEqualityComparer.Default.Equals(named, named.OriginalDefinition) && TypeSubstitution.IsOpen(named))
+        {
+            if (IsMetadataUsed(named)) return true;
+            foreach (var candidate in _metadataUsedTypes)
+                if (candidate is INamedTypeSymbol cn && SymbolEqualityComparer.Default.Equals(cn.OriginalDefinition, named) && IsTypeTargetActive(cn, allowMetadataForClass))
+                    return true;
+            foreach (var (t, layout) in _layouts)
+                if (IsConstructed(layout) && DerivesFromGenericDef(t, named))
+                    return true;
+            foreach (var (s, _) in _structs)
+                if (SymbolEqualityComparer.Default.Equals(s.OriginalDefinition, named) && IsStructActive(s))
+                    return true;
+            return false;
+        }
+
+        if (named.TypeKind == TypeKind.Enum || named.IsValueType)
+            return IsStructActive(named);
+
+        if (named.TypeKind == TypeKind.Interface || named.IsStatic)
+            return allowMetadataForClass && IsMetadataUsed(named);
+
+        if (allowMetadataForClass && IsMetadataUsed(named)) return true;
+        return IsClassConstructedOrDerived(named);
+    }
+
+    private bool IsStructActive(INamedTypeSymbol s)
+    {
+        if (IsMetadataUsed(s)) return true;
+        if (HasConstructedStruct(s)) return true;
+        if (CoreLib.TryMap(s) is INamedTypeSymbol mapped && HasConstructedStruct(mapped)) return true;
+        if (s.SpecialType != SpecialType.None && _globals.ContainsKey($"csrt_Boxed_{s.MetadataName}_MT")) return true;
+        return false;
+
+        bool HasConstructedStruct(INamedTypeSymbol target) =>
+            _structs.TryGetValue(target, out var layout) && !layout.MethodTable.IsNull && _constructedMethodTables.Contains(layout.MethodTable.Handle);
+    }
+
+    private bool IsClassConstructedOrDerived(INamedTypeSymbol target)
+    {
+        var mapped = CoreLib.TryMap(target);
+        foreach (var (t, layout) in _layouts)
+        {
+            if (!IsConstructed(layout)) continue;
+            for (INamedTypeSymbol? c = t; c is not null; c = c.BaseType)
+                if (SymbolEqualityComparer.Default.Equals(c, target)
+                    || (mapped is not null && SymbolEqualityComparer.Default.Equals(c, mapped)))
+                    return true;
+        }
+        return false;
+    }
+
+    private static bool DerivesFromGenericDef(INamedTypeSymbol t, INamedTypeSymbol openDef)
+    {
+        for (INamedTypeSymbol? c = t; c is not null; c = c.BaseType)
+            if (SymbolEqualityComparer.Default.Equals(c.OriginalDefinition, openDef)) return true;
+        return false;
     }
 
     /// <summary>

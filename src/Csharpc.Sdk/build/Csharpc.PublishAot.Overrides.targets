@@ -137,7 +137,7 @@
     writing $(NativeBinary).
   -->
   <Target Name="LinkNative"
-          Inputs="@(IlcCompileInput);@(IlcReference);@(IlcSatelliteAssembly);@(RdXmlFile);$(IlcOrderFile);%(ManagedBinary.IlcRspFile);$(_CsharpcPublishAotRspFile);$(_CsharpcPublishAotLinkRspFile);@(NativeLibrary);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
+          Inputs="@(IlcCompileInput);@(IlcReference);@(IlcSatelliteAssembly);@(RdXmlFile);@(TrimmerRootDescriptor);$(IlcOrderFile);%(ManagedBinary.IlcRspFile);$(_CsharpcPublishAotRspFile);$(_CsharpcPublishAotLinkRspFile);@(NativeLibrary);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
           Outputs="$(NativeBinary)"
           DependsOnTargets="$(LinkNativeDependsOn)"
           Condition="'$(_CsharpcPublishAotActive)' == 'true'">
