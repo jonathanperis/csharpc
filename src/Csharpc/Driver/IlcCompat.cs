@@ -490,7 +490,10 @@ public static class IlcCompat
                         mode = args[++i];
                     }
                     if (mode is null || mode.Equals("frames", StringComparison.OrdinalIgnoreCase) || mode.Equals("lines", StringComparison.OrdinalIgnoreCase))
+                    {
                         o.StackTraces = true;
+                        o.StackTraceLines = !string.Equals(mode, "frames", StringComparison.OrdinalIgnoreCase);
+                    }
                     else if (mode.Equals("none", StringComparison.OrdinalIgnoreCase))
                         o.StackTraces = false;
                     else
@@ -504,6 +507,7 @@ public static class IlcCompat
                 case "--stack-traces":
                     RejectValue();
                     o.StackTraces = true;
+                    o.StackTraceLines = true;
                     break;
                 case "--nativelib":
                     o.NativeLib = inlineVal?.ToLowerInvariant() switch

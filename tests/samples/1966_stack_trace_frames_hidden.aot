@@ -1,0 +1,1 @@
+NativeAOT reports OFFSET_UNKNOWN (-1) for IL offsets, 0 for captured column numbers, and "<offset unknown>" for out-of-range StackFrame.ToString() instead of JIT's "<null>".

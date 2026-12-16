@@ -4,6 +4,7 @@
 #nullable disable
 using System;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace CsharpcCoreLib
@@ -210,8 +211,19 @@ namespace CsharpcCoreLib
             }
         }
 
-        public static string StackTrace =>
-            throw new NotSupportedException("Environment.StackTrace (the current call stack as text) is not supported by csharpc yet.");
+        [DllImport("__Internal", EntryPoint = "csrt_trace_capture")]
+        private static extern int CaptureStack(int skip, int needFileInfo, int skipSelf, int maxFrames, out nint frames);
+
+        public static string StackTrace
+        {
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            get
+            {
+                int count = CaptureStack(0, 1, 0, 0, out nint raw);
+                if (count < 0) throw new NotSupportedException("Environment.StackTrace is not supported by csharpc yet on this platform.");
+                return StackTraceImpl.FormatEnvironmentStackTrace(raw, count);
+            }
+        }
     }
 
     /// <summary>
@@ -370,8 +382,37 @@ namespace CsharpcCoreLib
         public bool IsDefaultAppDomain() => true;
         public object GetData(string name) => AppContext.GetData(name);
 
-        // csharpc raises no first-chance notifications yet: handlers are kept but never called.
-        public event EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> FirstChanceException { add { } remove { } }
+        private static readonly object s_firstChanceLock = new object();
+        private static EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> s_firstChance;
+
+        [DllImport("__Internal", EntryPoint = "csrt_first_chance_exception_register")]
+        private static extern void FirstChanceExceptionRegister();
+
+        public event EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> FirstChanceException
+        {
+            add
+            {
+                lock (s_firstChanceLock)
+                    s_firstChance = (EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs>)Delegate.Combine(s_firstChance, value);
+                FirstChanceExceptionRegister();
+            }
+            remove
+            {
+                lock (s_firstChanceLock)
+                    s_firstChance = (EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs>)Delegate.Remove(s_firstChance, value);
+            }
+        }
+
+        [RuntimeExport("csrt_first_chance_exception_raise", "csrt_first_chance_exception_register")]
+        internal static void RaiseFirstChanceException(object exception)
+        {
+            EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> handlers;
+            lock (s_firstChanceLock) handlers = s_firstChance;
+            if (handlers == null) return;
+            // Exceptions escaping a FirstChanceException handler are ignored while unwinding proceeds.
+            try { handlers(CurrentDomain, new System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs((Exception)exception)); }
+            catch (Exception) { }
+        }
 
         // Assemblies are compiled in, so nothing is ever resolved at run time (as under NativeAOT): the handlers are kept and
         // never raised, and Load finds only what Assembly.Load does.

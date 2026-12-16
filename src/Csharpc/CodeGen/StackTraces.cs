@@ -14,6 +14,11 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace Csharpc.CodeGen;
 
+partial class ModuleCodeGen
+{
+    public bool TrimmedReflection { get; init; }
+}
+
 /// <summary>
 /// Stack-trace metadata (docs/adr/0012-stack-traces.md): what <c>Exception.StackTrace</c> prints for
 /// each call site of the program's own code — the method, formatted like .NET's
@@ -34,20 +39,24 @@ public sealed class StackTraceInfo
     /// <summary>Non-hidden sequence points of every method, by PDB document; sorted by start.</summary>
     private readonly Dictionary<string, List<SequencePointSpan>> _points = new(StringComparer.Ordinal);
     /// <summary>Compiler-generated methods (lambdas, local functions), by document; sorted by first sequence point.</summary>
-    private readonly Dictionary<string, List<(SequencePointSpan First, string Name, FrameFlags Flags)>> _synthesized = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<(SequencePointSpan First, string Name, FrameFlags Flags, (string Name, string Type) Dmi)>> _synthesized = new(StringComparer.Ordinal);
     private readonly List<string> _methods = [];
+    private readonly List<(string Name, string Type, string Assembly)> _dmi = [];
     private readonly Dictionary<string, int> _methodIndex = new(StringComparer.Ordinal);
     private readonly List<string> _files = [];
     private readonly Dictionary<string, int> _fileIndex = new(StringComparer.Ordinal);
     private readonly List<(int Method, int File, int Line)> _sites = [];
     private readonly Dictionary<(int, int, int), int> _siteIndex = [];
     private readonly Dictionary<ISymbol, int> _frameOf = new(SymbolEqualityComparer.Default);
+    private int _envStackTraceFrame = -1;
 
     /// <summary>Release configuration (optimized IL): where CoreCLR reports some frames depends on it.</summary>
     public bool Release { get; }
 
     /// <summary>Frames print " in file:line N" (the build writes a PDB).</summary>
     private readonly bool _lines;
+    /// <summary>Include parameter names in formatted signatures (CoreCLR keeps them; NativeAOT / --ilc omits them).</summary>
+    private readonly bool _parameterNames;
 
     /// <summary>csc's /pathmap: "from=to" pairs separated by commas (a literal comma or '=' is doubled).</summary>
     private static System.Collections.Immutable.ImmutableArray<KeyValuePair<string, string>> ParsePathMap(string? pathMap)
@@ -76,11 +85,12 @@ public sealed class StackTraceInfo
     /// <param name="program">The user's program before csharpc's own rewrites (and with its corelib).</param>
     /// <param name="symbols">How .NET's build would compile it: optimized IL has other sequence points (and
     /// names), no PDB means frames without " in file:line N", PathMap rewrites the document paths.</param>
-    public StackTraceInfo(CSharpCompilation program, DebugSymbolSettings symbols)
+    public StackTraceInfo(CSharpCompilation program, DebugSymbolSettings symbols, bool lines = true, bool parameterNames = true)
     {
         Release = symbols.Optimize;
         _packagePdbs = symbols.PackagePdbs;
-        _lines = symbols.HasPdb;
+        _lines = lines && symbols.HasPdb;
+        _parameterNames = parameterNames;
         var baseDirectory = program.SyntaxTrees.Select(t => t.FilePath).FirstOrDefault(Path.IsPathRooted) is { } first
             ? Path.GetDirectoryName(first) : null;
         // What csc does in `dotnet build`: #line paths are resolved against the file containing them,
@@ -164,12 +174,14 @@ public sealed class StackTraceInfo
     /// non-hidden sequence point at or before the frame's IL offset. Without a PDB, frames have no location.
     /// The libraries next to it are frames too, with lines where their PDB was copied beside them.
     /// </summary>
-    public StackTraceInfo(Frontend.Il.IlAssembly program)
+    public StackTraceInfo(Frontend.Il.IlAssembly program, bool lines = true, bool parameterNames = true)
     {
         _resolver = new SourceFileResolver([], null);
         _mainIl = program;
         Release = !DisablesOptimizations(program.Reader);
-        _lines = HasPdb = Module(program).HasPdb;
+        _parameterNames = parameterNames;
+        HasPdb = Module(program).HasPdb;
+        _lines = lines && HasPdb;
     }
 
     private IlModule Module(Frontend.Il.IlAssembly assembly)
@@ -307,11 +319,30 @@ public sealed class StackTraceInfo
         var module = Module(owner);
         var token = method.OriginalDefinition.MetadataToken;
         if (module.Frames.TryGetValue(token, out var known)) return known;
-        var (name, flags) = FormatIlFrame(module, MetadataTokens.MethodDefinitionHandle(token & 0xFFFFFF));
-        var frame = module.Frames[token] = Intern(_methods, _methodIndex, name, flags);
+        var handle = MetadataTokens.MethodDefinitionHandle(token & 0xFFFFFF);
+        var (name, flags) = FormatIlFrame(module, handle, _parameterNames);
+        var (dmiName, dmiType) = IlDmiOf(module.Metadata, handle);
+        var asm = method.ContainingAssembly?.Identity.GetDisplayName() ?? owner.Symbol.Identity.GetDisplayName();
+        var frame = module.Frames[token] = Intern(_methods, _methodIndex, name, flags, (dmiName, dmiType, asm));
         _ilFrameOrigins.Add((frame, owner, token & 0xFFFFFF));
         _originOf[frame] = (owner, token & 0xFFFFFF);
         return frame;
+    }
+
+    internal int? CoreLibFrameOf(ModuleCodeGen module, IMethodSymbol method)
+    {
+        if (method.MetadataName != "get_StackTrace" || method.Parameters.Length != 0) return null;
+        var type = method.ContainingType;
+        var ns = type.ContainingNamespace?.ToDisplayString();
+        var isCoreLib = module.Il.OwnerOf(method)?.IsCoreLib == true
+            || type.DeclaringSyntaxReferences.Any(r => Frontend.RoslynFrontend.IsCoreLibTree(r.SyntaxTree));
+        if (!isCoreLib) return null;
+        if (!(type.MetadataName == "Environment" && ns == "System")
+            && !(type.MetadataName == "EnvironmentVersionMembers" && ns == "CsharpcCoreLib"))
+            return null;
+        if (_envStackTraceFrame >= 0) return _envStackTraceFrame;
+        var asm = module.Compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly.Identity.GetDisplayName();
+        return _envStackTraceFrame = Intern(_methods, _methodIndex, "System.Environment.get_StackTrace()", FrameFlags.None, ("get_StackTrace", "System.Environment", asm));
     }
 
     private readonly Dictionary<int, (Frontend.Il.IlAssembly Owner, int Rid)> _originOf = [];
@@ -324,7 +355,7 @@ public sealed class StackTraceInfo
     public int TailCallFrame(int frame)
     {
         if (_tailCallFrames.TryGetValue(frame, out var known)) return known;
-        var tail = Intern(_methods, _methodIndex, _methods[frame], _methodFlags.GetValueOrDefault(frame) | FrameFlags.TailCall);
+        var tail = Intern(_methods, _methodIndex, _methods[frame], _methodFlags.GetValueOrDefault(frame) | FrameFlags.TailCall, _dmi[frame]);
         if (_originOf.TryGetValue(frame, out var origin)) _ilFrameOrigins.Add((tail, origin.Owner, origin.Rid));
         return _tailCallFrames[frame] = tail;
     }
@@ -360,7 +391,7 @@ public sealed class StackTraceInfo
             if (owner.IsCoreLib || owner.Name == "CsharpcUpstream")
             {
                 if (coreLib is null || !File.Exists(coreLib)) continue;
-                coreLibByText ??= FrameTextIndex(coreLib);
+                coreLibByText ??= FrameTextIndex(coreLib, _parameterNames);
                 if (!coreLibByText.TryGetValue(_methods[frame], out var matches)) continue;
                 (path, rids) = (coreLib, matches);
             }
@@ -390,7 +421,7 @@ public sealed class StackTraceInfo
     }
 
     /// <summary>Frame text → method RIDs of an assembly (several where a state machine's MoveNext prints as its kickoff method).</summary>
-    private static Dictionary<string, List<int>> FrameTextIndex(string path)
+    private static Dictionary<string, List<int>> FrameTextIndex(string path, bool parameterNames)
     {
         var index = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         using var pe = new PEReader(File.OpenRead(path));
@@ -398,7 +429,7 @@ public sealed class StackTraceInfo
         foreach (var handle in module.Metadata.MethodDefinitions)
         {
             string name;
-            try { name = FormatIlFrame(module, handle).Name; }
+            try { name = FormatIlFrame(module, handle, parameterNames).Name; }
             catch (BadImageFormatException) { continue; }
             if (!index.TryGetValue(name, out var list)) index[name] = list = [];
             list.Add(MetadataTokens.GetRowNumber(handle));
@@ -406,11 +437,11 @@ public sealed class StackTraceInfo
         return index;
     }
 
-    private static (string Name, FrameFlags Flags) FormatIlFrame(IlModule module, MethodDefinitionHandle handle)
+    private static (string Name, FrameFlags Flags) FormatIlFrame(IlModule module, MethodDefinitionHandle handle, bool parameterNames = true)
     {
         var md = module.Metadata;
         var (named, suffix, flags) = ResolveFrame(md, handle, () => module.StateMachines ??= StateMachinesOf(md));
-        return (FormatMethod(md, named) + suffix, flags);
+        return (FormatMethod(md, named, parameterNames) + suffix, flags);
     }
 
     /// <summary>
@@ -502,7 +533,7 @@ public sealed class StackTraceInfo
     {
         string? file = null;
         var line = 0;
-        if (Module(owner).Points.TryGetValue(method.OriginalDefinition.MetadataToken, out var points))
+        if (_lines && frame != _envStackTraceFrame && Module(owner).Points.TryGetValue(method.OriginalDefinition.MetadataToken, out var points))
             foreach (var (offset, document, startLine) in points)
             {
                 if (offset > ilOffset) break;
@@ -515,16 +546,18 @@ public sealed class StackTraceInfo
     }
 
     /// <summary>
-    /// Whether a program given as IL may turn an exception into text: it names an exception type or
-    /// System.Diagnostics.StackTrace (catch clauses, `new`, ToString, StackTrace all do).
+    /// Whether a program given as IL may turn an exception into text or inspect live stack frames / Environment.StackTrace.
     /// </summary>
     public static bool IlMayObserve(MetadataReader md)
     {
         foreach (var handle in md.TypeReferences)
         {
             var name = md.GetString(md.GetTypeReference(handle).Name);
-            if (name.EndsWith("Exception", StringComparison.Ordinal) || name == "StackTrace") return true;
+            if (name.EndsWith("Exception", StringComparison.Ordinal) || name is "StackTrace" or "StackFrame" or "DiagnosticMethodInfo") return true;
         }
+        foreach (var handle in md.MemberReferences)
+            if (md.GetString(md.GetMemberReference(handle).Name) == "get_StackTrace")
+                return true;
         return false;
     }
 
@@ -535,9 +568,8 @@ public sealed class StackTraceInfo
     /// <summary>
     /// The first place where the program turns an exception into text (<c>ToString()</c>, string
     /// interpolation or concatenation, passing it as <c>object</c>, e.g. to Console.WriteLine) or
-    /// reads <c>StackTrace</c> or <c>Source</c>; null when it never does. Stack traces cost code size (a landing pad per
-    /// call site), so only such programs record them. Exceptions that only ever reach the
-    /// unhandled-exception report (stderr) are not looked for.
+    /// reads <c>StackTrace</c>, <c>StackFrame</c>, <c>DiagnosticMethodInfo</c>, <c>Environment.StackTrace</c>, or <c>Source</c>; null when it never does.
+    /// Stack traces cost code size (a landing pad per call site), so only such programs record them.
     /// </summary>
     public static Location? FindObservation(CSharpCompilation compilation)
     {
@@ -546,6 +578,7 @@ public sealed class StackTraceInfo
             if (RoslynFrontend.IsCoreLibTree(tree)) continue;
             var text = tree.GetText().ToString();
             if (!text.Contains("StackTrace", StringComparison.Ordinal) && !text.Contains("Exception", StringComparison.Ordinal)
+                && !text.Contains("StackFrame", StringComparison.Ordinal) && !text.Contains("DiagnosticMethodInfo", StringComparison.Ordinal)
                 && !text.Contains("catch", StringComparison.Ordinal) && !text.Contains("Source", StringComparison.Ordinal))
                 continue;
             SemanticModel? model = null;
@@ -554,13 +587,29 @@ public sealed class StackTraceInfo
                 model ??= compilation.GetSemanticModel(tree);
                 return DerivesFromException(model.GetTypeInfo(expression).Type);
             }
+            bool IsEnvironment(ExpressionSyntax expression)
+            {
+                model ??= compilation.GetSemanticModel(tree);
+                return model.GetSymbolInfo(expression).Symbol is INamedTypeSymbol { MetadataName: "Environment", ContainingNamespace: var ns }
+                    && ns?.ToDisplayString() == "System";
+            }
+            bool IsStackFrameOrDmi(IdentifierNameSyntax identifier)
+            {
+                model ??= compilation.GetSemanticModel(tree);
+                var symbol = model.GetSymbolInfo(identifier).Symbol;
+                var type = symbol as INamedTypeSymbol ?? symbol?.ContainingType;
+                return type is { MetadataName: "StackFrame" or "DiagnosticMethodInfo", ContainingNamespace: var ns }
+                    && ns?.ToDisplayString() == "System.Diagnostics";
+            }
             foreach (var node in tree.GetRoot().DescendantNodes())
             {
                 var found = node switch
                 {
                     // Exception.Source tells a thrown exception ("<unknown>", as NativeAOT has it) from one never thrown
                     // (null) by the frames recorded when it was thrown; without them a thrown one read as never thrown (#104).
-                    MemberAccessExpressionSyntax { Name.Identifier.ValueText: "StackTrace" or "ToString" or "Source" } access => IsException(access.Expression),
+                    MemberAccessExpressionSyntax { Name.Identifier.ValueText: "StackTrace" } access => IsException(access.Expression) || IsEnvironment(access.Expression),
+                    MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ToString" or "Source" } access => IsException(access.Expression),
+                    IdentifierNameSyntax { Identifier.ValueText: "StackFrame" or "DiagnosticMethodInfo" } id => IsStackFrameOrDmi(id),
                     // ExceptionDispatchInfo.SetRemoteStackTrace refuses an exception that was already thrown, which it can tell only from
                     // the frames recorded when it was thrown.
                     MemberAccessExpressionSyntax { Name.Identifier.ValueText: "SetRemoteStackTrace" } => true,
@@ -612,21 +661,37 @@ public sealed class StackTraceInfo
             && !syntax.HasAnnotation(MethodGroupRewriter.Synthesized))
         {
             var kind = Coroutines.KindOf(definition);
-            var (name, flags) = definition.MethodKind is MethodKind.AnonymousFunction or MethodKind.LocalFunction
-                ? SynthesizedName(syntax)
-                : (FormatMethod(definition), SourceFlags(definition, kind));
+            var asm = definition.ContainingAssembly?.Identity.GetDisplayName() ?? "";
+            string? name;
+            FrameFlags flags;
+            (string Name, string Type) dmi;
+            if (definition.MethodKind is MethodKind.AnonymousFunction or MethodKind.LocalFunction)
+            {
+                (name, flags, dmi) = SynthesizedName(syntax);
+                if (dmi.Name.Length == 0)
+                    dmi = (definition.MetadataName.Length > 0 ? definition.MetadataName : "<lambda>", DmiTypeName(definition.ContainingType));
+            }
+            else
+            {
+                name = FormatMethod(definition, _parameterNames);
+                flags = SourceFlags(definition, kind);
+                dmi = (definition.MetadataName, DmiTypeName(definition.ContainingType));
+            }
             if (name is not null)
             {
                 // (A lambda's or local function's name is the state machine's frame already.)
                 if (kind is CoroutineKind.Iterator or CoroutineKind.AsyncIterator && definition.MethodKind is not (MethodKind.AnonymousFunction or MethodKind.LocalFunction))
                     name += "+MoveNext()";
-                frame = Intern(_methods, _methodIndex, name, flags);
+                frame = Intern(_methods, _methodIndex, name, flags, (dmi.Name, dmi.Type, asm));
             }
         }
         else if (syntax is null && definition.MethodKind == MethodKind.Constructor && definition.IsImplicitlyDeclared
                  && definition.ContainingType.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } typeSyntax
                  && !RoslynFrontend.IsCoreLibTree(typeSyntax.SyntaxTree))
-            frame = Intern(_methods, _methodIndex, FormatMethod(definition)); // runs the field initializers
+        {
+            var asm = definition.ContainingAssembly?.Identity.GetDisplayName() ?? "";
+            frame = Intern(_methods, _methodIndex, FormatMethod(definition, _parameterNames), FrameFlags.None, (definition.MetadataName, DmiTypeName(definition.ContainingType), asm)); // runs the field initializers
+        }
         return _frameOf[definition] = frame;
     }
 
@@ -651,7 +716,7 @@ public sealed class StackTraceInfo
     /// </summary>
     public int Site(int frame, SyntaxNode node, bool atEnd = false)
     {
-        var (file, line) = _lines ? Locate(node, atEnd) : (null, 0);
+        var (file, line) = _lines && frame != _envStackTraceFrame ? Locate(node, atEnd) : (null, 0);
         var key = (frame, file is null ? -1 : Intern(_files, _fileIndex, file), line);
         if (_siteIndex.TryGetValue(key, out var site)) return site;
         _sites.Add(key);
@@ -661,10 +726,23 @@ public sealed class StackTraceInfo
     /// <summary>A frame of .NET's library code (no source location), for CoreIntrinsics.LibraryFrames.</summary>
     public int LibrarySite(string frame, FrameFlags flags = FrameFlags.None)
     {
-        var key = (Intern(_methods, _methodIndex, frame, flags), -1, 0);
+        var dmi = ParseLibraryDmi(frame);
+        var key = (Intern(_methods, _methodIndex, frame, flags, dmi), -1, 0);
         if (_siteIndex.TryGetValue(key, out var site)) return site;
         _sites.Add(key);
         return _siteIndex[key] = _sites.Count - 1;
+    }
+
+    private static (string Name, string Type, string Assembly) ParseLibraryDmi(string frame)
+    {
+        var paren = frame.IndexOf('(');
+        var head = paren > 0 ? frame[..paren] : frame;
+        var bracket = head.IndexOf('[');
+        if (bracket > 0) head = head[..bracket];
+        var dot = head.LastIndexOf('.');
+        var name = dot >= 0 ? head[(dot + 1)..] : head;
+        var type = dot > 0 ? head[..dot] : "";
+        return (name, type, "");
     }
 
     /// <summary>Per entry of the method table: its <see cref="FrameFlags"/>.</summary>
@@ -674,13 +752,13 @@ public sealed class StackTraceInfo
     /// A frame's entry: frames that print the same but differ in flags (an async method's kickoff stub and its
     /// state machine's MoveNext) are separate entries, so that sites, keyed on the entry, never share a descriptor.
     /// </summary>
-    private int Intern(List<string> list, Dictionary<string, int> index, string value, FrameFlags flags)
+    private int Intern(List<string> list, Dictionary<string, int> index, string value, FrameFlags flags, (string Name, string Type, string Assembly) dmi)
     {
-        if (flags == FrameFlags.None) return Intern(list, index, value);
-        var key = value + "\u0001" + (int)flags;
+        var key = flags == FrameFlags.None ? value : value + "\u0001" + (int)flags;
         if (index.TryGetValue(key, out var i)) return i;
         list.Add(value);
-        _methodFlags[list.Count - 1] = flags;
+        _dmi.Add(dmi);
+        if (flags != FrameFlags.None) _methodFlags[list.Count - 1] = flags;
         return index[key] = list.Count - 1;
     }
 
@@ -749,16 +827,16 @@ public sealed class StackTraceInfo
     }
 
     /// <summary>The metadata name Roslyn gave a lambda or local function: the generated method whose body starts first inside it.</summary>
-    private (string? Name, FrameFlags Flags) SynthesizedName(SyntaxNode syntax)
+    private (string? Name, FrameFlags Flags, (string Name, string Type) Dmi) SynthesizedName(SyntaxNode syntax)
     {
-        if (!HasPdb) return (null, FrameFlags.None);
+        if (!HasPdb) return (null, FrameFlags.None, ("", ""));
         var (tree, span) = MethodGroupRewriter.Original(syntax.SyntaxTree, syntax.Span);
         var mapped = tree.GetMappedLineSpan(span);
-        if (Document(tree, mapped) is not { } document || !_synthesized.TryGetValue(document, out var methods)) return (null, FrameFlags.None);
+        if (Document(tree, mapped) is not { } document || !_synthesized.TryGetValue(document, out var methods)) return (null, FrameFlags.None, ("", ""));
         var range = Span(mapped);
-        foreach (var (first, name, flags) in methods)
-            if (range.Contains(first)) return (name, flags); // sorted: the first one inside is the outermost
-        return (null, FrameFlags.None);
+        foreach (var (first, name, flags, dmi) in methods)
+            if (range.Contains(first)) return (name, flags, dmi); // sorted: the first one inside is the outermost
+        return (null, FrameFlags.None, ("", ""));
     }
 
     // ======================================================================================
@@ -766,7 +844,7 @@ public sealed class StackTraceInfo
     // ======================================================================================
 
     /// <summary>A method as System.Diagnostics.StackTrace prints it (nested types joined with '.').</summary>
-    public static string FormatMethod(IMethodSymbol method)
+    public static string FormatMethod(IMethodSymbol method, bool parameterNames = true)
     {
         var sb = new StringBuilder();
         var type = method.ContainingType;
@@ -787,9 +865,53 @@ public sealed class StackTraceInfo
             if (i > 0) sb.Append(", ");
             sb.Append(TypeName(p.Type));
             if (p.RefKind != RefKind.None) sb.Append('&');
-            if (p.Name.Length > 0) sb.Append(' ').Append(p.Name);
+            if (parameterNames && p.Name.Length > 0) sb.Append(' ').Append(p.Name);
         }
         return sb.Append(')').ToString();
+    }
+
+    private static string DmiTypeName(INamedTypeSymbol? type)
+    {
+        if (type is null) return "";
+        var sb = new StringBuilder();
+        Append(sb, type);
+        return sb.ToString();
+        static void Append(StringBuilder sb, INamedTypeSymbol t)
+        {
+            if (t.ContainingType is { } outer) { Append(sb, outer); sb.Append('+'); }
+            else if (t.ContainingNamespace is { IsGlobalNamespace: false } ns) sb.Append(ns.ToDisplayString()).Append('.');
+            sb.Append(t.MetadataName);
+        }
+    }
+
+    private static (string Name, string Type) IlDmiOf(MetadataReader md, MethodDefinitionHandle handle)
+    {
+        var method = md.GetMethodDefinition(handle);
+        var declaring = method.GetDeclaringType();
+        if (declaring.IsNil) return (md.GetString(method.Name), "");
+        List<string> typeNames = [];
+        var outermost = declaring;
+        for (var t = declaring; !t.IsNil; t = md.GetTypeDefinition(t).GetDeclaringType())
+        {
+            typeNames.Insert(0, md.GetString(md.GetTypeDefinition(t).Name));
+            outermost = t;
+        }
+        var ns = md.GetString(md.GetTypeDefinition(outermost).Namespace);
+        var hosted = typeNames.Count == 1 ? Frontend.UpstreamSlice.HostedType(ns + "." + typeNames[0]) : null;
+        string typeName;
+        if (hosted is not null)
+        {
+            typeName = hosted;
+        }
+        else
+        {
+            ns = Frontend.UpstreamSlice.RealNamespace(ns);
+            var sb = new StringBuilder();
+            if (ns.Length > 0) sb.Append(ns).Append('.');
+            sb.AppendJoin('+', typeNames);
+            typeName = sb.ToString();
+        }
+        return (md.GetString(method.Name), typeName);
     }
 
     private static void AppendTypeName(StringBuilder sb, INamedTypeSymbol type)
@@ -848,7 +970,7 @@ public sealed class StackTraceInfo
             // Named as StackTrace names the frame: csc leaves [CompilerGenerated] off the state machine of an async
             // lambda (its <>c class has it), so .NET prints that one as "<>c.<<Main>b__0_0>d.MoveNext()".
             var (named, suffix, flags) = ResolveFrame(md, handle, () => stateMachines ??= StateMachinesOf(md));
-            methods.Add((first.Value, FormatMethod(md, named) + suffix, flags));
+            methods.Add((first.Value, FormatMethod(md, named, _parameterNames) + suffix, flags, IlDmiOf(md, handle)));
         }
         static int Compare(SequencePointSpan a, SequencePointSpan b) =>
             (a.StartLine, a.StartColumn).CompareTo((b.StartLine, b.StartColumn));
@@ -865,7 +987,7 @@ public sealed class StackTraceInfo
         return false;
     }
 
-    private static string FormatMethod(MetadataReader md, MethodDefinitionHandle handle)
+    private static string FormatMethod(MetadataReader md, MethodDefinitionHandle handle, bool parameterNames = true)
     {
         var method = md.GetMethodDefinition(handle);
         var sb = new StringBuilder();
@@ -906,7 +1028,7 @@ public sealed class StackTraceInfo
         {
             if (i > first) sb.Append(", ");
             sb.Append(signature.ParameterTypes[i]);
-            if (names[i] is { Length: > 0 } name) sb.Append(' ').Append(name);
+            if (parameterNames && names[i] is { Length: > 0 } name) sb.Append(' ').Append(name);
         }
         return sb.Append(')').ToString();
     }
@@ -980,6 +1102,15 @@ public sealed class StackTraceInfo
         foreach (var name in _methods)
         {
             text.Write(Encoding.UTF8.GetBytes(name));
+            text.WriteByte(0);
+        }
+        foreach (var (dmiName, dmiType, dmiAsm) in _dmi)
+        {
+            text.Write(Encoding.UTF8.GetBytes(dmiName));
+            text.WriteByte(0);
+            text.Write(Encoding.UTF8.GetBytes(dmiType));
+            text.WriteByte(0);
+            text.Write(Encoding.UTF8.GetBytes(dmiAsm));
             text.WriteByte(0);
         }
         var compressed = new MemoryStream();
