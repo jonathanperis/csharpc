@@ -181,7 +181,8 @@ namespace CsharpcCoreLib
                 byte* record = records + i * ReflectionRecords.PropertySize;
                 int f = ReflectionRecords.PropertyFlags(record);
                 if (!Matches(f, flags)) continue;
-                if (declaredOnly)
+                bool isStatic = (f & 2) != 0;
+                if (declaredOnly || (isStatic && (flags & BindingFlags.FlattenHierarchy) == 0))
                 {
                     byte* accessor = ReflectionRecords.PropertyGetter(record);
                     if (accessor == null) accessor = ReflectionRecords.PropertySetter(record);

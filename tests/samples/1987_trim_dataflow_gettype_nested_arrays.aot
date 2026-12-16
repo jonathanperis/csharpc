@@ -1,0 +1,1 @@
+Nested types only referenced via reflection without [DynamicallyAccessedMembers(NestedTypes)] are trimmed under NativeAOT.

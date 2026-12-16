@@ -228,6 +228,8 @@ public sealed partial class FunctionCodeGen
                     return true;
                 }
                 var value = Pop();
+                if (ModuleCodeGen.ReturnDamKindsOf(_method) is var returnDam && returnDam != 0)
+                    foreach (var known in IlKnownTypeofValues(value)) _m.MarkDynamicallyAccessed(S(known), returnDam);
                 var returnType = _method.OriginalDefinition.ReturnType;
                 _b.Ret(_method.RefKind != RefKind.None ? IlAddress(value) : IlTyped(value, returnType));
                 return true;
@@ -630,8 +632,16 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Stind_r8: IlStoreIndirect(stack, SpecialType.System_Double, isVolatile, unaligned); return false;
             case ILOpCode.Stind_ref:
             {
-                var value = IlRef(Pop());
-                var address = IlAddress(Pop());
+                var valueEntry = Pop();
+                var addressEntry = Pop();
+                if (addressEntry.Symbol is IParameterSymbol param && _m.IsDamTypeLocation(param.Type)
+                    && ModuleCodeGen.DamKindsOf(param.OriginalDefinition.GetAttributes()) is var pk and not 0)
+                    foreach (var known in IlKnownTypeofValues(valueEntry)) _m.MarkDynamicallyAccessed(S(known), pk);
+                else if (addressEntry.Symbol is IFieldSymbol fld && _m.IsDamTypeLocation(fld.Type)
+                    && ModuleCodeGen.DamKindsOf(fld.OriginalDefinition.GetAttributes()) is var fk and not 0)
+                    foreach (var known in IlKnownTypeofValues(valueEntry)) _m.MarkDynamicallyAccessed(S(known), fk);
+                var value = IlRef(valueEntry);
+                var address = IlAddress(addressEntry);
                 IlStoreMemory(value, address, Special(SpecialType.System_Object), isVolatile, unaligned);
                 return false;
             }
@@ -642,10 +652,13 @@ public sealed partial class FunctionCodeGen
                 var elementType = ResolveIlType(instruction.Token);
                 var length = IlInt(Pop());
                 var length64 = IlToI64(length, signed: true); // native int is 32-bit on wasm32
+                var typeArray = _m.IsDamTypeLocation(S(elementType)) && length.Constant is int len && len is > 0 and <= 16
+                    ? new ITypeSymbol?[len] : null;
                 Push(new IlEntry(IlKind.Ref, NewArray(S(elementType), length64), _m.Compilation.CreateArrayTypeSymbol(elementType))
                 {
                     NonNull = true,
                     FreshLength = length.Constant as int?,
+                    TypeArray = typeArray,
                 });
                 return false;
             }
@@ -684,6 +697,8 @@ public sealed partial class FunctionCodeGen
                 var value = Pop();
                 var index = Pop();
                 var array = Pop();
+                if (array.TypeArray is { } typeArr && index.Constant is int elemIdx && (uint)elemIdx < (uint)typeArr.Length)
+                    typeArr[elemIdx] = IlKnownTypeofValues(value) is [var singleType] ? singleType : null;
                 var elementType = IlElementType(op, array, instruction);
                 var address = IlElementAddress(array, index, elementType);
                 var stored = IlTyped(value, elementType);
@@ -1089,11 +1104,12 @@ public sealed partial class FunctionCodeGen
         if (local.IsByRef) return new IlEntry(IlKind.ByRef, _b.Load(L.Ptr, slot), local.Type);
         var loaded = IlPush(LoadValue(slot, S(local.Type)), local.Type);
         if (loaded.Kind == IlKind.Ref && IlExactLocal(index) is { } exact) loaded = loaded with { ExactClass = exact };
-        return IsSystemType(local.Type) ? loaded with { FromLocal = index } : loaded;
+        return ApplyIlLocalLoad(index, local.Type, loaded);
     }
 
     private void IlStoreLocal(int index, IlEntry value)
     {
+        TrackIlLocalStore(index, value);
         var local = IlLocal(index);
         var slot = IlLocalSlot(index);
         if (local.IsByRef) { _b.Store(IlAddress(value), slot); return; }
@@ -1119,7 +1135,10 @@ public sealed partial class FunctionCodeGen
         var parameter = IlParameter(index);
         var slot = IlArgSlot(parameter);
         if (parameter.RefKind != RefKind.None)
-            return new IlEntry(IlKind.ByRef, _byRefArgumentSlots is not null && _byRefArgumentSlots.Contains(parameter.OriginalDefinition) ? _b.Load(L.Ptr, slot) : slot, parameter.Type);
+            return new IlEntry(IlKind.ByRef, _byRefArgumentSlots is not null && _byRefArgumentSlots.Contains(parameter.OriginalDefinition) ? _b.Load(L.Ptr, slot) : slot, parameter.Type)
+            {
+                Symbol = parameter,
+            };
         return IlPush(LoadValue(slot, S(parameter.Type)), parameter.Type);
     }
 
@@ -1144,6 +1163,8 @@ public sealed partial class FunctionCodeGen
     {
         if (IlHasThis && index == 0) throw new IlException("assignment to 'this'");
         var parameter = IlParameter(index);
+        if (_m.IsDamTypeLocation(parameter.Type) && ModuleCodeGen.DamKindsOf(parameter.OriginalDefinition.GetAttributes()) is var paramKinds and not 0)
+            foreach (var known in IlKnownTypeofValues(value)) _m.MarkDynamicallyAccessed(S(known), paramKinds);
         if (parameter.RefKind != RefKind.None)
         {
             if (_byRefArgumentSlots is null || !_byRefArgumentSlots.Contains(parameter.OriginalDefinition)) throw new IlException("starg on a by-ref argument");
@@ -1395,8 +1416,8 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     private void NoteDynamicallyAccessedField(IFieldSymbol field, IlEntry value)
     {
-        if (value is not { Kind: IlKind.Ref, Symbol: ITypeSymbol type }) return;
-        if (ModuleCodeGen.DamKindsOf(field.OriginalDefinition.GetAttributes()) is var kinds and not 0) _m.MarkDynamicallyAccessed(S(type), kinds);
+        if (ModuleCodeGen.DamKindsOf(field.OriginalDefinition.GetAttributes()) is var kinds and not 0)
+            foreach (var type in IlKnownTypeofValues(value)) _m.MarkDynamicallyAccessed(S(type), kinds);
     }
 
     /// <summary>Instance fields csharpc does not lay out (library classes): read through the IOperation path.</summary>

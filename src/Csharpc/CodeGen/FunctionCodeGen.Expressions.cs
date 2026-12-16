@@ -215,11 +215,13 @@ public sealed partial class FunctionCodeGen
         }
         if (a.Target is IFlowCaptureReferenceOperation r && _cfg!.PropertyCaptures.TryGetValue(r.Id, out var pc))
             return SetCapturedProperty(pc, Coerce(EmitValue(a.Value), TypeOf(a.Value), pc.Property.Type));
-        // `[DynamicallyAccessedMembers(K)] Type field = typeof(X)` (an initializer or an assignment): X keeps its members of
-        // kinds K, as the IL front-end's NoteDynamicallyAccessedField does.
-        if (a.Target is IFieldReferenceOperation { Field: var annotatedField } && IsSystemType(annotatedField.Type)
+        // `[DynamicallyAccessedMembers(K)] Type/TypeInfo/IReflect field = typeof(X)` (or out/ref parameter): X keeps K.
+        if (a.Target is IFieldReferenceOperation { Field: var annotatedField } && _m.IsDamTypeLocation(annotatedField.Type)
             && ModuleCodeGen.DamKindsOf(annotatedField.OriginalDefinition.GetAttributes()) is var fieldKinds and not 0)
             foreach (var known in KnownTypeofValues(a.Value)) _m.MarkDynamicallyAccessed(S(known), fieldKinds);
+        else if (a.Target is IParameterReferenceOperation { Parameter: var annotatedParam } && _m.IsDamTypeLocation(annotatedParam.Type)
+            && ModuleCodeGen.DamKindsOf(annotatedParam.OriginalDefinition.GetAttributes()) is var paramKinds and not 0)
+            foreach (var known in KnownTypeofValues(a.Value)) _m.MarkDynamicallyAccessed(S(known), paramKinds);
 
         var targetType = TypeOf(a.Target)!;
         var address = StoreAddress(a.Target, out var covariant); // C#: target sub-expressions are evaluated first

@@ -697,6 +697,8 @@ public sealed partial class FunctionCodeGen
     private void EmitReturn(IOperation? value, ControlFlowBranch branch)
     {
         if (_coro is not null) { CoroutineReturn(value, branch); return; }
+        if (value is not null && _method is not null && ModuleCodeGen.ReturnDamKindsOf(_method) is var returnDam && returnDam != 0)
+            foreach (var known in KnownTypeofValues(value)) _m.MarkDynamicallyAccessed(S(known), returnDam);
         var isVoid = value is null || ReturnType is null or { SpecialType: SpecialType.System_Void };
         if (_cfg!.Continuation is { } next || isVoid)
         {

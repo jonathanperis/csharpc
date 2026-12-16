@@ -822,7 +822,11 @@ namespace CsharpcCoreLib
             if (!IsGenericDefinition) throw new InvalidOperationException(this + " is not a GenericMethodDefinition. MakeGenericMethod may only be called on a method for which MethodBase.IsGenericMethodDefinition is true.");
             if (typeArguments == null) throw new ArgumentNullException("methodInstantiation");
             foreach (Type t in typeArguments)
+            {
                 if (t == null) throw new ArgumentNullException();
+                if (t == typeof(void) || t.IsByRef || t.IsPointer || t.ContainsGenericParameters || t.IsGenericParameter || t.IsFunctionPointer)
+                    throw new ArgumentException("Invalid generic argument type.");
+            }
             int arity = (ReflectionRecords.MethodExtraFlags(_record) >> 16) & 0xFFFF;
             if (arity != 0 && typeArguments.Length != arity)
                 throw new ArgumentException("The type or method has " + arity + " generic parameter(s), but " + typeArguments.Length + " generic argument(s) were provided. A generic argument must be provided for each generic parameter.");

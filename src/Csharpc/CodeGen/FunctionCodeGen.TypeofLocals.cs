@@ -19,18 +19,8 @@ public sealed partial class FunctionCodeGen
     private readonly Dictionary<ILocalSymbol, IReadOnlyList<ITypeSymbol>> _typeofLocals = new(SymbolEqualityComparer.Default);
 
     /// <summary>The types a `typeof(X)` expression or a local assigned `typeof(X)` can hold (empty: unknown).</summary>
-    private IReadOnlyList<ITypeSymbol> KnownTypeofValues(IOperation? value)
-    {
-        while (value is IConversionOperation { Operand: { } inner }) value = inner;
-        return value switch
-        {
-            ITypeOfOperation t => [t.TypeOperand],
-            ILocalReferenceOperation { Local: { IsConst: false, RefKind: RefKind.None } local } => TypeofAssignedTo(local),
-            // typeof(X).GetTypeInfo() is the Type object itself (`var info = typeof(X).GetTypeInfo(); info.GetDeclaredProperty(..)`).
-            IInvocationOperation { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: { } viaInfo }] } => KnownTypeofValues(viaInfo),
-            _ => [],
-        };
-    }
+    private IReadOnlyList<ITypeSymbol> KnownTypeofValues(IOperation? value) =>
+        KnownDataflowTypeofValues(value);
 
     private IReadOnlyList<ITypeSymbol> TypeofAssignedTo(ILocalSymbol local)
     {
@@ -38,12 +28,10 @@ public sealed partial class FunctionCodeGen
         var types = new List<ITypeSymbol>();
         void Add(IOperation? value)
         {
-            while (value is IConversionOperation { Operand: { } inner }) value = inner;
-            if (value is IInvocationOperation { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: ITypeOfOperation viaInfo }] }) value = viaInfo;
-            if (value is ITypeOfOperation t && !types.Any(x => SymbolEqualityComparer.Default.Equals(x, t.TypeOperand))) types.Add(t.TypeOperand);
+            foreach (var resolved in KnownDataflowTypeofValues(value))
+                if (!types.Any(x => SymbolEqualityComparer.Default.Equals(x, resolved))) types.Add(resolved);
         }
-        if ((local.Type is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } }
-                || local.Type is { Name: "TypeInfo", ContainingNamespace: { Name: "Reflection", ContainingNamespace.Name: "System" } })
+        if (_m.IsDamTypeLocation(local.Type)
             && local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax declarator
             && _m.Compilation.ContainsSyntaxTree(declarator.SyntaxTree)) // not the synthesized compilations that bind `dynamic` operations
         {
@@ -69,12 +57,8 @@ public sealed partial class FunctionCodeGen
     private Dictionary<int, List<ITypeSymbol>>? _ilTypeofLocals;
 
     /// <summary>The types an IL stack entry can hold as far as reflection is concerned: its known type, or what its local was stored.</summary>
-    private IReadOnlyList<ITypeSymbol> IlKnownTypeofValues(IlEntry entry) => entry switch
-    {
-        { Kind: IlKind.Ref, Symbol: ITypeSymbol type } => [type],
-        { Kind: IlKind.Ref, FromLocal: { } local } => IlTypeofStoredIn(local),
-        _ => [],
-    };
+    private IReadOnlyList<ITypeSymbol> IlKnownTypeofValues(IlEntry entry) =>
+        IlKnownDataflowTypeofValues(entry);
 
     /// <summary>The types the method's body names with typeof (ldtoken followed by Type.GetTypeFromHandle).</summary>
     private IEnumerable<ITypeSymbol> IlTypeofOperandsOfMethod()

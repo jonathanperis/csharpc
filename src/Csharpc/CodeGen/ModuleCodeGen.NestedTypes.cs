@@ -24,7 +24,7 @@ public sealed partial class ModuleCodeGen
     private LoweredFunction? _nestedTypesFunction;
 
     /// <summary>The nested types of <paramref name="owner"/> that <paramref name="kinds"/> names are kept (and described whole).</summary>
-    private void MarkNestedTypes(INamedTypeSymbol owner, int kinds)
+    private void MarkNestedTypes(INamedTypeSymbol owner, int kinds, string? name = null)
     {
         // A generic type's nested types are generic over its parameters: there is no method table to hand out for them.
         if (owner.IsGenericType || owner.TypeKind == TypeKind.Error) return;
@@ -38,7 +38,7 @@ public sealed partial class ModuleCodeGen
         foreach (var nested in owner.GetTypeMembers())
         {
             var wanted = nested.DeclaredAccessibility == Accessibility.Public ? DamPublicNestedTypes : DamNonPublicNestedTypes;
-            if ((kinds & wanted) == 0 || nested.IsGenericType || kept.Contains(nested, SymbolEqualityComparer.Default)) continue;
+            if ((kinds & wanted) == 0 || (name is not null && nested.Name != name) || nested.IsGenericType || kept.Contains(nested, SymbolEqualityComparer.Default)) continue;
             try { MetadataMethodTable(nested); }
             catch (CompileError) { continue; }
             kept.Add(nested);
@@ -60,6 +60,7 @@ public sealed partial class ModuleCodeGen
     {
         if (IsCanonDependent(type) || TypeSubstitution.IsOpen(type) || AnnotatedHierarchyKinds(type) is not (not 0 and var kinds)) return;
         _annotatedClasses.Add((type, kinds));
+        if (!_liveInstanceTypes.Contains(type)) return;
         foreach (var receiver in _annotatedGetTypes)
             if (IsBelow(type, receiver)) { KeepAnnotated(type, kinds); break; }
     }
@@ -72,7 +73,7 @@ public sealed partial class ModuleCodeGen
         var key = CoreLib.Unmap(named.OriginalDefinition).OriginalDefinition;
         if (!_annotatedGetTypes.Add(key)) return;
         foreach (var (type, kinds) in _annotatedClasses.ToArray())
-            if (IsBelow(type, key)) KeepAnnotated(type, kinds);
+            if (_liveInstanceTypes.Contains(type) && IsBelow(type, key)) KeepAnnotated(type, kinds);
     }
 
     /// <summary>What the [DynamicallyAccessedMembers] annotations on the type, its base classes and its interfaces name.</summary>
@@ -126,7 +127,7 @@ public sealed partial class ModuleCodeGen
         b.PositionAtEnd(b.AppendBlock(fn, "entry"));
         // A Type object is { Type_MT, described method table } (runtime/type.c): the second pointer.
         var target = b.Load(Llvm.Ptr, b.InBoundsGep(Llvm.Ptr, fn.Param(0), [Llvm.ConstInt(Llvm.I64, 1)]));
-        foreach (var (owner, kept) in _nestedTypes)
+        foreach (var (owner, kept) in CollectNestedTypeEntries())
         {
             LLVMValueRef ownerTable;
             try { ownerTable = MetadataMethodTable(owner); }

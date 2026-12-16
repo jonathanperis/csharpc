@@ -75,6 +75,12 @@ public sealed partial class ModuleCodeGen
         /// <summary>Constructed user class types mentioning markers, replayed per exact instantiation.</summary>
         public readonly List<ITypeSymbol> ConstructedTypes = [];
         public readonly HashSet<ITypeSymbol> ConstructedTypeSet = new(SymbolEqualityComparer.Default);
+        /// <summary>Signature-filtered [DynamicDependency] over marker-dependent types, replayed per exact instantiation.</summary>
+        public readonly List<(ITypeSymbol Type, ParsedMethodSignature Signature)> DynamicallyAccessedSignatures = [];
+        /// <summary>Call-site MakeGenericType registrations over marker-dependent targets/arguments, replayed per exact instantiation.</summary>
+        public readonly List<(INamedTypeSymbol OpenType, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args)> MakeGenericTypeSites = [];
+        /// <summary>Call-site MakeGenericMethod registrations over marker-dependent targets/arguments, replayed per exact instantiation.</summary>
+        public readonly List<(IMethodSymbol Method, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args)> MakeGenericMethodSites = [];
     }
 
     private sealed class DispatchComparer : IEqualityComparer<(IMethodSymbol, int)>
@@ -220,6 +226,12 @@ public sealed partial class ModuleCodeGen
             ReplaySharedProgramInstantiation(instance, dictionary.ProgramInstantiations[i]);
         for (var i = 0; i < dictionary.ConstructedTypes.Count; i++)
             ReplaySharedConstructedType(instance, dictionary.ConstructedTypes[i]);
+        for (var i = 0; i < dictionary.DynamicallyAccessedSignatures.Count; i++)
+            ReplaySharedDynamicallyAccessedSignature(instance, dictionary.DynamicallyAccessedSignatures[i].Type, dictionary.DynamicallyAccessedSignatures[i].Signature);
+        for (var i = 0; i < dictionary.MakeGenericTypeSites.Count; i++)
+            ReplaySharedMakeGenericTypeSite(instance, dictionary.MakeGenericTypeSites[i].OpenType, dictionary.MakeGenericTypeSites[i].Args);
+        for (var i = 0; i < dictionary.MakeGenericMethodSites.Count; i++)
+            ReplaySharedMakeGenericMethodSite(instance, dictionary.MakeGenericMethodSites[i].Method, dictionary.MakeGenericMethodSites[i].Args);
     }
 
     private SharedDictionary? CurrentSharedDictionary()
@@ -240,6 +252,68 @@ public sealed partial class ModuleCodeGen
         var count = dictionary.Instances.Count;
         for (var i = 0; i < count; i++) ReplaySharedDynamicallyAccessed(dictionary.Instances[i], type, kinds, name);
         return true;
+    }
+
+    internal bool TryNoteSharedDynamicallyAccessedSignature(ITypeSymbol type, ParsedMethodSignature signature)
+    {
+        if (CurrentSharedDictionary() is not { } dictionary) return false;
+        dictionary.DynamicallyAccessedSignatures.Add((type, signature));
+        var count = dictionary.Instances.Count;
+        for (var i = 0; i < count; i++) ReplaySharedDynamicallyAccessedSignature(dictionary.Instances[i], type, signature);
+        return true;
+    }
+
+    internal bool TryNoteSharedMakeGenericTypeSite(INamedTypeSymbol openType, System.Collections.Immutable.ImmutableArray<ITypeSymbol> args)
+    {
+        if (CurrentSharedDictionary() is not { } dictionary) return false;
+        dictionary.MakeGenericTypeSites.Add((openType, args));
+        var count = dictionary.Instances.Count;
+        for (var i = 0; i < count; i++) ReplaySharedMakeGenericTypeSite(dictionary.Instances[i], openType, args);
+        return true;
+    }
+
+    internal bool TryNoteSharedMakeGenericMethodSite(IMethodSymbol method, System.Collections.Immutable.ImmutableArray<ITypeSymbol> args)
+    {
+        if (CurrentSharedDictionary() is not { } dictionary) return false;
+        dictionary.MakeGenericMethodSites.Add((method, args));
+        var count = dictionary.Instances.Count;
+        for (var i = 0; i < count; i++) ReplaySharedMakeGenericMethodSite(dictionary.Instances[i], method, args);
+        return true;
+    }
+
+    private void ReplaySharedDynamicallyAccessedSignature(SharedInstance instance, ITypeSymbol type, ParsedMethodSignature signature)
+    {
+        var exact = SharedGenericsInfo.Instantiate(type, instance.Arguments);
+        if (GenericDepth(exact) - 1 > MaxGenericDepth) return;
+        MarkDynamicallyAccessedSignature(exact, signature);
+    }
+
+    private void ReplaySharedMakeGenericTypeSite(SharedInstance instance, INamedTypeSymbol openType, System.Collections.Immutable.ImmutableArray<ITypeSymbol> args)
+    {
+        var exactOpen = SharedGenericsInfo.Instantiate(openType, instance.Arguments);
+        var exactArgs = new ITypeSymbol[args.Length];
+        for (var i = 0; i < args.Length; i++)
+        {
+            exactArgs[i] = SharedGenericsInfo.Instantiate(args[i], instance.Arguments);
+            if (GenericDepth(exactArgs[i]) - 1 > MaxGenericDepth) return;
+        }
+        NoteMakeGenericTypeSite(exactOpen, exactArgs);
+    }
+
+    private void ReplaySharedMakeGenericMethodSite(SharedInstance instance, IMethodSymbol method, System.Collections.Immutable.ImmutableArray<ITypeSymbol> args)
+    {
+        var exactOwner = (INamedTypeSymbol)SharedGenericsInfo.Instantiate(method.ContainingType, instance.Arguments);
+        var exactMethod = SymbolEqualityComparer.Default.Equals(exactOwner, method.ContainingType)
+            ? method.ConstructedFrom
+            : exactOwner.GetMembers(method.Name).OfType<IMethodSymbol>().FirstOrDefault(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, method.OriginalDefinition))?.ConstructedFrom
+                ?? SharedGenericsInfo.Instantiate(method, instance.Arguments).ConstructedFrom;
+        var exactArgs = new ITypeSymbol[args.Length];
+        for (var i = 0; i < args.Length; i++)
+        {
+            exactArgs[i] = SharedGenericsInfo.Instantiate(args[i], instance.Arguments);
+            if (GenericDepth(exactArgs[i]) - 1 > MaxGenericDepth) return;
+        }
+        NoteMakeGenericMethodSite(exactMethod, exactArgs);
     }
 
     internal bool TryNoteSharedReflectionRoot(ITypeSymbol type, bool frameworkCaller)

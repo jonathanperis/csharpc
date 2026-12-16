@@ -24,10 +24,12 @@ public sealed partial class ModuleCodeGen
 
     internal void FillMethodAttributes(MethodRecordData record)
     {
-        if (!record.AttributesPending) return;
-        var definition = record.Method.OriginalDefinition;
+        if (!record.AttributesPending || record.Method is not { } method) return;
+        var definition = method.OriginalDefinition;
         var il = definition.MetadataToken != 0 ? Il.OwnerOf(definition) : null;
-        record.Attributes = Attributes(MethodAttributeSet(record.Method, il));
+        var set = MethodAttributeSet(method, il);
+        if (ShouldApplyAttributeDataflow(method)) KeepDamAttributeArguments(set.Instances);
+        record.Attributes = Attributes(set);
         record.AttributesPending = false;
     }
 
@@ -36,9 +38,9 @@ public sealed partial class ModuleCodeGen
         if (!_methodAttributesQueried || _standalonePendingAttributes.Count == 0) return false;
         var any = false;
         foreach (var record in _standalonePendingAttributes)
-            if (record.AttributesPending)
+            if (record.AttributesPending && record.Method is { } method)
             {
-                Guard(record.Method, () => FillMethodAttributes(record));
+                Guard(method, () => FillMethodAttributes(record));
                 any = true;
             }
         _standalonePendingAttributes.Clear();

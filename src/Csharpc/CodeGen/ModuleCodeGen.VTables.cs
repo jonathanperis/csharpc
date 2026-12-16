@@ -321,6 +321,7 @@ public sealed partial class ModuleCodeGen
     {
         CheckNotFinished();
         table.Constructed = true;
+        NoteLiveInstanceStruct(table.Layout.Type);
         _structSlotRequests.Enqueue((table, -1, -1));
         if (table.Layout.Type.IsRefLikeType) return;
         for (var j = 0; j < table.Interfaces.Count; j++)
@@ -482,6 +483,7 @@ public sealed partial class ModuleCodeGen
     {
         CheckNotFinished();
         var layout = table.Layout;
+        NoteLiveInstanceClass(layout);
         if (ImplementsDynamicInterfaceCastable(layout.Type)) NoteDynamicCastableUsed();
         var runtimeBase = LibraryBaseOf(layout);
         var keepMessage = runtimeBase is not null && IsLibraryException(runtimeBase);

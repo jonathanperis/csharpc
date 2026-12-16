@@ -43,6 +43,12 @@ internal sealed record IlEntryExtras
     public IlEntry? Unboxed { get; init; }
     /// <summary>csc's `dynamic` call site (or its Target delegate), which csharpc binds at compile time (FunctionCodeGen.IlDynamic.cs).</summary>
     public IlDynamicMarker? Dynamic { get; init; }
+    /// <summary>Elements stored into a freshly allocated fixed-length <c>Type[]</c> (MakeGenericType/MakeGenericMethod dataflow).</summary>
+    public ITypeSymbol?[]? TypeArray { get; init; }
+    /// <summary>MethodInfo candidates resolved from <c>Type.GetMethod</c> on known receiver types.</summary>
+    public IReadOnlyList<IMethodSymbol>? MethodCandidates { get; init; }
+    /// <summary>Merged typeof candidates flowing across IL control-flow joins (<c>cond ? typeof(A) : typeof(B)</c>).</summary>
+    public IReadOnlyList<ITypeSymbol>? CandidateTypes { get; init; }
 }
 
 /// <summary>One evaluation-stack entry. Types are the generic definition's (substituted with S()).</summary>
@@ -127,6 +133,21 @@ internal record struct IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Typ
     {
         readonly get => _extras?.Dynamic;
         init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { Dynamic = value } : _extras with { Dynamic = value }; }
+    }
+    public ITypeSymbol?[]? TypeArray
+    {
+        readonly get => _extras?.TypeArray;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { TypeArray = value } : _extras with { TypeArray = value }; }
+    }
+    public IReadOnlyList<IMethodSymbol>? MethodCandidates
+    {
+        readonly get => _extras?.MethodCandidates;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { MethodCandidates = value } : _extras with { MethodCandidates = value }; }
+    }
+    public IReadOnlyList<ITypeSymbol>? CandidateTypes
+    {
+        readonly get => _extras?.CandidateTypes;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { CandidateTypes = value } : _extras with { CandidateTypes = value }; }
     }
 }
 

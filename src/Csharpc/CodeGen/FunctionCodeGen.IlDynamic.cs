@@ -241,14 +241,20 @@ public sealed partial class FunctionCodeGen
     /// <summary>An entry reloaded at a block start: the compile-time facts of the value that entered it.</summary>
     private static IlEntry IlCarriedEntry(IlEntry carried, LLVMValueRef loaded) =>
         carried.Dynamic is not null ? carried
-        : new IlEntry(carried.Kind, loaded, carried.Type) { Symbol = carried.Symbol, NonNull = carried.NonNull, Constant = carried.Constant };
+        : new IlEntry(carried.Kind, loaded, carried.Type)
+        {
+            Symbol = carried.Symbol, NonNull = carried.NonNull, Constant = carried.Constant,
+            TypeArray = carried.TypeArray, MethodCandidates = carried.MethodCandidates, CandidateTypes = carried.CandidateTypes,
+        };
 
     /// <summary>
     /// Values a dynamic call site needs to know at compile time, which csc leaves on the stack while it branches
     /// around nested sites' creation: the sites themselves, `typeof` operands and constant operands.
     /// </summary>
     private bool IlCarries(IlEntry e) => e.Dynamic is not null
-        || ((e is { Kind: IlKind.Ref, Symbol: ITypeSymbol } || e.Constant is not null) && IlHasDynamicSites);
+        || e.TypeArray is not null || e.MethodCandidates is not null
+        || e is { Kind: IlKind.Ref, Symbol: ITypeSymbol } or { Kind: IlKind.Ref, FromLocal: not null } or { Kind: IlKind.Ref, CandidateTypes: not null }
+        || (e.Constant is not null && IlHasDynamicSites);
 
     private IlEntry?[]? IlCarry(List<IlEntry> values)
     {
@@ -272,6 +278,31 @@ public sealed partial class FunctionCodeGen
             {
                 if (!Equals(expected?.Dynamic, actual.Dynamic))
                     throw new IlException($"a dynamic call site merged with another value at IL_{target.Start:X4}");
+                continue;
+            }
+            if (!IlHasDynamicSites)
+            {
+                if (target.Emitted) continue;
+                var expTypes = expected is { } e0 ? IlKnownTypeofValues(e0) : [];
+                var actTypes = IlKnownTypeofValues(actual);
+                if (expTypes.Count > 0 || actTypes.Count > 0)
+                {
+                    var merged = new List<ITypeSymbol>(expTypes.Count + actTypes.Count);
+                    foreach (var t in expTypes) if (!merged.Contains(t, SymbolEqualityComparer.Default)) merged.Add(t);
+                    foreach (var t in actTypes) if (!merged.Contains(t, SymbolEqualityComparer.Default)) merged.Add(t);
+                    target.Carried ??= new IlEntry?[target.Entry.Count];
+                    var baseEntry = expected ?? actual;
+                    target.Carried[i] = merged.Count == 1
+                        ? baseEntry with { Symbol = merged[0], CandidateTypes = null, NonNull = (expected?.NonNull ?? false) && actual.NonNull }
+                        : new IlEntry(baseEntry.Kind, baseEntry.Value, baseEntry.Type)
+                        {
+                            CandidateTypes = merged,
+                            NonNull = (expected?.NonNull ?? false) && actual.NonNull,
+                        };
+                    continue;
+                }
+                if (expected is not null && !Equals(expected.Value.Constant, actual.Constant))
+                    target.Carried![i] = null;
                 continue;
             }
             if (expected is { } exp && (!SymbolEqualityComparer.Default.Equals(exp.Symbol, actual.Symbol) || !Equals(exp.Constant, actual.Constant)))

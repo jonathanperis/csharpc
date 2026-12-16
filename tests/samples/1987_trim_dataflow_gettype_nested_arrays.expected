@@ -1,0 +1,10 @@
+base-methods=1
+derived-methods=1
+nested-kept=True
+nested-byname=True
+nested-untouched=False
+arr-props=7
+arr-props-declared=0
+arr-ctors=1
+arr-methods-declared=3
+mdarr-ctors=2

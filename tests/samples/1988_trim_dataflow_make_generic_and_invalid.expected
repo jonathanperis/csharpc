@@ -1,0 +1,13 @@
+arity3=Atom:Foo:Object
+u-methods=1
+shared-local=Int32|String+Int32
+echo=Foo
+inv-null=True
+inv-empty=True
+inv-arity=True
+inv-void=True
+inv-byref=True
+inv-m-null=True
+inv-m-empty=True
+inv-m-arity=True
+inv-m-void=True

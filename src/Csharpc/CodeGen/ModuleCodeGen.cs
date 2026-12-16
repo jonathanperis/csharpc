@@ -862,6 +862,7 @@ public sealed partial class ModuleCodeGen
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
         NoteLowered(method);
         NoteDynamicDependencies(method);
+        NoteMethodAttributeDataflow(method);
         NoteReflectionUse(method);
         var corelib = CoreLib.IsCoreLib(method);
         var il = !corelib && Il.OwnerOf(method) is not null;
@@ -1027,6 +1028,8 @@ public sealed partial class ModuleCodeGen
 
     private void EmitNestedFunction(ClosureFunction function, IMethodSymbol symbol, TypeSubstitution subst)
     {
+        NoteDynamicDependencies(symbol);
+        NoteMethodAttributeDataflow(symbol);
         Dump(symbol, function.Cfg);
         new FunctionCodeGen(this, symbol, GetNestedFunction(symbol, subst), function, subst).Emit([], function.Cfg);
     }
