@@ -1,0 +1,34 @@
+name: Install Ubuntu apt packages
+description: Disable unused Microsoft apt lists that flake with HTTP 403 and retry apt-get update/install.
+inputs:
+  packages:
+    description: "Space-separated apt packages to install"
+    required: true
+  update:
+    description: "Disable Microsoft apt sources and run apt-get update before installing"
+    required: false
+    default: "true"
+  update-timeout:
+    description: "Timeout in seconds for apt-get update (0 disables)"
+    required: false
+    default: "300"
+  install-timeout:
+    description: "Timeout in seconds for apt-get install (0 disables)"
+    required: false
+    default: "600"
+  link-clang:
+    description: "Symlink clang-18 and ld.lld-18 to /usr/local/bin/{clang,ld.lld}"
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Install packages with apt-get retries
+      shell: bash
+      env:
+        APT_PACKAGES: ${{ inputs.packages }}
+        APT_UPDATE: ${{ inputs.update }}
+        APT_UPDATE_TIMEOUT: ${{ inputs.update-timeout }}
+        APT_INSTALL_TIMEOUT: ${{ inputs.install-timeout }}
+        APT_LINK_CLANG: ${{ inputs.link-clang }}
+      run: bash "${{ github.action_path }}/apt-install.sh"

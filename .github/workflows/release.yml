@@ -44,6 +44,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/release.yml"
+      - ".github/actions/apt-install/**"
       - "tools/pack-release.sh"
       - "tools/smoke-release.sh"
       - "src/Csharpc/Csharpc.csproj"
@@ -287,7 +288,10 @@ jobs:
 
       - name: Install LLVM 18, clang and lld (Linux)
         if: matrix.os == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y llvm-18 clang-18 libllvm18 lld-18 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+        uses: ./.github/actions/apt-install
+        with:
+          packages: llvm-18 clang-18 libllvm18 lld-18
+          link-clang: "true"
 
       - name: Install LLVM 18 (macOS)
         if: matrix.os == 'macos'
@@ -369,6 +373,7 @@ jobs:
           sparse-checkout: |
             tests/samples
             tools/smoke-release.sh
+            .github/actions/apt-install
           sparse-checkout-cone-mode: true
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -378,7 +383,10 @@ jobs:
 
       - name: Install clang and lld only (Linux)
         if: matrix.os == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+        uses: ./.github/actions/apt-install
+        with:
+          packages: clang-18 lld-18
+          link-clang: "true"
 
       - name: Install clang (macOS Homebrew llvm@18)
         if: matrix.os == 'macos'
