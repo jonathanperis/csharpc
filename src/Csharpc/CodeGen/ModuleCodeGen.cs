@@ -227,12 +227,8 @@ public sealed partial class ModuleCodeGen
             while (EmitMetadataRound());
         // Descriptor-kept nested/partial types can register additional method tables; finalize them before
         // FinishMethodTables so EnsureClassInitTableTypes / EnsureArrayInitMethods / DrainWorklists lower their hooks.
-        FinishIlDescriptors();
-        while (EmitMetadataRound())
-        {
+        while (FinishIlDescriptors() | EmitMetadataRound())
             DrainWorklists();
-            FinishIlDescriptors();
-        }
         Timed("check dispatchers", CheckGenericInterfaceDispatchers);
         // Last: every dispatched slot is known once nothing is left to lower.
         // The IL methods that failed are reported even when finishing the tables fails too (that error

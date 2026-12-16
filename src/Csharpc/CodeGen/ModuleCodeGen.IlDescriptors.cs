@@ -555,8 +555,11 @@ public sealed partial class ModuleCodeGen
     /// descriptor-kept nested types (without exposing siblings) and marks unkept member categories empty on
     /// partial descriptor types so GetMembers() does not throw NotSupportedException.
     /// </summary>
-    private void FinishIlDescriptors()
+    private bool FinishIlDescriptors()
     {
+        RegisterKnownMethodTables();
+        var changed = false;
+        var typeMtCount = _typeMts.Count;
         foreach (var (owner, nested) in _descriptorNestedTypes)
         {
             try
@@ -566,9 +569,15 @@ public sealed partial class ModuleCodeGen
             }
             catch (CompileError) { continue; }
             if (!_nestedTypes.TryGetValue(owner, out var kept))
+            {
                 _nestedTypes[owner] = kept = [];
+                changed = true;
+            }
             if (!kept.Contains(nested, SymbolEqualityComparer.Default))
+            {
                 kept.Add(nested);
+                changed = true;
+            }
         }
 
         foreach (var type in _descriptorPartialTypes)
@@ -586,19 +595,28 @@ public sealed partial class ModuleCodeGen
                 && _descriptorPartialTypes.Contains(closed.OriginalDefinition))
                 MarkPartialDescriptorTypeComplete(closed);
 
+        return changed || _typeMts.Count != typeMtCount;
+
         void MarkPartialDescriptorTypeComplete(INamedTypeSymbol target)
         {
+            var hadEntry = _reflectionEntries.ContainsKey(target);
             if (GetOrCreateDescriptorEntry(target) is { } entry)
             {
+                var before = entry.Described;
                 entry.Described |= RiPublicConstructors | RiNonPublicConstructors
                     | RiPublicMethods | RiNonPublicMethods
                     | RiPublicProperties | RiNonPublicProperties
                     | RiPublicFields | RiNonPublicFields;
                 if (_eventsQueried)
                     entry.Described |= RiPublicEvents | RiNonPublicEvents;
+                if (!hadEntry || entry.Described != before)
+                    changed = true;
             }
             if (!_nestedTypes.ContainsKey(target))
+            {
                 _nestedTypes[target] = [];
+                changed = true;
+            }
         }
     }
 
