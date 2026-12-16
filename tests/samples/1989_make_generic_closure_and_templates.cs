@@ -138,6 +138,17 @@ class Program
         return (string)made.GetProperty("Tag").GetValue(Activator.CreateInstance(made));
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string DiamondTypeArrayLocal(bool left)
+    {
+        Type[] baseArr = new[] { typeof(Third), typeof(Fourth) };
+        Type[] a = left ? baseArr : new[] { typeof(Atom), typeof(Other) };
+        Type[] b = left ? new[] { typeof(Other), typeof(Atom) } : baseArr;
+        Type[] merged = left ? a : b;
+        Type made = typeof(PairFactory<,>).MakeGenericType(merged);
+        return (string)made.GetProperty("Tag").GetValue(Activator.CreateInstance(made));
+    }
+
     static void Main()
     {
         // Shared generic MakeGenericType flow
@@ -164,6 +175,7 @@ class Program
         Console.WriteLine(LoopBackEdgeLocal());
         Console.WriteLine(GetGenericArgsArrayLocal());
         Console.WriteLine(ElementAssignedTypeArrayLocal());
+        Console.WriteLine(DiamondTypeArrayLocal(true));
 
         // Value type reachable via both local typeof and non-local return stays constructible
         Console.WriteLine(new PairFactory<LocalVal, Atom>().Tag);

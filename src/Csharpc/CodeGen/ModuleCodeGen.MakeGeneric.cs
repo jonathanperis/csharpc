@@ -397,17 +397,31 @@ public sealed partial class ModuleCodeGen
         }
     }
 
-    private bool CanIndexTrackedArrayBySlot(int arrayId, int arity, HashSet<int>? visiting = null)
+    private bool CanIndexTrackedArrayBySlot(int arrayId, int arity, HashSet<int>? active = null, HashSet<int>? verified = null)
     {
+        if (verified is not null && verified.Contains(arrayId)) return true;
         if (!_trackedTypeArrays.TryGetValue(arrayId, out var arr) || arr.HasUnknownIndex) return false;
         if (arr.FixedLength is int fl && fl != arity) return false;
         if (arr.MergedFrom.Count == 0)
-            return arr.FixedLength == arity || arr.GenericArgOwners is { Count: > 0 };
-        visiting ??= [];
-        if (!visiting.Add(arrayId)) return false;
-        foreach (var child in arr.MergedFrom)
-            if (!CanIndexTrackedArrayBySlot(child, arity, visiting)) return false;
-        return true;
+        {
+            var ok = arr.FixedLength == arity || arr.GenericArgOwners is { Count: > 0 };
+            if (ok) verified?.Add(arrayId);
+            return ok;
+        }
+        active ??= [];
+        verified ??= [];
+        if (!active.Add(arrayId)) return false;
+        try
+        {
+            foreach (var child in arr.MergedFrom)
+                if (!CanIndexTrackedArrayBySlot(child, arity, active, verified)) return false;
+            verified.Add(arrayId);
+            return true;
+        }
+        finally
+        {
+            active.Remove(arrayId);
+        }
     }
 
     internal void NoteStaticFieldTypeSources(IFieldSymbol field, IEnumerable<TypeValueExpr> exprs)
