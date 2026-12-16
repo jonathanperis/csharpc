@@ -40,6 +40,7 @@ public sealed partial class FunctionCodeGen
     /// <summary>A zeroed rectangular array with these lengths (i64, sign-extended: a negative one overflows as in .NET).</summary>
     internal LLVMValueRef NewMdArray(IArrayTypeSymbol arrayType, LLVMValueRef[] lengths)
     {
+        if (!_m.IsCanonDependent(arrayType)) _m.NoteConstructedMdArray(arrayType);
         var rank = arrayType.Rank;
         var storage = T.Storage(arrayType.ElementType);
         LLVMValueRef total = L.ConstInt(L.I64, 1);

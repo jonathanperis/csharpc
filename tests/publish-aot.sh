@@ -1060,26 +1060,208 @@ XML
     && grep -q "UseSystemResourceKeys=true" "$WORK/flags/reskeys-reject.log"
   check_true "ilc-flags: Csharpc.Sdk -p:UseSystemResourceKeys=true fails with explicit diagnostic" "$?"
 
-  cat > "$WORK/flags/reject/RejectDesc.csproj" <<'XML'
+  mkdir -p "$WORK/flags/desc"
+  cat > "$WORK/flags/desc/DescApp.csproj" <<'XML'
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <AssemblyName>DescApp</AssemblyName>
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PublishAot>true</PublishAot>
+    <IlcExportUnmanagedEntrypoints>true</IlcExportUnmanagedEntrypoints>
   </PropertyGroup>
   <ItemGroup>
-    <TrimmerRootDescriptor Include="desc.xml" />
+    <EmbeddedResource Include="ILLink.Descriptors.xml"><LogicalName>ILLink.Descriptors.xml</LogicalName></EmbeddedResource>
+    <TrimmerRootDescriptor Include="NonEmbedded.xml" />
+    <RuntimeHostConfigurationOption Include="DescFeature.On" Value="true" />
+    <RuntimeHostConfigurationOption Include="DescFeature.Off" Value="false" />
   </ItemGroup>
 </Project>
 XML
-  echo '<linker />' > "$WORK/flags/reject/desc.xml"
-  echo 'Console.WriteLine("hi");' > "$WORK/flags/reject/Program.cs"
-  ! run_publish "$WORK/flags/desc-reject.log" "$WORK/flags/reject/RejectDesc.csproj" -c Release -r "$RID" \
-      -p:PublishAot=true "${COMMON_PROPS[@]}" -o "$(win_path "$WORK/flags/desc-pub")" \
-    && grep -q -- "--descriptor" "$WORK/flags/desc-reject.log" \
-    && grep -q "not supported by csharpc yet" "$WORK/flags/desc-reject.log"
-  check_true "ilc-flags: PublishAot TrimmerRootDescriptor fails with explicit diagnostic" "$?"
+  cat > "$WORK/flags/desc/ILLink.Descriptors.xml" <<'XML'
+<linker>
+  <type fullname="DescTarget">
+    <method name="KeptViaEmbedded" />
+    <method signature="System.Void Overload(System.Int32)" />
+    <method name="KeptFeatureOn" feature="DescFeature.On" featurevalue="true" />
+    <method name="SkippedFeatureOff" feature="DescFeature.Off" featurevalue="true" />
+    <field name="KeptField" />
+    <property signature="System.Int32 KeptProp" />
+    <event signature="System.EventHandler KeptEvent" />
+  </type>
+  <type fullname="DescTarget/KeptNested" />
+  <type fullname="OnlyMethodType">
+    <method name="OnlyMethod" />
+  </type>
+  <type fullname="NothingType" preserve="nothing" />
+</linker>
+XML
+  cat > "$WORK/flags/desc/NonEmbedded.xml" <<'XML'
+<linker>
+  <assembly fullname="DescApp">
+    <type fullname="DescTarget">
+      <method name="KeptViaStandalone" />
+    </type>
+    <type fullname="AllType" preserve="all" />
+  </assembly>
+</linker>
+XML
+  cat > "$WORK/flags/desc/Program.cs" <<'CS'
+using System;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+static bool HasMember(Type t, string name) => t.GetMembers().Any(m => m.Name == name);
+static int DeclaredMemberCount(Type t) => t.GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly).Length;
+static bool HasNested(Type t, string name) => t.GetNestedType(name, BindingFlags.NonPublic | BindingFlags.Public) != null;
+static bool HasOverloadInt(Type t) => t.GetMethods().Any(m => m.Name == "Overload" && m.GetParameters() is [{ ParameterType: var p }] && p == typeof(int));
+static bool HasOverloadString(Type t) => t.GetMethods().Any(m => m.Name == "Overload" && m.GetParameters() is [{ ParameterType: var p }] && p == typeof(string));
+
+Console.WriteLine($"embedded:{HasMember(typeof(DescTarget), nameof(DescTarget.KeptViaEmbedded))}");
+Console.WriteLine($"standalone:{HasMember(typeof(DescTarget), nameof(DescTarget.KeptViaStandalone))}");
+Console.WriteLine($"unkept:{HasMember(typeof(DescTarget), nameof(DescTarget.NotKept))}");
+Console.WriteLine($"overload-int:{HasOverloadInt(typeof(DescTarget))}");
+Console.WriteLine($"overload-str:{HasOverloadString(typeof(DescTarget))}");
+Console.WriteLine($"feat-on:{HasMember(typeof(DescTarget), nameof(DescTarget.KeptFeatureOn))}");
+Console.WriteLine($"feat-off:{HasMember(typeof(DescTarget), nameof(DescTarget.SkippedFeatureOff))}");
+Console.WriteLine($"field:{HasMember(typeof(DescTarget), nameof(DescTarget.KeptField))}");
+Console.WriteLine($"prop:{HasMember(typeof(DescTarget), nameof(DescTarget.KeptProp))}");
+Console.WriteLine($"event:{HasMember(typeof(DescTarget), nameof(DescTarget.KeptEvent))}");
+Console.WriteLine($"nested-kept:{HasNested(typeof(DescTarget), "KeptNested")}");
+Console.WriteLine($"nested-unkept:{HasNested(typeof(DescTarget), "UnkeptNested")}");
+Console.WriteLine($"only-method:{HasMember(typeof(OnlyMethodType), nameof(OnlyMethodType.OnlyMethod))}");
+Console.WriteLine($"nothing-type:{Type.GetType("NothingType") != null}");
+Console.WriteLine($"nothing-members:{DeclaredMemberCount(typeof(NothingType))}");
+Console.WriteLine($"all-type:{HasMember(typeof(AllType), nameof(AllType.Alpha))}");
+
+GC.KeepAlive(new DerivedClass());
+GC.KeepAlive((object)new BoxedStruct { V = 7 });
+GC.KeepAlive(typeof(StructTypeofOnly));
+GC.KeepAlive(new UsedGeneric<Atom>());
+unsafe
+{
+    IntPtr self = NativeLibrary.GetMainProgramHandle();
+    foreach (var name in new[] { "pub_uncond", "pub_base", "pub_open", "pub_closed", "pub_boxed_struct", "pub_typeof_struct", "pub_unused", "pub_unused_struct_arr" })
+    {
+        if (NativeLibrary.TryGetExport(self, name, out IntPtr p))
+            Console.WriteLine($"{name}:{((delegate* unmanaged<int>)p)()}");
+        else
+            Console.WriteLine($"{name}:missing");
+    }
+}
+
+class DescTarget
+{
+    public static void KeptViaEmbedded() { }
+    public static void KeptViaStandalone() { }
+    public static void NotKept() { }
+    public static void Overload(int x) { }
+    public static void Overload(string s) { }
+    public static void KeptFeatureOn() { }
+    public static void SkippedFeatureOff() { }
+    public int KeptField;
+    public int KeptProp { get; set; }
+    public event EventHandler? KeptEvent { add { } remove { } }
+    class KeptNested { }
+    class UnkeptNested { }
+}
+
+class OnlyMethodType
+{
+    public static void OnlyMethod() { }
+}
+
+class NothingType
+{
+    public void Unused() { }
+}
+
+class AllType
+{
+    public void Alpha() { }
+}
+
+class BaseClass { }
+class DerivedClass : BaseClass { }
+struct BoxedStruct { public int V; }
+struct StructTypeofOnly { }
+class UsedGeneric<T> { }
+class Atom { }
+class UnusedClass { }
+struct UnusedStruct { }
+
+static class Exports
+{
+    [UnmanagedCallersOnly(EntryPoint = "pub_uncond")] static int Uncond() => 1;
+    [UnmanagedCallersOnly(EntryPoint = "pub_base", AssociatedSourceType = typeof(BaseClass))] static int BaseFn() => 2;
+    [UnmanagedCallersOnly(EntryPoint = "pub_open", AssociatedSourceType = typeof(UsedGeneric<>))] static int OpenFn() => 3;
+    [UnmanagedCallersOnly(EntryPoint = "pub_closed", AssociatedSourceType = typeof(UsedGeneric<Atom>))] static int ClosedFn() => 4;
+    [UnmanagedCallersOnly(EntryPoint = "pub_boxed_struct", AssociatedSourceType = typeof(BoxedStruct))] static int BoxedStructFn() => 5;
+    [UnmanagedCallersOnly(EntryPoint = "pub_typeof_struct", AssociatedSourceType = typeof(StructTypeofOnly))] static int TypeofStructFn() => 6;
+    [UnmanagedCallersOnly(EntryPoint = "pub_unused", AssociatedSourceType = typeof(UnusedClass))] static int UnusedFn() => 7;
+    [UnmanagedCallersOnly(EntryPoint = "pub_unused_struct_arr", AssociatedSourceType = typeof(UnusedStruct[]))] static int UnusedStructArrFn() => 8;
+}
+CS
+  cat > "$WORK/flags/desc.expected" <<'OUT'
+embedded:True
+standalone:True
+unkept:False
+overload-int:True
+overload-str:False
+feat-on:True
+feat-off:False
+field:True
+prop:True
+event:True
+nested-kept:True
+nested-unkept:False
+only-method:True
+nothing-type:True
+nothing-members:0
+all-type:True
+pub_uncond:1
+pub_base:2
+pub_open:3
+pub_closed:4
+pub_boxed_struct:5
+pub_typeof_struct:6
+pub_unused:missing
+pub_unused_struct_arr:missing
+OUT
+  run_publish "$WORK/flags/desc-pub.log" "$WORK/flags/desc/DescApp.csproj" -c Release -r "$RID" \
+      -p:PublishAot=true "${COMMON_PROPS[@]}" -o "$(win_path "$WORK/flags/desc-pub")"
+  pub_rc=$?
+  check_true "ilc-flags: PublishAot TrimmerRootDescriptor + ILLink.Descriptors.xml + AssociatedSourceType builds" "$pub_rc" "$(tail -5 "$WORK/flags/desc-pub.log")"
+  if [[ $pub_rc == 0 ]]; then
+    "$WORK/flags/desc-pub/DescApp$EXE_SUFFIX" > "$WORK/flags/desc.actual" 2>&1
+    check_diff "ilc-flags: PublishAot descriptors and AssociatedSourceType runtime parity" "$WORK/flags/desc.expected" "$WORK/flags/desc.actual"
+  fi
+  cat > "$WORK/flags/desc/cli.cs" <<'CS'
+using System;
+using System.Linq;
+static bool HasMethod(Type t, string name) => t.GetMethods().Any(m => m.Name == name);
+Console.WriteLine(HasMethod(typeof(CliKeep), nameof(CliKeep.KeepMe)));
+Console.WriteLine(HasMethod(typeof(CliKeep), nameof(CliKeep.DropMe)));
+class CliKeep { public static void KeepMe() { } public static void DropMe() { } }
+CS
+  cat > "$WORK/flags/desc/cli.xml" <<'XML'
+<linker><type fullname="CliKeep"><method name="KeepMe" /></type></linker>
+XML
+  "$DOTNET" "$CSHARPC_DLL" "$WORK/flags/desc/cli.cs" --descriptor "$WORK/flags/desc/cli.xml" -o "$WORK/flags/desc/cli$EXE_SUFFIX" > "$WORK/flags/cli-desc.log" 2>&1
+  check_true "ilc-flags: standalone CLI --descriptor compiles" "$?" "$(tail -5 "$WORK/flags/cli-desc.log")"
+  if [[ -x "$WORK/flags/desc/cli$EXE_SUFFIX" ]]; then
+    printf 'True\nFalse\n' > "$WORK/flags/cli.expected"
+    "$WORK/flags/desc/cli$EXE_SUFFIX" > "$WORK/flags/cli.actual" 2>&1
+    check_diff "ilc-flags: standalone CLI --descriptor output" "$WORK/flags/cli.expected" "$WORK/flags/cli.actual"
+  fi
+  echo '<linker' > "$WORK/flags/desc/bad.xml"
+  ! "$DOTNET" "$CSHARPC_DLL" "$WORK/flags/desc/cli.cs" --descriptor "$WORK/flags/desc/bad.xml" -o "$WORK/flags/desc/bad$EXE_SUFFIX" > "$WORK/flags/cli-bad.log" 2>&1 \
+    && grep -q "invalid XML" "$WORK/flags/cli-bad.log"
+  check_true "ilc-flags: invalid --descriptor XML fails with explicit diagnostic" "$?"
 fi
 
 echo

@@ -406,3 +406,4 @@ wasi 1915_environment_username_passwd  WASI has no user database: Environment.Us
 wasi 1926_openssl_crypto_x509_edge_cases  known gap: no OpenSSL on WebAssembly (WASI): X.509/HKDF/DSA/ECDsa are not there (#449)
 wasi 1959_thread_state                needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 1960_native_library_main_program_handle  WASI has no dynamic libraries: NativeLibrary.GetMainProgramHandle throws PlatformNotSupportedException
+wasi 1977_unmanaged_callers_only_associated_source_type  WASI has no dynamic libraries: NativeLibrary.GetMainProgramHandle throws PlatformNotSupportedException

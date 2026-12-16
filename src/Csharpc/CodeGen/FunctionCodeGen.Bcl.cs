@@ -238,6 +238,7 @@ public sealed partial class FunctionCodeGen
     internal static void NoteTypeObject(ModuleCodeGen module, ITypeSymbol type)
     {
         if (module.IsCanonDependent(type)) return;
+        module.NoteMetadataUsed(type);
         // typeof(SomeAttribute) may reach GetCustomAttributes(typeof(A)), which returns an A[]: keep that array type.
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false } named && DerivesFromAttribute(named)) module.ArrayMethodTable(named);
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Delegate } delegateType) module.NoteDelegateType(delegateType);

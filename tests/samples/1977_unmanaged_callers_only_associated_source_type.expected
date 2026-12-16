@@ -1,0 +1,9 @@
+uco_1977_uncond: exported=False
+uco_1977_used: exported=False
+uco_1977_dyn: exported=False
+uco_1977_md: exported=False
+uco_1977_arr: exported=False
+uco_1977_jagged: exported=False
+uco_1977_struct_arr: exported=False
+uco_1977_unused: exported=False
+direct: 11 22 33
