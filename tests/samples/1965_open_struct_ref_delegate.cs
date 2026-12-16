@@ -21,11 +21,13 @@ struct Counter<T>
 class RefCls
 {
     public int Get() => 99;
+    public static void StaticByVal(int x) { }
 }
 
 delegate int RefAddDelegate<T>(ref T inst, int delta);
 delegate void RefVoidDelegate<T>(ref T inst);
 delegate object RefObjDelegate<T>(ref T inst);
+delegate void StaticRefDelegate(ref int x);
 
 class Program
 {
@@ -66,6 +68,7 @@ class Program
 
         Check("val-struct-mismatch", () => typeof(Counter<int>).GetMethod(nameof(Counter<int>.Return1))!.CreateDelegate<Func<Counter<int>, object>>());
         Check("ref-class-mismatch", () => typeof(RefCls).GetMethod(nameof(RefCls.Get))!.CreateDelegate<RefAddDelegate<RefCls>>());
+        Check("static-byval-to-ref-mismatch", () => typeof(RefCls).GetMethod(nameof(RefCls.StaticByVal))!.CreateDelegate<StaticRefDelegate>());
         var clsDel = typeof(RefCls).GetMethod(nameof(RefCls.Get))!.CreateDelegate<Func<RefCls, int>>();
         Console.WriteLine("clsOpen=" + clsDel(new RefCls()));
     }

@@ -656,23 +656,31 @@ namespace CsharpcCoreLib
             byte* signature = ReflectionRuntime.DelegateSignature(delegateType);
             nint fn = ReflectionRecords.MethodFunction(_record);
             // A static method: open over no argument (its function is a thunk ignoring the target).
-            if (IsStatic && signature != null && fn != 0 && target == null)
+            if (IsStatic && target == null && signature != null)
             {
-                if (!Compatible(signature))
+                int compat = CheckCompatibility(signature, 0);
+                if (compat == 0)
                     throw new ArgumentException("Cannot bind to the target method because its signature is not compatible with that of the delegate type.");
-                return CoreIntrinsics.ReinterpretAs<Delegate>(CoreIntrinsics.PointerToObject((nint)CoreIntrinsics.csrt_delegate_create(CoreIntrinsics.csrt_type_handle(delegateType), 0, fn)));
+                if (compat > 0 && fn != 0)
+                    return CoreIntrinsics.ReinterpretAs<Delegate>(CoreIntrinsics.PointerToObject((nint)CoreIntrinsics.csrt_delegate_create(CoreIntrinsics.csrt_type_handle(delegateType), 0, fn)));
             }
             // An instance method without a target: an open instance delegate, whose first parameter is the receiver.
-            if (!IsStatic && target == null && signature != null && ReflectionRecords.MethodOpenFunction(_record) is var open and not 0)
+            if (!IsStatic && target == null && signature != null)
             {
-                if (!CompatibleOpen(signature))
+                int compat = CheckCompatibility(signature, 1);
+                if (compat == 0)
                     throw new ArgumentException("Cannot bind to the target method because its signature is not compatible with that of the delegate type.");
-                return CoreIntrinsics.ReinterpretAs<Delegate>(CoreIntrinsics.PointerToObject((nint)CoreIntrinsics.csrt_delegate_create(CoreIntrinsics.csrt_type_handle(delegateType), 0, open)));
+                if (compat > 0 && ReflectionRecords.MethodOpenFunction(_record) is var open and not 0)
+                    return CoreIntrinsics.ReinterpretAs<Delegate>(CoreIntrinsics.PointerToObject((nint)CoreIntrinsics.csrt_delegate_create(CoreIntrinsics.csrt_type_handle(delegateType), 0, open)));
             }
-            if (signature == null || fn == 0 || target == null || IsStatic)
+            if (!IsStatic && target != null && signature != null)
+            {
+                if (!DeclaringType.IsInstanceOfType(target) || CheckCompatibility(signature, 0) == 0)
+                    throw new ArgumentException("Cannot bind to the target method because its signature is not compatible with that of the delegate type.");
+            }
+            if (signature == null || fn == 0 || target == null || IsStatic
+                || CheckCompatibility(signature, 0) < 0)
                 throw new NotSupportedException("MethodInfo.CreateDelegate of '" + this + "' to '" + delegateType + "'" + (target == null ? " without a target" : "") + " is not supported by csharpc yet.");
-            if (!DeclaringType.IsInstanceOfType(target) || !Compatible(signature))
-                throw new ArgumentException("Cannot bind to the target method because its signature is not compatible with that of the delegate type.");
             if (IsVirtual && !IsFinal && target.GetType() != DeclaringType)
                 throw new NotSupportedException("MethodInfo.CreateDelegate of the virtual method '" + this + "' on a derived type is not supported by csharpc yet.");
             return CoreIntrinsics.ReinterpretAs<Delegate>(CoreIntrinsics.PointerToObject((nint)CoreIntrinsics.csrt_delegate_create(CoreIntrinsics.csrt_type_handle(delegateType), CoreIntrinsics.ObjectToPointer(target), fn)));
@@ -680,44 +688,55 @@ namespace CsharpcCoreLib
 
         // The delegate's parameters must be passable to the method's (the same type, or a reference type the
         // method's accepts) and the method's return must be the delegate's (or a reference type assignable to it).
-        private bool Compatible(byte* signature) => Compatible(signature, 0);
-
-        // An open instance delegate's first parameter is the receiver: any type the declaring type is assignable from.
-        private bool CompatibleOpen(byte* signature) => Compatible(signature, 1);
-
-        private bool Compatible(byte* signature, int receivers)
+        // Returns 1 when compatible, 0 when incompatible (ArgumentException), or -1 when all types match but a
+        // non-receiver parameter is by-ref (not supported yet -> NotSupportedException).
+        private int CheckCompatibility(byte* signature, int receivers)
         {
             int count = *(int*)(signature + 3 * ReflectionRecords.P);
-            if (count != ReflectionRecords.MethodParameterCount(_record) + receivers) return false;
+            if (count != ReflectionRecords.MethodParameterCount(_record) + receivers) return 0;
             nint* delegateParameters = (nint*)*(nint*)(signature + 2 * ReflectionRecords.P);
             uint delegateByRefMask = *(uint*)(signature + 3 * ReflectionRecords.P + 4);
-            if (receivers == 0)
-            {
-                if (delegateByRefMask != 0) return false;
-            }
-            else
+            if (receivers == 1)
             {
                 bool delReceiverByRef = (delegateByRefMask & 1u) != 0;
                 if (DeclaringType.IsValueType)
                 {
-                    if (!delReceiverByRef || delegateParameters[0] != ReflectionRecords.MethodDeclaring(_record)) return false;
+                    if (!delReceiverByRef || delegateParameters[0] != ReflectionRecords.MethodDeclaring(_record)) return 0;
                 }
                 else
                 {
-                    if (delReceiverByRef || !Passable(delegateParameters[0], ReflectionRecords.MethodDeclaring(_record))) return false;
+                    if (delReceiverByRef || !Passable(delegateParameters[0], ReflectionRecords.MethodDeclaring(_record))) return 0;
                 }
             }
+            bool unsupported = false;
             byte* parameters = ReflectionRecords.MethodParameters(_record);
             for (int i = 0; i < count - receivers; i++)
             {
                 byte* p = parameters + i * ReflectionRecords.ParameterSize;
-                if ((ReflectionRecords.ParameterFlags(p) & (1 << 17)) != 0 || (delegateByRefMask & (1u << (i + receivers))) != 0) return false; // by-ref
-                if (!Passable(delegateParameters[i + receivers], ReflectionRecords.ParameterType(p))) return false;
+                bool methByRef = (ReflectionRecords.ParameterFlags(p) & (1 << 17)) != 0;
+                bool delByRef = (delegateByRefMask & (1u << (i + receivers))) != 0;
+                if (methByRef != delByRef) return 0;
+                if (methByRef)
+                {
+                    if (delegateParameters[i + receivers] != ReflectionRecords.ParameterType(p)) return 0;
+                    unsupported = true;
+                }
+                else if (!Passable(delegateParameters[i + receivers], ReflectionRecords.ParameterType(p)))
+                {
+                    return 0;
+                }
             }
             nint delegateReturn = *(nint*)(signature + ReflectionRecords.P);
             nint methodReturn = ReflectionRecords.MethodReturnType(_record);
-            if (delegateReturn == 0 || methodReturn == 0) return delegateReturn == methodReturn;
-            return Passable(methodReturn, delegateReturn);
+            if (delegateReturn == 0 || methodReturn == 0)
+            {
+                if (delegateReturn != methodReturn) return 0;
+            }
+            else if (!Passable(methodReturn, delegateReturn))
+            {
+                return 0;
+            }
+            return unsupported ? -1 : 1;
         }
 
         private static bool Passable(nint from, nint to)

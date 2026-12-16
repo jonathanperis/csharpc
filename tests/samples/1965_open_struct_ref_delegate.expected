@@ -5,4 +5,5 @@ addObj=24 field=24 tag=hi
 objEqDiff=False r1=1 r2=2
 val-struct-mismatch: ERR ArgumentException
 ref-class-mismatch: ERR ArgumentException
+static-byval-to-ref-mismatch: ERR ArgumentException
 clsOpen=99

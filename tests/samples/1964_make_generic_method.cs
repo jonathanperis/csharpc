@@ -18,6 +18,20 @@ class Beta : ITarget
     public static string Label() => "beta";
 }
 
+interface IImpl : ITarget
+{
+    static string ITarget.Label() => "impl";
+}
+
+interface ISub : IImpl { }
+
+interface IGen<T> { }
+
+class Gen<T> : IGen<T> where T : ITarget
+{
+    public static string Call() => "gen:" + T.Label();
+}
+
 class Box
 {
     public static void NonGeneric() { }
@@ -47,10 +61,15 @@ class Program
         }
     }
 
+    static void Register(Type service, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type impl) { }
+
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Testing MakeGenericMethod")]
+    [UnconditionalSuppressMessage("Trimming", "IL2055", Justification = "Testing MakeGenericType")]
     [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Testing MakeGenericMethod")]
     static void Main()
     {
+        Register(typeof(IGen<>), typeof(Gen<>));
+        Type subService = typeof(IGen<ISub>);
         Console.WriteLine("direct=" + ITarget.Describe<Alpha>());
 
         var describeDef = typeof(ITarget).GetMethod(nameof(ITarget.Describe))!;
@@ -62,6 +81,8 @@ class Program
         Console.WriteLine("args=" + string.Join(",", Array.ConvertAll(describeBeta.GetGenericArguments(), t => t.Name)));
         Console.WriteLine("sameDef=" + (describeBeta.GetGenericMethodDefinition() == describeDef));
         Console.WriteLine("sameClosed=" + (describeBeta == describeDef.MakeGenericMethod(typeof(Beta))));
+        Console.WriteLine("subMethod=" + describeDef.MakeGenericMethod(typeof(ISub)).Invoke(null, null));
+        Console.WriteLine("subType=" + typeof(Gen<>).MakeGenericType(subService.GetGenericArguments()).GetMethod(nameof(Gen<Alpha>.Call))!.Invoke(null, null));
 
         var echoDef = typeof(Box).GetMethod(nameof(Box.Echo))!;
         Console.WriteLine("echoInt=" + echoDef.MakeGenericMethod(typeof(int)).Invoke(null, [42]));

@@ -465,10 +465,26 @@ public sealed partial class ModuleCodeGen
 
     private static bool HasUnimplementedStaticAbstract(INamedTypeSymbol ifaceArg, INamedTypeSymbol constraintIface)
     {
+        var candidates = ifaceArg.AllInterfaces.Add(ifaceArg);
         foreach (var itf in constraintIface.AllInterfaces.Add(constraintIface))
+        {
             foreach (var m in itf.GetMembers().OfType<IMethodSymbol>())
-                if (m.IsStatic && m.IsAbstract && ifaceArg.FindImplementationForInterfaceMember(m) is null or { IsAbstract: true })
-                    return true;
+            {
+                if (!m.IsStatic || !m.IsAbstract) continue;
+                var implemented = false;
+                foreach (var cand in candidates)
+                {
+                    if (cand.FindImplementationForInterfaceMember(m) is { IsAbstract: false }
+                        || cand.GetMembers().OfType<IMethodSymbol>().Any(cm => cm.IsStatic && !cm.IsAbstract
+                            && cm.ExplicitInterfaceImplementations.Contains(m, SymbolEqualityComparer.Default)))
+                    {
+                        implemented = true;
+                        break;
+                    }
+                }
+                if (!implemented) return true;
+            }
+        }
         return false;
     }
 
@@ -505,7 +521,7 @@ public sealed partial class ModuleCodeGen
             foreach (var attr in named.OriginalDefinition.GetAttributes())
             {
                 if (IsUnlistedAttribute(attr) || attr.AttributeClass is not { } attrClass) continue;
-                if (TypeSubstitution.IsOpen(attrClass)) continue;
+                if (TypeSubstitution.IsOpen(attrClass) || !IsUserType(attrClass)) continue;
                 if (attrClass.GetAttributes().Any(x => x.AttributeClass is { Name: "EmbeddedAttribute" } e && e.ContainingNamespace?.ToDisplayString() == "Microsoft.CodeAnalysis"))
                     continue;
                 var prev = _typeMts.Count;
@@ -843,14 +859,26 @@ public sealed partial class ModuleCodeGen
             }
             if (!isNewDef && !hasNewTypes) continue;
 
+            bool IsSpeculativeGenericCandidate(ITypeSymbol candidate)
+            {
+                if (candidate is not INamedTypeSymbol nc) return true;
+                if (!nc.IsAnonymousType && nc.MetadataName.StartsWith("<", StringComparison.Ordinal)) return false;
+                if (nc.TypeKind == TypeKind.Class && nc.SpecialType == SpecialType.None && !IsUserType(nc) && !IsLibraryException(nc))
+                {
+                    var ns = nc.ContainingNamespace?.ToDisplayString() ?? "";
+                    if (ns == "System")
+                        return nc.MetadataName is "Type" or "RuntimeType" or "Delegate" or "MulticastDelegate" or "Array" or "ValueType" or "Enum" or "Exception" or "Attribute";
+                    return ns == "System.Reflection";
+                }
+                return true;
+            }
+
             if (arity == 1)
             {
                 var startIdx = isNewDef ? 0 : prevTypeCount;
                 for (var i = startIdx; i < typeCount; i++)
                 {
-                    if (_typeMts[i].Type is not ITypeSymbol candidate) continue;
-                    if (candidate is INamedTypeSymbol { IsAnonymousType: false } nc && nc.MetadataName.StartsWith("<", StringComparison.Ordinal))
-                        continue;
+                    if (_typeMts[i].Type is not ITypeSymbol candidate || !IsSpeculativeGenericCandidate(candidate)) continue;
                     TryAdd(def, [candidate]);
                 }
             }
@@ -859,12 +887,8 @@ public sealed partial class ModuleCodeGen
                 var candidates = new List<ITypeSymbol>();
                 for (var i = 0; i < typeCount; i++)
                 {
-                    if (_typeMts[i].Type is not ITypeSymbol candidate) continue;
-                    if (candidate is INamedTypeSymbol nc)
-                    {
-                        if (!nc.IsAnonymousType && nc.MetadataName.StartsWith("<", StringComparison.Ordinal)) continue;
-                        if (CoreLib.IsCoreLib(nc) && nc.SpecialType is SpecialType.None) continue;
-                    }
+                    if (_typeMts[i].Type is not ITypeSymbol candidate || !IsSpeculativeGenericCandidate(candidate)) continue;
+                    if (candidate is INamedTypeSymbol nc && CoreLib.IsCoreLib(nc) && nc.SpecialType is SpecialType.None) continue;
                     candidates.Add(candidate);
                 }
                 if (candidates.Count <= 24)

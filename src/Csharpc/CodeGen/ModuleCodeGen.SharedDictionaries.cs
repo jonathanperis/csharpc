@@ -693,7 +693,8 @@ public sealed partial class ModuleCodeGen
             {
                 instance.Entries[slot] = LlvmContext.Null(Llvm.Ptr);
                 if (!AllowUnsupported && error.Id != "CSLLVM0004"
-                    && instance.Method is { } owner && !CoreLib.IsCoreLib(owner) && Il.OwnerOf(owner) is null && IsProgramSourceMethod(owner))
+                    && instance.Method is { } owner && !CoreLib.IsCoreLib(owner)
+                    && (Il.OwnerOf(owner) is { IsCoreLib: false } || (Il.OwnerOf(owner) is null && IsProgramSourceMethod(owner))))
                 {
                     if (error.Location is not { IsInSource: true } && owner.Locations.FirstOrDefault() is { IsInSource: true } at)
                         error = new CompileError(error.Id, error.Message, at);
