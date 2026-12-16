@@ -927,16 +927,18 @@ __attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket b,
 #if CSRT_HAS_RUNTIME_EVENTS
     if (taken) acquired = true; else
 #endif
-    csrt_Thread* waiter = wait_state_enter();
-    for (;;) {
-        if (monitor_try_take(m, self)) { acquired = true; break; }
-        if (ms < 0) pthread_cond_wait(&m->released, b.lock);
-        else if (pthread_cond_timedwait(&m->released, b.lock, &deadline) == ETIMEDOUT) {
-            acquired = monitor_try_take(m, self);
-            break;
+    {
+        csrt_Thread* waiter = wait_state_enter();
+        for (;;) {
+            if (monitor_try_take(m, self)) { acquired = true; break; }
+            if (ms < 0) pthread_cond_wait(&m->released, b.lock);
+            else if (pthread_cond_timedwait(&m->released, b.lock, &deadline) == ETIMEDOUT) {
+                acquired = monitor_try_take(m, self);
+                break;
+            }
         }
+        wait_state_leave(waiter);
     }
-    wait_state_leave(waiter);
     __atomic_sub_fetch(&m->entering, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(b.lock);
 #if CSRT_HAS_RUNTIME_EVENTS
