@@ -1060,7 +1060,13 @@ XML
     && grep -q "UseSystemResourceKeys=true" "$WORK/flags/reskeys-reject.log"
   check_true "ilc-flags: Csharpc.Sdk -p:UseSystemResourceKeys=true fails with explicit diagnostic" "$?"
 
-  mkdir -p "$WORK/flags/desc"
+  mkdir -p "$WORK/flags/desc/AllLib"
+  cat > "$WORK/flags/desc/AllLib/AllLib.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+</Project>
+XML
+  echo 'public class AllLibType { public static void Hi() {} }' > "$WORK/flags/desc/AllLib/AllLib.cs"
   cat > "$WORK/flags/desc/DescApp.csproj" <<'XML'
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
@@ -1073,6 +1079,7 @@ XML
     <IlcExportUnmanagedEntrypoints>true</IlcExportUnmanagedEntrypoints>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="AllLib/AllLib.csproj" GlobalPropertiesToRemove="PublishAot" />
     <EmbeddedResource Include="ILLink.Descriptors.xml"><LogicalName>ILLink.Descriptors.xml</LogicalName></EmbeddedResource>
     <TrimmerRootDescriptor Include="NonEmbedded.xml" />
     <RuntimeHostConfigurationOption Include="DescFeature.On" Value="true" />
@@ -1100,11 +1107,15 @@ XML
 XML
   cat > "$WORK/flags/desc/NonEmbedded.xml" <<'XML'
 <linker>
+  <assembly fullname="AllLib" />
   <assembly fullname="DescApp">
     <type fullname="DescTarget">
       <method name="KeptViaStandalone" />
     </type>
     <type fullname="AllType" preserve="all" />
+    <type fullname="OpenGen`1">
+      <method name=".ctor" />
+    </type>
   </assembly>
 </linker>
 XML
@@ -1118,9 +1129,12 @@ using System.Runtime.InteropServices;
 static bool HasMember(Type t, string name) => t.GetMembers().Any(m => m.Name == name);
 static int DeclaredMemberCount(Type t) => t.GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly).Length;
 static bool HasNested(Type t, string name) => t.GetNestedType(name, BindingFlags.NonPublic | BindingFlags.Public) != null;
+static int CtorCount(Type t) => t.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).Length;
 static bool HasOverloadInt(Type t) => t.GetMethods().Any(m => m.Name == "Overload" && m.GetParameters() is [{ ParameterType: var p }] && p == typeof(int));
 static bool HasOverloadString(Type t) => t.GetMethods().Any(m => m.Name == "Overload" && m.GetParameters() is [{ ParameterType: var p }] && p == typeof(string));
 
+var allLibT = Type.GetType("AllLibType, AllLib");
+Console.WriteLine($"alllib:{allLibT != null && HasMember(allLibT, "Hi")}");
 Console.WriteLine($"embedded:{HasMember(typeof(DescTarget), nameof(DescTarget.KeptViaEmbedded))}");
 Console.WriteLine($"standalone:{HasMember(typeof(DescTarget), nameof(DescTarget.KeptViaStandalone))}");
 Console.WriteLine($"unkept:{HasMember(typeof(DescTarget), nameof(DescTarget.NotKept))}");
@@ -1137,7 +1151,11 @@ Console.WriteLine($"only-method:{HasMember(typeof(OnlyMethodType), nameof(OnlyMe
 Console.WriteLine($"nothing-type:{Type.GetType("NothingType") != null}");
 Console.WriteLine($"nothing-members:{DeclaredMemberCount(typeof(NothingType))}");
 Console.WriteLine($"all-type:{HasMember(typeof(AllType), nameof(AllType.Alpha))}");
+Console.WriteLine($"all-nested:{HasNested(typeof(AllType), "AllNested")}");
+GC.KeepAlive(new OpenGen<int>(1));
+Console.WriteLine($"opengen-ctors:{CtorCount(typeof(OpenGen<int>))}");
 
+GC.KeepAlive(new DirectClass[0]);
 GC.KeepAlive(new DerivedClass());
 GC.KeepAlive((object)new BoxedStruct { V = 7 });
 GC.KeepAlive(typeof(StructTypeofOnly));
@@ -1145,7 +1163,7 @@ GC.KeepAlive(new UsedGeneric<Atom>());
 unsafe
 {
     IntPtr self = NativeLibrary.GetMainProgramHandle();
-    foreach (var name in new[] { "pub_uncond", "pub_base", "pub_open", "pub_closed", "pub_boxed_struct", "pub_typeof_struct", "pub_unused", "pub_unused_struct_arr" })
+    foreach (var name in new[] { "pub_uncond", "pub_base", "pub_open", "pub_closed", "pub_boxed_struct", "pub_typeof_struct", "pub_unused", "pub_unused_struct_arr", "pub_direct_arr" })
     {
         if (NativeLibrary.TryGetExport(self, name, out IntPtr p))
             Console.WriteLine($"{name}:{((delegate* unmanaged<int>)p)()}");
@@ -1183,8 +1201,16 @@ class NothingType
 class AllType
 {
     public void Alpha() { }
+    class AllNested { }
 }
 
+class OpenGen<T>
+{
+    public OpenGen() { }
+    public OpenGen(int x) { }
+}
+
+class DirectClass { }
 class BaseClass { }
 class DerivedClass : BaseClass { }
 struct BoxedStruct { public int V; }
@@ -1204,9 +1230,11 @@ static class Exports
     [UnmanagedCallersOnly(EntryPoint = "pub_typeof_struct", AssociatedSourceType = typeof(StructTypeofOnly))] static int TypeofStructFn() => 6;
     [UnmanagedCallersOnly(EntryPoint = "pub_unused", AssociatedSourceType = typeof(UnusedClass))] static int UnusedFn() => 7;
     [UnmanagedCallersOnly(EntryPoint = "pub_unused_struct_arr", AssociatedSourceType = typeof(UnusedStruct[]))] static int UnusedStructArrFn() => 8;
+    [UnmanagedCallersOnly(EntryPoint = "pub_direct_arr", AssociatedSourceType = typeof(DirectClass[]))] static int DirectArrFn() => 9;
 }
 CS
   cat > "$WORK/flags/desc.expected" <<'OUT'
+alllib:True
 embedded:True
 standalone:True
 unkept:False
@@ -1223,6 +1251,8 @@ only-method:True
 nothing-type:True
 nothing-members:0
 all-type:True
+all-nested:True
+opengen-ctors:2
 pub_uncond:1
 pub_base:2
 pub_open:3
@@ -1231,6 +1261,7 @@ pub_boxed_struct:5
 pub_typeof_struct:6
 pub_unused:missing
 pub_unused_struct_arr:missing
+pub_direct_arr:missing
 OUT
   run_publish "$WORK/flags/desc-pub.log" "$WORK/flags/desc/DescApp.csproj" -c Release -r "$RID" \
       -p:PublishAot=true "${COMMON_PROPS[@]}" -o "$(win_path "$WORK/flags/desc-pub")"

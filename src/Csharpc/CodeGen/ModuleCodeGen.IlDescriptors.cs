@@ -16,7 +16,7 @@ namespace Csharpc.CodeGen;
 /// </summary>
 public sealed partial class ModuleCodeGen
 {
-    private const int DamAllDescriptorMembers = DamConstructors | DamMethods | DamProperties | DamFields | DamEvents;
+    private const int DamAllDescriptorMembers = DamConstructors | DamMethods | DamProperties | DamFields | DamEvents | DamNestedTypes;
 
     /// <summary>Standalone ILLink XML descriptor paths (--descriptor / MSBuild TrimmerRootDescriptor).</summary>
     public IReadOnlyList<string> DescriptorFiles { get; init; } = [];
@@ -90,11 +90,33 @@ public sealed partial class ModuleCodeGen
 
     private void ApplyAssemblyChildren(XElement assemblyElement, string assemblySpec)
     {
-        foreach (var child in assemblyElement.Elements())
+        var children = assemblyElement.Elements().Where(ConditionHolds).ToList();
+        var preserve = ((string?)assemblyElement.Attribute("preserve"))?.Trim().ToLowerInvariant();
+        if (preserve is not (null or "all" or "fields" or "methods" or "nothing"))
+            throw new CompileError("CSLLVM0011", $"--descriptor: preserve=\"{preserve}\" on assembly '{assemblySpec}' is not supported by csharpc yet", null);
+
+        if (preserve is not null || children.Count == 0)
         {
-            if (!ConditionHolds(child)) continue;
-            ApplyTypeOrNamespaceChild(child, assemblySpec);
+            var mode = preserve ?? "all";
+            foreach (var asm in ResolveDescriptorAssemblies(assemblySpec))
+                RootAssemblyAllTypes(asm, mode);
         }
+
+        foreach (var child in children)
+            ApplyTypeOrNamespaceChild(child, assemblySpec);
+    }
+
+    private void RootAssemblyAllTypes(IAssemblySymbol assembly, string preserve)
+    {
+        HashSet<INamedTypeSymbol> allTypes = new(SymbolEqualityComparer.Default);
+        foreach (var t in AllNamespaceTypes(assembly.GlobalNamespace))
+            if (!t.MetadataName.StartsWith('<')) allTypes.Add(MapDescriptorType(t));
+        if (Il.Assemblies.FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.Symbol, assembly)) is { } ilAsm)
+            foreach (var exportedName in ForwardedTypeNames(ilAsm))
+                if (ResolveExactDescriptorType(assembly, exportedName) is { } forwarded)
+                    allTypes.Add(forwarded);
+        foreach (var type in allTypes)
+            RootDescriptorType(type, element: null, isNamespace: false, preserveOverride: preserve);
     }
 
     private void ApplyTypeOrNamespaceChild(XElement child, string? assemblySpec)
@@ -258,7 +280,7 @@ public sealed partial class ModuleCodeGen
             : null;
     }
 
-    private void RootDescriptorType(INamedTypeSymbol type, XElement element, bool isNamespace)
+    private void RootDescriptorType(INamedTypeSymbol type, XElement? element, bool isNamespace, string? preserveOverride = null)
     {
         if (type.TypeKind == TypeKind.Error) return;
 
@@ -281,8 +303,8 @@ public sealed partial class ModuleCodeGen
             return;
         }
 
-        var children = element.Elements().Where(ConditionHolds).ToList();
-        var preserve = ((string?)element.Attribute("preserve"))?.Trim().ToLowerInvariant();
+        var children = element?.Elements().Where(ConditionHolds).ToList() ?? [];
+        var preserve = preserveOverride ?? ((string?)element?.Attribute("preserve"))?.Trim().ToLowerInvariant();
         if (preserve is not (null or "all" or "fields" or "methods" or "nothing"))
             throw new CompileError("CSLLVM0011", $"--descriptor: preserve=\"{preserve}\" on type '{type.ToDisplayString()}' is not supported by csharpc yet", null);
 
@@ -373,17 +395,27 @@ public sealed partial class ModuleCodeGen
             }
         }
 
-        if (ctors.Count > 0 && !isOpen && GetOrCreateDescriptorEntry(type) is { } ctorEntry)
+        if (ctors.Count > 0)
         {
-            foreach (var c in ctors)
+            if (isOpen)
             {
-                if (!ctorEntry.Listed.Add(c)) continue;
-                try
+                int kinds = 0;
+                foreach (var c in ctors)
+                    kinds |= c.DeclaredAccessibility == Accessibility.Public ? DamPublicConstructors : DamNonPublicConstructors;
+                MarkDynamicallyAccessed(type, kinds);
+            }
+            else if (GetOrCreateDescriptorEntry(type) is { } ctorEntry)
+            {
+                foreach (var c in ctors)
                 {
-                    ctorEntry.Constructors.Add(MethodRecord(c, invoker: !c.IsStatic));
-                    ctorEntry.Described |= c.DeclaredAccessibility == Accessibility.Public ? RiPublicConstructors : RiNonPublicConstructors;
+                    if (!ctorEntry.Listed.Add(c)) continue;
+                    try
+                    {
+                        ctorEntry.Constructors.Add(MethodRecord(c, invoker: !c.IsStatic));
+                        ctorEntry.Described |= c.DeclaredAccessibility == Accessibility.Public ? RiPublicConstructors : RiNonPublicConstructors;
+                    }
+                    catch (CompileError) { }
                 }
-                catch (CompileError) { }
             }
         }
     }
@@ -505,9 +537,23 @@ public sealed partial class ModuleCodeGen
         }
 
         foreach (var type in _descriptorPartialTypes)
+            if (!type.IsGenericType || !TypeSubstitution.IsOpen(type))
+                MarkPartialDescriptorTypeComplete(type);
+
+        // Closed instantiations of open-generic descriptor types (e.g. OpenGen`1 -> OpenGen<int>) inherit partial
+        // member visibility rules so GetConstructors/GetMembers on them return kept subsets without throwing.
+        foreach (var (_, mtType) in _typeMts.ToArray())
+            if (mtType is INamedTypeSymbol closed && !TypeSubstitution.IsOpen(closed)
+                && _descriptorPartialTypes.Contains(closed.OriginalDefinition))
+                MarkPartialDescriptorTypeComplete(closed);
+        foreach (var key in _reflectionEntries.Keys.ToArray())
+            if (key is INamedTypeSymbol closed && !TypeSubstitution.IsOpen(closed)
+                && _descriptorPartialTypes.Contains(closed.OriginalDefinition))
+                MarkPartialDescriptorTypeComplete(closed);
+
+        void MarkPartialDescriptorTypeComplete(INamedTypeSymbol target)
         {
-            if (type.IsGenericType && TypeSubstitution.IsOpen(type)) continue;
-            if (GetOrCreateDescriptorEntry(type) is { } entry)
+            if (GetOrCreateDescriptorEntry(target) is { } entry)
             {
                 entry.Described |= RiPublicConstructors | RiNonPublicConstructors
                     | RiPublicMethods | RiNonPublicMethods
@@ -516,8 +562,8 @@ public sealed partial class ModuleCodeGen
                 if (_eventsQueried)
                     entry.Described |= RiPublicEvents | RiNonPublicEvents;
             }
-            if (!_nestedTypes.ContainsKey(type))
-                _nestedTypes[type] = [];
+            if (!_nestedTypes.ContainsKey(target))
+                _nestedTypes[target] = [];
         }
     }
 
