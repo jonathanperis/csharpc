@@ -259,18 +259,17 @@ namespace CsharpcCoreLib
         {
             if (t == null) ThrowHelper.MarshalArgumentNull("t");
             if (fieldName == null) ThrowHelper.MarshalArgumentNull("fieldName");
-            Type underlying = t.UnderlyingSystemType;
-            if (underlying == null || *(nint*)CoreIntrinsics.ObjectToPointer(underlying) != *(nint*)CoreIntrinsics.ObjectToPointer(typeof(Type)))
+            if (*(nint*)CoreIntrinsics.ObjectToPointer(t) != *(nint*)CoreIntrinsics.ObjectToPointer(typeof(Type)))
                 ThrowHelper.MarshalArgument("Type must be a type provided by the runtime.", "t");
-            if (underlying.ContainsGenericParameters)
+            if (t.ContainsGenericParameters)
                 ThrowHelper.MarshalArgument("The specified Type must not be a generic type.", "t");
-            nint targetMt = CoreIntrinsics.csrt_type_handle(underlying);
+            nint targetMt = CoreIntrinsics.csrt_type_handle(t);
             for (nint* cur = (nint*)head; cur != null; cur = (nint*)cur[0])
             {
                 if (cur[1] == targetMt)
                     return OffsetOfFromNode(cur, fieldName);
             }
-            throw new NotSupportedException("'" + underlying + "' is missing structure marshalling data. This can happen for code that is not compatible with AOT. Inspect and fix AOT related warnings that were generated when the app was published. For more information see https://aka.ms/nativeaot-compatibility");
+            throw new NotSupportedException("'" + t + "' is missing structure marshalling data. This can happen for code that is not compatible with AOT. Inspect and fix AOT related warnings that were generated when the app was published. For more information see https://aka.ms/nativeaot-compatibility");
         }
         public static string GetLastPInvokeErrorMessage() => GetPInvokeErrorMessage(GetLastPInvokeError());
 

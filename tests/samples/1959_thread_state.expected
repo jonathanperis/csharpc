@@ -7,3 +7,6 @@ fg stopped: Stopped
 bg unstarted: Background, Unstarted
 bg waiting: Background, WaitSleepJoin
 bg stopped: Stopped
+task wait: WaitSleepJoin
+task wait stopped: Stopped
+pool waiting: Background, WaitSleepJoin

@@ -294,6 +294,18 @@ static inline void wait_state_leave(csrt_Thread* self) {
     if (self) atomic_fetch_sub_explicit(&self->wait_depth, 1, memory_order_release);
 }
 
+void csrt_thread_wait_enter(void) {
+#ifndef __wasi__
+    wait_state_enter();
+#endif
+}
+
+void csrt_thread_wait_leave(void) {
+#ifndef __wasi__
+    wait_state_leave(tl_current);
+#endif
+}
+
 /// `single`: one wait of the condition — a poll slice that expires returns 0 like a wakeup, so a caller
 /// with a predicate of its own re-checks it.
 static int interruptible_wait_core(pthread_cond_t* cond, pthread_mutex_t* mutex, const struct timespec* deadline, bool kick, bool single) {
@@ -490,6 +502,7 @@ bool csrt_thread_join_timeout(csrt_Thread* t, int32_t ms) {
     struct timespec deadline;
     if (ms >= 0) deadline_after(&deadline, ms);
     bool entered = false;
+    csrt_Thread* join_waiter = NULL;
     pthread_mutex_lock(&s_join_lock);
     bool done = true;
     int rc = 0;
@@ -504,6 +517,7 @@ bool csrt_thread_join_timeout(csrt_Thread* t, int32_t ms) {
         if (!entered) {
             pthread_mutex_unlock(&s_join_lock);
             csrt_pool_enter_blocking_wait();
+            join_waiter = wait_state_enter();
             entered = true;
             pthread_mutex_lock(&s_join_lock);
             continue;
@@ -515,9 +529,7 @@ bool csrt_thread_join_timeout(csrt_Thread* t, int32_t ms) {
 #else
         // Join is not interruptible in .NET on Unix (CoreCLR): a pending interrupt waits for the next
         // Sleep or wait.
-        csrt_Thread* waiter = wait_state_enter();
         rc = ms < 0 ? pthread_cond_wait(&s_join_cond, &s_join_lock) : pthread_cond_timedwait(&s_join_cond, &s_join_lock, &deadline);
-        wait_state_leave(waiter);
 #endif
         if (rc == ETIMEDOUT) {
             done = atomic_load(&t->state) == THREAD_STOPPED;
@@ -525,7 +537,10 @@ bool csrt_thread_join_timeout(csrt_Thread* t, int32_t ms) {
         }
     }
     pthread_mutex_unlock(&s_join_lock);
-    if (entered) csrt_pool_leave_blocking_wait();
+    if (entered) {
+        wait_state_leave(join_waiter);
+        csrt_pool_leave_blocking_wait();
+    }
 #ifdef _WIN32
     if (rc == EINTR) throw_interrupted();
 #endif
@@ -1052,6 +1067,7 @@ bool csrt_monitor_wait(void* obj, int32_t ms) {
     __atomic_store_n(&m->owner, 0, __ATOMIC_SEQ_CST);
     if (__atomic_load_n(&m->entering, __ATOMIC_SEQ_CST) > 0) pthread_cond_signal(&m->released);
     int rc = 0;
+    csrt_Thread* wait_self = wait_state_enter();
     while (!self_waiter.released) {
         // Each return of the condition wait (pulse, interrupt kick, poll slice, spurious) re-checks the
         // flag. The bucket lock is the mutex the condition waits with.
@@ -1059,6 +1075,7 @@ bool csrt_monitor_wait(void* obj, int32_t ms) {
         if (self_waiter.released) { keep_interrupt_if(rc); rc = 0; break; }
         if (rc == EINTR || rc == ETIMEDOUT) { remove_waiter(m, &self_waiter); break; }
     }
+    wait_state_leave(wait_self);
     // Reacquire before returning or throwing, as .NET's Wait does. Enter itself is not interruptible.
     __atomic_add_fetch(&m->entering, 1, __ATOMIC_SEQ_CST);
     csrt_Thread* reacquire_waiter = wait_state_enter();
@@ -1230,6 +1247,7 @@ bool csrt_lock_wait(void* lock, int32_t ms) {
     struct timespec d;
     if (ms >= 0) deadline_after(&d, ms);
     int rc = 0;
+    csrt_Thread* lock_waiter = wait_state_enter();
     while (!self.released) {
         rc = interruptible_wait_core(&self.cond, b.lock, ms < 0 ? NULL : &d, true, true);
         if (self.released) { keep_interrupt_if(rc); rc = 0; break; }
@@ -1239,6 +1257,7 @@ bool csrt_lock_wait(void* lock, int32_t ms) {
             break;
         }
     }
+    wait_state_leave(lock_waiter);
     monitor_release_interest(b, m);
     pthread_mutex_unlock(b.lock);
     pthread_cond_destroy(&self.cond);
@@ -1720,6 +1739,7 @@ static int32_t event_wait_core(csrt_Event* handle, csrt_Event* e, int32_t ms, co
     EventSync* sync = event_sync_acquire(e);
     if (!sync) { throw_object_disposed(); return 0; }
     bool entered = false;
+    csrt_Thread* wait_self = NULL;
     int32_t result;
     pthread_mutex_lock(&sync->mutex);
     for (;;) {
@@ -1752,6 +1772,7 @@ static int32_t event_wait_core(csrt_Event* handle, csrt_Event* e, int32_t ms, co
                 pthread_mutex_lock(&sync->mutex);
             }
             csrt_pool_enter_blocking_wait();
+            wait_self = wait_state_enter();
             entered = true;
             if (held != 1) continue;  // the event may have been signaled while it was unlocked
         }
@@ -1768,6 +1789,7 @@ static int32_t event_wait_core(csrt_Event* handle, csrt_Event* e, int32_t ms, co
     }
     event_sync_release(e);
     if (entered) {
+        wait_state_leave(wait_self);
         csrt_pool_leave_blocking_wait();
         if (handle) csrt_event_release(handle);
     }
@@ -1967,6 +1989,7 @@ int32_t csrt_event_wait_multi(csrt_Array* handles, int32_t count, int32_t ms) {
     int32_t result = ready ? 1 : 0;
     if (!ready && ms != 0) {
         csrt_pool_enter_blocking_wait();
+        csrt_Thread* multi_waiter = wait_state_enter();
         pthread_mutex_lock(&waiter.mutex);
         result = 1;
         while (!waiter.woken) {
@@ -1976,6 +1999,7 @@ int32_t csrt_event_wait_multi(csrt_Array* handles, int32_t count, int32_t ms) {
             if (rc == ETIMEDOUT) { result = 0; break; }
         }
         pthread_mutex_unlock(&waiter.mutex);
+        wait_state_leave(multi_waiter);
         csrt_pool_leave_blocking_wait();
     }
 

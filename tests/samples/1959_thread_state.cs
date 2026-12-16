@@ -1,6 +1,7 @@
-// Thread.ThreadState: Unstarted, Background, Running, WaitSleepJoin, and Stopped transitions.
+// Thread.ThreadState: Unstarted, Background, Running, WaitSleepJoin (events, Task.Wait, pool worker), and Stopped transitions.
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 
 class Program
 {
@@ -51,5 +52,35 @@ class Program
         bgRelease.Set();
         bg.Join();
         Console.WriteLine($"bg stopped: {bg.ThreadState}");
+
+        var tcs = new TaskCompletionSource();
+        using ManualResetEvent twStarted = new(false);
+        Thread tw = new(() =>
+        {
+            twStarted.Set();
+            tcs.Task.Wait();
+        });
+        tw.Start();
+        twStarted.WaitOne();
+        WaitUntilWaiting(tw);
+        Console.WriteLine($"task wait: {tw.ThreadState}");
+        tcs.SetResult();
+        tw.Join();
+        Console.WriteLine($"task wait stopped: {tw.ThreadState}");
+
+        using ManualResetEvent poolStarted = new(false);
+        using ManualResetEvent poolRelease = new(false);
+        Thread poolThread = null;
+        Task poolTask = Task.Run(() =>
+        {
+            poolThread = Thread.CurrentThread;
+            poolStarted.Set();
+            poolRelease.WaitOne();
+        });
+        poolStarted.WaitOne();
+        WaitUntilWaiting(poolThread);
+        Console.WriteLine($"pool waiting: {poolThread.ThreadState}");
+        poolRelease.Set();
+        poolTask.Wait();
     }
 }
