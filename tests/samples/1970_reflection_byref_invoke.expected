@@ -1,0 +1,37 @@
+ref int: 50
+ref int null: 42
+ref bool null: True
+ref bool true: False
+out int null: 77
+in int: 5
+in int null: 0
+in-default=5
+in int missing: 5
+out int wrong type: ArgumentException
+ref string: Hello!
+ref string null: <null>!
+out string: assigned
+ref struct null: 5 <null>+
+ref int? null: 99
+ref int? val: 10
+ref enum: Blue Color
+ref enum underlying mismatch: ArgumentException
+throw after mutate: TIE/InvalidOperationException
+after throw: 12
+ctor: seed=15 note=ctor:15
+virtual step: x=15 tag=derived:15
+derived step: x=15 tag=derived:15
+struct ctor invoker: count=14 label=pair-14 pair=14:pair-14
+struct method invoker: delta=6 total=17 boxedA=17
+InvokeMember ref: 142
+ref ret int: 7 (System.Int32)
+ref ret int?: 42
+ref ret int? empty: True
+ref ret struct: 3 init
+ref prop: 12
+ref ro prop: 12
+ref string ret: base
+null ref return: TIE/NullReferenceException
+ref span: NotSupportedException
+gen str invoke: cur=alpha prev=alpha field=beta
+gen obj invoke: cur=10 prev=10 field=20

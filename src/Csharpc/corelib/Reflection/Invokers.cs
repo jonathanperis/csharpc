@@ -28,7 +28,13 @@ namespace CsharpcCoreLib
         public object Invoke(object arg1, object arg2) => Call(new[] { arg1, arg2 });
         public object Invoke(object arg1, object arg2, object arg3) => Call(new[] { arg1, arg2, arg3 });
         public object Invoke(object arg1, object arg2, object arg3, object arg4) => Call(new[] { arg1, arg2, arg3, arg4 });
-        public object Invoke(Span<object> arguments) => Call(arguments.ToArray());
+        public object Invoke(Span<object> arguments)
+        {
+            object[] args = arguments.ToArray();
+            object result = Call(args);
+            args.AsSpan().CopyTo(arguments);
+            return result;
+        }
     }
 
     [Shadows("System.Reflection.MethodInvoker")]
@@ -52,6 +58,12 @@ namespace CsharpcCoreLib
         public object Invoke(object obj, object arg1, object arg2) => Call(obj, new[] { arg1, arg2 });
         public object Invoke(object obj, object arg1, object arg2, object arg3) => Call(obj, new[] { arg1, arg2, arg3 });
         public object Invoke(object obj, object arg1, object arg2, object arg3, object arg4) => Call(obj, new[] { arg1, arg2, arg3, arg4 });
-        public object Invoke(object obj, Span<object> arguments) => Call(obj, arguments.ToArray());
+        public object Invoke(object obj, Span<object> arguments)
+        {
+            object[] args = arguments.ToArray();
+            object result = Call(obj, args);
+            args.AsSpan().CopyTo(arguments);
+            return result;
+        }
     }
 }

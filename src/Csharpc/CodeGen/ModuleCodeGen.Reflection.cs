@@ -129,6 +129,9 @@ public sealed partial class ModuleCodeGen
         public required LLVMValueRef Name, Declaring, ReturnType, Invoke;
         // The method's own function, for MethodInfo.CreateDelegate (instance methods of classes; else null).
         public LLVMValueRef Function;
+        // Original LLVM name when Function was seeded from _functions[Method], so FinishReflectionMetadata can refresh
+        // it if ReplaceWithStub, ThrowingStub, or FillSharedDictionaries later replaces and deletes that LLVM function.
+        public string? DirectFunctionName;
         // The thunk (ignored target, this, args...) of an instance method, for an open instance delegate (CreateDelegate without a target).
         public LLVMValueRef OpenFunction;
         public required List<ParameterRecordData> Parameters;
@@ -1892,9 +1895,12 @@ public sealed partial class ModuleCodeGen
             parameters.Add(new ParameterRecordData(p.Name.Length == 0 ? none : CString(p.Name), SignatureType(p.Type), defaultValue, attributes, flags));
         }
         var invokable = invoker
-            && method.Parameters.All(p => p.RefKind == RefKind.None && p.Type is not (IPointerTypeSymbol or IFunctionPointerTypeSymbol) && !p.Type.IsRefLikeType)
-            && method.ReturnType is not (IPointerTypeSymbol or IFunctionPointerTypeSymbol) && !method.ReturnType.IsRefLikeType && method.RefKind == RefKind.None
-            && !method.IsAbstract && !(method.MethodKind == MethodKind.Constructor && method.ContainingType.IsAbstract)
+            && method.Parameters.All(p => IsInvokableType(p.Type))
+            && IsInvokableType(method.ReturnType)
+            && !method.IsAbstract && !method.IsExtern
+            && !(method.MethodKind == MethodKind.Constructor && method.ContainingType.IsAbstract)
+            && !(method.ContainingType.TypeKind == TypeKind.Delegate && method.MethodKind != MethodKind.DelegateInvoke)
+            && ((method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.Runtime) == 0 || method.MethodKind == MethodKind.DelegateInvoke)
             && !TypeSubstitution.IsOpen(method);
         var deferred = invokable && lazy;
         var record = new MethodRecordData
@@ -1904,7 +1910,7 @@ public sealed partial class ModuleCodeGen
             Declaring = MetadataMethodTable(method.ContainingType),
             ReturnType = method.ReturnsVoid || method.MethodKind == MethodKind.Constructor ? none : SignatureType(method.ReturnType),
             Invoke = deferred ? default : invokable ? ReflectionInvoker(method) : none,
-            Function = deferred ? default : invokable ? RecordFunction(method) : none,
+            Function = deferred ? default : none,
             InvokePending = deferred,
             FunctionPending = deferred,
             OpenPending = OpenInstanceDelegatable(method),
@@ -1921,6 +1927,7 @@ public sealed partial class ModuleCodeGen
                 | ((uint)method.TypeParameters.Length << 16),
             AttributesPending = !includeAttributes,
         };
+        if (invokable && !deferred) AssignRecordFunction(record);
         if (genericDefinition && _genericMethodDefSeen.Add(method)) _genericMethodDefinitions.Add(method);
         if (!record.OpenPending && ValueTypeOpenDelegatable(method) && IsUserMethod(method) && !CoreLib.IsInstanceShadow(method))
             _valueTypeOpenRecords.Add(record);
@@ -1929,6 +1936,17 @@ public sealed partial class ModuleCodeGen
         if (deferred || record.OpenPending) _lazyInvokerRecords.Add(record);
         return _methodRecords[method] = record;
     }
+
+    private static bool IsInvokableType(ITypeSymbol type) => !type.IsRefLikeType && !ContainsFunctionPointer(type);
+
+    private static bool ContainsFunctionPointer(ITypeSymbol type) => type switch
+    {
+        IFunctionPointerTypeSymbol => true,
+        IPointerTypeSymbol pointer => ContainsFunctionPointer(pointer.PointedAtType),
+        IArrayTypeSymbol array => ContainsFunctionPointer(array.ElementType),
+        INamedTypeSymbol named => named.TypeArguments.Any(ContainsFunctionPointer),
+        _ => false,
+    };
 
     private static bool MentionsMethodTypeParameter(ITypeSymbol type) => type switch
     {
@@ -2875,6 +2893,7 @@ public sealed partial class ModuleCodeGen
     private void FinishReflectionMetadata()
     {
         FinishLazyInvokers();
+        RefreshDirectRecordFunctions();
         FinishMemberRecords();
         FinishAssemblyReferences();
         LLVMValueRef Header(LLVMValueRef array, int count) => Llvm.ConstStruct(Llvm.ConstInt(Llvm.I64, count), array);

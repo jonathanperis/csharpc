@@ -1,0 +1,26 @@
+IntPtr->void*: 50 isPtr=True
+Pointer->void*: 51
+int*->void*: 15
+ret null ptr: isNull=False isPtr=True val=0
+byte* ret->void*: 51
+byte* ret->byte*: 50
+byte* ret->int*: ArgumentException
+uint*->int*: 17
+sbyte*->byte*: 19
+Tag*->byte*: 21
+char**->char**: 85
+char**->void*: 90
+void*->int*: ArgumentException
+byte*->int*: ArgumentException
+string->int*: ArgumentException
+int->int*: ArgumentException
+Cell*: 33
+SpanHolder*: 44
+default ptr: 0
+MethodInvoker Span: 55
+InvokeMember ptr: MissingMethodException
+ref int* prop: 1234 isPtr=True
+ref int* prop null: 0 isPtr=True
+ref int* method: 5678 isPtr=True
+ref void* IntPtr: ArgumentException
+ref void* Pointer: ArgumentException
