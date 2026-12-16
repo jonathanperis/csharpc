@@ -218,19 +218,19 @@ public sealed class Compiler(CompilerOptions options)
             // (--export-unmanaged-entrypoints, as NativeAOT's targets pass for NativeLib=Shared); a shared library always links
             // with one, so that nothing but its exports is in its dynamic symbol table.
             var exportDynamic = options.ExportUnmanagedEntryPoints ?? (options.NativeLib == NativeLibKind.Shared && options.ExportsFile is null);
-            var exportsFile = options.ExportsFile ?? ((options.NativeLib == NativeLibKind.Shared || options.ExportUnmanagedEntryPoints == true) && options.Emit == EmitKind.Exe
-                ? Path.Combine(tempDir!, "program.exports") : null);
+            var exportsFile = options.ExportsFile ?? ((options.NativeLib == NativeLibKind.Shared || options.ExportUnmanagedEntryPoints == true || (darwin && (nativeExports.Count > 0 || hostEntrySymbols.Count > 0))) && options.Emit == EmitKind.Exe
+                ? Path.Combine(tempDir!, windows ? "program.def" : "program.exports") : null);
             if (exportsFile is not null)
                 // (A shared library's __managed__Main is exported too, as NativeAOT's targets add it for CustomNativeMain.)
                 toolchain.WriteExportsFile(exportsFile, (exportDynamic ? nativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
                     .Concat(options.NativeLib == NativeLibKind.Shared ? hostEntrySymbols : []));
             // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
-            // PublishAot project, and an executable without exports needs none (on Windows and wasm, where exports are refused, a
-            // version script is not even a linker input).
+            // PublishAot project, and an executable without exports needs none (on wasm, where exports are refused, an exports
+            // file is not even a linker input).
             var exports = nativeExports.Count > 0 || hostEntrySymbols.Count > 0 || options.NativeLib != NativeLibKind.None;
             var hosting = !exports ? null
                 : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols],
-                    windows || wasm ? null : exportsFile);
+                    wasm ? null : exportsFile);
             switch (options.Emit)
             {
                 case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;
@@ -458,9 +458,9 @@ public sealed class Compiler(CompilerOptions options)
         if (options.NativeLib == NativeLibKind.Shared && options.Output is { } named
             && (named.EndsWith(".a", StringComparison.OrdinalIgnoreCase) || named.EndsWith(".lib", StringComparison.OrdinalIgnoreCase)))
             options.NativeLib = NativeLibKind.Static;
-        if (options.NativeLib != NativeLibKind.None && (wasm || windows || darwin))
+        if (options.NativeLib != NativeLibKind.None && wasm)
         {
-            exitCode = Fail($"NativeLib={options.NativeLib} for '{triple}' is not supported by csharpc yet (Linux only so far)");
+            exitCode = Fail($"NativeLib={options.NativeLib} for '{triple}' is not supported by csharpc yet");
             return null;
         }
         if (options.NativeLib == NativeLibKind.Shared && options.Static)
@@ -468,7 +468,7 @@ public sealed class Compiler(CompilerOptions options)
             exitCode = Fail("--static links an executable; a shared library (NativeLib=Shared) links against the host's libc");
             return null;
         }
-        if (options.SplitInit && (wasm || windows))
+        if (options.SplitInit && wasm)
         {
             exitCode = Fail($"--splitinit (CustomNativeMain) for '{triple}' is not supported by csharpc yet");
             return null;
@@ -734,8 +734,8 @@ public sealed class Compiler(CompilerOptions options)
                     + "the program may throw NotSupportedException at run time", isError: false);
             }
             // --generateunmanagedentrypoints itself is harmless everywhere (NativeAOT's targets pass System.Private.CoreLib,HIDDEN for
-            // every PublishAot project); an export it actually produces is not supported on these targets yet.
-            if (codegen.NativeExports.Count > 0 && (wasm || windows))
+            // every PublishAot project); an export it actually produces is not supported on WebAssembly yet.
+            if (codegen.NativeExports.Count > 0 && wasm)
                 codegen.Errors.Add(new CompileError("CSLLVM0011", $"[UnmanagedCallersOnly(EntryPoint = \"{codegen.NativeExports[0].Name}\")] exports for '{triple}' are not supported by csharpc yet",
                     codegen.NativeExports[0].Method.Locations.FirstOrDefault()));
             if (codegen.Errors.Count > 0)

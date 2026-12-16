@@ -65,7 +65,7 @@ Platform differences isolate behind `__APPLE__`, `_WIN32`, and `__wasi__` (`win3
 
 | Concern | Linux (glibc) | macOS (arm64) | Windows (x64 MinGW) | WASI (wasm32) |
 |---|---|---|---|---|
-| **Static / TLS roots** | `PT_LOAD` minus `RELRO` / `PT_TLS` | `LC_SEGMENT_64` img 0 / TLV block | Writable PE sections / `TEB` TLS | `__global_base..__data_end` / globals |
+| **Static / TLS roots** | `PT_LOAD` minus `RELRO` / `PT_TLS` | `LC_SEGMENT_64` via `dladdr` / TLV block | Writable PE sections via `GetModuleHandleExW` / `TEB` TLS | `__global_base..__data_end` / globals |
 | **Heap / Stack** | `mmap`+trim / `__libc_stack_end`, `pthread_getattr_np` | `mmap`+trim / `pthread_get_stackaddr_np` | `VirtualAlloc` / `GetCurrentThreadStackLimits` | `aligned_alloc` / linear stack + `RootSpilling` |
 | **STW / Waits** | `SIGPWR`/`SIGXCPU` / `CLOCK_MONOTONIC` | `SIGUSR1`/`SIGXCPU` / relative `timedwait` | `SuspendThread`+`GetThreadContext` / SRW | Single thread / deadline or deadlock abort |
 | **EH / Abort** | `libgcc_s` / `abort()` (`134`) | `libSystem` / `abort()` (`134`) | libunwind over SEH `.pdata` / `0xE0434352` | `csrt_pending_exception` / trap (`134`) |
@@ -79,7 +79,7 @@ See [ADR 0011](adr/0011-wasm32.md). `ExceptionLowering` and `RootSpilling` rewri
 
 ## Native hosting
 
-Matches NativeAOT options (`tests/hosting.sh`): `--nativelib` (`NativeLib=Shared` -> version-scripted `.so`, or `Static` `.a`), `--splitinit` (`CustomNativeMain` -> `__managed__Main`), `--generateunmanagedentrypoints:<asm>[,HIDDEN]`, and `--exportsfile:<file>` / `--export-unmanaged-entrypoints`. Static, non-generic `[UnmanagedCallersOnly(EntryPoint)]` exports (`ModuleCodeGen.NativeCalls.cs`; errors are `CSLLVM0011`) call `csharpc.runtime.init` (`csrt_init_once`) and auto-attach foreign threads (`csrt_gc_attach_native_thread`). MacOS `dylib`, Windows/WASI `NativeLib`, and `libxamarin-dotnet-nativeaot.a` are not supported yet.
+Matches NativeAOT options (`tests/hosting.sh`): `--nativelib` (`NativeLib=Shared` -> `.so`/`.dylib`/`.dll`, or `Static` -> `.a`/`.lib`), `--splitinit` (`CustomNativeMain` -> `__managed__Main`), `--generateunmanagedentrypoints:<asm>[,HIDDEN]`, and `--exportsfile:<file>` / `--export-unmanaged-entrypoints`. Static, non-generic `[UnmanagedCallersOnly(EntryPoint)]` exports (`ModuleCodeGen.NativeCalls.cs`; errors are `CSLLVM0011`) call `csharpc.runtime.init` (`csrt_init_once`) and auto-attach foreign threads (`csrt_gc_attach_native_thread`). WASI `NativeLib`/`--splitinit` and `libxamarin-dotnet-nativeaot.a` are not supported yet.
 
 ### Module initializers
 

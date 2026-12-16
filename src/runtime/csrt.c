@@ -67,9 +67,11 @@ static char** s_argv;
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <windows.h>
 // The UCRT's wmain-style parsing of the UTF-16 command line (what .NET's host sees as argv).
 int __cdecl _configure_wide_argv(int mode);
 static wchar_t** s_wargv;
+static bool s_hosted_args_set;
 csrt_String* csrt_string_new_from_utf16(const uint16_t* chars, int32_t length);
 #endif
 #ifdef __wasi__
@@ -87,25 +89,35 @@ csrt_String* csrt_string_new_from_utf16(const uint16_t* chars, int32_t length);
 // ---------------------------------------------------------------------------------------------
 static char s_stdout_buffer[1 << 16];
 
-#if !defined(_WIN32) && !defined(__wasi__)
-extern bool csrt_runtime_hosted;
+#if !defined(__wasi__)
+bool csrt_runtime_hosted;
 #endif
 
 static void init_runtime(int argc, char** argv, bool hosted) {
-    s_argc = argc;
-    s_argv = argv;
-#if !defined(_WIN32) && !defined(__wasi__)
+#if !defined(__wasi__)
     csrt_runtime_hosted = hosted;
 #endif
 #ifdef _WIN32
-    // Raw bytes on the standard streams: .NET writes "\r\n" itself where it means a line break
-    // (Environment.NewLine) and a bare "\n" where the program wrote one, and reads input unchanged.
-    _setmode(0, _O_BINARY);
-    _setmode(1, _O_BINARY);
-    _setmode(2, _O_BINARY);
-    if (_configure_wide_argv(1 /* _crt_argv_unexpanded_arguments */) == 0) {
-        s_argc = *__p___argc();
-        s_wargv = *__p___wargv();
+    s_hosted_args_set = hosted && argc >= 0;
+#endif
+    if (argc < 0) {
+        argc = 0;
+        argv = NULL;
+    }
+    s_argc = argc;
+    s_argv = argv;
+#ifdef _WIN32
+    if (!hosted) {
+        // Raw bytes on the standard streams: .NET writes "\r\n" itself where it means a line break
+        // (Environment.NewLine) and a bare "\n" where the program wrote one, and reads input unchanged.
+        // Hosted code leaves the host CRT's streams untouched and uses WriteFile/ReadFile directly.
+        _setmode(0, _O_BINARY);
+        _setmode(1, _O_BINARY);
+        _setmode(2, _O_BINARY);
+        if (_configure_wide_argv(1 /* _crt_argv_unexpanded_arguments */) == 0) {
+            s_argc = *__p___argc();
+            s_wargv = *__p___wargv();
+        }
     }
 #endif
 #ifdef __wasi__
@@ -136,12 +148,9 @@ void csrt_init(int argc, char** argv) { init_runtime(argc, argv, false); }
 // and calls this only until the initialization (`body`: csrt_init_hosted, the type registrations, static and module
 // initializers) has run. Thread-safe: a second thread waits for the first; the initializing thread itself goes on if an
 // initializer calls back into an export (the runtime is already usable then, as in .NET).
-// argc < 0: an export came first, so the arguments are the process's (Apple: _NSGetArgc/_NSGetArgv). Elsewhere a library
-// has none to offer (glibc passes them to ELF constructors only), so Environment.GetCommandLineArgs() is then empty.
+// argc < 0: an export came first, so a hosted library has no argv of its own yet (Unix: empty; Windows: GetCommandLineW).
+// On --splitinit, __managed__Main supplies its own (argc, argv) via csrt_set_args.
 // ---------------------------------------------------------------------------------------------
-#if defined(__APPLE__)
-#include <crt_externs.h>
-#endif
 
 void csrt_init_hosted(int argc, char** argv) { init_runtime(argc, argv, true); }
 
@@ -154,15 +163,6 @@ void csrt_init_once(int32_t* state, void (*body)(int, char**), int argc, char** 
     if (__atomic_load_n(state, __ATOMIC_ACQUIRE) == 1 && pthread_equal(s_init_thread, pthread_self())) return;  // re-entered by an initializer
     pthread_mutex_lock(&s_init_lock);
     if (__atomic_load_n(state, __ATOMIC_ACQUIRE) == 0) {
-        if (argc < 0) {
-#if defined(__APPLE__)
-            argc = *_NSGetArgc();
-            argv = *_NSGetArgv();
-#else
-            argc = 0;
-            argv = NULL;
-#endif
-        }
         s_init_thread = pthread_self();
         __atomic_store_n(state, 1, __ATOMIC_RELEASE);
         body(argc, argv);
@@ -203,11 +203,11 @@ void csrt_shutdown_hosted(void) {
 
 // __managed__Main's arguments are the program's even when an export initialized the runtime first (NativeAOT's too).
 void csrt_set_args(int argc, char** argv) {
-#ifndef _WIN32
     s_argc = argc;
     s_argv = argv;
-#else
-    (void)argc; (void)argv;
+#ifdef _WIN32
+    s_wargv = NULL;
+    s_hosted_args_set = true;
 #endif
 }
 
@@ -554,18 +554,104 @@ static csrt_String* string_from_wide(const wchar_t* text) {
     return csrt_string_new_from_utf16((const uint16_t*)text, (int32_t)wcslen(text));
 }
 
+static csrt_String* string_from_acp(const char* text) {
+    if (!text || !text[0]) return csrt_string_new_from_utf16(NULL, 0);
+    int wlen = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
+    if (wlen <= 1) return csrt_string_new_from_utf16(NULL, 0);
+    uint16_t local[256];
+    uint16_t* buf = (size_t)wlen <= (sizeof local / sizeof local[0]) ? local : malloc((size_t)wlen * sizeof(uint16_t));
+    if (!buf) out_of_memory();
+    int written = MultiByteToWideChar(CP_ACP, 0, text, -1, (wchar_t*)buf, wlen);
+    csrt_String* s = csrt_string_new_from_utf16(buf, written > 1 ? written - 1 : 0);
+    if (buf != local) free(buf);
+    return s;
+}
+
+// Exact match for .NET System.Environment.SegmentCommandLine (win-x64 CoreLib).
+static int64_t segment_cmdline(const wchar_t* cmd, csrt_Array* arr, uint16_t* scratch) {
+    int64_t count = 0;
+    const wchar_t* p = cmd;
+    bool in_quote = false;
+    size_t len = 0;
+    uint16_t c;
+    do {
+        if (*p == L'"') {
+            in_quote = !in_quote;
+            c = (uint16_t)*p++;
+        } else {
+            c = (uint16_t)*p++;
+            if (scratch) scratch[len] = c;
+            len++;
+        }
+    } while (c != 0 && (in_quote || (c != L'\t' && c != L' ')));
+    if (c == 0) p--;
+    if (len > 0) len--;
+    if (arr) {
+        csrt_String* s = csrt_string_new_from_utf16(scratch, (int32_t)len);
+        CSRT_STORE_REF(((csrt_String**)arr->data)[count], s);
+    }
+    count++;
+    in_quote = false;
+    for (;;) {
+        while (*p == L'\t' || *p == L' ') p++;
+        if (*p == 0) break;
+        len = 0;
+        for (;;) {
+            bool copy_char = true;
+            size_t slashes = 0;
+            while (*p == L'\\') { p++; slashes++; }
+            if (*p == L'"') {
+                if ((slashes % 2) == 0) {
+                    if (in_quote && p[1] == L'"') p++;
+                    else { copy_char = false; in_quote = !in_quote; }
+                }
+                slashes /= 2;
+            }
+            while (slashes-- > 0) {
+                if (scratch) scratch[len] = L'\\';
+                len++;
+            }
+            if (*p == 0 || (!in_quote && (*p == L'\t' || *p == L' '))) break;
+            if (copy_char) {
+                if (scratch) scratch[len] = (uint16_t)*p;
+                len++;
+            }
+            p++;
+        }
+        if (arr) {
+            csrt_String* s = csrt_string_new_from_utf16(scratch, (int32_t)len);
+            CSRT_STORE_REF(((csrt_String**)arr->data)[count], s);
+        }
+        count++;
+    }
+    return count;
+}
+
 /// Environment.GetCommandLineArgs(): the program path, then the arguments.
 csrt_Array* csrt_environment_command_line_args(void) {
-    int64_t n = s_argc > 0 ? s_argc : 0;
+    if (csrt_runtime_hosted && !s_hosted_args_set) {
+        const wchar_t* cmd = GetCommandLineW();
+        if (!cmd) return csrt_new_array(sizeof(void*), 0);
+        size_t cap = wcslen(cmd) + 1;
+        uint16_t local[512];
+        uint16_t* scratch = cap <= (sizeof local / sizeof local[0]) ? local : malloc(cap * sizeof(uint16_t));
+        if (!scratch) out_of_memory();
+        int64_t count = segment_cmdline(cmd, NULL, NULL);
+        csrt_Array* arr = csrt_new_array(sizeof(void*), count);
+        segment_cmdline(cmd, arr, scratch);
+        if (scratch != local) free(scratch);
+        return arr;
+    }
+    int64_t n = (s_argc > 0 && (s_wargv || s_argv)) ? s_argc : 0;
     csrt_Array* arr = csrt_new_array(sizeof(void*), n);
-    for (int64_t i = 0; i < n; i++) CSRT_STORE_REF(((csrt_String**)arr->data)[i], s_wargv ? string_from_wide(s_wargv[i]) : string_from_utf8(s_argv[i]));
+    for (int64_t i = 0; i < n; i++)
+        CSRT_STORE_REF(((csrt_String**)arr->data)[i], s_wargv ? string_from_wide(s_wargv[i]) : string_from_acp(s_argv[i]));
     return arr;
 }
 #endif
 #if !defined(_WIN32) && !defined(__wasi__)
 /// A hosted runtime's Environment.GetCommandLineArgs() (bclmisc.c): the arguments it was given, not the host process's
-/// (none for a library on Linux, __managed__Main's own; NativeAOT's).
-bool csrt_runtime_hosted;
+/// (none for a library on Linux/macOS, __managed__Main's own; NativeAOT's).
 csrt_Array* csrt_hosted_command_line_args(void) {
     int64_t n = s_argc > 0 ? s_argc : 0;
     csrt_Array* arr = csrt_new_array(sizeof(void*), n);
@@ -585,17 +671,23 @@ csrt_Array* csrt_environment_command_line_args(void) {
 
 csrt_Array* csrt_get_args(void) {
     // Like .NET, args excludes the program name.
-    int64_t n = s_argc > 0 ? s_argc - 1 : 0;
+#ifdef _WIN32
+    int64_t n = (s_argc > 0 && (s_wargv || s_argv)) ? s_argc - 1 : 0;
     csrt_Array* arr = csrt_new_array(sizeof(void*), n);
     csrt_String** items = (csrt_String**)arr->data;
-#ifdef _WIN32
     if (s_wargv) {
         for (int64_t i = 0; i < n; i++) CSRT_STORE_REF(items[i], string_from_wide(s_wargv[i + 1]));
         return arr;
     }
-#endif
+    for (int64_t i = 0; i < n; i++) CSRT_STORE_REF(items[i], string_from_acp(s_argv[i + 1]));
+    return arr;
+#else
+    int64_t n = (s_argc > 0 && s_argv) ? s_argc - 1 : 0;
+    csrt_Array* arr = csrt_new_array(sizeof(void*), n);
+    csrt_String** items = (csrt_String**)arr->data;
     for (int64_t i = 0; i < n; i++) CSRT_STORE_REF(items[i], string_from_utf8(s_argv[i + 1]));
     return arr;
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1463,35 +1555,73 @@ csrt_String* csrt_string_from_char(uint16_t v) { csrt_String* s = string_alloc(1
 // ---------------------------------------------------------------------------------------------
 // Console (UTF-16 -> UTF-8)
 // ---------------------------------------------------------------------------------------------
+#ifdef _WIN32
+void csrt_win32_write_raw(FILE* f, const char* buf, size_t n) {
+    fflush(f);
+    intptr_t osf = _get_osfhandle(_fileno(f));
+    if (osf == -1) return;
+    HANDLE h = (HANDLE)osf;
+    size_t sent = 0;
+    while (sent < n) {
+        DWORD chunk = (n - sent) > 0x7fffffffU ? 0x7fffffffU : (DWORD)(n - sent);
+        DWORD written = 0;
+        if (!WriteFile(h, buf + sent, chunk, &written, NULL) || written == 0) break;
+        sent += written;
+    }
+}
+
+size_t csrt_win32_read_raw(char* buf, size_t n) {
+    if (n == 0) return 0;
+    intptr_t osf = _get_osfhandle(_fileno(stdin));
+    HANDLE h = osf != -1 ? (HANDLE)osf : GetStdHandle(STD_INPUT_HANDLE);
+    if (!h || h == INVALID_HANDLE_VALUE) return 0;
+    DWORD chunk = n > 0x7fffffffU ? 0x7fffffffU : (DWORD)n;
+    DWORD got = 0;
+    if (!ReadFile(h, buf, chunk, &got, NULL)) return 0;
+    return (size_t)got;
+}
+#endif
+
+static void write_bytes(FILE* f, const char* buf, size_t n) {
+#ifdef _WIN32
+    if (csrt_runtime_hosted) { csrt_win32_write_raw(f, buf, n); return; }
+#endif
+    fwrite(buf, 1, n, f);
+}
+
 static void write_utf16(FILE* f, const uint16_t* chars, int32_t length) {
+    char buf[1024];
+    size_t pos = 0;
     for (int32_t i = 0; i < length; i++) {
+        if (pos + 4 > sizeof buf) { write_bytes(f, buf, pos); pos = 0; }
         uint32_t cp = chars[i];
         if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < length && chars[i + 1] >= 0xDC00 && chars[i + 1] <= 0xDFFF) {
             cp = 0x10000 + ((cp - 0xD800) << 10) + (chars[++i] - 0xDC00);
         } else if (cp >= 0xD800 && cp <= 0xDFFF) {
             cp = 0xFFFD;  // lone surrogate
         }
-        if (cp < 0x80) fputc((int)cp, f);
-        else if (cp < 0x800) { fputc(0xC0 | (int)(cp >> 6), f); fputc(0x80 | (int)(cp & 0x3F), f); }
+        if (cp < 0x80) buf[pos++] = (char)cp;
+        else if (cp < 0x800) { buf[pos++] = (char)(0xC0 | (cp >> 6)); buf[pos++] = (char)(0x80 | (cp & 0x3F)); }
         else if (cp < 0x10000) {
-            fputc(0xE0 | (int)(cp >> 12), f); fputc(0x80 | (int)((cp >> 6) & 0x3F), f); fputc(0x80 | (int)(cp & 0x3F), f);
+            buf[pos++] = (char)(0xE0 | (cp >> 12)); buf[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[pos++] = (char)(0x80 | (cp & 0x3F));
         } else {
-            fputc(0xF0 | (int)(cp >> 18), f); fputc(0x80 | (int)((cp >> 12) & 0x3F), f);
-            fputc(0x80 | (int)((cp >> 6) & 0x3F), f); fputc(0x80 | (int)(cp & 0x3F), f);
+            buf[pos++] = (char)(0xF0 | (cp >> 18)); buf[pos++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            buf[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[pos++] = (char)(0x80 | (cp & 0x3F));
         }
     }
+    if (pos) write_bytes(f, buf, pos);
 }
 
 void csrt_console_write_string(csrt_String* s) { if (s) write_utf16(stdout, s->chars, s->length); }
-static void write_digits(const char* begin, const char* end) { fwrite(begin, 1, (size_t)(end - begin), stdout); }
+static void write_digits(const char* begin, const char* end) { write_bytes(stdout, begin, (size_t)(end - begin)); }
 void csrt_console_write_i32(int32_t v) { char b[24]; write_digits(csrt_itoa_i64(v, b + 24), b + 24); }
 void csrt_console_write_i64(int64_t v) { char b[24]; write_digits(csrt_itoa_i64(v, b + 24), b + 24); }
 void csrt_console_write_u32(uint32_t v) { char b[24]; write_digits(csrt_itoa_u64(v, b + 24), b + 24); }
 void csrt_console_write_u64(uint64_t v) { char b[24]; write_digits(csrt_itoa_u64(v, b + 24), b + 24); }
-void csrt_console_write_bool(bool v) { fputs(v ? "True" : "False", stdout); }
+void csrt_console_write_bool(bool v) { write_bytes(stdout, v ? "True" : "False", v ? 4 : 5); }
 void csrt_console_write_char(uint16_t v) { write_utf16(stdout, &v, 1); }
 // The end of every WriteLine: the line goes out now, as .NET's autoflushing Console.Out writes it.
-void csrt_console_newline(void) { fputs(CSRT_NEWLINE, stdout); fflush(stdout); }
+void csrt_console_newline(void) { write_bytes(stdout, CSRT_NEWLINE, sizeof CSRT_NEWLINE - 1); fflush(stdout); }
 
 // ---------------------------------------------------------------------------------------------
 // Environment

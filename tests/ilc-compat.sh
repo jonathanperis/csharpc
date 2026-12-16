@@ -528,8 +528,11 @@ else
   echo "FAIL dotnet build Feat.csproj"; fail=$((fail + 1))
 fi
 
-# NativeLib + --exportsfile in ilc mode (Linux only).
-if [[ $HOST_OS == linux ]]; then
+# NativeLib + --exportsfile in ilc mode.
+if [[ $HOST_OS == linux || $HOST_OS == macos || $HOST_OS == windows ]]; then
+  nlib_file="libNLib.so"
+  [[ $HOST_OS == macos ]] && nlib_file="libNLib.dylib"
+  [[ $HOST_OS == windows ]] && nlib_file="NLib.dll"
   mkdir -p "$WORK/nlib"
   cat > "$WORK/nlib/NLib.csproj" <<'XML'
 <Project Sdk="Microsoft.NET.Sdk">
@@ -549,12 +552,12 @@ public static class NativeApi
 }
 CS
   if "$DOTNET" build "$WORK/nlib/NLib.csproj" -c Release -v quiet -nologo > "$WORK/nlib.log" 2>&1 \
-     && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/nlib/obj/Release/net11.0/NLib.dll" \
+     && "$DOTNET" "$CSHARPC_DLL" --ilc "$(native_path "$WORK/nlib/obj/Release/net11.0/NLib.dll")" \
           --nativelib --export-unmanaged-entrypoints \
-          --exportsfile:"$WORK/nlib/NLib.exports" \
-          -o:"$WORK/nlib/libNLib.so" > "$WORK/nlib.log" 2>&1 \
-     && grep -q "ilc_add;" "$WORK/nlib/NLib.exports" \
-     && nm -D --defined-only "$WORK/nlib/libNLib.so" | grep -qE ' ilc_add(@|$)'; then
+          --exportsfile:"$(native_path "$WORK/nlib/NLib.exports")" \
+          -o:"$(native_path "$WORK/nlib/$nlib_file")" > "$WORK/nlib.log" 2>&1 \
+     && tr -d '\r' < "$WORK/nlib/NLib.exports" | grep -Eq '(^|[ _])ilc_add(;|$)' \
+     && platform_exported_syms "$WORK/nlib/$nlib_file" | grep -qx 'ilc_add'; then
     echo "PASS ilc --nativelib --exportsfile --export-unmanaged-entrypoints"
     pass=$((pass + 1))
   else
@@ -563,10 +566,13 @@ CS
     fail=$((fail + 1))
   fi
 
-  if "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/nlib/obj/Release/net11.0/NLib.dll" \
+  nlib_static="libNLib.a"
+  [[ $HOST_OS == windows ]] && nlib_static="NLib.lib"
+  ar_tool="ar"; command -v llvm-ar > /dev/null 2>&1 && ar_tool="llvm-ar"
+  if "$DOTNET" "$CSHARPC_DLL" --ilc "$(native_path "$WORK/nlib/obj/Release/net11.0/NLib.dll")" \
        --nativelib:static --export-unmanaged-entrypoints \
-       -o:"$WORK/nlib/libNLib.a" > "$WORK/nlib-static.log" 2>&1 \
-     && ar t "$WORK/nlib/libNLib.a" | grep -q '\.o'; then
+       -o:"$(native_path "$WORK/nlib/$nlib_static")" > "$WORK/nlib-static.log" 2>&1 \
+     && "$ar_tool" t "$WORK/nlib/$nlib_static" | tr -d '\r' | grep -Eq '\.(o|obj)$'; then
     echo "PASS ilc --nativelib:static"
     pass=$((pass + 1))
   else

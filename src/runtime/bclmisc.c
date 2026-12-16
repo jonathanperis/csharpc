@@ -264,7 +264,10 @@ int32_t csrt_environment_processor_count(void) {
 // csrt.c (Windows: from the UTF-16 command line; WASI: argv)
 #elif defined(__APPLE__)
 #include <crt_externs.h>
+extern bool csrt_runtime_hosted;
+csrt_Array* csrt_hosted_command_line_args(void);
 csrt_Array* csrt_environment_command_line_args(void) {
+    if (csrt_runtime_hosted) return csrt_hosted_command_line_args();  // NativeLib / --splitinit: not the host's command line
     int argc = *_NSGetArgc();
     char** argv = *_NSGetArgv();
     csrt_Array* arr = csrt_new_array(sizeof(void*), argc);

@@ -170,11 +170,11 @@ public sealed partial class ModuleCodeGen
 
     /// <summary>
     /// Attaches a foreign OS thread entering managed code through a native callback or export so the GC scans its stack
-    /// and TLS. Only POSIX hosts define csrt_gc_attach_native_thread (src/runtime/gc.c); WASI is single-threaded.
+    /// and TLS. WASI is single-threaded.
     /// </summary>
     internal void EmitNativeThreadAttach(IrBuilder b)
     {
-        if (Types.Target.IsWindows || Types.Target.IsWasm) return;
+        if (Types.Target.IsWasm) return;
         var attach = Runtime("csrt_gc_attach_native_thread", Llvm.Void);
         b.Call(attach.Type, attach.Fn, []);
     }
