@@ -8,3 +8,4 @@ derived<Int32>:c
 alpha|iface-default|eq=False
 beta|beta-override|eq=False
 123
+True:456

@@ -1019,22 +1019,41 @@ public sealed partial class ModuleCodeGen
     /// <summary>
     /// Adapts a static method to the delegate convention fn(target, args...): the thunk ignores target.
     /// </summary>
+    private sealed class LibraryDelegateKeyComparer : IEqualityComparer<(IMethodSymbol Method, bool IsVirtual, ITypeSymbol? ConstrainedTo)>
+    {
+        public static readonly LibraryDelegateKeyComparer Instance = new();
+        public bool Equals((IMethodSymbol Method, bool IsVirtual, ITypeSymbol? ConstrainedTo) x, (IMethodSymbol Method, bool IsVirtual, ITypeSymbol? ConstrainedTo) y) =>
+            x.IsVirtual == y.IsVirtual && SymbolEqualityComparer.Default.Equals(x.Method, y.Method) && SymbolEqualityComparer.Default.Equals(x.ConstrainedTo, y.ConstrainedTo);
+        public int GetHashCode((IMethodSymbol Method, bool IsVirtual, ITypeSymbol? ConstrainedTo) obj) =>
+            HashCode.Combine(obj.IsVirtual, SymbolEqualityComparer.Default.GetHashCode(obj.Method), obj.ConstrainedTo is null ? 0 : SymbolEqualityComparer.Default.GetHashCode(obj.ConstrainedTo));
+    }
+
+    private readonly Dictionary<(IMethodSymbol Method, bool IsVirtual, ITypeSymbol? ConstrainedTo), LLVMValueRef> _libraryDelegateThunks = new(LibraryDelegateKeyComparer.Instance);
+
     /// <summary>A delegate entry point (ptr target, args...) for a library method (FunctionCodeGen.EmitLibraryDelegateThunk).</summary>
     public LLVMValueRef LibraryDelegateThunk(IMethodSymbol method, bool isVirtual, SyntaxNode syntax, ITypeSymbol? constrainedTo = null)
     {
         if (IsCanonDependentMethod(method) || (constrainedTo is not null && IsCanonDependent(constrainedTo)))
             throw new CompileError("CSLLVM0004", $"internal error: library delegate thunk requested for canonical method '{method}'", null);
+        var key = (method, isVirtual, constrainedTo);
+        if (_libraryDelegateThunks.TryGetValue(key, out var existing)) return existing;
         var constraintSuffix = constrainedTo is not null ? "$c_" + Mangler.Type(constrainedTo) : "";
-        var key = "libthunk:" + (isVirtual ? "v:" : "") + Mangler.Method(method) + constraintSuffix;
-        if (_globals.TryGetValue(key, out var existing)) return existing;
         List<LLVMTypeRef> parameters = [Llvm.Ptr];
-        foreach (var p in method.Parameters) parameters.Add(Types.Value(p.Type));
-        var type = Llvm.FunctionType(Types.Value(method.ReturnType), [.. parameters]);
+        foreach (var p in method.Parameters) parameters.Add(p.RefKind == RefKind.None ? Types.Value(p.Type) : Llvm.Ptr);
+        var returnType = method.RefKind != RefKind.None ? Llvm.Ptr : Types.Value(method.ReturnType);
+        var type = Llvm.FunctionType(returnType, [.. parameters]);
         var thunk = Module.AddFunction(Mangler.Method(method) + constraintSuffix + (isVirtual ? "$vdelegate" : "$delegate"), type);
         Native.LLVMSetLinkage(thunk, LLVMLinkage.Internal);
-        _globals[key] = thunk;
-        new FunctionCodeGen(this, null, new LoweredFunction(thunk, type)).EmitLibraryDelegateThunk(method, isVirtual, syntax, constrainedTo);
-        return thunk;
+        try
+        {
+            new FunctionCodeGen(this, null, new LoweredFunction(thunk, type)).EmitLibraryDelegateThunk(method, isVirtual, syntax, constrainedTo);
+            return _libraryDelegateThunks[key] = thunk;
+        }
+        catch
+        {
+            Native.LLVMDeleteFunction(thunk);
+            throw;
+        }
     }
 
     /// <summary>A static method group's cached delegate (null until first converted): a GC root in the data segment.</summary>
@@ -1054,7 +1073,7 @@ public sealed partial class ModuleCodeGen
         var target = GetFunction(method);
         List<LLVMTypeRef> parameters = [Llvm.Ptr];
         foreach (var p in method.Parameters) parameters.Add(p.RefKind == RefKind.None ? Types.Value(p.Type) : Llvm.Ptr);
-        var returnType = Types.Value(method.ReturnType);
+        var returnType = method.RefKind != RefKind.None ? Llvm.Ptr : Types.Value(method.ReturnType);
         var type = Llvm.FunctionType(returnType, [.. parameters]);
         var thunk = Module.AddFunction(Mangler.Method(method) + "$thunk", type);
         Native.LLVMSetLinkage(thunk, LLVMLinkage.Internal);

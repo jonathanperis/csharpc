@@ -61,7 +61,11 @@ class Program
         Console.WriteLine($"{f1()}|{f2()}|eq={f1.Equals(f2)}");
     }
 
+    delegate bool TryParseFn<T>(string? s, IFormatProvider? p, out T value);
+
     static Func<string, IFormatProvider?, T> BindParse<T>() where T : IParsable<T> => T.Parse;
+
+    static TryParseFn<T> BindTryParse<T>() where T : IParsable<T> => T.TryParse;
 
     static void Main()
     {
@@ -87,5 +91,7 @@ class Program
         CallStaticProvider<AlphaProvider>();
         CallStaticProvider<BetaProvider>();
         Console.WriteLine(BindParse<int>()("123", System.Globalization.CultureInfo.InvariantCulture));
+        var ok = BindTryParse<int>()("456", System.Globalization.CultureInfo.InvariantCulture, out var parsed);
+        Console.WriteLine($"{ok}:{parsed}");
     }
 }

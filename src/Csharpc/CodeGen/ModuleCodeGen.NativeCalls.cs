@@ -335,7 +335,16 @@ public sealed partial class ModuleCodeGen
         return thunk;
     }
 
-    private readonly Dictionary<string, LLVMValueRef> _libraryFunctionPointers = new(StringComparer.Ordinal);
+    private sealed class LibraryFunctionPointerKeyComparer : IEqualityComparer<(IMethodSymbol Method, ITypeSymbol? ConstrainedTo)>
+    {
+        public static readonly LibraryFunctionPointerKeyComparer Instance = new();
+        public bool Equals((IMethodSymbol Method, ITypeSymbol? ConstrainedTo) x, (IMethodSymbol Method, ITypeSymbol? ConstrainedTo) y) =>
+            SymbolEqualityComparer.Default.Equals(x.Method, y.Method) && SymbolEqualityComparer.Default.Equals(x.ConstrainedTo, y.ConstrainedTo);
+        public int GetHashCode((IMethodSymbol Method, ITypeSymbol? ConstrainedTo) obj) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Method), obj.ConstrainedTo is null ? 0 : SymbolEqualityComparer.Default.GetHashCode(obj.ConstrainedTo));
+    }
+
+    private readonly Dictionary<(IMethodSymbol Method, ITypeSymbol? ConstrainedTo), LLVMValueRef> _libraryFunctionPointers = new(LibraryFunctionPointerKeyComparer.Instance);
 
     /// <summary>The address of a thunk with the method's managed signature that calls the library method (`&amp;Math.Sqrt`).</summary>
     internal LLVMValueRef LibraryFunctionPointer(IMethodSymbol method, IOperation? at, ITypeSymbol? constrainedTo = null)
@@ -343,14 +352,14 @@ public sealed partial class ModuleCodeGen
         if (!method.IsStatic || method.TypeArguments.Any(t => t.TypeKind == TypeKind.TypeParameter) || IsCanonDependentMethod(method)
             || (constrainedTo is not null && (constrainedTo.TypeKind == TypeKind.TypeParameter || IsCanonDependent(constrainedTo))))
             throw CompileError.Unsupported($"function pointer to library method '{method}'", at);
-        var constraintSuffix = constrainedTo is not null ? "$c_" + Mangler.Type(constrainedTo) : "";
-        var key = Mangler.Method(method) + constraintSuffix;
+        var key = (method, constrainedTo);
         if (_libraryFunctionPointers.TryGetValue(key, out var existing)) return existing;
+        var constraintSuffix = constrainedTo is not null ? "$c_" + Mangler.Type(constrainedTo) : "";
         var parameters = method.Parameters.Select(p => p.RefKind == RefKind.None ? Types.Value(p.Type) : Llvm.Ptr).ToArray();
         var ret = method.RefKind != RefKind.None ? Llvm.Ptr : method.ReturnsVoid ? Llvm.Void : Types.Value(method.ReturnType);
         try
         {
-            var thunk = SyntheticFunction(key + ".fnptr", Llvm.FunctionType(ret, parameters), (g, syntax) => g.EmitLibraryMethodThunk(method, syntax, constrainedTo));
+            var thunk = SyntheticFunction(Mangler.Method(method) + constraintSuffix + ".fnptr", Llvm.FunctionType(ret, parameters), (g, syntax) => g.EmitLibraryMethodThunk(method, syntax, constrainedTo));
             return _libraryFunctionPointers[key] = thunk;
         }
         catch (CompileError e) when (at is not null)
