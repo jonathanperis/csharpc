@@ -1,0 +1,6 @@
+activator=6
+var=2019:2:AtomBase,2022:3:AtomBase,42:1:AtomBase
+nested=IGenericCookie<AtomAlpha>|IGenericCookie<AtomBeta>
+method=IGenericCookie<AtomBeta>:Unit
+late-dyn=dyn:AtomChild|True
+late-var-del=True|True

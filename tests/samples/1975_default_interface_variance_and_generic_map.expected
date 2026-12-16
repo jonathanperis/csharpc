@@ -1,0 +1,12 @@
+ClassImpl.Object
+ClassImpl.Object
+ClassImpl.Object
+DerivedVariant.B
+DerivedVariant.B
+BaseVariant.Object
+Default<String>
+ISubDef.B
+ng=Pick(object),g=Pick(T)
+devirt-ng=Pick(object),devirt-g=Pick(T)
+map-ng=Pick(object)
+map-g=Pick(T)

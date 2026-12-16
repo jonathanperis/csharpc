@@ -1,0 +1,14 @@
+SimpleIn(Derived)
+TwiceIn.Mid(Mid)
+TwiceIn.Base(Derived)
+InheritDerived(Base)
+InheritDerived(Mid)
+InheritDerived(Derived)
+GenericHiddenDerived<VBase>(Mid)
+GenericHiddenBase(Mid)
+IDefaultSub(Derived)
+IDefaultSub(Derived)
+SimpleIn(Derived)
+InheritDerived(Mid)
+Derived
+Derived

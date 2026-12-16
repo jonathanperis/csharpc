@@ -165,7 +165,11 @@ static bool mt_is_assignable(const csrt_MethodTable* mt, const csrt_MethodTable*
 /// interface it implements. Needs no metadata table.
 bool csrt_type_is_instance(TypeObject* t, void* obj) {
     if (!t) { csrt_throw_null_reference(); return false; }
-    return obj && mt_is_assignable(((csrt_Object*)obj)->mt, t->target);
+    if (!obj) return false;
+    const csrt_MethodTable* mt = ((csrt_Object*)obj)->mt;
+    if (mt_is_assignable(mt, t->target)) return true;
+    return (t->target->flags & CSRT_MT_INTERFACE) && (mt->flags & CSRT_MT_DYNAMIC_CASTABLE)
+        && csrt_dynamic_is_implemented(obj, t->target, false);
 }
 
 // ============================================================================================
@@ -1001,8 +1005,12 @@ bool csrt_type_is_instance_of(TypeObject* t, void* obj, const csrt_TypeInfoTable
     if (t && obj && ((csrt_Object*)obj)->mt == t->target) return true;
     const csrt_TypeInfo* target = info_of(t, table);
     if (!target || !obj) return false;
-    const csrt_TypeInfo* source = info_for(((csrt_Object*)obj)->mt);
-    return source && assignable(target, source);
+    const csrt_MethodTable* objmt = ((csrt_Object*)obj)->mt;
+    const csrt_TypeInfo* source = info_for(objmt);
+    if (source && assignable(target, source)) return true;
+    if ((t->target->flags & CSRT_MT_INTERFACE) && (objmt->flags & CSRT_MT_DYNAMIC_CASTABLE))
+        return csrt_dynamic_is_implemented(obj, t->target, false);
+    return false;
 }
 
 /// Type.IsSubclassOf(c): a proper base class (interfaces never count).
@@ -2121,4 +2129,56 @@ const csrt_MethodRecord* csrt_reflection_virtual_delegate_method(const void* tar
         if (!entry) return NULL;
         if (entry->target_mt == mt && entry->fn == fn) return entry->method;
     }
+}
+
+// ============================================================================================
+// IDynamicInterfaceCastable (runtime interface cast & dispatch lookup)
+// ============================================================================================
+
+__attribute__((weak)) bool csrt_dic_is_implemented(void* obj, const csrt_MethodTable* itf, bool throw_if_not_implemented) {
+    (void)obj;
+    (void)itf;
+    (void)throw_if_not_implemented;
+    return false;
+}
+
+__attribute__((weak)) const csrt_MethodTable* csrt_dic_get_impl(void* obj, const csrt_MethodTable* itf) {
+    (void)obj;
+    (void)itf;
+    return NULL;
+}
+
+bool csrt_dynamic_is_implemented(void* obj, const csrt_MethodTable* interface_type, bool throw_if_not_implemented) {
+    if (!obj || !interface_type) return false;
+    if (!(((csrt_Object*)obj)->mt->flags & CSRT_MT_DYNAMIC_CASTABLE) || !(interface_type->flags & CSRT_MT_INTERFACE))
+        return false;
+    return csrt_dic_is_implemented(obj, interface_type, throw_if_not_implemented);
+}
+
+void* const* csrt_dynamic_interface_slots(void* obj, const csrt_MethodTable* interface_type) {
+    const csrt_MethodTable* objmt = ((csrt_Object*)obj)->mt;
+    const csrt_MethodTable* impl_mt = csrt_dic_get_impl(obj, interface_type);
+#ifdef __wasm__
+    extern void* csrt_pending_exception;
+    if (csrt_pending_exception) return NULL;
+#endif
+    if (!impl_mt) {
+        csrt_throw_invalid_cast_from(objmt, interface_type);
+        return NULL;
+    }
+    if ((impl_mt->flags & (CSRT_MT_INTERFACE | CSRT_MT_DYNAMIC_CASTABLE)) != (CSRT_MT_INTERFACE | CSRT_MT_DYNAMIC_CASTABLE)) {
+        char message[768];
+        if (!(impl_mt->flags & CSRT_MT_INTERFACE))
+            snprintf(message, sizeof message, "Type '%s' returned by IDynamicInterfaceCastable is not an interface.", csrt_mt_name(impl_mt));
+        else
+            snprintf(message, sizeof message, "Type '%s' returned by IDynamicInterfaceCastable does not have DynamicInterfaceCastableImplementationAttribute.", csrt_mt_name(impl_mt));
+        throw_utf8(&mt_invalid_operation, message);
+        return NULL;
+    }
+    for (uint32_t i = 0; i < impl_mt->interface_count; i++)
+        if (impl_mt->interfaces[i].interface_type == interface_type) return impl_mt->interfaces[i].slots;
+    void* const* slots = csrt_variant_interface_slots(impl_mt, interface_type);
+    if (slots) return slots;
+    csrt_throw_invalid_cast_from(objmt, interface_type);
+    return NULL;
 }

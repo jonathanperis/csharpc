@@ -1,0 +1,14 @@
+direct
+indirect-base
+Int32
+Tag
+var-animal
+5
+missing-attr:System.InvalidOperationException
+non-iface:System.InvalidOperationException
+default-handle:System.InvalidCastException
+toggle-is:True,False,True,False
+isinstanceof:True,False
+cast-false:CustomCastException:True:4
+struct-is:False,False
+struct-cast:System.InvalidCastException
