@@ -66,7 +66,8 @@ enum { CSRT_MT_ABSTRACT = 1, CSRT_MT_INTERFACE = 2, CSRT_MT_ITERATOR = 4 /* src/
        CSRT_MT_BYREF = 1 << 18 /* a by-ref type ("System.Int32&"), made by csrt for reflection (type.c): no instances */,
        CSRT_MT_SYNTHESIZED_ARRAY = 1 << 19 /* an array type made by csrt for reflection (type.c): SynthesizedArray */,
        CSRT_MT_COMPRESSED_NAME = 1 << 20 /* name holds a pool index into csrt_MtNamePool (ModuleCodeGen.MtNames.cs) */,
-       CSRT_MT_TRACKED_REFERENCE = 1 << 17 /* [ObjectiveCTrackedType] (inherited) and a finalizer: ObjectiveCMarshal tracking (gc.c) */ };
+       CSRT_MT_TRACKED_REFERENCE = 1 << 17 /* [ObjectiveCTrackedType] (inherited) and a finalizer: ObjectiveCMarshal tracking (gc.c) */,
+       CSRT_MT_DYNAMIC_CASTABLE = 1 << 21 /* class/struct implements IDynamicInterfaceCastable, or [DynamicInterfaceCastableImplementation] interface */ };
 // Array types of integers and enums: the ECMA-335 reduced element type (4 bits: 1 int8, 2 int16, 3 int32,
 // 4 int64, 5 native int), so int[] and uint[] (and an enum's array) are cast-compatible like in the CLR.
 #define CSRT_MT_ELEMENT_CLASS_SHIFT 12
@@ -582,6 +583,9 @@ typedef struct {
 void* csrt_isinst_class(void* obj, const csrt_MethodTable* type);   // obj if it is a `type`, else null
 void* csrt_castclass(void* obj, const csrt_MethodTable* type);      // obj, or InvalidCastException
 void* const* csrt_interface_slots(void* obj, const csrt_MethodTable* interface_type);  // obj non-null
+void* const* csrt_variant_interface_slots(const csrt_MethodTable* mt, const csrt_MethodTable* itf);
+bool csrt_dynamic_is_implemented(void* obj, const csrt_MethodTable* interface_type, bool throw_if_not_implemented);
+void* const* csrt_dynamic_interface_slots(void* obj, const csrt_MethodTable* interface_type);
 void* const* csrt_tagged_array_interface_slots(const csrt_MethodTable* objmt, const csrt_MethodTable* itf);
 void csrt_register_tagged_array_interface(const csrt_MethodTable* itf, void* const* slots, int32_t ref_only);
 // Array covariance, called when an array's method table isn't the one of its static type (the inline test):

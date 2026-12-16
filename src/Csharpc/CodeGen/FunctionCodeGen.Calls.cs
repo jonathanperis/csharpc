@@ -344,28 +344,8 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>Static abstract/virtual interface member + constrained type → the concrete implementation.</summary>
-    internal IMethodSymbol? ResolveStaticInterfaceMember(IMethodSymbol target, ITypeSymbol? constrainedTo)
-    {
-        if (!target.IsStatic || target.ContainingType.TypeKind != TypeKind.Interface || constrainedTo is null) return null;
-        var concrete = S(constrainedTo);
-        if (concrete is ITypeParameterSymbol) return null;
-        if (!_m.IsUserType(concrete)) return BuiltinStaticInterfaceMember(target, concrete); // primitives: generic-math paths, or an IL interface they implement inside CoreLib
-        target = InterfaceMemberOverShadow(concrete, target);
-        // A member whose own type arguments are set (`IAdapter.WaitAsync<int>`, `IDecoder<byte>.Wrap<ByteDecoder>`) is not found by Roslyn from
-        // the constructed symbol (null on some paths, sample 1272; InvalidOperationException on others, #192): ask for the generic definition
-        // within the same containing type (keeping the interface's and a nested type's arguments); its type arguments are applied below.
-        var implementation = concrete.FindImplementationForInterfaceMember(target.IsGenericMethod ? target.ConstructedFrom : target) as IMethodSymbol;
-        implementation ??= ShadowStaticMember(concrete, target);
-        // A generic static abstract member (`static abstract bool IsNullableAt<TState>(...)`) is implemented by the type's
-        // generic method definition: it takes the call's type arguments, or its body would be lowered open.
-        if (implementation is { IsGenericMethod: true } && target.IsGenericMethod && SymbolEqualityComparer.Default.Equals(implementation, implementation.ConstructedFrom)
-            && implementation.TypeParameters.Length == target.TypeArguments.Length)
-            implementation = implementation.Construct([.. target.TypeArguments.Select(a => S(a))]);
-        // Roslyn answers a default interface member with the member itself; one of the reference pack has no body here (HostedDefaultInterfaceMember).
-        if (implementation is { ContainingType.TypeKind: TypeKind.Interface } && HostedDefaultInterfaceMember(implementation) is { } hostedDefault) return hostedDefault;
-        return implementation
-            ?? (target.IsAbstract ? throw CompileError.Unsupported($"no implementation of '{target}' on '{concrete}'", target) : HostedDefaultInterfaceMember(target) ?? target);
-    }
+    internal IMethodSymbol? ResolveStaticInterfaceMember(IMethodSymbol target, ITypeSymbol? constrainedTo) =>
+        ResolveStaticInterfaceMemberCore(target, constrainedTo);
 
     /// <summary>
     /// Calls a method compiled by csharpc. Arguments are evaluated in source (evaluation) order and

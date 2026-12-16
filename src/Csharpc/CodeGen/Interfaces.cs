@@ -41,8 +41,10 @@ public sealed partial class ModuleCodeGen
         if (_interfaceTables.TryGetValue(itf, out var g)) return g;
         if (TypeSubstitution.IsOpen(itf)) throw CompileError.Unsupported($"open generic interface '{itf}'", itf);
         var (itfMtName, itfMtNameFlag) = MtNameField(Mangler.MetadataName(itf));
+        var isDynamicImpl = IsDynamicInterfaceCastableImplementation(itf);
+        var dynFlag = isDynamicImpl ? CsrtMtDynamicCastable : 0u;
         var init = Llvm.ConstStruct(LlvmContext.Null(Llvm.Ptr), itfMtName,
-            Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, 2u /* CSRT_MT_INTERFACE */ | itfMtNameFlag),
+            Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, 2u /* CSRT_MT_INTERFACE */ | dynFlag | itfMtNameFlag),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0));
         g = Module.AddGlobal(Mangler.TypeSymbol(itf, "IMT"), Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
         Native.LLVMSetAlignment(g, 8);
@@ -50,6 +52,7 @@ public sealed partial class ModuleCodeGen
         _interfaceTables[itf] = g;
         _interfaceTableOrder.Add(itf);
         _pendingKnownInterfaceMts.Enqueue((g, itf));
+        if (isDynamicImpl && !_methodTablesFinished) AddPendingDynamicImplTable(itf, g, itfMtName, itfMtNameFlag);
         if (_enumsAwaitingSpanFormattable.Count > 0 && itf is { Name: "ISpanFormattable", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
         {
             var waiting = _enumsAwaitingSpanFormattable.ToArray();
@@ -112,15 +115,265 @@ public sealed partial class ModuleCodeGen
     private void EmitInterfaceMap(PendingMethodTable table)
     {
         var layout = table.Layout;
-        var interfaces = layout.Type.AllInterfaces;
-        if (interfaces.IsEmpty) return;
+        var interfaces = DerivedFirstInterfaces(layout.Type);
+        if (interfaces.Count == 0) return;
         // The runtime's interface cache keeps a map index in 16 bits (csrt_interface_slots).
-        if (interfaces.Length >= 0x10000) throw CompileError.Unsupported($"type '{layout.Type}' implementing {interfaces.Length} interfaces", layout.Type);
+        if (interfaces.Count >= 0x10000) throw CompileError.Unsupported($"type '{layout.Type}' implementing {interfaces.Count} interfaces", layout.Type);
         foreach (var itf in interfaces)
         {
             InterfaceMethodTable(itf);
             table.Interfaces.Add((itf, InterfaceSlots(itf)));
         }
+    }
+
+    internal static bool IsDynamicInterfaceCastableType(INamedTypeSymbol itf) =>
+        itf.MetadataName == "IDynamicInterfaceCastable" && itf.ContainingType is null
+        && itf.ContainingNamespace is { Name: "InteropServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } };
+
+    internal bool ImplementsDynamicInterfaceCastable(INamedTypeSymbol type) =>
+        type.AllInterfaces.Any(IsDynamicInterfaceCastableType);
+
+    private static bool IsDynamicInterfaceCastableImplementation(INamedTypeSymbol itf) =>
+        itf.TypeKind == TypeKind.Interface && itf.OriginalDefinition.GetAttributes().Any(a =>
+            a.AttributeClass is { MetadataName: "DynamicInterfaceCastableImplementationAttribute", ContainingType: null,
+                ContainingNamespace: { Name: "InteropServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } });
+
+    /// <summary>
+    /// Interfaces of <paramref name="type"/> ordered derived-type-first, preserving declaration order at each level
+    /// (with base interfaces included once). Keeps variant dispatch scanning consistent with CLR MethodTable order.
+    /// </summary>
+    private static List<INamedTypeSymbol> DerivedFirstInterfaces(INamedTypeSymbol type, bool includeSelf = false)
+    {
+        List<INamedTypeSymbol> result = [];
+        HashSet<INamedTypeSymbol> seen = new(SymbolEqualityComparer.Default);
+        void AddWithBases(INamedTypeSymbol itf)
+        {
+            if (!seen.Add(itf)) return;
+            result.Add(itf);
+            foreach (var baseItf in itf.Interfaces) AddWithBases(baseItf);
+            foreach (var baseItf in itf.AllInterfaces) AddWithBases(baseItf);
+        }
+        if (type.TypeKind == TypeKind.Interface)
+        {
+            if (includeSelf) AddWithBases(type);
+            else { foreach (var direct in type.Interfaces) AddWithBases(direct); foreach (var all in type.AllInterfaces) AddWithBases(all); }
+            return result;
+        }
+        for (var cur = type; cur is not null; cur = cur.BaseType)
+            foreach (var direct in cur.Interfaces) AddWithBases(direct);
+        foreach (var remaining in type.AllInterfaces) AddWithBases(remaining);
+        return result;
+    }
+
+    private static List<INamedTypeSymbol> DeclaredInterfaceClosure(INamedTypeSymbol type)
+    {
+        List<INamedTypeSymbol> result = [];
+        HashSet<INamedTypeSymbol> seen = new(SymbolEqualityComparer.Default);
+        void AddWithBases(INamedTypeSymbol itf)
+        {
+            if (!seen.Add(itf)) return;
+            result.Add(itf);
+            foreach (var baseItf in itf.Interfaces) AddWithBases(baseItf);
+            foreach (var baseItf in itf.AllInterfaces) AddWithBases(baseItf);
+        }
+        foreach (var direct in type.Interfaces) AddWithBases(direct);
+        return result;
+    }
+
+    internal bool IsVariantInterfaceConvertible(INamedTypeSymbol fromItf, INamedTypeSymbol toItf)
+    {
+        var a = (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(fromItf, Compilation));
+        var b = (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(toItf, Compilation));
+        if (SymbolEqualityComparer.Default.Equals(a, b)) return true;
+        if (!a.IsGenericType || !b.IsGenericType || !SymbolEqualityComparer.Default.Equals(a.OriginalDefinition, b.OriginalDefinition))
+            return false;
+        for (var (oa, ob) = (a.ContainingType, b.ContainingType); oa is not null || ob is not null; (oa, ob) = (oa?.ContainingType, ob?.ContainingType))
+        {
+            if (oa is null || ob is null || !SymbolEqualityComparer.Default.Equals(oa.OriginalDefinition, ob.OriginalDefinition)) return false;
+            if (oa.TypeArguments.Length != ob.TypeArguments.Length) return false;
+            for (var k = 0; k < oa.TypeArguments.Length; k++)
+                if (!SymbolEqualityComparer.Default.Equals(oa.TypeArguments[k], ob.TypeArguments[k])) return false;
+        }
+        var tparams = a.OriginalDefinition.TypeParameters;
+        var csharp = (Microsoft.CodeAnalysis.CSharp.CSharpCompilation)Compilation;
+        for (var i = 0; i < tparams.Length; i++)
+        {
+            var argA = a.TypeArguments[i];
+            var argB = b.TypeArguments[i];
+            if (SymbolEqualityComparer.Default.Equals(argA, argB)) continue;
+            var variance = tparams[i].Variance;
+            if (variance == VarianceKind.None || !argA.IsReferenceType || !argB.IsReferenceType) return false;
+            var conv = variance == VarianceKind.Out
+                ? csharp.ClassifyConversion(argA, argB)
+                : csharp.ClassifyConversion(argB, argA);
+            if (!conv.IsImplicit || !(conv.IsIdentity || conv.IsReference)) return false;
+        }
+        return true;
+    }
+
+    internal static IMethodSymbol? MemberOnInterface(INamedTypeSymbol itf, IMethodSymbol targetMember, bool constructMethod = true)
+    {
+        var def = targetMember.OriginalDefinition;
+        foreach (var m in itf.GetMembers(targetMember.Name).OfType<IMethodSymbol>())
+        {
+            if (!SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, def)) continue;
+            if (constructMethod && targetMember.IsGenericMethod && m.IsGenericMethod
+                && SymbolEqualityComparer.Default.Equals(m, m.ConstructedFrom)
+                && m.TypeParameters.Length == targetMember.TypeArguments.Length)
+                return m.Construct([.. targetMember.TypeArguments]);
+            return m;
+        }
+        return null;
+    }
+
+    private static IMethodSymbol? MapImplFromDefinition(INamedTypeSymbol cur, IMethodSymbol implOnDef, IMethodSymbol targetMember)
+    {
+        var def = implOnDef.OriginalDefinition;
+        var ownerDef = implOnDef.ContainingType.OriginalDefinition;
+        for (var anc = cur; anc is not null; anc = anc.BaseType)
+        {
+            if (!SymbolEqualityComparer.Default.Equals(anc.OriginalDefinition, ownerDef)) continue;
+            foreach (var m in anc.GetMembers(implOnDef.Name).OfType<IMethodSymbol>())
+            {
+                if (!SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, def)) continue;
+                if (m.IsGenericMethod && targetMember.IsGenericMethod && SymbolEqualityComparer.Default.Equals(m, m.ConstructedFrom)
+                    && m.TypeParameters.Length == targetMember.TypeArguments.Length)
+                    return m.Construct([.. targetMember.TypeArguments]);
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private IMethodSymbol? ResolveExactClassImplAtType(INamedTypeSymbol cur, IMethodSymbol ifaceMember, bool wantStatic, ClassLayout? derivedLayout)
+    {
+        var curDef = cur.OriginalDefinition;
+        var subst = TypeSubstitution.ForType(cur, Compilation);
+        var targetItfErased = TypeSubstitution.EraseTupleNames(ifaceMember.ContainingType, Compilation);
+        foreach (var itfOnDef in DeclaredInterfaceClosure(curDef))
+        {
+            var substItf = (INamedTypeSymbol)TypeSubstitution.EraseTupleNames(subst.Apply(itfOnDef), Compilation);
+            if (!SymbolEqualityComparer.Default.Equals(substItf, targetItfErased)) continue;
+            var memberOnDef = MemberOnInterface(itfOnDef, ifaceMember.OriginalDefinition, constructMethod: false);
+            if (memberOnDef is null) continue;
+            var implOnDef = curDef.FindImplementationForInterfaceMember(memberOnDef) as IMethodSymbol;
+            if (implOnDef is null || implOnDef.ContainingType.TypeKind == TypeKind.Interface) continue;
+            var mapped = MapImplFromDefinition(cur, implOnDef, ifaceMember);
+            if (mapped is not null && mapped.IsStatic == wantStatic) return mapped;
+        }
+        if (!wantStatic && derivedLayout is not null
+            && cur.FindImplementationForInterfaceMember(ifaceMember.IsGenericMethod ? ifaceMember.ConstructedFrom : ifaceMember) is IMethodSymbol directImpl
+            && directImpl.ContainingType.TypeKind != TypeKind.Interface)
+        {
+            if (directImpl.IsGenericMethod && ifaceMember.IsGenericMethod && SymbolEqualityComparer.Default.Equals(directImpl, directImpl.ConstructedFrom)
+                && directImpl.TypeParameters.Length == ifaceMember.TypeArguments.Length)
+                directImpl = directImpl.Construct([.. ifaceMember.TypeArguments]);
+            if (SymbolEqualityComparer.Default.Equals(directImpl.ContainingType, cur)) return directImpl;
+            if ((directImpl.IsVirtual || directImpl.IsOverride || directImpl.IsAbstract)
+                && derivedLayout.SlotOf.TryGetValue(ClassLayout.RootOf(directImpl), out var slot)
+                && derivedLayout.VTable[slot] is { } vtableImpl
+                && SymbolEqualityComparer.Default.Equals(vtableImpl.ContainingType, cur))
+                return vtableImpl;
+        }
+        return null;
+    }
+
+    private IMethodSymbol? FindMostSpecificInterfaceOverride(IReadOnlyList<INamedTypeSymbol> allInterfaces, IMethodSymbol targetMember)
+    {
+        var targetDef = targetMember.OriginalDefinition;
+        var targetItfErased = TypeSubstitution.EraseTupleNames(targetMember.ContainingType, Compilation);
+        var overrides = new List<(INamedTypeSymbol Owner, IMethodSymbol Method)>();
+        foreach (var cand in allInterfaces)
+        {
+            foreach (var cm in cand.GetMembers().OfType<IMethodSymbol>())
+            {
+                if (cm.IsStatic != targetMember.IsStatic) continue;
+                foreach (var ei in cm.ExplicitInterfaceImplementations)
+                {
+                    if (SymbolEqualityComparer.Default.Equals(ei, targetMember)
+                        || (SymbolEqualityComparer.Default.Equals(ei.OriginalDefinition, targetDef)
+                            && SymbolEqualityComparer.Default.Equals(TypeSubstitution.EraseTupleNames(ei.ContainingType, Compilation), targetItfErased)))
+                    {
+                        overrides.Add((cand, cm));
+                        break;
+                    }
+                }
+            }
+        }
+        if (overrides.Count == 0) return targetMember.IsAbstract ? null : targetMember;
+        IMethodSymbol? chosen = null;
+        var unshadowedCount = 0;
+        foreach (var (owner, cm) in overrides)
+        {
+            var shadowed = false;
+            foreach (var (otherOwner, _) in overrides)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(owner, otherOwner)
+                    && otherOwner.AllInterfaces.Contains(owner, SymbolEqualityComparer.Default))
+                {
+                    shadowed = true;
+                    break;
+                }
+            }
+            if (!shadowed)
+            {
+                unshadowedCount++;
+                chosen = cm;
+            }
+        }
+        if (unshadowedCount != 1 || chosen is null || chosen.IsAbstract) return null;
+        if (targetMember.IsGenericMethod && chosen.IsGenericMethod && SymbolEqualityComparer.Default.Equals(chosen, chosen.ConstructedFrom)
+            && chosen.TypeParameters.Length == targetMember.TypeArguments.Length)
+            return chosen.Construct([.. targetMember.TypeArguments]);
+        return chosen;
+    }
+
+    internal IMethodSymbol? ResolveInterfaceMemberClr(INamedTypeSymbol concrete, IMethodSymbol member, ClassLayout? layout, bool wantStatic)
+    {
+        var targetItf = member.ContainingType;
+        var targetQuery = member.IsGenericMethod ? member.ConstructedFrom : member;
+        // Pass 1: non-default class/struct implementations, walking derived -> base.
+        if (concrete.TypeKind != TypeKind.Interface)
+        {
+            for (var cur = concrete; cur is not null; cur = cur.BaseType)
+            {
+                if (ResolveExactClassImplAtType(cur, member, wantStatic, layout) is { } exactImpl)
+                    return exactImpl;
+                foreach (var candItf in DeclaredInterfaceClosure(cur))
+                {
+                    if (SymbolEqualityComparer.Default.Equals(candItf, targetItf) || !IsVariantInterfaceConvertible(candItf, targetItf)) continue;
+                    if (MemberOnInterface(candItf, member) is { } candMember
+                        && ResolveExactClassImplAtType(cur, candMember, wantStatic, layout) is { } varImpl)
+                        return varImpl;
+                }
+            }
+        }
+        // Pass 2: default interface implementations (exact before variant).
+        var allInterfaces = DerivedFirstInterfaces(concrete, includeSelf: concrete.TypeKind == TypeKind.Interface);
+        var hasExact = SymbolEqualityComparer.Default.Equals(concrete, targetItf)
+            || allInterfaces.Contains(targetItf, SymbolEqualityComparer.Default);
+        if (hasExact)
+        {
+            if (FindMostSpecificInterfaceOverride(allInterfaces, member) is { } exactDim)
+                return exactDim;
+            if (!wantStatic && concrete.TypeKind != TypeKind.Interface
+                && concrete.FindImplementationForInterfaceMember(targetQuery) is IMethodSymbol roslynDim && !roslynDim.IsAbstract)
+            {
+                if (roslynDim.IsGenericMethod && member.IsGenericMethod && SymbolEqualityComparer.Default.Equals(roslynDim, roslynDim.ConstructedFrom)
+                    && roslynDim.TypeParameters.Length == member.TypeArguments.Length)
+                    return roslynDim.Construct([.. member.TypeArguments]);
+                return roslynDim;
+            }
+            return null;
+        }
+        foreach (var candItf in allInterfaces)
+        {
+            if (!IsVariantInterfaceConvertible(candItf, targetItf)) continue;
+            if (MemberOnInterface(candItf, member) is { } candMember
+                && FindMostSpecificInterfaceOverride(allInterfaces, candMember) is { } varDim)
+                return varDim;
+        }
+        return null;
     }
 
     private INamedTypeSymbol? ShadowedBaseOf(INamedTypeSymbol type)
@@ -151,9 +404,79 @@ public sealed partial class ModuleCodeGen
         return _interfaceImplCache[cacheKey] = result;
     }
 
+    private readonly Dictionary<(INamedTypeSymbol Type, IMethodSymbol Member), LLVMValueRef> _dynamicImplCache = new(new DynamicImplKeyComparer());
+
+    private sealed class DynamicImplKeyComparer : IEqualityComparer<(INamedTypeSymbol Type, IMethodSymbol Member)>
+    {
+        public bool Equals((INamedTypeSymbol Type, IMethodSymbol Member) x, (INamedTypeSymbol Type, IMethodSymbol Member) y) =>
+            SymbolEqualityComparer.Default.Equals(x.Type, y.Type) && SymbolEqualityComparer.Default.Equals(x.Member, y.Member);
+        public int GetHashCode((INamedTypeSymbol Type, IMethodSymbol Member) obj) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Type), SymbolEqualityComparer.Default.GetHashCode(obj.Member));
+    }
+
+    private LLVMValueRef DynamicImplImplementationFor(INamedTypeSymbol implItf, IMethodSymbol member)
+    {
+        var key = (implItf, member);
+        if (_dynamicImplCache.TryGetValue(key, out var cached)) return cached;
+        var all = DerivedFirstInterfaces(implItf, includeSelf: true);
+        var impl = FindMostSpecificInterfaceOverride(all, member);
+        if (impl is not null) impl = CoreLib.Map(impl);
+        var fn = impl is not null && !impl.IsAbstract && IsUserMethod(impl) ? SlotFunction(impl) : LlvmContext.Null(Llvm.Ptr);
+        return _dynamicImplCache[key] = fn;
+    }
+
+    /// <summary>
+    /// Registers variant descriptors and interface base lists for variant interfaces/delegates
+    /// discovered during DrainWorklists/EmitMetadataRound after EmitNativeMain ran (for example
+    /// interfaces referenced only through shared-generic dictionaries or dynamic-castable tables).
+    /// </summary>
+    internal void FinishVariantInterfaces()
+    {
+        if (_mtNameRegister.IsNull || _variantInterfaces.Count == 0) return;
+        using var b = new IrBuilder(Llvm);
+        b.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_mtNameRegister)));
+        var register = Runtime("csrt_register_variant_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.I64);
+        for (var i = 0; i < _variantInterfaces.Count; i++)
+        {
+            var itf = _variantInterfaces[i];
+            if (itf.TypeArguments.Length > 21) continue;
+            var argsGlobalName = Mangler.TypeSymbol(itf, "VARGS");
+            if (!Native.LLVMGetNamedGlobal(Module.Ref, argsGlobalName).IsNull) continue;
+            var definition = itf.OriginalDefinition;
+            foreach (var argument in itf.TypeArguments)
+            {
+                if (argument is INamedTypeSymbol { TypeKind: TypeKind.Interface } argumentInterface) RegisterInterfaceBases(b, argumentInterface);
+                else if (argument is INamedTypeSymbol { TypeKind: TypeKind.Delegate } argumentDelegate)
+                {
+                    DelegateMethodTable(argumentDelegate);
+                    NoteVariantDelegateTested(argumentDelegate);
+                }
+            }
+            var argTables = itf.TypeArguments.Select(a => a.SpecialType switch
+            {
+                SpecialType.System_Delegate => ExternalGlobal("csrt_Delegate_MT"),
+                SpecialType.System_MulticastDelegate => ExternalGlobal("csrt_MulticastDelegate_MT"),
+                _ => TypeMethodTable(a, null!),
+            }).ToArray();
+            ulong mask = 0;
+            for (var k = 0; k < itf.TypeArguments.Length; k++)
+            {
+                var bits = definition.TypeParameters[k].Variance switch { VarianceKind.Out => 1ul, VarianceKind.In => 2ul, _ => 0ul };
+                if (itf.TypeArguments[k].IsReferenceType) bits |= 4ul;
+                mask |= bits << (3 * k);
+            }
+            var argsInit = LlvmContext.ConstArray(Llvm.Ptr, argTables);
+            var argsTable = Module.AddGlobal(argsGlobalName, Native.LLVMTypeOf(argsInit), argsInit, constant: true, linkage: LLVMLinkage.Internal);
+            Native.LLVMSetUnnamedAddress(argsTable, 2);
+            var targetMt = itf.TypeKind == TypeKind.Delegate ? DelegateMethodTable(itf) : InterfaceMethodTable(itf);
+            b.Call(register.Type, register.Fn, [targetMt, CString("generic:" + Mangler.MetadataName(definition)),
+                Llvm.ConstInt(Llvm.I32, argTables.Length), argsTable, Llvm.ConstUInt(Llvm.I64, mask)]);
+        }
+    }
+
     private (IMethodSymbol? Method, LLVMValueRef Fn) ResolveInterfaceImplementationCore(ClassLayout layout, IMethodSymbol member)
     {
-        var impl = layout.Type.FindImplementationForInterfaceMember(member) as IMethodSymbol;
+        var impl = ResolveInterfaceMemberClr(layout.Type, member, layout, wantStatic: false);
         if (impl is not null) impl = CoreLib.Map(impl); // implemented by a shadowed library base class
         // A class deriving from a shadowed library class (class Names : List<string>): reference assemblies
         // don't list the base's explicit implementations, so ask the corelib shadow that implements it.
@@ -237,7 +560,9 @@ public sealed partial class FunctionCodeGen
         if (staticType is not null && !canonicalReceiver && staticType.TypeKind is not (TypeKind.Interface or TypeKind.TypeParameter)
             && !(target.IsGenericMethod && _m.IsCanonDependentMethod(target))
             && !(staticType is INamedTypeSymbol { TypeKind: TypeKind.Class } receiverClass && _m.InterfaceReimplementedBelow(receiverClass, target.ContainingType))
-            && (staticType.FindImplementationForInterfaceMember(target) as IMethodSymbol
+            && ((staticType is INamedTypeSymbol staticNamed && _m.IsUserType(staticNamed)
+                    ? _m.ResolveInterfaceMemberClr(staticNamed, target, staticNamed.TypeKind == TypeKind.Class ? _m.GetLayout(staticNamed) : null, wantStatic: false)
+                    : staticType.FindImplementationForInterfaceMember(target) as IMethodSymbol)
                 ?? (staticType.IsValueType ? PatternImplementation(staticType, target) : null)) is IMethodSymbol impl)
         {
             // A generic virtual method (`constrained. TDecoder callvirt IBase64Decoder<T>::Wrapper<TDecoder>` in Base64's IL): Roslyn answers
@@ -315,6 +640,26 @@ public sealed partial class FunctionCodeGen
             && _m.IsUserType(valueType)
             && (valueType.AllInterfaces.Contains(target.ContainingType, SymbolEqualityComparer.Default)
                 || ((Microsoft.CodeAnalysis.CSharp.CSharpCompilation)_m.Compilation).ClassifyConversion(valueType, target.ContainingType) is { IsImplicit: true, IsBoxing: true });
+    }
+
+    internal IMethodSymbol? ResolveStaticInterfaceMemberCore(IMethodSymbol target, ITypeSymbol? constrainedTo)
+    {
+        if (!target.IsStatic || target.ContainingType.TypeKind != TypeKind.Interface || constrainedTo is null) return null;
+        var concrete = S(constrainedTo);
+        if (concrete is ITypeParameterSymbol) return null;
+        if (!_m.IsUserType(concrete) && concrete.TypeKind != TypeKind.Interface) return BuiltinStaticInterfaceMember(target, concrete);
+        target = InterfaceMemberOverShadow(concrete, target);
+        IMethodSymbol? implementation = concrete is INamedTypeSymbol concreteNamed
+            ? _m.ResolveInterfaceMemberClr(concreteNamed, target, null, wantStatic: true)
+            : concrete.FindImplementationForInterfaceMember(target.IsGenericMethod ? target.ConstructedFrom : target) as IMethodSymbol;
+        implementation ??= ShadowStaticMember(concrete, target);
+        if (implementation is { IsGenericMethod: true } && target.IsGenericMethod && SymbolEqualityComparer.Default.Equals(implementation, implementation.ConstructedFrom)
+            && implementation.TypeParameters.Length == target.TypeArguments.Length)
+            implementation = implementation.Construct([.. target.TypeArguments.Select(a => S(a))]);
+        if (implementation is { ContainingType.TypeKind: TypeKind.Interface } && HostedDefaultInterfaceMember(implementation) is { } hostedDefault)
+            return hostedDefault;
+        return implementation
+            ?? (target.IsAbstract ? throw CompileError.Unsupported($"no implementation of '{target}' on '{concrete}'", target) : HostedDefaultInterfaceMember(target) ?? target);
     }
 
     private LLVMValueRef CallBuiltinHelper(IMethodSymbol helper, IOperation receiver, ImmutableArray<IArgumentOperation> arguments,

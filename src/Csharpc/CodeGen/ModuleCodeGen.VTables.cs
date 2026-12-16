@@ -38,11 +38,27 @@ public sealed partial class ModuleCodeGen
         public HashSet<(int Interface, int Slot)> RequestedInterfaceSlots { get; } = [];
     }
 
+    private sealed class PendingDynamicImplTable
+    {
+        public required INamedTypeSymbol Type { get; init; }
+        public required LLVMValueRef Global { get; init; }
+        public required LLVMValueRef NameField { get; init; }
+        public required uint NameFlag { get; init; }
+        public List<(INamedTypeSymbol Interface, IReadOnlyList<IMethodSymbol> Members)> Interfaces { get; } = [];
+        public HashSet<(int Interface, int Slot)> RequestedInterfaceSlots { get; } = [];
+    }
+
+    private const uint CsrtMtDynamicCastable = 1u << 21; // CSRT_MT_DYNAMIC_CASTABLE (src/runtime/csrt.h)
+
     private readonly List<PendingMethodTable> _pendingMethodTables = [];
     private readonly List<PendingStructTable> _pendingStructTables = [];
+    private readonly List<PendingDynamicImplTable> _pendingDynamicImplTables = [];
     private readonly Dictionary<nint, PendingStructTable> _unconstructedStructTables = [];
     private readonly Dictionary<INamedTypeSymbol, Keyed<(PendingStructTable Table, int Interface)>> _structInterfaceEntries = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, Keyed<(PendingDynamicImplTable Table, int Interface)>> _dynamicImplEntries = new(SymbolEqualityComparer.Default);
     private readonly Queue<(PendingStructTable Table, int Slot, int Interface)> _structSlotRequests = new();
+    private readonly Queue<(PendingDynamicImplTable Table, int Slot, int Interface)> _dynamicSlotRequests = new();
+    private bool _dynamicCastableTriggered;
     // Per root: the instantiations of its declaring class dispatched through (VirtualDispatchKey); a null one is any.
     private readonly Dictionary<IMethodSymbol, HashSet<string?>> _dispatchedVirtuals = new(SymbolEqualityComparer.Default);
     // Per generic definition: the dispatched (slot, instantiation) pairs; a null instantiation is any (InterfaceDispatchKey).
@@ -215,7 +231,37 @@ public sealed partial class ModuleCodeGen
             foreach (var (table, entry) in entries.Entries.Reached(dispatch.Item2)) _slotRequests.Enqueue((table, index, entry));
         if (_structInterfaceEntries.TryGetValue(definition, out var structEntries))
             foreach (var (table, entry) in structEntries.Reached(dispatch.Item2)) _structSlotRequests.Enqueue((table, index, entry));
+        if (_dynamicImplEntries.TryGetValue(definition, out var dynEntries))
+            foreach (var (table, entry) in dynEntries.Reached(dispatch.Item2)) _dynamicSlotRequests.Enqueue((table, index, entry));
         NoteBuiltinInterfaceDispatch(definition, dispatch);
+    }
+
+    internal void NoteDynamicCastableUsed()
+    {
+        if (_dynamicCastableTriggered) return;
+        _dynamicCastableTriggered = true;
+        Runtime("csrt_dic_enable", Llvm.Void);
+    }
+
+    private void AddPendingDynamicImplTable(INamedTypeSymbol implItf, LLVMValueRef global, LLVMValueRef nameField, uint nameFlag)
+    {
+        var table = new PendingDynamicImplTable { Type = implItf, Global = global, NameField = nameField, NameFlag = nameFlag };
+        foreach (var subItf in DerivedFirstInterfaces(implItf, includeSelf: true))
+        {
+            InterfaceMethodTable(subItf);
+            table.Interfaces.Add((subItf, InterfaceSlots(subItf)));
+        }
+        _pendingDynamicImplTables.Add(table);
+        for (var j = 0; j < table.Interfaces.Count; j++)
+        {
+            var definition = table.Interfaces[j].Interface.OriginalDefinition;
+            if (!_dynamicImplEntries.TryGetValue(definition, out var entries))
+                _dynamicImplEntries[definition] = entries = new Keyed<(PendingDynamicImplTable, int)>();
+            var key = InterfaceDispatchKey(table.Interfaces[j].Interface);
+            entries.Add(_keyedOrder++, key, (table, j));
+            if (_dispatchedSlotsByKey.TryGetValue(definition, out var slots))
+                foreach (var slot in slots.Reached(key)) _dynamicSlotRequests.Enqueue((table, slot, j));
+        }
     }
 
     private void CheckNotFinished()
@@ -436,6 +482,7 @@ public sealed partial class ModuleCodeGen
     {
         CheckNotFinished();
         var layout = table.Layout;
+        if (ImplementsDynamicInterfaceCastable(layout.Type)) NoteDynamicCastableUsed();
         var runtimeBase = LibraryBaseOf(layout);
         var keepMessage = runtimeBase is not null && IsLibraryException(runtimeBase);
         // Classes deriving from CancellationTokenSource: csrt calls Dispose(bool) (CancellationTokenSource.Dispose()).
@@ -531,6 +578,22 @@ public sealed partial class ModuleCodeGen
             catch (CompileError error) { Errors.Add(error); }
             _whyContext = null;
         }
+        while (_dynamicSlotRequests.TryDequeue(out var dreq))
+        {
+            var (table, slot, entry) = dreq;
+            if (s_whyLowered is not null)
+                _whyContext = $"dynamic impl slot of {table.Type.ToDisplayString()} for {table.Interfaces[entry].Interface.ToDisplayString()}";
+            try
+            {
+                if (slot < table.Interfaces[entry].Members.Count && table.RequestedInterfaceSlots.Add((entry, slot)))
+                {
+                    DynamicImplImplementationFor(table.Type, table.Interfaces[entry].Members[slot]);
+                    requested = true;
+                }
+            }
+            catch (CompileError error) { Errors.Add(error); }
+            _whyContext = null;
+        }
         return requested;
     }
 
@@ -538,6 +601,7 @@ public sealed partial class ModuleCodeGen
     private void FinishMethodTables()
     {
         if (RequestDispatchedSlots()) throw new InvalidOperationException("method tables finished before the dispatch fixed point");
+        FinishVariantInterfaces();
         _methodTablesFinished = true;
         FinishBuiltinSlotTables();
         EmitInterfaceCallStubs();
@@ -561,6 +625,15 @@ public sealed partial class ModuleCodeGen
             {
                 var count = structTable.Interfaces[j].Members.Count;
                 if (count > maxPrunedItbl && !HasRequestedSlot(structTable.RequestedInterfaceSlots, j, count))
+                    maxPrunedItbl = count;
+            }
+        }
+        foreach (var dtable in _pendingDynamicImplTables)
+        {
+            for (var j = 0; j < dtable.Interfaces.Count; j++)
+            {
+                var count = dtable.Interfaces[j].Members.Count;
+                if (count > maxPrunedItbl && !HasRequestedSlot(dtable.RequestedInterfaceSlots, j, count))
                     maxPrunedItbl = count;
             }
         }
@@ -627,11 +700,12 @@ public sealed partial class ModuleCodeGen
             var baseMt = layout.Base?.MethodTable ?? ExternalGlobal("csrt_Object_MT");
             var (classMtName, classMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
             var classNoRefsFlag = ClassHasNoReferences(layout) ? 8u /* CSRT_MT_NO_REFERENCES */ : 0u;
+            var classDynFlag = ImplementsDynamicInterfaceCastable(layout.Type) ? CsrtMtDynamicCastable : 0u;
             Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
                 baseMt,
                 classMtName,
                 Llvm.ConstInt(Llvm.I32, constructed ? (long)layout.InstanceSize : 0),
-                Llvm.ConstUInt(Llvm.I32, (uint)((layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)) | classNoRefsFlag | classMtNameFlag),
+                Llvm.ConstUInt(Llvm.I32, (uint)((layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)) | classNoRefsFlag | classMtNameFlag | classDynFlag),
                 map,
                 Llvm.ConstInt(Llvm.I32, table.Interfaces.Count),
                 Llvm.ConstInt(Llvm.I32, 0),
@@ -648,6 +722,40 @@ public sealed partial class ModuleCodeGen
             }
             if (trimmedSlots < slots.Length)
                 _shrinkMethodTables.Add((table.Global, trimmedSlots));
+        }
+        foreach (var dtable in _pendingDynamicImplTables)
+        {
+            LLVMValueRef map;
+            if (dtable.Interfaces.Count == 0)
+            {
+                map = LlvmContext.Null(Llvm.Ptr);
+            }
+            else
+            {
+                var mapEntries = new (LLVMValueRef InterfaceMt, LLVMValueRef SlotTable)[dtable.Interfaces.Count];
+                for (var j = 0; j < dtable.Interfaces.Count; j++)
+                {
+                    var (itf, members) = dtable.Interfaces[j];
+                    LLVMValueRef slotTable;
+                    if (members.Count == 0)
+                    {
+                        slotTable = EmptySlotTable();
+                    }
+                    else
+                    {
+                        var implementations = members.Select((member, index) => dtable.RequestedInterfaceSlots.Contains((j, index))
+                            ? DynamicImplImplementationFor(dtable.Type, member) : pruned).ToArray();
+                        slotTable = InternSlotTable(implementations, pruned, Mangler.TypeSymbol(dtable.Type, "DITBL" + j));
+                    }
+                    mapEntries[j] = (InterfaceMethodTable(itf), slotTable);
+                }
+                map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(dtable.Type, "DIMAP"));
+            }
+            Native.LLVMSetInitializer(dtable.Global, Llvm.ConstStruct(
+                LlvmContext.Null(Llvm.Ptr), dtable.NameField,
+                Llvm.ConstInt(Llvm.I32, 0),
+                Llvm.ConstUInt(Llvm.I32, 2u /* CSRT_MT_INTERFACE */ | CsrtMtDynamicCastable | dtable.NameFlag),
+                map, Llvm.ConstInt(Llvm.I32, dtable.Interfaces.Count), Llvm.ConstInt(Llvm.I32, 0)));
         }
         foreach (var structTable in _pendingStructTables)
             FinalizeStructTable(structTable, pruned);

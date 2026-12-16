@@ -57,6 +57,8 @@ public sealed partial class ModuleCodeGen
     private readonly HashSet<(IMethodSymbol Def, IMethodSymbol Closed)> _genericMethodKeys = new(new GenericMethodKeyComparer());
     private readonly List<(LLVMValueRef DefId, LLVMValueRef DefGlobal, List<LLVMValueRef> ArgMts, LLVMValueRef ClosedId, LLVMValueRef ClosedGlobal)> _genericMethods = [];
     private readonly HashSet<ITypeSymbol> _programTypeOfs = new(SymbolEqualityComparer.Default);
+    private readonly List<ITypeSymbol> _programTypeOfOrder = [];
+    internal IReadOnlyList<ITypeSymbol> ProgramTypeOfs => _programTypeOfOrder;
     private readonly HashSet<IMethodSymbol> _speculativeGenericMethods = new(SymbolEqualityComparer.Default);
     private readonly HashSet<IMethodSymbol> _nonSpeculativeMethods = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IMethodSymbol, List<IMethodSymbol>> _speculativeCallees = new(SymbolEqualityComparer.Default);
@@ -468,7 +470,7 @@ public sealed partial class ModuleCodeGen
         return true;
     }
 
-    private static bool HasUnimplementedStaticAbstract(INamedTypeSymbol ifaceArg, INamedTypeSymbol constraintIface)
+    private bool HasUnimplementedStaticAbstract(INamedTypeSymbol ifaceArg, INamedTypeSymbol constraintIface)
     {
         var candidates = ifaceArg.AllInterfaces.Add(ifaceArg);
         foreach (var itf in constraintIface.AllInterfaces.Add(constraintIface))
@@ -476,41 +478,49 @@ public sealed partial class ModuleCodeGen
             foreach (var m in itf.GetMembers().OfType<IMethodSymbol>())
             {
                 if (!m.IsStatic || (!m.IsAbstract && !m.IsVirtual)) continue;
-                var overrides = new List<(INamedTypeSymbol Owner, IMethodSymbol Method)>();
-                foreach (var cand in candidates)
+                var satisfied = false;
+                foreach (var candTarget in candidates)
                 {
-                    foreach (var cm in cand.GetMembers().OfType<IMethodSymbol>())
+                    if (!SymbolEqualityComparer.Default.Equals(candTarget, itf) && !IsVariantInterfaceConvertible(candTarget, itf)) continue;
+                    var targetM = SymbolEqualityComparer.Default.Equals(candTarget, itf) ? m : MemberOnInterface(candTarget, m);
+                    if (targetM is null) continue;
+                    var overrides = new List<(INamedTypeSymbol Owner, IMethodSymbol Method)>();
+                    foreach (var cand in candidates)
                     {
-                        if (cm.IsStatic && cm.ExplicitInterfaceImplementations.Contains(m, SymbolEqualityComparer.Default))
-                            overrides.Add((cand, cm));
-                    }
-                }
-                if (overrides.Count == 0)
-                {
-                    if (m.IsAbstract) return true;
-                    continue;
-                }
-                var mostSpecificCount = 0;
-                IMethodSymbol? chosen = null;
-                foreach (var (owner, cm) in overrides)
-                {
-                    var shadowed = false;
-                    foreach (var (otherOwner, _) in overrides)
-                    {
-                        if (!SymbolEqualityComparer.Default.Equals(owner, otherOwner)
-                            && otherOwner.AllInterfaces.Contains(owner, SymbolEqualityComparer.Default))
+                        foreach (var cm in cand.GetMembers().OfType<IMethodSymbol>())
                         {
-                            shadowed = true;
-                            break;
+                            if (cm.IsStatic && cm.ExplicitInterfaceImplementations.Contains(targetM, SymbolEqualityComparer.Default))
+                                overrides.Add((cand, cm));
                         }
                     }
-                    if (!shadowed)
+                    if (overrides.Count == 0)
                     {
-                        mostSpecificCount++;
-                        chosen = cm;
+                        if (!targetM.IsAbstract) { satisfied = true; break; }
+                        continue;
                     }
+                    var mostSpecificCount = 0;
+                    IMethodSymbol? chosen = null;
+                    foreach (var (owner, cm) in overrides)
+                    {
+                        var shadowed = false;
+                        foreach (var (otherOwner, _) in overrides)
+                        {
+                            if (!SymbolEqualityComparer.Default.Equals(owner, otherOwner)
+                                && otherOwner.AllInterfaces.Contains(owner, SymbolEqualityComparer.Default))
+                            {
+                                shadowed = true;
+                                break;
+                            }
+                        }
+                        if (!shadowed)
+                        {
+                            mostSpecificCount++;
+                            chosen = cm;
+                        }
+                    }
+                    if (mostSpecificCount == 1 && !chosen!.IsAbstract) { satisfied = true; break; }
                 }
-                if (mostSpecificCount != 1 || chosen!.IsAbstract) return true;
+                if (!satisfied) return true;
             }
         }
         return false;
@@ -685,9 +695,13 @@ public sealed partial class ModuleCodeGen
 
         var realTarget = RealType(lookupType) as INamedTypeSymbol ?? lookupType;
         var mappedMember = MapInterfaceMemberFor(realTarget, ifaceMethod);
-        var impl = (lookupType.FindImplementationForInterfaceMember(ifaceMethod) as IMethodSymbol)
+        var impl = (IsUserType(lookupType)
+                ? ResolveInterfaceMemberClr(lookupType, ifaceMethod, null, wantStatic: ifaceMethod.IsStatic)
+                : lookupType.FindImplementationForInterfaceMember(ifaceMethod) as IMethodSymbol)
             ?? (!SymbolEqualityComparer.Default.Equals(realTarget, lookupType)
-                ? realTarget.FindImplementationForInterfaceMember(mappedMember) as IMethodSymbol
+                ? (IsUserType(realTarget)
+                    ? ResolveInterfaceMemberClr(realTarget, mappedMember, null, wantStatic: ifaceMethod.IsStatic)
+                    : realTarget.FindImplementationForInterfaceMember(mappedMember) as IMethodSymbol)
                 : null);
 
         if (impl is null && ShadowedBaseOf(lookupType) is { } shadowBase)
@@ -832,7 +846,7 @@ public sealed partial class ModuleCodeGen
             list.Add(real);
             return;
         }
-        _programTypeOfs.Add(real);
+        if (_programTypeOfs.Add(real)) _programTypeOfOrder.Add(real);
     }
 
     internal void PromoteNonSpeculative(IMethodSymbol root)
@@ -844,7 +858,7 @@ public sealed partial class ModuleCodeGen
         {
             _speculativeGenericMethods.Remove(m);
             if (_deferredSpeculativeTypeOfs.Remove(m, out var deferred))
-                foreach (var t in deferred) _programTypeOfs.Add(t);
+                foreach (var t in deferred) if (_programTypeOfs.Add(t)) _programTypeOfOrder.Add(t);
             if (_speculativeCallees.Remove(m, out var callees))
                 foreach (var c in callees)
                     if (_nonSpeculativeMethods.Add(c)) queue.Enqueue(c);
@@ -1001,7 +1015,31 @@ public sealed partial class ModuleCodeGen
                     if (!IsEligibleSpeculativeArgument(candidate, rawCandidate)) continue;
                     if (seen.Add(candidate)) candidates.Add(candidate);
                 }
-                if (candidates.Count <= 24)
+                if (candidates.Count > 24)
+                {
+                    var focused = new List<ITypeSymbol>();
+                    var focusedSeen = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+                    void AddFocused(ITypeSymbol raw)
+                    {
+                        var r = RealType(raw);
+                        if (ReflectionNestingDepth(r) <= 2 && IsSpeculativeGenericCandidate(r) && focusedSeen.Add(r)) focused.Add(r);
+                    }
+                    foreach (var t in _programTypeOfOrder) AddFocused(t);
+                    foreach (var t in _reflectionRootOrder) AddFocused(t);
+                    foreach (var t in _programInstantiated) AddFocused(t);
+                    if (focused.Count > 32 && def.ContainingType is { } ownerType)
+                    {
+                        static bool SharesEnclosing(ITypeSymbol t, INamedTypeSymbol owner)
+                        {
+                            for (var n = t as INamedTypeSymbol; n is not null; n = n.ContainingType)
+                                if (SymbolEqualityComparer.Default.Equals(n, owner)) return true;
+                            return false;
+                        }
+                        focused = [.. focused.OrderByDescending(t => SharesEnclosing(t, ownerType)).ThenBy(t => t is IArrayTypeSymbol).Take(32)];
+                    }
+                    candidates = focused;
+                }
+                if (candidates.Count <= 32)
                     foreach (var a0 in candidates)
                         foreach (var a1 in candidates)
                             TryAdd(def, [a0, a1], speculative: true);

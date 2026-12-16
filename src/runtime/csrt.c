@@ -1021,7 +1021,7 @@ __attribute__((noinline)) static bool array_assignable(const csrt_MethodTable* f
     return fe && argument_assignable(fe, te, depth + 1);
 }
 
-static void* const* variant_interface_slots(const csrt_MethodTable* mt, const csrt_MethodTable* itf) {
+void* const* csrt_variant_interface_slots(const csrt_MethodTable* mt, const csrt_MethodTable* itf) {
     if (!variant_descriptor(itf)) return NULL;
     for (uint32_t i = 0; i < mt->interface_count; i++)
         if (variant_compatible(mt->interfaces[i].interface_type, itf, 0)) return mt->interfaces[i].slots;
@@ -1047,8 +1047,15 @@ __attribute__((noinline)) static void* const* interface_lookup(void* obj, const 
         }
     void* const* slots = builtin_interface_slots(mt, interface_type);
     if (slots) return slots;
-    slots = variant_interface_slots(mt, interface_type);
+    slots = csrt_variant_interface_slots(mt, interface_type);
     if (slots) return slots;
+    if (mt->flags & CSRT_MT_DYNAMIC_CASTABLE) {
+        slots = csrt_dynamic_interface_slots(obj, interface_type);
+        if (slots) return slots;
+#ifdef __wasm__
+        return NULL;
+#endif
+    }
     fflush(stdout);
     fprintf(stderr, "Unhandled exception. System.InvalidCastException: Unable to cast object of type '%s' to type '%s'." CSRT_NEWLINE,
             csrt_mt_name(mt), csrt_mt_name(interface_type));
@@ -1133,9 +1140,13 @@ __attribute__((noinline)) void* const* csrt_interface_slots_cached_shared(void* 
 /// The uncommon outcomes of a type test (variance, arrays, ValueType/Enum/Array targets, failures), out
 /// of line so that the common ones need no callee-saved registers: csrt_isinst_class used to spill six
 /// of them before its first test (3 % of the TechEmpower plaintext profile, most of it the prologue).
-__attribute__((noinline)) static void* isinst_slow(void* obj, const csrt_MethodTable* objmt, const csrt_MethodTable* type) {
-    if (type->flags & CSRT_MT_INTERFACE)
-        return builtin_interface_slots(objmt, type) || variant_interface_slots(objmt, type) ? obj : NULL;
+__attribute__((noinline)) static void* isinst_slow(void* obj, const csrt_MethodTable* objmt, const csrt_MethodTable* type, bool for_cast) {
+    if (type->flags & CSRT_MT_INTERFACE) {
+        if (builtin_interface_slots(objmt, type) || csrt_variant_interface_slots(objmt, type)) return obj;
+        if (objmt->flags & CSRT_MT_DYNAMIC_CASTABLE)
+            return csrt_dynamic_is_implemented(obj, type, for_cast) ? obj : NULL;
+        return NULL;
+    }
     if (type->base == &csrt_Array_MT.header && !(type->flags & CSRT_MT_MDARRAY)) return array_assignable(objmt, type, 0) ? obj : NULL;
     if (type == &csrt_ValueType_MT.header) return (objmt->flags & CSRT_MT_VALUE_TYPE) ? obj : NULL;
     if (type == &csrt_Enum_MT.header) return (objmt->flags & CSRT_MT_ENUM) ? obj : NULL;
@@ -1149,7 +1160,7 @@ __attribute__((noinline)) static void* isinst_slow(void* obj, const csrt_MethodT
     return NULL;
 }
 
-void* csrt_isinst_class(void* obj, const csrt_MethodTable* type) {
+static void* isinst_core(void* obj, const csrt_MethodTable* type, bool for_cast) {
     if (!obj) return NULL;
     const csrt_MethodTable* objmt = ((csrt_Object*)obj)->mt;
     if (objmt == type) return obj;
@@ -1166,7 +1177,11 @@ void* csrt_isinst_class(void* obj, const csrt_MethodTable* type) {
         for (const csrt_MethodTable* mt = objmt->base; mt; mt = mt->base)
             if (mt == type) return obj;
     }
-    return isinst_slow(obj, objmt, type);
+    return isinst_slow(obj, objmt, type, for_cast);
+}
+
+void* csrt_isinst_class(void* obj, const csrt_MethodTable* type) {
+    return isinst_core(obj, type, false);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1466,7 +1481,13 @@ CSRT_THROWS static void invalid_cast(const csrt_MethodTable* from, const csrt_Me
 }
 
 void* csrt_castclass(void* obj, const csrt_MethodTable* type) {
-    if (obj && !csrt_isinst_class(obj, type)) invalid_cast(((csrt_Object*)obj)->mt, type);
+    if (obj && !isinst_core(obj, type, true)) {
+#ifdef __wasm__
+        extern void* csrt_pending_exception;
+        if (csrt_pending_exception) return NULL;
+#endif
+        invalid_cast(((csrt_Object*)obj)->mt, type);
+    }
     return obj;
 }
 
