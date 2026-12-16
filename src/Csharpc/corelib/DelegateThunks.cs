@@ -63,13 +63,19 @@ namespace CsharpcCoreLib
 
         /// <summary>A delegate passed to a P/Invoke: its thunk, or null for null (ModuleCodeGen.PInvoke.cs).</summary>
         public static IntPtr GetPointerOrNull(Delegate d, IntPtr table) => d == null ? IntPtr.Zero : GetPointer(d, table);
+        public static IntPtr GetPointerOrNullUntyped(Delegate d) => d == null ? IntPtr.Zero : GetPointerUntyped(d);
 
         public static IntPtr GetPointerUntyped(Delegate d)
         {
             if (d == null) throw new ArgumentNullException("d");
-            throw new NotSupportedException("Marshal.GetFunctionPointerForDelegate(Delegate) of a delegate known only as System.Delegate is not supported by csharpc yet:"
-                + " use the generic overload GetFunctionPointerForDelegate<" + d.GetType().Name + ">, whose delegate type is known at compile time.");
+            IntPtr table = CoreIntrinsics.ReverseThunkTableOf(d);
+            if (table == (IntPtr)(-2))
+                throw new NotSupportedException("Marshalling delegate '" + d.GetType().FullName + "' to a native function pointer is not supported.");
+            return GetPointer(d, table);
         }
+
+        public static T FromPointerOrNull<T>(IntPtr ptr) where T : class =>
+            ptr == IntPtr.Zero ? null : (T)FromPointer<T>(ptr);
 
         public static object FromPointer<T>(IntPtr ptr)
         {

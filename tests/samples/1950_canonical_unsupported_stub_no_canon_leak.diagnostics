@@ -1,2 +1,2 @@
-1950_canonical_unsupported_stub_no_canon_leak.cs(8,7): error CSLLVM0001: not supported by csharpc yet: [StructLayout] with explicit layout, Pack or Size on 'ExplicitGeneric'
+1950_canonical_unsupported_stub_no_canon_leak.cs(12,9): error CSLLVM0001: not supported by csharpc yet: struct 'System.Runtime.InteropServices.ArrayWithOffset'
 csharpc: error : 1 construct(s) not supported by csharpc yet

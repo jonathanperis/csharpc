@@ -938,19 +938,4 @@ public sealed partial class ModuleCodeGen
     /// <summary>beforefieldinit: the type's initializer runs on first static field access, not on first use (ECMA-335 II.10.5.3.3).</summary>
     private bool IlBeforeFieldInit(INamedTypeSymbol type) =>
         Il.OwnerOf(type) is { } owner && (owner.AttributesOf(type) & TypeAttributes.BeforeFieldInit) != 0;
-
-    /// <summary>
-    /// IL types keep explicit layouts in metadata (pseudo-attributes), not in GetAttributes(): reject what
-    /// csharpc's sequential layout would silently get wrong. An empty struct's `.size 1` is the default.
-    /// </summary>
-    private void RejectIlCustomLayout(INamedTypeSymbol type)
-    {
-        if (Il.OwnerOf(type) is not { } owner) return;
-        var definition = owner.TypeDefinitionOf(type);
-        var layout = definition.GetLayout();
-        var hasFields = type.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic && !f.IsConst);
-        if ((definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout
-            || layout.PackingSize != 0 || (layout.Size != 0 && !(layout.Size == 1 && !hasFields)))
-            throw CompileError.Unsupported($"explicit layout, .pack or .size on '{type}' ({owner.Name}.dll)", type);
-    }
 }

@@ -1,0 +1,11 @@
+rev str: 1
+untyped same: True
+fwd str: True False
+rev out utf8: 1 café-out
+fwd out utf8: FromNativeUTF8
+fwd ref uni: Seed+Native
+rev arr: 104 null=-1
+fwd arr: 15
+rev ret del: True
+call ret del: True
+dec: 2147483663.0

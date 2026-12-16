@@ -11,6 +11,7 @@ public sealed partial class FunctionCodeGen
 {
     /// <summary>Addresses of fields, bounds-checked array elements and span elements (by LLVM handle).</summary>
     private readonly Dictionary<nint, (DataKind Kind, IFieldSymbol? Field)> _dataAddresses = [];
+    private readonly HashSet<nint> _unalignedAddresses = [];
 
     /// <summary>T[].Length (i64; the total element count for any rank) of a non-null array.</summary>
     internal LLVMValueRef LoadArrayLength(LLVMValueRef array)
@@ -52,14 +53,16 @@ public sealed partial class FunctionCodeGen
     /// never be an array's or a string's length; <see cref="LoadValue"/>/<see cref="StoreValue"/> tag
     /// their accesses accordingly.
     /// </summary>
-    internal LLVMValueRef DataAddress(LLVMValueRef address, DataKind kind, IFieldSymbol? field = null)
+    internal LLVMValueRef DataAddress(LLVMValueRef address, DataKind kind, IFieldSymbol? field = null, bool unaligned = false)
     {
         _dataAddresses[address.Handle] = (kind, field?.OriginalDefinition);
+        if (unaligned) _unalignedAddresses.Add(address.Handle);
         return address;
     }
 
     private void TagDataAccess(LLVMValueRef access, LLVMValueRef address)
     {
         if (_dataAddresses.TryGetValue(address.Handle, out var data)) _m.Facts.DataAccess(access, data.Kind, data.Field);
+        if (_unalignedAddresses.Contains(address.Handle)) Native.LLVMSetAlignment(access, 1);
     }
 }

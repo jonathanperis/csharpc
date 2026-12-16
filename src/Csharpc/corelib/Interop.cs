@@ -271,6 +271,121 @@ namespace CsharpcCoreLib
             }
             throw new NotSupportedException("'" + t + "' is missing structure marshalling data. This can happen for code that is not compatible with AOT. Inspect and fix AOT related warnings that were generated when the app was published. For more information see https://aka.ms/nativeaot-compatibility");
         }
+
+        // Runtime Marshal.SizeOf / StructureToPtr / PtrToStructure / DestroyStructure / AsAny support.
+        // Node layout: [0:next, 1:mt, 2:nativeSize, 3:flags, 4:stringSlotCount, 5:toNative, 6:fromNative, 7:destroy, 8:alloc].
+        internal const int MarshalFlagValueType = 1, MarshalFlagBlittable = 2, MarshalFlagFixedBuffer = 4, MarshalFlagGeneric = 8, MarshalFlagAnsiChar = 16;
+
+        internal static nint* FindMarshalNode(nint mt, void* head)
+        {
+            for (nint* cur = (nint*)head; cur != null; cur = (nint*)cur[0])
+                if (cur[1] == mt) return cur;
+            return null;
+        }
+
+        private static void CheckRuntimeType(Type t, string paramName)
+        {
+            if (t == null) ThrowHelper.MarshalArgumentNull(paramName);
+            if (*(nint*)CoreIntrinsics.ObjectToPointer(t) != *(nint*)CoreIntrinsics.ObjectToPointer(typeof(Type)))
+                ThrowHelper.MarshalArgument("Type must be a type provided by the runtime.", paramName);
+            if (t.ContainsGenericParameters || t.IsGenericType)
+                ThrowHelper.MarshalArgument("The specified Type must not be a generic type.", paramName);
+        }
+
+        private static nint* LookupTypeMarshalNode(Type t, string paramName, void* head, bool forCopy)
+        {
+            CheckRuntimeType(t, paramName);
+            nint mt = CoreIntrinsics.csrt_type_handle(t);
+            nint* node = FindMarshalNode(mt, head);
+            if (node == null)
+            {
+                if (t.IsEnum || t == typeof(string) || t == typeof(object) || t.IsArray || t.IsPointer || t.IsInterface || typeof(Delegate).IsAssignableFrom(t) || t == typeof(HandleRef))
+                    ThrowHelper.MarshalNotMarshalable("Type '" + t + "' cannot be marshaled as an unmanaged structure; no meaningful size or offset can be computed.");
+                throw new NotSupportedException("'" + t + "' is missing structure marshalling data. This can happen for code that is not compatible with AOT. Inspect and fix AOT related warnings that were generated when the app was published. For more information see https://aka.ms/nativeaot-compatibility");
+            }
+            if (node[2] < 0)
+                ThrowHelper.MarshalNotMarshalable("Type '" + t + "' cannot be marshaled as an unmanaged structure; no meaningful size or offset can be computed.");
+            if (forCopy)
+            {
+                if ((node[3] & MarshalFlagGeneric) != 0)
+                    ThrowHelper.MarshalArgument("The specified Type must not be a generic type.", paramName);
+                if ((node[3] & (MarshalFlagFixedBuffer | MarshalFlagAnsiChar)) != 0)
+                    throw new NotSupportedException("Marshalling structure '" + t + "' is not supported by csharpc yet.");
+            }
+            return node;
+        }
+
+        private static nint* LookupObjectMarshalNode(object structure, string paramName, void* head, bool forCopy)
+        {
+            if (structure == null) ThrowHelper.MarshalArgumentNull(paramName);
+            nint mt = *(nint*)CoreIntrinsics.ObjectToPointer(structure);
+            nint* node = FindMarshalNode(mt, head);
+            if (node == null || node[2] < 0)
+                ThrowHelper.MarshalNotMarshalable("Type '" + structure.GetType() + "' cannot be marshaled as an unmanaged structure; no meaningful size or offset can be computed.");
+            if (forCopy)
+            {
+                if ((node[3] & MarshalFlagGeneric) != 0)
+                    ThrowHelper.MarshalArgument("The specified object must not be an instance of a generic type.", paramName);
+                if ((node[3] & (MarshalFlagFixedBuffer | MarshalFlagAnsiChar)) != 0)
+                    throw new NotSupportedException("Marshalling structure '" + structure.GetType() + "' is not supported by csharpc yet.");
+            }
+            return node;
+        }
+
+        internal static void* ManagedAddressOf(object obj, nint flags) =>
+            (flags & MarshalFlagValueType) != 0
+                ? (void*)((byte*)CoreIntrinsics.ObjectAddress(obj) + 8)
+                : (void*)CoreIntrinsics.ObjectAddress(obj);
+
+        internal static int SizeOfTypeRuntime(Type t, void* head) => (int)LookupTypeMarshalNode(t, "t", head, forCopy: false)[2];
+
+        internal static int SizeOfObjectRuntime(object structure, void* head) => (int)LookupObjectMarshalNode(structure, "structure", head, forCopy: false)[2];
+
+        internal static void StructureToPtrRuntime(object structure, IntPtr ptr, bool fDeleteOld, void* head)
+        {
+            nint* node = LookupObjectMarshalNode(structure, "structure", head, forCopy: true);
+            if (ptr == IntPtr.Zero) ThrowHelper.MarshalArgumentNull("ptr");
+            if (fDeleteOld && node[7] != 0)
+            {
+                var destroy = (delegate*<void*, void**, void>)node[7];
+                destroy((void*)ptr, null);
+            }
+            var toNative = (delegate*<void*, void*, void**, byte, void>)node[5];
+            toNative(ManagedAddressOf(structure, node[3]), (void*)ptr, null, 1);
+        }
+
+        internal static object PtrToStructureTypeRuntime(IntPtr ptr, Type structureType, void* head)
+        {
+            nint* node = LookupTypeMarshalNode(structureType, "structureType", head, forCopy: true);
+            if (ptr == IntPtr.Zero) return null;
+            var alloc = (delegate*<void*>)node[8];
+            object instance = CoreIntrinsics.PointerToObject((IntPtr)alloc());
+            var fromNative = (delegate*<void*, void*, void**, byte, void>)node[6];
+            fromNative((void*)ptr, ManagedAddressOf(instance, node[3]), null, 0);
+            return instance;
+        }
+
+        internal static void PtrToStructureObjectRuntime(IntPtr ptr, object structure, void* head)
+        {
+            nint* node = LookupObjectMarshalNode(structure, "structure", head, forCopy: true);
+            if ((node[3] & MarshalFlagValueType) != 0)
+                ThrowHelper.MarshalArgument("The structure must not be a value class.", "structure");
+            if (ptr == IntPtr.Zero) return;
+            var fromNative = (delegate*<void*, void*, void**, byte, void>)node[6];
+            fromNative((void*)ptr, ManagedAddressOf(structure, node[3]), null, 0);
+        }
+
+        internal static void DestroyStructureRuntime(IntPtr ptr, Type structureType, void* head)
+        {
+            nint* node = LookupTypeMarshalNode(structureType, "structuretype", head, forCopy: true);
+            if (ptr == IntPtr.Zero) ThrowHelper.MarshalArgumentNull("ptr");
+            if (node[7] != 0)
+            {
+                var destroy = (delegate*<void*, void**, void>)node[7];
+                destroy((void*)ptr, null);
+            }
+        }
+
         public static string GetLastPInvokeErrorMessage() => GetPInvokeErrorMessage(GetLastPInvokeError());
 
         /// <summary>The last P/Invoke error as an HRESULT: negative values already are one, others become FACILITY_WIN32.</summary>
@@ -280,20 +395,53 @@ namespace CsharpcCoreLib
             return (error & 0x80000000) == 0x80000000 ? error : (error & 0x0000FFFF) | unchecked((int)0x80070000);
         }
 
-        // Success codes return; a failure HRESULT maps to an exception type through CoreCLR's table, which
-        // csharpc doesn't have: an explicit NotSupportedException rather than a guessed exception type.
+        public static Exception GetExceptionForHR(int errorCode) => GetExceptionForHR(errorCode, IntPtr.Zero);
+
+        public static Exception GetExceptionForHR(int errorCode, IntPtr errorInfo)
+        {
+            if (errorCode >= 0) return null;
+            Exception ex = errorCode switch
+            {
+                unchecked((int)0x80004001) => new NotImplementedException(),
+                unchecked((int)0x80004002) => new InvalidCastException(),
+                unchecked((int)0x80004003) => new NullReferenceException(),
+                unchecked((int)0x8007000E) => new OutOfMemoryException(),
+                unchecked((int)0x80070057) or unchecked((int)0x80070006) => new ArgumentException(),
+                unchecked((int)0x80070005) => new UnauthorizedAccessException(),
+                unchecked((int)0x80070002) => new System.IO.FileNotFoundException(),
+                unchecked((int)0x80070003) => new System.IO.DirectoryNotFoundException(),
+                unchecked((int)0x80131500) => new Exception(),
+                unchecked((int)0x80131600) => new ApplicationException(),
+                unchecked((int)0x80131502) => new ArgumentOutOfRangeException(),
+                unchecked((int)0x80131509) => new InvalidOperationException(),
+                unchecked((int)0x80131515) => new NotSupportedException(),
+                unchecked((int)0x80131516) => new OverflowException(),
+                unchecked((int)0x80020012) or unchecked((int)0x80131532) => new DivideByZeroException(),
+                unchecked((int)0x80131517) => new RankException(),
+                unchecked((int)0x80131537) => new FormatException(),
+                _ => new COMException("Error HRESULT E_FAIL (0x" + Hex8(errorCode) + ").", errorCode),
+            };
+            ex.HResult = errorCode;
+            return ex;
+        }
+
         public static void ThrowExceptionForHR(int errorCode)
         {
-            if (errorCode < 0) ThrowForFailedHR(errorCode);
+            if (errorCode < 0) throw GetExceptionForHR(errorCode);
         }
 
         public static void ThrowExceptionForHR(int errorCode, IntPtr errorInfo)
         {
-            if (errorCode < 0) ThrowForFailedHR(errorCode);
+            if (errorCode < 0) throw GetExceptionForHR(errorCode, errorInfo);
         }
 
-        private static void ThrowForFailedHR(int errorCode) =>
-            throw new NotSupportedException("Marshal.ThrowExceptionForHR(0x" + errorCode.ToString("X8") + ") is not supported by csharpc yet (no HRESULT-to-exception table).");
+        private static string Hex8(int value)
+        {
+            Span<char> digits = stackalloc char[8];
+            uint v = (uint)value;
+            for (int i = 7; i >= 0; i--, v >>= 4) digits[i] = (char)((v & 0xF) < 10 ? '0' + (v & 0xF) : 'A' - 10 + (v & 0xF));
+            return new string(digits);
+        }
 
 #if !CSHARPC_TARGET_WINDOWS
         // Built-in COM exists only on Windows: elsewhere .NET finds no class for a CLSID and refuses variants.
@@ -933,4 +1081,147 @@ namespace CsharpcCoreLib
         }
     }
 #endif
+
+    internal static unsafe class StringBuilderMarshalling
+    {
+        public static byte* ToNative(System.Text.StringBuilder sb, int encoding, byte isIn)
+        {
+            if (sb == null) return null;
+            string text = isIn != 0 && sb.Length > 0 ? sb.ToString() : null;
+            return CoreIntrinsics.csrt_pinvoke_sb_to_native(text, sb.Capacity, encoding, isIn != 0);
+        }
+
+        public static void FromNative(System.Text.StringBuilder sb, byte* buf, int encoding)
+        {
+            if (sb != null && buf != null)
+            {
+                string s = CoreIntrinsics.csrt_pinvoke_string_from_native(buf, encoding, false);
+                sb.Clear();
+                if (s != null) sb.Append(s);
+            }
+            if (buf != null) CoreIntrinsics.csrt_pinvoke_free(buf);
+        }
+
+        public static void Free(byte* buf)
+        {
+            if (buf != null) CoreIntrinsics.csrt_pinvoke_free(buf);
+        }
+    }
+
+    internal static unsafe class AsAnyMarshalling
+    {
+        // stateBuf is 5 nint words: [0:kind, 1:node, 2:nativeBuf, 3:origStrings, 4:managedAddr].
+        public static void* ToNative(object o, int encoding, byte isIn, void* head, nint* stateBuf)
+        {
+            stateBuf[0] = 0; stateBuf[1] = 0; stateBuf[2] = 0; stateBuf[3] = 0; stateBuf[4] = 0;
+            if (o == null) return null;
+            if (o is string s)
+            {
+                byte* buf = CoreIntrinsics.csrt_pinvoke_string_to_native(s, encoding);
+                stateBuf[0] = 2;
+                stateBuf[2] = (nint)buf;
+                return buf;
+            }
+            if (o is System.Text.StringBuilder sb)
+            {
+                byte* buf = StringBuilderMarshalling.ToNative(sb, encoding, isIn);
+                stateBuf[0] = 3;
+                stateBuf[2] = (nint)buf;
+                return buf;
+            }
+            nint mt = *(nint*)CoreIntrinsics.ObjectToPointer(o);
+            nint* node = MarshalImpl.FindMarshalNode(mt, head);
+            if (node == null || node[2] < 0 || (node[3] & (MarshalImpl.MarshalFlagFixedBuffer | MarshalImpl.MarshalFlagAnsiChar)) != 0)
+                throw new ArgumentException("Type '" + o.GetType() + "' cannot be marshaled as an unmanaged structure; no meaningful size or offset can be computed.");
+            void* nativeBuf = Libc.Alloc((nuint)node[2]);
+            nint strCount = node[4];
+            void** origStrings = strCount > 0 ? (void**)Libc.Alloc((nuint)strCount * (nuint)sizeof(nint)) : null;
+            void* managedAddr = MarshalImpl.ManagedAddressOf(o, node[3]);
+            if (isIn != 0)
+            {
+                var toNative = (delegate*<void*, void*, void**, byte, void>)node[5];
+                toNative(managedAddr, nativeBuf, origStrings, 1);
+            }
+            else
+            {
+                Libc.memset(nativeBuf, 0, (nuint)node[2]);
+                if (origStrings != null) Libc.memset(origStrings, 0, (nuint)strCount * (nuint)sizeof(nint));
+            }
+            stateBuf[0] = 1;
+            stateBuf[1] = (nint)node;
+            stateBuf[2] = (nint)nativeBuf;
+            stateBuf[3] = (nint)origStrings;
+            stateBuf[4] = (nint)managedAddr;
+            return nativeBuf;
+        }
+
+        public static void FromNative(nint* stateBuf, object o, int encoding, byte isOut)
+        {
+            nint kind = stateBuf[0];
+            if (kind == 0) return;
+            void* nativeBuf = (void*)stateBuf[2];
+            if (kind == 2)
+            {
+                CoreIntrinsics.csrt_pinvoke_free((byte*)nativeBuf);
+                return;
+            }
+            if (kind == 3)
+            {
+                if (isOut != 0) StringBuilderMarshalling.FromNative((System.Text.StringBuilder)o, (byte*)nativeBuf, encoding);
+                else StringBuilderMarshalling.Free((byte*)nativeBuf);
+                return;
+            }
+            nint* node = (nint*)stateBuf[1];
+            void** origStrings = (void**)stateBuf[3];
+            void* managedAddr = (void*)stateBuf[4];
+            if (isOut != 0)
+            {
+                var fromNative = (delegate*<void*, void*, void**, byte, void>)node[6];
+                fromNative(nativeBuf, managedAddr, origStrings, 1);
+            }
+            else if (node[7] != 0)
+            {
+                var destroy = (delegate*<void*, void**, void>)node[7];
+                destroy(nativeBuf, origStrings);
+            }
+            if (origStrings != null) Libc.free(origStrings);
+            Libc.free(nativeBuf);
+        }
+    }
+
+    internal static unsafe class StringArrayMarshalling
+    {
+        public static byte** ToNative(string[] arr, int encoding, byte isIn, out byte** origPtrs)
+        {
+            origPtrs = null;
+            if (arr == null) return null;
+            int len = arr.Length;
+            byte** native = (byte**)Libc.Alloc((nuint)(len == 0 ? 1 : len) * (nuint)sizeof(nint));
+            byte** orig = (byte**)Libc.Alloc((nuint)(len == 0 ? 1 : len) * (nuint)sizeof(nint));
+            for (int i = 0; i < len; i++)
+            {
+                byte* ns = isIn != 0 ? CoreIntrinsics.csrt_pinvoke_string_to_cotask(arr[i], encoding) : null;
+                native[i] = ns;
+                orig[i] = ns;
+            }
+            origPtrs = orig;
+            return native;
+        }
+
+        public static void FromNative(string[] arr, byte** native, byte** orig, int encoding, byte isOut)
+        {
+            if (native == null) return;
+            int len = arr.Length;
+            for (int i = 0; i < len; i++)
+            {
+                byte* cur = native[i];
+                if (isOut != 0)
+                    arr[i] = CoreIntrinsics.csrt_pinvoke_string_from_native(cur, encoding, release: true);
+                else if (orig != null && cur == orig[i] && cur != null)
+                    CoreIntrinsics.csrt_pinvoke_free_cotask(cur);
+            }
+            if (orig != null) Libc.free(orig);
+            Libc.free(native);
+        }
+    }
 }

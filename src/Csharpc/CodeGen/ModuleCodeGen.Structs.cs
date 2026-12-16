@@ -77,23 +77,139 @@ public sealed partial class ModuleCodeGen
         return layout;
     }
 
-    /// <summary>
-    /// Classes with explicit layouts ([FieldOffset] fields), Pack or Size: they change where fields live
-    /// in memory, which unsafe code and P/Invoke observe; csharpc lays class fields out sequentially, so
-    /// such a type would silently get a different layout. (Structs: BuildStructLayout.)
-    /// </summary>
-    internal static void RejectCustomLayout(INamedTypeSymbol type)
+    private bool TryBuildCustomClassLayout(ClassLayout layout, ClassLayout? baseLayout, List<IFieldSymbol> fields,
+        List<IEventSymbol> events, CustomLayout custom)
     {
-        foreach (var a in type.GetAttributes())
+        var hasReferences = fields.Any(f => Optimizations.IsReferenceOrContainsReferences(f.Type)) || events.Count > 0;
+        var ptrSize = Types.PointerSize;
+        if (custom.Explicit)
         {
-            if (a.AttributeClass?.ToDisplayString() != "System.Runtime.InteropServices.StructLayoutAttribute") continue;
-            var kind = a.ConstructorArguments.FirstOrDefault().Value;
-            if (kind is 2 /* LayoutKind.Explicit */ || a.NamedArguments.Any(n => n.Key is "Pack" or "Size"))
-                throw CompileError.Unsupported($"[StructLayout] with explicit layout, Pack or Size on '{type.Name}'", type);
+            if (baseLayout is { Fields.Count: > 0 } || events.Count > 0 || fields.Any(f => !custom.Offsets.ContainsKey(f)))
+                throw custom.Rejection;
+            var ordered = fields.OrderBy(f => custom.Offsets[f]).ToList();
+            var canUseDirect = true;
+            ulong end = 0;
+            foreach (var f in ordered)
+            {
+                var offset = (ulong)custom.Offsets[f];
+                var storage = FieldStorage(f);
+                if (offset < end || (ptrSize + offset) % Types.Target.AlignOf(storage) != 0)
+                {
+                    canUseDirect = false;
+                    break;
+                }
+                end = offset + Types.Target.SizeOf(storage);
+            }
+            if (canUseDirect)
+            {
+                var elements = layout.Elements;
+                ulong cur = 0;
+                foreach (var f in ordered)
+                {
+                    var offset = (ulong)custom.Offsets[f];
+                    if (offset > cur) elements.Add(LlvmContext.Array(Llvm.I8, (uint)(offset - cur)));
+                    layout.FieldIndex[f] = (uint)elements.Count;
+                    layout.FieldIndex.TryAdd(f.OriginalDefinition, (uint)elements.Count);
+                    layout.Fields.Add(f);
+                    layout.SlotOrder.Add(f);
+                    var storage = FieldStorage(f);
+                    elements.Add(storage);
+                    cur = offset + Types.Target.SizeOf(storage);
+                }
+                if ((ulong)custom.Size > cur) elements.Add(LlvmContext.Array(Llvm.I8, (uint)((ulong)custom.Size - cur)));
+                LlvmContext.SetBody(layout.InstanceType, [.. elements]);
+                if (ordered.All(f => Types.Target.OffsetOf(layout.InstanceType, layout.FieldIndex[f]) == ptrSize + (ulong)custom.Offsets[f]))
+                    return true;
+                elements.Clear();
+                elements.Add(Llvm.Ptr);
+                layout.FieldIndex.Clear();
+                layout.Fields.Clear();
+                layout.SlotOrder.Clear();
+            }
+            if (hasReferences)
+            {
+                // Reference fields on Explicit classes must remain pointer-aligned and non-overlapping (CLR TypeLoadException rule)
+                // so the GC's pointer-aligned scan and write barriers always see valid aligned reference slots.
+                var orderedAll = fields.OrderBy(f => custom.Offsets[f]).ToList();
+                for (var i = 0; i < orderedAll.Count; i++)
+                {
+                    var fi = orderedAll[i];
+                    if (!Optimizations.IsReferenceOrContainsReferences(fi.Type)) continue;
+                    var off = (ulong)custom.Offsets[fi];
+                    var sz = Types.Target.SizeOf(FieldStorage(fi));
+                    if ((ptrSize + off) % ptrSize != 0) throw custom.Rejection;
+                    for (var j = 0; j < orderedAll.Count; j++)
+                    {
+                        if (i == j) continue;
+                        var fj = orderedAll[j];
+                        var offJ = (ulong)custom.Offsets[fj];
+                        var szJ = Types.Target.SizeOf(FieldStorage(fj));
+                        if (off < offJ + szJ && offJ < off + sz) throw custom.Rejection;
+                    }
+                }
+            }
+            var offsets = new Dictionary<IFieldSymbol, uint>(SymbolEqualityComparer.Default);
+            ulong maxEnd = 0, maxAlign = 1;
+            foreach (var f in fields)
+            {
+                var offset = (ulong)custom.Offsets[f];
+                var storage = FieldStorage(f);
+                offsets[f] = offsets[f.OriginalDefinition] = (uint)offset;
+                maxEnd = Math.Max(maxEnd, offset + Types.Target.SizeOf(storage));
+                maxAlign = Math.Max(maxAlign, custom.Pack == 0 ? Types.Target.AlignOf(storage) : Math.Min(Types.Target.AlignOf(storage), (ulong)custom.Pack));
+                layout.Fields.Add(f);
+                layout.SlotOrder.Add(f);
+            }
+            var payloadSize = Math.Max((maxEnd + maxAlign - 1) / maxAlign * maxAlign, (ulong)custom.Size);
+            if (payloadSize > 0) layout.Elements.Add(LlvmContext.Array(Llvm.I8, (uint)payloadSize));
+            layout.ByteOffset = offsets;
+            LlvmContext.SetBody(layout.InstanceType, [.. layout.Elements]);
+            return true;
         }
-        if (type.GetMembers().OfType<IFieldSymbol>().FirstOrDefault(f => f.GetAttributes().Any(a =>
-                a.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.FieldOffsetAttribute")) is { } offsetField)
-            throw CompileError.Unsupported($"[FieldOffset] on '{type.Name}.{offsetField.Name}'", offsetField);
+
+        // Classes holding references keep sequential/automatic GC-safe managed fields; their unmanaged marshalling
+        // layout (NativeLayout) still honors Pack and Size.
+        if (hasReferences || baseLayout is not null || events.Count > 0) return false;
+        var target = Types.Target;
+        if (custom.Pack > 0 && fields.Any(f => target.AlignOf(FieldStorage(f)) > (ulong)custom.Pack))
+        {
+            var offsets = new Dictionary<IFieldSymbol, uint>(SymbolEqualityComparer.Default);
+            ulong end = 0, align = 1;
+            foreach (var f in fields)
+            {
+                var storage = FieldStorage(f);
+                var fAlign = Math.Min(target.AlignOf(storage), (ulong)custom.Pack);
+                end = (end + fAlign - 1) / fAlign * fAlign;
+                offsets[f] = offsets[f.OriginalDefinition] = (uint)end;
+                end += target.SizeOf(storage);
+                align = Math.Max(align, fAlign);
+                layout.Fields.Add(f);
+                layout.SlotOrder.Add(f);
+            }
+            var payloadSize = Math.Max((end + align - 1) / align * align, (ulong)custom.Size);
+            if (payloadSize > 0) layout.Elements.Add(LlvmContext.Array(Llvm.I8, (uint)payloadSize));
+            layout.ByteOffset = offsets;
+            LlvmContext.SetBody(layout.InstanceType, [.. layout.Elements]);
+            return true;
+        }
+        if (custom.Size > 0)
+        {
+            foreach (var f in fields)
+            {
+                layout.FieldIndex[f] = (uint)layout.Elements.Count;
+                layout.FieldIndex.TryAdd(f.OriginalDefinition, (uint)layout.Elements.Count);
+                layout.Fields.Add(f);
+                layout.SlotOrder.Add(f);
+                layout.Elements.Add(FieldStorage(f));
+            }
+            var temp = Llvm.Struct([.. layout.Elements]);
+            var payloadUsed = Types.Target.SizeOf(temp) - ptrSize;
+            if ((ulong)custom.Size > payloadUsed)
+                layout.Elements.Add(LlvmContext.Array(Llvm.I8, (uint)((ulong)custom.Size - payloadUsed)));
+            LlvmContext.SetBody(layout.InstanceType, [.. layout.Elements]);
+            return true;
+        }
+        return false;
     }
 
     private StructLayout BuildStructLayout(INamedTypeSymbol type)

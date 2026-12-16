@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Csharpc.Llvm;
 using Microsoft.CodeAnalysis;
 
@@ -7,7 +8,8 @@ namespace Csharpc.CodeGen;
 /// [DllImport] (and the extern stubs the [LibraryImport] source generator emits): every P/Invoke
 /// method becomes an internal function with the method's managed signature that marshals its
 /// arguments, calls the native symbol with the platform C ABI (System V x86-64, Microsoft x64 or AAPCS64),
-/// captures errno (Windows: the Win32 last error) for SetLastError, and converts the result back.
+/// captures errno (Windows: the Win32 last error) for SetLastError, handles PreserveSig = false HRESULTs,
+/// and converts the result back.
 ///
 /// Libraries: libc/libm (Windows: kernel32) and "__Internal"/"csrt" are resolved by the static linker — a
 /// direct call, as fast as C. Any other library is bound lazily with dlopen/dlsym (LoadLibrary/
@@ -28,43 +30,46 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     public IReadOnlySet<string> DirectPInvokes { get; init; } = new HashSet<string>();
     private int _pinvokeCounter;
+    internal int NextPInvokeId() => _pinvokeCounter++;
 
     private static readonly HashSet<string> s_directLinkLibraries =
         ["", "libc", "c", "libc.so", "libc.so.6", "libm", "m", "libm.so", "libm.so.6", "libdl", "libdl.so.2",
          "libpthread", "libpthread.so.0", "__Internal", "csrt"];
 
-    /// <summary>Windows has no libc to load ("libc" is a DllNotFoundException under .NET there too):
-    /// user code binds everything but the runtime through LoadLibrary/GetProcAddress. The corelib's own
-    /// imports are linked directly: its "libc" functions are the UCRT's, and kernel32's import library
-    /// is always linked.</summary>
     private static readonly HashSet<string> s_coreLibDirectLibrariesWindows =
         new(["", "libc", "libm", "kernel32", "kernel32.dll", "ole32", "ole32.dll", "ws2_32", "ws2_32.dll", "bcrypt", "bcrypt.dll"], StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// The Windows framework assemblies whose calls that complete through a routine Windows runs on a thread of its own (GetAddrInfoExW,
-    /// DnsQueryEx, NotifyStableUnicastIpAddressTable and its cancel) bind to csharpc's contract, which forwards the routine through the
-    /// runtime's I/O completion port (corelib/Net/WindowsCompletionRoutines.cs, runtime/iocp.c).
-    /// </summary>
     private static readonly HashSet<string> s_forwardedRoutineAssembliesWindows =
         new(["System.Net.NameResolution", "System.Net.NetworkInformation"], StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> s_forwardedRoutineLibrariesWindows = new(["ws2_32.dll", "dnsapi.dll", "iphlpapi.dll"], StringComparer.OrdinalIgnoreCase);
 
     public static bool IsPInvoke(IMethodSymbol method) => method.IsExtern && method.OriginalDefinition.GetDllImportData() is not null;
 
-    private enum ParamKind { Direct, Bool, Char, String, Array, ByRef, Struct, StructByVal, SafeHandle, Delegate }
+    internal enum ParamKind
+    {
+        Direct, Bool, Char, String, StringBuilder, Array, AnsiCharArray, StringArray, StructArray,
+        ByRef, Struct, StructByVal, StructRef, ClassPtr, SafeHandle, HandleRef, Delegate, UntypedDelegate, AsAny
+    }
 
-    /// <summary>
-    /// Native string encodings (csrt_pinvoke_string_to/from_native): Ansi is the system ANSI code page
-    /// on Windows and UTF-8 elsewhere, as in .NET; LPUTF8Str is UTF-8 everywhere.
-    /// </summary>
     internal const int StringAnsi = 0, StringUtf16 = 1, StringUtf8 = 2;
 
-    private sealed record NativeParam(ParamKind Kind, ITypeSymbol Type, LLVMTypeRef[] NativeTypes, bool Unicode = false,
-        LLVMTypeRef StructType = default, int BoolSize = 4, int StringEncoding = 0);
+    internal sealed record NativeParam(
+        ParamKind Kind,
+        ITypeSymbol Type,
+        LLVMTypeRef[] NativeTypes,
+        RefKind RefKind = RefKind.None,
+        bool HasIn = true,
+        bool HasOut = false,
+        bool Unicode = false,
+        LLVMTypeRef StructType = default,
+        int BoolSize = 4,
+        int StringEncoding = 0,
+        MarshalSpec? MarshalSpec = null,
+        NativeLayout? Layout = null);
 
-    /// <summary>The managed-ABI stub for a P/Invoke method (params as csharpc passes them; no this/env).</summary>
-    /// <summary>ObjectiveCMarshal.MessageSendFunction of a libobjc entry point (objc_msgSend and its variants), or -1.</summary>
-    private static int ObjcMessageSendKind(string library, string entry) =>
+    private sealed class MarshalDirectivePInvokeException(string message) : Exception(message);
+
+    internal static int ObjcMessageSendKind(string library, string entry) =>
         library.Contains("libobjc", StringComparison.OrdinalIgnoreCase)
             ? entry switch
             {
@@ -77,10 +82,7 @@ public sealed partial class ModuleCodeGen
             }
             : -1;
 
-    /// <summary>The .NET OpenSSL shim's module name, whose entry points the corelib's C# contract implements on Linux (corelib/Crypto/CryptoNative.cs).</summary>
     internal const string CryptoNativeLibrary = "libSystem.Security.Cryptography.Native.OpenSsl";
-
-    /// <summary>The .NET GSS-API shim's module name, whose entry points the corelib's C# contract implements on Linux (corelib/Net/NetSecurityNative.cs).</summary>
     internal const string NetSecurityNativeLibrary = "libSystem.Net.Security.Native";
 
     public LoweredFunction PInvokeStub(IMethodSymbol method)
@@ -90,9 +92,14 @@ public sealed partial class ModuleCodeGen
         var data = method.GetDllImportData()!;
         if (method.IsGenericMethod) throw CompileError.Unsupported("generic P/Invoke methods", method);
 
-        // CharSet.Auto is Unicode on Windows and Ansi elsewhere (.NET Core).
-        var unicodeDefault = data.CharacterSet == System.Runtime.InteropServices.CharSet.Unicode
-            || (data.CharacterSet == System.Runtime.InteropServices.CharSet.Auto && Types.Target.IsWindows);
+        var defaultCharSet = data.CharacterSet switch
+        {
+            CharSet.Unicode => 3,
+            CharSet.Auto => 4,
+            _ => 2,
+        };
+        var unicodeDefault = defaultCharSet == 3 || (defaultCharSet == 4 && Types.Target.IsWindows);
+        var preserveSig = IsPreserveSig(method);
         var managedParams = method.Parameters.Select(p => p.RefKind != RefKind.None ? Llvm.Ptr : Types.Value(p.Type)).ToArray();
         var managedRet = method.ReturnsVoid ? Llvm.Void : method.RefKind != RefKind.None ? Llvm.Ptr : Types.Value(method.ReturnType);
         var managedType = Llvm.FunctionType(managedRet, managedParams);
@@ -102,59 +109,51 @@ public sealed partial class ModuleCodeGen
 
         // ---- native signature ----
         List<NativeParam> parameters;
-        (LLVMTypeRef, ParamKind, LLVMTypeRef, bool) classifiedReturn;
+        (LLVMTypeRef Native, ParamKind Kind, LLVMTypeRef Struct, bool Sret, int BoolSize, int StrEncoding, bool Unicode) classifiedReturn;
         try
         {
-            parameters = method.Parameters.Select(p => ClassifyParameter(p, unicodeDefault)).ToList();
-            classifiedReturn = ClassifyReturn(method, unicodeDefault);
+            parameters = new List<NativeParam>(method.Parameters.Length);
+            for (var i = 0; i < method.Parameters.Length; i++)
+                parameters.Add(ClassifyParameter(method, i, method.Parameters[i], defaultCharSet, unicodeDefault));
+            classifiedReturn = ClassifyReturnFull(method, defaultCharSet, unicodeDefault);
+        }
+        catch (MarshalDirectivePInvokeException md)
+        {
+            var gThrow = new FunctionCodeGen(this, null, lowered);
+            gThrow.CallCoreLib("ThrowHelper", "MarshalDirective", gThrow.Module.StringLiteral(md.Message));
+            gThrow.Builder.Unreachable();
+            gThrow.Finish();
+            return lowered;
         }
         catch (CompileError e) when (IsIlMethod(method) && !Il.IsCoreLib(method))
         {
-            // A library's P/Invoke csharpc can't marshal (built-in COM objects in Roslyn's Windows PDB writer,
-            // which NativeAOT doesn't marshal either): callers still compile; calling it ends the program
-            // with the diagnostic, and a program that can reach it gets the CSLLVM0008 warning.
             _ilBoundaries.Add((method, e.Message));
             UnsupportedBody(stub, StubFailureMessage(method, e.Message));
             return lowered;
         }
-        var (nativeRet, retKind, retStruct, sret) = classifiedReturn;
+
+        var (nativeRet, retKind, retStruct, sret, retBoolSize, retStrEncoding, retUnicode) = classifiedReturn;
         List<LLVMTypeRef> nativeParamTypes = [];
-        if (sret) nativeParamTypes.Add(Llvm.Ptr);
+        if (preserveSig && sret) nativeParamTypes.Add(Llvm.Ptr);
         foreach (var p in parameters) nativeParamTypes.AddRange(p.NativeTypes);
-        var nativeType = Llvm.FunctionType(sret ? Llvm.Void : nativeRet, [.. nativeParamTypes]);
+        if (!preserveSig && !method.ReturnsVoid) nativeParamTypes.Add(Llvm.Ptr);
+        var actualNativeRet = preserveSig ? (sret ? Llvm.Void : nativeRet) : Llvm.I32;
+        var nativeType = Llvm.FunctionType(actualNativeRet, [.. nativeParamTypes]);
 
         var library = data.ModuleName ?? "";
         var entry = data.EntryPointName ?? method.Name;
-        // Linux sonames (libm.so.6, ...) don't exist on macOS: .NET fails to load them there, so they
-        // go through dlopen and throw DllNotFoundException like .NET instead of binding to libSystem.
         var runtimeSymbol = library is "__Internal" or "csrt";
         var coreLibSystemImport = Types.Target.IsWindows && CoreLib.IsCoreLib(method) && s_coreLibDirectLibrariesWindows.Contains(library);
-        // .NET's own shims (libSystem.IO.Compression.Native) are linked statically, as NativeAOT does:
-        // strong references, so the linker takes their members from the archives.
         var shim = LinkedShims.Contains(library);
-        // libSystem.Native, which CoreLib's file-system IL P/Invokes, is csharpc's C# contract over its libc layer (corelib/IO/SystemNative.cs),
-        // not the pack's shim: an internal call, bound by name. Only where the shim isn't linked for another library (Tar, ZipFile), whose
-        // archive members would define the same symbols.
-        // libSystem.Security.Cryptography.Native.OpenSsl, which the framework's crypto and TLS IL P/Invokes on Linux, is csharpc's C# contract over
-        // OpenSSL's libcrypto and libssl (corelib/Crypto/CryptoNative*.cs) the same way, unless the native-TLS mode links the pack's shim.
-        // CoreLib's QCalls into the runtime (EventPipe's, which System.Diagnostics.Tracing's IL makes) are the same kind of contract
-        // (corelib/UpstreamTracing.cs), on every target.
-        // libSystem.Net.Security.Native (Negotiate/Kerberos over GSS-API) likewise, over libgssapi_krb5 (corelib/Net/NetSecurityNative.cs).
         var nativeContract = !shim && ((library == "libSystem.Native" || library == CryptoNativeLibrary || library == NetSecurityNativeLibrary) && !Types.Target.IsWindows
                 || library == "QCall")
             && TryRequestNativeContract(library, entry)
-            // Kernel32's thread-pool I/O objects, which the Windows CoreLib's overlapped file I/O calls, are csharpc's contract too
-            // (corelib/UpstreamThreadPoolIo.cs): their callbacks must run on threads csharpc's runtime knows.
             || coreLibSystemImport && TryRequestNativeContract("kernel32.dll", entry)
             || Types.Target.IsWindows && s_forwardedRoutineLibrariesWindows.Contains(library)
                 && s_forwardedRoutineAssembliesWindows.Contains(method.ContainingAssembly?.Name ?? "") && TryRequestNativeContract(library.ToLowerInvariant(), entry);
-        // CoreLib's SpanHelpers.memmove and memset are QCalls the runtime answers with the C library's functions of those names (large copies
-        // in SpanHelpers.Memmove, which the sliced UnmanagedMemoryStream calls, go through memmove): bound to libc by name, on every target.
         var libcQCall = library == "QCall" && !nativeContract && entry is "memmove" or "memset" && CoreLib.IsCoreLib(method);
         if (library == "QCall" && !nativeContract && !libcQCall)
         {
-            // A runtime QCall without a contract: never a dlopen of "QCall" (a DllNotFoundException .NET never throws), but the explicit
-            // diagnostic, raised if the call is made (CSLLVM0008 for a program that can reach it).
             var message = $"the runtime entry point '{entry}' is not supported by csharpc yet";
             _ilBoundaries.Add((method, message));
             UnsupportedBody(stub, StubFailureMessage(method, message));
@@ -163,7 +162,6 @@ public sealed partial class ModuleCodeGen
         var directPInvoke = DirectPInvokes.Count > 0 && (DirectPInvokes.Contains(library) || DirectPInvokes.Contains(library + "!" + entry));
         if ((library == CryptoNativeLibrary || library == NetSecurityNativeLibrary) && !shim && !nativeContract && !directPInvoke && IsIlMethod(method))
         {
-            // No shim is linked and the contract lacks this entry point: an explicit diagnostic, never a library search that fails at run time.
             var message = $"'{method}' calls {entry} of {library}, which csharpc's {(library == CryptoNativeLibrary ? "OpenSSL" : "GSS-API")} contract does not provide: not supported by csharpc yet";
             _ilBoundaries.Add((method, message));
             UnsupportedBody(stub, ScrubCanonicalMarkers(message));
@@ -171,12 +169,13 @@ public sealed partial class ModuleCodeGen
         }
         var direct = shim || directPInvoke || nativeContract || libcQCall || (Types.Target.IsWindows ? runtimeSymbol || coreLibSystemImport
             : s_directLinkLibraries.Contains(library) && !(Types.Target.IsDarwin && library.Contains(".so", StringComparison.Ordinal)));
-        // Swift's calling convention (ModuleCodeGen.SwiftCalls.cs): through a thunk with the error register, or an explicit diagnostic.
+
         LoweredFunction? swiftThunk = null;
         if (IsSwiftCall(method))
         {
-            var why = SwiftUnsupported(method, parameters, retKind, sret)
-                ?? (direct && !shim && !directPInvoke ? $"a Swift call into '{library}', which is bound by name at link time" : null);
+            var why = preserveSig ? SwiftUnsupported(method, parameters, retKind, sret)
+                ?? (direct && !shim && !directPInvoke ? $"a Swift call into '{library}', which is bound by name at link time" : null)
+                : "PreserveSig = false on a Swift call";
             if (why is not null)
             {
                 var message = $"'{method}' calls {entry} with {why}: not supported by csharpc yet";
@@ -187,9 +186,8 @@ public sealed partial class ModuleCodeGen
             }
             swiftThunk = SwiftThunk(method, entry, parameters, nativeRet, direct);
         }
-        // WASI has no dynamic loading: libc/libm (wasi-libc, linked statically) and the runtime bind
-        // directly; any other library fails to load at the call, with .NET's DllNotFoundException.
-        var nativeAttributes = NativeAttributes(parameters, retKind, method, sret, retStruct, nativeRet);
+
+        var nativeAttributes = NativeAttributes(parameters, retKind, method, preserveSig && sret, retStruct, preserveSig ? nativeRet : Llvm.I32, preserveSig);
         var isStrongDirect = coreLibSystemImport || shim || directPInvoke || nativeContract || libcQCall || Types.Target.IsWasm;
         LLVMValueRef native = default;
         if (direct && swiftThunk is null)
@@ -198,268 +196,24 @@ public sealed partial class ModuleCodeGen
             if (native.IsNull)
             {
                 native = Module.AddFunction(entry, nativeType);
-                // Weak: a symbol missing from libc becomes null (EntryPointNotFoundException at the call,
-                // like .NET) instead of a link error. Not for the corelib's Windows imports: a COFF weak
-                // external of, say, malloc would also capture the C runtime's own references to it (lld
-                // then binds them all to the null default instead of the UCRT import).
-                // Not on wasm either: wasm-ld doesn't extract archive members (wasi-libc) for weak references,
-                // so a weak getenv would stay undefined; a symbol wasi-libc lacks is a link error instead.
                 if (!isStrongDirect) Native.LLVMSetLinkage(native, (LLVMLinkage)12 /* LLVMExternalWeakLinkage */);
                 foreach (var (index, attribute) in nativeAttributes) Native.LLVMAddAttributeAtIndex(native, index, attribute);
             }
             else if (isStrongDirect && Native.LLVMGetLinkage(native) == (LLVMLinkage)12)
             {
-                // Upgrade a prior weak declaration to a strong external reference so archive extraction
-                // pulls the symbol in and this strong caller skips the weak null check.
                 Native.LLVMSetLinkage(native, LLVMLinkage.External);
             }
         }
 
-        using var b = new IrBuilder(Llvm);
-        b.PositionAtEnd(b.AppendBlock(stub, "entry"));
-        // A P/Invoke is a static method of its type: a precise static constructor runs before the call, as
-        // in .NET (Llvm.Native registers its DllImport resolver there).
-        if (TriggersClassInitOnEntry(method) && ClassInitFor(method.ContainingType) is { } init)
-        {
-            NoteClassInit(init.Type);
-            var stateType = Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr);
-            var state = b.Load(Llvm.I32, b.StructGep(stateType, init.State, 0), "cctor.state");
-            Native.LLVMSetOrdering(state, LLVMAtomicOrdering.Acquire);
-            Native.LLVMSetAlignment(state, 4);
-            var run = b.AppendBlock(stub, "cctor.run");
-            var initialized = b.AppendBlock(stub, "cctor.done");
-            b.CondBr(b.ICmp(LLVMIntPredicate.EQ, state, Llvm.ConstInt(Llvm.I32, 2)), initialized, run);
-            b.PositionAtEnd(run);
-            var slow = ClassInitSlow();
-            b.Call(slow.Type, slow.Fn, [init.State, init.Body, init.Arg, init.TypeName]);
-            b.Br(initialized);
-            b.PositionAtEnd(initialized);
-        }
-
-        // ---- marshal arguments ----
-        // SafeHandles first, in parameter order, before anything is allocated or add-ref'ed: a null or closed handle throws
-        // .NET's exception (ArgumentNullException "pHandle", ObjectDisposedException) and nothing needs undoing.
-        for (var i = 0; i < parameters.Count; i++)
-            if (parameters[i].Kind == ParamKind.SafeHandle)
-            {
-                var check = SafeHandleMarshalling("Check");
-                b.Call(check.Type, check.Fn, [stub.Param((uint)i)]);
-            }
-        List<LLVMValueRef> args = [];
-        List<LLVMValueRef> temps = [];
-        List<LLVMValueRef> addRefed = [];
-        LLVMValueRef sretSlot = default;
-        if (sret)
-        {
-            sretSlot = b.Alloca(retStruct, "sret");
-            args.Add(sretSlot);
-        }
-        for (var i = 0; i < parameters.Count; i++)
-        {
-            var p = parameters[i];
-            var value = stub.Param((uint)i);
-            switch (p.Kind)
-            {
-                case ParamKind.Direct or ParamKind.ByRef:
-                    args.Add(value);
-                    break;
-                case ParamKind.Bool:
-                    // UnmanagedType.VariantBool (2 bytes): VARIANT_TRUE is -1 (0xFFFF), VARIANT_FALSE is 0.
-                    args.Add(b.Cast(p.BoolSize == 2 ? LLVMOpcode.SExt : LLVMOpcode.ZExt, value, p.NativeTypes[0]));
-                    break;
-                case ParamKind.Char:
-                    args.Add(p.Unicode ? value : b.Cast(LLVMOpcode.Trunc, value, Llvm.I8));
-                    break;
-                case ParamKind.String:
-                {
-                    var toNative = Runtime("csrt_pinvoke_string_to_native", Llvm.Ptr, Llvm.Ptr, Llvm.I32);
-                    var nativeString = b.Call(toNative.Type, toNative.Fn, [value, Llvm.ConstInt(Llvm.I32, p.StringEncoding)]);
-                    temps.Add(nativeString);
-                    args.Add(nativeString);
-                    break;
-                }
-                case ParamKind.SafeHandle:
-                {
-                    // As .NET's marshaller: DangerousAddRef for the call, the handle's value, DangerousRelease after it.
-                    var addRef = SafeHandleMarshalling("AddRef");
-                    args.Add(b.Call(addRef.Type, addRef.Fn, [value]));
-                    addRefed.Add(value);
-                    break;
-                }
-                case ParamKind.Delegate:
-                {
-                    // One of the delegate type's reverse thunks, the pointer Marshal.GetFunctionPointerForDelegate hands out; null
-                    // stays null. The argument keeps the delegate alive for the call, as .NET's marshaller does; a callback kept
-                    // past the call is the caller's to keep alive, as in .NET.
-                    var thunks = Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".DelegateThunks")!
-                        .GetMembers("GetPointerOrNull").OfType<IMethodSymbol>().Single();
-                    var getPointer = GetFunction(thunks);
-                    var table = b.Cast(LLVMOpcode.PtrToInt, ReverseThunkTable((INamedTypeSymbol)p.Type, null!), Types.NativeInt);
-                    args.Add(b.Cast(LLVMOpcode.IntToPtr, b.Call(getPointer.Type, getPointer.Fn, [value, table]), Llvm.Ptr));
-                    break;
-                }
-                case ParamKind.Array:
-                {
-                    // Blittable element arrays are passed by reference to element 0 (the GC never moves objects).
-                    var element = ((IArrayTypeSymbol)p.Type).ElementType;
-                    var data0 = b.InBoundsGep(Types.ArrayHeader(Types.Storage(element)), value,
-                        [Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 2), Llvm.ConstInt(Llvm.I64, 0)]);
-                    var isNull = b.ICmp(LLVMIntPredicate.EQ, value, LlvmContext.Null(Llvm.Ptr));
-                    args.Add(b.Select(isNull, LlvmContext.Null(Llvm.Ptr), data0));
-                    break;
-                }
-                case ParamKind.Struct:
-                {
-                    // Register-passed struct: split into the scalars the C ABI passes (System V eightbytes,
-                    // or the single i64 / [2 x i64] / HFA array clang uses for AAPCS64).
-                    var coerced = CoercedStruct(p.NativeTypes);
-                    var slotType = LargerOf(p.StructType, coerced);
-                    var slot = b.Alloca(slotType, "abi");
-                    // Zero-initialize when the coerced register type is wider than the struct (e.g. AAPCS64
-                    // i64/[2 x i64] for a 1..7 or 9..15 byte struct) so uninitialized stack bytes never leak.
-                    if (Types.Target.SizeOf(slotType) > Types.Target.SizeOf(p.StructType))
-                        b.Store(LlvmContext.Null(slotType), slot);
-                    b.Store(value, slot);
-                    for (var k = 0; k < p.NativeTypes.Length; k++)
-                        args.Add(b.Load(p.NativeTypes[k], b.StructGep(coerced, slot, (uint)k)));
-                    break;
-                }
-                case ParamKind.StructByVal:
-                {
-                    var slot = b.Alloca(p.StructType, "byval");
-                    b.Store(value, slot);
-                    args.Add(slot);
-                    break;
-                }
-            }
-        }
-
-        // ---- call ----
-        LLVMValueRef callee = native;
-        if (direct && swiftThunk is null && Native.LLVMGetLinkage(native) == (LLVMLinkage)12)
-        {
-            var missing = b.AppendBlock(stub, "missing");
-            var present = b.AppendBlock(stub, "present");
-            b.CondBr(b.ICmp(LLVMIntPredicate.EQ, native, LlvmContext.Null(Llvm.Ptr)), missing, present);
-            b.PositionAtEnd(missing);
-            var thrower = Runtime("csrt_pinvoke_missing_entry", Llvm.Void, Llvm.Ptr, Llvm.Ptr);
-            b.Call(thrower.Type, thrower.Fn, [CString(library), CString(entry)]);
-            b.Unreachable();
-            b.PositionAtEnd(present);
-        }
-        if (!direct)
-        {
-            var cache = Module.AddGlobal($"__pinvoke_cache{_pinvokeCounter}", Llvm.Ptr, LlvmContext.Null(Llvm.Ptr), linkage: LLVMLinkage.Internal);
-            var ptrAlign = (uint)Types.PointerSize;
-            Native.LLVMSetAlignment(cache, ptrAlign);
-            var cached = b.Load(Llvm.Ptr, cache, "fnptr");
-            Native.LLVMSetOrdering(cached, LLVMAtomicOrdering.Acquire);
-            Native.LLVMSetAlignment(cached, ptrAlign);
-            var entryEnd = b.InsertBlock;
-            var resolve = b.AppendBlock(stub, "resolve");
-            var call = b.AppendBlock(stub, "call");
-            b.CondBr(b.ICmp(LLVMIntPredicate.EQ, cached, LlvmContext.Null(Llvm.Ptr)), resolve, call);
-            b.PositionAtEnd(resolve);
-            var resolver = PInvokeResolveFunction();
-            var declaringAssembly = AssemblyOf(method.ContainingType);
-            var resolved = b.Call(resolver.Type, resolver.Fn,
-                [CString(library), CString(entry), declaringAssembly is null ? LlvmContext.Null(Llvm.Ptr) : CString(declaringAssembly)]);
-            var store = b.Store(resolved, cache);
-            Native.LLVMSetOrdering(store, LLVMAtomicOrdering.Release);
-            Native.LLVMSetAlignment(store, ptrAlign);
-            var resolveEnd = b.InsertBlock;
-            b.Br(call);
-            b.PositionAtEnd(call);
-            var phi = b.Phi(Llvm.Ptr, "fn");
-            IrBuilder.AddIncoming(phi, cached, entryEnd);
-            IrBuilder.AddIncoming(phi, resolved, resolveEnd);
-            callee = phi;
-        }
-        // libobjc's message-send functions: ObjectiveCMarshal.SetMessageSendCallback overrides them (ModuleCodeGen.PInvoke).
-        var msgSendKind = Types.Target.IsDarwin ? ObjcMessageSendKind(library, entry) : -1;
-        if (msgSendKind >= 0)
-        {
-            var select = Runtime("csrt_objc_msgsend_select", Llvm.Ptr, Llvm.I32, Llvm.Ptr);
-            callee = b.Call(select.Type, select.Fn, [Llvm.ConstInt(Llvm.I32, msgSendKind), callee]);
-        }
-        if (data.SetLastError)
-        {
-            var clear = Runtime("csrt_pinvoke_clear_errno", Llvm.Void);
-            b.Call(clear.Type, clear.Fn, []);
-        }
-        LLVMValueRef result;
-        if (swiftThunk is { } thunk)
-            result = b.Call(thunk.Type, thunk.Fn, direct ? [.. args] : [callee, .. args]);
-        else
-        {
-            result = b.Call(nativeType, callee, [.. args]);
-            foreach (var (index, attribute) in nativeAttributes) Native.LLVMAddCallSiteAttribute(result, index, attribute);
-        }
-        if (data.SetLastError)
-        {
-            var save = Runtime("csrt_pinvoke_save_errno", Llvm.Void);
-            b.Call(save.Type, save.Fn, []);
-        }
-        foreach (var temp in temps)
-        {
-            var free = Runtime("csrt_pinvoke_free", Llvm.Void, Llvm.Ptr);
-            b.Call(free.Type, free.Fn, [temp]);
-        }
-        foreach (var handle in addRefed)
-        {
-            var release = SafeHandleMarshalling("Release");
-            b.Call(release.Type, release.Fn, [handle]);
-        }
-        if (msgSendKind >= 0)
-        {
-            // The exception ObjectiveCMarshal.SetMessageSendPendingException stored while the call ran is thrown here.
-            var pending = Runtime("csrt_objc_throw_pending", Llvm.Void);
-            b.Call(pending.Type, pending.Fn, []);
-        }
-
-        // ---- return ----
-        switch (retKind)
-        {
-            case ParamKind.Direct when method.ReturnsVoid:
-                b.RetVoid();
-                break;
-            case ParamKind.Direct or ParamKind.ByRef:
-                b.Ret(result);
-                break;
-            case ParamKind.Bool:
-                b.Ret(b.ICmp(LLVMIntPredicate.NE, result, Llvm.ConstInt(nativeRet, 0)));
-                break;
-            case ParamKind.Char:
-                b.Ret(nativeRet.IntWidth == 16 ? result : b.Cast(LLVMOpcode.ZExt, result, Llvm.I16));
-                break;
-            case ParamKind.String:
-            {
-                var fromNative = Runtime("csrt_pinvoke_string_from_native", Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I1);
-                var encoding = ReturnStringEncoding(method, unicodeDefault);
-                b.Ret(b.Call(fromNative.Type, fromNative.Fn, [result, Llvm.ConstInt(Llvm.I32, encoding), Llvm.True]));
-                break;
-            }
-            case ParamKind.Struct:
-            {
-                var slot = b.Alloca(LargerOf(retStruct, nativeRet), "ret");
-                b.Store(result, slot);
-                b.Ret(b.Load(retStruct, slot));
-                break;
-            }
-            case ParamKind.StructByVal:
-                b.Ret(b.Load(retStruct, sretSlot));
-                break;
-            default:
-                throw CompileError.Unsupported($"P/Invoke return type '{method.ReturnType}'", method);
-        }
+        var g = new FunctionCodeGen(this, null, lowered);
+        g.EmitPInvokeBody(this, method, data, parameters, classifiedReturn, nativeType, nativeAttributes,
+            library, entry, direct, swiftThunk, native, preserveSig);
+        g.Finish();
         return lowered;
     }
 
-    /// <summary>ABI attributes of the native call (sret, byval, extension of small integers). They go on
-    /// the call instruction too: LLVM lowers a call from its call-site attributes and only falls back to
-    /// the callee's when it calls a known function, which a dlsym'd pointer is not.</summary>
     private List<(uint Index, LLVMAttributeRef Attribute)> NativeAttributes(List<NativeParam> parameters, ParamKind retKind,
-        IMethodSymbol method, bool sret, LLVMTypeRef retStruct, LLVMTypeRef nativeRet = default)
+        IMethodSymbol method, bool sret, LLVMTypeRef retStruct, LLVMTypeRef nativeRet = default, bool preserveSig = true)
     {
         List<(uint, LLVMAttributeRef)> attributes = [];
         LLVMAttributeRef Enum(string name, ulong value = 0) =>
@@ -470,173 +224,291 @@ public sealed partial class ModuleCodeGen
         if (sret) attributes.Add((index++, Typed("sret", retStruct)));
         foreach (var p in parameters)
         {
-            // AAPCS64 and Microsoft x64 pass large structs as a plain pointer to a caller-owned copy (the
-            // slot the stub made); byval would copy them onto the stack instead, the System V convention.
             if (p.Kind == ParamKind.StructByVal && Types.Target.IsX86_64 && !Types.Target.IsWindows)
                 attributes.Add((index, Typed("byval", p.StructType)));
-            // AAPCS64 composites that spill to the stack take 8-byte-aligned slots (clang: alignstack(8)).
-            // Apple's arm64 ABI packs stack arguments at their natural alignment instead (clang adds
-            // nothing there), and requires the caller to extend sub-int arguments (signext/zeroext below).
             else if (p.Kind == ParamKind.Struct && Types.Target.IsAArch64 && !Types.Target.IsDarwin)
                 attributes.Add((index, Enum("alignstack", 8)));
             else if (p.NativeTypes.Length == 1 && p.NativeTypes[0].IsInteger && p.NativeTypes[0].IntWidth < 32)
             {
                 var paramSigned = p.Kind == ParamKind.Direct ? TypeMapper.IsSigned(p.Type)
-                    : p.Kind == ParamKind.Bool && p.BoolSize == 2; // VARIANT_BOOL is signed short
+                    : p.Kind == ParamKind.Bool && p.BoolSize == 2;
                 attributes.Add((index, Enum(paramSigned ? "signext" : "zeroext")));
             }
             index += (uint)p.NativeTypes.Length;
         }
-        if (!method.ReturnsVoid && retKind is ParamKind.Direct or ParamKind.Bool or ParamKind.Char)
+        if (preserveSig && !method.ReturnsVoid && retKind is ParamKind.Direct or ParamKind.Bool or ParamKind.Char)
         {
             var rt = !nativeRet.IsNull ? nativeRet
-                : retKind == ParamKind.Bool ? Llvm.IntType(BoolMarshalSize(method.GetReturnTypeAttributes()) * 8)
+                : retKind == ParamKind.Bool ? Llvm.IntType(BoolMarshalSize(ParameterMarshalInfo(method, -1).MarshalAs) * 8)
                 : Types.Value(method.ReturnType);
             if (rt is { IsInteger: true, IntWidth: < 32 })
             {
                 var retSigned = retKind == ParamKind.Direct ? TypeMapper.IsSigned(method.ReturnType)
-                    : retKind == ParamKind.Bool && rt.IntWidth == 16; // VARIANT_BOOL is signed short
+                    : retKind == ParamKind.Bool && rt.IntWidth == 16;
                 attributes.Add((0, Enum(retSigned ? "signext" : "zeroext")));
             }
         }
         return attributes;
     }
 
-    /// <summary>Native byte width of a marshalled bool: UnmanagedType.I1/U1 = 1, VariantBool = 2, default Bool = 4.</summary>
-    private static int BoolMarshalSize(System.Collections.Immutable.ImmutableArray<AttributeData> attributes) =>
-        MarshalAsOf(attributes) switch { 3 or 4 => 1, 0x25 => 2, _ => 4 };
+    // Compatible entry point kept for ModuleCodeGen.NativeCalls.cs (`NativeShapeOf`)
+    private NativeParam ClassifyParameter(IParameterSymbol p, bool unicodeDefault) =>
+        ClassifyParameter(p.ContainingSymbol as IMethodSymbol ?? throw new InvalidOperationException(), p.Ordinal, p,
+            unicodeDefault ? 3 : 2, unicodeDefault);
 
-    private NativeParam ClassifyParameter(IParameterSymbol p, bool unicodeDefault)
+    private NativeParam ClassifyParameter(IMethodSymbol method, int ordinal, IParameterSymbol p, int defaultCharSet, bool unicodeDefault)
     {
-        var type = p.Type;
-        var marshalAs = MarshalAsOf(p.GetAttributes());
-        // .NET marshals DateTime as an OLE Automation date (a double), not as its 64-bit value.
+        var type = CoreLib.Map(p.Type);
+        var (hasIn, hasOut, marshalAs) = ordinal < method.OriginalDefinition.Parameters.Length
+            ? ParameterMarshalInfo(method, ordinal)
+            : new ParamMarshalFacts(false, false, null);
+
         if (BclValueTypes.IsDateTime(type))
             throw CompileError.Unsupported("P/Invoke DateTime parameter (.NET marshals it as an OLE Automation date)", p);
+
+        if (marshalAs?.UnmanagedType == 40 /* AsAny */)
+        {
+            if (p.RefKind != RefKind.None || type.SpecialType != SpecialType.System_Object)
+                throw CompileError.Unsupported($"[MarshalAs(UnmanagedType.AsAny)] on '{p.Type}'", p);
+            _ = RuntimeMarshalHead();
+            var effIn = hasIn || !hasOut;
+            var enc = StringEncodingFor(null, defaultCharSet);
+            return new NativeParam(ParamKind.AsAny, type, [Llvm.Ptr], p.RefKind, effIn, hasOut, StringEncoding: enc);
+        }
+
         if (p.RefKind != RefKind.None)
         {
-            if (!IsBlittable(type)) throw CompileError.Unsupported($"P/Invoke by-ref parameter of non-blittable type '{type}'", p);
-            return new NativeParam(ParamKind.ByRef, type, [Llvm.Ptr]);
+            var effIn = hasIn || p.RefKind != RefKind.Out;
+            var effOut = hasOut || p.RefKind is RefKind.Out or RefKind.Ref;
+            if (hasIn && !hasOut && p.RefKind == RefKind.Ref) effOut = false;
+
+            if (type.SpecialType == SpecialType.System_String)
+            {
+                var enc = StringEncodingFor(marshalAs, defaultCharSet);
+                return new NativeParam(ParamKind.String, type, [Llvm.Ptr], p.RefKind, effIn, effOut, StringEncoding: enc);
+            }
+            if (type.SpecialType == SpecialType.System_Boolean)
+            {
+                var bs = BoolMarshalSize(marshalAs);
+                return new NativeParam(ParamKind.Bool, type, [Llvm.Ptr], p.RefKind, effIn, effOut, BoolSize: bs);
+            }
+            if (type.SpecialType == SpecialType.System_Char)
+            {
+                var uni = CharUnicodeFor(marshalAs, unicodeDefault);
+                return new NativeParam(ParamKind.Char, type, [Llvm.Ptr], p.RefKind, effIn, effOut, Unicode: uni);
+            }
+            if (type is INamedTypeSymbol { TypeKind: TypeKind.Class } sh && IsSafeHandle(sh))
+            {
+                return new NativeParam(ParamKind.SafeHandle, type, [Llvm.Ptr], p.RefKind, effIn, effOut);
+            }
+            if (type is INamedTypeSymbol { TypeKind: TypeKind.Delegate } d && CanMarshalDelegate(d))
+            {
+                return new NativeParam(ParamKind.Delegate, type, [Llvm.Ptr], p.RefKind, effIn, effOut);
+            }
+            if (type is IArrayTypeSymbol { Rank: 1, ElementType: var arrElem } && IsBlittable(CoreLib.Map(arrElem)))
+            {
+                return new NativeParam(ParamKind.Array, type, [Llvm.Ptr], p.RefKind, effIn, effOut, MarshalSpec: marshalAs);
+            }
+            if (IsBlittable(type))
+            {
+                return new NativeParam(ParamKind.ByRef, type, [Llvm.Ptr], p.RefKind, effIn, effOut);
+            }
+            if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct } rs && !IsPrimitiveLike(rs))
+            {
+                NativeLayout nl;
+                try { nl = NativeLayoutOfType(rs, sizeOf: false); }
+                catch (NativeLayoutException e) when (e.NotMarshalable) { throw new MarshalDirectivePInvokeException($"Cannot marshal 'parameter #{ordinal + 1}': Invalid managed/unmanaged type combination (LayoutKind.Auto)."); }
+                catch (NativeLayoutException e) { throw CompileError.Unsupported(e.Message, p); }
+                return new NativeParam(ParamKind.StructRef, type, [Llvm.Ptr], p.RefKind, effIn, effOut, Layout: nl);
+            }
+            throw CompileError.Unsupported($"P/Invoke by-ref parameter of non-blittable type '{p.Type}'", p);
         }
+
         switch (type)
         {
             case { SpecialType: SpecialType.System_Boolean }:
             {
-                // UnmanagedType: Bool = 2 (4-byte BOOL, the DllImport default), I1 = 3, U1 = 4, VariantBool = 0x25.
-                var size = BoolMarshalSize(p.GetAttributes());
+                var size = BoolMarshalSize(marshalAs);
                 return new NativeParam(ParamKind.Bool, type, [Llvm.IntType(size * 8)], BoolSize: size);
             }
             case { SpecialType: SpecialType.System_Char }:
             {
-                var unicode = marshalAs switch { 6 => true, 3 or 4 => false, _ => unicodeDefault }; // U2 / I1, U1
-                return new NativeParam(ParamKind.Char, type, [unicode ? Llvm.I16 : Llvm.I8], unicode);
+                var unicode = CharUnicodeFor(marshalAs, unicodeDefault);
+                return new NativeParam(ParamKind.Char, type, [unicode ? Llvm.I16 : Llvm.I8], Unicode: unicode);
             }
             case { SpecialType: SpecialType.System_String }:
             {
-                var encoding = marshalAs switch { 0x15 => StringUtf16, 0x14 => StringAnsi, 0x30 => StringUtf8, _ => unicodeDefault ? StringUtf16 : StringAnsi }; // LPWStr, LPStr, LPUTF8Str
-                return new NativeParam(ParamKind.String, type, [Llvm.Ptr], encoding == StringUtf16, StringEncoding: encoding);
+                var encoding = StringEncodingFor(marshalAs, defaultCharSet);
+                return new NativeParam(ParamKind.String, type, [Llvm.Ptr], Unicode: encoding == StringUtf16, StringEncoding: encoding);
             }
-            case IArrayTypeSymbol { Rank: 1, ElementType: var element } when IsBlittable(element):
-                return new NativeParam(ParamKind.Array, type, [Llvm.Ptr]);
+            case INamedTypeSymbol when IsStringBuilder(p.Type) || IsStringBuilder(type):
+            {
+                var effIn = !hasIn && !hasOut ? true : hasIn;
+                var effOut = !hasIn && !hasOut ? true : hasOut;
+                var encoding = StringEncodingFor(marshalAs, defaultCharSet);
+                return new NativeParam(ParamKind.StringBuilder, type, [Llvm.Ptr], HasIn: effIn, HasOut: effOut, StringEncoding: encoding);
+            }
+            case IArrayTypeSymbol { Rank: 1, ElementType: var element }:
+            {
+                var mappedElem = CoreLib.Map(element);
+                var effIn = hasIn || !hasOut;
+                if (IsBlittable(mappedElem))
+                    return new NativeParam(ParamKind.Array, type, [Llvm.Ptr], HasIn: effIn, HasOut: hasOut, MarshalSpec: marshalAs);
+                if (mappedElem.SpecialType == SpecialType.System_Char)
+                {
+                    var subMarshal = marshalAs?.ArraySubType is { } st ? new MarshalSpec(st) : null;
+                    var uni = CharUnicodeFor(subMarshal, unicodeDefault);
+                    if (uni) return new NativeParam(ParamKind.Array, type, [Llvm.Ptr], HasIn: effIn, HasOut: hasOut, MarshalSpec: marshalAs);
+                    return new NativeParam(ParamKind.AnsiCharArray, type, [Llvm.Ptr], HasIn: effIn, HasOut: hasOut, MarshalSpec: marshalAs);
+                }
+                if (mappedElem.SpecialType == SpecialType.System_String)
+                {
+                    var subMarshal = marshalAs?.ArraySubType is { } st ? new MarshalSpec(st) : null;
+                    var enc = StringEncodingFor(subMarshal, defaultCharSet);
+                    return new NativeParam(ParamKind.StringArray, type, [Llvm.Ptr], HasIn: effIn, HasOut: hasOut, StringEncoding: enc, MarshalSpec: marshalAs);
+                }
+                if (mappedElem is INamedTypeSymbol { TypeKind: TypeKind.Struct } ms && !IsPrimitiveLike(ms))
+                {
+                    NativeLayout nl;
+                    try { nl = NativeLayoutOfType(ms, sizeOf: false); }
+                    catch (NativeLayoutException e) when (e.NotMarshalable) { throw new MarshalDirectivePInvokeException($"Cannot marshal 'parameter #{ordinal + 1}': Invalid managed/unmanaged type combination (LayoutKind.Auto)."); }
+                    catch (NativeLayoutException e) { throw CompileError.Unsupported(e.Message, p); }
+                    return new NativeParam(ParamKind.StructArray, type, [Llvm.Ptr], HasIn: effIn, HasOut: hasOut, Layout: nl, MarshalSpec: marshalAs);
+                }
+                throw CompileError.Unsupported($"P/Invoke parameter array of non-blittable type '{p.Type}'", p);
+            }
+            case INamedTypeSymbol { TypeKind: TypeKind.Struct } s when IsHandleRef(s):
+                return new NativeParam(ParamKind.HandleRef, type, [Types.NativeInt]);
             case INamedTypeSymbol { TypeKind: TypeKind.Struct } s when !IsPrimitiveLike(s):
             {
-                if (!IsBlittable(s)) throw CompileError.Unsupported($"P/Invoke parameter of non-blittable struct '{s}'", p);
-                if (IsByteOffsetStruct(s)) throw CompileError.Unsupported($"P/Invoke by-value struct '{s}' with an overlapping or packed layout", p);
-                var llvmType = Types.Value(s);
-                return ClassifyStruct(llvmType, p) is { } eightbytes
-                    ? new NativeParam(ParamKind.Struct, type, eightbytes, StructType: llvmType)
-                    : new NativeParam(ParamKind.StructByVal, type, [Llvm.Ptr], StructType: llvmType);
+                if (IsBlittable(s) && !IsByteOffsetStruct(s))
+                {
+                    var llvmType = Types.Value(s);
+                    return ClassifyStruct(llvmType, p) is { } eightbytes
+                        ? new NativeParam(ParamKind.Struct, type, eightbytes, StructType: llvmType)
+                        : new NativeParam(ParamKind.StructByVal, type, [Llvm.Ptr], StructType: llvmType);
+                }
+                NativeLayout nl;
+                try { nl = NativeLayoutOfType(s, sizeOf: false); }
+                catch (NativeLayoutException e) when (e.NotMarshalable) { throw new MarshalDirectivePInvokeException($"Cannot marshal 'parameter #{ordinal + 1}': Invalid managed/unmanaged type combination (LayoutKind.Auto)."); }
+                catch (NativeLayoutException e) { throw CompileError.Unsupported(e.Message, p); }
+
+                var nativeStructType = TryBuildNativeLlvmType(nl) ?? LlvmContext.Array(Llvm.I8, (uint)nl.Size);
+                var classified = TryBuildNativeLlvmType(nl) is { } exact ? ClassifyStruct(exact, p)
+                    : Types.Target.IsX86_64 && !Types.Target.IsWindows && nl.Size <= 16 ? throw CompileError.Unsupported($"P/Invoke by-value struct '{s}' with an overlapping or packed layout", p)
+                    : Types.Target.IsAArch64 && nl.Size <= 16 ? throw CompileError.Unsupported($"P/Invoke by-value struct '{s}' with an overlapping or packed layout", p)
+                    : Types.Target.IsWindows && nl.Size <= 8 ? throw CompileError.Unsupported($"P/Invoke by-value struct '{s}' with an overlapping or packed layout", p)
+                    : null;
+                return classified is { } eb
+                    ? new NativeParam(ParamKind.Struct, type, eb, StructType: nativeStructType, Layout: nl)
+                    : new NativeParam(ParamKind.StructByVal, type, [Llvm.Ptr], StructType: nativeStructType, Layout: nl);
             }
-            // A SafeHandle by value: its handle value, add-ref'ed for the call (returning one or passing it by ref stays unsupported).
             case INamedTypeSymbol { TypeKind: TypeKind.Class } handleType when IsSafeHandle(handleType):
                 return new NativeParam(ParamKind.SafeHandle, type, [Types.NativeInt]);
-            // A delegate is passed as a native-callable pointer to it (ModuleCodeGen.ReverseThunks.cs).
             case INamedTypeSymbol { TypeKind: TypeKind.Delegate } marshalled when CanMarshalDelegate(marshalled):
                 return new NativeParam(ParamKind.Delegate, type, [Llvm.Ptr]);
+            case INamedTypeSymbol { SpecialType: SpecialType.System_Delegate or SpecialType.System_MulticastDelegate }:
+                return new NativeParam(ParamKind.UntypedDelegate, type, [Llvm.Ptr]);
             case INamedTypeSymbol { TypeKind: TypeKind.Delegate }:
                 throw CompileError.Unsupported("generic delegate P/Invoke parameters (use [UnmanagedCallersOnly] + function pointers)", p);
+            case INamedTypeSymbol { TypeKind: TypeKind.Class } cls when IsUserType(cls):
+            {
+                NativeLayout nl;
+                try { nl = NativeLayoutOfType(cls, sizeOf: false); }
+                catch (NativeLayoutException e) when (e.NotMarshalable) { throw new MarshalDirectivePInvokeException($"Cannot marshal 'parameter #{ordinal + 1}': Invalid managed/unmanaged type combination."); }
+                catch (NativeLayoutException e) { throw CompileError.Unsupported(e.Message, p); }
+                var effIn = hasIn || !hasOut;
+                return new NativeParam(ParamKind.ClassPtr, type, [Llvm.Ptr], HasIn: effIn, HasOut: hasOut, Layout: nl);
+            }
             default:
                 if (type.IsReferenceType && type.SpecialType != SpecialType.None)
-                    throw CompileError.Unsupported($"P/Invoke parameter of type '{type}'", p);
-                if (type.IsReferenceType) throw CompileError.Unsupported($"P/Invoke parameter of reference type '{type}'", p);
+                    throw CompileError.Unsupported($"P/Invoke parameter of type '{p.Type}'", p);
+                if (type.IsReferenceType) throw CompileError.Unsupported($"P/Invoke parameter of reference type '{p.Type}'", p);
                 return new NativeParam(ParamKind.Direct, type, [Types.Value(type)]);
         }
     }
 
-    private (LLVMTypeRef Native, ParamKind Kind, LLVMTypeRef Struct, bool Sret) ClassifyReturn(IMethodSymbol method, bool unicodeDefault)
+    private (LLVMTypeRef Native, ParamKind Kind, LLVMTypeRef Struct, bool Sret)
+        ClassifyReturn(IMethodSymbol method, bool unicodeDefault)
     {
-        if (method.ReturnsVoid) return (Llvm.Void, ParamKind.Direct, default, false);
-        var type = method.ReturnType;
-        var marshalAs = MarshalAsOf(method.GetReturnTypeAttributes());
+        var r = ClassifyReturnFull(method, unicodeDefault ? 3 : 2, unicodeDefault);
+        return (r.Native, r.Kind, r.Struct, r.Sret);
+    }
+
+    private (LLVMTypeRef Native, ParamKind Kind, LLVMTypeRef Struct, bool Sret, int BoolSize, int StrEncoding, bool Unicode)
+        ClassifyReturnFull(IMethodSymbol method, int defaultCharSet, bool unicodeDefault)
+    {
+        if (method.ReturnsVoid) return (Llvm.Void, ParamKind.Direct, default, false, 0, 0, false);
+        if (method.RefKind != RefKind.None)
+        {
+            if (!IsBlittable(CoreLib.Map(method.ReturnType)))
+                throw CompileError.Unsupported($"P/Invoke ref return of non-blittable type '{method.ReturnType}'", method);
+            return (Llvm.Ptr, ParamKind.ByRef, default, false, 0, 0, false);
+        }
+        var type = CoreLib.Map(method.ReturnType);
+        var marshalAs = ParameterMarshalInfo(method, -1).MarshalAs;
         if (BclValueTypes.IsDateTime(type))
             throw CompileError.Unsupported("P/Invoke DateTime return (.NET marshals it as an OLE Automation date)", method);
         switch (type)
         {
             case { SpecialType: SpecialType.System_Boolean }:
-                return (Llvm.IntType(BoolMarshalSize(method.GetReturnTypeAttributes()) * 8), ParamKind.Bool, default, false);
+            {
+                var bs = BoolMarshalSize(marshalAs);
+                return (Llvm.IntType(bs * 8), ParamKind.Bool, default, false, bs, 0, false);
+            }
             case { SpecialType: SpecialType.System_Char }:
-                return (unicodeDefault ? Llvm.I16 : Llvm.I8, ParamKind.Char, default, false);
+            {
+                var uni = CharUnicodeFor(marshalAs, unicodeDefault);
+                return (uni ? Llvm.I16 : Llvm.I8, ParamKind.Char, default, false, 0, 0, uni);
+            }
             case { SpecialType: SpecialType.System_String }:
-                return (Llvm.Ptr, ParamKind.String, default, false);
+            {
+                var enc = StringEncodingFor(marshalAs, defaultCharSet);
+                return (Llvm.Ptr, ParamKind.String, default, false, 0, enc, enc == StringUtf16);
+            }
+            case INamedTypeSymbol { TypeKind: TypeKind.Class } sh when IsSafeHandle(sh):
+                return (Types.NativeInt, ParamKind.SafeHandle, default, false, 0, 0, false);
+            case INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when CanMarshalDelegate(d):
+                return (Llvm.Ptr, ParamKind.Delegate, default, false, 0, 0, false);
             case INamedTypeSymbol { TypeKind: TypeKind.Struct } s when !IsPrimitiveLike(s):
             {
                 if (!IsBlittable(s)) throw CompileError.Unsupported($"P/Invoke return of non-blittable struct '{s}'", method);
                 if (IsByteOffsetStruct(s)) throw CompileError.Unsupported($"P/Invoke return of struct '{s}' with an overlapping or packed layout", method);
                 var llvmType = Types.Value(s);
                 return ClassifyStruct(llvmType, method) is { } eightbytes
-                    ? (CoercedStruct(eightbytes), ParamKind.Struct, llvmType, false)
-                    : (Llvm.Void, ParamKind.StructByVal, llvmType, true);
+                    ? (CoercedStruct(eightbytes), ParamKind.Struct, llvmType, false, 0, 0, false)
+                    : (Llvm.Void, ParamKind.StructByVal, llvmType, true, 0, 0, false);
             }
             default:
-                if (type.IsReferenceType) throw CompileError.Unsupported($"P/Invoke return of reference type '{type}'", method);
-                return (Types.Value(type), ParamKind.Direct, default, false);
+                if (type.IsReferenceType) throw CompileError.Unsupported($"P/Invoke return of reference type '{method.ReturnType}'", method);
+                return (Types.Value(type), ParamKind.Direct, default, false, 0, 0, false);
         }
     }
 
-    private int ReturnStringEncoding(IMethodSymbol method, bool unicodeDefault) =>
-        MarshalAsOf(method.GetReturnTypeAttributes()) switch
-        {
-            0x15 => StringUtf16, 0x14 => StringAnsi, 0x30 => StringUtf8, _ => unicodeDefault ? StringUtf16 : StringAnsi,
-        };
-
-    /// <summary>The UnmanagedType value of a [MarshalAs] attribute, or null.</summary>
-    private static int? MarshalAsOf(System.Collections.Immutable.ImmutableArray<AttributeData> attributes)
-    {
-        var attr = attributes.FirstOrDefault(a => a.AttributeClass?.Name == "MarshalAsAttribute");
-        if (attr is null || attr.ConstructorArguments.Length == 0) return null;
-        return attr.ConstructorArguments[0].Value switch { short s => s, int i => i, var v => v is null ? null : Convert.ToInt32(v) };
-    }
-
     private static bool IsPrimitiveLike(INamedTypeSymbol type) =>
-        type.SpecialType != SpecialType.None || type.TypeKind == TypeKind.Enum;
+        type.SpecialType is not (SpecialType.None or SpecialType.System_Decimal) || type.TypeKind == TypeKind.Enum;
 
-    /// <summary>Blittable: primitives (not bool/char), enums, pointers, and structs made only of those.</summary>
     // ---- lazy P/Invoke binding and NativeLibrary.SetDllImportResolver ----------------------------------
-    //
-    // A lazily bound P/Invoke stub resolves its target through one internal function,
-    // csharpc.pinvoke.resolve(library, entry, declaring assembly), whose body is written last: when the
-    // program reaches NativeLibrary.SetDllImportResolver it calls the corelib's ResolveImport, which asks
-    // the declaring assembly's resolver first (as .NET does, and in managed code, so a resolver's exception
-    // reaches the P/Invoke's caller); otherwise it is csrt_pinvoke_resolve, as before.
 
-    private LoweredFunction? _pinvokeResolve, _pinvokeManagedResolve;
+    private LLVMValueRef _pinvokeResolveFn;
+    private LLVMTypeRef _pinvokeResolveFnType;
+    private LoweredFunction? _pinvokeManagedResolve;
 
     private LoweredFunction PInvokeResolveFunction()
     {
-        if (_pinvokeResolve is { } existing) return existing;
-        var type = Llvm.FunctionType(Llvm.Ptr, [Llvm.Ptr, Llvm.Ptr, Llvm.Ptr]);
-        var fn = Module.AddFunction("csharpc.pinvoke.resolve", type);
-        Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
-        return (_pinvokeResolve = new LoweredFunction(fn, type)).Value;
+        if (!_pinvokeResolveFn.IsNull) return new LoweredFunction(_pinvokeResolveFn, _pinvokeResolveFnType);
+        _pinvokeResolveFnType = Llvm.FunctionType(Llvm.Ptr, [Llvm.Ptr, Llvm.Ptr, Llvm.Ptr]);
+        _pinvokeResolveFn = Module.AddFunction("csharpc.pinvoke.resolve", _pinvokeResolveFnType);
+        Native.LLVMSetLinkage(_pinvokeResolveFn, LLVMLinkage.Internal);
+        return new LoweredFunction(_pinvokeResolveFn, _pinvokeResolveFnType);
     }
 
     private IMethodSymbol? CoreLibNativeLibraryMethod(string name) =>
         Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".NativeLibraryImpl")?.GetMembers(name).OfType<IMethodSymbol>().FirstOrDefault();
 
-    /// <summary>A step of the metadata rounds: once SetDllImportResolver is lowered, lower ResolveImport too.</summary>
-    private bool EmitPInvokeResolver()
+    internal bool EmitPInvokeResolver()
     {
-        if (_pinvokeResolve is null || _pinvokeManagedResolve is not null) return false;
+        if (_pinvokeResolveFn.IsNull || _pinvokeManagedResolve is not null) return false;
         if (CoreLibNativeLibraryMethod("SetDllImportResolver") is not { } set || !_functions.ContainsKey(set)) return false;
         _pinvokeManagedResolve = GetFunction(CoreLibNativeLibraryMethod("ResolveImport")!);
         return true;
@@ -644,7 +516,8 @@ public sealed partial class ModuleCodeGen
 
     private void FinishPInvokeResolver()
     {
-        if (_pinvokeResolve is not { } resolve) return;
+        if (_pinvokeResolveFn.IsNull) return;
+        var resolve = new LoweredFunction(_pinvokeResolveFn, _pinvokeResolveFnType);
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(resolve.Fn, "entry"));
         LLVMValueRef[] parameters = [Native.LLVMGetParam(resolve.Fn, 0), Native.LLVMGetParam(resolve.Fn, 1), Native.LLVMGetParam(resolve.Fn, 2)];
@@ -652,21 +525,72 @@ public sealed partial class ModuleCodeGen
         b.Ret(b.Call(target.Type, target.Fn, _pinvokeManagedResolve is null ? parameters[..2] : parameters));
     }
 
-    /// <summary>A struct laid out as opaque bytes (ByteOffsetLayout), or holding one: its LLVM type says nothing of
-    /// the field classes the C ABI passes it by, so by-value passing would be guessed.</summary>
     private bool IsByteOffsetStruct(INamedTypeSymbol s) =>
         IsUserType(s) && (GetStructLayout(s).ByteOffset is not null
             || InstanceFields(s).Any(f => f.Type is INamedTypeSymbol { TypeKind: TypeKind.Struct } inner && !IsPrimitiveLike(inner) && IsByteOffsetStruct(inner)));
 
+    private static bool IsStringBuilder(ITypeSymbol type) =>
+        type is INamedTypeSymbol { Name: "StringBuilder", ContainingNamespace: { Name: "Text", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }
+        || (type is INamedTypeSymbol { Name: "StringBuilder" } sb
+            && sb.ContainingNamespace.ToDisplayString() == Frontend.UpstreamSlice.Prefix + ".System.Text");
+
     private static bool IsSafeHandle(INamedTypeSymbol type)
     {
         for (INamedTypeSymbol? t = type; t is not null; t = t.BaseType)
-            if (t is { Name: "SafeHandle", ContainingNamespace: { Name: "InteropServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } }) return true;
+            if (t is { Name: "SafeHandle", ContainingNamespace: { Name: "InteropServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } }
+                or { Name: "SafeHandleImpl", ContainingNamespace: { Name: "CsharpcCoreLib", ContainingNamespace.IsGlobalNamespace: true } })
+                return true;
         return false;
     }
 
-    private LoweredFunction SafeHandleMarshalling(string name) =>
+    internal LoweredFunction SafeHandleMarshallingFn(string name) =>
         GetFunction(Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".SafeHandleMarshalling")!.GetMembers(name).OfType<IMethodSymbol>().Single());
+
+    internal LoweredFunction CoreLibHelperMethod(string className, string methodName) =>
+        GetFunction(Compilation.GetTypeByMetadataName(CoreLib.Namespace + "." + className)!.GetMembers(methodName).OfType<IMethodSymbol>().Single());
+
+    internal LLVMValueRef ResolvePInvokeTarget(IMethodSymbol method, string library, string entry, bool direct, bool hasSwiftThunk, LLVMValueRef directNative,
+        LLVMTypeRef nativeType, IrBuilder b, LLVMValueRef fn, int pinvokeId)
+    {
+        if (direct && !hasSwiftThunk && Native.LLVMGetLinkage(directNative) == (LLVMLinkage)12)
+        {
+            var missing = b.AppendBlock(fn, "missing");
+            var present = b.AppendBlock(fn, "present");
+            b.CondBr(b.ICmp(LLVMIntPredicate.EQ, directNative, LlvmContext.Null(Llvm.Ptr)), missing, present);
+            b.PositionAtEnd(missing);
+            var thrower = Runtime("csrt_pinvoke_missing_entry", Llvm.Void, Llvm.Ptr, Llvm.Ptr);
+            b.Call(thrower.Type, thrower.Fn, [CString(library), CString(entry)]);
+            b.Unreachable();
+            b.PositionAtEnd(present);
+            return directNative;
+        }
+        if (direct) return directNative;
+        var cache = Module.AddGlobal($"__pinvoke_cache{pinvokeId}", Llvm.Ptr, LlvmContext.Null(Llvm.Ptr), linkage: LLVMLinkage.Internal);
+        var ptrAlign = (uint)Types.PointerSize;
+        Native.LLVMSetAlignment(cache, ptrAlign);
+        var cached = b.Load(Llvm.Ptr, cache, "fnptr");
+        Native.LLVMSetOrdering(cached, LLVMAtomicOrdering.Acquire);
+        Native.LLVMSetAlignment(cached, ptrAlign);
+        var entryEnd = b.InsertBlock;
+        var resolve = b.AppendBlock(fn, "resolve");
+        var call = b.AppendBlock(fn, "call");
+        b.CondBr(b.ICmp(LLVMIntPredicate.EQ, cached, LlvmContext.Null(Llvm.Ptr)), resolve, call);
+        b.PositionAtEnd(resolve);
+        var resolver = PInvokeResolveFunction();
+        var declaringAssembly = AssemblyOf(method.ContainingType);
+        var resolved = b.Call(resolver.Type, resolver.Fn,
+            [CString(library), CString(entry), declaringAssembly is null ? LlvmContext.Null(Llvm.Ptr) : CString(declaringAssembly)]);
+        var store = b.Store(resolved, cache);
+        Native.LLVMSetOrdering(store, LLVMAtomicOrdering.Release);
+        Native.LLVMSetAlignment(store, ptrAlign);
+        var resolveEnd = b.InsertBlock;
+        b.Br(call);
+        b.PositionAtEnd(call);
+        var phi = b.Phi(Llvm.Ptr, "fn");
+        IrBuilder.AddIncoming(phi, cached, entryEnd);
+        IrBuilder.AddIncoming(phi, resolved, resolveEnd);
+        return phi;
+    }
 
     private bool IsBlittable(ITypeSymbol type) => type switch
     {
@@ -674,24 +598,18 @@ public sealed partial class ModuleCodeGen
         { SpecialType: SpecialType.System_Boolean or SpecialType.System_Char } => false,
         { SpecialType: SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16
             or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64
-            or SpecialType.System_IntPtr or SpecialType.System_UIntPtr or SpecialType.System_Single or SpecialType.System_Double } => true,
+            or SpecialType.System_IntPtr or SpecialType.System_UIntPtr or SpecialType.System_Single or SpecialType.System_Double
+            or SpecialType.System_Decimal } => true,
         INamedTypeSymbol { TypeKind: TypeKind.Enum } => true,
-        // LayoutKind.Auto: .NET refuses to marshal it (MarshalDirectiveException), its runtime-chosen order being no native layout (#603).
-        INamedTypeSymbol { TypeKind: TypeKind.Struct } s when IsUserType(s) => !IsAutoLayout(s) &&
-            s.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst).All(f => IsBlittable(f.Type)),
-        // Guid's corelib shadow has .NET's own fields (corelib/Guid.cs), so COM interop's `ref Guid` is
-        // blittable as in .NET. Other shadows may lay their fields out differently from .NET: not blittable.
+        INamedTypeSymbol { TypeKind: TypeKind.Struct } s when IsUserType(s) => ReadStructLayoutFacts(s).Kind != 3 &&
+            s.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst).All(f => IsBlittable(CoreLib.Map(f.Type))),
         INamedTypeSymbol { Name: "Guid", TypeKind: TypeKind.Struct, ContainingType: null, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } s
             when CoreLib.TryMap(s) is { TypeKind: TypeKind.Struct } shadow && IsUserType(shadow) => IsBlittable(shadow),
-        // A CoreLib struct served from the framework's IL (upstream-types/, ADR 0023) has .NET's own fields, so it is as
-        // blittable as they are: NFloat (one double on 64-bit targets), which Apple's CGPoint/CGSize/CGRect are made of.
         INamedTypeSymbol { TypeKind: TypeKind.Struct } s when !IsUserType(s) && CoreLib.TryMap(s) is { TypeKind: TypeKind.Struct } served
             && served.ContainingNamespace.ToDisplayString().StartsWith(Frontend.UpstreamSlice.Prefix, StringComparison.Ordinal) && IsUserType(served) => IsBlittable(served),
         _ => false,
     };
 
-    /// <summary>Register types of a by-value struct under the target's C ABI, or null if it goes through
-    /// memory (System V: byval / sret; AAPCS64: pointer to a copy / sret in x8).</summary>
     private LLVMTypeRef[]? ClassifyStruct(LLVMTypeRef type, ISymbol at) =>
         Types.Target.IsWindows && Types.Target.IsX86_64 ? ClassifyWin64(type)
         : Types.Target.IsX86_64 ? ClassifySysV(type)
@@ -699,10 +617,6 @@ public sealed partial class ModuleCodeGen
         : Types.Target.IsWasm ? ClassifyWasm(type)
         : throw CompileError.Unsupported($"P/Invoke struct passing on target '{Types.Target.Triple}'", at);
 
-    // ---- WebAssembly C ABI (clang's WebAssemblyABIInfo) -----------------------------------------
-
-    /// <summary>A struct with a single scalar (after flattening) travels as that scalar; any other
-    /// struct by reference to a caller-made copy, and is returned through a hidden pointer.</summary>
     private LLVMTypeRef[]? ClassifyWasm(LLVMTypeRef type)
     {
         List<(ulong Offset, LLVMTypeRef Type)> scalars = [];
@@ -710,15 +624,8 @@ public sealed partial class ModuleCodeGen
         return scalars.Count == 1 && Types.Target.SizeOf(scalars[0].Type) == Types.Target.SizeOf(type) ? [scalars[0].Type] : null;
     }
 
-    // ---- Microsoft x64 (Windows), mirroring clang's WinX86_64ABIInfo ----------------------------
-
-    /// <summary>Structs of exactly 1, 2, 4 or 8 bytes travel as an integer of that size in one register
-    /// (floating-point members included); any other size by reference to a caller-made copy, and is
-    /// returned through a hidden pointer.</summary>
     private LLVMTypeRef[]? ClassifyWin64(LLVMTypeRef type) =>
         Types.Target.SizeOf(type) is var size && size is 1 or 2 or 4 or 8 ? [Llvm.IntType((int)size * 8)] : null;
-
-    // ---- AAPCS64 classification (Linux and Apple arm64 alike), mirroring clang's AArch64ABIInfo ---
 
     private LLVMTypeRef[]? ClassifyAapcs64(LLVMTypeRef type)
     {
@@ -726,21 +633,15 @@ public sealed partial class ModuleCodeGen
         if (size == 0) return null;
         List<(ulong Offset, LLVMTypeRef Type)> scalars = [];
         Flatten(type, 0, scalars);
-        // Homogeneous floating-point aggregate: 1-4 members of one FP type and no padding, passed in
-        // consecutive SIMD registers (s0-s3 / d0-d3) whatever the total size.
         var first = scalars.Count > 0 ? scalars[0].Type : default;
         if (scalars.Count is >= 1 and <= 4 && first.IsFloatingPoint
             && scalars.All(s => s.Type.Kind == first.Kind)
             && size == (ulong)scalars.Count * Types.Target.SizeOf(first))
             return [LlvmContext.Array(first, (ulong)scalars.Count)];
-        // Other composites ≤ 16 bytes travel in one or two GPRs; larger ones by reference.
         if (size > 16) return null;
         return [size <= 8 ? Llvm.I64 : LlvmContext.Array(Llvm.I64, 2)];
     }
 
-    // ---- System V x86-64 classification of small structs ---------------------------------------
-
-    /// <summary>Eightbyte types for a struct ≤ 16 bytes, or null if it's passed in memory.</summary>
     private LLVMTypeRef[]? ClassifySysV(LLVMTypeRef type)
     {
         var size = Types.Target.SizeOf(type);
@@ -789,9 +690,699 @@ public sealed partial class ModuleCodeGen
         }
     }
 
-    private LLVMTypeRef CoercedStruct(LLVMTypeRef[] eightbytes) =>
+    internal LLVMTypeRef CoercedStruct(LLVMTypeRef[] eightbytes) =>
         eightbytes.Length == 1 ? Llvm.Struct(eightbytes[0]) : Llvm.Struct(eightbytes);
 
-    private LLVMTypeRef LargerOf(LLVMTypeRef a, LLVMTypeRef b) =>
+    internal LLVMTypeRef LargerOf(LLVMTypeRef a, LLVMTypeRef b) =>
         Types.Target.SizeOf(a) >= Types.Target.SizeOf(b) ? a : b;
+}
+
+public sealed partial class FunctionCodeGen
+{
+    internal void EmitPInvokeBody(
+        ModuleCodeGen m,
+        IMethodSymbol method,
+        DllImportData data,
+        List<ModuleCodeGen.NativeParam> parameters,
+        (LLVMTypeRef Native, ModuleCodeGen.ParamKind Kind, LLVMTypeRef Struct, bool Sret, int BoolSize, int StrEncoding, bool Unicode) classifiedReturn,
+        LLVMTypeRef nativeType,
+        List<(uint Index, LLVMAttributeRef Attribute)> nativeAttributes,
+        string library,
+        string entry,
+        bool direct,
+        LoweredFunction? swiftThunk,
+        LLVMValueRef directNative,
+        bool preserveSig)
+    {
+        if (m.TriggersClassInitOnEntry(method) && m.ClassInitFor(method.ContainingType) is { } init)
+        {
+            m.NoteClassInit(init.Type);
+            var stateType = L.Struct(L.I32, L.I32, L.Ptr, L.Ptr);
+            var state = _b.Load(L.I32, _b.StructGep(stateType, init.State, 0), "cctor.state");
+            Native.LLVMSetOrdering(state, LLVMAtomicOrdering.Acquire);
+            Native.LLVMSetAlignment(state, 4);
+            var run = NewBlock("cctor.run");
+            var initialized = NewBlock("cctor.done");
+            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, state, L.ConstInt(L.I32, 2)), initialized, run);
+            _b.PositionAtEnd(run);
+            var slow = m.ClassInitSlow();
+            _b.Call(slow.Type, slow.Fn, [init.State, init.Body, init.Arg, init.TypeName]);
+            _b.Br(initialized);
+            _b.PositionAtEnd(initialized);
+        }
+
+        // Validate SafeHandles first (for ByVal and Ref parameters that take existing handles).
+        for (var i = 0; i < parameters.Count; i++)
+        {
+            if (parameters[i].Kind == ModuleCodeGen.ParamKind.SafeHandle && parameters[i].HasIn)
+            {
+                var check = m.SafeHandleMarshallingFn("Check");
+                var val = parameters[i].RefKind != RefKind.None ? _b.Load(L.Ptr, ParamOf((uint)i)) : ParamOf((uint)i);
+                _b.Call(check.Type, check.Fn, [val]);
+            }
+        }
+
+        var (nativeRet, retKind, retStruct, sret, retBoolSize, retStrEncoding, retUnicode) = classifiedReturn;
+        List<LLVMValueRef> args = [];
+        List<LLVMValueRef> mallocTemps = [];
+        List<LLVMValueRef> addRefed = [];
+        List<LLVMValueRef> keepAliveSlots = [];
+        List<Action> cleanupNonArray = [];
+        List<Action> cleanupSizeParamArrays = [];
+
+        LLVMValueRef sretSlot = default;
+        if (preserveSig && sret)
+        {
+            sretSlot = _allocas.Alloca(retStruct, "sret");
+            args.Add(sretSlot);
+        }
+
+        LLVMValueRef[] nativeParamValueForIndex = new LLVMValueRef[parameters.Count];
+        for (var i = 0; i < parameters.Count; i++)
+        {
+            var p = parameters[i];
+            var value = ParamOf((uint)i);
+            if (p.RefKind != RefKind.None)
+            {
+                switch (p.Kind)
+                {
+                    case ModuleCodeGen.ParamKind.ByRef:
+                        nativeParamValueForIndex[i] = value;
+                        args.Add(value);
+                        break;
+                    case ModuleCodeGen.ParamKind.Bool:
+                    {
+                        var nt = L.IntTypeOf(p.BoolSize * 8);
+                        var slot = _allocas.Alloca(nt, "pbool");
+                        nativeParamValueForIndex[i] = slot;
+                        if (p.HasIn)
+                        {
+                            var flag = _b.ICmp(LLVMIntPredicate.NE, _b.Load(L.I8, value), L.ConstInt(L.I8, 0));
+                            _b.Store(_b.Cast(p.BoolSize == 2 ? LLVMOpcode.SExt : LLVMOpcode.ZExt, flag, nt), slot);
+                        }
+                        else _b.Store(LlvmContext.Null(nt), slot);
+                        args.Add(slot);
+                        if (p.HasOut) cleanupNonArray.Add(() =>
+                        {
+                            var b = _b.ICmp(LLVMIntPredicate.NE, _b.Load(nt, slot), L.ConstInt(nt, 0));
+                            _b.Store(_b.Cast(LLVMOpcode.ZExt, b, L.I8), value);
+                        });
+                        break;
+                    }
+                    case ModuleCodeGen.ParamKind.Char:
+                    {
+                        var nt = p.Unicode ? L.I16 : L.I8;
+                        var slot = _allocas.Alloca(nt, "pchar");
+                        nativeParamValueForIndex[i] = slot;
+                        if (p.HasIn)
+                        {
+                            var ch = _b.Load(L.I16, value);
+                            _b.Store(p.Unicode ? ch : _b.Cast(LLVMOpcode.Trunc, ch, L.I8), slot);
+                        }
+                        else _b.Store(LlvmContext.Null(nt), slot);
+                        args.Add(slot);
+                        if (p.HasOut) cleanupNonArray.Add(() =>
+                        {
+                            var rch = _b.Load(nt, slot);
+                            _b.Store(p.Unicode ? rch : _b.Cast(LLVMOpcode.ZExt, rch, L.I16), value);
+                        });
+                        break;
+                    }
+                    case ModuleCodeGen.ParamKind.String:
+                    {
+                        var slot = _allocas.Alloca(L.Ptr, "pstr");
+                        nativeParamValueForIndex[i] = slot;
+                        LLVMValueRef orig = default;
+                        if (p.HasIn)
+                        {
+                            orig = CallRuntime("csrt_pinvoke_string_to_cotask", L.Ptr, [L.Ptr, L.I32],
+                                _b.Load(L.Ptr, value), L.ConstInt(L.I32, p.StringEncoding));
+                            _b.Store(orig, slot);
+                        }
+                        else _b.Store(LlvmContext.Null(L.Ptr), slot);
+                        args.Add(slot);
+                        cleanupNonArray.Add(() =>
+                        {
+                            var cur = _b.Load(L.Ptr, slot);
+                            if (p.HasOut)
+                            {
+                                var ms = CallRuntime("csrt_pinvoke_string_from_native", L.Ptr, [L.Ptr, L.I32, L.I1],
+                                    cur, L.ConstInt(L.I32, p.StringEncoding), L.True);
+                                _b.Store(ms, value);
+                            }
+                            else if (orig.Handle != 0)
+                            {
+                                var freeB = NewBlock("pstr.free");
+                                var doneB = NewBlock("pstr.done");
+                                _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, cur, orig), freeB, doneB);
+                                _b.PositionAtEnd(freeB);
+                                CallRuntime("csrt_pinvoke_free_cotask", L.Void, [L.Ptr], orig);
+                                _b.Br(doneB);
+                                _b.PositionAtEnd(doneB);
+                            }
+                        });
+                        break;
+                    }
+                    case ModuleCodeGen.ParamKind.SafeHandle:
+                    {
+                        var shType = (INamedTypeSymbol)p.Type;
+                        var slot = _allocas.Alloca(T.NativeInt, "psh");
+                        nativeParamValueForIndex[i] = slot;
+                        LLVMValueRef origHandle = default;
+                        if (p.HasIn)
+                        {
+                            var curObj = _b.Load(L.Ptr, value);
+                            var addRef = m.SafeHandleMarshallingFn("AddRef");
+                            origHandle = _b.Call(addRef.Type, addRef.Fn, [curObj]);
+                            addRefed.Add(curObj);
+                            _b.Store(origHandle, slot);
+                        }
+                        else _b.Store(L.ConstInt(T.NativeInt, 0), slot);
+                        args.Add(slot);
+                        if (p.HasOut) cleanupNonArray.Add(() =>
+                        {
+                            var finalHnd = _b.Load(T.NativeInt, slot);
+                            if (origHandle.Handle != 0)
+                            {
+                                var changed = NewBlock("sh.changed");
+                                var same = NewBlock("sh.same");
+                                _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, finalHnd, origHandle), changed, same);
+                                _b.PositionAtEnd(changed);
+                                _b.Store(CreateSafeHandleWrapper(m, shType, finalHnd, method), value);
+                                _b.Br(same);
+                                _b.PositionAtEnd(same);
+                            }
+                            else
+                            {
+                                _b.Store(CreateSafeHandleWrapper(m, shType, finalHnd, method), value);
+                            }
+                        });
+                        break;
+                    }
+                    case ModuleCodeGen.ParamKind.Delegate:
+                    {
+                        var dType = (INamedTypeSymbol)p.Type;
+                        var slot = _allocas.Alloca(L.Ptr, "pdel");
+                        nativeParamValueForIndex[i] = slot;
+                        if (p.HasIn)
+                        {
+                            var getPtr = m.CoreLibHelperMethod("DelegateThunks", "GetPointerOrNull");
+                            var tbl = _b.Cast(LLVMOpcode.PtrToInt, m.ReverseThunkTable(dType, null!), T.NativeInt);
+                            var fnPtr = _b.Cast(LLVMOpcode.IntToPtr, _b.Call(getPtr.Type, getPtr.Fn, [_b.Load(L.Ptr, value), tbl]), L.Ptr);
+                            _b.Store(fnPtr, slot);
+                        }
+                        else _b.Store(LlvmContext.Null(L.Ptr), slot);
+                        args.Add(slot);
+                        if (p.HasOut) cleanupNonArray.Add(() =>
+                        {
+                            var outPtr = _b.Cast(LLVMOpcode.PtrToInt, _b.Load(L.Ptr, slot), T.NativeInt);
+                            var thunksCls = m.Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".DelegateThunks")!;
+                            var fromPtr = thunksCls.GetMembers("FromPointerOrNull").OfType<IMethodSymbol>().Single().Construct(dType);
+                            _b.Store(DirectCall(fromPtr, [outPtr]), value);
+                        });
+                        break;
+                    }
+                    case ModuleCodeGen.ParamKind.StructRef:
+                    {
+                        var nl = p.Layout!;
+                        var fns = m.GetStructMarshalFns(nl);
+                        var bufType = LlvmContext.Array(L.I8, (uint)Math.Max(1, nl.Size));
+                        var nativeBuf = _allocas.Alloca(bufType, "psref");
+                        Native.LLVMSetAlignment(nativeBuf, (uint)Math.Max(nl.Align, (int)T.PointerSize));
+                        nativeParamValueForIndex[i] = nativeBuf;
+                        LLVMValueRef origStrings = LlvmContext.Null(L.Ptr);
+                        if (nl.StringSlotCount > 0)
+                        {
+                            origStrings = _allocas.Alloca(LlvmContext.Array(L.Ptr, (uint)nl.StringSlotCount), "origs");
+                            MemSet(origStrings, L.ConstInt(L.I64, (long)nl.StringSlotCount * (long)T.PointerSize));
+                        }
+                        if (p.HasIn)
+                            _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr, L.Ptr, L.I8]), fns.ToNative, [value, nativeBuf, origStrings, L.ConstInt(L.I8, 1)]);
+                        else
+                            MemSet(nativeBuf, L.ConstInt(L.I64, nl.Size));
+                        args.Add(nativeBuf);
+                        if (p.HasOut)
+                            cleanupNonArray.Add(() =>
+                                _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr, L.Ptr, L.I8]), fns.FromNative, [nativeBuf, value, origStrings, L.ConstInt(L.I8, 1)]));
+                        else if (!fns.Destroy.IsNull)
+                            cleanupNonArray.Add(() =>
+                                _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr]), fns.Destroy, [nativeBuf, origStrings]));
+                        break;
+                    }
+                    case ModuleCodeGen.ParamKind.Array:
+                    {
+                        var slot = _allocas.Alloca(L.Ptr, "parr");
+                        nativeParamValueForIndex[i] = slot;
+                        _b.Store(LlvmContext.Null(L.Ptr), slot);
+                        var elemType = S(((IArrayTypeSymbol)p.Type).ElementType);
+                        var elemSize = (long)T.Target.SizeOf(T.Storage(elemType));
+                        if (p.HasIn)
+                        {
+                            var inArr = _b.Load(L.Ptr, value);
+                            var nn = NewBlock("parrin.nn");
+                            var dn = NewBlock("parrin.dn");
+                            _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, inArr, LlvmContext.Null(L.Ptr)), nn, dn);
+                            _b.PositionAtEnd(nn);
+                            var len = _b.Load(L.I64, _b.StructGep(T.ArrayHeader(L.I8), inArr, 1));
+                            var copyBytes = _b.BinOp(LLVMOpcode.Mul, len, L.ConstInt(L.I64, elemSize));
+                            var allocFn = m.CoreLibHelperMethod("Libc", "Alloc");
+                            var nBuf = _b.Call(allocFn.Type, allocFn.Fn, [_b.Select(_b.ICmp(LLVMIntPredicate.SGT, copyBytes, L.ConstInt(L.I64, 0)), copyBytes, L.ConstInt(L.I64, 1))]);
+                            MemMove(nBuf, ArrayElementAddress(inArr, elemType, L.ConstInt(L.I64, 0)), copyBytes, noReferences: true);
+                            _b.Store(nBuf, slot);
+                            _b.Br(dn);
+                            _b.PositionAtEnd(dn);
+                        }
+                        args.Add(slot);
+                        if (p.HasOut)
+                        {
+                            var localIdx = i;
+                            cleanupSizeParamArrays.Add(() =>
+                            {
+                                var nData = _b.Load(L.Ptr, slot);
+                                var nn = NewBlock("parrout.nn");
+                                var isN = NewBlock("parrout.null");
+                                var dn = NewBlock("parrout.dn");
+                                _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, nData, LlvmContext.Null(L.Ptr)), nn, isN);
+                                _b.PositionAtEnd(isN);
+                                _b.Store(LlvmContext.Null(L.Ptr), value);
+                                _b.Br(dn);
+                                _b.PositionAtEnd(nn);
+                                LLVMValueRef count;
+                                if (p.MarshalSpec?.SizeParamIndex is { } spi && spi >= 0 && spi < parameters.Count)
+                                {
+                                    var sp = parameters[spi];
+                                    LLVMValueRef rawCnt = sp.RefKind != RefKind.None
+                                        ? _b.Load(T.Storage(sp.Type), ParamOf((uint)spi))
+                                        : ParamOf((uint)spi);
+                                    if (sp.Type.SpecialType == SpecialType.System_Boolean) rawCnt = _b.ICmp(LLVMIntPredicate.NE, rawCnt, L.ConstInt(rawCnt.Type, 0));
+                                    count = ConvertIntegralToI64(rawCnt, sp.Type);
+                                }
+                                else count = L.ConstInt(L.I64, p.MarshalSpec?.SizeConst ?? 1);
+                                count = _b.Select(_b.ICmp(LLVMIntPredicate.SGT, count, L.ConstInt(L.I64, 0)), count, L.ConstInt(L.I64, 0));
+                                var outArr = NewArray(elemType, count);
+                                MemMove(ArrayElementAddress(outArr, elemType, L.ConstInt(L.I64, 0)), nData,
+                                    _b.BinOp(LLVMOpcode.Mul, count, L.ConstInt(L.I64, elemSize)), noReferences: true);
+                                CallRuntime("csrt_pinvoke_free_cotask", L.Void, [L.Ptr], nData);
+                                _b.Store(outArr, value);
+                                _b.Br(dn);
+                                _b.PositionAtEnd(dn);
+                            });
+                        }
+                        break;
+                    }
+                }
+                continue;
+            }
+
+            switch (p.Kind)
+            {
+                case ModuleCodeGen.ParamKind.Direct:
+                    nativeParamValueForIndex[i] = value;
+                    args.Add(value);
+                    break;
+                case ModuleCodeGen.ParamKind.Bool:
+                    args.Add(_b.Cast(p.BoolSize == 2 ? LLVMOpcode.SExt : LLVMOpcode.ZExt, value, p.NativeTypes[0]));
+                    break;
+                case ModuleCodeGen.ParamKind.Char:
+                    args.Add(p.Unicode ? value : _b.Cast(LLVMOpcode.Trunc, value, L.I8));
+                    break;
+                case ModuleCodeGen.ParamKind.String:
+                {
+                    var ns = CallRuntime("csrt_pinvoke_string_to_native", L.Ptr, [L.Ptr, L.I32], value, L.ConstInt(L.I32, p.StringEncoding));
+                    mallocTemps.Add(ns);
+                    args.Add(ns);
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.StringBuilder:
+                {
+                    var sbToNative = m.CoreLibHelperMethod("StringBuilderMarshalling", "ToNative");
+                    var buf = _b.Call(sbToNative.Type, sbToNative.Fn, [value, L.ConstInt(L.I32, p.StringEncoding), L.ConstInt(L.I8, p.HasIn ? 1 : 0)]);
+                    args.Add(buf);
+                    if (p.HasOut) cleanupNonArray.Add(() =>
+                    {
+                        var fromNative = m.CoreLibHelperMethod("StringBuilderMarshalling", "FromNative");
+                        _b.Call(fromNative.Type, fromNative.Fn, [value, buf, L.ConstInt(L.I32, p.StringEncoding)]);
+                    });
+                    else cleanupNonArray.Add(() =>
+                    {
+                        var sbFree = m.CoreLibHelperMethod("StringBuilderMarshalling", "Free");
+                        _b.Call(sbFree.Type, sbFree.Fn, [buf]);
+                    });
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.SafeHandle:
+                {
+                    var addRef = m.SafeHandleMarshallingFn("AddRef");
+                    args.Add(_b.Call(addRef.Type, addRef.Fn, [value]));
+                    addRefed.Add(value);
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.HandleRef:
+                {
+                    var slot = _allocas.Alloca(L.Ptr, "hr.keepalive");
+                    var wrapper = _b.ExtractValue(value, 0);
+                    Native.LLVMSetVolatile(_b.Store(wrapper, slot), 1);
+                    keepAliveSlots.Add(slot);
+                    args.Add(_b.ExtractValue(value, 1));
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.Delegate:
+                {
+                    var getPtr = m.CoreLibHelperMethod("DelegateThunks", "GetPointerOrNull");
+                    var tbl = _b.Cast(LLVMOpcode.PtrToInt, m.ReverseThunkTable((INamedTypeSymbol)p.Type, null!), T.NativeInt);
+                    args.Add(_b.Cast(LLVMOpcode.IntToPtr, _b.Call(getPtr.Type, getPtr.Fn, [value, tbl]), L.Ptr));
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.UntypedDelegate:
+                {
+                    var getPtr = m.CoreLibHelperMethod("DelegateThunks", "GetPointerOrNullUntyped");
+                    args.Add(_b.Cast(LLVMOpcode.IntToPtr, _b.Call(getPtr.Type, getPtr.Fn, [value]), L.Ptr));
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.Array:
+                {
+                    var element = ((IArrayTypeSymbol)p.Type).ElementType;
+                    var data0 = ArrayElementAddress(value, element, L.ConstInt(L.I64, 0));
+                    args.Add(_b.Select(_b.ICmp(LLVMIntPredicate.EQ, value, LlvmContext.Null(L.Ptr)), LlvmContext.Null(L.Ptr), data0));
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.AnsiCharArray:
+                {
+                    var buf = CallRuntime("csrt_pinvoke_char_array_to_ansi", L.Ptr, [L.Ptr, L.I1], value, L.ConstInt(L.I1, p.HasIn ? 1 : 0));
+                    args.Add(buf);
+                    if (p.HasOut) cleanupNonArray.Add(() => CallRuntime("csrt_pinvoke_char_array_from_ansi", L.Void, [L.Ptr, L.Ptr], buf, value));
+                    cleanupNonArray.Add(() => CallRuntime("csrt_pinvoke_free", L.Void, [L.Ptr], buf));
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.StringArray:
+                {
+                    var origSlot = _allocas.Alloca(L.Ptr, "sa.orig");
+                    var toN = m.CoreLibHelperMethod("StringArrayMarshalling", "ToNative");
+                    var nArr = _b.Call(toN.Type, toN.Fn, [value, L.ConstInt(L.I32, p.StringEncoding), L.ConstInt(L.I8, p.HasIn ? 1 : 0), origSlot]);
+                    args.Add(nArr);
+                    cleanupNonArray.Add(() =>
+                    {
+                        var fromN = m.CoreLibHelperMethod("StringArrayMarshalling", "FromNative");
+                        _b.Call(fromN.Type, fromN.Fn, [value, nArr, _b.Load(L.Ptr, origSlot), L.ConstInt(L.I32, p.StringEncoding), L.ConstInt(L.I8, p.HasOut ? 1 : 0)]);
+                    });
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.StructArray:
+                {
+                    var nl = p.Layout!;
+                    var fns = m.GetStructMarshalFns(nl);
+                    var elemType = S(((IArrayTypeSymbol)p.Type).ElementType);
+                    var elemManagedSize = (long)T.Target.SizeOf(T.Storage(elemType));
+                    var nArrSlot = _allocas.Alloca(L.Ptr, "starr.nat");
+                    var origSlot = _allocas.Alloca(L.Ptr, "starr.orig");
+                    _b.Store(LlvmContext.Null(L.Ptr), nArrSlot);
+                    _b.Store(LlvmContext.Null(L.Ptr), origSlot);
+                    var nn = NewBlock("starr.nn");
+                    var dn = NewBlock("starr.dn");
+                    _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, value, LlvmContext.Null(L.Ptr)), nn, dn);
+                    _b.PositionAtEnd(nn);
+                    var len = _b.Load(L.I64, _b.StructGep(T.ArrayHeader(L.I8), value, 1));
+                    var bufBytes = _b.BinOp(LLVMOpcode.Mul, len, L.ConstInt(L.I64, nl.Size));
+                    var allocFn = m.CoreLibHelperMethod("Libc", "Alloc");
+                    var nBuf = _b.Call(allocFn.Type, allocFn.Fn, [_b.Select(_b.ICmp(LLVMIntPredicate.SGT, bufBytes, L.ConstInt(L.I64, 0)), bufBytes, L.ConstInt(L.I64, 1))]);
+                    _b.Store(nBuf, nArrSlot);
+                    LLVMValueRef origBase = LlvmContext.Null(L.Ptr);
+                    if (nl.StringSlotCount > 0)
+                    {
+                        var callocFn = m.CoreLibHelperMethod("Libc", "calloc");
+                        var origCount = _b.BinOp(LLVMOpcode.Mul, len, L.ConstInt(L.I64, nl.StringSlotCount));
+                        origBase = _b.Call(callocFn.Type, callocFn.Fn, [_b.Select(_b.ICmp(LLVMIntPredicate.SGT, origCount, L.ConstInt(L.I64, 0)), origCount, L.ConstInt(L.I64, 1)), L.ConstInt(L.I64, (long)T.PointerSize)]);
+                        _b.Store(origBase, origSlot);
+                    }
+                    if (p.HasIn)
+                    {
+                        EmitCountedLoop(len, idx =>
+                        {
+                            var mElem = ArrayElementAddress(value, elemType, idx);
+                            var nElem = _b.Gep(L.I8, nBuf, [_b.BinOp(LLVMOpcode.Mul, idx, L.ConstInt(L.I64, nl.Size))]);
+                            var oElem = nl.StringSlotCount == 0 ? LlvmContext.Null(L.Ptr)
+                                : _b.InBoundsGep(L.Ptr, origBase, [_b.BinOp(LLVMOpcode.Mul, idx, L.ConstInt(L.I64, nl.StringSlotCount))]);
+                            _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr, L.Ptr, L.I8]), fns.ToNative, [mElem, nElem, oElem, L.ConstInt(L.I8, 1)]);
+                        });
+                    }
+                    else MemSet(nBuf, bufBytes);
+                    _b.Br(dn);
+                    _b.PositionAtEnd(dn);
+                    var nArr = _b.Load(L.Ptr, nArrSlot);
+                    args.Add(nArr);
+                    cleanupNonArray.Add(() =>
+                    {
+                        var cNn = NewBlock("starr.cnn");
+                        var cDn = NewBlock("starr.cdn");
+                        _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, nArr, LlvmContext.Null(L.Ptr)), cNn, cDn);
+                        _b.PositionAtEnd(cNn);
+                        var cLen = _b.Load(L.I64, _b.StructGep(T.ArrayHeader(L.I8), value, 1));
+                        var oBase = _b.Load(L.Ptr, origSlot);
+                        if (p.HasOut || !fns.Destroy.IsNull)
+                        {
+                            EmitCountedLoop(cLen, idx =>
+                            {
+                                var mElem = ArrayElementAddress(value, elemType, idx);
+                                var nElem = _b.Gep(L.I8, nArr, [_b.BinOp(LLVMOpcode.Mul, idx, L.ConstInt(L.I64, nl.Size))]);
+                                var oElem = nl.StringSlotCount == 0 ? LlvmContext.Null(L.Ptr)
+                                    : _b.InBoundsGep(L.Ptr, oBase, [_b.BinOp(LLVMOpcode.Mul, idx, L.ConstInt(L.I64, nl.StringSlotCount))]);
+                                if (p.HasOut)
+                                    _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr, L.Ptr, L.I8]), fns.FromNative, [nElem, mElem, oElem, L.ConstInt(L.I8, 1)]);
+                                else
+                                    _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr]), fns.Destroy, [nElem, oElem]);
+                            });
+                        }
+                        if (nl.StringSlotCount > 0) CallRuntime("csrt_pinvoke_free", L.Void, [L.Ptr], oBase);
+                        CallRuntime("csrt_pinvoke_free", L.Void, [L.Ptr], nArr);
+                        _b.Br(cDn);
+                        _b.PositionAtEnd(cDn);
+                    });
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.Struct:
+                case ModuleCodeGen.ParamKind.StructByVal:
+                {
+                    if (p.Layout is null)
+                    {
+                        if (p.Kind == ModuleCodeGen.ParamKind.Struct)
+                        {
+                            var coerced = m.CoercedStruct(p.NativeTypes);
+                            var slotType = m.LargerOf(p.StructType, coerced);
+                            var slot = _allocas.Alloca(slotType, "abi");
+                            if (T.Target.SizeOf(slotType) > T.Target.SizeOf(p.StructType)) _b.Store(LlvmContext.Null(slotType), slot);
+                            _b.Store(value, slot);
+                            for (var k = 0; k < p.NativeTypes.Length; k++)
+                                args.Add(_b.Load(p.NativeTypes[k], _b.StructGep(coerced, slot, (uint)k)));
+                        }
+                        else
+                        {
+                            var slot = _allocas.Alloca(p.StructType, "byval");
+                            _b.Store(value, slot);
+                            args.Add(slot);
+                        }
+                    }
+                    else
+                    {
+                        var nl = p.Layout;
+                        var fns = m.GetStructMarshalFns(nl);
+                        var mSlot = Spill(value);
+                        if (p.Kind == ModuleCodeGen.ParamKind.Struct)
+                        {
+                            var coerced = m.CoercedStruct(p.NativeTypes);
+                            var slotType = m.LargerOf(p.StructType, coerced);
+                            var slot = _allocas.Alloca(slotType, "abi");
+                            if (T.Target.SizeOf(slotType) > T.Target.SizeOf(p.StructType)) _b.Store(LlvmContext.Null(slotType), slot);
+                            _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr, L.Ptr, L.I8]), fns.ToNative, [mSlot, slot, LlvmContext.Null(L.Ptr), L.ConstInt(L.I8, 1)]);
+                            for (var k = 0; k < p.NativeTypes.Length; k++)
+                                args.Add(_b.Load(p.NativeTypes[k], _b.StructGep(coerced, slot, (uint)k)));
+                            if (!fns.Destroy.IsNull)
+                                cleanupNonArray.Add(() => _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr]), fns.Destroy, [slot, LlvmContext.Null(L.Ptr)]));
+                        }
+                        else
+                        {
+                            var bufType = LlvmContext.Array(L.I8, (uint)Math.Max(1, nl.Size));
+                            var nBuf = _allocas.Alloca(bufType, "byval");
+                            Native.LLVMSetAlignment(nBuf, (uint)Math.Max(nl.Align, (int)T.PointerSize));
+                            _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr, L.Ptr, L.I8]), fns.ToNative, [mSlot, nBuf, LlvmContext.Null(L.Ptr), L.ConstInt(L.I8, 1)]);
+                            args.Add(nBuf);
+                            if (!fns.Destroy.IsNull)
+                                cleanupNonArray.Add(() => _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr]), fns.Destroy, [nBuf, LlvmContext.Null(L.Ptr)]));
+                        }
+                    }
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.ClassPtr:
+                {
+                    var nl = p.Layout!;
+                    var fns = m.GetStructMarshalFns(nl);
+                    var nSlot = _allocas.Alloca(L.Ptr, "cls.ptr");
+                    var nBuf = _allocas.Alloca(LlvmContext.Array(L.I8, (uint)Math.Max(1, nl.Size)), "cls.buf");
+                    Native.LLVMSetAlignment(nBuf, (uint)Math.Max(nl.Align, (int)T.PointerSize));
+                    LLVMValueRef origStrings = LlvmContext.Null(L.Ptr);
+                    if (nl.StringSlotCount > 0)
+                    {
+                        origStrings = _allocas.Alloca(LlvmContext.Array(L.Ptr, (uint)nl.StringSlotCount), "cls.orig");
+                        MemSet(origStrings, L.ConstInt(L.I64, (long)nl.StringSlotCount * (long)T.PointerSize));
+                    }
+                    _b.Store(LlvmContext.Null(L.Ptr), nSlot);
+                    var nn = NewBlock("cls.nn");
+                    var dn = NewBlock("cls.dn");
+                    _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, value, LlvmContext.Null(L.Ptr)), nn, dn);
+                    _b.PositionAtEnd(nn);
+                    _b.Store(nBuf, nSlot);
+                    if (p.HasIn)
+                        _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr, L.Ptr, L.I8]), fns.ToNative, [value, nBuf, origStrings, L.ConstInt(L.I8, 1)]);
+                    else
+                        MemSet(nBuf, L.ConstInt(L.I64, nl.Size));
+                    _b.Br(dn);
+                    _b.PositionAtEnd(dn);
+                    args.Add(_b.Load(L.Ptr, nSlot));
+                    cleanupNonArray.Add(() =>
+                    {
+                        var cNn = NewBlock("cls.cnn");
+                        var cDn = NewBlock("cls.cdn");
+                        _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, value, LlvmContext.Null(L.Ptr)), cNn, cDn);
+                        _b.PositionAtEnd(cNn);
+                        if (p.HasOut)
+                            _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr, L.Ptr, L.I8]), fns.FromNative, [nBuf, value, origStrings, L.ConstInt(L.I8, 1)]);
+                        else if (!fns.Destroy.IsNull)
+                            _b.Call(L.FunctionType(L.Void, [L.Ptr, L.Ptr]), fns.Destroy, [nBuf, origStrings]);
+                        _b.Br(cDn);
+                        _b.PositionAtEnd(cDn);
+                    });
+                    break;
+                }
+                case ModuleCodeGen.ParamKind.AsAny:
+                {
+                    var stateBuf = _allocas.Alloca(LlvmContext.Array(T.NativeInt, 5), "asany");
+                    var toNat = m.CoreLibHelperMethod("AsAnyMarshalling", "ToNative");
+                    var headPtr = _b.Load(L.Ptr, m.RuntimeMarshalHead());
+                    var ptr = _b.Call(toNat.Type, toNat.Fn, [value, L.ConstInt(L.I32, p.StringEncoding), L.ConstInt(L.I8, p.HasIn ? 1 : 0), headPtr, stateBuf]);
+                    args.Add(ptr);
+                    cleanupNonArray.Add(() =>
+                    {
+                        var fromNat = m.CoreLibHelperMethod("AsAnyMarshalling", "FromNative");
+                        _b.Call(fromNat.Type, fromNat.Fn, [stateBuf, value, L.ConstInt(L.I32, p.StringEncoding), L.ConstInt(L.I8, p.HasOut ? 1 : 0)]);
+                    });
+                    break;
+                }
+            }
+        }
+
+        LLVMValueRef retvalSlot = default;
+        LLVMTypeRef retvalStorage = default;
+        if (!preserveSig && !method.ReturnsVoid)
+        {
+            retvalStorage = retKind switch
+            {
+                ModuleCodeGen.ParamKind.Bool or ModuleCodeGen.ParamKind.Char or ModuleCodeGen.ParamKind.String
+                    or ModuleCodeGen.ParamKind.SafeHandle or ModuleCodeGen.ParamKind.Delegate or ModuleCodeGen.ParamKind.ByRef => nativeRet,
+                ModuleCodeGen.ParamKind.Struct or ModuleCodeGen.ParamKind.StructByVal => retStruct,
+                _ => T.Value(S(method.ReturnType)),
+            };
+            retvalSlot = _allocas.Alloca(retvalStorage, "retval");
+            _b.Store(LlvmContext.Null(retvalStorage), retvalSlot);
+            args.Add(retvalSlot);
+        }
+
+        // ---- call ----
+        var callee = m.ResolvePInvokeTarget(method, library, entry, direct, swiftThunk is not null, directNative, nativeType, _b, _fn.Fn, m.NextPInvokeId());
+        var msgSendKind = Types.Target.IsDarwin ? ModuleCodeGen.ObjcMessageSendKind(library, entry) : -1;
+        if (msgSendKind >= 0)
+            callee = CallRuntime("csrt_objc_msgsend_select", L.Ptr, [L.I32, L.Ptr], L.ConstInt(L.I32, msgSendKind), callee);
+        if (data.SetLastError)
+            CallRuntime("csrt_pinvoke_clear_errno", L.Void, []);
+
+        LLVMValueRef result;
+        if (swiftThunk is { } thunk)
+        {
+            result = _b.Call(thunk.Type, thunk.Fn, direct ? [.. args] : [callee, .. args]);
+        }
+        else
+        {
+            result = _b.Call(nativeType, callee, [.. args]);
+            foreach (var (index, attribute) in nativeAttributes) Native.LLVMAddCallSiteAttribute(result, index, attribute);
+        }
+
+        if (data.SetLastError) CallRuntime("csrt_pinvoke_save_errno", L.Void, []);
+        foreach (var keepSlot in keepAliveSlots) Native.LLVMSetVolatile(_b.Load(L.Ptr, keepSlot), 1);
+        foreach (var temp in mallocTemps) CallRuntime("csrt_pinvoke_free", L.Void, [L.Ptr], temp);
+        foreach (var handle in addRefed)
+        {
+            var rel = m.SafeHandleMarshallingFn("Release");
+            _b.Call(rel.Type, rel.Fn, [handle]);
+        }
+        foreach (var action in cleanupNonArray) action();
+        foreach (var action in cleanupSizeParamArrays) action();
+        if (msgSendKind >= 0) CallRuntime("csrt_objc_throw_pending", L.Void, []);
+
+        if (!preserveSig)
+        {
+            var failHr = NewBlock("hr.fail");
+            var okHr = NewBlock("hr.ok");
+            _b.CondBr(_b.ICmp(LLVMIntPredicate.SLT, result, L.ConstInt(L.I32, 0)), failHr, okHr);
+            _b.PositionAtEnd(failHr);
+            CallCoreLib("MarshalImpl", "ThrowExceptionForHR", result);
+            _b.Unreachable();
+            _b.PositionAtEnd(okHr);
+            if (method.ReturnsVoid) { _b.RetVoid(); return; }
+            result = _b.Load(retvalStorage, retvalSlot);
+            sret = false; // retvalSlot already holds final nativeRet / retStruct directly
+        }
+
+        switch (retKind)
+        {
+            case ModuleCodeGen.ParamKind.Direct when method.ReturnsVoid:
+                _b.RetVoid();
+                break;
+            case ModuleCodeGen.ParamKind.Direct or ModuleCodeGen.ParamKind.ByRef:
+                _b.Ret(result);
+                break;
+            case ModuleCodeGen.ParamKind.Bool:
+                _b.Ret(_b.ICmp(LLVMIntPredicate.NE, result, L.ConstInt(nativeRet, 0)));
+                break;
+            case ModuleCodeGen.ParamKind.Char:
+                _b.Ret(retUnicode ? result : _b.Cast(LLVMOpcode.ZExt, result, L.I16));
+                break;
+            case ModuleCodeGen.ParamKind.String:
+                _b.Ret(CallRuntime("csrt_pinvoke_string_from_native", L.Ptr, [L.Ptr, L.I32, L.I1], result, L.ConstInt(L.I32, retStrEncoding), L.True));
+                break;
+            case ModuleCodeGen.ParamKind.SafeHandle:
+                _b.Ret(CreateSafeHandleWrapper(m, (INamedTypeSymbol)S(method.ReturnType), result, method));
+                break;
+            case ModuleCodeGen.ParamKind.Delegate:
+            {
+                var dType = (INamedTypeSymbol)S(method.ReturnType);
+                var thunksCls = m.Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".DelegateThunks")!;
+                var fromPtr = thunksCls.GetMembers("FromPointerOrNull").OfType<IMethodSymbol>().Single().Construct(dType);
+                _b.Ret(DirectCall(fromPtr, [_b.Cast(LLVMOpcode.PtrToInt, result, T.NativeInt)]));
+                break;
+            }
+            case ModuleCodeGen.ParamKind.Struct:
+            {
+                if (!preserveSig) { _b.Ret(result); break; }
+                var slot = _allocas.Alloca(m.LargerOf(retStruct, nativeRet), "ret");
+                _b.Store(result, slot);
+                _b.Ret(_b.Load(retStruct, slot));
+                break;
+            }
+            case ModuleCodeGen.ParamKind.StructByVal:
+                _b.Ret(preserveSig ? _b.Load(retStruct, sretSlot) : result);
+                break;
+            default:
+                throw CompileError.Unsupported($"P/Invoke return type '{method.ReturnType}'", method);
+        }
+    }
+
+    private LLVMValueRef CreateSafeHandleWrapper(ModuleCodeGen m, INamedTypeSymbol shType, LLVMValueRef nativeHandle, IMethodSymbol at)
+    {
+        var ctor = shType.InstanceConstructors.FirstOrDefault(c => c.Parameters.IsEmpty)
+            ?? throw CompileError.Unsupported($"P/Invoke SafeHandle type '{shType}' without a parameterless constructor", at);
+        var shLayout = m.GetLayout(shType);
+        var instance = Allocate(shLayout.MethodTable, L.ConstInt(L.I64, (long)shLayout.InstanceSize));
+        DirectCall(ctor, [instance]);
+        var setHnd = m.SafeHandleMarshallingFn("SetHandle");
+        _b.Call(setHnd.Type, setHnd.Fn, [instance, nativeHandle]);
+        return instance;
+    }
 }
