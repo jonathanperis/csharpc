@@ -61,6 +61,8 @@ class Program
         Console.WriteLine($"{f1()}|{f2()}|eq={f1.Equals(f2)}");
     }
 
+    static Func<string, IFormatProvider?, T> BindParse<T>() where T : IParsable<T> => T.Parse;
+
     static void Main()
     {
         ITransformer t1 = new UpperTransformer();
@@ -84,5 +86,6 @@ class Program
 
         CallStaticProvider<AlphaProvider>();
         CallStaticProvider<BetaProvider>();
+        Console.WriteLine(BindParse<int>()("123", System.Globalization.CultureInfo.InvariantCulture));
     }
 }

@@ -202,9 +202,20 @@ public sealed partial class FunctionCodeGen
                 else (fn, described) = (_m.GetFunction(S(group.Method)).Fn, S(group.Method));
                 break;
             case IMethodReferenceOperation { Method.IsStatic: true } group
-                when ResolveStaticInterfaceMember(S(group.Method), group.ConstrainedToType) is { } staticImpl && _m.IsUserMethod(staticImpl):
+                when ResolveStaticInterfaceMember(S(group.Method), group.ConstrainedToType) is { } staticImpl:
                 target = LlvmContext.Null(L.Ptr);
-                (fn, described) = (_m.StaticThunk(staticImpl), staticImpl);
+                if (_m.IsUserMethod(staticImpl))
+                {
+                    if (_m.IsCanonDependentMethod(staticImpl)) fn = LoadSharedHandle(SharedHandle.DelegateStaticThunk, _m.CoreLib.Map(staticImpl));
+                    else (fn, described) = (_m.StaticThunk(staticImpl), staticImpl);
+                }
+                else if (LibraryDelegateTarget(staticImpl))
+                {
+                    fn = _m.LibraryDelegateThunk(staticImpl, isVirtual: false, creation.Syntax);
+                    described = staticImpl;
+                }
+                else
+                    throw CompileError.Unsupported($"delegate to library method '{staticImpl}'", creation);
                 break;
             case IMethodReferenceOperation { Method.IsStatic: true } group when _m.IsUserMethod(S(group.Method)):
                 target = LlvmContext.Null(L.Ptr);
@@ -256,16 +267,31 @@ public sealed partial class FunctionCodeGen
             case IMethodReferenceOperation group when LibraryDelegateTarget(Substitution.Apply(group.Method)):
             {
                 var method = Substitution.Apply(group.Method); // the library member itself: an instance shadow is a static corelib method
+                var constrainedTo = group.ConstrainedToType is { } ct ? Substitution.Apply(ct) : null;
                 if (method.IsStatic) target = LlvmContext.Null(L.Ptr);
                 else
                 {
                     target = EmitValue(group.Instance!);
                     if (group.Instance is not IInstanceReferenceOperation) DelegateTargetCheck(target);
                 }
-                fn = _m.LibraryDelegateThunk(method, group.IsVirtual, creation.Syntax);
-                if (!group.IsVirtual || method.IsStatic || !(method.IsVirtual || method.IsAbstract || method.IsOverride)) described = method;
+                fn = _m.LibraryDelegateThunk(method, group.IsVirtual, creation.Syntax, constrainedTo);
+                if (!group.IsVirtual || method.IsStatic || !(method.IsVirtual || method.IsAbstract || method.IsOverride))
+                {
+                    described = method;
+                    if (method.IsStatic && constrainedTo is INamedTypeSymbol concrete
+                        && concrete.FindImplementationForInterfaceMember(method.IsGenericMethod ? method.ConstructedFrom : method) is IMethodSymbol impl)
+                        described = method.IsGenericMethod && impl.IsGenericMethod && SymbolEqualityComparer.Default.Equals(impl, impl.ConstructedFrom)
+                            ? impl.Construct([.. method.TypeArguments]) : impl;
+                }
                 break;
             }
+            case IMethodReferenceOperation { Method.IsStatic: true, ConstrainedToType: not null } group
+                when (HostedBuiltinMember(S(group.Method), group.ConstrainedToType) ?? HostedDefaultInterfaceMember(S(group.Method))) is { } hostedImpl
+                    && _m.IsUserMethod(hostedImpl):
+                target = LlvmContext.Null(L.Ptr);
+                if (_m.IsCanonDependentMethod(hostedImpl)) fn = LoadSharedHandle(SharedHandle.DelegateStaticThunk, _m.CoreLib.Map(hostedImpl));
+                else (fn, described) = (_m.StaticThunk(hostedImpl), hostedImpl);
+                break;
             case IMethodReferenceOperation group:
                 throw CompileError.Unsupported($"delegate to library method '{group.Method}'", creation);
             default:
@@ -330,14 +356,14 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     internal bool InLibraryDelegateThunk { get; private set; }
 
-    internal void EmitLibraryDelegateThunk(IMethodSymbol method, bool isVirtual, SyntaxNode syntax)
+    internal void EmitLibraryDelegateThunk(IMethodSymbol method, bool isVirtual, SyntaxNode syntax, ITypeSymbol? constrainedTo = null)
     {
         InLibraryDelegateThunk = true;
         var instance = method.IsStatic ? null
             : new IlValueOperation(syntax, method.ContainingType, () => _fn.Fn.Param(0), nonNull: true);
         var arguments = method.Parameters.Select((p, i) => (IArgumentOperation)new IlArgumentOperation(syntax, p,
             new IlValueOperation(syntax, p.Type, () => _fn.Fn.Param((uint)(i + 1))))).ToImmutableArray();
-        var invocation = new IlInvocationOperation(syntax, method, instance, isVirtual && !method.IsStatic, arguments, null);
+        var invocation = new IlInvocationOperation(syntax, method, instance, isVirtual && !method.IsStatic, arguments, constrainedTo);
         var result = EmitValue(invocation);
         if (method.ReturnsVoid) _b.RetVoid();
         else _b.Ret(ToStorageIfNeeded(result, method.ReturnType));

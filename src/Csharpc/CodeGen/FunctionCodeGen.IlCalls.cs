@@ -596,7 +596,7 @@ public sealed partial class FunctionCodeGen
             }
         }
         else instance = IlOperand(target, target.Type is { } t && S(t).IsReferenceType ? t : method.ContainingType);
-        var reference = new IlMethodReferenceOperation(il.Syntax, method, instance, isVirtual: pointer.Target is not null);
+        var reference = new IlMethodReferenceOperation(il.Syntax, method, instance, isVirtual: pointer.Target is not null, constrainedTo: pointer.ConstrainedTo);
         return new IlEntry(IlKind.Ref, EmitValue(new IlDelegateCreationOperation(il.Syntax, delegateType, reference)), delegateType) { NonNull = true };
     }
 

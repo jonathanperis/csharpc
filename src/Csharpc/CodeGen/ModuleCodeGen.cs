@@ -1020,19 +1020,20 @@ public sealed partial class ModuleCodeGen
     /// Adapts a static method to the delegate convention fn(target, args...): the thunk ignores target.
     /// </summary>
     /// <summary>A delegate entry point (ptr target, args...) for a library method (FunctionCodeGen.EmitLibraryDelegateThunk).</summary>
-    public LLVMValueRef LibraryDelegateThunk(IMethodSymbol method, bool isVirtual, SyntaxNode syntax)
+    public LLVMValueRef LibraryDelegateThunk(IMethodSymbol method, bool isVirtual, SyntaxNode syntax, ITypeSymbol? constrainedTo = null)
     {
-        if (IsCanonDependentMethod(method))
+        if (IsCanonDependentMethod(method) || (constrainedTo is not null && IsCanonDependent(constrainedTo)))
             throw new CompileError("CSLLVM0004", $"internal error: library delegate thunk requested for canonical method '{method}'", null);
-        var key = "libthunk:" + (isVirtual ? "v:" : "") + Mangler.Method(method);
+        var constraintSuffix = constrainedTo is not null ? "$c_" + Mangler.Type(constrainedTo) : "";
+        var key = "libthunk:" + (isVirtual ? "v:" : "") + Mangler.Method(method) + constraintSuffix;
         if (_globals.TryGetValue(key, out var existing)) return existing;
         List<LLVMTypeRef> parameters = [Llvm.Ptr];
         foreach (var p in method.Parameters) parameters.Add(Types.Value(p.Type));
         var type = Llvm.FunctionType(Types.Value(method.ReturnType), [.. parameters]);
-        var thunk = Module.AddFunction(Mangler.Method(method) + (isVirtual ? "$vdelegate" : "$delegate"), type);
+        var thunk = Module.AddFunction(Mangler.Method(method) + constraintSuffix + (isVirtual ? "$vdelegate" : "$delegate"), type);
         Native.LLVMSetLinkage(thunk, LLVMLinkage.Internal);
         _globals[key] = thunk;
-        new FunctionCodeGen(this, null, new LoweredFunction(thunk, type)).EmitLibraryDelegateThunk(method, isVirtual, syntax);
+        new FunctionCodeGen(this, null, new LoweredFunction(thunk, type)).EmitLibraryDelegateThunk(method, isVirtual, syntax, constrainedTo);
         return thunk;
     }
 

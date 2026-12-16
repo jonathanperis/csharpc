@@ -126,12 +126,12 @@ internal sealed class IlArrayElementReferenceOperation(SyntaxNode syntax, ITypeS
     public ImmutableArray<IOperation> Indices { get; } = [index];
 }
 
-internal sealed class IlMethodReferenceOperation(SyntaxNode syntax, IMethodSymbol method, IOperation? instance, bool isVirtual)
+internal sealed class IlMethodReferenceOperation(SyntaxNode syntax, IMethodSymbol method, IOperation? instance, bool isVirtual, ITypeSymbol? constrainedTo = null)
     : IlOperation(syntax, null), IMethodReferenceOperation
 {
     public override OperationKind Kind => OperationKind.MethodReference;
     public IMethodSymbol Method { get; } = method;
-    public ITypeSymbol? ConstrainedToType => null;
+    public ITypeSymbol? ConstrainedToType { get; } = constrainedTo;
     public bool IsVirtual { get; } = isVirtual;
     public IOperation? Instance { get; } = instance;
     public ISymbol Member => Method;

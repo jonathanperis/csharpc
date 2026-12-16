@@ -26,6 +26,7 @@ internal sealed record IlEntryExtras
     public ISymbol? Symbol { get; init; }         // MethodPtr: the method; Token: the type/field
     /// <summary>Canonical generic type carried solely for typeof(C&lt;T&gt;).TypeHandle -> RuntimeHelpers.RunClassConstructor in shared IL.</summary>
     public INamedTypeSymbol? CanonClassInitType { get; init; }
+    public ITypeSymbol? ConstrainedTo { get; init; } // constrained. T + ldftn when not resolved directly
     public IlEntry? Target { get; init; }         // ldvirtftn: the receiver
     /// <summary>The local a System.Type value was loaded from: the `typeof`s stored into it count for reflection (FunctionCodeGen.TypeofLocals.cs).</summary>
     public int? FromLocal { get; init; }
@@ -86,6 +87,11 @@ internal record struct IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Typ
     {
         readonly get => _extras?.CanonClassInitType;
         init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { CanonClassInitType = value } : _extras with { CanonClassInitType = value }; }
+    }
+    public ITypeSymbol? ConstrainedTo
+    {
+        readonly get => _extras?.ConstrainedTo;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { ConstrainedTo = value } : _extras with { ConstrainedTo = value }; }
     }
     public IlEntry? Target
     {

@@ -52,6 +52,50 @@ win_path() {
 }
 export -f win_path
 
+TIMEOUT_BIN=""
+command -v timeout > /dev/null 2>&1 && TIMEOUT_BIN=timeout
+[[ -z "$TIMEOUT_BIN" ]] && command -v gtimeout > /dev/null 2>&1 && TIMEOUT_BIN=gtimeout
+export TIMEOUT_BIN
+
+now_ms() {
+  python3 -I -c 'import time; print(time.monotonic_ns() // 1_000_000)'
+}
+export -f now_ms
+
+run_timeout() { # kill_after secs cmd...
+  local k="$1" secs="$2"; shift 2
+  if [[ -n "${TIMEOUT_BIN:-}" ]]; then
+    "$TIMEOUT_BIN" -k "$k" "$secs" "$@"
+    return $?
+  fi
+  python3 -I -c '
+import os, signal, subprocess, sys
+k, secs, cmd = float(sys.argv[1]), float(sys.argv[2]), sys.argv[3:]
+has_killpg = hasattr(os, "killpg")
+p = subprocess.Popen(cmd, start_new_session=has_killpg)
+try:
+    rc = p.wait(timeout=secs)
+    sys.exit(128 - rc if rc < 0 else rc)
+except subprocess.TimeoutExpired:
+    try:
+        if has_killpg:
+            os.killpg(p.pid, signal.SIGTERM)
+        else:
+            p.terminate()
+        p.wait(timeout=k)
+    except subprocess.TimeoutExpired:
+        if has_killpg:
+            os.killpg(p.pid, signal.SIGKILL)
+        else:
+            p.kill()
+        p.wait()
+    except OSError:
+        pass
+    sys.exit(124)
+' "$k" "$secs" "$@"
+}
+export -f run_timeout
+
 export CSHARPC_DLL="$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll"
 export TARGETS="$ROOT/src/Csharpc.Sdk/build/Csharpc.PublishAot.targets"
 export CSHARPC_DLL_MSBUILD="$(win_path "$CSHARPC_DLL")"
@@ -91,7 +135,7 @@ one() {
       TZ=UTC LANG=C.UTF-8 \
       LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
       DYLD_LIBRARY_PATH="$dir${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
-      timeout -k 5 "$T_RUN" "$bin" > "$out" 2> "$err" < /dev/null
+      run_timeout 5 "$T_RUN" "$bin" > "$out" 2> "$err" < /dev/null
     )
   }
 
@@ -99,13 +143,13 @@ one() {
   cp -r "$repro_dir" "$L/aot-src"
   mkdir -p "$L/aot-out"
   local aot_start aot_end aot_pc
-  aot_start=$(date +%s%N)
-  timeout -k 10 "$T_AOT_PUBLISH" "$DOTNET" publish "$L/aot-src/$proj_file" \
+  aot_start=$(now_ms)
+  run_timeout 10 "$T_AOT_PUBLISH" "$DOTNET" publish "$L/aot-src/$proj_file" \
     -c Release -r "$AOT_RID" -p:PublishAot=true -nologo \
     -o "$(win_path "$L/aot-out")" > "$L/aot-publish.log" 2>&1
   aot_pc=$?
-  aot_end=$(date +%s%N)
-  AOT_MS=$(( (aot_end - aot_start) / 1000000 ))
+  aot_end=$(now_ms)
+  AOT_MS=$(( aot_end - aot_start ))
 
   if [[ $aot_pc != 0 ]]; then
     AOT_CAT="NATIVEAOT-UNSUPPORTED"
@@ -145,16 +189,16 @@ one() {
   cp -r "$repro_dir" "$L/cc-src"
   mkdir -p "$L/cc-out"
   local cc_start cc_end cc_pc
-  cc_start=$(date +%s%N)
-  timeout -k 10 "$T_CC_PUBLISH" "$DOTNET" publish "$L/cc-src/$proj_file" \
+  cc_start=$(now_ms)
+  run_timeout 10 "$T_CC_PUBLISH" "$DOTNET" publish "$L/cc-src/$proj_file" \
     -c Release -r "$AOT_RID" -p:PublishAot=true -nologo \
     -p:IlcToolsPath="$NONEXISTENT_ILC" \
     -p:CustomAfterMicrosoftCommonTargets="$TARGETS_MSBUILD" \
     -p:CsharpcCompilerPath="$CSHARPC_DLL_MSBUILD" \
     -o "$(win_path "$L/cc-out")" > "$L/csharpc.log" 2>&1
   cc_pc=$?
-  cc_end=$(date +%s%N)
-  CC_MS=$(( (cc_end - cc_start) / 1000000 ))
+  cc_end=$(now_ms)
+  CC_MS=$(( cc_end - cc_start ))
 
   local cc_bin="$L/cc-out/$bin_name"
   [[ -x "$cc_bin" ]] || cc_bin="$cc_bin.exe"
