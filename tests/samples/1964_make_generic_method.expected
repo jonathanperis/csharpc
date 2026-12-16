@@ -1,0 +1,22 @@
+direct=alpha
+def: isGen=True isDef=True contains=True
+closed: isGen=True isDef=False contains=False
+closed.Invoke=beta
+args=Beta
+sameDef=True
+sameClosed=True
+subMethod=impl
+diamondFixed=fixed
+subType=gen:impl
+echoInt=Int32:42
+echoStr=String:hi
+echoList=List`1:System.Collections.Generic.List`1[System.Int32]
+echoSb=StringBuilder:sb
+instEcho=inst:Int32:7
+pair=Int32/String:10:ok
+promotedType=KeyValuePair`2
+null-arr: ERR ArgumentNullException: Value cannot be null. (Parameter 'methodInstantiation')
+null-elem: ERR ArgumentNullException: Value cannot be null.
+arity: ERR ArgumentException: The type or method has 1 generic parameter(s), but 2 generic argument(s) were provided. A generic argument must be provided for each generic parameter.
+non-gen-make: ERR InvalidOperationException: Void NonGeneric() is not a GenericMethodDefinition. MakeGenericMethod may only be called on a method for which MethodBase.IsGenericMethodDefinition is true.
+non-gen-def: ERR InvalidOperationException: Operation is not valid due to the current state of the object.

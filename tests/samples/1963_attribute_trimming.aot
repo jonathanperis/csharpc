@@ -1,0 +1,1 @@
+NativeAOT keeps custom attribute classes applied to compiled types while trimming attribute classes applied only to methods when method attributes are not queried; the JIT keeps both

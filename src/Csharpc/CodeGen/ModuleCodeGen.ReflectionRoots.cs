@@ -34,6 +34,7 @@ public sealed partial class ModuleCodeGen
     internal bool IsSpeculativeInstance(IMethodSymbol method) => method.ContainingType is { } type && _speculativeInstances.Contains(type);
     private readonly HashSet<ITypeSymbol> _reflectionKept = new(SymbolEqualityComparer.Default);
     private readonly List<ITypeSymbol> _programInstantiated = [];
+    private readonly HashSet<ITypeSymbol> _programInstantiatedSet = new(SymbolEqualityComparer.Default);
     private int _rootedRootsScanned, _rootedDefinitionsScanned, _programInstantiatedScanned, _constraintDefinitionsScanned;
     private bool _objectRooted;
 
@@ -53,6 +54,7 @@ public sealed partial class ModuleCodeGen
         // (what a JSON source generator's code builds) and the program's own generics are not values to serialize.
         if (type is INamedTypeSymbol named && (IsProgramOrPackageType(named) || CoreLib.TryMap(named) is null)) return;
         _programInstantiated.Add(type);
+        _programInstantiatedSet.Add(RealType(type));
     }
 
     internal void KeepReflectionType(ITypeSymbol type)

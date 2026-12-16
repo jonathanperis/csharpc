@@ -45,11 +45,35 @@ public sealed partial class ModuleCodeGen
     // Open generic registrations: service definition -> implementation definitions (with what they keep).
     private readonly Dictionary<INamedTypeSymbol, List<(INamedTypeSymbol Implementation, int Kinds)>> _openGenericPairs = new(SymbolEqualityComparer.Default);
     private int _closedServicesScanned;
-    private LLVMValueRef _reflectionTable, _delegateMethodTable, _virtualDelegateMethodTable, _delegateSignatureTable, _defaultMemberTable;
+    private LLVMValueRef _reflectionTable, _delegateMethodTable, _virtualDelegateMethodTable, _delegateSignatureTable, _defaultMemberTable, _interfaceMapTable, _genericMethodTable;
+    private int _interfaceMapsScanned, _valueTypeOpenScanned, _genericMethodTypesScanned, _genericMethodFunctionsScanned, _genericMethodProgramTypeOfsScanned, _genericMethodRootsScanned, _genericMethodInstantiatedScanned;
+    private readonly HashSet<(nint TargetMt, nint IfaceMt)> _interfaceMapSeen = [];
+    private readonly List<(LLVMValueRef TargetMt, LLVMValueRef IfaceMt, List<LLVMValueRef> IfaceMethods, List<LLVMValueRef> TargetMethods)> _interfaceMaps = [];
+    private readonly Dictionary<IMethodSymbol, (LLVMValueRef Global, MethodRecordData Record)> _deferredMethodGlobals = new(SymbolEqualityComparer.Default);
+    private readonly List<MethodRecordData> _valueTypeOpenRecords = [];
+    private readonly List<IMethodSymbol> _genericMethodDefinitions = [];
+    private readonly HashSet<IMethodSymbol> _genericMethodDefSeen = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> _genericMethodDefsClosed = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<(IMethodSymbol Def, IMethodSymbol Closed)> _genericMethodKeys = new(new GenericMethodKeyComparer());
+    private readonly List<(LLVMValueRef DefId, LLVMValueRef DefGlobal, List<LLVMValueRef> ArgMts, LLVMValueRef ClosedId, LLVMValueRef ClosedGlobal)> _genericMethods = [];
+    private readonly HashSet<ITypeSymbol> _programTypeOfs = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> _speculativeGenericMethods = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> _nonSpeculativeMethods = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, List<IMethodSymbol>> _speculativeCallees = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, List<ITypeSymbol>> _deferredSpeculativeTypeOfs = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, Dictionary<(string Name, int ParamCount, int GenCount), int>?> _frameworkInterfaceOrder = new(SymbolEqualityComparer.Default);
     // Delegate types the program names (typeof(D)): MethodInfo.CreateDelegate checks a method against their Invoke.
     private readonly HashSet<INamedTypeSymbol> _delegateSignatureTypes = new(SymbolEqualityComparer.Default);
     private readonly Queue<INamedTypeSymbol> _delegateSignatureQueue = new();
-    private readonly List<(LLVMValueRef Mt, LLVMValueRef Return, List<LLVMValueRef> Parameters)> _delegateSignatures = [];
+    private readonly List<(LLVMValueRef Mt, LLVMValueRef Return, List<LLVMValueRef> Parameters, uint ByRefMask)> _delegateSignatures = [];
+
+    private sealed class GenericMethodKeyComparer : IEqualityComparer<(IMethodSymbol Def, IMethodSymbol Closed)>
+    {
+        public bool Equals((IMethodSymbol Def, IMethodSymbol Closed) x, (IMethodSymbol Def, IMethodSymbol Closed) y) =>
+            SymbolEqualityComparer.Default.Equals(x.Def, y.Def) && SymbolEqualityComparer.Default.Equals(x.Closed, y.Closed);
+        public int GetHashCode((IMethodSymbol Def, IMethodSymbol Closed) obj) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Def), SymbolEqualityComparer.Default.GetHashCode(obj.Closed));
+    }
     private readonly Dictionary<IMethodSymbol, MethodRecordData> _methodRecords = new(SymbolEqualityComparer.Default);
     // By function name: an IL method that fails to compile is replaced by a stub of the same name (its old value is deleted).
     private readonly Dictionary<nint, (LLVMValueRef Fn, IMethodSymbol Method, bool SourceLambda, string Name)> _delegateCreations = [];
@@ -140,6 +164,22 @@ public sealed partial class ModuleCodeGen
         return _defaultMemberTable;
     }
 
+    /// <summary>Target/interface method mappings for Type.GetInterfaceMap (only programs that call it have one).</summary>
+    internal LLVMValueRef InterfaceMapTable()
+    {
+        if (_interfaceMapTable.IsNull)
+            _interfaceMapTable = Module.AddGlobal("csharpc.interfacemaps", TypeTableHeader, constant: true, linkage: LLVMLinkage.Private);
+        return _interfaceMapTable;
+    }
+
+    /// <summary>Generic method instantiations behind MethodInfo.MakeGenericMethod (only programs that call it have one).</summary>
+    internal LLVMValueRef GenericMethodTable()
+    {
+        if (_genericMethodTable.IsNull)
+            _genericMethodTable = Module.AddGlobal("csharpc.genericmethods", TypeTableHeader, constant: true, linkage: LLVMLinkage.Private);
+        return _genericMethodTable;
+    }
+
     internal LLVMValueRef DelegateSignatureTable()
     {
         if (_delegateSignatureTable.IsNull)
@@ -162,13 +202,17 @@ public sealed partial class ModuleCodeGen
         {
             any = true;
             var invoke = type.DelegateInvokeMethod!;
-            if (invoke.Parameters.Any(p => p.RefKind != RefKind.None || p.Type is IPointerTypeSymbol or IFunctionPointerTypeSymbol || p.Type.IsRefLikeType)
+            if (invoke.Parameters.Length > 31
+                || invoke.Parameters.Any(p => p.Type is IPointerTypeSymbol or IFunctionPointerTypeSymbol || p.Type.IsRefLikeType)
                 || invoke.RefKind != RefKind.None || invoke.ReturnType.IsRefLikeType || invoke.ReturnType is IPointerTypeSymbol or IFunctionPointerTypeSymbol)
-                continue; // by-ref and pointer signatures: CreateDelegate reports them as not supported
+                continue; // ref-like and pointer signatures: CreateDelegate reports them as not supported
             try
             {
+                uint byRefMask = 0;
+                foreach (var p in invoke.Parameters)
+                    if (p.RefKind != RefKind.None) byRefMask |= 1u << p.Ordinal;
                 _delegateSignatures.Add((MetadataMethodTable(type), invoke.ReturnsVoid ? LlvmContext.Null(Llvm.Ptr) : MetadataMethodTable(invoke.ReturnType),
-                    invoke.Parameters.Select(p => MetadataMethodTable(p.Type)).ToList()));
+                    invoke.Parameters.Select(p => MetadataMethodTable(p.Type)).ToList(), byRefMask));
             }
             catch (CompileError) { }
         }
@@ -394,14 +438,17 @@ public sealed partial class ModuleCodeGen
     private static int ReflectionNestingDepth(ITypeSymbol type) => type is INamedTypeSymbol { IsGenericType: true } n
         ? 1 + n.TypeArguments.Select(ReflectionNestingDepth).DefaultIfEmpty(0).Max() : type is IArrayTypeSymbol a ? ReflectionNestingDepth(a.ElementType) : 0;
 
-    /// <summary>The CLR's constraint checks (class, struct, new(), base types and interfaces), as MakeGenericType applies them.</summary>
-    private bool SatisfiesConstraints(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> arguments)
+    private bool SatisfiesConstraints(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> arguments) =>
+        SatisfiesConstraints(definition.TypeParameters, arguments);
+
+    private bool SatisfiesConstraints(ImmutableArray<ITypeParameterSymbol> typeParameters, ImmutableArray<ITypeSymbol> arguments)
     {
-        var subst = TypeSubstitution.Identity.With(definition.TypeParameters, arguments, Compilation);
-        for (var i = 0; i < definition.TypeParameters.Length; i++)
+        var subst = TypeSubstitution.Identity.With(typeParameters, arguments, Compilation);
+        for (var i = 0; i < typeParameters.Length; i++)
         {
-            var p = definition.TypeParameters[i];
+            var p = typeParameters[i];
             var a = arguments[i];
+            if (!CanBeGenericArgument(a, p)) return false;
             if (p.HasReferenceTypeConstraint && !a.IsReferenceType) return false;
             if (p.HasValueTypeConstraint && (!a.IsValueType || TypeMapper.IsNullable(a))) return false;
             if (p.HasUnmanagedTypeConstraint && !a.IsUnmanagedType) return false;
@@ -410,10 +457,73 @@ public sealed partial class ModuleCodeGen
                 return false;
             foreach (var constraint in p.ConstraintTypes)
             {
-                var conversion = ((Microsoft.CodeAnalysis.CSharp.CSharpCompilation)Compilation).ClassifyConversion(a, subst.Apply(constraint));
-                if (!(conversion.IsIdentity || conversion.IsReference || conversion.IsBoxing)) return false;
+                var targetConstraint = subst.Apply(constraint);
+                var conversion = ((Microsoft.CodeAnalysis.CSharp.CSharpCompilation)Compilation).ClassifyConversion(a, targetConstraint);
+                if (!conversion.IsImplicit || !(conversion.IsIdentity || conversion.IsReference || conversion.IsBoxing)) return false;
+                if (a is INamedTypeSymbol { TypeKind: TypeKind.Interface } ifaceArg && targetConstraint is INamedTypeSymbol { TypeKind: TypeKind.Interface } constraintIface
+                    && HasUnimplementedStaticAbstract(ifaceArg, constraintIface))
+                    return false;
             }
         }
+        return true;
+    }
+
+    private static bool HasUnimplementedStaticAbstract(INamedTypeSymbol ifaceArg, INamedTypeSymbol constraintIface)
+    {
+        var candidates = ifaceArg.AllInterfaces.Add(ifaceArg);
+        foreach (var itf in constraintIface.AllInterfaces.Add(constraintIface))
+        {
+            foreach (var m in itf.GetMembers().OfType<IMethodSymbol>())
+            {
+                if (!m.IsStatic || (!m.IsAbstract && !m.IsVirtual)) continue;
+                var overrides = new List<(INamedTypeSymbol Owner, IMethodSymbol Method)>();
+                foreach (var cand in candidates)
+                {
+                    foreach (var cm in cand.GetMembers().OfType<IMethodSymbol>())
+                    {
+                        if (cm.IsStatic && cm.ExplicitInterfaceImplementations.Contains(m, SymbolEqualityComparer.Default))
+                            overrides.Add((cand, cm));
+                    }
+                }
+                if (overrides.Count == 0)
+                {
+                    if (m.IsAbstract) return true;
+                    continue;
+                }
+                var mostSpecificCount = 0;
+                IMethodSymbol? chosen = null;
+                foreach (var (owner, cm) in overrides)
+                {
+                    var shadowed = false;
+                    foreach (var (otherOwner, _) in overrides)
+                    {
+                        if (!SymbolEqualityComparer.Default.Equals(owner, otherOwner)
+                            && otherOwner.AllInterfaces.Contains(owner, SymbolEqualityComparer.Default))
+                        {
+                            shadowed = true;
+                            break;
+                        }
+                    }
+                    if (!shadowed)
+                    {
+                        mostSpecificCount++;
+                        chosen = cm;
+                    }
+                }
+                if (mostSpecificCount != 1 || chosen!.IsAbstract) return true;
+            }
+        }
+        return false;
+    }
+
+    private bool CanBeGenericArgument(ITypeSymbol type, ITypeParameterSymbol param)
+    {
+        if (TypeSubstitution.IsOpen(type) || IsCanonDependent(type)) return false;
+        if (type.SpecialType == SpecialType.System_Void) return false;
+        if (type is IPointerTypeSymbol or IFunctionPointerTypeSymbol) return false;
+        if (type.IsStatic) return false;
+        if (type.IsRefLikeType && !param.AllowsRefLikeType) return false;
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Error }) return false;
         return true;
     }
 
@@ -422,9 +532,488 @@ public sealed partial class ModuleCodeGen
     // ======================================================================================
 
     /// <summary>Describes newly marked types; true when anything was created (the worklists must drain again).</summary>
+    private int _typeAttrTypesScanned;
+
+    /// <summary>
+    /// NativeAOT keeps the attribute classes applied to compiled types even when reflection queries only look up types by
+    /// name (Type.GetType), while still trimming attribute classes applied only to methods when method attributes are not queried.
+    /// </summary>
+    private bool KeepTypeAttributeTypes()
+    {
+        if (_typeInfoTable.IsNull) return false;
+        var any = false;
+        for (; _typeAttrTypesScanned < _typeMts.Count; _typeAttrTypesScanned++)
+        {
+            if (_typeMts[_typeAttrTypesScanned].Type is not INamedTypeSymbol named) continue;
+            if (!DescribesOwnAttributes(named) || !IsProgramType(named) || CoreLib.IsCoreLib(named)) continue;
+            foreach (var attr in named.OriginalDefinition.GetAttributes())
+            {
+                if (IsUnlistedAttribute(attr) || attr.AttributeClass is not { } attrClass) continue;
+                if (TypeSubstitution.IsOpen(attrClass) || !IsUserType(attrClass)) continue;
+                if (attrClass.GetAttributes().Any(x => x.AttributeClass is { Name: "EmbeddedAttribute" } e && e.ContainingNamespace?.ToDisplayString() == "Microsoft.CodeAnalysis"))
+                    continue;
+                var prev = _typeMts.Count;
+                MetadataMethodTable(attrClass);
+                if (_typeMts.Count > prev) any = true;
+            }
+        }
+        return any;
+    }
+
+    private LLVMValueRef DeferredMethodRecordGlobal(IMethodSymbol method)
+    {
+        if (_standaloneMethods.TryGetValue(method, out var standalone)) return standalone.Global;
+        if (_deferredMethodGlobals.TryGetValue(method, out var existing)) return existing.Global;
+        var record = MethodRecord(method, invoker: true, lazy: true, includeAttributes: _methodAttributesQueried);
+        var global = Module.AddGlobal("csharpc.reflection.methodrecord", MethodRecordType, constant: true, linkage: LLVMLinkage.Private);
+        _deferredMethodGlobals[method] = (global, record);
+        return global;
+    }
+
+    private bool RefreshDeferredMethodAttributes()
+    {
+        if (!_methodAttributesQueried) return false;
+        var any = false;
+        foreach (var (_, record) in _deferredMethodGlobals.Values)
+            if (record.AttributesPending)
+            {
+                Guard(record.Method, () => FillMethodAttributes(record));
+                any = true;
+            }
+        return any;
+    }
+
+    private Dictionary<(string Name, int ParamCount, int GenCount), int>? FrameworkInterfaceMethodOrder(INamedTypeSymbol itf)
+    {
+        var def = itf.OriginalDefinition;
+        if (_frameworkInterfaceOrder.TryGetValue(def, out var cached)) return cached;
+        Dictionary<(string, int, int), int>? result = null;
+        if (Frontend.SharedFramework.Directory is { } dir && AssemblyOf(def) is { } fullAsm)
+        {
+            var shortName = fullAsm.Split(',')[0].Trim();
+            var path = Path.Combine(dir, shortName + ".dll");
+            if (File.Exists(path))
+            {
+                try
+                {
+                    using var stream = File.OpenRead(path);
+                    using var pe = new System.Reflection.PortableExecutable.PEReader(stream);
+                    var reader = pe.GetMetadataReader();
+                    var parts = new List<string>();
+                    for (var cur = def; cur is not null; cur = cur.ContainingType) parts.Add(cur.MetadataName);
+                    parts.Reverse();
+                    var ns = def.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : "";
+                    TypeDefinitionHandle found = default;
+                    foreach (var th in reader.TypeDefinitions)
+                    {
+                        var td = reader.GetTypeDefinition(th);
+                        if (td.GetDeclaringType().IsNil && reader.GetString(td.Namespace) == ns && reader.GetString(td.Name) == parts[0])
+                        {
+                            found = th;
+                            for (var i = 1; i < parts.Count && !found.IsNil; i++)
+                                found = reader.GetTypeDefinition(found).GetNestedTypes()
+                                    .FirstOrDefault(nh => reader.GetString(reader.GetTypeDefinition(nh).Name) == parts[i]);
+                            break;
+                        }
+                    }
+                    if (!found.IsNil)
+                    {
+                        result = [];
+                        var idx = 0;
+                        foreach (var mh in reader.GetTypeDefinition(found).GetMethods())
+                        {
+                            var md = reader.GetMethodDefinition(mh);
+                            var sig = reader.GetBlobReader(md.Signature);
+                            var hdr = sig.ReadByte();
+                            var genCount = (hdr & 0x10) != 0 ? sig.ReadCompressedInteger() : 0;
+                            var paramCount = sig.ReadCompressedInteger();
+                            result.TryAdd((reader.GetString(md.Name), paramCount, genCount), idx++);
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+        return _frameworkInterfaceOrder[def] = result;
+    }
+
+    private List<IMethodSymbol> InterfaceMapMethods(INamedTypeSymbol itf)
+    {
+        static bool Include(IMethodSymbol m) =>
+            (m.IsAbstract || m.IsVirtual)
+            && m.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet
+                or MethodKind.EventAdd or MethodKind.EventRemove or MethodKind.UserDefinedOperator or MethodKind.Conversion;
+        var fwOrder = FrameworkInterfaceMethodOrder(itf);
+        List<IMethodSymbol> Ordered(IEnumerable<IMethodSymbol> group)
+        {
+            var list = group.ToList();
+            // Reference assemblies sort members alphabetically; recover implementation MethodDef order when available.
+            if (fwOrder is not null && list.Count > 1)
+                list.Sort((a, b) => fwOrder.GetValueOrDefault((a.MetadataName, a.Parameters.Length, a.TypeParameters.Length), int.MaxValue)
+                    .CompareTo(fwOrder.GetValueOrDefault((b.MetadataName, b.Parameters.Length, b.TypeParameters.Length), int.MaxValue)));
+            else if (list.Count > 1 && list.All(m => m.OriginalDefinition.MetadataToken != 0))
+                list.Sort((a, b) => (a.OriginalDefinition.MetadataToken & 0x00FFFFFF).CompareTo(b.OriginalDefinition.MetadataToken & 0x00FFFFFF));
+            return list;
+        }
+        var instance = Ordered(itf.GetMembers().OfType<IMethodSymbol>().Where(m => !m.IsStatic && Include(m)));
+        var statics = Ordered(itf.GetMembers().OfType<IMethodSymbol>().Where(m => m.IsStatic && Include(m)));
+        instance.AddRange(statics);
+        return instance;
+    }
+
+    private IMethodSymbol MapInterfaceMemberFor(INamedTypeSymbol target, IMethodSymbol member)
+    {
+        var memberIface = member.ContainingType;
+        var mappedIface = RealType(memberIface) as INamedTypeSymbol;
+        if (mappedIface is not null && !SymbolEqualityComparer.Default.Equals(mappedIface, memberIface))
+        {
+            foreach (var candidate in mappedIface.GetMembers(member.Name).OfType<IMethodSymbol>())
+                if (candidate.MetadataName == member.MetadataName
+                    && candidate.Parameters.Length == member.Parameters.Length
+                    && candidate.TypeParameters.Length == member.TypeParameters.Length)
+                    return candidate;
+        }
+        return member;
+    }
+
+    private IMethodSymbol? ResolveInterfaceMapImplementation(ITypeSymbol targetType, INamedTypeSymbol iface, IMethodSymbol ifaceMethod)
+    {
+        var lookupType = targetType is IArrayTypeSymbol
+            ? Compilation.GetSpecialType(SpecialType.System_Array)
+            : targetType as INamedTypeSymbol;
+        if (lookupType is null) return null;
+
+        var realTarget = RealType(lookupType) as INamedTypeSymbol ?? lookupType;
+        var mappedMember = MapInterfaceMemberFor(realTarget, ifaceMethod);
+        var impl = (lookupType.FindImplementationForInterfaceMember(ifaceMethod) as IMethodSymbol)
+            ?? (!SymbolEqualityComparer.Default.Equals(realTarget, lookupType)
+                ? realTarget.FindImplementationForInterfaceMember(mappedMember) as IMethodSymbol
+                : null);
+
+        if (impl is null && ShadowedBaseOf(lookupType) is { } shadowBase)
+            impl = shadowBase.FindImplementationForInterfaceMember(MapInterfaceMemberFor(shadowBase, ifaceMethod)) as IMethodSymbol;
+
+        if (impl is not null) impl = CoreLib.Map(impl);
+        if (impl is null)
+            return ifaceMethod.IsAbstract ? null : ifaceMethod;
+
+        if (impl.ContainingType.TypeKind == TypeKind.Interface)
+            return impl.IsAbstract ? null : impl;
+
+        if (impl.IsVirtual || impl.IsOverride || impl.IsAbstract)
+        {
+            var root = ClassLayout.RootOf(impl.OriginalDefinition);
+            for (var t = realTarget; t is not null && !SymbolEqualityComparer.Default.Equals(t, impl.ContainingType); t = t.BaseType)
+            {
+                var found = t.GetMembers().OfType<IMethodSymbol>().FirstOrDefault(m =>
+                    (m.IsVirtual || m.IsOverride) && !m.IsAbstract
+                    && m.IsGenericMethod == impl.IsGenericMethod
+                    && m.TypeParameters.Length == impl.TypeParameters.Length
+                    && SymbolEqualityComparer.Default.Equals(ClassLayout.RootOf(m.OriginalDefinition), root));
+                if (found is not null) { impl = found; break; }
+                if (SymbolEqualityComparer.Default.Equals(t, realTarget) && !SymbolEqualityComparer.Default.Equals(realTarget, lookupType))
+                    t = lookupType;
+            }
+        }
+        return impl.IsAbstract && !lookupType.IsAbstract ? null : impl;
+    }
+
+    private bool DescribeInterfaceMaps()
+    {
+        if (_interfaceMapTable.IsNull) return false;
+        var any = false;
+        for (; _interfaceMapsScanned < _typeMts.Count; _interfaceMapsScanned++)
+        {
+            if (_typeMts[_interfaceMapsScanned].Type is not ITypeSymbol type) continue;
+            if (TypeSubstitution.IsOpen(type) || IsCanonDependent(type)) continue;
+            if (type is IPointerTypeSymbol or IFunctionPointerTypeSymbol) continue;
+            if (type is INamedTypeSymbol { TypeKind: TypeKind.Interface }) continue;
+
+            var interfaces = type is IArrayTypeSymbol
+                ? Compilation.GetSpecialType(SpecialType.System_Array).AllInterfaces
+                : ((INamedTypeSymbol)type).AllInterfaces;
+            if (interfaces.IsEmpty) continue;
+
+            LLVMValueRef targetMt;
+            try { targetMt = MetadataMethodTable(type); }
+            catch (CompileError) { continue; }
+
+            foreach (var iface in interfaces)
+            {
+                if (TypeSubstitution.IsOpen(iface) || IsCanonDependent(iface)) continue;
+                try
+                {
+                    var ifaceMt = MetadataMethodTable(iface);
+                    if (!_interfaceMapSeen.Add((targetMt.Handle, ifaceMt.Handle))) continue;
+
+                    var members = InterfaceMapMethods(iface);
+                    var pairs = new List<(IMethodSymbol InterfaceMethod, IMethodSymbol TargetMethod)>(members.Count);
+                    var ok = true;
+                    foreach (var member in members)
+                    {
+                        var impl = ResolveInterfaceMapImplementation(type, iface, member);
+                        if (impl is null) { ok = false; break; }
+                        pairs.Add((member, impl));
+                    }
+                    if (!ok) continue;
+
+                    var ifaceRecords = new List<LLVMValueRef>(pairs.Count);
+                    var targetRecords = new List<LLVMValueRef>(pairs.Count);
+                    foreach (var (im, tm) in pairs)
+                    {
+                        ifaceRecords.Add(DeferredMethodRecordGlobal(im));
+                        targetRecords.Add(DeferredMethodRecordGlobal(tm));
+                    }
+                    _interfaceMaps.Add((targetMt, ifaceMt, ifaceRecords, targetRecords));
+                    any = true;
+                }
+                catch (CompileError) { }
+            }
+        }
+        return any;
+    }
+
+    private static bool ValueTypeOpenDelegatable(IMethodSymbol method) =>
+        !method.IsStatic && method.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet
+        && method.ContainingType is { TypeKind: TypeKind.Struct }
+        && method.Parameters.All(p => p.RefKind == RefKind.None && p.Type is not (IPointerTypeSymbol or IFunctionPointerTypeSymbol) && !p.Type.IsRefLikeType)
+        && method.ReturnType is not (IPointerTypeSymbol or IFunctionPointerTypeSymbol) && !method.ReturnType.IsRefLikeType && method.RefKind == RefKind.None
+        && !method.IsGenericMethod && !TypeSubstitution.IsOpen(method);
+
+    private LLVMValueRef ValueTypeOpenInstanceFunction(IMethodSymbol method)
+    {
+        try
+        {
+            List<LLVMTypeRef> parameters = [Llvm.Ptr, Llvm.Ptr];
+            foreach (var p in method.Parameters) parameters.Add(Types.Value(p.Type));
+            var type = Llvm.FunctionType(Types.Value(method.ReturnType), [.. parameters]);
+            return SyntheticFunction(Mangler.Method(method) + "$opendelegate", type, (g, _) => g.EmitSynthetic(() =>
+            {
+                var args = new LLVMValueRef[method.Parameters.Length + 1];
+                args[0] = g.ParamOf(1);
+                for (var i = 0; i < method.Parameters.Length; i++) args[i + 1] = g.ParamOf((uint)(i + 2));
+                var result = g.DirectCall(method, args);
+                if (method.ReturnsVoid) g.Builder.RetVoid();
+                else g.Builder.Ret(result);
+            }));
+        }
+        catch (CompileError error)
+        {
+            if (Environment.GetEnvironmentVariable("CSHARPC_TRACE") == "1") Console.Error.WriteLine($"[csharpc] no value-type open delegate function for {method}: {error.Message}");
+            return LlvmContext.Null(Llvm.Ptr);
+        }
+    }
+
+    private bool EmitValueTypeOpenFunctions()
+    {
+        if (!_methodDelegateLowered || _valueTypeOpenScanned == _valueTypeOpenRecords.Count) return false;
+        var any = false;
+        for (; _valueTypeOpenScanned < _valueTypeOpenRecords.Count; _valueTypeOpenScanned++)
+        {
+            var record = _valueTypeOpenRecords[_valueTypeOpenScanned];
+            if (!record.OpenFunction.IsNull) continue;
+            var outerCaller = _currentCaller;
+            _currentCaller = record.Method;
+            try { record.OpenFunction = ValueTypeOpenInstanceFunction(record.Method); }
+            finally { _currentCaller = outerCaller; }
+            any = true;
+        }
+        return any;
+    }
+
+    internal void NoteProgramTypeOf(ITypeSymbol type, IMethodSymbol? sourceMethod = null)
+    {
+        if (type is ITypeParameterSymbol || TypeSubstitution.IsOpen(type) || IsCanonDependent(type) || type.TypeKind == TypeKind.Error) return;
+        var real = RealType(type);
+        if (sourceMethod is not null && _speculativeGenericMethods.Contains(sourceMethod))
+        {
+            if (!_deferredSpeculativeTypeOfs.TryGetValue(sourceMethod, out var list))
+                _deferredSpeculativeTypeOfs[sourceMethod] = list = [];
+            list.Add(real);
+            return;
+        }
+        _programTypeOfs.Add(real);
+    }
+
+    internal void PromoteNonSpeculative(IMethodSymbol root)
+    {
+        if (!_nonSpeculativeMethods.Add(root)) return;
+        var queue = new Queue<IMethodSymbol>();
+        queue.Enqueue(root);
+        while (queue.TryDequeue(out var m))
+        {
+            _speculativeGenericMethods.Remove(m);
+            if (_deferredSpeculativeTypeOfs.Remove(m, out var deferred))
+                foreach (var t in deferred) _programTypeOfs.Add(t);
+            if (_speculativeCallees.Remove(m, out var callees))
+                foreach (var c in callees)
+                    if (_nonSpeculativeMethods.Add(c)) queue.Enqueue(c);
+        }
+    }
+
+    internal void TrackMethodSpeculation(IMethodSymbol callee, IMethodSymbol? explicitCaller = null)
+    {
+        var caller = explicitCaller ?? _currentCaller;
+        if (caller is not null && _speculativeGenericMethods.Contains(caller))
+        {
+            if (!_nonSpeculativeMethods.Contains(callee))
+            {
+                _speculativeGenericMethods.Add(callee);
+                if (!SymbolEqualityComparer.Default.Equals(caller, callee))
+                {
+                    if (!_speculativeCallees.TryGetValue(caller, out var list))
+                        _speculativeCallees[caller] = list = [];
+                    list.Add(callee);
+                }
+            }
+        }
+        else
+        {
+            PromoteNonSpeculative(callee);
+        }
+    }
+
+    private bool IsSpeculativeGenericCandidate(ITypeSymbol candidate)
+    {
+        if (candidate is not INamedTypeSymbol nc) return true;
+        if (!nc.IsAnonymousType && nc.MetadataName.StartsWith("<", StringComparison.Ordinal)) return false;
+        var mapped = CoreLib.Map(nc);
+        var mc = mapped as INamedTypeSymbol ?? nc;
+        if (mc.TypeKind == TypeKind.Class && mc.SpecialType == SpecialType.None && !IsUserType(mc) && !IsLibraryException(mc))
+        {
+            var ns = mc.ContainingNamespace?.ToDisplayString() ?? "";
+            return ns switch
+            {
+                "System" => mc.MetadataName is "Type" or "RuntimeType" or "Delegate" or "MulticastDelegate" or "Array" or "ValueType" or "Enum" or "Exception" or "Attribute" or "DBNull",
+                "System.Reflection" => true,
+                "System.Threading" => mc.MetadataName is "Thread" or "Lock" or "WaitHandle" or "EventWaitHandle" or "ManualResetEvent" or "AutoResetEvent" or "Mutex" or "Semaphore" or "CancellationTokenSource",
+                "System.Threading.Tasks" => mc.MetadataName is "Task" or "Task`1",
+                _ => false,
+            };
+        }
+        return true;
+    }
+
+    private bool IsEligibleSpeculativeArgument(ITypeSymbol candidate, ITypeSymbol rawCandidate)
+    {
+        if (ReflectionNestingDepth(candidate) > 2 || !IsSpeculativeGenericCandidate(candidate)) return false;
+        return candidate.SpecialType != SpecialType.None
+            || (candidate is INamedTypeSymbol pn && IsProgramType(pn))
+            || _programTypeOfs.Contains(candidate)
+            || _reflectionRoots.Contains(candidate) || (!ReferenceEquals(candidate, rawCandidate) && _reflectionRoots.Contains(rawCandidate))
+            || _programInstantiatedSet.Contains(candidate);
+    }
+
+    private bool CloseGenericMethods()
+    {
+        if (_genericMethodDefinitions.Count == 0) return false;
+        if (_genericMethodTable.IsNull)
+        {
+            var hasMakeGenericMethod = false;
+            foreach (var fn in _functions.Keys)
+                if (fn.Name == "MakeGenericMethod" && fn.ContainingType is { Name: "RuntimeMethodInfoImpl" or "MethodInfoImpl" } && CoreLib.IsCoreLib(fn))
+                { hasMakeGenericMethod = true; break; }
+            if (!hasMakeGenericMethod) return false;
+            GenericMethodTable();
+        }
+        var tablePtr = GenericMethodTable();
+        var any = false;
+
+        var compiledSnapshot = _functions.Count > _genericMethodFunctionsScanned ? _functions.Keys.ToList() : null;
+        _genericMethodFunctionsScanned = _functions.Count;
+
+        var prevTypeCount = _genericMethodTypesScanned;
+        var typeCount = _typeMts.Count;
+        var hasNewProgramRefs = _programTypeOfs.Count > _genericMethodProgramTypeOfsScanned
+            || _reflectionRoots.Count > _genericMethodRootsScanned
+            || _programInstantiatedSet.Count > _genericMethodInstantiatedScanned;
+        var hasNewTypes = typeCount > prevTypeCount || hasNewProgramRefs;
+        _genericMethodTypesScanned = typeCount;
+        _genericMethodProgramTypeOfsScanned = _programTypeOfs.Count;
+        _genericMethodRootsScanned = _reflectionRoots.Count;
+        _genericMethodInstantiatedScanned = _programInstantiatedSet.Count;
+
+        void TryAdd(IMethodSymbol def, ImmutableArray<ITypeSymbol> args, bool speculative)
+        {
+            if (args.Any(a => ReflectionNestingDepth(a) > (speculative ? 2 : 4))) return;
+            if (!SatisfiesConstraints(def.TypeParameters, args)) return;
+            var closed = def.Construct([.. args]);
+            if (!_genericMethodKeys.Add((def, closed))) return;
+            try
+            {
+                var argMts = args.Select(a => MetadataMethodTable(a)).ToList();
+                var defGlobal = DeferredMethodRecordGlobal(def);
+                if (speculative && !_nonSpeculativeMethods.Contains(closed) && !_functions.ContainsKey(closed))
+                    _speculativeGenericMethods.Add(closed);
+                var closedGlobal = DeferredMethodRecordGlobal(closed);
+                _genericMethods.Add((MemberIdentity(def), defGlobal, argMts, MemberIdentity(closed), closedGlobal));
+                any = true;
+            }
+            catch (CompileError) { }
+        }
+
+        // Snapshot count: creating closed method records may discover extra type MTs for the next round.
+        for (var d = 0; d < _genericMethodDefinitions.Count; d++)
+        {
+            var def = _genericMethodDefinitions[d];
+            if (_methodRecords.TryGetValue(def, out var defRec) && defRec.OpenFunction.IsNull)
+            {
+                defRec.OpenFunction = tablePtr;
+                any = true;
+            }
+            if (TypeSubstitution.IsOpen(def.ContainingType)) continue;
+            var arity = def.TypeParameters.Length;
+            if (arity == 0) continue;
+
+            var isNewDef = _genericMethodDefsClosed.Add(def);
+            var fnsToCheck = isNewDef ? _functions.Keys.ToList() : compiledSnapshot;
+            if (fnsToCheck is not null)
+            {
+                foreach (var fn in fnsToCheck)
+                    if (fn.IsGenericMethod && !TypeSubstitution.IsOpen(fn)
+                        && SymbolEqualityComparer.Default.Equals(fn.OriginalDefinition, def.OriginalDefinition)
+                        && SymbolEqualityComparer.Default.Equals(fn.ContainingType, def.ContainingType)
+                        && fn.TypeArguments.Length == arity)
+                        TryAdd(def, fn.TypeArguments, speculative: false);
+            }
+            if (!isNewDef && !hasNewTypes) continue;
+            if (def.ContainingType is null || !IsProgramType(def.ContainingType)) continue;
+
+            if (arity == 1)
+            {
+                var startIdx = (isNewDef || hasNewProgramRefs) ? 0 : prevTypeCount;
+                for (var i = startIdx; i < typeCount; i++)
+                {
+                    if (_typeMts[i].Type is not ITypeSymbol rawCandidate) continue;
+                    var candidate = RealType(rawCandidate);
+                    if (!IsEligibleSpeculativeArgument(candidate, rawCandidate)) continue;
+                    TryAdd(def, [candidate], speculative: true);
+                }
+            }
+            else if (arity == 2)
+            {
+                var seen = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+                var candidates = new List<ITypeSymbol>();
+                for (var i = 0; i < typeCount; i++)
+                {
+                    if (_typeMts[i].Type is not ITypeSymbol rawCandidate) continue;
+                    var candidate = RealType(rawCandidate);
+                    if (!IsEligibleSpeculativeArgument(candidate, rawCandidate)) continue;
+                    if (seen.Add(candidate)) candidates.Add(candidate);
+                }
+                if (candidates.Count <= 24)
+                    foreach (var a0 in candidates)
+                        foreach (var a1 in candidates)
+                            TryAdd(def, [a0, a1], speculative: true);
+            }
+        }
+        return any;
+    }
+
     private bool EmitReflectionMetadata()
     {
-        var rooted = CloseReflectionInstantiations() | DescribeStandaloneMethodAttributes();
+        var rooted = KeepTypeAttributeTypes() | DescribeInterfaceMaps() | CloseGenericMethods() | RefreshDeferredMethodAttributes()
+            | EmitValueTypeOpenFunctions() | CloseReflectionInstantiations() | DescribeStandaloneMethodAttributes();
         if (_reflectionTable.IsNull && _delegateMethodTable.IsNull && _virtualDelegateMethodTable.IsNull) return DescribeDelegateSignatures() | rooted;
         var any = rooted | CloseOpenGenericRegistrations() | DescribeDelegateMethods() | DescribeDelegateSignatures();
         if (_reflectionTable.IsNull) return any;
@@ -606,8 +1195,9 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>A type of the program's own code: from its sources, or from its assembly when it is given as IL.</summary>
-    private bool IsProgramType(INamedTypeSymbol type) =>
-        type.OriginalDefinition.Locations.Any(l => l.IsInSource) || (MainIl is not null && Il.OwnerOf(type.OriginalDefinition) == MainIl);
+    internal bool IsProgramType(INamedTypeSymbol type) =>
+        !CoreLib.IsCoreLib(type)
+        && (type.OriginalDefinition.Locations.Any(l => l.IsInSource) || (MainIl is not null && Il.OwnerOf(type.OriginalDefinition) == MainIl));
 
     /// <summary>A type of an IL assembly that is neither the program's nor System.Private.CoreLib (a package, the shared framework's libraries): its attributes are in its metadata.</summary>
     private bool IsIlLibraryType(INamedTypeSymbol type) => !IsShadowedIlType(type) && Il.OwnerOf(type.OriginalDefinition) is { IsCoreLib: false };
@@ -1326,9 +1916,14 @@ public sealed partial class ModuleCodeGen
                 | (genericDefinition ? 4u /* CSRT_METHOD_GENERIC_DEFINITION */ : 0)
                 | (method.RefKind != RefKind.None ? 8u /* CSRT_METHOD_BYREF_RETURN */ : 0)
                 | (method.IsInitOnly ? 16u /* CSRT_METHOD_INIT_ONLY */ : 0) | (HasModReqIn(method.RefCustomModifiers) ? 32u /* CSRT_METHOD_RETURN_MODREQ_IN */ : 0)
-                | (HasReturnRow(definition, ilParameters) ? 64u /* CSRT_METHOD_RETURN_ROW */ : 0),
+                | (HasReturnRow(definition, ilParameters) ? 64u /* CSRT_METHOD_RETURN_ROW */ : 0)
+                | (method.IsGenericMethod && !genericDefinition && !TypeSubstitution.IsOpen(method) ? 128u : 0)
+                | ((uint)method.TypeParameters.Length << 16),
             AttributesPending = !includeAttributes,
         };
+        if (genericDefinition && _genericMethodDefSeen.Add(method)) _genericMethodDefinitions.Add(method);
+        if (!record.OpenPending && ValueTypeOpenDelegatable(method) && IsUserMethod(method) && !CoreLib.IsInstanceShadow(method))
+            _valueTypeOpenRecords.Add(record);
         // The reflection stub is a root of the program: what it calls is reachable (IL failures there are errors).
         if (invokable && !deferred) NoteReference(method, virtualCall: method.MethodKind != MethodKind.Constructor);
         if (deferred || record.OpenPending) _lazyInvokerRecords.Add(record);
@@ -2335,7 +2930,7 @@ public sealed partial class ModuleCodeGen
         if (!_delegateSignatureTable.IsNull)
         {
             var entries = _delegateSignatures.Select(s => Llvm.ConstStruct(s.Mt, s.Return,
-                ConstTable("csharpc.delegatesignature.parameters", Llvm.Ptr, s.Parameters), Llvm.ConstInt(Llvm.I32, s.Parameters.Count), Llvm.ConstInt(Llvm.I32, 0))).ToList();
+                ConstTable("csharpc.delegatesignature.parameters", Llvm.Ptr, s.Parameters), Llvm.ConstInt(Llvm.I32, s.Parameters.Count), Llvm.ConstUInt(Llvm.I32, s.ByRefMask))).ToList();
             Native.LLVMSetInitializer(_delegateSignatureTable, Header(ConstTable("csharpc.delegatesignatures.entries", DelegateSignatureType, entries), entries.Count));
         }
         if (!_delegateMethodTable.IsNull)
@@ -2378,6 +2973,31 @@ public sealed partial class ModuleCodeGen
                 if (type is INamedTypeSymbol named && seen.Add(mt.Handle) && DefaultMemberNameOf(named) is { } name)
                     entries.Add(Llvm.ConstStruct(Checked(mt, "default member type " + named), CString(name)));
             Native.LLVMSetInitializer(_defaultMemberTable, Header(ConstTable("csharpc.defaultmembers.entries", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), entries), entries.Count));
+        }
+        foreach (var (global, record) in _deferredMethodGlobals.Values)
+            Native.LLVMSetInitializer(global, MethodRecordConstant(record));
+        if (!_interfaceMapTable.IsNull)
+        {
+            var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32);
+            var entries = new List<LLVMValueRef>(_interfaceMaps.Count);
+            foreach (var (targetMt, ifaceMt, ifaceRecords, targetRecords) in _interfaceMaps)
+            {
+                var ifaceArr = ConstTable("csharpc.interfacemap.ifacemethods", Llvm.Ptr, ifaceRecords);
+                var targetArr = ConstTable("csharpc.interfacemap.targetmethods", Llvm.Ptr, targetRecords);
+                entries.Add(Llvm.ConstStruct(targetMt, ifaceMt, ifaceArr, targetArr, Llvm.ConstInt(Llvm.I32, ifaceRecords.Count), Llvm.ConstInt(Llvm.I32, 0)));
+            }
+            Native.LLVMSetInitializer(_interfaceMapTable, Header(ConstTable("csharpc.interfacemaps.entries", entryType, entries), entries.Count));
+        }
+        if (!_genericMethodTable.IsNull)
+        {
+            var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32);
+            var entries = new List<LLVMValueRef>(_genericMethods.Count);
+            foreach (var (defId, defGlobal, argMts, closedId, closedGlobal) in _genericMethods)
+            {
+                var argsArr = ConstTable("csharpc.genericmethod.args", Llvm.Ptr, argMts);
+                entries.Add(Llvm.ConstStruct(defId, defGlobal, argsArr, closedId, closedGlobal, Llvm.ConstInt(Llvm.I32, argMts.Count), Llvm.ConstInt(Llvm.I32, 0)));
+            }
+            Native.LLVMSetInitializer(_genericMethodTable, Header(ConstTable("csharpc.genericmethods.entries", entryType, entries), entries.Count));
         }
     }
 }
