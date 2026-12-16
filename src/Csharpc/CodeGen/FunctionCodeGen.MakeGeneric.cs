@@ -13,7 +13,14 @@ public sealed partial class FunctionCodeGen
     private Dictionary<CaptureId, List<ModuleCodeGen.MethodValueExpr>>? _sourceCaptureMethodExprs;
     private Dictionary<IOperation, int>? _sourceMakeGenericSiteIds;
     private Dictionary<int, int>? _ilLocalArraySlotIds;
-    private Dictionary<int, ModuleCodeGen.TypeValueExpr[]>? _ilLocalGenericArgOwners;
+
+    private int LocalTypeArraySlot(int index)
+    {
+        var map = _ilLocalArraySlotIds ??= [];
+        if (!map.TryGetValue(index, out var id))
+            map[index] = id = _m.NewTrackedTypeArray(null);
+        return id;
+    }
 
     private bool IsMethodInfoType(ITypeSymbol? type) =>
         type is not null
@@ -321,28 +328,14 @@ public sealed partial class FunctionCodeGen
                 foreach (var e in IlMethodExprsOf(v))
                     if (!list.Contains(e)) list.Add(e);
             }
-            if (v.ArraySlotId is int arrId)
+            if (IsTypeArray(v.Type is not null ? S(v.Type) : null) || v.ArraySlotId is not null || target.EntryArraySlotIds?[i] is not null)
             {
                 target.EntryArraySlotIds ??= new int?[values.Count];
-                if (first) target.EntryArraySlotIds[i] = arrId;
-                else if (target.EntryArraySlotIds[i] != arrId) target.EntryArraySlotIds[i] = null;
-            }
-            else if (!first && target.EntryArraySlotIds is not null)
-            {
-                target.EntryArraySlotIds[i] = null;
-            }
-            if (v.GenericArgOwnerSources is { Length: > 0 } gaOwners)
-            {
-                target.EntryGenericArgOwnerSources ??= new List<ModuleCodeGen.TypeValueExpr>?[values.Count];
-                var list = target.EntryGenericArgOwnerSources[i] ??= [];
-                foreach (var e in gaOwners)
-                    if (!list.Contains(e)) list.Add(e);
-            }
-            else if (!first && target.EntryGenericArgOwnerSources?[i] is { } existingGa)
-            {
-                var unk = MakeUnknownTypeExpr();
-                if (!existingGa.Contains(unk))
-                    existingGa.Add(unk);
+                var mergedId = target.EntryArraySlotIds[i] ??= _m.NewTrackedTypeArray(null);
+                if (v.ArraySlotId is int arrId)
+                    _m.MergeTrackedTypeArray(mergedId, arrId);
+                else
+                    _m.NoteTrackedTypeArrayUnknown(mergedId);
             }
         }
     }
@@ -421,10 +414,8 @@ public sealed partial class FunctionCodeGen
         {
             var ownerSources = IlTypeExprsOf(gaRec);
             var arrId = _m.NewTrackedTypeArray(null);
-            for (var i = 0; i < 4; i++)
-                _m.NoteTrackedTypeArrayElement(arrId, i, ownerSources.Select(s => new ModuleCodeGen.GenericArgOfTypeExpr(s, i)));
-            _m.NoteTrackedTypeArrayUnknown(arrId);
-            return result with { GenericArgOwnerSources = ownerSources, ArraySlotId = arrId };
+            _m.NoteTrackedTypeArrayGenericArgOwners(arrId, ownerSources);
+            return result with { ArraySlotId = arrId };
         }
 
         if (method.Name == "GetMethod" && IsSystemType(owner) && receiver is { } gmRec)

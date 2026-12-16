@@ -46,6 +46,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>The dispatcher for a call to the generic interface method instantiation <paramref name="target"/>.</summary>
     internal LoweredFunction GenericInterfaceDispatcherFor(IMethodSymbol target)
     {
+        NoteDynamicallyAccessedInstantiation(target);
         if (_genericInterfaceDispatchers.TryGetValue(target, out var existing)) return new LoweredFunction(existing.Entry, existing.Type);
         var type = FunctionTypeOf(target);
         var fn = NewDispatcherFunction(Mangler.Method(target) + "$gim", type);

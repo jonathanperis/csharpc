@@ -24,7 +24,7 @@ public sealed partial class ModuleCodeGen
     private LoweredFunction? _nestedTypesFunction;
 
     /// <summary>The nested types of <paramref name="owner"/> that <paramref name="kinds"/> names are kept (and described whole).</summary>
-    private void MarkNestedTypes(INamedTypeSymbol owner, int kinds)
+    private void MarkNestedTypes(INamedTypeSymbol owner, int kinds, string? name = null)
     {
         // A generic type's nested types are generic over its parameters: there is no method table to hand out for them.
         if (owner.IsGenericType || owner.TypeKind == TypeKind.Error) return;
@@ -38,7 +38,7 @@ public sealed partial class ModuleCodeGen
         foreach (var nested in owner.GetTypeMembers())
         {
             var wanted = nested.DeclaredAccessibility == Accessibility.Public ? DamPublicNestedTypes : DamNonPublicNestedTypes;
-            if ((kinds & wanted) == 0 || nested.IsGenericType || kept.Contains(nested, SymbolEqualityComparer.Default)) continue;
+            if ((kinds & wanted) == 0 || (name is not null && nested.Name != name) || nested.IsGenericType || kept.Contains(nested, SymbolEqualityComparer.Default)) continue;
             try { MetadataMethodTable(nested); }
             catch (CompileError) { continue; }
             kept.Add(nested);
@@ -46,12 +46,13 @@ public sealed partial class ModuleCodeGen
         }
     }
 
-    // Classes the program lays out below an annotated class or interface, and the annotated static types GetType() is called on.
+    // Types (classes and boxed structs) below an annotated class or interface, and the annotated static types GetType() is called on.
     private readonly List<(INamedTypeSymbol Type, int Kinds)> _annotatedClasses = [];
+    private readonly HashSet<INamedTypeSymbol> _annotatedHierarchyTypes = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> _annotatedGetTypes = new(SymbolEqualityComparer.Default);
 
     /// <summary>
-    /// [DynamicallyAccessedMembers] on a class or interface applies to the classes derived from it (or implementing it) once the program calls
+    /// [DynamicallyAccessedMembers] on a class or interface applies to the types derived from it (or implementing it) once the program calls
     /// GetType() on a value of the annotated type (NoteAnnotatedGetType), as ILLink and NativeAOT treat an annotated type hierarchy: that Type's
     /// members are then known, whatever the instance is. Without such a call nothing is kept: DataTable is annotated for its Clone(), and keeping
     /// the serialization constructor of every program that has a DataTable would compile System.Xml's serializers into it (#583).
@@ -59,20 +60,21 @@ public sealed partial class ModuleCodeGen
     private void NoteAnnotatedHierarchy(INamedTypeSymbol type)
     {
         if (IsCanonDependent(type) || TypeSubstitution.IsOpen(type) || AnnotatedHierarchyKinds(type) is not (not 0 and var kinds)) return;
-        _annotatedClasses.Add((type, kinds));
+        if (_annotatedHierarchyTypes.Add(type)) _annotatedClasses.Add((type, kinds));
+        if (!_liveInstanceTypes.Contains(type)) return;
         foreach (var receiver in _annotatedGetTypes)
             if (IsBelow(type, receiver)) { KeepAnnotated(type, kinds); break; }
     }
 
-    /// <summary>GetType() on a value of static type <paramref name="receiver"/>: what its annotation names is kept of every class below it.</summary>
+    /// <summary>GetType() on a value of static type <paramref name="receiver"/>: what its annotation names is kept of every live type below it.</summary>
     internal void NoteAnnotatedGetType(ITypeSymbol? receiver)
     {
         // (a canonical form's value is of an exact class, laid out and noted itself)
-        if (receiver is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface } named || AnnotatedHierarchyKinds(named) == 0) return;
+        if (receiver is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface or TypeKind.Struct } named || AnnotatedHierarchyKinds(named) == 0) return;
         var key = CoreLib.Unmap(named.OriginalDefinition).OriginalDefinition;
         if (!_annotatedGetTypes.Add(key)) return;
         foreach (var (type, kinds) in _annotatedClasses.ToArray())
-            if (IsBelow(type, key)) KeepAnnotated(type, kinds);
+            if (_liveInstanceTypes.Contains(type) && IsBelow(type, key)) KeepAnnotated(type, kinds);
     }
 
     /// <summary>What the [DynamicallyAccessedMembers] annotations on the type, its base classes and its interfaces name.</summary>
@@ -127,7 +129,7 @@ public sealed partial class ModuleCodeGen
             foreach (var (_, described) in _typeMts.ToArray())
             {
                 if (described is not INamedTypeSymbol { ContainingType: { IsGenericType: false } owner, IsGenericType: false, TypeKind: not TypeKind.Error } nested
-                    || TypeSubstitution.IsOpen(nested))
+                    || TypeSubstitution.IsOpen(nested) || IsCompilerInternalType(nested) || IsCompilerInternalType(owner))
                     continue;
                 // Keep descriptor- or [DAM]-annotated owners scoped to their explicitly kept nested types;
                 // for other owners under TrimmedReflection, surviving nested types remain discoverable.
@@ -144,21 +146,25 @@ public sealed partial class ModuleCodeGen
         b.PositionAtEnd(b.AppendBlock(fn, "entry"));
         // A Type object is { Type_MT, described method table } (runtime/type.c): the second pointer.
         var target = b.Load(Llvm.Ptr, b.InBoundsGep(Llvm.Ptr, fn.Param(0), [Llvm.ConstInt(Llvm.I64, 1)]));
-        foreach (var (owner, kept) in _nestedTypes)
+        foreach (var (owner, kept) in CollectNestedTypeEntries())
         {
-            LLVMValueRef ownerTable, publicList, nonPublicList;
-            try
-            {
-                ownerTable = MetadataMethodTable(owner);
-                LLVMValueRef List(bool isPublic)
-                {
-                    LLVMValueRef[] entries = [.. kept.Where(n => n.DeclaredAccessibility == Accessibility.Public == isPublic).Select(n => MetadataMethodTable(n)), LlvmContext.Null(Llvm.Ptr)];
-                    var init = LlvmContext.ConstArray(Llvm.Ptr, entries);
-                    return Module.AddGlobal("csharpc.nestedtypes.list", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
-                }
-                (publicList, nonPublicList) = (List(true), List(false));
-            }
+            LLVMValueRef ownerTable;
+            try { ownerTable = MetadataMethodTable(owner); }
             catch (CompileError) { continue; }
+            LLVMValueRef List(bool isPublic)
+            {
+                var mts = new List<LLVMValueRef>();
+                foreach (var n in kept)
+                {
+                    if (n.DeclaredAccessibility == Accessibility.Public != isPublic || IsCompilerInternalType(n)) continue;
+                    try { mts.Add(MetadataMethodTable(n)); }
+                    catch (CompileError) { }
+                }
+                mts.Add(LlvmContext.Null(Llvm.Ptr));
+                var init = LlvmContext.ConstArray(Llvm.Ptr, [.. mts]);
+                return Module.AddGlobal("csharpc.nestedtypes.list", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+            }
+            var (publicList, nonPublicList) = (List(true), List(false));
             var hit = b.AppendBlock(fn, "nested.hit");
             var next = b.AppendBlock(fn, "nested.next");
             b.CondBr(b.ICmp(LLVMIntPredicate.EQ, target, ownerTable), hit, next);

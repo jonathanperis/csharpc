@@ -101,6 +101,15 @@ public sealed partial class ModuleCodeGen
         public override int GetHashCode() => HashCode.Combine(8, ScopeOwner is null ? 0 : SymbolEqualityComparer.Default.GetHashCode(ScopeOwner));
     }
 
+    internal sealed class ArrayElementTypeExpr(int arrayId, int? index) : TypeValueExpr
+    {
+        public int ArrayId { get; } = arrayId;
+        public int? Index { get; } = index;
+        public override bool Equals(TypeValueExpr? other) =>
+            other is ArrayElementTypeExpr o && ArrayId == o.ArrayId && Index == o.Index;
+        public override int GetHashCode() => HashCode.Combine(9, ArrayId, Index);
+    }
+
     internal abstract class MethodValueExpr : IEquatable<MethodValueExpr>
     {
         public abstract bool Equals(MethodValueExpr? other);
@@ -203,6 +212,8 @@ public sealed partial class ModuleCodeGen
     private sealed class TrackedTypeArray
     {
         public readonly Dictionary<int, List<TypeValueExpr>> Slots = [];
+        public readonly List<int> MergedFrom = [];
+        public List<TypeValueExpr>? GenericArgOwners;
         public bool HasUnknownIndex;
         public int? FixedLength;
     }
@@ -365,6 +376,41 @@ public sealed partial class ModuleCodeGen
         }
     }
 
+    internal void NoteTrackedTypeArrayGenericArgOwners(int arrayId, IEnumerable<TypeValueExpr> owners)
+    {
+        if (!_trackedTypeArrays.TryGetValue(arrayId, out var arr)) return;
+        arr.GenericArgOwners ??= [];
+        if (AddExprs(arr.GenericArgOwners, owners)) _makeGenericFlowDirty = true;
+    }
+
+    internal void MergeTrackedTypeArray(int targetId, int sourceId)
+    {
+        if (targetId == sourceId || !_trackedTypeArrays.TryGetValue(targetId, out var target)) return;
+        if (!target.MergedFrom.Contains(sourceId))
+        {
+            target.MergedFrom.Add(sourceId);
+            _makeGenericFlowDirty = true;
+        }
+    }
+
+    private int? EffectiveTrackedArrayLength(int arrayId, HashSet<int>? visiting = null)
+    {
+        if (!_trackedTypeArrays.TryGetValue(arrayId, out var arr) || arr.HasUnknownIndex || arr.GenericArgOwners is { Count: > 0 })
+            return null;
+        if (arr.MergedFrom.Count == 0) return arr.FixedLength;
+        visiting ??= [];
+        if (!visiting.Add(arrayId)) return null;
+        int? common = arr.FixedLength;
+        foreach (var child in arr.MergedFrom)
+        {
+            var childLen = EffectiveTrackedArrayLength(child, visiting);
+            if (childLen is null) return null;
+            if (common is null) common = childLen;
+            else if (common != childLen) return null;
+        }
+        return common;
+    }
+
     internal void NoteStaticFieldTypeSources(IFieldSymbol field, IEnumerable<TypeValueExpr> exprs)
     {
         if (!_staticFieldTypeSources.TryGetValue(field, out var list)) _staticFieldTypeSources[field] = list = [];
@@ -425,18 +471,14 @@ public sealed partial class ModuleCodeGen
 
     internal int RecordMakeGenericTypeFromTrackedArray(IMethodSymbol? caller, IReadOnlyList<TypeValueExpr> receiverExprs, int arrayId)
     {
-        if (_trackedTypeArrays.TryGetValue(arrayId, out var arr) && arr.FixedLength is > 0 and <= 8 && !arr.HasUnknownIndex)
+        if (EffectiveTrackedArrayLength(arrayId) is int len and > 0 and <= 8)
         {
-            var len = arr.FixedLength.Value;
             var slots = new IReadOnlyList<TypeValueExpr>[len];
             for (var i = 0; i < len; i++)
-                slots[i] = arr.Slots.TryGetValue(i, out var l) ? l : [new UnknownTypeExpr(EnclosingTestScope(caller))];
+                slots[i] = [new ArrayElementTypeExpr(arrayId, i)];
             return RecordMakeGenericTypeSite(caller, receiverExprs, slots, null);
         }
-        var merged = new List<TypeValueExpr> { new UnknownTypeExpr(EnclosingTestScope(caller)) };
-        if (_trackedTypeArrays.TryGetValue(arrayId, out var a2))
-            foreach (var l in a2.Slots.Values) AddExprs(merged, l);
-        return RecordMakeGenericTypeSite(caller, receiverExprs, null, merged);
+        return RecordMakeGenericTypeSite(caller, receiverExprs, null, [new ArrayElementTypeExpr(arrayId, null), new UnknownTypeExpr(EnclosingTestScope(caller))]);
     }
 
     internal void NoteTypeMemberQuery(IReadOnlyList<TypeValueExpr> owners, IMethodSymbol? caller, int kinds, string? name)
@@ -458,19 +500,15 @@ public sealed partial class ModuleCodeGen
 
     internal void RecordMakeGenericMethodFromTrackedArray(IMethodSymbol? caller, IReadOnlyList<MethodValueExpr> targetExprs, int arrayId)
     {
-        if (_trackedTypeArrays.TryGetValue(arrayId, out var arr) && arr.FixedLength is > 0 and <= 8 && !arr.HasUnknownIndex)
+        if (EffectiveTrackedArrayLength(arrayId) is int len and > 0 and <= 8)
         {
-            var len = arr.FixedLength.Value;
             var slots = new IReadOnlyList<TypeValueExpr>[len];
             for (var i = 0; i < len; i++)
-                slots[i] = arr.Slots.TryGetValue(i, out var l) ? l : [new UnknownTypeExpr(EnclosingTestScope(caller))];
+                slots[i] = [new ArrayElementTypeExpr(arrayId, i)];
             RecordMakeGenericMethodSite(caller, targetExprs, slots, null);
             return;
         }
-        var merged = new List<TypeValueExpr> { new UnknownTypeExpr(EnclosingTestScope(caller)) };
-        if (_trackedTypeArrays.TryGetValue(arrayId, out var a2))
-            foreach (var l in a2.Slots.Values) AddExprs(merged, l);
-        RecordMakeGenericMethodSite(caller, targetExprs, null, merged);
+        RecordMakeGenericMethodSite(caller, targetExprs, null, [new ArrayElementTypeExpr(arrayId, null), new UnknownTypeExpr(EnclosingTestScope(caller))]);
     }
 
     internal bool ShouldRunBlindMethodClosure(IMethodSymbol def) =>
@@ -657,6 +695,35 @@ public sealed partial class ModuleCodeGen
                     foreach (var r in s.Results) AddType(r, nonLocal);
                     break;
                 }
+                case ArrayElementTypeExpr ae:
+                {
+                    var visitedArrays = new HashSet<int>();
+                    void WalkArray(int arrId)
+                    {
+                        if (!visitedArrays.Add(arrId) || !_trackedTypeArrays.TryGetValue(arrId, out var arr)) return;
+                        if (arr.HasUnknownIndex) hasUnknown = true;
+                        if (ae.Index is int idx)
+                        {
+                            if (arr.Slots.TryGetValue(idx, out var slotList))
+                                foreach (var sub in slotList) Walk(sub, currentArgs, d + 1, nonLocal);
+                            else if (arr.HasUnknownIndex)
+                                foreach (var list in arr.Slots.Values)
+                                    foreach (var sub in list) Walk(sub, currentArgs, d + 1, nonLocal);
+                        }
+                        else
+                        {
+                            foreach (var list in arr.Slots.Values)
+                                foreach (var sub in list) Walk(sub, currentArgs, d + 1, nonLocal);
+                        }
+                        if (arr.GenericArgOwners is { Count: > 0 } gaOwners)
+                            foreach (var owner in gaOwners)
+                                Walk(new GenericArgOfTypeExpr(owner, ae.Index), currentArgs, d + 1, nonLocal);
+                        foreach (var childId in arr.MergedFrom)
+                            WalkArray(childId);
+                    }
+                    WalkArray(ae.ArrayId);
+                    break;
+                }
                 case UnknownTypeExpr:
                     hasUnknown = true;
                     break;
@@ -819,9 +886,11 @@ public sealed partial class ModuleCodeGen
                 : [(List<ITypeSymbol>?)null];
             foreach (var canonArgs in contexts)
             {
-                var visiting = new HashSet<TypeValueExpr>(TypeExprComparer.Instance);
-                void Walk(TypeValueExpr expr, List<ITypeSymbol>? currentArgs, int depth)
+                var visitingLocal = new HashSet<TypeValueExpr>(TypeExprComparer.Instance);
+                var visitingInterproc = new HashSet<TypeValueExpr>(TypeExprComparer.Instance);
+                void Walk(TypeValueExpr expr, List<ITypeSymbol>? currentArgs, int depth, bool interprocedural)
                 {
+                    var visiting = interprocedural ? visitingInterproc : visitingLocal;
                     if (depth > 8 || !visiting.Add(expr)) return;
                     switch (expr)
                     {
@@ -832,7 +901,7 @@ public sealed partial class ModuleCodeGen
                                 site.MemberQueries.Add((kinds, name));
                             break;
                         }
-                        case DirectTypeExpr direct:
+                        case DirectTypeExpr direct when !interprocedural:
                         {
                             var t = direct.Type;
                             if (!IsCanonDependent(t) && t is INamedTypeSymbol { IsGenericType: true } n && (n.IsUnboundGenericType || n.IsDefinition))
@@ -840,21 +909,21 @@ public sealed partial class ModuleCodeGen
                             break;
                         }
                         case StaticFieldTypeExpr sf when _staticFieldTypeSources.TryGetValue(sf.Field, out var sfList):
-                            foreach (var sub in sfList) Walk(sub, currentArgs, depth + 1);
+                            foreach (var sub in sfList) Walk(sub, currentArgs, depth + 1, interprocedural: true);
                             break;
                         case MethodReturnTypeExpr mr:
-                            WalkMethodFlow(mr.Method, static m => m, _methodReturnTypeSources, currentArgs, depth, Walk);
+                            WalkMethodFlow(mr.Method, static m => m, _methodReturnTypeSources, currentArgs, depth, (sub, a, nd) => Walk(sub, a, nd, interprocedural: true));
                             break;
                         case MethodParamTypeExpr mp:
-                            WalkMethodFlow(mp.Method, m => (m, mp.Ordinal), _methodParamTypeSources, currentArgs, depth, Walk);
+                            WalkMethodFlow(mp.Method, m => (m, mp.Ordinal), _methodParamTypeSources, currentArgs, depth, (sub, a, nd) => Walk(sub, a, nd, interprocedural: true));
                             break;
                         case LocalTypeExpr loc:
-                            WalkMethodFlow(loc.Method, m => (m, loc.LocalIndex), _localTypeSources, currentArgs, depth, Walk);
+                            WalkMethodFlow(loc.Method, m => (m, loc.LocalIndex), _localTypeSources, currentArgs, depth, (sub, a, nd) => Walk(sub, a, nd, interprocedural));
                             break;
                     }
                     visiting.Remove(expr);
                 }
-                foreach (var o in owners) Walk(o, canonArgs, 0);
+                foreach (var o in owners) Walk(o, canonArgs, 0, interprocedural: false);
             }
         }
         _typeMemberQueriesApplied = _typeMemberQueries.Count;

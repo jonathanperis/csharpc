@@ -40,7 +40,6 @@ public sealed partial class ModuleCodeGen
     private readonly Queue<(ITypeSymbol Type, int Kinds, string Name)> _damNamedQueue = new();
     private readonly HashSet<ISymbol> _damInstantiations = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ITypeSymbol, List<(int Kinds, string Name)>> _openNamed = new(SymbolEqualityComparer.Default);
-    private readonly HashSet<INamedTypeSymbol> _openReflectionTypes = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, int> _closedGenericSiblingMarks = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, List<(int Kinds, string Name)>> _closedGenericSiblingNames = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ITypeSymbol, ReflectionEntry> _reflectionEntries = new(SymbolEqualityComparer.Default);
@@ -110,6 +109,7 @@ public sealed partial class ModuleCodeGen
         public bool PublicParameterlessCtorDescribed; // DamPublicParameterlessConstructor (0x1) kept without full DamPublicConstructors (0x3)
         public HashSet<ISymbol> Listed = new(SymbolEqualityComparer.Default); // the constructors and methods listed so far
         public HashSet<ISymbol> ListedBackingFields = new(SymbolEqualityComparer.Default); // field-like events whose backing field is listed
+        public HashSet<string> SyntheticKeys = new(StringComparer.Ordinal);
         public List<MethodRecordData> Constructors = [], Methods = [];
         public List<AttributeRecordData> Attributes = [];
         public List<AttributeRecordData>? InheritedAttributes; // Type.GetCustomAttributes(inherit: true): own plus the base types' inheritable ones; null: not known
@@ -135,7 +135,8 @@ public sealed partial class ModuleCodeGen
 
     internal sealed class MethodRecordData
     {
-        public required IMethodSymbol Method;
+        public IMethodSymbol? Method;
+        public string? SyntheticKey;
         public required LLVMValueRef Name, Declaring, ReturnType, Invoke;
         // The method's own function, for MethodInfo.CreateDelegate (instance methods of classes; else null).
         public LLVMValueRef Function;
@@ -148,6 +149,7 @@ public sealed partial class ModuleCodeGen
         public required List<AttributeRecordData> Attributes;
         public List<AttributeRecordData> ReturnAttributes = [];
         public required uint MethodAttributes, Flags;
+        public uint ImplFlags;
         // A listed method's invoker and function are made only once the program can use them (ModuleCodeGen.LazyInvokers.cs).
         public bool InvokePending, FunctionPending, OpenPending, AttributesPending;
     }
@@ -273,22 +275,23 @@ public sealed partial class ModuleCodeGen
             if (!TryNoteSharedDynamicallyAccessed(type, kinds, name)) CheckNotCanonical(type, "dynamically-accessed reflection metadata");
             return false;
         }
-        if ((kinds & DamNestedTypes) != 0 && name is null && type is INamedTypeSymbol owner && !TypeSubstitution.IsOpen(owner)) MarkNestedTypes(owner, kinds);
+        var propagateAllToBase = name is null && kinds == DamAll;
+        if ((kinds & DamNestedTypes) != 0 && type is INamedTypeSymbol owner && !TypeSubstitution.IsOpen(owner)) MarkNestedTypes(owner, kinds, name);
         kinds &= DamConstructors | DamMethods | DamProperties | DamFields | DamEvents;
+        if (s_traceDam) Console.Error.WriteLine($"[csharpc] keep {kinds:x} {(name is null ? "(all)" : name)} of {type} by {_currentCaller?.ToDisplayString() ?? _whyContext}");
         if (kinds == 0 || type is ITypeParameterSymbol || type.TypeKind == TypeKind.Error) return false;
+        if (type is IArrayTypeSymbol arr && TypeSubstitution.IsOpen(arr.ElementType)) return false;
         var changed = false;
         if (type is INamedTypeSymbol named && (named.IsUnboundGenericType || TypeSubstitution.IsOpen(named)))
         {
             if (named.IsUnboundGenericType || named.IsDefinition) type = named.OriginalDefinition;
             else return false;
-            if (describeOpen && _openReflectionTypes.Add((INamedTypeSymbol)type))
-            {
-                changed = true;
-                if (_damMarks.ContainsKey(type)) _damQueue.Enqueue(type);
-                if (_damNames.TryGetValue(type, out var existingNames))
-                    foreach (var (existingKinds, existingName) in existingNames)
-                        _damNamedQueue.Enqueue((type, existingKinds, existingName));
-            }
+            var wasOpen = _openDefinitionsReflectable.Contains((INamedTypeSymbol)type);
+            NoteOpenDefinitionReflectable((INamedTypeSymbol)type);
+            if (!wasOpen) changed = true;
+            // typeof(Impl<>).GetMethod("Name"): the instantiations keep just that member, as ILLink does
+            // (typeof(Expression<>).GetMethod("Compile") must not keep Expression's 400 static factories
+            // for every Expression<TDelegate>).
             if (name is not null)
             {
                 if (!_openNamed.TryGetValue(type, out var openNames)) _openNamed[type] = openNames = [];
@@ -326,6 +329,9 @@ public sealed partial class ModuleCodeGen
                 }
             }
         }
+        if (propagateAllToBase && type is INamedTypeSymbol { BaseType: { } baseType } && baseType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum))
+            MarkDynamicallyAccessed(TypeSubstitution.IsOpen(baseType) ? baseType.OriginalDefinition : baseType, DamAll);
+        if (!TypeSubstitution.IsOpen(type)) NoteReflectionVisibleType(type);
         var previous = _damMarks.GetValueOrDefault(type);
         if (name is not null)
         {
@@ -378,26 +384,23 @@ public sealed partial class ModuleCodeGen
         switch (symbol)
         {
             case IMethodSymbol { IsGenericMethod: true } method when !method.IsDefinition && !TypeSubstitution.IsOpen(method):
-                if (!_damInstantiations.Add(method)) break;
-                for (var i = 0; i < method.TypeParameters.Length; i++)
-                    if (DamKindsOf(method.OriginalDefinition.TypeParameters[i].GetAttributes()) is var kinds and not 0)
-                    {
-                        MarkDynamicallyAccessed(method.TypeArguments[i], kinds);
-                        if (IsEventSourceWrite(method)) MarkEventPayloadGraph(method.TypeArguments[i]);
-                    }
-                if (method.ContainingType is { } owner) NoteDynamicallyAccessedInstantiation(owner);
+                for (var cur = method; cur is not null; cur = cur.OverriddenMethod)
+                {
+                    if (!_damInstantiations.Add(cur)) break;
+                    for (var i = 0; i < cur.TypeParameters.Length; i++)
+                        if (DamKindsOf(cur.OriginalDefinition.TypeParameters[i].GetAttributes()) is var kinds and not 0)
+                        {
+                            MarkDynamicallyAccessed(cur.TypeArguments[i], kinds);
+                            if (IsEventSourceWrite(cur)) MarkEventPayloadGraph(cur.TypeArguments[i]);
+                        }
+                }
+                if (method.ContainingType is { } owner) NoteDataflowInstantiationHierarchy(owner);
                 break;
             case IMethodSymbol { ContainingType: { } declaring }:
-                NoteDynamicallyAccessedInstantiation(declaring);
+                NoteDataflowInstantiationHierarchy(declaring);
                 break;
-            case INamedTypeSymbol { IsGenericType: true } type when !type.IsDefinition && !type.IsUnboundGenericType && !TypeSubstitution.IsOpen(type):
-                for (INamedTypeSymbol? t = type; t is not null; t = t.ContainingType)
-                {
-                    if (!_damInstantiations.Add(t)) break;
-                    for (var i = 0; i < t.TypeParameters.Length; i++)
-                        if (DamKindsOf(t.OriginalDefinition.TypeParameters[i].GetAttributes()) is var kinds and not 0)
-                            MarkDynamicallyAccessed(t.TypeArguments[i], kinds);
-                }
+            case INamedTypeSymbol type when !type.IsDefinition && !type.IsUnboundGenericType && !TypeSubstitution.IsOpen(type):
+                NoteDataflowInstantiationHierarchy(type);
                 break;
         }
     }
@@ -467,6 +470,12 @@ public sealed partial class ModuleCodeGen
                 if (_closedGenericSiblingNames.TryGetValue(closedType.OriginalDefinition, out var siblingNames))
                     foreach (var (sKinds, sName) in siblingNames.ToList())
                         any |= MarkDynamicallyAccessed(closedType, sKinds, sName);
+                if (_openSignatures.TryGetValue(closedType.OriginalDefinition, out var openSigs))
+                    foreach (var sig in openSigs.ToList())
+                    {
+                        MarkDynamicallyAccessedSignature(closedType, sig);
+                        any = true;
+                    }
             }
             if (!_openGenericPairs.TryGetValue(closedType.OriginalDefinition, out var implementations)) continue;
             foreach (var (implementation, kinds) in implementations)
@@ -650,9 +659,9 @@ public sealed partial class ModuleCodeGen
         if (!_methodAttributesQueried) return false;
         var any = false;
         foreach (var (_, record) in _deferredMethodGlobals.Values)
-            if (record.AttributesPending)
+            if (record.AttributesPending && record.Method is { } m)
             {
-                Guard(record.Method, () => FillMethodAttributes(record));
+                Guard(m, () => FillMethodAttributes(record));
                 any = true;
             }
         return any;
@@ -890,10 +899,10 @@ public sealed partial class ModuleCodeGen
         for (; _valueTypeOpenScanned < _valueTypeOpenRecords.Count; _valueTypeOpenScanned++)
         {
             var record = _valueTypeOpenRecords[_valueTypeOpenScanned];
-            if (!record.OpenFunction.IsNull) continue;
+            if (!record.OpenFunction.IsNull || record.Method is not { } method) continue;
             var outerCaller = _currentCaller;
-            _currentCaller = record.Method;
-            try { record.OpenFunction = ValueTypeOpenInstanceFunction(record.Method); }
+            _currentCaller = method;
+            try { record.OpenFunction = ValueTypeOpenInstanceFunction(method); }
             finally { _currentCaller = outerCaller; }
             any = true;
         }
@@ -1156,7 +1165,7 @@ public sealed partial class ModuleCodeGen
     {
         var rooted = KeepTypeAttributeTypes() | DescribeInterfaceMaps() | CloseReflectionInstantiations()
             | CloseGenericMethods() | DescribeNativeLayoutGenericMethods() | RefreshDeferredMethodAttributes() | EmitValueTypeOpenFunctions()
-            | DescribeStandaloneMethodAttributes();
+            | DescribeStandaloneMethodAttributes() | EmitDataflowMetadataRound();
         if (_reflectionTable.IsNull && _delegateMethodTable.IsNull && _virtualDelegateMethodTable.IsNull) return DescribeDelegateSignatures() | rooted;
         var any = rooted | CloseOpenGenericRegistrations() | DescribeDelegateMethods() | DescribeDelegateSignatures();
         if (_reflectionTable.IsNull) return any;
@@ -1232,11 +1241,13 @@ public sealed partial class ModuleCodeGen
                 entry.Events.Clear();
                 entry.Listed.Clear();
                 entry.ListedBackingFields.Clear();
+                entry.SyntheticKeys.Clear();
                 entry.PublicParameterlessCtorDescribed = false;
                 entry.Described = nonMemberDescribed;
                 entry.Complete = 0;
                 Describe(type, kinds, null);
                 foreach (var (namedKinds, name) in _damNames.GetValueOrDefault(type) ?? []) Describe(type, namedKinds, name);
+                foreach (var sig in _damSignatures.GetValueOrDefault(type) ?? []) DescribeSignature(type, sig);
                 return;
             }
         }
@@ -1348,39 +1359,13 @@ public sealed partial class ModuleCodeGen
     private static bool DescribesOwnAttributes(INamedTypeSymbol type) =>
         type.TypeKind is TypeKind.Class or TypeKind.Struct or TypeKind.Interface or TypeKind.Enum or TypeKind.Delegate && !type.IsAnonymousType && !type.IsTupleType;
 
-    /// <summary>
-    /// A Type argument of an attribute whose constructor parameter is [DynamicallyAccessedMembers] keeps the members that annotation names, as
-    /// NativeAOT roots them: `[TypeConverter(typeof(PointConverter))]` on a type keeps PointConverter's constructor for the TypeDescriptor
-    /// that creates it from the attribute's type name.
-    /// </summary>
-    private void KeepAttributeArguments(List<AttributeInstance> attributes)
-    {
-        foreach (var attribute in attributes)
-        {
-            // TypeConverterAttribute(string typeName): System.Drawing.Primitives names its converters this way ("System.Drawing.PointConverter,
-            // System.Drawing, ..."), which TypeDescriptor resolves by name and creates. The type is looked up by its name alone (the assembly
-            // part is the one the type was forwarded from) and kept as the Type overload keeps it.
-            if (attribute.Constructor.ContainingType is { Name: "TypeConverterAttribute", ContainingNamespace: { Name: "ComponentModel", ContainingNamespace.Name: "System" } }
-                && attribute.Fixed is [{ Value: string converterName }]
-                && Compilation.GetTypeByMetadataName(converterName.Split(',')[0].Trim()) is { } converter)
-                MarkDynamicallyAccessed(converter, DamConstructors);
-            var parameters = attribute.Constructor.OriginalDefinition.Parameters;
-            for (var i = 0; i < attribute.Fixed.Length && i < parameters.Length; i++)
-                if (attribute.Fixed[i].Value is ITypeSymbol type && DamKindsOf(parameters[i].GetAttributes()) is var kinds and not 0)
-                    MarkDynamicallyAccessed(type, kinds);
-        }
-    }
-
     private void SetTypeAttributes(ReflectionEntry entry, List<AttributeInstance>? attributes, bool synthesizedUnknown = false)
     {
         if (attributes is null) entry.Described |= RiAttributesUnknown;
         else
         {
-            // Only for the types reflection is expected to look into (the program's, those kept for [DynamicallyAccessedMembers]): every IL library
-            // type's attributes are described once the program asks for any, and rooting what their arguments name (each [DebuggerTypeProxy]'s
-            // proxy with all its members) made csharpc's own compile run out of memory.
-            if (entry.Type is INamedTypeSymbol described && (IsProgramType(described) || _damMarks.ContainsKey(described) || _damMarks.ContainsKey(described.OriginalDefinition)))
-                KeepAttributeArguments(attributes);
+            if (entry.Type is INamedTypeSymbol described && ShouldApplyAttributeDataflow(described))
+                KeepDamAttributeArguments(attributes);
             // The declared attributes are exact; the list's count word says csc synthesizes more (Nullable, ...), which
             // makes the untyped queries and those for System attributes throw while a program's own attributes stay exact.
             // NullabilityInfoContext keeps reading the list as it did before the bit was written (#199 is about the program's own
@@ -1508,6 +1493,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>Lists the members <paramref name="kinds"/> names; with <paramref name="name"/>, only those called that.</summary>
     private void Describe(ITypeSymbol type, int kinds, string? name)
     {
+        if (type is IArrayTypeSymbol array) { DescribeArrayType(array, kinds, name); return; }
         if (type is not INamedTypeSymbol named || named.TypeKind is TypeKind.Error) return;
         CheckNotCanonical(type, "reflection metadata");
         var real = RealType(named) as INamedTypeSymbol ?? named;
@@ -1517,8 +1503,8 @@ public sealed partial class ModuleCodeGen
             _reflectionEntries[type] = entry;
             _reflectionOrder.Add(entry);
         }
-        // Open definitions (typeof(Impl<>)) list no members unless queried directly or NullabilityInfoContext is used.
-        if (named.IsDefinition && named.IsGenericType && !_nullabilityQueried && !_openReflectionTypes.Contains(named.OriginalDefinition)) return;
+        // Open definitions (typeof(Impl<>)) list no members unless explicitly queried/marked or NullabilityInfoContext asked.
+        if (named.IsDefinition && named.IsGenericType && !_nullabilityQueried && !_openDefinitionsReflectable.Contains(named.OriginalDefinition)) return;
         // Distinguish PublicParameterlessConstructor (0x1) from PublicConstructors (0x3) so types annotated with
         // only 0x1 keep only their parameterless public constructor rather than rooting all multi-arg constructors.
         bool wantAllPublicCtors = (kinds & DamPublicConstructors) == DamPublicConstructors;
@@ -1565,7 +1551,7 @@ public sealed partial class ModuleCodeGen
         foreach (var ctor in real.InstanceConstructors)
         {
             if (ctor.IsImplicitlyDeclared && real.IsValueType) continue; // a struct's default constructor isn't metadata
-            bool keepCtor = name is null && (Wanted(ctor, RiPublicConstructors, RiNonPublicConstructors)
+            bool keepCtor = (name is null or ".ctor") && (Wanted(ctor, RiPublicConstructors, RiNonPublicConstructors)
                 || (addParamlessPublicCtor && ctor.DeclaredAccessibility == Accessibility.Public && ctor.Parameters.IsEmpty && !entry.Listed.Contains(ctor)));
             if (keepCtor && entry.Listed.Add(ctor))
                 entry.Constructors.Add(MethodRecord(ctor, invoker: true));
@@ -1573,7 +1559,7 @@ public sealed partial class ModuleCodeGen
         // The type initializer is a (static, private) constructor in metadata: GetConstructors(Static | NonPublic)
         // and TypeInfo.DeclaredConstructors list it. Not invocable, as in .NET.
         foreach (var cctor in real.StaticConstructors)
-            if (name is null && Wanted(cctor, RiPublicConstructors, RiNonPublicConstructors) && entry.Listed.Add(cctor))
+            if ((name is null or ".cctor") && Wanted(cctor, RiPublicConstructors, RiNonPublicConstructors) && entry.Listed.Add(cctor))
                 entry.Constructors.Add(MethodRecord(cctor, invoker: false));
         if ((added & (RiPublicProperties | RiNonPublicProperties)) != 0) DescribeProperties(entry, real, added, name);
         if ((added & (RiPublicFields | RiNonPublicFields)) != 0) DescribeFields(entry, real, added, name);
@@ -1592,7 +1578,8 @@ public sealed partial class ModuleCodeGen
                 }
         // Declared methods, then inherited ones not overridden (RuntimeType's order: most derived first).
         var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-        foreach (var listed in entry.Methods) seen.Add(ClassLayout.RootOf(listed.Method.OriginalDefinition));
+        foreach (var listed in entry.Methods)
+            if (listed.Method is { } lm) seen.Add(ClassLayout.RootOf(lm.OriginalDefinition));
         for (INamedTypeSymbol? t = real; t is not null; t = t.BaseType)
         {
             foreach (var m in t.GetMembers().OfType<IMethodSymbol>())
@@ -1646,6 +1633,8 @@ public sealed partial class ModuleCodeGen
                 var attributes = il is not null
                     ? new AttributeSet(DecodeAttributes(il, il.PropertyDefinitionOf(definition).GetCustomAttributes(), IlGenericContext.For(definition.ContainingType)).ToList(), 0, false)
                     : SourcePropertyAttributes(definition);
+                if (ShouldApplyAttributeDataflow(p)) KeepDamAttributeArguments(attributes.Instances);
+                MarkPropertyAccessors(p);
                 uint flags = (isPublic ? 1u : 0u) | (p.IsStatic ? 2u : 0u) | (p.RefKind != RefKind.None ? 4u /* CSRT_PROPERTY_BYREF */ : 0u)
                     | (HasModReqIn(p.RefCustomModifiers) ? 8u /* CSRT_PROPERTY_MODREQ_IN */ : 0u);
                 entry.Properties.Add(new PropertyRecordData(p, CString(p.MetadataName), MetadataMethodTable(DynamicErasure.Erase(p.Type, Compilation)),
@@ -1812,6 +1801,7 @@ public sealed partial class ModuleCodeGen
                     .Any(d => d.AttributeLists.Any(l => l.Target?.Identifier.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.FieldKeyword) == true))))
                 attributes |= FieldAttributesUnknown;
         }
+        if (ShouldApplyAttributeDataflow(e)) KeepDamAttributeArguments(instances);
         return new FieldRecordData(CString(e.MetadataName), MetadataMethodTable(e.ContainingType), MetadataMethodTable(DynamicErasure.Erase(e.Type, Compilation)),
             EventFieldAccessor(e, set: false), EventFieldAccessor(e, set: true), Attributes(instances), attributes);
     }
@@ -1877,6 +1867,7 @@ public sealed partial class ModuleCodeGen
                 }
                 entry.Listed.Add(e);
                 entry.Events.Add(record);
+                MarkEventAccessors(e);
             }
         }
     }
@@ -1911,6 +1902,7 @@ public sealed partial class ModuleCodeGen
         var remove = Accessor(e.RemoveMethod);
         if (e.AddMethod?.DeclaredAccessibility == Accessibility.Public || e.RemoveMethod?.DeclaredAccessibility == Accessibility.Public) flags |= 1; // CSRT_EVENT_PUBLIC
         if (e.IsStatic) flags |= 2; // CSRT_EVENT_STATIC
+        if (ShouldApplyAttributeDataflow(e)) KeepDamAttributeArguments(instances);
         return new EventRecordData(e, CString(e.MetadataName), MetadataMethodTable(e.ContainingType), MetadataMethodTable(e.Type), add, remove, null,
             Attributes(instances), flags, eventAttributes);
     }
@@ -1957,6 +1949,7 @@ public sealed partial class ModuleCodeGen
             set = SourceFieldAttributes(definition);
         }
         if (field.IsVolatile) attributes |= 1u << 29; // CSRT_FIELD_VOLATILE
+        if (ShouldApplyAttributeDataflow(field)) KeepDamAttributeArguments(set.Instances);
         return new FieldRecordData(CString(field.MetadataName), MetadataMethodTable(field.ContainingType), MetadataMethodTable(DynamicErasure.Erase(field.Type, Compilation)),
             FieldAccessor(field, set: false), FieldAccessor(field, set: true), Attributes(set), attributes);
     }
@@ -2022,6 +2015,7 @@ public sealed partial class ModuleCodeGen
         // Metadata only native layout needed (a generic method of a type made with MakeGenericType, trimmed metadata): NativeAOT
         // keeps its name and signature, but no parameter names, default values or custom attributes, and no invoke stub.
         var limited = IsLimitedMetadata(definition);
+        var applyAttrDataflow = !limited && ShouldApplyAttributeDataflow(method);
         foreach (var p in method.Parameters)
         {
             (IlAssembly, Parameter)? row = ilParameters is not null && ilParameters.TryGetValue(p.Ordinal + 1, out var r) ? r : null;
@@ -2040,7 +2034,9 @@ public sealed partial class ModuleCodeGen
                 flags |= 1u << 16; // CSRT_PARAM_HAS_DEFAULT
                 defaultValue = DefaultValueFactory(p);
             }
-            var attributes = Attributes(ParameterAttributeSet(p, row));
+            var paramAttrSet = ParameterAttributeSet(p, row);
+            if (applyAttrDataflow) KeepDamAttributeArguments(paramAttrSet.Instances);
+            var attributes = Attributes(paramAttrSet);
             parameters.Add(new ParameterRecordData(p.Name.Length == 0 ? none : CString(p.Name), SignatureType(p.Type), defaultValue, attributes, flags));
         }
         var invokable = invoker && !limited
@@ -2070,8 +2066,27 @@ public sealed partial class ModuleCodeGen
             }
         }
         var deferred = invokable && lazy;
-        var (methodAttributes, inheritedAttrFlags) = limited ? ([], 0u)
-            : includeAttributes ? MethodAttributesWithInheritance(method, il) : ([], method.IsOverride && InheritsNoAttributes(method) ? 2u : 0u);
+        AttributeRecordList methodAttributes = [];
+        uint inheritedAttrFlags = 0u;
+        if (!limited)
+        {
+            if (includeAttributes)
+            {
+                if (applyAttrDataflow) KeepDamAttributeArguments(MethodAttributeSet(method, il).Instances);
+                (methodAttributes, inheritedAttrFlags) = MethodAttributesWithInheritance(method, il);
+            }
+            else if (method.IsOverride && InheritsNoAttributes(method))
+            {
+                inheritedAttrFlags = 2u;
+            }
+        }
+        AttributeRecordList returnAttributes = [];
+        if (!limited)
+        {
+            var returnAttrSet = ReturnAttributeSet(method, il, ilParameters);
+            if (applyAttrDataflow) KeepDamAttributeArguments(returnAttrSet.Instances);
+            returnAttributes = Attributes(returnAttrSet);
+        }
         var record = new MethodRecordData
         {
             Method = method,
@@ -2085,7 +2100,7 @@ public sealed partial class ModuleCodeGen
             OpenPending = OpenInstanceDelegatable(method),
             Parameters = parameters,
             Attributes = methodAttributes,
-            ReturnAttributes = limited ? [] : Attributes(ReturnAttributeSet(method, il, ilParameters)),
+            ReturnAttributes = returnAttributes,
             MethodAttributes = MethodAttributesOf(method),
             Flags = inheritedAttrFlags
                 | (genericDefinition ? 4u /* CSRT_METHOD_GENERIC_DEFINITION */ : 0)
@@ -2094,6 +2109,7 @@ public sealed partial class ModuleCodeGen
                 | (HasReturnRow(definition, ilParameters) ? 64u /* CSRT_METHOD_RETURN_ROW */ : 0)
                 | (method.IsGenericMethod && !genericDefinition && !TypeSubstitution.IsOpen(method) ? 128u : 0)
                 | ((uint)method.TypeParameters.Length << 16),
+            ImplFlags = (uint)method.OriginalDefinition.MethodImplementationFlags,
             AttributesPending = !includeAttributes && !limited,
         };
         if (invokable && !deferred) AssignRecordFunction(record);
@@ -2377,6 +2393,7 @@ public sealed partial class ModuleCodeGen
             if (FromAttributeData(data) is { } instance) instances.Add(instance);
             else unknown = true;
         }
+        KeepDamAttributeArguments(instances);
         var list = Attributes(new AttributeSet(instances, 0, unknown));
         return (AttributeArray(list), AttributeCount(list));
     }
@@ -2746,9 +2763,10 @@ public sealed partial class ModuleCodeGen
                 if (lambda)
                     record = new MethodRecordData
                     {
-                        Method = record.Method, Name = record.Name, Declaring = record.Declaring, ReturnType = record.ReturnType,
+                        Method = record.Method, SyntheticKey = record.SyntheticKey, Name = record.Name, Declaring = record.Declaring, ReturnType = record.ReturnType,
                         Invoke = LlvmContext.Null(Llvm.Ptr), Parameters = record.Parameters, Attributes = [], ReturnAttributes = record.ReturnAttributes, MethodAttributes = record.MethodAttributes,
                         Flags = 1, // CSRT_METHOD_SOURCE_LAMBDA
+                        ImplFlags = record.ImplFlags,
                     };
                 _delegateMethods[handle] = (name, record);
             }
@@ -3005,17 +3023,20 @@ public sealed partial class ModuleCodeGen
     private LLVMValueRef MethodRecordConstant(MethodRecordData m)
     {
         foreach (var (value, what) in new[] { (m.Name, "name"), (m.Declaring, "declaring type"), (m.ReturnType, "return type"), (m.Invoke, "invoker") })
-            if (value.IsNull) throw new InvalidOperationException($"reflection record of '{m.Method}' has no {what}");
+            if (value.IsNull) throw new InvalidOperationException($"reflection record of '{(object?)m.Method ?? m.SyntheticKey}' has no {what}");
         foreach (var p in m.Parameters)
-            if (p.Name.IsNull || p.Type.IsNull || p.DefaultValue.IsNull) throw new InvalidOperationException($"reflection record of '{m.Method}' has an incomplete parameter");
+            if (p.Name.IsNull || p.Type.IsNull || p.DefaultValue.IsNull) throw new InvalidOperationException($"reflection record of '{(object?)m.Method ?? m.SyntheticKey}' has an incomplete parameter");
         var parameters = ParameterArray(m.Parameters);
         MarkAddressSignificant(m.Function);
         MarkAddressSignificant(m.OpenFunction);
+        var identityId = m.Method is not null ? MemberIdentityId(m.Method) : NextSyntheticIdentityId(m.SyntheticKey!);
+        var identityToken = ((ulong)identityId << 1) | 1UL;
+        var identityPtr = Native.LLVMConstIntToPtr(Llvm.ConstUInt(Types.NativeInt, identityToken), Llvm.Ptr);
         return Llvm.ConstStruct(m.Name, m.Declaring, m.ReturnType, m.Invoke, parameters, AttributeArray(m.Attributes),
             Llvm.ConstInt(Llvm.I32, m.Parameters.Count), AttributeCount(m.Attributes),
             Llvm.ConstUInt(Llvm.I32, m.MethodAttributes), Llvm.ConstUInt(Llvm.I32, m.Flags), m.Function.IsNull ? LlvmContext.Null(Llvm.Ptr) : m.Function,
-            MemberIdentity(m.Method), m.OpenFunction.IsNull ? LlvmContext.Null(Llvm.Ptr) : m.OpenFunction,
-            AttributeArray(m.ReturnAttributes), AttributeCount(m.ReturnAttributes), Llvm.ConstUInt(Llvm.I32, (uint)m.Method.OriginalDefinition.MethodImplementationFlags));
+            identityPtr, m.OpenFunction.IsNull ? LlvmContext.Null(Llvm.Ptr) : m.OpenFunction,
+            AttributeArray(m.ReturnAttributes), AttributeCount(m.ReturnAttributes), Llvm.ConstUInt(Llvm.I32, m.ImplFlags));
     }
 
     private readonly Dictionary<ISymbol, uint> _memberIdentityIds = new(SymbolEqualityComparer.Default);
@@ -3028,7 +3049,7 @@ public sealed partial class ModuleCodeGen
     internal uint MemberIdentityId(ISymbol member)
     {
         if (_memberIdentityIds.TryGetValue(member, out var id)) return id;
-        return _memberIdentityIds[member] = checked((uint)_memberIdentityIds.Count + 1u);
+        return _memberIdentityIds[member] = ++_nextMemberIdentityId;
     }
 
     internal LLVMValueRef MemberIdentity(ISymbol member)

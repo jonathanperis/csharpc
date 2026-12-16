@@ -19,56 +19,56 @@ public sealed partial class FunctionCodeGen
     private readonly Dictionary<ILocalSymbol, IReadOnlyList<ITypeSymbol>> _typeofLocals = new(SymbolEqualityComparer.Default);
 
     /// <summary>The types a `typeof(X)` expression or a local assigned `typeof(X)` can hold (empty: unknown).</summary>
-    private IReadOnlyList<ITypeSymbol> KnownTypeofValues(IOperation? value)
-    {
-        while (value is IConversionOperation { Operand: { } inner }) value = inner;
-        return value switch
-        {
-            ITypeOfOperation t => [t.TypeOperand],
-            ILocalReferenceOperation { Local: { IsConst: false, RefKind: RefKind.None } local } => TypeofAssignedTo(local),
-            // typeof(X).GetTypeInfo() is the Type object itself (`var info = typeof(X).GetTypeInfo(); info.GetDeclaredProperty(..)`).
-            IInvocationOperation { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: { } viaInfo }] } => KnownTypeofValues(viaInfo),
-            _ => [],
-        };
-    }
+    private IReadOnlyList<ITypeSymbol> KnownTypeofValues(IOperation? value) =>
+        KnownDataflowTypeofValues(value);
+
+    private readonly HashSet<ILocalSymbol> _visitingTypeofLocals = new(SymbolEqualityComparer.Default);
+    private bool _typeofCycleHit;
 
     private IReadOnlyList<ITypeSymbol> TypeofAssignedTo(ILocalSymbol local)
     {
         if (_typeofLocals.TryGetValue(local, out var known)) return known;
-        var types = new List<ITypeSymbol>();
-        void Add(IOperation? value)
+        if (!_visitingTypeofLocals.Add(local))
         {
-            while (value is IConversionOperation { Operand: { } inner }) value = inner;
-            if (value is IInvocationOperation { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: { } viaInfo }] }) value = viaInfo;
-            if (value is ITypeOfOperation t)
-            {
-                if (!types.Any(x => SymbolEqualityComparer.Default.Equals(x, t.TypeOperand))) types.Add(t.TypeOperand);
-            }
-            else if (value is IInvocationOperation inv && IsGetTypeByName(inv.TargetMethod)
-                && inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string typeName } }, ..]
-                && _m.NoteTypeByName(typeName) is { } byName
-                && !types.Any(x => SymbolEqualityComparer.Default.Equals(x, byName)))
-            {
-                types.Add(byName);
-            }
+            _typeofCycleHit = true;
+            return [];
         }
-        if ((local.Type is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } }
-                || local.Type is { Name: "TypeInfo", ContainingNamespace: { Name: "Reflection", ContainingNamespace.Name: "System" } })
-            && local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax declarator
-            && _m.Compilation.ContainsSyntaxTree(declarator.SyntaxTree)) // not the synthesized compilations that bind `dynamic` operations
+        var prevCycleHit = _typeofCycleHit;
+        _typeofCycleHit = false;
+        try
         {
-            var model = _m.Compilation.GetSemanticModel(declarator.SyntaxTree);
-            if (declarator.Initializer is { } initializer) Add(model.GetOperation(initializer.Value));
-            // The scope: the enclosing member (top-level statements share the compilation unit).
-            SyntaxNode scope = declarator.Ancestors().FirstOrDefault(n => n is MemberDeclarationSyntax and not GlobalStatementSyntax)
-                ?? declarator.SyntaxTree.GetRoot();
-            foreach (var assignment in scope.DescendantNodes().OfType<AssignmentExpressionSyntax>())
-                if (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) && assignment.Left is IdentifierNameSyntax { Identifier.ValueText: var name } && name == local.Name
-                    && model.GetOperation(assignment) is ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } simple
-                    && SymbolEqualityComparer.Default.Equals(target.Local, local))
-                    Add(simple.Value);
+            var types = new List<ITypeSymbol>();
+            void Add(IOperation? value)
+            {
+                foreach (var resolved in KnownDataflowTypeofValues(value))
+                    if (!types.Any(x => SymbolEqualityComparer.Default.Equals(x, resolved))) types.Add(resolved);
+            }
+            if (_m.IsDamTypeLocation(local.Type)
+                && local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax declarator
+                && _m.Compilation.ContainsSyntaxTree(declarator.SyntaxTree)) // not the synthesized compilations that bind `dynamic` operations
+            {
+                var model = _m.Compilation.GetSemanticModel(declarator.SyntaxTree);
+                if (declarator.Initializer is { } initializer) Add(model.GetOperation(initializer.Value));
+                // The scope: the enclosing member (top-level statements share the compilation unit).
+                SyntaxNode scope = declarator.Ancestors().FirstOrDefault(n => n is MemberDeclarationSyntax and not GlobalStatementSyntax)
+                    ?? declarator.SyntaxTree.GetRoot();
+                foreach (var assignment in scope.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+                    if (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) && assignment.Left is IdentifierNameSyntax { Identifier.ValueText: var name } && name == local.Name
+                        && model.GetOperation(assignment) is ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } simple
+                        && SymbolEqualityComparer.Default.Equals(target.Local, local))
+                        Add(simple.Value);
+            }
+            // Only cache a local when its evaluation did not observe an incomplete cycle back-edge,
+            // or at the outermost DFS root where every reachable local has been visited.
+            if (!_typeofCycleHit || _visitingTypeofLocals.Count == 1)
+                _typeofLocals[local] = types;
+            return types;
         }
-        return _typeofLocals[local] = types;
+        finally
+        {
+            _visitingTypeofLocals.Remove(local);
+            _typeofCycleHit = _visitingTypeofLocals.Count == 0 ? false : (_typeofCycleHit || prevCycleHit);
+        }
     }
 
     private static bool IsSystemType(ITypeSymbol? type) =>
@@ -79,13 +79,14 @@ public sealed partial class FunctionCodeGen
     private Dictionary<int, List<ITypeSymbol>>? _ilTypeofLocals;
 
     /// <summary>The types an IL stack entry can hold as far as reflection is concerned: its known type, what its local was stored, or carried direct type sources.</summary>
-    private IReadOnlyList<ITypeSymbol> IlKnownTypeofValues(IlEntry entry) => entry switch
+    private IReadOnlyList<ITypeSymbol> IlKnownTypeofValues(IlEntry entry)
     {
-        { Kind: IlKind.Ref, Symbol: ITypeSymbol type } => [type],
-        { Kind: IlKind.Ref, FromLocal: { } local } => IlTypeofStoredIn(local),
-        { Kind: IlKind.Ref, TypeSources: { Length: > 0 } ts } => [.. ts.OfType<ModuleCodeGen.DirectTypeExpr>().Select(d => d.Type)],
-        _ => [],
-    };
+        var known = IlKnownDataflowTypeofValues(entry);
+        if (known.Count > 0) return known;
+        if (entry is { Kind: IlKind.Ref, TypeSources: { Length: > 0 } ts })
+            return [.. ts.OfType<ModuleCodeGen.DirectTypeExpr>().Select(d => d.Type)];
+        return known;
+    }
 
     /// <summary>The types the method's body names with typeof (ldtoken followed by Type.GetTypeFromHandle).</summary>
     private IEnumerable<ITypeSymbol> IlTypeofOperandsOfMethod()

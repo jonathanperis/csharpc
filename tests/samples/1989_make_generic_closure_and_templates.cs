@@ -62,6 +62,7 @@ class Program
 
     class Atom { }
     class Other { }
+    class Third { }
     struct LocalVal { public int X; }
     class PairFactory<T1, T2>
     {
@@ -88,6 +89,23 @@ class Program
         return (string)made.GetProperty("Tag").GetValue(Activator.CreateInstance(made));
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string MergedTypeArrayJoin(bool useGenericArgs)
+    {
+        Type[] args = useGenericArgs ? typeof(Gen<Other>).GetGenericArguments() : new[] { typeof(Third) };
+        Type made = typeof(OptionFactory<>).MakeGenericType(args[0]);
+        return (string)made.GetProperty("Tag").GetValue(Activator.CreateInstance(made));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string MergedTypeArrayLocal(bool useGenericArgs)
+    {
+        Type[] args = new[] { typeof(Third) };
+        if (useGenericArgs) args = typeof(Gen<Other>).GetGenericArguments();
+        Type made = typeof(OptionFactory<>).MakeGenericType(args[0]);
+        return (string)made.GetProperty("Tag").GetValue(Activator.CreateInstance(made));
+    }
+
     static void Main()
     {
         // Shared generic MakeGenericType flow
@@ -107,8 +125,10 @@ class Program
         FieldInfo nextField = typeof(Chunk<byte>).GetField(nameof(Chunk<byte>.Next));
         Console.WriteLine($"{nextField.Name}:{nextField.FieldType.Name}:{nextField.FieldType.GetGenericArguments()[0].Name}");
 
-        // GetGenericArguments() stored in local then indexed into MakeGenericType
+        // GetGenericArguments() stored in local and merged with another Type[] across joins/locals
         Console.WriteLine(GetGenericArgsViaLocal());
+        Console.WriteLine(MergedTypeArrayJoin(false));
+        Console.WriteLine(MergedTypeArrayLocal(false));
 
         // Value type reachable via both local typeof and non-local return stays constructible
         Console.WriteLine(new PairFactory<LocalVal, Atom>().Tag);

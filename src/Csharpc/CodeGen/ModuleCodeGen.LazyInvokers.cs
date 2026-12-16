@@ -52,15 +52,16 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private bool FillLazyInvoker(MethodRecordData record, bool invoke, bool function)
     {
+        if (record.Method is not { } method) return false;
         if (!(invoke && record.InvokePending) && !(function && record.FunctionPending) && !(function && record.OpenPending)) return false;
         var outerCaller = _currentCaller;
-        _currentCaller = record.Method;
+        _currentCaller = method;
         try
         {
             if (invoke && record.InvokePending)
             {
                 record.InvokePending = false;
-                record.Invoke = ReflectionInvoker(record.Method);
+                record.Invoke = ReflectionInvoker(method);
             }
             if (function && record.FunctionPending)
             {
@@ -70,7 +71,7 @@ public sealed partial class ModuleCodeGen
             if (function && record.OpenPending)
             {
                 record.OpenPending = false;
-                record.OpenFunction = OpenInstanceFunction(record.Method);
+                record.OpenFunction = OpenInstanceFunction(method);
             }
         }
         finally { _currentCaller = outerCaller; }
@@ -98,7 +99,8 @@ public sealed partial class ModuleCodeGen
     /// NotSupportedException, as invoking it does (ReflectionInvoker).
     private void AssignRecordFunction(MethodRecordData record)
     {
-        var fn = RecordFunction(record.Method, out var isDirect);
+        if (record.Method is not { } method) return;
+        var fn = RecordFunction(method, out var isDirect);
         record.Function = fn;
         if (isDirect && !fn.IsNull)
         {
@@ -116,8 +118,9 @@ public sealed partial class ModuleCodeGen
     {
         foreach (var record in _directFunctionRecords)
         {
+            if (record.Method is not { } method) continue;
             var fn = record.DirectFunctionName is { Length: > 0 } name ? Module.GetFunction(name) : default;
-            if (fn.IsNull && _functions.TryGetValue(FunctionKeyOf(record.Method), out var live)) fn = live.Fn;
+            if (fn.IsNull && _functions.TryGetValue(FunctionKeyOf(method), out var live)) fn = live.Fn;
             record.Function = fn.IsNull ? LlvmContext.Null(Llvm.Ptr) : fn;
             if (!fn.IsNull) record.DirectFunctionName = Native.LLVMGetValueName(fn);
         }

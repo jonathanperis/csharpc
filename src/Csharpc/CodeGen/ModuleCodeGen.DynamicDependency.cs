@@ -22,6 +22,7 @@ public sealed partial class ModuleCodeGen
         // otherwise; the program's and its packages' are applied.
         if (Il.OwnerOf(definition) is { } owner && IsSharedFrameworkAssembly(owner.Path)) return;
         ApplyDynamicDependencies(definition, definition.ContainingType);
+        if (definition.AssociatedSymbol is { } assoc) ApplyDynamicDependencies(assoc.OriginalDefinition, definition.ContainingType);
         if (definition.ContainingType is { } type && _dynamicDependencyTypes.Add(type.OriginalDefinition))
             foreach (var field in type.OriginalDefinition.GetMembers().OfType<IFieldSymbol>())
                 ApplyDynamicDependencies(field, type);
@@ -43,18 +44,18 @@ public sealed partial class ModuleCodeGen
                 if (TargetOf(args, 1) is { } target) MarkDependencyTarget(target, kinds);
                 continue;
             }
-            // (memberSignature[, Type | typeName, assemblyName]): the members with that name (a signature's
-            // parameter list narrows ILLink's choice to one overload; csharpc keeps every overload of the name).
+            // (memberSignature[, Type | typeName, assemblyName]): signature-filtered overloads when parameters are
+            // named (e.g. "M(System.Int32,System.String)"), or all members with that name when unqualified.
             if (args.Length >= 1 && args[0].Value is string signature)
             {
                 var target = args.Length == 1 ? owner : TargetOf(args, 1);
                 if (target is null) continue;
-                var name = signature;
-                var paren = name.IndexOf('(');
-                if (paren >= 0) name = name[..paren];
-                name = name.Trim();
+                var parsed = ParseMethodSignature(signature);
+                var name = parsed.Name;
                 if (name.Length == 0) continue;
-                if (name == "#ctor" || name == ".ctor") MarkDependencyTarget(target, DamConstructors);
+                if (parsed.HasParens || parsed.GenericArity > 0) MarkDynamicallyAccessedSignature(target, parsed);
+                else if (name is "#ctor" or ".ctor") MarkDependencyTarget(target, DamConstructors);
+                else if (name is "#cctor" or ".cctor") MarkDependencyTarget(target, DamNonPublicConstructors);
                 else MarkDependencyTarget(target, DamMethods | DamProperties | DamFields, name);
             }
         }

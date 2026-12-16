@@ -1,0 +1,11 @@
+ret-ping=True
+ret-cond=True
+prop-count=2
+field-type=2
+field-info=2
+field-reflect=2
+out-methods=2
+attr-fixed=True
+attr-field=True
+attr-prop=True
+all-base=77

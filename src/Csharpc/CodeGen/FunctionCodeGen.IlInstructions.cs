@@ -229,6 +229,8 @@ public sealed partial class FunctionCodeGen
                 }
                 var value = Pop();
                 RecordIlReturnFlow(value);
+                if (ModuleCodeGen.ReturnDamKindsOf(_method) is var returnDam && returnDam != 0)
+                    foreach (var known in IlKnownTypeofValues(value)) _m.MarkDynamicallyAccessed(S(known), returnDam);
                 var returnType = _method.OriginalDefinition.ReturnType;
                 _b.Ret(_method.RefKind != RefKind.None ? IlAddress(value) : IlTyped(value, returnType));
                 return true;
@@ -563,7 +565,6 @@ public sealed partial class FunctionCodeGen
                 {
                     TypeSources = value.TypeSources,
                     MethodSources = value.MethodSources,
-                    GenericArgOwnerSources = value.GenericArgOwnerSources,
                     ArraySlotId = value.ArraySlotId,
                     MethodFromLocal = value.MethodFromLocal,
                 });
@@ -587,7 +588,6 @@ public sealed partial class FunctionCodeGen
                 {
                     TypeSources = value.TypeSources,
                     MethodSources = value.MethodSources,
-                    GenericArgOwnerSources = value.GenericArgOwnerSources,
                     ArraySlotId = value.ArraySlotId,
                     MethodFromLocal = value.MethodFromLocal,
                 });
@@ -672,8 +672,16 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Stind_r8: IlStoreIndirect(stack, SpecialType.System_Double, isVolatile, unaligned); return false;
             case ILOpCode.Stind_ref:
             {
-                var value = IlRef(Pop());
-                var address = IlAddress(Pop());
+                var valueEntry = Pop();
+                var addressEntry = Pop();
+                if (addressEntry.Symbol is IParameterSymbol param && _m.IsDamTypeLocation(param.Type)
+                    && ModuleCodeGen.DamKindsOf(param.OriginalDefinition.GetAttributes()) is var pk and not 0)
+                    foreach (var known in IlKnownTypeofValues(valueEntry)) _m.MarkDynamicallyAccessed(S(known), pk);
+                else if (addressEntry.Symbol is IFieldSymbol fld && _m.IsDamTypeLocation(fld.Type)
+                    && ModuleCodeGen.DamKindsOf(fld.OriginalDefinition.GetAttributes()) is var fk and not 0)
+                    foreach (var known in IlKnownTypeofValues(valueEntry)) _m.MarkDynamicallyAccessed(S(known), fk);
+                var value = IlRef(valueEntry);
+                var address = IlAddress(addressEntry);
                 IlStoreMemory(value, address, Special(SpecialType.System_Object), isVolatile, unaligned);
                 return false;
             }
@@ -685,11 +693,14 @@ public sealed partial class FunctionCodeGen
                 var length = IlInt(Pop());
                 var length64 = IlToI64(length, signed: true); // native int is 32-bit on wasm32
                 var elemS = S(elementType);
+                var typeArray = _m.IsDamTypeLocation(elemS) && length.Constant is int len && len is > 0 and <= 16
+                    ? new IlTypeArray(len) : null;
                 Push(new IlEntry(IlKind.Ref, NewArray(elemS, length64), _m.Compilation.CreateArrayTypeSymbol(elementType))
                 {
                     NonNull = true,
                     FreshLength = length.Constant as int?,
                     ArraySlotId = IsSystemType(elemS) ? _m.NewTrackedTypeArray(length.Constant as int?) : null,
+                    TypeArray = typeArray,
                 });
                 return false;
             }
@@ -720,10 +731,10 @@ public sealed partial class FunctionCodeGen
                 var array = Pop();
                 var elementType = IlElementType(op, array, instruction);
                 var loadedElem = IlPush(LoadValue(IlElementAddress(array, index, elementType), S(elementType)), elementType);
-                if (array.GenericArgOwnerSources is { Length: > 0 } gaOwners && IsSystemType(S(elementType)))
+                if (array.ArraySlotId is int arrId && IsSystemType(S(elementType)))
                 {
                     int? argIdx = index.Constant is int iVal ? iVal : null;
-                    loadedElem = loadedElem with { TypeSources = [.. gaOwners.Select(o => (ModuleCodeGen.TypeValueExpr)new ModuleCodeGen.GenericArgOfTypeExpr(o, argIdx))] };
+                    loadedElem = loadedElem with { TypeSources = [new ModuleCodeGen.ArrayElementTypeExpr(arrId, argIdx)] };
                 }
                 Push(loadedElem);
                 return false;
@@ -735,6 +746,13 @@ public sealed partial class FunctionCodeGen
                 var index = Pop();
                 var array = Pop();
                 RecordIlArrayStoreFlow(array, index, value);
+                if (array.TypeArray is { } typeArr)
+                {
+                    if (index.Constant is int elemIdx && (uint)elemIdx < (uint)typeArr.Length)
+                        typeArr.Record(elemIdx, IlKnownTypeofValues(value));
+                    else
+                        typeArr.MarkAllUnknown();
+                }
                 var elementType = IlElementType(op, array, instruction);
                 var address = IlElementAddress(array, index, elementType);
                 var stored = IlTyped(value, elementType);
@@ -1190,21 +1208,16 @@ public sealed partial class FunctionCodeGen
         if (local.IsByRef) return new IlEntry(IlKind.ByRef, _b.Load(L.Ptr, slot), local.Type);
         var loaded = IlPush(LoadValue(slot, S(local.Type)), local.Type);
         if (loaded.Kind == IlKind.Ref && IlExactLocal(index) is { } exact) loaded = loaded with { ExactClass = exact };
+        loaded = ApplyIlLocalLoad(index, local.Type, loaded);
         if (IsSystemType(local.Type)) return loaded with { FromLocal = index };
         if (IsMethodInfoType(local.Type)) return loaded with { MethodFromLocal = index };
-        if (IsTypeArray(S(local.Type)))
-        {
-            if (_ilLocalArraySlotIds is not null && _ilLocalArraySlotIds.TryGetValue(index, out var locArrId))
-                loaded = loaded with { ArraySlotId = locArrId };
-            if (_ilLocalGenericArgOwners is not null && _ilLocalGenericArgOwners.TryGetValue(index, out var gaOwners))
-                loaded = loaded with { GenericArgOwnerSources = gaOwners };
-            return loaded;
-        }
+        if (IsTypeArray(S(local.Type))) return loaded with { ArraySlotId = LocalTypeArraySlot(index) };
         return loaded;
     }
 
     private void IlStoreLocal(int index, IlEntry value)
     {
+        TrackIlLocalStore(index, value);
         var local = IlLocal(index);
         var slot = IlLocalSlot(index);
         if (local.IsByRef) { _b.Store(IlAddress(value), slot); return; }
@@ -1215,10 +1228,9 @@ public sealed partial class FunctionCodeGen
         }
         if (IsTypeArray(S(local.Type)))
         {
-            if (value.ArraySlotId is int arrId) (_ilLocalArraySlotIds ??= [])[index] = arrId;
-            else _ilLocalArraySlotIds?.Remove(index);
-            if (value.GenericArgOwnerSources is { Length: > 0 } gaOwners) (_ilLocalGenericArgOwners ??= [])[index] = gaOwners;
-            else _ilLocalGenericArgOwners?.Remove(index);
+            var locArrId = LocalTypeArraySlot(index);
+            if (value.ArraySlotId is int arrId) _m.MergeTrackedTypeArray(locArrId, arrId);
+            else _m.NoteTrackedTypeArrayUnknown(locArrId);
         }
         StoreValue(ToStorage(IlTyped(value, local.Type), S(local.Type)), slot);
     }
@@ -1242,7 +1254,10 @@ public sealed partial class FunctionCodeGen
         var parameter = IlParameter(index);
         var slot = IlArgSlot(parameter);
         if (parameter.RefKind != RefKind.None)
-            return new IlEntry(IlKind.ByRef, _byRefArgumentSlots is not null && _byRefArgumentSlots.Contains(parameter.OriginalDefinition) ? _b.Load(L.Ptr, slot) : slot, parameter.Type);
+            return new IlEntry(IlKind.ByRef, _byRefArgumentSlots is not null && _byRefArgumentSlots.Contains(parameter.OriginalDefinition) ? _b.Load(L.Ptr, slot) : slot, parameter.Type)
+            {
+                Symbol = parameter,
+            };
         var pushedArg = IlPush(LoadValue(slot, S(parameter.Type)), parameter.Type);
         if (_method is not null)
         {
@@ -1275,6 +1290,8 @@ public sealed partial class FunctionCodeGen
     {
         if (IlHasThis && index == 0) throw new IlException("assignment to 'this'");
         var parameter = IlParameter(index);
+        if (_m.IsDamTypeLocation(parameter.Type) && ModuleCodeGen.DamKindsOf(parameter.OriginalDefinition.GetAttributes()) is var paramKinds and not 0)
+            foreach (var known in IlKnownTypeofValues(value)) _m.MarkDynamicallyAccessed(S(known), paramKinds);
         if (parameter.RefKind != RefKind.None)
         {
             if (_byRefArgumentSlots is null || !_byRefArgumentSlots.Contains(parameter.OriginalDefinition)) throw new IlException("starg on a by-ref argument");
@@ -1531,8 +1548,8 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     private void NoteDynamicallyAccessedField(IFieldSymbol field, IlEntry value)
     {
-        if (value is not { Kind: IlKind.Ref, Symbol: ITypeSymbol type }) return;
-        if (ModuleCodeGen.DamKindsOf(field.OriginalDefinition.GetAttributes()) is var kinds and not 0) _m.MarkDynamicallyAccessed(S(type), kinds);
+        if (ModuleCodeGen.DamKindsOf(field.OriginalDefinition.GetAttributes()) is var kinds and not 0)
+            foreach (var type in IlKnownTypeofValues(value)) _m.MarkDynamicallyAccessed(S(type), kinds);
     }
 
     /// <summary>Instance fields csharpc does not lay out (library classes): read through the IOperation path.</summary>

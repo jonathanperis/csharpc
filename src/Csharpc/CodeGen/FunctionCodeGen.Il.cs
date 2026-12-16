@@ -45,9 +45,14 @@ internal sealed record IlEntryExtras
     public IlDynamicMarker? Dynamic { get; init; }
     public ModuleCodeGen.TypeValueExpr[]? TypeSources { get; init; }
     public ModuleCodeGen.MethodValueExpr[]? MethodSources { get; init; }
-    public ModuleCodeGen.TypeValueExpr[]? GenericArgOwnerSources { get; init; }
     public int? ArraySlotId { get; init; }
     public int? MethodFromLocal { get; init; }
+    /// <summary>Elements stored into a freshly allocated fixed-length <c>Type[]</c> (MakeGenericType/MakeGenericMethod dataflow).</summary>
+    public IlTypeArray? TypeArray { get; init; }
+    /// <summary>MethodInfo candidates resolved from <c>Type.GetMethod</c> on known receiver types.</summary>
+    public IReadOnlyList<IMethodSymbol>? MethodCandidates { get; init; }
+    /// <summary>Merged typeof candidates flowing across IL control-flow joins (<c>cond ? typeof(A) : typeof(B)</c>).</summary>
+    public IReadOnlyList<ITypeSymbol>? CandidateTypes { get; init; }
 }
 
 /// <summary>One evaluation-stack entry. Types are the generic definition's (substituted with S()).</summary>
@@ -143,11 +148,6 @@ internal record struct IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Typ
         readonly get => _extras?.MethodSources;
         init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { MethodSources = value } : _extras with { MethodSources = value }; }
     }
-    public ModuleCodeGen.TypeValueExpr[]? GenericArgOwnerSources
-    {
-        readonly get => _extras?.GenericArgOwnerSources;
-        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { GenericArgOwnerSources = value } : _extras with { GenericArgOwnerSources = value }; }
-    }
     public int? ArraySlotId
     {
         readonly get => _extras?.ArraySlotId;
@@ -157,6 +157,21 @@ internal record struct IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Typ
     {
         readonly get => _extras?.MethodFromLocal;
         init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { MethodFromLocal = value } : _extras with { MethodFromLocal = value }; }
+    }
+    public IlTypeArray? TypeArray
+    {
+        readonly get => _extras?.TypeArray;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { TypeArray = value } : _extras with { TypeArray = value }; }
+    }
+    public IReadOnlyList<IMethodSymbol>? MethodCandidates
+    {
+        readonly get => _extras?.MethodCandidates;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { MethodCandidates = value } : _extras with { MethodCandidates = value }; }
+    }
+    public IReadOnlyList<ITypeSymbol>? CandidateTypes
+    {
+        readonly get => _extras?.CandidateTypes;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { CandidateTypes = value } : _extras with { CandidateTypes = value }; }
     }
 }
 
@@ -188,7 +203,6 @@ public sealed partial class FunctionCodeGen
         public IlEntry?[]? Carried { get; set; }
         public List<ModuleCodeGen.TypeValueExpr>?[]? EntryTypeSources { get; set; }
         public List<ModuleCodeGen.MethodValueExpr>?[]? EntryMethodSources { get; set; }
-        public List<ModuleCodeGen.TypeValueExpr>?[]? EntryGenericArgOwnerSources { get; set; }
         public int?[]? EntryArraySlotIds { get; set; }
         public bool Emitted { get; set; }
         /// <summary>True when reachable from any backward branch: stack constants are not carried into this block.</summary>
@@ -512,7 +526,6 @@ public sealed partial class FunctionCodeGen
             var loaded = block.Carried?[e] is { } carried ? IlCarriedEntry(carried, _b.Load(llvmType, slot)) : new IlEntry(kind, _b.Load(llvmType, slot), type);
             if (block.EntryTypeSources?[e] is { Count: > 0 } ts) loaded = loaded with { TypeSources = [.. ts] };
             if (block.EntryMethodSources?[e] is { Count: > 0 } ms) loaded = loaded with { MethodSources = [.. ms] };
-            if (block.EntryGenericArgOwnerSources?[e] is { Count: > 0 } ga) loaded = loaded with { GenericArgOwnerSources = [.. ga] };
             if (block.EntryArraySlotIds?[e] is { } arrId) loaded = loaded with { ArraySlotId = arrId };
             stack.Push(loaded);
         }

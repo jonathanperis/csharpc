@@ -230,9 +230,9 @@ public sealed partial class ModuleCodeGen
         {
             if (_encodedMethods.TryGetValue(r, out row)) return true;
             foreach (var (value, what) in new[] { (r.Name, "name"), (r.Declaring, "declaring type"), (r.ReturnType, "return type"), (r.Invoke, "invoker") })
-                if (value.IsNull) throw new InvalidOperationException($"reflection record of '{r.Method}' has no {what}");
+                if (value.IsNull) throw new InvalidOperationException($"reflection record of '{(object?)r.Method ?? r.SyntheticKey}' has no {what}");
             foreach (var p in r.Parameters)
-                if (p.Name.IsNull || p.Type.IsNull || p.DefaultValue.IsNull) throw new InvalidOperationException($"reflection record of '{r.Method}' has an incomplete parameter");
+                if (p.Name.IsNull || p.Type.IsNull || p.DefaultValue.IsNull) throw new InvalidOperationException($"reflection record of '{(object?)r.Method ?? r.SyntheticKey}' has an incomplete parameter");
             if (!TryStrOff(r.Name, out var nameOff) || !TryAddParams(r.Parameters, out var paramStart))
             {
                 row = default;
@@ -252,11 +252,11 @@ public sealed partial class ModuleCodeGen
                 r.MethodAttributes,
                 r.Flags,
                 PtrIdx(r.Function),
-                m.MemberIdentityId(r.Method),
+                r.Method is not null ? m.MemberIdentityId(r.Method) : m.NextSyntheticIdentityId(r.SyntheticKey!),
                 PtrIdx(r.OpenFunction),
                 AddAttrs(r.ReturnAttributes),
                 (uint)AttributeCountValue(r.ReturnAttributes),
-                (uint)r.Method.OriginalDefinition.MethodImplementationFlags);
+                r.ImplFlags);
             _encodedMethods[r] = row;
             return true;
         }
