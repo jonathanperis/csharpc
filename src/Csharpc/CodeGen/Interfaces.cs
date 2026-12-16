@@ -684,7 +684,8 @@ public sealed partial class FunctionCodeGen
         if (!target.IsStatic || target.ContainingType.TypeKind != TypeKind.Interface || constrainedTo is null) return null;
         var concrete = S(constrainedTo);
         if (concrete is ITypeParameterSymbol) return null;
-        if (!_m.IsUserType(concrete)) return BuiltinStaticInterfaceMember(target, concrete);
+        var isUserConcrete = _m.IsUserType(concrete);
+        if (!isUserConcrete && concrete.TypeKind != TypeKind.Interface) return BuiltinStaticInterfaceMember(target, concrete);
         target = InterfaceMemberOverShadow(concrete, target);
         IMethodSymbol? implementation = concrete is INamedTypeSymbol concreteNamed
             ? _m.ResolveInterfaceMemberClr(concreteNamed, target, null, wantStatic: true)
@@ -695,6 +696,13 @@ public sealed partial class FunctionCodeGen
             implementation = implementation.Construct([.. target.TypeArguments.Select(a => S(a))]);
         if (implementation is { ContainingType.TypeKind: TypeKind.Interface } && HostedDefaultInterfaceMember(implementation) is { } hostedDefault)
             return hostedDefault;
+        if (!isUserConcrete)
+            return implementation is not null && _m.IsUserMethod(implementation)
+                ? implementation
+                : HostedDefaultInterfaceMember(target)
+                    ?? (_m.IsUserType(target.ContainingType) && target.IsAbstract
+                        ? throw CompileError.Unsupported($"no implementation of '{target}' on '{concrete}'", target)
+                        : null);
         return implementation
             ?? (target.IsAbstract ? throw CompileError.Unsupported($"no implementation of '{target}' on '{concrete}'", target) : HostedDefaultInterfaceMember(target) ?? target);
     }

@@ -597,9 +597,8 @@ public sealed partial class ModuleCodeGen
                 catch (CompileError error) { Errors.Add(error); }
                 _whyContext = null;
             }
-            if (FinishVariantInterfaces()) round = true;
-            if (!round) break;
-            requested = true;
+            if (round) requested = true;
+            if (!FinishVariantInterfaces() && !round) break;
         }
         return requested;
     }
@@ -607,6 +606,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>Sets every class method table's initializer, with the slots nothing dispatches through pruned.</summary>
     private void FinishMethodTables()
     {
+        while (FinishVariantInterfaces()) DrainWorklists();
         if (RequestDispatchedSlots()) throw new InvalidOperationException("method tables finished before the dispatch fixed point");
         _methodTablesFinished = true;
         FinishBuiltinSlotTables();
