@@ -597,8 +597,9 @@ public sealed partial class ModuleCodeGen
                 catch (CompileError error) { Errors.Add(error); }
                 _whyContext = null;
             }
-            if (round) requested = true;
-            if (!FinishVariantInterfaces() && !round) break;
+            if (FinishVariantInterfaces()) round = true;
+            if (!round) break;
+            requested = true;
         }
         return requested;
     }
