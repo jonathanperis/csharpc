@@ -57,9 +57,13 @@ check_true() { # name condition-result(0=ok) [detail]
   fi
 }
 
-check_no_dlls() { # name dir
-  local leftovers
-  leftovers="$(find "$2" -maxdepth 1 -type f -name '*.dll' | sort)"
+check_no_dlls() { # name dir [allowed_dll_basename]
+  local leftovers allowed="${3:-}"
+  if [[ -n "$allowed" ]]; then
+    leftovers="$(find "$2" -maxdepth 1 -type f -name '*.dll' ! -name "$allowed" | sort)"
+  else
+    leftovers="$(find "$2" -maxdepth 1 -type f -name '*.dll' | sort)"
+  fi
   if [[ -z "$leftovers" ]]; then
     echo "PASS $1: zero managed .dlls in publish dir"
     pass=$((pass + 1))
@@ -329,18 +333,29 @@ fi
 
 # ---------------------------------------------------------------------------
 # 3. DirectPInvoke + NativeLibrary (C static archive) + NativeSystemLibrary
-#    (non-Windows)
 # ---------------------------------------------------------------------------
-if should_run "direct-pinvoke" && [[ $HOST_OS != windows ]]; then
+if should_run "direct-pinvoke"; then
   mkdir -p "$WORK/dp"
   cat > "$WORK/dp/native_math.c" <<'C'
 int native_add(int a, int b) { return a + b; }
 int native_scale(int x, int factor) { return x * factor; }
 C
-  "$CC" -c "$WORK/dp/native_math.c" -o "$WORK/dp/native_math.o"
-  ar rcs "$WORK/dp/libnativemath.a" "$WORK/dp/native_math.o"
+  dp_obj_ext=".o"
+  dp_lib_name="libnativemath.a"
+  dp_define_prop=""
+  dp_syslib_item=""
+  if [[ $HOST_OS == windows ]]; then
+    dp_obj_ext=".obj"
+    dp_lib_name="nativemath.lib"
+    dp_define_prop='<DefineConstants>$(DefineConstants);WINDOWS</DefineConstants>'
+  else
+    dp_syslib_item='<NativeSystemLibrary Include="m" />'
+  fi
+  ar_tool="ar"; command -v llvm-ar > /dev/null 2>&1 && ar_tool="llvm-ar"
+  "$CC" -c "$WORK/dp/native_math.c" -o "$WORK/dp/native_math$dp_obj_ext"
+  "$ar_tool" rcs "$WORK/dp/$dp_lib_name" "$WORK/dp/native_math$dp_obj_ext"
 
-  cat > "$WORK/dp/DirectPInvokeApp.csproj" <<'XML'
+  cat > "$WORK/dp/DirectPInvokeApp.csproj" <<XML
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -348,18 +363,23 @@ C
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PublishAot>true</PublishAot>
+    $dp_define_prop
   </PropertyGroup>
   <ItemGroup>
     <DirectPInvoke Include="nativemath" />
-    <NativeLibrary Include="libnativemath.a" />
-    <NativeSystemLibrary Include="m" />
+    <NativeLibrary Include="$dp_lib_name" />
+    $dp_syslib_item
   </ItemGroup>
 </Project>
 XML
   cat > "$WORK/dp/Program.cs" <<'CS'
 using System.Runtime.InteropServices;
 
+#if WINDOWS
+Console.WriteLine($"add={Native.native_add(19, 23)} scale={Native.native_scale(5, 5)}");
+#else
 Console.WriteLine($"add={Native.native_add(19, 23)} scale={Native.native_scale(5, 5)} floor={(int)Native.floor(3.75)}");
+#endif
 
 static partial class Native
 {
@@ -369,16 +389,23 @@ static partial class Native
     [DllImport("nativemath")]
     internal static extern int native_scale(int x, int factor);
 
+#if !WINDOWS
     [DllImport("m")]
     internal static extern double floor(double x);
+#endif
 }
 CS
 
   pub_dp="$WORK/dp/pub"
   if run_publish "$WORK/dp.log" "$WORK/dp/DirectPInvokeApp.csproj" -c Release -r "$RID" \
-      "${COMMON_PROPS[@]}" -o "$pub_dp"; then
-    "$pub_dp/DirectPInvokeApp" > "$WORK/dp.actual" 2>&1
-    printf 'add=42 scale=25 floor=3\n' > "$WORK/dp.expected"
+      "${COMMON_PROPS[@]}" -o "$(win_path "$pub_dp")"; then
+    "$pub_dp/DirectPInvokeApp$EXE_SUFFIX" > "$WORK/dp.raw" 2>&1
+    tr -d '\r' < "$WORK/dp.raw" > "$WORK/dp.actual"
+    if [[ $HOST_OS == windows ]]; then
+      printf 'add=42 scale=25\n' > "$WORK/dp.expected"
+    else
+      printf 'add=42 scale=25 floor=3\n' > "$WORK/dp.expected"
+    fi
     check_diff "direct-pinvoke: static NativeLibrary + NativeSystemLibrary" "$WORK/dp.expected" "$WORK/dp.actual"
     check_no_dlls "direct-pinvoke" "$pub_dp"
   else
@@ -389,10 +416,19 @@ CS
 fi
 
 # ---------------------------------------------------------------------------
-# 4. NativeLib=Shared and NativeLib=Static (Linux)
+# 4. NativeLib=Shared and NativeLib=Static (Linux, macOS, Windows)
 # ---------------------------------------------------------------------------
-if should_run "nativelib" && [[ $HOST_OS == linux ]]; then
+if should_run "nativelib" && [[ $HOST_OS == linux || $HOST_OS == macos || $HOST_OS == windows ]]; then
   mkdir -p "$WORK/nativelib"
+  SHARED_NAME="libNativeExports.so"
+  STATIC_NAME="libNativeExports.a"
+  if [[ $HOST_OS == macos ]]; then
+    SHARED_NAME="libNativeExports.dylib"
+  elif [[ $HOST_OS == windows ]]; then
+    SHARED_NAME="NativeExports.dll"
+    STATIC_NAME="NativeExports.lib"
+  fi
+
   cat > "$WORK/nativelib/NativeExports.csproj" <<'XML'
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
@@ -436,23 +472,40 @@ public static class Exports
 CS
 
   cat > "$WORK/nativelib/host_shared.c" <<'C'
-#include <dlfcn.h>
 #include <stdio.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 typedef int (*fn2)(int, int);
 typedef int (*fn1)(int);
 
 int main(int argc, char **argv) {
+    (void)argc;
+#ifdef _WIN32
+    HMODULE h = LoadLibraryA(argv[1]);
+    if (!h) { fprintf(stderr, "LoadLibraryA failed: %lu\n", GetLastError()); return 1; }
+    fn2 cs_add = (fn2)(void*)GetProcAddress(h, "cs_add");
+    fn1 cs_fib = (fn1)(void*)GetProcAddress(h, "cs_fib");
+    fn2 cs_log_sum = (fn2)(void*)GetProcAddress(h, "cs_log_sum");
+    if (!cs_add || !cs_fib || !cs_log_sum) { fprintf(stderr, "GetProcAddress failed\n"); return 2; }
+#else
     void *h = dlopen(argv[1], RTLD_NOW);
     if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 1; }
     fn2 cs_add = (fn2)dlsym(h, "cs_add");
     fn1 cs_fib = (fn1)dlsym(h, "cs_fib");
     fn2 cs_log_sum = (fn2)dlsym(h, "cs_log_sum");
     if (!cs_add || !cs_fib || !cs_log_sum) { fprintf(stderr, "dlsym failed\n"); return 2; }
+#endif
     int s = cs_log_sum(10, 32);
     printf("add=%d fib=%d sum=%d\n", cs_add(7, 8), cs_fib(10), s);
     fflush(stdout);
+#ifndef _WIN32
     dlclose(h);
+#endif
     return 0;
 }
 C
@@ -479,13 +532,26 @@ EOF
 
   pub_shared="$WORK/nativelib/pub-shared"
   if run_publish "$WORK/nl-shared.log" "$WORK/nativelib/NativeExports.csproj" -c Release -r "$RID" \
-      "${COMMON_PROPS[@]}" -p:NativeLib=Shared -o "$pub_shared"; then
-    [[ -f "$pub_shared/libNativeExports.so" ]]
-    check_true "nativelib-shared: produced libNativeExports.so" "$?"
-    "$CC" "$WORK/nativelib/host_shared.c" -ldl -o "$WORK/nativelib/host_shared"
-    "$WORK/nativelib/host_shared" "$pub_shared/libNativeExports.so" > "$WORK/nl-shared.actual" 2>&1
-    check_diff "nativelib-shared: dlopen/dlsym host output" "$WORK/nativelib/expected" "$WORK/nl-shared.actual"
-    check_no_dlls "nativelib-shared" "$pub_shared"
+      "${COMMON_PROPS[@]}" -p:NativeLib=Shared -o "$(win_path "$pub_shared")"; then
+    [[ -f "$pub_shared/$SHARED_NAME" ]]
+    check_true "nativelib-shared: produced $SHARED_NAME" "$?"
+    printf '%s\n' cs_add cs_fib cs_log_sum > "$WORK/nativelib/exports.expected"
+    platform_exported_syms "$pub_shared/$SHARED_NAME" > "$WORK/nativelib/exports.actual"
+    check_diff "nativelib-shared: export table matches [UnmanagedCallersOnly] entries" "$WORK/nativelib/exports.expected" "$WORK/nativelib/exports.actual"
+
+    shared_host_flags=()
+    [[ $HOST_OS == linux ]] && shared_host_flags=(-ldl)
+    if "$CC" "$WORK/nativelib/host_shared.c" "${shared_host_flags[@]}" -o "$WORK/nativelib/host_shared$EXE_SUFFIX" > "$WORK/nl-shared-cc.log" 2>&1; then
+      "$WORK/nativelib/host_shared$EXE_SUFFIX" "$(win_path "$pub_shared/$SHARED_NAME")" > "$WORK/nl-shared.raw" 2>&1
+      tr -d '\r' < "$WORK/nl-shared.raw" > "$WORK/nl-shared.actual"
+      check_diff "nativelib-shared: dynamic load host output" "$WORK/nativelib/expected" "$WORK/nl-shared.actual"
+    else
+      echo "FAIL nativelib-shared: building host_shared failed"
+      sed 's/^/     /' "$WORK/nl-shared-cc.log" | head -20
+      fail=$((fail + 1))
+    fi
+    allowed_dll=""; [[ $HOST_OS == windows ]] && allowed_dll="$SHARED_NAME"
+    check_no_dlls "nativelib-shared" "$pub_shared" "$allowed_dll"
   else
     echo "FAIL nativelib-shared: dotnet publish failed (rc=$pub_rc)"
     tail -n 30 "$WORK/nl-shared.log" | sed 's/^/     /'
@@ -494,14 +560,24 @@ EOF
 
   pub_static="$WORK/nativelib/pub-static"
   if run_publish "$WORK/nl-static.log" "$WORK/nativelib/NativeExports.csproj" -c Release -r "$RID" \
-      "${COMMON_PROPS[@]}" -p:NativeLib=Static -o "$pub_static"; then
-    static_lib="$pub_static/NativeExports.a"
-    [[ -f "$pub_static/libNativeExports.a" ]] && static_lib="$pub_static/libNativeExports.a"
-    [[ -f "$static_lib" ]]
-    check_true "nativelib-static: produced static archive" "$?"
-    "$CC" "$WORK/nativelib/host_static.c" "$static_lib" -lpthread -ldl -lm -o "$WORK/nativelib/host_static"
-    "$WORK/nativelib/host_static" > "$WORK/nl-static.actual" 2>&1
-    check_diff "nativelib-static: linked C host output" "$WORK/nativelib/expected" "$WORK/nl-static.actual"
+      "${COMMON_PROPS[@]}" -p:NativeLib=Static -o "$(win_path "$pub_static")"; then
+    [[ -f "$pub_static/$STATIC_NAME" ]]
+    check_true "nativelib-static: produced $STATIC_NAME" "$?"
+    static_link_ok=0
+    case "$HOST_OS" in
+      linux) "$CC" "$WORK/nativelib/host_static.c" "$pub_static/$STATIC_NAME" -lpthread -ldl -lm -o "$WORK/nativelib/host_static" > "$WORK/nl-static-cc.log" 2>&1 && static_link_ok=1 ;;
+      macos) "$CC" "$WORK/nativelib/host_static.c" "$pub_static/$STATIC_NAME" -lm -ldl -pthread -o "$WORK/nativelib/host_static" > "$WORK/nl-static-cc.log" 2>&1 && static_link_ok=1 ;;
+      windows) "$CC" "$WORK/nativelib/host_static.c" "$(win_path "$pub_static/$STATIC_NAME")" -fuse-ld=lld -rtlib=compiler-rt -unwindlib=libunwind -static -lole32 -lws2_32 -lntdll -lbcrypt -lssp -o "$WORK/nativelib/host_static.exe" > "$WORK/nl-static-cc.log" 2>&1 && static_link_ok=1 ;;
+    esac
+    if [[ $static_link_ok == 1 ]]; then
+      "$WORK/nativelib/host_static$EXE_SUFFIX" > "$WORK/nl-static.raw" 2>&1
+      tr -d '\r' < "$WORK/nl-static.raw" > "$WORK/nl-static.actual"
+      check_diff "nativelib-static: linked C host output" "$WORK/nativelib/expected" "$WORK/nl-static.actual"
+    else
+      echo "FAIL nativelib-static: linking host_static failed"
+      sed 's/^/     /' "$WORK/nl-static-cc.log" | head -20
+      fail=$((fail + 1))
+    fi
     check_no_dlls "nativelib-static" "$pub_static"
   else
     echo "FAIL nativelib-static: dotnet publish failed (rc=$pub_rc)"
@@ -511,7 +587,109 @@ EOF
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Small ASP.NET Core minimal API app under PublishAot=true (Linux: Kestrel)
+# 5. CustomNativeMain=true (--splitinit): host main calls __managed__Main
+#    and [UnmanagedCallersOnly(EntryPoint)] (Linux, macOS, Windows)
+# ---------------------------------------------------------------------------
+if should_run "splitinit" && [[ $HOST_OS == linux || $HOST_OS == macos || $HOST_OS == windows ]]; then
+  mkdir -p "$WORK/splitinit"
+  cat > "$WORK/splitinit/hostmain.c" <<'C'
+#include <stdio.h>
+
+int __managed__Main(int argc, char **argv);
+int split_callback(int x);
+
+int main(int argc, char **argv) {
+    printf("host: start\n"); fflush(stdout);
+    printf("host: before=%d\n", split_callback(3)); fflush(stdout);
+    int rc = __managed__Main(argc, argv);
+    printf("host: main_rc=%d\n", rc); fflush(stdout);
+    printf("host: after=%d\n", split_callback(5)); fflush(stdout);
+    return rc + 10;
+}
+C
+  split_obj_ext=".o"; [[ $HOST_OS == windows ]] && split_obj_ext=".obj"
+  split_host_obj="$WORK/splitinit/hostmain$split_obj_ext"
+  "$CC" -O1 -c "$WORK/splitinit/hostmain.c" -o "$split_host_obj"
+
+  cat > "$WORK/splitinit/SplitInitApp.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PublishAot>true</PublishAot>
+    <CustomNativeMain>true</CustomNativeMain>
+  </PropertyGroup>
+  <ItemGroup>
+    <UnmanagedEntryPointsAssembly Include="SplitInitApp" />
+    <NativeLibrary Include="$(HostMainObject)" Condition="'$(HostMainObject)' != ''" />
+  </ItemGroup>
+</Project>
+XML
+  cat > "$WORK/splitinit/Program.cs" <<'CS'
+using System.Runtime.InteropServices;
+
+public static class Program
+{
+    static int s_calls;
+    static readonly string s_state = Init();
+
+    static string Init()
+    {
+        Console.WriteLine("managed: static init");
+        return "ready";
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "split_callback")]
+    public static int Callback(int x)
+    {
+        s_calls++;
+        Console.WriteLine($"managed: callback({x}) call={s_calls} state={s_state}");
+        return x * 10;
+    }
+
+    static int Main(string[] args)
+    {
+        Console.WriteLine($"managed: Main args=[{string.Join(",", args)}] cmd={Environment.GetCommandLineArgs().Length}");
+        return 4;
+    }
+}
+CS
+
+  pub_split="$WORK/splitinit/pub"
+  if run_publish "$WORK/splitinit.log" "$WORK/splitinit/SplitInitApp.csproj" -c Release -r "$RID" \
+      "${COMMON_PROPS[@]}" -p:HostMainObject="$(win_path "$split_host_obj")" -o "$(win_path "$pub_split")"; then
+    rsp_split="$WORK/splitinit/obj/Release/net11.0/$RID/native/SplitInitApp.ilc.rsp"
+    grep -q -- "--splitinit" "$rsp_split"
+    check_true "splitinit: real WriteIlcRspFileForCompilation emitted --splitinit" "$?"
+
+    split_rc=0
+    "$pub_split/SplitInitApp$EXE_SUFFIX" first second > "$WORK/splitinit.raw" 2>&1 || split_rc=$?
+    tr -d '\r' < "$WORK/splitinit.raw" > "$WORK/splitinit.actual"
+    cat > "$WORK/splitinit.expected" <<'EOF'
+host: start
+managed: static init
+managed: callback(3) call=1 state=ready
+host: before=30
+managed: Main args=[first,second] cmd=3
+host: main_rc=4
+managed: callback(5) call=2 state=ready
+host: after=50
+EOF
+    check_diff "splitinit: host main calls __managed__Main and export" "$WORK/splitinit.expected" "$WORK/splitinit.actual"
+    [[ "$split_rc" == 14 ]]
+    check_true "splitinit: exit code == 14" "$?" "got $split_rc"
+    check_no_dlls "splitinit" "$pub_split"
+  else
+    echo "FAIL splitinit: dotnet publish failed (rc=$pub_rc)"
+    tail -n 30 "$WORK/splitinit.log" | sed 's/^/     /'
+    fail=$((fail + 1))
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 6. Small ASP.NET Core minimal API app under PublishAot=true (Linux: Kestrel)
 # ---------------------------------------------------------------------------
 if should_run "webapi" && [[ $HOST_OS == linux ]]; then
   mkdir -p "$WORK/web"
@@ -583,7 +761,7 @@ CS
 fi
 
 # ---------------------------------------------------------------------------
-# 6. NuGet package integration (<UseCsharpcPublishAot>true</UseCsharpcPublishAot>)
+# 7. NuGet package integration (<UseCsharpcPublishAot>true</UseCsharpcPublishAot>)
 # ---------------------------------------------------------------------------
 if should_run "nuget"; then
   mkdir -p "$WORK/nuget/feed" "$WORK/nuget/pkgs" "$WORK/nuget/app"
@@ -658,6 +836,90 @@ CS
     echo "FAIL nuget: dotnet pack Csharpc.Sdk failed"
     tail -n 30 "$WORK/nuget-pack.log" | sed 's/^/     /'
     fail=$((fail + 1))
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 8. TechEmpower Platform.csproj under PublishAot=true (explicit `platform` filter)
+# ---------------------------------------------------------------------------
+if [[ -n "$FILTER" && "platform" == *"$FILTER"* ]]; then
+  if [[ $HOST_OS != linux ]]; then
+    echo "SKIP platform: Platform.csproj PublishAot smoke test runs on Linux only"
+  else
+    mkdir -p "$WORK/platform"
+    cp -r "$ROOT/benchmarks/techempower/app"/. "$WORK/platform/"
+    rm -rf "$WORK/platform/bin" "$WORK/platform/obj"
+    pub_platform="$WORK/platform-pub"
+    if run_publish "$WORK/platform.log" "$WORK/platform/Platform.csproj" -c Release -r "$RID" \
+        -p:PublishAot=true \
+        -p:DatabaseProvider=Npgsql \
+        -p:OptimizationPreference=Speed \
+        "${COMMON_PROPS[@]}" -o "$(win_path "$pub_platform")"; then
+      rsp_platform="$WORK/platform/obj/Release/net11.0/$RID/native/Platform.ilc.rsp"
+      grep -q -- "--Ot" "$rsp_platform" && grep -q -- "--runtimeopt:gcServer=1" "$rsp_platform"
+      check_true "platform: real WriteIlcRspFileForCompilation emitted --Ot and gcServer=1" "$?"
+      check_no_dlls "platform" "$pub_platform"
+
+      if python3 - "$pub_platform" > "$WORK/platform-http.log" 2>&1 <<'PY'; then
+import os, socket, subprocess, sys, time, urllib.request
+
+pub_dir = sys.argv[1]
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+port = s.getsockname()[1]
+s.close()
+
+env = dict(
+    os.environ,
+    URLS=f"http://127.0.0.1:{port}",
+    ConnectionString="Host=127.0.0.1;Port=1;Database=hello_world;User Id=benchmarkdbuser;Password=benchmarkdbpass;SSL Mode=Disable",
+)
+proc = subprocess.Popen(
+    [os.path.join(pub_dir, "Platform")],
+    cwd=pub_dir,
+    env=env,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+)
+try:
+    deadline = time.time() + 15
+    last_err = None
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            out, _ = proc.communicate()
+            raise RuntimeError(f"Platform exited early ({proc.returncode}):\n{out}")
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/plaintext", timeout=2) as r:
+                plain_status, plain_body = r.status, r.read().decode("utf-8")
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=2) as r:
+                json_status, json_body = r.status, r.read().decode("utf-8")
+            break
+        except Exception as e:
+            last_err = e
+            time.sleep(0.1)
+    else:
+        raise RuntimeError(f"Timed out waiting for Platform on port {port}: {last_err}")
+
+    assert plain_status == 200 and plain_body == "Hello, World!", f"unexpected /plaintext: {plain_status} {plain_body!r}"
+    assert json_status == 200 and json_body == '{"message":"Hello, World!"}', f"unexpected /json: {json_status} {json_body!r}"
+finally:
+    proc.terminate()
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+PY
+        check_true "platform: GET /plaintext and GET /json match TechEmpower responses" 0
+      else
+        check_true "platform: GET /plaintext and GET /json match TechEmpower responses" 1 "$(cat "$WORK/platform-http.log")"
+      fi
+    else
+      echo "FAIL platform: dotnet publish failed (rc=$pub_rc)"
+      tail -n 40 "$WORK/platform.log" | sed 's/^/     /'
+      fail=$((fail + 1))
+    fi
   fi
 fi
 
