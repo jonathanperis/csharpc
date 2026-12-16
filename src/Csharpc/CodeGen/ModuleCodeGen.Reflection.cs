@@ -443,6 +443,28 @@ public sealed partial class ModuleCodeGen
     private bool SatisfiesConstraints(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> arguments) =>
         SatisfiesConstraints(definition.TypeParameters, arguments);
 
+    private bool SatisfiesParameterBasics(ITypeParameterSymbol p, ITypeSymbol a)
+    {
+        if (!CanBeGenericArgument(a, p)) return false;
+        if (p.HasReferenceTypeConstraint && !a.IsReferenceType) return false;
+        if (p.HasValueTypeConstraint && (!a.IsValueType || TypeMapper.IsNullable(a))) return false;
+        if (p.HasUnmanagedTypeConstraint && !a.IsUnmanagedType) return false;
+        if (p.HasConstructorConstraint && !a.IsValueType
+            && (a.IsAbstract || a is not INamedTypeSymbol { InstanceConstructors: var ctors } || !ctors.Any(c => c.Parameters.IsEmpty && c.DeclaredAccessibility == Accessibility.Public)))
+            return false;
+        return true;
+    }
+
+    private bool SatisfiesConstraintType(ITypeSymbol a, ITypeSymbol targetConstraint)
+    {
+        var conversion = ((Microsoft.CodeAnalysis.CSharp.CSharpCompilation)Compilation).ClassifyConversion(a, targetConstraint);
+        if (!conversion.IsImplicit || !(conversion.IsIdentity || conversion.IsReference || conversion.IsBoxing)) return false;
+        if (a is INamedTypeSymbol { TypeKind: TypeKind.Interface } ifaceArg && targetConstraint is INamedTypeSymbol { TypeKind: TypeKind.Interface } constraintIface
+            && HasUnimplementedStaticAbstract(ifaceArg, constraintIface))
+            return false;
+        return true;
+    }
+
     private bool SatisfiesConstraints(ImmutableArray<ITypeParameterSymbol> typeParameters, ImmutableArray<ITypeSymbol> arguments)
     {
         var subst = TypeSubstitution.Identity.With(typeParameters, arguments, Compilation);
@@ -450,22 +472,9 @@ public sealed partial class ModuleCodeGen
         {
             var p = typeParameters[i];
             var a = arguments[i];
-            if (!CanBeGenericArgument(a, p)) return false;
-            if (p.HasReferenceTypeConstraint && !a.IsReferenceType) return false;
-            if (p.HasValueTypeConstraint && (!a.IsValueType || TypeMapper.IsNullable(a))) return false;
-            if (p.HasUnmanagedTypeConstraint && !a.IsUnmanagedType) return false;
-            if (p.HasConstructorConstraint && !a.IsValueType
-                && (a.IsAbstract || a is not INamedTypeSymbol { InstanceConstructors: var ctors } || !ctors.Any(c => c.Parameters.IsEmpty && c.DeclaredAccessibility == Accessibility.Public)))
-                return false;
+            if (!SatisfiesParameterBasics(p, a)) return false;
             foreach (var constraint in p.ConstraintTypes)
-            {
-                var targetConstraint = subst.Apply(constraint);
-                var conversion = ((Microsoft.CodeAnalysis.CSharp.CSharpCompilation)Compilation).ClassifyConversion(a, targetConstraint);
-                if (!conversion.IsImplicit || !(conversion.IsIdentity || conversion.IsReference || conversion.IsBoxing)) return false;
-                if (a is INamedTypeSymbol { TypeKind: TypeKind.Interface } ifaceArg && targetConstraint is INamedTypeSymbol { TypeKind: TypeKind.Interface } constraintIface
-                    && HasUnimplementedStaticAbstract(ifaceArg, constraintIface))
-                    return false;
-            }
+                if (!SatisfiesConstraintType(a, subst.Apply(constraint))) return false;
         }
         return true;
     }
@@ -1027,21 +1036,39 @@ public sealed partial class ModuleCodeGen
                     foreach (var t in _programTypeOfOrder) AddFocused(t);
                     foreach (var t in _reflectionRootOrder) AddFocused(t);
                     foreach (var t in _programInstantiated) AddFocused(t);
-                    if (focused.Count > 32 && def.ContainingType is { } ownerType)
-                    {
-                        static bool SharesEnclosing(ITypeSymbol t, INamedTypeSymbol owner)
-                        {
-                            for (var n = t as INamedTypeSymbol; n is not null; n = n.ContainingType)
-                                if (SymbolEqualityComparer.Default.Equals(n, owner)) return true;
-                            return false;
-                        }
-                        focused = [.. focused.OrderByDescending(t => SharesEnclosing(t, ownerType)).ThenBy(t => t is IArrayTypeSymbol).Take(32)];
-                    }
                     candidates = focused;
                 }
-                if (candidates.Count <= 32)
-                    foreach (var a0 in candidates)
-                        foreach (var a1 in candidates)
+                List<ITypeSymbol> FilterParam(ITypeParameterSymbol p)
+                {
+                    var list = new List<ITypeSymbol>(candidates.Count);
+                    foreach (var a in candidates)
+                    {
+                        if (!SatisfiesParameterBasics(p, a)) continue;
+                        var ok = true;
+                        foreach (var c in p.ConstraintTypes)
+                            if (!TypeSubstitution.IsOpen(c) && !SatisfiesConstraintType(a, c)) { ok = false; break; }
+                        if (ok) list.Add(a);
+                    }
+                    return list;
+                }
+                var c0 = FilterParam(def.TypeParameters[0]);
+                var c1 = FilterParam(def.TypeParameters[1]);
+                if ((long)c0.Count * c1.Count > 1024 && def.ContainingType is { } ownerType)
+                {
+                    static bool SharesEnclosing(ITypeSymbol t, INamedTypeSymbol owner)
+                    {
+                        for (var n = t as INamedTypeSymbol; n is not null; n = n.ContainingType)
+                            if (SymbolEqualityComparer.Default.Equals(n, owner)) return true;
+                        return false;
+                    }
+                    List<ITypeSymbol> Trim(List<ITypeSymbol> list, int cap) => list.Count <= cap ? list
+                        : [.. list.OrderByDescending(t => SharesEnclosing(t, ownerType)).ThenBy(t => t is IArrayTypeSymbol).Take(cap)];
+                    c0 = Trim(c0, Math.Max(32, 1024 / Math.Max(1, c1.Count)));
+                    c1 = Trim(c1, Math.Max(1, 1024 / Math.Max(1, c0.Count)));
+                }
+                if ((long)c0.Count * c1.Count <= 1024)
+                    foreach (var a0 in c0)
+                        foreach (var a1 in c1)
                             TryAdd(def, [a0, a1], speculative: true);
             }
         }

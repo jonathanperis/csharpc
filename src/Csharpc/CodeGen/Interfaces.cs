@@ -425,53 +425,90 @@ public sealed partial class ModuleCodeGen
         return _dynamicImplCache[key] = fn;
     }
 
+    private int _variantInterfacesProcessed;
+    private readonly HashSet<INamedTypeSymbol> _registeredVariantDelegates = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, int> _variantDelegateRegisteredCount = new(SymbolEqualityComparer.Default);
+
     /// <summary>
     /// Registers variant descriptors and interface base lists for variant interfaces/delegates
     /// discovered during DrainWorklists/EmitMetadataRound after EmitNativeMain ran (for example
     /// interfaces referenced only through shared-generic dictionaries or dynamic-castable tables).
+    /// Returns true when any new descriptor or tested delegate family was registered.
     /// </summary>
-    internal void FinishVariantInterfaces()
+    internal bool FinishVariantInterfaces()
     {
-        if (_mtNameRegister.IsNull || _variantInterfaces.Count == 0) return;
-        using var b = new IrBuilder(Llvm);
-        b.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_mtNameRegister)));
-        var register = Runtime("csrt_register_variant_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.I64);
-        for (var i = 0; i < _variantInterfaces.Count; i++)
+        if (_mtNameRegister.IsNull) return false;
+        var changed = false;
+        void EnqueueTestedVariantDelegates()
         {
-            var itf = _variantInterfaces[i];
-            if (itf.TypeArguments.Length > 21) continue;
-            var argsGlobalName = Mangler.TypeSymbol(itf, "VARGS");
-            if (!Native.LLVMGetNamedGlobal(Module.Ref, argsGlobalName).IsNull) continue;
-            var definition = itf.OriginalDefinition;
-            foreach (var argument in itf.TypeArguments)
+            foreach (var def in _testedVariantDelegateDefs)
             {
-                if (argument is INamedTypeSymbol { TypeKind: TypeKind.Interface } argumentInterface) RegisterInterfaceBases(b, argumentInterface);
-                else if (argument is INamedTypeSymbol { TypeKind: TypeKind.Delegate } argumentDelegate)
+                if (!_delegateTypesByDefinition.TryGetValue(def, out var fam)) continue;
+                _variantDelegateRegisteredCount.TryGetValue(def, out var start);
+                for (var idx = start; idx < fam.Count; idx++)
                 {
-                    DelegateMethodTable(argumentDelegate);
-                    NoteVariantDelegateTested(argumentDelegate);
+                    var d = fam[idx];
+                    if (d.TypeKind == TypeKind.Delegate && !TypeSubstitution.IsOpen(d) && d.TypeArguments.Length <= 21
+                        && _registeredVariantDelegates.Add(d)
+                        && Native.LLVMGetNamedGlobal(Module.Ref, Mangler.TypeSymbol(d, "VARGS")).IsNull)
+                        _variantInterfaces.Add(d);
                 }
+                _variantDelegateRegisteredCount[def] = fam.Count;
             }
-            var argTables = itf.TypeArguments.Select(a => a.SpecialType switch
-            {
-                SpecialType.System_Delegate => ExternalGlobal("csrt_Delegate_MT"),
-                SpecialType.System_MulticastDelegate => ExternalGlobal("csrt_MulticastDelegate_MT"),
-                _ => TypeMethodTable(a, null!),
-            }).ToArray();
-            ulong mask = 0;
-            for (var k = 0; k < itf.TypeArguments.Length; k++)
-            {
-                var bits = definition.TypeParameters[k].Variance switch { VarianceKind.Out => 1ul, VarianceKind.In => 2ul, _ => 0ul };
-                if (itf.TypeArguments[k].IsReferenceType) bits |= 4ul;
-                mask |= bits << (3 * k);
-            }
-            var argsInit = LlvmContext.ConstArray(Llvm.Ptr, argTables);
-            var argsTable = Module.AddGlobal(argsGlobalName, Native.LLVMTypeOf(argsInit), argsInit, constant: true, linkage: LLVMLinkage.Internal);
-            Native.LLVMSetUnnamedAddress(argsTable, 2);
-            var targetMt = itf.TypeKind == TypeKind.Delegate ? DelegateMethodTable(itf) : InterfaceMethodTable(itf);
-            b.Call(register.Type, register.Fn, [targetMt, CString("generic:" + Mangler.MetadataName(definition)),
-                Llvm.ConstInt(Llvm.I32, argTables.Length), argsTable, Llvm.ConstUInt(Llvm.I64, mask)]);
         }
+        EnqueueTestedVariantDelegates();
+        if (_variantInterfacesProcessed >= _variantInterfaces.Count) return false;
+        IrBuilder? b = null;
+        LoweredFunction register = default;
+        try
+        {
+            for (; _variantInterfacesProcessed < _variantInterfaces.Count; _variantInterfacesProcessed++)
+            {
+                var itf = _variantInterfaces[_variantInterfacesProcessed];
+                if (itf.TypeArguments.Length > 21) continue;
+                var argsGlobalName = Mangler.TypeSymbol(itf, "VARGS");
+                if (!Native.LLVMGetNamedGlobal(Module.Ref, argsGlobalName).IsNull) continue;
+                if (b is null)
+                {
+                    b = new IrBuilder(Llvm);
+                    b.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_mtNameRegister)));
+                    register = Runtime("csrt_register_variant_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.I64);
+                }
+                var definition = itf.OriginalDefinition;
+                foreach (var argument in itf.TypeArguments)
+                {
+                    if (argument is INamedTypeSymbol { TypeKind: TypeKind.Interface } argumentInterface) RegisterInterfaceBases(b, argumentInterface);
+                    else if (argument is INamedTypeSymbol { TypeKind: TypeKind.Delegate } argumentDelegate)
+                    {
+                        DelegateMethodTable(argumentDelegate);
+                        NoteVariantDelegateTested(argumentDelegate);
+                    }
+                }
+                EnqueueTestedVariantDelegates();
+                var argTables = itf.TypeArguments.Select(a => a.SpecialType switch
+                {
+                    SpecialType.System_Delegate => ExternalGlobal("csrt_Delegate_MT"),
+                    SpecialType.System_MulticastDelegate => ExternalGlobal("csrt_MulticastDelegate_MT"),
+                    _ => TypeMethodTable(a, null!),
+                }).ToArray();
+                ulong mask = 0;
+                for (var k = 0; k < itf.TypeArguments.Length; k++)
+                {
+                    var bits = definition.TypeParameters[k].Variance switch { VarianceKind.Out => 1ul, VarianceKind.In => 2ul, _ => 0ul };
+                    if (itf.TypeArguments[k].IsReferenceType) bits |= 4ul;
+                    mask |= bits << (3 * k);
+                }
+                var argsInit = LlvmContext.ConstArray(Llvm.Ptr, argTables);
+                var argsTable = Module.AddGlobal(argsGlobalName, Native.LLVMTypeOf(argsInit), argsInit, constant: true, linkage: LLVMLinkage.Internal);
+                Native.LLVMSetUnnamedAddress(argsTable, 2);
+                var targetMt = itf.TypeKind == TypeKind.Delegate ? DelegateMethodTable(itf) : InterfaceMethodTable(itf);
+                b.Call(register.Type, register.Fn, [targetMt, CString("generic:" + Mangler.MetadataName(definition)),
+                    Llvm.ConstInt(Llvm.I32, argTables.Length), argsTable, Llvm.ConstUInt(Llvm.I64, mask)]);
+                changed = true;
+            }
+        }
+        finally { b?.Dispose(); }
+        return changed;
     }
 
     private (IMethodSymbol? Method, LLVMValueRef Fn) ResolveInterfaceImplementationCore(ClassLayout layout, IMethodSymbol member)
@@ -647,7 +684,7 @@ public sealed partial class FunctionCodeGen
         if (!target.IsStatic || target.ContainingType.TypeKind != TypeKind.Interface || constrainedTo is null) return null;
         var concrete = S(constrainedTo);
         if (concrete is ITypeParameterSymbol) return null;
-        if (!_m.IsUserType(concrete) && concrete.TypeKind != TypeKind.Interface) return BuiltinStaticInterfaceMember(target, concrete);
+        if (!_m.IsUserType(concrete)) return BuiltinStaticInterfaceMember(target, concrete);
         target = InterfaceMemberOverShadow(concrete, target);
         IMethodSymbol? implementation = concrete is INamedTypeSymbol concreteNamed
             ? _m.ResolveInterfaceMemberClr(concreteNamed, target, null, wantStatic: true)

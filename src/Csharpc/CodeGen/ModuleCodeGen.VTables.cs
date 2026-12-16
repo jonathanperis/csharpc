@@ -529,70 +529,77 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private bool RequestDispatchedSlots()
     {
-        var requested = RequestDispatchedBuiltinSlots();
-        while (_slotRequests.TryDequeue(out var request))
+        var requested = false;
+        while (true)
         {
-            var (table, slot, entry) = request;
-            if (s_whyLowered is not null)
-                _whyContext = $"slot of {table.Layout.Type.ToDisplayString()}" + (entry < 0 ? "" : $" for {table.Interfaces[entry].Interface.ToDisplayString()}");
-            // One slot that can't be declared (a library method whose signature mentions an unsupported
-            // type) is that slot's error, not the end of code generation for every other method.
-            try
+            var round = RequestDispatchedBuiltinSlots();
+            while (_slotRequests.TryDequeue(out var request))
             {
-                if (entry < 0)
+                var (table, slot, entry) = request;
+                if (s_whyLowered is not null)
+                    _whyContext = $"slot of {table.Layout.Type.ToDisplayString()}" + (entry < 0 ? "" : $" for {table.Interfaces[entry].Interface.ToDisplayString()}");
+                // One slot that can't be declared (a library method whose signature mentions an unsupported
+                // type) is that slot's error, not the end of code generation for every other method.
+                try
                 {
-                    if (table.RequestedSlots.Add(slot) && table.Layout.VTable[slot] is { IsAbstract: false } implementation)
-                    { SlotFunction(implementation); requested = true; }
-                }
-                else if (slot < table.Interfaces[entry].Members.Count && table.RequestedInterfaceSlots.Add((entry, slot)))
-                {
-                    ImplementationFor(table.Layout, table.Interfaces[entry].Members[slot]);
-                    requested = true;
-                }
-            }
-            catch (CompileError error) { Errors.Add(error); }
-            _whyContext = null;
-        }
-        while (_structSlotRequests.TryDequeue(out var sreq))
-        {
-            var (table, slot, entry) = sreq;
-            if (s_whyLowered is not null)
-                _whyContext = $"struct slot of {table.Layout.Type.ToDisplayString()}" + (entry < 0 ? "" : $" for {table.Interfaces[entry].Interface.ToDisplayString()}");
-            try
-            {
-                if (entry < 0)
-                {
-                    if (!table.ObjectSlotsRequested)
+                    if (entry < 0)
                     {
-                        table.ObjectSlotsRequested = true;
-                        EmitStructObjectSlots(table.Layout);
-                        requested = true;
+                        if (table.RequestedSlots.Add(slot) && table.Layout.VTable[slot] is { IsAbstract: false } implementation)
+                        { SlotFunction(implementation); round = true; }
+                    }
+                    else if (slot < table.Interfaces[entry].Members.Count && table.RequestedInterfaceSlots.Add((entry, slot)))
+                    {
+                        ImplementationFor(table.Layout, table.Interfaces[entry].Members[slot]);
+                        round = true;
                     }
                 }
-                else if (slot < table.Interfaces[entry].Members.Count && table.RequestedInterfaceSlots.Add((entry, slot)))
-                {
-                    if (!StructInterfaceSlotFunction(table.Layout.Type, table.Interfaces[entry].Members[slot]).IsNull)
-                        requested = true;
-                }
+                catch (CompileError error) { Errors.Add(error); }
+                _whyContext = null;
             }
-            catch (CompileError error) { Errors.Add(error); }
-            _whyContext = null;
-        }
-        while (_dynamicSlotRequests.TryDequeue(out var dreq))
-        {
-            var (table, slot, entry) = dreq;
-            if (s_whyLowered is not null)
-                _whyContext = $"dynamic impl slot of {table.Type.ToDisplayString()} for {table.Interfaces[entry].Interface.ToDisplayString()}";
-            try
+            while (_structSlotRequests.TryDequeue(out var sreq))
             {
-                if (slot < table.Interfaces[entry].Members.Count && table.RequestedInterfaceSlots.Add((entry, slot)))
+                var (table, slot, entry) = sreq;
+                if (s_whyLowered is not null)
+                    _whyContext = $"struct slot of {table.Layout.Type.ToDisplayString()}" + (entry < 0 ? "" : $" for {table.Interfaces[entry].Interface.ToDisplayString()}");
+                try
                 {
-                    DynamicImplImplementationFor(table.Type, table.Interfaces[entry].Members[slot]);
-                    requested = true;
+                    if (entry < 0)
+                    {
+                        if (!table.ObjectSlotsRequested)
+                        {
+                            table.ObjectSlotsRequested = true;
+                            EmitStructObjectSlots(table.Layout);
+                            round = true;
+                        }
+                    }
+                    else if (slot < table.Interfaces[entry].Members.Count && table.RequestedInterfaceSlots.Add((entry, slot)))
+                    {
+                        if (!StructInterfaceSlotFunction(table.Layout.Type, table.Interfaces[entry].Members[slot]).IsNull)
+                            round = true;
+                    }
                 }
+                catch (CompileError error) { Errors.Add(error); }
+                _whyContext = null;
             }
-            catch (CompileError error) { Errors.Add(error); }
-            _whyContext = null;
+            while (_dynamicSlotRequests.TryDequeue(out var dreq))
+            {
+                var (table, slot, entry) = dreq;
+                if (s_whyLowered is not null)
+                    _whyContext = $"dynamic impl slot of {table.Type.ToDisplayString()} for {table.Interfaces[entry].Interface.ToDisplayString()}";
+                try
+                {
+                    if (slot < table.Interfaces[entry].Members.Count && table.RequestedInterfaceSlots.Add((entry, slot)))
+                    {
+                        DynamicImplImplementationFor(table.Type, table.Interfaces[entry].Members[slot]);
+                        round = true;
+                    }
+                }
+                catch (CompileError error) { Errors.Add(error); }
+                _whyContext = null;
+            }
+            if (FinishVariantInterfaces()) round = true;
+            if (!round) break;
+            requested = true;
         }
         return requested;
     }
@@ -601,7 +608,6 @@ public sealed partial class ModuleCodeGen
     private void FinishMethodTables()
     {
         if (RequestDispatchedSlots()) throw new InvalidOperationException("method tables finished before the dispatch fixed point");
-        FinishVariantInterfaces();
         _methodTablesFinished = true;
         FinishBuiltinSlotTables();
         EmitInterfaceCallStubs();

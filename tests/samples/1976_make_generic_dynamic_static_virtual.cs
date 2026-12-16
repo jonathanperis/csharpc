@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 interface IIntf2
 {
@@ -54,6 +55,38 @@ class GenReader<T> where T : ICookie
     public static string Read() => T.Give();
 }
 
+interface IDynTarget
+{
+    string ReadDyn();
+}
+
+interface IVarBox<out T> { }
+interface IOutFn<out T> { }
+
+[DynamicInterfaceCastableImplementation]
+interface IDynLateImpl<T> : IDynTarget
+{
+    string IDynTarget.ReadDyn() => $"dyn:{typeof(T).Name}";
+}
+
+class LateDynCastable : IDynamicInterfaceCastable
+{
+    private readonly Type _impl;
+    public LateDynCastable(Type impl) => _impl = impl;
+    public RuntimeTypeHandle GetInterfaceImplementation(RuntimeTypeHandle interfaceType)
+        => interfaceType.Equals(typeof(IDynTarget).TypeHandle) ? _impl.TypeHandle : default;
+    public bool IsInterfaceImplemented(RuntimeTypeHandle interfaceType, bool throwIfNotImplemented)
+        => interfaceType.Equals(typeof(IDynTarget).TypeHandle);
+}
+
+class LateVarCarrier<T>
+{
+    public static Type VarDynBoxType() => typeof(IVarBox<IDynLateImpl<T>>);
+    public static Type DynImplType() => typeof(IDynLateImpl<T>);
+    public static Type VarDelBoxType() => typeof(IOutFn<Func<T>>);
+    public static object MakeDel() => new Func<T>(() => default!);
+}
+
 class AtomBase { }
 class AtomChild : AtomBase { }
 class Unit { }
@@ -95,6 +128,15 @@ static class MethodGenHost
 
         MethodInfo mi = typeof(MethodGenHost).GetMethod(nameof(DirectWrapper))!.MakeGenericMethod(typeof(IGenericCookie<>).MakeGenericType(GetBeta()), typeof(Unit));
         Console.WriteLine($"method={mi.Invoke(null, Array.Empty<object>())}");
+
+        Type lateCarrier = typeof(LateVarCarrier<>).MakeGenericType(GetAtomChild());
+        var varDynBox = (Type)lateCarrier.GetMethod(nameof(LateVarCarrier<AtomChild>.VarDynBoxType))!.Invoke(null, Array.Empty<object>())!;
+        var dynImpl = (Type)lateCarrier.GetMethod(nameof(LateVarCarrier<AtomChild>.DynImplType))!.Invoke(null, Array.Empty<object>())!;
+        var varDelBox = (Type)lateCarrier.GetMethod(nameof(LateVarCarrier<AtomChild>.VarDelBoxType))!.Invoke(null, Array.Empty<object>())!;
+        var lateDel = lateCarrier.GetMethod(nameof(LateVarCarrier<AtomChild>.MakeDel))!.Invoke(null, Array.Empty<object>())!;
+        var lateCast = new LateDynCastable(dynImpl);
+        Console.WriteLine($"late-dyn={((IDynTarget)lateCast).ReadDyn()}|{varDynBox.IsAssignableTo(typeof(IVarBox<IDynTarget>))}");
+        Console.WriteLine($"late-var-del={varDelBox.IsAssignableTo(typeof(IOutFn<Func<AtomBase>>))}|{lateDel is Func<AtomBase>}");
     }
 }
 
