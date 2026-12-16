@@ -1,0 +1,6 @@
+NestedWithClass ok=True offset=8
+nested: 10 77 2.25 nested-str
+byValAnsi: 3 [10,20,30,40,50,60] 'Hello World'
+byValWide: 9 '1234567' len=7
+bag ptrs non-null=True typed=42
+restoredTyped=30

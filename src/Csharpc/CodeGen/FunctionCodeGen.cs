@@ -378,7 +378,7 @@ public sealed partial class FunctionCodeGen
         }
     }
 
-    private void Finish()
+    internal void Finish()
     {
         EraseUnusedCalls();
         // The entry block holds only allocas and parameter spills; jump to the real code.
@@ -882,7 +882,7 @@ public sealed partial class FunctionCodeGen
                 var structLayout = _m.GetStructLayout(field.ContainingType);
                 // Overlapping or packed fields (ModuleCodeGen.ByteOffsetLayout): the CLR's byte offset into the struct.
                 if (structLayout.ByteOffset is { } offsets && offsets.TryGetValue(field.OriginalDefinition, out var byteOffset))
-                    return DataAddress(_b.InBoundsGep(L.I8, instance, [L.ConstInt(L.I64, byteOffset)]), DataKind.Any);
+                    return DataAddress(_b.InBoundsGep(L.I8, instance, [L.ConstInt(L.I64, byteOffset)]), DataKind.Any, unaligned: byteOffset % T.Target.AlignOf(T.Storage(S(field.Type))) != 0);
                 if (structLayout.FieldIndex.TryGetValue(field.OriginalDefinition, out var fieldIndex))
                     return DataAddress(_b.StructGep(structLayout.LlvmType, instance, fieldIndex, field.Name), DataKind.Any);
             }
@@ -890,6 +890,12 @@ public sealed partial class FunctionCodeGen
             return DataAddress(_b.StructGep(structType, instance, index, field.Name), DataKind.Any); // the struct may be an array element
         }
         var layout = _m.GetLayout(field.ContainingType);
+        if (layout.ByteOffset is { } classOffsets && (classOffsets.TryGetValue(field, out var classByteOffset) || classOffsets.TryGetValue(field.OriginalDefinition, out classByteOffset)))
+        {
+            var payloadOffset = T.PointerSize + classByteOffset;
+            var unaligned = payloadOffset % T.Target.AlignOf(T.Storage(S(field.Type))) != 0;
+            return DataAddress(_b.InBoundsGep(L.I8, instance, [L.ConstInt(L.I64, (long)payloadOffset)]), DataKind.Any, unaligned: unaligned);
+        }
         if (!layout.FieldIndex.TryGetValue(field, out var slotIndex) && !layout.FieldIndex.TryGetValue(field.OriginalDefinition, out slotIndex))
             throw CompileError.Unsupported($"field '{field}' not found in the layout of '{layout.Type}'", field);
         return DataAddress(_b.StructGep(layout.InstanceType, instance, slotIndex, field.Name), DataKind.ObjectField, field);
