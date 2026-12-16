@@ -335,20 +335,23 @@ public sealed partial class ModuleCodeGen
         return thunk;
     }
 
-    private readonly Dictionary<IMethodSymbol, LLVMValueRef> _libraryFunctionPointers = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<string, LLVMValueRef> _libraryFunctionPointers = new(StringComparer.Ordinal);
 
     /// <summary>The address of a thunk with the method's managed signature that calls the library method (`&amp;Math.Sqrt`).</summary>
-    internal LLVMValueRef LibraryFunctionPointer(IMethodSymbol method, IOperation? at)
+    internal LLVMValueRef LibraryFunctionPointer(IMethodSymbol method, IOperation? at, ITypeSymbol? constrainedTo = null)
     {
-        if (_libraryFunctionPointers.TryGetValue(method, out var existing)) return existing;
-        if (!method.IsStatic || method.TypeArguments.Any(t => t.TypeKind == TypeKind.TypeParameter))
+        if (!method.IsStatic || method.TypeArguments.Any(t => t.TypeKind == TypeKind.TypeParameter) || IsCanonDependentMethod(method)
+            || (constrainedTo is not null && (constrainedTo.TypeKind == TypeKind.TypeParameter || IsCanonDependent(constrainedTo))))
             throw CompileError.Unsupported($"function pointer to library method '{method}'", at);
+        var constraintSuffix = constrainedTo is not null ? "$c_" + Mangler.Type(constrainedTo) : "";
+        var key = Mangler.Method(method) + constraintSuffix;
+        if (_libraryFunctionPointers.TryGetValue(key, out var existing)) return existing;
         var parameters = method.Parameters.Select(p => p.RefKind == RefKind.None ? Types.Value(p.Type) : Llvm.Ptr).ToArray();
         var ret = method.RefKind != RefKind.None ? Llvm.Ptr : method.ReturnsVoid ? Llvm.Void : Types.Value(method.ReturnType);
         try
         {
-            var thunk = SyntheticFunction(Mangler.Method(method) + ".fnptr", Llvm.FunctionType(ret, parameters), (g, syntax) => g.EmitLibraryMethodThunk(method, syntax));
-            return _libraryFunctionPointers[method] = thunk;
+            var thunk = SyntheticFunction(key + ".fnptr", Llvm.FunctionType(ret, parameters), (g, syntax) => g.EmitLibraryMethodThunk(method, syntax, constrainedTo));
+            return _libraryFunctionPointers[key] = thunk;
         }
         catch (CompileError e) when (at is not null)
         {

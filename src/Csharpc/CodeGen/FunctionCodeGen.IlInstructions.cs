@@ -917,10 +917,7 @@ public sealed partial class FunctionCodeGen
         if (e is { Kind: IlKind.MethodPtr, Target: null, Symbol: IMethodSymbol pointed } && (st is IFunctionPointerTypeSymbol or IPointerTypeSymbol
                 || st.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr))
         {
-            var pointedTarget = e.ConstrainedTo is not null
-                ? HostedBuiltinMember(S(pointed), e.ConstrainedTo) ?? HostedDefaultInterfaceMember(S(pointed)) ?? S(pointed)
-                : S(pointed);
-            var code = FunctionPointerTo(pointedTarget, IlAt());
+            var code = FunctionPointerTo(e.ConstrainedTo is not null ? Substitution.Apply(pointed) : S(pointed), IlAt(), e.ConstrainedTo);
             return target.IsPointer ? code : _b.Cast(LLVMOpcode.PtrToInt, code, target);
         }
         if (e.Dynamic is not null) throw new IlException("'dynamic' in compiled code: a call site used as a value");

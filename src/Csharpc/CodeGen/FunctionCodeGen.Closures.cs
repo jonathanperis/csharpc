@@ -286,7 +286,7 @@ public sealed partial class FunctionCodeGen
                 break;
             }
             case IMethodReferenceOperation { Method.IsStatic: true, ConstrainedToType: not null } group
-                when (HostedBuiltinMember(S(group.Method), group.ConstrainedToType) ?? HostedDefaultInterfaceMember(S(group.Method))) is { } hostedImpl
+                when HostedBuiltinMember(S(group.Method), group.ConstrainedToType) is { } hostedImpl
                     && _m.IsUserMethod(hostedImpl):
                 target = LlvmContext.Null(L.Ptr);
                 if (_m.IsCanonDependentMethod(hostedImpl)) fn = LoadSharedHandle(SharedHandle.DelegateStaticThunk, _m.CoreLib.Map(hostedImpl));

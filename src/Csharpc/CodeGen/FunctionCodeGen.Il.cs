@@ -631,7 +631,7 @@ public sealed partial class FunctionCodeGen
         values.Clear();
         foreach (var v in stack)
             values.Add(v is { Kind: IlKind.MethodPtr, Target: null, Symbol: IMethodSymbol pointed }
-                ? new IlEntry(IlKind.Pointer, FunctionPointerTo(S(pointed), IlAt()), _m.Compilation.CreatePointerTypeSymbol(_m.Compilation.GetSpecialType(SpecialType.System_Void)))
+                ? new IlEntry(IlKind.Pointer, FunctionPointerTo(v.ConstrainedTo is not null ? Substitution.Apply(pointed) : S(pointed), IlAt(), v.ConstrainedTo), _m.Compilation.CreatePointerTypeSymbol(_m.Compilation.GetSpecialType(SpecialType.System_Void)))
                 : v);
         values.Reverse(); // bottom first
         if (target.Entry is null)

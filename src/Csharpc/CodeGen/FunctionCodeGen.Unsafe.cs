@@ -194,7 +194,9 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef EmitAddressOf(IAddressOfOperation op)
     {
-        if (op.Reference is IMethodReferenceOperation method) return FunctionPointerTo(S(method.Method), op);
+        if (op.Reference is IMethodReferenceOperation method)
+            return FunctionPointerTo(method.ConstrainedToType is not null ? Substitution.Apply(method.Method) : S(method.Method), op,
+                method.ConstrainedToType is { } ct ? Substitution.Apply(ct) : null);
         return AddressOf(op.Reference);
     }
 
@@ -244,8 +246,21 @@ public sealed partial class FunctionCodeGen
     // Function pointers: delegate*<...> = a plain code pointer to a static method
     // ======================================================================================
 
-    private LLVMValueRef FunctionPointerTo(IMethodSymbol method, IOperation at)
+    private LLVMValueRef FunctionPointerTo(IMethodSymbol method, IOperation at, ITypeSymbol? constrainedTo = null)
     {
+        if (constrainedTo is not null)
+        {
+            if (ResolveStaticInterfaceMember(S(method), constrainedTo) is { } resolved)
+                (method, constrainedTo) = (resolved, null);
+            else if (_m.IsUserMethod(S(method)))
+                throw CompileError.Unsupported($"constrained function pointer to '{method}' on '{constrainedTo}'", at);
+            else
+            {
+                var libFn = _m.LibraryFunctionPointer(Substitution.Apply(method), at, Substitution.Apply(constrainedTo));
+                _m.MarkAddressSignificant(libFn);
+                return libFn;
+            }
+        }
         if (_m.IsCanonDependentMethod(method))
         {
             if (!_m.IsUserMethod(method) || ModuleCodeGen.IsNestedFunction(method) || ModuleCodeGen.IsUnmanagedCallersOnly(method))
@@ -336,7 +351,7 @@ public sealed partial class FunctionCodeGen
     /// `&amp;Math.Sqrt`: a library method has no function of its own (it may be an intrinsic, a corelib shadow or inlined
     /// away), so its pointer is a thunk with the managed signature that calls it like any other call site.
     /// </summary>
-    internal void EmitLibraryMethodThunk(IMethodSymbol method, SyntaxNode syntax)
+    internal void EmitLibraryMethodThunk(IMethodSymbol method, SyntaxNode syntax, ITypeSymbol? constrainedTo = null)
     {
         var arguments = System.Collections.Immutable.ImmutableArray.CreateBuilder<IArgumentOperation>(method.Parameters.Length);
         foreach (var p in method.Parameters)
@@ -347,7 +362,7 @@ public sealed partial class FunctionCodeGen
                 : new IlValueOperation(syntax, p.Type, () => LoadValue(slot, S(p.Type)), slot);
             arguments.Add(new IlArgumentOperation(syntax, p, operand));
         }
-        var call = new IlInvocationOperation(syntax, method, null, false, arguments.MoveToImmutable(), null);
+        var call = new IlInvocationOperation(syntax, method, null, false, arguments.MoveToImmutable(), constrainedTo);
         if (method.RefKind != RefKind.None) _b.Ret(EmitInvocation(call));
         else
         {
