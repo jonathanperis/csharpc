@@ -1,0 +1,1 @@
+NativeAOT keeps Marshal.OffsetOf runtime data only for types referenced by compile-time Marshal layout intrinsics (throwing NotSupportedException for unkept types), rejects open generics with ArgumentException(param 't'), and uses parameter name 'fieldName' on null fieldName, whereas JIT resolves all types dynamically and uses 'name'

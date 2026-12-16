@@ -1,0 +1,11 @@
+const-type runtime-field 1: 8
+generic-type runtime-field: 4
+const-type missing runtime-field: ArgumentException param=fieldName
+const-type null runtime-field: ArgumentNullException param=fieldName
+runtime-type kept struct: 8
+runtime-type kept class: 4
+runtime-type kept missing: ArgumentException param=fieldName
+runtime-type kept null-field: ArgumentNullException param=fieldName
+runtime-type null-type: ArgumentNullException param=t
+runtime-type open-generic: ArgumentException param=t
+runtime-type unkept: NotSupportedException

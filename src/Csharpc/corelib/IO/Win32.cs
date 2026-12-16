@@ -413,6 +413,15 @@ namespace CsharpcCoreLib
         {
             if (result < 0) throw IOError(Errno, path, isDirectory);
         }
+
+        [DllImport("kernel32", SetLastError = true)] private static extern nint GetModuleHandleW(char* lpModuleName);
+
+        public static IntPtr GetMainProgramHandle()
+        {
+            nint handle = GetModuleHandleW(null);
+            if (handle == 0) throw new NotSupportedException();
+            return (IntPtr)handle;
+        }
     }
 }
 #endif

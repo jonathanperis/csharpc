@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Csharpc.Llvm;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
@@ -107,6 +108,7 @@ public sealed partial class FunctionCodeGen
         if (scalar is not null) return scalar;
         if (type is not INamedTypeSymbol { TypeKind: TypeKind.Struct or TypeKind.Class } structure)
             throw notMarshalable;
+        if (IsOpenGeneric(structure)) throw notMarshalable;
         if (!_m.IsUserType(structure)) throw new NativeLayoutException(false, $"Marshal layout of library type '{name}'");
         var layout = BuildNativeLayout(structure, notMarshalable);
         // .NET's marshaller converts only a fixed-size buffer's first element (the generated struct's one field) and
@@ -286,7 +288,9 @@ public sealed partial class FunctionCodeGen
             var instance = EmitArgument(arguments[0], target);
             if (!type.IsValueType) ThrowMarshalIfNull(instance, "structure");
         }
-        return L.ConstInt(L.I32, NativeLayoutOfType(type, sizeOf: true).Size);
+        var layout = NativeLayoutOfType(type, sizeOf: true);
+        RegisterMarshalOffsetLayout(layout, inv);
+        return L.ConstInt(L.I32, layout.Size);
     }
 
     private void ThrowMarshalIfNull(LLVMValueRef reference, string paramName)
@@ -300,6 +304,67 @@ public sealed partial class FunctionCodeGen
         _b.PositionAtEnd(ok);
     }
 
+    private sealed class MarshalOffsetRegistry
+    {
+        public required LLVMValueRef HeadGlobal { get; init; }
+        public LLVMValueRef CurrentHead { get; set; }
+        public Dictionary<ITypeSymbol, LLVMValueRef> Nodes { get; } = new(SymbolEqualityComparer.Default);
+        public int NextId { get; set; }
+    }
+
+    private static readonly ConditionalWeakTable<ModuleCodeGen, MarshalOffsetRegistry> s_marshalOffsetRegistries = new();
+
+    private static bool IsOpenGeneric(INamedTypeSymbol type)
+    {
+        for (var cur = type; cur is not null; cur = cur.ContainingType)
+            if (cur.IsUnboundGenericType || cur.TypeArguments.Any(a => a.TypeKind is TypeKind.TypeParameter or TypeKind.Error))
+                return true;
+        return false;
+    }
+
+    private MarshalOffsetRegistry GetOrCreateMarshalOffsetRegistry() =>
+        s_marshalOffsetRegistries.GetValue(_m, m => new MarshalOffsetRegistry
+        {
+            HeadGlobal = m.Module.AddGlobal("csharpc.marshal_offsets.head", L.Ptr, LlvmContext.Null(L.Ptr), constant: true, linkage: LLVMLinkage.Internal),
+            CurrentHead = LlvmContext.Null(L.Ptr),
+        });
+
+    private LLVMValueRef? RegisterMarshalOffsetLayout(NativeLayout layout, IOperation at)
+    {
+        if (layout.Type is not INamedTypeSymbol { TypeKind: TypeKind.Struct or TypeKind.Class } named) return null;
+        if (IsOpenGeneric(named) || _m.IsCanonDependent(named)) return null;
+        var registry = GetOrCreateMarshalOffsetRegistry();
+        if (registry.Nodes.TryGetValue(named, out var existing)) return existing;
+        var mt = _m.TypeMethodTable(named, at);
+        var id = registry.NextId++;
+        LLVMValueRef namesPtr, offsetsPtr;
+        if (layout.Fields.Count == 0)
+        {
+            namesPtr = LlvmContext.Null(L.Ptr);
+            offsetsPtr = LlvmContext.Null(L.Ptr);
+        }
+        else
+        {
+            var namesInit = LlvmContext.ConstArray(L.Ptr, [.. layout.Fields.Select(f => _m.StringLiteral(f.Field.Name))]);
+            namesPtr = _m.Module.AddGlobal($"csharpc.marshal_offsets.names.{id}", Native.LLVMTypeOf(namesInit), namesInit, constant: true, linkage: LLVMLinkage.Internal);
+            var offsetsInit = LlvmContext.ConstArray(T.NativeInt, [.. layout.Fields.Select(f => L.ConstInt(T.NativeInt, f.Offset))]);
+            offsetsPtr = _m.Module.AddGlobal($"csharpc.marshal_offsets.offsets.{id}", Native.LLVMTypeOf(offsetsInit), offsetsInit, constant: true, linkage: LLVMLinkage.Internal);
+        }
+        // Keep all node fields pointer-sized so 32-bit (wasm32) and 64-bit layouts match C#'s nint* indexing.
+        var nodeInit = L.ConstStruct(
+            registry.CurrentHead,
+            mt,
+            _m.StringLiteral(Mangler.MetadataName(named)),
+            L.ConstInt(T.NativeInt, layout.Fields.Count),
+            namesPtr,
+            offsetsPtr);
+        var node = _m.Module.AddGlobal($"csharpc.marshal_offsets.node.{id}", Native.LLVMTypeOf(nodeInit), nodeInit, constant: true, linkage: LLVMLinkage.Internal);
+        registry.CurrentHead = node;
+        Native.LLVMSetInitializer(registry.HeadGlobal, node);
+        registry.Nodes[named] = node;
+        return node;
+    }
+
     private LLVMValueRef MarshalOffsetOf(IInvocationOperation inv, IArgumentOperation[] arguments, ITypeSymbol? typeArgument)
     {
         var nameArgument = arguments[^1];
@@ -309,16 +374,31 @@ public sealed partial class FunctionCodeGen
             return LlvmContext.Null(T.NativeInt);
         }
         var type = arguments.Length == 2 ? MarshalTypeOf(arguments[0].Value, structure: false) : typeArgument;
-        if (type is null) throw CompileError.Unsupported("Marshal.OffsetOf of a Type known only at run time", inv);
         var native = T.NativeInt;
-        if (!IsNullConstant(nameArgument.Value) && nameArgument.Value.ConstantValue is not { HasValue: true, Value: string })
-            throw CompileError.Unsupported("Marshal.OffsetOf of a field name known only at run time", inv);
-        if (nameArgument.Value.ConstantValue.Value is not string fieldName)
+        if (type is null)
+        {
+            var target = S(inv.TargetMethod);
+            var typeValue = EmitArgument(arguments[0], target);
+            var nameValue = EmitArgument(nameArgument, target);
+            var table = _b.Load(L.Ptr, GetOrCreateMarshalOffsetRegistry().HeadGlobal);
+            return CallCoreLib("MarshalImpl", "OffsetOfRuntime", typeValue, nameValue, table);
+        }
+        var hasConstName = nameArgument.Value.ConstantValue is { HasValue: true, Value: string };
+        if (IsNullConstant(nameArgument.Value))
         {
             ThrowMarshalNull("name");
             return LlvmContext.Null(native);
         }
         var layout = NativeLayoutOfType(type, sizeOf: true);
+        var node = RegisterMarshalOffsetLayout(layout, inv);
+        if (!hasConstName)
+        {
+            var nameValue = EmitArgument(nameArgument, S(inv.TargetMethod));
+            if (node is { } registered) return CallCoreLib("MarshalImpl", "OffsetOfFromNode", registered, nameValue);
+            var table = _b.Load(L.Ptr, GetOrCreateMarshalOffsetRegistry().HeadGlobal);
+            return CallCoreLib("MarshalImpl", "OffsetOfRuntime", TypeObject(type, inv), nameValue, table);
+        }
+        var fieldName = (string)nameArgument.Value.ConstantValue.Value!;
         if (layout.Fields.FirstOrDefault(f => f.Field.Name == fieldName) is not { } field)
         {
             ThrowMarshal("MarshalNotMember", _m.LoadStringLiteral(_b, Mangler.MetadataName((INamedTypeSymbol)layout.Type), cold: true));
@@ -356,6 +436,7 @@ public sealed partial class FunctionCodeGen
         else if (!fills) ThrowIfGeneric(type, "structureType");
         else if (type is INamedTypeSymbol { IsGenericType: true }) throw CompileError.Unsupported("Marshal.PtrToStructure into an instance of a generic class", inv);
         var layout = NativeLayoutOfType(type, sizeOf: false);
+        RegisterMarshalOffsetLayout(layout, inv);
         RequireCopyable(layout, inv);
         var nativeAddress = _b.Cast(LLVMOpcode.IntToPtr, native, L.Ptr);
         var storage = T.Storage(type);
@@ -439,6 +520,7 @@ public sealed partial class FunctionCodeGen
             : throw CompileError.Unsupported("Marshal.StructureToPtr of a structure whose run-time type is not known statically", inv));
         ThrowIfGeneric(type, "structure", "The specified object must not be an instance of a generic type.");
         var layout = NativeLayoutOfType(type, sizeOf: false);
+        RegisterMarshalOffsetLayout(layout, inv);
         RequireCopyable(layout, inv);
         var target = S(inv.TargetMethod);
         var value = EmitArgument(structureArgument, target);
@@ -483,6 +565,7 @@ public sealed partial class FunctionCodeGen
         if (type is null) throw CompileError.Unsupported("Marshal.DestroyStructure of a Type known only at run time", inv);
         ThrowIfGeneric(type, "structuretype");
         var layout = NativeLayoutOfType(type, sizeOf: false);
+        RegisterMarshalOffsetLayout(layout, inv);
         RequireCopyable(layout, inv);
         var target = S(inv.TargetMethod);
         var pointer = EmitArgument(arguments[0], target);

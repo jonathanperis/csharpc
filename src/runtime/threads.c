@@ -139,7 +139,7 @@ typedef struct csrt_Thread {
     csrt_String* name;
     int32_t id;
     _Atomic int32_t state;
-    bool background;
+    atomic_bool background;
     bool parameterized;
     int32_t priority_xor_normal; // Thread.Priority ^ ThreadPriority.Normal (2): the zero-initialised object reads Normal
     bool pool;               // a Parallel.For pool worker (always background)
@@ -150,6 +150,7 @@ typedef struct csrt_Thread {
     pthread_cond_t* wait_cond;    // the interruptible wait in progress (under wait_guard), or NULL
     pthread_mutex_t* wait_mutex;
     atomic_int wait_guard;        // 1 while wait_cond/wait_mutex are being changed or kicked
+    _Atomic int32_t wait_depth;   // non-zero while inside a blocking wait (ThreadState.WaitSleepJoin)
 } csrt_Thread;
 
 const csrt_BuiltinMethodTable csrt_Thread_MT = {
@@ -283,6 +284,16 @@ static int interruptible_wait(pthread_cond_t* cond, pthread_mutex_t* mutex, cons
 }
 #endif
 
+static inline csrt_Thread* wait_state_enter(void) {
+    csrt_Thread* self = tl_current;
+    if (self) atomic_fetch_add_explicit(&self->wait_depth, 1, memory_order_release);
+    return self;
+}
+
+static inline void wait_state_leave(csrt_Thread* self) {
+    if (self) atomic_fetch_sub_explicit(&self->wait_depth, 1, memory_order_release);
+}
+
 /// `single`: one wait of the condition — a poll slice that expires returns 0 like a wakeup, so a caller
 /// with a predicate of its own re-checks it.
 static int interruptible_wait_core(pthread_cond_t* cond, pthread_mutex_t* mutex, const struct timespec* deadline, bool kick, bool single) {
@@ -295,6 +306,7 @@ static int interruptible_wait_core(pthread_cond_t* cond, pthread_mutex_t* mutex,
     // macOS, nondeterministically, at -O0.
     if (!t && !single) return deadline ? pthread_cond_timedwait(cond, mutex, deadline) : pthread_cond_wait(cond, mutex);
     if (t && consume_interrupt(t)) return EINTR;
+    wait_state_enter();
     if (t && kick) {
         wait_guard_lock(t);
         t->wait_cond = cond;
@@ -319,6 +331,7 @@ static int interruptible_wait_core(pthread_cond_t* cond, pthread_mutex_t* mutex,
         wait_guard_unlock(t);
     }
     if (t && rc == EINTR) atomic_store(&t->interrupted, false);
+    wait_state_leave(t);
     return rc;
 }
 
@@ -502,7 +515,9 @@ bool csrt_thread_join_timeout(csrt_Thread* t, int32_t ms) {
 #else
         // Join is not interruptible in .NET on Unix (CoreCLR): a pending interrupt waits for the next
         // Sleep or wait.
+        csrt_Thread* waiter = wait_state_enter();
         rc = ms < 0 ? pthread_cond_wait(&s_join_cond, &s_join_lock) : pthread_cond_timedwait(&s_join_cond, &s_join_lock, &deadline);
+        wait_state_leave(waiter);
 #endif
         if (rc == ETIMEDOUT) {
             done = atomic_load(&t->state) == THREAD_STOPPED;
@@ -522,6 +537,25 @@ void csrt_thread_join(csrt_Thread* t) { csrt_thread_join_timeout(t, -1); }
 bool csrt_thread_is_alive(csrt_Thread* t) {
     if (!t) csrt_throw_null_reference();
     return atomic_load(&t->state) == THREAD_RUNNING;
+}
+
+enum {
+    THREAD_STATE_RUNNING = 0,
+    THREAD_STATE_BACKGROUND = 4,
+    THREAD_STATE_UNSTARTED = 8,
+    THREAD_STATE_STOPPED = 16,
+    THREAD_STATE_WAIT_SLEEP_JOIN = 32,
+};
+
+int32_t csrt_thread_get_state(csrt_Thread* t) {
+    if (!t) csrt_throw_null_reference();
+    int32_t s = atomic_load_explicit(&t->state, memory_order_acquire);
+    // In .NET, Stopped threads drop the Background bit, while Unstarted/Running preserve it.
+    if (s == THREAD_STOPPED) return THREAD_STATE_STOPPED;
+    int32_t bg = atomic_load_explicit(&t->background, memory_order_acquire) ? THREAD_STATE_BACKGROUND : 0;
+    if (s == THREAD_UNSTARTED) return THREAD_STATE_UNSTARTED | bg;
+    int32_t wait = atomic_load_explicit(&t->wait_depth, memory_order_acquire) > 0 ? THREAD_STATE_WAIT_SLEEP_JOIN : 0;
+    return THREAD_STATE_RUNNING | wait | bg;
 }
 
 int32_t csrt_thread_id(csrt_Thread* t) { if (!t) csrt_throw_null_reference(); return t->id; }
@@ -893,6 +927,7 @@ __attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket b,
 #if CSRT_HAS_RUNTIME_EVENTS
     if (taken) acquired = true; else
 #endif
+    csrt_Thread* waiter = wait_state_enter();
     for (;;) {
         if (monitor_try_take(m, self)) { acquired = true; break; }
         if (ms < 0) pthread_cond_wait(&m->released, b.lock);
@@ -901,6 +936,7 @@ __attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket b,
             break;
         }
     }
+    wait_state_leave(waiter);
     __atomic_sub_fetch(&m->entering, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(b.lock);
 #if CSRT_HAS_RUNTIME_EVENTS
@@ -1023,7 +1059,9 @@ bool csrt_monitor_wait(void* obj, int32_t ms) {
     }
     // Reacquire before returning or throwing, as .NET's Wait does. Enter itself is not interruptible.
     __atomic_add_fetch(&m->entering, 1, __ATOMIC_SEQ_CST);
+    csrt_Thread* reacquire_waiter = wait_state_enter();
     while (!monitor_try_take(m, self)) pthread_cond_wait(&m->released, b.lock);
+    wait_state_leave(reacquire_waiter);
     __atomic_sub_fetch(&m->entering, 1, __ATOMIC_SEQ_CST);
     m->recursion = recursion;
     pthread_mutex_unlock(b.lock);
@@ -1112,6 +1150,7 @@ __attribute__((noinline)) static bool lock_enter_contended(LockObject* l, int32_
         // waiter and signals, and can't signal before we wait, since that needs the bucket lock.
         __atomic_add_fetch(&l->waiters, 1, __ATOMIC_SEQ_CST);
         bool acquired = false;
+        csrt_Thread* waiter = wait_state_enter();
         for (;;) {
             if (lock_try_acquire(l, self)) { acquired = true; break; }
             if (ms < 0) pthread_cond_wait(&m->lock_released, b.lock);
@@ -1120,6 +1159,7 @@ __attribute__((noinline)) static bool lock_enter_contended(LockObject* l, int32_
                 break;
             }
         }
+        wait_state_leave(waiter);
         __atomic_sub_fetch(&l->waiters, 1, __ATOMIC_SEQ_CST);
         monitor_release_interest(b, m);
         pthread_mutex_unlock(b.lock);
