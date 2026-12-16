@@ -406,3 +406,7 @@ wasi 1915_environment_username_passwd  WASI has no user database: Environment.Us
 wasi 1926_openssl_crypto_x509_edge_cases  known gap: no OpenSSL on WebAssembly (WASI): X.509/HKDF/DSA/ECDsa are not there (#449)
 wasi 1959_thread_state                needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 1960_native_library_main_program_handle  WASI has no dynamic libraries: NativeLibrary.GetMainProgramHandle throws PlatformNotSupportedException
+wasi 1966_stack_trace_frames_hidden          WebAssembly has no unwinder: live StackFrame/StackTrace capture throws NotSupportedException on WASI
+wasi 1967_diagnostic_method_info            WebAssembly has no unwinder: live StackFrame capture throws NotSupportedException on WASI
+wasi 1968_environment_stack_trace           WebAssembly has no unwinder: Environment.StackTrace throws NotSupportedException on WASI
+wasi 1969_first_chance_and_filter_stacktrace  WebAssembly has no unwinder: live StackTrace capture inside exception filters throws NotSupportedException on WASI

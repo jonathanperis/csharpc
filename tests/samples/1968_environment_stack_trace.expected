@@ -1,0 +1,3 @@
+ends with newline: False
+starts with get_StackTrace: True
+order: inner=True outer_after_inner=True hidden_omitted=True main_after_outer=True

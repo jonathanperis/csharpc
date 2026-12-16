@@ -1,0 +1,18 @@
+live.ToString hidden omitted: True
+GetFrames keeps hidden: True True True
+GetFrame bounds: True True True
+ex frames kept: True
+sf1: VirtualFile1.cs:101:0 il=True nat=True
+sf2: VirtualFile1.cs:102
+sf3: VirtualFile2.cs:205
+sfNoFile: True:0:0
+sfNoFile ToString unknown file: True
+manual: manual.cs:42:7
+stManual: 1 True
+stEnum: 1
+unthrown: count=0 newline=True
+pastEnd: nat=-1 file=True str= at offset <offset unknown> in file:line:column <filename unknown>:0:0
+threw ArgumentOutOfRangeException
+threw ArgumentNullException
+threw ArgumentOutOfRangeException
+threw ArgumentNullException

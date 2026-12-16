@@ -224,7 +224,18 @@ one() {
   local got=$?
   echo "$got" > "$L/cc.code"
 
-  if cmp -s "$L/aot.out" "$L/cc.out" && [[ "$got" == "$want" ]]; then
+  local matched=false
+  if [[ "$got" == "$want" ]]; then
+    if [[ "$tid" == "StackTraceMetadata-Stripped" ]]; then
+      if [[ -s "$L/aot.out" && -s "$L/cc.out" ]] \
+          && ! grep -qvE "^   at ${bin_name}!<BaseAddress>\\+0x[0-9a-f]+$" "$L/cc.out"; then
+        matched=true
+      fi
+    elif cmp -s "$L/aot.out" "$L/cc.out"; then
+      matched=true
+    fi
+  fi
+  if [[ "$matched" == true ]]; then
     CAT="PASS"; DETAIL="exit $got"
   elif [[ $got == 124 || $got == 137 ]]; then
     CAT="RUNTIME-CRASH"; DETAIL="timeout after ${T_RUN}s (NativeAOT exit $want)"

@@ -180,7 +180,7 @@ namespace CsharpcCoreLib
         internal static FieldInfo[] GetFields(Type type, BindingFlags flags)
         {
             byte* info = ReflectionRuntime.Info(type, "fields");
-            ReflectionRuntime.Require(info, type, flags, 256, 512, "fields");
+            if (!ReflectionRuntime.Require(info, type, flags, 256, 512, "fields")) return new FieldInfo[0];
             return ListedFields(type, info, flags);
         }
 
@@ -218,7 +218,7 @@ namespace CsharpcCoreLib
             var comparison = (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             byte* info = ReflectionRuntime.Info(type, "fields");
             bool hiddenBelow = HiddenBelow(info, flags);
-            if (hiddenBelow) ReflectionRuntime.Require(info, type, flags & ~BindingFlags.NonPublic, 256, 512, "fields");
+            if (hiddenBelow && !ReflectionRuntime.Require(info, type, flags & ~BindingFlags.NonPublic, 256, 512, "fields")) return null;
             FieldInfo found = null;
             foreach (var f in hiddenBelow ? ListedFields(type, info, flags) : GetFields(type, flags))
             {

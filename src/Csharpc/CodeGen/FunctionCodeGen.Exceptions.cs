@@ -184,6 +184,7 @@ public sealed partial class FunctionCodeGen
         if (_filterRegion is not null)
         {
             (_b.UnwindDest, _b.UnwindHook, _b.MayThrow) = (FilterCatchAllPad(), null, _m.MayThrowDelegate);
+            EnableTraceHook();
             return;
         }
         var tryRegion = ProtectingTry(block.EnclosingRegion);

@@ -714,14 +714,14 @@ public sealed class Compiler(CompilerOptions options)
                     // The program as IL: names from its metadata, lines from the PDB csc wrote beside it.
                     if (options.StackTraces == true || StackTraceInfo.IlMayObserve(mainIl.Reader))
                     {
-                        stackTraces = new StackTraceInfo(mainIl);
+                        stackTraces = new StackTraceInfo(mainIl, lines: options.StackTraceLines, parameterNames: !options.IlcMode);
                         Phase($"stack-trace metadata (IL + PDB, {(stackTraces.HasPdb ? "ok" : "no PDB")})");
                     }
                 }
                 else if (options.StackTraces == true || StackTraceInfo.FindObservation(compilation) is not null)
                 {
                     var symbols = settings.Symbols ?? new DebugSymbolSettings { Optimize = options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase) };
-                    stackTraces = new StackTraceInfo(compilation, symbols);
+                    stackTraces = new StackTraceInfo(compilation, symbols, lines: options.StackTraceLines, parameterNames: !options.IlcMode);
                     Phase($"stack-trace metadata (emit + PDB, {(stackTraces.HasPdb ? "ok" : "failed")})");
                 }
             }
@@ -752,6 +752,7 @@ public sealed class Compiler(CompilerOptions options)
                 DirectPInvokes = directPInvokes,
                 StackTraces = stackTraces,
                 StackTracesSuppressed = stackTracesSuppressed,
+                TrimmedReflection = options.IlcMode,
                 SharedGenerics = options.SharedGenerics,
                 ProgramCompilation = mainIl is null ? compilation : null,
                 SourceOptimized = settings.Symbols?.Optimize ?? options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase),

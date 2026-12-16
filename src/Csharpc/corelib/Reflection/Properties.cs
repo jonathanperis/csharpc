@@ -170,7 +170,7 @@ namespace CsharpcCoreLib
         internal static PropertyInfo[] GetProperties(Type type, BindingFlags flags)
         {
             byte* info = ReflectionRuntime.Info(type, "properties");
-            ReflectionRuntime.Require(info, type, flags, 32, 64, "properties");
+            if (!ReflectionRuntime.Require(info, type, flags, 32, 64, "properties")) return new PropertyInfo[0];
             var list = new List<PropertyInfo>();
             byte* records = ReflectionRecords.InfoProperties(info);
             int count = ReflectionRecords.InfoPropertyCount(info);
