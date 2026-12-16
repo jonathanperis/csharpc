@@ -18,12 +18,12 @@
 | **Drop-in compatibility:** unchanged `.csproj` files, NuGet/framework IL ([ADR 0010](adr/0010-il-frontend.md), [ADR 0023](adr/0023-framework-il-first.md)) | **Runtime codegen:** no `Reflection.Emit` or dynamic assembly loading (NativeAOT closed world) |
 | **Measured wins:** harder security, faster execution, smaller binaries ([17-security.md](17-security.md), [RESULTS.md](../benchmarks/RESULTS.md)) | **Rewriting Roslyn or adding a JIT:** Roslyn parses/binds ([ADR 0001](adr/0001-roslyn-as-frontend.md)); strictly AOT |
 
-## Milestones (`M0–M6 done -> M7 -> M8 -> M9`)
+## Milestones (`M0–M7 done -> M8 (in progress) -> M9`)
 
 | Milestone | Status & Target |
 |---|---|
 | **M0–M6** | Done: core language, framework IL, async/threading, IL front-end, self-hosting bootstrap |
-| **M7** | TechEmpower via standalone `csharpc`: **203 better / 237 ties / 16 worse of 456 metrics vs NativeAOT** (96.5 %, plus Tier-1 runtime speedups on `main`) |
-| **M8 -> M9** | `dotnet` fork behind `PublishAot=true` (M8) -> beating NativeAOT on TechEmpower through it (M9) |
+| **M7** | Done (signed off `2026-12-16`, run `49681026139`): TechEmpower via standalone `csharpc` — **212 better / 224 ties / 20 worse of 456 metrics vs NativeAOT** (**95.6 %**, `0` errors across `37/37` levels) |
+| **M8 -> M9** | `dotnet` fork behind `PublishAot=true` (M8, in progress: `#921`, `#922`, `#927`, `#928`) -> beating NativeAOT on TechEmpower through it (M9) |
 
 See [06-roadmap.md](06-roadmap.md), [20-status.md](20-status.md), [18-compatibility.md](18-compatibility.md), and [01-prior-art.md](01-prior-art.md).

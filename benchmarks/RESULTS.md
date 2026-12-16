@@ -77,17 +77,20 @@ Times are wall/CPU (user+sys) in ms, best of 5.
 
 Milestone M7 measures csharpc against NativeAOT on TechEmpower's unmodified ASP.NET Core Platform entry
 (`benchmarks/techempower/`, `TechEmpower` CI workflow on 4-vCPU runners, 456 metrics across 7 workloads
-at 37 load levels). On `main` on 2026-12-14 (`df76a1eb`, run `49183981119`):
+at 37 load levels; M7 signed off). On `main` on 2026-12-16 (`5f9b4bb4`, run [49681026139](https://github.com/jonathanperis/csharpc/actions/runs/49681026139), 14/14 jobs green):
 
-- **Overall:** **203 better, 237 ties, 16 worse** of 456 metrics vs NativeAOT (**96.5 %** beating or tying),
-  with zero errors across all 37 load levels and zero RSS regressions (`1.6×–11×` lower peak RSS).
-- **Ahead:** start-up (`343 vs 551 ms`), binary size (`15.94 vs 16.18 MiB`), container image (`32.22 vs 32.47 MiB`),
-  and zero worse metrics on Plaintext, JSON, Multiple queries, and Data updates.
-- **Remaining 16 worse:** build time (`76 vs 25 s`, down from `98 s`) and 15 narrow tail-latency/peak-connection
-  cells (`Single query` 7, `Fortunes` 4, `Cached queries` 4).
-- **Post-`df76a1eb` Tier-1 wins on `main` (`#890`–`#894`, `#900`–`#902`):** SIMD `Span`/`SearchValues`, inline
-  sealed `isinst`/`castclass` checks, multi-waiter `WaitHandle` wakeup (`EventMultiWaiter`), `--gc-nursery`
-  minor `GC.Collect(0)`, 64 KiB GC small-object classes, and inline nursery write barriers.
+- **Overall:** **212 better, 224 ties, 20 worse** of 456 metrics vs NativeAOT (**95.6 %** beating or tying),
+  with zero errors across all 37 load levels and zero runtime RSS regressions (`1.1×–5.9×` lower run peak RSS,
+  up to `9.6×` per level).
+- **Ahead & tied:** binary size (`15.90 vs 16.18 MiB`), container image (`32.19 vs 32.47 MiB`),
+  start-up (`631 vs 669 ms`) (tie), and zero worse metrics on Plaintext (`23/26/0`), JSON (`53/20/0`), and Data
+  updates (`19/42/0`).
+- **Remaining 20 worse:** idle RSS (`38.5 vs 37.5 MiB`), build time (`84 vs 27 s`), and 18 narrow query/Fortunes
+  cells (`Single query` 46/19/8, `Multiple queries` 17/42/2, `Fortunes` 28/38/7, `Cached queries` 24/36/1).
+- **Runtime wins included in `5f9b4bb4` (`#890`–`#894`, `#900`–`#902`, `#920`):** SIMD `Span`/`SearchValues`,
+  inline sealed `isinst`/`castclass` checks, multi-waiter `WaitHandle` wakeup (`EventMultiWaiter`),
+  `--gc-nursery` minor `GC.Collect(0)`, 64 KiB GC small-object classes, inline nursery write barriers, and
+  reduced thread-pool contention (`#920`).
 - **Sub-suites:** `benchmarks/gc/` (`--gc-nursery` beats NativeAOT `1.3×–4.4×` with `3.2×–11.5×` lower pauses on
   `gclatency.cs`), `benchmarks/sockets/`, and `benchmarks/tls/`. See
   [docs/06-roadmap.md](../docs/06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot) and
@@ -126,7 +129,7 @@ CI budget 32 KiB, see [17-security.md](../docs/17-security.md)); `--static` emit
   loop-unswitched null checks (`-O3` closes `matmul` `60 vs 64 ms`); explicit null checks stay by design for
   predictable semantics and security ([17-security.md](../docs/17-security.md)).
 - **Strict FP:** Neither compiler reassociates floating-point reductions (`spectralnorm` stays scalar).
-- **Compile time:** Large framework-IL apps still compile slower than NativeAOT (`76 vs 25 s` TechEmpower;
+- **Compile time:** Large framework-IL apps still compile slower than NativeAOT (`84 vs 27 s` TechEmpower;
   `8.9 vs 6.5 s` Compatibility median), even with ReadyToRun, cached CoreLib IL, canonical shared generics
   ([ADR 0026](../docs/adr/0026-shared-generics.md)), and tiered Hot/Cold parallel optimization
   ([ADR 0014](../docs/adr/0014-compile-time.md)).

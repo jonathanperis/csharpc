@@ -2,8 +2,7 @@
 
 > **North Star** · **Security > Speed > Size** · Behaviour byte-identical to .NET 11 (`195` conformance 1 +
 > `258` conformance 2 + `997` differential samples at `-O0`/`-O2` across 5 CI platforms).
-> - **Order:** `M0–M6 done` -> **M7 CLI TechEmpower (at sign-off)** -> **M8 dotnet fork (in progress)** -> **M9
->   TechEmpower via fork**.
+> - **Order:** `M0–M7 done` -> **M8 dotnet fork (in progress)** -> **M9 TechEmpower via fork**.
 
 <a id="standing-goal-better-than-net-in-every-area-always"></a>
 
@@ -19,9 +18,9 @@
 | M4 Real-world validation | done | **247/249 (99.2 %)** NativeAOT parity (2026-12-06); remaining 2 fixed on `main` (`#657`, `#658`), 0 wrong outputs |
 | M5 Binary pkgs & IL input | done | `csharpc app.dll` / `--via-il` pass full suite; `-g` PDBs, `calli`, RID assets; `#168` diagnostic boundaries |
 | <a id="m6--bootstrapping"></a>M6 Bootstrapping | done | Hosts Roslyn (`IlRoslynHostApp`); self-compiles at `-O0` (`4:25 / 11.64 GB`) and `-O2` (`14:49 / 11.80 GB`, `3.09x` speedup); nightly native suite green |
-| M7 TechEmpower (CLI) | open | `main` `5f9b4bb4` (2026-12-16, run `49681026139`, 14/14 jobs green): **212 better, 224 ties, 20 worse** of 456 vs NativeAOT (**95.6 %**), `0` errors across `37/37` levels; awaiting owner sign-off |
-| M8 The dotnet fork | in progress | Place csharpc behind `dotnet publish -p:PublishAot=true`; `Csharpc.PublishAot.targets` (`#921`), cross-platform `NativeLib`/`CustomNativeMain` (`#922`), CI `PublishAot` + TechEmpower smoke (`#927`), and `tools/m8-aot-suite/` (`#928`) landed on `main` |
-| M9 Finish line | planned | Repeat M7 TechEmpower win through `dotnet publish -p:PublishAot=true` on the M8 fork |
+| M7 TechEmpower (CLI) | done | Signed off 2026-12-16 on `main` `5f9b4bb4` (run `49681026139`, 14/14 jobs green): **212 better, 224 ties, 20 worse** of 456 vs NativeAOT (**95.6 %**), `0` errors across `37/37` levels |
+| M8 The dotnet fork | in progress | Active milestone: place csharpc behind `dotnet publish -p:PublishAot=true`; `Csharpc.PublishAot.targets` (`#921`), cross-platform `NativeLib`/`CustomNativeMain` (`#922`), CI `PublishAot` + TechEmpower smoke (`#927`), and `tools/m8-aot-suite/` (`#928`) landed on `main` |
+| M9 Finish line | next | Repeat M7 TechEmpower win through `dotnet publish -p:PublishAot=true` on the M8 fork |
 
 ## Capability matrix
 
@@ -50,12 +49,12 @@ Legend: `Supported` (differential-tested against .NET 11) · `Partial` (closed-w
 
 ### M7 — TechEmpower: the csharpc CLI beats NativeAOT
 
-**Status:** open (awaiting owner sign-off). Builds TechEmpower's unmodified ASP.NET Core `Platform` entry
-(`benchmarks/techempower/harness.py`, `TechEmpower` workflow; `57d92fb`, `net11.0`) from the same IL as
-NativeAOT against PostgreSQL across 7 test types / 37 load levels (**456 metrics**), verified byte-identically
-via `tfb_verify.py` (`pg_stat_statements`).
+**Status:** done (signed off 2026-12-16 on `5f9b4bb4`, run `49681026139`, 14/14 jobs green). Builds
+TechEmpower's unmodified ASP.NET Core `Platform` entry (`benchmarks/techempower/harness.py`, `TechEmpower`
+workflow; `57d92fb`, `net11.0`) from the same IL as NativeAOT against PostgreSQL across 7 test types / 37 load
+levels (**456 metrics**), verified byte-identically via `tfb_verify.py` (`pg_stat_statements`).
 
-- **Latest verified `main` sign-off run (`5f9b4bb4`, 2026-12-16, run `49681026139`, 14/14 jobs green):**
+- **Signed-off `main` run (`5f9b4bb4`, 2026-12-16, run `49681026139`, 14/14 jobs green):**
   **212 better, 224 ties, 20 worse** of 456 metrics vs NativeAOT (**95.6 %** beating/tying), **0** errors
   across **37/37** load levels, `1.1×–5.9×` lower run peak RSS (up to `9.6×` per level), and 0 runtime RSS
   regressions.

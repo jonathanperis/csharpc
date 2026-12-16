@@ -8,7 +8,7 @@
 | Microsoft corpus (`Compatibility`) | **247 / 249 (99.2 %)** parity (remaining 2 fixed on `main`: `#657`, `#658`) | Median size **286 vs 1,338 KiB** (`237/247` smaller); compile `8.9 vs 6.5 s` |
 | NuGet IL survey (52 pure-IL pkgs) | `#146` closed; major libraries report 0 missing members | `#168` keeps `jmp`, `arglist`, `TypedReference`, `ckfinite` as diagnostics |
 | Roslyn + csharpc IL closure | `IlRoslynHostApp` matches `dotnet run`; self-compile green | Only `Assembly.LoadFrom` diagnostic remains (`4 -> 0` blockers) |
-| ASP.NET Core TechEmpower (`Platform`) | **212 better, 224 ties, 20 worse** of 456 metrics (`0` errors across `37/37` levels) | Executable `15.90 vs 16.18 MiB`, container `32.19 vs 32.47 MiB`, start-up `631 vs 669 ms` (tie), `1.1×–5.9×` lower run peak RSS |
+| ASP.NET Core TechEmpower (`Platform`) | **212 better, 224 ties, 20 worse** of 456 metrics (`0` errors across `37/37` levels; M7 done `2026-12-16`) | Executable `15.90 vs 16.18 MiB`, container `32.19 vs 32.47 MiB`, start-up `631 vs 669 ms` (tie), `1.1×–5.9×` lower run peak RSS |
 
 ## NativeAOT parity
 

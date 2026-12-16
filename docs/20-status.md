@@ -9,8 +9,7 @@
 
 ## Milestone summary
 
-Order is fixed: **M0–M6 (done) -> M7 CLI TechEmpower (at sign-off) -> M8 dotnet fork (in progress) -> M9
-TechEmpower via fork**.
+Order is fixed: **M0–M7 (done) -> M8 dotnet fork (in progress) -> M9 TechEmpower via fork**.
 
 | Milestone | Status | Snapshot |
 |---|---|---|
@@ -20,9 +19,9 @@ TechEmpower via fork**.
 | M4 Real-world validation | done | **247/249 (99.2 %)** NativeAOT parity (2026-12-06); remaining 2 fixed on `main` (`#657`, `#658`), 0 wrong outputs |
 | M5 Packages & IL input | done | `csharpc app.dll` / `--via-il` pass full suite; `-g` PDBs, `calli`, RID assets, `NativeLib`/`CustomNativeMain` |
 | M6 Bootstrapping | done | Self-compiles `-O0` (`4:25 / 11.64 GB`) and `-O2` (`14:49 / 11.80 GB`); nightly native suite green ([details](06-roadmap.md#m6--bootstrapping)) |
-| M7 TechEmpower (CLI) | open | `main` `5f9b4bb4` (2026-12-16, run `49681026139`, 14/14 jobs green): **212 better, 224 ties, 20 worse** of 456 vs NativeAOT (**95.6 %**), `0` errors across `37/37` levels; awaiting owner sign-off ([details](06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot)) |
-| M8 The dotnet fork | in progress | `Csharpc.PublishAot.targets` (`#921`), cross-platform `NativeLib`/`CustomNativeMain` (`#922`), CI `PublishAot` + TechEmpower smoke (`#927`), and `tools/m8-aot-suite/` (`#928`) landed on `main` ([details](06-roadmap.md#m8--csharpc-as-dotnets-aot-backend-the-fork)) |
-| M9 Finish line | planned | Beat NativeAOT on TechEmpower via `dotnet publish -p:PublishAot=true` on the M8 fork |
+| M7 TechEmpower (CLI) | done | Signed off 2026-12-16 on `main` `5f9b4bb4` (run `49681026139`, 14/14 jobs green): **212 better, 224 ties, 20 worse** of 456 vs NativeAOT (**95.6 %**), `0` errors across `37/37` levels ([details](06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot)) |
+| M8 The dotnet fork | in progress | Active milestone: `Csharpc.PublishAot.targets` (`#921`), cross-platform `NativeLib`/`CustomNativeMain` (`#922`), CI `PublishAot` + TechEmpower smoke (`#927`), and `tools/m8-aot-suite/` (`#928`) landed on `main` ([details](06-roadmap.md#m8--csharpc-as-dotnets-aot-backend-the-fork)) |
+| M9 Finish line | next | Beat NativeAOT on TechEmpower via `dotnet publish -p:PublishAot=true` on the M8 fork |
 
 ## Measured state
 
@@ -31,7 +30,7 @@ TechEmpower via fork**.
   ([ADR 0026](adr/0026-shared-generics.md)) and framework-IL BCL ([ADR 0023](adr/0023-framework-il-first.md))
   are default-ON. Rolling `0.1.0-alpha.<run>` builds publish to GitHub Releases (`latest-main`), Packages, and
   GHCR; `v*` tags publish to nuget.org ([deliverables](06-roadmap.md#credibility-deliverables-cross-cutting)).
-- **TechEmpower (M7, `5f9b4bb4`, 2026-12-16, run `49681026139`, 14/14 jobs green):** **212 better,
+- **TechEmpower (M7, signed off `2026-12-16` on `5f9b4bb4`, run `49681026139`, 14/14 jobs green):** **212 better,
   224 ties, 20 worse** of 456 metrics vs NativeAOT (**95.6 %** beating/tying), **0** errors across
   **37/37** load levels, `1.1×–5.9×` lower run peak RSS (up to `9.6×` per level), and 0 worse on
   `Plaintext` (23/26/0), `JSON` (53/20/0), and `Data updates` (19/42/0). Beats NativeAOT on executable
@@ -52,7 +51,6 @@ TechEmpower via fork**.
 - **NativeAOT parity & benchmarks:** **247/249 (99.2 %)** NativeAOT parity (`286 vs 1,338 KiB` median, `8.9 vs
   6.5 s` compile, [18-compatibility.md](18-compatibility.md)); beats .NET JIT on 20/20 and beats/ties NativeAOT
   on 16/20 x86-64 benchmarks ([benchmarks/RESULTS.md](../benchmarks/RESULTS.md); hello world ~28 KiB hardened).
-- **Next up:** M7 owner sign-off; continue M8 (`dotnet/dotnet` fork & NativeAOT suite parity under
-  `PublishAot`) -> M9 TechEmpower via fork. See [05-testing.md#ci](05-testing.md#ci) for test gates and
+- **Next up:** M8 (`dotnet/dotnet` fork & NativeAOT suite parity under `PublishAot`) -> M9 TechEmpower via fork. See [05-testing.md#ci](05-testing.md#ci) for test gates and
   [AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report) for workflow rules (max **5 open issues**, `--regen`
   sample per fix, zero AI attribution).
