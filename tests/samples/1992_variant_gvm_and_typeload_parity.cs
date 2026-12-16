@@ -68,6 +68,12 @@ class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     static void RunCctorDynamic(Type t) => RuntimeHelpers.RunClassConstructor(t.TypeHandle);
 
+    struct InitElem
+    {
+        public int V;
+        public InitElem() => V = 77;
+    }
+
     static void Main()
     {
         // Variant generic interface virtual methods
@@ -125,10 +131,14 @@ class Program
         var boxedGuid = (Guid)RuntimeHelpers.Box(ref Unsafe.As<Guid?, byte>(ref someGuid), typeof(Guid?).TypeHandle);
         Console.WriteLine($"nullableGuid={boxedGuid}");
 
-        // Dynamic RuntimeHelpers.RunClassConstructor(type.TypeHandle)
+        // Dynamic RuntimeHelpers.RunClassConstructor(type.TypeHandle) and Array.Initialize()
         RunCctorDynamic(typeof(NoCctor));
         RunCctorDynamic(typeof(WithCctor));
         RunCctorDynamic(typeof(WithCctor));
         Console.WriteLine($"cctorRuns={WithCctor.Runs}");
+
+        var initArr = new InitElem[2];
+        initArr.Initialize();
+        Console.WriteLine($"arrayInit={initArr[0].V},{initArr[1].V}");
     }
 }

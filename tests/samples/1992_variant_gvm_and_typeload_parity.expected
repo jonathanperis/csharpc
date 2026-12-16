@@ -9,3 +9,4 @@ probe=2
 nullableTwo=11,22 null=True
 nullableGuid=00000001-0002-0003-0405-060708090a0b
 cctorRuns=1
+arrayInit=77,77

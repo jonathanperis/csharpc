@@ -272,6 +272,8 @@ public sealed partial class ModuleCodeGen
     private bool EnsureClassInitTableTypes()
     {
         if (_classInitTable.IsNull) return false;
+        // Flush pending class/struct/enum/interface method tables into _typeMts even when TypeInfoTable is unused.
+        RegisterKnownMethodTables();
         var added = false;
         for (; _classInitTableScanDone < _typeMts.Count; _classInitTableScanDone++)
         {
