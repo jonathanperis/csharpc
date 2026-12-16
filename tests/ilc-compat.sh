@@ -690,6 +690,64 @@ else
   fail=$((fail + 1))
 fi
 
+# Unprefixed exact match beats assembly-prefix stripping when assembly name equals namespace prefix.
+mkdir -p "$WORK/ord-asm"
+cat > "$WORK/ord-asm/App.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>
+XML
+cat > "$WORK/ord-asm/Program.cs" <<'CS'
+using System.Runtime.CompilerServices;
+
+class Box
+{
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int Foo() => 2;
+}
+
+namespace App
+{
+    class Box
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static int Foo() => 1;
+    }
+}
+
+unsafe class Runner
+{
+    static int Main()
+    {
+        delegate*<int> nsFoo = &global::App.Box.Foo;
+        delegate*<int> topFoo = &global::Box.Foo;
+        Console.WriteLine($"{(nint)nsFoo < (nint)topFoo}:{nsFoo() + topFoo()}");
+        return 0;
+    }
+}
+CS
+cat > "$WORK/ord-asm/order.txt" <<'TXT'
+App_Box__Foo
+Box__Foo
+TXT
+if "$DOTNET" build "$WORK/ord-asm/App.csproj" -c Release -v quiet -nologo > "$WORK/ord-asm.log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ord-asm/obj/Release/net11.0/App.dll" \
+        --order:"$WORK/ord-asm/order.txt" \
+        -o:"$WORK/ord-asm/App$EXE_SUFFIX" --emit:exe > "$WORK/ord-asm.log" 2>&1 \
+   && [[ "$("$WORK/ord-asm/App$EXE_SUFFIX" | tr -d '\r')" == "True:3" ]]; then
+  echo "PASS ilc --order prefers unprefixed namespace match over assembly prefix stripping"
+  pass=$((pass + 1))
+else
+  echo "FAIL ilc --order prefers unprefixed namespace match over assembly prefix stripping"
+  sed 's/^/     /' "$WORK/ord-asm.log" | head -20
+  fail=$((fail + 1))
+fi
+
 # ServerGarbageCollection / IsServerGC via --runtimeknob:System.GC.Server=true and --runtimeopt:gcServer=1, plus DOTNET_gcServer=0 override.
 mkdir -p "$WORK/gc"
 cat > "$WORK/gc/GcIlc.csproj" <<'XML'
@@ -740,6 +798,12 @@ check_fail "diagnostic: --descriptor unsupported" "not supported by csharpc yet"
   "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --descriptor:"$WORK/empty.xml" -o:"$WORK/bad.o"
 check_fail "diagnostic: --substitution unsupported" "not supported by csharpc yet" \
   "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --substitution:"$WORK/empty.xml" -o:"$WORK/bad.o"
+if [[ $HOST_OS != windows ]]; then
+  check_fail "diagnostic: --order with --emit obj unsupported" "not supported by csharpc yet" \
+    "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --order:"$WORK/ord/order.txt" -o:"$WORK/bad-ord.o"
+  check_fail "diagnostic: --order with --nativelib static unsupported" "not supported by csharpc yet" \
+    "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --order:"$WORK/ord/order.txt" --nativelib:static -o:"$WORK/bad-ord.a"
+fi
 
 echo
 echo "$pass passed, $fail failed"

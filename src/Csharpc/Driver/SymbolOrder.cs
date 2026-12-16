@@ -44,6 +44,8 @@ internal static class SymbolOrder
             .Where(a => !string.IsNullOrEmpty(a))
             .Select(SanitizeIdentifier)
             .Distinct(StringComparer.Ordinal)
+            .OrderByDescending(a => a.Length)
+            .ThenBy(a => a, StringComparer.Ordinal)
             .ToArray();
 
         for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
@@ -120,6 +122,8 @@ internal static class SymbolOrder
         Dictionary<string, List<(string Name, LLVMValueRef Fn)>> byKey,
         out List<(string Name, LLVMValueRef Fn)> hits)
     {
+        if (byKey.TryGetValue(normalized, out hits!))
+            return true;
         foreach (var asm in sanitizedAssemblies)
         {
             var prefix = asm + "_";
@@ -127,7 +131,7 @@ internal static class SymbolOrder
                 && byKey.TryGetValue(normalized[prefix.Length..], out hits!))
                 return true;
         }
-        return byKey.TryGetValue(normalized, out hits!);
+        return false;
     }
 
     private static void AddLookup(

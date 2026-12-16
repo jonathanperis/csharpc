@@ -243,11 +243,6 @@ public sealed class Compiler(CompilerOptions options)
                 case EmitKind.LlvmBc: module.WriteBitcode(output); break;
                 case EmitKind.Asm: target.Emit(module, output, LLVMCodeGenFileType.Assembly); break;
                 case EmitKind.Obj:
-                    if (sectionPerFunction)
-                    {
-                        ParallelOptimize.EmitAddrsig(module.Ref);
-                        ParallelOptimize.SectionPerFunction(module.Ref);
-                    }
                     target.Emit(module, output, LLVMCodeGenFileType.Object);
                     var objLinkInputs = toolchain.ObjectLinkRequirements(target.Triple, ShimArchives(linkedShims, target.Triple), nativeLinkArguments);
                     if (objLinkInputs.Count > 0)
@@ -528,6 +523,24 @@ public sealed class Compiler(CompilerOptions options)
             if (wasm)
             {
                 exitCode = Fail($"--order (IlcOrderFile) for '{triple}' is not supported by csharpc yet");
+                return null;
+            }
+            if (!windows && options.NativeLib == NativeLibKind.Static)
+            {
+                exitCode = Fail($"--order (IlcOrderFile) with --nativelib static on '{triple}' is not supported by csharpc yet");
+                return null;
+            }
+            if (!windows && options.Emit != EmitKind.Exe)
+            {
+                var emitName = options.Emit switch
+                {
+                    EmitKind.Obj => "obj",
+                    EmitKind.Asm => "asm",
+                    EmitKind.LlvmIr => "llvm-ir",
+                    EmitKind.LlvmBc => "llvm-bc",
+                    _ => options.Emit.ToString().ToLowerInvariant(),
+                };
+                exitCode = Fail($"--order (IlcOrderFile) with --emit {emitName} on '{triple}' is not supported by csharpc yet");
                 return null;
             }
             if (!File.Exists(orderFile))
