@@ -1289,6 +1289,14 @@ TypeObject* csrt_type_make_generic(TypeObject* t, csrt_Array* arguments, const c
         throw_utf8(&mt_argument, "The number of generic arguments provided doesn't equal the arity of the generic type definition.");
         return NULL;
     }
+    for (int64_t i = 0; i < arguments->length; i++) {
+        const csrt_TypeInfo* arg_info = info_of(args[i], table);
+        if ((args[i]->target->flags & CSRT_MT_BYREF) || strcmp(full_name(args[i]), "System.Void") == 0
+            || (arg_info && (arg_info->flags & (CSRT_TI_BYREF | CSRT_TI_POINTER | CSRT_TI_GENERIC_PARAMETER | CSRT_TI_GENERIC_DEFINITION | CSRT_TI_CONTAINS_GENERIC_PARAMETERS)))) {
+            throw_utf8(&mt_argument, "Invalid generic argument type.");
+            return NULL;
+        }
+    }
     uint32_t definition_ref = ref_to(table, definition->mt);
     size_t total = (size_t)table->count + (size_t)table->lazy_count;
     const csrt_TypeRecord* records = (definition_ref && total) ? typeinfo_records(table) : NULL;

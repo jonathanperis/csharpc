@@ -602,9 +602,9 @@ public sealed partial class ModuleCodeGen
         }
     }
 
-    private readonly record struct ParsedMethodSignature(string? ReturnType, string Name, int GenericArity, List<string>? Parameters, bool HasParens);
+    internal readonly record struct ParsedMethodSignature(string? ReturnType, string Name, int GenericArity, List<string>? Parameters, bool HasParens);
 
-    private static ParsedMethodSignature ParseMethodSignature(string signature)
+    internal static ParsedMethodSignature ParseMethodSignature(string signature)
     {
         var openParen = signature.IndexOf('(');
         string head = signature;
@@ -635,13 +635,23 @@ public sealed partial class ModuleCodeGen
                 arity = parsedArity;
                 rawName = rawName[..backtick];
             }
+            else
+            {
+                var singleBacktick = rawName.LastIndexOf('`');
+                if (singleBacktick >= 0 && int.TryParse(rawName[(singleBacktick + 1)..], out var parsedSingleArity))
+                {
+                    arity = parsedSingleArity;
+                    rawName = rawName[..singleBacktick];
+                }
+            }
         }
         return new ParsedMethodSignature(returnType, rawName.Trim(), arity, parameters, hasParens);
     }
 
-    private static bool MethodSignatureMatches(IMethodSymbol method, ParsedMethodSignature sig)
+    internal static bool MethodSignatureMatches(IMethodSymbol method, ParsedMethodSignature sig, bool matchGenericArity = false)
     {
-        if (sig.GenericArity > 0 && method.Arity != sig.GenericArity) return false;
+        if (matchGenericArity && sig.HasParens ? method.Arity != sig.GenericArity : sig.GenericArity > 0 && method.Arity != sig.GenericArity)
+            return false;
         if (sig.ReturnType is not null && !TypeSignatureMatches(method.ReturnType, sig.ReturnType, method.ReturnsByRef || method.ReturnsByRefReadonly))
             return false;
         if (sig.Parameters is null) return true;
@@ -663,12 +673,17 @@ public sealed partial class ModuleCodeGen
         return true;
     }
 
-    private static bool TypeSignatureMatches(ITypeSymbol type, string expected, bool isByRef = false)
+    internal static bool TypeSignatureMatches(ITypeSymbol type, string expected, bool isByRef = false)
     {
         var normExpected = NormalizeTypeSignature(expected);
         var formatted = NormalizeTypeSignature(FormatSignatureType(type) + (isByRef ? "&" : ""));
         if (string.Equals(formatted, normExpected, StringComparison.Ordinal)) return true;
-        if (type is ITypeParameterSymbol tp && (normExpected == $"!{tp.Ordinal}" || normExpected == $"!!{tp.Ordinal}")) return true;
+        if (type is ITypeParameterSymbol tp)
+        {
+            if (tp.TypeParameterKind == TypeParameterKind.Method && (normExpected == $"!!{tp.Ordinal}" || normExpected == $"``{tp.Ordinal}")) return true;
+            if (tp.TypeParameterKind == TypeParameterKind.Type && (normExpected == $"!{tp.Ordinal}" || normExpected == $"`{tp.Ordinal}")) return true;
+            if (normExpected == $"!{tp.Ordinal}" || normExpected == $"!!{tp.Ordinal}") return true;
+        }
         return false;
     }
 

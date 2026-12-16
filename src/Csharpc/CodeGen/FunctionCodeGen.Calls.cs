@@ -28,14 +28,7 @@ public sealed partial class FunctionCodeGen
         if (!isIl)
         {
             if (inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string typeName } }, ..] && IsGetTypeByName(target)) _m.NoteTypeByName(typeName);
-            // typeof(X).M(...), or typeof(X).GetTypeInfo().M(...) (GetTypeInfo is the identity).
-            var reflectedType = inv.Instance as ITypeOfOperation
-                ?? (inv.Instance as IInvocationOperation is { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: ITypeOfOperation viaInfo }] } ? viaInfo : null);
-            var reflectedName = inv.Arguments is [{ Value.ConstantValue: { HasValue: true, Value: string name } }, ..] ? name : null;
-            if (reflectedType is not null) NoteReflectedType(target, S(reflectedType.TypeOperand), reflectedName);
-            // `var t = typeof(X); t.GetFields()`: a local assigned typeof(X) stands for it (FunctionCodeGen.TypeofLocals.cs).
-            else if (inv.Instance is ILocalReferenceOperation && target.ContainingType is { Name: "Type" or "TypeInfo" })
-                foreach (var known in KnownTypeofValues(inv.Instance)) NoteReflectedType(target, S(known), reflectedName);
+            NoteSourceReflectedCall(inv, target);
             if (TryDefaultComparerCall(inv, target) is { } defaultComparerResult) return defaultComparerResult;
         }
         if (inv.Instance is { } shadowReceiver && _m.CoreLib.MapForReceiver(target, TypeOf(shadowReceiver)) is { } shadowMember) target = shadowMember;
@@ -1031,7 +1024,7 @@ public sealed partial class FunctionCodeGen
     /// typeof(X).GetMethod("Name")... on a statically known X keeps X's members of that kind, as ILLink does:
     /// with a constant name only the members called that, otherwise all of them.
     /// </summary>
-    private void NoteReflectedType(IMethodSymbol target, ITypeSymbol type, string? name)
+    private void NoteReflectedType(IMethodSymbol target, ITypeSymbol type, string? name, bool hasBindingFlags = false, int? constantFlags = null)
     {
         if (type is ITypeParameterSymbol) return;
         // TypeInfo's Declared* members (typeof(X).GetTypeInfo().GetDeclaredMethods("M")): X's members of that kind.
@@ -1052,23 +1045,8 @@ public sealed partial class FunctionCodeGen
         }
         if (target.ContainingType is not { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
             return;
-        var kinds = target.Name switch
-        {
-            "GetProperty" or "GetProperties" => ModuleCodeGen.DamProperties,
-            "GetMethod" or "GetMethods" => ModuleCodeGen.DamMethods,
-            // typeof(G<>).MakeGenericType(...) is made to be instantiated (Activator.CreateInstance, GetConstructor): its constructors stay.
-            "GetConstructor" or "GetConstructors" or "MakeGenericType" => ModuleCodeGen.DamConstructors,
-            "GetField" or "GetFields" => ModuleCodeGen.DamFields,
-            "GetEvent" or "GetEvents" => ModuleCodeGen.DamEvents,
-            "GetNestedType" or "GetNestedTypes" => ModuleCodeGen.DamNestedTypes,
-            // GetMember(s)/GetDefaultMembers look through every kind; the name filter of a GetMember also matches ".ctor", so it stays unrestricted.
-            "GetMember" or "GetMembers" or "GetDefaultMembers" => ModuleCodeGen.DamMethods | ModuleCodeGen.DamConstructors | ModuleCodeGen.DamProperties | ModuleCodeGen.DamFields | ModuleCodeGen.DamEvents,
-            // typeof(X).InvokeMember("M", ...) (#104): .NET's InvokeMember annotates `this` with its InvokeMemberMembers (methods,
-            // constructors, properties and fields); a literal name keeps the members of that name, as for GetMethod.
-            "InvokeMember" => ModuleCodeGen.DamMethods | ModuleCodeGen.DamConstructors | ModuleCodeGen.DamProperties | ModuleCodeGen.DamFields,
-            _ => 0,
-        };
-        if (kinds != 0) _m.MarkDynamicallyAccessed(type, kinds, target.Name is "GetProperty" or "GetMethod" or "GetField" or "GetEvent" or "InvokeMember" ? name : null);
+        var kinds = ModuleCodeGen.ReflectedDamKinds(target, hasBindingFlags, constantFlags);
+        if (kinds != 0) _m.MarkDynamicallyAccessed(type, kinds, ModuleCodeGen.ShouldUseNameFilter(target) ? name : null);
         // typeof(G<,>).MakeGenericType(...): G is instantiated over the types the program rooted for reflection.
         if (target.Name == "MakeGenericType" && type is INamedTypeSymbol { IsGenericType: true } open && (open.IsUnboundGenericType || open.IsDefinition))
             _m.NoteMakeGenericDefinition(open);

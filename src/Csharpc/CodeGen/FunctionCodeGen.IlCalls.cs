@@ -48,7 +48,7 @@ public sealed partial class FunctionCodeGen
 
         var hasTypeofArg = false;
         for (var i = 0; i < args.Length; i++)
-            if (args[i] is { Kind: IlKind.Ref, Symbol: ITypeSymbol } or { Kind: IlKind.Ref, FromLocal: not null })
+            if (args[i] is { Kind: IlKind.Ref, Symbol: ITypeSymbol } or { Kind: IlKind.Ref, FromLocal: not null } or { Kind: IlKind.Ref, CandidateTypes: not null })
             {
                 hasTypeofArg = true;
                 break;
@@ -207,15 +207,7 @@ public sealed partial class FunctionCodeGen
             && S(method.ContainingType) is INamedTypeSymbol arrayInterface)
             _m.RequestArrayInterface(arrayInterface);
         if (args is [{ Constant: string typeName }, ..] && IsGetTypeByName(method)) _m.NoteTypeByName(typeName);
-        var reflectedKnown = false;
-        if (receiver is { Symbol: ITypeSymbol reflected }) { reflectedKnown = true; NoteReflectedType(method, S(reflected), args is [{ Constant: string name }, ..] ? name : null); }
-        else if (receiver is { FromLocal: not null } recLocal && method.ContainingType is { Name: "Type" or "TypeInfo" })
-            foreach (var known in IlKnownTypeofValues(recLocal)) { reflectedKnown = true; NoteReflectedType(method, S(known), args is [{ Constant: string name }, ..] ? name : null); }
-        // `Type t = cond ? typeof(A<>) : typeof(B<>); t.MakeGenericType(...)`: the value went through a merge, so every open generic
-        // definition the method names with typeof is a candidate.
-        if (!reflectedKnown && method.Name == "MakeGenericType" && method.ContainingType is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
-            foreach (var candidate in IlTypeofOperandsOfMethod().Where(t => t is INamedTypeSymbol { IsGenericType: true } open && (open.IsUnboundGenericType || open.IsDefinition)))
-                NoteReflectedType(method, S(candidate), null);
+        NoteIlReflectedCall(method, receiver, args, out var reflectedResultSymbol, out var forwardFromLocal, out var reflectedMethodCandidates);
 
         // Library operators and conversions (decimal + decimal, (long)BigInteger ...): the source path's operator lowering.
         if (method.MethodKind is MethodKind.UserDefinedOperator or MethodKind.Conversion && method.IsStatic && !_m.IsUserMethod(mapped)
@@ -283,7 +275,10 @@ public sealed partial class FunctionCodeGen
             && SymbolEqualityComparer.Default.Equals(_m.CoreLib.Map(directUserTarget), mapped)
             && _m.ExactStaticGetterClass(mapped) is { } exactReturn)
             pushed = pushed with { ExactClass = exactReturn };
-        // Remember Delegate.Combine/Remove results: the cast that follows them cannot fail (see castclass).
+        // Remember Delegate.Combine/Remove results and reflection MakeGenericType/GetMethod/AsType metadata.
+        if (reflectedResultSymbol is not null) pushed = pushed with { Symbol = reflectedResultSymbol };
+        if (forwardFromLocal is not null) pushed = pushed with { FromLocal = forwardFromLocal };
+        if (reflectedMethodCandidates is not null) pushed = pushed with { MethodCandidates = reflectedMethodCandidates };
         return method is { Name: "Combine" or "Remove", ContainingType.Name: "Delegate", IsStatic: true } ? pushed with { Symbol = method } : pushed;
     }
 
@@ -760,9 +755,9 @@ public sealed partial class FunctionCodeGen
                     CanonClassInitType = canon && st is INamedTypeSymbol cn && !_m.SharedGenericsInfo.IsMarker(cn) ? cn : null,
                 };
             }
-            // typeof(X).GetTypeInfo() is the Type object itself: X stays known for the reflection that follows.
-            case ("System.Reflection.IntrospectionExtensions", "GetTypeInfo") when args is [{ Kind: IlKind.Ref, NonNull: true, Symbol: ITypeSymbol known } typeObject]:
-                return new IlEntry(IlKind.Ref, IlRef(typeObject), method.ReturnType) { NonNull = true, Symbol = known, CanonClassInitType = typeObject.CanonClassInitType };
+            case ("System.Reflection.IntrospectionExtensions", "GetTypeInfo") when args is [{ Kind: IlKind.Ref, NonNull: true } typeObject]
+                && (typeObject.Symbol is ITypeSymbol || typeObject.FromLocal is not null || typeObject.CandidateTypes is not null):
+                return new IlEntry(IlKind.Ref, IlRef(typeObject), method.ReturnType) { NonNull = true, Symbol = typeObject.Symbol, FromLocal = typeObject.FromLocal, CandidateTypes = typeObject.CandidateTypes, CanonClassInitType = typeObject.CanonClassInitType };
             // `d.Target as SomeDelegate` (System.Linq.Expressions' CallInstruction.TryGetLightLambdaTarget): csharpc's
             // closure objects aren't .NET's display classes (Delegate.Target refuses them), but neither is a
             // delegate, so a test for a delegate type answers the same with the raw target.

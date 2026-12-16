@@ -412,6 +412,15 @@ public sealed partial class ModuleCodeGen
     public LLVMValueRef TypeMethodTable(ITypeSymbol type, IOperation at)
     {
         if (IsCanonDependent(type)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
+        var mt = ResolveTypeMethodTable(type, at);
+        NoteReflectionVisibleType(type);
+        if (type is INamedTypeSymbol visibleNamed && !visibleNamed.IsUnboundGenericType && !TypeSubstitution.IsOpen(visibleNamed))
+            NoteDynamicallyAccessedInstantiation(visibleNamed);
+        return mt;
+    }
+
+    private LLVMValueRef ResolveTypeMethodTable(ITypeSymbol type, IOperation at)
+    {
         LLVMValueRef Builtin(string name)
         {
             var mt = ExternalGlobal(name);

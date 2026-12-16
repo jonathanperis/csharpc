@@ -1,0 +1,5 @@
+pub-ctor=True
+vis-pub-methods=1
+prop=True pub-acc=1 all-acc=2
+dep-pick=int:9
+dep-open=True

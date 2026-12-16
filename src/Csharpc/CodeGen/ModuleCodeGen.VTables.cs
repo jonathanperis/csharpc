@@ -321,6 +321,7 @@ public sealed partial class ModuleCodeGen
     {
         CheckNotFinished();
         table.Constructed = true;
+        NoteLiveInstanceStruct(table.Layout.Type);
         _structSlotRequests.Enqueue((table, -1, -1));
         if (table.Layout.Type.IsRefLikeType) return;
         for (var j = 0; j < table.Interfaces.Count; j++)
@@ -470,18 +471,97 @@ public sealed partial class ModuleCodeGen
             NoteConstructed(StructMethodTable(s));
     }
 
+    private static readonly string[] s_objectSlotDefaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
+
     /// <summary>Registers a class method table: its slots are filled as dispatches through them appear, once it is constructed.</summary>
     private void AddPendingMethodTable(PendingMethodTable table)
     {
+        if (_methodTablesFinished)
+        {
+            FinalizeMethodTable(table, Runtime("csrt_pruned_virtual", Llvm.Void).Fn);
+            return;
+        }
         _pendingMethodTables.Add(table);
         if (_constructedMethodTables.Contains(table.Global.Handle)) RegisterMethodTableSlots(table);
         else _unconstructedTables[table.Global.Handle] = table;
+    }
+
+    private void FinalizeMethodTable(PendingMethodTable table, LLVMValueRef pruned)
+    {
+        var layout = table.Layout;
+        var constructed = IsConstructed(layout);
+        // An abstract override (`public abstract override string ToString()`) leaves its slot without a body.
+        var slots = layout.VTable.Select((m, i) => m is not null
+            ? table.RequestedSlots.Contains(i) && !m.IsAbstract ? SlotFunction(m) : pruned
+            : layout.RuntimeSlots.TryGetValue(i, out var runtimeSlot)
+                ? RuntimeSlotFunction(runtimeSlot)
+            : i < ClassLayout.ObjectSlotCount
+                ? Runtime(s_objectSlotDefaults[i], Llvm.Ptr, Llvm.Ptr).Fn
+            : constructed && DictionaryForSlot(layout, i) is { } dictionary
+                ? dictionary
+                : LlvmContext.Null(Llvm.Ptr)).ToArray();
+
+        LLVMValueRef map;
+        if (table.Interfaces.Count == 0)
+        {
+            map = LlvmContext.Null(Llvm.Ptr);
+        }
+        else
+        {
+            var mapEntries = new (LLVMValueRef InterfaceMt, LLVMValueRef SlotTable)[table.Interfaces.Count];
+            for (var j = 0; j < table.Interfaces.Count; j++)
+            {
+                var (itf, members) = table.Interfaces[j];
+                LLVMValueRef slotTable;
+                if (!constructed || members.Count == 0)
+                {
+                    // Unconstructed classes and 0-slot interfaces keep a non-null sentinel slot table so
+                    // exact_interface_slots / variant_interface_slots still report the interface as implemented.
+                    slotTable = EmptySlotTable();
+                }
+                else
+                {
+                    var implementations = members.Select((member, index) => table.RequestedInterfaceSlots.Contains((j, index))
+                        ? ImplementationFor(layout, member) : pruned).ToArray();
+                    slotTable = InternSlotTable(implementations, pruned, Mangler.TypeSymbol(layout.Type, "ITBL" + j));
+                }
+                mapEntries[j] = (InterfaceMethodTable(itf), slotTable);
+            }
+            map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(layout.Type, "IMAP"));
+        }
+
+        var baseMt = layout.Base?.MethodTable ?? ExternalGlobal("csrt_Object_MT");
+        var (classMtName, classMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
+        var classNoRefsFlag = ClassHasNoReferences(layout) ? 8u /* CSRT_MT_NO_REFERENCES */ : 0u;
+        var classDynFlag = ImplementsDynamicInterfaceCastable(layout.Type) ? CsrtMtDynamicCastable : 0u;
+        Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
+            baseMt,
+            classMtName,
+            Llvm.ConstInt(Llvm.I32, constructed ? (long)layout.InstanceSize : 0),
+            Llvm.ConstUInt(Llvm.I32, (uint)((layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)) | classNoRefsFlag | classMtNameFlag | classDynFlag),
+            map,
+            Llvm.ConstInt(Llvm.I32, table.Interfaces.Count),
+            Llvm.ConstInt(Llvm.I32, 0),
+            LlvmContext.ConstArray(Llvm.Ptr, slots)));
+
+        var trimmedSlots = 0;
+        if (constructed)
+        {
+            var lastUsed = ClassLayout.ObjectSlotCount;
+            var nullHandle = LlvmContext.Null(Llvm.Ptr).Handle;
+            for (var i = slots.Length - 1; i >= ClassLayout.ObjectSlotCount; i--)
+                if (slots[i].Handle != pruned.Handle && slots[i].Handle != nullHandle) { lastUsed = i + 1; break; }
+            trimmedSlots = Math.Min(lastUsed, slots.Length);
+        }
+        if (trimmedSlots < slots.Length)
+            _shrinkMethodTables.Add((table.Global, trimmedSlots));
     }
 
     private void RegisterMethodTableSlots(PendingMethodTable table)
     {
         CheckNotFinished();
         var layout = table.Layout;
+        NoteLiveInstanceClass(layout);
         if (ImplementsDynamicInterfaceCastable(layout.Type)) NoteDynamicCastableUsed();
         var runtimeBase = LibraryBaseOf(layout);
         var keepMessage = runtimeBase is not null && IsLibraryException(runtimeBase);
@@ -659,77 +739,8 @@ public sealed partial class ModuleCodeGen
                 if (requested.Contains((itfIndex, k))) return true;
             return false;
         }
-        string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
         foreach (var table in _pendingMethodTables)
-        {
-            var layout = table.Layout;
-            var constructed = IsConstructed(layout);
-            // An abstract override (`public abstract override string ToString()`) leaves its slot without a body.
-            var slots = layout.VTable.Select((m, i) => m is not null
-                ? table.RequestedSlots.Contains(i) && !m.IsAbstract ? SlotFunction(m) : pruned
-                : layout.RuntimeSlots.TryGetValue(i, out var runtimeSlot)
-                    ? RuntimeSlotFunction(runtimeSlot)
-                : i < ClassLayout.ObjectSlotCount
-                    ? Runtime(defaults[i], Llvm.Ptr, Llvm.Ptr).Fn
-                : constructed && DictionaryForSlot(layout, i) is { } dictionary
-                    ? dictionary
-                    : LlvmContext.Null(Llvm.Ptr)).ToArray();
-
-            LLVMValueRef map;
-            if (table.Interfaces.Count == 0)
-            {
-                map = LlvmContext.Null(Llvm.Ptr);
-            }
-            else
-            {
-                var mapEntries = new (LLVMValueRef InterfaceMt, LLVMValueRef SlotTable)[table.Interfaces.Count];
-                for (var j = 0; j < table.Interfaces.Count; j++)
-                {
-                    var (itf, members) = table.Interfaces[j];
-                    LLVMValueRef slotTable;
-                    if (!constructed || members.Count == 0)
-                    {
-                        // Unconstructed classes and 0-slot interfaces keep a non-null sentinel slot table so
-                        // exact_interface_slots / variant_interface_slots still report the interface as implemented.
-                        slotTable = EmptySlotTable();
-                    }
-                    else
-                    {
-                        var implementations = members.Select((member, index) => table.RequestedInterfaceSlots.Contains((j, index))
-                            ? ImplementationFor(layout, member) : pruned).ToArray();
-                        slotTable = InternSlotTable(implementations, pruned, Mangler.TypeSymbol(layout.Type, "ITBL" + j));
-                    }
-                    mapEntries[j] = (InterfaceMethodTable(itf), slotTable);
-                }
-                map = InternInterfaceMap(mapEntries, Mangler.TypeSymbol(layout.Type, "IMAP"));
-            }
-
-            var baseMt = layout.Base?.MethodTable ?? ExternalGlobal("csrt_Object_MT");
-            var (classMtName, classMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
-            var classNoRefsFlag = ClassHasNoReferences(layout) ? 8u /* CSRT_MT_NO_REFERENCES */ : 0u;
-            var classDynFlag = ImplementsDynamicInterfaceCastable(layout.Type) ? CsrtMtDynamicCastable : 0u;
-            Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
-                baseMt,
-                classMtName,
-                Llvm.ConstInt(Llvm.I32, constructed ? (long)layout.InstanceSize : 0),
-                Llvm.ConstUInt(Llvm.I32, (uint)((layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)) | classNoRefsFlag | classMtNameFlag | classDynFlag),
-                map,
-                Llvm.ConstInt(Llvm.I32, table.Interfaces.Count),
-                Llvm.ConstInt(Llvm.I32, 0),
-                LlvmContext.ConstArray(Llvm.Ptr, slots)));
-
-            var trimmedSlots = 0;
-            if (constructed)
-            {
-                var lastUsed = ClassLayout.ObjectSlotCount;
-                var nullHandle = LlvmContext.Null(Llvm.Ptr).Handle;
-                for (var i = slots.Length - 1; i >= ClassLayout.ObjectSlotCount; i--)
-                    if (slots[i].Handle != pruned.Handle && slots[i].Handle != nullHandle) { lastUsed = i + 1; break; }
-                trimmedSlots = Math.Min(lastUsed, slots.Length);
-            }
-            if (trimmedSlots < slots.Length)
-                _shrinkMethodTables.Add((table.Global, trimmedSlots));
-        }
+            FinalizeMethodTable(table, pruned);
         foreach (var dtable in _pendingDynamicImplTables)
         {
             LLVMValueRef map;
