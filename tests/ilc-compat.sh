@@ -849,7 +849,10 @@ static class SubstTarget
             || HasNested(typeof(SubstTarget), "DeadInCatch")
             || HasNested(typeof(SubstTarget), "DeadInFinally");
         string res = string.Join(",", Assembly.GetExecutingAssembly().GetManifestResourceNames());
-        return $"{IsOn()}:{GetCookie()}:{s_flag}:{anyDead}:{res}";
+        string cultureLoad;
+        try { _ = Assembly.Load("SubstApp, Culture=fr"); cultureLoad = "OK"; }
+        catch (Exception ex) { cultureLoad = ex.GetType().Name; }
+        return $"{IsOn()}:{GetCookie()}:{s_flag}:{anyDead}:{res}:{cultureLoad}";
     }
 
     static bool HasNested(Type t, string name) => t.GetNestedType(name, BindingFlags.NonPublic) != null;
@@ -861,7 +864,7 @@ if "$DOTNET" build "$WORK/subst/SubstApp.csproj" -c Release -v quiet -nologo > "
    && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/subst/obj/Release/net11.0/SubstApp.dll" \
         --substitution:"$WORK/subst/ext.xml" \
         -o:"$WORK/subst/SubstApp$EXE_SUFFIX" --emit:exe > "$WORK/subst.log" 2>&1 \
-   && [[ "$("$WORK/subst/SubstApp$EXE_SUFFIX" | tr -d '\r')" == "False:100:False:False:KeptResource" ]]; then
+   && [[ "$("$WORK/subst/SubstApp$EXE_SUFFIX" | tr -d '\r')" == "False:100:False:False:KeptResource:FileNotFoundException" ]]; then
   echo "PASS ilc --substitution folds stubs/fields, prunes dead branches/handlers, strips resources, and applies overrides"
   pass=$((pass + 1))
 else

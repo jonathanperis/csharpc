@@ -42,7 +42,6 @@ public sealed partial class ModuleCodeGen
 
         foreach (var assembly in Il.Assemblies)
         {
-            if (assembly.IsCoreLib) continue;
             var xml = TryReadManifestResource(assembly, "ILLink.Substitutions.xml")
                 ?? TryReadManifestResource(assembly, $"{assembly.Name}.ILLink.Substitutions.xml");
             if (xml is not null)
@@ -170,7 +169,9 @@ public sealed partial class ModuleCodeGen
         for (int i = rules.Count - 1; i >= 0; i--)
         {
             var rule = rules[i];
-            if (AssemblyScopeMatches(method, rule.AssemblyName) && MethodSignatureMatches(method.OriginalDefinition, rule.Signature))
+            if (AssemblyScopeMatches(method, rule.AssemblyName)
+                && method.Arity == rule.Signature.GenericArity
+                && MethodSignatureMatches(method.OriginalDefinition, rule.Signature))
                 return rule;
         }
         return null;

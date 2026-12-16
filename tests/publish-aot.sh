@@ -1309,16 +1309,22 @@ XML
 
   cat > "$WORK/flags/desc/subst.cs" <<'CS'
 using System;
+enum UIntKind : uint { Small = 1, High = 3000000000u }
 class SubstProg
 {
     static bool IsDisabled() => true;
     static int Cookie() => 1;
+    static int Cookie<T>() => 77;
+    static uint Flags() => 1u;
+    static UIntKind Kind() => UIntKind.Small;
     static bool s_flag = true;
     class DeadBranchType { }
     static void Main()
     {
         if (IsDisabled()) Console.WriteLine(typeof(DeadBranchType).Name);
-        Console.WriteLine($"{IsDisabled()}:{Cookie()}:{s_flag}");
+        if (Flags() < 100u) Console.WriteLine(typeof(DeadBranchType).Name);
+        if (Kind() < UIntKind.Small) Console.WriteLine(typeof(DeadBranchType).Name);
+        Console.WriteLine($"{IsDisabled()}:{Cookie()}:{Cookie<int>()}:{Flags() > 100u}:{Kind() > UIntKind.Small}:{s_flag}");
     }
 }
 CS
@@ -1327,6 +1333,8 @@ CS
   <type fullname="SubstProg">
     <method signature="System.Boolean IsDisabled()" body="stub" />
     <method signature="System.Int32 Cookie()" body="stub" value="99" />
+    <method signature="System.UInt32 Flags()" body="stub" value="3000000000" />
+    <method signature="UIntKind Kind()" body="stub" value="3000000000" />
     <field name="s_flag" value="false" />
   </type>
 </linker>
@@ -1335,7 +1343,7 @@ XML
   check_true "ilc-flags: standalone CLI --substitution compiles" "$?" "$(tail -5 "$WORK/flags/cli-subst.log")"
   if [[ -x "$WORK/flags/desc/subst$EXE_SUFFIX" ]]; then
     subst_out="$("$WORK/flags/desc/subst$EXE_SUFFIX" | tr -d '\r')"
-    [[ "$subst_out" == "False:99:False" ]]
+    [[ "$subst_out" == "False:99:77:True:True:False" ]]
     check_true "ilc-flags: standalone CLI --substitution output" "$?" "got '$subst_out'"
   fi
 
