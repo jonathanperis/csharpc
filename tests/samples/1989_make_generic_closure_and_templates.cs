@@ -63,6 +63,7 @@ class Program
     class Atom { }
     class Other { }
     class Third { }
+    class Fourth { }
     struct LocalVal { public int X; }
     class PairFactory<T1, T2>
     {
@@ -106,6 +107,37 @@ class Program
         return (string)made.GetProperty("Tag").GetValue(Activator.CreateInstance(made));
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string LoopBackEdgeLocal()
+    {
+        Type t = typeof(Atom);
+        string last = "";
+        for (int i = 0; i < 2; i++)
+        {
+            Type made = typeof(OptionFactory<>).MakeGenericType(t);
+            last = (string)made.GetProperty("Tag").GetValue(Activator.CreateInstance(made));
+            t = typeof(Fourth);
+        }
+        return last;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string GetGenericArgsArrayLocal()
+    {
+        Type[] args = typeof(PairFactory<Other, Fourth>).GetGenericArguments();
+        Type made = typeof(PairFactory<,>).MakeGenericType(args);
+        return (string)made.GetProperty("Tag").GetValue(Activator.CreateInstance(made));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string ElementAssignedTypeArrayLocal()
+    {
+        Type[] arr = new Type[1];
+        arr[0] = typeof(Fourth);
+        Type made = typeof(OptionFactory<>).MakeGenericType(arr);
+        return (string)made.GetProperty("Tag").GetValue(Activator.CreateInstance(made));
+    }
+
     static void Main()
     {
         // Shared generic MakeGenericType flow
@@ -129,6 +161,9 @@ class Program
         Console.WriteLine(GetGenericArgsViaLocal());
         Console.WriteLine(MergedTypeArrayJoin(false));
         Console.WriteLine(MergedTypeArrayLocal(false));
+        Console.WriteLine(LoopBackEdgeLocal());
+        Console.WriteLine(GetGenericArgsArrayLocal());
+        Console.WriteLine(ElementAssignedTypeArrayLocal());
 
         // Value type reachable via both local typeof and non-local return stays constructible
         Console.WriteLine(new PairFactory<LocalVal, Atom>().Tag);

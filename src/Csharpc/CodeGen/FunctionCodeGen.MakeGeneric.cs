@@ -7,12 +7,44 @@ namespace Csharpc.CodeGen;
 
 public sealed partial class FunctionCodeGen
 {
-    private Dictionary<ILocalSymbol, List<ModuleCodeGen.TypeValueExpr>>? _sourceLocalTypeExprs;
-    private Dictionary<CaptureId, List<ModuleCodeGen.TypeValueExpr>>? _sourceCaptureTypeExprs;
-    private Dictionary<ILocalSymbol, List<ModuleCodeGen.MethodValueExpr>>? _sourceLocalMethodExprs;
-    private Dictionary<CaptureId, List<ModuleCodeGen.MethodValueExpr>>? _sourceCaptureMethodExprs;
+    private Dictionary<ILocalSymbol, int>? _sourceLocalSlots;
+    private Dictionary<CaptureId, int>? _sourceCaptureSlots;
+    private Dictionary<ILocalSymbol, int>? _sourceLocalTypeArraySlots;
+    private Dictionary<CaptureId, int>? _sourceCaptureTypeArraySlots;
     private Dictionary<IOperation, int>? _sourceMakeGenericSiteIds;
     private Dictionary<int, int>? _ilLocalArraySlotIds;
+
+    private int SourceLocalSlot(ILocalSymbol local)
+    {
+        var map = _sourceLocalSlots ??= new(SymbolEqualityComparer.Default);
+        if (!map.TryGetValue(local, out var slot))
+            map[local] = slot = map.Count;
+        return slot;
+    }
+
+    private int SourceCaptureSlot(CaptureId id)
+    {
+        var map = _sourceCaptureSlots ??= [];
+        if (!map.TryGetValue(id, out var slot))
+            map[id] = slot = -(map.Count + 1);
+        return slot;
+    }
+
+    private int SourceLocalTypeArraySlot(ILocalSymbol local)
+    {
+        var map = _sourceLocalTypeArraySlots ??= new(SymbolEqualityComparer.Default);
+        if (!map.TryGetValue(local, out var id))
+            map[local] = id = _m.NewTrackedTypeArray(null);
+        return id;
+    }
+
+    private int SourceCaptureTypeArraySlot(CaptureId captureId)
+    {
+        var map = _sourceCaptureTypeArraySlots ??= [];
+        if (!map.TryGetValue(captureId, out var id))
+            map[captureId] = id = _m.NewTrackedTypeArray(null);
+        return id;
+    }
 
     private int LocalTypeArraySlot(int index)
     {
@@ -34,8 +66,14 @@ public sealed partial class FunctionCodeGen
         _sourceMakeGenericSiteIds ??= new(ReferenceEqualityComparer.Instance);
         if (_sourceMakeGenericSiteIds.TryGetValue(inv, out var existing)) return existing;
         var recExprs = ExtractSourceTypeExprs(inv.Instance);
-        var (slots, unknownArr) = ExtractSourceTypeArgs(inv.Arguments[0].Value);
-        var siteId = _m.RecordMakeGenericTypeSite(_method, recExprs, slots, unknownArr);
+        int siteId;
+        if (ExtractSourceTypeArrayId(inv.Arguments[0].Value) is int arrId)
+            siteId = _m.RecordMakeGenericTypeFromTrackedArray(_method, recExprs, arrId);
+        else
+        {
+            var (slots, unknownArr) = ExtractSourceTypeArgs(inv.Arguments[0].Value);
+            siteId = _m.RecordMakeGenericTypeSite(_method, recExprs, slots, unknownArr);
+        }
         _sourceMakeGenericSiteIds[inv] = siteId;
         return siteId;
     }
@@ -63,6 +101,57 @@ public sealed partial class FunctionCodeGen
         return null;
     }
 
+    private int? ExtractSourceTypeArrayId(IOperation? raw)
+    {
+        if (raw is null) return null;
+        var op = UnwrapFlowConversion(raw);
+        switch (op)
+        {
+            case ILocalReferenceOperation l when IsTypeArray(S(l.Local.Type)):
+                return SourceLocalTypeArraySlot(l.Local);
+            case IFlowCaptureReferenceOperation cap when cap.Type is { } capType && IsTypeArray(S(capType)):
+                return SourceCaptureTypeArraySlot(cap.Id);
+            case IArrayCreationOperation arr when IsTypeArray(TypeOf(arr)):
+            {
+                if (arr.Initializer is { ElementValues: var elements })
+                {
+                    var id = _m.NewTrackedTypeArray(elements.Length);
+                    for (var i = 0; i < elements.Length; i++)
+                        _m.NoteTrackedTypeArrayElement(id, i, ExtractSourceTypeExprs(elements[i]));
+                    return id;
+                }
+                if (arr.DimensionSizes is [var dim] && dim.ConstantValue is { HasValue: true, Value: int len } && len >= 0)
+                    return _m.NewTrackedTypeArray(len);
+                return null;
+            }
+            case ICollectionExpressionOperation col when IsTypeArray(TypeOf(col)):
+            {
+                if (col.Elements.Any(e => e is ISpreadOperation)) return null;
+                var id = _m.NewTrackedTypeArray(col.Elements.Length);
+                for (var i = 0; i < col.Elements.Length; i++)
+                    _m.NoteTrackedTypeArrayElement(id, i, ExtractSourceTypeExprs(col.Elements[i]));
+                return id;
+            }
+            case IInvocationOperation inv when S(inv.TargetMethod) is { Name: "GetGenericArguments" } && IsSystemType(inv.TargetMethod.ContainingType):
+            {
+                var id = _m.NewTrackedTypeArray(null);
+                _m.NoteTrackedTypeArrayGenericArgOwners(id, ExtractSourceTypeExprs(inv.Instance));
+                return id;
+            }
+            case IConditionalOperation cond when IsTypeArray(TypeOf(cond)):
+            {
+                var id = _m.NewTrackedTypeArray(null);
+                if (ExtractSourceTypeArrayId(cond.WhenTrue) is int tId) _m.MergeTrackedTypeArray(id, tId);
+                else _m.NoteTrackedTypeArrayUnknown(id);
+                if (ExtractSourceTypeArrayId(cond.WhenFalse) is int fId) _m.MergeTrackedTypeArray(id, fId);
+                else _m.NoteTrackedTypeArrayUnknown(id);
+                return id;
+            }
+            default:
+                return null;
+        }
+    }
+
     private List<ModuleCodeGen.TypeValueExpr> ExtractSourceTypeExprs(IOperation? raw)
     {
         if (raw is null) return [MakeUnknownTypeExpr()];
@@ -75,25 +164,19 @@ public sealed partial class FunctionCodeGen
                 return [new ModuleCodeGen.StaticFieldTypeExpr(S(f.Field))];
             case IParameterReferenceOperation p when _method is not null && IsSystemType(p.Parameter.Type):
                 return [new ModuleCodeGen.MethodParamTypeExpr(_method, p.Parameter.Ordinal)];
+            case ILocalReferenceOperation l when _method is not null && IsSystemType(l.Local.Type):
+                return [new ModuleCodeGen.LocalTypeExpr(_method, SourceLocalSlot(l.Local))];
             case ILocalReferenceOperation l:
-                if (_sourceLocalTypeExprs is not null && _sourceLocalTypeExprs.TryGetValue(l.Local, out var known) && known.Count > 0)
-                    return [.. known];
                 if (KnownTypeofValues(l) is { Count: > 0 } fallbackTypes)
                     return [.. fallbackTypes.Select(MakeDirectTypeExpr)];
                 return [MakeUnknownTypeExpr()];
-            case IFlowCaptureReferenceOperation cap:
-                if (_sourceCaptureTypeExprs is not null && _sourceCaptureTypeExprs.TryGetValue(cap.Id, out var capList) && capList.Count > 0)
-                    return [.. capList];
-                return [MakeUnknownTypeExpr()];
+            case IFlowCaptureReferenceOperation cap when _method is not null && IsSystemType(cap.Type):
+                return [new ModuleCodeGen.LocalTypeExpr(_method, SourceCaptureSlot(cap.Id))];
             case IArrayElementReferenceOperation elem when elem.Indices.Length == 1:
             {
                 int? index = elem.Indices[0].ConstantValue is { HasValue: true, Value: int idx } ? idx : null;
-                var arrOp = UnwrapFlowConversion(elem.ArrayReference);
-                if (arrOp is IInvocationOperation getArgsInv && S(getArgsInv.TargetMethod) is { Name: "GetGenericArguments" } && IsSystemType(getArgsInv.TargetMethod.ContainingType))
-                {
-                    var ownerExprs = ExtractSourceTypeExprs(getArgsInv.Instance);
-                    return [.. ownerExprs.Select(e => (ModuleCodeGen.TypeValueExpr)new ModuleCodeGen.GenericArgOfTypeExpr(e, index))];
-                }
+                if (ExtractSourceTypeArrayId(elem.ArrayReference) is int arrId)
+                    return [new ModuleCodeGen.ArrayElementTypeExpr(arrId, index)];
                 return [MakeUnknownTypeExpr()];
             }
             case IInvocationOperation inv:
@@ -125,14 +208,10 @@ public sealed partial class FunctionCodeGen
                 return [new ModuleCodeGen.StaticFieldMethodExpr(S(f.Field))];
             case IParameterReferenceOperation p when _method is not null && IsMethodInfoType(p.Parameter.Type):
                 return [new ModuleCodeGen.MethodParamMethodExpr(_method, p.Parameter.Ordinal)];
-            case ILocalReferenceOperation l:
-                if (_sourceLocalMethodExprs is not null && _sourceLocalMethodExprs.TryGetValue(l.Local, out var known) && known.Count > 0)
-                    return [.. known];
-                return [ModuleCodeGen.UnknownMethodExpr.Instance];
-            case IFlowCaptureReferenceOperation cap:
-                if (_sourceCaptureMethodExprs is not null && _sourceCaptureMethodExprs.TryGetValue(cap.Id, out var capList) && capList.Count > 0)
-                    return [.. capList];
-                return [ModuleCodeGen.UnknownMethodExpr.Instance];
+            case ILocalReferenceOperation l when _method is not null && IsMethodInfoType(l.Local.Type):
+                return [new ModuleCodeGen.LocalMethodExpr(_method, SourceLocalSlot(l.Local))];
+            case IFlowCaptureReferenceOperation cap when _method is not null && IsMethodInfoType(cap.Type):
+                return [new ModuleCodeGen.LocalMethodExpr(_method, SourceCaptureSlot(cap.Id))];
             case IInvocationOperation inv:
             {
                 var target = S(inv.TargetMethod);
@@ -186,15 +265,19 @@ public sealed partial class FunctionCodeGen
     private void RecordSourceCaptureFlow(IFlowCaptureOperation capture)
     {
         var type = TypeOf(capture.Value);
-        if (IsSystemType(type))
+        if (IsSystemType(type) && _method is not null)
         {
-            _sourceCaptureTypeExprs ??= new();
-            _sourceCaptureTypeExprs[capture.Id] = ExtractSourceTypeExprs(capture.Value);
+            _m.NoteLocalTypeSources(_method, SourceCaptureSlot(capture.Id), ExtractSourceTypeExprs(capture.Value));
         }
-        else if (IsMethodInfoType(type))
+        else if (IsMethodInfoType(type) && _method is not null)
         {
-            _sourceCaptureMethodExprs ??= new();
-            _sourceCaptureMethodExprs[capture.Id] = ExtractSourceMethodExprs(capture.Value);
+            _m.NoteLocalMethodSources(_method, SourceCaptureSlot(capture.Id), ExtractSourceMethodExprs(capture.Value));
+        }
+        else if (IsTypeArray(type))
+        {
+            var capArrId = SourceCaptureTypeArraySlot(capture.Id);
+            if (ExtractSourceTypeArrayId(capture.Value) is int srcArrId) _m.MergeTrackedTypeArray(capArrId, srcArrId);
+            else _m.NoteTrackedTypeArrayUnknown(capArrId);
         }
     }
 
@@ -204,30 +287,40 @@ public sealed partial class FunctionCodeGen
         if (IsSystemType(targetType))
         {
             var exprs = ExtractSourceTypeExprs(a.Value);
-            if (a.Target is ILocalReferenceOperation l)
+            if (a.Target is ILocalReferenceOperation l && _method is not null)
             {
-                (_sourceLocalTypeExprs ??= new(SymbolEqualityComparer.Default)).TryGetValue(l.Local, out var list);
-                if (list is null) _sourceLocalTypeExprs[l.Local] = list = [];
-                foreach (var e in exprs) if (!list.Contains(e)) list.Add(e);
+                _m.NoteLocalTypeSources(_method, SourceLocalSlot(l.Local), exprs);
             }
             else if (a.Target is IFieldReferenceOperation f)
             {
                 _m.NoteStaticFieldTypeSources(S(f.Field), exprs);
             }
+            else if (a.Target is IArrayElementReferenceOperation elem && elem.Indices.Length == 1
+                && ExtractSourceTypeArrayId(elem.ArrayReference) is int arrId)
+            {
+                if (elem.Indices[0].ConstantValue is { HasValue: true, Value: int idx } && idx >= 0)
+                    _m.NoteTrackedTypeArrayElement(arrId, idx, exprs);
+                else
+                    _m.NoteTrackedTypeArrayUnknown(arrId);
+            }
         }
         else if (IsMethodInfoType(targetType))
         {
             var mExprs = ExtractSourceMethodExprs(a.Value);
-            if (a.Target is ILocalReferenceOperation l)
+            if (a.Target is ILocalReferenceOperation l && _method is not null)
             {
-                (_sourceLocalMethodExprs ??= new(SymbolEqualityComparer.Default)).TryGetValue(l.Local, out var list);
-                if (list is null) _sourceLocalMethodExprs[l.Local] = list = [];
-                foreach (var e in mExprs) if (!list.Contains(e)) list.Add(e);
+                _m.NoteLocalMethodSources(_method, SourceLocalSlot(l.Local), mExprs);
             }
             else if (a.Target is IFieldReferenceOperation f)
             {
                 _m.NoteStaticFieldMethodSources(S(f.Field), mExprs);
             }
+        }
+        else if (IsTypeArray(targetType) && a.Target is ILocalReferenceOperation arrLocal)
+        {
+            var locArrId = SourceLocalTypeArraySlot(arrLocal.Local);
+            if (ExtractSourceTypeArrayId(a.Value) is int srcArrId) _m.MergeTrackedTypeArray(locArrId, srcArrId);
+            else _m.NoteTrackedTypeArrayUnknown(locArrId);
         }
     }
 
@@ -254,8 +347,13 @@ public sealed partial class FunctionCodeGen
         if (target.Name == "MakeGenericMethod" && IsMethodInfoType(target.ContainingType) && inv.Arguments.Length == 1)
         {
             var methodExprs = ExtractSourceMethodExprs(inv.Instance);
-            var (slots, unknownArr) = ExtractSourceTypeArgs(inv.Arguments[0].Value);
-            _m.RecordMakeGenericMethodSite(_method, methodExprs, slots, unknownArr);
+            if (ExtractSourceTypeArrayId(inv.Arguments[0].Value) is int arrId)
+                _m.RecordMakeGenericMethodFromTrackedArray(_method, methodExprs, arrId);
+            else
+            {
+                var (slots, unknownArr) = ExtractSourceTypeArgs(inv.Arguments[0].Value);
+                _m.RecordMakeGenericMethodSite(_method, methodExprs, slots, unknownArr);
+            }
             return;
         }
 

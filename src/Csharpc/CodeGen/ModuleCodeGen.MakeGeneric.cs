@@ -182,7 +182,8 @@ public sealed partial class ModuleCodeGen
         INamedTypeSymbol? scopeOwner,
         IReadOnlyList<TypeValueExpr> receiverExprs,
         IReadOnlyList<TypeValueExpr>[]? argSlots,
-        IReadOnlyList<TypeValueExpr>? unknownArrayArgs)
+        IReadOnlyList<TypeValueExpr>? unknownArrayArgs,
+        int? trackedArrayId = null)
     {
         public int SiteId { get; } = siteId;
         public IMethodSymbol? Caller { get; } = caller;
@@ -190,6 +191,7 @@ public sealed partial class ModuleCodeGen
         public IReadOnlyList<TypeValueExpr> ReceiverExprs { get; } = receiverExprs;
         public IReadOnlyList<TypeValueExpr>[]? ArgSlots { get; } = argSlots;
         public IReadOnlyList<TypeValueExpr>? UnknownArrayArgs { get; } = unknownArrayArgs;
+        public int? TrackedArrayId { get; } = trackedArrayId;
         public List<INamedTypeSymbol> Results { get; } = [];
         public HashSet<INamedTypeSymbol> ResultSet { get; } = new(SymbolEqualityComparer.Default);
         public List<(int Kinds, string? Name)> MemberQueries { get; } = [];
@@ -200,13 +202,15 @@ public sealed partial class ModuleCodeGen
         INamedTypeSymbol? scopeOwner,
         IReadOnlyList<MethodValueExpr> targetExprs,
         IReadOnlyList<TypeValueExpr>[]? argSlots,
-        IReadOnlyList<TypeValueExpr>? unknownArrayArgs)
+        IReadOnlyList<TypeValueExpr>? unknownArrayArgs,
+        int? trackedArrayId = null)
     {
         public IMethodSymbol? Caller { get; } = caller;
         public INamedTypeSymbol? ScopeOwner { get; } = scopeOwner;
         public IReadOnlyList<MethodValueExpr> TargetExprs { get; } = targetExprs;
         public IReadOnlyList<TypeValueExpr>[]? ArgSlots { get; } = argSlots;
         public IReadOnlyList<TypeValueExpr>? UnknownArrayArgs { get; } = unknownArrayArgs;
+        public int? TrackedArrayId { get; } = trackedArrayId;
     }
 
     private sealed class TrackedTypeArray
@@ -393,22 +397,17 @@ public sealed partial class ModuleCodeGen
         }
     }
 
-    private int? EffectiveTrackedArrayLength(int arrayId, HashSet<int>? visiting = null)
+    private bool CanIndexTrackedArrayBySlot(int arrayId, int arity, HashSet<int>? visiting = null)
     {
-        if (!_trackedTypeArrays.TryGetValue(arrayId, out var arr) || arr.HasUnknownIndex || arr.GenericArgOwners is { Count: > 0 })
-            return null;
-        if (arr.MergedFrom.Count == 0) return arr.FixedLength;
+        if (!_trackedTypeArrays.TryGetValue(arrayId, out var arr) || arr.HasUnknownIndex) return false;
+        if (arr.FixedLength is int fl && fl != arity) return false;
+        if (arr.MergedFrom.Count == 0)
+            return arr.FixedLength == arity || arr.GenericArgOwners is { Count: > 0 };
         visiting ??= [];
-        if (!visiting.Add(arrayId)) return null;
-        int? common = arr.FixedLength;
+        if (!visiting.Add(arrayId)) return false;
         foreach (var child in arr.MergedFrom)
-        {
-            var childLen = EffectiveTrackedArrayLength(child, visiting);
-            if (childLen is null) return null;
-            if (common is null) common = childLen;
-            else if (common != childLen) return null;
-        }
-        return common;
+            if (!CanIndexTrackedArrayBySlot(child, arity, visiting)) return false;
+        return true;
     }
 
     internal void NoteStaticFieldTypeSources(IFieldSymbol field, IEnumerable<TypeValueExpr> exprs)
@@ -471,14 +470,10 @@ public sealed partial class ModuleCodeGen
 
     internal int RecordMakeGenericTypeFromTrackedArray(IMethodSymbol? caller, IReadOnlyList<TypeValueExpr> receiverExprs, int arrayId)
     {
-        if (EffectiveTrackedArrayLength(arrayId) is int len and > 0 and <= 8)
-        {
-            var slots = new IReadOnlyList<TypeValueExpr>[len];
-            for (var i = 0; i < len; i++)
-                slots[i] = [new ArrayElementTypeExpr(arrayId, i)];
-            return RecordMakeGenericTypeSite(caller, receiverExprs, slots, null);
-        }
-        return RecordMakeGenericTypeSite(caller, receiverExprs, null, [new ArrayElementTypeExpr(arrayId, null), new UnknownTypeExpr(EnclosingTestScope(caller))]);
+        var id = _makeGenericSites.Count;
+        _makeGenericSites.Add(new MakeGenericTypeSite(id, caller, EnclosingTestScope(caller), receiverExprs, null, null, arrayId));
+        _makeGenericFlowDirty = true;
+        return id;
     }
 
     internal void NoteTypeMemberQuery(IReadOnlyList<TypeValueExpr> owners, IMethodSymbol? caller, int kinds, string? name)
@@ -500,15 +495,8 @@ public sealed partial class ModuleCodeGen
 
     internal void RecordMakeGenericMethodFromTrackedArray(IMethodSymbol? caller, IReadOnlyList<MethodValueExpr> targetExprs, int arrayId)
     {
-        if (EffectiveTrackedArrayLength(arrayId) is int len and > 0 and <= 8)
-        {
-            var slots = new IReadOnlyList<TypeValueExpr>[len];
-            for (var i = 0; i < len; i++)
-                slots[i] = [new ArrayElementTypeExpr(arrayId, i)];
-            RecordMakeGenericMethodSite(caller, targetExprs, slots, null);
-            return;
-        }
-        RecordMakeGenericMethodSite(caller, targetExprs, null, [new ArrayElementTypeExpr(arrayId, null), new UnknownTypeExpr(EnclosingTestScope(caller))]);
+        _makeGenericMethodSites.Add(new MakeGenericMethodSite(caller, EnclosingTestScope(caller), targetExprs, null, null, arrayId));
+        _makeGenericFlowDirty = true;
     }
 
     internal bool ShouldRunBlindMethodClosure(IMethodSymbol def) =>
@@ -972,7 +960,14 @@ public sealed partial class ModuleCodeGen
                     for (var i = 0; i < arity; i++)
                     {
                         HashSet<ITypeSymbol> localTypes;
-                        if (site.ArgSlots is not null && site.ArgSlots.Length == arity)
+                        if (site.TrackedArrayId is int arrId)
+                        {
+                            IReadOnlyList<TypeValueExpr> arrExprs = CanIndexTrackedArrayBySlot(arrId, arity)
+                                ? [new ArrayElementTypeExpr(arrId, i)]
+                                : [new ArrayElementTypeExpr(arrId, null), new UnknownTypeExpr(site.ScopeOwner)];
+                            (perPos[i], posUnknown[i], localTypes) = ResolveTypeExprsWithLocality(arrExprs, canonArgs);
+                        }
+                        else if (site.ArgSlots is not null && site.ArgSlots.Length == arity)
                             (perPos[i], posUnknown[i], localTypes) = ResolveTypeExprsWithLocality(site.ArgSlots[i], canonArgs);
                         else if (site.UnknownArrayArgs is not null)
                             (perPos[i], posUnknown[i], localTypes) = ResolveTypeExprsWithLocality(site.UnknownArrayArgs, canonArgs);
@@ -1136,7 +1131,14 @@ public sealed partial class ModuleCodeGen
                     var posUnknown = new bool[arity];
                     for (var i = 0; i < arity; i++)
                     {
-                        if (site.ArgSlots is not null && site.ArgSlots.Length == arity)
+                        if (site.TrackedArrayId is int arrId)
+                        {
+                            IReadOnlyList<TypeValueExpr> arrExprs = CanIndexTrackedArrayBySlot(arrId, arity)
+                                ? [new ArrayElementTypeExpr(arrId, i)]
+                                : [new ArrayElementTypeExpr(arrId, null), new UnknownTypeExpr(site.ScopeOwner)];
+                            (perPos[i], posUnknown[i]) = ResolveTypeExprs(arrExprs, canonArgs);
+                        }
+                        else if (site.ArgSlots is not null && site.ArgSlots.Length == arity)
                             (perPos[i], posUnknown[i]) = ResolveTypeExprs(site.ArgSlots[i], canonArgs);
                         else if (site.UnknownArrayArgs is not null)
                             (perPos[i], posUnknown[i]) = ResolveTypeExprs(site.UnknownArrayArgs, canonArgs);
