@@ -1,0 +1,17 @@
+Mutate<int>: 50
+Mutate<string>: HelloMutated
+multicast ref: 30
+lambda ref/out/in: 10 lam=10 7
+struct method ref/out: 14 30
+iface ref/out: hi:derived len=10
+ptr IntPtr: 50
+ptr Pointer.Box: 51
+ptr null: isNull=False val=0
+ptr wrong Pointer type: ArgumentException
+ref int ret: 8 arg=8
+ref byte* ret: 77 isPtr=True
+DynamicInvoke throw: TIE/InvalidOperationException
+after throw: 11
+ref void* IntPtr: ArgumentException
+ref void* Pointer: ArgumentException
+wrong arg count: TargetParameterCountException

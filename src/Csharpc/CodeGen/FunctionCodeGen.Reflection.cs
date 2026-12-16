@@ -92,6 +92,7 @@ public sealed partial class FunctionCodeGen
     {
         var st = S(type);
         if (st.IsReferenceType) return boxed;
+        if (st is IPointerTypeSymbol) return CallCoreLib("ReflectionRuntime", "UnboxPointer", boxed);
         if (TypeMapper.IsNullable(st))
         {
             var underlying = ((INamedTypeSymbol)st).TypeArguments[0];
@@ -101,7 +102,7 @@ public sealed partial class FunctionCodeGen
             var done = NewBlock("reflect.nullable.done");
             _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, boxed, LlvmContext.Null(L.Ptr)), done, set);
             _b.PositionAtEnd(set);
-            _b.Store(Coerce(LoadValue(_b.InBoundsGep(L.I8, boxed, [L.ConstInt(L.I64, 8)]), underlying), underlying, st), result);
+            _b.Store(Coerce(LoadPayload(_b.InBoundsGep(L.I8, boxed, [L.ConstInt(L.I64, 8)]), underlying), underlying, st), result);
             _b.Br(done);
             _b.PositionAtEnd(done);
             return _b.Load(T.Value(st), result);
@@ -112,14 +113,19 @@ public sealed partial class FunctionCodeGen
         var end = NewBlock("reflect.unbox.done");
         _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, boxed, LlvmContext.Null(L.Ptr)), end, load);
         _b.PositionAtEnd(load);
-        _b.Store(LoadValue(_b.InBoundsGep(L.I8, boxed, [L.ConstInt(L.I64, 8)]), st), value);
+        _b.Store(LoadPayload(_b.InBoundsGep(L.I8, boxed, [L.ConstInt(L.I64, 8)]), st), value);
         _b.Br(end);
         _b.PositionAtEnd(end);
         return _b.Load(T.Value(st), value);
     }
 
-    private LLVMValueRef ToReflectionResult(LLVMValueRef value, ITypeSymbol type, IOperation at) =>
-        S(type).IsReferenceType ? value : Box(value, S(type), at);
+    private LLVMValueRef ToReflectionResult(LLVMValueRef value, ITypeSymbol type, IOperation at)
+    {
+        var st = S(type);
+        if (st.IsReferenceType) return value;
+        if (st is IPointerTypeSymbol) return CallCoreLib("PointerImpl", "Box", value, TypeObject(st, at));
+        return Box(value, st, at);
+    }
 
     /// <summary>object Invoke(object target, object[] args).</summary>
     internal void EmitReflectionInvoker(IMethodSymbol method, SyntaxNode syntax)
@@ -128,10 +134,27 @@ public sealed partial class FunctionCodeGen
         var args = ParamOf(1);
         var at = new IlValueOperation(syntax, ObjectType, () => target);
         var arguments = ImmutableArray.CreateBuilder<IArgumentOperation>(method.Parameters.Length);
+        List<(int Ordinal, ITypeSymbol Type, LLVMValueRef Slot)>? byRefSlots = null;
         foreach (var p in method.Parameters)
         {
-            var value = FromReflectionArgument(ObjectElement(args, p.Ordinal), p.Type);
-            arguments.Add(new IlArgumentOperation(syntax, p, new IlValueOperation(syntax, p.Type, () => value)));
+            var rawElement = ObjectElement(args, p.Ordinal);
+            if (p.RefKind != RefKind.None)
+            {
+                var paramType = S(p.Type);
+                var storageType = T.Storage(paramType);
+                var slot = NewTemp(storageType, "reflect.byref");
+                _allocas.Store(LlvmContext.Null(storageType), slot);
+                var initial = FromReflectionArgument(rawElement, paramType);
+                StoreValue(ToStorage(initial, paramType), slot);
+                (byRefSlots ??= []).Add((p.Ordinal, paramType, slot));
+                arguments.Add(new IlArgumentOperation(syntax, p,
+                    new IlValueOperation(syntax, p.Type, () => LoadValue(slot, paramType), address: slot)));
+            }
+            else
+            {
+                var value = FromReflectionArgument(rawElement, p.Type);
+                arguments.Add(new IlArgumentOperation(syntax, p, new IlValueOperation(syntax, p.Type, () => value)));
+            }
         }
         LLVMValueRef result;
         if (method.MethodKind == MethodKind.Constructor)
@@ -160,7 +183,16 @@ public sealed partial class FunctionCodeGen
                 var indexArguments = method.MethodKind == MethodKind.PropertySet ? callArguments.RemoveAt(callArguments.Length - 1) : callArguments;
                 var reference = new IlPropertyReferenceOperation(syntax, property, instance, [.. indexArguments.Select((a, i) =>
                     (IArgumentOperation)new IlArgumentOperation(syntax, property.Parameters[i], a.Value))], null);
-                if (method.MethodKind == MethodKind.PropertyGet) result = EmitValue(reference);
+                if (method.MethodKind == MethodKind.PropertyGet)
+                {
+                    if (property.RefKind != RefKind.None)
+                    {
+                        var address = RefPropertyAddress(reference);
+                        NullCheck(address);
+                        result = LoadValue(address, S(property.Type));
+                    }
+                    else result = EmitValue(reference);
+                }
                 else
                 {
                     var value = callArguments[^1].Value;
@@ -177,8 +209,23 @@ public sealed partial class FunctionCodeGen
                     : EmitValue(new IlPropertyReferenceOperation(syntax, (IPropertySymbol)nullable.GetMembers("Value").First(),
                         new IlValueOperation(syntax, nullable, () => operand), [], null));
             }
-            else result = EmitValue(new IlInvocationOperation(syntax, method, instance, isVirtual, callArguments, null));
+            else
+            {
+                var invocation = new IlInvocationOperation(syntax, method, instance, isVirtual, callArguments, null);
+                if (method.RefKind != RefKind.None)
+                {
+                    var address = EmitInvocation(invocation);
+                    NullCheck(address);
+                    result = LoadValue(address, S(method.ReturnType));
+                }
+                else result = EmitValue(invocation);
+            }
             result = method.ReturnsVoid ? LlvmContext.Null(L.Ptr) : ToReflectionResult(result, method.ReturnType, at);
+        }
+        if (byRefSlots is not null)
+        {
+            foreach (var (ordinal, paramType, slot) in byRefSlots)
+                StoreObjectElement(args, ordinal, ToReflectionResult(LoadValue(slot, paramType), paramType, at));
         }
         _b.Ret(result);
         Finish();
