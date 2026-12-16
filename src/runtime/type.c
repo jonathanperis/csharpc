@@ -1479,6 +1479,8 @@ csrt_Array* csrt_type_fnptr_calling_conventions(TypeObject* t) {
         throw_utf8(&mt_invalid_operation, "Method may only be called on a Type for which Type.IsFunctionPointer is true.");
         return NULL;
     }
+    // Unmodified function-pointer Type objects (typeof(delegate*...), FieldType, ParameterType) always return an empty array in .NET;
+    // calling convention modifiers are only exposed on modified types from GetModified*Type().
     return csrt_new_array(sizeof(void*), 0);
 }
 
@@ -1490,14 +1492,13 @@ void* csrt_runtime_box(void* data, TypeObject* type, const csrt_TypeInfoTable* t
     if (info->flags & CSRT_TI_NULLABLE) {
         if (!*(const uint8_t*)data) return NULL;
         const csrt_MethodTable* umt = info->generic_count > 0 ? info->generic_args[0] : NULL;
-        if (!umt || umt->instance_size < 8) { throw_unsupported(type->target, "RuntimeHelpers.Box"); return NULL; }
+        size_t value_offset = info->rank;
+        if (!umt || umt->instance_size < 8 || value_offset == 0) { throw_unsupported(type->target, "RuntimeHelpers.Box"); return NULL; }
         size_t payload = umt->instance_size - 8;
-        size_t align = payload >= 8 ? 8 : payload >= 4 ? 4 : payload >= 2 ? 2 : 1;
-        if (align == 1 && !(umt->flags & CSRT_MT_NO_REFERENCES)) align = sizeof(void*);
         void* box = csrt_alloc(umt, umt->instance_size);
         bool has_refs = !(umt->flags & CSRT_MT_NO_REFERENCES);
         if (has_refs) CSRT_DIRTY_BEFORE((char*)box + 8, payload);
-        memcpy((char*)box + 8, (const char*)data + align, payload);
+        memcpy((char*)box + 8, (const char*)data + value_offset, payload);
         if (has_refs) CSRT_DIRTY_AFTER((char*)box + 8, payload);
         return box;
     }

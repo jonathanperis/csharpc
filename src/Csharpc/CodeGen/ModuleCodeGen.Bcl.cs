@@ -417,6 +417,9 @@ public sealed partial class ModuleCodeGen
         IsDef(type) && ChainArguments(type) is { Count: > 0 } parameters
             ? Mangler.MetadataName(type) + "[" + string.Join(",", parameters.Select(p => p.Name)) + "]" : Mangler.MetadataName(type);
 
+    // Unmodified function-pointer Type objects (typeof(delegate*...), FieldType, ParameterType) share one canonical identity
+    // across unmanaged calling conventions (Stdcall/Cdecl/SuppressGCTransition/unmanaged) and ref/in/out/ref readonly modifiers,
+    // matching .NET reflection semantics (where modifiers exist only on GetModified*Type() wrappers).
     private IFunctionPointerTypeSymbol CanonicalFunctionPointer(IFunctionPointerTypeSymbol fp)
     {
         var unmapped = (IFunctionPointerTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(fp, Compilation));

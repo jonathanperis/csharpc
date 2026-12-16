@@ -382,7 +382,7 @@ typedef struct csrt_TypeInfo {
     uint64_t flags;                               // CSRT_TI_*
     uint32_t generic_count;
     uint32_t interface_count;
-    uint32_t rank;                                // arrays: rank; generic parameters: position
+    uint32_t rank;                                // arrays: rank; generic parameters: position; Nullable<T>: payload offset
     uint32_t variance;                            // 2 bits per generic argument: 1 = out, 2 = in
 } csrt_TypeInfo;
 

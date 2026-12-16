@@ -273,8 +273,16 @@ internal static partial class BclValueTypes
         t["System.Array.SetValue(object, int)"] =(g, _, self, a, _) => g.CallCoreLib("ReflectionRuntime", "SetValue", self, a[0], a[1]);
         t["System.Array.Initialize()"] = (g, _, self, _, _) =>
             Rt(g, "csrt_array_initialize", g.Llvm.Void, (self, g.Llvm.Ptr), (g.Module.ArrayInitTable(), g.Llvm.Ptr));
-        t["System.Runtime.CompilerServices.RuntimeHelpers.Box(byte, System.RuntimeTypeHandle)"] = (g, _, _, a, _) =>
-            Rt(g, "csrt_runtime_box", g.Llvm.Ptr, (a[0], g.Llvm.Ptr), (g.CallCoreLib("TypeHandles", "TypeOf", a[1]), g.Llvm.Ptr), (Table(g), g.Llvm.Ptr));
+        t["System.Runtime.CompilerServices.RuntimeHelpers.Box(byte, System.RuntimeTypeHandle)"] = (g, _, _, a, at) =>
+        {
+            if (at is Microsoft.CodeAnalysis.Operations.IInvocationOperation { Arguments: [_, var handleArg] })
+            {
+                var typeOp = handleArg.Value is Microsoft.CodeAnalysis.Operations.IPropertyReferenceOperation { Property.Name: "TypeHandle", Instance: { } inst }
+                    ? inst : handleArg.Value;
+                if (g.ExactTypeOf(typeOp) is { } boxedType) g.Module.NoteStructBoxed(boxedType);
+            }
+            return Rt(g, "csrt_runtime_box", g.Llvm.Ptr, (a[0], g.Llvm.Ptr), (g.CallCoreLib("TypeHandles", "TypeOf", a[1]), g.Llvm.Ptr), (Table(g), g.Llvm.Ptr));
+        };
         t["System.Enum.ToObject(System.Type, object)"] = (g, _, _, a, _) =>
             Rt(g, "csrt_enum_to_object", g.Llvm.Ptr, (a[0], g.Llvm.Ptr), (a[1], g.Llvm.Ptr), (Table(g), g.Llvm.Ptr));
         foreach (var integral in new[] { "int", "long", "uint", "ulong", "short", "ushort", "byte", "sbyte" })

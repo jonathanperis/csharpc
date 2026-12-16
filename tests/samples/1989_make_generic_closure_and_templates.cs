@@ -62,6 +62,31 @@ class Program
 
     class Atom { }
     class Other { }
+    struct LocalVal { public int X; }
+    class PairFactory<T1, T2>
+    {
+        public string Tag => $"{typeof(T1).Name}+{typeof(T2).Name}";
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static Type ReturnLocalVal() => typeof(LocalVal);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string MixedLocalAndNonLocal(bool useLocal)
+    {
+        Type vt = ReturnLocalVal();
+        if (useLocal) vt = typeof(LocalVal);
+        Type made = typeof(PairFactory<,>).MakeGenericType(vt, typeof(Other));
+        return (string)made.GetProperty("Tag").GetValue(Activator.CreateInstance(made));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string GetGenericArgsViaLocal()
+    {
+        Type[] args = typeof(Gen<Other>).GetGenericArguments();
+        Type made = typeof(OptionFactory<>).MakeGenericType(args[0]);
+        return (string)made.GetProperty("Tag").GetValue(Activator.CreateInstance(made));
+    }
 
     static void Main()
     {
@@ -81,5 +106,12 @@ class Program
         // Recursive field reflection (typeof(Chunk<byte>).GetField triggers field metadata on Chunk<T>)
         FieldInfo nextField = typeof(Chunk<byte>).GetField(nameof(Chunk<byte>.Next));
         Console.WriteLine($"{nextField.Name}:{nextField.FieldType.Name}:{nextField.FieldType.GetGenericArguments()[0].Name}");
+
+        // GetGenericArguments() stored in local then indexed into MakeGenericType
+        Console.WriteLine(GetGenericArgsViaLocal());
+
+        // Value type reachable via both local typeof and non-local return stays constructible
+        Console.WriteLine(new PairFactory<LocalVal, Atom>().Tag);
+        Console.WriteLine(MixedLocalAndNonLocal(true));
     }
 }

@@ -13,6 +13,7 @@ public sealed partial class FunctionCodeGen
     private Dictionary<CaptureId, List<ModuleCodeGen.MethodValueExpr>>? _sourceCaptureMethodExprs;
     private Dictionary<IOperation, int>? _sourceMakeGenericSiteIds;
     private Dictionary<int, int>? _ilLocalArraySlotIds;
+    private Dictionary<int, ModuleCodeGen.TypeValueExpr[]>? _ilLocalGenericArgOwners;
 
     private bool IsMethodInfoType(ITypeSymbol? type) =>
         type is not null
@@ -329,6 +330,19 @@ public sealed partial class FunctionCodeGen
             else if (!first && target.EntryArraySlotIds is not null)
             {
                 target.EntryArraySlotIds[i] = null;
+            }
+            if (v.GenericArgOwnerSources is { Length: > 0 } gaOwners)
+            {
+                target.EntryGenericArgOwnerSources ??= new List<ModuleCodeGen.TypeValueExpr>?[values.Count];
+                var list = target.EntryGenericArgOwnerSources[i] ??= [];
+                foreach (var e in gaOwners)
+                    if (!list.Contains(e)) list.Add(e);
+            }
+            else if (!first && target.EntryGenericArgOwnerSources?[i] is { } existingGa)
+            {
+                var unk = MakeUnknownTypeExpr();
+                if (!existingGa.Contains(unk))
+                    existingGa.Add(unk);
             }
         }
     }

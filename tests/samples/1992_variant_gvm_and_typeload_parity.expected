@@ -6,3 +6,5 @@ huge-direct: TypeLoadException
 core=System.Private.CoreLib
 console=System.Console same=True
 probe=2
+nullableTwo=11,22 null=True
+nullableGuid=00000001-0002-0003-0405-060708090a0b

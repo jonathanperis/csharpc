@@ -4,3 +4,6 @@ Object
 Atom:String
 Other:Object
 Next:Chunk`1:Byte[]
+Other
+LocalVal+Atom
+LocalVal+Other

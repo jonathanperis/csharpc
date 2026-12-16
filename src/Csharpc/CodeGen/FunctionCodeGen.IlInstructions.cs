@@ -811,6 +811,7 @@ public sealed partial class FunctionCodeGen
                 var typeObj = _b.ExtractValue(trVal, 1, "reftype.type");
                 var rthType = _m.Compilation.GetTypeByMetadataName("System.RuntimeTypeHandle")!;
                 var rthLlvm = T.Value(rthType);
+                // Match real .NET: `refanytype` on default(TypedReference) returns a zero RuntimeTypeHandle (so `__reftype(default)` returns null).
                 var nullCheck = _b.ICmp(LLVMIntPredicate.EQ, typeObj, LlvmContext.Null(L.Ptr));
                 var nullBlock = NewBlock("reftype.null");
                 var validBlock = NewBlock("reftype.valid");
@@ -1191,8 +1192,14 @@ public sealed partial class FunctionCodeGen
         if (loaded.Kind == IlKind.Ref && IlExactLocal(index) is { } exact) loaded = loaded with { ExactClass = exact };
         if (IsSystemType(local.Type)) return loaded with { FromLocal = index };
         if (IsMethodInfoType(local.Type)) return loaded with { MethodFromLocal = index };
-        if (IsTypeArray(S(local.Type)) && _ilLocalArraySlotIds is not null && _ilLocalArraySlotIds.TryGetValue(index, out var locArrId))
-            return loaded with { ArraySlotId = locArrId };
+        if (IsTypeArray(S(local.Type)))
+        {
+            if (_ilLocalArraySlotIds is not null && _ilLocalArraySlotIds.TryGetValue(index, out var locArrId))
+                loaded = loaded with { ArraySlotId = locArrId };
+            if (_ilLocalGenericArgOwners is not null && _ilLocalGenericArgOwners.TryGetValue(index, out var gaOwners))
+                loaded = loaded with { GenericArgOwnerSources = gaOwners };
+            return loaded;
+        }
         return loaded;
     }
 
@@ -1210,6 +1217,8 @@ public sealed partial class FunctionCodeGen
         {
             if (value.ArraySlotId is int arrId) (_ilLocalArraySlotIds ??= [])[index] = arrId;
             else _ilLocalArraySlotIds?.Remove(index);
+            if (value.GenericArgOwnerSources is { Length: > 0 } gaOwners) (_ilLocalGenericArgOwners ??= [])[index] = gaOwners;
+            else _ilLocalGenericArgOwners?.Remove(index);
         }
         StoreValue(ToStorage(IlTyped(value, local.Type), S(local.Type)), slot);
     }

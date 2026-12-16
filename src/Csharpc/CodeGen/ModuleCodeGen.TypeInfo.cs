@@ -1156,6 +1156,12 @@ public sealed partial class ModuleCodeGen
                         if (!IsDef(named)) variance = VarianceBits(named.OriginalDefinition, chain.Count - named.TypeParameters.Length);
                     }
                     if (named.ContainingType is { } outer) declaring = MetadataMethodTable(outer.OriginalDefinition);
+                    if (TypeMapper.IsNullable(named) && !TypeSubstitution.IsOpen(named))
+                    {
+                        // Store the exact LLVM payload offset inside { i8 hasValue, T value } so csrt_runtime_box never guesses from size.
+                        try { rank = checked((int)Types.Target.OffsetOf(Types.Value(named), 1)); }
+                        catch (CompileError) { }
+                    }
                     break;
                 }
             }

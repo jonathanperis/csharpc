@@ -188,6 +188,7 @@ public sealed partial class FunctionCodeGen
         public IlEntry?[]? Carried { get; set; }
         public List<ModuleCodeGen.TypeValueExpr>?[]? EntryTypeSources { get; set; }
         public List<ModuleCodeGen.MethodValueExpr>?[]? EntryMethodSources { get; set; }
+        public List<ModuleCodeGen.TypeValueExpr>?[]? EntryGenericArgOwnerSources { get; set; }
         public int?[]? EntryArraySlotIds { get; set; }
         public bool Emitted { get; set; }
         /// <summary>True when reachable from any backward branch: stack constants are not carried into this block.</summary>
@@ -511,6 +512,7 @@ public sealed partial class FunctionCodeGen
             var loaded = block.Carried?[e] is { } carried ? IlCarriedEntry(carried, _b.Load(llvmType, slot)) : new IlEntry(kind, _b.Load(llvmType, slot), type);
             if (block.EntryTypeSources?[e] is { Count: > 0 } ts) loaded = loaded with { TypeSources = [.. ts] };
             if (block.EntryMethodSources?[e] is { Count: > 0 } ms) loaded = loaded with { MethodSources = [.. ms] };
+            if (block.EntryGenericArgOwnerSources?[e] is { Count: > 0 } ga) loaded = loaded with { GenericArgOwnerSources = [.. ga] };
             if (block.EntryArraySlotIds?[e] is { } arrId) loaded = loaded with { ArraySlotId = arrId };
             stack.Push(loaded);
         }

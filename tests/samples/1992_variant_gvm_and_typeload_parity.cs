@@ -53,6 +53,7 @@ class Program
 
     // 3. Method parameter types activated for reflection/boxing/Array.CreateInstance.
     public struct ParamBox { public int V; }
+    public struct TwoInts { public int A; public int B; }
     public class ParamElem { }
     public static int SignatureProbe(ParamBox box, ParamElem[] elems) => box.V + elems.Length;
 
@@ -101,5 +102,16 @@ class Program
         var boxed = RuntimeHelpers.GetUninitializedObject(pTypes[0].ParameterType);
         var arr = Array.CreateInstance(pTypes[1].ParameterType.GetElementType(), 2);
         Console.WriteLine($"probe={probe.Invoke(null, [boxed, arr])}");
+
+        // RuntimeHelpers.Box on Nullable<T> where alignof(T) < sizeof(T) (TwoInts: size 8 align 4, Guid: size 16 align 4)
+        TwoInts? someTwo = new TwoInts { A = 11, B = 22 };
+        TwoInts? noTwo = null;
+        var boxedTwo = (TwoInts)RuntimeHelpers.Box(ref Unsafe.As<TwoInts?, byte>(ref someTwo), typeof(TwoInts?).TypeHandle);
+        var boxedNull = RuntimeHelpers.Box(ref Unsafe.As<TwoInts?, byte>(ref noTwo), typeof(TwoInts?).TypeHandle);
+        Console.WriteLine($"nullableTwo={boxedTwo.A},{boxedTwo.B} null={boxedNull == null}");
+
+        Guid? someGuid = new Guid(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+        var boxedGuid = (Guid)RuntimeHelpers.Box(ref Unsafe.As<Guid?, byte>(ref someGuid), typeof(Guid?).TypeHandle);
+        Console.WriteLine($"nullableGuid={boxedGuid}");
     }
 }

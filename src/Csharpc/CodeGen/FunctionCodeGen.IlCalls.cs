@@ -809,6 +809,10 @@ public sealed partial class FunctionCodeGen
             case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args.Length == 1:
                 EmitRunClassConstructorHandle(IlTyped(args[0], method.Parameters[0].Type));
                 return handled;
+            case ("System.Runtime.CompilerServices.RuntimeHelpers", "Box") when args is [_, { Symbol: ITypeSymbol boxedSymbol }]:
+                if (S(boxedSymbol) is { } boxedSub && !_m.IsCanonDependent(boxedSub))
+                    _m.NoteStructBoxed(boxedSub);
+                break;
             case ("System.Runtime.CompilerServices.RuntimeHelpers", "InitializeArray") when args is [var array, { Kind: IlKind.Token, Symbol: IFieldSymbol field }]:
             {
                 var data = IlRvaData(field) ?? throw new IlException($"InitializeArray from field '{field}' without RVA data");

@@ -545,21 +545,32 @@ public sealed partial class ModuleCodeGen
         List<ITypeSymbol>? canonArgs,
         int depth = 0)
     {
+        var (types, hasUnknown, _) = ResolveTypeExprsWithLocality(exprs, canonArgs, depth);
+        return (types, hasUnknown);
+    }
+
+    private (List<ITypeSymbol> Types, bool HasUnknown, HashSet<ITypeSymbol> LocalTypes) ResolveTypeExprsWithLocality(
+        IEnumerable<TypeValueExpr> exprs,
+        List<ITypeSymbol>? canonArgs,
+        int depth = 0)
+    {
         var types = new List<ITypeSymbol>();
         var seenTypes = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        var localTypes = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         var hasUnknown = false;
         var viaReturn = false;
-        if (depth > 8) return (types, true);
-        if (depth == 0) { _resolveNonLocalTypes.Clear(); _resolveNonLocalDepth = 0; }
-        void AddType(ITypeSymbol t)
+        if (depth > 8) return (types, true, localTypes);
+        void AddType(ITypeSymbol t, bool nonLocal)
         {
-            if (_resolveNonLocalDepth > 0) _resolveNonLocalTypes.Add(t);
+            if (!nonLocal) localTypes.Add(t);
             if (seenTypes.Add(t)) types.Add(t);
         }
 
-        var visiting = new HashSet<TypeValueExpr>(TypeExprComparer.Instance);
-        void Walk(TypeValueExpr expr, List<ITypeSymbol>? currentArgs, int d)
+        var visitingLocal = new HashSet<TypeValueExpr>(TypeExprComparer.Instance);
+        var visitingNonLocal = new HashSet<TypeValueExpr>(TypeExprComparer.Instance);
+        void Walk(TypeValueExpr expr, List<ITypeSymbol>? currentArgs, int d, bool nonLocal)
         {
+            var visiting = nonLocal ? visitingNonLocal : visitingLocal;
             if (d > 8 || !visiting.Add(expr)) { if (d > 8) hasUnknown = true; return; }
             switch (expr)
             {
@@ -571,21 +582,21 @@ public sealed partial class ModuleCodeGen
                         if (currentArgs is not null)
                         {
                             var concrete = RealType(SharedGenericsInfo.Instantiate(t, currentArgs));
-                            if (!IsCanonDependent(concrete)) AddType(concrete);
+                            if (!IsCanonDependent(concrete)) AddType(concrete, nonLocal);
                         }
                         else if (direct.CanonicalContext is { } ctx && _sharedMethodContexts.TryGetValue(ctx, out var instances))
                         {
                             foreach (var (_, args) in instances)
                             {
                                 var concrete = RealType(SharedGenericsInfo.Instantiate(t, args));
-                                if (!IsCanonDependent(concrete)) AddType(concrete);
+                                if (!IsCanonDependent(concrete)) AddType(concrete, nonLocal);
                             }
                         }
                         else hasUnknown = true;
                     }
                     else
                     {
-                        AddType(RealType(t));
+                        AddType(RealType(t), nonLocal);
                     }
                     break;
                 }
@@ -597,61 +608,53 @@ public sealed partial class ModuleCodeGen
                         var owner = (INamedTypeSymbol)SharedGenericsInfo.Instantiate(key.ContainingType, currentArgs);
                         key = owner.GetMembers(key.Name).OfType<IFieldSymbol>().FirstOrDefault(f => SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, key.OriginalDefinition)) ?? key;
                     }
-                    _resolveNonLocalDepth++;
                     if (_staticFieldTypeSources.TryGetValue(key, out var list))
-                        foreach (var sub in list) Walk(sub, currentArgs, d + 1);
+                        foreach (var sub in list) Walk(sub, currentArgs, d + 1, nonLocal: true);
                     else if (_staticFieldTypeSources.TryGetValue(sf.Field, out var canonList))
-                        foreach (var sub in canonList) Walk(sub, currentArgs, d + 1);
+                        foreach (var sub in canonList) Walk(sub, currentArgs, d + 1, nonLocal: true);
                     else hasUnknown = true;
-                    _resolveNonLocalDepth--;
                     break;
                 }
                 case MethodReturnTypeExpr mr:
-                    _resolveNonLocalDepth++;
-                    if (!WalkMethodFlow(mr.Method, static m => m, _methodReturnTypeSources, currentArgs, d, Walk))
+                    if (!WalkMethodFlow(mr.Method, static m => m, _methodReturnTypeSources, currentArgs, d, (sub, a, nd) => Walk(sub, a, nd, nonLocal: true)))
                         hasUnknown = true;
                     else viaReturn = true;
-                    _resolveNonLocalDepth--;
                     break;
                 case MethodParamTypeExpr mp:
-                    _resolveNonLocalDepth++;
-                    if (!WalkMethodFlow(mp.Method, m => (m, mp.Ordinal), _methodParamTypeSources, currentArgs, d, Walk))
+                    if (!WalkMethodFlow(mp.Method, m => (m, mp.Ordinal), _methodParamTypeSources, currentArgs, d, (sub, a, nd) => Walk(sub, a, nd, nonLocal: true)))
                         hasUnknown = true;
-                    _resolveNonLocalDepth--;
                     break;
                 case LocalTypeExpr loc:
-                    if (!WalkMethodFlow(loc.Method, m => (m, loc.LocalIndex), _localTypeSources, currentArgs, d, Walk))
+                    if (!WalkMethodFlow(loc.Method, m => (m, loc.LocalIndex), _localTypeSources, currentArgs, d, (sub, a, nd) => Walk(sub, a, nd, nonLocal)))
                         hasUnknown = true;
                     break;
                 case GenericArgOfTypeExpr ga:
                 {
-                    var (innerTypes, innerUnknown) = ResolveTypeExprs([ga.Inner], currentArgs, d + 1);
+                    var (innerTypes, innerUnknown, innerLocal) = ResolveTypeExprsWithLocality([ga.Inner], currentArgs, d + 1);
                     if (innerUnknown) hasUnknown = true;
                     foreach (var t in innerTypes)
                     {
-                        var innerNonLocal = _resolveNonLocalTypes.Contains(t);
-                        if (innerNonLocal) _resolveNonLocalDepth++;
+                        var elemNonLocal = nonLocal || !innerLocal.Contains(t);
                         if (t is INamedTypeSymbol { IsGenericType: true } n)
                         {
                             if (ga.Index is int idx)
                             {
                                 if (idx >= 0 && idx < n.TypeArguments.Length)
-                                    AddType(RealType(n.TypeArguments[idx]));
+                                    AddType(RealType(n.TypeArguments[idx]), elemNonLocal);
                             }
                             else
                             {
                                 foreach (var arg in n.TypeArguments)
-                                    AddType(RealType(arg));
+                                    AddType(RealType(arg), elemNonLocal);
                             }
                         }
-                        if (innerNonLocal) _resolveNonLocalDepth--;
                     }
                     break;
                 }
                 case MakeGenericSiteTypeExpr siteRef:
                 {
                     var s = _makeGenericSites[siteRef.SiteId];
-                    foreach (var r in s.Results) AddType(r);
+                    foreach (var r in s.Results) AddType(r, nonLocal);
                     break;
                 }
                 case UnknownTypeExpr:
@@ -661,9 +664,9 @@ public sealed partial class ModuleCodeGen
             visiting.Remove(expr);
         }
 
-        foreach (var e in exprs) Walk(e, canonArgs, depth);
-        if (depth == 0) _lastResolveViaReturn = viaReturn;
-        return (types, hasUnknown);
+        foreach (var e in exprs) Walk(e, canonArgs, depth, nonLocal: false);
+        if (depth == 0) _lastResolveViaReturn = viaReturn && localTypes.Count == 0;
+        return (types, hasUnknown, localTypes);
     }
 
     private (List<IMethodSymbol> Methods, bool HasUnknown) ResolveMethodExprs(
@@ -899,17 +902,21 @@ public sealed partial class ModuleCodeGen
                     var posNonLocal = new HashSet<ITypeSymbol>[arity];
                     for (var i = 0; i < arity; i++)
                     {
+                        HashSet<ITypeSymbol> localTypes;
                         if (site.ArgSlots is not null && site.ArgSlots.Length == arity)
-                            (perPos[i], posUnknown[i]) = ResolveTypeExprs(site.ArgSlots[i], canonArgs);
+                            (perPos[i], posUnknown[i], localTypes) = ResolveTypeExprsWithLocality(site.ArgSlots[i], canonArgs);
                         else if (site.UnknownArrayArgs is not null)
-                            (perPos[i], posUnknown[i]) = ResolveTypeExprs(site.UnknownArrayArgs, canonArgs);
+                            (perPos[i], posUnknown[i], localTypes) = ResolveTypeExprsWithLocality(site.UnknownArrayArgs, canonArgs);
                         else
                         {
                             perPos[i] = [];
                             posUnknown[i] = true;
-                            _resolveNonLocalTypes.Clear();
+                            localTypes = [];
                         }
-                        posNonLocal[i] = new HashSet<ITypeSymbol>(_resolveNonLocalTypes, SymbolEqualityComparer.Default);
+                        var nonLocal = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+                        foreach (var t in perPos[i])
+                            if (!localTypes.Contains(t)) nonLocal.Add(t);
+                        posNonLocal[i] = nonLocal;
                         if (posUnknown[i] && perPos[i].Count == 0)
                         {
                             var callerIsProgram = site.Caller?.ContainingType is { } ct && IsProgramOrPackageType(ct);
@@ -981,10 +988,6 @@ public sealed partial class ModuleCodeGen
     }
 
     private bool _lastResolveViaReturn;
-    // Types a top-level ResolveTypeExprs reached only through another method's return value or parameter, or a static field:
-    // NativeAOT's per-method dataflow doesn't see those, so it can't build a new value-type instantiation over them.
-    private readonly HashSet<ITypeSymbol> _resolveNonLocalTypes = new(SymbolEqualityComparer.Default);
-    private int _resolveNonLocalDepth;
 
     private bool InstantiateMakeGenericTarget(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> arguments, INamedTypeSymbol closed, bool constructible = true)
     {
