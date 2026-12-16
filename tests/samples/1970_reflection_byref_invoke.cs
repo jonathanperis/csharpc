@@ -59,6 +59,20 @@ class RefDerived : RefBase
     }
 }
 
+class GenericRefBox<T>
+{
+    private T _value;
+    public GenericRefBox(T initial) => _value = initial;
+    public T GetCurrent() => _value;
+    public void Exchange(ref T current, out T previous)
+    {
+        previous = _value;
+        _value = current;
+        current = previous;
+    }
+    public ref T ValueRef => ref _value;
+}
+
 class Program
 {
     static int _staticInt = 7;
@@ -66,6 +80,7 @@ class Program
     static Pair _staticPair = new Pair { A = 3, B = "init" };
 
     static void MutateInt(ref int x) => x += 42;
+    static void MutateBool(ref bool b) => b = !b;
     static void OutInt(out int x) => x = 77;
     static void InInt(in int x) { }
     static void InIntDefault(in int x = 5) => Console.WriteLine("in-default=" + x);
@@ -106,6 +121,8 @@ class Program
         Keep(typeof(Pair));
         Keep(typeof(RefBase));
         Keep(typeof(RefDerived));
+        Keep(typeof(GenericRefBox<string>));
+        Keep(typeof(GenericRefBox<object>));
 
         const BindingFlags S = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
 
@@ -118,6 +135,14 @@ class Program
             a = [null];
             typeof(Program).GetMethod(nameof(MutateInt), S).Invoke(null, a);
             Console.WriteLine($"ref int null: {a[0]}");
+
+            a = [null];
+            typeof(Program).GetMethod(nameof(MutateBool), S).Invoke(null, a);
+            Console.WriteLine($"ref bool null: {a[0]}");
+
+            a = [true];
+            typeof(Program).GetMethod(nameof(MutateBool), S).Invoke(null, a);
+            Console.WriteLine($"ref bool true: {a[0]}");
 
             a = [null];
             typeof(Program).GetMethod(nameof(OutInt), S).Invoke(null, a);
@@ -228,6 +253,23 @@ class Program
 
             Expect("null ref return", () => typeof(Program).GetMethod(nameof(NullRefInt), S).Invoke(null, null));
             Expect("ref span", () => typeof(Program).GetMethod(nameof(RefSpanMethod), S).Invoke(null, [null]));
+        }
+
+        // Generic instance ref/out Invoke + MethodInfo.CreateDelegate (direct function & shared generic coverage)
+        {
+            var boxStr = new GenericRefBox<string>("alpha");
+            var exStr = typeof(GenericRefBox<string>).GetMethod(nameof(GenericRefBox<string>.Exchange));
+            object[] sArgs = ["beta", null];
+            exStr.Invoke(boxStr, sArgs);
+            var getStr = (Func<string>)typeof(GenericRefBox<string>).GetMethod(nameof(GenericRefBox<string>.GetCurrent)).CreateDelegate(typeof(Func<string>), boxStr);
+            Console.WriteLine($"gen str invoke: cur={sArgs[0]} prev={sArgs[1]} field={getStr()}");
+
+            var boxObj = new GenericRefBox<object>(10);
+            var exObj = typeof(GenericRefBox<object>).GetMethod(nameof(GenericRefBox<object>.Exchange));
+            object[] oArgs = [20, null];
+            exObj.Invoke(boxObj, oArgs);
+            var getObj = (Func<object>)typeof(GenericRefBox<object>).GetMethod(nameof(GenericRefBox<object>.GetCurrent)).CreateDelegate(typeof(Func<object>), boxObj);
+            Console.WriteLine($"gen obj invoke: cur={oArgs[0]} prev={oArgs[1]} field={getObj()}");
         }
     }
 }

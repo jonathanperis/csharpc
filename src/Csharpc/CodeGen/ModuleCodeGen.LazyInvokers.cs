@@ -15,6 +15,7 @@ namespace Csharpc.CodeGen;
 public sealed partial class ModuleCodeGen
 {
     private readonly List<MethodRecordData> _lazyInvokerRecords = [];
+    private readonly List<MethodRecordData> _directFunctionRecords = [];
     private bool _methodInvokeLowered, _methodDelegateLowered;
     private int _lazyInvokersFilled = -1;
 
@@ -64,7 +65,7 @@ public sealed partial class ModuleCodeGen
             if (function && record.FunctionPending)
             {
                 record.FunctionPending = false;
-                record.Function = RecordFunction(record.Method);
+                AssignRecordFunction(record);
             }
             if (function && record.OpenPending)
             {
@@ -95,17 +96,63 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     /// A method csharpc can't compile (a parameter of a type it doesn't support) has none: CreateDelegate of it throws
     /// NotSupportedException, as invoking it does (ReflectionInvoker).
-    private LLVMValueRef RecordFunction(IMethodSymbol method)
+    private void AssignRecordFunction(MethodRecordData record)
     {
+        var fn = RecordFunction(record.Method, out var isDirect);
+        record.Function = fn;
+        if (isDirect && !fn.IsNull)
+        {
+            record.DirectFunctionName = Native.LLVMGetValueName(fn);
+            _directFunctionRecords.Add(record);
+        }
+    }
+
+    /// <summary>
+    /// Refreshes direct method functions cached in <see cref="MethodRecordData.Function"/> in case subsequent
+    /// lowering or dictionary passes (<c>ReplaceWithStub</c>, <c>ThrowingStub</c>, <c>FillSharedDictionaries</c>)
+    /// deleted and replaced the original LLVM function before reflection metadata emission.
+    /// </summary>
+    private void RefreshDirectRecordFunctions()
+    {
+        foreach (var record in _directFunctionRecords)
+        {
+            var fn = record.DirectFunctionName is { Length: > 0 } name ? Module.GetFunction(name) : default;
+            if (fn.IsNull && _functions.TryGetValue(FunctionKeyOf(record.Method), out var live)) fn = live.Fn;
+            record.Function = fn.IsNull ? LlvmContext.Null(Llvm.Ptr) : fn;
+        }
+    }
+
+    private IMethodSymbol FunctionKeyOf(IMethodSymbol method)
+    {
+        method = CoreLib.Map(method);
+        if (IsExtensionImplementation(method)) method = ExtensionMemberFor(method);
+        var generic = TypeSubstitution.IsGenericContext(method);
+        if (!generic) method = method.OriginalDefinition;
+        if (method.PartialDefinitionPart is { } partialDefinition) method = partialDefinition;
+        if (generic && SharedGenerics && SharedGenericsInfo.ShareAs(method) is { } canonical
+            && !SymbolEqualityComparer.Default.Equals(canonical, method)
+            && (!SharedGenericsInfo.NeedsInstantiatingArgument(canonical) || IsCanonDependentMethod(method)))
+            return canonical;
+        return method;
+    }
+
+    private LLVMValueRef RecordFunction(IMethodSymbol method, out bool isDirect)
+    {
+        isDirect = false;
         try
         {
-            return !method.IsStatic && method.MethodKind == MethodKind.Ordinary && method.ContainingType.IsReferenceType
-                    && !TypeSubstitution.IsOpen(method.ContainingType) && IsUserMethod(method) ? GetFunction(method).Fn
-                : method is { IsStatic: true, MethodKind: MethodKind.Ordinary } && IsUserMethod(method) ? StaticThunk(method)
+            if (!method.IsStatic && method.MethodKind == MethodKind.Ordinary && method.ContainingType.IsReferenceType
+                && !TypeSubstitution.IsOpen(method.ContainingType) && IsUserMethod(method))
+            {
+                isDirect = true;
+                return GetFunction(method).Fn;
+            }
+            return method is { IsStatic: true, MethodKind: MethodKind.Ordinary } && IsUserMethod(method) ? StaticThunk(method)
                 : LlvmContext.Null(Llvm.Ptr);
         }
         catch (CompileError error)
         {
+            isDirect = false;
             if (Environment.GetEnvironmentVariable("CSHARPC_TRACE") == "1") Console.Error.WriteLine($"[csharpc] no delegate function for {method}: {error.Message}");
             return LlvmContext.Null(Llvm.Ptr);
         }

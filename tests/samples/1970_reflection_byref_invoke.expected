@@ -1,5 +1,7 @@
 ref int: 50
 ref int null: 42
+ref bool null: True
+ref bool true: False
 out int null: 77
 in int: 5
 in int null: 0
@@ -31,3 +33,5 @@ ref ro prop: 12
 ref string ret: base
 null ref return: TIE/NullReferenceException
 ref span: NotSupportedException
+gen str invoke: cur=alpha prev=alpha field=beta
+gen obj invoke: cur=10 prev=10 field=20
