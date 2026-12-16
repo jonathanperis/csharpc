@@ -431,13 +431,21 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Ldftn or ILOpCode.Ldvirtftn:
             {
                 var method = IlMethod(instruction.Token);
+                ITypeSymbol? constrainedTo = null;
+                if (op == ILOpCode.Ldftn && constrained is not null)
+                {
+                    if (ResolveStaticInterfaceMember(S(method), constrained) is { } resolvedStatic)
+                        method = resolvedStatic;
+                    else
+                        constrainedTo = Substitution.Apply(constrained);
+                }
                 IlEntry? target = op == ILOpCode.Ldvirtftn ? Pop() : null;
                 if (target is { Type: { } receiverType } && !method.IsStatic && method.ContainingType.TypeKind == TypeKind.Interface
                     && (S(receiverType) is IArrayTypeSymbol or { SpecialType: SpecialType.System_Array or SpecialType.System_Object }
                         || _m.SharedGenericsInfo.IsMarker(S(receiverType)))
                     && S(method.ContainingType) is INamedTypeSymbol arrayInterface)
                     _m.RequestArrayInterface(arrayInterface);
-                Push(new IlEntry(IlKind.MethodPtr, default, null) { Symbol = method, Target = target });
+                Push(new IlEntry(IlKind.MethodPtr, default, null) { Symbol = method, Target = target, ConstrainedTo = constrainedTo });
                 return false;
             }
             case ILOpCode.Ldtoken:
@@ -909,7 +917,7 @@ public sealed partial class FunctionCodeGen
         if (e is { Kind: IlKind.MethodPtr, Target: null, Symbol: IMethodSymbol pointed } && (st is IFunctionPointerTypeSymbol or IPointerTypeSymbol
                 || st.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr))
         {
-            var code = FunctionPointerTo(S(pointed), IlAt());
+            var code = FunctionPointerTo(e.ConstrainedTo is not null ? Substitution.Apply(pointed) : S(pointed), IlAt(), e.ConstrainedTo);
             return target.IsPointer ? code : _b.Cast(LLVMOpcode.PtrToInt, code, target);
         }
         if (e.Dynamic is not null) throw new IlException("'dynamic' in compiled code: a call site used as a value");

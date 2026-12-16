@@ -668,7 +668,9 @@ public sealed partial class ModuleCodeGen
                             RequestStringInterface(exactTarget.ContainingType);
                         RequestArrayInterface(exactTarget.ContainingType);
                     }
-                    instance.Entries[slot] = GenericInterfaceDispatcherFor(exactTarget).Fn;
+                    var dispatcherFn = GenericInterfaceDispatcherFor(exactTarget).Fn;
+                    MarkAddressSignificant(dispatcherFn);
+                    instance.Entries[slot] = dispatcherFn;
                     continue;
                 }
                 if (canonical is IMethodSymbol callee)

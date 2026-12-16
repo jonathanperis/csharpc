@@ -557,7 +557,7 @@ public sealed partial class ModuleCodeGen
         catch (CompileError e) when (IsIlMethod(method) && !Il.IsCoreLib(method))
         {
             return UnsupportedStub($"{Mangler.Method(method)}$unsupported", Llvm.FunctionType(Llvm.Void),
-                $"'{method}' could not be compiled: {e.Message}");
+                StubFailureMessage(method, e.Message));
         }
         finally { _slotReference = outer; }
     }
@@ -589,10 +589,43 @@ public sealed partial class ModuleCodeGen
         {
             // --allow-unsupported: NotSupportedException with the diagnostic's own text (ModuleCodeGen.AllowUnsupported.cs).
             var old = _functions[method];
-            ReplaceFunction(method, new LoweredFunction(ThrowingStub(old, error.Message), old.Type));
+            ReplaceFunction(method, new LoweredFunction(ThrowingStub(old, ScrubCanonicalMarkers(error.Message)), old.Type));
             return;
         }
-        ReplaceWithStub(method, $"'{method}' could not be compiled: {error.Message}");
+        ReplaceWithStub(method, StubFailureMessage(method, error.Message));
+    }
+
+    internal string StubFailureMessage(IMethodSymbol method, string reason)
+    {
+        var display = IsCanonDependentMethod(method) || IsCanonDependent(method.ContainingType)
+            ? method.OriginalDefinition
+            : method;
+        return ScrubCanonicalMarkers($"'{display}' could not be compiled: {reason}");
+    }
+
+    internal static string ScrubCanonicalMarkers(string text)
+    {
+        if (!IsMarkerName(text)) return text;
+        var sb = new System.Text.StringBuilder(text.Length);
+        for (var i = 0; i < text.Length;)
+        {
+            if (text.AsSpan(i).StartsWith("CsharpcCoreLib.__Canon", StringComparison.Ordinal)
+                && i + 22 < text.Length && char.IsAsciiDigit(text[i + 22]))
+            {
+                i += 22;
+                while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
+                sb.Append('T');
+            }
+            else if (text.AsSpan(i).StartsWith("__Canon", StringComparison.Ordinal)
+                && i + 7 < text.Length && char.IsAsciiDigit(text[i + 7]))
+            {
+                i += 7;
+                while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
+                sb.Append('T');
+            }
+            else sb.Append(text[i++]);
+        }
+        return sb.ToString();
     }
 
     private void ReplaceWithStub(IMethodSymbol method, string message)

@@ -67,6 +67,13 @@ public static class Mangler
         return sb.Append('E').ToString();
     }
 
+    public static string Type(ITypeSymbol type)
+    {
+        var sb = AcquireBuilder();
+        AppendType(sb, type);
+        return sb.ToString();
+    }
+
     /// <summary>Set by codegen: the BCL name a corelib shadow type stands for (CoreLib.RealNameOf).</summary>
     public static Func<INamedTypeSymbol, string?>? RealNameOf { get; set; }
 

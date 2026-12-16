@@ -112,7 +112,7 @@ public sealed partial class ModuleCodeGen
         public List<AttributeRecordData> ReturnAttributes = [];
         public required uint MethodAttributes, Flags;
         // A listed method's invoker and function are made only once the program can use them (ModuleCodeGen.LazyInvokers.cs).
-        public bool InvokePending, FunctionPending, OpenPending;
+        public bool InvokePending, FunctionPending, OpenPending, AttributesPending;
     }
 
     internal sealed record ParameterRecordData(LLVMValueRef Name, LLVMValueRef Type, LLVMValueRef DefaultValue, List<AttributeRecordData> Attributes, uint Flags);
@@ -424,7 +424,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>Describes newly marked types; true when anything was created (the worklists must drain again).</summary>
     private bool EmitReflectionMetadata()
     {
-        var rooted = CloseReflectionInstantiations();
+        var rooted = CloseReflectionInstantiations() | DescribeStandaloneMethodAttributes();
         if (_reflectionTable.IsNull && _delegateMethodTable.IsNull && _virtualDelegateMethodTable.IsNull) return DescribeDelegateSignatures() | rooted;
         var any = rooted | CloseOpenGenericRegistrations() | DescribeDelegateMethods() | DescribeDelegateSignatures();
         if (_reflectionTable.IsNull) return any;
@@ -1267,10 +1267,11 @@ public sealed partial class ModuleCodeGen
         return p.OriginalDefinition;
     }
 
-    internal MethodRecordData MethodRecord(IMethodSymbol method, bool invoker, bool lazy = false)
+    internal MethodRecordData MethodRecord(IMethodSymbol method, bool invoker, bool lazy = false, bool includeAttributes = true)
     {
         if (_methodRecords.TryGetValue(method, out var existing))
         {
+            if (includeAttributes && existing.AttributesPending) FillMethodAttributes(existing);
             // A use that needs the invoker now (a property accessor's record) makes a lazily listed method's.
             if (invoker && !lazy && (existing.InvokePending || existing.FunctionPending)) FillLazyInvoker(existing, invoke: true, function: true);
             if (!invoker || !existing.Invoke.IsNull || existing.InvokePending) return existing;
@@ -1318,7 +1319,7 @@ public sealed partial class ModuleCodeGen
             FunctionPending = deferred,
             OpenPending = OpenInstanceDelegatable(method),
             Parameters = parameters,
-            Attributes = Attributes(MethodAttributeSet(method, il)),
+            Attributes = includeAttributes ? Attributes(MethodAttributeSet(method, il)) : [],
             ReturnAttributes = Attributes(ReturnAttributeSet(method, il, ilParameters)),
             MethodAttributes = MethodAttributesOf(method),
             Flags = (method.IsOverride && InheritsNoAttributes(method) ? 2u /* CSRT_METHOD_NO_INHERITED_ATTRIBUTES */ : 0)
@@ -1326,6 +1327,7 @@ public sealed partial class ModuleCodeGen
                 | (method.RefKind != RefKind.None ? 8u /* CSRT_METHOD_BYREF_RETURN */ : 0)
                 | (method.IsInitOnly ? 16u /* CSRT_METHOD_INIT_ONLY */ : 0) | (HasModReqIn(method.RefCustomModifiers) ? 32u /* CSRT_METHOD_RETURN_MODREQ_IN */ : 0)
                 | (HasReturnRow(definition, ilParameters) ? 64u /* CSRT_METHOD_RETURN_ROW */ : 0),
+            AttributesPending = !includeAttributes,
         };
         // The reflection stub is a root of the program: what it calls is reachable (IL failures there are errors).
         if (invokable && !deferred) NoteReference(method, virtualCall: method.MethodKind != MethodKind.Constructor);

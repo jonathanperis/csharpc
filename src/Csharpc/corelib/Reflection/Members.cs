@@ -507,7 +507,11 @@ namespace CsharpcCoreLib
         internal static nint MethodReturnType(byte* m) => *(nint*)(m + 2 * P);
         internal static nint MethodInvoke(byte* m) => *(nint*)(m + 3 * P);
         internal static byte* MethodParameters(byte* m) => (byte*)*(nint*)(m + 4 * P);
-        internal static byte* MethodAttributes(byte* m) => (byte*)*(nint*)(m + 5 * P);
+        internal static byte* MethodAttributes(byte* m)
+        {
+            CoreIntrinsics.MethodAttributesQueried();
+            return (byte*)*(nint*)(m + 5 * P);
+        }
         internal static byte* MethodReturnAttributes(byte* m) => (byte*)*(nint*)(m + 9 * P + 16);
         internal static int MethodReturnAttributeCount(byte* m) => *(int*)(m + 10 * P + 16);
         internal static int MethodImplFlags(byte* m) => *(int*)(m + 10 * P + 20);

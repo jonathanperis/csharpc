@@ -2130,6 +2130,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 if (op is IPropertyReferenceOperation { ConstrainedToType: { } staticPropConstrained, Property: { IsStatic: true, ContainingType.TypeKind: TypeKind.Interface } staticProp }
                     && MentionsTypeParameter(staticPropConstrained))
                     return new SharingReason("static abstract interface call ", staticProp);
+                if (op is IMethodReferenceOperation { ConstrainedToType: { } staticRefConstrained, Method: { IsStatic: true, ContainingType.TypeKind: TypeKind.Interface } staticRef }
+                    && MentionsTypeParameter(staticRefConstrained))
+                    return new SharingReason("static abstract interface method reference ", staticRef);
                 if (op is IBinaryOperation { ConstrainedToType: { } staticBinConstrained, OperatorMethod: { IsStatic: true, ContainingType.TypeKind: TypeKind.Interface } staticBin }
                     && MentionsTypeParameter(staticBinConstrained))
                     return new SharingReason("static abstract interface call ", staticBin);
