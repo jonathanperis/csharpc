@@ -1,6 +1,6 @@
 #:property AllowUnsafeBlocks=true
 // Runtime Marshal.SizeOf/StructureToPtr/PtrToStructure/DestroyStructure on non-sealed classes,
-// boxed structs, runtime Types, HandleRef refusal, and GetExceptionForHR / ThrowExceptionForHR / COMException.
+// boxed structs, runtime Types, non-marshalable/generic refusal, and GetExceptionForHR / ThrowExceptionForHR / COMException.
 using System;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -56,7 +56,7 @@ unsafe class P
         2 => typeof(DerivedSeqClass),
         3 => typeof(ExpClass),
         4 => typeof(BoxedSeqStruct),
-        5 => typeof(HandleRef),
+        5 => typeof(string),
         6 => typeof(AutoCharStruct),
         _ => null,
     };
@@ -73,17 +73,19 @@ unsafe class P
     static void Main()
     {
         int p = IntPtr.Size;
+        int seqSize = p == 8 ? 32 : 20;
+        int derivedSeqSize = p == 8 ? 40 : 24;
         Console.WriteLine("sizes ok: "
-            + (Marshal.SizeOf(PickType(1)) == 16 + p * 2) + " "
-            + (Marshal.SizeOf(PickType(2)) == 16 + p * 2 + p) + " "
-            + (Marshal.SizeOf(PickType(3)) == 24 + p) + " "
+            + (Marshal.SizeOf(PickType(1)) == seqSize) + " "
+            + (Marshal.SizeOf(PickType(2)) == derivedSeqSize) + " "
+            + (Marshal.SizeOf(PickType(3)) == 32) + " "
             + (Marshal.SizeOf(PickType(4)) == 8 + p) + " "
             + (Marshal.SizeOf(PickType(6)) == 8));
 
         SeqClass nonSealed = (SeqClass)PickObject(1);
         Console.WriteLine("nonSealed size ok: "
-            + (Marshal.SizeOf<SeqClass>(nonSealed) == 16 + p * 2) + " "
-            + (Marshal.SizeOf((object)nonSealed) == 16 + p * 2));
+            + (Marshal.SizeOf<SeqClass>(nonSealed) == seqSize) + " "
+            + (Marshal.SizeOf((object)nonSealed) == seqSize));
 
         IntPtr mem = Marshal.AllocHGlobal(128);
         try
@@ -120,11 +122,11 @@ unsafe class P
             Marshal.FreeHGlobal(mem);
         }
 
-        // SizeOf<HandleRef> and boxed struct PtrToStructure(IntPtr, object) must refuse cleanly.
+        // Non-marshalable runtime/generic types and boxed struct PtrToStructure(IntPtr, object) must refuse cleanly.
         try { Marshal.SizeOf(PickType(5)); }
-        catch (ArgumentException ex) { Console.WriteLine($"handleRef: {ex.GetType().Name}"); }
-        try { Marshal.SizeOf<HandleRef>(); }
-        catch (ArgumentException ex) { Console.WriteLine($"handleRef<T>: {ex.GetType().Name}"); }
+        catch (ArgumentException ex) { Console.WriteLine($"nonMarshalable: {ex.GetType().Name}"); }
+        try { Marshal.SizeOf<GenericPair<int>>(); }
+        catch (ArgumentException ex) { Console.WriteLine($"generic<T>: {ex.GetType().Name}"); }
         try { Marshal.PtrToStructure(new IntPtr(1), PickObject(3)); }
         catch (ArgumentException ex) { Console.WriteLine($"boxFill: {ex.GetType().Name} param={ex.ParamName}"); }
 

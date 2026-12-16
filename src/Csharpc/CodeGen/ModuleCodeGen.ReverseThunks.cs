@@ -440,7 +440,7 @@ public sealed partial class ModuleCodeGen
         MarkAddressSignificant(thunk);
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(thunk, "entry"));
-        var native = b.Load(Llvm.Ptr, b.InBoundsGep(Llvm.I8, thunk.Param(0), [Llvm.ConstInt(Llvm.I64, (long)Types.PointerSize)]), "native");
+        var native = b.Load(Llvm.Ptr, b.InBoundsGep(Llvm.I8, thunk.Param(0), [Llvm.ConstInt(Llvm.I64, 8)]), "native");
         List<LLVMValueRef> args = [native];
         for (var i = 0; i < invoke.Parameters.Length; i++) args.Add(thunk.Param((uint)i + 1));
         if (setLastError)
@@ -539,6 +539,38 @@ public sealed partial class FunctionCodeGen
         _b.PositionAtEnd(miss);
         _b.Ret(L.ConstInt(T.NativeInt, -2));
         Finish();
+    }
+
+    private LLVMValueRef ReadReverseArrayCount(ModuleCodeGen.MarshalledShape shape, int spi)
+    {
+        var sp = shape.Params[spi];
+        var raw = ParamOf((uint)spi);
+        if (sp.RefKind == RefKind.None)
+        {
+            if (sp.Kind == ModuleCodeGen.ParamKind.Bool)
+                return _b.Cast(LLVMOpcode.ZExt, _b.ICmp(LLVMIntPredicate.NE, raw, L.ConstInt(raw.Type, 0)), L.I64);
+            return ConvertIntegralToI64(raw, sp.Type);
+        }
+
+        // By-ref SizeParamIndex passes a pointer to native scalar storage; null pointer yields length 0.
+        var elemType = sp.Kind == ModuleCodeGen.ParamKind.Bool ? L.IntTypeOf(sp.BoolSize * 8) : T.Storage(sp.Type);
+        if (elemType.Kind != LLVMTypeKind.Integer && elemType.Kind != LLVMTypeKind.Pointer)
+            return L.ConstInt(L.I64, 0);
+
+        var slot = _allocas.Alloca(L.I64, "revarr.cnt");
+        _b.Store(L.ConstInt(L.I64, 0), slot);
+        var nn = NewBlock("revarr.cnt.nn");
+        var done = NewBlock("revarr.cnt.done");
+        _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, raw, LlvmContext.Null(L.Ptr)), nn, done);
+        _b.PositionAtEnd(nn);
+        var loaded = _b.Load(elemType, raw);
+        var converted = sp.Kind == ModuleCodeGen.ParamKind.Bool
+            ? _b.Cast(LLVMOpcode.ZExt, _b.ICmp(LLVMIntPredicate.NE, loaded, L.ConstInt(elemType, 0)), L.I64)
+            : ConvertIntegralToI64(loaded, sp.Type);
+        _b.Store(converted, slot);
+        _b.Br(done);
+        _b.PositionAtEnd(done);
+        return _b.Load(L.I64, slot);
     }
 
     private LLVMValueRef ConvertIntegralToI64(LLVMValueRef value, ITypeSymbol type)
@@ -652,7 +684,7 @@ public sealed partial class FunctionCodeGen
                     var elemType = S(((IArrayTypeSymbol)p.Type).ElementType);
                     LLVMValueRef count;
                     if (p.ArraySpec?.SizeParamIndex is { } spi && spi >= 0 && spi < shape.Params.Length)
-                        count = ConvertIntegralToI64(ParamOf((uint)spi), shape.Params[spi].Type);
+                        count = ReadReverseArrayCount(shape, spi);
                     else
                         count = L.ConstInt(L.I64, p.ArraySpec?.SizeConst ?? 1);
                     count = _b.Select(_b.ICmp(LLVMIntPredicate.SGT, count, L.ConstInt(L.I64, 0)), count, L.ConstInt(L.I64, 0));
@@ -765,7 +797,7 @@ public sealed partial class FunctionCodeGen
     {
         var invoke = shape.Invoke;
         var box = ParamOf(0);
-        var native = _b.Load(L.Ptr, _b.InBoundsGep(L.I8, box, [L.ConstInt(L.I64, (long)T.PointerSize)]), "native");
+        var native = _b.Load(L.Ptr, _b.InBoundsGep(L.I8, box, [L.ConstInt(L.I64, 8)]), "native");
         var args = new List<LLVMValueRef>();
         List<LLVMValueRef> temps = [];
         List<(LLVMValueRef NativeSlot, LLVMValueRef OrigPtr, LLVMValueRef ManagedPtr, ModuleCodeGen.DelegateParam Param)> byRefOut = [];
@@ -911,6 +943,8 @@ public sealed partial class FunctionCodeGen
             }
             else if (p.Kind == ModuleCodeGen.ParamKind.String)
             {
+                // Matches .NET ref/out string CoTaskMem ownership: when native code replaces *slot,
+                // it must free the incoming buffer itself before overwriting, so origPtr is only freed if unchanged.
                 var cur = _b.Load(L.Ptr, nSlot);
                 if (p.HasOut)
                 {

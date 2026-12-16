@@ -334,7 +334,7 @@ namespace CsharpcCoreLib
 
         internal static void* ManagedAddressOf(object obj, nint flags) =>
             (flags & MarshalFlagValueType) != 0
-                ? (void*)((byte*)CoreIntrinsics.ObjectAddress(obj) + sizeof(nint))
+                ? (void*)((byte*)CoreIntrinsics.ObjectAddress(obj) + 8)
                 : (void*)CoreIntrinsics.ObjectAddress(obj);
 
         internal static int SizeOfTypeRuntime(Type t, void* head) => (int)LookupTypeMarshalNode(t, "t", head, forCopy: false)[2];

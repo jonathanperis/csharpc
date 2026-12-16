@@ -486,7 +486,7 @@ public sealed partial class FunctionCodeGen
         if (type.IsValueType)
         {
             var mt = MethodTableFor(type, null!);
-            var size = L.ConstInt(L.I64, (long)T.PointerSize + (long)T.Target.SizeOf(T.Storage(type)));
+            var size = L.ConstInt(L.I64, 8 + (long)T.Target.SizeOf(T.Storage(type)));
             _b.Ret(Allocate(mt, size));
         }
         else

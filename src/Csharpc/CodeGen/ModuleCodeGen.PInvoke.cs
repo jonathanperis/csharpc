@@ -549,10 +549,10 @@ public sealed partial class ModuleCodeGen
     internal LoweredFunction CoreLibHelperMethod(string className, string methodName) =>
         GetFunction(Compilation.GetTypeByMetadataName(CoreLib.Namespace + "." + className)!.GetMembers(methodName).OfType<IMethodSymbol>().Single());
 
-    internal LLVMValueRef ResolvePInvokeTarget(IMethodSymbol method, string library, string entry, bool direct, LLVMValueRef directNative,
+    internal LLVMValueRef ResolvePInvokeTarget(IMethodSymbol method, string library, string entry, bool direct, bool hasSwiftThunk, LLVMValueRef directNative,
         LLVMTypeRef nativeType, IrBuilder b, LLVMValueRef fn, int pinvokeId)
     {
-        if (direct && Native.LLVMGetLinkage(directNative) == (LLVMLinkage)12)
+        if (direct && !hasSwiftThunk && Native.LLVMGetLinkage(directNative) == (LLVMLinkage)12)
         {
             var missing = b.AppendBlock(fn, "missing");
             var present = b.AppendBlock(fn, "present");
@@ -1286,7 +1286,7 @@ public sealed partial class FunctionCodeGen
         }
 
         // ---- call ----
-        var callee = m.ResolvePInvokeTarget(method, library, entry, direct && swiftThunk is null, directNative, nativeType, _b, _fn.Fn, m.NextPInvokeId());
+        var callee = m.ResolvePInvokeTarget(method, library, entry, direct, swiftThunk is not null, directNative, nativeType, _b, _fn.Fn, m.NextPInvokeId());
         var msgSendKind = Types.Target.IsDarwin ? ModuleCodeGen.ObjcMessageSendKind(library, entry) : -1;
         if (msgSendKind >= 0)
             callee = CallRuntime("csrt_objc_msgsend_select", L.Ptr, [L.I32, L.Ptr], L.ConstInt(L.I32, msgSendKind), callee);

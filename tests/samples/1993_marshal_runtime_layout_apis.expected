@@ -5,8 +5,8 @@ fill: 7 42 True abc u8-café
 read2: 8 100 False next two
 boxedRead: 11 True boxed
 exp: 99 3.5 exp
-handleRef: ArgumentException
-handleRef<T>: ArgumentException
+nonMarshalable: ArgumentException
+generic<T>: ArgumentException
 boxFill: ArgumentException param=structure
 autoChar: 5 Z
 hr0 null: True

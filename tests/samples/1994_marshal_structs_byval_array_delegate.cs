@@ -54,7 +54,7 @@ unsafe class P
 
     static void Main()
     {
-        Console.WriteLine($"NestedWithClass ok={(Marshal.SizeOf<NestedWithClass>() == 32 + IntPtr.Size)} offset={Marshal.OffsetOf<NestedWithClass>("Inner")}");
+        Console.WriteLine($"NestedWithClass ok={(Marshal.SizeOf<NestedWithClass>() == 24 + IntPtr.Size * 2)} offsetOk={(Marshal.OffsetOf<NestedWithClass>("Inner") == (IntPtr)IntPtr.Size)}");
         var nwc = new NestedWithClass
         {
             Header = 10,

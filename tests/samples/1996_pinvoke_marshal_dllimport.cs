@@ -144,7 +144,7 @@ unsafe class P
         Console.WriteLine($"sb: '{sbOut}' '{sbDef}' '{sbIn}' '{sbUni}'");
 
         // char[] ANSI In and Out
-        Console.WriteLine("char[] strlen: " + NativeC.StrlenAnsiChars("Hello".ToCharArray()));
+        Console.WriteLine("char[] strlen: " + NativeC.StrlenAnsiChars("Hello\0".ToCharArray()));
         char[] outChars = new char[6];
         NativeC.MemcpyOutAnsiChars(outChars, worldBytes, 6);
         Console.WriteLine("char[] out: '" + new string(outChars) + "'");
