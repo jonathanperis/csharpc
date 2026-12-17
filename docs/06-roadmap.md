@@ -86,7 +86,9 @@ levels (**456 metrics**), verified byte-identically via `tfb_verify.py` (`pg_sta
   [`Csharpc.NativeAot.targets`](../src/Csharpc.Sdk/build/Csharpc.NativeAot.targets) + CI-gated
   `tests/dotnet-fork.sh`, which runs plain `dotnet publish -p:PublishAot=true` with zero `*ilcompiler*`/`*nativeaot*`
   NuGet downloads and passes `25/25` `SmokeTests` (median `388 KiB` vs NativeAOT `1,774 KiB`, `12.5 s` vs `8.6 s`
-  publish) as well as TechEmpower `Platform.csproj` (`#963`).
+  publish) as well as TechEmpower `Platform.csproj` (`#963`); plus separate Linux `.dbg` symbol splitting and
+  CI-gated `tests/sdk-publish-aot.sh` covering `dotnet/sdk` `v11.0.100` `GivenThatWeWantToPublishAnAotApp`
+  scenarios (`33/33` checks pass, `#965`).
 - **Acceptance gate:** Remove `ILCompiler` from the fork, build the fork, and pass dotnet/runtime
   NativeAOT runtime tests, libraries NativeAOT tests, and SDK `PublishAot` suites (excluding only
   ILCompiler-internal tests). Until then, `Csharpc.Sdk` tracks NativeAOT property names.

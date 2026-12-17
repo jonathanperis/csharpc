@@ -139,7 +139,20 @@
 
   <!-- NativeAOT MSBuild compatibility placeholder targets for external BeforeTargets/AfterTargets hooks -->
   <Target Name="SetupProperties" Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
-  <Target Name="SetupOSSpecificProps" DependsOnTargets="SetupProperties" Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
+  <Target Name="SetupOSSpecificProps" DependsOnTargets="SetupProperties" Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+    <Exec Command="command -v objcopy || command -v llvm-objcopy || command -v llvm-objcopy-18"
+          Condition="'$(ObjCopyName)' == '' and '$(StripSymbols)' == 'true' and '$(NativeDebugSymbols)' == 'true' and '$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and '$(NativeLib)' != 'Static'"
+          IgnoreExitCode="true"
+          StandardOutputImportance="Low"
+          ConsoleToMSBuild="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_CsharpcProbedObjCopy" />
+    </Exec>
+    <PropertyGroup>
+      <ObjCopyName Condition="'$(ObjCopyName)' == '' and '$(_CsharpcProbedObjCopy)' != ''">$(_CsharpcProbedObjCopy)</ObjCopyName>
+      <_CsharpcSplitLinuxDebugSymbols Condition="'$(StripSymbols)' == 'true' and '$(NativeDebugSymbols)' == 'true' and '$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and '$(NativeLib)' != 'Static' and '$(ObjCopyName)' != ''">true</_CsharpcSplitLinuxDebugSymbols>
+      <_LinkNativeOutputs Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'">$(NativeBinary);$(NativeBinary)$(NativeSymbolExt)</_LinkNativeOutputs>
+    </PropertyGroup>
+  </Target>
 
   <Target Name="_CsharpcValidatePublishAot"
           Condition="'$(_CsharpcNativeAotActive)' == 'true'"
@@ -208,7 +221,7 @@
     <PropertyGroup>
       <_CsharpcResolvedNativeBinary>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(NativeBinary)'))</_CsharpcResolvedNativeBinary>
       <_CsharpcResolvedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != '' and Exists('$(IlcFrameworkNativePath)')">$([MSBuild]::NormalizePath('$(IlcFrameworkNativePath)'))</_CsharpcResolvedFrameworkNativePath>
-      <_CsharpcUseG0 Condition="'$(StripSymbols)' == 'true' and ('$(_IsApplePlatform)' != 'true' or '$(CopyOutputSymbolsToPublishDirectory)' != 'true')">true</_CsharpcUseG0>
+      <_CsharpcUseG0 Condition="'$(StripSymbols)' == 'true' and '$(_CsharpcSplitLinuxDebugSymbols)' != 'true' and ('$(_IsApplePlatform)' != 'true' or '$(CopyOutputSymbolsToPublishDirectory)' != 'true')">true</_CsharpcUseG0>
     </PropertyGroup>
 
     <ItemGroup>
@@ -227,8 +240,8 @@
       <_CsharpcIlcArg Condition="'$(NativeDebugSymbols)' == 'true' and '$(_CsharpcUseG0)' != 'true'" Include="-g" />
       <_CsharpcIlcArg Condition="'$(IlcDwarfVersion)' == '5' and '$(_CsharpcUseG0)' != 'true'" Include="--gdwarf-5" />
       <_CsharpcIlcArg Condition="'$(_CsharpcUseG0)' == 'true'" Include="-g0" />
-      <_CsharpcIlcArg Condition="'$(StripSymbols)' == 'true'" Include="--strip" />
-      <_CsharpcIlcArg Condition="'$(StripSymbols)' == 'false'" Include="--no-strip" />
+      <_CsharpcIlcArg Condition="'$(StripSymbols)' == 'true' and '$(_CsharpcSplitLinuxDebugSymbols)' != 'true'" Include="--strip" />
+      <_CsharpcIlcArg Condition="'$(StripSymbols)' == 'false' or '$(_CsharpcSplitLinuxDebugSymbols)' == 'true'" Include="--no-strip" />
       <_CsharpcIlcArg Include="@(RdXmlFile->'--rdxml:%(FullPath)')" />
       <_CsharpcIlcArg Include="@(TrimmerRootDescriptor->'--descriptor:%(FullPath)')" />
       <_CsharpcIlcArg Include="@(_CsharpcRootedAssemblies->'--root:%(Identity)')" />
@@ -283,6 +296,7 @@
     <ItemGroup>
       <_CsharpcLinkArg Remove="@(_CsharpcLinkArg)" />
       <_CsharpcLinkArg Include="# csharpc link inputs" />
+      <_CsharpcLinkArg Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'" Include="# split-linux-dbg: $(ObjCopyName)" />
       <_CsharpcLinkArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $(CsharpcArgs)" />
       <_CsharpcExistingNativeLibrary Remove="@(_CsharpcExistingNativeLibrary)" />
       <_CsharpcExistingNativeLibrary Include="@(NativeLibrary)" Condition="'%(NativeLibrary.Identity)' != '' and Exists('%(NativeLibrary.FullPath)')" />
@@ -313,6 +327,18 @@
     <Exec Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; --ilc @&quot;$(_CsharpcIlcRspFile)&quot; @&quot;$(_CsharpcLinkRspFile)&quot; $(CsharpcArgs)" />
 
     <Exec Command="chmod 644 &quot;$(NativeBinary)&quot;" Condition="'$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />
+
+    <Delete Files="$(NativeBinary)$(NativeSymbolExt)"
+            Condition="'$(_CsharpcSplitLinuxDebugSymbols)' != 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and Exists('$(NativeBinary)$(NativeSymbolExt)')" />
+    <RemoveDir Directories="$(NativeBinary)$(NativeSymbolExt)"
+               Condition="'$(_IsApplePlatform)' == 'true' and ('$(NativeDebugSymbols)' != 'true' or '$(_CsharpcUseG0)' == 'true') and Exists('$(NativeBinary)$(NativeSymbolExt)')" />
+
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+          Command="&quot;$(ObjCopyName)&quot; --only-keep-debug &quot;$(NativeBinary)&quot; &quot;$(NativeBinary)$(NativeSymbolExt)&quot;" />
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+          Command="&quot;$(ObjCopyName)&quot; --strip-debug --strip-unneeded &quot;$(NativeBinary)&quot;" />
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+          Command="&quot;$(ObjCopyName)&quot; --add-gnu-debuglink=&quot;$(NativeBinary)$(NativeSymbolExt)&quot; &quot;$(NativeBinary)&quot;" />
   </Target>
 
   <Target Name="NativeCompile"
@@ -343,15 +369,15 @@
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </ResolvedFileToPublish>
       <ResolvedFileToPublish Include="$(_CsharpcSymbolSourcePath)"
-                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' != '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')">
+                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' != '.dSYM' and ('$(_targetOS)' == 'win' or '$(_CsharpcSplitLinuxDebugSymbols)' == 'true') and Exists('$(_CsharpcSymbolSourcePath)')">
         <RelativePath>$(NativeBinaryPrefix)$(TargetName)$(_CsharpcSymbolExt)</RelativePath>
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </ResolvedFileToPublish>
       <_CsharpcSymbolRecursivePath Remove="@(_CsharpcSymbolRecursivePath)" />
       <_CsharpcSymbolRecursivePath Include="$(_CsharpcSymbolSourcePath)/**/*"
-                                   Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')" />
+                                   Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and '$(NativeDebugSymbols)' == 'true' and '$(_CsharpcUseG0)' != 'true' and Exists('$(_CsharpcSymbolSourcePath)')" />
       <ResolvedFileToPublish Include="@(_CsharpcSymbolRecursivePath)"
-                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')">
+                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and '$(NativeDebugSymbols)' == 'true' and '$(_CsharpcUseG0)' != 'true' and Exists('$(_CsharpcSymbolSourcePath)')">
         <RelativePath>$(NativeBinaryPrefix)$(TargetName)$(_CsharpcSymbolExt)/%(RecursiveDir)%(Filename)%(Extension)</RelativePath>
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </ResolvedFileToPublish>
