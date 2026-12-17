@@ -124,13 +124,12 @@ CSHARPC_OUT="$ROOT/src/Csharpc/bin/Release/net11.0"
 
 # Determine product version matching the shared framework for PAL shim archives.
 FW_VER="$(pick_latest_semver "$SRC_SDK/shared/Microsoft.NETCore.App")"
+[[ -n "$FW_VER" ]] || { echo "build-sdk: could not determine shared framework version under $SRC_SDK/shared/Microsoft.NETCore.App" >&2; exit 1; }
 NUGET_ROOT="$(posix_path "${NUGET_PACKAGES:-$HOME/.nuget/packages}")"
-PAL_SRC=""
-if [[ -n "$FW_VER" ]]; then
-  PAL_CANDIDATE="$NUGET_ROOT/microsoft.netcore.app.runtime.nativeaot.$RID/$FW_VER/runtimes/$RID/native"
-  if [[ ! -d "$PAL_CANDIDATE" ]]; then
-    tmp_restore="$(mktemp -d)"
-    cat > "$tmp_restore/restore.csproj" <<XML
+PAL_CANDIDATE="$NUGET_ROOT/microsoft.netcore.app.runtime.nativeaot.$RID/$FW_VER/runtimes/$RID/native"
+if [[ ! -d "$PAL_CANDIDATE" ]]; then
+  tmp_restore="$(mktemp -d)"
+  cat > "$tmp_restore/restore.csproj" <<XML
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
@@ -140,11 +139,16 @@ if [[ -n "$FW_VER" ]]; then
   </ItemGroup>
 </Project>
 XML
-    "$SRC_DOTNET" restore "$(win_path "$tmp_restore/restore.csproj")" -v quiet > /dev/null || true
+  if ! "$SRC_DOTNET" restore "$(win_path "$tmp_restore/restore.csproj")" -v quiet > "$tmp_restore/restore.log" 2>&1; then
+    cat "$tmp_restore/restore.log" >&2
     rm -rf "$tmp_restore"
+    echo "build-sdk: failed to restore Microsoft.NETCore.App.Runtime.NativeAOT.$RID ($FW_VER) for PAL shim archives" >&2
+    exit 1
   fi
-  [[ -d "$PAL_CANDIDATE" ]] && PAL_SRC="$PAL_CANDIDATE"
+  rm -rf "$tmp_restore"
 fi
+[[ -d "$PAL_CANDIDATE" ]] || { echo "build-sdk: missing NativeAOT PAL archive directory at $PAL_CANDIDATE" >&2; exit 1; }
+PAL_SRC="$PAL_CANDIDATE"
 
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/sdk"
@@ -169,29 +173,33 @@ mkdir -p "$OUT_SDK/Csharpc"
 cp -a "$CSHARPC_OUT/." "$OUT_SDK/Csharpc/"
 
 # Bundle only the static C/C++ PAL shim archives for this RID (never libRuntime.*, System.Private.*, or ilc).
-if [[ -n "$PAL_SRC" ]]; then
-  mkdir -p "$OUT_SDK/Csharpc/native/$RID"
-  if [[ $RID == win-* ]]; then
-    pal_archives=(
-      System.IO.Compression.Native.Aot.lib
-      brotlienc.lib brotlidec.lib brotlicommon.lib zlibstatic.lib zstd_static.lib
-    )
-  else
-    pal_archives=(
-      libSystem.IO.Compression.Native.a
-      libbrotlienc.a libbrotlidec.a libbrotlicommon.a libz.a libzstd.a
-      libSystem.Native.a libaotminipal.a
-      libSystem.Net.Security.Native.a
-      libSystem.Security.Cryptography.Native.OpenSsl.a
-      libSystem.Security.Cryptography.Native.Apple.a
-    )
-  fi
-  for archive in "${pal_archives[@]}"; do
-    if [[ -f "$PAL_SRC/$archive" ]]; then
-      cp -p "$PAL_SRC/$archive" "$OUT_SDK/Csharpc/native/$RID/$archive"
-    fi
-  done
+mkdir -p "$OUT_SDK/Csharpc/native/$RID"
+if [[ $RID == win-* ]]; then
+  required_pal="System.IO.Compression.Native.Aot.lib"
+  pal_archives=(
+    System.IO.Compression.Native.Aot.lib
+    brotlienc.lib brotlidec.lib brotlicommon.lib zlibstatic.lib zstd_static.lib
+  )
+else
+  required_pal="libSystem.IO.Compression.Native.a"
+  pal_archives=(
+    libSystem.IO.Compression.Native.a
+    libbrotlienc.a libbrotlidec.a libbrotlicommon.a libz.a libzstd.a
+    libSystem.Native.a libaotminipal.a
+    libSystem.Net.Security.Native.a
+    libSystem.Security.Cryptography.Native.OpenSsl.a
+    libSystem.Security.Cryptography.Native.Apple.a
+  )
 fi
+for archive in "${pal_archives[@]}"; do
+  if [[ -f "$PAL_SRC/$archive" ]]; then
+    cp -p "$PAL_SRC/$archive" "$OUT_SDK/Csharpc/native/$RID/$archive"
+  fi
+done
+[[ -f "$OUT_SDK/Csharpc/native/$RID/$required_pal" ]] || {
+  echo "build-sdk: missing required PAL archive $OUT_SDK/Csharpc/native/$RID/$required_pal" >&2
+  exit 1
+}
 
 cp -p "$ROOT/src/Csharpc.Sdk/build/Csharpc.NativeAot.targets" \
       "$OUT_SDK/Sdks/Microsoft.NET.Sdk/targets/Csharpc.NativeAot.targets"

@@ -123,6 +123,17 @@ run_fork_publish() { # log args...
   return "$pub_rc"
 }
 
+run_fork_cmd() { # log subcommand args...
+  local log="$1" subcmd="$2"; shift 2
+  cmd_rc=0
+  DOTNET_ROOT="$FORK_DOTNET_ROOT" \
+  NUGET_PACKAGES="$NUGET_DIR_WIN" \
+  MSBUILDDISABLENODEREUSE=1 \
+  DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1 \
+    "$FORK_DOTNET" "$subcmd" "$@" > "$log" 2>&1 || cmd_rc=$?
+  return "$cmd_rc"
+}
+
 # ---------------------------------------------------------------------------
 # 1. SDK layout: Base Path resolves inside $WORK/sdk and no ilc exists
 # ---------------------------------------------------------------------------
@@ -236,6 +247,14 @@ CS
       check_true "console: updated .ilc.rsp includes --Ot" "$?"
       grep -q -- "--feature:ForkSdk.CustomIlcArg=true" "$rsp_con"
       check_true "console: .ilc.rsp preserves project-defined IlcArg" "$?"
+      grep -q -- "--feature:System.Diagnostics.Tracing.EventSource.IsSupported=false" "$rsp_con" \
+        && grep -q -- "--feature:System.Linq.Enumerable.IsSizeOptimized=true" "$rsp_con" \
+        && grep -q -- "--feature:System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported=false" "$rsp_con"
+      check_true "console: .ilc.rsp emits NativeAOT default feature switches" "$?"
+      if [[ $HOST_OS == windows ]]; then
+        grep -q -- "--feature:System.Threading.ThreadPool.UseWindowsThreadPool=true" "$rsp_con"
+        check_true "console: .ilc.rsp emits Windows thread pool feature switch" "$?"
+      fi
     else
       echo "FAIL console: rebuild with OptimizationPreference=Speed failed (rc=$pub_rc)"
       tail -n 30 "$WORK/console/pub2.log" | sed 's/^/     /'
@@ -249,6 +268,55 @@ CS
     else
       echo "FAIL console: no-op rebuild failed (rc=$pub_rc)"
       tail -n 30 "$WORK/console/pub3.log" | sed 's/^/     /'
+      fail=$((fail + 1))
+    fi
+
+    # Guard against double-activation if Csharpc.PublishAot.targets is also imported
+    # via CustomAfterMicrosoftCommonTargets on a patched fork SDK.
+    mkdir -p "$WORK/console-mixed"
+    cp "$WORK/console/ConsoleApp.csproj" "$WORK/console/Program.cs" "$WORK/console-mixed/"
+    pub_mixed="$WORK/console-mixed/pub"
+    if run_fork_publish "$WORK/console-mixed/pub.log" "$(win_path "$WORK/console-mixed/ConsoleApp.csproj")" \
+        -c Release -r "$RID" -p:PublishAot=true \
+        -p:CustomAfterMicrosoftCommonTargets="$(win_path "$ROOT/src/Csharpc.Sdk/build/Csharpc.PublishAot.targets")" \
+        -o "$(win_path "$pub_mixed")"; then
+      [[ -x "$pub_mixed/ConsoleApp$EXE_SUFFIX" ]]
+      check_true "console: CustomAfterMicrosoftCommonTargets does not disable LinkNative on fork SDK" "$?"
+      [[ ! -f "$WORK/console-mixed/obj/Release/net11.0/$RID/native/ConsoleApp.csharpc.rsp" ]]
+      check_true "console: Csharpc.PublishAot.Overrides.targets skipped when Csharpc.NativeAot.targets imported" "$?"
+    else
+      echo "FAIL console: mixed Csharpc.PublishAot.targets publish failed (rc=$pub_rc)"
+      tail -n 30 "$WORK/console-mixed/pub.log" | sed 's/^/     /'
+      fail=$((fail + 1))
+    fi
+
+    # NativeCompilationDuringPublish=false skips NativeCompile during publish while
+    # still allowing explicit build-time LinkNative invocation.
+    mkdir -p "$WORK/console-nopub"
+    cp "$WORK/console/ConsoleApp.csproj" "$WORK/console/Program.cs" "$WORK/console-nopub/"
+    pub_nopub="$WORK/console-nopub/pub"
+    if run_fork_publish "$WORK/console-nopub/pub.log" "$(win_path "$WORK/console-nopub/ConsoleApp.csproj")" \
+        -c Release -r "$RID" -p:PublishAot=true -p:NativeCompilationDuringPublish=false \
+        -o "$(win_path "$pub_nopub")"; then
+      ! grep -q "Generating native code (csharpc)" "$WORK/console-nopub/pub.log" \
+        && [[ -f "$pub_nopub/ConsoleApp.dll" ]] \
+        && [[ ! -f "$WORK/console-nopub/bin/Release/net11.0/$RID/native/ConsoleApp$EXE_SUFFIX" ]]
+      check_true "console: NativeCompilationDuringPublish=false skips LinkNative and NativeCompile on publish" "$?"
+    else
+      echo "FAIL console: publish with NativeCompilationDuringPublish=false failed (rc=$pub_rc)"
+      tail -n 30 "$WORK/console-nopub/pub.log" | sed 's/^/     /'
+      fail=$((fail + 1))
+    fi
+
+    if run_fork_cmd "$WORK/console-nopub/build-link.log" msbuild "$(win_path "$WORK/console-nopub/ConsoleApp.csproj")" \
+        -nologo -t:LinkNative -p:Configuration=Release -p:RuntimeIdentifier="$RID" \
+        -p:PublishAot=true -p:NativeCompilationDuringPublish=false; then
+      grep -q "Generating native code (csharpc)" "$WORK/console-nopub/build-link.log" \
+        && [[ -x "$WORK/console-nopub/bin/Release/net11.0/$RID/native/ConsoleApp$EXE_SUFFIX" ]]
+      check_true "console: explicit -t:LinkNative compiles native binary with NativeCompilationDuringPublish=false" "$?"
+    else
+      echo "FAIL console: explicit -t:LinkNative failed (rc=$cmd_rc)"
+      tail -n 30 "$WORK/console-nopub/build-link.log" | sed 's/^/     /'
       fail=$((fail + 1))
     fi
   else

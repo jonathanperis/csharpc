@@ -109,6 +109,24 @@
   <ItemGroup Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <RuntimeHostConfigurationOption Include="System.Linq.Expressions.CanEmitObjectArrayDelegate"
                                     Value="false"
+                                    Exclude="@(RuntimeHostConfigurationOption)"
+                                    Trim="true" />
+    <RuntimeHostConfigurationOption Include="System.Diagnostics.Tracing.EventSource.IsSupported"
+                                    Value="$(EventSourceSupport)"
+                                    Exclude="@(RuntimeHostConfigurationOption)"
+                                    Trim="true" />
+    <RuntimeHostConfigurationOption Include="System.Linq.Enumerable.IsSizeOptimized"
+                                    Value="$(UseSizeOptimizedLinq)"
+                                    Exclude="@(RuntimeHostConfigurationOption)"
+                                    Trim="true" />
+    <RuntimeHostConfigurationOption Include="System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported"
+                                    Value="$(DynamicCodeSupport)"
+                                    Exclude="@(RuntimeHostConfigurationOption)"
+                                    Trim="true" />
+    <RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.UseWindowsThreadPool"
+                                    Condition="'$(UseWindowsThreadPool)' != ''"
+                                    Value="$(UseWindowsThreadPool)"
+                                    Exclude="@(RuntimeHostConfigurationOption)"
                                     Trim="true" />
   </ItemGroup>
 
@@ -224,7 +242,11 @@
       <_CsharpcIlcArg Include="@(UnmanagedEntryPointsAssembly->'--generateunmanagedentrypoints:%(Identity)')" />
       <_CsharpcIlcArg Include="@(DirectPInvoke->'--directpinvoke:%(Identity)')" />
       <_CsharpcIlcArg Include="@(DirectPInvokeList->'--directpinvokelist:%(FullPath)')" />
+      <_CsharpcFallbackFeatureSettings Remove="@(_CsharpcFallbackFeatureSettings)" />
+      <_CsharpcFallbackFeatureSettings Include="@(RuntimeHostConfigurationOption)"
+                                       Condition="'@(_TrimmerFeatureSettings)' == '' and '%(RuntimeHostConfigurationOption.Trim)' == 'true'" />
       <_CsharpcIlcArg Include="@(_TrimmerFeatureSettings->'--feature:%(Identity)=%(Value)')" />
+      <_CsharpcIlcArg Include="@(_CsharpcFallbackFeatureSettings->'--feature:%(Identity)=%(Value)')" />
       <_CsharpcIlcArg Include="@(RuntimeHostConfigurationOption->'--runtimeknob:%(Identity)=%(Value)')" />
       <_CsharpcIlcArg Condition="'$(RuntimeIdentifier)' != ''" Include="--runtimeknob:RUNTIME_IDENTIFIER=$(RuntimeIdentifier)" />
       <_CsharpcIlcArg Condition="'$(ServerGarbageCollection)' == 'true'" Include="--runtimeopt:gcServer=1" />
@@ -283,7 +305,7 @@
           Inputs="@(IlcCompileInput);@(IlcReference);@(IlcSatelliteAssembly);@(RdXmlFile);@(TrimmerRootDescriptor);@(_CsharpcIlcSubstitutionFile);$(IlcOrderFile);$(_CsharpcIlcRspFile);$(_CsharpcLinkRspFile);@(_CsharpcExistingNativeLibrary);@(DirectPInvokeList);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
           Outputs="$(_LinkNativeOutputs)"
           DependsOnTargets="$(LinkNativeDependsOn);_CsharpcPrepareLinkRsp"
-          Condition="'$(_CsharpcNativeAotActive)' == 'true' and '$(NativeCompilationDuringPublish)' != 'false'">
+          Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <Message Text="Generating native code (csharpc)" Importance="high" />
 
     <MakeDir Directories="$(NativeIntermediateOutputPath);$([System.IO.Path]::GetDirectoryName('$(_CsharpcResolvedNativeBinary)'))" />
@@ -295,7 +317,7 @@
 
   <Target Name="NativeCompile"
           DependsOnTargets="_CsharpcComputeNativeInputs;LinkNative"
-          Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+          Condition="'$(_CsharpcNativeAotActive)' == 'true' and '$(NativeCompilationDuringPublish)' != 'false'">
     <PropertyGroup Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true'">
       <_CsharpcSymbolExt Condition="'$(OS)' == 'Windows_NT'">$(NativeSymbolExt)</_CsharpcSymbolExt>
       <_CsharpcSymbolExt Condition="'$(OS)' != 'Windows_NT'">$(NativeBinaryExt)$(NativeSymbolExt)</_CsharpcSymbolExt>
@@ -338,9 +360,9 @@
   <Target Name="ComputeLinkedFilesToPublish"
           AfterTargets="NativeCompile"
           DependsOnTargets="NativeCompile"
-          Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
+          Condition="'$(_CsharpcNativeAotActive)' == 'true' and '$(NativeCompilationDuringPublish)' != 'false'" />
 
   <Target Name="CopyNativeBinary"
           AfterTargets="Publish"
-          Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
+          Condition="'$(_CsharpcNativeAotActive)' == 'true' and '$(NativeCompilationDuringPublish)' != 'false'" />
 </Project>
