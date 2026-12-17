@@ -317,15 +317,16 @@ public sealed partial class ModuleCodeGen
         if (SharedGenerics && SharedGenericsInfo.Active && SharedGenericsInfo.CanonicalizeArguments(named) is { } canonical
             && !SymbolEqualityComparer.Default.Equals(canonical, named))
             _nonSpeculativeCanonicalTemplates.Add(canonical);
+        var chainArgs = ChainTypeArguments(named);
         if (SharedGenerics && SharedGenericsInfo.Active)
-            foreach (var arg in named.TypeArguments)
+            foreach (var arg in chainArgs)
                 if (RealType(arg) is INamedTypeSymbol { IsValueType: true, IsGenericType: true } argNamed
                     && !TypeSubstitution.IsOpen(argNamed) && !IsCanonDependent(argNamed))
                     NoteNonSpeculativeTypeInstance(argNamed);
         var def = named.OriginalDefinition;
-        for (var i = 0; i < named.TypeArguments.Length; i++)
+        for (var i = 0; i < chainArgs.Count; i++)
         {
-            var arg = RealType(named.TypeArguments[i]);
+            var arg = RealType(chainArgs[i]);
             if (!arg.IsValueType) continue;
             if (!_nonSpeculativeValueTypeArgs.TryGetValue(def, out var set))
                 _nonSpeculativeValueTypeArgs[def] = set = [];

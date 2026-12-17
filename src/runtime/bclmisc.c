@@ -20,6 +20,7 @@ static const csrt_MethodTable mt_argument_null = { NULL, "System.ArgumentNullExc
 static const csrt_MethodTable mt_range = { NULL, "System.ArgumentOutOfRangeException", 0, 0 };
 static const csrt_MethodTable mt_format = { NULL, "System.FormatException", 0, 0 };
 static const csrt_MethodTable mt_index = { NULL, "System.IndexOutOfRangeException", 0, 0 };
+static const csrt_MethodTable mt_rank = { NULL, "System.RankException", 0, 0 };
 
 static csrt_String* ascii(const char* text) {
     int32_t n = (int32_t)strlen(text);
@@ -48,8 +49,15 @@ static void range_check(csrt_Array* a, int64_t index, int64_t* length) {
         csrt_throw(&mt_argument, ascii("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection."));
 }
 
-void csrt_array_reverse(csrt_Array* a, int64_t index, int64_t length, int64_t elem) {
+static void check_1d_array(csrt_Array* a) {
     need_array(a, "array");
+    if (a && (a->mt->flags & CSRT_MT_MDARRAY))
+        csrt_throw(&mt_rank, ascii("Only single dimension arrays are supported here."));
+}
+
+void csrt_array_reverse(csrt_Array* a, int64_t index, int64_t length, int64_t elem) {
+    check_1d_array(a);
+    if (!a || (a->mt->flags & CSRT_MT_MDARRAY)) return;
     range_check(a, index, &length);
     uint8_t tmp[64];
     uint8_t* base = a->data + index * elem;
@@ -72,7 +80,8 @@ void csrt_array_reverse(csrt_Array* a, int64_t index, int64_t length, int64_t el
 /// Array.Reverse(Array, index, length) on an array whose element type is known only at run time (ICollection.CopyTo(Array, int) of a
 /// framework collection): the element size is in the array type's method table.
 void csrt_array_reverse_untyped(csrt_Array* a, int64_t index, int64_t length) {
-    need_array(a, "array");
+    check_1d_array(a);
+    if (!a || (a->mt->flags & CSRT_MT_MDARRAY)) return;
     csrt_array_reverse(a, index, length, (int64_t)a->mt->reserved);
 }
 

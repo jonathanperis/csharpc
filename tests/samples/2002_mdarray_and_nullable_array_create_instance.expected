@@ -4,3 +4,5 @@
 Node[][] len=3 first=n0
 System.Int32[,] 2x4 99
 123456789 1267650600228229401496703205418 1267650600228229401496703205418
+reverse1=RankException
+reverse2=RankException

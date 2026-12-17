@@ -1432,7 +1432,7 @@ public sealed partial class ModuleCodeGen
         "System.ArgumentOutOfRangeException", "System.InvalidOperationException", "System.ObjectDisposedException",
         "System.NotSupportedException", "System.PlatformNotSupportedException", "System.NotImplementedException", "System.NullReferenceException",
         "System.IndexOutOfRangeException", "System.ArithmeticException", "System.DivideByZeroException",
-        "System.OverflowException", "System.OutOfMemoryException", "System.InvalidCastException", "System.FormatException", "System.ArrayTypeMismatchException",
+        "System.OverflowException", "System.OutOfMemoryException", "System.InvalidCastException", "System.FormatException", "System.ArrayTypeMismatchException", "System.RankException",
         "System.Collections.Generic.KeyNotFoundException", "System.OperationCanceledException",
         "System.Threading.Tasks.TaskCanceledException", "System.AggregateException",
         "System.Threading.ThreadStateException", "System.Threading.SynchronizationLockException",

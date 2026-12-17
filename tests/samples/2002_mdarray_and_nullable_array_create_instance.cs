@@ -49,5 +49,25 @@ class Program
         var big2 = (Int128[,,])Array.CreateInstance(typeof(Int128), new[] { 1, 2, 3 });
         Array.Copy(big, big2, big.Length);
         Console.WriteLine($"{big[0, 0, 0]} {big[0, 1, 2]} {big2[0, 1, 2]}");
+
+        try
+        {
+            Array raw = r;
+            Array.Reverse(raw);
+            Console.WriteLine("reverse1=unexpected");
+        }
+        catch (RankException)
+        {
+            Console.WriteLine("reverse1=RankException");
+        }
+        try
+        {
+            Array.Reverse((Array)r);
+            Console.WriteLine("reverse2=unexpected");
+        }
+        catch (RankException)
+        {
+            Console.WriteLine("reverse2=RankException");
+        }
     }
 }
