@@ -1,0 +1,369 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!--
+    Standalone NativeAOT replacement targets using csharpc in ILC-compatible mode.
+    Implements .NET SDK's PublishAot=true contract directly without importing
+    Microsoft.DotNet.ILCompiler, ILCompiler.Build.Tasks.dll, or Microsoft ilc.
+  -->
+  <PropertyGroup>
+    <_CsharpcNativeAotImported>true</_CsharpcNativeAotImported>
+    <_CsharpcNativeAotActive Condition="'$(_CsharpcNativeAotActive)' == '' and '$(PublishAot)' == 'true' and '$(BuildingFrameworkLibrary)' != 'true'">true</_CsharpcNativeAotActive>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+    <_CsharpcEffectiveRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_CsharpcEffectiveRid>
+    <_CsharpcEffectiveRid Condition="'$(_CsharpcEffectiveRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</_CsharpcEffectiveRid>
+    <_CsharpcHostRid Condition="'$(NETCoreSdkPortableRuntimeIdentifier)' != ''">$(NETCoreSdkPortableRuntimeIdentifier)</_CsharpcHostRid>
+    <_CsharpcHostRid Condition="'$(_CsharpcHostRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_CsharpcHostRid>
+
+    <_originalTargetOS Condition="'$(_CsharpcEffectiveRid)' != '' and $(_CsharpcEffectiveRid.Contains('-'))">$(_CsharpcEffectiveRid.SubString(0, $(_CsharpcEffectiveRid.LastIndexOf('-'))))</_originalTargetOS>
+    <_originalTargetOS Condition="'$(_targetsNonPortableSdkRid)' == 'true' and '$(NETCoreSdkPortableRuntimeIdentifier)' != ''">$(NETCoreSdkPortableRuntimeIdentifier.SubString(0, $(NETCoreSdkPortableRuntimeIdentifier.LastIndexOf('-'))))</_originalTargetOS>
+    <_originalTargetOS Condition="$(_originalTargetOS.StartsWith('win'))">win</_originalTargetOS>
+
+    <_targetArchitecture Condition="'$(_CsharpcEffectiveRid)' != '' and $(_CsharpcEffectiveRid.Contains('-'))">$(_CsharpcEffectiveRid.SubString($([MSBuild]::Add($(_CsharpcEffectiveRid.LastIndexOf('-')), 1))))</_targetArchitecture>
+    <_targetOS>$(_originalTargetOS)</_targetOS>
+    <_targetOS Condition="'$(IlcTargetOS)' != ''">$(IlcTargetOS)</_targetOS>
+    <_linuxToken>linux-</_linuxToken>
+    <_linuxLibcFlavor Condition="$(_targetOS.StartsWith($(_linuxToken)))">$(_targetOS.SubString($(_linuxToken.Length)))</_linuxLibcFlavor>
+    <_linuxLibcFlavor Condition="'$(_targetOS)' == 'android'">bionic</_linuxLibcFlavor>
+    <_targetOS Condition="$(_targetOS.StartsWith($(_linuxToken)))">linux</_targetOS>
+
+    <_targetArchitectureWithAbi>$(_targetArchitecture)</_targetArchitectureWithAbi>
+    <_targetArchitectureWithAbi Condition="'$(_linuxLibcFlavor)' == 'bionic' and '$(_targetArchitecture)' == 'arm'">armel</_targetArchitectureWithAbi>
+
+    <_IsiOSLikePlatform Condition="'$(_targetOS)' == 'maccatalyst' or $(_targetOS.StartsWith('ios')) or $(_targetOS.StartsWith('tvos'))">true</_IsiOSLikePlatform>
+    <_IsApplePlatform Condition="'$(_targetOS)' == 'osx' or '$(_IsiOSLikePlatform)' == 'true'">true</_IsApplePlatform>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+    <StripSymbols Condition="'$(StripSymbols)' == '' and '$(_targetOS)' != 'win'">true</StripSymbols>
+    <NativeLib Condition="'$(OutputType)' == 'Library' and '$(NativeLib)' == '' and '$(IlcMultiModule)' != 'true'">Shared</NativeLib>
+    <NativeIntermediateOutputPath Condition="'$(NativeIntermediateOutputPath)' == ''">$(IntermediateOutputPath)native\</NativeIntermediateOutputPath>
+    <NativeOutputPath Condition="'$(NativeOutputPath)' == ''">$(OutputPath)native\</NativeOutputPath>
+    <NativeCompilationDuringPublish Condition="'$(NativeCompilationDuringPublish)' == ''">true</NativeCompilationDuringPublish>
+    <NativeDebugSymbols Condition="'$(NativeDebugSymbols)' == '' and '$(DebugType)' != 'none' and '$(DebugType)' != ''">true</NativeDebugSymbols>
+    <ErrorOnDuplicatePublishOutputFiles>false</ErrorOnDuplicatePublishOutputFiles>
+    <PublishTrimmed Condition="'$(PublishTrimmed)' == ''">true</PublishTrimmed>
+    <RunILLink Condition="'$(RunILLink)' == ''">false</RunILLink>
+    <IlcTreatWarningsAsErrors Condition="'$(IlcTreatWarningsAsErrors)' == ''">$(TreatWarningsAsErrors)</IlcTreatWarningsAsErrors>
+
+    <EventSourceSupport Condition="'$(EventSourceSupport)' == ''">false</EventSourceSupport>
+    <UseWindowsThreadPool Condition="'$(UseWindowsThreadPool)' == '' and '$(_targetOS)' == 'win'">true</UseWindowsThreadPool>
+    <DynamicCodeSupport Condition="'$(DynamicCodeSupport)' == ''">false</DynamicCodeSupport>
+    <UseSizeOptimizedLinq Condition="'$(UseSizeOptimizedLinq)' == ''">true</UseSizeOptimizedLinq>
+    <EnableAotAnalyzer Condition="'$(SuppressAotAnalysisWarnings)' == 'true' and '$(EnableAotAnalyzer)' == ''">false</EnableAotAnalyzer>
+
+    <NativeObjectExt Condition="'$(_targetOS)' == 'win'">.obj</NativeObjectExt>
+    <NativeObjectExt Condition="'$(_targetOS)' != 'win'">.o</NativeObjectExt>
+    <LibFileExt Condition="'$(_targetOS)' == 'win'">.lib</LibFileExt>
+    <LibFileExt Condition="'$(_targetOS)' != 'win'">.a</LibFileExt>
+    <IlcOutputFileExt Condition="'$(IlcOutputFileExt)' == ''">$(NativeObjectExt)</IlcOutputFileExt>
+
+    <IsNativeExecutable Condition="('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe') and '$(NativeLib)' == ''">true</IsNativeExecutable>
+
+    <NativeBinaryExt Condition="'$(IsNativeExecutable)' == 'true' and '$(_targetOS)' == 'win'">.exe</NativeBinaryExt>
+    <NativeBinaryExt Condition="'$(IsNativeExecutable)' == 'true' and '$(_targetOS)' != 'win'"></NativeBinaryExt>
+    <NativeBinaryExt Condition="'$(IsNativeExecutable)' != 'true' and '$(_targetOS)' == 'win' and '$(NativeLib)' == 'Shared'">.dll</NativeBinaryExt>
+    <NativeBinaryExt Condition="'$(IsNativeExecutable)' != 'true' and '$(_IsApplePlatform)' == 'true' and '$(NativeLib)' == 'Shared'">.dylib</NativeBinaryExt>
+    <NativeBinaryExt Condition="'$(IsNativeExecutable)' != 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and '$(NativeLib)' == 'Shared'">.so</NativeBinaryExt>
+    <NativeBinaryExt Condition="'$(IsNativeExecutable)' != 'true' and '$(_targetOS)' == 'win' and '$(NativeLib)' == 'Static'">.lib</NativeBinaryExt>
+    <NativeBinaryExt Condition="'$(IsNativeExecutable)' != 'true' and '$(_targetOS)' != 'win' and '$(NativeLib)' == 'Static'">.a</NativeBinaryExt>
+
+    <NativeBinaryPrefix Condition="'$(UseNativeLibPrefix)' != 'false' and '$(IsNativeExecutable)' != 'true' and '$(_targetOS)' != 'win'">lib</NativeBinaryPrefix>
+
+    <NativeSymbolExt Condition="'$(NativeSymbolExt)' == '' and '$(_IsApplePlatform)' == 'true'">.dSYM</NativeSymbolExt>
+    <NativeSymbolExt Condition="'$(NativeSymbolExt)' == '' and '$(_targetOS)' == 'win'">.pdb</NativeSymbolExt>
+    <NativeSymbolExt Condition="'$(NativeSymbolExt)' == ''">.dbg</NativeSymbolExt>
+
+    <ExportsFileExt Condition="'$(_targetOS)' == 'win'">.def</ExportsFileExt>
+    <ExportsFileExt Condition="'$(_targetOS)' != 'win'">.exports</ExportsFileExt>
+
+    <NativeObject>$(NativeIntermediateOutputPath)$(TargetName)$(NativeObjectExt)</NativeObject>
+    <NativeBinary>$(NativeOutputPath)$(NativeBinaryPrefix)$(TargetName)$(NativeBinaryExt)</NativeBinary>
+    <NativeImportLibrary Condition="'$(NativeImportLibrary)' == '' and '$(_targetOS)' == 'win' and '$(NativeLib)' == 'Shared'">$(NativeOutputPath)$(NativeBinaryPrefix)$(TargetName)$(LibFileExt)</NativeImportLibrary>
+    <_LinkNativeOutputs>$(NativeBinary)</_LinkNativeOutputs>
+    <_LinkNativeOutputs Condition="'$(_targetOS)' == 'win' and '$(NativeLib)' == 'Shared' and '$(NativeImportLibrary)' != ''">$(NativeBinary);$(NativeImportLibrary)</_LinkNativeOutputs>
+    <NativeExecutableExt Condition="'$(NativeExecutableExt)' == '' and '$(_targetOS)' == 'win'">.exe</NativeExecutableExt>
+    <NativeExecutableExt Condition="'$(NativeExecutableExt)' == ''"></NativeExecutableExt>
+    <IlcExportUnmanagedEntrypoints Condition="'$(IlcExportUnmanagedEntrypoints)' == '' and '$(NativeLib)' == 'Shared'">true</IlcExportUnmanagedEntrypoints>
+    <ExportsFile Condition="'$(ExportsFile)' == '' and '$(BuildingFrameworkLibrary)' != 'true'">$(NativeIntermediateOutputPath)$(TargetName)$(ExportsFileExt)</ExportsFile>
+    <IlcCompileOutput>$(NativeObject)</IlcCompileOutput>
+    <LinkNativeDependsOn Condition="'$(LinkNativeDependsOn)' == ''">IlcCompile</LinkNativeDependsOn>
+    <IlcCompileDependsOn Condition="'$(IlcCompileDependsOn)' == ''">WriteIlcRspFileForCompilation</IlcCompileDependsOn>
+
+    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == '' and Exists('$(MSBuildThisFileDirectory)../../../Csharpc/csharpc.dll')">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../../../Csharpc/csharpc.dll'))</CsharpcCompilerPath>
+    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == '' and Exists('$(MSBuildThisFileDirectory)../tools/csharpc/csharpc.dll')">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../tools/csharpc/csharpc.dll'))</CsharpcCompilerPath>
+    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == '' and Exists('$(MSBuildThisFileDirectory)../../Csharpc/bin/Release/net11.0/csharpc.dll')">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../../Csharpc/bin/Release/net11.0/csharpc.dll'))</CsharpcCompilerPath>
+    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == ''">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../../../Csharpc/csharpc.dll'))</CsharpcCompilerPath>
+
+    <_CsharpcBundledNativeDir Condition="'$(_CsharpcEffectiveRid)' != '' and Exists('$(MSBuildThisFileDirectory)../../../Csharpc/native/$(_CsharpcEffectiveRid)')">$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)../../../Csharpc/native/$(_CsharpcEffectiveRid)'))</_CsharpcBundledNativeDir>
+    <IlcFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' == '' and '$(_CsharpcBundledNativeDir)' != ''">$(_CsharpcBundledNativeDir)</IlcFrameworkNativePath>
+
+    <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == '' and '$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</CsharpcDotnetHost>
+    <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == ''">dotnet</CsharpcDotnetHost>
+
+    <_CsharpcIlcRspFile>$(NativeIntermediateOutputPath)$(TargetName).ilc.rsp</_CsharpcIlcRspFile>
+    <_CsharpcLinkRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.link.rsp</_CsharpcLinkRspFile>
+    <_CsharpcPrepareTrimTarget Condition="'$(ILLinkTargetsPath)' != '' and Exists('$(ILLinkTargetsPath)')">_PrepareTrimConfiguration</_CsharpcPrepareTrimTarget>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+    <RuntimeHostConfigurationOption Include="System.Linq.Expressions.CanEmitObjectArrayDelegate"
+                                    Value="false"
+                                    Exclude="@(RuntimeHostConfigurationOption)"
+                                    Trim="true" />
+    <RuntimeHostConfigurationOption Include="System.Diagnostics.Tracing.EventSource.IsSupported"
+                                    Value="$(EventSourceSupport)"
+                                    Exclude="@(RuntimeHostConfigurationOption)"
+                                    Trim="true" />
+    <RuntimeHostConfigurationOption Include="System.Linq.Enumerable.IsSizeOptimized"
+                                    Value="$(UseSizeOptimizedLinq)"
+                                    Exclude="@(RuntimeHostConfigurationOption)"
+                                    Trim="true" />
+    <RuntimeHostConfigurationOption Include="System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported"
+                                    Value="$(DynamicCodeSupport)"
+                                    Exclude="@(RuntimeHostConfigurationOption)"
+                                    Trim="true" />
+    <RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.UseWindowsThreadPool"
+                                    Condition="'$(UseWindowsThreadPool)' != ''"
+                                    Value="$(UseWindowsThreadPool)"
+                                    Exclude="@(RuntimeHostConfigurationOption)"
+                                    Trim="true" />
+  </ItemGroup>
+
+  <ItemDefinitionGroup Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+    <ManagedBinary>
+      <IlcRspFile>$(_CsharpcIlcRspFile)</IlcRspFile>
+      <IlcOutputFile>$(NativeObject)</IlcOutputFile>
+    </ManagedBinary>
+  </ItemDefinitionGroup>
+
+  <!-- NativeAOT MSBuild compatibility placeholder targets for external BeforeTargets/AfterTargets hooks -->
+  <Target Name="SetupProperties" Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
+  <Target Name="SetupOSSpecificProps" DependsOnTargets="SetupProperties" Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
+
+  <Target Name="_CsharpcValidatePublishAot"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true'"
+          BeforeTargets="WriteIlcRspFileForCompilation;NativeCompile">
+    <Warning Condition="'$(UserRuntimeConfig)' != '' and Exists('$(UserRuntimeConfig)')"
+             Text="The published project has a runtimeconfig.template.json that is not supported by PublishAot. Move the configuration to the project file using RuntimeHostConfigurationOption." />
+    <Warning Condition="'$(SuppressGenerateILCompilerExplicitPackageReferenceWarning)' == '' and '%(PackageReference.Identity)' == 'Microsoft.DotNet.ILCompiler' and '%(PackageReference.IsImplicitlyDefined)' != 'true'"
+             Text="Delete explicit 'Microsoft.DotNet.ILCompiler' package reference in your project file to avoid versioning problems." />
+    <Warning Condition="'$(NativeLib)' != '' and '$(EventSourceSupport)' == 'true' and '$(_SuppressNativeLibEventSourceWarning)' != 'true'"
+             Text="EventSource is not supported or recommended when compiling to a native library. Please go to https://github.com/dotnet/runtime/issues/91762 for more details." />
+
+    <Error Condition="'$(NETCoreSdkVersion)' != '' and $([MSBuild]::VersionLessThan('$(NETCoreSdkVersion)', '6.0.0'))"
+           Text=".NET SDK 6+ is required for native compilation." />
+    <Error Condition="'$(TargetFrameworkVersion)' != '' and $([MSBuild]::VersionLessThan('$(TargetFrameworkVersion)', '6.0'))"
+           Text="For native compilation, the project needs to target .NET 6 or higher." />
+    <Error Condition="'$(RuntimeIdentifier)' == ''"
+           Text="RuntimeIdentifier is required for native compilation. Try running dotnet publish with the -r option value specified." />
+    <Error Condition="'$(GeneratePackageOnBuild)' == 'true'"
+           Text="GeneratePackageOnBuild is not supported for native compilation." />
+    <Error Condition="'$(OutputType)' != 'Library' and '$(NativeLib)' != '' and '$(CustomNativeMain)' != 'true'"
+           Text="NativeLib requires OutputType=Library." />
+    <Error Condition="'$(PublishTrimmed)' == 'false'"
+           Text="PublishTrimmed is implied by native compilation and cannot be disabled." />
+    <Error Condition="'$(DynamicCodeSupport)' == 'true'"
+           Text="DynamicCodeSupport property cannot be set to true with native compilation." />
+    <Error Condition="'$(DisableUnsupportedError)' != 'true' and '$(OS)' == 'Windows_NT' and '$(_targetOS)' != 'win'"
+           Text="Cross-OS native compilation is not supported." />
+    <Error Condition="'$(DisableUnsupportedError)' != 'true' and '$(OS)' != 'Windows_NT' and '$(_targetOS)' == 'win'"
+           Text="Cross-OS native compilation is not supported." />
+    <Error Condition="'$(IlcMultiModule)' == 'true'"
+           Text="IlcMultiModule is not supported by csharpc yet: csharpc compiles closed-world assemblies." />
+    <Error Condition="!Exists('$(CsharpcCompilerPath)')"
+           Text="csharpc compiler not found at '$(CsharpcCompilerPath)'. Set CsharpcCompilerPath." />
+  </Target>
+
+  <Target Name="_CsharpcComputeNativeInputs"
+          DependsOnTargets="Compile;_ComputeAssembliesToPostprocessOnPublish;$(_CsharpcPrepareTrimTarget)"
+          BeforeTargets="ComputeIlcCompileInputs;WriteIlcRspFileForCompilation"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+    <ItemGroup>
+      <_CsharpcIlcManagedInput Remove="@(_CsharpcIlcManagedInput)" />
+      <_CsharpcIlcManagedInput Include="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.PostprocessAssembly)' == 'true'" />
+
+      <_CsharpcPrimaryAssembly Remove="@(_CsharpcPrimaryAssembly)" />
+      <_CsharpcPrimaryAssembly Include="$(IntermediateOutputPath)$(TargetFileName)" Condition="Exists('$(IntermediateOutputPath)$(TargetFileName)')" />
+      <_CsharpcPrimaryAssembly Include="@(IntermediateAssembly)" Condition="'@(_CsharpcPrimaryAssembly)' == ''" />
+      <IlcCompileInput Include="@(_CsharpcPrimaryAssembly)" Exclude="@(IlcCompileInput)" />
+
+      <_CsharpcPrimaryFileName Remove="@(_CsharpcPrimaryFileName)" />
+      <_CsharpcPrimaryFileName Include="@(_CsharpcPrimaryAssembly->'%(Filename)%(Extension)')" />
+
+      <IlcReference Include="@(_CsharpcIlcManagedInput)" Exclude="@(IlcReference)" Condition="'%(Filename)%(Extension)' != '@(_CsharpcPrimaryFileName)'" />
+
+      <IlcSatelliteAssembly Include="@(ResolvedFileToPublish)" Exclude="@(IlcSatelliteAssembly)" Condition="'%(ResolvedFileToPublish.AssetType)' == 'resources'" />
+      <IlcSatelliteAssembly Include="@(IntermediateSatelliteAssembliesWithTargetPath)" Exclude="@(IlcSatelliteAssembly)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="ComputeIlcCompileInputs"
+          DependsOnTargets="_CsharpcComputeNativeInputs"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
+
+  <Target Name="WriteIlcRspFileForCompilation"
+          DependsOnTargets="SetupProperties;SetupOSSpecificProps;ComputeIlcCompileInputs;_CsharpcValidatePublishAot"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+    <PropertyGroup>
+      <_CsharpcResolvedNativeBinary>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(NativeBinary)'))</_CsharpcResolvedNativeBinary>
+      <_CsharpcResolvedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != '' and Exists('$(IlcFrameworkNativePath)')">$([MSBuild]::NormalizePath('$(IlcFrameworkNativePath)'))</_CsharpcResolvedFrameworkNativePath>
+      <_CsharpcUseG0 Condition="'$(StripSymbols)' == 'true' and ('$(_IsApplePlatform)' != 'true' or '$(CopyOutputSymbolsToPublishDirectory)' != 'true')">true</_CsharpcUseG0>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <_CsharpcRootedAssemblies Remove="@(_CsharpcRootedAssemblies)" />
+      <_CsharpcRootedAssemblies Include="@(TrimmerRootAssembly)" Condition="'%(TrimmerRootAssembly.RootMode)' != 'EntryPoint'" />
+
+      <_CsharpcIlcArg Remove="@(_CsharpcIlcArg)" />
+      <_CsharpcIlcArg Include="@(IlcCompileInput->'%(FullPath)')" />
+      <_CsharpcIlcArg Include="-o:$(_CsharpcResolvedNativeBinary)" />
+      <_CsharpcIlcArg Include="--emit:exe" />
+      <_CsharpcIlcArg Include="@(IlcReference->'-r:%(FullPath)')" />
+      <_CsharpcIlcArg Include="@(IlcSatelliteAssembly->'--satellite:%(FullPath)')" />
+      <_CsharpcIlcArg Condition="'$(_targetOS)' != ''" Include="--targetos:$(_targetOS)" />
+      <_CsharpcIlcArg Condition="'$(_targetArchitectureWithAbi)' != ''" Include="--targetarch:$(_targetArchitectureWithAbi)" />
+      <_CsharpcIlcArg Condition="'$(Optimize)' == 'true'" Include="-O" />
+      <_CsharpcIlcArg Condition="'$(NativeDebugSymbols)' == 'true' and '$(_CsharpcUseG0)' != 'true'" Include="-g" />
+      <_CsharpcIlcArg Condition="'$(IlcDwarfVersion)' == '5' and '$(_CsharpcUseG0)' != 'true'" Include="--gdwarf-5" />
+      <_CsharpcIlcArg Condition="'$(_CsharpcUseG0)' == 'true'" Include="-g0" />
+      <_CsharpcIlcArg Condition="'$(StripSymbols)' == 'true'" Include="--strip" />
+      <_CsharpcIlcArg Condition="'$(StripSymbols)' == 'false'" Include="--no-strip" />
+      <_CsharpcIlcArg Include="@(RdXmlFile->'--rdxml:%(FullPath)')" />
+      <_CsharpcIlcArg Include="@(TrimmerRootDescriptor->'--descriptor:%(FullPath)')" />
+      <_CsharpcIlcArg Include="@(_CsharpcRootedAssemblies->'--root:%(Identity)')" />
+      <_CsharpcIlcArg Condition="'$(TrimmerDefaultAction)' == 'copyused' or '$(TrimmerDefaultAction)' == 'copy' or '$(TrimMode)' == 'partial'" Include="--defaultrooting" />
+      <_CsharpcIlcArg Condition="'$(NativeLib)' == 'Static'" Include="--nativelib:static" />
+      <_CsharpcIlcArg Condition="'$(NativeLib)' == 'Shared'" Include="--nativelib:shared" />
+      <_CsharpcIlcArg Condition="'$(CustomNativeMain)' == 'true'" Include="--splitinit" />
+      <_CsharpcIlcArg Condition="'$(NativeLib)' == 'Shared' and '$(CustomNativeMain)' == 'true'" Include="--export-dynamic-symbol:__managed__Main" />
+      <_CsharpcIlcArg Condition="'$(ExportsFile)' != ''" Include="--exportsfile:$(ExportsFile)" />
+      <_CsharpcIlcArg Condition="'$(IlcExportUnmanagedEntrypoints)' == 'true'" Include="--export-unmanaged-entrypoints" />
+      <_CsharpcIlcArg Include="@(UnmanagedEntryPointsAssembly->'--generateunmanagedentrypoints:%(Identity)')" />
+      <_CsharpcIlcArg Include="@(DirectPInvoke->'--directpinvoke:%(Identity)')" />
+      <_CsharpcIlcArg Include="@(DirectPInvokeList->'--directpinvokelist:%(FullPath)')" />
+      <_CsharpcFallbackFeatureSettings Remove="@(_CsharpcFallbackFeatureSettings)" />
+      <_CsharpcFallbackFeatureSettings Include="@(RuntimeHostConfigurationOption)"
+                                       Condition="'@(_TrimmerFeatureSettings)' == '' and '%(RuntimeHostConfigurationOption.Trim)' == 'true'" />
+      <_CsharpcIlcArg Include="@(_TrimmerFeatureSettings->'--feature:%(Identity)=%(Value)')" />
+      <_CsharpcIlcArg Include="@(_CsharpcFallbackFeatureSettings->'--feature:%(Identity)=%(Value)')" />
+      <_CsharpcIlcArg Include="@(RuntimeHostConfigurationOption->'--runtimeknob:%(Identity)=%(Value)')" />
+      <_CsharpcIlcArg Condition="'$(RuntimeIdentifier)' != ''" Include="--runtimeknob:RUNTIME_IDENTIFIER=$(RuntimeIdentifier)" />
+      <_CsharpcIlcArg Condition="'$(ServerGarbageCollection)' == 'true'" Include="--runtimeopt:gcServer=1" />
+      <_CsharpcIlcArg Condition="'$(IlcGenerateCompleteTypeMetadata)' == 'true'" Include="--completetypemetadata" />
+      <_CsharpcIlcArg Condition="'$(StackTraceSupport)' == 'false'" Include="--nostacktracedata" />
+      <_CsharpcIlcArg Condition="'$(StackTraceSupport)' != 'false' and '$(StackTraceLineNumberSupport)' != 'true'" Include="--stacktracedata:frames" />
+      <_CsharpcIlcArg Condition="'$(StackTraceSupport)' != 'false' and '$(StackTraceLineNumberSupport)' == 'true'" Include="--stacktracedata:lines" />
+      <_CsharpcIlcArg Condition="'$(Optimize)' == 'true' and '$(OptimizationPreference)' == 'Size'" Include="--Os" />
+      <_CsharpcIlcArg Condition="'$(Optimize)' == 'true' and '$(OptimizationPreference)' == 'Speed'" Include="--Ot" />
+      <_CsharpcIlcArg Condition="'$(IlcInstructionSet)' != ''" Include="--instruction-set:$(IlcInstructionSet)" />
+      <_CsharpcIlcArg Condition="'$(IlcTrimMetadata)' == 'false'" Include="--reflectiondata:all" />
+      <_CsharpcIlcArg Condition="'$(IlcOrderFile)' != ''" Include="--order:$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IlcOrderFile)'))" />
+      <_CsharpcIlcArg Condition="'$(TypeMapEntryAssembly)' != ''" Include="--typemap-entry-assembly:$(TypeMapEntryAssembly)" />
+      <_CsharpcIlcArg Condition="'$(_CsharpcResolvedFrameworkNativePath)' != ''" Include="--framework-native-path:$(_CsharpcResolvedFrameworkNativePath)" />
+      <_CsharpcIlcArg Condition="'$(DebuggerSupport)' != 'true'" Include="--feature:System.Diagnostics.Debugger.IsSupported=false" />
+      <_CsharpcIlcArg Include="@(IlcArg)" />
+    </ItemGroup>
+
+    <MakeDir Directories="$(NativeIntermediateOutputPath)" />
+    <WriteLinesToFile File="$(_CsharpcIlcRspFile)" Lines="@(_CsharpcIlcArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+
+  <Target Name="IlcCompile"
+          DependsOnTargets="$(IlcCompileDependsOn)"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
+
+  <Target Name="_CsharpcPrepareLinkRsp"
+          DependsOnTargets="$(LinkNativeDependsOn)"
+          BeforeTargets="LinkNative"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+    <PropertyGroup>
+      <_CsharpcResolvedNativeBinary Condition="'$(_CsharpcResolvedNativeBinary)' == ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(NativeBinary)'))</_CsharpcResolvedNativeBinary>
+    </PropertyGroup>
+    <ItemGroup>
+      <_CsharpcLinkArg Remove="@(_CsharpcLinkArg)" />
+      <_CsharpcLinkArg Include="# csharpc link inputs" />
+      <_CsharpcLinkArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $(CsharpcArgs)" />
+      <_CsharpcExistingNativeLibrary Remove="@(_CsharpcExistingNativeLibrary)" />
+      <_CsharpcExistingNativeLibrary Include="@(NativeLibrary)" Condition="'%(NativeLibrary.Identity)' != '' and Exists('%(NativeLibrary.FullPath)')" />
+      <_CsharpcSubArg Remove="@(_CsharpcSubArg)" />
+      <_CsharpcSubArg Include="@(IlcArg)" Condition="$([System.String]::Copy('%(Identity)').StartsWith('--substitution:'))" />
+      <_CsharpcSubPath Remove="@(_CsharpcSubPath)" />
+      <_CsharpcSubPath Include="@(_CsharpcSubArg->Replace('--substitution:', ''))" />
+      <_CsharpcIlcSubstitutionFile Remove="@(_CsharpcIlcSubstitutionFile)" />
+      <_CsharpcIlcSubstitutionFile Include="@(_CsharpcSubPath)" Condition="'%(_CsharpcSubPath.Identity)' != '' and Exists('%(_CsharpcSubPath.FullPath)')" />
+      <_CsharpcLinkArg Include="@(NativeLibrary->'--native-library:%(FullPath)')" Condition="'%(NativeLibrary.Identity)' != '' and Exists('%(NativeLibrary.FullPath)')" />
+      <_CsharpcLinkArg Include="@(NativeLibrary->'--native-library:%(Identity)')" Condition="'%(NativeLibrary.Identity)' != '' and !Exists('%(NativeLibrary.FullPath)')" />
+      <_CsharpcLinkArg Include="@(NativeSystemLibrary->'--native-system-library:%(Identity)')" />
+      <_CsharpcLinkArg Include="@(LinkerArg->'--linker-arg:%(Identity)')" />
+    </ItemGroup>
+    <MakeDir Directories="$(NativeIntermediateOutputPath)" />
+    <WriteLinesToFile File="$(_CsharpcLinkRspFile)" Lines="@(_CsharpcLinkArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+
+  <Target Name="LinkNative"
+          Inputs="@(IlcCompileInput);@(IlcReference);@(IlcSatelliteAssembly);@(RdXmlFile);@(TrimmerRootDescriptor);@(_CsharpcIlcSubstitutionFile);$(IlcOrderFile);$(_CsharpcIlcRspFile);$(_CsharpcLinkRspFile);@(_CsharpcExistingNativeLibrary);@(DirectPInvokeList);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
+          Outputs="$(_LinkNativeOutputs)"
+          DependsOnTargets="$(LinkNativeDependsOn);_CsharpcPrepareLinkRsp"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+    <Message Text="Generating native code (csharpc)" Importance="high" />
+
+    <MakeDir Directories="$(NativeIntermediateOutputPath);$([System.IO.Path]::GetDirectoryName('$(_CsharpcResolvedNativeBinary)'))" />
+
+    <Exec Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; --ilc @&quot;$(_CsharpcIlcRspFile)&quot; @&quot;$(_CsharpcLinkRspFile)&quot; $(CsharpcArgs)" />
+
+    <Exec Command="chmod 644 &quot;$(NativeBinary)&quot;" Condition="'$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />
+  </Target>
+
+  <Target Name="NativeCompile"
+          DependsOnTargets="_CsharpcComputeNativeInputs;LinkNative"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true' and '$(NativeCompilationDuringPublish)' != 'false'">
+    <PropertyGroup Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true'">
+      <_CsharpcSymbolExt Condition="'$(OS)' == 'Windows_NT'">$(NativeSymbolExt)</_CsharpcSymbolExt>
+      <_CsharpcSymbolExt Condition="'$(OS)' != 'Windows_NT'">$(NativeBinaryExt)$(NativeSymbolExt)</_CsharpcSymbolExt>
+      <_CsharpcSymbolSourcePath>$(NativeOutputPath)$(NativeBinaryPrefix)$(TargetName)$(_CsharpcSymbolExt)</_CsharpcSymbolSourcePath>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(_CsharpcIlcManagedInput)" />
+      <ResolvedFileToPublish Remove="@(RuntimePackAsset)" />
+      <ResolvedFileToPublish Remove="@(_DebugSymbolsIntermediatePath)" />
+      <ResolvedFileToPublish Remove="@(IlcSatelliteAssembly)" />
+      <ResolvedFileToPublish Remove="@(_CsharpcIlcManagedInput->'%(RootDir)%(Directory)%(Filename).pdb')" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.AssetType)' == 'apphost'" />
+
+      <ResolvedFileToPublish Include="$(NativeBinary)"
+                             Condition="'$(NativeBinary)' != '' and Exists('$(NativeBinary)')">
+        <RelativePath>$(NativeBinaryPrefix)$(TargetName)$(NativeBinaryExt)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="$(NativeImportLibrary)"
+                             Condition="'$(NativeImportLibrary)' != '' and Exists('$(NativeImportLibrary)')">
+        <RelativePath>$(NativeBinaryPrefix)$(TargetName)$(LibFileExt)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="$(_CsharpcSymbolSourcePath)"
+                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' != '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')">
+        <RelativePath>$(NativeBinaryPrefix)$(TargetName)$(_CsharpcSymbolExt)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+      <_CsharpcSymbolRecursivePath Remove="@(_CsharpcSymbolRecursivePath)" />
+      <_CsharpcSymbolRecursivePath Include="$(_CsharpcSymbolSourcePath)/**/*"
+                                   Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')" />
+      <ResolvedFileToPublish Include="@(_CsharpcSymbolRecursivePath)"
+                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')">
+        <RelativePath>$(NativeBinaryPrefix)$(TargetName)$(_CsharpcSymbolExt)/%(RecursiveDir)%(Filename)%(Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
+  <Target Name="ComputeLinkedFilesToPublish"
+          AfterTargets="NativeCompile"
+          DependsOnTargets="NativeCompile"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true' and '$(NativeCompilationDuringPublish)' != 'false'" />
+
+  <Target Name="CopyNativeBinary"
+          AfterTargets="Publish"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true' and '$(NativeCompilationDuringPublish)' != 'false'" />
+</Project>

@@ -19,7 +19,7 @@
 | M5 Binary pkgs & IL input | done | `csharpc app.dll` / `--via-il` pass full suite; `-g` PDBs, `calli`, RID assets; `#168` diagnostic boundaries |
 | <a id="m6--bootstrapping"></a>M6 Bootstrapping | done | Hosts Roslyn (`IlRoslynHostApp`); self-compiles at `-O0` (`4:25 / 11.64 GB`) and `-O2` (`14:49 / 11.80 GB`, `3.09x` speedup); nightly native suite green |
 | M7 TechEmpower (CLI) | done | Signed off 2026-12-16 on `main` `5f9b4bb4` (run `49681026139`, 14/14 jobs green): **212 better, 224 ties, 20 worse** of 456 vs NativeAOT (**95.6 %**), `0` errors across `37/37` levels |
-| M8 The dotnet fork | in progress | Active milestone: place csharpc behind `dotnet publish -p:PublishAot=true`; `Csharpc.PublishAot.targets` (`#921`), cross-platform `NativeLib`/`CustomNativeMain` (`#922`), CI `PublishAot` + TechEmpower smoke (`#927`), and `tools/m8-aot-suite/` (`#928`) landed on `main` |
+| M8 The dotnet fork | in progress | Active milestone: place csharpc behind `dotnet publish -p:PublishAot=true`; `Csharpc.PublishAot.targets` (`#921`), cross-platform `NativeLib`/`CustomNativeMain` (`#922`), CI `PublishAot` + TechEmpower smoke (`#927`), `tools/m8-aot-suite/` (`#928`), and zero-ILCompiler `tools/dotnet-fork/` SDK + `Csharpc.NativeAot.targets` (`25/25` `SmokeTests`) |
 | M9 Finish line | next | Repeat M7 TechEmpower win through `dotnet publish -p:PublishAot=true` on the M8 fork |
 
 ## Capability matrix
@@ -80,8 +80,13 @@ levels (**456 metrics**), verified byte-identically via `tfb_verify.py` (`pg_sta
   `UseCsharpcPublishAot=true` through `csharpc --ilc` (`#921`, see [08-drop-in.md](08-drop-in.md));
   cross-platform `NativeLib` (`Shared`/`Static`) on Linux/macOS/Windows and `CustomNativeMain` (`--splitinit`)
   on Windows (`#922`); CI gating of `tests/publish-aot.sh` across Linux/macOS/Windows plus TechEmpower
-  `Platform.csproj` `PublishAot` smoke test (`#927`); and the `tools/m8-aot-suite/` `dotnet/runtime`
-  `v11.0.0` NativeAOT `SmokeTests` parity harness plus initial compiler/corelib fixes (`#928`).
+  `Platform.csproj` `PublishAot` smoke test (`#927`); the `tools/m8-aot-suite/` `dotnet/runtime`
+  `v11.0.0` NativeAOT `SmokeTests` parity harness plus compiler/corelib fixes reaching `25/25` parity (`#928`);
+  and the zero-ILCompiler fork SDK builder (`tools/dotnet-fork/build-sdk.sh`, `patch-sdk.py`) + standalone
+  [`Csharpc.NativeAot.targets`](../src/Csharpc.Sdk/build/Csharpc.NativeAot.targets) + CI-gated
+  `tests/dotnet-fork.sh`, which runs plain `dotnet publish -p:PublishAot=true` with zero `*ilcompiler*`/`*nativeaot*`
+  NuGet downloads and passes `25/25` `SmokeTests` (median `388 KiB` vs NativeAOT `1,774 KiB`, `12.5 s` vs `8.6 s`
+  publish) as well as TechEmpower `Platform.csproj` (`#963`).
 - **Acceptance gate:** Remove `ILCompiler` from the fork, build the fork, and pass dotnet/runtime
   NativeAOT runtime tests, libraries NativeAOT tests, and SDK `PublishAot` suites (excluding only
   ILCompiler-internal tests). Until then, `Csharpc.Sdk` tracks NativeAOT property names.

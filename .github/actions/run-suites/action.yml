@@ -113,6 +113,12 @@ runs:
       shell: bash
       run: tests/publish-aot.sh
 
+    # Patched .NET 11 fork SDK with ILCompiler removed and csharpc wired behind `PublishAot=true` (#963).
+    - name: Fork PublishAot integration
+      if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
+      shell: bash
+      run: tests/dotnet-fork.sh
+
     # Root discovery under pressure: a collection at every allocation (CSRT_GC_STRESS=1). Without the
     # compiler's stack spill slots this sample prints wrong totals.
     - name: GC stress
