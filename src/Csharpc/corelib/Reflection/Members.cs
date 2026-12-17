@@ -39,6 +39,7 @@ namespace CsharpcCoreLib
         public override MethodBase BindToMethod(BindingFlags bindingAttr, MethodBase[] match, ref object[] args, ParameterModifier[] modifiers, CultureInfo culture, string[] names, out object state)
         {
             if (match == null || match.Length == 0) throw new ArgumentException("Array may not be empty.", "match");
+            if (names != null && names.Length > 0) throw NotSupported("BindToMethod with named arguments");
             state = null;
             int argCount = args == null ? 0 : args.Length;
             MethodBase best = null;
@@ -77,7 +78,7 @@ namespace CsharpcCoreLib
                     {
                         score += 2;
                     }
-                    else if (!isByRef && ReflectionRuntime.TryWidenPrimitive(target, val, out _))
+                    else if (!isByRef && !target.IsEnum && ReflectionRuntime.TryWidenPrimitive(target, val, out _))
                     {
                         score += 1;
                     }
@@ -1264,11 +1265,30 @@ namespace CsharpcCoreLib
         internal static MethodInfo[] GetMethods(Type type, BindingFlags flags)
         {
             byte* info = InfoOf(type, "methods");
+            bool includeArrayAccessors = type.IsArray && (flags & BindingFlags.Public) != 0 && (flags & BindingFlags.Instance) != 0;
+            if (info == null && includeArrayAccessors)
+            {
+                var synthList = new List<MethodInfo>(3);
+                synthList.Add(GetOrCreateSyntheticArrayAccessor(type, 0));
+                synthList.Add(GetOrCreateSyntheticArrayAccessor(type, 1));
+                synthList.Add(GetOrCreateSyntheticArrayAccessor(type, 2));
+                if ((flags & BindingFlags.DeclaredOnly) == 0)
+                {
+                    try
+                    {
+                        foreach (var inherited in GetMethods(typeof(Array), flags & ~BindingFlags.DeclaredOnly))
+                            synthList.Add(inherited);
+                    }
+                    catch (NotSupportedException) { }
+                }
+                return synthList.ToArray();
+            }
             if (!RequireDescribed(info, type, flags, 4, 8, "methods")) return new MethodInfo[0];
             var list = new List<MethodInfo>();
             byte* records = ReflectionRecords.InfoMethods(info);
             int count = ReflectionRecords.InfoMethodCount(info);
             bool declaredOnly = (flags & BindingFlags.DeclaredOnly) != 0;
+            bool hasGet = false, hasSet = false, hasAddress = false;
             for (int i = 0; i < count; i++)
             {
                 byte* record = records + i * ReflectionRecords.MethodSize;
@@ -1276,7 +1296,26 @@ namespace CsharpcCoreLib
                 if (!Matches(attributes, flags)) continue;
                 bool inherited = ReflectionRecords.MethodDeclaring(record) != CoreIntrinsics.csrt_type_handle(type);
                 if (inherited && (declaredOnly || ((attributes & MethodAttributes.Static) != 0 && (flags & BindingFlags.FlattenHierarchy) == 0))) continue;
-                list.Add((MethodInfo)Member(record, false));
+                MethodInfo m = (MethodInfo)Member(record, false);
+                if (includeArrayAccessors && !inherited && ReflectionRecords.MethodInvoke(record) == 0)
+                {
+                    if (m.Name == "Get") { m = GetOrCreateSyntheticArrayAccessor(type, 0); hasGet = true; }
+                    else if (m.Name == "Set") { m = GetOrCreateSyntheticArrayAccessor(type, 1); hasSet = true; }
+                    else if (m.Name == "Address") { m = GetOrCreateSyntheticArrayAccessor(type, 2); hasAddress = true; }
+                }
+                else if (includeArrayAccessors && !inherited)
+                {
+                    if (m.Name == "Get") hasGet = true;
+                    else if (m.Name == "Set") hasSet = true;
+                    else if (m.Name == "Address") hasAddress = true;
+                }
+                list.Add(m);
+            }
+            if (includeArrayAccessors)
+            {
+                if (!hasGet) list.Add(GetOrCreateSyntheticArrayAccessor(type, 0));
+                if (!hasSet) list.Add(GetOrCreateSyntheticArrayAccessor(type, 1));
+                if (!hasAddress) list.Add(GetOrCreateSyntheticArrayAccessor(type, 2));
             }
             return list.ToArray();
         }
@@ -1404,6 +1443,17 @@ namespace CsharpcCoreLib
 
         private static Dictionary<(Type, int), MethodInfo> s_arrayAccessors;
 
+        private static MethodInfo GetOrCreateSyntheticArrayAccessor(Type type, int kind)
+        {
+            var cache = s_arrayAccessors ??= new Dictionary<(Type, int), MethodInfo>();
+            lock (cache)
+            {
+                if (!cache.TryGetValue((type, kind), out var method))
+                    cache[(type, kind)] = method = new ArrayAccessorMethodInfo(type, kind);
+                return method;
+            }
+        }
+
         private static MethodInfo TryGetSyntheticArrayAccessor(Type type, string name, BindingFlags flags, Type[] types)
         {
             if (!type.IsArray) return null;
@@ -1413,13 +1463,7 @@ namespace CsharpcCoreLib
                 : string.Equals(name, "Set", cmp) ? 1
                 : string.Equals(name, "Address", cmp) ? 2 : -1;
             if (kind < 0) return null;
-            var cache = s_arrayAccessors ??= new Dictionary<(Type, int), MethodInfo>();
-            MethodInfo method;
-            lock (cache)
-            {
-                if (!cache.TryGetValue((type, kind), out method))
-                    cache[(type, kind)] = method = new ArrayAccessorMethodInfo(type, kind);
-            }
+            MethodInfo method = GetOrCreateSyntheticArrayAccessor(type, kind);
             if (types != null && !SameParameterTypes(((ArrayAccessorMethodInfo)method).ParametersNoCopy, types))
                 return null;
             return method;
@@ -1449,7 +1493,13 @@ namespace CsharpcCoreLib
             if (TryGetSyntheticArrayAccessor(type, name, flags, types) is { } arrAccessor) return arrAccessor;
             if (TryGetKeptOperator(type, name, flags, types, out var op)) return op;
             foreach (var m in GetMethods(type, flags))
-                if (string.Equals(m.Name, name, (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) && SameParameterTypes(((RuntimeMethodInfoImpl)(object)m).ParametersNoCopy, types)) return m;
+            {
+                if (!string.Equals(m.Name, name, (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
+                ParameterInfo[] ps = m is RuntimeMethodInfoImpl rmi ? rmi.ParametersNoCopy
+                    : m is ArrayAccessorMethodInfo aai ? aai.ParametersNoCopy
+                    : m.GetParameters();
+                if (SameParameterTypes(ps, types)) return m;
+            }
             return null;
         }
 

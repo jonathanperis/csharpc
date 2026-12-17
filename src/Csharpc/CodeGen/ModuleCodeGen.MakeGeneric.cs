@@ -551,10 +551,9 @@ public sealed partial class ModuleCodeGen
         {
             for (INamedTypeSymbol? cur = named; cur is not null; cur = cur.ContainingType)
             {
-                if (!cur.IsAnonymousType && cur.MetadataName.StartsWith("<", StringComparison.Ordinal)) return false;
+                if (!cur.IsAnonymousType && !cur.IsFileLocal && cur.MetadataName.StartsWith("<", StringComparison.Ordinal)) return false;
                 if (cur.IsValueType && cur.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices") return false;
             }
-            if (named.IsValueType && IsPointerLibraryStruct(named)) return false;
         }
         return true;
     }

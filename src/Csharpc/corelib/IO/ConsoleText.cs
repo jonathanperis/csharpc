@@ -90,8 +90,8 @@ namespace CsharpcCoreLib
         [DllImport("__Internal")] private static extern void csrt_console_set_err_hook(delegate* unmanaged<byte*, nuint, void> hook);
         [DllImport("__Internal")] private static extern void csrt_console_set_in_hooks(delegate* unmanaged<nint> readLine, delegate* unmanaged<int> readChar);
 
-        private static TextWriter s_out, s_error;
-        private static TextReader s_in;
+        private static TextWriter s_out, s_error, s_defaultOut, s_defaultError;
+        private static TextReader s_in, s_defaultIn;
 
         [UnmanagedCallersOnly]
         private static void RedirectOut(byte* data, nuint length)
@@ -122,29 +122,36 @@ namespace CsharpcCoreLib
             return r == null ? -1 : r.Read();
         }
 
-        public static TextWriter Out => s_out ??= (TextWriter)(object)new ConsoleOutWriter();
-        public static TextWriter Error => s_error ??= (TextWriter)(object)new ConsoleErrorWriter();
-        public static TextReader In => s_in ??= (TextReader)(object)new ConsoleInReader();
+        private static TextWriter DefaultOut => s_defaultOut ??= TextWriter.Synchronized((TextWriter)(object)new ConsoleOutWriter());
+        private static TextWriter DefaultError => s_defaultError ??= TextWriter.Synchronized((TextWriter)(object)new ConsoleErrorWriter());
+        private static TextReader DefaultIn => s_defaultIn ??= TextReader.Synchronized((TextReader)(object)new ConsoleInReader());
+
+        public static TextWriter Out => s_out ??= DefaultOut;
+        public static TextWriter Error => s_error ??= DefaultError;
+        public static TextReader In => s_in ??= DefaultIn;
 
         public static void SetOut(TextWriter newOut)
         {
             ArgumentNullException.ThrowIfNull(newOut);
-            s_out = newOut;
-            csrt_console_set_out_hook(newOut is ConsoleOutWriter ? null : &RedirectOut);
+            bool isDefault = newOut is ConsoleOutWriter || (s_defaultOut != null && ReferenceEquals(newOut, s_defaultOut));
+            s_out = isDefault ? DefaultOut : TextWriter.Synchronized(newOut);
+            csrt_console_set_out_hook(isDefault ? null : &RedirectOut);
         }
 
         public static void SetError(TextWriter newError)
         {
             ArgumentNullException.ThrowIfNull(newError);
-            s_error = newError;
-            csrt_console_set_err_hook(newError is ConsoleErrorWriter ? null : &RedirectErr);
+            bool isDefault = newError is ConsoleErrorWriter || (s_defaultError != null && ReferenceEquals(newError, s_defaultError));
+            s_error = isDefault ? DefaultError : TextWriter.Synchronized(newError);
+            csrt_console_set_err_hook(isDefault ? null : &RedirectErr);
         }
 
         public static void SetIn(TextReader newIn)
         {
             ArgumentNullException.ThrowIfNull(newIn);
-            s_in = newIn;
-            if (newIn is ConsoleInReader) csrt_console_set_in_hooks(null, null);
+            bool isDefault = newIn is ConsoleInReader || (s_defaultIn != null && ReferenceEquals(newIn, s_defaultIn));
+            s_in = isDefault ? DefaultIn : TextReader.Synchronized(newIn);
+            if (isDefault) csrt_console_set_in_hooks(null, null);
             else csrt_console_set_in_hooks(&RedirectReadLine, &RedirectReadChar);
         }
         public static Stream OpenStandardOutput() => new FileStream("/dev/stdout", FileMode.Append, FileAccess.Write);

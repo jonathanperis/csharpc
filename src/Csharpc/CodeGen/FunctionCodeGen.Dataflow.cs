@@ -56,10 +56,17 @@ public sealed partial class FunctionCodeGen
             case IInvocationOperation { TargetMethod: { Name: "GetType", Parameters.IsEmpty: true, ContainingType.SpecialType: SpecialType.System_Object }, Instance: { } getTypeInst }:
             {
                 while (getTypeInst is IConversionOperation { Operand: { } convInner }) getTypeInst = convInner;
-                if (TypeOf(getTypeInst) is { } staticType && S(staticType) is { IsSealed: true } sealedType
-                    && sealedType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum)
-                    && !TypeSubstitution.IsOpen(sealedType) && !_m.IsCanonDependent(sealedType))
-                    return [sealedType];
+                if (TypeOf(getTypeInst) is { } staticType)
+                {
+                    var resolved = S(staticType);
+                    // Boxing a Nullable<T> yields its underlying T (or null), never Nullable<T>.
+                    if (resolved is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+                        resolved = nullable.TypeArguments[0];
+                    if (resolved is { IsSealed: true } sealedType
+                        && sealedType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum)
+                        && !TypeSubstitution.IsOpen(sealedType) && !_m.IsCanonDependent(sealedType))
+                        return [sealedType];
+                }
                 return [];
             }
             case IInvocationOperation { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: { } viaInfo }] }:
@@ -352,12 +359,18 @@ public sealed partial class FunctionCodeGen
             && receiver is { } gtRec)
         {
             var rawType = gtRec.Unboxed?.Type ?? gtRec.Type;
-            if (rawType is not null && S(rawType) is { IsSealed: true } sealedType
-                && sealedType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum)
-                && !TypeSubstitution.IsOpen(sealedType) && !_m.IsCanonDependent(sealedType))
+            if (rawType is not null)
             {
-                resultSymbol = sealedType;
-                return;
+                var resolved = S(rawType);
+                if (resolved is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+                    resolved = nullable.TypeArguments[0];
+                if (resolved is { IsSealed: true } sealedType
+                    && sealedType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum)
+                    && !TypeSubstitution.IsOpen(sealedType) && !_m.IsCanonDependent(sealedType))
+                {
+                    resultSymbol = sealedType;
+                    return;
+                }
             }
         }
         if (method is { Name: "GetTypeInfo", ContainingType.Name: "IntrospectionExtensions" } && args.Length == 1)
