@@ -1277,8 +1277,12 @@ namespace CsharpcCoreLib
                 {
                     try
                     {
-                        foreach (var inherited in GetMethods(typeof(Array), flags & ~BindingFlags.DeclaredOnly))
-                            synthList.Add(inherited);
+                        BindingFlags inheritedFlags = flags & ~BindingFlags.DeclaredOnly;
+                        if ((flags & BindingFlags.FlattenHierarchy) == 0) inheritedFlags &= ~BindingFlags.Static;
+                        foreach (var inherited in GetMethods(typeof(Array), inheritedFlags))
+                        {
+                            if (!inherited.IsPrivate) synthList.Add(inherited);
+                        }
                     }
                     catch (NotSupportedException) { }
                 }
