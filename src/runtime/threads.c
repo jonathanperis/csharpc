@@ -1763,28 +1763,32 @@ static int32_t wasi_event_wait(csrt_Event* e, int32_t ms, const int32_t* source)
 /// 0 timeout, 2 source canceled, -1 interrupted, -3 handle disposed.
 static int32_t event_wait_os_win32(csrt_Event* handle, void* os_event, int32_t ms, const int32_t* source) {
     if (handle && !handle_hold(handle)) return -3;
-    int32_t result = 0;
-    if (ms == 0) {
-        if (csrt_win32_event_wait(os_event, 0) == 1) result = 1;
-        else if (source && __atomic_load_n((const int32_t*)((const char*)source + sizeof(void*)), __ATOMIC_ACQUIRE)) result = 2;
+    // Check ready before cancellation or interrupt, matching event_wait_core.
+    if (csrt_win32_event_wait(os_event, 0) == 1) {
         if (handle) csrt_event_release(handle);
-        return result;
+        return 1;
+    }
+    if (source && __atomic_load_n((const int32_t*)((const char*)source + sizeof(void*)), __ATOMIC_ACQUIRE)) {
+        if (handle) csrt_event_release(handle);
+        return 2;
+    }
+    if (ms == 0) {
+        if (handle) csrt_event_release(handle);
+        return 0;
     }
     csrt_Thread* self = tl_current;
     if (consume_interrupt(self)) {
         if (handle) csrt_event_release(handle);
         return -1;
     }
-    if (source && __atomic_load_n((const int32_t*)((const char*)source + sizeof(void*)), __ATOMIC_ACQUIRE)) {
-        if (handle) csrt_event_release(handle);
-        return 2;
-    }
     csrt_pool_enter_blocking_wait();
     csrt_Thread* wait_self = wait_state_enter();
+    int32_t result = 0;
     uint64_t deadline = ms > 0 ? csrt_win32_tick_ms() + (uint64_t)ms : 0;
     for (;;) {
-        if (consume_interrupt(self)) { result = -1; break; }
+        if (csrt_win32_event_wait(os_event, 0) == 1) { result = 1; break; }
         if (source && __atomic_load_n((const int32_t*)((const char*)source + sizeof(void*)), __ATOMIC_ACQUIRE)) { result = 2; break; }
+        if (consume_interrupt(self)) { result = -1; break; }
         uint32_t cap = source ? 10u : (uint32_t)INTERRUPT_POLL_MS;
         uint32_t slice;
         if (ms < 0) {
@@ -2101,9 +2105,17 @@ int32_t csrt_event_wait_multi(csrt_Array* handles, int32_t count, int32_t ms) {
 
     int32_t inserted = 0;
     bool ready = false;
+    bool fallback = false;
     for (int32_t s = 0; s < sync_count; s++) {
         EventSync* sync = unique_syncs[s];
         pthread_mutex_lock(&sync->mutex);
+#ifdef _WIN32
+        if (sync->os_event) {
+            fallback = true;
+            pthread_mutex_unlock(&sync->mutex);
+            break;
+        }
+#endif
         for (int32_t m = 0; m < state_count; m++) {
             if (state_syncs[m] == sync && event_ready(states[m])) {
                 ready = true;
@@ -2123,8 +2135,8 @@ int32_t csrt_event_wait_multi(csrt_Array* handles, int32_t count, int32_t ms) {
         pthread_mutex_unlock(&sync->mutex);
     }
 
-    int32_t result = ready ? 1 : 0;
-    if (!ready && ms != 0) {
+    int32_t result = fallback ? -2 : ready ? 1 : 0;
+    if (!fallback && !ready && ms != 0) {
         csrt_pool_enter_blocking_wait();
         csrt_Thread* multi_waiter = wait_state_enter();
         pthread_mutex_lock(&waiter.mutex);
