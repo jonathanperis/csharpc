@@ -123,6 +123,7 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern string RuntimeConfig();
         /// <summary>Full names of the program's own and IL assemblies, encoded (ModuleCodeGen.Resources.cs).</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern string LoadableAssemblies();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern string MetadataAssemblies();
         /// <summary>(assembly, resource, offset, length) of the IL assemblies' manifest resources, encoded (ModuleCodeGen.Resources.cs).</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern string ManifestResourceIndex();
         /// <summary>(assembly, module name, MVID) of the IL assemblies, encoded (ModuleCodeGen.Resources.cs).</summary>
@@ -219,6 +220,7 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint DefaultMemberTableAddress();
         /// <summary>The object-array thunks of the program's delegate types (ObjectArrayDelegates): { count, { mt, thunk }[] }.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint ObjectArrayThunkTableAddress();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint GenericMethodTableAddress();
         /// <summary>The program keeps every operator method of its types (it uses System.Linq.Expressions).</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool OperatorsKept();
         /// <summary>Reflection metadata matches NativeAOT trimming (--ilc / PublishAot): unkept members return empty/null instead of throwing.</summary>
@@ -233,6 +235,7 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object DelegateTargetObject(Delegate d);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe byte* csrt_reflection_info(Type type, nint table);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe bool csrt_type_flag(Type type, void* table, ulong mask);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe bool csrt_type_has_handle(Type type, void* table);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe byte* csrt_reflection_delegate_method(nint fn, nint table);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe byte* csrt_reflection_virtual_delegate_method(object target, nint fn, nint table);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint csrt_type_handle(Type type);

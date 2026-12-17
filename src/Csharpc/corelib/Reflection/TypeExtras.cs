@@ -66,6 +66,16 @@ namespace CsharpcCoreLib
             throw new NotSupportedException("Type.GetMemberWithSameMetadataDefinitionAs of the overloaded member '" + member.Name + "' of '" + type + "' is not supported by csharpc yet.");
         }
 
+        public static bool HasSameMetadataDefinitionAs(Type type, MemberInfo other)
+        {
+            ArgumentNullException.ThrowIfNull(other);
+            if (other is not Type otherType) return false;
+            if (type == otherType) return true;
+            if (type.IsGenericType && otherType.IsGenericType)
+                return type.GetGenericTypeDefinition() == otherType.GetGenericTypeDefinition();
+            return false;
+        }
+
         public static Type MakeArrayTypeRank(Type type, int rank)
         {
             ArgumentNullException.ThrowIfNull(type);

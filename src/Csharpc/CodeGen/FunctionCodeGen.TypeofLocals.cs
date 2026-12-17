@@ -78,9 +78,15 @@ public sealed partial class FunctionCodeGen
 
     private Dictionary<int, List<ITypeSymbol>>? _ilTypeofLocals;
 
-    /// <summary>The types an IL stack entry can hold as far as reflection is concerned: its known type, or what its local was stored.</summary>
-    private IReadOnlyList<ITypeSymbol> IlKnownTypeofValues(IlEntry entry) =>
-        IlKnownDataflowTypeofValues(entry);
+    /// <summary>The types an IL stack entry can hold as far as reflection is concerned: its known type, what its local was stored, or carried direct type sources.</summary>
+    private IReadOnlyList<ITypeSymbol> IlKnownTypeofValues(IlEntry entry)
+    {
+        var known = IlKnownDataflowTypeofValues(entry);
+        if (known.Count > 0) return known;
+        if (entry is { Kind: IlKind.Ref, TypeSources: { Length: > 0 } ts })
+            return [.. ts.OfType<ModuleCodeGen.DirectTypeExpr>().Select(d => d.Type)];
+        return known;
+    }
 
     /// <summary>The types the method's body names with typeof (ldtoken followed by Type.GetTypeFromHandle).</summary>
     private IEnumerable<ITypeSymbol> IlTypeofOperandsOfMethod()
@@ -103,10 +109,30 @@ public sealed partial class FunctionCodeGen
                 var op = instructions[i].OpCode;
                 int? stored = op is ILOpCode.Stloc_0 or ILOpCode.Stloc_1 or ILOpCode.Stloc_2 or ILOpCode.Stloc_3 ? op - ILOpCode.Stloc_0
                     : op is ILOpCode.Stloc_s or ILOpCode.Stloc ? (int)instructions[i].Int : null;
-                if (stored is not { } index || instructions[i - 2].OpCode != ILOpCode.Ldtoken
-                    || instructions[i - 1] is not { OpCode: ILOpCode.Call, Token: var call } || IlMethod(call) is not { Name: "GetTypeFromHandle" } getter || !IsSystemType(getter.ContainingType))
-                    continue;
-                var type = ResolveIlType(instructions[i - 2].Token);
+                if (stored is not { } index) continue;
+                ITypeSymbol? type = null;
+                if (instructions[i - 1] is { OpCode: ILOpCode.Call, Token: var call }
+                    && instructions[i - 2].OpCode == ILOpCode.Ldtoken
+                    && IlMethod(call) is { Name: "GetTypeFromHandle" } getter && IsSystemType(getter.ContainingType))
+                {
+                    type = ResolveIlType(instructions[i - 2].Token);
+                }
+                else if (instructions[i - 1] is { OpCode: ILOpCode.Call, Token: var getTypeCall }
+                    && IlMethod(getTypeCall) is { } getTypeMethod && IsGetTypeByName(getTypeMethod))
+                {
+                    for (var back = i - 2; back >= 0 && back >= i - 4; back--)
+                    {
+                        var backOp = instructions[back].OpCode;
+                        if (backOp == ILOpCode.Ldstr)
+                        {
+                            type = _m.NoteTypeByName(IlAssembly.UserString(instructions[back].Token));
+                            break;
+                        }
+                        if (backOp is not (ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_m1 or ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4))
+                            break;
+                    }
+                }
+                if (type is null) continue;
                 if (!_ilTypeofLocals.TryGetValue(index, out var list)) _ilTypeofLocals[index] = list = [];
                 if (!list.Any(x => SymbolEqualityComparer.Default.Equals(x, type))) list.Add(type);
             }

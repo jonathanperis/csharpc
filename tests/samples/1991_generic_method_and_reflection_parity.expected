@@ -1,0 +1,13 @@
+def: isGenDef=True containsGen=True ret=U
+defArg0: name=U pos=0 isMethodP=True isTypeP=False
+p0: name=T isTypeP=True isMethodP=False
+p1: name=U isTypeP=False isMethodP=True
+sealed:ok
+params0=10
+params2=12
+ptr1=1234
+ptr2=5678
+ptr-mismatch: ArgumentException
+widened: long=42 double=7
+refDel=17
+rect=99

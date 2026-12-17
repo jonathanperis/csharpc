@@ -66,7 +66,7 @@ public sealed partial class FunctionCodeGen
         IlCheckExceptionText(method, receiver, args);
         if (IlSpecialCall(method, receiver, args) is { } special)
         {
-            if (special.Kind != IlKind.Token) stack.Push(special); // Token = handled, nothing to push
+            if (special.Kind != IlKind.Token) stack.Push(AttachIlTypeFlowResult(method, receiver, args, special)); // Token = handled, nothing to push
             return;
         }
         if (op == ILOpCode.Newobj && method.MethodKind == MethodKind.Constructor)
@@ -93,7 +93,8 @@ public sealed partial class FunctionCodeGen
             if (IlInvoke(method, new IlEntry(IlKind.ByRef, payload, boxedValue), args, isVirtual: true, boxedValue) is { } direct) stack.Push(direct);
             return;
         }
-        if (IlInvoke(method, receiver, args, isVirtual: op == ILOpCode.Callvirt, constrained) is { } result) stack.Push(result);
+        if (IlInvoke(method, receiver, args, isVirtual: op == ILOpCode.Callvirt, constrained) is { } result)
+            stack.Push(AttachIlTypeFlowResult(method, receiver, args, result));
     }
 
     /// <summary>
@@ -665,10 +666,14 @@ public sealed partial class FunctionCodeGen
             // A guard whose value is fixed but whose getter still checks something (QUIC: stops the program where
             // MsQuic is installed, corelib/Net/Quic.cs): it is called, and its constant result folds the branches.
             if (IsCheckedFeatureGuard(method)) EmitValue(new IlInvocationOperation(_il!.Syntax, method, null, isVirtual: false, [], null));
+            else _m.NoteReflectionDataAllMethod(S(method));
             return I4(feature ? 1 : 0) with { Constant = feature ? 1 : 0 };
         }
         if (args.Length == 0 && receiver is null && (_m.SubstitutedIntStub(method) ?? TargetIntFeatureSwitch(method, _m.Types) ?? _m.ConstantIntFeatureSwitch(method)) is { } intFeature)
+        {
+            _m.NoteReflectionDataAllMethod(S(method));
             return I4Value(L.ConstInt(L.I32, intFeature), S(method.ReturnType)) with { Constant = intFeature };
+        }
         if (args.Length == 0 && receiver is null && _m.TryGetSubstitutedMethodStub(method, out var substVal, out var hasSubstVal))
         {
             if (method.ReturnsVoid) return default;
@@ -752,12 +757,22 @@ public sealed partial class FunctionCodeGen
                 {
                     NonNull = true,
                     Symbol = st,
+                    TypeSources = [MakeDirectTypeExpr(st)],
                     CanonClassInitType = canon && st is INamedTypeSymbol cn && !_m.SharedGenericsInfo.IsMarker(cn) ? cn : null,
                 };
             }
+            // typeof(X).GetTypeInfo() is the Type object itself: X stays known for the reflection that follows.
             case ("System.Reflection.IntrospectionExtensions", "GetTypeInfo") when args is [{ Kind: IlKind.Ref, NonNull: true } typeObject]
-                && (typeObject.Symbol is ITypeSymbol || typeObject.FromLocal is not null || typeObject.CandidateTypes is not null):
-                return new IlEntry(IlKind.Ref, IlRef(typeObject), method.ReturnType) { NonNull = true, Symbol = typeObject.Symbol, FromLocal = typeObject.FromLocal, CandidateTypes = typeObject.CandidateTypes, CanonClassInitType = typeObject.CanonClassInitType };
+                && (typeObject.Symbol is ITypeSymbol || typeObject.FromLocal is not null || typeObject.CandidateTypes is not null || typeObject.TypeSources is not null):
+                return new IlEntry(IlKind.Ref, IlRef(typeObject), method.ReturnType)
+                {
+                    NonNull = true,
+                    Symbol = typeObject.Symbol,
+                    FromLocal = typeObject.FromLocal,
+                    CandidateTypes = typeObject.CandidateTypes,
+                    TypeSources = typeObject.TypeSources ?? (typeObject.Symbol is ITypeSymbol knownTypeInfo ? [MakeDirectTypeExpr(knownTypeInfo)] : null),
+                    CanonClassInitType = typeObject.CanonClassInitType,
+                };
             // `d.Target as SomeDelegate` (System.Linq.Expressions' CallInstruction.TryGetLightLambdaTarget): csharpc's
             // closure objects aren't .NET's display classes (Delegate.Target refuses them), but neither is a
             // delegate, so a test for a delegate type answers the same with the raw target.
@@ -795,6 +810,13 @@ public sealed partial class FunctionCodeGen
                 && S(cctorType) is var cctorSub && !_m.SharedGenericsInfo.IsMarker(cctorSub):
                 if (cctorSub is INamedTypeSymbol cctorNamed) EnsureClassInitialized(cctorNamed);
                 return handled;
+            case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args.Length == 1:
+                EmitRunClassConstructorHandle(IlTyped(args[0], method.Parameters[0].Type));
+                return handled;
+            case ("System.Runtime.CompilerServices.RuntimeHelpers", "Box") when args is [_, { Symbol: ITypeSymbol boxedSymbol }]:
+                if (S(boxedSymbol) is { } boxedSub && !_m.IsCanonDependent(boxedSub))
+                    _m.NoteStructBoxed(boxedSub);
+                break;
             case ("System.Runtime.CompilerServices.RuntimeHelpers", "InitializeArray") when args is [var array, { Kind: IlKind.Token, Symbol: IFieldSymbol field }]:
             {
                 var data = IlRvaData(field) ?? throw new IlException($"InitializeArray from field '{field}' without RVA data");

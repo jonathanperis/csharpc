@@ -228,6 +228,7 @@ public sealed partial class FunctionCodeGen
                     return true;
                 }
                 var value = Pop();
+                RecordIlReturnFlow(value);
                 if (ModuleCodeGen.ReturnDamKindsOf(_method) is var returnDam && returnDam != 0)
                     foreach (var known in IlKnownTypeofValues(value)) _m.MarkDynamicallyAccessed(S(known), returnDam);
                 var returnType = _method.OriginalDefinition.ReturnType;
@@ -352,7 +353,13 @@ public sealed partial class FunctionCodeGen
                         }
                         var address = IlInstanceFieldAddress(field, instance);
                         var fieldType = S(field.Type);
-                        Push(IlPush(IlLoadMemory(address, fieldType, isVolatile || field.IsVolatile, unaligned), field.Type));
+                        var loadedInst = IlPush(IlLoadMemory(address, fieldType, isVolatile || field.IsVolatile, unaligned), field.Type);
+                        var sInstField = S(field);
+                        if (IsSystemType(fieldType))
+                            loadedInst = loadedInst with { TypeSources = [new ModuleCodeGen.StaticFieldTypeExpr(sInstField)] };
+                        else if (IsMethodInfoType(fieldType))
+                            loadedInst = loadedInst with { MethodSources = [new ModuleCodeGen.StaticFieldMethodExpr(sInstField)] };
+                        Push(loadedInst);
                         return false;
                     }
                     case ILOpCode.Stfld:
@@ -360,6 +367,11 @@ public sealed partial class FunctionCodeGen
                         var value = Pop();
                         var instance = Pop();
                         NoteDynamicallyAccessedField(field, value);
+                        var sStField = S(field);
+                        if (IsSystemType(S(sStField.Type)))
+                            _m.NoteStaticFieldTypeSources(sStField, IlTypeExprsOf(value));
+                        else if (IsMethodInfoType(S(sStField.Type)))
+                            _m.NoteStaticFieldMethodSources(sStField, IlMethodExprsOf(value));
                         if (IlLibraryInstanceField(field)) throw new IlException($"assignment to field '{field}' of a library type");
                         var address = IlInstanceFieldAddress(field, instance);
                         if (field.RefKind != RefKind.None)
@@ -391,6 +403,7 @@ public sealed partial class FunctionCodeGen
                             return false;
                         }
                         var sField = S(field);
+                        _m.NoteReflectionDataAllField(sField);
                         if (!_m.IsUserType(_m.CoreLib.Map(sField).ContainingType))
                         {
                             var read = EmitValue(new IlFieldReferenceOperation(il.Syntax, field, null));
@@ -403,6 +416,10 @@ public sealed partial class FunctionCodeGen
                         var loadedField = IlPush(isVolatile || field.IsVolatile ? VolatileLoad(address, fieldType) : LoadValue(address, fieldType), field.Type);
                         if (loadedField.Kind == IlKind.Ref && _m.ExactStaticReadOnlyFieldClass(_m.CoreLib.Map(sField)) is { } exactField)
                             loadedField = loadedField with { ExactClass = exactField };
+                        if (IsSystemType(fieldType))
+                            loadedField = loadedField with { TypeSources = [new ModuleCodeGen.StaticFieldTypeExpr(sField)] };
+                        else if (IsMethodInfoType(fieldType))
+                            loadedField = loadedField with { MethodSources = [new ModuleCodeGen.StaticFieldMethodExpr(sField)] };
                         Push(loadedField);
                         return false;
                     }
@@ -427,6 +444,10 @@ public sealed partial class FunctionCodeGen
                         var value = Pop();
                         NoteDynamicallyAccessedField(field, value);
                         var sField = S(field);
+                        if (IsSystemType(S(sField.Type)))
+                            _m.NoteStaticFieldTypeSources(sField, IlTypeExprsOf(value));
+                        else if (IsMethodInfoType(S(sField.Type)))
+                            _m.NoteStaticFieldMethodSources(sField, IlMethodExprsOf(value));
                         if (!_m.IsUserType(_m.CoreLib.Map(sField).ContainingType)) throw new IlException($"assignment to static field '{field}' of a library type");
                         var address = StaticFieldAddress(sField);
                         var typed = IlTyped(value, field.Type);
@@ -540,7 +561,13 @@ public sealed partial class FunctionCodeGen
                     Push(value);
                     return false;
                 }
-                Push(new IlEntry(IlKind.Ref, IlCastClass(IlRef(value), type, value.Type), type));
+                Push(new IlEntry(IlKind.Ref, IlCastClass(IlRef(value), type, value.Type), type)
+                {
+                    TypeSources = value.TypeSources,
+                    MethodSources = value.MethodSources,
+                    ArraySlotId = value.ArraySlotId,
+                    MethodFromLocal = value.MethodFromLocal,
+                });
                 return false;
             }
             case ILOpCode.Isinst:
@@ -557,7 +584,13 @@ public sealed partial class FunctionCodeGen
                 }
                 if (st is INamedTypeSymbol { TypeKind: TypeKind.Interface } itf && MayHoldArray(value.Type is null ? null : S(value.Type)))
                     _m.RequestArrayInterface(itf);
-                Push(new IlEntry(IlKind.Ref, IsInst(IlRef(value), TypeMapper.IsNullable(st) ? TypeMapper.NullableUnderlying(st) : st, IlAt()), Special(SpecialType.System_Object)));
+                Push(new IlEntry(IlKind.Ref, IsInst(IlRef(value), TypeMapper.IsNullable(st) ? TypeMapper.NullableUnderlying(st) : st, IlAt()), Special(SpecialType.System_Object))
+                {
+                    TypeSources = value.TypeSources,
+                    MethodSources = value.MethodSources,
+                    ArraySlotId = value.ArraySlotId,
+                    MethodFromLocal = value.MethodFromLocal,
+                });
                 return false;
             }
             case ILOpCode.Initobj:
@@ -659,12 +692,14 @@ public sealed partial class FunctionCodeGen
                 var elementType = ResolveIlType(instruction.Token);
                 var length = IlInt(Pop());
                 var length64 = IlToI64(length, signed: true); // native int is 32-bit on wasm32
-                var typeArray = _m.IsDamTypeLocation(S(elementType)) && length.Constant is int len && len is > 0 and <= 16
+                var elemS = S(elementType);
+                var typeArray = _m.IsDamTypeLocation(elemS) && length.Constant is int len && len is > 0 and <= 16
                     ? new IlTypeArray(len) : null;
-                Push(new IlEntry(IlKind.Ref, NewArray(S(elementType), length64), _m.Compilation.CreateArrayTypeSymbol(elementType))
+                Push(new IlEntry(IlKind.Ref, NewArray(elemS, length64), _m.Compilation.CreateArrayTypeSymbol(elementType))
                 {
                     NonNull = true,
                     FreshLength = length.Constant as int?,
+                    ArraySlotId = IsSystemType(elemS) ? _m.NewTrackedTypeArray(length.Constant as int?) : null,
                     TypeArray = typeArray,
                 });
                 return false;
@@ -695,7 +730,13 @@ public sealed partial class FunctionCodeGen
                 var index = Pop();
                 var array = Pop();
                 var elementType = IlElementType(op, array, instruction);
-                Push(IlPush(LoadValue(IlElementAddress(array, index, elementType), S(elementType)), elementType));
+                var loadedElem = IlPush(LoadValue(IlElementAddress(array, index, elementType), S(elementType)), elementType);
+                if (array.ArraySlotId is int arrId && IsSystemType(S(elementType)))
+                {
+                    int? argIdx = index.Constant is int iVal ? iVal : null;
+                    loadedElem = loadedElem with { TypeSources = [new ModuleCodeGen.ArrayElementTypeExpr(arrId, argIdx)] };
+                }
+                Push(loadedElem);
                 return false;
             }
             case ILOpCode.Stelem or ILOpCode.Stelem_i1 or ILOpCode.Stelem_i2 or ILOpCode.Stelem_i4 or ILOpCode.Stelem_i8
@@ -704,6 +745,7 @@ public sealed partial class FunctionCodeGen
                 var value = Pop();
                 var index = Pop();
                 var array = Pop();
+                RecordIlArrayStoreFlow(array, index, value);
                 if (array.TypeArray is { } typeArr)
                 {
                     if (index.Constant is int elemIdx && (uint)elemIdx < (uint)typeArr.Length)
@@ -768,6 +810,56 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Calli:
                 IlCallIndirect(instruction, stack);
                 return false;
+
+            case ILOpCode.Mkrefany:
+            {
+                var type = S(ResolveIlType(instruction.Token));
+                var addr = IlAddress(Pop());
+                var typeObj = TypeObject(type, IlAt());
+                var trSym = Special(SpecialType.System_TypedReference);
+                var tr = _b.InsertValue(LlvmContext.Null(T.Value(trSym)), addr, 0);
+                tr = _b.InsertValue(tr, typeObj, 1);
+                Push(IlPush(tr, trSym));
+                return false;
+            }
+
+            case ILOpCode.Refanytype:
+            {
+                var trVal = IlTyped(Pop(), Special(SpecialType.System_TypedReference));
+                var typeObj = _b.ExtractValue(trVal, 1, "reftype.type");
+                var rthType = _m.Compilation.GetTypeByMetadataName("System.RuntimeTypeHandle")!;
+                var rthLlvm = T.Value(rthType);
+                // Match real .NET: `refanytype` on default(TypedReference) returns a zero RuntimeTypeHandle (so `__reftype(default)` returns null).
+                var nullCheck = _b.ICmp(LLVMIntPredicate.EQ, typeObj, LlvmContext.Null(L.Ptr));
+                var nullBlock = NewBlock("reftype.null");
+                var validBlock = NewBlock("reftype.valid");
+                var doneBlock = NewBlock("reftype.done");
+                _b.CondBr(nullCheck, nullBlock, validBlock);
+                _b.PositionAtEnd(nullBlock);
+                _b.Br(doneBlock);
+                _b.PositionAtEnd(validBlock);
+                var validHandle = CallCoreLib("TypeHandles", "HandleOf", typeObj);
+                var validEnd = _b.InsertBlock;
+                _b.Br(doneBlock);
+                _b.PositionAtEnd(doneBlock);
+                var phi = _b.Phi(rthLlvm, "reftype");
+                IrBuilder.AddIncoming(phi, LlvmContext.Null(rthLlvm), nullBlock);
+                IrBuilder.AddIncoming(phi, validHandle, validEnd);
+                Push(IlPush(phi, rthType));
+                return false;
+            }
+
+            case ILOpCode.Refanyval:
+            {
+                var type = S(ResolveIlType(instruction.Token));
+                var trVal = IlTyped(Pop(), Special(SpecialType.System_TypedReference));
+                var expected = TypeObject(type, IlAt());
+                var actual = _b.ExtractValue(trVal, 1, "refval.type");
+                ThrowLibraryExceptionIf(_b.ICmp(LLVMIntPredicate.NE, actual, expected),
+                    "System.InvalidCastException", "Specified cast is not valid.");
+                Push(new IlEntry(IlKind.ByRef, _b.ExtractValue(trVal, 0, "refval.addr"), type));
+                return false;
+            }
 
             default:
                 throw new IlException($"opcode '{IlInstruction.Name(op)}'");
@@ -1116,7 +1208,11 @@ public sealed partial class FunctionCodeGen
         if (local.IsByRef) return new IlEntry(IlKind.ByRef, _b.Load(L.Ptr, slot), local.Type);
         var loaded = IlPush(LoadValue(slot, S(local.Type)), local.Type);
         if (loaded.Kind == IlKind.Ref && IlExactLocal(index) is { } exact) loaded = loaded with { ExactClass = exact };
-        return ApplyIlLocalLoad(index, local.Type, loaded);
+        loaded = ApplyIlLocalLoad(index, local.Type, loaded);
+        if (IsSystemType(local.Type)) return loaded with { FromLocal = index };
+        if (IsMethodInfoType(local.Type)) return loaded with { MethodFromLocal = index };
+        if (IsTypeArray(S(local.Type))) return loaded with { ArraySlotId = LocalTypeArraySlot(index) };
+        return loaded;
     }
 
     private void IlStoreLocal(int index, IlEntry value)
@@ -1125,6 +1221,17 @@ public sealed partial class FunctionCodeGen
         var local = IlLocal(index);
         var slot = IlLocalSlot(index);
         if (local.IsByRef) { _b.Store(IlAddress(value), slot); return; }
+        if (_method is not null)
+        {
+            if (IsSystemType(local.Type)) _m.NoteLocalTypeSources(_method, index, IlTypeExprsOf(value));
+            else if (IsMethodInfoType(local.Type)) _m.NoteLocalMethodSources(_method, index, IlMethodExprsOf(value));
+        }
+        if (IsTypeArray(S(local.Type)))
+        {
+            var locArrId = LocalTypeArraySlot(index);
+            if (value.ArraySlotId is int arrId) _m.MergeTrackedTypeArray(locArrId, arrId);
+            else _m.NoteTrackedTypeArrayUnknown(locArrId);
+        }
         StoreValue(ToStorage(IlTyped(value, local.Type), S(local.Type)), slot);
     }
 
@@ -1151,7 +1258,15 @@ public sealed partial class FunctionCodeGen
             {
                 Symbol = parameter,
             };
-        return IlPush(LoadValue(slot, S(parameter.Type)), parameter.Type);
+        var pushedArg = IlPush(LoadValue(slot, S(parameter.Type)), parameter.Type);
+        if (_method is not null)
+        {
+            if (IsSystemType(parameter.Type))
+                pushedArg = pushedArg with { TypeSources = [new ModuleCodeGen.MethodParamTypeExpr(_method, parameter.Ordinal)] };
+            else if (IsMethodInfoType(parameter.Type))
+                pushedArg = pushedArg with { MethodSources = [new ModuleCodeGen.MethodParamMethodExpr(_method, parameter.Ordinal)] };
+        }
+        return pushedArg;
     }
 
     private IlEntry IlArgAddress(int index)
@@ -1182,6 +1297,11 @@ public sealed partial class FunctionCodeGen
             if (_byRefArgumentSlots is null || !_byRefArgumentSlots.Contains(parameter.OriginalDefinition)) throw new IlException("starg on a by-ref argument");
             _b.Store(IlAddress(value), IlArgSlot(parameter));
             return;
+        }
+        if (_method is not null)
+        {
+            if (IsSystemType(parameter.Type)) _m.NoteMethodParamTypeSources(_method, parameter.Ordinal, IlTypeExprsOf(value));
+            else if (IsMethodInfoType(parameter.Type)) _m.NoteMethodParamMethodSources(_method, parameter.Ordinal, IlMethodExprsOf(value));
         }
         StoreValue(ToStorage(IlTyped(value, parameter.Type), S(parameter.Type)), IlArgSlot(parameter));
     }

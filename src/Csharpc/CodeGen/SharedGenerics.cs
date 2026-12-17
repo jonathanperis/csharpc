@@ -218,6 +218,8 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     {
         _ when !MentionsMarker(canonical) => canonical,
         IArrayTypeSymbol array => compilation.CreateArrayTypeSymbol(Instantiate(array.ElementType, arguments), array.Rank),
+        IPointerTypeSymbol pointer => compilation.CreatePointerTypeSymbol(Instantiate(pointer.PointedAtType, arguments)),
+        IFunctionPointerTypeSymbol fp => TypeSubstitution.RewriteFunctionPointer(compilation, fp, t => Instantiate(t, arguments)),
         INamedTypeSymbol named when IsMarker(named) => arguments[Array.FindIndex(_markers, m => SymbolEqualityComparer.Default.Equals(m, named))],
         INamedTypeSymbol named => InstantiateNamed(named, arguments),
         _ => throw new InvalidOperationException($"shared generics: no exact form of '{canonical}'"),
@@ -932,9 +934,28 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             ITypeParameterSymbol tp => map.TryGetValue(tp, out var existing) ? existing
                 : map.Count < MarkerCount && _markers[map.Count] is { } m ? (map[tp] = m) : null,
             IArrayTypeSymbol array => Replace(array.ElementType) is { } el ? compilation.CreateArrayTypeSymbol(el, array.Rank) : null,
+            IPointerTypeSymbol pointer => Replace(pointer.PointedAtType) is { } pt ? compilation.CreatePointerTypeSymbol(pt) : null,
+            IFunctionPointerTypeSymbol fp => ReplaceFunctionPointer(fp),
             INamedTypeSymbol rawNamed => ReplaceNamed(rawNamed),
             _ => t,
         };
+        IFunctionPointerTypeSymbol? ReplaceFunctionPointer(IFunctionPointerTypeSymbol fp)
+        {
+            var sig = fp.Signature;
+            if (Replace(sig.ReturnType) is not { } ret) return null;
+            var ps = sig.Parameters;
+            var paramTypes = new ITypeSymbol[ps.Length];
+            var changed = !SymbolEqualityComparer.Default.Equals(ret, sig.ReturnType);
+            for (var i = 0; i < ps.Length; i++)
+            {
+                if (Replace(ps[i].Type) is not { } pt) return null;
+                paramTypes[i] = pt;
+                changed |= !SymbolEqualityComparer.Default.Equals(pt, ps[i].Type);
+            }
+            return !changed ? fp : compilation.CreateFunctionPointerTypeSymbol(
+                ret, sig.RefKind, [.. paramTypes], [.. ps.Select(p => p.RefKind)],
+                sig.CallingConvention, sig.UnmanagedCallingConventionTypes);
+        }
         INamedTypeSymbol? ReplaceNamed(INamedTypeSymbol rawNamed)
         {
             var source = NormalizeTuple(rawNamed);
@@ -1450,10 +1471,18 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
         {
             IArrayTypeSymbol { Rank: > 1 } md when MentionsTypeParameter(md) => md,
             IArrayTypeSymbol array => Check(array.ElementType),
+            IPointerTypeSymbol pointer => Check(pointer.PointedAtType),
+            IFunctionPointerTypeSymbol fp => Check(fp.Signature.ReturnType) ?? CheckParameters(fp.Signature.Parameters),
             INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Interface or TypeKind.Struct or TypeKind.Enum } named
                 when MentionsTypeParameter(named) && !HasCanonicalFormOverParameters(named) => named,
             _ => null,
         };
+        ITypeSymbol? CheckParameters(System.Collections.Immutable.ImmutableArray<IParameterSymbol> parameters)
+        {
+            foreach (var p in parameters)
+                if (Check(p.Type) is { } found) return found;
+            return null;
+        }
         switch (symbol)
         {
             case ITypeSymbol type: return Check(type);
@@ -2069,7 +2098,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 switch (symbol)
                 {
                     case ITypeSymbol type when MentionsTypeParameter(type):
-                        if (op is ILOpCode.Ldtoken && MentionsPointer(type)) return new SharingReason("pointer type ", type);
+                        if (op is ILOpCode.Ldtoken or ILOpCode.Newarr && MentionsPointer(type)) return new SharingReason("pointer type ", type);
                         if (op is ILOpCode.Box or ILOpCode.Unbox or ILOpCode.Unbox_any or ILOpCode.Castclass or ILOpCode.Isinst)
                         {
                             if (type.IsValueType && !CanShareValueTypeBox(type)) return new SharingReason("boxing of ", type);
@@ -2166,6 +2195,8 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                         if (MentionsPointer(t.TypeOperand)) return new SharingReason("pointer type ", t.TypeOperand);
                         if (WithoutCanonicalForm(t.TypeOperand) is { } badTypeof) return new SharingReason("uses ", badTypeof, " (no canonical form)");
                         break;
+                    case IArrayCreationOperation arrCreate when arrCreate.Type is { } arrType && MentionsTypeParameter(arrType) && MentionsPointer(arrType):
+                        return new SharingReason("pointer array ", arrType);
                     case ITypeParameterObjectCreationOperation: return "new T()";
                     case IAddressOfOperation { Reference: IMethodReferenceOperation addrMethod } when CallsDependent(addrMethod.Method):
                         return new SharingReason("address of ", addrMethod.Method);

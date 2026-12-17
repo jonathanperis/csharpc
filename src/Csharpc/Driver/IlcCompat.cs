@@ -664,8 +664,11 @@ public static class IlcCompat
                     or "--disable-generated-code-heuristics" or "--waitfordebugger":
                     RejectValue();
                     break;
+                case "--reflectiondata":
+                    if (TakeValue().Equals("all", StringComparison.OrdinalIgnoreCase)) o.ReflectionDataAll = true;
+                    break;
                 case "--nowarn" or "--warnaserr" or "--nowarnaserr" or "--singlewarnassembly" or "--nosinglewarnassembly"
-                    or "--reflectiondata" or "--typemap-entry-assembly" or "--systemmodule"
+                    or "--typemap-entry-assembly" or "--systemmodule"
                     or "--root" or "--conditionalroot" or "--trim" or "--initassembly"
                     or "-m" or "--mibc" or "--satellite" or "--metadatalog" or "--map" or "--mstat"
                     or "--dgmllog" or "--scandgmllog" or "--sourcelink" or "--rdxml"

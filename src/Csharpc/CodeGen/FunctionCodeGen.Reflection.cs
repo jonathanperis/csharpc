@@ -302,9 +302,9 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>A factory that throws NotSupportedException (ModuleCodeGen.AttributeFactory).</summary>
-    internal void EmitThrowingFactory(string message)
+    internal void EmitThrowingFactory(string message, string exceptionTypeName = "System.NotSupportedException")
     {
-        ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.NotSupportedException")!, message);
+        ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName(exceptionTypeName)!, message);
         Finish();
     }
 
@@ -383,7 +383,7 @@ public sealed partial class FunctionCodeGen
             case string s:
                 return _m.LoadStringLiteral(_b, s, cold: true);
             case ITypeSymbol type:
-                return TypeObject(S(type), at);
+                return MetadataTypeObject(S(type));
             case ImmutableArray<ModuleCodeGen.AttributeValue> elements:
             {
                 var arrayType = (IArrayTypeSymbol)(declared is IArrayTypeSymbol ? declared : value.Type);

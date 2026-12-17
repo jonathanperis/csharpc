@@ -38,7 +38,7 @@ public sealed partial class ModuleCodeGen
     {
         if (IsCanonDependent(itf)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
         itf = (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(itf, Compilation));
-        if (_interfaceTables.TryGetValue(itf, out var g)) return g;
+        if (_interfaceTables.TryGetValue(itf, out var g)) return MarkRuntimeHandle(g);
         if (TypeSubstitution.IsOpen(itf)) throw CompileError.Unsupported($"open generic interface '{itf}'", itf);
         var (itfMtName, itfMtNameFlag) = MtNameField(Mangler.MetadataName(itf));
         var isDynamicImpl = IsDynamicInterfaceCastableImplementation(itf);
@@ -52,7 +52,12 @@ public sealed partial class ModuleCodeGen
         _interfaceTables[itf] = g;
         _interfaceTableOrder.Add(itf);
         _pendingKnownInterfaceMts.Enqueue((g, itf));
-        if (isDynamicImpl && !_methodTablesFinished) AddPendingDynamicImplTable(itf, g, itfMtName, itfMtNameFlag);
+        MarkRuntimeHandle(g);
+        if (isDynamicImpl && !_methodTablesFinished)
+        {
+            ForceRuntimeHandle(g);
+            AddPendingDynamicImplTable(itf, g, itfMtName, itfMtNameFlag);
+        }
         if (_enumsAwaitingSpanFormattable.Count > 0 && itf is { Name: "ISpanFormattable", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
         {
             var waiting = _enumsAwaitingSpanFormattable.ToArray();
@@ -121,9 +126,16 @@ public sealed partial class ModuleCodeGen
         if (interfaces.Count >= 0x10000) throw CompileError.Unsupported($"type '{layout.Type}' implementing {interfaces.Count} interfaces", layout.Type);
         foreach (var itf in interfaces)
         {
-            InterfaceMethodTable(itf);
+            MapInterfaceMethodTable(itf);
             table.Interfaces.Add((itf, InterfaceSlots(itf)));
         }
+    }
+
+    internal LLVMValueRef MapInterfaceMethodTable(INamedTypeSymbol itf)
+    {
+        _metadataMethodTableDepth++;
+        try { return InterfaceMethodTable(itf); }
+        finally { _metadataMethodTableDepth--; }
     }
 
     internal static bool IsDynamicInterfaceCastableType(INamedTypeSymbol itf) =>
@@ -739,6 +751,9 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef InterfaceDispatch(IMethodSymbol target, LLVMValueRef self, LLVMValueRef[] args)
     {
         if (target.IsGenericMethod) return GenericInterfaceCall(target, self, args);
+        // A non-virtual interface instance member (C#'s `sealed`, or a private one) has no slot: csc calls it with `call`.
+        if (!target.IsStatic && !target.IsVirtual && !target.IsAbstract && !target.IsOverride)
+            return DirectCall(target, args);
         var itf = target.ContainingType;
         var index = _m.InterfaceSlotIndex(itf, target);
         // Shared generic code (ADR 0026, step 3b-2): an interface over T (IEqualityComparer<__Canon0>) is a different interface per exact

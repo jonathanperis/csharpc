@@ -101,6 +101,8 @@ public sealed record CompilerOptions
     public bool StackTraceLines { get; set; } = true;
     /// <summary>Invoked in <c>ilc</c>-compatible mode (<c>--ilc</c>, <c>CSHARPC_ILC_MODE=1</c>, or <c>ilc</c> executable).</summary>
     public bool IlcMode { get; set; }
+    /// <summary>Keep full reflection metadata for used members/types (<c>--reflectiondata:all</c> / <c>IlcTrimMetadata=false</c>).</summary>
+    public bool ReflectionDataAll { get; set; }
     /// <summary>Runtime configuration switches/knobs overridden from the command line (<c>--feature</c>, <c>--runtimeopt</c>, <c>--runtimeknob</c>).</summary>
     public List<KeyValuePair<string, string>> RuntimeConfig { get; } = [];
     /// <summary>

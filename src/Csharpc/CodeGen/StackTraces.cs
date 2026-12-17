@@ -356,7 +356,11 @@ public sealed class StackTraceInfo
     {
         if (_tailCallFrames.TryGetValue(frame, out var known)) return known;
         var tail = Intern(_methods, _methodIndex, _methods[frame], _methodFlags.GetValueOrDefault(frame) | FrameFlags.TailCall, _dmi[frame]);
-        if (_originOf.TryGetValue(frame, out var origin)) _ilFrameOrigins.Add((tail, origin.Owner, origin.Rid));
+        if (_originOf.TryGetValue(frame, out var origin))
+        {
+            _ilFrameOrigins.Add((tail, origin.Owner, origin.Rid));
+            _originOf[tail] = origin;
+        }
         return _tailCallFrames[frame] = tail;
     }
 
@@ -1098,9 +1102,13 @@ public sealed class StackTraceInfo
     public LLVMValueRef EmitTables(ModuleCodeGen m)
     {
         var l = m.Llvm;
+        var reflectedIl = !_parameterNames ? m.ReflectedIlMethodRids() : null;
         var text = new MemoryStream();
-        foreach (var name in _methods)
+        for (var i = 0; i < _methods.Count; i++)
         {
+            var name = _methods[i];
+            if (reflectedIl is not null && _originOf.TryGetValue(i, out var origin) && reflectedIl.Contains(origin))
+                name = FormatIlFrame(Module(origin.Owner), MetadataTokens.MethodDefinitionHandle(origin.Rid), parameterNames: true).Name;
             text.Write(Encoding.UTF8.GetBytes(name));
             text.WriteByte(0);
         }

@@ -1,0 +1,1278 @@
+using System.Collections.Immutable;
+using Csharpc.Llvm;
+using Microsoft.CodeAnalysis;
+
+namespace Csharpc.CodeGen;
+
+/// <summary>
+/// Targeted MakeGenericType / MakeGenericMethod closure and --reflectiondata:all support.
+///
+/// Tracks the flow of <see cref="System.Type"/> and <see cref="System.Reflection.MethodInfo"/> values
+/// across locals, static fields, helper method parameters/returns, <c>newarr Type[]</c>,
+/// <c>GetGenericArguments()</c>, and nested <c>MakeGenericType</c> calls so only the generic
+/// instantiations a call site can actually receive are generated — avoiding the O(defs × programTypeOfs)
+/// memory/time blowup while preserving NativeAOT value-type instantiation semantics.
+/// </summary>
+public sealed partial class ModuleCodeGen
+{
+    public bool ReflectionDataAll { get; init; }
+
+    private readonly HashSet<INamedTypeSymbol> _nonSpeculativeTypeInstances = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<INamedTypeSymbol> _nonSpeculativeCanonicalTemplates = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, HashSet<(int Pos, ITypeSymbol Arg)>> _nonSpeculativeValueTypeArgs = new(SymbolEqualityComparer.Default);
+    private bool _inSpeculativeInstantiation;
+
+    private readonly Dictionary<INamedTypeSymbol, List<ITypeSymbol>> _scopeTypeOfs = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, List<(IMethodSymbol Exact, List<ITypeSymbol> Args)>> _sharedMethodContexts = new(SymbolEqualityComparer.Default);
+
+    internal abstract class TypeValueExpr : IEquatable<TypeValueExpr>
+    {
+        public abstract bool Equals(TypeValueExpr? other);
+        public sealed override bool Equals(object? obj) => Equals(obj as TypeValueExpr);
+        public abstract override int GetHashCode();
+    }
+
+    internal sealed class DirectTypeExpr(ITypeSymbol type, IMethodSymbol? canonicalContext = null) : TypeValueExpr
+    {
+        public ITypeSymbol Type { get; } = type;
+        public IMethodSymbol? CanonicalContext { get; } = canonicalContext;
+        public override bool Equals(TypeValueExpr? other) =>
+            other is DirectTypeExpr o && SymbolEqualityComparer.Default.Equals(Type, o.Type)
+            && SymbolEqualityComparer.Default.Equals(CanonicalContext, o.CanonicalContext);
+        public override int GetHashCode() => HashCode.Combine(1, SymbolEqualityComparer.Default.GetHashCode(Type));
+    }
+
+    internal sealed class StaticFieldTypeExpr(IFieldSymbol field) : TypeValueExpr
+    {
+        public IFieldSymbol Field { get; } = field;
+        public override bool Equals(TypeValueExpr? other) =>
+            other is StaticFieldTypeExpr o && SymbolEqualityComparer.Default.Equals(Field, o.Field);
+        public override int GetHashCode() => HashCode.Combine(2, SymbolEqualityComparer.Default.GetHashCode(Field));
+    }
+
+    internal sealed class MethodReturnTypeExpr(IMethodSymbol method) : TypeValueExpr
+    {
+        public IMethodSymbol Method { get; } = method;
+        public override bool Equals(TypeValueExpr? other) =>
+            other is MethodReturnTypeExpr o && SymbolEqualityComparer.Default.Equals(Method, o.Method);
+        public override int GetHashCode() => HashCode.Combine(3, SymbolEqualityComparer.Default.GetHashCode(Method));
+    }
+
+    internal sealed class MethodParamTypeExpr(IMethodSymbol method, int ordinal) : TypeValueExpr
+    {
+        public IMethodSymbol Method { get; } = method;
+        public int Ordinal { get; } = ordinal;
+        public override bool Equals(TypeValueExpr? other) =>
+            other is MethodParamTypeExpr o && Ordinal == o.Ordinal && SymbolEqualityComparer.Default.Equals(Method, o.Method);
+        public override int GetHashCode() => HashCode.Combine(4, Ordinal, SymbolEqualityComparer.Default.GetHashCode(Method));
+    }
+
+    internal sealed class LocalTypeExpr(IMethodSymbol method, int localIndex) : TypeValueExpr
+    {
+        public IMethodSymbol Method { get; } = method;
+        public int LocalIndex { get; } = localIndex;
+        public override bool Equals(TypeValueExpr? other) =>
+            other is LocalTypeExpr o && LocalIndex == o.LocalIndex && SymbolEqualityComparer.Default.Equals(Method, o.Method);
+        public override int GetHashCode() => HashCode.Combine(5, LocalIndex, SymbolEqualityComparer.Default.GetHashCode(Method));
+    }
+
+    internal sealed class GenericArgOfTypeExpr(TypeValueExpr inner, int? index) : TypeValueExpr
+    {
+        public TypeValueExpr Inner { get; } = inner;
+        public int? Index { get; } = index;
+        public override bool Equals(TypeValueExpr? other) =>
+            other is GenericArgOfTypeExpr o && Index == o.Index && Inner.Equals(o.Inner);
+        public override int GetHashCode() => HashCode.Combine(6, Index, Inner);
+    }
+
+    internal sealed class MakeGenericSiteTypeExpr(int siteId) : TypeValueExpr
+    {
+        public int SiteId { get; } = siteId;
+        public override bool Equals(TypeValueExpr? other) =>
+            other is MakeGenericSiteTypeExpr o && SiteId == o.SiteId;
+        public override int GetHashCode() => HashCode.Combine(7, SiteId);
+    }
+
+    internal sealed class UnknownTypeExpr(INamedTypeSymbol? scopeOwner) : TypeValueExpr
+    {
+        public INamedTypeSymbol? ScopeOwner { get; } = scopeOwner;
+        public override bool Equals(TypeValueExpr? other) =>
+            other is UnknownTypeExpr o && SymbolEqualityComparer.Default.Equals(ScopeOwner, o.ScopeOwner);
+        public override int GetHashCode() => HashCode.Combine(8, ScopeOwner is null ? 0 : SymbolEqualityComparer.Default.GetHashCode(ScopeOwner));
+    }
+
+    internal sealed class ArrayElementTypeExpr(int arrayId, int? index) : TypeValueExpr
+    {
+        public int ArrayId { get; } = arrayId;
+        public int? Index { get; } = index;
+        public override bool Equals(TypeValueExpr? other) =>
+            other is ArrayElementTypeExpr o && ArrayId == o.ArrayId && Index == o.Index;
+        public override int GetHashCode() => HashCode.Combine(9, ArrayId, Index);
+    }
+
+    internal abstract class MethodValueExpr : IEquatable<MethodValueExpr>
+    {
+        public abstract bool Equals(MethodValueExpr? other);
+        public sealed override bool Equals(object? obj) => Equals(obj as MethodValueExpr);
+        public abstract override int GetHashCode();
+    }
+
+    internal sealed class DirectMethodExpr(IMethodSymbol method) : MethodValueExpr
+    {
+        public IMethodSymbol Method { get; } = method;
+        public override bool Equals(MethodValueExpr? other) =>
+            other is DirectMethodExpr o && SymbolEqualityComparer.Default.Equals(Method, o.Method);
+        public override int GetHashCode() => HashCode.Combine(1, SymbolEqualityComparer.Default.GetHashCode(Method));
+    }
+
+    internal sealed class NamedMethodLookupExpr(ImmutableArray<TypeValueExpr> owners, string? name) : MethodValueExpr
+    {
+        public ImmutableArray<TypeValueExpr> Owners { get; } = owners;
+        public string? Name { get; } = name;
+        public override bool Equals(MethodValueExpr? other) =>
+            other is NamedMethodLookupExpr o && Name == o.Name && Owners.SequenceEqual(o.Owners);
+        public override int GetHashCode() => HashCode.Combine(2, Name, Owners.Length);
+    }
+
+    internal sealed class SameMetadataMethodExpr(ImmutableArray<TypeValueExpr> owners, MethodValueExpr target) : MethodValueExpr
+    {
+        public ImmutableArray<TypeValueExpr> Owners { get; } = owners;
+        public MethodValueExpr Target { get; } = target;
+        public override bool Equals(MethodValueExpr? other) =>
+            other is SameMetadataMethodExpr o && Target.Equals(o.Target) && Owners.SequenceEqual(o.Owners);
+        public override int GetHashCode() => HashCode.Combine(3, Target, Owners.Length);
+    }
+
+    internal sealed class StaticFieldMethodExpr(IFieldSymbol field) : MethodValueExpr
+    {
+        public IFieldSymbol Field { get; } = field;
+        public override bool Equals(MethodValueExpr? other) =>
+            other is StaticFieldMethodExpr o && SymbolEqualityComparer.Default.Equals(Field, o.Field);
+        public override int GetHashCode() => HashCode.Combine(4, SymbolEqualityComparer.Default.GetHashCode(Field));
+    }
+
+    internal sealed class LocalMethodExpr(IMethodSymbol method, int localIndex) : MethodValueExpr
+    {
+        public IMethodSymbol Method { get; } = method;
+        public int LocalIndex { get; } = localIndex;
+        public override bool Equals(MethodValueExpr? other) =>
+            other is LocalMethodExpr o && LocalIndex == o.LocalIndex && SymbolEqualityComparer.Default.Equals(Method, o.Method);
+        public override int GetHashCode() => HashCode.Combine(5, LocalIndex, SymbolEqualityComparer.Default.GetHashCode(Method));
+    }
+
+    internal sealed class MethodParamMethodExpr(IMethodSymbol method, int ordinal) : MethodValueExpr
+    {
+        public IMethodSymbol Method { get; } = method;
+        public int Ordinal { get; } = ordinal;
+        public override bool Equals(MethodValueExpr? other) =>
+            other is MethodParamMethodExpr o && Ordinal == o.Ordinal && SymbolEqualityComparer.Default.Equals(Method, o.Method);
+        public override int GetHashCode() => HashCode.Combine(6, Ordinal, SymbolEqualityComparer.Default.GetHashCode(Method));
+    }
+
+    internal sealed class UnknownMethodExpr : MethodValueExpr
+    {
+        public static readonly UnknownMethodExpr Instance = new();
+        public override bool Equals(MethodValueExpr? other) => other is UnknownMethodExpr;
+        public override int GetHashCode() => 7;
+    }
+
+    private sealed class MakeGenericTypeSite(
+        int siteId,
+        IMethodSymbol? caller,
+        INamedTypeSymbol? scopeOwner,
+        IReadOnlyList<TypeValueExpr> receiverExprs,
+        IReadOnlyList<TypeValueExpr>[]? argSlots,
+        IReadOnlyList<TypeValueExpr>? unknownArrayArgs,
+        int? trackedArrayId = null)
+    {
+        public int SiteId { get; } = siteId;
+        public IMethodSymbol? Caller { get; } = caller;
+        public INamedTypeSymbol? ScopeOwner { get; } = scopeOwner;
+        public IReadOnlyList<TypeValueExpr> ReceiverExprs { get; } = receiverExprs;
+        public IReadOnlyList<TypeValueExpr>[]? ArgSlots { get; } = argSlots;
+        public IReadOnlyList<TypeValueExpr>? UnknownArrayArgs { get; } = unknownArrayArgs;
+        public int? TrackedArrayId { get; } = trackedArrayId;
+        public List<INamedTypeSymbol> Results { get; } = [];
+        public HashSet<INamedTypeSymbol> ResultSet { get; } = new(SymbolEqualityComparer.Default);
+        public List<(int Kinds, string? Name)> MemberQueries { get; } = [];
+    }
+
+    private sealed class MakeGenericMethodSite(
+        IMethodSymbol? caller,
+        INamedTypeSymbol? scopeOwner,
+        IReadOnlyList<MethodValueExpr> targetExprs,
+        IReadOnlyList<TypeValueExpr>[]? argSlots,
+        IReadOnlyList<TypeValueExpr>? unknownArrayArgs,
+        int? trackedArrayId = null)
+    {
+        public IMethodSymbol? Caller { get; } = caller;
+        public INamedTypeSymbol? ScopeOwner { get; } = scopeOwner;
+        public IReadOnlyList<MethodValueExpr> TargetExprs { get; } = targetExprs;
+        public IReadOnlyList<TypeValueExpr>[]? ArgSlots { get; } = argSlots;
+        public IReadOnlyList<TypeValueExpr>? UnknownArrayArgs { get; } = unknownArrayArgs;
+        public int? TrackedArrayId { get; } = trackedArrayId;
+    }
+
+    private sealed class TrackedTypeArray
+    {
+        public readonly Dictionary<int, List<TypeValueExpr>> Slots = [];
+        public readonly List<int> MergedFrom = [];
+        public List<TypeValueExpr>? GenericArgOwners;
+        public bool HasUnknownIndex;
+        public int? FixedLength;
+    }
+
+    private readonly Dictionary<IFieldSymbol, List<TypeValueExpr>> _staticFieldTypeSources = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, List<TypeValueExpr>> _methodReturnTypeSources = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<(IMethodSymbol Method, int Ordinal), List<TypeValueExpr>> _methodParamTypeSources = new(MethodIndexComparer.Instance);
+    private readonly Dictionary<(IMethodSymbol Method, int Index), List<TypeValueExpr>> _localTypeSources = new(MethodIndexComparer.Instance);
+
+    private readonly Dictionary<IFieldSymbol, List<MethodValueExpr>> _staticFieldMethodSources = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<(IMethodSymbol Method, int Ordinal), List<MethodValueExpr>> _methodParamMethodSources = new(MethodIndexComparer.Instance);
+    private readonly Dictionary<(IMethodSymbol Method, int Index), List<MethodValueExpr>> _localMethodSources = new(MethodIndexComparer.Instance);
+
+    private readonly Dictionary<int, TrackedTypeArray> _trackedTypeArrays = [];
+    private int _nextTrackedArrayId = 1;
+    private readonly List<MakeGenericTypeSite> _makeGenericSites = [];
+    private readonly List<(IReadOnlyList<TypeValueExpr> Owners, IMethodSymbol? Caller, int Kinds, string? Name)> _typeMemberQueries = [];
+    private int _typeMemberQueriesApplied;
+    private readonly List<MakeGenericMethodSite> _makeGenericMethodSites = [];
+    private readonly HashSet<IMethodSymbol> _targetedGenericMethodDefs = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> _unknownArgGenericMethodDefs = new(SymbolEqualityComparer.Default);
+    private bool _makeGenericFlowDirty;
+
+    private sealed class MethodIndexComparer : IEqualityComparer<(IMethodSymbol Method, int Index)>
+    {
+        public static readonly MethodIndexComparer Instance = new();
+        public bool Equals((IMethodSymbol Method, int Index) x, (IMethodSymbol Method, int Index) y) =>
+            x.Index == y.Index && SymbolEqualityComparer.Default.Equals(x.Method, y.Method);
+        public int GetHashCode((IMethodSymbol Method, int Index) obj) =>
+            HashCode.Combine(obj.Index, SymbolEqualityComparer.Default.GetHashCode(obj.Method));
+    }
+
+    private sealed class TypeExprComparer : IEqualityComparer<TypeValueExpr>
+    {
+        public static readonly TypeExprComparer Instance = new();
+        public bool Equals(TypeValueExpr? x, TypeValueExpr? y) => ReferenceEquals(x, y) || (x is not null && x.Equals(y));
+        public int GetHashCode(TypeValueExpr obj) => obj.GetHashCode();
+    }
+
+    internal static INamedTypeSymbol? EnclosingTestScope(ISymbol? symbol)
+    {
+        var type = symbol as INamedTypeSymbol ?? symbol?.ContainingType;
+        if (type is null) return null;
+        type = type.OriginalDefinition;
+        while (type.ContainingType is { } parent)
+        {
+            parent = parent.OriginalDefinition;
+            if (parent.ContainingType is null && parent.GetTypeMembers().Length > 3) break;
+            type = parent;
+        }
+        return type;
+    }
+
+    private void NoteTypeOfByScope(ITypeSymbol real, IMethodSymbol? caller)
+    {
+        if (EnclosingTestScope(caller) is not { } scope) return;
+        if (!_scopeTypeOfs.TryGetValue(scope, out var list)) _scopeTypeOfs[scope] = list = [];
+        if (!list.Contains(real, SymbolEqualityComparer.Default))
+        {
+            list.Add(real);
+            _makeGenericFlowDirty = true;
+        }
+    }
+
+    internal void NoteSharedMethodContext(IMethodSymbol canonical, IMethodSymbol exact, List<ITypeSymbol> args)
+    {
+        if (args.Count == 0) return;
+        if (!_sharedMethodContexts.TryGetValue(canonical, out var list)) _sharedMethodContexts[canonical] = list = [];
+        foreach (var existing in list)
+            if (SymbolEqualityComparer.Default.Equals(existing.Exact, exact)) return;
+        list.Add((exact, args));
+        _makeGenericFlowDirty = true;
+    }
+
+    internal void NoteNonSpeculativeTypeInstance(ITypeSymbol? type)
+    {
+        if (_inSpeculativeInstantiation || type is null) return;
+        var real = RealType(type);
+        if (real is not INamedTypeSymbol { IsGenericType: true } named || named.IsDefinition || TypeSubstitution.IsOpen(named) || IsCanonDependent(named)
+            || _speculativeInstances.Contains(named))
+            return;
+        if (!_nonSpeculativeTypeInstances.Add(named)) return;
+        if (SharedGenerics && SharedGenericsInfo.Active && SharedGenericsInfo.CanonicalizeArguments(named) is { } canonical
+            && !SymbolEqualityComparer.Default.Equals(canonical, named))
+            _nonSpeculativeCanonicalTemplates.Add(canonical);
+        var def = named.OriginalDefinition;
+        for (var i = 0; i < named.TypeArguments.Length; i++)
+        {
+            var arg = RealType(named.TypeArguments[i]);
+            if (!arg.IsValueType) continue;
+            if (!_nonSpeculativeValueTypeArgs.TryGetValue(def, out var set))
+                _nonSpeculativeValueTypeArgs[def] = set = [];
+            set.Add((i, arg));
+        }
+        _makeGenericFlowDirty = true;
+    }
+
+    private bool IsAllowedMakeGenericValueTypeArgs(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> args)
+    {
+        var anyValue = false;
+        foreach (var a in args) if (RealType(a).IsValueType) { anyValue = true; break; }
+        if (!anyValue) return true;
+        try
+        {
+            var closed = definition.Construct([.. args]);
+            if (_nonSpeculativeTypeInstances.Contains(closed)) return true;
+            if (SharedGenerics && SharedGenericsInfo.Active
+                && SharedGenericsInfo.CanonicalizeArguments(closed) is { } canonical
+                && _nonSpeculativeCanonicalTemplates.Contains(canonical))
+                return true;
+        }
+        catch { return false; }
+
+        if (!_nonSpeculativeValueTypeArgs.TryGetValue(definition.OriginalDefinition, out var staticArgs))
+            return false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            var a = RealType(args[i]);
+            if (!a.IsValueType) continue;
+            var found = false;
+            foreach (var (pos, existing) in staticArgs)
+                if (pos == i && SymbolEqualityComparer.Default.Equals(existing, a)) { found = true; break; }
+            if (!found) return false;
+        }
+        return true;
+    }
+
+    private static bool AddExprs<T>(List<T> target, IEnumerable<T> sources)
+    {
+        var added = false;
+        foreach (var s in sources)
+        {
+            if (target.Contains(s)) continue;
+            target.Add(s);
+            added = true;
+        }
+        return added;
+    }
+
+    internal int NewTrackedTypeArray(int? fixedLength)
+    {
+        var id = _nextTrackedArrayId++;
+        _trackedTypeArrays[id] = new TrackedTypeArray { FixedLength = fixedLength };
+        return id;
+    }
+
+    internal void NoteTrackedTypeArrayElement(int arrayId, int index, IEnumerable<TypeValueExpr> exprs)
+    {
+        if (!_trackedTypeArrays.TryGetValue(arrayId, out var arr)) return;
+        if (!arr.Slots.TryGetValue(index, out var list)) arr.Slots[index] = list = [];
+        if (AddExprs(list, exprs)) _makeGenericFlowDirty = true;
+    }
+
+    internal void NoteTrackedTypeArrayUnknown(int arrayId)
+    {
+        if (_trackedTypeArrays.TryGetValue(arrayId, out var arr) && !arr.HasUnknownIndex)
+        {
+            arr.HasUnknownIndex = true;
+            _makeGenericFlowDirty = true;
+        }
+    }
+
+    internal void NoteTrackedTypeArrayGenericArgOwners(int arrayId, IEnumerable<TypeValueExpr> owners)
+    {
+        if (!_trackedTypeArrays.TryGetValue(arrayId, out var arr)) return;
+        arr.GenericArgOwners ??= [];
+        if (AddExprs(arr.GenericArgOwners, owners)) _makeGenericFlowDirty = true;
+    }
+
+    internal void MergeTrackedTypeArray(int targetId, int sourceId)
+    {
+        if (targetId == sourceId || !_trackedTypeArrays.TryGetValue(targetId, out var target)) return;
+        if (!target.MergedFrom.Contains(sourceId))
+        {
+            target.MergedFrom.Add(sourceId);
+            _makeGenericFlowDirty = true;
+        }
+    }
+
+    private bool CanIndexTrackedArrayBySlot(int arrayId, int arity, HashSet<int>? active = null, HashSet<int>? verified = null)
+    {
+        if (verified is not null && verified.Contains(arrayId)) return true;
+        if (!_trackedTypeArrays.TryGetValue(arrayId, out var arr) || arr.HasUnknownIndex) return false;
+        if (arr.FixedLength is int fl && fl != arity) return false;
+        if (arr.MergedFrom.Count == 0)
+        {
+            var ok = arr.FixedLength == arity || arr.GenericArgOwners is { Count: > 0 };
+            if (ok) verified?.Add(arrayId);
+            return ok;
+        }
+        active ??= [];
+        verified ??= [];
+        if (!active.Add(arrayId)) return false;
+        try
+        {
+            foreach (var child in arr.MergedFrom)
+                if (!CanIndexTrackedArrayBySlot(child, arity, active, verified)) return false;
+            verified.Add(arrayId);
+            return true;
+        }
+        finally
+        {
+            active.Remove(arrayId);
+        }
+    }
+
+    internal void NoteStaticFieldTypeSources(IFieldSymbol field, IEnumerable<TypeValueExpr> exprs)
+    {
+        if (!_staticFieldTypeSources.TryGetValue(field, out var list)) _staticFieldTypeSources[field] = list = [];
+        if (AddExprs(list, exprs)) _makeGenericFlowDirty = true;
+    }
+
+    internal void NoteMethodReturnTypeSources(IMethodSymbol method, IEnumerable<TypeValueExpr> exprs)
+    {
+        if (!_methodReturnTypeSources.TryGetValue(method, out var list)) _methodReturnTypeSources[method] = list = [];
+        if (AddExprs(list, exprs)) _makeGenericFlowDirty = true;
+    }
+
+    internal void NoteMethodParamTypeSources(IMethodSymbol method, int ordinal, IEnumerable<TypeValueExpr> exprs)
+    {
+        var key = (method, ordinal);
+        if (!_methodParamTypeSources.TryGetValue(key, out var list)) _methodParamTypeSources[key] = list = [];
+        if (AddExprs(list, exprs)) _makeGenericFlowDirty = true;
+    }
+
+    internal void NoteLocalTypeSources(IMethodSymbol method, int localIndex, IEnumerable<TypeValueExpr> exprs)
+    {
+        var key = (method, localIndex);
+        if (!_localTypeSources.TryGetValue(key, out var list)) _localTypeSources[key] = list = [];
+        if (AddExprs(list, exprs)) _makeGenericFlowDirty = true;
+    }
+
+    internal void NoteStaticFieldMethodSources(IFieldSymbol field, IEnumerable<MethodValueExpr> exprs)
+    {
+        if (!_staticFieldMethodSources.TryGetValue(field, out var list)) _staticFieldMethodSources[field] = list = [];
+        if (AddExprs(list, exprs)) _makeGenericFlowDirty = true;
+    }
+
+    internal void NoteMethodParamMethodSources(IMethodSymbol method, int ordinal, IEnumerable<MethodValueExpr> exprs)
+    {
+        var key = (method, ordinal);
+        if (!_methodParamMethodSources.TryGetValue(key, out var list)) _methodParamMethodSources[key] = list = [];
+        if (AddExprs(list, exprs)) _makeGenericFlowDirty = true;
+    }
+
+    internal void NoteLocalMethodSources(IMethodSymbol method, int localIndex, IEnumerable<MethodValueExpr> exprs)
+    {
+        var key = (method, localIndex);
+        if (!_localMethodSources.TryGetValue(key, out var list)) _localMethodSources[key] = list = [];
+        if (AddExprs(list, exprs)) _makeGenericFlowDirty = true;
+    }
+
+    internal int RecordMakeGenericTypeSite(
+        IMethodSymbol? caller,
+        IReadOnlyList<TypeValueExpr> receiverExprs,
+        IReadOnlyList<TypeValueExpr>[]? argSlots,
+        IReadOnlyList<TypeValueExpr>? unknownArrayArgs)
+    {
+        var id = _makeGenericSites.Count;
+        _makeGenericSites.Add(new MakeGenericTypeSite(id, caller, EnclosingTestScope(caller), receiverExprs, argSlots, unknownArrayArgs));
+        _makeGenericFlowDirty = true;
+        return id;
+    }
+
+    internal int RecordMakeGenericTypeFromTrackedArray(IMethodSymbol? caller, IReadOnlyList<TypeValueExpr> receiverExprs, int arrayId)
+    {
+        var id = _makeGenericSites.Count;
+        _makeGenericSites.Add(new MakeGenericTypeSite(id, caller, EnclosingTestScope(caller), receiverExprs, null, null, arrayId));
+        _makeGenericFlowDirty = true;
+        return id;
+    }
+
+    internal void NoteTypeMemberQuery(IReadOnlyList<TypeValueExpr> owners, IMethodSymbol? caller, int kinds, string? name)
+    {
+        if (kinds == 0 || owners.Count == 0) return;
+        _typeMemberQueries.Add((owners, caller, kinds, name));
+        _makeGenericFlowDirty = true;
+    }
+
+    internal void RecordMakeGenericMethodSite(
+        IMethodSymbol? caller,
+        IReadOnlyList<MethodValueExpr> targetExprs,
+        IReadOnlyList<TypeValueExpr>[]? argSlots,
+        IReadOnlyList<TypeValueExpr>? unknownArrayArgs)
+    {
+        _makeGenericMethodSites.Add(new MakeGenericMethodSite(caller, EnclosingTestScope(caller), targetExprs, argSlots, unknownArrayArgs));
+        _makeGenericFlowDirty = true;
+    }
+
+    internal void RecordMakeGenericMethodFromTrackedArray(IMethodSymbol? caller, IReadOnlyList<MethodValueExpr> targetExprs, int arrayId)
+    {
+        _makeGenericMethodSites.Add(new MakeGenericMethodSite(caller, EnclosingTestScope(caller), targetExprs, null, null, arrayId));
+        _makeGenericFlowDirty = true;
+    }
+
+    internal bool ShouldRunBlindMethodClosure(IMethodSymbol def) =>
+        _unknownArgGenericMethodDefs.Contains(def);
+
+    /// <summary>
+    /// Walks recorded Type-value sources for a method (return, parameter, or local), resolving across
+    /// shared-generics canonicalization and exact instantiations.
+    /// </summary>
+    private bool WalkMethodFlow<TKey>(
+        IMethodSymbol method,
+        Func<IMethodSymbol, TKey> keyOf,
+        Dictionary<TKey, List<TypeValueExpr>> table,
+        List<ITypeSymbol>? currentArgs,
+        int depth,
+        Action<TypeValueExpr, List<ITypeSymbol>?, int> walk) where TKey : notnull
+    {
+        var effectiveMethod = method;
+        var nextArgs = currentArgs;
+        if (currentArgs is not null && IsCanonDependentMethod(method))
+        {
+            effectiveMethod = SharedGenericsInfo.Instantiate(method, currentArgs);
+            nextArgs = null;
+        }
+        if (table.TryGetValue(keyOf(effectiveMethod), out var list))
+        {
+            if (nextArgs is null && IsCanonDependentMethod(effectiveMethod)
+                && _sharedMethodContexts.TryGetValue(effectiveMethod, out var instances) && instances.Count > 0)
+            {
+                foreach (var (_, args) in instances)
+                    foreach (var sub in list) walk(sub, args, depth + 1);
+            }
+            else
+            {
+                foreach (var sub in list) walk(sub, nextArgs, depth + 1);
+            }
+            return true;
+        }
+        if (SharedGenerics && SharedGenericsInfo.Active)
+        {
+            if (!IsCanonDependentMethod(effectiveMethod) && !TypeSubstitution.IsOpen(effectiveMethod)
+                && SharedGenericsInfo.TryCanonicalize(effectiveMethod) is { } canonical
+                && !SymbolEqualityComparer.Default.Equals(canonical, effectiveMethod)
+                && table.TryGetValue(keyOf(canonical), out var canonList))
+            {
+                var exactArgs = SharedGenericsInfo.MarkerArguments(effectiveMethod);
+                foreach (var sub in canonList) walk(sub, exactArgs, depth + 1);
+                return true;
+            }
+            if (!SymbolEqualityComparer.Default.Equals(effectiveMethod, method) && table.TryGetValue(keyOf(method), out var origList))
+            {
+                foreach (var sub in origList) walk(sub, currentArgs, depth + 1);
+                return true;
+            }
+            if (IsCanonDependentMethod(effectiveMethod) && _sharedMethodContexts.TryGetValue(effectiveMethod, out var ctxs))
+            {
+                var found = false;
+                foreach (var (exact, _) in ctxs)
+                {
+                    if (!table.TryGetValue(keyOf(exact), out var exList)) continue;
+                    found = true;
+                    foreach (var sub in exList) walk(sub, null, depth + 1);
+                }
+                if (found) return true;
+            }
+        }
+        return false;
+    }
+
+    private (List<ITypeSymbol> Types, bool HasUnknown) ResolveTypeExprs(
+        IEnumerable<TypeValueExpr> exprs,
+        List<ITypeSymbol>? canonArgs,
+        int depth = 0)
+    {
+        var (types, hasUnknown, _) = ResolveTypeExprsWithLocality(exprs, canonArgs, depth);
+        return (types, hasUnknown);
+    }
+
+    private (List<ITypeSymbol> Types, bool HasUnknown, HashSet<ITypeSymbol> LocalTypes) ResolveTypeExprsWithLocality(
+        IEnumerable<TypeValueExpr> exprs,
+        List<ITypeSymbol>? canonArgs,
+        int depth = 0)
+    {
+        var types = new List<ITypeSymbol>();
+        var seenTypes = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        var localTypes = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        var hasUnknown = false;
+        var viaReturn = false;
+        if (depth > 8) return (types, true, localTypes);
+        void AddType(ITypeSymbol t, bool nonLocal)
+        {
+            if (!nonLocal) localTypes.Add(t);
+            if (seenTypes.Add(t)) types.Add(t);
+        }
+
+        var visitingLocal = new HashSet<TypeValueExpr>(TypeExprComparer.Instance);
+        var visitingNonLocal = new HashSet<TypeValueExpr>(TypeExprComparer.Instance);
+        void Walk(TypeValueExpr expr, List<ITypeSymbol>? currentArgs, int d, bool nonLocal)
+        {
+            var visiting = nonLocal ? visitingNonLocal : visitingLocal;
+            if (d > 8 || !visiting.Add(expr)) { if (d > 8) hasUnknown = true; return; }
+            switch (expr)
+            {
+                case DirectTypeExpr direct:
+                {
+                    var t = direct.Type;
+                    if (IsCanonDependent(t))
+                    {
+                        if (currentArgs is not null)
+                        {
+                            var concrete = RealType(SharedGenericsInfo.Instantiate(t, currentArgs));
+                            if (!IsCanonDependent(concrete)) AddType(concrete, nonLocal);
+                        }
+                        else if (direct.CanonicalContext is { } ctx && _sharedMethodContexts.TryGetValue(ctx, out var instances))
+                        {
+                            foreach (var (_, args) in instances)
+                            {
+                                var concrete = RealType(SharedGenericsInfo.Instantiate(t, args));
+                                if (!IsCanonDependent(concrete)) AddType(concrete, nonLocal);
+                            }
+                        }
+                        else hasUnknown = true;
+                    }
+                    else
+                    {
+                        AddType(RealType(t), nonLocal);
+                    }
+                    break;
+                }
+                case StaticFieldTypeExpr sf:
+                {
+                    var key = sf.Field;
+                    if (currentArgs is not null && IsCanonDependent(key.ContainingType))
+                    {
+                        var owner = (INamedTypeSymbol)SharedGenericsInfo.Instantiate(key.ContainingType, currentArgs);
+                        key = owner.GetMembers(key.Name).OfType<IFieldSymbol>().FirstOrDefault(f => SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, key.OriginalDefinition)) ?? key;
+                    }
+                    if (_staticFieldTypeSources.TryGetValue(key, out var list))
+                        foreach (var sub in list) Walk(sub, currentArgs, d + 1, nonLocal: true);
+                    else if (_staticFieldTypeSources.TryGetValue(sf.Field, out var canonList))
+                        foreach (var sub in canonList) Walk(sub, currentArgs, d + 1, nonLocal: true);
+                    else hasUnknown = true;
+                    break;
+                }
+                case MethodReturnTypeExpr mr:
+                    if (!WalkMethodFlow(mr.Method, static m => m, _methodReturnTypeSources, currentArgs, d, (sub, a, nd) => Walk(sub, a, nd, nonLocal: true)))
+                        hasUnknown = true;
+                    else viaReturn = true;
+                    break;
+                case MethodParamTypeExpr mp:
+                    if (!WalkMethodFlow(mp.Method, m => (m, mp.Ordinal), _methodParamTypeSources, currentArgs, d, (sub, a, nd) => Walk(sub, a, nd, nonLocal: true)))
+                        hasUnknown = true;
+                    break;
+                case LocalTypeExpr loc:
+                    if (!WalkMethodFlow(loc.Method, m => (m, loc.LocalIndex), _localTypeSources, currentArgs, d, (sub, a, nd) => Walk(sub, a, nd, nonLocal)))
+                        hasUnknown = true;
+                    break;
+                case GenericArgOfTypeExpr ga:
+                {
+                    var (innerTypes, innerUnknown, innerLocal) = ResolveTypeExprsWithLocality([ga.Inner], currentArgs, d + 1);
+                    if (innerUnknown) hasUnknown = true;
+                    foreach (var t in innerTypes)
+                    {
+                        var elemNonLocal = nonLocal || !innerLocal.Contains(t);
+                        if (t is INamedTypeSymbol { IsGenericType: true } n)
+                        {
+                            if (ga.Index is int idx)
+                            {
+                                if (idx >= 0 && idx < n.TypeArguments.Length)
+                                    AddType(RealType(n.TypeArguments[idx]), elemNonLocal);
+                            }
+                            else
+                            {
+                                foreach (var arg in n.TypeArguments)
+                                    AddType(RealType(arg), elemNonLocal);
+                            }
+                        }
+                    }
+                    break;
+                }
+                case MakeGenericSiteTypeExpr siteRef:
+                {
+                    var s = _makeGenericSites[siteRef.SiteId];
+                    foreach (var r in s.Results) AddType(r, nonLocal);
+                    break;
+                }
+                case ArrayElementTypeExpr ae:
+                {
+                    var visitedArrays = new HashSet<int>();
+                    void WalkArray(int arrId)
+                    {
+                        if (!visitedArrays.Add(arrId) || !_trackedTypeArrays.TryGetValue(arrId, out var arr)) return;
+                        if (arr.HasUnknownIndex) hasUnknown = true;
+                        if (ae.Index is int idx)
+                        {
+                            if (arr.Slots.TryGetValue(idx, out var slotList))
+                                foreach (var sub in slotList) Walk(sub, currentArgs, d + 1, nonLocal);
+                            else if (arr.HasUnknownIndex)
+                                foreach (var list in arr.Slots.Values)
+                                    foreach (var sub in list) Walk(sub, currentArgs, d + 1, nonLocal);
+                        }
+                        else
+                        {
+                            foreach (var list in arr.Slots.Values)
+                                foreach (var sub in list) Walk(sub, currentArgs, d + 1, nonLocal);
+                        }
+                        if (arr.GenericArgOwners is { Count: > 0 } gaOwners)
+                            foreach (var owner in gaOwners)
+                                Walk(new GenericArgOfTypeExpr(owner, ae.Index), currentArgs, d + 1, nonLocal);
+                        foreach (var childId in arr.MergedFrom)
+                            WalkArray(childId);
+                    }
+                    WalkArray(ae.ArrayId);
+                    break;
+                }
+                case UnknownTypeExpr:
+                    hasUnknown = true;
+                    break;
+            }
+            visiting.Remove(expr);
+        }
+
+        foreach (var e in exprs) Walk(e, canonArgs, depth, nonLocal: false);
+        if (depth == 0) _lastResolveViaReturn = viaReturn && localTypes.Count == 0;
+        return (types, hasUnknown, localTypes);
+    }
+
+    private (List<IMethodSymbol> Methods, bool HasUnknown) ResolveMethodExprs(
+        IEnumerable<MethodValueExpr> exprs,
+        List<ITypeSymbol>? canonArgs,
+        int depth = 0)
+    {
+        var methods = new List<IMethodSymbol>();
+        var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var hasUnknown = false;
+        if (depth > 8) return (methods, true);
+        var visiting = new HashSet<MethodValueExpr>();
+
+        void Walk(MethodValueExpr expr, int d)
+        {
+            if (d > 8 || !visiting.Add(expr)) { if (d > 8) hasUnknown = true; return; }
+            switch (expr)
+            {
+                case DirectMethodExpr dm:
+                {
+                    var m = dm.Method;
+                    if (canonArgs is not null && IsCanonDependentMethod(m)) m = SharedGenericsInfo.Instantiate(m, canonArgs);
+                    if (!IsCanonDependentMethod(m) && seen.Add(m)) methods.Add(m);
+                    else if (IsCanonDependentMethod(m)) hasUnknown = true;
+                    break;
+                }
+                case NamedMethodLookupExpr nl:
+                {
+                    var (owners, ownerUnknown) = ResolveTypeExprs(nl.Owners, canonArgs, d + 1);
+                    if (ownerUnknown) hasUnknown = true;
+                    foreach (var o in owners)
+                    {
+                        if (o is not INamedTypeSymbol nt) continue;
+                        var candidateType = nt.IsUnboundGenericType || TypeSubstitution.IsOpen(nt) ? nt.OriginalDefinition : nt;
+                        for (var cur = candidateType; cur is not null; cur = cur.BaseType)
+                            foreach (var m in cur.GetMembers().OfType<IMethodSymbol>())
+                                if (m.IsGenericMethod && (nl.Name is null || m.Name == nl.Name) && seen.Add(m))
+                                    methods.Add(m);
+                    }
+                    break;
+                }
+                case SameMetadataMethodExpr sm:
+                {
+                    var (owners, ownerUnknown) = ResolveTypeExprs(sm.Owners, canonArgs, d + 1);
+                    var (targets, targetUnknown) = ResolveMethodExprs([sm.Target], canonArgs, d + 1);
+                    if (ownerUnknown || targetUnknown) hasUnknown = true;
+                    foreach (var o in owners)
+                    {
+                        if (o is not INamedTypeSymbol nt) continue;
+                        var candidateType = nt.IsUnboundGenericType || TypeSubstitution.IsOpen(nt) ? nt.OriginalDefinition : nt;
+                        foreach (var target in targets)
+                            foreach (var m in candidateType.GetMembers(target.Name).OfType<IMethodSymbol>())
+                                if (m.IsGenericMethod && SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, target.OriginalDefinition) && seen.Add(m))
+                                    methods.Add(m);
+                        // GetMemberWithSameMetadataDefinitionAs(t.GetMethod("M")) with t unknown: the member of the known owner named M.
+                        if (targets.Count == 0 && sm.Target is NamedMethodLookupExpr { Name: { } lookupName })
+                            foreach (var m in candidateType.GetMembers(lookupName).OfType<IMethodSymbol>())
+                                if (m.IsGenericMethod && seen.Add(m))
+                                    methods.Add(m);
+                    }
+                    break;
+                }
+                case StaticFieldMethodExpr sf:
+                    if (_staticFieldMethodSources.TryGetValue(sf.Field, out var sfList))
+                        foreach (var sub in sfList) Walk(sub, d + 1);
+                    else hasUnknown = true;
+                    break;
+                case LocalMethodExpr lm:
+                    if (_localMethodSources.TryGetValue((lm.Method, lm.LocalIndex), out var lmList))
+                        foreach (var sub in lmList) Walk(sub, d + 1);
+                    else hasUnknown = true;
+                    break;
+                case MethodParamMethodExpr mp:
+                    if (_methodParamMethodSources.TryGetValue((mp.Method, mp.Ordinal), out var mpList))
+                        foreach (var sub in mpList) Walk(sub, d + 1);
+                    else hasUnknown = true;
+                    break;
+                case UnknownMethodExpr:
+                    hasUnknown = true;
+                    break;
+            }
+            visiting.Remove(expr);
+        }
+
+        foreach (var e in exprs) Walk(e, depth);
+        return (methods, hasUnknown);
+    }
+
+    private List<ITypeSymbol> ScopedFallbackCandidates(INamedTypeSymbol? scopeOwner, ITypeParameterSymbol param, bool allowValueTypes)
+    {
+        var seen = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        var list = new List<ITypeSymbol>();
+        void TryCandidate(ITypeSymbol raw)
+        {
+            var real = RealType(raw);
+            if (!IsEligibleMakeGenericArg(real) || (!allowValueTypes && real.IsValueType)) return;
+            if (!SatisfiesParameterBasics(param, real)) return;
+            foreach (var c in param.ConstraintTypes)
+                if (!TypeSubstitution.IsOpen(c) && !SatisfiesConstraintType(real, c)) return;
+            if (seen.Add(real)) list.Add(real);
+        }
+
+        if (scopeOwner is not null && _scopeTypeOfs.TryGetValue(scopeOwner, out var scoped))
+            foreach (var t in scoped) TryCandidate(t);
+        foreach (var r in _reflectionRootOrder) TryCandidate(r);
+        if (list.Count == 0 && scopeOwner is null)
+            foreach (var t in _programTypeOfOrder)
+            {
+                TryCandidate(t);
+                if (list.Count >= 16) break;
+            }
+        return list.Count > 16 ? list.GetRange(0, 16) : list;
+    }
+
+    private static bool IsEligibleMakeGenericArg(ITypeSymbol real) =>
+        real is not ITypeParameterSymbol
+        && !TypeSubstitution.IsOpen(real)
+        && !real.IsStatic
+        && !real.IsRefLikeType
+        && real.SpecialType != SpecialType.System_Void
+        && real.TypeKind != TypeKind.Error
+        && real is not IPointerTypeSymbol and not IFunctionPointerTypeSymbol
+        && real is not INamedTypeSymbol { IsUnboundGenericType: true }
+        && !(real is INamedTypeSymbol { IsGenericType: true } rn && SymbolEqualityComparer.Default.Equals(rn, rn.OriginalDefinition))
+        && ReflectionNestingDepth(real) <= 3;
+
+    private int _makeGenericMethodDefsCountSeen;
+    private bool _makeGenericMethodFlowDirty;
+
+    private bool CloseMakeGenericSites()
+    {
+        var any = false;
+        if (_makeGenericFlowDirty || _typeMemberQueries.Count > _typeMemberQueriesApplied)
+        {
+            _makeGenericFlowDirty = false;
+            _makeGenericMethodFlowDirty = true;
+            any |= CloseMakeGenericTypeSites();
+        }
+        any |= CloseMakeGenericMethodSites();
+        return any;
+    }
+
+    private void PropagateTypeMemberQueries()
+    {
+        for (var q = 0; q < _typeMemberQueries.Count; q++)
+        {
+            var (owners, caller, kinds, name) = _typeMemberQueries[q];
+            var contexts = caller is not null && IsCanonDependentMethod(caller)
+                ? (_sharedMethodContexts.TryGetValue(caller, out var list) ? list.Select(x => (List<ITypeSymbol>?)x.Args).ToList() : [])
+                : [(List<ITypeSymbol>?)null];
+            foreach (var canonArgs in contexts)
+            {
+                var visitingLocal = new HashSet<TypeValueExpr>(TypeExprComparer.Instance);
+                var visitingInterproc = new HashSet<TypeValueExpr>(TypeExprComparer.Instance);
+                void Walk(TypeValueExpr expr, List<ITypeSymbol>? currentArgs, int depth, bool interprocedural)
+                {
+                    var visiting = interprocedural ? visitingInterproc : visitingLocal;
+                    if (depth > 8 || !visiting.Add(expr)) return;
+                    switch (expr)
+                    {
+                        case MakeGenericSiteTypeExpr siteRef:
+                        {
+                            var site = _makeGenericSites[siteRef.SiteId];
+                            if (!site.MemberQueries.Contains((kinds, name)))
+                                site.MemberQueries.Add((kinds, name));
+                            break;
+                        }
+                        case DirectTypeExpr direct when !interprocedural:
+                        {
+                            var t = direct.Type;
+                            if (!IsCanonDependent(t) && t is INamedTypeSymbol { IsGenericType: true } n && (n.IsUnboundGenericType || n.IsDefinition))
+                                MarkDynamicallyAccessed(n.OriginalDefinition, kinds, name, describeOpen: true);
+                            break;
+                        }
+                        case StaticFieldTypeExpr sf when _staticFieldTypeSources.TryGetValue(sf.Field, out var sfList):
+                            foreach (var sub in sfList) Walk(sub, currentArgs, depth + 1, interprocedural: true);
+                            break;
+                        case MethodReturnTypeExpr mr:
+                            WalkMethodFlow(mr.Method, static m => m, _methodReturnTypeSources, currentArgs, depth, (sub, a, nd) => Walk(sub, a, nd, interprocedural: true));
+                            break;
+                        case MethodParamTypeExpr mp:
+                            WalkMethodFlow(mp.Method, m => (m, mp.Ordinal), _methodParamTypeSources, currentArgs, depth, (sub, a, nd) => Walk(sub, a, nd, interprocedural: true));
+                            break;
+                        case LocalTypeExpr loc:
+                            WalkMethodFlow(loc.Method, m => (m, loc.LocalIndex), _localTypeSources, currentArgs, depth, (sub, a, nd) => Walk(sub, a, nd, interprocedural));
+                            break;
+                    }
+                    visiting.Remove(expr);
+                }
+                foreach (var o in owners) Walk(o, canonArgs, 0, interprocedural: false);
+            }
+        }
+        _typeMemberQueriesApplied = _typeMemberQueries.Count;
+    }
+
+    private bool CloseMakeGenericTypeSites()
+    {
+        var any = false;
+        PropagateTypeMemberQueries();
+
+        foreach (var site in _makeGenericSites)
+        {
+            var contexts = site.Caller is not null && IsCanonDependentMethod(site.Caller)
+                ? (_sharedMethodContexts.TryGetValue(site.Caller, out var list) ? list.Select(x => (List<ITypeSymbol>?)x.Args).ToList() : [])
+                : [(List<ITypeSymbol>?)null];
+
+            foreach (var canonArgs in contexts)
+            {
+                var (receivers, recUnknown) = ResolveTypeExprs(site.ReceiverExprs, canonArgs);
+                // NativeAOT's dataflow is per method: a receiver known only through another method's return value is unknown to it,
+                // so the instantiation is a necessary (unconstructed) type there — GetUninitializedObject of it is NotSupportedException.
+                var constructible = !_lastResolveViaReturn;
+                var defs = new List<INamedTypeSymbol>();
+                var defSeen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+                foreach (var r in receivers)
+                    if (r is INamedTypeSymbol { IsGenericType: true } n && (n.IsUnboundGenericType || n.IsDefinition) && defSeen.Add(n.OriginalDefinition))
+                        defs.Add(n.OriginalDefinition);
+
+                if (recUnknown && defs.Count == 0 && site.ScopeOwner is not null)
+                    foreach (var def in _makeGenericOrder)
+                        if (SymbolEqualityComparer.Default.Equals(EnclosingTestScope(def), site.ScopeOwner) && defSeen.Add(def))
+                            defs.Add(def);
+
+                foreach (var def in defs)
+                {
+                    if (!IsProgramType(def) && !IsProgramOrPackageType(def)) continue;
+                    foreach (var (qKinds, qName) in site.MemberQueries)
+                        MarkDynamicallyAccessed(def, qKinds, qName, describeOpen: true);
+
+                    var arity = def.Arity;
+                    if (arity <= 0 || arity > 4) continue;
+
+                    var perPos = new List<ITypeSymbol>[arity];
+                    var posUnknown = new bool[arity];
+                    var posNonLocal = new HashSet<ITypeSymbol>[arity];
+                    for (var i = 0; i < arity; i++)
+                    {
+                        HashSet<ITypeSymbol> localTypes;
+                        if (site.TrackedArrayId is int arrId)
+                        {
+                            IReadOnlyList<TypeValueExpr> arrExprs = CanIndexTrackedArrayBySlot(arrId, arity)
+                                ? [new ArrayElementTypeExpr(arrId, i)]
+                                : [new ArrayElementTypeExpr(arrId, null), new UnknownTypeExpr(site.ScopeOwner)];
+                            (perPos[i], posUnknown[i], localTypes) = ResolveTypeExprsWithLocality(arrExprs, canonArgs);
+                        }
+                        else if (site.ArgSlots is not null && site.ArgSlots.Length == arity)
+                            (perPos[i], posUnknown[i], localTypes) = ResolveTypeExprsWithLocality(site.ArgSlots[i], canonArgs);
+                        else if (site.UnknownArrayArgs is not null)
+                            (perPos[i], posUnknown[i], localTypes) = ResolveTypeExprsWithLocality(site.UnknownArrayArgs, canonArgs);
+                        else
+                        {
+                            perPos[i] = [];
+                            posUnknown[i] = true;
+                            localTypes = [];
+                        }
+                        var nonLocal = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+                        foreach (var t in perPos[i])
+                            if (!localTypes.Contains(t)) nonLocal.Add(t);
+                        posNonLocal[i] = nonLocal;
+                        if (posUnknown[i] && perPos[i].Count == 0)
+                        {
+                            var callerIsProgram = site.Caller?.ContainingType is { } ct && IsProgramOrPackageType(ct);
+                            if (callerIsProgram)
+                                perPos[i] = ScopedFallbackCandidates(site.ScopeOwner, def.TypeParameters[i], allowValueTypes: true);
+                        }
+                    }
+
+                    any |= InstantiateSiteCombinations(site, def, perPos, 0, new ITypeSymbol[arity], constructible, posNonLocal);
+                }
+            }
+        }
+
+        return any;
+    }
+
+    private bool InstantiateSiteCombinations(
+        MakeGenericTypeSite site,
+        INamedTypeSymbol def,
+        List<ITypeSymbol>[] perPos,
+        int depth,
+        ITypeSymbol[] current,
+        bool constructible = true,
+        HashSet<ITypeSymbol>[]? posNonLocal = null)
+    {
+        if (depth == def.Arity)
+        {
+            var args = ImmutableArray.Create(current);
+            if (args.Any(a => !IsEligibleMakeGenericArg(RealType(a)) || IsCanonDependent(a))) return false;
+            if (!IsAllowedMakeGenericValueTypeArgs(def, args)) return false;
+            if (!SatisfiesConstraints(def, args)) return false;
+            // A value-type argument NativeAOT's dataflow can't see makes an instantiation it can't build at run time unless the
+            // program already has that exact instantiation or a shared canonical template for it (e.g. C<Foo<__Canon>>).
+            if (posNonLocal is not null)
+                for (var i = 0; i < args.Length; i++)
+                    if (args[i].IsValueType && posNonLocal[i].Contains(args[i]))
+                    {
+                        var closedCheck = def.Construct([.. args]);
+                        if (!_nonSpeculativeTypeInstances.Contains(closedCheck)
+                            && !(SharedGenerics && SharedGenericsInfo.Active
+                                && SharedGenericsInfo.CanonicalizeArguments(closedCheck) is { } canonical
+                                && _nonSpeculativeCanonicalTemplates.Contains(canonical)))
+                            return false;
+                    }
+            var changed = false;
+            try
+            {
+                var closed = def.Construct([.. args]);
+                if (site.ResultSet.Add(closed))
+                {
+                    site.Results.Add(closed);
+                    _makeGenericFlowDirty = true;
+                }
+                changed |= InstantiateMakeGenericTarget(def, args, closed, constructible);
+            }
+            catch (CompileError) { }
+            return changed;
+        }
+
+        var any = false;
+        var list = perPos[depth];
+        var limit = Math.Min(list.Count, 16);
+        for (var i = 0; i < limit; i++)
+        {
+            current[depth] = RealType(list[i]);
+            any |= InstantiateSiteCombinations(site, def, perPos, depth + 1, current, constructible, posNonLocal);
+        }
+        return any;
+    }
+
+    private bool _lastResolveViaReturn;
+
+    private bool InstantiateMakeGenericTarget(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> arguments, INamedTypeSymbol closed, bool constructible = true)
+    {
+        var key = IdentityKey(definition) + "<" + string.Join(",", arguments.Select(IdentityKey)) + ">";
+        if (!constructible)
+        {
+            if (_rootedInstantiations.Contains(key) || !_rootedInstantiations.Add(key + "|necessary")) return false;
+        }
+        else if (!_rootedInstantiations.Add(key)) return false;
+        if (s_traceDam) Console.Error.WriteLine($"[csharpc] makegeneric instantiate {closed}{(constructible ? "" : " (necessary)")}");
+        _speculativeInstances.Add(closed);
+        var outer = _inSpeculativeInstantiation;
+        _inSpeculativeInstantiation = true;
+        try
+        {
+            TypeMethodTable(closed, null!);
+            if (constructible) MarkDynamicallyAccessed(closed, DamConstructors);
+            return true;
+        }
+        catch (CompileError) { return false; }
+        finally { _inSpeculativeInstantiation = outer; }
+    }
+
+    private bool CloseMakeGenericMethodSites()
+    {
+        if (_makeGenericMethodSites.Count == 0) return false;
+        if (!_makeGenericMethodFlowDirty && _genericMethodDefinitions.Count == _makeGenericMethodDefsCountSeen)
+            return false;
+        var hasMethodTable = false;
+        foreach (var fn in _functions.Keys)
+            if (fn.Name == "MakeGenericMethod" && fn.ContainingType is { Name: "RuntimeMethodInfoImpl" or "MethodInfoImpl" } && CoreLib.IsCoreLib(fn))
+            { hasMethodTable = true; break; }
+        if (!hasMethodTable) return false;
+        _makeGenericMethodFlowDirty = false;
+        _makeGenericMethodDefsCountSeen = _genericMethodDefinitions.Count;
+
+        GenericMethodTable();
+        var any = false;
+        foreach (var site in _makeGenericMethodSites)
+        {
+            var contexts = site.Caller is not null && IsCanonDependentMethod(site.Caller)
+                ? (_sharedMethodContexts.TryGetValue(site.Caller, out var list) ? list.Select(x => (List<ITypeSymbol>?)x.Args).ToList() : [])
+                : [(List<ITypeSymbol>?)null];
+
+            foreach (var canonArgs in contexts)
+            {
+                var (targets, targetUnknown) = ResolveMethodExprs(site.TargetExprs, canonArgs);
+                if (targetUnknown && targets.Count == 0 && site.Caller?.ContainingType is { } ct && IsProgramOrPackageType(ct))
+                {
+                    string? nameFilter = null;
+                    if (site.TargetExprs is [NamedMethodLookupExpr namedLookup]) nameFilter = namedLookup.Name;
+                    for (var d = 0; d < _genericMethodDefinitions.Count; d++)
+                    {
+                        var cand = _genericMethodDefinitions[d];
+                        if ((nameFilter is null || cand.Name == nameFilter)
+                            && (site.ScopeOwner is null || SymbolEqualityComparer.Default.Equals(EnclosingTestScope(cand), site.ScopeOwner)))
+                            targets.Add(cand);
+                    }
+                }
+
+                foreach (var target in targets)
+                {
+                    if (!target.IsGenericMethod || TypeSubstitution.IsOpen(target.ContainingType)) continue;
+                    var def = target.OriginalDefinition;
+                    if (!SymbolEqualityComparer.Default.Equals(target.ContainingType, def.ContainingType))
+                    {
+                        var mapped = target.ContainingType.GetMembers(target.Name).OfType<IMethodSymbol>()
+                            .FirstOrDefault(m => m.IsGenericMethod && SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, def));
+                        if (mapped is not null) def = mapped;
+                    }
+                    _targetedGenericMethodDefs.Add(def);
+                    if (_genericMethodDefSeen.Add(def)) _genericMethodDefinitions.Add(def);
+                    var arity = def.TypeParameters.Length;
+                    if (arity <= 0 || arity > 4) continue;
+
+                    var perPos = new List<ITypeSymbol>[arity];
+                    var posUnknown = new bool[arity];
+                    for (var i = 0; i < arity; i++)
+                    {
+                        if (site.TrackedArrayId is int arrId)
+                        {
+                            IReadOnlyList<TypeValueExpr> arrExprs = CanIndexTrackedArrayBySlot(arrId, arity)
+                                ? [new ArrayElementTypeExpr(arrId, i)]
+                                : [new ArrayElementTypeExpr(arrId, null), new UnknownTypeExpr(site.ScopeOwner)];
+                            (perPos[i], posUnknown[i]) = ResolveTypeExprs(arrExprs, canonArgs);
+                        }
+                        else if (site.ArgSlots is not null && site.ArgSlots.Length == arity)
+                            (perPos[i], posUnknown[i]) = ResolveTypeExprs(site.ArgSlots[i], canonArgs);
+                        else if (site.UnknownArrayArgs is not null)
+                            (perPos[i], posUnknown[i]) = ResolveTypeExprs(site.UnknownArrayArgs, canonArgs);
+                        else
+                        {
+                            perPos[i] = [];
+                            posUnknown[i] = true;
+                        }
+                        if (posUnknown[i])
+                        {
+                            _unknownArgGenericMethodDefs.Add(def);
+                            if (perPos[i].Count == 0)
+                                perPos[i] = ScopedFallbackCandidates(site.ScopeOwner, def.TypeParameters[i], allowValueTypes: true);
+                        }
+                    }
+                    any |= InstantiateMethodSiteCombinations(def, perPos, 0, new ITypeSymbol[arity]);
+                }
+            }
+        }
+        return any;
+    }
+
+    private bool InstantiateMethodSiteCombinations(
+        IMethodSymbol def,
+        List<ITypeSymbol>[] perPos,
+        int depth,
+        ITypeSymbol[] current)
+    {
+        if (depth == def.TypeParameters.Length)
+        {
+            var args = ImmutableArray.Create(current);
+            if (args.Any(a => !IsEligibleMakeGenericArg(RealType(a)) || IsCanonDependent(a))) return false;
+            return TryAddTargetedGenericMethod(def, args);
+        }
+        var any = false;
+        var list = perPos[depth];
+        var limit = Math.Min(list.Count, 16);
+        for (var i = 0; i < limit; i++)
+        {
+            current[depth] = RealType(list[i]);
+            any |= InstantiateMethodSiteCombinations(def, perPos, depth + 1, current);
+        }
+        return any;
+    }
+
+    private bool TryAddTargetedGenericMethod(IMethodSymbol def, ImmutableArray<ITypeSymbol> args)
+    {
+        if (IsLimitedMetadata(def)) return false;
+        if (args.Any(a => ReflectionNestingDepth(a) > 4)) return false;
+        if (!SatisfiesConstraints(def.TypeParameters, args)) return false;
+        var closed = def.Construct([.. args]);
+        if (!_genericMethodKeys.Add((def, closed))) return false;
+        try
+        {
+            var argMts = args.Select(a => MetadataMethodTable(a)).ToList();
+            var defGlobal = DeferredMethodRecordGlobal(def);
+            var closedGlobal = DeferredMethodRecordGlobal(closed);
+            _genericMethods.Add((MemberIdentity(def), defGlobal, argMts, MemberIdentity(closed), closedGlobal));
+            PromoteNonSpeculative(closed);
+            return true;
+        }
+        catch (CompileError) { return false; }
+    }
+
+    internal void NoteReflectionDataAllMethod(IMethodSymbol method)
+    {
+        if (!ReflectionDataAll || _inSpeculativeInstantiation || _slotReference) return;
+        var realOwner = RealType(method.ContainingType) as INamedTypeSymbol;
+        if (realOwner is null || !IsProgramOrPackageType(realOwner) || CoreLib.IsCoreLib(realOwner)
+            || TypeSubstitution.IsOpen(realOwner) || IsCanonDependent(realOwner)
+            || method.MethodKind == MethodKind.StaticConstructor)
+            return;
+        if (method.MethodKind == MethodKind.Constructor)
+        {
+            MarkDynamicallyAccessed(realOwner, DamConstructors);
+        }
+        else
+        {
+            MarkDynamicallyAccessed(realOwner, DamMethods, method.Name);
+        }
+        if (realOwner.ContainingType is not null && !realOwner.IsGenericType)
+            MarkNestedTypeUsed(realOwner);
+        try
+        {
+            NoteNonSpeculativeTypeInstance(realOwner);
+            TypeMethodTable(realOwner, null!);
+        }
+        catch (CompileError) { }
+    }
+
+    internal void NoteReflectionDataAllField(IFieldSymbol field)
+    {
+        if (!ReflectionDataAll || _inSpeculativeInstantiation) return;
+        var realOwner = RealType(field.ContainingType) as INamedTypeSymbol;
+        if (realOwner is null || !IsProgramOrPackageType(realOwner) || CoreLib.IsCoreLib(realOwner)
+            || TypeSubstitution.IsOpen(realOwner) || IsCanonDependent(realOwner))
+            return;
+        MarkDynamicallyAccessed(realOwner, DamFields, field.Name);
+        if (realOwner.ContainingType is not null && !realOwner.IsGenericType)
+            MarkNestedTypeUsed(realOwner);
+        try
+        {
+            NoteNonSpeculativeTypeInstance(realOwner);
+            TypeMethodTable(realOwner, null!);
+        }
+        catch (CompileError) { }
+    }
+
+    private void MarkNestedTypeUsed(INamedTypeSymbol nested)
+    {
+        var owner = nested.ContainingType;
+        if (owner is null || owner.IsGenericType || owner.TypeKind == TypeKind.Error) return;
+        try { MetadataMethodTable(owner); MetadataMethodTable(nested); }
+        catch (CompileError) { return; }
+        if (!_nestedTypes.TryGetValue(owner, out var kept))
+            _nestedTypes[owner] = kept = [];
+        if (!kept.Contains(nested, SymbolEqualityComparer.Default))
+        {
+            kept.Add(nested);
+            MarkNestedTypeUsed(owner);
+        }
+    }
+}

@@ -29,7 +29,9 @@ public sealed partial class ModuleCodeGen
         var il = definition.MetadataToken != 0 ? Il.OwnerOf(definition) : null;
         var set = MethodAttributeSet(method, il);
         if (ShouldApplyAttributeDataflow(method)) KeepDamAttributeArguments(set.Instances);
-        record.Attributes = Attributes(set);
+        var (attributes, inheritedFlags) = MethodAttributesWithInheritance(record.Method, il);
+        record.Attributes = attributes;
+        record.Flags = (record.Flags & ~0xFF02u) | inheritedFlags;
         record.AttributesPending = false;
     }
 

@@ -557,6 +557,11 @@ public sealed partial class ModuleCodeGen
         var outer = _slotReference;
         _slotReference = true;
         try { return GetFunction(method).Fn; }
+        catch (CompileError e) when (IlcMode && e.IsTypeLoad)
+        {
+            return UnsupportedStub($"{Mangler.Method(method)}$typeload", FunctionTypeOf(method),
+                StubFailureMessage(method, e.Message), "System.TypeLoadException");
+        }
         catch (CompileError e) when (IsIlMethod(method) && !Il.IsCoreLib(method))
         {
             return UnsupportedStub($"{Mangler.Method(method)}$unsupported", Llvm.FunctionType(Llvm.Void),
@@ -569,7 +574,10 @@ public sealed partial class ModuleCodeGen
     {
         if (!error.Message.Contains(" [in '", StringComparison.Ordinal))
             error = new CompileError(error.Id, $"{error.Message} [in '{method.OriginalDefinition}' ({Il.OwnerOf(method)?.Name}.dll)]",
-                error.Location is { IsInSource: true } ? error.Location : Il.OwnerOf(method) is { } owner ? IlSyntax(owner).Plain.GetLocation() : null);
+                error.Location is { IsInSource: true } ? error.Location : Il.OwnerOf(method) is { } owner ? IlSyntax(owner).Plain.GetLocation() : null)
+            {
+                IsTypeLoad = error.IsTypeLoad,
+            };
         ReplaceWithStub(method, error);
     }
 
@@ -577,7 +585,7 @@ public sealed partial class ModuleCodeGen
     private void SourceMethodFailed(IMethodSymbol method, CompileError error)
     {
         if (error.Location is not { IsInSource: true } && method.Locations.FirstOrDefault() is { IsInSource: true } at)
-            error = new CompileError(error.Id, error.Message, at);
+            error = new CompileError(error.Id, error.Message, at) { IsTypeLoad = error.IsTypeLoad };
         ReplaceWithStub(method, error);
     }
 
@@ -587,6 +595,12 @@ public sealed partial class ModuleCodeGen
 
     private void ReplaceWithStub(IMethodSymbol method, CompileError error)
     {
+        if (IlcMode && error.IsTypeLoad)
+        {
+            var old = _functions[method];
+            ReplaceFunction(method, new LoweredFunction(ThrowingStub(old, ScrubCanonicalMarkers(error.Message), "System.TypeLoadException"), old.Type));
+            return;
+        }
         _ilFailures.Add((method, error));
         if (AllowUnsupported)
         {
@@ -642,10 +656,15 @@ public sealed partial class ModuleCodeGen
         ReplaceFunction(method, new LoweredFunction(stub, old.Type));
     }
 
-    private LLVMValueRef UnsupportedStub(string name, LLVMTypeRef type, string message)
+    private LLVMValueRef UnsupportedStub(string name, LLVMTypeRef type, string message, string? exceptionTypeName = null)
     {
         var fn = Module.AddFunction(name, type);
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
+        if (exceptionTypeName is not null)
+        {
+            EmitThrowingBody(fn, type, message, exceptionTypeName);
+            return fn;
+        }
         return UnsupportedBody(fn, message);
     }
 

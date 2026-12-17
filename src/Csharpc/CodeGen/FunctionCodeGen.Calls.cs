@@ -50,17 +50,17 @@ public sealed partial class FunctionCodeGen
         if (TryIsaCall(inv, target) is { } isa) return isa; // Sse2.X, Ssse3.Shuffle... (FunctionCodeGen.X86Isa.cs)
         if (target is { Name: "RunClassConstructor", IsStatic: true, ContainingType: { Name: "RuntimeHelpers", ContainingNamespace.Name: "CompilerServices" } } && inv.Arguments.Length == 1)
         {
-            // Static initialization is lazy per type with compile-time triggers (ModuleCodeGen.StaticInit.cs), so only a handle
-            // that names its type in the program (typeof(X).TypeHandle) can be run; a handle in a variable is an explicit diagnostic.
             if (inv.Arguments[0].Value is IPropertyReferenceOperation { Property.Name: "TypeHandle", Instance: ITypeOfOperation known }
                 && S(known.TypeOperand) is var knownType && !_m.SharedGenericsInfo.IsMarker(knownType))
             {
                 if (knownType is INamedTypeSymbol named) EnsureClassInitialized(named);
                 return default;
             }
-            throw CompileError.Unsupported("RuntimeHelpers.RunClassConstructor with a handle that is not typeof(X).TypeHandle", inv);
+            EmitRunClassConstructorHandle(EmitArgumentValue(inv.Arguments[0]));
+            return default;
         }
         NoteReflectionRoots(target, inv);
+        if (!isIl) RecordSourceMakeGenericAndFlow(target, inv);
         if (inv is IlOperation && InFrameworkIl && inv.Instance is { } fieldsReceiver && target is { Name: "GetFields", Parameters: [{ Type.Name: "BindingFlags" }], ContainingType: { Name: "Type", ContainingNamespace.Name: "System" } })
             return CallCoreLib("FieldReflection", "FrameworkGetFields", [EmitValue(fieldsReceiver), EmitArgumentValue(inv.Arguments[0])]);
         if (TypeObjectMember(inv.TargetMethod, inv.Instance) is { } typeMember) return CallBcl(typeMember, inv.TargetMethod, inv.Instance, inv.Arguments, inv);
@@ -109,7 +109,10 @@ public sealed partial class FunctionCodeGen
             if (target.ContainingType.TypeKind == TypeKind.Interface
                 && (!IsArrayEnumeration(receiver) || target.ContainingType.Name is "IStructuralComparable" or "IStructuralEquatable"
                     || IsEscapingArrayGetEnumerator(inv) || (target.Name != "GetEnumerator" && !TryArrayEnumerator(receiver, out _))))
+            {
+                if (_m.ReflectionDataAll) _m.NoteReflectionDataAllMethod(target);
                 return EmitInterfaceCall(target, receiver, inv.Arguments, [], inv);
+            }
             // object.ToString/Equals/GetHashCode on a value-type receiver (a substituted T): box, then dispatch.
             if (receiverType is { IsValueType: true } && target.ContainingType.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType)
             {
@@ -644,6 +647,12 @@ public sealed partial class FunctionCodeGen
         return CallRuntime("csrt_alloc", L.Ptr, [L.Ptr, L.I64], methodTable, size);
     }
 
+    internal void EmitRunClassConstructorHandle(LLVMValueRef handle)
+    {
+        var typeObj = CallCoreLib("TypeHandles", "TypeOf", handle);
+        CallRuntime("csrt_run_class_constructor", L.Void, [L.Ptr, L.Ptr], typeObj, _m.ClassInitTable());
+    }
+
     internal LLVMValueRef ObjectToString(LLVMValueRef obj) =>
         CallRuntime("csrt_object_to_string", L.Ptr, [L.Ptr], obj);
 
@@ -985,7 +994,8 @@ public sealed partial class FunctionCodeGen
         // match by table identity at any arity; variant delegates up to 21 type arguments register variance
         // descriptors with csrt_isinst_class (ModuleCodeGen.cs).
         INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when !MayBeVariant(d) || d.TypeArguments.Length <= 21 => DelegateMethodTableForCast(_m, d),
-        IArrayTypeSymbol { Rank: 1 } array => _m.ArrayMethodTable(array.ElementType),
+        IArrayTypeSymbol { IsSZArray: true } array => _m.ArrayMethodTable(array.ElementType),
+        IArrayTypeSymbol array => _m.MdArrayMethodTable(array),
         // Reflection.Emit objects never exist (no code generation at run time, as under NativeAOT): the
         // type's name-only table, which no object carries, fails every test.
         INamedTypeSymbol { TypeKind: TypeKind.Class, ContainingNamespace: { Name: "Emit", ContainingNamespace: { Name: "Reflection", ContainingNamespace.Name: "System" } } } emit =>
@@ -1040,13 +1050,13 @@ public sealed partial class FunctionCodeGen
                 "get_DeclaredMembers" => ModuleCodeGen.DamMethods | ModuleCodeGen.DamConstructors | ModuleCodeGen.DamProperties | ModuleCodeGen.DamFields | ModuleCodeGen.DamEvents,
                 _ => 0,
             };
-            if (declared != 0) _m.MarkDynamicallyAccessed(type, declared, target.Name is "GetDeclaredMethods" or "GetDeclaredMethod" or "GetDeclaredProperty" or "GetDeclaredField" or "GetDeclaredEvent" ? name : null);
+            if (declared != 0) _m.MarkDynamicallyAccessed(type, declared, target.Name is "GetDeclaredMethods" or "GetDeclaredMethod" or "GetDeclaredProperty" or "GetDeclaredField" or "GetDeclaredEvent" ? name : null, describeOpen: true);
             return;
         }
         if (target.ContainingType is not { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
             return;
         var kinds = ModuleCodeGen.ReflectedDamKinds(target, hasBindingFlags, constantFlags);
-        if (kinds != 0) _m.MarkDynamicallyAccessed(type, kinds, ModuleCodeGen.ShouldUseNameFilter(target) ? name : null);
+        if (kinds != 0) _m.MarkDynamicallyAccessed(type, kinds, ModuleCodeGen.ShouldUseNameFilter(target) ? name : null, describeOpen: true);
         // typeof(G<,>).MakeGenericType(...): G is instantiated over the types the program rooted for reflection.
         if (target.Name == "MakeGenericType" && type is INamedTypeSymbol { IsGenericType: true } open && (open.IsUnboundGenericType || open.IsDefinition))
             _m.NoteMakeGenericDefinition(open);
@@ -1391,8 +1401,16 @@ public sealed partial class FunctionCodeGen
 
     internal LLVMValueRef NewArray(ITypeSymbol elementType, LLVMValueRef length, bool clear = true)
     {
-        if (!_m.IsCanonDependent(elementType)) _m.NoteConstructedSZArray(elementType);
         var elementSize = T.Target.SizeOf(T.Storage(elementType));
+        if (elementType.IsValueType && elementSize > ushort.MaxValue)
+        {
+            // CLR array MethodTables store a 16-bit component size; oversized value-type elements fail with TypeLoadException.
+            ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.TypeLoadException")!,
+                $"Array of type '{ModuleCodeGen.ClrName(elementType)}' cannot be created because base value type is too large.");
+            _b.PositionAtEnd(NewBlock("array.too_large.unreachable"));
+            return LlvmContext.Null(L.Ptr);
+        }
+        if (!_m.IsCanonDependent(elementType)) _m.NoteConstructedSZArray(elementType);
         // Arrays of pointer-free value types hold no references: a distinct method table lets the GC skip them.
         var helper = _m.TypeHasNoReferences(elementType)
             ? (clear ? "csrt_new_array_primitive" : "csrt_new_array_primitive_noclear")

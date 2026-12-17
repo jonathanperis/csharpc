@@ -234,6 +234,36 @@ internal static class Intrinsics
             inv.TargetMethod.TypeArguments.Length == 1
                 ? g.AssemblyCustomAttribute(g.Substitution.Apply(inv.TargetMethod.TypeArguments[0]), Arg(g, inv, 0), inv)
                 : throw CompileError.Unsupported("CustomAttributeExtensions.GetCustomAttribute(Assembly, Type)", inv);
+        t["System.Reflection.CustomAttributeExtensions.GetCustomAttribute(System.Reflection.Module)"] = (g, inv) =>
+            inv.TargetMethod.TypeArguments.Length == 1
+                ? g.ModuleCustomAttribute(g.Substitution.Apply(inv.TargetMethod.TypeArguments[0]), Arg(g, inv, 0), inv)
+                : throw CompileError.Unsupported("CustomAttributeExtensions.GetCustomAttribute(Module, Type)", inv);
+        t["System.Reflection.CustomAttributeExtensions.GetCustomAttribute(System.Reflection.Module, System.Type)"] = (g, inv) =>
+            g.ExactTypeOf(inv.Arguments.First(a => a.Parameter!.Ordinal == 1).Value) is INamedTypeSymbol attrType
+                && !g.Module.IsCanonDependent(g.S(attrType))
+                ? g.ModuleCustomAttribute(g.Substitution.Apply(attrType), Arg(g, inv, 0), inv)
+                : throw CompileError.Unsupported("CustomAttributeExtensions.GetCustomAttribute(Module, Type) with non-constant attribute type", inv);
+        t["System.Reflection.CustomAttributeExtensions.GetCustomAttributes(System.Reflection.Module)"] = (g, inv) =>
+        {
+            if (inv.TargetMethod.TypeArguments.Length != 1)
+                throw CompileError.Unsupported("CustomAttributeExtensions.GetCustomAttributes(Module) (every attribute of a module)", inv);
+            var attributeType = g.Substitution.Apply(inv.TargetMethod.TypeArguments[0]);
+            var module = Arg(g, inv, 0);
+            g.ThrowLibraryExceptionIf(g.Builder.ICmp(LLVMIntPredicate.EQ, module, LlvmContext.Null(g.Module.Llvm.Ptr)),
+                "System.ArgumentNullException", "Value cannot be null. (Parameter 'element')");
+            return attributeType is INamedTypeSymbol named
+                ? g.ModuleCustomAttributes(named, module, inv)
+                : throw CompileError.Unsupported("CustomAttributeExtensions.GetCustomAttributes<T>(Module) with T a type parameter", inv);
+        };
+        t["System.Reflection.Module.GetCustomAttributes(System.Type, bool)"] = (g, inv) =>
+        {
+            var self = g.EmitValue(inv.Instance!);
+            Arg(g, inv, 1);
+            return g.ExactTypeOf(inv.Arguments.First(a => a.Parameter!.Ordinal == 0).Value) is INamedTypeSymbol attributeType
+                && !g.Module.IsCanonDependent(g.S(attributeType))
+                ? g.ModuleCustomAttributes((INamedTypeSymbol)g.Substitution.Apply(attributeType), self, inv)
+                : throw CompileError.Unsupported("Module.GetCustomAttributes with a Type that is not typeof(an attribute)", inv);
+        };
         // assembly.GetCustomAttributes<A>() (hosting's IHostingStartup discovery): .NET's GetCustomAttributes(assembly,
         // typeof(A)), an A[].
         t["System.Reflection.CustomAttributeExtensions.GetCustomAttributes(System.Reflection.Assembly)"] = (g, inv) =>

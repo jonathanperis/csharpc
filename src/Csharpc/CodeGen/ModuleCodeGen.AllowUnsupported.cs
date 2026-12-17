@@ -83,23 +83,23 @@ public sealed partial class ModuleCodeGen
     /// Replaces <paramref name="old"/> (its partial body included) by a function of the same name and type that throws
     /// NotSupportedException(<paramref name="message"/>); every use of the old one is redirected to it.
     /// </summary>
-    private LLVMValueRef ThrowingStub(LoweredFunction old, string message)
+    private LLVMValueRef ThrowingStub(LoweredFunction old, string message, string exceptionTypeName = "System.NotSupportedException")
     {
         var name = Native.TakeName(old.Fn);
         var stub = Module.AddFunction(name + "$unsupported", old.Type);
         Native.LLVMSetLinkage(stub, Native.LLVMGetLinkage(old.Fn));
-        EmitThrowingBody(stub, old.Type, message);
+        EmitThrowingBody(stub, old.Type, message, exceptionTypeName);
         Native.LLVMReplaceAllUsesWith(old.Fn, stub);
         Native.LLVMDeleteFunction(old.Fn);
         Native.LLVMSetValueName2(stub, name, (nuint)System.Text.Encoding.UTF8.GetByteCount(name));
         return stub;
     }
 
-    private void EmitThrowingBody(LLVMValueRef fn, LLVMTypeRef type, string message)
+    private void EmitThrowingBody(LLVMValueRef fn, LLVMTypeRef type, string message, string exceptionTypeName = "System.NotSupportedException")
     {
         MarkColdForSize(fn);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2); // it throws (ADR 0005)
-        new FunctionCodeGen(this, null, new LoweredFunction(fn, type)).EmitThrowingFactory(message);
+        new FunctionCodeGen(this, null, new LoweredFunction(fn, type)).EmitThrowingFactory(message, exceptionTypeName);
     }
 
     /// <summary>

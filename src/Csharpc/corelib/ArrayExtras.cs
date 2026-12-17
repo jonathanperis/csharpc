@@ -303,15 +303,26 @@ namespace CsharpcCoreLib
             catch (NotSupportedException) { ((System.Collections.IList)array)[index] = value; }
         }
 
-        // GetValue(params int[]) / SetValue(object, params int[]) (Npgsql's ArrayBasedArrayConverter): .NET's checks,
-        // then the one-dimensional access; a rectangular array's reflective access is not supported yet.
+        private static int MdFlatIndex(Array array, int[] indices)
+        {
+            long flat = 0;
+            for (int d = 0; d < indices.Length; d++)
+            {
+                int idx = indices[d];
+                int len = array.GetLength(d);
+                if ((uint)idx >= (uint)len) throw new IndexOutOfRangeException("Index was outside the bounds of the array.");
+                flat = flat * len + idx;
+            }
+            return (int)flat;
+        }
+
         [ShadowInstance]
         public static object GetValue(Array array, int[] indices)
         {
             if (indices == null) throw new ArgumentNullException("indices");
             if (array.Rank != indices.Length) throw new ArgumentException("Indices length does not match the array rank.");
-            if (indices.Length != 1) throw new NotSupportedException("Array.GetValue on a rectangular array is not supported by csharpc yet.");
-            return GetValue(array, indices[0]);
+            if (indices.Length == 1) return GetValue(array, indices[0]);
+            return ReflectionRuntime.GetValueFlat(array, MdFlatIndex(array, indices));
         }
 
         [ShadowInstance]
@@ -319,8 +330,8 @@ namespace CsharpcCoreLib
         {
             if (indices == null) throw new ArgumentNullException("indices");
             if (array.Rank != indices.Length) throw new ArgumentException("Indices length does not match the array rank.");
-            if (indices.Length != 1) throw new NotSupportedException("Array.SetValue on a rectangular array is not supported by csharpc yet.");
-            SetValue(array, value, indices[0]);
+            if (indices.Length == 1) { SetValue(array, value, indices[0]); return; }
+            ReflectionRuntime.SetValueFlat(array, value, MdFlatIndex(array, indices));
         }
 
         /// <summary>A new array of `arrayType` (closed world: a type csharpc emitted, e.g. through typeof(X[])).</summary>

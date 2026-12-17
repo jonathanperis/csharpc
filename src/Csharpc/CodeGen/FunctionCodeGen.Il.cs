@@ -43,6 +43,10 @@ internal sealed record IlEntryExtras
     public IlEntry? Unboxed { get; init; }
     /// <summary>csc's `dynamic` call site (or its Target delegate), which csharpc binds at compile time (FunctionCodeGen.IlDynamic.cs).</summary>
     public IlDynamicMarker? Dynamic { get; init; }
+    public ModuleCodeGen.TypeValueExpr[]? TypeSources { get; init; }
+    public ModuleCodeGen.MethodValueExpr[]? MethodSources { get; init; }
+    public int? ArraySlotId { get; init; }
+    public int? MethodFromLocal { get; init; }
     /// <summary>Elements stored into a freshly allocated fixed-length <c>Type[]</c> (MakeGenericType/MakeGenericMethod dataflow).</summary>
     public IlTypeArray? TypeArray { get; init; }
     /// <summary>MethodInfo candidates resolved from <c>Type.GetMethod</c> on known receiver types.</summary>
@@ -134,6 +138,26 @@ internal record struct IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Typ
         readonly get => _extras?.Dynamic;
         init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { Dynamic = value } : _extras with { Dynamic = value }; }
     }
+    public ModuleCodeGen.TypeValueExpr[]? TypeSources
+    {
+        readonly get => _extras?.TypeSources;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { TypeSources = value } : _extras with { TypeSources = value }; }
+    }
+    public ModuleCodeGen.MethodValueExpr[]? MethodSources
+    {
+        readonly get => _extras?.MethodSources;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { MethodSources = value } : _extras with { MethodSources = value }; }
+    }
+    public int? ArraySlotId
+    {
+        readonly get => _extras?.ArraySlotId;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { ArraySlotId = value } : _extras with { ArraySlotId = value }; }
+    }
+    public int? MethodFromLocal
+    {
+        readonly get => _extras?.MethodFromLocal;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { MethodFromLocal = value } : _extras with { MethodFromLocal = value }; }
+    }
     public IlTypeArray? TypeArray
     {
         readonly get => _extras?.TypeArray;
@@ -177,6 +201,9 @@ public sealed partial class FunctionCodeGen
         public List<List<(LLVMValueRef Store, IlEntry Value)>>? EntryStores { get; set; }
         /// <summary>Entry values that carry compile-time facts across the branch (dynamic call sites, `typeof` operands of them).</summary>
         public IlEntry?[]? Carried { get; set; }
+        public List<ModuleCodeGen.TypeValueExpr>?[]? EntryTypeSources { get; set; }
+        public List<ModuleCodeGen.MethodValueExpr>?[]? EntryMethodSources { get; set; }
+        public int?[]? EntryArraySlotIds { get; set; }
         public bool Emitted { get; set; }
         /// <summary>True when reachable from any backward branch: stack constants are not carried into this block.</summary>
         public bool NoConstantCarry { get; set; }
@@ -496,7 +523,11 @@ public sealed partial class FunctionCodeGen
         for (var e = 0; e < block.Entry.Count; e++)
         {
             var (kind, type, llvmType, slot) = block.Entry[e];
-            stack.Push(block.Carried?[e] is { } carried ? IlCarriedEntry(carried, _b.Load(llvmType, slot)) : new IlEntry(kind, _b.Load(llvmType, slot), type));
+            var loaded = block.Carried?[e] is { } carried ? IlCarriedEntry(carried, _b.Load(llvmType, slot)) : new IlEntry(kind, _b.Load(llvmType, slot), type);
+            if (block.EntryTypeSources?[e] is { Count: > 0 } ts) loaded = loaded with { TypeSources = [.. ts] };
+            if (block.EntryMethodSources?[e] is { Count: > 0 } ms) loaded = loaded with { MethodSources = [.. ms] };
+            if (block.EntryArraySlotIds?[e] is { } arrId) loaded = loaded with { ArraySlotId = arrId };
+            stack.Push(loaded);
         }
 
         var terminated = false;
@@ -508,7 +539,7 @@ public sealed partial class FunctionCodeGen
             if (_dbg?.Il is not null) _dbg.SetIlLocation(_b, instruction.Offset);
             try { terminated = EmitIlInstruction(instruction, stack, block); }
             catch (IlException e) { throw IlError(e.Message); }
-            catch (CompileError e) when (!e.Message.Contains(" [in '", StringComparison.Ordinal)) { throw IlError(e.Message, e.Id, e.Location); }
+            catch (CompileError e) when (!e.Message.Contains(" [in '", StringComparison.Ordinal)) { throw IlError(e.Message, e.Id, e.Location, e.IsTypeLoad); }
         }
         if (!terminated)
         {
@@ -519,12 +550,15 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>A diagnostic naming the method, IL offset and opcode (never a silent guess).</summary>
-    private CompileError IlError(string message, string id = "CSLLVM0001", Location? location = null)
+    private CompileError IlError(string message, string id = "CSLLVM0001", Location? location = null, bool isTypeLoad = false)
     {
         var il = _il!;
         var prefix = id == "CSLLVM0001" && !message.StartsWith("not supported by csharpc yet", StringComparison.Ordinal) ? "not supported by csharpc yet: " : "";
         return new CompileError(id, $"{prefix}{message} [in '{IlBody.Method.OriginalDefinition}' ({IlAssembly.Name}.dll) {IlDescribe(il.Current)}]",
-            location ?? il.Syntax.GetLocation());
+            location ?? il.Syntax.GetLocation())
+        {
+            IsTypeLoad = isTypeLoad,
+        };
     }
 
     /// <summary>The instruction with its token operand resolved to a name, for diagnostics.</summary>
@@ -677,6 +711,7 @@ public sealed partial class FunctionCodeGen
             target.Entry = entry;
             target.EntryStores = stores;
             target.Carried = IlCarry(values);
+            RecordIlTransferFlow(target, values, first: true);
         }
         else
         {
@@ -685,6 +720,7 @@ public sealed partial class FunctionCodeGen
             {
                 IlMergeEntryTypes(target, values);
                 IlWidenEntrySlots(target, values);
+                RecordIlTransferFlow(target, values, first: false);
             }
         }
         if (target.Entry.Count != values.Count)

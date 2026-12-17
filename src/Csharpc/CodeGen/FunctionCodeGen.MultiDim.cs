@@ -40,9 +40,17 @@ public sealed partial class FunctionCodeGen
     /// <summary>A zeroed rectangular array with these lengths (i64, sign-extended: a negative one overflows as in .NET).</summary>
     internal LLVMValueRef NewMdArray(IArrayTypeSymbol arrayType, LLVMValueRef[] lengths)
     {
-        if (!_m.IsCanonDependent(arrayType)) _m.NoteConstructedMdArray(arrayType);
         var rank = arrayType.Rank;
         var storage = T.Storage(arrayType.ElementType);
+        if (arrayType.ElementType.IsValueType && T.Target.SizeOf(storage) > ushort.MaxValue)
+        {
+            // CLR array MethodTables store a 16-bit component size; oversized value-type elements fail with TypeLoadException.
+            ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.TypeLoadException")!,
+                $"Array of type '{ModuleCodeGen.ClrName(arrayType.ElementType)}' cannot be created because base value type is too large.");
+            _b.PositionAtEnd(NewBlock("mdarray.too_large.unreachable"));
+            return LlvmContext.Null(L.Ptr);
+        }
+        if (!_m.IsCanonDependent(arrayType)) _m.NoteConstructedMdArray(arrayType);
         LLVMValueRef total = L.ConstInt(L.I64, 1);
         foreach (var length in lengths)
         {

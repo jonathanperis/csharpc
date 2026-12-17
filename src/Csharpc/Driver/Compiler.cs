@@ -741,6 +741,8 @@ public sealed class Compiler(CompilerOptions options)
                 StackTraces = stackTraces,
                 StackTracesSuppressed = stackTracesSuppressed,
                 TrimmedReflection = options.IlcMode,
+                IlcMode = options.IlcMode,
+                ReflectionDataAll = options.ReflectionDataAll,
                 SharedGenerics = options.SharedGenerics,
                 ProgramCompilation = mainIl is null ? compilation : null,
                 SourceOptimized = settings.Symbols?.Optimize ?? options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase),

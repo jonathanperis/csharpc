@@ -943,6 +943,7 @@ static const InterfaceBases* interface_bases(const csrt_MethodTable* itf) {
 
 static bool variant_compatible(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth);
 static bool array_assignable(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth);
+static bool mdarray_assignable(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth);
 
 /// A one-dimensional array type's method table (generated, synthesized or untagged: all have `element`).
 static inline bool is_szarray_mt(const csrt_MethodTable* mt) {
@@ -964,7 +965,8 @@ static bool argument_assignable(const csrt_MethodTable* src, const csrt_MethodTa
         return (src->flags & CSRT_MT_DELEGATE) != 0;
     if ((dst->flags & CSRT_MT_DELEGATE) && (src->flags & CSRT_MT_DELEGATE))
         return variant_compatible(src, dst, depth + 1);
-    if (dst->base == &csrt_Array_MT.header && !(dst->flags & CSRT_MT_MDARRAY)) return array_assignable(src, dst, depth);
+    if (dst->base == &csrt_Array_MT.header)
+        return (dst->flags & CSRT_MT_MDARRAY) ? mdarray_assignable(src, dst, depth) : array_assignable(src, dst, depth);
     if (dst->flags & CSRT_MT_INTERFACE) {
         if (src->flags & CSRT_MT_INTERFACE) {
             // An interface argument is assignable to its base interfaces (IDerived : IBase, registered by
@@ -1008,9 +1010,7 @@ static bool variant_compatible(const csrt_MethodTable* from, const csrt_MethodTa
 /// Array covariance (ECMA-335 I.8.7.1): `from` (an object's method table) is a one-dimensional array usable as
 /// the one-dimensional array type `to`: integer/enum elements of one reduced type, or reference elements
 /// assignable to `to`'s. An element type csharpc can't identify (NULL) only matches itself and object.
-__attribute__((noinline)) static bool array_assignable(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth) {
-    if (from == to) return true;
-    if (depth > 8 || !is_szarray_mt(from)) return false;
+static bool array_elements_assignable(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth) {
     uint32_t to_class = (to->flags >> CSRT_MT_ELEMENT_CLASS_SHIFT) & 15;
     if (to_class) return to_class == ((from->flags >> CSRT_MT_ELEMENT_CLASS_SHIFT) & 15);
     if (!(from->flags & CSRT_MT_REFERENCE_ELEMENTS) || !(to->flags & CSRT_MT_REFERENCE_ELEMENTS)) return false;
@@ -1019,6 +1019,18 @@ __attribute__((noinline)) static bool array_assignable(const csrt_MethodTable* f
     if (!te) return false;
     if (te == &csrt_Object_MT.header || fe == te) return true;
     return fe && argument_assignable(fe, te, depth + 1);
+}
+
+__attribute__((noinline)) static bool array_assignable(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth) {
+    if (from == to) return true;
+    if (depth > 8 || !is_szarray_mt(from)) return false;
+    return array_elements_assignable(from, to, depth);
+}
+
+__attribute__((noinline)) static bool mdarray_assignable(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth) {
+    if (from == to) return true;
+    if (depth > 8 || !(from->flags & CSRT_MT_MDARRAY) || from->reserved != to->reserved) return false;
+    return array_elements_assignable(from, to, depth);
 }
 
 void* const* csrt_variant_interface_slots(const csrt_MethodTable* mt, const csrt_MethodTable* itf) {
@@ -1147,7 +1159,8 @@ __attribute__((noinline)) static void* isinst_slow(void* obj, const csrt_MethodT
             return csrt_dynamic_is_implemented(obj, type, for_cast) ? obj : NULL;
         return NULL;
     }
-    if (type->base == &csrt_Array_MT.header && !(type->flags & CSRT_MT_MDARRAY)) return array_assignable(objmt, type, 0) ? obj : NULL;
+    if (type->base == &csrt_Array_MT.header)
+        return ((type->flags & CSRT_MT_MDARRAY) ? mdarray_assignable(objmt, type, 0) : array_assignable(objmt, type, 0)) ? obj : NULL;
     if (type == &csrt_ValueType_MT.header) return (objmt->flags & CSRT_MT_VALUE_TYPE) ? obj : NULL;
     if (type == &csrt_Enum_MT.header) return (objmt->flags & CSRT_MT_ENUM) ? obj : NULL;
     if (type == &csrt_Delegate_MT.header || type == &csrt_MulticastDelegate_MT.header)

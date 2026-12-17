@@ -688,8 +688,7 @@ namespace CsharpcCoreLib
 
         // The delegate's parameters must be passable to the method's (the same type, or a reference type the
         // method's accepts) and the method's return must be the delegate's (or a reference type assignable to it).
-        // Returns 1 when compatible, 0 when incompatible (ArgumentException), or -1 when all types match but a
-        // non-receiver parameter is by-ref (not supported yet -> NotSupportedException).
+        // Returns 1 when compatible, 0 when incompatible (ArgumentException), or -1 when not supported yet.
         private int CheckCompatibility(byte* signature, int receivers)
         {
             int count = *(int*)(signature + 3 * ReflectionRecords.P);
@@ -708,7 +707,7 @@ namespace CsharpcCoreLib
                     if (delReceiverByRef || !Passable(delegateParameters[0], ReflectionRecords.MethodDeclaring(_record))) return 0;
                 }
             }
-            bool unsupported = false;
+            if ((ReflectionRecords.MethodExtraFlags(_record) & 8) != 0) return -1; // CSRT_METHOD_BYREF_RETURN
             byte* parameters = ReflectionRecords.MethodParameters(_record);
             for (int i = 0; i < count - receivers; i++)
             {
@@ -719,7 +718,6 @@ namespace CsharpcCoreLib
                 if (methByRef)
                 {
                     if (delegateParameters[i + receivers] != ReflectionRecords.ParameterType(p)) return 0;
-                    unsupported = true;
                 }
                 else if (!Passable(delegateParameters[i + receivers], ReflectionRecords.ParameterType(p)))
                 {
@@ -736,7 +734,7 @@ namespace CsharpcCoreLib
             {
                 return 0;
             }
-            return unsupported ? -1 : 1;
+            return 1;
         }
 
         private static bool Passable(nint from, nint to)
@@ -783,7 +781,6 @@ namespace CsharpcCoreLib
         {
             get
             {
-                CheckNotGenericDefinition("MethodInfo.ReturnType");
                 nint mt = ReflectionRecords.MethodReturnType(_record);
                 return mt == 0 ? typeof(void) : ReflectionRuntime.SignatureType(mt, (ReflectionRecords.MethodExtraFlags(_record) & 8) != 0); // CSRT_METHOD_BYREF_RETURN
             }
@@ -792,20 +789,16 @@ namespace CsharpcCoreLib
         public override ParameterInfo ReturnParameter =>
             _returnParameter ??= new RuntimeParameterInfoImpl(null, this, -1, ReturnType, _record);
         public override ICustomAttributeProvider ReturnTypeCustomAttributes => ReturnParameter;
-        public override ParameterInfo[] GetParameters()
-        {
-            CheckNotGenericDefinition("MethodInfo.GetParameters");
-            return (ParameterInfo[])ReflectionRuntime.Parameters(_record, this, ref _parameters).Clone();
-        }
+        public override ParameterInfo[] GetParameters() =>
+            (ParameterInfo[])ReflectionRuntime.Parameters(_record, this, ref _parameters).Clone();
         internal ParameterInfo[] ParametersNoCopy => ReflectionRuntime.Parameters(_record, this, ref _parameters);
         public override bool IsGenericMethod => (ReflectionRecords.MethodExtraFlags(_record) & (4 | 128)) != 0;
         public override bool IsGenericMethodDefinition => IsGenericDefinition;
-        public override bool ContainsGenericParameters => IsGenericDefinition;
+        public override bool ContainsGenericParameters => IsGenericDefinition || DeclaringType.ContainsGenericParameters;
         public override Type[] GetGenericArguments()
         {
-            CheckNotGenericDefinition("MethodInfo.GetGenericArguments");
             if (!IsGenericMethod) return new Type[0];
-            return ReflectionRuntime.GetGenericMethodArguments(_record)
+            return ReflectionRuntime.GetGenericMethodArguments(_record, CoreIntrinsics.GenericMethodTableAddress())
                 ?? throw new NotSupportedException("MethodInfo.GetGenericArguments of '" + Name + "' is not supported by csharpc yet.");
         }
 
@@ -813,7 +806,7 @@ namespace CsharpcCoreLib
         {
             if (IsGenericDefinition) return this;
             if (!IsGenericMethod) throw new InvalidOperationException();
-            return ReflectionRuntime.GetGenericMethodDefinition(_record)
+            return ReflectionRuntime.GetGenericMethodDefinition(_record, CoreIntrinsics.GenericMethodTableAddress())
                 ?? throw new NotSupportedException("MethodInfo.GetGenericMethodDefinition of '" + Name + "' is not supported by csharpc yet.");
         }
 
@@ -846,7 +839,7 @@ namespace CsharpcCoreLib
 
         public override object Invoke(object obj, BindingFlags invokeAttr, Binder binder, object[] parameters, CultureInfo culture)
         {
-            if (IsGenericDefinition) throw new InvalidOperationException("Late bound operations cannot be performed on types or methods for which ContainsGenericParameters is true.");
+            if (ContainsGenericParameters) throw new InvalidOperationException("Late bound operations cannot be performed on types or methods for which ContainsGenericParameters is true.");
             if (!IsStatic)
             {
                 if (obj == null) throw new TargetException("Non-static method requires a target.");
@@ -855,16 +848,31 @@ namespace CsharpcCoreLib
             return ReflectionRuntime.Invoke(_record, ParametersNoCopy, IsStatic ? null : obj, invokeAttr, parameters, this);
         }
 
-        public override bool IsDefined(Type attributeType, bool inherit) => ReflectionRuntime.IsDefined(ReflectionRecords.MethodAttributes(_record), ReflectionRecords.MethodAttributeCount(_record), attributeType);
+        private int OwnAttributeCount()
+        {
+            int raw = ReflectionRecords.MethodAttributeCount(_record);
+            int inherited = (ReflectionRecords.MethodExtraFlags(_record) >> 8) & 0xFF;
+            if (inherited == 0) return raw;
+            return ((raw & 0xFFFFFF) - inherited) | (raw & ~0xFFFFFF);
+        }
+
+        public override bool IsDefined(Type attributeType, bool inherit)
+        {
+            if (inherit && IsVirtual && (Attributes & MethodAttributes.NewSlot) == 0 && (ReflectionRecords.MethodExtraFlags(_record) & 2) == 0)
+                throw new NotSupportedException("GetCustomAttributes(inherit: true) of an override is not supported by csharpc yet.");
+            int raw = inherit ? ReflectionRecords.MethodAttributeCount(_record) : OwnAttributeCount();
+            return ReflectionRuntime.IsDefined(ReflectionRecords.MethodAttributes(_record), raw, attributeType);
+        }
         public override object[] GetCustomAttributes(bool inherit) => GetCustomAttributes(typeof(object), inherit);
         public override object[] GetCustomAttributes(Type attributeType, bool inherit)
         {
-            // CSRT_METHOD_NO_INHERITED_ATTRIBUTES: the overridden methods have no inheritable attributes.
+            // CSRT_METHOD_NO_INHERITED_ATTRIBUTES: the overridden methods have no inheritable attributes, or inherited ones are appended.
             if (inherit && IsVirtual && (Attributes & MethodAttributes.NewSlot) == 0 && (ReflectionRecords.MethodExtraFlags(_record) & 2) == 0)
                 throw new NotSupportedException("GetCustomAttributes(inherit: true) of an override is not supported by csharpc yet.");
-            return ReflectionRuntime.CreateAttributes(ReflectionRecords.MethodAttributes(_record), ReflectionRecords.MethodAttributeCount(_record), attributeType);
+            int raw = inherit ? ReflectionRecords.MethodAttributeCount(_record) : OwnAttributeCount();
+            return ReflectionRuntime.CreateAttributes(ReflectionRecords.MethodAttributes(_record), raw, attributeType);
         }
-        public override IList<CustomAttributeData> GetCustomAttributesData() => ReflectionRuntime.AttributeData(ReflectionRecords.MethodAttributes(_record), ReflectionRecords.MethodAttributeCount(_record));
+        public override IList<CustomAttributeData> GetCustomAttributesData() => ReflectionRuntime.AttributeData(ReflectionRecords.MethodAttributes(_record), OwnAttributeCount());
 
         public override string ToString() => ReflectionRuntime.FormatTypeName(ReturnType) + " " + ReflectionRuntime.NameAndSignature(Name, ParametersNoCopy);
     }
@@ -918,6 +926,9 @@ namespace CsharpcCoreLib
         }
 
         private bool HasConstant => _record != null && (ReflectionRecords.ParameterFlags(_record) & (1 << 16)) != 0;
+
+        /// <summary>A `params` parameter (CSRT_PARAM_PARAMARRAY): DefaultBinder packs the trailing arguments into its array.</summary>
+        internal bool IsParamArray => _record != null && (ReflectionRecords.ParameterFlags(_record) & (1 << 19)) != 0;
 
         public override bool HasDefaultValue => HasConstant;
 
@@ -1294,14 +1305,92 @@ namespace CsharpcCoreLib
 
         private static bool FitsReflectionArgument(Type targetType, bool isByRef, object value)
         {
-            if (!isByRef && targetType.IsPointer)
-            {
-                if (value is IntPtr || value is UIntPtr) return true;
-                if (value is PointerImpl ptr)
-                    return targetType.GetElementType() == typeof(void) || targetType.IsAssignableFrom(ptr.PointerType);
-                return false;
-            }
+            if (!isByRef && targetType.IsPointer) return FitsPointerValue(targetType, value);
             return targetType.IsInstanceOfType(value) || IsNullableOf(targetType, value);
+        }
+
+        internal static bool FitsPointerValue(Type targetType, object value)
+        {
+            if (value is IntPtr || value is UIntPtr) return true;
+            if (value is PointerImpl ptr)
+                return targetType.GetElementType() == typeof(void) || targetType.IsAssignableFrom(ptr.PointerType);
+            return false;
+        }
+
+        /// <summary>
+        /// CLR widening primitive conversions (DefaultBinder.CanChangePrimitive): e.g. passing a boxed Int32 to an Int64 field.
+        /// </summary>
+        internal static bool TryWidenPrimitive(Type targetType, object value, out object converted)
+        {
+            converted = null;
+            Type dst = Nullable.GetUnderlyingType(targetType) ?? targetType;
+            if (dst == typeof(short))
+            {
+                if (value is sbyte sb) { converted = (short)sb; return true; }
+                if (value is byte b) { converted = (short)b; return true; }
+            }
+            else if (dst == typeof(ushort))
+            {
+                if (value is byte b) { converted = (ushort)b; return true; }
+                if (value is char c) { converted = (ushort)c; return true; }
+            }
+            else if (dst == typeof(int))
+            {
+                if (value is sbyte sb) { converted = (int)sb; return true; }
+                if (value is byte b) { converted = (int)b; return true; }
+                if (value is short s) { converted = (int)s; return true; }
+                if (value is ushort us) { converted = (int)us; return true; }
+                if (value is char c) { converted = (int)c; return true; }
+            }
+            else if (dst == typeof(uint))
+            {
+                if (value is byte b) { converted = (uint)b; return true; }
+                if (value is ushort us) { converted = (uint)us; return true; }
+                if (value is char c) { converted = (uint)c; return true; }
+            }
+            else if (dst == typeof(long))
+            {
+                if (value is sbyte sb) { converted = (long)sb; return true; }
+                if (value is byte b) { converted = (long)b; return true; }
+                if (value is short s) { converted = (long)s; return true; }
+                if (value is ushort us) { converted = (long)us; return true; }
+                if (value is char c) { converted = (long)c; return true; }
+                if (value is int i) { converted = (long)i; return true; }
+                if (value is uint ui) { converted = (long)ui; return true; }
+            }
+            else if (dst == typeof(ulong))
+            {
+                if (value is byte b) { converted = (ulong)b; return true; }
+                if (value is ushort us) { converted = (ulong)us; return true; }
+                if (value is char c) { converted = (ulong)c; return true; }
+                if (value is uint ui) { converted = (ulong)ui; return true; }
+            }
+            else if (dst == typeof(float))
+            {
+                if (value is sbyte sb) { converted = (float)sb; return true; }
+                if (value is byte b) { converted = (float)b; return true; }
+                if (value is short s) { converted = (float)s; return true; }
+                if (value is ushort us) { converted = (float)us; return true; }
+                if (value is char c) { converted = (float)c; return true; }
+                if (value is int i) { converted = (float)i; return true; }
+                if (value is uint ui) { converted = (float)ui; return true; }
+                if (value is long l) { converted = (float)l; return true; }
+                if (value is ulong ul) { converted = (float)ul; return true; }
+            }
+            else if (dst == typeof(double))
+            {
+                if (value is sbyte sb) { converted = (double)sb; return true; }
+                if (value is byte b) { converted = (double)b; return true; }
+                if (value is short s) { converted = (double)s; return true; }
+                if (value is ushort us) { converted = (double)us; return true; }
+                if (value is char c) { converted = (double)c; return true; }
+                if (value is int i) { converted = (double)i; return true; }
+                if (value is uint ui) { converted = (double)ui; return true; }
+                if (value is long l) { converted = (double)l; return true; }
+                if (value is ulong ul) { converted = (double)ul; return true; }
+                if (value is float f) { converted = (double)f; return true; }
+            }
+            return false;
         }
 
         internal static unsafe void* UnboxPointer(object value)
@@ -1970,18 +2059,50 @@ namespace CsharpcCoreLib
                 return chosenProperty.GetValue(target, index);
             }
             MethodInfo chosen = null;
+            object[] chosenArgs = null;
             foreach (MethodInfo method in type.GetMethods(lookup))
             {
                 if (!string.Equals(method.Name, name, (lookup & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
                 ParameterInfo[] parameters = method.GetParameters();
-                if (parameters.Length != args.Length) continue;
-                if (!ArgumentsFit(parameters, args)) continue;
+                object[] callArgs = args;
+                if (parameters.Length != args.Length || !ArgumentsFit(parameters, args))
+                {
+                    // DefaultBinder: a `params` method also takes its trailing arguments unexpanded (Count(params S[]) with one S).
+                    callArgs = ExpandParamArray(parameters, args);
+                    if (callArgs == null) continue;
+                }
                 if (chosen != null)
                     throw new NotSupportedException("Type.InvokeMember choosing between overloads of '" + name + "' is not supported by csharpc yet.");
                 chosen = method;
+                chosenArgs = callArgs;
             }
             if (chosen == null) throw new MissingMethodException("Method '" + type.FullName + "." + name + "' not found.");
-            return chosen.Invoke(chosen.IsStatic ? null : target, args);
+            return chosen.Invoke(chosen.IsStatic ? null : target, chosenArgs);
+        }
+
+        private static object[] ExpandParamArray(ParameterInfo[] parameters, object[] args)
+        {
+            int last = parameters.Length - 1;
+            if (last < 0 || args.Length < last || parameters[last] is not RuntimeParameterInfoImpl { IsParamArray: true }) return null;
+            Type elementType = parameters[last].ParameterType.GetElementType();
+            if (elementType == null) return null;
+            int extra = args.Length - last;
+            var fixedArgs = new object[last];
+            Array.Copy(args, fixedArgs, last);
+            var fixedParameters = new ParameterInfo[last];
+            Array.Copy(parameters, fixedParameters, last);
+            if (!ArgumentsFit(fixedParameters, fixedArgs)) return null;
+            for (int i = 0; i < extra; i++)
+            {
+                object arg = args[last + i];
+                if (arg == null ? elementType.IsValueType && Nullable.GetUnderlyingType(elementType) == null : !elementType.IsInstanceOfType(arg)) return null;
+            }
+            Array packed = Array.CreateInstance(elementType, extra);
+            for (int i = 0; i < extra; i++) packed.SetValue(args[last + i], i);
+            var result = new object[parameters.Length];
+            Array.Copy(fixedArgs, result, last);
+            result[last] = packed;
+            return result;
         }
 
         public static Type GetTypeByName(string typeName) => GetTypeByName(typeName, false, false);
@@ -2117,11 +2238,25 @@ namespace CsharpcCoreLib
             return match.Invoke(args);
         }
 
-        public static void SetValue(Array array, object value, int index) =>
+        public static void SetValue(Array array, object value, int index)
+        {
+            if (array == null) throw new NullReferenceException();
+            if (array.Rank != 1) throw new ArgumentException("Only single dimension arrays are supported here.");
             CoreIntrinsics.csrt_array_set_value(array, value, index, CoreIntrinsics.TypeInfoTableAddress());
+        }
 
-        public static object GetValue(Array array, int index) =>
-            CoreIntrinsics.csrt_array_get_value(array, index, CoreIntrinsics.TypeInfoTableAddress());
+        public static object GetValue(Array array, int index)
+        {
+            if (array == null) throw new NullReferenceException();
+            if (array.Rank != 1) throw new ArgumentException("Only single dimension arrays are supported here.");
+            return CoreIntrinsics.csrt_array_get_value(array, index, CoreIntrinsics.TypeInfoTableAddress());
+        }
+
+        public static void SetValueFlat(Array array, object value, int flatIndex) =>
+            CoreIntrinsics.csrt_array_set_value(array, value, flatIndex, CoreIntrinsics.TypeInfoTableAddress());
+
+        public static object GetValueFlat(Array array, int flatIndex) =>
+            CoreIntrinsics.csrt_array_get_value(array, flatIndex, CoreIntrinsics.TypeInfoTableAddress());
 
         // ---- Delegates ---------------------------------------------------------------------------
 
@@ -2245,10 +2380,11 @@ namespace CsharpcCoreLib
             return null;
         }
 
-        private static byte* FindGenericEntryByClosedId(byte* closedRecord)
+        private static byte* FindGenericEntryByClosedId(byte* closedRecord, nint tableAddress)
         {
-            if (s_genericMethodTable == 0) return null;
-            byte* table = (byte*)s_genericMethodTable;
+            nint addr = tableAddress != 0 ? tableAddress : s_genericMethodTable;
+            if (addr == 0) return null;
+            byte* table = (byte*)addr;
             long count = *(long*)table;
             byte* entries = (byte*)*(nint*)(table + 8);
             nint closedId = ReflectionRecords.MethodIdentity(closedRecord);
@@ -2262,9 +2398,9 @@ namespace CsharpcCoreLib
             return null;
         }
 
-        internal static Type[] GetGenericMethodArguments(byte* closedRecord)
+        internal static Type[] GetGenericMethodArguments(byte* closedRecord, nint tableAddress)
         {
-            byte* e = FindGenericEntryByClosedId(closedRecord);
+            byte* e = FindGenericEntryByClosedId(closedRecord, tableAddress);
             if (e == null) return null;
             int p = ReflectionRecords.P;
             int argCount = *(int*)(e + 5 * p);
@@ -2274,9 +2410,9 @@ namespace CsharpcCoreLib
             return result;
         }
 
-        internal static MethodInfo GetGenericMethodDefinition(byte* closedRecord)
+        internal static MethodInfo GetGenericMethodDefinition(byte* closedRecord, nint tableAddress)
         {
-            byte* e = FindGenericEntryByClosedId(closedRecord);
+            byte* e = FindGenericEntryByClosedId(closedRecord, tableAddress);
             return e == null ? null : (MethodInfo)Member((byte*)*(nint*)(e + ReflectionRecords.P), false);
         }
     }

@@ -36,12 +36,25 @@ public sealed partial class ModuleCodeGen
     public IReadOnlyList<ProgramAssembly> ProgramAssemblies { get; init; } = [];
 
     /// <summary>A generic parameter of a type definition, as reflection sees it (owned by the innermost type).</summary>
-    private sealed record GenericParameter(INamedTypeSymbol Owner, ITypeParameterSymbol Parameter, int Position);
+    private sealed record GenericParameter(INamedTypeSymbol Owner, ITypeParameterSymbol Parameter, int Position, IMethodSymbol? OwnerMethod = null);
+    private readonly Dictionary<(IMethodSymbol Method, int Position), LLVMValueRef> _methodGenericParamTables = new(new MethodParamKeyComparer());
+
+    private sealed class MethodParamKeyComparer : IEqualityComparer<(IMethodSymbol Method, int Position)>
+    {
+        public bool Equals((IMethodSymbol Method, int Position) x, (IMethodSymbol Method, int Position) y) =>
+            x.Position == y.Position && SymbolEqualityComparer.Default.Equals(x.Method, y.Method);
+        public int GetHashCode((IMethodSymbol Method, int Position) obj) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Method), obj.Position);
+    }
 
     // Every method table and what it describes (an ITypeSymbol or a GenericParameter), in creation order.
     private readonly List<(LLVMValueRef Mt, object Type)> _typeMts = [];
+    private readonly List<(LLVMValueRef Mt, IFunctionPointerTypeSymbol Type)> _functionPointerMts = [];
+    private int _fnPtrMembersDone;
     private readonly HashSet<nint> _typeMtSeen = [];
-    private LLVMValueRef _typeInfoTable, _typeNameTable;
+    private LLVMValueRef _typeInfoTable, _typeNameTable, _functionPointerTable;
+    internal const int FunctionPointerMtFlag = 1 << 22;
+    internal const int UnmanagedFunctionPointerMtFlag = 1 << 23;
     private readonly List<TypeInfoRecord> _typeInfoRecords = [];
     private int _typeInfoDone;
     private readonly Dictionary<string, INamedTypeSymbol?> _metadataTypeByName = new(StringComparer.Ordinal);
@@ -56,7 +69,8 @@ public sealed partial class ModuleCodeGen
     private readonly Queue<(LLVMValueRef Mt, object Type)> _pendingKnownEnumMts = new();
     private readonly Queue<(LLVMValueRef Mt, object Type)> _pendingKnownInterfaceMts = new();
     private readonly List<INamedTypeSymbol> _interfaceTableOrder = [];
-    private int _selectVariantRecordsDone, _selectVariantTablesDone, _selectGetRecordsDone;
+    private int _selectVariantRecordsDone, _selectVariantTablesDone;
+    private readonly HashSet<nint> _selectGetRecordsHandled = [];
     private readonly HashSet<INamedTypeSymbol> _variantInterfaceDefs = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _variantInterfacesByDef = new(SymbolEqualityComparer.Default);
     private readonly HashSet<object> _selectGetSeen = new(InterfaceIdentity.Instance);
@@ -84,9 +98,24 @@ public sealed partial class ModuleCodeGen
         public IReadOnlyList<object> Interfaces = [];            // candidates: every interface the type implements (symbols, HiddenInterfaces)
     }
 
+    private int _metadataMethodTableDepth;
+    private readonly HashSet<nint> _runtimeHandleMts = [];
+
+    internal LLVMValueRef MarkRuntimeHandle(LLVMValueRef mt)
+    {
+        if (_metadataMethodTableDepth == 0 && !mt.IsNull) _runtimeHandleMts.Add(mt.Handle);
+        return mt;
+    }
+
+    internal void ForceRuntimeHandle(LLVMValueRef mt)
+    {
+        if (!mt.IsNull) _runtimeHandleMts.Add(mt.Handle);
+    }
+
     internal void RegisterTypeMethodTable(LLVMValueRef mt, object type)
     {
         if (!_canonMethodTable.IsNull && mt.Handle == _canonMethodTable.Handle) return; // a canonical form is not a type
+        if (_metadataMethodTableDepth == 0) _runtimeHandleMts.Add(mt.Handle);
         if (_typeMtSeen.Add(mt.Handle)) { _typeMts.Add((mt, type)); _typeOfMt[mt.Handle] = type; }
     }
 
@@ -112,8 +141,8 @@ public sealed partial class ModuleCodeGen
         if (SharedGenericsInfo.IsMarker(type))
         {
             const ulong markerAlwaysFalse = TI.ValueType | TI.Enum | TI.Primitive | TI.Pointer | TI.ByRefLike
-                | TI.Nullable | TI.GenericParameter | TI.GenericDefinition | TI.ContainsGenericParameters
-                | TI.VariableBoundArray;
+                | TI.Nullable | TI.GenericParameter | TI.GenericTypeParameter | TI.GenericMethodParameter
+                | TI.GenericDefinition | TI.ContainsGenericParameters | TI.VariableBoundArray;
             return (mask & markerAlwaysFalse) == mask ? false : null;
         }
         const ulong argDependent = TI.Visible | TI.Serializable | TI.MetadataSerializable;
@@ -125,7 +154,18 @@ public sealed partial class ModuleCodeGen
     private LLVMTypeRef TypeInfoTableType => Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
     /// <summary>csrt_TypeNameTable.</summary>
     private LLVMTypeRef TypeNameTableType => Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+    /// <summary>csrt_FunctionPointerTable.</summary>
+    private LLVMTypeRef FunctionPointerTableType => Llvm.Struct(Llvm.I32, Llvm.Ptr);
+    private LLVMTypeRef FunctionPointerRecordType => Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I8, Llvm.I8, Llvm.I16);
     private LLVMTypeRef TypeTableHeader => Llvm.Struct(Llvm.I64, Llvm.Ptr);
+
+    /// <summary>The program's csrt_FunctionPointerTable (Type.GetFunctionPointerReturnType / ParameterTypes).</summary>
+    internal LLVMValueRef FunctionPointerTable()
+    {
+        if (_functionPointerTable.IsNull)
+            _functionPointerTable = Module.AddGlobal("csharpc.fnptrs", FunctionPointerTableType, constant: true, linkage: LLVMLinkage.Private);
+        return _functionPointerTable;
+    }
 
     /// <summary>The program's csrt_TypeInfoTable (filled in once codegen is done).</summary>
     internal LLVMValueRef TypeInfoTable()
@@ -199,6 +239,7 @@ public sealed partial class ModuleCodeGen
             {
                 RegisterKnownMethodTables();
                 EnsureCreateInstanceArrays();
+                EnsureFunctionPointerMembers();
                 if (_typeInfoDone == _typeMts.Count) SelectInterfaces();
                 if (_typeInfoDone == _typeMts.Count) break;
             }
@@ -262,9 +303,13 @@ public sealed partial class ModuleCodeGen
             // description points at needs a method table — its definition, its arguments, and (the same
             // way) its own interfaces. int's ~30 generic-math interfaces and each array's IList<T> family
             // were a method table, a name and an entry each: ~190 KB of an expression-tree program.
-            for (; _selectGetRecordsDone < _typeInfoRecords.Count; _selectGetRecordsDone++)
-                foreach (var entry in _typeInfoRecords[_selectGetRecordsDone].Interfaces)
+            foreach (var rec in _typeInfoRecords)
+            {
+                var handle = rec.Fields[0].Handle;
+                if (!_runtimeHandleMts.Contains(handle) || !_selectGetRecordsHandled.Add(handle)) continue;
+                foreach (var entry in rec.Interfaces)
                     _selectGetWork.Enqueue(entry);
+            }
             while (_selectGetWork.TryDequeue(out var next))
             {
                 if (next is HiddenInterface hidden)
@@ -316,8 +361,9 @@ public sealed partial class ModuleCodeGen
             // types could still be added): one that isn't is left out, as interfaces without tables were before.
             var described = _typeMts.Select(e => e.Type).OfType<ITypeSymbol>().Select(RealType).ToHashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
             bool IsLazy(INamedTypeSymbol key) => _getInterfacesUsed && !_interfaceTables.ContainsKey(key) && CanDescribeLazily(key)
+                && _selectGetSeen.Contains(key)
                 && (!key.IsGenericType || described.Contains(RealType(key.OriginalDefinition))) && key.TypeArguments.All(a => described.Contains(RealType(a)));
-            bool IsLazyHidden(HiddenInterface hidden) => _getInterfacesUsed && hidden.Arguments.All(a => described.Contains(RealType(a)));
+            bool IsLazyHidden(HiddenInterface hidden) => _getInterfacesUsed && _selectGetSeen.Contains(hidden) && hidden.Arguments.All(a => described.Contains(RealType(a)));
             void Collect(object entry)
             {
                 if (entry is HiddenInterface hidden)
@@ -365,7 +411,7 @@ public sealed partial class ModuleCodeGen
                 if (type is ITypeSymbol symbol && IsOpenInstance(symbol)) continue;
                 if (type is DisplayClassType or RuntimeTypeMarker or SynthesizedType) continue; // FullName is the method table's name
                 var real = type is GenericParameter ? null : RealType((ITypeSymbol)type);
-                if (real is not null && !HasGenericArguments(real) && !IsCoreLibInternal(real)) continue;
+                if (real is not null && !HasGenericArguments(real) && !IsCoreLibInternal(real) && !IsFunctionPointerBased(real)) continue;
                 var unknown = false;
                 var fullName = real is null ? null : FullNameOf(real, ref unknown);
                 // A generic instantiation whose arguments all have method tables: the runtime composes its
@@ -517,6 +563,51 @@ public sealed partial class ModuleCodeGen
                     typesGlobal, encodedCodes, TablePart("csharpc.typenames.strings", Llvm.Ptr, strings), encodedCompositions));
             }
         }
+        FinishFunctionPointerTable();
+    }
+
+    private void EnsureFunctionPointerMembers()
+    {
+        if (_functionPointerTable.IsNull) return;
+        for (; _fnPtrMembersDone < _functionPointerMts.Count; _fnPtrMembersDone++)
+        {
+            var (_, fp) = _functionPointerMts[_fnPtrMembersDone];
+            if (IsOpenInstance(fp)) continue;
+            MetadataMethodTable(fp.Signature.ReturnType);
+            foreach (var p in fp.Signature.Parameters) MetadataMethodTable(p.Type);
+        }
+    }
+
+    private void FinishFunctionPointerTable()
+    {
+        if (_functionPointerTable.IsNull) return;
+        var records = new List<LLVMValueRef>();
+        foreach (var (mt, fp) in _functionPointerMts)
+        {
+            if (IsOpenInstance(fp)) continue;
+            var sig = fp.Signature;
+            var returnMt = MetadataMethodTable(sig.ReturnType);
+            var paramMts = new List<LLVMValueRef>(sig.Parameters.Length);
+            var hasByRefParam = false;
+            foreach (var p in sig.Parameters)
+            {
+                paramMts.Add(MetadataMethodTable(p.Type));
+                if (p.RefKind != RefKind.None) hasByRefParam = true;
+            }
+            var paramMtsGlobal = TablePart("csharpc.fnptr.params", Llvm.Ptr, paramMts);
+            var paramByRefGlobal = hasByRefParam
+                ? TablePart("csharpc.fnptr.byrefs", Llvm.I8, [.. sig.Parameters.Select(p => Llvm.ConstUInt(Llvm.I8, p.RefKind != RefKind.None ? 1u : 0u))])
+                : LlvmContext.Null(Llvm.Ptr);
+            var isUnmanaged = sig.CallingConvention != System.Reflection.Metadata.SignatureCallingConvention.Default;
+            records.Add(Llvm.ConstStruct(
+                mt, returnMt, paramMtsGlobal, paramByRefGlobal,
+                Llvm.ConstUInt(Llvm.I32, (uint)sig.Parameters.Length),
+                Llvm.ConstUInt(Llvm.I8, sig.RefKind != RefKind.None ? 1u : 0u),
+                Llvm.ConstUInt(Llvm.I8, isUnmanaged ? 1u : 0u),
+                Llvm.ConstUInt(Llvm.I16, 0u)));
+        }
+        var recordsGlobal = TablePart("csharpc.fnptr.records", FunctionPointerRecordType, records);
+        Native.LLVMSetInitializer(_functionPointerTable, Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, records.Count), recordsGlobal));
     }
 
     private bool _typeInfoCompressionEnabled;
@@ -767,7 +858,8 @@ public sealed partial class ModuleCodeGen
             if (entry is INamedTypeSymbol itf)
             {
                 var symbolKey = InterfaceKey(itf);
-                if (_interfaceTables.TryGetValue(symbolKey, out var mt)) return Ref(mt);
+                if (_interfaceTables.TryGetValue(symbolKey, out var mt))
+                    return _runtimeHandleMts.Contains(mt.Handle) || _selectGetSeen.Contains(symbolKey) ? Ref(mt) : null;
                 key = symbolKey;
             }
             return lazyIndex.TryGetValue(key, out var index) ? LazyTag | (uint)index : null;
@@ -788,7 +880,8 @@ public sealed partial class ModuleCodeGen
             var interfaces = record.Interfaces.Select(InterfaceRef).OfType<uint>().ToList();
             var mtHandle = record.Fields[0].Handle;
             var emptyAttrFlags = (_emptyAttributeMts.Contains(mtHandle) ? TI.AttributesEmpty : 0UL)
-                | (_emptyInheritedAttributeMts.Contains(mtHandle) ? TI.AttributesEmptyInherited : 0UL);
+                | (_emptyInheritedAttributeMts.Contains(mtHandle) ? TI.AttributesEmptyInherited : 0UL)
+                | (!_runtimeHandleMts.Contains(mtHandle) ? TI.NoEeType : 0UL);
             var flags = record.Flags | emptyAttrFlags | (ulong)checked((ushort)record.Rank) << TI.RankShift;
             packedRows.Add(((uint)flags, (uint)(flags >> 32),
                 Ref(record.Fields[1]), Ref(record.Fields[2]), Ref(record.Fields[3]), Ref(record.Fields[4]),
@@ -871,10 +964,15 @@ public sealed partial class ModuleCodeGen
     /// <summary>Method tables kept in per-kind caches (classes, structs, enums, interfaces) and the runtime's own.</summary>
     private void RegisterKnownMethodTables()
     {
-        while (_pendingKnownLayoutMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
-        while (_pendingKnownStructMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
-        while (_pendingKnownEnumMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
-        while (_pendingKnownInterfaceMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+        _metadataMethodTableDepth++;
+        try
+        {
+            while (_pendingKnownLayoutMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+            while (_pendingKnownStructMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+            while (_pendingKnownEnumMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+            while (_pendingKnownInterfaceMts.TryDequeue(out var item)) RegisterTypeMethodTable(item.Mt, item.Type);
+        }
+        finally { _metadataMethodTableDepth--; }
         if (!_knownRuntimeMtsRegistered)
         {
             _knownRuntimeMtsRegistered = true;
@@ -933,8 +1031,13 @@ public sealed partial class ModuleCodeGen
         ("csrt_Boxed_Int128_MT", "System.Int128"), ("csrt_Boxed_UInt128_MT", "System.UInt128"),
     ];
 
-    /// <summary>The method table reflection hands out for a type (typeof's).</summary>
-    private LLVMValueRef MetadataMethodTable(ITypeSymbol type) => TypeMethodTable(type, null!);
+    /// <summary>The method table reflection hands out for a type (typeof's), without requiring a runtime TypeHandle.</summary>
+    internal LLVMValueRef MetadataMethodTable(ITypeSymbol type)
+    {
+        _metadataMethodTableDepth++;
+        try { return TypeMethodTable(type, null!); }
+        finally { _metadataMethodTableDepth--; }
+    }
 
     /// <summary>The Type object of a generic parameter: name only ("T"), described by the metadata table.</summary>
     private LLVMValueRef GenericParameterMethodTable(INamedTypeSymbol owner, int position)
@@ -943,11 +1046,24 @@ public sealed partial class ModuleCodeGen
         var parameter = (ITypeParameterSymbol)parameters[position];
         var key = "typeparam:" + IdentityKey(owner) + ":" + position;
         if (_arrayMethodTables.TryGetValue(key, out var existing)) return existing;
+        return _arrayMethodTables[key] = CreateGenericParameterMethodTable(owner, null, parameter, position);
+    }
+
+    private LLVMValueRef GenericParameterMethodTable(IMethodSymbol ownerMethod, int position)
+    {
+        var key = (ownerMethod, position);
+        if (_methodGenericParamTables.TryGetValue(key, out var existing)) return existing;
+        var parameter = ownerMethod.TypeParameters[position];
+        return _methodGenericParamTables[key] = CreateGenericParameterMethodTable(ownerMethod.ContainingType, ownerMethod, parameter, position);
+    }
+
+    private LLVMValueRef CreateGenericParameterMethodTable(INamedTypeSymbol owner, IMethodSymbol? ownerMethod, ITypeParameterSymbol parameter, int position)
+    {
         var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), CString(parameter.Name), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0));
         var global = Module.AddGlobal("csrt.typeparam." + parameter.Name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
-        RegisterTypeMethodTable(global, new GenericParameter(owner, parameter, position));
-        return _arrayMethodTables[key] = global;
+        RegisterTypeMethodTable(global, new GenericParameter(owner, parameter, position, ownerMethod));
+        return global;
     }
 
     private TypeInfoRecord TypeInfoRecordFor(LLVMValueRef mt, object described)
@@ -969,6 +1085,7 @@ public sealed partial class ModuleCodeGen
             var p = gp.Parameter;
             var valueType = p.HasValueTypeConstraint || p.HasUnmanagedTypeConstraint;
             flags = TI.GenericParameter | TI.ContainsGenericParameters | TI.Public | TI.Nested | TI.Visible
+                | (gp.OwnerMethod is null ? TI.GenericTypeParameter : TI.GenericMethodParameter)
                 | (valueType ? TI.ValueType : TI.Class) | (p.IsReferenceType ? TI.ReferenceType : 0);
             var constraint = valueType ? Compilation.GetSpecialType(SpecialType.System_ValueType)
                 : p.ConstraintTypes.FirstOrDefault(c => c.TypeKind == TypeKind.Class) ?? Compilation.GetSpecialType(SpecialType.System_Object);
@@ -976,7 +1093,9 @@ public sealed partial class ModuleCodeGen
             else baseMt = MetadataMethodTable(constraint);
             declaring = MetadataMethodTable(gp.Owner);
             rank = gp.Position;
-            variance = GenericParameterAttributes((ITypeParameterSymbol)ChainArguments((INamedTypeSymbol)CoreLib.Unmap(gp.Owner))[gp.Position]);
+            variance = gp.OwnerMethod is not null
+                ? GenericParameterAttributes(p)
+                : GenericParameterAttributes((ITypeParameterSymbol)ChainArguments((INamedTypeSymbol)CoreLib.Unmap(gp.Owner))[gp.Position]);
             namespaceName = Str(NamespaceOf(gp.Owner));
             assembly = Str(AssemblyOf(gp.Owner));
         }
@@ -1008,6 +1127,8 @@ public sealed partial class ModuleCodeGen
                 case IPointerTypeSymbol pointer:
                     element = MetadataMethodTable(pointer.PointedAtType);
                     break;
+                case IFunctionPointerTypeSymbol:
+                    break;
                 case INamedTypeSymbol named:
                 {
                     // An enum's `element` is its underlying type (Type.GetEnumUnderlyingType; GetElementType is null).
@@ -1035,6 +1156,12 @@ public sealed partial class ModuleCodeGen
                         if (!IsDef(named)) variance = VarianceBits(named.OriginalDefinition, chain.Count - named.TypeParameters.Length);
                     }
                     if (named.ContainingType is { } outer) declaring = MetadataMethodTable(outer.OriginalDefinition);
+                    if (TypeMapper.IsNullable(named) && !TypeSubstitution.IsOpen(named))
+                    {
+                        // Store the exact LLVM payload offset inside { i8 hasValue, T value } so csrt_runtime_box never guesses from size.
+                        try { rank = checked((int)Types.Target.OffsetOf(Types.Value(named), 1)); }
+                        catch (CompileError) { }
+                    }
                     break;
                 }
             }
@@ -1086,8 +1213,9 @@ public sealed partial class ModuleCodeGen
         public const ulong ReferenceType = 1UL << 32, NoHierarchy = 1UL << 33, Serializable = 1UL << 34,
             ArrayInterface = 1UL << 35, NoInterfaces = 1UL << 36, InterfacesInexact = 1UL << 37;
         public const ulong MetadataSerializable = 1UL << 31, BeforeFieldInit = 1UL << 38, SequentialLayout = 1UL << 39, ExplicitLayout = 1UL << 44, SpecialName = 1UL << 47,
-            AttributesEmpty = 1UL << 48, AttributesEmptyInherited = 1UL << 49;
-        public const int ElementClassShift = 40, StringFormatShift = 45, RankShift = 50;
+            AttributesEmpty = 1UL << 48, AttributesEmptyInherited = 1UL << 49, NoEeType = 1UL << 50,
+            GenericTypeParameter = 1UL << 51, GenericMethodParameter = 1UL << 52;
+        public const int ElementClassShift = 40, StringFormatShift = 45, RankShift = 53;
     }
 
     /// <summary>The Type property a flag answers, by getter name (BclValueTypes.Reflection.cs).</summary>
@@ -1100,7 +1228,8 @@ public sealed partial class ModuleCodeGen
         ["IsNestedFamORAssem"] = TI.NestedFamOrAssem, ["IsNestedFamANDAssem"] = TI.NestedFamAndAssem, ["IsVisible"] = TI.Visible,
         ["IsGenericType"] = TI.GenericType, ["IsGenericTypeDefinition"] = TI.GenericDefinition,
         ["IsConstructedGenericType"] = TI.ConstructedGeneric, ["IsGenericParameter"] = TI.GenericParameter,
-        ["IsGenericTypeParameter"] = TI.GenericParameter, ["ContainsGenericParameters"] = TI.ContainsGenericParameters,
+        ["IsGenericTypeParameter"] = TI.GenericTypeParameter, ["IsGenericMethodParameter"] = TI.GenericMethodParameter,
+        ["ContainsGenericParameters"] = TI.ContainsGenericParameters,
         ["IsPointer"] = TI.Pointer, ["IsSZArray"] = TI.SZArray, ["IsVariableBoundArray"] = TI.VariableBoundArray,
         ["IsTypeDefinition"] = TI.TypeDefinition, ["IsByRefLike"] = TI.ByRefLike, ["HasElementType"] = TI.HasElementType,
         ["IsSerializable"] = TI.Serializable,
@@ -1115,6 +1244,10 @@ public sealed partial class ModuleCodeGen
                     | (array.IsSZArray ? TI.SZArray : TI.VariableBoundArray) | (IsVisible(array.ElementType) ? TI.Visible : 0);
             case IPointerTypeSymbol pointer:
                 return TI.Class | TI.Public | TI.Pointer | TI.HasElementType | (IsVisible(pointer.PointedAtType) ? TI.Visible : 0);
+            case IFunctionPointerTypeSymbol fp:
+                return TI.Class | TI.Public
+                    | (TypeSubstitution.IsOpen(fp) ? TI.ContainsGenericParameters : 0)
+                    | (IsVisible(fp) ? TI.Visible : 0);
             case INamedTypeSymbol named:
             {
                 ulong f = 0;
@@ -1282,6 +1415,7 @@ public sealed partial class ModuleCodeGen
     {
         IArrayTypeSymbol array => IsVisible(array.ElementType),
         IPointerTypeSymbol pointer => IsVisible(pointer.PointedAtType),
+        IFunctionPointerTypeSymbol fp => IsVisible(fp.Signature.ReturnType) && fp.Signature.Parameters.All(p => IsVisible(p.Type)),
         ITypeParameterSymbol => true,
         INamedTypeSymbol named => IsPublicType(named)
             && (named.ContainingType is null || IsVisible(named.ContainingType.OriginalDefinition))
@@ -1319,7 +1453,16 @@ public sealed partial class ModuleCodeGen
     {
         IArrayTypeSymbol array => IsCoreLibInternal(array.ElementType),
         IPointerTypeSymbol pointer => IsCoreLibInternal(pointer.PointedAtType),
+        IFunctionPointerTypeSymbol fp => IsCoreLibInternal(fp.Signature.ReturnType) || fp.Signature.Parameters.Any(p => IsCoreLibInternal(p.Type)),
         INamedTypeSymbol named => CoreLib.IsCoreLib(named.OriginalDefinition) || named.TypeArguments.Any(IsCoreLibInternal),
+        _ => false,
+    };
+
+    private static bool IsFunctionPointerBased(ITypeSymbol type) => type switch
+    {
+        IFunctionPointerTypeSymbol => true,
+        IArrayTypeSymbol array => IsFunctionPointerBased(array.ElementType),
+        IPointerTypeSymbol pointer => IsFunctionPointerBased(pointer.PointedAtType),
         _ => false,
     };
 
@@ -1334,6 +1477,8 @@ public sealed partial class ModuleCodeGen
             case IPointerTypeSymbol pointer:
                 var pointed = RealType(pointer.PointedAtType);
                 return ReferenceEquals(pointed, pointer.PointedAtType) ? pointer : Compilation.CreatePointerTypeSymbol(pointed);
+            case IFunctionPointerTypeSymbol fp:
+                return TypeSubstitution.RewriteFunctionPointer(Compilation, fp, RealType);
             case INamedTypeSymbol named:
                 // Rebuilding a definition from its own parameters would make it a constructed type.
                 var unmapped = IsDef(named)
@@ -1370,6 +1515,9 @@ public sealed partial class ModuleCodeGen
                 break;
             case IPointerTypeSymbol pointer:
                 name = FullNameOf(pointer.PointedAtType, ref localUnknown) is { } p ? p + "*" : null;
+                break;
+            case IFunctionPointerTypeSymbol:
+                name = null;
                 break;
             case INamedTypeSymbol named:
             {
@@ -1428,6 +1576,7 @@ public sealed partial class ModuleCodeGen
         {
             case IArrayTypeSymbol array: return AssemblyOf(array.ElementType);
             case IPointerTypeSymbol pointer: return AssemblyOf(pointer.PointedAtType);
+            case IFunctionPointerTypeSymbol: return AssemblyOf(Compilation.GetSpecialType(SpecialType.System_Object));
             case ITypeParameterSymbol parameter:
                 return parameter.ContainingType is { } owner ? AssemblyOf(owner) : null;
             case INamedTypeSymbol named:

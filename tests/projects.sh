@@ -231,7 +231,7 @@ au_check() { # name log exe: the warning, the summary, and the run (before/caugh
 rm -rf "$WORK/au"; cp -r "$ROOT/tests/projects/allow-unsupported" "$WORK/au"; find "$WORK/au" -name bin -o -name obj | xargs rm -rf
 au_proj="$WORK/au/App/App.csproj"
 "$DOTNET" "$CSHARPC_DLL" "$au_proj" -o "$WORK/au-off/" > "$WORK/log" 2>&1; code=$?
-if [[ $code == 1 ]] && grep -q "error CSLLVM0001: not supported by csharpc yet: RuntimeHelpers.RunClassConstructor" "$WORK/log" && ! grep -q "allow-unsupported" "$WORK/log"; then
+if [[ $code == 1 ]] && grep -q "error CSLLVM0001: not supported by csharpc yet: creating instances of 'System.Reflection.Emit.DynamicMethod'" "$WORK/log" && ! grep -q "allow-unsupported" "$WORK/log"; then
   echo "PASS allow-unsupported: without the flag the construct is an error"; pass=$((pass+1))
 else echo "FAIL allow-unsupported: without the flag (exit $code)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 if "$DOTNET" "$CSHARPC_DLL" "$au_proj" --allow-unsupported -o "$WORK/au-on/" > "$WORK/log" 2>&1; then

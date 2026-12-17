@@ -136,6 +136,8 @@ namespace CsharpcCoreLib
         /// <summary>The identity compiled-in attribute lookups dispatch on (FunctionCodeGen.AssemblyAttributes.cs).</summary>
         internal static string NameOf(Assembly assembly) => ((AssemblyImpl)(object)assembly)._fullName;
 
+        internal static string NameOfModule(Module module) => NameOf(module.Assembly);
+
         /// <summary>NotSupportedException's text for an assembly whose attributes are not compiled in (it names the assembly).</summary>
         internal static string UnavailableAttributesMessage(string assemblyName) =>
             "The custom attributes of the assembly '" + assemblyName + "' are not available to csharpc yet (only those of assemblies compiled from IL are).";
@@ -156,6 +158,11 @@ namespace CsharpcCoreLib
             if (MatchesLoadableName(assemblyRef, coreLib.FullName))
                 return coreLib;
             foreach (string fullName in CompiledBlob.Fields(CoreIntrinsics.LoadableAssemblies()))
+                if (MatchesLoadableName(assemblyRef, fullName))
+                    return ForName(fullName);
+            // An assembly whose metadata is compiled in without being one csharpc lowered as IL (System.Console behind Console,
+            // mscorlib named by a type name): NativeAOT's binder finds those by simple name too.
+            foreach (string fullName in CompiledBlob.Fields(CoreIntrinsics.MetadataAssemblies()))
                 if (MatchesLoadableName(assemblyRef, fullName))
                     return ForName(fullName);
             throw new System.IO.FileNotFoundException("Cannot load assembly '" + assemblyRef.FullName + "'. No metadata found for this assembly.");

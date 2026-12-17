@@ -10,6 +10,7 @@ public sealed class CompileError(string id, string message, Location? location) 
 {
     public string Id { get; } = id;
     public Location? Location { get; } = location;
+    public bool IsTypeLoad { get; init; }
 
     public static CompileError Unsupported(string what, IOperation? at = null) =>
         new("CSLLVM0001", $"not supported by csharpc yet: {what}", at?.Syntax.GetLocation());

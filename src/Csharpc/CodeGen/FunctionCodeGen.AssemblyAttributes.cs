@@ -20,11 +20,24 @@ public sealed partial class FunctionCodeGen
         ThrowLibraryExceptionIf(_b.ICmp(LLVMIntPredicate.EQ, assembly, LlvmContext.Null(L.Ptr)),
             "System.ArgumentNullException", "Value cannot be null. (Parameter 'element')");
         var name = CallCoreLib("AssemblyImpl", "NameOf", assembly);
+        return SingleCustomAttributeByIdentity(attributeType, name, KnownAssemblyAttributes(), checkProgramSynthesized: true, at);
+    }
+
+    internal LLVMValueRef ModuleCustomAttribute(ITypeSymbol attributeType, LLVMValueRef module, IOperation at)
+    {
+        ThrowLibraryExceptionIf(_b.ICmp(LLVMIntPredicate.EQ, module, LlvmContext.Null(L.Ptr)),
+            "System.ArgumentNullException", "Value cannot be null. (Parameter 'element')");
+        var name = CallCoreLib("AssemblyImpl", "NameOfModule", module);
+        return SingleCustomAttributeByIdentity(attributeType, name, KnownModuleAttributes(), checkProgramSynthesized: false, at);
+    }
+
+    private LLVMValueRef SingleCustomAttributeByIdentity(ITypeSymbol attributeType, LLVMValueRef name,
+        List<(string Identity, IEnumerable<KnownAttribute> Attributes)> entries, bool checkProgramSynthesized, IOperation at)
+    {
         var result = NewTemp(L.Ptr, "attribute");
         _b.Store(LlvmContext.Null(L.Ptr), result);
         var done = NewBlock("attribute.done");
-        // KnownAssemblyAttributes: the program's own assembly, the IL ones and System.Private.CoreLib.
-        foreach (var (identity, attributes) in KnownAssemblyAttributes())
+        foreach (var (identity, attributes) in entries)
         {
             var matches = attributes.Where(a => DerivesFromOrEquals(a.Class, attributeType)).ToList();
             var hit = NewBlock("attribute.assembly");
@@ -32,7 +45,7 @@ public sealed partial class FunctionCodeGen
             var same = CallRuntime("csrt_string_equals", L.I1, [L.Ptr, L.Ptr], name, _m.LoadStringLiteral(_b, identity, cold: true));
             _b.CondBr(same, hit, next);
             _b.PositionAtEnd(hit);
-            if (SynthesizedForProgram(identity, attributeType))
+            if (checkProgramSynthesized && SynthesizedForProgram(identity, attributeType))
                 ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.NotSupportedException")!, ProgramAttributesMessage);
             else if (matches.Any(m => m.Construct is null))
                 ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.NotSupportedException")!,
@@ -72,21 +85,32 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef AssemblyCustomAttributes(INamedTypeSymbol attributeType, LLVMValueRef assembly, IOperation at)
     {
         NullCheck(assembly);
+        return CustomAttributesArrayByIdentity(attributeType, CallCoreLib("AssemblyImpl", "NameOf", assembly), KnownAssemblyAttributes(), checkProgramSynthesized: true, at);
+    }
+
+    internal LLVMValueRef ModuleCustomAttributes(INamedTypeSymbol attributeType, LLVMValueRef module, IOperation at)
+    {
+        NullCheck(module);
+        return CustomAttributesArrayByIdentity(attributeType, CallCoreLib("AssemblyImpl", "NameOfModule", module), KnownModuleAttributes(), checkProgramSynthesized: false, at);
+    }
+
+    private LLVMValueRef CustomAttributesArrayByIdentity(INamedTypeSymbol attributeType, LLVMValueRef name,
+        List<(string Identity, IEnumerable<KnownAttribute> Attributes)> entries, bool checkProgramSynthesized, IOperation at)
+    {
         // The A[] is handed out as the IEnumerable<A> of GetCustomAttributes<A>() (a conversion the call hides).
         foreach (var itf in new[] { SpecialType.System_Collections_Generic_IEnumerable_T, SpecialType.System_Collections_Generic_IReadOnlyCollection_T,
                      SpecialType.System_Collections_Generic_IReadOnlyList_T, SpecialType.System_Collections_Generic_ICollection_T, SpecialType.System_Collections_Generic_IList_T })
             _m.RequestArrayInterface(_m.Compilation.GetSpecialType(itf).Construct(attributeType));
-        var name = CallCoreLib("AssemblyImpl", "NameOf", assembly);
         var result = NewTemp(L.Ptr, "attributes");
         var done = NewBlock("attributes.done");
-        foreach (var (identity, attributes) in KnownAssemblyAttributes())
+        foreach (var (identity, attributes) in entries)
         {
             var matches = attributes.Where(a => DerivesFromOrEquals(a.Class, attributeType)).ToList();
             var hit = NewBlock("attributes.assembly");
             var next = NewBlock("attributes.next");
             _b.CondBr(CallRuntime("csrt_string_equals", L.I1, [L.Ptr, L.Ptr], name, _m.LoadStringLiteral(_b, identity, cold: true)), hit, next);
             _b.PositionAtEnd(hit);
-            if (SynthesizedForProgram(identity, attributeType))
+            if (checkProgramSynthesized && SynthesizedForProgram(identity, attributeType))
                 ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.NotSupportedException")!, ProgramAttributesMessage);
             else if (matches.Any(m => m.Construct is null))
                 ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.NotSupportedException")!,
@@ -201,6 +225,25 @@ public sealed partial class FunctionCodeGen
         if (Frontend.FrameworkAttributes.CoreLib is var (coreLibIdentity, coreLibAttributes))
             assemblies.Add((coreLibIdentity, coreLibAttributes.Select(FrameworkAttribute).OfType<KnownAttribute>().ToList()));
         return assemblies;
+    }
+
+    private List<(string Identity, IEnumerable<KnownAttribute> Attributes)> KnownModuleAttributes()
+    {
+        List<(string Identity, IEnumerable<KnownAttribute> Attributes)> modules = [];
+        if (_m.MainIl is null && _m.ProgramAssemblyName(null) is { } programName)
+        {
+            var root = _m.ProgramAssemblies.FirstOrDefault(a => a.IsRoot);
+            bool OfRoot(AttributeData a) => _m.ProgramAssemblies.Count <= 1
+                || a.ApplicationSyntaxReference?.SyntaxTree.FilePath is not { } path
+                || path == Frontend.RoslynFrontend.AssemblyInfoTreePath
+                || root?.Files.Contains(Path.GetFullPath(path)) == true;
+            modules.Add((programName, _m.Compilation.Assembly.Modules.First().GetAttributes().Where(OfRoot).Select(Known)));
+        }
+        foreach (var il in _m.Il.Assemblies)
+            modules.Add((il.Symbol.Identity.GetDisplayName(), il.Symbol.Modules.First().GetAttributes().Select(Known)));
+        if (Frontend.FrameworkAttributes.CoreLib is var (coreLibIdentity, _))
+            modules.Add((coreLibIdentity, []));
+        return modules;
     }
 
     private static bool DerivesFromOrEquals(INamedTypeSymbol type, ITypeSymbol baseType)

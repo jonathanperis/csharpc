@@ -47,7 +47,11 @@ public sealed partial class ModuleCodeGen
 
     public AnonymousLayout GetAnonymousLayout(INamedTypeSymbol type)
     {
-        if (_anonymous.TryGetValue(type, out var existing)) return existing;
+        if (_anonymous.TryGetValue(type, out var existing))
+        {
+            MarkRuntimeHandle(existing.MethodTable);
+            return existing;
+        }
         var properties = type.GetMembers().OfType<IPropertySymbol>().ToList();
         if (properties.Any(p => TypeSubstitution.IsOpen(p.Type)))
             throw CompileError.Unsupported("anonymous types with generic member types", type);

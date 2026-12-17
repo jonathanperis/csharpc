@@ -98,7 +98,10 @@ public sealed partial class ModuleCodeGen
                     // program reaches, a case ends the program with a diagnostic instead of being compiled.
                     var f = callee.TypeArguments.Select(GenericDepth).DefaultIfEmpty(0).Max() > MaxDispatcherDepth
                         ? UnsupportedStub(Mangler.Method(callee) + "$toodeep", FunctionTypeOf(callee),
-                            $"not supported by csharpc yet: '{callee}', a generic method instantiation nested more than {MaxDispatcherDepth} levels deep")
+                            IlcMode
+                                ? $"Could not load type '{callee}' (generic method instantiation nested more than {MaxDispatcherDepth} levels deep)."
+                                : $"not supported by csharpc yet: '{callee}', a generic method instantiation nested more than {MaxDispatcherDepth} levels deep",
+                            IlcMode ? "System.TypeLoadException" : null)
                         : SlotFunction(callee);
                     var args = (LLVMValueRef[])parameters.Clone();
                     // A boxed struct's own implementation runs on the payload after the method-table pointer;
@@ -156,12 +159,15 @@ public sealed partial class ModuleCodeGen
                     && m.TypeParameters.Length == typeArgs.Length && SymbolEqualityComparer.Default.Equals(ClassLayout.RootOf(m.OriginalDefinition), root));
             return callee?.Construct(typeArgs);
         }
+        var matchingItf = type.AllInterfaces.FirstOrDefault(i => SymbolEqualityComparer.Default.Equals(i, itf));
+        if (matchingItf is null && itf.IsGenericType && itf.OriginalDefinition.TypeParameters.Any(p => p.Variance != VarianceKind.None))
+            matchingItf = type.AllInterfaces.FirstOrDefault(i => IsVariantInterfaceConvertible(i, itf));
+        if (matchingItf is null) return null;
         var member = target.ConstructedFrom;
-        if (!ReferenceEquals(itf, target.ContainingType))
-            member = itf.GetMembers(target.Name).OfType<IMethodSymbol>().First(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, target.OriginalDefinition));
-        if (!type.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, itf))) return null;
+        if (!SymbolEqualityComparer.Default.Equals(matchingItf, target.ContainingType))
+            member = matchingItf.GetMembers(target.Name).OfType<IMethodSymbol>().First(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, target.OriginalDefinition));
         var impl = type.FindImplementationForInterfaceMember(member) as IMethodSymbol;
-        if (impl is null) return member.IsAbstract ? null : target; // the interface's default body
+        if (impl is null) return member.IsAbstract ? null : member.Construct(typeArgs); // the interface's default body
         if (impl.ContainingType.TypeKind == TypeKind.Interface) return impl.IsAbstract ? null : impl.Construct(typeArgs);
         if (impl is { IsVirtual: true } or { IsOverride: true } or { IsAbstract: true })
         {
@@ -184,6 +190,9 @@ public sealed partial class ModuleCodeGen
         // A generic virtual method of a class: the classes deriving from it (every concrete class made a dispatcher per such method
         // scan the whole program, dispatchers x classes, which Linq's iterator classes from the framework's IL turned into hours).
         if (target.ContainingType.TypeKind != TypeKind.Interface) return (_classesByBase.GetValueOrDefault(itf) ?? [], []);
+        if (itf.IsGenericType && itf.OriginalDefinition.TypeParameters.Any(p => p.Variance != VarianceKind.None))
+            return (_classesByVariantInterfaceDef.GetValueOrDefault(itf.OriginalDefinition) ?? [],
+                    _structsByVariantInterfaceDef.GetValueOrDefault(itf.OriginalDefinition) ?? []);
         return (_classesByInterface.GetValueOrDefault(itf) ?? [], _structsByInterface.GetValueOrDefault(itf) ?? []);
     }
 
@@ -258,6 +267,8 @@ public sealed partial class ModuleCodeGen
 
     private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _classesByInterface = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _structsByInterface = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _classesByVariantInterfaceDef = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _structsByVariantInterfaceDef = new(SymbolEqualityComparer.Default);
     private readonly List<INamedTypeSymbol> _classSequence = [];
     /// <summary>Concrete classes in layout order, under the class itself and each of its base classes (tuple names erased, as a dispatcher's target is).</summary>
     private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _classesByBase = new(SymbolEqualityComparer.Default);
@@ -289,14 +300,28 @@ public sealed partial class ModuleCodeGen
             // (a canonical form is a layout, not a class objects can have: the dispatchers see its exact instantiations)
             if (type is not { TypeKind: TypeKind.Class, IsAbstract: false } || IsCanonDependent(type) || !_indexedImplementers.Add(type)) continue;
             _classSequence.Add(type);
-            foreach (var itf in type.AllInterfaces) AddImplementer(_classesByInterface, itf, type);
+            HashSet<INamedTypeSymbol>? variantDefs = null;
+            foreach (var itf in type.AllInterfaces)
+            {
+                AddImplementer(_classesByInterface, itf, type);
+                if (itf.IsGenericType && itf.OriginalDefinition.TypeParameters.Any(p => p.Variance != VarianceKind.None)
+                    && (variantDefs ??= new(SymbolEqualityComparer.Default)).Add(itf.OriginalDefinition))
+                    AddImplementer(_classesByVariantInterfaceDef, itf.OriginalDefinition, type);
+            }
             for (INamedTypeSymbol? t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
                 AddImplementer(_classesByBase, TypeSubstitution.EraseTupleNames(t, Compilation), type);
         }
         foreach (var (type, _) in rescan ? _structs : _structs.Skip(_indexedStructCount))
         {
             if (IsCanonDependent(type) || !_indexedImplementers.Add(type)) continue;
-            foreach (var itf in type.AllInterfaces) AddImplementer(_structsByInterface, itf, type);
+            HashSet<INamedTypeSymbol>? variantDefs = null;
+            foreach (var itf in type.AllInterfaces)
+            {
+                AddImplementer(_structsByInterface, itf, type);
+                if (itf.IsGenericType && itf.OriginalDefinition.TypeParameters.Any(p => p.Variance != VarianceKind.None)
+                    && (variantDefs ??= new(SymbolEqualityComparer.Default)).Add(itf.OriginalDefinition))
+                    AddImplementer(_structsByVariantInterfaceDef, itf.OriginalDefinition, type);
+            }
         }
         (_indexedLayoutCount, _indexedStructCount) = (_layouts.Count, _structs.Count);
     }

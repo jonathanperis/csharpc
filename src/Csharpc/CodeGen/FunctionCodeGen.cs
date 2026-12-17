@@ -246,6 +246,7 @@ public sealed partial class FunctionCodeGen
     /// <summary>Address of a static field, after its type's lazy static initialization.</summary>
     internal LLVMValueRef StaticFieldAddress(IFieldSymbol field)
     {
+        _m.NoteReflectionDataAllField(field);
         if (_m.IsCanonDependent(field.ContainingType))
         {
             var mapped = _m.CoreLib.Map(field);
@@ -874,6 +875,7 @@ public sealed partial class FunctionCodeGen
             return;
         }
         var result = _method!.RefKind == RefKind.RefReadOnly ? ReadOnlyAddressOf(value!) : _method!.RefKind != RefKind.None ? AddressOf(value!) : Coerce(EmitValue(value!), TypeOf(value), ReturnType!);
+        if (value is not IlOperation) RecordSourceReturnFlow(value);
         if (!PassesThrough(branch)) { _b.Ret(result); return; }
 
         // `return x;` inside try/finally: x is evaluated before the finally runs.
@@ -918,6 +920,7 @@ public sealed partial class FunctionCodeGen
         }
         if (operation is IFlowCaptureOperation capture)
         {
+            RecordSourceCaptureFlow(capture);
             var value = EmitValue(capture.Value);
             var valueType = TypeOf(capture.Value);
             var (slot, type) = CaptureSlot(capture.Id, valueType);
@@ -1042,6 +1045,7 @@ public sealed partial class FunctionCodeGen
 
     internal LLVMValueRef FieldAddressOn(LLVMValueRef instance, IFieldSymbol field)
     {
+        _m.NoteReflectionDataAllField(field);
         if (field.ContainingType.IsValueType)
         {
             if (!field.ContainingType.IsTupleType)

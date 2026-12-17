@@ -58,6 +58,11 @@ namespace CsharpcCoreLib
         public static RuntimeTypeHandleImpl HandleOf(Type type)
         {
             ArgumentNullException.ThrowIfNull(type);
+            unsafe
+            {
+                if (!CoreIntrinsics.csrt_type_has_handle(type, (void*)CoreIntrinsics.TypeInfoTableAddress()))
+                    throw new PlatformNotSupportedException("Type '" + type + "' does not have a runtime type handle.");
+            }
             return new RuntimeTypeHandleImpl(CoreIntrinsics.ObjectToPointer(type));
         }
 

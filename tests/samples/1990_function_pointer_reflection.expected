@@ -1,0 +1,33 @@
+managed: fn=True unm=False ret=System.String
+  params(1): System.Int32
+  cc(0):
+void: fn=True unm=False ret=System.Void
+  params(0):
+  cc(0):
+byref: fn=True unm=False ret=System.Byte&
+  params(3): System.Int32& System.Int64& System.Int16&
+  cc(0):
+unmanaged-default: fn=True unm=True ret=System.Void
+  params(1): System.Int32
+  cc(0):
+unmanaged-stdcall: fn=True unm=True ret=System.Void
+  params(1): System.Int32
+  cc(0):
+unmanaged-cdecl-nogc: fn=True unm=True ret=System.Int32
+  params(0):
+  cc(0):
+generic-string: fn=True unm=False ret=System.String&
+  params(3): System.String System.String[] System.String[,]
+  cc(0):
+generic-int: fn=True unm=False ret=System.Int32&
+  params(3): System.Int32 System.Int32[] System.Int32[,]
+  cc(0):
+same=True
+diff-ret=False
+diff-cc=True
+int: fn=False unm=False
+int.Ret: InvalidOperationException
+int.Params: InvalidOperationException
+int.CC: InvalidOperationException
+stdcall:2
+cdecl:3
