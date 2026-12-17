@@ -1165,7 +1165,7 @@ public sealed partial class ModuleCodeGen
     {
         var rooted = KeepTypeAttributeTypes() | DescribeInterfaceMaps() | CloseReflectionInstantiations()
             | CloseGenericMethods() | DescribeNativeLayoutGenericMethods() | RefreshDeferredMethodAttributes() | EmitValueTypeOpenFunctions()
-            | DescribeStandaloneMethodAttributes() | EmitDataflowMetadataRound();
+            | DescribeStandaloneMethodAttributes() | KeepReflectableDelegateTargets() | EmitDataflowMetadataRound();
         if (_reflectionTable.IsNull && _delegateMethodTable.IsNull && _virtualDelegateMethodTable.IsNull) return DescribeDelegateSignatures() | rooted;
         var any = rooted | CloseOpenGenericRegistrations() | DescribeDelegateMethods() | DescribeDelegateSignatures();
         if (_reflectionTable.IsNull) return any;
@@ -2741,11 +2741,34 @@ public sealed partial class ModuleCodeGen
     internal void NoteDelegateMethod(LLVMValueRef fn, IMethodSymbol method, bool sourceLambda)
     {
         MarkAddressSignificant(fn);
-        _delegateCreations.TryAdd(fn.Handle, (fn, method, sourceLambda, Native.LLVMGetValueName(fn)));
-        if (!sourceLambda && method.MethodKind != MethodKind.Constructor && !method.IsAbstract
-            && RealType(method.ContainingType) is INamedTypeSymbol owner
-            && IsProgramOrPackageType(owner) && !CoreLib.IsCoreLib(owner) && !IsCanonDependent(owner))
-            MarkDynamicallyAccessed(owner, DamMethods, method.MetadataName);
+        if (_delegateCreations.TryAdd(fn.Handle, (fn, method, sourceLambda, Native.LLVMGetValueName(fn))))
+            _delegateReflectionPending.Add((method, sourceLambda));
+    }
+
+    private bool _delegateMethodReflected;
+    private int _delegateReflectionDone;
+    private readonly List<(IMethodSymbol Method, bool SourceLambda)> _delegateReflectionPending = [];
+
+    /// <summary>Delegate.Method (or GetMethodInfo) is used: delegate targets become reflectable.</summary>
+    internal void NoteDelegateMethodReflected() => _delegateMethodReflected = true;
+
+    /// <summary>
+    /// As NativeAOT, the target methods of the program's delegates keep reflection metadata only once the program reads
+    /// Delegate.Method; DiagnosticMethodInfo.Create(delegate) is answered by stack trace metadata alone, so it must not make
+    /// the target's type reflectable (dotnet/runtime#108688).
+    /// </summary>
+    private bool KeepReflectableDelegateTargets()
+    {
+        if (!_delegateMethodReflected || _delegateReflectionDone == _delegateReflectionPending.Count) return false;
+        for (; _delegateReflectionDone < _delegateReflectionPending.Count; _delegateReflectionDone++)
+        {
+            var (method, sourceLambda) = _delegateReflectionPending[_delegateReflectionDone];
+            if (!sourceLambda && method.MethodKind != MethodKind.Constructor && !method.IsAbstract
+                && RealType(method.ContainingType) is INamedTypeSymbol owner
+                && IsProgramOrPackageType(owner) && !CoreLib.IsCoreLib(owner) && !IsCanonDependent(owner))
+                MarkDynamicallyAccessed(owner, DamMethods, method.MetadataName);
+        }
+        return true;
     }
 
     /// <summary>The records of the delegate targets (once Delegate.Method is lowered).</summary>

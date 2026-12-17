@@ -185,6 +185,8 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void TypeAttributesQueried();
         /// <summary>Method custom attributes are read at run time: keeps standalone MethodBase record attributes.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void MethodAttributesQueried();
+        /// <summary>Delegate.Method is read at run time: the target methods of the program's delegates keep reflection metadata (stack trace metadata alone doesn't).</summary>
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void DelegateMethodReflected();
         /// <summary>The address of a pointer to the "assembly:reference,reference;..." C string of the framework assemblies the program has types of.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint AssemblyReferencesAddress();
         /// <summary>NullabilityInfoContext is used: the open definitions of the generic types whose members are reflected keep theirs too.</summary>
