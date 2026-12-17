@@ -1748,7 +1748,7 @@ csrt_Array* csrt_mdarray_create_instance(TypeObject* element, csrt_Array* length
     size_t total = table ? (size_t)table->type_count : 0;
     for (size_t i = 0; i < total && !array_mt; i++) {
         const csrt_MethodTable* mt = table->types[i];
-        if (!mt || !(mt->flags & CSRT_MT_MDARRAY) || (int64_t)mt->reserved != rank) continue;
+        if (!mt || !(mt->flags & CSRT_MT_MDARRAY) || (int64_t)CSRT_MDARRAY_RANK(mt) != rank) continue;
         const csrt_TypeInfo* info = lookup_info(mt);
         if (info && info->element == element->target) array_mt = mt;
     }
@@ -1767,10 +1767,13 @@ csrt_Array* csrt_mdarray_create_instance(TypeObject* element, csrt_Array* length
         count *= dims[d];
         if (count > CSRT_MAX_ARRAY_LENGTH) { csrt_throw_out_of_memory("Array dimensions exceeded supported range."); return NULL; }
     }
-    size_t header = sizeof(csrt_Array) + (size_t)rank * sizeof(int64_t);
+    size_t header = CSRT_MDARRAY_HEADER(array_mt);
     size_t element_size = array_mt->instance_size;
     size_t max_bytes = sizeof(size_t) == 4 ? (size_t)INT32_MAX : (size_t)INT64_MAX;
-    if (element_size && (size_t)count > (max_bytes - header) / element_size) { csrt_throw_out_of_memory("Array dimensions exceeded supported range."); return NULL; }
+    if (header > max_bytes || (element_size && (size_t)count > (max_bytes - header) / element_size)) {
+        csrt_throw_out_of_memory("Array dimensions exceeded supported range.");
+        return NULL;
+    }
     csrt_MdArray* array = csrt_alloc(array_mt, (int64_t)(header + (size_t)count * element_size));
     if (!array) return NULL;
     array->length = count;

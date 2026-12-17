@@ -341,7 +341,8 @@ public sealed partial class ModuleCodeGen
         if (!anyValue) return true;
         try
         {
-            var closed = definition.Construct([.. args]);
+            var closed = ConstructNestedGeneric(definition, args);
+            if (closed is null) return false;
             if (_nonSpeculativeTypeInstances.Contains(closed) || HasRdXmlTemplate(closed)) return true;
             if (SharedGenerics && SharedGenericsInfo.Active
                 && SharedGenericsInfo.CanonicalizeArguments(closed) is { } canonical
@@ -1000,7 +1001,8 @@ public sealed partial class ModuleCodeGen
                     foreach (var (qKinds, qName) in site.MemberQueries)
                         MarkDynamicallyAccessed(def, qKinds, qName, describeOpen: true);
 
-                    var arity = def.Arity;
+                    var typeParams = ChainTypeParameters(def);
+                    var arity = typeParams.Length;
                     if (arity <= 0 || arity > 4) continue;
 
                     var perPos = new List<ITypeSymbol>[arity];
@@ -1034,11 +1036,11 @@ public sealed partial class ModuleCodeGen
                         {
                             var callerIsProgram = site.Caller?.ContainingType is { } ct && IsProgramOrPackageType(ct);
                             if (callerIsProgram)
-                                perPos[i] = ScopedFallbackCandidates(site.ScopeOwner, def.TypeParameters[i], allowValueTypes: true);
+                                perPos[i] = ScopedFallbackCandidates(site.ScopeOwner, typeParams[i], allowValueTypes: true);
                         }
                     }
 
-                    any |= InstantiateSiteCombinations(site, def, perPos, 0, new ITypeSymbol[arity], constructible, posNonLocal);
+                    any |= InstantiateSiteCombinations(site, def, typeParams, perPos, 0, new ITypeSymbol[arity], constructible, posNonLocal);
                 }
             }
         }
@@ -1046,20 +1048,32 @@ public sealed partial class ModuleCodeGen
         return any;
     }
 
+    private static ImmutableArray<ITypeParameterSymbol> ChainTypeParameters(INamedTypeSymbol def)
+    {
+        if (def.ContainingType is null) return def.TypeParameters;
+        var chain = new List<INamedTypeSymbol>();
+        for (var cur = def.OriginalDefinition; cur is not null; cur = cur.ContainingType) chain.Add(cur);
+        chain.Reverse();
+        var builder = ImmutableArray.CreateBuilder<ITypeParameterSymbol>();
+        foreach (var part in chain) builder.AddRange(part.TypeParameters);
+        return builder.ToImmutable();
+    }
+
     private bool InstantiateSiteCombinations(
         MakeGenericTypeSite site,
         INamedTypeSymbol def,
+        ImmutableArray<ITypeParameterSymbol> typeParams,
         List<ITypeSymbol>[] perPos,
         int depth,
         ITypeSymbol[] current,
         bool constructible = true,
         HashSet<ITypeSymbol>[]? posNonLocal = null)
     {
-        if (depth == def.Arity)
+        if (depth == typeParams.Length)
         {
             var args = ImmutableArray.Create(current);
             if (args.Any(a => !IsEligibleMakeGenericArg(RealType(a)) || IsCanonDependent(a))) return false;
-            if (!SatisfiesConstraints(def, args)) { NoteInvalidGenericType(def, args); return false; }
+            if (!SatisfiesConstraints(typeParams, args)) { NoteInvalidGenericType(def, args); return false; }
             if (!IsAllowedMakeGenericValueTypeArgs(def, args)) return false;
             // A value-type argument NativeAOT's dataflow can't see makes an instantiation it can't build at run time unless the
             // program already has that exact instantiation or a shared canonical template for it (e.g. C<Foo<__Canon>>).
@@ -1067,7 +1081,8 @@ public sealed partial class ModuleCodeGen
                 for (var i = 0; i < args.Length; i++)
                     if (args[i].IsValueType && posNonLocal[i].Contains(args[i]))
                     {
-                        var closedCheck = def.Construct([.. args]);
+                        var closedCheck = ConstructNestedGeneric(def, args);
+                        if (closedCheck is null) return false;
                         if (!_nonSpeculativeTypeInstances.Contains(closedCheck)
                             && !HasRdXmlTemplate(closedCheck)
                             && !(SharedGenerics && SharedGenericsInfo.Active
@@ -1078,7 +1093,8 @@ public sealed partial class ModuleCodeGen
             var changed = false;
             try
             {
-                var closed = def.Construct([.. args]);
+                var closed = ConstructNestedGeneric(def, args);
+                if (closed is null) return false;
                 if (site.ResultSet.Add(closed))
                 {
                     site.Results.Add(closed);
@@ -1096,7 +1112,7 @@ public sealed partial class ModuleCodeGen
         for (var i = 0; i < limit; i++)
         {
             current[depth] = RealType(list[i]);
-            any |= InstantiateSiteCombinations(site, def, perPos, depth + 1, current, constructible, posNonLocal);
+            any |= InstantiateSiteCombinations(site, def, typeParams, perPos, depth + 1, current, constructible, posNonLocal);
         }
         return any;
     }
@@ -1107,8 +1123,8 @@ public sealed partial class ModuleCodeGen
     {
         var key = IdentityKey(definition) + "<" + string.Join(",", arguments.Select(IdentityKey)) + ">";
         // An instantiation of a runtime directive template's shape (ModuleCodeGen.RdXml.cs) is what NativeAOT builds from the template.
-        var template = HasRdXmlTemplate(closed);
-        if (template) constructible = true;
+        var templateKinds = RdXmlTemplateKinds(closed);
+        if (templateKinds != 0) constructible = true;
         if (!constructible)
         {
             if (_rootedInstantiations.Contains(key) || !_rootedInstantiations.Add(key + "|necessary")) return false;
@@ -1121,8 +1137,8 @@ public sealed partial class ModuleCodeGen
         try
         {
             TypeMethodTable(closed, null!);
-            if (constructible) MarkDynamicallyAccessed(closed, DamConstructors);
-            if (template) ApplyRdXmlTemplate(closed);
+            if (templateKinds != 0) ApplyRdXmlTemplate(closed, templateKinds);
+            else if (constructible) MarkDynamicallyAccessed(closed, DamConstructors);
             return true;
         }
         catch (CompileError) { return false; }

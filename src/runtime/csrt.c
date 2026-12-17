@@ -266,7 +266,7 @@ void* csrt_object_memberwise_clone(void* obj) {
     }
     if (mt->flags & CSRT_MT_MDARRAY) {
         const csrt_MdArray* a = (const csrt_MdArray*)obj;
-        size_t header = sizeof(csrt_MdArray) + (size_t)mt->reserved * sizeof(int64_t);
+        size_t header = CSRT_MDARRAY_HEADER(mt);
         size_t total = header + (size_t)a->length * (size_t)mt->instance_size;
         csrt_Object* copy = csrt_alloc(mt, (int64_t)total);
         if (!copy) return NULL;
@@ -775,12 +775,12 @@ void* csrt_array_new_of_type(void* type, int32_t length) {
 
 int32_t csrt_array_rank(void* array) {
     const csrt_MethodTable* mt = ((csrt_Object*)array)->mt;
-    return mt->flags & CSRT_MT_MDARRAY ? (int32_t)mt->reserved : 1;
+    return mt->flags & CSRT_MT_MDARRAY ? (int32_t)CSRT_MDARRAY_RANK(mt) : 1;
 }
 
 void* csrt_array_data(void* array) {
     const csrt_MethodTable* mt = ((csrt_Object*)array)->mt;
-    return (uint8_t*)array + (mt->flags & CSRT_MT_MDARRAY ? sizeof(csrt_Array) + (size_t)mt->reserved * sizeof(int64_t) : sizeof(csrt_Array));
+    return (uint8_t*)array + (mt->flags & CSRT_MT_MDARRAY ? CSRT_MDARRAY_HEADER(mt) : sizeof(csrt_Array));
 }
 
 int64_t csrt_array_dimension_length(void* array, int32_t dimension) {
@@ -1029,7 +1029,7 @@ __attribute__((noinline)) static bool array_assignable(const csrt_MethodTable* f
 
 __attribute__((noinline)) static bool mdarray_assignable(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth) {
     if (from == to) return true;
-    if (depth > 8 || !(from->flags & CSRT_MT_MDARRAY) || from->reserved != to->reserved) return false;
+    if (depth > 8 || !(from->flags & CSRT_MT_MDARRAY) || CSRT_MDARRAY_RANK(from) != CSRT_MDARRAY_RANK(to)) return false;
     return array_elements_assignable(from, to, depth);
 }
 

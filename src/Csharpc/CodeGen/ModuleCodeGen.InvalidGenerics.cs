@@ -42,14 +42,16 @@ public sealed partial class ModuleCodeGen
     private void NoteInvalidGenericType(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> arguments)
     {
         if (_invalidGenericTypesTable.IsNull) return; // no MakeGenericType call reads it
-        var index = FirstConstraintViolation(definition.TypeParameters, arguments);
+        var typeParams = ChainTypeParameters(definition);
+        if (typeParams.Length != arguments.Length) return;
+        var index = FirstConstraintViolation(typeParams, arguments);
         if (index < 0 || !_invalidGenericKeys.Add("T:" + IdentityKey(definition) + "<" + string.Join(",", arguments.Select(IdentityKey)) + ">")) return;
         try
         {
             var defMt = TypeMethodTable(definition.OriginalDefinition, null!);
             var argMts = arguments.Select(a => TypeMethodTable(a, null!)).ToList();
             _invalidGenericTypeEntries.Add(Llvm.ConstStruct(defMt, ConstTable("csharpc.invalidgeneric.args", Llvm.Ptr, argMts),
-                Llvm.ConstInt(Llvm.I32, argMts.Count), Llvm.ConstInt(Llvm.I32, index), CString(definition.TypeParameters[index].Name)));
+                Llvm.ConstInt(Llvm.I32, argMts.Count), Llvm.ConstInt(Llvm.I32, index), CString(typeParams[index].Name)));
         }
         catch (CompileError) { }
     }

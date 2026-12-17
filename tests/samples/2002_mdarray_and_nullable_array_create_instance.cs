@@ -41,5 +41,13 @@ class Program
         var r = (int[,])Activator.CreateInstance(typeof(int[,]), 2, 4)!;
         r[1, 3] = 99;
         Console.WriteLine($"{r.GetType()} {r.GetLength(0)}x{r.GetLength(1)} {r[1, 3]}");
+
+        // Over-aligned (16-byte) element on odd rank 3: header offset 40 must pad to 48 bytes.
+        var big = (Int128[,,])Array.CreateInstance(typeof(Int128), new[] { 1, 2, 3 });
+        big[0, 0, 0] = (Int128)123456789;
+        big[0, 1, 2] = ((Int128)1 << 100) + 42;
+        var big2 = (Int128[,,])Array.CreateInstance(typeof(Int128), new[] { 1, 2, 3 });
+        Array.Copy(big, big2, big.Length);
+        Console.WriteLine($"{big[0, 0, 0]} {big[0, 1, 2]} {big2[0, 1, 2]}");
     }
 }
