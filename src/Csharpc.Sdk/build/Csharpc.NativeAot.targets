@@ -347,13 +347,14 @@
         <RelativePath>$(NativeBinaryPrefix)$(TargetName)$(_CsharpcSymbolExt)</RelativePath>
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </ResolvedFileToPublish>
+      <_CsharpcSymbolRecursivePath Remove="@(_CsharpcSymbolRecursivePath)" />
       <_CsharpcSymbolRecursivePath Include="$(_CsharpcSymbolSourcePath)/**/*"
-                                   Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')">
+                                   Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')" />
+      <ResolvedFileToPublish Include="@(_CsharpcSymbolRecursivePath)"
+                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')">
         <RelativePath>$(NativeBinaryPrefix)$(TargetName)$(_CsharpcSymbolExt)/%(RecursiveDir)%(Filename)%(Extension)</RelativePath>
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-      </_CsharpcSymbolRecursivePath>
-      <ResolvedFileToPublish Include="@(_CsharpcSymbolRecursivePath)"
-                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')" />
+      </ResolvedFileToPublish>
     </ItemGroup>
   </Target>
 

@@ -10,7 +10,14 @@ DOTNET="${DOTNET:-dotnet}"
 CC="${CC:-clang}"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 NuGetAudit=false
 WORK="$(cd "$(mktemp -d)" && pwd -P)"
-trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$WORK"' EXIT
+cleanup() {
+  kill $(jobs -p) 2>/dev/null || true
+  if [[ -n "${FORK_DOTNET:-}" && -x "${FORK_DOTNET:-}" ]]; then
+    DOTNET_ROOT="${FORK_DOTNET_ROOT:-}" "$FORK_DOTNET" build-server shutdown >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORK" 2>/dev/null || true
+}
+trap cleanup EXIT
 source "$ROOT/tests/platform.sh"
 
 FILTER="${1:-}"
@@ -138,7 +145,8 @@ run_fork_cmd() { # log subcommand args...
 # 1. SDK layout: Base Path resolves inside $WORK/sdk and no ilc exists
 # ---------------------------------------------------------------------------
 if should_run "sdk_layout"; then
-  base_path="$(DOTNET_ROOT="$FORK_DOTNET_ROOT" "$FORK_DOTNET" --info | sed -n 's/^[[:space:]]*Base Path:[[:space:]]*//p' | head -n 1 | tr -d '\r' | tr '\\' '/')"
+  base_path_raw="$(DOTNET_ROOT="$FORK_DOTNET_ROOT" "$FORK_DOTNET" --info | sed -n 's/^[[:space:]]*Base Path:[[:space:]]*//p' | head -n 1 | tr -d '\r')"
+  base_path="$(posix_path "$base_path_raw" | tr '\\' '/')"
   work_sdk_posix="$(posix_path "$WORK/sdk" | tr '\\' '/')"
   if [[ -n "$base_path" && "$base_path" == "$work_sdk_posix"/sdk/* ]]; then
     check_true "sdk_layout: fork dotnet resolves Base Path inside $WORK/sdk ($base_path)" 0
