@@ -506,6 +506,7 @@ public sealed partial class FunctionCodeGen
                 // drops both; so do we (the next instruction takes the value back out, see Unbox_any).
                 if (st.IsValueType && !TypeMapper.IsNullable(st) && (IlNextUnboxesTo(block, st) || IlBoxFeedsHasFlag(block, st, stack)))
                 {
+                    if (IlNextUnboxesTo(block, st)) _m.NoteReflectionVisibleType(st);
                     Push(new IlEntry(IlKind.Ref, default, Special(SpecialType.System_Object)) { NonNull = true, Unboxed = value with { Type = st } });
                     return false;
                 }

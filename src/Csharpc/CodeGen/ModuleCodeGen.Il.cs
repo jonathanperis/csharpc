@@ -18,6 +18,13 @@ public sealed partial class ModuleCodeGen
     /// <summary>Assemblies compiled from IL (empty when the program has none).</summary>
     public IlAssemblySet Il { get; init; } = IlAssemblySet.Empty;
 
+    /// <summary>
+    /// A `static virtual` interface member (C# 11): its body is only the default; `constrained. T call` reaches T's
+    /// implementation (explicit or implicit), so the default's constant result is no compile-time value of the call.
+    /// </summary>
+    internal static bool IsOverridableStatic(IMethodSymbol method) =>
+        method.IsStatic && (method.IsVirtual || method.IsAbstract) && method.ContainingType.TypeKind == TypeKind.Interface;
+
     private readonly System.Collections.Concurrent.ConcurrentDictionary<IMethodSymbol, bool?> _forwardingSwitches = new(SymbolEqualityComparer.Default);
 
     /// <summary>
@@ -26,7 +33,7 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     internal bool? ForwardingFeatureSwitch(IMethodSymbol method, int depth)
     {
-        if (depth > 4 || !method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod
+        if (depth > 4 || !method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod || IsOverridableStatic(method)
             || method.ReturnType.SpecialType != SpecialType.System_Boolean || Il.OwnerOf(method) is not { } owner) return null;
         if (_forwardingSwitches.TryGetValue(method.OriginalDefinition, out var cached)) return cached;
         bool? value = null;
@@ -155,7 +162,7 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     internal INamedTypeSymbol? ExactStaticGetterClass(IMethodSymbol method, int depth = 0)
     {
-        if (depth > 2 || !method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod
+        if (depth > 2 || !method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod || IsOverridableStatic(method)
             || method.ReturnType.TypeKind != TypeKind.Class || method.ReturnType.IsSealed
             || method.ContainingType is not { IsGenericType: false }
             || Il.OwnerOf(method) is not { } owner)
@@ -231,7 +238,7 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     internal int? ConstantIntFeatureSwitch(IMethodSymbol method)
     {
-        if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod
+        if (!method.IsStatic || !method.Parameters.IsEmpty || method.IsGenericMethod || IsOverridableStatic(method)
             || !(method.ReturnType.SpecialType == SpecialType.System_Int32
                 || method.ReturnType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType.SpecialType: SpecialType.System_Int32 })
             || Il.OwnerOf(method) is not { } owner) return null;

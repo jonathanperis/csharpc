@@ -287,6 +287,7 @@ public sealed partial class ModuleCodeGen
     {
         if (!_canonMethodTable.IsNull && methodTable.Handle == _canonMethodTable.Handle)
             throw new CompileError("CSLLVM0004", "internal error: an object of a canonical form would be constructed (shared generic code must allocate the exact class)", null);
+        ForceRuntimeHandle(methodTable);
         if (!_constructedMethodTables.Add(methodTable.Handle)) return;
         if (_unconstructedTables.Remove(methodTable.Handle, out var table))
         {
@@ -303,6 +304,110 @@ public sealed partial class ModuleCodeGen
     /// <summary>Can an object with this class layout's method table exist at run time (as far as lowering has seen)?</summary>
     internal bool IsConstructed(ClassLayout layout) =>
         !layout.MethodTable.IsNull && _constructedMethodTables.Contains(layout.MethodTable.Handle);
+
+    // Instance-method RTA: a null-checked call (callvirt or devirtualized callvirt) on a class receiver can run
+    // only if the exact receiver class (for sealed/exact calls) or some class deriving from the receiver's static
+    // type is constructed. Until NoteConstructed sees one, the callee's LLVM declaration exists so callers emit
+    // direct calls, but its body is not lowered; if no matching class is ever constructed, FinishDeferredInstanceBodies
+    // fills it with csrt_pruned_virtual + unreachable (same as pruned vtable slots).
+    private readonly HashSet<INamedTypeSymbol> _constructedExactClasses = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<INamedTypeSymbol> _constructedSubtreeClasses = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, List<IMethodSymbol>> _gatedExactMethods = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, List<IMethodSymbol>> _gatedSubtreeMethods = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> _deferredInstanceBodies = new(SymbolEqualityComparer.Default);
+
+    internal LoweredFunction GetFunctionGated(IMethodSymbol method, INamedTypeSymbol gateType, bool exactOnly)
+    {
+        if (_methodTablesFinished || IsPInvoke(method) || IsNestedFunction(method)) return GetFunction(method);
+        var gate = TypeSubstitution.EraseTupleNames(CoreLib.TryMap(gateType) ?? gateType, Compilation);
+        if (!TypeSubstitution.IsGenericContext(gate)) gate = gate.OriginalDefinition;
+        if (exactOnly ? _constructedExactClasses.Contains(gate) : _constructedSubtreeClasses.Contains(gate))
+            return GetFunction(method);
+        if (gate is not { TypeKind: TypeKind.Class, IsStatic: false, SpecialType: SpecialType.None, IsAnonymousType: false, IsUnboundGenericType: false }
+            || CoreLib.IsCoreLib(gate) || !IsUserType(gate) || IsLibraryException(gate)
+            || IsRuntimeCancellationSource(gate) || IsRuntimeTaskSource(gate) || IsRuntimeWaitHandleBase(gate)
+            || IsCanonDependent(gate) || TypeSubstitution.IsOpen(gate))
+            return GetFunction(method);
+
+        var original = method;
+        method = CoreLib.Map(method);
+        if (IsExtensionImplementation(method)) method = ExtensionMemberFor(method);
+        var generic = TypeSubstitution.IsGenericContext(method);
+        if (!generic) method = method.OriginalDefinition;
+        if (method.PartialDefinitionPart is { } partialDefinition) method = partialDefinition;
+
+        if (method.IsStatic || method.MethodKind is not (MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet)
+            || !(generic || IsIlMethod(method)) || CoreLib.IsCoreLib(method) || !IsUserMethod(method) || method.IsAbstract || IsExternal(method)
+            || method.ContainingType.IsAnonymousType
+            || (generic && (TypeSubstitution.IsOpen(method) || IsCanonDependentMethod(method) || CheckGenericDepth(method)
+                || (SharedGenerics && SharedGenericsInfo.ShareAs(method) is not null))))
+            return GetFunction(original);
+
+        if (_functions.TryGetValue(method, out var existing))
+        {
+            if (_deferredInstanceBodies.Contains(method)) RegisterGatedMethod(gate, exactOnly, method);
+            return existing;
+        }
+
+        if (s_whyLowered is not null) _loweredBy[method] = (_currentCaller, _whyContext ?? "gated");
+        var lowered = DeclareMethodFunction(method);
+        _functions[method] = lowered;
+        _functionsByRef[original] = (method, lowered);
+        _deferredInstanceBodies.Add(method);
+        RegisterGatedMethod(gate, exactOnly, method);
+        return lowered;
+    }
+
+    private void RegisterGatedMethod(INamedTypeSymbol gate, bool exactOnly, IMethodSymbol method)
+    {
+        var map = exactOnly ? _gatedExactMethods : _gatedSubtreeMethods;
+        if (!map.TryGetValue(gate, out var list)) map[gate] = list = [];
+        list.Add(method);
+    }
+
+    internal void NoteClassConstructedForGatedMethods(ClassLayout layout)
+    {
+        if (_constructedExactClasses.Add(layout.Type) && _gatedExactMethods.Remove(layout.Type, out var exactList))
+            foreach (var m in exactList) TriggerDeferredInstanceBody(m);
+        for (var cur = layout; cur is not null; cur = cur.Base)
+        {
+            if (cur.Type.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum) break;
+            if (!_constructedSubtreeClasses.Add(cur.Type)) break;
+            if (_gatedSubtreeMethods.Remove(cur.Type, out var subList))
+                foreach (var m in subList) TriggerDeferredInstanceBody(m);
+        }
+    }
+
+    private void TriggerDeferredInstanceBody(IMethodSymbol method)
+    {
+        if (!_deferredInstanceBodies.Remove(method)) return;
+        var generic = TypeSubstitution.IsGenericContext(method);
+        if (generic) NoteDynamicallyAccessedInstantiation(method);
+        TrackMethodSpeculation(method);
+        NoteReflectionDataAllMethod(method);
+        if (method.MethodKind != MethodKind.StaticConstructor && !_speculativeGenericMethods.Contains(method))
+            NoteNonSpeculativeTypeInstance(method.ContainingType);
+        NoteReference(method, virtualCall: false);
+        _pendingInstantiations.Enqueue(method);
+        if (!IsIlMethod(method) && method.ContainingType.TypeKind != TypeKind.Delegate) PrefetchCfg(method);
+    }
+
+    private void FinishDeferredInstanceBodies()
+    {
+        if (_deferredInstanceBodies.Count == 0) return;
+        var pruned = Runtime("csrt_pruned_virtual", Llvm.Void);
+        using var b = new IrBuilder(Llvm);
+        foreach (var method in _deferredInstanceBodies)
+        {
+            if (!_functions.TryGetValue(method, out var lowered) || Native.LLVMIsDeclaration(lowered.Fn) == 0) continue;
+            b.PositionAtEnd(b.AppendBlock(lowered.Fn, "entry"));
+            b.Call(pruned.Type, pruned.Fn, []);
+            b.Unreachable();
+        }
+        _deferredInstanceBodies.Clear();
+        _gatedExactMethods.Clear();
+        _gatedSubtreeMethods.Clear();
+    }
 
     /// <summary>Registers a struct method table: its slots and interface maps stay pruned until the struct is boxed.</summary>
     private void AddPendingStructTable(PendingStructTable table)

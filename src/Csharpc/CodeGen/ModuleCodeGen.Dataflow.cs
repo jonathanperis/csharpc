@@ -547,6 +547,7 @@ public sealed partial class ModuleCodeGen
 
     internal void NoteLiveInstanceClass(ClassLayout layout)
     {
+        NoteClassConstructedForGatedMethods(layout);
         for (var cur = layout; cur is not null; cur = cur.Base)
         {
             var type = cur.Type;
@@ -564,8 +565,9 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>
-    /// Exposes reflection-visible nested types under their enclosing type for <c>Type.GetNestedType(s)</c>
-    /// without marking unreached siblings or forcing <c>DamWholeType</c> onto types reached only via <c>typeof</c>.
+    /// Exposes reflection-visible nested types (including open definitions of generic nested types) under their enclosing
+    /// type for <c>Type.GetNestedType(s)</c> without marking unreached siblings or forcing <c>DamWholeType</c> onto types
+    /// reached only via <c>typeof</c>.
     /// </summary>
     private Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> CollectNestedTypeEntries()
     {
@@ -574,8 +576,10 @@ public sealed partial class ModuleCodeGen
             merged[owner] = [.. kept];
         foreach (var t in _reflectionVisibleOrder)
         {
-            if (t is not INamedTypeSymbol { ContainingType: { } owner, IsGenericType: false } nested || owner.IsGenericType) continue;
+            if (t is not INamedTypeSymbol { ContainingType: { } owner } nested || owner.IsGenericType) continue;
+            if (nested.IsGenericType) nested = nested.OriginalDefinition;
             if (nested.TypeKind == TypeKind.Error || owner.TypeKind == TypeKind.Error || IsCompilerInternalType(nested) || IsCompilerInternalType(owner)) continue;
+            if (_descriptorPartialTypes.Contains(owner)) continue;
             if (!merged.TryGetValue(owner, out var list)) merged[owner] = list = [];
             if (!list.Contains(nested, SymbolEqualityComparer.Default))
                 list.Add(nested);

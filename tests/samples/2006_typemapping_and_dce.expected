@@ -1,0 +1,18 @@
+ext[uncond]=UncondTarget uninitNotSup=True
+ext[cond-kept]=CondKeptTarget uninitNotSup=True
+ext[cond-dropped]=missing
+ext[arr-1d-kept]=Arr1dKeptTarget uninitNotSup=True
+ext[arr-1d-dropped]=missing
+ext[arr-2d-kept]=Arr2dKeptTarget uninitNotSup=True
+ext[arr-ptr-kept]=ArrPtrKeptTarget uninitNotSup=True
+ext[missing]=missing
+indexer=KeyNotFoundException
+count=NotSupportedException
+proxy[kept]=ProxyKept uninitNotSup=True
+proxy[dropped]=False
+nested-proxy-kept=True nested-proxy-dropped=False
+struct-uninit=BoxedViaTypeof
+gen-struct-uninit=BoxedViaGenericTypeof
+eq-never=False nested-eq-never=False
+gen-checks=False,False
+nested-gen-notpresent=False nested-gen-present=True
