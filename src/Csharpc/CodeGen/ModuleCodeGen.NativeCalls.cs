@@ -31,8 +31,8 @@ public sealed partial class ModuleCodeGen
     /// <summary>A function pointer type's native-ABI shape, or null when the managed ABI already is the native one.</summary>
     private sealed record NativeShape(List<NativeParam> Parameters, LLVMTypeRef NativeReturn, ParamKind ReturnKind, LLVMTypeRef ReturnStruct, bool Sret);
 
-    private static bool HasDisableRuntimeMarshalling(IMethodSymbol signature, IAssemblySymbol? contextAssembly = null) =>
-        (signature.ContainingAssembly ?? contextAssembly) is { } assembly
+    internal static bool HasDisableRuntimeMarshalling(IMethodSymbol signature, IAssemblySymbol? contextAssembly = null) =>
+        (contextAssembly ?? signature.ContainingAssembly) is { } assembly
         && assembly.GetAttributes().Any(a =>
             a.AttributeClass is { Name: "DisableRuntimeMarshallingAttribute" } c
             && c.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices");

@@ -481,6 +481,7 @@ char** csrt_environ(void) { return environ; }
 
 // Console.Error / Console.In as TextWriter/TextReader objects (corelib) go through these.
 void csrt_console_error_write_string(csrt_String* s);
+void csrt_console_flush(void);
 void csrt_console_error_write_utf8(const char* text) {
     csrt_console_error_write_string(csrt_string_from_utf8(text));
 }
@@ -494,7 +495,7 @@ size_t csrt_win32_read_raw(char* buf, size_t n);
 char* csrt_console_read_to_end_utf8(void) {
     size_t cap = 4096, n = 0, got;
     char* buf = malloc(cap);
-    fflush(stdout);
+    csrt_console_flush();
 #ifdef _WIN32
     if (csrt_runtime_hosted) _lock_file(stdin);
 #endif

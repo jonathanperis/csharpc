@@ -201,6 +201,9 @@ public sealed partial class ModuleCodeGen
         var (charSet, setLastError) = UnmanagedFunctionPointerInfo(type);
         var defaultCharSetInt = charSet switch { CharSet.Unicode => 3, CharSet.Auto => 4, _ => 2 };
         var unicodeDefault = defaultCharSetInt == 3 || (defaultCharSetInt == 4 && Types.Target.IsWindows);
+        // Matches .NET: DisableRuntimeMarshalling on the delegate type's declaring assembly makes bool (i8) and
+        // char (i16) blittable, keeping TryMarshalledSignature in lockstep with NativeShapeOf / NativeCallStub.
+        var disableMarshalling = HasDisableRuntimeMarshalling(invoke);
 
         List<DelegateParam> paramSpecs = [];
         List<LLVMTypeRef> native = [];
@@ -223,14 +226,28 @@ public sealed partial class ModuleCodeGen
                 }
                 else if (pType.SpecialType == SpecialType.System_Boolean)
                 {
-                    var bs = BoolMarshalSize(marshalAs);
-                    paramSpecs.Add(new DelegateParam(ParamKind.Bool, pType, Llvm.Ptr, p.RefKind, effIn, effOut, BoolSize: bs));
+                    if (disableMarshalling)
+                    {
+                        paramSpecs.Add(new DelegateParam(ParamKind.ByRef, pType, Llvm.Ptr, p.RefKind, effIn, effOut));
+                    }
+                    else
+                    {
+                        var bs = BoolMarshalSize(marshalAs);
+                        paramSpecs.Add(new DelegateParam(ParamKind.Bool, pType, Llvm.Ptr, p.RefKind, effIn, effOut, BoolSize: bs));
+                    }
                     native.Add(Llvm.Ptr);
                 }
                 else if (pType.SpecialType == SpecialType.System_Char)
                 {
-                    var uni = CharUnicodeFor(marshalAs, unicodeDefault);
-                    paramSpecs.Add(new DelegateParam(ParamKind.Char, pType, Llvm.Ptr, p.RefKind, effIn, effOut, Unicode: uni));
+                    if (disableMarshalling)
+                    {
+                        paramSpecs.Add(new DelegateParam(ParamKind.ByRef, pType, Llvm.Ptr, p.RefKind, effIn, effOut));
+                    }
+                    else
+                    {
+                        var uni = CharUnicodeFor(marshalAs, unicodeDefault);
+                        paramSpecs.Add(new DelegateParam(ParamKind.Char, pType, Llvm.Ptr, p.RefKind, effIn, effOut, Unicode: uni));
+                    }
                     native.Add(Llvm.Ptr);
                 }
                 else if (IsBlittable(pType))
@@ -251,7 +268,7 @@ public sealed partial class ModuleCodeGen
             {
                 case { SpecialType: SpecialType.System_Boolean }:
                 {
-                    var size = BoolMarshalSize(marshalAs);
+                    var size = disableMarshalling ? 1 : BoolMarshalSize(marshalAs);
                     var nt = Llvm.IntType(size * 8);
                     paramSpecs.Add(new DelegateParam(ParamKind.Bool, pType, nt, BoolSize: size));
                     native.Add(nt);
@@ -259,7 +276,7 @@ public sealed partial class ModuleCodeGen
                 }
                 case { SpecialType: SpecialType.System_Char }:
                 {
-                    var uni = CharUnicodeFor(marshalAs, unicodeDefault);
+                    var uni = disableMarshalling || CharUnicodeFor(marshalAs, unicodeDefault);
                     var nt = uni ? Llvm.I16 : Llvm.I8;
                     paramSpecs.Add(new DelegateParam(ParamKind.Char, pType, nt, Unicode: uni));
                     native.Add(nt);
@@ -322,13 +339,13 @@ public sealed partial class ModuleCodeGen
         else if (retType.SpecialType == SpecialType.System_Boolean)
         {
             retKind = ParamKind.Bool;
-            boolReturnSize = BoolMarshalSize(retMarshal);
+            boolReturnSize = disableMarshalling ? 1 : BoolMarshalSize(retMarshal);
             ret = Llvm.IntType(boolReturnSize * 8);
         }
         else if (retType.SpecialType == SpecialType.System_Char)
         {
             retKind = ParamKind.Char;
-            returnUnicode = CharUnicodeFor(retMarshal, unicodeDefault);
+            returnUnicode = disableMarshalling || CharUnicodeFor(retMarshal, unicodeDefault);
             ret = returnUnicode ? Llvm.I16 : Llvm.I8;
         }
         else if (retType.SpecialType == SpecialType.System_String)
