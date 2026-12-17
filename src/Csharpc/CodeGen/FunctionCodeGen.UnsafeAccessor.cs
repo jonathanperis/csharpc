@@ -86,6 +86,7 @@ public sealed partial class FunctionCodeGen
             {
                 var staticField = FindMember<IFieldSymbol>(staticOwner, name, f => f.IsStatic)
                     ?? throw CompileError.Unsupported($"[UnsafeAccessor] static field '{name}' not found on '{staticOwner}'", inv);
+                _m.NoteStaticFieldModified(staticField, _method);
                 return StaticFieldAddress(staticField);
             }
             var staticParameters = target.Parameters.Skip(1).ToArray();
@@ -111,6 +112,7 @@ public sealed partial class FunctionCodeGen
                 var owner = S(target.Parameters[0].Type);
                 var field = FindMember<IFieldSymbol>(owner, name, f => !f.IsStatic)
                     ?? throw CompileError.Unsupported($"[UnsafeAccessor] field '{name}' not found on '{owner}'", inv);
+                _m.NoteInstanceFieldModified(field, _method);
                 var self = EmitArgument(args[0], target);
                 if (!owner.IsValueType) NullCheck(self);
                 return FieldAddressOn(self, field);

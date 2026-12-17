@@ -1,0 +1,10 @@
+frozen=FrozenPlain:inner:7:True:True
+frozen-prop=FrozenProperty:True
+mutated=updated
+init=True:init-val
+reflected=1:via-reflection
+derived=base-updated
+alias=True,True
+shared-before=10
+mutates-shared=77,77
+trace=15

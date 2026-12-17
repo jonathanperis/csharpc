@@ -894,6 +894,7 @@ public sealed partial class ModuleCodeGen
             {
                 var exactNamed = (INamedTypeSymbol)exact;
                 exactNamed = CoreLib.TryMap(exactNamed) ?? exactNamed;
+                ForbidPreinit(exactNamed);
                 var init = ClassInitFor(exactNamed)
                     ?? throw new CompileError("CSLLVM0004", $"internal error: shared generic code requested {kind} for '{exactNamed}', which has no class initializer", null);
                 NoteClassInit(init.Type);
