@@ -321,8 +321,18 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef NoteDelegateMethodReflected()
     {
-        _m.NoteDelegateMethodReflected();
+        _m.NoteDelegateMethodReflected(null);
         return default;
+    }
+
+    /// <summary>Records which delegate type's <c>Delegate.Method</c> / <c>GetMethodInfo()</c> was queried.</summary>
+    internal void NoteDelegateMethodCall(Microsoft.CodeAnalysis.IOperation? receiver)
+    {
+        while (receiver is Microsoft.CodeAnalysis.Operations.IConversionOperation { Conversion.IsImplicit: true } conv)
+            receiver = conv.Operand;
+        var rawType = receiver is IlValueOperation { EntryType: { } et } ? et : receiver?.Type;
+        var type = rawType is not null ? S(rawType) : null;
+        _m.NoteDelegateMethodReflected(type is INamedTypeSymbol { TypeKind: TypeKind.Delegate } del ? del : null);
     }
 
     private LLVMValueRef NoteMethodAttributesQueried()

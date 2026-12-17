@@ -541,7 +541,10 @@ public sealed partial class ModuleCodeGen
         {
             _reflectionVisibleOrder.Add(real);
             if (real is INamedTypeSymbol named && !TypeSubstitution.IsOpen(named) && !named.IsUnboundGenericType)
+            {
                 NoteTypeAttributeDataflow(named);
+                TriggerBranchGate(BranchGateKind.ReflectionVisible, named);
+            }
         }
     }
 
@@ -591,6 +594,7 @@ public sealed partial class ModuleCodeGen
     {
         if (targetType is not INamedTypeSymbol { IsGenericType: true } open) return;
         open = open.OriginalDefinition;
+        TriggerBranchGateForGenericDef(open);
         if (IsCanonDependent(open) || argTypes.Any(IsCanonDependent))
         {
             TryNoteSharedMakeGenericTypeSite(open, [.. argTypes]);

@@ -290,8 +290,8 @@ public sealed partial class FunctionCodeGen
             default:
                 throw CompileError.Unsupported($"delegate creation from {creation.Target.Kind}", creation);
         }
-        if (described is not null) _m.NoteDelegateMethod(fn, described, sourceLambda);
         var delegateType = (INamedTypeSymbol)TypeOf(creation)!;
+        if (described is not null) _m.NoteDelegateMethod(fn, described, sourceLambda, delegateType);
         var mt = SharedHandleOf(SharedHandle.DelegateType, delegateType) ?? _m.DelegateMethodTable(delegateType);
         // C# 11+ caches a static method group's delegate in a static field of the converting type (Roslyn's
         // <>O container), so two conversions of M there are the same object: ReferenceEquals sees it.

@@ -1,0 +1,10 @@
+nre=2
+late-vis=True,False
+late-ctor=True,False
+attr-eq=True
+made-eq=False,Maybe1`1
+shared=True,True
+ptr=True
+dyn=77
+addr=11,22,33
+multi=133,13,99

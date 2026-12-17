@@ -487,6 +487,7 @@ public sealed partial class ModuleCodeGen
                 dump.WriteLine($"=== IL {method.ToDisplayString()}  [{Mangler.Method(method)}]");
                 dump.Write(body.Dump());
             }
+            PrepareRelowerIfPending(method);
             var fcg = new FunctionCodeGen(this, method, _functions[method], ilBody: body);
             try { fcg.EmitIl(body); }
             catch { fcg.DisposeBuilders(); throw; }
