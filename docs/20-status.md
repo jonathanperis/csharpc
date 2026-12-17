@@ -20,7 +20,7 @@ Order is fixed: **M0–M7 (done) -> M8 dotnet fork (in progress) -> M9 TechEmpow
 | M5 Packages & IL input | done | `csharpc app.dll` / `--via-il` pass full suite; `-g` PDBs, `calli`, RID assets, `NativeLib`/`CustomNativeMain` |
 | M6 Bootstrapping | done | Self-compiles `-O0` (`4:25 / 11.64 GB`) and `-O2` (`14:49 / 11.80 GB`); nightly native suite green ([details](06-roadmap.md#m6--bootstrapping)) |
 | M7 TechEmpower (CLI) | done | Signed off 2026-12-16 on `main` `5f9b4bb4` (run `49681026139`, 14/14 jobs green): **212 better, 224 ties, 20 worse** of 456 vs NativeAOT (**95.6 %**), `0` errors across `37/37` levels ([details](06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot)) |
-| M8 The dotnet fork | in progress | Active milestone: `Csharpc.PublishAot.targets` (`#921`), cross-platform `NativeLib`/`CustomNativeMain` (`#922`), CI `PublishAot` + TechEmpower smoke (`#927`), and `tools/m8-aot-suite/` (`#928`) landed on `main` ([details](06-roadmap.md#m8--csharpc-as-dotnets-aot-backend-the-fork)) |
+| M8 The dotnet fork | in progress | Active milestone: `Csharpc.PublishAot.targets` (`#921`), cross-platform `NativeLib`/`CustomNativeMain` (`#922`), CI `PublishAot` + TechEmpower smoke (`#927`), `tools/m8-aot-suite/` (`#928`), and zero-ILCompiler fork SDK `tools/dotnet-fork/` + `Csharpc.NativeAot.targets` (`25/25` `SmokeTests`) ([details](06-roadmap.md#m8--csharpc-as-dotnets-aot-backend-the-fork)) |
 | M9 Finish line | next | Beat NativeAOT on TechEmpower via `dotnet publish -p:PublishAot=true` on the M8 fork |
 
 ## Measured state
@@ -37,11 +37,13 @@ Order is fixed: **M0–M7 (done) -> M8 dotnet fork (in progress) -> M9 TechEmpow
   (`15.90 vs 16.18 MiB`) and container (`32.19 vs 32.47 MiB`), ties on start-up (`631 vs 669 ms`), and trails
   on idle RSS (`38.5 vs 37.5 MiB`), build time (`84 vs 27 s`), and 18 narrow query/Fortunes cells (`Single query`
   46/19/8, `Multiple queries` 17/42/2, `Fortunes` 28/38/7, `Cached queries` 24/36/1).
-- **M8 `PublishAot` progress (`#921`, `#922`, `#927`, `#928`):** `Csharpc.PublishAot.targets` wiring
+- **M8 `PublishAot` progress (`#921`, `#922`, `#927`, `#928`, `#963`):** `Csharpc.PublishAot.targets` wiring
   `dotnet publish -p:PublishAot=true` to `csharpc --ilc` (`#921`); cross-platform `NativeLib` and Windows
   `CustomNativeMain` (`#922`); CI gating of `tests/publish-aot.sh` across Linux/macOS/Windows plus
-  TechEmpower `Platform` smoke validation (`#927`); and `tools/m8-aot-suite/` (`dotnet/runtime` `SmokeTests`
-  parity harness + compiler/corelib parity fixes, `#928`).
+  TechEmpower `Platform` smoke validation (`#927`); `tools/m8-aot-suite/` (`dotnet/runtime` `SmokeTests`
+  `25/25` parity harness, `#928`); and the standalone zero-ILCompiler `tools/dotnet-fork/` SDK +
+  `Csharpc.NativeAot.targets` (`tests/dotnet-fork.sh`, plain `dotnet publish -p:PublishAot=true` with zero
+  `*ilcompiler*`/`*nativeaot*` downloads and `25/25` `SmokeTests`, `#963`).
 - **Runtime speedups in `5f9b4bb4` (`#890`–`#894`, `#900`–`#902`, `#920`):** SIMD `Span.IndexOf`/`LastIndexOf`,
   `ReadOnlySpan<char>.Equals`, and `SearchValues<string>` (`#896`, `#899`); inline exact MT checks for sealed
   `isinst`/`castclass` (`#897`); `EventMultiWaiter` for `WaitAny`/`WaitAll` (`#895`); `--gc-nursery` minor

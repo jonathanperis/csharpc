@@ -2,7 +2,8 @@
   <!--
     Packaging-only project: produces Csharpc.Sdk.nupkg containing
       build/Csharpc.Sdk.{props,targets}         - MSBuild integration (UseCsharpc / PublishCsharpc / UseCsharpcPublishAot)
-      build/Csharpc.PublishAot*.targets         - PublishAot=true ILCompiler replacement
+      build/Csharpc.PublishAot*.targets         - PublishAot=true ILCompiler override targets
+      build/Csharpc.NativeAot.targets           - Standalone zero-ILCompiler PublishAot targets for dotnet fork SDK
       tools/csharpc/**                   - the compiler (framework-dependent), corelib/, CsharpcUpstream.dll / upstream32/, and src/runtime/*.c sources
     Build it with: dotnet pack src/Csharpc.Sdk -o artifacts/packages
   -->

@@ -12,7 +12,7 @@
       <UseCsharpcPublishAot>true</UseCsharpcPublishAot>
   -->
   <PropertyGroup>
-    <_CsharpcPublishAotActive Condition="'$(_CsharpcPublishAotActive)' == '' and '$(PublishAot)' == 'true' and '$(UseCsharpcPublishAot)' != 'false' and '$(BuildingFrameworkLibrary)' != 'true'">true</_CsharpcPublishAotActive>
+    <_CsharpcPublishAotActive Condition="'$(_CsharpcPublishAotActive)' == '' and '$(_CsharpcNativeAotImported)' != 'true' and '$(PublishAot)' == 'true' and '$(UseCsharpcPublishAot)' != 'false' and '$(BuildingFrameworkLibrary)' != 'true'">true</_CsharpcPublishAotActive>
 
     <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == '' and Exists('$(MSBuildThisFileDirectory)../tools/csharpc/csharpc.dll')">$(MSBuildThisFileDirectory)../tools/csharpc/csharpc.dll</CsharpcCompilerPath>
     <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == '' and Exists('$(MSBuildThisFileDirectory)../../Csharpc/bin/Release/net11.0/csharpc.dll')">$(MSBuildThisFileDirectory)../../Csharpc/bin/Release/net11.0/csharpc.dll</CsharpcCompilerPath>

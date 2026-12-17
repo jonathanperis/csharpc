@@ -2,7 +2,7 @@
 
 Compile `.csproj` solutions directly with `csharpc`, or integrate into `dotnet build`, `dotnet run`, and `dotnet publish` via `Csharpc.Sdk` with NativeAOT MSBuild parity ([ADR 0016](adr/0016-nativeaot-parity-and-end-state.md)).
 
-**At a Glance:** MSBuild JSON evaluation + `UseCsharpc`/`PublishCsharpc` targets ([`ProjectLoader.cs`](../src/Csharpc/Driver/ProjectLoader.cs), [`Csharpc.Sdk.targets`](../src/Csharpc.Sdk/build/Csharpc.Sdk.targets)) and `PublishAot=true` ILCompiler replacement ([`Csharpc.PublishAot.targets`](../src/Csharpc.Sdk/build/Csharpc.PublishAot.targets), [`IlcCompat.cs`](../src/Csharpc/Driver/IlcCompat.cs)) — run `csharpc App.csproj -c Release -o app`, `dotnet publish -p:PublishCsharpc=true -c Release`, or `dotnet publish -p:PublishAot=true -p:UseCsharpcPublishAot=true -c Release -r <rid>`.
+**At a Glance:** MSBuild JSON evaluation + `UseCsharpc`/`PublishCsharpc` targets ([`ProjectLoader.cs`](../src/Csharpc/Driver/ProjectLoader.cs), [`Csharpc.Sdk.targets`](../src/Csharpc.Sdk/build/Csharpc.Sdk.targets)), `PublishAot=true` ILCompiler replacement ([`Csharpc.PublishAot.targets`](../src/Csharpc.Sdk/build/Csharpc.PublishAot.targets), [`IlcCompat.cs`](../src/Csharpc/Driver/IlcCompat.cs)), and the standalone zero-ILCompiler fork SDK ([`tools/dotnet-fork/`](../tools/dotnet-fork/README.md), [`Csharpc.NativeAot.targets`](../src/Csharpc.Sdk/build/Csharpc.NativeAot.targets)) — run `csharpc App.csproj -c Release -o app`, `dotnet publish -p:PublishCsharpc=true -c Release`, `dotnet publish -p:PublishAot=true -p:UseCsharpcPublishAot=true -c Release -r <rid>`, or plain `dotnet publish -p:PublishAot=true -c Release -r <rid>` on a patched fork SDK.
 
 ## Usage
 
@@ -28,7 +28,11 @@ dotnet publish -c Release -r linux-x64 -p:PublishAot=true \
   -p:CustomAfterMicrosoftCommonTargets=$REPO/src/Csharpc.Sdk/build/Csharpc.PublishAot.targets \
   -p:CsharpcCompilerPath=$REPO/src/Csharpc/bin/Release/net11.0/csharpc.dll
 
-# 4. Local NuGet packaging (RID NativeAOT tools publish via .github/workflows/release.yml)
+# 4. Patched zero-ILCompiler fork SDK (plain PublishAot=true, no csharpc flags)
+tools/dotnet-fork/build-sdk.sh --out /tmp/dotnet-csharpc-sdk
+/tmp/dotnet-csharpc-sdk/dotnet publish -c Release -r linux-x64 -p:PublishAot=true
+
+# 5. Local NuGet packaging (RID NativeAOT tools publish via .github/workflows/release.yml)
 dotnet pack src/Csharpc.Sdk -o artifacts/packages && dotnet pack src/Csharpc -o artifacts/packages
 dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 ```
@@ -67,7 +71,7 @@ dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 ## How It Works, Diagnostics & Limits
 
 - **Evaluation & folding (`ProjectLoader.cs`):** Evaluates MSBuild JSON (`-getProperty`/`-getItem`) so globs, conditions, and `Directory.Build.props` match `dotnet build`; `ProjectReference` sources fold into one LLVM module, and `PackageReference` `RuntimeCopyLocalItems` compile from IL ([ADR 0010](adr/0010-il-frontend.md)).
-- **Targets (`Csharpc.Sdk.targets` / `Csharpc.PublishAot.targets`):** `CsharpcCompile` builds incrementally into `obj/`; `CsharpcCopyToOutput` swaps the apphost; `CsharpcPublish` strips managed payload files while keeping `NativeCopyLocalItems`. Under `PublishAot=true` (`UseCsharpcPublishAot=true` or `CustomAfterMicrosoftCommonTargets=Csharpc.PublishAot.targets`), `Csharpc.PublishAot.Overrides.targets` defers to `AfterMicrosoftNETSdkTargets`, preserves `WriteIlcRspFileForCompilation` and `ResolvedFileToPublish`, and routes `LinkNative` to `csharpc --ilc @...ilc.rsp` (`IlcCompat.cs`). `tests/projects.sh` and `tests/publish-aot.sh` verify both paths.
+- **Targets (`Csharpc.Sdk.targets` / `Csharpc.PublishAot.targets` / `Csharpc.NativeAot.targets`):** `CsharpcCompile` builds incrementally into `obj/`; `CsharpcCopyToOutput` swaps the apphost; `CsharpcPublish` strips managed payload files while keeping `NativeCopyLocalItems`. Under `PublishAot=true` (`UseCsharpcPublishAot=true` or `CustomAfterMicrosoftCommonTargets=Csharpc.PublishAot.targets`), `Csharpc.PublishAot.Overrides.targets` defers to `AfterMicrosoftNETSdkTargets`, preserves `WriteIlcRspFileForCompilation` and `ResolvedFileToPublish`, and routes `LinkNative` to `csharpc --ilc @...ilc.rsp` (`IlcCompat.cs`). In a patched `.NET 11` fork SDK ([`tools/dotnet-fork/`](../tools/dotnet-fork/README.md)), `Microsoft.NET.Sdk.targets` imports standalone `Csharpc.NativeAot.targets` directly and `Microsoft.NET.Sdk.FrameworkReferenceResolution.targets` strips ILCompiler/NativeAOT pack downloads, so plain `dotnet publish -p:PublishAot=true` compiles end-to-end with zero ILCompiler packages. `tests/projects.sh`, `tests/publish-aot.sh`, and `tests/dotnet-fork.sh` verify all three paths.
 - **Feature switches & exit codes:** Single `.cs` files and `PublishAot=true` apply NativeAOT defaults (`UseSizeOptimizedLinq=true`, reflection JSON off; LINQ throughput size-optimized `1.80 s / 969 KiB` vs speed `0.79 s / 1,369 KiB`). MSBuild-formatted diagnostics return `0` ok, `1` compile error, `2` bad CLI, `70` ICE.
 
 | Known Limit | Current Status |
