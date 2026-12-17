@@ -74,6 +74,7 @@ public sealed record ProjectInfo
     public string? ExportUnmanagedEntrypoints { get; init; }
     public string? OrderFile { get; init; }
     public List<string> TrimmerRootDescriptors { get; } = [];
+    public List<string> RdXmlFiles { get; } = [];
     public string ProjectDirectory => Path.GetDirectoryName(ProjectPath)!;
 }
 
@@ -131,7 +132,7 @@ public static class ProjectLoader
     }
 
     private static readonly string[] Items = ["Compile", "Using", "ProjectReference", "PackageReference", "Reference", "RuntimeHostConfigurationOption", "FrameworkReference", "AssemblyAttribute",
-        "DirectPInvoke", "DirectPInvokeList", "NativeLibrary", "NativeSystemLibrary", "LinkerArg", "UnmanagedEntryPointsAssembly", "TrimmerRootDescriptor"];
+        "DirectPInvoke", "DirectPInvokeList", "NativeLibrary", "NativeSystemLibrary", "LinkerArg", "UnmanagedEntryPointsAssembly", "TrimmerRootDescriptor", "RdXmlFile"];
 
     /// <summary>Computes the AssemblyAttribute items the SDK's GenerateAssemblyInfo writes (with the git commit SourceLink adds).</summary>
     private const string AssemblyAttributesTarget = "GetAssemblyAttributes";
@@ -570,6 +571,9 @@ public static class ProjectLoader
         foreach (var t in Item("TrimmerRootDescriptor"))
             if ((Meta(t, "FullPath") ?? Meta(t, "Identity")) is { } descriptor)
                 info.TrimmerRootDescriptors.Add(Path.GetFullPath(descriptor, info.ProjectDirectory));
+        foreach (var r in Item("RdXmlFile"))
+            if ((Meta(r, "FullPath") ?? Meta(r, "Identity")) is { } rdXml)
+                info.RdXmlFiles.Add(Path.GetFullPath(rdXml, info.ProjectDirectory));
 
         foreach (var p in Item("PackageReference"))
             if (!string.Equals(Meta(p, "IsImplicitlyDefined"), "true", StringComparison.OrdinalIgnoreCase))

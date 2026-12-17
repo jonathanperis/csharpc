@@ -81,9 +81,16 @@ struct csrt_MethodTable {
     uint32_t flags;                 // CSRT_MT_*
     const csrt_InterfaceMapEntry* interfaces;  // all implemented interfaces (flattened)
     uint32_t interface_count;
-    uint32_t reserved;              // CSRT_MT_MDARRAY: the rank; a one-dimensional array type: its element size
+    uint32_t reserved;              // CSRT_MT_MDARRAY: rank | (header_bytes << 16); a one-dimensional array type: its element size
     // void* vtable[] follows — the compiler emits it as part of the same global.
 };
+
+// CSRT_MT_MDARRAY: low 16 bits of reserved hold the rank (1..32); high 16 bits hold the exact byte
+// offset of element 0 (matching LLVM's MdArrayHeader struct layout, including alignment padding for
+// over-aligned elements like Int128 / Vector128 on odd ranks).
+#define CSRT_MDARRAY_RANK(mt) ((mt)->reserved & 0xFFFFu)
+#define CSRT_MDARRAY_HEADER(mt) (((mt)->reserved >> 16) ? (size_t)((mt)->reserved >> 16) \
+    : sizeof(csrt_Array) + (size_t)CSRT_MDARRAY_RANK(mt) * sizeof(int64_t))
 
 typedef struct { const csrt_MethodTable* mt; } csrt_Object;
 typedef struct { const csrt_MethodTable* mt; int32_t length; uint16_t chars[]; } csrt_String;

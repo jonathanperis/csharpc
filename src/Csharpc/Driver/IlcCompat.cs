@@ -576,6 +576,9 @@ public static class IlcCompat
                 case "--descriptor":
                     o.Descriptors.Add(Path.GetFullPath(TakeValue()));
                     break;
+                case "--rdxml":
+                    o.RdXmlFiles.Add(Path.GetFullPath(TakeValue()));
+                    break;
                 case "--substitution":
                     o.Substitutions.Add(Path.GetFullPath(TakeValue()));
                     break;
@@ -671,7 +674,7 @@ public static class IlcCompat
                     or "--typemap-entry-assembly" or "--systemmodule"
                     or "--root" or "--conditionalroot" or "--trim" or "--initassembly"
                     or "-m" or "--mibc" or "--satellite" or "--metadatalog" or "--map" or "--mstat"
-                    or "--dgmllog" or "--scandgmllog" or "--sourcelink" or "--rdxml"
+                    or "--dgmllog" or "--scandgmllog" or "--sourcelink"
                     or "--export-dynamic-symbol" or "--methodbodyfolding" or "--max-vectort-bitwidth"
                     or "--win32resourcemodule" or "--ildump" or "--guard" or "--file-layout"
                     or "--codegenopt" or "--maxgenericcycle" or "--maxgenericcyclebreadth" or "--reachabilityuse"

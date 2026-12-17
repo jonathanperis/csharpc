@@ -239,6 +239,16 @@ public sealed class CoreLib
                     }
                     _unmapDef[definition] = real;
                 }
+                if (named.IsUnboundGenericType)
+                {
+                    result = (real ?? definition).ConstructUnboundGenericType();
+                    break;
+                }
+                if (named.IsDefinition)
+                {
+                    result = real ?? named;
+                    break;
+                }
                 var typeArgs = named.TypeArguments;
                 if (typeArgs.Length == 0)
                 {
@@ -304,11 +314,13 @@ public sealed class CoreLib
         {
             var nested = mappedOuter.GetTypeMembers(shadow.Name, shadow.Arity).FirstOrDefault()
                 ?? throw CompileError.Unsupported($"corelib: nested shadow '{shadow.Name}' not found in '{mappedOuter}'", shadow);
-            result = type.TypeArguments.Length > 0 ? nested.Construct([.. type.TypeArguments]) : nested;
+            result = type.IsUnboundGenericType ? nested.ConstructUnboundGenericType()
+                : type.TypeArguments.Length > 0 && !type.IsDefinition ? nested.Construct([.. type.TypeArguments]) : nested;
         }
         else
         {
-            result = shadow.Arity > 0 && !type.IsDefinition ? shadow.Construct([.. type.TypeArguments]) : shadow;
+            result = type.IsUnboundGenericType ? shadow.ConstructUnboundGenericType()
+                : shadow.Arity > 0 && !type.IsDefinition ? shadow.Construct([.. type.TypeArguments]) : shadow;
         }
         _cache[type] = result;
         return result;

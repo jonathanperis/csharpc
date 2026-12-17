@@ -1,0 +1,7 @@
+System.Object Combine[String,Object](System.String)
+System.Object Combine[String,Object](System.String)
+String->Object:hello
+abc 77 9
+MissingMethodException:NoDefaultCtor
+MissingMethodException:AbstractBase
+Object

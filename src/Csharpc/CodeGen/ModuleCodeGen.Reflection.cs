@@ -523,12 +523,25 @@ public sealed partial class ModuleCodeGen
     private bool SatisfiesConstraintType(ITypeSymbol a, ITypeSymbol targetConstraint)
     {
         var conversion = ((Microsoft.CodeAnalysis.CSharp.CSharpCompilation)Compilation).ClassifyConversion(a, targetConstraint);
-        if (!conversion.IsImplicit || !(conversion.IsIdentity || conversion.IsReference || conversion.IsBoxing)) return false;
+        if (!conversion.IsImplicit || !(conversion.IsIdentity || conversion.IsReference || conversion.IsBoxing))
+            return IsClrArrayInterfaceCast(a, targetConstraint);
         if (a is INamedTypeSymbol { TypeKind: TypeKind.Interface } ifaceArg && targetConstraint is INamedTypeSymbol { TypeKind: TypeKind.Interface } constraintIface
             && HasUnimplementedStaticAbstract(ifaceArg, constraintIface))
             return false;
         return true;
     }
+
+    /// <summary>
+    /// The CLR's cast from an array to a generic interface of a primitive of the same storage, which C# doesn't have: uint[] is an
+    /// IEnumerable&lt;int&gt; (and an enum's array one of its underlying type), so it satisfies `where T : IEnumerable&lt;int&gt;`.
+    /// </summary>
+    private static bool IsClrArrayInterfaceCast(ITypeSymbol a, ITypeSymbol target) =>
+        a is IArrayTypeSymbol { IsSZArray: true, ElementType: var element }
+        && target is INamedTypeSymbol { TypeKind: TypeKind.Interface, TypeArguments: [var item] } itf
+        && itf.OriginalDefinition.SpecialType is SpecialType.System_Collections_Generic_IEnumerable_T or SpecialType.System_Collections_Generic_IList_T
+            or SpecialType.System_Collections_Generic_ICollection_T or SpecialType.System_Collections_Generic_IReadOnlyList_T
+            or SpecialType.System_Collections_Generic_IReadOnlyCollection_T
+        && ElementClass(element) is var elementClass and not 0 && elementClass == ElementClass(item);
 
     private bool SatisfiesConstraints(ImmutableArray<ITypeParameterSymbol> typeParameters, ImmutableArray<ITypeSymbol> arguments)
     {
@@ -2042,7 +2055,7 @@ public sealed partial class ModuleCodeGen
         var invokable = invoker && !limited
             && method.Parameters.All(p => IsInvokableType(p.Type))
             && IsInvokableType(method.ReturnType)
-            && (!method.IsAbstract || (!method.IsStatic && (method.IsVirtual || method.ContainingType.TypeKind == TypeKind.Interface)))
+            && (!method.IsAbstract || !method.IsStatic)
             && !method.IsExtern
             && !(method.MethodKind == MethodKind.Constructor && method.ContainingType.IsAbstract)
             && !(method.ContainingType.TypeKind == TypeKind.Delegate && method.MethodKind != MethodKind.DelegateInvoke)
@@ -3332,6 +3345,11 @@ public sealed partial class ModuleCodeGen
                 var argsArr = ConstTable("csharpc.genericmethod.args", Llvm.Ptr, argMts);
                 entries.Add(Llvm.ConstStruct(defId, defGlobal, argsArr, closedId, closedGlobal, Llvm.ConstInt(Llvm.I32, argMts.Count), Llvm.ConstInt(Llvm.I32, 0)));
             }
+            // Argument lists that violate the constraints (ModuleCodeGen.InvalidGenerics.cs): flags 1 | the failing position << 8, and in
+            // place of the instantiation the name of the type parameter whose constraint fails.
+            foreach (var (defId, argMts, index, parameter) in _invalidGenericMethods)
+                entries.Add(Llvm.ConstStruct(defId, LlvmContext.Null(Llvm.Ptr), ConstTable("csharpc.genericmethod.args", Llvm.Ptr, argMts), CString(parameter),
+                    LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, argMts.Count), Llvm.ConstInt(Llvm.I32, 1 | (index << 8))));
             Native.LLVMSetInitializer(_genericMethodTable, Header(ConstTable("csharpc.genericmethods.entries", entryType, entries), entries.Count));
         }
     }

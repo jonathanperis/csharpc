@@ -292,6 +292,20 @@ public sealed partial class ModuleCodeGen
         _makeGenericFlowDirty = true;
     }
 
+    /// <summary>Exact marker-argument contexts for a method: method-dictionary contexts for static/generic/struct methods,
+    /// and class-dictionary instances for instance methods/constructors of a canonical generic class.</summary>
+    private List<List<ITypeSymbol>?> SharedContextsOf(IMethodSymbol? caller)
+    {
+        if (caller is null || !IsCanonDependentMethod(caller)) return [null];
+        if (_sharedMethodContexts.TryGetValue(caller, out var list))
+            return [.. list.Select(x => (List<ITypeSymbol>?)x.Args)];
+        if (!NeedsInstantiatingArgument(caller) && caller.ContainingType is { TypeKind: TypeKind.Class } owner
+            && SharedGenericsInfo.CanonicalizeArguments(GetLayout(owner).Type) is { } canonicalOwner
+            && _sharedDictionaries.TryGetValue(canonicalOwner, out var dict))
+            return [.. dict.Instances.Select(i => (List<ITypeSymbol>?)i.Arguments)];
+        return [];
+    }
+
     internal void NoteNonSpeculativeTypeInstance(ITypeSymbol? type)
     {
         if (_inSpeculativeInstantiation || type is null) return;
@@ -303,10 +317,16 @@ public sealed partial class ModuleCodeGen
         if (SharedGenerics && SharedGenericsInfo.Active && SharedGenericsInfo.CanonicalizeArguments(named) is { } canonical
             && !SymbolEqualityComparer.Default.Equals(canonical, named))
             _nonSpeculativeCanonicalTemplates.Add(canonical);
+        var chainArgs = ChainTypeArguments(named);
+        if (SharedGenerics && SharedGenericsInfo.Active)
+            foreach (var arg in chainArgs)
+                if (RealType(arg) is INamedTypeSymbol { IsValueType: true, IsGenericType: true } argNamed
+                    && !TypeSubstitution.IsOpen(argNamed) && !IsCanonDependent(argNamed))
+                    NoteNonSpeculativeTypeInstance(argNamed);
         var def = named.OriginalDefinition;
-        for (var i = 0; i < named.TypeArguments.Length; i++)
+        for (var i = 0; i < chainArgs.Count; i++)
         {
-            var arg = RealType(named.TypeArguments[i]);
+            var arg = RealType(chainArgs[i]);
             if (!arg.IsValueType) continue;
             if (!_nonSpeculativeValueTypeArgs.TryGetValue(def, out var set))
                 _nonSpeculativeValueTypeArgs[def] = set = [];
@@ -322,8 +342,9 @@ public sealed partial class ModuleCodeGen
         if (!anyValue) return true;
         try
         {
-            var closed = definition.Construct([.. args]);
-            if (_nonSpeculativeTypeInstances.Contains(closed)) return true;
+            var closed = ConstructNestedGeneric(definition, args);
+            if (closed is null) return false;
+            if (_nonSpeculativeTypeInstances.Contains(closed) || HasRdXmlTemplate(closed)) return true;
             if (SharedGenerics && SharedGenericsInfo.Active
                 && SharedGenericsInfo.CanonicalizeArguments(closed) is { } canonical
                 && _nonSpeculativeCanonicalTemplates.Contains(canonical))
@@ -331,6 +352,10 @@ public sealed partial class ModuleCodeGen
         }
         catch { return false; }
 
+        if (definition.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
+            && args.Length == 1 && RealType(args[0]) is INamedTypeSymbol { IsValueType: true, IsGenericType: true } nullableArg
+            && (_nonSpeculativeTypeInstances.Contains(nullableArg) || HasRdXmlTemplate(nullableArg)))
+            return true;
         if (!_nonSpeculativeValueTypeArgs.TryGetValue(definition.OriginalDefinition, out var staticArgs))
             return false;
         for (var i = 0; i < args.Length; i++)
@@ -538,9 +563,9 @@ public sealed partial class ModuleCodeGen
         if (table.TryGetValue(keyOf(effectiveMethod), out var list))
         {
             if (nextArgs is null && IsCanonDependentMethod(effectiveMethod)
-                && _sharedMethodContexts.TryGetValue(effectiveMethod, out var instances) && instances.Count > 0)
+                && SharedContextsOf(effectiveMethod) is { Count: > 0 } instances)
             {
-                foreach (var (_, args) in instances)
+                foreach (var args in instances)
                     foreach (var sub in list) walk(sub, args, depth + 1);
             }
             else
@@ -624,10 +649,11 @@ public sealed partial class ModuleCodeGen
                             var concrete = RealType(SharedGenericsInfo.Instantiate(t, currentArgs));
                             if (!IsCanonDependent(concrete)) AddType(concrete, nonLocal);
                         }
-                        else if (direct.CanonicalContext is { } ctx && _sharedMethodContexts.TryGetValue(ctx, out var instances))
+                        else if (direct.CanonicalContext is { } ctx && SharedContextsOf(ctx) is { Count: > 0 } instances)
                         {
-                            foreach (var (_, args) in instances)
+                            foreach (var args in instances)
                             {
+                                if (args is null) continue;
                                 var concrete = RealType(SharedGenericsInfo.Instantiate(t, args));
                                 if (!IsCanonDependent(concrete)) AddType(concrete, nonLocal);
                             }
@@ -724,6 +750,14 @@ public sealed partial class ModuleCodeGen
                             WalkArray(childId);
                     }
                     WalkArray(ae.ArrayId);
+                    break;
+                }
+                case KeyedTypeExpr keyed:
+                {
+                    var stored = new List<TypeValueExpr>();
+                    if (KeyedTypeSourcesOf(keyed, stored))
+                        foreach (var sub in stored) Walk(sub, currentArgs, d + 1, nonLocal: true);
+                    else hasUnknown = true;
                     break;
                 }
                 case UnknownTypeExpr:
@@ -883,9 +917,7 @@ public sealed partial class ModuleCodeGen
         for (var q = 0; q < _typeMemberQueries.Count; q++)
         {
             var (owners, caller, kinds, name) = _typeMemberQueries[q];
-            var contexts = caller is not null && IsCanonDependentMethod(caller)
-                ? (_sharedMethodContexts.TryGetValue(caller, out var list) ? list.Select(x => (List<ITypeSymbol>?)x.Args).ToList() : [])
-                : [(List<ITypeSymbol>?)null];
+            var contexts = SharedContextsOf(caller);
             foreach (var canonArgs in contexts)
             {
                 var visitingLocal = new HashSet<TypeValueExpr>(TypeExprComparer.Instance);
@@ -913,6 +945,13 @@ public sealed partial class ModuleCodeGen
                         case StaticFieldTypeExpr sf when _staticFieldTypeSources.TryGetValue(sf.Field, out var sfList):
                             foreach (var sub in sfList) Walk(sub, currentArgs, depth + 1, interprocedural: true);
                             break;
+                        case KeyedTypeExpr keyed:
+                        {
+                            var stored = new List<TypeValueExpr>();
+                            if (KeyedTypeSourcesOf(keyed, stored))
+                                foreach (var sub in stored) Walk(sub, currentArgs, depth + 1, interprocedural: true);
+                            break;
+                        }
                         case MethodReturnTypeExpr mr:
                             WalkMethodFlow(mr.Method, static m => m, _methodReturnTypeSources, currentArgs, depth, (sub, a, nd) => Walk(sub, a, nd, interprocedural: true));
                             break;
@@ -938,9 +977,7 @@ public sealed partial class ModuleCodeGen
 
         foreach (var site in _makeGenericSites)
         {
-            var contexts = site.Caller is not null && IsCanonDependentMethod(site.Caller)
-                ? (_sharedMethodContexts.TryGetValue(site.Caller, out var list) ? list.Select(x => (List<ITypeSymbol>?)x.Args).ToList() : [])
-                : [(List<ITypeSymbol>?)null];
+            var contexts = SharedContextsOf(site.Caller);
 
             foreach (var canonArgs in contexts)
             {
@@ -961,11 +998,12 @@ public sealed partial class ModuleCodeGen
 
                 foreach (var def in defs)
                 {
-                    if (!IsProgramType(def) && !IsProgramOrPackageType(def)) continue;
+                    if (!IsProgramType(def) && !IsProgramOrPackageType(def) && !IsRdXmlTemplateDefinition(def)) continue;
                     foreach (var (qKinds, qName) in site.MemberQueries)
                         MarkDynamicallyAccessed(def, qKinds, qName, describeOpen: true);
 
-                    var arity = def.Arity;
+                    var typeParams = ChainTypeParameters(def);
+                    var arity = typeParams.Length;
                     if (arity <= 0 || arity > 4) continue;
 
                     var perPos = new List<ITypeSymbol>[arity];
@@ -999,11 +1037,11 @@ public sealed partial class ModuleCodeGen
                         {
                             var callerIsProgram = site.Caller?.ContainingType is { } ct && IsProgramOrPackageType(ct);
                             if (callerIsProgram)
-                                perPos[i] = ScopedFallbackCandidates(site.ScopeOwner, def.TypeParameters[i], allowValueTypes: true);
+                                perPos[i] = ScopedFallbackCandidates(site.ScopeOwner, typeParams[i], allowValueTypes: true);
                         }
                     }
 
-                    any |= InstantiateSiteCombinations(site, def, perPos, 0, new ITypeSymbol[arity], constructible, posNonLocal);
+                    any |= InstantiateSiteCombinations(site, def, typeParams, perPos, 0, new ITypeSymbol[arity], constructible, posNonLocal);
                 }
             }
         }
@@ -1011,29 +1049,43 @@ public sealed partial class ModuleCodeGen
         return any;
     }
 
+    private static ImmutableArray<ITypeParameterSymbol> ChainTypeParameters(INamedTypeSymbol def)
+    {
+        if (def.ContainingType is null) return def.TypeParameters;
+        var chain = new List<INamedTypeSymbol>();
+        for (var cur = def.OriginalDefinition; cur is not null; cur = cur.ContainingType) chain.Add(cur);
+        chain.Reverse();
+        var builder = ImmutableArray.CreateBuilder<ITypeParameterSymbol>();
+        foreach (var part in chain) builder.AddRange(part.TypeParameters);
+        return builder.ToImmutable();
+    }
+
     private bool InstantiateSiteCombinations(
         MakeGenericTypeSite site,
         INamedTypeSymbol def,
+        ImmutableArray<ITypeParameterSymbol> typeParams,
         List<ITypeSymbol>[] perPos,
         int depth,
         ITypeSymbol[] current,
         bool constructible = true,
         HashSet<ITypeSymbol>[]? posNonLocal = null)
     {
-        if (depth == def.Arity)
+        if (depth == typeParams.Length)
         {
             var args = ImmutableArray.Create(current);
             if (args.Any(a => !IsEligibleMakeGenericArg(RealType(a)) || IsCanonDependent(a))) return false;
+            if (!SatisfiesConstraints(typeParams, args)) { NoteInvalidGenericType(def, args); return false; }
             if (!IsAllowedMakeGenericValueTypeArgs(def, args)) return false;
-            if (!SatisfiesConstraints(def, args)) return false;
             // A value-type argument NativeAOT's dataflow can't see makes an instantiation it can't build at run time unless the
             // program already has that exact instantiation or a shared canonical template for it (e.g. C<Foo<__Canon>>).
             if (posNonLocal is not null)
                 for (var i = 0; i < args.Length; i++)
                     if (args[i].IsValueType && posNonLocal[i].Contains(args[i]))
                     {
-                        var closedCheck = def.Construct([.. args]);
+                        var closedCheck = ConstructNestedGeneric(def, args);
+                        if (closedCheck is null) return false;
                         if (!_nonSpeculativeTypeInstances.Contains(closedCheck)
+                            && !HasRdXmlTemplate(closedCheck)
                             && !(SharedGenerics && SharedGenericsInfo.Active
                                 && SharedGenericsInfo.CanonicalizeArguments(closedCheck) is { } canonical
                                 && _nonSpeculativeCanonicalTemplates.Contains(canonical)))
@@ -1042,7 +1094,8 @@ public sealed partial class ModuleCodeGen
             var changed = false;
             try
             {
-                var closed = def.Construct([.. args]);
+                var closed = ConstructNestedGeneric(def, args);
+                if (closed is null) return false;
                 if (site.ResultSet.Add(closed))
                 {
                     site.Results.Add(closed);
@@ -1056,11 +1109,11 @@ public sealed partial class ModuleCodeGen
 
         var any = false;
         var list = perPos[depth];
-        var limit = Math.Min(list.Count, 16);
+        var limit = Math.Min(list.Count, 64);
         for (var i = 0; i < limit; i++)
         {
             current[depth] = RealType(list[i]);
-            any |= InstantiateSiteCombinations(site, def, perPos, depth + 1, current, constructible, posNonLocal);
+            any |= InstantiateSiteCombinations(site, def, typeParams, perPos, depth + 1, current, constructible, posNonLocal);
         }
         return any;
     }
@@ -1070,6 +1123,9 @@ public sealed partial class ModuleCodeGen
     private bool InstantiateMakeGenericTarget(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> arguments, INamedTypeSymbol closed, bool constructible = true)
     {
         var key = IdentityKey(definition) + "<" + string.Join(",", arguments.Select(IdentityKey)) + ">";
+        // An instantiation of a runtime directive template's shape (ModuleCodeGen.RdXml.cs) is what NativeAOT builds from the template.
+        var templateKinds = RdXmlTemplateKinds(closed);
+        if (templateKinds != 0) constructible = true;
         if (!constructible)
         {
             if (_rootedInstantiations.Contains(key) || !_rootedInstantiations.Add(key + "|necessary")) return false;
@@ -1082,7 +1138,8 @@ public sealed partial class ModuleCodeGen
         try
         {
             TypeMethodTable(closed, null!);
-            if (constructible) MarkDynamicallyAccessed(closed, DamConstructors);
+            if (templateKinds != 0) ApplyRdXmlTemplate(closed, templateKinds);
+            else if (constructible) MarkDynamicallyAccessed(closed, DamConstructors);
             return true;
         }
         catch (CompileError) { return false; }
@@ -1106,9 +1163,7 @@ public sealed partial class ModuleCodeGen
         var any = false;
         foreach (var site in _makeGenericMethodSites)
         {
-            var contexts = site.Caller is not null && IsCanonDependentMethod(site.Caller)
-                ? (_sharedMethodContexts.TryGetValue(site.Caller, out var list) ? list.Select(x => (List<ITypeSymbol>?)x.Args).ToList() : [])
-                : [(List<ITypeSymbol>?)null];
+            var contexts = SharedContextsOf(site.Caller);
 
             foreach (var canonArgs in contexts)
             {
@@ -1202,7 +1257,7 @@ public sealed partial class ModuleCodeGen
     {
         if (IsLimitedMetadata(def)) return false;
         if (args.Any(a => ReflectionNestingDepth(a) > 4)) return false;
-        if (!SatisfiesConstraints(def.TypeParameters, args)) return false;
+        if (!SatisfiesConstraints(def.TypeParameters, args)) { NoteInvalidGenericMethod(def, args); return false; }
         var closed = def.Construct([.. args]);
         if (!_genericMethodKeys.Add((def, closed))) return false;
         try

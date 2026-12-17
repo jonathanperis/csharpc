@@ -581,6 +581,105 @@ if "$DOTNET" "$CSHARPC_DLL" "$naot/file_props.cs" -o "$naot/file-props/" > "$WOR
   else echo "FAIL #:property StripSymbols=false stripped symbols"; fail=$((fail+1)); fi
 else echo "FAIL #:property NativeAOT directives"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
+# --rdxml directives: <Namespace> children without Dynamic on the namespace, nested generic chains
+# (Outer`1+Inner`1[[A],[B]]), Required Public vs non-public exclusion, and non-matching assembly isolation.
+rdxml_dir="$WORK/rdxml_test"
+mkdir -p "$rdxml_dir"
+cat > "$rdxml_dir/rd.xml" <<'XML'
+<Directives>
+  <Application>
+    <Assembly Name="rdxml_app">
+      <Namespace Name="RdNs">
+        <Type Name="PubOnly" Dynamic="Required Public" />
+        <Type Name="Outer`1+Inner`1[[System.Object, netstandard],[System.Object, netstandard]]" Dynamic="Required All" />
+      </Namespace>
+    </Assembly>
+    <Assembly Name="NonExistentAssembly">
+      <Type Name="RdNs.Unrooted" Dynamic="Required All" />
+    </Assembly>
+  </Application>
+</Directives>
+XML
+cat > "$rdxml_dir/rdxml_app.cs" <<'CS'
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+
+namespace RdNs
+{
+    public class TagA { }
+    public class TagB { }
+
+    public class PubOnly
+    {
+        public string Hello() => "pub-ok";
+        private string Secret() => "secret";
+    }
+
+    public class Outer<T>
+    {
+        public class Inner<U>
+        {
+            public string Describe() => $"{typeof(T).Name}+{typeof(U).Name}";
+        }
+    }
+
+    public class Unrooted
+    {
+        public string Ping() => "ping";
+    }
+}
+
+static class Repo
+{
+    static readonly Dictionary<string, Type> d = new();
+    static Repo()
+    {
+        d["PubOnly"] = typeof(RdNs.PubOnly);
+        d["Inner"] = typeof(RdNs.Outer<>.Inner<>);
+        d["TagA"] = typeof(RdNs.TagA);
+        d["TagB"] = typeof(RdNs.TagB);
+        d["Unrooted"] = typeof(RdNs.Unrooted);
+    }
+    public static Type PubOnly => d["PubOnly"];
+    public static Type Inner => d["Inner"];
+    public static Type TagA => d["TagA"];
+    public static Type TagB => d["TagB"];
+    public static Type Unrooted => d["Unrooted"];
+}
+
+class Program
+{
+    static void Main()
+    {
+        var pubObj = Activator.CreateInstance(Repo.PubOnly)!;
+        Console.WriteLine(Repo.PubOnly.GetMethod("Hello")!.Invoke(pubObj, null));
+        try
+        {
+            var priv = Repo.PubOnly.GetMethod("Secret", BindingFlags.NonPublic | BindingFlags.Instance);
+            Console.WriteLine("secret=" + (priv != null));
+        }
+        catch (NotSupportedException) { Console.WriteLine("secret=not-kept"); }
+
+        var nested = Repo.Inner.MakeGenericType(Repo.TagA, Repo.TagB);
+        var nestedObj = Activator.CreateInstance(nested)!;
+        Console.WriteLine(nested.GetMethod("Describe")!.Invoke(nestedObj, null));
+
+        try
+        {
+            _ = Repo.Unrooted.GetMethod("Ping");
+            Console.WriteLine("unrooted=kept");
+        }
+        catch (NotSupportedException) { Console.WriteLine("unrooted=not-kept"); }
+    }
+}
+CS
+if "$DOTNET" "$CSHARPC_DLL" "$rdxml_dir/rdxml_app.cs" --rdxml "$rdxml_dir/rd.xml" -o "$rdxml_dir/rdxml_app$EXE_SUFFIX" > "$WORK/log" 2>&1; then
+  printf 'pub-ok\nsecret=not-kept\nTagA+TagB\nunrooted=not-kept\n' > "$rdxml_dir/expected"
+  "$rdxml_dir/rdxml_app$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$rdxml_dir/actual"
+  check "--rdxml namespace children, nested generics, Required Public, assembly isolation" "$rdxml_dir/expected" "$rdxml_dir/actual"
+else echo "FAIL --rdxml directives test"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

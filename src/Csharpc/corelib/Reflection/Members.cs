@@ -874,7 +874,27 @@ namespace CsharpcCoreLib
         }
         public override IList<CustomAttributeData> GetCustomAttributesData() => ReflectionRuntime.AttributeData(ReflectionRecords.MethodAttributes(_record), OwnAttributeCount());
 
-        public override string ToString() => ReflectionRuntime.FormatTypeName(ReturnType) + " " + ReflectionRuntime.NameAndSignature(Name, ParametersNoCopy);
+        public override string ToString()
+        {
+            string name = Name;
+            if (IsGenericMethod)
+            {
+                Type[] args = ReflectionRuntime.GetGenericMethodArguments(_record, CoreIntrinsics.GenericMethodTableAddress());
+                if (args != null && args.Length > 0)
+                {
+                    var sb = new StringBuilder(name);
+                    sb.Append('[');
+                    for (int i = 0; i < args.Length; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        sb.Append(args[i].Name);
+                    }
+                    sb.Append(']');
+                    name = sb.ToString();
+                }
+            }
+            return ReflectionRuntime.FormatTypeName(ReturnType) + " " + ReflectionRuntime.NameAndSignature(name, ParametersNoCopy);
+        }
     }
 
     [Shadows("System.Reflection.RuntimeParameterInfo")]
@@ -2209,6 +2229,21 @@ namespace CsharpcCoreLib
             if ((bindingAttr & (BindingFlags.Public | BindingFlags.NonPublic)) == 0) bindingAttr |= BindingFlags.Public;
             bindingAttr = (bindingAttr | BindingFlags.Instance) & ~BindingFlags.Static;
             args ??= Array.Empty<object>();
+            if (type.IsArray)
+            {
+                int rank = type.GetArrayRank();
+                if (args.Length == rank)
+                {
+                    int[] lengths = new int[rank];
+                    bool allInts = true;
+                    for (int i = 0; i < rank; i++)
+                    {
+                        if (args[i] is int n) lengths[i] = n;
+                        else { allInts = false; break; }
+                    }
+                    if (allInts) return Array.CreateInstance(type.GetElementType(), lengths);
+                }
+            }
             if (args.Length == 0 && type.IsValueType && GetConstructor(type, bindingAttr, null, Type.EmptyTypes, null) == null)
                 throw new NotSupportedException("Activator.CreateInstance of value type '" + type + "' is not supported by csharpc yet.");
             ConstructorInfo match = null;
@@ -2376,7 +2411,19 @@ namespace CsharpcCoreLib
                 bool match = true;
                 for (int j = 0; j < argCount; j++)
                     if (argMts[j] != CoreIntrinsics.csrt_type_handle(typeArguments[j])) { match = false; break; }
-                if (match) return (MethodInfo)Member((byte*)*(nint*)(e + 4 * p), false);
+                if (match)
+                {
+                    // An argument list that violates the constraints (ModuleCodeGen.InvalidGenerics.cs): .NET's ArgumentException.
+                    int flags = *(int*)(e + 5 * p + 4);
+                    if ((flags & 1) != 0)
+                    {
+                        int index = flags >> 8;
+                        MethodInfo definition = (MethodInfo)Member(defRecord, false);
+                        throw new ArgumentException("GenericArguments[" + index + "], '" + typeArguments[index] + "', on '" + definition
+                            + "' violates the constraint of type '" + Utf8.FromNative((byte*)*(nint*)(e + 3 * p)) + "'.");
+                    }
+                    return (MethodInfo)Member((byte*)*(nint*)(e + 4 * p), false);
+                }
             }
             return null;
         }
@@ -2394,6 +2441,7 @@ namespace CsharpcCoreLib
             for (long i = 0; i < count; i++)
             {
                 byte* e = entries + i * stride;
+                if ((*(int*)(e + 5 * p + 4) & 1) != 0) continue;
                 if (*(nint*)(e + 3 * p) == closedId) return e;
             }
             return null;

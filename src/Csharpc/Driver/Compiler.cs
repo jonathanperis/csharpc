@@ -361,6 +361,7 @@ public sealed class Compiler(CompilerOptions options)
         List<string> directPInvokeEntries = [.. options.DirectPInvokes], directPInvokeLists = [.. options.DirectPInvokeLists];
         List<string> nativeLibraries = [.. options.NativeLibraries], nativeSystemLibraries = [.. options.NativeSystemLibraries], linkerArgs = [.. options.LinkerArgs];
         List<string> descriptors = [.. options.Descriptors];
+        List<string> rdXmlFiles = [.. options.RdXmlFiles];
         if (options.Project is { } project)
         {
             var (projectSettings, root, all) = ProjectLoader.Load(project, options.Configuration, options.Verbose ? Console.Error : null, options.Properties,
@@ -413,6 +414,7 @@ public sealed class Compiler(CompilerOptions options)
                 nativeSystemLibraries.AddRange(p.NativeSystemLibraries);
                 linkerArgs.AddRange(p.LinkerArgs);
                 descriptors.AddRange(p.TrimmerRootDescriptors);
+                rdXmlFiles.AddRange(p.RdXmlFiles);
             }
             settings = projectSettings with
             {
@@ -499,6 +501,14 @@ public sealed class Compiler(CompilerOptions options)
             if (!File.Exists(descriptor))
             {
                 exitCode = Fail($"--descriptor: file '{descriptor}' not found");
+                return null;
+            }
+        }
+        foreach (var rdXml in rdXmlFiles)
+        {
+            if (!File.Exists(rdXml))
+            {
+                exitCode = Fail($"--rdxml: file '{rdXml}' not found");
                 return null;
             }
         }
@@ -759,6 +769,7 @@ public sealed class Compiler(CompilerOptions options)
                 ProgramResources = [.. settings.EmbeddedResources.Select(r => new ProgramResourceData(r.Assembly, r.Name, File.ReadAllBytes(r.Path)))],
                 ProgramAssemblies = mainIl is null ? ProgramAssembly.From(settings, codegenCompilation.AssemblyName ?? "program") : [],
                 DescriptorFiles = [.. descriptors],
+                RdXmlFiles = [.. rdXmlFiles.Distinct(StringComparer.Ordinal)],
                 SubstitutionFiles = [.. options.Substitutions],
                 LinkedShims = linkedShims,
                 GcNursery = options.GcNursery,

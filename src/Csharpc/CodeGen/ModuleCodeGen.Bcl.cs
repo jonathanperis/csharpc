@@ -382,9 +382,13 @@ public sealed partial class ModuleCodeGen
         var name = ClrName(array);
         var (mdMtName, mdMtNameFlag) = MtNameField(name);
         var element = LlvmContext.Null(Llvm.Ptr);
+        var storage = Types.Storage(array.ElementType);
+        var mdHeader = Llvm.Struct(Llvm.Ptr, Llvm.I64, LlvmContext.Array(Llvm.I64, (ulong)array.Rank), LlvmContext.Array(storage, 0));
+        var headerBytes = checked((uint)Types.Target.OffsetOf(mdHeader, 3));
+        var reserved = ((uint)array.Rank & 0xFFFFu) | (headerBytes << 16);
         LLVMValueRef Init(LLVMValueRef map, int count) => Llvm.ConstStruct(ExternalGlobal("csrt_Array_MT"), mdMtName,
-            Llvm.ConstInt(Llvm.I32, (long)Types.Target.SizeOf(Types.Storage(array.ElementType))), Llvm.ConstUInt(Llvm.I32, (uint)flags | mdMtNameFlag),
-            map, Llvm.ConstInt(Llvm.I32, count), Llvm.ConstInt(Llvm.I32, array.Rank) /* reserved = rank */,
+            Llvm.ConstInt(Llvm.I32, (long)Types.Target.SizeOf(storage)), Llvm.ConstUInt(Llvm.I32, (uint)flags | mdMtNameFlag),
+            map, Llvm.ConstInt(Llvm.I32, count), Llvm.ConstUInt(Llvm.I32, reserved) /* reserved = rank | (header_bytes << 16) */,
             LlvmContext.ConstArray(Llvm.Ptr, slots), element);
         var init = Init(LlvmContext.Null(Llvm.Ptr), 0);
         var global = Module.AddGlobal("csrt.mdarraymt." + name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);

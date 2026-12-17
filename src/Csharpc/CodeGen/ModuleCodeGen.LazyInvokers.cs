@@ -151,6 +151,13 @@ public sealed partial class ModuleCodeGen
                 isDirect = true;
                 return GetFunction(method).Fn;
             }
+            if (!method.IsAbstract && !method.IsStatic && method.MethodKind == MethodKind.Ordinary && method.ContainingType.TypeKind == TypeKind.Struct
+                && !TypeSubstitution.IsOpen(method.ContainingType) && IsUserMethod(method) && !CoreLib.IsInstanceShadow(method))
+            {
+                var unbox = UnboxingThunk(method);
+                MarkAddressSignificant(unbox);
+                return unbox;
+            }
             return method is { IsStatic: true, MethodKind: MethodKind.Ordinary } && IsUserMethod(method) ? StaticThunk(method)
                 : LlvmContext.Null(Llvm.Ptr);
         }

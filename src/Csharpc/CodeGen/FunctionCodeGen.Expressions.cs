@@ -225,6 +225,7 @@ public sealed partial class FunctionCodeGen
             if (p.Property.SetMethod is { } setter && KnownTypeofValues(a.Value) is { Count: > 0 } assigned)
                 foreach (var known in assigned)
                     _m.NoteDynamicallyAccessedArguments(S(setter), i => i == setter.Parameters.Length - 1 ? S(known) : null);
+            if (p.Property.IsIndexer) RecordSourceAssignmentFlow(a); // a type registry: dict[key] = typeof(X)
             return EmitPropertySet(p, () => EmitValue(a.Value), TypeOf(a.Value));
         }
         if (a.Target is IFlowCaptureReferenceOperation r && _cfg!.PropertyCaptures.TryGetValue(r.Id, out var pc))

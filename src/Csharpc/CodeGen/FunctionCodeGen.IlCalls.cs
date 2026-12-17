@@ -64,6 +64,7 @@ public sealed partial class FunctionCodeGen
             }
         }
         IlCheckExceptionText(method, receiver, args);
+        NoteIlCallArgFlow(method, receiver, args);
         if (IlSpecialCall(method, receiver, args) is { } special)
         {
             if (special.Kind != IlKind.Token) stack.Push(AttachIlTypeFlowResult(method, receiver, args, special)); // Token = handled, nothing to push
