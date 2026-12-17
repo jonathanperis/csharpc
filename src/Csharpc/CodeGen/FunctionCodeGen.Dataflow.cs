@@ -53,6 +53,15 @@ public sealed partial class FunctionCodeGen
                     if (!list.Contains(t, SymbolEqualityComparer.Default)) list.Add(t);
                 return list;
             }
+            case IInvocationOperation { TargetMethod: { Name: "GetType", Parameters.IsEmpty: true, ContainingType.SpecialType: SpecialType.System_Object }, Instance: { } getTypeInst }:
+            {
+                while (getTypeInst is IConversionOperation { Operand: { } convInner }) getTypeInst = convInner;
+                if (TypeOf(getTypeInst) is { } staticType && S(staticType) is { IsSealed: true } sealedType
+                    && sealedType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum)
+                    && !TypeSubstitution.IsOpen(sealedType) && !_m.IsCanonDependent(sealedType))
+                    return [sealedType];
+                return [];
+            }
             case IInvocationOperation { TargetMethod.Name: "GetTypeInfo", Arguments: [{ Value: { } viaInfo }] }:
                 return KnownDataflowTypeofValues(viaInfo, seen);
             case IInvocationOperation { TargetMethod: { Name: "AsType", ContainingType.Name: "TypeInfo" }, Instance: { } infoInst }:
@@ -339,6 +348,18 @@ public sealed partial class FunctionCodeGen
         forwardFromLocal = null;
         methodCandidates = null;
 
+        if (method is { Name: "GetType", Parameters.IsEmpty: true, ContainingType.SpecialType: SpecialType.System_Object }
+            && receiver is { } gtRec)
+        {
+            var rawType = gtRec.Unboxed?.Type ?? gtRec.Type;
+            if (rawType is not null && S(rawType) is { IsSealed: true } sealedType
+                && sealedType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum)
+                && !TypeSubstitution.IsOpen(sealedType) && !_m.IsCanonDependent(sealedType))
+            {
+                resultSymbol = sealedType;
+                return;
+            }
+        }
         if (method is { Name: "GetTypeInfo", ContainingType.Name: "IntrospectionExtensions" } && args.Length == 1)
         {
             var known = IlKnownTypeofValues(args[0]);

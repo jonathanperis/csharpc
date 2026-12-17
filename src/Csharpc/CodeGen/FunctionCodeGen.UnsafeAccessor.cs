@@ -61,15 +61,18 @@ public sealed partial class FunctionCodeGen
             return DirectCall(method, [.. args.Skip(1).Select(a => EmitArgument(a, target))]);
         }
         // An instance method (kind 1) of a type named by string that this compilation lowers from IL (the upstream slice's RuntimeEventSource,
-        // whose LogAppContextSwitch event the corelib's AppContext.LogSwitchValues writes, #455): a non-virtual call on the first argument.
+        // whose LogAppContextSwitch event the corelib's AppContext.LogSwitchValues writes, #455, or System.Security.Cryptography's XmlKeyHelper
+        // reaching System.Xml.Linq.XDocument/XContainer/XElement/XName): a non-virtual call on the first argument.
         if (kind == 1 && target.Parameters.Length > 0 && AccessorTypeName(target.Parameters[0].GetAttributes()) is { } instanceTypeName
-            && !target.Parameters.Skip(1).Any(p => HasAccessorTypeName(p.GetAttributes())) && !HasAccessorTypeName(target.GetReturnTypeAttributes())
+            && !target.Parameters.Skip(1).Any(p => HasAccessorTypeName(p.GetAttributes()))
+            && (!HasAccessorTypeName(target.GetReturnTypeAttributes()) || namedReturn is { IsReferenceType: true } && target.ReturnType.SpecialType == SpecialType.System_Object)
             && ResolveAccessorType(instanceTypeName) is { IsReferenceType: true } instanceOwner && _m.Il.OwnerOf(instanceOwner) is not null)
         {
             var instanceParameters = target.Parameters.Skip(1).ToArray();
+            var expectedReturn = namedReturn ?? S(target.ReturnType);
             var instanceMethod = FindMember<IMethodSymbol>(instanceOwner, name, m => !m.IsStatic && m.Arity == 0 && m.Parameters.Length == instanceParameters.Length
                     && m.Parameters.Zip(instanceParameters).All(x => x.First.RefKind == x.Second.RefKind && SymbolEqualityComparer.Default.Equals(S(x.First.Type), S(x.Second.Type)))
-                    && SymbolEqualityComparer.Default.Equals(S(m.ReturnType), S(target.ReturnType)))
+                    && SymbolEqualityComparer.Default.Equals(S(m.ReturnType), expectedReturn))
                 ?? throw CompileError.Unsupported($"[UnsafeAccessor] method '{name}' not found on '{instanceOwner}'", inv);
             var instanceValues = args.Select(a => EmitArgument(a, target)).ToArray();
             NullCheck(instanceValues[0]);
@@ -172,17 +175,67 @@ public sealed partial class FunctionCodeGen
     private static string? AccessorTypeName(IEnumerable<AttributeData> attributes) =>
         attributes.FirstOrDefault(a => a.AttributeClass?.Name == "UnsafeAccessorTypeAttribute")?.ConstructorArguments is [{ Value: string named }] ? named : null;
 
-    /// <summary>"Namespace.Type, Assembly": the type of that name in that assembly of this compilation, or null (resolved at run time by .NET).</summary>
+    /// <summary>"Namespace.Type, Assembly" (including closed generics `T`1[[Arg, Asm]], Assembly`): the type in this compilation, or null.</summary>
     private INamedTypeSymbol? ResolveAccessorType(string assemblyQualified)
     {
+        var genericOpen = assemblyQualified.IndexOf("[[", StringComparison.Ordinal);
+        if (genericOpen > 0)
+        {
+            var depth = 0;
+            var genericClose = -1;
+            for (var i = genericOpen; i < assemblyQualified.Length; i++)
+            {
+                if (assemblyQualified[i] == '[') depth++;
+                else if (assemblyQualified[i] == ']' && --depth == 0) { genericClose = i; break; }
+            }
+            if (genericClose < 0) return null;
+            var defName = assemblyQualified[..genericOpen].Trim();
+            var tail = assemblyQualified[(genericClose + 1)..].Trim();
+            var asmName = tail.StartsWith(',') ? tail[1..].Split(',')[0].Trim() : "";
+            var openDef = FindAccessorNamedType(defName, asmName);
+            if (openDef is null || !openDef.IsGenericType) return null;
+            var inner = assemblyQualified[(genericOpen + 1)..genericClose];
+            var typeArgs = new List<ITypeSymbol>();
+            var pos = 0;
+            while (pos < inner.Length)
+            {
+                while (pos < inner.Length && (inner[pos] == ' ' || inner[pos] == ',')) pos++;
+                if (pos >= inner.Length) break;
+                if (inner[pos] != '[') return null;
+                var d = 0;
+                var start = pos + 1;
+                var end = -1;
+                for (var i = pos; i < inner.Length; i++)
+                {
+                    if (inner[i] == '[') d++;
+                    else if (inner[i] == ']' && --d == 0) { end = i; break; }
+                }
+                if (end < 0) return null;
+                var arg = ResolveAccessorType(inner[start..end]);
+                if (arg is null) return null;
+                typeArgs.Add(arg);
+                pos = end + 1;
+            }
+            return typeArgs.Count == openDef.Arity ? openDef.Construct([.. typeArgs]) : null;
+        }
         var comma = assemblyQualified.IndexOf(',');
         if (comma <= 0) return null;
         var typeName = assemblyQualified[..comma].Trim();
         var assembly = assemblyQualified[(comma + 1)..].Split(',')[0].Trim();
+        return FindAccessorNamedType(typeName, assembly);
+    }
+
+    private INamedTypeSymbol? FindAccessorNamedType(string typeName, string assembly)
+    {
         foreach (var candidate in _m.Compilation.GetTypesByMetadataName(typeName))
+        {
             // Any accessibility: reaching a type its caller cannot name (an internal type of another assembly, the slice's DateTimeFormat) is
-            // what the attribute is for.
-            if (candidate.ContainingAssembly?.Name == assembly) return candidate;
+            // what the attribute is for. Facade assemblies like System.Runtime forward to System.Private.CoreLib.
+            var candAsm = candidate.ContainingAssembly?.Name;
+            if (candAsm == assembly
+                || (assembly == "System.Runtime" && candAsm is "System.Private.CoreLib" or "System.Runtime"))
+                return candidate;
+        }
         return null;
     }
 

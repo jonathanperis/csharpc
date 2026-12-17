@@ -894,7 +894,8 @@ TypeObject* csrt_type_find(csrt_String* name, bool ignore_case, const csrt_TypeI
     for (uint32_t i = 0; i < table->count; i++) {
         const csrt_MethodTable* mt = table->types[i];
         const char* mt_name = csrt_mt_name(mt);
-        if (!mt_name || (records[i].flags_low & CSRT_TI_GENERIC_PARAMETER)) continue;
+        if (!mt_name || (records[i].flags_low & CSRT_TI_GENERIC_PARAMETER)
+            || (records[i].flags_high & (uint32_t)(CSRT_TI_NOT_BY_NAME >> 32))) continue;
         if (name_equals(mt_name, name->chars, name->length, ignore_case)
             || ((records[i].flags_low & CSRT_TI_GENERIC_DEFINITION) && generic_def_name_equals(mt_name, name->chars, name->length, ignore_case)))
             return csrt_type_from_mt(mt);
@@ -1016,9 +1017,9 @@ static bool assignable(const csrt_TypeInfo* to, const csrt_TypeInfo* from) {
     if (!with_hierarchy(from, "Type.IsAssignableFrom")) return false;
     for (const csrt_MethodTable* b = from->base; b;) {
         if (b == to->mt) return true;
-        const csrt_TypeInfo* info = info_for(b);
-        if (!info) return false;
-        b = info->base;
+        if (b == &csrt_Object_MT.header) break;
+        const csrt_TypeInfo* info = lookup_info(b);
+        b = info ? info->base : b->base;
     }
     if ((to->flags & CSRT_TI_ARRAY) && (from->flags & CSRT_TI_ARRAY) && to->rank == from->rank
         && (to->flags & CSRT_TI_SZARRAY) == (from->flags & CSRT_TI_SZARRAY))
@@ -1615,15 +1616,15 @@ static const csrt_TypeInfo* synthesized_info_for(const csrt_MethodTable* mt) {
     return NULL;
 }
 
-static const csrt_TypeInfo* synthesized_array_of_locked(const csrt_MethodTable* element) {
+static const csrt_TypeInfo* synthesized_array_of_locked(const csrt_MethodTable* element, uint32_t rank) {
     for (size_t i = 0; i < s_synth_arrays_count; i++)
-        if (s_synth_arrays[i]->info.element == element) return &s_synth_arrays[i]->info;
+        if (s_synth_arrays[i]->info.element == element && s_synth_arrays[i]->info.rank == rank) return &s_synth_arrays[i]->info;
     return NULL;
 }
 
-static const csrt_TypeInfo* synthesized_array_of(const csrt_MethodTable* element) {
+static const csrt_TypeInfo* synthesized_array_of(const csrt_MethodTable* element, uint32_t rank) {
     pthread_mutex_lock(&s_synth_arrays_mu);
-    const csrt_TypeInfo* found = synthesized_array_of_locked(element);
+    const csrt_TypeInfo* found = synthesized_array_of_locked(element, rank);
     pthread_mutex_unlock(&s_synth_arrays_mu);
     return found;
 }
@@ -1634,7 +1635,7 @@ static const csrt_TypeInfo* array_info_of(const csrt_MethodTable* element, const
     const csrt_TypeRecord* records = (ref && table->count) ? typeinfo_records(table) : NULL;
     for (uint32_t e = 0; ref && e < table->count; e++)
         if ((records[e].flags_low & CSRT_TI_SZARRAY) && records[e].element == ref) return lookup_info(table->types[e]);
-    return synthesized_array_of(element);
+    return synthesized_array_of(element, 1);
 }
 
 /// Allocate a T[] method table + TypeInfo for a reference-type element the program described but
@@ -1642,7 +1643,7 @@ static const csrt_TypeInfo* array_info_of(const csrt_MethodTable* element, const
 static const csrt_TypeInfo* synthesize_szarray(const csrt_TypeInfo* element_info) {
     const csrt_MethodTable* element = element_info->mt;
     pthread_mutex_lock(&s_synth_arrays_mu);
-    const csrt_TypeInfo* existing = synthesized_array_of_locked(element);
+    const csrt_TypeInfo* existing = synthesized_array_of_locked(element, 1);
     if (existing) { pthread_mutex_unlock(&s_synth_arrays_mu); return existing; }
 
     const char* ename = csrt_mt_name(element);
@@ -1700,6 +1701,67 @@ static const csrt_TypeInfo* ensure_szarray(const csrt_TypeInfo* element_info, co
     return array ? array : synthesize_szarray(element_info);
 }
 
+/// Allocate a rectangular T[,...] method table + TypeInfo for a reference-type element (rank 2..32).
+static const csrt_TypeInfo* synthesize_mdarray(const csrt_TypeInfo* element_info, uint32_t rank) {
+    if (rank < 2 || rank > 32) return NULL;
+    const csrt_MethodTable* element = element_info->mt;
+    pthread_mutex_lock(&s_synth_arrays_mu);
+    const csrt_TypeInfo* existing = synthesized_array_of_locked(element, rank);
+    if (existing) { pthread_mutex_unlock(&s_synth_arrays_mu); return existing; }
+
+    const char* ename = csrt_mt_name(element);
+    if (!ename) ename = "?";
+    size_t n = strlen(ename);
+    // "Name[" + (rank - 1) commas + "]" + NUL
+    char* name = malloc(n + (size_t)rank + 2);
+    if (!name) { pthread_mutex_unlock(&s_synth_arrays_mu); csrt_throw_out_of_memory(NULL); return NULL; }
+    memcpy(name, ename, n);
+    name[n] = '[';
+    for (uint32_t i = 0; i < rank - 1; i++) name[n + 1 + i] = ',';
+    name[n + rank] = ']';
+    name[n + rank + 1] = 0;
+
+    SynthesizedArray* syn = calloc(1, sizeof *syn);
+    if (!syn) { free(name); pthread_mutex_unlock(&s_synth_arrays_mu); csrt_throw_out_of_memory(NULL); return NULL; }
+    size_t header_bytes = sizeof(csrt_Array) + (size_t)rank * sizeof(int64_t);
+    syn->name = name;
+    syn->array_mt.header.base = &csrt_Array_MT.header;
+    syn->array_mt.header.name = name;
+    syn->array_mt.header.instance_size = (uint32_t)sizeof(void*);
+    syn->array_mt.header.flags = CSRT_MT_MDARRAY | CSRT_MT_REFERENCE_ELEMENTS | CSRT_MT_SYNTHESIZED_ARRAY;
+    syn->array_mt.element = NULL;
+    syn->array_mt.header.interfaces = NULL;
+    syn->array_mt.header.interface_count = 0;
+    syn->array_mt.header.reserved = rank | ((uint32_t)header_bytes << 16);
+    syn->array_mt.vtable[0] = (void*)csrt_object_to_string_default;
+    syn->array_mt.vtable[1] = (void*)csrt_object_equals_default;
+    syn->array_mt.vtable[2] = (void*)csrt_object_get_hash_code_default;
+    syn->info.mt = &syn->array_mt.header;
+    syn->info.base = &csrt_Array_MT.header;
+    syn->info.element = element;
+    syn->info.assembly = element_info->assembly;
+    syn->info.flags = CSRT_TI_CLASS | CSRT_TI_PUBLIC | CSRT_TI_SEALED | CSRT_TI_ARRAY | CSRT_TI_HAS_ELEMENT_TYPE
+        | CSRT_TI_VARIABLE_BOUND_ARRAY | CSRT_TI_REFERENCE_TYPE | CSRT_TI_SERIALIZABLE | CSRT_TI_METADATA_SERIALIZABLE
+        | (element_info->flags & CSRT_TI_VISIBLE);
+    syn->info.rank = rank;
+
+    if (s_synth_arrays_count == s_synth_arrays_cap) {
+        size_t ncap = s_synth_arrays_cap ? s_synth_arrays_cap * 2 : 8;
+        SynthesizedArray** grown = realloc(s_synth_arrays, ncap * sizeof *grown);
+        if (!grown) {
+            free(name); free(syn);
+            pthread_mutex_unlock(&s_synth_arrays_mu);
+            csrt_throw_out_of_memory(NULL);
+            return NULL;
+        }
+        s_synth_arrays = grown;
+        s_synth_arrays_cap = ncap;
+    }
+    s_synth_arrays[s_synth_arrays_count++] = syn;
+    pthread_mutex_unlock(&s_synth_arrays_mu);
+    return &syn->info;
+}
+
 /// Type.MakeArrayType().
 TypeObject* csrt_type_make_array(TypeObject* t, const csrt_TypeInfoTable* table) {
     const csrt_TypeInfo* info = info_of(t, table);
@@ -1742,7 +1804,8 @@ csrt_Array* csrt_array_create_instance(TypeObject* element, int64_t length, cons
 /// program's own element[,...] type (csharpc creates no method table at run time), laid out as FunctionCodeGen.NewMdArray lays it out.
 csrt_Array* csrt_mdarray_create_instance(TypeObject* element, csrt_Array* lengths, const csrt_TypeInfoTable* table) {
     if (!element || !lengths) { csrt_throw_null_reference(); return NULL; }
-    if (!info_of(element, table)) return NULL;
+    const csrt_TypeInfo* elem_info = info_of(element, table);
+    if (!elem_info) return NULL;
     int64_t rank = lengths->length;
     const csrt_MethodTable* array_mt = NULL;
     size_t total = table ? (size_t)table->type_count : 0;
@@ -1751,6 +1814,11 @@ csrt_Array* csrt_mdarray_create_instance(TypeObject* element, csrt_Array* length
         if (!mt || !(mt->flags & CSRT_MT_MDARRAY) || (int64_t)CSRT_MDARRAY_RANK(mt) != rank) continue;
         const csrt_TypeInfo* info = lookup_info(mt);
         if (info && info->element == element->target) array_mt = mt;
+    }
+    if (!array_mt && (elem_info->flags & CSRT_TI_REFERENCE_TYPE) && rank >= 2 && rank <= 32) {
+        const csrt_TypeInfo* synth = synthesize_mdarray(elem_info, (uint32_t)rank);
+        if (!synth) return NULL;
+        array_mt = synth->mt;
     }
     if (!array_mt) {
         char message[640];

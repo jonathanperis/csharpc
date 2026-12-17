@@ -1631,7 +1631,10 @@ void csrt_posix_write_raw(FILE* f, const char* buf, size_t n) {
 }
 #endif
 
-static void write_bytes(FILE* f, const char* buf, size_t n) {
+static void (*s_out_redirect)(const char*, size_t);
+void csrt_console_set_out_hook(void (*hook)(const char*, size_t)) { __atomic_store_n(&s_out_redirect, hook, __ATOMIC_RELEASE); }
+
+static void write_bytes_raw(FILE* f, const char* buf, size_t n) {
 #ifdef _WIN32
     if (csrt_runtime_hosted) { csrt_win32_write_raw(f, buf, n); return; }
 #elif !defined(__wasi__)
@@ -1640,11 +1643,22 @@ static void write_bytes(FILE* f, const char* buf, size_t n) {
     fwrite(buf, 1, n, f);
 }
 
-static void write_utf16(FILE* f, const uint16_t* chars, int32_t length) {
+static void write_bytes(FILE* f, const char* buf, size_t n) {
+    if (f == stdout) {
+        void (*hook)(const char*, size_t) = __atomic_load_n(&s_out_redirect, __ATOMIC_ACQUIRE);
+        if (hook) { hook(buf, n); return; }
+    }
+    write_bytes_raw(f, buf, n);
+}
+
+static void write_utf16_mode(FILE* f, const uint16_t* chars, int32_t length, bool raw) {
     char buf[1024];
     size_t pos = 0;
     for (int32_t i = 0; i < length; i++) {
-        if (pos + 4 > sizeof buf) { write_bytes(f, buf, pos); pos = 0; }
+        if (pos + 4 > sizeof buf) {
+            if (raw) write_bytes_raw(f, buf, pos); else write_bytes(f, buf, pos);
+            pos = 0;
+        }
         uint32_t cp = chars[i];
         if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < length && chars[i + 1] >= 0xDC00 && chars[i + 1] <= 0xDFFF) {
             cp = 0x10000 + ((cp - 0xD800) << 10) + (chars[++i] - 0xDC00);
@@ -1660,9 +1674,25 @@ static void write_utf16(FILE* f, const uint16_t* chars, int32_t length) {
             buf[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[pos++] = (char)(0x80 | (cp & 0x3F));
         }
     }
-    if (pos) write_bytes(f, buf, pos);
+    if (pos) { if (raw) write_bytes_raw(f, buf, pos); else write_bytes(f, buf, pos); }
 }
 
+static void write_utf16(FILE* f, const uint16_t* chars, int32_t length) {
+    write_utf16_mode(f, chars, length, false);
+}
+
+void csrt_console_write_string_raw(csrt_String* s) {
+    if (!s) return;
+    write_utf16_mode(stdout, s->chars, s->length, true);
+}
+void csrt_console_newline_raw(void) {
+    write_bytes_raw(stdout, CSRT_NEWLINE, sizeof CSRT_NEWLINE - 1);
+#if !defined(__wasi__)
+    if (!csrt_runtime_hosted) fflush(stdout);
+#else
+    fflush(stdout);
+#endif
+}
 void csrt_console_write_string(csrt_String* s) { if (s) write_utf16(stdout, s->chars, s->length); }
 static void write_digits(const char* begin, const char* end) { write_bytes(stdout, begin, (size_t)(end - begin)); }
 void csrt_console_write_i32(int32_t v) { char b[24]; write_digits(csrt_itoa_i64(v, b + 24), b + 24); }

@@ -185,6 +185,7 @@ public sealed partial class FunctionCodeGen
             "DelegateFunction" => _b.Cast(LLVMOpcode.PtrToInt, LastDelegateField(args[0], 2), T.NativeInt),
             "DelegateTargetObject" => LastDelegateField(args[0], 1),
             "TryFaultAsyncTask" => CallRuntime("csrt_task_try_fault_async", L.I1, [L.Ptr, L.Ptr], args[0], args[1]),
+            "NewTypedTask" => EmitNewTypedTask(S(t!), args[0]),
             "CompareStringsWith" => CallRuntime("csrt_string_compare_with", L.I32, [L.Ptr, L.Ptr, L.I32], args[0], args[1], args[2]),
             "ResourceObjectHook" => ProgramHook("ResourceObject", target, args),
             "ResourceObjectFromBytesHook" => ProgramHook("ResourceObjectFromBytes", target, args),
@@ -935,5 +936,12 @@ public sealed partial class FunctionCodeGen
         var itf = _m.Compilation.GetTypeByMetadataName("System.IComparable");
         if (itf is null || !t.AllInterfaces.Contains(itf, SymbolEqualityComparer.Default)) return null;
         return t.FindImplementationForInterfaceMember(itf.GetMembers("CompareTo").First()) as IMethodSymbol is { } impl && _m.IsUserMethod(impl) ? impl : null;
+    }
+
+    private LLVMValueRef EmitNewTypedTask(ITypeSymbol resultType, LLVMValueRef payloadSize)
+    {
+        var task = CallRuntime("csrt_task_new", L.Ptr, [L.I32], payloadSize);
+        StampTaskResult(task, resultType);
+        return _b.Cast(LLVMOpcode.PtrToInt, task, T.NativeInt);
     }
 }

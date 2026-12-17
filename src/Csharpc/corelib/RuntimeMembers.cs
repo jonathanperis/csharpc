@@ -382,6 +382,17 @@ namespace CsharpcCoreLib
         public bool IsDefaultAppDomain() => true;
         public object GetData(string name) => AppContext.GetData(name);
 
+        private System.Security.Principal.PrincipalPolicy _principalPolicy = System.Security.Principal.PrincipalPolicy.NoPrincipal;
+
+        public void SetPrincipalPolicy(System.Security.Principal.PrincipalPolicy policy) => _principalPolicy = policy;
+
+        internal System.Security.Principal.IPrincipal GetThreadPrincipal() => _principalPolicy switch
+        {
+            System.Security.Principal.PrincipalPolicy.UnauthenticatedPrincipal =>
+                new System.Security.Principal.GenericPrincipal(new System.Security.Principal.GenericIdentity("", ""), new string[] { "" }),
+            _ => null,
+        };
+
         private static readonly object s_firstChanceLock = new object();
         private static EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> s_firstChance;
 

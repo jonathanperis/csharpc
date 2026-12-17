@@ -873,15 +873,34 @@ public sealed partial class ModuleCodeGen
             return nameIndex[(ns.Handle, assembly.Handle)] = names.Count - 1;
         }
         List([], 0); // no arguments (and, when interfaces refer to it, no interfaces)
+        // Enclosing types of reflection-visible nested types (e.g. NeverUsedContainerType.UsedNestedType) are
+        // lookup-visible by name (without giving them a runtime EEType handle), while isinst-only classes stay hidden.
+        var lookupVisibleContainers = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        void AddContainers(INamedTypeSymbol? owner)
+        {
+            for (var cur = owner; cur is not null; cur = cur.ContainingType)
+            {
+                var realOwner = RealType(cur) as INamedTypeSymbol ?? cur;
+                if (!lookupVisibleContainers.Add(realOwner)) break;
+                if (realOwner.IsGenericType) lookupVisibleContainers.Add(realOwner.OriginalDefinition);
+            }
+        }
+        foreach (var owner in _nestedTypes.Keys) AddContainers(owner);
+        foreach (var vis in _reflectionVisibleOrder)
+            if (vis is INamedTypeSymbol { ContainingType: { } visOwner }) AddContainers(visOwner);
         var packedRows = new List<(uint F0, uint F1, uint F2, uint F3, uint F4, uint F5, uint F6, uint F7, uint F8)>(records.Count);
         foreach (var record in records)
         {
             var arguments = record.Arguments.Select(Ref).ToList();
             var interfaces = record.Interfaces.Select(InterfaceRef).OfType<uint>().ToList();
             var mtHandle = record.Fields[0].Handle;
+            var notByName = _typeOfMt.TryGetValue(mtHandle, out var describedObj)
+                && describedObj is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None, IsStatic: false } describedClass
+                && !IsLookupVisibleClass(describedClass, lookupVisibleContainers);
             var emptyAttrFlags = (_emptyAttributeMts.Contains(mtHandle) ? TI.AttributesEmpty : 0UL)
                 | (_emptyInheritedAttributeMts.Contains(mtHandle) ? TI.AttributesEmptyInherited : 0UL)
-                | (!_runtimeHandleMts.Contains(mtHandle) ? TI.NoEeType : 0UL);
+                | (!_runtimeHandleMts.Contains(mtHandle) ? TI.NoEeType : 0UL)
+                | (notByName ? TI.NotByName : 0UL);
             var flags = record.Flags | emptyAttrFlags | (ulong)checked((ushort)record.Rank) << TI.RankShift;
             packedRows.Add(((uint)flags, (uint)(flags >> 32),
                 Ref(record.Fields[1]), Ref(record.Fields[2]), Ref(record.Fields[3]), Ref(record.Fields[4]),
@@ -1214,8 +1233,22 @@ public sealed partial class ModuleCodeGen
             ArrayInterface = 1UL << 35, NoInterfaces = 1UL << 36, InterfacesInexact = 1UL << 37;
         public const ulong MetadataSerializable = 1UL << 31, BeforeFieldInit = 1UL << 38, SequentialLayout = 1UL << 39, ExplicitLayout = 1UL << 44, SpecialName = 1UL << 47,
             AttributesEmpty = 1UL << 48, AttributesEmptyInherited = 1UL << 49, NoEeType = 1UL << 50,
-            GenericTypeParameter = 1UL << 51, GenericMethodParameter = 1UL << 52;
-        public const int ElementClassShift = 40, StringFormatShift = 45, RankShift = 53;
+            GenericTypeParameter = 1UL << 51, GenericMethodParameter = 1UL << 52, NotByName = 1UL << 53;
+        public const int ElementClassShift = 40, StringFormatShift = 45, RankShift = 54;
+    }
+
+    private bool IsLookupVisibleClass(INamedTypeSymbol cls, HashSet<INamedTypeSymbol> containers)
+    {
+        var real = RealType(cls);
+        if (_reflectionVisibleTypes.Contains(real) || _damMarks.ContainsKey(real)
+            || _damNames.ContainsKey(real) || _damSignatures.ContainsKey(real))
+            return true;
+        if (real is INamedTypeSymbol rn)
+        {
+            if (_constructedExactClasses.Contains(rn) || containers.Contains(rn)) return true;
+            if (rn.IsGenericType && (_reflectionVisibleTypes.Contains(RealType(rn.OriginalDefinition)) || containers.Contains(rn.OriginalDefinition))) return true;
+        }
+        return false;
     }
 
     /// <summary>The Type property a flag answers, by getter name (BclValueTypes.Reflection.cs).</summary>

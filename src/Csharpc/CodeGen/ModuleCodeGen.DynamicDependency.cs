@@ -18,9 +18,6 @@ public sealed partial class ModuleCodeGen
     {
         var definition = method.OriginalDefinition;
         if (CoreLib.IsCoreLib(definition)) return; // csharpc's own library keeps what it reflects on explicitly
-        // The shared frameworks' own dependencies (DI, type converters, ...) name code csharpc replaces or reaches
-        // otherwise; the program's and its packages' are applied.
-        if (Il.OwnerOf(definition) is { } owner && IsSharedFrameworkAssembly(owner.Path)) return;
         ApplyDynamicDependencies(definition, definition.ContainingType);
         if (definition.AssociatedSymbol is { } assoc) ApplyDynamicDependencies(assoc.OriginalDefinition, definition.ContainingType);
         if (definition.ContainingType is { } type && _dynamicDependencyTypes.Add(type.OriginalDefinition))

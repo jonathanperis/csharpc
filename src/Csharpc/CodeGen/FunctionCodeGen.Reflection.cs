@@ -19,17 +19,28 @@ public sealed partial class FunctionCodeGen
         // An argument is a typeof(X) or a local assigned one (`var t = typeof(X); Show(t)`, which can hold several types:
         // one round per position of the longest list, the shorter ones repeating their last).
         var known = new IReadOnlyList<ITypeSymbol>?[target.Parameters.Length];
+        string?[]? constStrings = null;
         var rounds = 0;
         foreach (var a in arguments)
-            if (a.Parameter is { } p && p.Ordinal < known.Length && KnownTypeofValues(a.Value) is { Count: > 0 } values)
+            if (a.Parameter is { } p && p.Ordinal < known.Length)
             {
-                known[p.Ordinal] = values;
-                rounds = Math.Max(rounds, values.Count);
+                if (KnownTypeofValues(a.Value) is { Count: > 0 } values)
+                {
+                    known[p.Ordinal] = values;
+                    rounds = Math.Max(rounds, values.Count);
+                }
+                else if (a.Value.ConstantValue is { HasValue: true, Value: string s })
+                {
+                    (constStrings ??= new string?[target.Parameters.Length])[p.Ordinal] = s;
+                    rounds = Math.Max(rounds, 1);
+                }
             }
         for (var round = 0; round < rounds; round++)
         {
             var current = round;
-            _m.NoteDynamicallyAccessedArguments(target, i => known[i] is { } values ? S(values[Math.Min(current, values.Count - 1)]) : null);
+            _m.NoteDynamicallyAccessedArguments(target,
+                i => known[i] is { } values ? S(values[Math.Min(current, values.Count - 1)]) : null,
+                constStrings is null ? null : i => i < constStrings.Length ? constStrings[i] : null);
         }
 
         // ConfigurationBinder.Bind(object) has no [DynamicallyAccessedMembers] on the instance (it uses

@@ -21,17 +21,19 @@ The drop-in target is 100 % parity with .NET NativeAOT: what works under `Publis
 csharpc; what NativeAOT can't do (run-time code generation) stays an explicit diagnostic. The JIT is the
 test oracle and a benchmark baseline. End state: csharpc as the AOT backend of a dotnet fork, behind
 NativeAOT's MSBuild properties (ADR 0016) — new driver/SDK options should use NativeAOT's names, and
-every feature must also work through the IL front-end. Roadmap order: M0–M7 are done — M7 (TechEmpower: the
+every feature must also work through the IL front-end. Roadmap order: M0–M8 are done — M7 (TechEmpower: the
 standalone `csharpc` CLI's builds of the ASP.NET Core entries beat NativeAOT's) was signed off on 2026-12-16
 (212 better / 224 ties / 20 worse of 456 metrics vs NativeAOT, 95.6 %, 0 errors across 37/37 load levels on
-`5f9b4bb4`, run `49681026139`); M8 is in progress — replacing NativeAOT's `ILCompiler` behind `PublishAot`
-(`Csharpc.PublishAot.targets` `#921`, cross-platform `NativeLib`/`CustomNativeMain` `#922`, CI
-`tests/publish-aot.sh` + TechEmpower `Platform` smoke test `#927`, `tools/m8-aot-suite/` `#928`,
-and the zero-ILCompiler fork SDK builder `tools/dotnet-fork/` + standalone `Csharpc.NativeAot.targets`
-+ `tests/dotnet-fork.sh` (`58` checks) + `tools/m8-aot-suite/` passing `32/32` non-mobile `dotnet/runtime`
-`v11.0.0` `src/tests/nativeaot/` suites `#963`/`#967` + `tests/sdk-publish-aot.sh` passing `dotnet/sdk` `v11.0.100` `PublishAot` suite `#965`), accepted when dotnet's own AOT test suites (`dotnet/runtime` NativeAOT and libraries tests, SDK
-`PublishAot` tests) pass with csharpc in the `dotnet` fork; M9, the finish line, is TechEmpower again through
-the fork's `PublishAot`, beating NativeAOT.
+`5f9b4bb4`, run `49681026139`); M8 (replacing NativeAOT's `ILCompiler` behind `PublishAot` in a patched
+zero-ILCompiler `.NET 11` fork SDK) is complete — `Csharpc.PublishAot.targets` `#921`, cross-platform
+`NativeLib`/`CustomNativeMain` `#922`, CI `tests/publish-aot.sh` + TechEmpower `Platform` smoke test `#927`,
+`tools/dotnet-fork/` + standalone `Csharpc.NativeAot.targets` + `tests/dotnet-fork.sh` (`58/58` checks,
+`#963`), `tests/sdk-publish-aot.sh` passing `dotnet/sdk` `v11.0.100` `PublishAot` suite (`34/34`, `#965`),
+`tools/m8-aot-suite/` passing `32/32` non-mobile `dotnet/runtime` `v11.0.0` `src/tests/nativeaot/` suites
+(`#928`/`#967`), and `tools/m8-libs-aot-suite/` passing `59/59` (100.0 %, `58/59` smaller than NativeAOT,
+median `1,485 vs 2,455 KiB`) `dotnet/runtime` `v11.0.0` `src/libraries/**/TrimmingTests` NativeAOT suites
+across all 25 libraries (`#970`); M9, the finish line, is TechEmpower again through the fork's `PublishAot`,
+beating NativeAOT.
 
 **The rule:** a program compiled by csharpc must behave exactly like the same program under real
 .NET — byte-identical stdout and the same exit code. A silent difference (wrong output) is the worst
@@ -65,6 +67,7 @@ tests/publish-aot.sh           # PublishAot=true integration via Csharpc.Publish
 tests/dotnet-fork.sh           # zero-ILCompiler patched .NET 11 fork SDK (PublishAot=true)
 tests/sdk-publish-aot.sh       # dotnet/sdk v11.0.100 GivenThatWeWantToPublishAnAotApp parity on fork SDK
 tools/m8-aot-suite/run.sh      # dotnet/runtime v11.0.0 src/tests/nativeaot/ oracle comparison (--fork-dotnet for fork SDK, 32 suites)
+tools/m8-libs-aot-suite/run.sh # dotnet/runtime v11.0.0 src/libraries/**/TrimmingTests NativeAOT comparison (59 tests across 25 libs)
 tests/il.sh                    # libraries consumed only as DLLs / NuGet packages (IL front-end)
 tests/hosting.sh               # NativeLib, CustomNativeMain, and unmanaged entry points
 tests/framework-native.sh      # --framework-native-path native-shim linking
