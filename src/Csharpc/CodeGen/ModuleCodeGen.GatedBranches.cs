@@ -144,10 +144,32 @@ public sealed partial class ModuleCodeGen
         foreach (var bb in blocks)
             for (var inst = Native.LLVMGetFirstInstruction(bb); !inst.IsNull; inst = Native.LLVMGetNextInstruction(inst))
             {
+                if (Native.LLVMGetFirstUse(inst) == 0) continue;
                 var ty = Native.LLVMTypeOf(inst);
                 if (Native.LLVMGetTypeKind(ty) is not (LLVMTypeKind.Void or LLVMTypeKind.Token or LLVMTypeKind.Label or LLVMTypeKind.Metadata))
                     Native.LLVMReplaceAllUsesWith(inst, Native.LLVMGetUndef(ty));
             }
+        // Erase all instructions across every block before deleting any block so terminators,
+        // PHIs, and token users drop all basic-block and token references first.
+        bool progress;
+        do
+        {
+            progress = false;
+            for (var i = blocks.Count - 1; i >= 0; i--)
+            {
+                var inst = Native.LLVMGetLastInstruction(blocks[i]);
+                while (!inst.IsNull)
+                {
+                    var prev = Native.LLVMGetPreviousInstruction(inst);
+                    if (Native.LLVMGetFirstUse(inst) == 0)
+                    {
+                        Native.LLVMInstructionEraseFromParent(inst);
+                        progress = true;
+                    }
+                    inst = prev;
+                }
+            }
+        } while (progress);
         foreach (var bb in blocks)
             Native.LLVMDeleteBasicBlock(bb);
     }

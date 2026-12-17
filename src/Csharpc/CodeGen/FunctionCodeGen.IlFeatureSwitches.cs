@@ -649,7 +649,8 @@ public sealed partial class FunctionCodeGen
             }
             return simpleReach;
         }
-        var trackable = il.Body.Locals.IsEmpty ? [] : IlTrackableConstantLocals(il);
+        bool[] addressTaken;
+        var trackable = il.Body.Locals.IsEmpty ? (addressTaken = []) : IlTrackableConstantLocals(il, out addressTaken);
         var entryLocals = il.Body.Locals.IsEmpty ? [] : new int?[il.Body.Locals.Length];
         var reachable = new HashSet<int>();
         var pending = new SortedSet<int>();
@@ -766,7 +767,8 @@ public sealed partial class FunctionCodeGen
                 if (IlLocalIndex(ins, isStore: true) is { } stLoc)
                 {
                     var (cv, ct) = PopTagged();
-                    if (canGateBranches && (ct.Kind != IlBranchTag.None || blockTags is not null))
+                    if (canGateBranches && (uint)stLoc < (uint)addressTaken.Length && !addressTaken[stLoc]
+                        && (ct.Kind != IlBranchTag.None || blockTags is not null))
                         (blockTags ??= new IlBranchTag[il.Body.Locals.Length])[stLoc] = ct;
                     if (cv is { } val && stLoc < trackable.Length && trackable[stLoc])
                     {
@@ -1148,10 +1150,14 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>Locals with exactly one <c>stloc</c>, no <c>ldloca</c>, and bool/int32/int32-enum type.</summary>
-    private bool[] IlTrackableConstantLocals(IlState il)
+    private bool[] IlTrackableConstantLocals(IlState il, out bool[] addressTaken)
     {
         var locals = il.Body.Locals;
-        if (locals.IsEmpty) return [];
+        if (locals.IsEmpty)
+        {
+            addressTaken = [];
+            return [];
+        }
         var writes = new int[locals.Length];
         var bad = new bool[locals.Length];
         foreach (var ins in il.Body.Instructions)
@@ -1172,12 +1178,14 @@ public sealed partial class FunctionCodeGen
         var trackable = new bool[locals.Length];
         for (var i = 0; i < locals.Length; i++)
         {
-            if (bad[i] || writes[i] != 1 || locals[i].IsByRef) continue;
+            if (locals[i].IsByRef) bad[i] = true;
+            if (bad[i] || writes[i] != 1) continue;
             var t = S(locals[i].Type);
             if (t.SpecialType is SpecialType.System_Boolean or SpecialType.System_Int32
                 || t is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType.SpecialType: SpecialType.System_Int32 })
                 trackable[i] = true;
         }
+        addressTaken = bad;
         return trackable;
     }
 }
