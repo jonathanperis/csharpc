@@ -30,6 +30,7 @@ namespace CsharpcCoreLib
     [ShadowMembers("System.String")]
     internal static class StringExtras
     {
+        [ShadowInstance] public static string ToString(string value, IFormatProvider provider) => value;
         // string.Intern / IsInterned as NativeAOT has them (#103; NativeAOT is the drop-in target where it and the JIT differ): a table
         // only Intern fills. Literals are not in it until interned (the JIT interns every literal up front), and Intern returns the
         // first string interned with that value, so Intern(new string("ab")) is not the literal "ab" unless the literal came first.

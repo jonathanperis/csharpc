@@ -224,7 +224,21 @@ public static partial class FrameworkIl
         string[] Uses(string name, string path, string[] references) =>
             [.. references, .. ThroughFacades(path, index, SkippedReferences.GetValueOrDefault(name) ?? [])];
         var queue = new Queue<(string Name, string[] References)>();
-        foreach (var path in ilPaths.Where(File.Exists)) queue.Enqueue((Path.GetFileNameWithoutExtension(path), Uses(Path.GetFileNameWithoutExtension(path), path, ReferencesOf(path))));
+        var ilNeedsPrincipal = false;
+        var ilNeedsRsaXml = false;
+        foreach (var path in ilPaths.Where(File.Exists))
+        {
+            queue.Enqueue((Path.GetFileNameWithoutExtension(path), Uses(Path.GetFileNameWithoutExtension(path), path, ReferencesOf(path))));
+            ScanImplicitIlNeeds(path, ref ilNeedsPrincipal, ref ilNeedsRsaXml);
+        }
+        // AppDomain.SetPrincipalPolicy / Thread.CurrentPrincipal: GenericPrincipal lives in System.Security.Claims.
+        if ((Named("System.Security.Principal") || identifiers.Contains("SetPrincipalPolicy") || identifiers.Contains("CurrentPrincipal") || ilNeedsPrincipal)
+            && index.TryGetValue("System.Security.Claims", out var claims) && Unusable(claims) is null)
+            Add(claims, "principal policy uses System.Security.Principal.GenericPrincipal");
+        // RSA.FromXmlString (System.Security.Cryptography.XmlKeyHelper) binds System.Private.Xml.Linq via [UnsafeAccessorType].
+        if ((identifiers.Contains("FromXmlString") || identifiers.Contains("ToXmlString") || ilNeedsRsaXml)
+            && index.TryGetValue("System.Private.Xml.Linq", out var xmlLinq) && Unusable(xmlLinq) is null)
+            Add(xmlLinq, "RSA.FromXmlString binds System.Xml.Linq via [UnsafeAccessorType]");
         foreach (var choice in result.ToList()) queue.Enqueue((choice.Name, Uses(choice.Name, choice.Path, Followed(index[choice.Name]))));
         while (queue.Count > 0)
         {
@@ -296,6 +310,37 @@ public static partial class FrameworkIl
         using var pe = new PEReader(File.OpenRead(path));
         var md = pe.GetMetadataReader();
         return [.. md.AssemblyReferences.Select(h => md.GetString(md.GetAssemblyReference(h).Name))];
+    }
+
+    private static void ScanImplicitIlNeeds(string path, ref bool needsPrincipal, ref bool needsRsaXml)
+    {
+        if (needsPrincipal && needsRsaXml) return;
+        try
+        {
+            using var pe = new PEReader(File.OpenRead(path));
+            var md = pe.GetMetadataReader();
+            foreach (var h in md.MemberReferences)
+            {
+                var name = md.GetString(md.GetMemberReference(h).Name);
+                if (name is "SetPrincipalPolicy" or "get_CurrentPrincipal" or "set_CurrentPrincipal") needsPrincipal = true;
+                else if (name is "FromXmlString" or "ToXmlString") needsRsaXml = true;
+                if (needsPrincipal && needsRsaXml) return;
+            }
+            if (!needsPrincipal)
+            {
+                foreach (var h in md.TypeReferences)
+                {
+                    var t = md.GetTypeReference(h);
+                    if (md.GetString(t.Namespace) == "System.Security.Principal"
+                        && md.GetString(t.Name) is "PrincipalPolicy" or "IPrincipal" or "GenericPrincipal" or "GenericIdentity")
+                    {
+                        needsPrincipal = true;
+                        break;
+                    }
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException) { }
     }
 
     /// <summary>What a query expression calls: it ends with `select` or `group`, and the other clauses are these methods (`from int x in xs` is Cast).</summary>

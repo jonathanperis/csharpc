@@ -167,6 +167,7 @@ namespace CsharpcCoreLib
         /// <summary>csrt_os_random (runtime/strings.c): OS entropy, or the program stops.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void csrt_os_random(void* buffer, nuint count);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool TryFaultAsyncTask(System.Threading.Tasks.Task task, Exception exception);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern IntPtr NewTypedTask<TResult>(int payloadSize);
         /// <summary>Type.IsInstanceOfType: obj's class, a base class or an implemented interface is `type`.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool IsInstanceOfType(Type type, object obj);
         /// <summary>
@@ -314,6 +315,11 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_wait_handle_safe(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_wait_handle_is_alias(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint csrt_wait_handle_identity(object handle);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_console_write_string_raw(string s);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_console_newline_raw();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_console_error_write_string_raw(string s);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern string csrt_console_read_line_raw();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_console_read_raw();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_cts_link(System.Threading.CancellationTokenSource linked, System.Threading.CancellationToken token);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_cts_token(System.Threading.CancellationTokenSource source);
     }

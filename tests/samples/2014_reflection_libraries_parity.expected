@@ -1,0 +1,8 @@
+propAttrs=3
+fieldEnum=Blue
+compatEnum=Blue
+binder=10,42
+enumField=Blue
+damStr=StringDamTarget
+damBaseProps=2
+exprProp=True,True

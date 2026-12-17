@@ -1,0 +1,1 @@
+NativeAOT trims unconstructed classes referenced only by isinst so Type.GetType returns null (JIT keeps all assembly types).

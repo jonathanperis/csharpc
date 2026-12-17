@@ -761,6 +761,7 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef IsInst(LLVMValueRef value, ITypeSymbol target, IOperation at)
     {
         if (TypeMapper.IsNullable(target)) target = TypeMapper.NullableUnderlying(target);
+        _m.NoteTypeTestedClass(target);
         if (SharedHandleOf(SharedHandle.Cast, target) is { } shared) return CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], value, shared);
         if (IsDelegateBase(target)) return _b.Select(IsDelegateObject(value), value, LlvmContext.Null(L.Ptr));
         if (IsVariantDelegate(target, out var d))
@@ -801,6 +802,7 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef CastClass(LLVMValueRef value, ITypeSymbol target, IOperation at)
     {
+        _m.NoteTypeTestedClass(target);
         if (WaitHandleBase(target) is { } eventsOnly)
         {
             var matches = _b.ICmp(LLVMIntPredicate.NE, IsInst(value, target, at), LlvmContext.Null(L.Ptr));
@@ -1097,10 +1099,13 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>Type.GetType(string, ...) or Assembly.GetType(string, ...): a lookup by name.</summary>
-    private static bool IsGetTypeByName(IMethodSymbol target) =>
-        target is { Name: "GetType", Parameters: [{ Type.SpecialType: SpecialType.System_String }, ..] }
-        && (target is { IsStatic: true, ContainingType: { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }
-            || target is { IsStatic: false, ContainingType: { Name: "Assembly", ContainingNamespace: { Name: "Reflection", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } });
+    private bool IsGetTypeByName(IMethodSymbol target)
+    {
+        if (target is not { Name: "GetType", Parameters: [{ Type.SpecialType: SpecialType.System_String }, ..] }) return false;
+        var owner = _m.RealType(target.ContainingType);
+        return (target.IsStatic && owner is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } })
+            || (!target.IsStatic && owner is { Name: "Assembly", ContainingNamespace: { Name: "Reflection", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } });
+    }
 
     private bool _memberInfoDispatch;
 

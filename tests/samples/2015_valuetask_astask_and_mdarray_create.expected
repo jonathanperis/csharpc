@@ -1,0 +1,7 @@
+isTaskInt=True
+vtResult=123
+rank=1 isArr=True base=True direct=v1 expr=v1
+rank=2 isArr=True base=True direct=v2 expr=v2
+rank=3 isArr=True base=True direct=v3 expr=v3
+rank=4 isArr=True base=True direct=v4 expr=v4
+rank=5 isArr=True base=True direct=v5 expr=v5

@@ -329,8 +329,19 @@ public sealed partial class ModuleCodeGen
                 }
             }
         }
-        if (propagateAllToBase && type is INamedTypeSymbol { BaseType: { } baseType } && baseType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum))
-            MarkDynamicallyAccessed(TypeSubstitution.IsOpen(baseType) ? baseType.OriginalDefinition : baseType, DamAll);
+        if (type is INamedTypeSymbol { BaseType: { } baseType } && baseType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum))
+        {
+            if (propagateAllToBase)
+                MarkDynamicallyAccessed(TypeSubstitution.IsOpen(baseType) ? baseType.OriginalDefinition : baseType, DamAll);
+            else if (name is null)
+            {
+                // ILLink propagates public member kinds (PublicMethods/Fields/Properties/Events) across base types
+                // so base.GetProperties(DeclaredOnly) (TypeDescriptor, reflection walkers) sees inherited public members.
+                var inheritedPublic = kinds & (DamPublicMethods | DamPublicFields | DamPublicProperties | DamPublicEvents);
+                if (inheritedPublic != 0)
+                    MarkDynamicallyAccessed(TypeSubstitution.IsOpen(baseType) ? baseType.OriginalDefinition : baseType, inheritedPublic);
+            }
+        }
         if (!TypeSubstitution.IsOpen(type)) NoteReflectionVisibleType(type);
         if ((kinds & DamFields) != 0) NoteFieldsReflected(type);
         var previous = _damMarks.GetValueOrDefault(type);
@@ -411,25 +422,40 @@ public sealed partial class ModuleCodeGen
     /// T's members; two open-generic typeof arguments, one of them annotated, register an implementation
     /// for a service (DI's ServiceDescriptor(typeof(IOptions&lt;&gt;), typeof(OptionsManager&lt;&gt;))).
     /// </summary>
-    internal void NoteDynamicallyAccessedArguments(IMethodSymbol method, Func<int, ITypeSymbol?> typeofArgument)
+    internal void NoteDynamicallyAccessedArguments(IMethodSymbol method, Func<int, ITypeSymbol?> typeofArgument, Func<int, string?>? stringArgument = null)
     {
         INamedTypeSymbol? openArgument = null;
         (INamedTypeSymbol Type, int Kinds)? openAnnotated = null;
         for (var i = 0; i < method.Parameters.Length; i++)
         {
-            if (typeofArgument(i) is not { } type) continue;
-            var kinds = DamKindsOf(method.OriginalDefinition.Parameters[i].GetAttributes());
+            var param = method.OriginalDefinition.Parameters[i];
+            var kinds = DamKindsOf(param.GetAttributes());
             // A property's [DynamicallyAccessedMembers] covers its setter's value, as ILLink applies it
             // (`info.BoxType = typeof(Box)`, later Activator.CreateInstance(info.BoxType)).
             if (kinds == 0 && i == method.Parameters.Length - 1
                 && method.OriginalDefinition is { MethodKind: MethodKind.PropertySet, AssociatedSymbol: IPropertySymbol property })
                 kinds = DamKindsOf(property.GetAttributes());
-            if (type is INamedTypeSymbol { IsGenericType: true } open && (open.IsUnboundGenericType || open.IsDefinition))
+            if (typeofArgument(i) is { } type)
             {
-                if (kinds != 0 && openAnnotated is null) openAnnotated = (open.OriginalDefinition, kinds);
-                else openArgument ??= open.OriginalDefinition;
+                if (type is INamedTypeSymbol { IsGenericType: true } open && (open.IsUnboundGenericType || open.IsDefinition))
+                {
+                    if (kinds != 0 && openAnnotated is null) openAnnotated = (open.OriginalDefinition, kinds);
+                    else openArgument ??= open.OriginalDefinition;
+                }
+                if (kinds != 0) MarkDynamicallyAccessed(type, kinds);
             }
-            if (kinds != 0) MarkDynamicallyAccessed(type, kinds);
+            else if (kinds != 0 && stringArgument is not null && IsDamStringLocation(param.Type) && stringArgument(i) is { Length: > 0 } typeName)
+            {
+                if (ResolveDamTypeName(typeName) is { } named)
+                {
+                    MarkDynamicallyAccessed(named, kinds);
+                    if (!TypeSubstitution.IsOpen(named) && !IsCanonDependent(named))
+                    {
+                        try { TypeMethodTable(named, null!); }
+                        catch (CompileError) { }
+                    }
+                }
+            }
         }
         if (openArgument is { } service && openAnnotated is { } implementation && service.Arity == implementation.Type.Arity
             && !SymbolEqualityComparer.Default.Equals(service, implementation.Type))
@@ -441,6 +467,31 @@ public sealed partial class ModuleCodeGen
                 _closedServicesScanned = 0; // rescan the services seen so far for this new pair
             }
         }
+    }
+
+    internal INamedTypeSymbol? ResolveDamTypeName(string typeName)
+    {
+        var comma = typeName.IndexOf(',');
+        var metadataName = (comma >= 0 ? typeName[..comma] : typeName).Trim();
+        if (metadataName.Length == 0 || metadataName.IndexOfAny(['[', '*', '&']) >= 0) return null;
+        if (comma >= 0)
+        {
+            var rest = typeName[(comma + 1)..];
+            var nextComma = rest.IndexOf(',');
+            var asmName = (nextComma >= 0 ? rest[..nextComma] : rest).Trim();
+            if (asmName.Length > 0)
+            {
+                if (MainIl is not null && string.Equals(MainIl.Symbol.Identity.Name, asmName, StringComparison.OrdinalIgnoreCase)
+                    && MainIl.Symbol.GetTypeByMetadataName(metadataName) is { } inMain)
+                    return inMain;
+                foreach (var reference in Compilation.References)
+                    if (Compilation.GetAssemblyOrModuleSymbol(reference) is IAssemblySymbol asm
+                        && string.Equals(asm.Identity.Name, asmName, StringComparison.OrdinalIgnoreCase)
+                        && asm.GetTypeByMetadataName(metadataName) is { } inRef)
+                        return inRef;
+            }
+        }
+        return MainIl?.Symbol.GetTypeByMetadataName(metadataName) ?? Compilation.GetTypeByMetadataName(metadataName);
     }
 
     /// <summary>
@@ -651,6 +702,7 @@ public sealed partial class ModuleCodeGen
                 if (attrClass.GetAttributes().Any(x => x.AttributeClass is { Name: "EmbeddedAttribute" } e && e.ContainingNamespace?.ToDisplayString() == "Microsoft.CodeAnalysis"))
                     continue;
                 var prev = _typeMts.Count;
+                NoteLookupVisibleClass(attrClass);
                 MetadataMethodTable(attrClass);
                 if (_typeMts.Count > prev) any = true;
             }
@@ -1100,7 +1152,26 @@ public sealed partial class ModuleCodeGen
             }
             if (!isNewDef && !hasNewTypes) continue;
             if (!_hasMakeGenericMethod || !ShouldRunBlindMethodClosure(def)) continue;
-            if (def.ContainingType is null || !IsProgramType(def.ContainingType)) continue;
+            if (def.ContainingType is null) continue;
+            var isProgramOwner = IsProgramType(def.ContainingType);
+            if (!isProgramOwner)
+            {
+                // Framework generic methods explicitly targeted by MakeGenericMethod with unknown runtime types
+                // (e.g. FastInvokerBuilder.Make<T>, CreateGetterInternal/CreateSetterInternal<DeclaringType, PropertyType>):
+                // bound arity-1 to program/reflected types, and arity-2 to (owner, memberType) pairs (no N*N cross-product).
+                if (!HasUnknownArgMakeGenericMethod(def)) continue;
+                if (arity == 1)
+                {
+                    foreach (var cand in CollectProgramReflectedOwners())
+                        TryAdd(def, [cand], speculative: true);
+                }
+                else if (arity == 2)
+                {
+                    foreach (var (ownerType, memberType) in CollectOwnerMemberTypePairs())
+                        TryAdd(def, [ownerType, memberType], speculative: true);
+                }
+                continue;
+            }
 
             if (arity == 1)
             {
@@ -1621,6 +1692,13 @@ public sealed partial class ModuleCodeGen
                 }
                 entry.Listed.Add(m);
                 entry.Methods.Add(record);
+                if (name is not null && m.MethodKind is MethodKind.PropertyGet or MethodKind.PropertySet
+                    && m.AssociatedSymbol is IPropertySymbol accessorProp && accessorProp.ContainingType is { } propOwner)
+                {
+                    var propPublic = accessorProp.GetMethod?.DeclaredAccessibility == Accessibility.Public
+                        || accessorProp.SetMethod?.DeclaredAccessibility == Accessibility.Public;
+                    MarkDynamicallyAccessed(propOwner, propPublic ? DamPublicProperties : DamNonPublicProperties, accessorProp.MetadataName);
+                }
             }
         }
     }
@@ -1654,6 +1732,15 @@ public sealed partial class ModuleCodeGen
                 entry.Properties.Add(new PropertyRecordData(p, CString(p.MetadataName), MetadataMethodTable(DynamicErasure.Erase(p.Type, Compilation)),
                     p.GetMethod is { } getter ? MethodRecord(getter, invoker: true) : null,
                     p.SetMethod is { } setter ? MethodRecord(setter, invoker: true) : null, Attributes(attributes), flags));
+                var overriddenProp = p.OverriddenProperty
+                    ?? (p.GetMethod?.OverriddenMethod?.AssociatedSymbol as IPropertySymbol)
+                    ?? (p.SetMethod?.OverriddenMethod?.AssociatedSymbol as IPropertySymbol);
+                if (overriddenProp is { ContainingType: { } baseOwner } && !SymbolEqualityComparer.Default.Equals(baseOwner, t))
+                {
+                    var basePublic = overriddenProp.GetMethod?.DeclaredAccessibility == Accessibility.Public
+                        || overriddenProp.SetMethod?.DeclaredAccessibility == Accessibility.Public;
+                    MarkDynamicallyAccessed(baseOwner, basePublic ? DamPublicProperties : DamNonPublicProperties, overriddenProp.MetadataName);
+                }
             }
         }
     }

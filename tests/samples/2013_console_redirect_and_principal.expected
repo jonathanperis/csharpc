@@ -1,0 +1,6 @@
+out=hello 42
+err=err:ok
+in=line1|line2
+str=abc
+principal=True,False,True
+custom=alice,True

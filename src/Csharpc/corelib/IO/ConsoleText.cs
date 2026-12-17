@@ -34,26 +34,25 @@ namespace CsharpcCoreLib
     {
         [DllImport("__Internal")] private static extern void csrt_console_flush();
         public override Encoding Encoding => new UTF8Encoding(false);
-        public override void Write(char value) => Console.Write(value);
-        public override void Write(string value) => Console.Write(value);
-        public override void WriteLine(string value) => Console.WriteLine(value);
-        public override void WriteLine() => Console.WriteLine();
+        public override void Write(char value) { CoreIntrinsics.csrt_console_write_string_raw(new string(value, 1)); csrt_console_flush(); }
+        public override void Write(string value) { if (value != null) CoreIntrinsics.csrt_console_write_string_raw(value); csrt_console_flush(); }
+        public override void WriteLine(string value) { if (value != null) CoreIntrinsics.csrt_console_write_string_raw(value); CoreIntrinsics.csrt_console_newline_raw(); }
+        public override void WriteLine() => CoreIntrinsics.csrt_console_newline_raw();
         // Each call is one autoflushed write, as .NET's console writer makes it (TextWriter's defaults would
         // write, and flush, one character at a time).
-        public override void Write(char[] buffer, int index, int count) => Console.Write(new string(buffer, index, count));
-        public override void Write(ReadOnlySpan<char> buffer) => Console.Write(new string(buffer));
-        public override void WriteLine(ReadOnlySpan<char> buffer) => Console.WriteLine(new string(buffer));
-        public override void WriteLine(char[] buffer, int index, int count) => Console.WriteLine(new string(buffer, index, count));
+        public override void Write(char[] buffer, int index, int count) => Write(new string(buffer, index, count));
+        public override void Write(ReadOnlySpan<char> buffer) => Write(new string(buffer));
+        public override void WriteLine(ReadOnlySpan<char> buffer) => WriteLine(new string(buffer));
+        public override void WriteLine(char[] buffer, int index, int count) => WriteLine(new string(buffer, index, count));
         public override void Flush() => csrt_console_flush();
     }
 
     internal sealed class ConsoleErrorWriter : TextWriter
     {
-        [DllImport("__Internal")] private static extern void csrt_console_error_write_utf8(string text);
         public override Encoding Encoding => new UTF8Encoding(false);
-        public override void Write(char value) => csrt_console_error_write_utf8(new string(value, 1));
-        public override void Write(string value) { if (value != null) csrt_console_error_write_utf8(value); }
-        public override void WriteLine(string value) => csrt_console_error_write_utf8((value ?? "") + Environment.NewLine);
+        public override void Write(char value) => CoreIntrinsics.csrt_console_error_write_string_raw(new string(value, 1));
+        public override void Write(string value) { if (value != null) CoreIntrinsics.csrt_console_error_write_string_raw(value); }
+        public override void WriteLine(string value) => CoreIntrinsics.csrt_console_error_write_string_raw((value ?? "") + Environment.NewLine);
     }
 
     internal sealed class ConsoleInReader : TextReader
@@ -64,16 +63,16 @@ namespace CsharpcCoreLib
         public override int Read()
         {
             if (_peeked != -2) { int p = _peeked; _peeked = -2; return p; }
-            return Console.Read();
+            return CoreIntrinsics.csrt_console_read_raw();
         }
 
         public override int Peek()
         {
-            if (_peeked == -2) _peeked = Console.Read();
+            if (_peeked == -2) _peeked = CoreIntrinsics.csrt_console_read_raw();
             return _peeked;
         }
 
-        public override string ReadLine() => _peeked == -2 ? Console.ReadLine() : base.ReadLine();
+        public override string ReadLine() => _peeked == -2 ? CoreIntrinsics.csrt_console_read_line_raw() : base.ReadLine();
 
         public override unsafe string ReadToEnd()
         {
@@ -85,14 +84,76 @@ namespace CsharpcCoreLib
     }
 
     [ShadowMembers("System.Console")]
-    internal static class ConsoleExtras
+    internal static unsafe class ConsoleExtras
     {
-        private static TextWriter s_out, s_error;
-        private static TextReader s_in;
+        [DllImport("__Internal")] private static extern void csrt_console_set_out_hook(delegate* unmanaged<byte*, nuint, void> hook);
+        [DllImport("__Internal")] private static extern void csrt_console_set_err_hook(delegate* unmanaged<byte*, nuint, void> hook);
+        [DllImport("__Internal")] private static extern void csrt_console_set_in_hooks(delegate* unmanaged<nint> readLine, delegate* unmanaged<int> readChar);
 
-        public static TextWriter Out => s_out ??= (TextWriter)(object)new ConsoleOutWriter();
-        public static TextWriter Error => s_error ??= (TextWriter)(object)new ConsoleErrorWriter();
-        public static TextReader In => s_in ??= (TextReader)(object)new ConsoleInReader();
+        private static TextWriter s_out, s_error, s_defaultOut, s_defaultError;
+        private static TextReader s_in, s_defaultIn;
+
+        [UnmanagedCallersOnly]
+        private static void RedirectOut(byte* data, nuint length)
+        {
+            TextWriter w = s_out;
+            if (w != null && length > 0) w.Write(Encoding.UTF8.GetString(data, (int)length));
+        }
+
+        [UnmanagedCallersOnly]
+        private static void RedirectErr(byte* data, nuint length)
+        {
+            TextWriter w = s_error;
+            if (w != null && length > 0) w.Write(Encoding.UTF8.GetString(data, (int)length));
+        }
+
+        [UnmanagedCallersOnly]
+        private static nint RedirectReadLine()
+        {
+            TextReader r = s_in;
+            string line = r?.ReadLine();
+            return line == null ? 0 : CoreIntrinsics.ObjectToPointer(line);
+        }
+
+        [UnmanagedCallersOnly]
+        private static int RedirectReadChar()
+        {
+            TextReader r = s_in;
+            return r == null ? -1 : r.Read();
+        }
+
+        private static TextWriter DefaultOut => s_defaultOut ??= TextWriter.Synchronized((TextWriter)(object)new ConsoleOutWriter());
+        private static TextWriter DefaultError => s_defaultError ??= TextWriter.Synchronized((TextWriter)(object)new ConsoleErrorWriter());
+        private static TextReader DefaultIn => s_defaultIn ??= TextReader.Synchronized((TextReader)(object)new ConsoleInReader());
+
+        public static TextWriter Out => s_out ??= DefaultOut;
+        public static TextWriter Error => s_error ??= DefaultError;
+        public static TextReader In => s_in ??= DefaultIn;
+
+        public static void SetOut(TextWriter newOut)
+        {
+            ArgumentNullException.ThrowIfNull(newOut);
+            bool isDefault = newOut is ConsoleOutWriter || (s_defaultOut != null && ReferenceEquals(newOut, s_defaultOut));
+            s_out = isDefault ? DefaultOut : TextWriter.Synchronized(newOut);
+            csrt_console_set_out_hook(isDefault ? null : &RedirectOut);
+        }
+
+        public static void SetError(TextWriter newError)
+        {
+            ArgumentNullException.ThrowIfNull(newError);
+            bool isDefault = newError is ConsoleErrorWriter || (s_defaultError != null && ReferenceEquals(newError, s_defaultError));
+            s_error = isDefault ? DefaultError : TextWriter.Synchronized(newError);
+            csrt_console_set_err_hook(isDefault ? null : &RedirectErr);
+        }
+
+        public static void SetIn(TextReader newIn)
+        {
+            ArgumentNullException.ThrowIfNull(newIn);
+            bool isDefault = newIn is ConsoleInReader || (s_defaultIn != null && ReferenceEquals(newIn, s_defaultIn));
+            s_in = isDefault ? DefaultIn : TextReader.Synchronized(newIn);
+            if (isDefault) csrt_console_set_in_hooks(null, null);
+            else csrt_console_set_in_hooks(&RedirectReadLine, &RedirectReadChar);
+        }
         public static Stream OpenStandardOutput() => new FileStream("/dev/stdout", FileMode.Append, FileAccess.Write);
         public static Stream OpenStandardInput() => new FileStream("/dev/stdin", FileMode.Open, FileAccess.Read);
 

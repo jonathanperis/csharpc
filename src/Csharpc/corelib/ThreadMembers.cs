@@ -10,6 +10,13 @@ namespace CsharpcCoreLib
     [ShadowMembers("System.Threading.Thread")]
     internal static class ThreadMembers
     {
+        private static readonly System.Threading.AsyncLocal<System.Security.Principal.IPrincipal> s_currentPrincipal = new System.Threading.AsyncLocal<System.Security.Principal.IPrincipal>();
+
+        public static System.Security.Principal.IPrincipal CurrentPrincipal
+        {
+            get => s_currentPrincipal.Value ?? AppDomainImpl.CurrentDomain.GetThreadPrincipal();
+            set => s_currentPrincipal.Value = value;
+        }
         /// <summary>
         /// Thread.OptimalMaxSpinWaitsPerSpinIteration (internal upstream; the framework's SpinWait reads it): the most iterations
         /// of Thread.SpinWait one SpinOnce spins. 8, NativeAOT's constant (Thread.NativeAot.cs); an iteration is a normalized yield

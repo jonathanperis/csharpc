@@ -541,6 +541,133 @@ public sealed partial class ModuleCodeGen
     internal bool ShouldRunBlindMethodClosure(IMethodSymbol def) =>
         _unknownArgGenericMethodDefs.Contains(def);
 
+    internal bool HasUnknownArgMakeGenericMethod(IMethodSymbol def) =>
+        _unknownArgGenericMethodDefs.Contains(def);
+
+    private bool IsEligibleFrameworkMakeGenericArg(ITypeSymbol real)
+    {
+        if (!IsEligibleMakeGenericArg(real) || IsCompilerInternalType(real) || !IsSpeculativeGenericCandidate(real)) return false;
+        if (real is INamedTypeSymbol named)
+        {
+            for (INamedTypeSymbol? cur = named; cur is not null; cur = cur.ContainingType)
+            {
+                if (!cur.IsAnonymousType && !cur.IsFileLocal && cur.MetadataName.StartsWith("<", StringComparison.Ordinal)) return false;
+                if (cur.IsValueType && cur.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices") return false;
+            }
+        }
+        return true;
+    }
+
+    private List<INamedTypeSymbol> CollectProgramReflectedOwners()
+    {
+        var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        var list = new List<INamedTypeSymbol>();
+        void Add(ITypeSymbol raw)
+        {
+            if (RealType(raw) is not INamedTypeSymbol named) return;
+            if (!IsProgramType(named) || !IsEligibleFrameworkMakeGenericArg(named)) return;
+            if (seen.Add(named)) list.Add(named);
+        }
+        foreach (var t in _programTypeOfOrder) Add(t);
+        foreach (var t in _reflectionRootOrder) Add(t);
+        foreach (var t in _programInstantiated) Add(t);
+        foreach (var t in _reflectionVisibleOrder) Add(t);
+        return list;
+    }
+
+    private List<(ITypeSymbol Owner, ITypeSymbol MemberType)> CollectOwnerMemberTypePairs()
+    {
+        var owners = CollectProgramReflectedOwners();
+        var seen = new HashSet<(ITypeSymbol, ITypeSymbol)>(new TypePairComparer());
+        var pairs = new List<(ITypeSymbol, ITypeSymbol)>();
+        foreach (var owner in owners)
+        {
+            for (INamedTypeSymbol? cur = owner; cur is not null && cur.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum); cur = cur.BaseType)
+            {
+                foreach (var member in cur.GetMembers())
+                {
+                    ITypeSymbol? memberType = member switch
+                    {
+                        IPropertySymbol { IsIndexer: false } p => p.Type,
+                        IFieldSymbol { IsImplicitlyDeclared: false, DeclaredAccessibility: Accessibility.Public } f => f.Type,
+                        _ => null,
+                    };
+                    if (memberType is null) continue;
+                    var realMember = RealType(memberType);
+                    if (!IsEligibleFrameworkMakeGenericArg(realMember)) continue;
+                    if (seen.Add((owner, realMember))) pairs.Add((owner, realMember));
+                }
+            }
+        }
+        return pairs;
+    }
+
+    private List<ITypeSymbol> CollectProgramReflectedAndElementTypes()
+    {
+        var seen = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        var list = new List<ITypeSymbol>();
+        void Add(ITypeSymbol raw)
+        {
+            var real = RealType(raw);
+            if (!IsEligibleFrameworkMakeGenericArg(real)) return;
+            if (seen.Add(real)) list.Add(real);
+        }
+        foreach (var owner in CollectProgramReflectedOwners())
+        {
+            Add(owner);
+            for (INamedTypeSymbol? cur = owner; cur is not null && cur.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum); cur = cur.BaseType)
+            {
+                foreach (var member in cur.GetMembers())
+                {
+                    ITypeSymbol? memberType = member switch
+                    {
+                        IPropertySymbol { IsIndexer: false } p => p.Type,
+                        IFieldSymbol { IsImplicitlyDeclared: false, DeclaredAccessibility: Accessibility.Public } f => f.Type,
+                        _ => null,
+                    };
+                    if (memberType is null) continue;
+                    var realMember = RealType(memberType);
+                    Add(realMember);
+                    if (realMember is IArrayTypeSymbol arr) Add(arr.ElementType);
+                    else if (realMember is INamedTypeSymbol { IsGenericType: true } gen)
+                        foreach (var arg in gen.TypeArguments) Add(arg);
+                }
+            }
+        }
+        return list;
+    }
+
+    private bool TryInstantiateFrameworkMakeGeneric(
+        MakeGenericTypeSite site,
+        INamedTypeSymbol def,
+        ImmutableArray<ITypeParameterSymbol> typeParams,
+        ITypeSymbol[] rawArgs)
+    {
+        var args = ImmutableArray.Create(rawArgs);
+        if (args.Any(a => !IsEligibleFrameworkMakeGenericArg(RealType(a)) || IsCanonDependent(a))) return false;
+        if (!SatisfiesConstraints(typeParams, args)) return false;
+        try
+        {
+            var closed = ConstructNestedGeneric(def, args);
+            if (closed is null) return false;
+            if (site.ResultSet.Add(closed))
+            {
+                site.Results.Add(closed);
+                _makeGenericFlowDirty = true;
+            }
+            return InstantiateMakeGenericTarget(def, args, closed, constructible: true);
+        }
+        catch (CompileError) { return false; }
+    }
+
+    private sealed class TypePairComparer : IEqualityComparer<(ITypeSymbol, ITypeSymbol)>
+    {
+        public bool Equals((ITypeSymbol, ITypeSymbol) x, (ITypeSymbol, ITypeSymbol) y) =>
+            SymbolEqualityComparer.Default.Equals(x.Item1, y.Item1) && SymbolEqualityComparer.Default.Equals(x.Item2, y.Item2);
+        public int GetHashCode((ITypeSymbol, ITypeSymbol) obj) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Item1), SymbolEqualityComparer.Default.GetHashCode(obj.Item2));
+    }
+
     /// <summary>
     /// Walks recorded Type-value sources for a method (return, parameter, or local), resolving across
     /// shared-generics canonicalization and exact instantiations.
@@ -998,7 +1125,29 @@ public sealed partial class ModuleCodeGen
 
                 foreach (var def in defs)
                 {
-                    if (!IsProgramType(def) && !IsProgramOrPackageType(def) && !IsRdXmlTemplateDefinition(def)) continue;
+                    var isProgramOrRdXml = IsProgramType(def) || IsProgramOrPackageType(def) || IsRdXmlTemplateDefinition(def);
+                    if (!isProgramOrRdXml)
+                    {
+                        // Framework helper generics directly named at a lowered MakeGenericType site (e.g. DiagnosticSource's
+                        // RefTypedFetchProperty<TObject, TProperty> / EnumeratePropertyFetch<ElementType>): instantiate over
+                        // bounded (owner, memberType) pairs for arity 2 or owner/member-element types for arity 1.
+                        // Skip System.Text.Json's specialized converter generics (e.g. FSharpValueOptionConverter<,>), which
+                        // have their own JSON reflection pipeline and would otherwise explode across every (owner, member) pair.
+                        if (recUnknown || def.ContainingAssembly?.Name == "System.Text.Json") continue;
+                        var fwParams = ChainTypeParameters(def);
+                        var fwArity = fwParams.Length;
+                        if (fwArity == 1)
+                        {
+                            foreach (var cand in CollectProgramReflectedAndElementTypes())
+                                any |= TryInstantiateFrameworkMakeGeneric(site, def, fwParams, [cand]);
+                        }
+                        else if (fwArity == 2)
+                        {
+                            foreach (var (ownerType, memberType) in CollectOwnerMemberTypePairs())
+                                any |= TryInstantiateFrameworkMakeGeneric(site, def, fwParams, [ownerType, memberType]);
+                        }
+                        continue;
+                    }
                     foreach (var (qKinds, qName) in site.MemberQueries)
                         MarkDynamicallyAccessed(def, qKinds, qName, describeOpen: true);
 

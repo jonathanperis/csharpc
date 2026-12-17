@@ -47,20 +47,25 @@ public sealed partial class FunctionCodeGen
         }
 
         var hasTypeofArg = false;
+        var hasStringArg = false;
         for (var i = 0; i < args.Length; i++)
-            if (args[i] is { Kind: IlKind.Ref, Symbol: ITypeSymbol } or { Kind: IlKind.Ref, FromLocal: not null } or { Kind: IlKind.Ref, CandidateTypes: not null })
-            {
-                hasTypeofArg = true;
-                break;
-            }
-        if (hasTypeofArg)
         {
-            // An argument is a typeof(X) or a local assigned one; one round per position of the longest list.
-            var known = args.Select(IlKnownTypeofValues).ToArray();
-            for (var round = 0; round < known.Max(k => k.Count); round++)
+            if (args[i] is { Kind: IlKind.Ref, Symbol: ITypeSymbol } or { Kind: IlKind.Ref, FromLocal: not null } or { Kind: IlKind.Ref, CandidateTypes: not null })
+                hasTypeofArg = true;
+            else if (args[i].Constant is string)
+                hasStringArg = true;
+        }
+        if (hasTypeofArg || hasStringArg)
+        {
+            // An argument is a typeof(X) or a local assigned one, or a constant string for a DAM-annotated string parameter.
+            var known = hasTypeofArg ? args.Select(IlKnownTypeofValues).ToArray() : null;
+            var rounds = Math.Max(hasStringArg ? 1 : 0, known is not null && known.Length > 0 ? known.Max(k => k.Count) : 0);
+            for (var round = 0; round < rounds; round++)
             {
                 var current = round;
-                _m.NoteDynamicallyAccessedArguments(S(method), i => known[i] is { Count: > 0 } values ? S(values[Math.Min(current, values.Count - 1)]) : null);
+                _m.NoteDynamicallyAccessedArguments(S(method),
+                    i => known is not null && i < known.Length && known[i] is { Count: > 0 } values ? S(values[Math.Min(current, values.Count - 1)]) : null,
+                    hasStringArg ? i => i < args.Length ? args[i].Constant as string : null : null);
             }
         }
         IlCheckExceptionText(method, receiver, args);
@@ -798,7 +803,18 @@ public sealed partial class FunctionCodeGen
             // (ModuleCodeGen.MemberRecords.cs). The RuntimeTypeHandle overloads name the declaring generic
             // instantiation, which substitution has already applied.
             case ("System.Reflection.MethodBase", "GetMethodFromHandle") when args is [{ Kind: IlKind.Token, Symbol: IMethodSymbol tokenMethod }, ..]:
-                return new IlEntry(IlKind.Ref, EmitMethodRecordBase(Substitution.Apply(tokenMethod)), method.ReturnType) { NonNull = true };
+            {
+                var subTokenMethod = Substitution.Apply(tokenMethod);
+                if (subTokenMethod.MethodKind is MethodKind.PropertyGet or MethodKind.PropertySet
+                    && subTokenMethod.AssociatedSymbol is IPropertySymbol tokenProp && tokenProp.ContainingType is { } tokenPropOwner
+                    && !TypeSubstitution.IsOpen(tokenPropOwner) && !_m.IsCanonDependent(tokenPropOwner))
+                {
+                    var propPublic = tokenProp.GetMethod?.DeclaredAccessibility == Accessibility.Public
+                        || tokenProp.SetMethod?.DeclaredAccessibility == Accessibility.Public;
+                    _m.MarkDynamicallyAccessed(tokenPropOwner, propPublic ? ModuleCodeGen.DamPublicProperties : ModuleCodeGen.DamNonPublicProperties, tokenProp.MetadataName);
+                }
+                return new IlEntry(IlKind.Ref, EmitMethodRecordBase(subTokenMethod), method.ReturnType) { NonNull = true };
+            }
             case ("System.Reflection.FieldInfo", "GetFieldFromHandle") when args is [{ Kind: IlKind.Token, Symbol: IFieldSymbol tokenField }, ..]:
             {
                 var field = Substitution.Apply(tokenField);

@@ -36,9 +36,98 @@ namespace CsharpcCoreLib
         private static NotSupportedException NotSupported(string method) =>
             new NotSupportedException("Type.DefaultBinder." + method + " is not supported by csharpc yet.");
         public override FieldInfo BindToField(BindingFlags bindingAttr, FieldInfo[] match, object value, CultureInfo culture) => throw NotSupported(nameof(BindToField));
-        public override MethodBase BindToMethod(BindingFlags bindingAttr, MethodBase[] match, ref object[] args, ParameterModifier[] modifiers, CultureInfo culture, string[] names, out object state) => throw NotSupported(nameof(BindToMethod));
+        public override MethodBase BindToMethod(BindingFlags bindingAttr, MethodBase[] match, ref object[] args, ParameterModifier[] modifiers, CultureInfo culture, string[] names, out object state)
+        {
+            if (match == null || match.Length == 0) throw new ArgumentException("Array may not be empty.", "match");
+            if (names != null && names.Length > 0) throw NotSupported("BindToMethod with named arguments");
+            state = null;
+            int argCount = args == null ? 0 : args.Length;
+            MethodBase best = null;
+            int bestScore = int.MinValue;
+            bool ambiguous = false;
+            bool bestNeedsDefaults = false;
+            for (int i = 0; i < match.Length; i++)
+            {
+                MethodBase cand = match[i];
+                if (cand == null) continue;
+                ParameterInfo[] ps = cand.GetParameters();
+                if (ps.Length < argCount) continue;
+                bool ok = true;
+                int score = 0;
+                for (int p = 0; p < argCount; p++)
+                {
+                    object val = args[p];
+                    Type pt = ps[p].ParameterType;
+                    bool isByRef = pt.IsByRef;
+                    Type target = isByRef ? pt.GetElementType() : pt;
+                    if (val == Type.Missing)
+                    {
+                        if (!ps[p].HasDefaultValue) { ok = false; break; }
+                        score += 1;
+                    }
+                    else if (val == null)
+                    {
+                        if (target.IsValueType && Nullable.GetUnderlyingType(target) == null) { ok = false; break; }
+                        score += 2;
+                    }
+                    else if (val.GetType() == target)
+                    {
+                        score += 4;
+                    }
+                    else if (ReflectionRuntime.FitsReflectionArgument(target, isByRef, val))
+                    {
+                        score += 2;
+                    }
+                    else if (!isByRef && !target.IsEnum && ReflectionRuntime.TryWidenPrimitive(target, val, out _))
+                    {
+                        score += 1;
+                    }
+                    else
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok) continue;
+                bool needsDefaults = false;
+                for (int p = argCount; p < ps.Length; p++)
+                {
+                    if (!ps[p].HasDefaultValue) { ok = false; break; }
+                    needsDefaults = true;
+                }
+                if (!ok) continue;
+                if (!needsDefaults) score += 2;
+                if (best == null || score > bestScore)
+                {
+                    best = cand;
+                    bestScore = score;
+                    ambiguous = false;
+                    bestNeedsDefaults = needsDefaults;
+                }
+                else if (score == bestScore)
+                {
+                    ambiguous = true;
+                }
+            }
+            if (best == null) throw new MissingMethodException("Method not found.");
+            if (ambiguous) throw new AmbiguousMatchException("Ambiguous match found.");
+            ParameterInfo[] bestParams = best.GetParameters();
+            if (bestNeedsDefaults || (args == null && bestParams.Length == 0))
+            {
+                object[] filled = bestParams.Length == 0 ? Array.Empty<object>() : new object[bestParams.Length];
+                for (int p = 0; p < argCount; p++)
+                    filled[p] = args[p] == Type.Missing ? bestParams[p].DefaultValue : args[p];
+                for (int p = argCount; p < bestParams.Length; p++)
+                    filled[p] = bestParams[p].DefaultValue;
+                args = filled;
+            }
+            return best;
+        }
         public override object ChangeType(object value, Type type, CultureInfo culture) => throw NotSupported(nameof(ChangeType));
-        public override void ReorderArgumentArray(ref object[] args, object state) => throw NotSupported(nameof(ReorderArgumentArray));
+        public override void ReorderArgumentArray(ref object[] args, object state)
+        {
+            if (state != null) throw NotSupported(nameof(ReorderArgumentArray));
+        }
         public override MethodBase SelectMethod(BindingFlags bindingAttr, MethodBase[] match, Type[] types, ParameterModifier[] modifiers) => throw NotSupported(nameof(SelectMethod));
         public override PropertyInfo SelectProperty(BindingFlags bindingAttr, PropertyInfo[] match, Type returnType, Type[] indexes, ParameterModifier[] modifiers) => throw NotSupported(nameof(SelectProperty));
     }
@@ -741,8 +830,8 @@ namespace CsharpcCoreLib
         {
             if (from == to) return true;
             Type source = ReflectionRuntime.TypeOf(from), destination = ReflectionRuntime.TypeOf(to);
-            // An enum and its underlying type are interchangeable (the CLR compares the types' reduced forms).
-            if (source.IsEnum && destination.IsEnum) return false;
+            // An enum and its underlying type (or another enum with the same underlying type) are interchangeable
+            // (the CLR compares the types' reduced forms, used e.g. by System.Net.HttpListener's CookieExtensions).
             if (source.IsEnum || destination.IsEnum)
                 return source.IsValueType && destination.IsValueType
                     && (source.IsEnum ? Enum.GetUnderlyingType(source) : source) == (destination.IsEnum ? Enum.GetUnderlyingType(destination) : destination);
@@ -1176,11 +1265,35 @@ namespace CsharpcCoreLib
         internal static MethodInfo[] GetMethods(Type type, BindingFlags flags)
         {
             byte* info = InfoOf(type, "methods");
+            bool includeArrayAccessors = type.IsArray && (flags & BindingFlags.Public) != 0 && (flags & BindingFlags.Instance) != 0;
+            bool missingPublicMethods = info == null || (ReflectionRecords.InfoDescribed(info) & 4) == 0;
+            if (includeArrayAccessors && missingPublicMethods)
+            {
+                var synthList = new List<MethodInfo>(3);
+                synthList.Add(GetOrCreateSyntheticArrayAccessor(type, 0));
+                synthList.Add(GetOrCreateSyntheticArrayAccessor(type, 1));
+                synthList.Add(GetOrCreateSyntheticArrayAccessor(type, 2));
+                if ((flags & BindingFlags.DeclaredOnly) == 0)
+                {
+                    try
+                    {
+                        BindingFlags inheritedFlags = flags & ~BindingFlags.DeclaredOnly;
+                        if ((flags & BindingFlags.FlattenHierarchy) == 0) inheritedFlags &= ~BindingFlags.Static;
+                        foreach (var inherited in GetMethods(typeof(Array), inheritedFlags))
+                        {
+                            if (!inherited.IsPrivate) synthList.Add(inherited);
+                        }
+                    }
+                    catch (NotSupportedException) { }
+                }
+                return synthList.ToArray();
+            }
             if (!RequireDescribed(info, type, flags, 4, 8, "methods")) return new MethodInfo[0];
             var list = new List<MethodInfo>();
             byte* records = ReflectionRecords.InfoMethods(info);
             int count = ReflectionRecords.InfoMethodCount(info);
             bool declaredOnly = (flags & BindingFlags.DeclaredOnly) != 0;
+            bool hasGet = false, hasSet = false, hasAddress = false;
             for (int i = 0; i < count; i++)
             {
                 byte* record = records + i * ReflectionRecords.MethodSize;
@@ -1188,7 +1301,21 @@ namespace CsharpcCoreLib
                 if (!Matches(attributes, flags)) continue;
                 bool inherited = ReflectionRecords.MethodDeclaring(record) != CoreIntrinsics.csrt_type_handle(type);
                 if (inherited && (declaredOnly || ((attributes & MethodAttributes.Static) != 0 && (flags & BindingFlags.FlattenHierarchy) == 0))) continue;
-                list.Add((MethodInfo)Member(record, false));
+                MethodInfo m = (MethodInfo)Member(record, false);
+                if (includeArrayAccessors && !inherited)
+                {
+                    // Always return the same cached synthetic array accessor as GetMethod/TryGetSyntheticArrayAccessor.
+                    if (m.Name == "Get") { m = GetOrCreateSyntheticArrayAccessor(type, 0); hasGet = true; }
+                    else if (m.Name == "Set") { m = GetOrCreateSyntheticArrayAccessor(type, 1); hasSet = true; }
+                    else if (m.Name == "Address") { m = GetOrCreateSyntheticArrayAccessor(type, 2); hasAddress = true; }
+                }
+                list.Add(m);
+            }
+            if (includeArrayAccessors)
+            {
+                if (!hasGet) list.Add(GetOrCreateSyntheticArrayAccessor(type, 0));
+                if (!hasSet) list.Add(GetOrCreateSyntheticArrayAccessor(type, 1));
+                if (!hasAddress) list.Add(GetOrCreateSyntheticArrayAccessor(type, 2));
             }
             return list.ToArray();
         }
@@ -1234,9 +1361,118 @@ namespace CsharpcCoreLib
             return true;
         }
 
+        private sealed class ArrayAccessorParameterInfo : ParameterInfo
+        {
+            internal ArrayAccessorParameterInfo(MemberInfo member, int position, string name, Type parameterType)
+            {
+                MemberImpl = member;
+                PositionImpl = position;
+                NameImpl = name;
+                ClassImpl = parameterType;
+                AttrsImpl = ParameterAttributes.None;
+            }
+            public override bool HasDefaultValue => false;
+            public override object DefaultValue => DBNull.Value;
+            public override object RawDefaultValue => DBNull.Value;
+            public override IList<CustomAttributeData> GetCustomAttributesData() => Array.Empty<CustomAttributeData>();
+        }
+
+        private sealed class ArrayAccessorMethodInfo : MethodInfo
+        {
+            private readonly Type _arrayType;
+            private readonly int _kind; // 0=Get, 1=Set, 2=Address
+            private readonly int _rank;
+            private readonly ParameterInfo[] _parameters;
+            private readonly ParameterInfo _returnParameter;
+
+            internal ArrayAccessorMethodInfo(Type arrayType, int kind)
+            {
+                _arrayType = arrayType;
+                _kind = kind;
+                _rank = arrayType.GetArrayRank();
+                Type elem = arrayType.GetElementType();
+                int count = kind == 1 ? _rank + 1 : _rank;
+                _parameters = new ParameterInfo[count];
+                for (int i = 0; i < _rank; i++)
+                    _parameters[i] = new ArrayAccessorParameterInfo(this, i, _rank == 1 ? "index" : "index" + i, typeof(int));
+                if (kind == 1)
+                    _parameters[_rank] = new ArrayAccessorParameterInfo(this, _rank, "value", elem);
+                Type ret = kind == 0 ? elem : kind == 1 ? typeof(void) : elem.MakeByRefType();
+                _returnParameter = new ArrayAccessorParameterInfo(this, -1, null, ret);
+            }
+
+            internal ParameterInfo[] ParametersNoCopy => _parameters;
+            public override string Name => _kind == 0 ? "Get" : _kind == 1 ? "Set" : "Address";
+            public override Type DeclaringType => _arrayType;
+            public override Type ReflectedType => _arrayType;
+            public override MethodAttributes Attributes => MethodAttributes.Public | MethodAttributes.HideBySig;
+            public override MethodImplAttributes GetMethodImplementationFlags() => MethodImplAttributes.Runtime;
+            public override CallingConventions CallingConvention => CallingConventions.HasThis;
+            public override Type ReturnType => _returnParameter.ParameterType;
+            public override ParameterInfo ReturnParameter => _returnParameter;
+            public override ICustomAttributeProvider ReturnTypeCustomAttributes => _returnParameter;
+            public override ParameterInfo[] GetParameters() => (ParameterInfo[])_parameters.Clone();
+            public override MethodInfo GetBaseDefinition() => this;
+            public override RuntimeMethodHandle MethodHandle => default;
+            public override bool IsDefined(Type attributeType, bool inherit) { ArgumentNullException.ThrowIfNull(attributeType); return false; }
+            public override object[] GetCustomAttributes(bool inherit) => Array.Empty<object>();
+            public override object[] GetCustomAttributes(Type attributeType, bool inherit) { ArgumentNullException.ThrowIfNull(attributeType); return Array.Empty<object>(); }
+            public override IList<CustomAttributeData> GetCustomAttributesData() => Array.Empty<CustomAttributeData>();
+
+            public override object Invoke(object obj, BindingFlags invokeAttr, Binder binder, object[] parameters, CultureInfo culture)
+            {
+                if (obj == null) throw new TargetException("Non-static method requires a target.");
+                if (!_arrayType.IsInstanceOfType(obj)) throw new TargetException("Object type " + _arrayType + " does not match target type " + obj.GetType() + ".");
+                int count = parameters == null ? 0 : parameters.Length;
+                if (count != _parameters.Length) throw new TargetParameterCountException("Parameter count mismatch.");
+                if (_kind == 2) throw new NotSupportedException("Invoking 'Address' through reflection is not supported by csharpc yet.");
+                Array arr = (Array)obj;
+                int[] indices = new int[_rank];
+                for (int i = 0; i < _rank; i++)
+                {
+                    if (!(parameters[i] is int idx))
+                        throw new ArgumentException("Object of type '" + (parameters[i]?.GetType().ToString() ?? "null") + "' cannot be converted to type 'System.Int32'.");
+                    indices[i] = idx;
+                }
+                if (_kind == 0) return _rank == 1 ? arr.GetValue(indices[0]) : arr.GetValue(indices);
+                if (_rank == 1) arr.SetValue(parameters[_rank], indices[0]);
+                else arr.SetValue(parameters[_rank], indices);
+                return null;
+            }
+        }
+
+        private static Dictionary<(Type, int), MethodInfo> s_arrayAccessors;
+
+        private static MethodInfo GetOrCreateSyntheticArrayAccessor(Type type, int kind)
+        {
+            var cache = s_arrayAccessors ??= new Dictionary<(Type, int), MethodInfo>();
+            lock (cache)
+            {
+                if (!cache.TryGetValue((type, kind), out var method))
+                    cache[(type, kind)] = method = new ArrayAccessorMethodInfo(type, kind);
+                return method;
+            }
+        }
+
+        private static MethodInfo TryGetSyntheticArrayAccessor(Type type, string name, BindingFlags flags, Type[] types)
+        {
+            if (!type.IsArray) return null;
+            if ((flags & BindingFlags.Public) == 0 || (flags & BindingFlags.Instance) == 0) return null;
+            StringComparison cmp = (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            int kind = string.Equals(name, "Get", cmp) ? 0
+                : string.Equals(name, "Set", cmp) ? 1
+                : string.Equals(name, "Address", cmp) ? 2 : -1;
+            if (kind < 0) return null;
+            MethodInfo method = GetOrCreateSyntheticArrayAccessor(type, kind);
+            if (types != null && !SameParameterTypes(((ArrayAccessorMethodInfo)method).ParametersNoCopy, types))
+                return null;
+            return method;
+        }
+
         internal static MethodInfo GetMethod(Type type, string name, BindingFlags flags)
         {
             ArgumentNullException.ThrowIfNull(name);
+            if (TryGetSyntheticArrayAccessor(type, name, flags, null) is { } arrAccessor) return arrAccessor;
             if (TryGetKeptOperator(type, name, flags, null, out var op)) return op;
             MethodInfo found = null;
             foreach (var m in GetMethods(type, flags))
@@ -1254,9 +1490,16 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(name);
             ArgumentNullException.ThrowIfNull(types);
+            if (TryGetSyntheticArrayAccessor(type, name, flags, types) is { } arrAccessor) return arrAccessor;
             if (TryGetKeptOperator(type, name, flags, types, out var op)) return op;
             foreach (var m in GetMethods(type, flags))
-                if (string.Equals(m.Name, name, (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) && SameParameterTypes(((RuntimeMethodInfoImpl)(object)m).ParametersNoCopy, types)) return m;
+            {
+                if (!string.Equals(m.Name, name, (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
+                ParameterInfo[] ps = m is RuntimeMethodInfoImpl rmi ? rmi.ParametersNoCopy
+                    : m is ArrayAccessorMethodInfo aai ? aai.ParametersNoCopy
+                    : m.GetParameters();
+                if (SameParameterTypes(ps, types)) return m;
+            }
             return null;
         }
 
@@ -1323,7 +1566,7 @@ namespace CsharpcCoreLib
             return result;
         }
 
-        private static bool FitsReflectionArgument(Type targetType, bool isByRef, object value)
+        internal static bool FitsReflectionArgument(Type targetType, bool isByRef, object value)
         {
             if (!isByRef && targetType.IsPointer) return FitsPointerValue(targetType, value);
             return targetType.IsInstanceOfType(value) || IsNullableOf(targetType, value);
@@ -1344,6 +1587,18 @@ namespace CsharpcCoreLib
         {
             converted = null;
             Type dst = Nullable.GetUnderlyingType(targetType) ?? targetType;
+            if (dst.IsEnum)
+            {
+                if (value.GetType().IsEnum) return false;
+                Type underlying = Enum.GetUnderlyingType(dst);
+                object raw = value;
+                if (raw.GetType() == underlying || TryWidenPrimitive(underlying, raw, out raw))
+                {
+                    converted = Enum.ToObject(dst, raw);
+                    return true;
+                }
+                return false;
+            }
             if (dst == typeof(short))
             {
                 if (value is sbyte sb) { converted = (short)sb; return true; }

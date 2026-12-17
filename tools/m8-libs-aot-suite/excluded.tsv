@@ -1,0 +1,4 @@
+# Explicit exclusions for dotnet/runtime v11.0.0 src/libraries/**/TrimmingTests (RunNativeAotTestApps=true).
+# Format: <test_id><TAB><reason>
+System.Diagnostics.DiagnosticSource-WritePreservesAnonymousProperties	Upstream v11.0.0 System.Diagnostics.DiagnosticSource.proj omits EnabledProperties="EventSourceSupport" (and using System.Collections.Generic); NativeAOT itself fails with exit=255.
+System.Runtime.InteropServices-GeneratedComInterfaceComImportInteropTrimmed	Requires runtime ComWrappers / StrategyBasedComWrappers COM CCW/RCW marshalling (explicit CSLLVM0001 diagnostic; matches tools/m8-aot-suite/excluded.tsv).

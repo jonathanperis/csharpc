@@ -317,12 +317,40 @@ namespace CsharpcCoreLib
         }
 
         [ShadowInstance]
+        public static object GetValue(Array array, int index1, int index2)
+        {
+            if (array.Rank != 2) throw new ArgumentException("Array was not a two-dimensional array.");
+            return ReflectionRuntime.GetValueFlat(array, MdFlatIndex(array, new int[] { index1, index2 }));
+        }
+
+        [ShadowInstance]
+        public static object GetValue(Array array, int index1, int index2, int index3)
+        {
+            if (array.Rank != 3) throw new ArgumentException("Array was not a three-dimensional array.");
+            return ReflectionRuntime.GetValueFlat(array, MdFlatIndex(array, new int[] { index1, index2, index3 }));
+        }
+
+        [ShadowInstance]
         public static object GetValue(Array array, int[] indices)
         {
             if (indices == null) throw new ArgumentNullException("indices");
             if (array.Rank != indices.Length) throw new ArgumentException("Indices length does not match the array rank.");
             if (indices.Length == 1) return GetValue(array, indices[0]);
             return ReflectionRuntime.GetValueFlat(array, MdFlatIndex(array, indices));
+        }
+
+        [ShadowInstance]
+        public static void SetValue(Array array, object value, int index1, int index2)
+        {
+            if (array.Rank != 2) throw new ArgumentException("Array was not a two-dimensional array.");
+            ReflectionRuntime.SetValueFlat(array, value, MdFlatIndex(array, new int[] { index1, index2 }));
+        }
+
+        [ShadowInstance]
+        public static void SetValue(Array array, object value, int index1, int index2, int index3)
+        {
+            if (array.Rank != 3) throw new ArgumentException("Array was not a three-dimensional array.");
+            ReflectionRuntime.SetValueFlat(array, value, MdFlatIndex(array, new int[] { index1, index2, index3 }));
         }
 
         [ShadowInstance]

@@ -104,10 +104,24 @@ public sealed partial class ModuleCodeGen
         MarkDynamicallyAccessed(type, kinds);
         // An enum parameter of a kept method: its constants are reflectable too (NativeAOT keeps an enum's fields whenever the enum is visible
         // to reflection; EventSource's manifest maps each enum parameter's values by Type.GetFields).
+        // For EventSource subclasses, also mark self-describing payload parameter graphs (e.g. IEnumerable<KeyValuePair<string, string>>
+        // on DiagnosticSourceEventSource.Activity2Start so TraceLogging reads KeyValuePair.Key/Value properties).
+        var isEventSource = IsEventSourceSubclass(type);
         if ((kinds & DamMethods) != 0)
             foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
                 foreach (var parameter in method.Parameters)
+                {
                     if (parameter.Type is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType) MarkDynamicallyAccessed(enumType, DamPublicFields);
+                    else if (isEventSource) MarkEventPayloadGraph(parameter.Type);
+                }
+    }
+
+    private static bool IsEventSourceSubclass(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? t = type.BaseType; t is not null; t = t.BaseType)
+            if (t.Name == "EventSource" && Frontend.UpstreamSlice.RealNamespace(t.ContainingNamespace?.ToDisplayString() ?? "") == "System.Diagnostics.Tracing")
+                return true;
+        return false;
     }
 
     internal LoweredFunction NestedTypesFunction()

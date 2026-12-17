@@ -299,8 +299,9 @@ namespace CsharpcCoreLib
         /// </summary>
         internal static Task<TResult> TaskFor(IValueTaskSource<TResult> source, short token)
         {
-            // A pending task (a TaskCompletionSource<TResult>, which is its task) with room for the source and token.
-            IntPtr task = ValueTaskSourceBridge.NewTask(ExtraOffset - (IntPtr.Size == 8 ? 56 : 40) + 2 * IntPtr.Size);
+            // A pending task (a TaskCompletionSource<TResult>, which is its task) with room for the source and token,
+            // stamped with Task<TResult>'s method table so `task is Task<TResult>` (TaskToAsyncResult.Unwrap<T>) succeeds.
+            IntPtr task = CoreIntrinsics.NewTypedTask<TResult>(ExtraOffset - (IntPtr.Size == 8 ? 56 : 40) + 2 * IntPtr.Size);
             byte* extra = (byte*)task + ExtraOffset;
             *(IntPtr*)extra = CoreIntrinsics.ObjectToPointer(source);
             *(short*)(extra + IntPtr.Size) = token;

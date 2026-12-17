@@ -38,6 +38,8 @@ namespace CsharpcCoreLib
             // GetTypeInfo() (an identity that still types the value as TypeInfo/MemberInfo at the call).
             if (element is Type type)
                 return CoreIntrinsics.ReinterpretAs<Attribute[]>(type.GetCustomAttributes(attributeType, inherit));
+            if (inherit && element is PropertyInfo property)
+                return GetPropertyAttributesInherited(property, attributeType);
             return CoreIntrinsics.ReinterpretAs<Attribute[]>(element.GetCustomAttributes(attributeType, inherit));
         }
 
@@ -53,7 +55,80 @@ namespace CsharpcCoreLib
         {
             Check(element, attributeType);
             if (element is Type type) return type.IsDefined(attributeType, inherit);
+            if (inherit && element is PropertyInfo property)
+                return GetPropertyAttributesInherited(property, attributeType).Length > 0;
             return element.IsDefined(attributeType, inherit);
+        }
+
+        private static Attribute[] GetPropertyAttributesInherited(PropertyInfo property, Type attributeType)
+        {
+            object[] own = property.GetCustomAttributes(attributeType, false);
+            PropertyInfo parent = GetParentProperty(property);
+            if (parent == null) return CoreIntrinsics.ReinterpretAs<Attribute[]>(own);
+
+            var list = new List<Attribute>(own.Length + 4);
+            var seen = new HashSet<Type>();
+            for (int i = 0; i < own.Length; i++)
+            {
+                var attr = (Attribute)own[i];
+                list.Add(attr);
+                seen.Add(attr.GetType());
+            }
+            for (PropertyInfo cur = parent; cur != null; cur = GetParentProperty(cur))
+            {
+                object[] inherited = cur.GetCustomAttributes(attributeType, false);
+                for (int i = 0; i < inherited.Length; i++)
+                {
+                    var attr = (Attribute)inherited[i];
+                    Type attrType = attr.GetType();
+                    var usage = GetAttributeUsage(attrType);
+                    if (!usage.Inherited) continue;
+                    if (!usage.AllowMultiple && seen.Contains(attrType)) continue;
+                    list.Add(attr);
+                    seen.Add(attrType);
+                }
+            }
+            Array typed = Array.CreateInstance(attributeType, list.Count);
+            for (int i = 0; i < list.Count; i++) typed.SetValue(list[i], i);
+            return CoreIntrinsics.ReinterpretAs<Attribute[]>(typed);
+        }
+
+        private static AttributeUsageAttribute GetAttributeUsage(Type attributeType)
+        {
+            object[] usages = attributeType.GetCustomAttributes(typeof(AttributeUsageAttribute), true);
+            return usages.Length > 0 ? (AttributeUsageAttribute)usages[0] : new AttributeUsageAttribute(AttributeTargets.All);
+        }
+
+        private static PropertyInfo GetParentProperty(PropertyInfo property)
+        {
+            MethodInfo accessor = property.GetGetMethod(true) ?? property.GetSetMethod(true);
+            if (accessor == null || !accessor.IsVirtual || (accessor.Attributes & MethodAttributes.NewSlot) != 0)
+                return null;
+            ParameterInfo[] idx = property.GetIndexParameters();
+            Type[] idxTypes = idx.Length == 0 ? Type.EmptyTypes : new Type[idx.Length];
+            for (int i = 0; i < idx.Length; i++) idxTypes[i] = idx[i].ParameterType;
+            bool isPublic = (property.GetGetMethod(false) ?? property.GetSetMethod(false)) != null;
+            BindingFlags flags = BindingFlags.DeclaredOnly | BindingFlags.Instance | (isPublic ? BindingFlags.Public : BindingFlags.NonPublic);
+            for (Type baseType = property.DeclaringType?.BaseType; baseType != null && baseType != typeof(object); baseType = baseType.BaseType)
+            {
+                PropertyInfo[] candidates;
+                try { candidates = baseType.GetProperties(flags); }
+                catch (NotSupportedException) { continue; }
+                for (int i = 0; i < candidates.Length; i++)
+                {
+                    PropertyInfo cand = candidates[i];
+                    if (cand.Name != property.Name || cand.PropertyType != property.PropertyType) continue;
+                    ParameterInfo[] cIdx = cand.GetIndexParameters();
+                    if (cIdx.Length != idxTypes.Length) continue;
+                    bool sameIdx = true;
+                    for (int j = 0; j < idxTypes.Length; j++)
+                        if (cIdx[j].ParameterType != idxTypes[j]) { sameIdx = false; break; }
+                    if (!sameIdx) continue;
+                    MethodInfo cAcc = cand.GetGetMethod(true) ?? cand.GetSetMethod(true);
+                    if (cAcc != null && cAcc.IsVirtual && !cAcc.IsPrivate) return cand;
+                }
+            }
+            return null;
         }
 
         public static Attribute[] GetCustomAttributes(ParameterInfo element, Type attributeType) => GetCustomAttributes(element, attributeType, true);

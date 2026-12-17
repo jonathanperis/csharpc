@@ -366,7 +366,8 @@ enum {
 #define CSRT_TI_NO_EETYPE (1ull << 50)            /* metadata-only type: no runtime TypeHandle */
 #define CSRT_TI_GENERIC_TYPE_PARAMETER (1ull << 51)
 #define CSRT_TI_GENERIC_METHOD_PARAMETER (1ull << 52)
-#define CSRT_TI_RANK_SHIFT 53                    /* csrt_TypeRecord only */
+#define CSRT_TI_NOT_BY_NAME (1ull << 53)         /* necessary for cast/isinst only: hidden from Type.GetType/Assembly.GetType */
+#define CSRT_TI_RANK_SHIFT 54                    /* csrt_TypeRecord only */
 #define CSRT_TI_METADATA_SERIALIZABLE (1ull << 31) /* TypeAttributes.Serializable, which an enum or delegate type need not carry */
 #define CSRT_TI_BEFORE_FIELD_INIT (1ull << 38)   /* TypeAttributes.BeforeFieldInit */
 #define CSRT_TI_SEQUENTIAL_LAYOUT (1ull << 39)

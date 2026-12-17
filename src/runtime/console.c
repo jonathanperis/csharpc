@@ -66,8 +66,15 @@ static long read_line_raw(char** line, size_t* cap) {
 }
 #endif
 
+static csrt_String* (*s_in_read_line_redirect)(void);
+static int32_t (*s_in_read_redirect)(void);
+void csrt_console_set_in_hooks(csrt_String* (*read_line)(void), int32_t (*read_char)(void)) {
+    __atomic_store_n(&s_in_read_line_redirect, read_line, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_in_read_redirect, read_char, __ATOMIC_RELEASE);
+}
+
 /// Console.ReadLine(): null at end of input; strips "\n" / "\r\n".
-csrt_String* csrt_console_read_line(void) {
+csrt_String* csrt_console_read_line_raw(void) {
     csrt_console_flush();  // interactive prompts written with Console.Write must appear first
     char* line = NULL;
     size_t cap = 0;
@@ -84,8 +91,14 @@ csrt_String* csrt_console_read_line(void) {
     return s;
 }
 
+csrt_String* csrt_console_read_line(void) {
+    csrt_String* (*hook)(void) = __atomic_load_n(&s_in_read_line_redirect, __ATOMIC_ACQUIRE);
+    if (hook) return hook();
+    return csrt_console_read_line_raw();
+}
+
 /// Console.Read(): next byte or -1 (ASCII input).
-int32_t csrt_console_read(void) {
+int32_t csrt_console_read_raw(void) {
     csrt_console_flush();
 #ifdef _WIN32
     if (csrt_runtime_hosted) {
@@ -98,6 +111,12 @@ int32_t csrt_console_read(void) {
 #endif
     int c = getchar();
     return c == EOF ? -1 : c;
+}
+
+int32_t csrt_console_read(void) {
+    int32_t (*hook)(void) = __atomic_load_n(&s_in_read_redirect, __ATOMIC_ACQUIRE);
+    if (hook) return hook();
+    return csrt_console_read_raw();
 }
 
 /// Console.In.ReadToEnd()
@@ -127,10 +146,10 @@ csrt_String* csrt_console_read_to_end(void) {
     return s;
 }
 
-/// Console.Error.Write(string): stdout is flushed first so interleaving matches a terminal. stderr is
-/// unbuffered, so the text is encoded first and written with one call (one write(2), as .NET's
-/// autoflushing Console.Error does), not a write per byte. Lone surrogates become U+FFFD, as on stdout.
-void csrt_console_error_write_string(csrt_String* s) {
+static void (*s_err_redirect)(const char*, size_t);
+void csrt_console_set_err_hook(void (*hook)(const char*, size_t)) { __atomic_store_n(&s_err_redirect, hook, __ATOMIC_RELEASE); }
+
+static void error_write_string_mode(csrt_String* s, bool raw) {
     csrt_console_flush();
     if (!s || s->length == 0 || (size_t)s->length > SIZE_MAX / 3) return;
     char local[1024];
@@ -149,6 +168,14 @@ void csrt_console_error_write_string(csrt_String* s) {
         else if (cp < 0x10000) { buf[n++] = (char)(0xE0 | (cp >> 12)); buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
         else { buf[n++] = (char)(0xF0 | (cp >> 18)); buf[n++] = (char)(0x80 | ((cp >> 12) & 0x3F)); buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
     }
+    if (!raw) {
+        void (*hook)(const char*, size_t) = __atomic_load_n(&s_err_redirect, __ATOMIC_ACQUIRE);
+        if (hook) {
+            hook(buf, n);
+            if (buf != local) free(buf);
+            return;
+        }
+    }
 #ifdef _WIN32
     if (csrt_runtime_hosted) csrt_win32_write_raw(stderr, buf, n);
     else fwrite(buf, 1, n, stderr);
@@ -160,6 +187,13 @@ void csrt_console_error_write_string(csrt_String* s) {
 #endif
     if (buf != local) free(buf);
 }
+
+void csrt_console_error_write_string_raw(csrt_String* s) { error_write_string_mode(s, true); }
+
+/// Console.Error.Write(string): stdout is flushed first so interleaving matches a terminal. stderr is
+/// unbuffered, so the text is encoded first and written with one call (one write(2), as .NET's
+/// autoflushing Console.Error does), not a write per byte. Lone surrogates become U+FFFD, as on stdout.
+void csrt_console_error_write_string(csrt_String* s) { error_write_string_mode(s, false); }
 
 void csrt_console_flush(void) {
 #if !defined(__wasi__)

@@ -447,6 +447,8 @@ public sealed partial class ModuleCodeGen
     /// interfaces referenced only through shared-generic dictionaries or dynamic-castable tables).
     /// Returns true when any new descriptor or tested delegate family was registered.
     /// </summary>
+    private int _variantRegisterChunkIndex;
+
     internal bool FinishVariantInterfaces()
     {
         if (_mtNameRegister.IsNull) return false;
@@ -470,7 +472,12 @@ public sealed partial class ModuleCodeGen
         }
         EnqueueTestedVariantDelegates();
         if (_variantInterfacesProcessed >= _variantInterfaces.Count) return false;
+        // Split large variant registration batches into helper functions (<= 256 registrations each) so
+        // unoptimized (-O0) WebAssembly builds never exceed the 50,000 locals-per-function validation limit.
+        const int maxRegistrationsPerChunk = 256;
         IrBuilder? b = null;
+        int chunkCalls = 0;
+        var chunkFnType = Llvm.FunctionType(Llvm.Void);
         LoweredFunction register = default;
         try
         {
@@ -480,11 +487,26 @@ public sealed partial class ModuleCodeGen
                 if (itf.TypeArguments.Length > 21) continue;
                 var argsGlobalName = Mangler.TypeSymbol(itf, "VARGS");
                 if (!Native.LLVMGetNamedGlobal(Module.Ref, argsGlobalName).IsNull) continue;
-                if (b is null)
+                if (b is null || chunkCalls >= maxRegistrationsPerChunk)
                 {
+                    if (b is not null)
+                    {
+                        b.RetVoid();
+                        b.Dispose();
+                        b = null;
+                    }
+                    var chunkFn = Module.AddFunction($"csharpc.register.variants.{_variantRegisterChunkIndex++}", chunkFnType);
+                    Native.LLVMSetLinkage(chunkFn, LLVMLinkage.Private);
+                    using (var parent = new IrBuilder(Llvm))
+                    {
+                        parent.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_mtNameRegister)));
+                        parent.Call(chunkFnType, chunkFn, []);
+                    }
                     b = new IrBuilder(Llvm);
-                    b.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_mtNameRegister)));
-                    register = Runtime("csrt_register_variant_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.I64);
+                    b.PositionAtEnd(b.AppendBlock(chunkFn, "entry"));
+                    chunkCalls = 0;
+                    if (register.Fn.IsNull)
+                        register = Runtime("csrt_register_variant_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.I64);
                 }
                 var definition = itf.OriginalDefinition;
                 foreach (var argument in itf.TypeArguments)
@@ -516,10 +538,18 @@ public sealed partial class ModuleCodeGen
                 var targetMt = itf.TypeKind == TypeKind.Delegate ? DelegateMethodTable(itf) : InterfaceMethodTable(itf);
                 b.Call(register.Type, register.Fn, [targetMt, CString("generic:" + Mangler.MetadataName(definition)),
                     Llvm.ConstInt(Llvm.I32, argTables.Length), argsTable, Llvm.ConstUInt(Llvm.I64, mask)]);
+                chunkCalls++;
                 changed = true;
             }
         }
-        finally { b?.Dispose(); }
+        finally
+        {
+            if (b is not null)
+            {
+                b.RetVoid();
+                b.Dispose();
+            }
+        }
         return changed;
     }
 
