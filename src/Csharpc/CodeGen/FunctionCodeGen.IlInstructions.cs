@@ -359,6 +359,8 @@ public sealed partial class FunctionCodeGen
                             loadedInst = loadedInst with { TypeSources = [new ModuleCodeGen.StaticFieldTypeExpr(sInstField)] };
                         else if (IsMethodInfoType(fieldType))
                             loadedInst = loadedInst with { MethodSources = [new ModuleCodeGen.StaticFieldMethodExpr(sInstField)] };
+                        else if (ModuleCodeGen.IsTypeKeyedCollection(fieldType))
+                            loadedInst = loadedInst with { TypeCollectionField = sInstField };
                         Push(loadedInst);
                         return false;
                     }
@@ -420,6 +422,8 @@ public sealed partial class FunctionCodeGen
                             loadedField = loadedField with { TypeSources = [new ModuleCodeGen.StaticFieldTypeExpr(sField)] };
                         else if (IsMethodInfoType(fieldType))
                             loadedField = loadedField with { MethodSources = [new ModuleCodeGen.StaticFieldMethodExpr(sField)] };
+                        else if (ModuleCodeGen.IsTypeKeyedCollection(fieldType))
+                            loadedField = loadedField with { TypeCollectionField = sField };
                         Push(loadedField);
                         return false;
                     }

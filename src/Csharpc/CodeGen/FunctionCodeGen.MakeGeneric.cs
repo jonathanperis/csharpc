@@ -11,6 +11,7 @@ public sealed partial class FunctionCodeGen
     private Dictionary<CaptureId, int>? _sourceCaptureSlots;
     private Dictionary<ILocalSymbol, int>? _sourceLocalTypeArraySlots;
     private Dictionary<CaptureId, int>? _sourceCaptureTypeArraySlots;
+    private Dictionary<CaptureId, List<(string? Key, List<ModuleCodeGen.TypeValueExpr> Exprs)>>? _sourceCaptureKeyedStores;
     private Dictionary<IOperation, int>? _sourceMakeGenericSiteIds;
     private Dictionary<int, int>? _ilLocalArraySlotIds;
 
@@ -179,6 +180,13 @@ public sealed partial class FunctionCodeGen
                     return [new ModuleCodeGen.ArrayElementTypeExpr(arrId, index)];
                 return [MakeUnknownTypeExpr()];
             }
+            case IPropertyReferenceOperation { Property.IsIndexer: true, Arguments: [var keyArg] } indexer
+                when SourceTypeCollectionField(indexer.Instance) is { } collection:
+                return [new ModuleCodeGen.KeyedTypeExpr(collection, keyArg.Value.ConstantValue is { HasValue: true, Value: string key } ? key : null)];
+            case IPropertyReferenceOperation { Property.IsIndexer: false, Property.GetMethod: { } getter }
+                when S(getter) is var sGetter && (_m.IsUserMethod(sGetter) || sGetter.MethodKind == MethodKind.LocalFunction)
+                    && !sGetter.IsVirtual && !sGetter.IsAbstract && IsSystemType(sGetter.ReturnType):
+                return [new ModuleCodeGen.MethodReturnTypeExpr(sGetter)];
             case IInvocationOperation inv:
             {
                 var target = S(inv.TargetMethod);
@@ -295,6 +303,14 @@ public sealed partial class FunctionCodeGen
             {
                 _m.NoteStaticFieldTypeSources(S(f.Field), exprs);
             }
+            else if (a.Target is IPropertyReferenceOperation { Property.IsIndexer: true, Arguments: [var keyArg] } indexer)
+            {
+                var key = keyArg.Value.ConstantValue is { HasValue: true, Value: string k } ? k : null;
+                if (SourceTypeCollectionField(indexer.Instance) is { } collection)
+                    _m.NoteKeyedTypeSources(collection, key, exprs);
+                else if (UnwrapFlowConversion(indexer.Instance) is IFlowCaptureReferenceOperation cap && ModuleCodeGen.IsTypeKeyedCollection(S(cap.Type!)))
+                    ((_sourceCaptureKeyedStores ??= []).TryGetValue(cap.Id, out var list) ? list : _sourceCaptureKeyedStores[cap.Id] = []).Add((key, exprs));
+            }
             else if (a.Target is IArrayElementReferenceOperation elem && elem.Indices.Length == 1
                 && ExtractSourceTypeArrayId(elem.ArrayReference) is int arrId)
             {
@@ -322,10 +338,53 @@ public sealed partial class FunctionCodeGen
             if (ExtractSourceTypeArrayId(a.Value) is int srcArrId) _m.MergeTrackedTypeArray(locArrId, srcArrId);
             else _m.NoteTrackedTypeArrayUnknown(locArrId);
         }
+        else if (ModuleCodeGen.IsTypeKeyedCollection(targetType) && a.Target is IFieldReferenceOperation colField)
+        {
+            var sField = S(colField.Field);
+            var rhs = UnwrapFlowConversion(a.Value);
+            if (rhs is IFlowCaptureReferenceOperation colCap && _sourceCaptureKeyedStores is not null
+                && _sourceCaptureKeyedStores.TryGetValue(colCap.Id, out var pendingStores))
+            {
+                foreach (var (key, exprs) in pendingStores)
+                    _m.NoteKeyedTypeSources(sField, key, exprs);
+            }
+            else if (rhs is IObjectCreationOperation { Initializer: { Initializers: var inits } })
+            {
+                foreach (var init in inits)
+                {
+                    if (init is ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property.IsIndexer: true, Arguments: [var keyArg] } } initAssign)
+                        _m.NoteKeyedTypeSources(sField, keyArg.Value.ConstantValue is { HasValue: true, Value: string k } ? k : null, ExtractSourceTypeExprs(initAssign.Value));
+                    else if (init is IInvocationOperation { TargetMethod.Name: "Add", Arguments.Length: 2 } initAdd)
+                    {
+                        var key = initAdd.Arguments.FirstOrDefault(x => x.Parameter?.Ordinal == 0)?.Value.ConstantValue is { HasValue: true, Value: string k } ? k : null;
+                        if (initAdd.Arguments.FirstOrDefault(x => x.Parameter?.Ordinal == 1) is { } valArg)
+                            _m.NoteKeyedTypeSources(sField, key, ExtractSourceTypeExprs(valArg.Value));
+                    }
+                }
+            }
+        }
     }
+
+    /// <summary>The field a keyed collection of System.Type values is read from (ModuleCodeGen.KeyedTypeFlow.cs), or null.</summary>
+    private IFieldSymbol? SourceTypeCollectionField(IOperation? instance) =>
+        instance is null ? null
+        : UnwrapFlowConversion(instance) is IFieldReferenceOperation f && ModuleCodeGen.IsTypeKeyedCollection(S(f.Field.Type)) ? S(f.Field) : null;
 
     private void RecordSourceMakeGenericAndFlow(IMethodSymbol target, IInvocationOperation inv)
     {
+        if (target.Name is "Add" or "TryAdd" && inv.Arguments.Length == 2
+            && ModuleCodeGen.IsTypeKeyedCollection(_m.CoreLib.Unmap(target.ContainingType)))
+        {
+            var key = inv.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0)?.Value.ConstantValue is { HasValue: true, Value: string k } ? k : null;
+            if (inv.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 1) is { } value)
+            {
+                var exprs = ExtractSourceTypeExprs(value.Value);
+                if (SourceTypeCollectionField(inv.Instance) is { } collection)
+                    _m.NoteKeyedTypeSources(collection, key, exprs);
+                else if (UnwrapFlowConversion(inv.Instance) is IFlowCaptureReferenceOperation cap && ModuleCodeGen.IsTypeKeyedCollection(S(cap.Type!)))
+                    ((_sourceCaptureKeyedStores ??= []).TryGetValue(cap.Id, out var list) ? list : _sourceCaptureKeyedStores[cap.Id] = []).Add((key, exprs));
+            }
+        }
         if (inv.Arguments.Length > 0 && (_m.IsUserMethod(target) || target.MethodKind == MethodKind.LocalFunction))
         {
             foreach (var arg in inv.Arguments)
@@ -458,17 +517,10 @@ public sealed partial class FunctionCodeGen
         var userMethod = _m.IsUserMethod(method) || method.MethodKind == MethodKind.LocalFunction;
         var flowMethod = userMethod ? S(method) : method;
 
-        if (args.Length > 0 && userMethod)
-        {
-            var parameters = flowMethod.Parameters;
-            for (var i = 0; i < parameters.Length && i < args.Length; i++)
-            {
-                if (IsSystemType(parameters[i].Type))
-                    _m.NoteMethodParamTypeSources(flowMethod, parameters[i].Ordinal, IlTypeExprsOf(args[i]));
-                else if (IsMethodInfoType(parameters[i].Type))
-                    _m.NoteMethodParamMethodSources(flowMethod, parameters[i].Ordinal, IlMethodExprsOf(args[i]));
-            }
-        }
+        // A read of a type registry in a field (ModuleCodeGen.KeyedTypeFlow.cs): dict[key].
+        if (receiver is { TypeCollectionField: { } collection } && method.Name == "get_Item" && args.Length == 1
+            && ModuleCodeGen.IsTypeKeyedCollection(owner))
+            return result with { TypeSources = [new ModuleCodeGen.KeyedTypeExpr(collection, args[0].Constant as string)] };
 
         if (method.Name == "MakeGenericType" && IsSystemType(owner) && receiver is { } mgRec && args.Length == 1)
         {
@@ -545,6 +597,26 @@ public sealed partial class FunctionCodeGen
             return result with { TypeSources = [new ModuleCodeGen.MethodReturnTypeExpr(flowMethod)] };
 
         return result;
+    }
+
+    /// <summary>Call-argument flow that must run even for void calls: keyed type-registry stores and user-method Type/MethodInfo arguments.</summary>
+    private void NoteIlCallArgFlow(IMethodSymbol method, IlEntry? receiver, IlEntry[] args)
+    {
+        if (receiver is { TypeCollectionField: { } collection } && method.Name is "set_Item" or "Add" or "TryAdd" && args.Length == 2
+            && ModuleCodeGen.IsTypeKeyedCollection(_m.CoreLib.Unmap(method.ContainingType)))
+            _m.NoteKeyedTypeSources(collection, args[0].Constant as string, IlTypeExprsOf(args[1]));
+        if (args.Length > 0 && (_m.IsUserMethod(method) || method.MethodKind == MethodKind.LocalFunction))
+        {
+            var flowMethod = S(method);
+            var parameters = flowMethod.Parameters;
+            for (var i = 0; i < parameters.Length && i < args.Length; i++)
+            {
+                if (IsSystemType(parameters[i].Type))
+                    _m.NoteMethodParamTypeSources(flowMethod, parameters[i].Ordinal, IlTypeExprsOf(args[i]));
+                else if (IsMethodInfoType(parameters[i].Type))
+                    _m.NoteMethodParamMethodSources(flowMethod, parameters[i].Ordinal, IlMethodExprsOf(args[i]));
+            }
+        }
     }
 
     private INamedTypeSymbol? ResolveConstantGetTypeName(string name)

@@ -83,14 +83,17 @@ namespace CsharpcCoreLib
             throw new NotSupportedException("Type.MakeArrayType(" + rank + ") ('" + type + "') is not supported by csharpc yet.");
         }
 
-        /// <summary>Array.CreateInstance(Type, params int[]): one dimension; rectangular arrays aren't created by reflection yet.</summary>
+        /// <summary>Array.CreateInstance(Type, params int[]): a vector, or a rectangular array of a type the program has.</summary>
         public static Array CreateArrayInstance(Type elementType, int[] lengths)
         {
             ArgumentNullException.ThrowIfNull(elementType);
             ArgumentNullException.ThrowIfNull(lengths);
             if (lengths.Length == 0) throw new ArgumentException("Must provide at least one rank.");
             if (lengths.Length == 1) return Array.CreateInstance(elementType, lengths[0]);
-            throw new NotSupportedException("Array.CreateInstance of a rectangular array ('" + elementType + "', rank " + lengths.Length + ") is not supported by csharpc yet.");
+            if (lengths.Length > 32) throw new TypeLoadException("Array of type '" + elementType + "' cannot be created because the rank is too large.");
+            for (int i = 0; i < lengths.Length; i++)
+                if (lengths[i] < 0) throw new ArgumentOutOfRangeException("lengths[" + i + "]", "Non-negative number required.");
+            return CoreIntrinsics.csrt_mdarray_create_instance(elementType, lengths, CoreIntrinsics.TypeInfoTableAddress());
         }
 
         public static void ArraySetValueRank(Array array, object value, int[] indices)

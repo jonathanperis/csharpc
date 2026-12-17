@@ -53,6 +53,8 @@ internal sealed record IlEntryExtras
     public IReadOnlyList<IMethodSymbol>? MethodCandidates { get; init; }
     /// <summary>Merged typeof candidates flowing across IL control-flow joins (<c>cond ? typeof(A) : typeof(B)</c>).</summary>
     public IReadOnlyList<ITypeSymbol>? CandidateTypes { get; init; }
+    /// <summary>The field a keyed collection of System.Type values was loaded from (ModuleCodeGen.KeyedTypeFlow.cs).</summary>
+    public IFieldSymbol? TypeCollectionField { get; init; }
 }
 
 /// <summary>One evaluation-stack entry. Types are the generic definition's (substituted with S()).</summary>
@@ -172,6 +174,11 @@ internal record struct IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Typ
     {
         readonly get => _extras?.CandidateTypes;
         init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { CandidateTypes = value } : _extras with { CandidateTypes = value }; }
+    }
+    public IFieldSymbol? TypeCollectionField
+    {
+        readonly get => _extras?.TypeCollectionField;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { TypeCollectionField = value } : _extras with { TypeCollectionField = value }; }
     }
 }
 

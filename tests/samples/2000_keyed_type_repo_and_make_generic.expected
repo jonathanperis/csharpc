@@ -1,0 +1,6 @@
+Box<Alpha>:Alpha
+Pair<Alpha,Beta>
+Pair<Beta,Alpha>
+Box`1[Alpha]
+Box`1[Beta]
+Tag<Beta>

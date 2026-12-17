@@ -1340,10 +1340,20 @@ bool csrt_type_has_handle(TypeObject* t, const csrt_TypeInfoTable* table) {
     return !record || !(CSRT_TYPE_RECORD_FLAGS(record) & CSRT_TI_NO_EETYPE);
 }
 
+/// Argument lists of MakeGenericType that violate the definition's constraints, found at compile time
+/// (ModuleCodeGen.InvalidGenerics.cs).
+typedef struct {
+    const csrt_MethodTable* definition;
+    const csrt_MethodTable* const* arguments;
+    uint32_t count, index;          // the arguments, and the first one whose constraint fails
+    const char* parameter;          // the type parameter's name
+} InvalidGeneric;
+typedef struct { int64_t count; const InvalidGeneric* entries; } InvalidGenericTable;
+
 /// Type.MakeGenericType(typeArguments): the closed instantiation among the program's types. csharpc
 /// compiles generic code per instantiation, so one the program never creates has no code (NativeAOT's
 /// limit for value types; csharpc's for every type): NotSupportedException rather than a wrong answer.
-TypeObject* csrt_type_make_generic(TypeObject* t, csrt_Array* arguments, const csrt_TypeInfoTable* table) {
+TypeObject* csrt_type_make_generic(TypeObject* t, csrt_Array* arguments, const csrt_TypeInfoTable* table, const InvalidGenericTable* invalid) {
     const csrt_TypeInfo* definition = info_of(t, table);
     if (!definition) return NULL;
     if (!(definition->flags & CSRT_TI_GENERIC_DEFINITION)) {
@@ -1383,6 +1393,18 @@ TypeObject* csrt_type_make_generic(TypeObject* t, csrt_Array* arguments, const c
         const csrt_MethodTable* mt = e < table->count ? table->types[e] : lazy_interface_mt((uint32_t)(e - table->count));
         if (!mt) { csrt_throw_out_of_memory(NULL); return NULL; }
         return csrt_type_from_mt(mt);
+    }
+    for (int64_t e = 0; invalid && e < invalid->count; e++) {
+        const InvalidGeneric* entry = &invalid->entries[e];
+        if (entry->definition != t->target || (int64_t)entry->count != arguments->length || entry->index >= entry->count) continue;
+        bool same = true;
+        for (uint32_t k = 0; k < entry->count && same; k++) same = entry->arguments[k] == args[k]->target;
+        if (!same) continue;
+        char message[1024];
+        snprintf(message, sizeof message, "GenericArguments[%u], '%s', on '%s' violates the constraint of type '%s'.",
+                 entry->index, full_name(args[entry->index]), full_name(t), entry->parameter);
+        throw_utf8(&mt_argument, message);
+        return NULL;
     }
     char names[512];
     size_t used = 0;
@@ -1703,7 +1725,7 @@ csrt_Array* csrt_array_create_instance(TypeObject* element, int64_t length, cons
     if (!info) return NULL;
     if (!(info->flags & CSRT_TI_REFERENCE_TYPE)) {
         const csrt_TypeInfo* array = array_info_of(element->target, table);
-        if (!array || (array->flags & CSRT_TI_NO_EETYPE) || (info->flags & CSRT_TI_NULLABLE)) {
+        if (!array || (array->flags & CSRT_TI_NO_EETYPE)) {
             throw_formatted(&mt_not_supported, "Array.CreateInstance of the value-type array '%s[]' is not supported by csharpc yet.", full_name(element));
             return NULL;
         }
@@ -1714,6 +1736,46 @@ csrt_Array* csrt_array_create_instance(TypeObject* element, int64_t length, cons
     csrt_Array* result = csrt_new_array(sizeof(void*), length);
     result->mt = array->mt;
     return result;
+}
+
+/// Array.CreateInstance(elementType, lengths) of rank >= 2 (the corelib checked the arguments): a zeroed rectangular array of the
+/// program's own element[,...] type (csharpc creates no method table at run time), laid out as FunctionCodeGen.NewMdArray lays it out.
+csrt_Array* csrt_mdarray_create_instance(TypeObject* element, csrt_Array* lengths, const csrt_TypeInfoTable* table) {
+    if (!element || !lengths) { csrt_throw_null_reference(); return NULL; }
+    if (!info_of(element, table)) return NULL;
+    int64_t rank = lengths->length;
+    const csrt_MethodTable* array_mt = NULL;
+    size_t total = table ? (size_t)table->type_count : 0;
+    for (size_t i = 0; i < total && !array_mt; i++) {
+        const csrt_MethodTable* mt = table->types[i];
+        if (!mt || !(mt->flags & CSRT_MT_MDARRAY) || (int64_t)mt->reserved != rank) continue;
+        const csrt_TypeInfo* info = lookup_info(mt);
+        if (info && info->element == element->target) array_mt = mt;
+    }
+    if (!array_mt) {
+        char message[640];
+        snprintf(message, sizeof message, "Array.CreateInstance of a rectangular array ('%s', rank %lld) is not supported by csharpc yet.",
+                 full_name(element), (long long)rank);
+        throw_utf8(&mt_not_supported, message);
+        return NULL;
+    }
+    // As .NET: the element count within Array.MaxLength (OutOfMemoryException), checked per dimension so it can't overflow.
+    const int32_t* dims = (const int32_t*)lengths->data;
+    int64_t count = 1;
+    for (int64_t d = 0; d < rank; d++) {
+        if (dims[d] < 0) { csrt_throw_overflow(); return NULL; }
+        count *= dims[d];
+        if (count > CSRT_MAX_ARRAY_LENGTH) { csrt_throw_out_of_memory("Array dimensions exceeded supported range."); return NULL; }
+    }
+    size_t header = sizeof(csrt_Array) + (size_t)rank * sizeof(int64_t);
+    size_t element_size = array_mt->instance_size;
+    size_t max_bytes = sizeof(size_t) == 4 ? (size_t)INT32_MAX : (size_t)INT64_MAX;
+    if (element_size && (size_t)count > (max_bytes - header) / element_size) { csrt_throw_out_of_memory("Array dimensions exceeded supported range."); return NULL; }
+    csrt_MdArray* array = csrt_alloc(array_mt, (int64_t)(header + (size_t)count * element_size));
+    if (!array) return NULL;
+    array->length = count;
+    for (int64_t d = 0; d < rank; d++) array->lengths[d] = dims[d];
+    return (csrt_Array*)array;
 }
 
 /// Array.SetValue(value, flatIndex) on a 1-D or rectangular array (the corelib checks rank and computes flatIndex).

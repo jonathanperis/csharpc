@@ -205,6 +205,7 @@ public sealed partial class ModuleCodeGen
     {
         var dictionary = instance.Dictionary;
         dictionary.Instances.Add(instance);
+        _makeGenericFlowDirty = true;
         for (var slot = 0; slot < dictionary.Slots.Count; slot++) _pendingSharedFills.Enqueue((instance, slot));
         for (var i = 0; i < dictionary.Dispatches.Count; i++)
             NoteExactInterfaceDispatch(instance, dictionary.Dispatches[i].Target, dictionary.Dispatches[i].Index);

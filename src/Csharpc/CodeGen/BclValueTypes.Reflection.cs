@@ -179,7 +179,8 @@ internal static partial class BclValueTypes
         t[$"{Type}.IsDefined(System.Type, bool)"] = frameworkTypeAttributes("IsTypeDefined", "IsTypeDefinedFramework");
         t[$"{Type}.GetCustomAttributesData()"] = frameworkTypeAttributes("GetTypeCustomAttributesData", "GetTypeCustomAttributesDataFramework");
         t[$"{Type}.MakeGenericType(System.Type[])"] = (g, _, self, a, _) =>
-            Rt(g, "csrt_type_make_generic", g.Llvm.Ptr, (self, g.Llvm.Ptr), (a[0], g.Llvm.Ptr), (Table(g), g.Llvm.Ptr));
+            Rt(g, "csrt_type_make_generic", g.Llvm.Ptr, (self, g.Llvm.Ptr), (a[0], g.Llvm.Ptr), (Table(g), g.Llvm.Ptr),
+                (g.Module.InvalidGenericTypesTable(), g.Llvm.Ptr));
         t[$"{Type}.MakeArrayType()"] = (g, _, self, _, _) => TypeResult(g, "csrt_type_make_array", self);
         t[$"{Type}.MakeByRefType()"] = core("MakeByRefType");
         // System.Linq.Expressions' interpreter and other reflection users (corelib/Reflection/TypeExtras.cs).

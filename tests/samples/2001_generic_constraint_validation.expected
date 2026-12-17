@@ -1,0 +1,25 @@
+ClassConstrained`1
+NewConstrained`1
+SelfRef`2
+VariantRef`2
+RecursiveRef`2
+EnumRef`2
+T.class(int): ArgumentException
+T.new(PrivateCtor): ArgumentException
+T.struct(Base): ArgumentException
+T.struct(int?): ArgumentException
+T.self(Base,Derived): ArgumentException
+T.var(ContraDerived,Base): ArgumentException
+T.rec(Wrap<Derived>,Base): ArgumentException
+T.enum(uint[],short): ArgumentException
+PublicCtor
+PublicCtor
+Derived:Base
+UInt32[]:Int32
+ContraBase:Derived
+M.class(int): ArgumentException
+M.new(PrivateCtor): ArgumentException
+M.struct(Base): ArgumentException
+M.self(Base,Derived): ArgumentException
+M.var(ContraDerived,Base): ArgumentException
+M.enum(uint[],short): ArgumentException

@@ -606,6 +606,16 @@ public sealed partial class FunctionCodeGen
         if (type.IsValueType && type.TypeKind != TypeKind.TypeParameter
             && (type is not INamedTypeSymbol s || s.InstanceConstructors.All(c => !c.Parameters.IsEmpty || c.IsImplicitlyDeclared)))
             return LlvmContext.Null(T.Value(type));
+        if (type.TypeKind != TypeKind.TypeParameter && !_m.IsCanonDependent(type) && !TypeSubstitution.IsOpen(type))
+        {
+            var reason = type is INamedTypeSymbol { IsAbstract: true }
+                ? "Cannot create an abstract class."
+                : "No parameterless constructor defined.";
+            ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.MissingMethodException")!,
+                $"Cannot dynamically create an instance of type '{ModuleCodeGen.ClrName(type)}'. Reason: {reason}");
+            _b.PositionAtEnd(NewBlock("activator.missing.unreachable"));
+            return LlvmContext.Null(T.Value(type));
+        }
         throw CompileError.Unsupported($"Activator.CreateInstance<T>() with T = '{type}'", at);
     }
 

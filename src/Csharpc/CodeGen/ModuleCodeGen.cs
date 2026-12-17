@@ -210,6 +210,7 @@ public sealed partial class ModuleCodeGen
         // [UnmanagedCallersOnly(EntryPoint)] exports (ModuleCodeGen.NativeHosting.cs) and XML descriptors (ModuleCodeGen.IlDescriptors.cs) are roots too.
         CollectNativeExports();
         ApplyIlDescriptors();
+        ApplyRdXml();
 
         DrainWorklists();
 
@@ -243,6 +244,7 @@ public sealed partial class ModuleCodeGen
             Timed("finish type metadata", () => Guard(anchor, FinishTypeMetadata));
             FinishClassInitTable();
             FinishArrayInitTable();
+            FinishInvalidGenericTypes();
             EmitDepthExceededSharedGuards();
             FinishEnumParseTable();
             FinishResourceStrings();

@@ -67,6 +67,8 @@ public sealed record CompilerOptions
     public string? OrderFile { get; set; }
     /// <summary>--descriptor (MSBuild TrimmerRootDescriptor): ILLink descriptor XML paths.</summary>
     public List<string> Descriptors { get; } = [];
+    /// <summary>--rdxml (MSBuild RdXmlFile): NativeAOT runtime directives (rd.xml) paths.</summary>
+    public List<string> RdXmlFiles { get; } = [];
     /// <summary>--substitution: standalone ILLink substitution XML paths.</summary>
     public List<string> Substitutions { get; } = [];
     /// <summary>--export-unmanaged-entrypoints (MSBuild IlcExportUnmanagedEntrypoints): the exports go into the exports file (null = default).</summary>
@@ -201,6 +203,8 @@ public sealed record CompilerOptions
           --order <file>         Order functions in the output according to a symbol-order file (<IlcOrderFile>)
           --descriptor <file>    Keep types and members matched by an ILLink XML descriptor (<TrimmerRootDescriptor>)
           --substitution <file>  Apply an ILLink substitution XML (stub methods/fields, remove resources)
+          --rdxml <file>         Apply NativeAOT runtime directives (rd.xml, <RdXmlFile>): keep types, members and generic
+                                 instantiations, and give instantiations of the same shape the same directives
           --export-unmanaged-entrypoints  List the exports in the exports file (default for a shared library)
           --framework-il <names> Compile these shared-framework assemblies from their IL (comma-separated);
                                  'none' turns off the automatic choice (assemblies the program uses that
@@ -317,6 +321,8 @@ public sealed record CompilerOptions
                 case "--descriptor": o.Descriptors.Add(Path.GetFullPath(Next())); break;
                 case var _ when a.StartsWith("--descriptor:", StringComparison.Ordinal): o.Descriptors.Add(Path.GetFullPath(a["--descriptor:".Length..])); break;
                 case "--substitution": o.Substitutions.Add(Path.GetFullPath(Next())); break;
+                case "--rdxml": o.RdXmlFiles.Add(Path.GetFullPath(Next())); break;
+                case var _ when a.StartsWith("--rdxml:", StringComparison.Ordinal): o.RdXmlFiles.Add(Path.GetFullPath(a["--rdxml:".Length..])); break;
                 case var _ when a.StartsWith("--substitution:", StringComparison.Ordinal): o.Substitutions.Add(Path.GetFullPath(a["--substitution:".Length..])); break;
                 case "--export-unmanaged-entrypoints": o.ExportUnmanagedEntryPoints = true; break;
                 case "--generateunmanagedentrypoints": o.UnmanagedEntryPointAssemblies.Add(Next()); break;
