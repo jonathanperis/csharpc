@@ -363,9 +363,9 @@ if should_run "implicit_rid"; then
 XML
   echo 'System.Console.WriteLine("implicit-rid-ok");' > "$d/Program.cs"
   if run_fork "$d/pub.log" publish "$(win_path "$d/ImplicitRidNativeAotApp.csproj")"; then
-    exe="$(find "$d/bin/Release/net11.0" "$d/bin/Debug/net11.0" -path '*/publish/*' -type f -name "ImplicitRidNativeAotApp$EXE_SUFFIX" 2>/dev/null | head -n 1)"
+    exe="$(find "$d/bin/Release/net11.0" "$d/bin/Debug/net11.0" -path "*/publish/ImplicitRidNativeAotApp$EXE_SUFFIX" ! -path '*.dSYM/*' -type f 2>/dev/null | head -n 1)"
     [[ -n "$exe" && -x "$exe" ]]
-    check_true "implicit_rid: published native exe without explicit -r" "$?"
+    check_true "implicit_rid: published native exe without explicit -r" "$?" "$exe"
     "$exe" 2>&1 | tr -d '\r' | grep -qFx "implicit-rid-ok"
     check_true "implicit_rid: native exe runs with expected output" "$?"
   else
