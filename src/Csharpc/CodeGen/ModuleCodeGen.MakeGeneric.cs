@@ -544,6 +544,21 @@ public sealed partial class ModuleCodeGen
     internal bool HasUnknownArgMakeGenericMethod(IMethodSymbol def) =>
         _unknownArgGenericMethodDefs.Contains(def);
 
+    private bool IsEligibleFrameworkMakeGenericArg(ITypeSymbol real)
+    {
+        if (!IsEligibleMakeGenericArg(real) || IsCompilerInternalType(real) || !IsSpeculativeGenericCandidate(real)) return false;
+        if (real is INamedTypeSymbol named)
+        {
+            for (INamedTypeSymbol? cur = named; cur is not null; cur = cur.ContainingType)
+            {
+                if (!cur.IsAnonymousType && cur.MetadataName.StartsWith("<", StringComparison.Ordinal)) return false;
+                if (cur.IsValueType && cur.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices") return false;
+            }
+            if (named.IsValueType && IsPointerLibraryStruct(named)) return false;
+        }
+        return true;
+    }
+
     private List<INamedTypeSymbol> CollectProgramReflectedOwners()
     {
         var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
@@ -551,7 +566,7 @@ public sealed partial class ModuleCodeGen
         void Add(ITypeSymbol raw)
         {
             if (RealType(raw) is not INamedTypeSymbol named) return;
-            if (!IsProgramType(named) || !IsEligibleMakeGenericArg(named) || IsCompilerInternalType(named)) return;
+            if (!IsProgramType(named) || !IsEligibleFrameworkMakeGenericArg(named)) return;
             if (seen.Add(named)) list.Add(named);
         }
         foreach (var t in _programTypeOfOrder) Add(t);
@@ -575,12 +590,12 @@ public sealed partial class ModuleCodeGen
                     ITypeSymbol? memberType = member switch
                     {
                         IPropertySymbol { IsIndexer: false } p => p.Type,
-                        IFieldSymbol { IsImplicitlyDeclared: false } f => f.Type,
+                        IFieldSymbol { IsImplicitlyDeclared: false, DeclaredAccessibility: Accessibility.Public } f => f.Type,
                         _ => null,
                     };
                     if (memberType is null) continue;
                     var realMember = RealType(memberType);
-                    if (!IsEligibleMakeGenericArg(realMember)) continue;
+                    if (!IsEligibleFrameworkMakeGenericArg(realMember)) continue;
                     if (seen.Add((owner, realMember))) pairs.Add((owner, realMember));
                 }
             }
@@ -595,7 +610,7 @@ public sealed partial class ModuleCodeGen
         void Add(ITypeSymbol raw)
         {
             var real = RealType(raw);
-            if (!IsEligibleMakeGenericArg(real) || IsCompilerInternalType(real)) return;
+            if (!IsEligibleFrameworkMakeGenericArg(real)) return;
             if (seen.Add(real)) list.Add(real);
         }
         foreach (var owner in CollectProgramReflectedOwners())
@@ -608,7 +623,7 @@ public sealed partial class ModuleCodeGen
                     ITypeSymbol? memberType = member switch
                     {
                         IPropertySymbol { IsIndexer: false } p => p.Type,
-                        IFieldSymbol { IsImplicitlyDeclared: false } f => f.Type,
+                        IFieldSymbol { IsImplicitlyDeclared: false, DeclaredAccessibility: Accessibility.Public } f => f.Type,
                         _ => null,
                     };
                     if (memberType is null) continue;
@@ -630,7 +645,7 @@ public sealed partial class ModuleCodeGen
         ITypeSymbol[] rawArgs)
     {
         var args = ImmutableArray.Create(rawArgs);
-        if (args.Any(a => !IsEligibleMakeGenericArg(RealType(a)) || IsCanonDependent(a))) return false;
+        if (args.Any(a => !IsEligibleFrameworkMakeGenericArg(RealType(a)) || IsCanonDependent(a))) return false;
         if (!SatisfiesConstraints(typeParams, args)) return false;
         try
         {
