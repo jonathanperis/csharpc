@@ -639,6 +639,12 @@ public static class ParallelOptimize
         // generic instantiations of the same definition stay in the same partition.
         if (!name.StartsWith("_CN", StringComparison.Ordinal)) return name;
         int pos = 3, segs = 0, end = 3;
+        if (pos < name.Length && name[pos] == 'A')
+        {
+            pos++;
+            if (!SkipLengthPrefixedUtf8(name, ref pos)) return name;
+            end = pos;
+        }
         while (pos < name.Length && char.IsAsciiDigit(name[pos]) && segs < 3)
         {
             long bytes = 0;

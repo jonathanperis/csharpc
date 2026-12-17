@@ -139,7 +139,7 @@
 
   <!-- NativeAOT MSBuild compatibility placeholder targets for external BeforeTargets/AfterTargets hooks -->
   <Target Name="SetupProperties" Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
-  <Target Name="SetupOSSpecificProps" DependsOnTargets="SetupProperties" Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+  <Target Name="SetupOSSpecificProps" DependsOnTargets="SetupProperties;ComputeAggregateExecutableInputs" Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <Exec Command="command -v objcopy || command -v llvm-objcopy || command -v llvm-objcopy-18"
           Condition="'$(ObjCopyName)' == '' and '$(StripSymbols)' == 'true' and '$(NativeDebugSymbols)' == 'true' and '$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and '$(NativeLib)' != 'Static'"
           IgnoreExitCode="true"
@@ -151,7 +151,63 @@
       <ObjCopyName Condition="'$(ObjCopyName)' == '' and '$(_CsharpcProbedObjCopy)' != ''">$(_CsharpcProbedObjCopy)</ObjCopyName>
       <_CsharpcSplitLinuxDebugSymbols Condition="'$(StripSymbols)' == 'true' and '$(NativeDebugSymbols)' == 'true' and '$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and '$(NativeLib)' != 'Static' and '$(ObjCopyName)' != ''">true</_CsharpcSplitLinuxDebugSymbols>
       <_LinkNativeOutputs Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'">$(NativeBinary);$(NativeBinary)$(NativeSymbolExt)</_LinkNativeOutputs>
+      <_CsharpcShimCompiler Condition="'$(_CsharpcShimCompiler)' == '' and '$(CppLinker)' != ''">$(CppLinker)</_CsharpcShimCompiler>
+      <_CsharpcShimCompiler Condition="'$(_CsharpcShimCompiler)' == '' and '$(CSHARPC_CC)' != ''">$(CSHARPC_CC)</_CsharpcShimCompiler>
     </PropertyGroup>
+    <Exec Command="command -v clang || command -v clang-18"
+          Condition="'$(_AggregateExecutable)' == 'true' and '$(_CsharpcShimCompiler)' == '' and '$(_targetOS)' != 'win'"
+          IgnoreExitCode="true"
+          StandardOutputImportance="Low"
+          ConsoleToMSBuild="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_CsharpcProbedShimCompiler" />
+    </Exec>
+    <PropertyGroup>
+      <_CsharpcShimCompiler Condition="'$(_CsharpcShimCompiler)' == '' and '$(_CsharpcProbedShimCompiler)' != ''">$(_CsharpcProbedShimCompiler)</_CsharpcShimCompiler>
+      <_CsharpcShimCompiler Condition="'$(_CsharpcShimCompiler)' == ''">clang</_CsharpcShimCompiler>
+    </PropertyGroup>
+  </Target>
+
+  <Target Name="ComputeAggregateExecutableInputs"
+          DependsOnTargets="ResolveReferences"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true'">
+    <ItemGroup>
+      <_AggregateExecutableReferencePath Remove="@(_AggregateExecutableReferencePath)" />
+      <_AggregateExecutableReferencePath Include="@(ReferencePath)"
+                                         Condition="'%(ReferencePath.ReferenceSourceTarget)' == 'ProjectReference' and '%(ReferencePath.IncludeInAggregateExecutable)' == 'true'">
+        <AssemblyName>%(ReferencePath.Filename)</AssemblyName>
+        <SanitizedAssemblyName>__AggregateExeShim_$([System.Text.RegularExpressions.Regex]::Replace('%(ReferencePath.Filename)', '[^A-Za-z0-9_]', '_'))</SanitizedAssemblyName>
+        <AssemblyNameHash>$([MSBuild]::StableStringHash('%(ReferencePath.Filename)', 'Sha256'))</AssemblyNameHash>
+      </_AggregateExecutableReferencePath>
+      <_AggregateExecutableReferencePath>
+        <EntryPointSymbol>_AggregateExeMain_%(SanitizedAssemblyName)_%(AssemblyNameHash)</EntryPointSymbol>
+        <ShimLinkerSubsystem Condition="'%(_AggregateExecutableReferencePath.LinkerSubsystem)' != ''">%(_AggregateExecutableReferencePath.LinkerSubsystem)</ShimLinkerSubsystem>
+        <ShimLinkerSubsystem Condition="'%(_AggregateExecutableReferencePath.LinkerSubsystem)' == '' and '$(LinkerSubsystem)' != ''">$(LinkerSubsystem)</ShimLinkerSubsystem>
+        <ShimLinkerSubsystem Condition="'%(_AggregateExecutableReferencePath.LinkerSubsystem)' == '' and '$(LinkerSubsystem)' == ''">CONSOLE</ShimLinkerSubsystem>
+        <ShimSource>$(NativeIntermediateOutputPath)%(AssemblyName).aggregateexe.c</ShimSource>
+        <ShimCompileLinkRspFile>$(NativeIntermediateOutputPath)%(AssemblyName).aggregateexe.rsp</ShimCompileLinkRspFile>
+        <ShimBinary>$(NativeOutputPath)%(AssemblyName)$(NativeExecutableExt)</ShimBinary>
+        <ShimSymbol>$(NativeOutputPath)%(AssemblyName)$(NativeSymbolExt)</ShimSymbol>
+      </_AggregateExecutableReferencePath>
+      <_AggregateExecutableShim Remove="@(_AggregateExecutableShim)" />
+      <_AggregateExecutableShim Include="%(_AggregateExecutableReferencePath.ShimBinary)">
+        <RelativePath>%(_AggregateExecutableReferencePath.AssemblyName)$(NativeExecutableExt)</RelativePath>
+      </_AggregateExecutableShim>
+      <_AggregateExecutableShimSymbol Remove="@(_AggregateExecutableShimSymbol)" />
+      <_AggregateExecutableShimSymbol Include="%(_AggregateExecutableReferencePath.ShimSymbol)" Condition="'$(NativeDebugSymbols)' == 'true' and '$(NativeSymbolExt)' != '.dSYM'">
+        <RelativePath>%(_AggregateExecutableReferencePath.AssemblyName)$(NativeSymbolExt)</RelativePath>
+      </_AggregateExecutableShimSymbol>
+    </ItemGroup>
+
+    <PropertyGroup>
+      <_AggregateExecutable Condition="'$(NativeLib)' == 'Shared' and '@(_AggregateExecutableReferencePath)' != ''">true</_AggregateExecutable>
+    </PropertyGroup>
+
+    <Error Condition="'@(_AggregateExecutableReferencePath)' != '' and '$(OutputType)' != 'Library'"
+           Text="IncludeInAggregateExecutable requires OutputType=Library." />
+    <Error Condition="'@(_AggregateExecutableReferencePath)' != '' and '$(NativeLib)' != 'Shared'"
+           Text="IncludeInAggregateExecutable requires NativeLib=Shared." />
+    <Error Condition="'@(_AggregateExecutableReferencePath)' != '' and '$(EnablePreviewFeatures)' != 'true'"
+           Text="IncludeInAggregateExecutable requires EnablePreviewFeatures=true." />
   </Target>
 
   <Target Name="_CsharpcValidatePublishAot"
@@ -189,7 +245,7 @@
   </Target>
 
   <Target Name="_CsharpcComputeNativeInputs"
-          DependsOnTargets="Compile;_ComputeAssembliesToPostprocessOnPublish;$(_CsharpcPrepareTrimTarget)"
+          DependsOnTargets="Compile;_ComputeAssembliesToPostprocessOnPublish;ComputeAggregateExecutableInputs;$(_CsharpcPrepareTrimTarget)"
           BeforeTargets="ComputeIlcCompileInputs;WriteIlcRspFileForCompilation"
           Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <ItemGroup>
@@ -205,6 +261,7 @@
       <_CsharpcPrimaryFileName Include="@(_CsharpcPrimaryAssembly->'%(Filename)%(Extension)')" />
 
       <IlcReference Include="@(_CsharpcIlcManagedInput)" Exclude="@(IlcReference)" Condition="'%(Filename)%(Extension)' != '@(_CsharpcPrimaryFileName)'" />
+      <IlcReference Include="@(_AggregateExecutableReferencePath)" Exclude="@(IlcReference)" Condition="Exists('%(FullPath)')" />
 
       <IlcSatelliteAssembly Include="@(ResolvedFileToPublish)" Exclude="@(IlcSatelliteAssembly)" Condition="'%(ResolvedFileToPublish.AssetType)' == 'resources'" />
       <IlcSatelliteAssembly Include="@(IntermediateSatelliteAssembliesWithTargetPath)" Exclude="@(IlcSatelliteAssembly)" />
@@ -216,7 +273,7 @@
           Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
 
   <Target Name="WriteIlcRspFileForCompilation"
-          DependsOnTargets="SetupProperties;SetupOSSpecificProps;ComputeIlcCompileInputs;_CsharpcValidatePublishAot"
+          DependsOnTargets="SetupProperties;SetupOSSpecificProps;ComputeAggregateExecutableInputs;ComputeIlcCompileInputs;_CsharpcValidatePublishAot"
           Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <PropertyGroup>
       <_CsharpcResolvedNativeBinary>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(NativeBinary)'))</_CsharpcResolvedNativeBinary>
@@ -250,6 +307,8 @@
       <_CsharpcIlcArg Condition="'$(NativeLib)' == 'Shared'" Include="--nativelib:shared" />
       <_CsharpcIlcArg Condition="'$(CustomNativeMain)' == 'true'" Include="--splitinit" />
       <_CsharpcIlcArg Condition="'$(NativeLib)' == 'Shared' and '$(CustomNativeMain)' == 'true'" Include="--export-dynamic-symbol:__managed__Main" />
+      <_CsharpcIlcArg Condition="'@(_AggregateExecutableReferencePath)' != ''" Include="@(_AggregateExecutableReferencePath->'--aggregateexe:%(AssemblyName)=%(EntryPointSymbol)')" />
+      <_CsharpcIlcArg Condition="'@(_AggregateExecutableReferencePath)' != ''" Include="@(_AggregateExecutableReferencePath->'--export-dynamic-symbol:%(EntryPointSymbol)')" />
       <_CsharpcIlcArg Condition="'$(ExportsFile)' != ''" Include="--exportsfile:$(ExportsFile)" />
       <_CsharpcIlcArg Condition="'$(IlcExportUnmanagedEntrypoints)' == 'true'" Include="--export-unmanaged-entrypoints" />
       <_CsharpcIlcArg Include="@(UnmanagedEntryPointsAssembly->'--generateunmanagedentrypoints:%(Identity)')" />
@@ -341,13 +400,107 @@
           Command="&quot;$(ObjCopyName)&quot; --add-gnu-debuglink=&quot;$(NativeBinary)$(NativeSymbolExt)&quot; &quot;$(NativeBinary)&quot;" />
   </Target>
 
+  <Target Name="WriteAggregateExecutableShimRspFiles"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true' and '$(_AggregateExecutable)' == 'true'"
+          DependsOnTargets="LinkNative;SetupOSSpecificProps">
+    <ItemGroup>
+      <_AggregateExecutableReferencePath>
+        <ShimSourceCode><![CDATA[extern int %(_AggregateExecutableReferencePath.EntryPointSymbol)(int, char**);
+
+int main(int argc, char** argv)
+{
+    return %(_AggregateExecutableReferencePath.EntryPointSymbol)(argc, argv);
+}
+]]></ShimSourceCode>
+      </_AggregateExecutableReferencePath>
+
+      <_CsharpcShimCommonArg Remove="@(_CsharpcShimCommonArg)" />
+      <_CsharpcShimCommonArg Include="-O2" />
+      <_CsharpcShimCommonArg Condition="('$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and '$(_CsharpcSplitLinuxDebugSymbols)' == 'true') or ('$(_IsApplePlatform)' == 'true' and '$(NativeDebugSymbols)' == 'true') or ('$(_targetOS)' == 'win' and '$(NativeDebugSymbols)' == 'true')" Include="-g" />
+      <_CsharpcShimCommonArg Condition="'$(_targetOS)' != 'win'" Include="-fstack-protector-strong" />
+      <_CsharpcShimCommonArg Condition="'$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true'" Include="-fPIE" />
+      <_CsharpcShimCommonArg Condition="'$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true'" Include="-pie" />
+      <_CsharpcShimCommonArg Condition="'$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true'" Include="-Wl,-rpath,'$ORIGIN'" />
+      <_CsharpcShimCommonArg Condition="'$(_IsApplePlatform)' == 'true'" Include="-Wl,-rpath,@executable_path" />
+      <_CsharpcShimCommonArg Include="@(LinkerArg)" Condition="'%(LinkerArg.Shim)' == 'true'" />
+
+      <_CsharpcShimLibArg Remove="@(_CsharpcShimLibArg)" />
+      <_CsharpcShimLibArg Condition="'$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true'" Include="-L&quot;$(NativeOutputPath)&quot;" />
+      <_CsharpcShimLibArg Condition="'$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true'" Include="-l:$(NativeBinaryPrefix)$(TargetName)$(NativeBinaryExt)" />
+      <_CsharpcShimLibArg Condition="'$(_IsApplePlatform)' == 'true'" Include="&quot;$(NativeBinary)&quot;" />
+      <_CsharpcShimLibArg Condition="'$(_targetOS)' == 'win'" Include="&quot;$([System.String]::Copy('$(NativeImportLibrary)').Replace('\', '/'))&quot;" />
+
+      <_CsharpcShimOutput Include="@(_AggregateExecutableShim)" />
+      <_CsharpcShimOutput Include="@(_AggregateExecutableShimSymbol)"
+                          Condition="'$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and '$(_CsharpcSplitLinuxDebugSymbols)' == 'true'" />
+      <_CsharpcShimOutput Include="%(_AggregateExecutableReferencePath.ShimSymbol)/Contents/Info.plist"
+                          Condition="'$(_IsApplePlatform)' == 'true' and ('$(NativeDebugSymbols)' == 'true' or '$(StripSymbols)' == 'true')" />
+    </ItemGroup>
+
+    <MakeDir Directories="$(NativeIntermediateOutputPath);$(NativeOutputPath)" />
+    <WriteLinesToFile File="%(_AggregateExecutableReferencePath.ShimSource)"
+                      Lines="$([MSBuild]::Escape('%(_AggregateExecutableReferencePath.ShimSourceCode)'))"
+                      Overwrite="true"
+                      Encoding="utf-8"
+                      WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)"
+                      Condition="'$(_targetOS)' != 'win'"
+                      Lines="@(_CsharpcShimCommonArg);&quot;%(_AggregateExecutableReferencePath.ShimSource)&quot;;@(_CsharpcShimLibArg);-o;&quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot;"
+                      Overwrite="true"
+                      Encoding="utf-8"
+                      WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)"
+                      Condition="'$(_targetOS)' == 'win'"
+                      Lines="@(_CsharpcShimCommonArg);&quot;$([System.String]::Copy('%(_AggregateExecutableReferencePath.ShimSource)').Replace('\', '/'))&quot;;@(_CsharpcShimLibArg);-o;&quot;$([System.String]::Copy('%(_AggregateExecutableReferencePath.ShimBinary)').Replace('\', '/'))&quot;"
+                      Overwrite="true"
+                      Encoding="utf-8"
+                      WriteOnlyWhenDifferent="true" />
+  </Target>
+
+  <Target Name="CreateShimExes"
+          Condition="'$(_CsharpcNativeAotActive)' == 'true' and '$(_AggregateExecutable)' == 'true'"
+          DependsOnTargets="LinkNative;WriteAggregateExecutableShimRspFiles"
+          Inputs="$(NativeBinary);$(NativeImportLibrary);@(_AggregateExecutableReferencePath->'%(ShimSource)');@(_AggregateExecutableReferencePath->'%(ShimCompileLinkRspFile)')"
+          Outputs="@(_CsharpcShimOutput)">
+    <Exec Command="&quot;$(_CsharpcShimCompiler)&quot; @&quot;%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)&quot;"
+          Condition="'$(_targetOS)' != 'win'" />
+    <Exec Command="&quot;$(_CsharpcShimCompiler)&quot; @&quot;%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)&quot;"
+          Condition="'$(_targetOS)' == 'win' and '%(_AggregateExecutableReferencePath.ShimLinkerSubsystem)' != 'WINDOWS'" />
+    <Exec Command="&quot;$(_CsharpcShimCompiler)&quot; @&quot;%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)&quot; -Wl,--subsystem,windows"
+          Condition="'$(_targetOS)' == 'win' and '%(_AggregateExecutableReferencePath.ShimLinkerSubsystem)' == 'WINDOWS'" />
+
+    <Delete Files="%(_AggregateExecutableReferencePath.ShimSymbol)"
+            Condition="'$(_CsharpcSplitLinuxDebugSymbols)' != 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and Exists('%(_AggregateExecutableReferencePath.ShimSymbol)')" />
+    <RemoveDir Directories="%(_AggregateExecutableReferencePath.ShimSymbol)"
+               Condition="'$(_IsApplePlatform)' == 'true' and '$(NativeDebugSymbols)' != 'true' and '$(StripSymbols)' != 'true' and Exists('%(_AggregateExecutableReferencePath.ShimSymbol)')" />
+
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+          Command="&quot;$(ObjCopyName)&quot; --only-keep-debug &quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot; &quot;%(_AggregateExecutableReferencePath.ShimSymbol)&quot;" />
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+          Command="&quot;$(ObjCopyName)&quot; --strip-debug --strip-unneeded &quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot;" />
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+          Command="&quot;$(ObjCopyName)&quot; --add-gnu-debuglink=&quot;%(_AggregateExecutableReferencePath.ShimSymbol)&quot; &quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot;" />
+
+    <Exec Condition="'$(_IsApplePlatform)' == 'true' and ('$(NativeDebugSymbols)' == 'true' or '$(StripSymbols)' == 'true')"
+          IgnoreStandardErrorWarningFormat="true"
+          Command="dsymutil &quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot;" />
+    <Exec Condition="'$(_IsApplePlatform)' == 'true' and '$(StripSymbols)' == 'true'"
+          IgnoreStandardErrorWarningFormat="true"
+          Command="strip -no_code_signature_warning -x &quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot;" />
+  </Target>
+
   <Target Name="NativeCompile"
-          DependsOnTargets="_CsharpcComputeNativeInputs;LinkNative"
+          DependsOnTargets="_CsharpcComputeNativeInputs;LinkNative;CreateShimExes"
           Condition="'$(_CsharpcNativeAotActive)' == 'true' and '$(NativeCompilationDuringPublish)' != 'false'">
     <PropertyGroup Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true'">
       <_CsharpcSymbolExt Condition="'$(OS)' == 'Windows_NT'">$(NativeSymbolExt)</_CsharpcSymbolExt>
       <_CsharpcSymbolExt Condition="'$(OS)' != 'Windows_NT'">$(NativeBinaryExt)$(NativeSymbolExt)</_CsharpcSymbolExt>
       <_CsharpcSymbolSourcePath>$(NativeOutputPath)$(NativeBinaryPrefix)$(TargetName)$(_CsharpcSymbolExt)</_CsharpcSymbolSourcePath>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(_AggregateExecutable)' == 'true'">
+      <_CsharpcAggregateShimRelPaths>;@(_AggregateExecutableShim->'%(RelativePath)', ';');</_CsharpcAggregateShimRelPaths>
+      <_CsharpcAggregateShimRelPaths Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' != '.dSYM'">$(_CsharpcAggregateShimRelPaths)@(_AggregateExecutableShimSymbol->'%(RelativePath)', ';');</_CsharpcAggregateShimRelPaths>
+      <_CsharpcAggregateShimRelPaths>$(_CsharpcAggregateShimRelPaths.ToLowerInvariant())</_CsharpcAggregateShimRelPaths>
     </PropertyGroup>
 
     <ItemGroup>
@@ -357,6 +510,13 @@
       <ResolvedFileToPublish Remove="@(IlcSatelliteAssembly)" />
       <ResolvedFileToPublish Remove="@(_CsharpcIlcManagedInput->'%(RootDir)%(Directory)%(Filename).pdb')" />
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.AssetType)' == 'apphost'" />
+      <_CsharpcAggregateDropCandidate Remove="@(_CsharpcAggregateDropCandidate)" />
+      <_CsharpcAggregateDropCandidate Include="@(ResolvedFileToPublish)"
+                                      Condition="'$(_AggregateExecutable)' == 'true' and '%(ResolvedFileToPublish.RelativePath)' != ''">
+        <_LowerRel>;$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').ToLowerInvariant());</_LowerRel>
+      </_CsharpcAggregateDropCandidate>
+      <ResolvedFileToPublish Remove="@(_CsharpcAggregateDropCandidate)"
+                             Condition="'$(_AggregateExecutable)' == 'true' and $(_CsharpcAggregateShimRelPaths.Contains('%(_CsharpcAggregateDropCandidate._LowerRel)'))" />
 
       <ResolvedFileToPublish Include="$(NativeBinary)"
                              Condition="'$(NativeBinary)' != '' and Exists('$(NativeBinary)')">
@@ -366,6 +526,29 @@
       <ResolvedFileToPublish Include="$(NativeImportLibrary)"
                              Condition="'$(NativeImportLibrary)' != '' and Exists('$(NativeImportLibrary)')">
         <RelativePath>$(NativeBinaryPrefix)$(TargetName)$(LibFileExt)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="@(_AggregateExecutableShim)"
+                             Condition="'$(_AggregateExecutable)' == 'true'">
+        <RelativePath>%(_AggregateExecutableShim.RelativePath)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="@(_AggregateExecutableShimSymbol)"
+                             Condition="'$(_AggregateExecutable)' == 'true' and '$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' != '.dSYM' and ('$(_targetOS)' == 'win' or '$(_CsharpcSplitLinuxDebugSymbols)' == 'true') and Exists('%(_AggregateExecutableShimSymbol.Identity)')">
+        <RelativePath>%(_AggregateExecutableShimSymbol.RelativePath)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+      <_AggregateExecutableShimSymbolRecursivePath Remove="@(_AggregateExecutableShimSymbolRecursivePath)" />
+      <_AggregateExecutableShimSymbolRecursivePath Include="%(_AggregateExecutableReferencePath.ShimSymbol)/**/*"
+                                                   Condition="'$(_AggregateExecutable)' == 'true' and '$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and ('$(NativeDebugSymbols)' == 'true' or '$(StripSymbols)' == 'true') and Exists('%(_AggregateExecutableReferencePath.ShimSymbol)')">
+        <SymbolBundleName>%(_AggregateExecutableReferencePath.AssemblyName)$(NativeSymbolExt)</SymbolBundleName>
+      </_AggregateExecutableShimSymbolRecursivePath>
+      <_AggregateExecutableShimSymbolRecursivePath Update="@(_AggregateExecutableShimSymbolRecursivePath)">
+        <RelativePath>%(_AggregateExecutableShimSymbolRecursivePath.SymbolBundleName)/%(_AggregateExecutableShimSymbolRecursivePath.RecursiveDir)%(_AggregateExecutableShimSymbolRecursivePath.Filename)%(_AggregateExecutableShimSymbolRecursivePath.Extension)</RelativePath>
+      </_AggregateExecutableShimSymbolRecursivePath>
+      <ResolvedFileToPublish Include="@(_AggregateExecutableShimSymbolRecursivePath)"
+                             Condition="'$(_AggregateExecutable)' == 'true' and '$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '@(_AggregateExecutableShimSymbolRecursivePath)' != ''">
+        <RelativePath>%(_AggregateExecutableShimSymbolRecursivePath.RelativePath)</RelativePath>
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </ResolvedFileToPublish>
       <ResolvedFileToPublish Include="$(_CsharpcSymbolSourcePath)"

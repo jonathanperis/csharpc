@@ -78,7 +78,9 @@ csrt_String* csrt_string_new_from_utf16(const uint16_t* chars, int32_t length);
 #include <unistd.h>
 #endif
 #if !defined(_WIN32) && !defined(__wasi__)
+#include <errno.h>
 #include <signal.h>
+#include <unistd.h>
 #endif
 
 // ---------------------------------------------------------------------------------------------
@@ -198,7 +200,6 @@ void csrt_shutdown(void) {
 void csrt_shutdown_hosted(void) {
     csrt_threads_wait_foreground();
     process_exit_raise_once();
-    fflush(stdout);
 }
 
 // __managed__Main's arguments are the program's even when an export initialized the runtime first (NativeAOT's too).
@@ -1591,7 +1592,6 @@ csrt_String* csrt_string_from_char(uint16_t v) { csrt_String* s = string_alloc(1
 // ---------------------------------------------------------------------------------------------
 #ifdef _WIN32
 void csrt_win32_write_raw(FILE* f, const char* buf, size_t n) {
-    fflush(f);
     intptr_t osf = _get_osfhandle(_fileno(f));
     if (osf == -1) return;
     HANDLE h = (HANDLE)osf;
@@ -1614,11 +1614,28 @@ size_t csrt_win32_read_raw(char* buf, size_t n) {
     if (!ReadFile(h, buf, chunk, &got, NULL)) return 0;
     return (size_t)got;
 }
+#elif !defined(__wasi__)
+void csrt_posix_write_raw(FILE* f, const char* buf, size_t n) {
+    int fd = fileno(f);
+    if (fd < 0) return;
+    size_t sent = 0;
+    while (sent < n) {
+        ssize_t w = write(fd, buf + sent, n - sent);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (w == 0) break;
+        sent += (size_t)w;
+    }
+}
 #endif
 
 static void write_bytes(FILE* f, const char* buf, size_t n) {
 #ifdef _WIN32
     if (csrt_runtime_hosted) { csrt_win32_write_raw(f, buf, n); return; }
+#elif !defined(__wasi__)
+    if (csrt_runtime_hosted) { csrt_posix_write_raw(f, buf, n); return; }
 #endif
     fwrite(buf, 1, n, f);
 }
@@ -1655,7 +1672,14 @@ void csrt_console_write_u64(uint64_t v) { char b[24]; write_digits(csrt_itoa_u64
 void csrt_console_write_bool(bool v) { write_bytes(stdout, v ? "True" : "False", v ? 4 : 5); }
 void csrt_console_write_char(uint16_t v) { write_utf16(stdout, &v, 1); }
 // The end of every WriteLine: the line goes out now, as .NET's autoflushing Console.Out writes it.
-void csrt_console_newline(void) { write_bytes(stdout, CSRT_NEWLINE, sizeof CSRT_NEWLINE - 1); fflush(stdout); }
+void csrt_console_newline(void) {
+    write_bytes(stdout, CSRT_NEWLINE, sizeof CSRT_NEWLINE - 1);
+#if !defined(__wasi__)
+    if (!csrt_runtime_hosted) fflush(stdout);
+#else
+    fflush(stdout);
+#endif
+}
 
 // ---------------------------------------------------------------------------------------------
 // Environment

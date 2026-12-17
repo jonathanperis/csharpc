@@ -30,6 +30,7 @@ public sealed partial class DebugInfo : IDisposable
     private readonly Dictionary<string, LLVMMetadataRef> _files = [];
     private readonly Dictionary<ITypeSymbol, LLVMMetadataRef> _types = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<string, LLVMMetadataRef> _named = [];
+    private readonly Dictionary<(nint Scope, string Name, uint ArgNo, uint Line, nint DiType, bool IsThis), LLVMMetadataRef> _localVars = [];
     private LLVMMetadataRef _emptySubroutine;
 
     public DebugInfo(ModuleCodeGen module, string mainFile, bool optimized)
@@ -121,9 +122,12 @@ public sealed partial class DebugInfo : IDisposable
         var diType = TypeOf(type);
         if (diType.IsNull) return;
         var line = location is { IsInSource: true } ? location.GetLineSpan().StartLinePosition.Line + 1 : f.Line;
-        var variable = argNo > 0
-            ? LLVMDIBuilderCreateParameterVariable(_di, f.Scope, name, Len(name), argNo, f.File, (uint)line, diType, 1, 0)
-            : LLVMDIBuilderCreateAutoVariable(_di, f.Scope, name, Len(name), f.File, (uint)line, diType, 1, 0, 0);
+        var lineKey = (uint)Math.Max(line, 0);
+        var key = (f.Scope.Handle, name, argNo, lineKey, diType.Handle, false);
+        if (!_localVars.TryGetValue(key, out var variable))
+            _localVars[key] = variable = argNo > 0
+                ? LLVMDIBuilderCreateParameterVariable(_di, f.Scope, name, Len(name), argNo, f.File, lineKey, diType, 1, 0)
+                : LLVMDIBuilderCreateAutoVariable(_di, f.Scope, name, Len(name), f.File, lineKey, diType, 1, 0, 0);
         var expr = LLVMDIBuilderCreateExpression(_di, null, 0);
         LLVMDIBuilderInsertDeclareAtEnd(_di, storage, variable, expr, Location(line, 0, f.Scope), block);
     }
@@ -133,8 +137,11 @@ public sealed partial class DebugInfo : IDisposable
     {
         var diType = type.IsValueType && TypeOf(type) is { IsNull: false } valueType ? Pointer(valueType) : TypeOf(type);
         if (diType.IsNull) return;
-        var variable = LLVMDIBuilderCreateParameterVariable(_di, f.Scope, "this", 4, 1, f.File, (uint)f.Line, diType, 1,
-            FlagArtificial | FlagObjectPointer);
+        var lineKey = (uint)Math.Max(f.Line, 0);
+        var key = (f.Scope.Handle, "this", 1u, lineKey, diType.Handle, true);
+        if (!_localVars.TryGetValue(key, out var variable))
+            _localVars[key] = variable = LLVMDIBuilderCreateParameterVariable(_di, f.Scope, "this", 4, 1, f.File, lineKey, diType, 1,
+                FlagArtificial | FlagObjectPointer);
         LLVMDIBuilderInsertDbgValueAtEnd(_di, self, variable, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, f.Scope), block);
     }
 
@@ -157,9 +164,9 @@ public sealed partial class DebugInfo : IDisposable
     private LLVMMetadataRef Member(LLVMMetadataRef scope, string name, ulong bits, ulong offsetBits, LLVMMetadataRef type, int flags = 0) =>
         LLVMDIBuilderCreateMemberType(_di, scope, name, Len(name), _unitFile, 0, bits, 0, offsetBits, flags, type);
 
-    private LLVMMetadataRef Struct(string name, ulong bits, LLVMMetadataRef[] members) =>
+    private LLVMMetadataRef Struct(string name, ulong bits, LLVMMetadataRef[] members, string? uniqueId = null) =>
         LLVMDIBuilderCreateStructType(_di, _unit, name, Len(name), _unitFile, 0, bits, 0, 0, default, members, (uint)members.Length,
-            0, default, name, Len(name));
+            0, default, uniqueId ?? name, Len(uniqueId ?? name));
 
     private LLVMMetadataRef OpaqueMethodTablePointer => _named.TryGetValue("mtptr", out var t)
         ? t
@@ -253,7 +260,7 @@ public sealed partial class DebugInfo : IDisposable
             Member(_unit, "__mt", PointerBits, 0, OpaqueMethodTablePointer, FlagArtificial),
             Member(_unit, "Length", 64, LLVMOffsetOfElement(td, header, 1) * 8, Basic("long", 64, DwAteSigned)),
             Member(_unit, "data", 0, LLVMOffsetOfElement(td, header, 2) * 8, data),
-        ]);
+        ], Mangler.Type(array));
         return Pointer(s);
     }
 
@@ -264,9 +271,10 @@ public sealed partial class DebugInfo : IDisposable
         try { layout = _m.GetLayout(cls); }
         catch (CompileError) { return ObjectPointer; }
         var name = cls.ToDisplayString();
+        var uid = Mangler.Type(cls);
         // Classes can refer to themselves (Node.Next): describe through a replaceable placeholder.
         var placeholder = LLVMDIBuilderCreateReplaceableCompositeType(_di, DwTagStructureType, name, Len(name), _unit, _unitFile, 0, 0,
-            _m.Types.Target.SizeOf(layout.InstanceType) * 8, 0, 0, name, Len(name));
+            _m.Types.Target.SizeOf(layout.InstanceType) * 8, 0, 0, uid, Len(uid));
         var pointer = Pointer(placeholder);
         _types[cls] = pointer;
         var td = _m.Types.Target.DataLayout;
@@ -279,8 +287,9 @@ public sealed partial class DebugInfo : IDisposable
             var storage = _m.Types.Storage(field.Type);
             members.Add(Member(_unit, FieldName(field), _m.Types.Target.SizeOf(storage) * 8, LLVMOffsetOfElement(td, layout.InstanceType, index) * 8, fieldType));
         }
-        var real = Struct(name, _m.Types.Target.SizeOf(layout.InstanceType) * 8, [.. members]);
-        LLVMMetadataReplaceAllUsesWith(placeholder, real);
+        var real = Struct(name, _m.Types.Target.SizeOf(layout.InstanceType) * 8, [.. members], uid);
+        if (placeholder.Handle != real.Handle)
+            LLVMMetadataReplaceAllUsesWith(placeholder, real);
         return pointer;
     }
 
@@ -301,7 +310,7 @@ public sealed partial class DebugInfo : IDisposable
             members.Add(Member(_unit, FieldName(field), _m.Types.Target.SizeOf(_m.Types.Storage(field.Type)) * 8,
                 LLVMOffsetOfElement(td, layout.LlvmType, index) * 8, fieldType));
         }
-        return Struct(name, _m.Types.Target.SizeOf(layout.LlvmType) * 8, [.. members]);
+        return Struct(name, _m.Types.Target.SizeOf(layout.LlvmType) * 8, [.. members], Mangler.Type(st));
     }
 
     /// <summary>Auto-property backing fields are shown under the property's name.</summary>

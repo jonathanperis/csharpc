@@ -10,10 +10,14 @@
 // One validating UTF-8 decoder for the whole runtime (csrt.c): stdin is untrusted input.
 static csrt_String* utf8_to_string(const char* p, size_t n) { return csrt_string_from_utf8_n(p, n); }
 
-#ifdef _WIN32
+#if !defined(__wasi__)
 extern bool csrt_runtime_hosted;
+#ifdef _WIN32
 size_t csrt_win32_read_raw(char* buf, size_t n);
 void csrt_win32_write_raw(FILE* f, const char* buf, size_t n);
+#else
+void csrt_posix_write_raw(FILE* f, const char* buf, size_t n);
+#endif
 #endif
 
 #ifdef _WIN32
@@ -126,7 +130,11 @@ csrt_String* csrt_console_read_to_end(void) {
 /// unbuffered, so the text is encoded first and written with one call (one write(2), as .NET's
 /// autoflushing Console.Error does), not a write per byte. Lone surrogates become U+FFFD, as on stdout.
 void csrt_console_error_write_string(csrt_String* s) {
+#if !defined(__wasi__)
+    if (!csrt_runtime_hosted) fflush(stdout);
+#else
     fflush(stdout);
+#endif
     if (!s || s->length == 0 || (size_t)s->length > SIZE_MAX / 3) return;
     char local[1024];
     size_t cap = (size_t)s->length * 3;  // a UTF-16 unit is at most 3 UTF-8 bytes (a pair: 4 for 2)
@@ -147,10 +155,19 @@ void csrt_console_error_write_string(csrt_String* s) {
 #ifdef _WIN32
     if (csrt_runtime_hosted) csrt_win32_write_raw(stderr, buf, n);
     else fwrite(buf, 1, n, stderr);
+#elif !defined(__wasi__)
+    if (csrt_runtime_hosted) csrt_posix_write_raw(stderr, buf, n);
+    else fwrite(buf, 1, n, stderr);
 #else
     fwrite(buf, 1, n, stderr);
 #endif
     if (buf != local) free(buf);
 }
 
-void csrt_console_flush(void) { fflush(stdout); }
+void csrt_console_flush(void) {
+#if !defined(__wasi__)
+    if (!csrt_runtime_hosted) fflush(stdout);
+#else
+    fflush(stdout);
+#endif
+}

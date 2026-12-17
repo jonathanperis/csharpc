@@ -75,6 +75,8 @@ public sealed record CompilerOptions
     public bool? ExportUnmanagedEntryPoints { get; set; }
     /// <summary>--generateunmanagedentrypoints:&lt;assembly&gt;[,HIDDEN] (MSBuild item UnmanagedEntryPointsAssembly).</summary>
     public List<string> UnmanagedEntryPointAssemblies { get; } = [];
+    /// <summary>--aggregateexe:&lt;assembly&gt;=&lt;entrypoint&gt; (MSBuild ProjectReference IncludeInAggregateExecutable=true).</summary>
+    public List<(string AssemblyName, string EntryPointSymbol)> AggregateExes { get; } = [];
     /// <summary>--framework-il: shared-framework assemblies forced to compile from IL (docs/adr/0013-framework-il.md).</summary>
     public List<string> FrameworkIl { get; } = [];
     /// <summary>--il-first (or $CSHARPC_IL_FIRST): shared-framework assemblies whose corelib shadows are dropped so they compile from IL (docs/adr/0023-framework-il-first.md).</summary>

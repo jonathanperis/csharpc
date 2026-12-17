@@ -108,7 +108,7 @@ public sealed partial class ModuleCodeGen
         var abi = HasStructByValue(invoke) ? NativeShapeOf(invoke) : null;
         var entry = Llvm.Ptr;
         var tableType = Llvm.Struct(Types.NativeInt, LlvmContext.Array(entry, ReverseThunkSlots), LlvmContext.Array(entry, ReverseThunkSlots));
-        var name = "csharpc.reversethunks." + Mangler.MetadataName(type);
+        var name = "csharpc.reversethunks." + Mangler.Type(type);
         var table = Module.AddGlobal(name, tableType, linkage: LLVMLinkage.Internal);
         _reverseThunkTables[type] = table;
         try
@@ -186,7 +186,7 @@ public sealed partial class ModuleCodeGen
         foreach (var p in invoke.Parameters) managed.Add(p.RefKind == RefKind.None ? Types.Value(p.Type) : Llvm.Ptr);
         var managedReturn = invoke.ReturnsVoid ? Llvm.Void : Types.Value(invoke.ReturnType);
         var fnType = Llvm.FunctionType(managedReturn, [.. managed]);
-        var thunk = SyntheticFunction("csharpc.nativeinvoke." + Mangler.MetadataName(type), fnType, (g, syntax) => g.EmitNativeInvokeThunk(type, shape, syntax));
+        var thunk = SyntheticFunction("csharpc.nativeinvoke." + Mangler.Type(type), fnType, (g, syntax) => g.EmitNativeInvokeThunk(type, shape, syntax));
         MarkAddressSignificant(thunk);
         _nativeInvokeThunks[type] = thunk;
         return thunk;
@@ -435,7 +435,7 @@ public sealed partial class ModuleCodeGen
         List<LLVMTypeRef> managed = [Llvm.Ptr];
         foreach (var p in invoke.Parameters) managed.Add(p.RefKind == RefKind.None ? Types.Value(p.Type) : Llvm.Ptr);
         var fnType = Llvm.FunctionType(invoke.ReturnsVoid ? Llvm.Void : Types.Value(invoke.ReturnType), [.. managed]);
-        var thunk = Module.AddFunction("csharpc.nativeinvoke." + Mangler.MetadataName(type), fnType);
+        var thunk = Module.AddFunction("csharpc.nativeinvoke." + Mangler.Type(type), fnType);
         Native.LLVMSetLinkage(thunk, LLVMLinkage.Internal);
         MarkAddressSignificant(thunk);
         using var b = new IrBuilder(Llvm);

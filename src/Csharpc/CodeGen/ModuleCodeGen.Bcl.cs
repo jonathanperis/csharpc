@@ -490,7 +490,7 @@ public sealed partial class ModuleCodeGen
             if (_arrayInitWrappers.ContainsKey(st)) continue;
             if (ExplicitParameterlessStructCtor(st) is not { } ctor) continue;
             var fnType = Llvm.FunctionType(Llvm.Void, Llvm.Ptr);
-            var wrapper = Module.AddFunction("__csharpc_elem_init." + Mangler.MetadataName(st), fnType);
+            var wrapper = Module.AddFunction("__csharpc_elem_init." + Mangler.Type(st), fnType);
             Native.LLVMSetLinkage(wrapper, LLVMLinkage.Internal);
             Llvm.AddFunctionAttribute(wrapper, "uwtable", 2);
             var target = GetFunction(ctor);

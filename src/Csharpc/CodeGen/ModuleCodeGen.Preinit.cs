@@ -258,7 +258,7 @@ public sealed partial class ModuleCodeGen
     {
         type = NormalizePreinitType(type);
         if (_preinitedTypes.ContainsKey(type)) return true;
-        if (MainIl is null || _methodTablesFinished || Debug is not null) return false;
+        if (MainIl is null || _methodTablesFinished || (Debug is not null && !Optimized)) return false;
         if (_forbiddenPreinits.Contains(type) || _preinitInProgress.Contains(type)) return false;
         if (!IsIlType(type) || CoreLib.IsCoreLib(type) || IsFrameworkAssemblySymbol(type)) return false;
         if (type.TypeKind is not (TypeKind.Class or TypeKind.Struct) || TypeSubstitution.IsOpen(type) || IsCanonDependent(type)) return false;

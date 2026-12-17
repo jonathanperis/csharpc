@@ -31,19 +31,59 @@ public sealed partial class ModuleCodeGen
     /// <summary>A function pointer type's native-ABI shape, or null when the managed ABI already is the native one.</summary>
     private sealed record NativeShape(List<NativeParam> Parameters, LLVMTypeRef NativeReturn, ParamKind ReturnKind, LLVMTypeRef ReturnStruct, bool Sret);
 
-    private NativeShape? NativeShapeOf(IMethodSymbol signature)
+    private static bool HasDisableRuntimeMarshalling(IMethodSymbol signature, IAssemblySymbol? contextAssembly = null) =>
+        (signature.ContainingAssembly ?? contextAssembly) is { } assembly
+        && assembly.GetAttributes().Any(a =>
+            a.AttributeClass is { Name: "DisableRuntimeMarshallingAttribute" } c
+            && c.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices");
+
+    private NativeParam ClassifyNativeCallParameter(IParameterSymbol p, bool disableMarshalling)
+    {
+        if (disableMarshalling)
+        {
+            var type = CoreLib.Map(p.Type);
+            if (p.RefKind != RefKind.None && type.SpecialType is SpecialType.System_Boolean or SpecialType.System_Char)
+                return new NativeParam(ParamKind.ByRef, type, [Llvm.Ptr], p.RefKind, HasIn: true, HasOut: true);
+            if (p.RefKind == RefKind.None)
+            {
+                if (type.SpecialType == SpecialType.System_Boolean)
+                    return new NativeParam(ParamKind.Bool, type, [Llvm.I8], BoolSize: 1);
+                if (type.SpecialType == SpecialType.System_Char)
+                    return new NativeParam(ParamKind.Direct, type, [Llvm.I16]);
+            }
+        }
+        return ClassifyParameter(p, unicodeDefault: false);
+    }
+
+    private (LLVMTypeRef Native, ParamKind Kind, LLVMTypeRef Struct, bool Sret)
+        ClassifyNativeCallReturn(IMethodSymbol signature, bool disableMarshalling)
+    {
+        if (disableMarshalling && !signature.ReturnsVoid && signature.RefKind == RefKind.None)
+        {
+            var type = CoreLib.Map(signature.ReturnType);
+            if (type.SpecialType == SpecialType.System_Boolean)
+                return (Llvm.I8, ParamKind.Bool, default, false);
+            if (type.SpecialType == SpecialType.System_Char)
+                return (Llvm.I16, ParamKind.Direct, default, false);
+        }
+        return ClassifyReturn(signature, unicodeDefault: false);
+    }
+
+    private NativeShape? NativeShapeOf(IMethodSymbol signature, IAssemblySymbol? contextAssembly = null)
     {
         if (signature.RefKind != RefKind.None) throw CompileError.Unsupported("an unmanaged function pointer that returns by reference");
+        var disableMarshalling = HasDisableRuntimeMarshalling(signature, contextAssembly);
         var adapt = signature.ReturnType.SpecialType == SpecialType.System_Boolean || IsStructByValue(signature.ReturnType)
             || signature.Parameters.Any(p => p.RefKind == RefKind.None && (p.Type.SpecialType == SpecialType.System_Boolean || IsStructByValue(p.Type)));
-        // .NET marshals a char of such a pointer as an ANSI character (and a string, array or delegate with the P/Invoke
-        // rules): not guessed here.
+        // Without DisableRuntimeMarshalling, .NET marshals char as ANSI (and strings, arrays, delegates via P/Invoke rules).
+        // With [assembly: DisableRuntimeMarshalling], char is a blittable 16-bit UTF-16 code unit; strings/arrays/delegates remain unsupported.
         foreach (var type in signature.Parameters.Where(p => p.RefKind == RefKind.None).Select(p => p.Type).Append(signature.ReturnType))
-            if (type.SpecialType is SpecialType.System_Char or SpecialType.System_String || type is IArrayTypeSymbol || type.TypeKind == TypeKind.Delegate)
+            if ((!disableMarshalling && type.SpecialType == SpecialType.System_Char)
+                || type.SpecialType == SpecialType.System_String || type is IArrayTypeSymbol || type.TypeKind == TypeKind.Delegate)
                 throw CompileError.Unsupported($"'{type}' in the signature of an unmanaged function pointer or [UnmanagedCallersOnly] method (marshalled by .NET)");
         if (!adapt) return null;
-        var parameters = signature.Parameters.Select(p => ClassifyParameter(p, unicodeDefault: false)).ToList();
-        var (native, kind, structType, sret) = ClassifyReturn(signature, unicodeDefault: false);
+        var parameters = signature.Parameters.Select(p => ClassifyNativeCallParameter(p, disableMarshalling)).ToList();
+        var (native, kind, structType, sret) = ClassifyNativeCallReturn(signature, disableMarshalling);
         return new NativeShape(parameters, native, kind, structType, sret);
     }
 
@@ -61,10 +101,11 @@ public sealed partial class ModuleCodeGen
     /// The function to call for an unmanaged function pointer of this signature, <c>R f(ptr target, managed args...)</c>, or
     /// null if a plain call through the pointer is already C-ABI correct (<see cref="NativeAttributes"/> still apply).
     /// </summary>
-    internal LoweredFunction? NativeCallStub(IMethodSymbol signature)
+    internal LoweredFunction? NativeCallStub(IMethodSymbol signature, IAssemblySymbol? contextAssembly = null)
     {
-        if (NativeShapeOf(signature) is not { } shape) return null;
-        var key = string.Join(",", signature.Parameters.Select(p => (p.RefKind == RefKind.None ? "" : "&") + IdentityKey(p.Type)))
+        if (NativeShapeOf(signature, contextAssembly) is not { } shape) return null;
+        var key = (HasDisableRuntimeMarshalling(signature, contextAssembly) ? "raw:" : "")
+            + string.Join(",", signature.Parameters.Select(p => (p.RefKind == RefKind.None ? "" : "&") + IdentityKey(p.Type)))
             + "->" + IdentityKey(signature.ReturnType);
         if (_nativeCallStubs.TryGetValue(key, out var existing)) return existing;
 
@@ -144,7 +185,7 @@ public sealed partial class ModuleCodeGen
 
     /// <summary>ABI attributes (sret, byval, extension of small integers) of a native call of this shape; see <see cref="NativeAttributes(List{NativeParam}, ParamKind, IMethodSymbol, bool, LLVMTypeRef)"/>.</summary>
     private List<(uint Index, LLVMAttributeRef Attribute)> NativeAttributes(NativeShape shape, IMethodSymbol signature) =>
-        NativeAttributes(shape.Parameters, shape.ReturnKind, signature, shape.Sret, shape.ReturnStruct);
+        NativeAttributes(shape.Parameters, shape.ReturnKind, signature, shape.Sret, shape.ReturnStruct, shape.NativeReturn);
 
     /// <summary>
     /// Call-site attributes for a direct call of a native-compatible signature: sub-int arguments and results are

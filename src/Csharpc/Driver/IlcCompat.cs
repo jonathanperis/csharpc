@@ -531,6 +531,17 @@ public static class IlcCompat
                 case "--generateunmanagedentrypoints":
                     o.UnmanagedEntryPointAssemblies.Add(TakeValue());
                     break;
+                case "--aggregateexe":
+                {
+                    var specifier = TakeValue();
+                    var separatorIndex = specifier.IndexOf('=');
+                    if (separatorIndex < 0)
+                        throw new InvalidOperationException($"Invalid format for --aggregateexe: '{specifier}'. Missing '=' separator between assemblyName and MainEntryPointName. Expected format: assemblyName=MainEntryPointName.");
+                    if (separatorIndex == 0 || separatorIndex != specifier.LastIndexOf('=') || separatorIndex == specifier.Length - 1)
+                        throw new InvalidOperationException($"Invalid format for --aggregateexe: '{specifier}'. Expected format: assemblyName=MainEntryPointName with non-empty assemblyName and MainEntryPointName.");
+                    o.AggregateExes.Add((specifier[..separatorIndex], specifier[(separatorIndex + 1)..]));
+                    break;
+                }
                 case "--directpinvoke":
                 {
                     var entry = TakeValue();
@@ -685,8 +696,6 @@ public static class IlcCompat
                 // Explicitly unsupported ILC modes.
                 case "--multifile":
                     throw new InvalidOperationException("--multifile is not supported by csharpc yet: csharpc compiles closed-world assemblies");
-                case "--aggregateexe":
-                    throw new InvalidOperationException("--aggregateexe is not supported by csharpc yet");
                 case "--singlemethodtypename" or "--singlemethodname" or "--singlemethodgenericarg":
                     throw new InvalidOperationException($"'{name}' (single-method compilation) is not supported by csharpc yet");
                 case "--jitpath":

@@ -43,7 +43,7 @@ public sealed partial class ModuleCodeGen
     internal bool IsMethodTablesFinished => _methodTablesFinished;
 
     internal bool CanGateBranchesIn(IMethodSymbol? method) =>
-        method is not null && !_methodTablesFinished && Debug is null
+        method is not null && !_methodTablesFinished && (Debug is null || Optimized)
         && !CoreLib.IsCoreLib(method) && !IsFrameworkAssemblySymbol(method) && !IsCanonDependentMethod(method)
         && _functions.ContainsKey(method);
 

@@ -28,6 +28,9 @@ public sealed record NativeHosting
 
     /// <summary>--generateunmanagedentrypoints:&lt;assembly&gt;[,HIDDEN] (MSBuild item UnmanagedEntryPointsAssembly), in order.</summary>
     public IReadOnlyList<(string Assembly, bool Hidden)> EntryPointAssemblies { get; init; } = [];
+
+    /// <summary>--aggregateexe:&lt;assembly&gt;=&lt;entrypoint&gt;: aggregate executable entry points to export from a shared library.</summary>
+    public IReadOnlyList<(string AssemblyName, string EntryPointSymbol)> AggregateExes { get; init; } = [];
 }
 
 /// <summary>A generated export: the symbol, hidden (not in the dynamic symbol table) or default visibility.</summary>
@@ -59,6 +62,9 @@ public sealed partial class ModuleCodeGen
     private readonly HashSet<ITypeSymbol> _constructedSZArrays = new(SymbolEqualityComparer.Default);
     private readonly HashSet<IArrayTypeSymbol> _constructedMdArrays = new(SymbolEqualityComparer.Default);
 
+    private readonly List<(string EntryPointSymbol, IMethodSymbol EntryPoint)> _aggregateEntries = [];
+    private readonly List<string> _hostEntrySymbols = [];
+
     /// <summary>The exports of this program (Driver: kept through runtime LTO and the linker, listed in the exports file).</summary>
     public IReadOnlyList<NativeExport> NativeExports => _nativeExports;
 
@@ -66,15 +72,13 @@ public sealed partial class ModuleCodeGen
     private LoweredFunction _runtimeInit;
 
     /// <summary>The initialization runs on its own (guarded) rather than at the top of <c>main</c>.</summary>
-    private bool SeparateRuntimeInit => Hosting.NativeLib || Hosting.SplitInit || _nativeExports.Count > 0 || _candidateNativeExports.Count > 0;
+    private bool SeparateRuntimeInit => Hosting.NativeLib || Hosting.SplitInit || _nativeExports.Count > 0 || _candidateNativeExports.Count > 0 || _aggregateEntries.Count > 0;
 
     /// <summary>The program's entry symbol: <c>main</c>, or <c>__managed__Main</c> under --splitinit (NativeAOT's name).</summary>
     public const string ManagedMainSymbol = "__managed__Main";
 
-    /// <summary>Symbols a host calls besides the exports (Driver: kept like them): __managed__Main when there is one.</summary>
-    public IReadOnlyList<string> HostEntrySymbols => _emittedManagedMain ? [ManagedMainSymbol] : [];
-
-    private bool _emittedManagedMain;
+    /// <summary>Symbols a host calls besides the exports (Driver: kept like them): __managed__Main and aggregate executable entry points.</summary>
+    public IReadOnlyList<string> HostEntrySymbols => _hostEntrySymbols;
 
     /// <summary>
     /// The assembly a method's [UnmanagedCallersOnly] export belongs to, by simple name: an IL assembly's, or for the
@@ -141,7 +145,7 @@ public sealed partial class ModuleCodeGen
     private void CollectNativeExports()
     {
         Dictionary<string, bool> assemblies = new(StringComparer.OrdinalIgnoreCase);
-        if (Hosting.NativeLib || Hosting.ExportUnmanagedEntryPoints) assemblies[RootAssemblyName] = false;
+        if (Hosting.NativeLib || Hosting.SplitInit || Hosting.ExportUnmanagedEntryPoints) assemblies[RootAssemblyName] = false;
         foreach (var (name, hidden) in Hosting.EntryPointAssemblies)
             assemblies[name] = assemblies.TryGetValue(name, out var before) ? before && hidden : hidden;
         if (assemblies.Count == 0) return;
@@ -314,6 +318,50 @@ public sealed partial class ModuleCodeGen
         for (INamedTypeSymbol? c = t; c is not null; c = c.BaseType)
             if (SymbolEqualityComparer.Default.Equals(c.OriginalDefinition, openDef)) return true;
         return false;
+    }
+
+    private void CollectAggregateEntries(ISymbol anchor)
+    {
+        if (Hosting.AggregateExes.Count == 0) return;
+        Guard(anchor, () =>
+        {
+            var seenSymbols = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (asmName, sym) in Hosting.AggregateExes)
+            {
+                if (sym.Length == 0 || sym.Any(c => c is '\0' or ' ' or '\t' or '\n' or '\r'))
+                    throw new CompileError("CSLLVM0011", $"--aggregateexe '{asmName}={sym}': not a valid symbol name", null);
+                if (!seenSymbols.Add(sym) || _activeExportNames.ContainsKey(sym))
+                    throw new CompileError("CSLLVM0011", $"--aggregateexe symbol '{sym}' is already exported", null);
+                var asm = Il.Assemblies.FirstOrDefault(a => !a.IsCoreLib && string.Equals(a.Name, asmName, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new CompileError("CSLLVM0011", $"--aggregateexe assembly '{asmName}' not found in referenced assemblies", null);
+                var token = asm.Pe.PEHeaders.CorHeader?.EntryPointTokenOrRelativeVirtualAddress ?? 0;
+                if (token == 0 || System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(token).Kind != System.Reflection.Metadata.HandleKind.MethodDefinition)
+                    throw new CompileError("CSLLVM0003", $"--aggregateexe '{asmName}' has no managed entry point", null);
+                var ep = asm.Definition(System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(token)) as IMethodSymbol
+                    ?? throw new CompileError("CSLLVM0003", $"--aggregateexe '{asmName}': entry point token 0x{token:X8} is not a method", null);
+                _aggregateEntries.Add((sym, ep));
+                GetFunction(ep);
+            }
+        });
+    }
+
+    private void EmitAggregateEntries()
+    {
+        if (_aggregateEntries.Count == 0 || _runtimeInit.Fn.IsNull) return;
+        foreach (var (entrySym, aggEntryPoint) in _aggregateEntries)
+        {
+            if (!Module.GetFunction(entrySym).IsNull || !Native.LLVMGetNamedGlobal(Module.Ref, entrySym).IsNull)
+                throw new CompileError("CSLLVM0011", $"--aggregateexe '{entrySym}': the symbol '{entrySym}' is already defined by csharpc's output", null);
+            var aggFn = Module.AddFunction(entrySym, Llvm.FunctionType(Llvm.I32, Llvm.I32, Llvm.Ptr));
+            using var ab = new IrBuilder(Llvm);
+            ab.PositionAtEnd(ab.AppendBlock(aggFn, "entry"));
+            Debug?.BeginSynthetic(aggFn, entrySym, aggEntryPoint)?.SetLocation(ab, 0, 0);
+            ab.Call(_runtimeInit.Type, _runtimeInit.Fn, [aggFn.Param(0), aggFn.Param(1)]);
+            var setArgs = Runtime("csrt_set_args", Llvm.Void, Llvm.I32, Llvm.Ptr);
+            ab.Call(setArgs.Type, setArgs.Fn, [aggFn.Param(0), aggFn.Param(1)]);
+            _hostEntrySymbols.Add(entrySym);
+            EmitMainCall(ab, aggEntryPoint, hostedShutdown: false);
+        }
     }
 
     /// <summary>

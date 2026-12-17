@@ -1005,6 +1005,7 @@ public sealed partial class ModuleCodeGen
                     var typeParams = ChainTypeParameters(def);
                     var arity = typeParams.Length;
                     if (arity <= 0 || arity > 4) continue;
+                    if (site.TrackedArrayId is null && site.ArgSlots is not null && site.ArgSlots.Length != arity) continue;
 
                     var perPos = new List<ITypeSymbol>[arity];
                     var posUnknown = new bool[arity];
@@ -1195,6 +1196,7 @@ public sealed partial class ModuleCodeGen
                     if (_genericMethodDefSeen.Add(def)) _genericMethodDefinitions.Add(def);
                     var arity = def.TypeParameters.Length;
                     if (arity <= 0 || arity > 4) continue;
+                    if (site.TrackedArrayId is null && site.ArgSlots is not null && site.ArgSlots.Length != arity) continue;
 
                     var perPos = new List<ITypeSymbol>[arity];
                     var posUnknown = new bool[arity];
