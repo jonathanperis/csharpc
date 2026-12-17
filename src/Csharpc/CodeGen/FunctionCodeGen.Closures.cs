@@ -302,9 +302,9 @@ public sealed partial class FunctionCodeGen
         {
             var cachedTarget = described ?? S(staticMethod);
             var constraintTag = staticGroup.ConstrainedToType is { } ct
-                ? "." + (S(ct) is INamedTypeSymbol ctn ? Mangler.MetadataName(ctn) : S(ct).ToDisplayString())
+                ? "." + Mangler.Type(S(ct))
                 : "";
-            var key = $"{Mangler.TypeSymbol((INamedTypeSymbol)S(_method.ContainingType), "dcache")}.{Mangler.MetadataName(delegateType)}.{Mangler.Method(cachedTarget)}{constraintTag}";
+            var key = $"{Mangler.TypeSymbol((INamedTypeSymbol)S(_method.ContainingType), "dcache")}.{Mangler.Type(delegateType)}.{Mangler.Method(cachedTarget)}{constraintTag}";
             var cache = _m.DelegateCache(key);
             var existing = _b.Load(L.Ptr, cache);
             var done = NewBlock("dcache.done");

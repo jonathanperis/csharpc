@@ -30,6 +30,7 @@ public sealed partial class DebugInfo : IDisposable
     private readonly Dictionary<string, LLVMMetadataRef> _files = [];
     private readonly Dictionary<ITypeSymbol, LLVMMetadataRef> _types = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<string, LLVMMetadataRef> _named = [];
+    private readonly Dictionary<(nint Scope, string Name, uint ArgNo, uint Line, nint DiType, bool IsThis, int Ordinal), (LLVMMetadataRef Scope, LLVMMetadataRef Var)> _localVars = [];
     private LLVMMetadataRef _emptySubroutine;
 
     public DebugInfo(ModuleCodeGen module, string mainFile, bool optimized)
@@ -120,12 +121,24 @@ public sealed partial class DebugInfo : IDisposable
         if (string.IsNullOrEmpty(name) || name.StartsWith('<')) return;
         var diType = TypeOf(type);
         if (diType.IsNull) return;
-        var line = location is { IsInSource: true } ? location.GetLineSpan().StartLinePosition.Line + 1 : f.Line;
-        var variable = argNo > 0
-            ? LLVMDIBuilderCreateParameterVariable(_di, f.Scope, name, Len(name), argNo, f.File, (uint)line, diType, 1, 0)
-            : LLVMDIBuilderCreateAutoVariable(_di, f.Scope, name, Len(name), f.File, (uint)line, diType, 1, 0, 0);
+        var span = location is { IsInSource: true } ? location.GetLineSpan() : default;
+        var line = location is { IsInSource: true } ? span.StartLinePosition.Line + 1 : f.Line;
+        var column = location is { IsInSource: true } ? span.StartLinePosition.Character + 1 : 0;
+        var lineKey = (uint)Math.Max(line, 0);
+        var ordinal = f.NextVarOrdinal(name, argNo, lineKey, diType.Handle, false);
+        var key = (f.Scope.Handle, name, argNo, lineKey, diType.Handle, false, ordinal);
+        if (!_localVars.TryGetValue(key, out var entry))
+        {
+            var varScope = ordinal > 0 && argNo == 0
+                ? LLVMDIBuilderCreateLexicalBlock(_di, f.Scope, f.File, lineKey, (uint)Math.Max(column, 0))
+                : f.Scope;
+            var variable = argNo > 0
+                ? LLVMDIBuilderCreateParameterVariable(_di, varScope, name, Len(name), argNo, f.File, lineKey, diType, 1, 0)
+                : LLVMDIBuilderCreateAutoVariable(_di, varScope, name, Len(name), f.File, lineKey, diType, 1, 0, 0);
+            _localVars[key] = entry = (varScope, variable);
+        }
         var expr = LLVMDIBuilderCreateExpression(_di, null, 0);
-        LLVMDIBuilderInsertDeclareAtEnd(_di, storage, variable, expr, Location(line, 0, f.Scope), block);
+        LLVMDIBuilderInsertDeclareAtEnd(_di, storage, entry.Var, expr, Location(line, column, entry.Scope), block);
     }
 
     /// <summary>`this`: an SSA parameter (not an alloca), described with dbg.value.</summary>
@@ -133,9 +146,16 @@ public sealed partial class DebugInfo : IDisposable
     {
         var diType = type.IsValueType && TypeOf(type) is { IsNull: false } valueType ? Pointer(valueType) : TypeOf(type);
         if (diType.IsNull) return;
-        var variable = LLVMDIBuilderCreateParameterVariable(_di, f.Scope, "this", 4, 1, f.File, (uint)f.Line, diType, 1,
-            FlagArtificial | FlagObjectPointer);
-        LLVMDIBuilderInsertDbgValueAtEnd(_di, self, variable, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, f.Scope), block);
+        var lineKey = (uint)Math.Max(f.Line, 0);
+        var ordinal = f.NextVarOrdinal("this", 1u, lineKey, diType.Handle, true);
+        var key = (f.Scope.Handle, "this", 1u, lineKey, diType.Handle, true, ordinal);
+        if (!_localVars.TryGetValue(key, out var entry))
+        {
+            var variable = LLVMDIBuilderCreateParameterVariable(_di, f.Scope, "this", 4, 1, f.File, lineKey, diType, 1,
+                FlagArtificial | FlagObjectPointer);
+            _localVars[key] = entry = (f.Scope, variable);
+        }
+        LLVMDIBuilderInsertDbgValueAtEnd(_di, self, entry.Var, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, entry.Scope), block);
     }
 
     // ==================================================================================
@@ -157,9 +177,9 @@ public sealed partial class DebugInfo : IDisposable
     private LLVMMetadataRef Member(LLVMMetadataRef scope, string name, ulong bits, ulong offsetBits, LLVMMetadataRef type, int flags = 0) =>
         LLVMDIBuilderCreateMemberType(_di, scope, name, Len(name), _unitFile, 0, bits, 0, offsetBits, flags, type);
 
-    private LLVMMetadataRef Struct(string name, ulong bits, LLVMMetadataRef[] members) =>
+    private LLVMMetadataRef Struct(string name, ulong bits, LLVMMetadataRef[] members, string? uniqueId = null) =>
         LLVMDIBuilderCreateStructType(_di, _unit, name, Len(name), _unitFile, 0, bits, 0, 0, default, members, (uint)members.Length,
-            0, default, name, Len(name));
+            0, default, uniqueId ?? name, Len(uniqueId ?? name));
 
     private LLVMMetadataRef OpaqueMethodTablePointer => _named.TryGetValue("mtptr", out var t)
         ? t
@@ -253,7 +273,7 @@ public sealed partial class DebugInfo : IDisposable
             Member(_unit, "__mt", PointerBits, 0, OpaqueMethodTablePointer, FlagArtificial),
             Member(_unit, "Length", 64, LLVMOffsetOfElement(td, header, 1) * 8, Basic("long", 64, DwAteSigned)),
             Member(_unit, "data", 0, LLVMOffsetOfElement(td, header, 2) * 8, data),
-        ]);
+        ], Mangler.Type(array));
         return Pointer(s);
     }
 
@@ -264,9 +284,10 @@ public sealed partial class DebugInfo : IDisposable
         try { layout = _m.GetLayout(cls); }
         catch (CompileError) { return ObjectPointer; }
         var name = cls.ToDisplayString();
+        var uid = Mangler.Type(cls);
         // Classes can refer to themselves (Node.Next): describe through a replaceable placeholder.
         var placeholder = LLVMDIBuilderCreateReplaceableCompositeType(_di, DwTagStructureType, name, Len(name), _unit, _unitFile, 0, 0,
-            _m.Types.Target.SizeOf(layout.InstanceType) * 8, 0, 0, name, Len(name));
+            _m.Types.Target.SizeOf(layout.InstanceType) * 8, 0, 0, uid, Len(uid));
         var pointer = Pointer(placeholder);
         _types[cls] = pointer;
         var td = _m.Types.Target.DataLayout;
@@ -279,8 +300,9 @@ public sealed partial class DebugInfo : IDisposable
             var storage = _m.Types.Storage(field.Type);
             members.Add(Member(_unit, FieldName(field), _m.Types.Target.SizeOf(storage) * 8, LLVMOffsetOfElement(td, layout.InstanceType, index) * 8, fieldType));
         }
-        var real = Struct(name, _m.Types.Target.SizeOf(layout.InstanceType) * 8, [.. members]);
-        LLVMMetadataReplaceAllUsesWith(placeholder, real);
+        var real = Struct(name, _m.Types.Target.SizeOf(layout.InstanceType) * 8, [.. members], uid);
+        if (placeholder.Handle != real.Handle)
+            LLVMMetadataReplaceAllUsesWith(placeholder, real);
         return pointer;
     }
 
@@ -301,7 +323,7 @@ public sealed partial class DebugInfo : IDisposable
             members.Add(Member(_unit, FieldName(field), _m.Types.Target.SizeOf(_m.Types.Storage(field.Type)) * 8,
                 LLVMOffsetOfElement(td, layout.LlvmType, index) * 8, fieldType));
         }
-        return Struct(name, _m.Types.Target.SizeOf(layout.LlvmType) * 8, [.. members]);
+        return Struct(name, _m.Types.Target.SizeOf(layout.LlvmType) * 8, [.. members], Mangler.Type(st));
     }
 
     /// <summary>Auto-property backing fields are shown under the property's name.</summary>
@@ -325,6 +347,20 @@ public sealed class FunctionDebug(DebugInfo owner, LLVMMetadataRef scope, LLVMMe
     /// <summary>For a function lowered from IL: its sequence points and local names from the assembly's PDB.</summary>
     internal IlMethodLines? Il { get; init; }
     private readonly Dictionary<string, LLVMMetadataRef> _documentScopes = [];
+    private readonly Dictionary<(string Name, uint ArgNo, uint Line, nint DiType, bool IsThis), int> _varOrdinals = [];
+
+    /// <summary>
+    /// Per-lowering occurrence index so distinct locals sharing a name/type/line in one function get distinct
+    /// DILocalVariables, while a GatedBranches re-lowering (with a fresh FunctionDebug on the same DISubprogram)
+    /// reuses them 1-to-1.
+    /// </summary>
+    internal int NextVarOrdinal(string name, uint argNo, uint line, nint diType, bool isThis)
+    {
+        var key = (name, argNo, line, diType, isThis);
+        _varOrdinals.TryGetValue(key, out var ordinal);
+        _varOrdinals[key] = ordinal + 1;
+        return ordinal;
+    }
 
     /// <summary>-g, IL front-end: the instruction at <paramref name="ilOffset"/> gets the line of the sequence point covering it (line 0 for hidden ones).</summary>
     internal void SetIlLocation(IrBuilder builder, int ilOffset)

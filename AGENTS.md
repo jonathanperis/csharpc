@@ -28,7 +28,8 @@ standalone `csharpc` CLI's builds of the ASP.NET Core entries beat NativeAOT's) 
 (`Csharpc.PublishAot.targets` `#921`, cross-platform `NativeLib`/`CustomNativeMain` `#922`, CI
 `tests/publish-aot.sh` + TechEmpower `Platform` smoke test `#927`, `tools/m8-aot-suite/` `#928`,
 and the zero-ILCompiler fork SDK builder `tools/dotnet-fork/` + standalone `Csharpc.NativeAot.targets`
-+ `tests/dotnet-fork.sh` passing `25/25` `dotnet/runtime` `v11.0.0` `SmokeTests` `#963` + `tests/sdk-publish-aot.sh` passing `dotnet/sdk` `v11.0.100` `PublishAot` suite `#965`), accepted when dotnet's own AOT test suites (`dotnet/runtime` NativeAOT and libraries tests, SDK
++ `tests/dotnet-fork.sh` (`58` checks) + `tools/m8-aot-suite/` passing `32/32` non-mobile `dotnet/runtime`
+`v11.0.0` `src/tests/nativeaot/` suites `#963`/`#967` + `tests/sdk-publish-aot.sh` passing `dotnet/sdk` `v11.0.100` `PublishAot` suite `#965`), accepted when dotnet's own AOT test suites (`dotnet/runtime` NativeAOT and libraries tests, SDK
 `PublishAot` tests) pass with csharpc in the `dotnet` fork; M9, the finish line, is TechEmpower again through
 the fork's `PublishAot`, beating NativeAOT.
 
@@ -63,7 +64,7 @@ tests/projects.sh              # .csproj input and dotnet build/run/publish inte
 tests/publish-aot.sh           # PublishAot=true integration via Csharpc.PublishAot.targets
 tests/dotnet-fork.sh           # zero-ILCompiler patched .NET 11 fork SDK (PublishAot=true)
 tests/sdk-publish-aot.sh       # dotnet/sdk v11.0.100 GivenThatWeWantToPublishAnAotApp parity on fork SDK
-tools/m8-aot-suite/run.sh      # dotnet/runtime NativeAOT SmokeTests oracle comparison (--fork-dotnet for fork SDK)
+tools/m8-aot-suite/run.sh      # dotnet/runtime v11.0.0 src/tests/nativeaot/ oracle comparison (--fork-dotnet for fork SDK, 32 suites)
 tests/il.sh                    # libraries consumed only as DLLs / NuGet packages (IL front-end)
 tests/hosting.sh               # NativeLib, CustomNativeMain, and unmanaged entry points
 tests/framework-native.sh      # --framework-native-path native-shim linking

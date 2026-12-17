@@ -74,6 +74,9 @@ public sealed partial class ModuleCodeGen
     /// <summary>DWARF emission (csharpc -g); null when debug info is off.</summary>
     public DebugInfo? Debug { get; set; }
 
+    /// <summary>True when LLVM optimization is enabled (-O1+).</summary>
+    public bool Optimized { get; init; }
+
     /// <summary>Stack-trace recording (docs/adr/0012-stack-traces.md); null when the program never looks at one.</summary>
     public StackTraceInfo? StackTraces { get; init; }
     /// <summary>True when stack traces were explicitly disabled (<c>StackTraceSupport=false</c>, <c>--nostacktracedata</c>, or <c>--stacktracedata:none</c>).</summary>
@@ -207,8 +210,11 @@ public sealed partial class ModuleCodeGen
         if (MainIl is not null && entryPoint is not null) Guard(anchor, () => GetFunction(entryPoint));
         // The module constructors of the IL assemblies (ModuleCodeGen.ModuleInitializers.cs) run before Main.
         Guard(anchor, LowerModuleConstructors);
+        if ((entryPoint is not null || Hosting.AggregateExes.Count > 0) && StartupHookInitMethod() is { } startupHookInit)
+            Guard(anchor, () => GetFunction(startupHookInit));
         // [UnmanagedCallersOnly(EntryPoint)] exports (ModuleCodeGen.NativeHosting.cs) and XML descriptors (ModuleCodeGen.IlDescriptors.cs) are roots too.
         CollectNativeExports();
+        CollectAggregateEntries(anchor);
         ApplyIlDescriptors();
         ApplyRdXml();
 
@@ -2068,6 +2074,7 @@ public sealed partial class ModuleCodeGen
         {
             b.RetVoid();
             EmitRuntimeInitGuard(main);
+            EmitAggregateEntries();
             if (entryPoint is null) return;
             // The program's main (or __managed__Main, which a host's main calls): the (guarded) initialization, then Main.
             var name = Hosting.SplitInit ? ManagedMainSymbol : "main";
@@ -2082,15 +2089,34 @@ public sealed partial class ModuleCodeGen
                 // An export may have initialized the runtime first: Main's arguments are still these (NativeAOT's).
                 var setArgs = Runtime("csrt_set_args", Llvm.Void, Llvm.I32, Llvm.Ptr);
                 b.Call(setArgs.Type, setArgs.Fn, [processMain.Param(0), processMain.Param(1)]);
-                _emittedManagedMain = true;
+                _hostEntrySymbols.Add(ManagedMainSymbol);
             }
+            EmitMainCall(b, entryPoint, hostedShutdown: Hosting.SplitInit);
+            return;
         }
-        EmitMainCall(b, entryPoint!);
+        EmitMainCall(b, entryPoint!, hostedShutdown: false);
+    }
+
+    private bool IsStartupHookSupported =>
+        RuntimeConfig.LastOrDefault(kv => kv.Key == "System.StartupHookProvider.IsSupported").Value is { } value
+        && string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+
+    private IMethodSymbol? StartupHookInitMethod()
+    {
+        if (!IsStartupHookSupported) return null;
+        var provider = Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".StartupHookProviderImpl")
+            ?? throw CompileError.Unsupported("corelib type 'StartupHookProviderImpl' not found (is src/Csharpc/corelib shipped?)");
+        return provider.GetMembers("ProcessStartupHooks").OfType<IMethodSymbol>().Single(m => m.IsStatic && m.Parameters.IsEmpty);
     }
 
     /// <summary>Calls Main (string[] args, async Main's wait), ends the runtime and returns the exit code.</summary>
-    private void EmitMainCall(IrBuilder b, IMethodSymbol entryPoint)
+    private void EmitMainCall(IrBuilder b, IMethodSymbol entryPoint, bool hostedShutdown)
     {
+        if (StartupHookInitMethod() is { } startupHookInit)
+        {
+            var hookFn = GetFunction(startupHookInit);
+            b.Call(hookFn.Type, hookFn.Fn, []);
+        }
         var target = GetFunction(entryPoint);
         LLVMValueRef[] args = [];
         if (entryPoint.Parameters.Length == 1)
@@ -2124,7 +2150,7 @@ public sealed partial class ModuleCodeGen
         }
 
         // __managed__Main returns to the host's main, whose exports must still work: the runtime stays up.
-        var shutdown = Runtime(Hosting.SplitInit ? "csrt_shutdown_hosted" : "csrt_shutdown", Llvm.Void);
+        var shutdown = Runtime(hostedShutdown ? "csrt_shutdown_hosted" : "csrt_shutdown", Llvm.Void);
         b.Call(shutdown.Type, shutdown.Fn, []);
         LLVMValueRef exitCode;
         if (returnsVoid)

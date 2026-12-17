@@ -23,6 +23,10 @@ internal static unsafe partial class Native
     public static partial LLVMMetadataRef LLVMDIBuilderCreateFile(LLVMDIBuilderRef b, string file, nuint fileLen, string dir, nuint dirLen);
 
     [LibraryImport(Lib)]
+    public static partial LLVMMetadataRef LLVMDIBuilderCreateLexicalBlock(LLVMDIBuilderRef b, LLVMMetadataRef scope, LLVMMetadataRef file,
+        uint line, uint column);
+
+    [LibraryImport(Lib)]
     public static partial LLVMMetadataRef LLVMDIBuilderCreateLexicalBlockFile(LLVMDIBuilderRef b, LLVMMetadataRef scope, LLVMMetadataRef file,
         uint discriminator);
 

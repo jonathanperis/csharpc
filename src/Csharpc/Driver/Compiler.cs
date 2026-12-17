@@ -124,8 +124,8 @@ public sealed class Compiler(CompilerOptions options)
             RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols]);
             // Everything but main is internal now: drop the runtime code this program never reaches
             // before the (much more expensive) optimization pipeline sees it. Skip when pre-opt
-            // mergefunc,constmerge,globaldce runs immediately after on -O1+ non-debug non-wasm builds.
-            if (wasm || options.OptLevel == 0 || options.Debug)
+            // mergefunc,constmerge,globaldce runs immediately after on -O1+ non-wasm builds.
+            if (wasm || options.OptLevel == 0)
                 module.RunPasses("globaldce", target);
             Phase("link runtime bitcode (LTO)");
         }
@@ -180,16 +180,13 @@ public sealed class Compiler(CompilerOptions options)
                 NanFolding.SetTarget(target.Triple);
                 var guardedNaNs = NanFolding.Guard(module.Ref, llvm.NanGuardFunctions, llvm.FloatLoadFunctions);
                 Phase($"guard {guardedNaNs} floating-point operation(s) against NaN folding");
-                if (!options.Debug)
-                {
-                    module.RunPasses("mergefunc,constmerge,globaldce", target);
-                    Phase("merge identical functions and constants (pre-opt)");
-                }
+                module.RunPasses("mergefunc,constmerge,globaldce", target);
+                Phase("merge identical functions and constants (pre-opt)");
                 // The type data's function pointers stay out of the inliner's call graph (TypeDataDetach).
                 var detached = TypeDataDetach.Detach(module, llvm);
                 // Large executables: optimization and the backend run per partition, on several threads
-                // (not with -g: one compile unit per program; not wasm: its passes need the whole program).
-                if (options.Emit == EmitKind.Exe && !wasm && !options.Debug)
+                // (not wasm: its passes need the whole program).
+                if (options.Emit == EmitKind.Exe && !wasm)
                 {
                     prebuiltWeakImports = WeakImports(module);
                     var prebuiltObjectBase = Path.Combine(tempDir!, "program");
@@ -204,7 +201,7 @@ public sealed class Compiler(CompilerOptions options)
                     if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
                     if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(module.Ref, target);
                     TypeDataDetach.Reattach(module, detached, target);
-                    if (!options.Debug) module.RunPasses("mergefunc,constmerge,globaldce", target);
+                    module.RunPasses("mergefunc,constmerge,globaldce", target);
                     Phase($"optimize ({pipeline}){(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}");
                 }
                 else Phase($"optimize ({pipeline}) and codegen, {prebuiltObjects.Count} partitions");
@@ -428,7 +425,7 @@ public sealed class Compiler(CompilerOptions options)
             // reference whose entry point is the program's, and what `dotnet app.dll` would read next to
             // it (app.runtimeconfig.json) configures the runtime. File-based `#:` directives were
             // already applied by the build that produced it.
-            try { mainProgram = IlProgram.Read(mainAssembly, RuntimeIdentifiers.FromTriple(triple), library: options.NativeLib != NativeLibKind.None); }
+            try { mainProgram = IlProgram.Read(mainAssembly, RuntimeIdentifiers.FromTriple(triple), library: options.NativeLib != NativeLibKind.None && !options.SplitInit); }
             catch (InvalidOperationException e) { exitCode = Fail(e.Message); return null; }
             options.DefaultOutputName = mainProgram.Name;
             var mergedConfig = MergeRuntimeConfig(mainProgram.RuntimeConfig, options.RuntimeConfig);
@@ -495,6 +492,19 @@ public sealed class Compiler(CompilerOptions options)
         {
             exitCode = Fail($"--splitinit (CustomNativeMain) for '{triple}' is not supported by csharpc yet");
             return null;
+        }
+        if (options.AggregateExes.Count > 0)
+        {
+            if (options.NativeLib != NativeLibKind.Shared)
+            {
+                exitCode = Fail("--aggregateexe requires --nativelib (NativeLib=Shared)");
+                return null;
+            }
+            if (wasm)
+            {
+                exitCode = Fail($"--aggregateexe for '{triple}' is not supported by csharpc yet");
+                return null;
+            }
         }
         foreach (var descriptor in descriptors)
         {
@@ -756,6 +766,7 @@ public sealed class Compiler(CompilerOptions options)
                 SharedGenerics = options.SharedGenerics,
                 ProgramCompilation = mainIl is null ? compilation : null,
                 SourceOptimized = settings.Symbols?.Optimize ?? options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase),
+                Optimized = options.OptLevel > 0,
                 CfgDump = options.DumpCfg ? Console.Out : null,
                 IlDump = options.DumpIl ? Console.Out : null,
                 Il = il,
@@ -781,6 +792,7 @@ public sealed class Compiler(CompilerOptions options)
                     ExportUnmanagedEntryPoints = options.ExportUnmanagedEntryPoints == true,
                     SplitInit = options.SplitInit,
                     EntryPointAssemblies = [.. options.UnmanagedEntryPointAssemblies.Select(ParseEntryPointAssembly)],
+                    AggregateExes = [.. options.AggregateExes],
                 },
             };
             using var debugInfo = options.Debug

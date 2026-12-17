@@ -9,11 +9,16 @@
 
 // One validating UTF-8 decoder for the whole runtime (csrt.c): stdin is untrusted input.
 static csrt_String* utf8_to_string(const char* p, size_t n) { return csrt_string_from_utf8_n(p, n); }
+void csrt_console_flush(void);
 
-#ifdef _WIN32
+#if !defined(__wasi__)
 extern bool csrt_runtime_hosted;
+#ifdef _WIN32
 size_t csrt_win32_read_raw(char* buf, size_t n);
 void csrt_win32_write_raw(FILE* f, const char* buf, size_t n);
+#else
+void csrt_posix_write_raw(FILE* f, const char* buf, size_t n);
+#endif
 #endif
 
 #ifdef _WIN32
@@ -63,7 +68,7 @@ static long read_line_raw(char** line, size_t* cap) {
 
 /// Console.ReadLine(): null at end of input; strips "\n" / "\r\n".
 csrt_String* csrt_console_read_line(void) {
-    fflush(stdout);  // interactive prompts written with Console.Write must appear first
+    csrt_console_flush();  // interactive prompts written with Console.Write must appear first
     char* line = NULL;
     size_t cap = 0;
 #ifdef _WIN32
@@ -81,7 +86,7 @@ csrt_String* csrt_console_read_line(void) {
 
 /// Console.Read(): next byte or -1 (ASCII input).
 int32_t csrt_console_read(void) {
-    fflush(stdout);
+    csrt_console_flush();
 #ifdef _WIN32
     if (csrt_runtime_hosted) {
         unsigned char b;
@@ -97,7 +102,7 @@ int32_t csrt_console_read(void) {
 
 /// Console.In.ReadToEnd()
 csrt_String* csrt_console_read_to_end(void) {
-    fflush(stdout);
+    csrt_console_flush();
     size_t cap = 4096, n = 0;
     char* buf = malloc(cap);
     size_t got;
@@ -126,7 +131,7 @@ csrt_String* csrt_console_read_to_end(void) {
 /// unbuffered, so the text is encoded first and written with one call (one write(2), as .NET's
 /// autoflushing Console.Error does), not a write per byte. Lone surrogates become U+FFFD, as on stdout.
 void csrt_console_error_write_string(csrt_String* s) {
-    fflush(stdout);
+    csrt_console_flush();
     if (!s || s->length == 0 || (size_t)s->length > SIZE_MAX / 3) return;
     char local[1024];
     size_t cap = (size_t)s->length * 3;  // a UTF-16 unit is at most 3 UTF-8 bytes (a pair: 4 for 2)
@@ -147,10 +152,19 @@ void csrt_console_error_write_string(csrt_String* s) {
 #ifdef _WIN32
     if (csrt_runtime_hosted) csrt_win32_write_raw(stderr, buf, n);
     else fwrite(buf, 1, n, stderr);
+#elif !defined(__wasi__)
+    if (csrt_runtime_hosted) csrt_posix_write_raw(stderr, buf, n);
+    else fwrite(buf, 1, n, stderr);
 #else
     fwrite(buf, 1, n, stderr);
 #endif
     if (buf != local) free(buf);
 }
 
-void csrt_console_flush(void) { fflush(stdout); }
+void csrt_console_flush(void) {
+#if !defined(__wasi__)
+    if (!csrt_runtime_hosted) fflush(stdout);
+#else
+    fflush(stdout);
+#endif
+}

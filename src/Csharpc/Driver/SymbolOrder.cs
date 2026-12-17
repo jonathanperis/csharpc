@@ -158,6 +158,11 @@ internal static class SymbolOrder
     {
         if (!mangled.StartsWith("_CN", StringComparison.Ordinal)) return null;
         var pos = 3;
+        if (pos < mangled.Length && mangled[pos] == 'A')
+        {
+            pos++;
+            if (!TryReadLengthPrefixedUtf8(mangled, ref pos, out _)) return null;
+        }
         var segments = new List<string>();
         while (pos < mangled.Length)
         {
@@ -289,10 +294,20 @@ internal static class SymbolOrder
             {
                 if (!TryReadLengthPrefixedUtf8(s, ref pos, out _)) return false;
             }
-            else if (c is 'I' or 'N')
+            else if (c == 'I')
             {
                 depth++;
                 pos++;
+            }
+            else if (c == 'N')
+            {
+                depth++;
+                pos++;
+                if (pos < s.Length && s[pos] == 'A')
+                {
+                    pos++;
+                    if (!TryReadLengthPrefixedUtf8(s, ref pos, out _)) return false;
+                }
             }
             else if (c == 'E')
             {

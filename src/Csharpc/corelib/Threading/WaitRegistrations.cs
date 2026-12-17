@@ -704,8 +704,22 @@ namespace CsharpcCoreLib
         }
 
         /// <summary>A runtime event's SafeWaitHandle: an operating-system event bridged to it (called under s_lock).</summary>
-        private static SafeWaitHandle Create(WaitHandle handle, nint state)
+        private static SafeWaitHandle Create(WaitHandle handle, nint state, out IntPtr directOsEvent)
         {
+            directOsEvent = IntPtr.Zero;
+            if (state != 0 && !CoreIntrinsics.csrt_event_named(handle))
+            {
+                int kind = CoreIntrinsics.csrt_event_state_kind(CoreIntrinsics.csrt_event_state(handle));
+                if (kind == 0 || kind == 1)
+                {
+                    // ManualResetEvent (0) and AutoResetEvent (1) back directly onto a matching Win32 event so
+                    // kernel resets/signals (e.g. OVERLAPPED.hEvent in ReadFile) stay authoritative without a bridge thread.
+                    IntPtr direct = CreateEventW(null, kind == 0 ? 1 : 0, 0, null);
+                    if (direct == IntPtr.Zero) throw new OutOfMemoryException("CreateEvent failed (error " + Marshal.GetLastPInvokeError() + ").");
+                    directOsEvent = direct;
+                    return new SafeWaitHandle(direct, true);
+                }
+            }
             s_bridges ??= new Dictionary<IntPtr, Bridge>();
             IntPtr os = CreateEventW(null, 0, 0, null);
             if (os == IntPtr.Zero) throw new OutOfMemoryException("CreateEvent failed (error " + Marshal.GetLastPInvokeError() + ").");
@@ -735,7 +749,11 @@ namespace CsharpcCoreLib
         private sealed class Bridge { }
 
         /// <summary>A runtime event's SafeWaitHandle: its handle value is the event's address (no operating-system object behind it).</summary>
-        private static SafeWaitHandle Create(WaitHandle handle, nint state) => new SafeWaitHandle(state, true);
+        private static SafeWaitHandle Create(WaitHandle handle, nint state, out IntPtr directOsEvent)
+        {
+            directOsEvent = IntPtr.Zero;
+            return new SafeWaitHandle(state != 0 ? state : new IntPtr(-1), true);
+        }
 
         public static bool Release(IntPtr handle) => true;
 #endif
@@ -761,7 +779,7 @@ namespace CsharpcCoreLib
                 s_handles ??= new ConditionalWeakTable<object, SafeWaitHandle>();
                 if (s_handles.TryGetValue(handle, out SafeWaitHandle existing)) return existing;
                 nint state = CoreIntrinsics.csrt_wait_handle_identity(handle);
-                var safe = Create(handle, state != 0 ? state : new IntPtr(-1));
+                var safe = Create(handle, state, out IntPtr directOsEvent);
                 ((SafeWaitHandleImpl)(object)safe)._event = handle;
                 // It takes over the references waits and registrations hold on the event ("Handle references", threads.c).
                 int holds = 0;
@@ -772,6 +790,7 @@ namespace CsharpcCoreLib
                     for (int i = off; i < 0; i++) safe.DangerousRelease();
                 }
                 s_handles.Add(handle, safe);
+                if (directOsEvent != IntPtr.Zero) CoreIntrinsics.csrt_event_attach_os(handle, directOsEvent);
                 // The handle of an event that was already disposed is a disposed one, as .NET keeps it: closed unless something holds it.
                 if (state == 0 || CoreIntrinsics.csrt_event_disposing(handle)) safe.Dispose();
                 return safe;

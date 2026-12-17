@@ -158,6 +158,15 @@ int clock_gettime(clockid_t clock, struct timespec* ts) {
     errno = EINVAL;
     return -1;
 }
+
+// OS event helpers for Windows SafeWaitHandle-backed ManualResetEvent / AutoResetEvent (threads.c).
+void csrt_win32_event_set(void* handle) { SetEvent((HANDLE)handle); }
+void csrt_win32_event_reset(void* handle) { ResetEvent((HANDLE)handle); }
+int32_t csrt_win32_event_wait(void* handle, uint32_t ms) {
+    DWORD r = WaitForSingleObject((HANDLE)handle, ms);
+    return r == WAIT_OBJECT_0 ? 1 : r == WAIT_TIMEOUT ? 0 : -1;
+}
+uint64_t csrt_win32_tick_ms(void) { return GetTickCount64(); }
 #else
 typedef int csrt_win32_unused;  // ISO C: a translation unit must not be empty
 #endif

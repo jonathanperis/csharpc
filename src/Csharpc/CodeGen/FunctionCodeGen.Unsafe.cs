@@ -341,7 +341,7 @@ public sealed partial class FunctionCodeGen
             || !SymbolEqualityComparer.Default.Equals(returnType, signature.ReturnType))
             signature = ((IFunctionPointerTypeSymbol)_m.Compilation.CreateFunctionPointerTypeSymbol(returnType, signature.RefKind,
                 [.. types], [.. signature.Parameters.Select(p => p.RefKind)], signature.CallingConvention)).Signature;
-        if (_m.NativeCallStub(signature) is { } stub) return _b.Call(stub.Type, stub.Fn, [fn, .. args]);
+        if (_m.NativeCallStub(signature, _method?.ContainingAssembly) is { } stub) return _b.Call(stub.Type, stub.Fn, [fn, .. args]);
         var call = _b.Call(FunctionPointerType(signature), fn, args);
         foreach (var (index, attribute) in _m.NativeExtensionAttributes(signature)) Native.LLVMAddCallSiteAttribute(call, index, attribute);
         return call;

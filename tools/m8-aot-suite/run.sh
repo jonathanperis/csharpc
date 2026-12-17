@@ -121,7 +121,9 @@ mkdir -p "$WORK/results" "$WORK/logs"
 python3 -I "$HERE/discover.py" "$SRC_DIR" "$WORK" "$HERE/excluded.tsv" "$TFM" "$AOT_RID" || exit 1
 
 one() {
-  local tid="$1" src_rel="$2" csproj="$3" bin_name="$4" native_dir="$5"
+  local tid="$1" src_rel="$2" csproj="$3" bin_name="$4" native_dir="$5" run_env="${6:-}"
+  [[ "$native_dir" == "-" ]] && native_dir=""
+  [[ "$run_env" == "-" ]] && run_env=""
   local repro_dir; repro_dir="$(dirname "$csproj")"
   local proj_file; proj_file="$(basename "$csproj")"
   local L="$WORK/logs/$tid" R="$WORK/results/$tid.tsv"
@@ -138,11 +140,19 @@ one() {
     local out="$1" err="$2" dir="$3" bin="$4"
     local cwd="$L/cwd"
     rm -rf "$cwd"; mkdir -p "$cwd"
+    local -a extra_env=()
+    if [[ -n "$run_env" ]]; then
+      read -r -a extra_env <<< "$run_env"
+    fi
     (
-      cd "$cwd" && ulimit -c 0 && \
-      TZ=UTC LANG=C.UTF-8 \
-      LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-      DYLD_LIBRARY_PATH="$dir${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
+      cd "$cwd" && ulimit -c 0
+      export TZ=UTC LANG=C.UTF-8 \
+        LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        DYLD_LIBRARY_PATH="$dir${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+      local kv
+      for kv in ${extra_env[@]+"${extra_env[@]}"}; do
+        export "$kv"
+      done
       run_timeout 5 "$T_RUN" "$bin" > "$out" 2> "$err" < /dev/null
     )
   }
@@ -166,15 +176,15 @@ one() {
     write_result; return
   fi
 
+  if [[ -n "$native_dir" && -d "$native_dir" ]]; then
+    cp -f "$native_dir"/* "$L/aot-out/"
+  fi
   local aot_bin="$L/aot-out/$bin_name"
   [[ -x "$aot_bin" ]] || aot_bin="$aot_bin.exe"
   if [[ ! -x "$aot_bin" ]]; then
     AOT_CAT="NATIVEAOT-UNSUPPORTED"; AOT_DETAIL="missing published executable $bin_name"
     CAT="SKIPPED"; DETAIL="$AOT_DETAIL"
     write_result; return
-  fi
-  if [[ -n "$native_dir" && -d "$native_dir" ]]; then
-    cp -f "$native_dir"/* "$L/aot-out/"
   fi
   AOT_BYTES="$(wc -c < "$aot_bin" | tr -d ' ')"
 
@@ -218,6 +228,9 @@ one() {
   cc_end=$(now_ms)
   CC_MS=$(( cc_end - cc_start ))
 
+  if [[ -n "$native_dir" && -d "$native_dir" ]]; then
+    cp -f "$native_dir"/* "$L/cc-out/"
+  fi
   local cc_bin="$L/cc-out/$bin_name"
   [[ -x "$cc_bin" ]] || cc_bin="$cc_bin.exe"
   if [[ $cc_pc != 0 || ! -x "$cc_bin" ]]; then
@@ -231,10 +244,6 @@ one() {
       CAT="COMPILE-ERROR"; DETAIL="exit $cc_pc: $(grep -m1 -E 'error ' "$L/csharpc.log" | cut -c1-180)"
     fi
     write_result; return
-  fi
-
-  if [[ -n "$native_dir" && -d "$native_dir" ]]; then
-    cp -f "$native_dir"/* "$L/cc-out/"
   fi
   CC_BYTES="$(wc -c < "$cc_bin" | tr -d ' ')"
 
@@ -276,15 +285,15 @@ filter_ok() {
 
 selected="$WORK/selected.tsv"
 : > "$selected"
-while IFS=$'\t' read -r tid src_rel csproj bin_name native_dir; do
+while IFS=$'\t' read -r tid src_rel csproj bin_name native_dir run_env; do
   [[ "$tid" == \#* || -z "$tid" ]] && continue
-  filter_ok "$tid" && printf '%s\t%s\t%s\t%s\t%s\n' "$tid" "$src_rel" "$csproj" "$bin_name" "$native_dir" >> "$selected"
+  filter_ok "$tid" && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$tid" "$src_rel" "$csproj" "$bin_name" "$native_dir" "$run_env" >> "$selected"
 done < "$WORK/tests.tsv"
 
 count="$(wc -l < "$selected" | tr -d ' ')"
-echo "running $count NativeAOT SmokeTests with -j $JOBS (rid $AOT_RID, work $WORK)"
-while IFS=$'\t' read -r tid src_rel csproj bin_name native_dir; do
-  printf '%s\0%s\0%s\0%s\0%s\0' "$tid" "$src_rel" "$csproj" "$bin_name" "$native_dir"
-done < "$selected" | xargs -0 -n 5 -P "$JOBS" bash -c 'one "$1" "$2" "$3" "$4" "$5"; cut -f1,2,4 "$WORK/results/$1.tsv"' _
+echo "running $count NativeAOT runtime tests with -j $JOBS (rid $AOT_RID, work $WORK)"
+while IFS=$'\t' read -r tid src_rel csproj bin_name native_dir run_env; do
+  printf '%s\0%s\0%s\0%s\0%s\0%s\0' "$tid" "$src_rel" "$csproj" "$bin_name" "$native_dir" "$run_env"
+done < "$selected" | xargs -0 -n 6 -P "$JOBS" bash -c 'one "$1" "$2" "$3" "$4" "$5" "$6"; cut -f1,2,4 "$WORK/results/$1.tsv"' _
 
 python3 -I "$HERE/analyze.py" "$WORK" "$HERE/excluded.tsv"

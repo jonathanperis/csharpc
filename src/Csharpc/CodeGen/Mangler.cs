@@ -32,6 +32,7 @@ public static class Mangler
     public static string Method(IMethodSymbol method)
     {
         var sb = AcquireBuilder();
+        AppendAssembly(sb, method);
         AppendPath(sb, method.ContainingSymbol);
         var name = method.MethodKind switch
         {
@@ -54,6 +55,7 @@ public static class Mangler
     public static string StaticField(IFieldSymbol field)
     {
         var sb = AcquireBuilder();
+        AppendAssembly(sb, field);
         AppendPath(sb, field.ContainingType);
         AppendName(sb, field.Name);
         return sb.Append('E').ToString();
@@ -62,6 +64,7 @@ public static class Mangler
     public static string TypeSymbol(INamedTypeSymbol type, string suffix)
     {
         var sb = AcquireBuilder();
+        AppendAssembly(sb, type);
         AppendPath(sb, type);
         AppendName(sb, suffix);
         return sb.Append('E').ToString();
@@ -180,6 +183,20 @@ public static class Mangler
         }
     }
 
+    private static void AppendAssembly(StringBuilder sb, ISymbol symbol)
+    {
+        for (var ns = symbol as INamespaceSymbol ?? symbol.ContainingNamespace; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
+            if (ns.ContainingNamespace is { IsGlobalNamespace: true } && ns.Name == "CsharpcCoreLib")
+                return;
+        var assembly = symbol.ContainingAssembly;
+        if (assembly is null) return;
+        var name = assembly.Name;
+        if (name.Length == 0 || name is "CsharpcCoreLib" or "CsharpcUpstream" or "System.Private.CoreLib" or "mscorlib" or "netstandard")
+            return;
+        sb.Append('A');
+        AppendName(sb, name);
+    }
+
     private static void AppendName(StringBuilder sb, string name) =>
         sb.Append(Ascii.IsValid(name) ? name.Length : Encoding.UTF8.GetByteCount(name)).Append(name);
 
@@ -239,6 +256,7 @@ public static class Mangler
             return;
         }
         sb.Append('N');
+        AppendAssembly(sb, type);
         AppendPath(sb, type);
         if (type is INamedTypeSymbol { TypeArguments.Length: > 0 } generic)
         {

@@ -43,7 +43,7 @@ public sealed partial class ModuleCodeGen
     internal LoweredFunction VariantDelegateTestFor(INamedTypeSymbol target)
     {
         if (_variantDelegateTests.TryGetValue(target, out var existing)) return new LoweredFunction(existing.Entry, VariantTestType);
-        var fn = NewDispatcherFunction("csrt.isinst." + Mangler.MetadataName(target), VariantTestType);
+        var fn = NewDispatcherFunction("csrt.isinst." + Mangler.Type(target), VariantTestType);
         _variantDelegateTests[target] = new VariantDelegateTest { Target = target, Entry = fn, Tail = fn };
         DelegateMethodTable(target); // the target's own instances match too
         return new LoweredFunction(fn, VariantTestType);
@@ -153,7 +153,7 @@ public sealed partial class ModuleCodeGen
                 b.Ret(LlvmContext.Null(Llvm.Ptr));
                 continue;
             }
-            var tail = NewDispatcherFunction("csrt.isinst." + Mangler.MetadataName(t.Target) + "." + ++t.Rounds, VariantTestType);
+            var tail = NewDispatcherFunction("csrt.isinst." + Mangler.Type(t.Target) + "." + ++t.Rounds, VariantTestType);
             b.Ret(b.Call(VariantTestType, tail, [obj]));
             t.Tail = tail;
         }

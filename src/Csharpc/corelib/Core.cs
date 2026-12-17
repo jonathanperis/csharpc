@@ -303,6 +303,7 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_release(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_event_disposing(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_migrate(object handle, int holds);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_attach_os(object handle, nint osHandle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_event_state(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_state_kind(object state);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_state_set(object state);

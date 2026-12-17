@@ -622,7 +622,531 @@ XML
 fi
 
 # ---------------------------------------------------------------------------
-# 8. TechEmpower Platform.csproj under patched fork SDK (explicit `platform` filter)
+# 7. Assembly-qualified mangling & DebugInfo for extern alias collisions (#967)
+# ---------------------------------------------------------------------------
+if should_run "extern_alias_collision"; then
+  mkdir -p "$WORK/alias/A.B" "$WORK/alias/A_B" "$WORK/alias/App"
+  cat > "$WORK/alias/A.B/A.B.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>A.B</AssemblyName>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/alias/A.B/Types.cs" <<'CS'
+namespace N;
+public struct S { public int V; }
+public class C
+{
+    public int Val() => 11;
+}
+CS
+  cat > "$WORK/alias/A_B/A_B.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>A_B</AssemblyName>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/alias/A_B/Types.cs" <<'CS'
+namespace N;
+public struct S { public int V; }
+public class C
+{
+    public int Val() => 21;
+}
+CS
+  cat > "$WORK/alias/App/AliasApp.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <PublishAot>true</PublishAot>
+    <NativeDebugSymbols>true</NativeDebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../A.B/A.B.csproj" GlobalPropertiesToRemove="PublishAot" Aliases="DotAlias" />
+    <ProjectReference Include="../A_B/A_B.csproj" GlobalPropertiesToRemove="PublishAot" Aliases="UnderAlias" />
+  </ItemGroup>
+</Project>
+XML
+  cat > "$WORK/alias/App/Program.cs" <<'CS'
+extern alias DotAlias;
+extern alias UnderAlias;
+using System;
+using System.Collections.Generic;
+
+var c1 = new DotAlias::N.C();
+var c2 = new UnderAlias::N.C();
+var s1 = new DotAlias::N.S { V = 12 };
+var s2 = new UnderAlias::N.S { V = 22 };
+var list1 = new List<DotAlias::N.C> { c1 };
+var list2 = new List<UnderAlias::N.C> { c2 };
+Console.WriteLine($"dot={list1[0].Val()}:{s1.V} under={list2[0].Val()}:{s2.V}");
+CS
+  pub_alias="$WORK/alias/pub"
+  if run_fork_publish "$WORK/alias/pub.log" "$(win_path "$WORK/alias/App/AliasApp.csproj")" \
+      -c Release -r "$RID" -p:PublishAot=true -o "$(win_path "$pub_alias")"; then
+    "$pub_alias/AliasApp$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/alias/actual"
+    printf 'dot=11:12 under=21:22\n' > "$WORK/alias/expected"
+    check_diff "extern_alias_collision: A.B vs A_B identical type names output" "$WORK/alias/expected" "$WORK/alias/actual"
+    check_no_dlls "extern_alias_collision" "$pub_alias"
+  else
+    echo "FAIL extern_alias_collision: fork dotnet publish failed (rc=$pub_rc)"
+    tail -n 30 "$WORK/alias/pub.log" | sed 's/^/     /'
+    fail=$((fail + 1))
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 8. UnmanagedEntryPointsAssembly & IlcExportUnmanagedEntrypoints (#967)
+# ---------------------------------------------------------------------------
+if should_run "unmanaged_entrypoints_assembly"; then
+  mkdir -p "$WORK/unmanaged_asm/Dep1" "$WORK/unmanaged_asm/Dep2" "$WORK/unmanaged_asm/App"
+  cat > "$WORK/unmanaged_asm/Dep1/Dep1.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/unmanaged_asm/Dep1/Dep1.cs" <<'CS'
+using System.Runtime.InteropServices;
+public static class Dep1Api
+{
+    [UnmanagedCallersOnly(EntryPoint = "dep1_fn")]
+    public static int Dep1Fn() => 101;
+}
+CS
+  cat > "$WORK/unmanaged_asm/Dep2/Dep2.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/unmanaged_asm/Dep2/Dep2.cs" <<'CS'
+using System.Runtime.InteropServices;
+public static class Dep2Api
+{
+    [UnmanagedCallersOnly(EntryPoint = "dep2_fn")]
+    public static int Dep2Fn() => 202;
+}
+CS
+  cat > "$WORK/unmanaged_asm/App/App.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <IlcExportUnmanagedEntrypoints>true</IlcExportUnmanagedEntrypoints>
+  </PropertyGroup>
+  <ItemGroup>
+    <UnmanagedEntryPointsAssembly Include="Dep1" />
+    <ProjectReference Include="../Dep1/Dep1.csproj" GlobalPropertiesToRemove="PublishAot" />
+    <ProjectReference Include="../Dep2/Dep2.csproj" GlobalPropertiesToRemove="PublishAot" />
+  </ItemGroup>
+</Project>
+XML
+  cat > "$WORK/unmanaged_asm/App/Program.cs" <<'CS'
+using System;
+using System.Runtime.InteropServices;
+
+public static unsafe class Program
+{
+    [UnmanagedCallersOnly(EntryPoint = "main_fn")]
+    public static int MainFn() => 77;
+
+    static int Main()
+    {
+        nint self = NativeLibrary.GetMainProgramHandle();
+        bool hasMain = NativeLibrary.TryGetExport(self, "main_fn", out nint pMain);
+        bool hasDep1 = NativeLibrary.TryGetExport(self, "dep1_fn", out nint pDep1);
+        bool hasDep2 = NativeLibrary.TryGetExport(self, "dep2_fn", out _);
+        int mainVal = hasMain ? ((delegate* unmanaged<int>)pMain)() : -1;
+        int dep1Val = hasDep1 ? ((delegate* unmanaged<int>)pDep1)() : -1;
+        Console.WriteLine($"main={hasMain}:{mainVal} dep1={hasDep1}:{dep1Val} dep2={hasDep2}");
+        return (hasMain && hasDep1 && !hasDep2 && mainVal == 77 && dep1Val == 101) ? 0 : 1;
+    }
+}
+CS
+  pub_unmanaged="$WORK/unmanaged_asm/pub"
+  if run_fork_publish "$WORK/unmanaged_asm/pub.log" "$(win_path "$WORK/unmanaged_asm/App/App.csproj")" \
+      -c Release -r "$RID" -p:PublishAot=true -o "$(win_path "$pub_unmanaged")"; then
+    "$pub_unmanaged/App$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/unmanaged_asm/actual"
+    printf 'main=True:77 dep1=True:101 dep2=False\n' > "$WORK/unmanaged_asm/expected"
+    check_diff "unmanaged_entrypoints_assembly: own + Dep1 exported, Dep2 omitted" "$WORK/unmanaged_asm/expected" "$WORK/unmanaged_asm/actual"
+    check_no_dlls "unmanaged_entrypoints_assembly" "$pub_unmanaged"
+  else
+    echo "FAIL unmanaged_entrypoints_assembly: fork dotnet publish failed (rc=$pub_rc)"
+    tail -n 30 "$WORK/unmanaged_asm/pub.log" | sed 's/^/     /'
+    fail=$((fail + 1))
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 9. DisableRuntimeMarshalling char & bool ABI on NativeLib=Shared (#967)
+# ---------------------------------------------------------------------------
+if should_run "disable_runtime_marshalling" && [[ $HOST_OS == linux || $HOST_OS == macos || $HOST_OS == windows ]]; then
+  mkdir -p "$WORK/disable_marshal"
+  RAW_LIB="libRawMarshal.so"
+  if [[ $HOST_OS == macos ]]; then
+    RAW_LIB="libRawMarshal.dylib"
+  elif [[ $HOST_OS == windows ]]; then
+    RAW_LIB="RawMarshal.dll"
+  fi
+  cat > "$WORK/disable_marshal/RawMarshal.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/disable_marshal/RawMarshal.cs" <<'CS'
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+[assembly: DisableRuntimeMarshalling]
+
+public static unsafe class RawMarshalExports
+{
+    [UnmanagedCallersOnly(EntryPoint = "raw_echo_char")]
+    public static char EchoChar(char c) => (char)(c + 1);
+
+    [UnmanagedCallersOnly(EntryPoint = "raw_flip_bool")]
+    public static bool FlipBool(bool b) => !b;
+
+    [UnmanagedCallersOnly(EntryPoint = "raw_roundtrip")]
+    public static int Roundtrip(char c, bool b)
+    {
+        delegate* unmanaged<char, char> echo = &EchoChar;
+        delegate* unmanaged<bool, bool> flip = &FlipBool;
+        return echo(c) + (flip(b) ? 1000 : 0);
+    }
+}
+CS
+  cat > "$WORK/disable_marshal/host.c" <<'C'
+#include <stdint.h>
+#include <stdio.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+typedef uint16_t (*fn_echo_char)(uint16_t);
+typedef uint8_t (*fn_flip_bool)(uint8_t);
+typedef int (*fn_roundtrip)(uint16_t, uint8_t);
+
+int main(int argc, char **argv) {
+    (void)argc;
+#ifdef _WIN32
+    HMODULE h = LoadLibraryA(argv[1]);
+    if (!h) { fprintf(stderr, "LoadLibraryA failed: %lu\n", GetLastError()); return 1; }
+    fn_echo_char echo_char = (fn_echo_char)(void*)GetProcAddress(h, "raw_echo_char");
+    fn_flip_bool flip_bool = (fn_flip_bool)(void*)GetProcAddress(h, "raw_flip_bool");
+    fn_roundtrip roundtrip = (fn_roundtrip)(void*)GetProcAddress(h, "raw_roundtrip");
+#else
+    void *h = dlopen(argv[1], RTLD_NOW);
+    if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 1; }
+    fn_echo_char echo_char = (fn_echo_char)dlsym(h, "raw_echo_char");
+    fn_flip_bool flip_bool = (fn_flip_bool)dlsym(h, "raw_flip_bool");
+    fn_roundtrip roundtrip = (fn_roundtrip)dlsym(h, "raw_roundtrip");
+#endif
+    if (!echo_char || !flip_bool || !roundtrip) { fprintf(stderr, "missing export\n"); return 2; }
+    printf("char=%u flip0=%u flip1=%u rt=%d\n",
+        (unsigned)echo_char(0x0100),
+        (unsigned)flip_bool(0),
+        (unsigned)flip_bool(1),
+        roundtrip(0x0394, 0));
+    fflush(stdout);
+#ifndef _WIN32
+    dlclose(h);
+#endif
+    return 0;
+}
+C
+  pub_raw="$WORK/disable_marshal/pub"
+  if run_fork_publish "$WORK/disable_marshal/pub.log" "$(win_path "$WORK/disable_marshal/RawMarshal.csproj")" \
+      -c Release -r "$RID" -p:PublishAot=true -o "$(win_path "$pub_raw")"; then
+    raw_host_flags=()
+    [[ $HOST_OS == linux ]] && raw_host_flags=(-ldl)
+    if "$CC" "$WORK/disable_marshal/host.c" "${raw_host_flags[@]}" -o "$WORK/disable_marshal/host$EXE_SUFFIX" > "$WORK/disable_marshal/cc.log" 2>&1; then
+      "$WORK/disable_marshal/host$EXE_SUFFIX" "$(win_path "$pub_raw/$RAW_LIB")" 2>&1 | tr -d '\r' > "$WORK/disable_marshal/actual"
+      printf 'char=257 flip0=1 flip1=0 rt=1917\n' > "$WORK/disable_marshal/expected"
+      check_diff "disable_runtime_marshalling: 16-bit char and 1-byte bool ABI" "$WORK/disable_marshal/expected" "$WORK/disable_marshal/actual"
+      allowed_raw=""; [[ $HOST_OS == windows ]] && allowed_raw="$RAW_LIB"
+      check_no_dlls "disable_runtime_marshalling" "$pub_raw" "$allowed_raw"
+    else
+      echo "FAIL disable_runtime_marshalling: compiling host failed"
+      sed 's/^/     /' "$WORK/disable_marshal/cc.log" | head -20
+      fail=$((fail + 1))
+    fi
+  else
+    echo "FAIL disable_runtime_marshalling: fork dotnet publish failed (rc=$pub_rc)"
+    tail -n 30 "$WORK/disable_marshal/pub.log" | sed 's/^/     /'
+    fail=$((fail + 1))
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 10. CustomNativeMain=true + NativeLib=Shared & unbuffered hosted stdout (#967)
+# ---------------------------------------------------------------------------
+if should_run "custom_native_main_shared" && [[ $HOST_OS == linux || $HOST_OS == macos || $HOST_OS == windows ]]; then
+  mkdir -p "$WORK/custom_shared"
+  SPLIT_LIB="libSplitShared.so"
+  if [[ $HOST_OS == macos ]]; then
+    SPLIT_LIB="libSplitShared.dylib"
+  elif [[ $HOST_OS == windows ]]; then
+    SPLIT_LIB="SplitShared.dll"
+  fi
+  cat > "$WORK/custom_shared/SplitShared.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <PublishAot>true</PublishAot>
+    <CustomNativeMain>true</CustomNativeMain>
+    <NativeLib>Shared</NativeLib>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/custom_shared/Program.cs" <<'CS'
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+class Program
+{
+    static int s_exitCode;
+
+    [ModuleInitializer]
+    internal static void InitMod() => s_exitCode += 8;
+
+    static Program()
+    {
+        s_exitCode += 31;
+        Console.WriteLine("cctor");
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "inc_exit")]
+    static void IncExit(int amount) => s_exitCode += amount;
+
+    static int Main(string[] args)
+    {
+        Console.WriteLine("main");
+        return s_exitCode;
+    }
+}
+CS
+  cat > "$WORK/custom_shared/host.c" <<'C'
+#include <stdint.h>
+#include <stdio.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+typedef int (*fn_managed_main)(int, char **);
+typedef void (*fn_inc_exit)(int32_t);
+
+int main(int argc, char **argv) {
+#ifdef _WIN32
+    HMODULE h = LoadLibraryA(argv[1]);
+    if (!h) { fprintf(stderr, "LoadLibraryA failed: %lu\n", GetLastError()); return 1; }
+    fn_managed_main managed_main = (fn_managed_main)(void*)GetProcAddress(h, "__managed__Main");
+    fn_inc_exit inc_exit = (fn_inc_exit)(void*)GetProcAddress(h, "inc_exit");
+#else
+    void *h = dlopen(argv[1], RTLD_NOW);
+    if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 1; }
+    fn_managed_main managed_main = (fn_managed_main)dlsym(h, "__managed__Main");
+    fn_inc_exit inc_exit = (fn_inc_exit)dlsym(h, "inc_exit");
+#endif
+    if (!managed_main || !inc_exit) { fprintf(stderr, "missing export\n"); return 2; }
+    puts("native");
+    inc_exit(61);
+    return managed_main(argc - 1, argv + 1);
+}
+C
+  pub_custom="$WORK/custom_shared/pub"
+  if run_fork_publish "$WORK/custom_shared/pub.log" "$(win_path "$WORK/custom_shared/SplitShared.csproj")" \
+      -c Release -r "$RID" -p:PublishAot=true -o "$(win_path "$pub_custom")"; then
+    custom_host_flags=()
+    [[ $HOST_OS == linux ]] && custom_host_flags=(-ldl)
+    if "$CC" "$WORK/custom_shared/host.c" "${custom_host_flags[@]}" -o "$WORK/custom_shared/host$EXE_SUFFIX" > "$WORK/custom_shared/cc.log" 2>&1; then
+      custom_rc=0
+      "$WORK/custom_shared/host$EXE_SUFFIX" "$(win_path "$pub_custom/$SPLIT_LIB")" > "$WORK/custom_shared/raw" 2>&1 || custom_rc=$?
+      tr -d '\r' < "$WORK/custom_shared/raw" > "$WORK/custom_shared/actual"
+      printf 'cctor\nmain\nnative\n' > "$WORK/custom_shared/expected"
+      check_diff "custom_native_main_shared: hosted console writes directly without flushing host FILE*" "$WORK/custom_shared/expected" "$WORK/custom_shared/actual"
+      check_true "custom_native_main_shared: exit code equals 100" "$([[ $custom_rc == 100 ]]; echo $?)" "got $custom_rc"
+      allowed_split=""; [[ $HOST_OS == windows ]] && allowed_split="$SPLIT_LIB"
+      check_no_dlls "custom_native_main_shared" "$pub_custom" "$allowed_split"
+    else
+      echo "FAIL custom_native_main_shared: compiling host failed"
+      sed 's/^/     /' "$WORK/custom_shared/cc.log" | head -20
+      fail=$((fail + 1))
+    fi
+  else
+    echo "FAIL custom_native_main_shared: fork dotnet publish failed (rc=$pub_rc)"
+    tail -n 30 "$WORK/custom_shared/pub.log" | sed 's/^/     /'
+    fail=$((fail + 1))
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 11. StartupHookSupport=true + DOTNET_STARTUP_HOOKS (#967)
+# ---------------------------------------------------------------------------
+if should_run "startup_hook"; then
+  mkdir -p "$WORK/startup_hook"
+  cat > "$WORK/startup_hook/HookApp.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <PublishAot>true</PublishAot>
+    <StartupHookSupport>true</StartupHookSupport>
+    <NoWarn>$(NoWarn);IL2026</NoWarn>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/startup_hook/Program.cs" <<'CS'
+using System;
+using System.Diagnostics.CodeAnalysis;
+
+class Program
+{
+    internal static int s_return;
+
+    [DynamicDependency(nameof(StartupHook.Initialize), typeof(StartupHook))]
+    static int Main() => s_return;
+}
+
+class StartupHook
+{
+    public static void Initialize()
+    {
+        Console.WriteLine("hook:init");
+        Program.s_return = 100;
+    }
+}
+CS
+  pub_hook="$WORK/startup_hook/pub"
+  if run_fork_publish "$WORK/startup_hook/pub.log" "$(win_path "$WORK/startup_hook/HookApp.csproj")" \
+      -c Release -r "$RID" -p:PublishAot=true -o "$(win_path "$pub_hook")"; then
+    hook_rc=0
+    DOTNET_STARTUP_HOOKS=HookApp "$pub_hook/HookApp$EXE_SUFFIX" > "$WORK/startup_hook/raw" 2>&1 || hook_rc=$?
+    tr -d '\r' < "$WORK/startup_hook/raw" > "$WORK/startup_hook/actual"
+    printf 'hook:init\n' > "$WORK/startup_hook/expected"
+    check_diff "startup_hook: DOTNET_STARTUP_HOOKS invokes StartupHook.Initialize before Main" "$WORK/startup_hook/expected" "$WORK/startup_hook/actual"
+    check_true "startup_hook: exit code equals 100" "$([[ $hook_rc == 100 ]]; echo $?)" "got $hook_rc"
+    check_no_dlls "startup_hook" "$pub_hook"
+  else
+    echo "FAIL startup_hook: fork dotnet publish failed (rc=$pub_rc)"
+    tail -n 30 "$WORK/startup_hook/pub.log" | sed 's/^/     /'
+    fail=$((fail + 1))
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 12. IncludeInAggregateExecutable shim executables (#967)
+# ---------------------------------------------------------------------------
+if should_run "aggregate_executable" && [[ $HOST_OS == linux || $HOST_OS == macos || $HOST_OS == windows ]]; then
+  mkdir -p "$WORK/aggregate/HelloExe" "$WORK/aggregate/RunnerExe"
+  AGG_LIB="libAggregateLib.so"
+  if [[ $HOST_OS == macos ]]; then
+    AGG_LIB="libAggregateLib.dylib"
+  elif [[ $HOST_OS == windows ]]; then
+    AGG_LIB="AggregateLib.dll"
+  fi
+  cat > "$WORK/aggregate/HelloExe/HelloExe.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/aggregate/HelloExe/Program.cs" <<'CS'
+System.Console.WriteLine("Hello from HelloExe");
+CS
+  cat > "$WORK/aggregate/RunnerExe/RunnerExe.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+XML
+  cat > "$WORK/aggregate/RunnerExe/Program.cs" <<'CS'
+using System;
+using System.Diagnostics;
+using System.IO;
+
+string exe = OperatingSystem.IsWindows() ? "HelloExe.exe" : "HelloExe";
+string path = Path.Combine(AppContext.BaseDirectory, exe);
+using var p = Process.Start(new ProcessStartInfo(path)
+{
+    RedirectStandardOutput = true,
+    RedirectStandardError = true,
+    UseShellExecute = false,
+})!;
+string stdout = p.StandardOutput.ReadToEnd().Trim();
+string stderr = p.StandardError.ReadToEnd().Trim();
+p.WaitForExit();
+Console.WriteLine($"runner:{p.ExitCode}:{stdout}");
+return (p.ExitCode == 0 && stdout == "Hello from HelloExe" && stderr.Length == 0) ? 100 : 1;
+CS
+  cat > "$WORK/aggregate/AggregateLib.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <EnablePreviewFeatures>true</EnablePreviewFeatures>
+    <NoWarn>$(NoWarn);CS2008</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="HelloExe/HelloExe.csproj" IncludeInAggregateExecutable="true" GlobalPropertiesToRemove="PublishAot" />
+    <ProjectReference Include="RunnerExe/RunnerExe.csproj" IncludeInAggregateExecutable="true" GlobalPropertiesToRemove="PublishAot" />
+  </ItemGroup>
+</Project>
+XML
+  pub_agg="$WORK/aggregate/pub"
+  if run_fork_publish "$WORK/aggregate/pub.log" "$(win_path "$WORK/aggregate/AggregateLib.csproj")" \
+      -c Release -r "$RID" -p:PublishAot=true -o "$(win_path "$pub_agg")"; then
+    [[ -x "$pub_agg/HelloExe$EXE_SUFFIX" && -x "$pub_agg/RunnerExe$EXE_SUFFIX" && -f "$pub_agg/$AGG_LIB" ]]
+    check_true "aggregate_executable: produced native shims and shared library" "$?"
+    agg_rc=0
+    "$pub_agg/RunnerExe$EXE_SUFFIX" > "$WORK/aggregate/raw" 2>&1 || agg_rc=$?
+    tr -d '\r' < "$WORK/aggregate/raw" > "$WORK/aggregate/actual"
+    printf 'runner:0:Hello from HelloExe\n' > "$WORK/aggregate/expected"
+    check_diff "aggregate_executable: RunnerExe shim invokes HelloExe shim via shared lib" "$WORK/aggregate/expected" "$WORK/aggregate/actual"
+    check_true "aggregate_executable: RunnerExe exit code equals 100" "$([[ $agg_rc == 100 ]]; echo $?)" "got $agg_rc"
+    check_true "aggregate_executable: no AggregateLib.runtimeconfig.json" "$([[ ! -f "$pub_agg/AggregateLib.runtimeconfig.json" ]]; echo $?)"
+    allowed_agg=""; [[ $HOST_OS == windows ]] && allowed_agg="$AGG_LIB"
+    check_no_dlls "aggregate_executable" "$pub_agg" "$allowed_agg"
+  else
+    echo "FAIL aggregate_executable: fork dotnet publish failed (rc=$pub_rc)"
+    tail -n 30 "$WORK/aggregate/pub.log" | sed 's/^/     /'
+    fail=$((fail + 1))
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 13. TechEmpower Platform.csproj under patched fork SDK (explicit `platform` filter)
 # ---------------------------------------------------------------------------
 if should_run "platform"; then
   if [[ $HOST_OS != linux ]]; then
@@ -706,7 +1230,7 @@ PY
 fi
 
 # ---------------------------------------------------------------------------
-# 7. Zero ILCompiler or NativeAOT NuGet packages downloaded during any test
+# 14. Zero ILCompiler or NativeAOT NuGet packages downloaded during any test
 # ---------------------------------------------------------------------------
 if should_run "zero_ilcompiler_nuget" || [[ "$FILTER" == "platform" ]]; then
   ilc_pkgs="$(find "$NUGET_DIR" \( -iname '*ilcompiler*' -o -iname '*nativeaot*' \) | sort)"
