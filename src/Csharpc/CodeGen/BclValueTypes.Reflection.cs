@@ -302,9 +302,18 @@ internal static partial class BclValueTypes
         t["System.Exception.get_HResult()"] = (g, _, self, _, _) => Rt(g, "csrt_exception_get_hresult", g.Llvm.I32, (self, g.Llvm.Ptr));
         t["System.Exception.set_HResult(int)"] = (g, _, self, a, _) => { Rt(g, "csrt_exception_set_hresult", g.Llvm.Void, (self, g.Llvm.Ptr), (a[0], g.Llvm.I32)); return default; };
         t["System.OperationCanceledException.get_CancellationToken()"] = (g, _, self, _, _) => Rt(g, "csrt_exception_get_token", g.Llvm.Ptr, (self, g.Llvm.Ptr));
-        t["System.Delegate.get_Method()"] = (g, _, self, _, _) => g.CallCoreLib("ReflectionRuntime", "DelegateMethod", self);
+        t["System.Delegate.get_Method()"] = (g, _, self, _, at) =>
+        {
+            g.NoteDelegateMethodCall(at is Microsoft.CodeAnalysis.Operations.IPropertyReferenceOperation { Instance: { } inst } ? inst
+                : (at as Microsoft.CodeAnalysis.Operations.IInvocationOperation)?.Instance);
+            return g.CallCoreLib("ReflectionRuntime", "DelegateMethod", self);
+        };
         t["System.Delegate.get_Target()"] = (g, _, self, _, _) => g.CallCoreLib("ReflectionRuntime", "DelegateTarget", self);
-        t["System.Reflection.RuntimeReflectionExtensions.GetMethodInfo(System.Delegate)"] = (g, _, _, a, _) => g.CallCoreLib("ReflectionRuntime", "DelegateMethod", a[0]);
+        t["System.Reflection.RuntimeReflectionExtensions.GetMethodInfo(System.Delegate)"] = (g, _, _, a, at) =>
+        {
+            g.NoteDelegateMethodCall(at is Microsoft.CodeAnalysis.Operations.IInvocationOperation { Arguments: [var arg] } ? arg.Value : null);
+            return g.CallCoreLib("ReflectionRuntime", "DelegateMethod", a[0]);
+        };
         t["System.Reflection.MethodBase.GetCurrentMethod()"] = (g, _, _, _, at) => g.CurrentMethodBase(at);
 
         // Assembly objects are corelib C# (corelib/Reflection/Assembly.cs), one per assembly name.

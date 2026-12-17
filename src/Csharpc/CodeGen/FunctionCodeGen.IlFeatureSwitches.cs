@@ -604,6 +604,12 @@ public sealed partial class FunctionCodeGen
             or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_IntPtr or SpecialType.System_UIntPtr
         || type.TypeKind == TypeKind.Enum;
 
+    /// <summary>Lightweight per-block stack tag for gated dead-branch folding (ModuleCodeGen.GatedBranches.cs).</summary>
+    private readonly record struct IlBranchTag(byte Kind, ITypeSymbol? Type = null, bool Negated = false)
+    {
+        public const byte None = 0, Token = 1, TypeOf = 2, ObjectGetType = 3, IsInst = 4, TypeEqGetType = 5, TypeEqAny = 6, Null = 7;
+    }
+
     private HashSet<int> IlReachableBlocks(IlState il)
     {
         MarkIlBackEdgeReachable(il);
@@ -678,7 +684,9 @@ public sealed partial class FunctionCodeGen
                         : null;
                     if (stored == 0) entryLocals[loc] = 0;
                 }
+        var canGateBranches = _m.CanGateBranchesIn(_method);
         var stack = new List<int?>();
+        var tags = new List<IlBranchTag>();
         while (pending.Count > 0)
         {
             var start = pending.Min;
@@ -700,24 +708,42 @@ public sealed partial class FunctionCodeGen
                 }
             }
             int?[]? blockLocals = null;
+            IlBranchTag[]? blockTags = null;
             stack.Clear();
+            tags.Clear();
             var entryStack = entryStacks.GetValueOrDefault(start);
             var stackExact = entryStack is not null;
-            if (entryStack is not null) stack.AddRange(entryStack);
+            if (entryStack is not null)
+            {
+                stack.AddRange(entryStack);
+                for (var k = 0; k < entryStack.Length; k++) tags.Add(default);
+            }
 
-            void InvalidateStack() { stack.Clear(); stackExact = false; }
+            void PushVal(int? v, IlBranchTag tag = default) { stack.Add(v); tags.Add(tag); }
+            void InvalidateStack() { stack.Clear(); tags.Clear(); stackExact = false; }
             int? PopOne()
             {
                 if (stack.Count == 0) { stackExact = false; return null; }
                 var v = stack[^1];
                 stack.RemoveAt(stack.Count - 1);
+                tags.RemoveAt(tags.Count - 1);
                 return v;
+            }
+            (int? Val, IlBranchTag Tag) PopTagged()
+            {
+                if (stack.Count == 0) { stackExact = false; return (null, default); }
+                var v = stack[^1];
+                var t = tags[^1];
+                stack.RemoveAt(stack.Count - 1);
+                tags.RemoveAt(tags.Count - 1);
+                return (v, t);
             }
             void PopN(int n)
             {
                 if (n <= 0) return;
                 if (stack.Count < n) { InvalidateStack(); return; }
                 stack.RemoveRange(stack.Count - n, n);
+                tags.RemoveRange(tags.Count - n, n);
             }
 
             // Simulate instructions up to block.Last - 1 (block.Last is handled below for branches).
@@ -731,11 +757,17 @@ public sealed partial class FunctionCodeGen
                 var constrained = hasConstrained;
                 hasConstrained = false;
 
-                if (IlConstInt(ins) is { } ci) { stack.Add(ci); continue; }
-                if (IlLocalIndex(ins, isStore: false) is { } ldLoc) { stack.Add(blockLocals?[ldLoc] ?? entryLocals[ldLoc]); continue; }
+                if (IlConstInt(ins) is { } ci) { PushVal(ci); continue; }
+                if (IlLocalIndex(ins, isStore: false) is { } ldLoc)
+                {
+                    PushVal(blockLocals?[ldLoc] ?? entryLocals[ldLoc], blockTags is not null ? blockTags[ldLoc] : default);
+                    continue;
+                }
                 if (IlLocalIndex(ins, isStore: true) is { } stLoc)
                 {
-                    var cv = PopOne();
+                    var (cv, ct) = PopTagged();
+                    if (canGateBranches && (ct.Kind != IlBranchTag.None || blockTags is not null))
+                        (blockTags ??= new IlBranchTag[il.Body.Locals.Length])[stLoc] = ct;
                     if (cv is { } val && stLoc < trackable.Length && trackable[stLoc])
                     {
                         if (S(il.Body.Locals[stLoc].Type).SpecialType == SpecialType.System_Boolean && val is not (0 or 1))
@@ -747,31 +779,57 @@ public sealed partial class FunctionCodeGen
                 }
                 switch (op)
                 {
+                    case ILOpCode.Ldnull:
+                        PushVal(null, canGateBranches ? new(IlBranchTag.Null) : default);
+                        break;
+                    case ILOpCode.Ldtoken:
+                    {
+                        IlBranchTag tokTag = default;
+                        if (canGateBranches)
+                        {
+                            var h = System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(ins.Token);
+                            if (h.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification)
+                                try { tokTag = new(IlBranchTag.Token, S(ResolveIlType(ins.Token))); }
+                                catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
+                        }
+                        PushVal(null, tokTag);
+                        break;
+                    }
                     case ILOpCode.Ldarg_0 or ILOpCode.Ldarg_1 or ILOpCode.Ldarg_2 or ILOpCode.Ldarg_3 or ILOpCode.Ldarg_s or ILOpCode.Ldarg
                         or ILOpCode.Ldarga_s or ILOpCode.Ldarga or ILOpCode.Ldloca_s or ILOpCode.Ldloca
-                        or ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8 or ILOpCode.Ldnull or ILOpCode.Ldstr
-                        or ILOpCode.Ldtoken or ILOpCode.Ldftn or ILOpCode.Ldsflda or ILOpCode.Sizeof:
-                        stack.Add(null);
+                        or ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8 or ILOpCode.Ldstr
+                        or ILOpCode.Ldftn or ILOpCode.Ldsflda or ILOpCode.Sizeof:
+                        PushVal(null);
                         break;
                     case ILOpCode.Ldsfld:
-                        stack.Add(IlConstantIntAt(block, i, out _, entryLocals, blockLocals));
+                        PushVal(IlConstantIntAt(block, i, out _, entryLocals, blockLocals));
                         break;
                     case ILOpCode.Dup:
-                        if (stack.Count == 0) { stackExact = false; stack.Add(null); }
-                        else stack.Add(stack[^1]);
+                        if (stack.Count == 0) { stackExact = false; PushVal(null); }
+                        else PushVal(stack[^1], tags[^1]);
                         break;
                     case ILOpCode.Pop or ILOpCode.Starg_s or ILOpCode.Starg or ILOpCode.Stsfld or ILOpCode.Initobj:
                         PopOne();
                         break;
+                    case ILOpCode.Isinst:
+                    {
+                        PopOne();
+                        IlBranchTag isTag = default;
+                        if (canGateBranches)
+                            try { isTag = new(IlBranchTag.IsInst, S(ResolveIlType(ins.Token))); }
+                            catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
+                        PushVal(null, isTag);
+                        break;
+                    }
                     case ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Ldlen or ILOpCode.Box or ILOpCode.Unbox or ILOpCode.Unbox_any
-                        or ILOpCode.Castclass or ILOpCode.Isinst or ILOpCode.Newarr or ILOpCode.Ldobj or ILOpCode.Ldvirtftn
+                        or ILOpCode.Castclass or ILOpCode.Newarr or ILOpCode.Ldobj or ILOpCode.Ldvirtftn
                         or ILOpCode.Ldind_i1 or ILOpCode.Ldind_u1 or ILOpCode.Ldind_i2 or ILOpCode.Ldind_u2 or ILOpCode.Ldind_i4
                         or ILOpCode.Ldind_u4 or ILOpCode.Ldind_i8 or ILOpCode.Ldind_i or ILOpCode.Ldind_r4 or ILOpCode.Ldind_r8 or ILOpCode.Ldind_ref
                         or ILOpCode.Conv_i1 or ILOpCode.Conv_i2 or ILOpCode.Conv_i4 or ILOpCode.Conv_i8 or ILOpCode.Conv_u1
                         or ILOpCode.Conv_u2 or ILOpCode.Conv_u4 or ILOpCode.Conv_u8 or ILOpCode.Conv_i or ILOpCode.Conv_u
                         or ILOpCode.Conv_r4 or ILOpCode.Conv_r8 or ILOpCode.Conv_r_un or ILOpCode.Neg or ILOpCode.Not:
                         PopOne();
-                        stack.Add(null);
+                        PushVal(null);
                         break;
                     case ILOpCode.Stfld or ILOpCode.Stobj
                         or ILOpCode.Stind_ref or ILOpCode.Stind_i1 or ILOpCode.Stind_i2 or ILOpCode.Stind_i4
@@ -792,7 +850,7 @@ public sealed partial class FunctionCodeGen
                                 _ => lv ^ rv,
                             }
                             : null;
-                        stack.Add(foldedOp);
+                        PushVal(foldedOp);
                         break;
                     }
                     case ILOpCode.Ldelem or ILOpCode.Ldelema or ILOpCode.Ldelem_i1 or ILOpCode.Ldelem_u1 or ILOpCode.Ldelem_i2
@@ -801,7 +859,7 @@ public sealed partial class FunctionCodeGen
                         or ILOpCode.Mul or ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un
                         or ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un:
                         PopN(2);
-                        stack.Add(null);
+                        PushVal(null);
                         break;
                     case ILOpCode.Stelem or ILOpCode.Stelem_i or ILOpCode.Stelem_i1 or ILOpCode.Stelem_i2 or ILOpCode.Stelem_i4
                         or ILOpCode.Stelem_i8 or ILOpCode.Stelem_r4 or ILOpCode.Stelem_r8 or ILOpCode.Stelem_ref:
@@ -809,8 +867,8 @@ public sealed partial class FunctionCodeGen
                         break;
                     case ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un:
                     {
-                        var r = PopOne();
-                        var l = PopOne();
+                        var (r, rTag) = PopTagged();
+                        var (l, lTag) = PopTagged();
                         int? cmp = l is { } lv && r is { } rv
                             ? (op switch
                             {
@@ -821,7 +879,19 @@ public sealed partial class FunctionCodeGen
                                 _ => (uint)lv < (uint)rv,
                             } ? 1 : 0)
                             : null;
-                        stack.Add(cmp);
+                        IlBranchTag cmpTag = default;
+                        if (canGateBranches && cmp is null)
+                        {
+                            if (op == ILOpCode.Cgt_un && lTag.Kind == IlBranchTag.IsInst && rTag.Kind == IlBranchTag.Null)
+                                cmpTag = lTag;
+                            else if (op == ILOpCode.Ceq && lTag.Kind == IlBranchTag.IsInst && rTag.Kind == IlBranchTag.Null)
+                                cmpTag = lTag with { Negated = !lTag.Negated };
+                            else if (op == ILOpCode.Ceq && lTag.Kind is IlBranchTag.IsInst or IlBranchTag.TypeEqGetType or IlBranchTag.TypeEqAny && r == 0)
+                                cmpTag = lTag with { Negated = !lTag.Negated };
+                            else if (op == ILOpCode.Ceq && rTag.Kind is IlBranchTag.IsInst or IlBranchTag.TypeEqGetType or IlBranchTag.TypeEqAny && l == 0)
+                                cmpTag = rTag with { Negated = !rTag.Negated };
+                        }
+                        PushVal(cmp, cmpTag);
                         break;
                     }
                     case ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj:
@@ -837,8 +907,36 @@ public sealed partial class FunctionCodeGen
                             if (op != ILOpCode.Newobj && callee.IsStatic && CanReturnConstInt(callee.ReturnType))
                                 callConst = IlConstantIntAt(block, i, out _, entryLocals, blockLocals)
                                     ?? (!constrained && FeatureSwitchValue(callee) is { } fb ? (int?)(fb ? 1 : 0) : null);
+                            IlBranchTag arg0Tag = default, arg1Tag = default;
+                            if (canGateBranches && popCount <= tags.Count)
+                            {
+                                if (popCount == 1) arg0Tag = tags[^1];
+                                else if (popCount == 2) { arg0Tag = tags[^2]; arg1Tag = tags[^1]; }
+                            }
                             PopN(popCount);
-                            if (op == ILOpCode.Newobj || !callee.ReturnsVoid) stack.Add(callConst);
+                            IlBranchTag callTag = default;
+                            if (canGateBranches && op != ILOpCode.Newobj && callConst is null)
+                            {
+                                var ownerName = callee.ContainingType.Name;
+                                var isSystemNs = callee.ContainingType.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true };
+                                if (isSystemNs && ownerName == "Type" && callee.Name == "GetTypeFromHandle" && popCount == 1 && arg0Tag.Kind == IlBranchTag.Token)
+                                    callTag = new(IlBranchTag.TypeOf, arg0Tag.Type);
+                                else if (isSystemNs && ownerName == "Object" && callee.Name == "GetType" && popCount == 1)
+                                    callTag = new(IlBranchTag.ObjectGetType);
+                                else if (isSystemNs && ownerName == "Type" && callee.Name is "op_Equality" or "op_Inequality" or "Equals" && popCount == 2)
+                                {
+                                    var isEq = callee.Name != "op_Inequality";
+                                    if (arg0Tag.Kind == IlBranchTag.TypeOf && arg1Tag.Kind == IlBranchTag.ObjectGetType)
+                                        callTag = new(IlBranchTag.TypeEqGetType, arg0Tag.Type, Negated: !isEq);
+                                    else if (arg1Tag.Kind == IlBranchTag.TypeOf && arg0Tag.Kind == IlBranchTag.ObjectGetType)
+                                        callTag = new(IlBranchTag.TypeEqGetType, arg1Tag.Type, Negated: !isEq);
+                                    else if (arg0Tag.Kind == IlBranchTag.TypeOf && arg1Tag.Kind != IlBranchTag.TypeOf)
+                                        callTag = new(IlBranchTag.TypeEqAny, arg0Tag.Type, Negated: !isEq);
+                                    else if (arg1Tag.Kind == IlBranchTag.TypeOf && arg0Tag.Kind != IlBranchTag.TypeOf)
+                                        callTag = new(IlBranchTag.TypeEqAny, arg1Tag.Type, Negated: !isEq);
+                                }
+                            }
+                            if (op == ILOpCode.Newobj || !callee.ReturnsVoid) PushVal(callConst, callTag);
                         }
                         catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException)
                         {
@@ -855,8 +953,20 @@ public sealed partial class FunctionCodeGen
             int?[]? OutStack() => stackExact ? [.. stack] : null;
             if (last.OpCode is ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s)
             {
-                var top = PopOne();
+                var (top, topTag) = PopTagged();
                 var condVal = top ?? (IlConstantCondition(block, block.Last) is { } cb ? (cb ? 1 : 0) : (int?)null);
+                if (condVal is null && canGateBranches && topTag.Kind is IlBranchTag.IsInst or IlBranchTag.TypeEqGetType or IlBranchTag.TypeEqAny
+                    && topTag.Type is { } gateType)
+                {
+                    var gateKind = topTag.Kind switch
+                    {
+                        IlBranchTag.IsInst => ModuleCodeGen.BranchGateKind.SubtreeConstructed,
+                        IlBranchTag.TypeEqGetType => ModuleCodeGen.BranchGateKind.ExactConstructed,
+                        _ => ModuleCodeGen.BranchGateKind.ReflectionVisible,
+                    };
+                    if (_m.TryFoldUnseenClassBranch(_method!, gateKind, gateType))
+                        condVal = topTag.Negated ? 1 : 0;
+                }
                 if (condVal is { } cv)
                 {
                     var jumpsWhenTrue = last.OpCode is ILOpCode.Brtrue or ILOpCode.Brtrue_s;
@@ -943,9 +1053,9 @@ public sealed partial class FunctionCodeGen
                             if (val == 0 || (block == il.Blocks[0] && block.Try is null)) entryLocals[stLast] = val;
                     }
                 }
-                else if (IlConstInt(last) is { } ciLast) stack.Add(ciLast);
-                else if (IlLocalIndex(last, isStore: false) is { } ldLast) stack.Add(blockLocals?[ldLast] ?? entryLocals[ldLast]);
-                else if (last.OpCode == ILOpCode.Ldsfld) stack.Add(IlConstantIntAt(block, block.Last, out _, entryLocals, blockLocals));
+                else if (IlConstInt(last) is { } ciLast) PushVal(ciLast);
+                else if (IlLocalIndex(last, isStore: false) is { } ldLast) PushVal(blockLocals?[ldLast] ?? entryLocals[ldLast]);
+                else if (last.OpCode == ILOpCode.Ldsfld) PushVal(IlConstantIntAt(block, block.Last, out _, entryLocals, blockLocals));
                 else if (last.OpCode is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj)
                 {
                     try
@@ -958,7 +1068,7 @@ public sealed partial class FunctionCodeGen
                                     ?? (!hasConstrained && FeatureSwitchValue(callee) is { } fb ? (int?)(fb ? 1 : 0) : null)
                                 : null;
                             PopN(popCount);
-                            if (last.OpCode == ILOpCode.Newobj || !callee.ReturnsVoid) stack.Add(callConst);
+                            if (last.OpCode == ILOpCode.Newobj || !callee.ReturnsVoid) PushVal(callConst);
                         }
                         else InvalidateStack();
                     }

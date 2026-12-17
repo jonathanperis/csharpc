@@ -130,6 +130,7 @@ public sealed partial class ModuleCodeGen
     {
         definition = definition.OriginalDefinition;
         if (!definition.IsGenericType || !_makeGenericDefinitions.Add(definition)) return;
+        TriggerBranchGateForGenericDef(definition);
         if (s_traceDam) Console.Error.WriteLine($"[csharpc] makegeneric {definition}");
         _makeGenericOrder.Add(definition);
         _rootedRootsScanned = 0;

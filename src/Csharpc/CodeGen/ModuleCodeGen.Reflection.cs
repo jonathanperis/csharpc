@@ -2738,37 +2738,76 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>A delegate over <paramref name="fn"/> was created: Delegate.Method can answer for it, if asked.</summary>
-    internal void NoteDelegateMethod(LLVMValueRef fn, IMethodSymbol method, bool sourceLambda)
+    internal void NoteDelegateMethod(LLVMValueRef fn, IMethodSymbol method, bool sourceLambda, INamedTypeSymbol? delegateType = null)
     {
         MarkAddressSignificant(fn);
-        if (_delegateCreations.TryAdd(fn.Handle, (fn, method, sourceLambda, Native.LLVMGetValueName(fn))))
-            _delegateReflectionPending.Add((method, sourceLambda));
+        _delegateCreations.TryAdd(fn.Handle, (fn, method, sourceLambda, Native.LLVMGetValueName(fn)));
+        var delegateDef = delegateType is { TypeKind: TypeKind.Delegate } ? (INamedTypeSymbol)CoreLib.Unmap(delegateType).OriginalDefinition : null;
+        if (_delegateReflectionSeen.Add((fn.Handle, delegateDef)))
+        {
+            _delegateReflectionPending.Add((method, sourceLambda, delegateDef));
+            _delegateReflectionDirty = true;
+        }
     }
 
-    private bool _delegateMethodReflected;
-    private int _delegateReflectionDone;
-    private readonly List<(IMethodSymbol Method, bool SourceLambda)> _delegateReflectionPending = [];
+    private sealed class DelegateReflectionKeyComparer : IEqualityComparer<(nint Handle, INamedTypeSymbol? DelegateDef)>
+    {
+        public bool Equals((nint Handle, INamedTypeSymbol? DelegateDef) x, (nint Handle, INamedTypeSymbol? DelegateDef) y) =>
+            x.Handle == y.Handle && SymbolEqualityComparer.Default.Equals(x.DelegateDef, y.DelegateDef);
+        public int GetHashCode((nint Handle, INamedTypeSymbol? DelegateDef) obj) =>
+            HashCode.Combine(obj.Handle, obj.DelegateDef is null ? 0 : SymbolEqualityComparer.Default.GetHashCode(obj.DelegateDef));
+    }
 
-    /// <summary>Delegate.Method (or GetMethodInfo) is used: delegate targets become reflectable.</summary>
-    internal void NoteDelegateMethodReflected() => _delegateMethodReflected = true;
+    private bool _allDelegateMethodsReflected;
+    private bool _delegateReflectionDirty;
+    private readonly HashSet<INamedTypeSymbol> _reflectedDelegateTypes = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<(nint Handle, INamedTypeSymbol? DelegateDef)> _delegateReflectionSeen = new(new DelegateReflectionKeyComparer());
+    private readonly List<(IMethodSymbol Method, bool SourceLambda, INamedTypeSymbol? DelegateDef)> _delegateReflectionPending = [];
 
     /// <summary>
-    /// As NativeAOT, the target methods of the program's delegates keep reflection metadata only once the program reads
-    /// Delegate.Method; DiagnosticMethodInfo.Create(delegate) is answered by stack trace metadata alone, so it must not make
-    /// the target's type reflectable (dotnet/runtime#108688).
+    /// Delegate.Method (or GetMethodInfo) is used on <paramref name="delegateType"/> (or any delegate when null):
+    /// only targets bound to matching delegate types become reflectable.
+    /// </summary>
+    internal void NoteDelegateMethodReflected(INamedTypeSymbol? delegateType = null)
+    {
+        if (delegateType is { TypeKind: TypeKind.Delegate })
+        {
+            var def = (INamedTypeSymbol)CoreLib.Unmap(delegateType).OriginalDefinition;
+            if (_reflectedDelegateTypes.Add(def)) _delegateReflectionDirty = true;
+        }
+        else if (!_allDelegateMethodsReflected)
+        {
+            _allDelegateMethodsReflected = true;
+            _delegateReflectionDirty = true;
+        }
+    }
+
+    /// <summary>
+    /// As NativeAOT, the target methods of the program's delegates keep reflection metadata only for delegate types
+    /// whose Delegate.Method / GetMethodInfo() is queried (or all delegates if queried on System.Delegate);
+    /// DiagnosticMethodInfo.Create(delegate) uses stack trace metadata alone (dotnet/runtime#108688).
     /// </summary>
     private bool KeepReflectableDelegateTargets()
     {
-        if (!_delegateMethodReflected || _delegateReflectionDone == _delegateReflectionPending.Count) return false;
-        for (; _delegateReflectionDone < _delegateReflectionPending.Count; _delegateReflectionDone++)
+        if (!_delegateReflectionDirty || _delegateReflectionPending.Count == 0) return false;
+        _delegateReflectionDirty = false;
+        if (!_allDelegateMethodsReflected && _reflectedDelegateTypes.Count == 0) return false;
+        var any = false;
+        for (var i = _delegateReflectionPending.Count - 1; i >= 0; i--)
         {
-            var (method, sourceLambda) = _delegateReflectionPending[_delegateReflectionDone];
+            var (method, sourceLambda, delegateDef) = _delegateReflectionPending[i];
+            if (!_allDelegateMethodsReflected && delegateDef is not null && !_reflectedDelegateTypes.Contains(delegateDef))
+                continue;
+            _delegateReflectionPending.RemoveAt(i);
             if (!sourceLambda && method.MethodKind != MethodKind.Constructor && !method.IsAbstract
                 && RealType(method.ContainingType) is INamedTypeSymbol owner
                 && IsProgramOrPackageType(owner) && !CoreLib.IsCoreLib(owner) && !IsCanonDependent(owner))
+            {
                 MarkDynamicallyAccessed(owner, DamMethods, method.MetadataName);
+                any = true;
+            }
         }
-        return true;
+        return any;
     }
 
     /// <summary>The records of the delegate targets (once Delegate.Method is lowered).</summary>

@@ -2276,7 +2276,6 @@ namespace CsharpcCoreLib
         public static MethodInfo DelegateMethod(Delegate d)
         {
             ArgumentNullException.ThrowIfNull(d);
-            CoreIntrinsics.DelegateMethodReflected();
             nint fn = CoreIntrinsics.DelegateFunction(d);
             byte* record = CoreIntrinsics.csrt_reflection_delegate_method(fn, CoreIntrinsics.DelegateMethodTableAddress());
             if (record == null)

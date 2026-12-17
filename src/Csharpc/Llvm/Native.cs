@@ -238,7 +238,9 @@ internal static unsafe partial class Native
     [LibraryImport(Lib, EntryPoint = "LLVMAppendBasicBlockInContext")]
     public static unsafe partial LLVMBasicBlockRef LLVMAppendBasicBlockInContextPtr(LLVMContextRef c, LLVMValueRef fn, byte* name);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetBasicBlockTerminator(LLVMBasicBlockRef block);
+    [LibraryImport(Lib)] public static partial void LLVMDeleteBasicBlock(LLVMBasicBlockRef block);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetFirstInstruction(LLVMBasicBlockRef block);
+    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetUndef(LLVMTypeRef type);
     [LibraryImport(Lib)] public static partial LLVMBuilderRef LLVMCreateBuilderInContext(LLVMContextRef c);
     [LibraryImport(Lib)] public static partial void LLVMDisposeBuilder(LLVMBuilderRef b);
     [LibraryImport(Lib)] public static partial void LLVMPositionBuilderAtEnd(LLVMBuilderRef b, LLVMBasicBlockRef block);

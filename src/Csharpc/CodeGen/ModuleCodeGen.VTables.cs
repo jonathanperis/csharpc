@@ -367,14 +367,20 @@ public sealed partial class ModuleCodeGen
 
     internal void NoteClassConstructedForGatedMethods(ClassLayout layout)
     {
-        if (_constructedExactClasses.Add(layout.Type) && _gatedExactMethods.Remove(layout.Type, out var exactList))
-            foreach (var m in exactList) TriggerDeferredInstanceBody(m);
+        if (_constructedExactClasses.Add(layout.Type))
+        {
+            if (_gatedExactMethods.Remove(layout.Type, out var exactList))
+                foreach (var m in exactList) TriggerDeferredInstanceBody(m);
+            TriggerBranchGate(BranchGateKind.ExactConstructed, layout.Type);
+            TriggerBranchGate(BranchGateKind.ReflectionVisible, layout.Type);
+        }
         for (var cur = layout; cur is not null; cur = cur.Base)
         {
             if (cur.Type.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum) break;
             if (!_constructedSubtreeClasses.Add(cur.Type)) break;
             if (_gatedSubtreeMethods.Remove(cur.Type, out var subList))
                 foreach (var m in subList) TriggerDeferredInstanceBody(m);
+            TriggerBranchGate(BranchGateKind.SubtreeConstructed, cur.Type);
         }
     }
 

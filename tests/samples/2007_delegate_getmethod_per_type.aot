@@ -1,0 +1,1 @@
+Per-delegate-type Delegate.Method / GetMethodInfo() reflection gating matches NativeAOT (unreflected delegate target methods stay trimmed).
