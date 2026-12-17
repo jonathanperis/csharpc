@@ -19,6 +19,17 @@ public sealed partial class FunctionCodeGen
         return LoadSharedHandle(kind, type);
     }
 
+    /// <summary>Promotes a surviving shared <c>typeof(U)</c> dictionary slot from <see cref="SharedHandle.TypeTest"/> to <see cref="SharedHandle.TypeOf"/>.</summary>
+    internal void NoteSharedTypeOf(ITypeSymbol type)
+    {
+        if (!_m.IsCanonDependent(type)) return;
+        if (!_instantiatingArgument.IsNull && _nested is null && _filterParent is null)
+            _m.UpgradeMethodSharedTypeTest(_method!, type);
+        else if (_method is { IsStatic: false, ContainingType: { TypeKind: TypeKind.Class } owner } && _nested is null && _filterParent is null && !_this.IsNull
+            && _m.IsCanonDependent(owner))
+            _m.UpgradeSharedTypeTest(_m.GetLayout(owner).Type, type);
+    }
+
     /// <summary>
     /// A handle from this shared body's dictionary: the hidden argument of a static, generic, or generic-struct method (step 4), else the
     /// dictionary of the object it runs on.

@@ -358,7 +358,7 @@ public sealed partial class ModuleCodeGen
                 INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when !FunctionCodeGen.MayBeVariant(d) || d.TypeArguments.Length <= 21 => RegisterArrayDelegateElement(d),
                 // Runtime objects whose instances share one table whatever their static type (tasks, Type, CTS).
                 INamedTypeSymbol { Name: "Task" or "TaskCompletionSource" or "Type" or "CancellationTokenSource" or "ValueType" or "Enum" } => none,
-                INamedTypeSymbol { TypeKind: TypeKind.Class, IsStatic: false } c when IsUserType(c) || IsLibraryException(c) => GetLayout(c).MethodTable,
+                INamedTypeSymbol { TypeKind: TypeKind.Class, IsStatic: false } c when IsUserType(c) || IsLibraryException(c) => MarkRuntimeHandle(GetLayout(c).MethodTable),
                 _ => none,
             };
         }
@@ -526,14 +526,24 @@ public sealed partial class ModuleCodeGen
         return _arrayMethodTables[key] = global;
     }
 
+    /// <summary>
+    /// The method table a typeof lookup is made from, before the lookup is known to survive lowering (FunctionCodeGen.TypeObject):
+    /// the type is not noted reflection-visible yet.
+    /// </summary>
+    internal LLVMValueRef TypeMethodTableForLookup(ITypeSymbol type, IOperation at) =>
+        IsCanonDependent(type) ? CanonMethodTable : ResolveTypeMethodTable(type, at);
+
     /// <summary>The method table that identifies a type at runtime (for typeof / Type objects).</summary>
     public LLVMValueRef TypeMethodTable(ITypeSymbol type, IOperation at)
     {
         if (IsCanonDependent(type)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
         var mt = ResolveTypeMethodTable(type, at);
-        NoteReflectionVisibleType(type);
-        if (type is INamedTypeSymbol visibleNamed && !visibleNamed.IsUnboundGenericType && !TypeSubstitution.IsOpen(visibleNamed))
-            NoteDynamicallyAccessedInstantiation(visibleNamed);
+        if (_metadataMethodTableDepth == 0)
+        {
+            NoteReflectionVisibleType(type);
+            if (type is INamedTypeSymbol visibleNamed && !visibleNamed.IsUnboundGenericType && !TypeSubstitution.IsOpen(visibleNamed))
+                NoteDynamicallyAccessedInstantiation(visibleNamed);
+        }
         return mt;
     }
 

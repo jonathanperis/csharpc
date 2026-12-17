@@ -222,22 +222,63 @@ public sealed partial class FunctionCodeGen
 
     private readonly Dictionary<nint, ITypeSymbol> _typeObjectSymbols = [];
 
-    /// <summary>The canonical Type object for a statically known type.</summary>
+    /// <summary>
+    /// The canonical Type object for a statically known type. What reflection over the type needs (its metadata, its
+    /// nested-type entry, a value type's box) is noted only for a lookup that is still used when the function is done
+    /// (NoteSurvivingTypeObjects): `t == typeof(X)`, `o.GetType() == typeof(X)` and `typeof(T).IsValueType` compare or fold
+    /// method tables and erase the lookup, and then X is no more reflection-visible than under NativeAOT, which compares
+    /// type handles there.
+    /// </summary>
     internal LLVMValueRef TypeObject(ITypeSymbol type, IOperation at)
     {
+        var shared = SharedHandleOf(SharedHandle.TypeTest, type);
+        var typeObject = CallRuntime("csrt_type_from_mt", L.Ptr, [L.Ptr], shared ?? _m.TypeMethodTableForLookup(type, at));
+        _typeObjectSymbols[typeObject.Handle] = type;
+        _eraseIfUnused.Add(typeObject);
+        _pendingTypeObjects[typeObject.Handle] = (type, at, shared is not null);
+        return typeObject;
+    }
+
+    private readonly Dictionary<nint, (ITypeSymbol Type, IOperation At, bool IsShared)> _pendingTypeObjects = [];
+
+    private void NoteTypeObjectUse(ITypeSymbol type, IOperation at, bool isShared)
+    {
+        if (isShared)
+        {
+            NoteSharedTypeOf(type);
+            return;
+        }
         NoteTypeObject(_m, type);
         if (CurrentMethod is { ContainingType: { } owner } caller && _m.IsProgramType(owner))
             _m.NoteProgramTypeOf(type, caller);
-        var typeObject = CallRuntime("csrt_type_from_mt", L.Ptr, [L.Ptr], SharedHandleOf(SharedHandle.TypeOf, type) ?? _m.TypeMethodTable(type, at));
-        _typeObjectSymbols[typeObject.Handle] = type;
-        _eraseIfUnused.Add(typeObject);
-        return typeObject;
+        _m.TypeMethodTable(type, at);
+        // typeof of a value type can make a box of it (RuntimeHelpers.GetUninitializedObject, Box, Activator): its table is
+        // constructed, as under NativeAOT.
+        _m.NoteStructBoxed(type);
+    }
+
+    /// <summary>A Type lookup erased by a fold: nothing about its type needs noting.</summary>
+    private void EraseTypeObjectLookup(LLVMValueRef lookup)
+    {
+        _eraseIfUnused.Remove(lookup);
+        _pendingTypeObjects.Remove(lookup.Handle);
+        Native.LLVMInstructionEraseFromParent(lookup);
+    }
+
+    /// <summary>The typeof lookups still used once the function is lowered: what reflection over their types needs.</summary>
+    private void NoteSurvivingTypeObjects()
+    {
+        if (_pendingTypeObjects.Count == 0) return;
+        var surviving = _pendingTypeObjects.Values.ToList();
+        _pendingTypeObjects.Clear();
+        foreach (var (type, at, isShared) in surviving) NoteTypeObjectUse(type, at, isShared);
     }
 
     /// <summary>A Type object referenced only inside custom attribute metadata (no runtime EEType required).</summary>
     internal LLVMValueRef MetadataTypeObject(ITypeSymbol type)
     {
         NoteTypeObject(_m, type);
+        _m.NoteReflectionVisibleType(type);
         var typeObject = CallRuntime("csrt_type_from_mt", L.Ptr, [L.Ptr], _m.MetadataMethodTable(type));
         _typeObjectSymbols[typeObject.Handle] = type;
         _eraseIfUnused.Add(typeObject);
@@ -267,7 +308,7 @@ public sealed partial class FunctionCodeGen
         {
             var result = _b.ICmp(predicate, ma, mb);
             foreach (var lookup in new[] { a, b })
-                if (Native.LLVMGetFirstUse(lookup) == 0) { _eraseIfUnused.Remove(lookup); Native.LLVMInstructionEraseFromParent(lookup); }
+                if (Native.LLVMGetFirstUse(lookup) == 0) EraseTypeObjectLookup(lookup);
             return result;
         }
         // One side made from a method table (`formatType == typeof(NumberFormatInfo)`, CultureInfo.GetFormat and
@@ -277,7 +318,7 @@ public sealed partial class FunctionCodeGen
         {
             if (TypeObjectSource(known) is not { IsNull: false } mt) continue;
             var same = CallRuntime("csrt_type_is_mt", L.I1, [L.Ptr, L.Ptr], other, mt);
-            if (Native.LLVMGetFirstUse(known) == 0) { _eraseIfUnused.Remove(known); Native.LLVMInstructionEraseFromParent(known); }
+            if (Native.LLVMGetFirstUse(known) == 0) EraseTypeObjectLookup(known);
             return equal ? same : _b.Not(same);
         }
         return _b.ICmp(predicate, a, b);
@@ -295,7 +336,7 @@ public sealed partial class FunctionCodeGen
             : _typeObjectSymbols.TryGetValue(type.Handle, out var sym) ? _m.KnownCanonicalTypeFlag(sym, mask)
             : null;
         if (known is null) return null;
-        if (Native.LLVMGetFirstUse(type) == 0) { _eraseIfUnused.Remove(type); Native.LLVMInstructionEraseFromParent(type); }
+        if (Native.LLVMGetFirstUse(type) == 0) EraseTypeObjectLookup(type);
         return known.Value ? L.True : L.False;
     }
 

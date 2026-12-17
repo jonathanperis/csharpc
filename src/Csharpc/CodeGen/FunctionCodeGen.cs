@@ -390,6 +390,7 @@ public sealed partial class FunctionCodeGen
 
     internal void ReleaseBuilders()
     {
+        NoteSurvivingTypeObjects(); // (a function finished without Finish: its typeof lookups all stay)
         if (_buildersReleased) return;
         _buildersReleased = true;
         _m.ReturnBuilder(_b);
@@ -398,6 +399,7 @@ public sealed partial class FunctionCodeGen
 
     internal void DisposeBuilders()
     {
+        NoteSurvivingTypeObjects();
         if (_buildersReleased) return;
         _buildersReleased = true;
         _b.Dispose();

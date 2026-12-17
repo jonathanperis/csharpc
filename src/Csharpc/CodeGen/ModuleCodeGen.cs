@@ -230,6 +230,8 @@ public sealed partial class ModuleCodeGen
         while (FinishIlDescriptors() | EmitMetadataRound())
             DrainWorklists();
         Timed("check dispatchers", CheckGenericInterfaceDispatchers);
+        Guard(anchor, FinishTypeMaps);
+        Guard(anchor, FinishDeferredInstanceBodies);
         // Last: every dispatched slot is known once nothing is left to lower.
         // The IL methods that failed are reported even when finishing the tables fails too (that error
         // ends the compile anyway): a survey compile still lists every method it could not lower.
@@ -289,7 +291,8 @@ public sealed partial class ModuleCodeGen
         | Timed("dynamic sites", EmitDynamicSites) | Timed("object-array thunks", EmitObjectArrayThunks) | EmitPInvokeResolver()
         | Timed("runtime marshal registry", EmitRuntimeMarshalRegistryRound)
         | Timed("delegate thunk map", EmitDelegateThunkMapRound)
-        | Timed("lazy invokers", EmitLazyInvokers) | Timed("native exports", EmitNativeExportsRound);
+        | Timed("lazy invokers", EmitLazyInvokers) | Timed("native exports", EmitNativeExportsRound)
+        | Timed("type maps", TypeMapRound);
 
     /// <summary>Runs a module-level lowering step, adding its time to <see cref="LoweringStats.Steps"/> (csharpc -v).</summary>
     private bool Timed(string step, Func<bool> action)
@@ -428,6 +431,7 @@ public sealed partial class ModuleCodeGen
         {
             TrackMethodSpeculation(fast.Key);
             if (!_slotReference) NoteReference(fast.Key, virtualCall: false);
+            TriggerDeferredInstanceBody(fast.Key);
             return fast.Fn;
         }
         var original = method;
@@ -445,6 +449,7 @@ public sealed partial class ModuleCodeGen
         if (_functions.TryGetValue(method, out var existing))
         {
             _functionsByRef[original] = (method, existing);
+            TriggerDeferredInstanceBody(method);
             return existing;
         }
         if (generic && CheckGenericDepth(method))
@@ -509,6 +514,22 @@ public sealed partial class ModuleCodeGen
         if (generic) { CheckGenericDepth(method); NoteDynamicallyAccessedInstantiation(method); }
         if (s_whyLowered is not null) _loweredBy[method] = (_currentCaller, _whyContext ?? (_slotReference ? "slot" : null));
 
+        var lowered = DeclareMethodFunction(method);
+        // Generic instantiations, corelib and IL methods are lowered on demand, when first referenced.
+        if ((generic || CoreLib.IsCoreLib(method) || IsIlMethod(method)
+                || (method.ContainingType.TypeKind == TypeKind.Delegate && method.Name == "Invoke"))
+            && IsUserMethod(method) && !method.IsAbstract && !IsExternal(method))
+        {
+            _pendingInstantiations.Enqueue(method);
+            if (!IsIlMethod(method) && method.ContainingType.TypeKind != TypeKind.Delegate) PrefetchCfg(method);
+        }
+        _functions[method] = lowered;
+        _functionsByRef[original] = (method, lowered);
+        return lowered;
+    }
+
+    private LoweredFunction DeclareMethodFunction(IMethodSymbol method)
+    {
         var type = FunctionTypeOf(method);
         var fn = Module.AddFunction(Mangler.Method(method), type);
         // Closed-world, whole-program compilation (like NativeAOT): everything but main is internal,
@@ -534,18 +555,7 @@ public sealed partial class ModuleCodeGen
         }
         MarkIfCoroutine(method, fn);
         if (GcConcurrent || GcNursery) NoteRefStructRootParameters(method, fn);
-        // Generic instantiations, corelib and IL methods are lowered on demand, when first referenced.
-        if ((generic || CoreLib.IsCoreLib(method) || IsIlMethod(method)
-                || (method.ContainingType.TypeKind == TypeKind.Delegate && method.Name == "Invoke"))
-            && IsUserMethod(method) && !method.IsAbstract && !IsExternal(method))
-        {
-            _pendingInstantiations.Enqueue(method);
-            if (!IsIlMethod(method) && method.ContainingType.TypeKind != TypeKind.Delegate) PrefetchCfg(method);
-        }
-        var lowered = new LoweredFunction(fn, type);
-        _functions[method] = lowered;
-        _functionsByRef[original] = (method, lowered);
-        return lowered;
+        return new LoweredFunction(fn, type);
     }
 
     /// <summary>A user source `extern` method with no implementation anywhere (no [DllImport], [UnsafeAccessor] or InternalCall).</summary>
@@ -846,7 +856,7 @@ public sealed partial class ModuleCodeGen
         "csrt_environment_exit", "csrt_trace_frame", "csrt_trace_init", "csrt_exception_get_stack_trace",
         "csrt_exception_capture_trace", "csrt_trace_finally", "csrt_trace_new_stack", "csrt_trace_preset", "csrt_trace_append_library",
         "csrt_eh_push", "csrt_eh_enter", "csrt_eh_pop", "csrt_eh_selected", "csrt_x86_cpuid", "csrt_x86_isa", "csrt_arm64_isa",
-        "csrt_type_has_handle",
+        "csrt_type_from_mt", "csrt_type_is_mt", "csrt_type_has_handle",
         "csrt_use_system_resource_keys_init",
     ];
 
@@ -1237,10 +1247,7 @@ public sealed partial class ModuleCodeGen
         type = TypeSubstitution.EraseTupleNames(CoreLib.TryMap(type) ?? type, Compilation);
         if (!TypeSubstitution.IsGenericContext(type)) type = type.OriginalDefinition;
         if (_layouts.TryGetValue(type, out var existing))
-        {
-            MarkRuntimeHandle(existing.MethodTable);
             return existing;
-        }
         if (!IsUserType(type))
             return IsLibraryException(type)
                 ? GetLibraryExceptionLayout(type)
@@ -1459,10 +1466,7 @@ public sealed partial class ModuleCodeGen
     {
         type = type.OriginalDefinition;
         if (_layouts.TryGetValue(type, out var existing))
-        {
-            MarkRuntimeHandle(existing.MethodTable);
             return existing;
-        }
         var name = Mangler.MetadataName(type);
         var baseLayout = type.BaseType is { SpecialType: not SpecialType.System_Object } b ? GetLibraryExceptionLayout(b) : null;
 
@@ -1516,7 +1520,7 @@ public sealed partial class ModuleCodeGen
             constant: true, linkage: LLVMLinkage.Internal);
         layout.MethodTable = global; // set before initializing: methods may reference it
         _pendingKnownLayoutMts.Enqueue((global, layout.Type));
-        MarkRuntimeHandle(global);
+        if (layout.IsLibrary) MarkRuntimeHandle(global);
         _layoutByMethodTable[global.Handle] = layout;
         // The initializer (vtable and interface slots) is set by FinishMethodTables (ModuleCodeGen.VTables.cs).
         var table = new PendingMethodTable { Layout = layout, Global = global };

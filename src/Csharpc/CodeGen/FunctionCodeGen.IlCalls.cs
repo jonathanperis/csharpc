@@ -396,11 +396,24 @@ public sealed partial class FunctionCodeGen
             && !mapped.IsSealed && !owner.IsSealed;
         LLVMValueRef callValue;
         var exactReceiver = receiver?.Type is { } recType && S(recType) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sealedRec ? sealedRec
-            : receiver?.ExactClass is { } exactClass ? S(exactClass) : null;
+            : receiver?.ExactClass is { } exactClass && S(exactClass) is INamedTypeSymbol exactNamed ? exactNamed : null;
         if (dispatch && mapped.IsGenericMethod) callValue = GenericVirtualCall(mapped, self, callArgs);
-        else if (dispatch && exactReceiver is not null && ExactClassImplementation(mapped, exactReceiver) is { } exactImpl) callValue = DirectCall(exactImpl, callArgs);
-        else if (dispatch && _m.Devirtualize(mapped) is { } only) callValue = DirectCall(only, callArgs);
-        else callValue = dispatch ? VirtualCall(mapped, self, callArgs) : DirectCall(mapped, callArgs);
+        else if (dispatch && exactReceiver is not null && ExactClassImplementation(mapped, exactReceiver) is { } exactImpl)
+            callValue = DirectCallGated(exactImpl, callArgs, exactReceiver, exactOnly: true);
+        else if (dispatch && _m.Devirtualize(mapped) is { } only)
+        {
+            var gate = receiver?.Type is { } devRecType && S(devRecType) is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } rc
+                && ModuleCodeGen.DerivesFromOrEquals(rc, owner) ? rc : owner;
+            callValue = DirectCallGated(only, callArgs, gate, exactOnly: gate.IsSealed);
+        }
+        else if (dispatch) callValue = VirtualCall(mapped, self, callArgs);
+        else if (isVirtual && !baseCall && hasThis && !owner.IsValueType)
+        {
+            var gate = exactReceiver ?? (receiver?.Type is { } callRecType && S(callRecType) is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } rc
+                && ModuleCodeGen.DerivesFromOrEquals(rc, owner) ? rc : owner);
+            callValue = DirectCallGated(mapped, callArgs, gate, exactOnly: exactReceiver is not null || gate.IsSealed);
+        }
+        else callValue = DirectCall(mapped, callArgs);
 
         result = method.ReturnsVoid ? null : IlPush(callValue, method.ReturnType);
         if (result is { Kind: IlKind.Ref, ExactClass: null } resVal

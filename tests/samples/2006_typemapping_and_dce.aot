@@ -1,0 +1,1 @@
+TypeMapping conditional trim-target reachability, RuntimeHelpers.GetUninitializedObject on unconstructed classes, and trimmed GetNestedType visibility match NativeAOT.

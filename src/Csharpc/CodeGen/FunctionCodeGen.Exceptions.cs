@@ -253,7 +253,7 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef CatchTypeInfo(ITypeSymbol type) => S(type) switch
     {
         INamedTypeSymbol { TypeKind: TypeKind.Class } named when _m.IsUserType(named) || _m.IsLibraryException(named) =>
-            _m.GetLayout(named).MethodTable,
+            _m.MarkRuntimeHandle(_m.GetLayout(named).MethodTable),
         _ => throw CompileError.Unsupported($"catching '{type}'", type),
     };
 

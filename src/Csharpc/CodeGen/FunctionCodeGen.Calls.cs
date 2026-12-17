@@ -396,9 +396,27 @@ public sealed partial class FunctionCodeGen
             && !target.IsSealed && !target.ContainingType.IsSealed;
         if (dispatch && target.IsGenericMethod) return GenericVirtualCall(target, self, args);
         // The receiver's exact class is known from its allocation (FunctionCodeGen.ExactTypes.cs, #370).
-        if (dispatch && ExactReceiverImplementation(target, receiver) is { } exact) return DirectCall(exact, args);
-        if (dispatch && _m.Devirtualize(target) is { } only) return DirectCall(only, args); // closed-world CHA
-        return dispatch ? VirtualCall(target, self, args) : DirectCall(target, args);
+        if (dispatch && ExactReceiverImplementation(target, receiver) is { } exact)
+        {
+            var exactGate = ExactClassOf(receiver!, []) ?? (receiver?.Type is { } rt && S(rt) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sr ? sr : null);
+            return exactGate is not null ? DirectCallGated(exact, args, exactGate, exactOnly: true) : DirectCall(exact, args);
+        }
+        if (dispatch && _m.Devirtualize(target) is { } only)
+        {
+            var ownerClass = target.ContainingType;
+            var gate = receiver?.Type is { } rt && S(rt) is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } rc
+                && ModuleCodeGen.DerivesFromOrEquals(rc, ownerClass) ? rc : ownerClass;
+            return gate is { TypeKind: TypeKind.Class } ? DirectCallGated(only, args, gate, exactOnly: gate.IsSealed) : DirectCall(only, args);
+        }
+        if (dispatch) return VirtualCall(target, self, args);
+        if (isVirtual && hasThis && !instanceShadow && receiver is not null && target.ContainingType is { TypeKind: TypeKind.Class } targetOwner)
+        {
+            var exactGate = ExactClassOf(receiver, []);
+            var gate = exactGate ?? (receiver.Type is { } rt && S(rt) is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } rc
+                && ModuleCodeGen.DerivesFromOrEquals(rc, targetOwner) ? rc : targetOwner);
+            return DirectCallGated(target, args, gate, exactOnly: exactGate is not null || gate.IsSealed);
+        }
+        return DirectCall(target, args);
     }
 
     /// <summary>
@@ -427,6 +445,12 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef DirectCall(IMethodSymbol target, LLVMValueRef[] args)
     {
         var f = _m.GetFunction(target);
+        return _b.Call(f.Type, f.Fn, WithInstantiatingArgument(target, args));
+    }
+
+    internal LLVMValueRef DirectCallGated(IMethodSymbol target, LLVMValueRef[] args, INamedTypeSymbol gateType, bool exactOnly)
+    {
+        var f = _m.GetFunctionGated(target, gateType, exactOnly);
         return _b.Call(f.Type, f.Fn, WithInstantiatingArgument(target, args));
     }
 
@@ -982,7 +1006,7 @@ public sealed partial class FunctionCodeGen
         _ when IsRangeType(type) => _m.IndexRangeMethodTable(isRange: true),
         INamedTypeSymbol { TypeKind: TypeKind.Enum } e => _m.EnumMethodTable(e),
         INamedTypeSymbol { TypeKind: TypeKind.Class } named when _m.IsUserType(named) || _m.IsLibraryException(named) =>
-            _m.GetLayout(named).MethodTable,
+            _m.MarkRuntimeHandle(_m.GetLayout(named).MethodTable),
         INamedTypeSymbol { TypeKind: TypeKind.Struct } named when _m.IsUserType(named) => _m.StructMethodTable(named),
         // ValueTask and CancellationToken are library structs with no shadow of their own (their members are mapped one by one): their
         // boxes get a struct table like any struct's, with their Equals/GetHashCode overrides (#96).

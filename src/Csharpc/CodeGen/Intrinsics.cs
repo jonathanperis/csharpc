@@ -206,6 +206,12 @@ internal static class Intrinsics
         };
         t["System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences()"] = (g, inv) =>
             g.Module.Llvm.ConstInt(g.Module.Llvm.I1, Optimizations.IsReferenceOrContainsReferences(g.S(inv.TargetMethod.TypeArguments[0])) ? 1 : 0);
+        // TypeMapping.GetOrCreate{External,Proxy}TypeMapping<TGroup>(): the group's compile-time table (ModuleCodeGen.TypeMapping.cs).
+        foreach (var (method, proxy) in new[] { ("GetOrCreateExternalTypeMapping", false), ("GetOrCreateProxyTypeMapping", true) })
+            t[$"System.Runtime.InteropServices.TypeMapping.{method}()"] = (g, inv) =>
+                g.S(inv.TargetMethod.TypeArguments[0]) is INamedTypeSymbol group && !g.Module.IsCanonDependent(group) && !TypeSubstitution.IsOpen(group)
+                    ? g.CallCoreLib("TypeMapRuntime", proxy ? "Proxy" : "External", g.Module.TypeMapTable(group, proxy))
+                    : throw CompileError.Unsupported($"TypeMapping.{method}<{inv.TargetMethod.TypeArguments[0]}>() with a type map group known only at run time", inv);
         t["System.Activator.CreateInstance()"] = (g, inv) => inv.TargetMethod.TypeArguments.Length == 1
             ? g.ActivatorCreateInstance(g.S(inv.TargetMethod.TypeArguments[0]), inv)
             : throw CompileError.Unsupported("Activator.CreateInstance()", inv);

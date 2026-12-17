@@ -453,8 +453,9 @@ public sealed partial class FunctionCodeGen
         {
             try
             {
-                if (IlAssembly.ResolveMember(ins.Token, IlBody.Context) is not IMethodSymbol { IsStatic: true } method)
+                if (IlAssembly.ResolveMember(ins.Token, IlBody.Context) is not IMethodSymbol method)
                     return null;
+                if (!method.IsStatic) return KeptCallConstant(block, endIndex, method, out startIndex);
                 if (IlTargetPlatformCondition(block, endIndex, method) is { } plat)
                 {
                     startIndex = endIndex - method.Parameters.Length;
@@ -465,7 +466,7 @@ public sealed partial class FunctionCodeGen
                     startIndex = endIndex - 2;
                     return typeCode;
                 }
-                if (!method.Parameters.IsEmpty) return null;
+                if (!method.Parameters.IsEmpty) return KeptCallConstant(block, endIndex, method, out startIndex);
                 var hasConstrained = endIndex - 1 >= block.First && instructions[endIndex - 1].OpCode == ILOpCode.Constrained;
                 if (ins.OpCode == ILOpCode.Call && method.Name is "get_ElementCount" or "get_Count")
                 {
@@ -503,11 +504,26 @@ public sealed partial class FunctionCodeGen
                     return TargetIntFeatureSwitch(method, _m.Types) ?? _m.SubstitutedIntStub(method)
                         ?? _m.ConstantIntFeatureSwitch(method)
                         ?? (IlGenericIntrinsicBool(method) is { } gb ? (int?)(gb ? 1 : 0) : null)
-                        ?? (FeatureSwitchValue(method) is { } b ? (int?)(b ? 1 : 0) : null);
+                        ?? (FeatureSwitchValue(method) is { } b ? (int?)(b ? 1 : 0) : null)
+                        ?? KeptCallConstant(block, endIndex, method, out startIndex);
             }
             catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { return null; }
         }
         return null;
+    }
+
+    /// <summary>
+    /// The value of the call at <paramref name="endIndex"/> when its callee always returns it (ModuleCodeGen.MethodConstantValue):
+    /// the call is still lowered, only a branch on its result folds. Where its arguments start is not tracked, so a call with
+    /// any is a known value only as a comparison's right operand or a branch's condition.
+    /// </summary>
+    private int? KeptCallConstant(IlBlock block, int endIndex, IMethodSymbol method, out int startIndex)
+    {
+        startIndex = method.IsStatic && method.Parameters.IsEmpty ? endIndex : block.First - 1;
+        var instructions = IlBody.Instructions;
+        if (endIndex - 1 >= block.First && instructions[endIndex - 1].OpCode == ILOpCode.Constrained) return null;
+        if (instructions[endIndex].OpCode == ILOpCode.Callvirt && (method.IsVirtual || method.IsOverride || method.IsAbstract)) return null;
+        return _m.MethodConstantValue(method);
     }
 
     private static int? IlLocalIndex(IlInstruction ins, bool isStore) => isStore

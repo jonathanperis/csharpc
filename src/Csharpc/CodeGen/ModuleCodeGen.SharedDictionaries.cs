@@ -12,6 +12,8 @@ internal enum SharedHandle
     CastOrNull,
     /// <summary>The method table that identifies the type to reflection (typeof).</summary>
     TypeOf,
+    /// <summary>The method table of a type used only in a type-identity check (`t == typeof(U)`), without reflection visibility.</summary>
+    TypeTest,
     /// <summary>The method table of the array type whose element is the slot's type (new T[], ldelema's exact-type check).</summary>
     Array,
     /// <summary>The method table a `new` of the class allocates with.</summary>
@@ -166,6 +168,22 @@ public sealed partial class ModuleCodeGen
     /// <summary>The 0-based index of a handle in the dictionary of a canonical static or generic method.</summary>
     internal int MethodSharedSlot(IMethodSymbol canonical, SharedHandle kind, ISymbol symbol) =>
         SharedSlot(MethodSharedDictionaryOf(canonical), canonical, kind, symbol);
+
+    internal void UpgradeMethodSharedTypeTest(IMethodSymbol canonical, ITypeSymbol type) =>
+        UpgradeSharedTypeTest(MethodSharedDictionaryOf(canonical), type);
+
+    internal void UpgradeSharedTypeTest(INamedTypeSymbol canonicalOwner, ITypeSymbol type) =>
+        UpgradeSharedTypeTest(SharedDictionaryOf(canonicalOwner), type);
+
+    private void UpgradeSharedTypeTest(SharedDictionary dictionary, ITypeSymbol type)
+    {
+        if (!dictionary.Index[(int)SharedHandle.TypeTest].TryGetValue(type, out var slot)
+            || dictionary.Slots[slot].Kind != SharedHandle.TypeTest)
+            return;
+        dictionary.Slots[slot] = (SharedHandle.TypeOf, type);
+        dictionary.Index[(int)SharedHandle.TypeOf].TryAdd(type, slot);
+        foreach (var instance in dictionary.Instances) _pendingSharedFills.Enqueue((instance, slot));
+    }
 
     /// <summary>Does the type name a canonical marker? Only shared generic code (--shared-generics) has such types.</summary>
     internal bool IsCanonDependent(ITypeSymbol? type) => SharedGenerics && type is not null && SharedGenericsInfo.Active && SharedGenericsInfo.MentionsMarker(type);
@@ -851,7 +869,10 @@ public sealed partial class ModuleCodeGen
             case SharedHandle.TypeOf:
                 FunctionCodeGen.NoteTypeObject(this, exact);
                 if (noteProgramTypeOf) NoteProgramTypeOf(exact, programTypeOfCaller);
+                NoteStructBoxed(exact); // (typeof of a value type can make a box of it, as in unshared code)
                 return TypeMethodTable(exact, null!);
+            case SharedHandle.TypeTest:
+                return TypeMethodTableForLookup(exact, null!);
             case SharedHandle.Array:
                 return ArrayMethodTable(exact);
             case SharedHandle.Interface:

@@ -781,7 +781,7 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef IlCatchTypeInfo(ITypeSymbol type) => S(type) switch
     {
-        INamedTypeSymbol { TypeKind: TypeKind.Class } named when _m.IsUserType(named) || _m.IsLibraryException(named) => _m.GetLayout(named).MethodTable,
+        INamedTypeSymbol { TypeKind: TypeKind.Class } named when _m.IsUserType(named) || _m.IsLibraryException(named) => _m.MarkRuntimeHandle(_m.GetLayout(named).MethodTable),
         var other => throw new IlException($"catching '{other}'"),
     };
 

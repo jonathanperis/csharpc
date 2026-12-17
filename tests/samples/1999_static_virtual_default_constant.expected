@@ -1,0 +1,5 @@
+Explicit: True 42 explicit
+Implicit: True 7 implicit
+ValueImpl: True -3 default
+Inherits: False 100 default
+Derived: True 42 explicit
