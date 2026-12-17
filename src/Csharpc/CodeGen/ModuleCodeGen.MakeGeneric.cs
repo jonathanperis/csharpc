@@ -1131,7 +1131,9 @@ public sealed partial class ModuleCodeGen
                         // Framework helper generics directly named at a lowered MakeGenericType site (e.g. DiagnosticSource's
                         // RefTypedFetchProperty<TObject, TProperty> / EnumeratePropertyFetch<ElementType>): instantiate over
                         // bounded (owner, memberType) pairs for arity 2 or owner/member-element types for arity 1.
-                        if (recUnknown) continue;
+                        // Skip System.Text.Json's specialized converter generics (e.g. FSharpValueOptionConverter<,>), which
+                        // have their own JSON reflection pipeline and would otherwise explode across every (owner, member) pair.
+                        if (recUnknown || def.ContainingAssembly?.Name == "System.Text.Json") continue;
                         var fwParams = ChainTypeParameters(def);
                         var fwArity = fwParams.Length;
                         if (fwArity == 1)
