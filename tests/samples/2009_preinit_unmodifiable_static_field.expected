@@ -1,0 +1,5 @@
+preinited=42
+chain=10,15,30
+mutated=99
+ref-mutated=123
+throw=InvalidOperationException:boom

@@ -1,0 +1,7 @@
+frozen=FrozenPlain:inner:7:True:True
+frozen-prop=FrozenProperty:True
+mutated=updated
+init=True:init-val
+reflected=1:via-reflection
+derived=base-updated
+trace=15

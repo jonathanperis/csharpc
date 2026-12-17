@@ -332,6 +332,7 @@ public sealed partial class ModuleCodeGen
         if (propagateAllToBase && type is INamedTypeSymbol { BaseType: { } baseType } && baseType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum))
             MarkDynamicallyAccessed(TypeSubstitution.IsOpen(baseType) ? baseType.OriginalDefinition : baseType, DamAll);
         if (!TypeSubstitution.IsOpen(type)) NoteReflectionVisibleType(type);
+        if ((kinds & DamFields) != 0) NoteFieldsReflected(type);
         var previous = _damMarks.GetValueOrDefault(type);
         if (name is not null)
         {

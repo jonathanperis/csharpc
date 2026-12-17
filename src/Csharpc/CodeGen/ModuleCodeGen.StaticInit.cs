@@ -87,13 +87,24 @@ public sealed partial class ModuleCodeGen
             if (TypeSubstitution.IsOpen(type)) return null;
         }
         else type = type.OriginalDefinition;
-        if (_classInits.TryGetValue(type, out var existing)) return existing;
+        if (_classInits.TryGetValue(type, out var existing))
+        {
+            if (existing is null) NotePreinitCaller(type, _currentCaller);
+            return existing;
+        }
         ClassInit? init = null;
         if (IsIlType(type))
         {
             // IL: the .cctor holds the field initializers too; beforefieldinit decides the trigger.
             if (type.TypeKind is TypeKind.Class or TypeKind.Struct or TypeKind.Interface && HasExplicitStaticConstructor(type))
+            {
+                if (TryPreinitType(type))
+                {
+                    NotePreinitCaller(type, _currentCaller);
+                    return null;
+                }
                 init = CreateClassInit(type, precise: !IlBeforeFieldInit(type));
+            }
         }
         else if (TypeSubstitution.IsGenericContext(type) && (IsUserType(type) || CoreLib.IsCoreLib(type))
             && type.TypeKind is TypeKind.Class or TypeKind.Struct or TypeKind.Interface)
@@ -144,12 +155,17 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>Does this function trigger its type's static constructor on entry?</summary>
-    public bool TriggersClassInitOnEntry(IMethodSymbol method) =>
-        !IsNestedFunction(method) && method.MethodKind != MethodKind.StaticConstructor
-        && (method.IsStatic || method.MethodKind == MethodKind.Constructor || method.ContainingType.IsValueType)
-        && (IsCanonDependent(method.ContainingType)
-            ? CanonicalClassInitKind(method.ContainingType).Precise
-            : ClassInitFor(method.ContainingType) is { Precise: true });
+    public bool TriggersClassInitOnEntry(IMethodSymbol method)
+    {
+        if (IsNestedFunction(method) || method.MethodKind == MethodKind.StaticConstructor
+            || !(method.IsStatic || method.MethodKind == MethodKind.Constructor || method.ContainingType.IsValueType))
+            return false;
+        if (IsCanonDependent(method.ContainingType))
+            return CanonicalClassInitKind(method.ContainingType).Precise;
+        if (ClassInitFor(method.ContainingType) is { Precise: true }) return true;
+        NotePreinitCaller(method.ContainingType, method);
+        return false;
+    }
 
     private IEnumerable<EqualsValueClauseSyntax> StaticInitializers(INamedTypeSymbol type)
     {

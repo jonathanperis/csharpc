@@ -714,6 +714,7 @@ public sealed partial class FunctionCodeGen
         LLVMValueRef directNative,
         bool preserveSig)
     {
+        m.ForbidPreinit(method.ContainingType);
         if (m.TriggersClassInitOnEntry(method) && m.ClassInitFor(method.ContainingType) is { } init)
         {
             m.NoteClassInit(init.Type);

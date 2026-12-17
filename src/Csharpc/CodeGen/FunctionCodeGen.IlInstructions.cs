@@ -343,7 +343,12 @@ public sealed partial class FunctionCodeGen
                             Push(new IlEntry(IlKind.ByRef, IlLoadMemory(IlInstanceFieldAddress(field, instance), Special(SpecialType.System_Object), isVolatile || field.IsVolatile, unaligned), field.Type));
                             return false;
                         }
-                        if (op == ILOpCode.Ldflda) { Push(new IlEntry(IlKind.ByRef, IlInstanceFieldAddress(field, instance), field.Type)); return false; }
+                        if (op == ILOpCode.Ldflda)
+                        {
+                            _m.NoteInstanceFieldModified(S(field), _method);
+                            Push(new IlEntry(IlKind.ByRef, IlInstanceFieldAddress(field, instance), field.Type));
+                            return false;
+                        }
                         if (IlLibraryInstanceField(field))
                         {
                             var read = EmitValue(new IlFieldReferenceOperation(il.Syntax, field, IlOperand(instance, field.ContainingType, lvalue: field.ContainingType.IsValueType)));
@@ -370,6 +375,7 @@ public sealed partial class FunctionCodeGen
                         var instance = Pop();
                         NoteDynamicallyAccessedField(field, value);
                         var sStField = S(field);
+                        _m.NoteInstanceFieldModified(sStField, _method);
                         if (IsSystemType(S(sStField.Type)))
                             _m.NoteStaticFieldTypeSources(sStField, IlTypeExprsOf(value));
                         else if (IsMethodInfoType(S(sStField.Type)))
@@ -431,6 +437,7 @@ public sealed partial class FunctionCodeGen
                     {
                         if (IlRvaData(field) is { } data) { Push(new IlEntry(IlKind.ByRef, data.Global, field.Type) { NonNull = true }); return false; }
                         var sField = S(field);
+                        _m.NoteStaticFieldModified(sField, _method);
                         if (!_m.IsUserType(_m.CoreLib.Map(sField).ContainingType))
                         {
                             // A library's readonly static (DateTime.MaxValue) can't change after its initializer: its
@@ -448,6 +455,7 @@ public sealed partial class FunctionCodeGen
                         var value = Pop();
                         NoteDynamicallyAccessedField(field, value);
                         var sField = S(field);
+                        _m.NoteStaticFieldModified(sField, _method);
                         if (IsSystemType(S(sField.Type)))
                             _m.NoteStaticFieldTypeSources(sField, IlTypeExprsOf(value));
                         else if (IsMethodInfoType(S(sField.Type)))
