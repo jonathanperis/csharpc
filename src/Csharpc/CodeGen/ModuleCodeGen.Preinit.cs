@@ -58,6 +58,7 @@ public sealed partial class ModuleCodeGen
     {
         public INamedTypeSymbol Type { get; } = type;
         public Dictionary<IFieldSymbol, PreinitValue> Fields { get; } = new(SymbolEqualityComparer.Default);
+        public bool IsFrozen { get; set; }
     }
 
     private sealed class PreinitRecord
@@ -65,7 +66,7 @@ public sealed partial class ModuleCodeGen
         public required INamedTypeSymbol Type { get; init; }
         public Dictionary<IFieldSymbol, PreinitValue> StaticValues { get; } = new(SymbolEqualityComparer.Default);
         public List<(IFieldSymbol Field, LLVMValueRef Global)> InitializedStatics { get; } = [];
-        public List<LLVMValueRef> FrozenGlobals { get; } = [];
+        public List<(PreinitObject Obj, LLVMValueRef Global)> OwnedFrozenObjects { get; } = [];
         public HashSet<IMethodSymbol> DependentCallers { get; } = new(SymbolEqualityComparer.Default);
     }
 
@@ -77,6 +78,7 @@ public sealed partial class ModuleCodeGen
     }
 
     private readonly Dictionary<INamedTypeSymbol, PreinitRecord> _preinitedTypes = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<PreinitObject, LLVMValueRef> _frozenObjectGlobals = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<INamedTypeSymbol> _forbiddenPreinits = new(SymbolEqualityComparer.Default);
     private readonly HashSet<INamedTypeSymbol> _preinitInProgress = new(SymbolEqualityComparer.Default);
 
@@ -86,6 +88,7 @@ public sealed partial class ModuleCodeGen
     private readonly HashSet<IFieldSymbol> _modifiedInstanceFields = new(SymbolEqualityComparer.Default);
     private readonly HashSet<IFieldSymbol> _modifiedInstanceFieldDefs = new(SymbolEqualityComparer.Default);
     private readonly HashSet<INamedTypeSymbol> _reflectedFieldTypes = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<INamedTypeSymbol> _reflectedFieldTypeDefs = new(SymbolEqualityComparer.Default);
 
     // Reverse dependency indexes: field/class/type -> preinited types to invalidate.
     private readonly Dictionary<IFieldSymbol, HashSet<INamedTypeSymbol>> _staticFieldPreinitWatchers = new(SymbolEqualityComparer.Default);
@@ -170,7 +173,25 @@ public sealed partial class ModuleCodeGen
     /// <summary>Records that fields of <paramref name="type"/> (and its bases) are exposed to reflection.</summary>
     internal void NoteFieldsReflected(ITypeSymbol type)
     {
-        if (type is not INamedTypeSymbol named || TypeSubstitution.IsOpen(named) || IsCanonDependent(named)) return;
+        if (type is not INamedTypeSymbol named) return;
+        if (named.IsGenericType)
+        {
+            for (var curDef = NormalizePreinitType(named.OriginalDefinition);
+                 curDef is not null && curDef.SpecialType != SpecialType.System_Object && curDef.IsGenericType;
+                 curDef = curDef.BaseType is { } b ? NormalizePreinitType(b.OriginalDefinition) : null)
+            {
+                if (!_reflectedFieldTypeDefs.Add(curDef)) continue;
+                if (_frozenClassDefPreinitWatchers.Remove(curDef, out var defFrozenDeps))
+                    foreach (var dep in defFrozenDeps.ToList()) InvalidatePreinit(dep);
+                foreach (var f in curDef.GetMembers().OfType<IFieldSymbol>().Where(f => f.IsStatic && !f.IsConst))
+                {
+                    var fkDef = CoreLib.Map(f).OriginalDefinition;
+                    if (_staticFieldDefPreinitWatchers.Remove(fkDef, out var defStaticDeps))
+                        foreach (var dep in defStaticDeps.ToList()) InvalidatePreinit(dep);
+                }
+            }
+        }
+        if (TypeSubstitution.IsOpen(named) || IsCanonDependent(named)) return;
         for (var cur = NormalizePreinitType(named); cur is not null && cur.SpecialType != SpecialType.System_Object;
              cur = cur.BaseType is { } b ? NormalizePreinitType(b) : null)
         {
@@ -187,8 +208,9 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>
-    /// Invalidates a previously preinitialized type: restores zero initializers, creates its real <c>ClassInit</c>
-    /// and queues its <c>.cctor</c>, re-lowers all callers that omitted the init check, and invalidates transitive dependents.
+    /// Invalidates a previously preinitialized type: restores zero initializers, invalidates dependent
+    /// preinits before deleting owned frozen globals, creates its real <c>ClassInit</c> and queues its
+    /// <c>.cctor</c>, and re-lowers all callers that omitted the init check.
     /// </summary>
     private void InvalidatePreinit(INamedTypeSymbol type)
     {
@@ -199,9 +221,16 @@ public sealed partial class ModuleCodeGen
         foreach (var (field, global) in record.InitializedStatics)
             Native.LLVMSetInitializer(global, LlvmContext.Null(Types.Storage(field.Type)));
 
-        for (var i = record.FrozenGlobals.Count - 1; i >= 0; i--)
+        // Invalidate dependent preinits before deleting owned frozen globals so downstream statics
+        // and wrapper globals drop their references to our frozen objects first.
+        if (_typePreinitDependents.Remove(type, out var dependents))
+            foreach (var dep in dependents.ToList()) InvalidatePreinit(dep);
+
+        for (var i = record.OwnedFrozenObjects.Count - 1; i >= 0; i--)
         {
-            var frozen = record.FrozenGlobals[i];
+            var (obj, frozen) = record.OwnedFrozenObjects[i];
+            _frozenObjectGlobals.Remove(obj);
+            obj.IsFrozen = false;
             if (Native.LLVMGetFirstUse(frozen) == 0) Native.LLVMDeleteGlobal(frozen);
         }
 
@@ -218,9 +247,6 @@ public sealed partial class ModuleCodeGen
             if (!_functions.ContainsKey(caller) || !_relowerPending.Add(caller)) continue;
             _pendingInstantiations.Enqueue(caller);
         }
-
-        if (_typePreinitDependents.Remove(type, out var dependents))
-            foreach (var dep in dependents.ToList()) InvalidatePreinit(dep);
     }
 
     /// <summary>Attempts to preinitialize an IL type's static constructor at compile time. Returns true on success.</summary>
@@ -434,7 +460,10 @@ public sealed partial class ModuleCodeGen
                     }
                     else
                     {
-                        if (_modifiedStaticFields.Contains(field) || _modifiedStaticFieldDefs.Contains(field.OriginalDefinition) || _reflectedFieldTypes.Contains(fieldOwner)) return false;
+                        if (_modifiedStaticFields.Contains(field) || _modifiedStaticFieldDefs.Contains(field.OriginalDefinition)
+                            || _reflectedFieldTypes.Contains(fieldOwner)
+                            || (fieldOwner.IsGenericType && _reflectedFieldTypeDefs.Contains(fieldOwner.OriginalDefinition)))
+                            return false;
                         deps.ReadStaticFields.Add(field);
                         if (HasExplicitStaticConstructor(fieldOwner))
                         {
@@ -479,7 +508,7 @@ public sealed partial class ModuleCodeGen
                     if (stack.Count < 2 || owner.ResolveMember(ins.Token, ctx) is not IFieldSymbol rawField || rawField.IsStatic) return false;
                     var val = stack.Pop();
                     var recv = stack.Pop();
-                    if (recv.Kind != PreinitValueKind.Object || recv.Obj is null) return false;
+                    if (recv.Kind != PreinitValueKind.Object || recv.Obj is null || recv.Obj.IsFrozen) return false;
                     var field = NormalizeFieldKey(CoreLib.Map(rawField));
                     recv.Obj.Fields[field] = CoercePreinitValue(val, field.Type);
                     i++;
@@ -630,6 +659,8 @@ public sealed partial class ModuleCodeGen
 
     private static PreinitValue CoercePreinitValue(PreinitValue val, ITypeSymbol targetType)
     {
+        if (val.Kind is not (PreinitValueKind.Int32 or PreinitValueKind.Int64 or PreinitValueKind.NativeInt))
+            return val;
         var st = (targetType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } u } ? u : targetType).SpecialType;
         return st switch
         {
@@ -655,7 +686,8 @@ public sealed partial class ModuleCodeGen
             {
                 (PreinitValueKind.Null, PreinitValueKind.Null) => true,
                 (PreinitValueKind.Object, PreinitValueKind.Object) => ReferenceEquals(l.Obj, r.Obj),
-                (PreinitValueKind.String, PreinitValueKind.String) => ReferenceEquals(l.Str, r.Str),
+                // Preinit string constants come from metadata literals and emit as pooled StringLiteral globals.
+                (PreinitValueKind.String, PreinitValueKind.String) => string.Equals(l.Str, r.Str, StringComparison.Ordinal),
                 _ => false,
             };
             result = PreinitValue.FromI32(eq ? 1 : 0);
@@ -707,24 +739,35 @@ public sealed partial class ModuleCodeGen
         return false;
     }
 
-    private static bool TryEvalPreinitUnary(ILOpCode op, PreinitValue v, out PreinitValue result)
+    private bool TryEvalPreinitUnary(ILOpCode op, PreinitValue v, out PreinitValue result)
     {
         result = PreinitValue.Null;
         if (v.Kind is not (PreinitValueKind.Int32 or PreinitValueKind.Int64 or PreinitValueKind.NativeInt)) return false;
+        var is32Bit = Types.PointerSize == 4;
         result = op switch
         {
-            ILOpCode.Neg => v.Kind == PreinitValueKind.Int64 ? PreinitValue.FromI64(unchecked(-v.Bits)) : PreinitValue.FromI32(unchecked(-(int)v.Bits)),
-            ILOpCode.Not => v.Kind == PreinitValueKind.Int64 ? PreinitValue.FromI64(~v.Bits) : PreinitValue.FromI32(~(int)v.Bits),
+            ILOpCode.Neg => v.Kind switch
+            {
+                PreinitValueKind.Int64 => PreinitValue.FromI64(unchecked(-v.Bits)),
+                PreinitValueKind.NativeInt => PreinitValue.FromNint(is32Bit ? unchecked(-(int)v.Bits) : unchecked(-v.Bits)),
+                _ => PreinitValue.FromI32(unchecked(-(int)v.Bits)),
+            },
+            ILOpCode.Not => v.Kind switch
+            {
+                PreinitValueKind.Int64 => PreinitValue.FromI64(~v.Bits),
+                PreinitValueKind.NativeInt => PreinitValue.FromNint(is32Bit ? ~(int)v.Bits : ~v.Bits),
+                _ => PreinitValue.FromI32(~(int)v.Bits),
+            },
             ILOpCode.Conv_i1 => PreinitValue.FromI32((sbyte)v.Bits),
             ILOpCode.Conv_u1 => PreinitValue.FromI32((byte)v.Bits),
             ILOpCode.Conv_i2 => PreinitValue.FromI32((short)v.Bits),
             ILOpCode.Conv_u2 => PreinitValue.FromI32((ushort)v.Bits),
             ILOpCode.Conv_i4 => PreinitValue.FromI32((int)v.Bits),
             ILOpCode.Conv_u4 => PreinitValue.FromI32((int)(uint)v.Bits),
-            ILOpCode.Conv_i8 => PreinitValue.FromI64(v.Kind == PreinitValueKind.Int32 ? (int)v.Bits : v.Bits),
-            ILOpCode.Conv_u8 => PreinitValue.FromI64(v.Kind == PreinitValueKind.Int32 ? (long)(uint)v.Bits : v.Bits),
-            ILOpCode.Conv_i => PreinitValue.FromNint(v.Kind == PreinitValueKind.Int32 ? (int)v.Bits : v.Bits),
-            ILOpCode.Conv_u => PreinitValue.FromNint(v.Kind == PreinitValueKind.Int32 ? (long)(uint)v.Bits : v.Bits),
+            ILOpCode.Conv_i8 => PreinitValue.FromI64(v.Kind == PreinitValueKind.Int32 || (v.Kind == PreinitValueKind.NativeInt && is32Bit) ? (int)v.Bits : v.Bits),
+            ILOpCode.Conv_u8 => PreinitValue.FromI64(v.Kind == PreinitValueKind.Int32 || (v.Kind == PreinitValueKind.NativeInt && is32Bit) ? (long)(uint)v.Bits : v.Bits),
+            ILOpCode.Conv_i => PreinitValue.FromNint(v.Kind == PreinitValueKind.Int32 || is32Bit ? (int)v.Bits : v.Bits),
+            ILOpCode.Conv_u => PreinitValue.FromNint(is32Bit ? (int)v.Bits : (v.Kind == PreinitValueKind.Int32 ? (long)(uint)v.Bits : v.Bits)),
             _ => PreinitValue.Null,
         };
         return result.Kind != PreinitValueKind.Null;
@@ -797,7 +840,7 @@ public sealed partial class ModuleCodeGen
                 || IsRuntimeCancellationSource(cur) || IsRuntimeTaskSource(cur) || IsRuntimeWaitHandleBase(cur)
                 || CustomLayoutOf(cur) is not null)
                 return false;
-            if (_reflectedFieldTypes.Contains(cur)) return false;
+            if (_reflectedFieldTypes.Contains(cur) || (cur.IsGenericType && _reflectedFieldTypeDefs.Contains(cur.OriginalDefinition))) return false;
             if (cur.GetMembers().OfType<IEventSymbol>().Any(e => !e.IsStatic)) return false;
             foreach (var f in InstanceFields(cur))
             {
@@ -813,7 +856,6 @@ public sealed partial class ModuleCodeGen
     private bool CommitPreinit(INamedTypeSymbol type, Dictionary<IFieldSymbol, PreinitValue> writtenStatics, PreinitDeps deps)
     {
         var record = new PreinitRecord { Type = type };
-        var emittedObjects = new Dictionary<PreinitObject, LLVMValueRef>(ReferenceEqualityComparer.Instance);
         try
         {
             foreach (var (field, value) in writtenStatics)
@@ -821,7 +863,7 @@ public sealed partial class ModuleCodeGen
                 record.StaticValues[field] = value;
                 var global = StaticField(field);
                 var storageType = Types.Storage(field.Type);
-                var constVal = EmitPreinitConstant(value, field.Type, storageType, emittedObjects, record.FrozenGlobals);
+                var constVal = EmitPreinitConstant(value, field.Type, storageType, record.OwnedFrozenObjects);
                 Native.LLVMSetInitializer(global, constVal);
                 record.InitializedStatics.Add((field, global));
             }
@@ -830,8 +872,13 @@ public sealed partial class ModuleCodeGen
         {
             foreach (var (field, global) in record.InitializedStatics)
                 Native.LLVMSetInitializer(global, LlvmContext.Null(Types.Storage(field.Type)));
-            foreach (var fg in record.FrozenGlobals)
+            for (var i = record.OwnedFrozenObjects.Count - 1; i >= 0; i--)
+            {
+                var (obj, fg) = record.OwnedFrozenObjects[i];
+                _frozenObjectGlobals.Remove(obj);
+                obj.IsFrozen = false;
                 if (Native.LLVMGetFirstUse(fg) == 0) Native.LLVMDeleteGlobal(fg);
+            }
             _forbiddenPreinits.Add(type);
             return false;
         }
@@ -876,8 +923,7 @@ public sealed partial class ModuleCodeGen
         PreinitValue value,
         ITypeSymbol type,
         LLVMTypeRef storageType,
-        Dictionary<PreinitObject, LLVMValueRef> emittedObjects,
-        List<LLVMValueRef> createdGlobals)
+        List<(PreinitObject Obj, LLVMValueRef Global)> ownedFrozenObjects)
     {
         switch (value.Kind)
         {
@@ -891,7 +937,8 @@ public sealed partial class ModuleCodeGen
                 return LlvmContext.ConstReal(storageType, type.SpecialType == SpecialType.System_Single ? (float)value.Real : value.Real);
             case PreinitValueKind.Object when value.Obj is { } obj:
             {
-                if (emittedObjects.TryGetValue(obj, out var existing)) return existing;
+                // Reuse the exact LLVM global already emitted for this PreinitObject so identity persists across types.
+                if (_frozenObjectGlobals.TryGetValue(obj, out var existing)) return existing;
                 var layout = GetLayout(obj.Type);
                 NoteConstructed(layout.MethodTable);
                 var values = new LLVMValueRef[layout.Elements.Count];
@@ -901,13 +948,14 @@ public sealed partial class ModuleCodeGen
                 {
                     if (!layout.FieldIndex.TryGetValue(f, out var idx) && !layout.FieldIndex.TryGetValue(f.OriginalDefinition, out idx))
                         throw CompileError.Unsupported($"frozen field '{f}'", f);
-                    values[idx] = EmitPreinitConstant(fv, f.Type, layout.Elements[(int)idx], emittedObjects, createdGlobals);
+                    values[idx] = EmitPreinitConstant(fv, f.Type, layout.Elements[(int)idx], ownedFrozenObjects);
                 }
                 var init = LlvmContext.ConstNamedStruct(layout.InstanceType, values);
                 var global = Module.AddGlobal("csharpc.frozen." + Mangler.MetadataName(obj.Type), layout.InstanceType, init, constant: true, linkage: LLVMLinkage.Internal);
                 Native.LLVMSetAlignment(global, 8);
-                emittedObjects[obj] = global;
-                createdGlobals.Add(global);
+                _frozenObjectGlobals[obj] = global;
+                obj.IsFrozen = true;
+                ownedFrozenObjects.Add((obj, global));
                 return global;
             }
             default:

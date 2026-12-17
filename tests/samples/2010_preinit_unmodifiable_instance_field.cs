@@ -69,6 +69,28 @@ class Program
         static DerivedMutated() => s_cctorTrace |= 8;
     }
 
+    static class FrozenAlias
+    {
+        public static FrozenPlain Same = FrozenPlain.Instance;
+        public static Inner SameChild = FrozenPlain.Instance.Child;
+    }
+
+    class SharedTarget
+    {
+        public int X = 10;
+        public static SharedTarget Instance = new SharedTarget();
+    }
+
+    static class MutatesSharedInCctor
+    {
+        public static int After = Init();
+        static int Init()
+        {
+            SharedTarget.Instance.X = 77;
+            return SharedTarget.Instance.X;
+        }
+    }
+
     static int Main()
     {
         // Frozen singletons: ToString, nested fields, GetHashCode stability, lock, and GC survival.
@@ -95,6 +117,11 @@ class Program
 
         ((BaseMutated)DerivedMutated.Instance).BaseField = "base-updated";
         Console.WriteLine($"derived={DerivedMutated.Instance.BaseField}");
+
+        Console.WriteLine($"alias={ReferenceEquals(FrozenAlias.Same, FrozenPlain.Instance)},{ReferenceEquals(FrozenAlias.SameChild, FrozenPlain.Instance.Child)}");
+        var st = SharedTarget.Instance;
+        Console.WriteLine($"shared-before={st.X}");
+        Console.WriteLine($"mutates-shared={MutatesSharedInCctor.After},{st.X}");
 
         Console.WriteLine($"trace={s_cctorTrace}");
         return 0;

@@ -54,6 +54,53 @@ class Program
         static int Fail() => throw new InvalidOperationException("boom");
     }
 
+    static class LiteralEquality
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static string LitA() => "same-lit";
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static string LitB() => "same-lit";
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static string LitOther() => "other-lit";
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static bool BranchEq()
+        {
+            if ((object)LitA() != (object)LitB()) return false;
+            return (object)LitA() == (object)LitB();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static bool BranchNeq()
+        {
+            if ((object)LitA() == (object)LitOther()) return false;
+            return true;
+        }
+
+        public static bool EqResult = BranchEq();
+        public static bool NeqResult = BranchNeq();
+    }
+
+    static class NativeIntOps
+    {
+        public static volatile nint MinI32Runtime = int.MinValue;
+        public static volatile nint ZeroRuntime = 0;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static nint PureId(nint v) => v;
+
+        public static nint NegMinI32 = -PureId(int.MinValue);
+        public static nint NotZero = ~PureId(0);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static nint RuntimeNeg(nint v) => -v;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static nint RuntimeNot(nint v) => ~v;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     static void Bump(ref int slot, int next) => slot = next;
 
@@ -80,6 +127,11 @@ class Program
         {
             Console.WriteLine($"throw={ex.InnerException?.GetType().Name}:{ex.InnerException?.Message}");
         }
+
+        Console.WriteLine($"lit-eq={LiteralEquality.EqResult},{LiteralEquality.NeqResult}");
+        bool nintOk = NativeIntOps.NegMinI32 == NativeIntOps.RuntimeNeg(NativeIntOps.MinI32Runtime)
+            && NativeIntOps.NotZero == NativeIntOps.RuntimeNot(NativeIntOps.ZeroRuntime);
+        Console.WriteLine($"nint={nintOk}");
         return 0;
     }
 }
