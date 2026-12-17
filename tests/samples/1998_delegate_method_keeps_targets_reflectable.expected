@@ -1,0 +1,11 @@
+struct method: stack trace name=InstanceMethod reflection metadata=True
+struct generic method <int>: stack trace name=InstanceGenericMethod reflection metadata=True
+struct generic method <object>: stack trace name=InstanceGenericMethod reflection metadata=True
+generic struct method: stack trace name=InstanceMethod reflection metadata=True
+generic struct generic method <int>: stack trace name=InstanceGenericMethod reflection metadata=True
+generic struct generic method <object>: stack trace name=InstanceGenericMethod reflection metadata=True
+class method: InstanceMethod
+static method: StaticMethod
+DelClass methods=2
+DelStruct methods=2
+done

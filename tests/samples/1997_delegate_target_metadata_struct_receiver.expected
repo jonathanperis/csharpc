@@ -1,0 +1,8 @@
+struct method: InstanceMethod target=DelStruct
+struct generic method <int>: InstanceGenericMethod target=DelStruct
+struct generic method <object>: InstanceGenericMethod target=DelStruct
+generic struct method: InstanceMethod target=DelStruct`1
+generic struct generic method <int>: InstanceGenericMethod target=DelStruct`1
+generic struct generic method <object>: InstanceGenericMethod target=DelStruct`1
+class method: InstanceMethod target=DelClass
+done

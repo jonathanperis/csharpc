@@ -165,6 +165,7 @@ public sealed partial class FunctionCodeGen
             "TypeInfoTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.TypeInfoTable(), T.NativeInt),
             "TypeAttributesQueried" => NoteTypeAttributesQueried(),
             "MethodAttributesQueried" => NoteMethodAttributesQueried(),
+            "DelegateMethodReflected" => NoteDelegateMethodReflected(),
             "AssemblyReferencesAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.AssemblyReferencesTable(), T.NativeInt),
             "NullabilityQueried" => NoteNullabilityQueried(),
             "EnumParseTableAddress" => _b.Cast(LLVMOpcode.PtrToInt, _m.EnumParseTable(), T.NativeInt),
@@ -315,6 +316,12 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef NoteTypeAttributesQueried()
     {
         _m.NoteTypeAttributesQueried();
+        return default;
+    }
+
+    private LLVMValueRef NoteDelegateMethodReflected()
+    {
+        _m.NoteDelegateMethodReflected();
         return default;
     }
 
