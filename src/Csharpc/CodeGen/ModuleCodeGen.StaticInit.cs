@@ -78,7 +78,7 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>The lazy-initialization state of a user type, or null if it needs no checks.</summary>
-    public ClassInit? ClassInitFor(INamedTypeSymbol type)
+    public ClassInit? ClassInitFor(INamedTypeSymbol type, IMethodSymbol? caller = null)
     {
         CheckNotCanonical(type, "class initializer");
         // Generic types initialize every instantiation separately (each has its own statics), as the CLR does.
@@ -87,9 +87,12 @@ public sealed partial class ModuleCodeGen
             if (TypeSubstitution.IsOpen(type)) return null;
         }
         else type = type.OriginalDefinition;
+        var effectiveCaller = caller ?? _currentCaller;
+        if (effectiveCaller is not null && !CanTrackPreinitCaller(effectiveCaller))
+            ForbidPreinit(type);
         if (_classInits.TryGetValue(type, out var existing))
         {
-            if (existing is null) NotePreinitCaller(type, _currentCaller);
+            if (existing is null) NotePreinitCaller(type, effectiveCaller);
             return existing;
         }
         ClassInit? init = null;
@@ -100,7 +103,7 @@ public sealed partial class ModuleCodeGen
             {
                 if (TryPreinitType(type))
                 {
-                    NotePreinitCaller(type, _currentCaller);
+                    NotePreinitCaller(type, effectiveCaller);
                     return null;
                 }
                 init = CreateClassInit(type, precise: !IlBeforeFieldInit(type));
@@ -162,9 +165,7 @@ public sealed partial class ModuleCodeGen
             return false;
         if (IsCanonDependent(method.ContainingType))
             return CanonicalClassInitKind(method.ContainingType).Precise;
-        if (ClassInitFor(method.ContainingType) is { Precise: true }) return true;
-        NotePreinitCaller(method.ContainingType, method);
-        return false;
+        return ClassInitFor(method.ContainingType, method) is { Precise: true };
     }
 
     private IEnumerable<EqualsValueClauseSyntax> StaticInitializers(INamedTypeSymbol type)

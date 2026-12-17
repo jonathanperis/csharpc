@@ -106,12 +106,16 @@ public sealed partial class ModuleCodeGen
         return TypeSubstitution.IsGenericContext(mapped) ? mapped : mapped.OriginalDefinition;
     }
 
+    internal bool CanTrackPreinitCaller(IMethodSymbol caller) =>
+        IsIlMethod(caller) && !CoreLib.IsCoreLib(caller) && !IsCanonDependentMethod(caller)
+        && _functions.ContainsKey(caller);
+
     /// <summary>Records that <paramref name="caller"/> observed <paramref name="type"/> as preinitialized.</summary>
     internal void NotePreinitCaller(INamedTypeSymbol type, IMethodSymbol? caller)
     {
         type = NormalizePreinitType(type);
         if (caller is null || !_preinitedTypes.TryGetValue(type, out var record)) return;
-        if (!IsIlMethod(caller) || CoreLib.IsCoreLib(caller) || IsCanonDependentMethod(caller))
+        if (!CanTrackPreinitCaller(caller))
         {
             InvalidatePreinit(type);
             return;
