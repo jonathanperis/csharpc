@@ -1325,6 +1325,9 @@ typedef struct EventSync {
     pthread_cond_t cond;
     EventMultiNode* multi_waiters;
     int32_t handle_refs;       // atomic: live csrt_Event instances owning this EventSync (1, or >1 if MemberwiseClone'd)
+#ifdef _WIN32
+    void* os_event;            // Win32 manual/auto-reset event attached when SafeWaitHandle is materialized
+#endif
 } EventSync;
 
 typedef struct csrt_Event {
@@ -1363,6 +1366,9 @@ static EventSync* event_sync_alloc(void) {
     pthread_cond_init(&sync->cond, NULL);
     sync->multi_waiters = NULL;
     __atomic_store_n(&sync->handle_refs, 1, __ATOMIC_RELEASE);
+#ifdef _WIN32
+    sync->os_event = NULL;
+#endif
     return sync;
 }
 
@@ -1525,6 +1531,10 @@ __attribute__((weak)) void csrt_wait_handle_release_safe(csrt_Event* e) { (void)
 __attribute__((weak)) void csrt_wait_handle_dispose_safe(csrt_Event* e) { (void)e; }
 #ifdef _WIN32
 __attribute__((weak)) bool csrt_wait_handle_poll_safe(csrt_Event* e) { (void)e; return false; }
+void csrt_win32_event_set(void* handle);
+void csrt_win32_event_reset(void* handle);
+int32_t csrt_win32_event_wait(void* handle, uint32_t ms);
+uint64_t csrt_win32_tick_ms(void);
 #endif
 
 /// The handle's last reference is gone (its SafeWaitHandle's ReleaseHandle, or below). For an object whose handle was replaced, it is
@@ -1535,6 +1545,16 @@ void csrt_event_close(csrt_Event* e) {
         intptr_t (*op)(int, struct csrt_Event*) = __atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE);
         if (op) op(MUTEX_CLOSE, e);  // a named mutex's name lives until its last handle is closed
     }
+#ifdef _WIN32
+    // Synchronize with any concurrent Set/Reset holding sync->mutex before SafeWaitHandle.ReleaseHandle calls CloseHandle(os_event).
+    EventSync* close_sync = event_sync_acquire(e);
+    if (close_sync) {
+        pthread_mutex_lock(&close_sync->mutex);
+        __atomic_store_n(&close_sync->os_event, NULL, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&close_sync->mutex);
+        event_sync_release(e);
+    }
+#endif
     event_close_sync(e);
     csrt_gc_suppress_finalize(e);
 }
@@ -1646,6 +1666,9 @@ static int32_t event_set_state(csrt_Event* e, int32_t n) {
     } else {
         e->count = 1;
     }
+#ifdef _WIN32
+    if (sync->os_event) csrt_win32_event_set(sync->os_event);
+#endif
     event_sync_signal(sync);
     pthread_mutex_unlock(&sync->mutex);
     event_sync_release(e);
@@ -1673,6 +1696,9 @@ void csrt_event_reset(csrt_Event* e) {
     if (!sync) { throw_object_disposed(); return; }
     pthread_mutex_lock(&sync->mutex);
     e->count = e->kind == EVENT_COUNTDOWN ? e->initial : 0;
+#ifdef _WIN32
+    if (sync->os_event) csrt_win32_event_reset(sync->os_event);
+#endif
     pthread_mutex_unlock(&sync->mutex);
     event_sync_release(e);
 }
@@ -1682,6 +1708,15 @@ bool csrt_event_is_set(csrt_Event* e) {
     EventSync* sync = event_sync_acquire(e);
     if (!sync) { throw_object_disposed(); return false; }
     pthread_mutex_lock(&sync->mutex);
+#ifdef _WIN32
+    if (sync->os_event) {
+        bool set = csrt_win32_event_wait(sync->os_event, 0) == 1;
+        if (set && e->kind == EVENT_AUTO) csrt_win32_event_set(sync->os_event);
+        pthread_mutex_unlock(&sync->mutex);
+        event_sync_release(e);
+        return set;
+    }
+#endif
     bool set = e->kind == EVENT_COUNTDOWN ? e->count == 0 : e->count > 0;
     pthread_mutex_unlock(&sync->mutex);
     event_sync_release(e);
@@ -1722,6 +1757,58 @@ static int32_t wasi_event_wait(csrt_Event* e, int32_t ms, const int32_t* source)
 }
 #endif
 
+#ifdef _WIN32
+/// Waits directly on a Windows SafeWaitHandle-backed Win32 event so kernel resets/signals (e.g. ReadFile on
+/// OVERLAPPED.hEvent in RandomAccess.ReadSyncUsingAsyncHandle) stay authoritative. Returns 1 signaled,
+/// 0 timeout, 2 source canceled, -1 interrupted, -3 handle disposed.
+static int32_t event_wait_os_win32(csrt_Event* handle, void* os_event, int32_t ms, const int32_t* source) {
+    if (handle && !handle_hold(handle)) return -3;
+    int32_t result = 0;
+    if (ms == 0) {
+        if (csrt_win32_event_wait(os_event, 0) == 1) result = 1;
+        else if (source && __atomic_load_n((const int32_t*)((const char*)source + sizeof(void*)), __ATOMIC_ACQUIRE)) result = 2;
+        if (handle) csrt_event_release(handle);
+        return result;
+    }
+    csrt_Thread* self = tl_current;
+    if (consume_interrupt(self)) {
+        if (handle) csrt_event_release(handle);
+        return -1;
+    }
+    if (source && __atomic_load_n((const int32_t*)((const char*)source + sizeof(void*)), __ATOMIC_ACQUIRE)) {
+        if (handle) csrt_event_release(handle);
+        return 2;
+    }
+    csrt_pool_enter_blocking_wait();
+    csrt_Thread* wait_self = wait_state_enter();
+    uint64_t deadline = ms > 0 ? csrt_win32_tick_ms() + (uint64_t)ms : 0;
+    for (;;) {
+        if (consume_interrupt(self)) { result = -1; break; }
+        if (source && __atomic_load_n((const int32_t*)((const char*)source + sizeof(void*)), __ATOMIC_ACQUIRE)) { result = 2; break; }
+        uint32_t cap = source ? 10u : (uint32_t)INTERRUPT_POLL_MS;
+        uint32_t slice;
+        if (ms < 0) {
+            slice = cap;
+        } else {
+            uint64_t now = csrt_win32_tick_ms();
+            if (now >= deadline) {
+                result = csrt_win32_event_wait(os_event, 0) == 1 ? 1 : 0;
+                break;
+            }
+            uint64_t rem = deadline - now;
+            slice = rem < cap ? (uint32_t)rem : cap;
+        }
+        int32_t w = csrt_win32_event_wait(os_event, slice);
+        if (w == 1) { result = 1; break; }
+        if (w < 0) { result = 0; break; }
+    }
+    wait_state_leave(wait_self);
+    csrt_pool_leave_blocking_wait();
+    if (handle) csrt_event_release(handle);
+    return result;
+}
+#endif
+
 /// A wait on the state `e`: 1 signalled, 0 timed out, 2 when `source` was canceled first. `handle`: what a wait that blocks holds a
 /// reference on while it does (NULL: the caller holds one), as .NET's WaitOne: a handle disposed meanwhile can still be signaled.
 static int32_t event_wait_core(csrt_Event* handle, csrt_Event* e, int32_t ms, const int32_t* source) {
@@ -1743,6 +1830,29 @@ static int32_t event_wait_core(csrt_Event* handle, csrt_Event* e, int32_t ms, co
     int32_t result;
     pthread_mutex_lock(&sync->mutex);
     for (;;) {
+#ifdef _WIN32
+        if (sync->os_event) {
+            void* os_event = sync->os_event;
+            pthread_mutex_unlock(&sync->mutex);
+            int32_t os_ms = ms;
+            if (entered) {
+                wait_state_leave(wait_self);
+                csrt_pool_leave_blocking_wait();
+                if (ms > 0) {
+                    struct timespec now;
+                    clock_gettime(CLOCK_REALTIME, &now);
+                    int64_t rem = ((int64_t)deadline.tv_sec - now.tv_sec) * 1000 + (deadline.tv_nsec - now.tv_nsec) / 1000000;
+                    os_ms = rem > 0 ? (rem > INT32_MAX ? INT32_MAX : (int32_t)rem) : 0;
+                }
+            }
+            result = event_wait_os_win32(entered ? NULL : handle, os_event, os_ms, source);
+            event_sync_release(e);
+            if (entered && handle) csrt_event_release(handle);
+            if (result == -3) { throw_object_disposed(); return 0; }
+            if (result == -1) throw_interrupted();
+            return result;
+        }
+#endif
         if (event_ready(e)) {
             int taken = event_consume(e);
             pthread_mutex_unlock(&sync->mutex);
@@ -1857,9 +1967,31 @@ void csrt_event_state_set(csrt_Event* state) {
     if (!sync) return;
     pthread_mutex_lock(&sync->mutex);
     state->count = 1;
+#ifdef _WIN32
+    if (sync->os_event) csrt_win32_event_set(sync->os_event);
+#endif
     event_sync_signal(sync);
     pthread_mutex_unlock(&sync->mutex);
     event_sync_release(state);
+}
+
+/// Attaches a Win32 OS event to a runtime ManualResetEvent/AutoResetEvent whose SafeWaitHandle was materialized.
+void csrt_event_attach_os(csrt_Event* e, intptr_t os_handle) {
+#ifdef _WIN32
+    if (!e || !os_handle) return;
+    void* os = (void*)os_handle;
+    csrt_Event* state = csrt_event_state(e);
+    EventSync* sync = event_sync_acquire(state);
+    if (!sync) return;
+    pthread_mutex_lock(&sync->mutex);
+    __atomic_store_n(&sync->os_event, os, __ATOMIC_RELEASE);
+    if (state->count > 0) csrt_win32_event_set(os);
+    event_sync_signal(sync);
+    pthread_mutex_unlock(&sync->mutex);
+    event_sync_release(state);
+#else
+    (void)e; (void)os_handle;
+#endif
 }
 
 /// Gives back one signal/release/ownership unit on a captured state (WaitAll rollback).
@@ -1937,6 +2069,11 @@ int32_t csrt_event_wait_multi(csrt_Array* handles, int32_t count, int32_t ms) {
             return 0;
         }
 #ifdef _WIN32
+        if (__atomic_load_n(&sync->os_event, __ATOMIC_ACQUIRE)) {
+            event_sync_release(state);
+            for (int32_t j = 0; j < state_count; j++) event_sync_release(states[j]);
+            return -2;
+        }
         if ((__atomic_load_n(&state->refs, __ATOMIC_ACQUIRE) & HANDLE_SAFE) && csrt_wait_handle_poll_safe(state)) {
             event_sync_release(state);
             for (int32_t j = 0; j < state_count; j++) event_sync_release(states[j]);
