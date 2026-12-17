@@ -208,18 +208,32 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>
-    /// Invalidates a previously preinitialized type: restores zero initializers, invalidates dependent
-    /// preinits before deleting owned frozen globals, creates its real <c>ClassInit</c> and queues its
-    /// <c>.cctor</c>, and re-lowers all callers that omitted the init check.
+    /// Invalidates a previously preinitialized type: restores zero initializers and recreates its real
+    /// <c>ClassInit</c> before invalidating dependents (so no dependent initializer sees it cached as
+    /// preinitialized), then deletes its orphaned frozen globals once dependents drop their references.
     /// </summary>
     private void InvalidatePreinit(INamedTypeSymbol type)
     {
         type = NormalizePreinitType(type);
         _forbiddenPreinits.Add(type);
         if (!_preinitedTypes.Remove(type, out var record)) return;
+        _classInits.Remove(type);
 
         foreach (var (field, global) in record.InitializedStatics)
             Native.LLVMSetInitializer(global, LlvmContext.Null(Types.Storage(field.Type)));
+
+        // Restore the real ClassInit immediately before cascading invalidation to dependents.
+        if (!_methodTablesFinished)
+        {
+            _classInitTableScanDone = 0;
+            if (ClassInitFor(type) is { } realInit) NoteClassInit(realInit.Type);
+        }
+
+        foreach (var caller in record.DependentCallers)
+        {
+            if (!_functions.ContainsKey(caller) || !_relowerPending.Add(caller)) continue;
+            _pendingInstantiations.Enqueue(caller);
+        }
 
         // Invalidate dependent preinits before deleting owned frozen globals so downstream statics
         // and wrapper globals drop their references to our frozen objects first.
@@ -232,20 +246,6 @@ public sealed partial class ModuleCodeGen
             _frozenObjectGlobals.Remove(obj);
             obj.IsFrozen = false;
             if (Native.LLVMGetFirstUse(frozen) == 0) Native.LLVMDeleteGlobal(frozen);
-        }
-
-        // Recreate the real ClassInit (now that `type` is in _forbiddenPreinits) and enqueue its .cctor.
-        _classInits.Remove(type);
-        if (!_methodTablesFinished)
-        {
-            _classInitTableScanDone = 0;
-            if (ClassInitFor(type) is { } realInit) NoteClassInit(realInit.Type);
-        }
-
-        foreach (var caller in record.DependentCallers)
-        {
-            if (!_functions.ContainsKey(caller) || !_relowerPending.Add(caller)) continue;
-            _pendingInstantiations.Enqueue(caller);
         }
     }
 
