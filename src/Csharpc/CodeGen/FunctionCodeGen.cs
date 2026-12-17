@@ -223,11 +223,8 @@ public sealed partial class FunctionCodeGen
             _b.PositionAtEnd(canonCont);
             return;
         }
-        if (_m.ClassInitFor(type) is not { } init)
-        {
-            _m.NotePreinitCaller(type, _method);
-            return;
-        }
+        if (_method is null) _m.ForbidPreinit(type);
+        if (_m.ClassInitFor(type, _method) is not { } init) return;
         _m.NoteClassInit(init.Type);
         if (SymbolEqualityComparer.Default.Equals(_initializingType, init.Type)) return;
         // Code of a type whose members check on entry has already initialized it (or is doing so).
