@@ -861,10 +861,12 @@ public sealed partial class ModuleCodeGen
             case SharedHandle.Cast:
                 // (a T[] can be cast to the interfaces arrays implement: IlCastClass / IsInstance request them for a known target)
                 if (exact is INamedTypeSymbol { TypeKind: TypeKind.Interface } itf) RequestArrayInterface(itf);
+                NoteTypeTestedClass(exact);
                 NoteStructBoxed(exact);
                 return FunctionCodeGen.MethodTableFor(this, exact, null!);
             case SharedHandle.CastOrNull:
                 if (exact is INamedTypeSymbol { TypeKind: TypeKind.Interface } itf2) RequestArrayInterface(itf2);
+                NoteTypeTestedClass(exact);
                 try { return FunctionCodeGen.MethodTableFor(this, exact, null!); }
                 catch (CompileError e) when (e.Id != "CSLLVM0004") { return LlvmContext.Null(Llvm.Ptr); }
             case SharedHandle.TypeOf:

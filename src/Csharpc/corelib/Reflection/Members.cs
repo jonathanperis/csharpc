@@ -1266,7 +1266,8 @@ namespace CsharpcCoreLib
         {
             byte* info = InfoOf(type, "methods");
             bool includeArrayAccessors = type.IsArray && (flags & BindingFlags.Public) != 0 && (flags & BindingFlags.Instance) != 0;
-            if (info == null && includeArrayAccessors)
+            bool missingPublicMethods = info == null || (ReflectionRecords.InfoDescribed(info) & 4) == 0;
+            if (includeArrayAccessors && missingPublicMethods)
             {
                 var synthList = new List<MethodInfo>(3);
                 synthList.Add(GetOrCreateSyntheticArrayAccessor(type, 0));
@@ -1297,17 +1298,12 @@ namespace CsharpcCoreLib
                 bool inherited = ReflectionRecords.MethodDeclaring(record) != CoreIntrinsics.csrt_type_handle(type);
                 if (inherited && (declaredOnly || ((attributes & MethodAttributes.Static) != 0 && (flags & BindingFlags.FlattenHierarchy) == 0))) continue;
                 MethodInfo m = (MethodInfo)Member(record, false);
-                if (includeArrayAccessors && !inherited && ReflectionRecords.MethodInvoke(record) == 0)
+                if (includeArrayAccessors && !inherited)
                 {
+                    // Always return the same cached synthetic array accessor as GetMethod/TryGetSyntheticArrayAccessor.
                     if (m.Name == "Get") { m = GetOrCreateSyntheticArrayAccessor(type, 0); hasGet = true; }
                     else if (m.Name == "Set") { m = GetOrCreateSyntheticArrayAccessor(type, 1); hasSet = true; }
                     else if (m.Name == "Address") { m = GetOrCreateSyntheticArrayAccessor(type, 2); hasAddress = true; }
-                }
-                else if (includeArrayAccessors && !inherited)
-                {
-                    if (m.Name == "Get") hasGet = true;
-                    else if (m.Name == "Set") hasSet = true;
-                    else if (m.Name == "Address") hasAddress = true;
                 }
                 list.Add(m);
             }

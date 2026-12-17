@@ -896,6 +896,7 @@ public sealed partial class ModuleCodeGen
             var mtHandle = record.Fields[0].Handle;
             var notByName = _typeOfMt.TryGetValue(mtHandle, out var describedObj)
                 && describedObj is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None, IsStatic: false } describedClass
+                && IsTypeTestedClass(describedClass)
                 && !IsLookupVisibleClass(describedClass, lookupVisibleContainers);
             var emptyAttrFlags = (_emptyAttributeMts.Contains(mtHandle) ? TI.AttributesEmpty : 0UL)
                 | (_emptyInheritedAttributeMts.Contains(mtHandle) ? TI.AttributesEmptyInherited : 0UL)
@@ -1237,6 +1238,29 @@ public sealed partial class ModuleCodeGen
         public const int ElementClassShift = 40, StringFormatShift = 45, RankShift = 54;
     }
 
+    private readonly HashSet<INamedTypeSymbol> _typeTestedClasses = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<INamedTypeSymbol> _lookupVisibleClasses = new(SymbolEqualityComparer.Default);
+
+    internal void NoteTypeTestedClass(ITypeSymbol type)
+    {
+        if (IsCanonDependent(type) || RealType(type) is not INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } cls)
+            return;
+        for (INamedTypeSymbol? cur = cls; cur is not null && cur.SpecialType == SpecialType.None; cur = cur.BaseType)
+        {
+            var real = RealType(cur) as INamedTypeSymbol ?? cur;
+            if (!_typeTestedClasses.Add(real)) break;
+        }
+    }
+
+    internal void NoteLookupVisibleClass(ITypeSymbol type)
+    {
+        if (RealType(type) is INamedTypeSymbol cls)
+            _lookupVisibleClasses.Add(cls);
+    }
+
+    private bool IsTypeTestedClass(INamedTypeSymbol cls) =>
+        RealType(cls) is INamedTypeSymbol real && _typeTestedClasses.Contains(real);
+
     private bool IsLookupVisibleClass(INamedTypeSymbol cls, HashSet<INamedTypeSymbol> containers)
     {
         var real = RealType(cls);
@@ -1245,8 +1269,9 @@ public sealed partial class ModuleCodeGen
             return true;
         if (real is INamedTypeSymbol rn)
         {
-            if (_constructedExactClasses.Contains(rn) || containers.Contains(rn)) return true;
-            if (rn.IsGenericType && (_reflectionVisibleTypes.Contains(RealType(rn.OriginalDefinition)) || containers.Contains(rn.OriginalDefinition))) return true;
+            if (_constructedExactClasses.Contains(rn) || _lookupVisibleClasses.Contains(rn) || containers.Contains(rn)) return true;
+            if (rn.IsGenericType && (_reflectionVisibleTypes.Contains(RealType(rn.OriginalDefinition))
+                || _lookupVisibleClasses.Contains(rn.OriginalDefinition) || containers.Contains(rn.OriginalDefinition))) return true;
         }
         return false;
     }
@@ -1500,7 +1525,7 @@ public sealed partial class ModuleCodeGen
     };
 
     /// <summary>The BCL type a corelib shadow stands for (List&lt;int&gt;.Enumerator for ListImpl&lt;int&gt;.Enumerator).</summary>
-    private ITypeSymbol RealType(ITypeSymbol type)
+    internal ITypeSymbol RealType(ITypeSymbol type)
     {
         switch (type)
         {

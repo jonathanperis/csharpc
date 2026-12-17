@@ -702,6 +702,7 @@ public sealed partial class ModuleCodeGen
                 if (attrClass.GetAttributes().Any(x => x.AttributeClass is { Name: "EmbeddedAttribute" } e && e.ContainingNamespace?.ToDisplayString() == "Microsoft.CodeAnalysis"))
                     continue;
                 var prev = _typeMts.Count;
+                NoteLookupVisibleClass(attrClass);
                 MetadataMethodTable(attrClass);
                 if (_typeMts.Count > prev) any = true;
             }
