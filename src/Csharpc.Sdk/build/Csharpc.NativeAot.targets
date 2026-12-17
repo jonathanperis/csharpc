@@ -328,6 +328,11 @@
 
     <Exec Command="chmod 644 &quot;$(NativeBinary)&quot;" Condition="'$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />
 
+    <Delete Files="$(NativeBinary)$(NativeSymbolExt)"
+            Condition="'$(_CsharpcSplitLinuxDebugSymbols)' != 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and Exists('$(NativeBinary)$(NativeSymbolExt)')" />
+    <RemoveDir Directories="$(NativeBinary)$(NativeSymbolExt)"
+               Condition="'$(_IsApplePlatform)' == 'true' and ('$(NativeDebugSymbols)' != 'true' or '$(_CsharpcUseG0)' == 'true') and Exists('$(NativeBinary)$(NativeSymbolExt)')" />
+
     <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
           Command="&quot;$(ObjCopyName)&quot; --only-keep-debug &quot;$(NativeBinary)&quot; &quot;$(NativeBinary)$(NativeSymbolExt)&quot;" />
     <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
@@ -364,15 +369,15 @@
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </ResolvedFileToPublish>
       <ResolvedFileToPublish Include="$(_CsharpcSymbolSourcePath)"
-                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' != '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')">
+                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' != '.dSYM' and ('$(_targetOS)' == 'win' or '$(_CsharpcSplitLinuxDebugSymbols)' == 'true') and Exists('$(_CsharpcSymbolSourcePath)')">
         <RelativePath>$(NativeBinaryPrefix)$(TargetName)$(_CsharpcSymbolExt)</RelativePath>
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </ResolvedFileToPublish>
       <_CsharpcSymbolRecursivePath Remove="@(_CsharpcSymbolRecursivePath)" />
       <_CsharpcSymbolRecursivePath Include="$(_CsharpcSymbolSourcePath)/**/*"
-                                   Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')" />
+                                   Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and '$(NativeDebugSymbols)' == 'true' and '$(_CsharpcUseG0)' != 'true' and Exists('$(_CsharpcSymbolSourcePath)')" />
       <ResolvedFileToPublish Include="@(_CsharpcSymbolRecursivePath)"
-                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and Exists('$(_CsharpcSymbolSourcePath)')">
+                             Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' == '.dSYM' and '$(NativeDebugSymbols)' == 'true' and '$(_CsharpcUseG0)' != 'true' and Exists('$(_CsharpcSymbolSourcePath)')">
         <RelativePath>$(NativeBinaryPrefix)$(TargetName)$(_CsharpcSymbolExt)/%(RecursiveDir)%(Filename)%(Extension)</RelativePath>
         <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </ResolvedFileToPublish>

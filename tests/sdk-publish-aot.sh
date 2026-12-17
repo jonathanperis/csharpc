@@ -182,6 +182,18 @@ CS
     check_symbols_exist "hw_publish_no_warnings" "$pub_dir" "HellowWorldNativeAotApp"
     "$exe" 2>&1 | tr -d '\r' | grep -qFx "Hello World"
     check_true "hw_publish_no_warnings: output contains Hello World" "$?"
+
+    if [[ $HOST_OS == linux ]]; then
+      if run_fork "$d/pub-nostrip.log" publish "$(win_path "$d/HellowWorldNativeAotApp.csproj")" \
+          -p:UseCurrentRuntimeIdentifier=true -p:SelfContained=true -p:CheckEolTargetFramework=false \
+          -p:StripSymbols=false -o "$(win_path "$d/pub-nostrip")"; then
+        [[ ! -f "$d/bin/Release/net11.0/$RID/native/HellowWorldNativeAotApp.dbg" \
+           && ! -f "$d/pub-nostrip/HellowWorldNativeAotApp.dbg" ]]
+        check_true "hw_publish_no_warnings: toggling StripSymbols=false removes stale Linux .dbg symbols" "$?"
+      else
+        check_true "hw_publish_no_warnings: StripSymbols=false republish succeeded" 1 "$(tail -n 20 "$d/pub-nostrip.log")"
+      fi
+    fi
   else
     check_true "hw_publish_no_warnings: publish succeeded" 1 "$(tail -n 20 "$d/pub.log")"
   fi
