@@ -1104,22 +1104,154 @@ public sealed class StackTraceInfo
         var l = m.Llvm;
         var reflectedIl = !_parameterNames ? m.ReflectedIlMethodRids() : null;
         var text = new MemoryStream();
+        var writtenNames = new string[_methods.Count];
         for (var i = 0; i < _methods.Count; i++)
         {
             var name = _methods[i];
             if (reflectedIl is not null && _originOf.TryGetValue(i, out var origin) && reflectedIl.Contains(origin))
                 name = FormatIlFrame(Module(origin.Owner), MetadataTokens.MethodDefinitionHandle(origin.Rid), parameterNames: true).Name;
+            writtenNames[i] = name;
             text.Write(Encoding.UTF8.GetBytes(name));
             text.WriteByte(0);
         }
-        foreach (var (dmiName, dmiType, dmiAsm) in _dmi)
+        // Only pack DiagnosticMethodInfo (name, declaring type, assembly) triples when the program lowers
+        // csrt_trace_frame_dmi (DiagnosticMethodInfo or StackFrame); runtime/eh.c leaves the tail NULL when omitted.
+        // For name/type columns: 0 = derive from the written frame string; for type, 1..3 = derive and replace the
+        // last 1..3 depth-0 '.' separators with '+' (nested types); 4+p = deduplicated name/type pool[p].
+        // Assemblies use their own compact pool (0..K-1) with zig-zag delta ULEB128 encoding.
+        if (!Native.LLVMGetNamedFunction(m.Module.Ref, "csrt_trace_frame_dmi").IsNull)
         {
-            text.Write(Encoding.UTF8.GetBytes(dmiName));
-            text.WriteByte(0);
-            text.Write(Encoding.UTF8.GetBytes(dmiType));
-            text.WriteByte(0);
-            text.Write(Encoding.UTF8.GetBytes(dmiAsm));
-            text.WriteByte(0);
+            static void WriteUleb128(MemoryStream s, ulong v)
+            {
+                do
+                {
+                    byte b = (byte)(v & 0x7Fu);
+                    v >>= 7;
+                    if (v != 0) b |= 0x80;
+                    s.WriteByte(b);
+                } while (v != 0);
+            }
+            static bool TryDeriveDmi(string frame, out string derivedType, out string derivedName)
+            {
+                derivedType = "";
+                derivedName = "";
+                int paren = frame.IndexOf('(');
+                if (paren <= 0) return false;
+                int nameEnd = paren;
+                if (frame[nameEnd - 1] == ']')
+                {
+                    int d = 0, j = nameEnd - 1;
+                    for (; j >= 0; j--)
+                    {
+                        if (frame[j] == ']') d++;
+                        else if (frame[j] == '[') { d--; if (d == 0) break; }
+                    }
+                    if (j <= 0 || d != 0) return false;
+                    nameEnd = j;
+                }
+                int depth = 0, dot = -1;
+                for (int j = nameEnd - 1; j >= 0; j--)
+                {
+                    char c = frame[j];
+                    if (c is ']' or '>') depth++;
+                    else if (c is '[' or '<') { if (depth > 0) depth--; }
+                    else if (c == '.' && depth == 0) { dot = j; break; }
+                }
+                if (dot > 1 && frame[dot - 1] == '.') dot--;
+                if (dot <= 0 || dot + 1 >= nameEnd) return false;
+                derivedType = frame[..dot];
+                derivedName = frame[(dot + 1)..nameEnd];
+                return true;
+            }
+            static string ReplaceLastDotsWithPlus(string s, int count)
+            {
+                var chars = s.ToCharArray();
+                int depth = 0, rem = count;
+                for (int j = chars.Length - 1; j >= 0 && rem > 0; j--)
+                {
+                    char c = chars[j];
+                    if (c is ']' or '>') depth++;
+                    else if (c is '[' or '<') { if (depth > 0) depth--; }
+                    else if (c == '.' && depth == 0) { chars[j] = '+'; rem--; }
+                }
+                return new string(chars);
+            }
+            var ntMap = new Dictionary<string, uint>(StringComparer.Ordinal);
+            var ntPool = new List<string>();
+            uint InternNt(string s)
+            {
+                if (!ntMap.TryGetValue(s, out var idx))
+                {
+                    idx = (uint)ntPool.Count + 4u; // 0..3 are reserved for frame-string derivation
+                    ntMap[s] = idx;
+                    ntPool.Add(s);
+                }
+                return idx;
+            }
+            var asmMap = new Dictionary<string, uint>(StringComparer.Ordinal);
+            var asmPool = new List<string>();
+            uint InternAsm(string s)
+            {
+                if (!asmMap.TryGetValue(s, out var idx))
+                {
+                    idx = (uint)asmPool.Count;
+                    asmMap[s] = idx;
+                    asmPool.Add(s);
+                }
+                return idx;
+            }
+            var count = _dmi.Count;
+            var nameCol = new uint[count];
+            var typeCol = new uint[count];
+            var asmCol = new uint[count];
+            for (var i = 0; i < count; i++)
+            {
+                var (dmiName, dmiType, dmiAsm) = _dmi[i];
+                var hasDerived = TryDeriveDmi(writtenNames[i], out var derivedType, out var derivedName);
+                nameCol[i] = hasDerived && string.Equals(derivedName, dmiName, StringComparison.Ordinal) ? 0u : InternNt(dmiName);
+                uint typeCode = uint.MaxValue;
+                if (hasDerived)
+                {
+                    if (string.Equals(derivedType, dmiType, StringComparison.Ordinal))
+                        typeCode = 0u;
+                    else if (dmiType.Length == derivedType.Length && dmiType.Contains('+'))
+                    {
+                        for (int k = 1; k <= 3; k++)
+                        {
+                            if (string.Equals(ReplaceLastDotsWithPlus(derivedType, k), dmiType, StringComparison.Ordinal))
+                            {
+                                typeCode = (uint)k;
+                                break;
+                            }
+                        }
+                    }
+                }
+                typeCol[i] = typeCode != uint.MaxValue ? typeCode : InternNt(dmiType);
+                asmCol[i] = InternAsm(dmiAsm);
+            }
+            WriteUleb128(text, (ulong)ntPool.Count);
+            foreach (var s in ntPool)
+            {
+                text.Write(Encoding.UTF8.GetBytes(s));
+                text.WriteByte(0);
+            }
+            WriteUleb128(text, (ulong)asmPool.Count);
+            foreach (var s in asmPool)
+            {
+                text.Write(Encoding.UTF8.GetBytes(s));
+                text.WriteByte(0);
+            }
+            for (var i = 0; i < count; i++) WriteUleb128(text, nameCol[i]);
+            for (var i = 0; i < count; i++) WriteUleb128(text, typeCol[i]);
+            long prevAsm = 0;
+            for (var i = 0; i < count; i++)
+            {
+                long cur = asmCol[i];
+                long delta = cur - prevAsm;
+                ulong zz = (ulong)((delta << 1) ^ (delta >> 63));
+                WriteUleb128(text, zz);
+                prevAsm = cur;
+            }
         }
         var compressed = new MemoryStream();
         using (var deflate = new System.IO.Compression.DeflateStream(compressed, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))

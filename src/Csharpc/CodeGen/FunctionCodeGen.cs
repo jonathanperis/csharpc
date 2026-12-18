@@ -207,8 +207,10 @@ public sealed partial class FunctionCodeGen
             if (!onEntry && _method is { } cm && SymbolEqualityComparer.Default.Equals(cm.ContainingType, mappedType)
                 && (cm.MethodKind == MethodKind.StaticConstructor || _m.TriggersClassInitOnEntry(cm))) return;
             if (SymbolEqualityComparer.Default.Equals(_initializingType, mappedType)) return;
-            var descPtr = SharedHandleOf(SharedHandle.ClassInitDesc, mappedType)!.Value;
-            var statePtr = _b.Load(L.Ptr, _b.StructGep(_m.ClassInitDescType, descPtr, 0), "cctor.state.ptr");
+            var canonBody = _m.CanonicalClassInitBody(mappedType);
+            var descPtr = SharedHandleOf(canonBody is not null ? SharedHandle.ClassInitCompactDesc : SharedHandle.ClassInitDesc, mappedType)!.Value;
+            var descType = canonBody is not null ? _m.ClassInitCompactDescType : _m.ClassInitDescType;
+            var statePtr = _b.Load(L.Ptr, _b.StructGep(descType, descPtr, 0), "cctor.state.ptr");
             var canonStateType = L.Struct(L.I32, L.I32, L.Ptr, L.Ptr);
             var canonState = _b.Load(L.I32, _b.StructGep(canonStateType, statePtr, 0), "cctor.state");
             Native.LLVMSetOrdering(canonState, LLVMAtomicOrdering.Acquire);
@@ -217,8 +219,16 @@ public sealed partial class FunctionCodeGen
             var canonCont = NewBlock("cctor.done");
             _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, canonState, L.ConstInt(L.I32, 2)), canonCont, canonSlow);
             _b.PositionAtEnd(canonSlow);
-            var slowDesc = _m.ClassInitSlowDesc();
-            _b.Call(slowDesc.Type, slowDesc.Fn, [descPtr]);
+            if (canonBody is { } bodyFn)
+            {
+                var slowCompact = _m.ClassInitSlowCompact();
+                _b.Call(slowCompact.Type, slowCompact.Fn, [descPtr, bodyFn, _m.ClassInitTypeName(mappedType)]);
+            }
+            else
+            {
+                var slowDesc = _m.ClassInitSlowDesc();
+                _b.Call(slowDesc.Type, slowDesc.Fn, [descPtr, _m.ClassInitTypeName(mappedType)]);
+            }
             _b.Br(canonCont);
             _b.PositionAtEnd(canonCont);
             return;
@@ -239,7 +249,7 @@ public sealed partial class FunctionCodeGen
         _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, state, L.ConstInt(L.I32, 2)), cont, slow);
         _b.PositionAtEnd(slow);
         var slowFn = _m.ClassInitSlow();
-        _b.Call(slowFn.Type, slowFn.Fn, [init.State, init.Body, init.Arg, init.TypeName]);
+        _b.Call(slowFn.Type, slowFn.Fn, [init.State, init.Body, init.Arg, _m.ClassInitTypeName(init)]);
         _b.Br(cont);
         _b.PositionAtEnd(cont);
     }

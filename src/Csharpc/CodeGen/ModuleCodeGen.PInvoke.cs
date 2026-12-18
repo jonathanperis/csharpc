@@ -727,7 +727,7 @@ public sealed partial class FunctionCodeGen
             _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, state, L.ConstInt(L.I32, 2)), initialized, run);
             _b.PositionAtEnd(run);
             var slow = m.ClassInitSlow();
-            _b.Call(slow.Type, slow.Fn, [init.State, init.Body, init.Arg, init.TypeName]);
+            _b.Call(slow.Type, slow.Fn, [init.State, init.Body, init.Arg, m.ClassInitTypeName(init)]);
             _b.Br(initialized);
             _b.PositionAtEnd(initialized);
         }

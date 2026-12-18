@@ -255,12 +255,18 @@ csrt_String* csrt_object_disposed_message(csrt_String* message, csrt_String* obj
 // TypeInitializationException message for a throwing .cctor: built lazily on throw from the UTF-8
 // metadata name so every class initializer does not carry an uncompressed UTF-16 string literal.
 csrt_String* csrt_type_init_message(const char* type_name) {
+    // .NET names the generic type definition (e.g. "Broken`1"), so strip any "[Args]" suffix from mt->name.
+    size_t len = 0;
+    if (type_name) {
+        const char* bracket = strchr(type_name, '[');
+        len = bracket ? (size_t)(bracket - type_name) : strlen(type_name);
+    }
     if (s_use_system_resource_keys) {
         csrt_String* message = csrt_string_from_utf8("TypeInitialization_Type, ");
-        return type_name && type_name[0] != '\0' ? concat_utf8(message, type_name) : message;
+        return len ? csrt_string_concat(message, csrt_string_from_utf8_n(type_name, len)) : message;
     }
     csrt_String* message = csrt_string_from_utf8("The type initializer for '");
-    if (type_name && type_name[0] != '\0') message = concat_utf8(message, type_name);
+    if (len) message = csrt_string_concat(message, csrt_string_from_utf8_n(type_name, len));
     return concat_utf8(message, "' threw an exception.");
 }
 
@@ -600,38 +606,199 @@ bool csrt_inflate(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_l
 
 static const char* const* s_trace_names;  // 0..method_count-1: frame text; method_count..4*method_count-1: DMI (name, type, assembly)
 
+static bool trace_read_uleb128(const uint8_t* data, uint32_t length, uint32_t* pos, uint64_t* out) {
+    uint64_t v = 0;
+    unsigned shift = 0;
+    while (*pos < length) {
+        uint8_t b = data[(*pos)++];
+        if (shift >= 64 || (shift == 63 && (b & 0x7eu))) return false;
+        v |= (uint64_t)(b & 0x7fu) << shift;
+        if ((b & 0x80u) == 0) { *out = v; return true; }
+        shift += 7;
+    }
+    return false;
+}
+
+static bool trace_derive_dmi(const char* frame, size_t* type_len, size_t* name_off, size_t* name_len) {
+    const char* p = strchr(frame, '(');
+    if (!p || p == frame) return false;
+    size_t name_end = (size_t)(p - frame);
+    if (frame[name_end - 1] == ']') {
+        int d = 0;
+        size_t j = name_end;
+        while (j > 0) {
+            j--;
+            if (frame[j] == ']') d++;
+            else if (frame[j] == '[') { d--; if (d == 0) break; }
+        }
+        if (j == 0 || d != 0) return false;
+        name_end = j;
+    }
+    int depth = 0;
+    size_t dot = 0;
+    bool found_dot = false;
+    for (size_t j = name_end; j > 0; ) {
+        j--;
+        char c = frame[j];
+        if (c == ']' || c == '>') depth++;
+        else if (c == '[' || c == '<') { if (depth > 0) depth--; }
+        else if (c == '.' && depth == 0) { dot = j; found_dot = true; break; }
+    }
+    if (found_dot && dot > 1 && frame[dot - 1] == '.') dot--;
+    if (!found_dot || dot == 0 || dot + 1 >= name_end) return false;
+    *type_len = dot;
+    *name_off = dot + 1;
+    *name_len = name_end - (dot + 1);
+    return true;
+}
+
 static const char* const* trace_names(void) {
     const char* const* names = __atomic_load_n(&s_trace_names, __ATOMIC_ACQUIRE);
     if (names) return names;
     uint32_t count = s_trace->method_count, length = s_trace->names_length;
     char* text = malloc(length ? length : 1);
     const char** index = calloc(count ? (size_t)count * 4 : 1, sizeof(char*));
+    char* derived_buf = NULL;
     if (!text || !index) abort();
     Inflater s = { .in = s_trace->names, .in_length = s_trace->names_size, .out = (uint8_t*)text, .out_length = length };
     uint32_t found = 0;
     uint32_t pos = 0;
+    bool ok = false;
     if (inflate_all(&s)) {
-        for (; pos < length && found < count; found++) {
+        ok = true;
+        for (; found < count; found++) {
+            if (pos >= length) { ok = false; break; }
             index[found] = text + pos;
             while (pos < length && text[pos]) pos++;
+            if (pos >= length) { ok = false; break; }
             pos++;
         }
-        if (found == count && pos < length) {
-            uint32_t extra = 0, limit = count * 3;
-            for (; pos < length && extra < limit; extra++) {
-                index[count + extra] = text + pos;
-                while (pos < length && text[pos]) pos++;
-                pos++;
+        if (ok && pos < length) {
+            uint64_t nt_count_u64 = 0, asm_count_u64 = 0;
+            const char** nt_pool = NULL;
+            const char** asm_pool = NULL;
+            uint8_t* derived_mask = count ? calloc(count, 1) : NULL;
+            if (count && !derived_mask) abort();
+            if (!trace_read_uleb128((const uint8_t*)text, length, &pos, &nt_count_u64) || nt_count_u64 > length) {
+                ok = false;
+            } else {
+                uint32_t nt_count = (uint32_t)nt_count_u64;
+                nt_pool = nt_count ? malloc((size_t)nt_count * sizeof(char*)) : NULL;
+                if (nt_count && !nt_pool) abort();
+                for (uint32_t p = 0; p < nt_count; p++) {
+                    if (pos >= length) { ok = false; break; }
+                    nt_pool[p] = text + pos;
+                    while (pos < length && text[pos]) pos++;
+                    if (pos >= length) { ok = false; break; }
+                    pos++;
+                }
+                if (ok && (!trace_read_uleb128((const uint8_t*)text, length, &pos, &asm_count_u64) || asm_count_u64 > length))
+                    ok = false;
+                uint32_t asm_count = ok ? (uint32_t)asm_count_u64 : 0;
+                if (ok) {
+                    asm_pool = asm_count ? malloc((size_t)asm_count * sizeof(char*)) : NULL;
+                    if (asm_count && !asm_pool) abort();
+                    for (uint32_t p = 0; p < asm_count; p++) {
+                        if (pos >= length) { ok = false; break; }
+                        asm_pool[p] = text + pos;
+                        while (pos < length && text[pos]) pos++;
+                        if (pos >= length) { ok = false; break; }
+                        pos++;
+                    }
+                }
+                size_t derived_bytes = 0;
+                for (uint32_t i = 0; ok && i < count; i++) {
+                    uint64_t val = 0;
+                    if (!trace_read_uleb128((const uint8_t*)text, length, &pos, &val)) { ok = false; break; }
+                    if (val == 0) {
+                        size_t tlen, noff, nlen;
+                        if (!trace_derive_dmi(index[i], &tlen, &noff, &nlen)) { ok = false; break; }
+                        derived_mask[i] |= 1u;
+                        derived_bytes += nlen + 1;
+                    } else if (val < 4 || val - 4 >= nt_count) {
+                        ok = false;
+                        break;
+                    } else {
+                        index[count + i * 3 + 0] = nt_pool[(uint32_t)(val - 4)];
+                    }
+                }
+                for (uint32_t i = 0; ok && i < count; i++) {
+                    uint64_t val = 0;
+                    if (!trace_read_uleb128((const uint8_t*)text, length, &pos, &val)) { ok = false; break; }
+                    if (val <= 3) {
+                        size_t tlen, noff, nlen;
+                        if (!trace_derive_dmi(index[i], &tlen, &noff, &nlen)) { ok = false; break; }
+                        derived_mask[i] |= (uint8_t)((val + 1u) << 1);
+                        derived_bytes += tlen + 1;
+                    } else if (val - 4 >= nt_count) {
+                        ok = false;
+                        break;
+                    } else {
+                        index[count + i * 3 + 1] = nt_pool[(uint32_t)(val - 4)];
+                    }
+                }
+                int64_t prev_asm = 0;
+                for (uint32_t i = 0; ok && i < count; i++) {
+                    uint64_t zz = 0;
+                    if (!trace_read_uleb128((const uint8_t*)text, length, &pos, &zz)) { ok = false; break; }
+                    int64_t delta = (int64_t)((zz >> 1) ^ (0ULL - (zz & 1ULL)));
+                    uint64_t cur = (uint64_t)prev_asm + (uint64_t)delta;
+                    if (cur >= asm_count) { ok = false; break; }
+                    index[count + i * 3 + 2] = asm_pool[(uint32_t)cur];
+                    prev_asm = (int64_t)cur;
+                }
+                if (ok && derived_bytes > 0) {
+                    derived_buf = malloc(derived_bytes);
+                    if (!derived_buf) abort();
+                    size_t dst = 0;
+                    for (uint32_t i = 0; i < count; i++) {
+                        uint8_t mask = derived_mask[i];
+                        if (!mask) continue;
+                        size_t tlen, noff, nlen;
+                        trace_derive_dmi(index[i], &tlen, &noff, &nlen);
+                        if (mask & 1u) {
+                            memcpy(derived_buf + dst, index[i] + noff, nlen);
+                            derived_buf[dst + nlen] = '\0';
+                            index[count + i * 3 + 0] = derived_buf + dst;
+                            dst += nlen + 1;
+                        }
+                        uint8_t tc = (uint8_t)((mask >> 1) & 7u);
+                        if (tc > 0) {
+                            char* out_t = derived_buf + dst;
+                            memcpy(out_t, index[i], tlen);
+                            out_t[tlen] = '\0';
+                            if (tc > 1) {
+                                int rem = (int)(tc - 1u);
+                                int depth = 0;
+                                for (size_t j = tlen; j > 0 && rem > 0; ) {
+                                    j--;
+                                    char c = out_t[j];
+                                    if (c == ']' || c == '>') depth++;
+                                    else if (c == '[' || c == '<') { if (depth > 0) depth--; }
+                                    else if (c == '.' && depth == 0) { out_t[j] = '+'; rem--; }
+                                }
+                            }
+                            index[count + i * 3 + 1] = out_t;
+                            dst += tlen + 1;
+                        }
+                    }
+                }
             }
+            free(derived_mask);
+            free(asm_pool);
+            free(nt_pool);
         }
+        if (ok && pos != length) ok = false;
     }
-    if (found != count || (length && text[length - 1] != '\0')) {
+    if (!ok) {
+        free(derived_buf);
         fflush(stdout);
         fputs("csharpc: the stack-trace name table is corrupt" CSRT_NEWLINE, stderr);
         abort();
     }
     const char* const* expected = NULL;
     if (!__atomic_compare_exchange_n(&s_trace_names, &expected, (const char* const*)index, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        free(derived_buf);
         free(text);
         free(index);
         return expected;

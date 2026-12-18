@@ -858,25 +858,21 @@ static void* const* builtin_interface_slots(const csrt_MethodTable* objmt, const
 }
 
 // Generic variance (IEnumerable<string> usable as IEnumerable<object>, Action<object> as
-// Action<string>). At startup the compiler registers a descriptor for every variant generic interface
-// instantiation it emitted: generic definition key, type-argument method tables, and per argument
-// 2 bits of variance (1 = out, 2 = in) plus bit 2 = "reference type". Variant interfaces over
-// reference types share their slot layout, so a compatible instantiation's slot table can be used.
-typedef struct {
-    const csrt_MethodTable* itf;
-    const void* definition;
-    int32_t argc;
-    const csrt_MethodTable* const* args;
-    uint64_t mask;  // 3 bits per argument (up to 21 type parameters)
-} VariantDescriptor;
-static VariantDescriptor* s_variant;
-static int s_variant_count, s_variant_cap;
+// Action<string>). At startup the compiler registers a flat table of descriptors for every variant
+// generic interface/delegate instantiation it emitted: generic definition id, type-argument method
+// tables in a shared pool, and per argument 2 bits of variance (1 = out, 2 = in) plus bit 2 =
+// "reference type". Variant interfaces over reference types share their slot layout, so a compatible
+// instantiation's slot table can be used.
+static const csrt_VariantInterfaceRecord* s_variant;
+static const csrt_MethodTable* const* s_variant_args;
+static const uint64_t* s_variant_masks64;
+static uint32_t s_variant_count;
 // Descriptor lookup by interface: open addressing over descriptor index + 1 (0 = empty) in a .bss table
 // that holds the first 4096 descriptors at most half full (later ones are searched). A failed
 // `is IFoo<T>` test asks for a descriptor every time, and an ASP.NET Core program registers hundreds:
 // the linear search was most of csrt_isinst_class in the TechEmpower JSON profile.
 #define VARIANT_INDEX_BITS 13
-#define VARIANT_INDEXED (1 << (VARIANT_INDEX_BITS - 1))
+#define VARIANT_INDEXED (1u << (VARIANT_INDEX_BITS - 1))
 static uint32_t s_variant_index[1 << VARIANT_INDEX_BITS];
 
 static inline size_t variant_hash(const csrt_MethodTable* itf) {
@@ -884,24 +880,25 @@ static inline size_t variant_hash(const csrt_MethodTable* itf) {
 }
 
 // Registration runs in main's prologue, before other threads exist.
-__attribute__((noinline)) void csrt_register_variant_interface(const csrt_MethodTable* itf, const void* definition, int32_t argc,
-                                     const csrt_MethodTable* const* args, uint64_t mask) {
-    if (s_variant_count == s_variant_cap) {
-        s_variant_cap = s_variant_cap ? s_variant_cap * 2 : 16;
-        s_variant = realloc(s_variant, sizeof *s_variant * (size_t)s_variant_cap);
-    }
-    if (s_variant_count < VARIANT_INDEXED) {
-        size_t h = variant_hash(itf);
+void csrt_register_variant_interfaces_batch(const csrt_VariantInterfaceRecord* records, uint32_t count,
+                                            const csrt_MethodTable* const* args_pool, const uint64_t* masks64) {
+    if (s_variant || !records || count == 0) return;
+    s_variant = records;
+    s_variant_args = args_pool;
+    s_variant_masks64 = masks64;
+    s_variant_count = count;
+    uint32_t limit = count < VARIANT_INDEXED ? count : VARIANT_INDEXED;
+    for (uint32_t i = 0; i < limit; i++) {
+        size_t h = variant_hash(records[i].itf);
         while (s_variant_index[h]) h = (h + 1) & ((1 << VARIANT_INDEX_BITS) - 1);
-        s_variant_index[h] = (uint32_t)s_variant_count + 1;
+        s_variant_index[h] = i + 1;
     }
-    s_variant[s_variant_count++] = (VariantDescriptor){ itf, definition, argc, args, mask };
 }
 
-__attribute__((noinline)) static const VariantDescriptor* variant_descriptor(const csrt_MethodTable* itf) {
+__attribute__((noinline)) static const csrt_VariantInterfaceRecord* variant_descriptor(const csrt_MethodTable* itf) {
     for (size_t h = variant_hash(itf); s_variant_index[h]; h = (h + 1) & ((1 << VARIANT_INDEX_BITS) - 1))
         if (s_variant[s_variant_index[h] - 1].itf == itf) return &s_variant[s_variant_index[h] - 1];
-    for (int i = VARIANT_INDEXED; i < s_variant_count; i++)
+    for (uint32_t i = VARIANT_INDEXED; i < s_variant_count; i++)
         if (s_variant[i].itf == itf) return &s_variant[i];
     return NULL;
 }
@@ -913,31 +910,31 @@ static void* const* exact_interface_slots(const csrt_MethodTable* mt, const csrt
 }
 
 // Base interfaces of the interfaces that are type arguments of variant interfaces (IDerived : IBase, for
-// IEnumerable<IDerived> as IEnumerable<IBase>), registered at startup (Interfaces.cs RegisterInterfaceBases)
+// IEnumerable<IDerived> as IEnumerable<IBase>), registered at startup (Interfaces.cs EmitVariantInterfaceTables)
 // and indexed by the interface's method table like the variance descriptors.
-typedef struct { const csrt_MethodTable* itf; const csrt_MethodTable* const* bases; int32_t count; } InterfaceBases;
-static InterfaceBases* s_bases;
-static int s_bases_count, s_bases_cap;
+static const csrt_InterfaceBasesRecord* s_bases;
+static const csrt_MethodTable* const* s_bases_pool;
+static uint32_t s_bases_count;
 static uint32_t s_bases_index[1 << VARIANT_INDEX_BITS];
 
-__attribute__((noinline)) void csrt_register_interface_bases(const csrt_MethodTable* itf, const csrt_MethodTable* const* bases, int32_t count) {
-    if (s_bases_count == s_bases_cap) {
-        s_bases_cap = s_bases_cap ? s_bases_cap * 2 : 16;
-        s_bases = realloc(s_bases, sizeof *s_bases * (size_t)s_bases_cap);
-        if (!s_bases) abort();
-    }
-    if (s_bases_count < VARIANT_INDEXED) {
-        size_t h = variant_hash(itf);
+void csrt_register_interface_bases_batch(const csrt_InterfaceBasesRecord* records, uint32_t count,
+                                         const csrt_MethodTable* const* bases_pool) {
+    if (s_bases || !records || count == 0) return;
+    s_bases = records;
+    s_bases_pool = bases_pool;
+    s_bases_count = count;
+    uint32_t limit = count < VARIANT_INDEXED ? count : VARIANT_INDEXED;
+    for (uint32_t i = 0; i < limit; i++) {
+        size_t h = variant_hash(records[i].itf);
         while (s_bases_index[h]) h = (h + 1) & ((1 << VARIANT_INDEX_BITS) - 1);
-        s_bases_index[h] = (uint32_t)s_bases_count + 1;
+        s_bases_index[h] = i + 1;
     }
-    s_bases[s_bases_count++] = (InterfaceBases){ itf, bases, count };
 }
 
-static const InterfaceBases* interface_bases(const csrt_MethodTable* itf) {
+static const csrt_InterfaceBasesRecord* interface_bases(const csrt_MethodTable* itf) {
     for (size_t h = variant_hash(itf); s_bases_index[h]; h = (h + 1) & ((1 << VARIANT_INDEX_BITS) - 1))
         if (s_bases[s_bases_index[h] - 1].itf == itf) return &s_bases[s_bases_index[h] - 1];
-    for (int i = VARIANT_INDEXED; i < s_bases_count; i++)
+    for (uint32_t i = VARIANT_INDEXED; i < s_bases_count; i++)
         if (s_bases[i].itf == itf) return &s_bases[i];
     return NULL;
 }
@@ -973,10 +970,12 @@ static bool argument_assignable(const csrt_MethodTable* src, const csrt_MethodTa
             // An interface argument is assignable to its base interfaces (IDerived : IBase, registered by
             // csrt_register_interface_bases), directly or through variance.
             if (variant_compatible(src, dst, depth + 1)) return true;
-            const InterfaceBases* bases = interface_bases(src);
-            if (bases)
-                for (int32_t i = 0; i < bases->count; i++)
-                    if (bases->bases[i] == dst || variant_compatible(bases->bases[i], dst, depth + 1)) return true;
+            const csrt_InterfaceBasesRecord* bases = interface_bases(src);
+            if (bases) {
+                const csrt_MethodTable* const* list = s_bases_pool + bases->bases_offset;
+                for (uint32_t i = 0; i < bases->count; i++)
+                    if (list[i] == dst || variant_compatible(list[i], dst, depth + 1)) return true;
+            }
             return false;
         }
         if (exact_interface_slots(src, dst)) return true;
@@ -988,18 +987,27 @@ static bool argument_assignable(const csrt_MethodTable* src, const csrt_MethodTa
     return false;
 }
 
+static inline uint64_t variant_mask(const csrt_VariantInterfaceRecord* r) {
+    return (r->mask_or_idx & 0x80000000u) ? s_variant_masks64[r->mask_or_idx & 0x7FFFFFFFu] : (uint64_t)r->mask_or_idx;
+}
+
 static bool variant_compatible(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth) {
     if (from == to) return true;
     if (depth > 4) return false;
-    const VariantDescriptor* f = variant_descriptor(from);
-    const VariantDescriptor* t = variant_descriptor(to);
-    if (!f || !t || f->definition != t->definition || f->argc != t->argc) return false;
-    for (int32_t i = 0; i < t->argc; i++) {
-        const csrt_MethodTable* a = f->args[i];
-        const csrt_MethodTable* b = t->args[i];
+    const csrt_VariantInterfaceRecord* f = variant_descriptor(from);
+    const csrt_VariantInterfaceRecord* t = variant_descriptor(to);
+    if (!f || !t || ((f->def_and_args ^ t->def_and_args) & 0x1FFFFu) != 0) return false;
+    uint32_t targc = t->def_and_args & 31u;
+    const csrt_MethodTable* const* fargs = s_variant_args + (f->def_and_args >> 17);
+    const csrt_MethodTable* const* targs = s_variant_args + (t->def_and_args >> 17);
+    uint64_t fmask = variant_mask(f);
+    uint64_t tmask = variant_mask(t);
+    for (uint32_t i = 0; i < targc; i++) {
+        const csrt_MethodTable* a = fargs[i];
+        const csrt_MethodTable* b = targs[i];
         if (a == b) continue;
-        uint32_t bits = (uint32_t)((t->mask >> (3 * i)) & 7ull);
-        uint32_t fbits = (uint32_t)((f->mask >> (3 * i)) & 7ull);
+        uint32_t bits = (uint32_t)((tmask >> (3 * i)) & 7ull);
+        uint32_t fbits = (uint32_t)((fmask >> (3 * i)) & 7ull);
         if (!(bits & 4u) || !(fbits & 4u)) return false;               // variance needs reference types
         if ((bits & 1u) && argument_assignable(a, b, depth)) continue; // out T
         if ((bits & 2u) && argument_assignable(b, a, depth)) continue; // in T

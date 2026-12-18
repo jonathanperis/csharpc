@@ -68,6 +68,7 @@ public sealed partial class ModuleCodeGen
     }
 
     private readonly HashSet<INamedTypeSymbol> _interfaceBasesListed = new(SymbolEqualityComparer.Default);
+    private readonly List<(LLVMValueRef Itf, LLVMValueRef[] Bases)> _interfaceBasesRecords = [];
 
     /// <summary>
     /// An interface that is a type argument of a variant interface (IEnumerable&lt;IDerived&gt; tested as
@@ -75,16 +76,12 @@ public sealed partial class ModuleCodeGen
     /// check sees IDerived : IBase (csrt.c argument_assignable). A side table: interface method tables'
     /// own fields already hold their string and array slot tables (RefreshInterfaceTable).
     /// </summary>
-    internal void RegisterInterfaceBases(IrBuilder b, INamedTypeSymbol itf)
+    internal void RegisterInterfaceBases(INamedTypeSymbol itf)
     {
         itf = (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(itf, Compilation));
         if (itf.AllInterfaces.IsEmpty || !_interfaceBasesListed.Add(itf)) return;
         var bases = itf.AllInterfaces.Select(InterfaceMethodTable).ToArray();
-        var listInit = LlvmContext.ConstArray(Llvm.Ptr, bases);
-        var list = Module.AddGlobal(Mangler.TypeSymbol(itf, "IBASES"), Native.LLVMTypeOf(listInit), listInit, constant: true, linkage: LLVMLinkage.Internal);
-        Native.LLVMSetUnnamedAddress(list, 2);
-        var register = Runtime("csrt_register_interface_bases", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32);
-        b.Call(register.Type, register.Fn, [InterfaceMethodTable(itf), list, Llvm.ConstInt(Llvm.I32, bases.Length)]);
+        _interfaceBasesRecords.Add((InterfaceMethodTable(itf), bases));
     }
 
     /// <summary>Dispatchable members of one interface (not inherited ones), in slot order.</summary>
@@ -440,15 +437,15 @@ public sealed partial class ModuleCodeGen
     private int _variantInterfacesProcessed;
     private readonly HashSet<INamedTypeSymbol> _registeredVariantDelegates = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, int> _variantDelegateRegisteredCount = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<INamedTypeSymbol> _variantInterfacesRecorded = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, uint> _variantDefIds = new(SymbolEqualityComparer.Default);
+    private readonly List<(LLVMValueRef TargetMt, uint DefId, LLVMValueRef[] Args, ulong Mask)> _variantRecords = [];
 
     /// <summary>
-    /// Registers variant descriptors and interface base lists for variant interfaces/delegates
-    /// discovered during DrainWorklists/EmitMetadataRound after EmitNativeMain ran (for example
-    /// interfaces referenced only through shared-generic dictionaries or dynamic-castable tables).
-    /// Returns true when any new descriptor or tested delegate family was registered.
+    /// Collects variant descriptors and interface base lists for variant interfaces/delegates
+    /// discovered so far (both at EmitNativeMain and later during DrainWorklists/EmitMetadataRound).
+    /// Returns true when any new descriptor or tested delegate family was recorded.
     /// </summary>
-    private int _variantRegisterChunkIndex;
-
     internal bool FinishVariantInterfaces()
     {
         if (_mtNameRegister.IsNull) return false;
@@ -463,8 +460,7 @@ public sealed partial class ModuleCodeGen
                 {
                     var d = fam[idx];
                     if (d.TypeKind == TypeKind.Delegate && !TypeSubstitution.IsOpen(d) && d.TypeArguments.Length <= 21
-                        && _registeredVariantDelegates.Add(d)
-                        && Native.LLVMGetNamedGlobal(Module.Ref, Mangler.TypeSymbol(d, "VARGS")).IsNull)
+                        && _registeredVariantDelegates.Add(d))
                         _variantInterfaces.Add(d);
                 }
                 _variantDelegateRegisteredCount[def] = fam.Count;
@@ -472,85 +468,163 @@ public sealed partial class ModuleCodeGen
         }
         EnqueueTestedVariantDelegates();
         if (_variantInterfacesProcessed >= _variantInterfaces.Count) return false;
-        // Split large variant registration batches into helper functions (<= 256 registrations each) so
-        // unoptimized (-O0) WebAssembly builds never exceed the 50,000 locals-per-function validation limit.
-        const int maxRegistrationsPerChunk = 256;
-        IrBuilder? b = null;
-        int chunkCalls = 0;
-        var chunkFnType = Llvm.FunctionType(Llvm.Void);
-        LoweredFunction register = default;
-        try
+        for (; _variantInterfacesProcessed < _variantInterfaces.Count; _variantInterfacesProcessed++)
         {
-            for (; _variantInterfacesProcessed < _variantInterfaces.Count; _variantInterfacesProcessed++)
+            var itf = _variantInterfaces[_variantInterfacesProcessed];
+            if (itf.TypeArguments.Length > 21) continue;
+            if (!_variantInterfacesRecorded.Add(itf)) continue;
+            var definition = itf.OriginalDefinition;
+            // Generic variance only applies to reference-type arguments (ECMA-335 / csrt.c variant_compatible).
+            // An instantiation with no reference-typed variant parameter can never match a different instantiation.
+            var hasVariantRefArg = false;
+            for (var k = 0; k < itf.TypeArguments.Length; k++)
             {
-                var itf = _variantInterfaces[_variantInterfacesProcessed];
-                if (itf.TypeArguments.Length > 21) continue;
-                var argsGlobalName = Mangler.TypeSymbol(itf, "VARGS");
-                if (!Native.LLVMGetNamedGlobal(Module.Ref, argsGlobalName).IsNull) continue;
-                if (b is null || chunkCalls >= maxRegistrationsPerChunk)
+                if (definition.TypeParameters[k].Variance != VarianceKind.None && itf.TypeArguments[k].IsReferenceType)
                 {
-                    if (b is not null)
-                    {
-                        b.RetVoid();
-                        b.Dispose();
-                        b = null;
-                    }
-                    var chunkFn = Module.AddFunction($"csharpc.register.variants.{_variantRegisterChunkIndex++}", chunkFnType);
-                    Native.LLVMSetLinkage(chunkFn, LLVMLinkage.Private);
-                    using (var parent = new IrBuilder(Llvm))
-                    {
-                        parent.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_mtNameRegister)));
-                        parent.Call(chunkFnType, chunkFn, []);
-                    }
-                    b = new IrBuilder(Llvm);
-                    b.PositionAtEnd(b.AppendBlock(chunkFn, "entry"));
-                    chunkCalls = 0;
-                    if (register.Fn.IsNull)
-                        register = Runtime("csrt_register_variant_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.I64);
+                    hasVariantRefArg = true;
+                    break;
                 }
-                var definition = itf.OriginalDefinition;
-                foreach (var argument in itf.TypeArguments)
-                {
-                    if (argument is INamedTypeSymbol { TypeKind: TypeKind.Interface } argumentInterface) RegisterInterfaceBases(b, argumentInterface);
-                    else if (argument is INamedTypeSymbol { TypeKind: TypeKind.Delegate } argumentDelegate)
-                    {
-                        DelegateMethodTable(argumentDelegate);
-                        NoteVariantDelegateTested(argumentDelegate);
-                    }
-                }
-                EnqueueTestedVariantDelegates();
-                var argTables = itf.TypeArguments.Select(a => a.SpecialType switch
-                {
-                    SpecialType.System_Delegate => ExternalGlobal("csrt_Delegate_MT"),
-                    SpecialType.System_MulticastDelegate => ExternalGlobal("csrt_MulticastDelegate_MT"),
-                    _ => TypeMethodTable(a, null!),
-                }).ToArray();
-                ulong mask = 0;
-                for (var k = 0; k < itf.TypeArguments.Length; k++)
-                {
-                    var bits = definition.TypeParameters[k].Variance switch { VarianceKind.Out => 1ul, VarianceKind.In => 2ul, _ => 0ul };
-                    if (itf.TypeArguments[k].IsReferenceType) bits |= 4ul;
-                    mask |= bits << (3 * k);
-                }
-                var argsInit = LlvmContext.ConstArray(Llvm.Ptr, argTables);
-                var argsTable = Module.AddGlobal(argsGlobalName, Native.LLVMTypeOf(argsInit), argsInit, constant: true, linkage: LLVMLinkage.Internal);
-                Native.LLVMSetUnnamedAddress(argsTable, 2);
-                var targetMt = itf.TypeKind == TypeKind.Delegate ? DelegateMethodTable(itf) : InterfaceMethodTable(itf);
-                b.Call(register.Type, register.Fn, [targetMt, CString("generic:" + Mangler.MetadataName(definition)),
-                    Llvm.ConstInt(Llvm.I32, argTables.Length), argsTable, Llvm.ConstUInt(Llvm.I64, mask)]);
-                chunkCalls++;
-                changed = true;
             }
-        }
-        finally
-        {
-            if (b is not null)
+            if (!hasVariantRefArg) continue;
+            foreach (var argument in itf.TypeArguments)
             {
-                b.RetVoid();
-                b.Dispose();
+                if (argument is INamedTypeSymbol { TypeKind: TypeKind.Interface } argumentInterface) RegisterInterfaceBases(argumentInterface);
+                else if (argument is INamedTypeSymbol { TypeKind: TypeKind.Delegate } argumentDelegate)
+                {
+                    DelegateMethodTable(argumentDelegate);
+                    NoteVariantDelegateTested(argumentDelegate);
+                }
             }
+            EnqueueTestedVariantDelegates();
+            var argTables = itf.TypeArguments.Select(a => a.SpecialType switch
+            {
+                SpecialType.System_Delegate => ExternalGlobal("csrt_Delegate_MT"),
+                SpecialType.System_MulticastDelegate => ExternalGlobal("csrt_MulticastDelegate_MT"),
+                _ => TypeMethodTable(a, null!),
+            }).ToArray();
+            ulong mask = 0;
+            for (var k = 0; k < itf.TypeArguments.Length; k++)
+            {
+                var bits = definition.TypeParameters[k].Variance switch { VarianceKind.Out => 1ul, VarianceKind.In => 2ul, _ => 0ul };
+                if (itf.TypeArguments[k].IsReferenceType) bits |= 4ul;
+                mask |= bits << (3 * k);
+            }
+            if (!_variantDefIds.TryGetValue(definition, out var defId))
+                _variantDefIds[definition] = defId = (uint)_variantDefIds.Count + 1u;
+            var targetMt = itf.TypeKind == TypeKind.Delegate ? DelegateMethodTable(itf) : InterfaceMethodTable(itf);
+            _variantRecords.Add((targetMt, defId, argTables, mask));
+            changed = true;
         }
         return changed;
+    }
+
+    private sealed class HandleSequenceComparer : IEqualityComparer<LLVMValueRef[]>
+    {
+        public static readonly HandleSequenceComparer Instance = new();
+        public bool Equals(LLVMValueRef[]? x, LLVMValueRef[]? y)
+        {
+            if (ReferenceEquals(x, y)) return true;
+            if (x is null || y is null || x.Length != y.Length) return false;
+            for (var i = 0; i < x.Length; i++)
+                if (x[i].Handle != y[i].Handle) return false;
+            return true;
+        }
+        public int GetHashCode(LLVMValueRef[] obj)
+        {
+            var h = new HashCode();
+            for (var i = 0; i < obj.Length; i++) h.Add(obj[i].Handle);
+            return h.ToHashCode();
+        }
+    }
+
+    /// <summary>
+    /// Emits flat, slice-deduplicated tables for variant interfaces/delegates and their base interfaces,
+    /// registered once at startup from <c>csharpc.register.mtnames</c> (replacing per-entry calls and globals).
+    /// </summary>
+    internal void EmitVariantInterfaceTables()
+    {
+        if (_mtNameRegister.IsNull) return;
+        using var b = new IrBuilder(Llvm);
+        b.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_mtNameRegister)));
+
+        if (_variantRecords.Count > 0)
+        {
+            var seenMts = new HashSet<nint>();
+            var unique = new List<(LLVMValueRef TargetMt, uint DefId, LLVMValueRef[] Args, ulong Mask)>(_variantRecords.Count);
+            var defCounts = new Dictionary<uint, int>();
+            foreach (var rec in _variantRecords)
+            {
+                if (!seenMts.Add(rec.TargetMt.Handle)) continue;
+                unique.Add(rec);
+                defCounts[rec.DefId] = defCounts.GetValueOrDefault(rec.DefId) + 1;
+            }
+            var argsPool = new List<LLVMValueRef>();
+            var argsSlices = new Dictionary<LLVMValueRef[], uint>(HandleSequenceComparer.Instance);
+            var masks64 = new List<LLVMValueRef>();
+            var denseDefIds = new Dictionary<uint, uint>();
+            var recordType = Llvm.Struct(Llvm.Ptr, Llvm.I32, Llvm.I32);
+            var records = new List<LLVMValueRef>(unique.Count);
+            foreach (var (targetMt, rawDefId, args, mask) in unique)
+            {
+                // A generic definition with only one instantiation can never match a different instantiation.
+                if (defCounts[rawDefId] < 2) continue;
+                if (!denseDefIds.TryGetValue(rawDefId, out var defId))
+                    denseDefIds[rawDefId] = defId = (uint)denseDefIds.Count + 1u;
+                if (!argsSlices.TryGetValue(args, out var offset))
+                {
+                    offset = (uint)argsPool.Count;
+                    argsSlices[args] = offset;
+                    argsPool.AddRange(args);
+                }
+                if (defId >= (1u << 12) || offset >= (1u << 15))
+                    throw new CompileError("CSLLVM0001", "variant interface table exceeded compact packing bounds", null);
+                var defAndArgs = ((uint)args.Length & 31u) | (defId << 5) | (offset << 17);
+                uint maskOrIdx;
+                if (args.Length <= 10)
+                    maskOrIdx = (uint)mask;
+                else
+                {
+                    maskOrIdx = 0x80000000u | (uint)masks64.Count;
+                    masks64.Add(Llvm.ConstUInt(Llvm.I64, mask));
+                }
+                records.Add(Llvm.ConstStruct(targetMt, Llvm.ConstUInt(Llvm.I32, defAndArgs), Llvm.ConstUInt(Llvm.I32, maskOrIdx)));
+            }
+            if (records.Count > 0)
+            {
+                var argsGlobal = TablePart("csharpc.variant_args", Llvm.Ptr, argsPool);
+                var recordsGlobal = TablePart("csharpc.variant_records", recordType, records);
+                var masksGlobal = masks64.Count > 0 ? TablePart("csharpc.variant_masks64", Llvm.I64, masks64) : LlvmContext.Null(Llvm.Ptr);
+                var register = Runtime("csrt_register_variant_interfaces_batch", Llvm.Void, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.Ptr);
+                b.Call(register.Type, register.Fn, [recordsGlobal, Llvm.ConstInt(Llvm.I32, records.Count), argsGlobal, masksGlobal]);
+            }
+        }
+
+        if (_interfaceBasesRecords.Count > 0)
+        {
+            var seenMts = new HashSet<nint>();
+            var basesPool = new List<LLVMValueRef>();
+            var basesSlices = new Dictionary<LLVMValueRef[], uint>(HandleSequenceComparer.Instance);
+            var recordType = Llvm.Struct(Llvm.Ptr, Llvm.I32, Llvm.I32);
+            var records = new List<LLVMValueRef>(_interfaceBasesRecords.Count);
+            foreach (var (itfMt, bases) in _interfaceBasesRecords)
+            {
+                if (!seenMts.Add(itfMt.Handle)) continue;
+                if (!basesSlices.TryGetValue(bases, out var offset))
+                {
+                    offset = (uint)basesPool.Count;
+                    basesSlices[bases] = offset;
+                    basesPool.AddRange(bases);
+                }
+                records.Add(Llvm.ConstStruct(itfMt, Llvm.ConstUInt(Llvm.I32, offset), Llvm.ConstUInt(Llvm.I32, (uint)bases.Length)));
+            }
+            if (records.Count > 0)
+            {
+                var basesGlobal = TablePart("csharpc.interface_bases_pool", Llvm.Ptr, basesPool);
+                var recordsGlobal = TablePart("csharpc.interface_bases_records", recordType, records);
+                var register = Runtime("csrt_register_interface_bases_batch", Llvm.Void, Llvm.Ptr, Llvm.I32, Llvm.Ptr);
+                b.Call(register.Type, register.Fn, [recordsGlobal, Llvm.ConstInt(Llvm.I32, records.Count), basesGlobal]);
+            }
+        }
     }
 
     private (IMethodSymbol? Method, LLVMValueRef Fn) ResolveInterfaceImplementationCore(ClassLayout layout, IMethodSymbol member)
