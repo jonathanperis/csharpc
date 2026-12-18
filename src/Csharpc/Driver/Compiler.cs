@@ -129,8 +129,18 @@ public sealed class Compiler(CompilerOptions options)
             && ((options.Emit == EmitKind.Exe && options.OptLevel > 0) || (options.IlcMode && options.Emit == EmitKind.Obj)));
         if (runtimeLto && !wasm && !toolchain.SupportsRuntimeLto)
         {
-            runtimeLto = false;
-            Phase($"skip runtime bitcode LTO (C compiler LLVM {toolchain.CcLlvmMajorVersion} > libLLVM {Csharpc.Llvm.Native.LlvmVersion.Major}; linking runtime objects)");
+            if (options.Emit == EmitKind.Exe)
+            {
+                runtimeLto = false;
+                Phase($"skip runtime bitcode LTO (C compiler LLVM {toolchain.CcLlvmMajorVersion} > libLLVM {Csharpc.Llvm.Native.LlvmVersion.Major}; linking runtime objects)");
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"cannot embed runtime bitcode into an object file when '{toolchain.Cc}' is LLVM {toolchain.CcLlvmMajorVersion} " +
+                    $"(newer than csharpc's libLLVM {Csharpc.Llvm.Native.LlvmVersion.Major}); pass --no-runtime-lto and link the runtime objects separately, " +
+                    $"use --emit exe, or select an LLVM {Csharpc.Llvm.Native.LlvmVersion.Major} C compiler via --cc / CSHARPC_CC");
+            }
         }
         if (runtimeLto)
         {

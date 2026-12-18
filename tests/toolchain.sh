@@ -98,6 +98,30 @@ else
   fail=$((fail+1))
 fi
 
+# 5. ilc object emission with a newer clang refuses to silently omit the runtime.
+mkdir -p "$WORK/ilcapp"
+cat > "$WORK/ilcapp/IlcHello.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+PROJ
+echo 'System.Console.WriteLine("hi");' > "$WORK/ilcapp/Program.cs"
+"$DOTNET" build "$WORK/ilcapp/IlcHello.csproj" -c Release -v quiet -nologo > "$WORK/log" 2>&1 || { echo "FAIL ilc test app build"; sed 's/^/     /' "$WORK/log" | head; exit 1; }
+if env XDG_CACHE_HOME="$WORK/cache4" CSHARPC_CC="$WORK/newerclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello4.o" > "$WORK/log" 2>&1; then
+  echo "FAIL ilc object emission with newer clang should fail rather than drop runtime"
+  fail=$((fail+1))
+elif grep -q "cannot embed runtime bitcode into an object file" "$WORK/log" && ! grep -q "Unhandled exception" "$WORK/log"; then
+  echo "PASS ilc object emission with newer clang reports clear runtime bitcode diagnostic"
+  pass=$((pass+1))
+else
+  echo "FAIL ilc object emission with newer clang diagnostic"
+  sed 's/^/     /' "$WORK/log" | head
+  fail=$((fail+1))
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

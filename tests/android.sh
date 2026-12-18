@@ -138,7 +138,7 @@ fi
 
 check_android_elf() {
   local bin="$1" arch="$2" kind="$3" label="$4"
-  readelf -h -l -d "$bin" > "$WORK/elf.txt" 2>&1 || { bad "$label (readelf failed)"; return; }
+  readelf -W -h -l -d "$bin" > "$WORK/elf.txt" 2>&1 || { bad "$label (readelf failed)"; return; }
   local ok_elf=1
   grep -q "Machine:.*$arch" "$WORK/elf.txt" || { echo "     wrong Machine (expected $arch)"; ok_elf=0; }
   grep -q "Type:.*DYN" "$WORK/elf.txt" || { echo "     expected ET_DYN (PIE/shared)"; ok_elf=0; }
@@ -152,8 +152,16 @@ check_android_elf() {
   if grep -q "libc.so.6" "$WORK/elf.txt"; then echo "     unexpected glibc libc.so.6"; ok_elf=0; fi
   if [[ "$arch" == "AArch64" ]]; then
     # Android 15+ requires 16 KiB-aligned LOAD segments (0x4000 or 0x10000).
-    if awk '/^[[:space:]]*LOAD /{ if (strtonum($NF) < 16384) exit 1 }' "$WORK/elf.txt"; then :; else
-      echo "     AArch64 LOAD segment alignment < 16 KiB"
+    local align load_count=0
+    while read -r align; do
+      load_count=$((load_count + 1))
+      if (( align < 16384 )); then
+        echo "     AArch64 LOAD segment alignment $align < 16 KiB"
+        ok_elf=0
+      fi
+    done < <(awk '/^[[:space:]]*LOAD /{ print $NF }' "$WORK/elf.txt")
+    if (( load_count == 0 )); then
+      echo "     no LOAD segments found"
       ok_elf=0
     fi
   fi
@@ -227,7 +235,7 @@ public static class Exports
 CS
 if env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/nativelib.cs" --target aarch64-linux-android --nativelib -O2 -o "$WORK/libandroidtest.so" > "$WORK/log" 2>&1; then
   check_android_elf "$WORK/libandroidtest.so" "AArch64" "so" "aarch64-linux-android --nativelib shared library (.so)"
-  if readelf -Ws "$WORK/libandroidtest.so" | grep -q ' android_add$' && readelf -Ws "$WORK/libandroidtest.so" | grep -q ' android_sb_len$'; then
+  if readelf -W --dyn-syms "$WORK/libandroidtest.so" | grep -q '[[:space:]]android_add$' && readelf -W --dyn-syms "$WORK/libandroidtest.so" | grep -q '[[:space:]]android_sb_len$'; then
     ok "aarch64-linux-android --nativelib exports [UnmanagedCallersOnly] symbols"
   else
     bad "aarch64-linux-android --nativelib missing expected exports"

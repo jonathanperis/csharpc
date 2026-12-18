@@ -107,6 +107,9 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// <summary>LLVM major version of <see cref="CC"/> parsed from <c>--version</c>, or null if unknown or Apple clang.</summary>
     public int? CcLlvmMajorVersion => ParseClangLlvmMajor(CcVersion);
 
+    /// <summary>Resolved C compiler / linker driver path for diagnostics.</summary>
+    public string Cc => CC;
+
     /// <summary>
     /// Whether runtime LTO bitcode written by <see cref="CC"/> is readable by the loaded libLLVM.
     /// Newer compilers (e.g. NDK clang 19+ with libLLVM 18) emit bitcode attributes older libLLVM cannot parse.
