@@ -138,8 +138,8 @@ public sealed class Compiler(CompilerOptions options)
             {
                 throw new InvalidOperationException(
                     $"cannot embed runtime bitcode into an object file when '{toolchain.Cc}' is LLVM {toolchain.CcLlvmMajorVersion} " +
-                    $"(newer than csharpc's libLLVM {Csharpc.Llvm.Native.LlvmVersion.Major}); pass --no-runtime-lto and link the runtime objects separately, " +
-                    $"use --emit exe, or select an LLVM {Csharpc.Llvm.Native.LlvmVersion.Major} C compiler via --cc / CSHARPC_CC");
+                    $"(newer than csharpc's libLLVM {Csharpc.Llvm.Native.LlvmVersion.Major}); select an LLVM {Csharpc.Llvm.Native.LlvmVersion.Major} C compiler via --cc / CSHARPC_CC, " +
+                    $"or link an executable/library directly instead of emitting a .o/.obj file");
             }
         }
         if (runtimeLto)
