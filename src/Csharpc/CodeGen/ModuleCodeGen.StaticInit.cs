@@ -25,21 +25,28 @@ namespace Csharpc.CodeGen;
 /// </summary>
 public sealed partial class ModuleCodeGen
 {
-    public sealed record ClassInit(INamedTypeSymbol Type, LLVMValueRef State, LLVMValueRef Body, LLVMValueRef Arg, LLVMValueRef TypeName, bool Precise, LoweredFunction? WrapperBody);
+    public sealed record ClassInit(INamedTypeSymbol Type, LLVMValueRef State, LLVMValueRef Body, LLVMValueRef Arg, bool Precise, LoweredFunction? WrapperBody);
 
     private readonly Dictionary<INamedTypeSymbol, ClassInit?> _classInits = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ClassInit, LLVMValueRef> _classInitDescs = [];
+    private readonly Dictionary<ClassInit, LLVMValueRef> _classInitCompactDescs = [];
     private readonly Queue<ClassInit> _pendingClassInits = new();
     private LLVMValueRef _classInitTable;
-    private int _classInitTableScanDone;
+    private int _classInitTableScanDone, _classInitLastVisibleCount, _classInitLastInitsCount, _classInitLastHandleCount;
+    private readonly List<(LLVMValueRef Mt, INamedTypeSymbol Named, INamedTypeSymbol Mapped)> _deferredClassInitMts = [];
     private readonly List<(LLVMValueRef Mt, ClassInit Init)> _runtimeClassInits = [];
     private LoweredFunction? _classInitSlow;
     private LoweredFunction? _classInitSlowDesc;
+    private LoweredFunction? _classInitSlowCompact;
     private bool _pendingClassInitSlow;
     private bool _pendingClassInitSlowDesc;
+    private bool _pendingClassInitSlowCompact;
 
-    /// <summary>Layout of csrt.cctor.desc: { state, body, arg, typeName } for shared generic class-init checks.</summary>
-    internal LLVMTypeRef ClassInitDescType => Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+    /// <summary>Layout of csrt.cctor.desc: { state, body, arg } for non-canonical shared generic class-init checks.</summary>
+    internal LLVMTypeRef ClassInitDescType => Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+
+    /// <summary>Layout of csrt.cctor.cdesc: { state, arg } when the canonical .cctor body is known at the call site.</summary>
+    internal LLVMTypeRef ClassInitCompactDescType => Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
 
     /// <summary>Shared slow path for every class initializer: csrt_class_init_begin -> csrt_call_catching_void(body, arg) -> end / throw TIE.</summary>
     internal LoweredFunction ClassInitSlow()
@@ -54,12 +61,12 @@ public sealed partial class ModuleCodeGen
         return (_classInitSlow = new LoweredFunction(fn, type)).Value;
     }
 
-    /// <summary>Descriptor-based wrapper around <see cref="ClassInitSlow"/> used by shared generic code (one dictionary slot per type).</summary>
+    /// <summary>Descriptor-based wrapper around <see cref="ClassInitSlow"/> used by shared generic code when the cctor body varies per instantiation.</summary>
     internal LoweredFunction ClassInitSlowDesc()
     {
         if (_classInitSlowDesc is { } existing) return existing;
         ClassInitSlow();
-        var type = Llvm.FunctionType(Llvm.Void, Llvm.Ptr);
+        var type = Llvm.FunctionType(Llvm.Void, Llvm.Ptr, Llvm.Ptr);
         var fn = Module.AddFunction("__csharpc_class_init_slow_desc", type);
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2);
@@ -68,13 +75,53 @@ public sealed partial class ModuleCodeGen
         return (_classInitSlowDesc = new LoweredFunction(fn, type)).Value;
     }
 
+    /// <summary>Compact descriptor wrapper around <see cref="ClassInitSlow"/> when the canonical .cctor body is known at the call site.</summary>
+    internal LoweredFunction ClassInitSlowCompact()
+    {
+        if (_classInitSlowCompact is { } existing) return existing;
+        ClassInitSlow();
+        var type = Llvm.FunctionType(Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+        var fn = Module.AddFunction("__csharpc_class_init_slow_compact", type);
+        Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
+        Llvm.AddFunctionAttribute(fn, "uwtable", 2);
+        MarkColdForSize(fn);
+        _pendingClassInitSlowCompact = true;
+        return (_classInitSlowCompact = new LoweredFunction(fn, type)).Value;
+    }
+
+    internal LLVMValueRef ClassInitTypeName(INamedTypeSymbol type) =>
+        CString(Mangler.MetadataName(type.OriginalDefinition)); // .NET names the definition (Broken`1); formatted lazily on throw
+
+    internal LLVMValueRef ClassInitTypeName(ClassInit init) => ClassInitTypeName(init.Type);
+
+    /// <summary>Returns the shared canonical .cctor function when every instantiation of <paramref name="canonicalType"/> invokes the same body.</summary>
+    internal LLVMValueRef? CanonicalClassInitBody(INamedTypeSymbol canonicalType)
+    {
+        if (!SharedGenerics) return null;
+        var cctors = canonicalType.StaticConstructors.Where(c => !c.IsImplicitlyDeclared).ToList();
+        if (!((IsIlType(canonicalType) || !StaticInitializers(canonicalType.OriginalDefinition).Any()) && cctors is [var singleCctor]))
+            return null;
+        var mappedCctor = CoreLib.Map(singleCctor);
+        if (SharedGenericsInfo.ShareAs(mappedCctor) is not { } canonicalCctor) return null;
+        return GetFunction(canonicalCctor).Fn;
+    }
+
     internal LLVMValueRef ClassInitDescriptor(ClassInit init)
     {
         if (_classInitDescs.TryGetValue(init, out var existing)) return existing;
-        var desc = Llvm.ConstStruct(init.State, init.Body, init.Arg, init.TypeName);
+        var desc = Llvm.ConstStruct(init.State, init.Body, init.Arg);
         var g = Module.AddGlobal("csrt.cctor.desc." + Mangler.MetadataName(init.Type), ClassInitDescType, desc, constant: true, linkage: LLVMLinkage.Internal);
         Native.LLVMSetUnnamedAddress(g, 2);
         return _classInitDescs[init] = g;
+    }
+
+    internal LLVMValueRef ClassInitCompactDescriptor(ClassInit init)
+    {
+        if (_classInitCompactDescs.TryGetValue(init, out var existing)) return existing;
+        var desc = Llvm.ConstStruct(init.State, init.Arg);
+        var g = Module.AddGlobal("csrt.cctor.cdesc." + Mangler.MetadataName(init.Type), ClassInitCompactDescType, desc, constant: true, linkage: LLVMLinkage.Internal);
+        Native.LLVMSetUnnamedAddress(g, 2);
+        return _classInitCompactDescs[init] = g;
     }
 
     /// <summary>The lazy-initialization state of a user type, or null if it needs no checks.</summary>
@@ -208,7 +255,6 @@ public sealed partial class ModuleCodeGen
         var stateType = Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr);
         var state = Module.AddGlobal("csrt.cctor.state." + name, stateType, LlvmContext.Null(stateType), linkage: LLVMLinkage.Internal);
         Native.LLVMSetAlignment(state, 8);
-        var typeName = CString(Mangler.MetadataName(type.OriginalDefinition)); // .NET names the definition (Broken`1); formatted lazily on throw
 
         LLVMValueRef body;
         LLVMValueRef arg;
@@ -240,7 +286,7 @@ public sealed partial class ModuleCodeGen
             arg = LlvmContext.Null(Llvm.Ptr);
         }
 
-        var init = new ClassInit(type, state, body, arg, typeName, precise, wrapperBody);
+        var init = new ClassInit(type, state, body, arg, precise, wrapperBody);
         if (wrapperBody is not null) _pendingClassInits.Enqueue(init);
         return init;
     }
@@ -260,6 +306,12 @@ public sealed partial class ModuleCodeGen
             _pendingClassInitSlowDesc = false;
             any = true;
             EmitClassInitSlowDescBody();
+        }
+        if (_pendingClassInitSlowCompact)
+        {
+            _pendingClassInitSlowCompact = false;
+            any = true;
+            EmitClassInitSlowCompactBody();
         }
         while (_pendingClassInits.TryDequeue(out var init))
         {
@@ -282,7 +334,7 @@ public sealed partial class ModuleCodeGen
     internal LLVMValueRef ClassInitTable()
     {
         if (_classInitTable.IsNull)
-            _classInitTable = Module.AddGlobal("csharpc.cctor_table", Llvm.Struct(Llvm.I32, Llvm.Ptr), constant: true, linkage: LLVMLinkage.Private);
+            _classInitTable = Module.AddGlobal("csharpc.cctor_table", Llvm.Struct(Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr), constant: true, linkage: LLVMLinkage.Private);
         return _classInitTable;
     }
 
@@ -292,6 +344,35 @@ public sealed partial class ModuleCodeGen
         // Flush pending class/struct/enum/interface method tables into _typeMts even when TypeInfoTable is unused.
         RegisterKnownMethodTables();
         var added = false;
+        bool TryRegister(LLVMValueRef mt, INamedTypeSymbol named, INamedTypeSymbol mapped)
+        {
+            // RuntimeHelpers.RunClassConstructor can only receive a RuntimeTypeHandle for a type that actually has
+            // one at runtime (not a metadata-only or layout-only type). Limiting eager cctor registration to types
+            // that are either already class-initialized or reflection-visible with a runtime handle avoids pulling
+            // thousands of dead library static constructors into large apps (e.g. ASP.NET Core / Npgsql).
+            if (!_runtimeHandleMts.Contains(mt.Handle)) return false;
+            if (!_classInits.ContainsKey(mapped) && !_reflectionVisibleTypes.Contains(named)) return false;
+            if (ClassInitFor(mapped) is not { } init) return true; // no cctor needed; don't recheck
+            NoteClassInit(init.Type);
+            _runtimeClassInits.Add((mt, init));
+            added = true;
+            return true;
+        }
+        if (_deferredClassInitMts.Count > 0
+            && (_reflectionVisibleOrder.Count != _classInitLastVisibleCount
+                || _classInits.Count != _classInitLastInitsCount
+                || _runtimeHandleMts.Count != _classInitLastHandleCount))
+        {
+            var write = 0;
+            for (var i = 0; i < _deferredClassInitMts.Count; i++)
+            {
+                var entry = _deferredClassInitMts[i];
+                if (!TryRegister(entry.Mt, entry.Named, entry.Mapped))
+                    _deferredClassInitMts[write++] = entry;
+            }
+            if (write < _deferredClassInitMts.Count)
+                _deferredClassInitMts.RemoveRange(write, _deferredClassInitMts.Count - write);
+        }
         for (; _classInitTableScanDone < _typeMts.Count; _classInitTableScanDone++)
         {
             var (mt, typeObj) = _typeMts[_classInitTableScanDone];
@@ -299,46 +380,90 @@ public sealed partial class ModuleCodeGen
             if (RealType(ts) is not INamedTypeSymbol named) continue;
             var mapped = CoreLib.Map(named) as INamedTypeSymbol ?? named;
             if (TypeSubstitution.IsOpen(mapped)) continue;
-            if (ClassInitFor(mapped) is not { } init) continue;
-            NoteClassInit(init.Type);
-            _runtimeClassInits.Add((mt, init));
-            added = true;
+            if (!TryRegister(mt, named, mapped))
+                _deferredClassInitMts.Add((mt, named, mapped));
         }
-        if (added) ClassInitSlowDesc();
+        _classInitLastVisibleCount = _reflectionVisibleOrder.Count;
+        _classInitLastInitsCount = _classInits.Count;
+        _classInitLastHandleCount = _runtimeHandleMts.Count;
+        if (added) ClassInitSlow();
         return added;
     }
 
     private void FinishClassInitTable()
     {
         if (_classInitTable.IsNull) return;
-        var recordType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+        var nullPtr = LlvmContext.Null(Llvm.Ptr);
         if (_runtimeClassInits.Count == 0)
         {
-            Native.LLVMSetInitializer(_classInitTable, Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, 0), LlvmContext.Null(Llvm.Ptr)));
+            Native.LLVMSetInitializer(_classInitTable, Llvm.ConstStruct(
+                Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
+                nullPtr, nullPtr, nullPtr, nullPtr, nullPtr));
             return;
         }
-        var slowDesc = ClassInitSlowDesc().Fn;
+        var slow = ClassInitSlow().Fn;
+        var recordType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
         var seen = new HashSet<nint>();
-        var records = new List<LLVMValueRef>();
+        var plainRecords = new List<LLVMValueRef>();
+        var sharedRecords = new List<LLVMValueRef>();
+        var sharedBodyIdx = new List<LLVMValueRef>();
+        var sharedBodies = new List<LLVMValueRef>();
+        var bodyMap = new Dictionary<nint, ushort>();
         foreach (var (mt, init) in _runtimeClassInits)
         {
             if (!seen.Add(mt.Handle)) continue;
-            records.Add(Llvm.ConstStruct(mt, ClassInitDescriptor(init), slowDesc));
+            if (Native.LLVMIsNull(init.Arg) != 0)
+            {
+                plainRecords.Add(Llvm.ConstStruct(mt, init.State, init.Body));
+            }
+            else
+            {
+                if (!bodyMap.TryGetValue(init.Body.Handle, out var idx))
+                {
+                    if (sharedBodies.Count > ushort.MaxValue)
+                        throw new CompileError("CSLLVM0001", "shared class initializer table exceeded 65535 distinct bodies", null);
+                    idx = (ushort)sharedBodies.Count;
+                    bodyMap[init.Body.Handle] = idx;
+                    sharedBodies.Add(init.Body);
+                }
+                sharedRecords.Add(Llvm.ConstStruct(mt, init.State, init.Arg));
+                sharedBodyIdx.Add(Llvm.ConstUInt(Llvm.I16, idx));
+            }
         }
-        var recordsGlobal = TablePart("csharpc.cctor_records", recordType, records);
-        Native.LLVMSetInitializer(_classInitTable, Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, records.Count), recordsGlobal));
+        var plainGlobal = plainRecords.Count > 0 ? TablePart("csharpc.cctor_plain", recordType, plainRecords) : nullPtr;
+        var sharedGlobal = sharedRecords.Count > 0 ? TablePart("csharpc.cctor_shared", recordType, sharedRecords) : nullPtr;
+        var idxGlobal = sharedBodyIdx.Count > 0 ? TablePart("csharpc.cctor_body_idx", Llvm.I16, sharedBodyIdx) : nullPtr;
+        var bodiesGlobal = sharedBodies.Count > 0 ? TablePart("csharpc.cctor_bodies", Llvm.Ptr, sharedBodies) : nullPtr;
+        Native.LLVMSetInitializer(_classInitTable, Llvm.ConstStruct(
+            Llvm.ConstInt(Llvm.I32, plainRecords.Count), Llvm.ConstInt(Llvm.I32, sharedRecords.Count),
+            plainGlobal, sharedGlobal, idxGlobal, bodiesGlobal, slow));
     }
 
     private void EmitClassInitSlowDescBody()
     {
         var fn = _classInitSlowDesc!.Value.Fn;
         var desc = fn.Param(0);
+        var typeName = fn.Param(1);
         using var b = new IrBuilder(Llvm);
         b.PositionAtEnd(b.AppendBlock(fn, "entry"));
         var state = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 0));
         var body = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 1));
         var arg = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 2));
-        var typeName = b.Load(Llvm.Ptr, b.StructGep(ClassInitDescType, desc, 3));
+        var slow = _classInitSlow!.Value;
+        b.Call(slow.Type, slow.Fn, [state, body, arg, typeName]);
+        b.RetVoid();
+    }
+
+    private void EmitClassInitSlowCompactBody()
+    {
+        var fn = _classInitSlowCompact!.Value.Fn;
+        var desc = fn.Param(0);
+        var body = fn.Param(1);
+        var typeName = fn.Param(2);
+        using var b = new IrBuilder(Llvm);
+        b.PositionAtEnd(b.AppendBlock(fn, "entry"));
+        var state = b.Load(Llvm.Ptr, b.StructGep(ClassInitCompactDescType, desc, 0));
+        var arg = b.Load(Llvm.Ptr, b.StructGep(ClassInitCompactDescType, desc, 1));
         var slow = _classInitSlow!.Value;
         b.Call(slow.Type, slow.Fn, [state, body, arg, typeName]);
         b.RetVoid();

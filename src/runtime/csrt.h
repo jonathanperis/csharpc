@@ -456,15 +456,26 @@ typedef struct csrt_ArrayInitTable {
     const csrt_ArrayInitRecord* records;
 } csrt_ArrayInitTable;
 
-typedef struct csrt_ClassInitRecord {
+typedef struct csrt_ClassInitPlainRecord {
     const csrt_MethodTable* mt;
-    const void* desc;
-    void (*run)(const void*);
-} csrt_ClassInitRecord;
+    void* state;
+    void* body;
+} csrt_ClassInitPlainRecord;
+
+typedef struct csrt_ClassInitSharedRecord {
+    const csrt_MethodTable* mt;
+    void* state;
+    void* arg;
+} csrt_ClassInitSharedRecord;
 
 typedef struct csrt_ClassInitTable {
-    uint32_t count;
-    const csrt_ClassInitRecord* records;
+    uint32_t plain_count;
+    uint32_t shared_count;
+    const csrt_ClassInitPlainRecord* plain;
+    const csrt_ClassInitSharedRecord* shared;
+    const uint16_t* shared_body_index;
+    void* const* shared_bodies;
+    void (*run)(void* state, void* body, void* arg, const char* type_name);
 } csrt_ClassInitTable;
 
 // Member metadata (constructors, methods, parameters, custom attributes): generated at compile time
@@ -655,6 +666,22 @@ typedef struct {
 // Type system -------------------------------------------------------------------------------
 void* csrt_isinst_class(void* obj, const csrt_MethodTable* type);   // obj if it is a `type`, else null
 void* csrt_castclass(void* obj, const csrt_MethodTable* type);      // obj, or InvalidCastException
+typedef struct csrt_VariantInterfaceRecord {
+    const csrt_MethodTable* itf;
+    uint32_t def_and_args;  // bits 0..4: argc (1..21), bits 5..16: def_id (1..4095), bits 17..31: args_offset (0..32767)
+    uint32_t mask_or_idx;   // bit 31 = 0: 30-bit inline mask (argc <= 10); bit 31 = 1: index into masks64[] (argc 11..21)
+} csrt_VariantInterfaceRecord;
+
+typedef struct csrt_InterfaceBasesRecord {
+    const csrt_MethodTable* itf;
+    uint32_t bases_offset;
+    uint32_t count;
+} csrt_InterfaceBasesRecord;
+
+void csrt_register_variant_interfaces_batch(const csrt_VariantInterfaceRecord* records, uint32_t count,
+                                            const csrt_MethodTable* const* args_pool, const uint64_t* masks64);
+void csrt_register_interface_bases_batch(const csrt_InterfaceBasesRecord* records, uint32_t count,
+                                         const csrt_MethodTable* const* bases_pool);
 void* const* csrt_interface_slots(void* obj, const csrt_MethodTable* interface_type);  // obj non-null
 void* const* csrt_variant_interface_slots(const csrt_MethodTable* mt, const csrt_MethodTable* itf);
 bool csrt_dynamic_is_implemented(void* obj, const csrt_MethodTable* interface_type, bool throw_if_not_implemented);

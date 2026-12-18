@@ -801,6 +801,7 @@ public sealed partial class ModuleCodeGen
         while (FinishVariantInterfaces()) DrainWorklists();
         if (RequestDispatchedSlots()) throw new InvalidOperationException("method tables finished before the dispatch fixed point");
         _methodTablesFinished = true;
+        EmitVariantInterfaceTables();
         FinishBuiltinSlotTables();
         EmitInterfaceCallStubs();
         EmitVirtualCallStubs();

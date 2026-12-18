@@ -558,7 +558,7 @@ public sealed partial class ModuleCodeGen
         return true;
     }
 
-    private List<INamedTypeSymbol> CollectProgramReflectedOwners()
+    private List<INamedTypeSymbol> CollectProgramReflectedOwners(bool requireKeptProperties = false)
     {
         var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         var list = new List<INamedTypeSymbol>();
@@ -566,6 +566,8 @@ public sealed partial class ModuleCodeGen
         {
             if (RealType(raw) is not INamedTypeSymbol named) return;
             if (!IsProgramType(named) || !IsEligibleFrameworkMakeGenericArg(named)) return;
+            if (requireKeptProperties && ((_damMarks.GetValueOrDefault(named) & DamProperties) == 0 && !_damNames.ContainsKey(named)))
+                return;
             if (seen.Add(named)) list.Add(named);
         }
         foreach (var t in _programTypeOfOrder) Add(t);
@@ -575,9 +577,9 @@ public sealed partial class ModuleCodeGen
         return list;
     }
 
-    private List<(ITypeSymbol Owner, ITypeSymbol MemberType)> CollectOwnerMemberTypePairs()
+    private List<(ITypeSymbol Owner, ITypeSymbol MemberType)> CollectOwnerMemberTypePairs(bool requireKeptProperties = false)
     {
-        var owners = CollectProgramReflectedOwners();
+        var owners = CollectProgramReflectedOwners(requireKeptProperties);
         var seen = new HashSet<(ITypeSymbol, ITypeSymbol)>(new TypePairComparer());
         var pairs = new List<(ITypeSymbol, ITypeSymbol)>();
         foreach (var owner in owners)
@@ -602,7 +604,7 @@ public sealed partial class ModuleCodeGen
         return pairs;
     }
 
-    private List<ITypeSymbol> CollectProgramReflectedAndElementTypes()
+    private List<ITypeSymbol> CollectProgramReflectedAndElementTypes(bool requireKeptProperties = false)
     {
         var seen = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         var list = new List<ITypeSymbol>();
@@ -612,7 +614,7 @@ public sealed partial class ModuleCodeGen
             if (!IsEligibleFrameworkMakeGenericArg(real)) return;
             if (seen.Add(real)) list.Add(real);
         }
-        foreach (var owner in CollectProgramReflectedOwners())
+        foreach (var owner in CollectProgramReflectedOwners(requireKeptProperties))
         {
             Add(owner);
             for (INamedTypeSymbol? cur = owner; cur is not null && cur.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum); cur = cur.BaseType)
@@ -1128,22 +1130,22 @@ public sealed partial class ModuleCodeGen
                     var isProgramOrRdXml = IsProgramType(def) || IsProgramOrPackageType(def) || IsRdXmlTemplateDefinition(def);
                     if (!isProgramOrRdXml)
                     {
-                        // Framework helper generics directly named at a lowered MakeGenericType site (e.g. DiagnosticSource's
-                        // RefTypedFetchProperty<TObject, TProperty> / EnumeratePropertyFetch<ElementType>): instantiate over
-                        // bounded (owner, memberType) pairs for arity 2 or owner/member-element types for arity 1.
-                        // Skip System.Text.Json's specialized converter generics (e.g. FSharpValueOptionConverter<,>), which
-                        // have their own JSON reflection pipeline and would otherwise explode across every (owner, member) pair.
-                        if (recUnknown || def.ContainingAssembly?.Name == "System.Text.Json") continue;
+                        // DiagnosticSource's PropertyFetch helper generics directly named at a lowered MakeGenericType site
+                        // (RefTypedFetchProperty<TObject, TProperty>, ValueTypedFetchProperty<,>, EnumeratePropertyFetch<ElementType>):
+                        // instantiate over bounded (owner, memberType) pairs for arity 2 or owner/member-element types for arity 1.
+                        // Scoping to System.Diagnostics.DiagnosticSource avoids blindly instantiating unrelated framework generics
+                        // (e.g. ASP.NET Core StartupLoader.ConfigureServicesDelegateBuilder<>, IEnumerable<>, Action<>, System.Text.Json).
+                        if (recUnknown || def.ContainingAssembly?.Name != "System.Diagnostics.DiagnosticSource") continue;
                         var fwParams = ChainTypeParameters(def);
                         var fwArity = fwParams.Length;
                         if (fwArity == 1)
                         {
-                            foreach (var cand in CollectProgramReflectedAndElementTypes())
+                            foreach (var cand in CollectProgramReflectedAndElementTypes(requireKeptProperties: true))
                                 any |= TryInstantiateFrameworkMakeGeneric(site, def, fwParams, [cand]);
                         }
                         else if (fwArity == 2)
                         {
-                            foreach (var (ownerType, memberType) in CollectOwnerMemberTypePairs())
+                            foreach (var (ownerType, memberType) in CollectOwnerMemberTypePairs(requireKeptProperties: true))
                                 any |= TryInstantiateFrameworkMakeGeneric(site, def, fwParams, [ownerType, memberType]);
                         }
                         continue;

@@ -1563,11 +1563,19 @@ void csrt_array_initialize(csrt_Array* array, const csrt_ArrayInitTable* table) 
 
 void csrt_run_class_constructor(TypeObject* t, const csrt_ClassInitTable* table) {
     if (!t) { throw_utf8(&mt_argument, "Handle is not initialized."); return; }
-    if (!table || table->count == 0) return;
+    if (!table || !table->run) return;
     const csrt_MethodTable* mt = t->target;
-    for (uint32_t i = 0; i < table->count; i++) {
-        if (table->records[i].mt == mt) {
-            table->records[i].run(table->records[i].desc);
+    for (uint32_t i = 0; i < table->plain_count; i++) {
+        if (table->plain[i].mt == mt) {
+            const csrt_ClassInitPlainRecord* rec = &table->plain[i];
+            table->run(rec->state, rec->body, NULL, csrt_mt_name(mt));
+            return;
+        }
+    }
+    for (uint32_t i = 0; i < table->shared_count; i++) {
+        if (table->shared[i].mt == mt) {
+            const csrt_ClassInitSharedRecord* rec = &table->shared[i];
+            table->run(rec->state, table->shared_bodies[table->shared_body_index[i]], rec->arg, csrt_mt_name(mt));
             return;
         }
     }

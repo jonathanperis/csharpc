@@ -109,11 +109,16 @@ public sealed partial class ModuleCodeGen
         var isEventSource = IsEventSourceSubclass(type);
         if ((kinds & DamMethods) != 0)
             foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
+            {
+                var isEventMethod = isEventSource
+                    && method is { MethodKind: MethodKind.Ordinary, IsStatic: false, ReturnsVoid: true }
+                    && !method.GetAttributes().Any(a => a.AttributeClass is { Name: "NonEventAttribute", ContainingNamespace: { Name: "Tracing", ContainingNamespace: { Name: "Diagnostics", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } });
                 foreach (var parameter in method.Parameters)
                 {
                     if (parameter.Type is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType) MarkDynamicallyAccessed(enumType, DamPublicFields);
-                    else if (isEventSource) MarkEventPayloadGraph(parameter.Type);
+                    else if (isEventMethod) MarkEventPayloadGraph(parameter.Type);
                 }
+            }
     }
 
     private static bool IsEventSourceSubclass(INamedTypeSymbol type)

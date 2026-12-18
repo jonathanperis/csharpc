@@ -32,6 +32,8 @@ internal enum SharedHandle
     StaticField,
     /// <summary>The address of an exact generic type's csrt.cctor.desc { state, body, arg, message } constant.</summary>
     ClassInitDesc,
+    /// <summary>Compact { state, arg } class-init descriptor when the canonical .cctor body is known at the call site.</summary>
+    ClassInitCompactDesc,
     /// <summary>The closed-world dispatcher (GenericInterfaceDispatcherFor) of a generic virtual or generic interface method over T.</summary>
     GenericVirtualDispatcher,
     /// <summary>The method table of Task&lt;T&gt; for creation sites (observed: false, preserving pay-for-play).</summary>
@@ -893,6 +895,7 @@ public sealed partial class ModuleCodeGen
                 return GetFunction(getter).Fn;
             }
             case SharedHandle.ClassInitDesc:
+            case SharedHandle.ClassInitCompactDesc:
             {
                 var exactNamed = (INamedTypeSymbol)exact;
                 exactNamed = CoreLib.TryMap(exactNamed) ?? exactNamed;
@@ -900,7 +903,7 @@ public sealed partial class ModuleCodeGen
                 var init = ClassInitFor(exactNamed)
                     ?? throw new CompileError("CSLLVM0004", $"internal error: shared generic code requested {kind} for '{exactNamed}', which has no class initializer", null);
                 NoteClassInit(init.Type);
-                return ClassInitDescriptor(init);
+                return kind == SharedHandle.ClassInitCompactDesc ? ClassInitCompactDescriptor(init) : ClassInitDescriptor(init);
             }
             default:
                 var layout = GetLayout((INamedTypeSymbol)exact);
