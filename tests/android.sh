@@ -235,10 +235,11 @@ public static class Exports
 CS
 if env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/nativelib.cs" --target aarch64-linux-android --nativelib -O2 -o "$WORK/libandroidtest.so" > "$WORK/log" 2>&1; then
   check_android_elf "$WORK/libandroidtest.so" "AArch64" "so" "aarch64-linux-android --nativelib shared library (.so)"
-  if readelf -W --dyn-syms "$WORK/libandroidtest.so" | grep -q '[[:space:]]android_add$' && readelf -W --dyn-syms "$WORK/libandroidtest.so" | grep -q '[[:space:]]android_sb_len$'; then
+  readelf -W --dyn-syms "$WORK/libandroidtest.so" > "$WORK/dynsyms.txt" 2>&1
+  if grep -Eq '[[:space:]]android_add($|@@)' "$WORK/dynsyms.txt" && grep -Eq '[[:space:]]android_sb_len($|@@)' "$WORK/dynsyms.txt"; then
     ok "aarch64-linux-android --nativelib exports [UnmanagedCallersOnly] symbols"
   else
-    bad "aarch64-linux-android --nativelib missing expected exports"
+    bad "aarch64-linux-android --nativelib missing expected exports" "$WORK/dynsyms.txt"
   fi
 else
   bad "aarch64-linux-android --nativelib compile/link" "$WORK/log"
