@@ -15,7 +15,7 @@
     <Authors>csharpc contributors</Authors>
     <PackageProjectUrl>https://github.com/jonathanperis/csharpc</PackageProjectUrl>
     <RepositoryUrl>https://github.com/jonathanperis/csharpc</RepositoryUrl>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <IncludeSymbols>false</IncludeSymbols>

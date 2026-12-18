@@ -8,7 +8,7 @@ Turn C# source, `.csproj` projects, and .NET IL assemblies into small, fast, har
 [![CI](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml/badge.svg)](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-jonathanperis.dev%2Fcsharpc-0f766e)](https://jonathanperis.dev/csharpc/)
 ![.NET 11 / C# 14](https://img.shields.io/badge/.NET%2011%20%E2%80%A2%20C%23%2014-512BD4)
-![license MIT](https://img.shields.io/badge/license-MIT-blue)
+![license MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
 **[Website & Docs](https://jonathanperis.dev/csharpc/) · [Quick Start](docs/getting-started.md) · [Benchmarks](benchmarks/RESULTS.md) · [Roadmap](docs/06-roadmap.md) · [Codebase Map](https://jonathanperis.dev/csharpc/codebase/)**
 
@@ -166,4 +166,6 @@ Browse **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)** or op
 
 Repro bug reports work best with a minimal C# program and what `dotnet run` prints. Verify compiler changes with `tests/run.sh --all-opts` and `tests/conformance.sh -j 4`; see [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 
-Licensed under [MIT](LICENSE).
+Dual-licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT), at your option (see [LICENSE](LICENSE)).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this repository, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
