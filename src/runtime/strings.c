@@ -10,6 +10,8 @@
 int rand_s(unsigned int* value);
 #elif defined(__wasi__)
 #include <wasi/api.h>
+#elif defined(__ANDROID__)
+// bionic declares arc4random_buf() in <stdlib.h> on every Android API level (unlike getentropy, which requires API 28+).
 #elif defined(__APPLE__) || defined(__linux__)
 #include <sys/random.h>
 #else
@@ -39,10 +41,10 @@ void csrt_os_random(void* buffer, size_t count) {
 #elif defined(__wasi__)
     // WASI preview 1 random_get (wasi-libc's headers declare no getentropy)
     if (__wasi_random_get(bytes, count) != 0) abort();
-#elif defined(__APPLE__)
-    // What .NET's libSystem.Native takes on Apple platforms (pal_random.c, HAVE_ARC4RANDOM_BUF): the system's ChaCha20 generator,
-    // seeded and reseeded from the kernel's entropy and safe across fork, documented by Apple as cryptographically secure. It cannot
-    // fail and costs no system call per request; getentropy cost one per Guid.NewGuid (2.16x NativeAOT's time on macOS arm64).
+#elif defined(__APPLE__) || defined(__ANDROID__)
+    // Apple (pal_random.c, HAVE_ARC4RANDOM_BUF) and Android bionic both provide arc4random_buf() backed by
+    // kernel CSPRNG entropy across all API levels (avoiding bionic's API-28 floor on getentropy() and the
+    // per-call syscall overhead on macOS).
     arc4random_buf(bytes, count);
 #else
     while (count > 0) {

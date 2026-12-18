@@ -95,7 +95,7 @@ public static class NativeAotPack
     {
         _ when triple.Contains("-apple-", StringComparison.Ordinal) => triple.StartsWith("arm64", StringComparison.Ordinal) || triple.StartsWith("aarch64", StringComparison.Ordinal) ? "osx-arm64" : null,
         _ when triple.Contains("windows", StringComparison.Ordinal) => triple.StartsWith("x86_64", StringComparison.Ordinal) ? "win-x64" : null,
-        _ when triple.Contains("wasm", StringComparison.Ordinal) || triple.Contains("musl", StringComparison.Ordinal) => null,
+        _ when triple.Contains("wasm", StringComparison.Ordinal) || triple.Contains("musl", StringComparison.Ordinal) || triple.Contains("-android", StringComparison.OrdinalIgnoreCase) => null,
         _ when triple.Contains("-linux", StringComparison.Ordinal) => triple.StartsWith("x86_64", StringComparison.Ordinal) ? "linux-x64"
             : triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal) ? "linux-arm64" : null,
         _ => null,

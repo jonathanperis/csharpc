@@ -680,7 +680,7 @@ public static partial class FrameworkIl
         if (lines is not [var first, .., var last] || last != "#endif" || !first.StartsWith("#if CSHARPC_TARGET_", StringComparison.Ordinal)) return true;
         var targets = first["#if ".Length..].Split("||", StringSplitOptions.TrimEntries);
         // WASI is never the host: a file for WASI (and other OSes) shadows nothing in the host's index, whose IL is the host OS's build.
-        if (!targets.All(t => t is "CSHARPC_TARGET_WINDOWS" or "CSHARPC_TARGET_MACOS" or "CSHARPC_TARGET_LINUX" or "CSHARPC_TARGET_WASI")) return true;
+        if (!targets.All(t => t is "CSHARPC_TARGET_WINDOWS" or "CSHARPC_TARGET_MACOS" or "CSHARPC_TARGET_LINUX" or "CSHARPC_TARGET_WASI" or "CSHARPC_TARGET_ANDROID")) return true;
         var host = OperatingSystem.IsWindows() ? "CSHARPC_TARGET_WINDOWS" : OperatingSystem.IsMacOS() ? "CSHARPC_TARGET_MACOS" : "CSHARPC_TARGET_LINUX";
         return targets.Contains(host);
     }

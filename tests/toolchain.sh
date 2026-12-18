@@ -54,6 +54,74 @@ if env XDG_CACHE_HOME="$WORK/cache2" CSHARPC_CC="$WORK/badclang" CSHARPC_LIBLLVM
 elif grep -q "set CSHARPC_CC" "$WORK/log" && ! grep -q "Unhandled exception" "$WORK/log"; then echo "PASS unreadable runtime bitcode: the message says what to set"; pass=$((pass+1))
 else echo "FAIL unreadable runtime bitcode: unhelpful message"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
+# 3. Runtime cache keys on `CC --version`: switching compiler version behind the same CC path produces a new cache entry (#968).
+cat > "$WORK/verclang" <<SH
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  echo "clang version 18.1.0 (fake-tag-\${FAKE_VER:-1})"
+  exit 0
+fi
+exec "$real_clang" "\$@"
+SH
+chmod +x "$WORK/verclang"
+if env XDG_CACHE_HOME="$WORK/cache3" FAKE_VER=1 CSHARPC_CC="$WORK/verclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -O0 -o "$WORK/hello3a" > "$WORK/log" 2>&1 \
+   && count1="$(ls "$WORK/cache3/csharpc"/csrt-*.o 2>/dev/null | wc -l)" \
+   && env XDG_CACHE_HOME="$WORK/cache3" FAKE_VER=2 CSHARPC_CC="$WORK/verclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -O0 -o "$WORK/hello3b" > "$WORK/log" 2>&1 \
+   && count2="$(ls "$WORK/cache3/csharpc"/csrt-*.o 2>/dev/null | wc -l)" \
+   && [[ "$count1" -eq 1 && "$count2" -eq 2 ]]; then
+  echo "PASS runtime cache keys on CC --version (avoids stale objects across clang upgrades)"
+  pass=$((pass+1))
+else
+  echo "FAIL runtime cache did not differentiate CC --version ($count1 -> $count2)"
+  sed 's/^/     /' "$WORK/log" | head
+  fail=$((fail+1))
+fi
+
+# 4. A clang newer than libLLVM (e.g. NDK clang 19 with libLLVM 18) automatically falls back to runtime objects without --no-runtime-lto (#968).
+cat > "$WORK/newerclang" <<SH
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  echo "Android (fake) clang version 19.0.1"
+  exit 0
+fi
+case " \$* " in *" -emit-llvm "*) echo "should not emit bitcode for newer clang" >&2; exit 1 ;; esac
+exec "$real_clang" "\$@"
+SH
+chmod +x "$WORK/newerclang"
+if env XDG_CACHE_HOME="$WORK/cache4" CSHARPC_CC="$WORK/newerclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -O2 -o "$WORK/hello4" > "$WORK/log" 2>&1 \
+   && [[ "$("$WORK/hello4")" == "hi" ]]; then
+  echo "PASS newer clang LLVM version automatically falls back from runtime LTO bitcode to objects"
+  pass=$((pass+1))
+else
+  echo "FAIL newer clang LLVM version did not fall back cleanly to runtime objects"
+  sed 's/^/     /' "$WORK/log" | head
+  fail=$((fail+1))
+fi
+
+# 5. ilc object emission with a newer clang refuses to silently omit the runtime.
+mkdir -p "$WORK/ilcapp"
+cat > "$WORK/ilcapp/IlcHello.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+PROJ
+echo 'System.Console.WriteLine("hi");' > "$WORK/ilcapp/Program.cs"
+"$DOTNET" build "$WORK/ilcapp/IlcHello.csproj" -c Release -v quiet -nologo > "$WORK/log" 2>&1 || { echo "FAIL ilc test app build"; sed 's/^/     /' "$WORK/log" | head; exit 1; }
+if env XDG_CACHE_HOME="$WORK/cache4" CSHARPC_CC="$WORK/newerclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello4.o" > "$WORK/log" 2>&1; then
+  echo "FAIL ilc object emission with newer clang should fail rather than drop runtime"
+  fail=$((fail+1))
+elif grep -q "cannot embed runtime bitcode into an object file" "$WORK/log" && ! grep -q "Unhandled exception" "$WORK/log"; then
+  echo "PASS ilc object emission with newer clang reports clear runtime bitcode diagnostic"
+  pass=$((pass+1))
+else
+  echo "FAIL ilc object emission with newer clang diagnostic"
+  sed 's/^/     /' "$WORK/log" | head
+  fail=$((fail+1))
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

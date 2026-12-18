@@ -15,6 +15,7 @@ public static class RuntimeIdentifiers
         var x64 = triple.StartsWith("x86_64", StringComparison.Ordinal);
         if (!arm && !x64) return null;
         var arch = arm ? "arm64" : "x64";
+        if (triple.Contains("-android", StringComparison.OrdinalIgnoreCase)) return "android-" + arch;
         if (triple.Contains("linux", StringComparison.Ordinal)) return (triple.Contains("musl", StringComparison.Ordinal) ? "linux-musl-" : "linux-") + arch;
         if (triple.Contains("apple", StringComparison.Ordinal) || triple.Contains("darwin", StringComparison.Ordinal) || triple.Contains("macos", StringComparison.Ordinal)) return "osx-" + arch;
         if (triple.Contains("windows", StringComparison.Ordinal) || triple.Contains("mingw", StringComparison.Ordinal)) return "win-" + arch;
@@ -37,7 +38,8 @@ public static class RuntimeIdentifiers
         var arch = dash < 0 ? "" : rid[(dash + 1)..];
         List<string> chain = [rid];
         // Distro and version qualifiers (ubuntu.24.04-x64, win10-x64) fall back to their family first.
-        if (os.StartsWith("linux-musl", StringComparison.Ordinal)) chain.Add("linux-musl");
+        if (os == "android" || os.StartsWith("android.", StringComparison.Ordinal)) { if (!chain.Contains("android")) chain.Add("android"); if (!chain.Contains("linux")) chain.Add("linux"); if (arch.Length > 0) chain.Add("unix-" + arch); chain.Add("unix"); }
+        else if (os.StartsWith("linux-musl", StringComparison.Ordinal)) chain.Add("linux-musl");
         if (os is "linux" or "linux-musl" || os.StartsWith("linux-", StringComparison.Ordinal)) { if (!chain.Contains("linux")) chain.Add("linux"); if (arch.Length > 0) chain.Add("unix-" + arch); chain.Add("unix"); }
         else if (os == "osx" || os.StartsWith("osx.", StringComparison.Ordinal)) { chain.Add("osx"); if (arch.Length > 0) chain.Add("unix-" + arch); chain.Add("unix"); }
         else if (os == "win" || os.StartsWith("win", StringComparison.Ordinal)) { if (!chain.Contains("win")) chain.Add("win"); }

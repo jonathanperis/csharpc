@@ -103,7 +103,7 @@ public static class Hardening
     /// default level. `max` keeps the 64 KiB padding, which also separates code on 64 KiB-page kernels.
     /// </summary>
     public static bool AlignsSegments(HardeningLevel level, TargetMachine target, bool lld) =>
-        level == HardeningLevel.Default && lld && target.IsAArch64 && !target.IsDarwin && !target.IsWindows && !target.IsWasm;
+        level == HardeningLevel.Default && lld && target.IsAArch64 && !target.IsDarwin && !target.IsWindows && !target.IsWasm && !target.IsAndroid;
 
     /// <summary>The symbols of the runtime's marker sections, for lld's --symbol-ordering-file.</summary>
     public const string SegmentOrder = "csrt_code_start\ncsrt_data_start\n";

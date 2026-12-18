@@ -27,6 +27,9 @@
 #  if defined(__APPLE__) && !defined(TARGET_OSX)
 #    define TARGET_OSX 1
 #  endif
+#  if defined(__ANDROID__) && !defined(TARGET_ANDROID)
+#    define TARGET_ANDROID 1
+#  endif
 #endif
 
 // Both hold for every ICU version .NET supports (UDAT_STANDALONE_SHORTER_WEEKDAYS exists since ICU 51).

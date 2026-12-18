@@ -29,7 +29,7 @@ public static class IlcCompat
           -r, --reference <dll>                  Assembly reference (framework assemblies route via csharpc corelib/FrameworkIl)
           -O, --optimize | --Os | --Ot           Optimize (-O2 / -Os / -O2)
           -g, --debug | --gdwarf-5               Emit debug info
-          --targetos <os>                        Target OS (linux, osx, win, wasi)
+          --targetos <os>                        Target OS (linux, osx, win, wasi, android)
           --targetarch <arch>                    Target architecture (x64, arm64, wasm)
           --instruction-set <list>               Target CPU / instruction sets (native, x86-64-v3, avx2, -avx2, ...)
           --parallelism <n>                      Maximum compilation threads
@@ -780,6 +780,8 @@ public static class IlcCompat
         {
             ("linux", "x64") => musl ? "x86_64-unknown-linux-musl" : "x86_64-unknown-linux-gnu",
             ("linux", "arm64") => musl ? "aarch64-unknown-linux-musl" : "aarch64-unknown-linux-gnu",
+            ("android" or "linux-bionic", "arm64") => $"aarch64-linux-android{TargetMachine.DefaultAndroidApiLevel}",
+            ("android" or "linux-bionic", "x64") => $"x86_64-linux-android{TargetMachine.DefaultAndroidApiLevel}",
             ("osx" or "macos", "arm64") => $"arm64-apple-macosx{TargetMachine.DeploymentTarget}",
             ("osx" or "macos", "x64") => $"x86_64-apple-macosx{TargetMachine.DeploymentTarget}",
             ("win" or "windows", "x64") => "x86_64-w64-windows-gnu",

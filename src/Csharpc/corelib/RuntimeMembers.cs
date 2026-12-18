@@ -182,6 +182,8 @@ namespace CsharpcCoreLib
         public static string RuntimeIdentifier => "osx-" + Arch;
 #elif CSHARPC_TARGET_WASI
         public static string RuntimeIdentifier => "wasi-wasm";
+#elif CSHARPC_TARGET_ANDROID
+        public static string RuntimeIdentifier => "android-" + Arch;
 #else
         public static string RuntimeIdentifier => "linux-" + Arch;
 #endif
