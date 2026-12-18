@@ -16,6 +16,8 @@ namespace CsharpcCoreLib
         private const string Platform = "MACOS";
 #elif CSHARPC_TARGET_WASI
         private const string Platform = "WASI";
+#elif CSHARPC_TARGET_ANDROID
+        private const string Platform = "ANDROID";
 #else
         private const string Platform = "LINUX";
 #endif
@@ -25,7 +27,7 @@ namespace CsharpcCoreLib
         public static bool IsWasi() => Platform == "WASI";
         public static bool IsBrowser() => false;
         public static bool IsFreeBSD() => false;
-        public static bool IsAndroid() => false;
+        public static bool IsAndroid() => Platform == "ANDROID";
         public static bool IsIOS() => false;
         public static bool IsMacCatalyst() => false;
         public static bool IsTvOS() => false;
@@ -37,7 +39,18 @@ namespace CsharpcCoreLib
         public static bool IsMacCatalystVersionAtLeast(int major, int minor = 0, int build = 0) => false;
         public static bool IsTvOSVersionAtLeast(int major, int minor = 0, int build = 0) => false;
         public static bool IsWatchOSVersionAtLeast(int major, int minor = 0, int build = 0) => false;
-        public static bool IsAndroidVersionAtLeast(int major, int minor = 0, int build = 0, int revision = 0) => false;
+        public static bool IsAndroidVersionAtLeast(int major, int minor = 0, int build = 0, int revision = 0)
+        {
+#if CSHARPC_TARGET_ANDROID
+            int api = AndroidApiLevel();
+            if (api != major) return api > major;
+            if (0 != minor) return 0 > minor;
+            if (0 != build) return 0 > build;
+            return 0 >= revision;
+#else
+            return false;
+#endif
+        }
         public static bool IsFreeBSDVersionAtLeast(int major, int minor = 0, int build = 0, int revision = 0) => false;
 
         /// <summary>
@@ -87,6 +100,31 @@ namespace CsharpcCoreLib
             string[] parts = Utf8.FromNative(value).Split('.');
             int Part(int i) => parts.Length > i && int.TryParse(parts[i], out int v) ? v : 0;
             return (Part(0), Part(1), Part(2));
+        }
+#endif
+
+#if CSHARPC_TARGET_ANDROID
+        [System.Runtime.InteropServices.DllImport("libc")]
+        private static extern unsafe int __system_property_get(byte* name, byte* value);
+
+        private static int s_androidApiLevel = -1;
+
+        private static unsafe int AndroidApiLevel()
+        {
+            int cached = s_androidApiLevel;
+            if (cached >= 0) return cached;
+            byte* buf = stackalloc byte[92]; // PROP_VALUE_MAX
+            int len;
+            fixed (byte* name = "ro.build.version.sdk\0"u8)
+                len = __system_property_get(name, buf);
+            int level = 0;
+            for (int i = 0; i < len; i++)
+            {
+                byte c = buf[i];
+                if (c < (byte)'0' || c > (byte)'9') break;
+                level = level * 10 + (c - (byte)'0');
+            }
+            return s_androidApiLevel = level;
         }
 #endif
 

@@ -88,10 +88,134 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// </summary>
     private static string WasiSdk => Environment.GetEnvironmentVariable("WASI_SDK_PATH") is { Length: > 0 } sdk ? sdk : "/opt/wasi-sdk";
 
-    /// <summary>The C compiler and linker driver: --cc / $CSHARPC_CC, else clang (the WASI SDK's for wasm32).</summary>
-    private string CC => options.CC != "clang" || Environment.GetEnvironmentVariable("CSHARPC_CC") is not null ? options.CC
+    private string? _resolvedCc;
+
+    /// <summary>The C compiler and linker driver: --cc / $CSHARPC_CC, else clang (the WASI SDK's for wasm32, Android NDK's for Android).</summary>
+    private string CC => _resolvedCc ??= options.CC != "clang" || Environment.GetEnvironmentVariable("CSHARPC_CC") is not null ? options.CC
         : target.IsWasm ? Path.Combine(WasiSdk, "bin", OperatingSystem.IsWindows() ? "clang.exe" : "clang")
+        : target.IsAndroid ? FindAndroidNdkClang(target.Triple)
         : SiblingClang() ?? options.CC;
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> s_ccVersions = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// First line of <c>CC --version</c>, included in the runtime cache key so changing PATH or upgrading clang
+    /// behind the same <c>CC</c> path never reuses incompatible bitcode/objects (#968).
+    /// </summary>
+    private string CcVersion => s_ccVersions.GetOrAdd(CC, static cc => ProbeCcVersion(cc));
+
+    /// <summary>LLVM major version of <see cref="CC"/> parsed from <c>--version</c>, or null if unknown or Apple clang.</summary>
+    public int? CcLlvmMajorVersion => ParseClangLlvmMajor(CcVersion);
+
+    /// <summary>
+    /// Whether runtime LTO bitcode written by <see cref="CC"/> is readable by the loaded libLLVM.
+    /// Newer compilers (e.g. NDK clang 19+ with libLLVM 18) emit bitcode attributes older libLLVM cannot parse.
+    /// </summary>
+    public bool SupportsRuntimeLto => CcLlvmMajorVersion is not { } major || major <= Csharpc.Llvm.Native.LlvmVersion.Major;
+
+    private static string ProbeCcVersion(string cc)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(cc) { RedirectStandardError = true, RedirectStandardOutput = true };
+            psi.ArgumentList.Add("--version");
+            using var p = Process.Start(psi);
+            if (p is null) return "";
+            var err = p.StandardError.ReadToEndAsync();
+            var stdout = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            _ = err.Result;
+            if (p.ExitCode != 0) return "";
+            var nl = stdout.IndexOfAny(['\r', '\n']);
+            return (nl < 0 ? stdout : stdout[..nl]).Trim();
+        }
+        catch (System.ComponentModel.Win32Exception) { return ""; }
+    }
+
+    private static int? ParseClangLlvmMajor(string versionLine)
+    {
+        if (string.IsNullOrEmpty(versionLine) || versionLine.Contains("Apple clang", StringComparison.OrdinalIgnoreCase))
+            return null;
+        const string marker = "clang version ";
+        var at = versionLine.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return null;
+        var start = at + marker.Length;
+        var end = start;
+        while (end < versionLine.Length && char.IsAsciiDigit(versionLine[end])) end++;
+        return end > start && int.TryParse(versionLine[start..end], System.Globalization.CultureInfo.InvariantCulture, out var major) ? major : null;
+    }
+
+    /// <summary>
+    /// Locates the Android NDK's clang for <paramref name="triple"/>: probes <c>ANDROID_NDK_HOME</c>,
+    /// <c>ANDROID_NDK_ROOT</c>, <c>ANDROID_NDK_LATEST_HOME</c>, and the highest versioned directory under
+    /// <c>ANDROID_HOME/ndk</c>, <c>ANDROID_SDK_ROOT/ndk</c>, or <c>/usr/local/lib/android/sdk/ndk</c>.
+    /// </summary>
+    private static string FindAndroidNdkClang(string triple)
+    {
+        List<string> candidates = [];
+        foreach (var envVar in (ReadOnlySpan<string>)["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK_LATEST_HOME"])
+            if (Environment.GetEnvironmentVariable(envVar) is { Length: > 0 } dir)
+                candidates.Add(dir);
+        foreach (var sdkEnv in (ReadOnlySpan<string>)["ANDROID_HOME", "ANDROID_SDK_ROOT"])
+            if (Environment.GetEnvironmentVariable(sdkEnv) is { Length: > 0 } sdk)
+                AddHighestNdkVersion(candidates, Path.Combine(sdk, "ndk"));
+        AddHighestNdkVersion(candidates, "/usr/local/lib/android/sdk/ndk");
+
+        string[] hostTags = OperatingSystem.IsMacOS() ? ["darwin-x86_64", "darwin-arm64"]
+            : OperatingSystem.IsWindows() ? ["windows-x86_64"]
+            : ["linux-x86_64", "linux-aarch64"];
+        var wrapperSuffix = OperatingSystem.IsWindows() ? "-clang.cmd" : "-clang";
+        var plainClang = OperatingSystem.IsWindows() ? "clang.exe" : "clang";
+
+        foreach (var ndk in candidates.Distinct(StringComparer.Ordinal))
+        {
+            var prebuiltRoot = Path.Combine(ndk, "toolchains", "llvm", "prebuilt");
+            if (!Directory.Exists(prebuiltRoot)) continue;
+            IEnumerable<string> prebuilts = hostTags.Select(t => Path.Combine(prebuiltRoot, t)).Where(Directory.Exists);
+            if (!prebuilts.Any())
+                prebuilts = Directory.GetDirectories(prebuiltRoot).Order(StringComparer.Ordinal);
+            foreach (var prebuilt in prebuilts)
+            {
+                var bin = Path.Combine(prebuilt, "bin");
+                var wrapper = Path.Combine(bin, triple + wrapperSuffix);
+                if (File.Exists(wrapper)) return wrapper;
+                var clang = Path.Combine(bin, plainClang);
+                if (File.Exists(clang)) return clang;
+            }
+        }
+        throw new InvalidOperationException($"targeting '{triple}' needs the Android NDK: set ANDROID_NDK_HOME (or ANDROID_HOME/ndk) or pass --cc / CSHARPC_CC pointing to the NDK's clang");
+    }
+
+    private static void AddHighestNdkVersion(List<string> candidates, string ndkContainer)
+    {
+        if (!Directory.Exists(ndkContainer)) return;
+        var dirs = Directory.GetDirectories(ndkContainer);
+        if (dirs.Length == 0) return;
+        Array.Sort(dirs, static (a, b) => CompareVersionDirs(Path.GetFileName(b), Path.GetFileName(a)));
+        candidates.AddRange(dirs);
+    }
+
+    private static int CompareVersionDirs(string a, string b)
+    {
+        var pa = a.Split('.');
+        var pb = b.Split('.');
+        var n = Math.Max(pa.Length, pb.Length);
+        for (var i = 0; i < n; i++)
+        {
+            var sa = i < pa.Length ? pa[i] : "0";
+            var sb = i < pb.Length ? pb[i] : "0";
+            if (int.TryParse(sa, out var ia) && int.TryParse(sb, out var ib))
+            {
+                if (ia != ib) return ia.CompareTo(ib);
+            }
+            else
+            {
+                var c = StringComparer.Ordinal.Compare(sa, sb);
+                if (c != 0) return c;
+            }
+        }
+        return 0;
+    }
 
     /// <summary>
     /// The clang of the LLVM install csharpc loaded libLLVM from (Homebrew's llvm@18/bin, /usr/lib/llvm-18/bin):
@@ -153,7 +277,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         var contents = files.ToDictionary(f => f, File.ReadAllText, StringComparer.Ordinal);
         // Key the cache on everything that affects the output, including the flags below. Files that don't include events.h
         // share their cached bitcode/objects across EventSourceSupport=false and true, avoiding recompiling all 17 C files.
-        var baseHashInput = string.Concat(files.Select(f => contents[f])) + triple + CC + string.Join(' ', RuntimeCFlags)
+        var baseHashInput = string.Concat(files.Select(f => contents[f])) + triple + CC + "\n" + CcVersion + string.Join(' ', RuntimeCFlags)
             + string.Join(' ', UnwindRuntimeCFlags) + string.Join(' ', LeafRuntimeCFlags)
             + (!target.IsWasm && !target.IsDarwin && !target.IsWindows && options.Sanitize is null ? string.Join(' ', ElfNoUnwindCFlags) : "")
             + string.Join(' ', PortedCFlags) + (bitcode ? "bc" : "o");
@@ -194,7 +318,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     private string WindowsShimSupport(string triple)
     {
         var source = Path.Combine(RuntimeDir, WindowsShimsDirectory, "msvc_compat.c");
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(File.ReadAllText(source) + triple + CC)))[..16].ToLowerInvariant();
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(File.ReadAllText(source) + triple + CC + "\n" + CcVersion)))[..16].ToLowerInvariant();
         var output = Path.Combine(CacheDir, $"msvc_compat-{hash}.o");
         if (File.Exists(output)) return output;
         var tmp = output + "." + Environment.ProcessId + "." + Environment.CurrentManagedThreadId + ".tmp";
@@ -553,6 +677,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         if (lld) yield return "-Wl,--icf=safe";
         if (options.Static) yield return StaticFlag;
         else if (lld && SupportsRelr(nativeInputs)) yield return "-Wl,-z,pack-relative-relocs";
+        if (target.IsAndroid && target.IsAArch64) yield return "-Wl,-z,max-page-size=16384";
         if (options.Strip ?? !options.Debug) yield return "-s";
         else if (lld && options.Debug && LldSupportsZstdDebug(triple)) yield return "-Wl,--compress-debug-sections=zstd";
     }
@@ -564,7 +689,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         // and explicit same-host --target links (e.g. `dotnet publish -r linux-x64`) without risking DT_RELR
         // on cross-targets or older target sysroots (< glibc 2.36 / < musl 1.2.4).
         if (!OperatingSystem.IsLinux() || !target.Triple.Contains("-linux-", StringComparison.Ordinal)) return false;
-        if (target.Triple.Contains("musl", StringComparison.Ordinal)) return false;
+        if (target.IsAndroid || target.Triple.Contains("musl", StringComparison.Ordinal)) return false;
         if (!TargetMatchesHostArch() || HasCustomSysroot(nativeInputs)) return false;
         return HostGlibcAtLeast(2, 36);
     }
@@ -655,14 +780,15 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         return null;
     }
 
-    private static bool? s_hasLld;
+    private bool? _hasLld;
 
-    private bool HasLld => s_hasLld ??= Environment.GetEnvironmentVariable("CSHARPC_LD") switch
+    private bool HasLld => _hasLld ??= Environment.GetEnvironmentVariable("CSHARPC_LD") switch
     {
         "lld" => true,
         { Length: > 0 } => false,
-        _ => (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
-            .Any(dir => dir.Length > 0 && File.Exists(Path.Combine(dir, "ld.lld"))),
+        _ => (ResolveLldForCc(CC, target.Triple) is { } lld && Path.IsPathRooted(lld) && File.Exists(lld))
+            || (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+                .Any(dir => dir.Length > 0 && File.Exists(Path.Combine(dir, "ld.lld"))),
     };
 
     /// <summary>static-pie keeps ASLR for static executables (glibc supports it via rcrt1.o).</summary>

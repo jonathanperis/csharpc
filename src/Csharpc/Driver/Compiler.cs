@@ -33,7 +33,9 @@ public sealed class Compiler(CompilerOptions options)
         var darwin = TargetMachine.IsDarwinTriple(triple);
         var windows = TargetMachine.IsWindowsTriple(triple);
         var wasm = TargetMachine.IsWasmTriple(triple);
-        NativeTls.On = NativeTls.Enabled(windows, darwin, linux: !windows && !darwin && !wasm);
+        var android = TargetMachine.IsAndroidTriple(triple);
+        if (android) options.Target = triple = TargetMachine.NormalizeAndroidTriple(triple);
+        NativeTls.On = NativeTls.Enabled(windows, darwin, linux: !windows && !darwin && !wasm && !android);
         if (options.FrameworkNativePath is { } frameworkNative && !Directory.Exists(frameworkNative))
             return Fail($"--framework-native-path: directory '{frameworkNative}' not found");
         NativeAotPack.FrameworkNativePath = options.FrameworkNativePath;
@@ -67,9 +69,15 @@ public sealed class Compiler(CompilerOptions options)
             return Fail($"target '{triple}': macOS on x86-64 is not supported by csharpc yet (Apple silicon / arm64 only)");
         if (darwin && options.Static)
             return Fail("--static is not supported on macOS: Apple does not support statically linked executables (libSystem is always linked dynamically)");
-        string[] coreLibDefines = [wasm ? "CSHARPC_TARGET_WASI" : windows ? "CSHARPC_TARGET_WINDOWS" : darwin ? "CSHARPC_TARGET_MACOS" : "CSHARPC_TARGET_LINUX",
+        if (android && !(triple.StartsWith("aarch64-", StringComparison.Ordinal) || triple.StartsWith("x86_64-", StringComparison.Ordinal)))
+            return Fail($"target '{triple}': Android on this architecture is not supported by csharpc yet (aarch64 / arm64 and x86_64 only)");
+        string[] coreLibDefines =
+        [
+            wasm ? "CSHARPC_TARGET_WASI" : windows ? "CSHARPC_TARGET_WINDOWS" : darwin ? "CSHARPC_TARGET_MACOS" : "CSHARPC_TARGET_LINUX",
+            .. android ? ["CSHARPC_TARGET_ANDROID"] : Array.Empty<string>(),
             // The architecture (RuntimeInformation.ProcessArchitecture, the runtime identifier).
-            wasm ? "CSHARPC_TARGET_WASM32" : triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal) ? "CSHARPC_TARGET_ARM64" : "CSHARPC_TARGET_X64"];
+            wasm ? "CSHARPC_TARGET_WASM32" : triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal) ? "CSHARPC_TARGET_ARM64" : "CSHARPC_TARGET_X64",
+        ];
         var lowered = Lower(triple, darwin, windows, wasm, coreLibDefines, out var exitCode);
         if (lowered is null) return exitCode;
         using var llvm = lowered.Llvm;
@@ -119,6 +127,11 @@ public sealed class Compiler(CompilerOptions options)
         // (-o:app.o), runtime bitcode is linked in, while .NET native shims are linked downstream and reported below.
         var runtimeLto = wasm || (options.RuntimeLto && options.Sanitize is null
             && ((options.Emit == EmitKind.Exe && options.OptLevel > 0) || (options.IlcMode && options.Emit == EmitKind.Obj)));
+        if (runtimeLto && !wasm && !toolchain.SupportsRuntimeLto)
+        {
+            runtimeLto = false;
+            Phase($"skip runtime bitcode LTO (C compiler LLVM {toolchain.CcLlvmMajorVersion} > libLLVM {Csharpc.Llvm.Native.LlvmVersion.Major}; linking runtime objects)");
+        }
         if (runtimeLto)
         {
             RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols]);

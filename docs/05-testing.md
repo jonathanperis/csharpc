@@ -16,6 +16,7 @@
 | Programs, `.csproj`, IL libs, hosting, native shims | `tests/programs.sh`, `projects.sh`, `il.sh`, `hosting.sh`, `framework-native.sh` |
 | Size budgets + `checksec` / DWARF `gdb` / CoreLib slicer | `tests/size.sh` · `tests/debuginfo.sh` · `tests/slicer.sh` |
 | WebAssembly (`wasm32-wasip1`, WASI SDK 24 + wasmtime) | `CSHARPC_TEST_TARGET=wasm32-wasip1 tests/run.sh NAME` |
+| Android (`aarch64-linux-android`, `x86_64-linux-android`) | `tests/android.sh` (IR/triple checks everywhere; full NDK ELF + `--nativelib` checks when NDK present) |
 
 Env vars: `DOTNET`, `CSHARPC_OPT` (`-O2`), `CSHARPC_TEST_TIMEOUT` (`20` s), `CSHARPC_TEST_TARGET`, `CSHARPC_HEAVY_MEMORY_MB` (`8192`).
 

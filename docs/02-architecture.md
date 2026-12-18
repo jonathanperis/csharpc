@@ -54,11 +54,12 @@ IL assembly
 
 ### 5. Link (`src/Csharpc/Driver/Toolchain.cs`)
 
-Invokes `clang --target=<triple> prog.o <runtime> -lm -o out`; compiles corelib with `CSHARPC_TARGET_{LINUX,MACOS,WINDOWS,WASI}` ([16-interop-io.md](16-interop-io.md)) and caches bitcode LTO runtime `${XDG_CACHE_HOME:-~/.cache}/csharpc/csrt-<hash>.bc` (`--no-runtime-lto` uses `.o` files; `windows-shims/msvc_compat.c` builds on demand).
+Invokes `clang --target=<triple> prog.o <runtime> -lm -o out`; compiles corelib with `CSHARPC_TARGET_{LINUX,ANDROID,MACOS,WINDOWS,WASI}` ([16-interop-io.md](16-interop-io.md)) and caches bitcode LTO runtime `${XDG_CACHE_HOME:-~/.cache}/csharpc/csrt-<hash>.bc` keyed on runtime sources, flags, and `CC --version` (`--no-runtime-lto` or a clang LLVM major newer than `libLLVM` uses `.o` files; `windows-shims/msvc_compat.c` builds on demand).
 
 | Target | Triple | Linker & Platform Notes |
 |---|---|---|
 | **Linux** | host / `*-linux-gnu` | `lld`, `--gc-sections --icf=safe`, packed RELR, `-s`, RELRO/BIND_NOW/noexecstack/4 KiB separate-code ([17-security.md](17-security.md)); `--static` -> `-static-pie` |
+| **Android** | `aarch64-linux-android<api>`, `x86_64-linux-android<api>` | Auto-detects NDK (`$ANDROID_NDK_HOME` / `$ANDROID_HOME/ndk` / `$CSHARPC_CC`, default API 28), bionic `arc4random_buf` + `TARGET_ANDROID` ICU shim, 16 KiB `max-page-size` on AArch64, automatic runtime-object fallback when NDK clang > `libLLVM` |
 | **macOS** | `arm64-apple-macosx<ver>` | `-isysroot` (`$SDKROOT`/`xcrun`), Apple `ld` (`CSHARPC_LD=lld` for `ld64.lld`), `-dead_strip -S -x`, `-U _name` weak P/Invokes, `dsymutil` on `-g`; `--static`/x64 rejected |
 | **Windows** | `x86_64-w64-windows-gnu` | LLVM-MinGW (`lld`, `compiler-rt`, `libunwind`, SEH `.pdata`/`.xdata`), kernel32 + UCRT (`win32.c` pthreads, `__USE_MINGW_ANSI_STDIO=0`); `-msvc` rejected |
 | **WASI** | `wasm32-wasip1` | `$WASI_SDK_PATH` + `wasm-ld` (`--gc-sections --stack-first` 8 MiB `--strip-all`), exports `__main_argc_argv`, always links `csrt.bc`; `--framework-native-path` shims |

@@ -47,10 +47,11 @@ public sealed partial class FunctionCodeGen
             return method.Name switch
             {
                 "IsWindows" => target.IsWindows,
-                "IsLinux" => !target.IsWindows && !target.IsDarwin && !target.IsWasm,
+                "IsLinux" => !target.IsWindows && !target.IsDarwin && !target.IsWasm && !target.IsAndroid,
                 "IsMacOS" => target.IsDarwin,
                 "IsWasi" => target.IsWasm,
-                "IsBrowser" or "IsFreeBSD" or "IsAndroid" or "IsIOS" or "IsMacCatalyst" or "IsTvOS" or "IsWatchOS" => false,
+                "IsAndroid" => target.IsAndroid,
+                "IsBrowser" or "IsFreeBSD" or "IsIOS" or "IsMacCatalyst" or "IsTvOS" or "IsWatchOS" => false,
                 _ => null,
             };
         if (owner is "System.Environment" or "CsharpcCoreLib.EnvironmentImpl" && method.Name == "get_Is64BitProcess")
@@ -88,7 +89,7 @@ public sealed partial class FunctionCodeGen
         return platformGetter.Name switch
         {
             "get_Windows" => target.IsWindows,
-            "get_Linux" => !target.IsWindows && !target.IsDarwin && !target.IsWasm,
+            "get_Linux" => !target.IsWindows && !target.IsDarwin && !target.IsWasm && !target.IsAndroid,
             "get_OSX" => target.IsDarwin,
             "get_FreeBSD" => false,
             _ => null,
@@ -98,10 +99,11 @@ public sealed partial class FunctionCodeGen
     internal static bool? TargetOSPlatformName(string platform, TargetMachine target) => platform.ToUpperInvariant() switch
     {
         "WINDOWS" => target.IsWindows,
-        "LINUX" => !target.IsWindows && !target.IsDarwin && !target.IsWasm,
+        "LINUX" => !target.IsWindows && !target.IsDarwin && !target.IsWasm && !target.IsAndroid,
         "OSX" or "MACOS" => target.IsDarwin,
         "WASI" => target.IsWasm,
-        "BROWSER" or "FREEBSD" or "ANDROID" or "IOS" or "MACCATALYST" or "TVOS" or "WATCHOS" => false,
+        "ANDROID" => target.IsAndroid,
+        "BROWSER" or "FREEBSD" or "IOS" or "MACCATALYST" or "TVOS" or "WATCHOS" => false,
         _ => null,
     };
 
@@ -372,8 +374,9 @@ public sealed partial class FunctionCodeGen
             {
                 "IsWindowsVersionAtLeast" => !_m.Types.Target.IsWindows,
                 "IsMacOSVersionAtLeast" => !_m.Types.Target.IsDarwin,
+                "IsAndroidVersionAtLeast" => !_m.Types.Target.IsAndroid,
                 "IsIOSVersionAtLeast" or "IsMacCatalystVersionAtLeast" or "IsTvOSVersionAtLeast"
-                    or "IsWatchOSVersionAtLeast" or "IsAndroidVersionAtLeast" or "IsFreeBSDVersionAtLeast" => true,
+                    or "IsWatchOSVersionAtLeast" or "IsFreeBSDVersionAtLeast" => true,
                 _ => false,
             };
             if (alwaysFalse && method.Parameters.Length > 0 && callIndex - method.Parameters.Length >= block.First)
@@ -1106,8 +1109,9 @@ public sealed partial class FunctionCodeGen
             {
                 "IsWindowsVersionAtLeast" => !_m.Types.Target.IsWindows,
                 "IsMacOSVersionAtLeast" => !_m.Types.Target.IsDarwin,
+                "IsAndroidVersionAtLeast" => !_m.Types.Target.IsAndroid,
                 "IsIOSVersionAtLeast" or "IsMacCatalystVersionAtLeast" or "IsTvOSVersionAtLeast"
-                    or "IsWatchOSVersionAtLeast" or "IsAndroidVersionAtLeast" or "IsFreeBSDVersionAtLeast" => true,
+                    or "IsWatchOSVersionAtLeast" or "IsFreeBSDVersionAtLeast" => true,
                 _ => false,
             };
             if (alwaysFalse && args.Length > 0 && args.All(a => a.Constant is int v && v >= 0))

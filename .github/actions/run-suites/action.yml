@@ -88,6 +88,12 @@ runs:
       shell: bash
       run: tests/toolchain.sh
 
+    # Android (linux-bionic) cross-compilation, feature-switch folding, and NDK ELF/NativeLib checks (#968).
+    - name: Android cross-compilation
+      if: ${{ (success() || failure()) && inputs.os == 'linux' }}
+      shell: bash
+      run: tests/android.sh
+
     # macOS's /bin/bash is 3.2: the scripts re-run themselves under Homebrew's bash (tests/require-bash.sh, #198).
     - name: Test scripts under /bin/bash (macOS)
       if: ${{ (success() || failure()) && inputs.os == 'macos' }}

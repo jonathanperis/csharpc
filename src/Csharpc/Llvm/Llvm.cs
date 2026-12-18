@@ -388,6 +388,25 @@ public sealed class TargetMachine : IDisposable
     /// WASI runtime such as wasmtime. No unwinding, no threads (docs/adr/0011-wasm32.md).</summary>
     public bool IsWasm => IsWasmTriple(Triple);
     public static bool IsWasmTriple(string triple) => triple.StartsWith("wasm", StringComparison.Ordinal);
+    /// <summary>Android (Linux kernel + bionic libc, NDK clang/lld, API 28+ default).</summary>
+    public bool IsAndroid => IsAndroidTriple(Triple);
+    public static bool IsAndroidTriple(string triple) => triple.Contains("-android", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Default Android API level when a triple omits one (Android 9).</summary>
+    public const int DefaultAndroidApiLevel = 28;
+    /// <summary>
+    /// Normalizes an Android triple for LLVM and the NDK: maps <c>arm64-</c> to <c>aarch64-</c>, and appends
+    /// <see cref="DefaultAndroidApiLevel"/> when the environment omits an API level (without a level, NDK clang
+    /// cannot locate <c>crtbegin_dynamic.o</c>).
+    /// </summary>
+    public static string NormalizeAndroidTriple(string triple)
+    {
+        if (triple.StartsWith("arm64-", StringComparison.OrdinalIgnoreCase))
+            triple = "aarch64-" + triple["arm64-".Length..];
+        if (triple.EndsWith("-android", StringComparison.OrdinalIgnoreCase)
+            || triple.EndsWith("-androideabi", StringComparison.OrdinalIgnoreCase))
+            triple += DefaultAndroidApiLevel.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return triple;
+    }
     public static bool IsWindowsTriple(string triple) =>
         triple.Contains("-windows", StringComparison.Ordinal) || triple.Contains("-mingw", StringComparison.Ordinal) || triple.Contains("-win32", StringComparison.Ordinal);
 

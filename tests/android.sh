@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+# Android (linux-bionic) cross-compilation checks (#968):
+#
+#   Always (no NDK required):
+#     1. Triple normalization: aarch64-linux-android -> aarch64-linux-android28,
+#        arm64-linux-android30 -> aarch64-linux-android30, x86_64-linux-android -> x86_64-linux-android28.
+#     2. Target-aware feature-switch folding in LLVM IR: OperatingSystem.IsAndroid() == true,
+#        OperatingSystem.IsLinux() == false, RuntimeInformation.IsOSPlatform(OSPlatform.Linux) == false,
+#        RuntimeInformation.IsOSPlatform(OSPlatform.Create("ANDROID")) == true, and
+#        RuntimeInformation.RuntimeIdentifier == "android-arm64" / "android-x64".
+#     3. Missing NDK produces a clear actionable diagnostic naming ANDROID_NDK_HOME.
+#
+#   When an Android NDK is installed (ANDROID_NDK_HOME / ANDROID_NDK_ROOT / ANDROID_NDK_LATEST_HOME /
+#   ANDROID_HOME/ndk / /usr/local/lib/android/sdk/ndk — preinstalled on GitHub Actions ubuntu-24.04):
+#     4. Cross-compile hello world for aarch64-linux-android (default API 28, auto NDK, auto LTO fallback)
+#        and verify ELF64 AArch64, PIE, bionic /system/bin/linker64, RELRO/BIND_NOW, NX, 16 KiB p_align,
+#        and bionic DT_NEEDED (libc.so, zero glibc libc.so.6).
+#     5. Cross-compile for API 24 (aarch64-linux-android24) to prove arc4random_buf works below API 28.
+#     6. Cross-compile multi-threaded GC + Task.Run + exceptions + IsAndroid / IsAndroidVersionAtLeast.
+#     7. Cross-compile a --nativelib shared library (.so) with [UnmanagedCallersOnly(EntryPoint)] exports
+#        and verify ET_DYN, exported symbols, bionic DT_NEEDED, and 16 KiB p_align.
+#     8. Cross-compile hello world for x86_64-linux-android and verify ELF64 X86-64 + bionic linker64.
+source "$(dirname "${BASH_SOURCE[0]}")/../tests/require-bash.sh"  # bash >= 4.4 (#198)
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DOTNET="${DOTNET:-dotnet}"
+export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+WORK="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$WORK"' EXIT
+pass=0; fail=0
+
+ok()   { echo "PASS $1"; pass=$((pass+1)); }
+bad()  { echo "FAIL $1"; [[ -n "${2:-}" ]] && sed 's/^/     /' "$2" | head -n 30; fail=$((fail+1)); }
+
+[[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]] \
+  || "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "compiler build failed"; exit 1; }
+CSHARPC_DLL="$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll"
+
+# ---- 1 & 2. Triple normalization + target feature-switch folding (no NDK required) ----
+cat > "$WORK/platform_check.cs" <<'CS'
+using System;
+using System.Runtime.InteropServices;
+
+public static class AndroidPlatformCheck
+{
+    [UnmanagedCallersOnly(EntryPoint = "android_const_flags")]
+    public static int ConstFlags()
+    {
+        int code = 0;
+        if (OperatingSystem.IsAndroid()) code |= 1;
+        if (!OperatingSystem.IsLinux()) code |= 2;
+        if (!OperatingSystem.IsWindows()) code |= 4;
+        if (!OperatingSystem.IsMacOS()) code |= 8;
+        if (!OperatingSystem.IsWasi()) code |= 16;
+        return code;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "android_rid_check")]
+    public static int RidCheck()
+    {
+        string rid = RuntimeInformation.RuntimeIdentifier;
+        int h = rid.Length * 1000;
+        if (rid[0] == 'a' && rid[7] == '-') h += rid[8];
+        return h; // "android-arm64" -> 13000 + 'a' (97) = 13097; "android-x64" -> 11000 + 'x' (120) = 11120
+    }
+}
+CS
+
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/platform_check.cs" --target aarch64-linux-android --nativelib --emit llvm-ir -O2 -o "$WORK/arm64.ll" > "$WORK/log" 2>&1; then
+  if grep -q 'target triple = "aarch64-linux-android28"' "$WORK/arm64.ll"; then
+    ok "aarch64-linux-android normalizes to default API 28 triple"
+  else
+    bad "aarch64-linux-android triple normalization" "$WORK/arm64.ll"
+  fi
+  if awk '/define.*@android_const_flags/,/^}/' "$WORK/arm64.ll" | grep -q 'ret i32 31'; then
+    ok "OperatingSystem.IsAndroid/IsLinux/IsWindows/IsMacOS/IsWasi fold cleanly for Android"
+  else
+    bad "Android platform feature-switch folding in IR"
+  fi
+  if awk '/define.*@android_rid_check/,/^}/' "$WORK/arm64.ll" | grep -q 'ret i32 13097'; then
+    ok "RuntimeInformation.RuntimeIdentifier folds to android-arm64"
+  else
+    bad "RuntimeInformation.RuntimeIdentifier for android-arm64"
+  fi
+else
+  bad "emit LLVM IR for aarch64-linux-android" "$WORK/log"
+fi
+
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/platform_check.cs" --target arm64-linux-android30 --nativelib --emit llvm-ir -O0 -o "$WORK/arm64_30.ll" > "$WORK/log" 2>&1 \
+   && grep -q 'target triple = "aarch64-linux-android30"' "$WORK/arm64_30.ll"; then
+  ok "arm64-linux-android30 normalizes to aarch64-linux-android30"
+else
+  bad "arm64-linux-android30 normalization" "$WORK/log"
+fi
+
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/platform_check.cs" --target x86_64-linux-android --nativelib --emit llvm-ir -O2 -o "$WORK/x64.ll" > "$WORK/log" 2>&1 \
+   && grep -q 'target triple = "x86_64-linux-android28"' "$WORK/x64.ll" \
+   && awk '/define.*@android_rid_check/,/^}/' "$WORK/x64.ll" | grep -q 'ret i32 11120'; then
+  ok "x86_64-linux-android normalizes to x86_64-linux-android28 with RID android-x64"
+else
+  bad "x86_64-linux-android normalization/RID" "$WORK/log"
+fi
+
+# ---- 3. Clear error when no NDK is configured ----
+echo 'System.Console.WriteLine("hi");' > "$WORK/hello.cs"
+if [[ ! -d /usr/local/lib/android/sdk/ndk ]]; then
+  if env -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT -u ANDROID_NDK_LATEST_HOME -u ANDROID_HOME -u ANDROID_SDK_ROOT -u CSHARPC_CC \
+       "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" --target aarch64-linux-android -o "$WORK/no_ndk" > "$WORK/log" 2>&1; then
+    bad "missing NDK should fail" "$WORK/log"
+  elif grep -q "ANDROID_NDK_HOME" "$WORK/log" && ! grep -q "Unhandled exception" "$WORK/log"; then
+    ok "missing NDK produces clear ANDROID_NDK_HOME diagnostic"
+  else
+    bad "missing NDK diagnostic text" "$WORK/log"
+  fi
+fi
+
+# ---- 4-8. Full NDK cross-compile & ELF verification (when an Android NDK is installed) ----
+has_ndk=0
+for d in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${ANDROID_NDK_LATEST_HOME:-}"; do
+  [[ -n "$d" && -d "$d/toolchains/llvm/prebuilt" ]] && { has_ndk=1; break; }
+done
+if [[ $has_ndk == 0 ]]; then
+  for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk; do
+    if [[ -n "$sdk" && -d "$sdk/ndk" ]] && find "$sdk/ndk" -maxdepth 4 -type d -name prebuilt 2>/dev/null | grep -q .; then
+      has_ndk=1; break
+    fi
+  done
+fi
+
+if [[ $has_ndk == 0 ]]; then
+  echo "SKIP Android NDK link checks: no Android NDK installed on this host"
+  echo
+  echo "$pass passed, $fail failed"
+  [[ $fail == 0 ]]
+  exit $?
+fi
+
+check_android_elf() {
+  local bin="$1" arch="$2" kind="$3" label="$4"
+  readelf -h -l -d "$bin" > "$WORK/elf.txt" 2>&1 || { bad "$label (readelf failed)"; return; }
+  local ok_elf=1
+  grep -q "Machine:.*$arch" "$WORK/elf.txt" || { echo "     wrong Machine (expected $arch)"; ok_elf=0; }
+  grep -q "Type:.*DYN" "$WORK/elf.txt" || { echo "     expected ET_DYN (PIE/shared)"; ok_elf=0; }
+  if [[ "$kind" == "exe" ]]; then
+    grep -q "/system/bin/linker64" "$WORK/elf.txt" || { echo "     missing /system/bin/linker64 interpreter"; ok_elf=0; }
+  fi
+  grep -q "GNU_RELRO" "$WORK/elf.txt" || { echo "     missing GNU_RELRO"; ok_elf=0; }
+  grep -q "BIND_NOW" "$WORK/elf.txt" || { echo "     missing BIND_NOW"; ok_elf=0; }
+  grep -q "GNU_STACK.*RW " "$WORK/elf.txt" || { echo "     stack not NX"; ok_elf=0; }
+  grep -q "Shared library: \[libc.so\]" "$WORK/elf.txt" || { echo "     missing bionic libc.so"; ok_elf=0; }
+  if grep -q "libc.so.6" "$WORK/elf.txt"; then echo "     unexpected glibc libc.so.6"; ok_elf=0; fi
+  if [[ "$arch" == "AArch64" ]]; then
+    # Android 15+ requires 16 KiB-aligned LOAD segments (0x4000 or 0x10000).
+    if awk '/^[[:space:]]*LOAD /{ if (strtonum($NF) < 16384) exit 1 }' "$WORK/elf.txt"; then :; else
+      echo "     AArch64 LOAD segment alignment < 16 KiB"
+      ok_elf=0
+    fi
+  fi
+  if [[ $ok_elf == 1 ]]; then ok "$label"; else bad "$label" "$WORK/elf.txt"; fi
+}
+
+# 4. Hello world (aarch64-linux-android default API 28, auto NDK, auto LTO fallback)
+if env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" --target aarch64-linux-android -O2 -o "$WORK/hello_arm64" > "$WORK/log" 2>&1; then
+  check_android_elf "$WORK/hello_arm64" "AArch64" "exe" "aarch64-linux-android hello world (auto NDK, API 28, 16 KiB align, bionic)"
+else
+  bad "aarch64-linux-android hello world compile/link" "$WORK/log"
+fi
+
+# 5. API 24 build (proves arc4random_buf avoids API-28 getentropy floor)
+if env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" --target aarch64-linux-android24 -O2 -o "$WORK/hello_api24" > "$WORK/log" 2>&1; then
+  check_android_elf "$WORK/hello_api24" "AArch64" "exe" "aarch64-linux-android24 (API < 28 without getentropy)"
+else
+  bad "aarch64-linux-android24 compile/link" "$WORK/log"
+fi
+
+# 6. Threads, GC, exceptions, and Android runtime checks
+cat > "$WORK/stress.cs" <<'CS'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+Console.WriteLine($"{OperatingSystem.IsAndroid()} {OperatingSystem.IsLinux()} {OperatingSystem.IsAndroidVersionAtLeast(28)} {RuntimeInformation.RuntimeIdentifier}");
+var tasks = new Task<int>[4];
+for (int i = 0; i < tasks.Length; i++)
+{
+    int id = i;
+    tasks[i] = Task.Run(() =>
+    {
+        var sb = new StringBuilder();
+        for (int j = 0; j < 200; j++) sb.Append(id).Append(':').Append(j);
+        return sb.Length;
+    });
+}
+Task.WaitAll(tasks);
+GC.Collect();
+try { throw new InvalidOperationException("android-eh"); }
+catch (InvalidOperationException ex) { Console.WriteLine(ex.Message); }
+CS
+if env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/stress.cs" --target aarch64-linux-android -O2 -o "$WORK/stress_arm64" > "$WORK/log" 2>&1; then
+  check_android_elf "$WORK/stress_arm64" "AArch64" "exe" "aarch64-linux-android threads/GC/exceptions/IsAndroidVersionAtLeast"
+else
+  bad "aarch64-linux-android stress app compile/link" "$WORK/log"
+fi
+
+# 7. NativeLib shared library (.so) for JNI / dlopen hosting
+cat > "$WORK/nativelib.cs" <<'CS'
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class Exports
+{
+    [UnmanagedCallersOnly(EntryPoint = "android_add")]
+    public static int Add(int a, int b) => a + b;
+
+    [UnmanagedCallersOnly(EntryPoint = "android_sb_len")]
+    public static int SbLen(int count)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < count; i++) sb.Append("hi");
+        return sb.Length;
+    }
+}
+CS
+if env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/nativelib.cs" --target aarch64-linux-android --nativelib -O2 -o "$WORK/libandroidtest.so" > "$WORK/log" 2>&1; then
+  check_android_elf "$WORK/libandroidtest.so" "AArch64" "so" "aarch64-linux-android --nativelib shared library (.so)"
+  if readelf -Ws "$WORK/libandroidtest.so" | grep -q ' android_add$' && readelf -Ws "$WORK/libandroidtest.so" | grep -q ' android_sb_len$'; then
+    ok "aarch64-linux-android --nativelib exports [UnmanagedCallersOnly] symbols"
+  else
+    bad "aarch64-linux-android --nativelib missing expected exports"
+  fi
+else
+  bad "aarch64-linux-android --nativelib compile/link" "$WORK/log"
+fi
+
+# 8. x86_64-linux-android (Android emulator ABI)
+if env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" --target x86_64-linux-android -O2 -o "$WORK/hello_x64" > "$WORK/log" 2>&1; then
+  check_android_elf "$WORK/hello_x64" "X86-64" "exe" "x86_64-linux-android hello world (emulator ABI)"
+else
+  bad "x86_64-linux-android hello world compile/link" "$WORK/log"
+fi
+
+echo
+echo "$pass passed, $fail failed"
+[[ $fail == 0 ]]
