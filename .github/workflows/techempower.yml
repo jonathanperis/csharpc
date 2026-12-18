@@ -1,9 +1,10 @@
 name: TechEmpower
 
-# M7 harness (docs/06-roadmap.md, "M7"; benchmarks/techempower/harness.py): TechEmpower's ASP.NET Core
+# M9 harness (docs/06-roadmap.md, "M9"; benchmarks/techempower/harness.py): TechEmpower's ASP.NET Core
 # [Platform] entry (benchmarks/techempower/app, the one TechEmpower publishes with NativeAOT) built with
-# NativeAOT, csharpc and the JIT, every test type TechEmpower runs for it at every level it uses, and a
-# report with a csharpc-vs-NativeAOT verdict per metric ("M7 finish line: X of Y metrics beat NativeAOT").
+# NativeAOT, csharpc (via ordinary `dotnet publish -p:PublishAot=true` on the M8 zero-ILCompiler fork SDK),
+# and the JIT, every test type TechEmpower runs for it at every level it uses, and a report with a
+# csharpc-vs-NativeAOT verdict per metric ("M9 finish line: X of Y metrics beat NativeAOT").
 # The interim plaintext/JSON app (benchmarks/techempower/interim) is measured alongside, outside the verdict.
 #
 #   build    one job per app: the three builds, their build times, sizes and minimal runtime images.
@@ -17,7 +18,7 @@ name: TechEmpower
 # verification or answers differently from NativeAOT, or an image doesn't serve; a csharpc build failure fails
 # it too (csharpc_may_fail in harness.py), with its blockers in the report.
 # Builds csharpc from this commit (not the published tool): the numbers must reflect the tree.
-# Push triggers are restricted to M7 measurement branches (ci/m7-*, ci/techempower*) touching the paths below.
+# Push triggers are restricted to measurement branches (ci/m7-*, ci/m9-*, ci/techempower*) touching the paths below.
 on:
   workflow_dispatch:
     inputs:
@@ -37,9 +38,9 @@ on:
   schedule:
     - cron: "0 7 * * 1" # Mondays 07:00 UTC, after the benchmarks
   push:
-    # Only the M7 measurement branches; a feature branch that merges main would otherwise start the
+    # Only the measurement branches; a feature branch that merges main would otherwise start the
     # whole load-test matrix (and hold runners the merge gate needs) whenever main touched these paths.
-    branches: ["ci/m7-*", "ci/techempower*"]
+    branches: ["ci/m7-*", "ci/m9-*", "ci/techempower*"]
     paths: ["benchmarks/techempower/**", ".github/workflows/techempower.yml"]
 
 permissions:

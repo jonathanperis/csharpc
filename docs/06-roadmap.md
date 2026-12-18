@@ -2,7 +2,7 @@
 
 > **North Star** · **Security > Speed > Size** · Behaviour byte-identical to .NET 11 (`195` conformance 1 +
 > `258` conformance 2 + `997` differential samples at `-O0`/`-O2` across 5 CI platforms).
-> - **Order:** `M0–M7 done` -> **M8 dotnet fork (in progress)** -> **M9 TechEmpower via fork**.
+> - **Order:** `M0–M9 done`.
 
 <a id="standing-goal-better-than-net-in-every-area-always"></a>
 
@@ -19,8 +19,8 @@
 | M5 Binary pkgs & IL input | done | `csharpc app.dll` / `--via-il` pass full suite; `-g` PDBs, `calli`, RID assets; `#168` diagnostic boundaries |
 | <a id="m6--bootstrapping"></a>M6 Bootstrapping | done | Hosts Roslyn (`IlRoslynHostApp`); self-compiles at `-O0` (`4:25 / 11.64 GB`) and `-O2` (`14:49 / 11.80 GB`, `3.09x` speedup); nightly native suite green |
 | M7 TechEmpower (CLI) | done | Signed off 2026-12-16 on `main` `5f9b4bb4` (run `49681026139`, 14/14 jobs green): **212 better, 224 ties, 20 worse** of 456 vs NativeAOT (**95.6 %**), `0` errors across `37/37` levels |
-| M8 The dotnet fork | in progress | Active milestone: place csharpc behind `dotnet publish -p:PublishAot=true`; `Csharpc.PublishAot.targets` (`#921`), cross-platform `NativeLib`/`CustomNativeMain` (`#922`), CI `PublishAot` + TechEmpower smoke (`#927`), `tools/m8-aot-suite/` (`#928`, `#967`: `32/32` non-mobile `src/tests/nativeaot/`), and zero-ILCompiler `tools/dotnet-fork/` SDK + `Csharpc.NativeAot.targets` (`58/58` checks) |
-| M9 Finish line | next | Repeat M7 TechEmpower win through `dotnet publish -p:PublishAot=true` on the M8 fork |
+| M8 The dotnet fork | done | Zero-ILCompiler fork SDK (`tools/dotnet-fork/`, `58/58` checks) passing 100 % of `dotnet/sdk` `PublishAot` (`34/34`, `#965`), `dotnet/runtime` `src/tests/nativeaot/` (`32/32`, `#967`), and `src/libraries/**/TrimmingTests` (`59/59`, `#970`) |
+| M9 Finish line | done | Signed off 2026-12-18 (run `50214550289`, 14/14 jobs green, zero-ILCompiler fork SDK `dotnet publish -p:PublishAot=true`, `#974`): **188 better, 234 ties, 34 worse** of 456 vs NativeAOT (**92.5 %**), `0` errors across `37/37` levels, smaller binary (`16,968,232 vs 16,969,400` B) & image (`32.46 vs 32.47 MiB`) |
 
 ## Capability matrix
 
@@ -103,10 +103,24 @@ levels (**456 metrics**), verified byte-identically via `tfb_verify.py` (`pg_sta
 
 ### M9 — The finish line: TechEmpower through the fork
 
-**Status:** next.
+**Status:** done (signed off 2026-12-18, run `50214550289`, 14/14 jobs green, `#974`). Builds TechEmpower's
+unmodified ASP.NET Core `Platform` and `interim` entries via ordinary `dotnet publish -p:PublishAot=true`
+on the M8 zero-ILCompiler fork SDK (`tools/dotnet-fork/build-sdk.sh`, verified `zero_ilcompiler: true` with
+zero `*ilcompiler*`/`*nativeaot*` entries in `obj/project.assets.json`), using the exact same NativeAOT
+MSBuild properties (`OptimizationPreference=Speed`, `GarbageCollectionAdaptationMode=0`,
+`DatabaseProvider=Npgsql`).
 
-- **Goal:** Build TechEmpower's unmodified ASP.NET Core entries via ordinary `dotnet publish -p:PublishAot=true`
-  on the M8 fork and beat NativeAOT in TechEmpower's benchmark environment.
+- **Signed-off M9 run (`2026-12-18`, run `50214550289`, 14/14 jobs green, `.NET 11.0.101`):**
+  **188 better, 234 ties, 34 worse** of 456 metrics vs NativeAOT (**92.5 %** beating/tying), **0** errors
+  across **37/37** load levels, byte-identical TechEmpower verification across all 7 test types, `1.2×–5.7×`
+  lower run peak RSS (up to `7.9×` per level), and **0** runtime RSS regressions.
+- **Categories (better / tie / worse):** `Plaintext` 14/35/0, `JSON` 25/48/0, `Data updates` 20/41/0,
+  `Single query` 36/32/5, `Multiple queries` 21/36/4, `Fortunes` 35/24/14, `Cached queries` 35/17/9.
+- **Deployment (2 better, 1 tie, 2 worse):** Executable `16,968,232 vs 16,969,400 B` (**better**, after
+  fixing M8's +5.3 MiB size regression in `#972`/`#973`), container image `32.46 vs 32.47 MiB` (**better**),
+  start-up `641 vs 573 ms` (tie), idle RSS `39.0 vs 37.6 MiB`, build time `119 vs 33 s`.
+- **Interim app (outside M9 verdict, `zero_ilcompiler: true`):** 54 better, 55 ties, 18 worse of 127 metrics,
+  0 errors across 10/10 load levels, RPS **5 better / 5 ties / 0 worse** (`+4.1 %–+6.8 %` faster than NativeAOT).
 
 ### Credibility deliverables (cross-cutting)
 

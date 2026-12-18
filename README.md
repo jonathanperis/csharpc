@@ -146,8 +146,8 @@ flowchart LR
 |---|---|---|
 | **M0–M6** Core, framework IL, 5 targets, parity, self-host | Done | Green across 5 targets, [39 Framework IL libraries](docs/il-first/), and `-O0`/`-O2` self-hosting |
 | **M7** TechEmpower ASP.NET Core (`csharpc` CLI) | Done | Signed off `2026-12-16` on `main` (`5f9b4bb4`, run `49681026139`, 14/14 green): beats/ties NativeAOT on **95.6 %** of 456 metrics (**212 better, 224 ties, 20 worse**, `0` errors across `37/37` levels) |
-| **M8** `dotnet` fork behind `PublishAot=true` | In progress | Active milestone: `Csharpc.PublishAot.targets` (`#921`), cross-platform `NativeLib`/`CustomNativeMain` (`#922`), CI `PublishAot` + TechEmpower smoke (`#927`), and `tools/m8-aot-suite/` (`#928`) landed on `main` |
-| **M9** TechEmpower via `PublishAot=true` | Next | Beat NativeAOT on TechEmpower through the fork's `PublishAot` pipeline |
+| **M8** `dotnet` fork behind `PublishAot=true` | Done | Zero-ILCompiler `.NET 11` fork SDK (`tools/dotnet-fork/`, `58/58` checks) passing 100 % of `dotnet/sdk` `PublishAot` (`34/34`), `dotnet/runtime` `src/tests/nativeaot/` (`32/32`), and `src/libraries/**/TrimmingTests` (`59/59`) |
+| **M9** TechEmpower via `PublishAot=true` | Done | Signed off `2026-12-18` (run `50214550289`, 14/14 green, zero-ILCompiler fork SDK): beats/ties NativeAOT on **92.5 %** of 456 metrics (**188 better, 234 ties, 34 worse**, `0` errors across `37/37` levels, smaller binary & image) |
 
 - **Targets tested in CI:** Linux x86-64, Linux ARM64, macOS ARM64, Windows x64 (`x86_64-w64-windows-gnu`), and `wasm32-wasip1` (single-threaded WASI).
 - **Correctness guarantee:** Programs match `.NET` output across `-O0` and `-O2`; anything unsupported stops cleanly at compile time (`CSLLVM0001`) instead of guessing.

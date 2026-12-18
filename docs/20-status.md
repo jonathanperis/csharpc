@@ -1,6 +1,6 @@
 # 20 — Status
 
-> **At a Glance** (`2026-12-17`) · Standalone C#-to-LLVM AOT compiler and drop-in replacement for .NET
+> **At a Glance** (`2026-12-18`) · Standalone C#-to-LLVM AOT compiler and drop-in replacement for .NET
 > NativeAOT behind `PublishAot` ([00-vision.md](00-vision.md),
 > [ADR 0016](adr/0016-nativeaot-parity-and-end-state.md), [ADR 0017](adr/0017-runtime-tiers.md)).
 > - **Priorities:** **Security > Speed > Size**; byte-identical to .NET (explicit diagnostic over silent diffs).
@@ -9,7 +9,7 @@
 
 ## Milestone summary
 
-Order is fixed: **M0–M8 (done) -> M9 TechEmpower via fork (next)**.
+Order is fixed: **M0–M9 (done)**.
 
 | Milestone | Status | Snapshot |
 |---|---|---|
@@ -21,7 +21,7 @@ Order is fixed: **M0–M8 (done) -> M9 TechEmpower via fork (next)**.
 | M6 Bootstrapping | done | Self-compiles `-O0` (`4:25 / 11.64 GB`) and `-O2` (`14:49 / 11.80 GB`); nightly native suite green ([details](06-roadmap.md#m6--bootstrapping)) |
 | M7 TechEmpower (CLI) | done | Signed off 2026-12-16 on `main` `5f9b4bb4` (run `49681026139`, 14/14 jobs green): **212 better, 224 ties, 20 worse** of 456 vs NativeAOT (**95.6 %**), `0` errors across `37/37` levels ([details](06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot)) |
 | M8 The dotnet fork | done | Zero-ILCompiler fork SDK (`tools/dotnet-fork/`, `58/58` checks) passing all 3 upstream suites: `dotnet/sdk` `PublishAot` (`34/34`, `#965`), `dotnet/runtime` `src/tests/nativeaot/` (`32/32`, median `361 vs 1,716 KiB`, `#967`), and `dotnet/runtime` `src/libraries/**/TrimmingTests` NativeAOT (`59/59`, median `1,485 vs 2,455 KiB`, `#970`) ([details](06-roadmap.md#m8--csharpc-as-dotnets-aot-backend-the-fork)) |
-| M9 Finish line | next | Beat NativeAOT on TechEmpower via `dotnet publish -p:PublishAot=true` on the M8 fork |
+| M9 Finish line | done | Signed off 2026-12-18 (run `50214550289`, 14/14 jobs green, zero-ILCompiler fork SDK `dotnet publish -p:PublishAot=true`, `#974`): **188 better, 234 ties, 34 worse** of 456 vs NativeAOT (**92.5 %**), `0` errors across `37/37` levels, smaller binary & image ([details](06-roadmap.md#m9--the-finish-line-techempower-through-the-fork)) |
 
 ## Measured state
 
@@ -30,7 +30,15 @@ Order is fixed: **M0–M8 (done) -> M9 TechEmpower via fork (next)**.
   ([ADR 0026](adr/0026-shared-generics.md)) and framework-IL BCL ([ADR 0023](adr/0023-framework-il-first.md))
   are default-ON. Rolling `0.1.0-alpha.<run>` builds publish to GitHub Releases (`latest-main`), Packages, and
   GHCR; `v*` tags publish to nuget.org ([deliverables](06-roadmap.md#credibility-deliverables-cross-cutting)).
-- **TechEmpower (M7, signed off `2026-12-16` on `5f9b4bb4`, run `49681026139`, 14/14 jobs green):** **212 better,
+- **TechEmpower via M8 fork SDK (M9, signed off `2026-12-18`, run `50214550289`, 14/14 jobs green, `#974`):**
+  Both `Platform.csproj` and `TechEmpower.csproj` built via ordinary `dotnet publish -p:PublishAot=true` on
+  `tools/dotnet-fork/build-sdk.sh` (`zero_ilcompiler: true`, identical NativeAOT MSBuild properties): **188
+  better, 234 ties, 34 worse** of 456 metrics vs NativeAOT (**92.5 %** beating/tying), **0** errors across
+  **37/37** load levels, byte-identical verification across all 7 test types, `1.2×–5.7×` lower run peak RSS
+  (up to `7.9×` per level, 0 runtime RSS regressions), 0 worse on `Plaintext` (14/35/0), `JSON` (25/48/0),
+  and `Data updates` (20/41/0), and smaller executable (`16,968,232 vs 16,969,400 B`) and container image
+  (`32.46 vs 32.47 MiB`).
+- **TechEmpower (M7 CLI baseline, signed off `2026-12-16` on `5f9b4bb4`, run `49681026139`, 14/14 jobs green):** **212 better,
   224 ties, 20 worse** of 456 metrics vs NativeAOT (**95.6 %** beating/tying), **0** errors across
   **37/37** load levels, `1.1×–5.9×` lower run peak RSS (up to `9.6×` per level), and 0 worse on
   `Plaintext` (23/26/0), `JSON` (53/20/0), and `Data updates` (19/42/0). Beats NativeAOT on executable
@@ -57,6 +65,7 @@ Order is fixed: **M0–M8 (done) -> M9 TechEmpower via fork (next)**.
 - **NativeAOT parity & benchmarks:** **247/249 (99.2 %)** NativeAOT parity (`286 vs 1,338 KiB` median, `8.9 vs
   6.5 s` compile, [18-compatibility.md](18-compatibility.md)); beats .NET JIT on 20/20 and beats/ties NativeAOT
   on 16/20 x86-64 benchmarks ([benchmarks/RESULTS.md](../benchmarks/RESULTS.md); hello world ~28 KiB hardened).
-- **Next up:** M9 (TechEmpower via the zero-ILCompiler M8 fork's `PublishAot`, beating NativeAOT). See [05-testing.md#ci](05-testing.md#ci) for test gates and
-  [AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report) for workflow rules (max **5 open issues**, `--regen`
-  sample per fix, zero AI attribution).
+- **Status:** All roadmap milestones (**M0–M9**) are complete. Standing focus continues on closing open
+  engineering gaps ([06-roadmap.md#currently-open-engineering-gaps](06-roadmap.md#currently-open-engineering-gaps)).
+  See [05-testing.md#ci](05-testing.md#ci) for test gates and [AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report)
+  for workflow rules (max **5 open issues**, `--regen` sample per fix, zero AI attribution).

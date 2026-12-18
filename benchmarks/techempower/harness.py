@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""M7 harness (docs/06-roadmap.md, "M7"): TechEmpower's ASP.NET Core [Platform] entry
-(benchmarks/techempower/app) built with NativeAOT, with csharpc and on the JIT, verified with
+"""M9 harness (docs/06-roadmap.md, "M9"): TechEmpower's ASP.NET Core [Platform] entry
+(benchmarks/techempower/app) built with NativeAOT, with csharpc (via ordinary
+`dotnet publish -p:PublishAot=true` on the M8 zero-ILCompiler fork SDK) and on the JIT, verified with
 TechEmpower's own rules and loaded the way TechEmpower loads it; every metric side by side, with a
 mechanical csharpc-vs-NativeAOT verdict per metric.
 
@@ -10,13 +11,15 @@ mechanical csharpc-vs-NativeAOT verdict per metric.
 
 build: NativeAOT as the entry's aspnetcore-aot.dockerfile publishes it (PublishAot, OptimizationPreference=
 Speed, GarbageCollectionAdaptationMode=0, Npgsql); the JIT as aspnetcore.dockerfile does (framework-dependent,
-run with DOTNET_ReadyToRun=0, DOTNET_GCDynamicAdaptationMode=0, DOTNET_HillClimbing_Disable=1); csharpc from
-the same IL NativeAOT compiles (`dotnet build` with the AOT properties, then `csharpc Platform.dll`), plus a
-check of csharpc's project input (`csharpc Platform.csproj`). Records the build time, the executable size
-and, with --images, the size of a minimal runtime image per build (Microsoft's chiseled runtime-deps image for
-the native builds, chiseled aspnet for the JIT, at the SDK's runtime version), smoke-tested with one request. When csharpc can't build the app, DIR/csharpc-blockers.md ranks
-what stops it. (The entry prints an exception when its database is unreachable, so csharpc's build records
-stack traces, through all of its Npgsql and ASP.NET Core frames: docs/adr/0012-stack-traces.md.)
+run with DOTNET_ReadyToRun=0, DOTNET_GCDynamicAdaptationMode=0, DOTNET_HillClimbing_Disable=1); csharpc via
+ordinary `dotnet publish -p:PublishAot=true` on the patched zero-ILCompiler `.NET 11` fork SDK
+(`tools/dotnet-fork/build-sdk.sh`), using the exact same MSBuild properties as NativeAOT and verifying zero
+`*ilcompiler*`/`*nativeaot*` package references in `obj/project.assets.json`. Records the build time, the
+executable size and, with --images, the size of a minimal runtime image per build (Microsoft's chiseled
+runtime-deps image for the native builds, chiseled aspnet for the JIT, at the SDK's runtime version),
+smoke-tested with one request. When csharpc can't build the app, DIR/csharpc-blockers.md ranks what stops it.
+(The entry prints an exception when its database is unreachable, so csharpc's build records stack traces,
+through all of its Npgsql and ASP.NET Core frames: docs/adr/0012-stack-traces.md.)
 
 measure: one TechEmpower test type (plaintext, json, db, query, fortune, update, cached-query) or `deploy`
 (start-up to the first response, which includes the entry's 10,000-query cache fill, and idle RSS, 5 starts per round; recorded beside them, not judged: the
@@ -97,15 +100,15 @@ APPS = {
         title="TechEmpower ASP.NET Core [Platform] entry", dir=HERE / "app", project="Platform.csproj", binary="Platform",
         tests=list(TESTS), msbuild=["-p:DatabaseProvider=Npgsql"],
         aot=["-p:OptimizationPreference=Speed", "-p:GarbageCollectionAdaptationMode=0"],
-        settings="appsettings.postgresql.json", database=True, csharpc_input="il", counted=True,
+        settings="appsettings.postgresql.json", database=True, csharpc_input="fork", counted=True,
         urls=lambda port: {"URLS": f"http://+:{port}"},
         # csharpc builds the entry: a csharpc build failure fails the run (its blockers are the report's
         # csharpc-blockers.md).
         csharpc_may_fail=False),
     "interim": dict(
-        title="Interim plaintext/JSON middleware app (not a TechEmpower entry, not counted for M7)", dir=HERE / "interim",
+        title="Interim plaintext/JSON middleware app (not a TechEmpower entry, not counted for M9)", dir=HERE / "interim",
         project="TechEmpower.csproj", binary="TechEmpower", tests=["plaintext", "json"], msbuild=[], aot=[], settings=None,
-        database=False, csharpc_input="project", counted=False,
+        database=False, csharpc_input="fork", counted=False,
         urls=lambda port: {"ASPNETCORE_URLS": f"http://127.0.0.1:{port}"}, csharpc_may_fail=False),
 }
 
@@ -213,20 +216,20 @@ def build(args):
     shutil.rmtree(work, ignore_errors=True)
     only = args.only.split(",")
     profile = args.profile or os.environ.get("PROFILE") == "1"
-    csharpc_flags = os.environ.get("CSHARPC_FLAGS", "-O2").split()
+    raw_csharpc_flags = os.environ.get("CSHARPC_FLAGS", "").strip()
+    csharpc_flags = raw_csharpc_flags.split() if raw_csharpc_flags and raw_csharpc_flags != "-O2" else []
     env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
     aot_props = ["-p:PublishAot=true"] + app["msbuild"] + app["aot"] + (["-p:StripSymbols=false"] if profile else [])
     if profile:
-        csharpc_flags.append("--no-strip")
         env["CSHARPC_RUNTIME_CFLAGS"] = "-DCSRT_ALLOC_PROFILE"
     result = {"app": args.app, "env": environment(), "builds": {}, "profile": profile}
 
-    def sources(build, props):
+    def sources(build, props, dotnet_cmd=DOTNET, build_env=None):
         """A copy of the app per build (no obj/ shared between the timed builds), restored outside the timed
         build: build time is the compiler's, not NuGet's."""
         dst = work / f"src-{build}"
         shutil.copytree(app["dir"], dst, ignore=shutil.ignore_patterns("bin", "obj"))
-        run([DOTNET, "restore", dst / app["project"]] + props, out / "restore.log", env=env)
+        run([dotnet_cmd, "restore", dst / app["project"]] + props, out / f"restore-{build}.log", env=build_env or env)
         return dst / app["project"]
 
     def finish(build, ok, seconds, binary, status, extra=None):
@@ -257,7 +260,7 @@ def build(args):
         if rc:
             log(tail(out / "jit.build.log"))
     if "csharpc" in only:
-        build_csharpc(app, sources("csharpc", aot_props), out, work, aot_props, csharpc_flags, env, finish)
+        build_csharpc(app, sources, out, work, aot_props, csharpc_flags, env, finish)
 
     if args.images:
         build_images(app, out, result)
@@ -265,38 +268,63 @@ def build(args):
     shutil.rmtree(work, ignore_errors=True)
 
 
-def build_csharpc(app, project, out, work, aot_props, flags, env, finish):
+def build_csharpc(app, sources, out, work, aot_props, extra_flags, env, finish):
     sys.path.insert(0, str(HERE))
     import blockers
-    log("== csharpc compiler build")
-    rc, _ = run([DOTNET, "build", ROOT / "src/Csharpc", "-c", "Release", "-v", "quiet", "-nologo"], out / "csharpc-compiler.build.log", env=env)
+    log("== csharpc M8 zero-ILCompiler fork SDK build")
+    fork_sdk = work / "fork-sdk"
+    rc, _ = run(["bash", ROOT / "tools/dotnet-fork/build-sdk.sh", "--out", fork_sdk],
+                out / "csharpc-fork-sdk.build.log", env=env)
     if rc:
-        log(tail(out / "csharpc-compiler.build.log"))
-        finish("csharpc", False, 0, None, "the compiler doesn't build")
+        log(tail(out / "csharpc-fork-sdk.build.log"))
+        finish("csharpc", False, 0, None, "the fork SDK doesn't build")
         return
-    csharpc = [DOTNET, ROOT / "src/Csharpc/bin/Release/net11.0/csharpc.dll"]
-    # Warms csharpc's caches (the C runtime and the corelib, built once per flags in ~/.cache/csharpc), as
-    # NativeAOT's are restored before its timed build: build time is the program's compilation.
-    (work / "warm").mkdir(parents=True, exist_ok=True)
-    (work / "warm" / "hello.cs").write_text('System.Console.WriteLine("hello");\n')
-    run(csharpc + [work / "warm" / "hello.cs"] + flags + ["-o", work / "warm" / "hello"], out / "csharpc-warmup.log", env=env)
 
+    fork_dotnet = fork_sdk / "dotnet"
+    fork_env = dict(env, DOTNET_ROOT=str(fork_sdk), PATH=f"{fork_sdk}:{env.get('PATH', '')}")
+    extra_props = [f"-p:CsharpcArgs={' '.join(extra_flags)}"] if extra_flags else []
+    pub_props = aot_props + extra_props
+
+    # Warm csharpc's runtime and corelib caches (~/.cache/csharpc) outside the timed build using the
+    # same PublishAot MSBuild properties as the measured publish (matching NativeAOT's pre-restore).
+    warm_dir = work / "warm"
+    warm_dir.mkdir(parents=True, exist_ok=True)
+    (warm_dir / "Warm.csproj").write_text(
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+        "  <PropertyGroup>\n"
+        "    <OutputType>Exe</OutputType>\n"
+        "    <TargetFramework>net11.0</TargetFramework>\n"
+        "    <PublishAot>true</PublishAot>\n"
+        "  </PropertyGroup>\n"
+        "</Project>\n"
+    )
+    (warm_dir / "Program.cs").write_text('System.Console.WriteLine("hello");\n')
+    warm_props = [p for p in pub_props if not p.startswith("-p:DatabaseProvider=")]
+    run([fork_dotnet, "publish", warm_dir / "Warm.csproj", "-c", "Release", "-o", warm_dir / "out"] + warm_props,
+        out / "csharpc-warmup.log", env=fork_env)
+
+    # Restore with the fork SDK outside the timed build, then time ordinary `dotnet publish -p:PublishAot=true`.
+    project = sources("csharpc", pub_props, dotnet_cmd=fork_dotnet, build_env=fork_env)
     log_path = out / "csharpc.build.log"
     binary = out / "csharpc" / app["binary"]
-    if app["csharpc_input"] == "il":
-        # NativeAOT's pipeline: csc builds the IL with the AOT properties (configuration binding and JSON
-        # source generators, trimming feature switches), then the AOT compiler compiles it; csharpc does
-        # the second step, with the shared frameworks Platform.runtimeconfig.json lists (as `dotnet Platform.dll`
-        # would load them). -v: the framework assemblies taken from IL and each phase's time and memory.
-        rc, s1 = run([DOTNET, "build", project, "-c", "Release", "-o", work / "il"] + aot_props, log_path, env=env)
-        s2 = 0
-        if rc == 0:
-            rc, s2 = run(csharpc + [work / "il" / (app["binary"] + ".dll")] + flags
-                         + ["-v", "-o", binary], log_path, env=env)
-        seconds = s1 + s2
-    else:
-        rc, seconds = run(csharpc + [project, "-c", "Release"] + flags + ["-v", "-o", binary], log_path, env=env)
-    extra = {"input": "IL (dotnet build, then csharpc Platform.dll)" if app["csharpc_input"] == "il" else "project (csharpc TechEmpower.csproj)"}
+    log("== csharpc fork SDK publish")
+    rc, seconds = run([fork_dotnet, "publish", project, "-c", "Release", "-o", out / "csharpc"] + pub_props,
+                      log_path, env=fork_env)
+
+    zero_ilcompiler = False
+    assets_file = project.parent / "obj" / "project.assets.json"
+    if assets_file.exists():
+        assets_text = assets_file.read_text(errors="replace").lower()
+        zero_ilcompiler = ("ilcompiler" not in assets_text) and ("nativeaot" not in assets_text)
+    if rc == 0 and not zero_ilcompiler:
+        rc = 1
+        with open(log_path, "a") as lf:
+            lf.write("\nERROR: obj/project.assets.json missing or referenced Microsoft ILCompiler/NativeAOT packages\n")
+
+    extra = {
+        "input": "dotnet publish -p:PublishAot=true (M8 zero-ILCompiler fork SDK)",
+        "zero_ilcompiler": zero_ilcompiler,
+    }
     if rc == 0:
         status = f"built in {seconds:.0f} s"
     else:
@@ -307,14 +335,6 @@ def build_csharpc(app, project, out, work, aot_props, flags, env, finish):
         status = f"does not compile yet ({ranked['methods']} methods fail, {len(ranked['items'])} items)" if ranked["items"] \
             else "does not compile yet (" + (ranked["other"][0][-160:] if ranked["other"] else "see csharpc.build.log") + ")"
         log(blockers.markdown(ranked)[:4000])
-    if app["csharpc_input"] == "il":
-        # csharpc's drop-in input, the project itself, reported alongside (it isn't what's measured).
-        plog = out / "csharpc-project.build.log"
-        prc, ps = run(csharpc + [project, "-c", "Release"] + aot_props + flags + ["-o", work / "project" / app["binary"]], plog, env=env)
-        pranked = blockers.rank(open(plog, errors="replace").read())
-        extra["project_input"] = {"ok": prc == 0, "seconds": round(ps, 1), "blockers": None if prc == 0 else pranked}
-        if prc:
-            (out / "csharpc-project-blockers.md").write_text(blockers.markdown(pranked) + "\n")
     finish("csharpc", rc == 0, seconds, binary, status, extra)
 
 
@@ -1067,7 +1087,7 @@ def markdown_app(app, data):
                  f".NET {env.get('dotnet', '')} · csharpc {env.get('commit', '')} · TechEmpower {TFB_COMMIT[:10]} · "
                  f"{data['rounds']} rounds, wrk {data['duration']} s per level")
     lines.append("")
-    head = "M7 finish line" if data["counted_for_m7"] else "Interim app (not counted for M7)"
+    head = "M9 finish line" if data["counted_for_m7"] else "Interim app (not counted for M9)"
     lines.append(f"**{head}: {s['better']} of {s['metrics']} metrics beat NativeAOT** ({s['tie']} ties, {s['worse']} worse, "
                  f"{s['no_result']} without a csharpc result; csharpc error-free at {s['zero_error_levels']} of {s['levels']} load levels)")
     lines.append("")
