@@ -76,7 +76,7 @@ reduced_platforms() {
 is_docs_path() {
   case "$1" in
     # pages.yml builds and deploys the docs site (docs/): it never runs the compiler.
-    docs|docs/*|*.md|LICENSE|LICENSE.txt|COPYING|NOTICE|AUTHORS|.github/workflows/pages.yml) return 0 ;;
+    docs|docs/*|*.md|LICENSE|LICENSE-MIT|LICENSE-APACHE|LICENSE.txt|COPYING|NOTICE|AUTHORS|.github/workflows/pages.yml) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -772,6 +772,8 @@ cmd_self_check() {
   is_docs_path "README.md" || fail=1
   is_docs_path "docs/adr/0001-roslyn-as-frontend.md" || fail=1
   is_docs_path "LICENSE" || fail=1
+  is_docs_path "LICENSE-MIT" || fail=1
+  is_docs_path "LICENSE-APACHE" || fail=1
   is_docs_path "src/Csharpc/Driver/Program.cs" && fail=1
   is_docs_path ".github/workflows/ci.yml" && fail=1
   is_docs_path ".github/workflows/pages.yml" || fail=1
