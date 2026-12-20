@@ -58,9 +58,9 @@ cat > "$STAGE/csharpc.nuspec" <<EOF
     <authors>csharpc contributors</authors>
     <description>csharpc: a C# compiler front-end for LLVM (Roslyn -&gt; LLVM IR -&gt; native). RID-specific NativeAOT tool; install with dotnet tool install -g csharpc.</description>
     <projectUrl>https://github.com/jonathanperis/csharpc</projectUrl>
-    <license type="expression">MIT</license>
+    <license type="expression">MIT OR Apache-2.0</license>
     <!-- nuget.org still requires licenseUrl when a license expression is set (legacy clients). -->
-    <licenseUrl>https://licenses.nuget.org/MIT</licenseUrl>
+    <licenseUrl>https://licenses.nuget.org/MIT%20OR%20Apache-2.0</licenseUrl>
     <repository type="git" url="https://github.com/jonathanperis/csharpc" />
     <packageTypes>
       <packageType name="DotnetTool" />

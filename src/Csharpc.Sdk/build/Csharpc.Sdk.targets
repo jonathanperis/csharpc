@@ -45,7 +45,7 @@
     <_CsharpcIsExe Condition="'$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe'">true</_CsharpcIsExe>
     <!-- NativeAOT's NativeLib (Shared | Static; a library project defaults to Shared, as under PublishAot): csharpc reads it from
          the project and builds a native library entered through [UnmanagedCallersOnly(EntryPoint)] exports, named as NativeAOT
-         names it (lib<name>.so / .a). ExportsFile and the UnmanagedEntryPointsAssembly items are read from the project too. -->
+         names it (lib<name>.so / .dylib / <name>.dll, or .a / .lib). ExportsFile and the UnmanagedEntryPointsAssembly items are read from the project too. -->
     <_CsharpcNativeLib>$(NativeLib)</_CsharpcNativeLib>
     <_CsharpcNativeLib Condition="'$(_CsharpcNativeLib)' == '' and '$(_CsharpcIsExe)' != 'true'">Shared</_CsharpcNativeLib>
     <_CsharpcTargetsWindows Condition="('$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('win-'))) or ('$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT')">true</_CsharpcTargetsWindows>
