@@ -32,7 +32,7 @@ dotnet publish -c Release -r linux-x64 -p:PublishAot=true \
 tools/dotnet-fork/build-sdk.sh --out /tmp/dotnet-csharpc-sdk
 /tmp/dotnet-csharpc-sdk/dotnet publish -c Release -r linux-x64 -p:PublishAot=true
 
-# 5. Local NuGet packaging (RID NativeAOT tools publish via .github/workflows/release.yml)
+# 5. NuGet packaging (CLI RID NativeAOT tools + Csharpc.Sdk publish to nuget.org via .github/workflows/release.yml)
 dotnet pack src/Csharpc.Sdk -o artifacts/packages && dotnet pack src/Csharpc -o artifacts/packages
 dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 ```
@@ -53,7 +53,7 @@ dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 
 | NativeAOT Property / Item | Meaning |
 |---|---|
-| `NativeLib` | `Shared` \| `Static` (libraries default to `Shared` under `PublishCsharpc=true`, [04-runtime.md](04-runtime.md#native-hosting)) |
+| `NativeLib` | `Shared` (`.so`/`.dylib`/`.dll`) \| `Static` (`.a`/`.lib`); libraries default to `Shared` under `PublishCsharpc=true` ([04-runtime.md](04-runtime.md#native-hosting)) |
 | `PublishAot` | `false` disables AOT defaults (leaves reflection JSON on); omitted/`true` applies AOT defaults |
 | `InvariantGlobalization`, `PredefinedCulturesOnly` | Globalization-invariant mode and culture restriction |
 | `JsonSerializerIsReflectionEnabledByDefault` | Enable or disable reflection-based `System.Text.Json` serialization |

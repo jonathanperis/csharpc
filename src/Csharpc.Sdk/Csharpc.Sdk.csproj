@@ -10,7 +10,7 @@
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <PackageId>Csharpc.Sdk</PackageId>
-    <Version>0.1.0-alpha</Version>
+    <Version>0.2.0-alpha</Version>
     <Description>Build .NET projects to native executables with csharpc, a C# front-end for LLVM.</Description>
     <Authors>csharpc contributors</Authors>
     <PackageProjectUrl>https://github.com/jonathanperis/csharpc</PackageProjectUrl>
@@ -24,19 +24,28 @@
     <NoWarn>$(NoWarn);NU5100;NU5128</NoWarn>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_CsharpcPackCompiler</TargetsForTfmSpecificContentInPackage>
+    <CsharpcSdkReadyToRun Condition="'$(CsharpcSdkReadyToRun)' == ''">false</CsharpcSdkReadyToRun>
     <_CsharpcPublishDir>$(BaseIntermediateOutputPath)compiler/</_CsharpcPublishDir>
   </PropertyGroup>
 
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="\" />
     <None Include="build/**" Pack="true" PackagePath="build/" />
+    <None Include="../../LICENSE;../../LICENSE-MIT;../../LICENSE-APACHE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="licenses/" />
+    <None Include="../../licenses/roslyn-LICENSE.TXT;../../licenses/dotnet-runtime-LICENSE.TXT;../../licenses/dotnet-runtime-THIRD-PARTY-NOTICES.TXT" Pack="true" PackagePath="licenses/" />
   </ItemGroup>
 
   <Target Name="_CsharpcPackCompiler">
+    <PropertyGroup>
+      <_CsharpcPackVersion>$(PackageVersion)</_CsharpcPackVersion>
+      <_CsharpcPackVersion Condition="'$(_CsharpcPackVersion)' == ''">$(Version)</_CsharpcPackVersion>
+      <_CsharpcSkipR2rPublish Condition="'$(CsharpcSdkReadyToRun)' != 'true'">true</_CsharpcSkipR2rPublish>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_CsharpcPublishDir)" />
     <MSBuild Projects="../Csharpc/Csharpc.csproj" Targets="Publish"
-             Properties="Configuration=Release;PublishDir=$([System.IO.Path]::GetFullPath('$(_CsharpcPublishDir)'));UseAppHost=false" />
+             Properties="Configuration=Release;PublishDir=$([System.IO.Path]::GetFullPath('$(_CsharpcPublishDir)'));UseAppHost=false;CsharpcSkipReadyToRunOnPublish=$(_CsharpcSkipR2rPublish);Version=$(_CsharpcPackVersion)" />
     <ItemGroup>
-      <_CsharpcCompilerFiles Include="$(_CsharpcPublishDir)**/*" />
+      <_CsharpcCompilerFiles Include="$(_CsharpcPublishDir)**/*" Exclude="$(_CsharpcPublishDir)**/*.pdb" />
       <TfmSpecificPackageFile Include="@(_CsharpcCompilerFiles)" PackagePath="tools/csharpc/%(RecursiveDir)%(Filename)%(Extension)" />
     </ItemGroup>
   </Target>

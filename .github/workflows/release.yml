@@ -1,7 +1,7 @@
 name: Release
 
-# Builds NativeAOT platform bundles + RID-specific tool packages, smoke-tests them, then
-# publishes a GitHub Release, GitHub Packages, and (when configured) nuget.org.
+# Builds NativeAOT platform bundles, RID-specific tool packages, and Csharpc.Sdk, smoke-tests
+# them, then publishes a GitHub Release, GitHub Packages, and (when configured) nuget.org.
 #
 # nuget.org Trusted Publishing: NuGet/login + push live in THIS file (release.yml). The OIDC
 # job_workflow_ref claim is the workflow that REQUESTS the token — a reusable workflow called
@@ -23,9 +23,10 @@ name: Release
 #   - Push of v* tags: named release, GitHub Packages, GHCR and nuget.org (the only channel that
 #     publishes there; its packages can't be deleted). The tagged commit must be on main and
 #     already have a green full-gate CI run, or the release fails without publishing.
-#   - pull_request touching the packaging (release.yml, tools/pack-release.sh, tools/smoke-release.sh,
-#     the csproj, the driver, SharedFramework.cs, upstream-types/): build+smoke of linux-x64 only;
-#     should_publish is always false, so nothing is released, pushed or attested.
+#   - pull_request touching the packaging (release.yml, tools/pack-*.sh, tools/smoke-*.sh,
+#     the csprojs, Csharpc.Sdk, the driver, SharedFramework.cs, upstream-types/): build+smoke of
+#     linux-x64 and Csharpc.Sdk only; should_publish is always false, so nothing is released,
+#     pushed or attested.
 #   - workflow_dispatch: dry-run by default (build+smoke only; never creates a Release/tag). With
 #     dry_run=false it needs the same green gate, a new version, and never pushes to nuget.org.
 # To exercise release.yml without publishing: workflow_dispatch with dry_run=true (default).
@@ -45,8 +46,12 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "tools/pack-release.sh"
+      - "tools/pack-tool-pointer.sh"
       - "tools/smoke-release.sh"
+      - "tools/pack-sdk.sh"
+      - "tools/smoke-sdk.sh"
       - "src/Csharpc/Csharpc.csproj"
+      - "src/Csharpc.Sdk/**"
       - "src/Csharpc/Driver/**"
       - "src/Csharpc/Frontend/SharedFramework.cs"
       - "src/Csharpc/upstream-types/**"
@@ -230,7 +235,8 @@ jobs:
           fi
 
           # Hard stop: test/dryrun versions never publish (no public Release/tag/Packages/GHCR).
-          if [[ $version == *test* || $version == *dryrun* || $release_tag == *dryrun* || $release_tag == *test* ]]; then
+          # Match whole tokens so `latest-main` (which contains `test` inside `latest`) is allowed.
+          if [[ $version =~ (^|[^a-zA-Z])(test|dryrun)([^a-zA-Z]|$) || $release_tag =~ (^|[^a-zA-Z])(test|dryrun)([^a-zA-Z]|$) ]]; then
             if [[ $should_publish == true ]]; then
               echo "refusing publish for test/dry-run version='$version' tag='$release_tag' (build+smoke only)"
             fi
@@ -453,10 +459,99 @@ jobs:
           echo "using $archive"
           tools/smoke-release.sh "$archive" "$PWD"
 
+  build-sdk:
+    name: build (Csharpc.Sdk)
+    needs: setup
+    if: needs.setup.outputs.should_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.setup.outputs.sha }}
+
+      - name: Install .NET 11 SDK
+        run: |
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+          bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+          echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
+          echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
+
+      - name: Pack Csharpc.Sdk package
+        run: |
+          chmod +x tools/pack-sdk.sh
+          tools/pack-sdk.sh '${{ needs.setup.outputs.version }}' "$PWD/artifacts/sdk"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-package
+          path: artifacts/sdk/Csharpc.Sdk.*.nupkg
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke-sdk:
+    name: smoke (Csharpc.Sdk)
+    needs: [setup, build-sdk]
+    if: ${{ !cancelled() && needs.setup.outputs.should_run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.setup.outputs.sha }}
+          sparse-checkout: |
+            tools/smoke-sdk.sh
+          sparse-checkout-cone-mode: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-package
+          path: sdk
+
+      - name: Install LLVM 18, clang and lld (Linux)
+        run: |
+          for attempt in 1 2 3; do
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources \
+              /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources \
+              /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+            for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+              [ -f "$f" ] || continue
+              case "${f##*/}" in ubuntu.list|ubuntu.sources|ubuntu-esm*.list|ubuntu-esm*.sources) continue ;; esac
+              if sudo grep -qi 'packages\.microsoft\.com' "$f"; then sudo rm -f "$f"; fi
+            done
+            if [ -f /etc/apt/sources.list ] && sudo grep -qi 'packages\.microsoft\.com' /etc/apt/sources.list; then
+              sudo sed -i '/packages\.microsoft\.com/Id' /etc/apt/sources.list
+            fi
+            if sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y llvm-18 clang-18 libllvm18 lld-18; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 5
+          done
+          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+
+      - name: Install .NET 11 SDK
+        run: |
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+          bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+          echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
+          echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
+
+      - name: Smoke-test Csharpc.Sdk package
+        run: |
+          chmod +x tools/smoke-sdk.sh
+          tools/smoke-sdk.sh "sdk/Csharpc.Sdk.${{ needs.setup.outputs.version }}.nupkg"
+
   publish:
     name: publish
-    needs: [setup, smoke]
-    if: needs.setup.outputs.should_publish == 'true' && needs.smoke.result == 'success'
+    needs: [setup, smoke, smoke-sdk]
+    if: needs.setup.outputs.should_publish == 'true' && needs.smoke.result == 'success' && needs.smoke-sdk.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -478,6 +573,11 @@ jobs:
           path: bundles
           pattern: bundle-*
           merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-package
+          path: sdk
 
       - name: Install .NET 11 SDK
         run: |
@@ -505,8 +605,11 @@ jobs:
           chmod +x tools/pack-tool-pointer.sh
           tools/pack-tool-pointer.sh "$VERSION" "$PWD/nupkg"
           cp nupkg/csharpc."$VERSION".nupkg release-assets/
+          test -f "sdk/Csharpc.Sdk.${VERSION}.nupkg" || { echo "missing sdk/Csharpc.Sdk.${VERSION}.nupkg"; ls -la sdk || true; exit 1; }
+          cp "sdk/Csharpc.Sdk.${VERSION}.nupkg" nupkg/
+          cp "sdk/Csharpc.Sdk.${VERSION}.nupkg" release-assets/
           cd release-assets
-          sha256sum csharpc-*.tar.gz csharpc-*.zip csharpc."$VERSION".nupkg > SHA256SUMS 2>/dev/null \
+          sha256sum csharpc-*.tar.gz csharpc-*.zip csharpc."$VERSION".nupkg Csharpc.Sdk."$VERSION".nupkg > SHA256SUMS 2>/dev/null \
             || sha256sum csharpc-*.tar.gz csharpc-*.zip > SHA256SUMS
           cat SHA256SUMS
           ls -lh
@@ -545,6 +648,7 @@ jobs:
             release-assets/SHA256SUMS
             release-assets/*.sizes.txt
             release-assets/csharpc.*.nupkg
+            release-assets/Csharpc.Sdk.*.nupkg
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -561,6 +665,10 @@ jobs:
               --skip-duplicate
           done
           dotnet nuget push nupkg/csharpc."${{ needs.setup.outputs.version }}".nupkg \
+            --source "https://nuget.pkg.github.com/jonathanperis/index.json" \
+            --api-key "${{ secrets.GITHUB_TOKEN }}" \
+            --skip-duplicate
+          dotnet nuget push nupkg/Csharpc.Sdk."${{ needs.setup.outputs.version }}".nupkg \
             --source "https://nuget.pkg.github.com/jonathanperis/index.json" \
             --api-key "${{ secrets.GITHUB_TOKEN }}" \
             --skip-duplicate
@@ -621,6 +729,8 @@ jobs:
           done
           dotnet nuget push nupkg/csharpc."${{ needs.setup.outputs.version }}".nupkg \
             --api-key "$KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          dotnet nuget push nupkg/Csharpc.Sdk."${{ needs.setup.outputs.version }}".nupkg \
+            --api-key "$KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
 
       - name: nuget.org skipped (not a v* tag, or NUGET_USER unset)
         if: needs.setup.outputs.publish_nuget_org != 'true'
@@ -653,7 +763,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ $KEEP =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::'$KEEP' is not a SemVer version"; exit 1; }
-          for id in csharpc csharpc.linux-x64 csharpc.linux-arm64 csharpc.osx-arm64 csharpc.win-x64; do
+          for id in csharpc csharpc.linux-x64 csharpc.linux-arm64 csharpc.osx-arm64 csharpc.win-x64 csharpc.sdk; do
             versions="$(curl -fsSL "https://api.nuget.org/v3-flatcontainer/${id}/index.json" | jq -r '.versions[]' || true)"
             for v in $versions; do
               [[ ${v,,} == "${KEEP,,}" ]] && { echo "keep $id $v"; continue; }
