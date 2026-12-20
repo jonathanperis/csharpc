@@ -122,6 +122,33 @@ else
   fail=$((fail+1))
 fi
 
+# 6. Threaded program links cleanly with GNU ld.bfd across parallel-codegen and parallel-opt partitions (#978).
+if [[ "$(uname -s)" == Linux ]] && command -v ld.bfd >/dev/null 2>&1; then
+  cat > "$WORK/t978.cs" <<'CS'
+using System.Threading;
+class P {
+    static int n;
+    static void Main() {
+        var t = new Thread(() => Interlocked.Increment(ref n));
+        t.Start();
+        t.Join();
+        System.Console.WriteLine(n);
+    }
+}
+CS
+  if env XDG_CACHE_HOME="$WORK/cache6" CSHARPC_LD=bfd CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" "$WORK/t978.cs" -O2 -o "$WORK/t978_cg" > "$WORK/log" 2>&1 \
+     && [[ "$("$WORK/t978_cg")" == "1" ]] \
+     && env XDG_CACHE_HOME="$WORK/cache6" CSHARPC_LD=bfd CSHARPC_OPT_UNITS=4 CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" "$WORK/t978.cs" -O2 -o "$WORK/t978_opt" > "$WORK/log" 2>&1 \
+     && [[ "$("$WORK/t978_opt")" == "1" ]]; then
+    echo "PASS threaded program links with GNU ld.bfd (ParallelCodegen and ParallelOptimize)"
+    pass=$((pass+1))
+  else
+    echo "FAIL threaded program failed to link or run with GNU ld.bfd"
+    sed 's/^/     /' "$WORK/log" | head
+    fail=$((fail+1))
+  fi
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

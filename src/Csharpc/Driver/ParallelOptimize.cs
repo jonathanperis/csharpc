@@ -957,14 +957,21 @@ public static class ParallelOptimize
     }
 
     /// <summary>
-    /// Declarations nothing uses: a thread_local one would still be written as an ordinary undefined
-    /// symbol (ParallelCodegen.DropUnusedDeclarations), and an internal one is invalid.
+    /// Declarations nothing uses are deleted, and remaining hidden thread_local declarations are
+    /// switched to default visibility so ELFAsmPrinter does not emit a bare .hidden directive when
+    /// backend lowering leaves zero relocations to a thread_local global (#978). Non-TLS declarations
+    /// keep hidden visibility for direct non-PLT/non-GOT codegen.
     /// </summary>
     private static void DropUnusedDeclarations(LLVMModuleRef m)
     {
         List<LLVMValueRef> unused = [];
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
-            if (LLVMIsDeclaration(g) != 0 && !IsLlvmGlobal(g) && LLVMGetFirstUse(g) == 0) unused.Add(g);
+        {
+            if (LLVMIsDeclaration(g) == 0 || IsLlvmGlobal(g)) continue;
+            if (LLVMGetFirstUse(g) == 0) unused.Add(g);
+            else if (LLVMIsThreadLocal(g) != 0 && LLVMGetVisibility(g) == HiddenVisibility)
+                LLVMSetVisibility(g, DefaultVisibility);
+        }
         foreach (var g in unused) LLVMDeleteGlobal(g);
         List<LLVMValueRef> fns = [];
         for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
