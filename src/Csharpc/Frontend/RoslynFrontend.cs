@@ -229,10 +229,11 @@ public static class RoslynFrontend
         {
             if (built.TryGetValue(project.ProjectPath, out var existing)) return existing;
             List<MetadataReference> references = [.. frameworkRefs, .. settings.IlReferences, .. facadeRefs];
-            // Roslyn's per-project compilation mirrors MSBuild's transitive ProjectReference closure (dependencies first, deduplicated).
+            // Roslyn's per-project compilation mirrors MSBuild's transitive ProjectReference closure (dependencies first, deduplicated),
+            // unless DisableTransitiveProjectReferences restricts the project to its direct references.
             List<ProjectUnit> transitive = [];
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            void Collect(ProjectUnit current)
+            void Collect(ProjectUnit current, bool recurse)
             {
                 if (!visiting.Add(current.ProjectPath))
                     throw new Csharpc.CodeGen.CompileError("CSLLVM0004", $"cyclic ProjectReference involving '{current.ProjectPath}'", null);
@@ -243,13 +244,13 @@ public static class RoslynFrontend
                             throw new Csharpc.CodeGen.CompileError("CSLLVM0004", $"cyclic ProjectReference involving '{reference}'", null);
                         if (seen.Add(reference))
                         {
-                            Collect(dep);
+                            if (recurse) Collect(dep, recurse: true);
                             transitive.Add(dep);
                         }
                     }
                 visiting.Remove(current.ProjectPath);
             }
-            Collect(project);
+            Collect(project, recurse: !project.DisableTransitiveProjectReferences);
             foreach (var dep in transitive)
             {
                 var depBuild = Build(dep);
@@ -575,6 +576,8 @@ public sealed record ProjectUnit
     public string? GlobalUsings { get; init; }
     /// <summary>Full paths of the referenced projects.</summary>
     public IReadOnlyList<string> References { get; init; } = [];
+    /// <summary>True when MSBuild's DisableTransitiveProjectReferences restricts this project to direct references.</summary>
+    public bool DisableTransitiveProjectReferences { get; init; }
     /// <summary>See FrontendSettings.Generators.</summary>
     public GeneratorInputs? Generators { get; init; }
 }

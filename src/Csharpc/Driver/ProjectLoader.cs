@@ -62,6 +62,7 @@ public sealed record ProjectInfo
     public string? ExportsFile { get; init; }
     /// <summary>CustomNativeMain=true: --splitinit.</summary>
     public bool CustomNativeMain { get; init; }
+    public bool DisableTransitiveProjectReferences { get; init; }
     public List<string> UnmanagedEntryPointsAssemblies { get; } = [];
     /// <summary>NativeAOT's remaining project properties: OptimizationPreference, IlcInstructionSet, StackTraceSupport,
     /// StripSymbols, IlcFrameworkNativePath, AutoreleasePoolSupport, IlcExportUnmanagedEntrypoints.</summary>
@@ -94,7 +95,7 @@ public static class ProjectLoader
         "AssemblyVersion", "Version", "GenerateAssemblyInfo", "GenerateAssemblyVersionAttribute", "SignAssembly",
         "Optimize", "DebugType", "DebugSymbols", "PathMap", "CopyDebugSymbolFilesFromPackages", "RuntimeIdentifier",
         "TargetFrameworkMoniker", "TargetFrameworkMonikerDisplayName", "GenerateTargetFrameworkAttribute",
-        "NativeLib", "ExportsFile", "CustomNativeMain",
+        "NativeLib", "ExportsFile", "CustomNativeMain", "DisableTransitiveProjectReferences",
         "OptimizationPreference", "IlcInstructionSet", "StackTraceSupport", "StripSymbols",
         "IlcFrameworkNativePath", "AutoreleasePoolSupport", "IlcExportUnmanagedEntrypoints", "IlcOrderFile",
         "ServerGarbageCollection", "DebuggerSupport",
@@ -465,6 +466,7 @@ public static class ProjectLoader
             AssemblyVersion = AssemblyVersionOf(Prop),
             NativeLib = Prop("NativeLib") ?? (string.Equals(Prop("OutputType") ?? "Library", "Library", StringComparison.OrdinalIgnoreCase) ? "Shared" : null),
             CustomNativeMain = string.Equals(Prop("CustomNativeMain"), "true", StringComparison.OrdinalIgnoreCase),
+            DisableTransitiveProjectReferences = string.Equals(Prop("DisableTransitiveProjectReferences"), "true", StringComparison.OrdinalIgnoreCase),
             ExportsFile = Prop("ExportsFile") is { } exports ? Path.GetFullPath(exports, Path.GetDirectoryName(projectPath)!) : null,
             OptimizationPreference = Prop("OptimizationPreference")?.Trim(),
             InstructionSet = Prop("IlcInstructionSet")?.Trim(),
@@ -758,6 +760,7 @@ public static class ProjectLoader
                 AllowUnsafe = p.AllowUnsafe,
                 GlobalUsings = p.GlobalUsings.Count > 0 ? string.Join('\n', p.GlobalUsings) : null,
                 References = [.. p.ProjectReferences.Select(Path.GetFullPath)],
+                DisableTransitiveProjectReferences = p.DisableTransitiveProjectReferences,
                 Generators = p.Generators,
             })] : [],
         };
