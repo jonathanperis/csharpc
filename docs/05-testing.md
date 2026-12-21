@@ -14,7 +14,7 @@
 | Run with self-hosted native compiler / verify oracle | `CSHARPC_NATIVE=path tests/run.sh` · `tests/check-oracle.sh` |
 | Conformance corpora (`195` / `258` programs) | `tests/conformance.sh -j 4` · `tests/conformance2.sh -j 4` |
 | Programs, `.csproj`, IL libs, hosting, native shims | `tests/programs.sh`, `projects.sh`, `il.sh`, `hosting.sh`, `framework-native.sh` |
-| Size budgets + `checksec` / DWARF `gdb` / CoreLib slicer | `tests/size.sh` · `tests/debuginfo.sh` · `tests/slicer.sh` |
+| Size budgets + `checksec` / DWARF `gdb` / CoreLib slicer / Repro | `tests/size.sh` · `tests/debuginfo.sh` · `tests/slicer.sh` · `tests/reproducible.sh` |
 | WebAssembly (`wasm32-wasip1`, WASI SDK 24 + wasmtime) | `CSHARPC_TEST_TARGET=wasm32-wasip1 tests/run.sh NAME` |
 | Android (`aarch64-linux-android`, `x86_64-linux-android`) | `tests/android.sh` (IR/triple checks everywhere; full NDK ELF + `--nativelib` checks when NDK present) |
 
@@ -78,3 +78,22 @@ tests/samples/sample.cs
   `<out>.invalid.ll`; debug via `--dump-cfg`, `--emit llvm-ir`, `CSHARPC_TRACE=1`, `gdb`). `tests/size.sh`
   enforces `tests/size/budgets/<prog>.txt` (`size + max(4 KiB, 3 %)`) plus Linux `tools/checksec.sh --check`
   (Full RELRO, NX, 4 KiB separate-code, 64 KiB-congruent AArch64).
+
+## Reproducible builds
+
+`tests/reproducible.sh` (gated in Linux CI on `x86-64` and `arm64`) compiles representative samples twice from
+separate fresh `XDG_CACHE_HOME` directories and distinct output directories and asserts identical `sha256sum`:
+
+```sh
+CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+  XDG_CACHE_HOME=/tmp/csharpc-cache csharpc -c Release -O2 --cpu x86-64-v2 \
+  -p:PathMap="$PWD=/src" App.csproj -o out/App
+```
+
+- **Pinned inputs:** `.NET 11` SDK (`11.0.1xx`), `libLLVM 18`, `clang 18`, `lld 18`, target triple/sysroot/libc,
+  `--cpu` (`x86-64-v2` on x86-64, `generic` on ARM64), `CSHARPC_OPT_UNITS=1`, `SOURCE_DATE_EPOCH`, and a fixed
+  or isolated `XDG_CACHE_HOME` (so cached corelib/runtime artifacts match the pinned toolchain).
+- **Known sources of non-determinism:** host `--cpu` auto-detection, varying parallel optimization unit counts
+  (`CSHARPC_OPT_UNITS != 1`), unmapped absolute source paths embedded in stack traces (`<PathMap>` or
+  `StackTraceSupport=false` normalizes them) and `-g` DWARF debug info, and non-Linux linker metadata (macOS
+  `ld64` UUID/codesign and Windows PE timestamps unless pinned via `--linker-arg`).
