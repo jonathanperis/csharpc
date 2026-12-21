@@ -170,16 +170,19 @@ internal static class Intrinsics
         // ---- System.Object / ToString ----------------------------------------------------------
         t["object..ctor()"] = (_, _) => default;
         // T[].Clone() (the static type gives the element type: all arrays share one method table).
+        // Statically-typed System.Array or rectangular arrays clone via csrt_object_memberwise_clone using the runtime method table.
         t["System.Array.Clone()"] = (g, inv) =>
         {
-            if (inv.Instance!.Type is not IArrayTypeSymbol { Rank: 1 } array)
-                throw CompileError.Unsupported("Array.Clone() on a receiver that is not statically a one-dimensional array", inv);
-            var source = g.EmitValue(inv.Instance!);
-            var clone = g.CallCoreLibGeneric("ArrayChecks", "CloneArray", array.ElementType, source);
-            // The clone has the source's runtime type: an object[] that is a string[] clones to a string[].
-            if (FunctionCodeGen.NeedsCovarianceCheck(g.TypeOf(inv.Instance!) is IArrayTypeSymbol a ? a.ElementType : array.ElementType))
-                g.Builder.Store(g.Builder.Load(g.Module.Llvm.Ptr, source), clone);
-            return clone;
+            if (inv.Instance!.Type is IArrayTypeSymbol { Rank: 1 } array)
+            {
+                var source = g.EmitValue(inv.Instance!);
+                var clone = g.CallCoreLibGeneric("ArrayChecks", "CloneArray", array.ElementType, source);
+                // The clone has the source's runtime type: an object[] that is a string[] clones to a string[].
+                if (FunctionCodeGen.NeedsCovarianceCheck(g.TypeOf(inv.Instance!) is IArrayTypeSymbol a ? a.ElementType : array.ElementType))
+                    g.Builder.Store(g.Builder.Load(g.Module.Llvm.Ptr, source), clone);
+                return clone;
+            }
+            return g.CallRuntime("csrt_object_memberwise_clone", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr], g.EmitValue(inv.Instance!));
         };
         // A shallow copy of a class instance: same method table, fields copied (the GC needs no barriers).
         t["object.MemberwiseClone()"] = (g, inv) =>
@@ -1297,6 +1300,40 @@ internal static class Intrinsics
         t["string..ctor(sbyte*)"] = (g, c) =>
             g.CallRuntime("csrt_pinvoke_string_from_native", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr, g.Module.Llvm.I32, g.Module.Llvm.I1],
                 CtorArg(g, c, 0), g.Module.Llvm.ConstInt(g.Module.Llvm.I32, ModuleCodeGen.StringUtf8), g.Module.Llvm.False);
+        t["string..ctor(sbyte*, int, int)"] = (g, c) =>
+        {
+            var l = g.Module.Llvm;
+            var b = g.Builder;
+            var args = new LLVMValueRef[3];
+            foreach (var argument in c.Arguments)
+                args[argument.Parameter!.Ordinal] = g.Coerce(g.EmitValue(argument.Value), g.TypeOf(argument.Value), g.S(argument.Parameter!.Type));
+            var (ptr, start, len) = (args[0], args[1], args[2]);
+            g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.SLT, start, l.ConstInt(l.I32, 0)),
+                "System.ArgumentOutOfRangeException", "Non-negative number required. (Parameter 'startIndex')");
+            g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.SLT, len, l.ConstInt(l.I32, 0)),
+                "System.ArgumentOutOfRangeException", "Non-negative number required. (Parameter 'length')");
+            var emptyBlock = g.NewBlock("str.sbyte.empty");
+            var nonEmptyBlock = g.NewBlock("str.sbyte.nonempty");
+            var doneBlock = g.NewBlock("str.sbyte.done");
+            b.CondBr(b.ICmp(LLVMIntPredicate.EQ, len, l.ConstInt(l.I32, 0)), emptyBlock, nonEmptyBlock);
+            b.PositionAtEnd(emptyBlock);
+            var empty = g.Module.StringLiteral("");
+            var emptyEnd = b.InsertBlock;
+            b.Br(doneBlock);
+            b.PositionAtEnd(nonEmptyBlock);
+            g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.EQ, ptr, LlvmContext.Null(l.Ptr)),
+                "System.ArgumentNullException", "Value cannot be null. (Parameter 'value')");
+            var first = b.InBoundsGep(l.I8, ptr, [b.Cast(LLVMOpcode.SExt, start, l.I64)]);
+            var sizeType = g.Types.NativeInt;
+            var created = g.CallRuntime("csrt_string_from_utf8_n", l.Ptr, [l.Ptr, sizeType], first, b.Cast(LLVMOpcode.SExt, len, sizeType));
+            var createdEnd = b.InsertBlock;
+            b.Br(doneBlock);
+            b.PositionAtEnd(doneBlock);
+            var phi = b.Phi(l.Ptr, "str");
+            IrBuilder.AddIncoming(phi, empty, emptyEnd);
+            IrBuilder.AddIncoming(phi, created, createdEnd);
+            return phi;
+        };
         t["string..ctor(char[], int, int)"] = (g, c) =>
             g.CallRuntime("csrt_string_new_from_char_range", g.Module.Llvm.Ptr, [g.Module.Llvm.Ptr, g.Module.Llvm.I32, g.Module.Llvm.I32],
                 CtorArg(g, c, 0), CtorArg(g, c, 1), CtorArg(g, c, 2));
