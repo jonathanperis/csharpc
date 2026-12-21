@@ -228,6 +228,10 @@ public sealed partial class FunctionCodeGen
             if (p.Property.IsIndexer) RecordSourceAssignmentFlow(a); // a type registry: dict[key] = typeof(X)
             return EmitPropertySet(p, () => EmitValue(a.Value), TypeOf(a.Value));
         }
+        if (a.Target is IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol { RefKind: RefKind.None } iiIndexer, LengthSymbol: IPropertySymbol iiLength } ii
+            && IsIndexType(ii.Argument.Type) && TypeOf(ii.Instance) is INamedTypeSymbol iiOwner
+            && (iiOwner.TypeKind == TypeKind.Interface || _m.IsUserType(iiOwner)))
+            return EmitImplicitIndexerSet(ii, iiOwner, iiLength, iiIndexer, a.Value);
         if (a.Target is IFlowCaptureReferenceOperation r && _cfg!.PropertyCaptures.TryGetValue(r.Id, out var pc))
             return SetCapturedProperty(pc, Coerce(EmitValue(a.Value), TypeOf(a.Value), pc.Property.Type));
         // `[DynamicallyAccessedMembers(K)] Type/TypeInfo/IReflect field = typeof(X)` (or out/ref parameter): X keeps K.
@@ -317,6 +321,10 @@ public sealed partial class FunctionCodeGen
             _argumentCache = savedArgs;
             return result;
         }
+        if (target is IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol { RefKind: RefKind.None } iiIndexer, LengthSymbol: IPropertySymbol iiLength } ii
+            && IsIndexType(ii.Argument.Type) && TypeOf(ii.Instance) is INamedTypeSymbol iiOwner
+            && (iiOwner.TypeKind == TypeKind.Interface || _m.IsUserType(iiOwner)))
+            return ReadModifyWriteImplicitIndexer(ii, iiOwner, iiLength, iiIndexer, modify);
         var address = StoreAddress(target, out var covariant);
         var (updated, value) = modify(LoadValue(address, type));
         if (covariant is { } c) NullableArrayStoreCheck(c.Array, c.Type, updated, c.MayBeNull);

@@ -274,17 +274,29 @@ public sealed partial class ModuleCodeGen
         if (custom is { Explicit: true, Pack: 0 } && InstanceFields(type).ToList() is { Count: >= 2 } unionFields
             && unionFields.All(f => custom.Offsets.TryGetValue(f, out var o) && o == 0 && UnionMemberHoldsNoReferences(f.Type)))
         {
-            var largest = unionFields.Select(FieldStorage).OrderByDescending(t => Types.Target.SizeOf(t)).ThenByDescending(t => Types.Target.AlignOf(t)).First();
-            if (custom.Size != 0 && (ulong)custom.Size != Types.Target.SizeOf(largest)) throw custom.Rejection;
-            var unionLayout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
-            _structs[type] = unionLayout;
-            foreach (var f in unionFields)
+            var storages = unionFields.Select(FieldStorage).ToList();
+            var maxAlign = storages.Max(Types.Target.AlignOf);
+            var largest = storages.OrderByDescending(Types.Target.SizeOf).ThenByDescending(Types.Target.AlignOf).First();
+            var largestSize = Types.Target.SizeOf(largest);
+            var largestAlign = Types.Target.AlignOf(largest);
+            var naturalSize = (largestSize + maxAlign - 1) / maxAlign * maxAlign;
+            var totalSize = Math.Max(naturalSize, (ulong)custom.Size);
+            if (largestAlign == maxAlign && totalSize % maxAlign == 0)
             {
-                unionLayout.FieldIndex[f] = 0;
-                unionLayout.FieldIndex[f.OriginalDefinition] = 0;
+                var unionLayout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
+                _structs[type] = unionLayout;
+                foreach (var f in unionFields)
+                {
+                    unionLayout.FieldIndex[f] = 0;
+                    unionLayout.FieldIndex[f.OriginalDefinition] = 0;
+                }
+                LlvmContext.SetBody(unionLayout.LlvmType, totalSize == largestSize
+                    ? [largest]
+                    : [largest, LlvmContext.Array(Llvm.I8, (uint)(totalSize - largestSize))]);
+                if (Types.Target.SizeOf(unionLayout.LlvmType) != totalSize || Types.Target.AlignOf(unionLayout.LlvmType) != maxAlign)
+                    throw custom.Rejection;
+                return unionLayout;
             }
-            LlvmContext.SetBody(unionLayout.LlvmType, [largest]);
-            return unionLayout;
         }
 
         // LayoutKind.Auto, and any struct holding a reference (#603): the runtime's automatic layout, which ignores Pack and Size (measured
@@ -425,9 +437,9 @@ public sealed partial class ModuleCodeGen
             bool overlaps = false;
             for (int i = 1; i < ordered.Count; i++)
                 if ((ulong)custom.Offsets[ordered[i]] < (ulong)custom.Offsets[ordered[i - 1]] + target.SizeOf(storage[ordered[i - 1]])) overlaps = true;
-            // Without Pack, all at offset 0 is the union path and disjoint fields the explicit one; a Pack
-            // (System.Text.Encoding.CodePages' CodePageIndex, Pack = 2) lowers the struct's alignment.
-            if (custom.Pack == 0 && (!overlaps || fields.All(f => custom.Offsets[f] == 0))) return null;
+            // Without Pack, disjoint fields take the explicit path; offset-0 unions take the path above unless
+            // a smaller field aligns more strictly than the largest field, in which case byte offsets carry max alignment.
+            if (custom.Pack == 0 && !overlaps) return null;
             foreach (var f in fields)
             {
                 var offset = (ulong)custom.Offsets[f];

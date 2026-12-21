@@ -121,41 +121,97 @@ public sealed partial class FunctionCodeGen
             var (start, count) = UncheckedRange(EmitValue(op.Argument), length);
             return CallRuntime("csrt_string_substring", L.Ptr, [L.Ptr, L.I32, L.I32], str, start, count);
         }
-        // Pattern-based: any compiled type (user types, corelib shadows like List<T>) with Count/Length plus
-        // this[int] (for Index) or Slice(int, int) (for Range).
-        if (TypeOf(op.Instance) is INamedTypeSymbol owner && _m.IsUserType(owner) && op.LengthSymbol is IPropertySymbol lengthProperty)
+        // Pattern-based: any compiled type (user types, corelib shadows like List<T>, interfaces like IList<T>)
+        // with Count/Length plus this[int] (for Index) or Slice(int, int) (for Range).
+        if (TypeOf(op.Instance) is INamedTypeSymbol owner && (owner.TypeKind == TypeKind.Interface || _m.IsUserType(owner))
+            && op.LengthSymbol is IPropertySymbol lengthProperty)
         {
             var lengthGetter = S(lengthProperty).GetMethod!;
             var self = Receiver(op.Instance, lengthGetter);
+            var argument = EmitValue(op.Argument);
             if (owner.IsReferenceType) NullCheck(self);
-            var length = DirectCall(lengthGetter, [self]);
+            var length = CallImplicitMember(lengthGetter, owner, self);
             switch (op.IndexerSymbol)
             {
                 case IPropertySymbol indexer when IsIndexType(op.Argument.Type):
                 {
-                    var element = DirectCall(S(indexer).GetMethod!, [self, ResolveIndex(EmitValue(op.Argument), length)]);
+                    var getter = GetterOf(S(indexer)) ?? throw CompileError.Unsupported($"reading set-only indexer on '{owner}'", op);
+                    var element = CallImplicitMember(getter, owner, self, ResolveIndex(argument, length));
                     // `ref T this[int]` (ValueListBuilder, user buffers) returns the element's address.
                     return indexer.RefKind != RefKind.None ? LoadValue(element, TypeOf(op)!) : element;
                 }
                 case IMethodSymbol slice when IsRangeType(op.Argument.Type):
-                    var (start, count) = ResolveRange(EmitValue(op.Argument), length);
-                    return DirectCall(S(slice), [self, start, count]);
+                    var (start, count) = ResolveRange(argument, length);
+                    return CallImplicitMember(S(slice), owner, self, start, count);
             }
         }
         throw CompileError.Unsupported($"Index/Range indexer on '{instanceType}'", op);
+    }
+
+    private LLVMValueRef CallImplicitMember(IMethodSymbol method, INamedTypeSymbol owner, LLVMValueRef self, params LLVMValueRef[] extra)
+    {
+        var args = new LLVMValueRef[1 + extra.Length];
+        args[0] = self;
+        extra.CopyTo(args, 1);
+        if (method.ContainingType.TypeKind == TypeKind.Interface)
+            return InterfaceDispatch(method, self, args);
+        var isVirtual = owner.IsReferenceType && (method.IsVirtual || method.IsAbstract || method.IsOverride) && !owner.IsSealed;
+        return isVirtual ? VirtualCall(method, self, args) : DirectCall(method, args);
+    }
+
+    private LLVMValueRef EmitImplicitIndexerSet(IImplicitIndexerReferenceOperation ii, INamedTypeSymbol owner,
+        IPropertySymbol lengthProperty, IPropertySymbol indexer, IOperation valueOp)
+    {
+        var lengthGetter = S(lengthProperty).GetMethod!;
+        var self = Receiver(ii.Instance, lengthGetter);
+        var indexArg = EmitValue(ii.Argument);
+        if (owner.IsReferenceType) NullCheck(self);
+        var length = CallImplicitMember(lengthGetter, owner, self);
+        var offset = ResolveIndex(indexArg, length);
+        var mappedIndexer = S(indexer);
+        var setter = mappedIndexer.SetMethod ?? (mappedIndexer.IsOverride ? SetterOf(mappedIndexer) : null)
+            ?? throw CompileError.Unsupported($"assignment to a get-only indexer on '{owner}'", ii);
+        if (KnownTypeofValues(valueOp) is { Count: > 0 } assignedTypes)
+            foreach (var known in assignedTypes)
+                _m.NoteDynamicallyAccessedArguments(setter, i => i == setter.Parameters.Length - 1 ? S(known) : null);
+        var assigned = Coerce(EmitValue(valueOp), TypeOf(valueOp), mappedIndexer.Type);
+        CallImplicitMember(setter, owner, self, offset, assigned);
+        return assigned;
+    }
+
+    private LLVMValueRef ReadModifyWriteImplicitIndexer(IImplicitIndexerReferenceOperation ii, INamedTypeSymbol owner,
+        IPropertySymbol lengthProperty, IPropertySymbol indexer, Func<LLVMValueRef, (LLVMValueRef New, LLVMValueRef Result)> modify)
+    {
+        var lengthGetter = S(lengthProperty).GetMethod!;
+        var self = Receiver(ii.Instance, lengthGetter);
+        var indexArg = EmitValue(ii.Argument);
+        if (owner.IsReferenceType) NullCheck(self);
+        var length = CallImplicitMember(lengthGetter, owner, self);
+        var offset = ResolveIndex(indexArg, length);
+        var mappedIndexer = S(indexer);
+        var getter = GetterOf(mappedIndexer) ?? throw CompileError.Unsupported($"reading set-only indexer on '{owner}'", ii);
+        var setter = mappedIndexer.SetMethod ?? (mappedIndexer.IsOverride ? SetterOf(mappedIndexer) : null)
+            ?? throw CompileError.Unsupported($"compound assignment to a get-only indexer on '{owner}'", ii);
+        var old = CallImplicitMember(getter, owner, self, offset);
+        var (newValue, result) = modify(old);
+        CallImplicitMember(setter, owner, self, offset, newValue);
+        return result;
     }
 
     private LLVMValueRef ImplicitIndexerAddress(IImplicitIndexerReferenceOperation op)
     {
         // `buffer[^1] = x` through a compiled type's `ref T this[int]`.
         if (IsIndexType(op.Argument.Type) && op.IndexerSymbol is IPropertySymbol { RefKind: not RefKind.None } refIndexer
-            && TypeOf(op.Instance) is INamedTypeSymbol owner && _m.IsUserType(owner) && op.LengthSymbol is IPropertySymbol lengthProperty)
+            && TypeOf(op.Instance) is INamedTypeSymbol owner && (owner.TypeKind == TypeKind.Interface || _m.IsUserType(owner))
+            && op.LengthSymbol is IPropertySymbol lengthProperty)
         {
             var lengthGetter = S(lengthProperty).GetMethod!;
             var self = Receiver(op.Instance, lengthGetter);
+            var indexArg = EmitValue(op.Argument);
             if (owner.IsReferenceType) NullCheck(self);
-            var length = DirectCall(lengthGetter, [self]);
-            return DirectCall(S(refIndexer).GetMethod!, [self, ResolveIndex(EmitValue(op.Argument), length)]);
+            var length = CallImplicitMember(lengthGetter, owner, self);
+            var getter = GetterOf(S(refIndexer)) ?? throw CompileError.Unsupported($"reading set-only ref indexer on '{owner}'", op);
+            return CallImplicitMember(getter, owner, self, ResolveIndex(indexArg, length));
         }
         if (!TypeMapper.IsSpan(op.Instance.Type) || !IsIndexType(op.Argument.Type))
             throw CompileError.Unsupported($"assignment through an Index/Range indexer on '{op.Instance.Type}'", op);

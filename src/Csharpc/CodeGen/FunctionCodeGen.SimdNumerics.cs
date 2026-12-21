@@ -377,6 +377,15 @@ public sealed partial class FunctionCodeGen
                 case "IsNormal" when a.Length == 1: return _b.Not(Compare(e, "eq", a[0], LlvmContext.Null(RawOf(e))));
                 case "IsEvenInteger" when a.Length == 1: return Compare(e, "eq", _b.BinOp(LLVMOpcode.And, a[0], One()), LlvmContext.Null(RawOf(e)));
                 case "IsOddInteger" when a.Length == 1: return Compare(e, "eq", _b.BinOp(LLVMOpcode.And, a[0], One()), One());
+                case "ConvertToInt32" or "ConvertToUInt32" or "ConvertToInt64" or "ConvertToUInt64"
+                    when a.Length == 1 && target.Parameters[0].Type is INamedTypeSymbol srcVec && IsSimdStruct(srcVec):
+                {
+                    var source = ElementOfVector(srcVec, at);
+                    if (!source.IsFloat || source.Count != e.Count || source.Bits != e.Bits) return null;
+                    var intrinsic = e.IsSigned ? "fptosi.sat" : "fptoui.sat";
+                    var f = _m.Intrinsic($"llvm.{intrinsic}.v{e.Count}i{e.Bits}.v{source.Count}f{source.Bits}", VectorOf(e), VectorOf(source));
+                    return Raw(_b.Call(f.Type, f.Fn, [View(a[0], source)]));
+                }
                 case "ConcatLowerLower" or "ConcatUpperUpper" or "ZipLower" or "ZipUpper" or "UnzipEven" or "UnzipOdd" when e.Count == 4: break;
                 default: return null;
             }
