@@ -36,7 +36,7 @@ run_gdb() { # binary, script → output
 }
 
 run_lldb() { # binary, script → output
-  lldb -b -s "$2" "$1" 2>&1 > "$3"
+  lldb -b -s "$2" "$1" > "$3" 2>&1
 }
 
 if [[ $HAS_PYTHON == 1 ]]; then
@@ -135,6 +135,15 @@ assert lldb_mod.nullable_summary(FakeVal("int?", children={"HasValue": FakeVal(v
 assert lldb_mod.nullable_summary(FakeVal("int?", children={"HasValue": FakeVal(val=1), "Value": FakeVal(s="42")}), {}) == "42"
 dec_val = FakeVal("System.Decimal", children={"_flags": FakeVal(val=131072), "_hi": FakeVal(val=0), "_lo": FakeVal(val=12345)})
 assert lldb_mod.decimal_summary(dec_val, {}) == "123.45"
+bad_addr = 0xFFFFFFFFFFFFFFFF
+bad_str = FakeVal("System.String *", val=1, children={"*": FakeVal(children={"Length": FakeVal(val=5), "chars": FakeVal(load_addr=bad_addr)})}, proc=proc)
+assert lldb_mod.string_summary(bad_str, {}) == "<unreadable>"
+bad_arr = FakeVal("int[] *", val=1, children={"*": FakeVal(children={"Length": FakeVal(val=3), "data": FakeVal(load_addr=bad_addr, ftype=int_arr_t)})})
+assert lldb_mod.ArrayChildrenProvider(bad_arr, {}).num_children() == 0
+bad_span = FakeVal("System.Span<int>", children={"_length": FakeVal(val=3), "_pointer": FakeVal(val=bad_addr, ftype=int_ptr_t)})
+assert lldb_mod.SpanChildrenProvider(bad_span, {}).num_children() == 0
+bad_list = FakeVal("System.Collections.Generic.List<int> *", val=1, children={"*": FakeVal(children={"_size": FakeVal(val=2), "_items": bad_arr})})
+assert lldb_mod.ListChildrenProvider(bad_list, {}).num_children() == 0
 print("printers ok")
 PY
   then

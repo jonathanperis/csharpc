@@ -14,9 +14,15 @@ except ImportError:
 MAX_ELEMENTS = 64
 MAX_STRING_CHARS = 4096
 
-_LIST_RE = re.compile(r"^(?:CsharpcCoreLib\.Upstream\.)?System\.Collections\.Generic\.List<.*>$")
-_SPAN_RE = re.compile(r"^System\.(?:ReadOnly)?Span<.*>$")
-_NULLABLE_RE = re.compile(r"^(?:System\.Nullable<.*>|.+\?)$")
+_LIST_RE = re.compile(r"^(CsharpcCoreLib\.Upstream\.)?System\.Collections\.Generic\.List<.*>$")
+_SPAN_RE = re.compile(r"^System\.(ReadOnly)?Span<.*>$")
+_NULLABLE_RE = re.compile(r"^(System\.Nullable<.*>|.+\?)$")
+_DEFAULT_INVALID_ADDRESS = 0xFFFFFFFFFFFFFFFF
+
+
+def _is_valid_addr(addr):
+    invalid = getattr(lldb, "LLDB_INVALID_ADDRESS", _DEFAULT_INVALID_ADDRESS)
+    return addr not in (0, invalid)
 
 
 def is_list_name(name):
@@ -77,8 +83,8 @@ def _pointee_name(valobj):
 def _read_utf16(valobj, addr, length):
     if length <= 0:
         return '""'
-    if addr == 0:
-        return "<null>"
+    if not _is_valid_addr(addr):
+        return "<unreadable>"
     error = lldb.SBError()
     data = valobj.GetProcess().ReadMemory(addr, 2 * min(length, MAX_STRING_CHARS), error)
     if not error.Success():
@@ -114,7 +120,7 @@ def span_summary(valobj, internal_dict):
         if length <= 0:
             return '%s, Length = 0 ""' % name
         ptr = raw.GetChildMemberWithName("_pointer").GetValueAsUnsigned(0)
-        if ptr != 0:
+        if _is_valid_addr(ptr):
             return "%s, Length = %d %s" % (name, length, _read_utf16(raw, ptr, length))
     return "%s, Length = %d" % (name, length)
 
@@ -193,7 +199,7 @@ class ArrayChildrenProvider(_IndexedChildrenBase):
         elem_type = data.GetType().GetArrayElementType()
         base = data.GetLoadAddress()
         stride = elem_type.GetByteSize()
-        if not elem_type.IsValid() or base == 0 or stride <= 0:
+        if not elem_type.IsValid() or not _is_valid_addr(base) or stride <= 0:
             return
         self._count = min(length, MAX_ELEMENTS)
         self._base = base
@@ -212,7 +218,7 @@ class SpanChildrenProvider(_IndexedChildrenBase):
         base = ptr_member.GetValueAsUnsigned(0)
         elem_type = ptr_member.GetType().GetPointeeType()
         stride = elem_type.GetByteSize()
-        if not elem_type.IsValid() or base == 0 or stride <= 0:
+        if not elem_type.IsValid() or not _is_valid_addr(base) or stride <= 0:
             return
         self._count = min(length, MAX_ELEMENTS)
         self._base = base
@@ -240,7 +246,7 @@ class ListChildrenProvider(_IndexedChildrenBase):
         elem_type = data.GetType().GetArrayElementType()
         base = data.GetLoadAddress()
         stride = elem_type.GetByteSize()
-        if not elem_type.IsValid() or base == 0 or stride <= 0:
+        if not elem_type.IsValid() or not _is_valid_addr(base) or stride <= 0:
             return
         self._count = count
         self._base = base
@@ -260,13 +266,14 @@ def __lldb_init_module(debugger, internal_dict):
         synth = lldb.SBTypeSynthetic.CreateWithClassName(module + "." + cls_name)
         category.AddTypeSynthetic(lldb.SBTypeNameSpecifier(spec, is_regex), synth)
 
+    # LLDB uses POSIX extended regexes (no \s or (?:...) non-capturing groups).
     add_summary("System.String *", "string_summary")
     add_summary("string", "string_summary")
-    add_summary(r"^.*\[\]\s*\*$", "array_summary", is_regex=True)
-    add_synthetic(r"^.*\[\]\s*\*$", "ArrayChildrenProvider", is_regex=True)
-    add_summary(r"^System\.(?:ReadOnly)?Span<.*>$", "span_summary", is_regex=True)
-    add_synthetic(r"^System\.(?:ReadOnly)?Span<.*>$", "SpanChildrenProvider", is_regex=True)
-    add_summary(r"^(?:CsharpcCoreLib\.Upstream\.)?System\.Collections\.Generic\.List<.*>\s*\*$", "list_summary", is_regex=True)
-    add_synthetic(r"^(?:CsharpcCoreLib\.Upstream\.)?System\.Collections\.Generic\.List<.*>\s*\*$", "ListChildrenProvider", is_regex=True)
-    add_summary(r"^(?:System\.Nullable<.*>|.+\?)$", "nullable_summary", is_regex=True)
+    add_summary(r"^.*\[\][ \t]*\*$", "array_summary", is_regex=True)
+    add_synthetic(r"^.*\[\][ \t]*\*$", "ArrayChildrenProvider", is_regex=True)
+    add_summary(r"^System\.(ReadOnly)?Span<.*>$", "span_summary", is_regex=True)
+    add_synthetic(r"^System\.(ReadOnly)?Span<.*>$", "SpanChildrenProvider", is_regex=True)
+    add_summary(r"^(CsharpcCoreLib\.Upstream\.)?System\.Collections\.Generic\.List<.*>[ \t]*\*$", "list_summary", is_regex=True)
+    add_synthetic(r"^(CsharpcCoreLib\.Upstream\.)?System\.Collections\.Generic\.List<.*>[ \t]*\*$", "ListChildrenProvider", is_regex=True)
+    add_summary(r"^(System\.Nullable<.*>|.+\?)$", "nullable_summary", is_regex=True)
     add_summary("System.Decimal", "decimal_summary")
