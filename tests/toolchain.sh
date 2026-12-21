@@ -122,6 +122,57 @@ else
   fail=$((fail+1))
 fi
 
+# 6. Bare soname (ldconfig) resolves the real libLLVM path and still prefers its sibling clang over PATH (#977).
+bare_soname=""
+if [[ "$(uname -s)" == Linux ]]; then
+  for cand in libLLVM-18.so libLLVM.so.18.1 libLLVM-18.so.1; do
+    if ldconfig -p 2>/dev/null | grep -qE "^[[:space:]]+${cand//./\\.}[[:space:]]"; then bare_soname="$cand"; break; fi
+  done
+fi
+if [[ -n "$bare_soname" ]]; then
+  if env PATH="$WORK/fakebin:$PATH" XDG_CACHE_HOME="$WORK/cache6_soname" CSHARPC_LIBLLVM="$bare_soname" "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -o "$WORK/hello6" > "$WORK/log" 2>&1 \
+     && [[ "$("$WORK/hello6")" == "hi" ]]; then
+    echo "PASS bare soname ($bare_soname) resolves sibling clang over PATH"
+    pass=$((pass+1))
+  else
+    echo "FAIL bare soname ($bare_soname) did not prefer sibling clang over PATH"
+    sed 's/^/     /' "$WORK/log" | head
+    fail=$((fail+1))
+  fi
+fi
+
+# 7. Apple clang automatically falls back from runtime bitcode LTO to objects, and ilc object emission reports Apple clang cleanly (#988).
+cat > "$WORK/appleclang" <<SH
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  echo "Apple clang version 21.0.0 (clang-2100.0.0.1)"
+  exit 0
+fi
+case " \$* " in *" -emit-llvm "*) echo "should not emit bitcode for Apple clang" >&2; exit 1 ;; esac
+exec "$real_clang" "\$@"
+SH
+chmod +x "$WORK/appleclang"
+if env XDG_CACHE_HOME="$WORK/cache7_apple" CSHARPC_CC="$WORK/appleclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -O2 -o "$WORK/hello7" > "$WORK/log" 2>&1 \
+   && [[ "$("$WORK/hello7")" == "hi" ]]; then
+  echo "PASS Apple clang automatically falls back from runtime LTO bitcode to objects"
+  pass=$((pass+1))
+else
+  echo "FAIL Apple clang did not fall back cleanly to runtime objects"
+  sed 's/^/     /' "$WORK/log" | head
+  fail=$((fail+1))
+fi
+if env XDG_CACHE_HOME="$WORK/cache7_apple" CSHARPC_CC="$WORK/appleclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello7.o" > "$WORK/log" 2>&1; then
+  echo "FAIL ilc object emission with Apple clang should fail rather than drop runtime"
+  fail=$((fail+1))
+elif grep -q "cannot embed runtime bitcode into an object file when .* is Apple clang" "$WORK/log" && ! grep -q "Unhandled exception" "$WORK/log"; then
+  echo "PASS ilc object emission with Apple clang reports clear runtime bitcode diagnostic"
+  pass=$((pass+1))
+else
+  echo "FAIL ilc object emission with Apple clang diagnostic"
+  sed 's/^/     /' "$WORK/log" | head
+  fail=$((fail+1))
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

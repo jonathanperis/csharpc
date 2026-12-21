@@ -94,7 +94,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     private string CC => _resolvedCc ??= options.CC != "clang" || Environment.GetEnvironmentVariable("CSHARPC_CC") is not null ? options.CC
         : target.IsWasm ? Path.Combine(WasiSdk, "bin", OperatingSystem.IsWindows() ? "clang.exe" : "clang")
         : target.IsAndroid ? FindAndroidNdkClang(target.Triple)
-        : SiblingClang() ?? options.CC;
+        : SiblingClang() ?? HomebrewClang() ?? options.CC;
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> s_ccVersions = new(StringComparer.Ordinal);
 
@@ -110,11 +110,15 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// <summary>Resolved C compiler / linker driver path for diagnostics.</summary>
     public string Cc => CC;
 
+    /// <summary>Whether <see cref="CC"/> is Apple's clang wrapper (whose version numbering does not match upstream LLVM).</summary>
+    public bool IsAppleClang => CcVersion.Contains("Apple clang", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Whether runtime LTO bitcode written by <see cref="CC"/> is readable by the loaded libLLVM.
-    /// Newer compilers (e.g. NDK clang 19+ with libLLVM 18) emit bitcode attributes older libLLVM cannot parse.
+    /// Newer compilers (e.g. NDK clang 19+ with libLLVM 18) and Apple clang emit bitcode attributes
+    /// older libLLVM cannot parse.
     /// </summary>
-    public bool SupportsRuntimeLto => CcLlvmMajorVersion is not { } major || major <= Csharpc.Llvm.Native.LlvmVersion.Major;
+    public bool SupportsRuntimeLto => !IsAppleClang && (CcLlvmMajorVersion is not { } major || major <= Csharpc.Llvm.Native.LlvmVersion.Major);
 
     private static string ProbeCcVersion(string cc)
     {
@@ -221,16 +225,46 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     }
 
     /// <summary>
-    /// The clang of the LLVM install csharpc loaded libLLVM from (Homebrew's llvm@18/bin, /usr/lib/llvm-18/bin):
-    /// the runtime's bitcode is read by that libLLVM, so a clang of the same install is the one that always
-    /// matches, where the clang on PATH (Apple clang, a newer LLVM) may write bitcode it can't read.
+    /// The clang of the LLVM install csharpc loaded libLLVM from (Homebrew's llvm@18/bin, /usr/lib/llvm-18/bin,
+    /// or LLVM-MinGW's bin/ next to libLLVM-18.dll): the runtime's bitcode is read by that libLLVM, so a clang
+    /// of the same install always matches, where clang on PATH (Apple clang, or a newer LLVM) may write bitcode
+    /// it cannot read. Follows symlinks so Debian/Ubuntu's /usr/lib/&lt;triple&gt;/libLLVM-18.so.1 resolves to
+    /// /usr/lib/llvm-18/lib/libLLVM.so.1 (#977).
     /// </summary>
     private static string? SiblingClang()
     {
         if (Csharpc.Llvm.Native.LoadedLibraryPath is not { } library || !Path.IsPathRooted(library)) return null;
-        var bin = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(library))!, "..", "bin");
-        var clang = Path.GetFullPath(Path.Combine(bin, OperatingSystem.IsWindows() ? "clang.exe" : "clang"));
-        return File.Exists(clang) ? clang : null;
+        var clangName = OperatingSystem.IsWindows() ? "clang.exe" : "clang";
+        string? resolved = null;
+        try { resolved = File.ResolveLinkTarget(library, returnFinalTarget: true)?.FullName; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        foreach (var candidate in (ReadOnlySpan<string?>)[library, resolved])
+        {
+            if (candidate is null || !Path.IsPathRooted(candidate)) continue;
+            var dir = Path.GetDirectoryName(Path.GetFullPath(candidate));
+            if (dir is null) continue;
+            var sameDir = Path.Combine(dir, clangName);
+            if (File.Exists(sameDir)) return sameDir;
+            var parentBin = Path.GetFullPath(Path.Combine(dir, "..", "bin", clangName));
+            if (File.Exists(parentBin)) return parentBin;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// On macOS, when libLLVM was loaded from a bundle without a sibling clang (for example the standalone
+    /// NativeAOT archive), prefer Homebrew's matching llvm@&lt;major&gt; clang over Apple clang on PATH (#988).
+    /// </summary>
+    private string? HomebrewClang()
+    {
+        if (!OperatingSystem.IsMacOS() || !target.IsDarwin) return null;
+        var major = Csharpc.Llvm.Native.LlvmVersion.Major;
+        foreach (var prefix in (ReadOnlySpan<string>)["/opt/homebrew/opt", "/usr/local/opt"])
+        {
+            var clang = Path.Combine(prefix, $"llvm@{major}", "bin", "clang");
+            if (File.Exists(clang)) return clang;
+        }
+        return null;
     }
 
     /// <summary>macOS: headers and libSystem stubs come from the SDK (clang also honours $SDKROOT).</summary>
