@@ -250,9 +250,6 @@ if [[ "$(uname -s)" == Darwin ]]; then
   cat > "$WORK/srclang" <<SH
 #!/bin/sh
 echo "CALL \$*" >> "\$SYSROOT_LOG"
-set -- "\$@"
-out=""
-skip=0
 n=\$#
 i=0
 while [ \$i -lt \$n ]; do
@@ -296,14 +293,14 @@ chmod +x "$WORK/srclang"
 if env XDG_CACHE_HOME="$WORK/cache10" CSHARPC_CC="$WORK/srclang" CSHARPC_LIBLLVM="$lib" SYSROOT_LOG="$WORK/sysroot-a.log" \
      "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" --sysroot "$sysroot_a" -O0 -o "$WORK/hello10a" > "$WORK/log" 2>&1 \
    && [[ "$("$WORK/hello10a")" == "hi" ]] \
-   && grep " -c " "$WORK/sysroot-a.log" | grep -qF -- "$sr_expect_a" \
-   && grep -v " -c " "$WORK/sysroot-a.log" | grep -qF -- "$sr_expect_a" \
+   && grep " -c " "$WORK/sysroot-a.log" | grep -F -- "$sr_expect_a" >/dev/null \
+   && grep -v " -c " "$WORK/sysroot-a.log" | grep -F -- "$sr_expect_a" >/dev/null \
    && count_sr1="$(ls "$WORK/cache10/csharpc"/csrt-*.o 2>/dev/null | wc -l)" \
    && env XDG_CACHE_HOME="$WORK/cache10" CSHARPC_CC="$WORK/srclang" CSHARPC_LIBLLVM="$lib" CSHARPC_SYSROOT="$sysroot_b" SYSROOT_LOG="$WORK/sysroot-b.log" \
      "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -O0 -o "$WORK/hello10b" > "$WORK/log" 2>&1 \
    && [[ "$("$WORK/hello10b")" == "hi" ]] \
-   && grep " -c " "$WORK/sysroot-b.log" | grep -qF -- "$sr_expect_b" \
-   && grep -v " -c " "$WORK/sysroot-b.log" | grep -qF -- "$sr_expect_b" \
+   && grep " -c " "$WORK/sysroot-b.log" | grep -F -- "$sr_expect_b" >/dev/null \
+   && grep -v " -c " "$WORK/sysroot-b.log" | grep -F -- "$sr_expect_b" >/dev/null \
    && count_sr2="$(ls "$WORK/cache10/csharpc"/csrt-*.o 2>/dev/null | wc -l)" \
    && [[ "$count_sr1" -eq 1 && "$count_sr2" -eq 2 ]]; then
   echo "PASS --sysroot and CSHARPC_SYSROOT forward to compile and link and key runtime cache"
