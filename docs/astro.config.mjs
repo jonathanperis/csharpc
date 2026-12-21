@@ -59,7 +59,11 @@ export default defineConfig({
       filter: (page) =>
         !page.endsWith('/404/') &&
         !page.endsWith('/docs/06-roadmap/') &&
-        !page.endsWith('/docs/20-status/'),
+        !page.endsWith('/docs/20-status/') &&
+        !page.endsWith('/docs/adr/0007-runtime-in-c-first/') &&
+        !page.endsWith('/docs/adr/0008-runtime-in-csharp/') &&
+        !page.endsWith('/docs/adr/0013-framework-il/') &&
+        !page.endsWith('/docs/adr/0025-optimizer-before-flips/'),
       serialize(item) {
         const url = item.url;
         let priority = 0.7;

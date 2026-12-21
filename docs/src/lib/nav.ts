@@ -65,7 +65,7 @@ export function ilLibraryName(doc: Doc): string {
   return raw || doc.id.replace(/^il-first\//, '');
 }
 
-/** Compact identifier prefix for sidebar & badges (ADRs keep 0001..0026; core guides omit numeric prefixes). */
+/** Compact identifier prefix for sidebar & badges (ADRs keep their numeric ID; core guides omit numeric prefixes). */
 function codeOf(id: string): string {
   if (id.startsWith('adr/')) return id.slice(4, 8);
   return '';
@@ -236,7 +236,7 @@ export async function navigation(): Promise<NavGroup[]> {
     id: 'adrs',
     label: 'Decisions (ADRs)',
     kind: 'adr',
-    description: 'Architecture decision records from Roslyn front-end and GC to IL-first and shared generics.',
+    description: 'Current architecture decisions for front-ends, LLVM lowering, runtime, reflection, and PublishAot.',
     defaultOpen: false,
     items: adrs.map((d) => makeItem(d)),
   });

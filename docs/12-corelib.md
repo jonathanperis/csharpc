@@ -55,7 +55,7 @@ User call (bound to Microsoft.NETCore.App.Ref metadata)
 Unused BCL adds zero bytes to `hello` (`CsharpcCoreLib.dll` compiles ~6 s once, stats ~45 ms). Non-generic `IEnumerator.Current`/`IComparer` on tuples throw `NotSupportedException`; `ForEachAsync` over `IAsyncEnumerable<T>` is `CSLLVM0002`.
 
 <details>
-<summary>Contributor notes: flipping a framework library to IL (ADR 0023 / ADR 0025)</summary>
+<summary>Contributor notes: flipping a framework library to IL (ADR 0023 / ADR 0026)</summary>
 
 Measure with `CSHARPC_IL_FIRST`, `tools/il-first/ab.sh`, and `measure-aot.sh` (`tools/il-first/bench/<lib>`); record one `docs/il-first/<lib>.md` row, list CoreLib types in `src/Csharpc/upstream-types/<lib>.txt`, update affected `tests/size/budgets/*.txt`, and delete the replaced C# shadow (`obj/.../slicer/pointer-size.md` checks 32-bit slices).
 

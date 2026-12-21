@@ -1,63 +1,35 @@
-# ADR 0004 — Memory management and GC
+# ADR 0004 — Memory Management and Garbage Collection
 
-- **Status:** Accepted & implemented (`src/runtime/gc.c`); opt-in 512 B card-marking nursery updated 2026-12.
-- **TL;DR:** csharpc uses a conservative, non-moving mark-sweep GC by default, with an opt-in 512 B card-marking nursery (`--gc-nursery`) and experimental concurrent marking ([ADR 0020](0020-concurrent-marking.md)).
+- **State:** Active (`src/runtime/gc.c`, `src/Csharpc/CodeGen/ModuleCodeGen.WriteBarriers.cs`, `src/Csharpc/CodeGen/NurseryBarrierElision.cs`; conservative mark-sweep default, opt-in `--gc-nursery` / `CSHARPC_GC_NURSERY=1` and `--gc-concurrent` / `CSHARPC_GC_CONCURRENT=1`)
+- **Summary:** csharpc uses a conservative, non-moving mark-sweep GC by default, with an opt-in card-marking sticky nursery (`--gc-nursery`) and opt-in concurrent marking (`--gc-concurrent`).
 - **Related:** [04-runtime.md](../04-runtime.md#gc), [14-threading.md](../14-threading.md), [ADR 0011](0011-wasm32.md), [ADR 0020](0020-concurrent-marking.md)
 
-## Why
+## Rationale
 
-LLVM tracks SSA values in registers without GC stack maps by default. csharpc needed a collector that integrates safely with every LLVM optimization pass, keeps C interop pinning zero-cost, and avoids moving-GC complexity until benchmarks justify it.
+LLVM tracks SSA values in registers without GC stack maps by default. A conservative, non-moving collector works cleanly with every LLVM optimization pass, keeps `fixed` and P/Invoke pinning zero-cost, and avoids moving-GC barriers and statepoint shims.
 
-## Decision
+## Current Design
 
-### Default conservative mark-sweep collector (`src/runtime/gc.c`)
+- **Default mark-sweep (`src/runtime/gc.c`):**
+  - 30 size classes (`16 B`..`65,552 B`: 8-byte steps through `64 B`, 16-byte-aligned through `65,552 B` so 4–64 KiB `byte[]` I/O slabs fit inside chunks) in `256 KiB` chunks with `4,096 B` headers holding `allocated` and `marked` bitmaps.
+  - 4 GiB contiguous virtual arena (`CSRT_HAS_ARENA`) on 64-bit native targets without ASan, committing `256 KiB` chunks on demand for two-instruction chunk membership checks (hash-set fallback on overflow, 32-bit, wasm32, or ASan).
+  - Large objects (`> 65,552 B`) use dedicated allocations sorted for binary-search lookup; non-glibc native targets recycle freed blocks (`128 KiB`–`8 MiB`, `512 KiB`–`8 MiB` on Windows) via a 64-slot bit-inverted pointer cache (`LARGE_CACHE_SLOTS = 64`).
+  - Lock-free thread-local allocation caches (`16 B` per-class `AllocCache` claiming one 64-slot bitmap word) allocate via `ctz` + clear-lowest-bit; sweeping is `allocated &= marked`.
+  - Conservative root scanning covers thread stacks, spilled registers (signal + `setjmp` on POSIX, `SuspendThread` + `GetThreadContext` on Windows), and static/TLS data, while skipping `CSRT_MT_NO_REFERENCES` payloads; `wasm32-wasip1` spills live references to a linear-memory shadow stack (`src/Csharpc/Wasm/RootSpilling.cs`, [ADR 0011](0011-wasm32.md)).
+- **Opt-in nursery (`--gc-nursery` / `CSHARPC_GC_NURSERY=1`, `-DCSRT_GC_NURSERY_DEFAULT`; runtime override `CSRT_GC_NURSERY=0`):**
+  - `512 B` per-chunk cards (`CARD_SHIFT = 9`, `MAX_SLOTS = 248 * 64`) and a lock-free 4,096-entry `4 KiB` large-object card filter (`LARGE_CARD_SHIFT = 12`).
+  - `src/Csharpc/CodeGen/ModuleCodeGen.WriteBarriers.cs` emits pre-opt `csrt_gc_write` / `csrt_gc_cards_dirty` for heap pointer, aggregate, atomic, and `memcpy`/`memmove` stores; runtime stores use `CSRT_STORE_REF` / `CSRT_DIRTY` (`src/runtime/csrt.h`) and coroutine frames use `csrt_gc_remember`.
+  - `src/Csharpc/CodeGen/NurseryBarrierElision.cs` runs post-opt to remove barriers on constants, root/alloca/`csrt.root` addresses, and fresh small allocations (`<= 65,552 B`) with no intervening safepoint, cleans up touched alloca functions, and inlines surviving `csrt_gc_write` fast paths on linked non-wasm arena targets (keeping `preserve_most` slow paths out of line).
+  - Sticky marks promote surviving young chunks in place; `GC.Collect(0)` runs a minor collection (`csrt_gc_collect_gen(0)`), and the adaptive trigger spans `16–32 MiB` on native 64-bit (`8–16 MiB` on wasm32; pinned via `CSRT_GC_NURSERY_MB`). Major collections fire on `GC.Collect()`/`generation > 0`, `old_promoted_since_major >= major_old_budget`, `live_bytes >= major_trigger`, or stress cadence (`g.stress && minors_since_major >= 32`).
+- **Opt-in concurrent marking (`--gc-concurrent`):** Native-only alternative to the nursery using SATB barriers ([ADR 0020](0020-concurrent-marking.md), `src/Csharpc/CodeGen/ConcurrentBarrierElision.cs`).
 
-- **Non-moving 256 KiB chunks + large-object list:** Small objects allocate lock-free into thread-local claimed bitmap words (`claimed` bitmaps); large objects come from a separate table.
-- **Conservative roots + precise payload skips:** Scans native thread stacks, `setjmp`-spilled registers, and static globals conservatively (recognizing interior pointers), while marking strings and primitive arrays `CSRT_MT_NO_REFERENCES` so their payloads are never scanned.
-- **Non-moving guarantees:** Objects never relocate, keeping P/Invoke and `fixed` pinning trivial; on `wasm32-wasip1`, `Wasm/RootSpilling.cs` spills live references to a linear-memory shadow stack ([ADR 0011](0011-wasm32.md)).
-
-### Opt-in 512 B card-marking nursery (`--gc-nursery` / `CSHARPC_GC_NURSERY=1`)
-
-Replaced the earlier coarse per-chunk dirty-bit prototype in 2026-12 (`src/runtime/gc.c`, `ModuleCodeGen.WriteBarriers.cs`):
-
-- **Fine-grained card tables:** Small `256 KiB` chunks use `512 B` cards (`CARD_SHIFT = 9`), and large objects use `4 KiB` cards (`LARGE_CARD_SHIFT = 12`), avoiding sparse ASLR reservation OOM and whole-chunk rescans.
-- **Sticky-mark reuse & adaptive promotion:** Minor collections keep mark bits sticky, reuse partially occupied chunks, and trigger a major mark-sweep after 32 minors, on `GC.Collect`, or when the heap reaches twice the previous major's live set (adaptive `16–32 MiB` nursery trigger; `8 MiB` on wasm32).
-- **Pre-opt write barriers:** `ModuleCodeGen.WriteBarriers.cs` lowers heap pointer/aggregate/`memcpy`/atomic stores to `csrt_gc_write` and `csrt_gc_cards_dirty` pre-opt (eliding non-heap `csrt.root` stores) so LLVM never drops a needed barrier.
-- **Why opt-in:** Beats NativeAOT across all three `benchmarks/gc/gclatency.cs` phases (**1.3x–4.4x faster**, **3.2x–11.5x lower pauses**), yet out-of-line barriers cost `-8–10 %` CPU on TechEmpower `JSON`/`Plaintext` and grow the binary to `16.22 MiB` (vs `16.18 MiB` NativeAOT), so the barrier-free collector remains default.
-
-## Trade-offs & alternatives
+## Trade-offs
 
 | Approach | Outcome | Reason |
 |---|---|---|
-| **Conservative mark-sweep + `CSRT_MT_NO_REFERENCES`** | Default | Compatible with every LLVM pass; beats NativeAOT on large-heap pause (`30` vs `118 ms`) |
-| **512 B card-marking nursery (`--gc-nursery`)** | Opt-in | Big `gclatency` wins, but out-of-line barriers cost size/throughput on TechEmpower |
-| **Parallel marker (`-DCSRT_GC_PARALLEL_MARK`)** | Gated off | Lost on 4-vCPU runs (`53–158 ms` vs `47 ms` serial) due to cache-line bouncing; grew hello > `32 KiB` |
-| **LLVM `gc.statepoint` / moving GC** | Deferred | Needs C++ pass shims and unmeasured codegen overhead before moving wins benchmarks |
-| **Boehm `libgc` / ARC reference counting** | Rejected | `libgc` lacks `csrt` layout knowledge; ARC breaks on reference cycles and barrier traffic |
-| **Page-protection (`mprotect`) write barrier** | Rejected | Fault cost on scattered old-object writes exceeds minor-mark savings |
-
-<details><summary>Implementation details & history</summary>
-
-### Nursery soundness store matrix
-
-| Store path | Coverage mechanism |
-|---|---|
-| Pointer / aggregate / `memcpy` / atomic stores | `ModuleCodeGen.WriteBarriers.cs` inserts `csrt_gc_write` / `csrt_gc_cards_dirty` pre-opt |
-| Coroutine frames (`CoroSplit` spills) | `csrt_coro_alloc[_task]` calls `csrt_gc_remember` for minor root scanning |
-| C runtime (`Array.Resize`/`Copy`, tasks, timers, EH) | `CSRT_STORE_REF` / `CSRT_DIRTY` macros in `csrt.h` |
-| Objects born old (reused chunks, large allocations) | Chunk/large dirty bits set at word claim and collection boundaries |
-
-### Baseline collector vs NativeAOT / JIT (`benchmarks/gc/gc.sh`, 4-vCPU VM)
-
-| Engine | Phase | Ops/s | Pause | Collections | Heap | RSS |
-|---|---|---:|---:|---:|---:|---:|
-| csharpc | churn | 16.5M | 2.73 ms | 14 | 40 MiB | 205 MiB |
-| csharpc | livemutate | 4.29M | 30.3 ms | 2 | 99 MiB | 205 MiB |
-| JIT | churn | 24.4M | 1.68 ms | 3 | 89 MiB | 258 MiB |
-| JIT | livemutate | 2.98M | 118.8 ms | 1 | 164 MiB | 258 MiB |
-| NativeAOT | churn | 20.8M | 2.08 ms | 3 | 89 MiB | 235 MiB |
-| NativeAOT | livemutate | 3.04M | 117.4 ms | 1 | 164 MiB | 235 MiB |
-
-- **Stress CI:** `nursery.yml` runs differential and conformance suites under `CSHARPC_GC_NURSERY=1 CSRT_GC_NURSERY_MB=1` and `CSRT_GC_STRESS=50`.
-
-</details>
+| **Conservative mark-sweep** | Default | Compatible with every LLVM pass, zero write-barrier overhead, smallest default binary |
+| **512 B card-marking nursery** | Opt-in (`--gc-nursery`) | Short minor pauses and post-opt barrier elision/inlining; trades barrier code size and store checks for latency |
+| **Concurrent marking** | Opt-in (`--gc-concurrent`) | Low pause times on native targets; mutually exclusive with `--gc-nursery` ([ADR 0020](0020-concurrent-marking.md)) |
+| **Parallel marker (`-DCSRT_GC_PARALLEL_MARK`)** | Gated off | Cache-line contention hurts 4-vCPU pauses relative to serial marking and grows binary size |
+| **LLVM `gc.statepoint` / moving GC** | Rejected | Requires C++ pass shims and extra lowering overhead without proven net benefit |
+| **Boehm `libgc`, ARC, `mprotect` barriers** | Rejected | `libgc` lacks `csrt` layout metadata; ARC fails on cycles; page faults cost more than card marks |

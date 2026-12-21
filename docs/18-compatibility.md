@@ -83,7 +83,7 @@ self-compiling `csharpc` (`159,693` IL + `144,969` corelib methods) passes `-O0`
 
 csharpc handles `<FrameworkReference Include="Microsoft.AspNetCore.App">` (`--framework
 Microsoft.AspNetCore.App`), loading 95 ASP.NET Core assemblies from framework IL
-([ADR 0013](adr/0013-framework-il.md)) and compiling TechEmpower's unmodified `Platform` entry
+([ADR 0023](adr/0023-framework-il-first.md)) and compiling TechEmpower's unmodified `Platform` entry
 (`benchmarks/techempower/app`, `57d92fb`, `net11.0`) via `csharpc Platform.dll`,
 `csharpc Platform.csproj` (with Razor/RazorSlices and `[InterceptsLocation]` config binding,
 `tests/projects/cli/ConfigBinding`), and `dotnet publish -p:PublishAot=true` via
@@ -105,7 +105,7 @@ passes `59/59` `src/libraries/**/TrimmingTests` NativeAOT suites.
 
 ## Expression trees
 
-`System.Linq.Expressions` compiles from framework IL ([ADR 0013](adr/0013-framework-il.md)) and `Compile()`
+`System.Linq.Expressions` compiles from framework IL ([ADR 0023](adr/0023-framework-il-first.md)) and `Compile()`
 runs its interpreter (`RuntimeFeature.IsDynamicCodeSupported = false`), matching NativeAOT. Lambda trees
 lower through `FunctionCodeGen.ExpressionTrees.cs` and `RoslynClosureModel` (`ModuleCodeGen.DisplayClasses.cs`)
 plus `DynamicDelegateAugments.CreateObjectArrayDelegate` thunks. Anonymous types, interpolated strings, method

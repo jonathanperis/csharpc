@@ -1,25 +1,26 @@
-# ADR 0001 — Roslyn as the C# front-end
+# ADR 0001 — Hybrid Roslyn and IL Front-End
 
-- **Status:** Accepted (2026-10-22)
-- **TL;DR:** csharpc delegates all C# lexing, parsing, binding, diagnostics, and initial CFG lowering to Roslyn's public API and owns LLVM IR codegen from `ControlFlowGraph` onward.
-- **Related:** [04-runtime.md](../04-runtime.md), [10-async.md](../10-async.md), [01-prior-art.md](../01-prior-art.md#why-source-to-llvm-first-and-the-hybrid-with-il), [ADR 0003](0003-roslyn-cfg-as-mir.md), [ADR 0010](0010-il-frontend.md), [ADR 0014](0014-compile-time.md)
+- **State:** Active (`src/Csharpc/Frontend/RoslynFrontend.cs`, `tools/publish-native.sh`)
+- **Summary:** csharpc uses Roslyn's public API for C# source compilation and pairs it with an IL front-end for DLLs, NuGet packages, and framework IL.
+- **Related:** [01-prior-art.md](../01-prior-art.md#why-source-to-llvm-first-and-the-hybrid-with-il), [04-runtime.md](../04-runtime.md), [10-async.md](../10-async.md), [ADR 0003](0003-roslyn-cfg-as-mir.md), [ADR 0010](0010-il-frontend.md), [ADR 0014](0014-compile-time.md)
 
-## Why
+## Rationale
 
-Reimplementing a C# 14 front-end (overload resolution, generic type inference, nullable analysis, definite assignment, and diagnostics) would take years and still drift from `csc`. Like `gollvm` reusing `gofrontend`, csharpc reuses the official C# compiler through its public semantic API.
+Reimplementing C# lexing, parsing, overload resolution, generic inference, nullable analysis, and diagnostics would drift from `csc` and require years of maintenance. Reusing Roslyn's public API guarantees language parity, while pairing it with an IL front-end covers binary-only dependencies and sliced framework assemblies without requiring source for every library.
 
-## Decision
+## Current Design
 
-- Use `Microsoft.CodeAnalysis.CSharp` (`CSharpCompilation`, symbols, `IOperation`, `ControlFlowGraph`) strictly through its public API (`src/Csharpc/Frontend/RoslynFrontend.cs`).
-- Bind user code against the real `.NET` reference assemblies so API shapes, diagnostics, and overload resolution match `csc` verbatim.
-- Lower Roslyn's `ControlFlowGraph` directly to LLVM IR; features Roslyn lowers only internally (closures, iterators, `async`/`await`, string-interpolation handlers) are lowered by csharpc ([ADR 0003](0003-roslyn-cfg-as-mir.md), [10-async.md](../10-async.md)).
-- Eliminate Roslyn JIT warm-up (~1.4 s on small compiles) via ReadyToRun images and prebuilt NativeAOT binaries (`tools/publish-native.sh`, [ADR 0014](0014-compile-time.md)).
+- **C# source path (`src/Csharpc/Frontend/RoslynFrontend.cs`):** Uses `Microsoft.CodeAnalysis.CSharp` (`CSharpCompilation`, symbols, `IOperation`, `ControlFlowGraph`) strictly through its public API.
+- **Reference parity & generators:** Binds user code against real `.NET` reference assemblies and runs source generators per project (or implicit SDK generators for single files).
+- **Direct CFG lowering:** Lowers Roslyn's `ControlFlowGraph` to LLVM IR; features Roslyn lowers only internally (closures, iterators, `async`/`await`, interpolated string handlers) are lowered by csharpc ([ADR 0003](0003-roslyn-cfg-as-mir.md), [10-async.md](../10-async.md)).
+- **IL path:** Consumes compiled DLLs, NuGet packages, and framework IL through the IL front-end ([ADR 0010](0010-il-frontend.md)).
+- **Compiler start-up:** Eliminates Roslyn JIT warm-up via ReadyToRun images and prebuilt NativeAOT binaries (`tools/publish-native.sh`, [ADR 0014](0014-compile-time.md)).
 
-## Trade-offs & alternatives
+## Trade-offs
 
 | Option | Outcome | Reason |
 |---|---|---|
-| **Public Roslyn API** | Chosen | Full C# 14 parity from day one; identical compiler errors to `csc` |
-| **Custom C# front-end** | Rejected | Multi-year detour with permanent compatibility drift |
-| **Roslyn internal bound tree** | Rejected | Couples compiler to unstable internals and requires a Roslyn fork |
-| **IL-only consumption** | Deferred -> Added later | Rejected as primary source path ([01-prior-art.md](../01-prior-art.md#why-source-to-llvm-first-and-the-hybrid-with-il)); later layered on for NuGet/framework IL and `csharpc app.dll` ([ADR 0010](0010-il-frontend.md)) |
+| **Public Roslyn API** | Chosen (source) | Full C# language and diagnostic parity with `csc` without maintaining a fork |
+| **IL front-end** | Chosen (binaries) | Consumes NuGet, DLL, and framework IL directly ([ADR 0010](0010-il-frontend.md)) |
+| **Custom C# front-end** | Rejected | High maintenance cost with permanent compatibility drift |
+| **Roslyn internal bound tree** | Rejected | Couples the compiler to unstable internals and forces a Roslyn fork |

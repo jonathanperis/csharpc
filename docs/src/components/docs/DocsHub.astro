@@ -45,8 +45,7 @@ const adrGroup = groups.find((g) => g.id === 'adrs');
 const securityItem = startGroup?.items.find((i) => i.id === '17-security');
 const debugItem = startGroup?.items.find((i) => i.id === '13-debugging');
 const firstAdr = adrGroup?.items[0];
-const lastAdr = adrGroup?.items[adrGroup.items.length - 1];
-const adrRange = firstAdr && lastAdr ? `ADR ${firstAdr.code}..${lastAdr.code}` : 'ADRs';
+const adrRange = 'Architecture Decisions';
 const keyAdrs = (adrGroup?.items ?? []).filter((a) => ['0016', '0023', '0024', '0026'].includes(a.code));
 const archiveLinks = (archiveGroup?.items ?? []).filter((i) => i.id !== 'il-first');
 ---
