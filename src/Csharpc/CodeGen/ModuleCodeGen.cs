@@ -1250,6 +1250,14 @@ public sealed partial class ModuleCodeGen
     /// <summary>The introducing virtual declaration of a method, redirected to the corelib when it's a shadowed library member.</summary>
     public IMethodSymbol RootOf(IMethodSymbol method) => CoreLib.Map(ClassLayout.RootOf(method));
 
+    /// <summary>Read-only layout lookup for debug info so `-g` never triggers layout creation or reflection roots.</summary>
+    internal ClassLayout? TryExistingLayout(INamedTypeSymbol type)
+    {
+        type = TypeSubstitution.EraseTupleNames(CoreLib.TryMap(type) ?? type, Compilation);
+        if (!TypeSubstitution.IsGenericContext(type)) type = type.OriginalDefinition;
+        return _layouts.TryGetValue(type, out var existing) ? existing : null;
+    }
+
     public ClassLayout GetLayout(INamedTypeSymbol type)
     {
         type = TypeSubstitution.EraseTupleNames(CoreLib.TryMap(type) ?? type, Compilation);
@@ -1550,8 +1558,11 @@ public sealed partial class ModuleCodeGen
         var type = Types.Storage(field.Type);
         var created = Module.AddGlobal(Mangler.StaticField(field), type, LlvmContext.Null(type), linkage: LLVMLinkage.Internal);
         // [ThreadStatic]: one copy per thread (the GC scans every thread's TLS block).
-        if (field.GetAttributes().Any(a => a.AttributeClass is { Name: "ThreadStaticAttribute", ContainingNamespace.Name: "System" }))
+        var isThreadStatic = field.GetAttributes().Any(a => a.AttributeClass is { Name: "ThreadStaticAttribute", ContainingNamespace.Name: "System" });
+        if (isThreadStatic)
             Native.LLVMSetThreadLocal(created, 1);
+        else
+            Debug?.DeclareStaticField(created, field);
         return _staticFields[field] = created;
     }
 

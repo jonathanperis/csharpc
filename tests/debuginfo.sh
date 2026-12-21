@@ -75,6 +75,46 @@ GDB
 run_gdb "$OUT/app2" "$OUT/opt.gdb" "$OUT/opt.out"
 check "-O2 line table and inlined frames" "$OUT/opt.out" "Program.<Main>\$.Fib(int) (n=6) at app.cs:11" "Program.<Main>\$ (args=" "app.cs:4"
 
+TYPES="$ROOT/tests/debuginfo/types.cs"
+"${CSHARPC[@]}" -g -O0 "$TYPES" -o "$OUT/types0" || { echo "FAIL compile types.cs -O0 -g"; exit 1; }
+cat > "$OUT/types.gdb" <<GDB
+set pagination off
+source $ROOT/tools/gdb/csharpc.py
+break types.cs:25
+run
+print color
+print span
+print chars
+print maybeNull
+print maybeVal
+print pair
+print price
+print *list
+print captured
+print *__env
+print 'TypesDemo.Counter'
+delete
+break types.cs:22
+run
+print captured
+print delta
+print *__env
+GDB
+run_gdb "$OUT/types0" "$OUT/types.gdb" "$OUT/types.out"
+check "-O0 enum, span, nullable, tuple, decimal, list, static field, closure" "$OUT/types.out" \
+  "= Green" "_length = 3" "_length = 5" \
+  "{HasValue = false, Value = 0}" "{HasValue = true, Value = 42}" \
+  '{X = 7, Label = "seven"}' "{_flags = 131072, _hi = 0, _lo = 12345}" \
+  "_size = 3" "= 55" "= 155" "delta=1" "captured = 55"
+cat > "$OUT/lambda.gdb" <<GDB
+set pagination off
+break types.cs:22
+run
+print captured
+GDB
+run_gdb "$OUT/types0" "$OUT/lambda.gdb" "$OUT/lambda.out"
+check "-O0 lambda captured variable" "$OUT/lambda.out" "\$1 = 55"
+
 # The program as IL (csharpc app.dll -g): sequence points, parameters and locals from the assemblies' PDBs.
 ILDIR="$OUT/il"
 mkdir -p "$ILDIR"

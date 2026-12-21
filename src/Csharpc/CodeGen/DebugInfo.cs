@@ -21,6 +21,7 @@ public sealed partial class DebugInfo : IDisposable
         DwAteUnsigned = 0x07, DwAteUnsignedChar = 0x08, DwAteUtf = 0x10;
     private const int FlagArtificial = 1 << 6, FlagPrototyped = 1 << 8, FlagObjectPointer = 1 << 10;
     private const uint DwTagStructureType = 0x13;
+    private const ulong DwOpDeref = 0x06, DwOpPlusUconst = 0x23, DwOpDerefSize = 0x94, DwOpStackValue = 0x9f;
     private const int LanguageCPlusPlus = 3; // index into LLVMDWARFSourceLanguage, not the DWARF code
 
     private readonly ModuleCodeGen _m;
@@ -29,9 +30,18 @@ public sealed partial class DebugInfo : IDisposable
     private readonly LLVMMetadataRef _unitFile;
     private readonly Dictionary<string, LLVMMetadataRef> _files = [];
     private readonly Dictionary<ITypeSymbol, LLVMMetadataRef> _types = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, LLVMMetadataRef> _classPointers = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, LLVMMetadataRef> _structTypes = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ITypeSymbol> _inProgress = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<string, LLVMMetadataRef> _named = [];
     private readonly Dictionary<(nint Scope, string Name, uint ArgNo, uint Line, nint DiType, bool IsThis, int Ordinal), (LLVMMetadataRef Scope, LLVMMetadataRef Var)> _localVars = [];
+    private readonly Dictionary<string, LLVMMetadataRef> _envTypes = [];
+    private readonly List<(INamedTypeSymbol Mapped, string Name, string Uid, LLVMMetadataRef Placeholder)> _deferredClasses = [];
+    private readonly List<(INamedTypeSymbol Mapped, string Name, string Uid, LLVMMetadataRef Placeholder)> _deferredStructs = [];
+    private readonly HashSet<string> _staticFields = [];
     private LLVMMetadataRef _emptySubroutine;
+    private LLVMMetadataRef _objectStruct;
+    private bool _finalizing;
 
     public DebugInfo(ModuleCodeGen module, string mainFile, bool optimized)
     {
@@ -158,6 +168,188 @@ public sealed partial class DebugInfo : IDisposable
         LLVMDIBuilderInsertDbgValueAtEnd(_di, self, entry.Var, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, entry.Scope), block);
     }
 
+    /// <summary>Describes a closure environment pointer and its captured variables via DWARF offset expressions (zero extra IR instructions).</summary>
+    public void DeclareEnvScope(FunctionDebug f, LLVMValueRef envSlot, EnvScope scope, TypeSubstitution subst, LLVMBasicBlockRef block)
+    {
+        var envPtrType = EnvStructPointer(scope, subst);
+        if (envPtrType.IsNull) return;
+        var lineKey = (uint)Math.Max(f.Line, 0);
+        var envKey = (f.Scope.Handle, "__env", 0u, lineKey, envPtrType.Handle, false, f.NextVarOrdinal("__env", 0u, lineKey, envPtrType.Handle, false));
+        if (!_localVars.TryGetValue(envKey, out var envEntry))
+        {
+            var variable = LLVMDIBuilderCreateAutoVariable(_di, f.Scope, "__env", 5, f.File, lineKey, envPtrType, 1, FlagArtificial, 0);
+            _localVars[envKey] = envEntry = (f.Scope, variable);
+        }
+        LLVMDIBuilderInsertDeclareAtEnd(_di, envSlot, envEntry.Var, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, envEntry.Scope), block);
+        DeclareCapturedMembers(f, envSlot, scope, subst, block, isAlloca: true);
+    }
+
+    /// <summary>Describes a nested function's incoming closure environment parameter and visible captured variables.</summary>
+    public void DeclareIncomingEnv(FunctionDebug f, LLVMValueRef envValue, EnvScope scope, TypeSubstitution subst, LLVMBasicBlockRef block)
+    {
+        var envPtrType = EnvStructPointer(scope, subst);
+        if (envPtrType.IsNull) return;
+        var lineKey = (uint)Math.Max(f.Line, 0);
+        var envKey = (f.Scope.Handle, "__env", 1u, lineKey, envPtrType.Handle, false, f.NextVarOrdinal("__env", 1u, lineKey, envPtrType.Handle, false));
+        if (!_localVars.TryGetValue(envKey, out var envEntry))
+        {
+            var variable = LLVMDIBuilderCreateParameterVariable(_di, f.Scope, "__env", 5, 1, f.File, lineKey, envPtrType, 1, FlagArtificial);
+            _localVars[envKey] = envEntry = (f.Scope, variable);
+        }
+        LLVMDIBuilderInsertDbgValueAtEnd(_di, envValue, envEntry.Var, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, envEntry.Scope), block);
+        DeclareCapturedMembers(f, envValue, scope, subst, block, isAlloca: false);
+    }
+
+    private void DeclareCapturedMembers(FunctionDebug f, LLVMValueRef envRef, EnvScope scope, TypeSubstitution subst, LLVMBasicBlockRef block, bool isAlloca)
+    {
+        var td = _m.Types.Target.DataLayout;
+        var lineKey = (uint)Math.Max(f.Line, 0);
+        if (isAlloca)
+        {
+            var envType = scope.TypeFor(subst);
+            foreach (var v in scope.Vars)
+            {
+                if (string.IsNullOrEmpty(v.Name) || v.Name.StartsWith('<')) continue;
+                if (!scope.FieldIndex.TryGetValue(v, out var fieldIdx)) continue;
+                var rawType = v switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => null };
+                if (rawType is null) continue;
+                var symType = subst.Apply(rawType);
+                var diType = TypeOf(symType);
+                if (diType.IsNull) continue;
+                var offset = LLVMOffsetOfElement(td, envType, fieldIdx);
+                var key = (f.Scope.Handle, v.Name, 0u, lineKey, diType.Handle, false, f.NextVarOrdinal(v.Name, 0u, lineKey, diType.Handle, false));
+                if (!_localVars.TryGetValue(key, out var entry))
+                {
+                    var variable = LLVMDIBuilderCreateAutoVariable(_di, f.Scope, v.Name, Len(v.Name), f.File, lineKey, diType, 1, 0, 0);
+                    _localVars[key] = entry = (f.Scope, variable);
+                }
+                ulong[] ops = offset == 0 ? [DwOpDeref] : [DwOpDeref, DwOpPlusUconst, offset];
+                var expr = LLVMDIBuilderCreateExpression(_di, ops, (nuint)ops.Length);
+                LLVMDIBuilderInsertDeclareAtEnd(_di, envRef, entry.Var, expr, Location(f.Line, 0, entry.Scope), block);
+            }
+            return;
+        }
+        // Walk the incoming environment and its __parent chain so nested closures see outer captures by name.
+        HashSet<string> declaredNames = new(StringComparer.Ordinal);
+        HashSet<EnvScope> seenScopes = [];
+        List<ulong> prefix = [];
+        for (var cur = scope; cur is not null && seenScopes.Add(cur); cur = cur.Parent)
+        {
+            var envType = cur.TypeFor(subst);
+            foreach (var v in cur.Vars)
+            {
+                if (string.IsNullOrEmpty(v.Name) || v.Name.StartsWith('<')) continue;
+                if (!cur.FieldIndex.TryGetValue(v, out var fieldIdx)) continue;
+                if (!declaredNames.Add(v.Name)) continue;
+                var rawType = v switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => null };
+                if (rawType is null) continue;
+                var symType = subst.Apply(rawType);
+                if (!(symType.IsReferenceType
+                    || symType.TypeKind == TypeKind.Enum
+                    || symType is IPointerTypeSymbol or IFunctionPointerTypeSymbol
+                    || symType.SpecialType is not (SpecialType.None or SpecialType.System_Decimal)))
+                    continue;
+                var byteSize = _m.Types.Target.SizeOf(_m.Types.Storage(symType));
+                if (byteSize is not (1 or 2 or 4 or 8)) continue;
+                var diType = TypeOf(symType);
+                if (diType.IsNull) continue;
+                var offset = LLVMOffsetOfElement(td, envType, fieldIdx);
+                var key = (f.Scope.Handle, v.Name, 0u, lineKey, diType.Handle, false, f.NextVarOrdinal(v.Name, 0u, lineKey, diType.Handle, false));
+                if (!_localVars.TryGetValue(key, out var entry))
+                {
+                    var variable = LLVMDIBuilderCreateAutoVariable(_di, f.Scope, v.Name, Len(v.Name), f.File, lineKey, diType, 1, 0, 0);
+                    _localVars[key] = entry = (f.Scope, variable);
+                }
+                // End with DW_OP_stack_value so LLVM FastISel loads %env first instead of treating trailing DW_OP_deref as indirect.
+                List<ulong> ops = [.. prefix];
+                if (offset != 0) { ops.Add(DwOpPlusUconst); ops.Add(offset); }
+                ops.Add(DwOpDerefSize);
+                ops.Add(byteSize);
+                ops.Add(DwOpStackValue);
+                var expr = LLVMDIBuilderCreateExpression(_di, [.. ops], (nuint)ops.Count);
+                LLVMDIBuilderInsertDbgValueAtEnd(_di, envRef, entry.Var, expr, Location(f.Line, 0, entry.Scope), block);
+            }
+            if (cur.Parent is not null)
+            {
+                var parentOff = LLVMOffsetOfElement(td, envType, EnvScope.ParentField);
+                if (parentOff != 0) { prefix.Add(DwOpPlusUconst); prefix.Add(parentOff); }
+                prefix.Add(DwOpDerefSize);
+                prefix.Add(_m.Types.PointerSize);
+            }
+        }
+    }
+
+    private string EnvKey(EnvScope scope, TypeSubstitution subst, HashSet<EnvScope>? visiting = null)
+    {
+        visiting ??= [];
+        var parentKey = scope.Parent is { } parent && visiting.Add(parent) ? EnvKey(parent, subst, visiting) : "none";
+        var vars = string.Join(",", scope.Vars.Select(v =>
+        {
+            var raw = v switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => null };
+            var ty = raw is null ? "?" : Mangler.Type(subst.Apply(raw));
+            var idx = scope.FieldIndex.TryGetValue(v, out var fi) ? fi.ToString() : "?";
+            return $"{v.Name}:{ty}@{idx}";
+        }));
+        var owner = scope.Owner.Symbol is { } sym ? Mangler.Method(sym) : "fn";
+        return $"env:{owner}:{scope.Region.Kind}:{subst.Key}:{scope.ThisField}:{vars}:p({parentKey})";
+    }
+
+    private LLVMMetadataRef EnvStructPointer(EnvScope scope, TypeSubstitution subst)
+    {
+        var envType = scope.TypeFor(subst);
+        var key = EnvKey(scope, subst);
+        if (_envTypes.TryGetValue(key, out var cached)) return cached;
+        var td = _m.Types.Target.DataLayout;
+        List<LLVMMetadataRef> members =
+        [
+            Member(_unit, "__mt", PointerBits, LLVMOffsetOfElement(td, envType, 0) * 8, OpaqueMethodTablePointer, FlagArtificial),
+            Member(_unit, "__parent", PointerBits, LLVMOffsetOfElement(td, envType, EnvScope.ParentField) * 8,
+                scope.Parent is { } parent ? EnvStructPointer(parent, subst) : ObjectPointer, FlagArtificial),
+        ];
+        if (scope.ThisField is { } thisIdx && scope.Owner.Symbol?.ContainingType is { } ownerType)
+        {
+            var thisDi = ownerType.IsValueType && TypeOf(ownerType) is { IsNull: false } vt ? Pointer(vt) : TypeOf(ownerType);
+            if (!thisDi.IsNull)
+                members.Add(Member(_unit, "this", PointerBits, LLVMOffsetOfElement(td, envType, thisIdx) * 8, thisDi, FlagArtificial));
+        }
+        foreach (var v in scope.Vars)
+        {
+            if (string.IsNullOrEmpty(v.Name) || v.Name.StartsWith('<')) continue;
+            if (!scope.FieldIndex.TryGetValue(v, out var fieldIdx)) continue;
+            var rawType = v switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => null };
+            if (rawType is null) continue;
+            var symType = subst.Apply(rawType);
+            var diType = TypeOf(symType);
+            if (diType.IsNull) continue;
+            members.Add(Member(_unit, v.Name, _m.Types.Target.SizeOf(_m.Types.Storage(symType)) * 8,
+                LLVMOffsetOfElement(td, envType, fieldIdx) * 8, diType));
+        }
+        var name = $"<closure_env_{_envTypes.Count}>";
+        return _envTypes[key] = Pointer(Struct(name, _m.Types.Target.SizeOf(envType) * 8, [.. members], key));
+    }
+
+    /// <summary>Attaches a DIGlobalVariableExpression to a static field global (source types only, excluding ThreadStatic).</summary>
+    public void DeclareStaticField(LLVMValueRef global, IFieldSymbol field)
+    {
+        if (field.ContainingType.IsAnonymousType) return;
+        var location = field.Locations.FirstOrDefault(l => l.IsInSource);
+        if (location is null) return;
+        var diType = TypeOf(field.Type);
+        if (diType.IsNull) return;
+        var displayName = field.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat.WithMiscellaneousOptions(
+            SymbolDisplayMiscellaneousOptions.UseSpecialTypes)) + "." + FieldName(field);
+        var linkage = Mangler.StaticField(field);
+        if (!_staticFields.Add(linkage)) return;
+        var span = location.GetLineSpan();
+        var file = File(Path.GetFullPath(span.Path));
+        var line = (uint)(span.StartLinePosition.Line + 1);
+        var expr = LLVMDIBuilderCreateExpression(_di, null, 0);
+        var gv = LLVMDIBuilderCreateGlobalVariableExpression(_di, _unit, displayName, Len(displayName),
+            linkage, Len(linkage), file, line, diType, 1, expr, default, 0);
+        var dbgKind = LLVMGetMDKindIDInContext(_m.Llvm.Ref, "dbg", 3);
+        LLVMGlobalSetMetadata(global, dbgKind, gv);
+    }
+
     // ==================================================================================
     // Types
     // ==================================================================================
@@ -186,59 +378,175 @@ public sealed partial class DebugInfo : IDisposable
         : _named["mtptr"] = Pointer(Struct("csrt_MethodTable", 0, []));
 
     /// <summary>A pointer to System.Object: { __mt }.</summary>
+    private LLVMMetadataRef ObjectStruct => !_objectStruct.IsNull
+        ? _objectStruct
+        : _objectStruct = Struct("System.Object", PointerBits, [Member(_unit, "__mt", PointerBits, 0, OpaqueMethodTablePointer, FlagArtificial)]);
+
     private LLVMMetadataRef ObjectPointer => _named.TryGetValue("object*", out var t)
         ? t
-        : _named["object*"] = Pointer(Struct("System.Object", PointerBits, [Member(_unit, "__mt", PointerBits, 0, OpaqueMethodTablePointer, FlagArtificial)]));
+        : _named["object*"] = Pointer(ObjectStruct);
 
     public LLVMMetadataRef TypeOf(ITypeSymbol type)
     {
+        if (type is INamedTypeSymbol { IsTupleType: true } tuple && !TypeSubstitution.IsOpen(tuple))
+            return TupleStruct(tuple);
         if (_types.TryGetValue(type, out var cached)) return cached;
-        var result = Build(type);
-        _types[type] = result;
-        return result;
+        if (TryBuildSpecial(type, out var special))
+            return _types[type] = special;
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class } cls && !cls.IsAnonymousType && !TypeSubstitution.IsOpen(cls)
+            && _m.IsUserType(_m.CoreLib.TryMap(cls) ?? cls))
+            return ClassPointer(cls);
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct } st && !TypeSubstitution.IsOpen(st)
+            && !TypeMapper.IsNullable(st) && !TypeMapper.IsSpan(st) && !TypeMapper.IsSystemStruct(st, "ValueTuple`1")
+            && _m.IsUserType(_m.CoreLib.TryMap(st) ?? st))
+            return StructValue(st);
+        if (!_inProgress.Add(type)) return default;
+        try
+        {
+            var result = Build(type);
+            _types[type] = result;
+            return result;
+        }
+        finally
+        {
+            _inProgress.Remove(type);
+        }
+    }
+
+    private bool TryBuildSpecial(ITypeSymbol type, out LLVMMetadataRef result)
+    {
+        switch (type.SpecialType)
+        {
+            case SpecialType.System_Boolean: result = Basic("bool", 8, DwAteBoolean); return true;
+            case SpecialType.System_Char: result = Basic("char", 16, DwAteUtf); return true;
+            case SpecialType.System_SByte: result = Basic("sbyte", 8, DwAteSignedChar); return true;
+            case SpecialType.System_Byte: result = Basic("byte", 8, DwAteUnsignedChar); return true;
+            case SpecialType.System_Int16: result = Basic("short", 16, DwAteSigned); return true;
+            case SpecialType.System_UInt16: result = Basic("ushort", 16, DwAteUnsigned); return true;
+            case SpecialType.System_Int32: result = Basic("int", 32, DwAteSigned); return true;
+            case SpecialType.System_UInt32: result = Basic("uint", 32, DwAteUnsigned); return true;
+            case SpecialType.System_Int64: result = Basic("long", 64, DwAteSigned); return true;
+            case SpecialType.System_UInt64: result = Basic("ulong", 64, DwAteUnsigned); return true;
+            case SpecialType.System_IntPtr: result = Basic("nint", PointerBits, DwAteSigned); return true;
+            case SpecialType.System_UIntPtr: result = Basic("nuint", PointerBits, DwAteUnsigned); return true;
+            case SpecialType.System_Single: result = Basic("float", 32, DwAteFloat); return true;
+            case SpecialType.System_Double: result = Basic("double", 64, DwAteFloat); return true;
+            case SpecialType.System_Decimal: result = DecimalStruct(); return true;
+            case SpecialType.System_String: result = StringPointer(); return true;
+            case SpecialType.System_Object: result = ObjectPointer; return true;
+            default: result = default; return false;
+        }
     }
 
     private LLVMMetadataRef Build(ITypeSymbol type)
     {
-        switch (type.SpecialType)
-        {
-            case SpecialType.System_Boolean: return Basic("bool", 8, DwAteBoolean);
-            case SpecialType.System_Char: return Basic("char", 16, DwAteUtf);
-            case SpecialType.System_SByte: return Basic("sbyte", 8, DwAteSignedChar);
-            case SpecialType.System_Byte: return Basic("byte", 8, DwAteUnsignedChar);
-            case SpecialType.System_Int16: return Basic("short", 16, DwAteSigned);
-            case SpecialType.System_UInt16: return Basic("ushort", 16, DwAteUnsigned);
-            case SpecialType.System_Int32: return Basic("int", 32, DwAteSigned);
-            case SpecialType.System_UInt32: return Basic("uint", 32, DwAteUnsigned);
-            case SpecialType.System_Int64: return Basic("long", 64, DwAteSigned);
-            case SpecialType.System_UInt64: return Basic("ulong", 64, DwAteUnsigned);
-            case SpecialType.System_IntPtr: return Basic("nint", PointerBits, DwAteSigned);
-            case SpecialType.System_UIntPtr: return Basic("nuint", PointerBits, DwAteUnsigned);
-            case SpecialType.System_Single: return Basic("float", 32, DwAteFloat);
-            case SpecialType.System_Double: return Basic("double", 64, DwAteFloat);
-            case SpecialType.System_String: return StringPointer();
-            case SpecialType.System_Object: return ObjectPointer;
-        }
         switch (type)
         {
-            case INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying }:
-            {
-                var u = TypeOf(underlying);
-                return u; // values print as numbers; names would need DW_TAG_enumeration_type
-            }
+            case INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying } enumType:
+                return EnumType(enumType, underlying);
+            case INamedTypeSymbol nullable when TypeMapper.IsNullable(nullable) && !TypeSubstitution.IsOpen(nullable):
+                return NullableStruct(nullable);
+            case INamedTypeSymbol span when TypeMapper.IsSpan(span) && !TypeSubstitution.IsOpen(span):
+                return SpanStruct(span);
+            case INamedTypeSymbol tuple when tuple.IsTupleType && !TypeSubstitution.IsOpen(tuple):
+                return TupleStruct(tuple);
+            case INamedTypeSymbol vt1 when TypeMapper.IsSystemStruct(vt1, "ValueTuple`1") && !TypeSubstitution.IsOpen(vt1):
+                return SingleTupleStruct(vt1);
             case IArrayTypeSymbol { Rank: 1 } array:
                 return ArrayPointer(array);
             case IPointerTypeSymbol pointer:
                 return TypeOf(pointer.PointedAtType) is { IsNull: false } pointee ? Pointer(pointee) : Pointer(Basic("void", 8, DwAteUnsigned));
-            case INamedTypeSymbol { TypeKind: TypeKind.Class } cls when _m.IsUserType(cls) && !cls.IsAnonymousType && !TypeSubstitution.IsOpen(cls):
-                return ClassPointer(cls);
-            case INamedTypeSymbol { TypeKind: TypeKind.Struct } st when _m.IsUserType(st) && !TypeSubstitution.IsOpen(st):
-                return StructValue(st);
             case { IsReferenceType: true }:
                 return ObjectPointer;
             default:
-                return default; // nullable, tuples, spans, decimal...: not described (yet)
+                return default;
         }
+    }
+
+    private LLVMMetadataRef EnumType(INamedTypeSymbol enumType, INamedTypeSymbol underlying)
+    {
+        var underlyingDi = TypeOf(underlying);
+        var isUnsigned = underlying.SpecialType is SpecialType.System_Byte or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64;
+        var bits = _m.Types.Target.SizeOf(_m.Types.Storage(underlying)) * 8;
+        List<LLVMMetadataRef> enumerators = [];
+        foreach (var field in enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f is { IsConst: true, HasConstantValue: true, ConstantValue: not null }))
+        {
+            var value = isUnsigned ? unchecked((long)Convert.ToUInt64(field.ConstantValue)) : Convert.ToInt64(field.ConstantValue);
+            enumerators.Add(LLVMDIBuilderCreateEnumerator(_di, field.Name, Len(field.Name), value, isUnsigned ? 1 : 0));
+        }
+        var loc = enumType.Locations.FirstOrDefault(l => l.IsInSource);
+        var file = loc is null ? _unitFile : File(Path.GetFullPath(loc.GetLineSpan().Path));
+        var line = loc is null ? 0u : (uint)(loc.GetLineSpan().StartLinePosition.Line + 1);
+        var name = enumType.ToDisplayString();
+        return LLVMDIBuilderCreateEnumerationType(_di, _unit, name, Len(name), file, line, bits, 0,
+            [.. enumerators], (uint)enumerators.Count, underlyingDi);
+    }
+
+    private LLVMMetadataRef DecimalStruct()
+    {
+        if (_named.TryGetValue("decimal", out var t)) return t;
+        var llvmType = _m.Types.Value(_m.Compilation.GetSpecialType(SpecialType.System_Decimal));
+        var td = _m.Types.Target.DataLayout;
+        return _named["decimal"] = Struct("System.Decimal", _m.Types.Target.SizeOf(llvmType) * 8,
+        [
+            Member(_unit, "_flags", 32, LLVMOffsetOfElement(td, llvmType, 0) * 8, Basic("int", 32, DwAteSigned)),
+            Member(_unit, "_hi", 32, LLVMOffsetOfElement(td, llvmType, 1) * 8, Basic("uint", 32, DwAteUnsigned)),
+            Member(_unit, "_lo", 64, LLVMOffsetOfElement(td, llvmType, 2) * 8, Basic("ulong", 64, DwAteUnsigned)),
+        ]);
+    }
+
+    private LLVMMetadataRef NullableStruct(INamedTypeSymbol nullable)
+    {
+        var llvmType = _m.Types.Value(nullable);
+        var td = _m.Types.Target.DataLayout;
+        var underlyingType = TypeMapper.NullableUnderlying(nullable);
+        var valueDi = TypeOf(underlyingType);
+        List<LLVMMetadataRef> members = [Member(_unit, "HasValue", 8, LLVMOffsetOfElement(td, llvmType, 0) * 8, Basic("bool", 8, DwAteBoolean))];
+        if (!valueDi.IsNull)
+            members.Add(Member(_unit, "Value", _m.Types.Target.SizeOf(_m.Types.Storage(underlyingType)) * 8, LLVMOffsetOfElement(td, llvmType, 1) * 8, valueDi));
+        return Struct(nullable.ToDisplayString(), _m.Types.Target.SizeOf(llvmType) * 8, [.. members], Mangler.Type(nullable));
+    }
+
+    private LLVMMetadataRef SpanStruct(INamedTypeSymbol span)
+    {
+        var llvmType = _m.Types.Value(span);
+        var td = _m.Types.Target.DataLayout;
+        var elemDi = TypeOf(span.TypeArguments[0]);
+        var ptrDi = Pointer(elemDi.IsNull ? Basic("byte", 8, DwAteUnsignedChar) : elemDi);
+        return Struct(span.ToDisplayString(), _m.Types.Target.SizeOf(llvmType) * 8,
+        [
+            Member(_unit, "_pointer", PointerBits, LLVMOffsetOfElement(td, llvmType, 0) * 8, ptrDi),
+            Member(_unit, "_length", 32, LLVMOffsetOfElement(td, llvmType, 1) * 8, Basic("int", 32, DwAteSigned)),
+        ], Mangler.Type(span));
+    }
+
+    private LLVMMetadataRef TupleStruct(INamedTypeSymbol tuple)
+    {
+        var uid = Mangler.Type(tuple) + ":" + string.Join(",", tuple.TupleElements.Select(e => e.Name));
+        var key = "tuple:" + uid;
+        if (_named.TryGetValue(key, out var cached)) return cached;
+        var shape = _m.Types.TupleLayout(tuple);
+        List<LLVMMetadataRef> members = [];
+        for (var i = 0; i < tuple.TupleElements.Length; i++)
+        {
+            var elem = tuple.TupleElements[i];
+            var elemDi = TypeOf(elem.Type);
+            if (elemDi.IsNull) continue;
+            var offsetBits = shape.Offsets[shape.Slots[i]] * 8;
+            var sizeBits = _m.Types.Target.SizeOf(_m.Types.Storage(elem.Type)) * 8;
+            var fieldName = !string.IsNullOrEmpty(elem.Name) ? elem.Name : $"Item{i + 1}";
+            members.Add(Member(_unit, fieldName, sizeBits, offsetBits, elemDi));
+        }
+        return _named[key] = Struct(tuple.ToDisplayString(), shape.Size * 8, [.. members], uid);
+    }
+
+    private LLVMMetadataRef SingleTupleStruct(INamedTypeSymbol tuple)
+    {
+        var shape = _m.Types.TupleLayout([tuple.TypeArguments[0]]);
+        var elemDi = TypeOf(tuple.TypeArguments[0]);
+        LLVMMetadataRef[] members = elemDi.IsNull ? [] :
+            [Member(_unit, "Item1", _m.Types.Target.SizeOf(_m.Types.Storage(tuple.TypeArguments[0])) * 8, shape.Offsets[shape.Slots[0]] * 8, elemDi)];
+        return Struct(tuple.ToDisplayString(), shape.Size * 8, members, Mangler.Type(tuple));
     }
 
     // System.String: { __mt, int Length, char chars[Length] }
@@ -278,18 +586,34 @@ public sealed partial class DebugInfo : IDisposable
     }
 
     // class C: pointer to { __mt, fields... } (inherited fields first, as laid out by ClassLayout).
+    // Uses read-only layout lookup and defers unseen layouts to Finish() so -g never alters codegen or reflection roots.
     private LLVMMetadataRef ClassPointer(INamedTypeSymbol cls)
     {
-        ClassLayout layout;
-        try { layout = _m.GetLayout(cls); }
-        catch (CompileError) { return ObjectPointer; }
+        var mapped = TypeSubstitution.EraseTupleNames(_m.CoreLib.TryMap(cls) ?? cls, _m.Compilation);
+        if (_classPointers.TryGetValue(mapped, out var existing)) return existing;
+        var layout = _m.TryExistingLayout(mapped);
+        if (layout is null && _finalizing) return _classPointers[mapped] = ObjectPointer;
         var name = cls.ToDisplayString();
-        var uid = Mangler.Type(cls);
+        var uid = Mangler.Type(mapped);
         // Classes can refer to themselves (Node.Next): describe through a replaceable placeholder.
         var placeholder = LLVMDIBuilderCreateReplaceableCompositeType(_di, DwTagStructureType, name, Len(name), _unit, _unitFile, 0, 0,
-            _m.Types.Target.SizeOf(layout.InstanceType) * 8, 0, 0, uid, Len(uid));
+            layout is null ? PointerBits : _m.Types.Target.SizeOf(layout.InstanceType) * 8, 0, 0, uid, Len(uid));
         var pointer = Pointer(placeholder);
-        _types[cls] = pointer;
+        _classPointers[mapped] = pointer;
+        if (layout is null)
+        {
+            _deferredClasses.Add((mapped, name, uid, placeholder));
+            return pointer;
+        }
+        var real = BuildClassStruct(layout, name, uid);
+        if (placeholder.Handle != real.Handle)
+            LLVMMetadataReplaceAllUsesWith(placeholder, real);
+        pointer = Pointer(real);
+        return _classPointers[mapped] = pointer;
+    }
+
+    private LLVMMetadataRef BuildClassStruct(ClassLayout layout, string name, string uid)
+    {
         var td = _m.Types.Target.DataLayout;
         List<LLVMMetadataRef> members = [Member(_unit, "__mt", PointerBits, 0, OpaqueMethodTablePointer, FlagArtificial)];
         foreach (var field in layout.Fields)
@@ -300,22 +624,37 @@ public sealed partial class DebugInfo : IDisposable
             var storage = _m.Types.Storage(field.Type);
             members.Add(Member(_unit, FieldName(field), _m.Types.Target.SizeOf(storage) * 8, LLVMOffsetOfElement(td, layout.InstanceType, index) * 8, fieldType));
         }
-        var real = Struct(name, _m.Types.Target.SizeOf(layout.InstanceType) * 8, [.. members], uid);
-        if (placeholder.Handle != real.Handle)
-            LLVMMetadataReplaceAllUsesWith(placeholder, real);
-        return pointer;
+        return Struct(name, _m.Types.Target.SizeOf(layout.InstanceType) * 8, [.. members], uid);
     }
 
     // struct S: by value { fields... }
     private LLVMMetadataRef StructValue(INamedTypeSymbol st)
     {
-        StructLayout layout;
-        try { layout = _m.GetStructLayout(st); }
-        catch (CompileError) { return default; }
+        var mapped = TypeSubstitution.EraseTupleNames(_m.CoreLib.TryMap(st) ?? st, _m.Compilation);
+        if (_structTypes.TryGetValue(mapped, out var existing)) return existing;
         var name = st.ToDisplayString();
+        var uid = Mangler.Type(mapped);
+        var layout = _m.TryExistingStructLayout(mapped);
+        if (layout is null && _finalizing) return default;
+        var placeholder = LLVMDIBuilderCreateReplaceableCompositeType(_di, DwTagStructureType, name, Len(name), _unit, _unitFile, 0, 0,
+            layout is null ? 0 : _m.Types.Target.SizeOf(layout.LlvmType) * 8, 0, 0, uid, Len(uid));
+        _structTypes[mapped] = placeholder;
+        if (layout is null)
+        {
+            _deferredStructs.Add((mapped, name, uid, placeholder));
+            return placeholder;
+        }
+        var real = BuildStructType(layout, mapped, name, uid);
+        if (placeholder.Handle != real.Handle)
+            LLVMMetadataReplaceAllUsesWith(placeholder, real);
+        return _structTypes[mapped] = real;
+    }
+
+    private LLVMMetadataRef BuildStructType(StructLayout layout, INamedTypeSymbol mapped, string name, string uid)
+    {
         var td = _m.Types.Target.DataLayout;
         List<LLVMMetadataRef> members = [];
-        foreach (var field in st.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst))
+        foreach (var field in mapped.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst))
         {
             if (!layout.FieldIndex.TryGetValue(field, out var index)) continue;
             var fieldType = TypeOf(field.Type);
@@ -323,7 +662,7 @@ public sealed partial class DebugInfo : IDisposable
             members.Add(Member(_unit, FieldName(field), _m.Types.Target.SizeOf(_m.Types.Storage(field.Type)) * 8,
                 LLVMOffsetOfElement(td, layout.LlvmType, index) * 8, fieldType));
         }
-        return Struct(name, _m.Types.Target.SizeOf(layout.LlvmType) * 8, [.. members], Mangler.Type(st));
+        return Struct(name, _m.Types.Target.SizeOf(layout.LlvmType) * 8, [.. members], uid);
     }
 
     /// <summary>Auto-property backing fields are shown under the property's name.</summary>
@@ -332,7 +671,34 @@ public sealed partial class DebugInfo : IDisposable
         : field.Name.StartsWith('<') && field.Name.EndsWith(">P") ? field.Name[1..^2] // captured primary-ctor parameter
         : field.Name;
 
-    public void Finish() => LLVMDIBuilderFinalize(_di);
+    public void Finish()
+    {
+        _finalizing = true;
+        for (var i = 0; i < _deferredClasses.Count; i++)
+        {
+            var (mapped, name, uid, placeholder) = _deferredClasses[i];
+            var real = _m.TryExistingLayout(mapped) is { } layout
+                ? BuildClassStruct(layout, name, uid)
+                : Struct(name, PointerBits, [Member(_unit, "__mt", PointerBits, 0, OpaqueMethodTablePointer, FlagArtificial)], uid);
+            if (placeholder.Handle != real.Handle)
+                LLVMMetadataReplaceAllUsesWith(placeholder, real);
+            var canonical = Pointer(real);
+            _classPointers[mapped] = canonical;
+        }
+        _deferredClasses.Clear();
+        for (var i = 0; i < _deferredStructs.Count; i++)
+        {
+            var (mapped, name, uid, placeholder) = _deferredStructs[i];
+            var real = _m.TryExistingStructLayout(mapped) is { } layout
+                ? BuildStructType(layout, mapped, name, uid)
+                : Struct(name, 0, [], uid);
+            if (placeholder.Handle != real.Handle)
+                LLVMMetadataReplaceAllUsesWith(placeholder, real);
+            _structTypes[mapped] = real;
+        }
+        _deferredStructs.Clear();
+        LLVMDIBuilderFinalize(_di);
+    }
 
     public void Dispose()
     {
