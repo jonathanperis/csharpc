@@ -203,6 +203,7 @@ public static class ParallelCodegen
                     }
                     log?.Invoke($"partition {partition} coroutines lowered in {clock.ElapsedMilliseconds} ms, rss {Rss()} MB");
                 }
+                DropUnusedDeclarations(m);
                 if (sectionPerFunction)
                 {
                     ParallelOptimize.EmitAddrsig(m);
@@ -246,10 +247,13 @@ public static class ParallelCodegen
     }
 
     /// <summary>
-    /// A [ThreadStatic] lives in partition 0. Other partitions declare it, and one that never touches
-    /// it still emits the declaration: LLVM writes an unused thread_local declaration as an ordinary
-    /// undefined symbol, which the linker rejects against the TLS definition ("TLS definition
-    /// mismatches non-TLS reference"). A declaration nothing in this partition uses is not a reference.
+    /// Drops declarations with no IR uses, and converts remaining hidden thread_local declarations to
+    /// default visibility. On ELF, LLVM's ELFAsmPrinter::doFinalization emits a .hidden directive for
+    /// every declared hidden symbol even when backend lowering leaves zero relocations to it; for a
+    /// thread_local global that produces a non-TLS undefined symbol which GNU ld.bfd rejects against
+    /// the STT_TLS definition in partition 0 (#978). Only thread_local declarations are adjusted so
+    /// non-TLS declarations keep direct non-PLT/non-GOT codegen; runtime TLS keeps direct TPOFF32 via
+    /// its localexec TLS model and the owning partition's definition stays hidden.
     /// </summary>
     private static void DropUnusedDeclarations(LLVMModuleRef m)
     {
@@ -258,8 +262,14 @@ public static class ParallelCodegen
         {
             if (LLVMIsDeclaration(g) == 0 || IsLlvmGlobal(g)) continue;
             if (LLVMGetFirstUse(g) == 0) unused.Add(g);
+            else if (LLVMIsThreadLocal(g) != 0 && LLVMGetVisibility(g) == HiddenVisibility)
+                LLVMSetVisibility(g, DefaultVisibility);
         }
         foreach (var g in unused) LLVMDeleteGlobal(g);
+        List<LLVMValueRef> unusedFns = [];
+        for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+            if (LLVMIsDeclaration(fn) != 0 && LLVMGetIntrinsicID(fn) == 0 && LLVMGetFirstUse(fn) == 0) unusedFns.Add(fn);
+        foreach (var fn in unusedFns) LLVMDeleteFunction(fn);
     }
 
     private static void MakeAvailableExternally(LLVMValueRef value)

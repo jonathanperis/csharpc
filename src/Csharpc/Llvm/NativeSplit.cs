@@ -8,8 +8,10 @@ namespace Csharpc.Llvm;
 /// </summary>
 internal static unsafe partial class Native
 {
+    public const int DefaultVisibility = 0; // LLVMDefaultVisibility
     public const int HiddenVisibility = 1; // LLVMHiddenVisibility
 
+    [LibraryImport(Lib)] public static partial int LLVMGetVisibility(LLVMValueRef global);
     [LibraryImport(Lib)] public static partial void LLVMSetVisibility(LLVMValueRef global, int visibility);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetInitializer(LLVMValueRef global);
     [LibraryImport(Lib)] public static partial void LLVMSetComdat(LLVMValueRef global, nint comdat);

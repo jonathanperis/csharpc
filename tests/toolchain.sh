@@ -122,7 +122,34 @@ else
   fail=$((fail+1))
 fi
 
-# 6. Bare soname (ldconfig) resolves the real libLLVM path and still prefers its sibling clang over PATH (#977).
+# 6. Threaded program links cleanly with GNU ld.bfd across parallel-codegen and parallel-opt partitions (#978).
+if [[ "$(uname -s)" == Linux ]] && command -v ld.bfd >/dev/null 2>&1; then
+  cat > "$WORK/t978.cs" <<'CS'
+using System.Threading;
+class P {
+    static int n;
+    static void Main() {
+        var t = new Thread(() => Interlocked.Increment(ref n));
+        t.Start();
+        t.Join();
+        System.Console.WriteLine(n);
+    }
+}
+CS
+  if env XDG_CACHE_HOME="$WORK/cache6" CSHARPC_LD=bfd CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" "$WORK/t978.cs" -O2 -o "$WORK/t978_cg" > "$WORK/log" 2>&1 \
+     && [[ "$("$WORK/t978_cg")" == "1" ]] \
+     && env XDG_CACHE_HOME="$WORK/cache6" CSHARPC_LD=bfd CSHARPC_OPT_UNITS=4 CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" "$WORK/t978.cs" -O2 -o "$WORK/t978_opt" > "$WORK/log" 2>&1 \
+     && [[ "$("$WORK/t978_opt")" == "1" ]]; then
+    echo "PASS threaded program links with GNU ld.bfd (ParallelCodegen and ParallelOptimize)"
+    pass=$((pass+1))
+  else
+    echo "FAIL threaded program failed to link or run with GNU ld.bfd"
+    sed 's/^/     /' "$WORK/log" | head
+    fail=$((fail+1))
+  fi
+fi
+
+# 7. Bare soname (ldconfig) resolves the real libLLVM path and still prefers its sibling clang over PATH (#977).
 bare_soname=""
 if [[ "$(uname -s)" == Linux ]]; then
   for cand in libLLVM-18.so libLLVM.so.18.1 libLLVM-18.so.1; do
@@ -130,8 +157,8 @@ if [[ "$(uname -s)" == Linux ]]; then
   done
 fi
 if [[ -n "$bare_soname" ]]; then
-  if env PATH="$WORK/fakebin:$PATH" XDG_CACHE_HOME="$WORK/cache6_soname" CSHARPC_LIBLLVM="$bare_soname" "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -o "$WORK/hello6" > "$WORK/log" 2>&1 \
-     && [[ "$("$WORK/hello6")" == "hi" ]]; then
+  if env PATH="$WORK/fakebin:$PATH" XDG_CACHE_HOME="$WORK/cache7_soname" CSHARPC_LIBLLVM="$bare_soname" "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -o "$WORK/hello7_soname" > "$WORK/log" 2>&1 \
+     && [[ "$("$WORK/hello7_soname")" == "hi" ]]; then
     echo "PASS bare soname ($bare_soname) resolves sibling clang over PATH"
     pass=$((pass+1))
   else
@@ -141,7 +168,7 @@ if [[ -n "$bare_soname" ]]; then
   fi
 fi
 
-# 7. Apple clang automatically falls back from runtime bitcode LTO to objects, and ilc object emission reports Apple clang cleanly (#988).
+# 8. Apple clang automatically falls back from runtime bitcode LTO to objects, and ilc object emission reports Apple clang cleanly (#988).
 cat > "$WORK/appleclang" <<SH
 #!/bin/sh
 if [ "\$1" = "--version" ]; then
@@ -152,8 +179,8 @@ case " \$* " in *" -emit-llvm "*) echo "should not emit bitcode for Apple clang"
 exec "$real_clang" "\$@"
 SH
 chmod +x "$WORK/appleclang"
-if env XDG_CACHE_HOME="$WORK/cache7_apple" CSHARPC_CC="$WORK/appleclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -O2 -o "$WORK/hello7" > "$WORK/log" 2>&1 \
-   && [[ "$("$WORK/hello7")" == "hi" ]]; then
+if env XDG_CACHE_HOME="$WORK/cache8_apple" CSHARPC_CC="$WORK/appleclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -O2 -o "$WORK/hello8" > "$WORK/log" 2>&1 \
+   && [[ "$("$WORK/hello8")" == "hi" ]]; then
   echo "PASS Apple clang automatically falls back from runtime LTO bitcode to objects"
   pass=$((pass+1))
 else
@@ -161,7 +188,7 @@ else
   sed 's/^/     /' "$WORK/log" | head
   fail=$((fail+1))
 fi
-if env XDG_CACHE_HOME="$WORK/cache7_apple" CSHARPC_CC="$WORK/appleclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello7.o" > "$WORK/log" 2>&1; then
+if env XDG_CACHE_HOME="$WORK/cache8_apple" CSHARPC_CC="$WORK/appleclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello8.o" > "$WORK/log" 2>&1; then
   echo "FAIL ilc object emission with Apple clang should fail rather than drop runtime"
   fail=$((fail+1))
 elif grep -q "cannot embed runtime bitcode into an object file when .* is Apple clang" "$WORK/log" && ! grep -q "Unhandled exception" "$WORK/log"; then
