@@ -38,6 +38,7 @@ public sealed class Compiler(CompilerOptions options)
         NativeTls.On = NativeTls.Enabled(windows, darwin, linux: !windows && !darwin && !wasm && !android);
         if (options.FrameworkNativePath is { } frameworkNative && !Directory.Exists(frameworkNative))
             return Fail($"--framework-native-path: directory '{frameworkNative}' not found");
+        Toolchain.ValidateSysroot(options.Sysroot);
         NativeAotPack.FrameworkNativePath = options.FrameworkNativePath;
         // The CoreLib slice cut for the target's pointer size (wasm32: the 32-bit one, #382), before anything reads its map.
         UpstreamSlice.UseTarget(pointer32: wasm);

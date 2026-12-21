@@ -46,7 +46,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
 
     private static readonly string[] PortedCFlags = ["-DNDEBUG"];
     private string[] RuntimeCFlags => target.IsWasm
-        ? [.. WasmRuntimeCFlags, .. Hardening.RuntimeCFlags(options.Hardening, target, lld: false), .. NurseryRuntimeCFlags, .. ExtraRuntimeCFlags]
+        ? [.. WasmRuntimeCFlags, .. SysrootFlags, .. Hardening.RuntimeCFlags(options.Hardening, target, lld: false), .. NurseryRuntimeCFlags, .. ExtraRuntimeCFlags]
         : [.. BaseRuntimeCFlags, .. SysrootFlags, .. (target.IsWindows ? WindowsRuntimeCFlags : []), .. Hardening.RuntimeCFlags(options.Hardening, target, SegmentMarkersLinked), .. SanitizerFlags, .. NurseryRuntimeCFlags, .. SharedLibraryRuntimeCFlags, .. ExtraRuntimeCFlags];
 
     /// <summary>$CSHARPC_RUNTIME_CFLAGS: extra flags for the runtime, e.g. -DCSRT_ALLOC_PROFILE (gc.c) when profiling.</summary>
@@ -267,8 +267,22 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         return null;
     }
 
-    /// <summary>macOS: headers and libSystem stubs come from the SDK (clang also honours $SDKROOT).</summary>
-    private string[] SysrootFlags => target.IsDarwin && MacSdk is { } sdk ? ["-isysroot", sdk] : [];
+    /// <summary>Validates --sysroot / $CSHARPC_SYSROOT eagerly so missing paths fail before front-end work (#980).</summary>
+    public static string? ValidateSysroot(string? sysroot)
+    {
+        if (sysroot is null) return null;
+        var full = Path.GetFullPath(sysroot);
+        if (!Directory.Exists(full))
+            throw new DirectoryNotFoundException($"sysroot directory not found: '{full}'");
+        return full;
+    }
+
+    private string? ResolvedSysroot => ValidateSysroot(options.Sysroot);
+
+    /// <summary>Target sysroot flags forwarded to clang (Darwin uses -isysroot; other targets use --sysroot=).</summary>
+    private string[] SysrootFlags => target.IsDarwin
+        ? ((ResolvedSysroot ?? MacSdk) is { } sdk ? ["-isysroot", sdk] : [])
+        : ResolvedSysroot is { } sysroot ? [$"--sysroot={sysroot}"] : [];
 
     private static string? s_macSdk;
 
@@ -340,7 +354,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         }
         // A cache miss (first compile, or the runtime changed) compiles every missing file: one clang per thread.
         try { Parallel.ForEach(missing, Parallelism.Options, file => CompileRuntimeFile(file.Source, file.Output, bitcode, triple, file.ExtraFlags)); }
-        catch (AggregateException e) { throw e.InnerExceptions[0]; }
+        catch (AggregateException e) { throw MaybeAddLinuxCrossSysrootHint(e.InnerExceptions[0], triple, nativeInputs: null); }
         return ([.. outputs], eventsHash);
     }
 
@@ -545,7 +559,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         if (target.IsWasm)
         {
             if (Path.GetExtension(output).Length == 0) output += ".wasm";
-            Run(CC, [$"--target={triple}", .. programObjects, .. runtime, .. WasmLinkFlags(), "-o", output]);
+            Run(CC, [$"--target={triple}", .. SysrootFlags, .. programObjects, .. runtime, .. WasmLinkFlags(), "-o", output]);
             return;
         }
         if (target.IsWindows)
@@ -562,7 +576,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             string[] excludeUnlisted = hosting?.Shared == true && hosting.ExportsFile is null
                 ? ["-Xlinker", "--exclude-all-symbols"]
                 : [];
-            Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, .. shimSupport, .. WindowsLinkFlags(), .. Hardening.WindowsLinkFlags(options.Hardening), .. exports, .. excludeUnlisted, .. exportsFile, .. implib, .. sanitize, "-o", output]);
+            Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. programObjects, .. runtime, .. shimSupport, .. WindowsLinkFlags(), .. Hardening.WindowsLinkFlags(options.Hardening), .. exports, .. excludeUnlisted, .. exportsFile, .. implib, .. sanitize, "-o", output]);
             return;
         }
         var pie = !options.Static && hosting?.Shared != true;
@@ -589,7 +603,14 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
                     extraOrderFlags = ["-Xlinker", "--symbol-ordering-file=" + tempOrderFile, "-Wl,--no-warn-symbol-ordering"];
                 }
             }
-            Run(CC, [$"--target={triple}", .. shared, .. programObjects, .. runtime, .. libm, "-pthread", .. LinkFlags(triple, nativeInputs), .. Hardening.LinkFlags(options.Hardening, segmentOrder, pie), .. extraOrderFlags, .. exports, .. exportsFile, .. sanitize, "-o", output]);
+            try
+            {
+                Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. programObjects, .. runtime, .. libm, "-pthread", .. LinkFlags(triple, nativeInputs), .. Hardening.LinkFlags(options.Hardening, segmentOrder, pie), .. extraOrderFlags, .. exports, .. exportsFile, .. sanitize, "-o", output]);
+            }
+            catch (InvalidOperationException e)
+            {
+                throw MaybeAddLinuxCrossSysrootHint(e, triple, nativeInputs);
+            }
         }
         finally
         {
@@ -727,7 +748,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         // on cross-targets or older target sysroots (< glibc 2.36 / < musl 1.2.4).
         if (!OperatingSystem.IsLinux() || !target.Triple.Contains("-linux-", StringComparison.Ordinal)) return false;
         if (target.IsAndroid || target.Triple.Contains("musl", StringComparison.Ordinal)) return false;
-        if (!TargetMatchesHostArch() || HasCustomSysroot(nativeInputs)) return false;
+        if (!TargetMatchesHostArch() || options.Sysroot is { Length: > 0 } || HasCustomSysroot(nativeInputs)) return false;
         return HostGlibcAtLeast(2, 36);
     }
 
@@ -876,5 +897,20 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         process.WaitForExit();
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"'{tool}' failed with exit code {process.ExitCode}:\n{stdout}{stderr.Result}");
+    }
+
+    private Exception MaybeAddLinuxCrossSysrootHint(Exception e, string triple, IReadOnlyList<string>? nativeInputs)
+    {
+        if (e is not InvalidOperationException || e.InnerException is System.ComponentModel.Win32Exception)
+            return e;
+        if (!target.Triple.Contains("-linux-", StringComparison.Ordinal) || target.IsAndroid)
+            return e;
+        if (OperatingSystem.IsLinux() && TargetMatchesHostArch())
+            return e;
+        if (options.Sysroot is not null || HasCustomSysroot(nativeInputs) || HasCustomSysroot(ExtraRuntimeCFlags))
+            return e;
+        return new InvalidOperationException(
+            $"{e.Message}\nhint: cross-compiling for Linux target '{triple}' requires a target sysroot (libc headers and libraries). Pass --sysroot <dir> (or set CSHARPC_SYSROOT=<dir>).",
+            e);
     }
 }
