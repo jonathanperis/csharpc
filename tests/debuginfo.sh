@@ -28,7 +28,7 @@ check() { # name, output file, expected substring...
   for want in "$@"; do
     if ! grep -qF -- "$want" "$file"; then echo "FAIL $name: missing '$want'"; ok=0; fi
   done
-  if [[ $ok == 1 ]]; then echo "PASS $name"; pass=$((pass + 1)); else fail=$((fail + 1)); sed 's/^/     /' "$file" | head -30; fi
+  if [[ $ok == 1 ]]; then echo "PASS $name"; pass=$((pass + 1)); else fail=$((fail + 1)); sed 's/^/     /' "$file" | head -80; fi
 }
 
 run_gdb() { # binary, script → output
@@ -72,8 +72,7 @@ for label, mod in (("gdb", gdb_mod), ("lldb", lldb_mod)):
 
 class FakeErr:
     def Success(self): return True
-if lldb_mod.lldb is None:
-    lldb_mod.lldb = types.SimpleNamespace(SBError=FakeErr)
+lldb_mod.lldb = types.SimpleNamespace(SBError=FakeErr, LLDB_INVALID_ADDRESS=0xFFFFFFFFFFFFFFFF)
 class FakeProc:
     def __init__(self, mem): self.mem = mem
     def ReadMemory(self, addr, size, err): return self.mem[addr][:size]
@@ -340,7 +339,7 @@ frame variable pair
 frame variable price
 frame variable list
 frame variable captured
-target variable TypesDemo.Counter
+target variable -r '^TypesDemo\.Counter$'
 quit
 LLDB
   run_lldb "$OUT/types0" "$OUT/lldb-types.lldb" "$OUT/lldb-types.out"
