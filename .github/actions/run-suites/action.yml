@@ -82,6 +82,12 @@ runs:
       shell: bash
       run: tests/framework-native.sh
 
+    # DWARF debug info and gdb/lldb pretty-printers (Linux runs gdb + unit tests; macOS runs lldb + unit tests).
+    - name: Debug info and pretty-printers
+      if: ${{ (success() || failure()) && (inputs.os == 'linux' || inputs.os == 'macos') }}
+      shell: bash
+      run: tests/debuginfo.sh
+
     # The runtime's C compiler must match libLLVM (Homebrew llvm@18 / apt llvm-18); skips without one.
     - name: Toolchain discovery
       if: ${{ (success() || failure()) && (inputs.os == 'linux' || inputs.os == 'macos') }}
