@@ -215,6 +215,8 @@ public static class RoslynFrontend
         if (s_projectBuilds is { } cached && ReferenceEquals(cached.Settings, settings)) return cached.Builds;
         var byPath = settings.Projects.ToDictionary(p => p.ProjectPath, StringComparer.Ordinal);
         var built = new Dictionary<string, ProjectBuild>(StringComparer.Ordinal);
+        var metaRefs = new Dictionary<string, MetadataReference>(StringComparer.Ordinal);
+        var visiting = new HashSet<string>(StringComparer.Ordinal);
         List<ProjectBuild> ordered = [];
         var (frameworkRefs, facadeRefs) = ResolveReferences(settings);
         var mergedFeatures = MergedFeatures(settings);
@@ -227,8 +229,34 @@ public static class RoslynFrontend
         {
             if (built.TryGetValue(project.ProjectPath, out var existing)) return existing;
             List<MetadataReference> references = [.. frameworkRefs, .. settings.IlReferences, .. facadeRefs];
-            foreach (var reference in project.References)
-                if (byPath.TryGetValue(reference, out var referenced)) references.Add(Build(referenced).Compilation.ToMetadataReference());
+            // Roslyn's per-project compilation mirrors MSBuild's transitive ProjectReference closure (dependencies first, deduplicated).
+            List<ProjectUnit> transitive = [];
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            void Collect(ProjectUnit current)
+            {
+                if (!visiting.Add(current.ProjectPath))
+                    throw new Csharpc.CodeGen.CompileError("CSLLVM0004", $"cyclic ProjectReference involving '{current.ProjectPath}'", null);
+                foreach (var reference in current.References)
+                    if (byPath.TryGetValue(reference, out var dep))
+                    {
+                        if (visiting.Contains(reference))
+                            throw new Csharpc.CodeGen.CompileError("CSLLVM0004", $"cyclic ProjectReference involving '{reference}'", null);
+                        if (seen.Add(reference))
+                        {
+                            Collect(dep);
+                            transitive.Add(dep);
+                        }
+                    }
+                visiting.Remove(current.ProjectPath);
+            }
+            Collect(project);
+            foreach (var dep in transitive)
+            {
+                var depBuild = Build(dep);
+                if (!metaRefs.TryGetValue(dep.ProjectPath, out var metaRef))
+                    metaRefs[dep.ProjectPath] = metaRef = depBuild.Compilation.ToMetadataReference();
+                references.Add(metaRef);
+            }
             var parseOptions = ParseOptions(LanguageVersionOf(project.LanguageVersion), project.Defines, mergedFeatures);
             List<SyntaxTree> trees = [.. project.Files.Select(f => s_parsed[Path.GetFullPath(f)])];
             if (project.GlobalUsings is { Length: > 0 } usings)
