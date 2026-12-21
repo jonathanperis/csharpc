@@ -217,6 +217,7 @@ public static class RoslynFrontend
         var built = new Dictionary<string, ProjectBuild>(StringComparer.Ordinal);
         var metaRefs = new Dictionary<string, MetadataReference>(StringComparer.Ordinal);
         var visiting = new HashSet<string>(StringComparer.Ordinal);
+        var building = new HashSet<string>(StringComparer.Ordinal);
         List<ProjectBuild> ordered = [];
         var (frameworkRefs, facadeRefs) = ResolveReferences(settings);
         var mergedFeatures = MergedFeatures(settings);
@@ -228,51 +229,60 @@ public static class RoslynFrontend
         ProjectBuild Build(ProjectUnit project)
         {
             if (built.TryGetValue(project.ProjectPath, out var existing)) return existing;
-            List<MetadataReference> references = [.. frameworkRefs, .. settings.IlReferences, .. facadeRefs];
-            // Roslyn's per-project compilation mirrors MSBuild's transitive ProjectReference closure (dependencies first, deduplicated),
-            // unless DisableTransitiveProjectReferences restricts the project to its direct references.
-            List<ProjectUnit> transitive = [];
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            void Collect(ProjectUnit current, bool recurse)
+            if (!building.Add(project.ProjectPath))
+                throw new Csharpc.CodeGen.CompileError("CSLLVM0004", $"cyclic ProjectReference involving '{project.ProjectPath}'", null);
+            try
             {
-                if (!visiting.Add(current.ProjectPath))
-                    throw new Csharpc.CodeGen.CompileError("CSLLVM0004", $"cyclic ProjectReference involving '{current.ProjectPath}'", null);
-                foreach (var reference in current.References)
-                    if (byPath.TryGetValue(reference, out var dep))
-                    {
-                        if (visiting.Contains(reference))
-                            throw new Csharpc.CodeGen.CompileError("CSLLVM0004", $"cyclic ProjectReference involving '{reference}'", null);
-                        if (seen.Add(reference))
+                List<MetadataReference> references = [.. frameworkRefs, .. settings.IlReferences, .. facadeRefs];
+                // Roslyn's per-project compilation mirrors MSBuild's transitive ProjectReference closure (dependencies first, deduplicated),
+                // unless DisableTransitiveProjectReferences restricts the project to its direct references.
+                List<ProjectUnit> transitive = [];
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                void Collect(ProjectUnit current, bool recurse)
+                {
+                    if (!visiting.Add(current.ProjectPath))
+                        throw new Csharpc.CodeGen.CompileError("CSLLVM0004", $"cyclic ProjectReference involving '{current.ProjectPath}'", null);
+                    foreach (var reference in current.References)
+                        if (byPath.TryGetValue(reference, out var dep))
                         {
-                            if (recurse) Collect(dep, recurse: true);
-                            transitive.Add(dep);
+                            if (visiting.Contains(reference))
+                                throw new Csharpc.CodeGen.CompileError("CSLLVM0004", $"cyclic ProjectReference involving '{reference}'", null);
+                            if (seen.Add(reference))
+                            {
+                                if (recurse) Collect(dep, recurse: true);
+                                transitive.Add(dep);
+                            }
                         }
-                    }
-                visiting.Remove(current.ProjectPath);
+                    visiting.Remove(current.ProjectPath);
+                }
+                Collect(project, recurse: !project.DisableTransitiveProjectReferences);
+                foreach (var dep in transitive)
+                {
+                    var depBuild = Build(dep);
+                    if (!metaRefs.TryGetValue(dep.ProjectPath, out var metaRef))
+                        metaRefs[dep.ProjectPath] = metaRef = depBuild.Compilation.ToMetadataReference();
+                    references.Add(metaRef);
+                }
+                var parseOptions = ParseOptions(LanguageVersionOf(project.LanguageVersion), project.Defines, mergedFeatures);
+                List<SyntaxTree> trees = [.. project.Files.Select(f => s_parsed[Path.GetFullPath(f)])];
+                if (project.GlobalUsings is { Length: > 0 } usings)
+                    trees.Add(CSharpSyntaxTree.ParseText(usings, parseOptions, path: "<global-usings>.g.cs"));
+                if (project.AssemblyInfo is { Length: > 0 } assemblyInfo)
+                    trees.Add(CSharpSyntaxTree.ParseText(assemblyInfo, parseOptions, path: AssemblyInfoTreePath));
+                var options = new CSharpCompilationOptions(project.IsRoot ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary,
+                    nullableContextOptions: NullableOf(project.Nullable),
+                    allowUnsafe: project.AllowUnsafe,
+                    optimizationLevel: OptimizationLevel.Release,
+                    mainTypeName: project.IsRoot ? settings.MainTypeName : null,
+                    specificDiagnosticOptions: new Dictionary<string, ReportDiagnostic> { ["CS8019"] = ReportDiagnostic.Suppress });
+                var compilation = CSharpCompilation.Create(project.AssemblyName, trees, references, options);
+                var withGenerated = SourceGenerators.Run(compilation, trees, project.Generators, out var generatorDiagnostics);
+                return built[project.ProjectPath] = Record(new ProjectBuild(project.ProjectPath, project.AssemblyName, withGenerated, [.. withGenerated.SyntaxTrees.Except(compilation.SyntaxTrees)], [.. generatorDiagnostics]));
             }
-            Collect(project, recurse: !project.DisableTransitiveProjectReferences);
-            foreach (var dep in transitive)
+            finally
             {
-                var depBuild = Build(dep);
-                if (!metaRefs.TryGetValue(dep.ProjectPath, out var metaRef))
-                    metaRefs[dep.ProjectPath] = metaRef = depBuild.Compilation.ToMetadataReference();
-                references.Add(metaRef);
+                building.Remove(project.ProjectPath);
             }
-            var parseOptions = ParseOptions(LanguageVersionOf(project.LanguageVersion), project.Defines, mergedFeatures);
-            List<SyntaxTree> trees = [.. project.Files.Select(f => s_parsed[Path.GetFullPath(f)])];
-            if (project.GlobalUsings is { Length: > 0 } usings)
-                trees.Add(CSharpSyntaxTree.ParseText(usings, parseOptions, path: "<global-usings>.g.cs"));
-            if (project.AssemblyInfo is { Length: > 0 } assemblyInfo)
-                trees.Add(CSharpSyntaxTree.ParseText(assemblyInfo, parseOptions, path: AssemblyInfoTreePath));
-            var options = new CSharpCompilationOptions(project.IsRoot ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary,
-                nullableContextOptions: NullableOf(project.Nullable),
-                allowUnsafe: project.AllowUnsafe,
-                optimizationLevel: OptimizationLevel.Release,
-                mainTypeName: project.IsRoot ? settings.MainTypeName : null,
-                specificDiagnosticOptions: new Dictionary<string, ReportDiagnostic> { ["CS8019"] = ReportDiagnostic.Suppress });
-            var compilation = CSharpCompilation.Create(project.AssemblyName, trees, references, options);
-            var withGenerated = SourceGenerators.Run(compilation, trees, project.Generators, out var generatorDiagnostics);
-            return built[project.ProjectPath] = Record(new ProjectBuild(project.ProjectPath, project.AssemblyName, withGenerated, [.. withGenerated.SyntaxTrees.Except(compilation.SyntaxTrees)], [.. generatorDiagnostics]));
         }
 
         ProjectBuild Record(ProjectBuild build)
