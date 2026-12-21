@@ -2767,7 +2767,21 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) CSRT_MINSIZE static void scan_own_
 }
 
 CSRT_MINSIZE static void scan_roots(void) {
-    for (size_t i = 0; i < g.segment_count; i++) scan_range((const void*)g.segments[i].lo, (const void*)g.segments[i].hi);
+    for (size_t i = 0; i < g.segment_count; i++) {
+#ifdef __wasi__
+        // On wasm32, _Thread_local compiles to an ordinary global inside __global_base..__data_end
+        // (t->tls_hi is 0), so exclude tl_cache here just as native platforms exclude it from TLS:
+        // its word_base points directly at slot 0 of the claimed word and would pin that object alive.
+        uintptr_t lo = g.segments[i].lo, hi = g.segments[i].hi;
+        uintptr_t cache = (uintptr_t)tl_cache, cache_end = cache + sizeof tl_cache;
+        if (cache >= lo && cache_end <= hi) {
+            scan_range((const void*)lo, (const void*)cache);
+            scan_range((const void*)cache_end, (const void*)hi);
+            continue;
+        }
+#endif
+        scan_range((const void*)g.segments[i].lo, (const void*)g.segments[i].hi);
+    }
     for (csrt_GcThread* t = g.threads; t; t = t->next) {
         scan_range(&t->managed, &t->managed + 1);  // e.g. the Thread object of a starting thread
         if (t->state != THREAD_RUNNING) continue;
