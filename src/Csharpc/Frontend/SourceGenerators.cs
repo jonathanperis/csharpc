@@ -4,6 +4,9 @@ extern alias RegexGenerator;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
@@ -61,16 +64,18 @@ public static class SourceGenerators
         if (Environment.GetEnvironmentVariable("CSHARPC_NO_GENERATORS") == "1") return compilation;
         List<Diagnostic> found = [];
         var generators = inputs is null ? DefaultGenerators(userTrees) : ProjectGenerators(compilation, inputs, found);
-        if (generators.Count == 0) { diagnostics = found; return compilation; }
+        if (generators.Count == 0 || found.Any(d => d.Severity == DiagnosticSeverity.Error)) { diagnostics = found; return compilation; }
+        AnalyzerConfigOptionsProvider? optionsProvider = inputs is not null
+            ? ConfigOptions.Create(inputs.AnalyzerConfigFiles, found)
+            : null;
+        if (found.Any(d => d.Severity == DiagnosticSeverity.Error)) { diagnostics = found; return compilation; }
 
         var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees.First().Options;
         ImmutableArray<AdditionalText> additionalTexts = [];
-        AnalyzerConfigOptionsProvider? optionsProvider = null;
         string? generatedDirectory = null;
         if (inputs is not null)
         {
             additionalTexts = [.. inputs.AdditionalFiles.Select(p => (AdditionalText)new AdditionalFile(p))];
-            optionsProvider = ConfigOptions.Create(inputs.AnalyzerConfigFiles, found);
             generatedDirectory = inputs.GeneratedFilesDirectory is { } dir && Path.IsPathRooted(dir) ? dir : null;
         }
         // csc disables host outputs (RegisterHostOutput is for IDEs) and roots generated files at its /out directory.
@@ -134,10 +139,146 @@ public static class SourceGenerators
         if (marker is null) return null;
         try
         {
-            var identity = System.Reflection.Metadata.MetadataReader.GetAssemblyName(path);
-            return identity.Version == marker.Assembly.GetName().Version ? LinkedGenerator(file) : null;
+            var identity = MetadataReader.GetAssemblyName(path);
+            var markerVersion = marker.Assembly.GetName().Version;
+            var matches = identity.Version == markerVersion
+                || (!RuntimeFeature.IsDynamicCodeSupported
+                    && IsMicrosoftSignedAssembly(path)
+                    && identity.Version is not null
+                    && markerVersion is not null
+                    && identity.Version.Major == markerVersion.Major);
+            return matches ? LinkedGenerator(file) : null;
         }
         catch (Exception e) when (e is IOException or BadImageFormatException) { return null; }
+    }
+
+    private static readonly HashSet<string> s_microsoftPublicKeyTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "adb9793829ddae60",
+        "cc7b13ffcd2ddd51",
+        "b03f5f7f11d50a3a",
+        "31bf3856ad364e35",
+    };
+
+    /// <summary>
+    /// Metadata-only check for whether an /analyzer assembly declares any Roslyn source generator
+    /// ([GeneratorAttribute], ISourceGenerator, or IIncrementalGenerator), without loading it (#990).
+    /// </summary>
+    private static bool HasSourceGenerators(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var pe = new PEReader(stream);
+            if (!pe.HasMetadata) return true;
+            var reader = pe.GetMetadataReader();
+            foreach (var typeHandle in reader.TypeDefinitions)
+            {
+                var type = reader.GetTypeDefinition(typeHandle);
+                foreach (var attrHandle in type.GetCustomAttributes())
+                {
+                    var attr = reader.GetCustomAttribute(attrHandle);
+                    var (ns, name) = ResolveAttributeType(reader, attr.Constructor);
+                    if (ns == "Microsoft.CodeAnalysis" && name == "GeneratorAttribute")
+                        return true;
+                }
+                foreach (var ifaceHandle in type.GetInterfaceImplementations())
+                {
+                    var iface = reader.GetInterfaceImplementation(ifaceHandle);
+                    var (ns, name) = ResolveTypeName(reader, iface.Interface);
+                    if (ns == "Microsoft.CodeAnalysis" && name is "ISourceGenerator" or "IIncrementalGenerator")
+                        return true;
+                }
+            }
+            return false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+            return true;
+        }
+    }
+
+    private static (string? Namespace, string? Name) ResolveAttributeType(MetadataReader reader, EntityHandle ctor)
+    {
+        if (ctor.Kind == HandleKind.MemberReference)
+        {
+            var member = reader.GetMemberReference((MemberReferenceHandle)ctor);
+            return ResolveTypeName(reader, member.Parent);
+        }
+        if (ctor.Kind == HandleKind.MethodDefinition)
+        {
+            var method = reader.GetMethodDefinition((MethodDefinitionHandle)ctor);
+            return ResolveTypeName(reader, method.GetDeclaringType());
+        }
+        return (null, null);
+    }
+
+    private static (string? Namespace, string? Name) ResolveTypeName(MetadataReader reader, EntityHandle handle)
+    {
+        if (handle.Kind == HandleKind.TypeReference)
+        {
+            var tr = reader.GetTypeReference((TypeReferenceHandle)handle);
+            return (reader.GetString(tr.Namespace), reader.GetString(tr.Name));
+        }
+        if (handle.Kind == HandleKind.TypeDefinition)
+        {
+            var td = reader.GetTypeDefinition((TypeDefinitionHandle)handle);
+            return (reader.GetString(td.Namespace), reader.GetString(td.Name));
+        }
+        return (null, null);
+    }
+
+    private static bool IsMicrosoftSignedAssembly(string path)
+    {
+        try
+        {
+            var token = MetadataReader.GetAssemblyName(path).GetPublicKeyToken();
+            return token is { Length: > 0 } && s_microsoftPublicKeyTokens.Contains(Convert.ToHexStringLower(token));
+        }
+        catch (Exception e) when (e is IOException or BadImageFormatException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Under NativeAOT (where dynamic assembly loading is unavailable), skips known Microsoft-signed
+    /// built-in SDK generators when their triggering attributes or files are provably absent from the
+    /// compilation (#990). Never skips third-party assemblies or triggered generators.
+    /// </summary>
+    private static bool CanSkipUnusedBuiltInGenerator(string path, CSharpCompilation compilation, GeneratorInputs inputs,
+        ref string? combinedSource)
+    {
+        var file = Path.GetFileName(path).ToLowerInvariant();
+        if (file is not (
+            "microsoft.interop.cominterfacegenerator.dll"
+            or "microsoft.interop.javascript.jsimportgenerator.dll"
+            or "microsoft.extensions.logging.generators.dll"
+            or "microsoft.extensions.options.sourcegeneration.dll"
+            or "microsoft.codeanalysis.razor.compiler.dll"))
+            return false;
+        if (!IsMicrosoftSignedAssembly(path)) return false;
+
+        if (file is "microsoft.codeanalysis.razor.compiler.dll")
+            return !inputs.AdditionalFiles.Any(f => f.EndsWith(".razor", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase));
+
+        var source = combinedSource ??= string.Concat(compilation.SyntaxTrees.Select(t => t.GetText().ToString()));
+        return file switch
+        {
+            "microsoft.interop.cominterfacegenerator.dll" =>
+                !source.Contains("GeneratedComInterface", StringComparison.Ordinal)
+                && !source.Contains("GeneratedComClass", StringComparison.Ordinal)
+                && !source.Contains("VirtualMethodIndex", StringComparison.Ordinal)
+                && !source.Contains("UnmanagedObjectUnwrapper", StringComparison.Ordinal),
+            "microsoft.interop.javascript.jsimportgenerator.dll" =>
+                !source.Contains("JSImport", StringComparison.Ordinal)
+                && !source.Contains("JSExport", StringComparison.Ordinal),
+            "microsoft.extensions.logging.generators.dll" =>
+                !source.Contains("LoggerMessage", StringComparison.Ordinal),
+            "microsoft.extensions.options.sourcegeneration.dll" =>
+                !source.Contains("OptionsValidator", StringComparison.Ordinal),
+            _ => false,
+        };
     }
 
     /// <summary>
@@ -147,6 +288,7 @@ public static class SourceGenerators
     private static List<ISourceGenerator> ProjectGenerators(CSharpCompilation compilation, GeneratorInputs inputs, List<Diagnostic> diagnostics)
     {
         List<ISourceGenerator> generators = [];
+        string? combinedSource = null;
         var analyzers = inputs.Analyzers.ToList();
         foreach (var path in analyzers)
         {
@@ -159,6 +301,17 @@ public static class SourceGenerators
             if (LinkedFor(path) is { } linked)
             {
                 generators.Add(linked);
+                continue;
+            }
+            if (!HasSourceGenerators(path))
+                continue;
+            if (!RuntimeFeature.IsDynamicCodeSupported)
+            {
+                if (CanSkipUnusedBuiltInGenerator(path, compilation, inputs, ref combinedSource))
+                    continue;
+                diagnostics.Add(Error("CS8034",
+                    $"standalone NativeAOT csharpc cannot dynamically load source generator '{Path.GetFileName(path)}' ('{path}'); " +
+                    "build through Csharpc.Sdk (dotnet publish -p:PublishCsharpc=true / UseCsharpcPublishAot=true) or compile csc's output IL (dotnet build && csharpc <app.dll>)"));
                 continue;
             }
             var reference = Reference(path);
