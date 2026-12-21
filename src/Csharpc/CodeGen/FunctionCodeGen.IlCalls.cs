@@ -902,6 +902,11 @@ public sealed partial class FunctionCodeGen
             // A reference to a span's first element (or where it would be: the span's pointer, as in .NET).
             case ("System.Runtime.InteropServices.MemoryMarshal", "GetReference") when args.Length == 1 && method.TypeArguments.Length == 1:
                 return new IlEntry(IlKind.ByRef, SpanPointer(IlTyped(args[0], method.Parameters[0].Type)), method.TypeArguments[0]);
+            case ("System.Nullable", "GetValueRefOrDefaultRef") when args.Length == 1 && method.TypeArguments.Length == 1:
+            {
+                var nullableType = S(method.Parameters[0].Type);
+                return new IlEntry(IlKind.ByRef, _b.StructGep(T.Value(nullableType), IlRef(args[0]), 1), method.TypeArguments[0]);
+            }
             case ("System.Runtime.InteropServices.MemoryMarshal", "GetArrayDataReference")
                 when args.Length == 1 && method.TypeArguments.Length == 1 && method.Parameters[0].Type is IArrayTypeSymbol:
             {

@@ -224,6 +224,18 @@ public sealed partial class FunctionCodeGen
                 case "BeginCriticalRegion" or "EndCriticalRegion" or "BeginThreadAffinity" or "EndThreadAffinity" when n == 0: return true;
                 case "SpinWait": Rt("csrt_thread_spin_wait", L.Void, [L.I32], TArg(inv, 0)); return true;
                 case "MemoryBarrier": Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.SequentiallyConsistent, 0, ""); return true;
+                case "VolatileRead" when n == 1:
+                    result = VolatileLoad(ArgAddress(inv, 0), S(m.Parameters[0].Type));
+                    Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.SequentiallyConsistent, 0, "");
+                    return true;
+                case "VolatileWrite" when n == 2:
+                {
+                    var address = ArgAddress(inv, 0);
+                    var value = TArg(inv, 1);
+                    Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.SequentiallyConsistent, 0, "");
+                    VolatileStore(value, address, S(m.Parameters[0].Type));
+                    return true;
+                }
             }
             return false;
         }
