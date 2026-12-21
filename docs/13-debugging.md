@@ -11,7 +11,110 @@ csharpc -g -O0 app.cs -o app          # best stepping and local inspection (-g a
 csharpc -O0 -g MyApp.csproj           # project builds (Csharpc.Sdk Debug uses -O0 -g)
 ```
 
-Load `tools/gdb/csharpc.py` in `gdb` (or `command script import tools/lldb/csharpc.py` in `lldb`) for string/array pretty-printing (`break app.cs:10`, `bt`, `info locals`, `print *shape`).
+Load the pretty-printers for `string`, `T[]`, `Span<T>` / `ReadOnlySpan<T>`, `List<T>`, `Nullable<T>`, and `decimal` (`break app.cs:10`, `bt`, `info locals`, `print *shape`):
+
+```sh
+gdb -ex "source /path/to/csharpc/tools/gdb/csharpc.py" ./app
+lldb -o "command script import /path/to/csharpc/tools/lldb/csharpc.py" ./app
+```
+
+### Using Bundled Pretty-Printers (No Repo Clone Required)
+
+Every release archive, build output, and RID tool package ships both scripts next to the `csharpc` executable:
+
+- Release archive: `<extract-dir>/tools/gdb/csharpc.py` and `<extract-dir>/tools/lldb/csharpc.py`
+- `dotnet tool install -g csharpc`: inside the installed RID tool directory (locate via `dirname "$(readlink -f "$(command -v csharpc)")"`, under `tools/gdb/csharpc.py` and `tools/lldb/csharpc.py`)
+
+Load them automatically in every debugger session:
+
+```sh
+# ~/.gdbinit
+source /path/to/csharpc/tools/gdb/csharpc.py
+```
+
+```sh
+# ~/.lldbinit
+command script import /path/to/csharpc/tools/lldb/csharpc.py
+```
+
+### Editor / DAP Setup (FOSS Debuggers)
+
+#### Neovim (`nvim-dap`)
+
+```lua
+local dap = require("dap")
+local csharpc_dir = "/path/to/csharpc" -- archive dir or `dirname $(readlink -f $(command -v csharpc))`
+
+-- Option A: native GDB DAP (GDB 14+)
+dap.adapters.gdb = {
+  type = "executable",
+  command = "gdb",
+  args = { "--interpreter=dap", "--eval-command", "source " .. csharpc_dir .. "/tools/gdb/csharpc.py" },
+}
+
+-- Option B: codelldb
+dap.adapters.codelldb = {
+  type = "server",
+  port = "${port}",
+  executable = { command = "codelldb", args = { "--port", "${port}" } },
+}
+
+dap.configurations.cs = {
+  {
+    name = "Launch csharpc (gdb)",
+    type = "gdb",
+    request = "launch",
+    program = function() return vim.fn.input("Executable: ", vim.fn.getcwd() .. "/", "file") end,
+    cwd = "${workspaceFolder}",
+    stopAtBeginningOfMainSubprogram = false,
+  },
+  {
+    name = "Launch csharpc (codelldb)",
+    type = "codelldb",
+    request = "launch",
+    program = function() return vim.fn.input("Executable: ", vim.fn.getcwd() .. "/", "file") end,
+    cwd = "${workspaceFolder}",
+    initCommands = { "command script import " .. csharpc_dir .. "/tools/lldb/csharpc.py" },
+  },
+}
+```
+
+#### Zed (`.zed/debug.json`)
+
+```json
+[
+  {
+    "label": "Debug csharpc binary (CodeLLDB)",
+    "adapter": "CodeLLDB",
+    "request": "launch",
+    "program": "$ZED_WORKTREE_ROOT/bin/app",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "initCommands": [
+      "command script import /path/to/csharpc/tools/lldb/csharpc.py"
+    ]
+  }
+]
+```
+
+#### VS Code (`CodeLLDB`, `.vscode/launch.json`)
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug csharpc binary",
+      "program": "${workspaceFolder}/bin/app",
+      "cwd": "${workspaceFolder}",
+      "initCommands": [
+        "command script import /path/to/csharpc/tools/lldb/csharpc.py"
+      ]
+    }
+  ]
+}
+```
 
 ## What Is Emitted
 
@@ -21,7 +124,8 @@ Load `tools/gdb/csharpc.py` in `gdb` (or `command script import tools/lldb/cshar
 |---|---|
 | **Compile unit & Functions** | DWARF v4 with `DW_LANG_C_plus_plus` (`a->b` / `*p` syntax); `DISubprogram` per method (`Program.Fib`, `<lambda>`) without `DW_AT_linkage_name`; artificial subprogram on `main` preserves inlined lines |
 | **Line table & Variables** | Per-`IOperation` syntax start (`WithLocation`, keeps `inlinedAt` at `-O2`); `dbg.declare` on entry-block `alloca` slots + `dbg.value` on `this` (unnamed/`<...>` temps omitted) |
-| **Types** | Primitives, `string`, `T[]`, classes (`ClassLayout` field offsets), structs, enums, auto-property backing fields (`tests/debuginfo.sh` & `CSHARPC_FLAGS=-g tests/run.sh --all-opts` verify `-O0`/`-O2`) |
+| **Types** | Primitives, enums (`DW_TAG_enumeration_type` with named enumerators), `string`, `T[]`, `Span<T>` / `ReadOnlySpan<T>`, `Nullable<T>`, named `ValueTuple` (including `ValueTuple<T1>`), `decimal`, classes (`ClassLayout` field offsets, including mapped BCL classes such as `List<T>`), structs, auto-property backing fields (`tests/debuginfo.sh` runs `gdb` on Linux, `lldb` on macOS, and Python formatter tests everywhere) |
+| **Closures & Statics** | Outer `__env` and captured locals via `dbg.declare`; incoming lambda `%env` and 1/2/4/8-byte captures via `DW_OP_plus_uconst` + `DW_OP_deref_size` + `DW_OP_stack_value`; non-`[ThreadStatic]` source static fields via `DIGlobalVariableExpression` |
 
 ### From the assembly's PDB
 
@@ -30,7 +134,7 @@ Load `tools/gdb/csharpc.py` in `gdb` (or `command script import tools/lldb/cshar
 <details><summary>LLVM coroutine DWARF notes & current debugger limits</summary>
 
 - **Coroutines:** `-g` passes a 1-byte dummy promise to `llvm.coro.id` so LLVM 18 `CoroSplit` does not dereference missing promise allocas.
-- **Limits:** Function-scoped locals only; enums print as integers; `Nullable<T>`, tuples, `Span<T>`, `decimal`, delegate targets, closure environments, and static fields are omitted; partial-class field initializers report constructor file lines; expression syntax is C++ (`shape->Radius`).
+- **Limits:** Function-scoped locals only; inside-lambda capture expressions currently cover 1/2/4/8-byte scalar/reference/enum/pointer captures (larger value-type captures remain visible through `*__env`); `[ThreadStatic]` fields and delegate targets are omitted; partial-class field initializers report constructor file lines; expression syntax is C++ (`shape->Radius`).
 
 </details>
 

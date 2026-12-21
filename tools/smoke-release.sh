@@ -51,6 +51,8 @@ else
   ls -la "$BUNDLE" >&2
   exit 1
 fi
+test -f "$BUNDLE/tools/gdb/csharpc.py" || { echo "smoke-release: missing tools/gdb/csharpc.py in $BUNDLE" >&2; exit 1; }
+test -f "$BUNDLE/tools/lldb/csharpc.py" || { echo "smoke-release: missing tools/lldb/csharpc.py in $BUNDLE" >&2; exit 1; }
 
 # Prove we are not accidentally using a SDK-hosted build.
 if command -v dotnet >/dev/null 2>&1; then
