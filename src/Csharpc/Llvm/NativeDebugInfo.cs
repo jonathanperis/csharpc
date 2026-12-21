@@ -57,6 +57,23 @@ internal static unsafe partial class Native
         LLVMMetadataRef file, uint line, ulong sizeInBits, uint alignInBits, ulong offsetInBits, int flags, LLVMMetadataRef type);
 
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial LLVMMetadataRef LLVMDIBuilderCreateEnumerator(LLVMDIBuilderRef b, string name, nuint nameLen,
+        long value, int isUnsigned);
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial LLVMMetadataRef LLVMDIBuilderCreateEnumerationType(LLVMDIBuilderRef b, LLVMMetadataRef scope, string name, nuint nameLen,
+        LLVMMetadataRef file, uint line, ulong sizeInBits, uint alignInBits, [In] LLVMMetadataRef[] elements, uint numElements,
+        LLVMMetadataRef classTy);
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial LLVMMetadataRef LLVMDIBuilderCreateGlobalVariableExpression(LLVMDIBuilderRef b, LLVMMetadataRef scope, string name,
+        nuint nameLen, string linkage, nuint linkageLen, LLVMMetadataRef file, uint lineNo, LLVMMetadataRef ty, int localToUnit,
+        LLVMMetadataRef expr, LLVMMetadataRef decl, uint alignInBits);
+
+    [LibraryImport(Lib)]
+    public static partial void LLVMGlobalSetMetadata(LLVMValueRef global, uint kind, LLVMMetadataRef md);
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMMetadataRef LLVMDIBuilderCreateReplaceableCompositeType(LLVMDIBuilderRef b, uint tag, string name, nuint nameLen,
         LLVMMetadataRef scope, LLVMMetadataRef file, uint line, uint runtimeLang, ulong sizeInBits, uint alignInBits, int flags,
         string uniqueId, nuint uniqueIdLen);

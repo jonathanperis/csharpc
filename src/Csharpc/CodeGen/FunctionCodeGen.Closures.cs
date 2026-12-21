@@ -20,6 +20,7 @@ namespace Csharpc.CodeGen;
 public sealed partial class FunctionCodeGen
 {
     private readonly Dictionary<EnvScope, LLVMValueRef> _envSlots = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<EnvScope> _dbgDeclaredScopes = new(ReferenceEqualityComparer.Instance);
 
     private ClosureFunction CurrentClosure => _cfg!.Closure;
 
@@ -27,6 +28,8 @@ public sealed partial class FunctionCodeGen
     private void EnterFunctionScope()
     {
         var closure = CurrentClosure;
+        if (_incomingEnv.Handle != 0 && closure.Incoming is { } incoming && _dbg is not null)
+            _dbg.Owner.DeclareIncomingEnv(_dbg, _incomingEnv, incoming, _subst, _entry);
         if (closure.Analysis.ScopeOf(closure, closure.Cfg.Root) is not { } scope) return;
         var env = AllocateEnv(scope);
         foreach (var p in scope.Vars.OfType<IParameterSymbol>())
@@ -70,6 +73,8 @@ public sealed partial class FunctionCodeGen
         env.SetName("env");
         _b.Store(EnvValue(scope.Parent), _b.StructGep(scope.TypeFor(_subst), env, EnvScope.ParentField));
         _b.Store(env, EnvSlot(scope));
+        if (_dbg is not null && _dbgDeclaredScopes.Add(scope))
+            _dbg.Owner.DeclareEnvScope(_dbg, EnvSlot(scope), scope, _subst, _b.InsertBlock);
         return env;
     }
 

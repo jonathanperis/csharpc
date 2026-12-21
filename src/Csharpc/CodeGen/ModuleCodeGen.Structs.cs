@@ -37,6 +37,14 @@ public sealed partial class ModuleCodeGen
         return IsUserType(type) && type.TypeKind == TypeKind.Struct ? GetStructLayout(type).LlvmType : null;
     }
 
+    /// <summary>Read-only struct layout lookup for debug info so `-g` never creates layouts or side effects.</summary>
+    internal StructLayout? TryExistingStructLayout(INamedTypeSymbol type)
+    {
+        type = TypeSubstitution.EraseTupleNames(CoreLib.TryMap(type) ?? type, Compilation);
+        if (!TypeSubstitution.IsGenericContext(type)) type = type.OriginalDefinition;
+        return _structs.TryGetValue(type, out var existing) ? existing : null;
+    }
+
     public StructLayout GetStructLayout(INamedTypeSymbol type)
     {
         type = TypeSubstitution.EraseTupleNames(CoreLib.TryMap(type) ?? type, Compilation);
