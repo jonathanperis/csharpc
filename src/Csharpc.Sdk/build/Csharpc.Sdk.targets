@@ -59,6 +59,11 @@
   </PropertyGroup>
 
   <Target Name="_CsharpcValidate">
+    <PropertyGroup Condition="'$(NETCoreSdkVersion)' != ''">
+      <_CsharpcSdkVersionBase>$([System.String]::Copy('$(NETCoreSdkVersion)').Split('-')[0].Split('+')[0])</_CsharpcSdkVersionBase>
+    </PropertyGroup>
+    <Error Condition="'$(CsharpcSkipSdkVersionCheck)' != 'true' and '$(NETCoreSdkVersion)' != '' and ($([MSBuild]::VersionLessThan('$(_CsharpcSdkVersionBase)', '11.0.0')) or $(NETCoreSdkVersion.StartsWith('11.0.0-')) or $(NETCoreSdkVersion.StartsWith('11.0.100-')))"
+           Text="Csharpc.Sdk requires .NET 11 GA SDK (11.0.100 or newer; found '$(NETCoreSdkVersion)'). Install .NET 11 GA, set CsharpcSkipSdkVersionCheck=true to override, or use the standalone NativeAOT csharpc release (https://github.com/jonathanperis/csharpc#quick-install)." />
     <Error Condition="!Exists('$(CsharpcCompilerPath)')" Text="csharpc compiler not found at '$(CsharpcCompilerPath)'. Set CsharpcCompilerPath." />
     <Error Condition="'$(_CsharpcUnsupportedRid)' == 'true'"
            Text="RuntimeIdentifier '$(RuntimeIdentifier)' is not supported by csharpc yet (supported: linux-x64, linux-arm64, osx-arm64, win-x64)." />

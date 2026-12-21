@@ -4,6 +4,8 @@ Compile `.csproj` solutions directly with `csharpc`, or integrate into `dotnet b
 
 **At a Glance:** MSBuild JSON evaluation + `UseCsharpc`/`PublishCsharpc` targets ([`ProjectLoader.cs`](../src/Csharpc/Driver/ProjectLoader.cs), [`Csharpc.Sdk.targets`](../src/Csharpc.Sdk/build/Csharpc.Sdk.targets)), `PublishAot=true` ILCompiler replacement ([`Csharpc.PublishAot.targets`](../src/Csharpc.Sdk/build/Csharpc.PublishAot.targets), [`IlcCompat.cs`](../src/Csharpc/Driver/IlcCompat.cs)), and the standalone zero-ILCompiler fork SDK ([`tools/dotnet-fork/`](../tools/dotnet-fork/README.md), [`Csharpc.NativeAot.targets`](../src/Csharpc.Sdk/build/Csharpc.NativeAot.targets)) — run `csharpc App.csproj -c Release -o app`, `dotnet publish -p:PublishCsharpc=true -c Release`, `dotnet publish -p:PublishAot=true -p:UseCsharpcPublishAot=true -c Release -r <rid>`, or plain `dotnet publish -p:PublishAot=true -c Release -r <rid>` on a patched fork SDK.
 
+> **Prerequisites for `Csharpc.Sdk`:** The NuGet package is pure IL and does **not** bundle `libLLVM`. It requires the **`.NET 11` GA SDK (`11.0.100+`)** (override with `-p:CsharpcSkipSdkVersionCheck=true`), plus host **`libLLVM` 18–20** and **`clang`** (`apt: libllvm18 clang-18 lld-18`, `brew: llvm@18`, Windows: LLVM-MinGW), or `CSHARPC_LIBLLVM` / `CSHARPC_CC`.
+
 ## Usage
 
 ```sh

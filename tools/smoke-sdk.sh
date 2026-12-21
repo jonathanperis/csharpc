@@ -180,6 +180,20 @@ Console.WriteLine(sb.ToString());
 CS
 
 dotnet restore "$WORK/app/SdkApp.csproj" --configfile "$(win_path "$WORK/nuget-local.config")" -p:RestorePackagesPath="$pkgs_local_win" -v:m
+
+# SDK version prerequisite checks (#993)
+if dotnet msbuild "$WORK/app/SdkApp.csproj" -t:_CsharpcValidate -p:UseCsharpc=true -p:NETCoreSdkVersion=10.0.100 -p:RestorePackagesPath="$pkgs_local_win" > "$WORK/sdkver.log" 2>&1; then
+  echo "smoke-sdk: expected _CsharpcValidate to reject NETCoreSdkVersion=10.0.100" >&2; exit 1
+fi
+grep -F "Csharpc.Sdk requires .NET 11 GA SDK" "$WORK/sdkver.log" >/dev/null || { echo "smoke-sdk: missing .NET 11 GA SDK error for 10.0.100:" >&2; cat "$WORK/sdkver.log" >&2; exit 1; }
+if dotnet msbuild "$WORK/app/SdkApp.csproj" -t:_CsharpcValidate -p:UseCsharpc=true -p:NETCoreSdkVersion=11.0.100-rc.2.26504.105 -p:RestorePackagesPath="$pkgs_local_win" > "$WORK/sdkver.log" 2>&1; then
+  echo "smoke-sdk: expected _CsharpcValidate to reject NETCoreSdkVersion=11.0.100-rc.2.26504.105" >&2; exit 1
+fi
+grep -F "Csharpc.Sdk requires .NET 11 GA SDK" "$WORK/sdkver.log" >/dev/null || { echo "smoke-sdk: missing .NET 11 GA SDK error for 11.0.100-rc:" >&2; cat "$WORK/sdkver.log" >&2; exit 1; }
+dotnet msbuild "$WORK/app/SdkApp.csproj" -t:_CsharpcValidate -p:UseCsharpc=true -p:NETCoreSdkVersion=11.0.100-rc.2.26504.105 -p:CsharpcSkipSdkVersionCheck=true -p:RestorePackagesPath="$pkgs_local_win" > "$WORK/sdkver.log" 2>&1 || {
+  echo "smoke-sdk: expected CsharpcSkipSdkVersionCheck=true to bypass SDK version check:" >&2; cat "$WORK/sdkver.log" >&2; exit 1
+}
+
 (cd "$WORK/app" && dotnet run -c Release --no-restore -p:RestorePackagesPath="$pkgs_local_win") > "$WORK/app.expected"
 
 dotnet build "$WORK/app/SdkApp.csproj" -c Release --no-restore -p:RestorePackagesPath="$pkgs_local_win" -p:UseCsharpc=true -v:m
@@ -313,6 +327,13 @@ partial class AppJsonContext : JsonSerializerContext;
 CS
 
 dotnet restore "$WORK/aot/SdkAotApp.csproj" --configfile "$(win_path "$WORK/nuget-aot.config")" -r "$RID" -p:RestorePackagesPath="$pkgs_aot_win" -v:m
+if dotnet publish "$WORK/aot/SdkAotApp.csproj" -c Release -r "$RID" --no-restore -p:RestorePackagesPath="$pkgs_aot_win" \
+  -p:IlcToolsPath="$(win_path "$WORK/nonexistent-ilc")" \
+  -p:NETCoreSdkVersion=11.0.100-rc.2.26504.105 \
+  -o "$(win_path "$WORK/aotpub-bad")" -v:m > "$WORK/aotsdkver.log" 2>&1; then
+  echo "smoke-sdk: expected PublishAot IlcCompile to reject NETCoreSdkVersion=11.0.100-rc.2.26504.105" >&2; exit 1
+fi
+grep -F "Csharpc.Sdk requires .NET 11 GA SDK" "$WORK/aotsdkver.log" >/dev/null || { echo "smoke-sdk: missing .NET 11 GA SDK error in PublishAot IlcCompile:" >&2; cat "$WORK/aotsdkver.log" >&2; exit 1; }
 (cd "$WORK/aot" && dotnet run -c Release -r "$RID" --no-restore -p:RestorePackagesPath="$pkgs_aot_win") > "$WORK/aot.expected"
 dotnet publish "$WORK/aot/SdkAotApp.csproj" -c Release -r "$RID" --no-restore -p:RestorePackagesPath="$pkgs_aot_win" \
   -p:IlcToolsPath="$(win_path "$WORK/nonexistent-ilc")" \
