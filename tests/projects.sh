@@ -680,6 +680,39 @@ if "$DOTNET" "$CSHARPC_DLL" "$rdxml_dir/rdxml_app.cs" --rdxml "$rdxml_dir/rd.xml
   check "--rdxml namespace children, nested generics, Required Public, assembly isolation" "$rdxml_dir/expected" "$rdxml_dir/actual"
 else echo "FAIL --rdxml directives test"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
+# Pure-analyzer / helper DLL with no Roslyn source generators is skipped via metadata inspection without loading (#990).
+pure_dir="$WORK/pure-analyzer"
+mkdir -p "$pure_dir/NoGen" "$pure_dir/App"
+cat > "$pure_dir/NoGen/NoGen.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+PROJ
+echo 'public class Helper { public static int Value => 1; }' > "$pure_dir/NoGen/Helper.cs"
+if "$DOTNET" build "$pure_dir/NoGen/NoGen.csproj" -c Release -v quiet -nologo > "$WORK/log" 2>&1; then
+  nogen_dll="$pure_dir/NoGen/bin/Release/net11.0/NoGen.dll"
+  [[ $HOST_OS == windows ]] && nogen_dll="$(cygpath -w "$nogen_dll")"
+  cat > "$pure_dir/App/App.csproj" <<PROJ
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Analyzer Include="$nogen_dll" />
+  </ItemGroup>
+</Project>
+PROJ
+  echo 'System.Console.WriteLine("pure-analyzer-ok");' > "$pure_dir/App/Program.cs"
+  if "$DOTNET" "$CSHARPC_DLL" "$pure_dir/App/App.csproj" -o "$pure_dir/out/" > "$WORK/log" 2>&1; then
+    printf 'pure-analyzer-ok\n' > "$pure_dir/expected"
+    "$pure_dir/out/App$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$pure_dir/actual"
+    check "pure-analyzer DLL skipped without loading" "$pure_dir/expected" "$pure_dir/actual"
+  else echo "FAIL pure-analyzer DLL skipped without loading"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+else echo "FAIL pure-analyzer helper library build"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]
