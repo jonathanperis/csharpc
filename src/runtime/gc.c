@@ -2767,7 +2767,21 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) CSRT_MINSIZE static void scan_own_
 }
 
 CSRT_MINSIZE static void scan_roots(void) {
-    for (size_t i = 0; i < g.segment_count; i++) scan_range((const void*)g.segments[i].lo, (const void*)g.segments[i].hi);
+    for (size_t i = 0; i < g.segment_count; i++) {
+#ifdef __wasi__
+        // On wasm32, _Thread_local compiles to an ordinary global inside __global_base..__data_end
+        // (t->tls_hi is 0), so exclude tl_cache here just as native platforms exclude it from TLS:
+        // its word_base points directly at slot 0 of the claimed word and would pin that object alive.
+        uintptr_t lo = g.segments[i].lo, hi = g.segments[i].hi;
+        uintptr_t cache = (uintptr_t)tl_cache, cache_end = cache + sizeof tl_cache;
+        if (cache >= lo && cache_end <= hi) {
+            scan_range((const void*)lo, (const void*)cache);
+            scan_range((const void*)cache_end, (const void*)hi);
+            continue;
+        }
+#endif
+        scan_range((const void*)g.segments[i].lo, (const void*)g.segments[i].hi);
+    }
     for (csrt_GcThread* t = g.threads; t; t = t->next) {
         scan_range(&t->managed, &t->managed + 1);  // e.g. the Thread object of a starting thread
         if (t->state != THREAD_RUNNING) continue;
@@ -4244,7 +4258,10 @@ static void finalizer_wake(void) {
 /// Takes the next pending object off the queue (under g.lock); false when there is none.
 static bool fin_next(FinEntry* out) {
     if (!fin.q_len) return false;
-    *out = fin.queue[fin.q_head++];
+    size_t idx = fin.q_head++;
+    *out = fin.queue[idx];
+    fin.queue[idx].obj = 0;
+    fin.queue[idx].fn = NULL;
     fin.q_len--;
     if (!fin.q_len) fin.q_head = 0;
     return true;
@@ -4268,15 +4285,76 @@ static void fin_call(FinEntry* e) {
 #endif
 }
 
+/// Pops and runs one pending finalizer (called and returns with g.lock held).
+/// Out-of-line so no pointer to the finalized object remains in finalizer_loop's
+/// stack frame or callee-saved registers while parked in pthread_cond_wait (#981).
+__attribute__((noinline)) static bool fin_run_one(void) {
+    FinEntry e;
+    if (!fin_next(&e)) {
+        fin.running = 0;
+        return false;
+    }
+    fin.running = 1;
+    gc_unlock();
+    fin_call(&e);
+    volatile uintptr_t* clear_obj = (volatile uintptr_t*)&e.obj;
+    *clear_obj = 0;
+    gc_lock();
+    fin.running = 0;
+    return true;
+}
+
+/// Wipes stack slots below the caller's frame (covering the red zone) and zeros
+/// caller-saved registers before the finalizer thread sleeps in pthread_cond_wait,
+/// so conservative GC scanning cannot pin a re-registered object alive (#981).
+CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void fin_scrub_frame(void) {
+    volatile uintptr_t buf[64];
+    for (size_t i = 0; i < 64; i++) buf[i] = 0;
+#if defined(__x86_64__) && !defined(_WIN32)
+    __asm__ volatile(
+        "xorl %%eax, %%eax\n"
+        "xorl %%ecx, %%ecx\n"
+        "xorl %%edx, %%edx\n"
+        "xorl %%esi, %%esi\n"
+        "xorl %%edi, %%edi\n"
+        "xorl %%r8d, %%r8d\n"
+        "xorl %%r9d, %%r9d\n"
+        "xorl %%r10d, %%r10d\n"
+        "xorl %%r11d, %%r11d\n"
+        ::: "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "cc", "memory");
+#elif defined(__x86_64__) && defined(_WIN32)
+    // On Win64 ABI, rsi and rdi are callee-saved; only zero caller-saved GPRs.
+    __asm__ volatile(
+        "xorl %%eax, %%eax\n"
+        "xorl %%ecx, %%ecx\n"
+        "xorl %%edx, %%edx\n"
+        "xorl %%r8d, %%r8d\n"
+        "xorl %%r9d, %%r9d\n"
+        "xorl %%r10d, %%r10d\n"
+        "xorl %%r11d, %%r11d\n"
+        ::: "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "cc", "memory");
+#elif defined(__aarch64__)
+    // Never touch x18 (platform-reserved on macOS/Windows).
+    __asm__ volatile(
+        "mov x0, #0\n"  "mov x1, #0\n"  "mov x2, #0\n"  "mov x3, #0\n"
+        "mov x4, #0\n"  "mov x5, #0\n"  "mov x6, #0\n"  "mov x7, #0\n"
+        "mov x8, #0\n"  "mov x9, #0\n"  "mov x10, #0\n" "mov x11, #0\n"
+        "mov x12, #0\n" "mov x13, #0\n" "mov x14, #0\n" "mov x15, #0\n"
+        "mov x16, #0\n" "mov x17, #0\n"
+        ::: "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+            "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+#endif
+}
+
 static void finalizer_loop(void) {
     gc_lock();
 #if CSRT_HAS_RUNTIME_EVENTS
     uint32_t finalized = 0;  // in this pass: GCFinalizersBegin_V1 before its first finalizer, GCFinalizersEnd_V1 (with the count) once the queue is empty
     bool in_pass = false;
 #endif
+    bool ran = false;
     for (;;) {
-        FinEntry e;
-        while (!fin_next(&e)) {
+        while (!fin.q_len) {
 #if CSRT_HAS_RUNTIME_EVENTS
             if (in_pass) {
                 in_pass = false;
@@ -4291,6 +4369,7 @@ static void finalizer_loop(void) {
                 }
             }
 #endif
+            if (ran) { ran = false; fin_scrub_frame(); }
             pthread_cond_broadcast(&fin.idle);
             pthread_cond_wait(&fin.work, &g.lock);
         }
@@ -4307,14 +4386,13 @@ static void finalizer_loop(void) {
                 gc_lock();
             }
         }
-        finalized++;
 #endif
-        fin.running = 1;
-        gc_unlock();
-        fin_call(&e);
-        e.obj = 0;  // the object is garbage again once the thread's stack no longer names it
-        gc_lock();
-        fin.running = 0;
+        if (fin_run_one()) {
+            ran = true;
+#if CSRT_HAS_RUNTIME_EVENTS
+            finalized++;
+#endif
+        }
     }
 }
 
@@ -4328,12 +4406,9 @@ void csrt_gc_wait_for_pending_finalizers(void) {
         return;
     }
     // No finalizer thread: run them here.
-    FinEntry e;
-    while (fin_next(&e)) {
-        gc_unlock();
-        fin_call(&e);
-        gc_lock();
-    }
+    bool ran = false;
+    while (fin_run_one()) ran = true;
+    if (ran) fin_scrub_frame();
     gc_unlock();
 }
 
@@ -5585,6 +5660,14 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
     g.collecting = false;
 }
 
+/// Zeros dead stack slots below gc_collect before entering csrt_gc_collect_now so unwritten
+/// alignment padding inside csrt_gc_collect_now (between jmp_buf and the stack canary) cannot
+/// conservatively pin pointers left by recently returned calls (#981).
+CSRT_GC_NO_SANITIZE __attribute__((noinline)) CSRT_MINSIZE static void gc_scrub_below_sp(void) {
+    volatile uintptr_t buf[64];
+    for (size_t i = 0; i < 64; i++) buf[i] = 0;
+}
+
 CSRT_MINSIZE static void gc_collect(bool force_major) {
     if (!g.initialized) csrt_gc_init();
     if (!g.enabled) return;
@@ -5611,6 +5694,7 @@ CSRT_MINSIZE static void gc_collect(bool force_major) {
 #if CSRT_HAS_RUNTIME_EVENTS
     gc_induced = true;
 #endif
+    gc_scrub_below_sp();
     collect();
 #if !defined(__wasi__)
     if (locked) pthread_mutex_unlock(&g.lock);

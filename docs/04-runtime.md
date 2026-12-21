@@ -2,6 +2,8 @@
 
 **At a Glance:** Every binary links **csrt** (`src/runtime/`, ABI in `csrt.h`), compiled on demand and cached as LLVM bitcode (`~/.cache/csharpc/csrt-<hash>.bc`; [02-architecture.md](02-architecture.md#5-link-srccsharpcdrivertoolchaincs)), while library logic lives in C# corelib and .NET Framework IL ([ADR 0007](adr/0007-runtime-in-c-first.md), [ADR 0008](adr/0008-runtime-in-csharp.md)).
 
+> **Note:** `src/runtime/` is copied into `src/Csharpc/bin/<Config>/net11.0/runtime/` at build time (`PreserveNewest`). After editing `src/runtime/*.c`, rebuild `src/Csharpc` (for example `dotnet build src/Csharpc -c Release`) before compiling test programs so the compiler picks up the updated runtime sources.
+
 ## ABI contract
 
 Compiler and `csrt` share exact layouts (`src/runtime/csrt.h`, `TypeMapper.cs`, `ModuleCodeGen.cs`):
