@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Verifies transitive ProjectReferences (App -> Mid/MidB -> Leaf) are included once in each project's compilation. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TransitiveRefsMid/TransitiveRefsMid.csproj" />
+    <ProjectReference Include="../TransitiveRefsMidB/TransitiveRefsMidB.csproj" />
+  </ItemGroup>
+</Project>

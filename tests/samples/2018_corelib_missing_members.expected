@@ -1,0 +1,19 @@
+alloc null type: ArgumentException
+alloc neg size: ArgumentOutOfRangeException
+alloc align 0: ArgumentException
+alloc align 3: ArgumentException
+alloc align -4: ArgumentException
+alloc align min: ArgumentException
+alloc ok: p0=True p1=True zero=True rw=123456 aligned=True
+eq: True False False True False
+cmp: 0 -1 1 0 -1 1
+ref: 0 10
+pair: False True -1 -1 7
+del null: 0
+del single: before=True S
+del multi: S,M2,M3
+del func: 4,30
+vol: 7 -8 -9 10 -11 12 -13 14 -15 16 1.5 -2.25 ok
+tryload null name: ArgumentNullException
+tryload null asm: ArgumentNullException
+tryload missing: False True

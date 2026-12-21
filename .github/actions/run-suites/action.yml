@@ -88,6 +88,12 @@ runs:
       shell: bash
       run: tests/toolchain.sh
 
+    # Bit-for-bit reproducible builds under pinned env (isolated caches, CSHARPC_OPT_UNITS=1, SOURCE_DATE_EPOCH, --cpu).
+    - name: Reproducible builds
+      if: ${{ (success() || failure()) && inputs.os == 'linux' }}
+      shell: bash
+      run: tests/reproducible.sh
+
     # Android (linux-bionic) cross-compilation, feature-switch folding, and NDK ELF/NativeLib checks (#968).
     - name: Android cross-compilation
       if: ${{ (success() || failure()) && inputs.os == 'linux' }}

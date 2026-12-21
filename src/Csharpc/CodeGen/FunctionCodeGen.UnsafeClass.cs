@@ -93,6 +93,12 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     private LLVMValueRef? TryMemoryMarshalReference(IMethodSymbol target, IInvocationOperation inv)
     {
+        if (target is { Name: "GetValueRefOrDefaultRef", TypeArguments.Length: 1, Parameters.Length: 1,
+            ContainingType: { Name: "Nullable", ContainingType: null, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
+        {
+            var ptr = EmitArgument(inv.Arguments[0], target);
+            return _b.StructGep(T.Value(S(target.Parameters[0].Type)), ptr, 1);
+        }
         if (target.ContainingType is not { Name: "MemoryMarshal", ContainingNamespace.Name: "InteropServices" } || target.Parameters.Length != 1) return null;
         switch (target.Name)
         {
