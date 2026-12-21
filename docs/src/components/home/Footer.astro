@@ -24,7 +24,7 @@ const fmt = (n: number) => n.toLocaleString('en-US');
       </p>
       <p class="footer-author">
         Built by <a href="https://github.com/jonathanperis" target="_blank" rel="noopener noreferrer">jonathanperis</a>
-        · <a href="https://github.com/jonathanperis/csharpc/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT license</a>
+        · <a href="https://github.com/jonathanperis/csharpc/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT OR Apache-2.0</a>
       </p>
     </div>
 
@@ -35,6 +35,7 @@ const fmt = (n: number) => n.toLocaleString('en-US');
         <li><a href={`${href('/')}#showcase`}>Compiler output</a></li>
         <li><a href={href('/docs/02-architecture/')}>Architecture</a></li>
         <li><a href={href('/docs/17-security/')}>Security &amp; hardening</a></li>
+        <li><a href={href('/docs/13-debugging/')}>Debugging</a></li>
         <li><a href={href('/docs/18-compatibility/')}>NativeAOT parity</a></li>
         <li><a href={href('/docs/il-first/')}>Framework IL matrix</a></li>
       </ul>
@@ -43,10 +44,11 @@ const fmt = (n: number) => n.toLocaleString('en-US');
     <div class="footer-col">
       <h3>Project</h3>
       <ul>
-        <li><a href={`${href('/')}#benchmarks`}>Benchmarks</a></li>
+        <li><a href={`${href('/')}#benchmarks`}>Benchmark explorer</a></li>
+        <li><a href={href('/docs/capabilities/')}>Capabilities &amp; platforms</a></li>
+        <li><a href={href('/docs/benchmarks/')}>Benchmarks &amp; proof</a></li>
         <li><a href={href('/codebase/')}>Codebase map</a></li>
         <li><a href={href('/docs/')}>All {docCount} documents</a></li>
-        <li><a href={href('/docs/06-roadmap/')}>Roadmap</a></li>
         <li>
           <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">
             GitHub repository
@@ -59,6 +61,6 @@ const fmt = (n: number) => n.toLocaleString('en-US');
 
   <div class="footer-meta">
     <span>built from <code>{meta.gitSha}</code> · {meta.buildDate}</span>
-    <span>{fmt(meta.totalLines)} LOC · {fmt(meta.totalFiles)} files · {docCount} docs · MIT</span>
+    <span>{fmt(meta.totalLines)} LOC · {fmt(meta.totalFiles)} files · {docCount} docs · MIT OR Apache-2.0</span>
   </div>
 </footer>

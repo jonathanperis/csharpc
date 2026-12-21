@@ -13,31 +13,32 @@ The compiler is written in C#; the runtime uses C where it is the right tool (GC
 OS boundaries) and C# for library code (ADR 0017).
 
 The standing goal is to be better than .NET in every area — drop-in compatible, faster, safer and smaller —
-and to prove it in CI (docs/06-roadmap.md, "Standing goal"); a size or speed regression is a bug.
+and to prove it in CI (docs/capabilities.md#quality-bar); a size or speed regression is a bug.
 Priorities, in order: **security, speed, size.** A security measure may cost speed and size; a measured
 speed gain may cost size (numbers in the commit, budget raised with that reason); size never justifies
 weaker security or a speed loss.
 The drop-in target is 100 % parity with .NET NativeAOT: what works under `PublishAot` must work with
 csharpc; what NativeAOT can't do (run-time code generation) stays an explicit diagnostic. The JIT is the
-test oracle and a benchmark baseline. End state: csharpc as the AOT backend of a dotnet fork, behind
-NativeAOT's MSBuild properties (ADR 0016) — new driver/SDK options should use NativeAOT's names, and
-every feature must also work through the IL front-end. Roadmap order: M0–M9 are done — M7 (TechEmpower: the
-standalone `csharpc` CLI's builds of the ASP.NET Core entries beat NativeAOT's) was signed off on 2026-12-16
-(212 better / 224 ties / 20 worse of 456 metrics vs NativeAOT, 95.6 %, 0 errors across 37/37 load levels on
-`5f9b4bb4`, run `49681026139`); M8 (replacing NativeAOT's `ILCompiler` behind `PublishAot` in a patched
-zero-ILCompiler `.NET 11` fork SDK) is complete — `Csharpc.PublishAot.targets` `#921`, cross-platform
-`NativeLib`/`CustomNativeMain` `#922`, CI `tests/publish-aot.sh` + TechEmpower `Platform` smoke test `#927`,
-`tools/dotnet-fork/` + standalone `Csharpc.NativeAot.targets` + `tests/dotnet-fork.sh` (`58/58` checks,
-`#963`), `tests/sdk-publish-aot.sh` passing `dotnet/sdk` `v11.0.100` `PublishAot` suite (`34/34`, `#965`),
-`tools/m8-aot-suite/` passing `32/32` non-mobile `dotnet/runtime` `v11.0.0` `src/tests/nativeaot/` suites
-(`#928`/`#967`), and `tools/m8-libs-aot-suite/` passing `59/59` (100.0 %, `58/59` smaller than NativeAOT,
-median `1,485 vs 2,455 KiB`) `dotnet/runtime` `v11.0.0` `src/libraries/**/TrimmingTests` NativeAOT suites
-across all 25 libraries (`#970`); M9 (the finish line: TechEmpower through ordinary
-`dotnet publish -p:PublishAot=true` on the M8 zero-ILCompiler fork SDK, `#974`) was signed off on 2026-12-18
-(run `50214550289`, 14/14 jobs green, `zero_ilcompiler: true`): **188 better / 234 ties / 34 worse** of 456
-metrics vs NativeAOT (**92.5 %** beating/tying, `0` errors across `37/37` load levels, byte-identical
-TechEmpower verification across all 7 test types, `1.2×–5.7×` lower run peak RSS, smaller executable
-`16,968,232 vs 16,969,400` B and container image `32.46 vs 32.47 MiB`).
+test oracle and a benchmark baseline. New driver/SDK options use NativeAOT's MSBuild property names
+(ADR 0016), and every feature must also work through the IL front-end. Current verified baselines:
+- **Standalone `csharpc` CLI on TechEmpower ASP.NET Core `Platform`** (`2026-12-16`, `5f9b4bb4`, run
+  `49681026139`, 14/14 jobs green): **212 better, 224 ties, 20 worse** of 456 metrics vs NativeAOT
+  (**95.6 %** beating/tying), `0` errors across `37/37` load levels, binary `15.90 vs 16.18 MiB`,
+  container `32.19 vs 32.47 MiB`, start-up `631 vs 669 ms` (tie), build time `84 vs 27 s`.
+- **Drop-in zero-ILCompiler `.NET 11` fork SDK (`tools/dotnet-fork/`)**: `tests/dotnet-fork.sh` (`58/58`
+  checks), `tests/sdk-publish-aot.sh` passing `dotnet/sdk` `v11.0.100` `PublishAot` (`34/34`),
+  `tools/m8-aot-suite/` passing `dotnet/runtime` `v11.0.0` `src/tests/nativeaot/` (`32/32`, median
+  `361 vs 1,716 KiB`), and `tools/m8-libs-aot-suite/` passing `src/libraries/**/TrimmingTests` (`59/59`,
+  `58/59` smaller than NativeAOT, median `1,485 vs 2,455 KiB`).
+- **TechEmpower via ordinary `dotnet publish -p:PublishAot=true` on the zero-ILCompiler fork SDK**
+  (`2026-12-18`, run `50214550289`, 14/14 jobs green, `.NET 11.0.101`, `zero_ilcompiler: true`): **188
+  better, 234 ties, 34 worse** of 456 metrics vs NativeAOT (**92.5 %** beating/tying), `0` errors across
+  `37/37` load levels, byte-identical verification across all 7 test types, `1.2×–5.7×` lower run peak RSS,
+  smaller executable (`16,968,232 vs 16,969,400 B`) and container image (`32.46 vs 32.47 MiB`), start-up
+  `641 vs 573 ms` (tie), idle RSS `39.0 vs 37.6 MiB`, build time `119 vs 33 s`.
+- **Differential & real-world parity:** `1,097` differential samples (`tests/samples/*.cs`), `453`
+  conformance tests (`195` + `258`), `15` larger programs, `247/249` (**99.2 %**) Microsoft compatibility
+  corpus parity, and `-O0`/`-O2` self-hosting.
 
 **The rule:** a program compiled by csharpc must behave exactly like the same program under real
 .NET — byte-identical stdout and the same exit code. A silent difference (wrong output) is the worst
@@ -117,7 +118,7 @@ before every commit that touches `src/`.
 | `src/runtime` | C runtime (csrt): GC, exceptions, threads, async scheduler, console, remaining helpers |
 | `tests/` | samples, conformance corpus, real programs, project tests, debug-info tests |
 | `benchmarks/` | benchmark programs, harness, `RESULTS.md` |
-| `docs/` | architecture, lowering, runtime, roadmap, ADRs (`docs/adr/`) |
+| `docs/` | architecture, lowering, runtime, capabilities, benchmarks, ADRs (`docs/adr/`) |
 | `tools/` | debugger pretty-printers, checksec, fuzzing harnesses, helper scripts |
 
 ## Where to make a change

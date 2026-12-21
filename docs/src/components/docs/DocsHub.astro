@@ -13,31 +13,31 @@ const startCards = [
   {
     tag: 'Setup',
     title: 'Quick Start & CLI',
-    desc: 'Install csharpc, compile .cs, .csproj, .dll, or WASI targets, and inspect CLI flags and env vars.',
+    desc: 'Install csharpc, compile .cs, .csproj, .dll, Android, and WASI targets, and inspect CLI flags and env vars.',
     href: `${base}/docs/getting-started/`,
   },
   {
     tag: 'MSBuild',
-    title: 'Drop-in .NET & MSBuild',
-    desc: 'Build existing projects with Csharpc.Sdk, UseCsharpc, PublishCsharpc, and PublishAot parity.',
+    title: 'Drop-in .NET & PublishAot',
+    desc: 'Build existing projects with Csharpc.Sdk, PublishAot=true, and the zero-ILCompiler .NET 11 fork SDK.',
     href: `${base}/docs/08-drop-in/`,
   },
   {
-    tag: 'Compiler',
-    title: 'Architecture',
-    desc: 'Follow the pipeline from Roslyn CFG and framework IL through LLVM IR lowering to native linking.',
-    href: `${base}/docs/02-architecture/`,
+    tag: 'Support',
+    title: 'Capabilities & Platforms',
+    desc: 'Full C# 14 / .NET 11 feature matrix, 7 target triples, and closed-world boundaries.',
+    href: `${base}/docs/capabilities/`,
   },
   {
     tag: 'Benchmarks',
-    title: 'Project Status & Benchmarks',
-    desc: 'Current milestone status across M7 TechEmpower, NativeAOT parity, and binary size budgets.',
-    href: `${base}/docs/20-status/`,
+    title: 'Benchmarks & Production Proof',
+    desc: 'TechEmpower ASP.NET Core (CLI + PublishAot), microbenchmarks, footprint scaling, and upstream suite parity.',
+    href: `${base}/docs/benchmarks/`,
   },
 ];
 
 const compilerGroup = groups.find((g) => g.id === 'compiler-and-runtime');
-const statusGroup = groups.find((g) => g.id === 'status-and-quality');
+const statusGroup = groups.find((g) => g.id === 'verification-and-quality');
 const startGroup = groups.find((g) => g.id === 'start');
 const archiveGroup = groups.find((g) => g.id === 'reference-and-archive');
 const adrGroup = groups.find((g) => g.id === 'adrs');
@@ -100,7 +100,7 @@ const archiveLinks = (archiveGroup?.items ?? []).filter((i) => i.id !== 'il-firs
     </div>
 
     <div class="hub-dir-card">
-      <h3>Status &amp; Quality</h3>
+      <h3>Benchmarks &amp; Quality</h3>
       <ul class="hub-dir-list">
         {(statusGroup?.items ?? []).map((item) => (
           <li><a href={item.href}>{item.short}</a></li>

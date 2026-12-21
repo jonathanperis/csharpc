@@ -1,4 +1,4 @@
-# 04 — Runtime (`csrt`)
+# Runtime (`csrt`)
 
 **At a Glance:** Every binary links **csrt** (`src/runtime/`, ABI in `csrt.h`), compiled on demand and cached as LLVM bitcode (`~/.cache/csharpc/csrt-<hash>.bc`; [02-architecture.md](02-architecture.md#5-link-srccsharpcdrivertoolchaincs)), while library logic lives in C# corelib and .NET Framework IL ([ADR 0007](adr/0007-runtime-in-c-first.md), [ADR 0008](adr/0008-runtime-in-csharp.md)).
 

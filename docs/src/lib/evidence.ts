@@ -100,6 +100,18 @@ export type EvidenceData = {
     startup: string;
     exeSize: string;
     buildTime: string;
+    publishAot: {
+      date: string;
+      better: number;
+      ties: number;
+      worse: number;
+      total: number;
+      pct: string;
+      exeSize: string;
+      containerSize: string;
+      startup: string;
+      buildTime: string;
+    };
   };
 };
 
@@ -211,7 +223,7 @@ function parseBenchmarks(
 
   const x64Start = md.indexOf('### x86-64');
   const armStart = md.indexOf('### arm64');
-  const tfbStart = md.indexOf('## M7 TechEmpower');
+  const tfbStart = md.indexOf('## TechEmpower (ASP.NET Core Platform)');
   if (x64Start < 0 || armStart <= x64Start || tfbStart <= armStart) {
     throw new Error('evidence.ts: failed to locate x86-64 / arm64 CI benchmark sections');
   }
@@ -416,28 +428,85 @@ function parseCompatibility(md: string): EvidenceData['compatibility'] {
 }
 
 function parseTechEmpower(md: string): EvidenceData['techempower'] {
-  const idx = md.indexOf('## M7 TechEmpower');
-  if (idx < 0) throw new Error('evidence.ts: missing M7 TechEmpower section in benchmarks/RESULTS.md');
+  const idx = md.indexOf('## TechEmpower (ASP.NET Core Platform)');
+  if (idx < 0) {
+    throw new Error('evidence.ts: missing TechEmpower (ASP.NET Core Platform) section in benchmarks/RESULTS.md');
+  }
   const sec = md.slice(idx);
-  const dateMatch = assertMatch(sec, /On `main` on (\d{4}-\d{2}-\d{2})/, 'TechEmpower date');
+  const nextH2 = sec.indexOf('\n## ', 1);
+  const boundedSec = nextH2 >= 0 ? sec.slice(0, nextH2) : sec;
+
+  const pubHeading = '### Drop-in PublishAot (zero-ILCompiler .NET 11 SDK)';
+  const pubIdx = boundedSec.indexOf(pubHeading);
+  if (pubIdx < 0) {
+    throw new Error('evidence.ts: missing Drop-in PublishAot subsection in benchmarks/RESULTS.md');
+  }
+  const cliSec = boundedSec.slice(0, pubIdx);
+  const pubSec = boundedSec.slice(pubIdx);
+
+  const dateMatch = assertMatch(cliSec, /On `main` on (\d{4}-\d{2}-\d{2})/, 'TechEmpower date');
   const verdictMatch = assertMatch(
-    sec,
+    cliSec,
     /\*\*(\d+) better, (\d+) ties, (\d+) worse\*\* of (\d+) metrics vs NativeAOT \(\*\*([\d.]+)\s*%\*\*/,
     'TechEmpower verdict',
   );
-  const startupMatch = assertMatch(sec, /start-up \(`([^`]+)`\)/, 'TechEmpower start-up');
-  const sizeMatch = assertMatch(sec, /binary size \(`([^`]+)`\)/, 'TechEmpower binary size');
-  const buildMatch = assertMatch(sec, /build time \(`([^`]+)`/, 'TechEmpower build time');
+  const startupMatch = assertMatch(cliSec, /start-up\s+\(`([^`]+)`\)/, 'TechEmpower start-up');
+  const sizeMatch = assertMatch(cliSec, /binary\s+size\s+\(`([^`]+)`\)/, 'TechEmpower binary size');
+  const buildMatch = assertMatch(cliSec, /build\s+time\s+\(`([^`]+)`/, 'TechEmpower build time');
+
+  const better = parseIntStrict(verdictMatch[1], 'TechEmpower better');
+  const ties = parseIntStrict(verdictMatch[2], 'TechEmpower ties');
+  const worse = parseIntStrict(verdictMatch[3], 'TechEmpower worse');
+  const total = parseIntStrict(verdictMatch[4], 'TechEmpower total');
+  if (better + ties + worse !== total) {
+    throw new Error(`evidence.ts: TechEmpower CLI counts ${better}+${ties}+${worse} !== ${total}`);
+  }
+
+  const pubDateMatch = assertMatch(pubSec, /On `main` on (\d{4}-\d{2}-\d{2})/, 'TechEmpower PublishAot date');
+  const pubVerdictMatch = assertMatch(
+    pubSec,
+    /\*\*(\d+) better, (\d+) ties, (\d+) worse\*\* of (\d+) metrics vs NativeAOT \(\*\*([\d.]+)\s*%\*\*/,
+    'TechEmpower PublishAot verdict',
+  );
+  const pubExeMatch = assertMatch(pubSec, /executable\s+\(`([^`]+)`\)/, 'TechEmpower PublishAot executable size');
+  const pubContainerMatch = assertMatch(
+    pubSec,
+    /container\s+image\s+\(`([^`]+)`\)/,
+    'TechEmpower PublishAot container image size',
+  );
+  const pubStartupMatch = assertMatch(pubSec, /start-up\s+\(`([^`]+)`\)/, 'TechEmpower PublishAot start-up');
+  const pubBuildMatch = assertMatch(pubSec, /build\s+time\s+\(`([^`]+)`\)/, 'TechEmpower PublishAot build time');
+
+  const pubBetter = parseIntStrict(pubVerdictMatch[1], 'TechEmpower PublishAot better');
+  const pubTies = parseIntStrict(pubVerdictMatch[2], 'TechEmpower PublishAot ties');
+  const pubWorse = parseIntStrict(pubVerdictMatch[3], 'TechEmpower PublishAot worse');
+  const pubTotal = parseIntStrict(pubVerdictMatch[4], 'TechEmpower PublishAot total');
+  if (pubBetter + pubTies + pubWorse !== pubTotal) {
+    throw new Error(`evidence.ts: TechEmpower PublishAot counts ${pubBetter}+${pubTies}+${pubWorse} !== ${pubTotal}`);
+  }
+
   return {
     date: dateMatch[1],
-    better: parseIntStrict(verdictMatch[1], 'TechEmpower better'),
-    ties: parseIntStrict(verdictMatch[2], 'TechEmpower ties'),
-    worse: parseIntStrict(verdictMatch[3], 'TechEmpower worse'),
-    total: parseIntStrict(verdictMatch[4], 'TechEmpower total'),
+    better,
+    ties,
+    worse,
+    total,
     pct: `${verdictMatch[5]}%`,
     startup: startupMatch[1],
     exeSize: sizeMatch[1],
     buildTime: buildMatch[1],
+    publishAot: {
+      date: pubDateMatch[1],
+      better: pubBetter,
+      ties: pubTies,
+      worse: pubWorse,
+      total: pubTotal,
+      pct: `${pubVerdictMatch[5]}%`,
+      exeSize: pubExeMatch[1],
+      containerSize: pubContainerMatch[1],
+      startup: pubStartupMatch[1],
+      buildTime: pubBuildMatch[1],
+    },
   };
 }
 

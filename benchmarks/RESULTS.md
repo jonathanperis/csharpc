@@ -73,11 +73,15 @@ Times are wall/CPU (user+sys) in ms, best of 5.
 | strbuild | 51/48 | 50/47 | 87/84 | 61/59 | 2470 | 133 | 1353 |
 | wordfreq | 67/65 | 66/64 | 124/121 | 74/72 | 3032 | 140 | 1417 |
 
-## M7 TechEmpower (ASP.NET Core Platform)
+## TechEmpower (ASP.NET Core Platform)
 
-Milestone M7 measures csharpc against NativeAOT on TechEmpower's unmodified ASP.NET Core Platform entry
+Measured against NativeAOT on TechEmpower's unmodified ASP.NET Core Platform entry
 (`benchmarks/techempower/`, `TechEmpower` CI workflow on 4-vCPU runners, 456 metrics across 7 workloads
-at 37 load levels; M7 signed off). On `main` on 2026-12-16 (`5f9b4bb4`, run [49681026139](https://github.com/jonathanperis/csharpc/actions/runs/49681026139), 14/14 jobs green):
+at 37 load levels).
+
+### Standalone `csharpc` CLI
+
+On `main` on 2026-12-16 (`5f9b4bb4`, run [49681026139](https://github.com/jonathanperis/csharpc/actions/runs/49681026139), 14/14 jobs green):
 
 - **Overall:** **212 better, 224 ties, 20 worse** of 456 metrics vs NativeAOT (**95.6 %** beating or tying),
   with zero errors across all 37 load levels and zero runtime RSS regressions (`1.1×–5.9×` lower run peak RSS,
@@ -91,10 +95,21 @@ at 37 load levels; M7 signed off). On `main` on 2026-12-16 (`5f9b4bb4`, run [496
   inline sealed `isinst`/`castclass` checks, multi-waiter `WaitHandle` wakeup (`EventMultiWaiter`),
   `--gc-nursery` minor `GC.Collect(0)`, 64 KiB GC small-object classes, inline nursery write barriers, and
   reduced thread-pool contention (`#920`).
-- **Sub-suites:** `benchmarks/gc/` (`--gc-nursery` beats NativeAOT `1.3×–4.4×` with `3.2×–11.5×` lower pauses on
-  `gclatency.cs`), `benchmarks/sockets/`, and `benchmarks/tls/`. See
-  [docs/06-roadmap.md](../docs/06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot) and
-  [docs/20-status.md](../docs/20-status.md#measured-state).
+
+### Drop-in PublishAot (zero-ILCompiler .NET 11 SDK)
+
+On `main` on 2026-12-18 (run [50214550289](https://github.com/jonathanperis/csharpc/actions/runs/50214550289), 14/14 jobs green, `.NET 11.0.101`, `zero_ilcompiler: true`):
+
+- **Overall:** **188 better, 234 ties, 34 worse** of 456 metrics vs NativeAOT (**92.5 %** beating or tying), with zero errors across all 37 load levels, `1.2×–5.7×` lower run peak RSS (up to `7.9×` per level), smaller executable (`16,968,232 vs 16,969,400 B`) and container image (`32.46 vs 32.47 MiB`), tied start-up (`641 vs 573 ms`), idle RSS `39.0 vs 37.6 MiB`, and build time (`119 vs 33 s`).
+- **Categories (better / tie / worse):** `Plaintext` 14/35/0, `JSON` 25/48/0, `Data updates` 20/41/0,
+  `Single query` 36/32/5, `Multiple queries` 21/36/4, `Fortunes` 35/24/14, `Cached queries` 35/17/9.
+- **Interim app (`zero_ilcompiler: true`):** 54 better, 55 ties, 18 worse of 127 metrics, `0` errors across
+  `10/10` load levels, RPS `5 better / 5 ties / 0 worse` (`+4.1 %–+6.8 %` faster than NativeAOT).
+
+**Sub-suites:** `benchmarks/gc/` (`--gc-nursery` beats NativeAOT `1.3×–4.4×` with `3.2×–11.5×` lower pauses on
+`gclatency.cs`), `benchmarks/sockets/`, and `benchmarks/tls/`. See
+[docs/benchmarks.md](../docs/benchmarks.md) and
+[docs/capabilities.md](../docs/capabilities.md).
 
 ## Size, start-up, memory and compile time
 

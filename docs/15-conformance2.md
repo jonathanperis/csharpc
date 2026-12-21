@@ -1,4 +1,4 @@
-# 15 — Conformance corpus 2 (adversarial edge cases)
+# Adversarial Conformance Corpus
 
 > **At a Glance** · `tests/conformance2/<area>/NNN_name.cs` — **258 adversarial programs** targeting C# spec
 > corners and BCL edge cases where silent miscompilations hide.

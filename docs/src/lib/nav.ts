@@ -87,13 +87,14 @@ type GroupSpec = {
 const coreGroups: GroupSpec[] = [
   {
     id: 'start',
-    label: 'Start',
-    description: 'Overview, quick-start CLI setup, drop-in MSBuild integration, security hardening, and debugging.',
+    label: 'Using csharpc',
+    description: 'Overview, quick-start CLI setup, drop-in .NET PublishAot integration, capabilities & platforms, security hardening, and debugging.',
     defaultOpen: true,
     entries: [
       { id: 'index', label: 'Overview' },
       { id: 'getting-started', label: 'Quick Start & CLI' },
-      { id: '08-drop-in', label: 'Drop-in .NET & MSBuild' },
+      { id: '08-drop-in', label: 'Drop-in .NET & PublishAot' },
+      { id: 'capabilities', label: 'Capabilities & Platforms' },
       { id: '17-security', label: 'Security & Hardening' },
       { id: '13-debugging', label: 'Debugging & Diagnostics' },
     ],
@@ -115,13 +116,12 @@ const coreGroups: GroupSpec[] = [
     ],
   },
   {
-    id: 'status-and-quality',
-    label: 'Status & Quality',
-    description: 'Project status, milestone roadmap, NativeAOT parity, testing against real .NET, and contributing.',
+    id: 'verification-and-quality',
+    label: 'Benchmarks & Quality',
+    description: 'Benchmarks and production proof, NativeAOT parity, testing against real .NET, and contributing.',
     defaultOpen: true,
     entries: [
-      { id: '20-status', label: 'Project Status' },
-      { id: '06-roadmap', label: 'Roadmap & Features' },
+      { id: 'benchmarks', label: 'Benchmarks & Proof' },
       { id: '18-compatibility', label: 'Compatibility & Parity' },
       { id: '05-testing', label: 'Testing & CI' },
       { id: 'contributing', label: 'Contributing' },
@@ -130,13 +130,13 @@ const coreGroups: GroupSpec[] = [
 ];
 
 const archiveEntries: { id: string; label: string }[] = [
-  { id: '00-vision', label: 'Vision' },
+  { id: '00-vision', label: 'Design Principles' },
   { id: '01-prior-art', label: 'Prior Art' },
   { id: '11-bcl-value-types', label: 'BCL Value Types' },
   { id: '21-ownership', label: 'Corelib Ownership' },
   { id: '09-conformance', label: 'Conformance Corpus 1' },
   { id: '15-conformance2', label: 'Conformance Corpus 2' },
-  { id: '07-spike-log', label: 'Early Spike Log' },
+  { id: '07-spike-log', label: 'Early Engineering Notes' },
 ];
 
 export async function corpusStats(): Promise<CorpusStats> {
@@ -221,9 +221,9 @@ export async function navigation(): Promise<NavGroup[]> {
 
   result.push({
     id: 'reference-and-archive',
-    label: 'Reference & Archive',
+    label: 'Reference & History',
     kind: 'core',
-    description: 'Framework IL Matrix, project vision, prior art, BCL value types, ownership, conformance suites, and early spike logs.',
+    description: 'Framework IL Matrix, design principles, prior art, BCL value types, ownership, conformance suites, and early engineering notes.',
     defaultOpen: false,
     items: archiveItems,
   });

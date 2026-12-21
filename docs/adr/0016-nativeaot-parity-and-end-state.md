@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-24; milestones updated 2026-10-30). Direction for roadmap M7–M9.
 - **TL;DR:** Target 100% behavioral parity with `.NET` `PublishAot` (NativeAOT) as the drop-in bar, culminating in replacing ILCompiler behind `dotnet publish -p:PublishAot=true` (M8/M9).
-- **Related:** [06-roadmap.md](../06-roadmap.md), [08-drop-in.md](../08-drop-in.md), [ADR 0006](0006-closed-world-compilation.md), [ADR 0010](0010-il-frontend.md), [ADR 0013](0013-framework-il.md).
+- **Related:** [capabilities.md](../capabilities.md), [08-drop-in.md](../08-drop-in.md), [ADR 0006](0006-closed-world-compilation.md), [ADR 0010](0010-il-frontend.md), [ADR 0013](0013-framework-il.md).
 
 ## Why
 

@@ -56,7 +56,10 @@ function rehypeRepoLinks() {
 export default defineConfig({
   integrations: [
     sitemap({
-      filter: (page) => !page.endsWith('/404/'),
+      filter: (page) =>
+        !page.endsWith('/404/') &&
+        !page.endsWith('/docs/06-roadmap/') &&
+        !page.endsWith('/docs/20-status/'),
       serialize(item) {
         const url = item.url;
         let priority = 0.7;
@@ -65,6 +68,8 @@ export default defineConfig({
         } else if (
           url.endsWith('/docs/') ||
           url.endsWith('/docs/getting-started/') ||
+          url.endsWith('/docs/capabilities/') ||
+          url.endsWith('/docs/benchmarks/') ||
           url.endsWith('/codebase/')
         ) {
           priority = 0.9;

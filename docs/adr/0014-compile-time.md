@@ -2,7 +2,7 @@
 
 - **Status:** Accepted and implemented (`src/Csharpc/Csharpc.csproj`, `Driver/Parallel*.cs`, `Driver/MemoryBudget.cs`, `CodeGen/ModuleCodeGen.Cfgs.cs`).
 - **TL;DR:** Release builds ship ReadyToRun-compiled (`crossgen2`), run parsing/binding/CFGs in parallel across `-j N`, drop front-end state before LLVM runs, and partition large modules for tiered parallel optimization and codegen.
-- **Related:** [02-architecture.md](../02-architecture.md), [ADR 0015](0015-corelib-il.md), [06-roadmap.md](../06-roadmap.md#standing-goal-better-than-net-in-every-area-always).
+- **Related:** [02-architecture.md](../02-architecture.md), [ADR 0015](0015-corelib-il.md), [capabilities.md](../capabilities.md#quality-bar).
 
 ## Why
 

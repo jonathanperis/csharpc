@@ -1,4 +1,4 @@
-# 07 — Spike log
+# Early Engineering Notes
 
 > **At a Glance** · Five foundational compiler invariants learned during early bring-up (`2026-10-22` to
 > `2026-10-30`) that still govern how csharpc lowers and debugs code ([02-architecture.md](02-architecture.md),

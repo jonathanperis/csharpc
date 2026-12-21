@@ -2,7 +2,7 @@
 
 - **Status:** Accepted and implemented behind opt-in `--gc-concurrent` (`CSHARPC_GC_CONCURRENT=1`, `src/runtime/gc.c`, `CodeGen/ModuleCodeGen.ConcurrentBarriers.cs`, `ConcurrentBarrierElision.cs`; kept opt-in after `#819`/`#821`/`#835`).
 - **TL;DR:** Runs conservative marking on a background thread with an inline incremental-update (Dijkstra) write barrier and short STW initial-mark and remark pauses, cutting 20–30 ms server pauses while staying opt-in for throughput and binary size.
-- **Related:** [04-runtime.md](../04-runtime.md#gc), [ADR 0004](0004-memory-management.md), [ADR 0011](0011-wasm32.md), [06-roadmap.md](../06-roadmap.md).
+- **Related:** [04-runtime.md](../04-runtime.md#gc), [ADR 0004](0004-memory-management.md), [ADR 0011](0011-wasm32.md), [capabilities.md](../capabilities.md).
 
 ## Why
 

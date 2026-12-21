@@ -1,14 +1,18 @@
-# 18 — Real-world compatibility report
+# Real-World Compatibility & Parity
 
-> **At a Glance** · Measures unmodified Microsoft console apps, pure-IL NuGet packages, Roslyn/self-hosting,
-> and ASP.NET Core / TechEmpower against .NET 11 and NativeAOT (`PublishAot`).
+> **At a Glance** · Measures unmodified Microsoft console apps, upstream `.NET 11` NativeAOT suites,
+> pure-IL NuGet packages, Roslyn/self-hosting, and ASP.NET Core / TechEmpower against .NET 11 and NativeAOT (`PublishAot`).
 
 | Measure | Latest verdict | Key comparison vs NativeAOT |
 |---|---|---|
 | Microsoft corpus (`Compatibility`) | **247 / 249 (99.2 %)** parity (remaining 2 fixed on `main`: `#657`, `#658`) | Median size **286 vs 1,338 KiB** (`237/247` smaller); compile `8.9 vs 6.5 s` |
+| `dotnet/sdk` `v11.0.100` `PublishAot` | **34 / 34 (100 %)** (`tests/sdk-publish-aot.sh`) | Separate Linux `.dbg` split, analyzers, TFM diagnostics, `NativeLib` |
+| `dotnet/runtime` `v11.0.0` `src/tests/nativeaot/` | **32 / 32 (100 %)** (`tools/m8-aot-suite/`) | Median **361 vs 1,716 KiB** (`19.8 vs 11.5 s` publish; 24 tracked exclusions) |
+| `dotnet/runtime` `v11.0.0` `src/libraries/**/TrimmingTests` | **59 / 59 (100 %)** across 25 libraries (`tools/m8-libs-aot-suite/`) | **58 / 59** smaller; median **1,485 vs 2,455 KiB** (`1.65×` smaller; `43.3 vs 9.7 s` publish) |
 | NuGet IL survey (52 pure-IL pkgs) | `#146` closed; major libraries report 0 missing members | `#168` keeps `jmp`, `arglist`, `TypedReference`, `ckfinite` as diagnostics |
 | Roslyn + csharpc IL closure | `IlRoslynHostApp` matches `dotnet run`; self-compile green | Only `Assembly.LoadFrom` diagnostic remains (`4 -> 0` blockers) |
-| ASP.NET Core TechEmpower (`Platform`) | **212 better, 224 ties, 20 worse** of 456 metrics (`0` errors across `37/37` levels; M7 done `2026-12-16`) | Executable `15.90 vs 16.18 MiB`, container `32.19 vs 32.47 MiB`, start-up `631 vs 669 ms` (tie), `1.1×–5.9×` lower run peak RSS |
+| ASP.NET Core TechEmpower (`Platform`, CLI) | **212 better, 224 ties, 20 worse** of 456 metrics (`0` errors across `37/37` levels) | Executable `15.90 vs 16.18 MiB`, container `32.19 vs 32.47 MiB`, start-up `631 vs 669 ms` (tie), `1.1×–5.9×` lower run peak RSS |
+| ASP.NET Core TechEmpower (`Platform`, `PublishAot`) | **188 better, 234 ties, 34 worse** of 456 metrics (`0` errors across `37/37` levels; zero-ILCompiler fork SDK) | Executable `16,968,232 vs 16,969,400 B`, container `32.46 vs 32.47 MiB`, start-up `641 vs 573 ms` (tie), `1.2×–5.7×` lower run peak RSS |
 
 ## NativeAOT parity
 
@@ -73,7 +77,7 @@ dropped failing non-generic methods from `1,111` (2026-10-24) -> `38` (10-31) ->
 fixed in `#174` + 1 intentional `Assembly.LoadFrom` diagnostic). End-to-end validation:
 `tests/projects/il/IlRoslynHostApp` matches `dotnet run` byte-for-byte (CI `Bootstrap`, ~4m22s / 8.4 GB), and
 self-compiling `csharpc` (`159,693` IL + `144,969` corelib methods) passes `-O0`/`-O2`
-([06-roadmap.md](06-roadmap.md#m6--bootstrapping)).
+([benchmarks.md](benchmarks.md#upstream-net-11-parity-verification--self-hosting)).
 
 ### ASP.NET Core and the TechEmpower app
 
@@ -83,10 +87,13 @@ Microsoft.AspNetCore.App`), loading 95 ASP.NET Core assemblies from framework IL
 (`benchmarks/techempower/app`, `57d92fb`, `net11.0`) via `csharpc Platform.dll`,
 `csharpc Platform.csproj` (with Razor/RazorSlices and `[InterceptsLocation]` config binding,
 `tests/projects/cli/ConfigBinding`), and `dotnet publish -p:PublishAot=true` via
-`Csharpc.PublishAot.targets` (`#921`, `#927`, `tests/publish-aot.sh platform`). All 7 test types pass
-`tfb_verify.py` (`pg_stat_statements`) and match NativeAOT/JIT transcripts
-([06-roadmap.md](06-roadmap.md#m7--techempower-the-csharpc-cli-beats-nativeaot)); `tools/m8-aot-suite/`
-(`#928`) tracks `dotnet/runtime` `NativeAOT` `SmokeTests` parity against NativeAOT.
+`Csharpc.PublishAot.targets` (`#921`, `#927`, `tests/publish-aot.sh platform`), and plain
+`dotnet publish -p:PublishAot=true` on the zero-ILCompiler fork SDK (`tools/dotnet-fork/`, `58/58` checks in
+`tests/dotnet-fork.sh`). All 7 test types pass `tfb_verify.py` (`pg_stat_statements`) and match NativeAOT/JIT
+transcripts in both CLI and `PublishAot` modes
+([benchmarks.md](benchmarks.md#aspnet-core-techempower-platform--interim)); `tools/m8-aot-suite/` passes
+`32/32` non-mobile `dotnet/runtime` `v11.0.0` `src/tests/nativeaot/` suites and `tools/m8-libs-aot-suite/`
+passes `59/59` `src/libraries/**/TrimmingTests` NativeAOT suites.
 
 | Area | Implementation | Verification & explicit diagnostics |
 |---|---|---|

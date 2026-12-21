@@ -1,4 +1,4 @@
-# 12 — Corelib and Framework IL
+# Corelib & Framework IL
 
 **At a Glance:** csharpc binds user code against real `.NET` reference assemblies (`Microsoft.NETCore.App.Ref`), then resolves every BCL member through a **3-tier pipeline** ([ADR 0023](adr/0023-framework-il-first.md)).
 

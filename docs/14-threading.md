@@ -1,4 +1,4 @@
-# 14 — Threading & Concurrency
+# Threading & Concurrency
 
 **At a Glance:** Managed `Thread` instances run on OS threads (`src/runtime/threads.c`, `gc.c`, `corelib/Threading/`) with .NET foreground/background lifetime, reentrant `Monitor`/`Lock`, `EventMultiWaiter` wait handles, lock-free thread-local GC caches, and a `Parallel` worker pool.
 
