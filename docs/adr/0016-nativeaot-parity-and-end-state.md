@@ -1,29 +1,32 @@
 # ADR 0016 — NativeAOT parity and dotnet integration
 
-- **Status:** Accepted (2026-10-24; milestones updated 2026-10-30). Direction for roadmap M7–M9.
-- **TL;DR:** Target 100% behavioral parity with `.NET` `PublishAot` (NativeAOT) as the drop-in bar, culminating in replacing ILCompiler behind `dotnet publish -p:PublishAot=true` (M8/M9).
-- **Related:** [capabilities.md](../capabilities.md), [08-drop-in.md](../08-drop-in.md), [ADR 0006](0006-closed-world-compilation.md), [ADR 0010](0010-il-frontend.md), [ADR 0013](0013-framework-il.md).
+- **State:** Active (`src/Csharpc/Driver/IlcCompat.cs`, `src/Csharpc.Sdk/build/`, `tools/dotnet-fork/`)
+- **Summary:** csharpc targets 100% behavioral parity with `.NET` `PublishAot` (NativeAOT) and ships three integration paths: standalone CLI, `Csharpc.Sdk`, and a zero-ILCompiler `.NET 11` SDK fork.
+- **Related:** [capabilities.md](../capabilities.md), [08-drop-in.md](../08-drop-in.md), [ADR 0006](0006-closed-world-compilation.md), [ADR 0010](0010-il-frontend.md), [ADR 0015](0015-corelib-il.md), [ADR 0023](0023-framework-il-first.md)
 
-## Why
+## Rationale
 
-"Drop-in replacement for .NET" needs an objective compatibility bar. An ahead-of-time closed-world compiler cannot perform runtime code generation (`Reflection.Emit`, unbounded `Assembly.Load*`), and `.NET`'s own production AOT target is `dotnet publish -p:PublishAot=true` (NativeAOT / ILCompiler).
+An ahead-of-time closed-world compiler cannot perform runtime code generation (`Reflection.Emit`, unbounded `Assembly.Load*`). `.NET`'s production AOT target (`PublishAot` / NativeAOT) provides an objective compatibility bar, standard MSBuild contract, and drop-in migration path.
 
-## Decision
+## Current Design
 
-- **100% NativeAOT parity:** Every program and library that builds and runs under NativeAOT must compile with `csharpc` and match stdout, exit codes, and exception types/messages.
-- **Empirical scope:** Scope is decided by running NativeAOT (not by static wishlists), bringing interpreted expression trees (`System.Linq.Expressions`) and `dynamic` into scope while keeping NativeAOT-unsupported APIs as explicit diagnostics.
-- **JIT as oracle & baseline:** Differential tests continue recording expectations via `dotnet run` where JIT and NativeAOT agree; speed and compile-time benchmarks compare against both JIT and `PublishAot`.
-- **MSBuild & output parity (`Csharpc.Sdk`):** Honors NativeAOT property names (`PublishAot`, `RuntimeIdentifier`, `OptimizationPreference`, `IlcInstructionSet`, `InvariantGlobalization`, `StackTraceSupport`, `StripSymbols`, `NativeLib`, `DirectPInvoke`/`NativeLibrary`, `TrimMode`, trimming attributes/warnings, `AutoreleasePoolSupport`, `EventSourceSupport`, `RuntimeHostConfigurationOption`). Unsupported properties warn explicitly (`UseSystemResourceKeys=true` errors until resource keys match, sample 880). Output parity covers `.dbg`/`.pdb`/`.map` and static/shared `NativeLib` outputs.
-- **IL front-end parity:** Because `dotnet` feeds `csc`-compiled IL to the AOT backend, every feature must work identically through the IL front-end ([ADR 0010](0010-il-frontend.md), [ADR 0015](0015-corelib-il.md)).
-- **End state (M7 -> M8 -> M9):**
-  1. **M7:** Standalone `csharpc` CLI beats NativeAOT on TechEmpower.
-  2. **M8:** `csharpc` replaces ILCompiler in a `dotnet` fork, accepted when `dotnet/runtime` NativeAOT/library suites and SDK `PublishAot` tests pass.
-  3. **M9:** TechEmpower beats NativeAOT end-to-end through `dotnet publish -p:PublishAot=true`.
+- **Parity bar and oracle:** Programs and libraries supported by NativeAOT must compile with csharpc and match stdout, exit codes, and exception types/messages; APIs NativeAOT rejects stay explicit diagnostics. Differential tests record expectations via `dotnet run` where JIT and NativeAOT agree (`NAME.aot` marks cases matching NativeAOT). Every feature works identically through the IL front-end ([ADR 0010](0010-il-frontend.md), [ADR 0015](0015-corelib-il.md)).
 
-## Trade-offs & alternatives
-
-| Option | Outcome | Reason |
+| Integration mode | Entry point | Key files |
 |---|---|---|
-| **100% NativeAOT (`PublishAot`) parity** | **Chosen** | Objective compatibility bar and seamless `dotnet` SDK migration path |
-| JIT parity | Rejected | Impossible without runtime code generation (`Reflection.Emit`) |
-| Custom `csharpc`-only MSBuild flags | Rejected | Breaks drop-in adoption for existing `.csproj` / `PublishAot` builds |
+| Standalone CLI | `csharpc app.cs` / `App.csproj` / `app.dll` / `csharpc --ilc @app.ilc.rsp` | `src/Csharpc/Driver/IlcCompat.cs`, `src/Csharpc/Frontend/Il/IlProgram.cs` |
+| `Csharpc.Sdk` | `UseCsharpc=true`, `PublishCsharpc=true`, or `UseCsharpcPublishAot=true` | `src/Csharpc.Sdk/build/Csharpc.Sdk.targets`, `src/Csharpc.Sdk/build/Csharpc.PublishAot.targets`, `src/Csharpc.Sdk/build/Csharpc.PublishAot.Implementation.targets` |
+| Zero-ILCompiler `.NET 11` SDK | Ordinary `dotnet publish -p:PublishAot=true` | `tools/dotnet-fork/build-sdk.sh`, `tools/dotnet-fork/patch-sdk.py`, `src/Csharpc.Sdk/build/Csharpc.NativeAot.targets` |
+
+- **MSBuild property and item contract (`src/Csharpc/Driver/ProjectLoader.cs`, `src/Csharpc.Sdk/build/`):** Honors NativeAOT properties and items directly: `UseSizeOptimizedLinq`, `JsonSerializerIsReflectionEnabledByDefault`, `UseSystemResourceKeys`, `EventSourceSupport`, `AutoreleasePoolSupport`, `InvariantGlobalization`, `StackTraceSupport`, `StripSymbols`, `OptimizationPreference`, `IlcInstructionSet`, `NativeLib`, `CustomNativeMain`, `DirectPInvoke`, `DirectPInvokeList`, `NativeLibrary`, `NativeSystemLibrary`, and `LinkerArg`.
+- **Resource-key switch (`UseSystemResourceKeys`):** `src/Csharpc/CodeGen/ModuleCodeGen.Resources.cs` reads `System.Resources.UseSystemResourceKeys`; `src/Csharpc/CodeGen/FunctionCodeGen.IlFeatureSwitches.cs` and `src/Csharpc/CodeGen/FunctionCodeGen.CoreLib.cs` fold `CoreIntrinsics.UseSystemResourceKeys()` to a compile-time constant consumed by `src/Csharpc/corelib/UpstreamSupport.cs` and `src/Csharpc/corelib/Resources.cs` (enabling it dynamically when built `false` throws `PlatformNotSupportedException`).
+- **Trimming and directive fidelity:** Applies embedded and standalone ILLink substitutions (`src/Csharpc/CodeGen/ModuleCodeGen.IlSubstitutions.cs`), `rd.xml` runtime directives (`src/Csharpc/CodeGen/ModuleCodeGen.RdXml.cs`), and compile-time feature-switch folding (`src/Csharpc/CodeGen/FunctionCodeGen.IlFeatureSwitches.cs`).
+- **Verification suites:** `tests/dotnet-fork.sh`, `tests/sdk-publish-aot.sh`, `tools/m8-aot-suite/run.sh`, and `tools/m8-libs-aot-suite/run.sh` validate end-to-end `PublishAot` parity.
+
+## Trade-offs
+
+| Option | Decision | Reason |
+|---|---|---|
+| 100% NativeAOT (`PublishAot`) parity | Chosen | Objective compatibility bar and seamless `.NET` SDK drop-in path |
+| Full JIT parity | Rejected | Incompatible with closed-world AOT without runtime code generation |
+| Custom `csharpc`-only MSBuild flags | Rejected | Breaks adoption by existing `.csproj` / `PublishAot` builds |

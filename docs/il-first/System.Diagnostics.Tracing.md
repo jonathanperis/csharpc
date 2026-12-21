@@ -17,7 +17,7 @@ Deleted `corelib/Tracing/*` and `ModuleCodeGen.EventSource.cs` blobs.
   `Microsoft-Windows-DotNETRuntime`, `FrameworkEventSource`, `ArrayPoolEventSource`, `System.Runtime` (27
   counters), and `System.Diagnostics.Metrics` (`1578`). Runtime GC, finalizer, contention, and ThreadPool
   events emit via `runtime/events.c` per
-  [ADR 0024](../adr/0024-runtime-boundary.md#addendum-runtime-events-455-approved-2026-11-27).
+  [ADR 0024](../adr/0024-runtime-boundary.md#runtime-events).
 - **Throughput (`#454`):** Persistent `DefineEvent` placeholder handles, value-type `csrt_isinst_class`
   fast-reject, and cached `RuntimePropertyInfo` accessors cut `tracing_throughput` (`383 -> 307 ms` vs
   `355 ms` NativeAOT; `4,029,768 B` stripped after `#578`).

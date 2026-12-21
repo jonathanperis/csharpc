@@ -1,72 +1,28 @@
 # ADR 0023 — Framework IL first
 
-- **Status:** Accepted and implemented (policy 2026-11-08; M2 framework-IL flips complete across Linux,
-  macOS, and Windows; issues `#187`, `#189`)
-- **TL;DR:** csharpc hand-implements only runtime-coupled CoreLib internals and OS contracts, compiling every
-  higher framework library directly from pinned .NET IL.
-- **Related:** [ADR 0010](0010-il-frontend.md), [ADR 0013](0013-framework-il.md),
-  [ADR 0024](0024-runtime-boundary.md), [ADR 0025](0025-optimizer-before-flips.md),
-  [21-ownership.md](../21-ownership.md), [docs/il-first/](../il-first/)
+- **State:** Active (`src/Csharpc/Frontend/FrameworkIl.cs`, `src/Csharpc/Frontend/UpstreamSlice.cs`, `tools/il-first/slicer`, `src/Csharpc/upstream-types/`)
+- **Summary:** `csharpc` hand-implements only runtime-coupled CoreLib internals and OS contracts, compiling higher BCL and ASP.NET Core libraries directly from .NET framework IL.
+- **Related:** [ADR 0010](0010-il-frontend.md), [ADR 0024](0024-runtime-boundary.md), [ADR 0026](0026-shared-generics.md), [12-corelib.md](../12-corelib.md), [18-compatibility.md](../18-compatibility.md#aspnet-core-and-the-techempower-app), [21-ownership.md](../21-ownership.md), [docs/il-first/](../il-first/)
 
-## Why
+## Rationale
 
-- Hand-written C# shadows (`~169k` lines across Regex, JSON, LINQ, collections, networking, crypto)
-  duplicated .NET and became the main source of silent semantic bugs (`#89` JSON culture, `Half`, `BigInteger`,
-  `MathF`, vectors).
-- Compiling .NET's own framework IL via `Frontend/Il` guarantees byte-identical library semantics by
-  construction and shrank `src/Csharpc/corelib/` from 354 files to 215 (`~58.3k` lines).
+Reimplementing BCL libraries as C# shadows duplicates .NET and creates silent semantic drift (formatting, culture, numeric edge cases, and exception messages). Lowering .NET's own IL directly through `src/Csharpc/Frontend/Il` guarantees library parity by construction while keeping `src/Csharpc/corelib/` restricted to runtime layout, GC/EH/thread contracts, and OS boundaries.
 
-## Decision
+## Current Design
 
-1. **Runtime core in C#, libraries from IL:** Keep only runtime-coupled `System.Private.CoreLib` contracts
-   (object/string/array/type layout, GC/EH/thread interfaces, OS boundaries) in `src/Csharpc/corelib/`;
-   compile higher assemblies from the shared framework's IL.
-2. **Flip-and-delete rule:** Each library flips in its own PR once correctness, security guards, speed, and
-   size pass measurement, deleting `corelib/<Area>` and shadow-only samples in the same PR (partial flips
-   explicitly list remaining shadows). Missing capabilities are fixed generally in `Frontend/Il` or CoreLib
-   contracts — never library-specific compiler hacks.
-3. **CoreLib slicing (`src/Csharpc/upstream-types/`, `tools/il-first/slicer`):** CoreLib types (`List<T>`,
-   `Dictionary<K,V>`, `StringBuilder`, `System.Number`, etc.) are listed per-library to prevent PR conflicts.
-   At build time (`CsharpcUpstreamSlice`), Mono.Cecil (build-only via `Microsoft.NET.ILLink.Tasks`) cuts
-   reachable IL from `System.Private.CoreLib.dll` into `CsharpcUpstream.dll` + `CsharpcUpstream.map`
-   (`Frontend/UpstreamSlice.cs`), isolating internal helpers under `CsharpcCoreLib.Upstream.*`, resolving
-   contract members (`[UnsafeAccessor]` / corelib shadows), and folding `SR` exception strings into literals
-   (`ModuleCodeGen.ResourceLiterals.cs`).
-4. **Metadata twins:** `Frontend/TwinReference.cs` (`System.Collections*` forwarding to CoreLib) and
-   `Frontend/ImplementationTwin.cs` (`System.Private.Uri` behind `System.Runtime`, `#442`) hide duplicate
-   public types during Roslyn binding without modifying upstream IL.
+- **Auto-indexed framework IL (`src/Csharpc/Frontend/FrameworkIl.cs`):** Indexes `Microsoft.NETCore.App` (plus `Microsoft.AspNetCore.App` when referenced), excluding `System.Private.CoreLib` and assemblies calling unserved runtime shims. A lexical identifier scan over source files and global usings selects eligible assemblies whose namespaces, public types, or extension methods appear (plus transitive IL dependencies and facade targets); the index caches per compiler build and framework directory under `~/.cache/csharpc`. `--framework-il A,B` forces eligible assemblies; `--framework-il none` disables automatic selection. Partially shadowed assemblies coexist through `MixedWithShadows` (`System.Net.Primitives`, `System.Net.NetworkInformation`, and `NativeTls.Family` when `NativeTls.On` is set).
+- **CoreLib facade & boundaries (`src/Csharpc/Frontend/CoreLibFacade.cs`, `src/Csharpc/CodeGen/ModuleCodeGen.Il.cs`):** Generates forwarding facades for `System.Private.*` references not compiled from IL so Roslyn unifies types onto the reference pack or corelib without `CS0012`. Deliberately excluded boundaries emit `CSLLVM0008` warnings and aborting stubs.
+- **CoreLib slicing (`src/Csharpc/upstream-types/`, `tools/il-first/slicer`, `src/Csharpc/Frontend/UpstreamSlice.cs`):** Per-library `.txt` lists declare CoreLib types cut from `System.Private.CoreLib.dll` at build time (`CsharpcUpstreamSlice` in `src/Csharpc/Csharpc.csproj`, build-only `Mono.Cecil` from `Microsoft.NET.ILLink.Tasks`) into `CsharpcUpstream.dll` + `CsharpcUpstream.map` (plus a 32-bit slice under `upstream32/` for `wasm32-wasip1`, never falling back to 64-bit). Internal helpers live under `CsharpcCoreLib.Upstream.*`; contract hooks live in `src/Csharpc/corelib/UpstreamSupport.cs`.
+- **Metadata twins (`src/Csharpc/Frontend/TwinReference.cs`, `src/Csharpc/Frontend/ImplementationTwin.cs`):** `TwinReference` produces cached, renamed reference-pack copies (`System.Collections`, `System.Collections.Concurrent`, `System.Memory`, `System.Threading`) so forwards into CoreLib do not cycle during Roslyn binding. `ImplementationTwin` hides duplicate public types inside `System.Private.*` implementation assemblies (such as `System.Private.Uri`) whose public surface stays in `System.Runtime`, preventing `CS0433` while codegen maps them to the implementation.
+- **`SR` resource literal folding (`src/Csharpc/CodeGen/ModuleCodeGen.ResourceLiterals.cs`):** Replaces `SR` getters matching `ldstr key; (ldnull | ldstr default); call SR.GetResourceString; ret` with direct string literals. `FxResources.*.SR` tables ship only when lowered code performs a dynamic `SR.GetResourceString` or `SR.get_ResourceManager` lookup.
+- **AOT feature-switch defaults (`src/Csharpc/Driver/Compiler.cs`, `src/Csharpc/Driver/ProjectLoader.cs`):** Defaults `System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault` to `false` to match NativeAOT unless overridden, and maps MSBuild properties such as `UseSizeOptimizedLinq` (`System.Linq.Enumerable.IsSizeOptimized`) and `EventSourceSupport` (`System.Diagnostics.Tracing.EventSource.IsSupported`).
 
 ## Measurements
 
-Each library flip runs `tools/il-first/ab.sh` (shadow vs IL against `.NET` recordings) and
-`tools/il-first/measure-aot.sh` (stripped size, compile CPU, median runtime, callgrind instructions vs
-NativeAOT), recording one row per library in `docs/il-first/<library>.md` (aggregated via
-`tools/il-first/table.sh` -> [`docs/il-first/`](../il-first/)).
+Each framework-IL library is evaluated with `tools/il-first/ab.sh` (shadow vs IL against real `.NET` recordings) and `tools/il-first/measure-aot.sh` (stripped size, compile CPU, median runtime, and callgrind instructions vs NativeAOT), then aggregated by `tools/il-first/table.sh` across the `39` library reports in [docs/il-first/](../il-first/). `CSHARPC_IL_FIRST` / `--il-first` (`src/Csharpc/Frontend/IlFirst.cs`) and `CSHARPC_UPSTREAM_MAP` exist only for A/B measurement against remaining shadows before moving a library unconditionally to IL.
 
-- **`SR` resource literals (`#272`):** Compiling `SR.GetResourceString` getters as direct string literals
-  cut `CollectionBase` from `707 -> 269 KB`, `TypeConverter` from `3,700 -> 2,546 KB`, and CoreLib slice
-  `List<T>` overhead from `+120 -> +12 KB`.
-- **Switch policy:** `CSHARPC_IL_FIRST` / `--il-first` and `CSHARPC_UPSTREAM_MAP` exist only for A/B
-  measurement; once a library flips, IL becomes the unconditional default.
+## Trade-offs
 
-## Trade-offs & alternatives
-
-- **Compile cost & binary size:** Upstream IL pulls generic/reflection machinery when used (e.g., reflection
-  `System.Text.Json` round 2 initially hit `3.33x` shadow size and `2.62x` compile CPU), mitigated by
-  [ADR 0025](0025-optimizer-before-flips.md) / [ADR 0026](0026-shared-generics.md) shared generics and
-  matching NativeAOT's `IsReflectionEnabledByDefault = false` default.
-- **Alternative rejected — keeping shadows:** Zero upstream compile overhead, but unmaintainable `.NET` parity
-  drift across ~100k lines of BCL code.
-
-<details>
-<summary>Implementation details & history (2026-11-08/09 JSON A/B & resolved blockers)</summary>
-
-- **First flip (`#206`):** `System.Text.RegularExpressions` moved to framework IL alongside linking the SDK's
-  `[GeneratedRegex]` source generator and deleting csharpc's regex shadow/generator.
-- **`System.Text.Json` A/B rounds 0–2 (`#194`, `#201`, `#216`–`#243`):** Fixed general gaps (`Utf8Formatter` /
-  `Utf8Parser`, `Base64` UTF-8 APIs, `Marvin.ComputeHash32` `starg` on by-ref, `ArrayBufferWriter` growth
-  bug, `Decimal32`/`64`/`128` & `BFloat16`, `Activator.CreateInstance`, `Assembly.GetCustomAttributesData`,
-  and `NullabilityInfoContext`). On 8 JSON samples (round 2), IL beat shadow throughput `1.5x` (`216 vs 324 ms`)
-  while exposing the reflection-serializer bloat that drove [ADR 0025](0025-optimizer-before-flips.md) (`#320`).
-
-</details>
+- **Compile cost & binary size:** Upstream IL pulls generic and reflection machinery when referenced, mitigated by shared generics ([ADR 0026](0026-shared-generics.md)), `SR` literal folding, and NativeAOT feature-switch defaults.
+- **Token-scan superset vs double binding:** Lexical scanning can occasionally select an unused assembly whose namespace and type names appear in comments or strings, avoiding the latency of binding every program twice in Roslyn.
+- **Hand-written CoreLib core:** `System.Private.CoreLib`'s runtime-coupled internals cannot come from unmodified framework IL and remain in `src/Csharpc/corelib/` behind explicit contracts.

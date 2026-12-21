@@ -23,7 +23,7 @@
 ### 1. Front-end: Roslyn (`src/Csharpc/Frontend/RoslynFrontend.cs`)
 
 - **Parsing & defines:** Parallel parse with `LanguageVersion.Preview`, defining `CSHARPC`, `-D` symbols, and `net11.0` defines (`AddImplicitDefineConstants` for `.csproj`); injects SDK `<global-usings>.g.cs` (`--no-implicit-usings` opts out). Compilation uses `OutputKind.ConsoleApplication`, nullable enabled, unsafe allowed (`-W` prints warnings).
-- **Resolution & corelib:** Binds against `Microsoft.NETCore.App.Ref` (`TRUSTED_PLATFORM_ASSEMBLIES` fallback) and resolves implementations in order: `Intrinsics.cs` -> C# corelib (`~/.cache/csharpc/corelib-<key>.dll`, precompiled per define set per [ADR 0015](adr/0015-corelib-il.md); `--corelib source` parses inline) -> .NET Framework IL (`CsharpcUpstream.dll` + `FrameworkIl`; [ADR 0013](adr/0013-framework-il.md), [ADR 0023](adr/0023-framework-il-first.md)). `-r` / `<Reference>` / `PackageReference` DLLs enter the IL front-end.
+- **Resolution & corelib:** Binds against `Microsoft.NETCore.App.Ref` (`TRUSTED_PLATFORM_ASSEMBLIES` fallback) and resolves implementations in order: `Intrinsics.cs` -> C# corelib (`~/.cache/csharpc/corelib-<key>.dll`, precompiled per define set per [ADR 0015](adr/0015-corelib-il.md); `--corelib source` parses inline) -> .NET Framework IL (`CsharpcUpstream.dll` + `FrameworkIl`; [ADR 0023](adr/0023-framework-il-first.md)). `-r` / `<Reference>` / `PackageReference` DLLs enter the IL front-end.
 
 ### 1b. IL front-end (`src/Csharpc/Frontend/Il/`, `CodeGen/FunctionCodeGen.Il*.cs`)
 

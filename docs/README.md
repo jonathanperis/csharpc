@@ -49,23 +49,21 @@ Guides, internals, benchmarks, and ADRs for **csharpc** (C# 14 / .NET 11 to LLVM
 
 ## Architecture decision records
 
-<details><summary>ADR 0001–0026 index</summary>
+<details><summary>Active ADRs (22 decisions)</summary>
 
 | ADR | Decision | ADR | Decision |
 |---|---|---|---|
-| [0001](adr/0001-roslyn-as-frontend.md) | Roslyn as the C# front-end | [0014](adr/0014-compile-time.md) | Compile-time scalability |
-| [0002](adr/0002-llvm-c-api-via-libraryimport.md) | Bind LLVM with `[LibraryImport]` | [0015](adr/0015-corelib-il.md) | Precompiled corelib as IL |
-| [0003](adr/0003-roslyn-cfg-as-mir.md) | Roslyn CFG as the mid-level IR | [0016](adr/0016-nativeaot-parity-and-end-state.md) | NativeAOT parity and dotnet integration |
-| [0004](adr/0004-memory-management.md) | Memory management and GC | [0017](adr/0017-runtime-tiers.md) | Three-tier runtime architecture |
-| [0005](adr/0005-exceptions.md) | Exception handling | [0018](adr/0018-reflection-metadata.md) | Compile-time reflection metadata |
-| [0006](adr/0006-closed-world-compilation.md) | Closed-world, whole-program compilation | [0019](adr/0019-dynamic.md) | Compile-time dynamic binding |
-| [0007](adr/0007-runtime-in-c-first.md) | Bootstrap runtime in C first | [0020](adr/0020-concurrent-marking.md) | Mostly-concurrent GC marking |
-| [0008](adr/0008-runtime-in-csharp.md) | Move library code to C# corelib | [0021](adr/0021-finalizers.md) | Finalizers and `ObjectiveCMarshal` |
-| [0009](adr/0009-hardening-by-default.md) | Hardening on by default | [0022](adr/0022-tls.md) | TLS and X.509 (superseded by framework IL) |
-| [0010](adr/0010-il-frontend.md) | IL front-end | [0023](adr/0023-framework-il-first.md) | Framework IL first |
-| [0011](adr/0011-wasm32.md) | WebAssembly (`wasm32-wasip1`) | [0024](adr/0024-runtime-boundary.md) | Runtime boundary (keep `csrt`) |
-| [0012](adr/0012-stack-traces.md) | Stack traces | [0025](adr/0025-optimizer-before-flips.md) | Optimize compiler before CoreLib flips |
-| [0013](adr/0013-framework-il.md) | Framework assemblies from IL | [0026](adr/0026-shared-generics.md) | Shared generics for reference types |
+| [0001](adr/0001-roslyn-as-frontend.md) | Hybrid Roslyn and IL Front-End | [0015](adr/0015-corelib-il.md) | Precompiled corelib as IL |
+| [0002](adr/0002-llvm-c-api-via-libraryimport.md) | LLVM C API Bindings via `[LibraryImport]` | [0016](adr/0016-nativeaot-parity-and-end-state.md) | NativeAOT parity and dotnet integration |
+| [0003](adr/0003-roslyn-cfg-as-mir.md) | Roslyn `ControlFlowGraph` as Mid-Level IR | [0017](adr/0017-runtime-tiers.md) | Runtime boundary between C# and C |
+| [0004](adr/0004-memory-management.md) | Memory Management and Garbage Collection | [0018](adr/0018-reflection-metadata.md) | Compile-time reflection metadata |
+| [0005](adr/0005-exceptions.md) | Exception Handling | [0019](adr/0019-dynamic.md) | Compile-time dynamic binding |
+| [0006](adr/0006-closed-world-compilation.md) | Closed-World Whole-Program Compilation | [0020](adr/0020-concurrent-marking.md) | Mostly-concurrent GC marking |
+| [0009](adr/0009-hardening-by-default.md) | Hardening Enabled by Default | [0021](adr/0021-finalizers.md) | Finalizers and ObjectiveCMarshal |
+| [0010](adr/0010-il-frontend.md) | IL front-end | [0022](adr/0022-tls.md) | TLS, X.509, and OS cryptography |
+| [0011](adr/0011-wasm32.md) | WebAssembly (`wasm32-wasip1`) | [0023](adr/0023-framework-il-first.md) | Framework IL first |
+| [0012](adr/0012-stack-traces.md) | Stack traces | [0024](adr/0024-runtime-boundary.md) | Runtime boundary (own csrt) |
+| [0014](adr/0014-compile-time.md) | Compile-time scalability | [0026](adr/0026-shared-generics.md) | Shared generics for reference types |
 
 </details>
 

@@ -1,58 +1,37 @@
 # ADR 0014 — Compile-time scalability
 
-- **Status:** Accepted and implemented (`src/Csharpc/Csharpc.csproj`, `Driver/Parallel*.cs`, `Driver/MemoryBudget.cs`, `CodeGen/ModuleCodeGen.Cfgs.cs`).
-- **TL;DR:** Release builds ship ReadyToRun-compiled (`crossgen2`), run parsing/binding/CFGs in parallel across `-j N`, drop front-end state before LLVM runs, and partition large modules for tiered parallel optimization and codegen.
-- **Related:** [02-architecture.md](../02-architecture.md), [ADR 0015](0015-corelib-il.md), [capabilities.md](../capabilities.md#quality-bar).
+- **State:** Active (`src/Csharpc/Csharpc.csproj`, `src/Csharpc/Driver/ParallelOptimize.cs`, `src/Csharpc/Driver/ParallelCodegen.cs`, `src/Csharpc/Driver/MemoryBudget.cs`, `src/Csharpc/CodeGen/ModuleCodeGen.Cfgs.cs`)
+- **Summary:** Release builds ship ReadyToRun-compiled, parallelize front-end work across `-j N`, free Roslyn and LLVM contexts immediately after bitcode serialization, and split large modules into memory-bounded parallel optimization and codegen partitions.
+- **Related:** [02-architecture.md](../02-architecture.md), [ADR 0015](0015-corelib-il.md), [capabilities.md](../capabilities.md#quality-bar)
 
-## Why
+## Rationale
 
-Compiling Roslyn-sized closed worlds (~40 MB of IL) hit four bottlenecks:
+Closed-world compilations (including self-hosting) concentrate cost in four places: JIT startup of `csharpc` and Roslyn, single-threaded CFG construction, single-threaded LLVM `-O2` optimization and codegen, and peak RSS when worker contexts parse full bitcode while front-end state remains live.
 
-- **JIT startup:** Every compile JIT-warmed Roslyn and `csharpc` (~1.5 s CPU on hello world).
-- **CFG construction:** Building Roslyn `ControlFlowGraph` instances inside lowering consumed ~75% of per-method lowering time on one thread.
-- **Single-threaded LLVM:** `-O2` optimization and codegen took ~60% of build time on one core.
-- **Peak memory:** Partition workers parsed LLVM bitcode while front-end semantic models and CFGs still occupied the managed heap (>9 GB RSS on self-compile).
-
-## Decision
+## Current Design
 
 ```text
-[ R2R csharpc + Roslyn ]
+[ ReadyToRun csharpc + Roslyn ]
   |
   v  -j N threads (deterministic merge)
 [ Parse + Diagnose + Background CFGs ] -> ModuleCodeGen (single thread)
   |
-  v  serialize BitcodeImage (no SSA names), free Roslyn + LLVMContext
-[ ParallelCodegen (<=8) / ParallelOptimize (<=12, Hot/Cold, 90% RAM) ]
+  v  serialize BitcodeImage (no SSA names), free Roslyn + LLVMContext + malloc_trim
+[ ParallelCodegen (<=8) / ParallelOptimize (<=12, Hot/Cold, 90% RAM budget) ]
 ```
 
-- **ReadyToRun compiler (`Csharpc.csproj`):** Release builds run `crossgen2` over `csharpc.dll` and Roslyn with `TieredPGO` disabled (`-p:CsharpcReadyToRun=false` opts out), eliminating JIT startup while keeping portable framework-dependent deployment.
-- **Parallel front-end (`-j N`, `CSHARPC_THREADS`):** Parsing, diagnostic binding, runtime `.c` compiles, and background CFG building (`ModuleCodeGen.Cfgs.cs`, cached once per syntax node and shared across generic instantiations) run in parallel and merge in fixed order so `-j` never changes binary output.
-- **Pre-LLVM memory release & compact bitcode:**
-  - `ModuleCodeGen.Generate` drops semantic models, CFGs, and the main `LLVMContext` right after bitcode serialization, cutting pre-worker self-compile RSS by `3.15–3.98 GB`.
-  - `LLVMContextSetDiscardValueNames` drops local SSA names (unless `--emit llvm-ir|llvm-bc` or `CSHARPC_KEEP_VALUE_NAMES=1`), and `BitcodeImage` keeps bitcode inside LLVM's native buffer without managed copies.
-- **Partitioned parallel codegen (`Driver/ParallelCodegen.cs`):** Splits small or `-O0` coroutine modules into up to 8 partitions (`~10k` instructions each, `__csp_` hidden symbols) for parallel object emission (skipped with `-g` and `--emit obj|asm`; `CSHARPC_CODEGEN_UNITS=N` overrides).
-- **Tiered parallel optimization (`Driver/ParallelOptimize.cs`):** Splits `>400k`-instruction `-O1+` modules into up to 12 balanced partitions with small-callee imports (`ImportInstructions = 40`, `ImportDepth = 2`) and **tiered Hot/Cold pipelines** (`PartitionTier.Hot` full `-O2`, `ColdPipeline` for cold/EH slices; `CSHARPC_OPT_TIERED=0` disables), dynamically bounded to `90%` RAM (`MemoryBudget`, `CSHARPC_MEMORY_MB`).
-- **Remaining hot spots (deferred):** Multi-threaded `ModuleCodeGen` lowering stays single-threaded (owner decision 2026-11-06: ~15% `-O0` / 6% `-O2` upside did not justify redesigning shared `ModuleCodeGen` state); small `-O2` builds stay single-partition.
+- **ReadyToRun compiler (`src/Csharpc/Csharpc.csproj`):** Release builds run `crossgen2` over `csharpc.dll` and Roslyn with `TieredPGO` disabled (`-p:CsharpcReadyToRun=false` opts out), eliminating JIT warmup while staying framework-dependent.
+- **Parallel front-end (`-j N`, `CSHARPC_THREADS`, `src/Csharpc/CodeGen/ModuleCodeGen.Cfgs.cs`):** Parsing, diagnostics, runtime `.c` compiles, and background CFG building (cached per syntax node across generic instantiations) run concurrently and merge in fixed order so `-j` never changes output bytes. `ModuleCodeGen` lowering stays single-threaded.
+- **Pre-worker memory release and compact bitcode:** After writing `BitcodeImage`, `ParallelOptimize` and `ParallelCodegen` dispose the module and `LLVMContext`, collect the managed heap, and call `malloc_trim(0)` on Linux (`MemoryBudget.ReturnFreedMemory`). Local SSA names are dropped via `LLVMContextSetDiscardValueNames` unless emitting IR/bitcode or `CSHARPC_KEEP_VALUE_NAMES=1`.
+- **Parallel codegen (`src/Csharpc/Driver/ParallelCodegen.cs`):** Splits modules into up to `MaxPartitions = 8` contiguous partitions (`UnitInstructions = 10_000`; `CSHARPC_CODEGEN_UNITS` overrides) with `__csp_` hidden externals. At `-O0`, coroutines are isolated into dedicated partitions so `coro-split` avoids building a whole-module call graph.
+- **Tiered parallel optimization (`src/Csharpc/Driver/ParallelOptimize.cs`):** Splits `-O1+` modules above `UnitInstructions = 200_000` (at least 2 partitions, `MaxPartitions = 12`; `CSHARPC_OPT_UNITS=1` disables), importing hot callees up to `ImportInstructions = 40` and `ImportDepth = 2` as `available_externally` plus copyable non-metadata constants. When `count >= 3` and cold weight is at least `60_000`, cold slices run `ColdPipeline` with `optsize`/`minsize` (`CSHARPC_OPT_TIERED=0` disables).
+- **Memory budget (`src/Csharpc/Driver/MemoryBudget.cs`):** Caps worker count against `90%` of available memory (or `CSHARPC_MEMORY_MB`) using `BytesPerImageByte = 8.0` and `WorkerBytesPerImageByte = 3.5` (`WasmWorkerBytesPerImageByte = 14.0` on wasm32), and bounds concurrent bitcode parses via `ParseSlots` within a `75%` budget share.
 
-## Trade-offs & alternatives
+## Trade-offs
 
-| Option | Outcome | Reason |
+| Option | Decision | Reason |
 |---|---|---|
-| **R2R + `-j` front-end + ThinLTO-style partitions** | **Chosen** | Halves small compile times, keeps `-j` deterministic, bounds RSS on 8 GB hosts |
-| Per-method IR cache in `~/.cache/csharpc` | Rejected | IR depends on whole-program layouts, RTA vtables, and CHA devirtualization |
-| Splitting `-O2` without cross-partition imports | Rejected | Starves LLVM's CGSCC inliner (~85% of pipeline time) |
-| LLVM `LLVMGetBitcodeModuleInContext2` lazy loading | Rejected | LLVM C API lacks `Module::materializeAll`, crashing codegen |
-
-<details>
-<summary>Implementation details & benchmark deltas</summary>
-
-| Program (4-vCPU VPS, `-j 2`) | `-O0` Before -> After | `-O2` Before -> After |
-|---|---|---|
-| `hello world` | `3.1 s` -> **`1.4 s`** | `3.5 s` -> **`1.8 s`** |
-| `numbers` | `5.0 s` -> **`2.8 s`** | `7.8 s` -> **`5.2 s`** |
-| `IlMetadataApp` | `7.5 s` -> **`5.5 s`** | `18.1 s` -> **`15.3 s`** |
-
-- **M6/M7 impact:** Self-compile `-O0` coroutine lowering dropped from `59.1 s` to `874 ms`; discarding local value names cut peak RSS `9.2 -> 8.0 GB` (`-O0`) and `8.6 -> 7.6 GB` (`-O2`), while `MemoryBudget` caps workers on 8 GB hosts (`5.3–5.5 GB` peak with 1 worker). Tiered Hot/Cold optimization cut TechEmpower `Platform` `-O2` builds from `98 s` to `76 s`.
-- **Cost:** First Release build of `csharpc` adds `~25 s` for `crossgen2` (`~2 s` incremental); multi-object emission adds a few bytes of section alignment (`hello` unchanged).
-
-</details>
+| ReadyToRun + `-j` front-end + partitioned bitcode | Chosen | Cuts small-build startup, keeps `-j` deterministic, and bounds RSS on memory-constrained hosts |
+| Per-method IR cache on disk | Rejected | IR depends on whole-program layouts, RTA vtables, and devirtualization |
+| Splitting `-O2` without callee imports | Rejected | Starves LLVM's CGSCC inliner across partition boundaries |
+| Multi-threaded `ModuleCodeGen` lowering | Rejected | Shared module state makes synchronization cost outweigh modest gains |

@@ -1,21 +1,21 @@
-# ADR 0006 — Closed-world, whole-program compilation
+# ADR 0006 — Closed-World Whole-Program Compilation
 
-- **Status:** Accepted (2026-10-22)
-- **TL;DR:** csharpc compiles the program, referenced assemblies, corelib, and `csrt` as a single closed-world LLVM module with internal linkage everywhere except explicit native exports.
+- **State:** Active (`src/Csharpc/Driver/RuntimeLto.cs`, `src/Csharpc/CodeGen/ModuleCodeGen.Devirtualization.cs`, `src/Csharpc/CodeGen/ModuleCodeGen.cs`)
+- **Summary:** csharpc compiles user code, referenced assemblies, corelib, and `csrt` bitcode as one closed-world LLVM module with internal linkage everywhere except the entry point and explicit native exports.
 - **Related:** [02-architecture.md](../02-architecture.md), [ADR 0014](0014-compile-time.md), [ADR 0016](0016-nativeaot-parity-and-end-state.md), [ADR 0018](0018-reflection-metadata.md)
 
-## Why
+## Rationale
 
-Allowing open-world dynamic assembly loading prevents whole-program trimming, constant method tables, and interprocedural optimization. Matching NativeAOT's closed-world assumption unlocks small binaries and aggressive LLVM optimization.
+Open-world dynamic assembly loading prevents aggressive trimming, static method tables, and interprocedural optimization. Adopting NativeAOT's closed-world assumption enables whole-program dead-code elimination, devirtualization, and runtime inlining in a single LLVM pipeline.
 
-## Decision
+## Current Design
 
-- Emit all managed code, method tables, string literals, and static fields with `internal`/`private` linkage in one LLVM module (`ModuleCodeGen.GetFunction`, `EmitMethodTable`); only `main` and explicit `[UnmanagedCallersOnly]` / `--splitinit` hosting symbols are external.
-- Apply closed-world devirtualization directly for sealed types/methods, and LTO-link `csrt` bitcode into the module at `-O1`+ so `globaldce` trims unused runtime and BCL code automatically.
-- Partition optimization and machine-code emission across worker threads on large programs ([ADR 0014](0014-compile-time.md)), and restrict reflection to compile-time metadata ([ADR 0018](0018-reflection-metadata.md)).
+- **Internal linkage (`src/Csharpc/Driver/RuntimeLto.cs`):** Codegen emits generated helpers, method tables, string literals, and static fields with `internal`/`private` linkage. At `-O1`+, `RuntimeLto.LinkInto` merges `csrt` bitcode into the module and `Internalize` flips all defined functions and globals (including `WeakAny` fallbacks, excluding `llvm.*`) to `LLVMLinkage.Internal`, leaving only `main`, `roundeven`/`roundevenf` (libm gap fillers), and explicit exports (`[UnmanagedCallersOnly(EntryPoint)]`, `--splitinit` `__managed__Main`, `--nativelib` exports) external.
+- **Closed-world devirtualization (`src/Csharpc/CodeGen/ModuleCodeGen.Devirtualization.cs`):** Class hierarchy analysis resolves non-generic virtual calls whose concrete class subtree shares a single implementation directly to static calls; coroutine resume/destroy functions use `fastcc`.
+- **Scaling & reflection:** Large modules partition optimization and code emission across worker threads (`src/Csharpc/Driver/ParallelOptimize.cs`, `src/Csharpc/Driver/ParallelCodegen.cs`, [ADR 0014](0014-compile-time.md)); reflection uses compile-time metadata only ([ADR 0018](0018-reflection-metadata.md)).
 
-## Trade-offs & alternatives
+## Trade-offs
 
-- **Aggressive trimming & speed:** LLVM specializes calling conventions (`fastcc`), inlines across project/library/runtime boundaries, and dead-strips unused BCL code (`28 KiB` hello world).
-- **No runtime code generation:** `Assembly.Load` and `Reflection.Emit` are rejected with explicit diagnostics, matching NativeAOT ([ADR 0016](0016-nativeaot-parity-and-end-state.md)).
-- **Alternative rejected:** Separate per-file/per-library object compilation with external linkage (blocks cross-module inlining and dead-stripping without full LTO).
+- **Trimming & cross-boundary optimization:** `GlobalDCE` strips unused BCL and runtime code automatically, and LLVM inlines `csrt` allocator fast paths directly into managed call sites.
+- **No runtime code generation:** `Assembly.Load` and `Reflection.Emit` produce explicit diagnostics, matching NativeAOT ([ADR 0016](0016-nativeaot-parity-and-end-state.md)).
+- **Alternative rejected:** Separate per-assembly object compilation with external linkage (blocks cross-module inlining and whole-program dead-stripping without full LTO).

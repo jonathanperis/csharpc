@@ -1,22 +1,25 @@
-# ADR 0009 — Hardening on by default
+# ADR 0009 — Hardening Enabled by Default
 
-- **Status:** Accepted & implemented (`src/Csharpc/Driver/Hardening.cs`).
-- **TL;DR:** csharpc ships hardened executables (`--hardening default`: full RELRO, NX, stack probes, `_FORTIFY_SOURCE=3`, stack protector on `csrt`) at no measurable speed loss, keeping expensive CET/SLH mitigations behind `--hardening max`.
+- **State:** Active (`src/Csharpc/Driver/Hardening.cs`, `src/Csharpc/Driver/Toolchain.cs`)
+- **Summary:** csharpc compiles hardened executables by default (`--hardening default`), reserving high-overhead control-flow protection, SLH, register zeroing, and managed stack canaries for `--hardening max`.
 - **Related:** [17-security.md](../17-security.md), [`src/Csharpc/Driver/Hardening.cs`](../../src/Csharpc/Driver/Hardening.cs)
 
-## Why
+## Rationale
 
-Security is csharpc's top priority, ahead of speed and size. NativeAOT and `.NET` apphosts ship with PIE, full RELRO, NX, and stack canaries, but lack `_FORTIFY_SOURCE` and stack-clash probes; csharpc owns the compiler and link step and can enable stronger mitigations without sacrificing benchmark speed.
+Security is csharpc's top priority, ahead of speed and size. Because csharpc owns both codegen and linking, it enables exploit mitigations beyond standard apphost defaults (such as `_FORTIFY_SOURCE=3`, stack-clash probing, and zero-initialized runtime locals) while keeping high-cost mitigations opt-in.
 
-## Decision
+## Current Design
 
-| Level | Mitigations Enabled | Measured Cost |
-|---|---|---|
-| `--hardening default` (default) | Full RELRO + `BIND_NOW`, NX stack, separate code segment, `probe-stack` on generated code; `csrt` built with `-fstack-protector-strong`, `_FORTIFY_SOURCE=3`, `-fstack-clash-protection`, zeroed locals | Within benchmark noise (`shapes` -4%, `sieve` -4%, `binarytrees` +2%) |
-| `--hardening max` | `default` + CET (`IBT` + `SHSTK` on x86-64) or BTI+PAC (AArch64), stack protector & call-used-register zeroing on generated code, Spectre v1 SLH | CET `+8% to +16%` (`shapes`, `sieve`); SLH + register zeroing `+25% to +200%` |
-| `--hardening none` | Platform defaults only (PIE, NX) | Baseline for diagnostics and comparison |
+| Level | `csrt` C Flags (`Hardening.RuntimeCFlags`) | Managed IR (`ApplyModuleFlags` / `ApplyFunctionAttributes`) | Link Flags (`Hardening.LinkFlags` / `WindowsLinkFlags`) |
+|---|---|---|---|
+| **`default` / `on`** (default) | `-fstack-protector-strong`, `-D_FORTIFY_SOURCE=3`, `-ftrivial-auto-var-init=zero`, `-fstack-clash-protection` (Linux/Android only); Linux AArch64 `lld` adds `-DCSRT_PAGE_ALIGNED_SEGMENTS`; wasm32 uses `-ftrivial-auto-var-init=zero` only | `PIC Level = 2` (non-wasm); `probe-stack=inline-asm` (non-Windows, non-wasm) | Linux/Android: `-pie` (dynamic), `-Wl,-z,relro`, `-Wl,-z,now`, `-Wl,-z,noexecstack`, `-Wl,-z,separate-code` (4 KiB `--symbol-ordering-file` on Linux AArch64 `lld`). Windows MinGW: `--dynamicbase`, `--high-entropy-va`, `--nxcompat`, `-lssp`. macOS: platform defaults |
+| **`max`** | `default` + `-mspeculative-load-hardening`, `-fzero-call-used-regs=used-gpr`, plus `-fcf-protection=full` (x86-64) or `-mbranch-protection=standard` (AArch64) | `default` + `sspstrong`, `speculative_load_hardening`, `zero-call-used-regs=used-gpr`; x86-64: `cf-protection-branch`/`return`; AArch64: `branch-target-enforcement`, `guarded-control-stack`, `sign-return-address` (+ per-function attributes) | Linux/Android: `default` with `-Wl,-z,separate-code` (64 KiB granularity on AArch64). Windows MinGW: `default` + `-Wl,--Xlink=-cetcompat`. macOS: platform defaults |
+| **`none` / `off`** | None | `PIC Level = 2` (non-wasm) only | None (platform defaults) |
 
-## Trade-offs & alternatives
+- **Target constraints:** macOS omits `-fstack-clash-protection` (relies on guard pages); Windows omits `-fstack-clash-protection` and `probe-stack` (relies on `__chkstk`). `PIC Level = 2` is emitted on non-wasm managed modules so `LLVMLinkModules2` preserves PIC under `Min` flag merging.
+- **4 KiB code separation on Linux AArch64:** With `lld` at `default`, `csrt_code_start` and `csrt_data_start` marker sections separate code and data at `4 KiB` instead of `64 KiB` padding; `max` retains full `64 KiB` `-z separate-code`.
 
-- **Stronger default than NativeAOT at zero cost:** Adds `_FORTIFY_SOURCE=3` and stack-clash probing while keeping `csrt` stack canaries confined to cold runtime paths after LTO.
-- **CET & per-function canaries opt-in:** Rejected CET in `default` because Linux does not enforce user-space IBT while CET costs `8–16 %` on call-heavy workloads; safe C# has bounds/null checks, so per-function stack canaries stay in `max` for `unsafe`/`stackalloc`-heavy services.
+## Trade-offs
+
+- **Strong default baseline:** Hardens `csrt` with stack canaries, `_FORTIFY_SOURCE=3`, stack-clash protection, and zeroed locals without taxing safe managed code with per-function canaries.
+- **Opt-in `max` mitigations:** CET/BTI+PAC, Spectre v1 SLH, register zeroing, and managed `sspstrong` remain in `max` because CET carries call-heavy overhead without user-space IBT enforcement on Linux, while SLH and register zeroing carry substantial runtime cost.

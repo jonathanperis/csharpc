@@ -171,7 +171,7 @@ Browse **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)** or op
 | **Using csharpc** | [Quick Start & CLI](docs/getting-started.md) · [Drop-in .NET & PublishAot](docs/08-drop-in.md) · [Capabilities & Platforms](docs/capabilities.md) · [Security](docs/17-security.md) · [Debugging](docs/13-debugging.md) |
 | **Compiler & Runtime** | [Architecture](docs/02-architecture.md) · [LLVM IR Lowering](docs/03-lowering.md) · [Runtime (`csrt`)](docs/04-runtime.md) · [Async](docs/10-async.md) · [Corelib & Framework IL](docs/12-corelib.md) · [Interop & I/O](docs/16-interop-io.md) · [Globalization](docs/19-globalization.md) |
 | **Benchmarks & Verification** | [Benchmarks & Proof](docs/benchmarks.md) · [Compatibility](docs/18-compatibility.md) · [Testing & CI](docs/05-testing.md) · [Raw Results](benchmarks/RESULTS.md) |
-| **Decisions & Matrix** | [ADRs 0001–0026](docs/adr/) · [Framework IL notes](docs/il-first/) · [Design Principles](docs/00-vision.md) · [Prior Art](docs/01-prior-art.md) |
+| **Decisions & Matrix** | [Architecture Decisions (ADRs)](docs/adr/) · [Framework IL notes](docs/il-first/) · [Design Principles](docs/00-vision.md) · [Prior Art](docs/01-prior-art.md) |
 
 Repro bug reports work best with a minimal C# program and what `dotnet run` prints. Verify compiler changes with `tests/run.sh --all-opts` and `tests/conformance.sh -j 4`; see [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 

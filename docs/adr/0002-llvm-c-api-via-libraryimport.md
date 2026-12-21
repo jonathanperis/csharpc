@@ -1,22 +1,28 @@
-# ADR 0002 — Bind LLVM with `[LibraryImport]`
+# ADR 0002 — LLVM C API Bindings via `[LibraryImport]`
 
-- **Status:** Accepted (2026-10-22)
-- **TL;DR:** csharpc calls the LLVM C API directly via source-generated `[LibraryImport]` bindings over the system `libLLVM` shared library.
+- **State:** Active (`src/Csharpc/Llvm/Native.cs`, `src/Csharpc/Llvm/Llvm.cs`, `src/Csharpc/Llvm/IrBuilder.cs`)
+- **Summary:** csharpc invokes LLVM's C API directly through source-generated `[LibraryImport]` bindings over a dynamically probed `libLLVM` 18–20 shared library.
 - **Related:** [`src/Csharpc/Llvm/Native.cs`](../../src/Csharpc/Llvm/Native.cs), [07-spike-log.md](../07-spike-log.md)
 
-## Why
+## Rationale
 
-The compiler needs fast in-memory IR construction, verification, pass-manager optimization, and object emission without dragging in C++ wrapper builds or version-locked NuGet native packages.
+The compiler requires fast in-memory IR construction, verification, pass-manager optimization, and object emission without maintaining a C++ shim build or pinning builds to version-locked native NuGet packages.
 
-## Decision
+## Current Design
 
-- Bind only the required `llvm-c/*.h` functions in `src/Csharpc/Llvm/Native.cs` using `[LibraryImport]` with `StringMarshalling.Utf8`.
-- Represent LLVM handles as blittable `readonly record struct` wrappers (`LLVMValueRef(nint)`) so handle arrays marshal by pinning without copies.
-- Probe `$CSHARPC_LIBLLVM`, then `libLLVM-18`, `19`, and `20` via a `DllImportResolver`, freeing returned LLVM strings with `LLVMDisposeMessage`.
-- Expose ergonomic C# 14 extension helpers (`Llvm.cs`, `IrBuilder.cs`) and invoke LLVM's new pass manager via `LLVMRunPasses("default<On>")`.
+- **Minimal bindings (`src/Csharpc/Llvm/Native.cs`):** Binds only the required `llvm-c/*.h` entry points using source-generated `[LibraryImport]` with `StringMarshalling.Utf8`.
+- **Blittable handles:** Wraps opaque pointers as `readonly record struct` values (`LLVMValueRef(nint)`, `LLVMTypeRef(nint)`, etc.) so handle arrays marshal by pinning without copies; `TakeMessage` frees returned LLVM strings with `LLVMDisposeMessage`.
+- **Probe order (`Native.Resolve`):**
+  1. `$CSHARPC_LIBLLVM`
+  2. Bundled `lib/` next to the executable (`libLLVM-18.so`, `libLLVM.so.18.1`, `libLLVM.dylib`, `libLLVM-18.dll`), then the executable directory itself
+  3. System sonames/paths (`libLLVM-18.so`, `libLLVM.so.18.1`, `/usr/lib/llvm-18/lib/libLLVM.so`, `libLLVM-19.so`, `libLLVM.so.19.1`, `libLLVM-20.so`, `libLLVM.so.20.1`, `libLLVM.so`)
+  4. macOS Homebrew `llvm@18` (`/opt/homebrew/opt/llvm@18/lib/libLLVM.dylib`, `/usr/local/opt/llvm@18/lib/libLLVM.dylib`), then `libLLVM.dylib`
+  5. Windows LLVM-MinGW / official LLVM (`libLLVM-18.dll`, `LLVM-C.dll`)
+- **Version check & sibling tools:** `EnsureSupportedVersion` accepts LLVM 18–20; `TryResolveLoadedPath` resolves the loaded file path for sibling `clang` discovery.
+- **Ergonomic API & passes:** Wraps handles with C# helpers (`Llvm.cs`, `IrBuilder.cs`) and executes LLVM's new pass manager via `LLVMRunPasses` (`default<On>`, `default<Os>`, `default<Oz>`).
 
-## Trade-offs & alternatives
+## Trade-offs
 
-- **Zero native shim or C++ build:** Any system LLVM 18–20 shared library works (opaque pointers and `*2` APIs), and `[LibraryImport]` keeps marshalling AOT-ready for self-hosting.
-- **C API limits & no release assertions:** Some features (such as statepoints) live only in C++, and system `libLLVM` builds abort on invalid API calls instead of asserting (`gdb` + `--emit llvm-ir` diagnose builder bugs; enum values must stay synced with LLVM headers).
-- **Alternatives rejected:** `LLVMSharp` (ties builds to specific NuGet native packages); piping textual `.ll` to `opt`/`llc` (string escaping overhead and extra process spawns; `--emit llvm-ir` already provides `.ll` output); `[DllImport]` (runtime-generated marshalling stubs).
+- **Zero native shim & AOT compatibility:** Works against system or bundled LLVM 18–20 shared libraries, and `[LibraryImport]` stays NativeAOT-ready for self-hosting.
+- **C API limits & release builds:** C++-only APIs are inaccessible, enums must stay aligned with LLVM headers, and release `libLLVM` builds abort rather than assert on malformed IR (`gdb` + `--emit llvm-ir` diagnose builder bugs).
+- **Alternatives rejected:** `LLVMSharp` (pins builds to specific NuGet native packages); piping textual `.ll` to `opt`/`llc` (serialization overhead and extra process spawns); `[DllImport]` (runtime-generated marshalling stubs).

@@ -13,7 +13,7 @@ csharpc borrows proven front-end patterns from `clang`, `rustc`, and `gollvm`, p
 | **`gollvm`** | Reuse real front-end via typed backend interface; evaluate statepoints vs conservative GC | Public Roslyn `IOperation`/`ControlFlowGraph` ([ADR 0001](adr/0001-roslyn-as-frontend.md)); conservative GC + opt-in nursery ([ADR 0004](adr/0004-memory-management.md)) |
 | **Mono-LLVM / IL2CPP** | Conservative stack scanning + platform C++ EH scale cleanly on LLVM | Conservative GC (`gc.c`) + Itanium `csrt_personality` EH + explicit IR checks |
 | **LLILC** | Matching an external VM's GC stack maps and EH ABI dominates cost | Owns `csrt` and designs object/EH ABI directly around LLVM |
-| **CoreRT -> NativeAOT** | Closed-world compilation, C# corelib over thin native runtime, method-table model | Closed-world LTO ([ADR 0006](adr/0006-closed-world-compilation.md)), C# corelib ([ADR 0007](adr/0007-runtime-in-c-first.md)), `__mt`-prefixed objects |
+| **CoreRT -> NativeAOT** | Closed-world compilation, C# corelib over thin native runtime, method-table model | Closed-world LTO ([ADR 0006](adr/0006-closed-world-compilation.md)), C# corelib ([ADR 0017](adr/0017-runtime-tiers.md)), `__mt`-prefixed objects |
 | **NativeAOT-LLVM / `bflat`** | Shadow-stack GC spilling for wasm; single-command Go-style CLI UX | `Wasm/RootSpilling.cs` ([ADR 0011](adr/0011-wasm32.md)); `csharpc hello.cs -o hello` without `.csproj` |
 
 ## Why source-to-LLVM first, and the hybrid with IL
