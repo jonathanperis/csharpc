@@ -36,8 +36,8 @@ public sealed partial class DebugInfo : IDisposable
     private readonly Dictionary<string, LLVMMetadataRef> _named = [];
     private readonly Dictionary<(nint Scope, string Name, uint ArgNo, uint Line, nint DiType, bool IsThis, int Ordinal), (LLVMMetadataRef Scope, LLVMMetadataRef Var)> _localVars = [];
     private readonly Dictionary<string, LLVMMetadataRef> _envTypes = [];
-    private readonly List<(INamedTypeSymbol Cls, INamedTypeSymbol Mapped, string Name, string Uid, LLVMMetadataRef Placeholder)> _deferredClasses = [];
-    private readonly List<(INamedTypeSymbol St, INamedTypeSymbol Mapped, string Name, string Uid, LLVMMetadataRef Placeholder)> _deferredStructs = [];
+    private readonly List<(INamedTypeSymbol Mapped, string Name, string Uid, LLVMMetadataRef Placeholder)> _deferredClasses = [];
+    private readonly List<(INamedTypeSymbol Mapped, string Name, string Uid, LLVMMetadataRef Placeholder)> _deferredStructs = [];
     private readonly HashSet<string> _staticFields = [];
     private LLVMMetadataRef _emptySubroutine;
     private LLVMMetadataRef _objectStruct;
@@ -391,6 +391,15 @@ public sealed partial class DebugInfo : IDisposable
         if (type is INamedTypeSymbol { IsTupleType: true } tuple && !TypeSubstitution.IsOpen(tuple))
             return TupleStruct(tuple);
         if (_types.TryGetValue(type, out var cached)) return cached;
+        if (TryBuildSpecial(type, out var special))
+            return _types[type] = special;
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class } cls && !cls.IsAnonymousType && !TypeSubstitution.IsOpen(cls)
+            && _m.IsUserType(_m.CoreLib.TryMap(cls) ?? cls))
+            return ClassPointer(cls);
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct } st && !TypeSubstitution.IsOpen(st)
+            && !TypeMapper.IsNullable(st) && !TypeMapper.IsSpan(st) && !TypeMapper.IsSystemStruct(st, "ValueTuple`1")
+            && _m.IsUserType(_m.CoreLib.TryMap(st) ?? st))
+            return StructValue(st);
         if (!_inProgress.Add(type)) return default;
         try
         {
@@ -404,28 +413,33 @@ public sealed partial class DebugInfo : IDisposable
         }
     }
 
-    private LLVMMetadataRef Build(ITypeSymbol type)
+    private bool TryBuildSpecial(ITypeSymbol type, out LLVMMetadataRef result)
     {
         switch (type.SpecialType)
         {
-            case SpecialType.System_Boolean: return Basic("bool", 8, DwAteBoolean);
-            case SpecialType.System_Char: return Basic("char", 16, DwAteUtf);
-            case SpecialType.System_SByte: return Basic("sbyte", 8, DwAteSignedChar);
-            case SpecialType.System_Byte: return Basic("byte", 8, DwAteUnsignedChar);
-            case SpecialType.System_Int16: return Basic("short", 16, DwAteSigned);
-            case SpecialType.System_UInt16: return Basic("ushort", 16, DwAteUnsigned);
-            case SpecialType.System_Int32: return Basic("int", 32, DwAteSigned);
-            case SpecialType.System_UInt32: return Basic("uint", 32, DwAteUnsigned);
-            case SpecialType.System_Int64: return Basic("long", 64, DwAteSigned);
-            case SpecialType.System_UInt64: return Basic("ulong", 64, DwAteUnsigned);
-            case SpecialType.System_IntPtr: return Basic("nint", PointerBits, DwAteSigned);
-            case SpecialType.System_UIntPtr: return Basic("nuint", PointerBits, DwAteUnsigned);
-            case SpecialType.System_Single: return Basic("float", 32, DwAteFloat);
-            case SpecialType.System_Double: return Basic("double", 64, DwAteFloat);
-            case SpecialType.System_Decimal: return DecimalStruct();
-            case SpecialType.System_String: return StringPointer();
-            case SpecialType.System_Object: return ObjectPointer;
+            case SpecialType.System_Boolean: result = Basic("bool", 8, DwAteBoolean); return true;
+            case SpecialType.System_Char: result = Basic("char", 16, DwAteUtf); return true;
+            case SpecialType.System_SByte: result = Basic("sbyte", 8, DwAteSignedChar); return true;
+            case SpecialType.System_Byte: result = Basic("byte", 8, DwAteUnsignedChar); return true;
+            case SpecialType.System_Int16: result = Basic("short", 16, DwAteSigned); return true;
+            case SpecialType.System_UInt16: result = Basic("ushort", 16, DwAteUnsigned); return true;
+            case SpecialType.System_Int32: result = Basic("int", 32, DwAteSigned); return true;
+            case SpecialType.System_UInt32: result = Basic("uint", 32, DwAteUnsigned); return true;
+            case SpecialType.System_Int64: result = Basic("long", 64, DwAteSigned); return true;
+            case SpecialType.System_UInt64: result = Basic("ulong", 64, DwAteUnsigned); return true;
+            case SpecialType.System_IntPtr: result = Basic("nint", PointerBits, DwAteSigned); return true;
+            case SpecialType.System_UIntPtr: result = Basic("nuint", PointerBits, DwAteUnsigned); return true;
+            case SpecialType.System_Single: result = Basic("float", 32, DwAteFloat); return true;
+            case SpecialType.System_Double: result = Basic("double", 64, DwAteFloat); return true;
+            case SpecialType.System_Decimal: result = DecimalStruct(); return true;
+            case SpecialType.System_String: result = StringPointer(); return true;
+            case SpecialType.System_Object: result = ObjectPointer; return true;
+            default: result = default; return false;
         }
+    }
+
+    private LLVMMetadataRef Build(ITypeSymbol type)
+    {
         switch (type)
         {
             case INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying } enumType:
@@ -442,12 +456,6 @@ public sealed partial class DebugInfo : IDisposable
                 return ArrayPointer(array);
             case IPointerTypeSymbol pointer:
                 return TypeOf(pointer.PointedAtType) is { IsNull: false } pointee ? Pointer(pointee) : Pointer(Basic("void", 8, DwAteUnsigned));
-            case INamedTypeSymbol { TypeKind: TypeKind.Class } cls when !cls.IsAnonymousType && !TypeSubstitution.IsOpen(cls)
-                && _m.IsUserType(_m.CoreLib.TryMap(cls) ?? cls):
-                return ClassPointer(cls);
-            case INamedTypeSymbol { TypeKind: TypeKind.Struct } st when !TypeSubstitution.IsOpen(st)
-                && _m.IsUserType(_m.CoreLib.TryMap(st) ?? st):
-                return StructValue(st);
             case { IsReferenceType: true }:
                 return ObjectPointer;
             default:
@@ -582,26 +590,26 @@ public sealed partial class DebugInfo : IDisposable
     private LLVMMetadataRef ClassPointer(INamedTypeSymbol cls)
     {
         var mapped = TypeSubstitution.EraseTupleNames(_m.CoreLib.TryMap(cls) ?? cls, _m.Compilation);
-        if (_classPointers.TryGetValue(mapped, out var existing)) return _types[cls] = existing;
+        if (_classPointers.TryGetValue(mapped, out var existing)) return existing;
         var layout = _m.TryExistingLayout(mapped);
-        if (layout is null && _finalizing) return _classPointers[mapped] = _types[cls] = ObjectPointer;
+        if (layout is null && _finalizing) return _classPointers[mapped] = ObjectPointer;
         var name = cls.ToDisplayString();
         var uid = Mangler.Type(mapped);
         // Classes can refer to themselves (Node.Next): describe through a replaceable placeholder.
         var placeholder = LLVMDIBuilderCreateReplaceableCompositeType(_di, DwTagStructureType, name, Len(name), _unit, _unitFile, 0, 0,
             layout is null ? PointerBits : _m.Types.Target.SizeOf(layout.InstanceType) * 8, 0, 0, uid, Len(uid));
         var pointer = Pointer(placeholder);
-        _classPointers[mapped] = _types[cls] = pointer;
+        _classPointers[mapped] = pointer;
         if (layout is null)
         {
-            _deferredClasses.Add((cls, mapped, name, uid, placeholder));
+            _deferredClasses.Add((mapped, name, uid, placeholder));
             return pointer;
         }
         var real = BuildClassStruct(layout, name, uid);
         if (placeholder.Handle != real.Handle)
             LLVMMetadataReplaceAllUsesWith(placeholder, real);
         pointer = Pointer(real);
-        return _classPointers[mapped] = _types[cls] = pointer;
+        return _classPointers[mapped] = pointer;
     }
 
     private LLVMMetadataRef BuildClassStruct(ClassLayout layout, string name, string uid)
@@ -623,18 +631,23 @@ public sealed partial class DebugInfo : IDisposable
     private LLVMMetadataRef StructValue(INamedTypeSymbol st)
     {
         var mapped = TypeSubstitution.EraseTupleNames(_m.CoreLib.TryMap(st) ?? st, _m.Compilation);
-        if (_structTypes.TryGetValue(mapped, out var existing)) return _types[st] = existing;
+        if (_structTypes.TryGetValue(mapped, out var existing)) return existing;
         var name = st.ToDisplayString();
         var uid = Mangler.Type(mapped);
-        if (_m.TryExistingStructLayout(mapped) is not { } layout)
+        var layout = _m.TryExistingStructLayout(mapped);
+        if (layout is null && _finalizing) return default;
+        var placeholder = LLVMDIBuilderCreateReplaceableCompositeType(_di, DwTagStructureType, name, Len(name), _unit, _unitFile, 0, 0,
+            layout is null ? 0 : _m.Types.Target.SizeOf(layout.LlvmType) * 8, 0, 0, uid, Len(uid));
+        _structTypes[mapped] = placeholder;
+        if (layout is null)
         {
-            if (_finalizing) return default;
-            var placeholder = LLVMDIBuilderCreateReplaceableCompositeType(_di, DwTagStructureType, name, Len(name), _unit, _unitFile, 0, 0, 0, 0, 0, uid, Len(uid));
-            _structTypes[mapped] = _types[st] = placeholder;
-            _deferredStructs.Add((st, mapped, name, uid, placeholder));
+            _deferredStructs.Add((mapped, name, uid, placeholder));
             return placeholder;
         }
-        return _structTypes[mapped] = _types[st] = BuildStructType(layout, mapped, name, uid);
+        var real = BuildStructType(layout, mapped, name, uid);
+        if (placeholder.Handle != real.Handle)
+            LLVMMetadataReplaceAllUsesWith(placeholder, real);
+        return _structTypes[mapped] = real;
     }
 
     private LLVMMetadataRef BuildStructType(StructLayout layout, INamedTypeSymbol mapped, string name, string uid)
@@ -663,25 +676,25 @@ public sealed partial class DebugInfo : IDisposable
         _finalizing = true;
         for (var i = 0; i < _deferredClasses.Count; i++)
         {
-            var (cls, mapped, name, uid, placeholder) = _deferredClasses[i];
+            var (mapped, name, uid, placeholder) = _deferredClasses[i];
             var real = _m.TryExistingLayout(mapped) is { } layout
                 ? BuildClassStruct(layout, name, uid)
                 : Struct(name, PointerBits, [Member(_unit, "__mt", PointerBits, 0, OpaqueMethodTablePointer, FlagArtificial)], uid);
             if (placeholder.Handle != real.Handle)
                 LLVMMetadataReplaceAllUsesWith(placeholder, real);
             var canonical = Pointer(real);
-            _classPointers[mapped] = _types[cls] = canonical;
+            _classPointers[mapped] = canonical;
         }
         _deferredClasses.Clear();
         for (var i = 0; i < _deferredStructs.Count; i++)
         {
-            var (st, mapped, name, uid, placeholder) = _deferredStructs[i];
+            var (mapped, name, uid, placeholder) = _deferredStructs[i];
             var real = _m.TryExistingStructLayout(mapped) is { } layout
                 ? BuildStructType(layout, mapped, name, uid)
                 : Struct(name, 0, [], uid);
             if (placeholder.Handle != real.Handle)
                 LLVMMetadataReplaceAllUsesWith(placeholder, real);
-            _structTypes[mapped] = _types[st] = real;
+            _structTypes[mapped] = real;
         }
         _deferredStructs.Clear();
         LLVMDIBuilderFinalize(_di);
