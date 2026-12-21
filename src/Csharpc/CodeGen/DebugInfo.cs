@@ -634,24 +634,20 @@ public sealed partial class DebugInfo : IDisposable
         if (_structTypes.TryGetValue(mapped, out var existing)) return existing;
         var name = st.ToDisplayString();
         var uid = Mangler.Type(mapped);
-        if (_m.TryExistingStructLayout(mapped) is not { } layout)
+        var layout = _m.TryExistingStructLayout(mapped);
+        if (layout is null && _finalizing) return default;
+        var placeholder = LLVMDIBuilderCreateReplaceableCompositeType(_di, DwTagStructureType, name, Len(name), _unit, _unitFile, 0, 0,
+            layout is null ? 0 : _m.Types.Target.SizeOf(layout.LlvmType) * 8, 0, 0, uid, Len(uid));
+        _structTypes[mapped] = placeholder;
+        if (layout is null)
         {
-            if (_finalizing) return default;
-            var placeholder = LLVMDIBuilderCreateReplaceableCompositeType(_di, DwTagStructureType, name, Len(name), _unit, _unitFile, 0, 0, 0, 0, 0, uid, Len(uid));
-            _structTypes[mapped] = placeholder;
             _deferredStructs.Add((mapped, name, uid, placeholder));
             return placeholder;
         }
-        if (!_inProgress.Add(mapped)) return default;
-        try
-        {
-            var real = BuildStructType(layout, mapped, name, uid);
-            return _structTypes[mapped] = real;
-        }
-        finally
-        {
-            _inProgress.Remove(mapped);
-        }
+        var real = BuildStructType(layout, mapped, name, uid);
+        if (placeholder.Handle != real.Handle)
+            LLVMMetadataReplaceAllUsesWith(placeholder, real);
+        return _structTypes[mapped] = real;
     }
 
     private LLVMMetadataRef BuildStructType(StructLayout layout, INamedTypeSymbol mapped, string name, string uid)
