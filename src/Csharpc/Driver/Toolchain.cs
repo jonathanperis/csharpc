@@ -279,9 +279,12 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
 
     private string? ResolvedSysroot => ValidateSysroot(options.Sysroot);
 
+    /// <summary>Darwin SDK path: explicit --sysroot / $CSHARPC_SYSROOT, else $SDKROOT / xcrun.</summary>
+    private string? DarwinSdk => ResolvedSysroot ?? MacSdk;
+
     /// <summary>Target sysroot flags forwarded to clang (Darwin uses -isysroot; other targets use --sysroot=).</summary>
     private string[] SysrootFlags => target.IsDarwin
-        ? ((ResolvedSysroot ?? MacSdk) is { } sdk ? ["-isysroot", sdk] : [])
+        ? (DarwinSdk is { } sdk ? ["-isysroot", sdk] : [])
         : ResolvedSysroot is { } sysroot ? [$"--sysroot={sysroot}"] : [];
 
     private static string? s_macSdk;
@@ -702,7 +705,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         if (archives is null) yield break;
         if (archives.Any(a => Path.GetFileName(a).StartsWith("libSystem.Security.Cryptography.Native.Apple", StringComparison.Ordinal)))
         {
-            if (MacSdk is { } sdk) yield return $"-L{sdk}/usr/lib/swift";
+            if (DarwinSdk is { } sdk) yield return $"-L{sdk}/usr/lib/swift";
             yield return "-L/usr/lib/swift";
             yield return "-Wl,-rpath,/usr/lib/swift";
             yield return "-lobjc";
@@ -905,7 +908,8 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             return e;
         if (!target.Triple.Contains("-linux-", StringComparison.Ordinal) || target.IsAndroid)
             return e;
-        if (OperatingSystem.IsLinux() && TargetMatchesHostArch())
+        var targetMusl = target.Triple.Contains("musl", StringComparison.Ordinal);
+        if (OperatingSystem.IsLinux() && TargetMatchesHostArch() && targetMusl != HostGlibcAtLeast(0, 0))
             return e;
         if (options.Sysroot is not null || HasCustomSysroot(nativeInputs) || HasCustomSysroot(ExtraRuntimeCFlags))
             return e;
