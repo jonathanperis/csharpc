@@ -152,8 +152,9 @@ fi
 # 7. Bare soname (ldconfig) resolves the real libLLVM path and still prefers its sibling clang over PATH (#977).
 bare_soname=""
 if [[ "$(uname -s)" == Linux ]]; then
+  ld_cache="$(ldconfig -p 2>/dev/null || true)"
   for cand in libLLVM-18.so libLLVM.so.18.1 libLLVM-18.so.1; do
-    if ldconfig -p 2>/dev/null | grep -qE "^[[:space:]]+${cand//./\\.}[[:space:]]"; then bare_soname="$cand"; break; fi
+    if grep -qE "^[[:space:]]+${cand//./\\.}[[:space:]]" <<< "$ld_cache"; then bare_soname="$cand"; break; fi
   done
 fi
 if [[ -n "$bare_soname" ]]; then
