@@ -244,8 +244,8 @@ export function measure(): Area[] {
       name: 'Tools, docs & CI',
       summary: 'The slicer, fuzzers, bootstrap, benchmarks, these docs and the workflows',
       repoPath: 'tools',
-      docId: '06-roadmap',
-      docLabel: 'Roadmap',
+      docId: 'benchmarks',
+      docLabel: 'Benchmarks',
       leaves: [
         leaf('Documentation', files('docs', ext('.md')), 'docs'),
         leaf('Tools', files('tools', ext('.cs', '.sh', '.py')), 'tools'),

@@ -1,4 +1,4 @@
-# 11 — BCL value types, Type objects and library helpers
+# BCL Value Types & Runtime Helpers
 
 **At a Glance:** Core BCL value types, `System.Type` identity objects, and sorting/math helpers combine direct LLVM lowering, C# corelib implementations, thin `src/runtime/` tables, and .NET Framework IL ([ADR 0023](adr/0023-framework-il-first.md)). Differential samples: `tests/samples/80_decimal.cs`–`86_biginteger.cs`.
 

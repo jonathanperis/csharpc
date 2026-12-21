@@ -1,4 +1,4 @@
-# 02 — Architecture
+# Architecture
 
 **At a Glance:** `Compiler.Run` (`src/Csharpc/Driver/Compiler.cs`) compiles C# source or .NET IL through a ReadyToRun-compiled pipeline parallelized across `-j N` (`CSHARPC_THREADS`, deterministic output; [ADR 0014](adr/0014-compile-time.md); `-v` prints timings/RSS).
 

@@ -1,4 +1,4 @@
-# 05 — Testing
+# Testing & CI
 
 > **At a Glance** · Correctness rule: **byte-identical stdout and exit code to real .NET 11** (or `PublishAot`
 > where `.aot` notes a JIT difference). Never edit `.expected` files by hand.
@@ -14,7 +14,9 @@
 | Run with self-hosted native compiler / verify oracle | `CSHARPC_NATIVE=path tests/run.sh` · `tests/check-oracle.sh` |
 | Conformance corpora (`195` / `258` programs) | `tests/conformance.sh -j 4` · `tests/conformance2.sh -j 4` |
 | Programs, `.csproj`, IL libs, hosting, native shims | `tests/programs.sh`, `projects.sh`, `il.sh`, `hosting.sh`, `framework-native.sh` |
-| Size budgets + `checksec` / DWARF `gdb` / CoreLib slicer / Repro | `tests/size.sh` · `tests/debuginfo.sh` · `tests/slicer.sh` · `tests/reproducible.sh` |
+| `PublishAot` & zero-ILCompiler fork SDK suites | `tests/publish-aot.sh`, `tests/dotnet-fork.sh`, `tests/sdk-publish-aot.sh` |
+| Upstream `dotnet/runtime` NativeAOT parity suites | `tools/m8-aot-suite/run.sh` (`32` suites) · `tools/m8-libs-aot-suite/run.sh` (`59` tests) |
+| Size budgets + `checksec` / DWARF `gdb`/`lldb` / CoreLib slicer / Repro | `tests/size.sh` · `tests/debuginfo.sh` · `tests/slicer.sh` · `tests/reproducible.sh` |
 | WebAssembly (`wasm32-wasip1`, WASI SDK 24 + wasmtime) | `CSHARPC_TEST_TARGET=wasm32-wasip1 tests/run.sh NAME` |
 | Android (`aarch64-linux-android`, `x86_64-linux-android`) | `tests/android.sh` (IR/triple checks everywhere; full NDK ELF + `--nativelib` checks when NDK present) |
 
@@ -43,7 +45,8 @@ tests/samples/sample.cs
   with `NAME.aot` record/verify from `dotnet publish -p:PublishAot=true` instead of the JIT.
 - **OS rules (`tests/platform-skips.txt`):** OS-dependent `.NET` differences go in `platform-skips.txt`
   (`SKIP` or `live:`, which runs `.NET` on-host at test time), never csharpc bugs. macOS needs `bash 4+` +
-  GNU coreutils; `debuginfo.sh` (`gdb`) is Linux-only. Windows (Git Bash, `core.autocrlf=false`) converts `\n`
+  GNU coreutils; `tests/debuginfo.sh` runs `gdb` on Linux, `lldb` on macOS, and Python formatter unit tests on
+  all platforms. Windows (Git Bash, `core.autocrlf=false`) converts `\n`
   -> `\r\n` and maps exit `0xE0434352` (`127` -> `134`).
 - **WebAssembly (`wasm32-wasip1`):** `tests/wasm-run.sh` runs under wasmtime (`8 MiB` stack) against Linux
   recordings; CI runs `tests/framework-native.sh` (`--framework-native-path`) and `310_gc_roots_in_locals`

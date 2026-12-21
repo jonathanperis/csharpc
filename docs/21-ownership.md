@@ -1,11 +1,11 @@
-# 21 — Who owns what: the ownership map of the corelib
+# Corelib & Framework Ownership
 
-> **At a Glance** · Issue [#191](https://github.com/jonathanperis/csharpc/issues/191) under `#187`:
-> **csharpc owns the compiler, C runtime (`csrt`), and a thin CoreLib runtime contract; upstream framework
-> IL supplies everything above** ([ADR 0023](adr/0023-framework-il-first.md),
+> **At a Glance** · **csharpc owns the compiler, C runtime (`csrt`), and a thin CoreLib runtime contract;
+> upstream framework IL supplies everything above** ([ADR 0023](adr/0023-framework-il-first.md),
 > [ADR 0024](adr/0024-runtime-boundary.md)).
-> - **Post-M2 shrinkage on `main`:** `src/Csharpc/corelib/` dropped from **354 files (169,705 lines)** to
->   **215 files (~58.3k lines)**; run `tools/il-first/ownership.sh [--summary|--contract]` for live counts.
+> - **Corelib footprint:** `src/Csharpc/corelib/` holds **212 files (~61.4k lines)** (down from **354 files /
+>   169,705 lines** before framework IL migration); run `tools/il-first/ownership.sh [--summary|--contract]`
+>   for live counts.
 
 ## Boundary & runtime contract surface
 

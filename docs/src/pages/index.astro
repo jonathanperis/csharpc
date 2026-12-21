@@ -19,12 +19,12 @@ const ilCount = stats.ilCount;
 const guideCount = stats.coreCount;
 
 const guides = [
-  { step: 'START', id: 'getting-started', file: 'getting-started.md', name: 'Quick Start & CLI', text: 'Install csharpc, compile .cs, .csproj, .dll, or WASI targets, and inspect CLI flags and env vars.' },
-  { step: '08', id: '08-drop-in', file: '08-drop-in.md', name: 'Drop-in toolchain', text: '.csproj evaluation, Csharpc.Sdk, and PublishAot property parity.' },
+  { step: 'START', id: 'getting-started', file: 'getting-started.md', name: 'Quick Start & CLI', text: 'Install csharpc, compile .cs, .csproj, .dll, Android, and WASI targets, and inspect CLI flags and env vars.' },
+  { step: '08', id: '08-drop-in', file: '08-drop-in.md', name: 'Drop-in toolchain', text: '.csproj evaluation, Csharpc.Sdk, PublishAot property parity, and the zero-ILCompiler fork SDK.' },
   { step: '02', id: '02-architecture', file: '02-architecture.md', name: 'Architecture', text: 'Roslyn CFG and IL front-end, LLVM IR lowering, LTO, and linker driver.' },
   { step: '04', id: '04-runtime', file: '04-runtime.md', name: 'Runtime (csrt)', text: 'Conservative, concurrent, and nursery GC, Itanium exceptions, threads, and OS boundaries.' },
   { step: 'IL', id: 'il-first', file: 'il-first/', name: 'Framework IL Matrix', text: '39 BCL & framework libraries served from .NET IL with size, speed, and NativeAOT comparisons.' },
-  { step: '06', id: '06-roadmap', file: '06-roadmap.md', name: 'Roadmap & Features', text: 'Milestones M0–M9, TechEmpower M7, and the full C#/.NET feature matrix.' },
+  { step: 'CAP', id: 'capabilities', file: 'capabilities.md', name: 'Capabilities & Platforms', text: 'Full C# 14 / .NET 11 feature matrix, target platforms, closed-world boundaries, and known trade-offs.' },
 ];
 ---
 

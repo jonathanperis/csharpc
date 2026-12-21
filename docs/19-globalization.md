@@ -1,4 +1,4 @@
-# 19 — Globalization (cultures, ICU)
+# Globalization (Cultures & ICU)
 
 **At a Glance:** Culture-aware formatting, parsing, calendars, collation, and casing compile from .NET 11 CoreLib IL ([ADR 0023](adr/0023-framework-il-first.md)), loading host **ICU** lazily at run time without shipping ICU data.
 

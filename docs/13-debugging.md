@@ -1,4 +1,4 @@
-# 13 — Debugging native C# (DWARF debug info)
+# Debugging Native C# (DWARF)
 
 `csharpc -g` emits DWARF 4 debug info for C# line breakpoints, stack traces, and local inspection in `gdb` or `lldb`, paired with throw/GC tracing and `--allow-unsupported` porting stubs.
 

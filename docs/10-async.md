@@ -1,4 +1,4 @@
-# 10 — async/await and iterators
+# Async, Await & Iterators
 
 **At a Glance:** `async` methods, `yield` iterators, `IAsyncEnumerable<T>`, and .NET 11 runtime-async IL methods compile to **LLVM switch-resumed coroutines** (`CoroSplit`: `CodeGen/Coroutines.cs`, `FunctionCodeGen.Async.cs`, `FunctionCodeGen.RuntimeAsync.cs`, `ModuleCodeGen.Async.cs`), while IL `IAsyncStateMachine` structs run via `corelib/Async*.cs` on `src/runtime/async.c` tasks.
 

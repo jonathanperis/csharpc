@@ -1,4 +1,4 @@
-# 08 — Drop-in toolchain
+# Drop-in .NET & PublishAot
 
 Compile `.csproj` solutions directly with `csharpc`, or integrate into `dotnet build`, `dotnet run`, and `dotnet publish` via `Csharpc.Sdk` with NativeAOT MSBuild parity ([ADR 0016](adr/0016-nativeaot-parity-and-end-state.md)).
 
@@ -78,6 +78,6 @@ dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 
 | Known Limit | Current Status |
 |---|---|
-| **BCL & NuGet** | Compiled from framework IL over corelib contracts ([12-corelib.md](12-corelib.md)); missing members report `CSLLVM0002`, out-of-scope opcodes (`TypedReference`, `arglist`, `jmp`, `ckfinite`) stay diagnostics ([06-roadmap.md](06-roadmap.md)) |
+| **BCL & NuGet** | Compiled from framework IL over corelib contracts ([12-corelib.md](12-corelib.md)); missing members report `CSLLVM0002`, out-of-scope opcodes (`TypedReference`, `arglist`, `jmp`, `ckfinite`) stay diagnostics ([capabilities.md](capabilities.md)) |
 | **Dynamic / Reflection** | No `Assembly.Load` / `Reflection.Emit` (NativeAOT closed world, [ADR 0018](adr/0018-reflection-metadata.md), [ADR 0019](adr/0019-dynamic.md)) |
 | **Generators & Targets** | Project generators run via Roslyn `GeneratorDriver` (JSON, `LibraryImport`, Regex built in, [16-interop-io.md](16-interop-io.md#libraryimport-and-other-source-generators)); Linux x64/ARM64, macOS ARM64, Windows x64, and `wasm32-wasip1` tested in CI ([reproducible builds](05-testing.md#reproducible-builds)) |

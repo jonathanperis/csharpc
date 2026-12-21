@@ -65,13 +65,14 @@ const tabs: InstallTab[] = [
   {
     id: 'csproj',
     label: 'Drop-in .csproj',
-    note: 'Compile an existing MSBuild project directly, or wire Csharpc.Sdk (<PackageReference Include="Csharpc.Sdk" ... />) into dotnet build and publish.',
+    note: 'Compile an existing MSBuild project directly, wire Csharpc.Sdk into dotnet build/publish, or publish behind PublishAot=true (also via the zero-ILCompiler .NET 11 fork SDK in tools/dotnet-fork/).',
     lines: [
       { kind: 'comment', text: '# compile a .csproj directly through MSBuild evaluation' },
       { kind: 'cmd', prompt: '$', text: 'csharpc App.csproj -c Release -o app' },
       { kind: 'comment', text: '# or build and publish via MSBuild properties' },
       { kind: 'cmd', prompt: '$', text: 'dotnet build -p:UseCsharpc=true' },
       { kind: 'cmd', prompt: '$', text: 'dotnet publish -p:PublishCsharpc=true -c Release' },
+      { kind: 'cmd', prompt: '$', text: 'dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true' },
     ],
   },
   {
@@ -99,8 +100,8 @@ const copyBlock = (t: InstallTab) =>
     <h2 class="section-title" id="install-title">Install csharpc and compile a binary</h2>
     <p class="section-sub">
       Prebuilt NativeAOT release archives (or <code>dotnet tool install -g csharpc --prerelease</code>) work across
-      Linux, macOS, Windows, and WASI. See the <a href={doc('08-drop-in')}>drop-in toolchain guide</a> for full MSBuild
-      and NuGet options.
+      Linux, macOS, Windows, Android, and WASI. See the <a href={doc('08-drop-in')}>drop-in toolchain guide</a> for full
+      MSBuild, <code>PublishAot</code>, and NuGet options.
     </p>
   </div>
 

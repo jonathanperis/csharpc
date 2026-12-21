@@ -1,4 +1,4 @@
-# 16 — Native interop (P/Invoke), System.IO, and Sockets
+# Native Interop, System.IO & Sockets
 
 **At a Glance:** `[DllImport]` and `[LibraryImport]` lower to native C-ABI stubs (`ModuleCodeGen.PInvoke.cs`, `ReverseThunks.cs`, `src/runtime/pinvoke.c`), while `System.IO`, `System.Text.Encoding`, `System.Security.Cryptography`, and `System.Net.Sockets` run from .NET CoreLib/framework IL ([ADR 0023](adr/0023-framework-il-first.md)) over target-selected C# OS contracts (`corelib/IO/`, `Net/`, `src/runtime/iocp.c`).
 
@@ -10,7 +10,7 @@
 |---|---|
 | Primitives, pointers, `nint`/`nuint`, enums, fn ptrs | Passed as-is (`delegate* unmanaged<...>` + `[UnmanagedCallersOnly]` supported) |
 | `bool` / `char` | `bool`: 4-B `BOOL` (`I1`/`U1` -> 1 B, `VariantBool` -> 2 B); `char`: ANSI 1 B (Unicode 2 B) |
-| `string`, arrays, `ref`/`out`, `Delegate`/`SafeHandle` | UTF-8 (`LPStr`/`LPUTF8Str`) or UTF-16 copy freed on return; arrays -> element 0 ptr (non-moving GC); `Delegate`/`SafeHandle` marshalled |
+| `string`, `StringBuilder`, arrays, `ref`/`out`, `Delegate`/`SafeHandle` | UTF-8 (`LPStr`/`LPUTF8Str`) or UTF-16 copy freed on return; `StringBuilder` marshals ANSI/Unicode buffers with `[In]`/`[Out]` copy-back; arrays -> element 0 ptr (non-moving GC) with `[In]`/`[Out]` copy-back for ANSI `char[]`/`string[]`/sequential structs; `Delegate`/`SafeHandle` marshalled |
 | Blittable structs | Matches `clang`: SysV x64 (`<=16 B` INTEGER/SSE, else `byval`/`sret`); AAPCS64 (HFA SIMD, `<=16 B` GPR, else ref/`sret` `x8`; Apple arm64 natural stack + narrow arg extend); Win64 (`1/2/4/8 B` int reg, else caller copy + hidden `sret`) |
 
 Returns primitives, `bool`, structs, and `string` (freed with `free` / `CoTaskMemFree`); `SetLastError` captures `errno` / `GetLastError()`. `Marshal.GetFunctionPointerForDelegate<T>` / `GetDelegateForFunctionPointer<T>` support compile-time blittable non-generic delegates via 32-slot weak thunk pools (`ModuleCodeGen.ReverseThunks.cs`, `corelib/DelegateThunks.cs`).
@@ -40,4 +40,4 @@ Returns primitives, `bool`, structs, and `string` (freed with `free` / `CoTaskMe
 ## Tests and limits
 
 - **Tests:** `tests/samples/160`–`165`, `195`–`196`, `1207`, `tests/programs/csvreport`, `tests/framework-native.sh`, `benchmarks/programs/fileio.cs`.
-- **Limits:** No `[In, Out]` non-blittable array copy-back, `StringBuilder` params, variadic P/Invoke, or Windows `.lib` `DirectPInvoke` / `StaticOpenSslLinking` / `StaticICULinking` switches yet.
+- **Limits:** No variadic P/Invoke, non-blittable array elements beyond ANSI `char[]`/`string[]`/sequential structs, or Windows `.lib` `DirectPInvoke` / `StaticOpenSslLinking` / `StaticICULinking` switches yet.

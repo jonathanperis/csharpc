@@ -2,14 +2,15 @@
 
 Guides, internals, benchmarks, and ADRs for **csharpc** (C# 14 / .NET 11 to LLVM 18). Browse **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)**, [top README](../README.md), [Contributing](CONTRIBUTING.md), and [AGENTS.md](../AGENTS.md).
 
-## Start
+## Using csharpc
 
 | Document | Contents |
 |---|---|
-| [Quick Start & CLI](getting-started.md) | 30-second install, 4 compile modes, 47 CLI flags, optimizations, 36 diagnostic env vars |
-| [08 — Drop-in toolchain](08-drop-in.md) | `.csproj` input, `dotnet build/run/publish` (`Csharpc.Sdk`), NativeAOT MSBuild properties |
-| [17 — Security](17-security.md) | Memory safety, `--hardening` checksec table, sanitizers, fuzzing, reproducible builds |
-| [13 — Debugging](13-debugging.md) | `-g` DWARF debug info, PDB lowering, gdb/lldb helpers, profiling, `--allow-unsupported` |
+| [Quick Start & CLI](getting-started.md) | 30-second install, compilation workflows, CLI flags, optimizations, diagnostic env vars |
+| [Capabilities & Platform Support](capabilities.md) | Quality bar, 7 target triples, distribution modes, C# 14 / .NET 11 matrix, explicit diagnostics |
+| [Drop-in .NET & PublishAot](08-drop-in.md) | `.csproj` input, `dotnet build/run/publish` (`Csharpc.Sdk`), NativeAOT MSBuild properties, fork SDK |
+| [Security & Hardening](17-security.md) | Memory safety, `--hardening` checksec table, sanitizers, fuzzing, reproducible builds |
+| [Debugging Native C# (DWARF)](13-debugging.md) | `-g` DWARF 4 debug info, PDB lowering, bundled gdb/lldb helpers, DAP setup, `--allow-unsupported` |
 
 ## Compiler & Runtime
 
@@ -24,28 +25,27 @@ Guides, internals, benchmarks, and ADRs for **csharpc** (C# 14 / .NET 11 to LLVM
 | [16 — Interop and I/O](16-interop-io.md) | P/Invoke, `LibraryImport`, source generators, `System.IO`, sockets |
 | [19 — Globalization](19-globalization.md) | Cultures via ICU, culture selection, invariant mode, size impact |
 
-## Status & Quality
+## Benchmarks & Quality
 
 | Document | Contents |
 |---|---|
-| [20 — Status](20-status.md) | Milestone snapshot, TechEmpower M7 standing, and next steps |
-| [06 — Roadmap](06-roadmap.md) | M0–M9 roadmap, feature-support matrix, standing goal (`security > speed > size`) |
-| [18 — Compatibility](18-compatibility.md) | NativeAOT parity (`247/249`), IL survey, ASP.NET Core / TechEmpower |
-| [05 — Testing](05-testing.md) | Differential testing against `dotnet run`, suites, CI gates |
+| [Benchmarks & Production Proof](benchmarks.md) | Footprint, 20 CI microbenchmarks, TechEmpower (CLI & `PublishAot`), upstream `.NET 11` parity, tuning |
+| [Real-World Compatibility & Parity](18-compatibility.md) | NativeAOT parity (`247/249`), upstream suites, IL survey, ASP.NET Core / TechEmpower |
+| [Testing & CI](05-testing.md) | Differential testing against `dotnet run`, parity suites, CI gates, reproducible builds |
 | [Contributing](CONTRIBUTING.md) | WIP cap, bug reports, adding differential samples, CI rules |
 
-## Reference & Archive
+## Reference & History
 
 | Document | Contents |
 |---|---|
-| [00 — Vision](00-vision.md) | Project goals, non-goals, priority order, milestones |
+| [Design Principles](00-vision.md) | Architecture goals, non-goals, priority order, entry points |
 | [01 — Prior art](01-prior-art.md) | Lessons from `clang`, `rustc`, `gollvm`, and `.NET` AOT compilers |
 | [11 — BCL value types](11-bcl-value-types.md) | `decimal`, `DateTime`/`TimeSpan`/`Stopwatch`, `BigInteger`, `Type`, array sorting |
 | [21 — Ownership](21-ownership.md) | Corelib ownership mapped against upstream framework IL (`tools/il-first/ownership.sh`) |
 | [09 — Conformance](09-conformance.md) | 195-program C# conformance corpus |
-| [15 — Conformance corpus 2](15-conformance2.md) | Adversarial edge-case conformance corpus |
+| [15 — Conformance corpus 2](15-conformance2.md) | 258-program adversarial edge-case conformance corpus |
 | [07 — Spike log](07-spike-log.md) | Early engineering lessons and compiler invariants |
-| [IL-first flip notes](il-first/) | Per-library measurement and flip records under [ADR 0023](adr/0023-framework-il-first.md) |
+| [IL-first flip notes](il-first/) | Per-library measurement and flip records for 39 libraries ([ADR 0023](adr/0023-framework-il-first.md)) |
 
 ## Architecture decision records
 

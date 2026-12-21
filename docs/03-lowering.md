@@ -1,4 +1,4 @@
-# 03 — Lowering C# to LLVM IR
+# Lowering C# to LLVM IR
 
 **At a Glance:** `src/Csharpc/CodeGen/` lowers Roslyn `ControlFlowGraph` IR and decoded IL bodies into LLVM 18 IR (`--emit llvm-ir` prints output; `-O0` unless noted).
 

@@ -12,6 +12,7 @@ Install `.NET 11` SDK, `LLVM 18` (`libLLVM-18`), and `clang` ([Quick Start & CLI
 dotnet build src/Csharpc -c Release
 tests/run.sh --all-opts          # differential suite (-O0 and -O2)
 tests/conformance.sh -j 4        # 195-program conformance corpus
+tests/conformance2.sh -j 4       # 258-program adversarial conformance corpus
 ```
 
 1. Add a deterministic program (no timing/culture/thread flakiness or warnings) in `tests/samples/NNN_name.cs`.

@@ -9,6 +9,7 @@ const ev = loadEvidence();
 const fmt = (n: number) => n.toLocaleString('en-US');
 
 const tfb = ev.techempower;
+const pub = tfb.publishAot;
 const compat = ev.compatibility;
 const secRows = ev.security.rows;
 const sizeScale = ev.benchmarks.sizeScale ?? [];
@@ -16,6 +17,10 @@ const sizeScale = ev.benchmarks.sizeScale ?? [];
 const tfbBetterPct = ((tfb.better / tfb.total) * 100).toFixed(1);
 const tfbTiePct = ((tfb.ties / tfb.total) * 100).toFixed(1);
 const tfbWorsePct = ((tfb.worse / tfb.total) * 100).toFixed(1);
+
+const pubBetterPct = ((pub.better / pub.total) * 100).toFixed(1);
+const pubTiePct = ((pub.ties / pub.total) * 100).toFixed(1);
+const pubWorsePct = ((pub.worse / pub.total) * 100).toFixed(1);
 
 const barPct = (val: number, max: number) => `${Math.max(2.5, Math.round((val / Math.max(max, 1)) * 100))}%`;
 
@@ -41,55 +46,80 @@ function badgeClass(val: string, col: 'pie' | 'relro' | 'nx' | 'canary' | 'forti
     <article class="proof-card proof-card--wide">
       <div class="proof-card-head">
         <div>
-          <p class="proof-kicker">Milestone M7 · {tfb.date}</p>
+          <p class="proof-kicker">ASP.NET Core · {tfb.date} / {pub.date}</p>
           <h3>ASP.NET Core Platform on TechEmpower</h3>
         </div>
-        <span class="proof-headline-stat tabular">{tfb.pct} ahead or tied</span>
+        <span class="proof-headline-stat tabular">{tfb.pct} CLI · {pub.pct} PublishAot</span>
       </div>
 
       <p class="proof-copy">
-        Unmodified TechEmpower ASP.NET Core Platform benchmark across 456 metrics (Plaintext, JSON, Single/Multiple queries,
-        Fortunes, Data updates, Cached queries at 37 load levels on 4-vCPU runners).
+        Unmodified TechEmpower ASP.NET Core Platform benchmark across {tfb.total} metrics (Plaintext, JSON, Single/Multiple queries,
+        Fortunes, Data updates, Cached queries at 37 load levels on 4-vCPU runners), measured both via standalone CLI and through
+        ordinary <code>dotnet publish -p:PublishAot=true</code> on the zero-ILCompiler .NET 11 fork SDK.
       </p>
 
       <div class="tfb-summary">
         <div
           class="tfb-bar"
           role="img"
-          aria-label={`TechEmpower M7 vs NativeAOT: ${tfb.better} better, ${tfb.ties} ties, ${tfb.worse} worse out of ${tfb.total} metrics`}
+          aria-label={`TechEmpower ASP.NET Core standalone CLI vs NativeAOT: ${tfb.better} better, ${tfb.ties} ties, ${tfb.worse} worse out of ${tfb.total} metrics`}
         >
           <span class="tfb-seg tfb-seg--better" style={`width: ${tfbBetterPct}%`}></span>
           <span class="tfb-seg tfb-seg--tie" style={`width: ${tfbTiePct}%`}></span>
           <span class="tfb-seg tfb-seg--worse" style={`width: ${tfbWorsePct}%`}></span>
         </div>
         <div class="tfb-legend tabular">
+          <span><strong>Standalone CLI</strong> ({tfb.date}) · {tfb.pct}</span>
           <span><i class="tfb-dot tfb-dot--better" aria-hidden="true"></i><strong>{tfb.better}</strong> better</span>
           <span><i class="tfb-dot tfb-dot--tie" aria-hidden="true"></i><strong>{tfb.ties}</strong> ties</span>
           <span><i class="tfb-dot tfb-dot--worse" aria-hidden="true"></i><strong>{tfb.worse}</strong> worse (of {tfb.total})</span>
         </div>
       </div>
 
+      <div class="tfb-summary">
+        <div
+          class="tfb-bar"
+          role="img"
+          aria-label={`TechEmpower ASP.NET Core drop-in PublishAot vs NativeAOT: ${pub.better} better, ${pub.ties} ties, ${pub.worse} worse out of ${pub.total} metrics`}
+        >
+          <span class="tfb-seg tfb-seg--better" style={`width: ${pubBetterPct}%`}></span>
+          <span class="tfb-seg tfb-seg--tie" style={`width: ${pubTiePct}%`}></span>
+          <span class="tfb-seg tfb-seg--worse" style={`width: ${pubWorsePct}%`}></span>
+        </div>
+        <div class="tfb-legend tabular">
+          <span><strong>Drop-in PublishAot</strong> ({pub.date}, zero-ILCompiler SDK) · {pub.pct}</span>
+          <span><i class="tfb-dot tfb-dot--better" aria-hidden="true"></i><strong>{pub.better}</strong> better</span>
+          <span><i class="tfb-dot tfb-dot--tie" aria-hidden="true"></i><strong>{pub.ties}</strong> ties</span>
+          <span><i class="tfb-dot tfb-dot--worse" aria-hidden="true"></i><strong>{pub.worse}</strong> worse (of {pub.total})</span>
+        </div>
+      </div>
+
       <div class="tfb-metrics">
         <div class="tfb-metric">
-          <span>Cold start</span>
+          <span>Cold start (CLI / PublishAot)</span>
           <strong class="tabular">{tfb.startup}</strong>
+          <span>PublishAot: {pub.startup}</span>
         </div>
         <div class="tfb-metric">
-          <span>Executable size</span>
+          <span>Executable size (CLI)</span>
           <strong class="tabular">{tfb.exeSize}</strong>
+          <span>PublishAot: {pub.exeSize}</span>
         </div>
         <div class="tfb-metric">
-          <span>Peak RSS memory</span>
+          <span>Container / Peak RSS</span>
           <strong class="tabular">1.1x–5.9x lower</strong>
+          <span>PublishAot: {pub.containerSize} · 1.2x–5.7x RSS</span>
         </div>
         <div class="tfb-metric">
           <span>Error rate</span>
           <strong class="tabular">0 across 37 levels</strong>
+          <span>Both CLI &amp; PublishAot</span>
         </div>
       </div>
 
       <div class="proof-card-foot">
-        <a class="proof-link" href={doc('06-roadmap')}>M7 roadmap &amp; details →</a>
+        <a class="proof-link" href={doc('benchmarks')}>Benchmarks &amp; production proof →</a>
+        <a class="proof-link" href={doc('capabilities')}>Capabilities &amp; platforms →</a>
       </div>
     </article>
 
@@ -192,7 +222,7 @@ function badgeClass(val: string, col: 'pie' | 'relro' | 'nx' | 'canary' | 'forti
 
       <dl class="parity-facts">
         <div>
-          <dt>Self-compilation (M6)</dt>
+          <dt>Self-hosting bootstrap</dt>
           <dd>
             <code>csharpc</code> compiles itself at <code>-O0</code> (4:25) and <code>-O2</code> (14:49) on every
             compiler PR, with Roslyn hosted from IL.
@@ -204,7 +234,10 @@ function badgeClass(val: string, col: 'pie' | 'relro' | 'nx' | 'canary' | 'forti
             <strong class="tabular">{compat.passed}/{compat.denominator} ({compat.pct})</strong> on Microsoft{' '}
             <code>dotnet/samples</code> + <code>dotnet/docs</code> ({compat.date}), {compat.compileErrors} compile errors,
             {compat.compileCrashes + compat.runtimeCrashes} crashes; smaller binaries on{' '}
-            {compat.smallerCount}/{compat.passed}.
+            {compat.smallerCount}/{compat.passed}. Upstream .NET 11 suites on the zero-ILCompiler fork SDK pass{' '}
+            <strong class="tabular">34/34</strong> <code>dotnet/sdk</code> <code>PublishAot</code>,{' '}
+            <strong class="tabular">32/32</strong> <code>src/tests/nativeaot/</code>, and{' '}
+            <strong class="tabular">59/59</strong> <code>TrimmingTests</code>.
           </dd>
         </div>
         <div>
@@ -219,9 +252,10 @@ function badgeClass(val: string, col: 'pie' | 'relro' | 'nx' | 'canary' | 'forti
       </dl>
 
       <div class="tradeoff-note">
-        <strong>Open gaps:</strong> Median compile time trails NativeAOT on framework-IL projects (
+        <strong>Trade-offs &amp; closed-world boundaries:</strong> Median compile time trails NativeAOT on framework-IL projects (
         <span class="tabular">{compat.medianCompileSec} vs {compat.aotMedianCompileSec}</span> on the{' '}
-        {compat.passed}-app corpus; <span class="tabular">{tfb.buildTime}</span> on TechEmpower Platform). Run-time code
+        {compat.passed}-app corpus; <span class="tabular">{tfb.buildTime}</span> CLI /{' '}
+        <span class="tabular">{pub.buildTime}</span> <code>PublishAot</code> on TechEmpower Platform). Run-time code
         generation (<code>Reflection.Emit</code>, dynamic assembly loading) stays an explicit diagnostic, matching NativeAOT.
       </div>
 

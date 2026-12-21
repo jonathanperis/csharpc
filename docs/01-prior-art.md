@@ -1,4 +1,4 @@
-# 01 — Prior art
+# Prior Art
 
 csharpc borrows proven front-end patterns from `clang`, `rustc`, and `gollvm`, plus architectural lessons from two decades of `.NET` ahead-of-time compilers.
 
