@@ -163,14 +163,14 @@ public sealed partial class FunctionCodeGen
         IPropertySymbol lengthProperty, IPropertySymbol indexer, IOperation valueOp)
     {
         var lengthGetter = S(lengthProperty).GetMethod!;
-        var self = Receiver(ii.Instance, lengthGetter);
+        var mappedIndexer = S(indexer);
+        var setter = mappedIndexer.SetMethod ?? (mappedIndexer.IsOverride ? SetterOf(mappedIndexer) : null)
+            ?? throw CompileError.Unsupported($"assignment to a get-only indexer on '{owner}'", ii);
+        var self = Receiver(ii.Instance, !setter.IsReadOnly ? setter : lengthGetter);
         var indexArg = EmitValue(ii.Argument);
         if (owner.IsReferenceType) NullCheck(self);
         var length = CallImplicitMember(lengthGetter, owner, self);
         var offset = ResolveIndex(indexArg, length);
-        var mappedIndexer = S(indexer);
-        var setter = mappedIndexer.SetMethod ?? (mappedIndexer.IsOverride ? SetterOf(mappedIndexer) : null)
-            ?? throw CompileError.Unsupported($"assignment to a get-only indexer on '{owner}'", ii);
         if (KnownTypeofValues(valueOp) is { Count: > 0 } assignedTypes)
             foreach (var known in assignedTypes)
                 _m.NoteDynamicallyAccessedArguments(setter, i => i == setter.Parameters.Length - 1 ? S(known) : null);
@@ -183,15 +183,15 @@ public sealed partial class FunctionCodeGen
         IPropertySymbol lengthProperty, IPropertySymbol indexer, Func<LLVMValueRef, (LLVMValueRef New, LLVMValueRef Result)> modify)
     {
         var lengthGetter = S(lengthProperty).GetMethod!;
-        var self = Receiver(ii.Instance, lengthGetter);
-        var indexArg = EmitValue(ii.Argument);
-        if (owner.IsReferenceType) NullCheck(self);
-        var length = CallImplicitMember(lengthGetter, owner, self);
-        var offset = ResolveIndex(indexArg, length);
         var mappedIndexer = S(indexer);
         var getter = GetterOf(mappedIndexer) ?? throw CompileError.Unsupported($"reading set-only indexer on '{owner}'", ii);
         var setter = mappedIndexer.SetMethod ?? (mappedIndexer.IsOverride ? SetterOf(mappedIndexer) : null)
             ?? throw CompileError.Unsupported($"compound assignment to a get-only indexer on '{owner}'", ii);
+        var self = Receiver(ii.Instance, !setter.IsReadOnly ? setter : !getter.IsReadOnly ? getter : lengthGetter);
+        var indexArg = EmitValue(ii.Argument);
+        if (owner.IsReferenceType) NullCheck(self);
+        var length = CallImplicitMember(lengthGetter, owner, self);
+        var offset = ResolveIndex(indexArg, length);
         var old = CallImplicitMember(getter, owner, self, offset);
         var (newValue, result) = modify(old);
         CallImplicitMember(setter, owner, self, offset, newValue);
@@ -206,11 +206,11 @@ public sealed partial class FunctionCodeGen
             && op.LengthSymbol is IPropertySymbol lengthProperty)
         {
             var lengthGetter = S(lengthProperty).GetMethod!;
-            var self = Receiver(op.Instance, lengthGetter);
+            var getter = GetterOf(S(refIndexer)) ?? throw CompileError.Unsupported($"reading set-only ref indexer on '{owner}'", op);
+            var self = Receiver(op.Instance, !getter.IsReadOnly ? getter : lengthGetter);
             var indexArg = EmitValue(op.Argument);
             if (owner.IsReferenceType) NullCheck(self);
             var length = CallImplicitMember(lengthGetter, owner, self);
-            var getter = GetterOf(S(refIndexer)) ?? throw CompileError.Unsupported($"reading set-only ref indexer on '{owner}'", op);
             return CallImplicitMember(getter, owner, self, ResolveIndex(indexArg, length));
         }
         if (!TypeMapper.IsSpan(op.Instance.Type) || !IsIndexType(op.Argument.Type))
