@@ -590,6 +590,57 @@ namespace CsharpcCoreLib
             if (csrt_stack_remaining() < MinimumStack)
                 throw new InsufficientExecutionStackException("Insufficient stack to continue executing the program safely. This can happen from having too many functions on the call stack or function on the stack using too much stack space.");
         }
+
+        public static IntPtr AllocateTypeAssociatedMemory(Type type, int size)
+        {
+            ValidateTypeAssociatedMemoryType(type);
+            if (size < 0)
+                throw new ArgumentOutOfRangeException("size", size, "size ('" + size + "') must be a non-negative value.");
+            return (IntPtr)NativeMemory.AllocZeroed(size == 0 ? 1u : (nuint)size);
+        }
+
+        public static IntPtr AllocateTypeAssociatedMemory(Type type, int size, int alignment)
+        {
+            ValidateTypeAssociatedMemoryType(type);
+            if (size < 0)
+                throw new ArgumentOutOfRangeException("size", size, "size ('" + size + "') must be a non-negative value.");
+            if (alignment <= 0 || (alignment & (alignment - 1)) != 0)
+                throw new ArgumentException("The alignment must be a power of two.");
+            nuint bytes = size == 0 ? 1u : (nuint)size;
+            void* ptr = NativeMemory.AlignedAlloc(bytes, (nuint)alignment);
+            NativeMemory.Clear(ptr, bytes);
+            return (IntPtr)ptr;
+        }
+
+        private static void ValidateTypeAssociatedMemoryType(Type type)
+        {
+            if (type == null || *(nint*)CoreIntrinsics.ObjectToPointer(type) != *(nint*)CoreIntrinsics.ObjectToPointer(typeof(Type)))
+                throw new ArgumentException("Type must be a type provided by the runtime.", "type");
+        }
+    }
+
+    [ShadowMembers("System.Nullable")]
+    internal static class NullableMembers
+    {
+        public static bool Equals<T>(T? n1, T? n2) where T : struct
+        {
+            if (n1.HasValue)
+            {
+                if (n2.HasValue) return System.Collections.Generic.EqualityComparer<T>.Default.Equals(n1.Value, n2.Value);
+                return false;
+            }
+            return !n2.HasValue;
+        }
+
+        public static int Compare<T>(T? n1, T? n2) where T : struct
+        {
+            if (n1.HasValue)
+            {
+                if (n2.HasValue) return System.Collections.Generic.Comparer<T>.Default.Compare(n1.Value, n2.Value);
+                return 1;
+            }
+            return n2.HasValue ? -1 : 0;
+        }
     }
 
     /// <summary>Without a managed debugger (gdb and lldb aren't one), as .NET reports it.</summary>

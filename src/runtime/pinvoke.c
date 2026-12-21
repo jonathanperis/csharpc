@@ -100,7 +100,7 @@ static bool ends_with(const char* s, const char* suffix) {
     return n >= m && _stricmp(s + n - m, suffix) == 0;
 }
 
-void* csrt_pinvoke_load_library(const char* name, bool throw_on_error) {
+void* csrt_pinvoke_load_library(const char* name, uint8_t throw_on_error) {
     pthread_mutex_lock(&s_library_lock);
     for (int i = 0; i < s_library_count; i++)
         if (strcmp(s_libraries[i].name, name) == 0) { void* h = s_libraries[i].handle; pthread_mutex_unlock(&s_library_lock); return h; }
@@ -212,16 +212,16 @@ static void* load_library(const char* name, bool throw_on_error, bool app_first)
     return handle;
 }
 
-void* csrt_pinvoke_load_library(const char* name, bool throw_on_error) { return load_library(name, throw_on_error, false); }
+void* csrt_pinvoke_load_library(const char* name, uint8_t throw_on_error) { return load_library(name, throw_on_error != 0, false); }
 // NativeLibrary.Load(name, assembly, searchPath): next to the application first when the search includes
 // DllImportSearchPath.AssemblyDirectory (the default), as a P/Invoke of that assembly would.
-void* csrt_pinvoke_load_library_from(const char* name, bool throw_on_error, bool app_first) { return load_library(name, throw_on_error, app_first); }
+void* csrt_pinvoke_load_library_from(const char* name, uint8_t throw_on_error, uint8_t app_first) { return load_library(name, throw_on_error != 0, app_first != 0); }
 static void* load_library_for_pinvoke(const char* name) { return load_library(name, true, true); }
 #endif
 #ifdef _WIN32
 // LoadLibrary searches the application's directory itself.
-static void* load_library_for_pinvoke(const char* name) { return csrt_pinvoke_load_library(name, true); }
-void* csrt_pinvoke_load_library_from(const char* name, bool throw_on_error, bool app_first) {
+static void* load_library_for_pinvoke(const char* name) { return csrt_pinvoke_load_library(name, 1); }
+void* csrt_pinvoke_load_library_from(const char* name, uint8_t throw_on_error, uint8_t app_first) {
     (void)app_first; // LoadLibrary's own search starts in the application's directory
     return csrt_pinvoke_load_library(name, throw_on_error);
 }
@@ -243,7 +243,7 @@ CSRT_THROWS void csrt_pinvoke_missing_entry(const char* library, const char* ent
                message("Unable to find an entry point named '%s' in " LIBRARY_KIND " '%s'.", entry, library));
 }
 
-void* csrt_native_library_get_export(void* handle, const char* entry, bool throw_on_error) {
+void* csrt_native_library_get_export(void* handle, const char* entry, uint8_t throw_on_error) {
     void* symbol = handle ? find_symbol(handle, entry) : NULL;
     if (!symbol && throw_on_error)
         csrt_throw(&csrt_MT_System_EntryPointNotFoundException.header,

@@ -69,5 +69,66 @@ namespace CsharpcCoreLib
             if (!typeof(Delegate).IsAssignableFrom(type) || type == typeof(Delegate) || type == typeof(MulticastDelegate))
                 throw new ArgumentException("Type must derive from Delegate.", "type");
         }
+
+        public static DelegateInvocationListEnumerator<TDelegate> EnumerateInvocationList<TDelegate>(TDelegate d) where TDelegate : Delegate =>
+            new DelegateInvocationListEnumerator<TDelegate>(d);
+    }
+
+    [Shadows("System.Delegate+InvocationListEnumerator`1")]
+    public struct DelegateInvocationListEnumerator<TDelegate> where TDelegate : Delegate
+    {
+        private readonly TDelegate _single;
+        private readonly Delegate[] _list;
+        private int _index;
+        private TDelegate _current;
+
+        internal DelegateInvocationListEnumerator(TDelegate d)
+        {
+            if (d == null)
+            {
+                _single = null;
+                _list = null;
+                _index = -1;
+            }
+            else if (d.HasSingleTarget)
+            {
+                _single = d;
+                _list = null;
+                _index = 0;
+            }
+            else
+            {
+                _single = null;
+                _list = d.GetInvocationList();
+                _index = 0;
+            }
+            _current = null;
+        }
+
+        public TDelegate Current => _current;
+
+        public bool MoveNext()
+        {
+            if (_list != null)
+            {
+                if (_index < _list.Length)
+                {
+                    _current = (TDelegate)_list[_index++];
+                    return true;
+                }
+                _current = null;
+                return false;
+            }
+            if (_single != null && _index == 0)
+            {
+                _index = 1;
+                _current = _single;
+                return true;
+            }
+            _current = null;
+            return false;
+        }
+
+        public DelegateInvocationListEnumerator<TDelegate> GetEnumerator() => this;
     }
 }

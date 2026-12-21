@@ -823,6 +823,17 @@ namespace CsharpcCoreLib
             return handle != IntPtr.Zero;
         }
 
+        public static bool TryLoad(string libraryName, System.Reflection.Assembly assembly, System.Runtime.InteropServices.DllImportSearchPath? searchPath, out IntPtr handle)
+        {
+            if (libraryName == null) throw new ArgumentNullException("libraryName");
+            if (assembly == null) throw new ArgumentNullException("assembly");
+            byte* name = Utf8.ToNative(libraryName);
+            bool appFirst = searchPath is not { } paths || (paths & System.Runtime.InteropServices.DllImportSearchPath.AssemblyDirectory) != 0;
+            handle = (IntPtr)Libc.csrt_pinvoke_load_library_from(name, 0, appFirst ? (byte)1 : (byte)0);
+            Libc.free(name);
+            return handle != IntPtr.Zero;
+        }
+
         public static IntPtr GetExport(IntPtr handle, string name)
         {
             byte* entry = Utf8.ToNative(name);
