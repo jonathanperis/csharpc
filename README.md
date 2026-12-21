@@ -121,6 +121,8 @@ csharpc --target wasm32-wasip1 hello.cs -o hello.wasm && wasmtime run --dir=. he
 irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | iex
 ```
 
+**`Csharpc.Sdk` NuGet package** (`UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` + `UseCsharpcPublishAot=true`) is a pure-IL cross-platform package: unlike the prebuilt release archives above, it does **not** bundle `libLLVM`. Install the **`.NET 11` GA SDK (`11.0.100+`)** plus host **`libLLVM` 18–20** and **`clang`** (`apt: libllvm18 clang-18 lld-18`, `brew: llvm@18`, Windows: LLVM-MinGW), or set `CSHARPC_LIBLLVM` / `CSHARPC_CC`.
+
 See [docs/getting-started.md](docs/getting-started.md) for building from source, all 47 CLI flags, and 36 environment variables, and [docs/08-drop-in.md](docs/08-drop-in.md) for `dotnet build -p:UseCsharpc=true` and `dotnet publish -p:PublishCsharpc=true`.
 
 ## How it works
