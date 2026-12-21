@@ -201,6 +201,159 @@ else
   fail=$((fail+1))
 fi
 
+# 9. Nonexistent --sysroot / CSHARPC_SYSROOT fails with a clear directory-not-found diagnostic (#980).
+missing_sysroot="$WORK/does-not-exist-sysroot"
+sr_missing_ok=1
+for form in "--sysroot $missing_sysroot" "--sysroot=$missing_sysroot" "--sysroot:$missing_sysroot"; do
+  # shellcheck disable=SC2086
+  if "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" $form -o "$WORK/hello9" > "$WORK/log" 2>&1; then
+    echo "FAIL nonexistent $form compiled anyway"
+    sr_missing_ok=0
+  elif ! grep -q "sysroot directory not found" "$WORK/log" || grep -q "Unhandled exception" "$WORK/log"; then
+    echo "FAIL nonexistent $form unhelpful error"
+    sed 's/^/     /' "$WORK/log" | head
+    sr_missing_ok=0
+  fi
+done
+if env CSHARPC_SYSROOT="$missing_sysroot" "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -o "$WORK/hello9e" > "$WORK/log" 2>&1; then
+  echo "FAIL nonexistent CSHARPC_SYSROOT compiled anyway"
+  sr_missing_ok=0
+elif ! grep -q "sysroot directory not found" "$WORK/log" || grep -q "Unhandled exception" "$WORK/log"; then
+  echo "FAIL nonexistent CSHARPC_SYSROOT unhelpful error"
+  sed 's/^/     /' "$WORK/log" | head
+  sr_missing_ok=0
+fi
+: > "$WORK/dummy.dll"
+if "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/dummy.dll" --sysroot="$missing_sysroot" -o "$WORK/hello9i" > "$WORK/log" 2>&1; then
+  echo "FAIL --ilc nonexistent --sysroot compiled anyway"
+  sr_missing_ok=0
+elif ! grep -q "sysroot directory not found" "$WORK/log" || grep -q "Unhandled exception" "$WORK/log"; then
+  echo "FAIL --ilc nonexistent --sysroot unhelpful error"
+  sed 's/^/     /' "$WORK/log" | head
+  sr_missing_ok=0
+fi
+if [[ "$sr_missing_ok" -eq 1 ]]; then
+  echo "PASS nonexistent --sysroot / CSHARPC_SYSROOT fails with clear diagnostic"
+  pass=$((pass+1))
+else
+  fail=$((fail+1))
+fi
+
+# 10. --sysroot and CSHARPC_SYSROOT forward to both runtime compilation and linking and key the runtime cache (#980).
+mkdir -p "$WORK/sysroot-a" "$WORK/sysroot-b"
+sysroot_a="$(cd "$WORK/sysroot-a" && pwd -P)"
+sysroot_b="$(cd "$WORK/sysroot-b" && pwd -P)"
+if [[ "$(uname -s)" == Darwin ]]; then
+  real_mac_sdk="$(xcrun --sdk macosx --show-sdk-path)"
+  sr_expect_a="-isysroot $sysroot_a"
+  sr_expect_b="-isysroot $sysroot_b"
+  cat > "$WORK/srclang" <<SH
+#!/bin/sh
+echo "CALL \$*" >> "\$SYSROOT_LOG"
+n=\$#
+i=0
+while [ \$i -lt \$n ]; do
+  i=\$((i+1))
+  arg="\$1"; shift
+  if [ "\$arg" = "-isysroot" ] && [ \$i -lt \$n ]; then
+    i=\$((i+1)); val="\$1"; shift
+    if [ "\$val" = "$sysroot_a" ] || [ "\$val" = "$sysroot_b" ]; then
+      set -- "\$@" "-isysroot" "$real_mac_sdk"
+      continue
+    fi
+    set -- "\$@" "-isysroot" "\$val"
+    continue
+  fi
+  set -- "\$@" "\$arg"
+done
+exec "$real_clang" "\$@"
+SH
+else
+  sr_expect_a="--sysroot=$sysroot_a"
+  sr_expect_b="--sysroot=$sysroot_b"
+  cat > "$WORK/srclang" <<SH
+#!/bin/sh
+echo "CALL \$*" >> "\$SYSROOT_LOG"
+n=\$#
+i=0
+while [ \$i -lt \$n ]; do
+  i=\$((i+1))
+  arg="\$1"; shift
+  if [ "\$arg" = "--sysroot=$sysroot_a" ] || [ "\$arg" = "--sysroot=$sysroot_b" ]; then
+    continue
+  fi
+  set -- "\$@" "\$arg"
+done
+exec "$real_clang" "\$@"
+SH
+fi
+chmod +x "$WORK/srclang"
+: > "$WORK/sysroot-a.log"
+: > "$WORK/sysroot-b.log"
+if env XDG_CACHE_HOME="$WORK/cache10" CSHARPC_CC="$WORK/srclang" CSHARPC_LIBLLVM="$lib" SYSROOT_LOG="$WORK/sysroot-a.log" \
+     "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" --sysroot "$sysroot_a" -O0 -o "$WORK/hello10a" > "$WORK/log" 2>&1 \
+   && [[ "$("$WORK/hello10a")" == "hi" ]] \
+   && grep " -c " "$WORK/sysroot-a.log" | grep -F -- "$sr_expect_a" >/dev/null \
+   && grep -v " -c " "$WORK/sysroot-a.log" | grep -F -- "$sr_expect_a" >/dev/null \
+   && count_sr1="$(ls "$WORK/cache10/csharpc"/csrt-*.o 2>/dev/null | wc -l)" \
+   && env XDG_CACHE_HOME="$WORK/cache10" CSHARPC_CC="$WORK/srclang" CSHARPC_LIBLLVM="$lib" CSHARPC_SYSROOT="$sysroot_b" SYSROOT_LOG="$WORK/sysroot-b.log" \
+     "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" -O0 -o "$WORK/hello10b" > "$WORK/log" 2>&1 \
+   && [[ "$("$WORK/hello10b")" == "hi" ]] \
+   && grep " -c " "$WORK/sysroot-b.log" | grep -F -- "$sr_expect_b" >/dev/null \
+   && grep -v " -c " "$WORK/sysroot-b.log" | grep -F -- "$sr_expect_b" >/dev/null \
+   && count_sr2="$(ls "$WORK/cache10/csharpc"/csrt-*.o 2>/dev/null | wc -l)" \
+   && [[ "$count_sr1" -eq 1 && "$count_sr2" -eq 2 ]]; then
+  echo "PASS --sysroot and CSHARPC_SYSROOT forward to compile and link and key runtime cache"
+  pass=$((pass+1))
+else
+  echo "FAIL --sysroot / CSHARPC_SYSROOT forwarding or cache keying (count1=${count_sr1:-?} count2=${count_sr2:-?})"
+  sed 's/^/     /' "$WORK/log" | head
+  fail=$((fail+1))
+fi
+
+# 11. Cross-targeting Linux without --sysroot prints a clear sysroot hint; passing --sysroot suppresses it (#980).
+host_arch="$(uname -m)"
+if [[ "$host_arch" == aarch64 || "$host_arch" == arm64 ]]; then
+  cross_triple="x86_64-unknown-linux-gnu"
+else
+  cross_triple="aarch64-unknown-linux-gnu"
+fi
+cat > "$WORK/crossclang" <<SH
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  echo "clang version 18.1.0 (fake-cross)"
+  exit 0
+fi
+for arg in "\$@"; do
+  if [ "\$arg" = "-c" ]; then
+    echo "fatal error: 'bits/libc-header-start.h' file not found" >&2
+    exit 1
+  fi
+done
+exec "$real_clang" "\$@"
+SH
+chmod +x "$WORK/crossclang"
+if env XDG_CACHE_HOME="$WORK/cache11" CSHARPC_CC="$WORK/crossclang" CSHARPC_LIBLLVM="$lib" \
+     "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" --target "$cross_triple" -O0 -o "$WORK/hello11a" > "$WORK/log" 2>&1; then
+  echo "FAIL cross-target Linux without sysroot compiled anyway"
+  fail=$((fail+1))
+elif ! grep -q "hint: cross-compiling for Linux target" "$WORK/log" || ! grep -q -- "--sysroot" "$WORK/log" || ! grep -q "CSHARPC_SYSROOT" "$WORK/log"; then
+  echo "FAIL cross-target Linux missing --sysroot / CSHARPC_SYSROOT hint"
+  sed 's/^/     /' "$WORK/log" | head
+  fail=$((fail+1))
+elif env XDG_CACHE_HOME="$WORK/cache11" CSHARPC_CC="$WORK/crossclang" CSHARPC_LIBLLVM="$lib" \
+     "$DOTNET" "$CSHARPC_DLL" "$WORK/hello.cs" --target "$cross_triple" --sysroot "$sysroot_a" -O0 -o "$WORK/hello11b" > "$WORK/log" 2>&1; then
+  echo "FAIL cross-target Linux fake clang with --sysroot compiled anyway"
+  fail=$((fail+1))
+elif grep -q "hint: cross-compiling for Linux target" "$WORK/log"; then
+  echo "FAIL cross-target Linux hint should be suppressed when --sysroot is provided"
+  sed 's/^/     /' "$WORK/log" | head
+  fail=$((fail+1))
+else
+  echo "PASS Linux cross-target prints --sysroot / CSHARPC_SYSROOT hint only when missing"
+  pass=$((pass+1))
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

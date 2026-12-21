@@ -76,6 +76,7 @@ Parsed in [`src/Csharpc/Driver/CompilerOptions.cs`](../src/Csharpc/Driver/Compil
 | Flag | Default / Values | Description |
 |---|---|---|
 | `--target <triple>` | host triple | Target triple (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-linux-android`, `x86_64-linux-android`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`) |
+| `--sysroot <dir>` | `$CSHARPC_SYSROOT` | Target sysroot directory forwarded to `clang` for runtime compilation and linking |
 | `--cpu <name>` | host best `x86-64-vN` / AArch64 CPU | Target CPU (`native`, `x86-64-v3`, `znver4`, ...) |
 | `--features <list>` | — | Extra LLVM target features (`+avx512f`) |
 | `--cc <path>` | `$CSHARPC_CC` or `clang` | C compiler and linker driver |

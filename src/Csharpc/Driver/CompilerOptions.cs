@@ -20,6 +20,8 @@ public sealed record CompilerOptions
     /// <summary>Link a fully static executable (no libc.so at run time).</summary>
     public bool Static { get; set; }
     public string? Target { get; set; }
+    /// <summary>--sysroot &lt;dir&gt; (or $CSHARPC_SYSROOT): target sysroot forwarded to clang for runtime compilation and linking (#980).</summary>
+    public string? Sysroot { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_SYSROOT") is { } sr && !string.IsNullOrWhiteSpace(sr) ? sr : null;
     public string? Cpu { get; set; }
     public string? Features { get; set; }
     /// <summary>Whether non-enabled hardware ISAs may be tested optimistically at run time (false with <c>-optimistic</c>).</summary>
@@ -181,6 +183,7 @@ public sealed record CompilerOptions
           -g, --debug            Emit DWARF debug info (C# source-level debugging with gdb/lldb)
           -g0                    No debug info (default)
           --target <triple>      Target triple (default: host)
+          --sysroot <dir>        Target sysroot directory for cross-compilation (also $CSHARPC_SYSROOT)
           --cpu <name>           Target CPU: native, x86-64-v3, znver4, ... (default: best x86-64-vN the host supports; host CPU on AArch64)
           --features <list>      Extra LLVM target features, e.g. +avx512f
           -D <symbol>            Define a preprocessor symbol
@@ -304,6 +307,20 @@ public sealed record CompilerOptions
                     break;
                 }
                 case "--target": o.Target = Next(); break;
+                case "--sysroot":
+                {
+                    var sysroot = Next();
+                    if (string.IsNullOrWhiteSpace(sysroot)) throw new ArgumentException("missing value for '--sysroot'");
+                    o.Sysroot = sysroot;
+                    break;
+                }
+                case var _ when a.StartsWith("--sysroot=", StringComparison.Ordinal) || a.StartsWith("--sysroot:", StringComparison.Ordinal):
+                {
+                    var sysroot = a["--sysroot=".Length..];
+                    if (string.IsNullOrWhiteSpace(sysroot)) throw new ArgumentException("missing value for '--sysroot'");
+                    o.Sysroot = sysroot;
+                    break;
+                }
                 case "--cpu": o.Cpu = Next(); break;
                 case "--features": o.Features = Next(); break;
                 case "-D": o.Defines.Add(Next()); break;

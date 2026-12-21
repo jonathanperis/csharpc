@@ -31,6 +31,7 @@ public static class IlcCompat
           -g, --debug | --gdwarf-5               Emit debug info
           --targetos <os>                        Target OS (linux, osx, win, wasi, android)
           --targetarch <arch>                    Target architecture (x64, arm64, wasm)
+          --sysroot <dir>                        Target sysroot directory for cross-compilation (also $CSHARPC_SYSROOT)
           --instruction-set <list>               Target CPU / instruction sets (native, x86-64-v3, avx2, -avx2, ...)
           --parallelism <n>                      Maximum compilation threads
           --stacktracedata[:frames|lines|none]   Include or suppress stack-trace metadata
@@ -458,6 +459,14 @@ public static class IlcCompat
                 case "--target":
                     o.Target = TakeValue();
                     break;
+                case "--sysroot":
+                {
+                    var sysroot = TakeValue();
+                    if (string.IsNullOrWhiteSpace(sysroot))
+                        throw new InvalidOperationException("missing value for '--sysroot'");
+                    o.Sysroot = sysroot;
+                    break;
+                }
                 case "--instruction-set":
                     var isa = TakeValue();
                     instructionSet = instructionSet is null ? isa : instructionSet + "," + isa;
