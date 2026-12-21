@@ -257,7 +257,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// </summary>
     private string? HomebrewClang()
     {
-        if (!OperatingSystem.IsMacOS() || !target.IsDarwin) return null;
+        if (!OperatingSystem.IsMacOS()) return null;
         var major = Csharpc.Llvm.Native.LlvmVersion.Major;
         foreach (var prefix in (ReadOnlySpan<string>)["/opt/homebrew/opt", "/usr/local/opt"])
         {

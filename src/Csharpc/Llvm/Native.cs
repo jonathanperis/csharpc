@@ -103,6 +103,9 @@ internal static unsafe partial class Native
     [DllImport("libc", EntryPoint = "dladdr")]
     private static extern int DlAddrLinux(nint addr, out DlInfo info);
 
+    [DllImport("libdl.so.2", EntryPoint = "dladdr")]
+    private static extern int DlAddrLinuxLibDl(nint addr, out DlInfo info);
+
     [DllImport("libSystem.B.dylib", EntryPoint = "dladdr")]
     private static extern int DlAddrDarwin(nint addr, out DlInfo info);
 
@@ -133,7 +136,11 @@ internal static unsafe partial class Native
             DlInfo info;
             int ok;
             if (OperatingSystem.IsMacOS()) ok = DlAddrDarwin(symbol, out info);
-            else if (OperatingSystem.IsLinux()) ok = DlAddrLinux(symbol, out info);
+            else if (OperatingSystem.IsLinux())
+            {
+                try { ok = DlAddrLinux(symbol, out info); }
+                catch (Exception e) when (e is EntryPointNotFoundException or DllNotFoundException) { ok = DlAddrLinuxLibDl(symbol, out info); }
+            }
             else return null;
             return ok != 0 && info.FileName != 0 ? Marshal.PtrToStringUTF8(info.FileName) : null;
         }
