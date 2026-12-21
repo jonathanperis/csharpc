@@ -129,16 +129,18 @@ public sealed class Compiler(CompilerOptions options)
             && ((options.Emit == EmitKind.Exe && options.OptLevel > 0) || (options.IlcMode && options.Emit == EmitKind.Obj)));
         if (runtimeLto && !wasm && !toolchain.SupportsRuntimeLto)
         {
+            var libMajor = Csharpc.Llvm.Native.LlvmVersion.Major;
+            var ccDesc = toolchain.IsAppleClang ? "Apple clang" : $"C compiler LLVM {toolchain.CcLlvmMajorVersion}";
             if (options.Emit == EmitKind.Exe)
             {
                 runtimeLto = false;
-                Phase($"skip runtime bitcode LTO (C compiler LLVM {toolchain.CcLlvmMajorVersion} > libLLVM {Csharpc.Llvm.Native.LlvmVersion.Major}; linking runtime objects)");
+                Phase($"skip runtime bitcode LTO ({ccDesc} incompatible with libLLVM {libMajor}; linking runtime objects)");
             }
             else
             {
+                var reason = toolchain.IsAppleClang ? "Apple clang" : $"LLVM {toolchain.CcLlvmMajorVersion} (newer than csharpc's libLLVM {libMajor})";
                 throw new InvalidOperationException(
-                    $"cannot embed runtime bitcode into an object file when '{toolchain.Cc}' is LLVM {toolchain.CcLlvmMajorVersion} " +
-                    $"(newer than csharpc's libLLVM {Csharpc.Llvm.Native.LlvmVersion.Major}); select an LLVM {Csharpc.Llvm.Native.LlvmVersion.Major} C compiler via --cc / CSHARPC_CC, " +
+                    $"cannot embed runtime bitcode into an object file when '{toolchain.Cc}' is {reason}; select an LLVM {libMajor} C compiler via --cc / CSHARPC_CC, " +
                     $"or link an executable/library directly instead of emitting a .o/.obj file");
             }
         }

@@ -79,7 +79,7 @@ internal static unsafe partial class Native
         foreach (var candidate in candidates)
             if (candidate is not null && NativeLibrary.TryLoad(candidate, out var handle))
             {
-                LoadedLibraryPath = candidate;
+                LoadedLibraryPath = TryResolveLoadedPath(handle) ?? candidate;
                 return handle;
             }
         throw new DllNotFoundException(
@@ -88,8 +88,67 @@ internal static unsafe partial class Native
             "See https://github.com/jonathanperis/csharpc#install");
     }
 
-    /// <summary>What libLLVM was loaded from (a path, or the bare name the loader resolved).</summary>
+    /// <summary>What libLLVM was loaded from (resolved filesystem path when available, else the candidate name).</summary>
     public static string? LoadedLibraryPath { get; private set; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DlInfo
+    {
+        public nint FileName;
+        public nint BaseAddress;
+        public nint SymbolName;
+        public nint SymbolAddress;
+    }
+
+    [DllImport("libc", EntryPoint = "dladdr")]
+    private static extern int DlAddrLinux(nint addr, out DlInfo info);
+
+    [DllImport("libdl.so.2", EntryPoint = "dladdr")]
+    private static extern int DlAddrLinuxLibDl(nint addr, out DlInfo info);
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "dladdr")]
+    private static extern int DlAddrDarwin(nint addr, out DlInfo info);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint GetModuleFileNameW(nint module, char* filename, uint size);
+
+    /// <summary>
+    /// Resolves the actual filesystem path of a loaded shared library handle so sibling-tool
+    /// discovery (Toolchain.SiblingClang) works even when libLLVM was loaded by bare soname (#977).
+    /// </summary>
+    private static string? TryResolveLoadedPath(nint handle)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                var buf = new char[4096];
+                fixed (char* p = buf)
+                {
+                    var len = GetModuleFileNameW(handle, p, (uint)buf.Length);
+                    if (len > 0 && len < buf.Length)
+                        return new string(p, 0, (int)len);
+                }
+                return null;
+            }
+            if (!NativeLibrary.TryGetExport(handle, "LLVMGetVersion", out var symbol))
+                return null;
+            DlInfo info;
+            int ok;
+            if (OperatingSystem.IsMacOS()) ok = DlAddrDarwin(symbol, out info);
+            else if (OperatingSystem.IsLinux())
+            {
+                try { ok = DlAddrLinux(symbol, out info); }
+                catch (Exception e) when (e is EntryPointNotFoundException or DllNotFoundException) { ok = DlAddrLinuxLibDl(symbol, out info); }
+            }
+            else return null;
+            return ok != 0 && info.FileName != 0 ? Marshal.PtrToStringUTF8(info.FileName) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     [LibraryImport(Lib)] private static partial void LLVMGetVersion(out uint major, out uint minor, out uint patch);
 
