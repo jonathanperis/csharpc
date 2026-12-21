@@ -141,7 +141,8 @@ jobs:
     needs: plan
     if: needs.plan.result == 'success' && needs.plan.outputs.run_suites == 'true'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # Nightly windows-x64 runs windows_oracle=true (~20 min) plus PublishAot suites (~11 min), exceeding 60 min.
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.suites_matrix) }}
