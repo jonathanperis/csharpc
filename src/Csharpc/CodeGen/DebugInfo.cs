@@ -31,11 +31,13 @@ public sealed partial class DebugInfo : IDisposable
     private readonly Dictionary<string, LLVMMetadataRef> _files = [];
     private readonly Dictionary<ITypeSymbol, LLVMMetadataRef> _types = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, LLVMMetadataRef> _classPointers = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, LLVMMetadataRef> _structTypes = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> _inProgress = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<string, LLVMMetadataRef> _named = [];
     private readonly Dictionary<(nint Scope, string Name, uint ArgNo, uint Line, nint DiType, bool IsThis, int Ordinal), (LLVMMetadataRef Scope, LLVMMetadataRef Var)> _localVars = [];
     private readonly Dictionary<string, LLVMMetadataRef> _envTypes = [];
     private readonly List<(INamedTypeSymbol Cls, INamedTypeSymbol Mapped, string Name, string Uid, LLVMMetadataRef Placeholder)> _deferredClasses = [];
+    private readonly List<(INamedTypeSymbol St, INamedTypeSymbol Mapped, string Name, string Uid, LLVMMetadataRef Placeholder)> _deferredStructs = [];
     private readonly HashSet<string> _staticFields = [];
     private LLVMMetadataRef _emptySubroutine;
     private LLVMMetadataRef _objectStruct;
@@ -200,54 +202,102 @@ public sealed partial class DebugInfo : IDisposable
 
     private void DeclareCapturedMembers(FunctionDebug f, LLVMValueRef envRef, EnvScope scope, TypeSubstitution subst, LLVMBasicBlockRef block, bool isAlloca)
     {
-        var envType = scope.TypeFor(subst);
         var td = _m.Types.Target.DataLayout;
         var lineKey = (uint)Math.Max(f.Line, 0);
-        foreach (var v in scope.Vars)
+        if (isAlloca)
         {
-            if (string.IsNullOrEmpty(v.Name) || v.Name.StartsWith('<')) continue;
-            if (!scope.FieldIndex.TryGetValue(v, out var fieldIdx)) continue;
-            var rawType = v switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => null };
-            if (rawType is null) continue;
-            var symType = subst.Apply(rawType);
-            var diType = TypeOf(symType);
-            if (diType.IsNull) continue;
-            var offset = LLVMOffsetOfElement(td, envType, fieldIdx);
-            var key = (f.Scope.Handle, v.Name, 0u, lineKey, diType.Handle, false, f.NextVarOrdinal(v.Name, 0u, lineKey, diType.Handle, false));
-            if (!_localVars.TryGetValue(key, out var entry))
+            var envType = scope.TypeFor(subst);
+            foreach (var v in scope.Vars)
             {
-                var variable = LLVMDIBuilderCreateAutoVariable(_di, f.Scope, v.Name, Len(v.Name), f.File, lineKey, diType, 1, 0, 0);
-                _localVars[key] = entry = (f.Scope, variable);
-            }
-            if (isAlloca)
-            {
+                if (string.IsNullOrEmpty(v.Name) || v.Name.StartsWith('<')) continue;
+                if (!scope.FieldIndex.TryGetValue(v, out var fieldIdx)) continue;
+                var rawType = v switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => null };
+                if (rawType is null) continue;
+                var symType = subst.Apply(rawType);
+                var diType = TypeOf(symType);
+                if (diType.IsNull) continue;
+                var offset = LLVMOffsetOfElement(td, envType, fieldIdx);
+                var key = (f.Scope.Handle, v.Name, 0u, lineKey, diType.Handle, false, f.NextVarOrdinal(v.Name, 0u, lineKey, diType.Handle, false));
+                if (!_localVars.TryGetValue(key, out var entry))
+                {
+                    var variable = LLVMDIBuilderCreateAutoVariable(_di, f.Scope, v.Name, Len(v.Name), f.File, lineKey, diType, 1, 0, 0);
+                    _localVars[key] = entry = (f.Scope, variable);
+                }
                 ulong[] ops = offset == 0 ? [DwOpDeref] : [DwOpDeref, DwOpPlusUconst, offset];
                 var expr = LLVMDIBuilderCreateExpression(_di, ops, (nuint)ops.Length);
                 LLVMDIBuilderInsertDeclareAtEnd(_di, envRef, entry.Var, expr, Location(f.Line, 0, entry.Scope), block);
             }
-            else if (symType.IsReferenceType
-                || symType.TypeKind == TypeKind.Enum
-                || symType is IPointerTypeSymbol or IFunctionPointerTypeSymbol
-                || symType.SpecialType is not (SpecialType.None or SpecialType.System_Decimal))
+            return;
+        }
+        // Walk the incoming environment and its __parent chain so nested closures see outer captures by name.
+        HashSet<string> declaredNames = new(StringComparer.Ordinal);
+        HashSet<EnvScope> seenScopes = [];
+        List<ulong> prefix = [];
+        for (var cur = scope; cur is not null && seenScopes.Add(cur); cur = cur.Parent)
+        {
+            var envType = cur.TypeFor(subst);
+            foreach (var v in cur.Vars)
             {
+                if (string.IsNullOrEmpty(v.Name) || v.Name.StartsWith('<')) continue;
+                if (!cur.FieldIndex.TryGetValue(v, out var fieldIdx)) continue;
+                if (!declaredNames.Add(v.Name)) continue;
+                var rawType = v switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => null };
+                if (rawType is null) continue;
+                var symType = subst.Apply(rawType);
+                if (!(symType.IsReferenceType
+                    || symType.TypeKind == TypeKind.Enum
+                    || symType is IPointerTypeSymbol or IFunctionPointerTypeSymbol
+                    || symType.SpecialType is not (SpecialType.None or SpecialType.System_Decimal)))
+                    continue;
                 var byteSize = _m.Types.Target.SizeOf(_m.Types.Storage(symType));
-                if (byteSize is 1 or 2 or 4 or 8)
+                if (byteSize is not (1 or 2 or 4 or 8)) continue;
+                var diType = TypeOf(symType);
+                if (diType.IsNull) continue;
+                var offset = LLVMOffsetOfElement(td, envType, fieldIdx);
+                var key = (f.Scope.Handle, v.Name, 0u, lineKey, diType.Handle, false, f.NextVarOrdinal(v.Name, 0u, lineKey, diType.Handle, false));
+                if (!_localVars.TryGetValue(key, out var entry))
                 {
-                    // End with DW_OP_stack_value so LLVM FastISel loads %env first instead of treating trailing DW_OP_deref as indirect.
-                    ulong[] ops = offset == 0
-                        ? [DwOpDerefSize, byteSize, DwOpStackValue]
-                        : [DwOpPlusUconst, offset, DwOpDerefSize, byteSize, DwOpStackValue];
-                    var expr = LLVMDIBuilderCreateExpression(_di, ops, (nuint)ops.Length);
-                    LLVMDIBuilderInsertDbgValueAtEnd(_di, envRef, entry.Var, expr, Location(f.Line, 0, entry.Scope), block);
+                    var variable = LLVMDIBuilderCreateAutoVariable(_di, f.Scope, v.Name, Len(v.Name), f.File, lineKey, diType, 1, 0, 0);
+                    _localVars[key] = entry = (f.Scope, variable);
                 }
+                // End with DW_OP_stack_value so LLVM FastISel loads %env first instead of treating trailing DW_OP_deref as indirect.
+                List<ulong> ops = [.. prefix];
+                if (offset != 0) { ops.Add(DwOpPlusUconst); ops.Add(offset); }
+                ops.Add(DwOpDerefSize);
+                ops.Add(byteSize);
+                ops.Add(DwOpStackValue);
+                var expr = LLVMDIBuilderCreateExpression(_di, [.. ops], (nuint)ops.Count);
+                LLVMDIBuilderInsertDbgValueAtEnd(_di, envRef, entry.Var, expr, Location(f.Line, 0, entry.Scope), block);
+            }
+            if (cur.Parent is not null)
+            {
+                var parentOff = LLVMOffsetOfElement(td, envType, EnvScope.ParentField);
+                if (parentOff != 0) { prefix.Add(DwOpPlusUconst); prefix.Add(parentOff); }
+                prefix.Add(DwOpDerefSize);
+                prefix.Add(_m.Types.PointerSize);
             }
         }
+    }
+
+    private string EnvKey(EnvScope scope, TypeSubstitution subst, HashSet<EnvScope>? visiting = null)
+    {
+        visiting ??= [];
+        var parentKey = scope.Parent is { } parent && visiting.Add(parent) ? EnvKey(parent, subst, visiting) : "none";
+        var vars = string.Join(",", scope.Vars.Select(v =>
+        {
+            var raw = v switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => null };
+            var ty = raw is null ? "?" : Mangler.Type(subst.Apply(raw));
+            var idx = scope.FieldIndex.TryGetValue(v, out var fi) ? fi.ToString() : "?";
+            return $"{v.Name}:{ty}@{idx}";
+        }));
+        var owner = scope.Owner.Symbol is { } sym ? Mangler.Method(sym) : "fn";
+        return $"env:{owner}:{scope.Region.Kind}:{subst.Key}:{scope.ThisField}:{vars}:p({parentKey})";
     }
 
     private LLVMMetadataRef EnvStructPointer(EnvScope scope, TypeSubstitution subst)
     {
         var envType = scope.TypeFor(subst);
-        var key = $"env:{scope.Owner.Symbol?.Name ?? "fn"}:{scope.Region.Kind}:{subst.Key}:{string.Join(",", scope.Vars.Select(v => v.Name))}:{scope.ThisField}";
+        var key = EnvKey(scope, subst);
         if (_envTypes.TryGetValue(key, out var cached)) return cached;
         var td = _m.Types.Target.DataLayout;
         List<LLVMMetadataRef> members =
@@ -573,11 +623,22 @@ public sealed partial class DebugInfo : IDisposable
     private LLVMMetadataRef StructValue(INamedTypeSymbol st)
     {
         var mapped = TypeSubstitution.EraseTupleNames(_m.CoreLib.TryMap(st) ?? st, _m.Compilation);
-        if (_m.TryExistingStructLayout(mapped) is not { } layout) return default;
-        var uid = Mangler.Type(mapped);
-        var key = "struct:" + uid;
-        if (_named.TryGetValue(key, out var cached)) return cached;
+        if (_structTypes.TryGetValue(mapped, out var existing)) return _types[st] = existing;
         var name = st.ToDisplayString();
+        var uid = Mangler.Type(mapped);
+        if (_m.TryExistingStructLayout(mapped) is not { } layout)
+        {
+            if (_finalizing) return default;
+            var placeholder = LLVMDIBuilderCreateReplaceableCompositeType(_di, DwTagStructureType, name, Len(name), _unit, _unitFile, 0, 0, 0, 0, 0, uid, Len(uid));
+            _structTypes[mapped] = _types[st] = placeholder;
+            _deferredStructs.Add((st, mapped, name, uid, placeholder));
+            return placeholder;
+        }
+        return _structTypes[mapped] = _types[st] = BuildStructType(layout, mapped, name, uid);
+    }
+
+    private LLVMMetadataRef BuildStructType(StructLayout layout, INamedTypeSymbol mapped, string name, string uid)
+    {
         var td = _m.Types.Target.DataLayout;
         List<LLVMMetadataRef> members = [];
         foreach (var field in mapped.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst))
@@ -588,7 +649,7 @@ public sealed partial class DebugInfo : IDisposable
             members.Add(Member(_unit, FieldName(field), _m.Types.Target.SizeOf(_m.Types.Storage(field.Type)) * 8,
                 LLVMOffsetOfElement(td, layout.LlvmType, index) * 8, fieldType));
         }
-        return _named[key] = Struct(name, _m.Types.Target.SizeOf(layout.LlvmType) * 8, [.. members], uid);
+        return Struct(name, _m.Types.Target.SizeOf(layout.LlvmType) * 8, [.. members], uid);
     }
 
     /// <summary>Auto-property backing fields are shown under the property's name.</summary>
@@ -612,6 +673,17 @@ public sealed partial class DebugInfo : IDisposable
             _classPointers[mapped] = _types[cls] = canonical;
         }
         _deferredClasses.Clear();
+        for (var i = 0; i < _deferredStructs.Count; i++)
+        {
+            var (st, mapped, name, uid, placeholder) = _deferredStructs[i];
+            var real = _m.TryExistingStructLayout(mapped) is { } layout
+                ? BuildStructType(layout, mapped, name, uid)
+                : Struct(name, 0, [], uid);
+            if (placeholder.Handle != real.Handle)
+                LLVMMetadataReplaceAllUsesWith(placeholder, real);
+            _structTypes[mapped] = _types[st] = real;
+        }
+        _deferredStructs.Clear();
         LLVMDIBuilderFinalize(_di);
     }
 
