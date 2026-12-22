@@ -316,7 +316,7 @@ public sealed partial class FunctionCodeGen
         }
         // MemoryMarshal.AsMemory(ReadOnlyMemory<T>): both are { ptr, length }, so the value as it is.
         if (method is { Name: "AsMemory", IsStatic: true, Parameters.Length: 1 } && owner.Name == "MemoryMarshal"
-            && owner.ContainingNamespace.ToDisplayString() == "System.Runtime.InteropServices" && TypeMapper.IsMemory(method.Parameters[0].Type))
+            && owner.ContainingNamespace.ToDisplayString() == "System.Runtime.InteropServices" && TypeMapper.IsMemory(S(method.Parameters[0].Type)))
         {
             result = EmitValue(inv.Arguments[0].Value);
             return true;
@@ -333,7 +333,7 @@ public sealed partial class FunctionCodeGen
         {
             case ("GetEnumerator", 0):
             {
-                var enumType = T.Value(method.ReturnType);
+                var enumType = T.Value(S(method.ReturnType));
                 var e = _b.InsertValue(LlvmContext.Null(enumType), SpanPointer(span), 0);
                 e = _b.InsertValue(e, SpanLength(span), 1);
                 return _b.InsertValue(e, L.ConstInt(L.I32, -1), 2);

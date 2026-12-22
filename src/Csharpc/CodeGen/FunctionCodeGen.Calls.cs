@@ -69,7 +69,8 @@ public sealed partial class FunctionCodeGen
         if (inv is IlOperation && InFrameworkIl && FrameworkStaticAttributeQuery(inv) is { } staticAttributes) return staticAttributes;
         if (!_memberInfoDispatch && (inv is IlOperation || IsSimpleMemberInfoReceiver(inv.Instance, inv.TargetMethod)) && inv.Instance is { } memberInfoReceiver && inv.TargetMethod is { IsStatic: false, IsVirtual: true } or { IsStatic: false, IsAbstract: true }
             && IsMemberInfoReference(memberInfoReceiver, inv.TargetMethod) && BclValueTypes.TryGetForType(inv.TargetMethod, out var typeOrMemberInfo))
-            return EmitTypeOrMemberInfo(inv.TargetMethod, memberInfoReceiver, inv.Arguments, typeOrMemberInfo, inv, () => EmitInvocation(inv));
+            return EmitTypeOrMemberInfo(inv.TargetMethod, memberInfoReceiver, inv.Arguments, typeOrMemberInfo, inv,
+                cached => EmitInvocation(inv is IlOperation ? new IlInvocationOperation(inv.Syntax, inv.TargetMethod, cached, inv.IsVirtual, inv.Arguments, inv.ConstrainedToType) : inv));
         if (UnsafeAccessorOf(target) is { } unsafeAccessor) return EmitUnsafeAccessor(target, unsafeAccessor, inv);
         if (target.IsStatic && (TryUnsafeMethod(target, inv) ?? TryMemoryMarshalReference(target, inv) ?? TryMarshalLayoutMethod(target, inv)) is { } unsafeResult) return unsafeResult;
         // `T.Create()` on a static abstract/virtual interface member: after substitution T is concrete.
@@ -1203,10 +1204,11 @@ public sealed partial class FunctionCodeGen
     /// A MemberInfo member called through a MemberInfo-typed reference (System.Text.Json reads attributes of a Type or a PropertyInfo
     /// through one): a Type object takes the Type handler of the member, anything else the virtual call.
     /// </summary>
-    private LLVMValueRef EmitTypeOrMemberInfo(IMethodSymbol method, IOperation instance, ImmutableArray<IArgumentOperation> arguments, BclHandler typeHandler, IOperation at, Func<LLVMValueRef> other)
+    private LLVMValueRef EmitTypeOrMemberInfo(IMethodSymbol method, IOperation instance, ImmutableArray<IArgumentOperation> arguments, BclHandler typeHandler, IOperation at, Func<IlValueOperation, LLVMValueRef> other)
     {
         var self = EmitValue(instance);
         NullCheck(self);
+        var cached = new IlValueOperation(instance.Syntax, TypeOf(instance) ?? instance.Type!, () => self, nonNull: true);
         var isType = _b.ICmp(LLVMIntPredicate.EQ, _b.Load(L.Ptr, self), _m.ExternalGlobal("csrt_Type_MT"));
         var hasResult = method.ReturnType.SpecialType != SpecialType.System_Void;
         var storage = hasResult ? NewTemp(T.Value(S(method.ReturnType)), "memberinfo") : default;
@@ -1215,13 +1217,13 @@ public sealed partial class FunctionCodeGen
         var done = NewBlock("memberinfo.done");
         _b.CondBr(isType, typeBlock, otherBlock);
         _b.PositionAtEnd(typeBlock);
-        var typeResult = CallBcl(typeHandler, method, instance, arguments, at);
+        var typeResult = CallBcl(typeHandler, method, cached, arguments, at);
         if (hasResult) _b.Store(typeResult, storage);
         _b.Br(done);
         _b.PositionAtEnd(otherBlock);
         _memberInfoDispatch = true;
         LLVMValueRef otherResult;
-        try { otherResult = other(); }
+        try { otherResult = other(cached); }
         finally { _memberInfoDispatch = false; }
         if (hasResult) _b.Store(otherResult, storage);
         _b.Br(done);
@@ -1255,7 +1257,8 @@ public sealed partial class FunctionCodeGen
         if (!_memberInfoDispatch && p.Instance is { } memberInfoReceiver && p.Property.GetMethod is ({ IsStatic: false, IsVirtual: true } or { IsStatic: false, IsAbstract: true }) and var memberInfoGetter
             && (p is IlOperation || IsSimpleMemberInfoReceiver(memberInfoReceiver, memberInfoGetter))
             && IsMemberInfoReference(memberInfoReceiver, memberInfoGetter) && BclValueTypes.TryGetForType(memberInfoGetter, out var typeOrMemberInfo))
-            return EmitTypeOrMemberInfo(memberInfoGetter, memberInfoReceiver, p.Arguments, typeOrMemberInfo, p, () => EmitPropertyGet(p));
+            return EmitTypeOrMemberInfo(memberInfoGetter, memberInfoReceiver, p.Arguments, typeOrMemberInfo, p,
+                cached => EmitPropertyGet(p is IlOperation ? new IlPropertyReferenceOperation(p.Syntax, p.Property, cached, p.Arguments, p.ConstrainedToType) : p));
         var property = S(p.Property);
         if (TypeMapper.IsNullable(property.ContainingType)) return EmitNullableMember(p);
         if (property.ContainingType.IsAnonymousType) return AnonymousPropertyGet(p);

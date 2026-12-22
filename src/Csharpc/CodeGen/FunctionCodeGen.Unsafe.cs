@@ -36,7 +36,7 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef EmitNone(IOperation op) => ClassifyNone(op) switch
     {
-        NoneKind.Deref or NoneKind.PointerElement => LoadValue(AddressOfNone(op), op.Type!),
+        NoneKind.Deref or NoneKind.PointerElement => LoadValue(AddressOfNone(op), TypeOf(op)!),
         NoneKind.StackAlloc => EmitStackAlloc(op),
         NoneKind.FixedInitializer => EmitFixedInitializer(op.ChildOperations.First()),
         _ => throw CompileError.Unsupported($"construct '{op.Syntax.ToString().ReplaceLineEndings(" ")}' (operation None)", op),
@@ -60,8 +60,8 @@ public sealed partial class FunctionCodeGen
             case NoneKind.PointerElement:
             {
                 var pointer = EmitValue(children[0]);
-                var pointee = ((IPointerTypeSymbol)children[0].Type!).PointedAtType;
-                var index = ToIndex(EmitValue(children[1]), children[1].Type!);
+                var pointee = ((IPointerTypeSymbol)TypeOf(children[0])!).PointedAtType;
+                var index = ToIndex(EmitValue(children[1]), TypeOf(children[1])!);
                 return _b.InBoundsGep(T.Storage(pointee), pointer, [index]);
             }
             default:
@@ -72,7 +72,7 @@ public sealed partial class FunctionCodeGen
     /// <summary>`fixed (T* p = expr)`: arrays/strings pin to their first element (null if null/empty, as in C#).</summary>
     private LLVMValueRef EmitFixedInitializer(IOperation source)
     {
-        var type = source.Type;
+        var type = TypeOf(source);
         if (type is IPointerTypeSymbol) return EmitValue(source); // fixed (int* p = &s.field)
         if (type is IArrayTypeSymbol { Rank: 1 } arrayType)
         {
@@ -107,27 +107,28 @@ public sealed partial class FunctionCodeGen
     /// <summary>`stackalloc T[n]` (optionally with an initializer): a zeroed dynamic alloca; Span&lt;T&gt; targets get {ptr, n}.</summary>
     private LLVMValueRef EmitStackAlloc(IOperation op)
     {
-        var elementType = op.Type switch
+        var opType = TypeOf(op);
+        var elementType = opType switch
         {
             IPointerTypeSymbol p => p.PointedAtType,
             INamedTypeSymbol n when TypeMapper.IsSpan(n) => n.TypeArguments[0],
-            _ => throw CompileError.Unsupported($"stackalloc into '{op.Type}'", op),
+            _ => throw CompileError.Unsupported($"stackalloc into '{opType}'", op),
         };
         var storage = T.Storage(elementType);
         // Children: [count, initializer elements...] — Roslyn synthesizes the count for `stackalloc T[] { ... }`.
         var children = op.ChildOperations.ToList();
         var sizeOp = children[0];
         var elements = children.Skip(1).ToList();
-        var count64 = ToIndex(EmitValue(sizeOp), sizeOp.Type!);
+        var count64 = ToIndex(EmitValue(sizeOp), TypeOf(sizeOp)!);
         var bytes = CheckedByteCount(count64, T.Target.SizeOf(storage));
         var memory = Native.LLVMBuildArrayAlloca(_b.Ref, storage, count64, "stackalloc");
         MemSet(memory, bytes); // .NET zero-initializes stackalloc (no SkipLocalsInit)
         for (var i = 0; i < elements.Count; i++)
         {
             var address = _b.InBoundsGep(storage, memory, [L.ConstInt(L.I64, i)]);
-            StoreValue(ToStorage(Coerce(EmitValue(elements[i]), elements[i].Type, elementType), elementType), address);
+            StoreValue(ToStorage(Coerce(EmitValue(elements[i]), TypeOf(elements[i]), elementType), elementType), address);
         }
-        if (op.Type is IPointerTypeSymbol) return memory;
+        if (opType is IPointerTypeSymbol) return memory;
         return MakeSpan(memory, _b.Cast(LLVMOpcode.Trunc, count64, L.I32));
     }
 
