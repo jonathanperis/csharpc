@@ -7,12 +7,14 @@ const rawPath = Astro.url.pathname;
 const rel = (base && rawPath.startsWith(base) ? rawPath.slice(base.length) : rawPath) || '/';
 
 const isHome = rel === '/';
+const isQuickStart = rel === '/docs/getting-started' || rel.startsWith('/docs/getting-started/');
 const isCli = rel === '/docs/cli-reference' || rel.startsWith('/docs/cli-reference/');
 const isBench = rel === '/docs/benchmarks' || rel.startsWith('/docs/benchmarks/');
-const isDocs = (rel === '/docs' || rel.startsWith('/docs/')) && !isCli && !isBench;
+const isDocs = (rel === '/docs' || rel.startsWith('/docs/')) && !isQuickStart && !isCli && !isBench;
 
 const links = [
   { label: 'Docs', url: href('/docs/'), active: isDocs },
+  { label: 'Quick Start', url: href('/docs/getting-started/'), active: isQuickStart },
   { label: 'CLI', url: href('/docs/cli-reference/'), active: isCli },
   { label: 'Benchmarks', url: href('/docs/benchmarks/'), active: isBench },
 ];
@@ -31,6 +33,7 @@ const links = [
           {l.label}
         </a>
       ))}
+      <span class="nav-sep" aria-hidden="true"></span>
       <a
         class="nav-ext"
         href="https://github.com/jonathanperis/csharpc"

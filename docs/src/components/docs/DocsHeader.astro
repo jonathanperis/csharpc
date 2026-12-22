@@ -1,0 +1,150 @@
+---
+import BrandMark from '../BrandMark.astro';
+
+interface Props {
+  base: string;
+  totalDocs: number;
+  activeId?: string;
+}
+
+const { base, totalDocs, activeId } = Astro.props;
+
+const quickLinks = [
+  { id: 'getting-started', label: 'Quick Start', href: `${base}/docs/getting-started/` },
+  { id: 'cli-reference', label: 'CLI', href: `${base}/docs/cli-reference/` },
+  { id: 'benchmarks', label: 'Benchmarks', href: `${base}/docs/benchmarks/` },
+];
+---
+
+<header class="docs-header">
+  <div class="docs-header-inner">
+    <div class="docs-header-left">
+      <button
+        type="button"
+        class="menu-toggle"
+        id="menuToggle"
+        aria-label="Open navigation menu"
+        aria-controls="sidebar"
+        aria-expanded="false"
+      >
+        <span></span>
+        <span></span>
+        <span></span>
+      </button>
+
+      <a class="docs-brand" href={`${base}/`}>
+        <BrandMark size={22} class="docs-brand-mark" />
+        <span>csharpc</span>
+      </a>
+      <span class="docs-header-sep" aria-hidden="true">/</span>
+      <a
+        class:list={['docs-header-section', { active: activeId === 'index' }]}
+        href={`${base}/docs/`}
+        aria-current={activeId === 'index' ? 'page' : undefined}
+      >
+        Docs
+      </a>
+    </div>
+
+    <button
+      type="button"
+      class="docs-search-btn"
+      data-open-search
+      aria-label="Search documentation"
+      title={`Search ${totalDocs} documentation pages (⌘K)`}
+    >
+      <span class="docs-search-btn-main">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="11" cy="11" r="8"></circle>
+          <path d="m21 21-4.3-4.3"></path>
+        </svg>
+        <span class="docs-search-label">Search documentation…</span>
+      </span>
+      <kbd class="docs-search-kbd">⌘K</kbd>
+    </button>
+
+    <div class="docs-header-right">
+      <nav class="docs-header-nav" aria-label="Documentation shortcuts">
+        {quickLinks.map((link) => (
+          <a
+            class:list={['docs-header-link', { active: activeId === link.id }]}
+            href={link.href}
+            aria-current={activeId === link.id ? 'page' : undefined}
+          >
+            {link.label}
+          </a>
+        ))}
+        <a
+          class="docs-header-link docs-header-ext"
+          href="https://github.com/jonathanperis/csharpc"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          GitHub
+          <svg
+            class="ext-arrow"
+            width="11"
+            height="11"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M7 17 17 7M7 7h10v10"></path>
+          </svg>
+        </a>
+      </nav>
+
+      <button
+        type="button"
+        class="theme-toggle--docs"
+        data-theme-toggle
+        aria-pressed="false"
+        aria-label="Switch to light theme"
+      >
+        <svg
+          class="theme-icon theme-icon--sun"
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <svg
+          class="theme-icon theme-icon--moon"
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>

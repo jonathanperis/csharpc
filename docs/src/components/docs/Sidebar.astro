@@ -12,70 +12,16 @@ const { groups, activeId, base } = Astro.props;
 ---
 
 <aside class="sidebar" id="sidebar" aria-label="Documentation navigation">
-  <div class="sidebar-header">
-    <div class="sidebar-brand-row">
-      <a class="repo-title" href={`${base}/docs/`}>
-        <BrandMark size={20} class="repo-mark" />
-        <span>csharpc</span>
-      </a>
-      <div class="sidebar-brand-actions">
-        <button
-          type="button"
-          class="theme-toggle--sidebar"
-          data-theme-toggle
-          aria-pressed="false"
-          aria-label="Switch to light theme"
-        >
-          <svg
-            class="theme-icon theme-icon--sun"
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="4"></circle>
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
-          </svg>
-          <svg
-            class="theme-icon theme-icon--moon"
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
-          </svg>
-        </button>
-        <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation menu">
-          ×
-        </button>
-      </div>
-    </div>
-
-    <button
-      type="button"
-      class="palette-trigger"
-      data-open-search
-      aria-label="Search documentation"
-    >
-      <span class="palette-trigger-main">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="8"></circle>
-          <path d="m21 21-4.3-4.3"></path>
-        </svg>
-        <span>Search</span>
-      </span>
-      <kbd>⌘K</kbd>
+  <div class="sidebar-drawer-head">
+    <a class="docs-brand" href={`${base}/docs/`}>
+      <BrandMark size={20} class="docs-brand-mark" />
+      <span>csharpc</span>
+      <span class="sidebar-drawer-section">Docs</span>
+    </a>
+    <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation menu">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M18 6 6 18M6 6l12 12"></path>
+      </svg>
     </button>
   </div>
 
@@ -116,9 +62,9 @@ const { groups, activeId, base } = Astro.props;
     })}
   </nav>
 
-  <div class="sidebar-footer">
+  <div class="sidebar-drawer-foot">
     <a href={`${base}/`}>Home</a>
-    <a href={`${base}/#benchmarks`}>Benchmarks</a>
+    <a href={`${base}/docs/benchmarks/`}>Benchmarks</a>
     <a href={`${base}/codebase/`}>Codebase</a>
     <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">
       GitHub
@@ -133,10 +79,10 @@ const { groups, activeId, base } = Astro.props;
   const sidebarClose = document.getElementById('sidebarClose');
   const overlay = document.getElementById('overlay');
   const mainWrap = document.getElementById('docMainWrap');
-  const mobileMq = window.matchMedia('(max-width: 768px)');
+  const mobileMq = window.matchMedia('(max-width: 960px)');
   const drawerBackground = [
     document.querySelector('.skip-link'),
-    document.querySelector('.mobile-header'),
+    document.querySelector('.docs-header'),
     mainWrap,
     document.querySelector('.toc-rail'),
   ].filter((el): el is HTMLElement => el instanceof HTMLElement);

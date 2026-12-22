@@ -28,11 +28,14 @@ const startLinks = [
   },
 ];
 
-const footerLinks = [
+const exploreLinks = [
   { label: 'Capabilities & Platforms', href: `${base}/docs/capabilities/` },
-  { label: 'Security', href: `${base}/docs/17-security/` },
-  { label: 'Benchmarks', href: `${base}/docs/benchmarks/` },
-  { label: 'Compatibility', href: `${base}/docs/18-compatibility/` },
+  { label: 'Security & Hardening', href: `${base}/docs/17-security/` },
+  { label: 'Benchmarks & Tuning', href: `${base}/docs/benchmarks/` },
+  { label: 'Compatibility & Parity', href: `${base}/docs/18-compatibility/` },
+  { label: 'Testing & Reproducible Builds', href: `${base}/docs/05-testing/` },
+  { label: 'Architecture', href: `${base}/docs/02-architecture/` },
+  { label: 'Runtime (csrt)', href: `${base}/docs/04-runtime/` },
   { label: 'Codebase Map', href: `${base}/codebase/` },
 ];
 ---
@@ -48,7 +51,7 @@ const footerLinks = [
 
   <div class="code-frame hub-code" data-lang="bash">
     <div class="code-frame-bar">
-      <span class="code-lang">BASH</span>
+      <span class="code-lang">bash</span>
       <button type="button" class="code-copy" data-copy-code aria-label="Copy bash block">Copy</button>
     </div>
     <pre><code><span class="hub-tok-comment"># Install csharpc</span>
@@ -74,12 +77,15 @@ csharpc App.csproj -c Release -o app</code></pre>
     </div>
   </section>
 
-  <nav class="hub-links" aria-label="More documentation">
-    {footerLinks.map((link, idx) => (
-      <>
-        {idx > 0 && <span class="hub-links-sep" aria-hidden="true">·</span>}
-        <a href={link.href}>{link.label}</a>
-      </>
-    ))}
-  </nav>
+  <section class="hub-explore" aria-labelledby="hub-explore-heading">
+    <h2 id="hub-explore-heading">Explore further</h2>
+    <div class="hub-explore-grid">
+      {exploreLinks.map((link) => (
+        <a class="hub-explore-item" href={link.href}>
+          <span>{link.label}</span>
+          <span class="hub-cell-arrow" aria-hidden="true">→</span>
+        </a>
+      ))}
+    </div>
+  </section>
 </section>
