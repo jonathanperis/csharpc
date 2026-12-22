@@ -187,7 +187,6 @@ public sealed partial class ModuleCodeGen
         {
             if (genericArguments.Count == 0 || TypeSubstitution.IsOpen(type)) continue;
             if (_genericMethodDefSeen.Add(method)) _genericMethodDefinitions.Add(method);
-            _targetedGenericMethodDefs.Add(method);
             TryAddTargetedGenericMethod(method, [.. genericArguments]);
             if (method.IsAbstract || !SatisfiesConstraints(method.TypeParameters, [.. genericArguments])) continue;
             try { GetFunction(method.Construct([.. genericArguments])); }

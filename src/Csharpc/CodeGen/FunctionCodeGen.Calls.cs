@@ -615,9 +615,6 @@ public sealed partial class FunctionCodeGen
             DirectCall(ctor, [obj]);
             return obj;
         }
-        // `new object()`: LazyInitializer.EnsureInitialized(ref object) and locks created on demand.
-        if (type.SpecialType == SpecialType.System_Object)
-            return Allocate(_m.ExternalGlobal("csrt_Object_MT"), L.ConstInt(L.I64, (long)T.PointerSize));
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct } structType && _m.IsUserType(structType)
             && structType.InstanceConstructors.FirstOrDefault(c => c.Parameters.IsEmpty && c.DeclaredAccessibility == Accessibility.Public && !c.IsImplicitlyDeclared) is { } structCtor
             && _m.IsUserMethod(structCtor))

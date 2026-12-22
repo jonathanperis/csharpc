@@ -273,7 +273,6 @@ public sealed partial class ModuleCodeGen
     /// Per-element-type array method table: { csrt_Array_MT, "System.Int32[]", 0, 0, [Object virtuals] }.
     /// Arrays get it right after allocation so GetType() and ToString() report the element type.
     /// </summary>
-    /// <summary>Element type of every element-typed array MT, for interface registration at startup.</summary>
 
     public LLVMValueRef ArrayMethodTable(ITypeSymbol elementType)
     {

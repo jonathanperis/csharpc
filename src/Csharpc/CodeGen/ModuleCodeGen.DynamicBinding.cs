@@ -279,7 +279,6 @@ public sealed partial class ModuleCodeGen
     {
         for (var t = type is IArrayTypeSymbol ? Compilation.GetSpecialType(SpecialType.System_Array) : type as INamedTypeSymbol; t is not null; t = t.BaseType)
             foreach (var m in t.GetMembers(name)) yield return m;
-        if (type.IsValueType || type is IArrayTypeSymbol) yield break;
     }
 
     private IEnumerable<ISymbol> AllMembers(ITypeSymbol type)
