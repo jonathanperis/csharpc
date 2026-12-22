@@ -96,6 +96,7 @@ local.Value = "poster";
 g2.SetResult();
 queueCtx.Drain();
 t2.Wait();
+Console.WriteLine($"after await suppressed local={local.Value ?? "null"}");
 
 var g3 = new TaskCompletionSource();
 local.Value = "oncomp-cap";

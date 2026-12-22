@@ -14,6 +14,7 @@ after complete: ctx=null local=completer res=55
 await normal: local=normal-cap
 after await normal ctx=True
 await suppressed: local=poster
+after await suppressed local=poster
 OnCompleted normal: local=oncomp-cap
 OnCompleted suppressed: local=poster2
 DestroyStructure(0, runtime null): ArgumentNullException: Value cannot be null. (Parameter 'ptr')

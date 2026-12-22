@@ -160,7 +160,9 @@ namespace CsharpcCoreLib
 
         private void Resume()
         {
-            IntPtr savedFlow = _restoreFlow ? FlowGet() : IntPtr.Zero;
+            // A source coroutine writes its entry callerFlow back on return, so suppressed _frame resumes still save/restore savedFlow.
+            bool restoreSavedFlow = _restoreFlow || _action == null;
+            IntPtr savedFlow = restoreSavedFlow ? FlowGet() : IntPtr.Zero;
             SynchronizationContext savedContext = SynchronizationContext.Current;
             if (_restoreFlow) FlowSet(_flow);
             try
@@ -170,7 +172,7 @@ namespace CsharpcCoreLib
             }
             finally
             {
-                if (_restoreFlow) FlowSet(savedFlow);
+                if (restoreSavedFlow) FlowSet(savedFlow);
                 if (SynchronizationContext.Current != savedContext)
                     SynchronizationContext.SetSynchronizationContext(savedContext);
             }
