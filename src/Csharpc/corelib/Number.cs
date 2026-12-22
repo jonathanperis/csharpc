@@ -7,9 +7,6 @@ namespace CsharpcCoreLib
 {
     internal static partial class Number
     {
-        private static ReadOnlySpan<byte> DigitPairs =>
-            "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"u8;
-
         internal static int CountDigits(ulong value)
         {
             int digits = 1;
@@ -19,31 +16,6 @@ namespace CsharpcCoreLib
             if (value >= 1000) digits++;
             return digits;
         }
-
-        /// <summary>Writes `value` into the end of `dst` (exactly CountDigits(value) chars).</summary>
-        internal static void WriteDigits(Span<char> dst, ulong value)
-        {
-            int at = dst.Length;
-            ReadOnlySpan<byte> pairs = DigitPairs;
-            while (value >= 100)
-            {
-                ulong q = value / 100;
-                int r = (int)(value - q * 100) * 2;
-                dst[--at] = (char)pairs[r + 1];
-                dst[--at] = (char)pairs[r];
-                value = q;
-            }
-            if (value >= 10)
-            {
-                int r = (int)value * 2;
-                dst[--at] = (char)pairs[r + 1];
-                dst[--at] = (char)pairs[r];
-            }
-            else dst[--at] = (char)('0' + (int)value);
-        }
-
-
-
 
         internal static string UInt64ToDecStr(ulong value) => UpstreamNumber.UInt64ToDecStr(null, value);
 

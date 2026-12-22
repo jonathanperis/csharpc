@@ -9,63 +9,6 @@ using System.Text;
 
 namespace CsharpcCoreLib
 {
-    internal static class HashHelpers
-    {
-        private static int[] s_primes;
-
-        private static int[] Primes
-        {
-            get
-            {
-                if (s_primes == null)
-                    s_primes = new int[]
-                    {
-                        3, 7, 11, 17, 23, 29, 37, 47, 59, 71, 89, 107, 131, 163, 197, 239, 293, 353, 431, 521, 631, 761, 919,
-                        1103, 1327, 1597, 1931, 2333, 2801, 3371, 4049, 4861, 5839, 7013, 8419, 10103, 12143, 14591,
-                        17519, 21023, 25229, 30293, 36353, 43627, 52361, 62851, 75431, 90523, 108631, 130363, 156437,
-                        187751, 225307, 270371, 324449, 389357, 467237, 560689, 672827, 807403, 968897, 1162687, 1395263,
-                        1674319, 2009191, 2411033, 2893249, 3471899, 4166287, 4999559, 5999471, 7199369,
-                    };
-                return s_primes;
-            }
-        }
-
-        private static bool IsPrime(int candidate)
-        {
-            if ((candidate & 1) != 0)
-            {
-                int limit = (int)Math.Sqrt(candidate);
-                for (int divisor = 3; divisor <= limit; divisor += 2)
-                    if ((candidate % divisor) == 0) return false;
-                return true;
-            }
-            return candidate == 2;
-        }
-
-        public static int GetPrime(int min)
-        {
-            int[] primes = Primes;
-            for (int i = 0; i < primes.Length; i++)
-                if (primes[i] >= min) return primes[i];
-            for (int i = (min | 1); i < int.MaxValue; i += 2)
-                if (IsPrime(i) && ((i - 1) % 101 != 0)) return i;
-            return min;
-        }
-
-        /// <summary>.NET's FastMod: value % divisor via 64-bit multiply-high (no hardware divide).</summary>
-        public static ulong GetFastModMultiplier(uint divisor) => ulong.MaxValue / divisor + 1;
-
-        public static uint FastMod(uint value, uint divisor, ulong multiplier) =>
-            (uint)(((((multiplier * value) >> 32) + 1) * divisor) >> 32);
-
-        public static int ExpandPrime(int oldSize)
-        {
-            int newSize = 2 * oldSize;
-            if ((uint)newSize > 0x7FFFFFC3u && 0x7FFFFFC3 > oldSize) return 0x7FFFFFC3;
-            return GetPrime(newSize);
-        }
-    }
-
     [Shadows("System.Collections.Generic.KeyValuePair`2")]
     public struct KeyValuePairImpl<TKey, TValue>
     {
@@ -198,8 +141,5 @@ namespace CsharpcCoreLib
             if ((uint)index > (uint)array.Length) throw new ArgumentOutOfRangeException("index", "Non-negative number required.");
             if (array.Length - index < count) throw new ArgumentException("Destination array is not long enough to copy all the items in the collection. Check array index and length.");
         }
-
-        internal static ArgumentException IncompatibleArrayType() =>
-            new ArgumentException("Target array type is not compatible with the type of items in the collection.");
     }
 }
