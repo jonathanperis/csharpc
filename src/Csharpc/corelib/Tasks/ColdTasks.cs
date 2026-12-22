@@ -6,6 +6,7 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,7 +22,7 @@ namespace CsharpcCoreLib
             internal CancellationTokenRegistration Registration;
         }
 
-        private static readonly Dictionary<Task, Pending> s_pending = new Dictionary<Task, Pending>();
+        private static readonly ConditionalWeakTable<Task, Pending> s_pending = new ConditionalWeakTable<Task, Pending>();
 
         [DllImport("__Internal", EntryPoint = "csrt_task_mark_created")]
         private static extern void MarkCreated(IntPtr task);
@@ -82,7 +83,7 @@ namespace CsharpcCoreLib
             var tcs = new TaskCompletionSource(state);
             TaskSupport.AttachToParent(tcs.Task, options);
             TaskState.SetOptions(tcs.Task, options);
-            return Register(tcs.Task, scheduler => TaskSupport.Work(body, tcs, token, options, scheduler), () => tcs.TrySetCanceled(), token);
+            return Register(tcs.Task, scheduler => TaskSupport.Work(body, tcs, token, options, scheduler), () => tcs.TrySetCanceled(token), token);
         }
 
         public static Task<TResult> CreateFunc<TResult>(Func<TResult> function, CancellationToken token, TaskCreationOptions options)
@@ -103,7 +104,7 @@ namespace CsharpcCoreLib
             var tcs = new TaskCompletionSource<TResult>(state);
             TaskSupport.AttachToParent(tcs.Task, options);
             TaskState.SetOptions(tcs.Task, options);
-            Register(tcs.Task, scheduler => TaskSupport.Work(body, tcs, token, options, scheduler), () => tcs.TrySetCanceled(), token);
+            Register(tcs.Task, scheduler => TaskSupport.Work(body, tcs, token, options, scheduler), () => tcs.TrySetCanceled(token), token);
             return tcs.Task;
         }
 
@@ -116,7 +117,7 @@ namespace CsharpcCoreLib
             }
             MarkCreated(CoreIntrinsics.ObjectToPointer(task));
             var pending = new Pending { Work = work, Cancel = cancel };
-            lock (s_pending) s_pending[task] = pending;
+            lock (s_pending) s_pending.Add(task, pending);
             // Canceled before it starts: the task is canceled (and can no longer be started).
             if (token.CanBeCanceled)
                 pending.Registration = token.Register(() =>
@@ -168,10 +169,8 @@ namespace CsharpcCoreLib
                 "RunSynchronously may not be called on a task not bound to a delegate, such as the task returned from an asynchronous method.",
                 "RunSynchronously may not be called on a continuation task.");
             var impl = (TaskSchedulerImpl)(object)scheduler;
-            if (CoreIntrinsics.EventSourcesOn()) UpstreamTaskEventSources.Tpl(); // (#455: running a task reads TplEventSource.Log)
-            TaskSupport.MarkQueued(task);
-            // .NET runs it inline when the scheduler lets it (the default one does); its exception stays in the task.
-            pending.Work(impl)();
+            // .NET runs inline when the scheduler allows it (the default one does), else queues to it.
+            impl.RunInline(task, pending.Work(impl));
             // Like .NET's InternalRunSynchronously, it returns only once the task has completed: with
             // attached children, after them (PLINQ disposes its merge barriers right after its root task's
             // RunSynchronously).

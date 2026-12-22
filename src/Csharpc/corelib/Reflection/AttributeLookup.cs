@@ -153,6 +153,9 @@ namespace CsharpcCoreLib
         public static bool IsDefined(ParameterInfo element, Type attributeType, bool inherit)
         {
             Check(element, attributeType);
+            if (element.Member == null) throw new ArgumentException("The ParameterInfo object is not valid.", "element");
+            if (inherit && element.Member is MethodInfo method && method.IsVirtual && (method.Attributes & MethodAttributes.NewSlot) == 0)
+                throw new NotSupportedException("Inherited custom attributes of an overriding method's parameters are not supported by csharpc yet.");
             return element.IsDefined(attributeType, inherit);
         }
     }

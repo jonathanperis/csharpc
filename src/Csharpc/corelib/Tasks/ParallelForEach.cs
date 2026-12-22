@@ -42,27 +42,28 @@ namespace CsharpcCoreLib
             if (parallelOptions == null) throw new ArgumentNullException("parallelOptions");
             CancellationToken token = parallelOptions.CancellationToken;
             token.ThrowIfCancellationRequested();
-            int degree = parallelOptions.MaxDegreeOfParallelism == -1 ? Math.Max(1, Environment.ProcessorCount) : parallelOptions.MaxDegreeOfParallelism;
-            Run(Partitioner.Create(source).GetDynamicPartitions(), body, degree, token);
+            TaskScheduler scheduler = parallelOptions.TaskScheduler;
+            int degree = ParallelForSupport.CapDegree(parallelOptions.MaxDegreeOfParallelism == -1 ? Math.Max(1, Environment.ProcessorCount) : parallelOptions.MaxDegreeOfParallelism, scheduler);
+            Run(Partitioner.Create(source).GetDynamicPartitions(), body, degree, token, scheduler);
             token.ThrowIfCancellationRequested();
             return ParallelForSupport.Completed();
         }
 
         private static void Run<T>(IEnumerable<T> partitions, Action<T> body) =>
-            Run(partitions, body, Math.Max(1, Environment.ProcessorCount), CancellationToken.None);
+            Run(partitions, body, Math.Max(1, Environment.ProcessorCount), CancellationToken.None, TaskScheduler.Default);
 
-        private static void Run<T>(IEnumerable<T> partitions, Action<T> body, int degree, CancellationToken token)
+        private static void Run<T>(IEnumerable<T> partitions, Action<T> body, int degree, CancellationToken token, TaskScheduler scheduler)
         {
             var exceptions = new ConcurrentQueue<Exception>();
             int stop = 0;
-            var workers = new Task[degree];
+            var workers = new Task[ParallelForSupport.CapDegree(degree, scheduler)];
             for (int w = 0; w < workers.Length; w++)
             {
-                workers[w] = Task.Run(() =>
+                workers[w] = ParallelForSupport.StartWorker(() =>
                 {
                     IEnumerator<T> partition;
                     try { partition = partitions.GetEnumerator(); }
-                    catch (Exception e) { exceptions.Enqueue(e); Volatile.Write(ref stop, 1); return; }
+                    catch (Exception e) { if (!ParallelForSupport.IsMatchingCancellation(e, token)) exceptions.Enqueue(e); Volatile.Write(ref stop, 1); return; }
                     using (partition)
                     {
                         while (Volatile.Read(ref stop) == 0 && !token.IsCancellationRequested)
@@ -74,12 +75,12 @@ namespace CsharpcCoreLib
                             }
                             catch (Exception e)
                             {
-                                exceptions.Enqueue(e);
+                                if (!ParallelForSupport.IsMatchingCancellation(e, token)) exceptions.Enqueue(e);
                                 Volatile.Write(ref stop, 1);
                             }
                         }
                     }
-                });
+                }, scheduler);
             }
             foreach (Task worker in workers) worker.Wait(); // the workers catch everything: none faults
             if (!exceptions.IsEmpty) throw new AggregateException(exceptions);

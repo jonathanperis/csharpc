@@ -104,7 +104,11 @@ namespace CsharpcCoreLib
                 if (_processingCount == 0)
                 {
                     _processingCount = -1;
-                    if (!StartWorker(exclusive: true)) _processingCount = 0;
+                    if (!StartWorker(exclusive: true))
+                    {
+                        _processingCount = 0;
+                        CompleteIfDone();
+                    }
                 }
                 return;
             }

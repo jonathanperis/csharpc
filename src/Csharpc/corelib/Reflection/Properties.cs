@@ -53,15 +53,16 @@ namespace CsharpcCoreLib
     internal sealed unsafe class RuntimePropertyInfoImpl : PropertyInfo
     {
         internal readonly byte* _record;
+        private readonly Type _reflected;
         private string _name;
 
-        internal RuntimePropertyInfoImpl(byte* record) { _record = record; }
+        internal RuntimePropertyInfoImpl(byte* record, Type reflected = null) { _record = record; _reflected = reflected; }
 
         public override bool IsCollectible => false;
 
         private MethodInfo _getter, _setter;
 
-        private MethodInfo Accessor(byte* record) => record == null ? null : (MethodInfo)ReflectionRuntime.Member(record, false);
+        private MethodInfo Accessor(byte* record) => record == null ? null : (MethodInfo)ReflectionRuntime.Member(record, false, _reflected);
         // Kept once found: Member hands out one MethodInfo per method (== holds), but under a lock and a dictionary lookup, which
         // every GetValue paid (TraceLogging's Write<T> reads each payload property through GetValue, #454).
         private MethodInfo Getter => _getter ??= Accessor(ReflectionRecords.PropertyGetter(_record));
@@ -70,7 +71,7 @@ namespace CsharpcCoreLib
         public override string Name => _name ??= Utf8.FromNative(ReflectionRecords.PropertyName(_record));
         public override Type PropertyType => ReflectionRuntime.SignatureType(ReflectionRecords.PropertyType(_record), (ReflectionRecords.PropertyFlags(_record) & 4) != 0); // CSRT_PROPERTY_BYREF
         public override Type DeclaringType => (Getter ?? Setter).DeclaringType;
-        public override Type ReflectedType => DeclaringType;
+        public override Type ReflectedType => _reflected ?? DeclaringType;
         public override PropertyAttributes Attributes => PropertyAttributes.None;
         public override Type[] GetRequiredCustomModifiers() =>
             (ReflectionRecords.PropertyFlags(_record) & 8) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0]; // CSRT_PROPERTY_MODREQ_IN
@@ -145,11 +146,23 @@ namespace CsharpcCoreLib
     {
         private static readonly object s_lock = new object();
         private static Dictionary<nint, PropertyInfo> s_properties;
+        private static Dictionary<(nint, Type), PropertyInfo> s_reflectedProperties;
 
-        private static PropertyInfo Property(byte* record)
+        private static PropertyInfo Property(byte* record, Type reflected)
         {
+            byte* accessor = ReflectionRecords.PropertyGetter(record);
+            if (accessor == null) accessor = ReflectionRecords.PropertySetter(record);
+            bool inherited = reflected != null && ReflectionRecords.MethodDeclaring(accessor) != CoreIntrinsics.csrt_type_handle(reflected);
             lock (s_lock)
             {
+                if (inherited)
+                {
+                    s_reflectedProperties ??= new Dictionary<(nint, Type), PropertyInfo>();
+                    var rkey = ((nint)record, reflected);
+                    if (!s_reflectedProperties.TryGetValue(rkey, out var inheritedProperty))
+                        s_reflectedProperties[rkey] = inheritedProperty = new RuntimePropertyInfoImpl(record, reflected);
+                    return inheritedProperty;
+                }
                 s_properties ??= new Dictionary<nint, PropertyInfo>();
                 if (!s_properties.TryGetValue((nint)record, out var property))
                     s_properties[(nint)record] = property = new RuntimePropertyInfoImpl(record);
@@ -188,7 +201,7 @@ namespace CsharpcCoreLib
                     if (accessor == null) accessor = ReflectionRecords.PropertySetter(record);
                     if (ReflectionRecords.MethodDeclaring(accessor) != self) continue;
                 }
-                list.Add(Property(record));
+                list.Add(Property(record, type));
             }
             return list.ToArray();
         }

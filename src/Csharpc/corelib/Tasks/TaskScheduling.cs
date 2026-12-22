@@ -10,6 +10,7 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -22,8 +23,11 @@ namespace CsharpcCoreLib
         private static int s_taskSchedulerIdCounter;
         private volatile int m_taskSchedulerId;
 
+        private sealed class PendingWork { internal object Work; }
+
         // Tasks queued to this (custom) scheduler, with their work item (Action or TaskWork) until it runs.
-        private readonly List<KeyValuePair<Task, object>> _pending = new List<KeyValuePair<Task, object>>();
+        // ConditionalWeakTable keeps O(1) lookup and lets completed tasks be collected without leaking.
+        private readonly ConditionalWeakTable<Task, PendingWork> _pending = new ConditionalWeakTable<Task, PendingWork>();
 
         protected TaskSchedulerImpl() { }
 
@@ -68,14 +72,12 @@ namespace CsharpcCoreLib
             bool known = false;
             lock (_pending)
             {
-                for (int i = 0; i < _pending.Count; i++)
-                    if (ReferenceEquals(_pending[i].Key, task))
-                    {
-                        known = true;
-                        work = _pending[i].Value;
-                        if (work != null) _pending[i] = new KeyValuePair<Task, object>(task, null);
-                        break;
-                    }
+                if (_pending.TryGetValue(task, out PendingWork entry))
+                {
+                    known = true;
+                    work = entry.Work;
+                    if (work != null) entry.Work = null;
+                }
             }
             if (!known) throw new InvalidOperationException("ExecuteTask may not be called for a task which was previously queued to a different TaskScheduler.");
             if (work == null) return false; // ran already (the entry stays: the task was queued here)
@@ -98,15 +100,17 @@ namespace CsharpcCoreLib
                 else ThreadPoolImpl.QueueActionFlow((Action)work);
                 return;
             }
-            lock (_pending) _pending.Add(new KeyValuePair<Task, object>(task, work));
+            lock (_pending)
+            {
+                _pending.Remove(task);
+                _pending.Add(task, new PendingWork { Work = work });
+            }
             // .NET (Task.ScheduleAndStart): a scheduler that refuses the task makes Start/StartNew throw a
             // TaskSchedulerException wrapping its exception.
             try { QueueTask(task); }
             catch (Exception e)
             {
-                lock (_pending)
-                    for (int i = 0; i < _pending.Count; i++)
-                        if (ReferenceEquals(_pending[i].Key, task)) { _pending.RemoveAt(i); break; }
+                lock (_pending) _pending.Remove(task);
                 throw new TaskSchedulerException(e);
             }
         }
@@ -128,16 +132,18 @@ namespace CsharpcCoreLib
                 else ((Action)work)();
                 return;
             }
-            lock (_pending) _pending.Add(new KeyValuePair<Task, object>(task, work));
+            lock (_pending)
+            {
+                _pending.Remove(task);
+                _pending.Add(task, new PendingWork { Work = work });
+            }
             try
             {
                 if (!TryExecuteTaskInline(task, false)) QueueTask(task);
             }
             catch (Exception e)
             {
-                lock (_pending)
-                    for (int i = 0; i < _pending.Count; i++)
-                        if (ReferenceEquals(_pending[i].Key, task)) { _pending.RemoveAt(i); break; }
+                lock (_pending) _pending.Remove(task);
                 throw new TaskSchedulerException(e);
             }
         }
@@ -263,7 +269,7 @@ namespace CsharpcCoreLib
             Work(() => { body(); return 0; }, (exceptions, canceled, _) =>
             {
                 if (exceptions != null) tcs.TrySetException(exceptions);
-                else if (canceled) tcs.TrySetCanceled();
+                else if (canceled) tcs.TrySetCanceled(token);
                 else tcs.TrySetResult();
             }, tcs.Task, token, options, scheduler);
 
@@ -271,7 +277,7 @@ namespace CsharpcCoreLib
             Work(body, (exceptions, canceled, result) =>
             {
                 if (exceptions != null) tcs.TrySetException(exceptions);
-                else if (canceled) tcs.TrySetCanceled();
+                else if (canceled) tcs.TrySetCanceled(token);
                 else tcs.TrySetResult(result);
             }, tcs.Task, token, options, scheduler);
 
@@ -300,7 +306,7 @@ namespace CsharpcCoreLib
                         result = body();
                     }
                 }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { canceled = true; }
+                catch (OperationCanceledException oce) when (token.IsCancellationRequested && oce.CancellationToken == token) { canceled = true; }
                 catch (Exception e) { error = e; }
                 finally
                 {
@@ -594,7 +600,7 @@ namespace CsharpcCoreLib
                     RunBody();
                 }
             }
-            catch (OperationCanceledException) when (_token.IsCancellationRequested) { canceled = true; }
+            catch (OperationCanceledException oce) when (_token.IsCancellationRequested && oce.CancellationToken == _token) { canceled = true; }
             catch (Exception e) { error = e; }
             finally
             {
@@ -613,14 +619,14 @@ namespace CsharpcCoreLib
         protected VoidTaskWork(Task task, Task antecedent, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
             : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) { }
 
-        internal sealed override void Cancel() => CoreIntrinsics.ReinterpretAs<TaskCompletionSource>(_task).TrySetCanceled();
+        internal sealed override void Cancel() => CoreIntrinsics.ReinterpretAs<TaskCompletionSource>(_task).TrySetCanceled(_token);
 
         protected sealed override void Complete(Exception exception, List<Exception> exceptions, bool canceled)
         {
             var tcs = CoreIntrinsics.ReinterpretAs<TaskCompletionSource>(_task);
             if (exceptions != null) tcs.TrySetException(exceptions);
             else if (exception != null) tcs.TrySetException(exception);
-            else if (canceled) tcs.TrySetCanceled();
+            else if (canceled) tcs.TrySetCanceled(_token);
             else tcs.TrySetResult();
         }
     }
@@ -632,14 +638,14 @@ namespace CsharpcCoreLib
         protected ResultTaskWork(Task task, Task antecedent, CancellationToken token, TaskCreationOptions creationOptions, TaskContinuationOptions continuationOptions, TaskSchedulerImpl scheduler)
             : base(task, antecedent, token, creationOptions, continuationOptions, scheduler) { }
 
-        internal sealed override void Cancel() => CoreIntrinsics.ReinterpretAs<TaskCompletionSource<TResult>>(_task).TrySetCanceled();
+        internal sealed override void Cancel() => CoreIntrinsics.ReinterpretAs<TaskCompletionSource<TResult>>(_task).TrySetCanceled(_token);
 
         protected sealed override void Complete(Exception exception, List<Exception> exceptions, bool canceled)
         {
             var tcs = CoreIntrinsics.ReinterpretAs<TaskCompletionSource<TResult>>(_task);
             if (exceptions != null) tcs.TrySetException(exceptions);
             else if (exception != null) tcs.TrySetException(exception);
-            else if (canceled) tcs.TrySetCanceled();
+            else if (canceled) tcs.TrySetCanceled(_token);
             else tcs.TrySetResult(_result);
         }
     }
@@ -916,7 +922,7 @@ namespace CsharpcCoreLib
         // A faulted or canceled task passes its outcome to the proxy; false when it ran to completion.
         private static bool Forward<T>(Task task, TaskCompletionSource<T> proxy)
         {
-            if (task.IsFaulted) { proxy.TrySetException(task.Exception.InnerException); return true; }
+            if (task.IsFaulted) { proxy.TrySetException(task.Exception.InnerExceptions); return true; }
             if (task.IsCanceled) { proxy.TrySetCanceled(); return true; }
             return false;
         }
@@ -971,7 +977,9 @@ namespace CsharpcCoreLib
             long milliseconds = (long)delay.TotalMilliseconds;
             if (milliseconds < -1 || milliseconds > 4294967294L)
                 throw new ArgumentOutOfRangeException("delay", "The value needs to translate in milliseconds to -1 (signifying an infinite timeout), 0, or a positive integer less than or equal to the maximum allowed timer duration.");
-            return Task.Delay(milliseconds > int.MaxValue ? int.MaxValue : (int)milliseconds, cancellationToken);
+            if (milliseconds > int.MaxValue)
+                throw new NotSupportedException("Task.Delay beyond Int32.MaxValue milliseconds is not supported by csharpc yet.");
+            return Task.Delay((int)milliseconds, cancellationToken);
         }
 
         // Task.Run with a token: .NET's Task.InternalStartNew(DenyChildAttach, TaskScheduler.Default); a
@@ -1109,17 +1117,17 @@ namespace CsharpcCoreLib
             uint ms = ValidateTimeout(timeout);
             if (task.IsCompleted || (!cancellationToken.CanBeCanceled && ms == uint.MaxValue)) return task;
             TaskCompletionSource tcs = new TaskCompletionSource();
-            if (cancellationToken.IsCancellationRequested) { tcs.SetCanceled(); return tcs.Task; }
+            if (cancellationToken.IsCancellationRequested) { tcs.SetCanceled(cancellationToken); return tcs.Task; }
             if (ms == 0) { tcs.SetException(new TimeoutException()); return tcs.Task; }
             Action complete = () =>
             {
                 if (task.IsCompleted)
                 {
-                    if (task.IsFaulted) tcs.TrySetException(task.Exception.InnerException);
+                    if (task.IsFaulted) tcs.TrySetException(task.Exception.InnerExceptions);
                     else if (task.IsCanceled) tcs.TrySetCanceled();
                     else tcs.TrySetResult();
                 }
-                else if (cancellationToken.IsCancellationRequested) tcs.TrySetCanceled();
+                else if (cancellationToken.IsCancellationRequested) tcs.TrySetCanceled(cancellationToken);
                 else tcs.TrySetException(new TimeoutException());
             };
             OnFirst(task, ms, cancellationToken, complete);
@@ -1129,8 +1137,16 @@ namespace CsharpcCoreLib
         /// <summary>Runs `complete` once, when `task` finishes or the wait times out or is canceled.</summary>
         internal static void OnFirst(Task task, uint ms, CancellationToken cancellationToken, Action complete)
         {
-            Task delay = Task.Delay(ms == uint.MaxValue ? -1 : (int)Math.Min(ms, (uint)int.MaxValue), cancellationToken);
-            ((Task)Task.WhenAny(task, delay)).ContinueWith(_ => complete(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            if (ms != uint.MaxValue && ms > int.MaxValue)
+                throw new NotSupportedException("WaitAsync timeout beyond Int32.MaxValue milliseconds is not supported by csharpc yet.");
+            CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            Task delay = Task.Delay(ms == uint.MaxValue ? -1 : (int)ms, linked.Token);
+            ((Task)Task.WhenAny(task, delay)).ContinueWith(_ =>
+            {
+                try { linked.Cancel(); }
+                finally { linked.Dispose(); }
+                complete();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
 
         internal static uint ValidateTimeout(TimeSpan timeout)
@@ -1168,7 +1184,11 @@ namespace CsharpcCoreLib
                 if (millisecondsTimeout == 0) return false;
                 if (millisecondsTimeout != -1 || cancellationToken.CanBeCanceled)
                 {
-                    Task.WhenAny(task, Task.Delay(millisecondsTimeout, cancellationToken)).Wait();
+                    using (CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                    {
+                        Task.WhenAny(task, Task.Delay(millisecondsTimeout, linked.Token)).Wait();
+                        linked.Cancel();
+                    }
                     if (!task.IsCompleted)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -1235,17 +1255,17 @@ namespace CsharpcCoreLib
             uint ms = TaskMembers.ValidateTimeout(timeout);
             if (task.IsCompleted || (!cancellationToken.CanBeCanceled && ms == uint.MaxValue)) return task;
             TaskCompletionSource<TResult> tcs = new TaskCompletionSource<TResult>();
-            if (cancellationToken.IsCancellationRequested) { tcs.SetCanceled(); return tcs.Task; }
+            if (cancellationToken.IsCancellationRequested) { tcs.SetCanceled(cancellationToken); return tcs.Task; }
             if (ms == 0) { tcs.SetException(new TimeoutException()); return tcs.Task; }
             Action complete = () =>
             {
                 if (task.IsCompleted)
                 {
-                    if (task.IsFaulted) tcs.TrySetException(task.Exception.InnerException);
+                    if (task.IsFaulted) tcs.TrySetException(task.Exception.InnerExceptions);
                     else if (task.IsCanceled) tcs.TrySetCanceled();
                     else tcs.TrySetResult(task.Result);
                 }
-                else if (cancellationToken.IsCancellationRequested) tcs.TrySetCanceled();
+                else if (cancellationToken.IsCancellationRequested) tcs.TrySetCanceled(cancellationToken);
                 else tcs.TrySetException(new TimeoutException());
             };
             TaskMembers.OnFirst(task, ms, cancellationToken, complete);
