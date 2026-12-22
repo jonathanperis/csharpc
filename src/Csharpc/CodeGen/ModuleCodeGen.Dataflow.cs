@@ -631,8 +631,17 @@ public sealed partial class ModuleCodeGen
                 TryNoteSharedMakeGenericTypeSite(open.OriginalDefinition, [.. argTypes]);
                 return;
             }
-            for (var cur = nested; cur is not null; cur = cur.ContainingType)
-                if (cur.TypeParameters.Length > 0 && !SatisfiesConstraints(cur.TypeParameters, cur.TypeArguments)) return;
+            var chain = new List<INamedTypeSymbol>();
+            for (var cur = nested; cur is not null; cur = cur.ContainingType) chain.Add(cur);
+            chain.Reverse();
+            var allParams = ImmutableArray.CreateBuilder<ITypeParameterSymbol>();
+            var allArgs = ImmutableArray.CreateBuilder<ITypeSymbol>();
+            foreach (var part in chain)
+            {
+                allParams.AddRange(part.OriginalDefinition.TypeParameters);
+                allArgs.AddRange(part.TypeArguments);
+            }
+            if (allParams.Count > 0 && !SatisfiesConstraints(allParams.ToImmutable(), allArgs.ToImmutable())) return;
             closed = nested;
         }
         else

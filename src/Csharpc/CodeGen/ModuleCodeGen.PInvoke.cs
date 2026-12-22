@@ -139,9 +139,9 @@ public sealed partial class ModuleCodeGen
         for (var i = 0; i < parameters.Count; i++)
         {
             var p = parameters[i];
-            var isScalar = p.RefKind == RefKind.None && p.NativeTypes.Length == 1 && p.Kind == ParamKind.Direct
-                && p.NativeTypes[0].Kind == LLVMTypeKind.Integer;
-            var signed = isScalar && TypeMapper.IsSigned(method.Parameters[i].Type);
+            var signed = p.RefKind == RefKind.None && p.NativeTypes.Length == 1 && p.NativeTypes[0].Kind == LLVMTypeKind.Integer
+                && (p.Kind == ParamKind.Direct ? TypeMapper.IsSigned(p.Type)
+                    : p.Kind == ParamKind.Bool && p.BoolSize == 2);
             for (var k = 0; k < p.NativeTypes.Length; k++)
             {
                 nativeParamTypes.Add(p.NativeTypes[k]);
