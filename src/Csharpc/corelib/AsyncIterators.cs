@@ -114,21 +114,26 @@ namespace CsharpcCoreLib
         internal ValueTaskSourceStatus GetStatus(short token)
         {
             ValidateToken(token);
-            return Volatile.Read(ref _continuation) == null || !_completed ? ValueTaskSourceStatus.Pending
+            return Volatile.Read(ref _continuation) == null || !Volatile.Read(ref _completed) ? ValueTaskSourceStatus.Pending
                 : _error == null ? ValueTaskSourceStatus.Succeeded
                 : _error.SourceException is OperationCanceledException ? ValueTaskSourceStatus.Canceled
                 : ValueTaskSourceStatus.Faulted;
         }
 
+        internal void EnsureCompleted(short token)
+        {
+            if (token != _version || !Volatile.Read(ref _completed)) ValueTaskSourceSentinel.Invalid();
+        }
+
         internal void ValidateForGetResult(short token)
         {
-            if (token != _version || !_completed || _error != null) ThrowForFailedGetResult(token);
+            if (token != _version || !Volatile.Read(ref _completed) || _error != null) ThrowForFailedGetResult(token);
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         private void ThrowForFailedGetResult(short token)
         {
-            if (token != _version || !_completed) ValueTaskSourceSentinel.Invalid();
+            if (token != _version || !Volatile.Read(ref _completed)) ValueTaskSourceSentinel.Invalid();
             _error.Throw();
         }
 
@@ -178,8 +183,8 @@ namespace CsharpcCoreLib
 
         internal void SignalCompletion()
         {
-            if (_completed) ValueTaskSourceSentinel.Invalid();
-            _completed = true;
+            if (Volatile.Read(ref _completed)) ValueTaskSourceSentinel.Invalid();
+            Volatile.Write(ref _completed, true);
             var continuation = Volatile.Read(ref _continuation) ?? Interlocked.CompareExchange(ref _continuation, ValueTaskSourceSentinel.Completed, null);
             if (continuation == null) return;
             if (!_hasExecutionContext)
@@ -262,6 +267,8 @@ namespace CsharpcCoreLib
         public short Version => _state.Version;
 
         public ValueTaskSourceStatus GetStatus(short token) => _state.GetStatus(token);
+
+        internal void EnsureCompleted(short token) => _state.EnsureCompleted(token);
 
         public TResult GetResult(short token)
         {

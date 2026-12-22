@@ -7,6 +7,7 @@
 using System;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -71,15 +72,40 @@ namespace CsharpcCoreLib
             if (access is not (MemoryMappedFileAccess.Read or MemoryMappedFileAccess.ReadWrite)) throw UnsupportedAccess();
             bool writable = access == MemoryMappedFileAccess.ReadWrite;
             if (writable && !_writable) throw new UnauthorizedAccessException("Access to the path is denied.");
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(offset, _capacity);
             if (size == 0) size = _capacity - offset;
-            if (size <= 0 || offset + size > _capacity)
+            if (size <= 0 || size > _capacity || offset > _capacity - size)
                 throw new ArgumentOutOfRangeException("size", "The capacity may not be smaller than the file size.");
             long start = offset - offset % Granularity;
             long delta = offset - start;
-            byte* view = Posix.MapView(((FileStream)_stream).SafeFileHandle.DangerousGetHandle(), start, size + delta, writable);
+            if (size > long.MaxValue - delta)
+                throw new ArgumentOutOfRangeException("size", "The capacity may not be smaller than the file size.");
+            long mapLength = size + delta;
+            SafeFileHandle fileHandle = _stream.SafeFileHandle;
+            bool addedRef = false;
+            byte* view = null;
+            try
+            {
+                fileHandle.DangerousAddRef(ref addedRef);
+                view = Posix.MapView(fileHandle.DangerousGetHandle(), start, mapLength, writable);
+            }
+            finally
+            {
+                if (addedRef) fileHandle.DangerousRelease();
+            }
             if (view == null) throw Posix.IOError(Posix.Errno, null, false);
-            var handle = new SafeMemoryMappedViewHandleImpl(view, size + delta);
-            return (MemoryMappedViewAccessor)(object)new MemoryMappedViewAccessorImpl(handle, delta, size, writable);
+            SafeMemoryMappedViewHandleImpl handle = null;
+            try
+            {
+                handle = new SafeMemoryMappedViewHandleImpl(view, mapLength);
+                return (MemoryMappedViewAccessor)(object)new MemoryMappedViewAccessorImpl(handle, delta, size, writable);
+            }
+            catch
+            {
+                if (handle != null) handle.Dispose();
+                else Posix.UnmapView(view, mapLength);
+                throw;
+            }
         }
 
         public void Dispose()
@@ -205,13 +231,13 @@ namespace CsharpcCoreLib
         {
             CheckOpen(write);
             ArgumentOutOfRangeException.ThrowIfNegative(position);
-            if (position > _capacity - size)
+            if (size > _capacity || position > _capacity - size)
             {
                 if (position >= _capacity) throw PastCapacity();
                 throw new ArgumentException(write ? "There are not enough bytes remaining in the accessor to write at this position."
                     : "There are not enough bytes remaining in the accessor to read at this position.", "position");
             }
-            return (ulong)(_start + position);
+            return (ulong)_start + (ulong)position;
         }
 
 #pragma warning disable CS8500 // structs of unmanaged data only, as in .NET
@@ -225,7 +251,7 @@ namespace CsharpcCoreLib
             ArgumentOutOfRangeException.ThrowIfNegative(position);
             if (position >= _capacity) throw PastCapacity();
             int n = (int)Math.Min(count, (_capacity - position) / sizeof(T));
-            if (n > 0) _buffer.ReadArray<T>((ulong)(_start + position), array, offset, n);
+            if (n > 0) _buffer.ReadArray<T>((ulong)_start + (ulong)position, array, offset, n);
             return n;
         }
 
@@ -237,7 +263,7 @@ namespace CsharpcCoreLib
             CheckOpen(true);
             ArgumentOutOfRangeException.ThrowIfNegative(position);
             if (position >= _capacity) throw PastCapacity();
-            _buffer.WriteArray<T>((ulong)(_start + position), array, offset, count);
+            _buffer.WriteArray<T>((ulong)_start + (ulong)position, array, offset, count);
         }
 #pragma warning restore CS8500
 
@@ -303,11 +329,18 @@ namespace CsharpcCoreLib
 
         public void Initialize<T>(uint numElements) where T : struct => Initialize(numElements, (uint)sizeof(T));
 
+        private static void ThrowIfReferences<T>()
+        {
+            if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+                throw new ArgumentException("The type '" + typeof(T) + "' is not supported because it contains references.");
+        }
+
         // Typed access (dotnet/runtime SafeBuffer.cs): hold a handle reference before reading handle or computing
         // pointers, and check byteOffset + size in 64-bit ulong so 32-bit targets never truncate offsets > 4 GiB.
 #pragma warning disable CS8500 // structs of unmanaged data only, as in .NET (T is not constrained to unmanaged there either)
         public T Read<T>(ulong byteOffset) where T : struct
         {
+            ThrowIfReferences<T>();
             if (_numBytes == Uninitialized) throw NotInitialized();
             bool mustCallRelease = false;
             try
@@ -315,7 +348,7 @@ namespace CsharpcCoreLib
                 DangerousAddRef(ref mustCallRelease);
                 CheckBounds(byteOffset, (ulong)(uint)sizeof(T));
                 byte* ptr = (byte*)handle + (nuint)byteOffset;
-                return *(T*)ptr;
+                return Unsafe.ReadUnaligned<T>(ptr);
             }
             finally
             {
@@ -325,6 +358,7 @@ namespace CsharpcCoreLib
 
         public void Write<T>(ulong byteOffset, T value) where T : struct
         {
+            ThrowIfReferences<T>();
             if (_numBytes == Uninitialized) throw NotInitialized();
             bool mustCallRelease = false;
             try
@@ -332,7 +366,7 @@ namespace CsharpcCoreLib
                 DangerousAddRef(ref mustCallRelease);
                 CheckBounds(byteOffset, (ulong)(uint)sizeof(T));
                 byte* ptr = (byte*)handle + (nuint)byteOffset;
-                *(T*)ptr = value;
+                Unsafe.WriteUnaligned(ptr, value);
             }
             finally
             {
@@ -342,6 +376,7 @@ namespace CsharpcCoreLib
 
         public void ReadArray<T>(ulong byteOffset, T[] array, int index, int count) where T : struct
         {
+            ThrowIfReferences<T>();
             if (array == null) throw new ArgumentNullException("array", "Buffer cannot be null.");
             if (index < 0) throw new ArgumentOutOfRangeException("index", "Non-negative number required.");
             if (count < 0) throw new ArgumentOutOfRangeException("count", "Non-negative number required.");
@@ -351,9 +386,10 @@ namespace CsharpcCoreLib
             try
             {
                 DangerousAddRef(ref mustCallRelease);
-                CheckBounds(byteOffset, (ulong)(uint)sizeof(T) * (ulong)(uint)count);
+                nuint elemSize = (nuint)(uint)sizeof(T);
+                CheckBounds(byteOffset, (ulong)elemSize * (ulong)(uint)count);
                 byte* ptr = (byte*)handle + (nuint)byteOffset;
-                for (int i = 0; i < count; i++) array[index + i] = ((T*)ptr)[i];
+                for (int i = 0; i < count; i++) array[index + i] = Unsafe.ReadUnaligned<T>(ptr + (nuint)i * elemSize);
             }
             finally
             {
@@ -363,6 +399,7 @@ namespace CsharpcCoreLib
 
         public void WriteArray<T>(ulong byteOffset, T[] array, int index, int count) where T : struct
         {
+            ThrowIfReferences<T>();
             if (array == null) throw new ArgumentNullException("array", "Buffer cannot be null.");
             if (index < 0) throw new ArgumentOutOfRangeException("index", "Non-negative number required.");
             if (count < 0) throw new ArgumentOutOfRangeException("count", "Non-negative number required.");
@@ -372,9 +409,10 @@ namespace CsharpcCoreLib
             try
             {
                 DangerousAddRef(ref mustCallRelease);
-                CheckBounds(byteOffset, (ulong)(uint)sizeof(T) * (ulong)(uint)count);
+                nuint elemSize = (nuint)(uint)sizeof(T);
+                CheckBounds(byteOffset, (ulong)elemSize * (ulong)(uint)count);
                 byte* ptr = (byte*)handle + (nuint)byteOffset;
-                for (int i = 0; i < count; i++) ((T*)ptr)[i] = array[index + i];
+                for (int i = 0; i < count; i++) Unsafe.WriteUnaligned(ptr + (nuint)i * elemSize, array[index + i]);
             }
             finally
             {
@@ -384,14 +422,16 @@ namespace CsharpcCoreLib
 
         public void ReadSpan<T>(ulong byteOffset, Span<T> buffer) where T : struct
         {
+            ThrowIfReferences<T>();
             if (_numBytes == Uninitialized) throw NotInitialized();
             bool mustCallRelease = false;
             try
             {
                 DangerousAddRef(ref mustCallRelease);
-                CheckBounds(byteOffset, (ulong)(uint)sizeof(T) * (ulong)(uint)buffer.Length);
+                nuint elemSize = (nuint)(uint)sizeof(T);
+                CheckBounds(byteOffset, (ulong)elemSize * (ulong)(uint)buffer.Length);
                 byte* ptr = (byte*)handle + (nuint)byteOffset;
-                for (int i = 0; i < buffer.Length; i++) buffer[i] = ((T*)ptr)[i];
+                for (int i = 0; i < buffer.Length; i++) buffer[i] = Unsafe.ReadUnaligned<T>(ptr + (nuint)i * elemSize);
             }
             finally
             {
@@ -401,14 +441,16 @@ namespace CsharpcCoreLib
 
         public void WriteSpan<T>(ulong byteOffset, ReadOnlySpan<T> data) where T : struct
         {
+            ThrowIfReferences<T>();
             if (_numBytes == Uninitialized) throw NotInitialized();
             bool mustCallRelease = false;
             try
             {
                 DangerousAddRef(ref mustCallRelease);
-                CheckBounds(byteOffset, (ulong)(uint)sizeof(T) * (ulong)(uint)data.Length);
+                nuint elemSize = (nuint)(uint)sizeof(T);
+                CheckBounds(byteOffset, (ulong)elemSize * (ulong)(uint)data.Length);
                 byte* ptr = (byte*)handle + (nuint)byteOffset;
-                for (int i = 0; i < data.Length; i++) ((T*)ptr)[i] = data[i];
+                for (int i = 0; i < data.Length; i++) Unsafe.WriteUnaligned(ptr + (nuint)i * elemSize, data[i]);
             }
             finally
             {
