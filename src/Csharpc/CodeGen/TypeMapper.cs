@@ -283,7 +283,7 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
     /// </summary>
     public static int? LibraryInlineArrayLength(INamedTypeSymbol type) =>
         type is { TypeKind: TypeKind.Struct, TypeArguments.Length: 1, ContainingType: null } && type.Name.StartsWith("InlineArray", StringComparison.Ordinal)
-        && type.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices"
+        && type.ContainingNamespace is { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }
         && type.OriginalDefinition.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == "InlineArrayAttribute") is { ConstructorArguments: [{ Value: int length }] }
             ? length : null;
 

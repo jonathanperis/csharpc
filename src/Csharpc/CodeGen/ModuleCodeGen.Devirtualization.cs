@@ -109,6 +109,7 @@ public sealed partial class ModuleCodeGen
             var keys = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
             foreach (var type in HierarchyTypes)
             {
+                if (type.TypeKind != TypeKind.Class) continue;
                 keys.Clear();
                 for (var t = type; t is not null; t = t.BaseType)
                 {

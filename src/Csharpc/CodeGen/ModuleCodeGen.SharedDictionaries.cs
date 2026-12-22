@@ -81,10 +81,83 @@ public sealed partial class ModuleCodeGen
         public readonly HashSet<ITypeSymbol> ConstructedTypeSet = new(SymbolEqualityComparer.Default);
         /// <summary>Signature-filtered [DynamicDependency] over marker-dependent types, replayed per exact instantiation.</summary>
         public readonly List<(ITypeSymbol Type, ParsedMethodSignature Signature)> DynamicallyAccessedSignatures = [];
+        public readonly HashSet<(ITypeSymbol, ParsedMethodSignature)> DynamicallyAccessedSignatureSet = new(DynamicallyAccessedSignatureComparer.Instance);
         /// <summary>Call-site MakeGenericType registrations over marker-dependent targets/arguments, replayed per exact instantiation.</summary>
         public readonly List<(INamedTypeSymbol OpenType, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args)> MakeGenericTypeSites = [];
+        public readonly HashSet<(INamedTypeSymbol, System.Collections.Immutable.ImmutableArray<ITypeSymbol>)> MakeGenericTypeSiteSet = new(MakeGenericTypeSiteComparer.Instance);
         /// <summary>Call-site MakeGenericMethod registrations over marker-dependent targets/arguments, replayed per exact instantiation.</summary>
         public readonly List<(IMethodSymbol Method, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args)> MakeGenericMethodSites = [];
+        public readonly HashSet<(IMethodSymbol, System.Collections.Immutable.ImmutableArray<ITypeSymbol>)> MakeGenericMethodSiteSet = new(MakeGenericMethodSiteComparer.Instance);
+    }
+
+    private sealed class DynamicallyAccessedSignatureComparer : IEqualityComparer<(ITypeSymbol Type, ParsedMethodSignature Sig)>
+    {
+        public static readonly DynamicallyAccessedSignatureComparer Instance = new();
+        public bool Equals((ITypeSymbol Type, ParsedMethodSignature Sig) x, (ITypeSymbol Type, ParsedMethodSignature Sig) y)
+        {
+            if (!SymbolEqualityComparer.Default.Equals(x.Type, y.Type)) return false;
+            var a = x.Sig;
+            var b = y.Sig;
+            if (a.Name != b.Name || a.GenericArity != b.GenericArity || a.HasParens != b.HasParens
+                || !string.Equals(a.ReturnType, b.ReturnType, StringComparison.Ordinal))
+                return false;
+            if (a.Parameters is null && b.Parameters is null) return true;
+            if (a.Parameters is null || b.Parameters is null || a.Parameters.Count != b.Parameters.Count) return false;
+            for (var i = 0; i < a.Parameters.Count; i++)
+                if (!string.Equals(a.Parameters[i], b.Parameters[i], StringComparison.Ordinal)) return false;
+            return true;
+        }
+        public int GetHashCode((ITypeSymbol Type, ParsedMethodSignature Sig) obj)
+        {
+            var h = new HashCode();
+            h.Add(SymbolEqualityComparer.Default.GetHashCode(obj.Type));
+            h.Add(obj.Sig.ReturnType, StringComparer.Ordinal);
+            h.Add(obj.Sig.Name, StringComparer.Ordinal);
+            h.Add(obj.Sig.GenericArity);
+            h.Add(obj.Sig.HasParens);
+            if (obj.Sig.Parameters is { } ps)
+                for (var i = 0; i < ps.Count; i++) h.Add(ps[i], StringComparer.Ordinal);
+            else h.Add(-1);
+            return h.ToHashCode();
+        }
+    }
+
+    private sealed class MakeGenericTypeSiteComparer : IEqualityComparer<(INamedTypeSymbol OpenType, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args)>
+    {
+        public static readonly MakeGenericTypeSiteComparer Instance = new();
+        public bool Equals((INamedTypeSymbol OpenType, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args) x, (INamedTypeSymbol OpenType, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args) y)
+        {
+            if (!SymbolEqualityComparer.Default.Equals(x.OpenType, y.OpenType) || x.Args.Length != y.Args.Length) return false;
+            for (var i = 0; i < x.Args.Length; i++)
+                if (!SymbolEqualityComparer.Default.Equals(x.Args[i], y.Args[i])) return false;
+            return true;
+        }
+        public int GetHashCode((INamedTypeSymbol OpenType, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args) obj)
+        {
+            var h = new HashCode();
+            h.Add(SymbolEqualityComparer.Default.GetHashCode(obj.OpenType));
+            for (var i = 0; i < obj.Args.Length; i++) h.Add(SymbolEqualityComparer.Default.GetHashCode(obj.Args[i]));
+            return h.ToHashCode();
+        }
+    }
+
+    private sealed class MakeGenericMethodSiteComparer : IEqualityComparer<(IMethodSymbol Method, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args)>
+    {
+        public static readonly MakeGenericMethodSiteComparer Instance = new();
+        public bool Equals((IMethodSymbol Method, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args) x, (IMethodSymbol Method, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args) y)
+        {
+            if (!SymbolEqualityComparer.Default.Equals(x.Method, y.Method) || x.Args.Length != y.Args.Length) return false;
+            for (var i = 0; i < x.Args.Length; i++)
+                if (!SymbolEqualityComparer.Default.Equals(x.Args[i], y.Args[i])) return false;
+            return true;
+        }
+        public int GetHashCode((IMethodSymbol Method, System.Collections.Immutable.ImmutableArray<ITypeSymbol> Args) obj)
+        {
+            var h = new HashCode();
+            h.Add(SymbolEqualityComparer.Default.GetHashCode(obj.Method));
+            for (var i = 0; i < obj.Args.Length; i++) h.Add(SymbolEqualityComparer.Default.GetHashCode(obj.Args[i]));
+            return h.ToHashCode();
+        }
     }
 
     private sealed class DispatchComparer : IEqualityComparer<(IMethodSymbol, int)>
@@ -278,6 +351,7 @@ public sealed partial class ModuleCodeGen
     internal bool TryNoteSharedDynamicallyAccessedSignature(ITypeSymbol type, ParsedMethodSignature signature)
     {
         if (CurrentSharedDictionary() is not { } dictionary) return false;
+        if (!dictionary.DynamicallyAccessedSignatureSet.Add((type, signature))) return true;
         dictionary.DynamicallyAccessedSignatures.Add((type, signature));
         var count = dictionary.Instances.Count;
         for (var i = 0; i < count; i++) ReplaySharedDynamicallyAccessedSignature(dictionary.Instances[i], type, signature);
@@ -287,6 +361,7 @@ public sealed partial class ModuleCodeGen
     internal bool TryNoteSharedMakeGenericTypeSite(INamedTypeSymbol openType, System.Collections.Immutable.ImmutableArray<ITypeSymbol> args)
     {
         if (CurrentSharedDictionary() is not { } dictionary) return false;
+        if (!dictionary.MakeGenericTypeSiteSet.Add((openType, args))) return true;
         dictionary.MakeGenericTypeSites.Add((openType, args));
         var count = dictionary.Instances.Count;
         for (var i = 0; i < count; i++) ReplaySharedMakeGenericTypeSite(dictionary.Instances[i], openType, args);
@@ -296,6 +371,7 @@ public sealed partial class ModuleCodeGen
     internal bool TryNoteSharedMakeGenericMethodSite(IMethodSymbol method, System.Collections.Immutable.ImmutableArray<ITypeSymbol> args)
     {
         if (CurrentSharedDictionary() is not { } dictionary) return false;
+        if (!dictionary.MakeGenericMethodSiteSet.Add((method, args))) return true;
         dictionary.MakeGenericMethodSites.Add((method, args));
         var count = dictionary.Instances.Count;
         for (var i = 0; i < count; i++) ReplaySharedMakeGenericMethodSite(dictionary.Instances[i], method, args);
@@ -480,7 +556,7 @@ public sealed partial class ModuleCodeGen
         finally { _currentCaller = outerCaller; }
     }
 
-    private readonly Dictionary<string, LLVMValueRef> _dedupGenericDictionaries = new(StringComparer.Ordinal);
+    private readonly Dictionary<LLVMValueRef[], LLVMValueRef> _dedupGenericDictionaries = new(HandleSequenceComparer.Instance);
     private readonly HashSet<IMethodSymbol> _depthExceededSharedTargets = new(SymbolEqualityComparer.Default);
     private HashSet<nint>? _emptyMethodDictionaryPendings;
 
@@ -500,20 +576,13 @@ public sealed partial class ModuleCodeGen
         var emptyPendings = EmptyMethodDictionaryPendings();
         var nullPtr = LlvmContext.Null(Llvm.Ptr);
         var entries = new LLVMValueRef[rawEntries.Count];
-        var sb = new System.Text.StringBuilder(rawEntries.Count * 18);
         for (var i = 0; i < rawEntries.Count; i++)
-        {
-            var e = emptyPendings.Contains(rawEntries[i].Handle) ? nullPtr : rawEntries[i];
-            entries[i] = e;
-            if (i > 0) sb.Append(',');
-            sb.Append((long)e.Handle);
-        }
-        var key = sb.ToString();
-        if (_dedupGenericDictionaries.TryGetValue(key, out var existing)) return existing;
+            entries[i] = emptyPendings.Contains(rawEntries[i].Handle) ? nullPtr : rawEntries[i];
+        if (_dedupGenericDictionaries.TryGetValue(entries, out var existing)) return existing;
         var init = LlvmContext.ConstArray(Llvm.Ptr, entries);
         var global = Module.AddGlobal(name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         Native.LLVMSetUnnamedAddress(global, 2);
-        return _dedupGenericDictionaries[key] = global;
+        return _dedupGenericDictionaries[entries] = global;
     }
 
     /// <summary>Emits the methods' dictionaries, once every slot is known and filled, in place of their placeholders.</summary>

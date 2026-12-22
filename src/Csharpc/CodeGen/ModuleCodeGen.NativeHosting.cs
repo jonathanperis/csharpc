@@ -172,6 +172,7 @@ public sealed partial class ModuleCodeGen
                 var candidate = new CandidateNativeExport(name, hidden, method, associatedSourceType);
                 _candidateNativeExports.Add(candidate);
                 if (associatedSourceType is null) ActivateExport(candidate);
+                else _nativeExportsAllEmitted = false;
             });
         }
 
@@ -196,20 +197,24 @@ public sealed partial class ModuleCodeGen
         }
     }
 
+    private bool _nativeExportsAllEmitted;
+
     /// <summary>Activates conditional [UnmanagedCallersOnly(AssociatedSourceType = ...)] exports whose source type is active.</summary>
     private bool EmitNativeExportsRound()
     {
-        bool added = false;
+        if (_nativeExportsAllEmitted || _candidateNativeExports.Count == 0) return false;
+        bool added = false, pending = false;
         foreach (var candidate in _candidateNativeExports)
         {
             if (candidate.Emitted || candidate.AssociatedSourceType is null) continue;
-            if (!IsAssociatedSourceTypeActive(candidate.AssociatedSourceType)) continue;
+            if (!IsAssociatedSourceTypeActive(candidate.AssociatedSourceType)) { pending = true; continue; }
             Guard(candidate.Method, () =>
             {
                 ActivateExport(candidate);
                 added = true;
             });
         }
+        if (!pending) _nativeExportsAllEmitted = true;
         return added;
     }
 

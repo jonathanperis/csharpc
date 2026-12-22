@@ -1489,8 +1489,11 @@ public sealed partial class ModuleCodeGen
     /// <summary>Type arguments of a type and the types it is nested in, outermost first (the CLR's view).</summary>
     private static List<ITypeSymbol> ChainArguments(INamedTypeSymbol type)
     {
+        var chain = new List<INamedTypeSymbol>();
+        for (var t = type; t is not null; t = t.ContainingType) chain.Add(t);
         var arguments = new List<ITypeSymbol>();
-        for (var t = type; t is not null; t = t.ContainingType) arguments.InsertRange(0, t.TypeArguments);
+        for (var i = chain.Count - 1; i >= 0; i--)
+            if (!chain[i].TypeArguments.IsEmpty) arguments.AddRange(chain[i].TypeArguments);
         return arguments;
     }
 

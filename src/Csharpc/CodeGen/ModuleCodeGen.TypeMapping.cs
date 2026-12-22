@@ -45,7 +45,7 @@ public sealed partial class ModuleCodeGen
 
     private readonly Dictionary<INamedTypeSymbol, TypeMapGroupState> _typeMapGroups = new(SymbolEqualityComparer.Default);
     /// <summary>Each described method table's type and, for arrays and pointers, its element types (keys of <see cref="TypeMapKey"/>).</summary>
-    private readonly List<(nint Mt, List<string> Chain)> _typeMapMtKeys = [];
+    private readonly Dictionary<string, List<nint>> _typeMapMtsByKey = new(StringComparer.Ordinal);
     private int _typeMapMtsIndexed;
 
     /// <summary>
@@ -227,15 +227,16 @@ public sealed partial class ModuleCodeGen
             && _runtimeHandleMts.Contains(layout.MethodTable.Handle)) return true;
         for (; _typeMapMtsIndexed < _typeMts.Count; _typeMapMtsIndexed++)
             if (_typeMts[_typeMapMtsIndexed] is (var mt, ITypeSymbol described))
-            {
-                var chain = new List<string>();
                 for (ITypeSymbol? t = described; t is not null; t = t switch { IArrayTypeSymbol a => a.ElementType, IPointerTypeSymbol p => p.PointedAtType, _ => null })
-                    chain.Add(TypeMapKey(t));
-                _typeMapMtKeys.Add((mt.Handle, chain));
-            }
+                {
+                    var k = TypeMapKey(t);
+                    if (!_typeMapMtsByKey.TryGetValue(k, out var list)) _typeMapMtsByKey[k] = list = [];
+                    list.Add(mt.Handle);
+                }
         var key = TypeMapKey(type);
-        foreach (var (handle, chain) in _typeMapMtKeys)
-            if (chain.Contains(key) && _runtimeHandleMts.Contains(handle)) return true;
+        if (_typeMapMtsByKey.TryGetValue(key, out var handles))
+            foreach (var handle in handles)
+                if (_runtimeHandleMts.Contains(handle)) return true;
         return false;
     }
 

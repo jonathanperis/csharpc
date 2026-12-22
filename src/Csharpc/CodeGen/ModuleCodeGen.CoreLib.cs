@@ -140,10 +140,7 @@ public sealed partial class ModuleCodeGen
     {
         // Every (array, interface) pair is tested once, and there are millions of them in a Roslyn-sized program:
         // what depends on the interface alone (its name, its mapped type argument) and on the element alone is computed once.
-        if (!_arrayInterfaceKinds.TryGetValue(itf, out var kind))
-            _arrayInterfaceKinds[itf] = kind = !itf.IsGenericType ? (true, null)
-                : itf.TypeArguments.Length == 1 && s_arrayGenericInterfaces.Contains(itf.OriginalDefinition.ToDisplayString()) ? (false, CoreLib.Map(itf.TypeArguments[0]))
-                : (false, null);
+        var kind = ArrayInterfaceKindOf(itf);
         if (kind.Always) return true;
         if (kind.Element is not { } u) return false;
         // Compare as codegen sees types: List<T> and its corelib shadow are the same element type.
@@ -412,7 +409,7 @@ public sealed partial class ModuleCodeGen
         }
         // Rectangular arrays used as IEnumerable box their elements (MdArrayHelper<T>); their other
         // non-generic interfaces only need what the untyped array tables do (csrt.c falls back to them).
-        if (_arrayInterfaces.FirstOrDefault(i => !i.IsGenericType && i.ToDisplayString() == "System.Collections.IEnumerable") is { } enumerable)
+        if (_arrayInterfaces.FirstOrDefault(i => !i.IsGenericType && IsType(i, "System.Collections", "IEnumerable")) is { } enumerable)
             foreach (var md in _mdArrays)
             {
                 if (md.HasMap) continue;
@@ -500,7 +497,7 @@ public sealed partial class ModuleCodeGen
     {
         // Generic interfaces (IEnumerable<char> ...) and non-generic string interfaces have corelib helpers (StringInterfaces).
         foreach (var i in (IEnumerable<INamedTypeSymbol>)[itf, .. itf.AllInterfaces])
-            if ((i.IsGenericType || i.ToDisplayString() is "System.IConvertible" or "System.ICloneable" or "System.IComparable" or "System.Collections.IEnumerable")
+            if ((i.IsGenericType || IsType(i, "System", "IConvertible") || IsType(i, "System", "ICloneable") || IsType(i, "System", "IComparable") || IsType(i, "System.Collections", "IEnumerable"))
                 && _stringInterfaces.Add(i))
                 _pendingBuiltinInterfaces.Enqueue(i);
     }

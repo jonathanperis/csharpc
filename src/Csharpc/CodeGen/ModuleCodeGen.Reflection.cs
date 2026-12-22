@@ -639,18 +639,27 @@ public sealed partial class ModuleCodeGen
                     }
                     var mostSpecificCount = 0;
                     IMethodSymbol? chosen = null;
+                    Dictionary<INamedTypeSymbol, HashSet<INamedTypeSymbol>>? otherInterfaces = null;
+                    if (overrides.Count > 1)
+                    {
+                        otherInterfaces = new(SymbolEqualityComparer.Default);
+                        foreach (var (o, _) in overrides)
+                            if (!otherInterfaces.ContainsKey(o))
+                                otherInterfaces[o] = new(o.AllInterfaces, SymbolEqualityComparer.Default);
+                    }
                     foreach (var (owner, cm) in overrides)
                     {
                         var shadowed = false;
-                        foreach (var (otherOwner, _) in overrides)
-                        {
-                            if (!SymbolEqualityComparer.Default.Equals(owner, otherOwner)
-                                && otherOwner.AllInterfaces.Contains(owner, SymbolEqualityComparer.Default))
+                        if (otherInterfaces is not null)
+                            foreach (var (otherOwner, _) in overrides)
                             {
-                                shadowed = true;
-                                break;
+                                if (!SymbolEqualityComparer.Default.Equals(owner, otherOwner)
+                                    && otherInterfaces[otherOwner].Contains(owner))
+                                {
+                                    shadowed = true;
+                                    break;
+                                }
                             }
-                        }
                         if (!shadowed)
                         {
                             mostSpecificCount++;
@@ -738,50 +747,19 @@ public sealed partial class ModuleCodeGen
         var def = itf.OriginalDefinition;
         if (_frameworkInterfaceOrder.TryGetValue(def, out var cached)) return cached;
         Dictionary<(string, int, int), int>? result = null;
-        if (Frontend.SharedFramework.Directory is { } dir && AssemblyOf(def) is { } fullAsm)
+        if (FrameworkTypeDefinition(def) is { } resolved)
         {
-            var shortName = fullAsm.Split(',')[0].Trim();
-            var path = Path.Combine(dir, shortName + ".dll");
-            if (File.Exists(path))
+            var reader = resolved.Assembly.Reader;
+            result = [];
+            var idx = 0;
+            foreach (var mh in reader.GetTypeDefinition(resolved.Type).GetMethods())
             {
-                try
-                {
-                    using var stream = File.OpenRead(path);
-                    using var pe = new System.Reflection.PortableExecutable.PEReader(stream);
-                    var reader = pe.GetMetadataReader();
-                    var parts = new List<string>();
-                    for (var cur = def; cur is not null; cur = cur.ContainingType) parts.Add(cur.MetadataName);
-                    parts.Reverse();
-                    var ns = def.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : "";
-                    TypeDefinitionHandle found = default;
-                    foreach (var th in reader.TypeDefinitions)
-                    {
-                        var td = reader.GetTypeDefinition(th);
-                        if (td.GetDeclaringType().IsNil && reader.GetString(td.Namespace) == ns && reader.GetString(td.Name) == parts[0])
-                        {
-                            found = th;
-                            for (var i = 1; i < parts.Count && !found.IsNil; i++)
-                                found = reader.GetTypeDefinition(found).GetNestedTypes()
-                                    .FirstOrDefault(nh => reader.GetString(reader.GetTypeDefinition(nh).Name) == parts[i]);
-                            break;
-                        }
-                    }
-                    if (!found.IsNil)
-                    {
-                        result = [];
-                        var idx = 0;
-                        foreach (var mh in reader.GetTypeDefinition(found).GetMethods())
-                        {
-                            var md = reader.GetMethodDefinition(mh);
-                            var sig = reader.GetBlobReader(md.Signature);
-                            var hdr = sig.ReadByte();
-                            var genCount = (hdr & 0x10) != 0 ? sig.ReadCompressedInteger() : 0;
-                            var paramCount = sig.ReadCompressedInteger();
-                            result.TryAdd((reader.GetString(md.Name), paramCount, genCount), idx++);
-                        }
-                    }
-                }
-                catch { }
+                var md = reader.GetMethodDefinition(mh);
+                var sig = reader.GetBlobReader(md.Signature);
+                var hdr = sig.ReadByte();
+                var genCount = (hdr & 0x10) != 0 ? sig.ReadCompressedInteger() : 0;
+                var paramCount = sig.ReadCompressedInteger();
+                result.TryAdd((reader.GetString(md.Name), paramCount, genCount), idx++);
             }
         }
         return _frameworkInterfaceOrder[def] = result;
@@ -3139,45 +3117,69 @@ public sealed partial class ModuleCodeGen
         return g;
     }
 
-    private readonly Dictionary<string, LLVMValueRef> _attributeArrays = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, LLVMValueRef> _parameterArrays = new(StringComparer.Ordinal);
+    private readonly Dictionary<LLVMValueRef[], LLVMValueRef> _attributeArrays = new(HandleSequenceComparer.Instance);
+    private readonly Dictionary<long[], LLVMValueRef> _parameterArrays = new(LongSequenceComparer.Instance);
     private readonly HashSet<nint> _emptyAttributeMts = [];
     private readonly HashSet<nint> _emptyInheritedAttributeMts = [];
+
+    private sealed class LongSequenceComparer : IEqualityComparer<long[]>
+    {
+        public static readonly LongSequenceComparer Instance = new();
+        public bool Equals(long[]? x, long[]? y)
+        {
+            if (ReferenceEquals(x, y)) return true;
+            if (x is null || y is null || x.Length != y.Length) return false;
+            return x.AsSpan().SequenceEqual(y);
+        }
+        public int GetHashCode(long[] obj)
+        {
+            var h = new HashCode();
+            for (var i = 0; i < obj.Length; i++) h.Add(obj[i]);
+            return h.ToHashCode();
+        }
+    }
 
     private LLVMValueRef AttributeArray(List<AttributeRecordData> attributes)
     {
         if (attributes.Count == 0) return LlvmContext.Null(Llvm.Ptr);
-        var key = new System.Text.StringBuilder(attributes.Count * 48);
+        var key = new LLVMValueRef[attributes.Count * 3];
         var records = new List<LLVMValueRef>(attributes.Count);
-        foreach (var a in attributes)
+        for (var i = 0; i < attributes.Count; i++)
         {
+            var a = attributes[i];
             var t = Checked(a.Type, "attribute type");
             var c = Checked(a.Create, "attribute factory");
             var d = _attributeDataUsed ? Checked(a.Data, "attribute data") : LlvmContext.Null(Llvm.Ptr);
-            key.Append(t.Handle).Append(',').Append(c.Handle).Append(',').Append(d.Handle).Append(';');
+            key[i * 3] = t;
+            key[i * 3 + 1] = c;
+            key[i * 3 + 2] = d;
             records.Add(Llvm.ConstStruct(t, c, d));
         }
-        var k = key.ToString();
-        if (_attributeArrays.TryGetValue(k, out var existing)) return existing;
-        return _attributeArrays[k] = ConstTable("csharpc.reflection.attributes", AttributeRecordType, records);
+        if (_attributeArrays.TryGetValue(key, out var existing)) return existing;
+        return _attributeArrays[key] = ConstTable("csharpc.reflection.attributes", AttributeRecordType, records);
     }
 
     private LLVMValueRef ParameterArray(List<ParameterRecordData> parameters)
     {
         if (parameters.Count == 0) return LlvmContext.Null(Llvm.Ptr);
-        var key = new System.Text.StringBuilder(parameters.Count * 64);
+        var key = new long[parameters.Count * 6];
         var records = new List<LLVMValueRef>(parameters.Count);
-        foreach (var p in parameters)
+        for (var i = 0; i < parameters.Count; i++)
         {
+            var p = parameters[i];
             var attrs = AttributeArray(p.Attributes);
             var attrCount = AttributeCountValue(p.Attributes);
-            key.Append(p.Name.Handle).Append(',').Append(p.Type.Handle).Append(',').Append(p.DefaultValue.Handle)
-                .Append(',').Append(attrs.Handle).Append(',').Append(attrCount).Append(',').Append(p.Flags).Append(';');
+            var k = i * 6;
+            key[k] = p.Name.Handle;
+            key[k + 1] = p.Type.Handle;
+            key[k + 2] = p.DefaultValue.Handle;
+            key[k + 3] = attrs.Handle;
+            key[k + 4] = attrCount;
+            key[k + 5] = p.Flags;
             records.Add(Llvm.ConstStruct(p.Name, p.Type, p.DefaultValue, attrs, Llvm.ConstInt(Llvm.I32, attrCount), Llvm.ConstUInt(Llvm.I32, p.Flags)));
         }
-        var k = key.ToString();
-        if (_parameterArrays.TryGetValue(k, out var existing)) return existing;
-        return _parameterArrays[k] = ConstTable("csharpc.reflection.parameters", ParameterRecordType, records);
+        if (_parameterArrays.TryGetValue(key, out var existing)) return existing;
+        return _parameterArrays[key] = ConstTable("csharpc.reflection.parameters", ParameterRecordType, records);
     }
 
     private static LLVMValueRef Checked(LLVMValueRef value, string what) =>

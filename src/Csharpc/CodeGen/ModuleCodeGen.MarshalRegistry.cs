@@ -60,6 +60,7 @@ public sealed partial class ModuleCodeGen
     private readonly List<(LLVMValueRef Mt, int Size, int Flags, int StringSlots, LLVMValueRef ToNative, LLVMValueRef FromNative, LLVMValueRef Destroy, LLVMValueRef Alloc)> _runtimeMarshalNodes = [];
     private readonly HashSet<nint> _runtimeMarshalSeenMts = [];
     private readonly List<ITypeSymbol> _runtimeMarshalRequested = [];
+    private int _rtMarshalReqScanned, _rtMarshalTypeMtScanned, _rtMarshalStructCount, _rtMarshalLayoutCount;
     private LLVMValueRef _runtimeMarshalHead;
     private bool _usesRuntimeMarshalRegistry;
     private bool _addedBuiltinRuntimeMarshalTypes;
@@ -509,8 +510,13 @@ public sealed partial class ModuleCodeGen
                 }
                 var safeName = type is INamedTypeSymbol ns ? Mangler.MetadataName(ns) : ClrName(type);
                 var baseName = "csharpc.rtmarshal." + _runtimeMarshalNodes.Count + "." + safeName;
-                var (toNative, fromNative, destroy, alloc) = BuildMarshalHelperFunctions(layout, baseName, needAlloc: true);
-                _runtimeMarshalNodes.Add((mt, layout.Size, flags, layout.StringSlotCount, toNative, fromNative, destroy, alloc));
+                var fns = GetStructMarshalFns(layout);
+                var allocType = Llvm.FunctionType(Llvm.Ptr);
+                var alloc = SyntheticFunction(baseName + ".alloc", allocType, (g, _) =>
+                {
+                    g.EmitStructAllocHelper(layout.Type);
+                });
+                _runtimeMarshalNodes.Add((mt, layout.Size, flags, layout.StringSlotCount, fns.ToNative, fns.FromNative, fns.Destroy, alloc));
             }
             catch (NativeLayoutException e) when (e.NotMarshalable)
             {
@@ -542,11 +548,22 @@ public sealed partial class ModuleCodeGen
             if (Compilation.GetTypeByMetadataName("System.Guid") is { } guid) TryAddType(guid);
         }
 
-        foreach (var t in _runtimeMarshalRequested.ToArray()) TryAddType(t);
-        foreach (var t in _structs.Keys.ToArray()) TryAddType(t);
-        foreach (var t in _layouts.Keys.ToArray()) TryAddType(t);
-        foreach (var (_, described) in _typeMts.ToArray())
-            if (described is ITypeSymbol ts)
+        while (_rtMarshalReqScanned < _runtimeMarshalRequested.Count)
+            TryAddType(_runtimeMarshalRequested[_rtMarshalReqScanned++]);
+        if (_structs.Count != _rtMarshalStructCount)
+        {
+            var prev = _rtMarshalStructCount;
+            _rtMarshalStructCount = _structs.Count;
+            foreach (var t in _structs.Keys.Skip(prev).ToArray()) TryAddType(t);
+        }
+        if (_layouts.Count != _rtMarshalLayoutCount)
+        {
+            var prev = _rtMarshalLayoutCount;
+            _rtMarshalLayoutCount = _layouts.Count;
+            foreach (var t in _layouts.Keys.Skip(prev).ToArray()) TryAddType(t);
+        }
+        while (_rtMarshalTypeMtScanned < _typeMts.Count)
+            if (_typeMts[_rtMarshalTypeMtScanned++].Type is ITypeSymbol ts)
                 TryAddType(ts);
 
         return _runtimeMarshalNodes.Count != beforeCount;

@@ -158,6 +158,7 @@ public sealed partial class ModuleCodeGen
                 catch (CompileError) { }
         // The program's own IL names the framework types it uses (Console behind an intrinsic call included): each TypeRef's
         // defining assembly has metadata in NativeAOT's image; a facade it only goes through (System.Runtime) has none.
+        var seenTypeRefs = new HashSet<(string Scope, string Ns, string Name)>();
         foreach (var il in Il.Assemblies)
         {
             if (il.IsFramework || il.IsCoreLib) continue;
@@ -167,9 +168,12 @@ public sealed partial class ModuleCodeGen
                 var typeRef = reader.GetTypeReference(handle);
                 if (typeRef.ResolutionScope.Kind != System.Reflection.Metadata.HandleKind.AssemblyReference) continue;
                 var scope = reader.GetString(reader.GetAssemblyReference((System.Reflection.Metadata.AssemblyReferenceHandle)typeRef.ResolutionScope).Name);
+                var ns = reader.GetString(typeRef.Namespace);
+                var name = reader.GetString(typeRef.Name);
+                if (!seenTypeRefs.Add((scope, ns, name))) continue;
                 try
                 {
-                    if (Frontend.SharedFramework.DefiningAssembly(scope, reader.GetString(typeRef.Namespace), reader.GetString(typeRef.Name)) is { } defining)
+                    if (Frontend.SharedFramework.DefiningAssembly(scope, ns, name) is { } defining)
                         names.Add(defining);
                 }
                 catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException) { }

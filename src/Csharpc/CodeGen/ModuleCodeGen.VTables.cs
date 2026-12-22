@@ -447,8 +447,8 @@ public sealed partial class ModuleCodeGen
         }
     }
 
-    private readonly Dictionary<string, LLVMValueRef> _dedupSlotTables = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, LLVMValueRef> _dedupInterfaceMaps = new(StringComparer.Ordinal);
+    private readonly Dictionary<LLVMValueRef[], LLVMValueRef> _dedupSlotTables = new(HandleSequenceComparer.Instance);
+    private readonly Dictionary<LLVMValueRef[], LLVMValueRef> _dedupInterfaceMaps = new(HandleSequenceComparer.Instance);
     private LLVMValueRef _sharedPrunedItbl;
     private int _sharedPrunedItblLen;
     private LLVMValueRef _emptySlotTable;
@@ -467,30 +467,6 @@ public sealed partial class ModuleCodeGen
         return _emptySlotTable;
     }
 
-    private static string SlotTableKey(ReadOnlySpan<LLVMValueRef> slots)
-    {
-        var sb = new System.Text.StringBuilder(slots.Length * 18);
-        for (var i = 0; i < slots.Length; i++)
-        {
-            if (i > 0) sb.Append(',');
-            sb.Append((long)slots[i].Handle);
-        }
-        return sb.ToString();
-    }
-
-    private static string InterfaceMapKey(ReadOnlySpan<(LLVMValueRef InterfaceMt, LLVMValueRef SlotTable)> entries)
-    {
-        var sb = new System.Text.StringBuilder(entries.Length * 36);
-        for (var i = 0; i < entries.Length; i++)
-        {
-            if (i > 0) sb.Append(';');
-            sb.Append((long)entries[i].InterfaceMt.Handle);
-            sb.Append(':');
-            sb.Append((long)entries[i].SlotTable.Handle);
-        }
-        return sb.ToString();
-    }
-
     internal LLVMValueRef InternSlotTable(LLVMValueRef[] slots, LLVMValueRef pruned, string name)
     {
         if (slots.Length == 0) return EmptySlotTable();
@@ -501,18 +477,22 @@ public sealed partial class ModuleCodeGen
                 if (slots[i].Handle != pruned.Handle) { allPruned = false; break; }
             if (allPruned) return _sharedPrunedItbl;
         }
-        var key = SlotTableKey(slots);
-        if (_dedupSlotTables.TryGetValue(key, out var existing)) return existing;
+        if (_dedupSlotTables.TryGetValue(slots, out var existing)) return existing;
         var init = LlvmContext.ConstArray(Llvm.Ptr, slots);
         var global = Module.AddGlobal(name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         Native.LLVMSetUnnamedAddress(global, 2);
-        return _dedupSlotTables[key] = global;
+        return _dedupSlotTables[slots] = global;
     }
 
     internal LLVMValueRef InternInterfaceMap((LLVMValueRef InterfaceMt, LLVMValueRef SlotTable)[] entries, string name)
     {
         if (entries.Length == 0) return LlvmContext.Null(Llvm.Ptr);
-        var key = InterfaceMapKey(entries);
+        var key = new LLVMValueRef[entries.Length * 2];
+        for (var i = 0; i < entries.Length; i++)
+        {
+            key[i * 2] = entries[i].InterfaceMt;
+            key[i * 2 + 1] = entries[i].SlotTable;
+        }
         if (_dedupInterfaceMaps.TryGetValue(key, out var existing)) return existing;
         var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
         var constEntries = new LLVMValueRef[entries.Length];
@@ -679,14 +659,23 @@ public sealed partial class ModuleCodeGen
         // Classes deriving from CancellationTokenSource: csrt calls Dispose(bool) (CancellationTokenSource.Dispose()).
         // Classes deriving from WaitHandle: csrt calls Dispose(bool) too (WaitHandle.Dispose(), csrt_wait_handle_dispose).
         var keepDispose = runtimeBase is not null && (IsRuntimeCancellationSource(runtimeBase) || IsRuntimeWaitHandleBase(runtimeBase));
-        var rootsBySlot = layout.SlotOf.GroupBy(kv => kv.Value).ToDictionary(g => g.Key, g => g.Select(kv => kv.Key).ToList());
+        Dictionary<int, List<IMethodSymbol>>? rootsBySlot = null;
+        if (layout.SlotOf.Count > 0)
+        {
+            rootsBySlot = [];
+            foreach (var kv in layout.SlotOf)
+            {
+                if (!rootsBySlot.TryGetValue(kv.Value, out var list)) rootsBySlot[kv.Value] = list = [];
+                list.Add(kv.Key);
+            }
+        }
         for (var i = 0; i < layout.VTable.Count; i++)
         {
             if (layout.VTable[i] is null) continue;
             // The runtime calls the System.Object slots (and Exception.Message) itself.
             if (i < ClassLayout.ObjectSlotCount || (i == ExceptionMessageSlot && keepMessage) || (i == CancellationDisposeBoolSlot && keepDispose))
             { _slotRequests.Enqueue((table, i, -1)); continue; }
-            if (!rootsBySlot.TryGetValue(i, out var roots)) continue;
+            if (rootsBySlot is null || !rootsBySlot.TryGetValue(i, out var roots)) continue;
             foreach (var root in roots)
             {
                 var key = VirtualDispatchKey(layout, root);
@@ -847,6 +836,7 @@ public sealed partial class ModuleCodeGen
         }
         static bool HasRequestedSlot(HashSet<(int Interface, int Slot)> requested, int itfIndex, int memberCount)
         {
+            if (requested.Count == 0) return false;
             for (var k = 0; k < memberCount; k++)
                 if (requested.Contains((itfIndex, k))) return true;
             return false;
