@@ -222,12 +222,12 @@ namespace CsharpcCoreLib
             {
                 if (KeyValue != null)
                 {
-                    Array.Clear(KeyValue);
+                    CryptographicOperations.ZeroMemory(KeyValue);
                     KeyValue = null;
                 }
                 if (IVValue != null)
                 {
-                    Array.Clear(IVValue);
+                    CryptographicOperations.ZeroMemory(IVValue);
                     IVValue = null;
                 }
             }
@@ -794,21 +794,24 @@ namespace CsharpcCoreLib
             // don't use CryptoPool.
             byte[] decryptRent = ArrayPool<byte>.Shared.Rent(ciphertext.Length);
             Span<byte> decryptBuffer = decryptRent.AsSpan(0, ciphertext.Length);
-
-            if (!TryDecryptCbcCore(ciphertext, iv, decryptBuffer, paddingMode, out int written)
-                || (uint)written > decryptBuffer.Length)
+            try
             {
-                // This means decrypting the ciphertext grew in to a larger plaintext or overflowed.
-                // A user-derived class could do this, but it is not expected in any of the
-                // implementations that we ship.
-                throw new CryptographicException("Destination is too short.");
+                if (!TryDecryptCbcCore(ciphertext, iv, decryptBuffer, paddingMode, out int written)
+                    || (uint)written > decryptBuffer.Length)
+                {
+                    // This means decrypting the ciphertext grew in to a larger plaintext or overflowed.
+                    // A user-derived class could do this, but it is not expected in any of the
+                    // implementations that we ship.
+                    throw new CryptographicException("Destination is too short.");
+                }
+
+                return decryptBuffer.Slice(0, written).ToArray();
             }
-
-            byte[] plaintext = decryptBuffer.Slice(0, written).ToArray();
-            CryptographicOperations.ZeroMemory(decryptBuffer.Slice(0, written));
-            ArrayPool<byte>.Shared.Return(decryptRent);
-
-            return plaintext;
+            finally
+            {
+                CryptographicOperations.ZeroMemory(decryptBuffer);
+                ArrayPool<byte>.Shared.Return(decryptRent);
+            }
         }
 
         /// <summary>
@@ -2398,10 +2401,17 @@ namespace CsharpcCoreLib
             if (source.Length == 16)
             {
                 Span<byte> decrypt = stackalloc byte[16];
-                int written = decryptEcb(state, source, decrypt);
+                try
+                {
+                    int written = decryptEcb(state, source, decrypt);
 
-                iv = BinaryPrimitives.ReadUInt64BigEndian(decrypt);
-                decrypt.Slice(8).CopyTo(destination);
+                    iv = BinaryPrimitives.ReadUInt64BigEndian(decrypt);
+                    decrypt.Slice(8).CopyTo(destination);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(decrypt);
+                }
             }
             else
             {
@@ -2513,31 +2523,38 @@ namespace CsharpcCoreLib
         {
 
             Span<byte> B = stackalloc byte[16];
-            Span<byte> A = B.Slice(0, 8);
-            Span<byte> ALo = A.Slice(4, 4);
-            uint t = 1;
-
-            source.CopyTo(destination.Slice(8));
-            BinaryPrimitives.WriteUInt64BigEndian(A, iv);
-
-            for (uint j = 0; j < 6; j++)
+            try
             {
-                Span<byte> R = destination.Slice(8);
+                Span<byte> A = B.Slice(0, 8);
+                Span<byte> ALo = A.Slice(4, 4);
+                uint t = 1;
 
-                for (uint i = 0; i < source.Length; i += 8, t++, R = R.Slice(8))
+                source.CopyTo(destination.Slice(8));
+                BinaryPrimitives.WriteUInt64BigEndian(A, iv);
+
+                for (uint j = 0; j < 6; j++)
                 {
-                    R.Slice(0, 8).CopyTo(B.Slice(8));
-                    int written = encryptEcb(state, B, B);
+                    Span<byte> R = destination.Slice(8);
 
-                    uint al = BinaryPrimitives.ReadUInt32BigEndian(ALo);
-                    al ^= t;
-                    BinaryPrimitives.WriteUInt32BigEndian(ALo, al);
+                    for (uint i = 0; i < source.Length; i += 8, t++, R = R.Slice(8))
+                    {
+                        R.Slice(0, 8).CopyTo(B.Slice(8));
+                        int written = encryptEcb(state, B, B);
 
-                    B.Slice(8, 8).CopyTo(R);
+                        uint al = BinaryPrimitives.ReadUInt32BigEndian(ALo);
+                        al ^= t;
+                        BinaryPrimitives.WriteUInt32BigEndian(ALo, al);
+
+                        B.Slice(8, 8).CopyTo(R);
+                    }
                 }
-            }
 
-            A.CopyTo(destination);
+                A.CopyTo(destination);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(B);
+            }
         }
 
         private ulong Rfc3394Unwrap<TState>(
@@ -2547,32 +2564,39 @@ namespace CsharpcCoreLib
             Func<TState, ReadOnlySpan<byte>, Span<byte>, int> decryptEcb)
         {
             Span<byte> B = stackalloc byte[16];
-            Span<byte> A = B.Slice(0, 8);
-            Span<byte> ALo = A.Slice(4, 4);
-            int inlen = source.Length - 8;
-            uint t = 6U * (uint)(source.Length / 8) - 6;
-
-            source.Slice(0, 8).CopyTo(A);
-            source.Slice(8).CopyTo(destination);
-
-            for (uint j = 0; j < 6; j++)
+            try
             {
-                for (int rOffset = source.Length - 16; rOffset >= 0; t--, rOffset -= 8)
+                Span<byte> A = B.Slice(0, 8);
+                Span<byte> ALo = A.Slice(4, 4);
+                int inlen = source.Length - 8;
+                uint t = 6U * (uint)(source.Length / 8) - 6;
+
+                source.Slice(0, 8).CopyTo(A);
+                source.Slice(8).CopyTo(destination);
+
+                for (uint j = 0; j < 6; j++)
                 {
-                    Span<byte> R = destination.Slice(rOffset);
+                    for (int rOffset = source.Length - 16; rOffset >= 0; t--, rOffset -= 8)
+                    {
+                        Span<byte> R = destination.Slice(rOffset);
 
-                    uint al = BinaryPrimitives.ReadUInt32BigEndian(ALo);
-                    al ^= t;
-                    BinaryPrimitives.WriteUInt32BigEndian(ALo, al);
+                        uint al = BinaryPrimitives.ReadUInt32BigEndian(ALo);
+                        al ^= t;
+                        BinaryPrimitives.WriteUInt32BigEndian(ALo, al);
 
-                    R.Slice(0, 8).CopyTo(B.Slice(8));
-                    int written = decryptEcb(state, B, B);
+                        R.Slice(0, 8).CopyTo(B.Slice(8));
+                        int written = decryptEcb(state, B, B);
 
-                    B.Slice(8).CopyTo(R);
+                        B.Slice(8).CopyTo(R);
+                    }
                 }
-            }
 
-            return BinaryPrimitives.ReadUInt64BigEndian(A);
+                return BinaryPrimitives.ReadUInt64BigEndian(A);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(B);
+            }
         }
 
         private static int GetKeyWrapCiphertextLength(ReadOnlySpan<byte> plaintext)
@@ -2801,9 +2825,9 @@ namespace CsharpcCoreLib
 
             // zeroize plain text material before returning
             if (_inputBuffer != null)
-                Array.Clear(_inputBuffer);
+                CryptographicOperations.ZeroMemory(_inputBuffer);
             if (_outputBuffer != null)
-                Array.Clear(_outputBuffer);
+                CryptographicOperations.ZeroMemory(_outputBuffer);
         }
 
         public override void Flush()
@@ -3210,6 +3234,7 @@ namespace CsharpcCoreLib
                         // Use ArrayPool.Shared instead of CryptoPool because the array is passed out.
                         byte[]? tempOutputBuffer = ArrayPool<byte>.Shared.Rent(checked(numWholeBlocks * _outputBlockSize));
                         numOutputBytes = 0;
+                        bool succeeded = false;
 
                         try
                         {
@@ -3226,15 +3251,13 @@ namespace CsharpcCoreLib
 
                             currentInputIndex += numWholeBlocksInBytes;
                             bytesToWrite -= numWholeBlocksInBytes;
-                            CryptographicOperations.ZeroMemory(new Span<byte>(tempOutputBuffer, 0, numOutputBytes));
-                            ArrayPool<byte>.Shared.Return(tempOutputBuffer);
-                            tempOutputBuffer = null;
+                            succeeded = true;
                         }
-                        catch
+                        finally
                         {
-                            CryptographicOperations.ZeroMemory(new Span<byte>(tempOutputBuffer, 0, numOutputBytes));
-                            tempOutputBuffer = null;
-                            throw;
+                            // Wipe the full rented buffer on throw (TransformBlock may have written partial bytes before failing).
+                            CryptographicOperations.ZeroMemory(succeeded ? new Span<byte>(tempOutputBuffer, 0, numOutputBytes) : tempOutputBuffer);
+                            ArrayPool<byte>.Shared.Return(tempOutputBuffer);
                         }
                     }
                     else
@@ -3396,9 +3419,9 @@ namespace CsharpcCoreLib
                     _finalBlockTransformed = true;
                     // we need to clear all the internal buffers
                     if (_inputBuffer != null)
-                        Array.Clear(_inputBuffer);
+                        CryptographicOperations.ZeroMemory(_inputBuffer);
                     if (_outputBuffer != null)
-                        Array.Clear(_outputBuffer);
+                        CryptographicOperations.ZeroMemory(_outputBuffer);
 
                     _inputBuffer = null!;
                     _outputBuffer = null!;
@@ -3443,12 +3466,12 @@ namespace CsharpcCoreLib
                 // we need to clear all the internal buffers
                 if (_inputBuffer != null)
                 {
-                    Array.Clear(_inputBuffer);
+                    CryptographicOperations.ZeroMemory(_inputBuffer);
                 }
 
                 if (_outputBuffer != null)
                 {
-                    Array.Clear(_outputBuffer);
+                    CryptographicOperations.ZeroMemory(_outputBuffer);
                 }
 
                 _inputBuffer = null!;
@@ -3789,7 +3812,7 @@ namespace CsharpcCoreLib
                 _heldoverCipher = null;
                 if (heldoverCipher != null)
                 {
-                    Array.Clear(heldoverCipher);
+                    CryptographicOperations.ZeroMemory(heldoverCipher);
                 }
             }
 
@@ -3800,7 +3823,7 @@ namespace CsharpcCoreLib
         {
             if (_heldoverCipher != null)
             {
-                Array.Clear(_heldoverCipher);
+                CryptographicOperations.ZeroMemory(_heldoverCipher);
                 _heldoverCipher = null;
             }
         }
@@ -4076,7 +4099,7 @@ namespace CsharpcCoreLib
             {
                 if (IV != null)
                 {
-                    Array.Clear(IV);
+                    CryptographicOperations.ZeroMemory(IV);
                     IV = null;
                 }
             }

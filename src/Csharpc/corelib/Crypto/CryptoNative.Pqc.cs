@@ -40,7 +40,11 @@ namespace CsharpcCoreLib
         {
             if (!HaveMessageApi()) return -1;
             ERR_clear_error();
-            if (msgLen < 0 || destinationLen < 0) return -1;
+            if (pkey == IntPtr.Zero || msgLen < 0 || destinationLen < 0
+                || (msg == null && msgLen > 0) || (destination == null && destinationLen > 0)) return -1;
+            // Avoid OpenSSL size-query mode when an empty span pins to NULL.
+            byte dummy = 0;
+            if (destination == null) destination = &dummy;
             int ret = -1;
             IntPtr ctx = EvpPKeyCtxCreateFromPKey(pkey, extraHandle);
             if (ctx != IntPtr.Zero && SignMessageInit(ctx, parameters) > 0)
@@ -57,7 +61,8 @@ namespace CsharpcCoreLib
         {
             if (!HaveMessageApi()) return -1;
             ERR_clear_error();
-            if (msgLen < 0 || sigLen < 0) return -1;
+            if (pkey == IntPtr.Zero || msgLen < 0 || sigLen < 0
+                || (msg == null && msgLen > 0) || (sig == null && sigLen > 0)) return -1;
             int ret = -1;
             IntPtr ctx = EvpPKeyCtxCreateFromPKey(pkey, extraHandle);
             if (ctx != IntPtr.Zero && VerifyMessageInit(ctx, parameters) > 0)
@@ -104,6 +109,7 @@ namespace CsharpcCoreLib
         private static IntPtr GeneratePqcKey(byte* keyType, ReadOnlySpan<byte> seedName, byte* seed, int seedLen)
         {
             if (!HaveMessageApi()) return IntPtr.Zero;
+            if (keyType == null || seedLen < 0 || (seed == null && seedLen > 0)) return IntPtr.Zero;
             ERR_clear_error();
             IntPtr pctx = EVP_PKEY_CTX_new_from_name(IntPtr.Zero, keyType, null);
             if (pctx == IntPtr.Zero) return IntPtr.Zero;

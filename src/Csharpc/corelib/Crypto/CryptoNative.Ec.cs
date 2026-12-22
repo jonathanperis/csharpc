@@ -18,7 +18,10 @@ namespace CsharpcCoreLib
         public static int EcDsaSignHash(IntPtr pkey, IntPtr extraHandle, byte* hash, int hashLen, byte* destination, int destinationLen)
         {
             ERR_clear_error();
-            if (hashLen < 0 || destinationLen < 0) return -1;
+            if (pkey == IntPtr.Zero || hashLen < 0 || destinationLen < 0 || (hash == null && hashLen > 0) || (destination == null && destinationLen > 0)) return -1;
+            // Avoid OpenSSL size-query mode when an empty span pins to NULL.
+            byte dummy = 0;
+            if (destination == null) destination = &dummy;
             IntPtr ctx = EvpPKeyCtxCreateFromPKey(pkey, extraHandle);
             int ret = -1;
             nuint written = (nuint)destinationLen;
@@ -32,7 +35,7 @@ namespace CsharpcCoreLib
         public static int EcDsaVerifyHash(IntPtr pkey, IntPtr extraHandle, byte* hash, int hashLen, byte* signature, int signatureLen)
         {
             ERR_clear_error();
-            if (hashLen < 0 || signatureLen < 0) return -1;
+            if (pkey == IntPtr.Zero || hashLen < 0 || signatureLen < 0 || (hash == null && hashLen > 0) || (signature == null && signatureLen > 0)) return -1;
             IntPtr ctx = EvpPKeyCtxCreateFromPKey(pkey, extraHandle);
             int ret = -1;
             if (ctx != IntPtr.Zero && EVP_PKEY_verify_init(ctx) > 0)
@@ -64,7 +67,9 @@ namespace CsharpcCoreLib
         public static IntPtr CreateEvpPkeyFromEcKey(IntPtr ecKey, int* outKeySize)
         {
             ERR_clear_error();
+            if (outKeySize == null) return IntPtr.Zero;
             *outKeySize = 0;
+            if (ecKey == IntPtr.Zero) return IntPtr.Zero;
             IntPtr pkey = EVP_PKEY_new();
             if (pkey == IntPtr.Zero) return IntPtr.Zero;
             if (EVP_PKEY_set1_EC_KEY(pkey, ecKey) == 0)

@@ -34,6 +34,21 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern void EC_KEY_free(IntPtr key);
         [DllImport(LibCrypto)] private static extern IntPtr EC_KEY_get0_group(IntPtr key);
 
+        private static void ClearFreeOsslParams(IntPtr parameters)
+        {
+            if (parameters == IntPtr.Zero) return;
+            IntPtr privParam;
+            fixed (byte* privKey = "priv\0"u8)
+                privParam = OSSL_PARAM_locate_const(parameters, privKey);
+            if (privParam != IntPtr.Zero)
+            {
+                OsslParam* p = (OsslParam*)privParam;
+                if (p->Data != null && p->DataSize > 0)
+                    OPENSSL_cleanse(p->Data, p->DataSize);
+            }
+            OSSL_PARAM_free(parameters);
+        }
+
         private static bool GetUtf8Param(IntPtr pkey, ReadOnlySpan<byte> name, byte* buffer, int size)
         {
             new Span<byte>(buffer, size).Clear();
@@ -172,7 +187,7 @@ namespace CsharpcCoreLib
             if (includePrivate != 0)
             {
                 dBn = GetBn(pkey, "priv\0"u8, out bool okD);
-                if (!okD)
+                if (!okD || dBn == IntPtr.Zero)
                 {
                     rc = -1;
                     goto error;
@@ -321,6 +336,7 @@ namespace CsharpcCoreLib
             *curveType = CurveUnspecified;
             *cbP = *cbA = *cbB = *cbGx = *cbGy = *cbOrder = *cbCofactor = *cbSeed = 0;
             *p = *a = *b = *gx = *gy = *order = *cofactor = *seed = IntPtr.Zero;
+            if (pkey == IntPtr.Zero) return 0;
             // A key without a provider is a legacy EC_KEY wrapped by EVP_PKEY_set1_EC_KEY (an ECDsaOpenSsl built from a native EC_KEY):
             // the shim's legacy export of its explicit curve is not ported.
             if (EVP_PKEY_get0_provider(pkey) == IntPtr.Zero)
@@ -347,11 +363,11 @@ namespace CsharpcCoreLib
                 fieldTypeNid = EC_GROUP_get_field_type(group);
             }
             pBn = GetBn(pkey, "p\0"u8, out bool ok);
-            if (!ok) goto error;
+            if (!ok || pBn == IntPtr.Zero) goto error;
             aBn = GetBn(pkey, "a\0"u8, out ok);
-            if (!ok) goto error;
+            if (!ok || aBn == IntPtr.Zero) goto error;
             bBn = GetBn(pkey, "b\0"u8, out ok);
-            if (!ok) goto error;
+            if (!ok || bBn == IntPtr.Zero) goto error;
             *curveType = NIDToCurveType(fieldTypeNid);
             if (*curveType == CurveUnspecified) goto error;
             if (group == IntPtr.Zero)
@@ -369,7 +385,7 @@ namespace CsharpcCoreLib
             if (group == IntPtr.Zero) goto error;
             fixed (byte* generatorName = "generator\0"u8)
             {
-                if (EVP_PKEY_get_octet_string_param(pkey, generatorName, null, 0, &generatorBufferSize) == 0) goto error;
+                if (EVP_PKEY_get_octet_string_param(pkey, generatorName, null, 0, &generatorBufferSize) == 0 || generatorBufferSize == 0) goto error;
                 generatorBuffer = (byte*)OpensslMalloc(generatorBufferSize);
                 if (generatorBuffer == null || EVP_PKEY_get_octet_string_param(pkey, generatorName, generatorBuffer, generatorBufferSize, &generatorBufferSize) == 0) goto error;
             }
@@ -377,9 +393,9 @@ namespace CsharpcCoreLib
             if (gPoint == IntPtr.Zero || EC_POINT_oct2point(group, gPoint, generatorBuffer, generatorBufferSize, IntPtr.Zero) == 0) goto error;
             if (EC_POINT_get_affine_coordinates(group, gPoint, xBn, yBn, IntPtr.Zero) == 0) goto error;
             orderBn = GetBn(pkey, "order\0"u8, out ok);
-            if (!ok) goto error;
+            if (!ok || orderBn == IntPtr.Zero) goto error;
             cofactorBn = GetBn(pkey, "cofactor\0"u8, out ok);
-            if (!ok) goto error;
+            if (!ok || cofactorBn == IntPtr.Zero) goto error;
             fixed (byte* seedName = "seed\0"u8)
             {
                 if (EVP_PKEY_get_octet_string_param(pkey, seedName, null, 0, &seedBufferSize) != 0)
@@ -574,7 +590,7 @@ namespace CsharpcCoreLib
                 *pkey = IntPtr.Zero;
             }
         exit:
-            if (parameters != IntPtr.Zero) OSSL_PARAM_free(parameters);
+            if (parameters != IntPtr.Zero) ClearFreeOsslParams(parameters);
             if (bld != IntPtr.Zero) OSSL_PARAM_BLD_free(bld);
             if (ctx != IntPtr.Zero) EVP_PKEY_CTX_free(ctx);
             if (dBn != IntPtr.Zero) BN_clear_free(dBn);
@@ -678,7 +694,7 @@ namespace CsharpcCoreLib
                 *pkey = IntPtr.Zero;
             }
         exit:
-            if (parameters != IntPtr.Zero) OSSL_PARAM_free(parameters);
+            if (parameters != IntPtr.Zero) ClearFreeOsslParams(parameters);
             if (bld != IntPtr.Zero) OSSL_PARAM_BLD_free(bld);
             if (ctx != IntPtr.Zero) EVP_PKEY_CTX_free(ctx);
             if (generatorBuf != null) OpensslFree(generatorBuf);
