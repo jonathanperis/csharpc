@@ -82,6 +82,7 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] internal static extern void OPENSSL_sk_free(IntPtr st);
 
         [DllImport(LibCrypto)] private static extern IntPtr BIO_new_file(byte* filename, byte* mode);
+        [DllImport(LibCrypto)] private static extern IntPtr BIO_new_fd(int fd, int closeFlag);
         [DllImport(LibCrypto)] internal static extern int BIO_free(IntPtr a);
         [DllImport(LibCrypto)] private static extern IntPtr d2i_PKCS12_bio(IntPtr bio, IntPtr p12);
         [DllImport(LibCrypto)] private static extern int PKCS12_parse(IntPtr p12, byte* pass, IntPtr* pkey, IntPtr* cert, IntPtr* ca);
@@ -107,12 +108,22 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern int ASN1_TIME_to_tm(IntPtr s, void* tm);
 
         [DllImport("libc")] private static extern IntPtr getenv(byte* name);
+        [DllImport("libc")] private static extern int open(byte* path, int flags, int mode);
+        [DllImport("libc")] private static extern int close(int fd);
+        [DllImport("libc")] private static extern int rename(byte* oldPath, byte* newPath);
         [DllImport("libc")] private static extern int unlink(byte* path);
         [DllImport("libc")] private static extern long time(long* t);
         [DllImport("libc")] private static extern long timegm(void* tm);
         [DllImport("libc")] private static extern IntPtr opendir(byte* name);
         [DllImport("libc")] private static extern byte* readdir(IntPtr dir);
         [DllImport("libc")] private static extern int closedir(IntPtr dir);
+
+        private const int O_WRONLY = 1, O_CREAT = 0x40, O_EXCL = 0x80, O_CLOEXEC = 0x80000;
+#if CSHARPC_TARGET_ARM64
+        private const int O_NOFOLLOW = 0x8000;
+#else
+        private const int O_NOFOLLOW = 0x20000;
+#endif
 
         private const int ERR_LIB_X509 = 11;
         private const ulong ERR_PACK_X509_CERT_ALREADY_IN_HASH_TABLE = (11UL << 23) | 101;
@@ -150,6 +161,7 @@ namespace CsharpcCoreLib
         public static int GetX509DerSize(IntPtr x)
         {
             ERR_clear_error();
+            if (x == IntPtr.Zero) return -1;
             return i2d_X509(x, null);
         }
 
@@ -158,6 +170,7 @@ namespace CsharpcCoreLib
         public static int EncodeX509(IntPtr x, byte* buf)
         {
             ERR_clear_error();
+            if (x == IntPtr.Zero || buf == null) return -1;
             return i2d_X509(x, &buf);
         }
 
@@ -242,15 +255,17 @@ namespace CsharpcCoreLib
         {
             ERR_clear_error();
             if (x509 == IntPtr.Zero) return 0;
-            return i2d_X509_PUBKEY(X509_get_X509_PUBKEY(x509), null);
+            IntPtr pubKey = X509_get_X509_PUBKEY(x509);
+            return pubKey == IntPtr.Zero ? 0 : i2d_X509_PUBKEY(pubKey, null);
         }
 
         [RuntimeExport("CryptoNative_EncodeX509SubjectPublicKeyInfo", Trigger + "CryptoNative_EncodeX509SubjectPublicKeyInfo")]
         public static int EncodeX509SubjectPublicKeyInfo(IntPtr x509, byte* buf)
         {
             ERR_clear_error();
-            if (x509 == IntPtr.Zero) return 0;
-            return i2d_X509_PUBKEY(X509_get_X509_PUBKEY(x509), &buf);
+            if (x509 == IntPtr.Zero || buf == null) return 0;
+            IntPtr pubKey = X509_get_X509_PUBKEY(x509);
+            return pubKey == IntPtr.Zero ? 0 : i2d_X509_PUBKEY(pubKey, &buf);
         }
 
         // ---- stores and chains -----------------------------------------------------------------------------------------
@@ -446,12 +461,18 @@ namespace CsharpcCoreLib
             IntPtr dir = opendir(storePath);
             if (dir == IntPtr.Zero) return clearError;
             nuint storePathLen = Strlen(storePath);
+            if (storePathLen > (nuint)int.MaxValue - (NAME_MAX + 2))
+            {
+                closedir(dir);
+                return 0;
+            }
             nuint allocSize = storePathLen + NAME_MAX + 2;
             byte* pathTmp = (byte*)Libc.calloc(1, allocSize);
             if (pathTmp == null)
             {
+                X509PutMallocFailure();
                 closedir(dir);
-                return clearError;
+                return 0;
             }
             Buffer.MemoryCopy(storePath, pathTmp, (long)allocSize, (long)storePathLen);
             pathTmp[storePathLen] = (byte)'/';
@@ -584,15 +605,17 @@ namespace CsharpcCoreLib
             ERR_clear_error();
             int errorDepth = X509_STORE_CTX_get_error_depth(storeCtx);
             IntPtr chain = X509_STORE_CTX_get0_chain(storeCtx);
+            if (chain == IntPtr.Zero) return 0;
             int chainLength = OPENSSL_sk_num(chain);
             IntPtr store = X509_STORE_CTX_get0_store(storeCtx);
+            IntPtr createdStore = IntPtr.Zero;
             // A self-signed root with a bad signature: build again against a store holding only a copy of it, so the copy (not the
             // trusted object) carries the error.
-            if (chainLength - 1 == errorDepth)
+            if (chainLength > 0 && errorDepth >= 0 && chainLength - 1 == errorDepth)
             {
                 IntPtr last = OPENSSL_sk_value(chain, errorDepth);
                 IntPtr root;
-                if (X509_STORE_CTX_get1_issuer(&root, storeCtx, last) == 1)
+                if (last != IntPtr.Zero && X509_STORE_CTX_get1_issuer(&root, storeCtx, last) == 1)
                 {
                     if (root == last)
                     {
@@ -613,7 +636,7 @@ namespace CsharpcCoreLib
                         }
                         // X509_STORE_add_cert takes its own reference; release ours so tmpNew owns the sole ref.
                         X509_free(duplicate);
-                        *newStore = tmpNew;
+                        createdStore = tmpNew;
                         store = tmpNew;
                         chainLength--;
                     }
@@ -624,20 +647,22 @@ namespace CsharpcCoreLib
                 }
             }
             IntPtr untrusted = X509_STORE_CTX_get0_untrusted(storeCtx);
+            if (untrusted == IntPtr.Zero) goto fail;
             IntPtr cur;
             while ((cur = OPENSSL_sk_pop(untrusted)) != IntPtr.Zero) X509_free(cur);
             for (int i = chainLength - 1; i > 0; --i)
             {
                 cur = OPENSSL_sk_value(chain, i);
+                if (cur == IntPtr.Zero) goto fail;
                 if (i <= errorDepth)
                 {
                     IntPtr duplicate = X509_dup(cur);
-                    if (duplicate == IntPtr.Zero) return 0;
+                    if (duplicate == IntPtr.Zero) goto fail;
                     if (OPENSSL_sk_push(untrusted, duplicate) == 0)
                     {
                         X509PutMallocFailure();
                         X509_free(duplicate);
-                        return 0;
+                        goto fail;
                     }
                 }
                 else if (OPENSSL_sk_push(untrusted, cur) != 0)
@@ -647,25 +672,32 @@ namespace CsharpcCoreLib
                 else
                 {
                     X509PutMallocFailure();
-                    return 0;
+                    goto fail;
                 }
             }
-            IntPtr leafDup = X509_dup(X509_STORE_CTX_get0_cert(storeCtx));
-            if (leafDup == IntPtr.Zero) return 0;
+            IntPtr leaf = X509_STORE_CTX_get0_cert(storeCtx);
+            if (leaf == IntPtr.Zero) goto fail;
+            IntPtr leafDup = X509_dup(leaf);
+            if (leafDup == IntPtr.Zero) goto fail;
             X509_STORE_CTX_cleanup(storeCtx);
             int initOk = X509StoreCtxInit(storeCtx, store, leafDup, untrusted);
             if (initOk == 0)
             {
                 X509_free(leafDup);
-                return 0;
+                goto fail;
             }
             if (g_x509_store_ctx_leaf_index < 0 || X509_STORE_CTX_set_ex_data(storeCtx, g_x509_store_ctx_leaf_index, leafDup) == 0)
             {
                 X509_STORE_CTX_cleanup(storeCtx);
                 X509_free(leafDup);
-                return 0;
+                goto fail;
             }
+            *newStore = createdStore;
             return initOk;
+        fail:
+            if (createdStore != IntPtr.Zero) X509_STORE_free(createdStore);
+            *newStore = IntPtr.Zero;
+            return 0;
         }
 
         [RuntimeExport("CryptoNative_X509StoreSetVerifyTime", Trigger + "CryptoNative_X509StoreSetVerifyTime")]
@@ -683,6 +715,7 @@ namespace CsharpcCoreLib
         private static byte* BuildOcspCacheFilename(byte* cachePath, IntPtr subject)
         {
             nuint len = Strlen(cachePath);
+            if (len > (nuint)int.MaxValue - 64) return null;
             // "/" + 8 hex + "." + 8 hex + ".ocsp" + NUL = 24.
             nuint allocSize = len + 24;
             byte* fullPath = (byte*)Libc.calloc(1, allocSize);
@@ -783,6 +816,7 @@ namespace CsharpcCoreLib
 
         private static int GetStapledOcspStatus(IntPtr storeCtx, IntPtr subject, IntPtr issuer)
         {
+            if (g_x509_ocsp_index < 0) return PAL_X509_V_ERR_UNABLE_TO_GET_CRL;
             IntPtr ocspResp = X509_get_ex_data(subject, g_x509_ocsp_index);
             if (ocspResp == IntPtr.Zero) return PAL_X509_V_ERR_UNABLE_TO_GET_CRL;
             int canCache = 0;
@@ -891,30 +925,65 @@ namespace CsharpcCoreLib
                 byte* fullPath = BuildOcspCacheFilename(cachePath, subject);
                 if (fullPath != null)
                 {
-                    bool clearErr = true;
-                    IntPtr bio;
-                    fixed (byte* mode = "wb\0"u8) bio = BIO_new_file(fullPath, mode);
-                    if (bio != IntPtr.Zero)
-                    {
-                        if (ASN1_item_i2d_bio(OCSP_RESPONSE_it(), bio, resp) != 0) clearErr = false;
-                        BIO_free(bio);
-                    }
-                    if (clearErr)
-                    {
-                        ERR_clear_error();
-                        unlink(fullPath);
-                    }
+                    WriteOcspCacheAtomic(fullPath, resp);
                     Libc.free(fullPath);
                 }
             }
             return ret;
         }
 
+        // Write via a unique O_CREAT|O_EXCL|O_NOFOLLOW 0600 sibling file and rename so symlinks are never followed and readers never see partial DER.
+        private static void WriteOcspCacheAtomic(byte* fullPath, IntPtr resp)
+        {
+            nuint fullLen = Strlen(fullPath);
+            if (fullLen > (nuint)int.MaxValue - 18) return;
+            nuint tmpSize = fullLen + 18; // "." + 16 hex + NUL
+            byte* tmpPath = (byte*)Libc.calloc(1, tmpSize);
+            if (tmpPath == null) return;
+            byte* rnd = stackalloc byte[8];
+            bool ok = false;
+            int fd = -1;
+            if (RAND_bytes(rnd, 8) == 1)
+            {
+                Buffer.MemoryCopy(fullPath, tmpPath, (long)tmpSize, (long)fullLen);
+                byte* p = tmpPath + fullLen;
+                *p++ = (byte)'.';
+                p = WriteHex8(p, *(uint*)rnd);
+                p = WriteHex8(p, *(uint*)(rnd + 4));
+                *p = 0;
+                do fd = open(tmpPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0x180 /* 0600 */);
+                while (fd < 0 && Errno == EINTR);
+                if (fd >= 0)
+                {
+                    IntPtr bio = BIO_new_fd(fd, 1 /* BIO_CLOSE */);
+                    if (bio != IntPtr.Zero)
+                    {
+                        bool wrote = ASN1_item_i2d_bio(OCSP_RESPONSE_it(), bio, resp) != 0;
+                        BIO_free(bio);
+                        if (wrote)
+                        {
+                            int renamed;
+                            do renamed = rename(tmpPath, fullPath);
+                            while (renamed < 0 && Errno == EINTR);
+                            ok = renamed == 0;
+                        }
+                    }
+                    else
+                    {
+                        close(fd);
+                    }
+                    if (!ok) unlink(tmpPath);
+                }
+            }
+            if (!ok) ERR_clear_error();
+            Libc.free(tmpPath);
+        }
+
         [RuntimeExport("CryptoNative_X509DecodeOcspToExpiration", Trigger + "CryptoNative_X509DecodeOcspToExpiration")]
         public static int X509DecodeOcspToExpiration(byte* buf, int len, IntPtr req, IntPtr subject, IntPtr* issuers, int issuersLen, long* expiration)
         {
             ERR_clear_error();
-            if (buf == null || len <= 0 || issuersLen <= 0 || issuers == null) return 0;
+            if (buf == null || len <= 0 || subject == IntPtr.Zero || issuersLen <= 0 || issuers == null || expiration == null) return 0;
             IntPtr resp = d2i_OCSP_RESPONSE(IntPtr.Zero, &buf, len);
             if (resp == IntPtr.Zero) return 0;
             IntPtr store = X509_STORE_new();
