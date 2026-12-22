@@ -104,7 +104,13 @@ namespace CsharpcCoreLib
 #else
         private const int EINTR = 4, EINVAL = 22, ENOTSUP = 95, EBADF = 9, EAGAIN = 11, EPIPE = 32, EPERM = 1, ENOSYS = 38;
         private const int O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2;
-        private const int O_CREAT = 0x40, O_EXCL = 0x80, O_TRUNC = 0x200, O_SYNC = 0x101000, O_NOFOLLOW = 0x20000, O_DIRECTORY = 0x10000, O_CLOEXEC = 0x80000, O_NOCTTY = 0x100;
+        private const int O_CREAT = 0x40, O_EXCL = 0x80, O_TRUNC = 0x200, O_SYNC = 0x101000, O_CLOEXEC = 0x80000, O_NOCTTY = 0x100;
+#if CSHARPC_TARGET_ARM64
+        // arch/arm64/include/uapi/asm/fcntl.h overrides these for AArch32 compat (0x10000/0x20000 are O_DIRECT/O_LARGEFILE on ARM64).
+        private const int O_DIRECTORY = 0x4000, O_NOFOLLOW = 0x8000;
+#else
+        private const int O_DIRECTORY = 0x10000, O_NOFOLLOW = 0x20000;
+#endif
         private const int O_NONBLOCK = 0x800;
         private const int F_GETFL = 3, F_SETFL = 4, F_SETLK = 6;
         private const short POLLIN = 0x1, POLLOUT = 0x4, POLLERR = 0x8, POLLHUP = 0x10;

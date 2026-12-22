@@ -1,0 +1,8 @@
+BaseRec True False
+DerivedRec True True False
+BoxRec`1 True
+True False
+len=0 sum=0 | len=4 sum=0
+0 7
+vec:ArgumentOutOfRangeException
+16 8

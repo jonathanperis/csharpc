@@ -303,7 +303,8 @@ namespace CsharpcCoreLib
             // stamped with Task<TResult>'s method table so `task is Task<TResult>` (TaskToAsyncResult.Unwrap<T>) succeeds.
             IntPtr task = CoreIntrinsics.NewTypedTask<TResult>(ExtraOffset - (IntPtr.Size == 8 ? 56 : 40) + 2 * IntPtr.Size);
             byte* extra = (byte*)task + ExtraOffset;
-            *(IntPtr*)extra = CoreIntrinsics.ObjectToPointer(source);
+            // Managed store so the nursery and concurrent GC write-barrier passes instrument it.
+            Unsafe.AsRef<object>(extra) = source;
             *(short*)(extra + IntPtr.Size) = token;
             object promise = CoreIntrinsics.PointerToObject(task);
             source.OnCompleted(s_complete, promise, token, ValueTaskSourceOnCompletedFlags.None);
@@ -352,7 +353,8 @@ namespace CsharpcCoreLib
             }
             IntPtr task = NewTask(2 * IntPtr.Size);
             byte* extra = (byte*)task + ExtraOffset;
-            *(IntPtr*)extra = CoreIntrinsics.ObjectToPointer(source);
+            // Managed store so the nursery and concurrent GC write-barrier passes instrument it.
+            Unsafe.AsRef<object>(extra) = source;
             *(short*)(extra + IntPtr.Size) = token;
             object promise = CoreIntrinsics.PointerToObject(task);
             source.OnCompleted(s_complete, promise, token, ValueTaskSourceOnCompletedFlags.None);

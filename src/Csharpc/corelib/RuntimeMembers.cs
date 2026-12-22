@@ -125,8 +125,8 @@ namespace CsharpcCoreLib
             byte* value = stackalloc byte[64];
             nuint length = 64;
             fixed (byte* name = "kern.osproductversion\0"u8)
-                if (sysctlbyname(name, value, &length, null, 0) != 0) return "macOS";
-            value[63] = 0;
+                if (sysctlbyname(name, value, &length, null, 0) != 0 || length == 0) return "macOS";
+            value[length < 64 ? (int)length : 63] = 0;
             string[] parts = Utf8.FromNative(value).Split('.');
             int major = parts.Length > 0 && int.TryParse(parts[0], out int a) ? a : 0;
             int minor = parts.Length > 1 && int.TryParse(parts[1], out int b) ? b : 0;
@@ -352,8 +352,14 @@ namespace CsharpcCoreLib
 #else
                 long* usage = stackalloc long[18];
                 if (getrusage(0, usage) != 0) return default;
+#if CSHARPC_TARGET_MACOS
+                // Darwin struct timeval is { int64_t tv_sec; int32_t tv_usec; /* 4B padding */ }.
+                var user = new TimeSpan(usage[0] * TimeSpan.TicksPerSecond + *(int*)(usage + 1) * 10L);
+                var system = new TimeSpan(usage[2] * TimeSpan.TicksPerSecond + *(int*)(usage + 3) * 10L);
+#else
                 var user = new TimeSpan(usage[0] * TimeSpan.TicksPerSecond + usage[1] * 10);
                 var system = new TimeSpan(usage[2] * TimeSpan.TicksPerSecond + usage[3] * 10);
+#endif
                 return (Environment.ProcessCpuUsage)(object)new ProcessCpuUsageImpl(user, system);
 #endif
             }

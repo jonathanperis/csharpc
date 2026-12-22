@@ -249,7 +249,7 @@ public sealed partial class FunctionCodeGen
         if (parameter is INamedTypeSymbol { Name: "ReadOnlySpan" or "Span", TypeArguments: [var spanElement] } && TypeMapper.IsSpan(parameter))
         {
             var span = EmitArgumentValue(creation.Arguments[0]);
-            var perVector = 16 / (int)T.Target.SizeOf(T.Storage(S(spanElement)));
+            var perVector = (element.Width / 8) / (int)T.Target.SizeOf(T.Storage(S(spanElement)));
             var tooShort = NewBlock("simd.span.short");
             var ok = NewBlock("simd.span.ok");
             _b.CondBr(_b.ICmp(LLVMIntPredicate.SLT, SpanLength(span), L.ConstInt(L.I32, perVector)), tooShort, ok);
@@ -567,7 +567,7 @@ public sealed partial class FunctionCodeGen
                 return Raw(result);
             }
             case "ToScalar": return _b.ExtractElement(View(a[0], e), L.ConstInt(L.I32, 0));
-            case "GetElementUnsafe": return _b.ExtractElement(View(_b.Load(raw, a[0]), e), a[1]);
+            case "GetElementUnsafe": return _b.ExtractElement(View(LoadRaw(a[0], raw), e), a[1]);
             default:
                 if (TrySimdFloat(name, target, e, a, at) is { } floatResult) return floatResult;
                 if (target.IsStatic && HostedBuiltinMember(target, (at as IInvocationOperation)?.ConstrainedToType) is { } hosted) return DirectCall(hosted, a);

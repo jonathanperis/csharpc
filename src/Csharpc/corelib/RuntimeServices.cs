@@ -141,7 +141,7 @@ namespace CsharpcCoreLib
             get
             {
                 if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
-                if (Kind != 0) return CoreIntrinsics.PointerToObject(WeakSlots.csrt_weak_target((IntPtr)((long)_handle >> 3)));
+                if (Kind != 0) return CoreIntrinsics.PointerToObject(WeakSlots.csrt_weak_target((IntPtr)((nuint)_handle >> 3)));
                 DecodeStrong(out int i, out uint liveTag);
                 lock (Lock)
                 {
@@ -153,7 +153,7 @@ namespace CsharpcCoreLib
             set
             {
                 if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
-                if (Kind != 0) { WeakSlots.csrt_weak_set((IntPtr)((long)_handle >> 3), CoreIntrinsics.ObjectToPointer(value), IntPtr.Zero); return; }
+                if (Kind != 0) { WeakSlots.csrt_weak_set((IntPtr)((nuint)_handle >> 3), CoreIntrinsics.ObjectToPointer(value), IntPtr.Zero); return; }
                 DecodeStrong(out int i, out uint liveTag);
                 lock (Lock)
                 {
@@ -169,7 +169,7 @@ namespace CsharpcCoreLib
             if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
             if (Kind != 0)
             {
-                IntPtr slot = (IntPtr)((long)_handle >> 3);
+                IntPtr slot = (IntPtr)((nuint)_handle >> 3);
                 if (Kind == 3)
                 {
                     object target = CoreIntrinsics.PointerToObject(WeakSlots.csrt_weak_target(slot));

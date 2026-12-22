@@ -695,7 +695,7 @@ public sealed partial class FunctionCodeGen
         }
         if (args.Length == 0 && receiver is null && _m.TryGetSubstitutedMethodStub(method, out var substVal, out var hasSubstVal))
         {
-            if (method.ReturnsVoid) return default;
+            if (method.ReturnsVoid) return new IlEntry(IlKind.Token, default, null);
             var retType = S(method.ReturnType);
             return IlPush(hasSubstVal && substVal is not null ? Constant(substVal, retType) : LlvmContext.Null(T.Value(retType)), method.ReturnType);
         }
@@ -744,7 +744,7 @@ public sealed partial class FunctionCodeGen
             return new IlEntry(IlKind.ByRef, _b.InBoundsGep(L.I8, s, [L.ConstInt(L.I64, (long)T.PointerSize + 4)]), _m.Compilation.GetSpecialType(SpecialType.System_Char));
         }
         if (ownerShortName is "Enum" or "Type" or "IntrospectionExtensions" or "Delegate" or "MethodBase"
-            or "FieldInfo" or "RuntimeHelpers" or "<PrivateImplementationDetails>" or "MemoryMarshal")
+            or "FieldInfo" or "RuntimeHelpers" or "<PrivateImplementationDetails>" or "MemoryMarshal" or "Nullable")
         {
             var handled = new IlEntry(IlKind.Token, default, null);
             switch (owner.ToDisplayString(), method.Name)

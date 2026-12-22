@@ -1513,8 +1513,13 @@ void* csrt_aggregate_exception_new(void** inners, int64_t count) {
     void* e = csrt_alloc(&csrt_MT_System_AggregateException.header, sizeof(csrt_Exception));
     csrt_exception_init(e, message, count > 0 ? inners[0] : NULL, NULL);
     csrt_Array* list = csrt_new_array(sizeof(void*), count);
-    CSRT_DIRTY(list->data, sizeof(void*) * (size_t)count);
-    memcpy(list->data, inners, sizeof(void*) * (size_t)count);
+    if (!list) return NULL;  // wasm32: OOM throw returns (CSRT_THROWS)
+    if (count > 0) {
+        size_t bytes = sizeof(void*) * (size_t)count;
+        CSRT_DIRTY_BEFORE(list->data, bytes);
+        memcpy(list->data, inners, bytes);
+        CSRT_DIRTY_AFTER(list->data, bytes);
+    }
     CSRT_STORE_REF(((csrt_Exception*)e)->inners, list);
     s_aggregate_text = aggregate_text;
     return e;

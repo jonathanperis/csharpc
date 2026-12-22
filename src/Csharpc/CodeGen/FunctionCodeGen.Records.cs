@@ -28,7 +28,7 @@ public sealed partial class FunctionCodeGen
         {
             case "ToString": EmitRecordToString(); break;
             case "PrintMembers": EmitRecordPrintMembers(); break;
-            case "get_EqualityContract": _b.Ret(_m.GetLayout(RecordType).MethodTable); break; // stands in for typeof(R)
+            case "get_EqualityContract": _b.Ret(TypeObject(RecordType, null!)); break;
             case "Equals" when m.Parameters[0].Type.SpecialType == SpecialType.System_Object: EmitRecordEqualsObject(); break;
             case "Equals" when SymbolEqualityComparer.Default.Equals(S(m.Parameters[0].Type), RecordType): EmitRecordEqualsTyped(); break;
             case "Equals": EmitRecordEqualsBase(); break;
