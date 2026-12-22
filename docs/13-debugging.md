@@ -1,8 +1,6 @@
 # Debugging Native C# (DWARF)
 
-`csharpc -g` emits DWARF 4 debug info for C# line breakpoints, stack traces, and local inspection in `gdb` or `lldb`, paired with throw/GC tracing and `--allow-unsupported` porting stubs.
-
-**At a Glance:** DWARF for source & PDB-backed IL ([`DebugInfo.cs`](../src/Csharpc/CodeGen/DebugInfo.cs), [`DebugInfo.Il.cs`](../src/Csharpc/CodeGen/DebugInfo.Il.cs), [`tools/gdb/csharpc.py`](../tools/gdb/csharpc.py), [`tools/lldb/csharpc.py`](../tools/lldb/csharpc.py)) — run `csharpc -g -O0 app.cs -o app && gdb -ex "source tools/gdb/csharpc.py" ./app`.
+`csharpc -g` emits DWARF 4 debug info for C# breakpoints, stack traces, and local inspection in `gdb`/`lldb` ([`DebugInfo.cs`](../src/Csharpc/CodeGen/DebugInfo.cs), [`DebugInfo.Il.cs`](../src/Csharpc/CodeGen/DebugInfo.Il.cs), [`tools/gdb/csharpc.py`](../tools/gdb/csharpc.py), [`tools/lldb/csharpc.py`](../tools/lldb/csharpc.py)).
 
 ## Quick Debug Workflow
 
@@ -18,14 +16,9 @@ gdb -ex "source /path/to/csharpc/tools/gdb/csharpc.py" ./app
 lldb -o "command script import /path/to/csharpc/tools/lldb/csharpc.py" ./app
 ```
 
-### Using Bundled Pretty-Printers (No Repo Clone Required)
+### Using Bundled Pretty-Printers
 
-Every release archive, build output, and RID tool package ships both scripts next to the `csharpc` executable:
-
-- Release archive: `<extract-dir>/tools/gdb/csharpc.py` and `<extract-dir>/tools/lldb/csharpc.py`
-- `dotnet tool install -g csharpc`: inside the installed RID tool directory (locate via `dirname "$(readlink -f "$(command -v csharpc)")"`, under `tools/gdb/csharpc.py` and `tools/lldb/csharpc.py`)
-
-Load them automatically in every debugger session:
+Release archives and `dotnet tool install -g csharpc` ship both scripts next to `csharpc` (`<extract-dir>/tools/{gdb,lldb}/csharpc.py`, or under `dirname "$(readlink -f "$(command -v csharpc)")"`). Auto-load them from `~/.gdbinit` or `~/.lldbinit`:
 
 ```sh
 # ~/.gdbinit
@@ -124,19 +117,15 @@ dap.configurations.cs = {
 |---|---|
 | **Compile unit & Functions** | DWARF v4 with `DW_LANG_C_plus_plus` (`a->b` / `*p` syntax); `DISubprogram` per method (`Program.Fib`, `<lambda>`) without `DW_AT_linkage_name`; artificial subprogram on `main` preserves inlined lines |
 | **Line table & Variables** | Per-`IOperation` syntax start (`WithLocation`, keeps `inlinedAt` at `-O2`); `dbg.declare` on entry-block `alloca` slots + `dbg.value` on `this` (unnamed/`<...>` temps omitted) |
-| **Types** | Primitives, enums (`DW_TAG_enumeration_type` with named enumerators), `string`, `T[]`, `Span<T>` / `ReadOnlySpan<T>`, `Nullable<T>`, named `ValueTuple` (including `ValueTuple<T1>`), `decimal`, classes (`ClassLayout` field offsets, including mapped BCL classes such as `List<T>`), structs, auto-property backing fields (`tests/debuginfo.sh` runs `gdb` on Linux, `lldb` on macOS, and Python formatter tests everywhere) |
+| **Types** | Primitives, enums (named enumerators), `string`, `T[]`, `Span<T>`/`ReadOnlySpan<T>`, `Nullable<T>`, named `ValueTuple` (incl. `ValueTuple<T1>`), `decimal`, classes (incl. `List<T>`), structs, auto-property backing fields (`tests/debuginfo.sh`) |
 | **Closures & Statics** | Outer `__env` and captured locals via `dbg.declare`; incoming lambda `%env` and 1/2/4/8-byte captures via `DW_OP_plus_uconst` + `DW_OP_deref_size` + `DW_OP_stack_value`; non-`[ThreadStatic]` source static fields via `DIGlobalVariableExpression` |
 
 ### From the assembly's PDB
 
 `csharpc -g app.dll` and referenced `.dll` libraries read `DISubprogram` names, sequence points (`#line` included), parameter/`this` metadata, and local names from embedded or adjacent portable PDBs (`DebugInfo.Il.cs`). Assemblies without a PDB, precompiled corelib, framework assemblies, and Windows PDBs compile without debug info.
 
-<details><summary>LLVM coroutine DWARF notes & current debugger limits</summary>
-
-- **Coroutines:** `-g` passes a 1-byte dummy promise to `llvm.coro.id` so LLVM 18 `CoroSplit` does not dereference missing promise allocas.
-- **Limits:** Function-scoped locals only; inside-lambda capture expressions currently cover 1/2/4/8-byte scalar/reference/enum/pointer captures (larger value-type captures remain visible through `*__env`); `[ThreadStatic]` fields and delegate targets are omitted; partial-class field initializers report constructor file lines; expression syntax is C++ (`shape->Radius`).
-
-</details>
+- **Coroutines:** `-g` passes a 1-byte dummy promise to `llvm.coro.id` so LLVM 18 `CoroSplit` never dereferences a missing promise alloca.
+- **Limits:** Function-scoped locals only; lambda capture expressions cover 1/2/4/8-byte captures (larger structs appear via `*__env`); `[ThreadStatic]` fields and delegate targets are omitted; partial-class field initializers report constructor lines; expressions use C++ syntax (`shape->Radius`).
 
 ## Profiling & Throw Tracing
 

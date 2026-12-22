@@ -2,9 +2,9 @@
 
 **csharpc** compiles C# 14 / .NET 11 source files, `.csproj` projects, and IL assemblies directly to hardened native executables, shared/static libraries, or WebAssembly (`wasm32-wasip1`) via Roslyn and LLVM 18.
 
-<a id="quality-bar"></a>
+## Quality Bar
 
-> **Quality bar:** **Security > Speed > Size.** Behaviour is verified byte-identical to real `.NET 11` (stdout and exit code) across **1,097** differential samples (`tests/samples/*.cs`), **195** conformance 1 programs, and **258** conformance 2 programs at `-O0`/`-O2` on 5 CI platforms. Unsupported constructs emit explicit `CSLLVM0001` diagnostics instead of guessing.
+Priorities, in order: **Security > Speed > Size.** Behaviour is verified byte-identical to real `.NET 11` (stdout and exit code) across **1,097** differential samples (`tests/samples/*.cs`), **195** conformance 1 programs, and **258** conformance 2 programs at `-O0`/`-O2` on 5 CI platforms. Unsupported constructs emit explicit `CSLLVM0001` diagnostics instead of guessing.
 
 ## Supported Targets & Toolchains
 
@@ -39,7 +39,7 @@ Legend: `Supported` (differential-tested against `.NET 11`) · `Partial` (closed
 | Area | Status | Support & explicit diagnostic boundaries |
 |---|---|---|
 | Program entry & builds | Supported | Top-level/`Main`/`async Task Main`, multi-file, `.csproj`, transitive `ProjectReference` (with cycle guard and `DisableTransitiveProjectReferences`), source generators, `#:property`, `Csharpc.Sdk`, reproducible builds (`tests/reproducible.sh`) |
-| Binary & IL input | Supported | `-r X.dll`, `PackageReference`, RID assets, `csharpc app.dll` (`--via-il`); `TypedReference`/`arglist`/`jmp`/`ckfinite` stay diagnostics |
+| Binary & IL input | Supported | `-r X.dll`, `PackageReference`, RID assets, `csharpc app.dll` (`--via-il`), IL `TypedReference` (`mkrefany`/`refanytype`/`refanyval`); `arglist`/`jmp`/`ckfinite` and undocumented source `__makeref`/`__reftype`/`__refvalue` stay diagnostics |
 | Primitives, structs & tuples | Supported | All primitives, `decimal`, `BigInteger`, `Int128`, `Half`, `DateTime`/`TimeSpan`, `readonly`/`ref struct`, records, flat tuples, C# 14 extensions |
 | Strings & globalization | Supported | `StringBuilder` (CoreLib IL), ICU culture behavior ([19-globalization.md](19-globalization.md)); no Win32 NLS |
 | Generics & `dynamic` | Supported | Reference generics shared canonically by default ([ADR 0026](adr/0026-shared-generics.md)); value types monomorphized; compile-time `dynamic` ([ADR 0019](adr/0019-dynamic.md)) |
@@ -55,7 +55,7 @@ Legend: `Supported` (differential-tested against `.NET 11`) · `Partial` (closed
 | File I/O, sockets & `HttpClient` | Supported | Framework `System.IO`, epoll/kqueue/IOCP sockets, HTTP/1.1, system proxies, gzip/deflate/brotli ([16-interop-io.md](16-interop-io.md)) |
 | TLS & X.509 (`https://`) | Partial | Framework IL over OpenSSL 3 (Linux), Apple shim (macOS), SChannel/CNG (Windows); WASI throws `PlatformNotSupportedException` ([ADR 0022](adr/0022-tls.md)) |
 
-Corelib surface stays lean (**212 files, ~61.4k lines** in [`src/Csharpc/corelib`](../src/Csharpc/corelib)); **39** framework libraries come from upstream IL ([`docs/il-first/`](il-first/), [ADR 0023](adr/0023-framework-il-first.md)).
+Corelib stays lean (**212 files, ~61.4k lines** in [`src/Csharpc/corelib`](../src/Csharpc/corelib)); **39** framework libraries come from upstream IL ([12-corelib.md](12-corelib.md), [ADR 0023](adr/0023-framework-il-first.md)).
 
 ## Closed-World Boundaries & Explicit Diagnostics
 
@@ -63,18 +63,19 @@ csharpc matches NativeAOT's closed-world model ([ADR 0006](adr/0006-closed-world
 
 | Code / Exception | Meaning |
 |---|---|
-| `CSLLVM0001` | Construct not yet supported (e.g., `TypedReference`, `arglist`, `jmp`, `ckfinite`, unsupported expression-tree shapes) |
+| `CSLLVM0001` | Construct not yet supported (e.g., `arglist`, `jmp`, `ckfinite`, undocumented source `__makeref`/`__reftype`/`__refvalue`, unsupported expression-tree shapes) |
 | `CSLLVM0002` | Missing library member across intrinsics, corelib contracts, and framework IL |
 | `CSLLVM0006` | Stack-trace frame inside corelib internals omitted |
 | `CSLLVM0011` | Invalid `[UnmanagedCallersOnly(EntryPoint)]` declaration (must be static and non-generic) |
 | `NotSupportedException` | Unreached reflection targets (`obj.GetType()`), `MakeByRefType`, `Reflection.Emit`, HTTP/3/QUIC, NTLM/Negotiate, cross-process named `Mutex` |
 | `PlatformNotSupportedException` | OS-unavailable features: `FileSystemWatcher` (macOS/Windows), `PosixSignalRegistration` (Windows), and threads/sockets/TLS/OS-crypto/processes on WASI (`tests/platform-skips.txt`) |
 
-## Current Trade-offs & Active Engineering Focus
+## Current Trade-Offs
 
-- **Runtime vs NativeAOT ([ADR 0024](adr/0024-runtime-boundary.md)):** Linux thread-pool wake-up latency on connect/accept (`1.32x–1.40x`), `Dns` localhost (`1.10x–1.19x`), and 4–16 conn loopback queries; `ComponentModel` first-touch page faults at 32 MiB GC trigger (`1.16x–1.21x`); AES-CBC 1 MiB decryption (`1.51x–1.92x`); `List.Add` (`+33 %`, `#259`); `TplEventSource`/`Parallel.EventSource` events (`#455`, `#527`).
-- **Benchmarks & compile time:** `asyncfanout` (x86-64/arm64), `fileio`/`quicksort`/`shapes`/`spectralnorm` (arm64); compile time on async/generic/culture-heavy apps (`8.9 vs 6.5 s` Compatibility median; `84 vs 27 s` TechEmpower CLI; `119 vs 33 s` `PublishAot`).
-- **Size & trimming:** Culture start-up in number-printing programs (`~80 KB`, `#431`); `typeof`-only struct interface slots (`#420`); `EventSource.IsEnabled()` folding (`#429`); Linux TLS/X.509 (`#456`) and framework `System.IO` (`#438`) sizes; trimmed release bundle (`#379`); unused `NonBacktracking` regex pruning (`#214`); `EventSourceSupport` manifest metadata (`#529`).
-- **Hosting, stack alloc, intrinsics & layout:** WASI `NativeLib`/`--splitinit` and macOS/iOS host archive (`libxamarin-dotnet-nativeaot.a`) linking (`#528`, `#532`, `#534`); non-escaping small arrays / `try`-region stack alloc (`#458`–`#460`) and sNaN quieting parity (`#551`); AVX2/`Vector256` under `--cpu`/`--features` (`#434`); ref-struct field reordering & wasm32 struct layout measurement (`#603`).
+- **Compile speed:** Whole-program LLVM optimization over framework IL takes longer than NativeAOT on large apps (`8.9 vs 6.5 s` compatibility median; `84 vs 27 s` TechEmpower CLI; `119 vs 33 s` `PublishAot`).
+- **Explicit safety checks & floating-point order:** Null checks remain explicit (`NullReferenceException`, never relying on fault traps) and floating-point reductions are not reassociated, preserving exact `.NET` semantics and hardening at a modest cost on select loops.
+- **Closed-world reflection & `dynamic`:** No `Reflection.Emit` or dynamic `Assembly.LoadFrom`; reflection targets outside `[DynamicallyAccessedMembers]` or unreachable types throw `NotSupportedException`, and `dynamic` binds at compile time ([ADR 0018](adr/0018-reflection-metadata.md), [ADR 0019](adr/0019-dynamic.md)).
+- **Opt-in GC modes:** Default conservative non-moving STW mark-sweep keeps binary size and idle RSS small; generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`, incompatible with nursery/`wasm32`) are opt-in.
+- **Runtime & footprint gaps:** Select Linux/ARM64 microbenchmarks and wake-up-sensitive paths (`asyncfanout`, `fileio`, AES-CBC 1 MiB decryption, thread-pool loopback wake-up) trail NativeAOT, and culture/TLS startup contributes noticeable baseline size on small networking or formatted-output apps ([benchmarks.md](benchmarks.md)).
 
 See also: [benchmarks.md](benchmarks.md) | [18-compatibility.md](18-compatibility.md) | [08-drop-in.md](08-drop-in.md) | [17-security.md](17-security.md) | [05-testing.md](05-testing.md).

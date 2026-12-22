@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/Frontend/RoslynFrontend.cs`, `tools/publish-native.sh`)
 - **Summary:** csharpc uses Roslyn's public API for C# source compilation and pairs it with an IL front-end for DLLs, NuGet packages, and framework IL.
-- **Related:** [01-prior-art.md](../01-prior-art.md#why-source-to-llvm-first-and-the-hybrid-with-il), [04-runtime.md](../04-runtime.md), [10-async.md](../10-async.md), [ADR 0003](0003-roslyn-cfg-as-mir.md), [ADR 0010](0010-il-frontend.md), [ADR 0014](0014-compile-time.md)
+- **Related:** [02-architecture.md](../02-architecture.md), [04-runtime.md](../04-runtime.md), [10-async.md](../10-async.md), [ADR 0003](0003-roslyn-cfg-as-mir.md), [ADR 0010](0010-il-frontend.md), [ADR 0014](0014-compile-time.md)
 
 ## Rationale
 

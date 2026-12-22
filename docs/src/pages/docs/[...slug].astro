@@ -8,13 +8,11 @@ import DocsHub from '../../components/docs/DocsHub.astro';
 import '../../styles/docs.css';
 import {
   corpusStats,
-  ilLibraryName,
   kindOf,
   navigation,
   readingMinutes,
   readingOrder,
   titleOf,
-  type NavItem,
 } from '../../lib/nav';
 
 export async function getStaticPaths() {
@@ -30,65 +28,27 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const isRoot = entry.id === 'index';
 const kind = kindOf(entry.id);
 
-const [{ Content, headings }, groups, order, stats, allDocs] = await Promise.all([
+const [{ Content, headings }, groups, order, stats] = await Promise.all([
   render(entry),
   navigation(),
   readingOrder(),
   corpusStats(),
-  getCollection('docs'),
 ]);
 
-let prev: NavItem | undefined;
-let next: NavItem | undefined;
-
-if (kind === 'il-first') {
-  const ilSorted = allDocs
-    .filter((d) => d.id.startsWith('il-first/'))
-    .sort((a, b) => ilLibraryName(a).localeCompare(ilLibraryName(b)));
-  const ilAt = ilSorted.findIndex((d) => d.id === entry.id);
-  const toIlItem = (d: (typeof ilSorted)[number]): NavItem => ({
-    id: d.id,
-    title: titleOf(d),
-    short: ilLibraryName(d),
-    href: `${base}/docs/${d.id}/`,
-    kind: 'il-first',
-    code: 'IL',
-  });
-  prev =
-    ilAt > 0
-      ? toIlItem(ilSorted[ilAt - 1])
-      : {
-          id: 'il-first',
-          title: `Framework IL Matrix (${ilSorted.length} libraries)`,
-          short: 'Framework IL Matrix',
-          href: `${base}/docs/il-first/`,
-          kind: 'il-first',
-          code: 'IL',
-        };
-  next = ilAt >= 0 && ilAt < ilSorted.length - 1 ? toIlItem(ilSorted[ilAt + 1]) : undefined;
-} else {
-  const at = order.findIndex((d) => d.id === entry.id);
-  prev = at > 0 ? order[at - 1] : undefined;
-  next = at >= 0 && at < order.length - 1 ? order[at + 1] : undefined;
-}
+const at = order.findIndex((d) => d.id === entry.id);
+const prev = at > 0 ? order[at - 1] : undefined;
+const next = at >= 0 && at < order.length - 1 ? order[at + 1] : undefined;
 
 const activeItem = order.find((d) => d.id === entry.id);
-const group =
-  groups.find((g) => g.items.some((d) => d.id === entry.id)) ??
-  (kind === 'il-first' ? groups.find((g) => g.id === 'reference-and-archive') : undefined);
-const sidebarActiveId = kind === 'il-first' ? 'il-first' : entry.id;
+const group = groups.find((g) => g.items.some((d) => d.id === entry.id));
 const source = entry.filePath?.replace(/^\.\//, '') ?? `${entry.id}.md`;
 const mins = readingMinutes(entry);
 const tocHeadings = isRoot ? [] : headings.filter((h) => h.depth === 2 || h.depth === 3);
 const hasToc = !isRoot && tocHeadings.length >= 2;
 const docTitle = titleOf(entry);
-const activeShort = kind === 'il-first' ? ilLibraryName(entry) : activeItem?.short ?? docTitle;
-const title = isRoot
-  ? 'Documentation | csharpc'
-  : kind === 'il-first'
-    ? `${activeShort} — Framework IL | csharpc`
-    : `${docTitle} | csharpc`;
-const kindLabel = kind === 'adr' ? 'ADR' : kind === 'il-first' ? 'IL-FIRST' : 'GUIDE';
+const activeShort = activeItem?.short ?? docTitle;
+const title = isRoot ? 'Documentation | csharpc' : `${docTitle} | csharpc`;
+const kindLabel = kind === 'adr' ? 'ADR' : 'GUIDE';
 
 function truncateWord(text: string, maxLen = 155): string {
   if (text.length <= maxLen) return text;
@@ -107,11 +67,7 @@ function cleanMd(block: string): string {
     .trim();
 }
 
-function extractDescription(body: string | undefined, docKind: string, libShort: string): string | undefined {
-  if (docKind === 'il-first') {
-    const fallback = `${libShort} in csharpc: compiled directly from .NET framework IL to LLVM 18 native code — compatibility status, binary size, and NativeAOT benchmarks (ADR 0023).`;
-    return truncateWord(fallback, 158);
-  }
+function extractDescription(body: string | undefined): string | undefined {
   if (!body) return undefined;
   const blocks = body
     .split(/\r?\n\r?\n/)
@@ -146,13 +102,12 @@ function extractDescription(body: string | undefined, docKind: string, libShort:
 
 const description = isRoot
   ? 'Guides, CLI reference, compiler internals, csrt runtime architecture, benchmarks, and ADRs for csharpc.'
-  : extractDescription(entry.body, kind, activeShort);
+  : extractDescription(entry.body);
 
 const breadcrumbs = [
   { name: 'csharpc', href: `${base}/` },
   { name: 'Documentation', href: `${base}/docs/` },
-  ...(kind === 'il-first' ? [{ name: 'Framework IL Matrix', href: `${base}/docs/il-first/` }] : []),
-  ...(!isRoot ? [{ name: kind === 'il-first' ? activeShort : docTitle, href: `${base}/docs/${entry.id}/` }] : []),
+  ...(!isRoot ? [{ name: docTitle, href: `${base}/docs/${entry.id}/` }] : []),
 ];
 ---
 
@@ -193,7 +148,7 @@ const breadcrumbs = [
 
     <div class="overlay" id="overlay" aria-hidden="true"></div>
 
-    <Sidebar groups={groups} activeId={sidebarActiveId} base={base} totalDocs={order.length} />
+    <Sidebar groups={groups} activeId={entry.id} base={base} totalDocs={order.length} />
 
     <div class="doc-main-wrap" id="docMainWrap">
       <main class="doc-article" id="main-content">
@@ -205,18 +160,11 @@ const breadcrumbs = [
               <nav class="doc-breadcrumb" aria-label="Breadcrumb">
                 <a href={`${base}/docs/`}>Docs</a>
                 <span aria-hidden="true">/</span>
-                {kind === 'il-first' ? (
-                  <a href={`${base}/docs/il-first/`}>Framework IL Matrix</a>
-                ) : (
-                  <span>{group?.label ?? 'docs'}</span>
-                )}
+                <span>{group?.label ?? 'docs'}</span>
                 <span aria-hidden="true">/</span>
                 <span class="crumb-file">{source}</span>
               </nav>
               <div class="doc-meta-telemetry">
-                {kind === 'il-first' && (
-                  <a class="meta-back-link" href={`${base}/docs/il-first/`}>← Framework IL Matrix</a>
-                )}
                 <span class:list={['kind-pill', `kind-${kind}`]}>{kindLabel}</span>
                 <span class="meta-stat">~{mins} min</span>
                 {hasToc && <span class="meta-stat">{tocHeadings.length} sections</span>}

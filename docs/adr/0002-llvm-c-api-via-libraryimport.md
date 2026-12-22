@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/Llvm/Native.cs`, `src/Csharpc/Llvm/Llvm.cs`, `src/Csharpc/Llvm/IrBuilder.cs`)
 - **Summary:** csharpc invokes LLVM's C API directly through source-generated `[LibraryImport]` bindings over a dynamically probed `libLLVM` 18–20 shared library.
-- **Related:** [`src/Csharpc/Llvm/Native.cs`](../../src/Csharpc/Llvm/Native.cs), [07-spike-log.md](../07-spike-log.md)
+- **Related:** [`src/Csharpc/Llvm/Native.cs`](../../src/Csharpc/Llvm/Native.cs), [02-architecture.md](../02-architecture.md)
 
 ## Rationale
 

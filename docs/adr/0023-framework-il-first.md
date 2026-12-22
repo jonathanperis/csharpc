@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/Frontend/FrameworkIl.cs`, `src/Csharpc/Frontend/UpstreamSlice.cs`, `tools/il-first/slicer`, `src/Csharpc/upstream-types/`)
 - **Summary:** `csharpc` hand-implements only runtime-coupled CoreLib internals and OS contracts, compiling higher BCL and ASP.NET Core libraries directly from .NET framework IL.
-- **Related:** [ADR 0010](0010-il-frontend.md), [ADR 0024](0024-runtime-boundary.md), [ADR 0026](0026-shared-generics.md), [12-corelib.md](../12-corelib.md), [18-compatibility.md](../18-compatibility.md#aspnet-core-and-the-techempower-app), [21-ownership.md](../21-ownership.md), [docs/il-first/](../il-first/)
+- **Related:** [ADR 0010](0010-il-frontend.md), [ADR 0024](0024-runtime-boundary.md), [ADR 0026](0026-shared-generics.md), [12-corelib.md](../12-corelib.md), [18-compatibility.md](../18-compatibility.md#aspnet-core-and-the-techempower-app)
 
 ## Rationale
 
@@ -19,7 +19,7 @@ Reimplementing BCL libraries as C# shadows duplicates .NET and creates silent se
 
 ## Measurements
 
-Each framework-IL library is evaluated with `tools/il-first/ab.sh` (shadow vs IL against real `.NET` recordings) and `tools/il-first/measure-aot.sh` (stripped size, compile CPU, median runtime, and callgrind instructions vs NativeAOT), then aggregated by `tools/il-first/table.sh` across the `39` library reports in [docs/il-first/](../il-first/). `CSHARPC_IL_FIRST` / `--il-first` (`src/Csharpc/Frontend/IlFirst.cs`) and `CSHARPC_UPSTREAM_MAP` exist only for A/B measurement against remaining shadows before moving a library unconditionally to IL.
+Framework-IL libraries are evaluated with `tools/il-first/ab.sh` (shadow vs IL against real `.NET` recordings) and `tools/il-first/measure-aot.sh` (stripped size, compile CPU, median runtime, and callgrind instructions vs NativeAOT). `CSHARPC_IL_FIRST` / `--il-first` (`src/Csharpc/Frontend/IlFirst.cs`) and `CSHARPC_UPSTREAM_MAP` support A/B measurement against remaining shadows before moving a library unconditionally to IL.
 
 ## Trade-offs
 

@@ -24,12 +24,6 @@ html:is(.drawer-open, .palette-open) {
   --k-bg: var(--status-warn-bg);
 }
 
-:is([data-kind='il-first'], .kind-il-first, .kind-i) {
-  --k-fg: var(--status-ci-fg);
-  --k-bd: var(--status-ci-bd);
-  --k-bg: var(--status-ci-bg);
-}
-
 .read-progress {
   position: fixed;
   inset: 0 0 auto 0;
@@ -58,10 +52,6 @@ html:is(.drawer-open, .palette-open) {
   max-width: 820px;
   min-width: 0;
   margin-inline: auto;
-}
-
-.docs-shell[data-doc-kind='il-first'] main {
-  max-width: 1020px;
 }
 
 .doc-section,
@@ -478,27 +468,6 @@ details[open] > summary .cat-caret {
   min-width: 0;
 }
 
-.meta-back-link {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.12rem 0.48rem;
-  border: 1px solid var(--status-ci-bd);
-  border-radius: var(--rx);
-  background: var(--status-ci-bg);
-  color: var(--status-ci-fg);
-  font-family: var(--font-mono);
-  font-size: 0.71rem;
-  font-weight: 500;
-  text-decoration: none;
-  white-space: nowrap;
-  transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
-}
-
-.meta-back-link:hover {
-  border-color: var(--status-ci-fg);
-  color: var(--text-main);
-}
-
 .crumb-file {
   color: var(--text-main);
   font-family: var(--font-mono);
@@ -728,214 +697,6 @@ details[open] > summary .cat-caret {
   color: var(--text-main);
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-
-/* Framework IL Matrix (/docs/il-first/) */
-.il-matrix-header {
-  margin-bottom: 1.15rem;
-}
-
-.il-matrix-header h1 {
-  color: var(--text-main);
-  font-family: var(--font-display);
-  font-weight: 700;
-  font-size: clamp(1.75rem, 3vw, 2.3rem);
-  line-height: 1.15;
-  letter-spacing: -0.025em;
-  margin-bottom: 0.55rem;
-}
-
-.il-matrix-header .docs-lead a {
-  color: var(--brand-fg);
-  text-underline-offset: 0.18em;
-}
-
-.il-filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.65rem;
-  margin-top: 1rem;
-}
-
-.il-filter-input-wrap {
-  position: relative;
-  flex: 1 1 260px;
-  max-width: 440px;
-}
-
-.il-filter-icon {
-  position: absolute;
-  left: 0.72rem;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--text-subtle);
-  pointer-events: none;
-}
-
-.il-filter-input {
-  width: 100%;
-  padding: 0.48rem 0.75rem 0.48rem 2.15rem;
-  background: var(--bg-card);
-  border: 1px solid var(--bd);
-  border-radius: var(--r);
-  color: var(--text-main);
-  font-family: var(--font-sans);
-  font-size: 0.85rem;
-  line-height: 1.4;
-}
-
-.il-filter-input::placeholder {
-  color: var(--text-subtle);
-}
-
-.il-filter-input:focus {
-  border-color: var(--brand);
-}
-
-.il-filter-count {
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 0.76rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.il-matrix-wrap {
-  margin-top: 0.9rem;
-}
-
-.il-matrix-table {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-  font-size: 0.83rem;
-  line-height: 1.48;
-  font-variant-numeric: tabular-nums;
-}
-
-.il-matrix-table th,
-.il-matrix-table td {
-  padding: 0.68rem 0.82rem;
-  vertical-align: top;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.table-scroll.il-matrix-wrap .il-matrix-table tbody tr:target td {
-  background: var(--brand-tint);
-}
-
-@media (min-width: 641px) {
-  .il-col-lib {
-    width: 28%;
-  }
-  .il-col-verdict {
-    width: 14%;
-  }
-  .il-col-metrics {
-    width: 25%;
-  }
-  .il-col-summary {
-    width: 33%;
-  }
-}
-
-.il-lib-link {
-  color: var(--brand-fg);
-  font-family: var(--font-mono);
-  font-size: 0.8rem;
-  font-weight: 600;
-  text-decoration: none;
-  overflow-wrap: break-word;
-}
-
-.il-lib-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.il-lib-sub {
-  display: block;
-  margin-top: 0.16rem;
-  color: var(--text-muted);
-  font-size: 0.74rem;
-  line-height: 1.38;
-}
-
-.il-col-verdict {
-  min-width: 0;
-}
-
-.il-verdict-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.32rem;
-}
-
-.il-issue-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-}
-
-.il-issue-tag {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--rx);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 0.69rem;
-  padding: 0.04rem 0.32rem;
-}
-
-.il-col-metrics {
-  min-width: 0;
-}
-
-.il-metric-line {
-  display: flex;
-  align-items: baseline;
-  gap: 0.4rem;
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  line-height: 1.5;
-}
-
-.il-metric-k {
-  color: var(--text-subtle);
-  min-width: 2.8rem;
-}
-
-.il-metric-v {
-  color: var(--text-main);
-}
-
-.il-col-summary {
-  color: var(--text-muted);
-  font-size: 0.81rem;
-  line-height: 1.5;
-}
-
-.il-note-link {
-  display: inline-block;
-  margin-left: 0.42rem;
-  color: var(--brand-fg);
-  font-size: 0.77rem;
-  font-weight: 500;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.il-note-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.il-filter-empty {
-  padding: 1.6rem 1rem;
-  text-align: center;
-  color: var(--text-muted);
-  font-size: 0.86rem;
 }
 
 .docs-lead {
@@ -1361,18 +1122,6 @@ details[open] > summary .cat-caret {
 
 .table-scroll tbody tr:last-child td {
   border-bottom: 0;
-}
-
-.docs-shell[data-doc-kind='il-first'] .doc-prose .table-scroll table {
-  font-size: 0.8rem;
-}
-
-.docs-shell[data-doc-kind='il-first'] .doc-prose .table-scroll :is(th, td) {
-  min-width: 12rem;
-}
-
-.docs-shell[data-doc-kind='il-first'] .doc-prose .table-scroll :is(td:nth-child(7), td:nth-child(8)) {
-  min-width: 22rem;
 }
 
 /* Native <details> / <summary> disclosures inside Markdown prose */
@@ -2031,56 +1780,6 @@ details[open] > summary .cat-caret {
   }
   .doc-prose details > :is(.table-scroll, .code-frame) {
     max-width: calc(100% - 1.44rem);
-  }
-  .il-matrix-wrap {
-    overflow-x: visible;
-  }
-  .il-matrix-table,
-  .il-matrix-table tbody,
-  .il-matrix-table tr,
-  .il-matrix-table td {
-    display: block;
-    width: 100%;
-  }
-  .il-matrix-table thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
-  }
-  .il-matrix-table tbody tr {
-    padding: 0.78rem 0.85rem;
-    border-bottom: 1px solid var(--border-default);
-  }
-  .il-matrix-table tbody tr:last-child {
-    border-bottom: 0;
-  }
-  .il-matrix-table td {
-    padding: 0.28rem 0;
-    border-bottom: 0;
-  }
-  .il-matrix-table td::before {
-    content: attr(data-label);
-    display: block;
-    color: var(--text-subtle);
-    font-family: var(--font-mono);
-    font-size: 0.68rem;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    margin-bottom: 0.14rem;
-  }
-  .il-verdict-stack {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-  }
-  .il-metric-line {
-    white-space: normal;
   }
 }
 

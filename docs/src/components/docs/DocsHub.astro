@@ -37,17 +37,16 @@ const startCards = [
 ];
 
 const compilerGroup = groups.find((g) => g.id === 'compiler-and-runtime');
-const statusGroup = groups.find((g) => g.id === 'verification-and-quality');
+const qualityGroup = groups.find((g) => g.id === 'verification-and-quality');
 const startGroup = groups.find((g) => g.id === 'start');
-const archiveGroup = groups.find((g) => g.id === 'reference-and-archive');
 const adrGroup = groups.find((g) => g.id === 'adrs');
 
 const securityItem = startGroup?.items.find((i) => i.id === '17-security');
 const debugItem = startGroup?.items.find((i) => i.id === '13-debugging');
 const firstAdr = adrGroup?.items[0];
-const adrRange = 'Architecture Decisions';
-const keyAdrs = (adrGroup?.items ?? []).filter((a) => ['0016', '0023', '0024', '0026'].includes(a.code));
-const archiveLinks = (archiveGroup?.items ?? []).filter((i) => i.id !== 'il-first');
+const keyAdrs = (adrGroup?.items ?? []).filter((a) =>
+  ['0016', '0023', '0024', '0026', '0004', '0009'].includes(a.code),
+);
 ---
 
 <section class="docs-hub-hero" aria-labelledby="docs-hub-title">
@@ -90,7 +89,22 @@ const archiveLinks = (archiveGroup?.items ?? []).filter((i) => i.id !== 'il-firs
   <h2 class="hub-section-heading" id="hub-dir-heading">Browse by section</h2>
   <div class="hub-directory-grid">
     <div class="hub-dir-card">
-      <h3>Compiler &amp; Runtime</h3>
+      <h3>Guide &amp; Quality</h3>
+      <ul class="hub-dir-list">
+        {securityItem && (
+          <li><a href={securityItem.href}>{securityItem.short}</a></li>
+        )}
+        {debugItem && (
+          <li><a href={debugItem.href}>{debugItem.short}</a></li>
+        )}
+        {(qualityGroup?.items ?? []).map((item) => (
+          <li><a href={item.href}>{item.short}</a></li>
+        ))}
+      </ul>
+    </div>
+
+    <div class="hub-dir-card">
+      <h3>Internals</h3>
       <ul class="hub-dir-list">
         {(compilerGroup?.items ?? []).map((item) => (
           <li><a href={item.href}>{item.short}</a></li>
@@ -99,33 +113,12 @@ const archiveLinks = (archiveGroup?.items ?? []).filter((i) => i.id !== 'il-firs
     </div>
 
     <div class="hub-dir-card">
-      <h3>Benchmarks &amp; Quality</h3>
+      <h3>Architecture Decisions</h3>
       <ul class="hub-dir-list">
-        {(statusGroup?.items ?? []).map((item) => (
-          <li><a href={item.href}>{item.short}</a></li>
-        ))}
-        {securityItem && (
-          <li><a href={securityItem.href}>{securityItem.short}</a></li>
-        )}
-        {debugItem && (
-          <li><a href={debugItem.href}>{debugItem.short}</a></li>
-        )}
-      </ul>
-    </div>
-
-    <div class="hub-dir-card">
-      <h3>Decisions &amp; Matrix</h3>
-      <ul class="hub-dir-list">
-        <li>
-          <a class="hub-dir-featured" href={`${base}/docs/il-first/`}>
-            <span>Framework IL Matrix</span>
-            <span class="kind-pill kind-il-first">{stats.ilCount} libs</span>
-          </a>
-        </li>
         {firstAdr && (
           <li>
             <a class="hub-dir-featured" href={firstAdr.href}>
-              <span>{adrRange}</span>
+              <span>All ADRs</span>
               <span class="kind-pill kind-adr">{stats.adrCount} ADRs</span>
             </a>
           </li>
@@ -134,9 +127,6 @@ const archiveLinks = (archiveGroup?.items ?? []).filter((i) => i.id !== 'il-firs
           <li>
             <a href={adr.href}>ADR {adr.code} · {adr.short}</a>
           </li>
-        ))}
-        {archiveLinks.slice(0, 4).map((item) => (
-          <li><a href={item.href}>{item.short}</a></li>
         ))}
       </ul>
     </div>
