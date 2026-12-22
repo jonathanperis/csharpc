@@ -73,7 +73,7 @@ export const GET: APIRoute = async ({ site }) => {
     '',
     '## Key Links',
     '',
-    `- [Website](${rootUrl}/): interactive compiler IR/ASM showcase, benchmark explorer, and quick start`,
+    `- [Website](${rootUrl}/): interactive compiler IR/ASM workbench, benchmarks, and quick start`,
     `- [Documentation](${rootUrl}/docs/): architecture guides, CLI reference, testing, and ADRs`,
     `- [Codebase Map](${rootUrl}/codebase/): interactive treemap of compiler, runtime, corelib, and tests`,
     `- [Sitemap](${rootUrl}/sitemap-index.xml): XML sitemap of all documentation pages`,

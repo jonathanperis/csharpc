@@ -44,11 +44,26 @@ const hasToc = !isRoot && tocHeadings.length >= 2;
 const docTitle = titleOf(entry);
 const title = isRoot ? 'Documentation | csharpc' : `${docTitle} | csharpc`;
 
-function truncateWord(text: string, maxLen = 155): string {
+function truncateWord(text: string, maxLen = 160): string {
   if (text.length <= maxLen) return text;
-  const cut = text.slice(0, maxLen);
+  const head = text.slice(0, maxLen);
+  const sentenceEndRe = /[.!?](?=\s+[A-Z]|$)/g;
+  let lastSentenceEnd = -1;
+  for (const match of head.matchAll(sentenceEndRe)) {
+    const end = (match.index ?? 0) + 1;
+    if (end >= 70 && end <= maxLen) {
+      lastSentenceEnd = end;
+    }
+  }
+  if (lastSentenceEnd !== -1) {
+    return head.slice(0, lastSentenceEnd).trim();
+  }
+  const cut = text.slice(0, maxLen - 1);
   const lastSpace = cut.lastIndexOf(' ');
-  return `${(lastSpace > 100 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+  const trimmed = (lastSpace > 100 ? cut.slice(0, lastSpace) : cut)
+    .trimEnd()
+    .replace(/[.,;:—–-]+$/, '');
+  return `${trimmed}…`;
 }
 
 function cleanMd(block: string): string {
@@ -110,6 +125,7 @@ const breadcrumbs = [
   description={description}
   ogType={isRoot ? 'website' : 'article'}
   pageKind={isRoot ? 'collection' : 'article'}
+  section={isRoot ? undefined : group?.label}
   breadcrumbs={breadcrumbs}
   bodyClass="docs-page"
 >

@@ -1,6 +1,7 @@
 ---
 import '../styles/tokens.css';
 import Analytics from '../components/Analytics.astro';
+import { loadEvidence } from '../lib/evidence';
 
 interface Props {
   title?: string;
@@ -9,14 +10,17 @@ interface Props {
   ogImageAlt?: string;
   ogType?: 'website' | 'article';
   pageKind?: 'home' | 'collection' | 'article' | 'codebase';
+  section?: string;
   breadcrumbs?: Array<{ name: string; href: string }>;
   noindex?: boolean;
   bodyClass?: string;
 }
 
+const ev = loadEvidence();
+const helloKiB = ev.benchmarks.sizeScale[0]?.csharpcKiB ?? ev.helloWorld.sizeKiB;
 const defaultTitle = 'csharpc — Compile C# straight to native through LLVM';
 const defaultDescription =
-  'Compile C# and .NET IL straight to small, fast, hardened native executables via Roslyn and LLVM 18 — 28 KiB Hello World, 2.8 ms start, drop-in PublishAot.';
+  `Compile C# and .NET IL straight to small, fast, hardened native executables via Roslyn and LLVM 18 — ${helloKiB} KiB Hello World, ${ev.helloWorld.startupMs} start, drop-in PublishAot.`;
 const defaultOgImageAlt = 'csharpc — Compile C# straight to native executables through Roslyn and LLVM 18';
 
 const {
@@ -26,6 +30,7 @@ const {
   ogImageAlt = defaultOgImageAlt,
   ogType = 'website',
   pageKind,
+  section,
   breadcrumbs,
   noindex = false,
   bodyClass,
@@ -57,6 +62,8 @@ const softwareNode = {
   url: rootUrl,
   codeRepository: 'https://github.com/jonathanperis/csharpc',
   downloadUrl: 'https://github.com/jonathanperis/csharpc/releases',
+  sameAs: 'https://github.com/jonathanperis/csharpc',
+  isAccessibleForFree: true,
   programmingLanguage: ['C#', 'C'],
   runtimePlatform: 'Native (LLVM 18) / WebAssembly (WASI)',
   license: 'https://github.com/jonathanperis/csharpc/blob/main/LICENSE',
@@ -71,6 +78,7 @@ const websiteNode = {
   '@id': `${rootUrl}#website`,
   url: rootUrl,
   name: 'csharpc',
+  description: defaultDescription,
   inLanguage: 'en',
   publisher: { '@id': authorNode['@id'] },
   about: { '@id': softwareNode['@id'] },
@@ -110,6 +118,7 @@ const graph =
             isPartOf: { '@id': websiteNode['@id'] },
             author: { '@id': authorNode['@id'] },
             about: { '@id': softwareNode['@id'] },
+            ...(section ? { articleSection: section } : {}),
             ...(breadcrumbNode ? { breadcrumb: { '@id': breadcrumbNode['@id'] } } : {}),
           },
           ...(breadcrumbNode ? [breadcrumbNode] : []),
@@ -142,7 +151,8 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#0d0f12" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafaf8" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d0f12" />
     <script is:inline>
       (() => {
         const KEY = 'csharpc-theme';
@@ -160,8 +170,9 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
         const root = document.documentElement;
         root.dataset.theme = theme;
         root.style.colorScheme = theme;
-        const meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute('content', theme === 'light' ? '#fafaf8' : '#0d0f12');
+        document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+          meta.setAttribute('content', theme === 'light' ? '#fafaf8' : '#0d0f12');
+        });
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -170,12 +181,14 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Space+Grotesk:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
+    <link rel="icon" href={assetPath('favicon.ico')} sizes="32x32" />
     <link rel="icon" type="image/svg+xml" href={assetPath('favicon.svg')} />
     <link rel="icon" type="image/png" sizes="32x32" href={assetPath('favicon-32.png')} />
     <link rel="icon" type="image/png" sizes="192x192" href={assetPath('favicon-192.png')} />
     <link rel="apple-touch-icon" sizes="180x180" href={assetPath('apple-touch-icon.png')} />
     <link rel="manifest" href={assetPath('manifest.webmanifest')} />
     <link rel="sitemap" href={assetPath('sitemap-index.xml')} />
+    <link rel="alternate" type="text/plain" title="LLMs summary (llms.txt)" href={assetPath('llms.txt')} />
     <meta name="author" content="Jonathan Peris" />
     <meta
       name="robots"
@@ -183,7 +196,7 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
     />
     <meta name="description" content={description} />
     <meta name="keywords" content="C#, LLVM, compiler, NativeAOT, AOT, Roslyn, .NET, native executable, WebAssembly" />
-    <link rel="canonical" href={pageUrl} />
+    {!noindex && <link rel="canonical" href={pageUrl} />}
     <meta property="og:locale" content="en_US" />
     <meta property="og:type" content={ogType} />
     <meta property="og:title" content={title} />
@@ -191,10 +204,13 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
     <meta property="og:url" content={pageUrl} />
     <meta property="og:site_name" content="csharpc" />
     <meta property="og:image" content={ogImageUrl} />
+    {ogImageUrl.startsWith('https://') && <meta property="og:image:secure_url" content={ogImageUrl} />}
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content={ogImageAlt} />
+    {ogType === 'article' && <meta property="article:author" content="https://jonathanperis.dev/" />}
+    {ogType === 'article' && section && <meta property="article:section" content={section} />}
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:site" content="@jonathanperis" />
     <meta name="twitter:creator" content="@jonathanperis" />
@@ -202,7 +218,7 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={ogImageUrl} />
     <meta name="twitter:image:alt" content={ogImageAlt} />
-    <script type="application/ld+json" set:html={jsonLdString} />
+    {!noindex && <script type="application/ld+json" set:html={jsonLdString} />}
     <title>{title}</title>
     <Analytics />
   </head>
@@ -229,8 +245,9 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
           const root = document.documentElement;
           root.dataset.theme = theme;
           root.style.colorScheme = theme;
-          const meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', theme === 'light' ? '#fafaf8' : '#0d0f12');
+          document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+            meta.setAttribute('content', theme === 'light' ? '#fafaf8' : '#0d0f12');
+          });
           if (persist) {
             try {
               localStorage.setItem(KEY, theme);
