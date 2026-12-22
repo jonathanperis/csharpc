@@ -174,6 +174,8 @@ public sealed partial class ModuleCodeGen
         {
             var (kind, pack, size, charSet) = ReadStructLayoutFacts(type);
             if (kind == 3) throw notMarshalable;
+            if (pack < 0 || size < 0)
+                throw new NativeLayoutException(false, $"invalid negative [StructLayout] Pack/Size on '{type.Name}'");
 
             // Collect [StructLayout] base classes top-down (Sequential inheritance appends derived fields).
             List<(INamedTypeSymbol Declaring, int Pack, int CharSet)> owners = [];
@@ -184,6 +186,8 @@ public sealed partial class ModuleCodeGen
                     if (!IsUserType(b)) throw notMarshalable;
                     var baseFacts = ReadStructLayoutFacts(b);
                     if (baseFacts.Kind == 3) throw notMarshalable;
+                    if (baseFacts.Pack < 0 || baseFacts.Size < 0)
+                        throw new NativeLayoutException(false, $"invalid negative [StructLayout] Pack/Size on '{b.Name}'");
                     if (kind == 2 && InstanceFields(b).Any())
                         throw new NativeLayoutException(false, $"Explicit layout of '{type.Name}' derives from base '{b.Name}' with fields");
                     owners.Add((b, baseFacts.Pack, baseFacts.CharSet));
@@ -210,7 +214,9 @@ public sealed partial class ModuleCodeGen
                             : throw new NativeLayoutException(false, $"Marshal layout of fixed-size buffer '{field.Name}'");
                         var elementLeaf = NativeScalarLayout(element, null, null, ownerCharSet, notMarshalable)
                             ?? throw new NativeLayoutException(false, $"Marshal layout of fixed-size buffer '{field.Name}' of '{element}'");
-                        var managedBytes = field.FixedSize * (int)Types.Target.SizeOf(Types.Storage(element));
+                        if (field.FixedSize < 0)
+                            throw new NativeLayoutException(false, $"invalid negative fixed-size buffer length on '{field.Name}'");
+                        var managedBytes = checked(field.FixedSize * checked((int)Types.Target.SizeOf(Types.Storage(element))));
                         leaf = new NativeLayout(fieldType, NativeKind.Opaque) { Size = Math.Max(elementLeaf.Size, managedBytes), Align = elementLeaf.Align };
                         layout.HasFixedBuffer = true;
                     }
@@ -231,7 +237,7 @@ public sealed partial class ModuleCodeGen
                                 var unit = encoding == StringUtf16 ? 2 : 1;
                                 leaf = new NativeLayout(fieldType, NativeKind.ByValTStr)
                                 {
-                                    Size = sc * unit,
+                                    Size = checked(sc * unit),
                                     Align = unit,
                                     StringEncoding = encoding,
                                     ArraySizeConst = sc,
@@ -286,12 +292,12 @@ public sealed partial class ModuleCodeGen
                             }
                             leaf = new NativeLayout(fieldType, NativeKind.ByValArray)
                             {
-                                Size = sc * elemLayout.Size,
+                                Size = checked(sc * elemLayout.Size),
                                 Align = elemLayout.Align,
                                 ArraySizeConst = sc,
                                 ElementLayout = elemLayout,
                                 HasFixedBuffer = elemLayout.HasFixedBuffer,
-                                StringSlotCount = sc * elemLayout.StringSlotCount,
+                                StringSlotCount = checked(sc * elemLayout.StringSlotCount),
                             };
                             layout.HasFixedBuffer |= leaf.HasFixedBuffer;
                         }
@@ -312,31 +318,39 @@ public sealed partial class ModuleCodeGen
                     }
 
                     var slotBase = layout.StringSlotCount;
-                    layout.StringSlotCount += leaf.StringSlotCount;
+                    layout.StringSlotCount = checked(layout.StringSlotCount + leaf.StringSlotCount);
 
+                    if (ownerPack < 0)
+                        throw new NativeLayoutException(false, $"invalid negative [StructLayout] Pack ({ownerPack}) on '{ownerType.Name}'");
                     var fieldAlign = ownerPack == 0 ? leaf.Align : Math.Min(leaf.Align, ownerPack);
                     long offset;
                     if (kind == 2)
                     {
                         if (fieldMarshal.Offset is not { } declared)
                             throw new NativeLayoutException(false, $"explicit layout of '{type.Name}' without [FieldOffset] on '{field.Name}'");
+                        if (declared < 0)
+                            throw new NativeLayoutException(false, $"invalid negative [FieldOffset] ({declared}) on '{field.Name}' in '{type.Name}'");
                         offset = declared;
                     }
                     else
                     {
-                        offset = (end + fieldAlign - 1) / fieldAlign * fieldAlign;
+                        offset = checked((end + fieldAlign - 1) / fieldAlign * fieldAlign);
                     }
                     layout.Fields.Add(new NativeField(
-                        field, (int)offset, leaf.Size, leaf.Kind,
+                        field, checked((int)offset), leaf.Size, leaf.Kind,
                         leaf.Kind == NativeKind.Struct ? leaf : null,
                         leaf.BoolSize, leaf.StringEncoding, leaf.ArraySizeConst, leaf.ElementLayout, slotBase));
-                    end = Math.Max(end, offset + leaf.Size);
+                    end = Math.Max(end, checked(offset + leaf.Size));
                     align = Math.Max(align, fieldAlign);
                 }
             }
             layout.Align = align;
-            layout.Size = (int)Math.Max(layout.Fields.Count == 0 ? 1 : (end + align - 1) / align * align, size);
+            layout.Size = checked((int)Math.Max(layout.Fields.Count == 0 ? 1 : checked((end + align - 1) / align * align), size));
             return layout;
+        }
+        catch (OverflowException)
+        {
+            throw new NativeLayoutException(false, $"Marshal layout of '{type.Name}' overflows 32-bit size/offset");
         }
         finally
         {
