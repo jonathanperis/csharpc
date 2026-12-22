@@ -659,7 +659,8 @@ public sealed partial class FunctionCodeGen
                 return result;
             }
             default:
-                throw CompileError.Unsupported($"'{target}' ({vecName} is lowered for Create only; {vecName}.IsHardwareAccelerated is false)", at);
+                if (HostedBuiltinMember(target, null) is { } hosted) return DirectCall(hosted, a);
+                throw CompileError.Unsupported($"'{target}' ({vecName} is lowered for splat and full lane-list Create overloads only; {vecName}.IsHardwareAccelerated is false)", at);
         }
     }
 
