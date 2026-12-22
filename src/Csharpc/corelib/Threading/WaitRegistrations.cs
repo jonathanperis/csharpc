@@ -701,13 +701,15 @@ namespace CsharpcCoreLib
 
         private sealed class Bridge
         {
-            private readonly WeakReference<WaitHandle> _handle;
+            // Store the raw weak slot rather than WeakReference<WaitHandle>: WaitHandle is an opaque runtime handle,
+            // so WeakReference<T>.TryGetTarget's (T) cast triggers CSLLVM0001 on Windows.
+            private readonly IntPtr _handleSlot;
             private readonly IntPtr _os;
             private volatile bool _stop;
             // Both Run() and Stop() hold a reference so _os is closed only after Run exits and Stop finishes SetEvent(_os).
             private int _refs = 2;
 
-            public Bridge(WaitHandle handle, IntPtr os) { _handle = new WeakReference<WaitHandle>(handle); _os = os; }
+            public Bridge(WaitHandle handle, IntPtr os) { _handleSlot = WeakSlots.Alloc(handle, this); _os = os; }
 
             public void Run()
             {
@@ -718,8 +720,12 @@ namespace CsharpcCoreLib
                     {
                         uint r = WaitForSingleObject(_os, 0xFFFFFFFF);
                         if (_stop || r != 0) break;
-                        if (_handle.TryGetTarget(out WaitHandle target))
-                            CoreIntrinsics.ReinterpretAs<EventWaitHandle>(target).Set();
+                        object target = WeakSlots.Target(_handleSlot);
+                        if (target != null)
+                        {
+                            try { CoreIntrinsics.ReinterpretAs<EventWaitHandle>(target).Set(); }
+                            catch (ObjectDisposedException) { }
+                        }
                     }
                 }
                 finally
