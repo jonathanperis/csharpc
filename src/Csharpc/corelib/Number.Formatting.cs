@@ -24,9 +24,8 @@ namespace CsharpcCoreLib
         public int N;
         public int Exp10;
         public bool Neg;
-        public bool IsFloat;
 
-        public DigitBuffer(Span<byte> storage) { D = storage; N = 0; Exp10 = 0; Neg = false; IsFloat = false; }
+        public DigitBuffer(Span<byte> storage) { D = storage; N = 0; Exp10 = 0; Neg = false; }
 
     }
 
@@ -39,9 +38,6 @@ namespace CsharpcCoreLib
         public CharBuilder(Span<char> initial) { _chars = initial; _pos = 0; }
 
         public int Length => _pos;
-
-        public char LastChar => _chars[_pos - 1];
-
 
         public void Append(char c)
         {
@@ -104,17 +100,11 @@ namespace CsharpcCoreLib
 
     internal static partial class Number
     {
-        private const int DoublePrecisionCustomFormat = 15;
-        private const int SinglePrecisionCustomFormat = 7;
-        private const int DigitStorage = 800;  // a double's exact expansion has at most 767 significant digits
-
-        private static void ThrowBadFormat() => throw new FormatException("Format specifier was invalid.");
-
         // ==========================================================================================
         // Digit generation
         // ==========================================================================================
 
-        /// <summary>Splits a double into f * 2^e. Returns false for NaN/infinity.</summary>
+        /// <summary>Splits a double into f * 2^e.</summary>
         private static void Decompose(double value, out ulong f, out int e, out bool lowerBoundaryCloser)
         {
             long bits = CoreIntrinsics.DoubleToBits(value);
@@ -122,16 +112,6 @@ namespace CsharpcCoreLib
             ulong fraction = (ulong)bits & 0xFFFFFFFFFFFFFUL;
             if (biased == 0) { f = fraction; e = -1074; }
             else { f = fraction | (1UL << 52); e = biased - 1075; }
-            lowerBoundaryCloser = fraction == 0 && biased > 1;
-        }
-
-        private static void Decompose(float value, out ulong f, out int e, out bool lowerBoundaryCloser)
-        {
-            int bits = CoreIntrinsics.SingleToBits(value);
-            int biased = (bits >> 23) & 0xFF;
-            uint fraction = (uint)bits & 0x7FFFFF;
-            if (biased == 0) { f = fraction; e = -149; }
-            else { f = fraction | (1U << 23); e = biased - 150; }
             lowerBoundaryCloser = fraction == 0 && biased > 1;
         }
 
@@ -172,45 +152,6 @@ namespace CsharpcCoreLib
             return at + digits;
         }
 
-
-
-
-
-
-        /// <summary>
-        /// .NET's RoundNumber: keep `pos` digits. Ties go to even when the digits are an exact binary
-        /// value (tiesToEven), otherwise half up. A zero result has Exp10 0 and, unless it's a
-        /// floating-point value, no sign.
-        /// </summary>
-        private static void Round(ref DigitBuffer g, int pos, bool tiesToEven)
-        {
-            int i = pos < 0 ? 0 : pos < g.N ? pos : g.N;
-            bool up = false;
-            if (pos >= 0 && pos < g.N)
-            {
-                byte d = g.D[pos];
-                up = !tiesToEven
-                    ? d >= (byte)'5'
-                    : d > (byte)'5' || (d == (byte)'5' && (pos + 1 < g.N || (pos > 0 && ((g.D[pos - 1] - '0') & 1) == 1)));
-            }
-            if (up)
-            {
-                while (i > 0 && g.D[i - 1] == (byte)'9') i--;
-                if (i > 0) g.D[i - 1]++;
-                else { g.Exp10++; g.D[0] = (byte)'1'; i = 1; }
-            }
-            else
-            {
-                while (i > 0 && g.D[i - 1] == (byte)'0') i--;
-            }
-            if (i == 0)
-            {
-                if (!g.IsFloat) g.Neg = false;
-                g.Exp10 = 0;
-            }
-            g.N = i;
-        }
-
         // ==========================================================================================
         // Shortest round-trip: double.ToString(), float.ToString(), "R", "G"
         // ==========================================================================================
@@ -221,284 +162,6 @@ namespace CsharpcCoreLib
 
         [RuntimeExport("csrt_string_from_f32", "csrt_Boxed_Single_MT")]
         internal static string SingleToString(float value) => UpstreamNumber.FormatFloat(null, value, null, NumberFormatInfo.CurrentInfo);
-
-
-
-
-        // ==========================================================================================
-        // Layout: .NET's NumberToString and its helpers (src/libraries/Common/src/System/
-        // Number.Formatting.Common.cs, release/11.0, commit bc123d0bd173; MIT, see THIRD-PARTY-NOTICES.md),
-        // over csharpc's DigitBuffer and with the culture's NumberFormatInfo. The sign is written by the
-        // caller unless noted.
-        // ==========================================================================================
-
-        private static string CurrencyFormat(bool isNegative, int index)
-        {
-            if (isNegative)
-            {
-                switch (index)
-                {
-                    case 0: return "($#)";
-                    case 1: return "-$#";
-                    case 2: return "$-#";
-                    case 3: return "$#-";
-                    case 4: return "(#$)";
-                    case 5: return "-#$";
-                    case 6: return "#-$";
-                    case 7: return "#$-";
-                    case 8: return "-# $";
-                    case 9: return "-$ #";
-                    case 10: return "# $-";
-                    case 11: return "$ #-";
-                    case 12: return "$ -#";
-                    case 13: return "#- $";
-                    case 14: return "($ #)";
-                    case 15: return "(# $)";
-                    default: return "$- #";
-                }
-            }
-            switch (index)
-            {
-                case 0: return "$#";
-                case 1: return "#$";
-                case 2: return "$ #";
-                default: return "# $";
-            }
-        }
-
-        private static string PercentFormat(bool isNegative, int index)
-        {
-            if (isNegative)
-            {
-                switch (index)
-                {
-                    case 0: return "-# %";
-                    case 1: return "-#%";
-                    case 2: return "-%#";
-                    case 3: return "%-#";
-                    case 4: return "%#-";
-                    case 5: return "#-%";
-                    case 6: return "#%-";
-                    case 7: return "-% #";
-                    case 8: return "# %-";
-                    case 9: return "% #-";
-                    case 10: return "% -#";
-                    default: return "#- %";
-                }
-            }
-            switch (index)
-            {
-                case 0: return "# %";
-                case 1: return "#%";
-                case 2: return "%#";
-                default: return "% #";
-            }
-        }
-
-        private static string NumberNegativeFormat(int index)
-        {
-            switch (index)
-            {
-                case 0: return "(#)";
-                case 1: return "-#";
-                case 2: return "- #";
-                case 3: return "#-";
-                default: return "# -";
-            }
-        }
-
-        /// <summary>"G": fixed unless the exponent is >= maxDigits or below -4 (then d.dddE+xx).</summary>
-        private static void FormatGeneral(ref CharBuilder sb, ref DigitBuffer g, int maxDigits, char expChar, bool suppressScientific, NumberFormatInfo nfi)
-        {
-            int digPos = g.Exp10;
-            bool scientific = false;
-            if (!suppressScientific && (digPos > maxDigits || digPos < -3)) { digPos = 1; scientific = true; }
-            int di = 0;
-            if (digPos > 0)
-            {
-                do { sb.Append(di < g.N ? (char)g.D[di++] : '0'); } while (--digPos > 0);
-            }
-            else sb.Append('0');
-            if (di < g.N || digPos < 0)
-            {
-                sb.Append(nfi.NumberDecimalSeparator);
-                while (digPos < 0) { sb.Append('0'); digPos++; }
-                while (di < g.N) sb.Append((char)g.D[di++]);
-            }
-            if (scientific) FormatExponent(ref sb, g.Exp10 - 1, expChar, 2, true, nfi);
-        }
-
-        private static void FormatExponent(ref CharBuilder sb, int value, char expChar, int minDigits, bool positiveSign, NumberFormatInfo nfi)
-        {
-            sb.Append(expChar);
-            if (value < 0) { sb.Append(nfi.NegativeSign); value = -value; }
-            else if (positiveSign) sb.Append(nfi.PositiveSign);
-            int digits = CountDigits((ulong)value);
-            sb.Append('0', minDigits - digits);
-            Span<char> tmp = stackalloc char[10];
-            WriteDigits(tmp.Slice(0, digits), (ulong)value);
-            for (int i = 0; i < digits; i++) sb.Append(tmp[i]);
-        }
-
-        private static void FormatScientific(ref CharBuilder sb, ref DigitBuffer g, int digits, char expChar, NumberFormatInfo nfi)
-        {
-            int di = 0;
-            sb.Append(g.N > 0 ? (char)g.D[di++] : '0');
-            if (digits != 1) sb.Append(nfi.NumberDecimalSeparator);
-            while (--digits > 0) sb.Append(di < g.N ? (char)g.D[di++] : '0');
-            FormatExponent(ref sb, g.N == 0 ? 0 : g.Exp10 - 1, expChar, 3, true, nfi);
-        }
-
-        /// <summary>.NET's FormatFixed: integer digits (grouped by groupDigits with sGroup, if given), then decimals.</summary>
-        private static void FormatFixed(ref CharBuilder sb, ref DigitBuffer g, int decimals, int[] groupDigits, string sDecimal, string sGroup)
-        {
-            int digPos = g.Exp10;
-            int di = 0;
-            if (digPos > 0)
-            {
-                if (groupDigits != null)
-                {
-                    // Written right to left into a scratch buffer; group sizes repeat the last entry and a
-                    // 0 entry ends grouping (a single 0 entry: no grouping).
-                    int digStart = digPos < g.N ? digPos : g.N;
-                    int capacity = digPos * (1 + sGroup.Length);
-                    Span<char> buffer = capacity <= 256 ? stackalloc char[256] : new char[capacity];
-                    int p = buffer.Length;
-                    int groupSizeIndex = 0;
-                    int groupSize = groupDigits.Length != 0 ? groupDigits[0] : 0;
-                    int digitCount = 0;
-                    for (int i = digPos - 1; i >= 0; i--)
-                    {
-                        buffer[--p] = i < digStart ? (char)g.D[i] : '0';
-                        if (groupSize > 0)
-                        {
-                            digitCount++;
-                            if (digitCount == groupSize && i != 0)
-                            {
-                                for (int j = sGroup.Length - 1; j >= 0; j--) buffer[--p] = sGroup[j];
-                                if (groupSizeIndex < groupDigits.Length - 1)
-                                {
-                                    groupSizeIndex++;
-                                    groupSize = groupDigits[groupSizeIndex];
-                                }
-                                digitCount = 0;
-                            }
-                        }
-                    }
-                    for (int k = p; k < buffer.Length; k++) sb.Append(buffer[k]);
-                    di = digStart;
-                }
-                else
-                {
-                    do { sb.Append(di < g.N ? (char)g.D[di++] : '0'); } while (--digPos > 0);
-                }
-                digPos = 0;
-            }
-            else sb.Append('0');
-            if (decimals > 0)
-            {
-                sb.Append(sDecimal);
-                if (digPos < 0)
-                {
-                    int zeros = -digPos < decimals ? -digPos : decimals;
-                    sb.Append('0', zeros);
-                    decimals -= zeros;
-                }
-                while (decimals > 0) { sb.Append(di < g.N ? (char)g.D[di++] : '0'); decimals--; }
-            }
-        }
-
-        private static void FormatCurrency(ref CharBuilder sb, ref DigitBuffer g, int decimals, NumberFormatInfo nfi)
-        {
-            string fmt = CurrencyFormat(g.Neg, g.Neg ? nfi.CurrencyNegativePattern : nfi.CurrencyPositivePattern);
-            for (int i = 0; i < fmt.Length; i++)
-            {
-                switch (fmt[i])
-                {
-                    case '#': FormatFixed(ref sb, ref g, decimals, NumberFormatInfoInternals.CurrencyGroupSizes(nfi), nfi.CurrencyDecimalSeparator, nfi.CurrencyGroupSeparator); break;
-                    case '-': sb.Append(nfi.NegativeSign); break;
-                    case '$': sb.Append(nfi.CurrencySymbol); break;
-                    default: sb.Append(fmt[i]); break;
-                }
-            }
-        }
-
-        private static void FormatNumber(ref CharBuilder sb, ref DigitBuffer g, int decimals, NumberFormatInfo nfi)
-        {
-            string fmt = g.Neg ? NumberNegativeFormat(nfi.NumberNegativePattern) : "#";
-            for (int i = 0; i < fmt.Length; i++)
-            {
-                switch (fmt[i])
-                {
-                    case '#': FormatFixed(ref sb, ref g, decimals, NumberFormatInfoInternals.NumberGroupSizes(nfi), nfi.NumberDecimalSeparator, nfi.NumberGroupSeparator); break;
-                    case '-': sb.Append(nfi.NegativeSign); break;
-                    default: sb.Append(fmt[i]); break;
-                }
-            }
-        }
-
-        private static void FormatPercent(ref CharBuilder sb, ref DigitBuffer g, int decimals, NumberFormatInfo nfi)
-        {
-            string fmt = PercentFormat(g.Neg, g.Neg ? nfi.PercentNegativePattern : nfi.PercentPositivePattern);
-            for (int i = 0; i < fmt.Length; i++)
-            {
-                switch (fmt[i])
-                {
-                    case '#': FormatFixed(ref sb, ref g, decimals, NumberFormatInfoInternals.PercentGroupSizes(nfi), nfi.PercentDecimalSeparator, nfi.PercentGroupSeparator); break;
-                    case '-': sb.Append(nfi.NegativeSign); break;
-                    case '%': sb.Append(nfi.PercentSymbol); break;
-                    default: sb.Append(fmt[i]); break;
-                }
-            }
-        }
-
-        /// <summary>Standard numeric format over prepared digits (.NET's NumberToString).</summary>
-        private static void FormatStandard(ref CharBuilder sb, ref DigitBuffer g, char fmt, int precision, bool exact, NumberFormatInfo nfi)
-        {
-            // exact: digits are a double's exact expansion (round ties to even); else round half up.
-            switch (fmt)
-            {
-                case 'C': case 'c':
-                    if (precision < 0) precision = nfi.CurrencyDecimalDigits;
-                    Round(ref g, g.Exp10 + precision, exact);
-                    FormatCurrency(ref sb, ref g, precision, nfi);
-                    return;
-                case 'F': case 'f':
-                    if (precision < 0) precision = nfi.NumberDecimalDigits;
-                    Round(ref g, g.Exp10 + precision, exact);
-                    if (g.Neg) sb.Append(nfi.NegativeSign);
-                    FormatFixed(ref sb, ref g, precision, null, nfi.NumberDecimalSeparator, null);
-                    return;
-                case 'N': case 'n':
-                    if (precision < 0) precision = nfi.NumberDecimalDigits;
-                    Round(ref g, g.Exp10 + precision, exact);
-                    FormatNumber(ref sb, ref g, precision, nfi);
-                    return;
-                case 'E': case 'e':
-                    if (precision < 0) precision = 6;
-                    precision++;
-                    Round(ref g, precision, exact);
-                    if (g.Neg) sb.Append(nfi.NegativeSign);
-                    FormatScientific(ref sb, ref g, precision, fmt, nfi);
-                    return;
-                case 'G': case 'g':
-                    if (precision < 1) precision = g.N;
-                    Round(ref g, precision, exact);
-                    if (g.Neg) sb.Append(nfi.NegativeSign);
-                    FormatGeneral(ref sb, ref g, precision, fmt == 'G' ? 'E' : 'e', false, nfi);
-                    return;
-                case 'P': case 'p':
-                    if (precision < 0) precision = nfi.PercentDecimalDigits;
-                    if (g.N > 0) g.Exp10 += 2;
-                    Round(ref g, g.Exp10 + precision, exact);
-                    FormatPercent(ref sb, ref g, precision, nfi);
-                    return;
-                default:
-                    ThrowBadFormat();
-                    return;
-            }
-        }
-
 
         // ==========================================================================================
         // Entry points (CoreLibRuntime redirects the former csrt_format_* calls here). The provider-less
@@ -528,25 +191,6 @@ namespace CsharpcCoreLib
 
         internal static string FormatUInt64With(ulong value, string format, int bits, IFormatProvider provider) =>
             bits == 64 ? UpstreamNumber.FormatUInt64(null, value, format, provider) : UpstreamNumber.FormatUInt32(null, (uint)value, format, provider);
-
-
-        /// <summary>A standard format over an integer given as its decimal digits (BigInteger).</summary>
-        internal static string FormatIntegerDigits(string digits, bool negative, char fmt, int precision, NumberFormatInfo nfi)
-        {
-            byte[] storage = new byte[digits.Length + 2];
-            var g = new DigitBuffer(storage);
-            g.Neg = negative;
-            int n = digits.Length;
-            for (int i = 0; i < n; i++) storage[i] = (byte)digits[i];
-            g.Exp10 = n;
-            while (n > 0 && storage[n - 1] == (byte)'0') n--;
-            g.N = n;
-            if (n == 0) { g.Exp10 = 0; g.Neg = false; }
-            var sb = new CharBuilder(new char[digits.Length * 2 + 32]);
-            FormatStandard(ref sb, ref g, fmt, precision, false, nfi);
-            return sb.Build();
-        }
-
 
         internal static string FormatDecimal(decimal value, string format) => FormatDecimalWith(value, format, null);
 
