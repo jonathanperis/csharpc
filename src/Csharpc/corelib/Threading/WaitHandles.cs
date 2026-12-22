@@ -249,6 +249,7 @@ namespace CsharpcCoreLib
                         int slice = Slice(rounds);
                         if (remaining != Timeout.Infinite && remaining < slice) slice = remaining;
                         object state = states[failed];
+                        // Keep abandoned sticky for this WaitAll call because RestoreState releases the mutex and clears abandonment in threads.c.
                         if (TakeOneState(state, slice, ref abandoned) && IsConsumedState(state)) RestoreState(state);
                     }
                     if (TryTakeAllStates(states, ref abandoned, out failed)) return Finish(abandoned);
@@ -317,7 +318,7 @@ namespace CsharpcCoreLib
             {
                 if (s_handles.TryGetValue(source, out Box existing)) return existing.Event;
                 var box = new Box { Event = new ManualResetEvent(token.IsCancellationRequested) };
-                if (!token.IsCancellationRequested) token.Register(() => box.Event.Set());
+                if (!token.IsCancellationRequested) token.UnsafeRegister(static state => ((Box)state).Event.Set(), box);
                 s_handles.Add(source, box);
                 return box.Event;
             }

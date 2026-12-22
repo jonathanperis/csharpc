@@ -413,4 +413,5 @@ wasi 1968_environment_stack_trace           WebAssembly has no unwinder: Environ
 wasi 1969_first_chance_and_filter_stacktrace  WebAssembly has no unwinder: live StackTrace capture inside exception filters throws NotSupportedException on WASI
 wasi 1977_unmanaged_callers_only_associated_source_type  WASI has no dynamic libraries: NativeLibrary.GetMainProgramHandle throws PlatformNotSupportedException
 wasi 2024_corelib_crypto_p0  known gap: no OpenSSL on WebAssembly (WASI): X.509/ECDsa/SslStream are not there (#449)
+wasi 2026_corelib_io_net_threading_p0  needs threads, sockets, and FileSystemWatcher: PlatformNotSupportedException on WebAssembly
 wasi 2027_runtime_races_oom_p0  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly

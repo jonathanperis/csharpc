@@ -70,6 +70,21 @@ static class PointerSize
         return parts.Count == 0 ? top : top + "/" + string.Join("/", parts);
     }
 
+    static string NormalizedTypeName(TypeReference t)
+    {
+        if (t is ByReferenceType r) return NormalizedTypeName(r.ElementType) + "&";
+        if (t is PointerType p) return NormalizedTypeName(p.ElementType) + "*";
+        if (t is ArrayType a) return NormalizedTypeName(a.ElementType) + (a.IsVector ? "[]" : $"[{new string(',', a.Rank - 1)}]");
+        if (t is GenericInstanceType g) return NormalizedTypeName(g.ElementType) + "<" + string.Join(",", g.GenericArguments.Select(NormalizedTypeName)) + ">";
+        if (t is RequiredModifierType rm) return NormalizedTypeName(rm.ElementType);
+        if (t is OptionalModifierType om) return NormalizedTypeName(om.ElementType);
+        var full = t.FullName;
+        return full.StartsWith(Prefix, StringComparison.Ordinal) ? full[Prefix.Length..] : full;
+    }
+
+    static string NormalizedSignature(MethodReference m) =>
+        NormalizedTypeName(m.ReturnType) + " " + m.Name + "(" + string.Join(",", m.Parameters.Select(p => NormalizedTypeName(p.ParameterType))) + ")`" + m.GenericParameters.Count;
+
     static string Signature(MethodReference m) =>
         m.ReturnType.FullName + " " + m.Name + "(" + string.Join(",", m.Parameters.Select(p => p.ParameterType.FullName)) + ")`" + m.GenericParameters.Count;
 
@@ -124,7 +139,9 @@ static class PointerSize
                 }
             }
             foreach (var sm in st.Methods)
-                foreach (var m in tx.Methods.Where(m => m.Name == sm.Name && m.Parameters.Count == sm.Parameters.Count && m.GenericParameters.Count == sm.GenericParameters.Count))
+            {
+                var targetSig = NormalizedSignature(sm);
+                foreach (var m in tx.Methods.Where(m => NormalizedSignature(m) == targetSig))
                 {
                     var ma = ta.Methods.FirstOrDefault(x => Signature(x) == Signature(m));
                     if (ma is null) { findings.Add(new("method only in the 64-bit CoreLib", $"{name}::{Signature(m)}", "")); continue; }
@@ -133,6 +150,7 @@ static class PointerSize
                     var ba = Body(ma);
                     if (!bx.SequenceEqual(ba)) findings.Add(new("method body", $"{name}::{Signature(m)}", $"{bx.Count} instructions (64-bit), {ba.Count} (32-bit)"));
                 }
+            }
         }
         return findings;
     }

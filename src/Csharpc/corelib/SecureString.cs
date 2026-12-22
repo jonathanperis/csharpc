@@ -14,6 +14,7 @@ namespace CsharpcCoreLib
     {
         private const int MaxLength = 65536;
 
+        private readonly object _lock = new object();
         private char[] _chars;
         private int _length;
         private bool _readOnly;
@@ -44,7 +45,7 @@ namespace CsharpcCoreLib
 
         public int Length
         {
-            get { EnsureNotDisposed(); return _length; }
+            get { lock (_lock) { EnsureNotDisposed(); return _length; } }
         }
 
         private static void WipeChars(char[] chars, int length)
@@ -67,146 +68,174 @@ namespace CsharpcCoreLib
 
         public void AppendChar(char c)
         {
-            EnsureNotDisposed();
-            EnsureNotReadOnly();
-            if (_length == MaxLength) throw new ArgumentOutOfRangeException("capacity", "The length cannot exceed 65536 characters.");
-            if (_length == _chars.Length) Grow();
-            _chars[_length++] = c;
+            lock (_lock)
+            {
+                EnsureNotDisposed();
+                EnsureNotReadOnly();
+                if (_length == MaxLength) throw new ArgumentOutOfRangeException("capacity", "The length cannot exceed 65536 characters.");
+                if (_length == _chars.Length) Grow();
+                _chars[_length++] = c;
+            }
         }
 
         public void Clear()
         {
-            EnsureNotDisposed();
-            EnsureNotReadOnly();
-            WipeChars(_chars, _length);
-            _length = 0;
+            lock (_lock)
+            {
+                EnsureNotDisposed();
+                EnsureNotReadOnly();
+                WipeChars(_chars, _length);
+                _length = 0;
+            }
         }
 
         public SecureString Copy()
         {
-            EnsureNotDisposed();
-            var copy = new SecureStringImpl();
-            copy._chars = (char[])_chars.Clone();
-            copy._length = _length;
-            return (SecureString)(object)copy;
+            lock (_lock)
+            {
+                EnsureNotDisposed();
+                var copy = new SecureStringImpl();
+                copy._chars = (char[])_chars.Clone();
+                copy._length = _length;
+                return (SecureString)(object)copy;
+            }
         }
 
         public void Dispose()
         {
-            if (_disposed) return;
-            WipeChars(_chars, _chars.Length);
-            _disposed = true;
+            lock (_lock)
+            {
+                if (_disposed) return;
+                WipeChars(_chars, _chars.Length);
+                _disposed = true;
+            }
         }
 
         public void InsertAt(int index, char c)
         {
-            EnsureNotDisposed();
-            EnsureNotReadOnly();
-            if (index < 0 || index > _length) throw new ArgumentOutOfRangeException("index", index, "Index was out of range. Must be non-negative and less than or equal to the size of the collection.");
-            if (_length >= MaxLength) throw new ArgumentOutOfRangeException("index", "The length cannot exceed 65536 characters.");
-            if (_length == _chars.Length) Grow();
-            Array.Copy(_chars, index, _chars, index + 1, _length - index);
-            _chars[index] = c;
-            _length++;
+            lock (_lock)
+            {
+                EnsureNotDisposed();
+                EnsureNotReadOnly();
+                if (index < 0 || index > _length) throw new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the length of the string.");
+                if (_length >= MaxLength) throw new ArgumentOutOfRangeException("index", "The length cannot exceed 65536 characters.");
+                if (_length == _chars.Length) Grow();
+                Array.Copy(_chars, index, _chars, index + 1, _length - index);
+                _chars[index] = c;
+                _length++;
+            }
         }
 
         public bool IsReadOnly()
         {
-            EnsureNotDisposed();
-            return _readOnly;
+            lock (_lock) { EnsureNotDisposed(); return _readOnly; }
         }
 
         public void MakeReadOnly()
         {
-            EnsureNotDisposed();
-            _readOnly = true;
+            lock (_lock) { EnsureNotDisposed(); _readOnly = true; }
         }
 
         public void RemoveAt(int index)
         {
-            EnsureNotDisposed();
-            EnsureNotReadOnly();
-            if (index < 0 || index >= _length) throw new ArgumentOutOfRangeException("index", index, "Index was out of range. Must be non-negative and less than the size of the collection.");
-            Array.Copy(_chars, index + 1, _chars, index, _length - index - 1);
-            int last = --_length;
-            fixed (char* p = _chars) System.Threading.Volatile.Write(ref ((ushort*)p)[last], (ushort)0);
+            lock (_lock)
+            {
+                EnsureNotDisposed();
+                EnsureNotReadOnly();
+                if (index < 0 || index >= _length) throw new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the length of the string.");
+                Array.Copy(_chars, index + 1, _chars, index, _length - index - 1);
+                int last = --_length;
+                fixed (char* p = _chars) System.Threading.Volatile.Write(ref ((ushort*)p)[last], (ushort)0);
+            }
         }
 
         public void SetAt(int index, char c)
         {
-            EnsureNotDisposed();
-            EnsureNotReadOnly();
-            if (index < 0 || index >= _length) throw new ArgumentOutOfRangeException("index", index, "Index was out of range. Must be non-negative and less than the size of the collection.");
-            _chars[index] = c;
+            lock (_lock)
+            {
+                EnsureNotDisposed();
+                EnsureNotReadOnly();
+                if (index < 0 || index >= _length) throw new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the length of the string.");
+                _chars[index] = c;
+            }
         }
 
         internal IntPtr ToUnicode(bool coTaskMem)
         {
-            EnsureNotDisposed();
-            int byteLen = (_length + 1) * 2;
-            char* dest = (char*)(coTaskMem ? Marshal.AllocCoTaskMem(byteLen) : Marshal.AllocHGlobal(byteLen));
-            for (int i = 0; i < _length; i++) dest[i] = _chars[i];
-            dest[_length] = '\0';
-            return (IntPtr)dest;
+            lock (_lock)
+            {
+                EnsureNotDisposed();
+                int byteLen = (_length + 1) * 2;
+                char* dest = (char*)(coTaskMem ? Marshal.AllocCoTaskMem(byteLen) : Marshal.AllocHGlobal(byteLen));
+                for (int i = 0; i < _length; i++) dest[i] = _chars[i];
+                dest[_length] = '\0';
+                return (IntPtr)dest;
+            }
         }
 
         internal IntPtr ToBSTR()
         {
-            EnsureNotDisposed();
-#if CSHARPC_TARGET_WINDOWS
-            fixed (char* ptr = _chars)
+            lock (_lock)
             {
-                void* bstr = SysAllocStringLen(ptr, (uint)_length);
-                if (bstr == null) throw new OutOfMemoryException();
-                return (IntPtr)bstr;
-            }
+                EnsureNotDisposed();
+#if CSHARPC_TARGET_WINDOWS
+                fixed (char* ptr = _chars)
+                {
+                    void* bstr = SysAllocStringLen(ptr, (uint)_length);
+                    if (bstr == null) throw new OutOfMemoryException();
+                    return (IntPtr)bstr;
+                }
 #else
-            byte* block = (byte*)Libc.Alloc((nuint)(4 + (_length + 1) * 2));
-            *(int*)block = _length * 2;
-            char* chars = (char*)(block + 4);
-            for (int i = 0; i < _length; i++) chars[i] = _chars[i];
-            chars[_length] = '\0';
-            return (IntPtr)chars;
+                byte* block = (byte*)Libc.Alloc((nuint)(4 + (_length + 1) * 2));
+                *(int*)block = _length * 2;
+                char* chars = (char*)(block + 4);
+                for (int i = 0; i < _length; i++) chars[i] = _chars[i];
+                chars[_length] = '\0';
+                return (IntPtr)chars;
 #endif
+            }
         }
 
         internal IntPtr ToAnsi(bool coTaskMem)
         {
-            EnsureNotDisposed();
-#if CSHARPC_TARGET_WINDOWS
-            fixed (char* ptr = _chars)
+            lock (_lock)
             {
-                const uint CP_ACP = 0, WC_NO_BEST_FIT_CHARS = 0x400;
-                uint flags = WC_NO_BEST_FIT_CHARS;
-                int n = 0;
-                if (_length > 0)
+                EnsureNotDisposed();
+#if CSHARPC_TARGET_WINDOWS
+                fixed (char* ptr = _chars)
                 {
-                    n = WideCharToMultiByte(CP_ACP, flags, ptr, _length, null, 0, null, null);
-                    if (n == 0)
+                    const uint CP_ACP = 0, WC_NO_BEST_FIT_CHARS = 0x400;
+                    uint flags = WC_NO_BEST_FIT_CHARS;
+                    int n = 0;
+                    if (_length > 0)
                     {
-                        // Retry without WC_NO_BEST_FIT_CHARS (required when CP_ACP is UTF-8 / 65001).
-                        flags = 0;
-                        n = WideCharToMultiByte(CP_ACP, 0, ptr, _length, null, 0, null, null);
-                        if (n == 0) throw new InvalidOperationException("WideCharToMultiByte failed.");
+                        n = WideCharToMultiByte(CP_ACP, flags, ptr, _length, null, 0, null, null);
+                        if (n == 0)
+                        {
+                            // Retry without WC_NO_BEST_FIT_CHARS (required when CP_ACP is UTF-8 / 65001).
+                            flags = 0;
+                            n = WideCharToMultiByte(CP_ACP, 0, ptr, _length, null, 0, null, null);
+                            if (n == 0) throw new InvalidOperationException("WideCharToMultiByte failed.");
+                        }
                     }
+                    byte* dest = (byte*)(coTaskMem ? Marshal.AllocCoTaskMem(n + 1) : Marshal.AllocHGlobal(n + 1));
+                    if (n > 0 && WideCharToMultiByte(CP_ACP, flags, ptr, _length, dest, n, null, null) == 0)
+                    {
+                        if (coTaskMem) Marshal.FreeCoTaskMem((IntPtr)dest);
+                        else Marshal.FreeHGlobal((IntPtr)dest);
+                        throw new InvalidOperationException("WideCharToMultiByte failed.");
+                    }
+                    dest[n] = 0;
+                    return (IntPtr)dest;
                 }
-                byte* dest = (byte*)(coTaskMem ? Marshal.AllocCoTaskMem(n + 1) : Marshal.AllocHGlobal(n + 1));
-                if (n > 0 && WideCharToMultiByte(CP_ACP, flags, ptr, _length, dest, n, null, null) == 0)
-                {
-                    if (coTaskMem) Marshal.FreeCoTaskMem((IntPtr)dest);
-                    else Marshal.FreeHGlobal((IntPtr)dest);
-                    throw new InvalidOperationException("WideCharToMultiByte failed.");
-                }
-                dest[n] = 0;
-                return (IntPtr)dest;
-            }
 #else
-            int byteCount = Utf8ByteCount(_chars, _length);
-            byte* dest = (byte*)(coTaskMem ? Marshal.AllocCoTaskMem(byteCount + 1) : Marshal.AllocHGlobal(byteCount + 1));
-            int written = EncodeUtf8(_chars, _length, dest);
-            dest[written] = 0;
-            return (IntPtr)dest;
+                int byteCount = Utf8ByteCount(_chars, _length);
+                byte* dest = (byte*)(coTaskMem ? Marshal.AllocCoTaskMem(byteCount + 1) : Marshal.AllocHGlobal(byteCount + 1));
+                int written = EncodeUtf8(_chars, _length, dest);
+                dest[written] = 0;
+                return (IntPtr)dest;
 #endif
+            }
         }
 
 #if CSHARPC_TARGET_WINDOWS

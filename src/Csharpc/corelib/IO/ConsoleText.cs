@@ -33,7 +33,7 @@ namespace CsharpcCoreLib
     internal sealed class ConsoleOutWriter : TextWriter
     {
         [DllImport("__Internal")] private static extern void csrt_console_flush();
-        public override Encoding Encoding => new UTF8Encoding(false);
+        public override Encoding Encoding => Console.OutputEncoding;
         public override void Write(char value) { CoreIntrinsics.csrt_console_write_string_raw(new string(value, 1)); csrt_console_flush(); }
         public override void Write(string value) { if (value != null) CoreIntrinsics.csrt_console_write_string_raw(value); csrt_console_flush(); }
         public override void WriteLine(string value) { if (value != null) CoreIntrinsics.csrt_console_write_string_raw(value); CoreIntrinsics.csrt_console_newline_raw(); }
@@ -49,7 +49,7 @@ namespace CsharpcCoreLib
 
     internal sealed class ConsoleErrorWriter : TextWriter
     {
-        public override Encoding Encoding => new UTF8Encoding(false);
+        public override Encoding Encoding => Console.OutputEncoding;
         public override void Write(char value) => CoreIntrinsics.csrt_console_error_write_string_raw(new string(value, 1));
         public override void Write(string value) { if (value != null) CoreIntrinsics.csrt_console_error_write_string_raw(value); }
         public override void WriteLine(string value) => CoreIntrinsics.csrt_console_error_write_string_raw((value ?? "") + Environment.NewLine);
@@ -93,19 +93,31 @@ namespace CsharpcCoreLib
         private static TextWriter s_out, s_error, s_defaultOut, s_defaultError;
         private static TextReader s_in, s_defaultIn;
 
-        [UnmanagedCallersOnly]
-        private static void RedirectOut(byte* data, nuint length)
+        private static void WriteUtf8(TextWriter w, byte* data, nuint length)
         {
-            TextWriter w = s_out;
-            if (w != null && length > 0) w.Write(Encoding.UTF8.GetString(data, (int)length));
+            if (w == null || length == 0) return;
+            const nuint MaxChunk = 1024 * 1024;
+            while (length > 0)
+            {
+                int chunk = (int)Math.Min(length, MaxChunk);
+                // Keep multi-byte UTF-8 sequences whole across chunk boundaries.
+                if ((nuint)chunk < length)
+                {
+                    int safe = chunk;
+                    while (safe > 0 && (data[safe] & 0xC0) == 0x80) safe--;
+                    if (safe > 0) chunk = safe;
+                }
+                w.Write(Encoding.UTF8.GetString(data, chunk));
+                data += chunk;
+                length -= (nuint)chunk;
+            }
         }
 
         [UnmanagedCallersOnly]
-        private static void RedirectErr(byte* data, nuint length)
-        {
-            TextWriter w = s_error;
-            if (w != null && length > 0) w.Write(Encoding.UTF8.GetString(data, (int)length));
-        }
+        private static void RedirectOut(byte* data, nuint length) => WriteUtf8(s_out, data, length);
+
+        [UnmanagedCallersOnly]
+        private static void RedirectErr(byte* data, nuint length) => WriteUtf8(s_error, data, length);
 
         [UnmanagedCallersOnly]
         private static nint RedirectReadLine()
@@ -154,8 +166,8 @@ namespace CsharpcCoreLib
             if (isDefault) csrt_console_set_in_hooks(null, null);
             else csrt_console_set_in_hooks(&RedirectReadLine, &RedirectReadChar);
         }
-        public static Stream OpenStandardOutput() => new FileStream("/dev/stdout", FileMode.Append, FileAccess.Write);
-        public static Stream OpenStandardInput() => new FileStream("/dev/stdin", FileMode.Open, FileAccess.Read);
+        public static Stream OpenStandardOutput() => new FileStream(OpenStandardOutputHandle(), FileAccess.Write);
+        public static Stream OpenStandardInput() => new FileStream(OpenStandardInputHandle(), FileAccess.Read);
 
         // .NET 11's standard handles (ConsolePal.Unix/Windows.OpenStandardHandle): the descriptor (Windows: GetStdHandle's handle), not owned.
         public static Microsoft.Win32.SafeHandles.SafeFileHandle OpenStandardInputHandle() => StandardHandle(0);

@@ -82,8 +82,8 @@ namespace CsharpcCoreLib
             private readonly Dictionary<int, Watch> _wdToWatch = new Dictionary<int, Watch>();
             // .NET's _addLock (a ReaderWriterLockSlim): adding and removing watches, and stopping.
             private readonly object _addLock = new object();
-            private bool _isThreadStopping;
-            private bool _allWatchersStopped;
+            private volatile bool _isThreadStopping;
+            private volatile bool _allWatchersStopped;
             private int _bufferAvailable;
             private int _bufferPos;
             private WatchedDirectory[] _dirBuffer = new WatchedDirectory[4];
@@ -386,7 +386,8 @@ namespace CsharpcCoreLib
                     {
                         // struct pollfd { int fd; short events; short revents; }: a short wait for the MOVED_TO.
                         long pollfd = (uint)_inotifyHandle | (1L << 32) /* POLLIN */;
-                        int ready = poll(&pollfd, 1, 2);
+                        int ready;
+                        while ((ready = poll(&pollfd, 1, 2)) < 0 && Marshal.GetLastPInvokeError() == EINTR) { }
                         eventAvailable = ready > 0 && (pollfd >> 48) != 0;
                     }
                     if (eventAvailable)
@@ -565,12 +566,26 @@ namespace CsharpcCoreLib
                     }
                     _bufferPos = 0;
                 }
+                if (_bufferAvailable - _bufferPos < INotifyEventSize)
+                {
+                    _bufferPos = _bufferAvailable;
+                    notifyEvent = default;
+                    return false;
+                }
                 // struct inotify_event { int wd; uint32_t mask; uint32_t cookie; uint32_t len; char name[]; }
                 NotifyEvent readEvent;
                 readEvent.wd = BitConverter.ToInt32(_buffer, _bufferPos);
                 readEvent.mask = BitConverter.ToUInt32(_buffer, _bufferPos + 4);
                 readEvent.cookie = BitConverter.ToUInt32(_buffer, _bufferPos + 8);
-                int nameLength = (int)BitConverter.ToUInt32(_buffer, _bufferPos + 12);
+                uint rawNameLength = BitConverter.ToUInt32(_buffer, _bufferPos + 12);
+                int remaining = _bufferAvailable - (_bufferPos + INotifyEventSize);
+                if (rawNameLength > (uint)remaining)
+                {
+                    _bufferPos = _bufferAvailable;
+                    notifyEvent = default;
+                    return false;
+                }
+                int nameLength = (int)rawNameLength;
                 readEvent.name = ReadName(_bufferPos + INotifyEventSize, nameLength);
                 _bufferPos += INotifyEventSize + nameLength;
                 notifyEvent = readEvent;
@@ -624,13 +639,14 @@ namespace CsharpcCoreLib
                 private readonly Queue<WatcherEvent> _eventQueue = new Queue<WatcherEvent>();
                 private bool _draining, _completed;
                 private INotify _inotify;
-                private bool _emitEvents;
+                private volatile bool _emitEvents;
+                private volatile bool _isWatcherStopped;
 
                 public string BasePath { get; }
                 public NotifyFilters NotifyFilters { get; }
                 public uint WatchFilters { get; }
                 public bool IncludeSubdirectories { get; }
-                public bool IsWatcherStopped { get; set; }
+                public bool IsWatcherStopped { get => _isWatcherStopped; set => _isWatcherStopped = value; }
                 public WatchedDirectory RootDirectory { get; set; }
 
                 public Watcher(FileSystemWatcherImpl fsw)
@@ -660,7 +676,7 @@ namespace CsharpcCoreLib
                         if (rootDirectory != null) _inotify.AddWatcher(this);
                     }
                     if (rootDirectory != null && IncludeSubdirectories) WatchChildDirectories(rootDirectory, BasePath, includeBasePath: false);
-                    _emitEvents = true;
+                    _emitEvents = rootDirectory != null;
                 }
 
                 public void Stop()
