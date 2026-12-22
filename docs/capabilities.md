@@ -73,6 +73,17 @@ Like NativeAOT, `csharpc` uses a closed-world compilation model ([ADR 0006](adr/
 | `NotSupportedException` | Unreached reflection targets (`obj.GetType()`), `MakeByRefType`, `Reflection.Emit`, HTTP/3/QUIC, NTLM/Negotiate, or cross-process named `Mutex`. |
 | `PlatformNotSupportedException` | OS-unavailable APIs such as `FileSystemWatcher` on macOS/Windows, `PosixSignalRegistration` on Windows, and threads, sockets, TLS, OS crypto, or processes on WASI (`tests/platform-skips.txt`). |
 
+## How csharpc Compares
+
+| Toolchain | Targets | Pipeline | Runtime & GC | Wasm Approach | Key Strengths & Trade-Offs |
+|---|---|---|---|---|---|
+| **`csharpc`** | Native (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`, `android-arm64`) + `wasm32-wasip1` | Roslyn CFG + direct IL front-end → LLVM 18 IR + runtime bitcode LTO (no RyuJIT/ILCompiler) | Compact C runtime (`csrt`) + sliced `.NET 11` IL; conservative non-moving mark-sweep default (`--gc-nursery` / `--gc-concurrent` opt-in) | Post-opt LLVM IR `RootSpilling` + whole-module `csrt_pending_exception` lowering (`wasi-libc`, single-threaded) | Standalone CLI and drop-in `PublishAot=true`; smallest binaries (`28 KiB` Hello World), lower TechEmpower peak RSS, Full RELRO + FORTIFY; slower whole-program LLVM compile times on large apps |
+| **`.NET 11 NativeAOT`** | Native desktop/server/mobile OS targets | ILCompiler + RyuJIT → native machine code | Full CoreCLR/NativeAOT C++ runtime with precise moving GC | Not supported directly (experimental fork below) | Fastest large-app AOT compile times and broadest Microsoft-supported `PublishAot` surface; larger baseline binaries (`~1.3 MiB` Hello World) and higher TechEmpower peak RSS |
+| **`NativeAOT-LLVM`** (`dotnet/runtimelab`, `feature/NativeAOT-LLVM`) | WebAssembly only (`browser-wasm`, `wasi-wasm`); experimental NuGet packages outside `PublishAot=true` | ILCompiler + RyuJIT C++ LLVM IR backend (`src/coreclr/jit/llvm*.cpp`) | Full NativeAOT C++ runtime; conservative GC on Wasm with pre-LLVM `LSSA` shadow stack | `VirtualUnwindFrame` shadow-stack chain + native Wasm/JS unwinding; Emscripten / WASI SDK 29 | Ahead on `browser-wasm`, JS interop (`dotnet.js`), WASI SDK 29 / `componentize-dotnet`, and non-throwing Wasm EH overhead; no native x64/ARM64 targets or `PublishAot=true` integration |
+| **`Mono AOT`** | Mobile (iOS/Android via .NET MAUI) and Blazor `browser-wasm` | Mono AOT (optional LLVM backend + interpreter fallback) | Full Mono runtime (`libmono`) | Emscripten / `dotnet.js` with optional interpreter | Mature mobile/Blazor ecosystem and dynamic fallback options; carries full Mono runtime footprint rather than minimal closed-world executables |
+
+`csharpc` benchmarks today compare against official `.NET 11` NativeAOT (RyuJIT) and `.NET 11` JIT on native x86-64/ARM64 targets; no head-to-head `wasi-wasm` benchmark against `NativeAOT-LLVM` has been run yet.
+
 ## Current Trade-Offs
 
 - **Compile speed:** Whole-program LLVM optimization over framework IL takes longer than NativeAOT on large applications (`8.9 vs 6.5 s` compatibility median; `84 vs 27 s` on TechEmpower CLI; `119 vs 33 s` under `PublishAot`).
