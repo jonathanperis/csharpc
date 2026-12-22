@@ -539,10 +539,12 @@ public static class ParallelOptimize
         path.StartsWith(prefix, StringComparison.Ordinal)
         && (path.Length == prefix.Length || char.IsAsciiDigit(path[prefix.Length]) || path[prefix.Length] is 'E' or 'I');
 
+    private const int MaxMangledDepth = 64;
+
     private static bool ContainsSegment(ReadOnlySpan<char> path, string token)
     {
         var pos = 0;
-        while (pos < path.Length)
+        while (pos < path.Length && path[pos] != 'E')
         {
             if (char.IsAsciiDigit(path[pos]))
             {
@@ -550,16 +552,102 @@ public static class ParallelOptimize
                 if (!TryReadLengthPrefixed(path, ref pos, out _)) return false;
                 if (path[start..pos].Equals(token, StringComparison.Ordinal)) return true;
             }
-            else if (path[pos] is 'E' or 'I')
+            else if (path[pos] == 'I')
             {
-                pos++;
+                if (!SkipGenericArgs(path, ref pos, depth: 0)) return false;
             }
             else
             {
-                pos++;
+                return false;
             }
         }
         return false;
+    }
+
+    private static bool SkipGenericArgs(ReadOnlySpan<char> text, scoped ref int pos, int depth)
+    {
+        if (depth >= MaxMangledDepth || pos >= text.Length || text[pos] != 'I') return false;
+        pos++;
+        while (pos < text.Length && text[pos] != 'E')
+            if (!SkipType(text, ref pos, depth + 1)) return false;
+        if (pos >= text.Length || text[pos] != 'E') return false;
+        pos++;
+        return true;
+    }
+
+    private static bool SkipType(ReadOnlySpan<char> text, scoped ref int pos, int depth)
+    {
+        if (depth >= MaxMangledDepth || pos >= text.Length) return false;
+        var c = text[pos];
+        switch (c)
+        {
+            case 'v' or 'b' or 'w' or 'a' or 'h' or 's' or 't' or 'i' or 'j' or 'l' or 'm' or 'f' or 'd' or 'u' or 'o':
+                pos++;
+                return true;
+            case 'T':
+                pos++;
+                return TryReadLengthPrefixed(text, ref pos, out _);
+            case 'A':
+                pos++;
+                while (pos < text.Length && char.IsAsciiDigit(text[pos])) pos++;
+                return SkipType(text, ref pos, depth + 1);
+            case 'P' or 'R':
+                pos++;
+                return SkipType(text, ref pos, depth + 1);
+            case 'F' or 'U':
+                if (pos + 1 >= text.Length || text[pos + 1] != 'p') return false;
+                pos += 2;
+                if (pos < text.Length && text[pos] == 'R') pos++;
+                if (!SkipType(text, ref pos, depth + 1)) return false;
+                if (pos >= text.Length || text[pos] != '_') return false;
+                pos++;
+                long paramCount = 0;
+                var digits = 0;
+                while (pos < text.Length && char.IsAsciiDigit(text[pos]))
+                {
+                    digits++;
+                    paramCount = paramCount * 10 + (text[pos++] - '0');
+                    if (paramCount > text.Length - pos) return false;
+                }
+                if (digits == 0) return false;
+                for (long i = 0; i < paramCount; i++)
+                {
+                    if (pos < text.Length && text[pos] == 'R') pos++;
+                    if (!SkipType(text, ref pos, depth + 1)) return false;
+                }
+                while (pos < text.Length && text[pos] != 'E')
+                    if (!TryReadLengthPrefixed(text, ref pos, out _)) return false;
+                if (pos >= text.Length || text[pos] != 'E') return false;
+                pos++;
+                return true;
+            case 'N':
+                pos++;
+                if (pos < text.Length && text[pos] == 'A')
+                {
+                    pos++;
+                    if (!TryReadLengthPrefixed(text, ref pos, out _)) return false;
+                }
+                while (pos < text.Length && text[pos] != 'E')
+                {
+                    if (char.IsAsciiDigit(text[pos]))
+                    {
+                        if (!TryReadLengthPrefixed(text, ref pos, out _)) return false;
+                    }
+                    else if (text[pos] == 'I')
+                    {
+                        if (!SkipGenericArgs(text, ref pos, depth + 1)) return false;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                if (pos >= text.Length || text[pos] != 'E') return false;
+                pos++;
+                return true;
+            default:
+                return false;
+        }
     }
 
     private static readonly string[] s_coldSystemPrefixes =

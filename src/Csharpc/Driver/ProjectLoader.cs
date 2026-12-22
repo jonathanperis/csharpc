@@ -671,9 +671,10 @@ public static class ProjectLoader
     /// GenerateResource (a .resx becomes obj/.../Name.resources) and named each file by its manifest resource name.
     /// Linked resources (/linkresource) are not embedded.
     /// </summary>
+    // MSBuild splits -p:K1=V1;K2=V2 on raw ';' before unescaping %XX, so escaping ';' and ','
+    // blocks property injection while preserving caller-supplied escapes such as %2C in CLI flags.
     private static string EscapeGlobalPropertyValue(string value) =>
-        value.Replace("%", "%25", StringComparison.Ordinal)
-            .Replace(";", "%3B", StringComparison.Ordinal)
+        value.Replace(";", "%3B", StringComparison.Ordinal)
             .Replace(",", "%2C", StringComparison.Ordinal);
 
     private static List<string> SplitResourceFields(string value)
