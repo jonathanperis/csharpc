@@ -1465,13 +1465,15 @@ static bool parse_env_mb(const char* name, size_t* out_bytes) {
     if (!env) return false;
     while (*env == ' ' || *env == '\t' || *env == '\n' || *env == '\v' || *env == '\f' || *env == '\r') env++;
     if (*env < '0' || *env > '9') return false;
-    errno = 0;
-    char* end = NULL;
-    unsigned long long mb = strtoull(env, &end, 10);
-    if (end == env) return false;
-    const unsigned long long max_mb = SIZE_MAX / (1024u * 1024u);
-    if (errno == ERANGE || mb > max_mb) mb = max_mb;
-    *out_bytes = (size_t)mb * (1024u * 1024u);
+    // Parse base-10 directly without strtoull so wasm32 does not pull in wasi-libc's __intscan/shgetc/FILE (~2.7 KiB).
+    const size_t max_mb = SIZE_MAX / (1024u * 1024u);
+    size_t mb = 0;
+    while (*env >= '0' && *env <= '9') {
+        size_t d = (size_t)(*env++ - '0');
+        if (mb > (max_mb - d) / 10) { mb = max_mb; break; }
+        mb = mb * 10 + d;
+    }
+    *out_bytes = mb * (1024u * 1024u);
     return true;
 }
 
