@@ -4,132 +4,12 @@
     Implements .NET SDK's PublishAot=true contract directly without importing
     Microsoft.DotNet.ILCompiler, ILCompiler.Build.Tasks.dll, or Microsoft ilc.
   -->
+  <Import Project="$(MSBuildThisFileDirectory)Csharpc.Common.targets" Condition="'$(_CsharpcCommonTargetsImported)' != 'true'" />
+
   <PropertyGroup>
     <_CsharpcNativeAotImported>true</_CsharpcNativeAotImported>
     <_CsharpcNativeAotActive Condition="'$(_CsharpcNativeAotActive)' == '' and '$(PublishAot)' == 'true' and '$(BuildingFrameworkLibrary)' != 'true'">true</_CsharpcNativeAotActive>
   </PropertyGroup>
-
-  <UsingTask TaskName="CsharpcWriteArgsRsp" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
-    <ParameterGroup>
-      <FilePath ParameterType="System.String" Required="true" />
-      <RawArgs ParameterType="System.String" />
-      <UnixQuotes ParameterType="System.Boolean" />
-    </ParameterGroup>
-    <Task>
-      <Using Namespace="System" />
-      <Using Namespace="System.Collections.Generic" />
-      <Using Namespace="System.IO" />
-      <Using Namespace="System.Text" />
-      <Code Type="Fragment" Language="cs"><![CDATA[
-var s = RawArgs ?? "";
-var tokens = new List<string>();
-int i = 0;
-while (i < s.Length)
-{
-    while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
-    if (i >= s.Length) break;
-    var sb = new StringBuilder();
-    bool inDq = false, inSq = false;
-    while (i < s.Length)
-    {
-        char c = s[i];
-        if (!inDq && !inSq && char.IsWhiteSpace(c)) break;
-        if (UnixQuotes)
-        {
-            if (inSq)
-            {
-                if (c == '\'') inSq = false;
-                else sb.Append(c);
-                i++;
-                continue;
-            }
-            if (inDq)
-            {
-                if (c == '\\' && i + 1 < s.Length && (s[i + 1] == '"' || s[i + 1] == '\\'))
-                {
-                    sb.Append(s[i + 1]);
-                    i += 2;
-                }
-                else if (c == '"')
-                {
-                    inDq = false;
-                    i++;
-                }
-                else
-                {
-                    sb.Append(c);
-                    i++;
-                }
-                continue;
-            }
-            if (c == '\\' && i + 1 < s.Length) { sb.Append(s[i + 1]); i += 2; continue; }
-            if (c == '\'') { inSq = true; i++; continue; }
-            if (c == '"') { inDq = true; i++; continue; }
-            sb.Append(c);
-            i++;
-        }
-        else
-        {
-            if (c == '\\')
-            {
-                int bs = 0;
-                while (i + bs < s.Length && s[i + bs] == '\\') bs++;
-                if (i + bs < s.Length && s[i + bs] == '"')
-                {
-                    sb.Append('\\', bs / 2);
-                    if (bs % 2 == 1) sb.Append('"');
-                    else inDq = !inDq;
-                    i += bs + 1;
-                }
-                else
-                {
-                    sb.Append('\\', bs);
-                    i += bs;
-                }
-                continue;
-            }
-            if (c == '"') { inDq = !inDq; i++; continue; }
-            sb.Append(c);
-            i++;
-        }
-    }
-    tokens.Add(sb.ToString());
-}
-var lines = new List<string>(tokens.Count);
-foreach (var tok in tokens)
-{
-    bool needsQuote = tok.Length == 0 || tok[0] == '#';
-    if (!needsQuote)
-    {
-        foreach (var ch in tok)
-            if (char.IsWhiteSpace(ch) || ch == '"') { needsQuote = true; break; }
-    }
-    if (!needsQuote) { lines.Add(tok); continue; }
-    var q = new StringBuilder(tok.Length + 4).Append('"');
-    for (int j = 0; j < tok.Length; )
-    {
-        if (tok[j] == '\\')
-        {
-            int bs = 0;
-            while (j + bs < tok.Length && tok[j + bs] == '\\') bs++;
-            if (j + bs == tok.Length) q.Append('\\', bs * 2);
-            else if (tok[j + bs] == '"') { q.Append('\\', bs * 2 + 1).Append('"'); j++; }
-            else q.Append('\\', bs);
-            j += bs;
-        }
-        else if (tok[j] == '"') { q.Append("\\\""); j++; }
-        else { q.Append(tok[j]); j++; }
-    }
-    lines.Add(q.Append('"').ToString());
-}
-var dir = Path.GetDirectoryName(Path.GetFullPath(FilePath));
-if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-var content = lines.Count == 0 ? "" : string.Join(Environment.NewLine, lines) + Environment.NewLine;
-if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != content)
-    File.WriteAllText(FilePath, content, new UTF8Encoding(false));
-]]></Code>
-    </Task>
-  </UsingTask>
 
   <PropertyGroup Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <_CsharpcEffectiveRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_CsharpcEffectiveRid>
@@ -220,16 +100,9 @@ if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != conte
     <_CsharpcBundledNativeDir Condition="'$(_CsharpcEffectiveRid)' != '' and Exists('$(MSBuildThisFileDirectory)../../../Csharpc/native/$(_CsharpcEffectiveRid)')">$([MSBuild]::NormalizeDirectory($(MSBuildThisFileDirectory)../../../Csharpc/native/$(_CsharpcEffectiveRid)))</_CsharpcBundledNativeDir>
     <IlcFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' == '' and '$(_CsharpcBundledNativeDir)' != ''">$(_CsharpcBundledNativeDir)</IlcFrameworkNativePath>
 
-    <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == '' and '$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</CsharpcDotnetHost>
-    <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == ''">dotnet</CsharpcDotnetHost>
-
     <_CsharpcIlcRspFile>$(NativeIntermediateOutputPath)$(TargetName).ilc.rsp</_CsharpcIlcRspFile>
     <_CsharpcLinkRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.link.rsp</_CsharpcLinkRspFile>
     <_CsharpcArgsRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.args.rsp</_CsharpcArgsRspFile>
-    <_CsharpcSq>'</_CsharpcSq>
-    <_CsharpcDq>"</_CsharpcDq>
-    <_CsharpcUnixQuotes>false</_CsharpcUnixQuotes>
-    <_CsharpcUnixQuotes Condition="!$([MSBuild]::IsOSPlatform('Windows'))">true</_CsharpcUnixQuotes>
     <_CsharpcPrepareTrimTarget Condition="'$(ILLinkTargetsPath)' != '' and Exists('$(ILLinkTargetsPath)')">_PrepareTrimConfiguration</_CsharpcPrepareTrimTarget>
   </PropertyGroup>
 
@@ -298,13 +171,16 @@ if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != conte
           DependsOnTargets="ResolveReferences"
           Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <ItemGroup>
+      <_AggregateExecutableReferenceRaw Remove="@(_AggregateExecutableReferenceRaw)" />
+      <_AggregateExecutableReferenceRaw Include="@(ReferencePath)"
+                                        Condition="'%(ReferencePath.ReferenceSourceTarget)' == 'ProjectReference' and '%(ReferencePath.IncludeInAggregateExecutable)' == 'true'" />
       <_AggregateExecutableReferencePath Remove="@(_AggregateExecutableReferencePath)" />
-      <_AggregateExecutableReferencePath Include="@(ReferencePath)"
-                                         Condition="'%(ReferencePath.ReferenceSourceTarget)' == 'ProjectReference' and '%(ReferencePath.IncludeInAggregateExecutable)' == 'true'">
-        <AssemblyName>%(ReferencePath.Filename)</AssemblyName>
-        <SanitizedAssemblyName>__AggregateExeShim_$([System.Text.RegularExpressions.Regex]::Replace('%(ReferencePath.Filename)', '[^A-Za-z0-9_]', '_'))</SanitizedAssemblyName>
-        <AssemblyNameHash>$([MSBuild]::StableStringHash('%(ReferencePath.Filename)', 'Sha256'))</AssemblyNameHash>
-      </_AggregateExecutableReferencePath>
+    </ItemGroup>
+    <CsharpcAggregateNames Condition="'@(_AggregateExecutableReferenceRaw)' != ''"
+                           Items="@(_AggregateExecutableReferenceRaw)">
+      <Output TaskParameter="Updated" ItemName="_AggregateExecutableReferencePath" />
+    </CsharpcAggregateNames>
+    <ItemGroup>
       <_AggregateExecutableReferencePath>
         <EntryPointSymbol>_AggregateExeMain_%(SanitizedAssemblyName)_%(AssemblyNameHash)</EntryPointSymbol>
         <ShimLinkerSubsystem Condition="'%(_AggregateExecutableReferencePath.LinkerSubsystem)' != ''">%(_AggregateExecutableReferencePath.LinkerSubsystem)</ShimLinkerSubsystem>
@@ -486,10 +362,14 @@ if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != conte
       <_CsharpcLinkArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $([MSBuild]::Escape($(CsharpcArgs.Replace(&quot;&#xD;&quot;, &quot; &quot;).Replace(&quot;&#xA;&quot;, &quot; &quot;))))" />
       <_CsharpcExistingNativeLibrary Remove="@(_CsharpcExistingNativeLibrary)" />
       <_CsharpcExistingNativeLibrary Include="@(NativeLibrary)" Condition="'%(NativeLibrary.Identity)' != '' and Exists('%(NativeLibrary.FullPath)')" />
-      <_CsharpcSubArg Remove="@(_CsharpcSubArg)" />
-      <_CsharpcSubArg Include="@(IlcArg)" Condition="'@(IlcArg)' != '' and $([System.String]::Copy('%(Identity)').StartsWith('--substitution:'))" />
       <_CsharpcSubPath Remove="@(_CsharpcSubPath)" />
-      <_CsharpcSubPath Include="@(_CsharpcSubArg->Replace('--substitution:', ''))" />
+    </ItemGroup>
+    <CsharpcExtractPrefixed Condition="'@(IlcArg)' != ''"
+                            Items="@(IlcArg)"
+                            Prefix="--substitution:">
+      <Output TaskParameter="Values" ItemName="_CsharpcSubPath" />
+    </CsharpcExtractPrefixed>
+    <ItemGroup>
       <_CsharpcIlcSubstitutionFile Remove="@(_CsharpcIlcSubstitutionFile)" />
       <_CsharpcIlcSubstitutionFile Include="@(_CsharpcSubPath)" Condition="'%(_CsharpcSubPath.Identity)' != '' and Exists('%(_CsharpcSubPath.FullPath)')" />
       <_CsharpcLinkArg Include="@(NativeLibrary->'--native-library:%(FullPath)')" Condition="'%(NativeLibrary.Identity)' != '' and Exists('%(NativeLibrary.FullPath)')" />
@@ -585,18 +465,16 @@ int main(int argc, char** argv)
                       Overwrite="true"
                       Encoding="utf-8"
                       WriteOnlyWhenDifferent="true" />
-    <WriteLinesToFile File="%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)"
-                      Condition="'$(_targetOS)' != 'win'"
-                      Lines="@(_CsharpcShimCommonArg);&quot;%(_AggregateExecutableReferencePath.ShimSource)&quot;;@(_CsharpcShimLibArg);-o;&quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot;"
-                      Overwrite="true"
-                      Encoding="utf-8"
-                      WriteOnlyWhenDifferent="true" />
-    <WriteLinesToFile File="%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)"
-                      Condition="'$(_targetOS)' == 'win'"
-                      Lines="@(_CsharpcShimCommonArg);&quot;$([System.String]::Copy('%(_AggregateExecutableReferencePath.ShimSource)').Replace('\', '/'))&quot;;@(_CsharpcShimLibArg);-o;&quot;$([System.String]::Copy('%(_AggregateExecutableReferencePath.ShimBinary)').Replace('\', '/'))&quot;"
-                      Overwrite="true"
-                      Encoding="utf-8"
-                      WriteOnlyWhenDifferent="true" />
+    <CsharpcWriteAggregateShimRsp Condition="'$(_targetOS)' != 'win'"
+                                  Items="@(_AggregateExecutableReferencePath)"
+                                  CommonArgs="@(_CsharpcShimCommonArg)"
+                                  LibArgs="@(_CsharpcShimLibArg)"
+                                  ReplaceBackslashes="false" />
+    <CsharpcWriteAggregateShimRsp Condition="'$(_targetOS)' == 'win'"
+                                  Items="@(_AggregateExecutableReferencePath)"
+                                  CommonArgs="@(_CsharpcShimCommonArg)"
+                                  LibArgs="@(_CsharpcShimLibArg)"
+                                  ReplaceBackslashes="true" />
   </Target>
 
   <Target Name="CreateShimExes"
@@ -639,11 +517,6 @@ int main(int argc, char** argv)
       <_CsharpcSymbolExt Condition="'$(OS)' != 'Windows_NT'">$(NativeBinaryExt)$(NativeSymbolExt)</_CsharpcSymbolExt>
       <_CsharpcSymbolSourcePath>$(NativeOutputPath)$(NativeBinaryPrefix)$(TargetName)$(_CsharpcSymbolExt)</_CsharpcSymbolSourcePath>
     </PropertyGroup>
-    <PropertyGroup Condition="'$(_AggregateExecutable)' == 'true'">
-      <_CsharpcAggregateShimRelPaths>;@(_AggregateExecutableShim->'%(RelativePath)', ';');</_CsharpcAggregateShimRelPaths>
-      <_CsharpcAggregateShimRelPaths Condition="'$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' != '.dSYM'">$(_CsharpcAggregateShimRelPaths)@(_AggregateExecutableShimSymbol->'%(RelativePath)', ';');</_CsharpcAggregateShimRelPaths>
-      <_CsharpcAggregateShimRelPaths>$(_CsharpcAggregateShimRelPaths.ToLowerInvariant())</_CsharpcAggregateShimRelPaths>
-    </PropertyGroup>
 
     <ItemGroup>
       <ResolvedFileToPublish Remove="@(_CsharpcIlcManagedInput)" />
@@ -652,13 +525,19 @@ int main(int argc, char** argv)
       <ResolvedFileToPublish Remove="@(IlcSatelliteAssembly)" />
       <ResolvedFileToPublish Remove="@(_CsharpcIlcManagedInput->'%(RootDir)%(Directory)%(Filename).pdb')" />
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.AssetType)' == 'apphost'" />
+      <_CsharpcAggregateShimRelPathItem Remove="@(_CsharpcAggregateShimRelPathItem)" />
+      <_CsharpcAggregateShimRelPathItem Include="@(_AggregateExecutableShim->'%(RelativePath)')" Condition="'$(_AggregateExecutable)' == 'true'" />
+      <_CsharpcAggregateShimRelPathItem Include="@(_AggregateExecutableShimSymbol->'%(RelativePath)')" Condition="'$(_AggregateExecutable)' == 'true' and '$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(NativeSymbolExt)' != '.dSYM'" />
       <_CsharpcAggregateDropCandidate Remove="@(_CsharpcAggregateDropCandidate)" />
-      <_CsharpcAggregateDropCandidate Include="@(ResolvedFileToPublish)"
-                                      Condition="'$(_AggregateExecutable)' == 'true' and '%(ResolvedFileToPublish.RelativePath)' != ''">
-        <_LowerRel>;$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').ToLowerInvariant());</_LowerRel>
-      </_CsharpcAggregateDropCandidate>
+    </ItemGroup>
+    <CsharpcExcludeLowerRel Condition="'$(_AggregateExecutable)' == 'true' and '@(ResolvedFileToPublish)' != ''"
+                            Items="@(ResolvedFileToPublish)"
+                            ExcludeRelPaths="@(_CsharpcAggregateShimRelPathItem)">
+      <Output TaskParameter="Matches" ItemName="_CsharpcAggregateDropCandidate" />
+    </CsharpcExcludeLowerRel>
+    <ItemGroup>
       <ResolvedFileToPublish Remove="@(_CsharpcAggregateDropCandidate)"
-                             Condition="'$(_AggregateExecutable)' == 'true' and '@(_CsharpcAggregateDropCandidate)' != '' and $(_CsharpcAggregateShimRelPaths.Contains('%(_CsharpcAggregateDropCandidate._LowerRel)'))" />
+                             Condition="'$(_AggregateExecutable)' == 'true' and '@(_CsharpcAggregateDropCandidate)' != ''" />
 
       <ResolvedFileToPublish Include="$(NativeBinary)"
                              Condition="'$(NativeBinary)' != '' and Exists('$(NativeBinary)')">

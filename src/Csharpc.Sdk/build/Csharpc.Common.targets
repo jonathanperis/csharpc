@@ -1,0 +1,310 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!--
+    Shared MSBuild tasks, quoting properties, and validation helpers imported by
+    Csharpc.Sdk.targets, Csharpc.PublishAot.Implementation.targets, and Csharpc.NativeAot.targets.
+  -->
+  <PropertyGroup>
+    <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == '' and '$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</CsharpcDotnetHost>
+    <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == ''">dotnet</CsharpcDotnetHost>
+    <_CsharpcSq>'</_CsharpcSq>
+    <_CsharpcDq>"</_CsharpcDq>
+    <_CsharpcUnixQuotes>false</_CsharpcUnixQuotes>
+    <_CsharpcUnixQuotes Condition="!$([MSBuild]::IsOSPlatform('Windows'))">true</_CsharpcUnixQuotes>
+  </PropertyGroup>
+
+  <UsingTask TaskName="CsharpcWriteArgsRsp" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <FilePath ParameterType="System.String" Required="true" />
+      <RawArgs ParameterType="System.String" />
+      <UnixQuotes ParameterType="System.Boolean" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var s = RawArgs ?? "";
+var tokens = new List<string>();
+int i = 0;
+while (i < s.Length)
+{
+    while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
+    if (i >= s.Length) break;
+    var sb = new StringBuilder();
+    bool inDq = false, inSq = false;
+    while (i < s.Length)
+    {
+        char c = s[i];
+        if (!inDq && !inSq && char.IsWhiteSpace(c)) break;
+        if (UnixQuotes)
+        {
+            if (inSq)
+            {
+                if (c == '\'') inSq = false;
+                else sb.Append(c);
+                i++;
+                continue;
+            }
+            if (inDq)
+            {
+                if (c == '\\' && i + 1 < s.Length && (s[i + 1] == '"' || s[i + 1] == '\\'))
+                {
+                    sb.Append(s[i + 1]);
+                    i += 2;
+                }
+                else if (c == '"')
+                {
+                    inDq = false;
+                    i++;
+                }
+                else
+                {
+                    sb.Append(c);
+                    i++;
+                }
+                continue;
+            }
+            if (c == '\\' && i + 1 < s.Length) { sb.Append(s[i + 1]); i += 2; continue; }
+            if (c == '\'') { inSq = true; i++; continue; }
+            if (c == '"') { inDq = true; i++; continue; }
+            sb.Append(c);
+            i++;
+        }
+        else
+        {
+            if (c == '\\')
+            {
+                int bs = 0;
+                while (i + bs < s.Length && s[i + bs] == '\\') bs++;
+                if (i + bs < s.Length && s[i + bs] == '"')
+                {
+                    sb.Append('\\', bs / 2);
+                    if (bs % 2 == 1) sb.Append('"');
+                    else inDq = !inDq;
+                    i += bs + 1;
+                }
+                else
+                {
+                    sb.Append('\\', bs);
+                    i += bs;
+                }
+                continue;
+            }
+            if (c == '"') { inDq = !inDq; i++; continue; }
+            sb.Append(c);
+            i++;
+        }
+    }
+    tokens.Add(sb.ToString());
+}
+var lines = new List<string>(tokens.Count);
+foreach (var tok in tokens)
+{
+    bool needsQuote = tok.Length == 0 || tok[0] == '#';
+    if (!needsQuote)
+    {
+        foreach (var ch in tok)
+            if (char.IsWhiteSpace(ch) || ch == '"') { needsQuote = true; break; }
+    }
+    if (!needsQuote) { lines.Add(tok); continue; }
+    var q = new StringBuilder(tok.Length + 4).Append('"');
+    for (int j = 0; j < tok.Length; )
+    {
+        if (tok[j] == '\\')
+        {
+            int bs = 0;
+            while (j + bs < tok.Length && tok[j + bs] == '\\') bs++;
+            if (j + bs == tok.Length) q.Append('\\', bs * 2);
+            else if (tok[j + bs] == '"') { q.Append('\\', bs * 2 + 1).Append('"'); j++; }
+            else q.Append('\\', bs);
+            j += bs;
+        }
+        else if (tok[j] == '"') { q.Append("\\\""); j++; }
+        else { q.Append(tok[j]); j++; }
+    }
+    lines.Add(q.Append('"').ToString());
+}
+var dir = Path.GetDirectoryName(Path.GetFullPath(FilePath));
+if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+var content = lines.Count == 0 ? "" : string.Join(Environment.NewLine, lines) + Environment.NewLine;
+if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != content)
+    File.WriteAllText(FilePath, content, new UTF8Encoding(false));
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <UsingTask TaskName="CsharpcExcludeByPrefix" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Items ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Prefixes ParameterType="System.String[]" />
+      <Filtered ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="Microsoft.Build.Framework" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var prefixes = new List<string>();
+if (Prefixes != null)
+    foreach (var p in Prefixes)
+        if (!string.IsNullOrEmpty(p)) prefixes.Add(p);
+var kept = new List<ITaskItem>(Items.Length);
+foreach (var item in Items)
+{
+    var full = item.GetMetadata("FullPath");
+    bool drop = false;
+    foreach (var prefix in prefixes)
+    {
+        if (full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            drop = true;
+            break;
+        }
+    }
+    if (!drop) kept.Add(item);
+}
+Filtered = kept.ToArray();
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <UsingTask TaskName="CsharpcExtractPrefixed" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Items ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Prefix ParameterType="System.String" Required="true" />
+      <Values ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="Microsoft.Build.Framework" />
+      <Using Namespace="Microsoft.Build.Utilities" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var list = new List<ITaskItem>();
+foreach (var item in Items)
+{
+    var id = item.ItemSpec ?? "";
+    if (id.StartsWith(Prefix, StringComparison.Ordinal))
+        list.Add(new TaskItem(id.Substring(Prefix.Length)));
+}
+Values = list.ToArray();
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <UsingTask TaskName="CsharpcAggregateNames" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Items ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Updated ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Using Namespace="Microsoft.Build.Framework" />
+      <Using Namespace="Microsoft.Build.Utilities" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var result = new ITaskItem[Items.Length];
+using (var sha = SHA256.Create())
+{
+    for (int i = 0; i < Items.Length; i++)
+    {
+        var copy = new TaskItem(Items[i]);
+        var filename = copy.GetMetadata("Filename") ?? "";
+        var sanitized = "__AggregateExeShim_" + Regex.Replace(filename, "[^A-Za-z0-9_]", "_");
+        var hashBytes = sha.ComputeHash(Encoding.UTF8.GetBytes(filename));
+        var hash = BitConverter.ToString(hashBytes).Replace("-", "");
+        copy.SetMetadata("AssemblyName", filename);
+        copy.SetMetadata("SanitizedAssemblyName", sanitized);
+        copy.SetMetadata("AssemblyNameHash", hash);
+        result[i] = copy;
+    }
+}
+Updated = result;
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <UsingTask TaskName="CsharpcWriteAggregateShimRsp" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Items ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <CommonArgs ParameterType="System.String[]" />
+      <LibArgs ParameterType="System.String[]" />
+      <ReplaceBackslashes ParameterType="System.Boolean" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var utf8NoBom = new UTF8Encoding(false);
+foreach (var item in Items)
+{
+    var rspPath = item.GetMetadata("ShimCompileLinkRspFile");
+    var src = item.GetMetadata("ShimSource") ?? "";
+    var bin = item.GetMetadata("ShimBinary") ?? "";
+    if (ReplaceBackslashes)
+    {
+        src = src.Replace('\\', '/');
+        bin = bin.Replace('\\', '/');
+    }
+    var lines = new List<string>();
+    if (CommonArgs != null) lines.AddRange(CommonArgs);
+    lines.Add("\"" + src + "\"");
+    if (LibArgs != null) lines.AddRange(LibArgs);
+    lines.Add("-o");
+    lines.Add("\"" + bin + "\"");
+    var dir = Path.GetDirectoryName(Path.GetFullPath(rspPath));
+    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+    var content = string.Join(Environment.NewLine, lines) + Environment.NewLine;
+    if (!File.Exists(rspPath) || File.ReadAllText(rspPath, Encoding.UTF8) != content)
+        File.WriteAllText(rspPath, content, utf8NoBom);
+}
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <UsingTask TaskName="CsharpcExcludeLowerRel" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Items ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <ExcludeRelPaths ParameterType="System.String[]" />
+      <Matches ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="Microsoft.Build.Framework" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+if (ExcludeRelPaths != null)
+    foreach (var p in ExcludeRelPaths)
+        if (!string.IsNullOrEmpty(p)) set.Add(p);
+var matched = new List<ITaskItem>();
+foreach (var item in Items)
+{
+    var rel = item.GetMetadata("RelativePath");
+    if (!string.IsNullOrEmpty(rel) && set.Contains(rel))
+        matched.Add(item);
+}
+Matches = matched.ToArray();
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="_CsharpcValidateNet11Sdk">
+    <PropertyGroup Condition="'$(NETCoreSdkVersion)' != ''">
+      <_CsharpcSdkVersionBase>$(NETCoreSdkVersion.Split('-')[0].Split('+')[0])</_CsharpcSdkVersionBase>
+    </PropertyGroup>
+    <Error Condition="'$(CsharpcSkipSdkVersionCheck)' != 'true' and '$(NETCoreSdkVersion)' != '' and ($([MSBuild]::VersionLessThan('$(_CsharpcSdkVersionBase)', '11.0.0')) or $(NETCoreSdkVersion.StartsWith('11.0.0-')) or $(NETCoreSdkVersion.StartsWith('11.0.100-')))"
+           Text="Csharpc.Sdk requires .NET 11 GA SDK (11.0.100 or newer; found '$(NETCoreSdkVersion)'). Install .NET 11 GA, set CsharpcSkipSdkVersionCheck=true to override, or use the standalone NativeAOT csharpc release (https://github.com/jonathanperis/csharpc#quick-install)." />
+    <Error Condition="!Exists('$(CsharpcCompilerPath)')"
+           Text="csharpc compiler not found at '$(CsharpcCompilerPath)'. Set CsharpcCompilerPath." />
+  </Target>
+
+  <PropertyGroup>
+    <_CsharpcCommonTargetsImported>true</_CsharpcCommonTargetsImported>
+  </PropertyGroup>
+</Project>
