@@ -1463,8 +1463,8 @@ extern bool csrt_runtime_hosted;  // csrt.c: NativeLib / --splitinit (docs/04-ru
 static bool parse_env_mb(const char* name, size_t* out_bytes) {
     const char* env = getenv(name);
     if (!env) return false;
-    while (*env == ' ' || *env == '\t') env++;
-    if (!*env || *env == '-') return false;
+    while (*env == ' ' || *env == '\t' || *env == '\n' || *env == '\v' || *env == '\f' || *env == '\r') env++;
+    if (*env < '0' || *env > '9') return false;
     errno = 0;
     char* end = NULL;
     unsigned long long mb = strtoull(env, &end, 10);

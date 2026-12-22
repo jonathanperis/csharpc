@@ -176,7 +176,7 @@ static int GetNumericPattern(const UNumberFormat* pNumberFormat,
     int32_t rawLen = unum_toPattern(pNumberFormat, false, NULL, 0, &ignore);
     if (rawLen < 0 || rawLen == INT32_MAX)
     {
-        return U_INTERNAL_PROGRAM_ERROR;
+        return INVALID_FORMAT;
     }
     int32_t icuPatternLength = rawLen + 1;
 
