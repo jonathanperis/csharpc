@@ -1,6 +1,6 @@
 # Architecture
 
-**At a Glance:** `Compiler.Run` (`src/Csharpc/Driver/Compiler.cs`) compiles C# source or .NET IL through a ReadyToRun pipeline parallelized via `-j N` (`CSHARPC_THREADS`, deterministic output; [ADR 0014](adr/0014-compile-time.md); `-v` prints timings/RSS).
+`Compiler.Run` (`src/Csharpc/Driver/Compiler.cs`) compiles C# source files or .NET IL assemblies into native executables or WebAssembly modules. The compiler uses a ReadyToRun-style pipeline parallelized with `-j N` (or `CSHARPC_THREADS`) while keeping output deterministic ([ADR 0014](adr/0014-compile-time.md)). Pass `-v` to print per-phase timings and peak RSS.
 
 ```text
 *.cs / *.dll + global usings
@@ -22,12 +22,19 @@
 
 ### 1. Front-end: Roslyn (`src/Csharpc/Frontend/RoslynFrontend.cs`)
 
-- **Parsing:** Parallel parse (`LanguageVersion.Preview`) defining `CSHARPC`, `-D`, and `net11.0` symbols (`AddImplicitDefineConstants` for `.csproj`); injects `<global-usings>.g.cs` (`--no-implicit-usings` opts out). Compiles as `OutputKind.ConsoleApplication`, nullable enabled, unsafe allowed (`-W` prints warnings).
-- **Resolution:** Binds `Microsoft.NETCore.App.Ref` (`TRUSTED_PLATFORM_ASSEMBLIES` fallback): `Intrinsics.cs` -> corelib (`~/.cache/csharpc/corelib-<key>.dll`, [ADR 0015](adr/0015-corelib-il.md); `--corelib source`) -> Framework IL (`CsharpcUpstream.dll` + `FrameworkIl`, [ADR 0023](adr/0023-framework-il-first.md)). `-r` / `<Reference>` / `PackageReference` enter the IL front-end.
+Roslyn handles parsing, binding, and symbol resolution before lowering begins.
+
+- **Parsing:** Source files are parsed in parallel with `LanguageVersion.Preview`. The compiler defines `CSHARPC`, any user `-D` symbols, and `net11.0` symbols (using `AddImplicitDefineConstants` for `.csproj` inputs). It also injects `<global-usings>.g.cs` unless `--no-implicit-usings` is passed. Compilations use `OutputKind.ConsoleApplication` with nullable analysis enabled and unsafe code allowed; `-W` prints Roslyn warnings.
+- **Resolution:** References bind against `Microsoft.NETCore.App.Ref`, falling back to `TRUSTED_PLATFORM_ASSEMBLIES`. Member implementations resolve in order:
+  1. `Intrinsics.cs`
+  2. The precompiled corelib at `~/.cache/csharpc/corelib-<key>.dll` ([ADR 0015](adr/0015-corelib-il.md)), or source with `--corelib source`
+  3. Framework IL (`CsharpcUpstream.dll` and `FrameworkIl`; see [ADR 0023](adr/0023-framework-il-first.md))
+
+  Assemblies passed via `-r`, `<Reference>`, or `PackageReference` enter through the IL front-end.
 
 ### 1b. IL front-end (`src/Csharpc/Frontend/Il/`, `CodeGen/FunctionCodeGen.Il*.cs`)
 
-Imports DLLs with `MetadataImportOptions.All` (including private fields), giving source and IL one layout, MT, and ABI ([ADR 0010](adr/0010-il-frontend.md)):
+DLLs are imported with `MetadataImportOptions.All`, including private fields. Because source and IL share the same Roslyn symbol model, both paths produce identical object layouts, method tables, and ABIs ([ADR 0010](adr/0010-il-frontend.md)).
 
 ```text
 IL assembly
@@ -37,46 +44,73 @@ IL assembly
                                                 +-- calls/new -> IOp
 ```
 
-`IlAssemblySet`/`IlAssembly` decode PE/ReadyToRun tokens in the generic definition's context for `TypeSubstitution`. `FunctionCodeGen.EmitIl` splits blocks at branch/EH boundaries, spills `IlEntry` slots across edges, emits arithmetic/branches/EH directly, and routes calls/allocations/fields/arrays via synthetic `IOperation` nodes (`IlOperations.cs`). Unreachable uncompilable IL emits aborting stubs (`CSLLVM0007`; errors if CHA-reachable). `--dump-il` dumps IL.
+`IlAssemblySet` and `IlAssembly` decode PE and ReadyToRun metadata tokens in the generic definition's context so `TypeSubstitution` works uniformly. `FunctionCodeGen.EmitIl` splits basic blocks at branch and exception-handling boundaries and spills `IlEntry` stack slots across block edges. It emits arithmetic, branches, and exception handling directly to LLVM IR, and routes calls, allocations, field accesses, and array operations through synthetic `IOperation` nodes (`IlOperations.cs`).
+
+Uncompilable IL that is unreachable emits an aborting stub with warning `CSLLVM0007`. If class-hierarchy analysis (CHA) finds that stub reachable, compilation fails with an error. Pass `--dump-il` to inspect decoded IL blocks.
 
 ### 2 & 3. Lowering (`src/Csharpc/CodeGen/`)
 
-- `ModuleCodeGen.Generate()` (`ModuleCodeGen.cs`, `CSHARPC_TRACE=1`): resolves entry point (`CSLLVM0003`), lazily builds layouts/vtables/MTs (`TypeMapper.cs`, `VTables.cs`, `MtNames.cs`; `__Canon` ref generics per [ADR 0026](adr/0026-shared-generics.md), monomorphized value generics), lowers reachable methods and queued local functions (prefetch in `Cfgs.cs`), and emits `__csharpc_static_init` ([03-lowering.md](03-lowering.md#static-initialization)) plus `main` or hosting exports.
-- `FunctionCodeGen` lowers bodies ([03-lowering.md](03-lowering.md)): `FunctionCodeGen.cs` (CFG, captures, EH, checks), `Expressions.cs` (ops, conversions, lvalues), `Calls.cs` (dispatch, arrays, strings, patterns), `Intrinsics.cs` (LLVM/`libm`/`csrt`).
+Lowering splits cleanly between module-level layout and per-method IR generation:
+
+- **`ModuleCodeGen.Generate()` (`ModuleCodeGen.cs`):** Resolves the entry point (`CSLLVM0003` if missing) and lazily constructs object layouts, vtables, and method tables (`TypeMapper.cs`, `VTables.cs`, `MtNames.cs`). Reference-type generics share `__Canon` bodies ([ADR 0026](adr/0026-shared-generics.md)), while value-type generics are monomorphized. It lowers reachable methods and queued local functions (prefetching CFGs in `Cfgs.cs`), then emits `__csharpc_static_init` ([03-lowering.md](03-lowering.md#static-initialization)) plus either `main` or native hosting exports. Set `CSHARPC_TRACE=1` to trace each lowered symbol.
+- **`FunctionCodeGen` ([03-lowering.md](03-lowering.md)):** Split into focused partials:
+  - `FunctionCodeGen.cs`: CFG lowering, flow captures, exception handling, and runtime checks.
+  - `Expressions.cs`: operators, conversions, and lvalues.
+  - `Calls.cs`: dispatch, arrays, strings, and patterns.
+  - `Intrinsics.cs`: direct mappings to LLVM intrinsics, `libm`, and `csrt`.
 
 ### 4. LLVM (`src/Csharpc/Llvm/`, `Driver/`, `Wasm/`)
 
-- **Verify & opt:** `LlvmModule.Verify` writes `<output>.invalid.ll` (exit `70`) on invalid IR. `RunPasses("default<O{n}>")` optimizes (`-O0` runs mandatory `CoroSplit` only). `TargetMachine` (`Llvm.cs`) emits PIC `.o`, asm, `--emit llvm-ir`, or `--emit llvm-bc`.
-- **Parallel opt & codegen:** Large `-O1+` non-`-g`/non-wasm executables run devirtualization/`globaldce`/escape analysis, partition into up to 12 units (`ImportInstructions = 40`, `ImportDepth = 2`), and run tiered Hot/Cold optimization (`CSHARPC_OPT_TIERED=0` disables; `Driver/ParallelOptimize.cs`). Smaller/`-O0` coroutine modules use `ParallelCodegen.cs` (up to 8 units).
-- **wasm32 (`src/Csharpc/Wasm`):** `ExceptionLowering` converts `invoke`/`landingpad` to `csrt_pending_exception` checks pre-opt; `RootSpilling` spills live managed refs post-opt ([ADR 0011](adr/0011-wasm32.md)).
+- **Verification and optimization:** `LlvmModule.Verify` validates the generated IR. On failure, it writes `<output>.invalid.ll` and exits with code `70`. Valid modules run `RunPasses("default<O{n}>")`; `-O0` skips optimization and runs only mandatory `CoroSplit`. `TargetMachine` (`Llvm.cs`) emits PIC object files, assembly, `--emit llvm-ir`, or `--emit llvm-bc`.
+- **Parallel optimization and codegen:** Large `-O1+` builds that are neither `-g` nor WebAssembly run devirtualization, `globaldce`, and escape analysis first. `Driver/ParallelOptimize.cs` then partitions the module into up to 12 units (`ImportInstructions = 40`, `ImportDepth = 2`) and runs tiered Hot/Cold optimization (disable with `CSHARPC_OPT_TIERED=0`). Smaller modules, `-O0` builds, and coroutine modules use `ParallelCodegen.cs` across up to 8 units.
+- **WebAssembly (`src/Csharpc/Wasm`):** `ExceptionLowering` rewrites `invoke`/`landingpad` into `csrt_pending_exception` checks before optimization. `RootSpilling` spills live managed references after optimization ([ADR 0011](adr/0011-wasm32.md)).
 
 ### 5. Link (`src/Csharpc/Driver/Toolchain.cs`)
 
-Runs `clang --target=<triple> prog.o <runtime> -lm -o out`; defines `CSHARPC_TARGET_{LINUX,ANDROID,MACOS,WINDOWS,WASI}` ([16-interop-io.md](16-interop-io.md)) and caches bitcode runtime `${XDG_CACHE_HOME:-~/.cache}/csharpc/csrt-<hash>.bc` keyed on sources, flags, and `CC --version` (`--no-runtime-lto` or clang LLVM major > `libLLVM` falls back to `.o`; `windows-shims/msvc_compat.c` builds on demand).
+The driver invokes `clang --target=<triple> prog.o <runtime> -lm -o out` and defines one target macro for the corelib: `CSHARPC_TARGET_LINUX`, `CSHARPC_TARGET_ANDROID`, `CSHARPC_TARGET_MACOS`, `CSHARPC_TARGET_WINDOWS`, or `CSHARPC_TARGET_WASI` ([16-interop-io.md](16-interop-io.md)).
+
+The C runtime is cached as LLVM bitcode at `${XDG_CACHE_HOME:-~/.cache}/csharpc/csrt-<hash>.bc`, keyed on runtime sources, compiler flags, and `CC --version`. If `--no-runtime-lto` is set, or if `clang`'s LLVM major version is newer than `libLLVM`, the driver falls back to linking precompiled `.o` files. On Windows, `windows-shims/msvc_compat.c` is compiled on demand when native shims are linked.
 
 | Target | Triple | Linker & Platform Notes |
 |---|---|---|
-| **Linux** | host / `*-linux-gnu` | `lld`, `--gc-sections --icf=safe`, RELR, `-s`, RELRO/BIND_NOW/noexecstack/4 KiB separate-code ([17-security.md](17-security.md)); `--static` -> `-static-pie` |
-| **Android** | `aarch64-linux-android<api>`, `x86_64-linux-android<api>` | Auto-detects NDK (`$ANDROID_NDK_HOME` / `$ANDROID_HOME/ndk` / `$CSHARPC_CC`, default API 28); bionic `arc4random_buf`, `TARGET_ANDROID` ICU shim, 16 KiB `max-page-size` (AArch64), `.o` fallback when NDK clang > `libLLVM` |
-| **macOS** | `arm64-apple-macosx<ver>` | `-isysroot` (`$SDKROOT`/`xcrun`), Apple `ld` (`CSHARPC_LD=lld`), `-dead_strip -S -x`, `-U _name` weak P/Invokes, `dsymutil` on `-g`; `--static`/x64 rejected |
-| **Windows** | `x86_64-w64-windows-gnu` | LLVM-MinGW (`lld`, `compiler-rt`, `libunwind`, SEH `.pdata`/`.xdata`), kernel32 + UCRT (`win32.c`, `__USE_MINGW_ANSI_STDIO=0`); `-msvc` rejected |
-| **WASI** | `wasm32-wasip1` | `$WASI_SDK_PATH` + `wasm-ld` (`--gc-sections --stack-first` 8 MiB `--strip-all`), exports `__main_argc_argv`, always `csrt.bc`; `--framework-native-path` shims |
+| **Linux** | host or `*-linux-gnu` | Uses `lld` with `--gc-sections --icf=safe`, RELR, `-s`, RELRO, `BIND_NOW`, noexecstack, and 4 KiB separate-code ([17-security.md](17-security.md)). `--static` emits `-static-pie`. |
+| **Android** | `aarch64-linux-android<api>`, `x86_64-linux-android<api>` | Auto-detects the NDK via `$ANDROID_NDK_HOME`, `$ANDROID_HOME/ndk`, or `$CSHARPC_CC` (default API 28). Uses Bionic `arc4random_buf`, the `TARGET_ANDROID` ICU shim, and 16 KiB `max-page-size` on AArch64. Falls back to `.o` runtime linking when NDK clang is newer than `libLLVM`. |
+| **macOS** | `arm64-apple-macosx<ver>` | Sets `-isysroot` from `$SDKROOT` or `xcrun`. Links with Apple `ld` (`CSHARPC_LD=lld` overrides) using `-dead_strip -S -x` and `-U _name` for weak P/Invokes. Runs `dsymutil` under `-g`. Rejects `--static` and x64. |
+| **Windows** | `x86_64-w64-windows-gnu` | Uses LLVM-MinGW (`lld`, `compiler-rt`, `libunwind`, SEH `.pdata`/`.xdata`) with `kernel32` and UCRT (`win32.c`, `__USE_MINGW_ANSI_STDIO=0`). Rejects `-msvc` triples. |
+| **WASI** | `wasm32-wasip1` | Uses `$WASI_SDK_PATH` and `wasm-ld` with `--gc-sections --stack-first` (8 MiB stack) and `--strip-all`. Exports `__main_argc_argv` and always links `csrt.bc`. `--framework-native-path` adds static native shims. |
 
 ## Roslyn CFG, flow captures, and LLVM conventions
 
-`ControlFlowGraph.Create` lowers loops, short-circuits, `?:`/`??`/`?.`, `switch`, `goto`, patterns, and initializers into `BasicBlock` nodes (`--dump-cfg`; [ADR 0003](adr/0003-roslyn-cfg-as-mir.md)). `FunctionCodeGen.LowerCfg` queues local functions, lowers initializers as prologues, maps EH regions, creates `bb<ordinal>` blocks, and emits terminators.
+`ControlFlowGraph.Create` lowers loops, short-circuit logic, `?:`, `??`, `?.`, `switch`, `goto`, patterns, and initializers into `BasicBlock` nodes ([ADR 0003](adr/0003-roslyn-cfg-as-mir.md)). Pass `--dump-cfg` to print the CFG for each method.
+
+`FunctionCodeGen.LowerCfg` walks the CFG by queueing local functions, lowering initializers as prologues, mapping exception-handling regions, creating `bb<ordinal>` blocks, and emitting terminators.
 
 ### Flow captures and lvalue captures
 
-Cross-block intermediates spill to `IFlowCaptureOperation` entry-block `alloca` slots. Because Roslyn evaluates LHS before RHS (e.g., capturing `n` before a branch), value snapshots lose writes; `FindLvalueCaptures` stores an **address** (`AddressOf`) for captures targeted by assignments, compound ops, `++`/`--`, or `ref`/`out`.
+Values that live across CFG blocks spill to `IFlowCaptureOperation` slots allocated in the entry block. Because Roslyn evaluates the left-hand side of an operation before the right-hand side (for example, capturing a variable `n` before a branch), a plain value snapshot would lose later writes.
 
-- **Conventions & bindings (`src/Csharpc/Llvm/`):** Closed-world symbols use `internal` linkage ([ADR 0006](adr/0006-closed-world-compilation.md)); non-throwing runtime calls get `nounwind` (`csrt_throw*`: `noreturn cold`); declarations emit lazily (`ModuleCodeGen.Runtime`). `Native.cs` wraps LLVM C API (`[LibraryImport]`, `$CSHARPC_LIBLLVM` -> LLVM 18/19/20; [ADR 0002](adr/0002-llvm-c-api-via-libraryimport.md)), via `Llvm.cs`/`IrBuilder.cs`. Debug crashes with `gdb` + `CSHARPC_TRACE=1`.
+`FindLvalueCaptures` solves this by storing an **address** (`AddressOf`) instead of a value whenever a capture is targeted by an assignment, a compound operator, `++`/`--`, or a `ref`/`out` argument.
+
+### LLVM conventions and bindings
+
+Closed-world symbols use `internal` linkage ([ADR 0006](adr/0006-closed-world-compilation.md)). Non-throwing runtime declarations carry `nounwind`, while `csrt_throw*` helpers are marked `noreturn cold`. Runtime declarations are emitted lazily through `ModuleCodeGen.Runtime`.
+
+`src/Csharpc/Llvm/Native.cs` binds directly to the LLVM C API via `[LibraryImport]` ([ADR 0002](adr/0002-llvm-c-api-via-libraryimport.md)), honoring `$CSHARPC_LIBLLVM` for LLVM 18 or 19. Higher-level wrappers live in `Llvm.cs` and `IrBuilder.cs`. Because system `libLLVM` builds ship without assertions, debug crashes inside LLVM with `gdb` and `CSHARPC_TRACE=1`.
 
 ## Diagnostics
 
 | Id | Meaning |
 |---|---|
-| `CSxxxx` / `CSLLVM0001`–`0005` | Roslyn errors / unsupported construct (`0001`), missing BCL member (`0002`), missing entry (`0003`), internal error (`0004`), invalid P/Invoke (`0005`) |
-| `CSLLVM0006`–`0008` (warn) | Missing corelib `StackTrace` frames / IL `tail.` (`0006`; [ADR 0012](adr/0012-stack-traces.md)), unreachable IL stub (`0007`), framework boundary stub (`0008`) |
-| `CSLLVM0010` / `0011` | `--allow-unsupported` error/stub (`0010`; [13-debugging.md](13-debugging.md#porting-a-large-app---allow-unsupported)); invalid `[UnmanagedCallersOnly]` export (`0011`; [04-runtime.md](04-runtime.md#native-hosting)) |
-| `CSLLVM9999` / exit `70` | Internal compiler error / LLVM IR verification failure (`<output>.invalid.ll`) |
+| `CSxxxx` | Standard Roslyn compiler errors. |
+| `CSLLVM0001` | Unsupported C# construct or shape. |
+| `CSLLVM0002` | Missing BCL member implementation across intrinsics, corelib, and Framework IL. |
+| `CSLLVM0003` | Missing entry point. |
+| `CSLLVM0004` | Internal lowering error. |
+| `CSLLVM0005` | Invalid P/Invoke declaration. |
+| `CSLLVM0006` (warn) | Missing corelib `StackTrace` frames or unsupported IL `tail.` prefix ([ADR 0012](adr/0012-stack-traces.md)). |
+| `CSLLVM0007` (warn) | Unreachable uncompilable IL replaced with an aborting stub. |
+| `CSLLVM0008` (warn) | Framework boundary stub emitted. |
+| `CSLLVM0010` | Error or stub reported under `--allow-unsupported` ([13-debugging.md](13-debugging.md#porting-a-large-app---allow-unsupported)). |
+| `CSLLVM0011` | Invalid `[UnmanagedCallersOnly]` export ([04-runtime.md](04-runtime.md#native-hosting)). |
+| `CSLLVM9999` | Internal compiler error. |
+| Exit `70` | LLVM IR verification failure; invalid IR is saved to `<output>.invalid.ll`. |

@@ -1,24 +1,30 @@
-# Debugging Native C# (DWARF)
+# Debugging with GDB, LLDB & Editors
 
-`csharpc -g` emits DWARF 4 debug info for C# breakpoints, stack traces, and local inspection in `gdb`/`lldb` ([`DebugInfo.cs`](../src/Csharpc/CodeGen/DebugInfo.cs), [`DebugInfo.Il.cs`](../src/Csharpc/CodeGen/DebugInfo.Il.cs), [`tools/gdb/csharpc.py`](../tools/gdb/csharpc.py), [`tools/lldb/csharpc.py`](../tools/lldb/csharpc.py)).
+Passing `-g` to `csharpc` emits DWARF 4 debug info so you can set breakpoints on C# lines, walk managed stack traces, and inspect locals in `gdb`, `lldb`, or any DAP-compatible editor.
 
-## Quick Debug Workflow
+## Compile for debugging
 
-```sh
-csharpc -g -O0 app.cs -o app          # best stepping and local inspection (-g at -O2 keeps inlined frames)
-csharpc -O0 -g MyApp.csproj           # project builds (Csharpc.Sdk Debug uses -O0 -g)
+For the cleanest stepping and variable inspection, compile with `-g -O0`. You can also pass `-g` with `-O2`, which keeps inlined frames in the line table without altering generated machine code (`.text` stays byte-identical, with only `0–4 KiB` of metadata added).
+
+```bash
+csharpc -g -O0 app.cs -o app
+csharpc -g -O0 MyApp.csproj
 ```
 
-Load the pretty-printers for `string`, `T[]`, `Span<T>` / `ReadOnlySpan<T>`, `List<T>`, `Nullable<T>`, and `decimal` (`break app.cs:10`, `bt`, `info locals`, `print *shape`):
+`Csharpc.Sdk` automatically passes `-O0 -g` for `Debug` builds.
 
-```sh
+## Load the pretty-printers
+
+`csharpc` ships Python pretty-printers for `string`, `T[]`, `Span<T>`, `ReadOnlySpan<T>`, `List<T>`, `Nullable<T>`, and `decimal`. Once loaded, standard commands like `break app.cs:10`, `bt`, `info locals`, and `print *shape` display readable C# values.
+
+Load them for a single session:
+
+```bash
 gdb -ex "source /path/to/csharpc/tools/gdb/csharpc.py" ./app
 lldb -o "command script import /path/to/csharpc/tools/lldb/csharpc.py" ./app
 ```
 
-### Using Bundled Pretty-Printers
-
-Release archives and `dotnet tool install -g csharpc` ship both scripts next to `csharpc` (`<extract-dir>/tools/{gdb,lldb}/csharpc.py`, or under `dirname "$(readlink -f "$(command -v csharpc)")"`). Auto-load them from `~/.gdbinit` or `~/.lldbinit`:
+Release archives and `dotnet tool install -g csharpc` place both scripts right beside the compiler under `tools/gdb/csharpc.py` and `tools/lldb/csharpc.py`. You can locate them with `dirname "$(readlink -f "$(command -v csharpc)")"`, then auto-load them in your debugger config:
 
 ```sh
 # ~/.gdbinit
@@ -30,13 +36,15 @@ source /path/to/csharpc/tools/gdb/csharpc.py
 command script import /path/to/csharpc/tools/lldb/csharpc.py
 ```
 
-### Editor / DAP Setup (FOSS Debuggers)
+## Editor and DAP setup
 
-#### Neovim (`nvim-dap`)
+### Neovim (`nvim-dap`)
+
+You can use either GDB 14+'s native DAP interpreter or `codelldb`:
 
 ```lua
 local dap = require("dap")
-local csharpc_dir = "/path/to/csharpc" -- archive dir or `dirname $(readlink -f $(command -v csharpc))`
+local csharpc_dir = "/path/to/csharpc" -- extract dir or `dirname $(readlink -f $(command -v csharpc))`
 
 -- Option A: native GDB DAP (GDB 14+)
 dap.adapters.gdb = {
@@ -72,7 +80,7 @@ dap.configurations.cs = {
 }
 ```
 
-#### Zed (`.zed/debug.json`)
+### Zed (`.zed/debug.json`)
 
 ```json
 [
@@ -89,7 +97,7 @@ dap.configurations.cs = {
 ]
 ```
 
-#### VS Code (`CodeLLDB`, `.vscode/launch.json`)
+### VS Code (`CodeLLDB`, `.vscode/launch.json`)
 
 ```json
 {
@@ -109,32 +117,37 @@ dap.configurations.cs = {
 }
 ```
 
-## What Is Emitted
+## What DWARF 4 emits
 
-`-g` changes **only debug metadata**: `.text` at `-O2` stays byte-identical (`0–4 KiB` binary growth).
-
-| DWARF Element | Behavior |
+| Debug element | Behaviour |
 |---|---|
-| **Compile unit & Functions** | DWARF v4 with `DW_LANG_C_plus_plus` (`a->b` / `*p` syntax); `DISubprogram` per method (`Program.Fib`, `<lambda>`) without `DW_AT_linkage_name`; artificial subprogram on `main` preserves inlined lines |
-| **Line table & Variables** | Per-`IOperation` syntax start (`WithLocation`, keeps `inlinedAt` at `-O2`); `dbg.declare` on entry-block `alloca` slots + `dbg.value` on `this` (unnamed/`<...>` temps omitted) |
-| **Types** | Primitives, enums (named enumerators), `string`, `T[]`, `Span<T>`/`ReadOnlySpan<T>`, `Nullable<T>`, named `ValueTuple` (incl. `ValueTuple<T1>`), `decimal`, classes (incl. `List<T>`), structs, auto-property backing fields (`tests/debuginfo.sh`) |
-| **Closures & Statics** | Outer `__env` and captured locals via `dbg.declare`; incoming lambda `%env` and 1/2/4/8-byte captures via `DW_OP_plus_uconst` + `DW_OP_deref_size` + `DW_OP_stack_value`; non-`[ThreadStatic]` source static fields via `DIGlobalVariableExpression` |
+| **Compile unit & functions** | Emits DWARF v4 with `DW_LANG_C_plus_plus` (so expressions use C++ pointer syntax like `shape->Radius` or `*p`). Each method gets a `DISubprogram` (`Program.Fib`, `<lambda>`) without `DW_AT_linkage_name`, and `main` gets an artificial subprogram so inlined source lines are preserved. |
+| **Line table & locals** | Maps each `IOperation` to its syntax start location and keeps `inlinedAt` chains at `-O2`. Uses `dbg.declare` on entry-block `alloca` slots and `dbg.value` on `this`, omitting unnamed or `<...>` compiler temporaries. |
+| **Types** | Covers primitives, enums (with named enumerators), `string`, `T[]`, `Span<T>`, `ReadOnlySpan<T>`, `Nullable<T>`, named `ValueTuple` (including single-element `ValueTuple<T1>`), `decimal`, classes (including `List<T>`), structs, and auto-property backing fields. |
+| **Closures & statics** | Emits the outer `__env` and captured locals via `dbg.declare`. Incoming lambda `%env` pointers and 1/2/4/8-byte captures use `DW_OP_plus_uconst`, `DW_OP_deref_size`, and `DW_OP_stack_value`. Non-`[ThreadStatic]` source static fields emit `DIGlobalVariableExpression`. |
 
-### From the assembly's PDB
+### Debugging precompiled `.dll` assemblies (portable PDBs)
 
-`csharpc -g app.dll` and referenced `.dll` libraries read `DISubprogram` names, sequence points (`#line` included), parameter/`this` metadata, and local names from embedded or adjacent portable PDBs (`DebugInfo.Il.cs`). Assemblies without a PDB, precompiled corelib, framework assemblies, and Windows PDBs compile without debug info.
+When you run `csharpc -g app.dll`, `csharpc` reads `DISubprogram` names, sequence points (including `#line`), parameter and `this` metadata, and local variable names from embedded or adjacent **portable PDBs** for both `app.dll` and referenced `.dll` libraries. Assemblies without a PDB, the precompiled corelib, framework assemblies, and legacy Windows PDBs compile cleanly without debug info.
 
-- **Coroutines:** `-g` passes a 1-byte dummy promise to `llvm.coro.id` so LLVM 18 `CoroSplit` never dereferences a missing promise alloca.
-- **Limits:** Function-scoped locals only; lambda capture expressions cover 1/2/4/8-byte captures (larger structs appear via `*__env`); `[ThreadStatic]` fields and delegate targets are omitted; partial-class field initializers report constructor lines; expressions use C++ syntax (`shape->Radius`).
+### Known debug-info limits
 
-## Profiling & Throw Tracing
+- Local variables are function-scoped rather than block-scoped.
+- Direct lambda capture expressions cover 1-, 2-, 4-, and 8-byte captures; larger structs can still be inspected through `*__env`.
+- `[ThreadStatic]` fields and delegate targets are omitted.
+- Field initializers on partial classes may report constructor lines.
+- Async and iterator coroutines pass a 1-byte dummy promise to `llvm.coro.id` when `-g` is enabled so LLVM 18's `CoroSplit` never dereferences a missing promise slot.
+- Watch and print expressions use C++ syntax (for example `shape->Radius`).
 
-- **`--no-strip`:** Keeps `_CN...` and C symbol names in release builds for `perf record` / `perf report`.
-- **`CSRT_TRACE_THROWS=1` / `CSRT_GC_STATS=1`:** Prints every thrown exception (`ToString()` + stack offsets) or exit GC totals (`CSHARPC_RUNTIME_CFLAGS=-DCSRT_ALLOC_PROFILE` adds top 40 freed types; `PROFILE=1` in TechEmpower harness captures `perf` + alloc profiles).
+## Profiling and throw tracing
+
+- **Keep release symbols (`--no-strip`):** Preserves managed `_CN...` and C runtime symbol names in `-O2` binaries so `perf record` and `perf report` produce readable flame graphs.
+- **Trace thrown exceptions (`CSRT_TRACE_THROWS=1`):** Prints every thrown exception's `ToString()` output and return addresses as it happens.
+- **Inspect GC and allocations (`CSRT_GC_STATS=1`):** Prints collection counts, pause times, and peak heap usage on exit. Building the runtime with `CSHARPC_RUNTIME_CFLAGS=-DCSRT_ALLOC_PROFILE` adds a summary of the top 40 allocated/freed types. In the TechEmpower harness, `PROFILE=1` captures both `perf` data and allocation profiles.
 
 ## Porting a large app: `--allow-unsupported`
 
-`--allow-unsupported` (MSBuild: `-p:CsharpcAllowUnsupported=true`) turns method-body lowering failures into warnings and links `NotSupportedException`-throwing stubs so cold unimplemented paths do not block startup:
+When bringing a large existing codebase onto `csharpc`, one cold unimplemented code path should not stop you from running the rest of the app. Passing `--allow-unsupported` (or `-p:CsharpcAllowUnsupported=true` under MSBuild) turns method-body lowering failures into warnings and links stub methods that throw `NotSupportedException` if called:
 
 ```text
 $ csharpc App.csproj --allow-unsupported -o out/
@@ -142,5 +155,9 @@ Program.cs(11,9): warning CSLLVM0001: not supported by csharpc yet: ...
 csharpc: warning : 1 construct(s) not supported by csharpc yet were compiled as stubs (--allow-unsupported): the program may throw NotSupportedException at run time
 ```
 
-- Failing methods/lambdas throw `NotSupportedException` at entry (partially lowered functions repair to `CSLLVM0010` warnings); entry-point failures remain `CSLLVM0010` link errors.
-- Pair with `CSRT_TRACE_THROWS=1` to catch swallowed stubs; never implied by `PublishAot`/`PublishCsharpc`; type-layout, method-table, and `dynamic` errors remain hard errors alongside unreachable `CSLLVM0007`/`CSLLVM0008` stubs.
+A few things to keep in mind when using it:
+
+- Failing methods and lambdas throw `NotSupportedException` immediately on entry. Partially lowered functions are repaired and reported with `CSLLVM0010` warnings, while entry-point failures remain hard `CSLLVM0010` link errors.
+- Pair `--allow-unsupported` with `CSRT_TRACE_THROWS=1` at run time so swallowed exceptions do not hide which stub executed.
+- `PublishAot` and `PublishCsharpc` never turn `--allow-unsupported` on automatically — treat it purely as a porting aid.
+- Type-layout, method-table, and `dynamic` errors remain hard compile errors alongside unreachable `CSLLVM0007`/`CSLLVM0008` stubs.

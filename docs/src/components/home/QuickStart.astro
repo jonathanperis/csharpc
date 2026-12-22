@@ -1,167 +1,116 @@
 ---
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-const doc = (id: string) => `${base}/docs/${id}/`;
-
-type InstallLine =
-  | { kind: 'comment'; text: string }
-  | { kind: 'cmd'; prompt: string; text: string };
 
 type InstallTab = {
   id: string;
   label: string;
-  note: string;
-  lines: InstallLine[];
+  prompt: string;
+  commands: string[];
 };
 
 const tabs: InstallTab[] = [
   {
     id: 'linux',
     label: 'Linux',
-    note: 'Prebuilt NativeAOT bundle with bundled libLLVM 18. Requires clang (and lld when installed) on PATH.',
-    lines: [
-      { kind: 'comment', text: '# install host compiler and linker (Ubuntu 24.04)' },
-      { kind: 'cmd', prompt: '$', text: 'sudo apt install clang-18 lld-18' },
-      { kind: 'comment', text: '# verify SHA256SUMS and install to ~/.local/share/csharpc' },
-      { kind: 'cmd', prompt: '$', text: 'curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash' },
-      { kind: 'comment', text: '# compile and run a standalone ELF executable' },
-      { kind: 'cmd', prompt: '$', text: 'csharpc hello.cs -o hello && ./hello' },
+    prompt: '$',
+    commands: [
+      'sudo apt install clang-18 lld-18',
+      'curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash',
+      'csharpc hello.cs -o hello && ./hello',
     ],
   },
   {
     id: 'macos',
     label: 'macOS',
-    note: 'Apple Silicon (arm64). Uses Homebrew llvm@18 and Xcode Command Line Tools.',
-    lines: [
-      { kind: 'comment', text: '# install clang 18 via Homebrew' },
-      { kind: 'cmd', prompt: '$', text: 'brew install llvm@18 && export PATH="$(brew --prefix llvm@18)/bin:$PATH"' },
-      { kind: 'comment', text: '# download, verify checksum, and install csharpc' },
-      { kind: 'cmd', prompt: '$', text: 'curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash' },
-      { kind: 'cmd', prompt: '$', text: 'csharpc hello.cs -o hello && ./hello' },
+    prompt: '$',
+    commands: [
+      'brew install llvm@18 && export PATH="$(brew --prefix llvm@18)/bin:$PATH"',
+      'curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash',
+      'csharpc hello.cs -o hello && ./hello',
     ],
   },
   {
     id: 'windows',
     label: 'Windows',
-    note: 'Windows x64 PowerShell. Extracts to %LOCALAPPDATA%\\csharpc with bundled libLLVM-18.dll; requires LLVM-MinGW clang + lld on PATH.',
-    lines: [
-      { kind: 'comment', text: '# verify checksum, extract, and update user PATH' },
-      { kind: 'cmd', prompt: '>', text: 'irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | iex' },
-      { kind: 'comment', text: '# compile a native PE executable' },
-      { kind: 'cmd', prompt: '>', text: 'csharpc hello.cs -o hello.exe && .\\hello.exe' },
+    prompt: '>',
+    commands: [
+      'irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | iex',
+      'csharpc hello.cs -o hello.exe && .\\hello.exe',
     ],
   },
   {
-    id: 'wasi',
-    label: 'WASI',
-    note: 'Cross-compile to WebAssembly (WASI preview 1). Requires WASI SDK 24 (LLVM 18) and wasmtime.',
-    lines: [
-      { kind: 'comment', text: '# point to WASI SDK 24' },
-      { kind: 'cmd', prompt: '$', text: 'export WASI_SDK_PATH=/opt/wasi-sdk' },
-      { kind: 'comment', text: '# compile to .wasm and run under wasmtime' },
-      { kind: 'cmd', prompt: '$', text: 'csharpc app.cs --target wasm32-wasip1 -o app.wasm' },
-      { kind: 'cmd', prompt: '$', text: 'wasmtime app.wasm' },
-    ],
-  },
-  {
-    id: 'csproj',
-    label: 'Drop-in .csproj',
-    note: 'Compile an existing MSBuild project directly, wire Csharpc.Sdk into dotnet build/publish, or publish behind PublishAot=true (also via the zero-ILCompiler .NET 11 fork SDK in tools/dotnet-fork/).',
-    lines: [
-      { kind: 'comment', text: '# compile a .csproj directly through MSBuild evaluation' },
-      { kind: 'cmd', prompt: '$', text: 'csharpc App.csproj -c Release -o app' },
-      { kind: 'comment', text: '# or build and publish via MSBuild properties' },
-      { kind: 'cmd', prompt: '$', text: 'dotnet build -p:UseCsharpc=true' },
-      { kind: 'cmd', prompt: '$', text: 'dotnet publish -p:PublishCsharpc=true -c Release' },
-      { kind: 'cmd', prompt: '$', text: 'dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true' },
-    ],
-  },
-  {
-    id: 'source',
-    label: 'From Source',
-    note: 'Build the compiler from source with the .NET 11 SDK, LLVM 18 (libLLVM-18), and clang.',
-    lines: [
-      { kind: 'cmd', prompt: '$', text: 'dotnet build src/Csharpc -c Release' },
-      { kind: 'cmd', prompt: '$', text: 'dotnet src/Csharpc/bin/Release/net11.0/csharpc.dll hello.cs -o hello' },
-      { kind: 'cmd', prompt: '$', text: 'dotnet src/Csharpc/bin/Release/net11.0/csharpc.dll App.csproj -c Release -o app' },
+    id: 'dotnet',
+    label: '.NET Project',
+    prompt: '$',
+    commands: [
+      'csharpc App.csproj -c Release -o app',
+      'dotnet build -p:UseCsharpc=true',
+      'dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true',
     ],
   },
 ];
-
-const copyBlock = (t: InstallTab) =>
-  t.lines
-    .filter((l): l is Extract<InstallLine, { kind: 'cmd' }> => l.kind === 'cmd')
-    .map((l) => l.text)
-    .join('\n');
 ---
 
 <section class="section" id="install" aria-labelledby="install-title">
   <div class="section-head">
     <p class="section-eyebrow">Quick start</p>
-    <h2 class="section-title" id="install-title">Install csharpc and compile a binary</h2>
+    <h2 class="section-title" id="install-title">Install and compile your first binary</h2>
     <p class="section-sub">
-      Prebuilt NativeAOT release archives (or <code>dotnet tool install -g csharpc --prerelease</code>) work across
-      Linux, macOS, Windows, Android, and WASI. See the <a href={doc('08-drop-in')}>drop-in toolchain guide</a> for full
-      MSBuild, <code>PublishAot</code>, and NuGet options.
+      Prebuilt releases bundle <code>libLLVM 18</code>; install <code>clang</code> on your host to link native executables.
     </p>
   </div>
 
-  <div class="install-shell" data-tabs="install" aria-label="Installation and quick start commands">
-    <div class="install-tabs" role="tablist" aria-label="Target platform or workflow">
-      <div class="install-tab-list">
-        {tabs.map((t, idx) => (
-          <button
-            type="button"
-            role="tab"
-            id={`install-tab-${t.id}`}
-            class:list={['install-tab', { active: idx === 0 }]}
-            aria-selected={idx === 0 ? 'true' : 'false'}
-            aria-controls={`install-panel-${t.id}`}
-            tabindex={idx === 0 ? 0 : -1}
-            data-tab={t.id}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-      <button type="button" class="copy-btn js-only" data-copy-active aria-label="Copy all commands in active tab">
-        Copy all
-      </button>
-    </div>
-
-    <div class="install-body">
+  <div class="install-shell" data-tabs="install">
+    <div class="tab-strip" role="tablist" aria-label="Target platform or workflow">
       {tabs.map((t, idx) => (
-        <div
-          role="tabpanel"
-          id={`install-panel-${t.id}`}
-          aria-labelledby={`install-tab-${t.id}`}
-          class="install-panel"
-          data-panel={t.id}
-          data-cmd={copyBlock(t)}
-          hidden={idx !== 0}
+        <button
+          type="button"
+          role="tab"
+          id={`install-tab-${t.id}`}
+          class:list={['underline-tab', { active: idx === 0 }]}
+          aria-selected={idx === 0 ? 'true' : 'false'}
+          aria-controls={`install-panel-${t.id}`}
+          tabindex={idx === 0 ? 0 : -1}
+          data-tab={t.id}
         >
-          <p class="install-note">{t.note}</p>
-          <div class="install-cmds">
-            {t.lines.map((l) =>
-              l.kind === 'comment' ? (
-                <div class="install-comment">{l.text}</div>
-              ) : (
-                <div class="install-cmd-row">
-                  <span class="install-prompt" aria-hidden="true">{l.prompt}</span>
-                  <code>{l.text}</code>
-                  <button
-                    type="button"
-                    class="copy-btn js-only"
-                    data-copy-text={l.text}
-                    aria-label={`Copy command: ${l.text}`}
-                  >
-                    Copy
-                  </button>
-                </div>
-              ),
-            )}
-          </div>
-        </div>
+          {t.label}
+        </button>
       ))}
     </div>
+
+    {tabs.map((t, idx) => (
+      <div
+        role="tabpanel"
+        id={`install-panel-${t.id}`}
+        aria-labelledby={`install-tab-${t.id}`}
+        class="install-frame"
+        data-panel={t.id}
+        hidden={idx !== 0}
+      >
+        <div class="code-pane-head">
+          <span class="code-file-name">{t.label}</span>
+          <button
+            type="button"
+            class="copy-btn js-only"
+            data-copy-text={t.commands.join('\n')}
+            aria-label={`Copy ${t.label} commands`}
+          >
+            Copy
+          </button>
+        </div>
+        <div class="install-cmds">
+          {t.commands.map((cmd) => (
+            <div class="install-cmd-line">
+              <span class="install-prompt" aria-hidden="true">{t.prompt}</span>
+              <code>{cmd}</code>
+            </div>
+          ))}
+        </div>
+      </div>
+    ))}
   </div>
+
+  <p class="section-foot-link">
+    <a href={`${base}/docs/getting-started/`}>Docker, dotnet tool, Android, and WebAssembly (WASI) →</a>
+  </p>
 </section>

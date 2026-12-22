@@ -1,14 +1,16 @@
 # Security & Hardening
 
-csharpc preserves .NET memory-safety checks in LLVM IR, enables exploit mitigations by default ([`Hardening.cs`](../src/Csharpc/Driver/Hardening.cs), [`tools/checksec.sh`](../tools/checksec.sh)), and validates runtime safety with sanitizers and fuzzers ([`tools/fuzz/`](../tools/fuzz)).
+Security is the first priority in `csharpc`. Generated code preserves .NET's memory-safety checks in LLVM IR, binaries ship with exploit mitigations turned on by default, and the C runtime and managed corelib are tested continuously with sanitizers and fuzzers.
 
 ## Exploit mitigations (`--hardening`)
 
-| Level | Mitigations Enabled |
+Use `--hardening` to control binary-level exploit mitigations. The default level (`default`) is enforced in CI by `tests/size.sh`, which runs `tools/checksec.sh --check` on every build.
+
+| Level | What is enabled |
 |---|---|
-| `none` | Platform defaults (PIE, NX stack) |
-| **`default`** | Full RELRO + `BIND_NOW`, NX, separate code segment, `probe-stack` on generated code; `csrt` built with `-fstack-protector-strong`, `_FORTIFY_SOURCE=3`, `-fstack-clash-protection`, zeroed locals (`tests/size.sh` checks `tools/checksec.sh --check`) |
-| `max` | `default` + CET (`IBT` + `SHSTK` on x86-64) or BTI+PAC (AArch64), stack protector & register zeroing on generated code, Spectre v1 SLH |
+| `none` | Platform defaults only (PIE and an NX stack). |
+| **`default`** | Full RELRO with `BIND_NOW`, NX, a separate code segment, and `probe-stack` on generated code. The C runtime (`csrt`) builds with `-fstack-protector-strong`, `_FORTIFY_SOURCE=3`, `-fstack-clash-protection`, and zero-initialized locals. |
+| `max` | Everything in `default`, plus CET (`IBT` + `SHSTK` on x86-64) or BTI+PAC on AArch64, stack protectors and register zeroing on generated code, and Spectre v1 speculative load hardening (SLH). |
 
 `tools/checksec.sh` on the same hello world:
 
@@ -22,18 +24,28 @@ csharpc preserves .NET memory-safety checks in LLVM IR, enables exploit mitigati
 
 ### Cost
 
-`default` is within noise on `tools/hardening-bench.py` (`shapes` -4%, `sieve` -4%, `binarytrees` +2%); CET (`max`) adds **+8–16 %** on call-heavy benchmarks while Linux lacks user-space IBT enforcement ([ADR 0009](adr/0009-hardening-by-default.md)). On Linux AArch64, `default` separates code at `4 KiB` via `lld` `--symbol-ordering-file` (`<= 8 KiB` padding instead of `64 KiB` `-z separate-code`); macOS relies on Mach-O PIE/`__DATA_CONST`/guard pages; Windows MinGW links `--dynamicbase --high-entropy-va --nxcompat -lssp`.
+The `default` profile sits within measurement noise on `tools/hardening-bench.py` (`shapes` -4%, `sieve` -4%, `binarytrees` +2%). Turning on `--hardening max` adds roughly **8–16 %** on call-heavy benchmarks due to CET, even while Linux user-space IBT enforcement is not yet universally active ([ADR 0009](adr/0009-hardening-by-default.md)).
 
-## Memory safety of generated code
+Platform details:
 
-| Check | Guarantee (`tests/samples/170_*`–`174_*`) |
+- **Linux AArch64:** `default` separates code at `4 KiB` using `lld`'s `--symbol-ordering-file`, keeping padding at or below `8 KiB` instead of the `64 KiB` gap produced by `-z separate-code`.
+- **macOS:** Relies on Mach-O PIE, `__DATA_CONST`, and guard pages.
+- **Windows (MinGW):** Links with `--dynamicbase`, `--high-entropy-va`, `--nxcompat`, and `-lssp`.
+
+## Memory safety in generated code
+
+Every managed safety check is lowered explicitly into LLVM IR and verified by differential samples (`tests/samples/170_*` through `174_*`):
+
+| Check | Guarantee |
 |---|---|
-| **Bounds & Null** | Unsigned bounds checks on arrays, strings, `Span<T>`, `Index`/`Range`; explicit null tests (`NullReferenceException`, never relying on hardware faults) |
-| **Allocation & Math** | 64-bit string/array size checks (`OverflowException` / `OutOfMemoryException`); divide-by-zero & `MinValue / -1` checks before `sdiv`; saturating float-to-int |
+| **Bounds checks** | Unsigned bounds checks protect arrays, strings, `Span<T>`, `Index`, and `Range` accesses, throwing `IndexOutOfRangeException` on out-of-range reads or writes. |
+| **Null checks** | Dereferences emit explicit null tests that throw `NullReferenceException` rather than relying on hardware fault handlers. |
+| **Allocation sizes** | String and array allocations check sizes in 64-bit arithmetic and throw `OverflowException` or `OutOfMemoryException` before allocating. |
+| **Integer & float math** | Division and remainder check for divide-by-zero and `MinValue / -1` before emitting `sdiv`. Floating-point-to-integer conversions saturate cleanly. |
 
-## Sanitizers, Fuzzing & Supply Chain
+## Sanitizers, fuzzing, and supply chain
 
-- **ASan / UBSan (`--sanitize=address,undefined` / `CSHARPC_SANITIZE`):** Compiles `csrt` with sanitizers and disables ASan fake stacks so conservative GC scanning sees all stack slots.
-- **LibFuzzer (`tools/fuzz/run.sh`):** Exercises C UTF-8/UTF-16 decoding, ordinal strings, and `Enum.Parse` under ASan + UBSan (`tools/fuzz/fuzz_runtime.cpp`).
-- **Differential managed fuzzer (`tools/fuzz/corelib.sh`):** Diffs `CorelibFuzz.cs` formatting/parsing against `dotnet run` (caught UTF-8 OOB reads, integer `"R<n>"` formatting, and edge cases now covered in `tests/samples/`).
-- **Reproducibility & supply chain:** Identical inputs and options yield bit-identical binaries across working dirs (without `-g`; see [reproducible builds](05-testing.md#reproducible-builds)); Roslyn is the only compiler package dependency (`csrt` builds locally); CI actions are SHA-pinned with read-only tokens.
+- **AddressSanitizer & UndefinedBehaviorSanitizer (`--sanitize=address,undefined`):** Also available via `CSHARPC_SANITIZE`, this compiles `csrt` with LLVM sanitizers and disables ASan fake stacks so the conservative GC continues to see every real stack slot.
+- **LibFuzzer (`tools/fuzz/run.sh`):** Fuzzes the C runtime's UTF-8/UTF-16 decoding, ordinal string routines, and `Enum.Parse` under ASan and UBSan using `tools/fuzz/fuzz_runtime.cpp`.
+- **Differential corelib fuzzing (`tools/fuzz/corelib.sh`):** Diffs `CorelibFuzz.cs` formatting and parsing directly against `dotnet run`. It has caught UTF-8 out-of-bounds reads, integer `"R<n>"` formatting bugs, and edge cases that now live in `tests/samples/`.
+- **Reproducible builds & minimal dependencies:** Without `-g`, identical inputs and options produce bit-identical binaries across working directories — see [Reproducible builds](05-testing.md#reproducible-builds). Roslyn is the only external NuGet dependency of the compiler itself (`csrt` builds locally from C source), and GitHub Actions workflows use SHA-pinned actions with read-only tokens.

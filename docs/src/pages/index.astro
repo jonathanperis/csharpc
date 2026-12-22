@@ -4,26 +4,33 @@ import '../styles/site.css';
 import Navbar from '../components/home/Navbar.astro';
 import Hero from '../components/home/Hero.astro';
 import CompilerShowcase from '../components/home/CompilerShowcase.astro';
-import RealWorldProof from '../components/home/RealWorldProof.astro';
-import BenchmarkExplorer from '../components/home/BenchmarkExplorer.astro';
+import PerformanceSection from '../components/home/PerformanceSection.astro';
 import QuickStart from '../components/home/QuickStart.astro';
 import Footer from '../components/home/Footer.astro';
-import { corpusStats } from '../lib/nav';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const doc = (id: string) => `${base}/docs/${id}/`;
-const stats = await corpusStats();
-const docCount = stats.totalDocs;
-const adrCount = stats.adrCount;
-const guideCount = stats.coreCount;
 
-const guides = [
-  { step: 'START', id: 'getting-started', file: 'getting-started.md', name: 'Quick Start & CLI', text: 'Install csharpc, compile .cs, .csproj, .dll, Android, and WASI targets, and inspect CLI flags and env vars.' },
-  { step: '08', id: '08-drop-in', file: '08-drop-in.md', name: 'Drop-in toolchain', text: '.csproj evaluation, Csharpc.Sdk, PublishAot property parity, and the zero-ILCompiler fork SDK.' },
-  { step: '02', id: '02-architecture', file: '02-architecture.md', name: 'Architecture', text: 'Roslyn CFG and IL front-end, LLVM IR lowering, LTO, and linker driver.' },
-  { step: '04', id: '04-runtime', file: '04-runtime.md', name: 'Runtime (csrt)', text: 'Conservative, concurrent, and nursery GC, Itanium exceptions, threads, and OS boundaries.' },
-  { step: 'DBG', id: '13-debugging', file: '13-debugging.md', name: 'Debugging (GDB / LLDB / DAP)', text: 'DWARF 4 debug info with bundled GDB/LLDB pretty-printers for Neovim, Zed, and VS Code.' },
-  { step: 'CAP', id: 'capabilities', file: 'capabilities.md', name: 'Capabilities & Platforms', text: 'Full C# 14 / .NET 11 feature matrix, target platforms, closed-world boundaries, and known trade-offs.' },
+const highlights = [
+  {
+    title: 'Standalone or drop-in',
+    text: 'Compile a single .cs file, a .csproj solution, or precompiled .dll assemblies — or plug into dotnet publish -p:PublishAot=true.',
+  },
+  {
+    title: 'Full .NET 11 libraries',
+    text: 'Runs real .NET framework IL, NuGet packages, ASP.NET Core, System.Text.Json, HttpClient, TLS, and ICU with no JIT or CoreCLR.',
+  },
+  {
+    title: 'Hardened & debuggable',
+    text: 'Full RELRO, NX, stack canaries, and FORTIFY on by default, reproducible builds, and DWARF 4 debugging in GDB, LLDB, Neovim, Zed, and VS Code.',
+  },
+];
+
+const quickLinks = [
+  { id: 'getting-started', title: 'Quick Start', text: 'Install csharpc and compile your first native binary.' },
+  { id: '08-drop-in', title: 'Drop-in .NET & PublishAot', text: 'MSBuild integration and zero-ILCompiler workflows.' },
+  { id: 'cli-reference', title: 'CLI Reference', text: 'Flags, targets, optimization tiers, and diagnostics.' },
+  { id: '13-debugging', title: 'Debugging', text: 'DWARF 4 symbols with GDB, LLDB, and editor adapters.' },
 ];
 ---
 
@@ -31,44 +38,35 @@ const guides = [
   <Navbar />
   <main id="main-content">
     <Hero />
-    <CompilerShowcase />
-    <RealWorldProof />
-    <BenchmarkExplorer />
-    <QuickStart />
 
-    <section class="section" id="docs" aria-labelledby="deeper-title">
-      <div class="section-head">
-        <p class="section-eyebrow">Documentation</p>
-        <h2 class="section-title" id="deeper-title">Go deeper into the compiler and runtime</h2>
-        <p class="section-sub">
-          Guides, internals, and architecture decisions live alongside the source tree.
-        </p>
-      </div>
-
-      <div class="docs-cards">
-        {guides.map((g) => (
-          <article class="docs-card">
-            <div class="docs-card-meta">
-              <span class="docs-card-num">{g.step}</span>
-              <span class="docs-card-file">{g.file}</span>
-            </div>
-            <h3>
-              <a class="card-stretch-link" href={doc(g.id)}>{g.name}</a>
-            </h3>
-            <p>{g.text}</p>
-            <span class="docs-card-cue" aria-hidden="true">Read guide →</span>
-          </article>
+    <section class="section highlights-section" aria-label="Product highlights">
+      <div class="highlights-grid">
+        {highlights.map((item) => (
+          <div class="highlight-item">
+            <h3>{item.title}</h3>
+            <p>{item.text}</p>
+          </div>
         ))}
       </div>
+    </section>
 
-      <div class="docs-footer-links">
-        <a class="btn-secondary" href={`${base}/docs/`}>
-          Browse all {docCount} docs ({guideCount} guides · {adrCount} ADRs) →
-        </a>
-        <a class="btn-ghost" href={`${base}/codebase/`}>
-          Explore interactive codebase map →
-        </a>
+    <CompilerShowcase />
+    <PerformanceSection />
+    <QuickStart />
+
+    <section class="section" id="docs" aria-labelledby="docs-links-title">
+      <p class="section-eyebrow" id="docs-links-title">Documentation</p>
+      <div class="quick-links-grid">
+        {quickLinks.map((link) => (
+          <a class="quick-link" href={doc(link.id)}>
+            <span class="quick-link-title">{link.title} →</span>
+            <span class="quick-link-desc">{link.text}</span>
+          </a>
+        ))}
       </div>
+      <p class="section-foot-link">
+        <a href={`${base}/docs/`}>Browse all documentation →</a>
+      </p>
     </section>
   </main>
   <Footer />
@@ -115,7 +113,7 @@ const guides = [
     });
   }
 
-  // Outer compiler showcase program selector
+  // Compiler showcase tabs
   document.querySelectorAll<HTMLElement>('[data-showcase]').forEach((root) => {
     const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]')];
     const panels = [...root.querySelectorAll<HTMLElement>('[data-showcase-panel]')];
@@ -135,7 +133,6 @@ const guides = [
 
     wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.showcaseTab ?? '', focus));
 
-    // Inner output view tabs per example (LLVM IR / x86-64 ASM / checksec / .csproj)
     root.querySelectorAll<HTMLElement>('[data-view-tabs]').forEach((pane) => {
       const viewTabs = [...pane.querySelectorAll<HTMLButtonElement>('[data-view-tab]')];
       const viewPanels = [...pane.querySelectorAll<HTMLElement>('[data-view-panel]')];
@@ -168,11 +165,115 @@ const guides = [
     });
   });
 
+  // Performance section tabs + x86-64 / ARM64 table switcher
+  type PerfRow = {
+    name: string;
+    csharpcO2Cpu: number;
+    jitCpu: number;
+    aotCpu: number;
+    csharpcSizeKiB: number;
+    aotSizeKiB: number;
+    speedupVsAot: number;
+    vsAot: 'faster' | 'tie' | 'slower';
+  };
+
+  type PerfArchPayload = {
+    label: string;
+    rows: PerfRow[];
+    beatsJit: number;
+    beatsAot: number;
+    tiesAot: number;
+    total: number;
+    note: string;
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-perf-tabs]').forEach((root) => {
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-perf-tab]')];
+    const panels = [...root.querySelectorAll<HTMLElement>('[data-perf-panel]')];
+
+    const activate = (id: string, focusTab: boolean) => {
+      tabs.forEach((t) => {
+        const on = t.dataset.perfTab === id;
+        t.classList.toggle('active', on);
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+        if (on && focusTab) t.focus();
+      });
+      panels.forEach((p) => {
+        p.hidden = p.dataset.perfPanel !== id;
+      });
+    };
+
+    wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.perfTab ?? '', focus));
+
+    const payloadEl = root.querySelector<HTMLScriptElement>('[data-perf-payload]');
+    const tbody = root.querySelector<HTMLTableSectionElement>('[data-perf-tbody]');
+    const summaryEl = root.querySelector<HTMLElement>('[data-perf-summary]');
+    const noteEl = root.querySelector<HTMLElement>('[data-perf-note]');
+    const archBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-perf-arch]')];
+
+    if (!payloadEl?.textContent || !tbody) return;
+    const data = JSON.parse(payloadEl.textContent) as { x64: PerfArchPayload; arm64: PerfArchPayload };
+    const fmt = (n: number) => n.toLocaleString('en-US');
+
+    const mkCell = (text: string, className?: string) => {
+      const td = document.createElement('td');
+      if (className) td.className = className;
+      td.textContent = text;
+      return td;
+    };
+
+    const renderArch = (arch: 'x64' | 'arm64') => {
+      const current = data[arch];
+      archBtns.forEach((b) => {
+        const on = b.dataset.perfArch === arch;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+
+      if (summaryEl) {
+        summaryEl.textContent =
+          `${current.label} · ${current.beatsJit}/${current.total} faster than .NET JIT · ${current.beatsAot + current.tiesAot}/${current.total} ahead or tied vs NativeAOT`;
+      }
+      if (noteEl) noteEl.textContent = current.note;
+
+      tbody.replaceChildren();
+      for (const r of current.rows) {
+        const tr = document.createElement('tr');
+        let deltaLabel = 'tie';
+        let deltaCls = 'delta-tie';
+        if (r.vsAot === 'faster') {
+          deltaLabel = `${r.speedupVsAot.toFixed(2)}× faster`;
+          deltaCls = 'delta-win';
+        } else if (r.vsAot === 'slower') {
+          deltaLabel = `${(r.csharpcO2Cpu / Math.max(r.aotCpu, 1)).toFixed(2)}× slower`;
+          deltaCls = 'delta-loss';
+        }
+        tr.append(
+          mkCell(r.name, 'bench-cell-name'),
+          mkCell(`${fmt(r.csharpcO2Cpu)} ms`, 'num tabular'),
+          mkCell(`${fmt(r.aotCpu)} ms`, 'num tabular'),
+          mkCell(`${fmt(r.jitCpu)} ms`, 'num tabular'),
+          mkCell(deltaLabel, `num tabular ${deltaCls}`),
+          mkCell(`${fmt(r.csharpcSizeKiB)} KiB`, 'num tabular'),
+          mkCell(`${fmt(r.aotSizeKiB)} KiB`, 'num tabular'),
+        );
+        tbody.append(tr);
+      }
+    };
+
+    archBtns.forEach((b) => {
+      b.addEventListener('click', () => {
+        const next = b.dataset.perfArch;
+        if (next === 'x64' || next === 'arm64') renderArch(next);
+      });
+    });
+  });
+
   // Quick start platform tabs
   document.querySelectorAll<HTMLElement>('[data-tabs]').forEach((root) => {
     const tabs = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     const panels = [...root.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
-    const copyActiveBtn = root.querySelector<HTMLButtonElement>('[data-copy-active]');
 
     const activate = (id: string, focusTab: boolean) => {
       tabs.forEach((t) => {
@@ -188,12 +289,6 @@ const guides = [
     };
 
     wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.tab ?? '', focus));
-
-    copyActiveBtn?.addEventListener('click', () => {
-      const active = panels.find((p) => !p.hidden);
-      const cmd = active?.dataset.cmd;
-      if (cmd) copyText(cmd, copyActiveBtn);
-    });
   });
 
   document.querySelectorAll<HTMLButtonElement>('[data-copy-text]').forEach((btn) => {
@@ -201,259 +296,5 @@ const guides = [
       const text = btn.dataset.copyText;
       if (text) copyText(text, btn);
     });
-  });
-
-  // Benchmark explorer controls
-  type BenchRowData = {
-    name: string;
-    csharpcO2Cpu: number;
-    jitCpu: number;
-    aotCpu: number;
-    csharpcSizeKiB: number;
-    aotSizeKiB: number;
-    speedupVsAot: number;
-    sizeRatioVsAot: number;
-    vsAot: 'faster' | 'tie' | 'slower';
-  };
-
-  type ArchPayload = {
-    label: string;
-    rows: BenchRowData[];
-    beatsJit: number;
-    beatsAot: number;
-    tiesAot: number;
-    total: number;
-  };
-
-  document.querySelectorAll<HTMLElement>('[data-bench-explorer]').forEach((root) => {
-    const payloadEl = root.querySelector<HTMLScriptElement>('[data-bench-payload]');
-    const listEl = root.querySelector<HTMLElement>('[data-bench-list]');
-    const summaryEl = root.querySelector<HTMLElement>('[data-bench-summary]');
-    const captionEl = root.querySelector<HTMLElement>('[data-bench-caption]');
-    if (!payloadEl?.textContent || !listEl || !summaryEl) return;
-
-    const data = JSON.parse(payloadEl.textContent) as { x64: ArchPayload; arm64: ArchPayload };
-    let arch: 'x64' | 'arm64' = 'x64';
-    let metric: 'cpu' | 'size' = 'cpu';
-    let filter: 'all' | 'faster' | 'tie' | 'slower' = 'all';
-
-    const archBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-bench-arch]')];
-    const metricBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-bench-metric]')];
-    const filterBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-bench-filter]')];
-
-    const fmt = (n: number) => n.toLocaleString('en-US');
-    const pct = (val: number, max: number) => `${Math.max(2.5, Math.round((val / Math.max(max, 1)) * 100))}%`;
-
-    const mk = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) => {
-      const el = document.createElement(tag);
-      if (className) el.className = className;
-      if (text !== undefined) el.textContent = text;
-      return el;
-    };
-
-    const mkBarLine = (engine: string, val: number, max: number, unit: string, tone: 'brand' | 'baseline' | 'jit') => {
-      const line = mk('div', 'bench-bar-line');
-      line.append(mk('span', 'bench-engine', engine));
-      const track = mk('div', 'compare-track');
-      track.setAttribute('aria-hidden', 'true');
-      const fillCls =
-        tone === 'brand'
-          ? 'compare-fill compare-fill--brand'
-          : tone === 'jit'
-            ? 'compare-fill compare-fill--jit'
-            : 'compare-fill compare-fill--baseline';
-      const fill = mk('div', fillCls);
-      fill.style.width = pct(val, max);
-      track.append(fill);
-      line.append(track);
-      line.append(mk('span', 'bench-val tabular', `${fmt(val)} ${unit}`));
-      return line;
-    };
-
-    const sizeVsAot = (r: BenchRowData): 'faster' | 'tie' | 'slower' => {
-      const rel = (r.csharpcSizeKiB - r.aotSizeKiB) / Math.max(r.aotSizeKiB, 1);
-      return Math.abs(rel) <= 0.02 ? 'tie' : r.csharpcSizeKiB < r.aotSizeKiB ? 'faster' : 'slower';
-    };
-
-    const render = () => {
-      const current = data[arch];
-      const activeFilterLabels: Record<typeof filter, string> =
-        metric === 'cpu'
-          ? {
-              all: `All ${current.total}`,
-              faster: 'Ahead of AOT',
-              tie: 'Tied',
-              slower: 'AOT Ahead',
-            }
-          : {
-              all: `All ${current.total}`,
-              faster: 'Smaller than AOT',
-              tie: 'Tied',
-              slower: 'AOT Smaller',
-            };
-
-      archBtns.forEach((b) => {
-        const on = b.dataset.benchArch === arch;
-        b.classList.toggle('active', on);
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      });
-      metricBtns.forEach((b) => {
-        const on = b.dataset.benchMetric === metric;
-        b.classList.toggle('active', on);
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      });
-      filterBtns.forEach((b) => {
-        const key = b.dataset.benchFilter as typeof filter | undefined;
-        const on = key === filter;
-        if (key && activeFilterLabels[key]) b.textContent = activeFilterLabels[key];
-        b.classList.toggle('active', on);
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      });
-
-      const statusOf = (r: BenchRowData) => (metric === 'cpu' ? r.vsAot : sizeVsAot(r));
-      const rows = current.rows.filter((r) => (filter === 'all' ? true : statusOf(r) === filter));
-      const slowerCount = current.total - current.beatsAot - current.tiesAot;
-
-      summaryEl.replaceChildren();
-      const archStrong = mk('strong', undefined, current.label);
-      const aheadStrong = mk('strong', undefined, `${current.beatsAot + current.tiesAot}/${current.total}`);
-      if (metric === 'cpu') {
-        summaryEl.append(
-          archStrong,
-          ` · ${current.beatsJit}/${current.total} faster than .NET JIT · `,
-          aheadStrong,
-          ` ahead or tied vs NativeAOT (${current.beatsAot} faster, ${current.tiesAot} tied, ${slowerCount} AOT ahead)`,
-        );
-      } else {
-        const minC = Math.min(...current.rows.map((r) => r.csharpcSizeKiB));
-        const maxC = Math.max(...current.rows.map((r) => r.csharpcSizeKiB));
-        const minA = Math.min(...current.rows.map((r) => r.aotSizeKiB));
-        const maxA = Math.max(...current.rows.map((r) => r.aotSizeKiB));
-        summaryEl.append(
-          archStrong,
-          ` · Stripped binary size: `,
-          mk('strong', undefined, `${fmt(minC)}–${fmt(maxC)} KiB`),
-          ` vs ${fmt(minA)}–${fmt(maxA)} KiB for NativeAOT`,
-        );
-      }
-      if (filter !== 'all') {
-        summaryEl.append(` · Showing ${rows.length}/${current.total} (${activeFilterLabels[filter]})`);
-      }
-
-      if (captionEl) {
-        if (arch === 'arm64' && metric === 'size') {
-          captionEl.textContent =
-            'Note: the 2026-10-23 arm64 table predates 4 KiB separate-code alignment, which reduced every arm64 binary by ~80–105 KiB (hello world 132 -> 28 KiB).';
-        } else if (metric === 'size') {
-          captionEl.textContent =
-            'Stripped executable size in KiB (lower is smaller). NativeAOT sizes are default PublishAot outputs.';
-        } else {
-          captionEl.textContent =
-            'Lower is better. Tied is within ±2% of NativeAOT CPU time. Output prints 100% byte-identical stdout to dotnet run.';
-        }
-      }
-
-      listEl.replaceChildren();
-      if (rows.length === 0) {
-        const empty = mk('div', 'bench-row');
-        empty.style.gridColumn = '1 / -1';
-        let msg = `No benchmarks match "${activeFilterLabels[filter]}".`;
-        if (metric === 'size') {
-          const smaller = current.rows.filter((r) => sizeVsAot(r) === 'faster').length;
-          const tied = current.rows.filter((r) => sizeVsAot(r) === 'tie').length;
-          const larger = current.rows.length - smaller - tied;
-          msg = `No benchmarks match "${activeFilterLabels[filter]}" (${smaller}/${current.total} smaller, ${tied} tied, ${larger} larger vs NativeAOT).`;
-        }
-        empty.append(mk('p', 'bench-summary-text', msg));
-        listEl.append(empty);
-        return;
-      }
-
-      for (const r of rows) {
-        const rowStatus = statusOf(r);
-        const rowEl = mk('div', 'bench-row');
-        rowEl.dataset.benchRow = r.name;
-        rowEl.dataset.vsAot = rowStatus;
-
-        const head = mk('div', 'bench-row-head');
-        head.append(mk('code', 'bench-name', r.name));
-
-        let deltaCls = 'bench-delta bench-delta--win';
-        let deltaLabel = '';
-        if (metric === 'cpu') {
-          if (rowStatus === 'tie') {
-            deltaCls = 'bench-delta bench-delta--tie';
-            deltaLabel = 'tie (±2%)';
-          } else if (rowStatus === 'faster') {
-            deltaLabel = `${r.speedupVsAot.toFixed(2)}x faster`;
-          } else {
-            deltaCls = 'bench-delta bench-delta--loss';
-            deltaLabel = `${(r.csharpcO2Cpu / Math.max(r.aotCpu, 1)).toFixed(2)}x slower`;
-          }
-        } else {
-          const ratio = r.sizeRatioVsAot;
-          if (rowStatus === 'tie') {
-            deltaCls = 'bench-delta bench-delta--tie';
-            deltaLabel = 'tie (±2%)';
-          } else if (rowStatus === 'faster') {
-            deltaLabel = `${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}x smaller`;
-          } else {
-            deltaCls = 'bench-delta bench-delta--loss';
-            deltaLabel = `${(1 / Math.max(ratio, 0.001)).toFixed(1)}x larger`;
-          }
-        }
-        head.append(mk('span', `${deltaCls} tabular`, deltaLabel));
-
-        const bars = mk('div', 'bench-bars');
-        if (metric === 'cpu') {
-          const maxCpu = Math.max(r.csharpcO2Cpu, r.aotCpu, r.jitCpu);
-          bars.append(
-            mkBarLine('csharpc', r.csharpcO2Cpu, maxCpu, 'ms', 'brand'),
-            mkBarLine('NativeAOT', r.aotCpu, maxCpu, 'ms', 'baseline'),
-            mkBarLine('.NET JIT', r.jitCpu, maxCpu, 'ms', 'jit'),
-          );
-        } else {
-          const maxSize = Math.max(r.csharpcSizeKiB, r.aotSizeKiB);
-          bars.append(
-            mkBarLine('csharpc', r.csharpcSizeKiB, maxSize, 'KiB', 'brand'),
-            mkBarLine('NativeAOT', r.aotSizeKiB, maxSize, 'KiB', 'baseline'),
-          );
-        }
-
-        rowEl.append(head, bars);
-        listEl.append(rowEl);
-      }
-    };
-
-    archBtns.forEach((b) =>
-      b.addEventListener('click', () => {
-        const next = b.dataset.benchArch;
-        if (next === 'x64' || next === 'arm64') {
-          arch = next;
-          render();
-        }
-      }),
-    );
-    metricBtns.forEach((b) =>
-      b.addEventListener('click', () => {
-        const next = b.dataset.benchMetric;
-        if (next === 'cpu' || next === 'size') {
-          if (next !== metric) {
-            metric = next;
-            filter = 'all';
-          }
-          render();
-        }
-      }),
-    );
-    filterBtns.forEach((b) =>
-      b.addEventListener('click', () => {
-        const next = b.dataset.benchFilter;
-        if (next === 'all' || next === 'faster' || next === 'tie' || next === 'slower') {
-          filter = next;
-          render();
-        }
-      }),
-    );
   });
 </script>

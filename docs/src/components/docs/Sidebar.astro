@@ -6,17 +6,16 @@ interface Props {
   groups: NavGroup[];
   activeId: string;
   base: string;
-  totalDocs: number;
 }
 
-const { groups, activeId, base, totalDocs } = Astro.props;
+const { groups, activeId, base } = Astro.props;
 ---
 
 <aside class="sidebar" id="sidebar" aria-label="Documentation navigation">
   <div class="sidebar-header">
     <div class="sidebar-brand-row">
       <a class="repo-title" href={`${base}/docs/`}>
-        <BrandMark size={22} class="repo-mark" />
+        <BrandMark size={20} class="repo-mark" />
         <span>csharpc</span>
       </a>
       <div class="sidebar-brand-actions">
@@ -29,8 +28,8 @@ const { groups, activeId, base, totalDocs } = Astro.props;
         >
           <svg
             class="theme-icon theme-icon--sun"
-            width="13"
-            height="13"
+            width="15"
+            height="15"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -44,8 +43,8 @@ const { groups, activeId, base, totalDocs } = Astro.props;
           </svg>
           <svg
             class="theme-icon theme-icon--moon"
-            width="13"
-            height="13"
+            width="15"
+            height="15"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -56,36 +55,28 @@ const { groups, activeId, base, totalDocs } = Astro.props;
           >
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
           </svg>
-          <span data-theme-label>Dark</span>
         </button>
         <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation menu">
           ×
         </button>
       </div>
     </div>
-    <p class="repo-description">C# to native through Roslyn and LLVM 18. Byte-identical to real .NET.</p>
 
     <button
       type="button"
       class="palette-trigger"
       data-open-search
-      aria-label={`Search ${totalDocs} documentation sections and headings`}
+      aria-label="Search documentation"
     >
-      <span class="palette-trigger-label">Search guides, flags, ADRs…</span>
-      <kbd>/</kbd>
+      <span class="palette-trigger-main">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <path d="m21 21-4.3-4.3"></path>
+        </svg>
+        <span>Search</span>
+      </span>
+      <kbd>⌘K</kbd>
     </button>
-
-    <div class="sidebar-filter-wrap">
-      <input
-        type="search"
-        id="searchInput"
-        class="search-box"
-        placeholder="Filter sidebar…"
-        aria-label="Filter sidebar documents"
-        autocomplete="off"
-      />
-      <span class="filter-count" id="filterCount" aria-live="polite"></span>
-    </div>
   </div>
 
   <nav class="sidebar-nav-container" aria-label="Document list">
@@ -101,15 +92,14 @@ const { groups, activeId, base, totalDocs } = Astro.props;
           open={hasActive || g.defaultOpen}
         >
           <summary class="sidebar-category">
-            <svg class="cat-caret" width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M6 3.5 11.5 8 6 12.5z" />
-            </svg>
             <span class="cat-label">{g.label}</span>
-            <span class="cat-count">{g.items.length}</span>
+            <svg class="cat-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
           </summary>
           <ul>
             {g.items.map((d) => (
-              <li data-search-text={`${d.code} ${d.short} ${d.title} ${d.id}`.toLowerCase()}>
+              <li>
                 <a
                   class:list={['nav-item', `kind-${d.kind}`, { active: d.id === activeId }]}
                   href={d.href}
@@ -124,13 +114,6 @@ const { groups, activeId, base, totalDocs } = Astro.props;
         </details>
       );
     })}
-
-    <div class="filter-empty" id="filterEmpty" hidden>
-      <p>No sidebar matches.</p>
-      <button type="button" class="filter-empty-btn" data-open-search>
-        Search all headings (⌘K)
-      </button>
-    </div>
   </nav>
 
   <div class="sidebar-footer">
@@ -139,7 +122,7 @@ const { groups, activeId, base, totalDocs } = Astro.props;
     <a href={`${base}/codebase/`}>Codebase</a>
     <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">
       GitHub
-      <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
+      <svg class="ext-arrow" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
     </a>
   </div>
 </aside>
@@ -156,7 +139,6 @@ const { groups, activeId, base, totalDocs } = Astro.props;
     document.querySelector('.mobile-header'),
     mainWrap,
     document.querySelector('.toc-rail'),
-    document.getElementById('floatingTop'),
   ].filter((el): el is HTMLElement => el instanceof HTMLElement);
 
   function setDrawer(open: boolean) {
@@ -170,7 +152,7 @@ const { groups, activeId, base, totalDocs } = Astro.props;
       if ('inert' in el) el.inert = next;
     });
     if (next) {
-      const target = sidebarClose ?? sidebar.querySelector<HTMLElement>('a, button, input');
+      const target = sidebarClose ?? sidebar.querySelector<HTMLElement>('a, button');
       target?.focus();
     } else if (menuToggle && sidebar.contains(document.activeElement)) {
       menuToggle.focus();
@@ -190,7 +172,7 @@ const { groups, activeId, base, totalDocs } = Astro.props;
     }
   });
 
-  // Sidebar <details> state persistence (always keeping active group open) + scroll active item into view.
+  // Persist open sidebar groups in sessionStorage while always keeping the active group expanded.
   const STORAGE_KEY = 'csharpc:nav-open';
   const groups = Array.from(document.querySelectorAll<HTMLDetailsElement>('details[data-category]'));
   try {
@@ -215,11 +197,8 @@ const { groups, activeId, base, totalDocs } = Astro.props;
     } catch {}
   }
 
-  let isFiltering = false;
   groups.forEach((g) => {
-    g.addEventListener('toggle', () => {
-      if (!isFiltering) saveGroupState();
-    });
+    g.addEventListener('toggle', saveGroupState);
   });
 
   const list = sidebar?.querySelector<HTMLElement>('.sidebar-nav-container');
@@ -229,41 +208,4 @@ const { groups, activeId, base, totalDocs } = Astro.props;
     const itemRect = activeNav.getBoundingClientRect();
     list.scrollTop += itemRect.top - listRect.top - list.clientHeight / 2 + itemRect.height / 2;
   }
-
-  // Inline sidebar quick filter (auto-expands matches, restores state when cleared).
-  const searchInput = document.getElementById('searchInput') as HTMLInputElement | null;
-  const filterCount = document.getElementById('filterCount');
-  const filterEmpty = document.getElementById('filterEmpty');
-  let preFilterOpen: Map<HTMLDetailsElement, boolean> | null = null;
-
-  searchInput?.addEventListener('input', (e) => {
-    const query = ((e.target as HTMLInputElement).value || '').trim().toLowerCase();
-    if (query && !preFilterOpen) {
-      preFilterOpen = new Map(groups.map((g) => [g, g.open]));
-    }
-    isFiltering = Boolean(query);
-    let totalMatches = 0;
-
-    groups.forEach((group) => {
-      let groupMatches = 0;
-      group.querySelectorAll<HTMLLIElement>('li').forEach((li) => {
-        const hay = li.dataset.searchText || (li.textContent || '').toLowerCase();
-        const match = !query || hay.includes(query);
-        li.hidden = !match;
-        if (match) groupMatches++;
-      });
-      group.hidden = Boolean(query) && groupMatches === 0;
-      if (query && groupMatches > 0) group.open = true;
-      totalMatches += groupMatches;
-    });
-
-    if (!query && preFilterOpen) {
-      preFilterOpen.forEach((wasOpen, g) => {
-        g.open = g.dataset.hasActive === 'true' ? true : wasOpen;
-      });
-      preFilterOpen = null;
-    }
-    if (filterCount) filterCount.textContent = query ? `${totalMatches}` : '';
-    if (filterEmpty) filterEmpty.hidden = !query || totalMatches > 0;
-  });
 </script>

@@ -41,12 +41,6 @@ export function titleOf(doc: Doc): string {
   return heading.replace(/`/g, '').trim();
 }
 
-/** Estimated reading time in whole minutes (220 wpm). */
-export function readingMinutes(doc: Doc): number {
-  const words = (doc.body ?? '').trim().split(/\s+/).filter(Boolean).length;
-  return Math.max(1, Math.round(words / 220));
-}
-
 /** Compact identifier prefix for sidebar & badges (ADRs keep their numeric ID; core guides omit numeric prefixes). */
 function codeOf(id: string): string {
   if (id.startsWith('adr/')) return id.slice(4, 8);
@@ -74,10 +68,11 @@ const coreGroups: GroupSpec[] = [
     defaultOpen: true,
     entries: [
       { id: 'index', label: 'Overview' },
-      { id: 'getting-started', label: 'Quick Start & CLI' },
+      { id: 'getting-started', label: 'Quick Start' },
+      { id: 'cli-reference', label: 'CLI Reference' },
       { id: '08-drop-in', label: 'Drop-in .NET & PublishAot' },
       { id: 'capabilities', label: 'Capabilities & Platforms' },
-      { id: '13-debugging', label: 'Debugging (GDB / LLDB / DAP)' },
+      { id: '13-debugging', label: 'Debugging' },
       { id: '17-security', label: 'Security & Hardening' },
       { id: 'benchmarks', label: 'Benchmarks & Tuning' },
     ],

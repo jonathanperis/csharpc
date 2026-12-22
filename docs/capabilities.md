@@ -1,81 +1,84 @@
 # Capabilities & Platform Support
 
-**csharpc** compiles C# 14 / .NET 11 source files, `.csproj` projects, and IL assemblies directly to hardened native executables, shared/static libraries, or WebAssembly (`wasm32-wasip1`) via Roslyn and LLVM 18.
+`csharpc` compiles C# 14 and .NET 11 source files, `.csproj` projects, and IL assemblies into native executables, shared or static libraries, or WebAssembly (`wasm32-wasip1`) using Roslyn and LLVM 18. This page summarizes what works today, which targets are supported, and where the closed-world boundaries sit.
 
 ## Quality Bar
 
-Priorities, in order: **Security > Speed > Size.** Behaviour is verified byte-identical to real `.NET 11` (stdout and exit code) across **1,097** differential samples (`tests/samples/*.cs`), **195** conformance 1 programs, and **258** conformance 2 programs at `-O0`/`-O2` on 5 CI platforms. Unsupported constructs emit explicit `CSLLVM0001` diagnostics instead of guessing.
+Priorities, in order, are **Security, Speed, and Size**. Every test program must produce byte-identical stdout and the same exit code as real `.NET 11`. That guarantee is checked at both `-O0` and `-O2` across **1,097** differential samples, **195** conformance 1 programs, and **258** conformance 2 programs on five CI platforms.
 
-## Supported Targets & Toolchains
+Whenever a language or library construct is outside what `csharpc` supports, the compiler emits an explicit diagnostic (`CSLLVM0001`) instead of guessing or silently miscompiling.
 
-| Target triple | CI gate | `--nativelib` | Static link | Runtime, threading, TLS & debug notes |
-|---|---|---|---|---|
-| `x86_64-unknown-linux-gnu` | `test (x86-64)` | Shared / Static | `--static` (`-static-pie`, ~740 KiB glibc) | pthreads, `SIGPWR`/`SIGXCPU` STW GC, `libgcc_s` EH, OpenSSL 3 TLS, `gdb` DWARF 4 |
-| `aarch64-unknown-linux-gnu` | `test (arm64)` | Shared / Static | `--static` (`-static-pie`, glibc) | 4 KiB separate-code / 64 KiB-congruent segments via `lld`, OpenSSL 3 TLS, `gdb` DWARF 4 |
-| `arm64-apple-macosx14.0` | `test (macos-arm64)` | Shared / Static | Unsupported | pthreads, `SIGUSR1`/`SIGXCPU` STW GC, `libSystem` EH, Apple TLS shim, `lldb` DWARF 4 |
-| `x86_64-w64-windows-gnu` | `test (windows-x64)` | Shared / Static + `CustomNativeMain` | MinGW toolchain | LLVM-MinGW (`-lssp`, `--dynamicbase`, `--high-entropy-va`, `--nxcompat`), SRW/CV + `SuspendThread` STW, libunwind over SEH `.pdata`, SChannel/CNG TLS |
-| `wasm32-wasip1` | `test (wasm32-wasi)` (`wasmtime`) | Unsupported | Static `wasi-libc` | WASI SDK 24 required; single-threaded (no `Thread.Start`, sockets, TLS, OS crypto, or processes), linear stack + `RootSpilling` & `ExceptionLowering`, invariant culture |
-| `aarch64-linux-android` | `tests/android.sh` (NDK ELF; no emulator CI) | Shared `.so` (`global-dynamic` TLS) | NDK default | Default API 28 (API 24/30 supported), bionic `libc.so` (`/system/bin/linker64`), 16 KiB `p_align`, multi-threaded GC / `Task.Run` / exceptions, `OperatingSystem.IsAndroid()` |
-| `x86_64-linux-android` | `tests/android.sh` (NDK ELF; no emulator CI) | Shared `.so` (`global-dynamic` TLS) | NDK default | Default API 28, bionic `libc.so`, multi-threaded GC / `Task.Run` / exceptions, `OperatingSystem.IsAndroid()` |
+## Supported Targets
 
-See [04-runtime.md](04-runtime.md#platforms) for runtime ABI details per OS, [16-interop-io.md](16-interop-io.md) for I/O and P/Invoke, and [getting-started.md](getting-started.md#compilation-workflows) for cross-compilation flags.
+Five targets run in CI on every change, and two Android NDK targets are available for cross-compilation.
 
-## Distribution & Integration Modes
-
-All releases target pinned **`.NET 11 GA` (`11.0.100+`)** and **C# 14**, dual-licensed under **`MIT OR Apache-2.0`** ([`LICENSE-MIT`](../LICENSE-MIT), [`LICENSE-APACHE`](../LICENSE-APACHE)).
-
-| Mode | Channel / Entry | Notes |
+| Target | Output & Linking | Notes |
 |---|---|---|
-| **Release archives** | GitHub Releases (`latest-main`, `0.1.0-alpha.<run>`, `v*` tags) | Bundles `csharpc`, corelib, `runtime/`, `CsharpcUpstream.dll`, `libLLVM` 18, and `tools/{gdb,lldb}/csharpc.py`; requires host `clang`/`lld` |
-| **`dotnet tool`** | `nuget.org` (`v*` tags) & GitHub Packages | Global CLI (`dotnet tool install -g csharpc --prerelease`); bundles `libLLVM` 18 and pretty-printers; requires host `clang`/`lld` |
-| **Container image** | `ghcr.io/jonathanperis/csharpc:latest-main` | Preinstalled compiler, LLVM, and linker toolchain for headless CI and builds |
-| **`Csharpc.Sdk` (MSBuild)** | `UseCsharpc`, `PublishCsharpc`, `UseCsharpcPublishAot` | Pure-IL NuGet package (requires host `libLLVM` 18–20 and `clang`); replaces `IlcCompile`/`LinkNative` under `PublishAot=true` ([08-drop-in.md](08-drop-in.md)) |
-| **Zero-ILCompiler fork SDK** | [`tools/dotnet-fork/build-sdk.sh`](../tools/dotnet-fork/README.md) | Patched `.NET 11` SDK importing `Csharpc.NativeAot.targets`; plain `dotnet publish -p:PublishAot=true` with zero `*ilcompiler*`/`*nativeaot*` downloads |
+| `x86_64-unknown-linux-gnu` | Executables, shared/static `--nativelib`, and `--static` (`-static-pie`, ~740 KiB with glibc) | Tested by CI job `test (x86-64)`. Uses pthreads, `SIGPWR`/`SIGXCPU` stop-the-world GC, `libgcc_s` unwinding, OpenSSL 3 for TLS, and `gdb` with DWARF 4. |
+| `aarch64-unknown-linux-gnu` | Executables, shared/static `--nativelib`, and `--static` (`-static-pie`, glibc) | Tested by CI job `test (arm64)`. Uses 4 KiB separate-code with 64 KiB-congruent segments via `lld`, OpenSSL 3 for TLS, and `gdb` with DWARF 4. |
+| `arm64-apple-macosx14.0` | Executables and shared/static `--nativelib` (`--static` is not supported) | Tested by CI job `test (macos-arm64)`. Uses pthreads, `SIGUSR1`/`SIGXCPU` stop-the-world GC, `libSystem` unwinding, Apple TLS shim, and `lldb` with DWARF 4. |
+| `x86_64-w64-windows-gnu` | Executables, shared/static `--nativelib`, and `CustomNativeMain` via LLVM-MinGW | Tested by CI job `test (windows-x64)`. Links with `-lssp`, `--dynamicbase`, `--high-entropy-va`, and `--nxcompat`. Uses SRW/CV locks, `SuspendThread` stop-the-world GC, libunwind over SEH `.pdata`, and SChannel/CNG for TLS. |
+| `wasm32-wasip1` | Static `wasi-libc` `.wasm` modules (`--nativelib` is not supported) | Tested by CI job `test (wasm32-wasi)` under `wasmtime`. Requires WASI SDK 24. Single-threaded with invariant culture; no `Thread.Start`, sockets, TLS, OS crypto, or child processes. Uses linear-stack root spilling and exception lowering. |
+| `aarch64-linux-android` | Executables and shared `.so` libraries (`global-dynamic` TLS), linked with NDK defaults | Checked by `tests/android.sh` (NDK ELF build; no emulator CI yet). Defaults to API 28 (API 24 and 30 supported). Uses bionic `libc.so` with 16 KiB `p_align`, multi-threaded GC, `Task.Run`, exceptions, and `OperatingSystem.IsAndroid()`. |
+| `x86_64-linux-android` | Executables and shared `.so` libraries (`global-dynamic` TLS), linked with NDK defaults | Checked by `tests/android.sh` (NDK ELF build; no emulator CI yet). Defaults to API 28. Uses bionic `libc.so`, multi-threaded GC, `Task.Run`, exceptions, and `OperatingSystem.IsAndroid()`. |
 
-## C# 14 & .NET 11 Feature Support Matrix
+For per-OS runtime ABI details, see [Runtime (`csrt`)](04-runtime.md#platforms). For I/O and P/Invoke behavior, see [Interop & I/O](16-interop-io.md). For cross-compilation commands, see [Compilation Workflows](getting-started.md#compilation-workflows).
 
-Legend: `Supported` (differential-tested against `.NET 11`) · `Partial` (closed-world / OS boundary)
+## Distribution & Integration
 
-| Area | Status | Support & explicit diagnostic boundaries |
+All releases target pinned **`.NET 11 GA` (`11.0.100+`)** and **C# 14**, dual-licensed under **MIT OR Apache-2.0** ([`LICENSE-MIT`](../LICENSE-MIT), [`LICENSE-APACHE`](../LICENSE-APACHE)).
+
+| Mode | Where to get it | What is included |
 |---|---|---|
-| Program entry & builds | Supported | Top-level/`Main`/`async Task Main`, multi-file, `.csproj`, transitive `ProjectReference` (with cycle guard and `DisableTransitiveProjectReferences`), source generators, `#:property`, `Csharpc.Sdk`, reproducible builds (`tests/reproducible.sh`) |
-| Binary & IL input | Supported | `-r X.dll`, `PackageReference`, RID assets, `csharpc app.dll` (`--via-il`), IL `TypedReference` (`mkrefany`/`refanytype`/`refanyval`); `arglist`/`jmp`/`ckfinite` and undocumented source `__makeref`/`__reftype`/`__refvalue` stay diagnostics |
-| Primitives, structs & tuples | Supported | All primitives, `decimal`, `BigInteger`, `Int128`, `Half`, `DateTime`/`TimeSpan`, `readonly`/`ref struct`, records, flat tuples, C# 14 extensions |
-| Strings & globalization | Supported | `StringBuilder` (CoreLib IL), ICU culture behavior ([19-globalization.md](19-globalization.md)); no Win32 NLS |
-| Generics & `dynamic` | Supported | Reference generics shared canonically by default ([ADR 0026](adr/0026-shared-generics.md)); value types monomorphized; compile-time `dynamic` ([ADR 0019](adr/0019-dynamic.md)) |
-| Delegates, unsafe & `calli` | Supported | Lambdas, closures, events, pointers, `fixed`, `stackalloc`, `Span<T>`/`Memory<T>`, managed/unmanaged `delegate*`/`calli` |
-| Control flow, EH & stack traces | Partial | Loops, patterns (slice on arrays/strings/spans), Itanium EH + filters; user/IL stack traces exact (`CSLLVM0006` on corelib internals) |
-| Async, iterators & LINQ | Supported | `yield`, `async`/`await`, `await foreach` (LLVM coroutines), `TaskCompletionSource`, framework `System.Linq` & interpreted `System.Linq.Expressions` |
-| GC & finalizers | Supported | Conservative non-moving STW mark-sweep, finalizers + `ObjectiveCMarshal` ([ADR 0021](adr/0021-finalizers.md)); opt-in `--gc-concurrent` & `--gc-nursery` |
-| Threading & sync | Supported | `Thread`, `Monitor`, `Interlocked`, `Parallel`, thread pool, `WaitHandle` (`EventMultiWaiter`); cross-process named `Mutex` stays a diagnostic |
-| Reflection (supported closure) | Partial | `Type` predicates/generics/`Assembly`, members, `Invoke`, `CreateDelegate`, closed-world `MakeGenericType`, `[Nullable]` for annotated/constant `typeof(C)` flows |
-| Reflection (explicit limits) | Partial | `NotSupportedException` for unreached types (`obj.GetType()`), non-public ref-assembly fields, fixed/ref fields, `FieldHandle`, `MakeByRefType`, `Reflection.Emit` |
-| Debug info | Supported | `-g` DWARF 4 for source & portable PDBs: enums, `Span<T>`, `Nullable<T>`, named `ValueTuple`, `decimal`, `List<T>`, closures, statics; bundled GDB/LLDB pretty-printers & Neovim/Zed/CodeLLDB DAP ([13-debugging.md](13-debugging.md)) |
-| Collections, Regex & JSON | Supported | Framework IL (`System.Collections*`, `Regex` incl. `[GeneratedRegex]`, `System.Text.Json` source-gen default; reflection JSON opt-in like NativeAOT) |
-| File I/O, sockets & `HttpClient` | Supported | Framework `System.IO`, epoll/kqueue/IOCP sockets, HTTP/1.1, system proxies, gzip/deflate/brotli ([16-interop-io.md](16-interop-io.md)) |
-| TLS & X.509 (`https://`) | Partial | Framework IL over OpenSSL 3 (Linux), Apple shim (macOS), SChannel/CNG (Windows); WASI throws `PlatformNotSupportedException` ([ADR 0022](adr/0022-tls.md)) |
+| **Release archives** | GitHub Releases (`latest-main`, `0.1.0-alpha.<run>`, `v*` tags) | Bundles `csharpc`, corelib, `runtime/`, `CsharpcUpstream.dll`, `libLLVM` 18, and GDB/LLDB pretty-printers. Requires host `clang` and `lld`. |
+| **`dotnet tool`** | `nuget.org` (`v*` tags) and GitHub Packages | Global CLI (`dotnet tool install -g csharpc --prerelease`) with bundled `libLLVM` 18 and pretty-printers. Requires host `clang` and `lld`. |
+| **Container image** | `ghcr.io/jonathanperis/csharpc:latest-main` | Preinstalled compiler, LLVM, and linker toolchain for CI and headless builds. |
+| **`Csharpc.Sdk` (MSBuild)** | NuGet (`UseCsharpc`, `PublishCsharpc`, `UseCsharpcPublishAot`) | Pure-IL package (requires host `libLLVM` 18–20 and `clang`). Integrates with `dotnet build`, `dotnet publish`, and `PublishAot=true` ([08-drop-in.md](08-drop-in.md)). |
+| **Zero-ILCompiler fork SDK** | [`tools/dotnet-fork/build-sdk.sh`](../tools/dotnet-fork/README.md) | Patched `.NET 11` SDK that imports `Csharpc.NativeAot.targets`, letting plain `dotnet publish -p:PublishAot=true` run with zero `ILCompiler` or NativeAOT downloads. |
 
-Corelib stays lean (**212 files, ~61.4k lines** in [`src/Csharpc/corelib`](../src/Csharpc/corelib)); **39** framework libraries come from upstream IL ([12-corelib.md](12-corelib.md), [ADR 0023](adr/0023-framework-il-first.md)).
+## Language & Library Support
 
-## Closed-World Boundaries & Explicit Diagnostics
+Features marked **Supported** are differential-tested against `.NET 11`. Features marked **Partial** follow closed-world or OS boundaries.
 
-csharpc matches NativeAOT's closed-world model ([ADR 0006](adr/0006-closed-world-compilation.md)): run-time code generation (`Reflection.Emit`, dynamic `Assembly.LoadFrom`) is out of scope.
+| Area | Status | What works today |
+|---|---|---|
+| Program entry & builds | Supported | Top-level statements, `Main`, `async Task Main`, multi-file builds, `.csproj` projects, transitive `ProjectReference` (with cycle guard and `DisableTransitiveProjectReferences`), source generators, `#:property`, `Csharpc.Sdk`, and reproducible builds. |
+| Binary & IL input | Supported | `-r X.dll`, `PackageReference`, RID assets, and direct `csharpc app.dll` compilation. IL `TypedReference` opcodes (`mkrefany`, `refanytype`, `refanyval`) are supported; `arglist`, `jmp`, `ckfinite`, and undocumented source `__makeref`/`__reftype`/`__refvalue` stay diagnostics. |
+| Primitives, structs & tuples | Supported | All numeric primitives, `decimal`, `BigInteger`, `Int128`, `Half`, `DateTime`, `TimeSpan`, `readonly` and `ref struct`, records, flat tuples, and C# 14 extensions. |
+| Strings & globalization | Supported | Framework `StringBuilder` IL and ICU culture behavior ([19-globalization.md](19-globalization.md)). Win32 NLS is not used. |
+| Generics & `dynamic` | Supported | Reference-type generics share canonical code by default ([ADR 0026](adr/0026-shared-generics.md)); value-type generics are monomorphized. `dynamic` binds at compile time ([ADR 0019](adr/0019-dynamic.md)). |
+| Delegates, unsafe & `calli` | Supported | Lambdas, closures, events, raw pointers, `fixed`, `stackalloc`, `Span<T>`, `Memory<T>`, and managed or unmanaged `delegate*` function pointers (`calli`). |
+| Control flow & exceptions | Partial | Loops, pattern matching (including slice patterns on arrays, strings, and spans), Itanium unwinding, and exception filters. User and IL stack traces are exact; frames inside corelib internals emit `CSLLVM0006`. |
+| Async, iterators & LINQ | Supported | `yield`, `async`/`await`, and `await foreach` lower as LLVM coroutines. `TaskCompletionSource`, framework `System.Linq`, and interpreted `System.Linq.Expressions` are supported. |
+| GC & finalizers | Supported | Conservative non-moving stop-the-world mark-sweep GC with finalizers and `ObjectiveCMarshal` ([ADR 0021](adr/0021-finalizers.md)). Generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`) are opt-in. |
+| Threading & sync | Supported | `Thread`, `Monitor`, `Interlocked`, `Parallel`, the thread pool, and `WaitHandle` (`EventMultiWaiter`). Cross-process named `Mutex` remains a diagnostic. |
+| Reflection | Partial | `Type` predicates, generic inspection, `Assembly` metadata, member lookup, `Invoke`, `CreateDelegate`, closed-world `MakeGenericType`, and `[Nullable]` metadata on annotated or constant `typeof(C)` flows. Unreached types (`obj.GetType()`), non-public ref-assembly fields, fixed/ref fields, `FieldHandle`, `MakeByRefType`, and `Reflection.Emit` throw `NotSupportedException`. |
+| Debug info | Supported | `-g` emits DWARF 4 for source files and portable PDBs, covering enums, `Span<T>`, `Nullable<T>`, named `ValueTuple`, `decimal`, `List<T>`, closures, and static fields. Ships with GDB/LLDB pretty-printers and DAP configs ([13-debugging.md](13-debugging.md)). |
+| Collections, Regex & JSON | Supported | Compiles from framework IL: `System.Collections*`, `Regex` (including `[GeneratedRegex]`), and `System.Text.Json`. Source-gen JSON is the AOT default, and reflection JSON is opt-in like NativeAOT. |
+| File I/O, sockets & HTTP | Supported | Framework `System.IO`, epoll/kqueue/IOCP sockets, HTTP/1.1, system proxies, and gzip/deflate/brotli compression ([16-interop-io.md](16-interop-io.md)). |
+| TLS & X.509 (`https://`) | Partial | Framework IL over OpenSSL 3 on Linux, Apple's TLS shim on macOS, and SChannel/CNG on Windows ([ADR 0022](adr/0022-tls.md)). WASI throws `PlatformNotSupportedException`. |
 
-| Code / Exception | Meaning |
+The bundled corelib stays compact at **212 files (~61.4k lines)** in [`src/Csharpc/corelib`](../src/Csharpc/corelib), while **39** framework libraries compile directly from upstream .NET IL ([12-corelib.md](12-corelib.md), [ADR 0023](adr/0023-framework-il-first.md)).
+
+## Closed-World Boundaries & Diagnostics
+
+Like NativeAOT, `csharpc` uses a closed-world compilation model ([ADR 0006](adr/0006-closed-world-compilation.md)). Run-time code generation (`Reflection.Emit`) and dynamic assembly loading (`Assembly.LoadFrom`) are out of scope.
+
+| Diagnostic or Exception | Meaning |
 |---|---|
-| `CSLLVM0001` | Construct not yet supported (e.g., `arglist`, `jmp`, `ckfinite`, undocumented source `__makeref`/`__reftype`/`__refvalue`, unsupported expression-tree shapes) |
-| `CSLLVM0002` | Missing library member across intrinsics, corelib contracts, and framework IL |
-| `CSLLVM0006` | Stack-trace frame inside corelib internals omitted |
-| `CSLLVM0011` | Invalid `[UnmanagedCallersOnly(EntryPoint)]` declaration (must be static and non-generic) |
-| `NotSupportedException` | Unreached reflection targets (`obj.GetType()`), `MakeByRefType`, `Reflection.Emit`, HTTP/3/QUIC, NTLM/Negotiate, cross-process named `Mutex` |
-| `PlatformNotSupportedException` | OS-unavailable features: `FileSystemWatcher` (macOS/Windows), `PosixSignalRegistration` (Windows), and threads/sockets/TLS/OS-crypto/processes on WASI (`tests/platform-skips.txt`) |
+| `CSLLVM0001` | Construct not yet supported — for example `arglist`, `jmp`, `ckfinite`, undocumented source `__makeref`/`__reftype`/`__refvalue`, or unsupported expression-tree shapes. |
+| `CSLLVM0002` | Missing library member across intrinsics, corelib contracts, and framework IL. |
+| `CSLLVM0006` | A stack-trace frame inside corelib internals was omitted. |
+| `CSLLVM0011` | Invalid `[UnmanagedCallersOnly(EntryPoint)]` declaration (must be `static` and non-generic). |
+| `NotSupportedException` | Unreached reflection targets (`obj.GetType()`), `MakeByRefType`, `Reflection.Emit`, HTTP/3/QUIC, NTLM/Negotiate, or cross-process named `Mutex`. |
+| `PlatformNotSupportedException` | OS-unavailable APIs such as `FileSystemWatcher` on macOS/Windows, `PosixSignalRegistration` on Windows, and threads, sockets, TLS, OS crypto, or processes on WASI (`tests/platform-skips.txt`). |
 
 ## Current Trade-Offs
 
-- **Compile speed:** Whole-program LLVM optimization over framework IL takes longer than NativeAOT on large apps (`8.9 vs 6.5 s` compatibility median; `84 vs 27 s` TechEmpower CLI; `119 vs 33 s` `PublishAot`).
-- **Explicit safety checks & floating-point order:** Null checks remain explicit (`NullReferenceException`, never relying on fault traps) and floating-point reductions are not reassociated, preserving exact `.NET` semantics and hardening at a modest cost on select loops.
-- **Closed-world reflection & `dynamic`:** No `Reflection.Emit` or dynamic `Assembly.LoadFrom`; reflection targets outside `[DynamicallyAccessedMembers]` or unreachable types throw `NotSupportedException`, and `dynamic` binds at compile time ([ADR 0018](adr/0018-reflection-metadata.md), [ADR 0019](adr/0019-dynamic.md)).
-- **Opt-in GC modes:** Default conservative non-moving STW mark-sweep keeps binary size and idle RSS small; generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`, incompatible with nursery/`wasm32`) are opt-in.
-- **Runtime & footprint gaps:** Select Linux/ARM64 microbenchmarks and wake-up-sensitive paths (`asyncfanout`, `fileio`, AES-CBC 1 MiB decryption, thread-pool loopback wake-up) trail NativeAOT, and culture/TLS startup contributes noticeable baseline size on small networking or formatted-output apps ([benchmarks.md](benchmarks.md)).
+- **Compile speed:** Whole-program LLVM optimization over framework IL takes longer than NativeAOT on large applications (`8.9 vs 6.5 s` compatibility median; `84 vs 27 s` on TechEmpower CLI; `119 vs 33 s` under `PublishAot`).
+- **Explicit safety checks and floating-point ordering:** `csharpc` keeps explicit null checks (`NullReferenceException`, never relying on hardware fault traps) and avoids reassociating floating-point reductions. That preserves exact .NET semantics and hardening at a modest cost on select loops.
+- **Closed-world reflection and `dynamic`:** `Reflection.Emit` and dynamic `Assembly.LoadFrom` are unsupported. Reflection targets outside `[DynamicallyAccessedMembers]` or unreachable types throw `NotSupportedException`, and `dynamic` binds at compile time ([ADR 0018](adr/0018-reflection-metadata.md), [ADR 0019](adr/0019-dynamic.md)).
+- **Opt-in GC modes:** The default conservative non-moving stop-the-world mark-sweep GC keeps binary size and idle RSS low. The generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`, incompatible with the nursery and `wasm32-wasip1`) are opt-in.
+- **Runtime and baseline-size gaps:** A few Linux and ARM64 microbenchmarks and wake-up-sensitive paths (`asyncfanout`, `fileio`, AES-CBC 1 MiB decryption, and thread-pool loopback wake-up) currently trail NativeAOT. Culture and TLS startup also add noticeable baseline size to small networking or formatted-output apps ([benchmarks.md](benchmarks.md)).
 
-See also: [benchmarks.md](benchmarks.md) | [18-compatibility.md](18-compatibility.md) | [08-drop-in.md](08-drop-in.md) | [17-security.md](17-security.md) | [05-testing.md](05-testing.md).
+See also: [Benchmarks](benchmarks.md), [Compatibility](18-compatibility.md), [Drop-in .NET & PublishAot](08-drop-in.md), [Security & Hardening](17-security.md), and [Testing & Reproducible Builds](05-testing.md).

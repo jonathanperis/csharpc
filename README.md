@@ -3,14 +3,14 @@
 # csharpc
 
 **Compile C# straight to native.**
-Turn C# source, `.csproj` projects, and .NET IL assemblies into small, fast, hardened executables with Roslyn and LLVM 18 — standalone like `rustc`, or behind `PublishAot`.
+Turn C# source files, `.csproj` projects, and .NET IL assemblies into small, fast, hardened executables with Roslyn and LLVM 18 — standalone like `rustc`, or behind `PublishAot`.
 
 [![CI](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml/badge.svg)](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-jonathanperis.dev%2Fcsharpc-0f766e)](https://jonathanperis.dev/csharpc/)
 ![.NET 11 / C# 14](https://img.shields.io/badge/.NET%2011%20%E2%80%A2%20C%23%2014-512BD4)
 ![license MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
-**[Website & Docs](https://jonathanperis.dev/csharpc/) · [Quick Start](docs/getting-started.md) · [Capabilities](docs/capabilities.md) · [Benchmarks](docs/benchmarks.md) · [Codebase Map](https://jonathanperis.dev/csharpc/codebase/)**
+**[Website & Docs](https://jonathanperis.dev/csharpc/) · [Quick Start](docs/getting-started.md) · [CLI Reference](docs/cli-reference.md) · [Capabilities](docs/capabilities.md) · [Benchmarks](docs/benchmarks.md) · [Codebase Map](https://jonathanperis.dev/csharpc/codebase/)**
 
 </div>
 
@@ -103,13 +103,13 @@ Explore full LLVM IR, x86-64 disassembly, `checksec` outputs, and interactive be
 
 ## Quick install
 
-Prebuilt releases bundle `csharpc`, runtime bitcode, `.NET 11` framework IL, and `libLLVM` 18 (no .NET SDK required; host `clang` needed to link):
+Prebuilt releases bundle `csharpc`, runtime bitcode, `.NET 11` framework IL, and `libLLVM` 18 — no .NET SDK is required to compile single `.cs` files, only a host `clang` toolchain to link:
 
 ```bash
 # Linux (sudo apt install clang-18 lld-18) / macOS (brew install llvm@18)
 curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash
 
-# Container (includes clang + libLLVM) | or dotnet tool (needs host clang)
+# Container (includes clang + libLLVM) or global dotnet tool (uses host clang)
 docker run --rm -v "$PWD":/work -w /work ghcr.io/jonathanperis/csharpc:latest-main app.cs -o app
 dotnet tool install -g csharpc --prerelease
 
@@ -125,9 +125,9 @@ csharpc --target wasm32-wasip1 hello.cs -o hello.wasm && wasmtime run --dir=. he
 irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | iex
 ```
 
-**`Csharpc.Sdk` NuGet package** (`UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` + `UseCsharpcPublishAot=true`) is pure IL and does **not** bundle `libLLVM`; it requires **`.NET 11` GA SDK (`11.0.100+`)**, host **`libLLVM` 18–20**, and **`clang`** (`apt: libllvm18 clang-18 lld-18`, `brew: llvm@18`, Windows: LLVM-MinGW), or `CSHARPC_LIBLLVM` / `CSHARPC_CC`.
+If you use the **`Csharpc.Sdk` NuGet package** (`UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` with `UseCsharpcPublishAot=true`), note that it is pure IL and does **not** bundle `libLLVM`. You need the **`.NET 11` GA SDK (`11.0.100+`)**, a host **`libLLVM` 18–20**, and **`clang`** (`apt: libllvm18 clang-18 lld-18`, `brew: llvm@18`, or LLVM-MinGW on Windows), or overrides via `CSHARPC_LIBLLVM` and `CSHARPC_CC`.
 
-See [docs/getting-started.md](docs/getting-started.md) for source builds, CLI flags, and env vars, and [docs/08-drop-in.md](docs/08-drop-in.md) for MSBuild and `PublishAot=true`.
+Start with the [Quick Start](docs/getting-started.md), browse every flag in the [CLI Reference](docs/cli-reference.md), or read [Drop-in .NET & PublishAot](docs/08-drop-in.md) for MSBuild setup.
 
 ## How it works
 
@@ -141,24 +141,24 @@ flowchart LR
     opt --> exe(["Native / WASI binary"])
 ```
 
-- **Official C# semantics:** Roslyn handles parsing, binding, and diagnostics against `.NET 11`; precompiled `.dll` and NuGet inputs lower from IL ([ADR 0010](docs/adr/0010-il-frontend.md)).
-- **Direct LLVM lowering:** Control-flow graphs and IL lower to LLVM IR with canonical shared generics for reference types ([ADR 0026](docs/adr/0026-shared-generics.md)), monomorphized structs, stack allocation, and LLVM coroutine `async`.
-- **Real .NET libraries on a compact runtime:** BCL libraries (collections, LINQ, JSON, Regex, I/O, sockets, HTTP, TLS) compile directly from `.NET`'s own framework IL over C# contracts ([ADR 0023](docs/adr/0023-framework-il-first.md)) and a C runtime for GC, exceptions, threads, and OS boundaries ([docs/04-runtime.md](docs/04-runtime.md)).
-- **Hardened whole-program link:** Everything internalizes except `main` or explicit native exports, links the runtime as LLVM bitcode, optimizes whole-program, and strips unused code ([docs/17-security.md](docs/17-security.md)).
+- **Official C# semantics:** Roslyn handles parsing, binding, and diagnostics against `.NET 11`. Precompiled `.dll` and NuGet inputs lower directly from IL ([ADR 0010](docs/adr/0010-il-frontend.md)).
+- **Direct LLVM lowering:** Control-flow graphs and IL lower to LLVM IR with canonical shared generics for reference types ([ADR 0026](docs/adr/0026-shared-generics.md)), monomorphized structs, escape-analysis stack allocation, and LLVM coroutine `async`.
+- **Real .NET libraries on a compact runtime:** BCL libraries (collections, LINQ, JSON, Regex, I/O, sockets, HTTP, and TLS) compile directly from `.NET`'s own framework IL over C# contracts ([ADR 0023](docs/adr/0023-framework-il-first.md)) and a compact C runtime for GC, exceptions, threads, and OS boundaries ([docs/04-runtime.md](docs/04-runtime.md)).
+- **Hardened whole-program link:** Everything internalizes except `main` or explicit native exports. The runtime links in as LLVM bitcode, optimizes whole-program, and strips unused code ([docs/17-security.md](docs/17-security.md)).
 
 ## Platforms, Workflows & Boundaries
 
 | Workflow | Entry point | Scope & verified parity |
 |---|---|---|
-| **Standalone CLI** | `csharpc app.cs -o app` · `App.csproj` · `app.dll` | Single-file, `.csproj`, and precompiled IL/NuGet compilation; **95.6 %** (212 better, 224 ties, 20 worse) on TechEmpower ASP.NET Core |
-| **`Csharpc.Sdk` MSBuild** | `UseCsharpc=true` · `PublishCsharpc=true` · `PublishAot=true` + `UseCsharpcPublishAot=true` | Standard `.NET 11` SDK integration with NativeAOT MSBuild property names (`OptimizationPreference`, `IlcInstructionSet`, `NativeLib`, `StripSymbols`, trimming switches) |
-| **Zero-ILCompiler `PublishAot` SDK** | `tools/dotnet-fork/build-sdk.sh` → `dotnet publish -p:PublishAot=true` | Standalone `.NET 11` SDK with `ILCompiler` removed (**58/58** checks); passes `dotnet/sdk` `PublishAot` (**34/34**), `dotnet/runtime` `src/tests/nativeaot/` (**32/32**), `TrimmingTests` (**59/59**), and **92.5 %** (188/234/34) on TechEmpower |
+| **Standalone CLI** | `csharpc app.cs -o app`, `App.csproj`, or `app.dll` | Single-file, `.csproj`, and precompiled IL/NuGet compilation. **95.6 %** (212 better, 224 ties, 20 worse) on TechEmpower ASP.NET Core. |
+| **`Csharpc.Sdk` MSBuild** | `UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` + `UseCsharpcPublishAot=true` | Standard `.NET 11` SDK integration using NativeAOT MSBuild property names (`OptimizationPreference`, `IlcInstructionSet`, `NativeLib`, `StripSymbols`, and trimming switches). |
+| **Zero-ILCompiler `PublishAot` SDK** | `tools/dotnet-fork/build-sdk.sh` then `dotnet publish -p:PublishAot=true` | Standalone `.NET 11` SDK with `ILCompiler` removed (**58/58** checks). Passes `dotnet/sdk` `PublishAot` (**34/34**), `dotnet/runtime` `src/tests/nativeaot/` (**32/32**), `TrimmingTests` (**59/59**), and **92.5 %** (188/234/34) on TechEmpower. |
 
-- **Supported targets:** Five CI-tested targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`) plus Android NDK cross-compilation (`aarch64-linux-android`, `x86_64-linux-android`).
-- **FOSS debugging:** `-g` emits DWARF 4 (source and portable PDBs) with bundled GDB/LLDB pretty-printers for `gdb`, `lldb`, Neovim (`nvim-dap`), Zed, and VS Code CodeLLDB ([docs/13-debugging.md](docs/13-debugging.md)).
-- **Reproducible builds:** Pinning inputs, `--cpu`, `CSHARPC_OPT_UNITS=1`, and `SOURCE_DATE_EPOCH` yields bit-identical stripped binaries across directories ([docs/05-testing.md#reproducible-builds](docs/05-testing.md#reproducible-builds)).
-- **Correctness guarantee:** Programs match `.NET` byte-for-byte at `-O0` and `-O2` (1,097 differential samples, 453 conformance tests, 15 larger apps, [.NET Framework IL](docs/12-corelib.md)); unsupported constructs fail at compile time (`CSLLVM0001`).
-- **Closed-world boundaries:** Matches NativeAOT — no runtime codegen or dynamic assembly loading, `[DynamicallyAccessedMembers]`-scoped reflection ([ADR 0018](docs/adr/0018-reflection-metadata.md)), and compile-time `dynamic` ([ADR 0019](docs/adr/0019-dynamic.md)). See [docs/capabilities.md](docs/capabilities.md) and [docs/benchmarks.md](docs/benchmarks.md).
+- **Supported targets:** Five CI-tested targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, and `wasm32-wasip1`) plus Android NDK cross-compilation (`aarch64-linux-android` and `x86_64-linux-android`).
+- **FOSS debugging:** `-g` emits DWARF 4 (for both source files and portable PDBs) with bundled pretty-printers for `gdb`, `lldb`, Neovim (`nvim-dap`), Zed, and VS Code CodeLLDB ([docs/13-debugging.md](docs/13-debugging.md)).
+- **Reproducible builds:** Pinning inputs, `--cpu`, `CSHARPC_OPT_UNITS=1`, and `SOURCE_DATE_EPOCH` yields bit-identical stripped binaries across working directories ([docs/05-testing.md#reproducible-builds](docs/05-testing.md#reproducible-builds)).
+- **Correctness guarantee:** Programs match `.NET` byte for byte at `-O0` and `-O2` (1,097 differential samples, 453 conformance tests, 15 larger apps, and [.NET Framework IL](docs/12-corelib.md)). Unsupported constructs fail explicitly at compile time (`CSLLVM0001`).
+- **Closed-world boundaries:** Matches NativeAOT — no run-time code generation or dynamic assembly loading, `[DynamicallyAccessedMembers]`-scoped reflection ([ADR 0018](docs/adr/0018-reflection-metadata.md)), and compile-time `dynamic` ([ADR 0019](docs/adr/0019-dynamic.md)). See [docs/capabilities.md](docs/capabilities.md) and [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Documentation & contributing
 
@@ -166,12 +166,12 @@ Browse **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)** or op
 
 | Section | Docs |
 |---|---|
-| **Guide** | [Quick Start & CLI](docs/getting-started.md) · [Drop-in .NET & PublishAot](docs/08-drop-in.md) · [Capabilities & Platforms](docs/capabilities.md) · [Debugging](docs/13-debugging.md) · [Security](docs/17-security.md) · [Benchmarks](docs/benchmarks.md) |
+| **Guide** | [Quick Start](docs/getting-started.md) · [CLI Reference](docs/cli-reference.md) · [Drop-in .NET & PublishAot](docs/08-drop-in.md) · [Capabilities & Platforms](docs/capabilities.md) · [Debugging](docs/13-debugging.md) · [Security](docs/17-security.md) · [Benchmarks](docs/benchmarks.md) |
 | **Compatibility & Testing** | [Compatibility](docs/18-compatibility.md) · [Testing & CI](docs/05-testing.md) · [Contributing](docs/CONTRIBUTING.md) · [Raw Results](benchmarks/RESULTS.md) |
 | **Internals** | [Architecture](docs/02-architecture.md) · [Lowering](docs/03-lowering.md) · [Runtime (`csrt`)](docs/04-runtime.md) · [Async](docs/10-async.md) · [Threading](docs/14-threading.md) · [Corelib & Framework IL](docs/12-corelib.md) · [Interop & I/O](docs/16-interop-io.md) · [Globalization](docs/19-globalization.md) |
 | **Architecture Decisions** | [ADRs (`docs/adr/`)](docs/adr/) |
 
-Repro bug reports work best with a minimal C# program and what `dotnet run` prints. Verify compiler changes with `tests/run.sh --all-opts` and `tests/conformance.sh -j 4`; see [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
+The most helpful bug reports include a minimal C# program and what `dotnet run` prints. Before sending a compiler patch, run `tests/run.sh --all-opts` and `tests/conformance.sh -j 4`; see [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 
 Dual-licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT), at your option (see [LICENSE](LICENSE)).
 

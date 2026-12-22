@@ -62,12 +62,12 @@ const { base, totalDocs } = Astro.props;
     const KIND_LABELS = { c: 'Guide', a: 'ADR' };
 
     const QUICK_JUMPS = [
-      { title: 'Quick Start & CLI', sub: 'Install, compile modes, flags, and env vars', kind: 'c', href: `${base}/docs/getting-started/` },
-      { title: 'Drop-in .NET & MSBuild', sub: 'Csharpc.Sdk, UseCsharpc, and PublishAot parity', kind: 'c', href: `${base}/docs/08-drop-in/` },
-      { title: 'Architecture', sub: 'Roslyn CFG -> LLVM IR -> native executable', kind: 'c', href: `${base}/docs/02-architecture/` },
-      { title: 'Security & Hardening', sub: 'Exploit mitigations, bounds checks, checksec', kind: 'c', href: `${base}/docs/17-security/` },
-      { title: 'Compatibility & Parity', sub: 'NativeAOT parity and IL survey', kind: 'c', href: `${base}/docs/18-compatibility/` },
-      { title: 'Debugging (GDB / LLDB / DAP)', sub: 'DWARF 4, pretty-printers, Neovim/Zed/VS Code', kind: 'c', href: `${base}/docs/13-debugging/` },
+      { title: 'Quick Start', sub: 'Install and compile your first native binary', kind: 'c', href: `${base}/docs/getting-started/` },
+      { title: 'CLI Reference', sub: 'Flags, targets, output modes, and env vars', kind: 'c', href: `${base}/docs/cli-reference/` },
+      { title: 'Drop-in .NET & PublishAot', sub: 'Csharpc.Sdk, UseCsharpc, and PublishAot parity', kind: 'c', href: `${base}/docs/08-drop-in/` },
+      { title: 'Capabilities & Platforms', sub: 'Language support, 7 targets, and boundaries', kind: 'c', href: `${base}/docs/capabilities/` },
+      { title: 'Debugging', sub: 'DWARF 4, pretty-printers, and DAP adapter', kind: 'c', href: `${base}/docs/13-debugging/` },
+      { title: 'Security & Hardening', sub: 'Exploit mitigations, bounds checks, and checksec', kind: 'c', href: `${base}/docs/17-security/` },
     ];
 
     let indexData = null;

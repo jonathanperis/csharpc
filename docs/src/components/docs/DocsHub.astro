@@ -1,146 +1,85 @@
 ---
-import type { CorpusStats, NavGroup } from '../../lib/nav';
-
 interface Props {
-  groups: NavGroup[];
   base: string;
-  stats: CorpusStats;
 }
 
-const { groups, base, stats } = Astro.props;
+const { base } = Astro.props;
 
-const startCards = [
+const startLinks = [
   {
-    tag: 'Setup',
-    title: 'Quick Start & CLI',
-    desc: 'Install csharpc, compile .cs, .csproj, .dll, Android, and WASI targets, and inspect CLI flags and env vars.',
+    title: 'Quick Start',
+    desc: 'Install csharpc and compile your first C# file, project, or WebAssembly module.',
     href: `${base}/docs/getting-started/`,
   },
   {
-    tag: 'MSBuild',
     title: 'Drop-in .NET & PublishAot',
-    desc: 'Build existing projects with Csharpc.Sdk, PublishAot=true, and the zero-ILCompiler .NET 11 fork SDK.',
+    desc: 'Build existing .NET projects with Csharpc.Sdk, PublishAot, or the zero-ILCompiler fork SDK.',
     href: `${base}/docs/08-drop-in/`,
   },
   {
-    tag: 'Support',
-    title: 'Capabilities & Platforms',
-    desc: 'Full C# 14 / .NET 11 feature matrix, 7 target triples, and closed-world boundaries.',
-    href: `${base}/docs/capabilities/`,
+    title: 'CLI Reference',
+    desc: 'Flags, optimization levels, target triples, output formats, and environment variables.',
+    href: `${base}/docs/cli-reference/`,
   },
   {
-    tag: 'Benchmarks',
-    title: 'Benchmarks & Production Proof',
-    desc: 'TechEmpower ASP.NET Core (CLI + PublishAot), microbenchmarks, footprint scaling, and upstream suite parity.',
-    href: `${base}/docs/benchmarks/`,
+    title: 'Debugging',
+    desc: 'Debug native output with DWARF 4 info, GDB/LLDB pretty-printers, and the DAP adapter.',
+    href: `${base}/docs/13-debugging/`,
   },
 ];
 
-const compilerGroup = groups.find((g) => g.id === 'compiler-and-runtime');
-const qualityGroup = groups.find((g) => g.id === 'verification-and-quality');
-const startGroup = groups.find((g) => g.id === 'start');
-const adrGroup = groups.find((g) => g.id === 'adrs');
-
-const securityItem = startGroup?.items.find((i) => i.id === '17-security');
-const debugItem = startGroup?.items.find((i) => i.id === '13-debugging');
-const firstAdr = adrGroup?.items[0];
-const keyAdrs = (adrGroup?.items ?? []).filter((a) =>
-  ['0016', '0023', '0024', '0026', '0004', '0009'].includes(a.code),
-);
+const footerLinks = [
+  { label: 'Capabilities & Platforms', href: `${base}/docs/capabilities/` },
+  { label: 'Security', href: `${base}/docs/17-security/` },
+  { label: 'Benchmarks', href: `${base}/docs/benchmarks/` },
+  { label: 'Compatibility', href: `${base}/docs/18-compatibility/` },
+  { label: 'Codebase Map', href: `${base}/codebase/` },
+];
 ---
 
-<section class="docs-hub-hero" aria-labelledby="docs-hub-title">
-  <h1 id="docs-hub-title">Documentation</h1>
-  <p class="docs-lead">
-    Guides, CLI usage, compiler and runtime internals, benchmarks, and architectural decisions for csharpc.
-  </p>
+<section class="docs-hub" aria-labelledby="docs-hub-title">
+  <header class="hub-intro">
+    <h1 id="docs-hub-title">Documentation</h1>
+    <p class="hub-lead">
+      Compile C# source, <code>.csproj</code> projects, and .NET IL assemblies straight to native executables or WebAssembly with Roslyn and LLVM 18.
+      Use <code>csharpc</code> standalone like <code>rustc</code>, or run it behind <code>PublishAot</code> as a drop-in NativeAOT replacement.
+    </p>
+  </header>
 
-  <button type="button" class="hub-search-bar" data-open-search aria-label="Search documentation">
-    <span class="hub-search-left">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="11" cy="11" r="8"></circle>
-        <path d="m21 21-4.3-4.3"></path>
-      </svg>
-      <span>Search guides, CLI flags, ADRs…</span>
-    </span>
-    <kbd>/</kbd>
-  </button>
-</section>
+  <div class="code-frame hub-code" data-lang="bash">
+    <div class="code-frame-bar">
+      <span class="code-lang">BASH</span>
+      <button type="button" class="code-copy" data-copy-code aria-label="Copy bash block">Copy</button>
+    </div>
+    <pre><code><span class="hub-tok-comment"># Install csharpc</span>
+curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash
 
-<section class="hub-block" aria-labelledby="hub-start-heading">
-  <h2 class="hub-section-heading" id="hub-start-heading">Start here</h2>
-  <div class="hub-start-grid">
-    {startCards.map((card) => (
-      <article class="hub-start-card">
-        <div class="hub-card-top">
-          <span class="hub-card-tag">{card.tag}</span>
-          <span class="hub-card-arrow" aria-hidden="true">→</span>
-        </div>
-        <h3>
-          <a class="hub-card-link" href={card.href}>{card.title}</a>
-        </h3>
-        <p>{card.desc}</p>
-      </article>
+<span class="hub-tok-comment"># Compile a single file or a .csproj project</span>
+csharpc Hello.cs -O2 -o hello &amp;&amp; ./hello
+csharpc App.csproj -c Release -o app</code></pre>
+  </div>
+
+  <section class="hub-start" aria-labelledby="hub-start-heading">
+    <h2 id="hub-start-heading">Where to start</h2>
+    <div class="hub-grid">
+      {startLinks.map((item) => (
+        <a class="hub-cell" href={item.href}>
+          <span class="hub-cell-title">
+            {item.title}
+            <span class="hub-cell-arrow" aria-hidden="true">→</span>
+          </span>
+          <span class="hub-cell-desc">{item.desc}</span>
+        </a>
+      ))}
+    </div>
+  </section>
+
+  <nav class="hub-links" aria-label="More documentation">
+    {footerLinks.map((link, idx) => (
+      <>
+        {idx > 0 && <span class="hub-links-sep" aria-hidden="true">·</span>}
+        <a href={link.href}>{link.label}</a>
+      </>
     ))}
-  </div>
+  </nav>
 </section>
-
-<section class="hub-block" aria-labelledby="hub-dir-heading">
-  <h2 class="hub-section-heading" id="hub-dir-heading">Browse by section</h2>
-  <div class="hub-directory-grid">
-    <div class="hub-dir-card">
-      <h3>Guide &amp; Quality</h3>
-      <ul class="hub-dir-list">
-        {securityItem && (
-          <li><a href={securityItem.href}>{securityItem.short}</a></li>
-        )}
-        {debugItem && (
-          <li><a href={debugItem.href}>{debugItem.short}</a></li>
-        )}
-        {(qualityGroup?.items ?? []).map((item) => (
-          <li><a href={item.href}>{item.short}</a></li>
-        ))}
-      </ul>
-    </div>
-
-    <div class="hub-dir-card">
-      <h3>Internals</h3>
-      <ul class="hub-dir-list">
-        {(compilerGroup?.items ?? []).map((item) => (
-          <li><a href={item.href}>{item.short}</a></li>
-        ))}
-      </ul>
-    </div>
-
-    <div class="hub-dir-card">
-      <h3>Architecture Decisions</h3>
-      <ul class="hub-dir-list">
-        {firstAdr && (
-          <li>
-            <a class="hub-dir-featured" href={firstAdr.href}>
-              <span>All ADRs</span>
-              <span class="kind-pill kind-adr">{stats.adrCount} ADRs</span>
-            </a>
-          </li>
-        )}
-        {keyAdrs.map((adr) => (
-          <li>
-            <a href={adr.href}>ADR {adr.code} · {adr.short}</a>
-          </li>
-        ))}
-      </ul>
-    </div>
-  </div>
-</section>
-
-<div class="hub-footer-note">
-  <a href={`${base}/codebase/`}>Interactive codebase map →</a>
-  <a
-    href="https://github.com/jonathanperis/csharpc/blob/main/docs/README.md"
-    target="_blank"
-    rel="noopener noreferrer"
-  >
-    Repository index (docs/README.md)
-    <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
-  </a>
-</div>

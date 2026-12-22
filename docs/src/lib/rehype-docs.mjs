@@ -145,7 +145,7 @@ export function rehypeCodeChrome() {
                       dataCopyCode: '',
                       ariaLabel: `Copy ${label.toLowerCase()} block`,
                     },
-                    children: [{ type: 'text', value: 'COPY' }],
+                    children: [{ type: 'text', value: 'Copy' }],
                   },
                 ],
               },

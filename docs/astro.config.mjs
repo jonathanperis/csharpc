@@ -80,6 +80,7 @@ export default defineConfig({
         } else if (
           url.endsWith('/docs/') ||
           url.endsWith('/docs/getting-started/') ||
+          url.endsWith('/docs/cli-reference/') ||
           url.endsWith('/docs/capabilities/') ||
           url.endsWith('/docs/benchmarks/') ||
           url.endsWith('/codebase/')

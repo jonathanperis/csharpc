@@ -40,8 +40,7 @@ export const GET: APIRoute = async () => {
           c: item.code,
           u: item.href,
           h: [
-            ['Start here', 'hub-start-heading'],
-            ['Browse by section', 'hub-dir-heading'],
+            ['Where to start', 'hub-start-heading'],
           ],
         });
         continue;

@@ -7,10 +7,8 @@ import SearchPalette from '../../components/docs/SearchPalette.astro';
 import DocsHub from '../../components/docs/DocsHub.astro';
 import '../../styles/docs.css';
 import {
-  corpusStats,
   kindOf,
   navigation,
-  readingMinutes,
   readingOrder,
   titleOf,
 } from '../../lib/nav';
@@ -28,11 +26,10 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const isRoot = entry.id === 'index';
 const kind = kindOf(entry.id);
 
-const [{ Content, headings }, groups, order, stats] = await Promise.all([
+const [{ Content, headings }, groups, order] = await Promise.all([
   render(entry),
   navigation(),
   readingOrder(),
-  corpusStats(),
 ]);
 
 const at = order.findIndex((d) => d.id === entry.id);
@@ -42,13 +39,11 @@ const next = at >= 0 && at < order.length - 1 ? order[at + 1] : undefined;
 const activeItem = order.find((d) => d.id === entry.id);
 const group = groups.find((g) => g.items.some((d) => d.id === entry.id));
 const source = entry.filePath?.replace(/^\.\//, '') ?? `${entry.id}.md`;
-const mins = readingMinutes(entry);
 const tocHeadings = isRoot ? [] : headings.filter((h) => h.depth === 2 || h.depth === 3);
 const hasToc = !isRoot && tocHeadings.length >= 2;
 const docTitle = titleOf(entry);
 const activeShort = activeItem?.short ?? docTitle;
 const title = isRoot ? 'Documentation | csharpc' : `${docTitle} | csharpc`;
-const kindLabel = kind === 'adr' ? 'ADR' : 'GUIDE';
 
 function truncateWord(text: string, maxLen = 155): string {
   if (text.length <= maxLen) return text;
@@ -119,9 +114,6 @@ const breadcrumbs = [
   breadcrumbs={breadcrumbs}
   bodyClass="docs-page"
 >
-  <div id="top"></div>
-  <div class="read-progress" id="readProgress" aria-hidden="true"></div>
-
   <div class="docs-shell" data-has-toc={hasToc ? 'true' : 'false'} data-doc-kind={kind}>
     <header class="mobile-header">
       <button
@@ -142,43 +134,28 @@ const breadcrumbs = [
         <span class="mobile-page-title">{isRoot ? 'Docs' : activeShort}</span>
       </div>
       <button type="button" class="mobile-search-btn" data-open-search aria-label="Search documentation">
-        <kbd>/</kbd>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <path d="m21 21-4.3-4.3"></path>
+        </svg>
       </button>
     </header>
 
     <div class="overlay" id="overlay" aria-hidden="true"></div>
 
-    <Sidebar groups={groups} activeId={entry.id} base={base} totalDocs={order.length} />
+    <Sidebar groups={groups} activeId={entry.id} base={base} />
 
     <div class="doc-main-wrap" id="docMainWrap">
       <main class="doc-article" id="main-content">
         {isRoot ? (
-          <DocsHub groups={groups} base={base} stats={stats} />
+          <DocsHub base={base} />
         ) : (
           <article class="doc-section">
-            <header class="doc-meta-bar">
-              <nav class="doc-breadcrumb" aria-label="Breadcrumb">
-                <a href={`${base}/docs/`}>Docs</a>
-                <span aria-hidden="true">/</span>
-                <span>{group?.label ?? 'docs'}</span>
-                <span aria-hidden="true">/</span>
-                <span class="crumb-file">{source}</span>
-              </nav>
-              <div class="doc-meta-telemetry">
-                <span class:list={['kind-pill', `kind-${kind}`]}>{kindLabel}</span>
-                <span class="meta-stat">~{mins} min</span>
-                {hasToc && <span class="meta-stat">{tocHeadings.length} sections</span>}
-                <a
-                  class="meta-source"
-                  href={`https://github.com/jonathanperis/csharpc/blob/main/docs/${source}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  GitHub
-                  <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
-                </a>
-              </div>
-            </header>
+            <nav class="doc-breadcrumb" aria-label="Breadcrumb">
+              <a href={`${base}/docs/`}>Docs</a>
+              <span class="crumb-sep" aria-hidden="true">/</span>
+              <span>{group?.label ?? 'Guide'}</span>
+            </nav>
 
             <TableOfContents headings={headings} variant="inline" />
 
@@ -188,16 +165,28 @@ const breadcrumbs = [
           </article>
         )}
 
+        {!isRoot && (
+          <div class="doc-footer-meta">
+            <a
+              href={`https://github.com/jonathanperis/csharpc/blob/main/docs/${source}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Edit this page on GitHub ↗
+            </a>
+          </div>
+        )}
+
         <nav class="doc-pager" aria-label="Previous and next document">
           {prev && (
             <a href={prev.href}>
-              <small>← previous</small>
+              <small>← Previous</small>
               <span>{prev.kind === 'adr' && prev.code ? `ADR ${prev.code} · ` : ''}{prev.short}</span>
             </a>
           )}
           {next && (
             <a class="next" href={next.href}>
-              <small>next →</small>
+              <small>Next →</small>
               <span>{next.kind === 'adr' && next.code ? `ADR ${next.code} · ` : ''}{next.short}</span>
             </a>
           )}
@@ -208,14 +197,10 @@ const breadcrumbs = [
     {!isRoot && <TableOfContents headings={headings} variant="rail" />}
   </div>
 
-  <a class="floating-top" id="floatingTop" href="#top" data-scroll-top aria-label="Back to top" hidden>↑</a>
-
   <SearchPalette base={base} totalDocs={order.length} />
 
   <script is:inline>
     (() => {
-      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
       // 1. Right TOC scroll-spy + inline mobile TOC auto-close.
       const tocLinks = Array.from(document.querySelectorAll('.toc-link[data-toc-slug]'));
       const tocNav = document.getElementById('tocNav');
@@ -274,7 +259,10 @@ const breadcrumbs = [
         }
       });
 
-      // 2. Delegated code block Copy button.
+      // 2. Delegated code block Copy button (normalizes static COPY label emitted by rehype-docs).
+      document.querySelectorAll('[data-copy-code]').forEach((btn) => {
+        if (btn.textContent?.trim() === 'COPY') btn.textContent = 'Copy';
+      });
       document.addEventListener('click', (e) => {
         const btn = e.target instanceof Element ? e.target.closest('[data-copy-code]') : null;
         if (!btn) return;
@@ -282,11 +270,11 @@ const breadcrumbs = [
         const text = pre?.textContent ?? '';
         if (!text) return;
         const finish = (ok) => {
-          btn.textContent = ok ? 'COPIED' : 'FAILED';
+          btn.textContent = ok ? 'Copied' : 'Failed';
           btn.dataset.copied = ok ? 'true' : 'false';
           clearTimeout(btn._copyTimer);
           btn._copyTimer = setTimeout(() => {
-            btn.textContent = 'COPY';
+            btn.textContent = 'Copy';
             delete btn.dataset.copied;
           }, 1800);
         };
@@ -295,40 +283,6 @@ const breadcrumbs = [
         } else {
           finish(false);
         }
-      });
-
-      // 3. Reading progress bar + floating back-to-top visibility (passive rAF).
-      const progressBar = document.getElementById('readProgress');
-      const floatingTop = document.getElementById('floatingTop');
-      let rafId = 0;
-
-      function updateScroll() {
-        rafId = 0;
-        const scrollTop = window.scrollY || document.documentElement.scrollTop;
-        const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-        if (progressBar && !reducedMotion) {
-          const ratio = Math.min(1, Math.max(0, scrollTop / maxScroll));
-          progressBar.style.transform = `scaleX(${ratio})`;
-        }
-        if (floatingTop) {
-          floatingTop.hidden = scrollTop < 500;
-        }
-      }
-
-      window.addEventListener(
-        'scroll',
-        () => {
-          if (!rafId) rafId = requestAnimationFrame(updateScroll);
-        },
-        { passive: true }
-      );
-      updateScroll();
-
-      document.addEventListener('click', (e) => {
-        const topLink = e.target instanceof Element ? e.target.closest('[data-scroll-top]') : null;
-        if (!topLink) return;
-        e.preventDefault();
-        window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
       });
     })();
   </script>

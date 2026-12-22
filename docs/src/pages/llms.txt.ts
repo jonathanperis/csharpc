@@ -40,7 +40,7 @@ export const GET: APIRoute = async ({ site }) => {
     '',
     '> Compile C# straight to native. Turn C# source, `.csproj` projects, and .NET IL assemblies into small, fast, hardened executables with Roslyn and LLVM 18 — standalone like `rustc`, or behind `PublishAot` on a zero-ILCompiler .NET 11 fork SDK.',
     '',
-    'csharpc lowers Roslyn ControlFlowGraph (MIR) and .NET IL straight to LLVM 18 IR with whole-program LTO, a compact C runtime (`csrt` for GC, exceptions, threads, and OS boundaries), DWARF 4 (`-g`) debugging with bundled GDB/LLDB pretty-printers and a DAP adapter, reproducible builds, and `.NET` framework IL support—with zero JIT and zero CoreCLR at runtime.',
+    'csharpc lowers Roslyn ControlFlowGraph (MIR) and .NET IL straight to LLVM 18 IR with whole-program LTO, a compact C runtime (`csrt` for GC, exceptions, threads, and OS boundaries), DWARF 4 (`-g`) debugging with bundled GDB/LLDB pretty-printers and a DAP adapter, reproducible builds, and `.NET` framework IL support, with zero JIT and zero CoreCLR at runtime.',
     '',
     'License: `MIT OR Apache-2.0`.',
     '',

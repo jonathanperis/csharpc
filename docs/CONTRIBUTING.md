@@ -1,10 +1,12 @@
 # Contributing to csharpc
 
-Every compiled program must match real .NET (`dotnet run`) byte-for-byte on stdout and exit code. Never edit `.expected` files by hand. Open issues are capped at **5**; every change follows issue -> branch -> PR (`Fixes #N`) -> green CI -> close ([AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report)).
+Welcome! Every program compiled by `csharpc` must match real `.NET` (`dotnet run`) byte for byte on stdout and exit code, so please never edit `.expected` files by hand.
 
-## Setup & Adding a Test
+To keep the backlog focused, open issues are capped at **5** at a time. Every change follows the same flow: open an issue first, work on a branch from `main`, open a pull request with `Fixes #N`, wait for green CI, merge, and close the issue ([full workflow in AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report)).
 
-Install `.NET 11` SDK, `LLVM 18` (`libLLVM-18`), and `clang` ([Quick Start & CLI](getting-started.md), [README](../README.md#quick-install)):
+## Set up your environment
+
+Install the `.NET 11` SDK, `LLVM 18` (`libLLVM-18`), and `clang` (see [Quick Start](getting-started.md) and [README](../README.md#quick-install)), then build the compiler and run the core suites:
 
 ```bash
 dotnet build src/Csharpc -c Release
@@ -13,22 +15,28 @@ tests/conformance.sh -j 4        # 195-program conformance corpus
 tests/conformance2.sh -j 4       # 258-program adversarial conformance corpus
 ```
 
-1. Add a deterministic, warning-free program in `tests/samples/NNN_name.cs`.
-2. Record real .NET's output: `tests/run.sh --regen NNN_name` (`.expected`, `.exitcode`, optional `.stdin`).
-3. Verify: `tests/run.sh --all-opts NNN_name`.
+## Add a regression sample
 
-## Bug Reports & CI Gates
+Every bug fix should include a minimal sample under `tests/samples/`:
 
-- **Bug reports:** Minimal C# reproducer, `dotnet run` vs `csharpc` output (or diagnostic), and `-O0`/`-O2`.
-- **Merge bar:** Five `test (<platform>)` jobs (`linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`, `wasm32-wasi`) plus three `Bootstrap` checks (`Roslyn hosted from IL`, `csharpc compiles csharpc` `-O0`/`-O2`) for `src/**` changes ([05-testing.md](05-testing.md)); docs-only commits skip compiler suites when an ancestor is green.
-- **Targeted CI:** On `ci/<topic>`, add `ci/targets` or a commit trailer `CI-Only: filter=... platforms=... repeat=...` (not a merge gate; `gh workflow run` is HTTP 403).
+1. Write a deterministic, warning-free program in `tests/samples/NNN_name.cs`.
+2. Record real `.NET`'s output with `tests/run.sh --regen NNN_name` (creates `.expected`, plus `.exitcode` or `.stdin` when needed).
+3. Verify it passes at both optimization levels with `tests/run.sh --all-opts NNN_name`.
 
-## Repository Map & Style
+## Filing bugs and passing CI
 
-| Area | Path |
+- **Great bug reports** include a minimal C# reproducer, the output from `dotnet run`, the output or diagnostic from `csharpc`, and whether the issue happens at `-O0`, `-O2`, or both.
+- **Merge bar:** Pull requests must pass all five `test (<platform>)` jobs (`linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`, and `wasm32-wasi`). Any change touching `src/**` must also pass the three `Bootstrap` checks (`Roslyn hosted from IL`, and `csharpc compiles csharpc` at `-O0` and `-O2`). Docs-only commits skip compiler suites when an ancestor is already green. See [Testing & CI](05-testing.md) for details.
+- **Targeted CI:** When investigating a specific flake on a `ci/<topic>` branch, add a `ci/targets` file or a commit trailer `CI-Only: filter=... platforms=... repeat=...`. Targeted runs are diagnostic only and do not gate merges (`gh workflow run` returns HTTP 403 from standard checkouts).
+
+## Where things live and coding style
+
+| Area | Location |
 |---|---|
-| Front-end, driver & MSBuild SDK | [`src/Csharpc/Frontend`](../src/Csharpc/Frontend), [`src/Csharpc/Driver`](../src/Csharpc/Driver), [`src/Csharpc.Sdk`](../src/Csharpc.Sdk) |
-| CFG -> LLVM IR, Intrinsics & bindings | [`src/Csharpc/CodeGen`](../src/Csharpc/CodeGen), [`Intrinsics.cs`](../src/Csharpc/CodeGen/Intrinsics.cs), [`src/Csharpc/Llvm`](../src/Csharpc/Llvm) |
-| Corelib contracts, CoreLib slice & `csrt` | [`src/Csharpc/corelib`](../src/Csharpc/corelib), [`src/Csharpc/upstream-types`](../src/Csharpc/upstream-types), [`src/runtime`](../src/runtime) |
+| Front-end, driver, and MSBuild SDK | [`src/Csharpc/Frontend`](../src/Csharpc/Frontend), [`src/Csharpc/Driver`](../src/Csharpc/Driver), [`src/Csharpc.Sdk`](../src/Csharpc.Sdk) |
+| CFG to LLVM IR, intrinsics, and LLVM bindings | [`src/Csharpc/CodeGen`](../src/Csharpc/CodeGen), [`Intrinsics.cs`](../src/Csharpc/CodeGen/Intrinsics.cs), [`src/Csharpc/Llvm`](../src/Csharpc/Llvm) |
+| Corelib contracts, CoreLib slice, and C runtime (`csrt`) | [`src/Csharpc/corelib`](../src/Csharpc/corelib), [`src/Csharpc/upstream-types`](../src/Csharpc/upstream-types), [`src/runtime`](../src/runtime) |
 
-Debug with `--dump-cfg`, `--dump-il`, `--emit llvm-ir -O0`, `CSHARPC_TRACE=1`, and `gdb` ([13-debugging.md](13-debugging.md), [02-architecture.md](02-architecture.md)). Style: C# 14, file-scoped namespaces, *why* comments, imperative commits, zero AI/tool attribution.
+For debugging internals, `--dump-cfg`, `--dump-il`, `--emit llvm-ir -O0`, `CSHARPC_TRACE=1`, and `gdb` are your best friends ([CLI Reference](cli-reference.md), [Debugging](13-debugging.md), [Architecture](02-architecture.md)).
+
+Follow the surrounding style: C# 14 with file-scoped namespaces and nullable enabled, comments that explain *why* rather than *what*, imperative commit summaries, and zero AI or tool attribution in commits, PR descriptions, or repository files.
