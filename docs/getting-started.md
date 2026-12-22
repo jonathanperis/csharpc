@@ -1,12 +1,10 @@
 # Quick Start & CLI
 
-Compile C# directly to native executables or WebAssembly with `csharpc`, or build `.csproj` projects through MSBuild.
-
-**At a Glance:** Standalone/drop-in C#-to-LLVM compiler ([`CompilerOptions.cs`](../src/Csharpc/Driver/CompilerOptions.cs), [`Compiler.cs`](../src/Csharpc/Driver/Compiler.cs), [`ProjectLoader.cs`](../src/Csharpc/Driver/ProjectLoader.cs), [`Hardening.cs`](../src/Csharpc/Driver/Hardening.cs)) — run `csharpc hello.cs -o hello && ./hello`.
+Compile C# to native executables or WebAssembly with `csharpc`, or build `.csproj` projects via MSBuild ([`CompilerOptions.cs`](../src/Csharpc/Driver/CompilerOptions.cs), [`Compiler.cs`](../src/Csharpc/Driver/Compiler.cs), [`ProjectLoader.cs`](../src/Csharpc/Driver/ProjectLoader.cs), [`Hardening.cs`](../src/Csharpc/Driver/Hardening.cs)).
 
 ## 30-Second Install
 
-Release archives bundle `csharpc`, `corelib/`, `runtime/`, `CsharpcUpstream.dll`, `ref/net11.0/`, `shared/Microsoft.NETCore.App/`, and `libLLVM` 18. Host `clang` (and `lld` when available) compiles `csrt` and links.
+Release archives bundle `csharpc`, `corelib/`, `runtime/`, `CsharpcUpstream.dll`, `ref/net11.0/`, `shared/Microsoft.NETCore.App/`, and `libLLVM` 18; host `clang`/`lld` compiles `csrt` and links.
 
 ```bash
 # Linux (x86-64 / ARM64)
@@ -47,7 +45,7 @@ csharpc hello.cs -o hello.exe && .\hello.exe
 | **2. `.csproj` / MSBuild** | `csharpc App.csproj -c Release -o app` | Or `dotnet build -p:UseCsharpc=true` / `dotnet publish -p:PublishCsharpc=true` ([08-drop-in.md](08-drop-in.md)) |
 | **3. IL assembly (`.dll`)** | `dotnet build App.csproj -c Release && csharpc bin/Release/net11.0/App.dll -o app` | Lowers `Main` and dependencies from IL; tested via `tests/run.sh --via-il` |
 | **4. WebAssembly (`wasm32-wasip1`)** | `csharpc --target wasm32-wasip1 app.cs -o app.wasm && wasmtime run --dir=. app.wasm` | Needs `WASI_SDK_PATH`; single-threaded (no sockets/dylibs) |
-| **5. Android (`aarch64-linux-android`)** | `csharpc --target aarch64-linux-android app.cs -o app` | Auto-detects NDK (`ANDROID_NDK_HOME` / `ANDROID_HOME/ndk`) or `CSHARPC_CC`; defaults to API 28 (explicit e.g. `android24`/`android30` supported); supports `--nativelib` `.so` |
+| **5. Android (`aarch64-linux-android`)** | `csharpc --target aarch64-linux-android app.cs -o app` | Auto-detects NDK (`ANDROID_NDK_HOME` / `ANDROID_HOME/ndk`) or `CSHARPC_CC`; default API 28 (`android24`/`android30` supported); supports `--nativelib` `.so` |
 | **6. Drop-in `PublishAot=true`** | `dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true` | Replaces ILCompiler with `csharpc`; plain `dotnet publish -p:PublishAot=true` on the zero-ILCompiler fork SDK ([08-drop-in.md](08-drop-in.md)) |
 
 ## Compiler Flags

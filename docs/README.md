@@ -1,70 +1,42 @@
 # csharpc documentation
 
-Guides, internals, benchmarks, and ADRs for **csharpc** (C# 14 / .NET 11 to LLVM 18). Browse **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)**, [top README](../README.md), [Contributing](CONTRIBUTING.md), and [AGENTS.md](../AGENTS.md).
+Guides, internals, and architecture decisions for **csharpc** (C# 14 / .NET 11 to LLVM 18). Browse **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)**, [top README](../README.md), and [AGENTS.md](../AGENTS.md).
 
 ## Using csharpc
 
 | Document | Contents |
 |---|---|
-| [Quick Start & CLI](getting-started.md) | 30-second install, compilation workflows, CLI flags, optimizations, diagnostic env vars |
-| [Capabilities & Platform Support](capabilities.md) | Quality bar, 7 target triples, distribution modes, C# 14 / .NET 11 matrix, explicit diagnostics |
-| [Drop-in .NET & PublishAot](08-drop-in.md) | `.csproj` input, `dotnet build/run/publish` (`Csharpc.Sdk`), NativeAOT MSBuild properties, fork SDK |
-| [Security & Hardening](17-security.md) | Memory safety, `--hardening` checksec table, sanitizers, fuzzing, reproducible builds |
-| [Debugging Native C# (DWARF)](13-debugging.md) | `-g` DWARF 4 debug info, PDB lowering, bundled gdb/lldb helpers, DAP setup, `--allow-unsupported` |
+| [Quick Start & CLI](getting-started.md) | Install, compilation workflows, CLI flags, optimizations, env vars |
+| [Drop-in .NET & PublishAot](08-drop-in.md) | `.csproj` input, `Csharpc.Sdk`, NativeAOT MSBuild properties, fork SDK |
+| [Capabilities & Platform Support](capabilities.md) | Quality bar, target triples, feature matrix, explicit diagnostics |
+| [Debugging (GDB / LLDB / DAP)](13-debugging.md) | `-g` DWARF 4, PDB lowering, pretty-printers, DAP setup, `--allow-unsupported` |
+| [Security & Hardening](17-security.md) | Memory safety, `--hardening` checksec table, sanitizers, fuzzing |
+| [Benchmarks & Tuning](benchmarks.md) | Footprint, microbenchmarks, TechEmpower, parity summary, tuning |
 
-## Compiler & Runtime
-
-| Document | Contents |
-|---|---|
-| [02 — Architecture](02-architecture.md) | Pipeline, Roslyn CFG as MIR, flow captures, linking, diagnostics |
-| [03 — Lowering](03-lowering.md) | C#-to-LLVM IR lowering strategies and emitters |
-| [04 — Runtime](04-runtime.md) | `csrt` ABI, exceptions, stack traces, C/C# boundary, GC, platforms, native hosting |
-| [10 — Async](10-async.md) | `async`/`await` and iterators as LLVM coroutines; thread-pool scheduler |
-| [14 — Threading](14-threading.md) | Threads, stop-the-world GC handshake, monitors, `Interlocked`, `Parallel`, `EventMultiWaiter` |
-| [12 — Corelib](12-corelib.md) | 3-tier resolution: intrinsics, C# corelib contracts, and framework IL ([ADR 0023](adr/0023-framework-il-first.md)) |
-| [16 — Interop and I/O](16-interop-io.md) | P/Invoke, `LibraryImport`, source generators, `System.IO`, sockets |
-| [19 — Globalization](19-globalization.md) | Cultures via ICU, culture selection, invariant mode, size impact |
-
-## Benchmarks & Quality
+## Compatibility & Testing
 
 | Document | Contents |
 |---|---|
-| [Benchmarks & Production Proof](benchmarks.md) | Footprint, 20 CI microbenchmarks, TechEmpower (CLI & `PublishAot`), upstream `.NET 11` parity, tuning |
-| [Real-World Compatibility & Parity](18-compatibility.md) | NativeAOT parity (`247/249`), upstream suites, IL survey, ASP.NET Core / TechEmpower |
-| [Testing & CI](05-testing.md) | Differential testing against `dotnet run`, parity suites, CI gates, reproducible builds |
-| [Contributing](CONTRIBUTING.md) | WIP cap, bug reports, adding differential samples, CI rules |
+| [Real-World Compatibility & Parity](18-compatibility.md) | NativeAOT parity (`247/249`), upstream suites, IL survey, ASP.NET Core |
+| [Testing & CI](05-testing.md) | Differential suite, conformance corpora, CI gates, reproducible builds |
+| [Contributing](CONTRIBUTING.md) | WIP cap, bug reports, adding samples, CI rules |
+| [Raw Benchmark Results](../benchmarks/RESULTS.md) | Timestamped CI tables and TechEmpower runs |
 
-## Reference & History
+## Internals
 
 | Document | Contents |
 |---|---|
-| [Design Principles](00-vision.md) | Architecture goals, non-goals, priority order, entry points |
-| [01 — Prior art](01-prior-art.md) | Lessons from `clang`, `rustc`, `gollvm`, and `.NET` AOT compilers |
-| [11 — BCL value types](11-bcl-value-types.md) | `decimal`, `DateTime`/`TimeSpan`/`Stopwatch`, `BigInteger`, `Type`, array sorting |
-| [21 — Ownership](21-ownership.md) | Corelib ownership mapped against upstream framework IL (`tools/il-first/ownership.sh`) |
-| [09 — Conformance](09-conformance.md) | 195-program C# conformance corpus |
-| [15 — Conformance corpus 2](15-conformance2.md) | 258-program adversarial edge-case conformance corpus |
-| [07 — Spike log](07-spike-log.md) | Early engineering lessons and compiler invariants |
-| [IL-first flip notes](il-first/) | Per-library measurement and flip records for 39 libraries ([ADR 0023](adr/0023-framework-il-first.md)) |
+| [Architecture](02-architecture.md) | Pipeline, Roslyn CFG as MIR, flow captures, linking, diagnostics |
+| [Lowering](03-lowering.md) | C#-to-LLVM IR lowering strategies and emitters |
+| [Runtime (`csrt`)](04-runtime.md) | ABI, exceptions, stack traces, C/C# boundary, GC, platforms, hosting |
+| [Async](10-async.md) | `async`/`await` and iterators as LLVM coroutines; thread-pool scheduler |
+| [Threading](14-threading.md) | Threads, STW GC handshake, monitors, `Interlocked`, `Parallel`, waits |
+| [Corelib & Framework IL](12-corelib.md) | Intrinsics, corelib contracts, framework IL, BCL value types, ownership |
+| [Interop and I/O](16-interop-io.md) | P/Invoke, `LibraryImport`, source generators, `System.IO`, sockets |
+| [Globalization](19-globalization.md) | ICU cultures, culture selection, invariant mode, size impact |
 
-## Architecture decision records
+## Architecture Decisions
 
-<details><summary>Active ADRs (22 decisions)</summary>
+All 22 active ADRs live in [`adr/`](adr/), covering the front-end, CFG lowering, GC, exceptions, closed-world compilation, hardening, IL front-end, WASI, stack traces, compile-time scaling, corelib IL, NativeAOT parity, runtime boundary, reflection, `dynamic`, concurrent GC, finalizers, TLS, framework IL, and shared generics.
 
-| ADR | Decision | ADR | Decision |
-|---|---|---|---|
-| [0001](adr/0001-roslyn-as-frontend.md) | Hybrid Roslyn and IL Front-End | [0015](adr/0015-corelib-il.md) | Precompiled corelib as IL |
-| [0002](adr/0002-llvm-c-api-via-libraryimport.md) | LLVM C API Bindings via `[LibraryImport]` | [0016](adr/0016-nativeaot-parity-and-end-state.md) | NativeAOT parity and dotnet integration |
-| [0003](adr/0003-roslyn-cfg-as-mir.md) | Roslyn `ControlFlowGraph` as Mid-Level IR | [0017](adr/0017-runtime-tiers.md) | Runtime boundary between C# and C |
-| [0004](adr/0004-memory-management.md) | Memory Management and Garbage Collection | [0018](adr/0018-reflection-metadata.md) | Compile-time reflection metadata |
-| [0005](adr/0005-exceptions.md) | Exception Handling | [0019](adr/0019-dynamic.md) | Compile-time dynamic binding |
-| [0006](adr/0006-closed-world-compilation.md) | Closed-World Whole-Program Compilation | [0020](adr/0020-concurrent-marking.md) | Mostly-concurrent GC marking |
-| [0009](adr/0009-hardening-by-default.md) | Hardening Enabled by Default | [0021](adr/0021-finalizers.md) | Finalizers and ObjectiveCMarshal |
-| [0010](adr/0010-il-frontend.md) | IL front-end | [0022](adr/0022-tls.md) | TLS, X.509, and OS cryptography |
-| [0011](adr/0011-wasm32.md) | WebAssembly (`wasm32-wasip1`) | [0023](adr/0023-framework-il-first.md) | Framework IL first |
-| [0012](adr/0012-stack-traces.md) | Stack traces | [0024](adr/0024-runtime-boundary.md) | Runtime boundary (own csrt) |
-| [0014](adr/0014-compile-time.md) | Compile-time scalability | [0026](adr/0026-shared-generics.md) | Shared generics for reference types |
-
-</details>
-
-**Local site:** `cd docs && bun install && bun run dev` (`http://localhost:4321/`; deployed on push via `.github/workflows/pages.yml`).
+**Local site:** `cd docs && bun install && bun run dev` (`http://localhost:4321/`).

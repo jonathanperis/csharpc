@@ -1,7 +1,6 @@
 # Testing & CI
 
-> **At a Glance** · Correctness rule: **byte-identical stdout and exit code to real .NET 11** (or `PublishAot`
-> where `.aot` notes a JIT difference). Never edit `.expected` files by hand.
+Correctness rule: **byte-identical stdout and exit code to real .NET 11** (or `PublishAot` where `.aot` notes a JIT difference). Never edit `.expected` files by hand.
 
 ## Command cheatsheet
 
@@ -30,13 +29,14 @@ tests/samples/sample.cs
   '--[check]---> csharpc sample.cs ----> ./sample --> diff stdout + exit
 ```
 
-- **Oracle & diagnostics:** `dotnet run sample.cs` records stdout and nonzero exit status (`.exitcode`).
-  Rejection samples (`.diagnostics`) require csharpc to exit `1` with exact stderr while `--regen` still checks
-  `.NET` validity. `--via-il` tests `dotnet build` -> `csharpc NAME.dll`; `CSHARPC_NATIVE` tests self-hosted
-  `csharpc` (8 shards `-O0`/`-O2` in nightly `Bootstrap`; `native-known-failures.txt` is empty).
-- **Parallelism (`CSHARPC_JOBS=N`):** Pass 1 warms `~/.cache/csharpc` alone; `tests/serial-samples.txt` runs
-  serially at pass end; `tests/heavy-samples.txt` runs one at a time (`CSHARPC_HEAVY_MEMORY_MB`). CI uses `4`
-  jobs on Linux/Windows/Wasm and `3` on macOS.
+- **Oracle & diagnostics:** `dotnet run sample.cs` records stdout and nonzero exit status (`.exitcode`). Rejection samples (`.diagnostics`) require csharpc to exit `1` with exact stderr while `--regen` still checks `.NET` validity. `--via-il` tests `dotnet build` -> `csharpc NAME.dll`; `CSHARPC_NATIVE` tests self-hosted `csharpc` (`native-known-failures.txt` is empty).
+- **Parallelism (`CSHARPC_JOBS=N`):** Pass 1 warms `~/.cache/csharpc`; `tests/serial-samples.txt` runs serially at pass end; `tests/heavy-samples.txt` runs alone (`CSHARPC_HEAVY_MEMORY_MB`). CI uses `4` jobs (Linux/Windows/Wasm) and `3` (macOS).
+
+### Conformance corpora
+
+- **Conformance 1 (`tests/conformance.sh`, 195 programs, 20 areas):** Single-feature language, generics, exceptions, patterns, async, iterators, LINQ, BCL, and interop checks; **195 / 195 (100 %)** passing across all `test (<platform>)` gates.
+- **Conformance 2 (`tests/conformance2.sh`, 258 programs, 32 areas):** Adversarial spec and edge-case checks (two-pass exception filters, evaluation order, `.cctor` cycles, array covariance, delegate thunks, `Type.FullName`); **258 / 258 (100 %)** passing with empty `tests/conformance2/known-failures.txt`.
+- **Documented intentional differences:** Lazy per-type static init ([03-lowering.md](03-lowering.md#static-initialization)), host culture ([19-globalization.md](19-globalization.md); pinned invariant in tests), and closed-world assembly-qualified generic `FullName` ([ADR 0018](adr/0018-reflection-metadata.md), [12-corelib.md](12-corelib.md#type-metadata-systemtype-reflection)).
 
 ## Platforms & special oracles
 
@@ -72,15 +72,8 @@ tests/samples/sample.cs
 
 ## Sample rules, exit codes & binary checks
 
-- **Authoring:** Write `tests/samples/NN_topic.cs` (deterministic, warning-free, inputs via variables /
-  `args.Length` to prevent folding, `dotnet run` -> `tests/run.sh --regen NN_topic` -> `tests/run.sh --all-opts
-  NN_topic`).
-- **Exit codes:** Normal exit `0`/`n` (`Environment.Exit(n)` flushes stdout), unhandled exception `134`, C#
-  compile error `1`.
-- **Verifier & size gates:** Every LLVM module passes the LLVM verifier (invalid IR exits `70` writing
-  `<out>.invalid.ll`; debug via `--dump-cfg`, `--emit llvm-ir`, `CSHARPC_TRACE=1`, `gdb`). `tests/size.sh`
-  enforces `tests/size/budgets/<prog>.txt` (`size + max(4 KiB, 3 %)`) plus Linux `tools/checksec.sh --check`
-  (Full RELRO, NX, 4 KiB separate-code, 64 KiB-congruent AArch64).
+- **Authoring:** Write deterministic, warning-free `tests/samples/NN_topic.cs` (use variables/`args.Length` to prevent folding), record with `tests/run.sh --regen NN_topic`, and verify with `tests/run.sh --all-opts NN_topic`.
+- **Exit codes & checks:** Normal exit `0`/`n`, unhandled exception `134`, compile error `1`. Every LLVM module passes the LLVM verifier (invalid IR exits `70` writing `<out>.invalid.ll`). `tests/size.sh` enforces `tests/size/budgets/<prog>.txt` (`size + max(4 KiB, 3 %)`) plus Linux `tools/checksec.sh --check` (Full RELRO, NX, 4 KiB separate-code, 64 KiB-congruent AArch64).
 
 ## Reproducible builds
 

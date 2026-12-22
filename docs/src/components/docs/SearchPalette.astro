@@ -27,7 +27,7 @@ const { base, totalDocs } = Astro.props;
         type="search"
         id="paletteInput"
         class="palette-input"
-        placeholder="Search guides, CLI flags, ADRs & libraries…"
+        placeholder="Search guides, CLI flags & ADRs…"
         aria-label="Search documentation"
         autocomplete="off"
         spellcheck="false"
@@ -59,7 +59,7 @@ const { base, totalDocs } = Astro.props;
 
     const indexUrl = dialog.dataset.indexUrl || '/docs/search-index.json';
     const base = dialog.dataset.base || '';
-    const KIND_LABELS = { c: 'Guide', a: 'ADR', i: 'IL' };
+    const KIND_LABELS = { c: 'Guide', a: 'ADR' };
 
     const QUICK_JUMPS = [
       { title: 'Quick Start & CLI', sub: 'Install, compile modes, flags, and env vars', kind: 'c', href: `${base}/docs/getting-started/` },
@@ -67,7 +67,7 @@ const { base, totalDocs } = Astro.props;
       { title: 'Architecture', sub: 'Roslyn CFG -> LLVM IR -> native executable', kind: 'c', href: `${base}/docs/02-architecture/` },
       { title: 'Security & Hardening', sub: 'Exploit mitigations, bounds checks, checksec', kind: 'c', href: `${base}/docs/17-security/` },
       { title: 'Compatibility & Parity', sub: 'NativeAOT parity and IL survey', kind: 'c', href: `${base}/docs/18-compatibility/` },
-      { title: 'Framework IL Matrix', sub: '39 BCL & framework libraries served from IL', kind: 'i', href: `${base}/docs/il-first/` },
+      { title: 'Debugging (GDB / LLDB / DAP)', sub: 'DWARF 4, pretty-printers, Neovim/Zed/VS Code', kind: 'c', href: `${base}/docs/13-debugging/` },
     ];
 
     let indexData = null;
@@ -192,7 +192,7 @@ const { base, totalDocs } = Astro.props;
           }
         }
         headingHits.sort((a, b) => b.score - a.score);
-        const maxHeadings = doc.id === 'il-first' ? headingHits.length : 3;
+        const maxHeadings = 3;
         for (let i = 0; i < Math.min(maxHeadings, headingHits.length); i++) {
           hits.push(headingHits[i]);
         }

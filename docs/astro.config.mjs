@@ -63,7 +63,15 @@ export default defineConfig({
         !page.endsWith('/docs/adr/0007-runtime-in-c-first/') &&
         !page.endsWith('/docs/adr/0008-runtime-in-csharp/') &&
         !page.endsWith('/docs/adr/0013-framework-il/') &&
-        !page.endsWith('/docs/adr/0025-optimizer-before-flips/'),
+        !page.endsWith('/docs/adr/0025-optimizer-before-flips/') &&
+        !page.endsWith('/docs/il-first/') &&
+        !page.endsWith('/docs/00-vision/') &&
+        !page.endsWith('/docs/01-prior-art/') &&
+        !page.endsWith('/docs/07-spike-log/') &&
+        !page.endsWith('/docs/09-conformance/') &&
+        !page.endsWith('/docs/11-bcl-value-types/') &&
+        !page.endsWith('/docs/15-conformance2/') &&
+        !page.endsWith('/docs/21-ownership/'),
       serialize(item) {
         const url = item.url;
         let priority = 0.7;
@@ -77,10 +85,6 @@ export default defineConfig({
           url.endsWith('/codebase/')
         ) {
           priority = 0.9;
-        } else if (url.endsWith('/docs/il-first/')) {
-          priority = 0.8;
-        } else if (url.includes('/docs/il-first/')) {
-          priority = 0.5;
         } else if (url.includes('/docs/adr/')) {
           priority = 0.7;
         } else if (url.includes('/docs/')) {

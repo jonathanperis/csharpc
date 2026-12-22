@@ -2,7 +2,7 @@ import type { APIRoute } from 'astro';
 import { getCollection } from 'astro:content';
 import { repoMeta } from '../lib/codebase';
 import { loadEvidence } from '../lib/evidence';
-import { ilLibraryName, navigation, titleOf } from '../lib/nav';
+import { navigation, titleOf } from '../lib/nav';
 
 export const prerender = true;
 
@@ -34,9 +34,6 @@ export const GET: APIRoute = async ({ site }) => {
   const rssRatioJit = parseNum(hw.jitPeakRssMiB) / Math.max(parseNum(hw.peakRssMiB), 0.001);
 
   const byId = new Map(docs.map((d) => [d.id, d]));
-  const ilDocs = docs
-    .filter((d) => d.id.startsWith('il-first/'))
-    .sort((a, b) => ilLibraryName(a).localeCompare(ilLibraryName(b)));
 
   const lines: string[] = [
     '# csharpc',
@@ -89,24 +86,9 @@ export const GET: APIRoute = async ({ site }) => {
     lines.push(`## ${group.label}`, '');
     for (const item of group.items) {
       if (item.id === 'index') continue;
-      if (item.id === 'il-first') {
-        lines.push(`- [${item.title}](${toAbs(item.href)}): ${group.description}`);
-        continue;
-      }
       const doc = byId.get(item.id);
       const label = doc ? titleOf(doc) : item.title;
       lines.push(`- [${label}](${toAbs(item.href)})`);
-    }
-    lines.push('');
-  }
-
-  if (ilDocs.length > 0) {
-    lines.push(`## Framework IL Matrix (${ilDocs.length} Libraries)`, '');
-    for (const doc of ilDocs) {
-      const lib = ilLibraryName(doc);
-      const docTitle = titleOf(doc);
-      const label = docTitle.toLowerCase().startsWith(lib.toLowerCase()) ? docTitle : `${lib} · ${docTitle}`;
-      lines.push(`- [${label}](${toAbs(`${basePath}/docs/${doc.id}/`)})`);
     }
     lines.push('');
   }

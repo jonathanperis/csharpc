@@ -1,8 +1,6 @@
 # Security & Hardening
 
-csharpc preserves .NET memory-safety checks in generated LLVM IR, enables exploit mitigations by default, and validates runtime safety with sanitizers and differential fuzzing.
-
-**At a Glance:** Default RELRO/NX/stack-probe/fortified hardening ([`Hardening.cs`](../src/Csharpc/Driver/Hardening.cs)), `checksec` verification ([`tools/checksec.sh`](../tools/checksec.sh)), and fuzzers ([`tools/fuzz/`](../tools/fuzz)) — run `tools/checksec.sh --check ./hello`.
+csharpc preserves .NET memory-safety checks in LLVM IR, enables exploit mitigations by default ([`Hardening.cs`](../src/Csharpc/Driver/Hardening.cs), [`tools/checksec.sh`](../tools/checksec.sh)), and validates runtime safety with sanitizers and fuzzers ([`tools/fuzz/`](../tools/fuzz)).
 
 ## Exploit mitigations (`--hardening`)
 
@@ -37,5 +35,5 @@ csharpc preserves .NET memory-safety checks in generated LLVM IR, enables exploi
 
 - **ASan / UBSan (`--sanitize=address,undefined` / `CSHARPC_SANITIZE`):** Compiles `csrt` with sanitizers and disables ASan fake stacks so conservative GC scanning sees all stack slots.
 - **LibFuzzer (`tools/fuzz/run.sh`):** Exercises C UTF-8/UTF-16 decoding, ordinal strings, and `Enum.Parse` under ASan + UBSan (`tools/fuzz/fuzz_runtime.cpp`).
-- **Differential managed fuzzer (`tools/fuzz/corelib.sh`):** Diffs `CorelibFuzz.cs` formatting/parsing against `dotnet run` (caught UTF-8 OOB read `174_utf8_input`, `"R<n>"` `175_integer_r_format`, and edge cases `180`–`186`).
+- **Differential managed fuzzer (`tools/fuzz/corelib.sh`):** Diffs `CorelibFuzz.cs` formatting/parsing against `dotnet run` (caught UTF-8 OOB reads, integer `"R<n>"` formatting, and edge cases now covered in `tests/samples/`).
 - **Reproducibility & supply chain:** Identical inputs and options yield bit-identical binaries across working dirs (without `-g`; see [reproducible builds](05-testing.md#reproducible-builds)); Roslyn is the only compiler package dependency (`csrt` builds locally); CI actions are SHA-pinned with read-only tokens.

@@ -125,11 +125,9 @@ csharpc --target wasm32-wasip1 hello.cs -o hello.wasm && wasmtime run --dir=. he
 irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | iex
 ```
 
-**`Csharpc.Sdk` NuGet package** (`UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` + `UseCsharpcPublishAot=true`) is a pure-IL cross-platform package: unlike the prebuilt release archives above, it does **not** bundle `libLLVM`. Install the **`.NET 11` GA SDK (`11.0.100+`)** plus host **`libLLVM` 18–20** and **`clang`** (`apt: libllvm18 clang-18 lld-18`, `brew: llvm@18`, Windows: LLVM-MinGW), or set `CSHARPC_LIBLLVM` / `CSHARPC_CC`.
+**`Csharpc.Sdk` NuGet package** (`UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` + `UseCsharpcPublishAot=true`) is pure IL and does **not** bundle `libLLVM`; it requires **`.NET 11` GA SDK (`11.0.100+`)**, host **`libLLVM` 18–20**, and **`clang`** (`apt: libllvm18 clang-18 lld-18`, `brew: llvm@18`, Windows: LLVM-MinGW), or `CSHARPC_LIBLLVM` / `CSHARPC_CC`.
 
-Prebuilt release archives and `dotnet tool` installs bundle GDB/LLDB pretty-printers (`tools/gdb/csharpc.py`, `tools/lldb/csharpc.py`) for DWARF 4 debugging in `gdb`, `lldb`, Neovim, Zed, and VS Code ([docs/13-debugging.md](docs/13-debugging.md)), and builds are bit-for-bit reproducible with `CSHARPC_OPT_UNITS=1` and `SOURCE_DATE_EPOCH` ([docs/05-testing.md#reproducible-builds](docs/05-testing.md#reproducible-builds)).
-
-See [docs/getting-started.md](docs/getting-started.md) for building from source, all CLI flags, optimization modes, and diagnostic environment variables, and [docs/08-drop-in.md](docs/08-drop-in.md) for `dotnet build -p:UseCsharpc=true`, `dotnet publish -p:PublishCsharpc=true`, and drop-in `PublishAot=true`.
+See [docs/getting-started.md](docs/getting-started.md) for source builds, CLI flags, and env vars, and [docs/08-drop-in.md](docs/08-drop-in.md) for MSBuild and `PublishAot=true`.
 
 ## How it works
 
@@ -156,11 +154,11 @@ flowchart LR
 | **`Csharpc.Sdk` MSBuild** | `UseCsharpc=true` · `PublishCsharpc=true` · `PublishAot=true` + `UseCsharpcPublishAot=true` | Standard `.NET 11` SDK integration with NativeAOT MSBuild property names (`OptimizationPreference`, `IlcInstructionSet`, `NativeLib`, `StripSymbols`, trimming switches) |
 | **Zero-ILCompiler `PublishAot` SDK** | `tools/dotnet-fork/build-sdk.sh` → `dotnet publish -p:PublishAot=true` | Standalone `.NET 11` SDK with `ILCompiler` removed (**58/58** checks); passes `dotnet/sdk` `PublishAot` (**34/34**), `dotnet/runtime` `src/tests/nativeaot/` (**32/32**), `TrimmingTests` (**59/59**), and **92.5 %** (188/234/34) on TechEmpower |
 
-- **Supported targets:** Five CI runtime-tested targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`) plus Android NDK cross-compilation (`aarch64-linux-android`, `x86_64-linux-android`).
-- **FOSS debugging:** `-g` emits DWARF 4 for source and portable PDBs with bundled GDB/LLDB pretty-printers covering `string`, `T[]`, `Span<T>`, `List<T>`, `Nullable<T>`, `decimal`, enums, and named `ValueTuple`, ready for `gdb`, `lldb`, Neovim (`nvim-dap`), Zed, and VS Code CodeLLDB ([docs/13-debugging.md](docs/13-debugging.md)).
-- **Reproducible builds:** Matching inputs, `--cpu`, `CSHARPC_OPT_UNITS=1`, and `SOURCE_DATE_EPOCH` produce bit-for-bit identical stripped binaries across working directories ([docs/05-testing.md#reproducible-builds](docs/05-testing.md#reproducible-builds)).
-- **Correctness guarantee:** Programs match `.NET` byte-for-byte across `-O0` and `-O2` (1,097 differential samples, 453 conformance tests, 15 larger apps, [39 Framework IL libraries](docs/il-first/)); unsupported constructs stop cleanly at compile time (`CSLLVM0001`) instead of guessing.
-- **Closed-world boundaries:** Matches NativeAOT — no runtime codegen or dynamic assembly loading, reflection scoped to `[DynamicallyAccessedMembers]` ([ADR 0018](docs/adr/0018-reflection-metadata.md)), and compile-time `dynamic` binding ([ADR 0019](docs/adr/0019-dynamic.md)). See [docs/capabilities.md](docs/capabilities.md) and [docs/benchmarks.md](docs/benchmarks.md).
+- **Supported targets:** Five CI-tested targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`) plus Android NDK cross-compilation (`aarch64-linux-android`, `x86_64-linux-android`).
+- **FOSS debugging:** `-g` emits DWARF 4 (source and portable PDBs) with bundled GDB/LLDB pretty-printers for `gdb`, `lldb`, Neovim (`nvim-dap`), Zed, and VS Code CodeLLDB ([docs/13-debugging.md](docs/13-debugging.md)).
+- **Reproducible builds:** Pinning inputs, `--cpu`, `CSHARPC_OPT_UNITS=1`, and `SOURCE_DATE_EPOCH` yields bit-identical stripped binaries across directories ([docs/05-testing.md#reproducible-builds](docs/05-testing.md#reproducible-builds)).
+- **Correctness guarantee:** Programs match `.NET` byte-for-byte at `-O0` and `-O2` (1,097 differential samples, 453 conformance tests, 15 larger apps, [.NET Framework IL](docs/12-corelib.md)); unsupported constructs fail at compile time (`CSLLVM0001`).
+- **Closed-world boundaries:** Matches NativeAOT — no runtime codegen or dynamic assembly loading, `[DynamicallyAccessedMembers]`-scoped reflection ([ADR 0018](docs/adr/0018-reflection-metadata.md)), and compile-time `dynamic` ([ADR 0019](docs/adr/0019-dynamic.md)). See [docs/capabilities.md](docs/capabilities.md) and [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Documentation & contributing
 
@@ -168,10 +166,10 @@ Browse **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)** or op
 
 | Section | Docs |
 |---|---|
-| **Using csharpc** | [Quick Start & CLI](docs/getting-started.md) · [Drop-in .NET & PublishAot](docs/08-drop-in.md) · [Capabilities & Platforms](docs/capabilities.md) · [Security](docs/17-security.md) · [Debugging](docs/13-debugging.md) |
-| **Compiler & Runtime** | [Architecture](docs/02-architecture.md) · [LLVM IR Lowering](docs/03-lowering.md) · [Runtime (`csrt`)](docs/04-runtime.md) · [Async](docs/10-async.md) · [Corelib & Framework IL](docs/12-corelib.md) · [Interop & I/O](docs/16-interop-io.md) · [Globalization](docs/19-globalization.md) |
-| **Benchmarks & Verification** | [Benchmarks & Proof](docs/benchmarks.md) · [Compatibility](docs/18-compatibility.md) · [Testing & CI](docs/05-testing.md) · [Raw Results](benchmarks/RESULTS.md) |
-| **Decisions & Matrix** | [Architecture Decisions (ADRs)](docs/adr/) · [Framework IL notes](docs/il-first/) · [Design Principles](docs/00-vision.md) · [Prior Art](docs/01-prior-art.md) |
+| **Guide** | [Quick Start & CLI](docs/getting-started.md) · [Drop-in .NET & PublishAot](docs/08-drop-in.md) · [Capabilities & Platforms](docs/capabilities.md) · [Debugging](docs/13-debugging.md) · [Security](docs/17-security.md) · [Benchmarks](docs/benchmarks.md) |
+| **Compatibility & Testing** | [Compatibility](docs/18-compatibility.md) · [Testing & CI](docs/05-testing.md) · [Contributing](docs/CONTRIBUTING.md) · [Raw Results](benchmarks/RESULTS.md) |
+| **Internals** | [Architecture](docs/02-architecture.md) · [Lowering](docs/03-lowering.md) · [Runtime (`csrt`)](docs/04-runtime.md) · [Async](docs/10-async.md) · [Threading](docs/14-threading.md) · [Corelib & Framework IL](docs/12-corelib.md) · [Interop & I/O](docs/16-interop-io.md) · [Globalization](docs/19-globalization.md) |
+| **Architecture Decisions** | [ADRs (`docs/adr/`)](docs/adr/) |
 
 Repro bug reports work best with a minimal C# program and what `dotnet run` prints. Verify compiler changes with `tests/run.sh --all-opts` and `tests/conformance.sh -j 4`; see [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 

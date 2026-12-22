@@ -15,7 +15,6 @@ const doc = (id: string) => `${base}/docs/${id}/`;
 const stats = await corpusStats();
 const docCount = stats.totalDocs;
 const adrCount = stats.adrCount;
-const ilCount = stats.ilCount;
 const guideCount = stats.coreCount;
 
 const guides = [
@@ -23,7 +22,7 @@ const guides = [
   { step: '08', id: '08-drop-in', file: '08-drop-in.md', name: 'Drop-in toolchain', text: '.csproj evaluation, Csharpc.Sdk, PublishAot property parity, and the zero-ILCompiler fork SDK.' },
   { step: '02', id: '02-architecture', file: '02-architecture.md', name: 'Architecture', text: 'Roslyn CFG and IL front-end, LLVM IR lowering, LTO, and linker driver.' },
   { step: '04', id: '04-runtime', file: '04-runtime.md', name: 'Runtime (csrt)', text: 'Conservative, concurrent, and nursery GC, Itanium exceptions, threads, and OS boundaries.' },
-  { step: 'IL', id: 'il-first', file: 'il-first/', name: 'Framework IL Matrix', text: '39 BCL & framework libraries served from .NET IL with size, speed, and NativeAOT comparisons.' },
+  { step: 'DBG', id: '13-debugging', file: '13-debugging.md', name: 'Debugging (GDB / LLDB / DAP)', text: 'DWARF 4 debug info with bundled GDB/LLDB pretty-printers for Neovim, Zed, and VS Code.' },
   { step: 'CAP', id: 'capabilities', file: 'capabilities.md', name: 'Capabilities & Platforms', text: 'Full C# 14 / .NET 11 feature matrix, target platforms, closed-world boundaries, and known trade-offs.' },
 ];
 ---
@@ -42,7 +41,7 @@ const guides = [
         <p class="section-eyebrow">Documentation</p>
         <h2 class="section-title" id="deeper-title">Go deeper into the compiler and runtime</h2>
         <p class="section-sub">
-          Architecture guides, decision records (ADRs), and per-library framework IL notes live alongside the source tree.
+          Guides, internals, and architecture decisions live alongside the source tree.
         </p>
       </div>
 
@@ -64,10 +63,7 @@ const guides = [
 
       <div class="docs-footer-links">
         <a class="btn-secondary" href={`${base}/docs/`}>
-          Browse all {docCount} docs ({guideCount} guides · {adrCount} ADRs · {ilCount} IL notes) →
-        </a>
-        <a class="btn-ghost" href={`${base}/docs/il-first/`}>
-          Framework IL Matrix →
+          Browse all {docCount} docs ({guideCount} guides · {adrCount} ADRs) →
         </a>
         <a class="btn-ghost" href={`${base}/codebase/`}>
           Explore interactive codebase map →
