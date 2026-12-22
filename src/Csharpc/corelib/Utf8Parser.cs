@@ -256,9 +256,43 @@ namespace CsharpcCoreLib
 
         private static string Ascii(ReadOnlySpan<byte> bytes) => System.Text.Encoding.ASCII.GetString(bytes);
 
+        private static bool MatchAsciiIgnoreCase(ReadOnlySpan<byte> source, int offset, ReadOnlySpan<byte> word)
+        {
+            if (source.Length - offset < word.Length) return false;
+            for (int i = 0; i < word.Length; i++)
+                if ((source[offset + i] | 0x20) != word[i]) return false;
+            return true;
+        }
+
+        private static bool TryParseSpecialFloat(ReadOnlySpan<byte> source, char standardFormat, out double value, out int bytesConsumed)
+        {
+            value = 0; bytesConsumed = 0;
+            switch (standardFormat)
+            {
+                case '\0': case 'G': case 'g': case 'E': case 'e': case 'F': case 'f': break;
+                default: throw new FormatException("Format specifier was invalid.");
+            }
+            if (MatchAsciiIgnoreCase(source, 0, "nan"u8))
+            {
+                value = double.NaN; bytesConsumed = 3; return true;
+            }
+            if (MatchAsciiIgnoreCase(source, 0, "infinity"u8))
+            {
+                value = double.PositiveInfinity; bytesConsumed = 8; return true;
+            }
+            if (source.Length >= 9 && (source[0] == '-' || source[0] == '+') && MatchAsciiIgnoreCase(source, 1, "infinity"u8))
+            {
+                value = source[0] == '-' ? double.NegativeInfinity : double.PositiveInfinity;
+                bytesConsumed = 9;
+                return true;
+            }
+            return false;
+        }
+
         public static bool TryParse(ReadOnlySpan<byte> source, out double value, out int bytesConsumed, char standardFormat = default)
         {
             value = 0; bytesConsumed = 0;
+            if (TryParseSpecialFloat(source, standardFormat, out value, out bytesConsumed)) return true;
             int length = NumberRun(source, standardFormat);
             if (length == 0 || !double.TryParse(Ascii(source.Slice(0, length)), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value)) return false;
             bytesConsumed = length;
@@ -268,6 +302,7 @@ namespace CsharpcCoreLib
         public static bool TryParse(ReadOnlySpan<byte> source, out float value, out int bytesConsumed, char standardFormat = default)
         {
             value = 0; bytesConsumed = 0;
+            if (TryParseSpecialFloat(source, standardFormat, out double special, out bytesConsumed)) { value = (float)special; return true; }
             int length = NumberRun(source, standardFormat);
             if (length == 0 || !float.TryParse(Ascii(source.Slice(0, length)), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value)) return false;
             bytesConsumed = length;
@@ -313,8 +348,8 @@ namespace CsharpcCoreLib
                 if (source[length - 1] == (byte)'.') continue; // a fraction needs digits: "13:30:15." is not a time span
                 if (TimeSpan.TryParseExact(Ascii(source.Slice(0, length)), "c", System.Globalization.CultureInfo.InvariantCulture, out value))
                 {
-                    // A '.' left after the longest valid run is a fraction the real parser rejects as a whole ("13:30:15." or "13:30:15.12345678").
-                    if (length < source.Length && source[length] == (byte)'.') { value = default; return false; }
+                    // A '.' or digit left after the longest valid run is a fraction/overflow the real parser rejects as a whole ("13:30:15." or "13:30:15.12345678").
+                    if (length < source.Length && (source[length] == (byte)'.' || (source[length] >= (byte)'0' && source[length] <= (byte)'9'))) { value = default; return false; }
                     bytesConsumed = length;
                     return true;
                 }

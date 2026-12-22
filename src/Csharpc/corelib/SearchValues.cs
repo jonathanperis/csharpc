@@ -213,6 +213,26 @@ namespace CsharpcCoreLib
         internal override bool ContainsValue(string value) => value != null && _set.Contains(value);
 
         // The first position where any of the strings starts, as SearchValues<string>.IndexOfAny reports it.
+        internal int IndexOfStrings(ReadOnlySpan<string> span, bool member)
+        {
+            for (int i = 0; i < span.Length; i++)
+            {
+                string s = span[i];
+                if ((s != null && _set.Contains(s)) == member) return i;
+            }
+            return -1;
+        }
+
+        internal int LastIndexOfStrings(ReadOnlySpan<string> span, bool member)
+        {
+            for (int i = span.Length - 1; i >= 0; i--)
+            {
+                string s = span[i];
+                if ((s != null && _set.Contains(s)) == member) return i;
+            }
+            return -1;
+        }
+
         internal int IndexOfAny(ReadOnlySpan<char> span)
         {
             if (_hasEmpty) return 0;
@@ -740,6 +760,7 @@ namespace CsharpcCoreLib
 
         internal int IndexOf(ReadOnlySpan<T> span, bool member)
         {
+            if (typeof(T) == typeof(string)) return ((StringSearchValues)(object)this).IndexOfStrings(Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<string>>(ref span), member);
             if (typeof(T) == typeof(byte) && AsciiBytes) return IndexOfAsciiBytes(span, this, member);
             if (typeof(T) == typeof(char) && (AsciiBytes || MixedChars)) return IndexOfCharsSimd(span, this, member, MixedChars);
             bool[] map = Map;
@@ -754,6 +775,7 @@ namespace CsharpcCoreLib
 
         internal int LastIndexOf(ReadOnlySpan<T> span, bool member)
         {
+            if (typeof(T) == typeof(string)) return ((StringSearchValues)(object)this).LastIndexOfStrings(Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<string>>(ref span), member);
             bool[] map = Map;
             int mapLen = map.Length;
             for (int i = span.Length - 1; i >= 0; i--)

@@ -107,7 +107,7 @@ namespace CsharpcCoreLib
             if (other == null) return 1;
             Array o = OtherOneDimensional(other);
             if (o == null || a.Length != o.Length)
-                throw new ArgumentException("Object is not a array with the same number of elements as the array to compare it to.", "other");
+                throw new ArgumentException("The object is not an array with the same number of elements as the array to compare it to.", "other");
             IList la = (IList)a;
             IList lo = (IList)o;
             int i = 0, c = 0;
@@ -244,7 +244,7 @@ namespace CsharpcCoreLib
             if (other == null) return 1;
             var o = OtherOfSameType(a, other);
             if (o == null || a.Length != o.Length)
-                throw new ArgumentException("Object is not a array with the same number of elements as the array to compare it to.", "other");
+                throw new ArgumentException("The object is not an array with the same number of elements as the array to compare it to.", "other");
             int i = 0, c = 0;
             while (i < o.Length && c == 0)
             {
@@ -287,7 +287,7 @@ namespace CsharpcCoreLib
         public static void ICollection1_CopyTo(T[] a, T[] array, int index)
         {
             if (array == null) ThrowHelper.ArgumentNull("array");
-            if (index < 0 || array.Length - index < a.Length)
+            if (index < 0 || (long)index + a.Length > array.Length)
                 ThrowHelper.Argument("Destination array was not long enough. Check the destination index, length, and the array's lower bounds.");
             for (int i = 0; i < a.Length; i++) array[index + i] = a[i];
         }

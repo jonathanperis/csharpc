@@ -82,7 +82,9 @@ namespace CsharpcCoreLib
         // buffer, and formats it with IFormattable when that is too small, so the capacity is observable.
         private void Grow(int extra)
         {
-            int size = (int)Math.Max((uint)(_pos + extra), Math.Min((uint)_chars.Length * 2, (uint)Array.MaxLength));
+            long needed = (long)_pos + extra;
+            if (needed > Array.MaxLength) throw new OutOfMemoryException();
+            int size = (int)Math.Max((ulong)needed, Math.Min((ulong)_chars.Length * 2, (ulong)Array.MaxLength));
             if (size <= 16) size = 16;
             else if (size <= 1 << 30) size = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)size);
             char[] array = new char[size];
@@ -575,7 +577,9 @@ namespace CsharpcCoreLib
         internal static string Align(string s, int width)
         {
             int len = s == null ? 0 : s.Length;
-            int w = width < 0 ? -width : width;
+            long lw = width < 0 ? -(long)width : width;
+            if (lw > int.MaxValue) throw new OutOfMemoryException();
+            int w = (int)lw;
             if (w <= len) return s ?? "";
             string r = CoreIntrinsics.FastAllocateString(w);
             Span<char> dst = CoreIntrinsics.StringChars(r);

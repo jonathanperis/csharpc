@@ -16,7 +16,19 @@ namespace CsharpcCoreLib
         // .NET allocates one empty array per instantiation (not Array.Empty<T>()); ToArray() of an empty
         // segment returns it, so it must be the same instance every time.
         private static T[] s_emptyArray;
-        private static T[] EmptyArray => s_emptyArray ??= new T[0];
+        private static T[] EmptyArray
+        {
+            get
+            {
+                var empty = System.Threading.Volatile.Read(ref s_emptyArray);
+                if (empty == null)
+                {
+                    var created = new T[0];
+                    empty = System.Threading.Interlocked.CompareExchange(ref s_emptyArray, created, null) ?? created;
+                }
+                return empty;
+            }
+        }
 
         public static ArraySegment<T> Empty => new ArraySegment<T>(EmptyArray);
 

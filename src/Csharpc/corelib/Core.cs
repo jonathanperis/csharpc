@@ -474,8 +474,13 @@ namespace CsharpcCoreLib
         {
             get
             {
-                if (s_default == null) s_default = (EqualityComparer<T>)(object)new DefaultEqualityComparer<T>();
-                return s_default;
+                var d = System.Threading.Volatile.Read(ref s_default);
+                if (d == null)
+                {
+                    var created = (EqualityComparer<T>)(object)new DefaultEqualityComparer<T>();
+                    d = System.Threading.Interlocked.CompareExchange(ref s_default, created, null) ?? created;
+                }
+                return d;
             }
         }
 
@@ -485,8 +490,20 @@ namespace CsharpcCoreLib
         public abstract bool Equals(T x, T y);
         public abstract int GetHashCode(T obj);
 
-        bool System.Collections.IEqualityComparer.Equals(object x, object y) => Equals(CoreIntrinsics.Unbox<T>(x), CoreIntrinsics.Unbox<T>(y));
-        int System.Collections.IEqualityComparer.GetHashCode(object obj) => obj == null ? 0 : GetHashCode(CoreIntrinsics.Unbox<T>(obj));
+        bool System.Collections.IEqualityComparer.Equals(object x, object y)
+        {
+            if (x == y) return true;
+            if (x == null || y == null) return false;
+            if (x is T tx && y is T ty) return Equals(tx, ty);
+            throw new ArgumentException("Type of argument is not compatible with the generic comparer.");
+        }
+
+        int System.Collections.IEqualityComparer.GetHashCode(object obj)
+        {
+            if (obj == null) return 0;
+            if (obj is T t) return GetHashCode(t);
+            throw new ArgumentException("Type of argument is not compatible with the generic comparer.");
+        }
     }
 
     internal sealed class DefaultEqualityComparer<T> : EqualityComparerImpl<T>
@@ -513,8 +530,13 @@ namespace CsharpcCoreLib
         {
             get
             {
-                if (s_default == null) s_default = (Comparer<T>)(object)new DefaultComparer<T>();
-                return s_default;
+                var d = System.Threading.Volatile.Read(ref s_default);
+                if (d == null)
+                {
+                    var created = (Comparer<T>)(object)new DefaultComparer<T>();
+                    d = System.Threading.Interlocked.CompareExchange(ref s_default, created, null) ?? created;
+                }
+                return d;
             }
         }
 
@@ -522,7 +544,13 @@ namespace CsharpcCoreLib
 
         public abstract int Compare(T x, T y);
 
-        int System.Collections.IComparer.Compare(object x, object y) => Compare(CoreIntrinsics.Unbox<T>(x), CoreIntrinsics.Unbox<T>(y));
+        int System.Collections.IComparer.Compare(object x, object y)
+        {
+            if (x == null) return y == null ? 0 : -1;
+            if (y == null) return 1;
+            if (x is T tx && y is T ty) return Compare(tx, ty);
+            throw new ArgumentException("Type of argument is not compatible with the generic comparer.");
+        }
     }
 
     internal sealed class DefaultComparer<T> : ComparerImpl<T>

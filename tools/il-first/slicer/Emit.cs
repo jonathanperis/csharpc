@@ -805,7 +805,20 @@ sealed class Emitter
             foreach (var i in ob.Instructions)
                 if ((live is null || live.Contains(i)) && _cli.FoldedValueAt(i) is { } value)
                 {
-                    if (_cli.IsDisabledLog(i.Previous)) { map[i.Previous].OpCode = OpCodes.Nop; map[i.Previous].Operand = null; }
+                    if (_cli.IsDisabledLog(i.Previous))
+                    {
+                        if (targeted is not null && targeted.Contains(i))
+                        {
+                            // A branch lands directly on IsEnabled() expecting Log on the stack: pop it instead of nop'ing ldsfld Log.
+                            var popped = map[i];
+                            popped.OpCode = OpCodes.Pop;
+                            popped.Operand = null;
+                            nb.GetILProcessor().InsertAfter(popped, Instruction.Create(value ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0));
+                            continue;
+                        }
+                        map[i.Previous].OpCode = OpCodes.Nop;
+                        map[i.Previous].Operand = null;
+                    }
                     if (targeted is not null && i.Next is { } br && !targeted.Contains(br)
                         && br.OpCode.Code is Code.Brtrue or Code.Brtrue_S or Code.Brfalse or Code.Brfalse_S)
                     {

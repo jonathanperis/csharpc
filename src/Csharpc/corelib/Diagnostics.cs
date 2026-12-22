@@ -20,7 +20,7 @@ namespace CsharpcCoreLib
         private static int s_indentLevel;
         private static int s_indentSize = 4;
 
-        public static System.Diagnostics.DebugProvider GetProvider() => s_provider;
+        public static System.Diagnostics.DebugProvider GetProvider() => System.Threading.Volatile.Read(ref s_provider);
 
         public static System.Diagnostics.DebugProvider SetProvider(System.Diagnostics.DebugProvider provider)
         {
@@ -32,21 +32,23 @@ namespace CsharpcCoreLib
 
         public static int IndentLevel
         {
-            get => s_indentLevel;
+            get => System.Threading.Volatile.Read(ref s_indentLevel);
             set
             {
-                s_indentLevel = value < 0 ? 0 : value;
-                s_provider.OnIndentLevelChanged(s_indentLevel);
+                int level = value < 0 ? 0 : value;
+                System.Threading.Volatile.Write(ref s_indentLevel, level);
+                GetProvider().OnIndentLevelChanged(level);
             }
         }
 
         public static int IndentSize
         {
-            get => s_indentSize;
+            get => System.Threading.Volatile.Read(ref s_indentSize);
             set
             {
-                s_indentSize = value < 0 ? 0 : value;
-                s_provider.OnIndentSizeChanged(s_indentSize);
+                int size = value < 0 ? 0 : value;
+                System.Threading.Volatile.Write(ref s_indentSize, size);
+                GetProvider().OnIndentSizeChanged(size);
             }
         }
 
@@ -54,8 +56,10 @@ namespace CsharpcCoreLib
         public static void Assert(bool condition, string message) => Assert(condition, message, string.Empty);
         public static void Assert(bool condition, string message, string detailMessage) { if (!condition) Fail(message, detailMessage); }
 
-        public static void Assert(bool condition, string message, string detailMessageFormat, params object[] args) =>
-            Assert(condition, message, string.Format(detailMessageFormat, args));
+        public static void Assert(bool condition, string message, string detailMessageFormat, params object[] args)
+        {
+            if (!condition) Fail(message, string.Format(detailMessageFormat, args));
+        }
 
         public static void Fail(string message) => Fail(message, string.Empty);
         public static void Fail(string message, string detailMessage) => s_provider.Fail(message, detailMessage);

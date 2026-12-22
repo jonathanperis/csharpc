@@ -44,7 +44,8 @@ namespace CsharpcCoreLib
 
         public void Insert(int index, char value, int count)
         {
-            if (_pos > _chars.Length - count)
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (count > _chars.Length - _pos)
             {
                 Grow(count);
             }
@@ -77,7 +78,8 @@ namespace CsharpcCoreLib
 
         public void Append(char c, int count)
         {
-            if (_pos > _chars.Length - count)
+            if (count < 0) throw new ArgumentOutOfRangeException("count");
+            if (count > _chars.Length - _pos)
             {
                 Grow(count);
             }
@@ -91,7 +93,7 @@ namespace CsharpcCoreLib
 
         public void Append(scoped ReadOnlySpan<char> value)
         {
-            if (_pos > _chars.Length - value.Length)
+            if (value.Length > _chars.Length - _pos)
             {
                 Grow(value.Length);
             }
@@ -102,8 +104,9 @@ namespace CsharpcCoreLib
 
         public Span<char> AppendSpan(int length)
         {
+            if (length < 0) throw new ArgumentOutOfRangeException("length");
             int origPos = _pos;
-            if (origPos > _chars.Length - length)
+            if (length > _chars.Length - origPos)
             {
                 Grow(length);
             }
@@ -114,7 +117,9 @@ namespace CsharpcCoreLib
 
         private void Grow(int additionalCapacityBeyondPos)
         {
-            int newCapacity = (int)Math.Max((uint)(_pos + additionalCapacityBeyondPos), Math.Min((uint)_chars.Length * 2, 0x7FFFFFC7u));
+            long needed = (long)_pos + additionalCapacityBeyondPos;
+            if (needed > Array.MaxLength) throw new OutOfMemoryException();
+            int newCapacity = (int)Math.Max((ulong)needed, Math.Min((ulong)_chars.Length * 2, 0x7FFFFFC7ul));
             char[] array = new char[newCapacity];
             _chars.Slice(0, _pos).CopyTo(array);
             _chars = array;
@@ -163,7 +168,7 @@ namespace CsharpcCoreLib
 
         public void Append(scoped ReadOnlySpan<T> source)
         {
-            if (_pos > _span.Length - source.Length)
+            if (source.Length > _span.Length - _pos)
             {
                 Grow(source.Length);
             }
@@ -174,8 +179,9 @@ namespace CsharpcCoreLib
 
         public Span<T> AppendSpan(int length)
         {
+            if (length < 0) throw new ArgumentOutOfRangeException("length");
             int origPos = _pos;
-            if (origPos > _span.Length - length)
+            if (length > _span.Length - origPos)
             {
                 Grow(length);
             }
@@ -199,7 +205,9 @@ namespace CsharpcCoreLib
 
         private void Grow(int additionalCapacityBeyondPos)
         {
-            int nextCapacity = Math.Max(_span.Length != 0 ? _span.Length * 2 : 4, _pos + additionalCapacityBeyondPos);
+            long needed = (long)_pos + additionalCapacityBeyondPos;
+            if (needed > Array.MaxLength) throw new OutOfMemoryException();
+            int nextCapacity = (int)Math.Max(_span.Length != 0 ? Math.Min((ulong)_span.Length * 2, (ulong)Array.MaxLength) : 4ul, (ulong)needed);
             T[] array = new T[nextCapacity];
             _span.Slice(0, _pos).CopyTo(array);
             _span = array;

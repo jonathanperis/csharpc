@@ -1254,9 +1254,21 @@ namespace CsharpcCoreLib
         /// </summary>
         internal virtual UpstreamNonRandomizedStringEqualityComparer CreateNonRandomizedWrapper() => null;
 
-        public int Compare(object x, object y) => x == y ? 0 : x == null ? -1 : y == null ? 1 : Compare((string)x, (string)y);
+        public int Compare(object x, object y)
+        {
+            if (x == y) return 0;
+            if (x == null) return -1;
+            if (y == null) return 1;
+            if (x is string sa && y is string sb) return Compare(sa, sb);
+            if (x is string || y is string) throw new ArgumentException("Object must be of type String.");
+            return ObjectComparison.Compare(x, y);
+        }
         public new bool Equals(object x, object y) => x == y || (x is string a && y is string b && Equals(a, b));
-        public int GetHashCode(object obj) => obj is string s ? GetHashCode(s) : obj.GetHashCode();
+        public int GetHashCode(object obj)
+        {
+            if (obj == null) throw new ArgumentNullException("obj");
+            return obj is string s ? GetHashCode(s) : obj.GetHashCode();
+        }
 
         // StringComparer.Ordinal / OrdinalIgnoreCase take span keys too, as .NET's OrdinalComparer does (alternate
         // lookups of string-keyed collections); a span hashes as the string with its chars.
