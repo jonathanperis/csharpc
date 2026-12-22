@@ -16,7 +16,7 @@ except ImportError:
 
 
 def _load_common():
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "csharpc_pretty_common.py")
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "csharpc_pretty_common.py")
     spec = importlib.util.spec_from_file_location("csharpc_pretty_common", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

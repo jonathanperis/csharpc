@@ -215,7 +215,7 @@ using (var sha = SHA256.Create())
         var filename = copy.GetMetadata("Filename") ?? "";
         var sanitized = "__AggregateExeShim_" + Regex.Replace(filename, "[^A-Za-z0-9_]", "_");
         var hashBytes = sha.ComputeHash(Encoding.UTF8.GetBytes(filename));
-        var hash = BitConverter.ToString(hashBytes).Replace("-", "");
+        var hash = BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
         copy.SetMetadata("AssemblyName", filename);
         copy.SetMetadata("SanitizedAssemblyName", sanitized);
         copy.SetMetadata("AssemblyNameHash", hash);
