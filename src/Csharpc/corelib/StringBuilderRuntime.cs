@@ -23,8 +23,8 @@ namespace CsharpcCoreLib
             if (alignment < 0)
             {
                 sb.Append(value);
-                long padding = -(long)alignment - value.Length;
-                if (padding > 0) sb.Append(' ', checked((int)padding));
+                int padding = -alignment - value.Length;
+                if (padding > 0) sb.Append(' ', padding);
                 return sb;
             }
             int leftPadding = alignment - value.Length;
