@@ -62,7 +62,7 @@ namespace CsharpcCoreLib
 
         private const int GSS_C_INITIATE = 1, GSS_C_ACCEPT = 2, GSS_C_GSS_CODE = 1, GSS_C_MECH_CODE = 2;
         private const uint GSS_C_INDEFINITE = 0xFFFFFFFF, GSS_C_QOP_DEFAULT = 0, GSS_S_COMPLETE = 0, GSS_S_BAD_NAME = 2u << 16,
-            GSS_S_BAD_BINDINGS = 4u << 16, GSS_S_UNAVAILABLE = 16u << 16, GSS_C_IDENTIFY_FLAG = 0x2000;
+            GSS_S_BAD_BINDINGS = 4u << 16, GSS_S_FAILURE = 13u << 16, GSS_S_UNAVAILABLE = 16u << 16, GSS_C_IDENTIFY_FLAG = 0x2000;
         private const uint PAL_GSS_NEGOTIATE = 0, PAL_GSS_NTLM = 1, PAL_GSS_KERBEROS = 2;
 
         // MIT krb5 has no GSS_SPNEGO_MECHANISM: the shim's own SPNEGO (RFC 4178), NTLM and krb5 principal-name OIDs.
@@ -119,6 +119,7 @@ namespace CsharpcCoreLib
 
         private static void* Symbol(string name)
         {
+            dlerror(); // clear any stale dynamic-linker error before lookup
             if (NativeLibrary.TryGetExport(s_gssLib, name, out IntPtr address)) return (void*)address;
             // The shim: fprintf(stderr, "Cannot get symbol X from lib \nError: ...") and abort().
             byte* error = dlerror();
@@ -230,11 +231,6 @@ namespace CsharpcCoreLib
             if (slash >= 0)
             {
                 inputNameCopy = (byte*)NativeMemory.Alloc(inputNameLen);
-                if (inputNameCopy == null)
-                {
-                    *minorStatus = 0;
-                    return GSS_S_BAD_NAME;
-                }
                 Buffer.MemoryCopy(inputName, inputNameCopy, inputNameLen, inputNameLen);
                 inputNameCopy[slash] = (byte)'@';
                 inputName = inputNameCopy;
@@ -251,7 +247,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("NetSecurityNative_AcquireAcceptorCred", Trigger + "NetSecurityNative_AcquireAcceptorCred")]
         public static uint AcquireAcceptorCred(uint* minorStatus, int packageType, void** outputCredHandle)
         {
-            var set = new GssOidSetDesc { Count = 1, Elements = (uint)packageType == PAL_GSS_NTLM ? s_ntlmOidDesc : gss_mech_krb5 };
+            var set = new GssOidSetDesc { Count = 1, Elements = MechFor((uint)packageType) };
             return gss_acquire_cred(minorStatus, null, GSS_C_INDEFINITE, (uint)packageType == PAL_GSS_NEGOTIATE ? null : &set, GSS_C_ACCEPT, outputCredHandle, null, null);
         }
 
@@ -308,7 +304,7 @@ namespace CsharpcCoreLib
             gssCbt.ApplicationData.Value = cbt;
             uint majorStatus = gss_init_sec_context(minorStatus, claimantCredHandle, contextHandle, targetName, desiredMech, reqFlags, 0,
                 cbt != null ? &gssCbt : null, &inputToken, &outmech, &gssBuffer, retFlags, null);
-            *isNtlmUsed = packageType == PAL_GSS_NTLM || majorStatus != GSS_S_COMPLETE || gss_oid_equal(outmech, krbMech) == 0 ? 1 : 0;
+            *isNtlmUsed = packageType == PAL_GSS_NTLM || majorStatus != GSS_S_COMPLETE || outmech == null || gss_oid_equal(outmech, krbMech) == 0 ? 1 : 0;
             MoveBuffer(&gssBuffer, outBuffer);
             return majorStatus;
         }
@@ -334,7 +330,7 @@ namespace CsharpcCoreLib
             GssOidDesc* mechType = null;
             uint majorStatus = gss_accept_sec_context(minorStatus, contextHandle, acceptorCredHandle, &inputToken, cbt != null ? &gssCbt : null, null,
                 &mechType, &gssBuffer, retFlags, null, null);
-            *isNtlmUsed = gss_oid_equal(mechType, s_ntlmOidDesc) != 0 ? 1 : 0;
+            *isNtlmUsed = mechType != null && gss_oid_equal(mechType, s_ntlmOidDesc) != 0 ? 1 : 0;
             // gss-ntlmssp supports neither impersonation nor delegation but does not say so: GSS_C_IDENTIFY_FLAG, as on Windows.
             if (*isNtlmUsed == 1) *retFlags |= GSS_C_IDENTIFY_FLAG;
             MoveBuffer(&gssBuffer, outBuffer);
@@ -415,8 +411,15 @@ namespace CsharpcCoreLib
         [RuntimeExport("NetSecurityNative_Wrap", Trigger + "NetSecurityNative_Wrap")]
         public static uint Wrap(uint* minorStatus, void* contextHandle, int* isEncrypt, byte* inputBytes, int count, PalGssBuffer* outBuffer)
         {
+            if (count < 0 || (count > 0 && inputBytes == null))
+            {
+                if (minorStatus != null) *minorStatus = 0;
+                if (outBuffer != null) { outBuffer->Length = 0; outBuffer->Data = null; }
+                if (isEncrypt != null) *isEncrypt = 0;
+                return GSS_S_FAILURE;
+            }
             int confState = 0;
-            var inputMessageBuffer = new GssBufferDesc { Length = (nuint)(count < 0 ? 0 : count), Value = inputBytes };
+            var inputMessageBuffer = new GssBufferDesc { Length = (nuint)count, Value = inputBytes };
             var gssBuffer = new GssBufferDesc();
             uint majorStatus = gss_wrap(minorStatus, contextHandle, *isEncrypt, GSS_C_QOP_DEFAULT, &inputMessageBuffer, &confState, &gssBuffer);
             MoveBuffer(&gssBuffer, outBuffer);
@@ -427,8 +430,15 @@ namespace CsharpcCoreLib
         [RuntimeExport("NetSecurityNative_Unwrap", Trigger + "NetSecurityNative_Unwrap")]
         public static uint Unwrap(uint* minorStatus, void* contextHandle, int* isEncrypt, byte* inputBytes, int count, PalGssBuffer* outBuffer)
         {
+            if (count < 0 || (count > 0 && inputBytes == null))
+            {
+                if (minorStatus != null) *minorStatus = 0;
+                if (outBuffer != null) { outBuffer->Length = 0; outBuffer->Data = null; }
+                if (isEncrypt != null) *isEncrypt = 0;
+                return GSS_S_FAILURE;
+            }
             int confState = 0;
-            var inputMessageBuffer = new GssBufferDesc { Length = (nuint)(count < 0 ? 0 : count), Value = inputBytes };
+            var inputMessageBuffer = new GssBufferDesc { Length = (nuint)count, Value = inputBytes };
             var gssBuffer = new GssBufferDesc();
             uint majorStatus = gss_unwrap(minorStatus, contextHandle, &inputMessageBuffer, &gssBuffer, &confState, null);
             MoveBuffer(&gssBuffer, outBuffer);
@@ -439,7 +449,13 @@ namespace CsharpcCoreLib
         [RuntimeExport("NetSecurityNative_GetMic", Trigger + "NetSecurityNative_GetMic")]
         public static uint GetMic(uint* minorStatus, void* contextHandle, byte* inputBytes, int inputLength, PalGssBuffer* outBuffer)
         {
-            var inputMessageBuffer = new GssBufferDesc { Length = (nuint)(inputLength < 0 ? 0 : inputLength), Value = inputBytes };
+            if (inputLength < 0 || (inputLength > 0 && inputBytes == null))
+            {
+                if (minorStatus != null) *minorStatus = 0;
+                if (outBuffer != null) { outBuffer->Length = 0; outBuffer->Data = null; }
+                return GSS_S_FAILURE;
+            }
+            var inputMessageBuffer = new GssBufferDesc { Length = (nuint)inputLength, Value = inputBytes };
             var gssBuffer = new GssBufferDesc();
             uint majorStatus = gss_get_mic(minorStatus, contextHandle, GSS_C_QOP_DEFAULT, &inputMessageBuffer, &gssBuffer);
             MoveBuffer(&gssBuffer, outBuffer);
@@ -449,8 +465,13 @@ namespace CsharpcCoreLib
         [RuntimeExport("NetSecurityNative_VerifyMic", Trigger + "NetSecurityNative_VerifyMic")]
         public static uint VerifyMic(uint* minorStatus, void* contextHandle, byte* inputBytes, int inputLength, byte* tokenBytes, int tokenLength)
         {
-            var inputMessageBuffer = new GssBufferDesc { Length = (nuint)(inputLength < 0 ? 0 : inputLength), Value = inputBytes };
-            var tokenBuffer = new GssBufferDesc { Length = (nuint)(tokenLength < 0 ? 0 : tokenLength), Value = tokenBytes };
+            if (inputLength < 0 || tokenLength < 0 || (inputLength > 0 && inputBytes == null) || (tokenLength > 0 && tokenBytes == null))
+            {
+                if (minorStatus != null) *minorStatus = 0;
+                return GSS_S_FAILURE;
+            }
+            var inputMessageBuffer = new GssBufferDesc { Length = (nuint)inputLength, Value = inputBytes };
+            var tokenBuffer = new GssBufferDesc { Length = (nuint)tokenLength, Value = tokenBytes };
             return gss_verify_mic(minorStatus, contextHandle, &inputMessageBuffer, &tokenBuffer, null);
         }
 

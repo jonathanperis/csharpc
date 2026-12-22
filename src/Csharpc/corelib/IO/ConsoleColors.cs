@@ -13,42 +13,45 @@ namespace CsharpcCoreLib
     internal static class ConsoleColors
     {
         private const ConsoleColor UnknownColor = (ConsoleColor)(-1);
-        private static ConsoleColor s_foreground = UnknownColor, s_background = UnknownColor;
+        private static volatile int s_foreground = (int)UnknownColor, s_background = (int)UnknownColor;
         private static readonly object s_lock = new object();
 
         public static ConsoleColor ForegroundColor
         {
-            get => s_foreground;
-            set => Refresh(ref s_foreground, value);
+            get => (ConsoleColor)s_foreground;
+            set => Refresh(true, value);
         }
 
         public static ConsoleColor BackgroundColor
         {
-            get => s_background;
-            set => Refresh(ref s_background, value);
+            get => (ConsoleColor)s_background;
+            set => Refresh(false, value);
         }
 
         public static void ResetColor()
         {
             lock (s_lock)
             {
-                s_foreground = UnknownColor;
-                s_background = UnknownColor;
+                s_foreground = (int)UnknownColor;
+                s_background = (int)UnknownColor;
                 if (EmitCodes()) Console.Out.Write("\u001b[0m");
             }
         }
 
-        private static void Refresh(ref ConsoleColor field, ConsoleColor value)
+        private static void Refresh(bool foreground, ConsoleColor value)
         {
             if (((int)value & ~0xF) != 0 && value != UnknownColor)
                 throw new ArgumentException("The ConsoleColor enum value was not defined on that enum. Please use a defined color from the enum.");
             lock (s_lock)
             {
-                field = value;
+                if (foreground) s_foreground = (int)value;
+                else s_background = (int)value;
                 if (!EmitCodes()) return;
                 var sb = new System.Text.StringBuilder("\u001b[0m");
-                if (s_foreground != UnknownColor) sb.Append(Sequence(true, s_foreground));
-                if (s_background != UnknownColor) sb.Append(Sequence(false, s_background));
+                ConsoleColor fg = (ConsoleColor)s_foreground;
+                ConsoleColor bg = (ConsoleColor)s_background;
+                if (fg != UnknownColor) sb.Append(Sequence(true, fg));
+                if (bg != UnknownColor) sb.Append(Sequence(false, bg));
                 Console.Out.Write(sb.ToString());
             }
         }
