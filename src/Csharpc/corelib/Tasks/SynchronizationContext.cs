@@ -81,7 +81,8 @@ namespace CsharpcCoreLib
         {
             var continuation = new SyncContextContinuation(
                 (SynchronizationContext)CoreIntrinsics.PointerToObject(context), frame,
-                action == IntPtr.Zero ? null : (Action)CoreIntrinsics.PointerToObject(action), flow);
+                action == IntPtr.Zero ? null : (Action)CoreIntrinsics.PointerToObject(action),
+                flow, !ExecutionContextImpl.IsFlowSuppressed());
             return CoreIntrinsics.ObjectToPointer(new Action(continuation.Post));
         }
 
@@ -144,22 +145,24 @@ namespace CsharpcCoreLib
         private readonly IntPtr _frame;
         private readonly Action _action;
         private readonly IntPtr _flow;
+        private readonly bool _restoreFlow;
 
-        internal SyncContextContinuation(SynchronizationContext context, IntPtr frame, Action action, IntPtr flow)
+        internal SyncContextContinuation(SynchronizationContext context, IntPtr frame, Action action, IntPtr flow, bool restoreFlow)
         {
             _context = context;
             _frame = frame;
             _action = action;
             _flow = flow;
+            _restoreFlow = restoreFlow;
         }
 
         internal void Post() => _context.Post(s_resume, this);
 
         private void Resume()
         {
-            IntPtr savedFlow = FlowGet();
+            IntPtr savedFlow = _restoreFlow ? FlowGet() : IntPtr.Zero;
             SynchronizationContext savedContext = SynchronizationContext.Current;
-            FlowSet(_flow);
+            if (_restoreFlow) FlowSet(_flow);
             try
             {
                 if (_action != null) _action();
@@ -167,7 +170,7 @@ namespace CsharpcCoreLib
             }
             finally
             {
-                FlowSet(savedFlow);
+                if (_restoreFlow) FlowSet(savedFlow);
                 if (SynchronizationContext.Current != savedContext)
                     SynchronizationContext.SetSynchronizationContext(savedContext);
             }

@@ -69,6 +69,50 @@ sm.Tcs.SetResult(55);
 Console.WriteLine($"after complete: ctx={(SynchronizationContext.Current == null ? "null" : SynchronizationContext.Current.GetType().Name)} local={local.Value} res={sm.Builder.Task.GetAwaiter().GetResult()}");
 SynchronizationContext.SetSynchronizationContext(prevCtx);
 
+// SynchronizationContext normal vs ExecutionContext.SuppressFlow() for await and TaskAwaiter.OnCompleted
+var queueCtx = new QueueContext();
+SynchronizationContext.SetSynchronizationContext(queueCtx);
+async Task AwaitGate(Task gate, string label, bool mutateCtx)
+{
+    await gate;
+    Console.WriteLine($"{label}: local={local.Value ?? "null"}");
+    if (mutateCtx) SynchronizationContext.SetSynchronizationContext(new RecordingContext());
+}
+var g1 = new TaskCompletionSource();
+local.Value = "normal-cap";
+var t1 = AwaitGate(g1.Task, "await normal", true);
+local.Value = "completer";
+g1.SetResult();
+queueCtx.Drain();
+t1.Wait();
+Console.WriteLine($"after await normal ctx={ReferenceEquals(SynchronizationContext.Current, queueCtx)}");
+
+var g2 = new TaskCompletionSource();
+local.Value = "suppressed-cap";
+Task t2;
+using (ExecutionContext.SuppressFlow())
+    t2 = AwaitGate(g2.Task, "await suppressed", false);
+local.Value = "poster";
+g2.SetResult();
+queueCtx.Drain();
+t2.Wait();
+
+var g3 = new TaskCompletionSource();
+local.Value = "oncomp-cap";
+g3.Task.GetAwaiter().OnCompleted(() => Console.WriteLine($"OnCompleted normal: local={local.Value ?? "null"}"));
+local.Value = "completer2";
+g3.SetResult();
+queueCtx.Drain();
+
+var g4 = new TaskCompletionSource();
+local.Value = "oncomp-sup-cap";
+using (ExecutionContext.SuppressFlow())
+    g4.Task.GetAwaiter().OnCompleted(() => Console.WriteLine($"OnCompleted suppressed: local={local.Value ?? "null"}"));
+local.Value = "poster2";
+g4.SetResult();
+queueCtx.Drain();
+SynchronizationContext.SetSynchronizationContext(prevCtx);
+
 // 2. Interop: DestroyStructure check order, GetExceptionForHR, PtrToString*, ReAlloc*, NativeMemory overflow, UTF-8 maximal subpart
 static Type GetNullType() => null!;
 Try("DestroyStructure(0, runtime null)", () => Marshal.DestroyStructure(IntPtr.Zero, GetNullType()));
@@ -140,6 +184,17 @@ struct WithRef { public string? S; }
 sealed class RecordingContext : SynchronizationContext
 {
     public override void Post(SendOrPostCallback d, object? state) => d(state);
+}
+
+sealed class QueueContext : SynchronizationContext
+{
+    private readonly System.Collections.Generic.Queue<(SendOrPostCallback d, object? s)> _q = new();
+    public override void Post(SendOrPostCallback d, object? state) => _q.Enqueue((d, state));
+    public void Drain()
+    {
+        while (_q.TryDequeue(out var item))
+            item.d(item.s);
+    }
 }
 
 struct TestStateMachine : IAsyncStateMachine
