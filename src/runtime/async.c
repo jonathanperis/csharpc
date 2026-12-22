@@ -1175,7 +1175,8 @@ bool csrt_task_try_complete_with_result(void* task, const void* payload, int32_t
 }
 
 void csrt_task_complete_with_result(void* task, const void* payload, int32_t bytes, bool has_refs) {
-    if (!csrt_task_try_complete_with_result(task, payload, bytes, has_refs))
+    if (!task) { csrt_throw_null_reference(); return; }
+    if (!try_finish_impl((csrt_Task*)task, T_DONE, NULL, NULL, payload, bytes, has_refs))
         csrt_throw(&mt_invalid_operation, csrt_string_from_utf8(k_already_completed));
 }
 
