@@ -19,8 +19,6 @@ namespace CsharpcCoreLib
 {
     public partial class FileSystemWatcherImpl
     {
-        private const int PATH_MAX = 4096;
-
         private void StartRaisingEvents()
         {
             if (IsSuspended())
@@ -338,7 +336,6 @@ namespace CsharpcCoreLib
 
             private bool ProcessEvent(NotifyEvent nextEvent, MovedFrom moved)
             {
-                char[] pathBuffer = new char[PATH_MAX];
                 uint mask = nextEvent.mask;
 
                 if ((mask & IN_Q_OVERFLOW) != 0)
@@ -412,7 +409,7 @@ namespace CsharpcCoreLib
                         if ((mask & (IN_CREATE | IN_MOVED_TO)) != 0)
                         {
                             if (matchingFrom != null) RenameWatchedDirectories(dir, nextEvent.name, matchingFrom, moved.Name);
-                            string directoryPath = dir.GetPath(nextEvent.name, pathBuffer, fullPath: true);
+                            string directoryPath = dir.GetPath(nextEvent.name, fullPath: true);
                             watcher.WatchChildDirectories(dir, directoryPath);
                         }
                         else if ((mask & IN_MOVED_FROM) != 0)
@@ -628,8 +625,8 @@ namespace CsharpcCoreLib
                     Make(WatcherChangeTypes.Renamed, dir, name, oldDir, oldName);
                 public static WatcherEvent Error(Exception exception) => new WatcherEvent { Type = ErrorType, Exception = exception };
 
-                public string GetName(char[] pathBuffer) => Directory.GetPath(Name, pathBuffer);
-                public string GetOldName(char[] pathBuffer) => OldDirectory.GetPath(OldName, pathBuffer);
+                public string GetName() => Directory.GetPath(Name);
+                public string GetOldName() => OldDirectory.GetPath(OldName);
             }
 
             public sealed class Watcher
@@ -707,7 +704,6 @@ namespace CsharpcCoreLib
 
                 private void DequeueEvents()
                 {
-                    char[] pathBuffer = new char[PATH_MAX];
                     while (true)
                     {
                         WatcherEvent ev;
@@ -723,7 +719,7 @@ namespace CsharpcCoreLib
                         }
                         try
                         {
-                            EmitEvent(ev, pathBuffer);
+                            EmitEvent(ev);
                         }
                         catch (Exception ex)
                         {
@@ -738,7 +734,7 @@ namespace CsharpcCoreLib
                     }
                 }
 
-                private void EmitEvent(WatcherEvent ev, char[] pathBuffer)
+                private void EmitEvent(WatcherEvent ev)
                 {
                     FileSystemWatcherImpl fsw = Fsw;
                     if (fsw == null) return;
@@ -751,10 +747,10 @@ namespace CsharpcCoreLib
                         case WatcherChangeTypes.Created:
                         case WatcherChangeTypes.Deleted:
                         case WatcherChangeTypes.Changed:
-                            fsw.NotifyFileSystemEventArgs(ev.Type, ev.GetName(pathBuffer).AsSpan());
+                            fsw.NotifyFileSystemEventArgs(ev.Type, ev.GetName().AsSpan());
                             break;
                         case WatcherChangeTypes.Renamed:
-                            fsw.NotifyRenameEventArgs(WatcherChangeTypes.Renamed, ev.GetName(pathBuffer).AsSpan(), ev.GetOldName(pathBuffer).AsSpan());
+                            fsw.NotifyRenameEventArgs(WatcherChangeTypes.Renamed, ev.GetName().AsSpan(), ev.GetOldName().AsSpan());
                             break;
                     }
                 }
@@ -845,7 +841,7 @@ namespace CsharpcCoreLib
                 }
 
                 /// <summary>The path relative to the watched root (or the full path).</summary>
-                internal string GetPath(string childName, char[] pathBuffer, bool fullPath = false)
+                internal string GetPath(string childName, bool fullPath = false)
                 {
                     var sb = new StringBuilder();
                     AppendPath(sb, childName, fullPath);
