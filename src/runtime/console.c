@@ -128,6 +128,7 @@ csrt_String* csrt_console_read_to_end(void) {
     csrt_console_flush();
     size_t cap = 4096, n = 0;
     char* buf = malloc(cap);
+    if (!buf) { csrt_throw_out_of_memory(NULL); return NULL; }
     size_t got;
 #ifdef _WIN32
     if (csrt_runtime_hosted) _lock_file(stdin);
@@ -140,7 +141,28 @@ csrt_String* csrt_console_read_to_end(void) {
 #endif
         if (got == 0) break;
         n += got;
-        if (n == cap) { cap *= 2; buf = realloc(buf, cap); }
+        if (n == cap) {
+            if (cap > SIZE_MAX / 2) {
+#ifdef _WIN32
+                if (csrt_runtime_hosted) _unlock_file(stdin);
+#endif
+                free(buf);
+                csrt_throw_out_of_memory(NULL);
+                return NULL;
+            }
+            size_t next_cap = cap * 2;
+            char* grown = realloc(buf, next_cap);
+            if (!grown) {
+#ifdef _WIN32
+                if (csrt_runtime_hosted) _unlock_file(stdin);
+#endif
+                free(buf);
+                csrt_throw_out_of_memory(NULL);
+                return NULL;
+            }
+            buf = grown;
+            cap = next_cap;
+        }
     }
 #ifdef _WIN32
     if (csrt_runtime_hosted) _unlock_file(stdin);

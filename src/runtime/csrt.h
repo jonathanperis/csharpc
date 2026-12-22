@@ -549,7 +549,7 @@ typedef struct csrt_MethodRecord {
 
 // MethodInfo.CreateDelegate: the Invoke signatures of the delegate types the program names.
 typedef struct { const csrt_MethodTable* mt; const csrt_MethodTable* return_type; const csrt_MethodTable* const* parameters;
-                 uint32_t parameter_count; uint32_t reserved; } csrt_DelegateSignature;
+                 uint32_t parameter_count; uint32_t byRefMask; /* bit i set if parameter i is ref/in/out */ } csrt_DelegateSignature;
 void* csrt_delegate_create(const csrt_MethodTable* mt, void* target, const void* fn);
 void* csrt_gc_object_base(const void* p);   // the heap object an interior pointer is in, or NULL
 

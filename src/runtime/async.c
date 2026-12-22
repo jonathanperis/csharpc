@@ -1207,14 +1207,33 @@ bool csrt_task_try_cancel_token(csrt_Task* t, void* token) {
 }
 
 // All exceptions of a faulted task (TrySetException(IEnumerable) stores several), as GetExceptionDispatchInfos.
-static void append_exceptions(csrt_Task* t, void*** items, int64_t* count, int64_t* capacity) {
+static bool append_exceptions(csrt_Task* t, void*** items, int64_t* count, int64_t* capacity) {
     int32_t k = t->aggregate ? csrt_exception_inner_count(t->aggregate) : 1;
-    if (*count + k > *capacity) {
-        *capacity = (*count + k) * 2;
-        *items = realloc(*items, sizeof(void*) * (size_t)*capacity);
+    if (k < 0 || *count > INT64_MAX - k) {
+        free(*items); *items = NULL; *count = 0; *capacity = 0;
+        csrt_throw_out_of_memory(NULL);
+        return false;
+    }
+    int64_t need = *count + k;
+    if (need > *capacity) {
+        if ((uint64_t)need > SIZE_MAX / (2 * sizeof(void*))) {
+            free(*items); *items = NULL; *count = 0; *capacity = 0;
+            csrt_throw_out_of_memory(NULL);
+            return false;
+        }
+        int64_t ncap = need * 2;
+        void** grown = realloc(*items, sizeof(void*) * (size_t)ncap);
+        if (!grown) {
+            free(*items); *items = NULL; *count = 0; *capacity = 0;
+            csrt_throw_out_of_memory(NULL);
+            return false;
+        }
+        *items = grown;
+        *capacity = ncap;
     }
     if (t->aggregate) for (int32_t i = 0; i < k; i++) (*items)[(*count)++] = csrt_exception_inner_at(t->aggregate, i);
     else (*items)[(*count)++] = t->exception;
+    return true;
 }
 
 /// One input of a WhenAll completed (`completed`; NULL for the registration guard).
@@ -1222,7 +1241,10 @@ static void when_all_step(WhenAllState* s, csrt_Task* completed) {
     if (completed && s->element_size == 0 && task_state(completed) != T_DONE) {
         csrt_Task** failed = __atomic_load_n(&s->failed, __ATOMIC_ACQUIRE);
         if (!failed) {
-            csrt_Task** fresh = malloc(sizeof(csrt_Task*) * (size_t)(s->tasks->length > 0 ? s->tasks->length : 1));
+            size_t cap = (size_t)(s->tasks->length > 0 ? s->tasks->length : 1);
+            if (cap > SIZE_MAX / sizeof(csrt_Task*)) { csrt_throw_out_of_memory(NULL); return; }
+            csrt_Task** fresh = malloc(sizeof(csrt_Task*) * cap);
+            if (!fresh) { csrt_throw_out_of_memory(NULL); return; }
             if (__atomic_compare_exchange_n(&s->failed, &failed, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) failed = fresh;
             else free(fresh);
         }
@@ -1241,7 +1263,12 @@ static void when_all_step(WhenAllState* s, csrt_Task* completed) {
     for (int64_t i = 0; i < norder; i++) {
         csrt_Task* t = order ? order[i] : words(s->tasks)[i];
         int32_t st = task_state(t);
-        if (st == T_FAULTED) append_exceptions(t, &inners, &faulted, &capacity);
+        if (st == T_FAULTED) {
+            if (!append_exceptions(t, &inners, &faulted, &capacity)) {
+                free(order);
+                return;
+            }
+        }
         else if (st == T_CANCELED && !canceled) canceled = t;
     }
     if (order) free(order);
@@ -1569,9 +1596,9 @@ void csrt_pool_queue_state(void* action, void* state, int32_t flags) {
 /// A packet the poller dequeued from the I/O completion port (iocp.c): run on a pool thread, without an execution-context flow (the
 /// managed callback restores the operation's own, as in .NET).
 void csrt_pool_queue_io(const csrt_PoolPort* port, void* key, void* packet) {
-    if (!s_port) {
+    if (!__atomic_load_n(&s_port, __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&s_qlock);
-        s_port = port;
+        __atomic_store_n(&s_port, port, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&s_qlock);
     }
     enqueue_flow(K_IO, key, packet, NULL);

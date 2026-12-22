@@ -1704,13 +1704,15 @@ void csrt_event_reset(csrt_Event* e) {
 }
 
 bool csrt_event_is_set(csrt_Event* e) {
-    if (!e) csrt_throw_null_reference();
+    if (!e) { csrt_throw_null_reference(); return false; }
+    if (!(e = event_resolve(e))) return false;
     EventSync* sync = event_sync_acquire(e);
     if (!sync) { throw_object_disposed(); return false; }
     pthread_mutex_lock(&sync->mutex);
 #ifdef _WIN32
     if (sync->os_event) {
         bool set = csrt_win32_event_wait(sync->os_event, 0) == 1;
+        // Win32 has no public non-consuming auto-reset event peek; re-signal under sync->mutex.
         if (set && e->kind == EVENT_AUTO) csrt_win32_event_set(sync->os_event);
         pthread_mutex_unlock(&sync->mutex);
         event_sync_release(e);
@@ -1723,7 +1725,11 @@ bool csrt_event_is_set(csrt_Event* e) {
     return set;
 }
 
-int32_t csrt_event_count(csrt_Event* e) { if (!e) csrt_throw_null_reference(); return __atomic_load_n(&e->count, __ATOMIC_ACQUIRE); }
+int32_t csrt_event_count(csrt_Event* e) {
+    if (!e) { csrt_throw_null_reference(); return 0; }
+    if (!(e = event_resolve(e))) return 0;
+    return __atomic_load_n(&e->count, __ATOMIC_ACQUIRE);
+}
 
 #ifdef __wasi__
 /// An event wait on the only thread (WebAssembly): nobody else can signal the event, so the wait runs the
@@ -2631,7 +2637,8 @@ static long cgroup_cpu_limit(void) {
         if (strcmp(type, "cgroup2") == 0 && !mount[0]) { strcpy(mount, m); strcpy(root, r); v2 = 1; }
         else if (strcmp(type, "cgroup") == 0) {
             // v1: the hierarchy whose super options name the cpu controller wins over v2.
-            for (char* opt = strtok(super, ","); opt; opt = strtok(NULL, ","))
+            char* save = NULL;
+            for (char* opt = strtok_r(super, ",", &save); opt; opt = strtok_r(NULL, ",", &save))
                 if (strcmp(opt, "cpu") == 0) { strcpy(mount, m); strcpy(root, r); v2 = 0; break; }
         }
     }
@@ -2645,7 +2652,11 @@ static long cgroup_cpu_limit(void) {
         *c2 = 0;
         int match = 0;
         if (v2) match = c1[1] == 0;
-        else for (char* ctl = strtok(c1 + 1, ","); ctl; ctl = strtok(NULL, ",")) if (strcmp(ctl, "cpu") == 0) { match = 1; break; }
+        else {
+            char* save = NULL;
+            for (char* ctl = strtok_r(c1 + 1, ",", &save); ctl; ctl = strtok_r(NULL, ",", &save))
+                if (strcmp(ctl, "cpu") == 0) { match = 1; break; }
+        }
         if (!match) continue;
         char* p = c2 + 1;
         p[strcspn(p, "\n")] = 0;

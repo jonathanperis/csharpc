@@ -59,30 +59,45 @@ int32_t csrt_signal_pipe(void) {
     return fd >= 0 ? fd : -s_pipe_err;
 }
 
-/// Routes `signo` to the pipe; 0 or an errno.
-int32_t csrt_signal_enable(int32_t signo) {
+static pthread_mutex_t s_sig_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool s_sig_enabled[NSIG];
+
+static int install_handler(int signo, void (*handler)(int), int flags) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
-    sa.sa_handler = on_signal;
-    sa.sa_flags = SA_RESTART;
+    sa.sa_handler = handler;
+    sa.sa_flags = flags;
     sigemptyset(&sa.sa_mask);
     return sigaction(signo, &sa, NULL) == 0 ? 0 : errno;
 }
 
+/// Routes `signo` to the pipe; 0 or an errno.
+int32_t csrt_signal_enable(int32_t signo) {
+    if (signo <= 0 || signo >= NSIG) return EINVAL;
+    pthread_mutex_lock(&s_sig_lock);
+    int err = install_handler(signo, on_signal, SA_RESTART);
+    if (err == 0) s_sig_enabled[signo] = true;
+    pthread_mutex_unlock(&s_sig_lock);
+    return err;
+}
+
 /// The last registration for `signo` went away: its default disposition again.
 void csrt_signal_disable(int32_t signo) {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_handler = SIG_DFL;
-    sigemptyset(&sa.sa_mask);
-    sigaction(signo, &sa, NULL);
+    if (signo <= 0 || signo >= NSIG) return;
+    pthread_mutex_lock(&s_sig_lock);
+    s_sig_enabled[signo] = false;
+    install_handler(signo, SIG_DFL, 0);
+    pthread_mutex_unlock(&s_sig_lock);
 }
 
 /// No handler canceled the signal: the default action (termination for SIGINT, SIGTERM, SIGQUIT, SIGHUP),
-/// then back to the handler if the process goes on (SIGCONT, SIGCHLD, SIGWINCH, the stop signals).
+/// then back to the handler if still registered and the process goes on (SIGCONT, SIGCHLD, SIGWINCH, the stop signals).
 void csrt_signal_default(int32_t signo) {
-    csrt_signal_disable(signo);
+    if (signo <= 0 || signo >= NSIG) return;
+    pthread_mutex_lock(&s_sig_lock);
+    install_handler(signo, SIG_DFL, 0);
     raise(signo);
-    csrt_signal_enable(signo);
+    if (s_sig_enabled[signo]) install_handler(signo, on_signal, SA_RESTART);
+    pthread_mutex_unlock(&s_sig_lock);
 }
 #endif
