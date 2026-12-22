@@ -21,22 +21,6 @@ typedef unsigned long long csrt_uptr;
 // frame (the frame copy changes, the cookie does not).
 __attribute__((weak)) csrt_uptr __security_cookie = 0x00002B992DDFA232ull;
 
-extern void csrt_os_random(void *buffer, csrt_uptr count);
-
-static void csrt_init_security_cookie(void)
-{
-    if (__security_cookie != 0x00002B992DDFA232ull) return;
-    csrt_uptr cookie = 0;
-    while (cookie == 0 || cookie == 0x00002B992DDFA232ull) {
-        csrt_os_random(&cookie, sizeof cookie);
-        cookie &= 0x0000FFFFFFFFFFFFull;  // MSVC convention: clear top 16 bits to catch string overruns.
-    }
-    __security_cookie = cookie;
-}
-
-__attribute__((section(".CRT$XCU"), used))
-void (*const csrt_init_security_cookie_ctor)(void) = csrt_init_security_cookie;
-
 // __fastfail(code): INT 0x29 with the code in ECX, which is how Windows (and the MSVC runtime) ends a
 // process on a failed security check (exit code 0xC0000409, STATUS_STACK_BUFFER_OVERRUN).
 static __attribute__((noreturn)) void csrt_fastfail(unsigned code)
@@ -44,6 +28,25 @@ static __attribute__((noreturn)) void csrt_fastfail(unsigned code)
     __asm__ volatile("int $0x29" : : "c"(code) : "memory");
     __builtin_unreachable();
 }
+
+// RuntimeLTO may internalize csrt_os_random in -O2 builds, so call UCRT's rand_s directly.
+extern int rand_s(unsigned int *value);
+
+static void csrt_init_security_cookie(void)
+{
+    if (__security_cookie != 0x00002B992DDFA232ull) return;
+    csrt_uptr cookie = 0;
+    while (cookie == 0 || cookie == 0x00002B992DDFA232ull) {
+        unsigned int lo = 0, hi = 0;
+        if (rand_s(&lo) != 0 || rand_s(&hi) != 0) csrt_fastfail(2 /* FAST_FAIL_STACK_COOKIE_CHECK_FAILURE */);
+        cookie = ((csrt_uptr)hi << 32) | (csrt_uptr)lo;
+        cookie &= 0x0000FFFFFFFFFFFFull;  // MSVC convention: clear top 16 bits to catch string overruns.
+    }
+    __security_cookie = cookie;
+}
+
+__attribute__((section(".CRT$XCU"), used))
+void (*const csrt_init_security_cookie_ctor)(void) = csrt_init_security_cookie;
 
 __attribute__((weak)) void __security_check_cookie(csrt_uptr cookie)
 {
