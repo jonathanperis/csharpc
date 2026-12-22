@@ -83,7 +83,12 @@ Gets the language name for a locale (via uloc_getLanguage) and converts the resu
 static UErrorCode GetLocaleIso639LanguageTwoLetterName(const char* locale, UChar* value, int32_t valueLength)
 {
     UErrorCode status = U_ZERO_ERROR, ignore = U_ZERO_ERROR;
-    int32_t length = uloc_getLanguage(locale, NULL, 0, &ignore) + 1;
+    int32_t rawLen = uloc_getLanguage(locale, NULL, 0, &ignore);
+    if (rawLen < 0 || rawLen == INT32_MAX)
+    {
+        return U_INTERNAL_PROGRAM_ERROR;
+    }
+    int32_t length = rawLen + 1;
 
     char* buf = (char*)calloc((size_t)length, sizeof(char));
     if (buf == NULL)
@@ -126,7 +131,12 @@ Gets the country name for a locale (via uloc_getCountry) and converts the result
 static UErrorCode GetLocaleIso3166CountryName(const char* locale, UChar* value, int32_t valueLength)
 {
     UErrorCode status = U_ZERO_ERROR, ignore = U_ZERO_ERROR;
-    int32_t length = uloc_getCountry(locale, NULL, 0, &ignore) + 1;
+    int32_t rawLen = uloc_getCountry(locale, NULL, 0, &ignore);
+    if (rawLen < 0 || rawLen == INT32_MAX)
+    {
+        return U_INTERNAL_PROGRAM_ERROR;
+    }
+    int32_t length = rawLen + 1;
 
     char* buf = (char*)calloc((size_t)length, sizeof(char));
     if (buf == NULL)

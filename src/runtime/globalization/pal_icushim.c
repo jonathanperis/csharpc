@@ -277,15 +277,29 @@ static void GetVersionedLibFileName(const char* baseFileName, int majorVer, int 
     assert(majorVer != -1);
 
     int nameLen = snprintf(result, VERSIONED_LIB_NAME_LEN, "%s.%s%d", baseFileName, versionPrefix, majorVer);
+    if (nameLen < 0 || nameLen >= VERSIONED_LIB_NAME_LEN)
+    {
+        result[0] = '\0';
+        return;
+    }
 
     if (minorVer != -1)
     {
-        assert(nameLen <= VERSIONED_LIB_NAME_LEN);
-        nameLen += snprintf(result + nameLen, (size_t)(VERSIONED_LIB_NAME_LEN - nameLen), ".%d", minorVer);
+        int n = snprintf(result + nameLen, (size_t)(VERSIONED_LIB_NAME_LEN - nameLen), ".%d", minorVer);
+        if (n < 0 || n >= VERSIONED_LIB_NAME_LEN - nameLen)
+        {
+            result[0] = '\0';
+            return;
+        }
+        nameLen += n;
         if (subVer != -1)
         {
-            assert(nameLen <= VERSIONED_LIB_NAME_LEN);
-            snprintf(result + nameLen, (size_t)(VERSIONED_LIB_NAME_LEN - nameLen), ".%d", subVer);
+            n = snprintf(result + nameLen, (size_t)(VERSIONED_LIB_NAME_LEN - nameLen), ".%d", subVer);
+            if (n < 0 || n >= VERSIONED_LIB_NAME_LEN - nameLen)
+            {
+                result[0] = '\0';
+                return;
+            }
         }
     }
 }
@@ -301,6 +315,9 @@ static int OpenICULibraries(int majorVer, int minorVer, int subVer, const char* 
 
     c_static_assert_msg(sizeof("libicui18n.so") + MaxICUVersionStringLength <= sizeof(libicui18nName), "The libicui18nName is too small");
     GetVersionedLibFileName("libicui18n.so", majorVer, minorVer, subVer, versionPrefix, libicui18nName);
+
+    if (libicuucName[0] == '\0' || libicui18nName[0] == '\0')
+        return false;
 
     libicuuc = dlopen(libicuucName, RTLD_LAZY);
     if (libicuuc != NULL)

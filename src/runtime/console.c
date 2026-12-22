@@ -23,12 +23,14 @@ void csrt_posix_write_raw(FILE* f, const char* buf, size_t n);
 
 #ifdef _WIN32
 /// getline(3) for the UCRT, which has none.
-static long getline(char** line, size_t* cap, FILE* f) {
+static int64_t getline(char** line, size_t* cap, FILE* f) {
     size_t n = 0;
     int c;
     _lock_file(f);
     while ((c = _getc_nolock(f)) != EOF) {
+        if (n >= SIZE_MAX - 2 || n >= (size_t)INT64_MAX) break;
         if (n + 2 > *cap) {
+            if (*cap > SIZE_MAX / 2) break;
             size_t grown = *cap ? *cap * 2 : 128;
             char* p = realloc(*line, grown);
             if (!p) break;
@@ -41,15 +43,17 @@ static long getline(char** line, size_t* cap, FILE* f) {
     _unlock_file(f);
     if (n == 0) return -1;
     (*line)[n] = 0;
-    return (long)n;
+    return (int64_t)n;
 }
 
-static long read_line_raw(char** line, size_t* cap) {
+static int64_t read_line_raw(char** line, size_t* cap) {
     size_t n = 0;
     char ch;
     _lock_file(stdin);
     while (csrt_win32_read_raw(&ch, 1) == 1) {
+        if (n >= SIZE_MAX - 2 || n >= (size_t)INT64_MAX) break;
         if (n + 2 > *cap) {
+            if (*cap > SIZE_MAX / 2) break;
             size_t grown = *cap ? *cap * 2 : 128;
             char* p = realloc(*line, grown);
             if (!p) break;
@@ -62,7 +66,7 @@ static long read_line_raw(char** line, size_t* cap) {
     _unlock_file(stdin);
     if (n == 0) return -1;
     (*line)[n] = 0;
-    return (long)n;
+    return (int64_t)n;
 }
 #endif
 
@@ -79,9 +83,9 @@ csrt_String* csrt_console_read_line_raw(void) {
     char* line = NULL;
     size_t cap = 0;
 #ifdef _WIN32
-    long n = csrt_runtime_hosted ? read_line_raw(&line, &cap) : getline(&line, &cap, stdin);
+    int64_t n = csrt_runtime_hosted ? read_line_raw(&line, &cap) : getline(&line, &cap, stdin);
 #else
-    long n = getline(&line, &cap, stdin);
+    ssize_t n = getline(&line, &cap, stdin);
 #endif
     if (n < 0) { free(line); return NULL; }
     if (n > 0 && line[n - 1] == '\n') n--;

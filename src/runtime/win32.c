@@ -5,6 +5,7 @@
 
 #ifdef _WIN32
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <process.h>
 #include <stdlib.h>
@@ -47,10 +48,22 @@ static int cond_wait_ms(pthread_cond_t* cond, pthread_mutex_t* mutex, DWORD ms) 
     return GetLastError() == ERROR_TIMEOUT ? ETIMEDOUT : EINVAL;
 }
 
+static int64_t timespec_diff_ns(const struct timespec* a, const struct timespec* b) {
+    if (a->tv_sec < b->tv_sec) return 0;
+    uint64_t ds = (uint64_t)a->tv_sec - (uint64_t)b->tv_sec;
+    const uint64_t max_sec = (uint64_t)(INT64_MAX / 1000000000LL);
+    if (ds > max_sec) return INT64_MAX;
+    int64_t ns = (int64_t)(ds * 1000000000ULL);
+    int64_t dn = (int64_t)a->tv_nsec - (int64_t)b->tv_nsec;
+    if (dn > 0 && ns > INT64_MAX - dn) return INT64_MAX;
+    return ns + dn;
+}
+
 /// Milliseconds, rounded up so a wait never ends before its deadline; at most INFINITE - 1 (the
 /// caller re-checks its deadline after a timeout, so waits beyond ~49 days just take two rounds).
 static DWORD timeout_ms(int64_t ns) {
-    int64_t ms = (ns + 999999) / 1000000;
+    if (ns <= 0) return 0;
+    int64_t ms = ns > INT64_MAX - 999999 ? (INT64_MAX / 1000000) : (ns + 999999) / 1000000;
     return ms >= (int64_t)INFINITE ? INFINITE - 1 : (DWORD)ms;
 }
 
@@ -60,12 +73,13 @@ int pthread_cond_wait(pthread_cond_t* cond, pthread_mutex_t* mutex) { return con
 int pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex, const struct timespec* deadline) {
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
-    int64_t ns = ((int64_t)deadline->tv_sec - now.tv_sec) * 1000000000 + (deadline->tv_nsec - now.tv_nsec);
+    int64_t ns = timespec_diff_ns(deadline, &now);
     return ns <= 0 ? ETIMEDOUT : cond_wait_ms(cond, mutex, timeout_ms(ns));
 }
 
 int pthread_cond_timedwait_relative_np(pthread_cond_t* cond, pthread_mutex_t* mutex, const struct timespec* timeout) {
-    return cond_wait_ms(cond, mutex, timeout_ms((int64_t)timeout->tv_sec * 1000000000 + timeout->tv_nsec));
+    struct timespec zero = { 0, 0 };
+    return cond_wait_ms(cond, mutex, timeout_ms(timespec_diff_ns(timeout, &zero)));
 }
 
 static BOOL CALLBACK run_once(PINIT_ONCE once, PVOID init, PVOID* context) {
@@ -105,6 +119,7 @@ int pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*start)
     s->arg = arg;
     // _beginthreadex (not CreateThread) so the UCRT sets up its per-thread state; the stack size
     // is reserved, not committed up front.
+    if (attr && attr->stack_size > UINT_MAX) { free(s); return EINVAL; }
     unsigned id;
     uintptr_t handle = _beginthreadex(NULL, attr ? (unsigned)attr->stack_size : 0, thread_start, s, STACK_SIZE_PARAM_IS_A_RESERVATION, &id);
     if (!handle) { free(s); return EAGAIN; }
@@ -127,7 +142,15 @@ int sched_yield(void) { Sleep(0); return 0; }
 // ---------------------------------------------------------------------------------------------
 /// Sleep is not interrupted (no signals), so `remaining` is always zero.
 int nanosleep(const struct timespec* request, struct timespec* remaining) {
-    int64_t ms = (int64_t)request->tv_sec * 1000 + (request->tv_nsec + 999999) / 1000000;
+    int64_t ms = 0;
+    if (request->tv_sec >= 0) {
+        int64_t extra = request->tv_nsec > 0
+            ? ((int64_t)request->tv_nsec > INT64_MAX - 999999 ? (INT64_MAX / 1000000) : ((int64_t)request->tv_nsec + 999999) / 1000000)
+            : 0;
+        ms = (int64_t)request->tv_sec > (INT64_MAX - extra) / 1000
+            ? INT64_MAX
+            : (int64_t)request->tv_sec * 1000 + extra;
+    }
     while (ms > 0) {
         DWORD chunk = ms >= (int64_t)INFINITE ? INFINITE - 1 : (DWORD)ms;
         Sleep(chunk);
@@ -152,7 +175,7 @@ int clock_gettime(clockid_t clock, struct timespec* ts) {
         QueryPerformanceCounter(&c);
         QueryPerformanceFrequency(&f);
         ts->tv_sec = (time_t)(c.QuadPart / f.QuadPart);
-        ts->tv_nsec = (long)(c.QuadPart % f.QuadPart * 1000000000 / f.QuadPart);
+        ts->tv_nsec = (long)(((__uint128_t)(uint64_t)(c.QuadPart % f.QuadPart) * 1000000000ULL) / (uint64_t)f.QuadPart);
         return 0;
     }
     errno = EINVAL;

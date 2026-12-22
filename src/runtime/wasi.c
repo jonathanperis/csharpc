@@ -39,9 +39,13 @@ int pthread_mutex_trylock(pthread_mutex_t* m) {
 static void sleep_until(clockid_t clock, const struct timespec* deadline) {
     struct timespec now;
     clock_gettime(clock, &now);
-    int64_t ns = (int64_t)(deadline->tv_sec - now.tv_sec) * 1000000000 + (deadline->tv_nsec - now.tv_nsec);
-    if (ns <= 0) return;
-    struct timespec rest = { (time_t)(ns / 1000000000), (long)(ns % 1000000000) };
+    if (deadline->tv_sec < now.tv_sec) return;
+    uint64_t ds = (uint64_t)deadline->tv_sec - (uint64_t)now.tv_sec;
+    int64_t dn = (int64_t)deadline->tv_nsec - (int64_t)now.tv_nsec;
+    if (ds == 0 && dn <= 0) return;
+    if (dn < 0) { ds--; dn += 1000000000LL; }
+    if (ds > (uint64_t)INT64_MAX) ds = (uint64_t)INT64_MAX;
+    struct timespec rest = { (time_t)ds, (long)dn };
     while (nanosleep(&rest, &rest) == -1 && errno == EINTR) {}
 }
 

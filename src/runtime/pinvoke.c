@@ -324,20 +324,25 @@ static size_t encode_utf16_to_utf8(const uint16_t* chars, int32_t length, unsign
 }
 
 static void* chars_to_native(const uint16_t* chars, int32_t length, int32_t encoding, bool cotask, size_t min_bytes) {
+    if (length < 0) { csrt_throw_out_of_memory(NULL); return NULL; }
 #ifdef _WIN32
     if (encoding == STRING_ANSI) return ansi_to_native(chars, length, cotask, min_bytes);
 #endif
     if (encoding == STRING_UTF16) {
+        if ((size_t)length >= SIZE_MAX / sizeof(uint16_t)) { csrt_throw_out_of_memory(NULL); return NULL; }
         size_t need = sizeof(uint16_t) * ((size_t)length + 1);
         size_t alloc_bytes = need > min_bytes ? need : min_bytes;
         uint16_t* p = alloc_pinvoke_mem(alloc_bytes, cotask);
+        if (!p) { csrt_throw_out_of_memory(NULL); return NULL; }
         if (length > 0) memcpy(p, chars, sizeof(uint16_t) * (size_t)length);
         memset((unsigned char*)p + sizeof(uint16_t) * (size_t)length, 0, alloc_bytes - sizeof(uint16_t) * (size_t)length);
         return p;
     }
+    if ((size_t)length > (SIZE_MAX - 1) / 3) { csrt_throw_out_of_memory(NULL); return NULL; }
     size_t cap = (size_t)length * 3 + 1;
     if (cap < min_bytes) cap = min_bytes;
     unsigned char* out = alloc_pinvoke_mem(cap, cotask);
+    if (!out) { csrt_throw_out_of_memory(NULL); return NULL; }
     size_t n = encode_utf16_to_utf8(chars, length, out, cap - 1);
     memset(out + n, 0, cap - n);
     return out;
@@ -353,11 +358,13 @@ void* csrt_pinvoke_string_to_cotask(csrt_String* s, int32_t encoding) {
 
 void* csrt_pinvoke_sb_to_native(csrt_String* content, int32_t capacity, int32_t encoding, bool is_in) {
     size_t unit = encoding == STRING_UTF16 ? 2 : 4;
-    size_t cap = (size_t)(capacity > 0 ? capacity : 0) + 1;
-    size_t min_bytes = cap * unit;
+    size_t cap = (size_t)(capacity > 0 ? capacity : 0);
+    if (cap >= SIZE_MAX / unit) { csrt_throw_out_of_memory(NULL); return NULL; }
+    size_t min_bytes = (cap + 1) * unit;
     if (min_bytes < 16) min_bytes = 16;
     if (!is_in || !content) {
         void* buf = alloc_pinvoke_mem(min_bytes, false);
+        if (!buf) { csrt_throw_out_of_memory(NULL); return NULL; }
         memset(buf, 0, min_bytes);
         return buf;
     }
@@ -435,11 +442,16 @@ csrt_String* csrt_pinvoke_byval_tstr_from_native(const void* src, int32_t size_c
 
 void* csrt_pinvoke_char_array_to_ansi(csrt_Array* arr, bool is_in) {
     if (!arr) return NULL;
+    if (arr->length < 0 || (uint64_t)arr->length > INT32_MAX || (uint64_t)arr->length > (SIZE_MAX - 2) / 4) {
+        csrt_throw_out_of_memory(NULL);
+        return NULL;
+    }
     int32_t len = (int32_t)arr->length;
     size_t min_bytes = (size_t)len * 4 + 2;
     if (min_bytes < 16) min_bytes = 16;
     if (!is_in) {
         unsigned char* buf = alloc_pinvoke_mem(min_bytes, false);
+        if (!buf) { csrt_throw_out_of_memory(NULL); return NULL; }
         memset(buf, 0, min_bytes);
         return buf;
     }
@@ -449,7 +461,8 @@ void* csrt_pinvoke_char_array_to_ansi(csrt_Array* arr, bool is_in) {
 void csrt_pinvoke_char_array_from_ansi(void* buf, csrt_Array* arr) {
     if (!buf || !arr || arr->length <= 0) return;
     int64_t len = arr->length;
-    csrt_String* s = csrt_pinvoke_byval_tstr_from_native(buf, (int32_t)(len * 4 + 1), STRING_ANSI);
+    int32_t max_bytes = len > (INT32_MAX - 1) / 4 ? INT32_MAX : (int32_t)(len * 4 + 1);
+    csrt_String* s = csrt_pinvoke_byval_tstr_from_native(buf, max_bytes, STRING_ANSI);
     int64_t copy = s->length < len ? s->length : len;
     uint16_t* dst = (uint16_t*)arr->data;
     if (copy > 0) memcpy(dst, s->chars, (size_t)copy * 2);

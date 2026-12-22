@@ -2598,8 +2598,9 @@ void csrt_wait_handle_dispose(csrt_Event* e) {
 typedef struct Job {
     void (*body)(void* context, int64_t index);
     void* context;
-    int64_t end, chunk;
-    _Atomic int64_t next;
+    int64_t base;
+    uint64_t count, chunk;
+    _Atomic uint64_t next;
     atomic_int active;        // participants still running
     atomic_bool stop;
     _Atomic(void*) exception; // first exception thrown by an iteration on a pool worker
@@ -2714,10 +2715,15 @@ int32_t csrt_processor_count(void) {
 /// Runs chunks until the range is exhausted. An exception propagates to the caller.
 static void run_chunks(Job* job) {
     while (!atomic_load(&job->stop)) {
-        int64_t start = atomic_fetch_add(&job->next, job->chunk);
-        if (start >= job->end) break;
-        int64_t stop = start + job->chunk < job->end ? start + job->chunk : job->end;
-        for (int64_t i = start; i < stop; i++) job->body(job->context, i);
+        uint64_t start = atomic_load(&job->next);
+        uint64_t stop;
+        do {
+            if (start >= job->count) return;
+            uint64_t rem = job->count - start;
+            stop = start + (rem < job->chunk ? rem : job->chunk);
+        } while (!atomic_compare_exchange_weak(&job->next, &start, stop));
+        for (uint64_t off = start; off < stop; off++)
+            job->body(job->context, (int64_t)((uint64_t)job->base + off));
     }
 }
 
@@ -2852,7 +2858,7 @@ static void job_retire(Job** slot) {
 /// AggregateException .NET's loops throw (a catch in C# sees it wherever the loop ran: C can't catch).
 void csrt_parallel_for(int64_t from, int64_t to, void (*body)(void*, int64_t), void* context) {
     if (to <= from) return;
-    int64_t count = to - from;
+    uint64_t count = (uint64_t)to - (uint64_t)from;
     int procs = csrt_processor_count();
     // Nested parallel loops (or loops on pool threads) just run inline.
     if (procs == 1 || count == 1 || (tl_current && tl_current->pool) || pthread_mutex_trylock(&s_parallel_lock) != 0) {
@@ -2864,11 +2870,12 @@ void csrt_parallel_for(int64_t from, int64_t to, void (*body)(void*, int64_t), v
     memset(&job, 0, sizeof job);
     job.body = body;
     job.context = context;
-    job.end = to;
+    job.base = from;
+    job.count = count;
     // ~8 chunks per participant balances load without hammering the counter.
-    job.chunk = count / ((int64_t)procs * 8);
+    job.chunk = count / ((uint64_t)procs * 8);
     if (job.chunk < 1) job.chunk = 1;
-    atomic_store(&job.next, from);
+    atomic_store(&job.next, 0);
     atomic_store(&job.active, 1);  // the calling thread
     pthread_mutex_init(&job.mutex, NULL);
     pthread_cond_init(&job.done, NULL);
