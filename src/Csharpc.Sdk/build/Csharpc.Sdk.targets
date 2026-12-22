@@ -7,13 +7,13 @@
     <!-- -c passes the configuration's #if symbols; Debug builds are also unoptimized with DWARF (-O0 -g),
          other configurations use csharpc's default (-O2, or -Os when OptimizationPreference=Size). Extra flags via CsharpcArgs, e.g. -O3. -->
     <CsharpcConfiguration Condition="'$(CsharpcConfiguration)' == ''">$(Configuration)</CsharpcConfiguration>
-    <_CsharpcConfigurationFlags Condition="'$(CsharpcConfiguration)' == 'Debug'">-O0 -g</_CsharpcConfigurationFlags>
     <!-- Windows executables end in .exe: the target's (a win-* RuntimeIdentifier), else the host's. -->
     <_CsharpcExeSuffix Condition="'$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('win-'))">.exe</_CsharpcExeSuffix>
     <_CsharpcExeSuffix Condition="'$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT'">.exe</_CsharpcExeSuffix>
     <!-- By default the native binary takes the apphost's place, so `dotnet run` / bin/.../App run native code. -->
     <CsharpcOutputPath Condition="'$(CsharpcOutputPath)' == ''">$(OutDir)$(AssemblyName)$(_CsharpcExeSuffix)</CsharpcOutputPath>
-    <_CsharpcCommand>&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; &quot;$(MSBuildProjectFullPath)&quot; -c $(CsharpcConfiguration) $(_CsharpcConfigurationFlags) -p:TargetFramework=$(TargetFramework)</_CsharpcCommand>
+    <_CsharpcSq>'</_CsharpcSq>
+    <_CsharpcDq>"</_CsharpcDq>
   </PropertyGroup>
 
   <!-- A RuntimeIdentifier (-r) other than the SDK's own selects csharpc's target triple; the host RID
@@ -25,22 +25,11 @@
     <_CsharpcTargetTriple Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">arm64-apple-macosx14.0</_CsharpcTargetTriple>
     <_CsharpcTargetTriple Condition="'$(RuntimeIdentifier)' == 'win-x64'">x86_64-w64-windows-gnu</_CsharpcTargetTriple>
     <_CsharpcUnsupportedRid Condition="'$(_CsharpcTargetTriple)' == ''">true</_CsharpcUnsupportedRid>
-    <_CsharpcCommand Condition="'$(_CsharpcTargetTriple)' != ''">$(_CsharpcCommand) --target $(_CsharpcTargetTriple)</_CsharpcCommand>
-  </PropertyGroup>
-
-  <!-- The project's own RuntimeIdentifier reaches csharpc's package restore (runtimes/<rid>/lib and native assets);
-       without one csharpc restores for its target. -->
-  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
-    <_CsharpcCommand>$(_CsharpcCommand) -p:RuntimeIdentifier=$(RuntimeIdentifier)</_CsharpcCommand>
   </PropertyGroup>
 
   <!-- CsharpcAllowUnsupported=true: csharpc's porting aid (#295, docs/13-debugging.md), never on by default and never implied by
        PublishAot or PublishCsharpc. Methods csharpc can't compile yet are linked as stubs that throw NotSupportedException with the
        diagnostic's text; the diagnostics are printed as warnings. NativeAOT has no such option, so the name is csharpc's own. -->
-  <PropertyGroup Condition="'$(CsharpcAllowUnsupported)' == 'true'">
-    <_CsharpcCommand>$(_CsharpcCommand) --allow-unsupported</_CsharpcCommand>
-  </PropertyGroup>
-
   <PropertyGroup>
     <_CsharpcIsExe Condition="'$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe'">true</_CsharpcIsExe>
     <!-- NativeAOT's NativeLib (Shared | Static; a library project defaults to Shared, as under PublishAot): csharpc reads it from
@@ -67,27 +56,40 @@
     <Error Condition="!Exists('$(CsharpcCompilerPath)')" Text="csharpc compiler not found at '$(CsharpcCompilerPath)'. Set CsharpcCompilerPath." />
     <Error Condition="'$(_CsharpcUnsupportedRid)' == 'true'"
            Text="RuntimeIdentifier '$(RuntimeIdentifier)' is not supported by csharpc yet (supported: linux-x64, linux-arm64, osx-arm64, win-x64)." />
-    <PropertyGroup Condition="'$(_CsharpcPropertiesForwarded)' != 'true'">
-      <_CsharpcPropertiesForwarded>true</_CsharpcPropertiesForwarded>
-      <_CsharpcCommand Condition="'$(NativeLib)' != ''">$(_CsharpcCommand) -p:NativeLib=$(NativeLib)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(OptimizationPreference)' != ''">$(_CsharpcCommand) -p:OptimizationPreference=$(OptimizationPreference)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(IlcInstructionSet)' != ''">$(_CsharpcCommand) -p:IlcInstructionSet=&quot;$([System.String]::Copy('$(IlcInstructionSet)').Replace(',', '%2C'))&quot;</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(StackTraceSupport)' != ''">$(_CsharpcCommand) -p:StackTraceSupport=$(StackTraceSupport)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(StripSymbols)' != ''">$(_CsharpcCommand) -p:StripSymbols=$(StripSymbols)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(IlcFrameworkNativePath)' != ''">$(_CsharpcCommand) -p:IlcFrameworkNativePath=&quot;$([System.IO.Path]::TrimEndingDirectorySeparator('$(IlcFrameworkNativePath)'))&quot;</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(AutoreleasePoolSupport)' != ''">$(_CsharpcCommand) -p:AutoreleasePoolSupport=$(AutoreleasePoolSupport)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(IlcExportUnmanagedEntrypoints)' != ''">$(_CsharpcCommand) -p:IlcExportUnmanagedEntrypoints=$(IlcExportUnmanagedEntrypoints)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(IlcOrderFile)' != ''">$(_CsharpcCommand) -p:IlcOrderFile=&quot;$(IlcOrderFile)&quot;</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(ServerGarbageCollection)' != ''">$(_CsharpcCommand) -p:ServerGarbageCollection=$(ServerGarbageCollection)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(UseSystemResourceKeys)' != ''">$(_CsharpcCommand) -p:UseSystemResourceKeys=$(UseSystemResourceKeys)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(InvariantGlobalization)' != ''">$(_CsharpcCommand) -p:InvariantGlobalization=$(InvariantGlobalization)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(PredefinedCulturesOnly)' != ''">$(_CsharpcCommand) -p:PredefinedCulturesOnly=$(PredefinedCulturesOnly)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(EventSourceSupport)' != ''">$(_CsharpcCommand) -p:EventSourceSupport=$(EventSourceSupport)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(UseSizeOptimizedLinq)' != ''">$(_CsharpcCommand) -p:UseSizeOptimizedLinq=$(UseSizeOptimizedLinq)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(JsonSerializerIsReflectionEnabledByDefault)' != ''">$(_CsharpcCommand) -p:JsonSerializerIsReflectionEnabledByDefault=$(JsonSerializerIsReflectionEnabledByDefault)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(DebuggerSupport)' != ''">$(_CsharpcCommand) -p:DebuggerSupport=$(DebuggerSupport)</_CsharpcCommand>
-      <_CsharpcCommand Condition="'$(NullabilityInfoContextSupport)' != ''">$(_CsharpcCommand) -p:NullabilityInfoContextSupport=$(NullabilityInfoContextSupport)</_CsharpcCommand>
+    <PropertyGroup>
+      <_CsharpcTrimmedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != ''">$([System.IO.Path]::TrimEndingDirectorySeparator('$(IlcFrameworkNativePath)'))</_CsharpcTrimmedFrameworkNativePath>
     </PropertyGroup>
+    <ItemGroup>
+      <_CsharpcRspArg Remove="@(_CsharpcRspArg)" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;$([System.Text.RegularExpressions.Regex]::Replace('$(MSBuildProjectFullPath)', '&quot;', '\&quot;'))&quot;'))" />
+      <_CsharpcRspArg Include="-c" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;$(CsharpcConfiguration)&quot;'))" />
+      <_CsharpcRspArg Include="-O0" Condition="'$(CsharpcConfiguration)' == 'Debug'" />
+      <_CsharpcRspArg Include="-g" Condition="'$(CsharpcConfiguration)' == 'Debug'" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:TargetFramework=$(TargetFramework)&quot;'))" />
+      <_CsharpcRspArg Include="--target" Condition="'$(_CsharpcTargetTriple)' != ''" />
+      <_CsharpcRspArg Include="$(_CsharpcTargetTriple)" Condition="'$(_CsharpcTargetTriple)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:RuntimeIdentifier=$(RuntimeIdentifier)&quot;'))" Condition="'$(RuntimeIdentifier)' != ''" />
+      <_CsharpcRspArg Include="--allow-unsupported" Condition="'$(CsharpcAllowUnsupported)' == 'true'" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:NativeLib=$(NativeLib)&quot;'))" Condition="'$(NativeLib)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:OptimizationPreference=$(OptimizationPreference)&quot;'))" Condition="'$(OptimizationPreference)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:IlcInstructionSet=$(IlcInstructionSet)&quot;'))" Condition="'$(IlcInstructionSet)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:StackTraceSupport=$(StackTraceSupport)&quot;'))" Condition="'$(StackTraceSupport)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:StripSymbols=$(StripSymbols)&quot;'))" Condition="'$(StripSymbols)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:IlcFrameworkNativePath=$(_CsharpcTrimmedFrameworkNativePath)&quot;'))" Condition="'$(IlcFrameworkNativePath)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:AutoreleasePoolSupport=$(AutoreleasePoolSupport)&quot;'))" Condition="'$(AutoreleasePoolSupport)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:IlcExportUnmanagedEntrypoints=$(IlcExportUnmanagedEntrypoints)&quot;'))" Condition="'$(IlcExportUnmanagedEntrypoints)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:IlcOrderFile=$(IlcOrderFile)&quot;'))" Condition="'$(IlcOrderFile)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:ServerGarbageCollection=$(ServerGarbageCollection)&quot;'))" Condition="'$(ServerGarbageCollection)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:UseSystemResourceKeys=$(UseSystemResourceKeys)&quot;'))" Condition="'$(UseSystemResourceKeys)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:InvariantGlobalization=$(InvariantGlobalization)&quot;'))" Condition="'$(InvariantGlobalization)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:PredefinedCulturesOnly=$(PredefinedCulturesOnly)&quot;'))" Condition="'$(PredefinedCulturesOnly)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:EventSourceSupport=$(EventSourceSupport)&quot;'))" Condition="'$(EventSourceSupport)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:UseSizeOptimizedLinq=$(UseSizeOptimizedLinq)&quot;'))" Condition="'$(UseSizeOptimizedLinq)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:JsonSerializerIsReflectionEnabledByDefault=$(JsonSerializerIsReflectionEnabledByDefault)&quot;'))" Condition="'$(JsonSerializerIsReflectionEnabledByDefault)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:DebuggerSupport=$(DebuggerSupport)&quot;'))" Condition="'$(DebuggerSupport)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape('&quot;-p:NullabilityInfoContextSupport=$(NullabilityInfoContextSupport)&quot;'))" Condition="'$(NullabilityInfoContextSupport)' != ''" />
+    </ItemGroup>
   </Target>
 
   <!-- dotnet build -p:UseCsharpc=true (libraries are skipped: their sources are folded into the
@@ -95,6 +97,8 @@
        the apphost (which the regular build may have just refreshed). -->
   <PropertyGroup>
     <_CsharpcIntermediateOutput>$(ProjectDir)$(IntermediateOutputPath)csharpc/$(AssemblyName)$(_CsharpcExeSuffix)</_CsharpcIntermediateOutput>
+    <_CsharpcCompileRspFile>$(ProjectDir)$(IntermediateOutputPath)csharpc/$(AssemblyName).compile.rsp</_CsharpcCompileRspFile>
+    <_CsharpcPublishRspFile>$(ProjectDir)$(IntermediateOutputPath)csharpc/$(AssemblyName).publish.rsp</_CsharpcPublishRspFile>
   </PropertyGroup>
 
   <Target Name="CsharpcCompile"
@@ -103,7 +107,19 @@
           Condition="'$(UseCsharpc)' == 'true' and '$(_CsharpcIsExe)' == 'true'"
           Inputs="@(Compile);@(EmbeddedResource);@(ReferencePath);$(IlcOrderFile);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
           Outputs="$(_CsharpcIntermediateOutput)">
-    <Exec Command="$(_CsharpcCommand) -o &quot;$(_CsharpcIntermediateOutput)&quot; $(CsharpcArgs)" />
+    <ItemGroup>
+      <_CsharpcCompileRspArg Remove="@(_CsharpcCompileRspArg)" />
+      <_CsharpcCompileRspArg Include="@(_CsharpcRspArg)" />
+      <_CsharpcCompileRspArg Include="-o" />
+      <_CsharpcCompileRspArg Include="$([MSBuild]::Escape('&quot;$(_CsharpcIntermediateOutput)&quot;'))" />
+      <_CsharpcCompileRspArg Include="$([MSBuild]::Escape('$(CsharpcArgs)'))" Condition="'$(CsharpcArgs)' != ''" />
+    </ItemGroup>
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(_CsharpcCompileRspFile)'))" />
+    <WriteLinesToFile File="$(_CsharpcCompileRspFile)" Lines="@(_CsharpcCompileRspArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="'$(CsharpcDotnetHost.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '$(CsharpcCompilerPath.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '@$(_CsharpcCompileRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'" />
+    <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; @&quot;$(_CsharpcCompileRspFile)&quot;" />
     <Touch Files="$(_CsharpcIntermediateOutput)" />
   </Target>
 
@@ -124,7 +140,19 @@
       <_CsharpcPublishOutput>$(PublishDir)$(AssemblyName)$(_CsharpcExeSuffix)</_CsharpcPublishOutput>
       <_CsharpcPublishOutput Condition="'$(_CsharpcNativeLib)' != ''">$(PublishDir)$(_CsharpcNativeLibPrefix)$(AssemblyName)$(_CsharpcNativeLibExt)</_CsharpcPublishOutput>
     </PropertyGroup>
-    <Exec Command="$(_CsharpcCommand) -o &quot;$(_CsharpcPublishOutput)&quot; $(CsharpcArgs)" />
+    <ItemGroup>
+      <_CsharpcPublishRspArg Remove="@(_CsharpcPublishRspArg)" />
+      <_CsharpcPublishRspArg Include="@(_CsharpcRspArg)" />
+      <_CsharpcPublishRspArg Include="-o" />
+      <_CsharpcPublishRspArg Include="$([MSBuild]::Escape('&quot;$(_CsharpcPublishOutput)&quot;'))" />
+      <_CsharpcPublishRspArg Include="$([MSBuild]::Escape('$(CsharpcArgs)'))" Condition="'$(CsharpcArgs)' != ''" />
+    </ItemGroup>
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(_CsharpcPublishRspFile)'))" />
+    <WriteLinesToFile File="$(_CsharpcPublishRspFile)" Lines="@(_CsharpcPublishRspArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="'$(CsharpcDotnetHost.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '$(CsharpcCompilerPath.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '@$(_CsharpcPublishRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'" />
+    <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; @&quot;$(_CsharpcPublishRspFile)&quot;" />
     <ItemGroup>
       <!-- Remove the managed payload: the native executable is self-contained. -->
       <_CsharpcManagedPublished Include="$(PublishDir)*.dll;$(PublishDir)*.pdb;$(PublishDir)*.deps.json;$(PublishDir)*.runtimeconfig.json" />

@@ -434,10 +434,10 @@ public static class ProjectLoader
         if (!File.Exists(projectPath)) throw new FileNotFoundException($"project file '{projectPath}' not found");
 
         var args = new List<string> { "msbuild", projectPath, "-nologo", $"-p:Configuration={configuration}", $"-t:{DefineConstantsTarget};{AssemblyAttributesTarget}" };
-        foreach (var (k, v) in globalProperties ?? new Dictionary<string, string>()) args.Add($"-p:{k}={v.Replace(",", "%2C", StringComparison.Ordinal)}");
+        foreach (var (k, v) in globalProperties ?? new Dictionary<string, string>()) args.Add($"-p:{k}={EscapeGlobalPropertyValue(v)}");
         args.AddRange(Properties.Select(p => $"-getProperty:{p}"));
         args.AddRange(Items.Select(i => $"-getItem:{i}"));
-        var json = RunDotnet(args, Path.GetDirectoryName(projectPath)!);
+        var json = RunDotnetJson(args, Path.GetDirectoryName(projectPath)!);
 
         using var doc = JsonDocument.Parse(json);
         var props = doc.RootElement.GetProperty("Properties");
@@ -622,11 +622,11 @@ public static class ProjectLoader
             "-t:ResolvePackageAssets;PrepareResources;Compile", "-p:SkipCompilerExecution=true", "-p:ProvideCommandLineArgs=true",
             "-p:BuildProjectReferences=false", "-p:RestoreRecursive=false", "-p:NonExistentFile=__csharpc_NonExistentFile__",
             "-getItem:RuntimeCopyLocalItems", "-getItem:NativeCopyLocalItems", "-getItem:CscCommandLineArgs" };
-        foreach (var (k, v) in globalProperties ?? new Dictionary<string, string>()) args.Add($"-p:{k}={v.Replace(",", "%2C", StringComparison.Ordinal)}");
+        foreach (var (k, v) in globalProperties ?? new Dictionary<string, string>()) args.Add($"-p:{k}={EscapeGlobalPropertyValue(v)}");
         // The apphost and runtime packs of a RID are not needed to select a package's assets: don't restore them.
         if (runtimeIdentifier is not null) args.AddRange([$"-p:RuntimeIdentifier={runtimeIdentifier}", "-p:UseAppHost=false", "-p:SelfContained=false"]);
         string json;
-        try { json = RunDotnet(args, directory); }
+        try { json = RunDotnetJson(args, directory); }
         catch (InvalidOperationException e)
         {
             throw new InvalidOperationException(hasPackages
@@ -671,20 +671,60 @@ public static class ProjectLoader
     /// GenerateResource (a .resx becomes obj/.../Name.resources) and named each file by its manifest resource name.
     /// Linked resources (/linkresource) are not embedded.
     /// </summary>
+    private static string EscapeGlobalPropertyValue(string value) =>
+        value.Replace("%", "%25", StringComparison.Ordinal)
+            .Replace(";", "%3B", StringComparison.Ordinal)
+            .Replace(",", "%2C", StringComparison.Ordinal);
+
+    private static List<string> SplitResourceFields(string value)
+    {
+        List<string> fields = [];
+        var sb = new StringBuilder();
+        var inQuotes = false;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (c == '"') { inQuotes = !inQuotes; continue; }
+            if (c == ',' && !inQuotes)
+            {
+                fields.Add(sb.ToString());
+                sb.Clear();
+                continue;
+            }
+            sb.Append(c);
+        }
+        fields.Add(sb.ToString());
+        return fields;
+    }
+
     private static List<(string Name, string Path)> EmbeddedResourceArguments(IEnumerable<string> cscArgs, string directory)
     {
         List<(string Name, string Path)> resources = [];
         foreach (var argument in cscArgs)
         {
-            var text = argument.Trim('"');
+            var text = argument.Length >= 2 && argument[0] == '"' && argument[^1] == '"'
+                ? argument[1..^1]
+                : argument;
             string? value = null;
             foreach (var prefix in new[] { "/resource:", "-resource:", "/res:", "-res:" })
                 if (text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) { value = text[prefix.Length..]; break; }
             if (value is null) continue;
-            var parts = value.Split(',');
-            var file = Path.GetFullPath(parts[0].Trim('"'), directory);
-            if (!File.Exists(file)) continue; // the item list repeats entries and carries a stray directory
-            var name = parts.Length > 1 && parts[1].Length > 0 ? parts[1] : Path.GetFileName(file);
+            var parts = SplitResourceFields(value);
+            var file = Path.GetFullPath(parts[0], directory);
+            string name;
+            if (File.Exists(file))
+            {
+                name = parts.Count > 1 && parts[1].Length > 0 ? parts[1] : Path.GetFileName(file);
+            }
+            else if (parts.Count > 1 && File.Exists(Path.GetFullPath(value.Trim('"'), directory)))
+            {
+                file = Path.GetFullPath(value.Trim('"'), directory);
+                name = Path.GetFileName(file);
+            }
+            else
+            {
+                continue; // the item list repeats entries and carries a stray directory
+            }
             if (!resources.Any(r => r.Name == name)) resources.Add((name, file));
         }
         return resources;
@@ -767,34 +807,45 @@ public static class ProjectLoader
         return (settings, root, all);
     }
 
-    private static string RunDotnet(List<string> args, string workingDirectory)
+    private static string RunDotnetJson(List<string> args, string workingDirectory)
     {
-        var dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } host && File.Exists(host) ? host : "dotnet";
-        var psi = new ProcessStartInfo(dotnet)
+        var resultFile = Path.Combine(Path.GetTempPath(), $"csharpc-msbuild-{Environment.ProcessId}-{Guid.NewGuid():N}.json");
+        args.Add($"-getResultOutputFile:{resultFile}");
+        try
         {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            WorkingDirectory = workingDirectory,
-            StandardOutputEncoding = Encoding.UTF8,
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        // When invoked from inside an MSBuild build (our targets), don't inherit the parent's node
-        // settings — run a fresh, independent evaluation.
-        foreach (var key in new[] { "MSBuildExtensionsPath", "MSBuildSDKsPath", "MSBUILD_EXE_PATH", "MSBuildLoadMicrosoftTargetsReadOnly" })
-            psi.Environment.Remove(key);
+            var dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } host && File.Exists(host) ? host : "dotnet";
+            var psi = new ProcessStartInfo(dotnet)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                WorkingDirectory = workingDirectory,
+                StandardOutputEncoding = Encoding.UTF8,
+            };
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            // When invoked from inside an MSBuild build (our targets), don't inherit the parent's node
+            // settings — run a fresh, independent evaluation.
+            foreach (var key in new[] { "MSBuildExtensionsPath", "MSBuildSDKsPath", "MSBUILD_EXE_PATH", "MSBuildLoadMicrosoftTargetsReadOnly" })
+                psi.Environment.Remove(key);
 
-        Process process;
-        try { process = Process.Start(psi)!; }
-        catch (System.ComponentModel.Win32Exception e)
-        {
-            throw new InvalidOperationException($"could not run '{dotnet}' to evaluate the project ({e.Message})", e);
+            Process process;
+            try { process = Process.Start(psi)!; }
+            catch (System.ComponentModel.Win32Exception e)
+            {
+                throw new InvalidOperationException($"could not run '{dotnet}' to evaluate the project ({e.Message})", e);
+            }
+            var stderr = process.StandardError.ReadToEndAsync();
+            var stdout = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            var errText = stderr.Result;
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException($"project evaluation failed (dotnet msbuild exit {process.ExitCode}):\n{stdout}{errText}");
+            if (!File.Exists(resultFile))
+                throw new InvalidOperationException($"unexpected msbuild output (result file missing):\n{stdout}{errText}");
+            return File.ReadAllText(resultFile, Encoding.UTF8);
         }
-        var stderr = process.StandardError.ReadToEndAsync();
-        var stdout = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException($"project evaluation failed (dotnet msbuild exit {process.ExitCode}):\n{stdout}{stderr.Result}");
-        var start = stdout.IndexOf('{');
-        return start >= 0 ? stdout[start..] : throw new InvalidOperationException($"unexpected msbuild output:\n{stdout}");
+        finally
+        {
+            try { File.Delete(resultFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 }

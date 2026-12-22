@@ -411,8 +411,31 @@ public static class ParallelOptimize
             return true;
         var def = MangledDefSpan(name);
         if (def.IsEmpty) return false;
-        foreach (var p in s_coldPatterns)
-            if (def.Contains(p, StringComparison.Ordinal)) return true;
+        if (!TrySplitAssemblyAndPath(def, out var assembly, out var path)) return false;
+        if (path.EndsWith("5cctorE", StringComparison.Ordinal)) return true;
+        if (assembly.IsEmpty || assembly.Equals("System", StringComparison.Ordinal) || assembly.StartsWith("System.", StringComparison.Ordinal))
+        {
+            foreach (var p in s_coldSystemPrefixes)
+                if (StartsWithSegment(path, p)) return true;
+            foreach (var s in s_coldFrameworkSegments)
+                if (ContainsSegment(path, s)) return true;
+        }
+        else if (assembly.StartsWith("Microsoft.", StringComparison.Ordinal))
+        {
+            foreach (var p in s_coldMicrosoftPrefixes)
+                if (StartsWithSegment(path, p)) return true;
+            foreach (var s in s_coldFrameworkSegments)
+                if (ContainsSegment(path, s)) return true;
+            if (assembly.StartsWith("Microsoft.Extensions.Logging", StringComparison.Ordinal))
+                foreach (var s in s_coldLoggingSegments)
+                    if (ContainsSegment(path, s)) return true;
+            if (assembly.StartsWith("Microsoft.AspNetCore.Hosting", StringComparison.Ordinal))
+                foreach (var s in s_coldHostingSegments)
+                    if (ContainsSegment(path, s)) return true;
+            if (assembly.StartsWith("Microsoft.AspNetCore.Server.Kestrel", StringComparison.Ordinal))
+                foreach (var s in s_coldKestrelSegments)
+                    if (ContainsSegment(path, s)) return true;
+        }
         return false;
     }
 
@@ -470,30 +493,124 @@ public static class ParallelOptimize
         return bytes == 0;
     }
 
-    private static readonly string[] s_coldPatterns =
+    private static bool TrySplitAssemblyAndPath(ReadOnlySpan<char> def, out ReadOnlySpan<char> assembly, out ReadOnlySpan<char> path)
+    {
+        assembly = default;
+        path = default;
+        if (!def.StartsWith("_CN", StringComparison.Ordinal)) return false;
+        if (def.Length > 3 && def[3] == 'A')
+        {
+            var pos = 4;
+            if (!TryReadLengthPrefixed(def, ref pos, out assembly)) return false;
+            path = def[pos..];
+            return true;
+        }
+        path = def[3..];
+        return true;
+    }
+
+    private static bool TryReadLengthPrefixed(ReadOnlySpan<char> text, scoped ref int pos, out ReadOnlySpan<char> segment)
+    {
+        segment = default;
+        long bytes = 0;
+        var digits = 0;
+        while (pos < text.Length && char.IsAsciiDigit(text[pos]))
+        {
+            digits++;
+            bytes = bytes * 10 + (text[pos++] - '0');
+            if (bytes > (long)(text.Length - pos) * 3) return false;
+        }
+        if (digits == 0 || bytes <= 0) return false;
+        var start = pos;
+        while (bytes > 0 && pos < text.Length)
+        {
+            var c = text[pos];
+            if (c < 0x80) { bytes -= 1; pos++; }
+            else if (c < 0x800) { bytes -= 2; pos++; }
+            else if (char.IsHighSurrogate(c) && pos + 1 < text.Length && char.IsLowSurrogate(text[pos + 1])) { bytes -= 4; pos += 2; }
+            else { bytes -= 3; pos++; }
+        }
+        if (bytes != 0) return false;
+        segment = text[start..pos];
+        return true;
+    }
+
+    private static bool StartsWithSegment(ReadOnlySpan<char> path, string prefix) =>
+        path.StartsWith(prefix, StringComparison.Ordinal)
+        && (path.Length == prefix.Length || char.IsAsciiDigit(path[prefix.Length]) || path[prefix.Length] is 'E' or 'I');
+
+    private static bool ContainsSegment(ReadOnlySpan<char> path, string token)
+    {
+        var pos = 0;
+        while (pos < path.Length)
+        {
+            if (char.IsAsciiDigit(path[pos]))
+            {
+                var start = pos;
+                if (!TryReadLengthPrefixed(path, ref pos, out _)) return false;
+                if (path[start..pos].Equals(token, StringComparison.Ordinal)) return true;
+            }
+            else if (path[pos] is 'E' or 'I')
+            {
+                pos++;
+            }
+            else
+            {
+                pos++;
+            }
+        }
+        return false;
+    }
+
+    private static readonly string[] s_coldSystemPrefixes =
     [
-        "11ThrowHelper", "5cctorE", "2SR",
-        "11Diagnostics5Debug", "11Diagnostics8Contract", "10StackTrace", "10StackFrame",
-        "EventSource", "EtwProvider", "11Diagnostics7Tracing", "11Diagnostics7Metrics",
-        "16DiagnosticSource", "10Extensions13Configuration",
+        "6System2SR",
+        "6System11Diagnostics5Debug", "6System11Diagnostics8Contract",
+        "6System11Diagnostics10StackTrace", "6System11Diagnostics10StackFrame",
+        "6System11Diagnostics7Tracing", "6System11Diagnostics7Metrics",
+        "6System11Diagnostics16DiagnosticSource",
+        "6System11Diagnostics7Process", "6System11Diagnostics15FileVersionInfo",
+        "6System3Net4Http", "6System3Net14NetEventSource",
+        "6System8Security12Cryptography16X509Certificates", "6System8Security12Cryptography4Pkcs",
+        "6System8Numerics20BigIntegerCalculator", "6System8Numerics10BigInteger",
+        "6System7Formats4Asn1",
+        "6System13Globalization11CultureData", "6System13Globalization12CalendarData",
+        "6System13Globalization10IdnMapping", "6System12TimeZoneInfo", "6System13DateTimeParse",
+        "6System14ComponentModel", "6System12Transactions", "6System7Runtime13Serialization",
+        "6System3Xml", "6System7Drawing", "6System7Console", "6System7CodeDom",
+        "6System4Linq11Expressions", "6System9Resources", "6System2IO17FileSystemWatcher",
+    ];
+
+    private static readonly string[] s_coldMicrosoftPrefixes =
+    [
+        "9Microsoft10Extensions13Configuration",
+        "9Microsoft10Extensions7Hosting",
+        "9Microsoft10Extensions13FileProviders",
+        "9Microsoft10Extensions18FileSystemGlobbing",
+        "9Microsoft10AspNetCore12Certificates",
+        "9Microsoft10AspNetCore14DataProtection",
+    ];
+
+    private static readonly string[] s_coldFrameworkSegments =
+    [
+        "11ThrowHelper", "11EventSource", "11EtwProvider",
+    ];
+
+    private static readonly string[] s_coldLoggingSegments =
+    [
         "13ConsoleLogger", "11DebugLogger", "14EventLogLogger", "17EventSourceLogger",
         "14LoggingBuilder", "13LoggerFactory",
-        "10Extensions7Hosting", "21GenericWebHostBuilder", "21GenericWebHostService", "14WebHostOptions",
-        "10Extensions13FileProviders", "10Extensions18FileSystemGlobbing",
-        "10AspNetCore12Certificates", "10AspNetCore14DataProtection",
+    ];
+
+    private static readonly string[] s_coldHostingSegments =
+    [
+        "21GenericWebHostBuilder", "21GenericWebHostService", "14WebHostOptions",
+    ];
+
+    private static readonly string[] s_coldKestrelSegments =
+    [
         "26KestrelConfigurationLoader", "5Http2", "5Http3", "12WebTransport", "5Https",
         "13AddressBinder", "19ConfigurationReader", "22CertificatePathWatcher", "18SniOptionsSelector",
-        "12Cryptography4X509", "12Cryptography4Pkcs", "3Net4Http", "3Net14NetEventSource",
-        "14BigIntegerCalculator", "10BigInteger", "7Formats4Asn1",
-        "11CultureData", "12CalendarData", "10IdnMapping", "12TimeZoneInfo", "13DateTimeParse",
-        "14ComponentModel", "12Transactions", "7Runtime13Serialization",
-        "3Xml", "7Drawing", "7Console", "7Process", "15FileVersionInfo",
-        "13TypeConverter", "14TypeDescriptor", "15DataAnnotations", "7CodeDom",
-        "4Linq11Expressions", "9Resources", "17FileSystemWatcher",
-        "25TypeInfoMappingCollection", "17ResolverFactories", "29NpgsqlConnectionStringBuilder",
-        "26ArrayBasedArrayConverter", "25ListBasedArrayConverter", "15HstoreConverter",
-        "17PgArrayConverter", "22ArrayConverterResolver", "28VersionPrefixedTextConverter",
-        "28NpgsqlSlimDataSourceBuilder",
     ];
 
     private static void MarkColdOptSize(LLVMModuleRef m, LLVMContextRef context)

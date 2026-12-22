@@ -2,6 +2,9 @@
   <PropertyGroup Condition="'$(_CsharpcPublishAotActive)' == 'true'">
     <_CsharpcPublishAotRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.rsp</_CsharpcPublishAotRspFile>
     <_CsharpcPublishAotLinkRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.link.rsp</_CsharpcPublishAotLinkRspFile>
+    <_CsharpcPublishAotArgsRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.args.rsp</_CsharpcPublishAotArgsRspFile>
+    <_CsharpcSq>'</_CsharpcSq>
+    <_CsharpcDq>"</_CsharpcDq>
   </PropertyGroup>
 
   <!--
@@ -84,7 +87,7 @@
       <_CsharpcPublishAotArg Condition="'$(_targetOS)' != ''" Include="--targetos:$(_targetOS)" />
       <_CsharpcPublishAotArg Condition="'$(_targetArchitectureWithAbi)' != ''" Include="--targetarch:$(_targetArchitectureWithAbi)" />
       <_CsharpcPublishAotArg Condition="'$(_CsharpcResolvedFrameworkNativePath)' != ''" Include="--framework-native-path:$(_CsharpcResolvedFrameworkNativePath)" />
-      <_CsharpcPublishAotArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $(CsharpcArgs)" />
+      <_CsharpcPublishAotArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $(CsharpcArgs.Replace(&quot;&#xD;&quot;, &quot; &quot;).Replace(&quot;&#xA;&quot;, &quot; &quot;))" />
 
       <_CsharpcUserNativeLibraryCandidate Remove="@(_CsharpcUserNativeLibraryCandidate)" />
       <_CsharpcUserNativeLibraryCandidate Include="@(NativeLibrary)" Exclude="@(_CsharpcIlcNativeLibrary)" />
@@ -134,6 +137,10 @@
     <MakeDir Directories="$(NativeIntermediateOutputPath)" />
     <WriteLinesToFile File="$(_CsharpcPublishAotRspFile)" Lines="@(_CsharpcPublishAotArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
     <WriteLinesToFile File="$(_CsharpcPublishAotLinkRspFile)" Lines="@(_CsharpcLinkArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <PropertyGroup Condition="'$(CsharpcArgs)' != ''">
+      <_CsharpcPublishAotArgsRspText>$([System.Text.RegularExpressions.Regex]::Replace('$([MSBuild]::Escape('$(CsharpcArgs)'))', '((?:&quot;(?:\\.|[^&quot;\\])*&quot;|[^\s&quot;])+)', '$1%0A'))</_CsharpcPublishAotArgsRspText>
+    </PropertyGroup>
+    <WriteLinesToFile Condition="'$(CsharpcArgs)' != ''" File="$(_CsharpcPublishAotArgsRspFile)" Lines="$([MSBuild]::Unescape('$(_CsharpcPublishAotArgsRspText)'))" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
 
   <!--
@@ -150,8 +157,17 @@
 
     <MakeDir Directories="$(NativeIntermediateOutputPath);$([System.IO.Path]::GetDirectoryName('$(_CsharpcResolvedNativeBinary)'))" />
 
-    <Exec Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; --ilc @&quot;%(ManagedBinary.IlcRspFile)&quot; @&quot;$(_CsharpcPublishAotRspFile)&quot; @&quot;$(_CsharpcPublishAotLinkRspFile)&quot; $(CsharpcArgs)" />
+    <PropertyGroup>
+      <_CsharpcPublishAotIlcRsp>%(ManagedBinary.IlcRspFile)</_CsharpcPublishAotIlcRsp>
+      <_CsharpcPublishAotArgsRspFlagUnix Condition="'$(CsharpcArgs)' != ''"> '@$(_CsharpcPublishAotArgsRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'</_CsharpcPublishAotArgsRspFlagUnix>
+      <_CsharpcPublishAotArgsRspFlagWin Condition="'$(CsharpcArgs)' != ''"> @&quot;$(_CsharpcPublishAotArgsRspFile)&quot;</_CsharpcPublishAotArgsRspFlagWin>
+    </PropertyGroup>
 
-    <Exec Command="chmod 644 &quot;$(NativeBinary)&quot;" Condition="'$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />
+    <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="'$(CsharpcDotnetHost.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '$(CsharpcCompilerPath.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' --ilc '@$(_CsharpcPublishAotIlcRsp.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '@$(_CsharpcPublishAotRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '@$(_CsharpcPublishAotLinkRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'$(_CsharpcPublishAotArgsRspFlagUnix)" />
+    <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; --ilc @&quot;%(ManagedBinary.IlcRspFile)&quot; @&quot;$(_CsharpcPublishAotRspFile)&quot; @&quot;$(_CsharpcPublishAotLinkRspFile)&quot;$(_CsharpcPublishAotArgsRspFlagWin)" />
+
+    <Exec Command="chmod 644 '$(NativeBinary.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'" Condition="'$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />
   </Target>
 </Project>
