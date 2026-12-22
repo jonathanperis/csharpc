@@ -56,7 +56,7 @@ namespace CsharpcCoreLib
         private const int AF_UNSPEC = 0;
         private const int SockaddrInSize = 16, SockaddrIn6Size = 28, SockaddrStorageSize = 128, SunPathOffset = 2;
 
-        private static bool InBounds(int length, int offset, int size) => length >= 0 && offset + size <= length;
+        private static bool InBounds(int length, int offset, int size) => length >= 0 && offset >= 0 && size >= 0 && offset <= length - size;
 
         private static int ReadFamily(byte* address) => SaFamilySize == 1 ? address[SaFamilyOffset] : *(ushort*)(address + SaFamilyOffset);
 
@@ -367,6 +367,7 @@ namespace CsharpcCoreLib
         /// <summary>CopySockAddrToIPAddress: an AF_INET/AF_INET6 address into one PAL IPAddress (exactly 24 bytes); -1 for other families.</summary>
         private static int CopySockAddr(byte* address, int family, byte* ipAddress)
         {
+            if (address == null) return -1;
             if (family == AF_INET)
             {
                 *(uint*)ipAddress = *(uint*)(address + 4);
@@ -948,7 +949,7 @@ namespace CsharpcCoreLib
                 if (*optionLen != 4 || optionValue == null) return Error_EINVAL;
                 int family, type, protocol, listening;
                 int r = GetSocketType(socket, &family, &type, &protocol, &listening);
-                if (r != Error_SUCCESS) return PalErrno();
+                if (r != Error_SUCCESS) return r;
                 *(int*)optionValue = listening;
                 return Error_SUCCESS;
             }
@@ -997,8 +998,20 @@ namespace CsharpcCoreLib
                     if (value != 0 && value != 1) return Error_EINVAL;
                     value = value == 0 ? 1 : 0;
                 }
+                int oldReusePort = 0;
+                uint oldLen = 4;
+                bool haveOld = getsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &oldReusePort, &oldLen) == 0 && oldLen == 4;
                 int err = setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &value, (uint)optionLen);
-                if (err == 0) err = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &value, (uint)optionLen);
+                if (err == 0)
+                {
+                    err = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &value, (uint)optionLen);
+                    if (err != 0)
+                    {
+                        int savedErrno = Errno;
+                        if (haveOld) setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &oldReusePort, 4);
+                        return ToPal(savedErrno);
+                    }
+                }
                 return err == 0 ? Error_SUCCESS : PalErrno();
             }
 #if !CSHARPC_TARGET_MACOS
@@ -1416,8 +1429,10 @@ namespace CsharpcCoreLib
         public static int SendFile(nint outFd, nint inFd, long offset, long count, long* sent)
         {
             if (sent == null) return Error_EFAULT;
+            if (offset < 0 || count < 0) { *sent = 0; return Error_EINVAL; }
 #if CSHARPC_TARGET_MACOS
             *sent = 0;
+            if (count == 0) return Error_SUCCESS;
             while (true)
             {
                 long length = count;
@@ -1519,7 +1534,7 @@ namespace CsharpcCoreLib
             long* timeout = stackalloc long[2];
             timeout[0] = microseconds / 1000000;
             timeout[1] = microseconds % 1000000;
-            *triggered = select(maxFd + 1, readSet, writeSet, errorSet, microseconds < 0 ? null : timeout);
+            while ((*triggered = select(maxFd + 1, readSet, writeSet, errorSet, microseconds < 0 ? null : timeout)) < 0 && Errno == EINTR) { }
             int result = Error_SUCCESS;
             if (*triggered < 0) result = PalErrno();
             else
@@ -1661,9 +1676,10 @@ namespace CsharpcCoreLib
                 byte* e = buffer + i * EpollEventSize;
                 uint events = *(uint*)e;
                 nuint data = *(nuint*)(e + EpollDataOffset);
-                if ((events & EPOLLHUP) != 0) events = (events & ~EPOLLHUP) | EPOLLIN | EPOLLOUT;
+                bool hup = (events & EPOLLHUP) != 0;
+                if (hup) events = (events & ~EPOLLHUP) | EPOLLIN | EPOLLOUT;
                 int socketEvents = ((events & EPOLLIN) != 0 ? SA_READ : 0) | ((events & EPOLLOUT) != 0 ? SA_WRITE : 0)
-                    | ((events & EPOLLRDHUP) != 0 ? SA_READCLOSE : 0) | ((events & EPOLLHUP) != 0 ? SA_CLOSE : 0) | ((events & EPOLLERR) != 0 ? SA_ERROR : 0);
+                    | ((events & EPOLLRDHUP) != 0 ? SA_READCLOSE : 0) | (hup ? SA_CLOSE : 0) | ((events & EPOLLERR) != 0 ? SA_ERROR : 0);
                 *(nuint*)(buffer + i * 16) = data;
                 *(int*)(buffer + i * 16 + 8) = socketEvents;
                 *(int*)(buffer + i * 16 + 12) = 0;

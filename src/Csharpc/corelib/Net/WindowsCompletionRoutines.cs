@@ -34,10 +34,10 @@ namespace CsharpcCoreLib
         [DllImport("kernel32", EntryPoint = "GetProcAddress")] private static extern void* GetProcAddress(nint module, byte* name);
         private const uint LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800;
 
-        private static delegate* unmanaged<char*, char*, int, nint, void*, void**, nint, NativeOverlapped*, void*, nint*, int> s_getAddrInfoExW;
-        private static delegate* unmanaged<DnsQueryRequest*, void*, void*, int> s_dnsQueryEx;
-        private static delegate* unmanaged<int, nint*, void*, void*, nint*, uint> s_notifyStable;
-        private static delegate* unmanaged<nint, uint> s_cancelMibChangeNotify2;
+        private static nint s_getAddrInfoExW;
+        private static nint s_dnsQueryEx;
+        private static nint s_notifyStable;
+        private static nint s_cancelMibChangeNotify2;
 
         /// <summary>The export, or null (the thread's last error says why); the module stays loaded, as .NET's DllImport keeps it.</summary>
         private static void* Export(string library, ReadOnlySpan<byte> name)
@@ -48,33 +48,42 @@ namespace CsharpcCoreLib
             fixed (byte* n = name) return GetProcAddress(module, n);
         }
 
+        private static nint Resolve(ref nint cache, string library, ReadOnlySpan<byte> name)
+        {
+            nint fn = Volatile.Read(ref cache);
+            if (fn != 0) return fn;
+            fn = (nint)Export(library, name);
+            if (fn != 0) Volatile.Write(ref cache, fn);
+            return fn;
+        }
+
         private static int SystemGetAddrInfoExW(char* name, char* service, int nameSpace, nint nspId, void* hints, void** result, nint timeout,
             NativeOverlapped* overlapped, void* routine, nint* handle)
         {
-            if (s_getAddrInfoExW == null) s_getAddrInfoExW = (delegate* unmanaged<char*, char*, int, nint, void*, void**, nint, NativeOverlapped*, void*, nint*, int>)Export("ws2_32.dll", "GetAddrInfoExW\0"u8);
-            if (s_getAddrInfoExW == null) return ERROR_PROC_NOT_FOUND; // never on the Windows versions .NET 11 supports
-            return s_getAddrInfoExW(name, service, nameSpace, nspId, hints, result, timeout, overlapped, routine, handle);
+            nint fn = Resolve(ref s_getAddrInfoExW, "ws2_32.dll", "GetAddrInfoExW\0"u8);
+            if (fn == 0) return ERROR_PROC_NOT_FOUND; // never on the Windows versions .NET 11 supports
+            return ((delegate* unmanaged<char*, char*, int, nint, void*, void**, nint, NativeOverlapped*, void*, nint*, int>)fn)(name, service, nameSpace, nspId, hints, result, timeout, overlapped, routine, handle);
         }
 
         private static int SystemDnsQueryEx(DnsQueryRequest* request, void* result, void* cancel)
         {
-            if (s_dnsQueryEx == null) s_dnsQueryEx = (delegate* unmanaged<DnsQueryRequest*, void*, void*, int>)Export("dnsapi.dll", "DnsQueryEx\0"u8);
-            if (s_dnsQueryEx == null) return ERROR_PROC_NOT_FOUND; // never on the Windows versions .NET 11 supports
-            return s_dnsQueryEx(request, result, cancel);
+            nint fn = Resolve(ref s_dnsQueryEx, "dnsapi.dll", "DnsQueryEx\0"u8);
+            if (fn == 0) return ERROR_PROC_NOT_FOUND; // never on the Windows versions .NET 11 supports
+            return ((delegate* unmanaged<DnsQueryRequest*, void*, void*, int>)fn)(request, result, cancel);
         }
 
         private static uint SystemNotifyStableUnicastIpAddressTable(int family, nint* table, void* callback, void* context, nint* handle)
         {
-            if (s_notifyStable == null) s_notifyStable = (delegate* unmanaged<int, nint*, void*, void*, nint*, uint>)Export("iphlpapi.dll", "NotifyStableUnicastIpAddressTable\0"u8);
-            if (s_notifyStable == null) return ERROR_PROC_NOT_FOUND; // never on the Windows versions .NET 11 supports
-            return s_notifyStable(family, table, callback, context, handle);
+            nint fn = Resolve(ref s_notifyStable, "iphlpapi.dll", "NotifyStableUnicastIpAddressTable\0"u8);
+            if (fn == 0) return ERROR_PROC_NOT_FOUND; // never on the Windows versions .NET 11 supports
+            return ((delegate* unmanaged<int, nint*, void*, void*, nint*, uint>)fn)(family, table, callback, context, handle);
         }
 
         private static uint SystemCancelMibChangeNotify2(nint handle)
         {
-            if (s_cancelMibChangeNotify2 == null) s_cancelMibChangeNotify2 = (delegate* unmanaged<nint, uint>)Export("iphlpapi.dll", "CancelMibChangeNotify2\0"u8);
-            if (s_cancelMibChangeNotify2 == null) return ERROR_PROC_NOT_FOUND; // never on the Windows versions .NET 11 supports
-            return s_cancelMibChangeNotify2(handle);
+            nint fn = Resolve(ref s_cancelMibChangeNotify2, "iphlpapi.dll", "CancelMibChangeNotify2\0"u8);
+            if (fn == 0) return ERROR_PROC_NOT_FOUND; // never on the Windows versions .NET 11 supports
+            return ((delegate* unmanaged<nint, uint>)fn)(handle);
         }
 
         /// <summary>DNS_QUERY_REQUEST, version 1 (windns.h), the one System.Net.NameResolution passes.</summary>

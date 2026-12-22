@@ -71,13 +71,15 @@ namespace CsharpcCoreLib
         public override string ToString()
         {
             if (NativeErrorCode == 0 || NativeErrorCode == HResultValue) return base.ToString();
-            string native = NativeErrorCode < 0 ? "0x" + NativeErrorCode.ToString("X8") : NativeErrorCode.ToString();
+            string native = NativeErrorCode < 0
+                ? "0x" + NativeErrorCode.ToString("X8", System.Globalization.CultureInfo.InvariantCulture)
+                : NativeErrorCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var s = new System.Text.StringBuilder(GetType().ToString());
             if (HResultValue == E_FAIL) s.Append(" (").Append(native).Append(')');
-            else s.Append(" (").Append(HResultValue.ToString("X8")).Append(", ").Append(native).Append(')');
+            else s.Append(" (").Append(HResultValue.ToString("X8", System.Globalization.CultureInfo.InvariantCulture)).Append(", ").Append(native).Append(')');
             string message = Message;
             if (!string.IsNullOrEmpty(message)) s.Append(": ").Append(message);
-            if (InnerException != null) s.Append(" ---> ").Append(InnerException.ToString());
+            if (InnerException != null) s.Append(Environment.NewLine).Append(" ---> ").Append(InnerException.ToString());
             string stackTrace = StackTrace;
             if (stackTrace != null) s.Append(Environment.NewLine).Append(stackTrace);
             return s.ToString();

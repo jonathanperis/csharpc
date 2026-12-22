@@ -846,6 +846,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     }
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Cc, string Triple), bool> s_lldZstdByCc = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Cc, string Triple), string?> s_lldPathByCc = new();
 
     private bool LldSupportsZstdDebug(string triple) =>
         s_lldZstdByCc.GetOrAdd((CC, triple), static key => ProbeLldZstd(key.Cc, key.Triple));
@@ -870,7 +871,10 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         catch (System.ComponentModel.Win32Exception) { return false; }
     }
 
-    private static string? ResolveLldForCc(string cc, string triple)
+    private static string? ResolveLldForCc(string cc, string triple) =>
+        s_lldPathByCc.GetOrAdd((cc, triple), static key => ResolveLldForCcUncached(key.Cc, key.Triple));
+
+    private static string? ResolveLldForCcUncached(string cc, string triple)
     {
         try
         {

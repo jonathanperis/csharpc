@@ -103,7 +103,8 @@ namespace CsharpcCoreLib
         [DllImport(ObjC)] private static extern nint objc_autoreleasePoolPush();
         [DllImport(ObjC)] private static extern void objc_autoreleasePoolPop(nint pool);
         [DllImport("libc")] private static extern nint dlopen(byte* path, int mode);
-        private static bool s_foundation;
+        private static volatile bool s_foundation;
+        private static readonly object s_foundationLock = new object();
 
         private static nint Class(string name)
         {
@@ -125,10 +126,17 @@ namespace CsharpcCoreLib
         {
             if (!s_foundation)
             {
-                byte* framework = Utf8.ToNative("/System/Library/Frameworks/Foundation.framework/Foundation");
-                dlopen(framework, 1 /* RTLD_LAZY */);
-                Libc.free(framework);
-                s_foundation = true;
+                lock (s_foundationLock)
+                {
+                    if (!s_foundation)
+                    {
+                        byte* framework = Utf8.ToNative("/System/Library/Frameworks/Foundation.framework/Foundation");
+                        nint loaded = dlopen(framework, 1 /* RTLD_LAZY */);
+                        Libc.free(framework);
+                        if (loaded == 0) return null;
+                        s_foundation = true;
+                    }
+                }
             }
             nint pool = objc_autoreleasePoolPush();
             try
@@ -145,24 +153,23 @@ namespace CsharpcCoreLib
         }
 #endif
 
-        [DllImport("libc")] private static extern uint geteuid();
-        [DllImport("libc")] private static extern byte* getpwuid(uint uid);
-
         /// <summary>PersistedFiles.GetHomeDirectory: $HOME, else the password database's directory.</summary>
         private static string HomeDirectory()
         {
             string home = Environment.GetEnvironmentVariable("HOME");
             if (!string.IsNullOrEmpty(home)) return home;
-            byte* pw = getpwuid(geteuid());
-            if (pw == null) return null;
-#if CSHARPC_TARGET_MACOS
-            // struct passwd (Darwin): pw_name, pw_passwd, pw_uid, pw_gid, pw_change, pw_class, pw_gecos, pw_dir.
-            byte* dir = (byte*)*(nint*)(pw + 48);
-#else
-            // struct passwd (glibc, LP64): pw_name, pw_passwd, pw_uid, pw_gid, pw_gecos, pw_dir.
-            byte* dir = (byte*)*(nint*)(pw + 4 * sizeof(nint));
-#endif
-            return Utf8.FromNative(dir);
+            byte* passwd = stackalloc byte[48]; // Interop.Sys.Passwd: HomeDirectory at offset 32
+            for (int size = 256; ; size *= 2)
+            {
+                byte[] buffer = new byte[size];
+                fixed (byte* buf = buffer)
+                {
+                    int error = SystemNative.GetPwUidR(SystemNative.GetEUid(), passwd, buf, size);
+                    if (error == 0) return Utf8.FromNative(*(byte**)(passwd + 32));
+                    if (error != Posix.ERANGE) return null;
+                }
+                if (size > int.MaxValue / 2) return null;
+            }
         }
 #endif
 
