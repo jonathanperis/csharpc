@@ -134,6 +134,16 @@ public sealed partial class ModuleCodeGen
             DynamicKind.InvokeMember or DynamicKind.GetMember or DynamicKind.SetMember or DynamicKind.IsEvent when receiver is not null => MembersNamed(receiver, site.Name!),
             DynamicKind.GetIndex or DynamicKind.SetIndex when receiver is not null => AllMembers(receiver).Where(m => m is IPropertySymbol { IsIndexer: true }),
             DynamicKind.New when site.ResultType is INamedTypeSymbol created => created.InstanceConstructors,
+            DynamicKind.Binary or DynamicKind.Unary => site.Operands
+                .Select((op, idx) => BindingType(op, chosen[idx]))
+                .OfType<ITypeSymbol>()
+                .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default)
+                .SelectMany(t => AllMembers(t).Where(m => m is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })),
+            DynamicKind.Convert => new[] { site.ResultType }
+                .Concat(site.Operands.Select((op, idx) => BindingType(op, chosen[idx])))
+                .OfType<ITypeSymbol>()
+                .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default)
+                .SelectMany(t => AllMembers(t).Where(m => m is IMethodSymbol { MethodKind: MethodKind.Conversion })),
             _ => [],
         };
         foreach (var member in candidates)

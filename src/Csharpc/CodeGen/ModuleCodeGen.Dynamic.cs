@@ -189,7 +189,7 @@ public sealed partial class ModuleCodeGen
     }
 
     private static string DynamicCaseKey(DynamicClass?[] chosen) =>
-        string.Join("|", chosen.Select(c => c is null ? "-" : c.Key.Kind + "/" + c.Key.Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
+        string.Join("|", chosen.Select(c => c is null ? "-" : c.Key.Kind + "/" + (c.Key.Type is { } t ? Mangler.Type(t) : "")));
 
     /// <summary>A case's binding, once per site (it depends only on the combination of operand classes).</summary>
     internal DynamicLeaf CachedDynamicLeaf(DynamicSite site, DynamicClass?[] chosen)
@@ -208,9 +208,11 @@ public sealed partial class ModuleCodeGen
     {
         if (CachedDynamicLeaf(site, chosen).Error is not { } message) return false;
         var saved = chosen[index];
+        DynamicLeaf defaultLeaf;
         chosen[index] = @default;
-        var template = CachedDynamicLeaf(site, chosen).ErrorTemplate;
-        chosen[index] = saved;
+        try { defaultLeaf = CachedDynamicLeaf(site, chosen); }
+        finally { chosen[index] = saved; }
+        var template = defaultLeaf.ErrorTemplate;
         if (template is null || saved is null) return false;
         foreach (var type in saved.Types)
         {

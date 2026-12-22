@@ -77,8 +77,14 @@ public static class Mangler
         return sb.ToString();
     }
 
+    private static readonly AsyncLocal<Func<INamedTypeSymbol, string?>?> s_realNameOf = new();
+
     /// <summary>Set by codegen: the BCL name a corelib shadow type stands for (CoreLib.RealNameOf).</summary>
-    public static Func<INamedTypeSymbol, string?>? RealNameOf { get; set; }
+    public static Func<INamedTypeSymbol, string?>? RealNameOf
+    {
+        get => s_realNameOf.Value;
+        set => s_realNameOf.Value = value;
+    }
 
     /// <summary>
     /// CLR-style metadata name ("Ns.Outer+Inner", "Box`1[System.Int32]"), used for Type.FullName /
@@ -241,7 +247,10 @@ public static class Mangler
         }
         if (type is IFunctionPointerTypeSymbol fp)
         {
-            sb.Append(fp.Signature.CallingConvention == System.Reflection.Metadata.SignatureCallingConvention.Default ? "Fp" : "Up");
+            if (fp.Signature.CallingConvention == System.Reflection.Metadata.SignatureCallingConvention.Default)
+                sb.Append("Fp");
+            else
+                sb.Append("Up").Append((int)fp.Signature.CallingConvention);
             if (fp.Signature.RefKind != RefKind.None) sb.Append('R');
             AppendType(sb, fp.Signature.ReturnType);
             sb.Append('_').Append(fp.Signature.Parameters.Length);
@@ -251,7 +260,7 @@ public static class Mangler
                 AppendType(sb, p.Type);
             }
             foreach (var mod in fp.Signature.UnmanagedCallingConventionTypes)
-                AppendName(sb, mod.MetadataName);
+                AppendType(sb, mod);
             sb.Append('E');
             return;
         }

@@ -694,7 +694,7 @@ public sealed partial class ModuleCodeGen
             {
                 DynamicClassKind.Null => "<null>",
                 DynamicClassKind.Typed => BinderTypeName(chosen[i]!.Key.Type!),
-                _ => "\u0001" + i,
+                _ => "\u0001" + i + "\u0003",
             },
             DynamicOperandKind.Constant => site.Operands[i].Type is { } ct ? BinderTypeName(ct) : "<null>",
             DynamicOperandKind.Static => BinderTypeName(site.Operands[i].Type!),
@@ -710,8 +710,10 @@ public sealed partial class ModuleCodeGen
             for (var i = message.IndexOf('\u0001'); i >= 0; i = message.IndexOf('\u0001', start))
             {
                 parts.Add(message[start..i]);
-                parts.Add(message[i + 1] - '0');
-                start = i + 2;
+                var end = i + 1;
+                while (end < message.Length && char.IsAsciiDigit(message[end])) end++;
+                parts.Add(int.Parse(message.AsSpan(i + 1, end - (i + 1)), System.Globalization.CultureInfo.InvariantCulture));
+                start = end < message.Length && message[end] == '\u0003' ? end + 1 : end;
             }
             parts.Add(message[start..]);
             return new DynamicLeaf { ErrorTemplate = parts };
@@ -1007,8 +1009,15 @@ public sealed partial class ModuleCodeGen
         if (candidates.Count == 0) return UnexpectedBindingError(site);
         var matching = candidates.Where(c => Accepts(c, count)).ToList();
         if (matching.Count == 0) return $"No overload for method '{site.Name}' takes {count} arguments";
-        foreach (var name in arguments.Select(a => a.NameColon?.Name.Identifier.ValueText).OfType<string>())
-            if (!matching[0].Parameters.Any(p => p.Name == name)) return $"The best overload for '{site.Name}' does not have a parameter named '{name}'";
+        var namedArgs = arguments.Select(a => a.NameColon?.Name.Identifier.ValueText).OfType<string>().ToList();
+        if (namedArgs.Count > 0)
+        {
+            foreach (var name in namedArgs)
+                if (!matching.Any(m => m.Parameters.Any(p => p.Name == name)))
+                    return $"The best overload for '{site.Name}' does not have a parameter named '{name}'";
+            var matchingNames = matching.Where(m => namedArgs.All(name => m.Parameters.Any(p => p.Name == name))).ToList();
+            if (matchingNames.Count > 0) matching = matchingNames;
+        }
         var applicable = matching.Where(m => Applicable(model, m, arguments)).ToList();
         var instanceReceiver = !site.SimpleName && site.StaticReceiver is null;
         if (applicable.Count == 1 && applicable[0].IsStatic && instanceReceiver)

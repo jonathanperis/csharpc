@@ -2004,7 +2004,7 @@ public sealed partial class ModuleCodeGen
         // Roslyn's conversion classification decides, so variance (string[] as IEnumerable<object>) is covered.
         SpecialType[] primitives = [SpecialType.System_Int32, SpecialType.System_Int64, SpecialType.System_Double, SpecialType.System_Boolean,
             SpecialType.System_Char, SpecialType.System_Single, SpecialType.System_Int16, SpecialType.System_UInt16, SpecialType.System_UInt32,
-            SpecialType.System_UInt64, SpecialType.System_Byte, SpecialType.System_SByte];
+            SpecialType.System_UInt64, SpecialType.System_Byte, SpecialType.System_SByte, SpecialType.System_IntPtr, SpecialType.System_UIntPtr];
         // Method tables are declared only for a builtin that implements one of the program's interfaces:
         // a declared boxed table counts as used for the Type metadata (ModuleCodeGen.TypeInfo.cs), and its
         // vtable would link that primitive's formatting code.

@@ -85,6 +85,19 @@ public sealed partial class ModuleCodeGen
         return layout;
     }
 
+    private static uint CheckedUInt(ulong value, CompileError rejection) =>
+        value <= uint.MaxValue ? (uint)value : throw rejection;
+
+    private static ulong CheckedAdd(ulong a, ulong b, CompileError rejection) =>
+        b <= ulong.MaxValue - a ? a + b : throw rejection;
+
+    private static ulong CheckedAlignUp(ulong value, ulong align, CompileError rejection)
+    {
+        if (align == 0) throw rejection;
+        var bumped = CheckedAdd(value, align - 1, rejection);
+        return bumped / align * align;
+    }
+
     private bool TryBuildCustomClassLayout(ClassLayout layout, ClassLayout? baseLayout, List<IFieldSymbol> fields,
         List<IEventSymbol> events, CustomLayout custom)
     {
@@ -108,7 +121,7 @@ public sealed partial class ModuleCodeGen
                     canUseDirect = false;
                     break;
                 }
-                end = offset + Types.Target.SizeOf(storage);
+                end = CheckedAdd(offset, Types.Target.SizeOf(storage), custom.Rejection);
             }
             if (canUseDirect)
             {
@@ -117,16 +130,16 @@ public sealed partial class ModuleCodeGen
                 foreach (var f in ordered)
                 {
                     var offset = (ulong)custom.Offsets[f];
-                    if (offset > cur) elements.Add(LlvmContext.Array(Llvm.I8, (uint)(offset - cur)));
+                    if (offset > cur) elements.Add(LlvmContext.Array(Llvm.I8, CheckedUInt(offset - cur, custom.Rejection)));
                     layout.FieldIndex[f] = (uint)elements.Count;
                     layout.FieldIndex.TryAdd(f.OriginalDefinition, (uint)elements.Count);
                     layout.Fields.Add(f);
                     layout.SlotOrder.Add(f);
                     var storage = FieldStorage(f);
                     elements.Add(storage);
-                    cur = offset + Types.Target.SizeOf(storage);
+                    cur = CheckedAdd(offset, Types.Target.SizeOf(storage), custom.Rejection);
                 }
-                if ((ulong)custom.Size > cur) elements.Add(LlvmContext.Array(Llvm.I8, (uint)((ulong)custom.Size - cur)));
+                if ((ulong)custom.Size > cur) elements.Add(LlvmContext.Array(Llvm.I8, CheckedUInt((ulong)custom.Size - cur, custom.Rejection)));
                 LlvmContext.SetBody(layout.InstanceType, [.. elements]);
                 if (ordered.All(f => Types.Target.OffsetOf(layout.InstanceType, layout.FieldIndex[f]) == ptrSize + (ulong)custom.Offsets[f]))
                     return true;
@@ -154,7 +167,7 @@ public sealed partial class ModuleCodeGen
                         var fj = orderedAll[j];
                         var offJ = (ulong)custom.Offsets[fj];
                         var szJ = Types.Target.SizeOf(FieldStorage(fj));
-                        if (off < offJ + szJ && offJ < off + sz) throw custom.Rejection;
+                        if (off < CheckedAdd(offJ, szJ, custom.Rejection) && offJ < CheckedAdd(off, sz, custom.Rejection)) throw custom.Rejection;
                     }
                 }
             }
@@ -164,14 +177,14 @@ public sealed partial class ModuleCodeGen
             {
                 var offset = (ulong)custom.Offsets[f];
                 var storage = FieldStorage(f);
-                offsets[f] = offsets[f.OriginalDefinition] = (uint)offset;
-                maxEnd = Math.Max(maxEnd, offset + Types.Target.SizeOf(storage));
+                offsets[f] = offsets[f.OriginalDefinition] = CheckedUInt(offset, custom.Rejection);
+                maxEnd = Math.Max(maxEnd, CheckedAdd(offset, Types.Target.SizeOf(storage), custom.Rejection));
                 maxAlign = Math.Max(maxAlign, custom.Pack == 0 ? Types.Target.AlignOf(storage) : Math.Min(Types.Target.AlignOf(storage), (ulong)custom.Pack));
                 layout.Fields.Add(f);
                 layout.SlotOrder.Add(f);
             }
-            var payloadSize = Math.Max((maxEnd + maxAlign - 1) / maxAlign * maxAlign, (ulong)custom.Size);
-            if (payloadSize > 0) layout.Elements.Add(LlvmContext.Array(Llvm.I8, (uint)payloadSize));
+            var payloadSize = Math.Max(CheckedAlignUp(maxEnd, maxAlign, custom.Rejection), (ulong)custom.Size);
+            if (payloadSize > 0) layout.Elements.Add(LlvmContext.Array(Llvm.I8, CheckedUInt(payloadSize, custom.Rejection)));
             layout.ByteOffset = offsets;
             LlvmContext.SetBody(layout.InstanceType, [.. layout.Elements]);
             return true;
@@ -189,15 +202,15 @@ public sealed partial class ModuleCodeGen
             {
                 var storage = FieldStorage(f);
                 var fAlign = Math.Min(target.AlignOf(storage), (ulong)custom.Pack);
-                end = (end + fAlign - 1) / fAlign * fAlign;
-                offsets[f] = offsets[f.OriginalDefinition] = (uint)end;
-                end += target.SizeOf(storage);
+                end = CheckedAlignUp(end, fAlign, custom.Rejection);
+                offsets[f] = offsets[f.OriginalDefinition] = CheckedUInt(end, custom.Rejection);
+                end = CheckedAdd(end, target.SizeOf(storage), custom.Rejection);
                 align = Math.Max(align, fAlign);
                 layout.Fields.Add(f);
                 layout.SlotOrder.Add(f);
             }
-            var payloadSize = Math.Max((end + align - 1) / align * align, (ulong)custom.Size);
-            if (payloadSize > 0) layout.Elements.Add(LlvmContext.Array(Llvm.I8, (uint)payloadSize));
+            var payloadSize = Math.Max(CheckedAlignUp(end, align, custom.Rejection), (ulong)custom.Size);
+            if (payloadSize > 0) layout.Elements.Add(LlvmContext.Array(Llvm.I8, CheckedUInt(payloadSize, custom.Rejection)));
             layout.ByteOffset = offsets;
             LlvmContext.SetBody(layout.InstanceType, [.. layout.Elements]);
             return true;
@@ -215,7 +228,7 @@ public sealed partial class ModuleCodeGen
             var temp = Llvm.Struct([.. layout.Elements]);
             var payloadUsed = Types.Target.SizeOf(temp) - ptrSize;
             if ((ulong)custom.Size > payloadUsed)
-                layout.Elements.Add(LlvmContext.Array(Llvm.I8, (uint)((ulong)custom.Size - payloadUsed)));
+                layout.Elements.Add(LlvmContext.Array(Llvm.I8, CheckedUInt((ulong)custom.Size - payloadUsed, custom.Rejection)));
             LlvmContext.SetBody(layout.InstanceType, [.. layout.Elements]);
             return true;
         }
@@ -343,12 +356,12 @@ public sealed partial class ModuleCodeGen
                 explicitLayout.FieldIndex[f.OriginalDefinition] = (uint)parts.Count;
                 placed.Add((f, (int)offset));
                 parts.Add(storage);
-                end = offset + Types.Target.SizeOf(storage);
+                end = CheckedAdd(offset, Types.Target.SizeOf(storage), custom.Rejection);
                 align = Math.Max(align, Types.Target.AlignOf(storage));
             }
             // The CLR rounds an explicit layout up to its largest field's alignment; a larger Size adds bytes.
-            var size = Math.Max((end + align - 1) / align * align, (ulong)custom.Size);
-            if (size > end) parts.Add(LlvmContext.Array(Llvm.I8, checked((uint)(size - end))));
+            var size = Math.Max(CheckedAlignUp(end, align, custom.Rejection), (ulong)custom.Size);
+            if (size > end) parts.Add(LlvmContext.Array(Llvm.I8, CheckedUInt(size - end, custom.Rejection)));
             LlvmContext.SetBody(explicitLayout.LlvmType, [.. parts]);
             if (Types.Target.SizeOf(explicitLayout.LlvmType) != size
                 || placed.Any(p => Types.Target.OffsetOf(explicitLayout.LlvmType, explicitLayout.FieldIndex[p.Field]) != (ulong)p.Offset))
@@ -461,8 +474,8 @@ public sealed partial class ModuleCodeGen
             {
                 var offset = (ulong)custom.Offsets[f];
                 if (offset % Align(f) != 0) return null; // a misaligned field: refused
-                offsets[f] = (uint)offset;
-                end = Math.Max(end, offset + target.SizeOf(storage[f]));
+                offsets[f] = CheckedUInt(offset, custom.Rejection);
+                end = Math.Max(end, CheckedAdd(offset, target.SizeOf(storage[f]), custom.Rejection));
                 align = Math.Max(align, custom.Pack == 0 ? Align(f) : Math.Min(Align(f), (ulong)custom.Pack));
             }
         }
@@ -474,19 +487,19 @@ public sealed partial class ModuleCodeGen
             foreach (var f in fields)
             {
                 var fieldAlign = custom.Pack == 0 ? Align(f) : Math.Min(Align(f), (ulong)custom.Pack);
-                end = (end + fieldAlign - 1) / fieldAlign * fieldAlign;
-                offsets[f] = (uint)end;
-                end += target.SizeOf(storage[f]);
+                end = CheckedAlignUp(end, fieldAlign, custom.Rejection);
+                offsets[f] = CheckedUInt(end, custom.Rejection);
+                end = CheckedAdd(end, target.SizeOf(storage[f]), custom.Rejection);
                 align = Math.Max(align, fieldAlign);
             }
         }
-        var size = Math.Max((end + align - 1) / align * align, (ulong)custom.Size);
-        if (size % align != 0) return null;
+        var size = Math.Max(CheckedAlignUp(end, align, custom.Rejection), (ulong)custom.Size);
+        if (size % align != 0 || align is 0 or > 16) return null;
         var carrier = Llvm.IntTypeOf((int)(align * 8));
         var layout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)), ByteOffset = offsets };
         foreach (var (f, offset) in offsets.ToList()) offsets[f.OriginalDefinition] = offset;
         _structs[type] = layout;
-        LlvmContext.SetBody(layout.LlvmType, size == align ? [carrier] : [carrier, LlvmContext.Array(Llvm.I8, (uint)(size - align))]);
+        LlvmContext.SetBody(layout.LlvmType, size == align ? [carrier] : [carrier, LlvmContext.Array(Llvm.I8, CheckedUInt(size - align, custom.Rejection))]);
         if (target.SizeOf(layout.LlvmType) != size || target.AlignOf(layout.LlvmType) != align) throw custom.Rejection;
         return layout;
     }
@@ -584,7 +597,7 @@ public sealed partial class ModuleCodeGen
         if (custom.Pack != 0 && custom.Pack < maxAlign) return false;
         if (custom.Size != 0 && (ulong)custom.Size != target.SizeOf(layout.LlvmType)) return false;
         foreach (var (field, offset) in custom.Offsets)
-            if (!layout.FieldIndex.TryGetValue(field.OriginalDefinition, out var index) || target.OffsetOf(layout.LlvmType, index) != (ulong)offset)
+            if (offset < 0 || !layout.FieldIndex.TryGetValue(field.OriginalDefinition, out var index) || target.OffsetOf(layout.LlvmType, index) != (ulong)offset)
                 return false;
         return true;
     }
