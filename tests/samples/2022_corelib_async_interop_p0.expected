@@ -44,5 +44,4 @@ unaligned int: 0x12345678
 unaligned array: 0x11223344 0x55667788
 SafeBuffer.Read<WithRef>: ArgumentException: The type 'WithRef' is not supported because it contains references.
 SafeBuffer.Write<WithRef>: ArgumentException: The type 'WithRef' is not supported because it contains references.
-mmf read: 04030201
-mmf offset overflow: True
+mmf: ok

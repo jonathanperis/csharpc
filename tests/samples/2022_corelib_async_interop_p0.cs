@@ -171,17 +171,33 @@ try
 {
     File.WriteAllBytes(tmpPath, [1, 2, 3, 4, 5, 6, 7, 8]);
     using var fs = new FileStream(tmpPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-    using var mmf = MemoryMappedFile.CreateFromFile(fs, null, 0, MemoryMappedFileAccess.Read, HandleInheritability.None, true);
-    using var acc = mmf.CreateViewAccessor(0, 8, MemoryMappedFileAccess.Read);
-    Console.WriteLine($"mmf read: {acc.ReadInt32(0):x8}");
-    try
+    if (OperatingSystem.IsWasi())
     {
-        _ = mmf.CreateViewAccessor(long.MaxValue - 1, 8, MemoryMappedFileAccess.Read);
-        Console.WriteLine("mmf offset overflow: False");
+        try
+        {
+            using var mmf = MemoryMappedFile.CreateFromFile(fs, null, 0, MemoryMappedFileAccess.Read, HandleInheritability.None, true);
+            Console.WriteLine("mmf: fail expected PlatformNotSupportedException");
+        }
+        catch (PlatformNotSupportedException)
+        {
+            Console.WriteLine("mmf: ok");
+        }
     }
-    catch (Exception ex)
+    else
     {
-        Console.WriteLine($"mmf offset overflow: {ex is ArgumentOutOfRangeException || (OperatingSystem.IsWindows() && ex is UnauthorizedAccessException)}");
+        using var mmf = MemoryMappedFile.CreateFromFile(fs, null, 0, MemoryMappedFileAccess.Read, HandleInheritability.None, true);
+        using var acc = mmf.CreateViewAccessor(0, 8, MemoryMappedFileAccess.Read);
+        bool readOk = acc.ReadInt32(0) == 0x04030201;
+        bool overflowOk = false;
+        try
+        {
+            _ = mmf.CreateViewAccessor(long.MaxValue - 1, 8, MemoryMappedFileAccess.Read);
+        }
+        catch (Exception ex)
+        {
+            overflowOk = ex is ArgumentOutOfRangeException || (OperatingSystem.IsWindows() && ex is UnauthorizedAccessException);
+        }
+        Console.WriteLine(readOk && overflowOk ? "mmf: ok" : $"mmf: fail read={readOk} overflow={overflowOk}");
     }
 }
 finally
