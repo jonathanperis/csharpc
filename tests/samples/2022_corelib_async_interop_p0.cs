@@ -1,0 +1,181 @@
+#:property AllowUnsafeBlocks=true
+using System;
+using System.IO;
+using System.IO.MemoryMappedFiles;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+void Try(string label, Action action)
+{
+    try
+    {
+        action();
+        Console.WriteLine($"{label}: ok");
+    }
+    catch (Exception e)
+    {
+        Console.WriteLine($"{label}: {e.GetType().Name}: {e.Message}");
+    }
+}
+
+// 1. Pooled AsyncValueTaskMethodBuilder<T> double completion / stale token / AsyncLocal restoration
+var local = new AsyncLocal<string>();
+local.Value = "outer";
+
+var pb = PoolingAsyncValueTaskMethodBuilder<int>.Create();
+pb.SetResult(42);
+Try("pool double SetResult", () => pb.SetResult(99));
+Try("pool SetException after SetResult", () => pb.SetException(new InvalidOperationException("boom")));
+Console.WriteLine($"pool sync result: {pb.Task.Result}");
+
+var avb = AsyncValueTaskMethodBuilder<int>.Create();
+avb.SetResult(7);
+Try("avb double SetResult", () => avb.SetResult(8));
+Try("avb SetException after SetResult", () => avb.SetException(new InvalidOperationException("boom")));
+Console.WriteLine($"avb sync result: {avb.Task.Result}");
+
+var avbNull = AsyncValueTaskMethodBuilder<int>.Create();
+Try("avb null SetException", () => avbNull.SetException(null!));
+
+// Pending GetResult on PoolingBox throws InvalidOperationException; valid SetResult + double GetResult
+var pendingBuilder = PoolingAsyncValueTaskMethodBuilder<int>.Create();
+var pendingVt = pendingBuilder.Task;
+Try("pending GetResult", () => _ = pendingVt.GetAwaiter().GetResult());
+var liveBuilder = PoolingAsyncValueTaskMethodBuilder<int>.Create();
+var liveVt = liveBuilder.Task;
+liveBuilder.SetResult(123);
+Console.WriteLine($"live result: {liveVt.GetAwaiter().GetResult()}");
+Try("double GetResult after complete", () => _ = liveVt.GetAwaiter().GetResult());
+
+// Faulted PoolingBox must still recycle/advance version on first GetResult
+var faultBuilder = PoolingAsyncValueTaskMethodBuilder<int>.Create();
+var faultVt = faultBuilder.Task;
+faultBuilder.SetException(new FormatException("faulted"));
+Try("faulted first GetResult", () => _ = faultVt.GetAwaiter().GetResult());
+Try("faulted second GetResult", () => _ = faultVt.GetAwaiter().GetResult());
+
+// SynchronizationContext + ExecutionContext preservation on builder AwaitOnCompleted
+var prevCtx = SynchronizationContext.Current;
+var custom = new RecordingContext();
+SynchronizationContext.SetSynchronizationContext(custom);
+local.Value = "captured";
+var sm = new TestStateMachine { Builder = PoolingAsyncValueTaskMethodBuilder<int>.Create(), Tcs = new TaskCompletionSource<int>() };
+sm.Builder.Start(ref sm);
+local.Value = "completer";
+SynchronizationContext.SetSynchronizationContext(null);
+sm.Tcs.SetResult(55);
+Console.WriteLine($"after complete: ctx={(SynchronizationContext.Current == null ? "null" : SynchronizationContext.Current.GetType().Name)} local={local.Value} res={sm.Builder.Task.GetAwaiter().GetResult()}");
+SynchronizationContext.SetSynchronizationContext(prevCtx);
+
+// 2. Interop: DestroyStructure check order, GetExceptionForHR, PtrToString*, ReAlloc*, NativeMemory overflow, UTF-8 maximal subpart
+static Type GetNullType() => null!;
+Try("DestroyStructure(0, runtime null)", () => Marshal.DestroyStructure(IntPtr.Zero, GetNullType()));
+Try("GetExceptionForHR E_FAIL", () => throw Marshal.GetExceptionForHR(unchecked((int)0x80004005))!);
+Try("GetExceptionForHR unknown", () => throw Marshal.GetExceptionForHR(unchecked((int)0x80001234))!);
+Try("PtrToStringUTF8(0, 0)", () => _ = Marshal.PtrToStringUTF8(IntPtr.Zero, 0));
+Try("PtrToStringAnsi(0, 0)", () => _ = Marshal.PtrToStringAnsi(IntPtr.Zero, 0));
+Try("PtrToStringUni(0, 0)", () => _ = Marshal.PtrToStringUni(IntPtr.Zero, 0));
+Try("PtrToStringUTF8(1, -1)", () => _ = Marshal.PtrToStringUTF8(1, -1));
+Try("PtrToStringAnsi(1, -1)", () => _ = Marshal.PtrToStringAnsi(1, -1));
+Try("PtrToStringUni(1, -1)", () => _ = Marshal.PtrToStringUni(1, -1));
+Try("ReAllocHGlobal(0, -1)", () => _ = Marshal.ReAllocHGlobal(IntPtr.Zero, (IntPtr)(-1)));
+unsafe
+{
+    Try("NativeMemory.Alloc(max, 2)", () => _ = NativeMemory.Alloc(nuint.MaxValue, 2));
+    Try("NativeMemory.AlignedAlloc(max, 16)", () => _ = NativeMemory.AlignedAlloc(nuint.MaxValue, 16));
+    Try("NativeMemory.AlignedAlloc(16, maxPow2)", () => _ = NativeMemory.AlignedAlloc(16, (nuint)1 << (IntPtr.Size * 8 - 1)));
+    byte[][] utf8Cases =
+    [
+        [0xC0, 0x80],
+        [0xE0, 0x80, 0x80],
+        [0xED, 0xA0, 0x80],
+        [0xF4, 0x90, 0x80, 0x80],
+        [0xF0, 0x80, 0x80, 0x80],
+        [0xE1, 0x80, 0x41],
+        [0xF1, 0x80, 0x80, 0x41],
+    ];
+    foreach (var bytes in utf8Cases)
+    {
+        fixed (byte* p = bytes)
+        {
+            string s = Marshal.PtrToStringUTF8((IntPtr)p, bytes.Length)!;
+            Console.WriteLine($"utf8 {BitConverter.ToString(bytes)}: len={s.Length} last={(int)s[^1]}");
+        }
+    }
+}
+
+// 3. SafeBuffer unaligned + ref-containing struct rejection + MemoryMappedFile view bounds
+using (var buf = new TestSafeBuffer(16))
+{
+    buf.Write<int>(3, 0x12345678);
+    Console.WriteLine($"unaligned int: 0x{buf.Read<int>(3):x8}");
+    int[] arr = [0x11223344, unchecked((int)0x55667788)];
+    buf.WriteArray(1, arr, 0, 2);
+    int[] back = new int[2];
+    buf.ReadArray(1, back, 0, 2);
+    Console.WriteLine($"unaligned array: 0x{back[0]:x8} 0x{back[1]:x8}");
+    Try("SafeBuffer.Read<WithRef>", () => _ = buf.Read<WithRef>(0));
+    Try("SafeBuffer.Write<WithRef>", () => buf.Write(0, new WithRef()));
+}
+
+string tmpPath = Path.Combine(Path.GetTempPath(), $"csharpc_2022_{Environment.ProcessId}.bin");
+try
+{
+    File.WriteAllBytes(tmpPath, [1, 2, 3, 4, 5, 6, 7, 8]);
+    using var fs = new FileStream(tmpPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+    using var mmf = MemoryMappedFile.CreateFromFile(fs, null, 0, MemoryMappedFileAccess.Read, HandleInheritability.None, true);
+    using var acc = mmf.CreateViewAccessor(0, 8, MemoryMappedFileAccess.Read);
+    Console.WriteLine($"mmf read: {acc.ReadInt32(0):x8}");
+    Try("mmf offset overflow", () => _ = mmf.CreateViewAccessor(long.MaxValue - 1, 8, MemoryMappedFileAccess.Read));
+}
+finally
+{
+    if (File.Exists(tmpPath)) File.Delete(tmpPath);
+}
+
+struct WithRef { public string? S; }
+
+sealed class RecordingContext : SynchronizationContext
+{
+    public override void Post(SendOrPostCallback d, object? state) => d(state);
+}
+
+struct TestStateMachine : IAsyncStateMachine
+{
+    public PoolingAsyncValueTaskMethodBuilder<int> Builder;
+    public TaskCompletionSource<int> Tcs;
+    private int _state;
+
+    public void MoveNext()
+    {
+        if (_state == 0)
+        {
+            _state = 1;
+            var awaiter = Tcs.Task.GetAwaiter();
+            SynchronizationContext.SetSynchronizationContext(new RecordingContext());
+            Builder.AwaitUnsafeOnCompleted(ref awaiter, ref this);
+            return;
+        }
+        SynchronizationContext.SetSynchronizationContext(new RecordingContext());
+        Builder.SetResult(Tcs.Task.Result);
+    }
+
+    public void SetStateMachine(IAsyncStateMachine stateMachine) { }
+}
+
+sealed class TestSafeBuffer : SafeBuffer
+{
+    public TestSafeBuffer(ulong size) : base(true)
+    {
+        SetHandle(Marshal.AllocHGlobal((int)size));
+        Initialize(size);
+    }
+
+    protected override bool ReleaseHandle()
+    {
+        Marshal.FreeHGlobal(handle);
+        return true;
+    }
+}

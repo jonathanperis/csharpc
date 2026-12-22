@@ -29,7 +29,7 @@ namespace CsharpcCoreLib
         public static void* Alloc(nuint size)
         {
             void* p = malloc(size == 0 ? 1 : size);
-            if (p == null) throw new OutOfMemoryException();
+            if (p == null) throw NativeMemoryImpl.OutOfMemory();
             return p;
         }
     }
@@ -40,13 +40,16 @@ namespace CsharpcCoreLib
         public static int GetByteCount(string s)
         {
             int count = 0;
-            for (int i = 0; i < s.Length; i++)
+            checked
             {
-                char c = s[i];
-                if (c < 0x80) count += 1;
-                else if (c < 0x800) count += 2;
-                else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.Length && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF) { count += 4; i++; }
-                else count += 3;
+                for (int i = 0; i < s.Length; i++)
+                {
+                    char c = s[i];
+                    if (c < 0x80) count += 1;
+                    else if (c < 0x800) count += 2;
+                    else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.Length && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF) { count += 4; i++; }
+                    else count += 3;
+                }
             }
             return count;
         }
@@ -79,18 +82,24 @@ namespace CsharpcCoreLib
             return n;
         }
 
-        /// <summary>Decodes length bytes of UTF-8; each invalid sequence becomes U+FFFD.</summary>
-        public static string Decode(byte* p, int length)
+        /// <summary>Decodes length bytes of UTF-8; each maximal ill-formed subpart becomes U+FFFD.</summary>
+        public static string Decode(byte* p, int length, string paramName = "byteLen")
         {
+            ArgumentOutOfRangeException.ThrowIfNegative(length, paramName);
             if (length == 0) return "";
-            char* buffer = (char*)Libc.Alloc((nuint)(length * 2));
-            int n = DecodeInto(p, length, buffer);
-            string s = new string(buffer, 0, n);
-            Libc.free(buffer);
-            return s;
+            char* buffer = (char*)Libc.Alloc(checked((nuint)length * 2));
+            try
+            {
+                int n = DecodeInto(p, length, buffer);
+                return new string(buffer, 0, n);
+            }
+            finally
+            {
+                Libc.free(buffer);
+            }
         }
 
-        /// <summary>Decodes into chars (capacity ≥ length); returns the char count.</summary>
+        /// <summary>Decodes into chars (capacity ≥ length) using Unicode maximal-subpart U+FFFD replacement; returns the char count.</summary>
         public static int DecodeInto(byte* p, int length, char* chars)
         {
             int n = 0, i = 0;
@@ -98,27 +107,69 @@ namespace CsharpcCoreLib
             {
                 uint b0 = p[i];
                 if (b0 < 0x80) { chars[n++] = (char)b0; i++; continue; }
-                int need; uint cp, min;
-                if ((b0 & 0xE0) == 0xC0) { need = 1; cp = b0 & 0x1F; min = 0x80; }
-                else if ((b0 & 0xF0) == 0xE0) { need = 2; cp = b0 & 0x0F; min = 0x800; }
-                else if ((b0 & 0xF8) == 0xF0) { need = 3; cp = b0 & 0x07; min = 0x10000; }
-                else { chars[n++] = '�'; i++; continue; }
-                int j = 1;
-                for (; j <= need && i + j < length && (p[i + j] & 0xC0) == 0x80; j++) cp = (cp << 6) | (uint)(p[i + j] & 0x3F);
-                if (j <= need || cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+                if (b0 >= 0xC2 && b0 <= 0xDF)
                 {
-                    chars[n++] = '�';
-                    i += j > 1 ? j : 1;
+                    if (i + 1 < length && (uint)(p[i + 1] - 0x80) <= 0x3F)
+                    {
+                        chars[n++] = (char)(((b0 & 0x1F) << 6) | (uint)(p[i + 1] & 0x3F));
+                        i += 2;
+                        continue;
+                    }
+                    chars[n++] = '\uFFFD';
+                    i++;
                     continue;
                 }
-                i += need + 1;
-                if (cp >= 0x10000)
+                if (b0 >= 0xE0 && b0 <= 0xEF)
                 {
-                    cp -= 0x10000;
-                    chars[n++] = (char)(0xD800 + (cp >> 10));
-                    chars[n++] = (char)(0xDC00 + (cp & 0x3FF));
+                    uint lo1 = b0 == 0xE0 ? 0xA0u : 0x80u;
+                    uint hi1 = b0 == 0xED ? 0x9Fu : 0xBFu;
+                    if (i + 1 < length && p[i + 1] >= lo1 && p[i + 1] <= hi1)
+                    {
+                        if (i + 2 < length && (uint)(p[i + 2] - 0x80) <= 0x3F)
+                        {
+                            chars[n++] = (char)(((b0 & 0x0F) << 12) | ((uint)(p[i + 1] & 0x3F) << 6) | (uint)(p[i + 2] & 0x3F));
+                            i += 3;
+                            continue;
+                        }
+                        chars[n++] = '\uFFFD';
+                        i += 2;
+                        continue;
+                    }
+                    chars[n++] = '\uFFFD';
+                    i++;
+                    continue;
                 }
-                else chars[n++] = (char)cp;
+                if (b0 >= 0xF0 && b0 <= 0xF4)
+                {
+                    uint lo1 = b0 == 0xF0 ? 0x90u : 0x80u;
+                    uint hi1 = b0 == 0xF4 ? 0x8Fu : 0xBFu;
+                    if (i + 1 < length && p[i + 1] >= lo1 && p[i + 1] <= hi1)
+                    {
+                        if (i + 2 < length && (uint)(p[i + 2] - 0x80) <= 0x3F)
+                        {
+                            if (i + 3 < length && (uint)(p[i + 3] - 0x80) <= 0x3F)
+                            {
+                                uint cp = ((b0 & 0x07) << 18) | ((uint)(p[i + 1] & 0x3F) << 12) | ((uint)(p[i + 2] & 0x3F) << 6) | (uint)(p[i + 3] & 0x3F);
+                                cp -= 0x10000;
+                                chars[n++] = (char)(0xD800 + (cp >> 10));
+                                chars[n++] = (char)(0xDC00 + (cp & 0x3FF));
+                                i += 4;
+                                continue;
+                            }
+                            chars[n++] = '\uFFFD';
+                            i += 3;
+                            continue;
+                        }
+                        chars[n++] = '\uFFFD';
+                        i += 2;
+                        continue;
+                    }
+                    chars[n++] = '\uFFFD';
+                    i++;
+                    continue;
+                }
+                chars[n++] = '\uFFFD';
+                i++;
             }
             return n;
         }
@@ -127,7 +178,7 @@ namespace CsharpcCoreLib
         public static byte* ToNative(string s)
         {
             if (s == null) return null;
-            byte* p = (byte*)Libc.Alloc((nuint)(GetByteCount(s) + 1));
+            byte* p = (byte*)Libc.Alloc((nuint)GetByteCount(s) + 1);
             int n = Encode(s, p);
             p[n] = 0;
             return p;
@@ -139,19 +190,25 @@ namespace CsharpcCoreLib
     [Shadows("System.Runtime.InteropServices.NativeMemory")]
     internal static unsafe class NativeMemoryImpl
     {
+        internal static OutOfMemoryException OutOfMemory() => new OutOfMemoryException("Insufficient memory to continue the execution of the program.");
+
         public static void* Alloc(nuint byteCount) => Libc.Alloc(byteCount);
-        public static void* Alloc(nuint elementCount, nuint elementSize) => Libc.Alloc(elementCount * elementSize);
+        public static void* Alloc(nuint elementCount, nuint elementSize)
+        {
+            if (elementSize != 0 && elementCount > nuint.MaxValue / elementSize) throw OutOfMemory();
+            return Libc.Alloc(elementCount * elementSize);
+        }
         public static void* AllocZeroed(nuint byteCount) => AllocZeroed(byteCount, 1);
         public static void* AllocZeroed(nuint elementCount, nuint elementSize)
         {
             void* p = Libc.calloc(elementCount == 0 ? 1 : elementCount, elementSize == 0 ? 1 : elementSize);
-            if (p == null) throw new OutOfMemoryException();
+            if (p == null) throw OutOfMemory();
             return p;
         }
         public static void* Realloc(void* ptr, nuint byteCount)
         {
             void* p = Libc.realloc(ptr, byteCount == 0 ? 1 : byteCount);
-            if (p == null) throw new OutOfMemoryException();
+            if (p == null) throw OutOfMemory();
             return p;
         }
         public static void Free(void* ptr) => Libc.free(ptr);
@@ -165,7 +222,9 @@ namespace CsharpcCoreLib
         {
             if (alignment == 0 || (alignment & (alignment - 1)) != 0) throw new ArgumentException("The alignment must be a power of two.");
             if (alignment < 8) alignment = 8;
-            byte* raw = (byte*)Libc.Alloc(checked(byteCount + alignment + AlignedHeader));
+            if (alignment > nuint.MaxValue - AlignedHeader || byteCount > nuint.MaxValue - alignment - AlignedHeader)
+                throw OutOfMemory();
+            byte* raw = (byte*)Libc.Alloc(byteCount + alignment + AlignedHeader);
             nuint aligned = ((nuint)raw + AlignedHeader + alignment - 1) & ~(alignment - 1);
             ((nuint*)aligned)[-1] = (nuint)raw;
             ((nuint*)aligned)[-2] = byteCount;
@@ -377,8 +436,8 @@ namespace CsharpcCoreLib
 
         internal static void DestroyStructureRuntime(IntPtr ptr, Type structureType, void* head)
         {
-            nint* node = LookupTypeMarshalNode(structureType, "structuretype", head, forCopy: true);
             if (ptr == IntPtr.Zero) ThrowHelper.MarshalArgumentNull("ptr");
+            nint* node = LookupTypeMarshalNode(structureType, "structuretype", head, forCopy: true);
             if (node[7] != 0)
             {
                 var destroy = (delegate*<void*, void**, void>)node[7];
@@ -417,9 +476,10 @@ namespace CsharpcCoreLib
                 unchecked((int)0x80131515) => new NotSupportedException(),
                 unchecked((int)0x80131516) => new OverflowException(),
                 unchecked((int)0x80020012) or unchecked((int)0x80131532) => new DivideByZeroException(),
+                unchecked((int)0x80004005) => new COMException("Unexpected HRESULT has been returned from a call to a COM component.", errorCode),
                 unchecked((int)0x80131517) => new RankException(),
                 unchecked((int)0x80131537) => new FormatException(),
-                _ => new COMException("Error HRESULT E_FAIL (0x" + Hex8(errorCode) + ").", errorCode),
+                _ => new COMException("Error " + (uint)errorCode + " (0x" + Hex8(errorCode) + ")", errorCode),
             };
             ex.HResult = errorCode;
             return ex;
@@ -502,9 +562,18 @@ namespace CsharpcCoreLib
         public static IntPtr StringToCoTaskMemUTF8(string s) => WindowsMarshal.ToUtf8(s);
 
         public static string PtrToStringUTF8(IntPtr ptr) => Utf8.FromNative((byte*)ptr);
-        public static string PtrToStringUTF8(IntPtr ptr, int byteLen) => ptr == IntPtr.Zero ? null : Utf8.Decode((byte*)ptr, byteLen);
+        public static string PtrToStringUTF8(IntPtr ptr, int byteLen)
+        {
+            if (ptr == IntPtr.Zero) throw new ArgumentNullException("ptr");
+            return Utf8.Decode((byte*)ptr, byteLen, "byteLen");
+        }
         public static string PtrToStringAnsi(IntPtr ptr) => ptr == IntPtr.Zero ? null : WindowsMarshal.FromAnsi((byte*)ptr, -1);
-        public static string PtrToStringAnsi(IntPtr ptr, int len) => ptr == IntPtr.Zero ? null : WindowsMarshal.FromAnsi((byte*)ptr, len);
+        public static string PtrToStringAnsi(IntPtr ptr, int len)
+        {
+            if (ptr == IntPtr.Zero) throw new ArgumentNullException("ptr");
+            ArgumentOutOfRangeException.ThrowIfNegative(len, "len");
+            return WindowsMarshal.FromAnsi((byte*)ptr, len);
+        }
         public static string PtrToStringAuto(IntPtr ptr) => PtrToStringUni(ptr);
 #else
         // Interop.Sys.StrError: libSystem.Native's StrErrorR into a 1 KiB buffer (thread-safe strerror_r, and the PAL's texts for the
@@ -518,10 +587,18 @@ namespace CsharpcCoreLib
 
         public static IntPtr AllocHGlobal(int cb) => (IntPtr)Libc.Alloc((nuint)cb);
         public static IntPtr AllocHGlobal(IntPtr cb) => (IntPtr)Libc.Alloc((nuint)(nint)cb);
-        public static IntPtr ReAllocHGlobal(IntPtr pv, IntPtr cb) => (IntPtr)Libc.realloc((void*)pv, (nuint)(nint)cb);
+        public static IntPtr ReAllocHGlobal(IntPtr pv, IntPtr cb)
+        {
+            if (cb < 0) throw NativeMemoryImpl.OutOfMemory();
+            return (IntPtr)NativeMemoryImpl.Realloc((void*)pv, (nuint)(nint)cb);
+        }
         public static void FreeHGlobal(IntPtr hglobal) => Libc.free((void*)hglobal);
         public static IntPtr AllocCoTaskMem(int cb) => (IntPtr)Libc.Alloc((nuint)cb);
-        public static IntPtr ReAllocCoTaskMem(IntPtr pv, int cb) => (IntPtr)Libc.realloc((void*)pv, cb == 0 ? 1 : (nuint)cb);
+        public static IntPtr ReAllocCoTaskMem(IntPtr pv, int cb)
+        {
+            if (cb < 0) throw NativeMemoryImpl.OutOfMemory();
+            return (IntPtr)NativeMemoryImpl.Realloc((void*)pv, (nuint)cb);
+        }
         public static void FreeCoTaskMem(IntPtr ptr) => Libc.free((void*)ptr);
 
         public static IntPtr StringToHGlobalAnsi(string s) => (IntPtr)Utf8.ToNative(s);
@@ -533,9 +610,17 @@ namespace CsharpcCoreLib
         public static IntPtr StringToCoTaskMemUni(string s) => (IntPtr)Utf16.ToNative(s);
 
         public static string PtrToStringUTF8(IntPtr ptr) => Utf8.FromNative((byte*)ptr);
-        public static string PtrToStringUTF8(IntPtr ptr, int byteLen) => ptr == IntPtr.Zero ? null : Utf8.Decode((byte*)ptr, byteLen);
+        public static string PtrToStringUTF8(IntPtr ptr, int byteLen)
+        {
+            if (ptr == IntPtr.Zero) throw new ArgumentNullException("ptr");
+            return Utf8.Decode((byte*)ptr, byteLen, "byteLen");
+        }
         public static string PtrToStringAnsi(IntPtr ptr) => Utf8.FromNative((byte*)ptr);
-        public static string PtrToStringAnsi(IntPtr ptr, int len) => ptr == IntPtr.Zero ? null : Utf8.Decode((byte*)ptr, len);
+        public static string PtrToStringAnsi(IntPtr ptr, int len)
+        {
+            if (ptr == IntPtr.Zero) throw new ArgumentNullException("ptr");
+            return Utf8.Decode((byte*)ptr, len, "len");
+        }
         public static string PtrToStringAuto(IntPtr ptr) => Utf8.FromNative((byte*)ptr);
 #endif
         // BSTR: a 4-byte byte-length prefix, the UTF-16 text and a terminating NUL, the pointer at the text.
@@ -547,8 +632,9 @@ namespace CsharpcCoreLib
 #if CSHARPC_TARGET_WINDOWS
             fixed (char* text = s) return (IntPtr)SysAllocStringLen(text, (uint)s.Length);
 #else
-            byte* block = (byte*)Libc.Alloc((nuint)(4 + (s.Length + 1) * 2));
-            *(int*)block = s.Length * 2;
+            nuint byteLen = checked((nuint)s.Length * 2);
+            byte* block = (byte*)Libc.Alloc(checked(4 + byteLen + 2));
+            *(int*)block = checked(s.Length * 2);
             char* chars = (char*)(block + 4);
             for (int i = 0; i < s.Length; i++) chars[i] = s[i];
             chars[s.Length] = '\0';
@@ -590,7 +676,12 @@ namespace CsharpcCoreLib
         private static void Wipe(byte* p, nuint length) { for (nuint i = 0; i < length; i++) System.Threading.Volatile.Write(ref p[i], (byte)0); }
 
         public static string PtrToStringUni(IntPtr ptr) => Utf16.FromNative((char*)ptr);
-        public static string PtrToStringUni(IntPtr ptr, int len) => ptr == IntPtr.Zero ? null : new string((char*)ptr, 0, len);
+        public static string PtrToStringUni(IntPtr ptr, int len)
+        {
+            if (ptr == IntPtr.Zero) throw new ArgumentNullException("ptr");
+            ArgumentOutOfRangeException.ThrowIfNegative(len, "len");
+            return new string((char*)ptr, 0, len);
+        }
 
         public static byte ReadByte(IntPtr ptr) => *(byte*)ptr;
         public static byte ReadByte(IntPtr ptr, int ofs) => *((byte*)ptr + ofs);
@@ -661,7 +752,7 @@ namespace CsharpcCoreLib
         public static char* ToNative(string s)
         {
             if (s == null) return null;
-            char* p = (char*)Libc.Alloc((nuint)((s.Length + 1) * 2));
+            char* p = (char*)Libc.Alloc(checked(((nuint)s.Length + 1) * 2));
             for (int i = 0; i < s.Length; i++) p[i] = s[i];
             p[s.Length] = '\0';
             return p;
@@ -695,7 +786,7 @@ namespace CsharpcCoreLib
             {
                 _allocated = false;
                 if (managed == null) { _native = null; return; }
-                int needed = Utf8.GetByteCount(managed) + 1;
+                int needed = checked(Utf8.GetByteCount(managed) + 1);
                 if (needed <= buffer.Length)
                 {
                     fixed (byte* b = buffer)
@@ -744,7 +835,7 @@ namespace CsharpcCoreLib
             {
                 _allocated = false;
                 if (managed == null) { _native = null; return; }
-                int needed = Utf8.GetByteCount(managed) + 1;
+                int needed = checked(Utf8.GetByteCount(managed) + 1);
                 if (needed <= buffer.Length)
                 {
                     fixed (byte* b = buffer)
@@ -796,9 +887,8 @@ namespace CsharpcCoreLib
         public static IntPtr Load(string libraryPath)
         {
             byte* name = Utf8.ToNative(libraryPath);
-            void* handle = Libc.csrt_pinvoke_load_library(name, 1);
-            Libc.free(name);
-            return (IntPtr)handle;
+            try { return (IntPtr)Libc.csrt_pinvoke_load_library(name, 1); }
+            finally { Libc.free(name); }
         }
 
         // NativeLibrary.Load(name, assembly, searchPath) (#99): the DllImport search (the program's directory, then the system's), as
@@ -809,17 +899,19 @@ namespace CsharpcCoreLib
             if (libraryName == null) throw new ArgumentNullException("libraryName");
             if (assembly == null) throw new ArgumentNullException("assembly");
             byte* name = Utf8.ToNative(libraryName);
-            bool appFirst = searchPath is not { } paths || (paths & System.Runtime.InteropServices.DllImportSearchPath.AssemblyDirectory) != 0;
-            void* handle = Libc.csrt_pinvoke_load_library_from(name, 1, appFirst ? (byte)1 : (byte)0);
-            Libc.free(name);
-            return (IntPtr)handle;
+            try
+            {
+                bool appFirst = searchPath is not { } paths || (paths & System.Runtime.InteropServices.DllImportSearchPath.AssemblyDirectory) != 0;
+                return (IntPtr)Libc.csrt_pinvoke_load_library_from(name, 1, appFirst ? (byte)1 : (byte)0);
+            }
+            finally { Libc.free(name); }
         }
 
         public static bool TryLoad(string libraryPath, out IntPtr handle)
         {
             byte* name = Utf8.ToNative(libraryPath);
-            handle = (IntPtr)Libc.csrt_pinvoke_load_library(name, 0);
-            Libc.free(name);
+            try { handle = (IntPtr)Libc.csrt_pinvoke_load_library(name, 0); }
+            finally { Libc.free(name); }
             return handle != IntPtr.Zero;
         }
 
@@ -828,25 +920,27 @@ namespace CsharpcCoreLib
             if (libraryName == null) throw new ArgumentNullException("libraryName");
             if (assembly == null) throw new ArgumentNullException("assembly");
             byte* name = Utf8.ToNative(libraryName);
-            bool appFirst = searchPath is not { } paths || (paths & System.Runtime.InteropServices.DllImportSearchPath.AssemblyDirectory) != 0;
-            handle = (IntPtr)Libc.csrt_pinvoke_load_library_from(name, 0, appFirst ? (byte)1 : (byte)0);
-            Libc.free(name);
+            try
+            {
+                bool appFirst = searchPath is not { } paths || (paths & System.Runtime.InteropServices.DllImportSearchPath.AssemblyDirectory) != 0;
+                handle = (IntPtr)Libc.csrt_pinvoke_load_library_from(name, 0, appFirst ? (byte)1 : (byte)0);
+            }
+            finally { Libc.free(name); }
             return handle != IntPtr.Zero;
         }
 
         public static IntPtr GetExport(IntPtr handle, string name)
         {
             byte* entry = Utf8.ToNative(name);
-            void* symbol = Libc.csrt_native_library_get_export((void*)handle, entry, 1);
-            Libc.free(entry);
-            return (IntPtr)symbol;
+            try { return (IntPtr)Libc.csrt_native_library_get_export((void*)handle, entry, 1); }
+            finally { Libc.free(entry); }
         }
 
         public static bool TryGetExport(IntPtr handle, string name, out IntPtr address)
         {
             byte* entry = Utf8.ToNative(name);
-            address = (IntPtr)Libc.csrt_native_library_get_export((void*)handle, entry, 0);
-            Libc.free(entry);
+            try { address = (IntPtr)Libc.csrt_native_library_get_export((void*)handle, entry, 0); }
+            finally { Libc.free(entry); }
             return address != IntPtr.Zero;
         }
 
@@ -856,8 +950,7 @@ namespace CsharpcCoreLib
 
         // ---- NativeLibrary.SetDllImportResolver (ModuleCodeGen.PInvoke.cs: csharpc.pinvoke.resolve) ----
         private static readonly object s_resolverLock = new object();
-        private static string[] s_resolverAssemblies = new string[0];
-        private static DllImportResolver[] s_resolvers = new DllImportResolver[0];
+        private static (string Assembly, DllImportResolver Resolver)[] s_resolvers = [];
 
         /// <summary>The resolver P/Invokes declared in <paramref name="assembly"/> ask first; one per assembly, as in .NET.</summary>
         public static void SetDllImportResolver(System.Reflection.Assembly assembly, DllImportResolver resolver)
@@ -867,15 +960,13 @@ namespace CsharpcCoreLib
             string name = AssemblyImpl.NameOf(assembly);
             lock (s_resolverLock)
             {
-                if (Array.IndexOf(s_resolverAssemblies, name) >= 0) throw new InvalidOperationException("A resolver is already set for the assembly.");
-                var assemblies = new string[s_resolverAssemblies.Length + 1];
-                var resolvers = new DllImportResolver[s_resolvers.Length + 1];
-                Array.Copy(s_resolverAssemblies, assemblies, s_resolverAssemblies.Length);
-                Array.Copy(s_resolvers, resolvers, s_resolvers.Length);
-                assemblies[^1] = name;
-                resolvers[^1] = resolver;
-                s_resolverAssemblies = assemblies;
-                s_resolvers = resolvers;
+                var current = s_resolvers;
+                for (int i = 0; i < current.Length; i++)
+                    if (current[i].Assembly == name) throw new InvalidOperationException("A resolver is already set for the assembly.");
+                var updated = new (string Assembly, DllImportResolver Resolver)[current.Length + 1];
+                Array.Copy(current, updated, current.Length);
+                updated[^1] = (name, resolver);
+                System.Threading.Volatile.Write(ref s_resolvers, updated);
             }
         }
 
@@ -890,9 +981,9 @@ namespace CsharpcCoreLib
             {
                 string assemblyName = Utf8.FromNative(assembly);
                 DllImportResolver resolver = null;
-                string[] assemblies = s_resolverAssemblies;
-                for (int i = 0; i < assemblies.Length; i++)
-                    if (assemblies[i] == assemblyName) resolver = s_resolvers[i];
+                var resolvers = System.Threading.Volatile.Read(ref s_resolvers);
+                for (int i = 0; i < resolvers.Length; i++)
+                    if (resolvers[i].Assembly == assemblyName) resolver = resolvers[i].Resolver;
                 if (resolver != null)
                 {
                     string libraryName = Utf8.FromNative(library);
@@ -952,7 +1043,7 @@ namespace CsharpcCoreLib
         {
             if (managed == null) { numElements = 0; return null; }
             numElements = managed.Length;
-            return (TUnmanaged*)Libc.Alloc((nuint)(numElements * sizeof(TUnmanaged)));
+            return (TUnmanaged*)Libc.Alloc(checked((nuint)numElements * (nuint)sizeof(TUnmanaged)));
         }
 
         public static ReadOnlySpan<T> GetManagedValuesSource(T[] managed) => managed;
@@ -1020,7 +1111,7 @@ namespace CsharpcCoreLib
         [DllImport("ole32")] public static extern void* CoTaskMemAlloc(nuint bytes);
         [DllImport("ole32")] public static extern void CoTaskMemFree(void* mem);
         [DllImport("ole32")] public static extern void* CoTaskMemRealloc(void* mem, nuint bytes);
-        [DllImport("kernel32")] private static extern int WideCharToMultiByte(uint codePage, uint flags, char* wide, int wideCount,
+        [DllImport("kernel32", SetLastError = true)] private static extern int WideCharToMultiByte(uint codePage, uint flags, char* wide, int wideCount,
             byte* multi, int multiCount, byte* defaultChar, int* usedDefault);
         [DllImport("kernel32")] private static extern int MultiByteToWideChar(uint codePage, uint flags, byte* multi, int multiCount,
             char* wide, int wideCount);
@@ -1040,8 +1131,13 @@ namespace CsharpcCoreLib
             fixed (char* chars = s)
             {
                 int n = s.Length == 0 ? 0 : WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, chars, s.Length, null, 0, null, null);
-                byte* p = Alloc((nuint)n + 1, coTaskMem);
-                if (n != 0) WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, chars, s.Length, p, n, null, null);
+                if (s.Length != 0 && n <= 0) throw new ArgumentException("Unable to convert string to ANSI.", "s");
+                byte* p = Alloc(checked((nuint)n + 1), coTaskMem);
+                if (n != 0 && WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, chars, s.Length, p, n, null, null) <= 0)
+                {
+                    if (coTaskMem) CoTaskMemFree(p); else LocalFree(p);
+                    throw new ArgumentException("Unable to convert string to ANSI.", "s");
+                }
                 p[n] = 0;
                 return (IntPtr)p;
             }
@@ -1050,7 +1146,7 @@ namespace CsharpcCoreLib
         public static IntPtr ToUtf16(string s, bool coTaskMem)
         {
             if (s == null) return IntPtr.Zero;
-            char* p = (char*)Alloc(((nuint)s.Length + 1) * 2, coTaskMem);
+            char* p = (char*)Alloc(checked(((nuint)s.Length + 1) * 2), coTaskMem);
             for (int i = 0; i < s.Length; i++) p[i] = s[i];
             p[s.Length] = '\0';
             return (IntPtr)p;
@@ -1059,12 +1155,10 @@ namespace CsharpcCoreLib
         public static IntPtr ToUtf8(string s)
         {
             if (s == null) return IntPtr.Zero;
-            byte* temp = Utf8.ToNative(s);
-            nuint n = 0;
-            while (temp[n] != 0) n++;
-            byte* p = Alloc(n + 1, coTaskMem: true);
-            for (nuint i = 0; i <= n; i++) p[i] = temp[i];
-            Libc.free(temp);
+            nuint n = (nuint)Utf8.GetByteCount(s);
+            byte* p = Alloc(checked(n + 1), coTaskMem: true);
+            int written = Utf8.Encode(s, p);
+            p[written] = 0;
             return (IntPtr)p;
         }
 
@@ -1146,24 +1240,34 @@ namespace CsharpcCoreLib
                 throw new ArgumentException("Type '" + o.GetType() + "' cannot be marshaled as an unmanaged structure; no meaningful size or offset can be computed.");
             void* nativeBuf = Libc.Alloc((nuint)node[2]);
             nint strCount = node[4];
-            void** origStrings = strCount > 0 ? (void**)Libc.Alloc((nuint)strCount * (nuint)sizeof(nint)) : null;
-            void* managedAddr = MarshalImpl.ManagedAddressOf(o, node[3]);
-            if (isIn != 0)
+            void** origStrings = null;
+            try
             {
-                var toNative = (delegate*<void*, void*, void**, byte, void>)node[5];
-                toNative(managedAddr, nativeBuf, origStrings, 1);
+                if (strCount > 0) origStrings = (void**)Libc.Alloc(checked((nuint)strCount * (nuint)sizeof(nint)));
+                void* managedAddr = MarshalImpl.ManagedAddressOf(o, node[3]);
+                if (isIn != 0)
+                {
+                    var toNative = (delegate*<void*, void*, void**, byte, void>)node[5];
+                    toNative(managedAddr, nativeBuf, origStrings, 1);
+                }
+                else
+                {
+                    Libc.memset(nativeBuf, 0, (nuint)node[2]);
+                    if (origStrings != null) Libc.memset(origStrings, 0, (nuint)strCount * (nuint)sizeof(nint));
+                }
+                stateBuf[0] = 1;
+                stateBuf[1] = (nint)node;
+                stateBuf[2] = (nint)nativeBuf;
+                stateBuf[3] = (nint)origStrings;
+                stateBuf[4] = (nint)managedAddr;
+                return nativeBuf;
             }
-            else
+            catch
             {
-                Libc.memset(nativeBuf, 0, (nuint)node[2]);
-                if (origStrings != null) Libc.memset(origStrings, 0, (nuint)strCount * (nuint)sizeof(nint));
+                if (origStrings != null) Libc.free(origStrings);
+                Libc.free(nativeBuf);
+                throw;
             }
-            stateBuf[0] = 1;
-            stateBuf[1] = (nint)node;
-            stateBuf[2] = (nint)nativeBuf;
-            stateBuf[3] = (nint)origStrings;
-            stateBuf[4] = (nint)managedAddr;
-            return nativeBuf;
         }
 
         public static void FromNative(nint* stateBuf, object o, int encoding, byte isOut)

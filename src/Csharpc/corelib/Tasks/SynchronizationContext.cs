@@ -157,15 +157,20 @@ namespace CsharpcCoreLib
 
         private void Resume()
         {
-            if (_action != null)
-            {
-                _action();
-                return;
-            }
-            IntPtr saved = FlowGet();
+            IntPtr savedFlow = FlowGet();
+            SynchronizationContext savedContext = SynchronizationContext.Current;
             FlowSet(_flow);
-            try { csrt_coro_resume(_frame); }
-            finally { FlowSet(saved); }
+            try
+            {
+                if (_action != null) _action();
+                else csrt_coro_resume(_frame);
+            }
+            finally
+            {
+                FlowSet(savedFlow);
+                if (SynchronizationContext.Current != savedContext)
+                    SynchronizationContext.SetSynchronizationContext(savedContext);
+            }
         }
 
         [DllImport("__Internal", EntryPoint = "csrt_flow_get")]
