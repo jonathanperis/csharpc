@@ -62,8 +62,9 @@ public static class IlcCompat
     private static readonly HashSet<string> NativeAotRuntimeExportSymbols = new(StringComparer.Ordinal)
     {
         // Emitted unconditionally by upstream Microsoft.NETCore.Native.targets for NativeAOT's debugger contract;
-        // csharpc's C runtime does not define it, so passing it to the linker as --undefined would fail linking.
+        // csharpc's C runtime does not define them, so passing them to the linker as --undefined would fail linking.
         "DotNetRuntimeContractDescriptor",
+        "DotNetRuntimeDebugHeader",
     };
 
     private static readonly HashSet<string> FrameworkDirectPInvokeModules = new(StringComparer.OrdinalIgnoreCase)
@@ -739,11 +740,17 @@ public static class IlcCompat
 
                 case "--export-dynamic-symbol":
                 {
-                    var symbol = TakeValue();
+                    var raw = TakeValue();
+                    var isData = raw.EndsWith(",DATA", StringComparison.OrdinalIgnoreCase);
+                    var symbol = isData ? raw[..^",DATA".Length] : raw;
                     Toolchain.ValidateExportSymbol(symbol);
-                    if (!NativeAotRuntimeExportSymbols.Contains(symbol)
-                        && !o.ExportDynamicSymbols.Contains(symbol, StringComparer.Ordinal))
-                        o.ExportDynamicSymbols.Add(symbol);
+                    if (!NativeAotRuntimeExportSymbols.Contains(symbol))
+                    {
+                        if (!o.ExportDynamicSymbols.Contains(symbol, StringComparer.Ordinal))
+                            o.ExportDynamicSymbols.Add(symbol);
+                        if (isData)
+                            o.ExportDynamicDataSymbols.Add(symbol);
+                    }
                     break;
                 }
                 case "--completetypemetadata":

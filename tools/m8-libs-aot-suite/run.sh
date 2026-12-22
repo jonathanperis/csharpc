@@ -94,11 +94,18 @@ if [[ $BUILD == 1 || ! -f "$CSHARPC_DLL" ]]; then
   "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "compiler build failed"; exit 1; }
 fi
 
-work_check="$WORK"
-while [[ "$work_check" == */ ]]; do work_check="${work_check%/}"; done
-home_check="$HOME"
-while [[ "$home_check" == */ ]]; do home_check="${home_check%/}"; done
-[[ -n "$WORK" && -n "$work_check" && "$work_check" != "$home_check" && "$work_check" != "." && "$work_check" != ".." ]] || {
+canon_path() {
+  python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+work_real=""
+[[ -n "$WORK" ]] && work_real="$(canon_path "$WORK")"
+home_real="$(canon_path "${HOME:-/}")"
+tmp_real="$(canon_path /tmp)"
+root_real="$(canon_path "$ROOT")"
+[[ -n "$WORK" && -n "$work_real" && "$WORK" != "." && "$WORK" != ".." \
+   && "$work_real" != "/" && "$work_real" != "$home_real" \
+   && "$work_real" != "/tmp" && "$work_real" != "$tmp_real" \
+   && "$work_real" != "$root_real" ]] || {
   echo "m8-libs-aot-suite: refusing unsafe --work directory '$WORK'" >&2
   exit 2
 }

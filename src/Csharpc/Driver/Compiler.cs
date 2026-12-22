@@ -158,6 +158,20 @@ public sealed class Compiler(CompilerOptions options)
                 module.RunPasses("globaldce", target);
             Phase("link runtime bitcode (LTO)");
         }
+        if (options.NativeLib != NativeLibKind.Static && options.ExportDynamicSymbols.Count > 0)
+        {
+            // Promote matching definitions (including HIDDEN [UnmanagedCallersOnly] exports and runtime bitcode symbols)
+            // to default visibility so the linker's version script / export table publishes them.
+            foreach (var sym in options.ExportDynamicSymbols)
+            {
+                var fn = module.GetFunction(sym);
+                if (!fn.IsNull && Native.LLVMIsDeclaration(fn) == 0)
+                    Native.LLVMSetVisibility(fn, Native.DefaultVisibility);
+                var global = Native.LLVMGetNamedGlobal(module.Ref, sym);
+                if (!global.IsNull && Native.LLVMIsDeclaration(global) == 0)
+                    Native.LLVMSetVisibility(global, Native.DefaultVisibility);
+            }
+        }
         if (wasm)
         {
             Csharpc.Wasm.ExceptionLowering.Run(module, llvm);
@@ -260,7 +274,7 @@ public sealed class Compiler(CompilerOptions options)
                 .ToList();
             if (exportsFile is not null)
                 // (A shared library's __managed__Main is exported too, as NativeAOT's targets add it for CustomNativeMain.)
-                toolchain.WriteExportsFile(exportsFile, dynamicExports);
+                toolchain.WriteExportsFile(exportsFile, dynamicExports, options.ExportDynamicDataSymbols);
             // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
             // PublishAot project, and an executable without exports needs none (on wasm, where exports are refused, an exports
             // file is not even a linker input; on Linux/Windows an executable without dynamic exports needs no --export-dynamic).
