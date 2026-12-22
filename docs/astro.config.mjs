@@ -64,7 +64,7 @@ export default defineConfig({
         !page.endsWith('/docs/adr/0008-runtime-in-csharp/') &&
         !page.endsWith('/docs/adr/0013-framework-il/') &&
         !page.endsWith('/docs/adr/0025-optimizer-before-flips/') &&
-        !page.endsWith('/docs/il-first/') &&
+        !page.includes('/docs/il-first/') &&
         !page.endsWith('/docs/00-vision/') &&
         !page.endsWith('/docs/01-prior-art/') &&
         !page.endsWith('/docs/07-spike-log/') &&

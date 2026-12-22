@@ -1,0 +1,71 @@
+---
+export function getStaticPaths() {
+  const retiredLibraries = [
+    'system.collections',
+    'system.collections.arraylist',
+    'system.collections.concurrent',
+    'system.collections.generic.dictionary',
+    'system.collections.generic.list',
+    'system.collections.generic.queue',
+    'system.collections.hashtable',
+    'system.collections.objectmodel',
+    'system.componentmodel',
+    'system.convert',
+    'system.diagnostics.process',
+    'system.diagnostics.tracing',
+    'system.globalization',
+    'system.guid',
+    'system.half',
+    'system.io',
+    'system.int128',
+    'system.integermembers',
+    'system.linq',
+    'system.math',
+    'system.memory',
+    'system.net.primitives',
+    'system.net.security',
+    'system.net.sockets',
+    'system.numerics.ieeetypes',
+    'system.numerics.vectors',
+    'system.objectmodel',
+    'system.private.uri',
+    'system.random',
+    'system.runtime.numerics',
+    'system.security.cryptography',
+    'system.string',
+    'system.text.ascii',
+    'system.text.encoding',
+    'system.text.json',
+    'system.text.regularexpressions',
+    'system.text.rune',
+    'system.text.stringbuilder',
+    'system.threading',
+  ];
+
+  return [
+    { params: { slug: undefined } },
+    ...retiredLibraries.map((slug) => ({ params: { slug } })),
+  ];
+}
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const targetPath = `${base}/docs/12-corelib/`;
+const canonicalUrl = Astro.site ? new URL(targetPath, Astro.site).href : targetPath;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, follow" />
+    <link rel="canonical" href={canonicalUrl} />
+    <meta http-equiv="refresh" content={`0; url=${targetPath}`} />
+    <title>Moved to Corelib &amp; Framework IL | csharpc</title>
+  </head>
+  <body>
+    <p>
+      This page has moved to <a href={targetPath}>Corelib &amp; Framework IL</a>.
+    </p>
+  </body>
+</html>
