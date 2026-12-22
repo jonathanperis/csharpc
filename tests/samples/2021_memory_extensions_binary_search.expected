@@ -1,0 +1,25 @@
+ro: 0 2 4 -1 -3 -6
+ro empty: -1
+ro dups: 2
+ro words: 2 -2
+sp: 0 2 4 -3
+sp empty: -1
+ro IComparable: 3 -4
+sp IComparable: 3 -4
+ro struct cmp: 1 -3
+sp struct cmp: 3 -2
+ro iface cmp: 2 -6
+sp iface cmp: 4 -1
+ro empty cmp: -1
+ro null IComparable: ArgumentNullException: Value cannot be null. (Parameter 'comparable')
+empty null IComparable: ArgumentNullException: Value cannot be null. (Parameter 'comparable')
+ro generic null comparable: ArgumentNullException: Value cannot be null. (Parameter 'comparable')
+empty generic null comparable: ArgumentNullException: Value cannot be null. (Parameter 'comparable')
+ro null string: ArgumentNullException: Value cannot be null. (Parameter 'comparable')
+ro null comparer: ArgumentNullException: Value cannot be null. (Parameter 'comparer')
+empty null comparer: ArgumentNullException: Value cannot be null. (Parameter 'comparer')
+sp null comparer: ArgumentNullException: Value cannot be null. (Parameter 'comparer')
+cmp(5, 5)
+boom comparer: FormatException: boom
+cmpTo(5)
+boom comparable: FormatException: boom2
