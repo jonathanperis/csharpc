@@ -98,8 +98,19 @@ public sealed class StackTraceInfo
         _resolver = new SourceFileResolver([], baseDirectory, ParsePathMap(symbols.PathMap));
         var user = program.RemoveSyntaxTrees(program.SyntaxTrees.Where(RoslynFrontend.IsCoreLibTree));
         // The PDB needs each document's encoding (csharpc parses from strings): the same text as UTF-8.
-        foreach (var tree in user.SyntaxTrees.Where(t => t.Encoding is null).ToList())
-            user = user.ReplaceSyntaxTree(tree, tree.WithChangedText(SourceText.From(tree.GetText().ToString(), Encoding.UTF8)));
+        var trees = user.SyntaxTrees;
+        if (trees.Any(t => t.Encoding is null))
+        {
+            var updated = new SyntaxTree[trees.Length];
+            for (var i = 0; i < trees.Length; i++)
+            {
+                var tree = trees[i];
+                updated[i] = tree.Encoding is null
+                    ? tree.WithChangedText(SourceText.From(tree.GetText().ToString(), Encoding.UTF8))
+                    : tree;
+            }
+            user = user.RemoveAllSyntaxTrees().AddSyntaxTrees(updated);
+        }
         user = user.WithOptions(user.Options
             .WithOptimizationLevel(Release ? OptimizationLevel.Release : OptimizationLevel.Debug)
             .WithSourceReferenceResolver(_resolver));
@@ -1104,6 +1115,15 @@ public sealed class StackTraceInfo
         var l = m.Llvm;
         var reflectedIl = !_parameterNames ? m.ReflectedIlMethodRids() : null;
         var text = new MemoryStream();
+        var utf8Buffer = new byte[256];
+        void WriteUtf8Z(string s)
+        {
+            var max = Encoding.UTF8.GetMaxByteCount(s.Length);
+            if (utf8Buffer.Length < max) utf8Buffer = new byte[Math.Max(max, utf8Buffer.Length * 2)];
+            var written = Encoding.UTF8.GetBytes(s, utf8Buffer);
+            text.Write(utf8Buffer, 0, written);
+            text.WriteByte(0);
+        }
         var writtenNames = new string[_methods.Count];
         for (var i = 0; i < _methods.Count; i++)
         {
@@ -1111,8 +1131,7 @@ public sealed class StackTraceInfo
             if (reflectedIl is not null && _originOf.TryGetValue(i, out var origin) && reflectedIl.Contains(origin))
                 name = FormatIlFrame(Module(origin.Owner), MetadataTokens.MethodDefinitionHandle(origin.Rid), parameterNames: true).Name;
             writtenNames[i] = name;
-            text.Write(Encoding.UTF8.GetBytes(name));
-            text.WriteByte(0);
+            WriteUtf8Z(name);
         }
         // Only pack DiagnosticMethodInfo (name, declaring type, assembly) triples when the program lowers
         // csrt_trace_frame_dmi (DiagnosticMethodInfo or StackFrame); runtime/eh.c leaves the tail NULL when omitted.
@@ -1230,17 +1249,9 @@ public sealed class StackTraceInfo
                 asmCol[i] = InternAsm(dmiAsm);
             }
             WriteUleb128(text, (ulong)ntPool.Count);
-            foreach (var s in ntPool)
-            {
-                text.Write(Encoding.UTF8.GetBytes(s));
-                text.WriteByte(0);
-            }
+            foreach (var s in ntPool) WriteUtf8Z(s);
             WriteUleb128(text, (ulong)asmPool.Count);
-            foreach (var s in asmPool)
-            {
-                text.Write(Encoding.UTF8.GetBytes(s));
-                text.WriteByte(0);
-            }
+            foreach (var s in asmPool) WriteUtf8Z(s);
             for (var i = 0; i < count; i++) WriteUleb128(text, nameCol[i]);
             for (var i = 0; i < count; i++) WriteUleb128(text, typeCol[i]);
             long prevAsm = 0;

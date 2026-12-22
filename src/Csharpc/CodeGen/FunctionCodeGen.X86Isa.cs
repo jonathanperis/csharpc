@@ -144,10 +144,11 @@ public sealed partial class FunctionCodeGen
     private static int? ConstantImmediate(LLVMValueRef value) =>
         Native.LLVMIsAConstantInt(value).Handle != IntPtr.Zero ? (int)(Native.LLVMConstIntGetZExtValue(value) & 0xFF) : null;
 
-    private LLVMValueRef ShuffleConst(LLVMValueRef a, LLVMValueRef b, IEnumerable<int> mask)
+    private LLVMValueRef ShuffleConst(LLVMValueRef a, LLVMValueRef b, ReadOnlySpan<int> mask)
     {
-        var lanes = mask.ToArray();
-        return _b.ShuffleVector(a, b, Native.LLVMConstVector([.. lanes.Select(i => L.ConstInt(L.I32, i))], (uint)lanes.Length));
+        var values = new LLVMValueRef[mask.Length];
+        for (var i = 0; i < mask.Length; i++) values[i] = L.ConstInt(L.I32, mask[i]);
+        return _b.ShuffleVector(a, b, Native.LLVMConstVector(values, (uint)mask.Length));
     }
 
     private LLVMValueRef? EmitX86Isa(IMethodSymbol target, LLVMValueRef[] a, IOperation at)
@@ -405,18 +406,22 @@ public sealed partial class FunctionCodeGen
                 var left = name.StartsWith("ShiftLeft", StringComparison.Ordinal);
                 var zero = LlvmContext.Null(v16i8);
                 var source = AsVec(0, v16i8);
-                return Raw(ShuffleConst(source, zero, Enumerable.Range(0, 16).Select(i =>
+                Span<int> mask = stackalloc int[16];
+                for (var i = 0; i < 16; i++)
                 {
                     var from = left ? i - bytes : i + bytes;
-                    return from is >= 0 and < 16 ? from : 16;
-                })));
+                    mask[i] = from is >= 0 and < 16 ? from : 16;
+                }
+                return Raw(ShuffleConst(source, zero, mask));
             }
 
             // --- shuffles, unpacks, packs, blends ---
             case "UnpackLow" or "UnpackHigh":
             {
                 var start = name == "UnpackLow" ? 0 : el.Count / 2;
-                return Raw(ShuffleConst(Typed(0, el), Typed(1, el), Enumerable.Range(0, el.Count).Select(i => (i % 2 == 0 ? 0 : el.Count) + start + i / 2)));
+                Span<int> mask = stackalloc int[el.Count];
+                for (var i = 0; i < el.Count; i++) mask[i] = (i % 2 == 0 ? 0 : el.Count) + start + i / 2;
+                return Raw(ShuffleConst(Typed(0, el), Typed(1, el), mask));
             }
             case "Shuffle" when a.Length == 2 && a[1].Type == RawVector && el.Bits == 8: // pshufb: a control byte with its high bit set gives zero
                 return Intrinsic("llvm.x86.ssse3.pshuf.b.128", v16i8, AsVec(0, v16i8), AsVec(1, v16i8));
@@ -433,9 +438,13 @@ public sealed partial class FunctionCodeGen
                 return Raw(PermuteByControl(Typed(0, el), Typed(1, el), a[2], 2, i => (i, i, 1)));
             case "AlignRight" when Immediate(2) is { } count: // palignr: (left:right) >> count bytes, zero past 31
             {
-                var both = ShuffleConst(AsVec(1, v16i8), AsVec(0, v16i8), Enumerable.Range(0, 32));
+                Span<int> bothMask = stackalloc int[32];
+                for (var i = 0; i < 32; i++) bothMask[i] = i;
+                var both = ShuffleConst(AsVec(1, v16i8), AsVec(0, v16i8), bothMask);
                 var zero = LlvmContext.Null(VecType(L.I8, 32));
-                return Raw(ShuffleConst(both, zero, Enumerable.Range(0, 16).Select(i => i + count < 32 ? i + count : 32)));
+                Span<int> shiftMask = stackalloc int[16];
+                for (var i = 0; i < 16; i++) shiftMask[i] = i + count < 32 ? i + count : 32;
+                return Raw(ShuffleConst(both, zero, shiftMask));
             }
             case "PackSignedSaturate":
                 return el.Bits == 16 ? Intrinsic("llvm.x86.sse2.packsswb.128", v16i8, Typed(0, el), Typed(1, el))
@@ -455,7 +464,11 @@ public sealed partial class FunctionCodeGen
                 return Raw(_b.Select(pick, AsVec(1, v16i8), AsVec(0, v16i8)));
             }
             case "Blend" when Immediate(2) is { } control && el.Bits >= 16: // pblendw / blendps / blendpd: bit i takes lane i from the right
-                return Raw(ShuffleConst(Typed(0, el), Typed(1, el), Enumerable.Range(0, el.Count).Select(i => (control >> i & 1) != 0 ? el.Count + i : i)));
+            {
+                Span<int> mask = stackalloc int[el.Count];
+                for (var i = 0; i < el.Count; i++) mask[i] = (control >> i & 1) != 0 ? el.Count + i : i;
+                return Raw(ShuffleConst(Typed(0, el), Typed(1, el), mask));
+            }
             case "MoveScalar" when a.Length == 1: // movq: the low 64 bits, the upper zeroed
                 return Raw(_b.InsertElement(LlvmContext.Null(v2i64), _b.ExtractElement(AsVec(0, v2i64), L.ConstInt(L.I32, 0)), L.ConstInt(L.I32, 0)));
             case "MoveScalar" when a.Length == 2 && el.IsFloat: // movss / movsd: lane 0 of the value, the rest of upper
@@ -503,7 +516,12 @@ public sealed partial class FunctionCodeGen
                 var source = first is null ? null : (LLVMValueRef?)Typed(0, el);
                 var count = 128 / wide.Bits;
                 LLVMValueRef narrow;
-                if (source is { } s) narrow = ShuffleConst(s, Native.LLVMGetPoison(vector), Enumerable.Range(0, count));
+                if (source is { } s)
+                {
+                    Span<int> mask = stackalloc int[count];
+                    for (var i = 0; i < count; i++) mask[i] = i;
+                    narrow = ShuffleConst(s, Native.LLVMGetPoison(vector), mask);
+                }
                 else
                 {
                     var load = _b.Load(VecType(el.Llvm, count), a[0]);
@@ -538,8 +556,14 @@ public sealed partial class FunctionCodeGen
         var signed = tuple.TypeArguments[0].SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_IntPtr;
         var integer = a[0].Type;
         var asmType = L.FunctionType(L.Struct(integer, integer), integer, integer, integer);
-        var text = System.Text.Encoding.UTF8.GetBytes((signed ? "idiv" : "div") + (width == 64 ? "q" : "l") + " $4");
-        var constraints = System.Text.Encoding.UTF8.GetBytes("={ax},={dx},0,1,r,~{dirflag},~{fpsr},~{flags}");
+        ReadOnlySpan<byte> text = (signed, width == 64) switch
+        {
+            (true, true) => "idivq $4"u8,
+            (true, false) => "idivl $4"u8,
+            (false, true) => "divq $4"u8,
+            (false, false) => "divl $4"u8,
+        };
+        ReadOnlySpan<byte> constraints = "={ax},={dx},0,1,r,~{dirflag},~{fpsr},~{flags}"u8;
         LLVMValueRef asm;
         unsafe
         {
@@ -572,13 +596,14 @@ public sealed partial class FunctionCodeGen
         LLVMValueRef SourceOf(int i) => i < half || left.Handle == right.Handle ? left : right;
         if (ConstantImmediate(control) is { } c)
         {
-            var mask = Enumerable.Range(0, count).Select(i =>
+            Span<int> mask = stackalloc int[count];
+            for (var i = 0; i < count; i++)
             {
                 var (_, shift, bits) = field(i);
-                if (shift < 0) return i;
+                if (shift < 0) { mask[i] = i; continue; }
                 var index = baseLane + (c >> shift & bits);
-                return SourceOf(i).Handle == left.Handle ? index : count + index;
-            });
+                mask[i] = SourceOf(i).Handle == left.Handle ? index : count + index;
+            }
             return ShuffleConst(left, right, mask);
         }
         var byteControl = _b.Cast(LLVMOpcode.ZExt, control, L.I32);

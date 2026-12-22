@@ -30,17 +30,26 @@ public sealed partial class FunctionCodeGen
     private ArmVector ArmHalf(ArmVector v, bool upper)
     {
         var count = v.E.Count / 2;
-        return new(Raw(ShuffleConst(ArmView(v), Native.LLVMGetPoison(VectorOf(v.E)), Enumerable.Range(upper ? count : 0, count))), v.E with { Width = 64 });
+        var start = upper ? count : 0;
+        Span<int> mask = stackalloc int[count];
+        for (var i = 0; i < count; i++) mask[i] = start + i;
+        return new(Raw(ShuffleConst(ArmView(v), Native.LLVMGetPoison(VectorOf(v.E)), mask)), v.E with { Width = 64 });
     }
 
-    private LLVMValueRef ArmConcat(LLVMValueRef rawLower, LLVMValueRef rawUpper) => ShuffleConst(rawLower, rawUpper, Enumerable.Range(0, 16));
+    private LLVMValueRef ArmConcat(LLVMValueRef rawLower, LLVMValueRef rawUpper) =>
+        ShuffleConst(rawLower, rawUpper, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
     /// <summary>A 64-bit vector in the lower half of a 128-bit one, the upper half zero.</summary>
     private LLVMValueRef ArmToVector128(LLVMValueRef raw) => ArmConcat(raw, LlvmContext.Null(RawVector64));
 
     /// <summary>Every lane of <paramref name="shape"/> the given lane of <paramref name="table"/>.</summary>
-    private ArmVector ArmSplatLane(ArmVector table, int lane, SimdElement shape) =>
-        new(Raw(ShuffleConst(ArmView(table), Native.LLVMGetPoison(VectorOf(table.E)), Enumerable.Repeat(lane, shape.Width / table.E.Bits))), table.E with { Width = shape.Width });
+    private ArmVector ArmSplatLane(ArmVector table, int lane, SimdElement shape)
+    {
+        var count = shape.Width / table.E.Bits;
+        Span<int> mask = stackalloc int[count];
+        mask.Fill(lane);
+        return new(Raw(ShuffleConst(ArmView(table), Native.LLVMGetPoison(VectorOf(table.E)), mask)), table.E with { Width = shape.Width });
+    }
 
     /// <summary>Lane 0 of a vector, the other lanes zero, in the (64-bit) shape of <paramref name="result"/>.</summary>
     private LLVMValueRef ArmLaneZero(LLVMValueRef raw, SimdElement lanes, SimdElement result) =>
@@ -255,7 +264,12 @@ public sealed partial class FunctionCodeGen
             case "ExtractVector128" or "ExtractVector64" when a.Length == 3: // EXT
             {
                 var (x, y) = (Vectors(0)[0], Vectors(1)[0]);
-                return ArmImmediate(a[2], 0, x.E.Count - 1, from => Raw(ShuffleConst(ArmView(x), ArmView(y), Enumerable.Range(from, x.E.Count))));
+                return ArmImmediate(a[2], 0, x.E.Count - 1, from =>
+                {
+                    Span<int> mask = stackalloc int[x.E.Count];
+                    for (var i = 0; i < x.E.Count; i++) mask[i] = from + i;
+                    return Raw(ShuffleConst(ArmView(x), ArmView(y), mask));
+                });
             }
             case "VectorTableLookup" or "VectorTableLookupExtension": // TBL / TBX: an index outside the table gives zero / keeps the default's lane
             {
@@ -490,7 +504,9 @@ public sealed partial class FunctionCodeGen
             {
                 var part = ArmInts(e, operation == "ReverseElement8" ? 8 : operation == "ReverseElement16" ? 16 : 32);
                 var per = e.Bits / part.Bits;
-                return Raw(ShuffleConst(View(v[0].Raw, part), Native.LLVMGetPoison(VectorOf(part)), Enumerable.Range(0, part.Count).Select(i => i / per * per + (per - 1 - i % per))));
+                Span<int> mask = stackalloc int[part.Count];
+                for (var i = 0; i < part.Count; i++) mask[i] = i / per * per + (per - 1 - i % per);
+                return Raw(ShuffleConst(View(v[0].Raw, part), Native.LLVMGetPoison(VectorOf(part)), mask));
             }
             case "Sqrt": return Raw(Generic("sqrt", e, X(0)));
             case "Ceiling" or "RoundToPositiveInfinity": return Raw(Generic("ceil", e, X(0)));
@@ -665,23 +681,43 @@ public sealed partial class FunctionCodeGen
 
             // --- permutations ---
             case "ZipLow" or "ZipHigh":
-                return Raw(ShuffleConst(X(0), X(1), Enumerable.Range(0, e.Count).Select(i => (i % 2 == 0 ? 0 : e.Count) + (operation == "ZipLow" ? 0 : e.Count / 2) + i / 2)));
+            {
+                var half = operation == "ZipLow" ? 0 : e.Count / 2;
+                Span<int> mask = stackalloc int[e.Count];
+                for (var i = 0; i < e.Count; i++) mask[i] = (i % 2 == 0 ? 0 : e.Count) + half + i / 2;
+                return Raw(ShuffleConst(X(0), X(1), mask));
+            }
             case "UnzipEven" or "UnzipOdd":
-                return Raw(ShuffleConst(X(0), X(1), Enumerable.Range(0, e.Count).Select(i => 2 * i + (operation == "UnzipOdd" ? 1 : 0))));
+            {
+                var odd = operation == "UnzipOdd" ? 1 : 0;
+                Span<int> mask = stackalloc int[e.Count];
+                for (var i = 0; i < e.Count; i++) mask[i] = 2 * i + odd;
+                return Raw(ShuffleConst(X(0), X(1), mask));
+            }
             case "TransposeEven" or "TransposeOdd":
-                return Raw(ShuffleConst(X(0), X(1), Enumerable.Range(0, e.Count).Select(i => (i % 2 == 0 ? i : e.Count + i - 1) + (operation == "TransposeOdd" ? 1 : 0))));
+            {
+                var odd = operation == "TransposeOdd" ? 1 : 0;
+                Span<int> mask = stackalloc int[e.Count];
+                for (var i = 0; i < e.Count; i++) mask[i] = (i % 2 == 0 ? i : e.Count + i - 1) + odd;
+                return Raw(ShuffleConst(X(0), X(1), mask));
+            }
         }
         return null;
     }
 
     private static LLVMValueRef InlineAssembly(LLVMTypeRef type, string text, string constraints)
     {
-        var (t, c) = (System.Text.Encoding.UTF8.GetBytes(text), System.Text.Encoding.UTF8.GetBytes(constraints));
+        var maxText = System.Text.Encoding.UTF8.GetMaxByteCount(text.Length);
+        var maxConstraints = System.Text.Encoding.UTF8.GetMaxByteCount(constraints.Length);
+        Span<byte> tBuf = maxText <= 128 ? stackalloc byte[maxText] : new byte[maxText];
+        Span<byte> cBuf = maxConstraints <= 128 ? stackalloc byte[maxConstraints] : new byte[maxConstraints];
+        var tLen = System.Text.Encoding.UTF8.GetBytes(text, tBuf);
+        var cLen = System.Text.Encoding.UTF8.GetBytes(constraints, cBuf);
         unsafe
         {
-            fixed (byte* tp = t)
-            fixed (byte* cp = c)
-                return Native.LLVMGetInlineAsm(type, tp, (nuint)t.Length, cp, (nuint)c.Length, 0, 0, 0, 0);
+            fixed (byte* tp = tBuf)
+            fixed (byte* cp = cBuf)
+                return Native.LLVMGetInlineAsm(type, tp, (nuint)tLen, cp, (nuint)cLen, 0, 0, 0, 0);
         }
     }
 }

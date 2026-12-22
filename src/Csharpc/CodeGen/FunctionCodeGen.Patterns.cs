@@ -190,7 +190,9 @@ public sealed partial class FunctionCodeGen
         }
 
         var patterns = pattern.Patterns;
-        var slice = patterns.ToList().FindIndex(p => p is ISlicePatternOperation);
+        var slice = -1;
+        for (var i = 0; i < patterns.Length; i++)
+            if (patterns[i] is ISlicePatternOperation) { slice = i; break; }
         var fixedCount = patterns.Length - (slice >= 0 ? 1 : 0);
         var slicePattern = slice >= 0 ? ((ISlicePatternOperation)patterns[slice]).Pattern : null;
         if (slicePattern is IDiscardPatternOperation) slicePattern = null;

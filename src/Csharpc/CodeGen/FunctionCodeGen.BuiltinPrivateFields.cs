@@ -95,7 +95,8 @@ public sealed partial class FunctionCodeGen
         var instance = stack.Pop();
         if (op == System.Reflection.Metadata.ILOpCode.Ldfld && instance.Kind == IlKind.Value)
         {
-            var half = ShuffleConst(instance.Value, Native.LLVMGetPoison(RawVector), Enumerable.Range(isUpper ? 8 : 0, 8));
+            ReadOnlySpan<int> mask = isUpper ? [8, 9, 10, 11, 12, 13, 14, 15] : [0, 1, 2, 3, 4, 5, 6, 7];
+            var half = ShuffleConst(instance.Value, Native.LLVMGetPoison(RawVector), mask);
             stack.Push(IlPush(half, halfType));
             return true;
         }
