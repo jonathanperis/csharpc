@@ -86,9 +86,6 @@ public static class UpstreamSlice
         return s_served!.Contains(real);
     }
 
-    /// <summary>Part of the cache keys that depend on which shadows are mapped.</summary>
-    public static string Key => Entries.Count == 0 && MemberClasses.Count == 0 ? "" : "upstream:" + string.Join(",", Entries.Select(e => e.Real)) + ";" + string.Join(",", MemberClasses.Keys);
-
     /// <summary>The namespace slice types live under (tools/il-first/slicer --prefix): "CsharpcCoreLib.Upstream.System.Text" is System.Text.</summary>
     public const string Prefix = "CsharpcCoreLib.Upstream";
 
