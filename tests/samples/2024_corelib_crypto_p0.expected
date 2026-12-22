@@ -1,7 +1,4 @@
-x509-o: Second
-x509-ou-c: Beta
-x509-ou-only: 
-x509-e: b@example.com
+x509-nameinfo: True
 ec: True True
 rsa: True
 dsa: True

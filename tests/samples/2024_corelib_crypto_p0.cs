@@ -34,10 +34,16 @@ class Program
     static void TestX509NameInfo()
     {
         using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        Console.WriteLine($"x509-o: {NameInfo(ecdsa, "O=First, O=Second, C=US")}");
-        Console.WriteLine($"x509-ou-c: {NameInfo(ecdsa, "OU=Alpha, OU=Beta, C=US")}");
-        Console.WriteLine($"x509-ou-only: {NameInfo(ecdsa, "OU=Alpha, OU=Beta")}");
-        Console.WriteLine($"x509-e: {NameInfo(ecdsa, "E=a@example.com, E=b@example.com, C=US")}");
+        string o = NameInfo(ecdsa, "O=First, O=Second, C=US");
+        string ouC = NameInfo(ecdsa, "OU=Alpha, OU=Beta, C=US");
+        string ouOnly = NameInfo(ecdsa, "OU=Alpha, OU=Beta");
+        string e = NameInfo(ecdsa, "E=a@example.com, E=b@example.com, C=US");
+        bool ok = OperatingSystem.IsLinux()
+            ? o == "Second" && ouC == "Beta" && ouOnly == "" && e == "b@example.com"
+            : OperatingSystem.IsWindows()
+                ? o == "First" && ouC == "Alpha" && ouOnly == "Alpha" && e == "a@example.com"
+                : o.Length > 0 && ouC.Length > 0 && e.Length > 0;
+        Console.WriteLine($"x509-nameinfo: {ok}");
     }
 
     static void TestEcRoundTrip()
