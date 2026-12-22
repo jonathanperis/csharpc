@@ -94,6 +94,8 @@ public sealed partial class FunctionCodeGen
     private LLVMTypeRef IntVectorOf(SimdElement e) => Native.LLVMVectorType(e.Bits switch { 8 => L.I8, 16 => L.I16, 32 => L.I32, _ => L.I64 }, (uint)e.Count);
     private LLVMTypeRef RawVector => Native.LLVMVectorType(L.I8, 16);
     private LLVMTypeRef RawVector64 => Native.LLVMVectorType(L.I8, 8);
+    private LLVMTypeRef RawVector256 => Native.LLVMVectorType(L.I8, 32);
+    private LLVMTypeRef RawVector512 => Native.LLVMVectorType(L.I8, 64);
     private LLVMTypeRef RawOf(SimdElement e) => e.Width == 64 ? RawVector64 : RawVector;
 
     private LLVMValueRef View(LLVMValueRef raw, SimdElement e) => _b.Cast(LLVMOpcode.BitCast, raw, VectorOf(e));
@@ -266,6 +268,8 @@ public sealed partial class FunctionCodeGen
         var owner = target.ContainingType;
         if (IsVector64Class(owner) && target.IsStatic && !Vector64Accelerated)
             return TryVector64(target, inv.Arguments.OrderBy(a => a.Parameter!.Ordinal).Select(a => EmitArgument(a, target)).ToArray(), inv);
+        if (WideVectorBits(owner) is { } wideBits && target.IsStatic)
+            return TryWideVector(target, inv.Arguments.OrderBy(a => a.Parameter!.Ordinal).Select(a => EmitArgument(a, target)).ToArray(), inv, wideBits);
         // A C# generic method instantiated with a Vector128 (`a.Equals(b)` with T : IEquatable<T>) names no constrained type: the receiver's is it.
         var constrained = SimdVectorOf(owner, inv.ConstrainedToType ?? (owner.TypeKind == TypeKind.Interface && inv.Instance is { } receiver ? TypeOf(receiver) : null));
         if (!IsSimdClass(owner) && constrained is null) return null;
@@ -585,6 +589,80 @@ public sealed partial class FunctionCodeGen
     }
 
     private static bool IsVector64Class(ITypeSymbol? type) => type is INamedTypeSymbol { Name: "Vector64", Arity: 0 } n && InIntrinsicsNamespace(n);
+    private static int? WideVectorBits(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Arity: 0 } n && InIntrinsicsNamespace(n)
+            ? n.Name switch { "Vector256" => 256, "Vector512" => 512, _ => null }
+            : null;
+    private static bool IsWideVectorStruct(ITypeSymbol? type, int widthBits) =>
+        type is INamedTypeSymbol { Arity: 1 } n && InIntrinsicsNamespace(n)
+        && n.Name == (widthBits == 256 ? "Vector256" : "Vector512");
+
+    /// <summary>
+    /// Vector256/Vector512.Create (splat and full lane-list overloads), matching TypeMapper's storage layout
+    /// (&lt;32/64 x i8&gt; on x86-64, [2/4 x &lt;16 x i8&gt;] elsewhere). Constant arguments fold to LLVM vector
+    /// constants instead of scalar lane-by-lane stores.
+    /// </summary>
+    private LLVMValueRef TryWideVector(IMethodSymbol target, LLVMValueRef[] a, IOperation at, int widthBits)
+    {
+        var vecName = widthBits == 256 ? "Vector256" : "Vector512";
+        var rawWide = widthBits == 256 ? RawVector256 : RawVector512;
+        var numChunks = widthBits / 128;
+        ITypeSymbol? elementType = target.IsGenericMethod ? target.TypeArguments[0]
+            : target.ReturnType is INamedTypeSymbol retVec && IsWideVectorStruct(retVec, widthBits) ? retVec.TypeArguments[0]
+            : target.Parameters.Select(p => p.Type).OfType<INamedTypeSymbol>().FirstOrDefault(t => IsWideVectorStruct(t, widthBits))?.TypeArguments[0];
+        if (elementType is null) throw CompileError.Unsupported($"'{target}'", at);
+        var e = ElementOf(elementType, at) with { Width = widthBits };
+
+        LLVMValueRef FromConstantLanes(LLVMValueRef[] lanes)
+        {
+            if (T.Target.IsX86_64)
+                return Native.LLVMConstBitCast(Native.LLVMConstVector(lanes, (uint)lanes.Length), rawWide);
+            var chunkCount = e.Count / numChunks;
+            var chunks = new LLVMValueRef[numChunks];
+            for (var k = 0; k < numChunks; k++)
+                chunks[k] = Native.LLVMConstBitCast(Native.LLVMConstVector(lanes[(k * chunkCount)..((k + 1) * chunkCount)], (uint)chunkCount), RawVector);
+            return Native.LLVMConstArray2(RawVector, chunks, (ulong)numChunks);
+        }
+
+        switch (target.Name)
+        {
+            case "Create" when a.Length == 1 && a[0].Type == e.Llvm:
+            {
+                if (Native.LLVMIsConstant(a[0]) != 0)
+                    return FromConstantLanes([.. Enumerable.Repeat(a[0], e.Count)]);
+                if (T.Target.IsX86_64)
+                    return _b.Cast(LLVMOpcode.BitCast, Splat(a[0], e), rawWide);
+                var chunk = _b.Cast(LLVMOpcode.BitCast, Splat(a[0], e with { Width = 128 }), RawVector);
+                var result = Native.LLVMGetPoison(LlvmContext.Array(RawVector, (uint)numChunks));
+                for (var k = 0; k < numChunks; k++) result = _b.InsertValue(result, chunk, (uint)k);
+                return result;
+            }
+            case "Create" when a.Length == e.Count && a.All(v => v.Type == e.Llvm):
+            {
+                if (a.All(v => Native.LLVMIsConstant(v) != 0))
+                    return FromConstantLanes(a);
+                if (T.Target.IsX86_64)
+                {
+                    var lanes = Native.LLVMGetPoison(VectorOf(e));
+                    for (var i = 0; i < e.Count; i++) lanes = _b.InsertElement(lanes, a[i], L.ConstInt(L.I32, i));
+                    return _b.Cast(LLVMOpcode.BitCast, lanes, rawWide);
+                }
+                var chunkCount = e.Count / numChunks;
+                var chunkType = Native.LLVMVectorType(e.Llvm, (uint)chunkCount);
+                var result = Native.LLVMGetPoison(LlvmContext.Array(RawVector, (uint)numChunks));
+                for (var k = 0; k < numChunks; k++)
+                {
+                    var lanes = Native.LLVMGetPoison(chunkType);
+                    for (var i = 0; i < chunkCount; i++) lanes = _b.InsertElement(lanes, a[k * chunkCount + i], L.ConstInt(L.I32, i));
+                    result = _b.InsertValue(result, _b.Cast(LLVMOpcode.BitCast, lanes, RawVector), (uint)k);
+                }
+                return result;
+            }
+            default:
+                if (HostedBuiltinMember(target, null) is { } hosted) return DirectCall(hosted, a);
+                throw CompileError.Unsupported($"'{target}' ({vecName} is lowered for splat and full lane-list Create overloads only; {vecName}.IsHardwareAccelerated is false)", at);
+        }
+    }
 
     /// <summary>
     /// The Vector64 statics the framework's 128-bit paths use where an ISA class would (Ascii's widening loader without Sse2:

@@ -639,7 +639,7 @@ public sealed partial class FunctionCodeGen
     /// parameter and for reference types other than string: DBNull has a TypeCode of its own and is a corelib shadow here, so its symbol does not
     /// say System.DBNull.
     /// </summary>
-    private static TypeCode? IlKnownTypeCode(ITypeSymbol type)
+    internal static TypeCode? IlKnownTypeCode(ITypeSymbol type)
     {
         if (type is ITypeParameterSymbol) return null;
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying }) type = underlying;
