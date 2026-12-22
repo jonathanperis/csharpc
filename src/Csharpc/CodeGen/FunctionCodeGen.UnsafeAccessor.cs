@@ -27,6 +27,11 @@ public sealed partial class FunctionCodeGen
             { Name: "UnsafeAccessorAttribute", ContainingNamespace: { Name: "CompilerServices", ContainingNamespace.Name: "Runtime" } });
     }
 
+    private bool MatchesAccessorSignature(IMethodSymbol candidate, IParameterSymbol[] parameters, int arity, ITypeSymbol? expectedReturn) =>
+        candidate.Arity == arity && candidate.Parameters.Length == parameters.Length
+        && candidate.Parameters.Zip(parameters).All(x => x.First.RefKind == x.Second.RefKind && SymbolEqualityComparer.Default.Equals(S(x.First.Type), S(x.Second.Type)))
+        && (expectedReturn is null || SymbolEqualityComparer.Default.Equals(S(candidate.ReturnType), expectedReturn));
+
     private LLVMValueRef EmitUnsafeAccessor(IMethodSymbol target, AttributeData attribute, IInvocationOperation inv)
     {
         // UnsafeAccessorKind: Constructor = 0, Method = 1, StaticMethod = 2, Field = 3, StaticField = 4.
@@ -54,9 +59,7 @@ public sealed partial class FunctionCodeGen
             var typeArguments = target.TypeArguments.Select(a => S(a)).ToArray();
             var method = namedOwner.GetMembers(name).OfType<IMethodSymbol>()
                 .Where(m => m.Arity == typeArguments.Length).Select(m => typeArguments.Length > 0 ? m.Construct(typeArguments) : m)
-                .FirstOrDefault(m => m.IsStatic && m.Parameters.Length == parameters.Length
-                    && m.Parameters.Zip(parameters).All(x => x.First.RefKind == x.Second.RefKind && SymbolEqualityComparer.Default.Equals(S(x.First.Type), S(x.Second.Type)))
-                    && SymbolEqualityComparer.Default.Equals(S(m.ReturnType), namedReturn ?? S(target.ReturnType)))
+                .FirstOrDefault(m => m.IsStatic && MatchesAccessorSignature(m, parameters, arity: typeArguments.Length, namedReturn ?? S(target.ReturnType)))
                 ?? throw CompileError.Unsupported($"[UnsafeAccessor] static method '{name}' not found on '{namedOwner}'", inv);
             return DirectCall(method, [.. args.Skip(1).Select(a => EmitArgument(a, target))]);
         }
@@ -70,9 +73,7 @@ public sealed partial class FunctionCodeGen
         {
             var instanceParameters = target.Parameters.Skip(1).ToArray();
             var expectedReturn = namedReturn ?? S(target.ReturnType);
-            var instanceMethod = FindMember<IMethodSymbol>(instanceOwner, name, m => !m.IsStatic && m.Arity == 0 && m.Parameters.Length == instanceParameters.Length
-                    && m.Parameters.Zip(instanceParameters).All(x => x.First.RefKind == x.Second.RefKind && SymbolEqualityComparer.Default.Equals(S(x.First.Type), S(x.Second.Type)))
-                    && SymbolEqualityComparer.Default.Equals(S(m.ReturnType), expectedReturn))
+            var instanceMethod = FindMember<IMethodSymbol>(instanceOwner, name, m => !m.IsStatic && MatchesAccessorSignature(m, instanceParameters, arity: 0, expectedReturn))
                 ?? throw CompileError.Unsupported($"[UnsafeAccessor] method '{name}' not found on '{instanceOwner}'", inv);
             var instanceValues = args.Select(a => EmitArgument(a, target)).ToArray();
             NullCheck(instanceValues[0]);
@@ -93,9 +94,7 @@ public sealed partial class FunctionCodeGen
                 return StaticFieldAddress(staticField);
             }
             var staticParameters = target.Parameters.Skip(1).ToArray();
-            bool Matches(IMethodSymbol m) => m.IsStatic && m.Arity == 0 && m.Parameters.Length == staticParameters.Length
-                && m.Parameters.Zip(staticParameters).All(x => x.First.RefKind == x.Second.RefKind && SymbolEqualityComparer.Default.Equals(S(x.First.Type), S(x.Second.Type)))
-                && SymbolEqualityComparer.Default.Equals(S(m.ReturnType), S(target.ReturnType));
+            bool Matches(IMethodSymbol m) => m.IsStatic && MatchesAccessorSignature(m, staticParameters, arity: 0, S(target.ReturnType));
             // A CoreLib-internal static the corelib supplies in a [ShadowMembers] class (SerializationInfo.ThrowIfDeserializationInProgress,
             // which libraries' SerializationGuard reaches through an accessor: System.Diagnostics.Process's Start, #102).
             if ((FindMember<IMethodSymbol>(staticOwner, name, Matches)
@@ -123,9 +122,8 @@ public sealed partial class FunctionCodeGen
             case 1: // instance method (non-virtual call, like the runtime's accessor)
             {
                 var owner = S(target.Parameters[0].Type);
-                var parameterTypes = target.Parameters.Skip(1).Select(p => S(p.Type)).ToArray();
-                var method = FindMember<IMethodSymbol>(owner, name, m => !m.IsStatic && m.Parameters.Length == parameterTypes.Length
-                        && m.Parameters.Select(p => S(p.Type)).SequenceEqual(parameterTypes, SymbolEqualityComparer.Default))
+                var instanceParameters = target.Parameters.Skip(1).ToArray();
+                var method = FindMember<IMethodSymbol>(owner, name, m => !m.IsStatic && MatchesAccessorSignature(m, instanceParameters, arity: 0, S(target.ReturnType)))
                     ?? throw CompileError.Unsupported($"[UnsafeAccessor] method '{name}' not found on '{owner}'", inv);
                 if (!_m.IsUserMethod(method)) throw CompileError.Unsupported($"[UnsafeAccessor] to library method '{method}'", inv);
                 var values = args.Select(a => EmitArgument(a, target)).ToArray();
@@ -136,12 +134,12 @@ public sealed partial class FunctionCodeGen
             {
                 if (S(target.ReturnType) is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } owner)
                     throw CompileError.Unsupported($"[UnsafeAccessor] constructor of '{target.ReturnType}'", inv);
-                var parameterTypes = target.Parameters.Select(p => S(p.Type)).ToArray();
+                var ctorParameters = target.Parameters.ToArray();
                 // DateTime's private DateTime(ulong dateData) (CoreLib's own, absent from the reference assemblies): csharpc's DateTime
                 // is that `_dateData` (corelib/DateTimeOps.cs), so the value is the argument itself (#99).
-                if (BclValueTypes.IsDateTime(owner) && parameterTypes is [{ SpecialType: SpecialType.System_UInt64 }])
+                if (BclValueTypes.IsDateTime(owner) && ctorParameters.Length == 1 && S(ctorParameters[0].Type).SpecialType == SpecialType.System_UInt64)
                     return EmitArgument(args[0], target);
-                var ctor = owner.InstanceConstructors.FirstOrDefault(c => c.Parameters.Select(p => S(p.Type)).SequenceEqual(parameterTypes, SymbolEqualityComparer.Default))
+                var ctor = owner.InstanceConstructors.FirstOrDefault(c => MatchesAccessorSignature(c, ctorParameters, arity: 0, expectedReturn: null))
                     ?? throw CompileError.Unsupported($"[UnsafeAccessor] constructor of '{owner}' not found", inv);
                 // A library type (DateTime, a corelib shadow, a type with intrinsic constructors): created as `new T(...)` would be, so its
                 // own representation applies (#99); a constructor csharpc has no implementation for stays that explicit diagnostic.

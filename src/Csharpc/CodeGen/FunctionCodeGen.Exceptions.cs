@@ -442,7 +442,7 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef EmitLibraryExceptionCreation(IObjectCreationOperation creation)
     {
-        var layout = _m.GetLayout((INamedTypeSymbol)creation.Type!);
+        var layout = _m.GetLayout((INamedTypeSymbol)S(creation.Type!));
         var exception = Allocate(layout.MethodTable, L.ConstInt(L.I64, (long)layout.InstanceSize));
         EmitExceptionConstructor(creation.Constructor!, exception, creation.Arguments);
         return exception;

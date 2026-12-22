@@ -101,10 +101,11 @@ public sealed partial class FunctionCodeGen
     /// <summary>`s[^1]`, `s[1..^1]` on spans and strings (Roslyn's "implicit Index/Range indexer").</summary>
     private LLVMValueRef EmitImplicitIndexer(IImplicitIndexerReferenceOperation op)
     {
-        var instanceType = op.Instance.Type;
-        if (TypeMapper.IsSpan(instanceType) && IsIndexType(op.Argument.Type))
-            return LoadValue(ImplicitIndexerAddress(op), op.Type!);
-        if (TypeMapper.IsSpan(instanceType) && IsRangeType(op.Argument.Type))
+        var instanceType = TypeOf(op.Instance);
+        var argType = TypeOf(op.Argument);
+        if (TypeMapper.IsSpan(instanceType) && IsIndexType(argType))
+            return LoadValue(ImplicitIndexerAddress(op), TypeOf(op)!);
+        if (TypeMapper.IsSpan(instanceType) && IsRangeType(argType))
         {
             var span = EmitValue(op.Instance);
             var (start, count) = ResolveRange(EmitValue(op.Argument), SpanLength(span));
@@ -115,7 +116,7 @@ public sealed partial class FunctionCodeGen
         {
             var str = EmitValue(op.Instance);
             var length = StringLength(str);
-            if (IsIndexType(op.Argument.Type))
+            if (IsIndexType(argType))
                 return StringCharAt(str, ResolveIndex(EmitValue(op.Argument), length));
             // Roslyn lowers s[a..b] to s.Substring(a, b - a): Substring's own checks and messages apply.
             var (start, count) = UncheckedRange(EmitValue(op.Argument), length);
@@ -133,14 +134,14 @@ public sealed partial class FunctionCodeGen
             var length = CallImplicitMember(lengthGetter, owner, self);
             switch (op.IndexerSymbol)
             {
-                case IPropertySymbol indexer when IsIndexType(op.Argument.Type):
+                case IPropertySymbol indexer when IsIndexType(argType):
                 {
                     var getter = GetterOf(S(indexer)) ?? throw CompileError.Unsupported($"reading set-only indexer on '{owner}'", op);
                     var element = CallImplicitMember(getter, owner, self, ResolveIndex(argument, length));
                     // `ref T this[int]` (ValueListBuilder, user buffers) returns the element's address.
                     return indexer.RefKind != RefKind.None ? LoadValue(element, TypeOf(op)!) : element;
                 }
-                case IMethodSymbol slice when IsRangeType(op.Argument.Type):
+                case IMethodSymbol slice when IsRangeType(argType):
                     var (start, count) = ResolveRange(argument, length);
                     return CallImplicitMember(S(slice), owner, self, start, count);
             }
@@ -222,11 +223,13 @@ public sealed partial class FunctionCodeGen
             var length = CallImplicitMember(lengthGetter, owner, self);
             return CallImplicitMember(getter, owner, self, ResolveIndex(indexArg, length));
         }
-        if (!TypeMapper.IsSpan(op.Instance.Type) || !IsIndexType(op.Argument.Type))
-            throw CompileError.Unsupported($"assignment through an Index/Range indexer on '{op.Instance.Type}'", op);
+        var instType = TypeOf(op.Instance);
+        var idxType = TypeOf(op.Argument);
+        if (!TypeMapper.IsSpan(instType) || !IsIndexType(idxType))
+            throw CompileError.Unsupported($"assignment through an Index/Range indexer on '{instType}'", op);
         var span = EmitValue(op.Instance);
         var index = ResolveIndex(EmitValue(op.Argument), SpanLength(span));
-        return SpanElementAddress(span, SpanElement(op.Instance.Type!), index);
+        return SpanElementAddress(span, SpanElement(instType!), index);
     }
 
     /// <summary>`array[^n]`: resolve against the array length.</summary>
@@ -240,7 +243,7 @@ public sealed partial class FunctionCodeGen
     /// <summary>`array[a..b]` = RuntimeHelpers.GetSubArray: a new array with a copy of the window.</summary>
     private LLVMValueRef EmitArrayRange(IArrayElementReferenceOperation op)
     {
-        var element = ((IArrayTypeSymbol)op.ArrayReference.Type!).ElementType;
+        var element = ((IArrayTypeSymbol)TypeOf(op.ArrayReference)!).ElementType;
         var array = EmitValue(op.ArrayReference);
         NullCheck(array);
         var header = T.ArrayHeader(T.Storage(element));
