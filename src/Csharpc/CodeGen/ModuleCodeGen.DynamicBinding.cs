@@ -1012,11 +1012,14 @@ public sealed partial class ModuleCodeGen
         var namedArgs = arguments.Select(a => a.NameColon?.Name.Identifier.ValueText).OfType<string>().ToList();
         if (namedArgs.Count > 0)
         {
-            foreach (var name in namedArgs)
-                if (!matching.Any(m => m.Parameters.Any(p => p.Name == name)))
-                    return $"The best overload for '{site.Name}' does not have a parameter named '{name}'";
             var matchingNames = matching.Where(m => namedArgs.All(name => m.Parameters.Any(p => p.Name == name))).ToList();
-            if (matchingNames.Count > 0) matching = matchingNames;
+            if (matchingNames.Count > 0)
+                matching = matchingNames;
+            else
+            {
+                var missing = namedArgs.First(name => !matching[0].Parameters.Any(p => p.Name == name));
+                return $"The best overload for '{site.Name}' does not have a parameter named '{missing}'";
+            }
         }
         var applicable = matching.Where(m => Applicable(model, m, arguments)).ToList();
         var instanceReceiver = !site.SimpleName && site.StaticReceiver is null;

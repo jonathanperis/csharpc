@@ -19,6 +19,14 @@ catch (Exception ex)
 }
 try
 {
+    ov.Cross(x: 1, y: 2);
+}
+catch (Exception ex)
+{
+    Console.WriteLine($"dyn-cross:{ex.Message}");
+}
+try
+{
     dynamic d10 = "ten";
     ov.Many(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, d10);
 }
@@ -63,6 +71,8 @@ sealed class OverloadPair
 {
     public void M(int a, int b) { }
     public void M(int x, long y) { }
+    public void Cross(int x, int a) { }
+    public void Cross(long b, int y) { }
     public void Many(int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9, int a10) { }
 }
 

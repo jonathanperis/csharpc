@@ -2004,7 +2004,7 @@ public sealed partial class ModuleCodeGen
         // Roslyn's conversion classification decides, so variance (string[] as IEnumerable<object>) is covered.
         SpecialType[] primitives = [SpecialType.System_Int32, SpecialType.System_Int64, SpecialType.System_Double, SpecialType.System_Boolean,
             SpecialType.System_Char, SpecialType.System_Single, SpecialType.System_Int16, SpecialType.System_UInt16, SpecialType.System_UInt32,
-            SpecialType.System_UInt64, SpecialType.System_Byte, SpecialType.System_SByte, SpecialType.System_IntPtr, SpecialType.System_UIntPtr];
+            SpecialType.System_UInt64, SpecialType.System_Byte, SpecialType.System_SByte];
         // Method tables are declared only for a builtin that implements one of the program's interfaces:
         // a declared boxed table counts as used for the Type metadata (ModuleCodeGen.TypeInfo.cs), and its
         // vtable would link that primitive's formatting code.
@@ -2016,11 +2016,12 @@ public sealed partial class ModuleCodeGen
         var taskType = Compilation.GetTypeByMetadataName("System.Threading.Tasks.Task");
         if (taskType is not null) builtins.Add((taskType, "csrt_Task_MT"));
         foreach (var sp in primitives) builtins.Add((Compilation.GetSpecialType(sp), $"csrt_Boxed_{Compilation.GetSpecialType(sp).MetadataName}_MT"));
-        // decimal, DateTime, TimeSpan and Int128/UInt128 boxes are runtime method tables too (decimal.c, datetime.c, int128.c), registered
+        // decimal, DateTime, TimeSpan, Int128/UInt128, and IntPtr/UIntPtr boxes are runtime method tables too (decimal.c, datetime.c, int128.c), registered
         // only once the program boxes one (EmitDeferredBclBoxRegistrations): most programs never do, and a
         // registration per interface they use is code in main.
         ITypeSymbol?[] bclBoxes = [Compilation.GetSpecialType(SpecialType.System_Decimal), Compilation.GetSpecialType(SpecialType.System_DateTime),
-            Compilation.GetTypeByMetadataName("System.TimeSpan"), Compilation.GetTypeByMetadataName("System.Int128"), Compilation.GetTypeByMetadataName("System.UInt128")];
+            Compilation.GetTypeByMetadataName("System.TimeSpan"), Compilation.GetTypeByMetadataName("System.Int128"), Compilation.GetTypeByMetadataName("System.UInt128"),
+            Compilation.GetSpecialType(SpecialType.System_IntPtr), Compilation.GetSpecialType(SpecialType.System_UIntPtr)];
         var registerBcl = Module.AddFunction("csharpc.register.bclboxes", Llvm.FunctionType(Llvm.Void));
         Native.LLVMSetLinkage(registerBcl, LLVMLinkage.Internal);
         using (var rb = new IrBuilder(Llvm)) { rb.PositionAtEnd(rb.AppendBlock(registerBcl, "entry")); rb.RetVoid(); }

@@ -466,7 +466,7 @@ public sealed partial class ModuleCodeGen
             var ordered = fields.OrderBy(f => custom.Offsets[f]).ToList();
             bool overlaps = false;
             for (int i = 1; i < ordered.Count; i++)
-                if ((ulong)custom.Offsets[ordered[i]] < (ulong)custom.Offsets[ordered[i - 1]] + target.SizeOf(storage[ordered[i - 1]])) overlaps = true;
+                if ((ulong)custom.Offsets[ordered[i]] < CheckedAdd((ulong)custom.Offsets[ordered[i - 1]], target.SizeOf(storage[ordered[i - 1]]), custom.Rejection)) overlaps = true;
             // Without Pack, disjoint fields take the explicit path; offset-0 unions take the path above unless
             // a smaller field aligns more strictly than the largest field, in which case byte offsets carry max alignment.
             if (custom.Pack == 0 && !overlaps) return null;

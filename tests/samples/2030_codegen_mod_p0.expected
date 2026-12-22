@@ -1,5 +1,6 @@
 preinit:10->99
 dyn-named:The best overloaded method match for 'OverloadPair.M(int, long)' has some invalid arguments
+dyn-cross:The best overload for 'Cross' does not have a parameter named 'y'
 dyn-11args:The best overloaded method match for 'OverloadPair.Many(int, int, int, int, int, int, int, int, int, int, int)' has some invalid arguments
 nint:True:True:True:True:True:True:False:2A:2A:1
 nuint:True:True:True:True:True:True:False:63:63:-1
