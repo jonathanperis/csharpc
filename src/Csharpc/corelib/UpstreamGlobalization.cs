@@ -141,29 +141,6 @@ namespace CsharpcCoreLib
 namespace CsharpcCoreLib
 {
     using System.Runtime.CompilerServices;
-    using NumberFormatInfo = System.Globalization.NumberFormatInfo;
-
-    /// <summary>
-    /// The group-size arrays of NumberFormatInfo (without the public getters' copy) that the corelib's remaining standard formatter reads
-    /// for BigInteger (Number.Formatting.cs FormatIntegerDigits), now that NumberFormatInfo is the framework's (#426). Bound at compile time
-    /// (FunctionCodeGen.UnsafeAccessor.cs).
-    /// </summary>
-    internal static class NumberFormatInfoInternals
-    {
-        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_numberGroupSizes")]
-        internal static extern ref int[] NumberGroupSizes(NumberFormatInfo nfi);
-
-        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_currencyGroupSizes")]
-        internal static extern ref int[] CurrencyGroupSizes(NumberFormatInfo nfi);
-
-        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_percentGroupSizes")]
-        internal static extern ref int[] PercentGroupSizes(NumberFormatInfo nfi);
-    }
-}
-
-namespace CsharpcCoreLib
-{
-    using System.Runtime.CompilerServices;
     using System.Threading;
     using CultureInfo = System.Globalization.CultureInfo;
 

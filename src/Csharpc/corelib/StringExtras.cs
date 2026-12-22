@@ -69,9 +69,6 @@ namespace CsharpcCoreLib
         [ShadowInstance]
         public static ref char GetRawStringData(string s) => ref System.Runtime.CompilerServices.Unsafe.AsRef(in System.Runtime.InteropServices.MemoryMarshal.GetReference(CoreIntrinsics.StringChars(s)));
 
-        [ShadowInstance]
-        public static ref byte GetRawStringDataAsUInt8(string s) => ref System.Runtime.CompilerServices.Unsafe.As<char, byte>(ref System.Runtime.CompilerServices.Unsafe.AsRef(in System.Runtime.InteropServices.MemoryMarshal.GetReference(CoreIntrinsics.StringChars(s))));
-
         /// <summary>string.GetHashCodeOrdinalIgnoreCase (CompareInfo.GetHashCode with OrdinalIgnoreCase, #426): StringComparer.OrdinalIgnoreCase's hash of the same text.</summary>
         public static int GetHashCodeOrdinalIgnoreCase(ReadOnlySpan<char> value) => StringComparer.OrdinalIgnoreCase.GetHashCode(new string(value));
 
@@ -1287,9 +1284,6 @@ namespace CsharpcCoreLib
                     StringComparison.OrdinalIgnoreCase => _nonRandomizedWrapper ??= UpstreamNonRandomizedStringEqualityComparer.ForOrdinalIgnoreCase(this),
                     _ => null,
                 };
-
-            private bool IgnoreCase => comparison is StringComparison.OrdinalIgnoreCase or StringComparison.InvariantCultureIgnoreCase
-                or StringComparison.CurrentCultureIgnoreCase;
 
             public override int Compare(string x, string y) => string.Compare(x, y, comparison);
             public override bool Equals(string x, string y) => string.Equals(x, y, comparison);

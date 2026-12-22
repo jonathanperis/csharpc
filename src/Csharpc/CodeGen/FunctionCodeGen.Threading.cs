@@ -477,10 +477,7 @@ public sealed partial class FunctionCodeGen
         var m = inv.TargetMethod;
         if (m.Name == "Invoke" && m.Parameters.Length == 1 && m.Parameters[0].Type is IArrayTypeSymbol)
         {
-            var arg = inv.Arguments[0];
-            var actions = arg.Value is IArrayCreationOperation { Initializer: { } init } && arg.ArgumentKind == ArgumentKind.ParamArray
-                ? EmitValue(arg.Value)
-                : EmitValue(arg.Value);
+            var actions = EmitValue(inv.Arguments[0].Value);
             CallCoreLib("ParallelForSupport", "Invoke", actions);
             return true;
         }

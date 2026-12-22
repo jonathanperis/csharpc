@@ -200,11 +200,7 @@ namespace CsharpcCoreLib
             }
         }
 
-        public override string ToString()
-        {
-            string s = FullName;
-            return s ?? base.ToString();
-        }
+        public override string ToString() => FullName;
 
         /// <summary>
         /// The identity of an assembly file. A file that isn't there is .NET's FileNotFoundException; reading the assembly

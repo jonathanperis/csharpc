@@ -99,15 +99,21 @@ void csrt_array_clear(csrt_Array* a, int64_t index, int64_t length, int64_t elem
 
 void csrt_array_copy(csrt_Array* src, int64_t si, csrt_Array* dst, int64_t di, int64_t length, int64_t elem) {
     need_array(src, "sourceArray");
+    if (!src) return;
     need_array(dst, "destinationArray");
-    if (length < 0) csrt_throw(&mt_range, ascii("Non-negative number required. (Parameter 'length')"));
+    if (!dst) return;
+    if (length < 0) { csrt_throw(&mt_range, ascii("Non-negative number required. (Parameter 'length')")); return; }
     // .NET checks the source window first, then the destination (and blames the right array).
-    if (si < 0) csrt_throw(&mt_range, ascii("Number was less than the array's lower bound in the first dimension. (Parameter 'sourceIndex')"));
-    if (di < 0) csrt_throw(&mt_range, ascii("Number was less than the array's lower bound in the first dimension. (Parameter 'destinationIndex')"));
-    if (si > src->length - length)
+    if (si < 0) { csrt_throw(&mt_range, ascii("Number was less than the array's lower bound in the first dimension. (Parameter 'sourceIndex')")); return; }
+    if (di < 0) { csrt_throw(&mt_range, ascii("Number was less than the array's lower bound in the first dimension. (Parameter 'destinationIndex')")); return; }
+    if (si > src->length - length) {
         csrt_throw(&mt_argument, ascii("Source array was not long enough. Check the source index, length, and the array's lower bounds. (Parameter 'sourceArray')"));
-    if (di > dst->length - length)
+        return;
+    }
+    if (di > dst->length - length) {
         csrt_throw(&mt_argument, ascii("Destination array was not long enough. Check the destination index, length, and the array's lower bounds. (Parameter 'destinationArray')"));
+        return;
+    }
     void* dest = dst->data + di * elem;
     size_t bytes = (size_t)(length * elem);
     bool has_refs = !(dst->mt->flags & CSRT_MT_NO_REFERENCES);
@@ -121,6 +127,7 @@ void csrt_array_copy(csrt_Array* src, int64_t si, csrt_Array* dst, int64_t di, i
 
 void csrt_array_fill(csrt_Array* a, const void* value, int64_t elem) {
     need_array(a, "array");
+    if (!a) return;
     bool has_refs = !(a->mt->flags & CSRT_MT_NO_REFERENCES);
     size_t bytes = (size_t)(a->length * elem);
     if (has_refs) CSRT_DIRTY_BEFORE(a->data, bytes);
@@ -129,8 +136,9 @@ void csrt_array_fill(csrt_Array* a, const void* value, int64_t elem) {
 }
 
 csrt_Array* csrt_array_resize(csrt_Array* a, int64_t length, int64_t elem) {
-    if (length < 0) csrt_throw(&mt_range, ascii("Non-negative number required. (Parameter 'newSize')"));
+    if (length < 0) { csrt_throw(&mt_range, ascii("Non-negative number required. (Parameter 'newSize')")); return NULL; }
     csrt_Array* r = csrt_new_array(elem, length);
+    if (!r) return NULL;
     if (a) {
         size_t bytes = (size_t)((a->length < length ? a->length : length) * elem);
         CSRT_DIRTY_BEFORE(r->data, bytes);
@@ -160,6 +168,7 @@ static bool element_equals(const uint8_t* p, const void* value, int64_t elem, in
 
 int64_t csrt_array_index_of(csrt_Array* a, const void* value, int64_t elem, int32_t kind) {
     need_array(a, "array");
+    if (!a) return -1;
     for (int64_t i = 0; i < a->length; i++)
         if (element_equals(a->data + i * elem, value, elem, kind)) return i;
     return -1;
@@ -276,8 +285,7 @@ int32_t csrt_processor_count(void);
 
 int32_t csrt_environment_processor_count(void) {
 #ifdef __wasi__
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    return n > 0 ? (int32_t)n : 1;
+    return 1;  // single-threaded WASI preview 1, matching csrt_processor_count (threads.c)
 #else
     return csrt_processor_count();  // threads.c: the process's CPU affinity, as .NET
 #endif

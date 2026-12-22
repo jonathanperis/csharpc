@@ -31,7 +31,7 @@ namespace CsharpcCoreLib
         private const int PalSock_UNKNOWN = -1;
         private const int PalPT_UNKNOWN = -1, PalPT_UNSPECIFIED = 0, PalPT_ICMP = 1, PalPT_TCP = 6, PalPT_UDP = 17, PalPT_ICMPV6 = 58,
             PalPT_RAW = 255, PalPT_IGMP = 2, PalPT_NONE = 59, PalPT_DSTOPTS = 60, PalPT_ROUTING = 43, PalPT_FRAGMENT = 44;
-        private const int PalSOL_SOCKET = 0xffff, PalSOL_IP = 0, PalSOL_IPV6 = 41, PalSOL_TCP = 6, PalSOL_UDP = 17;
+        private const int PalSOL_SOCKET = 0xffff, PalSOL_IP = 0, PalSOL_IPV6 = 41, PalSOL_TCP = 6;
         private const int PalSO_REUSEADDR = 0x0004, PalSO_EXCLUSIVEADDRUSE = ~0x0004, PalSO_ACCEPTCONN = 0x0002, PalSO_TYPE = 0x1008,
             PalSO_IP_DONTFRAGMENT = 14, PalSO_IP_MULTICAST_IF = 9;
         private const int PalMSG_OOB = 0x1, PalMSG_PEEK = 0x2, PalMSG_DONTROUTE = 0x4, PalMSG_TRUNC = 0x100, PalMSG_CTRUNC = 0x200,
