@@ -1,0 +1,13 @@
+sbyte->long=-1
+sbyte->ulong=18446744073709551615
+short->long=-1
+int->long=-1
+byte->long=255
+md0=3,0
+mdOom=OOM
+flagsG=A01, B63, B64
+flagsF=A01, B63, B64
+delay=millisecondsDelay|The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')
+delayCanceled=millisecondsDelay|The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')
+typeEq=True
+swRun=False

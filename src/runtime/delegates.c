@@ -58,6 +58,7 @@ static bool same_entry(const Delegate* x, const Delegate* y) { return x->target 
 /// A single-cast delegate of type `mt` over `fn` closed over `target` (MethodInfo.CreateDelegate).
 void* csrt_delegate_create(const csrt_MethodTable* mt, void* target, const void* fn) {
     Delegate* d = csrt_alloc(mt, sizeof(Delegate));
+    if (!d) return NULL;
     CSRT_STORE_REF(d->target, target);
     d->fn = (void*)fn;
     return d;
@@ -110,13 +111,13 @@ Delegate* csrt_delegate_remove(Delegate* source, Delegate* value) {
 
 /// Delegate.HasSingleTarget: the delegate calls exactly one method (a null delegate is a null reference, as an instance member).
 bool csrt_delegate_has_single_target(Delegate* d) {
-    if (!d) csrt_throw_null_reference();
+    if (!d) { csrt_throw_null_reference(); return false; }
     return count_of(d) == 1;
 }
 
 /// Delegate.GetInvocationList(): a Delegate[] of the single-cast entries, in invocation order.
 csrt_Array* csrt_delegate_get_invocation_list(Delegate* d) {
-    if (!d) csrt_throw_null_reference();
+    if (!d) { csrt_throw_null_reference(); return NULL; }
     int64_t n = count_of(d);
     csrt_Array* result = csrt_new_array(sizeof(void*), n);
     if (!result) return NULL;  // wasm32: OOM throw returns (CSRT_THROWS)

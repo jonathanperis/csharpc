@@ -116,8 +116,10 @@ static bool is_exception_of(const csrt_Exception* e, const csrt_MethodTable* typ
 
 /// FileNotFoundException keeps its FileName in the param_name slot (ArgumentException's ParamName).
 static bool derives_from(const csrt_Exception* e, const char* name) {
-    for (const csrt_MethodTable* mt = e->mt; mt; mt = mt->base)
-        if (strcmp(csrt_mt_name(mt), name) == 0) return true;
+    for (const csrt_MethodTable* mt = e->mt; mt; mt = mt->base) {
+        const char* n = csrt_mt_name(mt);
+        if (n && strcmp(n, name) == 0) return true;
+    }
     return false;
 }
 
@@ -128,8 +130,9 @@ csrt_String* csrt_exception_get_message(void* exception) {
     csrt_Exception* e = exception;
     csrt_String* message = e->message;
     if (!message) {
+        const char* name = csrt_mt_name(e->mt);
         char buffer[512];
-        snprintf(buffer, sizeof buffer, CSRT_RESKEY("Exception_WasThrown, %s", "Exception of type '%s' was thrown."), csrt_mt_name(e->mt));
+        snprintf(buffer, sizeof buffer, CSRT_RESKEY("Exception_WasThrown, %s", "Exception of type '%s' was thrown."), name ? name : "?");
         message = csrt_string_from_utf8(buffer);
     }
     if (e->param_name && e->param_name->length > 0 && is_exception_of(e, &csrt_MT_System_ArgumentException.header)) {
@@ -287,7 +290,8 @@ static csrt_String* (*s_aggregate_text)(csrt_Exception* e, csrt_String* s);
 
 csrt_String* csrt_exception_to_string(void* exception) {
     csrt_Exception* e = exception;
-    csrt_String* s = csrt_string_from_utf8(csrt_mt_name(e->mt));
+    const char* name = csrt_mt_name(e->mt);
+    csrt_String* s = csrt_string_from_utf8(name ? name : "?");
     csrt_String* message = virtual_message(exception);
     if (message && message->length > 0) s = csrt_string_concat(concat_utf8(s, ": "), message);
     bool file = is_file_not_found(e);
@@ -1760,8 +1764,10 @@ void csrt_trace_finally(void* unwind_exception, const void* site, const void* pa
     TraceData* data = trace_data(e->trace);
     int32_t at = data->count - 2;
     while (at >= 0 && data->sites[at] != site) at--;
-    memmove(&data->sites[at + 2], &data->sites[at + 1], sizeof(void*) * (size_t)(data->count - 2 - at));
-    data->sites[at + 1] = parent;
+    if (at >= 0) {
+        memmove(&data->sites[at + 2], &data->sites[at + 1], sizeof(void*) * (size_t)(data->count - 2 - at));
+        data->sites[at + 1] = parent;
+    }
 #endif
 }
 
@@ -1813,8 +1819,10 @@ void csrt_throw_invalid_cast_copy(void) {
         CSRT_RESKEY("InvalidCast_DownCastArrayElement", "At least one element in the source array could not be cast down to the destination array type.")));
 }
 void csrt_throw_invalid_cast_from(const csrt_MethodTable* from, const csrt_MethodTable* to) {
+    const char* fn = csrt_mt_name(from);
+    const char* tn = csrt_mt_name(to);
     char buffer[1024];
-    snprintf(buffer, sizeof buffer, "Unable to cast object of type '%s' to type '%s'.", csrt_mt_name(from), csrt_mt_name(to));
+    snprintf(buffer, sizeof buffer, "Unable to cast object of type '%s' to type '%s'.", fn ? fn : "?", tn ? tn : "?");
     csrt_throw_object(new_exception(&csrt_MT_System_InvalidCastException, buffer));
 }
 

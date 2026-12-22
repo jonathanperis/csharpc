@@ -663,6 +663,12 @@ static const UCollator* GetCollatorFromSortHandle(SortHandle* pSortHandle, int32
         }
 
         pCollator = CloneCollatorWithOptions(pSortHandle->collatorsPerOption[0], options, pErr);
+        if (U_FAILURE(*pErr) || pCollator == NULL)
+        {
+            if (pCollator != NULL)
+                ucol_close(pCollator);
+            return NULL;
+        }
         UCollator* pNull = NULL;
 
         if (!pal_atomic_cas_ptr((void* volatile*)&pSortHandle->collatorsPerOption[options], pCollator, pNull))

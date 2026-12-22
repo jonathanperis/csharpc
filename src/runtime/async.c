@@ -1126,9 +1126,20 @@ static void run_continuations(csrt_Task* t, csrt_Array* conts, int32_t n, uint32
 
 /// The one place a task leaves the pending state. False if it had already completed. `aggregate`: the
 /// Task.Exception of a task faulted with several exceptions (null: made from `exception` when asked for).
-static bool try_finish_aggregate(csrt_Task* t, int32_t state, void* exception, void* aggregate) {
+/// When `payload` is non-null and `payload_bytes > 0`, copies it into `t->payload` under `t`'s lock before
+/// publishing completion so concurrent SetResult/TrySetResult callers cannot race on the payload.
+static bool try_finish_impl(csrt_Task* t, int32_t state, void* exception, void* aggregate,
+                            const void* payload, int32_t payload_bytes, bool payload_has_refs) {
     task_lock(t);
     if (task_state(t) != T_PENDING) { task_unlock(t); return false; }
+    if (payload && payload_bytes > 0) {
+        int32_t n = payload_bytes < t->payload_size ? payload_bytes : t->payload_size;
+        if (n > 0) {
+            if (payload_has_refs) CSRT_DIRTY_BEFORE(t->payload, (size_t)n);
+            memcpy(t->payload, payload, (size_t)n);
+            if (payload_has_refs) CSRT_DIRTY_AFTER(t->payload, (size_t)n);
+        }
+    }
     if (exception) {
         CSRT_STORE_REF(t->exception, exception);
         // The stack-trace frames the exception has now are what each await of this task rethrows it
@@ -1152,6 +1163,20 @@ static bool try_finish_aggregate(csrt_Task* t, int32_t state, void* exception, v
     if (__builtin_expect((flags & TF_WAITED) != 0, 0)) wake_task_waiters();
     if (n != 0) run_continuations(t, conts, n, flags);
     return true;
+}
+
+static bool try_finish_aggregate(csrt_Task* t, int32_t state, void* exception, void* aggregate) {
+    return try_finish_impl(t, state, exception, aggregate, NULL, 0, false);
+}
+
+bool csrt_task_try_complete_with_result(void* task, const void* payload, int32_t bytes, bool has_refs) {
+    if (!task) { csrt_throw_null_reference(); return false; }
+    return try_finish_impl((csrt_Task*)task, T_DONE, NULL, NULL, payload, bytes, has_refs);
+}
+
+void csrt_task_complete_with_result(void* task, const void* payload, int32_t bytes, bool has_refs) {
+    if (!csrt_task_try_complete_with_result(task, payload, bytes, has_refs))
+        csrt_throw(&mt_invalid_operation, csrt_string_from_utf8(k_already_completed));
 }
 
 static bool try_finish(csrt_Task* t, int32_t state, void* exception) { return try_finish_aggregate(t, state, exception, NULL); }
@@ -1966,13 +1991,13 @@ void csrt_token_register(CancellationSource* token, void* entry);
 csrt_Task* csrt_task_delay(int32_t ms) { return csrt_task_delay_token(ms, NULL); }
 
 csrt_Task* csrt_task_delay_token(int32_t ms, CancellationSource* token) {
+    if (ms < -1) {
+        static const csrt_MethodTable mt_range = { NULL, "System.ArgumentOutOfRangeException", 0, 0 };
+        csrt_throw(&mt_range, csrt_string_from_utf8("The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')"));
+        return NULL;
+    }
     if (token && __atomic_load_n(&token->canceled, __ATOMIC_ACQUIRE)) { csrt_Task* t = csrt_task_new(0); t->state = T_CANCELED; return t; }
     if (ms == 0) return csrt_task_completed_task();
-    if (ms < -1) {
-        fflush(stdout);
-        fputs("Unhandled exception. System.ArgumentOutOfRangeException: The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer. (Parameter 'millisecondsDelay')\n", stderr);
-        abort();
-    }
     csrt_Task* t = csrt_task_new(0);
     if (ms == -1 && !token) return t;  // never completes
     if (token) csrt_token_register(token, t);  // .NET: the delay's cancellation is a token callback

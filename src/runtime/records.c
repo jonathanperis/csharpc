@@ -29,26 +29,32 @@ csrt_String* csrt_enum_format_flags(uint64_t value, const uint64_t* values, csrt
     for (int32_t i = 0; i < count; i++) if (values[i] == value) return names[i];
     if (value == 0) return csrt_string_from_u64(0);
     uint64_t remaining = value;
-    bool used[64] = {false};
+    bool used_stack[64] = {false};
+    bool* used = count <= 64 ? used_stack : calloc((size_t)count, sizeof(bool));
+    if (!used) { csrt_throw_out_of_memory(NULL); return NULL; }
     for (int32_t i = count - 1; i >= 0; i--) {
-        if (values[i] != 0 && (remaining & values[i]) == values[i] && i < 64) { used[i] = true; remaining &= ~values[i]; }
+        if (values[i] != 0 && (remaining & values[i]) == values[i]) { used[i] = true; remaining &= ~values[i]; }
     }
-    if (remaining != 0) return is_signed ? (signed_value < 0 ? CSRT_ENUM_NEGATIVE_NUMBER : csrt_string_from_i64(signed_value)) : csrt_string_from_u64(value);
+    if (remaining != 0) {
+        if (used != used_stack) free(used);
+        return is_signed ? (signed_value < 0 ? CSRT_ENUM_NEGATIVE_NUMBER : csrt_string_from_i64(signed_value)) : csrt_string_from_u64(value);
+    }
     csrt_String* result = NULL;
     static csrt_String* separator;
     csrt_String* sep = __atomic_load_n(&separator, __ATOMIC_ACQUIRE);
     if (!sep) {
         sep = csrt_alloc(&csrt_String_MT.header, (int64_t)(sizeof(csrt_String) + 6));  // + the terminator
-        if (!sep) return NULL;
+        if (!sep) { if (used != used_stack) free(used); return NULL; }
         sep->length = 2; sep->chars[0] = ','; sep->chars[1] = ' ';
         csrt_String* expected = NULL;
         if (!__atomic_compare_exchange_n(&separator, &expected, sep, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             sep = expected;
     }
-    for (int32_t i = 0; i < count && i < 64; i++) {
+    for (int32_t i = 0; i < count; i++) {
         if (!used[i]) continue;
         result = result ? csrt_string_concat(csrt_string_concat(result, sep), names[i]) : names[i];
     }
+    if (used != used_stack) free(used);
     return result;
 }
 
@@ -69,6 +75,7 @@ csrt_String* csrt_enum_format(uint64_t value, int64_t signed_value, csrt_String*
         case 'X': case 'x': {
             int digits = bits / 4;
             csrt_String* s = csrt_alloc(&csrt_String_MT.header, (int64_t)(sizeof(csrt_String) + 2 * ((size_t)digits + 1)));  // + the terminator
+            if (!s) return NULL;
             s->length = digits;
             for (int i = digits - 1; i >= 0; i--) { s->chars[i] = (uint16_t)"0123456789ABCDEF"[value & 15]; value >>= 4; }
             return s;
@@ -78,17 +85,23 @@ csrt_String* csrt_enum_format(uint64_t value, int64_t signed_value, csrt_String*
             if (value == 0) return count > 0 && values[0] == 0 ? names[0] : csrt_string_from_u64(0);
             for (int32_t i = count - 1; i >= 0; i--) if (values[i] == value) return names[i];
             uint64_t remaining = value;
-            bool used[256] = {false};
+            bool used_stack[256] = {false};
+            bool* used = count <= 256 ? used_stack : calloc((size_t)count, sizeof(bool));
+            if (!used) { csrt_throw_out_of_memory(NULL); return NULL; }
             for (int32_t i = count - 1; i >= 0; i--) {
-                if (values[i] != 0 && (remaining & values[i]) == values[i] && i < 256) { used[i] = true; remaining &= ~values[i]; }
+                if (values[i] != 0 && (remaining & values[i]) == values[i]) { used[i] = true; remaining &= ~values[i]; }
             }
-            if (remaining != 0) return is_signed ? (signed_value < 0 ? CSRT_ENUM_NEGATIVE_NUMBER : csrt_string_from_i64(signed_value)) : csrt_string_from_u64(value);
+            if (remaining != 0) {
+                if (used != used_stack) free(used);
+                return is_signed ? (signed_value < 0 ? CSRT_ENUM_NEGATIVE_NUMBER : csrt_string_from_i64(signed_value)) : csrt_string_from_u64(value);
+            }
             csrt_String* result = NULL;
             csrt_String* separator = csrt_string_from_utf8(", ");
-            for (int32_t i = 0; i < count && i < 256; i++) {
+            for (int32_t i = 0; i < count; i++) {
                 if (!used[i]) continue;
                 result = result ? csrt_string_concat(csrt_string_concat(result, separator), names[i]) : names[i];
             }
+            if (used != used_stack) free(used);
             return result;
         }
         }
