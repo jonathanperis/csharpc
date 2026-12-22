@@ -13,7 +13,7 @@ namespace CsharpcCoreLib
 
 #if CSHARPC_TARGET_WINDOWS
         [DllImport("kernel32", CharSet = CharSet.Unicode)] private static extern uint GetEnvironmentVariableW(string name, char* buffer, uint size);
-        [DllImport("kernel32", CharSet = CharSet.Unicode)] private static extern int SetEnvironmentVariableW(string name, string value);
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] private static extern int SetEnvironmentVariableW(string name, string value);
         [DllImport("kernel32")] private static extern int GetComputerNameW(char* buffer, uint* size);
         [DllImport("kernel32")] private static extern uint GetSystemDirectoryW(char* buffer, uint size);
         [DllImport("kernel32")] private static extern uint GetCurrentProcessId();
@@ -54,11 +54,20 @@ namespace CsharpcCoreLib
             }
         }
 
+        [DllImport("kernel32")] private static extern void GetSystemInfo(byte* systemInfo);
+
         public static void SetEnvironmentVariable(string variable, string value)
         {
-            if (variable == null) throw new ArgumentNullException("variable");
-            if (variable.Length == 0) throw new ArgumentException("String cannot be of zero length. (Parameter 'variable')");
-            SetEnvironmentVariableW(variable, string.IsNullOrEmpty(value) ? null : value);
+            ArgumentException.ThrowIfNullOrEmpty(variable);
+            if (variable.Contains('='))
+                throw new ArgumentException("Environment variable name cannot contain equal character.", "variable");
+            bool deleting = string.IsNullOrEmpty(value);
+            if (SetEnvironmentVariableW(variable, deleting ? null : value) == 0)
+            {
+                int error = Marshal.GetLastPInvokeError();
+                if (!deleting || error != 203 /* ERROR_ENVVAR_NOT_FOUND */)
+                    throw new System.ComponentModel.Win32Exception(error);
+            }
         }
 
         [DllImport("kernel32")] private static extern char* GetEnvironmentStringsW();
@@ -67,24 +76,30 @@ namespace CsharpcCoreLib
         /// <summary>Every variable of the environment block ("NAME=value" strings, then an empty one).</summary>
         public static System.Collections.IDictionary GetEnvironmentVariables()
         {
-            var result = new System.Collections.Hashtable();
+            var result = new System.Collections.Hashtable(StringComparer.OrdinalIgnoreCase);
             char* block = GetEnvironmentStringsW();
             if (block == null) return result;
-            for (char* p = block; *p != 0;)
+            try
             {
-                int length = 0;
-                while (p[length] != 0) length++;
-                // Hidden entries ("=C:=C:\dir", the per-drive directories) start with '=' and are skipped, as in .NET.
-                int equals = -1;
-                for (int i = 0; i < length; i++) if (p[i] == '=') { equals = i; break; }
-                if (equals > 0)
+                for (char* p = block; *p != 0;)
                 {
-                    string name = new string(p, 0, equals);
-                    if (!result.ContainsKey(name)) result[name] = new string(p, equals + 1, length - equals - 1);
+                    int length = 0;
+                    while (p[length] != 0) length++;
+                    // Hidden entries ("=C:=C:\dir", the per-drive directories) start with '=' and are skipped, as in .NET.
+                    int equals = -1;
+                    for (int i = 0; i < length; i++) if (p[i] == '=') { equals = i; break; }
+                    if (equals > 0)
+                    {
+                        string name = new string(p, 0, equals);
+                        if (!result.ContainsKey(name)) result[name] = new string(p, equals + 1, length - equals - 1);
+                    }
+                    p += length + 1;
                 }
-                p += length + 1;
             }
-            FreeEnvironmentStringsW(block);
+            finally
+            {
+                FreeEnvironmentStringsW(block);
+            }
             return result;
         }
 
@@ -179,17 +194,35 @@ namespace CsharpcCoreLib
 
         public static void SetEnvironmentVariable(string variable, string value)
         {
-            if (variable == null) throw new ArgumentNullException("variable");
-            if (variable.Length == 0) throw new ArgumentException("String cannot be of zero length. (Parameter 'variable')");
+            ArgumentException.ThrowIfNullOrEmpty(variable);
+            if (variable.Contains('='))
+                throw new ArgumentException("Environment variable name cannot contain equal character.", "variable");
             byte* name = Utf8.ToNative(variable);
-            if (string.IsNullOrEmpty(value)) Posix.unsetenv(name);
-            else
+            int r, errno;
+            try
             {
-                byte* v = Utf8.ToNative(value);
-                Posix.setenv(name, v, 1);
-                Libc.free(v);
+                if (string.IsNullOrEmpty(value))
+                {
+                    r = Posix.unsetenv(name);
+                    errno = Posix.Errno;
+                }
+                else
+                {
+                    byte* v = Utf8.ToNative(value);
+                    try
+                    {
+                        r = Posix.setenv(name, v, 1);
+                        errno = Posix.Errno;
+                    }
+                    finally { Libc.free(v); }
+                }
             }
-            Libc.free(name);
+            finally { Libc.free(name); }
+            if (r != 0)
+            {
+                if (errno == Posix.ENOMEM) throw new OutOfMemoryException();
+                throw new ArgumentException(Posix.ErrorMessage(errno), "variable");
+            }
         }
 
         [DllImport("__Internal")] private static extern byte** csrt_environ();
@@ -239,8 +272,9 @@ namespace CsharpcCoreLib
                         int error = SystemNative.GetPwUidR(SystemNative.GetEUid(), passwd, buf, size);
                         if (error == 0) return Utf8.FromNative(*(byte**)passwd) ?? "";
                         if (error == -1) return "";
-                        if (error != 34 /* ERANGE */) throw new System.IO.IOException(Posix.ErrorMessage(error), error);
+                        if (error != Posix.ERANGE) throw new System.IO.IOException(Posix.ErrorMessage(error), error);
                     }
+                    if (size > int.MaxValue / 2) throw new OutOfMemoryException();
                 }
             }
         }
@@ -299,16 +333,24 @@ namespace CsharpcCoreLib
         [DllImport("libc")] private static extern int _NSGetExecutablePath(byte* buffer, uint* size);
         [DllImport("libc")] private static extern byte* realpath(byte* path, byte* resolved);
 
+        private static string ResolveProcessPath(byte* raw)
+        {
+            byte* resolved = realpath(raw, null);
+            if (resolved == null) return Utf8.FromNative(raw);
+            string path = Utf8.FromNative(resolved);
+            Libc.free(resolved);
+            return path;
+        }
+
         private static string ReadProcessPath()
         {
             uint size = 1024;
             byte* buffer = stackalloc byte[1024];
-            if (_NSGetExecutablePath(buffer, &size) != 0) return null;
-            byte* resolved = realpath(buffer, null);
-            if (resolved == null) return Utf8.FromNative(buffer);
-            string path = Utf8.FromNative(resolved);
-            Libc.free(resolved);
-            return path;
+            if (_NSGetExecutablePath(buffer, &size) == 0) return ResolveProcessPath(buffer);
+            if (size == 0 || size > int.MaxValue) return null;
+            byte[] heap = new byte[size];
+            fixed (byte* p = heap)
+                return _NSGetExecutablePath(p, &size) == 0 ? ResolveProcessPath(p) : null;
         }
 #else
         [DllImport("libc")] private static extern nint readlink(byte* path, byte* buffer, nuint size);
@@ -342,6 +384,7 @@ namespace CsharpcCoreLib
                 while (true)
                 {
                     byte* buffer = (byte*)Libc.malloc(size);
+                    if (buffer == null) throw new OutOfMemoryException();
                     byte* r = Posix.getcwd(buffer, size);
                     int errno = Posix.Errno;
                     if (r != null)
@@ -352,6 +395,7 @@ namespace CsharpcCoreLib
                     }
                     Libc.free(buffer);
                     if (errno != Posix.ERANGE) throw Posix.IOError(errno, null, false);
+                    if (size > nuint.MaxValue / 2) throw new OutOfMemoryException();
                     size *= 2;
                 }
             }
@@ -368,7 +412,29 @@ namespace CsharpcCoreLib
 
         public static bool Is64BitProcess => IntPtr.Size == 8;
         public static bool Is64BitOperatingSystem => IntPtr.Size == 8;
-        public static int SystemPageSize => 4096;
+        private static int s_systemPageSize;
+
+        public static int SystemPageSize
+        {
+            get
+            {
+                int cached = s_systemPageSize;
+                if (cached != 0) return cached;
+#if CSHARPC_TARGET_WINDOWS
+                byte* info = stackalloc byte[64];
+                GetSystemInfo(info);
+                uint page = *(uint*)(info + 4);
+                cached = page > 0 && page <= int.MaxValue ? (int)page : 4096;
+#elif CSHARPC_TARGET_WASI
+                cached = 4096;
+#else
+                long page = SystemNative.SysConf(2);
+                cached = page > 0 && page <= int.MaxValue ? (int)page : 4096;
+#endif
+                s_systemPageSize = cached;
+                return cached;
+            }
+        }
 
         public static int ExitCode
         {

@@ -40,7 +40,6 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern int X509_check_host(IntPtr x, byte* chk, nuint chklen, uint flags, byte** peername);
         [DllImport(LibCrypto)] private static extern IntPtr d2i_X509_bio(IntPtr bp, IntPtr x509);
         [DllImport(LibCrypto)] internal static extern long BIO_ctrl(IntPtr bp, int cmd, long larg, void* parg);
-        [DllImport(LibCrypto)] private static extern void OPENSSL_sk_pop_free(IntPtr st, IntPtr func);
 
         private const int NAME_TYPE_SIMPLE = 0, NAME_TYPE_EMAIL = 1, NAME_TYPE_UPN = 2, NAME_TYPE_DNS = 3, NAME_TYPE_DNSALT = 4, NAME_TYPE_URL = 5;
         private const int NID_commonName = 13, NID_organizationName = 17, NID_organizationalUnitName = 18, NID_pkcs9_emailAddress = 48,

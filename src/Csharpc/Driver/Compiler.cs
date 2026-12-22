@@ -18,12 +18,6 @@ public sealed class Compiler(CompilerOptions options)
 {
     private readonly Stopwatch _clock = new();
 
-    private static IEnumerable<string> FileGlobalization(IEnumerable<string> inputs)
-    {
-        var (invariant, predefined) = ProjectLoader.FileGlobalizationProperties(inputs);
-        return ProjectLoader.GlobalizationDefines(invariant, predefined);
-    }
-
     public int Run()
     {
         _clock.Start();
@@ -494,20 +488,26 @@ public sealed class Compiler(CompilerOptions options)
         }
         else
         {
+            var hasEntry = options.Inputs.Count > 0;
+            var entryPath = hasEntry ? Path.GetFullPath(options.Inputs[0]) : null;
+            var directives = entryPath is not null ? ProjectLoader.ParseFileDirectives(entryPath) : null;
+            var invariantGlob = directives?.InvariantGlobalization;
+            var predefinedGlob = directives?.PredefinedCulturesOnly;
+            if (options.Inputs.Count > 1)
+                ProjectLoader.ApplyFileGlobalizationProperties(options.Inputs.Skip(1), ref invariantGlob, ref predefinedGlob);
             settings = new FrontendSettings
             {
                 Files = options.Inputs,
                 Defines = [.. ProjectLoader.ImplicitDefines(options.Configuration), .. options.Defines],
                 GlobalUsings = options.ImplicitUsings ? RoslynFrontend.DefaultImplicitUsings : null,
-                CoreLibDefines = [.. coreLibDefines, .. FileGlobalization(options.Inputs)],
-                RuntimeConfig = options.Inputs.Count > 0 ? [.. ProjectLoader.FileBasedRuntimeConfig(options.Inputs[0])] : [],
-                AssemblyVersion = options.Inputs.Count > 0 ? ProjectLoader.FileBasedAssemblyVersion(options.Inputs[0]) : "1.0.0.0",
-                AssemblyInfo = options.Inputs.Count > 0 ? ProjectLoader.FileBasedAssemblyInfo(options.Inputs[0], options.Configuration) : null,
+                CoreLibDefines = [.. coreLibDefines, .. ProjectLoader.GlobalizationDefines(invariantGlob, predefinedGlob)],
+                RuntimeConfig = directives is not null ? [.. ProjectLoader.FileBasedRuntimeConfig(options.Inputs[0], directives)] : [],
+                AssemblyVersion = directives is not null ? ProjectLoader.FileBasedAssemblyVersion(directives.Properties) : "1.0.0.0",
+                AssemblyInfo = directives is not null ? ProjectLoader.FileBasedAssemblyInfo(options.Inputs[0], options.Configuration, directives.Properties) : null,
             };
-            if (options.Inputs.Count > 0)
+            if (entryPath is not null && directives is not null)
             {
-                var entryPath = Path.GetFullPath(options.Inputs[0]);
-                var fileProps = ProjectLoader.FileBasedProperties(entryPath);
+                var fileProps = directives.Properties;
                 string? FileProp(string name) => fileProps.TryGetValue(name, out var v) && v.Length > 0 ? v.Trim() : null;
                 if (options.OrderFile is null && FileProp("IlcOrderFile") is { } fileOrder)
                     options.OrderFile = Path.GetFullPath(fileOrder, Path.GetDirectoryName(entryPath)!);

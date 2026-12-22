@@ -191,8 +191,8 @@ namespace CsharpcCoreLib
 #else
         [DllImport("libc")] private static extern int posix_spawn_file_actions_addclose(void* fileActions, int fd);
 
-        private static delegate* unmanaged<void*, int, int> s_addCloseFrom;
-        private static bool s_addCloseFromResolved;
+        private static nint s_addCloseFrom;
+        private static volatile bool s_addCloseFromResolved;
 
         /// <summary>
         /// .NET closes (CLOEXEC) every descriptor >= 3 in the child but the inherited ones, with close_range. Here: each inherited one is
@@ -203,25 +203,52 @@ namespace CsharpcCoreLib
         /// </summary>
         private static int RestrictInheritance(void* actions, int* inheritedFds, int inheritedFdCount)
         {
+            if (inheritedFdCount > 0 && inheritedFds == null) return EINVAL;
             if (!s_addCloseFromResolved)
             {
                 nint handle;
                 if (NativeLibrary.TryLoad("libc.so.6", out handle) && NativeLibrary.TryGetExport(handle, "posix_spawn_file_actions_addclosefrom_np", out nint address))
-                    s_addCloseFrom = (delegate* unmanaged<void*, int, int>)address;
+                    System.Threading.Volatile.Write(ref s_addCloseFrom, address);
                 s_addCloseFromResolved = true;
             }
-            if (s_addCloseFrom == null)
+            nint addCloseFrom = System.Threading.Volatile.Read(ref s_addCloseFrom);
+            if (addCloseFrom == 0)
                 throw new PlatformNotSupportedException("ProcessStartInfo.InheritedHandles is not supported by csharpc yet on a glibc older than 2.34 (no posix_spawn_file_actions_addclosefrom_np).");
             int highest = 2;
-            for (int i = 0; i < inheritedFdCount; i++) if (inheritedFds[i] > highest) highest = inheritedFds[i];
+            int validCount = 0;
+            for (int i = 0; i < inheritedFdCount; i++)
+            {
+                int fd = inheritedFds[i];
+                if (fd < 0) return EINVAL;
+                if (fd >= 3)
+                {
+                    validCount++;
+                    if (fd > highest) highest = fd;
+                }
+            }
+            if (highest == int.MaxValue) return EINVAL;
+            int[] sorted = validCount == 0 ? Array.Empty<int>() : new int[validCount];
+            if (validCount > 0)
+            {
+                int k = 0;
+                for (int i = 0; i < inheritedFdCount; i++)
+                    if (inheritedFds[i] >= 3) sorted[k++] = inheritedFds[i];
+                Array.Sort(sorted);
+            }
+            int cursor = 0;
             for (int fd = 3; fd <= highest; fd++)
             {
                 bool inherited = false;
-                for (int i = 0; i < inheritedFdCount && !inherited; i++) inherited = inheritedFds[i] == fd;
+                while (cursor < sorted.Length && sorted[cursor] < fd) cursor++;
+                if (cursor < sorted.Length && sorted[cursor] == fd)
+                {
+                    inherited = true;
+                    while (cursor < sorted.Length && sorted[cursor] == fd) cursor++;
+                }
                 int result = inherited ? posix_spawn_file_actions_adddup2(actions, fd, fd) : posix_spawn_file_actions_addclose(actions, fd);
                 if (result != 0) return result;
             }
-            return s_addCloseFrom(actions, highest + 1);
+            return ((delegate* unmanaged<void*, int, int>)addCloseFrom)(actions, highest + 1);
         }
 #endif
 
@@ -381,7 +408,12 @@ namespace CsharpcCoreLib
                 // A larger count means the buffer was too small; macOS (and musl) leave it unchanged then, with errno 0.
                 if (rv == -1 && (available > *ngroups || (available == *ngroups && Errno == 0)))
                 {
-                    *ngroups = available > *ngroups ? available : *ngroups * 2;
+                    if (available <= *ngroups && *ngroups >= int.MaxValue)
+                    {
+                        *ngroups = -1;
+                        return -1;
+                    }
+                    *ngroups = available > *ngroups ? available : (*ngroups <= 0 ? 16 : (*ngroups > int.MaxValue / 2 ? int.MaxValue : *ngroups * 2));
                     return rv;
                 }
             } while (rv == -1 && Errno == EINTR);
@@ -492,9 +524,9 @@ namespace CsharpcCoreLib
         public static long GetBootTimeTicks()
         {
             long* time = stackalloc long[2];
-            clock_gettime(7 /* CLOCK_BOOTTIME */, time);
+            if (clock_gettime(7 /* CLOCK_BOOTTIME */, time) != 0) return 0;
             long sinceBoot = time[0] * 10_000_000 + time[1] / 100;
-            clock_gettime(5 /* CLOCK_REALTIME_COARSE */, time);
+            if (clock_gettime(5 /* CLOCK_REALTIME_COARSE */, time) != 0) return 0;
             long sinceEpoch = time[0] * 10_000_000 + time[1] / 100;
             return 621355968000000000 + sinceEpoch - sinceBoot;
         }

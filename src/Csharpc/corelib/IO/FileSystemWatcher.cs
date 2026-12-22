@@ -364,6 +364,7 @@ namespace CsharpcCoreLib
 
         public WaitForChangedResult WaitForChanged(WatcherChangeTypes changeType, int timeout)
         {
+            ArgumentOutOfRangeException.ThrowIfLessThan(timeout, -1, "millisecondsTimeout");
             var tcs = new TaskCompletionSource<WaitForChangedResult>();
             FileSystemEventHandler fseh = null;
             RenamedEventHandler reh = null;
@@ -387,15 +388,20 @@ namespace CsharpcCoreLib
                 };
                 Renamed += reh;
             }
+            bool wasEnabled = EnableRaisingEvents;
+            bool changedEnabled = false;
             try
             {
-                bool wasEnabled = EnableRaisingEvents;
-                if (!wasEnabled) EnableRaisingEvents = true;
+                if (!wasEnabled)
+                {
+                    EnableRaisingEvents = true;
+                    changedEnabled = true;
+                }
                 tcs.Task.Wait(timeout);
-                EnableRaisingEvents = wasEnabled;
             }
             finally
             {
+                if (changedEnabled) EnableRaisingEvents = wasEnabled;
                 if (reh != null) Renamed -= reh;
                 if (fseh != null)
                 {

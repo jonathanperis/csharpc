@@ -71,8 +71,9 @@ public static class ParallelOptimize
         // The context's types, constants and metadata outlive the module and, for a closed world, take gigabytes (#463, #667);
         // nothing in the program's context is used after this point (linking follows), and the partitions parse into contexts of their own.
         module.Context.Dispose();
-        // Reclaim the temporary planning graphs built by BuildPlans before sizing the worker pool.
-        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        // Reclaim the temporary planning graphs built by BuildPlans before sizing the worker pool when RSS is significant.
+        if (Environment.WorkingSet >= MemoryBudget.BudgetBytes() / 4)
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
         log?.Invoke($"program module and context freed, rss {Rss()} MB");
         if (MemoryBudget.ReturnFreedMemory()) log?.Invoke($"freed memory returned to the system, rss {Rss()} MB");
         threads = MemoryBudget.Workers(threads, image.Size, log);
@@ -447,27 +448,64 @@ public static class ParallelOptimize
     private static ReadOnlySpan<char> MangledDefSpan(string name)
     {
         if (!name.StartsWith("_CN", StringComparison.Ordinal)) return ReadOnlySpan<char>.Empty;
+        // Bit (depth - 1) is 1 when the enclosing construct is a function pointer (Fp/Up), where '_' precedes param count.
         int pos = 3, depth = 1;
+        ulong fpMask = 0;
+        var afterN = true;
         while (pos < name.Length)
         {
             var c = name[pos];
             if (char.IsAsciiDigit(c))
             {
                 if (!SkipLengthPrefixedUtf8(name, ref pos)) return ReadOnlySpan<char>.Empty;
+                afterN = false;
             }
-            else if (c is 'I' or 'N')
+            else if (c == 'N')
             {
+                if (depth < 64) fpMask &= ~(1UL << depth);
                 depth++;
                 pos++;
+                afterN = true;
+            }
+            else if (c == 'I')
+            {
+                if (depth < 64) fpMask &= ~(1UL << depth);
+                depth++;
+                pos++;
+                afterN = false;
+            }
+            else if (c is 'F' or 'U' && pos + 1 < name.Length && name[pos + 1] == 'p')
+            {
+                if (depth < 64) fpMask |= 1UL << depth;
+                depth++;
+                pos += 2;
+                if (c == 'U')
+                    while (pos < name.Length && char.IsAsciiDigit(name[pos])) pos++;
+                afterN = false;
+            }
+            else if (c == 'A')
+            {
+                pos++;
+                if (!afterN)
+                    while (pos < name.Length && char.IsAsciiDigit(name[pos])) pos++;
+                afterN = false;
+            }
+            else if (c == '_' && depth <= 64 && (fpMask & (1UL << (depth - 1))) != 0)
+            {
+                pos++;
+                while (pos < name.Length && char.IsAsciiDigit(name[pos])) pos++;
+                afterN = false;
             }
             else if (c == 'E')
             {
                 pos++;
                 if (--depth == 0) return name.AsSpan(0, pos);
+                afterN = false;
             }
             else
             {
                 pos++;
+                afterN = false;
             }
         }
         return ReadOnlySpan<char>.Empty;

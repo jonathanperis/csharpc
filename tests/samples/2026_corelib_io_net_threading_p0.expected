@@ -1,0 +1,32 @@
+bare-enoent: FileNotFoundException
+win32-inner: System.ComponentModel.Win32Exception (0x80004005): outer
+ ---> System.InvalidOperationException: inner
+win32-fr: System.ComponentModel.Win32Exception (5): msg
+win32-neg: System.ComponentModel.Win32Exception (0x80004005): msg
+console-neg1: -1,-1
+console-invalid: ArgumentException
+console-enc-utf8: True
+console-std: True,True
+oid-enum-before: ArgumentOutOfRangeException
+oid-null-lookup: NullReferenceException
+stream-offset-past-len: ArgumentOutOfRangeException
+stream-read: 2
+stream-double-end: InvalidOperationException
+stream-read-async: 3
+waitall-rollback: False
+waitall-after: abandoned
+waitall-signaled: True
+ct-before: False
+ct-after: True
+env-page-valid: True
+env-cwd-nonempty: True
+env-empty: ArgumentException
+env-eq: ArgumentException
+env-roundtrip: ok
+env-dict: ok
+env-cleared: True
+fsw-neg-timeout: ArgumentOutOfRangeException
+fsw-timeout: True,False
+sock-reuse-on: 1
+sock-reuse-off: 0
+sock-df: 2,True

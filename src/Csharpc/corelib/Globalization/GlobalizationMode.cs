@@ -238,14 +238,21 @@ namespace CsharpcCoreLib.Globalization
                 version = icuSuffixAndVersion;
             }
 
+            if (icuSuffix.Contains('/') || icuSuffix.Contains('\\') || icuSuffix.Contains("..")
+                || version.Contains('/') || version.Contains('\\') || version.Contains(".."))
+            {
+                FailFast($"Invalid app-local ICU configuration: {icuSuffixAndVersion}");
+            }
+
 #if CSHARPC_TARGET_MACOS
             const string extension = ".dylib";
             bool versionAtEnd = false;
+            string suffixAndSeparator = icuSuffix.Length > 0 || version.Length > 0 ? icuSuffix + "." : "";
 #else
             string extension = version.Length > 0 ? "so." : "so";
             bool versionAtEnd = true;
-#endif
             string suffixAndSeparator = icuSuffix + ".";
+#endif
 
 #if !CSHARPC_TARGET_MACOS
             // In Linux we need to load libicudata first because libicuuc and libicui18n depend on it. In order for the loader to find

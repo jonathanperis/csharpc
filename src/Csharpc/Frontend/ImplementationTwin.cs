@@ -60,22 +60,18 @@ internal static class ImplementationTwin
 
     private static HashSet<string> KeptReferenceTypes(HashSet<string> replaced)
     {
-        var names = new HashSet<string>(StringComparer.Ordinal);
+        var files = new List<string>();
         foreach (var reference in RoslynFrontend.ReferenceAssemblies().OfType<PortableExecutableReference>())
         {
             if (reference.FilePath is not { } file || replaced.Contains(Path.GetFileNameWithoutExtension(file))) continue;
-            try
-            {
-                using var pe = new PEReader(File.OpenRead(file));
-                var md = pe.GetMetadataReader();
-                foreach (var h in md.TypeDefinitions)
-                {
-                    var t = md.GetTypeDefinition(h);
-                    if (t.GetDeclaringType().IsNil && (t.Attributes & TypeAttributes.VisibilityMask) == TypeAttributes.Public)
-                        names.Add(FullName(md, t));
-                }
-            }
-            catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException) { }
+            files.Add(file);
+        }
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in ReferencePackIndex.Load(files, tolerateErrors: true))
+        {
+            if (entry is null) continue;
+            foreach (var (ns, name) in entry.PublicTopLevelTypes)
+                names.Add(ns.Length > 0 ? ns + "." + name : name);
         }
         return names;
     }
