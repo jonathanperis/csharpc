@@ -151,13 +151,13 @@ public sealed partial class ModuleCodeGen
             foreach (var dep in dependents.ToList()) InvalidatePreinit(dep);
     }
 
-    /// <summary>Records an instance field write or address-take outside the declaring class's own instance constructors.</summary>
-    internal void NoteInstanceFieldModified(IFieldSymbol field, IMethodSymbol? accessor)
+    /// <summary>Records an instance field write or address-take outside the declaring class's own instance constructors on <c>this</c>.</summary>
+    internal void NoteInstanceFieldModified(IFieldSymbol field, IMethodSymbol? accessor, bool onThis = false)
     {
         var mapped = CoreLib.Map(field);
         var key = NormalizeFieldKey(mapped);
         var owner = NormalizePreinitType(key.ContainingType);
-        if (accessor is { MethodKind: MethodKind.Constructor }
+        if (onThis && accessor is { MethodKind: MethodKind.Constructor }
             && SymbolEqualityComparer.Default.Equals(NormalizePreinitType(accessor.ContainingType), owner))
             return;
         if (IsCanonDependent(mapped.ContainingType))
@@ -771,7 +771,7 @@ public sealed partial class ModuleCodeGen
             ILOpCode.Conv_i8 => PreinitValue.FromI64(v.Kind == PreinitValueKind.Int32 || (v.Kind == PreinitValueKind.NativeInt && is32Bit) ? (int)v.Bits : v.Bits),
             ILOpCode.Conv_u8 => PreinitValue.FromI64(v.Kind == PreinitValueKind.Int32 || (v.Kind == PreinitValueKind.NativeInt && is32Bit) ? (long)(uint)v.Bits : v.Bits),
             ILOpCode.Conv_i => PreinitValue.FromNint(v.Kind == PreinitValueKind.Int32 || is32Bit ? (int)v.Bits : v.Bits),
-            ILOpCode.Conv_u => PreinitValue.FromNint(is32Bit ? (int)v.Bits : (v.Kind == PreinitValueKind.Int32 ? (long)(uint)v.Bits : v.Bits)),
+            ILOpCode.Conv_u => PreinitValue.FromNint(is32Bit ? (long)(uint)v.Bits : (v.Kind == PreinitValueKind.Int32 ? (long)(uint)v.Bits : v.Bits)),
             _ => PreinitValue.Null,
         };
         return result.Kind != PreinitValueKind.Null;

@@ -232,7 +232,7 @@ public sealed partial class FunctionCodeGen
             // so the delegate calls the unboxing thunk that passes the payload. Calling the method itself would hand
             // it the box, eight bytes (the header) before the struct's fields.
             case IMethodReferenceOperation { Instance: { } structReceiver } group when !group.Method.IsStatic
-                && group.Method.ContainingType.IsValueType && _m.IsUserMethod(group.Method):
+                && S(group.Method).ContainingType.IsValueType && _m.IsUserMethod(S(group.Method)):
             {
                 var receiver = EmitValue(structReceiver);
                 var receiverType = TypeOf(structReceiver);
@@ -242,7 +242,7 @@ public sealed partial class FunctionCodeGen
                 described = structMethod;
                 break;
             }
-            case IMethodReferenceOperation group when _m.IsUserMethod(group.Method)
+            case IMethodReferenceOperation group when _m.IsUserMethod(S(group.Method))
                 || (group.IsVirtual && group.Instance is not null
                     && S(group.Method) is { ContainingType.SpecialType: SpecialType.System_Object, Name: "ToString" or "Equals" or "GetHashCode", IsVirtual: true }
                     && TypeOf(group.Instance) is { } instType && S(instType) is INamedTypeSymbol { TypeKind: TypeKind.Class } recvClass

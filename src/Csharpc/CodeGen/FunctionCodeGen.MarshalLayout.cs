@@ -420,8 +420,21 @@ public sealed partial class FunctionCodeGen
     // DestroyStructure<T>(IntPtr) / DestroyStructure(IntPtr, Type)
     private LLVMValueRef MarshalDestroyStructure(IInvocationOperation inv, IArgumentOperation[] arguments, ITypeSymbol? typeArgument)
     {
-        if (arguments.Length == 2 && IsNullConstant(arguments[1].Value)) { ThrowMarshalNull("structuretype"); return default; }
         var target = S(inv.TargetMethod);
+        if (arguments.Length == 2 && IsNullConstant(arguments[1].Value))
+        {
+            // .NET 11 checks ptr before structuretype even when structuretype is null.
+            var nullPtr = EmitArgument(arguments[0], target);
+            var nullFail = NewBlock("null.ptr");
+            var nullTypeOk = NewBlock("ptr.ok");
+            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, nullPtr, LlvmContext.Null(nullPtr.Type)), nullFail, nullTypeOk);
+            _b.PositionAtEnd(nullFail);
+            CallCoreLib("ThrowHelper", "MarshalArgumentNull", _m.StringLiteral("ptr"));
+            _b.Unreachable();
+            _b.PositionAtEnd(nullTypeOk);
+            ThrowMarshalNull("structuretype");
+            return default;
+        }
         var type = arguments.Length == 2 ? MarshalTypeOf(arguments[1].Value, structure: false) : typeArgument;
         if (type is null || _m.IsCanonDependent(type))
         {

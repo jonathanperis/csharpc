@@ -1,0 +1,6 @@
+flags=True Read, Write, Exec
+mre=False,True,False cd=2,False,1,0,True
+whenall=2
+weak=True
+refdel=42
+done

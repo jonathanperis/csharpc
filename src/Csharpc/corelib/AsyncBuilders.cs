@@ -49,11 +49,11 @@ namespace CsharpcCoreLib
         // (AsyncLocal values, cultures), and the resuming thread gets its own back afterwards.
         public void MoveNext()
         {
-            if (FlowSuppressed) { StateMachine.MoveNext(); return; }
-            ExecutionFlow saved = ExecutionFlow.Current;
-            ExecutionFlow.Current = Flow;
+            ExecutionFlow savedFlow = ExecutionFlow.Current;
+            System.Threading.SynchronizationContext savedContext = System.Threading.SynchronizationContext.Current;
+            if (!FlowSuppressed) ExecutionFlow.Current = Flow;
             try { StateMachine.MoveNext(); }
-            finally { ExecutionFlow.Current = saved; }
+            finally { AsyncBuilderCore.RestoreContext(savedFlow, savedContext); }
         }
     }
 
@@ -259,9 +259,17 @@ namespace CsharpcCoreLib
         public void SetStateMachine(IAsyncStateMachine stateMachine) => AsyncBuilderCore.CheckStateMachine(stateMachine);
         public ValueTask<TResult> Task => _completed ? new ValueTask<TResult>(_result) : new ValueTask<TResult>(_inner.Task);
         public void AwaitOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
-            where TAwaiter : INotifyCompletion where TStateMachine : IAsyncStateMachine => _inner.AwaitOnCompleted(ref awaiter, ref stateMachine);
+            where TAwaiter : INotifyCompletion where TStateMachine : IAsyncStateMachine
+        {
+            if (_completed) throw new InvalidOperationException(AsyncBuilderCore.AlreadyCompleted);
+            _inner.AwaitOnCompleted(ref awaiter, ref stateMachine);
+        }
         public void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
-            where TAwaiter : ICriticalNotifyCompletion where TStateMachine : IAsyncStateMachine => _inner.AwaitUnsafeOnCompleted(ref awaiter, ref stateMachine);
+            where TAwaiter : ICriticalNotifyCompletion where TStateMachine : IAsyncStateMachine
+        {
+            if (_completed) throw new InvalidOperationException(AsyncBuilderCore.AlreadyCompleted);
+            _inner.AwaitUnsafeOnCompleted(ref awaiter, ref stateMachine);
+        }
         public void SetResult(TResult result)
         {
             if (_completed) throw new InvalidOperationException(AsyncBuilderCore.AlreadyCompleted);
@@ -269,7 +277,12 @@ namespace CsharpcCoreLib
             _result = result;
             _completed = true;
         }
-        public void SetException(Exception exception) => _inner.SetException(exception);
+        public void SetException(Exception exception)
+        {
+            if (exception == null) throw new ArgumentNullException("exception");
+            if (_completed) throw new InvalidOperationException(AsyncBuilderCore.AlreadyCompleted);
+            _inner.SetException(exception);
+        }
     }
 
     // Not pooled yet: csharpc's non-generic ValueTask is a csrt task pointer with no token, so a reused box
@@ -334,12 +347,14 @@ namespace CsharpcCoreLib
         public void SetResult(TResult result)
         {
             if (_box == null) { _result = result; _box = PoolingBox<TResult>.SyncSuccess; return; }
+            if (ReferenceEquals(_box, PoolingBox<TResult>.SyncSuccess)) ValueTaskSourceSentinel.Invalid();
             _box.SetResult(result);
         }
 
         public void SetException(Exception exception)
         {
             if (exception == null) throw new ArgumentNullException("exception");
+            if (ReferenceEquals(_box, PoolingBox<TResult>.SyncSuccess)) ValueTaskSourceSentinel.Invalid();
             (_box ??= new PoolingWeakOwner<TResult>().Box).SetException(exception);
         }
     }
@@ -370,6 +385,8 @@ namespace CsharpcCoreLib
 
         public TResult GetResult(short token)
         {
+            // Reject stale/pending tokens before entering the try/finally so a live caller's box is never recycled.
+            _valueTaskSource.EnsureCompleted(token);
             try { return _valueTaskSource.GetResult(token); }
             finally { Owner.ReturnOrDropBox(); }
         }
@@ -384,7 +401,9 @@ namespace CsharpcCoreLib
         {
             bool suppressed = ExecutionContextImpl.IsFlowSuppressed();
             ExecutionFlow flow = suppressed ? null : ExecutionFlow.Current;
-            PoolingBoxOwner<TResult> owner = boxField?.Owner;
+            PoolingBox<TResult> current = boxField;
+            if (ReferenceEquals(current, SyncSuccess)) ValueTaskSourceSentinel.Invalid();
+            PoolingBoxOwner<TResult> owner = current?.Owner;
             if (owner is PooledStateMachine<TResult, TStateMachine> strong)
             {
                 strong.Flow = flow;
@@ -484,11 +503,11 @@ namespace CsharpcCoreLib
         // As AsyncStateMachineBox.MoveNext: the continuation runs in the context its await captured.
         private void MoveNext()
         {
-            if (FlowSuppressed) { StateMachine.MoveNext(); return; }
-            ExecutionFlow saved = ExecutionFlow.Current;
-            ExecutionFlow.Current = Flow;
+            ExecutionFlow savedFlow = ExecutionFlow.Current;
+            System.Threading.SynchronizationContext savedContext = System.Threading.SynchronizationContext.Current;
+            if (!FlowSuppressed) ExecutionFlow.Current = Flow;
             try { StateMachine.MoveNext(); }
-            finally { ExecutionFlow.Current = saved; }
+            finally { AsyncBuilderCore.RestoreContext(savedFlow, savedContext); }
         }
     }
 

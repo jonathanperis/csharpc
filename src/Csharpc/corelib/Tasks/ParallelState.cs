@@ -110,10 +110,22 @@ namespace CsharpcCoreLib
         private static readonly ParallelOptions s_defaults = new ParallelOptions();
 
         /// <summary>Runs `worker` on `degree` threads (the calling one included) and rethrows what the loop collected.</summary>
-        private static void RunWorkers(int degree, Action worker)
+        private static void RunWorkers(int degree, TaskScheduler scheduler, Action worker, ConcurrentQueue<Exception> exceptions, Action onAbort)
         {
+            degree = ParallelForSupport.CapDegree(degree, scheduler);
             var helpers = new Task[degree - 1];
-            for (int w = 0; w < helpers.Length; w++) helpers[w] = Task.Run(worker);
+            int started = 0;
+            try
+            {
+                for (; started < helpers.Length; started++) helpers[started] = ParallelForSupport.StartWorker(worker, scheduler);
+            }
+            catch (Exception e)
+            {
+                exceptions.Enqueue(e);
+                onAbort?.Invoke();
+                ParallelForSupport.DrainStartedWorkers(helpers, started, exceptions);
+                throw new AggregateException(exceptions);
+            }
             worker();
             if (helpers.Length > 0) Task.WaitAll(helpers);
         }
@@ -124,8 +136,13 @@ namespace CsharpcCoreLib
             if (token.IsCancellationRequested) throw new OperationCanceledException(token);
         }
 
-        private static void Fail(ParallelLoopFlags flags, ConcurrentQueue<Exception> exceptions, Exception e)
+        private static void Fail(ParallelLoopFlags flags, ConcurrentQueue<Exception> exceptions, Exception e, CancellationToken token)
         {
+            if (ParallelForSupport.IsMatchingCancellation(e, token))
+            {
+                flags.Set(ParallelLoopFlags.Canceled);
+                return;
+            }
             exceptions.Enqueue(e);
             flags.Set(ParallelLoopFlags.Exceptional);
         }
@@ -140,10 +157,11 @@ namespace CsharpcCoreLib
             var flags = new ParallelLoopFlags();
             if (from >= to) return flags.Result();
             var exceptions = new ConcurrentQueue<Exception>();
-            long next = from;
-            long count = to - from;
-            int degree = Degree(options);
-            if (count < degree) degree = (int)count;
+            long next = 0;
+            ulong count = (ulong)to - (ulong)from;
+            TaskScheduler scheduler = options.TaskScheduler;
+            int degree = ParallelForSupport.CapDegree(Degree(options), scheduler);
+            if (count < (ulong)degree) degree = (int)count;
             CancellationTokenRegistration registration = token.CanBeCanceled ? token.Register(() => flags.Set(ParallelLoopFlags.Canceled)) : default;
             Action worker = () =>
             {
@@ -155,22 +173,23 @@ namespace CsharpcCoreLib
                 {
                     while (!flags.Halted)
                     {
-                        long i = Interlocked.Increment(ref next) - 1;
-                        if (i >= to || i < from) break; // (overflow past long.MaxValue ends the loop too)
+                        long offset = Interlocked.Increment(ref next) - 1;
+                        if (offset < 0 || (ulong)offset >= count) break;
+                        long i = unchecked(from + offset);
                         if (flags.ShouldExit(i)) break;
                         if (!started) { started = true; if (localInit != null) local = localInit(); }
                         state._currentIteration = i;
                         local = body(i, exposed, local);
                     }
                 }
-                catch (Exception e) { Fail(flags, exceptions, e); }
+                catch (Exception e) { Fail(flags, exceptions, e, token); }
                 finally
                 {
                     if (started && localFinally != null)
-                        try { localFinally(local); } catch (Exception e) { Fail(flags, exceptions, e); }
+                        try { localFinally(local); } catch (Exception e) { Fail(flags, exceptions, e, token); }
                 }
             };
-            try { RunWorkers(degree, worker); }
+            try { RunWorkers(degree, scheduler, worker, exceptions, () => flags.Set(ParallelLoopFlags.Exceptional)); }
             finally { registration.Dispose(); }
             Finish(flags, exceptions, token);
             return flags.Result();
@@ -214,7 +233,8 @@ namespace CsharpcCoreLib
             }
             var flags = new ParallelLoopFlags();
             var exceptions = new ConcurrentQueue<Exception>();
-            int degree = Degree(options);
+            TaskScheduler scheduler = options.TaskScheduler;
+            int degree = ParallelForSupport.CapDegree(Degree(options), scheduler);
             CancellationTokenRegistration registration = token.CanBeCanceled ? token.Register(() => flags.Set(ParallelLoopFlags.Canceled)) : default;
             Action worker = () =>
             {
@@ -240,21 +260,22 @@ namespace CsharpcCoreLib
                     else
                     {
                         using (IEnumerator<TSource> partition = plain.GetEnumerator())
-                            while (!flags.Halted && partition.MoveNext())
+                            while (Volatile.Read(ref flags.Value) == ParallelLoopFlags.None && partition.MoveNext())
                             {
                                 if (!started) { started = true; if (localInit != null) local = localInit(); }
                                 local = body(partition.Current, exposed, 0, local);
+                                if (Volatile.Read(ref flags.Value) != ParallelLoopFlags.None) break;
                             }
                     }
                 }
-                catch (Exception e) { Fail(flags, exceptions, e); }
+                catch (Exception e) { Fail(flags, exceptions, e, token); }
                 finally
                 {
                     if (started && localFinally != null)
-                        try { localFinally(local); } catch (Exception e) { Fail(flags, exceptions, e); }
+                        try { localFinally(local); } catch (Exception e) { Fail(flags, exceptions, e, token); }
                 }
             };
-            try { RunWorkers(degree, worker); }
+            try { RunWorkers(degree, scheduler, worker, exceptions, () => flags.Set(ParallelLoopFlags.Exceptional)); }
             finally { registration.Dispose(); }
             Finish(flags, exceptions, token);
             return flags.Result();
@@ -280,19 +301,25 @@ namespace CsharpcCoreLib
             if (actions.Length == 0) return;
             var exceptions = new ConcurrentQueue<Exception>();
             long next = -1;
-            int degree = Math.Min(Degree(options), actions.Length);
+            TaskScheduler scheduler = options.TaskScheduler;
+            int degree = Math.Min(ParallelForSupport.CapDegree(Degree(options), scheduler), actions.Length);
+            CancellationToken token = options.CancellationToken;
+            int aborted = 0;
             Action worker = () =>
             {
                 long i;
-                while ((i = Interlocked.Increment(ref next)) < actions.Length && !options.CancellationToken.IsCancellationRequested)
+                while (Volatile.Read(ref aborted) == 0 && (i = Interlocked.Increment(ref next)) < actions.Length && !token.IsCancellationRequested)
                 {
                     try { actions[i](); }
-                    catch (Exception e) { exceptions.Enqueue(e); }
+                    catch (Exception e)
+                    {
+                        if (!ParallelForSupport.IsMatchingCancellation(e, token)) exceptions.Enqueue(e);
+                    }
                 }
             };
-            RunWorkers(degree, worker);
+            RunWorkers(degree, scheduler, worker, exceptions, () => Volatile.Write(ref aborted, 1));
             if (!exceptions.IsEmpty) throw new AggregateException(exceptions);
-            options.CancellationToken.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
         }
 
         // ---- ForEachAsync / ForAsync --------------------------------------------------------------------------------
@@ -343,14 +370,16 @@ namespace CsharpcCoreLib
         /// </summary>
         private static Task Dispatch<T>(ParallelOptions options, Func<(bool, T)> next, Func<T, CancellationToken, ValueTask> body, IDisposable resource)
         {
-            int degree = Degree(options);
+            TaskScheduler scheduler = options.TaskScheduler;
+            bool customScheduler = scheduler != null && !ReferenceEquals(scheduler, TaskScheduler.Default);
+            int degree = ParallelForSupport.CapDegree(Degree(options), scheduler);
             CancellationToken userToken = options.CancellationToken;
             var linked = CancellationTokenSource.CreateLinkedTokenSource(userToken);
             var exceptions = new ConcurrentQueue<Exception>();
             var completion = new TaskCompletionSource();
             async Task Worker()
             {
-                await Task.Yield();
+                if (!customScheduler) await Task.Yield();
                 while (!linked.IsCancellationRequested)
                 {
                     (bool has, T item) taken;
@@ -360,7 +389,9 @@ namespace CsharpcCoreLib
                     try { await body(taken.item, linked.Token).ConfigureAwait(false); }
                     catch (Exception e)
                     {
-                        if (!(e is OperationCanceledException && linked.IsCancellationRequested)) exceptions.Enqueue(e);
+                        bool matched = e is OperationCanceledException oce && linked.IsCancellationRequested
+                            && (oce.CancellationToken == linked.Token || (userToken.CanBeCanceled && oce.CancellationToken == userToken));
+                        if (!matched) exceptions.Enqueue(e);
                         linked.Cancel();
                         return;
                     }
@@ -371,9 +402,32 @@ namespace CsharpcCoreLib
                 try
                 {
                     var workers = new Task[degree];
-                    for (int w = 0; w < workers.Length; w++) workers[w] = Worker();
-                    await Task.WhenAll(workers).ConfigureAwait(false);
+                    int started = 0;
+                    try
+                    {
+                        for (; started < workers.Length; started++)
+                            workers[started] = customScheduler
+                                ? Task.Factory.StartNew(Worker, CancellationToken.None, TaskCreationOptions.DenyChildAttach, scheduler).Unwrap()
+                                : Worker();
+                    }
+                    catch (Exception e)
+                    {
+                        exceptions.Enqueue(e);
+                        try { linked.Cancel(); }
+                        catch (Exception ce) { exceptions.Enqueue(ce); }
+                    }
+                    if (started > 0)
+                    {
+                        Task[] running = workers;
+                        if (started < workers.Length)
+                        {
+                            running = new Task[started];
+                            Array.Copy(workers, running, started);
+                        }
+                        await Task.WhenAll(running).ConfigureAwait(false);
+                    }
                 }
+                catch (Exception e) { exceptions.Enqueue(e); }
                 finally { resource?.Dispose(); linked.Dispose(); }
                 if (!exceptions.IsEmpty) completion.SetException(exceptions);
                 else if (userToken.IsCancellationRequested) completion.SetCanceled(userToken);

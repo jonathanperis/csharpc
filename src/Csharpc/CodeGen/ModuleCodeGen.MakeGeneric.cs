@@ -39,7 +39,8 @@ public sealed partial class ModuleCodeGen
         public override bool Equals(TypeValueExpr? other) =>
             other is DirectTypeExpr o && SymbolEqualityComparer.Default.Equals(Type, o.Type)
             && SymbolEqualityComparer.Default.Equals(CanonicalContext, o.CanonicalContext);
-        public override int GetHashCode() => HashCode.Combine(1, SymbolEqualityComparer.Default.GetHashCode(Type));
+        public override int GetHashCode() => HashCode.Combine(1, SymbolEqualityComparer.Default.GetHashCode(Type),
+            CanonicalContext is null ? 0 : SymbolEqualityComparer.Default.GetHashCode(CanonicalContext));
     }
 
     internal sealed class StaticFieldTypeExpr(IFieldSymbol field) : TypeValueExpr
@@ -131,7 +132,15 @@ public sealed partial class ModuleCodeGen
         public string? Name { get; } = name;
         public override bool Equals(MethodValueExpr? other) =>
             other is NamedMethodLookupExpr o && Name == o.Name && Owners.SequenceEqual(o.Owners);
-        public override int GetHashCode() => HashCode.Combine(2, Name, Owners.Length);
+        public override int GetHashCode()
+        {
+            var hc = new HashCode();
+            hc.Add(2);
+            hc.Add(Name);
+            hc.Add(Owners.Length);
+            foreach (var owner in Owners) hc.Add(owner);
+            return hc.ToHashCode();
+        }
     }
 
     internal sealed class SameMetadataMethodExpr(ImmutableArray<TypeValueExpr> owners, MethodValueExpr target) : MethodValueExpr
@@ -140,7 +149,15 @@ public sealed partial class ModuleCodeGen
         public MethodValueExpr Target { get; } = target;
         public override bool Equals(MethodValueExpr? other) =>
             other is SameMetadataMethodExpr o && Target.Equals(o.Target) && Owners.SequenceEqual(o.Owners);
-        public override int GetHashCode() => HashCode.Combine(3, Target, Owners.Length);
+        public override int GetHashCode()
+        {
+            var hc = new HashCode();
+            hc.Add(3);
+            hc.Add(Target);
+            hc.Add(Owners.Length);
+            foreach (var owner in Owners) hc.Add(owner);
+            return hc.ToHashCode();
+        }
     }
 
     internal sealed class StaticFieldMethodExpr(IFieldSymbol field) : MethodValueExpr

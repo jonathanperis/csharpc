@@ -36,8 +36,15 @@ namespace CsharpcCoreLib
         /// ValueTask.DangerousCreateFromTypedValueTask: the untyped view of a ValueTask&lt;TResult&gt; (Stream.WriteAsync over a
         /// ReadOnlyMemory, TextWriter.WriteAsync). It consumes the typed one, as CoreLib's reuses its object and token.
         /// </summary>
-        public static ValueTask DangerousCreateFromTypedValueTask<TResult>(ValueTask<TResult> valueTask) =>
-            valueTask.IsCompletedSuccessfully ? default : new ValueTask(valueTask.AsTask());
+        public static ValueTask DangerousCreateFromTypedValueTask<TResult>(ValueTask<TResult> valueTask)
+        {
+            if (valueTask.IsCompletedSuccessfully)
+            {
+                _ = valueTask.GetAwaiter().GetResult();
+                return default;
+            }
+            return new ValueTask(valueTask.AsTask());
+        }
     }
 
     [ShadowMembers("System.Decimal")]
