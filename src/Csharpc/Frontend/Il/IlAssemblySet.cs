@@ -1101,18 +1101,21 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     /// CsharpcCoreLib.Upstream.System.Numerics.BFloat16): one type to the program, so a signature naming either matches the other (a corelib
     /// contract member returning BFloat16, called by the slice's IL).
     /// </summary>
-    private static (IReadOnlyList<(string Real, string Slice)> Source, Dictionary<string, string> Map)? s_sliceTwinCache;
+    private sealed record SliceTwinCache(IReadOnlyList<(string Real, string Slice)> Source, Dictionary<string, string> Map);
+
+    private static volatile SliceTwinCache? s_sliceTwinCache;
 
     private static Dictionary<string, string> SliceTwinMap(IReadOnlyList<(string Real, string Slice)> entries)
     {
-        if (s_sliceTwinCache is { } cached && ReferenceEquals(cached.Source, entries)) return cached.Map;
+        var cached = s_sliceTwinCache;
+        if (cached is not null && ReferenceEquals(cached.Source, entries)) return cached.Map;
         var map = new Dictionary<string, string>(entries.Count * 2, StringComparer.Ordinal);
         foreach (var (real, slice) in entries)
         {
             map[real] = slice;
             map[slice] = real;
         }
-        s_sliceTwinCache = (entries, map);
+        s_sliceTwinCache = new SliceTwinCache(entries, map);
         return map;
     }
 

@@ -14,6 +14,10 @@ int main(int argc, char** argv) {
     int status;
     struct rusage usage;
     if (wait4(pid, &status, 0, &usage) < 0) return 1;
+#ifdef __APPLE__
+    fprintf(stderr, "%ld\n", usage.ru_maxrss / 1024);
+#else
     fprintf(stderr, "%ld\n", usage.ru_maxrss);
+#endif
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }

@@ -1,7 +1,134 @@
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <UsingTask TaskName="CsharpcWriteArgsRsp" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <FilePath ParameterType="System.String" Required="true" />
+      <RawArgs ParameterType="System.String" />
+      <UnixQuotes ParameterType="System.Boolean" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var s = RawArgs ?? "";
+var tokens = new List<string>();
+int i = 0;
+while (i < s.Length)
+{
+    while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
+    if (i >= s.Length) break;
+    var sb = new StringBuilder();
+    bool inDq = false, inSq = false;
+    while (i < s.Length)
+    {
+        char c = s[i];
+        if (!inDq && !inSq && char.IsWhiteSpace(c)) break;
+        if (UnixQuotes)
+        {
+            if (inSq)
+            {
+                if (c == '\'') inSq = false;
+                else sb.Append(c);
+                i++;
+                continue;
+            }
+            if (inDq)
+            {
+                if (c == '\\' && i + 1 < s.Length && (s[i + 1] == '"' || s[i + 1] == '\\'))
+                {
+                    sb.Append(s[i + 1]);
+                    i += 2;
+                }
+                else if (c == '"')
+                {
+                    inDq = false;
+                    i++;
+                }
+                else
+                {
+                    sb.Append(c);
+                    i++;
+                }
+                continue;
+            }
+            if (c == '\\' && i + 1 < s.Length) { sb.Append(s[i + 1]); i += 2; continue; }
+            if (c == '\'') { inSq = true; i++; continue; }
+            if (c == '"') { inDq = true; i++; continue; }
+            sb.Append(c);
+            i++;
+        }
+        else
+        {
+            if (c == '\\')
+            {
+                int bs = 0;
+                while (i + bs < s.Length && s[i + bs] == '\\') bs++;
+                if (i + bs < s.Length && s[i + bs] == '"')
+                {
+                    sb.Append('\\', bs / 2);
+                    if (bs % 2 == 1) sb.Append('"');
+                    else inDq = !inDq;
+                    i += bs + 1;
+                }
+                else
+                {
+                    sb.Append('\\', bs);
+                    i += bs;
+                }
+                continue;
+            }
+            if (c == '"') { inDq = !inDq; i++; continue; }
+            sb.Append(c);
+            i++;
+        }
+    }
+    tokens.Add(sb.ToString());
+}
+var lines = new List<string>(tokens.Count);
+foreach (var tok in tokens)
+{
+    bool needsQuote = tok.Length == 0 || tok[0] == '#';
+    if (!needsQuote)
+    {
+        foreach (var ch in tok)
+            if (char.IsWhiteSpace(ch) || ch == '"') { needsQuote = true; break; }
+    }
+    if (!needsQuote) { lines.Add(tok); continue; }
+    var q = new StringBuilder(tok.Length + 4).Append('"');
+    for (int j = 0; j < tok.Length; )
+    {
+        if (tok[j] == '\\')
+        {
+            int bs = 0;
+            while (j + bs < tok.Length && tok[j + bs] == '\\') bs++;
+            if (j + bs == tok.Length) q.Append('\\', bs * 2);
+            else if (tok[j + bs] == '"') { q.Append('\\', bs * 2 + 1).Append('"'); j++; }
+            else q.Append('\\', bs);
+            j += bs;
+        }
+        else if (tok[j] == '"') { q.Append("\\\""); j++; }
+        else { q.Append(tok[j]); j++; }
+    }
+    lines.Add(q.Append('"').ToString());
+}
+var dir = Path.GetDirectoryName(Path.GetFullPath(FilePath));
+if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+var content = lines.Count == 0 ? "" : string.Join(Environment.NewLine, lines) + Environment.NewLine;
+if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != content)
+    File.WriteAllText(FilePath, content, new UTF8Encoding(false));
+]]></Code>
+    </Task>
+  </UsingTask>
+
   <PropertyGroup Condition="'$(_CsharpcPublishAotActive)' == 'true'">
     <_CsharpcPublishAotRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.rsp</_CsharpcPublishAotRspFile>
     <_CsharpcPublishAotLinkRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.link.rsp</_CsharpcPublishAotLinkRspFile>
+    <_CsharpcPublishAotArgsRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.args.rsp</_CsharpcPublishAotArgsRspFile>
+    <_CsharpcSq>'</_CsharpcSq>
+    <_CsharpcDq>"</_CsharpcDq>
+    <_CsharpcUnixQuotes>false</_CsharpcUnixQuotes>
+    <_CsharpcUnixQuotes Condition="!$([MSBuild]::IsOSPlatform('Windows'))">true</_CsharpcUnixQuotes>
   </PropertyGroup>
 
   <!--
@@ -48,7 +175,7 @@
           DependsOnTargets="WriteIlcRspFileForCompilation;$(IlcCompileDependsOn)"
           Condition="'$(_CsharpcPublishAotActive)' == 'true'">
     <PropertyGroup Condition="'$(NETCoreSdkVersion)' != ''">
-      <_CsharpcSdkVersionBase>$([System.String]::Copy('$(NETCoreSdkVersion)').Split('-')[0].Split('+')[0])</_CsharpcSdkVersionBase>
+      <_CsharpcSdkVersionBase>$(NETCoreSdkVersion.Split('-')[0].Split('+')[0])</_CsharpcSdkVersionBase>
     </PropertyGroup>
     <Error Condition="'$(CsharpcSkipSdkVersionCheck)' != 'true' and '$(NETCoreSdkVersion)' != '' and ($([MSBuild]::VersionLessThan('$(_CsharpcSdkVersionBase)', '11.0.0')) or $(NETCoreSdkVersion.StartsWith('11.0.0-')) or $(NETCoreSdkVersion.StartsWith('11.0.100-')))"
            Text="Csharpc.Sdk requires .NET 11 GA SDK (11.0.100 or newer; found '$(NETCoreSdkVersion)'). Install .NET 11 GA, set CsharpcSkipSdkVersionCheck=true to override, or use the standalone NativeAOT csharpc release (https://github.com/jonathanperis/csharpc#quick-install)." />
@@ -67,10 +194,10 @@
           BeforeTargets="LinkNative"
           Condition="'$(_CsharpcPublishAotActive)' == 'true'">
     <PropertyGroup>
-      <_CsharpcResolvedNativeBinary>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(NativeBinary)'))</_CsharpcResolvedNativeBinary>
-      <_CsharpcResolvedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != '' and Exists('$(IlcFrameworkNativePath)')">$([MSBuild]::NormalizePath('$(IlcFrameworkNativePath)'))</_CsharpcResolvedFrameworkNativePath>
-      <_CsharpcNormalizedSdkPath Condition="'$(IlcSdkPath)' != ''">$([MSBuild]::NormalizeDirectory('$(IlcSdkPath)'))</_CsharpcNormalizedSdkPath>
-      <_CsharpcNormalizedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != ''">$([MSBuild]::NormalizeDirectory('$(IlcFrameworkNativePath)'))</_CsharpcNormalizedFrameworkNativePath>
+      <_CsharpcResolvedNativeBinary>$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(NativeBinary)))</_CsharpcResolvedNativeBinary>
+      <_CsharpcResolvedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != '' and Exists('$(IlcFrameworkNativePath)')">$([MSBuild]::NormalizePath($(IlcFrameworkNativePath)))</_CsharpcResolvedFrameworkNativePath>
+      <_CsharpcNormalizedSdkPath Condition="'$(IlcSdkPath)' != ''">$([MSBuild]::NormalizeDirectory($(IlcSdkPath)))</_CsharpcNormalizedSdkPath>
+      <_CsharpcNormalizedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != ''">$([MSBuild]::NormalizeDirectory($(IlcFrameworkNativePath)))</_CsharpcNormalizedFrameworkNativePath>
     </PropertyGroup>
     <ItemGroup>
       <_CsharpcPublishAotArg Remove="@(_CsharpcPublishAotArg)" />
@@ -84,15 +211,17 @@
       <_CsharpcPublishAotArg Condition="'$(_targetOS)' != ''" Include="--targetos:$(_targetOS)" />
       <_CsharpcPublishAotArg Condition="'$(_targetArchitectureWithAbi)' != ''" Include="--targetarch:$(_targetArchitectureWithAbi)" />
       <_CsharpcPublishAotArg Condition="'$(_CsharpcResolvedFrameworkNativePath)' != ''" Include="--framework-native-path:$(_CsharpcResolvedFrameworkNativePath)" />
-      <_CsharpcPublishAotArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $(CsharpcArgs)" />
+      <_CsharpcPublishAotArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $([MSBuild]::Escape($(CsharpcArgs.Replace(&quot;&#xD;&quot;, &quot; &quot;).Replace(&quot;&#xA;&quot;, &quot; &quot;))))" />
 
       <_CsharpcUserNativeLibraryCandidate Remove="@(_CsharpcUserNativeLibraryCandidate)" />
       <_CsharpcUserNativeLibraryCandidate Include="@(NativeLibrary)" Exclude="@(_CsharpcIlcNativeLibrary)" />
       <!-- Extra guard against any ILCompiler SDK/runtime libraries added outside SetupOSSpecificProps. -->
       <_CsharpcUserNativeLibraryCandidate Remove="@(_CsharpcUserNativeLibraryCandidate)"
-          Condition="('$(_CsharpcNormalizedSdkPath)' != '' and $([System.String]::Copy('%(FullPath)').StartsWith('$(_CsharpcNormalizedSdkPath)', System.StringComparison.OrdinalIgnoreCase)))
-                     or ('$(_CsharpcNormalizedFrameworkNativePath)' != '' and $([System.String]::Copy('%(FullPath)').StartsWith('$(_CsharpcNormalizedFrameworkNativePath)', System.StringComparison.OrdinalIgnoreCase)))
-                     or '%(Filename)%(Extension)' == 'libbootstrapper.o'
+          Condition="'@(_CsharpcUserNativeLibraryCandidate)' != '' and '$(_CsharpcNormalizedSdkPath)' != '' and $([System.String]::Copy('%(FullPath)').StartsWith($(_CsharpcNormalizedSdkPath), System.StringComparison.OrdinalIgnoreCase))" />
+      <_CsharpcUserNativeLibraryCandidate Remove="@(_CsharpcUserNativeLibraryCandidate)"
+          Condition="'@(_CsharpcUserNativeLibraryCandidate)' != '' and '$(_CsharpcNormalizedFrameworkNativePath)' != '' and $([System.String]::Copy('%(FullPath)').StartsWith($(_CsharpcNormalizedFrameworkNativePath), System.StringComparison.OrdinalIgnoreCase))" />
+      <_CsharpcUserNativeLibraryCandidate Remove="@(_CsharpcUserNativeLibraryCandidate)"
+          Condition="'%(Filename)%(Extension)' == 'libbootstrapper.o'
                      or '%(Filename)%(Extension)' == 'libbootstrapperdll.o'
                      or '%(Filename)%(Extension)' == 'libstdc++compat.a'
                      or '%(Filename)%(Extension)' == 'libaotminipal.a'
@@ -134,6 +263,7 @@
     <MakeDir Directories="$(NativeIntermediateOutputPath)" />
     <WriteLinesToFile File="$(_CsharpcPublishAotRspFile)" Lines="@(_CsharpcPublishAotArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
     <WriteLinesToFile File="$(_CsharpcPublishAotLinkRspFile)" Lines="@(_CsharpcLinkArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <CsharpcWriteArgsRsp Condition="'$(CsharpcArgs)' != ''" FilePath="$(_CsharpcPublishAotArgsRspFile)" RawArgs="$(CsharpcArgs)" UnixQuotes="$(_CsharpcUnixQuotes)" />
   </Target>
 
   <!--
@@ -148,10 +278,19 @@
           Condition="'$(_CsharpcPublishAotActive)' == 'true'">
     <Message Text="Generating native code (csharpc)" Importance="high" />
 
-    <MakeDir Directories="$(NativeIntermediateOutputPath);$([System.IO.Path]::GetDirectoryName('$(_CsharpcResolvedNativeBinary)'))" />
+    <MakeDir Directories="$(NativeIntermediateOutputPath);$([System.IO.Path]::GetDirectoryName($(_CsharpcResolvedNativeBinary)))" />
 
-    <Exec Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; --ilc @&quot;%(ManagedBinary.IlcRspFile)&quot; @&quot;$(_CsharpcPublishAotRspFile)&quot; @&quot;$(_CsharpcPublishAotLinkRspFile)&quot; $(CsharpcArgs)" />
+    <PropertyGroup>
+      <_CsharpcPublishAotIlcRsp>%(ManagedBinary.IlcRspFile)</_CsharpcPublishAotIlcRsp>
+      <_CsharpcPublishAotArgsRspFlagUnix Condition="'$(CsharpcArgs)' != ''"> '@$(_CsharpcPublishAotArgsRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'</_CsharpcPublishAotArgsRspFlagUnix>
+      <_CsharpcPublishAotArgsRspFlagWin Condition="'$(CsharpcArgs)' != ''"> @&quot;$(_CsharpcPublishAotArgsRspFile)&quot;</_CsharpcPublishAotArgsRspFlagWin>
+    </PropertyGroup>
 
-    <Exec Command="chmod 644 &quot;$(NativeBinary)&quot;" Condition="'$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />
+    <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="'$(CsharpcDotnetHost.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '$(CsharpcCompilerPath.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' --ilc '@$(_CsharpcPublishAotIlcRsp.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '@$(_CsharpcPublishAotRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '@$(_CsharpcPublishAotLinkRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'$(_CsharpcPublishAotArgsRspFlagUnix)" />
+    <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; --ilc @&quot;%(ManagedBinary.IlcRspFile)&quot; @&quot;$(_CsharpcPublishAotRspFile)&quot; @&quot;$(_CsharpcPublishAotLinkRspFile)&quot;$(_CsharpcPublishAotArgsRspFlagWin)" />
+
+    <Exec Command="chmod 644 '$(NativeBinary.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'" Condition="'$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />
   </Target>
 </Project>

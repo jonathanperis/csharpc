@@ -30,7 +30,6 @@ import io
 import json
 import os
 import re
-import resource
 import shutil
 import subprocess
 import sys
@@ -96,6 +95,13 @@ def lower_bound(version_range):
     return v or None
 
 
+def parse_version(text):
+    head, *tail = text.split("-", 1)
+    nums = tuple(int(p) if p.isdigit() else 0 for p in head.split("."))
+    # Prefer GA (no prerelease suffix) over prerelease versions with the same numeric prefix.
+    return (nums, 1 if not tail else 0, tail[0] if tail else "")
+
+
 class Package:
     def __init__(self, pid, version, work):
         self.id, self.version = pid, version
@@ -106,18 +112,23 @@ class Package:
         if not os.path.isdir(self.dir):
             data = fetch(f"{FLAT}/{self.id.lower()}/{self.version.lower()}/{self.id.lower()}.{self.version.lower()}.nupkg")
             tmp = self.dir + ".part"
+            shutil.rmtree(tmp, ignore_errors=True)
             os.makedirs(tmp, exist_ok=True)
-            with zipfile.ZipFile(io.BytesIO(data)) as z:
-                for name in z.namelist():
-                    # Only metadata and managed libraries; nothing that could run (tools/, build/, content/).
-                    if name.endswith(".nuspec") and "/" not in name or (name.startswith("lib/") and name.endswith(".dll")):
-                        target = os.path.normpath(os.path.join(tmp, name))
-                        if not target.startswith(os.path.abspath(tmp) + os.sep):
-                            continue  # path traversal in a crafted archive
-                        os.makedirs(os.path.dirname(target), exist_ok=True)
-                        with z.open(name) as src, open(target, "wb") as dst:
-                            shutil.copyfileobj(src, dst)
-            os.rename(tmp, self.dir)
+            try:
+                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                    for name in z.namelist():
+                        # Only metadata and managed libraries; nothing that could run (tools/, build/, content/).
+                        if name.endswith(".nuspec") and "/" not in name or (name.startswith("lib/") and name.endswith(".dll")):
+                            target = os.path.normpath(os.path.join(tmp, name))
+                            if not target.startswith(os.path.abspath(tmp) + os.sep):
+                                continue  # path traversal in a crafted archive
+                            os.makedirs(os.path.dirname(target), exist_ok=True)
+                            with z.open(name) as src, open(target, "wb") as dst:
+                                shutil.copyfileobj(src, dst)
+                os.rename(tmp, self.dir)
+            except Exception:
+                shutil.rmtree(tmp, ignore_errors=True)
+                raise
         lib = os.path.join(self.dir, "lib")
         if os.path.isdir(lib):
             self.tfm = best_tfm(os.listdir(lib))
@@ -161,7 +172,7 @@ def framework_dir():
     roots.append(os.path.expanduser("~/.dotnet11/shared/Microsoft.NETCore.App"))
     for r in roots:
         if os.path.isdir(r):
-            versions = sorted(os.listdir(r))
+            versions = sorted(os.listdir(r), key=parse_version)
             if versions:
                 return os.path.join(r, versions[-1])
     sys.exit("survey: shared framework (Microsoft.NETCore.App) not found")
@@ -175,7 +186,7 @@ def resolve(pid, version, work, framework, cache):
         if os.path.exists(os.path.join(framework, i + ".dll")) or i.lower().startswith(("microsoft.netcore.", "netstandard.library")):
             continue  # in the shared framework: binds to the framework's assembly
         key = i.lower()
-        if key in closure and closure[key].version >= v:
+        if key in closure and parse_version(closure[key].version) >= parse_version(v):
             continue
         p = cache.get((key, v))
         if p is None:
@@ -323,12 +334,10 @@ def compile_one(proj, dlls, shard, args):
         # The address-space limit catches native (LLVM) growth too; .NET only reserves address space
         # in proportion to the heap limit, so 3x leaves room for code, mappings and LLVM.
         env = dict(os.environ, DOTNET_GCHeapHardLimit=hex(args.memory_gb << 30))
-        limit = 3 * (args.memory_gb << 30)
-
-        def cap():
-            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=args.timeout, cwd=proj, env=env, preexec_fn=cap)
+        limit_kib = (3 * (args.memory_gb << 30)) // 1024
+        # Avoid preexec_fn in multithreaded ThreadPoolExecutor workers: apply RLIMIT_AS via a shell wrapper.
+        wrapped_cmd = ["/bin/sh", "-c", 'ulimit -v "$1" && shift && exec "$@"', "_", str(limit_kib), *cmd]
+        p = subprocess.run(wrapped_cmd, capture_output=True, text=True, timeout=args.timeout, cwd=proj, env=env)
         log = p.stdout + p.stderr
         errors = sum(1 for line in log.splitlines() if re.search(r"error (CSLLVM|CS)\d", line))
         status = "ok" if p.returncode == 0 else ("errors" if errors else f"failed (exit {p.returncode})")
