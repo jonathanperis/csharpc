@@ -81,7 +81,7 @@ internal static class ReferencePackIndex
         [.. md.AssemblyReferences.Select(h => md.GetString(md.GetAssemblyReference(h).Name))];
 
     /// <summary>Loads assembly identities and public top-level types, aligned with <paramref name="paths"/>.</summary>
-    public static AssemblyEntry?[] Load(IReadOnlyList<string> paths)
+    public static AssemblyEntry?[] Load(IReadOnlyList<string> paths, bool tolerateErrors = false)
     {
         var results = new AssemblyEntry?[paths.Count];
         var byDir = new Dictionary<string, List<(int Index, string FullPath, string FileName)>>(StringComparer.Ordinal);
@@ -97,21 +97,21 @@ internal static class ReferencePackIndex
         {
             if (group.Count >= DirectoryCacheThreshold)
             {
-                var cached = LoadDirectoryGroup(dir, group);
+                var cached = LoadDirectoryGroup(dir, group, tolerateErrors);
                 foreach (var (index, _, fileName) in group)
                     results[index] = cached.GetValueOrDefault(fileName);
             }
             else
             {
                 foreach (var (index, full, _) in group)
-                    results[index] = LoadSingle(full);
+                    results[index] = LoadSingle(full, tolerateErrors).Entry;
             }
         }
         return results;
     }
 
     private static Dictionary<string, AssemblyEntry?> LoadDirectoryGroup(
-        string dir, List<(int Index, string FullPath, string FileName)> group)
+        string dir, List<(int Index, string FullPath, string FileName)> group, bool tolerateErrors)
     {
         // Key on the full directory's *.dll set so ImplementationTwin and CoreLibFacade share one cache file
         // regardless of which assemblies are replaced by IL references for a given program.
@@ -121,7 +121,7 @@ internal static class ReferencePackIndex
         var allSet = new HashSet<string>(allPaths, StringComparer.Ordinal);
         foreach (var g in group)
             if (!allSet.Contains(g.FullPath))
-                return LoadFilesUncached(group);
+                return LoadFilesUncached(group, tolerateErrors);
 
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         AppendHash(hash, "ref-pack-v1");
@@ -151,29 +151,37 @@ internal static class ReferencePackIndex
             }
 
             var map = new Dictionary<string, AssemblyEntry?>(stamps.Length, StringComparer.Ordinal);
+            var allCacheable = true;
             foreach (var (fileName, fullPath, _) in stamps)
-                map[fileName] = LoadSingle(fullPath);
+            {
+                var (entry, cacheable) = LoadSingle(fullPath, tolerateErrors);
+                map[fileName] = entry;
+                allCacheable &= cacheable;
+            }
 
-            TryWriteDiskCache(cachePath, stamps, map);
-            s_dirCache[key] = map;
+            if (allCacheable)
+            {
+                TryWriteDiskCache(cachePath, stamps, map);
+                s_dirCache[key] = map;
+            }
             return map;
         }
     }
 
     private static Dictionary<string, AssemblyEntry?> LoadFilesUncached(
-        List<(int Index, string FullPath, string FileName)> group)
+        List<(int Index, string FullPath, string FileName)> group, bool tolerateErrors)
     {
         var map = new Dictionary<string, AssemblyEntry?>(group.Count, StringComparer.Ordinal);
         foreach (var (_, fullPath, fileName) in group)
-            map[fileName] = LoadSingle(fullPath);
+            map[fileName] = LoadSingle(fullPath, tolerateErrors).Entry;
         return map;
     }
 
-    private static AssemblyEntry? LoadSingle(string fullPath)
+    private static (AssemblyEntry? Entry, bool Cacheable) LoadSingle(string fullPath, bool tolerateErrors)
     {
         var stamp = StampOf(fullPath);
         if (stamp is { } s && s_entryCache.TryGetValue(fullPath, out var cached) && cached.Stamp == s)
-            return cached.Entry;
+            return (cached.Entry, true);
         AssemblyEntry? entry = null;
         try
         {
@@ -201,10 +209,15 @@ internal static class ReferencePackIndex
                 }
             }
         }
-        catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException) { }
+        catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException)
+        {
+            if (!tolerateErrors) throw;
+            // Never cache I/O or metadata failures as null.
+            return (null, false);
+        }
         if (stamp is { } recorded)
             s_entryCache[fullPath] = (recorded, entry);
-        return entry;
+        return (entry, true);
     }
 
     private static bool TryReadDiskCache(string path, out Dictionary<string, AssemblyEntry?> map)

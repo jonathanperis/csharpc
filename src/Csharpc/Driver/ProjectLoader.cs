@@ -440,6 +440,12 @@ public static class ProjectLoader
     public static (bool? Invariant, bool? PredefinedCulturesOnly) FileGlobalizationProperties(IEnumerable<string> files)
     {
         bool? invariant = null, predefined = null;
+        ApplyFileGlobalizationProperties(files, ref invariant, ref predefined);
+        return (invariant, predefined);
+    }
+
+    internal static void ApplyFileGlobalizationProperties(IEnumerable<string> files, ref bool? invariant, ref bool? predefined)
+    {
         foreach (var file in files)
         {
             if (!File.Exists(file)) continue;
@@ -458,7 +464,6 @@ public static class ProjectLoader
                 else if (name.Equals("PredefinedCulturesOnly", StringComparison.OrdinalIgnoreCase)) predefined = value;
             }
         }
-        return (invariant, predefined);
     }
 
     public static ProjectInfo Evaluate(string projectPath, string configuration, IReadOnlyDictionary<string, string>? globalProperties = null, string? runtimeIdentifier = null)
@@ -656,8 +661,21 @@ public static class ProjectLoader
     {
         var directory = Path.GetDirectoryName(projectPath)!;
         var args = new List<string> { "msbuild", projectPath, "-nologo" };
-        if (!CanSkipRestore(projectPath, directory, globalProperties, runtimeIdentifier, extensionsPath, allProjects, projectReferences))
+        var canTrack = CanTrackRestore(globalProperties, projectReferences, extensionsPath);
+        var didRestore = !CanSkipRestore(projectPath, directory, configuration, globalProperties, runtimeIdentifier, extensionsPath, allProjects, projectReferences);
+        string? restoreFingerprint = null;
+        string? stampPath = null;
+        if (didRestore)
+        {
             args.Add("-restore");
+            if (canTrack)
+            {
+                var extDir = Path.GetFullPath(extensionsPath!, directory);
+                var extPrefix = extDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                stampPath = Path.Combine(extDir, RestoreStampFileName);
+                restoreFingerprint = RestoreInputFingerprint(projectPath, directory, configuration, runtimeIdentifier, allProjects, extPrefix, out _);
+            }
+        }
         args.AddRange([$"-p:Configuration={configuration}",
             "-t:ResolvePackageAssets;PrepareResources;Compile", "-p:SkipCompilerExecution=true", "-p:ProvideCommandLineArgs=true",
             "-p:BuildProjectReferences=false", "-p:RestoreRecursive=false", "-p:NonExistentFile=__csharpc_NonExistentFile__",
@@ -672,6 +690,16 @@ public static class ProjectLoader
             throw new InvalidOperationException(hasPackages
                 ? $"could not restore the NuGet packages of '{Path.GetFileName(projectPath)}': {e.Message}"
                 : $"could not compute the compiler inputs (source generators) of '{Path.GetFileName(projectPath)}': {e.Message}", e);
+        }
+        if (didRestore && stampPath is not null && restoreFingerprint is not null)
+        {
+            try
+            {
+                var tmp = stampPath + $".{Environment.ProcessId}.tmp";
+                File.WriteAllText(tmp, restoreFingerprint, Encoding.UTF8);
+                File.Move(tmp, stampPath, overwrite: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
         using var doc = JsonDocument.Parse(json);
         List<string> assemblies = [];
@@ -711,42 +739,49 @@ public static class ProjectLoader
     /// GenerateResource (a .resx becomes obj/.../Name.resources) and named each file by its manifest resource name.
     /// Linked resources (/linkresource) are not embedded.
     /// </summary>
-    private static bool CanSkipRestore(
-        string projectPath,
-        string directory,
+    private const string RestoreStampFileName = ".csharpc.restore.stamp";
+
+    private static bool CanTrackRestore(
         IReadOnlyDictionary<string, string>? globalProperties,
-        string? runtimeIdentifier,
-        string? extensionsPath,
-        string? allProjects,
-        IReadOnlyList<string> projectReferences)
-    {
+        IReadOnlyList<string> projectReferences,
+        string? extensionsPath) =>
         // Global properties can alter conditional PackageReference/TFM/RID evaluation;
         // projects with ProjectReferences can inherit PackageReference changes from transitive graphs.
-        if (globalProperties is { Count: > 0 } || projectReferences.Count > 0 || string.IsNullOrEmpty(extensionsPath)) return false;
+        globalProperties is not { Count: > 0 } && projectReferences.Count == 0 && !string.IsNullOrEmpty(extensionsPath);
+
+    private static string? RestoreInputFingerprint(
+        string projectPath,
+        string directory,
+        string configuration,
+        string? runtimeIdentifier,
+        string? allProjects,
+        string extPrefix,
+        out bool hasDirectoryPackagesProps)
+    {
+        hasDirectoryPackagesProps = false;
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var tracked = new SortedDictionary<string, string>(pathComparer);
+        bool Record(string file)
+        {
+            var info = new FileInfo(file);
+            if (!info.Exists) return false;
+            tracked[Path.GetFullPath(file, directory)] = $"{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+            return true;
+        }
         try
         {
-            var extDir = Path.GetFullPath(extensionsPath, directory);
-            var extPrefix = extDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            var assetsPath = Path.Combine(extDir, "project.assets.json");
-            var cachePath = Path.Combine(extDir, "project.nuget.cache");
-            var assetsInfo = new FileInfo(assetsPath);
-            var cacheInfo = new FileInfo(cachePath);
-            if (!assetsInfo.Exists || assetsInfo.Length == 0 || !cacheInfo.Exists || cacheInfo.Length == 0) return false;
-            var cutoff = assetsInfo.LastWriteTimeUtc <= cacheInfo.LastWriteTimeUtc ? assetsInfo.LastWriteTimeUtc : cacheInfo.LastWriteTimeUtc;
-            bool IsOlder(string file) => File.Exists(file) && File.GetLastWriteTimeUtc(file) < cutoff;
-
-            if (!IsOlder(projectPath)) return false;
+            if (!Record(projectPath)) return null;
             if (!string.IsNullOrEmpty(allProjects))
             {
                 foreach (var entry in allProjects.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     var full = Path.GetFullPath(entry, directory);
-                    if (full.StartsWith(extPrefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    if (full.StartsWith(extPrefix, pathComparison))
                         continue; // Generated by restore itself inside obj/.
-                    if (!IsOlder(full)) return false;
+                    if (!Record(full)) return null;
                 }
             }
-            var hasDirectoryPackagesProps = false;
             for (var dir = directory; !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir)!)
             {
                 foreach (var name in (ReadOnlySpan<string>)["Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets", "packages.lock.json", "nuget.config", "NuGet.Config"])
@@ -755,13 +790,74 @@ public static class ProjectLoader
                     if (File.Exists(candidate))
                     {
                         if (name == "Directory.Packages.props") hasDirectoryPackagesProps = true;
-                        if (File.GetLastWriteTimeUtc(candidate) >= cutoff) return false;
+                        if (!Record(candidate)) return null;
                     }
                 }
                 if (Path.GetDirectoryName(dir) == dir) break;
             }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+        var sb = new StringBuilder();
+        sb.Append("csharpc-restore-v1\n");
+        sb.Append("cfg=").Append(configuration).Append('\n');
+        sb.Append("rid=").Append(runtimeIdentifier ?? "").Append('\n');
+        foreach (var (path, stat) in tracked)
+            sb.Append(path).Append('\t').Append(stat).Append('\n');
+        return sb.ToString();
+    }
+
+    private static bool CanSkipRestore(
+        string projectPath,
+        string directory,
+        string configuration,
+        IReadOnlyDictionary<string, string>? globalProperties,
+        string? runtimeIdentifier,
+        string? extensionsPath,
+        string? allProjects,
+        IReadOnlyList<string> projectReferences)
+    {
+        if (!CanTrackRestore(globalProperties, projectReferences, extensionsPath)) return false;
+        try
+        {
+            var extDir = Path.GetFullPath(extensionsPath!, directory);
+            var extPrefix = extDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var assetsPath = Path.Combine(extDir, "project.assets.json");
+            var cachePath = Path.Combine(extDir, "project.nuget.cache");
+            var stampPath = Path.Combine(extDir, RestoreStampFileName);
+            var assetsInfo = new FileInfo(assetsPath);
+            var cacheInfo = new FileInfo(cachePath);
+            var stampInfo = new FileInfo(stampPath);
+            if (!assetsInfo.Exists || assetsInfo.Length == 0 || !cacheInfo.Exists || cacheInfo.Length == 0
+                || !stampInfo.Exists || stampInfo.Length == 0)
+                return false;
+            if (stampInfo.LastWriteTimeUtc < assetsInfo.LastWriteTimeUtc || stampInfo.LastWriteTimeUtc < cacheInfo.LastWriteTimeUtc)
+                return false;
+            var currentFingerprint = RestoreInputFingerprint(projectPath, directory, configuration, runtimeIdentifier, allProjects, extPrefix, out var hasDirectoryPackagesProps);
+            if (currentFingerprint is null || !string.Equals(File.ReadAllText(stampPath, Encoding.UTF8), currentFingerprint, StringComparison.Ordinal))
+                return false;
+
+            var cutoff = assetsInfo.LastWriteTimeUtc <= cacheInfo.LastWriteTimeUtc ? assetsInfo.LastWriteTimeUtc : cacheInfo.LastWriteTimeUtc;
+            bool IsOlder(string file) => File.Exists(file) && File.GetLastWriteTimeUtc(file) < cutoff;
+
+            using (var cacheDoc = JsonDocument.Parse(File.ReadAllBytes(cachePath)))
+            {
+                var cacheRoot = cacheDoc.RootElement;
+                if (cacheRoot.ValueKind != JsonValueKind.Object) return false;
+                if (!cacheRoot.TryGetProperty("success", out var success) || success.ValueKind != JsonValueKind.True) return false;
+                if (!cacheRoot.TryGetProperty("expectedPackageFiles", out var expected) || expected.ValueKind != JsonValueKind.Array) return false;
+                foreach (var item in expected.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } pkgFile || !File.Exists(pkgFile))
+                        return false;
+                }
+            }
+
             using var doc = JsonDocument.Parse(File.ReadAllBytes(assetsPath));
             var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
             if (runtimeIdentifier is not null)
             {
                 if (!root.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Object) return false;
@@ -773,20 +869,29 @@ public static class ProjectLoader
                 }
                 if (!foundRid) return false;
             }
-            if (root.TryGetProperty("project", out var project) && project.TryGetProperty("restore", out var restore))
+            if (root.TryGetProperty("project", out var project))
             {
-                if (restore.TryGetProperty("configFilePaths", out var configFiles) && configFiles.ValueKind == JsonValueKind.Array)
+                if (project.ValueKind != JsonValueKind.Object) return false;
+                if (project.TryGetProperty("restore", out var restore))
                 {
-                    foreach (var cfg in configFiles.EnumerateArray())
-                        if (cfg.GetString() is { Length: > 0 } cfgPath && !IsOlder(cfgPath)) return false;
+                    if (restore.ValueKind != JsonValueKind.Object) return false;
+                    if (restore.TryGetProperty("configFilePaths", out var configFiles))
+                    {
+                        if (configFiles.ValueKind != JsonValueKind.Array) return false;
+                        foreach (var cfg in configFiles.EnumerateArray())
+                        {
+                            if (cfg.ValueKind != JsonValueKind.String) return false;
+                            if (cfg.GetString() is { Length: > 0 } cfgPath && !IsOlder(cfgPath)) return false;
+                        }
+                    }
+                    if (restore.TryGetProperty("centralPackageVersionsManagementEnabled", out var cpm)
+                        && cpm.ValueKind == JsonValueKind.True && !hasDirectoryPackagesProps)
+                        return false;
                 }
-                if (restore.TryGetProperty("centralPackageVersionsManagementEnabled", out var cpm)
-                    && cpm.ValueKind == JsonValueKind.True && !hasDirectoryPackagesProps)
-                    return false;
             }
             return true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or JsonException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or JsonException or InvalidOperationException)
         {
             return false;
         }

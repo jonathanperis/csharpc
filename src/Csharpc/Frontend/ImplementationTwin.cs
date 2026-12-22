@@ -67,7 +67,7 @@ internal static class ImplementationTwin
             files.Add(file);
         }
         var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var entry in ReferencePackIndex.Load(files))
+        foreach (var entry in ReferencePackIndex.Load(files, tolerateErrors: true))
         {
             if (entry is null) continue;
             foreach (var (ns, name) in entry.PublicTopLevelTypes)

@@ -494,11 +494,7 @@ public sealed class Compiler(CompilerOptions options)
             var invariantGlob = directives?.InvariantGlobalization;
             var predefinedGlob = directives?.PredefinedCulturesOnly;
             if (options.Inputs.Count > 1)
-            {
-                var (restInv, restPre) = ProjectLoader.FileGlobalizationProperties(options.Inputs.Skip(1));
-                invariantGlob = restInv ?? invariantGlob;
-                predefinedGlob = restPre ?? predefinedGlob;
-            }
+                ProjectLoader.ApplyFileGlobalizationProperties(options.Inputs.Skip(1), ref invariantGlob, ref predefinedGlob);
             settings = new FrontendSettings
             {
                 Files = options.Inputs,

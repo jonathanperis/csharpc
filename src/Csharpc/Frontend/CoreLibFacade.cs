@@ -70,7 +70,7 @@ internal static class CoreLibFacade
         // Which reference assembly defines each public top-level type (the first one, if several do).
         var definedIn = new Dictionary<(string Ns, string Name), int>();
         var references = new List<(string Name, Version Version, byte[] PublicKey, string Culture)>(referencePaths.Count);
-        foreach (var entry in ReferencePackIndex.Load(referencePaths))
+        foreach (var entry in ReferencePackIndex.Load(referencePaths, tolerateErrors: false))
         {
             if (entry is null) continue;
             int index = references.Count;
