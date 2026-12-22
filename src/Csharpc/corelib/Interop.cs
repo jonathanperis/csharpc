@@ -479,7 +479,11 @@ namespace CsharpcCoreLib
                 unchecked((int)0x80004005) => new COMException("Unexpected HRESULT has been returned from a call to a COM component.", errorCode),
                 unchecked((int)0x80131517) => new RankException(),
                 unchecked((int)0x80131537) => new FormatException(),
+#if CSHARPC_TARGET_WINDOWS
+                _ => new COMException("0x" + Hex8(errorCode), errorCode),
+#else
                 _ => new COMException("Error " + (uint)errorCode + " (0x" + Hex8(errorCode) + ")", errorCode),
+#endif
             };
             ex.HResult = errorCode;
             return ex;
@@ -1120,7 +1124,7 @@ namespace CsharpcCoreLib
 
         private const uint CP_ACP = 0, WC_NO_BEST_FIT_CHARS = 0x400;
 
-        public static IntPtr Check(void* p) => p != null ? (IntPtr)p : throw new OutOfMemoryException();
+        public static IntPtr Check(void* p) => p != null ? (IntPtr)p : throw NativeMemoryImpl.OutOfMemory();
 
         private static byte* Alloc(nuint bytes, bool coTaskMem) => (byte*)Check(coTaskMem ? CoTaskMemAlloc(bytes) : LocalAlloc(0, bytes));
 

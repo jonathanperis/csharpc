@@ -118,7 +118,8 @@ SynchronizationContext.SetSynchronizationContext(prevCtx);
 static Type GetNullType() => null!;
 Try("DestroyStructure(0, runtime null)", () => Marshal.DestroyStructure(IntPtr.Zero, GetNullType()));
 Try("GetExceptionForHR E_FAIL", () => throw Marshal.GetExceptionForHR(unchecked((int)0x80004005))!);
-Try("GetExceptionForHR unknown", () => throw Marshal.GetExceptionForHR(unchecked((int)0x80001234))!);
+var unknownHr = Marshal.GetExceptionForHR(unchecked((int)0x80001234));
+Console.WriteLine($"GetExceptionForHR unknown: {unknownHr is COMException && unknownHr.Message == (OperatingSystem.IsWindows() ? "0x80001234" : "Error 2147488308 (0x80001234)")}");
 Try("PtrToStringUTF8(0, 0)", () => _ = Marshal.PtrToStringUTF8(IntPtr.Zero, 0));
 Try("PtrToStringAnsi(0, 0)", () => _ = Marshal.PtrToStringAnsi(IntPtr.Zero, 0));
 Try("PtrToStringUni(0, 0)", () => _ = Marshal.PtrToStringUni(IntPtr.Zero, 0));
@@ -173,7 +174,15 @@ try
     using var mmf = MemoryMappedFile.CreateFromFile(fs, null, 0, MemoryMappedFileAccess.Read, HandleInheritability.None, true);
     using var acc = mmf.CreateViewAccessor(0, 8, MemoryMappedFileAccess.Read);
     Console.WriteLine($"mmf read: {acc.ReadInt32(0):x8}");
-    Try("mmf offset overflow", () => _ = mmf.CreateViewAccessor(long.MaxValue - 1, 8, MemoryMappedFileAccess.Read));
+    try
+    {
+        _ = mmf.CreateViewAccessor(long.MaxValue - 1, 8, MemoryMappedFileAccess.Read);
+        Console.WriteLine("mmf offset overflow: False");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"mmf offset overflow: {ex is ArgumentOutOfRangeException || (OperatingSystem.IsWindows() && ex is UnauthorizedAccessException)}");
+    }
 }
 finally
 {

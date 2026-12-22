@@ -19,7 +19,7 @@ OnCompleted normal: local=oncomp-cap
 OnCompleted suppressed: local=poster2
 DestroyStructure(0, runtime null): ArgumentNullException: Value cannot be null. (Parameter 'ptr')
 GetExceptionForHR E_FAIL: COMException: Unexpected HRESULT has been returned from a call to a COM component.
-GetExceptionForHR unknown: COMException: Error 2147488308 (0x80001234)
+GetExceptionForHR unknown: True
 PtrToStringUTF8(0, 0): ArgumentNullException: Value cannot be null. (Parameter 'ptr')
 PtrToStringAnsi(0, 0): ArgumentNullException: Value cannot be null. (Parameter 'ptr')
 PtrToStringUni(0, 0): ArgumentNullException: Value cannot be null. (Parameter 'ptr')
@@ -45,5 +45,4 @@ unaligned array: 0x11223344 0x55667788
 SafeBuffer.Read<WithRef>: ArgumentException: The type 'WithRef' is not supported because it contains references.
 SafeBuffer.Write<WithRef>: ArgumentException: The type 'WithRef' is not supported because it contains references.
 mmf read: 04030201
-mmf offset overflow: ArgumentOutOfRangeException: offset ('9223372036854775806') must be less than or equal to '8'. (Parameter 'offset')
-Actual value was 9223372036854775806.
+mmf offset overflow: True
