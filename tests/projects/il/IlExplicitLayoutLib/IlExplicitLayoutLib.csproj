@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Prebuilt DLL with IL explicit-layout unions and packed/offset structs containing fixed-size buffers
+       and [InlineArray] members; consumed only as IL by IlExplicitLayoutApp via tests/il.sh. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>
