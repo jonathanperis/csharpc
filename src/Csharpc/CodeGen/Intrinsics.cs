@@ -367,6 +367,19 @@ internal static class Intrinsics
             var signed = TypeMapper.IsSigned(enumType.EnumUnderlyingType!);
             return BclValueTypes.IntegerCompareTo(g, g.EmitValue(self), g.EmitValue(other), signed);
         };
+        t["System.Enum.GetTypeCode()"] = (g, inv) =>
+        {
+            var instance = UnboxEnum(inv.Instance!);
+            if (g.TypeOf(instance) is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType
+                && FunctionCodeGen.IlKnownTypeCode(enumType) is { } typeCode)
+            {
+                g.EmitValue(instance); // keep side effects
+                return g.Llvm.ConstInt(g.Llvm.I32, (int)typeCode);
+            }
+            var self = ObjectReceiver(g, inv.Instance!);
+            var type = g.CallRuntime("csrt_type_of_object", g.Llvm.Ptr, [g.Llvm.Ptr], self);
+            return g.CallCoreLib("ReflectionRuntime", "GetTypeCode", type);
+        };
         t["System.Enum.GetHashCode()"] = (g, inv) =>
         {
             var instance = UnboxEnum(inv.Instance!);
