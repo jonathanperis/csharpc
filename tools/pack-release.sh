@@ -169,6 +169,7 @@ if [[ ! -d $PUBLISH ]]; then
   fi
   # tools/any/<rid>/...
   src="$(find "$OUT_ROOT/nupkg-extract-$RID/tools" -type d -name "$RID" | head -1)"
+  [[ -n "$src" && -d "$src" ]] || { echo "pack-release: missing $RID directory in $NUPKG" >&2; exit 1; }
   cp -a "$src"/. "$PUBLISH"/
 fi
 

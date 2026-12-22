@@ -130,7 +130,9 @@ public static class SharedFramework
         if (!System.IO.Directory.Exists(frameworkRoot)) return null;
         return System.IO.Directory.EnumerateDirectories(frameworkRoot)
             .Where(d => Path.GetFileName(d).StartsWith("11.", StringComparison.Ordinal))
-            .OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)
+            .OrderByDescending(d => RoslynFrontend.ParseVersion(Path.GetFileName(d)))
+            .ThenByDescending(d => !Path.GetFileName(d).Contains('-'))
+            .ThenByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)
             .FirstOrDefault();
     }
 
@@ -335,7 +337,9 @@ public static class SharedFramework
         roots.Where(r => r is not null && System.IO.Directory.Exists(Path.Combine(r, "shared", "Microsoft.NETCore.App")))
             .SelectMany(r => System.IO.Directory.EnumerateDirectories(Path.Combine(r!, "shared", "Microsoft.NETCore.App")))
             .Where(d => Path.GetFileName(d).StartsWith("11.", StringComparison.Ordinal) && File.Exists(Path.Combine(d, "System.Private.CoreLib.dll")))
-            .OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)
+            .OrderByDescending(d => RoslynFrontend.ParseVersion(Path.GetFileName(d)))
+            .ThenByDescending(d => !Path.GetFileName(d).Contains('-'))
+            .ThenByDescending(d => Path.GetFileName(d), StringComparer.Ordinal)
             .FirstOrDefault();
 }
 

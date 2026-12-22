@@ -392,13 +392,12 @@ public static partial class FrameworkIl
 
     private static Dictionary<string, Assembly> LoadIndex(string dir)
     {
-        var cacheRoot = Environment.GetEnvironmentVariable("XDG_CACHE_HOME")
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache");
         var build = typeof(FrameworkIl).Assembly.ManifestModule.ModuleVersionId;
-        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{dir}|{build}|6{(IlFirst.On ? "|" + IlFirst.Key : "")}{(NativeTls.On ? "|native-tls" : "")}")))[..16];
+        var shadowHash = CoreLibShadowHash();
+        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{dir}|{build}|{shadowHash}|6{(IlFirst.On ? "|" + IlFirst.Key : "")}{(NativeTls.On ? "|native-tls" : "")}")))[..16];
         // Named by build, then by framework directory: an index per framework (Microsoft.NETCore.App's and ASP.NET Core's).
         var buildTag = build.ToString("N")[..8];
-        var cache = Path.Combine(cacheRoot, "csharpc", $"framework-il-{buildTag}-{key}.txt");
+        var cache = Path.Combine(Driver.Toolchain.CacheDirectoryPath, $"framework-il-{buildTag}-{key}.txt");
         if (File.Exists(cache) && ReadIndex(cache) is { Count: > 0 } cached) return cached;
 
         var index = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
@@ -594,6 +593,26 @@ public static partial class FrameworkIl
         }
         catch (IOException) { return null; }
         return index;
+    }
+
+    private static string CoreLibShadowHash()
+    {
+        var corelib = Path.Combine(AppContext.BaseDirectory, "corelib");
+        if (!Directory.Exists(corelib)) return "none";
+        using var hasher = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        Span<byte> lengthPrefix = stackalloc byte[4];
+        foreach (var file in Directory.EnumerateFiles(corelib, "*.cs", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+        {
+            var rel = System.Text.Encoding.UTF8.GetBytes(Path.GetRelativePath(corelib, file).Replace('\\', '/'));
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, rel.Length);
+            hasher.AppendData(lengthPrefix);
+            hasher.AppendData(rel);
+            var bytes = File.ReadAllBytes(file);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, bytes.Length);
+            hasher.AppendData(lengthPrefix);
+            hasher.AppendData(bytes);
+        }
+        return Convert.ToHexString(hasher.GetHashAndReset())[..16];
     }
 
     private static HashSet<string>? s_known;

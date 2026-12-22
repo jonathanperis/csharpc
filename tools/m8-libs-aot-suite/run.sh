@@ -170,8 +170,8 @@ one() {
     run_timeout 15 "$T_CC_PUBLISH" "$DOTNET" publish "$(win_path "$cc_proj/$proj_file")" \
       -c Release -r "$AOT_RID" -p:PublishAot=true \
       -p:CustomAfterMicrosoftCommonTargets="$TARGETS_MSBUILD" \
-      -p:CsharpcCompilerDll="$CSHARPC_DLL_MSBUILD" \
-      -p:IlcPath="$NONEXISTENT_ILC" \
+      -p:CsharpcCompilerPath="$CSHARPC_DLL_MSBUILD" \
+      -p:IlcToolsPath="$NONEXISTENT_ILC" \
       -o "$(win_path "$cc_pub")" \
       > "$L/cc.pub.log" 2>&1 < /dev/null || cc_rc=$?
   fi

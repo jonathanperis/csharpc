@@ -437,9 +437,12 @@ public static class RoslynFrontend
     /// </summary>
     private static string? FindReferencePack(string pack = "Microsoft.NETCore.App.Ref")
     {
-        var bundled = Path.Combine(AppContext.BaseDirectory, "ref", "net11.0");
-        if (Directory.Exists(bundled) && Directory.EnumerateFiles(bundled, "*.dll").Any())
-            return bundled;
+        if (string.Equals(pack, "Microsoft.NETCore.App.Ref", StringComparison.OrdinalIgnoreCase))
+        {
+            var bundled = Path.Combine(AppContext.BaseDirectory, "ref", "net11.0");
+            if (Directory.Exists(bundled) && Directory.EnumerateFiles(bundled, "*.dll").Any())
+                return bundled;
+        }
 
         IEnumerable<string?> roots =
         [
@@ -456,10 +459,10 @@ public static class RoslynFrontend
             .OrderByDescending(c => c.Version)
             .Select(c => c.Dir)
             .FirstOrDefault();
-
-        static Version ParseVersion(string text) =>
-            Version.TryParse(text.Split('-')[0], out var v) ? v : new Version(0, 0);
     }
+
+    internal static Version ParseVersion(string text) =>
+        Version.TryParse(text.Split('-')[0], out var v) ? v : new Version(0, 0);
 
     private static string? DotnetOnPath()
     {

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
@@ -327,27 +328,56 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     {
         if (!Directory.Exists(RuntimeDir)) throw new FileNotFoundException($"csharpc runtime not found at '{RuntimeDir}'");
         // Subdirectories hold ported native code (globalization/: .NET's System.Globalization.Native).
-        var files = Directory.GetFiles(RuntimeDir, "*", SearchOption.AllDirectories).Where(f => f.EndsWith(".c") || f.EndsWith(".h")).Order(StringComparer.Ordinal).ToArray();
+        // windows-shims/ is compiled separately by WindowsShimSupport; WASI has no dynamic loading, so no
+        // ICU (programs run in invariant globalization mode there and the corelib's Interop.Globalization has stubs).
+        var files = Directory.GetFiles(RuntimeDir, "*", SearchOption.AllDirectories)
+            .Where(f => (f.EndsWith(".c") || f.EndsWith(".h"))
+                && Path.GetFileName(Path.GetDirectoryName(f)) != WindowsShimsDirectory
+                && !(target.IsWasm && Path.GetFileName(Path.GetDirectoryName(f)) == "globalization"))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
         var contents = files.ToDictionary(f => f, File.ReadAllText, StringComparer.Ordinal);
         // Key the cache on everything that affects the output, including the flags below. Files that don't include events.h
         // share their cached bitcode/objects across EventSourceSupport=false and true, avoiding recompiling all 17 C files.
-        var baseHashInput = string.Concat(files.Select(f => contents[f])) + triple + CC + "\n" + CcVersion + string.Join(' ', RuntimeCFlags)
-            + string.Join(' ', UnwindRuntimeCFlags) + string.Join(' ', LeafRuntimeCFlags)
-            + (!target.IsWasm && !target.IsDarwin && !target.IsWindows && options.Sanitize is null ? string.Join(' ', ElfNoUnwindCFlags) : "")
-            + string.Join(' ', PortedCFlags) + (bitcode ? "bc" : "o");
-        var baseHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(baseHashInput)))[..16].ToLowerInvariant();
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var f in files)
+        {
+            AppendHashPart(hasher, Path.GetRelativePath(RuntimeDir, f).Replace('\\', '/'));
+            AppendHashPart(hasher, contents[f]);
+        }
+        AppendHashPart(hasher, triple);
+        AppendHashPart(hasher, CC);
+        AppendHashPart(hasher, CcVersion);
+        foreach (var flag in RuntimeCFlags) AppendHashPart(hasher, flag);
+        AppendHashPart(hasher, "--unwind--");
+        foreach (var flag in UnwindRuntimeCFlags) AppendHashPart(hasher, flag);
+        AppendHashPart(hasher, "--leaf--");
+        foreach (var flag in LeafRuntimeCFlags) AppendHashPart(hasher, flag);
+        AppendHashPart(hasher, "--elf-no-unwind--");
+        if (!target.IsWasm && !target.IsDarwin && !target.IsWindows && options.Sanitize is null)
+            foreach (var flag in ElfNoUnwindCFlags) AppendHashPart(hasher, flag);
+        AppendHashPart(hasher, "--ported--");
+        foreach (var flag in PortedCFlags) AppendHashPart(hasher, flag);
+        AppendHashPart(hasher, bitcode ? "bc" : "o");
+        var baseDigest = hasher.GetHashAndReset();
+        var baseHash = Convert.ToHexString(baseDigest)[..16].ToLowerInvariant();
         var eventsFlags = EventsRuntimeCFlags;
-        var eventsHash = eventsFlags.Length == 0 ? baseHash
-            : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(baseHashInput + " " + string.Join(' ', eventsFlags))))[..16].ToLowerInvariant();
+        string eventsHash;
+        if (eventsFlags.Length == 0)
+        {
+            eventsHash = baseHash;
+        }
+        else
+        {
+            hasher.AppendData(baseDigest);
+            foreach (var flag in eventsFlags) AppendHashPart(hasher, flag);
+            eventsHash = Convert.ToHexString(hasher.GetHashAndReset())[..16].ToLowerInvariant();
+        }
         var cacheDir = CacheDir;
 
         List<string> outputs = [];
         List<(string Source, string Output, string[] ExtraFlags)> missing = [];
-        // WASI has no dynamic loading, so no ICU: programs run in invariant globalization mode there and the
-        // ICU shim isn't built (the corelib's Interop.Globalization has stubs for it).
-        foreach (var source in files.Where(f => f.EndsWith(".c")
-                     && Path.GetFileName(Path.GetDirectoryName(f)) != WindowsShimsDirectory
-                     && !(target.IsWasm && Path.GetFileName(Path.GetDirectoryName(f)) == "globalization")))
+        foreach (var source in files.Where(f => f.EndsWith(".c")))
         {
             var usesEvents = eventsFlags.Length > 0 && contents[source].Contains("\"events.h\"", StringComparison.Ordinal);
             var hash = usesEvents ? eventsHash : baseHash;
@@ -406,6 +436,22 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         }
     }
 
+    private static void AppendHashPart(IncrementalHash hasher, string value)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(value);
+        Span<byte> lengthPrefix = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, utf8.Length);
+        hasher.AppendData(lengthPrefix);
+        hasher.AppendData(utf8);
+    }
+
+    /// <summary>~/.cache/csharpc (or $XDG_CACHE_HOME/csharpc) without creating it.</summary>
+    internal static string CacheDirectoryPath => Path.Combine(
+        Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: > 0 } xdg
+            ? xdg
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache"),
+        "csharpc");
+
     /// <summary>~/.cache/csharpc (or $XDG_CACHE_HOME/csharpc): the runtime objects and the corelib assembly.</summary>
     internal static string CacheDirectory => CacheDir;
 
@@ -413,9 +459,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     {
         get
         {
-            var dir = Path.Combine(
-                Environment.GetEnvironmentVariable("XDG_CACHE_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache"),
-                "csharpc");
+            var dir = CacheDirectoryPath;
             Directory.CreateDirectory(dir);
             return dir;
         }
@@ -428,9 +472,9 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         var path = Path.Combine(CacheDir, "segment-order.txt");
         if (!File.Exists(path) || File.ReadAllText(path) != Hardening.SegmentOrder)
         {
-            var tmp = path + "." + Environment.ProcessId + ".tmp";
+            var tmp = path + "." + Environment.ProcessId + "." + Environment.CurrentManagedThreadId + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, Hardening.SegmentOrder);
-            File.Move(tmp, path, overwrite: true);
+            PublishCached(tmp, path);
         }
         return path;
     }
@@ -439,6 +483,8 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     {
         if (string.IsNullOrEmpty(name))
             throw new InvalidOperationException("export symbol name cannot be empty");
+        if (name[0] == '-')
+            throw new InvalidOperationException($"export symbol '{name}' cannot start with '-'");
         foreach (var ch in name)
         {
             if (char.IsControl(ch) || char.IsWhiteSpace(ch)
@@ -512,7 +558,8 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// <param name="nativeInputs">The program's own link inputs after those (NativeAOT's NativeLibrary, NativeSystemLibrary and LinkerArg items).</param>
     /// <param name="hosting">A shared library, or an executable with exports (docs/04-runtime.md, "Native hosting").</param>
     public void Link(string triple, IReadOnlyList<string> programObjects, string output, bool runtimeLinkedIn = false, IReadOnlyList<string>? weakImports = null,
-        IReadOnlyList<string>? archives = null, IReadOnlyList<string>? nativeInputs = null, NativeLinkOptions? hosting = null, IReadOnlyList<string>? orderedSymbols = null)
+        IReadOnlyList<string>? archives = null, IReadOnlyList<string>? nativeInputs = null, NativeLinkOptions? hosting = null, IReadOnlyList<string>? orderedSymbols = null,
+        string? tempDir = null)
     {
         string[] runtime = [.. runtimeLinkedIn ? [] : RuntimeObjects(triple), .. archives ?? [], .. nativeInputs ?? []];
         string[] sanitize = options.Sanitize is { } list ? [$"-fsanitize={list}"] : [];
@@ -545,7 +592,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
                 string[] orderFlags = [];
                 if (orderedSymbols is { Count: > 0 })
                 {
-                    darwinOrderFile = WriteTempOrderFile(orderedSymbols.Select(s => "_" + s));
+                    darwinOrderFile = WriteTempOrderFile(orderedSymbols.Select(s => "_" + s), tempDir);
                     orderFlags = ["-Xlinker", "-order_file", "-Xlinker", darwinOrderFile];
                 }
                 Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. installName, .. programObjects, .. runtime, .. DarwinLinkFlags(), .. AppleShimLinkFlags(archives), .. weak, .. exports, .. exportsFile, .. orderFlags, .. sanitize, "-o", output]);
@@ -597,12 +644,12 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
                     throw new InvalidOperationException("--order on Linux without lld is not supported by csharpc yet");
                 if (segmentOrder is not null)
                 {
-                    tempOrderFile = WriteTempOrderFile(["csrt_code_start", .. orderedSymbols, "csrt_data_start"]);
+                    tempOrderFile = WriteTempOrderFile(["csrt_code_start", .. orderedSymbols, "csrt_data_start"], tempDir);
                     segmentOrder = tempOrderFile;
                 }
                 else
                 {
-                    tempOrderFile = WriteTempOrderFile(orderedSymbols);
+                    tempOrderFile = WriteTempOrderFile(orderedSymbols, tempDir);
                     extraOrderFlags = ["-Xlinker", "--symbol-ordering-file=" + tempOrderFile, "-Wl,--no-warn-symbol-ordering"];
                 }
             }
@@ -621,9 +668,10 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         }
     }
 
-    private static string WriteTempOrderFile(IEnumerable<string> symbols)
+    private static string WriteTempOrderFile(IEnumerable<string> symbols, string? tempDir)
     {
-        var path = Path.Combine(Path.GetTempPath(), $"csharpc-order-{Environment.ProcessId}-{Guid.NewGuid():N}.txt");
+        var dir = tempDir is { Length: > 0 } ? tempDir : Path.GetTempPath();
+        var path = Path.Combine(dir, $"csharpc-order-{Environment.ProcessId}-{Guid.NewGuid():N}.txt");
         File.WriteAllLines(path, symbols);
         return path;
     }
@@ -876,8 +924,10 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         try
         {
             using var process = Process.Start(psi)!;
+            var stderr = process.StandardError.ReadToEndAsync();
             var stdout = process.StandardOutput.ReadToEnd();
             process.WaitForExit();
+            _ = stderr.Result;
             if (process.ExitCode == 0) return stdout;
         }
         catch (System.ComponentModel.Win32Exception) { }
