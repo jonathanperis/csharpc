@@ -1,6 +1,7 @@
 ---
 import { getCollection, render } from 'astro:content';
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import DocsHeader from '../../components/docs/DocsHeader.astro';
 import Sidebar from '../../components/docs/Sidebar.astro';
 import TableOfContents from '../../components/docs/TableOfContents.astro';
 import SearchPalette from '../../components/docs/SearchPalette.astro';
@@ -36,13 +37,11 @@ const at = order.findIndex((d) => d.id === entry.id);
 const prev = at > 0 ? order[at - 1] : undefined;
 const next = at >= 0 && at < order.length - 1 ? order[at + 1] : undefined;
 
-const activeItem = order.find((d) => d.id === entry.id);
 const group = groups.find((g) => g.items.some((d) => d.id === entry.id));
 const source = entry.filePath?.replace(/^\.\//, '') ?? `${entry.id}.md`;
 const tocHeadings = isRoot ? [] : headings.filter((h) => h.depth === 2 || h.depth === 3);
 const hasToc = !isRoot && tocHeadings.length >= 2;
 const docTitle = titleOf(entry);
-const activeShort = activeItem?.short ?? docTitle;
 const title = isRoot ? 'Documentation | csharpc' : `${docTitle} | csharpc`;
 
 function truncateWord(text: string, maxLen = 155): string {
@@ -114,33 +113,9 @@ const breadcrumbs = [
   breadcrumbs={breadcrumbs}
   bodyClass="docs-page"
 >
-  <div class="docs-shell" data-has-toc={hasToc ? 'true' : 'false'} data-doc-kind={kind}>
-    <header class="mobile-header">
-      <button
-        type="button"
-        class="menu-toggle"
-        id="menuToggle"
-        aria-label="Open navigation menu"
-        aria-controls="sidebar"
-        aria-expanded="false"
-      >
-        <span></span>
-        <span></span>
-        <span></span>
-      </button>
-      <div class="mobile-crumb">
-        <a class="mobile-brand" href={`${base}/docs/`}>csharpc</a>
-        <span class="mobile-sep" aria-hidden="true">/</span>
-        <span class="mobile-page-title">{isRoot ? 'Docs' : activeShort}</span>
-      </div>
-      <button type="button" class="mobile-search-btn" data-open-search aria-label="Search documentation">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="8"></circle>
-          <path d="m21 21-4.3-4.3"></path>
-        </svg>
-      </button>
-    </header>
+  <DocsHeader base={base} totalDocs={order.length} activeId={entry.id} />
 
+  <div class="docs-shell" data-has-toc={hasToc ? 'true' : 'false'} data-doc-kind={kind}>
     <div class="overlay" id="overlay" aria-hidden="true"></div>
 
     <Sidebar groups={groups} activeId={entry.id} base={base} />
@@ -242,12 +217,12 @@ const breadcrumbs = [
             }
             let above = currentId;
             for (const el of headingEls) {
-              if (el.getBoundingClientRect().top <= 110) above = el.id;
+              if (el.getBoundingClientRect().top <= 104) above = el.id;
               else break;
             }
             setActiveToc(above);
           },
-          { rootMargin: '-80px 0px -70% 0px', threshold: 0 }
+          { rootMargin: '-76px 0px -70% 0px', threshold: 0 }
         );
         headingEls.forEach((el) => observer.observe(el));
       }
@@ -259,10 +234,7 @@ const breadcrumbs = [
         }
       });
 
-      // 2. Delegated code block Copy button (normalizes static COPY label emitted by rehype-docs).
-      document.querySelectorAll('[data-copy-code]').forEach((btn) => {
-        if (btn.textContent?.trim() === 'COPY') btn.textContent = 'Copy';
-      });
+      // 2. Delegated code block Copy button.
       document.addEventListener('click', (e) => {
         const btn = e.target instanceof Element ? e.target.closest('[data-copy-code]') : null;
         if (!btn) return;

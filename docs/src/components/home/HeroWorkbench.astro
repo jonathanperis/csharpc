@@ -1,0 +1,213 @@
+---
+import { loadEvidence } from '../../lib/evidence';
+import { loadShowcase } from '../../lib/showcase';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const ev = loadEvidence();
+const showcase = await loadShowcase();
+const hw = ev.helloWorld;
+
+const installMethods = [
+  {
+    id: 'shell',
+    label: 'Shell',
+    cmd: 'curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash',
+  },
+  {
+    id: 'dotnet-tool',
+    label: 'dotnet tool',
+    cmd: 'dotnet tool install -g csharpc --prerelease',
+  },
+  {
+    id: 'docker',
+    label: 'Docker',
+    cmd: 'docker run --rm -v "$PWD":/work -w /work ghcr.io/jonathanperis/csharpc:latest-main app.cs -o app',
+  },
+];
+---
+
+<section class="hero-section" aria-labelledby="hero-title">
+  <div class="hero-backdrop" aria-hidden="true"></div>
+
+  <div class="hero-copy">
+    <p class="hero-eyebrow">C# 14 · .NET 11 · LLVM 18</p>
+    <h1 class="hero-title" id="hero-title">Compile C# straight to native.</h1>
+    <p class="hero-lead">
+      Roslyn front-end and LLVM 18 backend. Compile standalone executables like clang, or drop straight behind{' '}
+      <code>dotnet publish -p:PublishAot=true</code>.
+    </p>
+
+    <div class="hero-actions">
+      <a href={`${base}/docs/getting-started/`} class="btn-primary">Get Started →</a>
+      <a href={`${base}/docs/`} class="btn-secondary">Read the Docs</a>
+    </div>
+
+    <div class="hero-install" data-hero-install>
+      <div class="hero-install-tabs" role="tablist" aria-label="Install method">
+        {installMethods.map((m, idx) => (
+          <button
+            type="button"
+            role="tab"
+            id={`hi-tab-${m.id}`}
+            class:list={['hero-install-tab', { active: idx === 0 }]}
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            aria-controls={`hi-panel-${m.id}`}
+            tabindex={idx === 0 ? 0 : -1}
+            data-hero-install-tab={m.id}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
+
+      {installMethods.map((m, idx) => (
+        <div
+          role="tabpanel"
+          id={`hi-panel-${m.id}`}
+          aria-labelledby={`hi-tab-${m.id}`}
+          class="hero-install-row"
+          data-hero-install-panel={m.id}
+          hidden={idx !== 0}
+        >
+          <div class="hero-install-cmd">
+            <span class="hero-install-prompt" aria-hidden="true">$</span>
+            <code>{m.cmd}</code>
+          </div>
+          <button
+            type="button"
+            class="copy-btn copy-btn--surface js-only"
+            data-copy-text={m.cmd}
+            aria-label={`Copy ${m.label} install command`}
+          >
+            Copy
+          </button>
+        </div>
+      ))}
+    </div>
+  </div>
+
+  <div class="workbench" id="showcase" data-showcase aria-label="Interactive compiler output workbench">
+    <div class="wb-toolbar">
+      <div class="wb-prog-tabs" role="tablist" aria-label="C# program examples">
+        {showcase.examples.map((ex, idx) => (
+          <button
+            type="button"
+            role="tab"
+            id={`sc-tab-${ex.id}`}
+            class:list={['wb-prog-tab', { active: idx === 0 }]}
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            aria-controls={`sc-panel-${ex.id}`}
+            tabindex={idx === 0 ? 0 : -1}
+            data-showcase-tab={ex.id}
+          >
+            <span class="wb-prog-file">{ex.fileName}</span>
+            <span class="wb-prog-size tabular">· {ex.binaryKiB} KiB</span>
+          </button>
+        ))}
+      </div>
+      <p class="wb-toolbar-note">Verified byte-for-byte vs <code>dotnet run</code></p>
+    </div>
+
+    {showcase.examples.map((ex, idx) => (
+      <div
+        role="tabpanel"
+        id={`sc-panel-${ex.id}`}
+        aria-labelledby={`sc-tab-${ex.id}`}
+        class="wb-panel"
+        data-showcase-panel={ex.id}
+        hidden={idx !== 0}
+      >
+        <div class="wb-split">
+          <div class="wb-pane">
+            <div class="wb-pane-head">
+              <div class="wb-pane-title">
+                <span class="code-file-name">{ex.fileName}</span>
+                <span class="wb-pane-lang">C# 14</span>
+              </div>
+              <button
+                type="button"
+                class="copy-btn js-only"
+                data-copy-text={ex.csharpCode}
+                aria-label={`Copy ${ex.fileName} source code`}
+              >
+                Copy
+              </button>
+            </div>
+            <div class="wb-pane-body">
+              <Fragment set:html={ex.csharpHtml} />
+            </div>
+          </div>
+
+          <div class="wb-pane" data-view-tabs>
+            <div class="wb-pane-head">
+              <div class="view-tabs" role="tablist" aria-label={`Compiled output views for ${ex.fileName}`}>
+                {ex.views.map((v, vIdx) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`view-tab-${ex.id}-${v.id}`}
+                    class:list={['view-tab', { active: vIdx === 0 }]}
+                    aria-selected={vIdx === 0 ? 'true' : 'false'}
+                    aria-controls={`view-panel-${ex.id}-${v.id}`}
+                    tabindex={vIdx === 0 ? 0 : -1}
+                    data-view-tab={v.id}
+                  >
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                class="copy-btn js-only"
+                data-copy-active-view
+                aria-label="Copy active compiled output"
+              >
+                Copy
+              </button>
+            </div>
+            <div class="wb-pane-body">
+              {ex.views.map((v, vIdx) => (
+                <div
+                  role="tabpanel"
+                  id={`view-panel-${ex.id}-${v.id}`}
+                  aria-labelledby={`view-tab-${ex.id}-${v.id}`}
+                  class="view-panel"
+                  data-view-panel={v.id}
+                  data-code={v.code}
+                  hidden={vIdx !== 0}
+                >
+                  <Fragment set:html={v.html} />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div class="wb-status">
+          <div class="wb-status-left">
+            <code class="wb-status-cmd">$ {ex.command}</code>
+            {ex.id === 'hello' ? (
+              <span class="wb-status-out" title={ex.stdout.trim()}>→ {ex.stdout.trim()}</span>
+            ) : (
+              ex.views.map((v, vIdx) => (
+                <span
+                  class="wb-status-caption"
+                  data-view-caption={v.id}
+                  title={v.caption}
+                  hidden={vIdx !== 0}
+                >
+                  {v.caption}
+                </span>
+              ))
+            )}
+          </div>
+          <span class="wb-status-meta tabular">
+            {ex.id === 'hello'
+              ? `${ex.binaryKiB} KiB · ${hw.startupMs} start · ${hw.peakRssMiB} RSS · ${ex.aotCompareLabel}`
+              : `${ex.binaryKiB} KiB · ${ex.aotCompareLabel}`}
+          </span>
+        </div>
+      </div>
+    ))}
+  </div>
+</section>

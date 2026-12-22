@@ -2,47 +2,160 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 import '../styles/site.css';
 import Navbar from '../components/home/Navbar.astro';
-import Hero from '../components/home/Hero.astro';
-import CompilerShowcase from '../components/home/CompilerShowcase.astro';
+import HeroWorkbench from '../components/home/HeroWorkbench.astro';
 import PerformanceSection from '../components/home/PerformanceSection.astro';
 import QuickStart from '../components/home/QuickStart.astro';
 import Footer from '../components/home/Footer.astro';
+import { loadEvidence } from '../lib/evidence';
+import { loadShowcase } from '../lib/showcase';
 
-const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-const doc = (id: string) => `${base}/docs/${id}/`;
+const ev = loadEvidence();
+const showcase = await loadShowcase();
+const hw = ev.helloWorld;
+const tfb = ev.techempower;
+const helloEx = showcase.examples.find((e) => e.id === 'hello') ?? showcase.examples[0];
+const helloKiB = helloEx?.binaryKiB ?? hw.sizeKiB;
+const fmt = (n: number) => n.toLocaleString('en-US');
 
-const highlights = [
-  {
-    title: 'Standalone or drop-in',
-    text: 'Compile a single .cs file, a .csproj solution, or precompiled .dll assemblies — or plug into dotnet publish -p:PublishAot=true.',
-  },
-  {
-    title: 'Full .NET 11 libraries',
-    text: 'Runs real .NET framework IL, NuGet packages, ASP.NET Core, System.Text.Json, HttpClient, TLS, and ICU with no JIT or CoreCLR.',
-  },
-  {
-    title: 'Hardened & debuggable',
-    text: 'Full RELRO, NX, stack canaries, and FORTIFY on by default, reproducible builds, and DWARF 4 debugging in GDB, LLDB, Neovim, Zed, and VS Code.',
-  },
+const cliCommands = [
+  'csharpc Hello.cs -O2 -o hello',
+  'csharpc App.csproj -c Release -o app',
+  'csharpc --target wasm32-wasip1 app.cs -o app.wasm',
 ];
 
-const quickLinks = [
-  { id: 'getting-started', title: 'Quick Start', text: 'Install csharpc and compile your first native binary.' },
-  { id: '08-drop-in', title: 'Drop-in .NET & PublishAot', text: 'MSBuild integration and zero-ILCompiler workflows.' },
-  { id: 'cli-reference', title: 'CLI Reference', text: 'Flags, targets, optimization tiers, and diagnostics.' },
-  { id: '13-debugging', title: 'Debugging', text: 'DWARF 4 symbols with GDB, LLDB, and editor adapters.' },
+const dropinCommands = [
+  'dotnet build -p:UseCsharpc=true',
+  'dotnet publish -c Release -r linux-x64 \\',
+  '  -p:PublishAot=true -p:UseCsharpcPublishAot=true',
+];
+
+const guarantees = [
+  {
+    index: '01',
+    title: 'Real .NET 11 libraries',
+    text: 'Framework IL, NuGet packages, ASP.NET Core, System.Text.Json, HttpClient, TLS, and ICU with no JIT or CoreCLR.',
+  },
+  {
+    index: '02',
+    title: 'Hardened by default',
+    text: 'Full RELRO, NX, stack canaries, _FORTIFY_SOURCE=3, and reproducible builds on every release binary.',
+  },
+  {
+    index: '03',
+    title: 'Native FOSS debugging',
+    text: 'DWARF 4 symbols with bundled GDB and LLDB pretty-printers ready for Neovim, Zed, and VS Code.',
+  },
+  {
+    index: '04',
+    title: 'Byte-identical semantics',
+    text: 'Every test matches dotnet run byte for byte on stdout and exit code; unsupported features emit compile-time diagnostics.',
+  },
 ];
 ---
 
 <BaseLayout pageKind="home">
   <Navbar />
   <main id="main-content">
-    <Hero />
+    <HeroWorkbench />
 
-    <section class="section highlights-section" aria-label="Product highlights">
-      <div class="highlights-grid">
-        {highlights.map((item) => (
-          <div class="highlight-item">
+    <section class="ledger-strip" aria-label="Measured highlights">
+      <dl class="ledger-grid">
+        <div class="ledger-cell">
+          <dt class="tabular">~{helloKiB} KiB</dt>
+          <dd>Hello World ELF · vs {fmt(hw.aotSizeKiB)} KiB NativeAOT</dd>
+        </div>
+        <div class="ledger-cell">
+          <dt class="tabular">{hw.startupMs}</dt>
+          <dd>Cold start · vs {hw.aotStartupMs} NativeAOT</dd>
+        </div>
+        <div class="ledger-cell">
+          <dt class="tabular">{tfb.pct}</dt>
+          <dd>TechEmpower ASP.NET Core · vs NativeAOT</dd>
+        </div>
+        <div class="ledger-cell">
+          <dt>7 targets</dt>
+          <dd>Linux, macOS, Windows, Android, WASI</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="section" id="workflows" aria-labelledby="workflows-title">
+      <div class="section-head">
+        <p class="section-eyebrow">Workflows</p>
+        <h2 class="section-title" id="workflows-title">Two workflows, one compiler</h2>
+      </div>
+
+      <div class="workflows-grid">
+        <article class="workflow-col">
+          <p class="workflow-index">01 · Standalone CLI</p>
+          <h3 class="workflow-title">Compile files and projects like <code>clang</code> or <code>rustc</code>.</h3>
+          <p class="workflow-desc">
+            Pass a single <code>.cs</code> file, a <code>.csproj</code> solution, or precompiled <code>.dll</code> assemblies straight to LLVM 18. Target Linux, macOS, Windows, Android, or WebAssembly without an installed .NET runtime.
+          </p>
+          <div class="terminal-slab">
+            <div class="terminal-slab-head">
+              <span>shell</span>
+              <button
+                type="button"
+                class="copy-btn js-only"
+                data-copy-text={cliCommands.join('\n')}
+                aria-label="Copy standalone CLI commands"
+              >
+                Copy
+              </button>
+            </div>
+            <div class="terminal-slab-body">
+              {cliCommands.map((cmd) => (
+                <div class="terminal-line">
+                  <span class="terminal-prompt" aria-hidden="true">$</span>
+                  <code>{cmd}</code>
+                </div>
+              ))}
+            </div>
+          </div>
+        </article>
+
+        <article class="workflow-col">
+          <p class="workflow-index">02 · Drop-in .NET 11</p>
+          <h3 class="workflow-title">Plug straight behind <code>PublishAot</code>.</h3>
+          <p class="workflow-desc">
+            Use ordinary MSBuild properties through <code>Csharpc.Sdk</code> or the zero-ILCompiler .NET 11 fork SDK. Existing project graphs, trimming metadata, and publish targets keep working with zero source changes.
+          </p>
+          <div class="terminal-slab">
+            <div class="terminal-slab-head">
+              <span>shell</span>
+              <button
+                type="button"
+                class="copy-btn js-only"
+                data-copy-text="dotnet build -p:UseCsharpc=true&#10;dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true"
+                aria-label="Copy drop-in .NET publish commands"
+              >
+                Copy
+              </button>
+            </div>
+            <div class="terminal-slab-body">
+              {dropinCommands.map((cmd, idx) => (
+                <div class="terminal-line">
+                  <span class="terminal-prompt" aria-hidden="true">{idx === 2 ? ' ' : '$'}</span>
+                  <code>{cmd}</code>
+                </div>
+              ))}
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="guarantees" aria-labelledby="guarantees-title">
+      <div class="section-head">
+        <p class="section-eyebrow">Guarantees</p>
+        <h2 class="section-title" id="guarantees-title">Engineered for production parity</h2>
+      </div>
+
+      <div class="guarantees-grid">
+        {guarantees.map((item) => (
+          <div class="guarantee-cell">
+            <span class="guarantee-index tabular">{item.index}</span>
             <h3>{item.title}</h3>
             <p>{item.text}</p>
           </div>
@@ -50,24 +163,8 @@ const quickLinks = [
       </div>
     </section>
 
-    <CompilerShowcase />
     <PerformanceSection />
     <QuickStart />
-
-    <section class="section" id="docs" aria-labelledby="docs-links-title">
-      <p class="section-eyebrow" id="docs-links-title">Documentation</p>
-      <div class="quick-links-grid">
-        {quickLinks.map((link) => (
-          <a class="quick-link" href={doc(link.id)}>
-            <span class="quick-link-title">{link.title} →</span>
-            <span class="quick-link-desc">{link.text}</span>
-          </a>
-        ))}
-      </div>
-      <p class="section-foot-link">
-        <a href={`${base}/docs/`}>Browse all documentation →</a>
-      </p>
-    </section>
   </main>
   <Footer />
 </BaseLayout>
@@ -113,7 +210,28 @@ const quickLinks = [
     });
   }
 
-  // Compiler showcase tabs
+  // Hero install method tabs
+  document.querySelectorAll<HTMLElement>('[data-hero-install]').forEach((root) => {
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-hero-install-tab]')];
+    const panels = [...root.querySelectorAll<HTMLElement>('[data-hero-install-panel]')];
+
+    const activate = (id: string, focusTab: boolean) => {
+      tabs.forEach((t) => {
+        const on = t.dataset.heroInstallTab === id;
+        t.classList.toggle('active', on);
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+        if (on && focusTab) t.focus();
+      });
+      panels.forEach((p) => {
+        p.hidden = p.dataset.heroInstallPanel !== id;
+      });
+    };
+
+    wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.heroInstallTab ?? '', focus));
+  });
+
+  // Compiler workbench program tabs & output view tabs
   document.querySelectorAll<HTMLElement>('[data-showcase]').forEach((root) => {
     const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]')];
     const panels = [...root.querySelectorAll<HTMLElement>('[data-showcase-panel]')];
@@ -133,10 +251,12 @@ const quickLinks = [
 
     wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.showcaseTab ?? '', focus));
 
-    root.querySelectorAll<HTMLElement>('[data-view-tabs]').forEach((pane) => {
+    panels.forEach((panel) => {
+      const pane = panel.querySelector<HTMLElement>('[data-view-tabs]');
+      if (!pane) return;
       const viewTabs = [...pane.querySelectorAll<HTMLButtonElement>('[data-view-tab]')];
       const viewPanels = [...pane.querySelectorAll<HTMLElement>('[data-view-panel]')];
-      const captions = [...pane.querySelectorAll<HTMLElement>('[data-view-caption]')];
+      const captions = [...panel.querySelectorAll<HTMLElement>('[data-view-caption]')];
       const copyBtn = pane.querySelector<HTMLButtonElement>('[data-copy-active-view]');
 
       const activateView = (id: string, focusTab: boolean) => {
@@ -187,7 +307,7 @@ const quickLinks = [
     note: string;
   };
 
-  document.querySelectorAll<HTMLElement>('[data-perf-tabs]').forEach((root) => {
+  document.querySelectorAll<HTMLElement>('[data-perf-section]').forEach((root) => {
     const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-perf-tab]')];
     const panels = [...root.querySelectorAll<HTMLElement>('[data-perf-panel]')];
 

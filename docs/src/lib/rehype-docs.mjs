@@ -14,25 +14,25 @@ const LANG_LABELS = {
   cs: 'C#',
   c: 'C',
   cpp: 'C++',
-  sh: 'SHELL',
-  bash: 'BASH',
-  shell: 'SHELL',
-  zsh: 'SHELL',
-  powershell: 'POWERSHELL',
-  xml: 'XML',
-  csproj: 'CSPROJ',
-  json: 'JSON',
-  yaml: 'YAML',
-  yml: 'YAML',
-  toml: 'TOML',
-  md: 'MARKDOWN',
-  markdown: 'MARKDOWN',
-  diff: 'DIFF',
+  sh: 'sh',
+  bash: 'bash',
+  shell: 'sh',
+  zsh: 'sh',
+  powershell: 'powershell',
+  xml: 'xml',
+  csproj: 'csproj',
+  json: 'json',
+  yaml: 'yaml',
+  yml: 'yaml',
+  toml: 'toml',
+  md: 'markdown',
+  markdown: 'markdown',
+  diff: 'diff',
   il: 'IL',
   cil: 'IL',
   msil: 'IL',
-  asm: 'ASM',
-  wat: 'WAT',
+  asm: 'asm',
+  wat: 'wat',
 };
 
 function textOf(node) {
@@ -113,8 +113,8 @@ export function rehypeCodeChrome() {
           const content = textOf(node);
           const isDiagram = isPlain && BOX_DRAWING_RE.test(content);
           const label = isDiagram
-            ? 'DIAGRAM'
-            : LANG_LABELS[rawLang] || (isPlain ? 'TEXT' : rawLang.toUpperCase());
+            ? 'diagram'
+            : LANG_LABELS[rawLang] || (isPlain ? 'text' : rawLang.toLowerCase());
 
           parent.children[i] = {
             type: 'element',
@@ -212,7 +212,7 @@ export function rehypeGithubAlerts() {
             const match = ALERT_RE.exec(firstChild.value);
             if (match) {
               const kind = match[1].toLowerCase();
-              const label = match[1].toUpperCase();
+              const label = match[1][0].toUpperCase() + match[1].slice(1).toLowerCase();
               const rest = firstChild.value.slice(match[0].length);
               if (rest.length > 0) {
                 firstChild.value = rest;
@@ -238,7 +238,7 @@ export function rehypeGithubAlerts() {
                 type: 'element',
                 tagName: 'div',
                 properties: { className: ['callout-title'] },
-                children: [{ type: 'text', value: `[${label}]` }],
+                children: [{ type: 'text', value: label }],
               });
             }
           }

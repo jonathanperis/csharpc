@@ -1,13 +1,13 @@
 /**
- * Studio dark Shiki theme aligned with csharpc's #0d1016 code pane surface.
- * Every token color clears WCAG AA/AAA contrast on #0d1016.
+ * Studio dark Shiki theme aligned with csharpc's #0f1218 code pane surface.
+ * Every token color clears WCAG AA/AAA contrast on #0f1218.
  */
 const shikiPhosphor = {
   name: 'csharpc-studio-dark',
   type: 'dark',
   colors: {
-    'editor.background': '#0d1016',
-    'editor.foreground': '#e4e4e7',
+    'editor.background': '#0f1218',
+    'editor.foreground': '#e6e9ef',
     'editor.selectionBackground': '#22c55e33',
     'editorLineNumber.foreground': '#64748b',
   },

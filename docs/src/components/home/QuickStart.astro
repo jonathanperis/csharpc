@@ -1,5 +1,6 @@
 ---
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (path: string) => `${base}${path}`;
 
 type InstallTab = {
   id: string;
@@ -48,6 +49,14 @@ const tabs: InstallTab[] = [
       'dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true',
     ],
   },
+];
+
+const docsStrip = [
+  { label: 'Quick Start', path: '/docs/getting-started/' },
+  { label: 'CLI Reference', path: '/docs/cli-reference/' },
+  { label: 'Drop-in PublishAot', path: '/docs/08-drop-in/' },
+  { label: 'Debugging', path: '/docs/13-debugging/' },
+  { label: 'All Documentation', path: '/docs/' },
 ];
 ---
 
@@ -110,7 +119,11 @@ const tabs: InstallTab[] = [
     ))}
   </div>
 
-  <p class="section-foot-link">
-    <a href={`${base}/docs/getting-started/`}>Docker, dotnet tool, Android, and WebAssembly (WASI) →</a>
-  </p>
+  <nav class="docs-strip" aria-label="Documentation shortcuts">
+    {docsStrip.map((link) => (
+      <a href={href(link.path)}>
+        {link.label} <span aria-hidden="true">→</span>
+      </a>
+    ))}
+  </nav>
 </section>
