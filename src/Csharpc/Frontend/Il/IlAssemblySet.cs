@@ -649,15 +649,10 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     /// A private field of a built-in type that the reference pack doesn't declare and CoreLib's IL reads or writes: Int128's and UInt128's
     /// <c>_lower</c> / <c>_upper</c>, decimal's <c>_flags</c> / <c>_hi32</c> / <c>_lo64</c>. csharpc lays these types out as .NET does (an
     /// LLVM i128, little-endian: the lower half at byte 0; decimal as { int, uint, ulong }), so the field is the value's bytes at
-    /// <paramref name="offset"/> (FunctionCodeGen.BuiltinPrivateFields.cs).
-    /// </summary>
-    public bool IsBuiltinPrivateField(int token, IlGenericContext context, out int offset, out SpecialType type) =>
-        IsBuiltinPrivateField(token, context, out offset, out type, out _);
-
-    /// <summary>
-    /// As above; <paramref name="afterHeader"/> is true for a field of a built-in reference type (string's _stringLength and _firstChar, which
-    /// the String members hosted from CoreLib IL read through `this`): its offset counts from the end of the object header (the method-table
-    /// pointer), whose size follows the target's pointer size (csrt_String in src/runtime/csrt.h: { mt, int32 length, uint16 chars[] }).
+    /// <paramref name="offset"/> (FunctionCodeGen.BuiltinPrivateFields.cs). <paramref name="afterHeader"/> is true for a field of a built-in
+    /// reference type (string's _stringLength and _firstChar, which the String members hosted from CoreLib IL read through `this`): its offset
+    /// counts from the end of the object header (the method-table pointer), whose size follows the target's pointer size (csrt_String in
+    /// src/runtime/csrt.h: { mt, int32 length, uint16 chars[] }).
     /// </summary>
     public bool IsBuiltinPrivateField(int token, IlGenericContext context, out int offset, out SpecialType type, out bool afterHeader)
     {
