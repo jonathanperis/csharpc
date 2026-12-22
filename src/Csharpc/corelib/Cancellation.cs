@@ -20,8 +20,34 @@ namespace CsharpcCoreLib
         internal Action<object> WithState;
         internal Action<object, CancellationToken> WithToken;
         internal object State;
+        internal object Flow;
+        internal bool RestoreFlow;
+
+        internal static CancellationCallbackNode WithFlow(CancellationCallbackNode node)
+        {
+            if (!ExecutionContextImpl.IsFlowSuppressed())
+            {
+                node.Flow = ExecutionFlow.CaptureObject();
+                node.RestoreFlow = true;
+            }
+            return node;
+        }
 
         internal void Invoke()
+        {
+            if (!RestoreFlow)
+            {
+                InvokeCore();
+                return;
+            }
+            IntPtr saved = ExecutionFlow.RawCurrent;
+            IntPtr desired = Flow == null ? IntPtr.Zero : CoreIntrinsics.ObjectToPointer(Flow);
+            if (desired != saved) ExecutionFlow.RawCurrent = desired;
+            try { InvokeCore(); }
+            finally { if (ExecutionFlow.RawCurrent != saved) ExecutionFlow.RawCurrent = saved; }
+        }
+
+        private void InvokeCore()
         {
             if (Plain != null) Plain();
             else if (WithState != null) WithState(State);
@@ -39,7 +65,9 @@ namespace CsharpcCoreLib
         {
             long totalMilliseconds = (long)delay.TotalMilliseconds;
             if (totalMilliseconds < -1 || totalMilliseconds > 0xFFFFFFFE) throw new ArgumentOutOfRangeException("delay");
-            return totalMilliseconds > int.MaxValue ? int.MaxValue : (int)totalMilliseconds;
+            if (totalMilliseconds > int.MaxValue)
+                throw new NotSupportedException("Delay beyond Int32.MaxValue milliseconds is not supported by csharpc yet.");
+            return (int)totalMilliseconds;
         }
 
         internal static CancellationTokenRegistrationImpl Register(object source, CancellationCallbackNode node)
@@ -139,14 +167,14 @@ namespace CsharpcCoreLib
         [ShadowInstance]
         public static int GetHashCode(CancellationToken token) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(CoreIntrinsics.TokenSource(token));
 
-        // No ExecutionContext to capture: Register and UnsafeRegister agree.
+        // Register captures ExecutionFlow unless flow is suppressed; UnsafeRegister never captures or clears it.
         [ShadowInstance]
         public static CancellationTokenRegistrationImpl Register(CancellationToken token, Action callback)
         {
             if (callback == null) throw CancellationRuntime.CallbackNull();
             object source = CoreIntrinsics.TokenSource(token);
             if (source == null) return default;
-            return CancellationRuntime.Register(source, new CancellationCallbackNode { Plain = callback });
+            return CancellationRuntime.Register(source, CancellationCallbackNode.WithFlow(new CancellationCallbackNode { Plain = callback }));
         }
 
         // useSynchronizationContext: the callback runs through the context current now (its Send), as in .NET.
@@ -158,7 +186,7 @@ namespace CsharpcCoreLib
             if (source == null) return default;
             SynchronizationContext context = useSynchronizationContext ? SynchronizationContextImpl.CurrentCustom : null;
             Action target = context == null ? callback : () => context.Send(static s => ((Action)s)(), callback);
-            return CancellationRuntime.Register(source, new CancellationCallbackNode { Plain = target });
+            return CancellationRuntime.Register(source, CancellationCallbackNode.WithFlow(new CancellationCallbackNode { Plain = target }));
         }
 
         [ShadowInstance]
@@ -167,7 +195,7 @@ namespace CsharpcCoreLib
             if (callback == null) throw CancellationRuntime.CallbackNull();
             object source = CoreIntrinsics.TokenSource(token);
             if (source == null) return default;
-            return CancellationRuntime.Register(source, new CancellationCallbackNode { WithState = callback, State = state });
+            return CancellationRuntime.Register(source, CancellationCallbackNode.WithFlow(new CancellationCallbackNode { WithState = callback, State = state }));
         }
 
         [ShadowInstance]
@@ -177,8 +205,8 @@ namespace CsharpcCoreLib
             object source = CoreIntrinsics.TokenSource(token);
             if (source == null) return default;
             SynchronizationContext context = useSynchronizationContext ? SynchronizationContextImpl.CurrentCustom : null;
-            if (context == null) return CancellationRuntime.Register(source, new CancellationCallbackNode { WithState = callback, State = state });
-            return CancellationRuntime.Register(source, new CancellationCallbackNode { Plain = () => context.Send(s => callback(s), state) });
+            if (context == null) return CancellationRuntime.Register(source, CancellationCallbackNode.WithFlow(new CancellationCallbackNode { WithState = callback, State = state }));
+            return CancellationRuntime.Register(source, CancellationCallbackNode.WithFlow(new CancellationCallbackNode { Plain = () => context.Send(s => callback(s), state) }));
         }
 
         [ShadowInstance]
@@ -187,16 +215,26 @@ namespace CsharpcCoreLib
             if (callback == null) throw CancellationRuntime.CallbackNull();
             object source = CoreIntrinsics.TokenSource(token);
             if (source == null) return default;
-            return CancellationRuntime.Register(source, new CancellationCallbackNode { WithToken = callback, State = state });
+            return CancellationRuntime.Register(source, CancellationCallbackNode.WithFlow(new CancellationCallbackNode { WithToken = callback, State = state }));
         }
 
         [ShadowInstance]
-        public static CancellationTokenRegistrationImpl UnsafeRegister(CancellationToken token, Action<object> callback, object state) =>
-            Register(token, callback, state);
+        public static CancellationTokenRegistrationImpl UnsafeRegister(CancellationToken token, Action<object> callback, object state)
+        {
+            if (callback == null) throw CancellationRuntime.CallbackNull();
+            object source = CoreIntrinsics.TokenSource(token);
+            if (source == null) return default;
+            return CancellationRuntime.Register(source, new CancellationCallbackNode { WithState = callback, State = state });
+        }
 
         [ShadowInstance]
-        public static CancellationTokenRegistrationImpl UnsafeRegister(CancellationToken token, Action<object, CancellationToken> callback, object state) =>
-            Register(token, callback, state);
+        public static CancellationTokenRegistrationImpl UnsafeRegister(CancellationToken token, Action<object, CancellationToken> callback, object state)
+        {
+            if (callback == null) throw CancellationRuntime.CallbackNull();
+            object source = CoreIntrinsics.TokenSource(token);
+            if (source == null) return default;
+            return CancellationRuntime.Register(source, new CancellationCallbackNode { WithToken = callback, State = state });
+        }
     }
 
     [ShadowMembers("System.Threading.CancellationTokenSource")]

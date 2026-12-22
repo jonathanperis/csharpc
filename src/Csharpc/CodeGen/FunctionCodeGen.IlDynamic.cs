@@ -498,7 +498,7 @@ public sealed partial class FunctionCodeGen
         if (kind == DynamicKind.New && resultType is null) throw new IlException("'dynamic' in compiled code: a constructor call without its type");
 
         var context = _subst.Apply(spec.Context) as INamedTypeSymbol ?? throw new IlException("'dynamic' in compiled code: a call site context that is not a named type");
-        var key = $"il:{RuntimeHelpers.GetHashCode(IlAssembly)}:{marker.Field.OriginalDefinition.MetadataToken}|{_subst.Key}";
+        var key = $"il:{DynamicOwnerKey(IlAssembly)}:{marker.Field.OriginalDefinition.MetadataToken}|{_subst.Key}";
         var siteKind = kind;
         var dynamicSite = _m.DynamicSiteFor(key, () =>
         {

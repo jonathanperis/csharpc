@@ -277,8 +277,10 @@ namespace CsharpcCoreLib
         /// </summary>
         private unsafe Type[] TypeList(out string failure)
         {
-            if (_types != null) { failure = null; return _types; }
-            if (_partialTypes != null) { failure = _typeListFailure; return _partialTypes; }
+            Type[] types = Volatile.Read(ref _types);
+            if (types != null) { failure = null; return types; }
+            Type[] partialTypes = Volatile.Read(ref _partialTypes);
+            if (partialTypes != null) { failure = Volatile.Read(ref _typeListFailure); return partialTypes; }
             var names = CompiledBlob.Fields(CoreIntrinsics.AssemblyTypeNames());
             for (int i = 0; i + 2 < names.Count; i += 3)
             {
@@ -292,9 +294,11 @@ namespace CsharpcCoreLib
                 int count = *(int*)(entry + pointer);
                 var list = new Type[count];
                 for (int k = 0; k < count; k++) list[k] = ReflectionRuntime.TypeOf(methodTables[k]);
-                if (!partial) { failure = null; return _types = list; }
-                failure = _typeListFailure = names[i + 1];
-                return _partialTypes = list;
+                if (!partial) { failure = null; Volatile.Write(ref _types, list); return list; }
+                failure = names[i + 1];
+                Volatile.Write(ref _typeListFailure, failure);
+                Volatile.Write(ref _partialTypes, list);
+                return list;
             }
             throw new NotSupportedException("Assembly.GetTypes() of '" + _fullName + "' is not supported by csharpc yet (only the program's own and its IL assemblies have a type list).");
         }

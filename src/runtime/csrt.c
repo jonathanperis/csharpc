@@ -157,20 +157,51 @@ void csrt_init(int argc, char** argv) { init_runtime(argc, argv, false); }
 void csrt_init_hosted(int argc, char** argv) { init_runtime(argc, argv, true); }
 
 #if !defined(__wasi__)
+typedef struct InitNode { int32_t* state; pthread_t thread; struct InitNode* next; } InitNode;
 static pthread_mutex_t s_init_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_t s_init_thread;
+static pthread_cond_t s_init_cond = PTHREAD_COND_INITIALIZER;
+static InitNode* s_init_active;
+
+static void init_node_cleanup(InitNode** slot) {
+    InitNode* node = *slot;
+    pthread_mutex_lock(&s_init_lock);
+    for (InitNode** pp = &s_init_active; *pp; pp = &(*pp)->next) {
+        if (*pp == node) { *pp = node->next; break; }
+    }
+    // Always transition to 2 (even on unwind) so partially-initialized runtime/module state never re-runs.
+    __atomic_store_n(node->state, 2, __ATOMIC_RELEASE);
+    pthread_cond_broadcast(&s_init_cond);
+    pthread_mutex_unlock(&s_init_lock);
+}
 
 void csrt_init_once(int32_t* state, void (*body)(int, char**), int argc, char** argv) {
     if (__atomic_load_n(state, __ATOMIC_ACQUIRE) == 2) return;
-    if (__atomic_load_n(state, __ATOMIC_ACQUIRE) == 1 && pthread_equal(s_init_thread, pthread_self())) return;  // re-entered by an initializer
     pthread_mutex_lock(&s_init_lock);
-    if (__atomic_load_n(state, __ATOMIC_ACQUIRE) == 0) {
-        s_init_thread = pthread_self();
-        __atomic_store_n(state, 1, __ATOMIC_RELEASE);
-        body(argc, argv);
-        __atomic_store_n(state, 2, __ATOMIC_RELEASE);
+    for (;;) {
+        int32_t s = __atomic_load_n(state, __ATOMIC_ACQUIRE);
+        if (s == 2) { pthread_mutex_unlock(&s_init_lock); return; }
+        if (s == 1) {
+            pthread_t self = pthread_self();
+            for (InitNode* n = s_init_active; n; n = n->next) {
+                if (n->state == state && pthread_equal(n->thread, self)) {
+                    pthread_mutex_unlock(&s_init_lock);
+                    return;  // re-entered by an initializer
+                }
+            }
+            pthread_cond_wait(&s_init_cond, &s_init_lock);
+            continue;
+        }
+        break;
     }
+    InitNode node = { state, pthread_self(), s_init_active };
+    s_init_active = &node;
+    __atomic_store_n(state, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&s_init_lock);
+    {
+        __attribute__((cleanup(init_node_cleanup))) InitNode* active_node = &node;
+        (void)active_node;
+        body(argc, argv);
+    }
 }
 #endif
 
@@ -729,8 +760,12 @@ static inline size_t builtin_hash(const csrt_MethodTable* type, const csrt_Metho
 // Registration runs in main's prologue, before other threads exist.
 void csrt_register_builtin_interface(const csrt_MethodTable* type, const csrt_MethodTable* itf, void* const* slots) {
     if (s_builtin_count == s_builtin_cap) {
-        s_builtin_cap = s_builtin_cap ? s_builtin_cap * 2 : 64;
-        s_builtin_impls = realloc(s_builtin_impls, sizeof *s_builtin_impls * (size_t)s_builtin_cap);
+        size_t next_cap = s_builtin_cap ? (size_t)s_builtin_cap * 2 : 64;
+        if (next_cap > (size_t)INT32_MAX || next_cap > SIZE_MAX / sizeof *s_builtin_impls) abort();
+        void* grown = realloc(s_builtin_impls, sizeof *s_builtin_impls * next_cap);
+        if (!grown) abort();
+        s_builtin_impls = grown;
+        s_builtin_cap = (int)next_cap;
     }
     if (s_builtin_count < BUILTIN_INDEXED) {
         size_t h = builtin_hash(type, itf);

@@ -87,14 +87,13 @@ namespace CsharpcCoreLib
         // The feature switch `System.ComponentModel.DefaultValueAttribute.IsSupported` (off in file-based apps, as under PublishAot):
         // a (Type, string) attribute then refuses to give its value.
         private static bool IsSupported => AppContext.TryGetSwitch("System.ComponentModel.DefaultValueAttribute.IsSupported", out bool supported) ? supported : true;
-        private static object s_throwSentinel;
-        private static object ThrowSentinel => s_throwSentinel ??= new object();
+        private static readonly object s_throwSentinel = new object();
 
         public DefaultValueAttributeImpl(Type type, string value)
         {
             if (!IsSupported)
             {
-                _value = ThrowSentinel;
+                _value = s_throwSentinel;
                 return;
             }
             if (type == null) return;
@@ -109,13 +108,15 @@ namespace CsharpcCoreLib
                 if (converter != null)
                 {
                     try { converted = converter.ConvertFromInvariantString(value); done = true; }
+                    catch (NotSupportedException) { throw; }
                     catch { }
                 }
                 if (done) _value = converted;
                 else if (type.IsSubclassOf(typeof(Enum)) && value != null) _value = Enum.Parse(type, value, true);
-                else if (type == typeof(TimeSpan) && value != null) _value = TimeSpan.Parse(value);
+                else if (type == typeof(TimeSpan) && value != null) _value = TimeSpan.Parse(value, CultureInfo.InvariantCulture);
                 else _value = Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
             }
+            catch (NotSupportedException) { throw; }
             catch { }
         }
 
@@ -138,7 +139,7 @@ namespace CsharpcCoreLib
         {
             get
             {
-                if (!IsSupported && ReferenceEquals(_value, ThrowSentinel))
+                if (!IsSupported && ReferenceEquals(_value, s_throwSentinel))
                     throw new ArgumentException("Runtime instantiation of this attribute is not allowed.");
                 return _value;
             }

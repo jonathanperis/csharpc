@@ -36,13 +36,18 @@ csrt_String* csrt_enum_format_flags(uint64_t value, const uint64_t* values, csrt
     if (remaining != 0) return is_signed ? (signed_value < 0 ? CSRT_ENUM_NEGATIVE_NUMBER : csrt_string_from_i64(signed_value)) : csrt_string_from_u64(value);
     csrt_String* result = NULL;
     static csrt_String* separator;
-    if (!separator) {
-        separator = csrt_alloc(&csrt_String_MT.header, (int64_t)(sizeof(csrt_String) + 6));  // + the terminator
-        separator->length = 2; separator->chars[0] = ','; separator->chars[1] = ' ';
+    csrt_String* sep = __atomic_load_n(&separator, __ATOMIC_ACQUIRE);
+    if (!sep) {
+        sep = csrt_alloc(&csrt_String_MT.header, (int64_t)(sizeof(csrt_String) + 6));  // + the terminator
+        if (!sep) return NULL;
+        sep->length = 2; sep->chars[0] = ','; sep->chars[1] = ' ';
+        csrt_String* expected = NULL;
+        if (!__atomic_compare_exchange_n(&separator, &expected, sep, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            sep = expected;
     }
     for (int32_t i = 0; i < count && i < 64; i++) {
         if (!used[i]) continue;
-        result = result ? csrt_string_concat(csrt_string_concat(result, separator), names[i]) : names[i];
+        result = result ? csrt_string_concat(csrt_string_concat(result, sep), names[i]) : names[i];
     }
     return result;
 }

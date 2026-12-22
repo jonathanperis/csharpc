@@ -111,11 +111,34 @@ void* csrt_pinvoke_load_library(const char* name, uint8_t throw_on_error) {
     if (!handle) { snprintf(candidate, sizeof candidate, "%s.dll", name); handle = try_open(candidate); }
     if (!handle) handle = try_open(name);
     if (handle) {
-        if (s_library_count == s_library_cap) {
-            s_library_cap = s_library_cap ? s_library_cap * 2 : 8;
-            s_libraries = realloc(s_libraries, sizeof *s_libraries * (size_t)s_library_cap);
+        char* copy = _strdup(name);
+        if (!copy) {
+            FreeLibrary((HMODULE)handle);
+            pthread_mutex_unlock(&s_library_lock);
+            csrt_throw_out_of_memory(NULL);
+            return NULL;
         }
-        s_libraries[s_library_count++] = (Library){ _strdup(name), handle };
+        if (s_library_count == s_library_cap) {
+            size_t next_cap = s_library_cap ? (size_t)s_library_cap * 2 : 8;
+            if (next_cap > (size_t)INT32_MAX || next_cap > SIZE_MAX / sizeof *s_libraries) {
+                free(copy);
+                FreeLibrary((HMODULE)handle);
+                pthread_mutex_unlock(&s_library_lock);
+                csrt_throw_out_of_memory(NULL);
+                return NULL;
+            }
+            Library* grown = realloc(s_libraries, sizeof *s_libraries * next_cap);
+            if (!grown) {
+                free(copy);
+                FreeLibrary((HMODULE)handle);
+                pthread_mutex_unlock(&s_library_lock);
+                csrt_throw_out_of_memory(NULL);
+                return NULL;
+            }
+            s_libraries = grown;
+            s_library_cap = (int)next_cap;
+        }
+        s_libraries[s_library_count++] = (Library){ copy, handle };
     }
     DWORD error = s_load_error;
     pthread_mutex_unlock(&s_library_lock);
@@ -197,11 +220,40 @@ static void* load_library(const char* name, bool throw_on_error, bool app_first)
     if (app_first && !strchr(name, '/') && app_directory()) handle = open_variants(app_directory(), name);
     if (!handle) handle = open_variants("", name);
     if (handle) {
-        if (s_library_count == s_library_cap) {
-            s_library_cap = s_library_cap ? s_library_cap * 2 : 8;
-            s_libraries = realloc(s_libraries, sizeof *s_libraries * (size_t)s_library_cap);
+        char* copy = strdup(name);
+        if (!copy) {
+#ifndef __wasi__
+            dlclose(handle);
+#endif
+            pthread_mutex_unlock(&s_library_lock);
+            csrt_throw_out_of_memory(NULL);
+            return NULL;
         }
-        s_libraries[s_library_count++] = (Library){ strdup(name), handle, app_first };
+        if (s_library_count == s_library_cap) {
+            size_t next_cap = s_library_cap ? (size_t)s_library_cap * 2 : 8;
+            if (next_cap > (size_t)INT32_MAX || next_cap > SIZE_MAX / sizeof *s_libraries) {
+                free(copy);
+#ifndef __wasi__
+                dlclose(handle);
+#endif
+                pthread_mutex_unlock(&s_library_lock);
+                csrt_throw_out_of_memory(NULL);
+                return NULL;
+            }
+            Library* grown = realloc(s_libraries, sizeof *s_libraries * next_cap);
+            if (!grown) {
+                free(copy);
+#ifndef __wasi__
+                dlclose(handle);
+#endif
+                pthread_mutex_unlock(&s_library_lock);
+                csrt_throw_out_of_memory(NULL);
+                return NULL;
+            }
+            s_libraries = grown;
+            s_library_cap = (int)next_cap;
+        }
+        s_libraries[s_library_count++] = (Library){ copy, handle, app_first };
     }
     const char* error = handle ? NULL : dlerror();
     pthread_mutex_unlock(&s_library_lock);
@@ -267,9 +319,11 @@ static void* alloc_pinvoke_mem(size_t bytes, bool cotask) {
 
 static void* ansi_to_native(const uint16_t* chars, int32_t length, bool cotask, size_t min_bytes) {
     int n = length ? WideCharToMultiByte(CP_ACP, 0, (LPCWCH)chars, length, NULL, 0, NULL, NULL) : 0;
+    if (n < 0 || (size_t)n == SIZE_MAX) { csrt_throw_out_of_memory(NULL); return NULL; }
     size_t alloc_size = (size_t)n + 1;
     if (alloc_size < min_bytes) alloc_size = min_bytes;
     char* out = alloc_pinvoke_mem(alloc_size, cotask);
+    if (!out) { csrt_throw_out_of_memory(NULL); return NULL; }
     if (n) WideCharToMultiByte(CP_ACP, 0, (LPCWCH)chars, length, out, n, NULL, NULL);
     memset(out + n, 0, alloc_size - (size_t)n);
     return out;
@@ -508,6 +562,7 @@ size_t csrt_win32_read_raw(char* buf, size_t n);
 char* csrt_console_read_to_end_utf8(void) {
     size_t cap = 4096, n = 0, got;
     char* buf = malloc(cap);
+    if (!buf) { csrt_throw_out_of_memory(NULL); return NULL; }
     csrt_console_flush();
 #ifdef _WIN32
     if (csrt_runtime_hosted) _lock_file(stdin);
@@ -520,7 +575,28 @@ char* csrt_console_read_to_end_utf8(void) {
 #endif
         if (got == 0) break;
         n += got;
-        if (n == cap - 1) { cap *= 2; buf = realloc(buf, cap); }
+        if (n == cap - 1) {
+            if (cap > SIZE_MAX / 2) {
+#ifdef _WIN32
+                if (csrt_runtime_hosted) _unlock_file(stdin);
+#endif
+                free(buf);
+                csrt_throw_out_of_memory(NULL);
+                return NULL;
+            }
+            size_t next_cap = cap * 2;
+            char* grown = realloc(buf, next_cap);
+            if (!grown) {
+#ifdef _WIN32
+                if (csrt_runtime_hosted) _unlock_file(stdin);
+#endif
+                free(buf);
+                csrt_throw_out_of_memory(NULL);
+                return NULL;
+            }
+            buf = grown;
+            cap = next_cap;
+        }
     }
 #ifdef _WIN32
     if (csrt_runtime_hosted) _unlock_file(stdin);

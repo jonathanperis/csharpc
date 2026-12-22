@@ -111,16 +111,29 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     private void PreallocateCapturedArrays(ControlFlowGraph graph, CfgState state)
     {
-        foreach (var op in graph.Blocks.SelectMany(b => b.Operations).OfType<IFlowCaptureOperation>())
+        static IEnumerable<IFlowCaptureOperation> CapturesIn(IOperation? root)
         {
-            if (!state.LvalueCaptures.Contains(op.Id)) continue;
-            if (op.Value is IArrayElementReferenceOperation element && TypeOf(element.ArrayReference) is IArrayTypeSymbol arrayType
-                && NeedsCovarianceCheck(arrayType.ElementType))
+            if (root is null) yield break;
+            foreach (var desc in root.DescendantsAndSelf())
+                if (desc is IFlowCaptureOperation cap) yield return cap;
+        }
+        foreach (var block in graph.Blocks)
+        {
+            foreach (var op in block.Operations.SelectMany(CapturesIn).Concat(CapturesIn(block.BranchValue)))
             {
-                if (!state.CapturedArrays.ContainsKey(op.Id))
-                    state.CapturedArrays[op.Id] = (_allocas.Alloca(L.Ptr, "capture.array"), arrayType);
-                if (IsRefExpressionOperand(op.Value))
-                    state.RefCapturedArrays.Add(op.Id);
+                if (!state.LvalueCaptures.Contains(op.Id)) continue;
+                if (op.Value is IArrayElementReferenceOperation element && TypeOf(element.ArrayReference) is IArrayTypeSymbol arrayType
+                    && NeedsCovarianceCheck(arrayType.ElementType))
+                {
+                    if (!state.CapturedArrays.ContainsKey(op.Id))
+                    {
+                        var slot = _allocas.Alloca(L.Ptr, "capture.array");
+                        _b.Store(LlvmContext.Null(L.Ptr), slot);
+                        state.CapturedArrays[op.Id] = (slot, arrayType);
+                    }
+                    if (IsRefExpressionOperand(op.Value))
+                        state.RefCapturedArrays.Add(op.Id);
+                }
             }
         }
     }

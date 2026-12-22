@@ -166,11 +166,16 @@ namespace CsharpcCoreLib.Globalization
             {
                 if (calendarsCapacity < 0) return 0;
                 int cap = calendars == null ? 0 : Math.Min(calendarsCapacity, calendars.Length);
-                ushort* buffer = stackalloc ushort[cap];
-                int count = GetCalendarsNative(localeName, cap > 0 ? buffer : null, cap);
-                int copy = Math.Min(count, cap);
-                for (int i = 0; i < copy; i++) calendars[i] = (CalendarId)buffer[i];
-                return count;
+                ushort* stackBuf = stackalloc ushort[32];
+                ushort[]? heapBuf = cap > 32 ? new ushort[cap] : null;
+                fixed (ushort* pinned = heapBuf)
+                {
+                    ushort* buffer = cap > 32 ? pinned : stackBuf;
+                    int count = GetCalendarsNative(localeName, cap > 0 ? buffer : null, cap);
+                    int copy = Math.Min(count, cap);
+                    for (int i = 0; i < copy; i++) calendars[i] = (CalendarId)buffer[i];
+                    return count;
+                }
             }
 
 #if CSHARPC_TARGET_WASI

@@ -1,0 +1,11 @@
+cov-non-arr:ok
+cov-arr:mismatch
+cov-nested:ok
+acc:7|14|12|15|23|23
+char-null:ArgumentOutOfRangeException|ptr
+sbyte-null:ArgumentNullException|value
+empty-null:0|0
+ds0:ArgumentNullException|ptr
+ds1:ArgumentNullException|structuretype
+gen:3|5|c
+dyn:42

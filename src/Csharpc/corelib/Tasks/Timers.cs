@@ -158,6 +158,7 @@ namespace CsharpcCoreLib
                 flow = _flow;
                 _schedule = null;
             }
+            source.Dispose();
             InvokeAndRearm(gen, period, flow);
         }
 

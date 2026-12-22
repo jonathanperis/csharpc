@@ -45,7 +45,7 @@ public sealed partial class FunctionCodeGen
                 return Spill(EmitValue(op));
             // A library static readonly field csharpc computes (BclValueTypes' field table, e.g.
             // DateTimeOffset.MaxValue) has no storage: a method call on it gets a copy.
-            case IFieldReferenceOperation { Field.IsStatic: true } bf when !_m.IsUserType(_m.CoreLib.Map(bf.Field).ContainingType):
+            case IFieldReferenceOperation { Field.IsStatic: true } bf when !_m.IsUserType(S(bf.Field).ContainingType):
                 return Spill(EmitValue(op));
             case IFieldReferenceOperation f when f.Field.IsStatic || f.Instance is not null:
                 return AddressOf(op);
@@ -145,7 +145,7 @@ public sealed partial class FunctionCodeGen
     }
 
     private LLVMValueRef EmitArgumentValue(IArgumentOperation a) =>
-        Coerce(EmitValue(a.Value), a.Value.Type, a.Parameter!.Type);
+        Coerce(EmitValue(a.Value), TypeOf(a.Value), S(a.Parameter!.Type));
 
     // ======================================================================================
     // Nullable<T>:  { i8 hasValue, T value } — value is zero whenever hasValue is false
@@ -173,13 +173,25 @@ public sealed partial class FunctionCodeGen
             ? (NullableHas(value), NullablePayload(value, TypeMapper.NullableUnderlying(type)), TypeMapper.NullableUnderlying(type))
             : (L.True, value, type);
 
-    internal void ThrowLibraryExceptionIf(LLVMValueRef failed, string typeName, string message)
+    internal void ThrowLibraryExceptionIf(LLVMValueRef failed, string typeName, string message, string? paramName = null)
     {
         var fail = NewBlock("throw");
         var ok = NewBlock("ok");
         _b.CondBr(failed, fail, ok);
         _b.PositionAtEnd(fail);
-        ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName(typeName)!, message);
+        var type = _m.Compilation.GetTypeByMetadataName(typeName)!;
+        if (paramName is null)
+            ThrowNewLibraryException(type, message);
+        else
+        {
+            var layout = _m.GetLayout(type);
+            var exception = Allocate(layout.MethodTable, L.ConstInt(L.I64, (long)layout.InstanceSize));
+            var none = LlvmContext.Null(L.Ptr);
+            CallRuntime("csrt_exception_init", L.Void, [L.Ptr, L.Ptr, L.Ptr, L.Ptr], exception,
+                _m.LoadStringLiteral(_b, message, cold: true), none, _m.LoadStringLiteral(_b, paramName, cold: true));
+            CallRuntime("csrt_throw_object", L.Void, [L.Ptr], exception);
+            _b.Unreachable();
+        }
         _b.PositionAtEnd(ok);
     }
 
@@ -385,13 +397,13 @@ public sealed partial class FunctionCodeGen
             case IDiscardPatternOperation:
                 return L.True;
             case IDeclarationPatternOperation { MatchesNull: true, DeclaredSymbol: ILocalSymbol whole }:
-                StoreValue(ToStorage(Coerce(value, inputType, whole.Type), whole.Type), LocalSlot(whole));
+                StoreValue(ToStorage(Coerce(value, inputType, S(whole.Type)), S(whole.Type)), LocalSlot(whole));
                 return L.True;
             // `x is int n` / `x is int` on an int?: the value is there. A pattern of another type (`v is IFormattable f` in generic code with T = int?)
             // tests and converts the payload like any value of the underlying type (default).
             case IDeclarationPatternOperation declaration when IsUnderlyingOrSelf(declaration.MatchedType):
                 if (declaration.DeclaredSymbol is ILocalSymbol local)
-                    StoreValue(ToStorage(Coerce(NullablePayload(value, underlying), underlying, local.Type), local.Type), LocalSlot(local));
+                    StoreValue(ToStorage(Coerce(NullablePayload(value, underlying), underlying, S(local.Type)), S(local.Type)), LocalSlot(local));
                 return has;
             case ITypePatternOperation typePattern when IsUnderlyingOrSelf(typePattern.MatchedType):
                 return has;

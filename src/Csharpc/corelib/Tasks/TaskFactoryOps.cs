@@ -148,7 +148,7 @@ namespace CsharpcCoreLib
             Action work = TaskSupport.Work(() =>
             {
                 try { endMethod(asyncResult); }
-                catch (OperationCanceledException) { tcs.TrySetCanceled(); }
+                catch (OperationCanceledException oce) { tcs.TrySetCanceled(oce.CancellationToken); }
             }, tcs, default(CancellationToken), options, scheduler);
             RunWhenComplete(asyncResult, tcs.Task, work, scheduler, e => tcs.TrySetException(e));
             return tcs.Task;
@@ -166,7 +166,7 @@ namespace CsharpcCoreLib
             Action work = TaskSupport.Work<TResult>(() =>
             {
                 try { return endMethod(asyncResult); }
-                catch (OperationCanceledException) { tcs.TrySetCanceled(); return default(TResult); }
+                catch (OperationCanceledException oce) { tcs.TrySetCanceled(oce.CancellationToken); return default(TResult); }
             }, tcs, default(CancellationToken), options, scheduler);
             RunWhenComplete(asyncResult, tcs.Task, work, scheduler, e => tcs.TrySetException(e));
             return tcs.Task;
@@ -180,11 +180,17 @@ namespace CsharpcCoreLib
                 catch (Exception e) { fail(e); }
                 return;
             }
-            ThreadPool.RegisterWaitForSingleObject(asyncResult.AsyncWaitHandle, (state, timedOut) =>
+            RegisteredWaitHandle handle = null;
+            int state = 0; // 0 = pending, 1 = callback ran before handle assigned, 2 = handle assigned
+            handle = ThreadPool.RegisterWaitForSingleObject(asyncResult.AsyncWaitHandle, (_, _) =>
             {
+                RegisteredWaitHandle h = Interlocked.Exchange(ref state, 1) == 2 ? Volatile.Read(ref handle) : null;
+                h?.Unregister(null);
                 try { scheduler.RunInline(task, work); }
                 catch (Exception e) { fail(e); }
             }, null, -1, true);
+            if (Interlocked.CompareExchange(ref state, 2, 0) == 1)
+                handle.Unregister(null);
         }
 
         // Begin methods with arguments, bound to them (the null check comes before the end method's, as in .NET).
@@ -223,7 +229,7 @@ namespace CsharpcCoreLib
             {
                 if (Interlocked.Exchange(ref completed, 1) != 0) return;
                 try { endMethod(iar); tcs.TrySetResult(); }
-                catch (OperationCanceledException) { tcs.TrySetCanceled(); }
+                catch (OperationCanceledException oce) { tcs.TrySetCanceled(oce.CancellationToken); }
                 catch (Exception e) { tcs.TrySetException(e); }
             };
             IAsyncResult asyncResult = beginMethod(iar => { if (!iar.CompletedSynchronously) complete(iar); }, state);
@@ -244,7 +250,7 @@ namespace CsharpcCoreLib
             {
                 if (Interlocked.Exchange(ref completed, 1) != 0) return;
                 try { tcs.TrySetResult(endMethod(iar)); }
-                catch (OperationCanceledException) { tcs.TrySetCanceled(); }
+                catch (OperationCanceledException oce) { tcs.TrySetCanceled(oce.CancellationToken); }
                 catch (Exception e) { tcs.TrySetException(e); }
             };
             IAsyncResult asyncResult = beginMethod(iar => { if (!iar.CompletedSynchronously) complete(iar); }, state);

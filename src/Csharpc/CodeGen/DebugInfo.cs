@@ -250,7 +250,7 @@ public sealed partial class DebugInfo : IDisposable
                     || symType.SpecialType is not (SpecialType.None or SpecialType.System_Decimal)))
                     continue;
                 var byteSize = _m.Types.Target.SizeOf(_m.Types.Storage(symType));
-                if (byteSize is not (1 or 2 or 4 or 8)) continue;
+                if (byteSize is not (1 or 2 or 4 or 8) || byteSize > _m.Types.PointerSize) continue;
                 var diType = TypeOf(symType);
                 if (diType.IsNull) continue;
                 var offset = LLVMOffsetOfElement(td, envType, fieldIdx);
