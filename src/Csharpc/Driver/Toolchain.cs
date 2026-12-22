@@ -465,12 +465,15 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         }
     }
 
+    private static readonly string SegmentOrderFileName =
+        $"segment-order-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Hardening.SegmentOrder)))[..16].ToLowerInvariant()}.txt";
+
     /// <summary>lld's --symbol-ordering-file for 4 KiB-granular separate code (Hardening.AlignsSegments), else null.</summary>
     private string? SegmentOrderFile()
     {
         if (!Hardening.AlignsSegments(options.Hardening, target, HasLld)) return null;
-        var path = Path.Combine(CacheDir, "segment-order.txt");
-        if (!File.Exists(path) || File.ReadAllText(path) != Hardening.SegmentOrder)
+        var path = Path.Combine(CacheDir, SegmentOrderFileName);
+        if (!File.Exists(path))
         {
             var tmp = path + "." + Environment.ProcessId + "." + Environment.CurrentManagedThreadId + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, Hardening.SegmentOrder);
