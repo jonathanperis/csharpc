@@ -81,7 +81,8 @@ namespace CsharpcCoreLib
         {
             var continuation = new SyncContextContinuation(
                 (SynchronizationContext)CoreIntrinsics.PointerToObject(context), frame,
-                action == IntPtr.Zero ? null : (Action)CoreIntrinsics.PointerToObject(action), flow);
+                action == IntPtr.Zero ? null : (Action)CoreIntrinsics.PointerToObject(action),
+                flow, !ExecutionContextImpl.IsFlowSuppressed());
             return CoreIntrinsics.ObjectToPointer(new Action(continuation.Post));
         }
 
@@ -144,28 +145,37 @@ namespace CsharpcCoreLib
         private readonly IntPtr _frame;
         private readonly Action _action;
         private readonly IntPtr _flow;
+        private readonly bool _restoreFlow;
 
-        internal SyncContextContinuation(SynchronizationContext context, IntPtr frame, Action action, IntPtr flow)
+        internal SyncContextContinuation(SynchronizationContext context, IntPtr frame, Action action, IntPtr flow, bool restoreFlow)
         {
             _context = context;
             _frame = frame;
             _action = action;
             _flow = flow;
+            _restoreFlow = restoreFlow;
         }
 
         internal void Post() => _context.Post(s_resume, this);
 
         private void Resume()
         {
-            if (_action != null)
+            // A source coroutine writes its entry callerFlow back on return, so suppressed _frame resumes still save/restore savedFlow.
+            bool restoreSavedFlow = _restoreFlow || _action == null;
+            IntPtr savedFlow = restoreSavedFlow ? FlowGet() : IntPtr.Zero;
+            SynchronizationContext savedContext = SynchronizationContext.Current;
+            if (_restoreFlow) FlowSet(_flow);
+            try
             {
-                _action();
-                return;
+                if (_action != null) _action();
+                else csrt_coro_resume(_frame);
             }
-            IntPtr saved = FlowGet();
-            FlowSet(_flow);
-            try { csrt_coro_resume(_frame); }
-            finally { FlowSet(saved); }
+            finally
+            {
+                if (restoreSavedFlow) FlowSet(savedFlow);
+                if (SynchronizationContext.Current != savedContext)
+                    SynchronizationContext.SetSynchronizationContext(savedContext);
+            }
         }
 
         [DllImport("__Internal", EntryPoint = "csrt_flow_get")]

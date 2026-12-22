@@ -142,20 +142,37 @@ public sealed partial class FunctionCodeGen
     private IReadOnlyList<IOperation>? FindLocalArrayInitializer(ILocalSymbol local)
     {
         if (_cfg is null) return null;
+        static IEnumerable<IOperation> AllOps(IOperation? root) => root is null ? [] : root.DescendantsAndSelf();
+        static bool SameTypeElement(IOperation a, IOperation b)
+        {
+            while (a is IConversionOperation { Operand: { } ia }) a = ia;
+            while (b is IConversionOperation { Operand: { } ib }) b = ib;
+            return a is ITypeOfOperation ta && b is ITypeOfOperation tb
+                && SymbolEqualityComparer.Default.Equals(ta.TypeOperand, tb.TypeOperand);
+        }
+        IReadOnlyList<IOperation>? found = null;
         foreach (var block in _cfg.Blocks.Keys)
         {
-            foreach (var op in block.Operations)
+            foreach (var op in block.Operations.SelectMany(AllOps).Concat(AllOps(block.BranchValue)))
             {
                 if (op is ISimpleAssignmentOperation { Target: ILocalReferenceOperation lr, Value: var val }
                     && SymbolEqualityComparer.Default.Equals(lr.Local, local))
                 {
                     while (val is IConversionOperation { Operand: { } inner }) val = inner;
-                    if (val is IArrayCreationOperation { Initializer.ElementValues: var elems }) return elems;
-                    if (val is ICollectionExpressionOperation { Elements: var cElems }) return cElems;
+                    IReadOnlyList<IOperation>? elems = val switch
+                    {
+                        IArrayCreationOperation { Initializer.ElementValues: var e } => e,
+                        ICollectionExpressionOperation { Elements: var c } => c,
+                        _ => null,
+                    };
+                    if (elems is null) return null; // unknown store taints the local
+                    if (found is null) found = elems;
+                    else if (found.Count != elems.Count || !found.Zip(elems).All(p => SameTypeElement(p.First, p.Second)))
+                        return null; // conflicting arrays taint the local
                 }
             }
         }
-        return null;
+        return found;
     }
 
     private IReadOnlyList<IMethodSymbol> SourceKnownMethods(IOperation? op, int depth = 0)
@@ -322,10 +339,40 @@ public sealed partial class FunctionCodeGen
             (_ilLocalTypeArrays ??= [])[index] = null;
         }
 
-        if (value.MethodCandidates is { Count: > 0 } candidates)
-            (_ilLocalMethods ??= [])[index] = candidates;
-        else if (value.Symbol is IMethodSymbol methodSymbol)
-            (_ilLocalMethods ??= [])[index] = [methodSymbol];
+        static bool IsMethodInfoType(ITypeSymbol? type)
+        {
+            for (var t = type as INamedTypeSymbol; t is not null; t = t.BaseType)
+                if (t is { Name: "MethodInfo" or "MethodBase", ContainingNamespace: { Name: "Reflection", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
+                    return true;
+            return false;
+        }
+        IReadOnlyList<IMethodSymbol>? incomingMethods = value.MethodCandidates is { Count: > 0 } candidates ? candidates
+            : value.Symbol is IMethodSymbol methodSymbol ? [methodSymbol]
+            : null;
+        if (incomingMethods is not null)
+        {
+            var map = _ilLocalMethods ??= [];
+            if (map.TryGetValue(index, out var existing))
+            {
+                if (existing is not null)
+                {
+                    List<IMethodSymbol> merged = [.. existing];
+                    foreach (var m in incomingMethods)
+                        if (!merged.Contains(m, SymbolEqualityComparer.Default)) merged.Add(m);
+                    map[index] = merged;
+                }
+            }
+            else
+            {
+                map[index] = [.. incomingMethods];
+            }
+        }
+        else if (IsMethodInfoType(IlLocal(index).Type)
+            || IsMethodInfoType(value.Type)
+            || (_ilLocalMethods is not null && _ilLocalMethods.ContainsKey(index)))
+        {
+            (_ilLocalMethods ??= [])[index] = null;
+        }
 
         var known = IlKnownTypeofValues(value);
         if (known.Count > 0)

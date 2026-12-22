@@ -101,7 +101,7 @@ public sealed partial class FunctionCodeGen
         if (coro.ValueType is { } resultType)
         {
             var value = stack.Count > 0 ? stack.Pop() : throw new Frontend.Il.IlException("evaluation stack underflow");
-            StoreValue(ToStorage(IlTyped(value, Coroutines.AsyncResultType(_method!.OriginalDefinition.ReturnType)!), resultType), PromisePayload);
+            StoreValue(ToStorage(IlTyped(value, S(Coroutines.AsyncResultType(_method!.OriginalDefinition.ReturnType)!)), resultType), PromisePayload);
         }
         else if (stack.Count > 0) throw new Frontend.Il.IlException("stack not empty at ret");
         _b.Br(coro.Complete);

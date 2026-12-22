@@ -173,7 +173,7 @@ internal static class Intrinsics
         // Statically-typed System.Array or rectangular arrays clone via csrt_object_memberwise_clone using the runtime method table.
         t["System.Array.Clone()"] = (g, inv) =>
         {
-            if (inv.Instance!.Type is IArrayTypeSymbol { Rank: 1 } array)
+            if (g.TypeOf(inv.Instance!) is IArrayTypeSymbol { Rank: 1 } array)
             {
                 var source = g.EmitValue(inv.Instance!);
                 var clone = g.CallCoreLibGeneric("ArrayChecks", "CloneArray", array.ElementType, source);
@@ -196,15 +196,15 @@ internal static class Intrinsics
             return g.VirtualCall(inv.TargetMethod, self, [self]);
         };
         t["System.Array.GetLength(int)"] = (g, inv) =>
-            g.Builder.Cast(LLVMOpcode.Trunc, g.ArrayDimensionLength(g.EmitValue(inv.Instance!), inv.Instance!.Type!, Arg(g, inv, 0)), g.Module.Llvm.I32);
-        t["System.Array.GetLongLength(int)"] = (g, inv) => g.ArrayDimensionLength(g.EmitValue(inv.Instance!), inv.Instance!.Type!, Arg(g, inv, 0));
+            g.Builder.Cast(LLVMOpcode.Trunc, g.ArrayDimensionLength(g.EmitValue(inv.Instance!), g.TypeOf(inv.Instance!)!, Arg(g, inv, 0)), g.Module.Llvm.I32);
+        t["System.Array.GetLongLength(int)"] = (g, inv) => g.ArrayDimensionLength(g.EmitValue(inv.Instance!), g.TypeOf(inv.Instance!)!, Arg(g, inv, 0));
         t["System.Array.GetUpperBound(int)"] = (g, inv) => g.Builder.BinOp(LLVMOpcode.Sub,
-            g.Builder.Cast(LLVMOpcode.Trunc, g.ArrayDimensionLength(g.EmitValue(inv.Instance!), inv.Instance!.Type!, Arg(g, inv, 0)), g.Module.Llvm.I32),
+            g.Builder.Cast(LLVMOpcode.Trunc, g.ArrayDimensionLength(g.EmitValue(inv.Instance!), g.TypeOf(inv.Instance!)!, Arg(g, inv, 0)), g.Module.Llvm.I32),
             g.Module.Llvm.ConstInt(g.Module.Llvm.I32, 1));
         // Always 0 (csharpc arrays are zero-based), after the same null and dimension checks as GetLength.
         t["System.Array.GetLowerBound(int)"] = (g, inv) =>
         {
-            g.ArrayDimensionLength(g.EmitValue(inv.Instance!), inv.Instance!.Type!, Arg(g, inv, 0));
+            g.ArrayDimensionLength(g.EmitValue(inv.Instance!), g.TypeOf(inv.Instance!)!, Arg(g, inv, 0));
             return g.Module.Llvm.ConstInt(g.Module.Llvm.I32, 0);
         };
         t["System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences()"] = (g, inv) =>
@@ -312,7 +312,7 @@ internal static class Intrinsics
         t["System.Enum.HasFlag(System.Enum)"] = (g, inv) =>
         {
             var b = g.Builder;
-            var (self, other) = (UnboxEnum(inv.Instance!), UnboxEnum(inv.Arguments[0].Value));
+            var (self, other) = (UnboxEnum(g, inv.Instance!), UnboxEnum(g, inv.Arguments[0].Value));
             // IL boxes both operands; FunctionCodeGen.IlCalls folds the boxes it can see. When a box
             // crosses a basic-block merge (flag built as `cond ? 1 : 2` then boxed), Unboxed is lost
             // and the payload width is only on the method table — csrt_enum_has_flag.
@@ -333,8 +333,8 @@ internal static class Intrinsics
             if (g.ExactTypeOf(inv.Arguments.First(a => a.Parameter!.Ordinal == 0).Value) is not INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType
                 || g.Module.IsCanonDependent(g.S(enumType)))
                 throw CompileError.Unsupported("Enum.GetName with a non-constant Type", inv);
-            var raw = UnboxEnum(inv.Arguments.First(a => a.Parameter!.Ordinal == 1).Value);
-            var value = g.Coerce(g.EmitValue(raw), raw.Type, enumType.EnumUnderlyingType!);
+            var raw = UnboxEnum(g, inv.Arguments.First(a => a.Parameter!.Ordinal == 1).Value);
+            var value = g.Coerce(g.EmitValue(raw), g.TypeOf(raw), g.S(enumType.EnumUnderlyingType!));
             var lookup = g.Module.EnumNameOrNull(enumType);
             return g.Builder.Call(lookup.Type, lookup.Fn, [value]);
         };
@@ -346,10 +346,10 @@ internal static class Intrinsics
             return g.Builder.Call(lookup.Type, lookup.Fn, [g.EmitValue(arg)]);
         };
         t["System.Enum.ToString()"] = (g, inv) =>
-            g.ToStringValue(inv.Instance is IConversionOperation { Operand.Type.TypeKind: TypeKind.Enum } boxed ? boxed.Operand : inv.Instance!);
+            g.ToStringValue(inv.Instance is IConversionOperation boxed && g.TypeOf(boxed.Operand)?.TypeKind == TypeKind.Enum ? boxed.Operand : inv.Instance!);
         t["System.Enum.ToString(string)"] = (g, inv) =>
         {
-            var instance = UnboxEnum(inv.Instance!);
+            var instance = UnboxEnum(g, inv.Instance!);
             if (g.TypeOf(instance) is { TypeKind: TypeKind.Enum }) return g.FormatWith(instance, Arg(g, inv, 0));
             // A boxed enum of unknown type: its method table implements IFormattable (EnumMethodTable).
             var boxed = g.EmitValue(inv.Instance!);
@@ -359,13 +359,26 @@ internal static class Intrinsics
         // Enum.CompareTo(object): both sides statically the same enum compare by underlying value.
         t["System.Enum.CompareTo(object)"] = (g, inv) =>
         {
-            var self = UnboxEnum(inv.Instance!);
-            var other = UnboxEnum(inv.Arguments[0].Value);
+            var self = UnboxEnum(g, inv.Instance!);
+            var other = UnboxEnum(g, inv.Arguments[0].Value);
             if (g.TypeOf(self) is not INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType
                 || !SymbolEqualityComparer.Default.Equals(g.TypeOf(other), enumType))
                 throw CompileError.Unsupported("Enum.CompareTo with operands of different or unknown enum types", inv);
             var signed = TypeMapper.IsSigned(enumType.EnumUnderlyingType!);
             return BclValueTypes.IntegerCompareTo(g, g.EmitValue(self), g.EmitValue(other), signed);
+        };
+        t["System.Enum.GetTypeCode()"] = (g, inv) =>
+        {
+            var instance = UnboxEnum(inv.Instance!);
+            if (g.TypeOf(instance) is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType
+                && FunctionCodeGen.IlKnownTypeCode(enumType) is { } typeCode)
+            {
+                g.EmitValue(instance); // keep side effects
+                return g.Llvm.ConstInt(g.Llvm.I32, (int)typeCode);
+            }
+            var self = ObjectReceiver(g, inv.Instance!);
+            var type = g.CallRuntime("csrt_type_of_object", g.Llvm.Ptr, [g.Llvm.Ptr], self);
+            return g.CallCoreLib("ReflectionRuntime", "GetTypeCode", type);
         };
         t["System.Enum.GetHashCode()"] = (g, inv) =>
         {
@@ -449,7 +462,7 @@ internal static class Intrinsics
             var l = g.Module.Llvm;
             var ordered = inv.Arguments.OrderBy(a => a.Parameter!.Ordinal).ToList();
             var format = g.EmitValue(ordered[0].Value);
-            var args = ordered.Count == 2 && ordered[1].Value.Type is IArrayTypeSymbol && ordered[1].ArgumentKind != ArgumentKind.ParamArray
+            var args = ordered.Count == 2 && g.TypeOf(ordered[1].Value) is IArrayTypeSymbol && ordered[1].ArgumentKind != ArgumentKind.ParamArray
                 ? g.EmitValue(ordered[1].Value)
                 : ordered.Count == 2 && ordered[1].Value is IArrayCreationOperation { Initializer: { } init }
                     ? g.ObjectArray(init.ElementValues)
@@ -468,7 +481,7 @@ internal static class Intrinsics
             var ordered = inv.Arguments.OrderBy(a => a.Parameter!.Ordinal).ToList();
             var provider = g.EmitValue(ordered[0].Value);
             var format = g.EmitValue(ordered[1].Value);
-            var args = ordered.Count == 3 && ordered[2].Value.Type is IArrayTypeSymbol && ordered[2].ArgumentKind != ArgumentKind.ParamArray
+            var args = ordered.Count == 3 && g.TypeOf(ordered[2].Value) is IArrayTypeSymbol && ordered[2].ArgumentKind != ArgumentKind.ParamArray
                 ? g.EmitValue(ordered[2].Value)
                 : g.ObjectArray([.. ordered.Skip(2).Select(a => a.Value)]);
             return g.CallCoreLib("Number", "FormatCompositeWith", provider, format, args);
@@ -1269,9 +1282,9 @@ internal static class Intrinsics
                 args[argument.Parameter!.Ordinal] = g.Coerce(g.EmitValue(argument.Value), g.TypeOf(argument.Value), g.S(argument.Parameter!.Type));
             var (ptr, start, len) = (args[0], args[1], args[2]);
             g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.SLT, start, l.ConstInt(l.I32, 0)),
-                "System.ArgumentOutOfRangeException", "Non-negative number required. (Parameter 'startIndex')");
+                "System.ArgumentOutOfRangeException", "Non-negative number required.", "startIndex");
             g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.SLT, len, l.ConstInt(l.I32, 0)),
-                "System.ArgumentOutOfRangeException", "Non-negative number required. (Parameter 'length')");
+                "System.ArgumentOutOfRangeException", "Non-negative number required.", "length");
             var emptyBlock = g.NewBlock("str.empty");
             var nonEmptyBlock = g.NewBlock("str.nonempty");
             var doneBlock = g.NewBlock("str.done");
@@ -1282,7 +1295,7 @@ internal static class Intrinsics
             b.Br(doneBlock);
             b.PositionAtEnd(nonEmptyBlock);
             g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.EQ, ptr, LlvmContext.Null(l.Ptr)),
-                "System.ArgumentOutOfRangeException", "Pointer startIndex and length do not refer to a valid string. (Parameter 'ptr')");
+                "System.ArgumentOutOfRangeException", "Pointer startIndex and length do not refer to a valid string.", "ptr");
             var first = b.InBoundsGep(l.I16, ptr, [b.Cast(LLVMOpcode.SExt, start, l.I64)]);
             var created = g.CallRuntime("csrt_string_new_from_utf16", l.Ptr, [l.Ptr, l.I32], first, len);
             var createdEnd = b.InsertBlock;
@@ -1309,9 +1322,9 @@ internal static class Intrinsics
                 args[argument.Parameter!.Ordinal] = g.Coerce(g.EmitValue(argument.Value), g.TypeOf(argument.Value), g.S(argument.Parameter!.Type));
             var (ptr, start, len) = (args[0], args[1], args[2]);
             g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.SLT, start, l.ConstInt(l.I32, 0)),
-                "System.ArgumentOutOfRangeException", "Non-negative number required. (Parameter 'startIndex')");
+                "System.ArgumentOutOfRangeException", "Non-negative number required.", "startIndex");
             g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.SLT, len, l.ConstInt(l.I32, 0)),
-                "System.ArgumentOutOfRangeException", "Non-negative number required. (Parameter 'length')");
+                "System.ArgumentOutOfRangeException", "Non-negative number required.", "length");
             var emptyBlock = g.NewBlock("str.sbyte.empty");
             var nonEmptyBlock = g.NewBlock("str.sbyte.nonempty");
             var doneBlock = g.NewBlock("str.sbyte.done");
@@ -1322,7 +1335,7 @@ internal static class Intrinsics
             b.Br(doneBlock);
             b.PositionAtEnd(nonEmptyBlock);
             g.ThrowLibraryExceptionIf(b.ICmp(LLVMIntPredicate.EQ, ptr, LlvmContext.Null(l.Ptr)),
-                "System.ArgumentNullException", "Value cannot be null. (Parameter 'value')");
+                "System.ArgumentNullException", "Value cannot be null.", "value");
             var first = b.InBoundsGep(l.I8, ptr, [b.Cast(LLVMOpcode.SExt, start, l.I64)]);
             var sizeType = g.Types.NativeInt;
             var created = g.CallRuntime("csrt_string_from_utf8_n", l.Ptr, [l.Ptr, sizeType], first, b.Cast(LLVMOpcode.SExt, len, sizeType));
@@ -1416,7 +1429,7 @@ internal static class Intrinsics
     private static LLVMValueRef ObjectReceiver(FunctionCodeGen g, IOperation instance)
     {
         var value = g.EmitValue(instance);
-        if (instance.Type is { IsValueType: true } valueType) return g.Box(value, valueType, instance);
+        if (g.TypeOf(instance) is { IsValueType: true } valueType) return g.Box(value, valueType, instance);
         g.NullCheck(value);
         return value;
     }
@@ -1446,13 +1459,16 @@ internal static class Intrinsics
         g.CallRuntime(acquire ? "csrt_console_lock" : "csrt_console_unlock", g.Module.Llvm.Void, []);
 
     /// <summary>Strips the boxing conversion of an enum/integer value passed as Enum/object.</summary>
-    private static IOperation UnboxEnum(IOperation op)
+    private static IOperation UnboxEnum(IOperation op) => UnboxEnum(null, op);
+
+    private static IOperation UnboxEnum(FunctionCodeGen? g, IOperation op)
     {
         while (true)
         {
             // Stop at the enum: `((E)i).HasFlag(f)` converts an int to E first, and the int isn't the enum value's type.
-            if (op.Type is { TypeKind: TypeKind.Enum }) return op;
-            if (op is IConversionOperation { Operand.Type: { IsValueType: true } } c) op = c.Operand;
+            var type = g is null ? op.Type : g.TypeOf(op);
+            if (type is { TypeKind: TypeKind.Enum }) return op;
+            if (op is IConversionOperation c && (g is null ? c.Operand.Type : g.TypeOf(c.Operand)) is { IsValueType: true }) op = c.Operand;
             else if (op is IlValueOperation { BoxedFrom: { } boxed }) op = boxed; // IL's `box E`
             else return op;
         }

@@ -1,0 +1,36 @@
+pt-period-first=ok
+pt-null-tp=timeProvider
+pt-cancel=OperationCanceledException tok=True
+pt-disposed-period=00:00:05
+pt-disposed-zero=ok
+pfor-maxdeg=6
+pfor-minlong=3
+pfor-sched=True
+pfor-mismatch=agg
+pfor-match=oce tok=True
+1,2,3,|done=False|low=0
+startnew-mis=Faulted:OperationCanceledException
+startnew-mat=Canceled:TaskCanceledException
+cold-run=ok
+cold-sched=True
+waitasync-multi=2
+waitasync-cancel=True
+fromasync-cancel=Canceled:True
+unwrap-multi=2
+ct-supp=cancel
+ct-unsafe=cancel
+ct-reg=reg
+ct-after=cancel
+nullable-act=null uninit=0
+field-refl=BaseRefl/DerivedRefl/eq=False
+prop-refl=BaseRefl/DerivedRefl/eq=False/get=DerivedRefl
+meth-refl=Object/DerivedRefl/eq=False
+widen=42 argType=Byte
+alc-load=Missing_2025_Asm
+alc-resolving=Missing_2025_Asm
+alc-fnf=ok
+indexer-write-nullability=Nullable`1:Nullable
+param-isdef-false=False
+pfor-reject=TaskSchedulerException active=0
+pforeach-reject=TaskSchedulerException active=0
+pforeachasync-reject=TaskSchedulerException active=0

@@ -1,0 +1,10 @@
+modcctor-ok
+System.ArgumentException|Handle is not initialized. (Parameter 'module')|module
+v512-b:-2136489952|194174048|967157760|-1334093824
+v512-n:-115670016|-1202759872|1197750024|541045880|40
+v256-b:131194896|1766647296|-1450958848
+enum-d:SByte|Byte|Int16|UInt16|Int32|UInt32|Int64|UInt64
+enum-se:Byte|1
+enum-b:SByte|Byte|Int16|UInt16|Int32|UInt32|Int64|UInt64
+enum-null-ok
+enum-nullable-null-ok

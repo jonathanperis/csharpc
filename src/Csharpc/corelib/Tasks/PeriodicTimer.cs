@@ -14,6 +14,7 @@ namespace CsharpcCoreLib
     [Shadows("System.Threading.PeriodicTimer")]
     public sealed class PeriodicTimerImpl : IDisposable
     {
+        private readonly object _lock = new object();
         private readonly Timer _timer;
         private TimeSpan _period;
         private bool _stopped, _signaled;
@@ -27,20 +28,24 @@ namespace CsharpcCoreLib
             _timer = new Timer(static s => ((PeriodicTimerImpl)s).Signal(), this, ms, ms);
         }
 
-        public PeriodicTimerImpl(TimeSpan period, TimeProvider timeProvider) : this(period)
+        public PeriodicTimerImpl(TimeSpan period, TimeProvider timeProvider)
         {
+            if (!TryGetMilliseconds(period, out uint ms)) throw new ArgumentOutOfRangeException("period");
             if (timeProvider is null) throw new ArgumentNullException("timeProvider");
             if (timeProvider != TimeProvider.System)
                 throw new NotSupportedException("PeriodicTimer with a custom TimeProvider is not supported by csharpc yet.");
+            _period = period;
+            _timer = new Timer(static s => ((PeriodicTimerImpl)s).Signal(), this, ms, ms);
         }
 
         public TimeSpan Period
         {
-            get => _period;
+            get { lock (_lock) return _period; }
             set
             {
                 if (!TryGetMilliseconds(value, out _)) throw new ArgumentOutOfRangeException("value");
-                _period = value;
+                // .NET 11 updates Period before Change (disposed timers still observe the new Period alongside ObjectDisposedException).
+                lock (_lock) _period = value;
                 if (!_timer.Change(value, value)) throw new ObjectDisposedException(GetType().FullName);
             }
         }
@@ -60,7 +65,7 @@ namespace CsharpcCoreLib
         public ValueTask<bool> WaitForNextTickAsync(CancellationToken cancellationToken = default)
         {
             TaskCompletionSource<bool> waiter;
-            lock (this)
+            lock (_lock)
             {
                 // One consumer at a time.
                 if (_waiter != null) throw new InvalidOperationException("Operation is not valid due to the current state of the object.");
@@ -80,7 +85,7 @@ namespace CsharpcCoreLib
         private void Signal(bool stopping = false)
         {
             TaskCompletionSource<bool> waiter = null;
-            lock (this)
+            lock (_lock)
             {
                 _stopped |= stopping;
                 if (!_signaled)
@@ -96,7 +101,7 @@ namespace CsharpcCoreLib
         {
             bool result;
             CancellationTokenRegistration registration;
-            lock (this)
+            lock (_lock)
             {
                 if (!ReferenceEquals(_waiter, waiter)) return;
                 _waiter = null;
@@ -106,6 +111,7 @@ namespace CsharpcCoreLib
                 if (!_stopped) _signaled = false;
             }
             registration.Dispose();
+            // .NET 11 faults PeriodicTimer's ValueTaskSource with OperationCanceledException (not TaskCanceledException).
             if (canceled) waiter.TrySetException(new OperationCanceledException(cancellationToken));
             else waiter.TrySetResult(result);
         }

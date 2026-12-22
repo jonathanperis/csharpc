@@ -722,11 +722,12 @@ namespace CsharpcCoreLib
     internal sealed unsafe class RuntimeMethodInfoImpl : MethodInfo
     {
         internal readonly byte* _record;
+        private readonly Type _reflected;
         private ParameterInfo[] _parameters;
         private ParameterInfo _returnParameter;
         private string _name;
 
-        internal RuntimeMethodInfoImpl(byte* record) { _record = record; }
+        internal RuntimeMethodInfoImpl(byte* record, Type reflected = null) { _record = record; _reflected = reflected; }
 
         public override bool IsCollectible => false;
 
@@ -862,7 +863,7 @@ namespace CsharpcCoreLib
         }
 
         public override Type DeclaringType => ReflectionRuntime.TypeOf(ReflectionRecords.MethodDeclaring(_record));
-        public override Type ReflectedType => DeclaringType;
+        public override Type ReflectedType => _reflected ?? DeclaringType;
         public override MethodAttributes Attributes => (MethodAttributes)ReflectionRecords.MethodFlags(_record);
         public override MethodImplAttributes GetMethodImplementationFlags() => (MethodImplAttributes)ReflectionRecords.MethodImplFlags(_record);
         public override CallingConventions CallingConvention => IsStatic ? 0 : CallingConventions.HasThis; // NativeAOT's (the JIT adds Standard)
@@ -1121,16 +1122,29 @@ namespace CsharpcCoreLib
         private static NotSupportedException NotKept(Type type, string what) => new NotSupportedException(
             "The " + what + " of '" + type + "' are not available: csharpc keeps reflection metadata only for types the program passes to [DynamicallyAccessedMembers] locations (as NativeAOT does). Not supported by csharpc yet.");
 
-        /// <summary>One MemberInfo per record, as RuntimeType caches them (== holds between calls).</summary>
-        internal static MemberInfo Member(byte* record, bool constructor)
+        private static Dictionary<(nint, Type), MemberInfo> s_reflectedMembers;
+
+        /// <summary>One MemberInfo per (record, reflected type), as RuntimeType caches them (== holds between matching calls).</summary>
+        internal static MemberInfo Member(byte* record, bool constructor, Type reflected = null)
         {
             lock (s_lock)
             {
-                s_members ??= new Dictionary<nint, MemberInfo>();
                 // Keyed by the method's identity: its records in a type's list, a property's accessors and an
-                // expression tree's ldtoken are one MethodInfo (== holds, as for RuntimeMethodInfo).
+                // expression tree's ldtoken are one MethodInfo when reflected through the declaring type.
                 nint key = ReflectionRecords.MethodIdentity(record);
                 if (key == 0) key = (nint)record;
+                if (!constructor && reflected != null && reflected != TypeOf(ReflectionRecords.MethodDeclaring(record)))
+                {
+                    s_reflectedMembers ??= new Dictionary<(nint, Type), MemberInfo>();
+                    var rkey = (key, reflected);
+                    if (!s_reflectedMembers.TryGetValue(rkey, out var inheritedMember))
+                    {
+                        inheritedMember = new RuntimeMethodInfoImpl(record, reflected);
+                        s_reflectedMembers[rkey] = inheritedMember;
+                    }
+                    return inheritedMember;
+                }
+                s_members ??= new Dictionary<nint, MemberInfo>();
                 if (!s_members.TryGetValue(key, out var member))
                 {
                     member = constructor ? new RuntimeConstructorInfoImpl(record) : new RuntimeMethodInfoImpl(record);
@@ -1301,7 +1315,7 @@ namespace CsharpcCoreLib
                 if (!Matches(attributes, flags)) continue;
                 bool inherited = ReflectionRecords.MethodDeclaring(record) != CoreIntrinsics.csrt_type_handle(type);
                 if (inherited && (declaredOnly || ((attributes & MethodAttributes.Static) != 0 && (flags & BindingFlags.FlattenHierarchy) == 0))) continue;
-                MethodInfo m = (MethodInfo)Member(record, false);
+                MethodInfo m = (MethodInfo)Member(record, false, type);
                 if (includeArrayAccessors && !inherited)
                 {
                     // Always return the same cached synthetic array accessor as GetMethod/TryGetSyntheticArrayAccessor.
@@ -1347,7 +1361,7 @@ namespace CsharpcCoreLib
                 if (!Matches(attributes, flags)) continue;
                 bool inherited = ReflectionRecords.MethodDeclaring(record) != CoreIntrinsics.csrt_type_handle(type);
                 if (inherited && (declaredOnly || ((attributes & MethodAttributes.Static) != 0 && (flags & BindingFlags.FlattenHierarchy) == 0))) continue;
-                var candidate = (MethodInfo)Member(record, false);
+                var candidate = (MethodInfo)Member(record, false, type);
                 if (!string.Equals(candidate.Name, name, comparison)) continue;
                 if (types != null)
                 {
@@ -1445,11 +1459,11 @@ namespace CsharpcCoreLib
 
         private static MethodInfo GetOrCreateSyntheticArrayAccessor(Type type, int kind)
         {
-            var cache = s_arrayAccessors ??= new Dictionary<(Type, int), MethodInfo>();
-            lock (cache)
+            lock (s_lock)
             {
-                if (!cache.TryGetValue((type, kind), out var method))
-                    cache[(type, kind)] = method = new ArrayAccessorMethodInfo(type, kind);
+                s_arrayAccessors ??= new Dictionary<(Type, int), MethodInfo>();
+                if (!s_arrayAccessors.TryGetValue((type, kind), out var method))
+                    s_arrayAccessors[(type, kind)] = method = new ArrayAccessorMethodInfo(type, kind);
                 return method;
             }
         }
@@ -1541,7 +1555,12 @@ namespace CsharpcCoreLib
                     value = parameters[i].DefaultValue;
                 }
                 if (value != null && !FitsReflectionArgument(targetType, isByRef, value))
-                    throw new ArgumentException("Object of type '" + value.GetType() + "' cannot be converted to type '" + parameterType + "'.");
+                {
+                    if (!isByRef && !targetType.IsEnum && TryWidenPrimitive(targetType, value, out object widened))
+                        value = widened;
+                    else
+                        throw new ArgumentException("Object of type '" + value.GetType() + "' cannot be converted to type '" + parameterType + "'.");
+                }
                 checkedArguments[i] = value;
             }
             var call = (delegate*<object, object[], object>)invoker;
@@ -1937,7 +1956,8 @@ namespace CsharpcCoreLib
         /// <summary>The assemblies a framework assembly references (compile-time table); null where the table does not list it.</summary>
         private static HashSet<string> ReferencesOf(string assembly)
         {
-            if (s_references == null)
+            var refs = Volatile.Read(ref s_references);
+            if (refs == null)
             {
                 var table = new Dictionary<string, HashSet<string>>();
                 byte* text = *(byte**)CoreIntrinsics.AssemblyReferencesAddress();
@@ -1948,9 +1968,10 @@ namespace CsharpcCoreLib
                         if (colon <= 0) continue;
                         table[entry.Substring(0, colon)] = new HashSet<string>(entry.Substring(colon + 1).Split(','));
                     }
-                s_references = table;
+                Volatile.Write(ref s_references, table);
+                refs = table;
             }
-            return s_references.TryGetValue(assembly, out var references) ? references : null;
+            return refs.TryGetValue(assembly, out var references) ? references : null;
         }
 
         private static bool IsCoreLib(Assembly assembly) => assembly.FullName.StartsWith("System.Private.CoreLib,", StringComparison.Ordinal);
@@ -2199,8 +2220,8 @@ namespace CsharpcCoreLib
                 }
                 return ctor.Invoke(null);
             }
-            // .NET returns a boxed default for a struct without a parameterless constructor.
-            if (type.IsValueType) return GetUninitializedObject(type);
+            // .NET returns null for Nullable<T> and a boxed default for other structs without a parameterless constructor.
+            if (type.IsValueType) return Nullable.GetUnderlyingType(type) != null ? null : GetUninitializedObject(type);
             // A non-public parameterless constructor exists when the metadata kept for the type says so (without it, nothing is known of it).
             bool hasNonPublic;
             try { hasNonPublic = !nonPublic && GetConstructor(type, BindingFlags.NonPublic | BindingFlags.Instance, null, Type.EmptyTypes, null) != null; }

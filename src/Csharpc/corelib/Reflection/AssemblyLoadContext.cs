@@ -122,7 +122,30 @@ namespace CsharpcCoreLib
         protected virtual Assembly Load(AssemblyName assemblyName) => null;
         protected virtual IntPtr LoadUnmanagedDll(string unmanagedDllName) => IntPtr.Zero;
 
-        public Assembly LoadFromAssemblyName(AssemblyName assemblyName) => Assembly.Load(assemblyName);
+        public Assembly LoadFromAssemblyName(AssemblyName assemblyName)
+        {
+            ArgumentNullException.ThrowIfNull(assemblyName);
+            VerifyIsAlive();
+            Assembly loaded = Load(assemblyName);
+            if (loaded != null) return loaded;
+            try
+            {
+                return Assembly.Load(assemblyName);
+            }
+            catch (FileNotFoundException)
+            {
+                Func<AssemblyLoadContext, AssemblyName, Assembly> handlers = Resolving;
+                if (handlers != null)
+                {
+                    foreach (Func<AssemblyLoadContext, AssemblyName, Assembly> handler in handlers.GetInvocationList())
+                    {
+                        loaded = handler(Self, assemblyName);
+                        if (loaded != null) return loaded;
+                    }
+                }
+                throw;
+            }
+        }
 
         public Assembly LoadFromAssemblyPath(string assemblyPath)
         {

@@ -286,7 +286,8 @@ public sealed partial class FunctionCodeGen
         _b.Store(address, RefLocalPointer(refLocal.Local));
         var discarded = ReferenceEquals(a, _statementOperation)
             || (_statementOperation is IExpressionStatementOperation es && ReferenceEquals(a, es.Operation));
-        return discarded || IsAggregate(a.Type) || a.Type is null ? default : LoadValue(address, a.Type);
+        var resultType = TypeOf(a);
+        return discarded || IsAggregate(resultType) || resultType is null ? default : LoadValue(address, resultType);
     }
 
     /// <summary>Read-modify-write on any assignable target (locals, fields, elements, properties).</summary>
@@ -335,10 +336,10 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef EmitCompoundAssignment(ICompoundAssignmentOperation c)
     {
         if (TryDelegateCompound(c) is { } combined) return combined;
-        if (IsPointer(c.Target.Type))
+        if (IsPointer(TypeOf(c.Target)))
             return ReadModifyWrite(c.Target, old =>
             {
-                var moved = PointerArithmetic(c.OperatorKind, old, EmitValue(c.Value), c.Target.Type!, c.Value.Type!, c);
+                var moved = PointerArithmetic(c.OperatorKind, old, EmitValue(c.Value), TypeOf(c.Target)!, TypeOf(c.Value)!, c);
                 return (moved, moved);
             });
         if (c.OperatorMethod is { } om && !IsBuiltInStringConcat(om) && !IsGenericMathOnPrimitive(om, c.Target))
@@ -359,13 +360,13 @@ public sealed partial class FunctionCodeGen
                 {
                     if (IsSimdStruct(om.ContainingType)) // acc += v on Vector128<T> / Vector<T>
                     {
-                        var vector = EmitSimd(om, om.ContainingType, default, [old, Coerce(EmitValue(c.Value), c.Value.Type, om.Parameters[1].Type)], c);
+                        var vector = EmitSimd(om, om.ContainingType, default, [old, Coerce(EmitValue(c.Value), TypeOf(c.Value), S(om.Parameters[1].Type))], c);
                         return (vector, vector);
                     }
                     if (!BclValueTypes.TryGet(om, out var handler)) throw CompileError.Unsupported($"compound assignment with operator '{om}'", c);
-                    var r = handler(this, om, default, [Coerce(old, c.Target.Type, om.Parameters[0].Type),
-                        Coerce(EmitValue(c.Value), c.Value.Type, om.Parameters[1].Type)], c);
-                    r = Coerce(r, om.ReturnType, c.Target.Type!);
+                    var r = handler(this, om, default, [Coerce(old, TypeOf(c.Target), S(om.Parameters[0].Type)),
+                        Coerce(EmitValue(c.Value), TypeOf(c.Value), S(om.Parameters[1].Type))], c);
+                    r = Coerce(r, S(om.ReturnType), TypeOf(c.Target)!);
                     return (r, r);
                 });
             return ReadModifyWrite(c.Target, old =>

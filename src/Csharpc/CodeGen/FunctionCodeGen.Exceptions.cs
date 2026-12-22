@@ -367,13 +367,13 @@ public sealed partial class FunctionCodeGen
     /// <summary>Throws a new library exception (e.g. InvalidOperationException) with a fixed message.</summary>
     internal void ThrowNewLibraryException(INamedTypeSymbol type, string message) => ThrowNewLibraryException(type, _m.LoadStringLiteral(_b, message, cold: true));
 
-    /// <summary>The same with a message computed at run time (a string object).</summary>
-    internal void ThrowNewLibraryException(INamedTypeSymbol type, LLVMValueRef message)
+    /// <summary>The same with a message (and optional ArgumentException parameter name) computed at run time.</summary>
+    internal void ThrowNewLibraryException(INamedTypeSymbol type, LLVMValueRef message, LLVMValueRef paramName = default)
     {
         var layout = _m.GetLayout(type);
         var exception = Allocate(layout.MethodTable, L.ConstInt(L.I64, (long)layout.InstanceSize));
         var none = LlvmContext.Null(L.Ptr);
-        CallRuntime("csrt_exception_init", L.Void, [L.Ptr, L.Ptr, L.Ptr, L.Ptr], exception, message, none, none);
+        CallRuntime("csrt_exception_init", L.Void, [L.Ptr, L.Ptr, L.Ptr, L.Ptr], exception, message, none, paramName.IsNull ? none : paramName);
         CallRuntime("csrt_throw_object", L.Void, [L.Ptr], exception);
         _b.Unreachable();
     }
@@ -442,7 +442,7 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef EmitLibraryExceptionCreation(IObjectCreationOperation creation)
     {
-        var layout = _m.GetLayout((INamedTypeSymbol)creation.Type!);
+        var layout = _m.GetLayout((INamedTypeSymbol)S(creation.Type!));
         var exception = Allocate(layout.MethodTable, L.ConstInt(L.I64, (long)layout.InstanceSize));
         EmitExceptionConstructor(creation.Constructor!, exception, creation.Arguments);
         return exception;

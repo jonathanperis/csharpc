@@ -229,7 +229,7 @@ CSRT_ONCE_PER_TYPE static void build_index_slow(Index* index, const void* entrie
         slots[h] = entry;
     }
     // Racing threads build identical indexes; the first one published wins.
-    index->mask = size - 1;
+    __atomic_store_n(&index->mask, size - 1, __ATOMIC_RELAXED);
     const void** expected = NULL;
     if (!__atomic_compare_exchange_n(&index->slots, &expected, slots, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         free(slots);
@@ -243,7 +243,8 @@ static inline void build_index(Index* index, const void* entries, int64_t count,
 static inline const void* index_find(const Index* index, const csrt_MethodTable* mt) {
     const void** slots = __atomic_load_n(&index->slots, __ATOMIC_ACQUIRE);
     if (!slots) return NULL;
-    for (size_t h = mt_hash(mt) & index->mask;; h = (h + 1) & index->mask) {
+    size_t mask = __atomic_load_n(&index->mask, __ATOMIC_RELAXED);
+    for (size_t h = mt_hash(mt) & mask;; h = (h + 1) & mask) {
         const void* entry = __atomic_load_n(&slots[h], __ATOMIC_ACQUIRE);
         if (!entry || *(const csrt_MethodTable* const*)entry == mt) return entry;
     }
@@ -628,11 +629,11 @@ CSRT_ONCE_PER_TYPE static const csrt_TypeInfo* unpack_type(const csrt_TypeInfoTa
     uint32_t ref = ref_to(table, mt);
     if (!ref || ref > table->count) return NULL;
     const void** slots = __atomic_load_n(&s_info_index.slots, __ATOMIC_ACQUIRE);
-    size_t mask = s_type_index.mask;
+    size_t mask = __atomic_load_n(&s_type_index.mask, __ATOMIC_RELAXED);
     if (!slots) {
         const void** fresh = calloc(mask + 1, sizeof *fresh);
         if (!fresh) { csrt_throw_out_of_memory(NULL); return NULL; }
-        s_info_index.mask = mask;  // every thread stores the same value before the slots are published
+        __atomic_store_n(&s_info_index.mask, mask, __ATOMIC_RELAXED);  // every thread stores the same value before the slots are published
         if (__atomic_compare_exchange_n(&s_info_index.slots, &slots, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) slots = fresh;
         else free(fresh);
     }

@@ -89,36 +89,80 @@ namespace CsharpcCoreLib
             return Run(fromInclusive, toExclusive, parallelOptions, body);
         }
 
+        internal static int CapDegree(int degree, TaskScheduler scheduler)
+        {
+            if (scheduler != null && scheduler.MaximumConcurrencyLevel > 0 && scheduler.MaximumConcurrencyLevel < degree)
+                degree = scheduler.MaximumConcurrencyLevel;
+            int cap = Math.Max(64, Environment.ProcessorCount * 4);
+            return degree > cap ? cap : Math.Max(1, degree);
+        }
+
+        internal static Task StartWorker(Action worker, TaskScheduler scheduler)
+        {
+            if (scheduler == null || ReferenceEquals(scheduler, TaskScheduler.Default))
+                return Task.Run(worker);
+            return Task.Factory.StartNew(worker, CancellationToken.None, TaskCreationOptions.DenyChildAttach, scheduler);
+        }
+
+        internal static void DrainStartedWorkers(Task[] tasks, int count, ConcurrentQueue<Exception> exceptions)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                try { tasks[i].Wait(); }
+                catch (AggregateException ae)
+                {
+                    foreach (Exception inner in ae.InnerExceptions) exceptions.Enqueue(inner);
+                }
+                catch (Exception e) { exceptions.Enqueue(e); }
+            }
+        }
+
+        internal static bool IsMatchingCancellation(Exception e, CancellationToken token) =>
+            e is OperationCanceledException oce && token.CanBeCanceled && oce.CancellationToken == token && token.IsCancellationRequested;
+
         private static ParallelLoopResultImpl Run(long fromInclusive, long toExclusive, ParallelOptions options, Action<long> body)
         {
             CancellationToken token = options.CancellationToken;
             token.ThrowIfCancellationRequested();
             if (fromInclusive >= toExclusive) return Completed();
 
-            long next = fromInclusive;
+            long next = 0;
             int stop = 0;
             var exceptions = new ConcurrentQueue<Exception>();
-            long count = toExclusive - fromInclusive;
-            int degree = options.MaxDegreeOfParallelism == -1 ? Math.Max(1, Environment.ProcessorCount) : options.MaxDegreeOfParallelism;
-            if (count < degree) degree = (int)count;
+            ulong count = (ulong)toExclusive - (ulong)fromInclusive;
+            TaskScheduler scheduler = options.TaskScheduler;
+            int degree = CapDegree(options.MaxDegreeOfParallelism == -1 ? Math.Max(1, Environment.ProcessorCount) : options.MaxDegreeOfParallelism, scheduler);
+            if (count < (ulong)degree) degree = (int)count;
 
             Action worker = () =>
             {
                 while (Volatile.Read(ref stop) == 0 && !token.IsCancellationRequested)
                 {
-                    long i = Interlocked.Increment(ref next) - 1;
-                    if (i >= toExclusive) break;
+                    long offset = Interlocked.Increment(ref next) - 1;
+                    if (offset < 0 || (ulong)offset >= count) break;
+                    long i = unchecked(fromInclusive + offset);
                     try { body(i); }
                     catch (Exception e)
                     {
-                        exceptions.Enqueue(e);
+                        if (!IsMatchingCancellation(e, token)) exceptions.Enqueue(e);
                         Volatile.Write(ref stop, 1);
                     }
                 }
             };
             // The calling thread takes part, as .NET's loop runs its first task inline.
             var helpers = new Task[degree - 1];
-            for (int w = 0; w < helpers.Length; w++) helpers[w] = Task.Run(worker);
+            int started = 0;
+            try
+            {
+                for (; started < helpers.Length; started++) helpers[started] = StartWorker(worker, scheduler);
+            }
+            catch (Exception e)
+            {
+                exceptions.Enqueue(e);
+                Volatile.Write(ref stop, 1);
+                DrainStartedWorkers(helpers, started, exceptions);
+                throw new AggregateException(exceptions);
+            }
             worker();
             if (helpers.Length > 0) Task.WaitAll(helpers);
 
