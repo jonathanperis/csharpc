@@ -122,9 +122,15 @@ public sealed partial class FunctionCodeGen
     // Sites
     // ======================================================================================
 
+    private sealed class DynamicOwnerId(long value) { public readonly long Value = value; }
+    private static readonly ConditionalWeakTable<object, DynamicOwnerId> s_dynamicOwnerIds = new();
+    private static long s_nextDynamicOwnerId;
+    private static long DynamicOwnerKey(object owner) =>
+        s_dynamicOwnerIds.GetValue(owner, static _ => new DynamicOwnerId(System.Threading.Interlocked.Increment(ref s_nextDynamicOwnerId))).Value;
+
     private LLVMValueRef CallDynamicSite(IOperation at, string part, DynamicCall call, DynamicKind kind, Action<DynamicSiteBuilder>? configure = null)
     {
-        var key = $"{RuntimeHelpers.GetHashCode(at.Syntax.SyntaxTree)}:{at.Syntax.SpanStart}:{at.Syntax.Span.Length}:{at.Syntax.RawKind}:{kind}:{part}|{_subst.Key}";
+        var key = $"{DynamicOwnerKey(at.Syntax.SyntaxTree)}:{at.Syntax.SpanStart}:{at.Syntax.Span.Length}:{at.Syntax.RawKind}:{kind}:{part}|{_subst.Key}";
         var site = _m.DynamicSiteFor(key, () =>
         {
             var builder = new DynamicSiteBuilder { Kind = kind, Operands = call.Operands };
@@ -704,7 +710,7 @@ public sealed partial class FunctionCodeGen
             _b.Ret(Coerce(value, resultType, S(target)));
             return;
         }
-        var at = new IlValueOperation(site.Syntax, result.Type, () => value);
+        var at = new IlValueOperation(site.Syntax, resultType, () => value);
         _b.Ret(resultType.IsValueType ? Box(value, resultType, at) : value);
     }
 

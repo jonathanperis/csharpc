@@ -100,7 +100,14 @@ namespace CsharpcCoreLib
             object created = ResourceManagerImpl.ObjectOf(_baseName, key, value);
             // A value stored by type code is boxed once (byte arrays and streams are made again on every read); an object
             // DeserializingResourceReader creates from a preserialized type is made again each time.
-            if (ResourceManagerImpl.IsTypeCoded(value) && !(created is byte[]) && !(created is Stream)) lock (_resolved) _resolved[key] = created;
+            if (ResourceManagerImpl.IsTypeCoded(value) && !(created is byte[]) && !(created is Stream))
+            {
+                lock (_resolved)
+                {
+                    if (_resolved.TryGetValue(key, out object existing)) return existing;
+                    _resolved[key] = created;
+                }
+            }
             return created;
         }
 

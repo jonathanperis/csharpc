@@ -123,7 +123,7 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef EventFieldAddress(IEventReferenceOperation reference)
     {
         var e = reference.Event;
-        if (!_m.IsUserType(e.ContainingType)) throw CompileError.Unsupported($"event '{e}' of a library type", reference);
+        if (!_m.IsUserType(S(e.ContainingType))) throw CompileError.Unsupported($"event '{e}' of a library type", reference);
         if (e.IsStatic) return EventBackingField(e) is { } staticField ? StaticFieldAddress(staticField) : StaticEventSlot(e);
         var instance = EmitValue(reference.Instance!);
         if (reference.Instance is not IInstanceReferenceOperation) NullCheck(instance);
@@ -160,7 +160,7 @@ public sealed partial class FunctionCodeGen
 
     /// <summary>Reading a field-like event inside its class (`Changed?.Invoke()`) reads the backing field.</summary>
     private LLVMValueRef EmitEventReference(IEventReferenceOperation reference) =>
-        LoadValue(EventFieldAddress(reference), reference.Event.Type);
+        LoadValue(EventFieldAddress(reference), S(reference.Event.Type));
 
     private LLVMValueRef EmitEventAssignment(IEventAssignmentOperation assignment)
     {

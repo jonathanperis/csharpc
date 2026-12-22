@@ -345,7 +345,7 @@ public sealed partial class FunctionCodeGen
                         }
                         if (op == ILOpCode.Ldflda)
                         {
-                            _m.NoteInstanceFieldModified(S(field), _method);
+                            _m.NoteInstanceFieldModified(S(field), _method, onThis: instance.IsThis);
                             Push(new IlEntry(IlKind.ByRef, IlInstanceFieldAddress(field, instance), field.Type));
                             return false;
                         }
@@ -375,7 +375,7 @@ public sealed partial class FunctionCodeGen
                         var instance = Pop();
                         NoteDynamicallyAccessedField(field, value);
                         var sStField = S(field);
-                        _m.NoteInstanceFieldModified(sStField, _method);
+                        _m.NoteInstanceFieldModified(sStField, _method, onThis: instance.IsThis);
                         if (IsSystemType(S(sStField.Type)))
                             _m.NoteStaticFieldTypeSources(sStField, IlTypeExprsOf(value));
                         else if (IsMethodInfoType(S(sStField.Type)))
@@ -611,7 +611,11 @@ public sealed partial class FunctionCodeGen
                 var type = ResolveIlType(instruction.Token);
                 var address = IlAddress(Pop());
                 var storage = T.Storage(S(type));
-                _b.Store(LlvmContext.Null(storage), address);
+                if (isVolatile) Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Release, 0, "");
+                var store = _b.Store(LlvmContext.Null(storage), address);
+                if (unaligned is { } align) Native.LLVMSetAlignment(store, IlEffectiveAlignment(storage, align));
+                if (isVolatile) Native.LLVMSetVolatile(store, 1);
+                else TagDataAccess(store, address);
                 return false;
             }
             case ILOpCode.Ldobj:
@@ -632,10 +636,15 @@ public sealed partial class FunctionCodeGen
             }
             case ILOpCode.Cpobj:
             {
-                var type = ResolveIlType(instruction.Token);
+                var type = S(ResolveIlType(instruction.Token));
                 var source = IlAddress(Pop());
                 var destination = IlAddress(Pop());
-                var storage = T.Storage(S(type));
+                var storage = T.Storage(type);
+                if (!isVolatile && unaligned is null && Optimizations.IsReferenceOrContainsReferences(type))
+                {
+                    MemMove(destination, source, L.ConstInt(L.I64, (long)T.Target.SizeOf(storage)), noReferences: false);
+                    return false;
+                }
                 if (isVolatile) Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Release, 0, "");
                 var loaded = _b.Load(storage, source);
                 var stored = _b.Store(loaded, destination);
@@ -650,6 +659,11 @@ public sealed partial class FunctionCodeGen
                     Native.LLVMSetVolatile(loaded, 1);
                     Native.LLVMSetVolatile(stored, 1);
                     Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Acquire, 0, "");
+                }
+                else
+                {
+                    TagDataAccess(loaded, source);
+                    TagDataAccess(stored, destination);
                 }
                 return false;
             }
@@ -1386,8 +1400,8 @@ public sealed partial class FunctionCodeGen
             if (op == ILOpCode.Add && offset.Scaled is { } scaled && pointer.Type is { SpecialType: not SpecialType.System_Void } pointee
                 && Native.LLVMTypeOf(offset.Value).IntWidth == 64 && T.Storage(S(pointee)) is var storage
                 && (long)T.Target.SizeOf(storage) == scaled.Factor)
-                return new IlEntry(pointer.Kind, _b.Gep(storage, pointer.Value, [IlToI64(scaled.Index, signed: true)]), pointer.Type);
-            var delta = IlToI64(offset, signed: true);
+                return new IlEntry(pointer.Kind, _b.Gep(storage, pointer.Value, [IlToI64(scaled.Index, signed: scaled.Index.Type?.SpecialType != SpecialType.System_UIntPtr)]), pointer.Type);
+            var delta = IlToI64(offset, signed: offset.Type?.SpecialType != SpecialType.System_UIntPtr);
             if (op == ILOpCode.Sub) delta = _b.Neg(delta);
             var moved = _b.Gep(L.I8, pointer.Value, [delta]);
             return new IlEntry(pointer.Kind, moved, pointer.Type);

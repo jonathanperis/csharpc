@@ -40,37 +40,63 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Int128 ReverseEndianness(Int128 value) => (Int128)ReverseEndianness((UInt128)value);
 
-        // The span forms: element by element; source and destination may be the same span (in place),
+        private static bool ReverseBackward<T>(ReadOnlySpan<T> source, Span<T> destination)
+        {
+            ref T src = ref MemoryMarshal.GetReference(source);
+            ref T dst = ref MemoryMarshal.GetReference(destination);
+            return Unsafe.IsAddressGreaterThan(ref dst, ref src)
+                && (ulong)Unsafe.ByteOffset(ref src, ref dst) < (ulong)source.Length * (uint)Unsafe.SizeOf<T>();
+        }
+
+        // The span forms: element by element; overlapping source and destination are handled like Buffer.Memmove,
         // and a too-short destination is .NET's ArgumentException for "destination".
         public static void ReverseEndianness(ReadOnlySpan<short> source, Span<short> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
-            for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+            if (ReverseBackward(source, destination))
+                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+            else
+                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
         }
         public static void ReverseEndianness(ReadOnlySpan<ushort> source, Span<ushort> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
-            for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+            if (ReverseBackward(source, destination))
+                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+            else
+                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
         }
         public static void ReverseEndianness(ReadOnlySpan<int> source, Span<int> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
-            for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+            if (ReverseBackward(source, destination))
+                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+            else
+                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
         }
         public static void ReverseEndianness(ReadOnlySpan<uint> source, Span<uint> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
-            for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+            if (ReverseBackward(source, destination))
+                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+            else
+                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
         }
         public static void ReverseEndianness(ReadOnlySpan<long> source, Span<long> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
-            for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+            if (ReverseBackward(source, destination))
+                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+            else
+                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
         }
         public static void ReverseEndianness(ReadOnlySpan<ulong> source, Span<ulong> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
-            for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+            if (ReverseBackward(source, destination))
+                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+            else
+                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -324,22 +350,34 @@ namespace CsharpcCoreLib
         public static void ReverseEndianness(ReadOnlySpan<nint> source, Span<nint> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
-            for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+            if (ReverseBackward(source, destination))
+                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+            else
+                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
         }
         public static void ReverseEndianness(ReadOnlySpan<nuint> source, Span<nuint> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
-            for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+            if (ReverseBackward(source, destination))
+                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+            else
+                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
         }
         public static void ReverseEndianness(ReadOnlySpan<Int128> source, Span<Int128> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
-            for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+            if (ReverseBackward(source, destination))
+                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+            else
+                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
         }
         public static void ReverseEndianness(ReadOnlySpan<UInt128> source, Span<UInt128> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
-            for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+            if (ReverseBackward(source, destination))
+                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+            else
+                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
         }
 
         // ---- 128-bit, native-sized and Half values, and the floating-point Try forms ----

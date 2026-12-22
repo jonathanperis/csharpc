@@ -316,7 +316,7 @@ namespace CsharpcCoreLib
             long localTicks = utcDateTime.Ticks + offset.Ticks;
             if ((ulong)localTicks > MaxTicks)
             {
-                if (throwOnOverflow) throw new ArgumentException("Specified argument was out of the range of valid values.");
+                if (throwOnOverflow) throw new ArgumentOutOfRangeException("t", "The added or subtracted value results in an un-representable DateTime.");
                 localTicks = localTicks < 0 ? 0 : MaxTicks;
             }
             return CreateValidateOffset(CoreIntrinsics.MakeDateTime(localTicks), offset);
@@ -354,14 +354,14 @@ namespace CsharpcCoreLib
         public static bool TryParse(string input, out DateTimeOffset result)
         {
             bool parsed = Globalization.DateTimeParse.TryParse(input, System.Globalization.DateTimeFormatInfo.CurrentInfo, DateTimeStyles.None, out DateTime dateResult, out TimeSpan offset);
-            result = CreateValidateOffset(dateResult, offset);
+            result = parsed ? CreateValidateOffset(dateResult, offset) : default;
             return parsed;
         }
 
         public static bool TryParse(ReadOnlySpan<char> input, out DateTimeOffset result)
         {
             bool parsed = Globalization.DateTimeParse.TryParse(input, System.Globalization.DateTimeFormatInfo.CurrentInfo, DateTimeStyles.None, out DateTime dateResult, out TimeSpan offset);
-            result = CreateValidateOffset(dateResult, offset);
+            result = parsed ? CreateValidateOffset(dateResult, offset) : default;
             return parsed;
         }
 
@@ -374,7 +374,7 @@ namespace CsharpcCoreLib
                 return false;
             }
             bool parsed = Globalization.DateTimeParse.TryParse(input, Dtfi(formatProvider), styles, out DateTime dateResult, out TimeSpan offset);
-            result = CreateValidateOffset(dateResult, offset);
+            result = parsed ? CreateValidateOffset(dateResult, offset) : default;
             return parsed;
         }
 
@@ -382,7 +382,7 @@ namespace CsharpcCoreLib
         {
             styles = ValidateStyles(styles);
             bool parsed = Globalization.DateTimeParse.TryParse(input, Dtfi(formatProvider), styles, out DateTime dateResult, out TimeSpan offset);
-            result = CreateValidateOffset(dateResult, offset);
+            result = parsed ? CreateValidateOffset(dateResult, offset) : default;
             return parsed;
         }
 
@@ -395,7 +395,7 @@ namespace CsharpcCoreLib
                 return false;
             }
             bool parsed = Globalization.DateTimeParse.TryParseExact(input, format, Dtfi(formatProvider), styles, out DateTime dateResult, out TimeSpan offset);
-            result = CreateValidateOffset(dateResult, offset);
+            result = parsed ? CreateValidateOffset(dateResult, offset) : default;
             return parsed;
         }
 
@@ -403,7 +403,7 @@ namespace CsharpcCoreLib
         {
             styles = ValidateStyles(styles);
             bool parsed = Globalization.DateTimeParse.TryParseExact(input, format, Dtfi(formatProvider), styles, out DateTime dateResult, out TimeSpan offset);
-            result = CreateValidateOffset(dateResult, offset);
+            result = parsed ? CreateValidateOffset(dateResult, offset) : default;
             return parsed;
         }
 
@@ -416,7 +416,7 @@ namespace CsharpcCoreLib
                 return false;
             }
             bool parsed = Globalization.DateTimeParse.TryParseExactMultiple(input, formats, Dtfi(formatProvider), styles, out DateTime dateResult, out TimeSpan offset);
-            result = CreateValidateOffset(dateResult, offset);
+            result = parsed ? CreateValidateOffset(dateResult, offset) : default;
             return parsed;
         }
 
@@ -424,7 +424,7 @@ namespace CsharpcCoreLib
         {
             styles = ValidateStyles(styles);
             bool parsed = Globalization.DateTimeParse.TryParseExactMultiple(input, formats, Dtfi(formatProvider), styles, out DateTime dateResult, out TimeSpan offset);
-            result = CreateValidateOffset(dateResult, offset);
+            result = parsed ? CreateValidateOffset(dateResult, offset) : default;
             return parsed;
         }
 

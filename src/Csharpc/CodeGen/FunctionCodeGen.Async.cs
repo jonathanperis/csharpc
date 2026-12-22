@@ -545,7 +545,7 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef TaskArrayArgument(IArgumentOperation argument)
     {
         var value = argument.Value;
-        while (value is IConversionOperation { Conversion.IsImplicit: true } c && c.Operand.Type is IArrayTypeSymbol) value = c.Operand;
+        while (value is IConversionOperation { Conversion.IsImplicit: true } c && TypeOf(c.Operand) is IArrayTypeSymbol) value = c.Operand;
         if (value is ICollectionExpressionOperation collection)
         {
             if (collection.Elements.Any(e => e is ISpreadOperation)) throw CompileError.Unsupported("spread elements", collection);
@@ -554,7 +554,7 @@ public sealed partial class FunctionCodeGen
             StoreElements(array, objectType, collection.Elements);
             return array;
         }
-        if (value.Type is IArrayTypeSymbol) return EmitValue(value);
+        if (TypeOf(value) is IArrayTypeSymbol) return EmitValue(value);
         // A params span built by csc (IL: an inline array viewed as ReadOnlySpan<Task>): copied into an
         // object[] of the task references.
         if (TypeOf(value) is INamedTypeSymbol { Name: "ReadOnlySpan" or "Span", TypeArguments: [{ IsReferenceType: true }] } spanType
@@ -569,7 +569,7 @@ public sealed partial class FunctionCodeGen
             _b.Call(memcpy.Type, memcpy.Fn, [first, SpanPointer(span), _b.BinOp(LLVMOpcode.Mul, length, L.ConstInt(L.I64, (long)T.PointerSize)), L.False]);
             return array;
         }
-        throw CompileError.Unsupported($"task collection of type '{value.Type}' (use an array)", argument);
+        throw CompileError.Unsupported($"task collection of type '{TypeOf(value)}' (use an array)", argument);
     }
 }
 

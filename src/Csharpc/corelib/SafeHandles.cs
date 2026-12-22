@@ -213,8 +213,14 @@ namespace CsharpcCoreLib
 
             public void Free()
             {
-                if (_addRefd) _handle.DangerousRelease();
-                if (!_callInvoked) _newHandle.Dispose();
+                try
+                {
+                    if (_addRefd) _handle.DangerousRelease();
+                }
+                finally
+                {
+                    if (!_callInvoked) _newHandle.Dispose();
+                }
             }
         }
 

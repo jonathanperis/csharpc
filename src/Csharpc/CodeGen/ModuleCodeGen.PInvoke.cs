@@ -209,8 +209,10 @@ public sealed partial class ModuleCodeGen
             if (native.IsNull)
             {
                 native = Module.AddFunction(entry, nativeType);
+                // Leave param/return ABI attributes off the shared declaration: another [DllImport] may bind
+                // the same entry symbol with a different signature, and EmitPInvokeBody attaches each
+                // declaration's exact nativeAttributes at its own call site.
                 if (!isStrongDirect) Native.LLVMSetLinkage(native, (LLVMLinkage)12 /* LLVMExternalWeakLinkage */);
-                foreach (var (index, attribute) in nativeAttributes) Native.LLVMAddAttributeAtIndex(native, index, attribute);
             }
             else if (isStrongDirect && Native.LLVMGetLinkage(native) == (LLVMLinkage)12)
             {

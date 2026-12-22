@@ -156,7 +156,7 @@ namespace CsharpcCoreLib
 
         public void CopyTo(Array array, int index)
         {
-            ArgumentNullException.ThrowIfNull(array);
+            CollectionCopyChecks.Check(array, index, _keys.Count);
             for (int i = 0; i < _keys.Count; i++) array.SetValue(new DictionaryEntry(_keys[i], _values[i]), index + i);
         }
 
@@ -168,11 +168,21 @@ namespace CsharpcCoreLib
             private readonly ListDictionaryInternal _owner;
             private int _index = -1;
             public Enumerator(ListDictionaryInternal owner) { _owner = owner; }
-            public bool MoveNext() => ++_index < _owner._keys.Count;
+            public bool MoveNext()
+            {
+                if (_index >= _owner._keys.Count - 1) { _index = _owner._keys.Count; return false; }
+                _index++;
+                return true;
+            }
             public void Reset() => _index = -1;
-            public DictionaryEntry Entry => new DictionaryEntry(_owner._keys[_index], _owner._values[_index]);
-            public object Key => _owner._keys[_index];
-            public object Value => _owner._values[_index];
+            private void EnsureCurrent()
+            {
+                if (_index < 0 || _index >= _owner._keys.Count)
+                    throw new InvalidOperationException("Enumeration has either not started or has already finished.");
+            }
+            public DictionaryEntry Entry { get { EnsureCurrent(); return new DictionaryEntry(_owner._keys[_index], _owner._values[_index]); } }
+            public object Key { get { EnsureCurrent(); return _owner._keys[_index]; } }
+            public object Value { get { EnsureCurrent(); return _owner._values[_index]; } }
             public object Current => Entry;
         }
     }

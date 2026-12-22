@@ -73,7 +73,7 @@ namespace CsharpcCoreLib
         {
             if (keys == null) ThrowHelper.ArgumentNull("keys");
             if (index < 0 || length < 0) ThrowHelper.ArgumentOutOfRange(length < 0 ? "length" : "index", "Non-negative number required.");
-            if (keys.Length - index < length || (items != null && index > items.Length - length))
+            if ((long)index + length > keys.Length || (items != null && (long)index + length > items.Length))
                 throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
             if (length <= 1) return;
             if (items == null)
@@ -107,7 +107,7 @@ namespace CsharpcCoreLib
             if (array == null) ThrowHelper.ArgumentNull("array");
             if (index < 0) ThrowHelper.ArgumentOutOfRange("index", "Non-negative number required.");
             if (length < 0) ThrowHelper.ArgumentOutOfRange("length", "Non-negative number required.");
-            if (array.Length - index < length) ThrowHelper.Argument(ArrayChecks.InvalidOffLen);
+            if ((long)index + length > array.Length) ThrowHelper.Argument(ArrayChecks.InvalidOffLen);
             int i = index, j = index + length - 1;
             while (i < j) { T t = array[i]; array[i] = array[j]; array[j] = t; i++; j--; }
         }
@@ -313,7 +313,7 @@ namespace CsharpcCoreLib
                 if ((uint)idx >= (uint)len) throw new IndexOutOfRangeException("Index was outside the bounds of the array.");
                 flat = flat * len + idx;
             }
-            return (int)flat;
+            return checked((int)flat);
         }
 
         [ShadowInstance]

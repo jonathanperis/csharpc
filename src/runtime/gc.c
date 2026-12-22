@@ -3218,6 +3218,7 @@ CSRT_MINSIZE static void foreign_thread_exit(void* entry) {
     void** detached_running = NULL;
 #endif
     if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
+    release_cache(t);
     unlink_thread(t);
     tl_self = NULL;
 #if CSRT_HAS_CONCURRENT
@@ -3865,9 +3866,13 @@ intptr_t csrt_weak_alloc(void* target, void* value, void* owner, int32_t ephemer
     return (intptr_t)i + 1;
 }
 
+static inline bool weak_handle_valid(intptr_t handle) {
+    return handle > 0 && (size_t)(handle - 1) < weak.capacity;
+}
+
 void* csrt_weak_target(intptr_t handle) {
     gc_lock();
-    void* target = (void*)weak.slots[handle - 1].target;
+    void* target = weak_handle_valid(handle) ? (void*)weak.slots[handle - 1].target : NULL;
     gc_unlock();
     return target;
 }
@@ -3875,21 +3880,23 @@ void* csrt_weak_target(intptr_t handle) {
 /// An ephemeron's value (NULL once its key is gone).
 void* csrt_weak_value(intptr_t handle) {
     gc_lock();
-    void* value = (void*)weak.slots[handle - 1].value;
+    void* value = weak_handle_valid(handle) ? (void*)weak.slots[handle - 1].value : NULL;
     gc_unlock();
     return value;
 }
 
 void csrt_weak_set(intptr_t handle, void* target, void* value) {
     gc_lock();
-    weak.slots[handle - 1].target = (uintptr_t)target;
-    weak.slots[handle - 1].value = (uintptr_t)value;
+    if (weak_handle_valid(handle)) {
+        weak.slots[handle - 1].target = (uintptr_t)target;
+        weak.slots[handle - 1].value = (uintptr_t)value;
+    }
     gc_unlock();
 }
 
 void csrt_weak_free(intptr_t handle) {
     gc_lock();
-    weak_release((size_t)handle - 1);
+    if (weak_handle_valid(handle)) weak_release((size_t)handle - 1);
     gc_unlock();
 }
 
@@ -3990,17 +3997,19 @@ void csrt_objc_release_handle(void* obj) {
 // points (kind 0 objc_msgSend, 1 _fpret, 2 _stret, 3 Super, 4 Super_stret: ObjectiveCMarshal.MessageSendFunction) call
 // the registered function instead of the resolved symbol, and throw the exception SetMessageSendPendingException left
 // on this thread once the call returns.
-static void* volatile objc_msgsend_override[5];
+static void* objc_msgsend_override[5];
 static _Thread_local void* tl_objc_pending;
 
 /// Sets an override once; false if one was set already.
 bool csrt_objc_set_msgsend(int32_t kind, void* fn) {
+    if ((uint32_t)kind >= 5) return false;
     void* expected = NULL;
     return __atomic_compare_exchange_n(&objc_msgsend_override[kind], &expected, fn, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
 
 void* csrt_objc_msgsend_select(int32_t kind, void* resolved) {
-    void* fn = objc_msgsend_override[kind];
+    if ((uint32_t)kind >= 5) return resolved;
+    void* fn = __atomic_load_n(&objc_msgsend_override[kind], __ATOMIC_ACQUIRE);
     return fn ? fn : resolved;
 }
 
@@ -4186,15 +4195,25 @@ static void fin_register(void* obj, void (*fn)(void*)) {
         fin.types[fin.type_count++] = (FinType){ ((csrt_Object*)obj)->mt, fn };
     }
     fin_insert((uintptr_t)obj, fn);
-    gc_unlock();
 #ifndef __wasi__
-    // The first registration starts the finalizer thread (the program becomes multithreaded then, as in .NET).
+    // The first registration claims and starts the finalizer thread (the program becomes multithreaded then, as in .NET).
+    bool start_fin = false;
     if (fin.thread == 0) {
         fin.thread = -1;
-        if (csrt_start_background_thread(finalizer_loop)) fin.thread = 1;
+        start_fin = true;
+    }
+    gc_unlock();
+    if (start_fin) {
+        bool started = csrt_start_background_thread(finalizer_loop);
+        gc_lock();
+        fin.thread = started ? 1 : 0;
+        if (started) pthread_cond_broadcast(&fin.work);
+        pthread_cond_broadcast(&fin.idle);
+        gc_unlock();
     }
 #else
     fin.thread = -1;
+    gc_unlock();
 #endif
 }
 
@@ -4415,6 +4434,9 @@ static void finalizer_loop(void) {
 void csrt_gc_wait_for_pending_finalizers(void) {
     if (!g.initialized || !fin_active) return;
     gc_lock();
+#ifndef __wasi__
+    while (fin.thread == -1) pthread_cond_wait(&fin.idle, &g.lock);
+#endif
     if (fin.thread == 1) {
         while (fin.q_len || fin.running) pthread_cond_wait(&fin.idle, &g.lock);
         gc_unlock();

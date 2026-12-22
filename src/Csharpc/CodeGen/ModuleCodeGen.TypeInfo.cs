@@ -476,7 +476,7 @@ public sealed partial class ModuleCodeGen
                 rawStrings.Write(utf8, 0, utf8.Length);
                 rawStrings.WriteByte(0);
             }
-            var rawPayloadBytes = codesBytes + compBytes.Count + (int)rawStrings.Length;
+            var rawPayloadBytes = checked(codesBytes + compBytes.Count + checked((int)rawStrings.Length));
             var emittedCompressed = false;
             if (!_mtNameRegister.IsNull && rawPayloadBytes > 4096)
             {
@@ -505,8 +505,8 @@ public sealed partial class ModuleCodeGen
                         }
                     }
                 }
-                var typesRawBytes = shareTypes ? types.Count * 4 : 0;
-                var rawTotal = typesRawBytes + rawPayloadBytes;
+                var typesRawBytes = shareTypes ? checked(types.Count * 4) : 0;
+                var rawTotal = checked(typesRawBytes + rawPayloadBytes);
                 var raw = new byte[rawTotal];
                 if (shareTypes)
                     for (var i = 0; i < types.Count; i++)
