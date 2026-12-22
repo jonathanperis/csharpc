@@ -145,27 +145,6 @@ namespace CsharpcCoreLib
             return 0;
         }
 
-        /// <summary>Compares a + b with c.</summary>
-        public static int CompareSum(in BigNum a, in BigNum b, in BigNum c)
-        {
-            int n = a.Len > b.Len ? a.Len : b.Len;
-            if (n + 1 < c.Len) return -1;
-            if (n > c.Len) return 1;
-            // Compute the sum limb by limb from the bottom into a running comparison.
-            int result = 0;
-            ulong carry = 0;
-            int top = c.Len > n ? c.Len : n + 1;
-            for (int i = 0; i < top; i++)
-            {
-                ulong s = (i < a.Len ? a.W[i] : 0UL) + (i < b.Len ? b.W[i] : 0UL) + carry;
-                uint limb = (uint)s;
-                carry = s >> 32;
-                uint cl = i < c.Len ? c.W[i] : 0;
-                if (limb != cl) result = limb < cl ? -1 : 1;
-            }
-            return result;
-        }
-
         /// <summary>this -= other (requires this >= other).</summary>
         public void Subtract(in BigNum other)
         {
@@ -177,14 +156,6 @@ namespace CsharpcCoreLib
                 W[i] = (uint)d;
             }
             Normalize();
-        }
-
-        /// <summary>Small quotient (a decimal digit) of this / divisor; this becomes the remainder.</summary>
-        public uint DivRemDigit(in BigNum divisor)
-        {
-            uint q = 0;
-            while (Compare(in this, in divisor) >= 0) { Subtract(in divisor); q++; }
-            return q;
         }
     }
 }

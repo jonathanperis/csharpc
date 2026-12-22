@@ -327,8 +327,6 @@ namespace CsharpcCoreLib
 
         private static unsafe long UnixNow() => Posix.time(null);
 
-        private static long LocalOffsetNow() => LocalOffsetAt(UnixNow(), out bool _);
-
         private static long UnixSeconds(long ticks)
         {
             long diff = ticks - UnixEpochTicks;

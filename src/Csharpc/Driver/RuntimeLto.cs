@@ -36,8 +36,15 @@ public static class RuntimeLto
 
     private static unsafe void LinkFiles(LlvmModule module, LlvmContext context, IEnumerable<string> bitcodeFiles)
     {
+        HashSet<nint>? existingDefs = null;
         foreach (var path in bitcodeFiles)
         {
+            if (existingDefs is null)
+            {
+                existingDefs = new HashSet<nint>();
+                for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+                    if (LLVMIsDeclaration(fn) == 0) existingDefs.Add(fn.Handle);
+            }
             if (LLVMCreateMemoryBufferWithContentsOfFile(path, out var buffer, out var message) != 0)
                 throw new InvalidOperationException($"cannot read runtime bitcode '{path}': {TakeMessage(message)}");
             try
@@ -51,16 +58,16 @@ public static class RuntimeLto
                         + "The C compiler that wrote it is probably newer than libLLVM (Apple clang, or a clang from another LLVM): "
                         + "set CSHARPC_CC (or --cc) to a clang from the same LLVM as libLLVM"
                         + (Native.LoadedLibraryPath is { } library ? $" ({library})" : "") + ", e.g. $(brew --prefix llvm@18)/bin/clang.");
-                var existingDefs = new HashSet<nint>();
-                for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
-                    if (LLVMIsDeclaration(fn) == 0) existingDefs.Add(fn.Handle);
                 if (LLVMLinkModules2(module.Ref, runtime) != 0) // consumes `runtime`
                     throw new InvalidOperationException($"failed to link runtime bitcode '{path}'");
-                for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
-                    if (LLVMIsDeclaration(fn) == 0 && !existingDefs.Contains(fn.Handle))
-                        context.NoteNanGuardCandidate(fn);
             }
             finally { LLVMDisposeMemoryBuffer(buffer); }
+        }
+        if (existingDefs is not null)
+        {
+            for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+                if (LLVMIsDeclaration(fn) == 0 && !existingDefs.Contains(fn.Handle))
+                    context.NoteNanGuardCandidate(fn);
         }
         AnnotateNurseryBarriers(module, context);
     }

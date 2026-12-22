@@ -9,6 +9,7 @@
 #ifdef __APPLE__
 
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -45,11 +46,21 @@ static void ToUtf8(CFStringGetCString_fn getCString, CFStringRef s, char* buffer
         buffer[0] = '\0';
 }
 
-char* DetectDefaultAppleLocaleName(void)
+static pthread_once_t s_cf_once = PTHREAD_ONCE_INIT;
+static int s_cf_ready;
+static CFLocaleCopyCurrent_fn s_cf_copyCurrent;
+static CFLocaleGetValue_fn s_cf_getValue;
+static CFLocaleGetIdentifier_fn s_cf_getIdentifier;
+static CFStringGetCString_fn s_cf_getCString;
+static CFRelease_fn s_cf_release;
+static CFStringRef* s_cf_languageKey;
+static CFStringRef* s_cf_countryKey;
+
+static void InitCoreFoundation(void)
 {
     void* cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY);
     if (cf == NULL)
-        return CopyString("");
+        return;
 
     CFLocaleCopyCurrent_fn copyCurrent = (CFLocaleCopyCurrent_fn)dlsym(cf, "CFLocaleCopyCurrent");
     CFLocaleGetValue_fn getValue = (CFLocaleGetValue_fn)dlsym(cf, "CFLocaleGetValue");
@@ -59,15 +70,34 @@ char* DetectDefaultAppleLocaleName(void)
     CFStringRef* languageKey = (CFStringRef*)dlsym(cf, "kCFLocaleLanguageCode");
     CFStringRef* countryKey = (CFStringRef*)dlsym(cf, "kCFLocaleCountryCode");
     if (!copyCurrent || !getValue || !getIdentifier || !getCString || !release || !languageKey || !countryKey)
+    {
+        dlclose(cf);
+        return;
+    }
+
+    s_cf_copyCurrent = copyCurrent;
+    s_cf_getValue = getValue;
+    s_cf_getIdentifier = getIdentifier;
+    s_cf_getCString = getCString;
+    s_cf_release = release;
+    s_cf_languageKey = languageKey;
+    s_cf_countryKey = countryKey;
+    s_cf_ready = 1;
+}
+
+char* DetectDefaultAppleLocaleName(void)
+{
+    pthread_once(&s_cf_once, InitCoreFoundation);
+    if (!s_cf_ready)
         return CopyString("");
 
-    CFLocaleRef currentLocale = copyCurrent();
+    CFLocaleRef currentLocale = s_cf_copyCurrent();
     if (currentLocale == NULL)
         return CopyString("");
 
     char language[64], country[64], identifier[ULOC_FULLNAME_CAPACITY];
-    ToUtf8(getCString, (CFStringRef)getValue(currentLocale, *languageKey), language, sizeof(language));
-    ToUtf8(getCString, (CFStringRef)getValue(currentLocale, *countryKey), country, sizeof(country));
+    ToUtf8(s_cf_getCString, (CFStringRef)s_cf_getValue(currentLocale, *s_cf_languageKey), language, sizeof(language));
+    ToUtf8(s_cf_getCString, (CFStringRef)s_cf_getValue(currentLocale, *s_cf_countryKey), country, sizeof(country));
 
     char* result;
     if (language[0] != '\0' && country[0] != '\0')
@@ -83,10 +113,10 @@ char* DetectDefaultAppleLocaleName(void)
     }
     else
     {
-        ToUtf8(getCString, getIdentifier(currentLocale), identifier, sizeof(identifier));
+        ToUtf8(s_cf_getCString, s_cf_getIdentifier(currentLocale), identifier, sizeof(identifier));
         result = CopyString(identifier);
     }
-    release(currentLocale);
+    s_cf_release(currentLocale);
     return result != NULL ? result : CopyString("");
 }
 

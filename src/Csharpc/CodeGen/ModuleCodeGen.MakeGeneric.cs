@@ -254,7 +254,6 @@ public sealed partial class ModuleCodeGen
     private readonly List<(IReadOnlyList<TypeValueExpr> Owners, IMethodSymbol? Caller, int Kinds, string? Name)> _typeMemberQueries = [];
     private int _typeMemberQueriesApplied;
     private readonly List<MakeGenericMethodSite> _makeGenericMethodSites = [];
-    private readonly HashSet<IMethodSymbol> _targetedGenericMethodDefs = new(SymbolEqualityComparer.Default);
     private readonly HashSet<IMethodSymbol> _unknownArgGenericMethodDefs = new(SymbolEqualityComparer.Default);
     private bool _makeGenericFlowDirty;
 
@@ -1360,7 +1359,6 @@ public sealed partial class ModuleCodeGen
                             .FirstOrDefault(m => m.IsGenericMethod && SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, def));
                         if (mapped is not null) def = mapped;
                     }
-                    _targetedGenericMethodDefs.Add(def);
                     if (_genericMethodDefSeen.Add(def)) _genericMethodDefinitions.Add(def);
                     var arity = def.TypeParameters.Length;
                     if (arity <= 0 || arity > 4) continue;

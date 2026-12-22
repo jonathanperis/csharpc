@@ -718,7 +718,7 @@ public sealed partial class FunctionCodeGen
             target.Entry = entry;
             target.EntryStores = stores;
             target.Carried = IlCarry(values);
-            RecordIlTransferFlow(target, values, first: true);
+            RecordIlTransferFlow(target, values);
         }
         else
         {
@@ -727,7 +727,7 @@ public sealed partial class FunctionCodeGen
             {
                 IlMergeEntryTypes(target, values);
                 IlWidenEntrySlots(target, values);
-                RecordIlTransferFlow(target, values, first: false);
+                RecordIlTransferFlow(target, values);
             }
         }
         if (target.Entry.Count != values.Count)

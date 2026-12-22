@@ -14,20 +14,6 @@ namespace CsharpcCoreLib
     internal static class CryptoHelpers
     {
         public static byte[] CloneByteArray(this byte[] src) => src == null ? null : (byte[])src.Clone();
-        public static bool UsesIv(this CipherMode cipherMode) => cipherMode != CipherMode.ECB;
-
-        /// <summary>Stands in for MemoryMarshal.TryGetArray: csharpc's Memory&lt;T&gt; has no array to hand out.</summary>
-        public static bool NoArray<T>(ReadOnlyMemory<T> memory, out ArraySegment<T> segment)
-        {
-            segment = default;
-            return false;
-        }
-
-        public static bool NoArray<T>(Memory<T> memory, out ArraySegment<T> segment)
-        {
-            segment = default;
-            return false;
-        }
     }
 
     /// <summary>CryptoPoolLease: a rented buffer of exactly the asked length, cleared when the lease ends.</summary>
@@ -37,7 +23,6 @@ namespace CsharpcCoreLib
         private bool _skipClear;
 
         internal Span<byte> Span { get; private set; }
-        internal readonly bool IsRented => _rented is not null;
 
         public void Dispose() => Return();
 
@@ -53,9 +38,6 @@ namespace CsharpcCoreLib
         }
 
         /// <summary>The caller's buffer when it is long enough, else a rented one.</summary>
-        internal static CryptoPoolLease RentConditionally(int length, Span<byte> currentBuffer, bool skipClear = false, bool skipClearIfNotRented = false) =>
-            RentConditionally(length, currentBuffer, out _, skipClear, skipClearIfNotRented);
-
         internal static CryptoPoolLease RentConditionally(int length, Span<byte> currentBuffer, out bool rented, bool skipClear = false, bool skipClearIfNotRented = false)
         {
             if (currentBuffer.Length >= length)
@@ -84,12 +66,6 @@ namespace CsharpcCoreLib
         internal static void Return(byte[] array, int clearSize = ClearAll)
         {
             CryptographicOperations.ZeroMemory(new Span<byte>(array, 0, clearSize < 0 ? array.Length : clearSize));
-        }
-
-        internal static void Return(ArraySegment<byte> arraySegment)
-        {
-            if (arraySegment.Array != null)
-                CryptographicOperations.ZeroMemory(new Span<byte>(arraySegment.Array, arraySegment.Offset, arraySegment.Count));
         }
     }
 }

@@ -111,18 +111,26 @@ Stopwatch* csrt_stopwatch_new(bool start) {
 static Stopwatch* need(Stopwatch* sw) { if (!sw) csrt_throw_null_reference(); return sw; }
 
 void csrt_stopwatch_start(Stopwatch* sw) {
-    if (!need(sw)->running) { sw->started = csrt_stopwatch_timestamp(); sw->running = true; }
+    if (!need(sw)) return;
+    if (!sw->running) { sw->started = csrt_stopwatch_timestamp(); sw->running = true; }
 }
 void csrt_stopwatch_stop(Stopwatch* sw) {
-    if (need(sw)->running) { sw->elapsed += csrt_stopwatch_timestamp() - sw->started; sw->running = false; }
+    if (!need(sw)) return;
+    if (sw->running) { sw->elapsed += csrt_stopwatch_timestamp() - sw->started; sw->running = false; }
 }
-void csrt_stopwatch_reset(Stopwatch* sw) { need(sw)->elapsed = 0; sw->running = false; }
-void csrt_stopwatch_restart(Stopwatch* sw) { need(sw)->elapsed = 0; sw->started = csrt_stopwatch_timestamp(); sw->running = true; }
-bool csrt_stopwatch_is_running(Stopwatch* sw) { return need(sw)->running; }
+void csrt_stopwatch_reset(Stopwatch* sw) {
+    if (!need(sw)) return;
+    sw->elapsed = 0; sw->running = false;
+}
+void csrt_stopwatch_restart(Stopwatch* sw) {
+    if (!need(sw)) return;
+    sw->elapsed = 0; sw->started = csrt_stopwatch_timestamp(); sw->running = true;
+}
+bool csrt_stopwatch_is_running(Stopwatch* sw) { return need(sw) ? sw->running : false; }
 
 /// Elapsed time in Stopwatch ticks.
 int64_t csrt_stopwatch_elapsed_raw(Stopwatch* sw) {
-    need(sw);
+    if (!need(sw)) return 0;
     return sw->elapsed + (sw->running ? csrt_stopwatch_timestamp() - sw->started : 0);
 }
 int64_t csrt_stopwatch_elapsed_timespan(Stopwatch* sw) { return TO_TIMESPAN(csrt_stopwatch_elapsed_raw(sw)); }

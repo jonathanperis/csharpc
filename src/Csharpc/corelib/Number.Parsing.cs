@@ -16,13 +16,6 @@ namespace CsharpcCoreLib
         /// Correctly rounded (nearest, ties to even) double for ±0.d1d2...dn * 10^exp10. Exact: the
         /// value is a big-integer ratio from which 64 quotient bits plus a sticky bit are extracted.
         /// </summary>
-        /// <summary>
-        /// The correctly rounded float for the same digits: the double is computed rounding to odd, which
-        /// makes the narrowing to float round correctly (53 bits >= 2 * 24 + 2), with no double rounding.
-        /// </summary>
-        internal static float DigitsToSingle(Span<byte> digits, int n, int exp10, bool sticky, bool negative) =>
-            (float)DigitsToDouble(digits, n, exp10, sticky, negative, roundToOdd: true);
-
         private static double DigitsToDouble(Span<byte> digits, int n, int exp10, bool sticky, bool negative, bool roundToOdd = false)
         {
             long signBit = negative ? long.MinValue : 0;

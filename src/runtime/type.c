@@ -42,36 +42,104 @@ const struct { csrt_MethodTable header; void* vtable[3 + TYPE_MEMBERINFO_SLOTS];
 // (a probe sequence per run): a multiplicative hash spreads them, and the probes no longer depend on the layout.
 static inline size_t mt_hash(const void* mt) { return (size_t)(((uint64_t)(uintptr_t)mt * 0x9E3779B97F4A7C15ull) >> 40); }
 
-// Open-addressing cache in .bss — the conservative GC scans the executable's data segments, so
-// the Type objects referenced from here stay alive.
-#define TYPE_CACHE_SIZE 4096
-static struct { const csrt_MethodTable* key; TypeObject* value; } s_types[TYPE_CACHE_SIZE];
+// Open-addressing cache starting in .bss (4096 slots, 0 bytes on disk); when load exceeds 75%,
+// csrt_type_from_mt_slow grows into a GC-allocated csrt_Array (chained through s_types_backing so
+// conservative GC scans every TypeObject* and keeps old tables alive for lock-free readers).
+#define TYPE_CACHE_INITIAL_SIZE 4096
+typedef struct { const csrt_MethodTable* key; TypeObject* value; } TypeCacheSlot;
+typedef struct { size_t cap; TypeCacheSlot* slots; } TypeCacheTable;
+static TypeCacheSlot s_types_initial[TYPE_CACHE_INITIAL_SIZE];
+static TypeCacheTable s_initial_table = { TYPE_CACHE_INITIAL_SIZE, s_types_initial };
+static TypeCacheTable* s_type_table = &s_initial_table;
+static csrt_Array* s_types_backing;
+static size_t s_types_count;
+static pthread_mutex_t s_types_lock = PTHREAD_MUTEX_INITIALIZER;
 
-// A thread inserting a type claims its slot by compare-and-swapping the key, then publishes the value;
-// a reader that finds the key waits for the value. Unsynchronized, two threads asking for a new type at
-// once could see a key whose value was still NULL, or create two Type objects for one type
-// (typeof(X) != typeof(X)).
-TypeObject* csrt_type_from_mt(const csrt_MethodTable* mt) {
-    size_t h = ((uintptr_t)mt >> 4) & (TYPE_CACHE_SIZE - 1);  // the hot path: a shift (the indexes below spread better, once per type)
-    for (size_t probe = 0; probe < TYPE_CACHE_SIZE;) {
-        const csrt_MethodTable* key = __atomic_load_n(&s_types[h].key, __ATOMIC_ACQUIRE);
-        if (!key) {
-            if (!__atomic_compare_exchange_n(&s_types[h].key, &key, mt, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-                continue;  // another thread claimed the slot: look at it again
-            TypeObject* t = csrt_alloc(&csrt_Type_MT.header, sizeof(TypeObject));
-            t->target = mt;
-            __atomic_store_n(&s_types[h].value, t, __ATOMIC_RELEASE);
-            return t;
-        }
-        if (key == mt) {
-            TypeObject* t;
-            while (!(t = __atomic_load_n(&s_types[h].value, __ATOMIC_ACQUIRE))) sched_yield();
-            return t;
-        }
-        probe++;
-        h = (h + 1) & (TYPE_CACHE_SIZE - 1);
+static inline size_t type_cache_hash(const csrt_MethodTable* mt, size_t mask) {
+    return ((uintptr_t)mt >> 4) & mask;
+}
+
+static TypeObject* type_cache_find_locked(const TypeCacheTable* tbl, const csrt_MethodTable* mt) {
+    size_t mask = tbl->cap - 1;
+    size_t h = type_cache_hash(mt, mask);
+    for (size_t probe = 0; probe < tbl->cap; probe++, h = (h + 1) & mask) {
+        const csrt_MethodTable* key = tbl->slots[h].key;
+        if (!key) return NULL;
+        if (key == mt) return tbl->slots[h].value;
     }
-    abort();  // more than 4096 distinct types asked for at runtime
+    return NULL;
+}
+
+// Runs once per type asked for: small code, not unrolled copies.
+#define CSRT_ONCE_PER_TYPE __attribute__((noinline, minsize))
+
+CSRT_ONCE_PER_TYPE static TypeObject* csrt_type_from_mt_slow(const csrt_MethodTable* mt) {
+    // Allocate outside s_types_lock so a GC triggered by csrt_alloc never runs while holding it.
+    TypeObject* candidate = csrt_alloc(&csrt_Type_MT.header, sizeof(TypeObject));
+    if (!candidate) return NULL;
+    candidate->target = mt;
+    pthread_mutex_lock(&s_types_lock);
+    for (;;) {
+        TypeCacheTable* tbl = s_type_table;
+        TypeObject* existing = type_cache_find_locked(tbl, mt);
+        if (existing) {
+            pthread_mutex_unlock(&s_types_lock);
+            return existing;
+        }
+        if (s_types_count * 4 >= tbl->cap * 3) {
+            size_t new_cap = tbl->cap * 2;
+            pthread_mutex_unlock(&s_types_lock);
+            csrt_Array* backing = csrt_new_array(sizeof(void*), (int64_t)(new_cap * 2 + 1));
+            if (!backing) return NULL;
+            TypeCacheTable* next = malloc(sizeof *next);
+            if (!next) { csrt_throw_out_of_memory(NULL); return NULL; }
+            pthread_mutex_lock(&s_types_lock);
+            if (s_type_table->cap < new_cap) {
+                TypeCacheTable* cur = s_type_table;
+                TypeCacheSlot* slots = (TypeCacheSlot*)backing->data;
+                size_t new_mask = new_cap - 1;
+                CSRT_DIRTY_BEFORE(slots, new_cap * sizeof(TypeCacheSlot));
+                for (size_t i = 0; i < cur->cap; i++) {
+                    const csrt_MethodTable* k = cur->slots[i].key;
+                    if (!k) continue;
+                    size_t h = type_cache_hash(k, new_mask);
+                    while (slots[h].key) h = (h + 1) & new_mask;
+                    slots[h] = cur->slots[i];
+                }
+                CSRT_DIRTY_AFTER(slots, new_cap * sizeof(TypeCacheSlot));
+                CSRT_STORE_REF(((void**)backing->data)[new_cap * 2], s_types_backing);
+                s_types_backing = backing;
+                next->cap = new_cap;
+                next->slots = slots;
+                __atomic_store_n(&s_type_table, next, __ATOMIC_RELEASE);
+            } else {
+                free(next);
+            }
+            continue;
+        }
+        size_t mask = tbl->cap - 1;
+        size_t h = type_cache_hash(mt, mask);
+        while (tbl->slots[h].key) h = (h + 1) & mask;
+        // Publish value before release-storing key so lock-free readers never observe a NULL value.
+        if (tbl != &s_initial_table) CSRT_STORE_REF(tbl->slots[h].value, candidate);
+        else tbl->slots[h].value = candidate;
+        __atomic_store_n(&tbl->slots[h].key, mt, __ATOMIC_RELEASE);
+        s_types_count++;
+        pthread_mutex_unlock(&s_types_lock);
+        return candidate;
+    }
+}
+
+TypeObject* csrt_type_from_mt(const csrt_MethodTable* mt) {
+    TypeCacheTable* tbl = __atomic_load_n(&s_type_table, __ATOMIC_ACQUIRE);
+    size_t mask = tbl->cap - 1;
+    size_t h = type_cache_hash(mt, mask);  // the hot path: a shift (the indexes below spread better, once per type)
+    for (size_t probe = 0; probe < tbl->cap; probe++, h = (h + 1) & mask) {
+        const csrt_MethodTable* key = __atomic_load_n(&tbl->slots[h].key, __ATOMIC_ACQUIRE);
+        if (!key) break;
+        if (key == mt) return __atomic_load_n(&tbl->slots[h].value, __ATOMIC_ACQUIRE);
+    }
+    return csrt_type_from_mt_slow(mt);
 }
 
 /// `t == typeof(X)` without looking X's Type object up: Type objects are canonical per method table, so t is that object exactly
@@ -207,9 +275,6 @@ static const csrt_MethodTable mt_not_supported = { NULL, "System.NotSupportedExc
 static const csrt_MethodTable mt_invalid_operation = { NULL, "System.InvalidOperationException", 0, 0, NULL, 0, 0 };
 static const csrt_MethodTable mt_argument = { NULL, "System.ArgumentException", 0, 0, NULL, 0, 0 };
 static const csrt_MethodTable mt_argument_null = { NULL, "System.ArgumentNullException", 0, 0, NULL, 0, 0 };
-
-// Runs once per type asked for: small code, not unrolled copies.
-#define CSRT_ONCE_PER_TYPE __attribute__((noinline, minsize))
 
 // mt -> table entry, open addressing over pointers into the constant table. A program has at most
 // one table of each kind, so each index is built once.
@@ -821,6 +886,7 @@ csrt_Array* csrt_type_generic_arguments(TypeObject* t, const csrt_TypeInfoTable*
     if (!info) return NULL;
     uint32_t count = constructed_only && !(info->flags & CSRT_TI_CONSTRUCTED_GENERIC) ? 0 : info->generic_count;
     csrt_Array* array = csrt_new_array(sizeof(void*), count);
+    if (!array) return NULL;
     for (uint32_t i = 0; i < count; i++) CSRT_STORE_REF(((TypeObject**)array->data)[i], csrt_type_from_mt(info->generic_args[i]));
     return array;
 }
@@ -836,6 +902,7 @@ csrt_Array* csrt_type_interfaces(TypeObject* t, const csrt_TypeInfoTable* table)
     }
     uint32_t count = info->interface_count;
     csrt_Array* array = csrt_new_array(sizeof(void*), count);
+    if (!array) return NULL;
     for (uint32_t i = 0; i < count; i++) {
         const csrt_MethodTable* itf = interface_at(info, i);
         if (!itf) return NULL;
@@ -1496,6 +1563,7 @@ csrt_Array* csrt_type_fnptr_parameter_types(TypeObject* t, const csrt_FunctionPo
     const csrt_FunctionPointerRecord* rec = find_fnptr_record(t, fnptrs, "Type.GetFunctionPointerParameterTypes()");
     if (!rec) return NULL;
     csrt_Array* array = csrt_new_array(sizeof(void*), rec->param_count);
+    if (!array) return NULL;
     for (uint32_t i = 0; i < rec->param_count; i++) {
         bool is_byref = rec->param_byref && rec->param_byref[i] != 0;
         TypeObject* pt = fnptr_member_type(rec->param_mts[i], is_byref, table);
@@ -1805,6 +1873,7 @@ csrt_Array* csrt_array_create_instance(TypeObject* element, int64_t length, cons
     const csrt_TypeInfo* array = ensure_szarray(info, table);
     if (!array) return NULL;
     csrt_Array* result = csrt_new_array(sizeof(void*), length);
+    if (!result) return NULL;
     result->mt = array->mt;
     return result;
 }
@@ -1836,7 +1905,8 @@ csrt_Array* csrt_mdarray_create_instance(TypeObject* element, csrt_Array* length
         throw_utf8(&mt_not_supported, message);
         return NULL;
     }
-    // As .NET: the element count within Array.MaxLength (OutOfMemoryException), checked per dimension so it can't overflow.
+    // As .NET 11 (verified: (100000,100000,0) throws OOM while (100000,0,100000) returns 0; negative dims
+    // are checked upfront by TypeExtras.CreateArrayInstance): check overflow per dimension in order.
     const int32_t* dims = (const int32_t*)lengths->data;
     int64_t count = 1;
     for (int64_t d = 0; d < rank; d++) {
@@ -1961,10 +2031,12 @@ void* csrt_enum_to_object(TypeObject* t, void* value, const csrt_TypeInfoTable* 
     }
     uint64_t bits = 0;
     memcpy(&bits, (char*)value + 8, from);  // little-endian targets: the low bytes
-    // Sign-extend a signed source (boxed Int*/SByte, or a signed enum's own payload) before truncating.
+    // Sign-extend a signed source (boxed Int*/SByte, or a signed enum's underlying CorElementType in reserved) before truncating.
     const csrt_MethodTable* smt = ((csrt_Object*)value)->mt;
+    uint32_t ekind = (smt->flags & CSRT_MT_ENUM) ? smt->reserved : 0;
     bool signed_source = smt == &csrt_Boxed_SByte_MT.header || smt == &csrt_Boxed_Int16_MT.header || smt == &csrt_Boxed_Int32_MT.header
-        || smt == &csrt_Boxed_Int64_MT.header || smt == &csrt_Boxed_IntPtr_MT.header;
+        || smt == &csrt_Boxed_Int64_MT.header || smt == &csrt_Boxed_IntPtr_MT.header
+        || ekind == 4 || ekind == 6 || ekind == 8 || ekind == 10 || ekind == 0x18;
     if (signed_source && from < 8 && (bits >> (8 * from - 1)) & 1) bits |= ~0ull << (8 * from);
     void* box = csrt_alloc(t->target, (int64_t)(8 + to));
     memcpy((char*)box + 8, &bits, to);

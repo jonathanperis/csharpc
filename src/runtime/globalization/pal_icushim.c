@@ -118,6 +118,8 @@ static int FindICULibs(void)
             {
                 return true;
             }
+            FreeLibrary((HMODULE)libicuuc);
+            libicuuc = NULL;
         }
 
         return false;

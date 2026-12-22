@@ -272,9 +272,6 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_array_box_element(Array array, int index);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_array_unbox_element(Array array, int index, object value);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool ArrayAcceptsValueType<T>(Array array);
-        // Waits of the runtime's events/semaphores that a CancellationToken can end (runtime/threads.c).
-        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_wait_token(object e, int milliseconds, object source);
-        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_event_kick(object e);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_task_try_fault_many(object task, Exception[] exceptions);
         // AppDomain.ProcessExit's first subscription (runtime/csrt.c).
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_process_exit_register();
@@ -367,28 +364,6 @@ namespace CsharpcCoreLib
         public static void UnderlyingArrayNull() => throw new InvalidOperationException("The underlying array is null.");
         public static void ArgumentNull(string paramName) => throw new ArgumentNullException(paramName);
         public static void Argument(string message) => throw new ArgumentException(message);
-        public static void InvalidOperation(string message) => throw new InvalidOperationException(message);
-        public static void VersionChanged() => throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
-        public static void NoElements() => throw new InvalidOperationException("Sequence contains no elements");
-        /// <summary>MemoryExtensions' wording (with a period): .NET's Enumerable.Min/Max of integers and of other value
-        /// types go through it when the source is an array or a List&lt;T&gt; (TryGetSpan).</summary>
-        public static void NoElementsSpan() => throw new InvalidOperationException("Sequence contains no elements.");
-        public static void NoMatch() => throw new InvalidOperationException("Sequence contains no matching element");
-        public static void MoreThanOne() => throw new InvalidOperationException("Sequence contains more than one element");
-        public static void MoreThanOneMatch() => throw new InvalidOperationException("Sequence contains more than one matching element");
-        public static void NotSupported() => throw new NotSupportedException("Collection is read-only.");
-        public static void KeyNotFound(string key) => throw new KeyNotFoundException("The given key '" + key + "' was not present in the dictionary.");
-        public static void DuplicateKey(string key) => throw new ArgumentException("An item with the same key has already been added. Key: " + key);
-        public static void EmptyQueue() => throw new InvalidOperationException("Queue empty.");
-        public static void EmptyStack() => throw new InvalidOperationException("Stack empty.");
-        // Exceptions for `throw CoreIntrinsics.LibraryFrames(..., "frames")`: the throw site names the
-        // frames .NET's library lists, which depend on the public member that was called.
-        public static Exception IndexOutOfRangeException() =>
-            new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the size of the collection.");
-        public static Exception KeyNotFoundException(string key) => new KeyNotFoundException("The given key '" + key + "' was not present in the dictionary.");
-        public static Exception NoElementsException() => new InvalidOperationException("Sequence contains no elements");
-        public static Exception NoMatchException() => new InvalidOperationException("Sequence contains no matching element");
-        public static void EnumOpCantHappen() => throw new InvalidOperationException("Enumeration has either not started or has already finished.");
         // IComparable.CompareTo(object) of a boxed enum given another type (ModuleCodeGen.EnumMethodTable).
         public static void EnumCompareMismatch(object other, string source) =>
             throw new ArgumentException("Object must be the same type as the enum. The type passed in was '" + other.GetType().FullName +
@@ -420,9 +395,6 @@ namespace CsharpcCoreLib
             if (value > other)
                 throw new ArgumentOutOfRangeException(paramName, value, paramName + " ('" + value + "') must be less than or equal to '" + other + "'.");
         }
-
-        public static void IndexMustBeLessOrEqual(string paramName) =>
-            throw new ArgumentOutOfRangeException(paramName, "Index was out of range. Must be non-negative and less than or equal to the size of the collection.");
     }
 
     /// <summary>
@@ -442,23 +414,6 @@ namespace CsharpcCoreLib
             ? new ArgumentException("Unable to sort because the IComparer.Compare() method returns inconsistent results. Either a value does not compare equal to itself, or one value repeatedly compared to another value yields different results. IComparer: '"
                 + (comparer == null ? "" : comparer.ToString()) + "'.")
             : new InvalidOperationException("Failed to compare two elements in the array.", e);
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public static void ListEnumeratorVersionChanged() =>
-            throw CoreIntrinsics.LibraryFrames(new InvalidOperationException("Collection was modified; enumeration operation may not execute."), "System.Collections.Generic.List`1.Enumerator.MoveNext()");
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public static void DictionaryAddDuplicate(string key) =>
-            throw CoreIntrinsics.LibraryFrames(new ArgumentException("An item with the same key has already been added. Key: " + key),
-                "System.Collections.Generic.Dictionary`2.TryInsert(TKey key, TValue value, InsertionBehavior behavior)\nSystem.Collections.Generic.Dictionary`2.Add(TKey key, TValue value)");
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public static void ListInsertOutOfRange() =>
-            throw CoreIntrinsics.LibraryFrames(new ArgumentOutOfRangeException("index", "Index must be within the bounds of the List."), "System.Collections.Generic.List`1.Insert(Int32 index, T item)");
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public static void SingleNoElements() =>
-            throw CoreIntrinsics.LibraryFrames(ThrowHelper.NoElementsException(), "System.Linq.ThrowHelper.ThrowNoElementsException()\nSystem.Linq.Enumerable.Single[TSource](IEnumerable`1 source)");
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public static void SingleMoreThanOne() =>
-            throw CoreIntrinsics.LibraryFrames(new InvalidOperationException("Sequence contains more than one element"), "System.Linq.ThrowHelper.ThrowMoreThanOneElementException()\n"
-                + "System.Linq.Enumerable.TryGetSingle[TSource](IEnumerable`1 source, Boolean& found)\nSystem.Linq.Enumerable.Single[TSource](IEnumerable`1 source)");
     }
 
     // ---------------------------------------------------------------------------------------------
