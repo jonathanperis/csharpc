@@ -889,18 +889,41 @@ public sealed partial class FunctionCodeGen
             // Comparer<T?>.Default: null < any value; two nulls are equal.
             var u = ((INamedTypeSymbol)t).TypeArguments[0];
             var (ha, hb) = (NullableHas(a), NullableHas(b));
-            var nullOrder = Sign(_b.BinOp(LLVMOpcode.And, ha, _b.Not(hb)), _b.BinOp(LLVMOpcode.And, _b.Not(ha), hb));
-            var valueOrder = CompareOf(u, NullablePayload(a, u), NullablePayload(b, u), at);
-            return _b.Select(_b.BinOp(LLVMOpcode.And, ha, hb), valueOrder, nullOrder);
+            var both = NewBlock("nullable.cmp.both");
+            var onlyNull = NewBlock("nullable.cmp.null");
+            var done = NewBlock("nullable.cmp.done");
+            var res = NewTemp(i32, "nullable.cmp");
+            _b.CondBr(_b.BinOp(LLVMOpcode.And, ha, hb), both, onlyNull);
+            _b.PositionAtEnd(both);
+            _b.Store(CompareOf(u, NullablePayload(a, u), NullablePayload(b, u), at), res);
+            _b.Br(done);
+            _b.PositionAtEnd(onlyNull);
+            _b.Store(Sign(_b.BinOp(LLVMOpcode.And, ha, _b.Not(hb)), _b.BinOp(LLVMOpcode.And, _b.Not(ha), hb)), res);
+            _b.Br(done);
+            _b.PositionAtEnd(done);
+            return _b.Load(i32, res);
         }
         if (t is INamedTypeSymbol { IsTupleType: true } tuple)
         {
-            // ValueTuple.CompareTo: lexicographic over the elements with Comparer<Ti>.Default.
-            var parts = tuple.TupleElements.Select((e, i) => CompareOf(e.Type, TupleElement(a, tuple, i), TupleElement(b, tuple, i), at)).ToList();
-            var result = parts[^1];
-            for (var i = parts.Count - 2; i >= 0; i--)
-                result = _b.Select(_b.ICmp(LLVMIntPredicate.NE, parts[i], L.ConstInt(i32, 0)), parts[i], result);
-            return result;
+            // ValueTuple.CompareTo: lexicographic over the elements with Comparer<Ti>.Default, short-circuiting on non-zero.
+            var res = NewTemp(i32, "tuple.cmp");
+            _b.Store(L.ConstInt(i32, 0), res);
+            var done = NewBlock("tuple.cmp.done");
+            var elements = tuple.TupleElements;
+            for (var i = 0; i < elements.Length; i++)
+            {
+                var c = CompareOf(elements[i].Type, TupleElement(a, tuple, i), TupleElement(b, tuple, i), at);
+                _b.Store(c, res);
+                if (i < elements.Length - 1)
+                {
+                    var next = NewBlock("tuple.cmp.next");
+                    _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, c, L.ConstInt(i32, 0)), done, next);
+                    _b.PositionAtEnd(next);
+                }
+            }
+            _b.Br(done);
+            _b.PositionAtEnd(done);
+            return _b.Load(i32, res);
         }
 
         var comparable = GenericInterfaceImpl(t, "System.IComparable`1", "CompareTo");

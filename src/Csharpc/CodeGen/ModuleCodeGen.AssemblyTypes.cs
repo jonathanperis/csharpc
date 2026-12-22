@@ -193,7 +193,7 @@ public sealed partial class ModuleCodeGen
             var clrName = ClrName(handle);
             var definition = metadata.GetTypeDefinition(handle);
             order.Add(handle);
-            var symbol = Compilation.GetTypeByMetadataName(clrName);
+            var symbol = Compilation.Assembly.GetTypeByMetadataName(clrName);
             if (symbol is not null && SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, Compilation.Assembly))
             {
                 listed[handle] = symbol;
@@ -209,7 +209,7 @@ public sealed partial class ModuleCodeGen
             if (baseHandle.Kind == HandleKind.TypeReference)
             {
                 var reference = metadata.GetTypeReference((TypeReferenceHandle)baseHandle);
-                isValueType = metadata.GetString(reference.Namespace) == "System" && metadata.GetString(reference.Name) == "ValueType";
+                isValueType = metadata.GetString(reference.Namespace) == "System" && metadata.GetString(reference.Name) is "ValueType" or "Enum";
             }
             var ns = metadata.GetString(definition.Namespace);
             listed[handle] = new SynthesizedType
@@ -244,7 +244,8 @@ public sealed partial class ModuleCodeGen
                 case HandleKind.TypeReference:
                 {
                     var reference = metadata.GetTypeReference((TypeReferenceHandle)definition.BaseType);
-                    var baseName = metadata.GetString(reference.Namespace) + "." + metadata.GetString(reference.Name);
+                    var baseNs = metadata.GetString(reference.Namespace);
+                    var baseName = baseNs.Length == 0 ? metadata.GetString(reference.Name) : baseNs + "." + metadata.GetString(reference.Name);
                     if (Compilation.GetTypeByMetadataName(baseName) is { } baseType) synthesized.Base = baseType;
                     else synthesized.BaseUnknown = true;
                     break;

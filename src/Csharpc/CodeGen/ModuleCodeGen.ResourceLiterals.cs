@@ -60,7 +60,7 @@ public sealed partial class ModuleCodeGen
             else if (code[1].OpCode != ILOpCode.Ldnull) return null;
         }
         if (assembly.ResolveMember(code[^2].Token, body.Context) is not IMethodSymbol { Name: "GetResourceString", IsStatic: true } callee
-            || callee.ContainingType.Name != "SR") return null;
+            || !IsType(callee.ContainingType, "System", "SR", arity: 0)) return null;
         var key = assembly.UserString(code[0].Token);
         return texts.TryGetValue(key, out var text) ? text : fallback ?? key;
     }
@@ -77,7 +77,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>A lowered library method that looks texts up by a key it computes: keep that assembly's SR table.</summary>
     private void NoteSrLookup(IlAssembly assembly, IMethodSymbol method)
     {
-        if (!assembly.IsCoreLib && method is { IsStatic: true, Name: "GetResourceString" or "get_ResourceManager" } && method.ContainingType is { Name: "SR", ContainingType: null })
+        if (!assembly.IsCoreLib && method is { IsStatic: true, Name: "GetResourceString" or "get_ResourceManager" } && IsType(method.ContainingType, "System", "SR", arity: 0))
             _srAssembliesNeeded.Add(assembly);
     }
 

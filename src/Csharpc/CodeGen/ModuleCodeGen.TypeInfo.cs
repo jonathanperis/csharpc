@@ -902,7 +902,12 @@ public sealed partial class ModuleCodeGen
                 | (_emptyInheritedAttributeMts.Contains(mtHandle) ? TI.AttributesEmptyInherited : 0UL)
                 | (!_runtimeHandleMts.Contains(mtHandle) ? TI.NoEeType : 0UL)
                 | (notByName ? TI.NotByName : 0UL);
-            var flags = record.Flags | emptyAttrFlags | (ulong)checked((ushort)record.Rank) << TI.RankShift;
+            const int maxPackedRank = (1 << (64 - TI.RankShift)) - 1;
+            if ((uint)record.Rank > maxPackedRank)
+                throw new CompileError("CSLLVM0001",
+                    $"not supported by csharpc yet: type metadata rank/payload offset {record.Rank} exceeds {maxPackedRank}",
+                    (describedObj as ISymbol)?.Locations.FirstOrDefault());
+            var flags = record.Flags | emptyAttrFlags | (ulong)(uint)record.Rank << TI.RankShift;
             packedRows.Add(((uint)flags, (uint)(flags >> 32),
                 Ref(record.Fields[1]), Ref(record.Fields[2]), Ref(record.Fields[3]), Ref(record.Fields[4]),
                 List(arguments, (uint)record.Variance), interfaces.Count == 0 ? 0 : List(interfaces, null), (uint)Names(record.Namespace, record.Assembly)));

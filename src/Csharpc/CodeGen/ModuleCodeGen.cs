@@ -19,6 +19,31 @@ public sealed partial class ModuleCodeGen
     public LlvmModule Module { get; }
     public TypeMapper Types { get; }
 
+    /// <summary>True when <paramref name="type"/> lives directly in the dot-separated namespace rooted at global.</summary>
+    internal static bool IsInNamespace(ITypeSymbol? type, string @namespace)
+    {
+        if (type?.ContainingNamespace is not { } ns) return false;
+        if (@namespace.Length == 0) return ns.IsGlobalNamespace;
+        var end = @namespace.Length;
+        while (true)
+        {
+            if (ns.IsGlobalNamespace) return false;
+            var dot = @namespace.LastIndexOf('.', end - 1);
+            var segment = dot < 0 ? @namespace.AsSpan(0, end) : @namespace.AsSpan(dot + 1, end - dot - 1);
+            if (!ns.Name.AsSpan().SequenceEqual(segment)) return false;
+            ns = ns.ContainingNamespace;
+            if (dot < 0) return ns.IsGlobalNamespace;
+            end = dot;
+        }
+    }
+
+    internal static bool IsType(ITypeSymbol? type, string @namespace, string name, int? arity = null) =>
+        type is INamedTypeSymbol named && named.ContainingType is null && named.Name == name
+        && (arity is null || named.Arity == arity) && IsInNamespace(named, @namespace);
+
+    internal static bool HasAttribute(ISymbol symbol, string @namespace, string name) =>
+        symbol.GetAttributes().Any(a => IsType(a.AttributeClass, @namespace, name));
+
     /// <summary>Environment.NewLine of the target ("\r\n" on Windows): Console.WriteLine, AppendLine, ...</summary>
     public string NewLine => Types.Target.IsWindows ? "\r\n" : "\n";
     public MemoryFacts Facts { get; }
@@ -272,7 +297,7 @@ public sealed partial class ModuleCodeGen
             ShrinkMethodTables();
             CheckSharedGenericLeaks();
         }
-        finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); DisposeBuilderPool(); }
+        finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); DisposeBuilderPool(); DisposeFrameworkAssemblies(); }
         // Every call site is known now: the stack-trace tables main registers.
         if (StackTraces is { } traces && !_traceTables.IsNull)
             Native.LLVMSetInitializer(_traceTables, traces.EmitTables(this));

@@ -26,7 +26,7 @@ public sealed partial class ModuleCodeGen
             or SignatureCallingConvention.ThisCall or SignatureCallingConvention.FastCall;
 
     internal static bool IsUnmanagedCallersOnly(IMethodSymbol method) =>
-        method.GetAttributes().Any(a => a.AttributeClass?.Name == "UnmanagedCallersOnlyAttribute");
+        HasAttribute(method, "System.Runtime.InteropServices", "UnmanagedCallersOnlyAttribute");
 
     /// <summary>A function pointer type's native-ABI shape, or null when the managed ABI already is the native one.</summary>
     private sealed record NativeShape(List<NativeParam> Parameters, LLVMTypeRef NativeReturn, ParamKind ReturnKind, LLVMTypeRef ReturnStruct, bool Sret);
@@ -34,8 +34,7 @@ public sealed partial class ModuleCodeGen
     internal static bool HasDisableRuntimeMarshalling(IMethodSymbol signature, IAssemblySymbol? contextAssembly = null) =>
         (contextAssembly ?? signature.ContainingAssembly) is { } assembly
         && assembly.GetAttributes().Any(a =>
-            a.AttributeClass is { Name: "DisableRuntimeMarshallingAttribute" } c
-            && c.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices");
+            IsType(a.AttributeClass, "System.Runtime.CompilerServices", "DisableRuntimeMarshallingAttribute"));
 
     private NativeParam ClassifyNativeCallParameter(IParameterSymbol p, bool disableMarshalling)
     {

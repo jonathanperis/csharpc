@@ -62,7 +62,7 @@ public sealed partial class ModuleCodeGen
 
     private static MarshalSpec? MarshalSpecFromAttributes(System.Collections.Immutable.ImmutableArray<AttributeData> attributes)
     {
-        var attr = attributes.FirstOrDefault(a => a.AttributeClass?.Name == "MarshalAsAttribute");
+        var attr = attributes.FirstOrDefault(a => IsType(a.AttributeClass, "System.Runtime.InteropServices", "MarshalAsAttribute"));
         if (attr is null || attr.ConstructorArguments.Length == 0 || attr.ConstructorArguments[0].Value is null) return null;
         var unmanagedType = Convert.ToInt32(attr.ConstructorArguments[0].Value);
         int? subType = null, sizeConst = null, sizeParamIndex = null;
@@ -101,8 +101,8 @@ public sealed partial class ModuleCodeGen
             return new ParamMarshalFacts(false, false, null);
         }
         var attrs = ordinal < 0 ? def.GetReturnTypeAttributes() : def.Parameters[ordinal].GetAttributes();
-        var srcIn = attrs.Any(a => a.AttributeClass?.Name == "InAttribute");
-        var srcOut = attrs.Any(a => a.AttributeClass?.Name == "OutAttribute");
+        var srcIn = attrs.Any(a => IsType(a.AttributeClass, "System.Runtime.InteropServices", "InAttribute"));
+        var srcOut = attrs.Any(a => IsType(a.AttributeClass, "System.Runtime.InteropServices", "OutAttribute"));
         if (ordinal >= 0)
         {
             var rk = def.Parameters[ordinal].RefKind;
@@ -124,7 +124,7 @@ public sealed partial class ModuleCodeGen
             return new FieldMarshalFacts(offset, spec);
         }
         var attrs = def.GetAttributes();
-        int? declared = attrs.FirstOrDefault(a => a.AttributeClass?.Name == "FieldOffsetAttribute")
+        int? declared = attrs.FirstOrDefault(a => IsType(a.AttributeClass, "System.Runtime.InteropServices", "FieldOffsetAttribute"))
             ?.ConstructorArguments.FirstOrDefault().Value is { } d ? Convert.ToInt32(d) : null;
         if (declared < 0)
             throw new NativeLayoutException(false, $"invalid negative [FieldOffset] ({declared}) on '{def.Name}'");
@@ -153,7 +153,7 @@ public sealed partial class ModuleCodeGen
             };
             return (kind, layout.PackingSize, layout.Size, charSet);
         }
-        var attribute = def.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == "StructLayoutAttribute");
+        var attribute = def.GetAttributes().FirstOrDefault(a => IsType(a.AttributeClass, "System.Runtime.InteropServices", "StructLayoutAttribute"));
         int Named(string name) => attribute?.NamedArguments.FirstOrDefault(n => n.Key == name).Value.Value is { } n ? Convert.ToInt32(n) : 0;
         return (attribute?.ConstructorArguments.FirstOrDefault().Value is { } k ? Convert.ToInt32(k) : def.TypeKind == TypeKind.Struct ? 0 : 3,
             Named("Pack"), Named("Size"), attribute is null ? 2 : Named("CharSet") is var c and not 0 ? c : 2);
@@ -165,22 +165,20 @@ public sealed partial class ModuleCodeGen
         var def = method.OriginalDefinition;
         if (def.MetadataToken != 0 && Il.OwnerOf(def) is { } owner)
             return (owner.MethodDefinitionOf(def).ImplAttributes & MethodImplAttributes.PreserveSig) != 0;
-        var dllImport = def.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == "DllImportAttribute");
+        var dllImport = def.GetAttributes().FirstOrDefault(a => IsType(a.AttributeClass, "System.Runtime.InteropServices", "DllImportAttribute"));
         if (dllImport is not null)
         {
             var arg = dllImport.NamedArguments.FirstOrDefault(n => n.Key == "PreserveSig");
             if (arg.Key is not null && arg.Value.Value is bool b) return b;
         }
-        return (def.MethodImplementationFlags & MethodImplAttributes.PreserveSig) != 0
-            || !def.GetAttributes().Any(a => a.AttributeClass?.Name == "DllImportAttribute")
-            || dllImport is not null;
+        return true;
     }
 
     /// <summary>Reads [UnmanagedFunctionPointer] CharSet and SetLastError for a delegate type.</summary>
     internal (CharSet CharSet, bool SetLastError) UnmanagedFunctionPointerInfo(INamedTypeSymbol delegateType)
     {
         var attr = delegateType.OriginalDefinition.GetAttributes()
-            .FirstOrDefault(a => a.AttributeClass?.Name == "UnmanagedFunctionPointerAttribute");
+            .FirstOrDefault(a => IsType(a.AttributeClass, "System.Runtime.InteropServices", "UnmanagedFunctionPointerAttribute"));
         if (attr is null) return (CharSet.Ansi, false);
         var charSet = CharSet.Ansi;
         var setLastError = false;

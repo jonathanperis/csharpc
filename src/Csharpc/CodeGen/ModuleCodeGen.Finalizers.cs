@@ -65,7 +65,7 @@ public sealed partial class ModuleCodeGen
     {
         if (layout.IsLibrary || FinalizerChain(layout).Count == 0) return false;
         for (INamedTypeSymbol? type = layout.Type; type is { SpecialType: not SpecialType.System_Object }; type = type.BaseType)
-            if (type.GetAttributes().Any(a => a.AttributeClass is { Name: "ObjectiveCTrackedTypeAttribute", ContainingNamespace: { Name: "ObjectiveC" } }))
+            if (HasAttribute(type, "System.Runtime.InteropServices.ObjectiveC", "ObjectiveCTrackedTypeAttribute"))
                 return true;
         return false;
     }
