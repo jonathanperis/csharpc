@@ -274,6 +274,11 @@ internal static partial class BclValueTypes
         t["System.Array.SetValue(object, int)"] =(g, _, self, a, _) => g.CallCoreLib("ReflectionRuntime", "SetValue", self, a[0], a[1]);
         t["System.Array.Initialize()"] = (g, _, self, _, _) =>
             Rt(g, "csrt_array_initialize", g.Llvm.Void, (self, g.Llvm.Ptr), (g.Module.ArrayInitTable(), g.Llvm.Ptr));
+        t["System.Runtime.CompilerServices.RuntimeHelpers.RunModuleConstructor(System.ModuleHandle)"] = (g, _, _, a, _) =>
+        {
+            g.EmitRunModuleConstructor(a[0]);
+            return default;
+        };
         t["System.Runtime.CompilerServices.RuntimeHelpers.Box(byte, System.RuntimeTypeHandle)"] = (g, _, _, a, at) =>
         {
             if (at is Microsoft.CodeAnalysis.Operations.IInvocationOperation { Arguments: [_, var handleArg] })

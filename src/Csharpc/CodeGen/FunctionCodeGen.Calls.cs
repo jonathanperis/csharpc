@@ -687,6 +687,23 @@ public sealed partial class FunctionCodeGen
         CallRuntime("csrt_run_class_constructor", L.Void, [L.Ptr, L.Ptr], typeObj, _m.ClassInitTable());
     }
 
+    /// <summary>
+    /// Module constructors (&lt;Module&gt;..cctor) run eagerly before Main (ModuleCodeGen.ModuleInitializers.cs),
+    /// matching NativeAOT; only an uninitialized handle needs to throw, matching .NET 11.
+    /// </summary>
+    internal void EmitRunModuleConstructor(LLVMValueRef handle)
+    {
+        var ptr = handle.Type.Kind == LLVMTypeKind.Struct ? _b.ExtractValue(handle, 0) : handle;
+        var empty = NewBlock("modcctor.empty");
+        var ok = NewBlock("modcctor.ok");
+        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, ptr, LlvmContext.Null(L.Ptr)), empty, ok);
+        _b.PositionAtEnd(empty);
+        ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentException")!,
+            _m.LoadStringLiteral(_b, "Handle is not initialized.", cold: true),
+            _m.LoadStringLiteral(_b, "module", cold: true));
+        _b.PositionAtEnd(ok);
+    }
+
     internal LLVMValueRef ObjectToString(LLVMValueRef obj) =>
         CallRuntime("csrt_object_to_string", L.Ptr, [L.Ptr], obj);
 
