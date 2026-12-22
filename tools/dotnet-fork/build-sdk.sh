@@ -11,7 +11,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$ROOT/tests/platform.sh"
 
 SRC_SDK=""
-OUT_DIR="/tmp/dotnet-csharpc-sdk"
+CACHE_ROOT="${XDG_CACHE_HOME:-}"
+[[ -n "$CACHE_ROOT" ]] || CACHE_ROOT="$HOME/.cache"
+OUT_DIR="$CACHE_ROOT/csharpc/dotnet-fork-sdk"
 DO_BUILD=1
 
 while [[ $# -gt 0 ]]; do
@@ -150,8 +152,23 @@ fi
 [[ -d "$PAL_CANDIDATE" ]] || { echo "build-sdk: missing NativeAOT PAL archive directory at $PAL_CANDIDATE" >&2; exit 1; }
 PAL_SRC="$PAL_CANDIDATE"
 
-rm -rf "$OUT_DIR"
+[[ -n "$OUT_DIR" && "$OUT_DIR" != "/" && "$OUT_DIR" != "$HOME" ]] || {
+  echo "build-sdk: refusing unsafe --out directory '$OUT_DIR'" >&2
+  exit 2
+}
+if [[ -e "$OUT_DIR" ]]; then
+  if [[ ! -d "$OUT_DIR" ]]; then
+    echo "build-sdk: refusing to remove non-directory '$OUT_DIR'" >&2
+    exit 2
+  fi
+  if [[ -n "$(ls -A "$OUT_DIR" 2>/dev/null)" && ! -f "$OUT_DIR/.csharpc-dotnet-fork-sdk" && ! -d "$OUT_DIR/sdk" ]]; then
+    echo "build-sdk: refusing to remove non-empty directory '$OUT_DIR' without .csharpc-dotnet-fork-sdk marker" >&2
+    exit 2
+  fi
+  rm -rf "$OUT_DIR"
+fi
 mkdir -p "$OUT_DIR/sdk"
+: > "$OUT_DIR/.csharpc-dotnet-fork-sdk"
 
 # Keep `dotnet` as a real file so the host resolves sdk/ relative to OUT_DIR rather than readlink(SRC_SDK).
 cp -p "$SRC_DOTNET" "$OUT_DIR/dotnet$EXE_SUFFIX"

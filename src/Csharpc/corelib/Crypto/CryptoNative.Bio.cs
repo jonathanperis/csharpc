@@ -74,7 +74,7 @@ namespace CsharpcCoreLib
         private static bool TryGetManagedSpanBioCtx(IntPtr bio, out ManagedSpanBioCtx* ctx)
         {
             ctx = null;
-            if (bio == IntPtr.Zero || BIO_method_type(bio) != s_managedSpanBioType) return false;
+            if (bio == IntPtr.Zero || s_managedSpanBioType == 0 || BIO_method_type(bio) != s_managedSpanBioType) return false;
             ctx = (ManagedSpanBioCtx*)BIO_get_data(bio);
             return ctx != null;
         }
@@ -226,9 +226,12 @@ namespace CsharpcCoreLib
         {
             if (!TryGetManagedSpanBioCtx(bio, out var ctx)) return;
             ctx->ReadPtr = ptr;
-            ctx->ReadLen = ptr != null ? len : 0;
+            ctx->ReadLen = ptr != null && len > 0 ? len : 0;
             ctx->ReadPos = 0;
         }
+
+        internal static int BioGetReadPos(IntPtr bio) =>
+            TryGetManagedSpanBioCtx(bio, out var ctx) ? ctx->ReadPos : 0;
 
         internal static void BioClearReadWindow(IntPtr bio, int* leftoverLength)
         {
@@ -244,7 +247,7 @@ namespace CsharpcCoreLib
         {
             if (!TryGetManagedSpanBioCtx(bio, out var ctx)) return;
             ctx->WritePtr = ptr;
-            ctx->WriteCapacity = ptr != null ? capacity : 0;
+            ctx->WriteCapacity = ptr != null && capacity > 0 ? capacity : 0;
             ctx->WritePos = 0;
         }
 
@@ -414,7 +417,7 @@ namespace CsharpcCoreLib
         public static IntPtr BioNewSocketReplay(nint fd, byte* prefix, int prefixLen)
         {
             ERR_clear_error();
-            if (fd < 0 || prefixLen < 0 || (prefixLen > 0 && prefix == null)) return IntPtr.Zero;
+            if (fd < 0 || fd > int.MaxValue || prefixLen < 0 || (prefixLen > 0 && prefix == null)) return IntPtr.Zero;
             IntPtr method = GetSocketReplayBioMethod();
             if (method == IntPtr.Zero) return IntPtr.Zero;
             IntPtr bio = BIO_new(method);

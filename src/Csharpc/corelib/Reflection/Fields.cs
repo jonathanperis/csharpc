@@ -54,16 +54,17 @@ namespace CsharpcCoreLib
     internal sealed unsafe class RuntimeFieldInfoImpl : FieldInfo
     {
         internal readonly byte* _record;
+        private readonly Type _reflected;
         private string _name;
 
-        internal RuntimeFieldInfoImpl(byte* record) { _record = record; }
+        internal RuntimeFieldInfoImpl(byte* record, Type reflected = null) { _record = record; _reflected = reflected; }
 
         public override bool IsCollectible => false;
 
         public override string Name => _name ??= Utf8.FromNative(ReflectionRecords.FieldName(_record));
         public override Type FieldType => ReflectionRuntime.TypeOf(ReflectionRecords.FieldType(_record));
         public override Type DeclaringType => ReflectionRuntime.TypeOf(ReflectionRecords.FieldDeclaring(_record));
-        public override Type ReflectedType => DeclaringType;
+        public override Type ReflectedType => _reflected ?? DeclaringType;
         public override FieldAttributes Attributes => (FieldAttributes)(ReflectionRecords.FieldFlags(_record) & ~(AttributesUnknown | Volatile));
         public override Type[] GetRequiredCustomModifiers() =>
             (ReflectionRecords.FieldFlags(_record) & Volatile) != 0 ? new Type[] { typeof(System.Runtime.CompilerServices.IsVolatile) } : new Type[0];
@@ -149,11 +150,20 @@ namespace CsharpcCoreLib
     {
         private static readonly object s_lock = new object();
         private static Dictionary<nint, FieldInfo> s_fields;
+        private static Dictionary<(nint, Type), FieldInfo> s_reflectedFields;
 
-        internal static FieldInfo Field(byte* record)
+        internal static FieldInfo Field(byte* record, Type reflected = null)
         {
             lock (s_lock)
             {
+                if (reflected != null && reflected != ReflectionRuntime.TypeOf(ReflectionRecords.FieldDeclaring(record)))
+                {
+                    s_reflectedFields ??= new Dictionary<(nint, Type), FieldInfo>();
+                    var rkey = ((nint)record, reflected);
+                    if (!s_reflectedFields.TryGetValue(rkey, out var inheritedField))
+                        s_reflectedFields[rkey] = inheritedField = new RuntimeFieldInfoImpl(record, reflected);
+                    return inheritedField;
+                }
                 s_fields ??= new Dictionary<nint, FieldInfo>();
                 if (!s_fields.TryGetValue((nint)record, out var field))
                     s_fields[(nint)record] = field = new RuntimeFieldInfoImpl(record);
@@ -216,7 +226,7 @@ namespace CsharpcCoreLib
             {
                 byte* record = records + i * ReflectionRecords.FieldSize;
                 bool inherited = ReflectionRecords.FieldDeclaring(record) != self;
-                if (Matches((FieldAttributes)(ReflectionRecords.FieldFlags(record) & ~(1 << 30)), inherited, flags)) list.Add(Field(record));
+                if (Matches((FieldAttributes)(ReflectionRecords.FieldFlags(record) & ~(1 << 30)), inherited, flags)) list.Add(Field(record, type));
             }
             return list.ToArray();
         }

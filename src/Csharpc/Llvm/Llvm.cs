@@ -23,11 +23,6 @@ public static class LlvmHandleExtensions
         public LLVMValueRef Param(uint index) => LLVMGetParam(value, index);
         public void SetName(string name) => LLVMSetValueName2(value, name, (nuint)Encoding.UTF8.GetByteCount(name));
     }
-
-    extension(LLVMBasicBlockRef block)
-    {
-        public bool HasTerminator => !LLVMGetBasicBlockTerminator(block).IsNull;
-    }
 }
 
 public sealed class LlvmContext : IDisposable

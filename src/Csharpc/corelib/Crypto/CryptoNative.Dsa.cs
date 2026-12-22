@@ -26,7 +26,7 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern IntPtr EVP_PKEY_get1_DSA(IntPtr pkey);
         [DllImport(LibCrypto)] private static extern int EVP_PKEY_set1_DSA(IntPtr pkey, IntPtr key);
 
-        private static int BnNumBytes(IntPtr bn) => (BN_num_bits(bn) + 7) / 8;
+        private static int BnNumBytes(IntPtr bn) => bn == IntPtr.Zero ? 0 : (BN_num_bits(bn) + 7) / 8;
 
         [RuntimeExport("CryptoNative_DsaUpRef", Trigger + "CryptoNative_DsaUpRef")]
         public static int DsaUpRef(IntPtr dsa) => DSA_up_ref(dsa);
@@ -54,7 +54,7 @@ namespace CsharpcCoreLib
         }
 
         [RuntimeExport("CryptoNative_DsaSizeSignature", Trigger + "CryptoNative_DsaSizeSignature")]
-        public static int DsaSizeSignature(IntPtr dsa) => DSA_size(dsa);
+        public static int DsaSizeSignature(IntPtr dsa) => dsa == IntPtr.Zero ? 0 : DSA_size(dsa);
 
         [RuntimeExport("CryptoNative_DsaSizeP", Trigger + "CryptoNative_DsaSizeP")]
         public static int DsaSizeP(IntPtr dsa)
@@ -78,7 +78,8 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_DsaSign", Trigger + "CryptoNative_DsaSign")]
         public static int DsaSign(IntPtr dsa, byte* hash, int hashLength, byte* refsignature, int* outSignatureLength)
         {
-            if (outSignatureLength == null || dsa == IntPtr.Zero || hashLength < 0) return 0;
+            if (outSignatureLength != null) *outSignatureLength = 0;
+            if (outSignatureLength == null || dsa == IntPtr.Zero || hashLength < 0 || (hash == null && hashLength > 0) || refsignature == null) return 0;
             ERR_clear_error();
             if (DSA_get_method(dsa) == DSA_OpenSSL())
             {
@@ -121,13 +122,16 @@ namespace CsharpcCoreLib
         public static int GetDsaParameters(IntPtr dsa, IntPtr* p, int* pLength, IntPtr* q, int* qLength, IntPtr* g, int* gLength,
             IntPtr* y, int* yLength, IntPtr* x, int* xLength)
         {
+            if (dsa == IntPtr.Zero || p == null || pLength == null || q == null || qLength == null || g == null || gLength == null
+                || y == null || yLength == null || x == null || xLength == null)
+                return 0;
             DSA_get0_pqg(dsa, p, q, g);
             *pLength = BnNumBytes(*p);
             *qLength = BnNumBytes(*q);
             *gLength = BnNumBytes(*g);
             DSA_get0_key(dsa, y, x);
             *yLength = BnNumBytes(*y);
-            *xLength = *x == IntPtr.Zero ? 0 : BnNumBytes(*x);
+            *xLength = BnNumBytes(*x);
             return 1;
         }
 
@@ -140,7 +144,9 @@ namespace CsharpcCoreLib
         {
             if (outDsa == null) return 0;
             *outDsa = IntPtr.Zero;
-            if (pLength < 0 || qLength < 0 || gLength < 0 || yLength < 0 || xLength < 0) return 0;
+            if (pLength < 0 || qLength < 0 || gLength < 0 || yLength < 0 || xLength < 0
+                || (p == null && pLength > 0) || (q == null && qLength > 0) || (g == null && gLength > 0)
+                || (y == null && yLength > 0) || (x == null && xLength > 0)) return 0;
             ERR_clear_error();
             IntPtr dsa = DSA_new();
             if (dsa == IntPtr.Zero) return 0;

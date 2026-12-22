@@ -146,8 +146,10 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpDigestFinalEx", Trigger + "CryptoNative_EvpDigestFinalEx")]
         public static int EvpDigestFinalEx(IntPtr ctx, byte* md, uint* s)
         {
+            if (s != null) *s = 0;
+            if (ctx == IntPtr.Zero || md == null || s == null) return 0;
             ERR_clear_error();
-            uint size;
+            uint size = 0;
             int ret = EVP_DigestFinal_ex(ctx, md, &size);
             if (ret == 1) *s = size;
             return ret;
@@ -246,6 +248,7 @@ namespace CsharpcCoreLib
             return ret;
         }
 
+        private static readonly object s_evpLazyLock = new object();
         private static nint s_evpDigestSqueeze;
         private static int s_evpDigestSqueezeLooked;
 
@@ -258,8 +261,14 @@ namespace CsharpcCoreLib
             // EVP_DigestSqueeze is OpenSSL 3.3's.
             if (Volatile.Read(ref s_evpDigestSqueezeLooked) == 0)
             {
-                Volatile.Write(ref s_evpDigestSqueeze, (nint)OptionalExport("EVP_DigestSqueeze"));
-                Volatile.Write(ref s_evpDigestSqueezeLooked, 1);
+                lock (s_evpLazyLock)
+                {
+                    if (Volatile.Read(ref s_evpDigestSqueezeLooked) == 0)
+                    {
+                        Volatile.Write(ref s_evpDigestSqueeze, (nint)OptionalExport("EVP_DigestSqueeze"));
+                        Volatile.Write(ref s_evpDigestSqueezeLooked, 1);
+                    }
+                }
             }
             nint fn = Volatile.Read(ref s_evpDigestSqueeze);
             if (fn == 0) return 0;
@@ -363,31 +372,20 @@ namespace CsharpcCoreLib
         public static IntPtr HmacCreate(byte* key, int keyLen, IntPtr md)
         {
             if (keyLen < 0 || (key == null && keyLen != 0) || md == IntPtr.Zero) return IntPtr.Zero;
-            nint evpMacHmac;
             if (Volatile.Read(ref s_evpMacHmacFetched) == 0)
             {
-                IntPtr fetched;
-                fixed (byte* hmac = "HMAC\0"u8) fetched = EVP_MAC_fetch(IntPtr.Zero, hmac, null);
-                if (fetched != IntPtr.Zero)
+                lock (s_evpLazyLock)
                 {
-                    nint prev = Interlocked.CompareExchange(ref s_evpMacHmac, (nint)fetched, 0);
-                    if (prev != 0)
+                    if (Volatile.Read(ref s_evpMacHmacFetched) == 0)
                     {
-                        EVP_MAC_free(fetched);
-                        evpMacHmac = prev;
+                        IntPtr fetched;
+                        fixed (byte* hmac = "HMAC\0"u8) fetched = EVP_MAC_fetch(IntPtr.Zero, hmac, null);
+                        if (fetched != IntPtr.Zero) Volatile.Write(ref s_evpMacHmac, (nint)fetched);
+                        Volatile.Write(ref s_evpMacHmacFetched, 1);
                     }
-                    else evpMacHmac = (nint)fetched;
                 }
-                else
-                {
-                    evpMacHmac = Volatile.Read(ref s_evpMacHmac);
-                }
-                Volatile.Write(ref s_evpMacHmacFetched, 1);
             }
-            else
-            {
-                evpMacHmac = Volatile.Read(ref s_evpMacHmac);
-            }
+            nint evpMacHmac = Volatile.Read(ref s_evpMacHmac);
             ERR_clear_error();
             // A null key would make HMAC_Init_ex re-use the "existing" one.
             byte none = 0;
@@ -400,6 +398,11 @@ namespace CsharpcCoreLib
                 IntPtr evpMac = EVP_MAC_CTX_new((IntPtr)evpMacHmac);
                 if (evpMac == IntPtr.Zero) return IntPtr.Zero;
                 byte* algorithm = EVP_MD_get0_name(md);
+                if (algorithm == null)
+                {
+                    EVP_MAC_CTX_free(evpMac);
+                    return IntPtr.Zero;
+                }
                 OsslParam* parameters = stackalloc OsslParam[3];
                 fixed (byte* keyName = "key\0"u8) fixed (byte* digestName = "digest\0"u8)
                 {
@@ -620,6 +623,9 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpMacFetch", Trigger + "CryptoNative_EvpMacFetch")]
         public static IntPtr EvpMacFetch(byte* algorithm, int* haveFeature)
         {
+            if (haveFeature == null) return IntPtr.Zero;
+            *haveFeature = 0;
+            if (algorithm == null) return IntPtr.Zero;
             ERR_clear_error();
             IntPtr mac = EVP_MAC_fetch(IntPtr.Zero, algorithm, null);
             if (mac != IntPtr.Zero)
@@ -703,6 +709,8 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpMacCurrent", Trigger + "CryptoNative_EvpMacCurrent")]
         public static int EvpMacCurrent(IntPtr ctx, byte* mac, int macLength)
         {
+            if (ctx == IntPtr.Zero || (mac == null && macLength > 0) || macLength < 0) return -1;
+            ERR_clear_error();
             IntPtr dup = EVP_MAC_CTX_dup(ctx);
             if (dup == IntPtr.Zero) return 0;
             int ret = EvpMacFinal(dup, mac, macLength);
@@ -756,6 +764,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpCipherCreate2", Trigger + "CryptoNative_EvpCipherCreate2")]
         public static IntPtr EvpCipherCreate2(IntPtr type, byte* key, int keyLength, byte* iv, int enc)
         {
+            if (type == IntPtr.Zero || keyLength < 0) return IntPtr.Zero;
             ERR_clear_error();
             IntPtr ctx = EVP_CIPHER_CTX_new();
             if (ctx == IntPtr.Zero)
@@ -768,7 +777,7 @@ namespace CsharpcCoreLib
             EVP_CIPHER_CTX_set_flags(ctx, 1);
             // A partial initialization first, so that the key length can be set.
             if (EVP_CipherInit_ex(ctx, type, IntPtr.Zero, null, null, 0) == 0) { EVP_CIPHER_CTX_free(ctx); return IntPtr.Zero; }
-            if (keyLength > 0 && EVP_CIPHER_CTX_set_key_length(ctx, keyLength / 8) == 0) { EVP_CIPHER_CTX_free(ctx); return IntPtr.Zero; }
+            if (keyLength > 0 && (keyLength % 8 != 0 || EVP_CIPHER_CTX_set_key_length(ctx, keyLength / 8) == 0)) { EVP_CIPHER_CTX_free(ctx); return IntPtr.Zero; }
             int nid = EVP_CIPHER_get_nid(type);
             if ((nid == NID_rc2_ecb || nid == NID_rc2_cbc) && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_SET_RC2_KEY_BITS, keyLength, null) <= 0)
             {
@@ -782,6 +791,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpCipherCreatePartial", Trigger + "CryptoNative_EvpCipherCreatePartial")]
         public static IntPtr EvpCipherCreatePartial(IntPtr type)
         {
+            if (type == IntPtr.Zero) return IntPtr.Zero;
             ERR_clear_error();
             IntPtr ctx = EVP_CIPHER_CTX_new();
             if (ctx == IntPtr.Zero)
@@ -800,6 +810,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpCipherSetKeyAndIV", Trigger + "CryptoNative_EvpCipherSetKeyAndIV")]
         public static int EvpCipherSetKeyAndIV(IntPtr ctx, byte* key, byte* iv, int enc)
         {
+            if (ctx == IntPtr.Zero) return 0;
             ERR_clear_error();
             return EVP_CipherInit_ex(ctx, IntPtr.Zero, IntPtr.Zero, key, iv, enc);
         }
@@ -807,6 +818,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpCipherSetGcmNonceLength", Trigger + "CryptoNative_EvpCipherSetGcmNonceLength")]
         public static int EvpCipherSetGcmNonceLength(IntPtr ctx, int ivLength)
         {
+            if (ctx == IntPtr.Zero || ivLength < 0) return 0;
             ERR_clear_error();
             return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, ivLength, null);
         }
@@ -814,6 +826,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpCipherSetCcmNonceLength", Trigger + "CryptoNative_EvpCipherSetCcmNonceLength")]
         public static int EvpCipherSetCcmNonceLength(IntPtr ctx, int ivLength)
         {
+            if (ctx == IntPtr.Zero || ivLength < 0) return 0;
             ERR_clear_error();
             return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_CCM_SET_IVLEN, ivLength, null);
         }
@@ -835,7 +848,7 @@ namespace CsharpcCoreLib
         }
 
         [RuntimeExport("CryptoNative_EvpCipherCtxSetPadding", Trigger + "CryptoNative_EvpCipherCtxSetPadding")]
-        public static int EvpCipherCtxSetPadding(IntPtr x, int padding) => EVP_CIPHER_CTX_set_padding(x, padding);
+        public static int EvpCipherCtxSetPadding(IntPtr x, int padding) => x == IntPtr.Zero ? 0 : EVP_CIPHER_CTX_set_padding(x, padding);
 
         [RuntimeExport("CryptoNative_EvpCipherUpdate", Trigger + "CryptoNative_EvpCipherUpdate")]
         public static int EvpCipherUpdate(IntPtr ctx, byte* output, int* outl, byte* input, int inl)
@@ -853,25 +866,28 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpCipherFinalEx", Trigger + "CryptoNative_EvpCipherFinalEx")]
         public static int EvpCipherFinalEx(IntPtr ctx, byte* outm, int* outl)
         {
+            if (outl != null) *outl = 0;
+            if (ctx == IntPtr.Zero || outl == null) return 0;
             ERR_clear_error();
-            int outLength;
+            int outLength = 0;
             int ret = EVP_CipherFinal_ex(ctx, outm, &outLength);
             if (ret == 1) *outl = outLength;
             return ret;
         }
 
         [RuntimeExport("CryptoNative_EvpCipherGetGcmTag", Trigger + "CryptoNative_EvpCipherGetGcmTag")]
-        public static int EvpCipherGetGcmTag(IntPtr ctx, byte* tag, int tagLength) { ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, tagLength, tag); }
+        public static int EvpCipherGetGcmTag(IntPtr ctx, byte* tag, int tagLength) { if (ctx == IntPtr.Zero || tagLength < 0 || (tag == null && tagLength > 0)) return 0; ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, tagLength, tag); }
         [RuntimeExport("CryptoNative_EvpCipherSetGcmTag", Trigger + "CryptoNative_EvpCipherSetGcmTag")]
-        public static int EvpCipherSetGcmTag(IntPtr ctx, byte* tag, int tagLength) { ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, tagLength, tag); }
+        public static int EvpCipherSetGcmTag(IntPtr ctx, byte* tag, int tagLength) { if (ctx == IntPtr.Zero || tagLength < 0 || (tag == null && tagLength > 0)) return 0; ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, tagLength, tag); }
         [RuntimeExport("CryptoNative_EvpCipherGetCcmTag", Trigger + "CryptoNative_EvpCipherGetCcmTag")]
-        public static int EvpCipherGetCcmTag(IntPtr ctx, byte* tag, int tagLength) { ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, tagLength, tag); }
+        public static int EvpCipherGetCcmTag(IntPtr ctx, byte* tag, int tagLength) { if (ctx == IntPtr.Zero || tagLength < 0 || (tag == null && tagLength > 0)) return 0; ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, tagLength, tag); }
+        // AES-CCM encryption sets the desired tag length via EVP_CTRL_CCM_SET_TAG with tag == null.
         [RuntimeExport("CryptoNative_EvpCipherSetCcmTag", Trigger + "CryptoNative_EvpCipherSetCcmTag")]
-        public static int EvpCipherSetCcmTag(IntPtr ctx, byte* tag, int tagLength) { ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, tagLength, tag); }
+        public static int EvpCipherSetCcmTag(IntPtr ctx, byte* tag, int tagLength) { if (ctx == IntPtr.Zero || tagLength < 0) return 0; ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, tagLength, tag); }
         [RuntimeExport("CryptoNative_EvpCipherGetAeadTag", Trigger + "CryptoNative_EvpCipherGetAeadTag")]
-        public static int EvpCipherGetAeadTag(IntPtr ctx, byte* tag, int tagLength) { ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, tagLength, tag); }
+        public static int EvpCipherGetAeadTag(IntPtr ctx, byte* tag, int tagLength) { if (ctx == IntPtr.Zero || tagLength < 0 || (tag == null && tagLength > 0)) return 0; ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, tagLength, tag); }
         [RuntimeExport("CryptoNative_EvpCipherSetAeadTag", Trigger + "CryptoNative_EvpCipherSetAeadTag")]
-        public static int EvpCipherSetAeadTag(IntPtr ctx, byte* tag, int tagLength) { ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, tagLength, tag); }
+        public static int EvpCipherSetAeadTag(IntPtr ctx, byte* tag, int tagLength) { if (ctx == IntPtr.Zero || tagLength < 0) return 0; ERR_clear_error(); return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, tagLength, tag); }
 
         [RuntimeExport("CryptoNative_EvpAes128Ecb", Trigger + "CryptoNative_EvpAes128Ecb")] public static IntPtr EvpAes128Ecb() => EVP_aes_128_ecb();
         [RuntimeExport("CryptoNative_EvpAes128Cbc", Trigger + "CryptoNative_EvpAes128Cbc")] public static IntPtr EvpAes128Cbc() => EVP_aes_128_cbc();
@@ -920,6 +936,9 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpKdfFetch", Trigger + "CryptoNative_EvpKdfFetch")]
         public static IntPtr EvpKdfFetch(byte* algorithm, int* haveFeature)
         {
+            if (haveFeature == null) return IntPtr.Zero;
+            *haveFeature = 0;
+            if (algorithm == null) return IntPtr.Zero;
             ERR_clear_error();
             IntPtr kdf = EVP_KDF_fetch(IntPtr.Zero, algorithm, null);
             if (kdf != IntPtr.Zero)

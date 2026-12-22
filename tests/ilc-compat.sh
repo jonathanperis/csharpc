@@ -897,6 +897,87 @@ if [[ $HOST_OS != windows ]]; then
     "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --order:"$WORK/ord/order.txt" --nativelib:static -o:"$WORK/bad-ord.a"
 fi
 
+# --export-dynamic-symbol: NativeAOT runtime symbols (with COFF ,DATA suffix), CustomSym,DATA, HIDDEN promotion, and invalid suffixes.
+check_fail "diagnostic: --export-dynamic-symbol invalid suffix" "disallowed character U+002C" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --export-dynamic-symbol:Bad,OTHER -o:"$WORK/bad-eds.o"
+check_fail "diagnostic: --export-dynamic-symbol empty before ,DATA" "cannot be empty" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --export-dynamic-symbol:,DATA -o:"$WORK/bad-eds.o"
+check_fail "diagnostic: --export-dynamic-symbol embedded comma before ,DATA" "disallowed character U+002C" \
+  "$DOTNET" "$CSHARPC_DLL" --ilc "$APP_OBJ_DLL" --export-dynamic-symbol:A,B,DATA -o:"$WORK/bad-eds.o"
+mkdir -p "$WORK/eds"
+cat > "$WORK/eds/EdsApp.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>
+XML
+cat > "$WORK/eds/Program.cs" <<'CS'
+using System.Runtime.InteropServices;
+
+Console.WriteLine("ok");
+
+static class EdsExports
+{
+    [UnmanagedCallersOnly(EntryPoint = "hidden_promoted_sym")]
+    public static int HiddenPromoted(int x) => x + 1;
+}
+CS
+if "$DOTNET" build "$WORK/eds/EdsApp.csproj" -c Release -v quiet -nologo > "$WORK/eds-skip.log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/eds/obj/Release/net11.0/EdsApp.dll" \
+        --export-dynamic-symbol:DotNetRuntimeContractDescriptor,DATA \
+        --export-dynamic-symbol:DotNetRuntimeDebugHeader,DATA \
+        -o:"$WORK/eds-skip$OBJ_EXT" > "$WORK/eds-skip.log" 2>&1 \
+   && [[ ! -s "$WORK/eds-skip.log" ]]; then
+  echo "PASS ilc --export-dynamic-symbol skips NativeAOT runtime ,DATA symbols silently"
+  pass=$((pass + 1))
+else
+  echo "FAIL ilc --export-dynamic-symbol skips NativeAOT runtime ,DATA symbols silently"
+  sed 's/^/     /' "$WORK/eds-skip.log" | head -20
+  fail=$((fail + 1))
+fi
+printf 'int CustomSym = 42;\n' > "$WORK/eds/custom.c"
+AR_BIN="$(command -v llvm-ar || command -v ar || true)"
+if [[ -n "${CLANG_BIN:-}" && -n "$AR_BIN" && -f "$WORK/eds/obj/Release/net11.0/EdsApp.dll" ]]; then
+  if "$CLANG_BIN" -c "$WORK/eds/custom.c" -o "$WORK/eds/custom.o" > "$WORK/eds.log" 2>&1 \
+     && "$AR_BIN" rcs "$WORK/eds/libcustom.a" "$WORK/eds/custom.o" >> "$WORK/eds.log" 2>&1 \
+     && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/eds/obj/Release/net11.0/EdsApp.dll" \
+          --native-library:"$WORK/eds/libcustom.a" \
+          --generateunmanagedentrypoints:EdsApp,HIDDEN \
+          --export-dynamic-symbol:CustomSym,DATA \
+          --export-dynamic-symbol:hidden_promoted_sym \
+          --exportsfile:"$WORK/eds/custom.exports" \
+          -o:"$WORK/eds/EdsApp$EXE_SUFFIX" --emit:exe -O > "$WORK/eds.log" 2>&1 \
+     && [[ ! -s "$WORK/eds.log" ]]; then
+    eds_ok=0
+    case "$HOST_OS" in
+      windows) grep -qFx '   CustomSym DATA' "$WORK/eds/custom.exports" \
+                 && grep -qFx '   hidden_promoted_sym' "$WORK/eds/custom.exports" && eds_ok=1 ;;
+      macos)   grep -qFx '_CustomSym' "$WORK/eds/custom.exports" \
+                 && grep -qFx '_hidden_promoted_sym' "$WORK/eds/custom.exports" && eds_ok=1 ;;
+      *)       grep -qE '^[[:space:]]+CustomSym;$' "$WORK/eds/custom.exports" \
+                 && grep -qE '^[[:space:]]+hidden_promoted_sym;$' "$WORK/eds/custom.exports" \
+                 && nm -D "$WORK/eds/EdsApp$EXE_SUFFIX" | grep -qE ' D CustomSym(@@V1\.0)?$' \
+                 && nm -D "$WORK/eds/EdsApp$EXE_SUFFIX" | grep -qE ' T hidden_promoted_sym(@@V1\.0)?$' && eds_ok=1 ;;
+    esac
+    if [[ $eds_ok == 1 ]]; then
+      echo "PASS ilc --export-dynamic-symbol:CustomSym,DATA and HIDDEN promotion export symbols"
+      pass=$((pass + 1))
+    else
+      echo "FAIL ilc --export-dynamic-symbol:CustomSym,DATA and HIDDEN promotion mismatch"
+      sed 's/^/     /' "$WORK/eds/custom.exports" | head -20
+      fail=$((fail + 1))
+    fi
+  else
+    echo "FAIL ilc --export-dynamic-symbol:CustomSym,DATA and HIDDEN promotion build"
+    sed 's/^/     /' "$WORK/eds.log" | head -20
+    fail=$((fail + 1))
+  fi
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

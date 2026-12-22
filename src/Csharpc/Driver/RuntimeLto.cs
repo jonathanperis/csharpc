@@ -94,11 +94,12 @@ public static class RuntimeLto
     /// libm gap fillers (win32.c), which the backend may still call as libcalls after optimization.</summary>
     private static void Internalize(LlvmModule module, IReadOnlyCollection<string> exports)
     {
+        var exportSet = exports.Count == 0 ? null : new HashSet<string>(exports, StringComparer.Ordinal);
         for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
-            if (ShouldInternalize(fn) && NameOf(fn) is var name && name is not ("main" or "roundeven" or "roundevenf") && !exports.Contains(name))
+            if (ShouldInternalize(fn) && NameOf(fn) is var name && name is not ("main" or "roundeven" or "roundevenf") && (exportSet is null || !exportSet.Contains(name)))
                 LLVMSetLinkage(fn, LLVMLinkage.Internal);
         for (var global = LLVMGetFirstGlobal(module.Ref); !global.IsNull; global = LLVMGetNextGlobal(global))
-            if (ShouldInternalize(global) && !NameOf(global).StartsWith("llvm.", StringComparison.Ordinal))
+            if (ShouldInternalize(global) && NameOf(global) is var name && !name.StartsWith("llvm.", StringComparison.Ordinal) && (exportSet is null || !exportSet.Contains(name)))
                 LLVMSetLinkage(global, LLVMLinkage.Internal);
     }
 

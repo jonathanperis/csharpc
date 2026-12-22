@@ -70,6 +70,7 @@ namespace CsharpcCoreLib
         public static int GetPkcs7DerSize(IntPtr p7)
         {
             ERR_clear_error();
+            if (p7 == IntPtr.Zero) return -1;
             return i2d_PKCS7(p7, null);
         }
 
@@ -77,6 +78,7 @@ namespace CsharpcCoreLib
         public static int EncodePkcs7(IntPtr p7, byte* buf)
         {
             ERR_clear_error();
+            if (p7 == IntPtr.Zero || buf == null) return -1;
             return i2d_PKCS7(p7, &buf);
         }
 
@@ -90,6 +92,7 @@ namespace CsharpcCoreLib
         public static int GetOcspRequestDerSize(IntPtr req)
         {
             ERR_clear_error();
+            if (req == IntPtr.Zero) return -1;
             return i2d_OCSP_REQUEST(req, null);
         }
 
@@ -97,6 +100,7 @@ namespace CsharpcCoreLib
         public static int EncodeOcspRequest(IntPtr req, byte* buf)
         {
             ERR_clear_error();
+            if (req == IntPtr.Zero || buf == null) return -1;
             return i2d_OCSP_REQUEST(req, &buf);
         }
 

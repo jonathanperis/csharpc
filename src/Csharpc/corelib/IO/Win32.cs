@@ -64,6 +64,7 @@ namespace CsharpcCoreLib
         [DllImport("kernel32")] private static extern int FileTimeToSystemTime(long* time, ushort* system);
         [DllImport("kernel32")] private static extern int SystemTimeToFileTime(ushort* system, long* time);
         [DllImport("kernel32")] private static extern uint GetDynamicTimeZoneInformation(byte* info);
+        [DllImport("kernel32")] private static extern int GetTimeZoneInformationForYear(ushort year, byte* dynamicInfo, byte* info);
         [DllImport("kernel32")] private static extern int SystemTimeToTzSpecificLocalTimeEx(byte* info, ushort* utc, ushort* local);
 
         private const uint GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000;
@@ -143,14 +144,19 @@ namespace CsharpcCoreLib
         public static byte* getcwd(byte* buffer, nuint size)
         {
             uint needed = GetCurrentDirectoryW(0, null);
-            if (needed == 0) { Fail(); return null; }
-            char* chars = stackalloc char[(int)needed];
-            uint length = GetCurrentDirectoryW(needed, chars);
-            if (length == 0 || length >= needed) { Fail(); return null; }
-            string cwd = new string(chars, 0, (int)length);
-            if ((nuint)Utf8.GetByteCount(cwd) + 1 > size) { _set_errno(ERANGE); return null; }
-            buffer[Utf8.Encode(cwd, buffer)] = 0;
-            return buffer;
+            if (needed == 0 || needed > int.MaxValue) { Fail(); return null; }
+            char* stackChars = stackalloc char[260];
+            char[] heapChars = needed > 260 ? new char[(int)needed] : null;
+            fixed (char* pinned = heapChars)
+            {
+                char* chars = needed > 260 ? pinned : stackChars;
+                uint length = GetCurrentDirectoryW(needed, chars);
+                if (length == 0 || length >= needed) { Fail(); return null; }
+                string cwd = new string(chars, 0, (int)length);
+                if ((nuint)Utf8.GetByteCount(cwd) + 1 > size) { _set_errno(ERANGE); return null; }
+                buffer[Utf8.Encode(cwd, buffer)] = 0;
+                return buffer;
+            }
         }
 
         // ---- stat ------------------------------------------------------------------------------
@@ -215,10 +221,12 @@ namespace CsharpcCoreLib
         /// </summary>
         public static int SetWriteTime(byte* path, long seconds, long nanoseconds)
         {
+            long fileTime;
+            try { fileTime = checked(seconds * 10000000L + nanoseconds / 100 + FileTimeUnixEpoch); }
+            catch (OverflowException) { _set_errno(ERANGE); return -1; }
             const uint FILE_SHARE_ALL = 7, FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
             nint handle = CreateFileW(Str(path), GENERIC_WRITE, FILE_SHARE_ALL, null, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
             if (handle == InvalidHandle) return Fail();
-            long fileTime = seconds * 10000000 + nanoseconds / 100 + FileTimeUnixEpoch;
             int ok = SetFileTime(handle, null, null, &fileTime);
             int error = Marshal.GetLastPInvokeError();
             CloseHandle(handle);
@@ -313,18 +321,22 @@ namespace CsharpcCoreLib
         /// </summary>
         public static byte* localtime_r(long* time, byte* tm)
         {
-            long fileTime = *time * 10000000 + FileTimeUnixEpoch;
+            long fileTime;
+            try { fileTime = checked(*time * 10000000L + FileTimeUnixEpoch); }
+            catch (OverflowException) { return null; }
             ushort* utc = stackalloc ushort[8];
             ushort* local = stackalloc ushort[8];
             byte* zone = stackalloc byte[432];  // DYNAMIC_TIME_ZONE_INFORMATION
+            byte* tzi = stackalloc byte[172];   // TIME_ZONE_INFORMATION
             if (fileTime < 0 || FileTimeToSystemTime(&fileTime, utc) == 0) return null;
             if (GetDynamicTimeZoneInformation(zone) == 0xFFFFFFFF) return null;
+            if (GetTimeZoneInformationForYear(utc[0], zone, tzi) == 0) return null;
             if (SystemTimeToTzSpecificLocalTimeEx(zone, utc, local) == 0) return null;
             long localTime;
             if (SystemTimeToFileTime(local, &localTime) == 0) return null;
             long offset = (localTime - fileTime) / 10000000;
-            int bias = *(int*)zone, standardBias = *(int*)(zone + 84);  // Bias, StandardBias (minutes)
-            *(int*)(tm + 32) = offset != -(long)(bias + standardBias) * 60 ? 1 : 0;
+            long stdOffset = -((long)*(int*)tzi + *(int*)(tzi + 84)) * 60;  // Bias + StandardBias (minutes) for utc's year
+            *(int*)(tm + 32) = offset != stdOffset ? 1 : 0;
             *(long*)(tm + 40) = offset;
             return tm;
         }

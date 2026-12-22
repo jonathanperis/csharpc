@@ -24,10 +24,24 @@ namespace CsharpcCoreLib
         public abstract void Append(ReadOnlySpan<byte> data);
         public abstract byte[] Finish(); // the digest; leaves the engine reset
 
+        public static void Validate(HashAlgorithmName name)
+        {
+            if (name.Name == null) throw new ArgumentNullException("hashAlgorithm");
+            if (name.Name.Length == 0) throw new ArgumentException("The value cannot be an empty string.", "hashAlgorithm");
+            switch (name.Name)
+            {
+                case "SHA1": case "SHA256": case "SHA384": case "SHA512":
+                case "MD5": case "SHA3-256": case "SHA3-384": case "SHA3-512":
+                    return;
+                default:
+                    throw new CryptographicException("'" + name.Name + "' is not a known hash algorithm.");
+            }
+        }
+
         public static HashEngine For(HashAlgorithmName name)
         {
-            if (name.Name == null || name.Name.Length == 0)
-                throw new ArgumentException(name.Name == null ? "The hash algorithm name cannot be null or empty." : "The value cannot be an empty string.", "hashAlgorithm");
+            if (name.Name == null) throw new ArgumentNullException("hashAlgorithm");
+            if (name.Name.Length == 0) throw new ArgumentException("The value cannot be an empty string.", "hashAlgorithm");
             if (name.Name == "SHA1") return new Sha1Engine();
             if (name.Name == "SHA256") return new Sha256Engine();
             if (name.Name == "SHA384") return new Sha512Engine(is384: true);
@@ -51,7 +65,7 @@ namespace CsharpcCoreLib
         protected abstract void InitState();
         protected abstract byte[] StateBytes();
 
-        public override void Reset() { _filled = 0; _length = 0; Array.Clear(_block, 0, 64); InitState(); }
+        public override void Reset() { _filled = 0; _length = 0; CryptographicOperations.ZeroMemory(_block); InitState(); }
 
         public override void Append(ReadOnlySpan<byte> data)
         {
@@ -111,6 +125,12 @@ namespace CsharpcCoreLib
         public Sha1Engine() { InitState(); }
         public override int HashSizeInBytes => 20;
 
+        public override void Reset()
+        {
+            Array.Clear(_w, 0, _w.Length);
+            base.Reset();
+        }
+
         protected override void InitState()
         {
             _h[0] = 0x67452301; _h[1] = 0xEFCDAB89; _h[2] = 0x98BADCFE; _h[3] = 0x10325476; _h[4] = 0xC3D2E1F0;
@@ -158,6 +178,12 @@ namespace CsharpcCoreLib
 
         public Sha256Engine() { InitState(); }
         public override int HashSizeInBytes => 32;
+
+        public override void Reset()
+        {
+            Array.Clear(_w, 0, _w.Length);
+            base.Reset();
+        }
 
         protected override void InitState()
         {
@@ -229,7 +255,7 @@ namespace CsharpcCoreLib
 
         public override void Reset()
         {
-            _filled = 0; _length = 0; Array.Clear(_block, 0, 64);
+            _filled = 0; _length = 0; CryptographicOperations.ZeroMemory(_block);
             _h[0] = 0x67452301; _h[1] = 0xefcdab89; _h[2] = 0x98badcfe; _h[3] = 0x10325476;
         }
 
@@ -323,7 +349,7 @@ namespace CsharpcCoreLib
 
         public override void Reset()
         {
-            _filled = 0; _length = 0; Array.Clear(_block, 0, 128);
+            _filled = 0; _length = 0; CryptographicOperations.ZeroMemory(_block); Array.Clear(_w, 0, _w.Length);
             if (_is384)
             {
                 _h[0] = 0xcbbb9d5dc1059ed8; _h[1] = 0x629a292a367cd507; _h[2] = 0x9159015a3070dd17; _h[3] = 0x152fecd8f70e5939;
@@ -445,10 +471,18 @@ namespace CsharpcCoreLib
         public byte[] ComputeHash(Stream inputStream)
         {
             if (_disposed) throw new ObjectDisposedException(null);
+            if (inputStream == null) throw new ArgumentNullException("inputStream");
             byte[] buffer = new byte[4096];
-            int read;
-            while ((read = inputStream.Read(buffer, 0, buffer.Length)) > 0) HashCore(buffer, 0, read);
-            return CaptureHashCodeAndReinitialize();
+            try
+            {
+                int read;
+                while ((read = inputStream.Read(buffer, 0, buffer.Length)) > 0) HashCore(buffer, 0, read);
+                return CaptureHashCodeAndReinitialize();
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(buffer);
+            }
         }
 
         private byte[] CaptureHashCodeAndReinitialize()
@@ -462,6 +496,12 @@ namespace CsharpcCoreLib
         public int TransformBlock(byte[] inputBuffer, int inputOffset, int inputCount, byte[] outputBuffer, int outputOffset)
         {
             if (inputBuffer == null) throw new ArgumentNullException("inputBuffer");
+            if (inputOffset < 0) throw new ArgumentOutOfRangeException("inputOffset", "Non-negative number required.");
+            if (inputCount < 0 || inputCount > inputBuffer.Length) throw new ArgumentException("Value was invalid.");
+            if (inputBuffer.Length - inputCount < inputOffset) throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
+            if (outputBuffer != null && (outputOffset < 0 || outputOffset > outputBuffer.Length - inputCount))
+                throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
+            if (_disposed) throw new ObjectDisposedException(null);
             State = 1;
             HashCore(inputBuffer, inputOffset, inputCount);
             if (outputBuffer != null && (inputBuffer != outputBuffer || inputOffset != outputOffset))
@@ -472,6 +512,10 @@ namespace CsharpcCoreLib
         public byte[] TransformFinalBlock(byte[] inputBuffer, int inputOffset, int inputCount)
         {
             if (inputBuffer == null) throw new ArgumentNullException("inputBuffer");
+            if (inputOffset < 0) throw new ArgumentOutOfRangeException("inputOffset", "Non-negative number required.");
+            if (inputCount < 0 || inputCount > inputBuffer.Length) throw new ArgumentException("Value was invalid.");
+            if (inputBuffer.Length - inputCount < inputOffset) throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
+            if (_disposed) throw new ObjectDisposedException(null);
             HashCore(inputBuffer, inputOffset, inputCount);
             HashValue = CaptureHashCodeAndReinitialize();
             byte[] outputBytes = new byte[inputCount];
@@ -480,9 +524,20 @@ namespace CsharpcCoreLib
             return outputBytes;
         }
 
-        public void Dispose() { Dispose(true); }
+        public void Dispose() { Dispose(true); GC.SuppressFinalize(this); }
         public void Clear() => Dispose();
-        protected virtual void Dispose(bool disposing) { if (disposing) _disposed = true; }
+        protected virtual void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (HashValue != null)
+                {
+                    CryptographicOperations.ZeroMemory(HashValue);
+                    HashValue = null;
+                }
+                _disposed = true;
+            }
+        }
 
         public abstract void Initialize();
         protected abstract void HashCore(byte[] array, int ibStart, int cbSize);
@@ -690,6 +745,11 @@ namespace CsharpcCoreLib
         public override void Initialize() => _engine.Reset();
         protected override void HashCore(byte[] array, int ibStart, int cbSize) => _engine.Append(new ReadOnlySpan<byte>(array, ibStart, cbSize));
         protected override byte[] HashFinal() => _engine.Finish();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _engine.Reset();
+            base.Dispose(disposing);
+        }
     }
 
     internal sealed class Sha384Algorithm : SHA384
@@ -698,6 +758,11 @@ namespace CsharpcCoreLib
         public override void Initialize() => _engine.Reset();
         protected override void HashCore(byte[] array, int ibStart, int cbSize) => _engine.Append(new ReadOnlySpan<byte>(array, ibStart, cbSize));
         protected override byte[] HashFinal() => _engine.Finish();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _engine.Reset();
+            base.Dispose(disposing);
+        }
     }
 
     internal sealed class Sha512Algorithm : SHA512
@@ -706,6 +771,11 @@ namespace CsharpcCoreLib
         public override void Initialize() => _engine.Reset();
         protected override void HashCore(byte[] array, int ibStart, int cbSize) => _engine.Append(new ReadOnlySpan<byte>(array, ibStart, cbSize));
         protected override byte[] HashFinal() => _engine.Finish();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _engine.Reset();
+            base.Dispose(disposing);
+        }
     }
 
     internal sealed class Sha1Algorithm : SHA1
@@ -714,6 +784,11 @@ namespace CsharpcCoreLib
         public override void Initialize() => _engine.Reset();
         protected override void HashCore(byte[] array, int ibStart, int cbSize) => _engine.Append(new ReadOnlySpan<byte>(array, ibStart, cbSize));
         protected override byte[] HashFinal() => _engine.Finish();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _engine.Reset();
+            base.Dispose(disposing);
+        }
     }
 
     internal sealed class Sha256Algorithm : SHA256
@@ -722,6 +797,11 @@ namespace CsharpcCoreLib
         public override void Initialize() => _engine.Reset();
         protected override void HashCore(byte[] array, int ibStart, int cbSize) => _engine.Append(new ReadOnlySpan<byte>(array, ibStart, cbSize));
         protected override byte[] HashFinal() => _engine.Finish();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _engine.Reset();
+            base.Dispose(disposing);
+        }
     }
 
     [Shadows("System.Security.Cryptography.IncrementalHash")]

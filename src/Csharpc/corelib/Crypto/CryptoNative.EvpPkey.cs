@@ -279,7 +279,9 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_GetPkcs8PrivateKeySize", Trigger + "CryptoNative_GetPkcs8PrivateKeySize")]
         public static int GetPkcs8PrivateKeySize(IntPtr pkey, int* p8size)
         {
+            if (p8size == null) return -1;
             *p8size = 0;
+            if (pkey == IntPtr.Zero) return -1;
             ERR_clear_error();
             IntPtr p8 = EVP_PKEY2PKCS8(pkey);
             if (p8 == IntPtr.Zero)
@@ -306,6 +308,7 @@ namespace CsharpcCoreLib
         public static int EncodePkcs8PrivateKey(IntPtr pkey, byte* buf)
         {
             ERR_clear_error();
+            if (pkey == IntPtr.Zero || buf == null) return -1;
             IntPtr p8 = EVP_PKEY2PKCS8(pkey);
             if (p8 == IntPtr.Zero) return -1;
             int ret = i2d_PKCS8_PRIV_KEY_INFO(p8, &buf);
@@ -317,6 +320,7 @@ namespace CsharpcCoreLib
         public static int GetSubjectPublicKeyInfoSize(IntPtr pkey)
         {
             ERR_clear_error();
+            if (pkey == IntPtr.Zero) return -1;
             return i2d_PUBKEY(pkey, null);
         }
 
@@ -324,6 +328,7 @@ namespace CsharpcCoreLib
         public static int EncodeSubjectPublicKeyInfo(IntPtr pkey, byte* buf)
         {
             ERR_clear_error();
+            if (pkey == IntPtr.Zero || buf == null) return -1;
             return i2d_PUBKEY(pkey, &buf);
         }
 
@@ -341,13 +346,14 @@ namespace CsharpcCoreLib
         public static IntPtr LoadKeyFromProvider(byte** providerNames, int providerNameCount, byte* keyUri, byte* propertyQuery, IntPtr* extraHandle, int* haveProvider)
         {
             ERR_clear_error();
+            if (haveProvider == null) return IntPtr.Zero;
             *haveProvider = 1;
+            if (extraHandle == null || keyUri == null || providerNameCount < 0 || (providerNameCount > 0 && providerNames == null)) return IntPtr.Zero;
             IntPtr libCtx = *extraHandle;
             bool createdLibCtx = false;
             IntPtr ret = IntPtr.Zero, store = IntPtr.Zero, firstPubKey = IntPtr.Zero;
             IntPtr* loadedProviders = null;
             int loadedProviderCount = 0;
-            if (providerNameCount < 0) return IntPtr.Zero;
             if (libCtx == IntPtr.Zero)
             {
                 libCtx = OSSL_LIB_CTX_new();
@@ -363,6 +369,7 @@ namespace CsharpcCoreLib
                 }
                 for (int i = 0; i < providerNameCount; i++)
                 {
+                    if (providerNames[i] == null) goto end;
                     IntPtr loaded = OSSL_PROVIDER_load(libCtx, providerNames[i]);
                     if (loaded == IntPtr.Zero) goto end;
                     loadedProviders[loadedProviderCount++] = loaded;
@@ -417,7 +424,7 @@ namespace CsharpcCoreLib
         public static IntPtr EvpPKeyFromData(byte* algorithmName, byte* key, int keyLength, int privateKey)
         {
             ERR_clear_error();
-            if (keyLength < 0) return IntPtr.Zero;
+            if (algorithmName == null || keyLength < 0 || (key == null && keyLength > 0)) return IntPtr.Zero;
             IntPtr pkey = IntPtr.Zero;
             IntPtr ctx = EVP_PKEY_CTX_new_from_name(IntPtr.Zero, algorithmName, null);
             if (ctx == IntPtr.Zero) return IntPtr.Zero;
@@ -449,9 +456,12 @@ namespace CsharpcCoreLib
         internal static int EvpPKeyGetKeyOctetStringParam(IntPtr pKey, byte* name, byte* destination, int destinationLength)
         {
             ERR_clear_error();
-            if (destinationLength < 0) return 0;
+            if (pKey == IntPtr.Zero || name == null || destinationLength < 0 || (destination == null && destinationLength > 0)) return 0;
             nuint outLength = 0;
             if (EVP_PKEY_get_octet_string_param(pKey, name, null, 0, &outLength) != 1) return -1;
+            // Avoid OpenSSL size-query mode when an empty span pins to NULL.
+            byte dummy = 0;
+            if (destination == null) destination = &dummy;
             // OpenSSL refuses to write more than destinationLength.
             if (EVP_PKEY_get_octet_string_param(pKey, name, destination, (nuint)destinationLength, &outLength) != 1) return 0;
             return outLength != (nuint)destinationLength ? -2 : 1;

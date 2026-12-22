@@ -103,7 +103,7 @@ namespace CsharpcCoreLib
         [DllImport(LibSsl)] private static extern IntPtr SSL_get_SSL_CTX(IntPtr ssl);
         [DllImport(LibCrypto)] private static extern void X509_STORE_CTX_set_error(IntPtr ctx, int s);
 
-        private const int SSL_ERROR_NONE = 0;
+        private const int SSL_ERROR_NONE = 0, SSL_ERROR_SSL = 1;
         private const ulong SSL_OP_NO_SSLv2 = 0, SSL_OP_ALLOW_CLIENT_RENEGOTIATION = 1UL << 8, SSL_OP_NO_TICKET = 1UL << 14,
             SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION = 1UL << 16, SSL_OP_NO_COMPRESSION = 1UL << 17, SSL_OP_CIPHER_SERVER_PREFERENCE = 1UL << 22,
             SSL_OP_NO_SSLv3 = 1UL << 25, SSL_OP_NO_TLSv1 = 1UL << 26, SSL_OP_NO_TLSv1_2 = 1UL << 27, SSL_OP_NO_TLSv1_1 = 1UL << 28,
@@ -347,13 +347,20 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_SslRenegotiate", Trigger + "CryptoNative_SslRenegotiate")]
         public static int SslRenegotiate(IntPtr ssl, int* error)
         {
+            if (error == null) return 0;
+            if (ssl == IntPtr.Zero) { *error = SSL_ERROR_SSL; return 0; }
             ERR_clear_error();
             // TLS 1.3: post-handshake authentication, which needs SSL_VERIFY_PEER.
             if (SSL_version(ssl) == TLS1_3_VERSION)
             {
                 SslSetVerifyPeer(ssl, 0);
                 int ret13 = SSL_verify_client_post_handshake(ssl);
-                if (ret13 != 1) *error = SslGetError(ssl, ret13);
+                if (ret13 != 1)
+                {
+                    int savedErrno = Errno;
+                    *error = SslGetError(ssl, ret13);
+                    Marshal.SetLastSystemError(savedErrno);
+                }
                 return ret13;
             }
             // The context is gone afterwards: no ticket or session resumption.
@@ -362,7 +369,12 @@ namespace CsharpcCoreLib
             {
                 SslSetVerifyPeer(ssl, 0);
                 int ret = SSL_renegotiate(ssl);
-                if (ret != 1) *error = SslGetError(ssl, ret);
+                if (ret != 1)
+                {
+                    int savedErrno = Errno;
+                    *error = SslGetError(ssl, ret);
+                    Marshal.SetLastSystemError(savedErrno);
+                }
                 return ret;
             }
             *error = SSL_ERROR_NONE;
@@ -390,6 +402,7 @@ namespace CsharpcCoreLib
         public static int SslSetFd(IntPtr ssl, nint fd)
         {
             ERR_clear_error();
+            if (ssl == IntPtr.Zero || fd < 0 || fd > int.MaxValue) return 0;
             return SSL_set_fd(ssl, (int)fd);
         }
 
@@ -468,16 +481,49 @@ namespace CsharpcCoreLib
             if (leftoverOffset != null) *leftoverOffset = 0;
             if (leftoverLength != null) *leftoverLength = 0;
             if (consumed != null) *consumed = 0;
+            if (errorCode == null) return -1;
+            *errorCode = SSL_ERROR_NONE;
+            if (ssl == IntPtr.Zero || inputLen < 0 || outputCap < 0
+                || (inputLen > 0 && inputPtr == null) || (outputCap > 0 && outputPtr == null))
+            {
+                *errorCode = SSL_ERROR_SSL;
+                return -1;
+            }
             ERR_clear_error();
             IntPtr inputBio = SSL_get_rbio(ssl);
             if (inputBio != IntPtr.Zero) BioSetReadWindow(inputBio, inputPtr, inputLen);
-            int result = 0, leftover = 0;
+            int result = 0, leftover = 0, peekResult = 0;
             if (outputCap > 0) result = SSL_read(ssl, outputPtr, outputCap);
-            // With the destination empty or full, plaintext OpenSSL would buffer is read into the input buffer for the next call (not after
-            // a failed first read, whose state is reported as is).
-            if (result > 0 ? SSL_pending(ssl) > 0 : outputCap == 0) leftover = SSL_read(ssl, inputPtr, inputLen);
+            // With the destination empty or full, drain buffered plaintext only into already-consumed input bytes [0..readPos]
+            // so unread ciphertext at [readPos..inputLen] is never overwritten (and not after a failed first read).
+            if (result > 0 ? SSL_pending(ssl) > 0 : outputCap == 0)
+            {
+                if (inputBio == IntPtr.Zero)
+                {
+                    if (inputLen > 0) leftover = SSL_read(ssl, inputPtr, inputLen);
+                }
+                else if (SSL_pending(ssl) > 0)
+                {
+                    int readPos = BioGetReadPos(inputBio);
+                    if (readPos > 0) leftover = SSL_read(ssl, inputPtr, readPos);
+                }
+                else if (inputLen > 0)
+                {
+                    // Peek first so OpenSSL decrypts inside its own buffer and advances ReadPos before we copy into [0..readPos].
+                    byte peekByte = 0;
+                    peekResult = SSL_peek(ssl, &peekByte, 1);
+                    if (peekResult > 0)
+                    {
+                        int readPos = BioGetReadPos(inputBio);
+                        if (readPos > 0) leftover = SSL_read(ssl, inputPtr, readPos);
+                    }
+                }
+            }
             int outcome = result > 0 ? result : leftover;
-            *errorCode = outcome > 0 ? SSL_ERROR_NONE : SslGetError(ssl, outcome);
+            if (result == 0 && outputCap == 0 && leftover == 0 && (peekResult != 0 || SSL_pending(ssl) > 0))
+                *errorCode = peekResult < 0 ? SslGetError(ssl, peekResult) : SSL_ERROR_NONE;
+            else
+                *errorCode = outcome > 0 ? SSL_ERROR_NONE : SslGetError(ssl, outcome);
             if (leftover > 0) *leftoverLength = leftover;
             if (inputBio != IntPtr.Zero)
             {
@@ -502,15 +548,16 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_SslUpdateOcspStaple", Trigger + "CryptoNative_SslUpdateOcspStaple")]
         public static void SslUpdateOcspStaple(IntPtr ssl, IntPtr cert)
         {
-            if (ssl == IntPtr.Zero || cert == IntPtr.Zero) return;
+            if (ssl == IntPtr.Zero || cert == IntPtr.Zero || g_x509_ocsp_index < 0) return;
             byte* data = null;
             long len = SSL_ctrl(ssl, SSL_CTRL_GET_TLSEXT_STATUS_REQ_OCSP_RESP, 0, &data);
-            if (len > 0 && X509_get_ex_data(cert, g_x509_ocsp_index) == IntPtr.Zero)
+            if (len > 0 && data != null && X509_get_ex_data(cert, g_x509_ocsp_index) == IntPtr.Zero)
             {
                 // DER decoding is OpenSSL's, bounded by the length OpenSSL reports.
                 IntPtr ocspResp = d2i_OCSP_RESPONSE(IntPtr.Zero, &data, len);
                 if (ocspResp == IntPtr.Zero) ERR_clear_error();
-                else X509_set_ex_data(cert, g_x509_ocsp_index, ocspResp);
+                else if (X509_set_ex_data(cert, g_x509_ocsp_index, ocspResp) == 0)
+                    OCSP_RESPONSE_free(ocspResp);
             }
         }
 
@@ -613,10 +660,15 @@ namespace CsharpcCoreLib
         }
 
         [RuntimeExport("CryptoNative_SslSessionSetData", Trigger + "CryptoNative_SslSessionSetData")]
-        public static void SslSessionSetData(IntPtr session, IntPtr val) => SSL_SESSION_set_ex_data(session, g_ssl_sess_cert_index, val);
+        public static void SslSessionSetData(IntPtr session, IntPtr val)
+        {
+            if (session != IntPtr.Zero && g_ssl_sess_cert_index >= 0)
+                SSL_SESSION_set_ex_data(session, g_ssl_sess_cert_index, val);
+        }
 
         [RuntimeExport("CryptoNative_SslSessionGetData", Trigger + "CryptoNative_SslSessionGetData")]
-        public static IntPtr SslSessionGetData(IntPtr session) => SSL_SESSION_get_ex_data(session, g_ssl_sess_cert_index);
+        public static IntPtr SslSessionGetData(IntPtr session) =>
+            session != IntPtr.Zero && g_ssl_sess_cert_index >= 0 ? SSL_SESSION_get_ex_data(session, g_ssl_sess_cert_index) : IntPtr.Zero;
 
         [RuntimeExport("CryptoNative_SslCtxSetEncryptionPolicy", Trigger + "CryptoNative_SslCtxSetEncryptionPolicy")]
         public static int SslCtxSetEncryptionPolicy(IntPtr ctx, int policy)
@@ -862,13 +914,14 @@ namespace CsharpcCoreLib
                         *count = c;
                         if (c <= capacity)
                         {
+                            bool ok = true;
                             for (int i = 0; i < c; i++)
                             {
-                                byte sig, hash;
-                                SSL_get_sigalgs(server, i, null, null, null, &sig, &hash);
+                                byte sig = 0, hash = 0;
+                                if (SSL_get_sigalgs(server, i, null, null, null, &sig, &hash) <= 0) { ok = false; break; }
                                 buffer[i] = (ushort)(hash << 8 | sig);
                             }
-                            ret = 0;
+                            if (ok) ret = 0;
                         }
                     }
                 }

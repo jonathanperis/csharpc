@@ -27,43 +27,73 @@ public static class ResourcesFile
     {
         using var stream = new MemoryStream(bytes);
         using var reader = new BinaryReader(stream, Encoding.UTF8);
-        if (reader.ReadInt32() != Magic) throw new InvalidDataException("not a .resources file (bad magic number)");
-        var headerVersion = reader.ReadInt32();
-        var headerSize = reader.ReadInt32();
-        if (headerSize < 0 || headerVersion < 1) throw new InvalidDataException("unsupported .resources header");
-        stream.Seek(headerSize, SeekOrigin.Current); // the reader and resource set type names
-        var version = reader.ReadInt32();
-        if (version != 1 && version != 2) throw new InvalidDataException($"unsupported .resources version {version}");
-        var count = reader.ReadInt32();
-        var typeNames = new List<string>();
-        if (version == 2)
+        try
         {
-            var typeCount = reader.ReadInt32();
-            for (var i = 0; i < typeCount; i++) typeNames.Add(reader.ReadString());
+            EnsureAvailable(stream, 12, "header");
+            if (reader.ReadInt32() != Magic) throw new InvalidDataException("not a .resources file (bad magic number)");
+            var headerVersion = reader.ReadInt32();
+            var headerSize = reader.ReadInt32();
+            if (headerSize < 0 || headerVersion < 1) throw new InvalidDataException("unsupported .resources header");
+            EnsureAvailable(stream, headerSize, "header");
+            stream.Seek(headerSize, SeekOrigin.Current); // the reader and resource set type names
+            EnsureAvailable(stream, 8, "version and entry count");
+            var version = reader.ReadInt32();
+            if (version != 1 && version != 2) throw new InvalidDataException($"unsupported .resources version {version}");
+            var count = reader.ReadInt32();
+            if (count < 0 || count > (stream.Length - stream.Position) / 8)
+                throw new InvalidDataException($"invalid .resources entry count {count}");
+            var typeNames = new List<string>();
+            if (version == 2)
+            {
+                EnsureAvailable(stream, 4, "type count");
+                var typeCount = reader.ReadInt32();
+                if (typeCount < 0 || typeCount > stream.Length - stream.Position)
+                    throw new InvalidDataException($"invalid .resources type count {typeCount}");
+                for (var i = 0; i < typeCount; i++) typeNames.Add(reader.ReadString());
+            }
+            var alignment = (int)(stream.Position & 7);
+            if (alignment != 0)
+            {
+                var pad = 8 - alignment;
+                EnsureAvailable(stream, pad, "alignment padding");
+                stream.Seek(pad, SeekOrigin.Current);
+            }
+            EnsureAvailable(stream, 4L * count, "name hashes");
+            stream.Seek(4L * count, SeekOrigin.Current); // name hashes
+            EnsureAvailable(stream, 4L * count + 4, "name positions and data section offset");
+            var namePositions = new int[count];
+            for (var i = 0; i < count; i++) namePositions[i] = reader.ReadInt32();
+            var dataSection = reader.ReadInt32();
+            if (dataSection < 0 || dataSection > stream.Length)
+                throw new InvalidDataException($"invalid .resources data section offset {dataSection}");
+            var nameSection = stream.Position;
+            var entries = new List<Entry>(count);
+            for (var i = 0; i < count; i++)
+            {
+                var relNameOffset = namePositions[i];
+                if (relNameOffset < 0 || relNameOffset > stream.Length - nameSection)
+                    throw new InvalidDataException($"invalid .resources name offset {relNameOffset}");
+                stream.Seek(nameSection + relNameOffset, SeekOrigin.Begin);
+                var nameLength = Read7BitEncodedInt(reader);
+                var name = Encoding.Unicode.GetString(ReadBytesExact(reader, nameLength, "resource name"));
+                EnsureAvailable(stream, 4, "data offset");
+                var dataOffset = reader.ReadInt32();
+                if (dataOffset < 0 || dataOffset > stream.Length - dataSection)
+                    throw new InvalidDataException($"invalid .resources data offset {dataOffset}");
+                stream.Seek(dataSection + dataOffset, SeekOrigin.Begin);
+                var code = Read7BitEncodedInt(reader);
+                if (code == StringCode) { entries.Add(new Entry(name, reader.ReadString(), "System.String")); continue; }
+                var format = code >= StartOfUserTypes ? reader.ReadByte() : 0;
+                var value = ValueOf(code, format, reader);
+                var qualified = code >= StartOfUserTypes && code - StartOfUserTypes < typeNames.Count ? typeNames[code - StartOfUserTypes] : null;
+                entries.Add(new Entry(name, null, TypeNameOf(code, typeNames), value, format, qualified));
+            }
+            return entries;
         }
-        var alignment = (int)(stream.Position & 7);
-        if (alignment != 0) stream.Seek(8 - alignment, SeekOrigin.Current);
-        stream.Seek(4L * count, SeekOrigin.Current); // name hashes
-        var namePositions = new int[count];
-        for (var i = 0; i < count; i++) namePositions[i] = reader.ReadInt32();
-        var dataSection = reader.ReadInt32();
-        var nameSection = stream.Position;
-        var entries = new List<Entry>(count);
-        for (var i = 0; i < count; i++)
+        catch (EndOfStreamException e)
         {
-            stream.Seek(nameSection + namePositions[i], SeekOrigin.Begin);
-            var nameLength = Read7BitEncodedInt(reader);
-            var name = Encoding.Unicode.GetString(reader.ReadBytes(nameLength));
-            var dataOffset = reader.ReadInt32();
-            stream.Seek(dataSection + dataOffset, SeekOrigin.Begin);
-            var code = Read7BitEncodedInt(reader);
-            if (code == StringCode) { entries.Add(new Entry(name, reader.ReadString(), "System.String")); continue; }
-            var format = code >= StartOfUserTypes ? reader.ReadByte() : 0;
-            var value = ValueOf(code, format, reader);
-            var qualified = code >= StartOfUserTypes && code - StartOfUserTypes < typeNames.Count ? typeNames[code - StartOfUserTypes] : null;
-            entries.Add(new Entry(name, null, TypeNameOf(code, typeNames), value, format, qualified));
+            throw new InvalidDataException("truncated .resources file", e);
         }
-        return entries;
     }
 
     private static string TypeNameOf(int code, List<string> userTypes) => code switch
@@ -107,29 +137,37 @@ public static class ResourcesFile
             13 => reader.ReadDouble().ToString("R", invariant),
             14 => reader.ReadDecimal().ToString(invariant),
             15 or 16 => reader.ReadInt64().ToString(invariant), // DateTime / TimeSpan: their ticks
-            32 or 33 => Convert.ToBase64String(reader.ReadBytes(reader.ReadInt32())), // byte[] and Stream: the bytes
+            32 or 33 => Convert.ToBase64String(ReadBytesExact(reader, reader.ReadInt32(), "resource payload")), // byte[] and Stream: the bytes
             // a preserialized user type: format 3 is "the type converter's string" (the text from the .resx); formats 2 (the type
             // converter's byte array) and 4 (the bytes of the stream for its constructor) are a 7-bit length and the bytes, as
             // DeserializingResourceReader reads them (#300), kept as base64
             >= StartOfUserTypes => format switch
             {
                 3 => reader.ReadString(),
-                2 or 4 => Convert.ToBase64String(reader.ReadBytes(Read7BitEncodedInt(reader))),
+                2 or 4 => Convert.ToBase64String(ReadBytesExact(reader, Read7BitEncodedInt(reader), "preserialized payload")),
                 _ => null,
             },
             _ => null,
         };
     }
 
+    private static void EnsureAvailable(Stream stream, long needed, string label)
+    {
+        if (needed < 0 || needed > stream.Length - stream.Position)
+            throw new InvalidDataException($"truncated .resources file ({label})");
+    }
+
+    private static byte[] ReadBytesExact(BinaryReader reader, int length, string label)
+    {
+        EnsureAvailable(reader.BaseStream, length, label);
+        var buffer = new byte[length];
+        reader.BaseStream.ReadExactly(buffer);
+        return buffer;
+    }
+
     private static int Read7BitEncodedInt(BinaryReader reader)
     {
-        var result = 0;
-        for (var shift = 0; shift < 35; shift += 7)
-        {
-            var b = reader.ReadByte();
-            result |= (b & 0x7F) << shift;
-            if ((b & 0x80) == 0) return result;
-        }
-        throw new InvalidDataException("bad 7-bit encoded integer");
+        try { return reader.Read7BitEncodedInt(); }
+        catch (FormatException e) { throw new InvalidDataException("bad 7-bit encoded integer", e); }
     }
 }
