@@ -80,9 +80,20 @@ namespace CsharpcCoreLib
 
         protected virtual byte[] HashData(Stream data, HashAlgorithmName hashAlgorithm)
         {
-            var buffer = new MemoryStream();
-            data.CopyTo(buffer);
-            return RsaDigest.Hash(hashAlgorithm, new ReadOnlySpan<byte>(buffer.GetBuffer(), 0, (int)buffer.Length));
+            HashEngine engine = HashEngine.For(hashAlgorithm);
+            byte[] buffer = CryptoPool.Rent(4096);
+            try
+            {
+                int read;
+                while ((read = data.Read(buffer, 0, buffer.Length)) > 0)
+                    engine.Append(new ReadOnlySpan<byte>(buffer, 0, read));
+                return engine.Finish();
+            }
+            finally
+            {
+                engine.Reset();
+                CryptoPool.Return(buffer);
+            }
         }
 
         private static Exception DerivedClassMustOverride() => new NotImplementedException("Derived classes must provide an implementation.");
@@ -376,15 +387,19 @@ namespace CsharpcCoreLib
         };
     }
 
-    internal static unsafe class RsaDigest
+    internal static class RsaDigest
     {
         internal static byte[] Hash(HashAlgorithmName hashAlgorithm, ReadOnlySpan<byte> data)
         {
-            switch (hashAlgorithm.Name)
+            HashEngine engine = HashEngine.For(hashAlgorithm);
+            try
             {
-                case "SHA1": return SHA1.HashData(data);
-                case "SHA256": return SHA256.HashData(data);
-                default: throw new CryptographicException("'" + hashAlgorithm.Name + "' is not a known hash algorithm.");
+                engine.Append(data);
+                return engine.Finish();
+            }
+            finally
+            {
+                engine.Reset();
             }
         }
     }

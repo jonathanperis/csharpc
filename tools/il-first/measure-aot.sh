@@ -34,7 +34,8 @@ r = subprocess.run(sys.argv[1:], capture_output=True, text=True)
 wall = time.monotonic() - start
 u = resource.getrusage(resource.RUSAGE_CHILDREN)
 if r.returncode != 0: sys.stdout.write(r.stdout[-2000:]); sys.stderr.write(r.stderr[-2000:]); sys.exit(1)
-print(u.ru_utime + u.ru_stime, wall, u.ru_maxrss // 1024)
+rss_kib = u.ru_maxrss // 1024 if sys.platform == 'darwin' else u.ru_maxrss
+print(u.ru_utime + u.ru_stime, wall, rss_kib // 1024)
 """
 
 def measured(cmd, cwd):

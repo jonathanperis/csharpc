@@ -63,11 +63,7 @@ public sealed partial class ModuleCodeGen
     private bool IsMemberInfoHierarchy(ClassLayout layout)
     {
         for (var l = layout; l is not null; l = l.Base)
-            if (CoreLib.Unmap(l.Type) is INamedTypeSymbol
-                {
-                    Name: "MemberInfo",
-                    ContainingNamespace: { Name: "Reflection", ContainingNamespace.Name: "System" }
-                })
+            if (IsType(CoreLib.Unmap(l.Type), "System.Reflection", "MemberInfo", arity: 0))
                 return true;
         return false;
     }

@@ -347,7 +347,22 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef EmitLiftedUnary(IUnaryOperation op)
     {
-        var (has, payload, _) = NullableParts(EmitValue(op.Operand), op.Operand.Type!);
+        var operandType = TypeOf(op.Operand)!;
+        var resultType = TypeOf(op)!;
+        var (has, payload, underlying) = NullableParts(EmitValue(op.Operand), operandType);
+        if (op.IsChecked && op.OperatorKind == UnaryOperatorKind.Minus && !payload.Type.IsFloatingPoint)
+        {
+            var slot = NewTemp(T.Value(resultType), "lifted.neg");
+            _b.Store(LlvmContext.Null(T.Value(resultType)), slot);
+            var compute = NewBlock("lifted.neg.compute");
+            var done = NewBlock("lifted.neg.done");
+            _b.CondBr(has, compute, done);
+            _b.PositionAtEnd(compute);
+            _b.Store(MakeNullable(resultType, L.True, CheckedArithmetic("sub", L.ConstInt(payload.Type, 0), payload, TypeMapper.IsSigned(underlying))), slot);
+            _b.Br(done);
+            _b.PositionAtEnd(done);
+            return _b.Load(T.Value(resultType), slot);
+        }
         var result = op.OperatorKind switch
         {
             UnaryOperatorKind.Plus => payload,
@@ -355,7 +370,7 @@ public sealed partial class FunctionCodeGen
             UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Not => _b.Not(payload),
             _ => throw CompileError.Unsupported($"lifted unary operator {op.OperatorKind}", op),
         };
-        return MakeNullable(op.Type!, has, result);
+        return MakeNullable(resultType, has, result);
     }
 
     private LLVMValueRef NullablePatternTest(LLVMValueRef value, ITypeSymbol inputType, IPatternOperation pattern)
@@ -462,20 +477,53 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef EmitTupleBinary(ITupleBinaryOperation op)
     {
-        if (op.LeftOperand.Type is not INamedTypeSymbol { IsTupleType: true } lt || op.RightOperand.Type is not INamedTypeSymbol { IsTupleType: true } rt)
+        if (TypeOf(op.LeftOperand) is not INamedTypeSymbol { IsTupleType: true } lt || TypeOf(op.RightOperand) is not INamedTypeSymbol { IsTupleType: true } rt)
             throw CompileError.Unsupported("tuple comparison with untyped elements", op);
         var l = EmitValue(op.LeftOperand);
         var r = EmitValue(op.RightOperand);
         var equal = L.True;
         for (var i = 0; i < lt.TupleElements.Length; i++)
         {
-            var (ltype, rtype) = (lt.TupleElements[i].Type, rt.TupleElements[i].Type);
+            var (ltype, rtype) = (S(lt.TupleElements[i].Type), S(rt.TupleElements[i].Type));
             if (IsAggregate(ltype) || IsAggregate(rtype)) throw CompileError.Unsupported("nested tuple comparison", op);
-            var a = TupleElement(l, lt, i);
-            var b = Coerce(TupleElement(r, rt, i), rtype, ltype);
-            equal = _b.BinOp(LLVMOpcode.And, equal, Arithmetic(BinaryOperatorKind.Equals, a, b, ltype, ltype, op));
+            var common = TupleComparisonType(ltype, rtype);
+            var a = Coerce(TupleElement(l, lt, i), ltype, common);
+            var b = Coerce(TupleElement(r, rt, i), rtype, common);
+            equal = _b.BinOp(LLVMOpcode.And, equal, Arithmetic(BinaryOperatorKind.Equals, a, b, common, common, op));
         }
         return op.OperatorKind == BinaryOperatorKind.Equals ? equal : _b.Not(equal);
+    }
+
+    private ITypeSymbol TupleComparisonType(ITypeSymbol a, ITypeSymbol b)
+    {
+        if (SymbolEqualityComparer.Default.Equals(a, b)) return a;
+        if (a.SpecialType == SpecialType.System_Double || b.SpecialType == SpecialType.System_Double)
+            return _m.Compilation.GetSpecialType(SpecialType.System_Double);
+        if (a.SpecialType == SpecialType.System_Single || b.SpecialType == SpecialType.System_Single)
+            return _m.Compilation.GetSpecialType(SpecialType.System_Single);
+        if (a.SpecialType == SpecialType.System_Decimal || b.SpecialType == SpecialType.System_Decimal)
+            return _m.Compilation.GetSpecialType(SpecialType.System_Decimal);
+        if (a.SpecialType == SpecialType.System_UInt64 || b.SpecialType == SpecialType.System_UInt64)
+            return _m.Compilation.GetSpecialType(SpecialType.System_UInt64);
+        if (a.SpecialType == SpecialType.System_Int64 || b.SpecialType == SpecialType.System_Int64)
+            return _m.Compilation.GetSpecialType(SpecialType.System_Int64);
+        if ((a.SpecialType == SpecialType.System_IntPtr && b.SpecialType == SpecialType.System_UInt32)
+            || (b.SpecialType == SpecialType.System_IntPtr && a.SpecialType == SpecialType.System_UInt32))
+            return _m.Compilation.GetSpecialType(SpecialType.System_Int64);
+        if (a.SpecialType == SpecialType.System_UIntPtr || b.SpecialType == SpecialType.System_UIntPtr)
+            return _m.Compilation.GetSpecialType(SpecialType.System_UIntPtr);
+        if (a.SpecialType == SpecialType.System_IntPtr || b.SpecialType == SpecialType.System_IntPtr)
+            return _m.Compilation.GetSpecialType(SpecialType.System_IntPtr);
+        if ((a.SpecialType == SpecialType.System_UInt32 && TypeMapper.IsSigned(b))
+            || (b.SpecialType == SpecialType.System_UInt32 && TypeMapper.IsSigned(a)))
+            return _m.Compilation.GetSpecialType(SpecialType.System_Int64);
+        if (a.SpecialType == SpecialType.System_UInt32 || b.SpecialType == SpecialType.System_UInt32)
+            return _m.Compilation.GetSpecialType(SpecialType.System_UInt32);
+        if (a.IsReferenceType && b.IsReferenceType)
+            return _m.Compilation.GetSpecialType(SpecialType.System_Object);
+        if (a.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer || b.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
+            return _m.Compilation.CreatePointerTypeSymbol(_m.Compilation.GetSpecialType(SpecialType.System_Void));
+        return _m.Compilation.GetSpecialType(SpecialType.System_Int32);
     }
 
     /// <summary>`var (a, b) = tupleValue;` — targets first, then the value, then element-wise stores.</summary>

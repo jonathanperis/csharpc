@@ -649,15 +649,10 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     /// A private field of a built-in type that the reference pack doesn't declare and CoreLib's IL reads or writes: Int128's and UInt128's
     /// <c>_lower</c> / <c>_upper</c>, decimal's <c>_flags</c> / <c>_hi32</c> / <c>_lo64</c>. csharpc lays these types out as .NET does (an
     /// LLVM i128, little-endian: the lower half at byte 0; decimal as { int, uint, ulong }), so the field is the value's bytes at
-    /// <paramref name="offset"/> (FunctionCodeGen.BuiltinPrivateFields.cs).
-    /// </summary>
-    public bool IsBuiltinPrivateField(int token, IlGenericContext context, out int offset, out SpecialType type) =>
-        IsBuiltinPrivateField(token, context, out offset, out type, out _);
-
-    /// <summary>
-    /// As above; <paramref name="afterHeader"/> is true for a field of a built-in reference type (string's _stringLength and _firstChar, which
-    /// the String members hosted from CoreLib IL read through `this`): its offset counts from the end of the object header (the method-table
-    /// pointer), whose size follows the target's pointer size (csrt_String in src/runtime/csrt.h: { mt, int32 length, uint16 chars[] }).
+    /// <paramref name="offset"/> (FunctionCodeGen.BuiltinPrivateFields.cs). <paramref name="afterHeader"/> is true for a field of a built-in
+    /// reference type (string's _stringLength and _firstChar, which the String members hosted from CoreLib IL read through `this`): its offset
+    /// counts from the end of the object header (the method-table pointer), whose size follows the target's pointer size (csrt_String in
+    /// src/runtime/csrt.h: { mt, int32 length, uint16 chars[] }).
     /// </summary>
     public bool IsBuiltinPrivateField(int token, IlGenericContext context, out int offset, out SpecialType type, out bool afterHeader)
     {
@@ -1106,18 +1101,21 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     /// CsharpcCoreLib.Upstream.System.Numerics.BFloat16): one type to the program, so a signature naming either matches the other (a corelib
     /// contract member returning BFloat16, called by the slice's IL).
     /// </summary>
-    private static (IReadOnlyList<(string Real, string Slice)> Source, Dictionary<string, string> Map)? s_sliceTwinCache;
+    private sealed record SliceTwinCache(IReadOnlyList<(string Real, string Slice)> Source, Dictionary<string, string> Map);
+
+    private static volatile SliceTwinCache? s_sliceTwinCache;
 
     private static Dictionary<string, string> SliceTwinMap(IReadOnlyList<(string Real, string Slice)> entries)
     {
-        if (s_sliceTwinCache is { } cached && ReferenceEquals(cached.Source, entries)) return cached.Map;
+        var cached = s_sliceTwinCache;
+        if (cached is not null && ReferenceEquals(cached.Source, entries)) return cached.Map;
         var map = new Dictionary<string, string>(entries.Count * 2, StringComparer.Ordinal);
         foreach (var (real, slice) in entries)
         {
             map[real] = slice;
             map[slice] = real;
         }
-        s_sliceTwinCache = (entries, map);
+        s_sliceTwinCache = new SliceTwinCache(entries, map);
         return map;
     }
 

@@ -48,7 +48,8 @@ namespace CsharpcCoreLib
         public override void Reset()
         {
             Array.Clear(_state, 0, 25);
-            Array.Clear(_block, 0, _block.Length);
+            Array.Clear(_scratch, 0, 5);
+            CryptographicOperations.ZeroMemory(_block);
             _filled = 0;
         }
 
@@ -250,6 +251,11 @@ namespace CsharpcCoreLib
         public override void Initialize() => _engine.Reset();
         protected override void HashCore(byte[] array, int ibStart, int cbSize) => _engine.Append(new ReadOnlySpan<byte>(array, ibStart, cbSize));
         protected override byte[] HashFinal() => _engine.Finish();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _engine.Reset();
+            base.Dispose(disposing);
+        }
     }
 
     internal sealed class Sha3_384Algorithm : SHA3_384
@@ -258,6 +264,11 @@ namespace CsharpcCoreLib
         public override void Initialize() => _engine.Reset();
         protected override void HashCore(byte[] array, int ibStart, int cbSize) => _engine.Append(new ReadOnlySpan<byte>(array, ibStart, cbSize));
         protected override byte[] HashFinal() => _engine.Finish();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _engine.Reset();
+            base.Dispose(disposing);
+        }
     }
 
     internal sealed class Sha3_512Algorithm : SHA3_512
@@ -266,6 +277,11 @@ namespace CsharpcCoreLib
         public override void Initialize() => _engine.Reset();
         protected override void HashCore(byte[] array, int ibStart, int cbSize) => _engine.Append(new ReadOnlySpan<byte>(array, ibStart, cbSize));
         protected override byte[] HashFinal() => _engine.Finish();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _engine.Reset();
+            base.Dispose(disposing);
+        }
     }
 }
 #endif

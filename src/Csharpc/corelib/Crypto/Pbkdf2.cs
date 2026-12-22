@@ -72,6 +72,8 @@ namespace CsharpcCoreLib
 
         public void Dispose()
         {
+            _inner.Reset();
+            _outer.Reset();
             CryptographicOperationsMembers.ZeroMemory(_innerPad);
             CryptographicOperationsMembers.ZeroMemory(_outerPad);
         }
@@ -91,6 +93,7 @@ namespace CsharpcCoreLib
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(iterations);
             ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
+            HashEngine.Validate(hashAlgorithm);
             byte[] result = new byte[outputLength];
             Pbkdf2Core(password, salt, result, iterations, hashAlgorithm);
             return result;
@@ -99,6 +102,7 @@ namespace CsharpcCoreLib
         public static void Pbkdf2(ReadOnlySpan<byte> password, ReadOnlySpan<byte> salt, Span<byte> destination, int iterations, HashAlgorithmName hashAlgorithm)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(iterations);
+            HashEngine.Validate(hashAlgorithm);
             Pbkdf2Core(password, salt, destination, iterations, hashAlgorithm);
         }
 
@@ -106,6 +110,9 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(password);
             ArgumentNullException.ThrowIfNull(salt);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(iterations);
+            ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
+            HashEngine.Validate(hashAlgorithm);
             byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
             try
             {
@@ -128,6 +135,9 @@ namespace CsharpcCoreLib
 
         public static byte[] Pbkdf2(ReadOnlySpan<char> password, ReadOnlySpan<byte> salt, int iterations, HashAlgorithmName hashAlgorithm, int outputLength)
         {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(iterations);
+            ArgumentOutOfRangeException.ThrowIfNegative(outputLength);
+            HashEngine.Validate(hashAlgorithm);
             char[] chars = password.ToArray();
             byte[] passwordBytes = null;
             try
@@ -144,6 +154,8 @@ namespace CsharpcCoreLib
 
         public static void Pbkdf2(ReadOnlySpan<char> password, ReadOnlySpan<byte> salt, Span<byte> destination, int iterations, HashAlgorithmName hashAlgorithm)
         {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(iterations);
+            HashEngine.Validate(hashAlgorithm);
             char[] chars = password.ToArray();
             byte[] passwordBytes = null;
             try
@@ -160,12 +172,13 @@ namespace CsharpcCoreLib
 
         private static void Pbkdf2Core(ReadOnlySpan<byte> password, ReadOnlySpan<byte> salt, Span<byte> destination, int iterations, HashAlgorithmName hashAlgorithm)
         {
+            HashEngine.Validate(hashAlgorithm);
             if (destination.IsEmpty) return;
             using var hmac = new HmacEngine(hashAlgorithm, password);
             int hashLength = hmac.HashSizeInBytes;
             byte[] counter = new byte[4];
             uint block = 1;
-            for (int offset = 0; offset < destination.Length; offset += hashLength, block++)
+            for (int offset = 0; offset < destination.Length; block++)
             {
                 counter[0] = (byte)(block >> 24); counter[1] = (byte)(block >> 16); counter[2] = (byte)(block >> 8); counter[3] = (byte)block;
                 // T_i = U_1 xor ... xor U_c, U_1 = PRF(P, S || INT(i)), U_j = PRF(P, U_{j-1})
@@ -184,8 +197,11 @@ namespace CsharpcCoreLib
                         u = next;
                         for (int k = 0; k < t.Length; k++) t[k] ^= u[k];
                     }
-                    int n = Math.Min(hashLength, destination.Length - offset);
+                    int remaining = destination.Length - offset;
+                    int n = Math.Min(hashLength, remaining);
                     new ReadOnlySpan<byte>(t, 0, n).CopyTo(destination.Slice(offset));
+                    if (remaining <= hashLength) break;
+                    offset += hashLength;
                 }
                 finally
                 {
@@ -215,19 +231,37 @@ namespace CsharpcCoreLib
 
         internal static int Hash(HashAlgorithmName name, ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination)
         {
-            byte[] mac = Hash(name, key, source);
-            if (destination.Length < mac.Length) throw new ArgumentException("Destination is too short.", "destination");
-            mac.CopyTo(destination);
-            return mac.Length;
+            using var hmac = new HmacEngine(name, key);
+            if (destination.Length < hmac.HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
+            hmac.Append(source);
+            byte[] mac = hmac.Finish();
+            try
+            {
+                mac.CopyTo(destination);
+                return mac.Length;
+            }
+            finally
+            {
+                CryptographicOperationsMembers.ZeroMemory(mac);
+            }
         }
 
         internal static bool TryHash(HashAlgorithmName name, ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
-            byte[] mac = Hash(name, key, source);
-            if (destination.Length < mac.Length) { bytesWritten = 0; return false; }
-            mac.CopyTo(destination);
-            bytesWritten = mac.Length;
-            return true;
+            using var hmac = new HmacEngine(name, key);
+            if (destination.Length < hmac.HashSizeInBytes) { bytesWritten = 0; return false; }
+            hmac.Append(source);
+            byte[] mac = hmac.Finish();
+            try
+            {
+                mac.CopyTo(destination);
+                bytesWritten = mac.Length;
+                return true;
+            }
+            finally
+            {
+                CryptographicOperationsMembers.ZeroMemory(mac);
+            }
         }
     }
 

@@ -81,7 +81,11 @@ namespace CsharpcCoreLib
         public static int RsaDecrypt(IntPtr pkey, IntPtr extraHandle, byte* source, int sourceLen, int padding, IntPtr digest, byte* destination, int destinationLen)
         {
             ERR_clear_error();
-            if (sourceLen < 0 || destinationLen < 0) return -1;
+            if (pkey == IntPtr.Zero || sourceLen < 0 || destinationLen < 0
+                || (source == null && sourceLen > 0) || (destination == null && destinationLen > 0)) return -1;
+            // Avoid OpenSSL size-query mode when an empty span pins to NULL.
+            byte dummy = 0;
+            if (destination == null) destination = &dummy;
             IntPtr ctx = EvpPKeyCtxCreateFromPKey(pkey, extraHandle);
             int ret = -1;
             nuint written = (nuint)destinationLen;
@@ -97,7 +101,10 @@ namespace CsharpcCoreLib
         public static int RsaEncrypt(IntPtr pkey, IntPtr extraHandle, byte* source, int sourceLen, int padding, IntPtr digest, byte* destination, int destinationLen)
         {
             ERR_clear_error();
-            if (sourceLen < 0 || destinationLen < 0) return -1;
+            if (pkey == IntPtr.Zero || sourceLen < 0 || destinationLen < 0
+                || (source == null && sourceLen > 0) || (destination == null && destinationLen > 0)) return -1;
+            byte dummy = 0;
+            if (destination == null) destination = &dummy;
             IntPtr ctx = EvpPKeyCtxCreateFromPKey(pkey, extraHandle);
             int ret = -1;
             nuint written = (nuint)destinationLen;
@@ -120,7 +127,10 @@ namespace CsharpcCoreLib
         public static int RsaSignHash(IntPtr pkey, IntPtr extraHandle, int padding, IntPtr digest, byte* hash, int hashLen, byte* destination, int destinationLen)
         {
             ERR_clear_error();
-            if (hashLen < 0 || destinationLen < 0) return -1;
+            if (pkey == IntPtr.Zero || hashLen < 0 || destinationLen < 0
+                || (hash == null && hashLen > 0) || (destination == null && destinationLen > 0)) return -1;
+            byte dummy = 0;
+            if (destination == null) destination = &dummy;
             IntPtr ctx = EvpPKeyCtxCreateFromPKey(pkey, extraHandle);
             int ret = -1;
             nuint written = (nuint)destinationLen;
@@ -135,7 +145,8 @@ namespace CsharpcCoreLib
         public static int RsaVerifyHash(IntPtr pkey, IntPtr extraHandle, int padding, IntPtr digest, byte* hash, int hashLen, byte* signature, int signatureLen)
         {
             ERR_clear_error();
-            if (hashLen < 0 || signatureLen < 0) return -1;
+            if (pkey == IntPtr.Zero || hashLen < 0 || signatureLen < 0
+                || (hash == null && hashLen > 0) || (signature == null && signatureLen > 0)) return -1;
             IntPtr ctx = EvpPKeyCtxCreateFromPKey(pkey, extraHandle);
             int ret = -1;
             if (ctx != IntPtr.Zero && EVP_PKEY_verify_init(ctx) > 0 && ConfigureSignature(ctx, padding, digest))

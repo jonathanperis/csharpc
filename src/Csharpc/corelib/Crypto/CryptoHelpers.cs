@@ -83,12 +83,13 @@ namespace CsharpcCoreLib
 
         internal static void Return(byte[] array, int clearSize = ClearAll)
         {
-            Array.Clear(array, 0, clearSize < 0 ? array.Length : clearSize);
+            CryptographicOperations.ZeroMemory(new Span<byte>(array, 0, clearSize < 0 ? array.Length : clearSize));
         }
 
         internal static void Return(ArraySegment<byte> arraySegment)
         {
-            if (arraySegment.Array != null) Array.Clear(arraySegment.Array, arraySegment.Offset, arraySegment.Count);
+            if (arraySegment.Array != null)
+                CryptographicOperations.ZeroMemory(new Span<byte>(arraySegment.Array, arraySegment.Offset, arraySegment.Count));
         }
     }
 }

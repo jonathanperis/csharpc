@@ -60,6 +60,7 @@ namespace CsharpcCoreLib
 
         internal static nuint Strlen(byte* s)
         {
+            if (s == null) return 0;
             nuint n = 0;
             while (s[n] != 0) n++;
             return n;
@@ -148,7 +149,7 @@ namespace CsharpcCoreLib
             // CRYPTO_EX_INDEX_X509_STORE_CTX = 5: owns a duplicated leaf certificate attached by X509StoreCtxResetForSignatureError.
             g_x509_store_ctx_leaf_index = CRYPTO_get_ex_new_index(5, 0, null, null, null,
                 (void*)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, int, long, IntPtr, void>)&ExDataFreeStoreCtxLeaf);
-            return 0;
+            return g_x509_ocsp_index < 0 || g_ssl_sess_cert_index < 0 || g_x509_store_ctx_leaf_index < 0 ? 1 : 0;
         }
 
         [UnmanagedCallersOnly]
@@ -231,7 +232,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_GetRandomBytes", Trigger + "CryptoNative_GetRandomBytes")]
         public static int GetRandomBytes(byte* buf, int num)
         {
-            if (num < 0) return 0;
+            if (num < 0 || (num > 0 && buf == null)) return 0;
             ERR_clear_error();
             return RAND_bytes(buf, num) == 1 ? 1 : 0;
         }

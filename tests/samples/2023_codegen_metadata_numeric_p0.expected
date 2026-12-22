@@ -1,0 +1,12 @@
+f32->i32 min: -2147483648
+f32->i32 max+1: OverflowException
+f32->i64 min: -9223372036854775808
+f32->i64 max+1: OverflowException
+f32->i32 nan: OverflowException
+tuple eq: False True True False
+neg: null -5 OverflowException
+inc/dec: null null OverflowException OverflowException
+nullable cmp: 0 -1 1 -1
+tuple cmp: -1/1 1/2
+fake void task: 9
+fake task type: True

@@ -37,7 +37,7 @@ public sealed partial class ModuleCodeGen
         const System.Reflection.MethodImplAttributes NoInline = System.Reflection.MethodImplAttributes.NoInlining | System.Reflection.MethodImplAttributes.NoOptimization;
         if (!ReturnsSmallInteger(method.ReturnType) || method.IsAbstract || method.MetadataToken == 0
             || (method.MethodImplementationFlags & NoInline) != 0 || IsFrameworkAssemblySymbol(method) || CoreLib.IsCoreLib(method)
-            || method.GetAttributes().Any(a => a.AttributeClass is { Name: "IntrinsicAttribute", ContainingNamespace: { Name: "CompilerServices" } })
+            || HasAttribute(method, "System.Runtime.CompilerServices", "IntrinsicAttribute")
             || Il.OwnerOf(method) is not { } owner)
             return null;
         try

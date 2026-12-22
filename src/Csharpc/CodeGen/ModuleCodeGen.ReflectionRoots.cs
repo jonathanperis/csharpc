@@ -81,8 +81,8 @@ public sealed partial class ModuleCodeGen
                 MarkDynamicallyAccessed(named, ModuleCodeGen.DamConstructors);
             // A generic struct or tuple of the BCL (KeyValuePair<,>, ValueTuple<,>, Tuple<,>) is serialized as an object: its properties and fields are read.
             if (named is { IsGenericType: true, SpecialType: SpecialType.None } && !TypeMapper.IsSpan(named) && !TypeMapper.IsNullable(named)
-                && (named.IsValueType || named.Name == "Tuple") && !IsProgramOrPackageType(named) && named.ContainingNamespace?.ToDisplayString() == "System"
-                || named is { Name: "KeyValuePair", IsGenericType: true })
+                && (named.IsValueType || named.Name == "Tuple") && !IsProgramOrPackageType(named) && IsInNamespace(named, "System")
+                || IsType(named, "System.Collections.Generic", "KeyValuePair", arity: 2))
                 MarkDynamicallyAccessed(named, ModuleCodeGen.DamProperties | ModuleCodeGen.DamFields);
             return;
         }

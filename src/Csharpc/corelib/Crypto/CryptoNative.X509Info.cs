@@ -53,6 +53,7 @@ namespace CsharpcCoreLib
         {
             if (x509 == IntPtr.Zero) return 0;
             if (cBuf < 20) return -20; // SHA_DIGEST_LENGTH
+            if (pBuf == null) return 0;
             ERR_clear_error();
             return X509_digest(x509, EVP_sha1(), pBuf, null) == 0 ? 0 : 1;
         }
@@ -100,6 +101,7 @@ namespace CsharpcCoreLib
             IntPtr parameter = ((IntPtr*)alg)[1];
             if (parameter == IntPtr.Zero) return 2;
             int len = i2d_ASN1_TYPE(parameter, null);
+            if (len <= 0) return 0;
             if (cBuf < len || pBuf == null) return -len;
             byte* p = pBuf;
             return i2d_ASN1_TYPE(parameter, &p) > 0 ? 1 : 0;
@@ -115,7 +117,12 @@ namespace CsharpcCoreLib
             int length = ASN1_STRING_length(asn1);
             if (length < 0) return 0;
             if (pBuf == null || cBuf < length) return -length;
-            Buffer.MemoryCopy(ASN1_STRING_get0_data(asn1), pBuf, cBuf, length);
+            if (length > 0)
+            {
+                byte* data = ASN1_STRING_get0_data(asn1);
+                if (data == null) return 0;
+                Buffer.MemoryCopy(data, pBuf, cBuf, length);
+            }
             return 1;
         }
 
@@ -136,7 +143,12 @@ namespace CsharpcCoreLib
         private static IntPtr PrintToMemoryBio(IntPtr str, ulong flags)
         {
             IntPtr b = BIO_new(BIO_s_mem());
-            ASN1_STRING_print_ex(b, str, flags);
+            if (b == IntPtr.Zero) return IntPtr.Zero;
+            if (ASN1_STRING_print_ex(b, str, flags) < 0)
+            {
+                BIO_free(b);
+                return IntPtr.Zero;
+            }
             return b;
         }
 

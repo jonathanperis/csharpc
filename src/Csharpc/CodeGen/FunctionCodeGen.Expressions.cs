@@ -466,11 +466,28 @@ public sealed partial class FunctionCodeGen
             {
                 var (has, payload, underlying) = NullableParts(old, type);
                 var one = T.Value(underlying).IsFloatingPoint ? LlvmContext.ConstReal(payload.Type, 1) : L.ConstInt(payload.Type, 1);
-                var opcode = (payload.Type.IsFloatingPoint, increment) switch
+                LLVMValueRef updated;
+                if (op.IsChecked && !payload.Type.IsFloatingPoint)
                 {
-                    (true, true) => LLVMOpcode.FAdd, (true, false) => LLVMOpcode.FSub, (false, true) => LLVMOpcode.Add, _ => LLVMOpcode.Sub,
-                };
-                var updated = MakeNullable(type, has, _b.BinOp(opcode, payload, one));
+                    var slot = NewTemp(T.Value(type), "lifted.inc");
+                    _b.Store(old, slot);
+                    var compute = NewBlock("lifted.inc.compute");
+                    var done = NewBlock("lifted.inc.done");
+                    _b.CondBr(has, compute, done);
+                    _b.PositionAtEnd(compute);
+                    _b.Store(MakeNullable(type, L.True, CheckedArithmetic(increment ? "add" : "sub", payload, one, TypeMapper.IsSigned(underlying))), slot);
+                    _b.Br(done);
+                    _b.PositionAtEnd(done);
+                    updated = _b.Load(T.Value(type), slot);
+                }
+                else
+                {
+                    var opcode = (payload.Type.IsFloatingPoint, increment) switch
+                    {
+                        (true, true) => LLVMOpcode.FAdd, (true, false) => LLVMOpcode.FSub, (false, true) => LLVMOpcode.Add, _ => LLVMOpcode.Sub,
+                    };
+                    updated = MakeNullable(type, has, _b.BinOp(opcode, payload, one));
+                }
                 return (updated, op.IsPostfix ? old : updated);
             });
         if (BclValueTypes.IsDecimal(type))
@@ -945,12 +962,14 @@ public sealed partial class FunctionCodeGen
         var width = (int)dst.IntWidth;
         if (src.IsFloatingPoint)
         {
+            var cmpValue = src.Kind == LLVMTypeKind.Float ? _b.Cast(LLVMOpcode.FPExt, value, L.F64) : value;
+            var cmpType = cmpValue.Type;
             double lo = dstSigned ? -Math.Pow(2, width - 1) - 1 : -1;
             double hi = dstSigned ? Math.Pow(2, width - 1) : Math.Pow(2, width);
             if (width == 64 && dstSigned) lo = -9223372036854777856.0; // next double below -2^63
             var ok = _b.BinOp(LLVMOpcode.And,
-                _b.FCmp(LLVMRealPredicate.OGT, value, LlvmContext.ConstReal(src, lo)),
-                _b.FCmp(LLVMRealPredicate.OLT, value, LlvmContext.ConstReal(src, hi)));
+                _b.FCmp(LLVMRealPredicate.OGT, cmpValue, LlvmContext.ConstReal(cmpType, lo)),
+                _b.FCmp(LLVMRealPredicate.OLT, cmpValue, LlvmContext.ConstReal(cmpType, hi)));
             FailIf(_b.Not(ok), "csrt_throw_overflow");
             return;
         }
