@@ -219,8 +219,9 @@ void csrt_set_args(int argc, char** argv) {
 CSRT_THROWS static void out_of_memory(void) { csrt_throw_out_of_memory(NULL); }
 
 void* csrt_alloc(const csrt_MethodTable* mt, int64_t size) {
+    if (size < 0 || (uint64_t)size > SIZE_MAX) { out_of_memory(); return NULL; }
     csrt_Object* obj = csrt_gc_alloc((size_t)size);
-    if (!obj) out_of_memory();
+    if (!obj) { out_of_memory(); return NULL; }
     obj->mt = mt;
     return obj;
 }
@@ -306,10 +307,11 @@ void* csrt_object_memberwise_clone(void* obj) {
 }
 
 void* csrt_alloc_noclear(const csrt_MethodTable* mt, int64_t size) {
+    if (size < 0 || (uint64_t)size > SIZE_MAX) { out_of_memory(); return NULL; }
     csrt_Object* obj = (mt->flags & CSRT_MT_NO_REFERENCES)
         ? csrt_gc_alloc_noclear((size_t)size)
         : csrt_gc_alloc((size_t)size);
-    if (!obj) out_of_memory();
+    if (!obj) { out_of_memory(); return NULL; }
     obj->mt = mt;
     return obj;
 }
@@ -1926,6 +1928,10 @@ bool csrt_enum_has_flag(void* self, void* flag) {
     }
     size_t payload = smt->instance_size > 8 ? smt->instance_size - 8 : 0;
     uint64_t value = 0, bits = 0;
+    if (payload > sizeof value) {
+        csrt_throw(&mt_argument, csrt_string_from_utf8("Enum underlying type exceeds 64 bits."));
+        return false;
+    }
     memcpy(&value, (char*)self + 8, payload);
     memcpy(&bits, (char*)flag + 8, payload);
     return (value & bits) == bits;

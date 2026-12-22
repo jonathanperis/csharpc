@@ -80,7 +80,12 @@ namespace CsharpcCoreLib
         public static int EvpKemEncapsulate(IntPtr pKey, IntPtr extraHandle, byte* ciphertext, int ciphertextLength, byte* sharedSecret, int sharedSecretLength)
         {
             ERR_clear_error();
-            if (ciphertextLength < 0 || sharedSecretLength < 0) return 0;
+            if (pKey == IntPtr.Zero || ciphertextLength < 0 || sharedSecretLength < 0
+                || (ciphertext == null && ciphertextLength > 0) || (sharedSecret == null && sharedSecretLength > 0)) return 0;
+            // Avoid OpenSSL size-query mode when an empty span pins to NULL.
+            byte dummy = 0;
+            if (ciphertext == null) ciphertext = &dummy;
+            if (sharedSecret == null) sharedSecret = &dummy;
             IntPtr ctx = EvpPKeyCtxCreateFromPKey(pKey, extraHandle);
             int ret = 0;
             if (ctx != IntPtr.Zero && EVP_PKEY_encapsulate_init(ctx, null) == 1)
@@ -98,7 +103,10 @@ namespace CsharpcCoreLib
         public static int EvpKemDecapsulate(IntPtr pKey, IntPtr extraHandle, byte* ciphertext, int ciphertextLength, byte* sharedSecret, int sharedSecretLength)
         {
             ERR_clear_error();
-            if (ciphertextLength < 0 || sharedSecretLength < 0) return 0;
+            if (pKey == IntPtr.Zero || ciphertextLength < 0 || sharedSecretLength < 0
+                || (ciphertext == null && ciphertextLength > 0) || (sharedSecret == null && sharedSecretLength > 0)) return 0;
+            byte dummy = 0;
+            if (sharedSecret == null) sharedSecret = &dummy;
             IntPtr ctx = EvpPKeyCtxCreateFromPKey(pKey, extraHandle);
             int ret = 0;
             if (ctx != IntPtr.Zero && EVP_PKEY_decapsulate_init(ctx, null) == 1)

@@ -657,6 +657,7 @@ static const char* const* trace_names(void) {
     if (names) return names;
     uint32_t count = s_trace->method_count, length = s_trace->names_length;
     char* text = malloc(length ? length : 1);
+    if (count > SIZE_MAX / 4) abort();
     const char** index = calloc(count ? (size_t)count * 4 : 1, sizeof(char*));
     char* derived_buf = NULL;
     if (!text || !index) abort();

@@ -18,9 +18,10 @@ public sealed partial class ModuleCodeGen
     /// ([RuntimeExport("SystemNative_Open", "libSystem.Native!SystemNative_Open")], corelib/IO/SystemNative.cs).
     /// </summary>
     private readonly HashSet<string> _requestedNativeContracts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool[]> _nativeContractParamSigned = new(StringComparer.Ordinal);
 
     /// <summary>Does the corelib implement this shim entry point (a [RuntimeExport] whose trigger is "library!entry")? Notes the request if so.</summary>
-    internal bool TryRequestNativeContract(string library, string entry)
+    internal bool TryRequestNativeContract(string library, string entry, bool[]? paramSigned = null)
     {
         _runtimeExports ??= CollectRuntimeExports();
         var trigger = library + "!" + entry;
@@ -28,6 +29,7 @@ public sealed partial class ModuleCodeGen
             if (t == trigger && symbol == entry)
             {
                 _requestedNativeContracts.Add(trigger);
+                if (paramSigned is not null) _nativeContractParamSigned.TryAdd(symbol, paramSigned);
                 return true;
             }
         return false;
@@ -75,20 +77,33 @@ public sealed partial class ModuleCodeGen
             if (declaredParams.Length > 0) Native.LLVMGetParamTypes(wrapperType, declaredParams);
             var targetParams = new LLVMTypeRef[Native.LLVMCountParamTypes(target.Type)];
             if (targetParams.Length > 0) Native.LLVMGetParamTypes(target.Type, targetParams);
+            var declaredParamSigned = _nativeContractParamSigned.GetValueOrDefault(symbol);
             var args = Enumerable.Range(0, targetParams.Length)
-                .Select(i => i < declaredParams.Length ? Adapt(b, wrapper.Param((uint)i), targetParams[i]) : LlvmContext.Null(targetParams[i])).ToArray();
+                .Select(i => i < declaredParams.Length
+                    ? Adapt(b, wrapper.Param((uint)i), targetParams[i],
+                        signed: declaredParamSigned is not null && i < declaredParamSigned.Length
+                            ? declaredParamSigned[i]
+                            : HasEnumAttr(wrapper, (uint)i + 1, "signext")
+                                || (!HasEnumAttr(wrapper, (uint)i + 1, "zeroext") && TypeMapper.IsSigned(selected.Parameters[i].Type)))
+                    : LlvmContext.Null(targetParams[i])).ToArray();
             var result = b.Call(target.Type, target.Fn, args);
             var declaredReturn = Native.LLVMGetReturnType(wrapperType);
             if (declaredReturn.Kind == LLVMTypeKind.Void) b.RetVoid();
             else if (selected.ReturnsVoid) b.Ret(LlvmContext.Null(declaredReturn));
-            else b.Ret(Adapt(b, result, declaredReturn));
+            else b.Ret(Adapt(b, result, declaredReturn, signed: TypeMapper.IsSigned(selected.ReturnType)));
             emitted = true;
         }
         return emitted;
     }
 
-    // An integer of another width (zero-extended, as a C `uint32_t`/`bool` widened by its callee would be) or a pointer for an integer.
-    private static LLVMValueRef Adapt(IrBuilder b, LLVMValueRef value, LLVMTypeRef to)
+    private static bool HasEnumAttr(LLVMValueRef fn, uint index, string name)
+    {
+        var kind = Native.LLVMGetEnumAttributeKindForName(name, (nuint)name.Length);
+        return kind != 0 && Native.LLVMGetEnumAttributeAtIndex(fn, index, kind).Handle != 0;
+    }
+
+    // An integer of another width (preserving signedness when widening non-bool ints) or a pointer for an integer.
+    private static LLVMValueRef Adapt(IrBuilder b, LLVMValueRef value, LLVMTypeRef to, bool signed)
     {
         var from = value.Type;
         if (from.Equals(to)) return value;
@@ -97,7 +112,8 @@ public sealed partial class ModuleCodeGen
             (LLVMTypeKind.Pointer, LLVMTypeKind.Integer) => b.Cast(LLVMOpcode.PtrToInt, value, to),
             (LLVMTypeKind.Integer, LLVMTypeKind.Pointer) => b.Cast(LLVMOpcode.IntToPtr, value, to),
             (LLVMTypeKind.Integer, LLVMTypeKind.Integer) when from.IntWidth > to.IntWidth => b.Cast(LLVMOpcode.Trunc, value, to),
-            (LLVMTypeKind.Integer, LLVMTypeKind.Integer) when from.IntWidth < to.IntWidth => b.Cast(LLVMOpcode.ZExt, value, to),
+            (LLVMTypeKind.Integer, LLVMTypeKind.Integer) when from.IntWidth < to.IntWidth =>
+                b.Cast(signed && from.IntWidth > 1 ? LLVMOpcode.SExt : LLVMOpcode.ZExt, value, to),
             (LLVMTypeKind.Integer, LLVMTypeKind.Integer) => value,
             _ => throw new InvalidOperationException($"a native contract's signature differs from its P/Invoke's beyond integer widths and pointers ({from.Kind} vs {to.Kind})"),
         };

@@ -145,7 +145,9 @@ uint64_t csrt_ev_session_enable(uint64_t keywords, uint32_t level, uint32_t buff
     s->id = s_next_id;
     s->keywords = keywords;
     s->level = level;
-    s->budget = (size_t)(buffer_mb ? buffer_mb : 1) << 20;
+    size_t mb = buffer_mb ? (size_t)buffer_mb : 1;
+    size_t max_mb = SIZE_MAX >> 20;
+    s->budget = (mb > max_mb ? max_mb : mb) << 20;
     s->used = 0;
     s->head = s->tail = NULL;
     s->signaled = false;
@@ -260,7 +262,10 @@ void csrt_ev_write_at(uint32_t id, uint64_t keywords, uint32_t level, const void
     pthread_mutex_lock(&s_lock);
     for (int i = 0; i < MAX_SESSIONS; i++) {
         Session* s = &s_sessions[i];
-        if (!session_wants(s, keywords, level) || s->used + sizeof(Record) + length > s->budget) continue;
+        if (!session_wants(s, keywords, level)
+            || length > s->budget
+            || sizeof(Record) > s->budget - length
+            || s->used > s->budget - sizeof(Record) - length) continue;
         Record* r = malloc(sizeof *r + length);
         if (!r) continue;
         r->next = NULL;
@@ -268,7 +273,7 @@ void csrt_ev_write_at(uint32_t id, uint64_t keywords, uint32_t level, const void
         r->thread_id = thread_id;
         r->length = length;
         r->time_stamp = time_stamp;
-        memcpy(r->payload, payload, length);
+        if (length) memcpy(r->payload, payload, length);
         if (s->tail) s->tail->next = r; else s->head = r;
         s->tail = r;
         s->used += sizeof *r + length;

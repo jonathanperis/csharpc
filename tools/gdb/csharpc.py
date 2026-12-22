@@ -73,11 +73,6 @@ def _struct_of(value):
     return target if target.code == gdb.TYPE_CODE_STRUCT else None
 
 
-def _utf16(ptr, length):
-    data = bytes(gdb.selected_inferior().read_memory(ptr, 2 * length))
-    return format_utf16_bytes(data, length)
-
-
 class StringPrinter:
     def __init__(self, value):
         self.value = value

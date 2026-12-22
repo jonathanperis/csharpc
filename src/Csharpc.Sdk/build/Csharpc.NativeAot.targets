@@ -9,6 +9,128 @@
     <_CsharpcNativeAotActive Condition="'$(_CsharpcNativeAotActive)' == '' and '$(PublishAot)' == 'true' and '$(BuildingFrameworkLibrary)' != 'true'">true</_CsharpcNativeAotActive>
   </PropertyGroup>
 
+  <UsingTask TaskName="CsharpcWriteArgsRsp" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <FilePath ParameterType="System.String" Required="true" />
+      <RawArgs ParameterType="System.String" />
+      <UnixQuotes ParameterType="System.Boolean" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var s = RawArgs ?? "";
+var tokens = new List<string>();
+int i = 0;
+while (i < s.Length)
+{
+    while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
+    if (i >= s.Length) break;
+    var sb = new StringBuilder();
+    bool inDq = false, inSq = false;
+    while (i < s.Length)
+    {
+        char c = s[i];
+        if (!inDq && !inSq && char.IsWhiteSpace(c)) break;
+        if (UnixQuotes)
+        {
+            if (inSq)
+            {
+                if (c == '\'') inSq = false;
+                else sb.Append(c);
+                i++;
+                continue;
+            }
+            if (inDq)
+            {
+                if (c == '\\' && i + 1 < s.Length && (s[i + 1] == '"' || s[i + 1] == '\\'))
+                {
+                    sb.Append(s[i + 1]);
+                    i += 2;
+                }
+                else if (c == '"')
+                {
+                    inDq = false;
+                    i++;
+                }
+                else
+                {
+                    sb.Append(c);
+                    i++;
+                }
+                continue;
+            }
+            if (c == '\\' && i + 1 < s.Length) { sb.Append(s[i + 1]); i += 2; continue; }
+            if (c == '\'') { inSq = true; i++; continue; }
+            if (c == '"') { inDq = true; i++; continue; }
+            sb.Append(c);
+            i++;
+        }
+        else
+        {
+            if (c == '\\')
+            {
+                int bs = 0;
+                while (i + bs < s.Length && s[i + bs] == '\\') bs++;
+                if (i + bs < s.Length && s[i + bs] == '"')
+                {
+                    sb.Append('\\', bs / 2);
+                    if (bs % 2 == 1) sb.Append('"');
+                    else inDq = !inDq;
+                    i += bs + 1;
+                }
+                else
+                {
+                    sb.Append('\\', bs);
+                    i += bs;
+                }
+                continue;
+            }
+            if (c == '"') { inDq = !inDq; i++; continue; }
+            sb.Append(c);
+            i++;
+        }
+    }
+    tokens.Add(sb.ToString());
+}
+var lines = new List<string>(tokens.Count);
+foreach (var tok in tokens)
+{
+    bool needsQuote = tok.Length == 0 || tok[0] == '#';
+    if (!needsQuote)
+    {
+        foreach (var ch in tok)
+            if (char.IsWhiteSpace(ch) || ch == '"') { needsQuote = true; break; }
+    }
+    if (!needsQuote) { lines.Add(tok); continue; }
+    var q = new StringBuilder(tok.Length + 4).Append('"');
+    for (int j = 0; j < tok.Length; )
+    {
+        if (tok[j] == '\\')
+        {
+            int bs = 0;
+            while (j + bs < tok.Length && tok[j + bs] == '\\') bs++;
+            if (j + bs == tok.Length) q.Append('\\', bs * 2);
+            else if (tok[j + bs] == '"') { q.Append('\\', bs * 2 + 1).Append('"'); j++; }
+            else q.Append('\\', bs);
+            j += bs;
+        }
+        else if (tok[j] == '"') { q.Append("\\\""); j++; }
+        else { q.Append(tok[j]); j++; }
+    }
+    lines.Add(q.Append('"').ToString());
+}
+var dir = Path.GetDirectoryName(Path.GetFullPath(FilePath));
+if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+var content = lines.Count == 0 ? "" : string.Join(Environment.NewLine, lines) + Environment.NewLine;
+if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != content)
+    File.WriteAllText(FilePath, content, new UTF8Encoding(false));
+]]></Code>
+    </Task>
+  </UsingTask>
+
   <PropertyGroup Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <_CsharpcEffectiveRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_CsharpcEffectiveRid>
     <_CsharpcEffectiveRid Condition="'$(_CsharpcEffectiveRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</_CsharpcEffectiveRid>
@@ -90,12 +212,12 @@
     <LinkNativeDependsOn Condition="'$(LinkNativeDependsOn)' == ''">IlcCompile</LinkNativeDependsOn>
     <IlcCompileDependsOn Condition="'$(IlcCompileDependsOn)' == ''">WriteIlcRspFileForCompilation</IlcCompileDependsOn>
 
-    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == '' and Exists('$(MSBuildThisFileDirectory)../../../Csharpc/csharpc.dll')">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../../../Csharpc/csharpc.dll'))</CsharpcCompilerPath>
-    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == '' and Exists('$(MSBuildThisFileDirectory)../tools/csharpc/csharpc.dll')">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../tools/csharpc/csharpc.dll'))</CsharpcCompilerPath>
-    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == '' and Exists('$(MSBuildThisFileDirectory)../../Csharpc/bin/Release/net11.0/csharpc.dll')">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../../Csharpc/bin/Release/net11.0/csharpc.dll'))</CsharpcCompilerPath>
-    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == ''">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../../../Csharpc/csharpc.dll'))</CsharpcCompilerPath>
+    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == '' and Exists('$(MSBuildThisFileDirectory)../../../Csharpc/csharpc.dll')">$([MSBuild]::NormalizePath($(MSBuildThisFileDirectory)../../../Csharpc/csharpc.dll))</CsharpcCompilerPath>
+    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == '' and Exists('$(MSBuildThisFileDirectory)../tools/csharpc/csharpc.dll')">$([MSBuild]::NormalizePath($(MSBuildThisFileDirectory)../tools/csharpc/csharpc.dll))</CsharpcCompilerPath>
+    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == '' and Exists('$(MSBuildThisFileDirectory)../../Csharpc/bin/Release/net11.0/csharpc.dll')">$([MSBuild]::NormalizePath($(MSBuildThisFileDirectory)../../Csharpc/bin/Release/net11.0/csharpc.dll))</CsharpcCompilerPath>
+    <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == ''">$([MSBuild]::NormalizePath($(MSBuildThisFileDirectory)../../../Csharpc/csharpc.dll))</CsharpcCompilerPath>
 
-    <_CsharpcBundledNativeDir Condition="'$(_CsharpcEffectiveRid)' != '' and Exists('$(MSBuildThisFileDirectory)../../../Csharpc/native/$(_CsharpcEffectiveRid)')">$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)../../../Csharpc/native/$(_CsharpcEffectiveRid)'))</_CsharpcBundledNativeDir>
+    <_CsharpcBundledNativeDir Condition="'$(_CsharpcEffectiveRid)' != '' and Exists('$(MSBuildThisFileDirectory)../../../Csharpc/native/$(_CsharpcEffectiveRid)')">$([MSBuild]::NormalizeDirectory($(MSBuildThisFileDirectory)../../../Csharpc/native/$(_CsharpcEffectiveRid)))</_CsharpcBundledNativeDir>
     <IlcFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' == '' and '$(_CsharpcBundledNativeDir)' != ''">$(_CsharpcBundledNativeDir)</IlcFrameworkNativePath>
 
     <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == '' and '$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</CsharpcDotnetHost>
@@ -103,6 +225,11 @@
 
     <_CsharpcIlcRspFile>$(NativeIntermediateOutputPath)$(TargetName).ilc.rsp</_CsharpcIlcRspFile>
     <_CsharpcLinkRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.link.rsp</_CsharpcLinkRspFile>
+    <_CsharpcArgsRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.args.rsp</_CsharpcArgsRspFile>
+    <_CsharpcSq>'</_CsharpcSq>
+    <_CsharpcDq>"</_CsharpcDq>
+    <_CsharpcUnixQuotes>false</_CsharpcUnixQuotes>
+    <_CsharpcUnixQuotes Condition="!$([MSBuild]::IsOSPlatform('Windows'))">true</_CsharpcUnixQuotes>
     <_CsharpcPrepareTrimTarget Condition="'$(ILLinkTargetsPath)' != '' and Exists('$(ILLinkTargetsPath)')">_PrepareTrimConfiguration</_CsharpcPrepareTrimTarget>
   </PropertyGroup>
 
@@ -141,7 +268,7 @@
   <Target Name="SetupProperties" Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
   <Target Name="SetupOSSpecificProps" DependsOnTargets="SetupProperties;ComputeAggregateExecutableInputs" Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <Exec Command="command -v objcopy || command -v llvm-objcopy || command -v llvm-objcopy-18"
-          Condition="'$(ObjCopyName)' == '' and '$(StripSymbols)' == 'true' and '$(NativeDebugSymbols)' == 'true' and '$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and '$(NativeLib)' != 'Static'"
+          Condition="'$(ObjCopyName)' == '' and '$(StripSymbols)' == 'true' and '$(NativeDebugSymbols)' == 'true' and '$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and '$(NativeLib)' != 'Static' and !$([MSBuild]::IsOSPlatform('Windows'))"
           IgnoreExitCode="true"
           StandardOutputImportance="Low"
           ConsoleToMSBuild="true">
@@ -155,7 +282,7 @@
       <_CsharpcShimCompiler Condition="'$(_CsharpcShimCompiler)' == '' and '$(CSHARPC_CC)' != ''">$(CSHARPC_CC)</_CsharpcShimCompiler>
     </PropertyGroup>
     <Exec Command="command -v clang || command -v clang-18"
-          Condition="'$(_AggregateExecutable)' == 'true' and '$(_CsharpcShimCompiler)' == '' and '$(_targetOS)' != 'win'"
+          Condition="'$(_AggregateExecutable)' == 'true' and '$(_CsharpcShimCompiler)' == '' and '$(_targetOS)' != 'win' and !$([MSBuild]::IsOSPlatform('Windows'))"
           IgnoreExitCode="true"
           StandardOutputImportance="Low"
           ConsoleToMSBuild="true">
@@ -276,8 +403,8 @@
           DependsOnTargets="SetupProperties;SetupOSSpecificProps;ComputeAggregateExecutableInputs;ComputeIlcCompileInputs;_CsharpcValidatePublishAot"
           Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <PropertyGroup>
-      <_CsharpcResolvedNativeBinary>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(NativeBinary)'))</_CsharpcResolvedNativeBinary>
-      <_CsharpcResolvedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != '' and Exists('$(IlcFrameworkNativePath)')">$([MSBuild]::NormalizePath('$(IlcFrameworkNativePath)'))</_CsharpcResolvedFrameworkNativePath>
+      <_CsharpcResolvedNativeBinary>$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(NativeBinary)))</_CsharpcResolvedNativeBinary>
+      <_CsharpcResolvedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != '' and Exists('$(IlcFrameworkNativePath)')">$([MSBuild]::NormalizePath($(IlcFrameworkNativePath)))</_CsharpcResolvedFrameworkNativePath>
       <_CsharpcUseG0 Condition="'$(StripSymbols)' == 'true' and '$(_CsharpcSplitLinuxDebugSymbols)' != 'true' and ('$(_IsApplePlatform)' != 'true' or '$(CopyOutputSymbolsToPublishDirectory)' != 'true')">true</_CsharpcUseG0>
     </PropertyGroup>
 
@@ -330,7 +457,7 @@
       <_CsharpcIlcArg Condition="'$(Optimize)' == 'true' and '$(OptimizationPreference)' == 'Speed'" Include="--Ot" />
       <_CsharpcIlcArg Condition="'$(IlcInstructionSet)' != ''" Include="--instruction-set:$(IlcInstructionSet)" />
       <_CsharpcIlcArg Condition="'$(IlcTrimMetadata)' == 'false'" Include="--reflectiondata:all" />
-      <_CsharpcIlcArg Condition="'$(IlcOrderFile)' != ''" Include="--order:$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IlcOrderFile)'))" />
+      <_CsharpcIlcArg Condition="'$(IlcOrderFile)' != ''" Include="--order:$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(IlcOrderFile)))" />
       <_CsharpcIlcArg Condition="'$(TypeMapEntryAssembly)' != ''" Include="--typemap-entry-assembly:$(TypeMapEntryAssembly)" />
       <_CsharpcIlcArg Condition="'$(_CsharpcResolvedFrameworkNativePath)' != ''" Include="--framework-native-path:$(_CsharpcResolvedFrameworkNativePath)" />
       <_CsharpcIlcArg Condition="'$(DebuggerSupport)' != 'true'" Include="--feature:System.Diagnostics.Debugger.IsSupported=false" />
@@ -350,17 +477,17 @@
           BeforeTargets="LinkNative"
           Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <PropertyGroup>
-      <_CsharpcResolvedNativeBinary Condition="'$(_CsharpcResolvedNativeBinary)' == ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(NativeBinary)'))</_CsharpcResolvedNativeBinary>
+      <_CsharpcResolvedNativeBinary Condition="'$(_CsharpcResolvedNativeBinary)' == ''">$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(NativeBinary)))</_CsharpcResolvedNativeBinary>
     </PropertyGroup>
     <ItemGroup>
       <_CsharpcLinkArg Remove="@(_CsharpcLinkArg)" />
       <_CsharpcLinkArg Include="# csharpc link inputs" />
       <_CsharpcLinkArg Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'" Include="# split-linux-dbg: $(ObjCopyName)" />
-      <_CsharpcLinkArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $(CsharpcArgs)" />
+      <_CsharpcLinkArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $([MSBuild]::Escape($(CsharpcArgs.Replace(&quot;&#xD;&quot;, &quot; &quot;).Replace(&quot;&#xA;&quot;, &quot; &quot;))))" />
       <_CsharpcExistingNativeLibrary Remove="@(_CsharpcExistingNativeLibrary)" />
       <_CsharpcExistingNativeLibrary Include="@(NativeLibrary)" Condition="'%(NativeLibrary.Identity)' != '' and Exists('%(NativeLibrary.FullPath)')" />
       <_CsharpcSubArg Remove="@(_CsharpcSubArg)" />
-      <_CsharpcSubArg Include="@(IlcArg)" Condition="$([System.String]::Copy('%(Identity)').StartsWith('--substitution:'))" />
+      <_CsharpcSubArg Include="@(IlcArg)" Condition="'@(IlcArg)' != '' and $([System.String]::Copy('%(Identity)').StartsWith('--substitution:'))" />
       <_CsharpcSubPath Remove="@(_CsharpcSubPath)" />
       <_CsharpcSubPath Include="@(_CsharpcSubArg->Replace('--substitution:', ''))" />
       <_CsharpcIlcSubstitutionFile Remove="@(_CsharpcIlcSubstitutionFile)" />
@@ -372,6 +499,7 @@
     </ItemGroup>
     <MakeDir Directories="$(NativeIntermediateOutputPath)" />
     <WriteLinesToFile File="$(_CsharpcLinkRspFile)" Lines="@(_CsharpcLinkArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <CsharpcWriteArgsRsp Condition="'$(CsharpcArgs)' != ''" FilePath="$(_CsharpcArgsRspFile)" RawArgs="$(CsharpcArgs)" UnixQuotes="$(_CsharpcUnixQuotes)" />
   </Target>
 
   <Target Name="LinkNative"
@@ -381,22 +509,36 @@
           Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <Message Text="Generating native code (csharpc)" Importance="high" />
 
-    <MakeDir Directories="$(NativeIntermediateOutputPath);$([System.IO.Path]::GetDirectoryName('$(_CsharpcResolvedNativeBinary)'))" />
+    <MakeDir Directories="$(NativeIntermediateOutputPath);$([System.IO.Path]::GetDirectoryName($(_CsharpcResolvedNativeBinary)))" />
 
-    <Exec Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; --ilc @&quot;$(_CsharpcIlcRspFile)&quot; @&quot;$(_CsharpcLinkRspFile)&quot; $(CsharpcArgs)" />
+    <PropertyGroup>
+      <_CsharpcArgsRspFlagUnix Condition="'$(CsharpcArgs)' != ''"> '@$(_CsharpcArgsRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'</_CsharpcArgsRspFlagUnix>
+      <_CsharpcArgsRspFlagWin Condition="'$(CsharpcArgs)' != ''"> @&quot;$(_CsharpcArgsRspFile)&quot;</_CsharpcArgsRspFlagWin>
+    </PropertyGroup>
 
-    <Exec Command="chmod 644 &quot;$(NativeBinary)&quot;" Condition="'$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />
+    <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="'$(CsharpcDotnetHost.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '$(CsharpcCompilerPath.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' --ilc '@$(_CsharpcIlcRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '@$(_CsharpcLinkRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'$(_CsharpcArgsRspFlagUnix)" />
+    <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; --ilc @&quot;$(_CsharpcIlcRspFile)&quot; @&quot;$(_CsharpcLinkRspFile)&quot;$(_CsharpcArgsRspFlagWin)" />
+
+    <Exec Command="chmod 644 '$(NativeBinary.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'" Condition="'$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />
 
     <Delete Files="$(NativeBinary)$(NativeSymbolExt)"
             Condition="'$(_CsharpcSplitLinuxDebugSymbols)' != 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and Exists('$(NativeBinary)$(NativeSymbolExt)')" />
     <RemoveDir Directories="$(NativeBinary)$(NativeSymbolExt)"
                Condition="'$(_IsApplePlatform)' == 'true' and ('$(NativeDebugSymbols)' != 'true' or '$(_CsharpcUseG0)' == 'true') and Exists('$(NativeBinary)$(NativeSymbolExt)')" />
 
-    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true' and !$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="'$(ObjCopyName.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' --only-keep-debug '$(NativeBinary.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '$(NativeBinary.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))$(NativeSymbolExt.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'" />
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true' and !$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="'$(ObjCopyName.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' --strip-debug --strip-unneeded '$(NativeBinary.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'" />
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true' and !$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="'$(ObjCopyName.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '--add-gnu-debuglink=$(NativeBinary.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))$(NativeSymbolExt.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '$(NativeBinary.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'" />
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true' and $([MSBuild]::IsOSPlatform('Windows'))"
           Command="&quot;$(ObjCopyName)&quot; --only-keep-debug &quot;$(NativeBinary)&quot; &quot;$(NativeBinary)$(NativeSymbolExt)&quot;" />
-    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true' and $([MSBuild]::IsOSPlatform('Windows'))"
           Command="&quot;$(ObjCopyName)&quot; --strip-debug --strip-unneeded &quot;$(NativeBinary)&quot;" />
-    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true' and $([MSBuild]::IsOSPlatform('Windows'))"
           Command="&quot;$(ObjCopyName)&quot; --add-gnu-debuglink=&quot;$(NativeBinary)$(NativeSymbolExt)&quot; &quot;$(NativeBinary)&quot;" />
   </Target>
 
@@ -428,7 +570,7 @@ int main(int argc, char** argv)
       <_CsharpcShimLibArg Condition="'$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true'" Include="-L&quot;$(NativeOutputPath)&quot;" />
       <_CsharpcShimLibArg Condition="'$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true'" Include="-l:$(NativeBinaryPrefix)$(TargetName)$(NativeBinaryExt)" />
       <_CsharpcShimLibArg Condition="'$(_IsApplePlatform)' == 'true'" Include="&quot;$(NativeBinary)&quot;" />
-      <_CsharpcShimLibArg Condition="'$(_targetOS)' == 'win'" Include="&quot;$([System.String]::Copy('$(NativeImportLibrary)').Replace('\', '/'))&quot;" />
+      <_CsharpcShimLibArg Condition="'$(_targetOS)' == 'win'" Include="&quot;$(NativeImportLibrary.Replace('\', '/'))&quot;" />
 
       <_CsharpcShimOutput Include="@(_AggregateExecutableShim)" />
       <_CsharpcShimOutput Include="@(_AggregateExecutableShimSymbol)"
@@ -516,7 +658,7 @@ int main(int argc, char** argv)
         <_LowerRel>;$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').ToLowerInvariant());</_LowerRel>
       </_CsharpcAggregateDropCandidate>
       <ResolvedFileToPublish Remove="@(_CsharpcAggregateDropCandidate)"
-                             Condition="'$(_AggregateExecutable)' == 'true' and $(_CsharpcAggregateShimRelPaths.Contains('%(_CsharpcAggregateDropCandidate._LowerRel)'))" />
+                             Condition="'$(_AggregateExecutable)' == 'true' and '@(_CsharpcAggregateDropCandidate)' != '' and $(_CsharpcAggregateShimRelPaths.Contains('%(_CsharpcAggregateDropCandidate._LowerRel)'))" />
 
       <ResolvedFileToPublish Include="$(NativeBinary)"
                              Condition="'$(NativeBinary)' != '' and Exists('$(NativeBinary)')">

@@ -87,6 +87,7 @@ namespace CsharpcCoreLib
         public static int GetAsn1IntegerDerSize(IntPtr i)
         {
             ERR_clear_error();
+            if (i == IntPtr.Zero) return -1;
             return i2d_ASN1_INTEGER(i, null);
         }
 
@@ -94,6 +95,7 @@ namespace CsharpcCoreLib
         public static int EncodeAsn1Integer(IntPtr i, byte* buf)
         {
             ERR_clear_error();
+            if (i == IntPtr.Zero || buf == null) return -1;
             return i2d_ASN1_INTEGER(i, &buf);
         }
 

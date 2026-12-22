@@ -92,7 +92,7 @@ public sealed partial class ModuleCodeGen
         var entryName = MainIl?.Symbol.Identity.Name ?? ProgramAssemblies.FirstOrDefault(a => a.IsRoot)?.Name ?? Compilation.AssemblyName ?? "";
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { entryName };
         var queue = new Queue<IEnumerable<AttributeData>>();
-        queue.Enqueue(TypeMapAttributesOf(entryName)!);
+        if (TypeMapAttributesOf(entryName) is { } entryAttributes) queue.Enqueue(entryAttributes);
         while (queue.TryDequeue(out var attributes))
         {
             foreach (var attribute in attributes)

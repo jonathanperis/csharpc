@@ -1,0 +1,18 @@
+x509-nameinfo: True
+ec: True True
+rsa: True
+dsa: True
+ssl-chunked: 0 True True
+pbkdf2-empty-null: ArgumentNullException:hashAlgorithm
+pbkdf2-empty-empty: ArgumentException:hashAlgorithm
+pbkdf2-empty-bogus: CryptographicException:
+pbkdf2-char-iter0: ArgumentOutOfRangeException:iterations
+pbkdf2-char-outneg: ArgumentOutOfRangeException:outputLength
+pbkdf2-char-null: ArgumentNullException:hashAlgorithm
+inc-null: ArgumentNullException:hashAlgorithm
+inc-empty: ArgumentException:hashAlgorithm
+hash-tb-disp-null: ArgumentNullException:inputBuffer
+hash-tb-neg-off: ArgumentOutOfRangeException:inputOffset
+hash-tb-oob-out: ArgumentException:
+hash-tfb-disp-null: ArgumentNullException:inputBuffer
+sym: True True True ArgumentException:destination

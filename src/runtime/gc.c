@@ -1460,6 +1460,23 @@ static void note_init_thread(void);
 extern bool csrt_runtime_hosted;  // csrt.c: NativeLib / --splitinit (docs/04-runtime.md, "Native hosting")
 #endif
 
+static bool parse_env_mb(const char* name, size_t* out_bytes) {
+    const char* env = getenv(name);
+    if (!env) return false;
+    while (*env == ' ' || *env == '\t' || *env == '\n' || *env == '\v' || *env == '\f' || *env == '\r') env++;
+    if (*env < '0' || *env > '9') return false;
+    // Parse base-10 directly without strtoull so wasm32 does not pull in wasi-libc's __intscan/shgetc/FILE (~2.7 KiB).
+    const size_t max_mb = SIZE_MAX / (1024u * 1024u);
+    size_t mb = 0;
+    while (*env >= '0' && *env <= '9') {
+        size_t d = (size_t)(*env++ - '0');
+        if (mb > (max_mb - d) / 10) { mb = max_mb; break; }
+        mb = mb * 10 + d;
+    }
+    *out_bytes = mb * (1024u * 1024u);
+    return true;
+}
+
 CSRT_MINSIZE void csrt_gc_init(void) {
     if (g.initialized) return;
     g.initialized = true;
@@ -1471,10 +1488,9 @@ CSRT_MINSIZE void csrt_gc_init(void) {
     g.enabled = !(env && env[0] == '0');
     env = getenv("CSRT_GC_STATS");
     g.stats = env && env[0] == '1';
-    env = getenv("CSRT_GC_TRIGGER_MB");
-    long trigger_mb = env ? atol(env) : 0;
-    g.trigger_pinned = trigger_mb > 0;
-    g.min_trigger = trigger_mb > 0 ? (size_t)trigger_mb * 1024 * 1024 : MIN_TRIGGER;
+    size_t trigger_bytes = 0;
+    g.trigger_pinned = parse_env_mb("CSRT_GC_TRIGGER_MB", &trigger_bytes) && trigger_bytes > 0;
+    g.min_trigger = g.trigger_pinned ? trigger_bytes : MIN_TRIGGER;
     g.trigger = g.min_trigger;
     g.growth_pct = 200;
     g.budget_floor = g.min_trigger;
@@ -1482,10 +1498,9 @@ CSRT_MINSIZE void csrt_gc_init(void) {
     // Built with --gc-nursery: on unless CSRT_GC_NURSERY=0.
     env = getenv("CSRT_GC_NURSERY");
     g.nursery = !(env && env[0] == '0');
-    env = getenv("CSRT_GC_NURSERY_MB");
-    long nursery_mb = env ? atol(env) : 0;
-    g.nursery_trigger_pinned = nursery_mb > 0;
-    g.nursery_trigger_min = nursery_mb > 0 ? (size_t)nursery_mb * 1024 * 1024 : NURSERY_MIN;
+    size_t nursery_bytes = 0;
+    g.nursery_trigger_pinned = parse_env_mb("CSRT_GC_NURSERY_MB", &nursery_bytes) && nursery_bytes > 0;
+    g.nursery_trigger_min = g.nursery_trigger_pinned ? nursery_bytes : NURSERY_MIN;
     g.nursery_trigger = g.nursery_trigger_min;
     g.major_old_budget = g.min_trigger;
     g.major_trigger = g.min_trigger;
@@ -4933,8 +4948,8 @@ static bool concurrent_wanted(void) {
     if (setting == -2) {
         const char* e = getenv("CSRT_GC_CONCURRENT");
         setting = e ? atoi(e) : 1;
-        const char* m = getenv("CSRT_GC_CONCURRENT_MIN_MB");
-        min_live = (m ? (size_t)atol(m) : 8) * 1024 * 1024;
+        size_t parsed_min = 0;
+        min_live = parse_env_mb("CSRT_GC_CONCURRENT_MIN_MB", &parsed_min) ? parsed_min : (8u * 1024u * 1024u);
     }
     return setting != 0 && !g.stress && s_multithreaded && csrt_processor_count() > 1 && g.live_bytes >= min_live;
 }

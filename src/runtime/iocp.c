@@ -227,6 +227,7 @@ void csrt_iocp_routine_abandon(OVERLAPPED* ours) { free(CONTAINING_RECORD(ours, 
 /// live as long as the record (*extra_out). NULL (and the thread's last error) if that can't be set up.
 void* csrt_iocp_context_begin(void* callback, void* context, int32_t one_shot, size_t extra, void** routine, void** extra_out) {
     if (!port()) return NULL;
+    if (extra > SIZE_MAX - sizeof(Context)) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     Context* c = calloc(1, sizeof *c + extra);
     if (!c) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     c->key.kind = KEY_CONTEXT;

@@ -316,6 +316,11 @@ void* csrt_object_disposed_exception_new(const char* message); // ObjectDisposed
 CSRT_THROWS void csrt_throw_invalid_cast_from(const csrt_MethodTable* from, const csrt_MethodTable* to);
 csrt_String* csrt_string_from_utf8(const char* text);
 csrt_String* csrt_string_from_utf8_n(const char* text, size_t n);  // validating; ill-formed -> U+FFFD
+// Exact .NET char.IsWhiteSpace for BMP UTF-16 code units.
+static inline bool csrt_char_is_whitespace(uint16_t c) {
+    return c == ' ' || (c >= 0x09 && c <= 0x0D) || c == 0x85 || c == 0xA0 || c == 0x1680 ||
+           (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+}
 void csrt_stderr_write_string(csrt_String* s);
 CSRT_THROWS void csrt_throw_null_reference(void);
 CSRT_THROWS void csrt_throw_index_out_of_range(void);

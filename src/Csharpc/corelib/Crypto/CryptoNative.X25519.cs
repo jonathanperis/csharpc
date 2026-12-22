@@ -19,7 +19,10 @@ namespace CsharpcCoreLib
         private static int ExportRawKeyMaterial(IntPtr key, byte* destination, int destinationLength, bool privateKey)
         {
             ERR_clear_error();
-            if (destinationLength < 0) return 0;
+            if (key == IntPtr.Zero || destinationLength < 0 || (destination == null && destinationLength > 0)) return 0;
+            // Avoid OpenSSL size-query mode when an empty span pins to NULL.
+            byte dummy = 0;
+            if (destination == null) destination = &dummy;
             nuint len = (nuint)destinationLength;
             int result = privateKey ? EVP_PKEY_get_raw_private_key(key, destination, &len) : EVP_PKEY_get_raw_public_key(key, destination, &len);
             if (result != 1) return 0;
@@ -36,7 +39,7 @@ namespace CsharpcCoreLib
                 EVP_PKEY_CTX_free(ctx);
                 return 1;
             }
-            int result = ErrGetReason(ERR_peek_error()) == ERR_R_UNSUPPORTED ? 0 : 1;
+            int result = ErrGetReason(ERR_peek_error()) == EVP_R_UNSUPPORTED_ALGORITHM ? 0 : 1;
             ERR_clear_error();
             return result;
         }
@@ -68,7 +71,7 @@ namespace CsharpcCoreLib
         public static IntPtr X25519ImportPrivateKey(byte* source, int sourceLength)
         {
             ERR_clear_error();
-            if (sourceLength < 0) return IntPtr.Zero;
+            if (sourceLength < 0 || (source == null && sourceLength > 0)) return IntPtr.Zero;
             return EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, IntPtr.Zero, source, (nuint)sourceLength);
         }
 
@@ -76,7 +79,7 @@ namespace CsharpcCoreLib
         public static IntPtr X25519ImportPublicKey(byte* source, int sourceLength)
         {
             ERR_clear_error();
-            if (sourceLength < 0) return IntPtr.Zero;
+            if (sourceLength < 0 || (source == null && sourceLength > 0)) return IntPtr.Zero;
             return EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, IntPtr.Zero, source, (nuint)sourceLength);
         }
 
@@ -95,6 +98,7 @@ namespace CsharpcCoreLib
         public static int X25519IsValidHandle(IntPtr key, int* hasPrivateKey)
         {
             ERR_clear_error();
+            if (key == IntPtr.Zero || hasPrivateKey == null) return 0;
             *hasPrivateKey = 0;
             if (EVP_PKEY_get_base_id(key) != EVP_PKEY_X25519) return 0;
             byte* privateKey = stackalloc byte[X25519KeySize];

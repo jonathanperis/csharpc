@@ -22,11 +22,12 @@ public sealed partial class ModuleCodeGen
     private int _swiftThunkCounter;
 
     internal static bool IsSwiftCall(IMethodSymbol method) =>
-        method.GetAttributes().Any(a => a.AttributeClass?.Name == "UnmanagedCallConvAttribute"
-            && a.NamedArguments.Any(n => n.Key == "CallConvs" && !n.Value.IsNull && n.Value.Values.Any(v => v.Value is ITypeSymbol { Name: "CallConvSwift" })));
+        method.GetAttributes().Any(a => IsType(a.AttributeClass, "System.Runtime.InteropServices", "UnmanagedCallConvAttribute")
+            && a.NamedArguments.Any(n => n.Key == "CallConvs" && !n.Value.IsNull
+                && n.Value.Values.Any(v => v.Value is ITypeSymbol t && IsType(t, "System.Runtime.CompilerServices", "CallConvSwift"))));
 
     private static bool IsSwiftType(ITypeSymbol type, string name) =>
-        type is INamedTypeSymbol { Name: var n, ContainingNamespace: { } ns } && n == name && ns.ToDisplayString() == "System.Runtime.InteropServices.Swift";
+        IsType(type, "System.Runtime.InteropServices.Swift", name);
 
     private static bool IsSwiftErrorPointer(ITypeSymbol type) => type is IPointerTypeSymbol { PointedAtType: var t } && IsSwiftType(t, "SwiftError");
 
@@ -44,7 +45,7 @@ public sealed partial class ModuleCodeGen
             var p = parameters[i];
             var type = method.Parameters[i].Type;
             if (IsSwiftErrorPointer(type)) { errors++; continue; }
-            if (type is INamedTypeSymbol { ContainingNamespace: { } ns } named && ns.ToDisplayString() == "System.Runtime.InteropServices.Swift")
+            if (type is INamedTypeSymbol named && IsInNamespace(named, "System.Runtime.InteropServices.Swift"))
                 return $"the Swift parameter type '{named.Name}'";
             switch (p.Kind)
             {
@@ -63,17 +64,42 @@ public sealed partial class ModuleCodeGen
     /// <summary>The number of fields of a struct made only of pointer-sized integers and pointers (nested structs flattened), or null.</summary>
     private int? PointerSizedFields(INamedTypeSymbol s)
     {
+        var layout = ReadStructLayoutFacts(s);
+        if (layout.Kind == 3 || layout.Pack < 0 || layout.Size < 0) return null;
+        var isExplicit = layout.Kind == 2;
+        var ptrBytes = (int)Types.PointerSize;
         var count = 0;
         foreach (var field in s.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic))
         {
             var t = field.Type;
+            int added;
             if (t is IPointerTypeSymbol or IFunctionPointerTypeSymbol
                 || t.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr or SpecialType.System_Int64 or SpecialType.System_UInt64)
-                count++;
-            else if (t is INamedTypeSymbol { TypeKind: TypeKind.Struct } inner && PointerSizedFields(inner) is { } n) count += n;
+                added = 1;
+            else if (t is INamedTypeSymbol { TypeKind: TypeKind.Struct } inner && PointerSizedFields(inner) is { } n)
+                added = n;
             else return null;
+            if (isExplicit)
+            {
+                if (ReadFieldMarshalInfo(field).Offset is not { } offset || offset < 0 || offset != count * ptrBytes)
+                    return null;
+            }
+            count += added;
         }
         return count;
+    }
+
+    private static string EscapeLlvmIdentifier(string text)
+    {
+        var sb = new StringBuilder(text.Length);
+        foreach (var b in Encoding.UTF8.GetBytes(text))
+        {
+            if (b is >= 0x20 and < 0x7F && b is not ((byte)'"' or (byte)'\\'))
+                sb.Append((char)b);
+            else
+                sb.Append('\\').Append(b.ToString("X2"));
+        }
+        return sb.ToString();
     }
 
     /// <summary>
@@ -134,13 +160,15 @@ public sealed partial class ModuleCodeGen
         var ir = new StringBuilder();
         ir.Append("target datalayout = \"").Append(Marshal(Native.LLVMGetDataLayoutStr(Module.Ref))).Append("\"\n");
         ir.Append("target triple = \"").Append(Marshal(Native.LLVMGetTarget(Module.Ref))).Append("\"\n");
-        var callee = direct ? $"@\"{entry}\"" : "%fn";
+        var escapedEntry = EscapeLlvmIdentifier(entry);
+        var escapedName = EscapeLlvmIdentifier(name);
+        var callee = direct ? $"@\"{escapedEntry}\"" : "%fn";
         // nounwind: a Swift function reports failure in the error register and never unwinds, so the call is never an invoke, even
         // where the stub is inlined into a try region. That also keeps it clear of an LLVM 18 AArch64 bug: an invoke of a swifterror
         // call whose landing pad does not resume loses its end-of-range label, and the exception table cannot be assembled
         // (".uleb128 expression is not absolute", sample 1605 at -O2).
-        if (direct) ir.Append($"declare swiftcc {ret} @\"{entry}\"({string.Join(", ", calleeParams)}) #0\n");
-        ir.Append($"define hidden {(method.ReturnsVoid ? "void" : T(nativeRet))} @\"{name}\"({string.Join(", ", thunkParams)}) #0 {{\nentry:\n");
+        if (direct) ir.Append($"declare swiftcc {ret} @\"{escapedEntry}\"({string.Join(", ", calleeParams)}) #0\n");
+        ir.Append($"define hidden {(method.ReturnsVoid ? "void" : T(nativeRet))} @\"{escapedName}\"({string.Join(", ", thunkParams)}) #0 {{\nentry:\n");
         if (errorSlot is not null) ir.Append("  %err = alloca swifterror ptr, align 8\n  store ptr null, ptr %err, align 8\n");
         foreach (var line in body) ir.Append(line).Append('\n');
         ir.Append(method.ReturnsVoid ? "  " : "  %r = ").Append($"call swiftcc {ret} {callee}({string.Join(", ", callArgs)}) #0\n");

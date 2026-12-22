@@ -482,7 +482,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         return path;
     }
 
-    private static void ValidateExportSymbol(string name)
+    internal static void ValidateExportSymbol(string name)
     {
         if (string.IsNullOrEmpty(name))
             throw new InvalidOperationException("export symbol name cannot be empty");
@@ -500,7 +500,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// The exports file as ILC writes it (--exportsfile): an ELF version script, an Apple exported-symbols list or a Windows
     /// .def, listing <paramref name="symbols"/> (docs/04-runtime.md, "Native hosting").
     /// </summary>
-    public void WriteExportsFile(string path, IEnumerable<string> symbols)
+    public void WriteExportsFile(string path, IEnumerable<string> symbols, IReadOnlySet<string>? dataSymbols = null)
     {
         var list = symbols.ToList();
         foreach (var name in list) ValidateExportSymbol(name);
@@ -509,7 +509,12 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         else if (target.IsWindows)
         {
             text.Append("EXPORTS\n");
-            foreach (var name in list) text.Append("   ").Append(name).Append('\n');
+            foreach (var name in list)
+            {
+                text.Append("   ").Append(name);
+                if (dataSymbols?.Contains(name) == true) text.Append(" DATA");
+                text.Append('\n');
+            }
         }
         else
         {

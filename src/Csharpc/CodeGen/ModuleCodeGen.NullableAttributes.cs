@@ -161,9 +161,24 @@ public sealed partial class ModuleCodeGen
             var flags = new List<byte>();
             if (type.BaseType is { } baseType && IsGenericContext(baseType))
             {
-                var list = type.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<TypeDeclarationSyntax>().FirstOrDefault()?.BaseList;
-                if (list is null || list.Types.Count == 0 || list.Types[0] is not SimpleBaseTypeSyntax first) throw new NullableUnsupported();
-                TypeFlags(baseType, first.Type, enabled, flags, topLevelOblivious: true);
+                TypeSyntax? matchedBase = null;
+                foreach (var syntaxRef in type.DeclaringSyntaxReferences)
+                {
+                    if (syntaxRef.GetSyntax() is not TypeDeclarationSyntax { BaseList: { } list }) continue;
+                    var model = Compilation.GetSemanticModel(syntaxRef.SyntaxTree);
+                    foreach (var entry in list.Types)
+                    {
+                        if (entry is SimpleBaseTypeSyntax simple
+                            && SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(simple.Type).Type, baseType))
+                        {
+                            matchedBase = simple.Type;
+                            break;
+                        }
+                    }
+                    if (matchedBase is not null) break;
+                }
+                if (matchedBase is null) throw new NullableUnsupported();
+                TypeFlags(baseType, matchedBase, enabled, flags, topLevelOblivious: true);
             }
             else flags.Add(0);
             info.Base = flags;
