@@ -470,7 +470,8 @@ namespace CsharpcCoreLib
                 return method.ReturnType;
             }
 
-            return property.GetSetMethod(true).GetParameters()[0].ParameterType;
+            ParameterInfo[] parameters = property.GetSetMethod(true).GetParameters();
+            return parameters[parameters.Length - 1].ParameterType;
         }
 
         private void CheckGenericParameters(NullabilityInfo nullability, MemberInfo metaMember, Type metaType, Type reflectedType)
