@@ -111,83 +111,6 @@ if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != conte
     <_IsApplePlatform Condition="'$(_targetOS)' == 'osx' or '$(_IsiOSLikePlatform)' == 'true'">true</_IsApplePlatform>
   </PropertyGroup>
 
-  <UsingTask TaskName="CsharpcWriteArgsRsp" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
-    <ParameterGroup>
-      <FilePath ParameterType="System.String" Required="true" />
-      <RawArgs ParameterType="System.String" />
-      <UnixQuotes ParameterType="System.Boolean" />
-    </ParameterGroup>
-    <Task>
-      <Using Namespace="System" />
-      <Using Namespace="System.Collections.Generic" />
-      <Using Namespace="System.IO" />
-      <Using Namespace="System.Text" />
-      <Code Type="Fragment" Language="cs"><![CDATA[
-var s = RawArgs ?? "";
-var lines = new List<string>();
-int i = 0;
-while (i < s.Length)
-{
-    while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
-    if (i >= s.Length) break;
-    var sb = new StringBuilder();
-    bool inDq = false, inSq = false;
-    while (i < s.Length)
-    {
-        char c = s[i];
-        if (!inDq && !inSq && char.IsWhiteSpace(c)) break;
-        if (!inSq && c == '\\')
-        {
-            int bs = 0;
-            while (i + bs < s.Length && s[i + bs] == '\\') bs++;
-            if (i + bs < s.Length && s[i + bs] == '"')
-            {
-                sb.Append('\\', bs).Append('"');
-                if (bs % 2 == 0) inDq = !inDq;
-                i += bs + 1;
-            }
-            else
-            {
-                sb.Append('\\', bs);
-                i += bs;
-            }
-            continue;
-        }
-        if (!inSq && c == '"') { inDq = !inDq; sb.Append('"'); i++; continue; }
-        if (UnixQuotes && !inDq && c == '\'')
-        {
-            inSq = !inSq;
-            sb.Append('"');
-            i++;
-            continue;
-        }
-        if (inSq)
-        {
-            if (c == '\\')
-            {
-                int bs = 0;
-                while (i + bs < s.Length && s[i + bs] == '\\') bs++;
-                if (i + bs < s.Length && (s[i + bs] == '"' || s[i + bs] == '\'')) sb.Append('\\', bs * 2);
-                else sb.Append('\\', bs);
-                i += bs;
-                continue;
-            }
-            if (c == '"') { sb.Append("\\\""); i++; continue; }
-        }
-        sb.Append(c);
-        i++;
-    }
-    lines.Add(sb.ToString());
-}
-var dir = Path.GetDirectoryName(Path.GetFullPath(FilePath));
-if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-var content = lines.Count == 0 ? "" : string.Join(Environment.NewLine, lines) + Environment.NewLine;
-if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != content)
-    File.WriteAllText(FilePath, content, new UTF8Encoding(false));
-]]></Code>
-    </Task>
-  </UsingTask>
-
   <PropertyGroup Condition="'$(_CsharpcNativeAotActive)' == 'true'">
     <StripSymbols Condition="'$(StripSymbols)' == '' and '$(_targetOS)' != 'win'">true</StripSymbols>
     <NativeLib Condition="'$(OutputType)' == 'Library' and '$(NativeLib)' == '' and '$(IlcMultiModule)' != 'true'">Shared</NativeLib>
@@ -519,7 +442,7 @@ if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != conte
       <_CsharpcExistingNativeLibrary Remove="@(_CsharpcExistingNativeLibrary)" />
       <_CsharpcExistingNativeLibrary Include="@(NativeLibrary)" Condition="'%(NativeLibrary.Identity)' != '' and Exists('%(NativeLibrary.FullPath)')" />
       <_CsharpcSubArg Remove="@(_CsharpcSubArg)" />
-      <_CsharpcSubArg Include="@(IlcArg)" Condition="$([System.String]::Copy('%(Identity)').StartsWith('--substitution:'))" />
+      <_CsharpcSubArg Include="@(IlcArg)" Condition="'@(IlcArg)' != '' and $([System.String]::Copy(%(Identity)).StartsWith('--substitution:'))" />
       <_CsharpcSubPath Remove="@(_CsharpcSubPath)" />
       <_CsharpcSubPath Include="@(_CsharpcSubArg->Replace('--substitution:', ''))" />
       <_CsharpcIlcSubstitutionFile Remove="@(_CsharpcIlcSubstitutionFile)" />
@@ -613,7 +536,7 @@ int main(int argc, char** argv)
 
     <MakeDir Directories="$(NativeIntermediateOutputPath);$(NativeOutputPath)" />
     <WriteLinesToFile File="%(_AggregateExecutableReferencePath.ShimSource)"
-                      Lines="$([MSBuild]::Escape(%(_AggregateExecutableReferencePath.ShimSourceCode)))"
+                      Lines="$([MSBuild]::Escape('%(_AggregateExecutableReferencePath.ShimSourceCode)'))"
                       Overwrite="true"
                       Encoding="utf-8"
                       WriteOnlyWhenDifferent="true" />
@@ -687,10 +610,10 @@ int main(int argc, char** argv)
       <_CsharpcAggregateDropCandidate Remove="@(_CsharpcAggregateDropCandidate)" />
       <_CsharpcAggregateDropCandidate Include="@(ResolvedFileToPublish)"
                                       Condition="'$(_AggregateExecutable)' == 'true' and '%(ResolvedFileToPublish.RelativePath)' != ''">
-        <_LowerRel>;$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').ToLowerInvariant());</_LowerRel>
+        <_LowerRel>;$([System.String]::Copy(%(ResolvedFileToPublish.RelativePath)).ToLowerInvariant());</_LowerRel>
       </_CsharpcAggregateDropCandidate>
       <ResolvedFileToPublish Remove="@(_CsharpcAggregateDropCandidate)"
-                             Condition="'$(_AggregateExecutable)' == 'true' and $(_CsharpcAggregateShimRelPaths.Contains('%(_CsharpcAggregateDropCandidate._LowerRel)'))" />
+                             Condition="'$(_AggregateExecutable)' == 'true' and '@(_CsharpcAggregateDropCandidate)' != '' and $(_CsharpcAggregateShimRelPaths.Contains(%(_CsharpcAggregateDropCandidate._LowerRel)))" />
 
       <ResolvedFileToPublish Include="$(NativeBinary)"
                              Condition="'$(NativeBinary)' != '' and Exists('$(NativeBinary)')">
