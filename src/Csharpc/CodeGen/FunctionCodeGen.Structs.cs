@@ -521,6 +521,8 @@ public sealed partial class FunctionCodeGen
             return _m.Compilation.GetSpecialType(SpecialType.System_UInt32);
         if (a.IsReferenceType && b.IsReferenceType)
             return _m.Compilation.GetSpecialType(SpecialType.System_Object);
+        if (a.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer || b.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
+            return _m.Compilation.CreatePointerTypeSymbol(_m.Compilation.GetSpecialType(SpecialType.System_Void));
         return _m.Compilation.GetSpecialType(SpecialType.System_Int32);
     }
 

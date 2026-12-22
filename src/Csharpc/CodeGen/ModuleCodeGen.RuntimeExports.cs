@@ -18,9 +18,10 @@ public sealed partial class ModuleCodeGen
     /// ([RuntimeExport("SystemNative_Open", "libSystem.Native!SystemNative_Open")], corelib/IO/SystemNative.cs).
     /// </summary>
     private readonly HashSet<string> _requestedNativeContracts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool[]> _nativeContractParamSigned = new(StringComparer.Ordinal);
 
     /// <summary>Does the corelib implement this shim entry point (a [RuntimeExport] whose trigger is "library!entry")? Notes the request if so.</summary>
-    internal bool TryRequestNativeContract(string library, string entry)
+    internal bool TryRequestNativeContract(string library, string entry, bool[]? paramSigned = null)
     {
         _runtimeExports ??= CollectRuntimeExports();
         var trigger = library + "!" + entry;
@@ -28,6 +29,7 @@ public sealed partial class ModuleCodeGen
             if (t == trigger && symbol == entry)
             {
                 _requestedNativeContracts.Add(trigger);
+                if (paramSigned is not null) _nativeContractParamSigned.TryAdd(symbol, paramSigned);
                 return true;
             }
         return false;
@@ -75,11 +77,14 @@ public sealed partial class ModuleCodeGen
             if (declaredParams.Length > 0) Native.LLVMGetParamTypes(wrapperType, declaredParams);
             var targetParams = new LLVMTypeRef[Native.LLVMCountParamTypes(target.Type)];
             if (targetParams.Length > 0) Native.LLVMGetParamTypes(target.Type, targetParams);
+            var declaredParamSigned = _nativeContractParamSigned.GetValueOrDefault(symbol);
             var args = Enumerable.Range(0, targetParams.Length)
                 .Select(i => i < declaredParams.Length
                     ? Adapt(b, wrapper.Param((uint)i), targetParams[i],
-                        signed: HasEnumAttr(wrapper, (uint)i + 1, "signext")
-                            || (!HasEnumAttr(wrapper, (uint)i + 1, "zeroext") && TypeMapper.IsSigned(selected.Parameters[i].Type)))
+                        signed: declaredParamSigned is not null && i < declaredParamSigned.Length
+                            ? declaredParamSigned[i]
+                            : HasEnumAttr(wrapper, (uint)i + 1, "signext")
+                                || (!HasEnumAttr(wrapper, (uint)i + 1, "zeroext") && TypeMapper.IsSigned(selected.Parameters[i].Type)))
                     : LlvmContext.Null(targetParams[i])).ToArray();
             var result = b.Call(target.Type, target.Fn, args);
             var declaredReturn = Native.LLVMGetReturnType(wrapperType);

@@ -134,9 +134,21 @@ public sealed partial class ModuleCodeGen
 
         var (nativeRet, retKind, retStruct, sret, retBoolSize, retStrEncoding, retUnicode) = classifiedReturn;
         List<LLVMTypeRef> nativeParamTypes = [];
-        if (preserveSig && sret) nativeParamTypes.Add(Llvm.Ptr);
-        foreach (var p in parameters) nativeParamTypes.AddRange(p.NativeTypes);
-        if (!preserveSig && !method.ReturnsVoid) nativeParamTypes.Add(Llvm.Ptr);
+        List<bool> nativeParamSigned = [];
+        if (preserveSig && sret) { nativeParamTypes.Add(Llvm.Ptr); nativeParamSigned.Add(false); }
+        for (var i = 0; i < parameters.Count; i++)
+        {
+            var p = parameters[i];
+            var isScalar = p.RefKind == RefKind.None && p.NativeTypes.Length == 1 && p.Kind == ParamKind.Direct
+                && p.NativeTypes[0].Kind == LLVMTypeKind.Integer;
+            var signed = isScalar && TypeMapper.IsSigned(method.Parameters[i].Type);
+            for (var k = 0; k < p.NativeTypes.Length; k++)
+            {
+                nativeParamTypes.Add(p.NativeTypes[k]);
+                nativeParamSigned.Add(k == 0 && signed);
+            }
+        }
+        if (!preserveSig && !method.ReturnsVoid) { nativeParamTypes.Add(Llvm.Ptr); nativeParamSigned.Add(false); }
         var actualNativeRet = preserveSig ? (sret ? Llvm.Void : nativeRet) : Llvm.I32;
         var nativeType = Llvm.FunctionType(actualNativeRet, [.. nativeParamTypes]);
 
@@ -145,12 +157,13 @@ public sealed partial class ModuleCodeGen
         var runtimeSymbol = library is "__Internal" or "csrt";
         var coreLibSystemImport = Types.Target.IsWindows && CoreLib.IsCoreLib(method) && s_coreLibDirectLibrariesWindows.Contains(library);
         var shim = LinkedShims.Contains(library);
+        var paramSignedArray = nativeParamSigned.Count > 0 ? nativeParamSigned.ToArray() : null;
         var nativeContract = !shim && ((library == "libSystem.Native" || library == CryptoNativeLibrary || library == NetSecurityNativeLibrary) && !Types.Target.IsWindows
                 || library == "QCall")
-            && TryRequestNativeContract(library, entry)
-            || coreLibSystemImport && TryRequestNativeContract("kernel32.dll", entry)
+            && TryRequestNativeContract(library, entry, paramSignedArray)
+            || coreLibSystemImport && TryRequestNativeContract("kernel32.dll", entry, paramSignedArray)
             || Types.Target.IsWindows && s_forwardedRoutineLibrariesWindows.Contains(library)
-                && s_forwardedRoutineAssembliesWindows.Contains(method.ContainingAssembly?.Name ?? "") && TryRequestNativeContract(library.ToLowerInvariant(), entry);
+                && s_forwardedRoutineAssembliesWindows.Contains(method.ContainingAssembly?.Name ?? "") && TryRequestNativeContract(library.ToLowerInvariant(), entry, paramSignedArray);
         var libcQCall = library == "QCall" && !nativeContract && entry is "memmove" or "memset" && CoreLib.IsCoreLib(method);
         if (library == "QCall" && !nativeContract && !libcQCall)
         {
