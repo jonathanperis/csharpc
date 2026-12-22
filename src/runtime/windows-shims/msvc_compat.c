@@ -29,6 +29,25 @@ static __attribute__((noreturn)) void csrt_fastfail(unsigned code)
     __builtin_unreachable();
 }
 
+// RuntimeLTO may internalize csrt_os_random in -O2 builds, so call UCRT's rand_s directly.
+extern int rand_s(unsigned int *value);
+
+static void csrt_init_security_cookie(void)
+{
+    if (__security_cookie != 0x00002B992DDFA232ull) return;
+    csrt_uptr cookie = 0;
+    while (cookie == 0 || cookie == 0x00002B992DDFA232ull) {
+        unsigned int lo = 0, hi = 0;
+        if (rand_s(&lo) != 0 || rand_s(&hi) != 0) csrt_fastfail(2 /* FAST_FAIL_STACK_COOKIE_CHECK_FAILURE */);
+        cookie = ((csrt_uptr)hi << 32) | (csrt_uptr)lo;
+        cookie &= 0x0000FFFFFFFFFFFFull;  // MSVC convention: clear top 16 bits to catch string overruns.
+    }
+    __security_cookie = cookie;
+}
+
+__attribute__((section(".CRT$XCU"), used))
+void (*const csrt_init_security_cookie_ctor)(void) = csrt_init_security_cookie;
+
 __attribute__((weak)) void __security_check_cookie(csrt_uptr cookie)
 {
     if (cookie != __security_cookie) csrt_fastfail(2 /* FAST_FAIL_STACK_COOKIE_CHECK_FAILURE */);
